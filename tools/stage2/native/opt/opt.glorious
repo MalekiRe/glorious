@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, empty, push_tm, push_span, tm_next, set_tm_next};
 use crate::stage2::native::analysis::{
-    NO, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
+    NO, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_uses, head_uses, each_tm_var, at_is,
     same_laid, fn_size, call_graph, refs, label_thunks_of, Effects, effects_of,
     Escapes, escaping_params_with, reached_fns, Release, release_of,
@@ -23,7 +23,6 @@ fn step_last(p: &mut Program, k: usize, depth: usize, t: usize, b: usize) -> usi
         if(b2 == NO) { NO } else { push_tm(p, set_tm_next(p.tms[t], b2)) }
     }
 }
-
 pub fn resumed_last_at(p: &mut Program, k: usize, depth: usize, t: usize) -> usize {
     match(p.tms[t]) {
         Tm::Tail(Atom::Var(cv), a) =>
@@ -42,19 +41,22 @@ pub fn resumed_last_at(p: &mut Program, k: usize, depth: usize, t: usize) -> usi
 fn collect_ops(p: &Program, t0: usize, fi: usize, out: &mut Vec<(usize, Span, Span)>) {
     walk_anf(p, 0, t0) { _, t => match(p.tms[t]) {
         Tm::Handle(_, ops, cs, _, _) => Vec::push(out, (fi, ops, cs)),
-        Tm::HandleTail(_, ops, cs, _) => Vec::push(out, (fi, ops, cs)),
-        _ => ()
+        Tm::HandleTail(_, ops, cs, _) => Vec::push(out, (fi, ops, cs)), _ => ()
     } }
 }
-
 fn all_handle_sites(p: &Program) -> Vec<(usize, Span, Span)> {
     let mut sites: Vec<(usize, Span, Span)> = Vec::new();
     when(p.has_main) { collect_ops(p, p.main, p.fns.len(), &mut sites) };
-    for_n(p.fns.len()) { fi => for_clauses(p, fi) { _, c => collect_ops(p, c.body, fi, &mut sites) } };
-    sites
+    for_n(p.fns.len()) { fi => for_clauses(p, fi) { _, c => collect_ops(p, c.body, fi, &mut sites) } }; sites
+}
+fn push_fn_meta(p: &mut Program, cls: Span, sig: Sig, src_name: usize) {
+    Vec::push(&mut p.fns, cls); Vec::push(&mut p.sigs, sig);
+    let nm = if(src_name < p.names.len()) { clone(&p.names[src_name]) } else { String::new() };
+    Vec::push(&mut p.names, nm)
 }
 
 pub struct Direct { pub direct: HashMap<usize, usize>, pub takes: HashMap<usize, Span>, pub order: Vec<usize>, pub ops: Vec<usize> }
+pub struct TopServed { pub map: HashMap<usize, usize>, pub ops: Vec<usize> }
 
 pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
     let (sites, n) = (all_handle_sites(p), p.fns.len());
@@ -89,10 +91,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
                                 Vec::push(&mut p.clauses, Clause { pats: c.pats, body: bodies[ci], lays: c.lays, plain: c.plain });
                                 Vec::push(&mut p.nums, p.clauses.len() - 1)
                             };
-                            Vec::push(&mut p.fns, Span { start: start, len: cs.len });
-                            Vec::push(&mut p.sigs, Sig { known: true, params: s.params, caps: s.caps, ret: vl, ret_plain: false, attrs: s.attrs });
-                            let nm = if(arm < p.names.len()) { clone(&p.names[arm]) } else { String::new() };
-                            Vec::push(&mut p.names, nm)
+                            push_fn_meta(p, Span { start: start, len: cs.len }, Sig { known: true, params: s.params, caps: s.caps, ret: vl, ret_plain: false, attrs: s.attrs }, arm)
                         }
                     }
                 } }
@@ -103,10 +102,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
     for_n(sites.len()) { k =>
         let (f, osp, cs) = sites[k];
         when(is_run_main(p, f) and { cs.len == 0 }) {
-            for_n(osp.len) { j =>
-                let (o, arm) = p.pairs[osp.start + j];
-                when(HashMap::get(&direct, &arm)) { g => when(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) } }
-            }
+            for_n(osp.len) { j => let (o, arm) = p.pairs[osp.start + j]; when(HashMap::get(&direct, &arm)) { g => when(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) } } }
         }
     };
     for_n(sites.len()) { k => let (f, osp, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(osp.len) { j => let op = p.pairs[osp.start + j].0; HashMap::remove(&mut out, &op); () } } };
@@ -117,33 +113,32 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
 fn is_run_main(p: &Program, fi: usize) -> Bool {
     fi < p.names.len() and { let nm = p.names[fi].as_str(); nm == "run_main" or { nm.starts_with("run_main⟨") } }
 }
-
-pub struct TopServed { pub map: HashMap<usize, usize>, pub ops: Vec<usize> }
+fn single_body(p: &Program, fi: usize) -> usize { if(fi < p.fns.len() and { p.fns[fi].len == 1 }) { clause_at(p, p.fns[fi], 0).body } else { NO } }
+fn call_ret0(p: &Program, t: usize, want_arg: usize) -> Bool {
+    let (a, b) = match(p.tms[t]) { Tm::Tail(Atom::Var(0), a) => (a, NO), Tm::Call(Atom::Var(0), a, b) => (a, b), _ => return(false, @call_ret0) };
+    (if(want_arg == NO) { a.len == 0 } else { a.len == 1 and { at_is(p.atoms[a.start], want_arg) } })
+    and { b == NO or { match(p.tms[b]) { Tm::Ret(Atom::Var(rv)) => rv == (if(want_arg == NO) { 1 } else { 2 }), _ => false } } }
+}
 
 pub fn main_under(p: &Program, top: &HashMap<usize, usize>, e: usize) -> Option<usize> {
-    if(e == NO or { e >= p.fns.len() } or { p.fns[e].len != 1 } or { clause_at(p, p.fns[e], 0).pats.len != 0 }) { None } else {
-        let (r, m) = match(p.tms[clause_at(p, p.fns[e], 0).body]) {
-            Tm::Let(Rhs::Closure(r0, c1), b1) => if(c1.len == 0) { match(p.tms[b1]) {
-                Tm::Let(Rhs::Closure(m0, c2), b2) => if(c2.len == 0) { match(p.tms[b2]) {
-                    Tm::Call(Atom::Var(0), a, b3) => if(a.len == 1 and { at_is(p.atoms[a.start], 1) }) { match(p.tms[b3]) { Tm::Ret(Atom::Var(2)) => (r0, m0), _ => (NO, NO) } } else { (NO, NO) },
-                    Tm::Tail(Atom::Var(0), a) => if(a.len == 1 and { at_is(p.atoms[a.start], 1) }) { (r0, m0) } else { (NO, NO) },
-                    _ => (NO, NO)
-                } } else { (NO, NO) }, _ => (NO, NO)
-            } } else { (NO, NO) }, _ => (NO, NO)
-        };
-        if(r == NO or { not(is_run_main(p, r)) } or { r >= p.fns.len() } or { p.fns[r].len != 1 }) { None } else {
-            let (ret, ops, th) = match(p.tms[clause_at(p, p.fns[r], 0).body]) {
-                Tm::Let(Rhs::Closure(th0, c3), b3) => if(c3.len == 1 and { at_is(p.atoms[c3.start], 0) }) {
-                    match(p.tms[b3]) { Tm::HandleTail(ret0, ops0, hcs, Atom::Var(1)) => if(hcs.len == 0) { (ret0, ops0, th0) } else { (NO, empty(), NO) }, _ => (NO, empty(), NO) }
-                } else { (NO, empty(), NO) }, _ => (NO, empty(), NO)
-            };
-            let ok = ret != NO and { all_of(ops.len) { k => let op = p.pairs[ops.start + k].0; HashMap::contains_key(top, &op) } }
-                and { th < p.fns.len() } and { p.fns[th].len == 1 } and { ret < p.fns.len() } and { p.fns[ret].len == 1 }
-                and { match(p.tms[clause_at(p, p.fns[th], 0).body]) { Tm::Tail(Atom::Var(0), a) => a.len == 0, Tm::Call(Atom::Var(0), a, b4) => a.len == 0 and { match(p.tms[b4]) { Tm::Ret(Atom::Var(1)) => true, _ => false } }, _ => false } }
-                and { match(p.tms[clause_at(p, p.fns[ret], 0).body]) { Tm::Ret(Atom::Var(0)) => true, _ => false } };
-            if(ok) { Some(m) } else { None }
-        }
-    }
+    let eb = single_body(p, e);
+    when(eb == NO or { clause_at(p, p.fns[e], 0).pats.len != 0 }) { return(None, @main_under) };
+    let (r, m) = match(p.tms[eb]) {
+        Tm::Let(Rhs::Closure(r0, c1), b1) => if(c1.len == 0) { match(p.tms[b1]) {
+            Tm::Let(Rhs::Closure(m0, c2), b2) => if(c2.len == 0 and { call_ret0(p, b2, 1) }) { (r0, m0) } else { (NO, NO) }, _ => (NO, NO)
+        } } else { (NO, NO) }, _ => (NO, NO)
+    };
+    let rb = if(r != NO and { is_run_main(p, r) }) { single_body(p, r) } else { NO };
+    when(rb == NO) { return(None, @main_under) };
+    let (ret, ops, th) = match(p.tms[rb]) {
+        Tm::Let(Rhs::Closure(th0, c3), b3) => if(c3.len == 1 and { at_is(p.atoms[c3.start], 0) }) {
+            match(p.tms[b3]) { Tm::HandleTail(ret0, ops0, hcs, Atom::Var(1)) => if(hcs.len == 0) { (ret0, ops0, th0) } else { (NO, empty(), NO) }, _ => (NO, empty(), NO) }
+        } else { (NO, empty(), NO) }, _ => (NO, empty(), NO)
+    };
+    let (thb, retb) = (single_body(p, th), single_body(p, ret));
+    if(ret != NO and { thb != NO } and { retb != NO } and { call_ret0(p, thb, NO) }
+       and { match(p.tms[retb]) { Tm::Ret(Atom::Var(0)) => true, _ => false } }
+       and { all_of(ops.len) { k => let opk = p.pairs[ops.start + k].0; HashMap::contains_key(top, &opk) } }) { Some(m) } else { None }
 }
 
 // ---------------------------------------------------------------- Core-to-Core specialization & inlining
@@ -216,7 +211,6 @@ fn spec_hash(fun: usize, spec: &Vec<(usize, usize)>) -> i64 {
 fn spec_lookup(spec: &Vec<(usize, usize)>, pos: usize) -> usize { match(find_idx(spec.len()) { i => spec[i].0 == pos }) { Some(i) => spec[i].1, None => NO } }
 fn laid_or(p: &Program, sp: Span, i: usize) -> Laid { if(i < sp.len) { p.laids[sp.start + i] } else { Laid { lay: 0, size: 0, align: 1 } } }
 fn flag_or(p: &Program, sp: Span, i: usize) -> Bool { i < sp.len and { p.flags[sp.start + i] } }
-fn push_opt_vec<T: Use<[0, *]>>(v: &mut Vec<T>, ix: usize, def: T, val: T) { while({ v.len() <= ix }) { Vec::push(v, def) }; v[ix] = val }
 
 fn expand_spec_lays(p: &Program, sg: Sig, sp: Span, spec: &Vec<(usize, usize)>, pos_off: usize, out_off: usize, with_attrs: Bool) -> (Vec<Laid>, Vec<(usize, usize)>, Vec<String>) {
     let (mut out, mut omap, mut attrs): (Vec<Laid>, Vec<(usize, usize)>, Vec<String>) = (Vec::new(), Vec::with_capacity(sp.len), Vec::new());
@@ -272,10 +266,8 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
             for_n(nc) { k => when(spec_lookup(spec, np + k) == NO) { sub[np + k] = cmap[k].0 } };
             let (mut steps, mut next_loc): (Vec<Tm>, usize) = (Vec::with_capacity(spec.len() + 16), new_np + new_nc + new_nb);
             for_n(spec.len()) { si =>
-                let (pos, kf) = spec[si];
-                let (st_at, cnt) = if(pos < np) { pmap[pos] } else { cmap[pos - np] };
-                let mut kc: Vec<Atom> = Vec::with_capacity(cnt);
-                for_n(cnt) { m => Vec::push(&mut kc, Atom::Var(st_at + m)) };
+                let ((pos, kf), (st_at, cnt)) = (spec[si], if(spec[si].0 < np) { pmap[spec[si].0] } else { cmap[spec[si].0 - np] });
+                let kc = map_n(cnt) { m => Atom::Var(st_at + m) };
                 Vec::push(&mut steps, Tm::Let(Rhs::Closure(kf, push_span(&mut p.atoms, &kc)), 0));
                 sub[pos] = next_loc; Vec::push(&mut nlays, laid_or(p, cl.lays, pos)); Vec::push(&mut nplain, false); next_loc = next_loc + 1
             };
@@ -290,29 +282,25 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
                 };
                 cur_t = nxt
             };
-            let tid = emit_chain(p, &steps, term_tm);
-            let (ps, ls, pls) = (push_span(&mut p.nums, &npats), push_span(&mut p.laids, &nlays), push_span(&mut p.flags, &nplain));
+            let (tid, ps, ls, pls) = (emit_chain(p, &steps, term_tm), push_span(&mut p.nums, &npats), push_span(&mut p.laids, &nlays), push_span(&mut p.flags, &nplain));
             Vec::push(&mut p.clauses, Clause { pats: ps, body: tid, lays: ls, plain: pls });
             Vec::push(&mut new_cls, p.clauses.len() - 1)
         };
         let csp = push_span(&mut p.nums, &new_cls);
-        Vec::push(&mut p.fns, csp); Vec::push(&mut p.sigs, new_sig);
-        let nm = if(fun < p.names.len()) { clone(&p.names[fun]) } else { String::new() };
-        Vec::push(&mut p.names, nm);
+        push_fn_meta(p, csp, new_sig, fun);
         let (wo, cy) = (get_bool(&st.was_once, fun) or { any_of(spec.len()) { i => get_bool(&st.was_once, spec[i].1) } }, get_bool(&st.cyclic, fun));
-        push_opt_vec(&mut st.spec_depth, new_fi, 0, depth); push_opt_vec(&mut st.was_once, new_fi, false, wo);
-        push_opt_vec(&mut st.cyclic, new_fi, false, cy); push_opt_vec(&mut st.visited, new_fi, false, true);
+        set_at(&mut st.spec_depth, new_fi, 0, depth); set_at(&mut st.was_once, new_fi, false, wo);
+        set_at(&mut st.cyclic, new_fi, false, cy); set_at(&mut st.visited, new_fi, false, true);
         Vec::push(&mut st.todo, new_fi); new_fi
     } }
 }
 
 fn emit_chain(p: &mut Program, steps: &Vec<Tm>, term: Tm) -> usize {
     let mut tid = push_tm(p, term);
-    for_n_rev(steps.len()) { k => tid = push_tm(p, set_tm_next(steps[k], tid)) };
-    tid
+    for_n_rev(steps.len()) { k => tid = push_tm(p, set_tm_next(steps[k], tid)) }; tid
 }
-
-fn sub_a(sub: &Vec<usize>, a: Atom) -> Atom { match(a) { Atom::Var(v) => Atom::Var(if(v < sub.len()) { sub[v] } else { v }), Atom::Int(k) => Atom::Int(k) } }
+fn sub_v(sub: &Vec<usize>, v: usize) -> usize { if(v < sub.len()) { sub[v] } else { v } }
+fn sub_a(sub: &Vec<usize>, a: Atom) -> Atom { match(a) { Atom::Var(v) => Atom::Var(sub_v(sub, v)), Atom::Int(k) => Atom::Int(k) } }
 fn sub_sp(p: &mut Program, sub: &Vec<usize>, sp: Span) -> Span {
     let start = p.atoms.len();
     for_n(sp.len) { i => let a = sub_a(sub, p.atoms[sp.start + i]); Vec::push(&mut p.atoms, a) };
@@ -325,11 +313,9 @@ fn remap_tm(p: &mut Program, tm: Tm, sub: &Vec<usize>) -> Tm {
         Tm::Let(r, _) => Tm::Let(match(r) {
             Rhs::Atom(a) => Rhs::Atom(sub_a(sub, a)), Rhs::Prim(pr, a) => Rhs::Prim(pr, sub_sp(p, sub, a)),
             Rhs::Construct(tag, a) => Rhs::Construct(tag, sub_sp(p, sub, a)),
-            Rhs::Place(v, path) => Rhs::Place(if(v < sub.len()) { sub[v] } else { v }, path),
-            Rhs::Closure(f, a) => Rhs::Closure(f, sub_sp(p, sub, a))
+            Rhs::Place(v, path) => Rhs::Place(sub_v(sub, v), path), Rhs::Closure(f, a) => Rhs::Closure(f, sub_sp(p, sub, a))
         }, 0),
-        Tm::Call(f, a, _) => Tm::Call(sub_a(sub, f), sub_sp(p, sub, a), 0),
-        Tm::Tail(f, a) => Tm::Tail(sub_a(sub, f), sub_sp(p, sub, a)),
+        Tm::Call(f, a, _) => Tm::Call(sub_a(sub, f), sub_sp(p, sub, a), 0), Tm::Tail(f, a) => Tm::Tail(sub_a(sub, f), sub_sp(p, sub, a)),
         Tm::Handle(hr, ops, cs, th, _) => Tm::Handle(hr, ops, sub_sp(p, sub, cs), sub_a(sub, th), 0),
         Tm::HandleTail(hr, ops, cs, th) => Tm::HandleTail(hr, ops, sub_sp(p, sub, cs), sub_a(sub, th)),
         Tm::Raise(op, a) => Tm::Raise(op, sub_sp(p, sub, a)), Tm::Perform(op, a, _) => Tm::Perform(op, sub_sp(p, sub, a), 0),
@@ -347,17 +333,15 @@ struct RewriteCtx {
     steps: Vec<Tm>, lays: Vec<Laid>, plain: Vec<Bool>,
     known: HashMap<usize, (usize, Span)>, base: usize, changed: Bool, early_term: Option<Tm>
 }
-
 fn rw_push(rw: &mut RewriteCtx, t: Tm, l: Laid, pl: Bool) -> usize {
-    let v = rw.base + rw.steps.len();
-    Vec::push(&mut rw.steps, t); Vec::push(&mut rw.lays, l); Vec::push(&mut rw.plain, pl); v
+    let v = rw.base + rw.steps.len(); Vec::push(&mut rw.steps, t); Vec::push(&mut rw.lays, l); Vec::push(&mut rw.plain, pl); v
 }
 fn rw_bind(rw: &mut RewriteCtx, a: Atom, l: Laid) -> usize { match(a) { Atom::Var(v) => v, Atom::Int(_) => rw_push(rw, Tm::Let(Rhs::Atom(a), 0), l, true) } }
+fn rw_copy_known(rw: &mut RewriteCtx, dst: usize, src: usize) { when(HashMap::get(&rw.known, &src)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, dst, cp); () } }
 
 fn collect_spec_args(p: &Program, rw: &RewriteCtx, base_pos: usize, args: Span, spec: &mut Vec<(usize, usize)>, flat: &mut Vec<Atom>) {
     for_n(args.len) { i =>
-        let ai = p.atoms[args.start + i];
-        let mut hit = false;
+        let (ai, mut hit) = (p.atoms[args.start + i], false);
         match(ai) {
             Atom::Var(v) => when(HashMap::get(&rw.known, &v)) { kc => Vec::push(spec, (base_pos + i, kc.0)); for_n(kc.1.len) { m => Vec::push(flat, p.atoms[kc.1.start + m]) }; hit = true },
             _ => ()
@@ -369,9 +353,8 @@ fn collect_spec_args(p: &Program, rw: &RewriteCtx, base_pos: usize, args: Span, 
 fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, gf: usize, fcaps: Span, args: Span,
                  is_tail: Bool, call_l: Laid, call_pl: Bool, id: usize) -> (Option<Tm>, usize) {
     match(sig_of(p, gf)) { None => (None, 0), Some(sg) =>
-        let cl = clause_at(p, p.fns[gf], 0);
+        let (cl, np, nc) = (clause_at(p, p.fns[gf], 0), sg.params.len, sg.caps.len);
         let bs = clause_binds(p, cl);
-        let (np, nc) = (sg.params.len, sg.caps.len);
         let orig_base = np + nc + bs.len();
         let mut sub = Vec::filled(orig_base, 0);
         for_n(np) { j => sub[j] = rw_bind(rw, p.atoms[args.start + j], p.laids[sg.params.start + j]) };
@@ -386,8 +369,7 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
                 else { match(rm) {
                     Tm::Ret(a) =>
                         let rv = rw_push(rw, Tm::Let(Rhs::Atom(a), 0), call_l, call_pl);
-                        match(a) { Atom::Var(av) => when(HashMap::get(&rw.known, &av)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, rv, cp); () }, _ => () };
-                        out_v = rv,
+                        match(a) { Atom::Var(av) => rw_copy_known(rw, rv, av), _ => () }; out_v = rv,
                     Tm::Tail(tf, ta) => out_v = rw_step(p, st, dr, rw, Tm::Call(tf, ta, 0), call_l, call_pl, id),
                     Tm::HandleTail(hr, ops, cs, th) => out_v = rw_step(p, st, dr, rw, Tm::Handle(hr, ops, cs, th, 0), call_l, call_pl, id),
                     Tm::LabelTail(th) => out_v = rw_push(rw, Tm::Label(th, 0), call_l, call_pl),
@@ -472,9 +454,7 @@ fn rw_step(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx,
             } else { (fun, caps) };
             let v = rw_push(rw, Tm::Let(Rhs::Closure(f2, c2), 0), l, pl);
             HashMap::insert(&mut rw.known, v, (f2, c2)); v,
-        Tm::Let(Rhs::Atom(Atom::Var(av)), _) =>
-            let v = rw_push(rw, t, l, pl);
-            when(HashMap::get(&rw.known, &av)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, v, cp); () }; v,
+        Tm::Let(Rhs::Atom(Atom::Var(av)), _) => let v = rw_push(rw, t, l, pl); rw_copy_known(rw, v, av); v,
         Tm::Call(Atom::Var(cv), a, _) => match(rw_known_call(p, st, dr, rw, cv, a, false, l, pl, id)) {
             CallRw::Inlined(_, rv) => rv,
             CallRw::Spec(sc, fa) => rw_push(rw, Tm::Call(Atom::Var(sc), fa, 0), l, pl),
@@ -583,10 +563,18 @@ pub struct PreparedModule {
     pub names: Vec<usize>, pub boxes: Vec<usize>
 }
 
+fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct) -> Vec<Bool> {
+    let mut reach = Vec::filled(pr.fns.len(), false);
+    when(entry != NO) { reached_fns(pr, entry, &mut reach) };
+    for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
+    for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
+    for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
+    reach
+}
+
 pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedModule, String> {
     let effects = effects_of(p);
-    let (dr, top_s) = prepare_handlers(p, &effects);
-    let has_main = not(lib_mode) and { p.has_main };
+    let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { p.has_main });
     let entry = if(has_main) {
         let entry0 = match(p.tms[p.main]) {
             Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
@@ -597,33 +585,18 @@ pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool)
     } else { NO };
     let was_once = optimize_core(p, entry, &dr, &top_s);
     let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
-    let pr: &Program = p;
-    let mut bx: HashMap<String, usize> = HashMap::new();
+    let pr: &Program = p; let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
-    let (mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::filled(pr.fns.len(), false));
+    let (mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     if(pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }) {
         unsafe { par_join(
             fn() -> i64 { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0; 0 },
-            fn() -> i64 {
-                par_join(
-                    fn() -> i64 { labels = label_thunks_of(pr); 0 },
-                    fn() -> i64 {
-                        when(entry != NO) { reached_fns(pr, entry, &mut reach) };
-                        for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
-                        for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
-                        for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } }; 0
-                    }
-                ); 0
-            }
+            fn() -> i64 { par_join(fn() -> i64 { labels = label_thunks_of(pr); 0 }, fn() -> i64 { reach = compute_reach(pr, entry, &top_s, &dr); 0 }); 0 }
         ) }
     } else {
         let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0;
-        labels = label_thunks_of(pr);
-        when(entry != NO) { reached_fns(pr, entry, &mut reach) };
-        for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
-        for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
-        for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } }
+        labels = label_thunks_of(pr); reach = compute_reach(pr, entry, &top_s, &dr)
     };
     let esc = escaping_params_with(pr, &callers, &cyclic, &reach);
     let (rel, outlives) = release_of(pr, &esc, &effects, &labels, &reach, &cyclic);

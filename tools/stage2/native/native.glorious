@@ -14,7 +14,7 @@ use crate::stage2::native::analysis::{NO, BitMap2, bm2_has, sig_of, arity, drop_
 use crate::stage2::native::analysis::{Escapes, escaping, written_params_with, Effects};
 use crate::stage2::native::analysis::{effect_free_pair, diverging_fns_with, tm_uses, each_tm_var, atoms_of, fn_size, refs, same_laid};
 use crate::stage2::native::analysis::{get_bool, mark_bool, vec_set_no, vec_get_no, Release, resumptions_of, not_owned_of, consumed_of, consume_plan};
-use crate::stage2::native::analysis::{max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n, is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given, tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, enc_lay, find_box, const_of, direct_of, elems_of, ForeignHdr, parse_foreign_hdr, variadic, c_shape_size, c_pieces};
+use crate::stage2::native::analysis::{pow2u, join_strs, max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n, is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given, tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, enc_lay, find_box, const_of, direct_of, elems_of, ForeignHdr, parse_foreign_hdr, variadic, c_shape_size, c_pieces};
 use crate::stage2::native::opt::{PreparedModule, prepare_module};
 use crate::stage2::native::runtime::{declarations, decl_name};
 
@@ -25,12 +25,7 @@ struct FnBlock {
     proto: String, hdr_tail: String, body: String, n_lines: usize, is_internal: Bool, pin0: Bool, has_prefix: Bool, refs: IrRefs
 }
 
-fn join(v: &Vec<String>, sep: &str) -> String {
-    let mut total = if(v.len() > 1) { (v.len() - 1) * sep.len() } else { 0 };
-    for_n(v.len()) { k => total = total + v[k].len() };
-    let mut o = String::with_capacity(total);
-    for_n(v.len()) { k => when(k > 0) { o.push_str(sep) }; o.push_str(v[k].as_str()) }; o
-}
+fn join(v: &Vec<String>, sep: &str) -> String { join_strs(v, v.len(), sep) }
 fn bhas(v: &Vec<Bool>, i: usize) -> Bool { get_bool(v, i) }
 fn bset(v: &mut Vec<Bool>, i: usize) { mark_bool(v, i) }
 
@@ -40,8 +35,6 @@ struct Arm { op: usize, lbl: String, slot: String, fields: Vec<(usize, Laid)> }
 enum HandlerFrame { Barrier, RaiseOnly(Vec<Arm>), Placed(Vec<Arm>, String, String, Vec<(usize, usize)>) }
 enum DpsState { Off, Active, Disabled }
 impl Use<[0, *]> for DpsState {}
-struct MadeTxn { extra_fns: usize, extra_globals: usize, cdecls: usize }
-impl Use<[1, 1]> for MadeTxn {}
 struct DeferredEnv {
     fun: usize, fun_sym: String, cap_slots: Vec<String>, cap_ints: Vec<(Bool, i128)>, cap_lays: Vec<Laid>,
     cap_int_tys: Vec<usize>, cap_known: Vec<(usize, usize, String, String)>, cap_is_callable: Vec<Bool>
@@ -113,6 +106,8 @@ fn load_i64(s: &mut St, p: &str) -> String { load_ty(s, "i64", p, 8) }
 fn store_i64(s: &mut St, v: &str, p: &str) { store_ty(s, "i64", v, p, 8) }
 fn load_ptr_at(s: &mut St, base: &str, off: usize) -> String { let p = at(s, base, off); load_ptr(s, p.as_str()) }
 fn store_ptr_at(s: &mut St, v: &str, base: &str, off: usize) { let p = at(s, base, off); store_ptr(s, v, p.as_str()) }
+fn load_clo(s: &mut St, sl: &str) -> (String, String) { (load_ptr(s, sl), load_ptr_at(s, sl, 8)) }
+fn store_clo(s: &mut St, code: &str, env: &str, dst: &str) { store_ptr(s, code, dst); store_ptr_at(s, env, dst, 8) }
 fn load_i64_at(s: &mut St, base: &str, off: usize) -> String { let p = at(s, base, off); load_i64(s, p.as_str()) }
 fn alloca_named(s: &mut St, name: &str, sz: usize, al: usize) { ir_entry(s, (name, " = alloca [", max1(sz), " x i8], align ", max1(al))) }
 fn alloca_bytes(s: &mut St, pre: &str, sz: usize, al: usize) -> String { let x = fresh(s, pre); alloca_named(s, x.as_str(), sz, al); x }
@@ -186,25 +181,15 @@ fn mk_block(name: String, proto: String, hdr_tail: String, body: String) -> FnBl
 
 fn is_pointer(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Pointer => true, _ => false } }
 fn is_int8(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Int(n, _) => n == 8, _ => false } }
-fn wide(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Int(n, sg) => 8 < n or { n == 8 and { not(sg) } }, _ => false } }
 fn int_ty(n: usize) -> &'static str { if(n == 0) { "i1" } else if(n == 1) { "i8" } else if(n == 2) { "i16" } else if(n == 4) { "i32" } else if(n == 8) { "i64" } else { "i128" } }
-fn val_ty(p: &Program, l: usize) -> &'static str { if(wide(p, l)) { "i128" } else { "i64" } }
+fn val_ty(p: &Program, l: usize) -> &'static str { match(p.lays[l]) { Lay::Int(n, sg) => if(8 < n or { n == 8 and { not(sg) } }) { "i128" } else { "i64" }, _ => "i64" } }
 fn pair_ty() -> &'static str { "{ptr, i64}" }
 fn is_addr(p: &Program, l: usize) -> Bool {
-    match(p.lays[l]) {
-        Lay::Addr => true, Lay::Pointer => true,
-        Lay::Fields(_, fs) => fs.len == 1 and { let (o, x) = p.lay_fields[fs.start]; o == 0 and { is_pointer(p, x) } },
-        _ => false
-    }
+    match(p.lays[l]) { Lay::Addr => true, Lay::Pointer => true, Lay::Fields(_, fs) => fs.len == 1 and { let (o, x) = p.lay_fields[fs.start]; o == 0 and { is_pointer(p, x) } }, _ => false }
 }
-fn is_zero_lay(p: &Program, l: usize) -> Bool {
-    match(p.lays[l]) { Lay::Nothing => true, Lay::Fields(_, fs) => all_of(fs.len) { k => is_zero_lay(p, p.lay_fields[fs.start + k].1) }, _ => false }
-}
+fn is_zero_lay(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Nothing => true, Lay::Fields(_, fs) => all_of(fs.len) { k => is_zero_lay(p, p.lay_fields[fs.start + k].1) }, _ => false } }
 fn is_enum_tag_lay(p: &Program, l: usize) -> Bool {
-    match(p.lays[l]) {
-        Lay::Tagged(cs) => cs.len >= 2 and { cs.len <= 256 } and { all_of(cs.len) { k => let fs = p.lay_ctors[cs.start + k].1; all_of(fs.len) { j => is_zero_lay(p, p.lay_fields[fs.start + j].1) } } },
-        _ => false
-    }
+    match(p.lays[l]) { Lay::Tagged(cs) => cs.len >= 2 and { cs.len <= 256 } and { all_of(cs.len) { k => let fs = p.lay_ctors[cs.start + k].1; all_of(fs.len) { j => is_zero_lay(p, p.lay_fields[fs.start + j].1) } } }, _ => false }
 }
 fn scalar_ty(p: &Program, l: usize) -> &'static str {
     match(p.lays[l]) {
@@ -246,10 +231,11 @@ fn spread_arg(s: &mut St, p: &Program, l: Laid, a: String) -> String {
 
 // ---------------------------------------------------------------- reading and writing slots
 
-fn fn_sym(g: &Prog, fi: usize) -> String { if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { ir_fmt(("@", &g.fn_syms[fi])) } else { ir_fmt(("@f", fi)) } }
+fn sym_at(syms: &Vec<String>, i: usize, fb: &str) -> String { if(i < syms.len() and { not(syms[i].is_empty()) }) { ir_fmt(("@", &syms[i])) } else { ir_fmt((fb, i)) } }
+fn fn_sym(g: &Prog, fi: usize) -> String { sym_at(&g.fn_syms, fi, "@f") }
 fn fn_sym_bare<'a>(g: &'a Prog, fi: usize) -> &'a str { if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { g.fn_syms[fi].as_str() } else { "" } }
-fn desc_of(_s: &mut St, _p: &Program, g: &Prog, l: usize) -> String { if(l < g.desc_syms.len() and { not(g.desc_syms[l].is_empty()) }) { ir_fmt(("@", &g.desc_syms[l])) } else { ir_fmt(("@desc", l)) } }
-fn stat_sym(g: &Prog, k: usize) -> String { if(k < g.stat_syms.len() and { not(g.stat_syms[k].is_empty()) }) { ir_fmt(("@", &g.stat_syms[k])) } else { ir_fmt(("@static", k)) } }
+fn desc_of(_s: &mut St, _p: &Program, g: &Prog, l: usize) -> String { sym_at(&g.desc_syms, l, "@desc") }
+fn stat_sym(g: &Prog, k: usize) -> String { sym_at(&g.stat_syms, k, "@static") }
 fn at(s: &mut St, base: &str, off: usize) -> String { if(off == 0) { String::from(base) } else { ir_bind(s, ("getelementptr inbounds i8, ptr ", base, ", i64 ", off)) } }
 fn width_of(ty: &str) -> usize { if(ty == "i64") { 64 } else if(ty == "i8") { 8 } else if(ty == "i32") { 32 } else if(ty == "i128") { 128 } else if(ty == "i16") { 16 } else if(ty == "i1") { 1 } else { 0 } }
 fn conv(s: &mut St, v: String, bits: usize, signed: Bool, want: &str) -> String {
@@ -307,56 +293,28 @@ fn slot_key(s: &str) -> u128 {
         int_or(int_shl(1u128, 125u128), int_or(int_shl(lo1, 62u128), lo2))
     }
 }
-fn defer_alloca(s: &mut St, name: String, sz: usize, al: usize) -> String {
-    HashMap::insert(&mut s.f.pending_allocs, slot_key(name.as_str()), (sz, al));
-    name
-}
+fn defer_alloca(s: &mut St, name: String, sz: usize, al: usize) -> String { HashMap::insert(&mut s.f.pending_allocs, slot_key(name.as_str()), (sz, al)); name }
 fn lazy_slot(s: &mut St, l: Laid, pre: &str) -> String { defer_alloca(s, fresh(s, pre), l.size, l.align) }
 fn ensure_alloc(s: &mut St, slot: &str) {
-    when(HashMap::len(&s.f.pending_allocs) > 0) {
-        let k = slot_key(slot);
-        when(HashMap::remove(&mut s.f.pending_allocs, &k)) { (sz, al) => alloca_named(s, slot, sz, al) }
-    }
+    when(HashMap::len(&s.f.pending_allocs) > 0) { when(HashMap::remove(&mut s.f.pending_allocs, &slot_key(slot))) { (sz, al) => alloca_named(s, slot, sz, al) } }
 }
-fn ssa_ty_kind(ty: &str) -> usize {
-    if(ty == "i64") { 8 } else if(ty == "ptr") { 99 } else if(ty == "i8") { 1 }
-    else if(ty == "i32") { 4 } else if(ty == "i16") { 2 } else if(ty == "i128") { 16 }
-    else { 0 }
-}
-fn kind_to_ty(k: usize) -> &'static str {
-    if(k == 8) { "i64" } else if(k == 99) { "ptr" } else if(k == 1) { "i8" }
-    else if(k == 4) { "i32" } else if(k == 2) { "i16" } else { "i128" }
-}
-fn bind_ssa(s: &mut St, slot: &str, val: String, kind: usize) {
-    HashMap::insert(&mut s.f.slot_vals, slot_key(slot), (val, kind)); ()
-}
+fn ssa_ty_kind(ty: &str) -> usize { if(ty == "i64") { 8 } else if(ty == "ptr") { 99 } else if(ty == "i8") { 1 } else if(ty == "i32") { 4 } else if(ty == "i16") { 2 } else if(ty == "i128") { 16 } else { 0 } }
+fn kind_to_ty(k: usize) -> &'static str { if(k == 8) { "i64" } else if(k == 99) { "ptr" } else if(k == 1) { "i8" } else if(k == 4) { "i32" } else if(k == 2) { "i16" } else { "i128" } }
+fn bind_ssa(s: &mut St, slot: &str, val: String, kind: usize) { HashMap::insert(&mut s.f.slot_vals, slot_key(slot), (val, kind)); () }
 fn get_ssa(s: &St, slot: &str) -> Option<(String, usize)> {
-    if(HashMap::len(&s.f.slot_vals) == 0) { None } else {
-        let k = slot_key(slot);
-        match(HashMap::get(&s.f.slot_vals, &k)) { Some(sv) => Some((clone(&sv.0), sv.1)), None => None }
-    }
-}
-fn int_lit_ssa(iv: i128, k: usize) -> Option<String> {
-    if(k == 1) { Some(is(((iv % 256i128) + 256i128) % 256i128)) }
-    else if(k == 2) { Some(is(((iv % 65536i128) + 65536i128) % 65536i128)) }
-    else if(k == 4) { Some(is(((iv % 4294967296i128) + 4294967296i128) % 4294967296i128)) }
-    else if(k == 8) { if(iv >= -9223372036854775808i128 and { iv <= 18446744073709551615i128 }) { Some(is(iv)) } else { None } }
-    else if(k == 16) { Some(is(iv)) }
-    else { None }
+    if(HashMap::len(&s.f.slot_vals) == 0) { None } else { match(HashMap::get(&s.f.slot_vals, &slot_key(slot))) { Some(sv) => Some((clone(&sv.0), sv.1)), None => None } }
 }
 fn bind_int_ssa(s: &mut St, p: &Program, slot: &str, l: usize, v: &str, ty: &str) {
-    match(conv_int_val(s, p, l, v, ty)) {
-        Some((r, k)) => bind_ssa(s, slot, r, k),
-        None => ensure_alloc(s, slot); store_int(s, p, slot, l, v, ty)
-    }
+    match(conv_int_val(s, p, l, v, ty)) { Some((r, k)) => bind_ssa(s, slot, r, k), None => ensure_alloc(s, slot); store_int(s, p, slot, l, v, ty) }
 }
 fn bind_int_lit_ssa(s: &mut St, slot: &str, k: usize, iv: i128) -> Bool {
-    if(k == 99) { bind_ssa(s, slot, ir_fmt(("inttoptr (i64 ", iv, " to ptr)")), 99); true }
-    else { match(int_lit_ssa(iv, k)) { Some(lit) => bind_ssa(s, slot, lit, k); true, None => false } }
+    let lit = if(k == 99) { Some(ir_fmt(("inttoptr (i64 ", iv, " to ptr)"))) }
+        else if(k == 1 or { k == 2 } or { k == 4 }) { let m = if(k == 1) { 256i128 } else if(k == 2) { 65536i128 } else { 4294967296i128 }; Some(is(((iv % m) + m) % m)) }
+        else if(k == 16 or { k == 8 and { iv >= -9223372036854775808i128 } and { iv <= 18446744073709551615i128 } }) { Some(is(iv)) } else { None };
+    match(lit) { Some(v) => bind_ssa(s, slot, v, k); true, None => false }
 }
 fn load_scalar_var(s: &mut St, f: &Frame, i: usize, want_ty: &str) -> String {
-    let raw_sl = f_slot_raw(s, f, i);
-    match(get_ssa(s, raw_sl.as_str())) {
+    match(get_ssa(s, f_slot_raw(s, f, i).as_str())) {
         Some((val, kind)) =>
             if(kind_to_ty(kind) == want_ty) { val }
             else if(kind == 8 and { want_ty == "ptr" }) { cast_op(s, "inttoptr", "i64", val.as_str(), "ptr") }
@@ -365,16 +323,9 @@ fn load_scalar_var(s: &mut St, f: &Frame, i: usize, want_ty: &str) -> String {
         None => let sl = f_slot(s, f, i); load_ty(s, want_ty, sl.as_str(), align_of(want_ty))
     }
 }
-fn unbox_var(s: &mut St, f: &Frame, v: usize) -> String {
-    let raw_sl = f_slot_raw(s, f, v);
-    match(get_ssa(s, raw_sl.as_str())) {
-        Some((val, kind)) => if(kind == 99) { val } else { let sl = f_slot(s, f, v); load_ptr(s, sl.as_str()) },
-        None => let sl = f_slot(s, f, v); load_ptr(s, sl.as_str())
-    }
-}
+fn unbox_var(s: &mut St, f: &Frame, v: usize) -> String { load_scalar_var(s, f, v, "ptr") }
 fn store_deferred_cap(s: &mut St, is_int: Bool, ik: usize, iv: i128, cap_slot: &str, l: Laid, dst: &str) {
-    if(is_int) { store_lit_kind(s, ik, iv, dst) }
-    else { match(get_ssa(s, cap_slot)) {
+    if(is_int) { store_lit_kind(s, ik, iv, dst) } else { match(get_ssa(s, cap_slot)) {
         Some((val, kind)) => let ty = kind_to_ty(kind); store_ty(s, ty, val.as_str(), dst, max1(min_u(l.align, align_of(ty)))),
         None => materialize_slot(s, cap_slot); copy_bytes(s, dst, cap_slot, l.size, l.align)
     } }
@@ -388,29 +339,15 @@ fn clone_deferred(s: &St, id: usize) -> DeferredEnv {
         cap_is_callable: copy_vec(&d.cap_is_callable)
     }
 }
-fn store_ptr_ssa(s: &mut St, p: &Program, q: &str, l: Laid, r: String) {
-    if(scalar_ty(p, l.lay) == "ptr") { bind_ssa(s, q, r, 99) } else { ensure_alloc(s, q); store_ptr(s, r.as_str(), q) }
-}
+fn store_ptr_ssa(s: &mut St, p: &Program, q: &str, l: Laid, r: String) { if(scalar_ty(p, l.lay) == "ptr") { bind_ssa(s, q, r, 99) } else { ensure_alloc(s, q); store_ptr(s, r.as_str(), q) } }
 fn path_steps(p: &Program, path: Span) -> Vec<(usize, usize)> { map_n(path.len) { k => (NO, p.nums[path.start + k]) } }
 fn store_addr_ssa(s: &mut St, p: &Program, slot: &str, l: Laid, a: &str) {
     if(is_int8(p, l.lay) or { scalar_ty(p, l.lay) == "ptr" }) { bind_ssa(s, slot, String::from(a), 99) }
     else { let x = addr_int(s, a); bind_int_ssa(s, p, slot, l.lay, x.as_str(), "i64") }
 }
-
 fn wrong(s: &mut St) { ir(s, "call void @glo3_wrong()"); ir(s, "unreachable") }
-
-fn check(s: &mut St, cond: &str) {
-    let ok = fresh_label(s, "ok");
-    let bad = fresh_label(s, "bad");
-    emit_cbr(s, cond, ok.as_str(), bad.as_str());
-    ir_label(s, bad.as_str()); wrong(s);
-    ir_label(s, ok.as_str())
-}
-
-fn load_tag(s: &mut St, q: &str, n: usize) -> String {
-    if(0 < n and { n < 256 }) { ir_bind(s, ("load i8, ptr ", q, ", align 1, !range !{i8 0, i8 ", n, "}")) }
-    else { load_ty(s, "i8", q, 1) }
-}
+fn check(s: &mut St, cond: &str) { let (ok, bad) = (fresh_label(s, "ok"), fresh_label(s, "bad")); emit_cbr(s, cond, ok.as_str(), bad.as_str()); ir_label(s, bad.as_str()); wrong(s); ir_label(s, ok.as_str()) }
+fn load_tag(s: &mut St, q: &str, n: usize) -> String { if(0 < n and { n < 256 }) { ir_bind(s, ("load i8, ptr ", q, ", align 1, !range !{i8 0, i8 ", n, "}")) } else { load_ty(s, "i8", q, 1) } }
 
 // ---------------------------------------------------------------- a clause's frame
 
@@ -458,11 +395,8 @@ fn materialize_deferred_env(s: &mut St, id: usize) -> String {
             when(d.cap_is_callable[k]) {
                 when(find_idx(d.cap_known.len()) { zi => d.cap_known[zi].0 == k and { d.cap_known[zi].1 < LABEL_BASE } }) { zi =>
                     let e = &d.cap_known[zi];
-                    let (kf_sym, kenv) = (clone(&e.3), clone(&e.2));
-                    let real_kenv = materialize_env(s, kenv);
-                    store_ptr(s, kf_sym.as_str(), a.as_str());
-                    store_ptr_at(s, real_kenv.as_str(), a.as_str(), 8);
-                    done = true
+                    let (kf_sym, real_kenv) = (clone(&e.3), materialize_env(s, clone(&e.2)));
+                    store_clo(s, kf_sym.as_str(), real_kenv.as_str(), a.as_str()); done = true
                 }
             };
             when(not(done)) { store_deferred_cap(s, d.cap_ints[k].0, d.cap_int_tys[k], d.cap_ints[k].1, d.cap_slots[k].as_str(), l, a.as_str()) }
@@ -475,63 +409,46 @@ fn materialize_env(s: &mut St, env: String) -> String {
     else { materialize_slot(s, env.as_str()); env }
 }
 
-fn defer_code_store(s: &mut St, owner: &str, dst: &str, sym: &str) {
-    let off = s.f.lines.len();
-    HashMap::push_at(&mut s.f.deferred_stores, slot_key(owner), (off, String::from(dst), String::from(sym)))
+fn defer_code_store(s: &mut St, owner: &str, dst: &str, sym: &str) { let off = s.f.lines.len(); HashMap::push_at(&mut s.f.deferred_stores, slot_key(owner), (off, String::from(dst), String::from(sym))) }
+fn link_slot_dep(s: &mut St, from: &str, to: &str) {
+    when(from != to and { HashMap::len(&s.f.deferred_stores) > 0 or { HashMap::len(&s.f.slot_deferred) > 0 } }) {
+        let tk = slot_key(to);
+        when(HashMap::contains_key(&s.f.deferred_stores, &tk) or { HashMap::contains_key(&s.f.slot_deps, &tk) } or { HashMap::contains_key(&s.f.slot_deferred, &tk) }) {
+            HashMap::push_at(&mut s.f.slot_deps, slot_key(from), tk)
+        }
+    }
 }
-fn has_pending_slot(s: &St, slot: &str) -> Bool {
-    (HashMap::len(&s.f.deferred_stores) > 0 or { HashMap::len(&s.f.slot_deferred) > 0 })
-        and { let k = slot_key(slot); HashMap::contains_key(&s.f.deferred_stores, &k) or { HashMap::contains_key(&s.f.slot_deps, &k) } or { HashMap::contains_key(&s.f.slot_deferred, &k) } }
-}
-fn link_slot_dep(s: &mut St, from: &str, to: &str) { when(from != to and { has_pending_slot(s, to) }) { HashMap::push_at(&mut s.f.slot_deps, slot_key(from), slot_key(to)) } }
 fn materialize_slot(s: &mut St, slot: &str) {
     ensure_alloc(s, slot);
     let k0 = slot_key(slot);
-    when(HashMap::len(&s.f.slot_vals) > 0) {
-        when(HashMap::get(&s.f.slot_vals, &k0)) { sv =>
-            let (val, kind) = (clone(&sv.0), sv.1);
-            let ty = kind_to_ty(kind);
-            store_ty(s, ty, val.as_str(), slot, align_of(ty))
-        }
-    };
-    when(HashMap::len(&s.f.slot_deferred) > 0) {
-        when(HashMap::get(&s.f.slot_deferred, &k0)) { idr =>
-            let id = *idr;
-            let fun_sym = clone(&s.f.deferred_envs[id].fun_sym);
-            let real_env = materialize_deferred_env(s, id);
-            store_ptr(s, fun_sym.as_str(), slot);
-            store_ptr_at(s, real_env.as_str(), slot, 8)
-        }
-    };
+    when(HashMap::len(&s.f.slot_vals) > 0) { when(HashMap::get(&s.f.slot_vals, &k0)) { sv =>
+        let ((val, kind), ty) = ((clone(&sv.0), sv.1), kind_to_ty(sv.1)); store_ty(s, ty, val.as_str(), slot, align_of(ty))
+    } };
+    when(HashMap::len(&s.f.slot_deferred) > 0) { when(HashMap::get(&s.f.slot_deferred, &k0)) { idr =>
+        let id = *idr; let fun_sym = clone(&s.f.deferred_envs[id].fun_sym);
+        let real_env = materialize_deferred_env(s, id); store_clo(s, fun_sym.as_str(), real_env.as_str(), slot)
+    } };
     when(HashMap::len(&s.f.deferred_stores) > 0 and { HashMap::contains_key(&s.f.deferred_stores, &k0) or { HashMap::contains_key(&s.f.slot_deps, &k0) } }) {
         let mut work = vec1(k0);
         while({ work.len() > 0 }) {
             let cur = Vec::pop(&mut work) else { 0u128 };
-            when(HashMap::remove(&mut s.f.deferred_stores, &cur)) { stores =>
-                for_n(stores.len()) { i => let e = &stores[i]; Vec::push(&mut s.f.patches, (e.0, clone(&e.1), clone(&e.2))) }
-            };
+            when(HashMap::remove(&mut s.f.deferred_stores, &cur)) { stores => for_n(stores.len()) { i => let e = &stores[i]; Vec::push(&mut s.f.patches, (e.0, clone(&e.1), clone(&e.2))) } };
             when(HashMap::remove(&mut s.f.slot_deps, &cur)) { deps => for_n(deps.len()) { i => Vec::push(&mut work, deps[i]) } }
         }
     }
 }
 fn apply_patches(lines: String, mut patches: Vec<(usize, String, String)>) -> String {
     if(patches.len() == 0) { lines } else {
-        // Insertion-sort tiny patch list by byte offset (stable).
-        for_range(1, patches.len()) { i =>
-            let mut j = i;
-            while({ j > 0 and { patches[j - 1].0 > patches[j].0 } }) { Vec::swap(&mut patches, j - 1, j); j = j - 1 }
-        };
+        for_range(1, patches.len()) { i => let mut j = i; while({ j > 0 and { patches[j - 1].0 > patches[j].0 } }) { Vec::swap(&mut patches, j - 1, j); j = j - 1 } };
         let (src, mut out, mut pos) = (lines.as_str(), String::with_capacity(lines.len() + patches.len() * 48), 0);
         for_n(patches.len()) { k =>
             let off = patches[k].0;
             when(off <= src.len() and { off >= pos }) {
                 out.push_str(src.slice(pos, off));
-                push_parts(&mut out, ("  store ptr ", patches[k].2.as_str(), ", ptr ", patches[k].1.as_str(), ", align 8\n"));
-                pos = off
+                push_parts(&mut out, ("  store ptr ", patches[k].2.as_str(), ", ptr ", patches[k].1.as_str(), ", align 8\n")); pos = off
             }
         };
-        out.push_str(src.slice(pos, src.len()));
-        out
+        out.push_str(src.slice(pos, src.len())); out
     }
 }
 fn f_slot_raw(s: &mut St, f: &Frame, i: usize) -> String { if(i < f.slots.len()) { clone(&f.slots[i]) } else { fail(s, ir_fmt(("local ", i, " has no slot"))); String::from("%none") } }
@@ -568,18 +485,10 @@ fn int_atom(s: &mut St, p: &Program, f: &Frame, a: Atom, want: &str) -> String {
     match(a) {
         Atom::Int(n) => is(n),
         Atom::Var(i) =>
-            let (raw_sl, l) = (f_slot_raw(s, f, i), f_lay(s, p, f, i).lay);
-            match(get_ssa(s, raw_sl.as_str())) {
-                Some((val, kind)) =>
-                    if(kind == 99) {
-                        let raw = cast_op(s, "ptrtoint", "ptr", val.as_str(), "i64");
-                        conv(s, raw, 64, false, want)
-                    } else {
-                        match(lay_int(p, l)) {
-                            Some((n, sg)) => conv(s, val, 8 * n, sg, want),
-                            None => let q = f_slot(s, f, i); load_int(s, p, q.as_str(), l, want)
-                        }
-                    },
+            let l = f_lay(s, p, f, i).lay;
+            match(get_ssa(s, f_slot_raw(s, f, i).as_str())) {
+                Some((val, 99)) => let raw = cast_op(s, "ptrtoint", "ptr", val.as_str(), "i64"); conv(s, raw, 64, false, want),
+                Some((val, _)) => match(lay_int(p, l)) { Some((n, sg)) => conv(s, val, 8 * n, sg, want), None => let q = f_slot(s, f, i); load_int(s, p, q.as_str(), l, want) },
                 None => let q = f_slot(s, f, i); load_int(s, p, q.as_str(), l, want)
             }
     }
@@ -792,7 +701,6 @@ fn of_f64(s: &mut St, v: &str) -> String { cast_op(s, "bitcast", "double", v, "i
 fn of_f32(s: &mut St, v: &str) -> String { let i = cast_op(s, "bitcast", "float", v, "i32"); cast_op(s, "zext", "i32", i.as_str(), "i64") }
 fn fty(w: i128) -> &'static str { if(w == 64i128) { "double" } else { "float" } }
 fn width_ty(w: i128) -> &'static str { int_ty(width_abs(w) / 8) }
-fn pow2s(n: usize) -> u128 { let mut m = 1u128; for_n(n) { _ => m = m * 2u128 }; m }
 fn float_of(s: &mut St, p: &Program, f: &Frame, a: Atom, w: i128) -> String { let ty = width_ty(w); let x = int_atom(s, p, f, a, ty); cast_op(s, "bitcast", ty, x.as_str(), fty(w)) }
 fn held_float(s: &mut St, w: i128, fl: String) -> (String, &'static str) { let ty = width_ty(w); (cast_op(s, "bitcast", fty(w), fl.as_str(), ty), ty) }
 fn two(s: &mut St, p: &Program, f: &Frame, args: Span, ty: &str) -> (String, String) {
@@ -835,10 +743,10 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (String, &'s
                 let (sty, dty, sw, dw, ss, ds) = (width_ty(src), width_ty(dst), width_abs(src), width_abs(dst), src >= 0i128, dst >= 0i128);
                 let (x, sb, db, mut tests) = (int_atom(s, p, f, p.atoms[args.start], sty), if(ss) { sw - 1 } else { sw }, if(ds) { dw - 1 } else { dw }, Vec::new());
                 when(ss and { not(ds) or { sw > dw } }) {
-                    let lo = if(not(ds)) { String::from("0") } else { ir_fmt(("-", pow2s(dw - 1))) };
+                    let lo = if(not(ds)) { String::from("0") } else { ir_fmt(("-", pow2u(dw - 1))) };
                     Vec::push(&mut tests, icmp(s, if(ss) { "sge" } else { "uge" }, sty, x.as_str(), lo.as_str()))
                 };
-                when(db < sb) { let hi = ir_fmt(pow2s(db) - 1u128); Vec::push(&mut tests, icmp(s, if(ss) { "sle" } else { "ule" }, sty, x.as_str(), hi.as_str())) };
+                when(db < sb) { let hi = ir_fmt(pow2u(db) - 1u128); Vec::push(&mut tests, icmp(s, if(ss) { "sle" } else { "ule" }, sty, x.as_str(), hi.as_str())) };
                 if(tests.len() == 1) { check(s, tests[0].as_str()) } else when(tests.len() == 2) { let c = bin_op(s, "and", "i1", tests[0].as_str(), tests[1].as_str()); check(s, c.as_str()) };
                 (if(dw == sw) { x } else { cast_op(s, if(dw < sw) { "trunc" } else if(ss) { "sext" } else { "zext" }, sty, x.as_str(), dty) }, dty)
             },
@@ -895,40 +803,35 @@ fn f64_rt(s: &mut St, p: &Program, f: &Frame, args: Span, code: usize) -> (Strin
 
 // ---------------------------------------------------------------- tests and patterns
 
+fn dead_br(s: &mut St, fl: &str) { ir_br(s, fl); let ok = fresh_label(s, "dead"); ir_label(s, ok.as_str()) }
+
 fn test_ctor(s: &mut St, p: &Program, f: &Frame, v: usize, path: &Vec<(usize, usize)>, tag: usize, fl: &str) {
     let lv = f_lay(s, p, f, v);
     if(path.len() == 0 and { is_enum_tag_lay(p, lv.lay) }) {
         match(p.lays[lv.lay]) {
             Lay::Tagged(cs) =>
                 let found = find_ctor_ix(p, cs, tag);
-                if(found == NO) { ir_br(s, fl); let ok = fresh_label(s, "dead"); ir_label(s, ok.as_str()) }
+                if(found == NO) { dead_br(s, fl) }
                 else { let b = load_scalar_var(s, f, v, "i8"); let c = ir_bind(s, ("icmp eq i8 ", &b, ", ", found)); guard_ir(s, c.as_str(), "is", fl) },
             _ => ()
         }
     } else {
         let (q, l, boxed) = if(path.len() == 0) {
-            match(p.lays[lv.lay]) {
-                Lay::Boxed(k) => (unbox_var(s, f, v), box_laid(s, p, k).lay, true),
-                _ => (f_slot(s, f, v), lv.lay, false)
-            }
+            match(p.lays[lv.lay]) { Lay::Boxed(k) => (unbox_var(s, f, v), box_laid(s, p, k).lay, true), _ => (f_slot(s, f, v), lv.lay, false) }
         } else {
             let (q0, l0) = follow_var(s, p, f, v, path);
             match(p.lays[l0]) { Lay::Boxed(k) => (load_ptr(s, q0.as_str()), box_laid(s, p, k).lay, true), _ => (q0, l0, false) }
         };
         let z = if(boxed) { null_ctor(p, l) } else { NO };
         match(p.lays[l]) {
-            Lay::Fields(t, _) => when(t != tag) { ir_br(s, fl); let ok = fresh_label(s, "dead"); ir_label(s, ok.as_str()) },
+            Lay::Fields(t, _) => when(t != tag) { dead_br(s, fl) },
             Lay::Tagged(cs) =>
                 let found = find_ctor_ix(p, cs, tag);
-                if(found == NO) { ir_br(s, fl); let ok = fresh_label(s, "dead"); ir_label(s, ok.as_str()) }
-                else if(z != NO and { found == z or { cs.len == 2 } }) {
-                    let c = icmp(s, if(found == z) { "eq" } else { "ne" }, "ptr", q.as_str(), "null");
-                    guard_ir(s, c.as_str(), "is", fl)
-                } else {
-                    when(z != NO) { let c = icmp(s, "ne", "ptr", q.as_str(), "null"); guard_ir(s, c.as_str(), "block", fl) };
-                    let b = load_tag(s, q.as_str(), cs.len);
-                    let c = ir_bind(s, ("icmp eq i8 ", &b, ", ", found));
-                    guard_ir(s, c.as_str(), "is", fl)
+                if(found == NO) { dead_br(s, fl) }
+                else if(z != NO and { found == z or { cs.len == 2 } }) { guard_ir(s, icmp(s, if(found == z) { "eq" } else { "ne" }, "ptr", q.as_str(), "null").as_str(), "is", fl) }
+                else {
+                    when(z != NO) { guard_ir(s, icmp(s, "ne", "ptr", q.as_str(), "null").as_str(), "block", fl) };
+                    let b = load_tag(s, q.as_str(), cs.len); guard_ir(s, ir_bind(s, ("icmp eq i8 ", &b, ", ", found)).as_str(), "is", fl)
                 },
             _ => fail(s, String::from("a constructor asked of another layout"))
         }
@@ -1020,8 +923,8 @@ fn arg_lays(s: &mut St, p: &Program, g: &Prog, f: &Frame, args: &Vec<Atom>) -> V
 fn callee(s: &mut St, g: &Prog, f: &Frame, a: Atom) -> (usize, String, String) {
     match(a) {
         Atom::Var(i) => match(known_of(f, i)) {
-            Some((fun, env)) => let real_env = materialize_env(s, env); (fun, fn_sym(g, fun), real_env),
-            None => let sl = f_slot(s, f, i); (NO, load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8))
+            Some((fun, env)) => (fun, fn_sym(g, fun), materialize_env(s, env)),
+            None => let (c, e) = load_clo(s, f_slot(s, f, i).as_str()); (NO, c, e)
         },
         Atom::Int(_) => fail(s, String::from("a number called")); (NO, String::from("null"), String::from("null"))
     }
@@ -1053,7 +956,6 @@ fn call_with_args(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, lays: 
 }
 
 fn status_of(s: &mut St, p: &Program, r: Laid, res: &str) -> String { if(scalar_ty(p, r.lay).is_empty()) { String::from(res) } else { extract_val(s, ret_ty(p, r), res, 0) } }
-fn value_of(s: &mut St, p: &Program, r: Laid, res: &str) -> String { if(scalar_ty(p, r.lay).is_empty()) { String::new() } else { extract_val(s, ret_ty(p, r), res, 1) } }
 fn unwind_if(s: &mut St, st: &str) { let (ok, to) = (fresh_label(s, "on"), clone(&s.f.unwind_to)); emit_cbr(s, st, to.as_str(), ok.as_str()); ir_label(s, ok.as_str()) }
 fn gives_of(p: &Program, f: &Frame, fa: Atom, res: Laid) -> Laid {
     match(fa) { Atom::Var(i) => match(HashMap::get(&f.known, &i)) { Some(kn) => sig_ret_or(p, kn.0, res), None => res }, _ => res }
@@ -1081,7 +983,7 @@ fn on_heap(s: &mut St, c: &str, env: &str) -> String {
 }
 fn release_slot(s: &mut St, sl: &str, c: &str) {
     when(c != "false") {
-        let (code, env) = (load_ptr(s, sl), load_ptr_at(s, sl, 8));
+        let (code, env) = load_clo(s, sl);
         let cond = on_heap(s, c, env.as_str());
         release_if(s, cond.as_str(), ir_fmt(("call fastcc void @glo3_release(ptr ", &code, ", ptr ", &env, ")")))
     }
@@ -1132,13 +1034,11 @@ fn call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, args: &Vec<Atom>
     }
 }
 
-fn store_given(s: &mut St, p: &Program, q: &str, l: Laid, v: &str) { let t = scalar_ty(p, l.lay); when(not(t.is_empty())) { ensure_alloc(s, q); store_ty(s, t, v, q, align_of(t)) } }
 fn store_given_raw_into(s: &mut St, p: &Program, r: Laid, raw: &str, q: &str, l: Laid, ssa_dst: Bool) {
-    let v = value_of(s, p, r, raw);
-    when(not(v.is_empty())) {
-        let (rt, lt) = (scalar_ty(p, r.lay), scalar_ty(p, l.lay));
-        let k = if(ssa_dst and { rt == lt }) { ssa_ty_kind(lt) } else { 0 };
-        if(k != 0) { bind_ssa(s, q, v, k) } else { store_given(s, p, q, l, v.as_str()) }
+    let (rt, lt) = (scalar_ty(p, r.lay), scalar_ty(p, l.lay));
+    when(not(rt.is_empty()) and { not(lt.is_empty()) }) {
+        let (v, k) = (extract_val(s, ret_ty(p, r), raw, 1), if(ssa_dst and { rt == lt }) { ssa_ty_kind(lt) } else { 0 });
+        if(k != 0) { bind_ssa(s, q, v, k) } else { ensure_alloc(s, q); store_ty(s, lt, v.as_str(), q, align_of(lt)) }
     }
 }
 fn store_given_raw(s: &mut St, p: &Program, r: Laid, raw: &str, q: &str, l: Laid) { store_given_raw_into(s, p, r, raw, q, l, false) }
@@ -1194,20 +1094,15 @@ fn addr_of(s: &mut St, p: &Program, f: &Frame, a: Atom) -> String {
 }
 fn addr_int(s: &mut St, q: &str) -> String { cast_op(s, "ptrtoint", "ptr", q, "i64") }
 
-fn tag_of(s: &mut St, p: &Program, q: &str, l: usize) -> String {
-    match(p.lays[l]) {
+fn tag_of(s: &mut St, p: &Program, q0: &str, l0: usize) -> String {
+    let (q, l) = match(p.lays[l0]) {
         Lay::Boxed(k) =>
-            let (bl, u) = (box_laid(s, p, k), load_ptr(s, q));
-            let z = null_ctor(p, bl.lay);
-            match(p.lays[bl.lay]) {
-                Lay::Tagged(cs) => if(z != NO) { let b = box_tag(s, u.as_str(), cs, z); of_byte(s, p, cs, b.as_str()) } else { tag_of2(s, p, u.as_str(), bl.lay) },
-                _ => tag_of2(s, p, u.as_str(), bl.lay)
-            },
-        _ => tag_of2(s, p, q, l)
-    }
-}
-fn tag_of2(s: &mut St, p: &Program, q: &str, l: usize) -> String {
-    match(p.lays[l]) { Lay::Fields(t, _) => ns(t), Lay::Tagged(cs) => let b = load_tag(s, q, cs.len); of_byte(s, p, cs, b.as_str()), _ => String::from("-1") }
+            let (bl, u) = (box_laid(s, p, k), load_ptr(s, q0)); let z = null_ctor(p, bl.lay);
+            when(z != NO) { match(p.lays[bl.lay]) { Lay::Tagged(cs) => return(of_byte(s, p, cs, box_tag(s, u.as_str(), cs, z).as_str()), @tag_of), _ => () } };
+            (u, bl.lay),
+        _ => (String::from(q0), l0)
+    };
+    match(p.lays[l]) { Lay::Fields(t, _) => ns(t), Lay::Tagged(cs) => let b = load_tag(s, q.as_str(), cs.len); of_byte(s, p, cs, b.as_str()), _ => String::from("-1") }
 }
 fn of_byte(s: &mut St, p: &Program, cs: Span, b: &str) -> String {
     let first = if(cs.len > 0) { p.lay_ctors[cs.start].0 } else { 0 };
@@ -1259,14 +1154,13 @@ fn held_at(s: &mut St, p: &Program, g: &Prog, f: &Frame, a: Atom) -> (String, us
 
 fn ord_name(kind: usize, o0: usize) -> &'static str {
     let o = if((kind == 0 or { kind == 7 }) and { o0 == 2 or { o0 == 3 } }) { o0 - 2 } else if(kind == 1 and { o0 == 1 or { o0 == 3 } }) { o0 - 1 } else { o0 };
-    if(o == 0) { "monotonic" } else if(o == 1) { "acquire" } else if(o == 2) { "release" } else if(o == 3) { "acq_rel" } else { "seq_cst" }
+    let t = ["monotonic", "acquire", "release", "acq_rel", "seq_cst"]; if(o < 5) { t[o] } else { "seq_cst" }
 }
 fn atomic_ty(p: &Program, l: usize) -> (&'static str, usize) { match(p.lays[l]) { Lay::Int(n, _) => (int_ty(n), n), _ => ("ptr", 8) } }
 fn atomic_val(s: &mut St, p: &Program, f: &Frame, a: Atom, ty: &str) -> String { if(ty == "ptr") { ref_of(s, f, a) } else { int_atom(s, p, f, a, ty) } }
 fn atomic_put(s: &mut St, p: &Program, q: &str, l: usize, v: &str, ty: &str) { if(ty == "ptr" or { ty == "i64" }) { store_ty(s, ty, v, q, 8) } else { store_int(s, p, q, l, v, ty) } }
 fn atomic_rmw_name(i: usize) -> &'static str {
-    if(i == 0) { "xchg" } else if(i == 1) { "add" } else if(i == 2) { "sub" } else if(i == 3) { "and" } else if(i == 4) { "or" }
-    else if(i == 5) { "xor" } else if(i == 6) { "max" } else if(i == 7) { "min" } else if(i == 8) { "umax" } else { "umin" }
+    let t = ["xchg", "add", "sub", "and", "or", "xor", "max", "min", "umax", "umin"]; if(i < 10) { t[i] } else { "umin" }
 }
 fn with_ord<F>(s: &mut St, p: &Program, f: &Frame, a: Atom, body: F) where F: for<'a> Fn<(&'a mut St, usize), Output = ()> {
     match(a) {
@@ -1496,7 +1390,7 @@ fn foreign(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l: Lai
 
 fn once_callable(s: &mut St, g: &Prog, f: &Frame, fa: Atom) -> (String, String) {
     match(fa) {
-        Atom::Var(v) => let sl = f_slot(s, f, v); let (code, env0) = (load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8)); (code, if(g.rel.on) { consume_env(s, env0.as_str(), "true") } else { env0 }),
+        Atom::Var(v) => let (code, env0) = load_clo(s, f_slot(s, f, v).as_str()); (code, if(g.rel.on) { consume_env(s, env0.as_str(), "true") } else { env0 }),
         Atom::Int(_) => fail(s, String::from("a number given to the runtime as a callable")); (String::from("null"), String::from("null"))
     }
 }
@@ -1650,7 +1544,6 @@ fn free_reused(slots: &Vec<String>, lines: String) -> String {
 
 // ---------------------------------------------------------------- a clause's computation
 
-fn int_laid(g: &Prog) -> Laid { laid(g.int8, 8, 8) }
 fn unit_laid(g: &Prog) -> Laid { laid(g.unit, 0, 1) }
 fn callable_laid(g: &Prog) -> Laid { laid(g.callable, 16, 8) }
 fn nothing_laid(g: &Prog, size: usize, align: usize) -> Laid { laid(g.nothing, size, align) }
@@ -1661,46 +1554,31 @@ fn bind_place_to_slot(s: &mut St, p: &Program, f: &Frame, dst: &str, dl: Laid, v
         let k = ssa_ty_kind(scalar_ty(p, dl.lay));
         if(k != 0) {
             let mut hit = false;
-            when(st.len() == 0) {
-                let raw_sl = f_slot_raw(s, f, v);
-                when(get_ssa(s, raw_sl.as_str())) { (val, sk) => when(sk == k) { bind_ssa(s, dst, val, k); hit = true } }
-            };
-            when(not(hit)) {
-                let ((src, _), ty) = (follow_var(s, p, f, v, st), kind_to_ty(k));
-                bind_ssa(s, dst, load_ty(s, ty, src.as_str(), max1(min_u(align, align_of(ty)))), k)
-            }
-        } else {
-            ensure_alloc(s, dst);
-            let (src, _) = follow_var(s, p, f, v, st);
-            copy_bytes(s, dst, src.as_str(), dl.size, align)
-        }
+            when(st.len() == 0) { when(get_ssa(s, f_slot_raw(s, f, v).as_str())) { (val, sk) => when(sk == k) { bind_ssa(s, dst, val, k); hit = true } } };
+            when(not(hit)) { let ((src, _), ty) = (follow_var(s, p, f, v, st), kind_to_ty(k)); bind_ssa(s, dst, load_ty(s, ty, src.as_str(), max1(min_u(align, align_of(ty)))), k) }
+        } else { ensure_alloc(s, dst); let (src, _) = follow_var(s, p, f, v, st); copy_bytes(s, dst, src.as_str(), dl.size, align) }
     }
 }
 fn bind_atom_to_slot(s: &mut St, p: &Program, f: &Frame, q: &str, l: Laid, a: Atom) {
     when(l.size > 0) {
         let k = ssa_ty_kind(scalar_ty(p, l.lay));
-        if(k != 0) {
-            match(a) {
-                Atom::Int(iv) => when(not(bind_int_lit_ssa(s, q, k, iv))) { put(s, p, f, q, l, a) },
-                Atom::Var(i) =>
-                    let (sl, raw_sl) = (f_lay(s, p, f, i), f_slot_raw(s, f, i));
-                    let same_w = match((lay_int(p, sl.lay), lay_int(p, l.lay))) { (Some((n, _)), Some((m, _))) => n == m, (None, None) => sl.lay == l.lay or { is_enum_tag_lay(p, sl.lay) and { is_enum_tag_lay(p, l.lay) } }, _ => false };
-                    if(same_w) {
-                        match(get_ssa(s, raw_sl.as_str())) {
-                            Some((val, sk)) =>
-                                if(sk == k or { sk == 99 and { k == 8 } }) { bind_ssa(s, q, val, sk) }
-                                else if(sk == 8 and { k == 99 }) { bind_ssa(s, q, cast_op(s, "inttoptr", "i64", val.as_str(), "ptr"), 99) }
-                                else { let (src, ty) = (f_slot(s, f, i), kind_to_ty(k)); bind_ssa(s, q, load_ty(s, ty, src.as_str(), max1(min_u(sl.align, align_of(ty)))), k) },
-                            None => let (src, ty) = (f_slot(s, f, i), kind_to_ty(k)); bind_ssa(s, q, load_ty(s, ty, src.as_str(), max1(min_u(sl.align, align_of(ty)))), k)
-                        }
-                    } else {
-                        match((lay_int(p, sl.lay), lay_int(p, l.lay))) {
-                            (Some(_), Some(_)) => let v = int_atom(s, p, f, a, "i128"); bind_int_ssa(s, p, q, l.lay, v.as_str(), "i128"),
-                            _ => put(s, p, f, q, l, a)
-                        }
-                    }
-            }
-        } else { put(s, p, f, q, l, a) }
+        if(k == 0) { put(s, p, f, q, l, a) } else { match(a) {
+            Atom::Int(iv) => when(not(bind_int_lit_ssa(s, q, k, iv))) { put(s, p, f, q, l, a) },
+            Atom::Var(i) =>
+                let (sl, raw_sl) = (f_lay(s, p, f, i), f_slot_raw(s, f, i));
+                let same_w = match((lay_int(p, sl.lay), lay_int(p, l.lay))) { (Some((n, _)), Some((m, _))) => n == m, (None, None) => sl.lay == l.lay or { is_enum_tag_lay(p, sl.lay) and { is_enum_tag_lay(p, l.lay) } }, _ => false };
+                if(same_w) {
+                    let mut done = false;
+                    when(get_ssa(s, raw_sl.as_str())) { (val, sk) =>
+                        if(sk == k or { sk == 99 and { k == 8 } }) { bind_ssa(s, q, val, sk); done = true }
+                        else when(sk == 8 and { k == 99 }) { bind_ssa(s, q, cast_op(s, "inttoptr", "i64", val.as_str(), "ptr"), 99); done = true }
+                    };
+                    when(not(done)) { let (src, ty) = (f_slot(s, f, i), kind_to_ty(k)); bind_ssa(s, q, load_ty(s, ty, src.as_str(), max1(min_u(sl.align, align_of(ty)))), k) }
+                } else { match((lay_int(p, sl.lay), lay_int(p, l.lay))) {
+                    (Some(_), Some(_)) => let v = int_atom(s, p, f, a, "i128"); bind_int_ssa(s, p, q, l.lay, v.as_str(), "i128"),
+                    _ => put(s, p, f, q, l, a)
+                } }
+        } }
     }
 }
 fn inlined_or_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<Atom>, l: Laid, q: &str, ret_like: Bool, cons: &str) -> String {
@@ -1850,15 +1728,11 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
 fn host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, av: Span, q: &str, l: Laid) {
     let a0 = av.start;
     match((id, av.len)) {
-        (0, 1) => match(p.atoms[a0]) {
-            Atom::Var(i) => let (d, sl) = (desc_of(s, p, g, f_lay(s, p, f, i).lay), f_slot(s, f, i)); ir(s, ("call void @glo3_write(ptr ", &sl, ", ptr ", &d, ")")),
-            Atom::Int(k) => let (il, ks) = (int_laid(g), is(k)); let x = entry_slot(s, il, "tmp"); store_int(s, p, x.as_str(), il.lay, ks.as_str(), "i64"); let d = desc_of(s, p, g, il.lay); ir(s, ("call void @glo3_write(ptr ", &x, ", ptr ", &d, ")"))
-        },
+        (0, 1) => let ((sl, _), lay) = (held_at(s, p, g, f, p.atoms[a0]), match(p.atoms[a0]) { Atom::Var(i) => f_lay(s, p, f, i).lay, Atom::Int(_) => g.int8 }); let d = desc_of(s, p, g, lay); ir(s, ("call void @glo3_write(ptr ", &sl, ", ptr ", &d, ")")),
         (1, 0) => ir(s, ("call void @glo3_read(ptr ", q, ")")),
         (2, _) => let v = atoms_of(p, av); foreign(s, p, f, &v, q, l),
         (5, 2) => if(is_var(p.atoms[a0]) and { not(is_var(p.atoms[a0 + 1])) }) {
-            let (ar, sl) = (match(p.atoms[a0 + 1]) { Atom::Int(k) => k, _ => 0i128 }, f_slot(s, f, var_of(p.atoms[a0])));
-            let (code, env) = (load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8));
+            let (ar, (code, env)) = (match(p.atoms[a0 + 1]) { Atom::Int(k) => k, _ => 0i128 }, load_clo(s, f_slot(s, f, var_of(p.atoms[a0])).as_str()));
             call_rt_i64(s, p, q, l, ("call i64 @glo3_callback(ptr @glo3_adapt", ar, ", ptr ", &code, ", ptr ", &env, ")"))
         } else { unsupported_ir(s, ("host operation ", id)) },
         (6, 2) => let (x, sz) = held_at(s, p, g, f, p.atoms[a0]); call_rt_i64(s, p, q, l, ("call i64 @glo3_heap_new(ptr ", &x, ", i64 ", sz, ")")),
@@ -2015,12 +1889,10 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
             None =>
                 let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, f.resumption == c or { p.drops.len() == 0 });
                 if(simple and { fibers or { g.rel.on } }) {
-                    let sl = f_slot(s, f, c);
-                    let (code, env) = (if(g.rel.on) { load_ptr(s, sl.as_str()) } else { String::new() }, load_ptr_at(s, sl.as_str(), 8));
-                    release_env(s, env.as_str(), fibers, code.as_str())
+                    let (code, env) = load_clo(s, f_slot(s, f, c).as_str());
+                    release_env(s, env.as_str(), fibers, if(g.rel.on) { code.as_str() } else { "" })
                 } else when(not(simple)) {
-                    let sl = f_slot(s, f, c);
-                    let (code, env) = (load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8));
+                    let (code, env) = load_clo(s, f_slot(s, f, c).as_str());
                     let u = ir_bind(s, ("call fastcc i1 @glo3_drop_callable(ptr ", &code, ", ptr ", &env, ")")); unwind_if(s, u.as_str())
                 }
         },
@@ -2183,11 +2055,9 @@ fn emit_clauses(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, shared: &
     let ((np, nc, cls), mut frames, mut unused_all) = ((sg.params.len, sg.caps.len, p.fns[fi]), Vec::new(), Vec::new());
     for_n(cls.len) { ci =>
         let (c, mut slots) = (clause_at(p, cls, ci), clone(shared));
-        if(inline_slots) { for_range(np + nc, c.lays.len) { z => Vec::push(&mut slots, lazy_slot(s, p.laids[c.lays.start + z], "l")) } }
-        else {
-            let mut ls: Vec<Laid> = Vec::new(); for_range(np + nc, c.lays.len) { z => Vec::push(&mut ls, p.laids[c.lays.start + z]) };
-            let pre = ir_fmt(("c", ci, "l")); let own = slots_for(s, pre.as_str(), &ls);
-            for_n(own.len()) { z => Vec::push(&mut slots, clone(&own[z])) }
+        for_range(np + nc, c.lays.len) { z =>
+            let l = p.laids[c.lays.start + z];
+            Vec::push(&mut slots, if(inline_slots) { lazy_slot(s, l, "l") } else { defer_alloca(s, ir_fmt(("%c", ci, "l", z - np - nc)), l.size, l.align) })
         };
         let res = resumptions_of(&g.effects, fi, np);
         let no = not_owned_of(&g.label_thunks, fi, res);
@@ -2273,11 +2143,8 @@ fn cell_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, cl: Laid, init: Atom
             let ps0 = lazy_slot(s, laid(g.addr, 8, 8), "cptr");
             bind_ssa(s, ps0.as_str(), c, 99);
             let ps = vec1(ps0);
-            if(tail_out and { not(f.leave_on) }) {
-                inline_at(s, p, g, gf, env.as_str(), &ps, HashMap::new(), 0, l, out, false, String::new(), String::new(), true, consumed_of(&g.rel, gf, String::from("true")));
-                false
-            } else if(tail_out) {
-                inline_at(s, p, g, gf, env.as_str(), &ps, HashMap::new(), 0, l, out, true, clone(&f.leave_join), clone(&f.leave_slot), f.ret_like, consumed_of(&g.rel, gf, String::from("true")));
+            if(tail_out) {
+                inline_at(s, p, g, gf, env.as_str(), &ps, HashMap::new(), 0, l, out, f.leave_on, if(f.leave_on) { clone(&f.leave_join) } else { String::new() }, if(f.leave_on) { clone(&f.leave_slot) } else { String::new() }, if(f.leave_on) { f.ret_like } else { true }, consumed_of(&g.rel, gf, String::from("true")));
                 false
             } else {
                 let raw = with_joined(s, p, sg.ret, q) { s, slot, ok =>
@@ -2377,7 +2244,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
             push_lines(&mut s.f.lines, "  %id = load i64, ptr %env, align 8\n  call void @glo3_unwind_to(i64 %id)\n  ret i1 true")
         };
         let (lab, r) = (entry_slot(s, callable_laid(g), "labelfn"), gives_of(p, f, thunk, l));
-        store_ptr(s, name.as_str(), lab.as_str()); store_ptr_at(s, rec_.as_str(), lab.as_str(), 8);
+        store_clo(s, name.as_str(), rec_.as_str(), lab.as_str());
         let lv = ir_bind_f(s, "label", ("load {ptr, ptr}, ptr ", &lab, ", align 8"));
         let raw = call_with_args(s, p, g, f, thunk, &vec1(callable_laid(g)), vec1(ir_fmt(("{ptr, ptr} ", &lv))), l, q, false, true);
         let (normal, done, tg, to) = (branch_status(s, p, r, raw.as_str(), "other", "given"), fresh_label(s, "scoped"), ir_bind(s, "call i64 @glo3_target()"), clone(&s.f.unwind_to));
@@ -2680,7 +2547,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     let env = if(caps.len() == 0) { String::from("null") } else { let e = at(s, data.as_str(), caps_from); fill_fields(s, p, f, e.as_str(), &fields, caps, false); e };
     let (fn_, code, tenv0) = callee(s, g, f, thunk);
     let tenv = if(gives_up(g, fn_, tenv0.as_str(), consume)) { consume_env(s, tenv0.as_str(), consume) } else { tenv0 };
-    store_ptr(s, code.as_str(), data.as_str()); store_ptr_at(s, tenv.as_str(), data.as_str(), 8); store_ptr_at(s, env.as_str(), data.as_str(), 16);
+    store_clo(s, code.as_str(), tenv.as_str(), data.as_str()); store_ptr_at(s, env.as_str(), data.as_str(), 16);
     let id = ir_fmt((s.sym_tag, "_", s.extra_fns.len(), "_", s.f.fresh));
     let ((body_sym, drive_sym), post, rt) = ((ir_fmt(("fbody", &id)), ir_fmt(("drive", &id))), if(sret(p, l)) { ", ptr %out" } else { "" }, ret_ty(p, l));
     let (body, drive) = (ir_fmt(("@", &body_sym)), ir_fmt(("@", &drive_sym)));
@@ -2773,13 +2640,6 @@ fn name_prefix(n: &str) -> String {
     };
     ir_fmt((" prefix <{ [", cs.len(), " x i32], i64 }> <{ ", &arr, ", i64 ", cs.len(), " }>"))
 }
-fn slots_for(s: &mut St, pre: &str, ls: &Vec<Laid>) -> Vec<String> { map_n(ls.len()) { i => let l = ls[i]; defer_alloca(s, ir_fmt(("%", pre, i)), l.size, l.align) } }
-fn made_begin(s: &St) -> MadeTxn { MadeTxn { extra_fns: s.extra_fns.len(), extra_globals: s.extra_globals.len(), cdecls: s.cdecls.len() } }
-fn made_commit(m: MadeTxn) { let MadeTxn { extra_fns: _, extra_globals: _, cdecls: _ } = m; () }
-fn made_rollback(s: &mut St, m: MadeTxn) {
-    let MadeTxn { extra_fns, extra_globals, cdecls } = m;
-    Vec::truncate(&mut s.extra_fns, extra_fns); Vec::truncate(&mut s.extra_globals, extra_globals); Vec::truncate(&mut s.cdecls, cdecls)
-}
 
 fn dest_rets(ty: &str, lines: String) -> String {
     let (pre, mut out, mut n) = (ir_fmt(("  ret ", ty, " %")), String::with_capacity(lines.len() + 256), 0usize);
@@ -2817,13 +2677,13 @@ fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid) -
 struct FnBodyOut { proto: String, head_post: String, dps: Bool, looped: Bool, rt: &'static str, tail_called: Bool }
 
 fn function(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, fi: usize, sg: Sig, comment: String, no_dps: Bool) -> FnBlock {
-    let saved = made_begin(s);
+    let (ef0, eg0, cd0) = (s.extra_fns.len(), s.extra_globals.len(), s.cdecls.len());
     let FnBodyOut { proto, head_post, dps, looped, rt, tail_called } = emit_function_body(s, p, g, fi, sg, no_dps);
     if(tail_called and { s.err.is_empty() }) {
-        s.f.reuse = Vec::new(); s.f.reusing = false; made_rollback(s, saved);
+        s.f.reuse = Vec::new(); s.f.reusing = false;
+        Vec::truncate(&mut s.extra_fns, ef0); Vec::truncate(&mut s.extra_globals, eg0); Vec::truncate(&mut s.cdecls, cd0);
         function(s, sc, p, g, fi, sg, comment, true)
     } else {
-        made_commit(saved);
         function_block(s, sc, g, fi, if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }, comment, proto, head_post, dps, looped, rt)
     }
 }
@@ -2930,31 +2790,42 @@ fn h_prim(h: i64, pr: Prim) -> i64 {
         Prim::Int(op, w) => h_i128(h_u64(h_u64(h, 21i64), h_intop(op)), w),
         Prim::Conv(a, b) => h_i128(h_i128(h_u64(h, 22i64), a), b),
         Prim::FloatAs(k, a, b) => h_i128(h_i128(h_usize(h_u64(h, 23i64), k), a), b),
-        Prim::F64Add => h_u64(h, 24i64), Prim::F64Sub => h_u64(h, 25i64), Prim::F64Mul => h_u64(h, 26i64), Prim::F64Div => h_u64(h, 27i64),
-        Prim::F64Lt => h_u64(h, 28i64), Prim::F64Eq => h_u64(h, 29i64), Prim::F64OfInt => h_u64(h, 30i64), Prim::F64ToInt => h_u64(h, 31i64),
-        Prim::F64Narrow => h_u64(h, 32i64), Prim::F64Widen => h_u64(h, 33i64), Prim::F64OfDecimal => h_u64(h, 34i64), Prim::F64Digits => h_u64(h, 35i64),
-        Prim::F64Exp10 => h_u64(h, 36i64), Prim::F64Sqrt => h_u64(h, 37i64), Prim::F64Round => h_u64(h, 38i64),
         Prim::Cast(w, sg) => h_u64(h_i128(h_u64(h, 39i64), w), if(sg) { 1i64 } else { 0i64 }),
-        Prim::Fixed(k) => h_usize(h_u64(h, 40i64), k)
+        Prim::Fixed(k) => h_usize(h_u64(h, 40i64), k),
+        _ => h_u64(h, match(pr) {
+            Prim::F64Add => 24i64, Prim::F64Sub => 25i64, Prim::F64Mul => 26i64, Prim::F64Div => 27i64, Prim::F64Lt => 28i64, Prim::F64Eq => 29i64,
+            Prim::F64OfInt => 30i64, Prim::F64ToInt => 31i64, Prim::F64Narrow => 32i64, Prim::F64Widen => 33i64, Prim::F64OfDecimal => 34i64,
+            Prim::F64Digits => 35i64, Prim::F64Exp10 => 36i64, Prim::F64Sqrt => 37i64, _ => 38i64
+        })
     }
 }
 fn h_memop(h: i64, op: MemOp) -> i64 {
     match(op) {
-        MemOp::Load => h_u64(h, 51i64), MemOp::Store => h_u64(h, 52i64), MemOp::Swap => h_u64(h, 53i64), MemOp::Tag => h_u64(h, 54i64),
-        MemOp::Focus => h_u64(h, 55i64), MemOp::Alloc => h_u64(h, 56i64), MemOp::Free => h_u64(h, 57i64), MemOp::Offset => h_u64(h, 58i64),
-        MemOp::Realloc => h_u64(h, 59i64), MemOp::ReadBits => h_u64(h, 60i64), MemOp::WriteBits => h_u64(h, 61i64), MemOp::Copy => h_u64(h, 62i64),
-        MemOp::SizeOf => h_u64(h, 63i64), MemOp::AlignOf => h_u64(h, 64i64), MemOp::Deref => h_u64(h, 65i64), MemOp::StaticAt => h_u64(h, 66i64),
-        MemOp::AddressOf => h_u64(h, 67i64), MemOp::AllocUnset => h_u64(h, 68i64), MemOp::ReallocUnset => h_u64(h, 69i64), MemOp::Differ => h_u64(h, 70i64),
         MemOp::LoadL(l) => h_usize(h_u64(h, 71i64), l), MemOp::StoreL(l) => h_usize(h_u64(h, 72i64), l),
         MemOp::SwapL(l) => h_usize(h_u64(h, 73i64), l), MemOp::TagL(l) => h_usize(h_u64(h, 74i64), l),
         MemOp::FocusL(l) => h_usize(h_u64(h, 75i64), l), MemOp::Atomic(k) => h_usize(h_u64(h, 76i64), k),
-        MemOp::AtomicL(k, l) => h_usize(h_usize(h_u64(h, 77i64), k), l)
+        MemOp::AtomicL(k, l) => h_usize(h_usize(h_u64(h, 77i64), k), l),
+        _ => h_u64(h, match(op) {
+            MemOp::Load => 51i64, MemOp::Store => 52i64, MemOp::Swap => 53i64, MemOp::Tag => 54i64, MemOp::Focus => 55i64,
+            MemOp::Alloc => 56i64, MemOp::Free => 57i64, MemOp::Offset => 58i64, MemOp::Realloc => 59i64, MemOp::ReadBits => 60i64,
+            MemOp::WriteBits => 61i64, MemOp::Copy => 62i64, MemOp::SizeOf => 63i64, MemOp::AlignOf => 64i64, MemOp::Deref => 65i64,
+            MemOp::StaticAt => 66i64, MemOp::AddressOf => 67i64, MemOp::AllocUnset => 68i64, MemOp::ReallocUnset => 69i64, _ => 70i64
+        })
     }
 }
 fn push_callee_ref(out: &mut Vec<usize>, f: usize) { when(not(contains_n(out, f))) { Vec::push(out, f) } }
+fn h_fn_ref(h: i64, sig_h: &Vec<i64>, fi: usize) -> i64 { if(fi < sig_h.len()) { h_u64(h, sig_h[fi]) } else { h_usize(h, fi) } }
+fn h_handle(h0: i64, tag: i64, p: &Program, sig_h: &Vec<i64>, direct: &HashMap<usize, usize>, hret: usize, ops: Span, caps: Span, th: Atom, callees: &mut Vec<usize>) -> i64 {
+    let mut h = h_atom(h_atoms(h_fn_ref(h_u64(h0, tag), sig_h, hret), p, caps), th);
+    push_callee_ref(callees, hret);
+    for_n(ops.len) { k =>
+        let (o, arm) = p.pairs[ops.start + k]; let da = direct_of(direct, arm);
+        h = h_fn_ref(h_usize(h, o), sig_h, arm);
+        push_callee_ref(callees, arm); when(da != arm) { push_callee_ref(callees, da) }
+    }; h
+}
 fn h_fn_body(p: &Program, ctor_names: &Vec<String>, lay_h: &Vec<i64>, stat_h: &Vec<i64>, sig_h: &Vec<i64>, direct: &HashMap<usize, usize>, fi: usize, callees: &mut Vec<usize>) -> i64 {
-    let (cs, mut h) = (p.fns[fi], 1469598103934665603i64);
-    h = h_usize(h, cs.len);
+    let (cs, mut h) = (p.fns[fi], h_usize(1469598103934665603i64, p.fns[fi].len));
     for_n(cs.len) { ci =>
         let cl = clause_at(p, cs, ci);
         h = h_usize(h, cl.pats.len);
@@ -2962,72 +2833,52 @@ fn h_fn_body(p: &Program, ctor_names: &Vec<String>, lay_h: &Vec<i64>, stat_h: &V
         let mut t = cl.body;
         while({ t != NO }) {
             let tm = p.tms[t];
-            match(tm) {
-                Tm::Ret(a) => h = h_atom(h_u64(h, 101i64), a),
-                Tm::Let(rhs, _) =>
-                    h = h_u64(h, 102i64);
-                    match(rhs) {
-                        Rhs::Atom(a) => h = h_atom(h_u64(h, 1i64), a),
-                        Rhs::Prim(pr, sp) => h = h_atoms(h_prim(h_u64(h, 2i64), pr), p, sp),
-                        Rhs::Construct(c, sp) => h = h_atoms(h_ctor(h_u64(h, 3i64), ctor_names, c), p, sp),
-                        Rhs::Place(v, sp) => h = h_usize(h_u64(h, 4i64), v); for_n(sp.len) { k => h = h_usize(h, p.nums[sp.start + k]) },
-                        Rhs::Closure(cf, sp) =>
-                            h = h_atoms(if(cf < sig_h.len()) { h_u64(h_u64(h, 5i64), sig_h[cf]) } else { h_usize(h_u64(h, 5i64), cf) }, p, sp);
-                            push_callee_ref(callees, cf)
-                    },
-                Tm::Call(fa, sp, _) => h = h_atoms(h_atom(h_u64(h, 103i64), fa), p, sp),
-                Tm::Tail(fa, sp) => h = h_atoms(h_atom(h_u64(h, 104i64), fa), p, sp),
-                Tm::Handle(hret, ops, caps, th, _) =>
-                    h = h_atom(h_atoms(if(hret < sig_h.len()) { h_u64(h_u64(h, 105i64), sig_h[hret]) } else { h_usize(h_u64(h, 105i64), hret) }, p, caps), th);
-                    push_callee_ref(callees, hret);
-                    for_n(ops.len) { k =>
-                        let (o, arm) = p.pairs[ops.start + k]; let da = direct_of(direct, arm);
-                        h = if(arm < sig_h.len()) { h_u64(h_usize(h, o), sig_h[arm]) } else { h_usize(h_usize(h, o), arm) };
-                        push_callee_ref(callees, arm); when(da != arm) { push_callee_ref(callees, da) }
-                    },
-                Tm::HandleTail(hret, ops, caps, th) =>
-                    h = h_atom(h_atoms(if(hret < sig_h.len()) { h_u64(h_u64(h, 106i64), sig_h[hret]) } else { h_usize(h_u64(h, 106i64), hret) }, p, caps), th);
-                    push_callee_ref(callees, hret);
-                    for_n(ops.len) { k =>
-                        let (o, arm) = p.pairs[ops.start + k]; let da = direct_of(direct, arm);
-                        h = if(arm < sig_h.len()) { h_u64(h_usize(h, o), sig_h[arm]) } else { h_usize(h_usize(h, o), arm) };
-                        push_callee_ref(callees, arm); when(da != arm) { push_callee_ref(callees, da) }
-                    },
-                Tm::Raise(o, sp) => h = h_atoms(h_usize(h_u64(h, 107i64), o), p, sp),
-                Tm::Perform(o, sp, _) => h = h_atoms(h_usize(h_u64(h, 108i64), o), p, sp),
-                Tm::Label(th, _) => h = h_atom(h_u64(h, 109i64), th),
-                Tm::LabelTail(th) => h = h_atom(h_u64(h, 110i64), th),
-                Tm::Guard(a, b, _) => h = h_atom(h_atom(h_u64(h, 111i64), a), b),
-                Tm::GuardTail(a, b) => h = h_atom(h_atom(h_u64(h, 112i64), a), b),
-                Tm::Cancel(a, _) => h = h_atom(h_u64(h, 113i64), a),
-                Tm::Cell(a, b, _) => h = h_atom(h_atom(h_u64(h, 114i64), a), b),
-                Tm::CellTail(a, b) => h = h_atom(h_atom(h_u64(h, 115i64), a), b),
-                Tm::CellL(cl, a, b, _) => h = h_atom(h_atom(h_laid(h_u64(h, 116i64), lay_h, cl), a), b),
-                Tm::CellTailL(cl, a, b) => h = h_atom(h_atom(h_laid(h_u64(h, 117i64), lay_h, cl), a), b),
-                Tm::Lend(m, r, th, pre, post, _) => h = h_atoms(h_atoms(h_atom(h_atom(h_u64(h_u64(h, 118i64), if(m) { 1i64 } else { 0i64 }), r), th), p, pre), p, post),
+            h = match(tm) {
+                Tm::Ret(a) => h_atom(h_u64(h, 101i64), a),
+                Tm::Let(rhs, _) => let h1 = h_u64(h, 102i64); match(rhs) {
+                    Rhs::Atom(a) => h_atom(h_u64(h1, 1i64), a),
+                    Rhs::Prim(pr, sp) => h_atoms(h_prim(h_u64(h1, 2i64), pr), p, sp),
+                    Rhs::Construct(c, sp) => h_atoms(h_ctor(h_u64(h1, 3i64), ctor_names, c), p, sp),
+                    Rhs::Place(v, sp) => let mut hp = h_usize(h_u64(h1, 4i64), v); for_n(sp.len) { k => hp = h_usize(hp, p.nums[sp.start + k]) }; hp,
+                    Rhs::Closure(cf, sp) => push_callee_ref(callees, cf); h_atoms(h_fn_ref(h_u64(h1, 5i64), sig_h, cf), p, sp)
+                },
+                Tm::Call(fa, sp, _) => h_atoms(h_atom(h_u64(h, 103i64), fa), p, sp), Tm::Tail(fa, sp) => h_atoms(h_atom(h_u64(h, 104i64), fa), p, sp),
+                Tm::Handle(hr, ops, caps, th, _) => h_handle(h, 105i64, p, sig_h, direct, hr, ops, caps, th, callees),
+                Tm::HandleTail(hr, ops, caps, th) => h_handle(h, 106i64, p, sig_h, direct, hr, ops, caps, th, callees),
+                Tm::Raise(o, sp) => h_atoms(h_usize(h_u64(h, 107i64), o), p, sp), Tm::Perform(o, sp, _) => h_atoms(h_usize(h_u64(h, 108i64), o), p, sp),
+                Tm::Label(th, _) => h_atom(h_u64(h, 109i64), th), Tm::LabelTail(th) => h_atom(h_u64(h, 110i64), th),
+                Tm::Guard(a, b, _) => h_atom(h_atom(h_u64(h, 111i64), a), b), Tm::GuardTail(a, b) => h_atom(h_atom(h_u64(h, 112i64), a), b),
+                Tm::Cancel(a, _) => h_atom(h_u64(h, 113i64), a),
+                Tm::Cell(a, b, _) => h_atom(h_atom(h_u64(h, 114i64), a), b), Tm::CellTail(a, b) => h_atom(h_atom(h_u64(h, 115i64), a), b),
+                Tm::CellL(cl, a, b, _) => h_atom(h_atom(h_laid(h_u64(h, 116i64), lay_h, cl), a), b),
+                Tm::CellTailL(cl, a, b) => h_atom(h_atom(h_laid(h_u64(h, 117i64), lay_h, cl), a), b),
+                Tm::Lend(m, r, th, pre, post, _) => h_atoms(h_atoms(h_atom(h_atom(h_u64(h_u64(h, 118i64), if(m) { 1i64 } else { 0i64 }), r), th), p, pre), p, post),
                 Tm::Mem(op, sp, _) =>
-                    h = h_memop(h_u64(h, 119i64), op);
+                    let hm = h_memop(h_u64(h, 119i64), op);
                     match(op) {
-                        MemOp::StaticAt => match(int_arg_at(p, sp, 1, 0)) { Some(idx) => let si = idx as usize; h = if(si < stat_h.len()) { h_u64(h, stat_h[si]) } else { h_i128(h, idx) }, None => h = h_atoms(h, p, sp) },
-                        _ => h = h_atoms(h, p, sp)
+                        MemOp::StaticAt => match(int_arg_at(p, sp, 1, 0)) { Some(idx) => let si = idx as usize; if(si < stat_h.len()) { h_u64(hm, stat_h[si]) } else { h_i128(hm, idx) }, None => h_atoms(hm, p, sp) },
+                        _ => h_atoms(hm, p, sp)
                     },
-                Tm::Host(id, sp, _) => h = h_atoms(h_usize(h_u64(h, 120i64), id), p, sp)
+                Tm::Host(id, sp, _) => h_atoms(h_usize(h_u64(h, 120i64), id), p, sp)
             };
             t = tm_next(p, t)
         }
-    };
-    h
+    }; h
 }
 
 struct StableSyms {
     fn_syms: Vec<String>, fn_h: Vec<i64>, desc_syms: Vec<String>, desc_canon: Vec<usize>, stat_syms: Vec<String>,
     fn_sym_to_id: HashMap<u128, usize>, desc_sym_to_id: HashMap<u128, usize>, stat_sym_to_id: HashMap<u128, usize>
 }
+fn dedup_sym(map: &mut HashMap<u128, usize>, base: String, id: usize) -> String {
+    let (mut sym, mut dup) = (clone(&base), 1usize);
+    while({ HashMap::contains_key(map, &slot_key(sym.as_str())) }) { sym = str_cat((&base, "_", dup)); dup = dup + 1 };
+    HashMap::insert(map, slot_key(sym.as_str()), id); sym
+}
 fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>, reach: &Vec<Bool>, direct: &HashMap<usize, usize>, direct_set: &Vec<Bool>, entry: usize) -> StableSyms {
     let (nl, ns_, nf) = (p.lays.len(), p.statics.len(), p.fns.len());
-    let (mut lay_h, mut desc_syms, mut desc_canon): (Vec<i64>, Vec<String>, Vec<usize>) = (Vec::filled(nl, 0i64), Vec::with_capacity(nl), Vec::filled(nl, 0));
-    let (mut desc_by_fp, mut desc_sym_to_id): (HashMap<u128, usize>, HashMap<u128, usize>) = (HashMap::new(), HashMap::new());
-    let mut dk: Vec<usize> = Vec::new();
+    let (mut lay_h, mut desc_syms, mut desc_canon) = (Vec::filled(nl, 0i64), Vec::with_capacity(nl), Vec::filled(nl, 0));
+    let (mut desc_by_fp, mut desc_sym_to_id, mut dk): (HashMap<u128, usize>, HashMap<u128, usize>, Vec<usize>) = (HashMap::new(), HashMap::new(), Vec::new());
     for_n(nl) { l =>
         Vec::truncate(&mut dk, 0); enc_lay(p, box_by_text, l, &mut dk);
         let (h1, h2) = h_bytes2(&dk); lay_h[l] = h1;
@@ -3035,22 +2886,16 @@ fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>,
         match(HashMap::get(&desc_by_fp, &fp)) {
             Some(cr) => let c = *cr; desc_canon[l] = c; let ds = clone(&desc_syms[c]); Vec::push(&mut desc_syms, ds),
             None =>
-                let base = str_cat(("d_", hex16(h1).as_str(), "_", dk.len()));
-                let (mut sym, mut dup) = (base, 1usize);
-                while({ HashMap::contains_key(&desc_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("d_", hex16(h1).as_str(), "_", dk.len(), "_", dup)); dup = dup + 1 };
-                desc_canon[l] = l; HashMap::insert(&mut desc_by_fp, fp, l); HashMap::insert(&mut desc_sym_to_id, slot_key(sym.as_str()), l); Vec::push(&mut desc_syms, sym)
+                let sym = dedup_sym(&mut desc_sym_to_id, str_cat(("d_", hex16(h1).as_str(), "_", dk.len())), l);
+                desc_canon[l] = l; HashMap::insert(&mut desc_by_fp, fp, l); Vec::push(&mut desc_syms, sym)
         }
     };
-    let (mut stat_h, mut stat_syms, mut stat_sym_to_id): (Vec<i64>, Vec<String>, HashMap<u128, usize>) = (Vec::filled(ns_, 0i64), Vec::with_capacity(ns_), HashMap::new());
-    let mut sbuf: Vec<usize> = Vec::new();
+    let (mut stat_h, mut stat_syms, mut stat_sym_to_id, mut sbuf): (Vec<i64>, Vec<String>, HashMap<u128, usize>, Vec<usize>) = (Vec::filled(ns_, 0i64), Vec::with_capacity(ns_), HashMap::new(), Vec::new());
     for_n(ns_) { k =>
         let sp = p.statics[k]; Vec::truncate(&mut sbuf, 0);
         for_n(sp.len) { j => Vec::push(&mut sbuf, p.nums[sp.start + j]) }; when(sbuf.len() == 0) { Vec::push(&mut sbuf, 0) };
         let (h1, _) = h_bytes2(&sbuf); stat_h[k] = h1;
-        let base = str_cat(("s_", hex16(h1).as_str(), "_", sp.len));
-        let (mut sym, mut dup) = (base, 1usize);
-        while({ HashMap::contains_key(&stat_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("s_", hex16(h1).as_str(), "_", sp.len, "_", dup)); dup = dup + 1 };
-        HashMap::insert(&mut stat_sym_to_id, slot_key(sym.as_str()), k); Vec::push(&mut stat_syms, sym)
+        Vec::push(&mut stat_syms, dedup_sym(&mut stat_sym_to_id, str_cat(("s_", hex16(h1).as_str(), "_", sp.len)), k))
     };
     let (mut active, mut sig_h) = (Vec::filled(nf, false), Vec::filled(nf, 0i64));
     for_n(nf) { fi => when(bhas(reach, fi) or { bhas(direct_set, fi) } or { fi == entry }) { active[fi] = true } };
@@ -3079,8 +2924,7 @@ fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>,
     let mut qi = 0usize;
     while({ qi < q.len() }) {
         let u = q[qi]; qi = qi + 1;
-        let (uh, mut ord) = (base_h[u], 0usize);
-        let n_cs = callees_of[u].len();
+        let (uh, mut ord, n_cs) = (base_h[u], 0usize, callees_of[u].len());
         for_n(n_cs) { ci =>
             let v = callees_of[u][ci];
             when(v < nf and { active[v] } and { not(anchored[v]) }) {
@@ -3091,12 +2935,8 @@ fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>,
     let (mut fn_syms, mut fn_h, mut fn_sym_to_id): (Vec<String>, Vec<i64>, HashMap<u128, usize>) = (Vec::with_capacity(nf), Vec::filled(nf, 0i64), HashMap::new());
     for_n(nf) { fi =>
         if(not(active[fi])) { Vec::push(&mut fn_syms, String::new()) } else {
-            let hx = hex16(base_h[fi]);
-            let (mut sym, mut dup) = (str_cat(("g_", hx.as_str())), 1usize);
-            while({ HashMap::contains_key(&fn_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("g_", hx.as_str(), "_", dup)); dup = dup + 1 };
-            fn_h[fi] = h_str(1469598103934665603i64, sym.as_str());
-            HashMap::insert(&mut fn_sym_to_id, slot_key(sym.as_str()), fi);
-            Vec::push(&mut fn_syms, sym)
+            let sym = dedup_sym(&mut fn_sym_to_id, str_cat(("g_", hex16(base_h[fi]).as_str())), fi);
+            fn_h[fi] = h_str(1469598103934665603i64, sym.as_str()); Vec::push(&mut fn_syms, sym)
         }
     };
     StableSyms { fn_syms: fn_syms, fn_h: fn_h, desc_syms: desc_syms, desc_canon: desc_canon, stat_syms: stat_syms, fn_sym_to_id: fn_sym_to_id, desc_sym_to_id: desc_sym_to_id, stat_sym_to_id: stat_sym_to_id }
@@ -3182,6 +3022,12 @@ struct ScanState {
     uses_release: Bool, uses_drop: Bool, uses_fn_name_at: Bool, uses_adapt: Vec<Bool>
 }
 
+fn new_scan_state(nf: usize) -> ScanState {
+    ScanState { todo_fns: Vec::new(), emitted_fns: Vec::filled(nf, false), addr_taken_fns: Vec::filled(nf, false), addr_taken_list: Vec::new(), uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false) }
+}
+fn scan_sym_ref(map: &HashMap<u128, usize>, nm: &str, ids: &mut Vec<usize>, other: &mut Vec<String>) {
+    match(HashMap::get(map, &slot_key(nm))) { Some(id_r) => Vec::push(ids, *id_r), None => Vec::push(other, String::from(nm)) }
+}
 fn parse_nat_bytes(b: &[u8], start: usize, end: usize) -> usize {
     if(start >= end) { NO } else {
         let (mut id, mut ok, mut p) = (0, true, start);
@@ -3201,13 +3047,11 @@ fn scan_block(sc: &mut ScanState, g: &Prog, blk: &mut FnBlock) {
             let (start, mut j) = (pos + 1, pos + 1);
             while({ j < blen and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
             when(j > start) {
-                let c0 = b[start];
+                let (c0, nm) = (b[start], body_s.slice(start, j));
                 if(c0 == 103u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
-                    let sk = slot_key(body_s.slice(start, j));
-                    match(HashMap::get(&g.fn_sym_to_id, &sk)) {
+                    match(HashMap::get(&g.fn_sym_to_id, &slot_key(nm))) {
                         Some(fid_r) =>
-                            let fid = *fid_r;
-                            let mut is_direct = false;
+                            let (fid, mut is_direct) = (*fid_r, false);
                             when(j < blen and { b[j] == 40u8 }) {
                                 let (mut last_call, mut cp) = (NO, prev_start);
                                 while({ cp + 5 <= pos }) {
@@ -3223,27 +3067,18 @@ fn scan_block(sc: &mut ScanState, g: &Prog, blk: &mut FnBlock) {
                             Vec::push(&mut refs.f, fid);
                             when(not(is_direct) and { not(bhas(&sc.addr_taken_fns, fid)) }) { bset(&mut sc.addr_taken_fns, fid); Vec::push(&mut sc.addr_taken_list, fid) };
                             when(not(bhas(&sc.emitted_fns, fid))) { bset(&mut sc.emitted_fns, fid); Vec::push(&mut sc.todo_fns, fid) },
-                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
+                        None => Vec::push(&mut refs.other, String::from(nm))
                     }
                 } else if(c0 == 108u8 and { j >= start + 5 } and { b[start + 1] == 108u8 } and { b[start + 2] == 118u8 } and { b[start + 3] == 109u8 } and { b[start + 4] == 46u8 }) { () }
-                else if(c0 == 100u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
-                    match(HashMap::get(&g.desc_sym_to_id, &slot_key(body_s.slice(start, j)))) {
-                        Some(did_r) => Vec::push(&mut refs.desc, *did_r),
-                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
-                    }
-                } else if(c0 == 115u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
-                    match(HashMap::get(&g.stat_sym_to_id, &slot_key(body_s.slice(start, j)))) {
-                        Some(sid_r) => Vec::push(&mut refs.stat, *sid_r),
-                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
-                    }
-                } else if(c0 == 103u8 and { j >= start + 5 } and { body_s.slice(start, start + 5) == "glo3_" }) {
-                    let nm = body_s.slice(start, j);
+                else if(c0 == 100u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) { scan_sym_ref(&g.desc_sym_to_id, nm, &mut refs.desc, &mut refs.other) }
+                else if(c0 == 115u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) { scan_sym_ref(&g.stat_sym_to_id, nm, &mut refs.stat, &mut refs.other) }
+                else if(c0 == 103u8 and { j >= start + 5 } and { body_s.slice(start, start + 5) == "glo3_" }) {
                     if(nm == "glo3_release") { sc.uses_release = true; Vec::push(&mut refs.other, String::from(nm)) }
                     else if(nm == "glo3_drop_callable") { sc.uses_drop = true; Vec::push(&mut refs.other, String::from(nm)) }
                     else if(nm == "glo3_fn_name_at") { sc.uses_fn_name_at = true; Vec::push(&mut refs.other, String::from(nm)) }
                     else if(nm.starts_with("glo3_adapt")) { let aid = parse_nat_bytes(b, start + 10, j); when(aid < 6) { sc.uses_adapt[aid] = true }; Vec::push(&mut refs.other, String::from(nm)) }
                     else when(nm == "glo3_entry" or { nm == "glo3_scratch" } or { nm == "glo3_main_result" } or { nm == "glo3_rel_offs" } or { nm == "glo3_rel_tab" }) { Vec::push(&mut refs.other, String::from(nm)) }
-                } else { Vec::push(&mut refs.other, String::from(body_s.slice(start, j))) }
+                } else { Vec::push(&mut refs.other, String::from(nm)) }
             };
             prev_start = pos + 1; pos = j
         }
@@ -3294,6 +3129,10 @@ fn bridge_block(s: &mut St, p: &Program, g: &Prog, exp: &CExport, names_len: usi
     }
 }
 
+fn check_asks_names(p: &Program, has_main: Bool) -> Bool {
+    (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } }
+}
+
 pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     let mut pm = match(prepare_module(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @module_shards_opts) };
     let (has_main, entry, names, boxes) = (pm.has_main, pm.entry, replace(&mut pm.names, Vec::new()), replace(&mut pm.boxes, Vec::new()));
@@ -3305,29 +3144,15 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
     let mut syms = StableSyms { fn_syms: Vec::new(), fn_h: Vec::new(), desc_syms: Vec::new(), desc_canon: Vec::new(), stat_syms: Vec::new(), fn_sym_to_id: HashMap::new(), desc_sym_to_id: HashMap::new(), stat_sym_to_id: HashMap::new() };
     if(p.fns.len() >= 128 and { os_available_parallelism() > 1i64 }) {
         unsafe { par_join(
-            fn() -> i64 {
-                par_join(
-                    fn() -> i64 { written = written_params_with(p, &pm.callers, &pm.reach); 0 },
-                    fn() -> i64 { cold = diverging_fns_with(p, &pm.callers, &pm.reach); 0 }
-                ); 0
-            },
-            fn() -> i64 {
-                par_join(
-                    fn() -> i64 {
-                        par_join(
-                            fn() -> i64 { let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0; 0 },
-                            fn() -> i64 { asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } }; 0 }
-                        ); 0
-                    },
-                    fn() -> i64 { syms = compute_syms(p, ctor_names, &pm.box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry); 0 }
-                ); 0
-            }
+            fn() -> i64 { par_join(fn() -> i64 { written = written_params_with(p, &pm.callers, &pm.reach); 0 }, fn() -> i64 { cold = diverging_fns_with(p, &pm.callers, &pm.reach); 0 }); 0 },
+            fn() -> i64 { par_join(
+                fn() -> i64 { par_join(fn() -> i64 { let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0; 0 }, fn() -> i64 { asks_names = check_asks_names(p, has_main); 0 }); 0 },
+                fn() -> i64 { syms = compute_syms(p, ctor_names, &pm.box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry); 0 }
+            ); 0 }
         ) }
     } else {
-        written = written_params_with(p, &pm.callers, &pm.reach);
-        cold = diverging_fns_with(p, &pm.callers, &pm.reach);
-        let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0;
-        asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } };
+        written = written_params_with(p, &pm.callers, &pm.reach); cold = diverging_fns_with(p, &pm.callers, &pm.reach);
+        let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0; asks_names = check_asks_names(p, has_main);
         syms = compute_syms(p, ctor_names, &pm.box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry)
     };
     let StableSyms { fn_syms, fn_h, desc_syms, desc_canon, stat_syms, fn_sym_to_id, desc_sym_to_id, stat_sym_to_id } = syms;
@@ -3381,8 +3206,7 @@ fn emit_wave_range(p: &Program, g: &Prog, box_by_text: &Vec<usize>, wave: &Vec<u
     if(hi <= lo) { empty_wave_out() }
     else if(hi - lo <= min_chunk) {
         let mut ws = new_st(copy_vec(box_by_text)); ws.raw_exports = raw_exports;
-        let mut wsc = ScanState { todo_fns: Vec::new(), emitted_fns: Vec::filled(p.fns.len(), false), addr_taken_fns: Vec::filled(p.fns.len(), false), addr_taken_list: Vec::new(), uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false) };
-        let (mut blocks, mut epos, mut idx) = (Vec::with_capacity(hi - lo), 0usize, lo);
+        let (mut wsc, mut blocks, mut epos, mut idx) = (new_scan_state(p.fns.len()), Vec::with_capacity(hi - lo), 0usize, lo);
         while({ idx < hi and { ws.err.is_empty() } }) { emit_wave_fn(&mut ws, &mut wsc, p, g, &mut blocks, &mut epos, wave[idx]); idx = idx + 1 };
         let St { f: _, dps_state: _, inlining: _, shared: _, sym_tag: _, extra_fns, extra_globals, cdecls, box_by_text: _, raw_exports: _, err } = ws;
         let ScanState { todo_fns, emitted_fns: _, addr_taken_fns: _, addr_taken_list, uses_release, uses_drop, uses_fn_name_at, uses_adapt } = wsc;
@@ -3402,7 +3226,7 @@ fn module_from(p: &Program, g: &Prog, box_by_text: Vec<usize>, entry: usize, rea
     let s = &mut new_st(copy_vec(&box_by_text));
     s.raw_exports = raw_exports;
     let (mut blocks, mut tail_blocks, mut extra_pos) = (Vec::new(), Vec::new(), 0);
-    let mut sc = ScanState { todo_fns: Vec::new(), emitted_fns: Vec::with_capacity(p.fns.len()), addr_taken_fns: Vec::with_capacity(p.fns.len()), addr_taken_list: Vec::new(), uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false) };
+    let mut sc = new_scan_state(p.fns.len());
     when(has_main and { entry != NO }) {
         match(sig_of(p, entry)) {
             None => fail(s, String::from("main has no signature")),
@@ -3496,11 +3320,10 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
         let (codes, mut all_offs, mut tab_entries) = (addr_taken_codes(sc, g, &by_fn_keys), Vec::new(), Vec::new());
         for_n(codes.len()) { k =>
             let ((cname, fun), (cf, _, _)) = ((&codes[k].0, codes[k].1), caps_of(&sig_caps(p, codes[k].1)));
-            let js = match(HashMap::get(&by_fn, &fun)) { Some(v) => clone(v), None => Vec::new() };
-            let mut sorted: Vec<usize> = Vec::with_capacity(js.len());
-            for_n(js.len()) { zi => let (x, mut at_) = (js[zi], sorted.len()); while({ at_ > 0 and { sorted[at_ - 1] > x } }) { at_ = at_ - 1 }; match(Vec::insert(&mut sorted, at_, x)) { Ok(_) => (), Err(_) => () } };
+            let mut js = match(HashMap::get(&by_fn, &fun)) { Some(v) => clone(v), None => Vec::new() };
+            sort_usize(&mut js) { a, b => a < b };
             let start_idx = all_offs.len();
-            for_n(sorted.len()) { zi => let j = sorted[zi]; when(j < cf.len()) { Vec::push(&mut all_offs, cf[j].0) } };
+            for_n(js.len()) { zi => let j = js[zi]; when(j < cf.len()) { Vec::push(&mut all_offs, cf[j].0) } };
             let cnt = all_offs.len() - start_idx;
             when(cnt > 0) { ir_push(&mut tab_entries, ("{ptr, i32, i32} {ptr ", cname, ", i32 ", start_idx, ", i32 ", cnt, "}")); Vec::push(&mut rel_tab_refs.f, fun) }
         };
@@ -3588,26 +3411,29 @@ struct ShardData {
     main_fn: String, has_main: Bool
 }
 
+fn sort_by_strs(xs: &mut Vec<usize>, strs: &Vec<String>) { sort_usize(xs) { a, b => str_lt(strs[a].as_str(), strs[b].as_str()) } }
+fn sort_by_block(xs: &mut Vec<usize>, blocks: &Vec<FnBlock>) { sort_usize(xs) { a, b => str_lt(blocks[a].name.as_str(), blocks[b].name.as_str()) } }
+fn filter_sorted(n: usize, flags: &Vec<Bool>, strs: &Vec<String>) -> Vec<usize> {
+    let mut xs = filter_map_n(n) { k => if(flags[k]) { Some(k) } else { None } }; sort_by_strs(&mut xs, strs); xs
+}
+
 fn build_one_shard(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, sd: &ShardData) -> String {
-    let (my_raw, n_fns, n_desc, n_stat, n_ng) = (&sd.shard_blocks[si], sd.blocks.len(), p.lays.len(), p.statics.len(), sd.named_g.len());
-    let mut my = copy_vec(my_raw);
-    sort_usize(&mut my) { a, b => str_lt(sd.blocks[a].name.as_str(), sd.blocks[b].name.as_str()) };
+    let (mut my, n_fns, n_desc, n_stat, n_ng) = (copy_vec(&sd.shard_blocks[si]), sd.blocks.len(), p.lays.len(), p.statics.len(), sd.named_g.len());
+    sort_by_block(&mut my, &sd.blocks);
     let (mut need_fn, mut need_desc, mut need_stat, mut need_ng, mut protos) = (Vec::filled(n_fns, false), Vec::filled(n_desc, false), Vec::filled(n_stat, false), Vec::filled(n_ng, false), Vec::new());
     for_n(my.len()) { k => mark_refs(&sd.blocks[my[k]].refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) };
     when(si == 0) { mark_refs(rel_tab_refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) };
     for_n(n_fns) { pk => when(need_fn[pk] and { sd.shard_of[pk] != si }) { Vec::push(&mut protos, pk); when(sd.pure_leaf[pk]) { mark_refs(&sd.blocks[pk].refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) } } };
-    sort_usize(&mut protos) { a, b => str_lt(sd.blocks[a].name.as_str(), sd.blocks[b].name.as_str()) };
+    sort_by_block(&mut protos, &sd.blocks);
     let mut buf = String::with_capacity(65536);
     if(si == 0) { emit_core_globals(&mut buf, s, names, boxes, rel_globals, "", sd.has_main) } else {
-        let mut ng_ord: Vec<usize> = filter_map_n(n_ng) { k => if(need_ng[k]) { Some(k) } else { None } };
-        sort_usize(&mut ng_ord) { a, b => str_lt(sd.named_g[a].as_str(), sd.named_g[b].as_str()) };
+        let ng_ord = filter_sorted(n_ng, &need_ng, &sd.named_g);
         for_n(ng_ord.len()) { i => let k = ng_ord[i]; push_parts(&mut buf, ("@", &sd.named_g[k], " = external ", if(k == 0) { "thread_local(localexec) " } else { "" }, "global i8\n")) }
     };
-    let mut sh_descs: Vec<usize> = filter_map_n(sd.used_descs.len()) { ui => let k = sd.used_descs[ui]; if(need_desc[k]) { Some(k) } else { None } };
-    sort_usize(&mut sh_descs) { a, b => str_lt(g.desc_syms[a].as_str(), g.desc_syms[b].as_str()) };
+    let mut sh_descs = filter_map_n(sd.used_descs.len()) { ui => let k = sd.used_descs[ui]; if(need_desc[k]) { Some(k) } else { None } };
+    sort_by_strs(&mut sh_descs, &g.desc_syms);
     for_n(sh_descs.len()) { i => emit_desc_def(&mut buf, p, g, box_by_text, sh_descs[i], "linkonce_odr ") };
-    let mut sh_stats: Vec<usize> = filter_map_n(n_stat) { k => if(need_stat[k]) { Some(k) } else { None } };
-    sort_usize(&mut sh_stats) { a, b => str_lt(g.stat_syms[a].as_str(), g.stat_syms[b].as_str()) };
+    let sh_stats = filter_sorted(n_stat, &need_stat, &g.stat_syms);
     for_n(sh_stats.len()) { i => emit_stat_def(&mut buf, p, g, sh_stats[i], "linkonce_odr ") };
     buf.push_str("\n"); push_nls(&mut buf, if(si == 0) { &sd.decls0 } else { &sd.decls_other }); push_nls(&mut buf, &sd.cdecls); buf.push_str("\n");
     for_n(protos.len()) { k => let pk = protos[k]; if(sd.pure_leaf[pk]) { emit_define(&mut buf, "available_externally ", &sd.blocks[pk], false) } else { push_parts(&mut buf, ("declare ", sd.blocks[pk].proto.as_str(), "\n")) } };
@@ -3637,23 +3463,21 @@ fn module_text(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, name
     let (n_fns, sharded) = (blocks.len(), not(raw_exports) and { n_shards > 1 } and { blocks.len() >= n_shards * 4 });
     let (mut desc_seen, mut used_descs) = (Vec::filled(p.lays.len(), false), Vec::new());
     for_n(n_fns) { k => let ds = &blocks[k].refs.desc; for_n(ds.len()) { j => let l = ds[j]; when(l < desc_seen.len() and { not(desc_seen[l]) }) { desc_seen[l] = true; Vec::push(&mut used_descs, l) } } };
-    sort_usize(&mut used_descs) { a, b => str_lt(g.desc_syms[a].as_str(), g.desc_syms[b].as_str()) };
+    sort_by_strs(&mut used_descs, &g.desc_syms);
     let mut defined_exp: HashMap<String, Bool> = HashMap::new();
     for_n(p.exports.len()) { k => let sym = clone(&p.exports[k].sym); HashMap::insert(&mut defined_exp, sym, true); () };
     let (decls0, mut heads, mut cdecls_raw) = (filter_decls(&declarations(if(sharded) { 1i64 } else { 0i64 }), &defined_exp), HashMap::new(), Vec::new());
     for_n(decls0.len()) { k => HashMap::insert(&mut heads, decl_name(&decls0[k]), true); () };
     for_n(p.exports.len()) { k => let sym = clone(&p.exports[k].sym); HashMap::insert(&mut heads, sym, true); () };
     for_n(s.cdecls.len()) { k => let dn = decl_name(&s.cdecls[k]); when(not(HashMap::contains_key(&heads, &dn))) { HashMap::insert(&mut heads, dn, true); Vec::push(&mut cdecls_raw, clone(&s.cdecls[k])) } };
-    let mut cdecl_ord = map_n(cdecls_raw.len()) { k => k };
-    sort_usize(&mut cdecl_ord) { a, b => str_lt(cdecls_raw[a].as_str(), cdecls_raw[b].as_str()) };
+    let mut cdecl_ord = map_n(cdecls_raw.len()) { k => k }; sort_by_strs(&mut cdecl_ord, &cdecls_raw);
     let cdecls = map_n(cdecl_ord.len()) { i => clone(&cdecls_raw[cdecl_ord[i]]) };
     let main_fn = if(has_main) { ir_fmt(("define i32 @main(i32 %argc, ptr %argv) {\n  call void @glo3_handlers_from(ptr @glo3_handlers_at)\n  %r = call i32 @glo3_start(ptr @names, i64 ", names.len(), ", ptr @boxes, i64 ", boxes.len(), ", ptr @glo3_entry, i32 %argc, ptr %argv)\n  ret i32 %r\n}\n")) } else { String::new() };
     if(not(sharded)) {
         let mut buf = String::with_capacity(65536);
         emit_core_globals(&mut buf, s, names, boxes, rel_globals, "private ", has_main);
         for_n(used_descs.len()) { ui => emit_desc_def(&mut buf, p, g, box_by_text, used_descs[ui], "private ") };
-        let mut st_ord = map_n(p.statics.len()) { k => k };
-        sort_usize(&mut st_ord) { a, b => str_lt(g.stat_syms[a].as_str(), g.stat_syms[b].as_str()) };
+        let mut st_ord = map_n(p.statics.len()) { k => k }; sort_by_strs(&mut st_ord, &g.stat_syms);
         for_n(st_ord.len()) { i => emit_stat_def(&mut buf, p, g, st_ord[i], "private ") };
         buf.push_str("\n"); push_nls(&mut buf, &decls0); push_nls(&mut buf, &cdecls); buf.push_str("\n");
         for_n(n_fns) { k => emit_define(&mut buf, if(blocks[k].is_internal) { "internal " } else { "" }, &blocks[k], true); buf.push_str("\n") };
@@ -3679,7 +3503,7 @@ fn module_text(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, name
                 shard_of[k] = shard_bucket(b, n_shards); Vec::push(&mut todo, k)
             }
         };
-        sort_usize(&mut todo) { a, b => str_lt(blocks[a].name.as_str(), blocks[b].name.as_str()) };
+        sort_by_block(&mut todo, &blocks);
         while({ qi < todo.len() }) {
             let u = todo[qi]; qi = qi + 1; let (su, es) = (shard_of[u], &edges[u]);
             for_n(es.len()) { i => let v = es[i]; when(shard_of[v] == NO) { shard_of[v] = su; Vec::push(&mut todo, v) } }
