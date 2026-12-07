@@ -95,7 +95,18 @@ pub fn kind_name(k: Kind) -> &'static str {
 pub struct Node { pub kind: Kind, pub start: usize, pub end: usize, pub size: usize }
 impl Use<[0, *]> for Node {}
 pub struct Diag { pub start: usize, pub end: usize, pub message: String }
-pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub diags: Vec<Diag>, pub lines: Vec<usize> }
+pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub parents: Vec<usize>, pub diags: Vec<Diag>, pub lines: Vec<usize> }
+
+pub fn compute_parents(nodes: &Vec<Node>) -> Vec<usize> {
+    let mut out = Vec::filled(nodes.len(), TREE_NONE);
+    let mut stk: Vec<(usize, usize)> = Vec::new();
+    for_n(nodes.len()) { i =>
+        while({ stk.len() > 0 and { stk[stk.len() - 1].1 < i } }) { Vec::pop(&mut stk); () };
+        when(stk.len() > 0) { out[i] = stk[stk.len() - 1].0 };
+        Vec::push(&mut stk, (i, i + nodes[i].size))
+    };
+    out
+}
 
 pub fn compute_lines(text: &str) -> Vec<usize> {
     let (src, mut out) = (text.as_bytes(), Vec::from_array([0]));
@@ -145,7 +156,7 @@ impl Tree {
         while({ k < i and { c <= last } }) { c = c + 1 + t.nodes[c].size; k = k + 1 }; some_if(c <= last, c)
     }
     pub fn last_child(t: &Tree, n: usize) -> Option<usize> { let mut r = None; each_child(t, n) { c => r = Some(c) }; r }
-    pub fn parent(t: &Tree, n: usize) -> Option<usize> { find_map_rev(n) { p => some_if(p + t.nodes[p].size >= n, p) } }
+    pub fn parent(t: &Tree, n: usize) -> Option<usize> { if(n < t.parents.len() and { t.parents[n] != TREE_NONE }) { Some(t.parents[n]) } else { None } }
     pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_own_tok(t, n) { i => Vec::push(&mut o, i) }; o }
     pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> { let mut r = None; each_own_tok(t, n) { i => when(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) } }; r }
     pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str { let tok = t.tokens[i]; t.text.as_str().slice(tok.start, tok.end) }

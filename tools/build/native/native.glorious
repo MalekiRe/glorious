@@ -110,7 +110,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
 {
     let t2 = monotonic();
     let par_jobs = default_jobs();
-    let default_shards = if(par_jobs >= 20) { 24 } else { 16 };
+    let default_shards = if(par_jobs >= 20) { 48 } else if(par_jobs >= 10) { 32 } else { 16 };
     let n_shards = match(env(String::from("GLORIOUS_SHARDS"))) {
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards

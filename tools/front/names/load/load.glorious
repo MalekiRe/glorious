@@ -181,6 +181,82 @@ fn push_raw(raw: &mut Vec<RawFile>, path: String, module: Vec<String>, text: Str
     Vec::push(raw, RawFile { path: path, module: module, text: text, toks: toks, library: library, only: only, few: few })
 }
 
+fn records_par(raw: &Vec<RawFile>, lo: usize, hi: usize) -> Vec<String> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo <= 4) {
+        let mut out: Vec<String> = Vec::new();
+        for_range(lo, hi) { k =>
+            let rk = &raw[k];
+            Vec::append(&mut out, records_of_toks(rk.text.as_str(), &rk.toks))
+        };
+        out
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut left, mut right): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { left = records_par(raw, lo, mid); 0 },
+            fn() -> i64 { right = records_par(raw, mid, hi); 0 }
+        ) };
+        Vec::append(&mut left, right);
+        left
+    }
+}
+
+fn parse_raw_seq(raw: Vec<RawFile>, all: &Vec<String>) -> Vec<File> {
+    let mut raw = raw;
+    let mut files: Vec<File> = Vec::with_capacity(raw.len());
+    Vec::reverse(&mut raw);
+    while({ raw.len() > 0 }) { when(Vec::pop(&mut raw)) { rf =>
+        let RawFile { path, module, text, toks, library, only, few } = rf;
+        Vec::push(&mut files, File { path: path, module: module, tree: parse_lexed(text, toks, all), library: library, only: only, few: few })
+    } };
+    files
+}
+
+fn parse_raw_par(raw: Vec<RawFile>, all: &Vec<String>) -> Vec<File> {
+    let n = raw.len();
+    if(n <= 1) { parse_raw_seq(raw, all) }
+    else {
+        let mid = n / 2;
+        let mut left_raw = raw;
+        let mut right_raw = match(Vec::split_off(&mut left_raw, mid)) { Ok(v) => v, Err(_) => Vec::new() };
+        let (mut left, mut right): (Vec<File>, Vec<File>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { left = parse_raw_par(replace(&mut left_raw, Vec::new()), all); 0 },
+            fn() -> i64 { right = parse_raw_par(replace(&mut right_raw, Vec::new()), all); 0 }
+        ) };
+        Vec::append(&mut left, right);
+        left
+    }
+}
+
+fn parse_prelude_seq(items: Vec<(String, String)>, prelude: &Vec<String>) -> Vec<File> {
+    let mut items = items;
+    let mut out: Vec<File> = Vec::with_capacity(items.len());
+    Vec::reverse(&mut items);
+    while({ items.len() > 0 }) { when(Vec::pop(&mut items)) { (fpath, text) =>
+        Vec::push(&mut out, File { path: fpath, module: copy_path(prelude), tree: parse(text), library: true, only: Vec::new(), few: false })
+    } };
+    out
+}
+
+fn parse_prelude_par(items: Vec<(String, String)>, prelude: &Vec<String>) -> Vec<File> {
+    let n = items.len();
+    if(n <= 1) { parse_prelude_seq(items, prelude) }
+    else {
+        let mid = n / 2;
+        let mut left_in = items;
+        let mut right_in = match(Vec::split_off(&mut left_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
+        let (mut left, mut right): (Vec<File>, Vec<File>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { left = parse_prelude_par(replace(&mut left_in, Vec::new()), prelude); 0 },
+            fn() -> i64 { right = parse_prelude_par(replace(&mut right_in, Vec::new()), prelude); 0 }
+        ) };
+        Vec::append(&mut left, right);
+        left
+    }
+}
+
 pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRead} {
     let (mut raw, root): (Vec<RawFile>, String) = (Vec::new(), read_text(path) else { String::new() });
     let rtoks = lex(root.as_str());
@@ -213,22 +289,28 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
         } };
         Vec::reverse(&mut rest); while({ rest.len() > 0 }) { when(Vec::pop(&mut rest)) { rf => Vec::push(&mut raw, rf) } }
     };
+    let par = os_available_parallelism() > 1i64;
     let (mut seen, mut all): (HashMap<String, Bool>, Vec<String>) = (HashMap::new(), Vec::new());
-    for_n(raw.len()) { k =>
-        let rk = &raw[k]; let r = records_of_toks(rk.text.as_str(), &rk.toks);
+    if(par and { raw.len() >= 8 }) {
+        let r = records_par(&raw, 0, raw.len());
         for_n(r.len()) { j => when(not(HashMap::contains_key(&seen, &r[j]))) { HashMap::insert(&mut seen, clone(&r[j]), true); Vec::push(&mut all, clone(&r[j])) } }
+    } else {
+        for_n(raw.len()) { k =>
+            let rk = &raw[k]; let r = records_of_toks(rk.text.as_str(), &rk.toks);
+            for_n(r.len()) { j => when(not(HashMap::contains_key(&seen, &r[j]))) { HashMap::insert(&mut seen, clone(&r[j]), true); Vec::push(&mut all, clone(&r[j])) } }
+        }
     };
-    let mut files: Vec<File> = Vec::with_capacity(raw.len() + 15);
-    Vec::reverse(&mut raw);
-    while({ raw.len() > 0 }) { when(Vec::pop(&mut raw)) { rf =>
-        let RawFile { path, module, text, toks, library, only, few } = rf;
-        Vec::push(&mut files, File { path: path, module: module, tree: parse_lexed(text, toks, &all), library: library, only: only, few: few })
-    } };
+    let raw_in = raw;
+    let mut files: Vec<File> = if(par and { raw_in.len() >= 8 }) { parse_raw_par(raw_in, &all) } else { parse_raw_seq(raw_in, &all) };
     let (prelude, parts, mut written) = (Vec::from_array([String::from("%prelude")]), ["intrinsics", "", "core", "operators", "scalars", "integers", "floats", "", "world", "vec", "slices", "string", "console", "", "layouts"], 0);
+    let mut pre_items: Vec<(String, String)> = Vec::with_capacity(15);
     for_n(15) { k =>
         let (fpath, text_opt) = if(parts[k] == "") { let w = written; written = written + 1; (String::from("<the prelude, as the compiler writes it>"), Some(written_prelude(w))) }
             else { let f = joined(library, str_cat(("prelude/", parts[k], ".glorious")).as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
-        when(text_opt) { text => Vec::push(&mut files, File { path: fpath, module: copy_path(&prelude), tree: parse(text), library: true, only: Vec::new(), few: false }) }
+        when(text_opt) { text => Vec::push(&mut pre_items, (fpath, text)) }
     };
+    let pre_in = pre_items;
+    let pre_files = if(par and { pre_in.len() >= 2 }) { parse_prelude_par(pre_in, &prelude) } else { parse_prelude_seq(pre_in, &prelude) };
+    Vec::append(&mut files, pre_files);
     files
 }

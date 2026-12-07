@@ -21,7 +21,7 @@ use crate::stage2::native::runtime::{declarations, decl_name};
 struct IrRefs { f: Vec<usize>, desc: Vec<usize>, stat: Vec<usize>, other: Vec<String> }
 fn empty_refs() -> IrRefs { IrRefs { f: Vec::new(), desc: Vec::new(), stat: Vec::new(), other: Vec::new() } }
 struct FnBlock {
-    is_fn: Bool, id: usize, name: String, shard_key: String, comment: String,
+    is_fn: Bool, id: usize, name: String, sym_hash: i64, shard_key: String, comment: String,
     proto: String, hdr_tail: String, body: String, n_lines: usize, is_internal: Bool, pin0: Bool, has_prefix: Bool, refs: IrRefs
 }
 
@@ -43,8 +43,8 @@ impl Use<[0, *]> for DpsState {}
 struct MadeTxn { extra_fns: usize, extra_globals: usize, cdecls: usize }
 impl Use<[1, 1]> for MadeTxn {}
 struct DeferredEnv {
-    fun: usize, cap_slots: Vec<String>, cap_ints: Vec<(Bool, i128)>, cap_lays: Vec<Laid>,
-    cap_int_tys: Vec<usize>, cap_known: Vec<(usize, usize, String)>, cap_is_callable: Vec<Bool>
+    fun: usize, fun_sym: String, cap_slots: Vec<String>, cap_ints: Vec<(Bool, i128)>, cap_lays: Vec<Laid>,
+    cap_int_tys: Vec<usize>, cap_known: Vec<(usize, usize, String, String)>, cap_is_callable: Vec<Bool>
 }
 struct FnSt {
     lines: String, fresh: usize, entry: String, unwind_to: String,
@@ -66,11 +66,11 @@ fn new_fn_st() -> FnSt {
            reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), local_labels: Vec::new(), cap_labels: HashMap::new() }
 }
 pub struct St {
-    f: FnSt, dps_state: DpsState, inlining: Vec<usize>, shared: usize, sym_tag: usize,
+    f: FnSt, dps_state: DpsState, inlining: Vec<usize>, shared: usize, sym_tag: String,
     extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>, box_by_text: Vec<usize>, raw_exports: Bool, pub err: String
 }
 fn new_st(box_by_text: Vec<usize>) -> St {
-    St { f: new_fn_st(), dps_state: DpsState::Off, inlining: Vec::new(), shared: 0, sym_tag: 0,
+    St { f: new_fn_st(), dps_state: DpsState::Off, inlining: Vec::new(), shared: 0, sym_tag: String::new(),
          extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(), box_by_text: box_by_text, raw_exports: false, err: String::new() }
 }
 struct Prog {
@@ -78,7 +78,9 @@ struct Prog {
     direct: HashMap<usize, usize>, direct_set: Vec<Bool>, direct_takes: HashMap<usize, Span>,
     quiet: Vec<Bool>, no_unwind: Vec<Bool>, top: HashMap<usize, usize>,
     once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, rel: Release, label_thunks: Vec<Bool>, outlives: Vec<Vec<Bool>>,
-    int8: usize, unit: usize, nothing: usize, callable: usize, addr: usize
+    int8: usize, unit: usize, nothing: usize, callable: usize, addr: usize,
+    fn_syms: Vec<String>, fn_h: Vec<i64>, desc_syms: Vec<String>, desc_canon: Vec<usize>, stat_syms: Vec<String>,
+    fn_sym_to_id: HashMap<u128, usize>, desc_sym_to_id: HashMap<u128, usize>, stat_sym_to_id: HashMap<u128, usize>
 }
 
 fn fail(s: &mut St, why: String) { when(s.err.is_empty()) { s.err = why } }
@@ -176,7 +178,8 @@ fn for_lines<F>(text: &str, body: F) where F: for<'a> Fn<(&'a str,), Output = ()
 }
 fn call_rt_i64<P: WritePart>(s: &mut St, p: &Program, q: &str, l: Laid, parts: P) { let r = ir_bind(s, parts); store_int(s, p, q, l.lay, r.as_str(), "i64") }
 fn mk_block(name: String, proto: String, hdr_tail: String, body: String) -> FnBlock {
-    FnBlock { is_fn: false, id: 0, name: name, shard_key: String::new(), comment: String::new(), proto: proto, hdr_tail: hdr_tail, body: body, n_lines: 0, is_internal: true, pin0: false, has_prefix: false, refs: empty_refs() }
+    let sh = h_str(1469598103934665603i64, name.as_str());
+    FnBlock { is_fn: false, id: 0, name: name, sym_hash: sh, shard_key: String::new(), comment: String::new(), proto: proto, hdr_tail: hdr_tail, body: body, n_lines: 0, is_internal: true, pin0: false, has_prefix: false, refs: empty_refs() }
 }
 
 // ---------------------------------------------------------------- layouts as LLVM sees them
@@ -243,7 +246,10 @@ fn spread_arg(s: &mut St, p: &Program, l: Laid, a: String) -> String {
 
 // ---------------------------------------------------------------- reading and writing slots
 
-fn desc_of(_s: &mut St, _p: &Program, _g: &Prog, l: usize) -> String { ir_fmt(("@desc", l)) }
+fn fn_sym(g: &Prog, fi: usize) -> String { if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { ir_fmt(("@", &g.fn_syms[fi])) } else { ir_fmt(("@f", fi)) } }
+fn fn_sym_bare<'a>(g: &'a Prog, fi: usize) -> &'a str { if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { g.fn_syms[fi].as_str() } else { "" } }
+fn desc_of(_s: &mut St, _p: &Program, g: &Prog, l: usize) -> String { if(l < g.desc_syms.len() and { not(g.desc_syms[l].is_empty()) }) { ir_fmt(("@", &g.desc_syms[l])) } else { ir_fmt(("@desc", l)) } }
+fn stat_sym(g: &Prog, k: usize) -> String { if(k < g.stat_syms.len() and { not(g.stat_syms[k].is_empty()) }) { ir_fmt(("@", &g.stat_syms[k])) } else { ir_fmt(("@static", k)) } }
 fn at(s: &mut St, base: &str, off: usize) -> String { if(off == 0) { String::from(base) } else { ir_bind(s, ("getelementptr inbounds i8, ptr ", base, ", i64 ", off)) } }
 fn width_of(ty: &str) -> usize { if(ty == "i64") { 64 } else if(ty == "i8") { 8 } else if(ty == "i32") { 32 } else if(ty == "i128") { 128 } else if(ty == "i16") { 16 } else if(ty == "i1") { 1 } else { 0 } }
 fn conv(s: &mut St, v: String, bits: usize, signed: Bool, want: &str) -> String {
@@ -376,9 +382,9 @@ fn store_deferred_cap(s: &mut St, is_int: Bool, ik: usize, iv: i128, cap_slot: &
 fn clone_deferred(s: &St, id: usize) -> DeferredEnv {
     let d = &s.f.deferred_envs[id];
     DeferredEnv {
-        fun: d.fun, cap_slots: map_n(d.cap_slots.len()) { k => clone(&d.cap_slots[k]) },
+        fun: d.fun, fun_sym: clone(&d.fun_sym), cap_slots: map_n(d.cap_slots.len()) { k => clone(&d.cap_slots[k]) },
         cap_ints: copy_vec(&d.cap_ints), cap_lays: copy_vec(&d.cap_lays), cap_int_tys: copy_vec(&d.cap_int_tys),
-        cap_known: map_n(d.cap_known.len()) { k => let e = &d.cap_known[k]; (e.0, e.1, clone(&e.2)) },
+        cap_known: map_n(d.cap_known.len()) { k => let e = &d.cap_known[k]; (e.0, e.1, clone(&e.2), clone(&e.3)) },
         cap_is_callable: copy_vec(&d.cap_is_callable)
     }
 }
@@ -452,9 +458,9 @@ fn materialize_deferred_env(s: &mut St, id: usize) -> String {
             when(d.cap_is_callable[k]) {
                 when(find_idx(d.cap_known.len()) { zi => d.cap_known[zi].0 == k and { d.cap_known[zi].1 < LABEL_BASE } }) { zi =>
                     let e = &d.cap_known[zi];
-                    let (kf, kenv) = (e.1, clone(&e.2));
+                    let (kf_sym, kenv) = (clone(&e.3), clone(&e.2));
                     let real_kenv = materialize_env(s, kenv);
-                    store_ptr(s, ir_fmt(("@f", kf)).as_str(), a.as_str());
+                    store_ptr(s, kf_sym.as_str(), a.as_str());
                     store_ptr_at(s, real_kenv.as_str(), a.as_str(), 8);
                     done = true
                 }
@@ -491,9 +497,9 @@ fn materialize_slot(s: &mut St, slot: &str) {
     when(HashMap::len(&s.f.slot_deferred) > 0) {
         when(HashMap::get(&s.f.slot_deferred, &k0)) { idr =>
             let id = *idr;
-            let fun = s.f.deferred_envs[id].fun;
+            let fun_sym = clone(&s.f.deferred_envs[id].fun_sym);
             let real_env = materialize_deferred_env(s, id);
-            store_ptr(s, ir_fmt(("@f", fun)).as_str(), slot);
+            store_ptr(s, fun_sym.as_str(), slot);
             store_ptr_at(s, real_env.as_str(), slot, 8)
         }
     };
@@ -1011,10 +1017,10 @@ fn arg_lays(s: &mut St, p: &Program, g: &Prog, f: &Frame, args: &Vec<Atom>) -> V
     map_n(args.len()) { k => match(args[k]) { Atom::Var(i) => f_lay(s, p, f, i), Atom::Int(_) => laid(g.int8, 8, 8) } }
 }
 
-fn callee(s: &mut St, f: &Frame, a: Atom) -> (usize, String, String) {
+fn callee(s: &mut St, g: &Prog, f: &Frame, a: Atom) -> (usize, String, String) {
     match(a) {
         Atom::Var(i) => match(known_of(f, i)) {
-            Some((fun, env)) => let real_env = materialize_env(s, env); (fun, ir_fmt(("@f", fun)), real_env),
+            Some((fun, env)) => let real_env = materialize_env(s, env); (fun, fn_sym(g, fun), real_env),
             None => let sl = f_slot(s, f, i); (NO, load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8))
         },
         Atom::Int(_) => fail(s, String::from("a number called")); (NO, String::from("null"), String::from("null"))
@@ -1040,8 +1046,8 @@ fn args_by(s: &mut St, p: &Program, f: &Frame, ps: &Vec<Laid>, args: &Vec<Atom>)
     map_n(min_u(ps.len(), args.len())) { k => arg(s, p, f, ps[k], args[k]) }
 }
 
-fn call_with_args(s: &mut St, p: &Program, f: &Frame, fa: Atom, lays: &Vec<Laid>, args: Vec<String>, res: Laid, out: &str, tl: Bool, from_frame: Bool) -> String {
-    let (fun, code, env) = callee(s, f, fa);
+fn call_with_args(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, lays: &Vec<Laid>, args: Vec<String>, res: Laid, out: &str, tl: Bool, from_frame: Bool) -> String {
+    let (fun, code, env) = callee(s, g, f, fa);
     let (ps, r) = call_params(p, fun, lays, res);
     call_code(s, p, &ps, r, code.as_str(), env.as_str(), args, out, tl, from_frame)
 }
@@ -1082,7 +1088,7 @@ fn release_slot(s: &mut St, sl: &str, c: &str) {
 }
 
 fn call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, args: &Vec<Atom>, res: Laid, out: &str, tl: Bool, consume: &str) -> String {
-    let (lays, (fun, code, env0)) = (arg_lays(s, p, g, f, args), callee(s, f, fa));
+    let (lays, (fun, code, env0)) = (arg_lays(s, p, g, f, args), callee(s, g, f, fa));
     let (mut caps_from, mut env_size) = (0, NO);
     match(fa) {
         Atom::Var(c) => when(known_of(f, c)) { (kf, _) => when(env0.as_str() != "null" and { not(bhas(&f.outlive, c)) }) {
@@ -1317,7 +1323,7 @@ fn mem_realloc_call(s: &mut St, p: &Program, f: &Frame, fnm: &str, args: Span, q
 }
 fn mem_unsupported(s: &mut St, _op: MemOp) { unsupported(s, "memory operation") }
 
-fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: &str, l: Laid) {
+fn mem_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: MemOp, args: Span, q: &str, l: Laid) {
     let a0 = args.start;
     match((op, args.len)) {
         (MemOp::LoadL(_), 1) =>
@@ -1378,7 +1384,7 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: &str, l:
             None => mem_unsupported(s, op)
         },
         (MemOp::Copy, 3) => let (a, b, x) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], "i64")); ir(s, ("call void @llvm.memmove.p0.p0.i64(ptr align 1 ", &a, ", ptr align 1 ", &b, ", i64 ", &x, ", i1 false)")),
-        (MemOp::StaticAt, _) => match(int_arg_at(p, args, 1, 0)) { Some(i) => let nm = ir_fmt(("@static", i)); store_addr_ssa(s, p, q, l, nm.as_str()), None => mem_unsupported(s, op) },
+        (MemOp::StaticAt, _) => match(int_arg_at(p, args, 1, 0)) { Some(i) => let nm = stat_sym(g, i as usize); store_addr_ssa(s, p, q, l, nm.as_str()), None => mem_unsupported(s, op) },
         (MemOp::AddressOf, _) => match(int_arg_at(p, args, 2, 1)) {
             Some(_) =>
                 ensure_alloc(s, q);
@@ -1542,7 +1548,7 @@ fn closure(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fun: usize, c
             when(on_stack and { match(p.lays[l.lay]) { Lay::Callable => true, _ => false } }) { match(caps[k]) {
                 Atom::Var(v) => when(known_of(f, v)) { (kf, cenv0) => when(kf < LABEL_BASE) {
                     let cenv = materialize_env(s, cenv0);
-                    let nm_c = ir_fmt(("@f", kf));
+                    let nm_c = fn_sym(g, kf);
                     defer_code_store(s, env.as_str(), a.as_str(), nm_c.as_str()); store_ptr_at(s, cenv.as_str(), a.as_str(), 8);
                     when(cenv.as_str() != "null") { link_slot_dep(s, env.as_str(), cenv.as_str()) }; def = true
                 } },
@@ -1754,17 +1760,17 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                                 match(cv[j]) {
                                     Atom::Var(v) =>
                                         Vec::push(&mut cslots, f_slot_raw(s, f, v)); Vec::push(&mut cints, (false, 0i128));
-                                        when(known_of(f, v)) { kn => Vec::push(&mut ckn, (j, kn.0, kn.1)) },
+                                        when(known_of(f, v)) { kn => let ks = if(kn.0 < LABEL_BASE) { fn_sym(g, kn.0) } else { String::new() }; Vec::push(&mut ckn, (j, kn.0, kn.1, ks)) },
                                     Atom::Int(iv) => Vec::push(&mut cslots, String::new()); Vec::push(&mut cints, (true, iv))
                                 }
                             };
                             let id = s.f.deferred_envs.len();
-                            Vec::push(&mut s.f.deferred_envs, DeferredEnv { fun: fun, cap_slots: cslots, cap_ints: cints, cap_lays: ls, cap_int_tys: citys, cap_known: ckn, cap_is_callable: ccal });
+                            Vec::push(&mut s.f.deferred_envs, DeferredEnv { fun: fun, fun_sym: fn_sym(g, fun), cap_slots: cslots, cap_ints: cints, cap_lays: ls, cap_int_tys: citys, cap_known: ckn, cap_is_callable: ccal });
                             HashMap::insert(&mut s.f.slot_deferred, slot_key(q.as_str()), id);
                             HashMap::insert(&mut f.known, n, (fun, ir_fmt(("#d", id)))); ()
                         } else {
                             ensure_alloc(s, q.as_str());
-                            let (env, nm) = (closure(s, p, g, f, n, fun, &cv), ir_fmt(("@f", fun)));
+                            let (env, nm) = (closure(s, p, g, f, n, fun, &cv), fn_sym(g, fun));
                             defer_code_store(s, q.as_str(), q.as_str(), nm.as_str()); store_ptr_at(s, env.as_str(), q.as_str(), 8);
                             when(env.as_str() != "null" and { not(bhas(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
                             when(env.as_str() != "null") { for_n(cv.len()) { j => match(cv[j]) { Atom::Var(v) => when(known_of(f, v)) { kn => when(kn.0 >= LABEL_BASE) { HashMap::push_at(&mut s.f.cap_labels, slot_key(env.as_str()), (j, kn.0)) } }, _ => () } } };
@@ -1800,7 +1806,7 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                             inline_body(s, p, g, f, gf, env.as_str(), &av, ret, out, false, String::new(), String::new(), false, cons.as_str()); done = true
                         } };
                         when(not(done) and { not(self_call(s, p, g, f, fa, &av, cons.as_str())) }) {
-                            let (tfun, _, _) = callee(s, f, fa);
+                            let (tfun, _, _) = callee(s, g, f, fa);
                             let keep_frame = not(bhas(&g.cyclic, f.fi)) and { tfun != NO } and { not(bhas(&g.cyclic, tfun)) } and {
                                 any_of(av.len()) { k => match(av[k]) { Atom::Var(v) => v >= f.base and { match(known_of(f, v)) { Some((_, e)) => e.as_str() != "null", None => false } }, _ => false } }
                             };
@@ -1815,7 +1821,7 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                 let raw = inlined_or_call(s, p, g, f, th, &all, l, q.as_str(), false, "");
                 if(settle_call_into(s, p, gives_of(p, f, th, l), raw.as_str(), q.as_str(), l, true)) { n = n + 1; t = body } else { going = false },
             Tm::Host(id, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); when(l.size > 0) { ensure_alloc(s, q.as_str()) }; host(s, p, g, f, id, a, q.as_str(), l); n = n + 1; t = body,
-            Tm::Mem(op, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); mem_op(s, p, f, op, a, q.as_str(), l); n = n + 1; t = body,
+            Tm::Mem(op, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); mem_op(s, p, g, f, op, a, q.as_str(), l); n = n + 1; t = body,
             Tm::CellL(cl, init, th, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); if(cell_scope(s, p, g, f, cl, init, th, q.as_str(), l, false, "")) { n = n + 1; t = body } else { going = false },
             Tm::CellTailL(cl, init, th) =>
                 going = false;
@@ -1918,16 +1924,16 @@ fn arm_unwind_check(s: &mut St, p: &Program, l: Laid, raw: &str, rec: &str) {
     let (gave, scope, to) = (branch_status(s, p, l, raw, "armunwound", "armgave"), load_i64_at(s, rec, 24), clone(&s.f.unwind_to));
     ir(s, ("call void @glo3_arm_left(i64 ", &scope, ")")); ir_br(s, to.as_str()); ir_label(s, gave.as_str())
 }
-fn call_direct_arm(s: &mut St, p: &Program, f: &Frame, arm: usize, env: &str, av: &Vec<Atom>, q: &str, l: Laid) -> String {
+fn call_direct_arm(s: &mut St, p: &Program, g: &Prog, f: &Frame, arm: usize, env: &str, av: &Vec<Atom>, q: &str, l: Laid) -> String {
     let (ps, rr) = call_params(p, arm, &Vec::new(), l);
     let mut args = args_by(s, p, f, &ps, av); Vec::push(&mut args, String::from("{ptr, ptr} zeroinitializer"));
-    let fnm = ir_fmt(("@f", arm)); call_code(s, p, &ps, rr, fnm.as_str(), env, args, q, false, true)
+    let fnm = fn_sym(g, arm); call_code(s, p, &ps, rr, fnm.as_str(), env, args, q, false, true)
 }
 
 fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Atom>, q: &str, l: Laid) -> Bool {
     match(HashMap::get(&g.top, &op)) {
         Some(gr) =>
-            let (gg, r, raw) = (*gr, sig_ret_or(p, *gr, l), call_direct_arm(s, p, f, *gr, "null", av, q, l));
+            let (gg, r, raw) = (*gr, sig_ret_or(p, *gr, l), call_direct_arm(s, p, g, f, *gr, "null", av, q, l));
             if(bhas(&g.no_unwind, gg)) { if(is_nothing(p, r) or { is_nothing(p, l) }) { ir(s, "unreachable"); false } else { store_given_raw(s, p, r, raw.as_str(), q, l); true } }
             else { settle_call(s, p, r, raw.as_str(), q, l) },
         None =>
@@ -1943,7 +1949,7 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
                 let (r, env) = match(&s.f.statics[found]) { HandlerFrame::Placed(_, rec, ev, _) => (clone(rec), clone(ev)), _ => (String::new(), String::new()) };
                 let (nu, quiet) = (bhas(&g.no_unwind, arm), bhas(&g.no_unwind, arm) or { bhas(&g.quiet, arm) });
                 let top = if(quiet) { String::new() } else { let top = load_handlers(s); uninstall(s, r.as_str()); top };
-                let raw = call_direct_arm(s, p, f, arm, env.as_str(), av, q, l);
+                let raw = call_direct_arm(s, p, g, f, arm, env.as_str(), av, q, l);
                 when(not(quiet)) { store_ptr(s, top.as_str(), "@glo3_handlers") };
                 when(not(nu)) { arm_unwind_check(s, p, l, raw.as_str(), r.as_str()) };
                 store_given_raw(s, p, l, raw.as_str(), q, l); true
@@ -1986,7 +1992,7 @@ fn perform(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Ato
 fn call_drop_fn(s: &mut St, p: &Program, g: &Prog, fun: usize, d: usize, env: &str) -> String {
     let caps = sig_caps(p, fun);
     let ((cf, _, _), u) = (caps_of(&caps), unit_laid(g));
-    let (unit_s, (ps, r), dfn) = (lazy_slot(s, u, "tmp"), call_params(p, d, &caps, u), ir_fmt(("@f", d)));
+    let (unit_s, (ps, r), dfn) = (lazy_slot(s, u, "tmp"), call_params(p, d, &caps, u), fn_sym(g, d));
     let raw = call_code(s, p, &ps, r, dfn.as_str(), "null", loaded_args(s, p, &ps, &cf, env), unit_s.as_str(), false, false);
     status_of(s, p, sig_ret_or(p, d, u), raw.as_str())
 }
@@ -2281,7 +2287,7 @@ fn cell_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, cl: Laid, init: Atom
             },
         None =>
             when(sret(p, l)) { ensure_alloc(s, q) };
-            let raw = call_with_args(s, p, f, thunk, &vec1(laid(g.addr, 8, 8)), vec1(ir_fmt(("ptr ", &c))), l, q, false, true);
+            let raw = call_with_args(s, p, g, f, thunk, &vec1(laid(g.addr, 8, 8)), vec1(ir_fmt(("ptr ", &c))), l, q, false, true);
             settle_call_into(s, p, gives_of(p, f, thunk, l), raw.as_str(), q, l, true)
     }
 }
@@ -2353,7 +2359,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
                 when(is_loc) { let lid = s.f.local_labels.len(); Vec::push(&mut s.f.local_labels, (clone(&slot), clone(&ok), sg.ret)); HashMap::insert(&mut kn0, 0, (LABEL_BASE + lid, String::from("null"))); () };
                 inline_at(s, p, g, gf, penv.as_str(), &ps, kn0, if(is_loc) { 1 } else { 0 }, sg.ret, slot.as_str(), true, ok, clone(&slot), false, String::from("false"))
             }
-        } else { call_with_args(s, p, f, thunk, &vec1(callable_laid(g)), vec1(String::from("{ptr, ptr} zeroinitializer")), l, q, false, true) };
+        } else { call_with_args(s, p, g, f, thunk, &vec1(callable_laid(g)), vec1(String::from("{ptr, ptr} zeroinitializer")), l, q, false, true) };
         settle_call(s, p, r, raw.as_str(), q, l)
     } else {
         ensure_alloc(s, q);
@@ -2373,7 +2379,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: &st
         let (lab, r) = (entry_slot(s, callable_laid(g), "labelfn"), gives_of(p, f, thunk, l));
         store_ptr(s, name.as_str(), lab.as_str()); store_ptr_at(s, rec_.as_str(), lab.as_str(), 8);
         let lv = ir_bind_f(s, "label", ("load {ptr, ptr}, ptr ", &lab, ", align 8"));
-        let raw = call_with_args(s, p, f, thunk, &vec1(callable_laid(g)), vec1(ir_fmt(("{ptr, ptr} ", &lv))), l, q, false, true);
+        let raw = call_with_args(s, p, g, f, thunk, &vec1(callable_laid(g)), vec1(ir_fmt(("{ptr, ptr} ", &lv))), l, q, false, true);
         let (normal, done, tg, to) = (branch_status(s, p, r, raw.as_str(), "other", "given"), fresh_label(s, "scoped"), ir_bind(s, "call i64 @glo3_target()"), clone(&s.f.unwind_to));
         let c = icmp(s, "eq", "i64", tg.as_str(), id.as_str()); guard_ir(s, c.as_str(), "mine", to.as_str());
         ir(s, "call void @glo3_clear()"); ir_br(s, done.as_str());
@@ -2563,7 +2569,7 @@ fn invoke_handler_fn(s: &mut St, p: &Program, g: &Prog, f: &Frame, gf: usize, ps
             if(tail_out and { pl.size > 0 } and { scalar_ty(p, pl.lay).is_empty() }) { let qq = at(s, "@glo3_scratch", past + off); copy_bytes(s, qq.as_str(), src.as_str(), pl.size, pl.align); ir_push(&mut args, ("ptr ", &qq)) }
             else { Vec::push(&mut args, load_arg(s, p, pl, src.as_str())) }
         };
-        let fname = ir_fmt(("@f", gf));
+        let fname = fn_sym(g, gf);
         let raw = call_code(s, p, &cps, cr, fname.as_str(), fn_env.as_str(), args, dest, tail_out, false);
         when(finish(s, p, tail_out, sig_ret_or(p, gf, l), raw.as_str(), q, l)) { ir_br(s, done) }
     }
@@ -2585,7 +2591,8 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
             when(not(all_nu)) { let id = alloc_scope_id(s); let a24 = at(s, r.as_str(), 24); store_i64(s, id.as_str(), a24.as_str()); rec_id = id };
             for_n(resumptive.len()) { k =>
                 let ((o, arm), ao, ac) = (resumptive[k], at(s, r.as_str(), 32 + 16 * k), at(s, r.as_str(), 40 + 16 * k));
-                ir(s, ("store i64 ", o, ", ptr ", &ao, ", align 8")); ir(s, ("store ptr @f", direct_of(&g.direct, arm), ", ptr ", &ac, ", align 8"))
+                let dfn = fn_sym(g, direct_of(&g.direct, arm));
+                ir(s, ("store i64 ", o, ", ptr ", &ao, ", align 8")); ir(s, ("store ptr ", &dfn, ", ptr ", &ac, ", align 8"))
             };
             store_ptr(s, r.as_str(), "@glo3_handlers"); rec_ = r
         };
@@ -2642,7 +2649,7 @@ fn aside<F>(s: &mut St, sym_name: String, proto: String, hdr_tail: String, has_p
     define_extra_fn(s, sym_name, proto, hdr_tail, splice_entry(apply_patches(cur.lines, cur.patches), cur.entry), has_prefix)
 }
 
-fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: Vec<String>, l: Laid, out: &str) -> String {
+fn call_from(s: &mut St, p: &Program, g: &Prog, gf: usize, caps: &str, blk: &str, extra: Vec<String>, l: Laid, out: &str) -> String {
     let ps = sig_params(p, gf);
     let (n, mut given) = (if(ps.len() >= extra.len()) { ps.len() - extra.len() } else { 0 }, Vec::new());
     let psub = map_n(n) { k => ps[k] };
@@ -2653,7 +2660,7 @@ fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: V
         else { let c = entry_slot(s, pl, "arg"); copy_bytes(s, c.as_str(), q.as_str(), pl.size, pl.align); ir_push(&mut given, ("ptr ", &c)) }
     };
     for_n(extra.len()) { k => Vec::push(&mut given, clone(&extra[k])) };
-    let ((cps, r), fname) = (call_params(p, gf, &ps, l), ir_fmt(("@f", gf)));
+    let ((cps, r), fname) = (call_params(p, gf, &ps, l), fn_sym(g, gf));
     call_code(s, p, &cps, r, fname.as_str(), caps, given, out, false, false)
 }
 
@@ -2671,7 +2678,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     let caps_from = align_up(24 + max1(given.size), base) + caps_at(calign);
     let data = ir_bind_f(s, "data", ("call ptr @glo3_alloc(i64 ", caps_from + size, ", i64 ", base, ")"));
     let env = if(caps.len() == 0) { String::from("null") } else { let e = at(s, data.as_str(), caps_from); fill_fields(s, p, f, e.as_str(), &fields, caps, false); e };
-    let (fn_, code, tenv0) = callee(s, f, thunk);
+    let (fn_, code, tenv0) = callee(s, g, f, thunk);
     let tenv = if(gives_up(g, fn_, tenv0.as_str(), consume)) { consume_env(s, tenv0.as_str(), consume) } else { tenv0 };
     store_ptr(s, code.as_str(), data.as_str()); store_ptr_at(s, tenv.as_str(), data.as_str(), 8); store_ptr_at(s, env.as_str(), data.as_str(), 16);
     let id = ir_fmt((s.sym_tag, "_", s.extra_fns.len(), "_", s.f.fresh));
@@ -2701,14 +2708,14 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
         let unw = ret_unwound(p, l);
         push_lines(&mut s.f.lines, "  switch i64 %st, label %gone [i64 1, label %done i64 3, label %unwound i64 2, label %performed]\ngone:\n  call void @glo3_wrong()\n  unreachable\ndone:");
         let (gv, d24) = (entry_slot(s, given, "given"), at(s, d.as_str(), 24)); copy_bytes(s, gv.as_str(), d24.as_str(), given.size, given.align);
-        let raw = call_from(s, p, hret, cp.as_str(), gv.as_str(), Vec::new(), l, "%out");
+        let raw = call_from(s, p, g, hret, cp.as_str(), gv.as_str(), Vec::new(), l, "%out");
         ir(s, "call void @glo3_fiber_free(ptr %f)"); ir_ret(s, rt, raw.as_str());
         push_lines(&mut s.f.lines, "unwound:\n  %u_tg = call i64 @glo3_target()\n  %u_op = icmp eq i64 %u_tg, -1\n  br i1 %u_op, label %raised, label %on\non:\n  call void @glo3_fiber_free(ptr %f)");
         ir(s, &unw); ir_label(s, "raised");
         let op = ir_bind(s, "call i64 @glo3_op()");
         fiber_ops_switch(s, g, ops, false, op.as_str(), "on", "terminal") { s, _, arm =>
             let pay = ir_bind(s, "call ptr @glo3_payload()"); ir(s, "call void @glo3_clear()");
-            let raw = call_from(s, p, arm, cp.as_str(), pay.as_str(), Vec::new(), l, "%out");
+            let raw = call_from(s, p, g, arm, cp.as_str(), pay.as_str(), Vec::new(), l, "%out");
             ir(s, ("call void @glo3_free(ptr ", &pay, ")")); ir(s, "call void @glo3_fiber_free(ptr %f)"); ir_ret(s, rt, raw.as_str())
         };
         ir_label(s, "performed"); let (pop, pay) = (load_i64_at(s, "%f", 56), load_ptr_at(s, "%f", 64));
@@ -2717,13 +2724,13 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
             if(takes > ar) {
                 let rfn = ir_fmt(("@resume", &id, "_", o));
                 let k1 = insert_val(s, "{ptr, ptr}", "poison", "ptr", rfn.as_str(), 0); let k2 = insert_val(s, "{ptr, ptr}", k1.as_str(), "ptr", "%f", 1);
-                let raw = call_from(s, p, arm, cp.as_str(), pay.as_str(), vec1(ir_fmt(("{ptr, ptr} ", &k2))), l, "%out"); ir_ret(s, rt, raw.as_str())
+                let raw = call_from(s, p, g, arm, cp.as_str(), pay.as_str(), vec1(ir_fmt(("{ptr, ptr} ", &k2))), l, "%out"); ir_ret(s, rt, raw.as_str())
             } else {
                 let (_, psize, palign) = tuple_of(&sig_params(p, arm));
                 let kept = entry_slot(s, nothing_laid(g, max1(psize), max1(palign)), "args"); copy_bytes(s, kept.as_str(), pay.as_str(), psize, 1);
                 let (u, gave) = (ir_bind(s, "call i1 @glo3_cancel_callable(ptr %f)"), fresh_label(s, "cancelled"));
                 emit_cbr(s, u.as_str(), "on", gave.as_str()); ir_label(s, gave.as_str());
-                let raw = call_from(s, p, arm, cp.as_str(), kept.as_str(), Vec::new(), l, "%out"); ir_ret(s, rt, raw.as_str())
+                let raw = call_from(s, p, g, arm, cp.as_str(), kept.as_str(), Vec::new(), l, "%out"); ir_ret(s, rt, raw.as_str())
             }
         };
         ir_label(s, "forward");
@@ -2829,8 +2836,274 @@ fn bind_entry_slot(s: &mut St, idx: usize, l: Laid, can_defer: Bool, ssa_k: usiz
     else { let slot = ir_fmt(("%s", idx)); alloca_named(s, slot.as_str(), l.size, l.align); (slot, true) }
 }
 
+fn h_u64(h: i64, x: i64) -> i64 { int_wrapping_mul(int_xor(h, x), 1099511628211i64) }
+fn h_usize(h: i64, x: usize) -> i64 { h_u64(h, int_and(x, 4611686018427387903usize) as i64) }
+fn h_i128(h: i64, k: i128) -> i64 {
+    let lo = int_and(k, 4611686018427387903i128) as i64;
+    let hi = int_and(int_shr(k, 62i128), 4611686018427387903i128) as i64;
+    h_u64(h_u64(h, lo), hi)
+}
+fn h_str(mut h: i64, s: &str) -> i64 {
+    let b = s.as_bytes(); h = h_usize(h, b.len());
+    for_n(b.len()) { i => h = h_u64(h, int(b[i])) }; h
+}
+fn h_bytes2(bs: &Vec<usize>) -> (i64, i64) {
+    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+    let n = int_and(bs.len(), 4611686018427387903usize) as i64;
+    h1 = h_u64(h1, n); h2 = int_wrapping_mul(int_xor(h2, n), 6364136223846793005i64);
+    for_n(bs.len()) { i => let c = int_and(bs[i], 4611686018427387903usize) as i64; h1 = h_u64(h1, c); h2 = int_wrapping_mul(int_xor(h2, c), 6364136223846793005i64) };
+    (h1, h2)
+}
+fn hex16(v: i64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(16);
+    let mut sh = 60i64;
+    while({ sh >= 0i64 }) { Vec::push(&mut out, digits[int_and(int_shr(v, sh), 15i64) as usize]); sh = sh - 4i64 };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0000000000000000") }
+}
+fn str_lt(a: &str, b: &str) -> Bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (n, mut i, mut res, mut decided) = (min_u(ab.len(), bb.len()), 0, false, false);
+    while({ not(decided) and { i < n } }) {
+        if(ab[i] != bb[i]) { res = ab[i] < bb[i]; decided = true } else { i = i + 1 }
+    };
+    if(decided) { res } else { ab.len() < bb.len() }
+}
+fn sort_usize_range<F>(v: &mut Vec<usize>, tmp: &mut Vec<usize>, lo: usize, hi: usize, less: F) where F: Fn<(usize, usize), Output = Bool>, F: Use<[0, *]> {
+    if(hi - lo <= 16) {
+        for_range(lo + 1, hi) { i =>
+            let (x, mut j) = (v[i], i);
+            while({ j > lo and { less(x, v[j - 1]) } }) { v[j] = v[j - 1]; j = j - 1 };
+            v[j] = x
+        }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        sort_usize_range(v, tmp, lo, mid, less); sort_usize_range(v, tmp, mid, hi, less);
+        let (mut a, mut b, mut k) = (lo, mid, lo);
+        while({ a < mid and { b < hi } }) {
+            if(less(v[b], v[a])) { tmp[k] = v[b]; b = b + 1 } else { tmp[k] = v[a]; a = a + 1 };
+            k = k + 1
+        };
+        while({ a < mid }) { tmp[k] = v[a]; a = a + 1; k = k + 1 };
+        while({ b < hi }) { tmp[k] = v[b]; b = b + 1; k = k + 1 };
+        for_range(lo, hi) { i => v[i] = tmp[i] }
+    }
+}
+fn sort_usize<F>(v: &mut Vec<usize>, less: F) where F: Fn<(usize, usize), Output = Bool>, F: Use<[0, *]> {
+    when(v.len() > 1) { let mut tmp = Vec::filled(v.len(), 0); sort_usize_range(v, &mut tmp, 0, v.len(), less) }
+}
+fn is_named_fn(name: &str) -> Bool { not(name.is_empty()) and { not(name.starts_with("%")) or { name.starts_with("%impl_") } } }
+fn norm_fn_name(name: &str) -> String {
+    if(name.starts_with("%impl_")) {
+        let (b, mut j) = (name.as_bytes(), 6);
+        while({ j < b.len() and { b[j] >= 48u8 } and { b[j] <= 57u8 } }) { j = j + 1 };
+        str_cat(("%impl", name.slice(j, name.len())))
+    } else { String::from(name) }
+}
+fn h_laid(h: i64, lay_h: &Vec<i64>, l: Laid) -> i64 {
+    let lh = if(l.lay < lay_h.len()) { lay_h[l.lay] } else { int_and(l.lay, 4611686018427387903usize) as i64 };
+    h_usize(h_usize(h_u64(h, lh), l.size), l.align)
+}
+fn h_atom(h: i64, a: Atom) -> i64 {
+    match(a) { Atom::Var(v) => h_usize(h_u64(h, 1i64), v), Atom::Int(k) => h_i128(h_u64(h, 2i64), k) }
+}
+fn h_atoms(mut h: i64, p: &Program, sp: Span) -> i64 {
+    h = h_usize(h, sp.len);
+    for_n(sp.len) { i => h = h_atom(h, p.atoms[sp.start + i]) }; h
+}
+fn h_ctor(h: i64, ctor_names: &Vec<String>, c: usize) -> i64 {
+    if(c < ctor_names.len()) { h_str(h, ctor_names[c].as_str()) } else { h_usize(h, c) }
+}
+fn h_pat(mut h: i64, p: &Program, ctor_names: &Vec<String>, pid: usize) -> i64 {
+    match(p.pats[pid]) {
+        Pat::Wild => h_u64(h, 11i64), Pat::Bind => h_u64(h, 12i64), Pat::Int(k) => h_i128(h_u64(h, 13i64), k),
+        Pat::Ctor(c, ps) =>
+            h = h_ctor(h_u64(h, 14i64), ctor_names, c); h = h_usize(h, ps.len);
+            for_n(ps.len) { i => h = h_pat(h, p, ctor_names, p.nums[ps.start + i]) }; h
+    }
+}
+fn h_intop(op: IntOp) -> i64 {
+    match(op) { IntOp::Add => 1i64, IntOp::Sub => 2i64, IntOp::Mul => 3i64, IntOp::Div => 4i64, IntOp::Rem => 5i64, IntOp::Lt => 6i64, IntOp::Eq => 7i64, IntOp::And => 8i64, IntOp::Or => 9i64, IntOp::Xor => 10i64, IntOp::Shl => 11i64, IntOp::Shr => 12i64, IntOp::Below => 13i64, IntOp::Wadd => 14i64, IntOp::Wmul => 15i64 }
+}
+fn h_prim(h: i64, pr: Prim) -> i64 {
+    match(pr) {
+        Prim::Int(op, w) => h_i128(h_u64(h_u64(h, 21i64), h_intop(op)), w),
+        Prim::Conv(a, b) => h_i128(h_i128(h_u64(h, 22i64), a), b),
+        Prim::FloatAs(k, a, b) => h_i128(h_i128(h_usize(h_u64(h, 23i64), k), a), b),
+        Prim::F64Add => h_u64(h, 24i64), Prim::F64Sub => h_u64(h, 25i64), Prim::F64Mul => h_u64(h, 26i64), Prim::F64Div => h_u64(h, 27i64),
+        Prim::F64Lt => h_u64(h, 28i64), Prim::F64Eq => h_u64(h, 29i64), Prim::F64OfInt => h_u64(h, 30i64), Prim::F64ToInt => h_u64(h, 31i64),
+        Prim::F64Narrow => h_u64(h, 32i64), Prim::F64Widen => h_u64(h, 33i64), Prim::F64OfDecimal => h_u64(h, 34i64), Prim::F64Digits => h_u64(h, 35i64),
+        Prim::F64Exp10 => h_u64(h, 36i64), Prim::F64Sqrt => h_u64(h, 37i64), Prim::F64Round => h_u64(h, 38i64),
+        Prim::Cast(w, sg) => h_u64(h_i128(h_u64(h, 39i64), w), if(sg) { 1i64 } else { 0i64 }),
+        Prim::Fixed(k) => h_usize(h_u64(h, 40i64), k)
+    }
+}
+fn h_memop(h: i64, op: MemOp) -> i64 {
+    match(op) {
+        MemOp::Load => h_u64(h, 51i64), MemOp::Store => h_u64(h, 52i64), MemOp::Swap => h_u64(h, 53i64), MemOp::Tag => h_u64(h, 54i64),
+        MemOp::Focus => h_u64(h, 55i64), MemOp::Alloc => h_u64(h, 56i64), MemOp::Free => h_u64(h, 57i64), MemOp::Offset => h_u64(h, 58i64),
+        MemOp::Realloc => h_u64(h, 59i64), MemOp::ReadBits => h_u64(h, 60i64), MemOp::WriteBits => h_u64(h, 61i64), MemOp::Copy => h_u64(h, 62i64),
+        MemOp::SizeOf => h_u64(h, 63i64), MemOp::AlignOf => h_u64(h, 64i64), MemOp::Deref => h_u64(h, 65i64), MemOp::StaticAt => h_u64(h, 66i64),
+        MemOp::AddressOf => h_u64(h, 67i64), MemOp::AllocUnset => h_u64(h, 68i64), MemOp::ReallocUnset => h_u64(h, 69i64), MemOp::Differ => h_u64(h, 70i64),
+        MemOp::LoadL(l) => h_usize(h_u64(h, 71i64), l), MemOp::StoreL(l) => h_usize(h_u64(h, 72i64), l),
+        MemOp::SwapL(l) => h_usize(h_u64(h, 73i64), l), MemOp::TagL(l) => h_usize(h_u64(h, 74i64), l),
+        MemOp::FocusL(l) => h_usize(h_u64(h, 75i64), l), MemOp::Atomic(k) => h_usize(h_u64(h, 76i64), k),
+        MemOp::AtomicL(k, l) => h_usize(h_usize(h_u64(h, 77i64), k), l)
+    }
+}
+fn push_callee_ref(out: &mut Vec<usize>, f: usize) { when(not(contains_n(out, f))) { Vec::push(out, f) } }
+fn h_fn_body(p: &Program, ctor_names: &Vec<String>, lay_h: &Vec<i64>, stat_h: &Vec<i64>, sig_h: &Vec<i64>, direct: &HashMap<usize, usize>, fi: usize, callees: &mut Vec<usize>) -> i64 {
+    let (cs, mut h) = (p.fns[fi], 1469598103934665603i64);
+    h = h_usize(h, cs.len);
+    for_n(cs.len) { ci =>
+        let cl = clause_at(p, cs, ci);
+        h = h_usize(h, cl.pats.len);
+        for_n(cl.pats.len) { pi => h = h_pat(h, p, ctor_names, p.nums[cl.pats.start + pi]) };
+        let mut t = cl.body;
+        while({ t != NO }) {
+            let tm = p.tms[t];
+            match(tm) {
+                Tm::Ret(a) => h = h_atom(h_u64(h, 101i64), a),
+                Tm::Let(rhs, _) =>
+                    h = h_u64(h, 102i64);
+                    match(rhs) {
+                        Rhs::Atom(a) => h = h_atom(h_u64(h, 1i64), a),
+                        Rhs::Prim(pr, sp) => h = h_atoms(h_prim(h_u64(h, 2i64), pr), p, sp),
+                        Rhs::Construct(c, sp) => h = h_atoms(h_ctor(h_u64(h, 3i64), ctor_names, c), p, sp),
+                        Rhs::Place(v, sp) => h = h_usize(h_u64(h, 4i64), v); for_n(sp.len) { k => h = h_usize(h, p.nums[sp.start + k]) },
+                        Rhs::Closure(cf, sp) =>
+                            h = h_atoms(if(cf < sig_h.len()) { h_u64(h_u64(h, 5i64), sig_h[cf]) } else { h_usize(h_u64(h, 5i64), cf) }, p, sp);
+                            push_callee_ref(callees, cf)
+                    },
+                Tm::Call(fa, sp, _) => h = h_atoms(h_atom(h_u64(h, 103i64), fa), p, sp),
+                Tm::Tail(fa, sp) => h = h_atoms(h_atom(h_u64(h, 104i64), fa), p, sp),
+                Tm::Handle(hret, ops, caps, th, _) =>
+                    h = h_atom(h_atoms(if(hret < sig_h.len()) { h_u64(h_u64(h, 105i64), sig_h[hret]) } else { h_usize(h_u64(h, 105i64), hret) }, p, caps), th);
+                    push_callee_ref(callees, hret);
+                    for_n(ops.len) { k =>
+                        let (o, arm) = p.pairs[ops.start + k]; let da = direct_of(direct, arm);
+                        h = if(arm < sig_h.len()) { h_u64(h_usize(h, o), sig_h[arm]) } else { h_usize(h_usize(h, o), arm) };
+                        push_callee_ref(callees, arm); when(da != arm) { push_callee_ref(callees, da) }
+                    },
+                Tm::HandleTail(hret, ops, caps, th) =>
+                    h = h_atom(h_atoms(if(hret < sig_h.len()) { h_u64(h_u64(h, 106i64), sig_h[hret]) } else { h_usize(h_u64(h, 106i64), hret) }, p, caps), th);
+                    push_callee_ref(callees, hret);
+                    for_n(ops.len) { k =>
+                        let (o, arm) = p.pairs[ops.start + k]; let da = direct_of(direct, arm);
+                        h = if(arm < sig_h.len()) { h_u64(h_usize(h, o), sig_h[arm]) } else { h_usize(h_usize(h, o), arm) };
+                        push_callee_ref(callees, arm); when(da != arm) { push_callee_ref(callees, da) }
+                    },
+                Tm::Raise(o, sp) => h = h_atoms(h_usize(h_u64(h, 107i64), o), p, sp),
+                Tm::Perform(o, sp, _) => h = h_atoms(h_usize(h_u64(h, 108i64), o), p, sp),
+                Tm::Label(th, _) => h = h_atom(h_u64(h, 109i64), th),
+                Tm::LabelTail(th) => h = h_atom(h_u64(h, 110i64), th),
+                Tm::Guard(a, b, _) => h = h_atom(h_atom(h_u64(h, 111i64), a), b),
+                Tm::GuardTail(a, b) => h = h_atom(h_atom(h_u64(h, 112i64), a), b),
+                Tm::Cancel(a, _) => h = h_atom(h_u64(h, 113i64), a),
+                Tm::Cell(a, b, _) => h = h_atom(h_atom(h_u64(h, 114i64), a), b),
+                Tm::CellTail(a, b) => h = h_atom(h_atom(h_u64(h, 115i64), a), b),
+                Tm::CellL(cl, a, b, _) => h = h_atom(h_atom(h_laid(h_u64(h, 116i64), lay_h, cl), a), b),
+                Tm::CellTailL(cl, a, b) => h = h_atom(h_atom(h_laid(h_u64(h, 117i64), lay_h, cl), a), b),
+                Tm::Lend(m, r, th, pre, post, _) => h = h_atoms(h_atoms(h_atom(h_atom(h_u64(h_u64(h, 118i64), if(m) { 1i64 } else { 0i64 }), r), th), p, pre), p, post),
+                Tm::Mem(op, sp, _) =>
+                    h = h_memop(h_u64(h, 119i64), op);
+                    match(op) {
+                        MemOp::StaticAt => match(int_arg_at(p, sp, 1, 0)) { Some(idx) => let si = idx as usize; h = if(si < stat_h.len()) { h_u64(h, stat_h[si]) } else { h_i128(h, idx) }, None => h = h_atoms(h, p, sp) },
+                        _ => h = h_atoms(h, p, sp)
+                    },
+                Tm::Host(id, sp, _) => h = h_atoms(h_usize(h_u64(h, 120i64), id), p, sp)
+            };
+            t = tm_next(p, t)
+        }
+    };
+    h
+}
+
+struct StableSyms {
+    fn_syms: Vec<String>, fn_h: Vec<i64>, desc_syms: Vec<String>, desc_canon: Vec<usize>, stat_syms: Vec<String>,
+    fn_sym_to_id: HashMap<u128, usize>, desc_sym_to_id: HashMap<u128, usize>, stat_sym_to_id: HashMap<u128, usize>
+}
+fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>, reach: &Vec<Bool>, direct: &HashMap<usize, usize>, direct_set: &Vec<Bool>, entry: usize) -> StableSyms {
+    let (nl, ns_, nf) = (p.lays.len(), p.statics.len(), p.fns.len());
+    let (mut lay_h, mut desc_syms, mut desc_canon): (Vec<i64>, Vec<String>, Vec<usize>) = (Vec::filled(nl, 0i64), Vec::with_capacity(nl), Vec::filled(nl, 0));
+    let (mut desc_by_fp, mut desc_sym_to_id): (HashMap<u128, usize>, HashMap<u128, usize>) = (HashMap::new(), HashMap::new());
+    let mut dk: Vec<usize> = Vec::new();
+    for_n(nl) { l =>
+        Vec::truncate(&mut dk, 0); enc_lay(p, box_by_text, l, &mut dk);
+        let (h1, h2) = h_bytes2(&dk); lay_h[l] = h1;
+        let fp = int_or(int_and(h1, 4611686018427387903i64) as u128, int_shl(int_and(h2, 4611686018427387903i64) as u128, 63u128));
+        match(HashMap::get(&desc_by_fp, &fp)) {
+            Some(cr) => let c = *cr; desc_canon[l] = c; let ds = clone(&desc_syms[c]); Vec::push(&mut desc_syms, ds),
+            None =>
+                let base = str_cat(("d_", hex16(h1).as_str(), "_", dk.len()));
+                let (mut sym, mut dup) = (base, 1usize);
+                while({ HashMap::contains_key(&desc_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("d_", hex16(h1).as_str(), "_", dk.len(), "_", dup)); dup = dup + 1 };
+                desc_canon[l] = l; HashMap::insert(&mut desc_by_fp, fp, l); HashMap::insert(&mut desc_sym_to_id, slot_key(sym.as_str()), l); Vec::push(&mut desc_syms, sym)
+        }
+    };
+    let (mut stat_h, mut stat_syms, mut stat_sym_to_id): (Vec<i64>, Vec<String>, HashMap<u128, usize>) = (Vec::filled(ns_, 0i64), Vec::with_capacity(ns_), HashMap::new());
+    let mut sbuf: Vec<usize> = Vec::new();
+    for_n(ns_) { k =>
+        let sp = p.statics[k]; Vec::truncate(&mut sbuf, 0);
+        for_n(sp.len) { j => Vec::push(&mut sbuf, p.nums[sp.start + j]) }; when(sbuf.len() == 0) { Vec::push(&mut sbuf, 0) };
+        let (h1, _) = h_bytes2(&sbuf); stat_h[k] = h1;
+        let base = str_cat(("s_", hex16(h1).as_str(), "_", sp.len));
+        let (mut sym, mut dup) = (base, 1usize);
+        while({ HashMap::contains_key(&stat_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("s_", hex16(h1).as_str(), "_", sp.len, "_", dup)); dup = dup + 1 };
+        HashMap::insert(&mut stat_sym_to_id, slot_key(sym.as_str()), k); Vec::push(&mut stat_syms, sym)
+    };
+    let (mut active, mut sig_h) = (Vec::filled(nf, false), Vec::filled(nf, 0i64));
+    for_n(nf) { fi => when(bhas(reach, fi) or { bhas(direct_set, fi) } or { fi == entry }) { active[fi] = true } };
+    for_n(p.exports.len()) { k => let fi = p.exports[k].fn_id; when(fi < nf) { active[fi] = true } };
+    for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; when(f0 < nf and { active[f0] } and { d0 < nf }) { active[d0] = true } };
+    for_n(nf) { fi => when(active[fi]) {
+        let nm = if(fi < p.names.len()) { norm_fn_name(p.names[fi].as_str()) } else { String::new() };
+        let mut h = h_str(1469598103934665603i64, nm.as_str());
+        when(sig_of(p, fi)) { sg =>
+            h = h_laid(h, &lay_h, sg.ret);
+            h = h_u64(h, sg.params.len as i64); for_n(sg.params.len) { j => h = h_laid(h, &lay_h, p.laids[sg.params.start + j]) };
+            h = h_u64(h, sg.caps.len as i64); for_n(sg.caps.len) { j => h = h_laid(h, &lay_h, p.laids[sg.caps.start + j]) }
+        };
+        sig_h[fi] = h
+    } };
+    let (mut base_h, mut callees_of): (Vec<i64>, Vec<Vec<usize>>) = (Vec::filled(nf, 0i64), Vec::with_capacity(nf));
+    for_n(nf) { fi =>
+        let mut cs = Vec::new();
+        when(active[fi]) { let bh = h_fn_body(p, ctor_names, &lay_h, &stat_h, &sig_h, direct, fi, &mut cs); base_h[fi] = combine(sig_h[fi], bh) };
+        Vec::push(&mut callees_of, cs)
+    };
+    let (mut anchored, mut q): (Vec<Bool>, Vec<usize>) = (Vec::filled(nf, false), Vec::new());
+    for_n(nf) { fi => when(active[fi] and { fi < p.names.len() } and { is_named_fn(p.names[fi].as_str()) }) { anchored[fi] = true; Vec::push(&mut q, fi) } };
+    sort_usize(&mut q) { a, b => if(base_h[a] != base_h[b]) { base_h[a] < base_h[b] } else { str_lt(p.names[a].as_str(), p.names[b].as_str()) } };
+    when(entry < nf and { active[entry] } and { not(anchored[entry]) }) { anchored[entry] = true; Vec::push(&mut q, entry) };
+    let mut qi = 0usize;
+    while({ qi < q.len() }) {
+        let u = q[qi]; qi = qi + 1;
+        let (uh, mut ord) = (base_h[u], 0usize);
+        let n_cs = callees_of[u].len();
+        for_n(n_cs) { ci =>
+            let v = callees_of[u][ci];
+            when(v < nf and { active[v] } and { not(anchored[v]) }) {
+                anchored[v] = true; base_h[v] = h_u64(h_u64(uh, ord as i64), base_h[v]); ord = ord + 1; Vec::push(&mut q, v)
+            }
+        }
+    };
+    let (mut fn_syms, mut fn_h, mut fn_sym_to_id): (Vec<String>, Vec<i64>, HashMap<u128, usize>) = (Vec::with_capacity(nf), Vec::filled(nf, 0i64), HashMap::new());
+    for_n(nf) { fi =>
+        if(not(active[fi])) { Vec::push(&mut fn_syms, String::new()) } else {
+            let hx = hex16(base_h[fi]);
+            let (mut sym, mut dup) = (str_cat(("g_", hx.as_str())), 1usize);
+            while({ HashMap::contains_key(&fn_sym_to_id, &slot_key(sym.as_str())) }) { sym = str_cat(("g_", hx.as_str(), "_", dup)); dup = dup + 1 };
+            fn_h[fi] = h_str(1469598103934665603i64, sym.as_str());
+            HashMap::insert(&mut fn_sym_to_id, slot_key(sym.as_str()), fi);
+            Vec::push(&mut fn_syms, sym)
+        }
+    };
+    StableSyms { fn_syms: fn_syms, fn_h: fn_h, desc_syms: desc_syms, desc_canon: desc_canon, stat_syms: stat_syms, fn_sym_to_id: fn_sym_to_id, desc_sym_to_id: desc_sym_to_id, stat_sym_to_id: stat_sym_to_id }
+}
+
 fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_dps: Bool) -> FnBodyOut {
-    s.f = new_fn_st(); s.inlining = vec1(fi); s.shared = 0; s.sym_tag = fi; s.f.reusing = true;
+    s.f = new_fn_st(); s.inlining = vec1(fi); s.shared = 0; s.sym_tag = String::from(fn_sym_bare(g, fi)); s.f.reusing = true;
     s.dps_state = if(no_dps) { DpsState::Disabled } else { DpsState::Off };
     let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
     let untag = nc > 0 and { bhas(&g.rel.tagged, fi) };
@@ -2839,7 +3112,8 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     when(sret(p, sg.ret)) { ir_push(&mut ps, ("ptr noalias nonnull dereferenceable(", sg.ret.size, ") %out")) };
     let (named, rt, pjoin) = (if(g.asks_names) { name_prefix(if(fi < p.names.len()) { p.names[fi].as_str() } else { "" }) } else { String::new() }, ret_ty(p, sg.ret), join(&ps, ", "));
     let hint_s = if(bhas(&g.cold, fi)) { " cold noinline" } else if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { " inlinehint" } else { "" };
-    let (proto, head_post) = (ir_fmt(("fastcc ", rt, " @f", fi, "(", &pjoin, ")")), ir_fmt((hint_s, &named, " {")));
+    let fsym = fn_sym(g, fi);
+    let (proto, head_post) = (ir_fmt(("fastcc ", rt, " ", &fsym, "(", &pjoin, ")")), ir_fmt((hint_s, &named, " {")));
     ir_label(s, "entry");
     for_n(np) { j => let nm = ir_fmt(("%a", j)); join_param(s, p, params[j], nm.as_str()) };
     when(untag) { untag_env(s) };
@@ -2886,9 +3160,10 @@ fn function_block(s: &mut St, sc: &mut ScanState, g: &Prog, fi: usize, skey: Str
     let clean = apply_patches(replace(&mut s.f.lines, String::new()), replace(&mut s.f.patches, Vec::new()));
     let freed = free_reused(&rs, clean);
     let body = splice_entry(if(dps) { dest_rets(rt, freed) } else { freed }, replace(&mut s.f.entry, String::new()));
-    let mut blk = mk_block(ir_fmt(("f", fi)), proto, String::new(), body);
-    blk.is_fn = true; blk.id = fi; blk.shard_key = skey; blk.comment = comment; blk.has_prefix = g.asks_names;
-    scan_block(sc, &mut blk);
+    let bname = if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { clone(&g.fn_syms[fi]) } else { ir_fmt(("f", fi)) };
+    let mut blk = mk_block(bname, proto, String::new(), body);
+    blk.is_fn = true; blk.id = fi; when(fi < g.fn_h.len()) { blk.sym_hash = g.fn_h[fi] }; blk.shard_key = skey; blk.comment = comment; blk.has_prefix = g.asks_names;
+    scan_block(sc, g, &mut blk);
     let hint = looped and { not(bhas(&g.cold, fi)) } and { not(bhas(&g.once, fi)) } and { not(bhas(&g.direct_set, fi)) } and { not(any_of(blk.refs.f.len()) { i => blk.refs.f[i] == fi }) };
     blk.hdr_tail = ir_fmt((if(hint) { " inlinehint" } else { "" }, &head_post)); blk
 }
@@ -2915,48 +3190,52 @@ fn parse_nat_bytes(b: &[u8], start: usize, end: usize) -> usize {
     }
 }
 
-fn scan_block(sc: &mut ScanState, blk: &mut FnBlock) {
+fn scan_block(sc: &mut ScanState, g: &Prog, blk: &mut FnBlock) {
     let (mut n_lines, body_s, refs) = (0usize, blk.body.as_str(), &mut blk.refs);
-    let (b, blen, mut pos, mut line_start, mut prev_start, mut in_comment) = (body_s.as_bytes(), body_s.len(), 0, 0, 0, body_s.len() > 0 and { body_s.as_bytes()[0] == 59u8 });
+    let (b, blen, mut pos, mut line_start, mut prev_start) = (body_s.as_bytes(), body_s.len(), 0, 0, 0);
     while({ pos < blen }) {
         let ch = b[pos];
-        if(ch == 10u8) {
-            n_lines = n_lines + 1;
-            pos = pos + 1; line_start = pos; prev_start = pos;
-            in_comment = pos < blen and { b[pos] == 59u8 }
-        } else if(in_comment or { ch != 64u8 }) { pos = pos + 1 }
+        if(ch == 10u8) { n_lines = n_lines + 1; pos = pos + 1; line_start = pos; prev_start = pos }
+        else if(ch != 64u8) { pos = pos + 1 }
         else {
             let (start, mut j) = (pos + 1, pos + 1);
             while({ j < blen and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
             when(j > start) {
                 let c0 = b[start];
-                if(c0 == 102u8) {
-                    let fid = parse_nat_bytes(b, start + 1, j);
-                    if(fid != NO) {
-                        let mut is_direct = false;
-                        when(j < blen and { b[j] == 40u8 }) {
-                            let (mut last_call, mut cp) = (NO, prev_start);
-                            while({ cp + 5 <= pos }) {
-                                when(b[cp] == 99u8 and { b[cp + 1] == 97u8 } and { b[cp + 2] == 108u8 } and { b[cp + 3] == 108u8 } and { b[cp + 4] == 32u8 }) { last_call = cp + 5 };
-                                cp = cp + 1
+                if(c0 == 103u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
+                    let sk = slot_key(body_s.slice(start, j));
+                    match(HashMap::get(&g.fn_sym_to_id, &sk)) {
+                        Some(fid_r) =>
+                            let fid = *fid_r;
+                            let mut is_direct = false;
+                            when(j < blen and { b[j] == 40u8 }) {
+                                let (mut last_call, mut cp) = (NO, prev_start);
+                                while({ cp + 5 <= pos }) {
+                                    when(b[cp] == 99u8 and { b[cp + 1] == 97u8 } and { b[cp + 2] == 108u8 } and { b[cp + 3] == 108u8 } and { b[cp + 4] == 32u8 }) { last_call = cp + 5 };
+                                    cp = cp + 1
+                                };
+                                when(last_call != NO) {
+                                    let mut has_lp = false; cp = last_call;
+                                    while({ not(has_lp) and { cp < pos } }) { when(b[cp] == 40u8) { has_lp = true }; cp = cp + 1 };
+                                    is_direct = not(has_lp)
+                                }
                             };
-                            when(last_call != NO) {
-                                let mut has_lp = false; cp = last_call;
-                                while({ not(has_lp) and { cp < pos } }) { when(b[cp] == 40u8) { has_lp = true }; cp = cp + 1 };
-                                is_direct = not(has_lp)
-                            }
-                        };
-                        Vec::push(&mut refs.f, fid);
-                        when(not(is_direct) and { not(bhas(&sc.addr_taken_fns, fid)) }) { bset(&mut sc.addr_taken_fns, fid); Vec::push(&mut sc.addr_taken_list, fid) };
-                        when(not(bhas(&sc.emitted_fns, fid))) { bset(&mut sc.emitted_fns, fid); Vec::push(&mut sc.todo_fns, fid) }
-                    } else { Vec::push(&mut refs.other, String::from(body_s.slice(start, j))) }
+                            Vec::push(&mut refs.f, fid);
+                            when(not(is_direct) and { not(bhas(&sc.addr_taken_fns, fid)) }) { bset(&mut sc.addr_taken_fns, fid); Vec::push(&mut sc.addr_taken_list, fid) };
+                            when(not(bhas(&sc.emitted_fns, fid))) { bset(&mut sc.emitted_fns, fid); Vec::push(&mut sc.todo_fns, fid) },
+                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
+                    }
                 } else if(c0 == 108u8 and { j >= start + 5 } and { b[start + 1] == 108u8 } and { b[start + 2] == 118u8 } and { b[start + 3] == 109u8 } and { b[start + 4] == 46u8 }) { () }
-                else if(c0 == 100u8 and { j > start + 4 } and { body_s.slice(start, start + 4) == "desc" }) {
-                    let did = parse_nat_bytes(b, start + 4, j);
-                    if(did != NO) { Vec::push(&mut refs.desc, did) } else { Vec::push(&mut refs.other, String::from(body_s.slice(start, j))) }
-                } else if(c0 == 115u8 and { j > start + 6 } and { body_s.slice(start, start + 6) == "static" }) {
-                    let sid = parse_nat_bytes(b, start + 6, j);
-                    if(sid != NO) { Vec::push(&mut refs.stat, sid) } else { Vec::push(&mut refs.other, String::from(body_s.slice(start, j))) }
+                else if(c0 == 100u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
+                    match(HashMap::get(&g.desc_sym_to_id, &slot_key(body_s.slice(start, j)))) {
+                        Some(did_r) => Vec::push(&mut refs.desc, *did_r),
+                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
+                    }
+                } else if(c0 == 115u8 and { j > start + 2 } and { b[start + 1] == 95u8 }) {
+                    match(HashMap::get(&g.stat_sym_to_id, &slot_key(body_s.slice(start, j)))) {
+                        Some(sid_r) => Vec::push(&mut refs.stat, *sid_r),
+                        None => Vec::push(&mut refs.other, String::from(body_s.slice(start, j)))
+                    }
                 } else if(c0 == 103u8 and { j >= start + 5 } and { body_s.slice(start, start + 5) == "glo3_" }) {
                     let nm = body_s.slice(start, j);
                     if(nm == "glo3_release") { sc.uses_release = true; Vec::push(&mut refs.other, String::from(nm)) }
@@ -2980,7 +3259,7 @@ fn c_abi_ty(k: i128) -> (&'static str, &'static str) {
 fn bridge_slot(s: &mut St, pre: &str, l: Laid) -> String {
     ir_bind_f(s, pre, ("alloca [", align_up(if(l.size > 16) { l.size } else { 16 }, 8), " x i8], align ", if(l.align > 8) { l.align } else { 8 }))
 }
-fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_len: usize, raw_exports: Bool) -> Option<FnBlock> {
+fn bridge_block(s: &mut St, p: &Program, g: &Prog, exp: &CExport, names_len: usize, boxes_len: usize, raw_exports: Bool) -> Option<FnBlock> {
     match(sig_of(p, exp.fn_id)) {
         None => fail(s, ir_fmt(("`", &exp.sym, "` has no signature"))); None,
         Some(sg) =>
@@ -2998,7 +3277,7 @@ fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_
                     let sty = scalar_ty(p, pl.lay);
                     if(sty.is_empty()) { ir_push(&mut gargs, ("ptr ", &slot)) } else { let v = load_ty(s, sty, slot.as_str(), align_of(sty)); ir_push(&mut gargs, (sty, " ", &v)) }
                 };
-                let (rs, fname) = (bridge_slot(s, "given", sg.ret), ir_fmt(("@f", exp.fn_id)));
+                let (rs, fname) = (bridge_slot(s, "given", sg.ret), fn_sym(g, exp.fn_id));
                 let raw = call_code(s, p, &eps, sg.ret, fname.as_str(), "null", gargs, rs.as_str(), false, false);
                 let st = status_of(s, p, sg.ret, raw.as_str()); emit_cbr(s, st.as_str(), "unwound", "ok");
                 ir_label(s, "unwound"); when(not(raw_exports)) { ir(s, "call void @glo3_export_unwound()") }; ir(s, "unreachable");
@@ -3023,6 +3302,7 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
     for_n(pm.dr.order.len()) { k => when(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => Vec::push(&mut roots, *x); bset(&mut direct_set, *x) } };
     let once = map_n(pm.named.len()) { k => pm.named[k] == 1 or { bhas(&pm.was_once, k) } };
     let (mut written, mut cold, mut quiet, mut no_unwind, mut asks_names) = (BitMap2 { lo: Vec::new(), hi: HashMap::new() }, Vec::new(), Vec::new(), Vec::new(), false);
+    let mut syms = StableSyms { fn_syms: Vec::new(), fn_h: Vec::new(), desc_syms: Vec::new(), desc_canon: Vec::new(), stat_syms: Vec::new(), fn_sym_to_id: HashMap::new(), desc_sym_to_id: HashMap::new(), stat_sym_to_id: HashMap::new() };
     if(p.fns.len() >= 128 and { os_available_parallelism() > 1i64 }) {
         unsafe { par_join(
             fn() -> i64 {
@@ -3033,8 +3313,13 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
             },
             fn() -> i64 {
                 par_join(
-                    fn() -> i64 { let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0; 0 },
-                    fn() -> i64 { asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } }; 0 }
+                    fn() -> i64 {
+                        par_join(
+                            fn() -> i64 { let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0; 0 },
+                            fn() -> i64 { asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } }; 0 }
+                        ); 0
+                    },
+                    fn() -> i64 { syms = compute_syms(p, ctor_names, &pm.box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry); 0 }
                 ); 0
             }
         ) }
@@ -3042,19 +3327,23 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
         written = written_params_with(p, &pm.callers, &pm.reach);
         cold = diverging_fns_with(p, &pm.callers, &pm.reach);
         let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0;
-        asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } }
+        asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } };
+        syms = compute_syms(p, ctor_names, &pm.box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry)
     };
+    let StableSyms { fn_syms, fn_h, desc_syms, desc_canon, stat_syms, fn_sym_to_id, desc_sym_to_id, stat_sym_to_id } = syms;
     let g = Prog { esc: pm.esc, written: written, asks_names: asks_names, cold: cold, effects: pm.effects,
                    direct: replace(&mut pm.dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut pm.dr.takes, HashMap::new()),
                    quiet: quiet, no_unwind: no_unwind, top: replace(&mut pm.top_s.map, HashMap::new()), once: once, loops: pm.loops, cyclic: pm.cyclic,
-                   rel: pm.rel, label_thunks: pm.labels, outlives: pm.outlives, int8: pm.int8, unit: pm.unit, nothing: pm.nothing, callable: pm.callable, addr: pm.addr };
+                   rel: pm.rel, label_thunks: pm.labels, outlives: pm.outlives, int8: pm.int8, unit: pm.unit, nothing: pm.nothing, callable: pm.callable, addr: pm.addr,
+                   fn_syms: fn_syms, fn_h: fn_h, desc_syms: desc_syms, desc_canon: desc_canon, stat_syms: stat_syms,
+                   fn_sym_to_id: fn_sym_to_id, desc_sym_to_id: desc_sym_to_id, stat_sym_to_id: stat_sym_to_id };
     module_from(p, &g, pm.box_by_text, entry, &pm.reach, &names, &boxes, n_shards, has_main, raw_exports)
 }
 
 fn take_blocks(dst: &mut Vec<FnBlock>, mut src: Vec<FnBlock>) { for_n(src.len()) { i => Vec::push(dst, replace(&mut src[i], mk_block(String::new(), String::new(), String::new(), String::new()))) } }
 fn take_strs(dst: &mut Vec<String>, mut src: Vec<String>) { for_n(src.len()) { i => Vec::push(dst, replace(&mut src[i], String::new())) } }
 fn take_pairs(dst: &mut Vec<(String, String)>, mut src: Vec<(String, String)>) { for_n(src.len()) { i => Vec::push(dst, replace(&mut src[i], (String::new(), String::new()))) } }
-fn drain_extra_fns(s: &mut St, sc: &mut ScanState, pos: &mut usize) { while({ *pos < s.extra_fns.len() }) { scan_block(sc, &mut s.extra_fns[*pos]); *pos = *pos + 1 } }
+fn drain_extra_fns(s: &mut St, sc: &mut ScanState, g: &Prog, pos: &mut usize) { while({ *pos < s.extra_fns.len() }) { scan_block(sc, g, &mut s.extra_fns[*pos]); *pos = *pos + 1 } }
 
 struct WaveOut {
     blocks: Vec<FnBlock>, extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>,
@@ -3080,11 +3369,12 @@ fn merge_wave_out(dst: &mut WaveOut, src: WaveOut) {
 
 fn emit_wave_fn(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, blocks: &mut Vec<FnBlock>, epos: &mut usize, fi: usize) {
     when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg =>
-        let hdr = ir_fmt(("; @f", fi, ": ", if(fi < p.names.len()) { p.names[fi].as_str() } else { "" }));
+        let fsym = fn_sym(g, fi);
+        let hdr = ir_fmt(("; ", &fsym, ": ", if(fi < p.names.len()) { p.names[fi].as_str() } else { "" }));
         Vec::push(blocks, function(s, sc, p, g, fi, sg, hdr, false));
         when(not(s.err.is_empty())) { let lbl = fn_label(p, fi); s.err = ir_fmt((&s.err, " (in `", &lbl, "`)")) }
     } };
-    drain_extra_fns(s, sc, epos)
+    drain_extra_fns(s, sc, g, epos)
 }
 
 fn emit_wave_range(p: &Program, g: &Prog, box_by_text: &Vec<usize>, wave: &Vec<usize>, lo: usize, hi: usize, min_chunk: usize, raw_exports: Bool) -> WaveOut {
@@ -3120,22 +3410,22 @@ fn module_from(p: &Program, g: &Prog, box_by_text: Vec<usize>, entry: usize, rea
                 s.f.lines = String::new(); s.f.fresh = 0; ir_label(s, "entry");
                 ir(s, ("%v = call ptr @glo3_alloc(i64 ", max1(sg.ret.size), ", i64 ", max1(sg.ret.align), ")")); store_ptr(s, "%v", "@glo3_main_result");
                 let nol: Vec<Laid> = Vec::new();
-                let ((eps, er), ename) = (call_params(p, entry, &nol, sg.ret), ir_fmt(("@f", entry)));
+                let ((eps, er), ename) = (call_params(p, entry, &nol, sg.ret), fn_sym(g, entry));
                 let raw = call_code(s, p, &eps, er, ename.as_str(), "null", Vec::new(), "%v", false, false);
                 let st = status_of(s, p, sg.ret, raw.as_str()); emit_cbr(s, st.as_str(), "unwind", "given");
                 ir_label(s, "unwind"); wrong(s); ir_label(s, "given");
                 store_given_raw(s, p, sg.ret, raw.as_str(), "%v", sg.ret);
                 let d = desc_of(s, p, g, sg.ret.lay); ir(s, ("call void @glo3_result(ptr %v, ptr ", &d, ")")); ir(s, "ret void");
                 let mut eblk = mk_block(String::from("glo3_entry"), String::from("void @glo3_entry()"), String::from(" {"), replace(&mut s.f.lines, String::new()));
-                eblk.is_internal = false; eblk.pin0 = true; scan_block(&mut sc, &mut eblk); Vec::push(&mut tail_blocks, eblk)
+                eblk.is_internal = false; eblk.pin0 = true; scan_block(&mut sc, g, &mut eblk); Vec::push(&mut tail_blocks, eblk)
         }
     };
     for_n(p.exports.len()) { k =>
-        when(bridge_block(s, p, &p.exports[k], names.len(), boxes.len(), raw_exports)) { mut bblk =>
-            scan_block(&mut sc, &mut bblk); Vec::push(&mut tail_blocks, bblk)
+        when(bridge_block(s, p, g, &p.exports[k], names.len(), boxes.len(), raw_exports)) { mut bblk =>
+            scan_block(&mut sc, g, &mut bblk); Vec::push(&mut tail_blocks, bblk)
         }
     };
-    drain_extra_fns(s, &mut sc, &mut extra_pos);
+    drain_extra_fns(s, &mut sc, g, &mut extra_pos);
     let par_n = os_available_parallelism();
     let n_threads = if(par_n > 1i64) { par_n as usize } else { 1usize };
     let mut fix_done = false;
@@ -3169,8 +3459,10 @@ fn module_from(p: &Program, g: &Prog, box_by_text: Vec<usize>, entry: usize, rea
     if(not(s.err.is_empty())) { Err(clone(&s.err)) } else { module_rest(s, p, g, &box_by_text, reach, &mut sc, names, boxes, blocks, tail_blocks, n_shards, has_main, raw_exports) }
 }
 
-fn addr_taken_codes(sc: &ScanState, fns: &Vec<usize>) -> Vec<(String, usize)> {
-    filter_map_n(fns.len()) { k => let fun = fns[k]; if(bhas(&sc.addr_taken_fns, fun)) { Some((ir_fmt(("@f", fun)), fun)) } else { None } }
+fn addr_taken_codes(sc: &ScanState, g: &Prog, fns: &Vec<usize>) -> Vec<(String, usize)> {
+    let mut picked = filter_map_n(fns.len()) { k => let fun = fns[k]; if(bhas(&sc.addr_taken_fns, fun)) { Some(fun) } else { None } };
+    sort_usize(&mut picked) { a, b => str_lt(fn_sym_bare(g, a), fn_sym_bare(g, b)) };
+    map_n(picked.len()) { k => (fn_sym(g, picked[k]), picked[k]) }
 }
 
 fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &Vec<Bool>, sc: &mut ScanState, names: &Vec<usize>, boxes: &Vec<usize>, mut blocks: Vec<FnBlock>, tail_blocks: Vec<FnBlock>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
@@ -3179,7 +3471,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
         when(g.rel.on) { sc.uses_release = true };
         s.f = new_fn_st(); ir_label(s, "entry");
         let dfns = map_n(p.drops.len()) { k => p.drops[k].0 };
-        let codes = addr_taken_codes(sc, &dfns);
+        let codes = addr_taken_codes(sc, g, &dfns);
         for_n(codes.len()) { i =>
             let (name, fun) = (clone(&codes[i].0), codes[i].1);
             let c = icmp(s, "eq", "ptr", "%code", name.as_str());
@@ -3193,7 +3485,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
         else { push_lines(&mut s.f.lines, "  %u = call i1 @glo3_give_up(ptr %env)\n  ret i1 %u") };
         push_lines(&mut s.f.lines, "released:\n  ret i1 false");
         let mut dblk = mk_block(String::from("glo3_drop_callable"), String::from("fastcc i1 @glo3_drop_callable(ptr %code, ptr %env)"), String::from(" {"), splice_entry(replace(&mut s.f.lines, String::new()), replace(&mut s.f.entry, String::new())));
-        dblk.pin0 = true; scan_block(sc, &mut dblk); Vec::push(&mut blocks, dblk)
+        dblk.pin0 = true; scan_block(sc, g, &mut dblk); Vec::push(&mut blocks, dblk)
     };
     when(g.rel.on and { sc.uses_release }) {
         let (mut by_fn, mut by_fn_keys): (HashMap<usize, Vec<usize>>, Vec<usize>) = (HashMap::new(), Vec::new());
@@ -3201,7 +3493,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
             let (fun, j) = g.rel.owned_list[k];
             when(bhas(reach, fun)) { when(not(HashMap::contains_key(&by_fn, &fun))) { Vec::push(&mut by_fn_keys, fun) }; HashMap::push_at(&mut by_fn, fun, j) }
         };
-        let (codes, mut all_offs, mut tab_entries) = (addr_taken_codes(sc, &by_fn_keys), Vec::new(), Vec::new());
+        let (codes, mut all_offs, mut tab_entries) = (addr_taken_codes(sc, g, &by_fn_keys), Vec::new(), Vec::new());
         for_n(codes.len()) { k =>
             let ((cname, fun), (cf, _, _)) = ((&codes[k].0, codes[k].1), caps_of(&sig_caps(p, codes[k].1)));
             let js = match(HashMap::get(&by_fn, &fun)) { Some(v) => clone(v), None => Vec::new() };
@@ -3222,7 +3514,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
             push_lines(&mut rbody, "  br i1 %more, label %chk, label %done\nchk:\n  %ep = getelementptr inbounds {ptr, i32, i32}, ptr @glo3_rel_tab, i64 %i\n  %fn = load ptr, ptr %ep, align 8\n  %hit = icmp eq ptr %code, %fn\n  br i1 %hit, label %found, label %next\nnext:\n  %i1 = add nuw i64 %i, 1\n  br label %scan\nfound:\n  %sp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 1\n  %s32 = load i32, ptr %sp, align 4\n  %s = zext i32 %s32 to i64\n  %cp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 2\n  %c32 = load i32, ptr %cp, align 4\n  %c = zext i32 %c32 to i64\n  %end = add nuw i64 %s, %c\n  br label %loop\nloop:\n  %j = phi i64 [%s, %found], [%j1, %body]\n  %lmore = icmp ult i64 %j, %end\n  br i1 %lmore, label %body, label %done\nbody:\n  %op = getelementptr inbounds i32, ptr @glo3_rel_offs, i64 %j\n  %o32 = load i32, ptr %op, align 4\n  %o = zext i32 %o32 to i64\n  %q = getelementptr inbounds i8, ptr %env, i64 %o\n  %kc = load ptr, ptr %q, align 8\n  %qp = getelementptr inbounds i8, ptr %q, i64 8\n  %ke = load ptr, ptr %qp, align 8\n  call fastcc void @glo3_release(ptr %kc, ptr %ke)\n  %j1 = add nuw i64 %j, 1\n  br label %loop\ndone:\n  call i1 @glo3_env_release(ptr %env)\n  ret void")
         };
         let mut rblk = mk_block(String::from("glo3_release"), String::from("fastcc void @glo3_release(ptr %code, ptr %env)"), String::from(" {"), rbody);
-        rblk.pin0 = true; scan_block(sc, &mut rblk); Vec::push(&mut blocks, rblk)
+        rblk.pin0 = true; scan_block(sc, g, &mut rblk); Vec::push(&mut blocks, rblk)
     };
     for_n(6) { n => when(sc.uses_adapt[n]) {
         let mut ps = vec1(String::from("ptr %env")); for_n(n) { j => ir_push(&mut ps, ("i64 %a", j)) };
@@ -3238,7 +3530,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
         fblk.pin0 = true; Vec::push(&mut blocks, fblk)
     };
     take_blocks(&mut blocks, tail_blocks); take_blocks(&mut blocks, replace(&mut s.extra_fns, Vec::new()));
-    module_text(s, p, box_by_text, names, boxes, &rel_globals, &rel_tab_refs, blocks, n_shards, has_main, raw_exports)
+    module_text(s, p, g, box_by_text, names, boxes, &rel_globals, &rel_tab_refs, blocks, n_shards, has_main, raw_exports)
 }
 
 fn push_nls(buf: &mut String, ls: &Vec<String>) { for_n(ls.len()) { k => buf.push_str(ls[k].as_str()); buf.push_str("\n") } }
@@ -3248,33 +3540,32 @@ fn emit_define(buf: &mut String, kw: &str, b: &FnBlock, with_comment: Bool) {
 }
 fn mark_need_tab(ids: &Vec<usize>, tab: &Vec<usize>, need: &mut Vec<Bool>) { for_n(ids.len()) { i => let ix = vec_get_no(tab, ids[i]); when(ix != NO) { need[ix] = true } } }
 
-fn shard_bucket(b: &FnBlock, occ: usize, n_shards: usize) -> usize {
-    if(b.pin0) { 0 } else {
-        let key = b.shard_key.as_str();
-        let mut h = if(key.is_empty() or { key.starts_with("%") }) { combine(b.name.len() as i64, b.id as i64) } else { 0i64 };
-        when(not(key.is_empty()) and { not(key.starts_with("%")) }) { let bs = key.as_bytes(); for_n(bs.len()) { i => h = combine(h, int(bs[i])) } };
-        when(occ > 0) { h = combine(h, (occ as i64) * 2654435761i64) };
-        (int_and(h, 2147483647i64) as usize) % n_shards
-    }
+fn shard_bucket(b: &FnBlock, n_shards: usize) -> usize {
+    if(b.pin0) { 0 } else { (int_and(b.sym_hash, 2147483647i64) as usize) % n_shards }
 }
 
-fn emit_globals(buf: &mut String, p: &Program, s: &St, box_by_text: &Vec<usize>, used_descs: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, priv_kw: &str, has_main: Bool) {
+fn emit_desc_def(buf: &mut String, p: &Program, g: &Prog, box_by_text: &Vec<usize>, l: usize, linkage: &str) {
+    let mut dk: Vec<usize> = Vec::new(); enc_lay(p, box_by_text, l, &mut dk);
+    let dlit = bytes_lit(&dk);
+    push_parts(buf, ("@", &g.desc_syms[l], " = ", linkage, "unnamed_addr constant [", dk.len(), " x i8] ", &dlit, "\n"))
+}
+fn emit_stat_def(buf: &mut String, p: &Program, g: &Prog, k: usize, linkage: &str) {
+    let (sp, mut bs) = (p.statics[k], Vec::with_capacity(max1(p.statics[k].len)));
+    for_n(sp.len) { j => Vec::push(&mut bs, p.nums[sp.start + j]) }; when(bs.len() == 0) { Vec::push(&mut bs, 0) };
+    let slit = bytes_lit(&bs);
+    push_parts(buf, ("@", &g.stat_syms[k], " = ", linkage, "unnamed_addr constant [", bs.len(), " x i8] ", &slit, "\n"))
+}
+
+fn emit_core_globals(buf: &mut String, s: &St, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, priv_kw: &str, has_main: Bool) {
     let (nlit, blit) = (bytes_lit(names), bytes_lit(boxes));
     push_parts(buf, ("@glo3_scratch = ", priv_kw, "thread_local(localexec) global [", SCRATCH_SIZE, " x i8] zeroinitializer, align 16\n"));
     when(has_main) { push_parts(buf, ("@glo3_main_result = global ptr null, align 8\n")) };
     push_parts(buf, ("@names = ", priv_kw, "constant [", names.len(), " x i8] ", &nlit, "\n"));
     push_parts(buf, ("@boxes = ", priv_kw, "constant [", boxes.len(), " x i8] ", &blit, "\n"));
-    for_n(used_descs.len()) { ui =>
-        let l = used_descs[ui]; let mut dk: Vec<usize> = Vec::new(); enc_lay(p, box_by_text, l, &mut dk);
-        let dlit = bytes_lit(&dk); push_parts(buf, ("@desc", l, " = ", priv_kw, "constant [", dk.len(), " x i8] ", &dlit, "\n"))
-    };
-    for_n(p.statics.len()) { k =>
-        let (sp, mut bs) = (p.statics[k], Vec::with_capacity(max1(p.statics[k].len)));
-        for_n(sp.len) { j => Vec::push(&mut bs, p.nums[sp.start + j]) }; when(bs.len() == 0) { Vec::push(&mut bs, 0) };
-        let slit = bytes_lit(&bs); push_parts(buf, ("@static", k, " = ", priv_kw, "global [", bs.len(), " x i8] ", &slit, "\n"))
-    };
     for_n(rel_globals.len()) { k => push_parts(buf, ("@", rel_globals[k].0.as_str(), " = ", priv_kw, rel_globals[k].1.as_str(), "\n")) };
-    for_n(s.extra_globals.len()) { k => push_parts(buf, ("@", s.extra_globals[k].0.as_str(), " = ", priv_kw, s.extra_globals[k].1.as_str(), "\n")) }
+    let mut eg_ord = map_n(s.extra_globals.len()) { k => k };
+    sort_usize(&mut eg_ord) { a, b => str_lt(s.extra_globals[a].0.as_str(), s.extra_globals[b].0.as_str()) };
+    for_n(eg_ord.len()) { i => let k = eg_ord[i]; push_parts(buf, ("@", s.extra_globals[k].0.as_str(), " = ", priv_kw, s.extra_globals[k].1.as_str(), "\n")) }
 }
 
 fn mark_refs(r: &IrRefs, f_tab: &Vec<usize>, other_fn: &HashMap<String, usize>, other_g: &HashMap<String, usize>, nf: &mut Vec<Bool>, nd: &mut Vec<Bool>, ns: &mut Vec<Bool>, ng: &mut Vec<Bool>) {
@@ -3297,18 +3588,27 @@ struct ShardData {
     main_fn: String, has_main: Bool
 }
 
-fn build_one_shard(si: usize, p: &Program, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, sd: &ShardData) -> String {
-    let (my, n_fns, n_desc, n_stat, n_ng) = (&sd.shard_blocks[si], sd.blocks.len(), p.lays.len(), p.statics.len(), sd.named_g.len());
+fn build_one_shard(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, sd: &ShardData) -> String {
+    let (my_raw, n_fns, n_desc, n_stat, n_ng) = (&sd.shard_blocks[si], sd.blocks.len(), p.lays.len(), p.statics.len(), sd.named_g.len());
+    let mut my = copy_vec(my_raw);
+    sort_usize(&mut my) { a, b => str_lt(sd.blocks[a].name.as_str(), sd.blocks[b].name.as_str()) };
     let (mut need_fn, mut need_desc, mut need_stat, mut need_ng, mut protos) = (Vec::filled(n_fns, false), Vec::filled(n_desc, false), Vec::filled(n_stat, false), Vec::filled(n_ng, false), Vec::new());
     for_n(my.len()) { k => mark_refs(&sd.blocks[my[k]].refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) };
     when(si == 0) { mark_refs(rel_tab_refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) };
     for_n(n_fns) { pk => when(need_fn[pk] and { sd.shard_of[pk] != si }) { Vec::push(&mut protos, pk); when(sd.pure_leaf[pk]) { mark_refs(&sd.blocks[pk].refs, &sd.f_tab, &sd.other_fn, &sd.other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) } } };
+    sort_usize(&mut protos) { a, b => str_lt(sd.blocks[a].name.as_str(), sd.blocks[b].name.as_str()) };
     let mut buf = String::with_capacity(65536);
-    if(si == 0) { emit_globals(&mut buf, p, s, box_by_text, &sd.used_descs, names, boxes, rel_globals, "", sd.has_main) } else {
-        for_n(sd.used_descs.len()) { ui => let k = sd.used_descs[ui]; when(need_desc[k]) { push_parts(&mut buf, ("@desc", k, " = external global i8\n")) } };
-        for_n(n_stat) { k => when(need_stat[k]) { push_parts(&mut buf, ("@static", k, " = external global i8\n")) } };
-        for_n(n_ng) { k => when(need_ng[k]) { push_parts(&mut buf, ("@", &sd.named_g[k], " = external ", if(k == 0) { "thread_local(localexec) " } else { "" }, "global i8\n")) } }
+    if(si == 0) { emit_core_globals(&mut buf, s, names, boxes, rel_globals, "", sd.has_main) } else {
+        let mut ng_ord: Vec<usize> = filter_map_n(n_ng) { k => if(need_ng[k]) { Some(k) } else { None } };
+        sort_usize(&mut ng_ord) { a, b => str_lt(sd.named_g[a].as_str(), sd.named_g[b].as_str()) };
+        for_n(ng_ord.len()) { i => let k = ng_ord[i]; push_parts(&mut buf, ("@", &sd.named_g[k], " = external ", if(k == 0) { "thread_local(localexec) " } else { "" }, "global i8\n")) }
     };
+    let mut sh_descs: Vec<usize> = filter_map_n(sd.used_descs.len()) { ui => let k = sd.used_descs[ui]; if(need_desc[k]) { Some(k) } else { None } };
+    sort_usize(&mut sh_descs) { a, b => str_lt(g.desc_syms[a].as_str(), g.desc_syms[b].as_str()) };
+    for_n(sh_descs.len()) { i => emit_desc_def(&mut buf, p, g, box_by_text, sh_descs[i], "linkonce_odr ") };
+    let mut sh_stats: Vec<usize> = filter_map_n(n_stat) { k => if(need_stat[k]) { Some(k) } else { None } };
+    sort_usize(&mut sh_stats) { a, b => str_lt(g.stat_syms[a].as_str(), g.stat_syms[b].as_str()) };
+    for_n(sh_stats.len()) { i => emit_stat_def(&mut buf, p, g, sh_stats[i], "linkonce_odr ") };
     buf.push_str("\n"); push_nls(&mut buf, if(si == 0) { &sd.decls0 } else { &sd.decls_other }); push_nls(&mut buf, &sd.cdecls); buf.push_str("\n");
     for_n(protos.len()) { k => let pk = protos[k]; if(sd.pure_leaf[pk]) { emit_define(&mut buf, "available_externally ", &sd.blocks[pk], false) } else { push_parts(&mut buf, ("declare ", sd.blocks[pk].proto.as_str(), "\n")) } };
     buf.push_str("\n");
@@ -3317,36 +3617,44 @@ fn build_one_shard(si: usize, p: &Program, s: &St, box_by_text: &Vec<usize>, nam
     buf
 }
 
-fn build_shards_par(lo: usize, hi: usize, p: &Program, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, sd: &ShardData) -> Vec<String> {
+fn build_shards_par(lo: usize, hi: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, sd: &ShardData) -> Vec<String> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
-        if(lo == 0 or { sd.shard_blocks[lo].len() > 0 }) { vec1(build_one_shard(lo, p, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd)) } else { Vec::new() }
+        if(lo == 0 or { sd.shard_blocks[lo].len() > 0 }) { vec1(build_one_shard(lo, p, g, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd)) } else { Vec::new() }
     } else {
         let mid = lo + (hi - lo) / 2;
         let (mut left, mut right): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         unsafe { par_join(
-            fn() -> i64 { left = build_shards_par(lo, mid, p, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd); 0 },
-            fn() -> i64 { right = build_shards_par(mid, hi, p, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd); 0 }
+            fn() -> i64 { left = build_shards_par(lo, mid, p, g, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd); 0 },
+            fn() -> i64 { right = build_shards_par(mid, hi, p, g, s, box_by_text, names, boxes, rel_globals, rel_tab_refs, sd); 0 }
         ) };
         take_strs(&mut left, right); left
     }
 }
 
-fn module_text(s: &mut St, p: &Program, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, blocks: Vec<FnBlock>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
+fn module_text(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, blocks: Vec<FnBlock>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     when(not(s.err.is_empty())) { return(Err(clone(&s.err)), @module_text) };
     let (n_fns, sharded) = (blocks.len(), not(raw_exports) and { n_shards > 1 } and { blocks.len() >= n_shards * 4 });
     let (mut desc_seen, mut used_descs) = (Vec::filled(p.lays.len(), false), Vec::new());
     for_n(n_fns) { k => let ds = &blocks[k].refs.desc; for_n(ds.len()) { j => let l = ds[j]; when(l < desc_seen.len() and { not(desc_seen[l]) }) { desc_seen[l] = true; Vec::push(&mut used_descs, l) } } };
+    sort_usize(&mut used_descs) { a, b => str_lt(g.desc_syms[a].as_str(), g.desc_syms[b].as_str()) };
     let mut defined_exp: HashMap<String, Bool> = HashMap::new();
     for_n(p.exports.len()) { k => let sym = clone(&p.exports[k].sym); HashMap::insert(&mut defined_exp, sym, true); () };
-    let (decls0, mut heads, mut cdecls) = (filter_decls(&declarations(if(sharded) { 1i64 } else { 0i64 }), &defined_exp), HashMap::new(), Vec::new());
+    let (decls0, mut heads, mut cdecls_raw) = (filter_decls(&declarations(if(sharded) { 1i64 } else { 0i64 }), &defined_exp), HashMap::new(), Vec::new());
     for_n(decls0.len()) { k => HashMap::insert(&mut heads, decl_name(&decls0[k]), true); () };
     for_n(p.exports.len()) { k => let sym = clone(&p.exports[k].sym); HashMap::insert(&mut heads, sym, true); () };
-    for_n(s.cdecls.len()) { k => let dn = decl_name(&s.cdecls[k]); when(not(HashMap::contains_key(&heads, &dn))) { HashMap::insert(&mut heads, dn, true); Vec::push(&mut cdecls, clone(&s.cdecls[k])) } };
+    for_n(s.cdecls.len()) { k => let dn = decl_name(&s.cdecls[k]); when(not(HashMap::contains_key(&heads, &dn))) { HashMap::insert(&mut heads, dn, true); Vec::push(&mut cdecls_raw, clone(&s.cdecls[k])) } };
+    let mut cdecl_ord = map_n(cdecls_raw.len()) { k => k };
+    sort_usize(&mut cdecl_ord) { a, b => str_lt(cdecls_raw[a].as_str(), cdecls_raw[b].as_str()) };
+    let cdecls = map_n(cdecl_ord.len()) { i => clone(&cdecls_raw[cdecl_ord[i]]) };
     let main_fn = if(has_main) { ir_fmt(("define i32 @main(i32 %argc, ptr %argv) {\n  call void @glo3_handlers_from(ptr @glo3_handlers_at)\n  %r = call i32 @glo3_start(ptr @names, i64 ", names.len(), ", ptr @boxes, i64 ", boxes.len(), ", ptr @glo3_entry, i32 %argc, ptr %argv)\n  ret i32 %r\n}\n")) } else { String::new() };
     if(not(sharded)) {
         let mut buf = String::with_capacity(65536);
-        emit_globals(&mut buf, p, s, box_by_text, &used_descs, names, boxes, rel_globals, "private ", has_main);
+        emit_core_globals(&mut buf, s, names, boxes, rel_globals, "private ", has_main);
+        for_n(used_descs.len()) { ui => emit_desc_def(&mut buf, p, g, box_by_text, used_descs[ui], "private ") };
+        let mut st_ord = map_n(p.statics.len()) { k => k };
+        sort_usize(&mut st_ord) { a, b => str_lt(g.stat_syms[a].as_str(), g.stat_syms[b].as_str()) };
+        for_n(st_ord.len()) { i => emit_stat_def(&mut buf, p, g, st_ord[i], "private ") };
         buf.push_str("\n"); push_nls(&mut buf, &decls0); push_nls(&mut buf, &cdecls); buf.push_str("\n");
         for_n(n_fns) { k => emit_define(&mut buf, if(blocks[k].is_internal) { "internal " } else { "" }, &blocks[k], true); buf.push_str("\n") };
         when(has_main) { buf.push_str(main_fn.as_str()) }; Ok(vec1(buf))
@@ -3363,22 +3671,21 @@ fn module_text(s: &mut St, p: &Program, box_by_text: &Vec<usize>, names: &Vec<us
             for_n(r.other.len()) { i => when(HashMap::get(&other_fn, &r.other[i])) { ix => let v = *ix; when(v != k) { Vec::push(&mut out, v); in_deg[v] = in_deg[v] + 1 } } };
             Vec::push(&mut edges, out)
         };
-        let (mut shard_of, mut todo, mut qi, mut key_occ) = (Vec::filled(n_fns, NO), Vec::new(), 0, HashMap::new());
+        let (mut shard_of, mut todo, mut qi) = (Vec::filled(n_fns, NO), Vec::new(), 0);
         for_n(n_fns) { k =>
             let (b, key) = (&blocks[k], blocks[k].shard_key.as_str());
             if(b.pin0) { shard_of[k] = 0 }
-            else when(not(key.is_empty()) and { not(key.starts_with("%")) } and { in_deg[k] != 1 or { in_rel[k] } }) {
-                let occ = HashMap::get_or(&key_occ, &b.shard_key, 0);
-                HashMap::insert(&mut key_occ, clone(&b.shard_key), occ + 1);
-                shard_of[k] = shard_bucket(b, occ, n_shards); Vec::push(&mut todo, k)
+            else when(is_named_fn(key) and { in_deg[k] != 1 or { in_rel[k] } or { b.n_lines > 60 } }) {
+                shard_of[k] = shard_bucket(b, n_shards); Vec::push(&mut todo, k)
             }
         };
+        sort_usize(&mut todo) { a, b => str_lt(blocks[a].name.as_str(), blocks[b].name.as_str()) };
         while({ qi < todo.len() }) {
             let u = todo[qi]; qi = qi + 1; let (su, es) = (shard_of[u], &edges[u]);
             for_n(es.len()) { i => let v = es[i]; when(shard_of[v] == NO) { shard_of[v] = su; Vec::push(&mut todo, v) } }
         };
         let mut shard_blocks: Vec<Vec<usize>> = map_n(n_shards) { _ => Vec::new() };
-        for_n(n_fns) { k => when(shard_of[k] == NO) { shard_of[k] = shard_bucket(&blocks[k], 0, n_shards) }; Vec::push(&mut shard_blocks[shard_of[k]], k) };
+        for_n(n_fns) { k => when(shard_of[k] == NO) { shard_of[k] = shard_bucket(&blocks[k], n_shards) }; Vec::push(&mut shard_blocks[shard_of[k]], k) };
         let (mut ext_ref, mut pure_leaf) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false));
         for_n(n_fns) { k =>
             when(in_rel[k] and { shard_of[k] != 0 }) { ext_ref[k] = true };
@@ -3396,6 +3703,6 @@ fn module_text(s: &mut St, p: &Program, box_by_text: &Vec<usize>, names: &Vec<us
         let decls_other = filter_decls(&declarations(2i64), &defined_exp);
         let sd = ShardData { used_descs: used_descs, blocks: blocks, f_tab: f_tab, other_fn: other_fn, other_g: other_g, shard_blocks: shard_blocks, shard_of: shard_of, ext_ref: ext_ref, pure_leaf: pure_leaf, named_g: named_g, decls0: decls0, decls_other: decls_other, cdecls: cdecls, main_fn: main_fn, has_main: has_main };
         let s_ro: &St = s;
-        Ok(build_shards_par(0, n_shards, p, s_ro, box_by_text, names, boxes, rel_globals, rel_tab_refs, &sd))
+        Ok(build_shards_par(0, n_shards, p, g, s_ro, box_by_text, names, boxes, rel_globals, rel_tab_refs, &sd))
     }
 }
