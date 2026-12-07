@@ -9,12 +9,13 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport};
 use crate::stage2::native::analysis::{
-    NO, has, sig_of, drop_of, clause_at, clause_binds,
+    NO, sig_of, drop_of, clause_at, clause_binds,
     Escapes, escaping, Effects, atoms_of, same_laid,
-    get_bool, Release, resumptions_of, not_owned_of, consumed_of, consume_plan,
+    get_bool, mark_bool, Release, resumptions_of, not_owned_of, consumed_of, consume_plan,
     max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n,
     is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given,
-    tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, desc_intern,
+    tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, enc_lay,
+    find_box, const_of, direct_of, elems_of, ForeignHdr, parse_foreign_hdr,
     variadic, c_shape_size, c_pieces
 };
 use crate::stage2::native::opt::{PreparedModule, prepare_module};
@@ -33,29 +34,17 @@ fn c_int_ty(bits: usize, signed: Bool) -> &'static str { if(signed) { c_sint(bit
 // Format an integer literal safely for strict C99 (handles negative, INT64_MIN, and 128-bit values).
 fn c_lit(n: i128, bits: usize, signed: Bool) -> String {
     let ty = c_int_ty(bits, signed);
-    if(bits <= 64) {
-        if(n == -9223372036854775808i128) {
-            str_cat(("((", ty, ")(-9223372036854775807LL - 1LL))"))
-        } else if(n >= -9223372036854775807i128 and { n <= 9223372036854775807i128 }) {
-            str_cat(("((", ty, ")", n, "LL)"))
-        } else if(n > 0i128) {
-            let u = (n as u128) % 18446744073709551616u128;
-            str_cat(("((", ty, ")(uint64_t)", u, "ULL)"))
+    if(bits <= 64 and { n == -9223372036854775808i128 }) { str_cat(("((", ty, ")(-9223372036854775807LL - 1LL))")) }
+    else if(bits <= 64 and { n >= -9223372036854775807i128 and { n <= 9223372036854775807i128 } }) { str_cat(("((", ty, ")", n, "LL)")) }
+    else {
+        let (lo, hi) = if(n >= 0i128) {
+            let u = n as u128; (u % 18446744073709551616u128, u / 18446744073709551616u128)
         } else {
             let mag = (0i128 - (n + 1i128)) as u128;
-            let u = 18446744073709551615u128 - (mag % 18446744073709551616u128);
-            str_cat(("((", ty, ")(uint64_t)", u, "ULL)"))
-        }
-    } else if(n >= 0i128) {
-        let u = n as u128;
-        let lo = u % 18446744073709551616u128;
-        let hi = u / 18446744073709551616u128;
-        str_cat(("((", ty, ")(((g_u128)", hi, "ULL << 64) | (g_u128)", lo, "ULL))"))
-    } else {
-        let mag = (0i128 - (n + 1i128)) as u128;
-        let lo = 18446744073709551615u128 - (mag % 18446744073709551616u128);
-        let hi = 18446744073709551615u128 - (mag / 18446744073709551616u128);
-        str_cat(("((", ty, ")(((g_u128)", hi, "ULL << 64) | (g_u128)", lo, "ULL))"))
+            (18446744073709551615u128 - (mag % 18446744073709551616u128), 18446744073709551615u128 - (mag / 18446744073709551616u128))
+        };
+        if(bits <= 64) { str_cat(("((", ty, ")(uint64_t)", lo, "ULL)")) }
+        else { str_cat(("((", ty, ")(((g_u128)", hi, "ULL << 64) | (g_u128)", lo, "ULL))")) }
     }
 }
 
@@ -93,7 +82,7 @@ struct CSt {
     self_fi: usize, self_np: usize, self_nc: usize,
     self_param_lays: Vec<Laid>, self_cap_fields: Vec<(usize, Laid)>,
     self_has_unwind: Bool, self_untag: Bool, inline_stack: Vec<usize>,
-    descs: Vec<Vec<usize>>, desc_ix: HashMap<i64, usize>, desc_next: Vec<usize>, box_by_text: Vec<usize>,
+    used_descs: Vec<Bool>, box_by_text: Vec<usize>,
     extra_protos: String, extra_defs: String, extra_globals: String, extra_id: usize,
     cdecls: Vec<String>, cdecl_sigs: HashMap<String, String>, defined_syms: HashMap<String, Bool>, raw_exports: Bool,
     used_fns: Vec<Bool>, todo_fns: Vec<usize>, addr_fns: Vec<Bool>, addr_list: Vec<usize>,
@@ -114,7 +103,7 @@ fn new_cst(p: &Program, box_by_text: Vec<usize>, raw_exports: Bool) -> CSt {
         decls: String::new(), body: String::new(), fresh: 0,
         self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
         self_has_unwind: false, self_untag: false, inline_stack: Vec::new(),
-        descs: Vec::new(), desc_ix: HashMap::new(), desc_next: Vec::new(), box_by_text: box_by_text,
+        used_descs: Vec::filled(p.lays.len(), false), box_by_text: box_by_text,
         extra_protos: String::new(), extra_defs: String::new(), extra_globals: String::new(), extra_id: 0,
         cdecls: Vec::new(), cdecl_sigs: HashMap::new(), defined_syms: def, raw_exports: raw_exports,
         used_fns: Vec::filled(p.fns.len(), false), todo_fns: Vec::new(),
@@ -146,16 +135,11 @@ fn tmp_slot(s: &mut CSt, pre: &str, sz: usize, al: usize) -> String {
     let nm = fresh(s, pre); alloc_slot(s, nm.as_str(), sz, al); nm
 }
 
-fn find_box(s: &CSt, p: &Program, k: usize) -> Option<Laid> {
-    if(k < s.box_by_text.len() and { s.box_by_text[k] != NO }) { Some(p.boxes[s.box_by_text[k]].1) } else { None }
-}
 fn box_laid(s: &mut CSt, p: &Program, k: usize) -> Laid {
-    match(find_box(s, p, k)) { Some(l) => l, None => fail(s, str_cat(("no box ", &p.texts[k]))); laid(0, 0, 1) }
+    match(find_box(&s.box_by_text, p, k)) { Some(l) => l, None => fail(s, str_cat(("no box ", &p.texts[k]))); laid(0, 0, 1) }
 }
 
-fn desc_of(s: &mut CSt, p: &Program, l: usize) -> String {
-    str_cat(("g_desc", desc_intern(&mut s.descs, &mut s.desc_ix, &mut s.desc_next, p, &s.box_by_text, l)))
-}
+fn desc_of(s: &mut CSt, l: usize) -> String { mark_bool(&mut s.used_descs, l); str_cat(("g_desc", l)) }
 
 fn f_slot(s: &mut CSt, f: &CFrame, i: usize) -> String {
     if(i < f.slots.len()) { clone(&f.slots[i]) } else { fail(s, str_cat(("cgen: local ", i, " has no slot"))); String::from("NULL") }
@@ -164,7 +148,6 @@ fn f_lay(s: &mut CSt, f: &CFrame, i: usize) -> Laid {
     if(i < f.lays.len()) { f.lays[i] } else { fail(s, str_cat(("cgen: local ", i, " has no layout"))); laid(0, 0, 1) }
 }
 fn known_of(f: &CFrame, i: usize) -> Option<(usize, String)> { match(HashMap::get(&f.known, &i)) { Some(kn) => Some((kn.0, clone(&kn.1))), None => None } }
-fn const_of(f: &CFrame, a: Atom) -> Option<i128> { match(a) { Atom::Int(n) => Some(n), Atom::Var(v) => match(HashMap::get(&f.consts, &v)) { Some(k) => Some(*k), None => None } } }
 
 fn copy_bytes(s: &mut CSt, dst: &str, src: &str, sz: usize) {
     when(sz > 0 and { dst != src }) { ln(s, ("memcpy(", dst, ", ", src, ", ", sz, ");")) }
@@ -385,36 +368,32 @@ fn emit_prim(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, pr: Prim, args: Sp
             let b = int_atom(s, p, f, p.atoms[args.start + 1], bits, signed);
             let (ty, uty) = (c_int_ty(bits, signed), c_uint(bits));
             let res = fresh(s, "pr");
-            let sg_p = if(signed) { "s" } else { "u" };
-            match(op) {
-                IntOp::Add => ln(s, (ty, " ", &res, " = g_", sg_p, "add", bits, "(", &a, ", ", &b, ");")),
-                IntOp::Sub => ln(s, (ty, " ", &res, " = g_", sg_p, "sub", bits, "(", &a, ", ", &b, ");")),
-                IntOp::Mul => ln(s, (ty, " ", &res, " = g_", sg_p, "mul", bits, "(", &a, ", ", &b, ");")),
-                IntOp::Div =>
-                    if(signed) { ln(s, (ty, " ", &res, " = g_sdiv", bits, "(", &a, ", ", &b, ");")) }
-                    else { ln(s, ("if (", &b, " == 0) glo3_wrong(); ", ty, " ", &res, " = ", &a, " / ", &b, ";")) },
-                IntOp::Rem =>
-                    if(signed) { ln(s, (ty, " ", &res, " = g_srem", bits, "(", &a, ", ", &b, ");")) }
-                    else { ln(s, ("if (", &b, " == 0) glo3_wrong(); ", ty, " ", &res, " = ", &a, " % ", &b, ";")) },
-                IntOp::Lt => ln(s, ("int32_t ", &res, " = (", &a, " < ", &b, ") ? 1 : 0;")),
-                IntOp::Eq => ln(s, ("int32_t ", &res, " = (", &a, " == ", &b, ") ? 1 : 0;")),
-                IntOp::And => ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " & (", uty, ")", &b, ");")),
-                IntOp::Or => ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " | (", uty, ")", &b, ");")),
-                IntOp::Xor => ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " ^ (", uty, ")", &b, ");")),
-                IntOp::Wadd => ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " + (", uty, ")", &b, ");")),
-                IntOp::Wmul => ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " * (", uty, ")", &b, ");")),
-                IntOp::Shl =>
-                    ln(s, ("if ((", uty, ")", &b, " >= ", bits, "u) glo3_wrong();"));
-                    ln(s, (ty, " ", &res, " = (", ty, ")((", uty, ")", &a, " << (", uty, ")", &b, ");"));
-                    if(signed) { ln(s, ("if ((", &res, " >> (", uty, ")", &b, ") != ", &a, ") glo3_wrong();")) }
-                    else { ln(s, ("if (((", uty, ")", &res, " >> (", uty, ")", &b, ") != (", uty, ")", &a, ") glo3_wrong();")) },
-                IntOp::Shr =>
-                    when(signed) { ln(s, ("if (", &b, " < 0) glo3_wrong();")) };
-                    if(signed) { ln(s, ((ty, " ", &res, " = ((", uty, ")", &b, " >= ", bits, "u) ? ("), (&a, " < 0 ? -1 : 0) : (", &a, " >> (", uty, ")", &b, ");"))) }
-                    else { ln(s, ((ty, " ", &res, " = ((", uty, ")", &b, " >= ", bits, "u) ? 0 : (("), (uty, ")", &a, " >> (", uty, ")", &b, ");"))) },
-                IntOp::Below =>
-                    when(signed) { ln(s, ("if (", &a, " < 0) glo3_wrong();")) };
-                    ln(s, ("if (!(", &a, " < ", &b, ")) glo3_wrong(); ", ty, " ", &res, " = ", &a, ";"))
+            let (kind, sym) = match(op) {
+                IntOp::Add => (0, "add"), IntOp::Sub => (0, "sub"), IntOp::Mul => (0, "mul"),
+                IntOp::Div => (1, "/"), IntOp::Rem => (1, "%"),
+                IntOp::Lt => (2, "<"), IntOp::Eq => (2, "=="),
+                IntOp::And => (3, "&"), IntOp::Or => (3, "|"), IntOp::Xor => (3, "^"),
+                IntOp::Wadd => (3, "+"), IntOp::Wmul => (3, "*"),
+                IntOp::Shl => (4, ""), IntOp::Shr => (5, ""), IntOp::Below => (6, "")
+            };
+            if(kind == 0) { ln(s, (ty, " ", &res, " = g_", if(signed) { "s" } else { "u" }, sym, bits, "(", &a, ", ", &b, ");")) }
+            else if(kind == 1) {
+                if(signed) { ln(s, (ty, " ", &res, " = g_s", if(sym == "/") { "div" } else { "rem" }, bits, "(", &a, ", ", &b, ");")) }
+                else { ln(s, ("if (", &b, " == 0) glo3_wrong(); ", ty, " ", &res, " = ", &a, " ", sym, " ", &b, ";")) }
+            } else if(kind == 2) { ln(s, ("int32_t ", &res, " = (", &a, " ", sym, " ", &b, ") ? 1 : 0;")) }
+            else if(kind == 3) { ln(s, ((ty, " ", &res, " = (", ty, ")((", uty, ")", &a), (" ", sym, " (", uty, ")", &b, ");"))) }
+            else if(kind == 4) {
+                ln(s, ("if ((", uty, ")", &b, " >= ", bits, "u) glo3_wrong();"));
+                ln(s, ((ty, " ", &res, " = (", ty, ")((", uty, ")", &a), (" << (", uty, ")", &b, ");")));
+                if(signed) { ln(s, ("if ((", &res, " >> (", uty, ")", &b, ") != ", &a, ") glo3_wrong();")) }
+                else { ln(s, ("if (((", uty, ")", &res, " >> (", uty, ")", &b, ") != (", uty, ")", &a, ") glo3_wrong();")) }
+            } else if(kind == 5) {
+                when(signed) { ln(s, ("if (", &b, " < 0) glo3_wrong();")) };
+                if(signed) { ln(s, ((ty, " ", &res, " = ((", uty, ")", &b, " >= ", bits, "u) ? ("), (&a, " < 0 ? -1 : 0) : (", &a, " >> (", uty, ")", &b, ");"))) }
+                else { ln(s, ((ty, " ", &res, " = ((", uty, ")", &b, " >= ", bits, "u) ? 0 : (("), (uty, ")", &a, " >> (", uty, ")", &b, ");"))) }
+            } else {
+                when(signed) { ln(s, ("if (", &a, " < 0) glo3_wrong();")) };
+                ln(s, ("if (!(", &a, " < ", &b, ")) glo3_wrong(); ", ty, " ", &res, " = ", &a, ";"))
             };
             store_int(s, p, dst, dl.lay, res.as_str()),
         Prim::Conv(src, dst_w) =>
@@ -464,16 +443,13 @@ fn emit_prim(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, pr: Prim, args: Sp
     }
 }
 
-fn elems_of(s: &mut CSt, p: &Program, g: &CProg, l: usize, size: usize) -> (usize, usize, usize) {
-    match(p.lays[l]) {
-        Lay::Fields(_, fs) => (fs.len, if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { size }, if(fs.len >= 1) { p.lay_fields[fs.start].1 } else { g.unit }),
-        _ => fail(s, String::from("cgen: array laid out otherwise")); (0, 0, 0)
-    }
+fn c_elems_of(s: &mut CSt, p: &Program, g: &CProg, l: usize, size: usize) -> (usize, usize, usize) {
+    match(elems_of(p, g.unit, l, size)) { Some(x) => x, None => fail(s, String::from("cgen: array laid out otherwise")); (0, 0, 0) }
 }
 
 fn emit_fixed(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, k: usize, args: Span, dst: &str, dl: Laid) {
     if(k == 0 and { args.len == 2 }) {
-        let (n, stride, el) = elems_of(s, p, g, dl.lay, dl.size);
+        let (n, stride, el) = c_elems_of(s, p, g, dl.lay, dl.size);
         let a0 = p.atoms[args.start];
         if(n <= 16) {
             for_n(n) { j => put_field(s, p, f, ptr_at(dst, j * stride).as_str(), el, a0) }
@@ -486,7 +462,7 @@ fn emit_fixed(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, k: usize, args: S
     } else if((k == 2 and { args.len == 2 } or { k == 3 and { args.len == 3 } } or { k == 4 and { args.len == 1 } }) and { is_var(p.atoms[args.start]) }) {
         let a = var_of(p.atoms[args.start]);
         let al = f_lay(s, f, a);
-        let (n, stride, el) = elems_of(s, p, g, al.lay, al.size);
+        let (n, stride, el) = c_elems_of(s, p, g, al.lay, al.size);
         if(k == 4) {
             store_int(s, p, dst, dl.lay, str_cat((n, "ULL")).as_str())
         } else {
@@ -504,14 +480,12 @@ fn emit_fixed(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, k: usize, args: S
 }
 
 fn emit_f64_bin(s: &mut CSt, p: &Program, f: &CFrame, args: Span, dst: &str, dl: Laid, op: &str) {
-    let (a, b, res) = (int_atom(s, p, f, p.atoms[args.start], 64, false), int_atom(s, p, f, p.atoms[args.start + 1], 64, false), fresh(s, "fb"));
-    ln(s, ("uint64_t ", &res, " = g_f64_to_bits(g_bits_to_f64(", &a, ") ", op, " g_bits_to_f64(", &b, "));"));
-    store_int(s, p, dst, dl.lay, res.as_str())
+    let (a, b) = (int_atom(s, p, f, p.atoms[args.start], 64, false), int_atom(s, p, f, p.atoms[args.start + 1], 64, false));
+    emit_store_expr(s, p, dst, dl.lay, "uint64_t", "fb", ("g_f64_to_bits(g_bits_to_f64(", &a, ") ", op, " g_bits_to_f64(", &b, "))"))
 }
 fn emit_f64_cmp(s: &mut CSt, p: &Program, f: &CFrame, args: Span, dst: &str, dl: Laid, op: &str) {
-    let (a, b, res) = (int_atom(s, p, f, p.atoms[args.start], 64, false), int_atom(s, p, f, p.atoms[args.start + 1], 64, false), fresh(s, "fc"));
-    ln(s, ("int64_t ", &res, " = (g_bits_to_f64(", &a, ") ", op, " g_bits_to_f64(", &b, ")) ? 1 : 0;"));
-    store_int(s, p, dst, dl.lay, res.as_str())
+    let (a, b) = (int_atom(s, p, f, p.atoms[args.start], 64, false), int_atom(s, p, f, p.atoms[args.start + 1], 64, false));
+    emit_store_expr(s, p, dst, dl.lay, "int64_t", "fc", ("(g_bits_to_f64(", &a, ") ", op, " g_bits_to_f64(", &b, ")) ? 1 : 0"))
 }
 fn emit_f64_rt(s: &mut CSt, p: &Program, f: &CFrame, args: Span, dst: &str, dl: Laid, code: usize) {
     let (a, b, buf) = (int_atom(s, p, f, p.atoms[args.start], 128, true), int_atom(s, p, f, p.atoms[args.start + 1], 128, true), fresh(s, "fl"));
@@ -572,9 +546,8 @@ fn emit_mem(s: &mut CSt, p: &Program, f: &CFrame, op: MemOp, args: Span, dst: &s
         (MemOp::ReallocUnset, 3) => emit_realloc(s, p, f, "glo3_realloc_unset", args, dst, dl),
         (MemOp::Free, 1) => let a = addr_of(s, p, f, p.atoms[a0]); ln(s, ("glo3_free(", &a, ");")),
         (MemOp::Differ, 3) =>
-            let (a, b, n, r) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], 64, false), fresh(s, "df"));
-            ln(s, ("int64_t ", &r, " = (memcmp(", &a, ", ", &b, ", (size_t)", &n, ") != 0) ? 1 : 0;"));
-            store_int(s, p, dst, dl.lay, r.as_str()),
+            let (a, b, n) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], 64, false));
+            emit_store_expr(s, p, dst, dl.lay, "int64_t", "df", ("(memcmp(", &a, ", ", &b, ", (size_t)", &n, ") != 0) ? 1 : 0")),
         (MemOp::Offset, 2) =>
             let (b, x) = (addr_of(s, p, f, p.atoms[a0]), int_atom(s, p, f, p.atoms[a0 + 1], 64, true));
             store_ptr(s, str_cat(("((uint8_t *)(", &b, ") + ", &x, ")")).as_str(), dst),
@@ -647,16 +620,13 @@ fn c_pieces_struct(ps: &Vec<Bool>) -> &'static str {
 }
 
 fn emit_foreign(s: &mut CSt, p: &Program, f: &CFrame, args: &Vec<Atom>, dst: &str, dl: Laid) {
-    match(find_idx(args.len()) { k => match(const_of(f, args[k])) { Some(c) => c == 0i128, None => false } }) {
-        None => fail(s, String::from("cgen: foreign name not constant")),
-        Some(end_) =>
-            let mut name = String::new();
-            for_n(end_) { k => match(const_of(f, args[k])) { Some(c) => name.push(char(c as i64) else { '?' }), None => () } };
-            let width = match(const_of(f, args[end_ + 1])) { Some(w) => w, None => 0i128 };
-            let classes = match(const_of(f, args[end_ + 2])) { Some(c) => c, None => 0i128 };
-            let (mut at_g, mut ret_sh, mut ret_q) = (end_ + 3, NO, String::new());
+    match(parse_foreign_hdr(&f.consts, args)) {
+        Err(why) => fail(s, str_cat(("cgen: ", why))),
+        Ok(hdr) =>
+            let ForeignHdr { name, width, classes, from } = hdr;
+            let (mut at_g, mut ret_sh, mut ret_q) = (from, NO, String::new());
             when(width == 2000i128) {
-                ret_sh = match(const_of(f, args[at_g])) { Some(sh) => sh as usize, None => NO };
+                ret_sh = match(const_of(&f.consts, args[at_g])) { Some(sh) => sh as usize, None => NO };
                 ret_q = addr_of(s, p, f, args[at_g + 1]);
                 at_g = at_g + 2
             };
@@ -666,7 +636,7 @@ fn emit_foreign(s: &mut CSt, p: &Program, f: &CFrame, args: &Vec<Atom>, dst: &st
                 cls = cls / 4u128; i = i + 1;
                 if(kk == 3u128) {
                     let adr = args[i]; i = i + 1;
-                    let sh = match(const_of(f, a)) { Some(sh0) => sh0 as usize, None => 0 };
+                    let sh = match(const_of(&f.consts, a)) { Some(sh0) => sh0 as usize, None => 0 };
                     let qa = addr_of(s, p, f, adr);
                     match(c_pieces(sh)) {
                         Some(ps) =>
@@ -759,8 +729,8 @@ fn emit_host(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, id: usize, av: Spa
     let a0 = av.start;
     match((id, av.len)) {
         (0, 1) => match(p.atoms[a0]) {
-            Atom::Var(i) => let (sl, il) = (f_slot(s, f, i), f_lay(s, f, i)); let d = desc_of(s, p, il.lay); ln(s, ("glo3_write(", &sl, ", ", &d, ");")),
-            Atom::Int(k) => let sl = tmp_slot(s, "hw", 8, 8); store_scalar(s, "int64_t", c_lit(k, 64, true).as_str(), sl.as_str()); let d = desc_of(s, p, g.int8); ln(s, ("glo3_write(", &sl, ", ", &d, ");"))
+            Atom::Var(i) => let (sl, il) = (f_slot(s, f, i), f_lay(s, f, i)); let d = desc_of(s, il.lay); ln(s, ("glo3_write(", &sl, ", ", &d, ");")),
+            Atom::Int(k) => let sl = tmp_slot(s, "hw", 8, 8); store_scalar(s, "int64_t", c_lit(k, 64, true).as_str(), sl.as_str()); let d = desc_of(s, g.int8); ln(s, ("glo3_write(", &sl, ", ", &d, ");"))
         },
         (1, 0) => ln(s, ("glo3_read(", dst, ");")),
         (2, _) => let v = atoms_of(p, av); emit_foreign(s, p, f, &v, dst, dl),
@@ -959,7 +929,6 @@ fn arg_lays_of(s: &mut CSt, g: &CProg, f: &CFrame, av: &Vec<Atom>) -> Vec<Laid> 
     map_n(av.len()) { k => match(av[k]) { Atom::Var(i) => f_lay(s, f, i), Atom::Int(_) => laid(g.int8, 8, 8) } }
 }
 fn resumed_at(g: &CProg, o: usize) -> Bool { HashMap::contains_key(&g.effects.resumed_at, &o) }
-fn direct_of(g: &CProg, arm: usize) -> usize { match(HashMap::get(&g.direct, &arm)) { Some(x) => *x, None => arm } }
 
 fn emit_call_from_buf(s: &mut CSt, p: &Program, gf: usize, env: &str, buf: &str, extra_arg: &str, out_ptr: &str) -> String {
     mark_fn(s, gf, false);
@@ -1063,7 +1032,7 @@ fn emit_handle(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, hret: usize, ops
             store_ptr(s, env.as_str(), ptr_at(rec.as_str(), 16).as_str());
             store_scalar(s, "int64_t", rec_id.as_str(), ptr_at(rec.as_str(), 24).as_str());
             for_n(resumptive.len()) { k =>
-                let (o, arm) = resumptive[k]; let darm = direct_of(g, arm); mark_fn(s, darm, true);
+                let (o, arm) = resumptive[k]; let darm = direct_of(&g.direct, arm); mark_fn(s, darm, true);
                 store_scalar(s, "int64_t", str_cat((o, "LL")).as_str(), ptr_at(rec.as_str(), 32 + 16 * k).as_str());
                 store_ptr(s, str_cat(("(void *)f", darm)).as_str(), ptr_at(rec.as_str(), 40 + 16 * k).as_str())
             };
@@ -1105,16 +1074,19 @@ fn emit_raise(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, op: usize, av: &V
     emit_unwind_jump(s)
 }
 
+fn emit_direct_arm_call(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, callee: &str, env: &str, ps: Vec<Laid>, av: &Vec<Atom>, dst: &str) -> String {
+    let (aptrs, dummy) = (emit_call_args_slots(s, p, g, f, av, Some(ps)), tmp_slot(s, "dk", 16, 8));
+    ln(s, ("memset(", &dummy, ", 0, 16);"));
+    let mut cs = str_cat((callee, "(", env, ", ", dst));
+    for_n(aptrs.len()) { j => push_parts(&mut cs, (", ", aptrs[j].as_str())) };
+    push_parts(&mut cs, (", ", &dummy, ")")); cs
+}
+
 fn emit_perform(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, op: usize, av: &Vec<Atom>, dst: &str, dl: Laid) {
     match(HashMap::get(&g.top, &op)) {
         Some(gr) =>
             let gg = *gr; mark_fn(s, gg, false);
-            let ps = sig_params(p, gg);
-            let aptrs = emit_call_args_slots(s, p, g, f, av, Some(ps));
-            let dummy = tmp_slot(s, "dk", 16, 8); ln(s, ("memset(", &dummy, ", 0, 16);"));
-            let mut cs = str_cat(("f", gg, "(NULL, ", dst));
-            for_n(aptrs.len()) { j => push_parts(&mut cs, (", ", aptrs[j].as_str())) };
-            push_parts(&mut cs, (", ", &dummy, ")"));
+            let cs = emit_direct_arm_call(s, p, g, f, str_cat(("f", gg)).as_str(), "NULL", sig_params(p, gg), av, dst);
             check_unwind(s, &cs),
         None =>
             let done_lbl = fresh(s, "pres");
@@ -1128,12 +1100,8 @@ fn emit_perform(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, op: usize, av: 
                 ln(s, (("else { ", &rec, " = glo3_far(", op, "LL, ", &save, "); if ("), (&rec, " != NULL) { memcpy(&", &code, ", ", &save, " + 32, 8); ", &is_far, " = 1; } }")));
                 ln(s, ("if (", &rec, " != NULL) {"));
                 let caps = load_ptr(s, ptr_at(rec.as_str(), 16).as_str());
-                let ps = laids_vec(p, *tk);
-                let aptrs = emit_call_args_slots(s, p, g, f, av, Some(ps));
-                let dummy = tmp_slot(s, "dk", 16, 8); ln(s, ("memset(", &dummy, ", 0, 16);"));
-                let mut cs = str_cat(("((", c_fn_ptr_ty(aptrs.len() + 1), ")", &code, ")(", &caps, ", ", dst));
-                for_n(aptrs.len()) { j => push_parts(&mut cs, (", ", aptrs[j].as_str())) };
-                push_parts(&mut cs, (", ", &dummy, ")"));
+                let callee = str_cat(("((", c_fn_ptr_ty(av.len() + 1), ")", &code, ")"));
+                let cs = emit_direct_arm_call(s, p, g, f, callee.as_str(), caps.as_str(), laids_vec(p, *tk), av, dst);
                 let ast = fresh(s, "past");
                 ln(s, ("  int ", &ast, " = ", &cs, ";"));
                 ln(s, ("  if (", &is_far, ") glo3_far_back(", &save, "); else memcpy(&glo3_handlers[0], &", &top, ", 8);"));
@@ -1197,14 +1165,14 @@ fn emit_tm(s: &mut CSt, p: &Program, g: &CProg, f: &mut CFrame, n0: usize, ret: 
             Tm::Let(rhs, body) =>
                 let (q, l) = (f_slot(s, f, n), f_lay(s, f, n));
                 match(rhs) {
-                    Rhs::Prim(Prim::Conv(_, _), a) => when(a.len == 1) { when(const_of(f, p.atoms[a.start])) { k => HashMap::insert(&mut f.consts, n, k); () } },
-                    Rhs::Prim(Prim::Cast(_, _), a) => when(a.len == 1) { when(const_of(f, p.atoms[a.start])) { k => HashMap::insert(&mut f.consts, n, k); () } },
+                    Rhs::Prim(Prim::Conv(_, _), a) => when(a.len == 1) { when(const_of(&f.consts, p.atoms[a.start])) { k => HashMap::insert(&mut f.consts, n, k); () } },
+                    Rhs::Prim(Prim::Cast(_, _), a) => when(a.len == 1) { when(const_of(&f.consts, p.atoms[a.start])) { k => HashMap::insert(&mut f.consts, n, k); () } },
                     _ => ()
                 };
                 match(rhs) {
                     Rhs::Atom(a) =>
                         put_atom(s, p, f, q.as_str(), l, a);
-                        when(const_of(f, a)) { k => HashMap::insert(&mut f.consts, n, k); () };
+                        when(const_of(&f.consts, a)) { k => HashMap::insert(&mut f.consts, n, k); () };
                         match(a) { Atom::Var(i) => when(known_of(f, i)) { kn => HashMap::insert(&mut f.known, n, kn); () }, _ => () },
                     Rhs::Prim(pr, args) => emit_prim(s, p, g, f, pr, args, q.as_str(), l),
                     Rhs::Construct(tag, args) => build_val(s, p, f, q.as_str(), l.lay, tag, args),
@@ -1274,59 +1242,36 @@ fn emit_tm(s: &mut CSt, p: &Program, g: &CProg, f: &mut CFrame, n0: usize, ret: 
 }
 
 fn emit_inline_tail(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, fa: Atom, av: &Vec<Atom>, cons: &str) -> Bool {
-    if(s.inline_stack.len() >= 8) { false } else {
-        match(fa) {
-            Atom::Var(c) => match(known_of(f, c)) {
-                Some((fun, env)) =>
-                    if(fun == s.self_fi or { contains_n(&s.inline_stack, fun) } or { fun >= p.fns.len() }) { false }
-                    else {
-                        let worth = fun < g.named.len() and { g.named[fun] == 1 };
-                        if(not(worth)) { false } else {
-                            match(sig_of(p, fun)) {
-                                None => false,
-                                Some(sg) =>
-                                    let (np, nc) = (sg.params.len, sg.caps.len);
-                                    if(av.len() != np or { nc > 0 and { env.as_str() == "NULL" } }) { false } else {
-                                        let (params, caps) = (laids_vec(p, sg.params), laids_vec(p, sg.caps));
-                                        let (cap_fields, _, _) = caps_of(&caps);
-                                        let mut shared_slots = Vec::with_capacity(np + nc);
-                                        for_n(np) { j =>
-                                            let t = tmp_slot(s, "ip", params[j].size, params[j].align);
-                                            put_atom(s, p, f, t.as_str(), params[j], av[j]);
-                                            Vec::push(&mut shared_slots, t)
-                                        };
-                                        for_n(nc) { j =>
-                                            let t = tmp_slot(s, "ic", caps[j].size, caps[j].align);
-                                            when(j < cap_fields.len()) { copy_bytes(s, t.as_str(), ptr_at(env.as_str(), cap_fields[j].0).as_str(), cap_fields[j].1.size) };
-                                            Vec::push(&mut shared_slots, t)
-                                        };
-                                        let c_expr = if(cons.is_empty() or { cons == "false" }) { "0" } else if(cons == "true") { "1" } else { cons };
-                                        when(nc > 0 and { bhas(&g.rel.needs, fun) } and { c_expr != "0" } and { HashMap::contains_key(&f.heap_envs, &env) }) {
-                                            ln(s, ("if (", c_expr, ") (void)glo3_env_release(", &env, ");"))
-                                        };
-                                        let told = if(nc > 0 and { bhas(&g.rel.tagged, fun) }) {
-                                            if(c_expr == "0") { String::from("false") }
-                                            else if(c_expr == "1") { String::from("true") }
-                                            else {
-                                                let cv = fresh(s, "icons");
-                                                decl_ln(s, ("int ", &cv, " = 0;"));
-                                                ln(s, (&cv, " = (", c_expr, ") ? 1 : 0;"));
-                                                cv
-                                            }
-                                        } else { String::from("false") };
-                                        Vec::push(&mut s.inline_stack, fun);
-                                        emit_clauses(s, p, g, fun, sg, &shared_slots, told);
-                                        let _ = Vec::pop(&mut s.inline_stack);
-                                        true
-                                    }
-                            }
-                        }
-                    },
-                None => false
-            },
-            Atom::Int(_) => false
-        }
-    }
+    when(s.inline_stack.len() >= 8) { return(false, @emit_inline_tail) };
+    let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
+    let (fun, env) = match(known_of(f, c)) { Some(kn) => kn, None => return(false, @emit_inline_tail) };
+    when(fun == s.self_fi or { contains_n(&s.inline_stack, fun) } or { fun >= p.fns.len() } or { not(fun < g.named.len() and { g.named[fun] == 1 }) }) {
+        return(false, @emit_inline_tail)
+    };
+    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
+    let (np, nc) = (sg.params.len, sg.caps.len);
+    when(av.len() != np or { nc > 0 and { env.as_str() == "NULL" } }) { return(false, @emit_inline_tail) };
+    let ((params, caps), mut shared_slots) = ((laids_vec(p, sg.params), laids_vec(p, sg.caps)), Vec::with_capacity(np + nc));
+    let (cap_fields, _, _) = caps_of(&caps);
+    for_n(np) { j => let t = tmp_slot(s, "ip", params[j].size, params[j].align); put_atom(s, p, f, t.as_str(), params[j], av[j]); Vec::push(&mut shared_slots, t) };
+    for_n(nc) { j =>
+        let t = tmp_slot(s, "ic", caps[j].size, caps[j].align);
+        when(j < cap_fields.len()) { copy_bytes(s, t.as_str(), ptr_at(env.as_str(), cap_fields[j].0).as_str(), cap_fields[j].1.size) };
+        Vec::push(&mut shared_slots, t)
+    };
+    let c_expr = if(cons.is_empty() or { cons == "false" }) { "0" } else if(cons == "true") { "1" } else { cons };
+    when(nc > 0 and { bhas(&g.rel.needs, fun) } and { c_expr != "0" } and { HashMap::contains_key(&f.heap_envs, &env) }) {
+        ln(s, ("if (", c_expr, ") (void)glo3_env_release(", &env, ");"))
+    };
+    let told = if(nc > 0 and { bhas(&g.rel.tagged, fun) }) {
+        if(c_expr == "0") { String::from("false") }
+        else if(c_expr == "1") { String::from("true") }
+        else { let cv = fresh(s, "icons"); decl_ln(s, ("int ", &cv, " = 0;")); ln(s, (&cv, " = (", c_expr, ") ? 1 : 0;")); cv }
+    } else { String::from("false") };
+    Vec::push(&mut s.inline_stack, fun);
+    emit_clauses(s, p, g, fun, sg, &shared_slots, told);
+    let _ = Vec::pop(&mut s.inline_stack);
+    true
 }
 
 fn emit_clauses(s: &mut CSt, p: &Program, g: &CProg, fi: usize, sg: Sig, shared_slots: &Vec<String>, told: String) {
@@ -1480,60 +1425,31 @@ fn push_c99_preamble(out: &mut String, defined: &HashMap<String, Bool>, export_p
     out.push_str("#define GST(T,v,x,p) T v=(T)(x);memcpy((p),&v,sizeof(T));\n\n");
     out.push_str("typedef struct { void *code; void *env; } g_clo;\ntypedef struct { void *h; void *code; } g_near_t;\n");
     out.push_str("typedef struct { int64_t a; int64_t b; } g_c2_ii;\ntypedef struct { int64_t a; double b; } g_c2_id;\ntypedef struct { double a; int64_t b; } g_c2_di;\ntypedef struct { double a; double b; } g_c2_dd;\n\n");
-    // Runtime extern declarations (filtered by exports when compiling runtime/rt.glorious).
-    let rt_decls = [
-        ("glo3_wrong", "extern void glo3_wrong(void);"),
-        ("glo3_alloc", "extern void *glo3_alloc(int64_t, int64_t);"),
-        ("glo3_alloc_zeroed", "extern void *glo3_alloc_zeroed(int64_t, int64_t);"),
-        ("glo3_free", "extern void glo3_free(void *);"),
-        ("glo3_realloc", "extern void *glo3_realloc(void *, int64_t, int64_t);"),
-        ("glo3_realloc_unset", "extern void *glo3_realloc_unset(void *, int64_t, int64_t);"),
-        ("glo3_flush", "extern void glo3_flush(void);"),
-        ("glo3_float", "extern void glo3_float(int64_t, void *);"),
-        ("glo3_write", "extern void glo3_write(void *, const void *);"),
-        ("glo3_read", "extern void glo3_read(void *);"),
-        ("glo3_char", "extern void glo3_char(int64_t);"),
-        ("glo3_line", "extern void glo3_line(void);"),
-        ("glo3_result", "extern void glo3_result(void *, const void *);"),
-        ("glo3_save", "extern void *glo3_save(void);"),
-        ("glo3_restore", "extern void glo3_restore(void *);"),
-        ("glo3_discard", "extern void glo3_discard(void *);"),
-        ("glo3_fiber_new", "extern void *glo3_fiber_new(void *, void *, const void *, int64_t);"),
-        ("glo3_fiber_finish", "extern void glo3_fiber_finish(void *, uint8_t);"),
-        ("glo3_fiber_free", "extern void glo3_fiber_free(void *);"),
-        ("glo3_callback", "extern int64_t glo3_callback(void *, void *, void *);"),
-        ("glo3_heap_new", "extern int64_t glo3_heap_new(void *, int64_t);"),
-        ("glo3_heap_take", "extern void glo3_heap_take(int64_t, void *, int64_t);"),
-        ("glo3_heap_put", "extern void glo3_heap_put(int64_t, void *, int64_t);"),
-        ("glo3_heap_coming", "extern void glo3_heap_coming(void);"),
-        ("glo3_futex_wait", "extern int64_t glo3_futex_wait(void *, int32_t, int64_t);"),
-        ("glo3_futex_wake", "extern int64_t glo3_futex_wake(void *, int64_t);"),
-        ("glo3_thread_spawn", "extern int64_t glo3_thread_spawn(void *, void *, void *, int64_t);"),
-        ("glo3_thread_join", "extern int64_t glo3_thread_join(int64_t);"),
-        ("glo3_available_parallelism", "extern int64_t glo3_available_parallelism(void);"),
-        ("glo3_thread_id", "extern int64_t glo3_thread_id(void);"),
-        ("glo3_yield_now", "extern void glo3_yield_now(void);"),
-        ("glo3_par_join", "extern void glo3_par_join(void *, void *, void *, void *, void *);"),
-        ("glo3_par_spawn", "extern void glo3_par_spawn(void *, void *, void *, void *);"),
-        ("glo3_par_wait", "extern void glo3_par_wait(void *);"),
-        ("glo3_cancel_callable", "extern uint8_t glo3_cancel_callable(void *);"),
-        ("glo3_env_alloc", "extern void *glo3_env_alloc(int64_t, int64_t);"),
-        ("glo3_env_release", "extern uint8_t glo3_env_release(void *);"),
-        ("glo3_give_up", "extern uint8_t glo3_give_up(void *);"),
-        ("glo3_unwind_cancel", "extern void glo3_unwind_cancel(void);"),
-        ("glo3_handlers_from", "extern void glo3_handlers_from(void *);"),
-        ("glo3_far", "extern void *glo3_far(int64_t, void *);"),
-        ("glo3_far_back", "extern void glo3_far_back(void *);"),
-        ("glo3_arm_left", "extern void glo3_arm_left(int64_t);"),
-        ("glo3_handler_left", "extern uint8_t glo3_handler_left(int64_t);"),
-        ("glo3_start", "extern int glo3_start(const void *, int64_t, const void *, int64_t, void *, int, void *);"),
-        ("glo3_enter", "extern void glo3_enter(const void *, int64_t, const void *, int64_t);"),
-        ("glo3_export_unwound", "extern void glo3_export_unwound(void);"),
-        ("glo3_switch", "extern void glo3_switch(void **, void *);")
+    // Runtime extern declarations grouped by shared C signature (filtered by exports for runtime/rt.glorious).
+    let rt_groups = [
+        ("void ", "(void)", "wrong flush line heap_coming yield_now unwind_cancel export_unwound"),
+        ("void ", "(void *)", "free read restore discard fiber_free par_wait handlers_from far_back"),
+        ("void ", "(int64_t)", "char arm_left"), ("void *", "(int64_t, int64_t)", "alloc alloc_zeroed env_alloc"),
+        ("void *", "(void *, int64_t, int64_t)", "realloc realloc_unset"), ("void ", "(void *, const void *)", "write result"),
+        ("void ", "(int64_t, void *, int64_t)", "heap_take heap_put"), ("int64_t ", "(void)", "available_parallelism thread_id"),
+        ("int64_t ", "(void *, int64_t)", "heap_new futex_wake"), ("uint8_t ", "(void *)", "cancel_callable env_release give_up"),
+        ("void ", "(int64_t, void *)", "float"), ("void *", "(void)", "save"),
+        ("void *", "(void *, void *, const void *, int64_t)", "fiber_new"), ("void ", "(void *, uint8_t)", "fiber_finish"),
+        ("int64_t ", "(void *, void *, void *)", "callback"), ("int64_t ", "(void *, int32_t, int64_t)", "futex_wait"),
+        ("int64_t ", "(void *, void *, void *, int64_t)", "thread_spawn"), ("int64_t ", "(int64_t)", "thread_join"),
+        ("void ", "(void *, void *, void *, void *, void *)", "par_join"), ("void ", "(void *, void *, void *, void *)", "par_spawn"),
+        ("void *", "(int64_t, void *)", "far"), ("uint8_t ", "(int64_t)", "handler_left"),
+        ("int ", "(const void *, int64_t, const void *, int64_t, void *, int, void *)", "start"),
+        ("void ", "(const void *, int64_t, const void *, int64_t)", "enter"), ("void ", "(void **, void *)", "switch")
     ];
-    for_n(rt_decls.len()) { k =>
-        let (nm, d) = rt_decls[k];
-        when(not(HashMap::contains_key(defined, &String::from(nm)))) { push_parts(out, (d, "\n")) }
+    for_n(rt_groups.len()) { k =>
+        let (ret, args, names) = rt_groups[k];
+        let parts = names.split(" ");
+        for_n(parts.len()) { j =>
+            let part = parts[j];
+            let sym = str_cat(("glo3_", part));
+            when(not(HashMap::contains_key(defined, &sym))) { push_parts(out, ("extern ", ret, &sym, args, ";\n")) }
+        }
     };
     out.push_str(export_protos);
     out.push_str("static inline void *g_fn_hide(void *p) { void * volatile q = p; return q; }\n");
@@ -1630,7 +1546,7 @@ pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, 
     };
     when(not(s.err.is_empty())) { return(Err(clone(&s.err)), @emit_c_module) };
     let main_desc = if(has_main and { entry != NO }) {
-        match(sig_of(p, entry)) { Some(sg) => desc_of(&mut s, p, sg.ret.lay), None => String::new() }
+        match(sig_of(p, entry)) { Some(sg) => desc_of(&mut s, sg.ret.lay), None => String::new() }
     } else { String::new() };
     let mut exp_protos = String::new();
     for_n(p.exports.len()) { k => let pr = export_proto(p, &p.exports[k]); when(not(pr.is_empty())) { push_parts(&mut exp_protos, (&pr, ";\n")) } };
@@ -1640,7 +1556,11 @@ pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, 
     out.push_str("\n");
     emit_byte_array(&mut out, "static const uint8_t g_names", &names);
     emit_byte_array(&mut out, "static const uint8_t g_boxes", &boxes);
-    for_n(s.descs.len()) { k => emit_byte_array(&mut out, str_cat(("static const uint8_t g_desc", k)).as_str(), &s.descs[k]) };
+    for_n(s.used_descs.len()) { k => when(s.used_descs[k]) {
+        let mut bs: Vec<usize> = Vec::new();
+        enc_lay(p, &s.box_by_text, k, &mut bs);
+        emit_byte_array(&mut out, str_cat(("static const uint8_t g_desc", k)).as_str(), &bs)
+    } };
     for_n(p.statics.len()) { k =>
         let sp = p.statics[k];
         let mut bs = Vec::with_capacity(max1(sp.len));

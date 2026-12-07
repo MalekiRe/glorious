@@ -113,3 +113,26 @@ pub fn new_program() -> Program {
 }
 
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
+
+pub fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span {
+    let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() }
+}
+
+pub fn tm_next(p: &Program, t: usize) -> usize {
+    match(p.tms[t]) {
+        Tm::Let(_, b) => b, Tm::Call(_, _, b) => b, Tm::Host(_, _, b) => b, Tm::Mem(_, _, b) => b,
+        Tm::Perform(_, _, b) => b, Tm::Label(_, b) => b, Tm::Guard(_, _, b) => b, Tm::Handle(_, _, _, _, b) => b,
+        Tm::Cancel(_, b) => b, Tm::Cell(_, _, b) => b, Tm::CellL(_, _, _, b) => b, Tm::Lend(_, _, _, _, _, b) => b,
+        _ => 1000000000000
+    }
+}
+
+pub fn set_tm_next(t: Tm, b: usize) -> Tm {
+    match(t) {
+        Tm::Let(r, _) => Tm::Let(r, b), Tm::Call(f, a, _) => Tm::Call(f, a, b), Tm::Perform(o, a, _) => Tm::Perform(o, a, b),
+        Tm::Handle(r, o, c, th, _) => Tm::Handle(r, o, c, th, b), Tm::Label(th, _) => Tm::Label(th, b), Tm::Guard(c, th, _) => Tm::Guard(c, th, b),
+        Tm::Cancel(a, _) => Tm::Cancel(a, b), Tm::Cell(i, th, _) => Tm::Cell(i, th, b), Tm::CellL(l, i, th, _) => Tm::CellL(l, i, th, b),
+        Tm::Lend(u, r, th, pre, post, _) => Tm::Lend(u, r, th, pre, post, b), Tm::Mem(op, a, _) => Tm::Mem(op, a, b), Tm::Host(id, a, _) => Tm::Host(id, a, b),
+        x => x
+    }
+}

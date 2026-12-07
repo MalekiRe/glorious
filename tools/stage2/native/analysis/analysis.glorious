@@ -5,14 +5,12 @@
 // and closure lifetime/release planning (`release_of`, `consume_plan`).
 
 use std::vec::{Vec};
-use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty};
+use std::hash::{HashMap};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty, tm_next};
 
 pub const NO: usize = 1000000000000;
 
 pub fn key2(a: usize, b: usize) -> u128 { (a as u128) * 18446744073709551616u128 + (b as u128) }
-pub fn has(s: &HashMap<usize, Bool>, k: usize) -> Bool { HashMap::contains_key(s, &k) }
-pub fn put_in(s: &mut HashMap<usize, Bool>, k: usize) { HashMap::insert(s, k, true); () }
 
 pub struct BitMap2 { pub lo: Vec<u64>, pub hi: HashMap<u128, Bool> }
 pub fn bm2_new(n: usize) -> BitMap2 { BitMap2 { lo: Vec::filled(n, 0u64), hi: HashMap::new() } }
@@ -41,15 +39,6 @@ fn get_known(v: &Vec<usize>, f: Atom) -> usize { match(f) { Atom::Var(i) => vec_
 pub fn for_clauses<F, e: EffectRow>(p: &Program, fi: usize, body: F) / {| e}
 where F: Fn<(usize, Clause), Output = (), Effects = {| e}>
 { let cs = p.fns[fi]; for_n(cs.len) { ci => body(ci, clause_at(p, cs, ci)) } }
-
-pub fn tm_next(p: &Program, t: usize) -> usize {
-    match(p.tms[t]) {
-        Tm::Let(_, b) => b, Tm::Call(_, _, b) => b, Tm::Host(_, _, b) => b, Tm::Mem(_, _, b) => b,
-        Tm::Perform(_, _, b) => b, Tm::Label(_, b) => b, Tm::Guard(_, _, b) => b, Tm::Handle(_, _, _, _, b) => b,
-        Tm::Cancel(_, b) => b, Tm::Cell(_, _, b) => b, Tm::CellL(_, _, _, b) => b, Tm::Lend(_, _, _, _, _, b) => b,
-        _ => NO
-    }
-}
 
 pub fn walk_anf<F, e: EffectRow>(p: &Program, n0: usize, t0: usize, step: F) / {| e}
 where F: Fn<(usize, usize), Output = (), Effects = {| e}>
@@ -291,10 +280,12 @@ struct Acc { out: Vec<Bool>, held: Vec<(usize, usize)>, held_if: Vec<(usize, usi
 fn acc_known_set(a: &mut Acc, n: usize, fun: usize, caps: Span) { while({ a.known.len() <= n }) { Vec::push(&mut a.known, (NO, empty())) }; a.known[n] = (fun, caps) }
 fn acc_known_get(a: &Acc, n: usize) -> Option<(usize, Span)> { if(n < a.known.len() and { a.known[n].0 != NO }) { Some(a.known[n]) } else { None } }
 
+fn mh_of(p: &Program, mh: &Vec<Bool>, l: usize) -> Bool { if(l < mh.len()) { mh[l] } else { may_hold(p, l) } }
+
 fn ec_holds(p: &Program, c: &Ec, mh: &Vec<Bool>, n: usize) -> Bool {
     if(n >= c.result) { c.ret_holds }
     else if(n < c.plain.len and { p.flags[c.plain.start + n] }) { false }
-    else if(n < c.lays.len) { let l = p.laids[c.lays.start + n].lay; if(l < mh.len()) { mh[l] } else { may_hold(p, l) } }
+    else if(n < c.lays.len) { mh_of(p, mh, p.laids[c.lays.start + n].lay) }
     else { true }
 }
 fn cap_at(p: &Program, caps: Span, k: usize) -> Option<Atom> { if(k < caps.len) { Some(p.atoms[caps.start + k]) } else { None } }
@@ -517,13 +508,15 @@ fn close_conds_adj(adj: &Vec<Vec<usize>>, result: usize, conds: &Vec<(usize, usi
     out
 }
 
+fn reach_from_zero(adj: &Vec<Vec<usize>>, sz: usize) -> Vec<Bool> {
+    let mut v = Vec::filled(sz, false); v[0] = true;
+    close_adj_vec(adj, Vec::filled(1, 0)) { xn => if(get_bool(&v, xn)) { false } else { mark_bool(&mut v, xn); true } };
+    v
+}
+
 fn given_if(adj: &Vec<Vec<usize>>, held: &Vec<(usize, usize)>, held_if: &Vec<(usize, usize, Returns)>, result: usize, sz: usize) -> HashMap<usize, Vec<Returns>> {
-    let mut sure = Vec::filled(sz, false);
-    sure[0] = true;
-    when(held.len() > 0) {
-        let hadj = held_by_vec(held, result, sz);
-        close_adj_vec(&hadj, Vec::filled(1, 0)) { xn => if(get_bool(&sure, xn)) { false } else { mark_bool(&mut sure, xn); true } }
-    };
+    let sure = if(held.len() > 0) { let hadj = held_by_vec(held, result, sz); reach_from_zero(&hadj, sz) }
+        else { let mut v = Vec::filled(sz, false); v[0] = true; v };
     let (mut m, mut todo) = (HashMap::new(), Vec::new());
     for_n(held_if.len()) { k =>
         let (cv, i, r) = held_if[k];
@@ -575,9 +568,7 @@ fn escapes_with(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, mh: &Vec<Bool>, fi
         for_n(a.out.len()) { k => when(a.out[k]) { Vec::push(&mut outs, k + 1) } };
         when(outs.len() > 0) { close_adj_vec(&adj, outs) { xn => if(xn == 0 or { get_bool(&a.out, xn - 1) }) { false } else { mark_bool(&mut a.out, xn - 1); true } } };
         let conds = if(a.conds.len() == 0) { Vec::new() } else { close_conds_adj(&adj, result, &a.conds) };
-        let mut given_v = Vec::filled(sz, false);
-        given_v[0] = true;
-        close_adj_vec(&adj, Vec::filled(1, 0)) { xn => if(get_bool(&given_v, xn)) { false } else { mark_bool(&mut given_v, xn); true } };
+        let given_v = reach_from_zero(&adj, sz);
         let gi = if(a.held_if.len() == 0) { HashMap::new() } else { given_if(&adj, &a.held, &a.held_if, result, sz) };
         Escaped { out: replace(&mut a.out, Vec::new()), given: given_v, conds: conds, given_if: gi, upto: a.upto }
     }
@@ -585,7 +576,7 @@ fn escapes_with(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, mh: &Vec<Bool>, fi
 
 fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, mh: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
     let (start, al) = (np + nc + binds_count(p, c), aliases_of(p, c, np + nc));
-    let ret_holds = (if(ret.lay < mh.len()) { mh[ret.lay] } else { may_hold(p, ret.lay) }) and { not(ret_plain) };
+    let ret_holds = mh_of(p, mh, ret.lay) and { not(ret_plain) };
     let mut x = escapes_with(e, p, cyclic, mh, fi, c.lays, c.plain, ret_holds, np, nc, start, &al, c.body);
     let mut out = replace(&mut x.out, Vec::new());
     for_n(x.upto + 1) { k => when(get_bool(&x.given, k + 1)) { mark_bool(&mut out, k) } };
@@ -617,7 +608,7 @@ pub fn escaping_params_with(p: &Program, callers: &Vec<Vec<usize>>, cyclic: &Vec
         let mut changed = false;
         when(sig_of(p, fi)) { s =>
             let (np, nc, cs) = (s.params.len, s.caps.len, p.fns[fi]);
-            let ret_holds = (if(s.ret.lay < mh.len()) { mh[s.ret.lay] } else { may_hold(p, s.ret.lay) }) and { not(s.ret_plain) };
+            let ret_holds = mh_of(p, &mh, s.ret.lay) and { not(s.ret_plain) };
             for_n(cs.len) { ci =>
                 let cid = p.nums[cs.start + ci];
                 let c = p.clauses[cid];
@@ -1165,17 +1156,34 @@ pub fn enc_fields(p: &Program, box_by_text: &Vec<usize>, fs: Span, out: &mut Vec
     enc_nat(out, fs.len as u128);
     for_n(fs.len) { k => let (o, x) = p.lay_fields[fs.start + k]; enc_nat(out, o as u128); enc_lay(p, box_by_text, x, out) }
 }
-pub fn bytes_hash(bs: &Vec<usize>) -> i64 { let mut h = bs.len() as i64; for_n(bs.len()) { i => h = combine(h, bs[i] as i64) }; h }
-pub fn same_usizes(a: &Vec<usize>, b: &Vec<usize>) -> Bool { a.len() == b.len() and { all_of(a.len()) { i => a[i] == b[i] } } }
-pub fn desc_intern(descs: &mut Vec<Vec<usize>>, desc_ix: &mut HashMap<i64, usize>, desc_next: &mut Vec<usize>, p: &Program, box_by_text: &Vec<usize>, l: usize) -> usize {
-    let mut bs: Vec<usize> = Vec::new();
-    enc_lay(p, box_by_text, l, &mut bs);
-    let h = bytes_hash(&bs);
-    let (mut cur, mut found) = (HashMap::get_or(desc_ix, &h, NO), NO);
-    while({ found == NO and { cur != NO } }) { if(same_usizes(&descs[cur], &bs)) { found = cur } else { cur = desc_next[cur] } };
-    if(found != NO) { found } else {
-        let (prev, i) = (HashMap::get_or(desc_ix, &h, NO), descs.len());
-        Vec::push(descs, bs); Vec::push(desc_next, prev); HashMap::insert(desc_ix, h, i); i
+pub fn find_box(box_by_text: &Vec<usize>, p: &Program, k: usize) -> Option<Laid> {
+    if(k < box_by_text.len() and { box_by_text[k] != NO }) { Some(p.boxes[box_by_text[k]].1) } else { None }
+}
+pub fn const_of(consts: &HashMap<usize, i128>, a: Atom) -> Option<i128> {
+    match(a) { Atom::Int(n) => Some(n), Atom::Var(v) => match(HashMap::get(consts, &v)) { Some(k) => Some(*k), None => None } }
+}
+pub fn direct_of(direct: &HashMap<usize, usize>, arm: usize) -> usize { HashMap::get_or(direct, &arm, arm) }
+pub fn elems_of(p: &Program, unit: usize, l: usize, size: usize) -> Option<(usize, usize, usize)> {
+    match(p.lays[l]) {
+        Lay::Fields(_, fs) => Some((fs.len, if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { size }, if(fs.len >= 1) { p.lay_fields[fs.start].1 } else { unit })),
+        _ => None
+    }
+}
+
+pub struct ForeignHdr { pub name: String, pub width: i128, pub classes: i128, pub from: usize }
+pub fn parse_foreign_hdr(consts: &HashMap<usize, i128>, args: &Vec<Atom>) -> Result<ForeignHdr, &'static str> {
+    match(find_idx(args.len()) { k => match(const_of(consts, args[k])) { Some(c) => c == 0i128, None => false } }) {
+        None => Err("a C function whose name is not written"),
+        Some(end_) =>
+            let (mut name, mut ok) = (String::new(), true);
+            for_n(end_) { k => match(const_of(consts, args[k])) { Some(c) => name.push(char(c as i64) else { '?' }), None => ok = false } };
+            if(not(ok)) { Err("a C function whose name is not written") }
+            else if(end_ + 2 < args.len()) {
+                match((const_of(consts, args[end_ + 1]), const_of(consts, args[end_ + 2]))) {
+                    (Some(w), Some(cl)) => Ok(ForeignHdr { name: name, width: w, classes: cl, from: end_ + 3 }),
+                    _ => Err("a C call whose types are not written")
+                }
+            } else { Err("a C call whose types are not written") }
     }
 }
 
@@ -1187,12 +1195,9 @@ pub fn variadic(name: &str) -> usize {
     else { NO }
 }
 pub fn c_shape_size(sh: usize) -> usize { sh % 1048576 }
-pub fn pow256(j: usize) -> usize { let mut m = 1; for_n(j) { _ => m = m * 256 }; m }
 pub fn c_pieces(sh: usize) -> Option<Vec<Bool>> {
     let sz = c_shape_size(sh);
     if(sz > 16 or { sz == 0 }) { None } else {
-        let mut out = Vec::new();
-        for_n((sz + 7) / 8) { j => Vec::push(&mut out, (sh / 268435456 % 65536) / pow256(j) % 256 == 0 and { (sh / 17592186044416 % 65536) / pow256(j) % 256 != 0 }) };
-        Some(out)
+        Some(map_n((sz + 7) / 8) { j => let d = if(j == 0) { 1 } else { 256 }; (sh / 268435456 % 65536) / d % 256 == 0 and { (sh / 17592186044416 % 65536) / d % 256 != 0 } })
     }
 }
