@@ -19,7 +19,7 @@ use crate::front::types::declare::{fn_sig, method_sig, ctor_info, type_info, tra
 
 fn impl_param_count(p: &Program, d: usize) -> usize {
     let t = ftree(p, p.decls[d].file);
-    match(Tree::parent(t, p.decls[d].node)) {
+    match(Tree::enclosing_parent(t, p.decls[d].node)) {
         Some(im) => if(t.nodes[im].kind == Kind::Impl) {
             match(Tree::child(t, im, Kind::Generics)) { Some(g) => let mut c = 0; each_kid(t, g) { pn => when(t.nodes[pn].kind == Kind::GenericParam) { c = c + 1 } }; c, None => 0 }
         } else { 0 },

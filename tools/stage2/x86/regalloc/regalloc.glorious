@@ -42,7 +42,8 @@ pub struct RegPlan {
     pub used: Vec<Bool>,
     pub saved_gprs: Vec<u8>,
     pub local_sz: usize,
-    pub buf_disps: Vec<i32>
+    pub buf_disps: Vec<i32>,
+    pub has_calls: Bool
 }
 
 fn is_call_op(op: SOp) -> Bool {
@@ -454,5 +455,5 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     };
     let local_sz = if(total_below > k_saved * 8) { total_below - k_saved * 8 } else { 0 };
 
-    RegPlan { rpo: rpo, locs: locs, used: used, saved_gprs: saved_gprs, local_sz: local_sz, buf_disps: buf_disps }
+    RegPlan { rpo: rpo, locs: locs, used: used, saved_gprs: saved_gprs, local_sz: local_sz, buf_disps: buf_disps, has_calls: call_pts.len() > 0 }
 }

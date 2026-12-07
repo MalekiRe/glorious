@@ -24,7 +24,8 @@ pub const CC_E: u8 = 4u8;   pub const CC_NE: u8 = 5u8;
 pub const CC_B: u8 = 2u8;   pub const CC_AE: u8 = 3u8;  pub const CC_BE: u8 = 6u8;  pub const CC_A: u8 = 7u8;
 pub const CC_L: u8 = 12u8;  pub const CC_GE: u8 = 13u8; pub const CC_LE: u8 = 14u8; pub const CC_G: u8 = 15u8;
 
-pub struct Reloc { pub off: usize, pub sym: String, pub rtype: u32, pub addend: i64 }
+pub const NO_FN_IDX: usize = 18446744073709551615usize;
+pub struct Reloc { pub off: usize, pub sym: String, pub fn_idx: usize, pub rtype: u32, pub addend: i64 }
 pub struct Fixup { pub patch_off: usize, pub target_lbl: usize }
 impl Use<[0, *]> for Fixup {}
 
@@ -104,9 +105,15 @@ pub fn mov_ri64(c: &mut CodeBuf, dst: u8, imm: i64) {
     else { b2(c, rex(true, 0u8, 0u8, dst), 184u8 + int_and(dst, 7u8)); i64_le(c, imm) }
 }
 
-// `sub rsp, imm32` / `add rsp, imm32`
-pub fn sub_rsp_imm(c: &mut CodeBuf, imm: i32) { b3(c, 72u8, 129u8, 236u8); i32_le(c, imm) }
-pub fn add_rsp_imm(c: &mut CodeBuf, imm: i32) { b3(c, 72u8, 129u8, 196u8); i32_le(c, imm) }
+// `sub rsp, imm` / `add rsp, imm` (compact 4-byte imm8 when imm <= 127)
+pub fn sub_rsp_imm(c: &mut CodeBuf, imm: i32) {
+    if(imm >= -128i32 and { imm <= 127i32 }) { b4(c, 72u8, 131u8, 236u8, int_and(imm, 255i32) as u8) }
+    else { b3(c, 72u8, 129u8, 236u8); i32_le(c, imm) }
+}
+pub fn add_rsp_imm(c: &mut CodeBuf, imm: i32) {
+    if(imm >= -128i32 and { imm <= 127i32 }) { b4(c, 72u8, 131u8, 196u8, int_and(imm, 255i32) as u8) }
+    else { b3(c, 72u8, 129u8, 196u8); i32_le(c, imm) }
+}
 
 // Frame-slot load/store `[rbp + disp]` and stack-arg store `[rsp + disp32]`
 fn emit_rbp_disp(c: &mut CodeBuf, reg: u8, disp: i32) {
@@ -262,13 +269,23 @@ pub fn jcc_lbl(c: &mut CodeBuf, cc: u8, lbl: usize) {
 pub fn call_sym(c: &mut CodeBuf, sym: String) {
     b1(c, 232u8);
     let po = c.bytes.len(); u32_le(c, 0u32);
-    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, rtype: R_X86_64_PLT32, addend: -4i64 })
+    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, fn_idx: NO_FN_IDX, rtype: R_X86_64_PLT32, addend: -4i64 })
+}
+pub fn call_local(c: &mut CodeBuf, fn_idx: usize) {
+    b1(c, 232u8);
+    let po = c.bytes.len(); u32_le(c, 0u32);
+    Vec::push(&mut c.relocs, Reloc { off: po, sym: String::new(), fn_idx: fn_idx, rtype: R_X86_64_PLT32, addend: -4i64 })
 }
 pub fn call_r(c: &mut CodeBuf, r: u8) { when(r >= 8u8) { b1(c, 65u8) }; b2(c, 255u8, modrm(3u8, 2u8, r)) }
 pub fn lea_rip_sym(c: &mut CodeBuf, dst: u8, sym: String, addend: i64) {
     b3(c, rex(true, dst, 0u8, 0u8), 141u8, modrm(0u8, dst, 5u8));
     let po = c.bytes.len(); u32_le(c, 0u32);
-    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, rtype: R_X86_64_PC32, addend: addend - 4i64 })
+    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, fn_idx: NO_FN_IDX, rtype: R_X86_64_PC32, addend: addend - 4i64 })
+}
+pub fn lea_rip_local(c: &mut CodeBuf, dst: u8, fn_idx: usize) {
+    b3(c, rex(true, dst, 0u8, 0u8), 141u8, modrm(0u8, dst, 5u8));
+    let po = c.bytes.len(); u32_le(c, 0u32);
+    Vec::push(&mut c.relocs, Reloc { off: po, sym: String::new(), fn_idx: fn_idx, rtype: R_X86_64_PC32, addend: -4i64 })
 }
 
 // Initial-Exec TLS address (`mov rax, fs:[0]; add rax, [rip + sym@GOTTPOFF]`) — works in PIE & non-PIE!
@@ -276,7 +293,7 @@ pub fn tls_addr_rax(c: &mut CodeBuf, sym: String, off: usize) {
     b4(c, 100u8, 72u8, 139u8, 4u8); b1(c, 37u8); u32_le(c, 0u32); // mov rax, fs:[0]
     b3(c, 72u8, 3u8, 5u8);                                         // add rax, [rip + sym@GOTTPOFF]
     let po = c.bytes.len(); u32_le(c, 0u32);
-    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, rtype: R_X86_64_GOTTPOFF, addend: -4i64 });
+    Vec::push(&mut c.relocs, Reloc { off: po, sym: sym, fn_idx: NO_FN_IDX, rtype: R_X86_64_GOTTPOFF, addend: -4i64 });
     when(off > 0) { mov_ri64(c, RCX, off as i64); add_rr(c, true, RAX, RCX) }
 }
 

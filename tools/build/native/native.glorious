@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
     eprintln, write_file, file_kind, env, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_sm, emit_bc_shards, emit_x86_native_timed};
+use crate::stage2::compile::{Compiled, compile_core_sm, emit_bc_shards, emit_x86_native_timed, program_fingerprint};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -111,10 +111,39 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
     // Optional direct x86-64 ELF64 `.o` backend (`GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
     let use_x86 = match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false };
     when(use_x86) {
-        let (obj, ssa_ms, opt_ms, cg_ms) = match(emit_x86_native_timed(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled(Err(why)) };
+        let no_cache = match(env(String::from("GLORIOUS_NO_CACHE"))) { Ok(Some(v)) => v.as_str() == "1", _ => false };
+        let cache_root = match(env(String::from("XDG_CACHE_HOME"))) {
+            Ok(Some(v)) => if(v.is_empty()) { String::from("/tmp/glorious2-obj") } else { v + "/glorious2-obj" },
+            _ => String::from("/tmp/glorious2-obj")
+        };
+        let (h1, h2) = if(no_cache) { (0i64, 0i64) } else { program_fingerprint(compiled) };
+        let obj_path = if(no_cache) {
+            String::from(target) + ".o"
+        } else {
+            let mut mk_args: Vec<String> = Vec::new();
+            Vec::push(&mut mk_args, String::from("-p"));
+            Vec::push(&mut mk_args, clone(&cache_root));
+            let _ = run_process(String::from("mkdir"), mk_args, Vec::new());
+            clone(&cache_root) + "/x86-v1-" + hex_i64(h1).as_str() + hex_i64(h2).as_str() + ".o"
+        };
+        let hit = not(no_cache) and { match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false } };
+        let (ssa_ms, opt_ms, cg_ms) = if(hit) {
+            (0i64, 0i64, 0i64)
+        } else {
+            let (obj, s_ms, o_ms, c_ms) = match(emit_x86_native_timed(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled(Err(why)) };
+            if(no_cache) {
+                match(write_file(clone(&obj_path), obj)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .o"))) }
+            } else {
+                let tmp_path = clone(&obj_path) + ".tmp." + hex_i64(t2).as_str();
+                match(write_file(clone(&tmp_path), obj)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .o"))) };
+                let mut mv_args: Vec<String> = Vec::new();
+                Vec::push(&mut mv_args, tmp_path);
+                Vec::push(&mut mv_args, clone(&obj_path));
+                let _ = run_process(String::from("mv"), mv_args, Vec::new()); ()
+            };
+            (s_ms, o_ms, c_ms)
+        };
         let t_x86 = monotonic();
-        let obj_path = String::from(target) + ".o";
-        match(write_file(clone(&obj_path), obj)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .o"))) };
         let rt = locate_runtime();
         let mut cc: Vec<String> = Vec::new();
         when(has_lld()) { Vec::push(&mut cc, String::from("-fuse-ld=lld")) };
@@ -136,7 +165,8 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         };
         let t_end = monotonic();
         when(stats) {
-            let _ = eprintln(str_cat(("glorious2: x86-64 direct: ssa ", ssa_ms, " ms, opt ", opt_ms, " ms, codegen ", cg_ms, " ms, link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
+            let tag = if(hit) { " (cached)" } else { "" };
+            let _ = eprintln(str_cat(("glorious2: x86-64 direct: ssa ", ssa_ms, " ms, opt ", opt_ms, " ms, codegen ", cg_ms, " ms, link ", (t_end - t_x86) / 1000000, " ms", tag)).as_str()); ()
         };
         return(Ok(()), @link_compiled)
     };

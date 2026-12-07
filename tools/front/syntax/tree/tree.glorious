@@ -172,6 +172,18 @@ impl Tree {
         if(n == 0) { Tree::children(t, 0) } else { let mut o = Vec::new(); each_child(t, n) { c => when(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) } }; o }
     }
     pub fn inner_item(t: &Tree, n: usize) -> usize { if(t.nodes[n].kind == Kind::Attr) { if(Tree::last_child(t, n)) { c => tail Tree::inner_item(t, c) } else { n } } else { n } }
+    pub fn enclosing_parent(t: &Tree, n: usize) -> Option<usize> {
+        let mut cur = n;
+        let mut res: Option<usize> = None;
+        let mut done = false;
+        while({ not(done) }) {
+            match(Tree::parent(t, cur)) {
+                None => done = true,
+                Some(p) => if(t.nodes[p].kind == Kind::Attr) { cur = p } else { res = Some(p); done = true }
+            }
+        };
+        res
+    }
     pub fn is_pub(t: &Tree, n: usize) -> Bool { Tree::child(t, n, Kind::Visibility).is_some() }
 
     // The token naming a declaration (after its keyword, or first own token).

@@ -18,7 +18,7 @@ use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, st
 use enc::{
     RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15,
     CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
-    R_X86_64_PC32, R_X86_64_PLT32, Reloc,
+    R_X86_64_PC32, R_X86_64_PLT32, NO_FN_IDX, Reloc,
     CodeBuf, new_code_buf, new_code_buf_cap, new_label, bind_label, patch_labels,
     push_r, pop_r, ret_op, ud2, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm,
     load_rbp64, load_rbp32, load_rbp16, load_rbp8_zx,
@@ -30,7 +30,7 @@ use enc::{
     movsxd_rax, zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax,
     mov_xx, load_rbp_xmm, store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm,
     sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
-    jmp_lbl, jcc_lbl, call_sym, call_r, lea_rip_sym, tls_addr_rax,
+    jmp_lbl, jcc_lbl, call_sym, call_local, call_r, lea_rip_sym, lea_rip_local, tls_addr_rax,
     mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem,
     simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma
 };
@@ -81,8 +81,8 @@ fn emit_load_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8,
         Loc::FrameAddr(disp) => lea_rbp(c, dst, disp),
         Loc::Imm(n) => mov_ri64(c, dst, n),
         Loc::FnAddr(fi) =>
-            let nm = if(fi < sp.fns.len()) { fn_sym_name(&sp.fns[fi]) } else { String::from("main") };
-            lea_rip_sym(c, dst, nm, 0i64),
+            if(fi < sp.fns.len()) { lea_rip_local(c, dst, fi) }
+            else { lea_rip_sym(c, dst, String::from("main"), 0i64) },
         Loc::StaticAddr(idx) =>
             let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
             lea_rip_sym(c, dst, String::from(".rodata"), soff),
@@ -190,7 +190,7 @@ fn emit_edge_moves(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SF
 
 // ---------------------------------------------------------------- Instruction emission
 
-fn emit_sysv_call(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, asp: Span, sym: Option<String>, is_ext: Bool, fp_v: usize, res: usize, rty: STy) {
+fn emit_sysv_call(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, asp: Span, local_fn: usize, sym: Option<String>, is_ext: Bool, fp_v: usize, res: usize, rty: STy) {
     let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
     let (mut gd, mut gs, mut xd, mut xs, mut stk_vs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut gi, mut xi) = (0usize, 0usize);
@@ -214,16 +214,20 @@ fn emit_sysv_call(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn
             store_rsp64(c, (si * 8) as i32, RAX)
         }
     };
-    let is_ind = match(&sym) { None => true, _ => false };
+    let is_ind = local_fn == NO_FN_IDX and { match(&sym) { None => true, _ => false } };
     when(is_ind) { Vec::push(&mut gd, Loc::Reg(RAX)); Vec::push(&mut gs, plan.locs[fp_v]) };
     // R11 / XMM15 are dedicated scratch regs (never SysV args, never allocated)
     emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, R11);
     emit_parallel_moves(c, sp, static_offs, &xd, &xs, true, XMM15);
-    match(sym) {
-        Some(nm) =>
-            when(is_ext) { mov_ri64(c, RAX, xi as i64) }; // SysV ABI varargs AL = num XMM args
-            call_sym(c, nm),
-        None => call_r(c, RAX)
+    if(local_fn != NO_FN_IDX) {
+        call_local(c, local_fn)
+    } else {
+        match(sym) {
+            Some(nm) =>
+                when(is_ext) { mov_ri64(c, RAX, xi as i64) }; // SysV ABI varargs AL = num XMM args
+                call_sym(c, nm),
+            None => call_r(c, RAX)
+        }
     };
     when(stk_bytes > 0) { add_rsp_imm(c, stk_bytes as i32) };
     when(res != SNO and { plan.used[res] }) {
@@ -538,8 +542,12 @@ fn emit_x86_inst(
                 _ => lea_rip_sym(c, RAX, String::from(".rodata"), soff); emit_store_gpr(c, dloc, RAX)
             },
         SOp::FnAddr(fi) =>
-            let nm = if(fi < sp.fns.len()) { fn_sym_name(&sp.fns[fi]) } else { String::from("main") };
-            match(dloc) { Loc::Reg(dr) => lea_rip_sym(c, dr, nm, 0i64), _ => lea_rip_sym(c, RAX, nm, 0i64); emit_store_gpr(c, dloc, RAX) },
+            if(fi < sp.fns.len()) {
+                match(dloc) { Loc::Reg(dr) => lea_rip_local(c, dr, fi), _ => lea_rip_local(c, RAX, fi); emit_store_gpr(c, dloc, RAX) }
+            } else {
+                let nm = String::from("main");
+                match(dloc) { Loc::Reg(dr) => lea_rip_sym(c, dr, nm, 0i64), _ => lea_rip_sym(c, RAX, nm, 0i64); emit_store_gpr(c, dloc, RAX) }
+            },
         SOp::GlobalAddr(gi) =>
             let nm = if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else { String::from("glo3_main_result") };
             match(dloc) { Loc::Reg(dr) => lea_rip_sym(c, dr, nm, 0i64), _ => lea_rip_sym(c, RAX, nm, 0i64); emit_store_gpr(c, dloc, RAX) },
@@ -603,11 +611,11 @@ fn emit_x86_inst(
             when(sz <= 1) { movzx8_rax(c) }; when(sz == 2) { movzx16_rax(c) }; when(sz == 4) { zext32_rax(c) };
             emit_store_gpr(c, dloc, RAX),
         SOp::Call(cid, asp) =>
-            emit_sysv_call(c, sp, static_offs, f, plan, asp, Some(fn_sym_name(&sp.fns[cid])), false, SNO, inst.res, inst.ty),
+            emit_sysv_call(c, sp, static_offs, f, plan, asp, cid, None, false, SNO, inst.res, inst.ty),
         SOp::CallExt(eid, asp) =>
             let nm = if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") };
-            emit_sysv_call(c, sp, static_offs, f, plan, asp, Some(nm), true, SNO, inst.res, inst.ty),
-        SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, None, false, fp, inst.res, inst.ty),
+            emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, Some(nm), true, SNO, inst.res, inst.ty),
+        SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, None, false, fp, inst.res, inst.ty),
         SOp::GpuMem(k, asp) =>
             if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
                 emit_load_gpr(c, sp, static_offs, RDX, plan.locs[f.args[asp.start]]);
@@ -672,15 +680,19 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
     cnt
 }
 
-fn emit_epilogue(c: &mut CodeBuf, plan: &RegPlan) {
-    let k = plan.saved_gprs.len();
-    if(k == 0) {
-        when(plan.local_sz > 0) { mov_rr(c, RSP, RBP) };
-        pop_r(c, RBP); ret_op(c)
+fn emit_epilogue(c: &mut CodeBuf, plan: &RegPlan, no_frame: Bool) {
+    if(no_frame) {
+        ret_op(c)
     } else {
-        when(plan.local_sz > 0) { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) };
-        for_n(k) { i => pop_r(c, plan.saved_gprs[k - 1 - i]) };
-        pop_r(c, RBP); ret_op(c)
+        let k = plan.saved_gprs.len();
+        if(k == 0) {
+            when(plan.local_sz > 0) { mov_rr(c, RSP, RBP) };
+            pop_r(c, RBP); ret_op(c)
+        } else {
+            when(plan.local_sz > 0) { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) };
+            for_n(k) { i => pop_r(c, plan.saved_gprs[k - 1 - i]) };
+            pop_r(c, RBP); ret_op(c)
+        }
     }
 }
 
@@ -704,7 +716,7 @@ fn emit_cond_jcc(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn,
 }
 
 fn emit_x86_blocks(
-    c: &mut CodeBuf, sp: &SProg, f: &SFn, plan: &RegPlan, use_cnt: &Vec<usize>, bb_lbls: &Vec<usize>, static_offs: &Vec<usize>
+    c: &mut CodeBuf, sp: &SProg, f: &SFn, plan: &RegPlan, use_cnt: &Vec<usize>, bb_lbls: &Vec<usize>, static_offs: &Vec<usize>, no_frame: Bool
 ) / {X86Err} {
     let nl = plan.rpo.len();
     for_n(nl) { ri =>
@@ -743,7 +755,7 @@ fn emit_x86_blocks(
                     if(is_fp_ty(f.val_tys[v])) { emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[v]) }
                     else { emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]) }
                 };
-                emit_epilogue(c, plan),
+                emit_epilogue(c, plan, no_frame),
             STerm::Br(tb, asp) =>
                 emit_edge_moves(c, sp, static_offs, f, plan, tb, asp);
                 when(tb != next_bb) { jmp_lbl(c, bb_lbls[tb]) },
@@ -792,12 +804,15 @@ fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {
 
     let plan = allocate_regs(f);
     let use_cnt = count_val_uses(f, &plan.rpo);
+    let no_frame = not(plan.has_calls) and { plan.local_sz == 0 } and { plan.saved_gprs.len() == 0 } and { f.params.len() <= 6 };
 
-    // Compact Prologue: push rbp; mov rbp, rsp; push used callee-saved; sub rsp, local_sz (only if needed!)
-    push_r(&mut c, RBP);
-    mov_rr(&mut c, RBP, RSP);
-    for_n(plan.saved_gprs.len()) { i => push_r(&mut c, plan.saved_gprs[i]) };
-    when(plan.local_sz > 0) { sub_rsp_imm(&mut c, plan.local_sz as i32) };
+    // Compact Prologue: frameless for zero-frame leaf fns, else push rbp; mov rbp, rsp; ...
+    when(not(no_frame)) {
+        push_r(&mut c, RBP);
+        mov_rr(&mut c, RBP, RSP);
+        for_n(plan.saved_gprs.len()) { i => push_r(&mut c, plan.saved_gprs[i]) };
+        when(plan.local_sz > 0) { sub_rsp_imm(&mut c, plan.local_sz as i32) }
+    };
 
     // Move incoming System V AMD64 params (6 GPR + 8 XMM + extra stack args at [rbp + 16 + 8*k])!
     let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
@@ -817,7 +832,7 @@ fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {
     emit_parallel_moves(&mut c, sp, static_offs, &xd, &xs, true, XMM15);
 
     let bb_lbls = map_n(f.blocks.len()) { _ => new_label(&mut c) };
-    emit_x86_blocks(&mut c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs);
+    emit_x86_blocks(&mut c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs, no_frame);
     close_x86_fn_code(c, h)
 }
 
@@ -890,20 +905,17 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         Vec::push(&mut fcodes, close_x86_fn_code(mc, h))
     };
 
-    // Layout all functions at 16-byte alignment, build intra-module local symbol map & bulk-copy `.text`!
+    // Layout all functions at 16-byte alignment & bulk-copy `.text` (ZERO HashMap<String> for local fns!)
     let nf = fcodes.len();
     let mut fn_off: Vec<usize> = Vec::with_capacity(nf);
     let mut cur_off = 0usize;
-    let mut local_off: HashMap<String, usize> = HashMap::new();
     for_n(nf) { i =>
         let r = cur_off % 16;
         when(r != 0) { cur_off = cur_off + (16 - r) };
         Vec::push(&mut fn_off, cur_off);
         let fc = &fcodes[i];
-        if(fc.is_global) {
+        when(fc.is_global) {
             Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: cur_off as u64, size: fc.bytes.len() as u64, is_global: true, is_func: true, is_tls: false })
-        } else {
-            HashMap::insert(&mut local_off, clone(&fc.name), cur_off); ()
         };
         cur_off = cur_off + fc.bytes.len()
     };
@@ -915,8 +927,7 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         when(bs.len() > 0) { unsafe { vec_append_raw(&mut text, ptr_mut_address(Vec::as_mut_ptr(bs)), bs.len()) } }
     };
 
-    // Patch intra-module direct `call rel32` and `lea [rip + rel32]` directly in `.text`!
-    // Eliminates ~50k local ELF symbols & ~250k `.rela.text` entries in large compilations!
+    // Patch intra-module direct `call rel32` and `lea [rip + rel32]` directly in `.text` in O(1)!
     let mut relocs: Vec<Reloc> = Vec::new();
     for_n(nf) { i =>
         let base = fn_off[i];
@@ -924,15 +935,17 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         for_n(rs.len()) { j =>
             let r = &rs[j];
             let abs_off = base + r.off;
-            let mut patched = false;
-            when(r.rtype == R_X86_64_PLT32 or { r.rtype == R_X86_64_PC32 }) {
-                when(HashMap::get(&local_off, &r.sym)) { tgt =>
-                    let disp = (*tgt as i64) + r.addend - (abs_off as i64);
-                    when(fits_i32(disp)) { patch_i32_le(&mut text, abs_off, disp as i32); patched = true }
+            if(r.fn_idx < nf) {
+                let tgt = fn_off[r.fn_idx];
+                let disp = (tgt as i64) + r.addend - (abs_off as i64);
+                if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) {
+                    patch_i32_le(&mut text, abs_off, disp as i32)
+                } else {
+                    let fcnm = &fcodes[r.fn_idx].name;
+                    Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(fcnm), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
                 }
-            };
-            when(not(patched)) {
-                Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), rtype: r.rtype, addend: r.addend })
+            } else {
+                Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
             }
         }
     };

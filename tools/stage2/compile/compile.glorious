@@ -195,6 +195,63 @@ pub fn emit_x86_native_timed(c: &mut Compiled, lib_mode: Bool) -> Result<(Vec<u8
     Ok((obj, (t1 - t0) / 1000000, (t2 - t1) / 1000000, (t3 - t2) / 1000000))
 }
 
+fn fp_mix(h1: &mut i64, h2: &mut i64, v: i64) {
+    *h1 = int_wrapping_mul(int_xor(*h1, v), 1099511628211i64);
+    *h2 = int_wrapping_mul(int_xor(*h2, v), 6364136223846793005i64)
+}
+
+fn fp_str(h1: &mut i64, h2: &mut i64, s: &str) {
+    let bs = s.as_bytes();
+    fp_mix(h1, h2, bs.len() as i64);
+    for_n(bs.len()) { i => fp_mix(h1, h2, int(bs[i])) }
+}
+
+// Fast 128-bit content fingerprint of a Core `Compiled` unit (for x86-64 `.o` caching).
+pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
+    let p = &c.program;
+    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+    fp_mix(&mut h1, &mut h2, if(p.has_main) { 1i64 } else { 0i64 });
+    fp_mix(&mut h1, &mut h2, p.main as i64);
+    fp_mix(&mut h1, &mut h2, p.fns.len() as i64);
+    for_n(p.fns.len()) { i => fp_mix(&mut h1, &mut h2, p.fns[i].start as i64); fp_mix(&mut h1, &mut h2, p.fns[i].len as i64) };
+    fp_mix(&mut h1, &mut h2, p.clauses.len() as i64);
+    for_n(p.clauses.len()) { i => let cl = p.clauses[i]; fp_mix(&mut h1, &mut h2, cl.body as i64); fp_mix(&mut h1, &mut h2, cl.pats.start as i64); fp_mix(&mut h1, &mut h2, cl.pats.len as i64) };
+    fp_mix(&mut h1, &mut h2, p.tms.len() as i64);
+    for_n(p.tms.len()) { i =>
+        match(p.tms[i]) {
+            Tm::Ret(_) => fp_mix(&mut h1, &mut h2, 1i64),
+            Tm::Let(_, n) => fp_mix(&mut h1, &mut h2, 2i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Call(_, s, n) => fp_mix(&mut h1, &mut h2, 3i64); fp_mix(&mut h1, &mut h2, s.start as i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Tail(_, s) => fp_mix(&mut h1, &mut h2, 4i64); fp_mix(&mut h1, &mut h2, s.start as i64),
+            Tm::Mem(_, s, n) => fp_mix(&mut h1, &mut h2, 5i64); fp_mix(&mut h1, &mut h2, s.start as i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Host(id, s, n) => fp_mix(&mut h1, &mut h2, 6i64); fp_mix(&mut h1, &mut h2, id as i64); fp_mix(&mut h1, &mut h2, s.len as i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Handle(r, _, _, _, n) => fp_mix(&mut h1, &mut h2, 7i64); fp_mix(&mut h1, &mut h2, r as i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Perform(o, s, n) => fp_mix(&mut h1, &mut h2, 8i64); fp_mix(&mut h1, &mut h2, o as i64); fp_mix(&mut h1, &mut h2, s.len as i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::Cell(_, _, n) => fp_mix(&mut h1, &mut h2, 9i64); fp_mix(&mut h1, &mut h2, n as i64),
+            Tm::CellL(_, _, _, n) => fp_mix(&mut h1, &mut h2, 10i64); fp_mix(&mut h1, &mut h2, n as i64),
+            _ => fp_mix(&mut h1, &mut h2, 11i64)
+        }
+    };
+    fp_mix(&mut h1, &mut h2, p.atoms.len() as i64);
+    for_n(p.atoms.len()) { i =>
+        match(p.atoms[i]) {
+            Atom::Var(v) => fp_mix(&mut h1, &mut h2, 1i64); fp_mix(&mut h1, &mut h2, int_and(v, 9223372036854775807usize) as i64),
+            Atom::Int(k) => fp_mix(&mut h1, &mut h2, 2i64); fp_mix(&mut h1, &mut h2, int_and(k, 9223372036854775807i128) as i64)
+        }
+    };
+    fp_mix(&mut h1, &mut h2, p.nums.len() as i64);
+    for_n(p.nums.len()) { i => fp_mix(&mut h1, &mut h2, int_and(p.nums[i], 9223372036854775807usize) as i64) };
+    fp_mix(&mut h1, &mut h2, p.statics.len() as i64);
+    for_n(p.statics.len()) { i => fp_mix(&mut h1, &mut h2, p.statics[i].start as i64); fp_mix(&mut h1, &mut h2, p.statics[i].len as i64) };
+    fp_mix(&mut h1, &mut h2, p.texts.len() as i64);
+    for_n(p.texts.len()) { i => fp_str(&mut h1, &mut h2, p.texts[i].as_str()) };
+    fp_mix(&mut h1, &mut h2, p.exports.len() as i64);
+    for_n(p.exports.len()) { i => fp_mix(&mut h1, &mut h2, p.exports[i].fn_id as i64); fp_mix(&mut h1, &mut h2, p.exports[i].export_kind as i64); fp_str(&mut h1, &mut h2, p.exports[i].sym.as_str()) };
+    fp_mix(&mut h1, &mut h2, c.ctors.len() as i64);
+    for_n(c.ctors.len()) { i => fp_str(&mut h1, &mut h2, c.ctors[i].as_str()) };
+    (h1, h2)
+}
+
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool
