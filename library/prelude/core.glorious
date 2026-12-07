@@ -108,3 +108,13 @@ where F: Fn<(A,), Output = (), Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>,
     }
 }
 
+// `Some(val)` when `cond` holds, `None` otherwise.
+fn some_if<T>(cond: Bool, val: T) -> Option<T> {
+    match(cond) { Ok(_) => Some(val), Err(_) => None }
+}
+
+// Pair two options when both are present.
+fn opt_both<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
+    a and { x => b and { y => Some((x, y)) } }
+}
+

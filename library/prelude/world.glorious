@@ -112,3 +112,73 @@ where F: Fn<(usize,), Output = Bool, Effects = {| e}>
     };
     ok
 }
+
+// Run `body(i)` for each `i` from `count - 1` down to `0`.
+fn for_n_rev<F, e: EffectRow>(count: usize, body: F) -> () / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    let mut i = count;
+    while({ i > 0 }) { i = i - 1; body(i) }
+}
+
+// Run `body(i)` for `i` in `0..count`, allowing early exit via `break(())` / `continue()`.
+fn for_n_break<F, e: EffectRow>(count: usize, body: F) -> () / {| e}
+where F: Fn<(usize,), Output = (), Effects = {LoopControl<()> | e}>
+{
+    let mut i = 0;
+    loop {
+        if(i < count) { let j = i; i = i + 1; body(j) } else { break(()) }
+    }
+}
+
+// First `Some(v)` returned by `f(i)` for `i` in `0..count`.
+fn find_map_n<T, F, e: EffectRow>(count: usize, f: F) -> Option<T> / {| e}
+where F: Fn<(usize,), Output = Option<T>, Effects = {| e}>
+{
+    let mut i = 0;
+    let mut found: Option<T> = None;
+    while({ found.is_none() and { i < count } }) {
+        match(f(i)) { Some(v) => found = Some(v), None => i = i + 1 }
+    };
+    found
+}
+
+// First `Some(v)` returned by `f(i)` scanning from `count - 1` down to `0`.
+fn find_map_rev<T, F, e: EffectRow>(count: usize, f: F) -> Option<T> / {| e}
+where F: Fn<(usize,), Output = Option<T>, Effects = {| e}>
+{
+    let mut i = count;
+    let mut found: Option<T> = None;
+    while({ found.is_none() and { i > 0 } }) {
+        i = i - 1;
+        match(f(i)) { Some(v) => found = Some(v), None => () }
+    };
+    found
+}
+
+// Collect `[f(0), ..., f(count - 1)]` into a pre-sized `Vec`.
+fn map_n<T, F, e: EffectRow>(count: usize, f: F) -> Vec<T> / {| e}
+where F: Fn<(usize,), Output = T, Effects = {| e}>
+{
+    let mut out = Vec::with_capacity(count);
+    for_n(count) { i => Vec::push(&mut out, f(i)) };
+    out
+}
+
+// Collect every `Some(v)` returned by `f(i)` for `i` in `0..count`.
+fn filter_map_n<T, F, e: EffectRow>(count: usize, f: F) -> Vec<T> / {| e}
+where F: Fn<(usize,), Output = Option<T>, Effects = {| e}>
+{
+    let mut out = Vec::new();
+    for_n(count) { i => when(f(i)) { v => Vec::push(&mut out, v) } };
+    out
+}
+
+// Fold `0..count` left-to-right starting from `init`.
+fn fold_n<A, F, e: EffectRow>(count: usize, init: A, f: F) -> A / {| e}
+where F: Fn<(A, usize), Output = A, Effects = {| e}>
+{
+    let mut acc = init;
+    for_n(count) { i => acc = f(acc, i) };
+    acc
+}

@@ -872,3 +872,23 @@ impl<T> Vec<T> {
         while({ i < more.len() }) { Vec::push(value, clone(element_at(&more, i))); i = i + 1 }
     }
 }
+
+// Run `body(v)` and truncate `v` back to its prior length afterwards.
+fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / {| e}
+where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+{
+    let saved = Vec::len(v);
+    let out = body(v);
+    Vec::truncate(v, saved);
+    out
+}
+
+// Push `item` onto `v`, run `body(v)`, pop it back off, and return `body`'s result.
+fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / {| e}
+where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+{
+    Vec::push(v, item);
+    let out = body(v);
+    let _ = Vec::pop(v);
+    out
+}
