@@ -56,6 +56,7 @@ pub const GPU_F16_ADD: usize = 48; pub const GPU_F16_SUB: usize = 49; pub const 
 pub const GPU_F16_FROM_F32: usize = 52; pub const GPU_F16_TO_F32: usize = 53;
 pub const GPU_VERTEX_ID: usize = 54; pub const GPU_INSTANCE_ID: usize = 55;
 pub const GPU_FRAG_COORD_X: usize = 56; pub const GPU_FRAG_COORD_Y: usize = 57;
+pub const GPU_CVT_TF32: usize = 58;
 
 // Neutral GPU/SIMD memory, sync, mbarrier, TMA & tcgen05 opcodes (`MemOp::Gpu`).
 pub const GM_SYNCTHREADS: usize = 0; pub const GM_SYNCWARP: usize = 1;
@@ -81,6 +82,7 @@ pub const GM_TCGEN05_ALLOC: usize = 37; pub const GM_TCGEN05_DEALLOC: usize = 38
 pub const GM_TCGEN05_MMA: usize = 39; pub const GM_TCGEN05_COMMIT: usize = 40;
 pub const GM_SET_POSITION: usize = 41; pub const GM_SET_FRAG_COLOR: usize = 42;
 pub const GM_SET_VARYING: usize = 43; pub const GM_GET_VARYING: usize = 44;
+pub const GM_MMA_M16N8K8_TF32: usize = 45;
 
 // `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;

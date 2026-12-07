@@ -28,6 +28,8 @@ if [ -e /usr/lib/libcuda.so.1 ] || [ -e /usr/lib64/libcuda.so.1 ]; then
     timeout 15 "$TMP/single_file_cuda"
     GLORIOUS_BACKEND=x86 "$GLORIOUS" native tests/gpu/single_file_cuda.glorious -o "$TMP/single_file_cuda_x86"
     timeout 15 "$TMP/single_file_cuda_x86"
+    XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/rtx3080_bench.glorious -o "$TMP/rtx3080_bench"
+    timeout 30 "$TMP/rtx3080_bench"
 fi
 
 echo "=== 2. Direct Binary SPIR-V 1.5 Backend (Compute + Graphics) ==="
@@ -37,6 +39,12 @@ if command -v spirv-val >/dev/null 2>&1; then
     spirv-val --target-env vulkan1.2 "$TMP/compute.spv"
     spirv-val --target-env vulkan1.2 "$TMP/graphics.spv"
     echo "PASS: spirv-val validated compute.spv (SAXPY + Subgroup + Workgroup + strict f16) and graphics.spv (Vertex + Fragment)!"
+fi
+if [ -e /usr/lib/libvulkan.so ] || [ -e /usr/lib64/libvulkan.so ] || [ -e /usr/lib/libvulkan.so.1 ] || [ -e /usr/lib64/libvulkan.so.1 ]; then
+    XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/single_file_vulkan.glorious -o "$TMP/single_file_vulkan"
+    timeout 15 "$TMP/single_file_vulkan"
+    GLORIOUS_BACKEND=x86 "$GLORIOUS" native tests/gpu/single_file_vulkan.glorious -o "$TMP/single_file_vulkan_x86"
+    timeout 15 "$TMP/single_file_vulkan_x86"
 fi
 if [ -e /usr/include/vulkan/vulkan.h ] && { [ -e /usr/lib/libvulkan.so ] || [ -e /usr/lib64/libvulkan.so ]; }; then
     cc -O2 tests/gpu/run_vulkan_live.c -o "$TMP/run_vulkan_live" -lvulkan -lm

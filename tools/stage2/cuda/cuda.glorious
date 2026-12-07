@@ -18,7 +18,7 @@ use crate::stage2::core::{
     GPU_VOTE_BALLOT, GPU_VOTE_ANY, GPU_VOTE_ALL,
     GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
     GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
-    GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
+    GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32, GPU_CVT_TF32,
     GM_SYNCTHREADS, GM_SYNCWARP, GM_BAR_NAMED_SYNC, GM_BAR_NAMED_ARRIVE, GM_MEMBAR_CTA, GM_MEMBAR_GL,
     GM_LD_GLOBAL_F32, GM_ST_GLOBAL_F32, GM_LD_GLOBAL_U32, GM_ST_GLOBAL_U32,
     GM_LD_GLOBAL_U64, GM_ST_GLOBAL_U64, GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4,
@@ -28,7 +28,7 @@ use crate::stage2::core::{
     GM_MBAR_INIT, GM_MBAR_ARRIVE, GM_MBAR_ARRIVE_TX, GM_MBAR_WAIT_PARITY,
     GM_CP_ASYNC_16, GM_CP_ASYNC_COMMIT, GM_CP_ASYNC_WAIT_ALL, GM_CP_ASYNC_MBAR_ARRIVE,
     GM_SETMAXNREG_DEC, GM_SETMAXNREG_INC, GM_TMA_LOAD_1D, GM_FENCE_PROXY_ASYNC,
-    GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT
+    GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT, GM_MMA_M16N8K8_TF32
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_gpu};
 
@@ -250,6 +250,7 @@ fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {Ptx
     else if(k == GPU_F16_FMA) { let (a0, a1, a2) = (a(0), a(1), a(2)); ln(str_cat(("    fma.rn.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ";"))) }
     else if(k == GPU_F16_FROM_F32) { let a0 = a(0); ln(str_cat(("    cvt.rn.f16.f32 ", r, ", ", a0.as_str(), ";"))) }
     else if(k == GPU_F16_TO_F32) { let a0 = a(0); ln(str_cat(("    cvt.f32.f16 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_CVT_TF32) { let a0 = a(0); ln(str_cat(("    cvt.rna.tf32.f32 ", r, ", ", a0.as_str(), ";"))) }
     else { fail_ptx(str_cat(("ptx: unsupported gpu.prim#", k))) }
 }
 
@@ -394,6 +395,24 @@ fn emit_gpu_mem(f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usi
         when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
         let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
         ln(String::from("    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%rt0];"))
+    } else if(k == GM_MMA_M16N8K8_TF32) {
+        let (a0, a1, a2, a3) = (a(0), a(1), a(2), a(3));
+        let (b0, b1) = (a(4), a(5));
+        let (c0, c1, c2, c3) = (a(6), a(7), a(8), a(9));
+        let (r0, r1, r2, r3) = match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
+            Some(j) =>
+                let (_, v0, v1, v2, v3) = v4_outs[j];
+                (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") },
+                 if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") },
+                 if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") },
+                 if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") }),
+            None => (String::from("%ft0"), String::from("%ft1"), String::from("%ft2"), String::from("%ft3"))
+        };
+        ln(str_cat((
+            ("    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {", r0.as_str(), ", ", r1.as_str(), ", ", r2.as_str(), ", ", r3.as_str(), "}, "),
+            (("{", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), "}, "),
+             ("{", b0.as_str(), ", ", b1.as_str(), "}, {", c0.as_str(), ", ", c1.as_str(), ", ", c2.as_str(), ", ", c3.as_str(), "};"))
+        )))
     } else { fail_ptx(str_cat(("ptx: unsupported gpu.mem#", k))) }
 }
 
@@ -549,8 +568,8 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
     let max_bp = fold_n(f.blocks.len(), 0) { mx, bi => if(f.blocks[bi].params.len() > mx) { f.blocks[bi].params.len() } else { mx } };
     let nt = max_bp + 6;
     ln(str_cat(("    .reg .pred %p<", nv, ">; .reg .pred %pt<", nt, ">;")));
-    ln(str_cat(("    .reg .u32 %r<", nv, ">; .reg .u32 %rt<", nt, ">;")));
-    ln(str_cat(("    .reg .u64 %rd<", nv, ">; .reg .u64 %rdt<", nt, ">;")));
+    ln(str_cat(("    .reg .b32 %r<", nv, ">; .reg .b32 %rt<", nt, ">;")));
+    ln(str_cat(("    .reg .b64 %rd<", nv, ">; .reg .b64 %rdt<", nt, ">;")));
     ln(str_cat(("    .reg .f32 %f<", nv, ">; .reg .f32 %ft<", nt, ">;")));
     ln(str_cat(("    .reg .f64 %fd<", nv, ">; .reg .f64 %fdt<", nt, ">;")));
     ln(str_cat(("    .reg .b16 %rh<", nv, ">; .reg .b16 %rht<", nt, ">;")));

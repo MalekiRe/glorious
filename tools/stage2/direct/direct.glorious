@@ -1197,7 +1197,7 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
         ("f32_to_i32", 44), ("f32_to_u32", 45), ("f32_bits", 46), ("f32_from_bits", 47),
         ("f16_add", 48), ("f16_sub", 49), ("f16_mul", 50), ("f16_fma", 51),
         ("f16_from_f32", 52), ("f16_to_f32", 53),
-        ("vertex_id", 54), ("instance_id", 55), ("frag_coord_x", 56), ("frag_coord_y", 57)
+        ("vertex_id", 54), ("instance_id", 55), ("frag_coord_x", 56), ("frag_coord_y", 57), ("cvt_tf32", 58)
     ];
     if(tbl_find(s, fixed_slice(&pt))) { k => Some(CallTarget::CPrim(Prim::Gpu(k))) } else {
         let mt = [
@@ -1213,7 +1213,8 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
             ("cp_async_16", 29), ("cp_async_commit", 30), ("cp_async_wait_all", 31), ("cp_async_mbar_arrive", 32),
             ("setmaxnreg_dec", 33), ("setmaxnreg_inc", 34), ("tma_load_1d", 35), ("fence_proxy_async", 36),
             ("tcgen05_alloc", 37), ("tcgen05_dealloc", 38), ("tcgen05_mma", 39), ("tcgen05_commit", 40),
-            ("set_position", 41), ("set_frag_color", 42), ("set_varying", 43), ("get_varying", 44)
+            ("set_position", 41), ("set_frag_color", 42), ("set_varying", 43), ("get_varying", 44),
+            ("mma_m16n8k8_tf32", 45)
         ];
         tbl_find(s, fixed_slice(&mt)) and { k => Some(CallTarget::CMem(MemOp::Gpu(k))) }
     }

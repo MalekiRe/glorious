@@ -11,10 +11,10 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{
     Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig,
-    EXP_C, EXP_GPU_KERNEL, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA,
+    EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS, INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA,
     GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
     GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
-    GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING,
+    GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING, GM_MMA_M16N8K8_TF32,
     empty, tm_next
 };
 use crate::stage2::native::analysis::{NO, sig_of, clause_at, width_abs, find_ctor_ix, int_arg_at};
@@ -248,7 +248,7 @@ fn atom_f32(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, 
 
 fn gpu_prim_arg_ty(k: usize, i: usize) -> STy {
     if(k >= 17 and { k <= 19 }) { if(i == 0) { STy::F32 } else { STy::I32 } }
-    else if((k >= 31 and { k <= 39 }) or { k == 52 }) { STy::F32 }
+    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 }) { STy::F32 }
     else if((k >= 48 and { k <= 51 }) or { k == 53 }) { STy::F16 }
     else { STy::I32 }
 }
@@ -267,11 +267,12 @@ fn gpu_mem_arg_ty(k: usize, i: usize) -> STy {
     else if(k == 39) { if(i == 1 or { i == 2 }) { STy::I64 } else { STy::I32 } }
     else if(k == 41 or { k == 42 }) { STy::F32 }
     else if(k == 43) { if(i == 0) { STy::I32 } else { STy::F32 } }
+    else if(k == 45) { if(i < 6) { STy::I32 } else { STy::F32 } }
     else { STy::I32 }
 }
 fn gpu_mem_ret_ty(k: usize) -> STy {
     if(k == 6 or { k == 15 } or { k == 16 }) { STy::F32 }
-    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 }) { STy::I32 }
+    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 } or { k == 45 }) { STy::I32 }
     else if(k == 10 or { k == 20 } or { k == 26 }) { STy::I64 }
     else { STy::Void }
 }
@@ -532,7 +533,7 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
             let av = map_n(args.len) { i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_mem_arg_ty(k, i), false) };
             let sp = sfn_push_args(f, &av);
             let rty = gpu_mem_ret_ty(k);
-            if(k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 } or { k == GM_GET_VARYING }) {
+            if(k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 } or { k == GM_GET_VARYING } or { k == GM_MMA_M16N8K8_TF32 }) {
                 let h = sfn_emit(f, bb, STy::I32, SOp::GpuMem(k, sp));
                 ValRep::Flat(
                     map_n(4) { lane => lane * 4 },
@@ -650,10 +651,15 @@ fn close_ret_dest(f: &mut SFn, blk: OpenBlock, dest: &RetDest, res: &ValRep) {
 
 fn is_loop_inv_rep(r: &ValRep) -> Bool { match(r) { ValRep::Clo(_, _) => true, ValRep::CellRef(_, _, _) => true, _ => false } }
 fn should_inline_core(p: &Program, core_fn: usize, caps: &Vec<ValRep>, args: &Vec<ValRep>) -> Bool / {SsaEnv} {
-    // Never inline a function that is already on the active inline call stack (handles 1-hop & N-hop recursion!).
-    when(is_active_fn(core_fn)) { return(false, @should_inline_core) };
     let has_local = any_of(caps.len()) { i => is_loop_inv_rep(&caps[i]) } or { any_of(args.len()) { i => is_loop_inv_rep(&args[i]) } };
-    if(has_local or { fn_is_self_tail(p, core_fn) }) { true } else {
+    // Allow re-entering a higher-order combinator or its match-arm helper (e.g. nested `when` / `if` / `for_n`)
+    // whenever either its args OR its captured environment carries a fresh closure not already on `act_stack`!
+    let has_fresh_clo = any_of(args.len()) { i => match(&args[i]) { ValRep::Clo(g, _) => not(is_active_fn(*g)), _ => false } }
+        or { any_of(caps.len()) { i => match(&caps[i]) { ValRep::Clo(g, _) => not(is_active_fn(*g)), _ => false } } };
+    when(is_active_fn(core_fn) and { not(has_fresh_clo) }) { return(false, @should_inline_core) };
+    let hint = match(sig_of(p, core_fn)) { Some(s) => s.inline_hint, None => 0 };
+    when(hint == INLINE_NEVER and { not(has_local) }) { return(false, @should_inline_core) };
+    if(has_local or { hint == INLINE_ALWAYS } or { fn_is_self_tail(p, core_fn) }) { true } else {
         let (sp, mut sz) = (p.fns[core_fn], 0usize);
         for_n(sp.len) { ci => let mut t = clause_at(p, sp, ci).body; while({ t != NO and { sz <= 48 } }) { sz = sz + 1; t = tm_next(p, t) } };
         sz <= 48
@@ -664,7 +670,7 @@ fn lower_fn_inline(
     p: &Program, f: &mut SFn, entry: OpenBlock, core_fn: usize,
     preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, outer_lt: Option<&LoopTarget>, depth: usize
 ) / {SsaErr, SsaEnv} {
-    if(depth > 48 or { f.blocks.len() > 1024 } or { f.insts.len() > 16384 }) { close_term(f, entry, STerm::Unreachable); fail_ssa(String::from("ssa: lean inline budget exceeded")) } else {
+    if(depth > 128 or { f.blocks.len() > 2048 } or { f.insts.len() > 32768 }) { close_term(f, entry, STerm::Unreachable); fail_ssa(String::from("ssa: lean inline budget exceeded")) } else {
         let _ = enter_fn(core_fn);
         match(sig_of(p, core_fn)) {
             None => close_term(f, entry, STerm::Unreachable),
@@ -858,7 +864,7 @@ fn lower_call_step(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, 
     match(&fn_r) {
         ValRep::Clo(g, cids) =>
             let creps = map_n(cids.len()) { i => load_cap(cids[i]) };
-            if(should_inline_core(p, *g, &creps, areps) and { depth < 40 }) {
+            if(should_inline_core(p, *g, &creps, areps) and { depth < 120 }) {
                 let merge = open_block(f); let mid = blk_id(&merge);
                 let (rtys, rrep) = match(flatten_lay(p, dl)) {
                     Some(ls) => let ts = map_n(ls.len()) { i => ls[i].ty }; (ts, rep_from_leaves(&ls, map_n(ls.len()) { i => sfn_block_param(f, mid, ls[i].ty) })),
@@ -896,7 +902,7 @@ fn lower_tail(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, fn_a:
                     let sp = sfn_push_args(f, &ba); close_term(f, blk, STerm::Br(lt.cont_bb, sp)),
                 None =>
                     let creps = map_n(cids.len()) { i => load_cap(cids[i]) };
-                    if(should_inline_core(p, target, &creps, areps) and { depth < 40 }) {
+                    if(should_inline_core(p, target, &creps, areps) and { depth < 120 }) {
                         lower_fn_inline(p, f, blk, target, areps, &creps, dest, loop_t, depth + 1)
                     } else { let res = emit_direct_call(f, bid, target, areps); close_ret_dest(f, blk, dest, &res) }
             },

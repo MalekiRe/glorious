@@ -54,3 +54,4 @@ pub mod f32;
 pub mod simd;
 pub mod gpu;
 pub mod cuda;
+pub mod vulkan;

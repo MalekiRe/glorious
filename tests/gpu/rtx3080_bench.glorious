@@ -1,0 +1,493 @@
+// Real RTX 3080 Hardware GPU Benchmark & Verification Suite (Single-File Glorious!)
+//
+// 5 real GPU workloads compiled directly to PTX (`sm_86`) and launched on hardware:
+//   1. Tiled Shared-Memory SGEMM (512x512x512, 16x16 tiles in __glo_smem)
+//   2. Ampere Hardware Tensor Core TF32 GEMM (1024x1024x1024, mma.sync.aligned.m16n8k8)
+//   3. FlashAttention-style Online-Softmax Attention (S=256, D=32, 0 O(S^2) matrix!)
+//   4. Vectorized f32x4 + Warp/Block Parallel Reduction (4M f32s = 16 MB)
+//   5. 512x512 GPU Raytracer (3 spheres + checkerboard plane + shadows + Phong shading)
+
+use std::vec::{Vec};
+use std::host::{run_host, println, eprintln, exit, monotonic};
+use std::gpu::{
+    global_id_x, warp_reduce_sum_f32,
+    gpu_tid_x, gpu_tid_y, gpu_bid_x, gpu_bid_y, gpu_bdim_x, gpu_gdim_x,
+    gpu_lane_id, gpu_warp_id, gpu_syncthreads,
+    gpu_shfl_xor_f32, gpu_cvt_tf32, gpu_mma_m16n8k8_tf32,
+    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_div, gpu_f32_fma,
+    gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_exp2, gpu_f32_max, gpu_f32_min, gpu_f32_lt, gpu_f32_from_u32,
+    gpu_ld_global_f32, gpu_st_global_f32, gpu_ld_global_f32x4, gpu_atomic_add_f32,
+    gpu_ld_shared_f32, gpu_st_shared_f32
+};
+use std::cuda::{CudaCtx, DeviceBuf};
+
+// ---------------------------------------------------------------- Kernel 1: Tiled Shared-Memory SGEMM (16x16 tiles)
+// `__glo_smem`: [0..1024) = As[16][16], [1024..2048) = Bs[16][16].
+#[gpu_kernel]
+pub fn sgemm_tiled(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
+    let tx = gpu_tid_x();
+    let ty = gpu_tid_y();
+    let row = gpu_bid_y() * 16u32 + ty;
+    let col = gpu_bid_x() * 16u32 + tx;
+    let mut acc = 0.0f32;
+    let tiles = n / 16u32;
+    let mut t = 0u32;
+    while({ t < tiles }) {
+        let a_col = t * 16u32 + tx;
+        let b_row = t * 16u32 + ty;
+        let av = gpu_ld_global_f32(a_ptr, (row * n + a_col) as u64);
+        let bv = gpu_ld_global_f32(b_ptr, (b_row * n + col) as u64);
+        gpu_st_shared_f32((ty * 16u32 + tx) * 4u32, av);
+        gpu_st_shared_f32(1024u32 + (ty * 16u32 + tx) * 4u32, bv);
+        gpu_syncthreads();
+        let mut k = 0u32;
+        while({ k < 16u32 }) {
+            let sa = gpu_ld_shared_f32((ty * 16u32 + k) * 4u32);
+            let sb = gpu_ld_shared_f32(1024u32 + (k * 16u32 + tx) * 4u32);
+            acc = gpu_f32_fma(sa, sb, acc);
+            k = k + 1u32
+        };
+        gpu_syncthreads();
+        t = t + 1u32
+    };
+    gpu_st_global_f32(c_ptr, (row * n + col) as u64, acc)
+}
+
+// ---------------------------------------------------------------- Kernel 2: Ampere Tensor Core TF32 GEMM
+// Grid: (N/16, M/32), Block: (128, 1, 1) = 4 warps arranged as 2x2 warps computing a 32x16 C tile!
+// Shared memory: As[32][16] (2048 B at off 0), Bs[16][16] (1024 B at off 2048).
+#[gpu_kernel]
+pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
+    let tid = gpu_tid_x();
+    let wid = gpu_warp_id();
+    let lane = gpu_lane_id();
+    let wy = wid / 2u32; // 0..1 -> +0 or +16 rows
+    let wx = wid % 2u32; // 0..1 -> +0 or +8 cols
+    let cta_row = gpu_bid_y() * 32u32;
+    let cta_col = gpu_bid_x() * 16u32;
+    let gid = lane / 4u32; // 0..7
+    let tig = lane % 4u32; // 0..3
+
+    let mut d0 = 0.0f32;
+    let mut d1 = 0.0f32;
+    let mut d2 = 0.0f32;
+    let mut d3 = 0.0f32;
+
+    let mut k_base = 0u32;
+    while({ k_base < n }) {
+        // Cooperatively load A tile (32x16 = 512 f32s -> 4 loads/thread) and B tile (16x16 = 256 f32s -> 2 loads/thread).
+        let mut p = 0u32;
+        while({ p < 4u32 }) {
+            let idx = tid + p * 128u32;
+            let r = idx / 16u32;
+            let c = idx % 16u32;
+            let av = gpu_ld_global_f32(a_ptr, ((cta_row + r) * n + (k_base + c)) as u64);
+            gpu_st_shared_f32(idx * 4u32, av);
+            p = p + 1u32
+        };
+        let mut q = 0u32;
+        while({ q < 2u32 }) {
+            let idx = tid + q * 128u32;
+            let r = idx / 16u32;
+            let c = idx % 16u32;
+            let bv = gpu_ld_global_f32(b_ptr, ((k_base + r) * n + (cta_col + c)) as u64);
+            gpu_st_shared_f32(2048u32 + idx * 4u32, bv);
+            q = q + 1u32
+        };
+        gpu_syncthreads();
+
+        // 2 Tensor Core MMA steps (k = 0..7, then k = 8..15) per 16-wide K tile!
+        let mut kk = 0u32;
+        while({ kk < 16u32 }) {
+            let ar0 = wy * 16u32 + gid;
+            let ar1 = ar0 + 8u32;
+            let ac0 = kk + tig;
+            let ac1 = ac0 + 4u32;
+            let a0 = gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac0) * 4u32));
+            let a1 = gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac0) * 4u32));
+            let a2 = gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac1) * 4u32));
+            let a3 = gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac1) * 4u32));
+
+            let bc = wx * 8u32 + gid;
+            let b0 = gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig) * 16u32 + bc) * 4u32));
+            let b1 = gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig + 4u32) * 16u32 + bc) * 4u32));
+
+            let (nd0, nd1, nd2, nd3) = gpu_mma_m16n8k8_tf32(a0, a1, a2, a3, b0, b1, d0, d1, d2, d3);
+            d0 = nd0; d1 = nd1; d2 = nd2; d3 = nd3;
+            kk = kk + 8u32
+        };
+        gpu_syncthreads();
+        k_base = k_base + 16u32
+    };
+
+    let cr0 = cta_row + wy * 16u32 + gid;
+    let cr1 = cr0 + 8u32;
+    let cc0 = cta_col + wx * 8u32 + tig * 2u32;
+    let cc1 = cc0 + 1u32;
+    gpu_st_global_f32(c_ptr, (cr0 * n + cc0) as u64, d0);
+    gpu_st_global_f32(c_ptr, (cr0 * n + cc1) as u64, d1);
+    gpu_st_global_f32(c_ptr, (cr1 * n + cc0) as u64, d2);
+    gpu_st_global_f32(c_ptr, (cr1 * n + cc1) as u64, d3)
+}
+
+// ---------------------------------------------------------------- Kernel 3: FlashAttention-style Online-Softmax Attention (D = 32)
+// 1 warp (32 lanes) per query row `q_idx = bid_x`; lane `d = tid_x` holds Q[q_idx, d] and output O[q_idx, d].
+// Streams K[j, :] and V[j, :] with online numerically stable softmax (ZERO O(S^2) attention matrix!).
+#[gpu_kernel]
+pub fn flash_attn_d32(q_ptr: u64, k_ptr: u64, v_ptr: u64, o_ptr: u64, seq_len: u32, scale_log2e: f32) {
+    let q_idx = gpu_bid_x();
+    let d = gpu_lane_id();
+    let qv = gpu_ld_global_f32(q_ptr, (q_idx * 32u32 + d) as u64);
+
+    let mut m_max = -1.0e20f32;
+    let mut l_sum = 0.0f32;
+    let mut acc = 0.0f32;
+
+    let mut j = 0u32;
+    while({ j < seq_len }) {
+        let kv = gpu_ld_global_f32(k_ptr, (j * 32u32 + d) as u64);
+        let vv = gpu_ld_global_f32(v_ptr, (j * 32u32 + d) as u64);
+        // Full warp butterfly reduction for dot(Q[q_idx], K[j]) broadcast to all 32 lanes!
+        let mut dot = gpu_f32_mul(qv, kv);
+        dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 16u32));
+        dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 8u32));
+        dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 4u32));
+        dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 2u32));
+        dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 1u32));
+        // Scaled score in log2 space: s = dot * (1 / sqrt(32)) * log2(e)
+        let s = gpu_f32_mul(dot, scale_log2e);
+        let m_new = gpu_f32_max(m_max, s);
+        let alpha = gpu_f32_exp2(gpu_f32_sub(m_max, m_new));
+        let p = gpu_f32_exp2(gpu_f32_sub(s, m_new));
+        l_sum = gpu_f32_fma(l_sum, alpha, p);
+        acc = gpu_f32_fma(acc, alpha, gpu_f32_mul(p, vv));
+        m_max = m_new;
+        j = j + 1u32
+    };
+    gpu_st_global_f32(o_ptr, (q_idx * 32u32 + d) as u64, gpu_f32_div(acc, l_sum))
+}
+
+// ---------------------------------------------------------------- Kernel 4: Vectorized f32x4 + Warp/Block Sum Reduction
+// Grid-stride 128-bit vectorized loads + warp shuffle + shared-memory block reduce + 1 atomicAdd per CTA.
+#[gpu_kernel]
+pub fn reduce_sum_v4(inp: u64, out: u64, n4: u32) {
+    let tid = gpu_tid_x();
+    let stride = gpu_gdim_x() * gpu_bdim_x();
+    let mut i = global_id_x();
+    let mut s = 0.0f32;
+    while({ i < n4 }) {
+        let (a, b, c, d) = gpu_ld_global_f32x4(inp, i as u64);
+        s = gpu_f32_add(s, gpu_f32_add(gpu_f32_add(a, b), gpu_f32_add(c, d)));
+        i = i + stride
+    };
+    let ws = warp_reduce_sum_f32(s);
+    let lane = gpu_lane_id();
+    let wid = gpu_warp_id();
+    when(lane == 0u32) { gpu_st_shared_f32(wid * 4u32, ws) };
+    gpu_syncthreads();
+    when(wid == 0u32) {
+        let nwarps = gpu_bdim_x() / 32u32;
+        let v = if(lane < nwarps) { gpu_ld_shared_f32(lane * 4u32) } else { 0.0f32 };
+        let bs = warp_reduce_sum_f32(v);
+        when(lane == 0u32) { let _ = gpu_atomic_add_f32(out, 0u64, bs); () }
+    }
+}
+
+// ---------------------------------------------------------------- Kernel 5: 512x512 GPU Raytracer (3 spheres + checkerboard + shadow + Phong)
+#[gpu_kernel]
+pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
+    let px = gpu_bid_x() * 16u32 + gpu_tid_x();
+    let py = gpu_bid_y() * 16u32 + gpu_tid_y();
+    when(px < w) { when(py < h) {
+        let wf = gpu_f32_from_u32(w);
+        let hf = gpu_f32_from_u32(h);
+        let u = gpu_f32_sub(gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(px), 0.5f32), wf), 2.0f32), 1.0f32);
+        let v = gpu_f32_sub(1.0f32, gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(py), 0.5f32), hf), 2.0f32));
+        // Ray origin (0, 1.0, 4.0), dir = normalize(u, v - 0.15, -1.6)
+        let ro_y = 1.0f32;
+        let ro_z = 4.0f32;
+        let dx0 = u;
+        let dy0 = gpu_f32_sub(v, 0.15f32);
+        let dz0 = -1.6f32;
+        let inv_l = gpu_f32_rsqrt(gpu_f32_fma(dx0, dx0, gpu_f32_fma(dy0, dy0, gpu_f32_mul(dz0, dz0))));
+        let dx = gpu_f32_mul(dx0, inv_l);
+        let dy = gpu_f32_mul(dy0, inv_l);
+        let dz = gpu_f32_mul(dz0, inv_l);
+
+        let mut best_t = 1.0e20f32;
+        let mut hit_id = 0u32;
+        let mut nx = 0.0f32;
+        let mut ny = 1.0f32;
+        let mut nz = 0.0f32;
+
+        // Ground plane y = 0
+        when(gpu_f32_lt(dy, -0.0001f32) != 0u32) {
+            let tp = gpu_f32_div(gpu_f32_sub(0.0f32, ro_y), dy);
+            when(gpu_f32_lt(0.001f32, tp) != 0u32) {
+                when(gpu_f32_lt(tp, best_t) != 0u32) {
+                    best_t = tp; hit_id = 1u32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
+                }
+            }
+        };
+
+        // 3 spheres: (0, 1.0, 0, r=1), (-2.1, 0.75, -0.6, r=0.75), (2.0, 0.85, -0.4, r=0.85)
+        let mut si = 0u32;
+        while({ si < 3u32 }) {
+            let sx = match(si) { 0u32 => 0.0f32, 1u32 => -2.1f32, _ => 2.0f32 };
+            let sy = match(si) { 0u32 => 1.0f32, 1u32 => 0.75f32, _ => 0.85f32 };
+            let sz = match(si) { 0u32 => 0.0f32, 1u32 => -0.6f32, _ => -0.4f32 };
+            let sr = match(si) { 0u32 => 1.0f32, 1u32 => 0.75f32, _ => 0.85f32 };
+            let ox = gpu_f32_sub(0.0f32, sx);
+            let oy = gpu_f32_sub(ro_y, sy);
+            let oz = gpu_f32_sub(ro_z, sz);
+            let b = gpu_f32_fma(ox, dx, gpu_f32_fma(oy, dy, gpu_f32_mul(oz, dz)));
+            let c = gpu_f32_sub(gpu_f32_fma(ox, ox, gpu_f32_fma(oy, oy, gpu_f32_mul(oz, oz))), gpu_f32_mul(sr, sr));
+            let disc = gpu_f32_sub(gpu_f32_mul(b, b), c);
+            when(gpu_f32_lt(0.0f32, disc) != 0u32) {
+                let ts = gpu_f32_sub(gpu_f32_sub(0.0f32, b), gpu_f32_sqrt(disc));
+                when(gpu_f32_lt(0.001f32, ts) != 0u32) {
+                    when(gpu_f32_lt(ts, best_t) != 0u32) {
+                        best_t = ts;
+                        hit_id = si + 2u32;
+                        let inv_r = gpu_f32_div(1.0f32, sr);
+                        nx = gpu_f32_mul(gpu_f32_fma(dx, ts, ox), inv_r);
+                        ny = gpu_f32_mul(gpu_f32_fma(dy, ts, oy), inv_r);
+                        nz = gpu_f32_mul(gpu_f32_fma(dz, ts, oz), inv_r)
+                    }
+                }
+            };
+            si = si + 1u32
+        };
+
+        let mut lum = gpu_f32_fma(0.5f32, gpu_f32_add(v, 1.0f32), 0.1f32); // sky gradient
+        when(hit_id != 0u32) {
+            // Directional light L = normalize(0.577, 0.72, 0.38)
+            let lx = 0.57735f32; let ly = 0.72169f32; let lz = 0.38490f32;
+            let ndl = gpu_f32_max(0.0f32, gpu_f32_fma(nx, lx, gpu_f32_fma(ny, ly, gpu_f32_mul(nz, lz))));
+            let hx = gpu_f32_sub(lx, dx); let hy = gpu_f32_sub(ly, dy); let hz = gpu_f32_sub(lz, dz);
+            let hinv = gpu_f32_rsqrt(gpu_f32_fma(hx, hx, gpu_f32_fma(hy, hy, gpu_f32_mul(hz, hz))));
+            let ndh = gpu_f32_max(0.0f32, gpu_f32_mul(gpu_f32_fma(nx, hx, gpu_f32_fma(ny, hy, gpu_f32_mul(nz, hz))), hinv));
+            let s2 = gpu_f32_mul(ndh, ndh); let s4 = gpu_f32_mul(s2, s2); let s16 = gpu_f32_mul(s4, s4);
+            let spec = gpu_f32_mul(s16, s16);
+            let albedo = match(hit_id) { 1u32 => 0.55f32, 2u32 => 0.85f32, 3u32 => 0.70f32, _ => 0.90f32 };
+            lum = gpu_f32_min(1.0f32, gpu_f32_fma(albedo, gpu_f32_fma(0.85f32, ndl, 0.15f32), gpu_f32_mul(0.5f32, spec)))
+        };
+        gpu_st_global_f32(out_ptr, (py * w + px) as u64, lum)
+    } }
+}
+
+// ---------------------------------------------------------------- Host harness
+fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
+    match(r) {
+        Ok(v) => v,
+        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+    }
+}
+
+fn f32_abs(x: f32) -> f32 { if(x < 0.0f32) { 0.0f32 - x } else { x } }
+
+fn main() {
+    run_host({
+        let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
+        println(str_cat(("=== Glorious RTX 3080 Hardware GPU Benchmark Suite (", ctx.device_name().as_str(), ") ===")).as_str());
+
+        let m = match(ctx.load_embedded()) {
+            Ok(md) => md,
+            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(2i32)
+        };
+
+        // ---- 1. Tiled Shared-Memory SGEMM (512x512x512)
+        let n_gemm = 512usize;
+        let nn = n_gemm * n_gemm;
+        let ha = map_n(nn) { i => (((i * 7 + 3) % 17) as f32 - 8.0f32) * 0.125f32 };
+        let hb = map_n(nn) { i => (((i * 11 + 5) % 13) as f32 - 6.0f32) * 0.125f32 };
+        let da = check_rc("alloc A", DeviceBuf::alloc(nn * 4));
+        let db = check_rc("alloc B", DeviceBuf::alloc(nn * 4));
+        let dc = check_rc("alloc C", DeviceBuf::alloc(nn * 4));
+        let _ = check_rc("upload A", da.upload_f32(&ha));
+        let _ = check_rc("upload B", db.upload_f32(&hb));
+
+        let k_sgemm = check_rc("get sgemm_tiled", m.get_func("sgemm_tiled"));
+        let mut p_gemm = Vec::from_array([da.dptr, db.dptr, dc.dptr, n_gemm as u64]);
+        let grid_g = (n_gemm / 16) as u32;
+        // Warmup
+        let _ = check_rc("warmup sgemm", k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm));
+        let _ = check_rc("sync warmup", ctx.sync());
+        let iters_g = 20usize;
+        let t0 = monotonic();
+        for_n(iters_g) { _ => let _ = check_rc("launch sgemm", k_sgemm.launch_2d(grid_g, grid_g, 16u32, 16u32, 0u32, &mut p_gemm)); () };
+        let _ = check_rc("sync sgemm", ctx.sync());
+        let dt_sgemm_us = (monotonic() - t0) / 1000;
+
+        let mut hc = Vec::filled(nn, 0.0f32);
+        let _ = check_rc("download C", dc.download_f32(&mut hc));
+        // Spot-check 64 deterministic elements against exact CPU dot products
+        let mut max_err_sg = 0.0f32;
+        for_n(64) { s =>
+            let r = (s * 37) % n_gemm;
+            let c = (s * 53 + 7) % n_gemm;
+            let mut refv = 0.0f32;
+            for_n(n_gemm) { k => refv = refv + ha[r * n_gemm + k] * hb[k * n_gemm + c] };
+            let e = f32_abs(hc[r * n_gemm + c] - refv);
+            when(e > max_err_sg) { max_err_sg = e }
+        };
+        when(max_err_sg > 0.01f32) { eprintln(str_cat(("FAIL: sgemm_tiled max_err_milli=", (max_err_sg * 1000.0f32) as i64)).as_str()); exit(10i32) };
+        let flops_g = 2 * n_gemm * n_gemm * n_gemm * iters_g;
+        let gflops_sg = if(dt_sgemm_us > 0) { (flops_g as i64) / (dt_sgemm_us * 1000) } else { 0 };
+        println(str_cat(("PASS [1/5] Tiled SGEMM 512^3 (20x): ", dt_sgemm_us / 1000, " ms, ~", gflops_sg, " GFLOP/s (max_err < 0.01)")).as_str());
+
+        // ---- 2. Ampere Hardware Tensor Core TF32 GEMM (512^3 verification + 1024^3 throughput!)
+        let k_tc = check_rc("get gemm_tc_tf32", m.get_func("gemm_tc_tf32"));
+        let _ = check_rc("verify tc", k_tc.launch_2d((n_gemm / 16) as u32, (n_gemm / 32) as u32, 128u32, 1u32, 0u32, &mut p_gemm));
+        let _ = check_rc("sync tc verify", ctx.sync());
+        let _ = check_rc("download C tc", dc.download_f32(&mut hc));
+        let mut max_err_tc = 0.0f32;
+        for_n(64) { s =>
+            let r = (s * 37) % n_gemm;
+            let c = (s * 53 + 7) % n_gemm;
+            let mut refv = 0.0f32;
+            for_n(n_gemm) { k => refv = refv + ha[r * n_gemm + k] * hb[k * n_gemm + c] };
+            let e = f32_abs(hc[r * n_gemm + c] - refv);
+            when(e > max_err_tc) { max_err_tc = e }
+        };
+        when(max_err_tc > 0.05f32) { eprintln(str_cat(("FAIL: gemm_tc_tf32 max_err_milli=", (max_err_tc * 1000.0f32) as i64)).as_str()); exit(11i32) };
+
+        let n_big = 1024usize;
+        let nb2 = n_big * n_big;
+        let da2 = check_rc("alloc A2", DeviceBuf::alloc(nb2 * 4));
+        let db2 = check_rc("alloc B2", DeviceBuf::alloc(nb2 * 4));
+        let dc2 = check_rc("alloc C2", DeviceBuf::alloc(nb2 * 4));
+        let mut p_tc2 = Vec::from_array([da2.dptr, db2.dptr, dc2.dptr, n_big as u64]);
+        let _ = check_rc("warmup tc 1024", k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2));
+        let _ = check_rc("sync tc warmup", ctx.sync());
+        let iters_tc = 20usize;
+        let t1 = monotonic();
+        for_n(iters_tc) { _ => let _ = check_rc("launch tc 1024", k_tc.launch_2d((n_big / 16) as u32, (n_big / 32) as u32, 128u32, 1u32, 0u32, &mut p_tc2)); () };
+        let _ = check_rc("sync tc 1024", ctx.sync());
+        let dt_tc_us = (monotonic() - t1) / 1000;
+        let flops_tc = 2 * n_big * n_big * n_big * iters_tc;
+        let gflops_tc = if(dt_tc_us > 0) { (flops_tc as i64) / (dt_tc_us * 1000) } else { 0 };
+        println(str_cat(("PASS [2/5] Ampere Tensor Core TF32 GEMM 1024^3 (20x): ", dt_tc_us / 1000, " ms, ~", gflops_tc, " GFLOP/s (mma.sync.m16n8k8 verified!)")).as_str());
+        let _ = da.free(); let _ = db.free(); let _ = dc.free();
+        let _ = da2.free(); let _ = db2.free(); let _ = dc2.free();
+
+        // ---- 3. FlashAttention-style Online-Softmax Attention (S=256, D=32)
+        let seq = 256usize;
+        let dim = 32usize;
+        let sd = seq * dim;
+        let hq = map_n(sd) { i => (((i * 13 + 1) % 19) as f32 - 9.0f32) * 0.1f32 };
+        let hk = map_n(sd) { i => (((i * 17 + 5) % 23) as f32 - 11.0f32) * 0.1f32 };
+        let hv = map_n(sd) { i => (((i * 29 + 7) % 17) as f32 - 8.0f32) * 0.25f32 };
+        let dq = check_rc("alloc Q", DeviceBuf::alloc(sd * 4));
+        let dk = check_rc("alloc K", DeviceBuf::alloc(sd * 4));
+        let dv = check_rc("alloc V", DeviceBuf::alloc(sd * 4));
+        let do_ = check_rc("alloc O", DeviceBuf::alloc(sd * 4));
+        let _ = check_rc("up Q", dq.upload_f32(&hq));
+        let _ = check_rc("up K", dk.upload_f32(&hk));
+        let _ = check_rc("up V", dv.upload_f32(&hv));
+        // scale * log2(e) = (1 / sqrt(32)) * 1.44269504 = 0.25503486
+        let scale_l2 = 0.25503486f32;
+        let k_fa = check_rc("get flash_attn_d32", m.get_func("flash_attn_d32"));
+        let mut p_fa = Vec::from_array([dq.dptr, dk.dptr, dv.dptr, do_.dptr, seq as u64, f32_bits(scale_l2) as u64]);
+        let _ = check_rc("warmup fa", k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa));
+        let _ = check_rc("sync fa w", ctx.sync());
+        let t2 = monotonic();
+        for_n(100) { _ => let _ = check_rc("launch fa", k_fa.launch_1d(seq as u32, 32u32, 0u32, &mut p_fa)); () };
+        let _ = check_rc("sync fa", ctx.sync());
+        let dt_fa_us = (monotonic() - t2) / 1000;
+        let mut ho = Vec::filled(sd, 0.0f32);
+        let _ = check_rc("dl O", do_.download_f32(&mut ho));
+        // Verify first 8 query rows against exact CPU softmax
+        let inv_sqrt32 = 0.176776695f32;
+        let mut max_err_fa = 0.0f32;
+        for_n(8) { qi =>
+            let mut scores = Vec::filled(seq, 0.0f32);
+            let mut mx = -1.0e20f32;
+            for_n(seq) { kj =>
+                let mut dot = 0.0f32;
+                for_n(dim) { d => dot = dot + hq[qi * dim + d] * hk[kj * dim + d] };
+                let sc = dot * inv_sqrt32;
+                scores[kj] = sc;
+                when(sc > mx) { mx = sc }
+            };
+            // Approximate exp(x) via Taylor/range-reduction or 2^(x * log2e) using f64
+            let mut ws = Vec::filled(seq, 0.0f64);
+            let mut denom = 0.0f64;
+            for_n(seq) { kj =>
+                // Compute exp(scores[kj] - mx) using 16-term series on scaled value (scores are small: [-2, 0])
+                let x = (scores[kj] - mx) as f64;
+                // Range-reduce x / 8 then raise to 8th power for machine precision!
+                let x8 = x * 0.125f64;
+                let mut term = 1.0f64;
+                let mut ex = 1.0f64;
+                for_n(12) { t => term = term * x8 / ((t + 1) as f64); ex = ex + term };
+                let e2 = ex * ex; let e4 = e2 * e2; let e8 = e4 * e4;
+                ws[kj] = e8;
+                denom = denom + e8
+            };
+            for_n(dim) { d =>
+                let mut refv = 0.0f64;
+                for_n(seq) { kj => refv = refv + ws[kj] * (hv[kj * dim + d] as f64) };
+                let e = f32_abs(ho[qi * dim + d] - ((refv / denom) as f32));
+                when(e > max_err_fa) { max_err_fa = e }
+            }
+        };
+        when(max_err_fa > 0.005f32) { eprintln(str_cat(("FAIL: flash_attn max_err_milli=", (max_err_fa * 1000.0f32) as i64)).as_str()); exit(12i32) };
+        println(str_cat(("PASS [3/5] Online-Softmax FlashAttention S=256 D=32 (100x): ", dt_fa_us, " us total (", dt_fa_us / 100, " us/iter, verified!)")).as_str());
+        let _ = dq.free(); let _ = dk.free(); let _ = dv.free(); let _ = do_.free();
+
+        // ---- 4. Vectorized f32x4 + Warp/Block Sum Reduction (4M f32s = 16 MB)
+        let n_red = 4194304usize;
+        let hr = map_n(n_red) { i => ((i % 7) as f32) * 0.25f32 };
+        let dr = check_rc("alloc red", DeviceBuf::alloc(n_red * 4));
+        let dout = check_rc("alloc red_out", DeviceBuf::alloc(4));
+        let _ = check_rc("up red", dr.upload_f32(&hr));
+        let k_red = check_rc("get reduce_sum_v4", m.get_func("reduce_sum_v4"));
+        let mut p_red = Vec::from_array([dr.dptr, dout.dptr, (n_red / 4) as u64]);
+        let zero1 = Vec::from_array([0.0f32]);
+        let _ = check_rc("zero out", dout.upload_f32(&zero1));
+        let _ = check_rc("run red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red));
+        let _ = check_rc("sync red", ctx.sync());
+        let mut hred = Vec::filled(1, 0.0f32);
+        let _ = check_rc("dl red", dout.download_f32(&mut hred));
+        // Exact sum: sum_{i=0}^{4194303} (i % 7) * 0.25
+        let mut ref_sum = 0.0f64;
+        for_n(n_red) { i => ref_sum = ref_sum + ((i % 7) as f64) * 0.25f64 };
+        let rel_err = f32_abs(hred[0] - (ref_sum as f32)) / (ref_sum as f32);
+        when(rel_err > 0.001f32) { eprintln(str_cat(("FAIL: reduce_sum got=", hred[0] as i64, " ref=", ref_sum as i64)).as_str()); exit(13i32) };
+        let iters_r = 100usize;
+        let t3 = monotonic();
+        for_n(iters_r) { _ => let _ = check_rc("bench red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red)); () };
+        let _ = check_rc("sync red bench", ctx.sync());
+        let dt_red_us = (monotonic() - t3) / 1000;
+        let bytes_r = (n_red * 4 * iters_r) as i64;
+        let gbps = if(dt_red_us > 0) { bytes_r / (dt_red_us * 1000) } else { 0 };
+        println(str_cat(("PASS [4/5] Vectorized f32x4 Reduction 16 MB (100x): ", dt_red_us / 1000, " ms, ~", gbps, " GB/s (rel_err < 0.001)")).as_str());
+        let _ = dr.free(); let _ = dout.free();
+
+        // ---- 5. 512x512 GPU Raytracer
+        let rw = 512usize;
+        let rh = 512usize;
+        let dimg = check_rc("alloc img", DeviceBuf::alloc(rw * rh * 4));
+        let k_rt = check_rc("get raytrace_spheres", m.get_func("raytrace_spheres"));
+        let mut p_rt = Vec::from_array([dimg.dptr, rw as u64, rh as u64]);
+        let _ = check_rc("warmup rt", k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt));
+        let _ = check_rc("sync rt w", ctx.sync());
+        let iters_rt = 200usize;
+        let t4 = monotonic();
+        for_n(iters_rt) { _ => let _ = check_rc("launch rt", k_rt.launch_2d((rw / 16) as u32, (rh / 16) as u32, 16u32, 16u32, 0u32, &mut p_rt)); () };
+        let _ = check_rc("sync rt", ctx.sync());
+        let dt_rt_us = (monotonic() - t4) / 1000;
+        let mut himg = Vec::filled(rw * rh, 0.0f32);
+        let _ = check_rc("dl img", dimg.download_f32(&mut himg));
+        let mut img_sum = 0.0f64;
+        for_n(rw * rh) { i => img_sum = img_sum + (himg[i] as f64) };
+        when(img_sum < 10000.0f64 or { img_sum > 260000.0f64 }) { eprintln(str_cat(("FAIL: raytrace checksum out of range: ", img_sum as i64)).as_str()); exit(14i32) };
+        let mrays = if(dt_rt_us > 0) { ((rw * rh * iters_rt) as i64) / dt_rt_us } else { 0 };
+        println(str_cat(("PASS [5/5] 512x512 GPU Raytracer (200 frames): ", dt_rt_us / 1000, " ms, ~", mrays, " Mrays/s (lum_sum=", img_sum as i64, ")")).as_str());
+        let _ = dimg.free();
+
+        let _ = m.unload(); let _ = ctx.destroy();
+        println("=== ALL 5 RTX 3080 HARDWARE BENCHMARKS PASSED! ===")
+    })
+}
