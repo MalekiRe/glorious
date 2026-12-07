@@ -9,6 +9,7 @@ use crate::front::hir::{
     Hir, HExpr, HStmt, HPat, HSpan, HNONE, pat_binders, first_type_kid,
     borrow_mut, borrow_stars, BLK_PLAIN, BLK_MOVE
 };
+pub use crate::front::hir::{for_hstmt_ex, for_hex_sub, for_hplace_sub};
 use crate::front::types::model::{NONE};
 
 pub struct UInfo {
@@ -87,9 +88,7 @@ pub fn is_bare_rest(h: &Hir, q: usize) -> Bool {
 }
 
 pub fn pat_subs(h: &Hir, sp: HSpan) -> Vec<usize> {
-    let mut out = Vec::new();
-    for_n(sp.len) { i => let q = h.ids[sp.start + i]; when(not(is_bare_rest(h, q))) { Vec::push(&mut out, q) } };
-    out
+    filter_map_n(sp.len) { i => let q = h.ids[sp.start + i]; some_if(not(is_bare_rest(h, q)), q) }
 }
 
 pub fn is_pure_builtin(s: &str) -> Bool {
@@ -194,41 +193,11 @@ pub fn collect_u_args(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize, o
     match(h.ex[e]) {
         HExpr::Record(head_decl, _, fsp, _) =>
             if(order_rec) { let a = record_ordered(p, h, file, head_decl, fsp); let b = Vec::filled(a.len(), 0); (a, b) }
-            else { let mut a = Vec::with_capacity(fsp.len); for_n(fsp.len) { i => Vec::push(&mut a, h.rf[fsp.start + i].val) }; (a, Vec::filled(fsp.len, 0)) },
+            else { (map_n(fsp.len) { i => h.rf[fsp.start + i].val }, Vec::filled(fsp.len, 0)) },
         _ =>
             let (mut args, mut brs) = (Vec::new(), Vec::new());
             for_u_args(p, h, ui, e) { (a, m) => Vec::push(&mut args, a); Vec::push(&mut brs, m) };
             (args, brs)
-    }
-}
-
-pub fn for_hstmt_ex<F, e: EffectRow>(s: HStmt, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    match(s) {
-        HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { f(init_e) },
-        HStmt::Expr(ex, _) => f(ex), HStmt::Defer(ex) => f(ex),
-        HStmt::Assign(lhs, rhs, _, _) => f(lhs); f(rhs), HStmt::ItemFn(_) => ()
-    }
-}
-
-pub fn for_hex_sub<F, e: EffectRow>(h: &Hir, e: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    match(h.ex[e]) {
-        HExpr::Spread(x) => f(x), HExpr::Tail(x) => f(x), HExpr::Move(x) => f(x), HExpr::Is(x, _) => f(x),
-        HExpr::As(x, _) => when(x != HNONE) { f(x) }, HExpr::Unary(_, _, x) => f(x),
-        HExpr::Borrow(x, _) => f(x), HExpr::Deref(x, _) => f(x), HExpr::Field(x, _, _) => f(x),
-        HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r),
-        HExpr::Tuple(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
-        HExpr::Array(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
-        HExpr::Repeat(v, c) => when(v != HNONE) { f(v) }; when(c != HNONE) { f(c) },
-        HExpr::Call(c, sp, _) => f(c); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
-        HExpr::DotCall(r, _, _, sp, _) => f(r); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
-        HExpr::Record(_, _, fsp, _) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) },
-        HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
-        HExpr::Handle(s, _) => f(s),
-        _ => ()
     }
 }
 

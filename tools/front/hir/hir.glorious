@@ -693,3 +693,58 @@ pub fn ensure_body(p: &Program, h: &mut Hir, file: usize, module: usize, decl: u
 pub fn ensure_value_body(p: &Program, h: &mut Hir, file: usize, module: usize, decl: usize, node: usize, lib: Bool) -> usize {
     ensure_body_kind(p, h, file, module, decl, node, lib, true)
 }
+
+// ---------------------------------------------------------------- effect-polymorphic HIR walkers
+
+pub fn for_hstmt_ex<F, e: EffectRow>(s: HStmt, f: F) / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    match(s) {
+        HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { f(init_e) },
+        HStmt::Expr(ex, _) => f(ex), HStmt::Defer(ex) => f(ex),
+        HStmt::Assign(lhs, rhs, _, _) => f(lhs); f(rhs), HStmt::ItemFn(_) => ()
+    }
+}
+
+pub fn for_hex_sub<F, e: EffectRow>(h: &Hir, e: usize, f: F) / {| e}
+where F: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    match(h.ex[e]) {
+        HExpr::Spread(x) => f(x), HExpr::Tail(x) => f(x), HExpr::Move(x) => f(x), HExpr::Is(x, _) => f(x),
+        HExpr::As(x, _) => when(x != HNONE) { f(x) }, HExpr::Unary(_, _, x) => f(x),
+        HExpr::Borrow(x, _) => f(x), HExpr::Deref(x, _) => f(x), HExpr::Field(x, _, _) => f(x),
+        HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r),
+        HExpr::Tuple(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Array(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Repeat(v, c) => when(v != HNONE) { f(v) }; when(c != HNONE) { f(c) },
+        HExpr::Call(c, sp, _) => f(c); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::DotCall(r, _, _, sp, _) => f(r); for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Record(_, _, fsp, sp) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) }; when(sp != HNONE) { f(sp) },
+        HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i]) },
+        HExpr::Handle(s, _) => f(s),
+        _ => ()
+    }
+}
+
+pub fn any_hex_sub<FE, FS, e: EffectRow>(h: &Hir, ex: usize, on_e: FE, on_s: FS) -> Bool / {| e}
+where FE: Fn<(usize,), Output = Bool, Effects = {| e}>, FS: Fn<(HSpan,), Output = Bool, Effects = {| e}>
+{
+    match(h.ex[ex]) {
+        HExpr::Block(stmts, _, _) => on_s(stmts),
+        HExpr::Closure(cs, _, _) => any_of(cs.len) { i => on_s(h.cl[h.ids[cs.start + i]].stmts) },
+        HExpr::Handle(subj, cs) => on_e(subj) or { any_of(cs.len) { i => on_s(h.cl[h.ids[cs.start + i]].stmts) } },
+        _ => let mut hit = false; for_hex_sub(h, ex) { sub => when(not(hit) and { on_e(sub) }) { hit = true } }; hit
+    }
+}
+
+pub fn for_hplace_sub<FP, FE, e: EffectRow>(h: &Hir, ex: usize, on_p: FP, on_e: FE) / {| e}
+where FP: Fn<(usize,), Output = (), Effects = {| e}>, FE: Fn<(usize,), Output = (), Effects = {| e}>
+{
+    match(h.ex[ex]) {
+        HExpr::Local(_) => (), HExpr::Decl(_, _, _) => (), HExpr::Unresolved(_, _) => (),
+        HExpr::Field(b, _, _) => on_p(b),
+        HExpr::Index(b, i) => on_p(b); on_e(i),
+        HExpr::Deref(i, _) => on_e(i),
+        _ => on_e(ex)
+    }
+}

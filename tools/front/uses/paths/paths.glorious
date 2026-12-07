@@ -3,7 +3,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::names::{Program};
-use crate::front::hir::{Hir, HExpr, HStmt, HPat, HSpan, HNONE, pat_binders};
+use crate::front::hir::{Hir, HExpr, HStmt, HPat, HSpan, HNONE, pat_binders, any_hex_sub};
 use crate::front::types::model::{NONE};
 use crate::front::uses::count::{
     UInfo, ExShape, view_ex, collect_u_args, let_mut_local, pat_subs, for_hstmt_ex, for_hex_sub
@@ -40,7 +40,7 @@ fn data(ax: &mut Ax, tag: usize, args: &Vec<usize>) -> usize {
 fn gone(ax: &mut Ax, to: usize) -> usize { mk(ax, ValKind::Gone, to, 0, 0, 0, 0, NONE, NONE) }
 fn is_gone(ax: &Ax, v: usize) -> Bool { match(ax.vals[v].k) { ValKind::Gone => true, _ => false } }
 fn tick(ax: &mut Ax) { if(ax.fuel == 0) { ax.failed = true } else { ax.fuel = ax.fuel - 1 } }
-fn slice_ids(h: &Hir, sp: HSpan) -> Vec<usize> { let mut o = Vec::with_capacity(sp.len); for_n(sp.len) { i => Vec::push(&mut o, h.ids[sp.start + i]) }; o }
+fn slice_ids(h: &Hir, sp: HSpan) -> Vec<usize> { map_n(sp.len) { i => h.ids[sp.start + i] } }
 fn push_shifted(out: &mut Vec<(usize, usize)>, alts: &Vec<(usize, usize)>, delta: usize) { for_n(alts.len()) { i => let (v, n) = alts[i]; Vec::push(out, (v, n + delta)) } }
 
 fn fold(ax: &Ax, ns: &Vec<usize>) -> usize {
@@ -95,10 +95,7 @@ effect VisitLocal { [1, 1] on_local(id: usize) -> Bool }
 fn visit_expr_locals(h: &Hir, e: usize) -> Bool / {VisitLocal} {
     match(h.ex[e]) {
         HExpr::Local(v) => on_local(v),
-        HExpr::Block(stmts, _, _) => visit_stmts_locals(h, stmts.start, stmts.len),
-        HExpr::Closure(cs, _, _) => any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; visit_stmts_locals(h, cl.stmts.start, cl.stmts.len) },
-        HExpr::Handle(subj, cs) => visit_expr_locals(h, subj) or { any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; visit_stmts_locals(h, cl.stmts.start, cl.stmts.len) } },
-        _ => let mut hit = false; for_hex_sub(h, e) { sub => when(not(hit) and { visit_expr_locals(h, sub) }) { hit = true } }; hit
+        _ => any_hex_sub(h, e, { sub => visit_expr_locals(h, sub) }, { st => visit_stmts_locals(h, st.start, st.len) })
     }
 }
 
@@ -136,7 +133,7 @@ fn holds_tracked(h: &Hir, ax: &Ax, v: usize, depth: usize) -> Bool {
 
 fn tracked_in(ax: &Ax, v: usize) -> usize {
     let x = ax.vals[v];
-    match(x.k) { ValKind::Tracked => 1, ValKind::Data => let mut s = 0; for_n(x.n) { i => s = s + tracked_in(ax, ax.vl[x.a + i]) }; s, _ => 0 }
+    match(x.k) { ValKind::Tracked => 1, ValKind::Data => fold_n(x.n, 0) { s, i => s + tracked_in(ax, ax.vl[x.a + i]) }, _ => 0 }
 }
 
 // ---------------------------------------------------------------- patterns

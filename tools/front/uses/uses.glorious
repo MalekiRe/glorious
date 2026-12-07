@@ -22,7 +22,7 @@ use crate::front::types::{module_prefix, impl_fn_name};
 use count::{
     UInfo, Ops, ExShape, new_uinfo, view_ex, for_u_args, collect_u_args, is_clo_block, mark_arg_blocks,
     borrows_receiver, dot_info, is_borrowable_op, let_mut_local, is_bare_rest, pat_subs,
-    for_hstmt_ex, for_hex_sub, body_runs, uses_stmts
+    for_hstmt_ex, for_hex_sub, for_hplace_sub, body_runs, uses_stmts
 };
 use paths::{Ax, path_uses, path_uses_handed, used_first, mentions};
 use borrows::{check_borrows};
@@ -245,13 +245,7 @@ fn reach_stmts(p: &Program, h: &Hir, ui: &UInfo, file: usize, ex0: usize, sp: HS
 }
 fn reach_place(p: &Program, h: &Hir, ui: &UInfo, file: usize, ex0: usize, e: usize, live: &mut Vec<Bool>, pl: &mut Vec<Bool>) {
     when(e >= ex0 and { e - ex0 < live.len() }) { live[e - ex0] = true; pl[e - ex0] = true };
-    match(h.ex[e]) {
-        HExpr::Local(_) => (), HExpr::Decl(_, _, _) => (), HExpr::Unresolved(_, _) => (),
-        HExpr::Field(b, _, _) => reach_place(p, h, ui, file, ex0, b, live, pl),
-        HExpr::Index(b, i) => reach_place(p, h, ui, file, ex0, b, live, pl); reach_expr(p, h, ui, file, ex0, i, live, pl),
-        HExpr::Deref(i, _) => reach_expr(p, h, ui, file, ex0, i, live, pl),
-        _ => reach_expr(p, h, ui, file, ex0, e, live, pl)
-    }
+    for_hplace_sub(h, e, { b => reach_place(p, h, ui, file, ex0, b, live, pl) }, { ex => reach_expr(p, h, ui, file, ex0, ex, live, pl) })
 }
 fn reach_expr(p: &Program, h: &Hir, ui: &UInfo, file: usize, ex0: usize, e: usize, live: &mut Vec<Bool>, pl: &mut Vec<Bool>) {
     when(e < ex0 or { e - ex0 >= live.len() } or { live[e - ex0] and { not(pl[e - ex0]) } }) { return((), @reach_expr) };
@@ -340,11 +334,8 @@ fn rooted_field(h: &Hir, x: usize, e: usize) -> Bool { match(h.ex[e]) { HExpr::F
 fn split_walk_place(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, e: usize, under: Bool, acc: &mut Vec<Bool>) {
     match(h.ex[e]) {
         HExpr::Local(v) => when(v == x and { not(under) }) { acc[1] = true },
-        HExpr::Decl(_, _, _) => (), HExpr::Unresolved(_, _) => (),
         HExpr::Field(b, _, _) => split_walk_place(p, h, ui, file, x, b, true, acc),
-        HExpr::Index(b, i) => split_walk_place(p, h, ui, file, x, b, false, acc); split_walk(p, h, ui, file, x, i, false, acc),
-        HExpr::Deref(i, _) => split_walk(p, h, ui, file, x, i, false, acc),
-        _ => split_walk(p, h, ui, file, x, e, under, acc)
+        _ => for_hplace_sub(h, e, { b => split_walk_place(p, h, ui, file, x, b, false, acc) }, { ex => split_walk(p, h, ui, file, x, ex, if(ex == e) { under } else { false }, acc) })
     }
 }
 fn split_walk(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, e: usize, under: Bool, acc: &mut Vec<Bool>) {
@@ -401,11 +392,8 @@ fn use_stmts(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, start: usi
 }
 fn use_place(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, e: usize, inside: Bool, mode: i64, in_defer: Bool, acc: &mut Vec<Bool>) {
     match(h.ex[e]) {
-        HExpr::Local(_) => (), HExpr::Decl(_, _, _) => (), HExpr::Unresolved(_, _) => (),
         HExpr::Field(b, _, _) => if(root_of(h, b) == x) { used(acc, 2, mode, in_defer) } else { use_place(p, h, ui, file, x, b, inside, mode, in_defer, acc) },
-        HExpr::Index(b, i) => use_place(p, h, ui, file, x, b, inside, mode, in_defer, acc); use_expr(p, h, ui, file, x, i, inside, mode, in_defer, acc),
-        HExpr::Deref(i, _) => use_expr(p, h, ui, file, x, i, inside, mode, in_defer, acc),
-        _ => use_expr(p, h, ui, file, x, e, inside, mode, in_defer, acc)
+        _ => for_hplace_sub(h, e, { b => use_place(p, h, ui, file, x, b, inside, mode, in_defer, acc) }, { ex => use_expr(p, h, ui, file, x, ex, inside, mode, in_defer, acc) })
     }
 }
 fn use_refp(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, target: usize, uniq: Bool, inside: Bool, mode: i64, in_defer: Bool, acc: &mut Vec<Bool>) {
@@ -448,11 +436,8 @@ fn after_stmts(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, start: u
 }
 fn after_place(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, e: usize, acc: &mut Vec<Bool>) {
     match(h.ex[e]) {
-        HExpr::Local(_) => (), HExpr::Decl(_, _, _) => (), HExpr::Unresolved(_, _) => (),
         HExpr::Field(b, _, _) => if(root_of(h, b) == x) { when(acc[0]) { acc[1] = true } } else { after_place(p, h, ui, file, x, b, acc) },
-        HExpr::Index(b, i) => after_place(p, h, ui, file, x, b, acc); after_expr(p, h, ui, file, x, i, acc),
-        HExpr::Deref(i, _) => after_expr(p, h, ui, file, x, i, acc),
-        _ => after_expr(p, h, ui, file, x, e, acc)
+        _ => for_hplace_sub(h, e, { b => after_place(p, h, ui, file, x, b, acc) }, { ex => after_expr(p, h, ui, file, x, ex, acc) })
     }
 }
 fn decl_named(p: &Program, h: &Hir, e: usize, name: &str) -> Bool { match(h.ex[e]) { HExpr::Decl(d, _, _) => p.decls[d].name.as_str() == name, _ => false } }

@@ -18,7 +18,7 @@ use crate::front::names::{
 use crate::front::names::model::{ftree};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, ensure_value_body,
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, ensure_value_body, any_hex_sub,
     borrow_mut, borrow_stars as hir_borrow_stars, BLK_PLAIN, BLK_LABEL, BLK_MOVE, CLO_ARMS
 };
 use crate::front::types::{Cx, check_library_item};
@@ -1951,29 +1951,6 @@ fn root_place_local(cx: &Cx, e: usize) -> Option<(usize, usize)> {
     }
 }
 
-fn any_hir_sub<FE, FS>(cx: &Cx, e: usize, on_e: FE, on_s: FS) -> Bool
-where FE: Fn<(usize,), Output = Bool>, FS: Fn<(HSpan,), Output = Bool>
-{
-    match(cx.hir.ex[e]) {
-        HExpr::Borrow(x, _) => on_e(x), HExpr::Deref(x, _) => on_e(x), HExpr::Unary(_, _, x) => on_e(x),
-        HExpr::Field(x, _, _) => on_e(x), HExpr::Is(x, _) => on_e(x), HExpr::Tail(x) => on_e(x),
-        HExpr::Move(x) => on_e(x), HExpr::Spread(x) => on_e(x),
-        HExpr::As(x, _) => x != HNONE and { on_e(x) },
-        HExpr::Binary(_, _, l, r) => on_e(l) or { on_e(r) }, HExpr::Index(b, i) => on_e(b) or { on_e(i) },
-        HExpr::Repeat(a, b) => (a != HNONE and { on_e(a) }) or { b != HNONE and { on_e(b) } },
-        HExpr::Call(c, sp, _) => on_e(c) or { any_of(sp.len) { i => on_e(cx.hir.ids[sp.start + i]) } },
-        HExpr::DotCall(r, _, _, sp, _) => on_e(r) or { any_of(sp.len) { i => on_e(cx.hir.ids[sp.start + i]) } },
-        HExpr::Tuple(sp) => any_of(sp.len) { i => on_e(cx.hir.ids[sp.start + i]) },
-        HExpr::Array(sp) => any_of(sp.len) { i => on_e(cx.hir.ids[sp.start + i]) },
-        HExpr::Qualified(_, _, _, sp, _) => any_of(sp.len) { i => on_e(cx.hir.ids[sp.start + i]) },
-        HExpr::Record(_, _, fsp, sp) => any_of(fsp.len) { i => on_e(cx.hir.rf[fsp.start + i].val) } or { sp != HNONE and { on_e(sp) } },
-        HExpr::Block(stmts, _, _) => on_s(stmts),
-        HExpr::Closure(cs, _, _) => any_of(cs.len) { i => on_s(cx.hir.cl[cx.hir.ids[cs.start + i]].stmts) },
-        HExpr::Handle(subj, cs) => on_e(subj) or { any_of(cs.len) { i => on_s(cx.hir.cl[cx.hir.ids[cs.start + i]].stmts) } },
-        _ => false
-    }
-}
-
 fn local_is_borrowed_expr(cx: &Cx, e: usize, lid: usize, ty_is_ref: Bool) -> Bool {
     let hit = match(cx.hir.ex[e]) {
         HExpr::Borrow(inner, flags) => hir_borrow_stars(flags) == 0 and { match(root_place_local(cx, inner)) { Some((l, d)) => l == lid and { not(ty_is_ref) or { d == 0 } }, None => false } },
@@ -1981,7 +1958,7 @@ fn local_is_borrowed_expr(cx: &Cx, e: usize, lid: usize, ty_is_ref: Bool) -> Boo
         HExpr::DotCall(recv, _, _, _, _) => not(ty_is_ref) and { match(root_place_local(cx, recv)) { Some((l, _)) => l == lid, None => false } },
         _ => false
     };
-    hit or { any_hir_sub(cx, e, { sub => local_is_borrowed_expr(cx, sub, lid, ty_is_ref) }, { ss => local_is_borrowed_stmts(cx, ss, 0, lid, ty_is_ref) }) }
+    hit or { any_hex_sub(&cx.hir, e, { sub => local_is_borrowed_expr(cx, sub, lid, ty_is_ref) }, { ss => local_is_borrowed_stmts(cx, ss, 0, lid, ty_is_ref) }) }
 }
 
 fn local_is_borrowed_stmts(cx: &Cx, stmts: HSpan, start: usize, lid: usize, ty_is_ref: Bool) -> Bool {
@@ -2028,7 +2005,7 @@ fn local_is_moved_expr(cx: &Cx, e: usize, lid: usize, in_place_ok: Bool) -> Bool
         HExpr::Borrow(inner, _) => local_is_moved_expr(cx, inner, lid, true),
         HExpr::Field(base, _, _) => local_is_moved_expr(cx, base, lid, in_place_ok),
         HExpr::Index(base, idx) => local_is_moved_expr(cx, base, lid, true) or { local_is_moved_expr(cx, idx, lid, false) },
-        _ => any_hir_sub(cx, e, { sub => local_is_moved_expr(cx, sub, lid, false) }, { ss => not(local_is_never_moved_stmts(cx, ss, 0, lid)) })
+        _ => any_hex_sub(&cx.hir, e, { sub => local_is_moved_expr(cx, sub, lid, false) }, { ss => not(local_is_never_moved_stmts(cx, ss, 0, lid)) })
     }
 }
 

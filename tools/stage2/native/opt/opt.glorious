@@ -9,11 +9,10 @@ use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, empty, push_tm};
 use crate::stage2::native::analysis::{
     NO, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
-    for_clauses, walk_anf, tm_next, tm_uses, head_uses, each_tm_var, atoms_of, at_is,
+    for_clauses, walk_anf, tm_next, tm_uses, head_uses, each_tm_var, at_is,
     same_laid, fn_size, named_at, cyclic_fns, refs, label_thunks_of, Effects
 };
 
-fn copy_v<T: Use<[0, *]>>(v: &Vec<T>) -> Vec<T> { let mut o = Vec::with_capacity(v.len()); for_n(v.len()) { i => Vec::push(&mut o, v[i]) }; o }
 fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span { let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() } }
 
 fn set_tm_next(t: Tm, b: usize) -> Tm {
@@ -131,8 +130,7 @@ pub fn top_served(p: &Program, direct: &HashMap<usize, usize>) -> TopServed {
         }
     };
     for_n(sites.len()) { k => let (f, ops, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(ops.len) { j => HashMap::remove(&mut out, &p.pairs[ops.start + j].0); () } } };
-    let mut kept: Vec<usize> = Vec::new();
-    for_n(ops_list.len()) { k => when(HashMap::contains_key(&out, &ops_list[k])) { Vec::push(&mut kept, ops_list[k]) } };
+    let kept = filter_map_n(ops_list.len()) { k => some_if(HashMap::contains_key(&out, &ops_list[k]), ops_list[k]) };
     TopServed { map: out, ops: kept }
 }
 
@@ -189,19 +187,18 @@ fn is_scalar_lay(p: &Program, l: usize) -> Bool {
     match(p.lays[l]) { Lay::Int(_, _) => true, Lay::Addr => true, Lay::Pointer => true, Lay::Boxed(_) => true, Lay::Held => true, _ => false }
 }
 
-fn args_match_core(p: &Program, lays: &Vec<Laid>, args: &Vec<Atom>, params: Span) -> Bool {
-    args.len() == params.len and {
+fn args_match_core(p: &Program, lays: &Vec<Laid>, args: Span, params: Span) -> Bool {
+    args.len == params.len and {
         all_of(params.len) { i =>
             let pl = p.laids[params.start + i];
-            match(args[i]) { Atom::Var(v) => v < lays.len() and { same_laid(lays[v], pl) }, Atom::Int(_) => is_scalar_lay(p, pl.lay) }
+            match(p.atoms[args.start + i]) { Atom::Var(v) => v < lays.len() and { same_laid(lays[v], pl) }, Atom::Int(_) => is_scalar_lay(p, pl.lay) }
         }
     }
 }
 
 fn spec_new_depth(st: &OptState, fun: usize, spec: &Vec<(usize, usize)>) -> usize {
-    let mut md = if(fun < st.spec_depth.len()) { st.spec_depth[fun] } else { 0 };
-    for_n(spec.len()) { i => let kf = spec[i].1; let dk = if(kf < st.spec_depth.len()) { st.spec_depth[kf] } else { 0 }; when(dk > md) { md = dk } };
-    md + 1
+    let base = if(fun < st.spec_depth.len()) { st.spec_depth[fun] } else { 0 };
+    fold_n(spec.len(), base) { md, i => let kf = spec[i].1; let dk = if(kf < st.spec_depth.len()) { st.spec_depth[kf] } else { 0 }; if(dk > md) { dk } else { md } } + 1
 }
 
 fn find_spec(st: &OptState, h: i64, fun: usize, spec: &Vec<(usize, usize)>) -> usize {
@@ -232,9 +229,7 @@ fn can_spec_fn(p: &Program, st: &OptState, fun: usize, spec: &Vec<(usize, usize)
 }
 
 fn spec_hash(fun: usize, spec: &Vec<(usize, usize)>) -> i64 {
-    let mut h = combine(fun as i64, spec.len() as i64);
-    for_n(spec.len()) { i => h = combine(combine(h, spec[i].0 as i64), spec[i].1 as i64) };
-    h
+    fold_n(spec.len(), combine(fun as i64, spec.len() as i64)) { h, i => combine(combine(h, spec[i].0 as i64), spec[i].1 as i64) }
 }
 fn spec_lookup(spec: &Vec<(usize, usize)>, pos: usize) -> usize { match(find_idx(spec.len()) { i => spec[i].0 == pos }) { Some(i) => spec[i].1, None => NO } }
 fn laid_or(p: &Program, sp: Span, i: usize) -> Laid { if(i < sp.len) { p.laids[sp.start + i] } else { Laid { lay: 0, size: 0, align: 1 } } }
@@ -248,7 +243,7 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
         let (depth, np, nc, new_fi) = (spec_new_depth(st, fun, spec), sg.params.len, sg.caps.len, p.fns.len());
         let prev = HashMap::get_or(&st.spec_ix, &h, NO);
         HashMap::insert(&mut st.spec_ix, h, st.specs.len());
-        Vec::push(&mut st.specs, (fun, copy_v(spec), new_fi)); Vec::push(&mut st.spec_next, prev);
+        Vec::push(&mut st.specs, (fun, map_n(spec.len()) { i => spec[i] }, new_fi)); Vec::push(&mut st.spec_next, prev);
         let (mut nparams, mut nattrs, mut pmap): (Vec<Laid>, Vec<String>, Vec<(usize, usize)>) = (Vec::new(), Vec::new(), Vec::with_capacity(np));
         for_n(np) { j =>
             let kf = spec_lookup(spec, j);
@@ -334,16 +329,16 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
 }
 
 fn emit_chain(p: &mut Program, steps: &Vec<Tm>, term: Tm) -> usize {
-    let (mut tid, mut k) = (push_tm(p, term), steps.len());
-    while({ k > 0 }) { k = k - 1; tid = push_tm(p, set_tm_next(steps[k], tid)) };
+    let mut tid = push_tm(p, term);
+    for_n_rev(steps.len()) { k => tid = push_tm(p, set_tm_next(steps[k], tid)) };
     tid
 }
 
 fn sub_a(sub: &Vec<usize>, a: Atom) -> Atom { match(a) { Atom::Var(v) => Atom::Var(if(v < sub.len()) { sub[v] } else { v }), Atom::Int(k) => Atom::Int(k) } }
 fn sub_sp(p: &mut Program, sub: &Vec<usize>, sp: Span) -> Span {
-    let mut o: Vec<Atom> = Vec::with_capacity(sp.len);
-    for_n(sp.len) { i => Vec::push(&mut o, sub_a(sub, p.atoms[sp.start + i])) };
-    push_span(&mut p.atoms, &o)
+    let start = p.atoms.len();
+    for_n(sp.len) { i => let a = sub_a(sub, p.atoms[sp.start + i]); Vec::push(&mut p.atoms, a) };
+    Span { start: start, len: sp.len }
 }
 
 fn remap_tm(p: &mut Program, t: usize, sub: &Vec<usize>) -> Tm {
@@ -372,7 +367,7 @@ fn remap_tm(p: &mut Program, t: usize, sub: &Vec<usize>) -> Tm {
 
 struct RewriteCtx {
     steps: Vec<Tm>, lays: Vec<Laid>, plain: Vec<Bool>,
-    known: HashMap<usize, (usize, Vec<Atom>)>, base: usize, changed: Bool, early_term: Option<Tm>
+    known: HashMap<usize, (usize, Span)>, base: usize, changed: Bool, early_term: Option<Tm>
 }
 
 fn rw_push(rw: &mut RewriteCtx, t: Tm, l: Laid, pl: Bool) -> usize {
@@ -381,18 +376,19 @@ fn rw_push(rw: &mut RewriteCtx, t: Tm, l: Laid, pl: Bool) -> usize {
 }
 fn rw_bind(rw: &mut RewriteCtx, a: Atom, l: Laid) -> usize { match(a) { Atom::Var(v) => v, Atom::Int(_) => rw_push(rw, Tm::Let(Rhs::Atom(a), 0), l, true) } }
 
-fn collect_spec_args(rw: &RewriteCtx, base_pos: usize, args: &Vec<Atom>, spec: &mut Vec<(usize, usize)>, flat: &mut Vec<Atom>) {
-    for_n(args.len()) { i =>
+fn collect_spec_args(p: &Program, rw: &RewriteCtx, base_pos: usize, args: Span, spec: &mut Vec<(usize, usize)>, flat: &mut Vec<Atom>) {
+    for_n(args.len) { i =>
+        let ai = p.atoms[args.start + i];
         let mut hit = false;
-        match(args[i]) {
-            Atom::Var(v) => when(HashMap::get(&rw.known, &v)) { kc => Vec::push(spec, (base_pos + i, kc.0)); for_n(kc.1.len()) { m => Vec::push(flat, kc.1[m]) }; hit = true },
+        match(ai) {
+            Atom::Var(v) => when(HashMap::get(&rw.known, &v)) { kc => Vec::push(spec, (base_pos + i, kc.0)); for_n(kc.1.len) { m => Vec::push(flat, p.atoms[kc.1.start + m]) }; hit = true },
             _ => ()
         };
-        when(not(hit)) { Vec::push(flat, args[i]) }
+        when(not(hit)) { Vec::push(flat, ai) }
     }
 }
 
-fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, gf: usize, fcaps: &Vec<Atom>, args: &Vec<Atom>,
+fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, gf: usize, fcaps: Span, args: Span,
                  is_tail: Bool, call_l: Laid, call_pl: Bool, id: usize) -> (Option<Tm>, usize) {
     match(sig_of(p, gf)) { None => (None, 0), Some(sg) =>
         let cl = clause_at(p, p.fns[gf], 0);
@@ -400,8 +396,8 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
         let (np, nc) = (sg.params.len, sg.caps.len);
         let orig_base = np + nc + bs.len();
         let mut sub = Vec::filled(orig_base, 0);
-        for_n(np) { j => sub[j] = rw_bind(rw, args[j], p.laids[sg.params.start + j]) };
-        for_n(nc) { k => sub[np + k] = rw_bind(rw, fcaps[k], p.laids[sg.caps.start + k]) };
+        for_n(np) { j => sub[j] = rw_bind(rw, p.atoms[args.start + j], p.laids[sg.params.start + j]) };
+        for_n(nc) { k => sub[np + k] = rw_bind(rw, p.atoms[fcaps.start + k], p.laids[sg.caps.start + k]) };
         for_n(bs.len()) { b => sub[np + nc + b] = sub[bs[b].v] };
         let (mut cur_t, mut cur_n, mut out_t, mut out_v, mut done) = (cl.body, orig_base, None, 0, false);
         while({ not(done) and { cur_t != NO } and { rw.early_term.is_none() } }) {
@@ -412,7 +408,7 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
                 else { match(rm) {
                     Tm::Ret(a) =>
                         let rv = rw_push(rw, Tm::Let(Rhs::Atom(a), 0), call_l, call_pl);
-                        match(a) { Atom::Var(av) => when(HashMap::get(&rw.known, &av)) { kc => let cp = (kc.0, copy_v(&kc.1)); HashMap::insert(&mut rw.known, rv, cp); () }, _ => () };
+                        match(a) { Atom::Var(av) => when(HashMap::get(&rw.known, &av)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, rv, cp); () }, _ => () };
                         out_v = rv,
                     Tm::Tail(tf, ta) => out_v = rw_step(p, st, dr, rw, Tm::Call(tf, ta, 0), call_l, call_pl, id),
                     Tm::HandleTail(hr, ops, cs, th) => out_v = rw_step(p, st, dr, rw, Tm::Handle(hr, ops, cs, th, 0), call_l, call_pl, id),
@@ -434,8 +430,8 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
 fn spec_handle_caps(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, hret: usize, ops: Span, caps: Span) -> Option<(usize, Span, Span)> {
     if(caps.len == 0 or { any_of(ops.len) { i => HashMap::contains_key(&dr.direct, &p.pairs[ops.start + i].1) } }) { None } else {
         match(sig_of(p, hret)) { None => None, Some(hsg) =>
-            let (cv, mut hspec, mut flat) = (atoms_of(p, caps), Vec::new(), Vec::new());
-            collect_spec_args(rw, hsg.params.len, &cv, &mut hspec, &mut flat);
+            let (mut hspec, mut flat) = (Vec::new(), Vec::new());
+            collect_spec_args(p, rw, hsg.params.len, caps, &mut hspec, &mut flat);
             if(hspec.len() == 0 or { not(can_spec_fn(p, st, hret, &hspec)) }) { None } else {
                 let (mut arm_specs, mut ok): (Vec<Vec<(usize, usize)>>, Bool) = (Vec::with_capacity(ops.len), true);
                 for_n(ops.len) { i => when(ok) {
@@ -443,14 +439,13 @@ fn spec_handle_caps(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Re
                     match(sig_of(p, arm)) {
                         None => ok = false,
                         Some(asg) =>
-                            let mut asp: Vec<(usize, usize)> = Vec::with_capacity(hspec.len());
-                            for_n(hspec.len()) { j => Vec::push(&mut asp, (asg.params.len + (hspec[j].0 - hsg.params.len), hspec[j].1)) };
+                            let asp = map_n(hspec.len()) { j => (asg.params.len + (hspec[j].0 - hsg.params.len), hspec[j].1) };
                             if(can_spec_fn(p, st, arm, &asp)) { Vec::push(&mut arm_specs, asp) } else { ok = false }
                     }
                 } };
                 if(not(ok)) { None } else {
-                    let (nhret, mut nops) = (specialize_fn(p, st, hret, &hspec), Vec::with_capacity(ops.len));
-                    for_n(ops.len) { i => let (o, arm) = p.pairs[ops.start + i]; Vec::push(&mut nops, (o, specialize_fn(p, st, arm, &arm_specs[i]))) };
+                    let nhret = specialize_fn(p, st, hret, &hspec);
+                    let nops = map_n(ops.len) { i => let (o, arm) = p.pairs[ops.start + i]; (o, specialize_fn(p, st, arm, &arm_specs[i])) };
                     rw.changed = true; Some((nhret, push_span(&mut p.pairs, &nops), push_span(&mut p.atoms, &flat)))
                 }
             }
@@ -458,12 +453,12 @@ fn spec_handle_caps(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Re
     }
 }
 
-fn try_spec_call(p: &mut Program, st: &mut OptState, rw: &mut RewriteCtx, cv: usize, gf: usize, fcaps: &Vec<Atom>, av: &Vec<Atom>) -> Option<(usize, Span)> {
+fn try_spec_call(p: &mut Program, st: &mut OptState, rw: &mut RewriteCtx, cv: usize, gf: usize, fcaps: Span, av: Span) -> Option<(usize, Span)> {
     let (mut spec, mut flat_a) = (Vec::new(), Vec::new());
-    collect_spec_args(rw, 0, av, &mut spec, &mut flat_a);
+    collect_spec_args(p, rw, 0, av, &mut spec, &mut flat_a);
     if(spec.len() > 0 and { can_spec_fn(p, st, gf, &spec) }) {
         let sf = specialize_fn(p, st, gf, &spec); rw.changed = true;
-        let sc = rw_push(rw, Tm::Let(Rhs::Closure(sf, push_span(&mut p.atoms, fcaps)), 0), rw.lays[cv], false);
+        let sc = rw_push(rw, Tm::Let(Rhs::Closure(sf, fcaps), 0), rw.lays[cv], false);
         Some((sc, push_span(&mut p.atoms, &flat_a)))
     } else { None }
 }
@@ -471,25 +466,25 @@ fn try_spec_call(p: &mut Program, st: &mut OptState, rw: &mut RewriteCtx, cv: us
 fn rw_step(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, t: Tm, l: Laid, pl: Bool, id: usize) -> usize {
     match(t) {
         Tm::Let(Rhs::Closure(fun, caps), _) =>
-            let (cv, mut spec, mut flat) = (atoms_of(p, caps), Vec::new(), Vec::new());
+            let (mut spec, mut flat) = (Vec::new(), Vec::new());
             let np = match(sig_of(p, fun)) { Some(s) => s.params.len, None => 0 };
-            collect_spec_args(rw, np, &cv, &mut spec, &mut flat);
-            let (f2, c2, cv2) = if(spec.len() > 0 and { can_spec_fn(p, st, fun, &spec) }) {
-                rw.changed = true; (specialize_fn(p, st, fun, &spec), push_span(&mut p.atoms, &flat), flat)
-            } else { (fun, caps, cv) };
+            collect_spec_args(p, rw, np, caps, &mut spec, &mut flat);
+            let (f2, c2) = if(spec.len() > 0 and { can_spec_fn(p, st, fun, &spec) }) {
+                rw.changed = true; (specialize_fn(p, st, fun, &spec), push_span(&mut p.atoms, &flat))
+            } else { (fun, caps) };
             let v = rw_push(rw, Tm::Let(Rhs::Closure(f2, c2), 0), l, pl);
-            HashMap::insert(&mut rw.known, v, (f2, cv2)); v,
+            HashMap::insert(&mut rw.known, v, (f2, c2)); v,
         Tm::Let(Rhs::Atom(Atom::Var(av)), _) =>
             let v = rw_push(rw, t, l, pl);
-            when(HashMap::get(&rw.known, &av)) { kc => let cp = (kc.0, copy_v(&kc.1)); HashMap::insert(&mut rw.known, v, cp); () }; v,
+            when(HashMap::get(&rw.known, &av)) { kc => let cp = *kc; HashMap::insert(&mut rw.known, v, cp); () }; v,
         Tm::Call(Atom::Var(cv), a, _) => match(HashMap::get(&rw.known, &cv)) {
             None => rw_push(rw, t, l, pl),
             Some(kcr) =>
-                let (gf, fcaps, av) = (kcr.0, copy_v(&kcr.1), atoms_of(p, a));
-                let sg_ok = match(sig_of(p, gf)) { Some(sg) => same_laid(sg.ret, l) and { args_match_core(p, &rw.lays, &av, sg.params) }, None => false };
+                let (gf, fcaps) = *kcr;
+                let sg_ok = match(sig_of(p, gf)) { Some(sg) => same_laid(sg.ret, l) and { args_match_core(p, &rw.lays, a, sg.params) }, None => false };
                 if(id < 6 and { sg_ok } and { can_inline_core(p, st, gf) }) {
-                    rw.changed = true; let (_, rv) = splice_inline(p, st, dr, rw, gf, &fcaps, &av, false, l, pl, id + 1); rv
-                } else { match(try_spec_call(p, st, rw, cv, gf, &fcaps, &av)) {
+                    rw.changed = true; let (_, rv) = splice_inline(p, st, dr, rw, gf, fcaps, a, false, l, pl, id + 1); rv
+                } else { match(try_spec_call(p, st, rw, cv, gf, fcaps, a)) {
                     Some((sc, fa)) => rw_push(rw, Tm::Call(Atom::Var(sc), fa, 0), l, pl),
                     None => rw_push(rw, t, l, pl)
                 } }
@@ -505,12 +500,12 @@ fn rw_tail(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx,
         Tm::Tail(Atom::Var(cv), a) => match(HashMap::get(&rw.known, &cv)) {
             None => t,
             Some(kcr) =>
-                let (gf, fcaps, av) = (kcr.0, copy_v(&kcr.1), atoms_of(p, a));
-                let sg_ok = match(sig_of(p, gf)) { Some(sg) => args_match_core(p, &rw.lays, &av, sg.params), None => false };
+                let (gf, fcaps) = *kcr;
+                let sg_ok = match(sig_of(p, gf)) { Some(sg) => args_match_core(p, &rw.lays, a, sg.params), None => false };
                 if(id < 6 and { sg_ok } and { can_inline_core(p, st, gf) }) {
-                    rw.changed = true; let (early, _) = splice_inline(p, st, dr, rw, gf, &fcaps, &av, true, Laid { lay: 0, size: 0, align: 1 }, false, id + 1);
+                    rw.changed = true; let (early, _) = splice_inline(p, st, dr, rw, gf, fcaps, a, true, Laid { lay: 0, size: 0, align: 1 }, false, id + 1);
                     match(early) { Some(t2) => t2, None => t }
-                } else { match(try_spec_call(p, st, rw, cv, gf, &fcaps, &av)) {
+                } else { match(try_spec_call(p, st, rw, cv, gf, fcaps, a)) {
                     Some((sc, fa)) => Tm::Tail(Atom::Var(sc), fa),
                     None => t
                 } }
@@ -522,10 +517,9 @@ fn rw_tail(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx,
 }
 
 fn compact_and_emit(p: &mut Program, base: usize, steps: &Vec<Tm>, lays: &Vec<Laid>, plain: &Vec<Bool>, term: Tm) -> (usize, Span, Span) {
-    let (n, mut used, mut keep, mut dropped, mut i) = (steps.len(), Vec::filled(base + steps.len(), false), Vec::filled(steps.len(), true), false, steps.len());
+    let (n, mut used, mut keep, mut dropped) = (steps.len(), Vec::filled(base + steps.len(), false), Vec::filled(steps.len(), true), false);
     each_tm_var(p, term) { v => mark_bool(&mut used, v) };
-    while({ i > 0 }) {
-        i = i - 1;
+    for_n_rev(steps.len()) { i =>
         let dead = not(get_bool(&used, base + i)) and { match(steps[i]) { Tm::Let(Rhs::Closure(_, _), _) => true, _ => false } };
         if(dead) { keep[i] = false; dropped = true } else { each_tm_var(p, steps[i]) { v => mark_bool(&mut used, v) } }
     };
@@ -574,8 +568,7 @@ fn seed_opt(p: &Program, st: &mut OptState, f: usize) {
 
 pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
     let (nf, named) = (p.fns.len(), named_at(p));
-    let mut was_once = Vec::with_capacity(nf);
-    for_n(nf) { i => Vec::push(&mut was_once, named[i] == 1) };
+    let was_once = map_n(nf) { i => named[i] == 1 };
     let mut st = OptState {
         was_once: was_once, cyclic: cyclic_fns(p), labels: label_thunks_of(p),
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),

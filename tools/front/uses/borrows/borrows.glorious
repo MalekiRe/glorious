@@ -49,9 +49,12 @@ fn bind_loans(cx: &Cx, bx: &mut Bx, xs: &Vec<usize>, loans: &Vec<usize>) {
     }
 }
 
+fn add_held(bx: &Bx, l: usize, out: &mut Vec<usize>) { when(HashMap::get(&bx.held, &l)) { v => add_all(out, v) } }
+fn held_has(bx: &Bx, l: usize, loan: usize) -> Bool { match(HashMap::get(&bx.held, &l)) { Some(v) => v.contains(&loan), None => false } }
+
 fn holder(p: &Program, cx: &Cx, bx: &Bx, loan: usize, later: &Vec<usize>) -> String {
-    match(find_idx(later.len()) { i => held_by(bx, later[i]).contains(&loan) }) {
-        Some(i) => String::from("`") + local_name(p, &cx.hir, later[i]).as_str() + "`",
+    match(find_idx(later.len()) { i => held_has(bx, later[i], loan) }) {
+        Some(i) => str_cat(("`", local_name(p, &cx.hir, later[i]), "`")),
         None => if(bx.temps.contains(&loan)) { String::from("a value this expression is still using") } else { String::new() }
     }
 }
@@ -66,7 +69,7 @@ fn use_cell(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, how: UseOp, field: usiz
             when(who.len() > 0) {
                 let kind = if(l.uniq) { "`&mut` reference" } else { "reference" };
                 let verb = match(how) { UseOp::Read => " is read while ", UseOp::Move => " is given away while ", UseOp::Write => " is assigned while ", UseOp::Share => " is borrowed while ", UseOp::Lend => " is borrowed with `&mut` while " };
-                refuse(bx, String::from("`") + local_name(p, &cx.hir, x).as_str() + "`" + verb + who.as_str() + " holds a " + kind + " to it")
+                refuse(bx, str_cat(("`", local_name(p, &cx.hir, x), "`", verb, &who, " holds a ", kind, " to it")))
             }
         }
     }
@@ -78,7 +81,7 @@ fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: 
         let meet = field == NONE or { l.field == NONE } or { l.field == field };
         when(l.parent == r and { l.uniq or { write } } and { meet } and { bx.said.len() == 0 }) {
             let who = holder(p, cx, bx, i, later);
-            when(who.len() > 0) { refuse(bx, String::from("`") + local_name(p, &cx.hir, r).as_str() + "` is used while " + who.as_str() + ", which borrows from it, is still in use") }
+            when(who.len() > 0) { refuse(bx, str_cat(("`", local_name(p, &cx.hir, r), "` is used while ", &who, ", which borrows from it, is still in use"))) }
         }
     }
 }
@@ -118,7 +121,7 @@ fn place_root(p: &Program, h: &Hir, bx: &mut Bx, e: usize) -> (usize, usize) {
 fn expr_ref(p: &Program, cx: &Cx, bx: &mut Bx, v: usize, uniq: Bool, later: &Vec<usize>) -> Vec<usize> {
     let mut out = Vec::new();
     when(bx.cells.contains(&v)) { use_cell(p, cx, bx, v, if(uniq) { UseOp::Lend } else { UseOp::Share }, NONE, later); Vec::push(&mut out, new_loan(bx, v, NONE, uniq, NONE)) };
-    add_all(&mut out, &held_by(bx, v)); out
+    add_held(bx, v, &mut out); out
 }
 
 fn expr_refp(p: &Program, cx: &Cx, ui: &UInfo, bx: &mut Bx, target: usize, mode: usize, ty_e: usize, later: &Vec<usize>) -> Vec<usize> {
@@ -163,7 +166,7 @@ fn expr(p: &Program, cx: &Cx, ui: &UInfo, bx: &mut Bx, e: usize, later: &Vec<usi
             let inner = if(root != NONE and { field != NONE } and { bx.cells.contains(&root) or { bx.refs.contains(&root) } }) {
                 let mut res = expr_place(p, cx, ui, bx, e, later);
                 if(bx.cells.contains(&root)) { use_cell(p, cx, bx, root, UseOp::Read, field, later) } else { use_through(p, cx, bx, root, false, field, later) };
-                add_all(&mut res, &held_by(bx, root)); res
+                add_held(bx, root, &mut res); res
             } else { expr(p, cx, ui, bx, base, later) };
             if(holds_refs(cx, hir_ty(h, e), 0)) { inner } else { Vec::new() },
         ExShape::Deref(inner) => let res = expr(p, cx, ui, bx, inner, later); if(holds_refs(cx, hir_ty(h, e), 0)) { res } else { Vec::new() },
