@@ -32,13 +32,16 @@ pub struct UErr { pub file: usize, pub stmt: usize, pub within: String, pub mess
 enum TyProp { Once, Must, HasDrop, HoldsSelf }
 impl Use<[0, *]> for TyProp {}
 
-fn with_visiting<R, F, e: EffectRow>(visiting: &mut Vec<usize>, decl: usize, body: F) -> R / {| e}
-where F: Fn<(&mut Vec<usize>,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
-{ Vec::push(visiting, decl); let out = body(visiting); Vec::pop(visiting); out }
+effect UseDiag {
+    use_err(stmt: usize, msg: String) -> (),
+    use_late(stmt: usize, msg: String) -> (),
+    use_unrun(stmt: usize, msg: String) -> (),
+    use_main_late(msg: String) -> ()
+}
 
 pub struct Ux {
     pub errors: Vec<UErr>, pub drops: Vec<usize>, pub any_number: Vec<usize>, pub once: Vec<usize>, pub must: Vec<usize>,
-    pub ctors: HashMap<usize, Vec<usize>>, pub ops: Ops, pub exact: Vec<usize>, pub order: usize, pub late: Vec<UErr>, pub unrun: Vec<UErr>
+    pub ctors: HashMap<usize, Vec<usize>>, pub ops: Ops, pub exact: Vec<usize>
 }
 
 // ---------------------------------------------------------------- what types say
@@ -50,7 +53,7 @@ fn hir_ty(h: &Hir, e: usize) -> usize { if(e != HNONE and { e < h.ex_ty.len() })
 fn new_ux(p: &Program, cx: &mut Cx) -> Ux {
     let mut ux = Ux {
         errors: Vec::new(), drops: Vec::new(), any_number: Vec::new(), once: Vec::new(), must: Vec::new(),
-        ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new(), order: 0, late: Vec::new(), unrun: Vec::new()
+        ctors: HashMap::new(), ops: Ops { back: Vec::new() }, exact: Vec::new()
     };
     for_n(p.decls.len()) { d =>
         let k = p.decls[d].kind;
@@ -108,7 +111,7 @@ pub fn destroys(p: &Program, cx: &mut Cx, ux: &Ux, t: usize, visiting: &mut Vec<
         else {
             let args = parts(&cx.s, x); let any_arg = any_of(args.len()) { i => destroys(p, cx, ux, args[i], visiting) };
             if(any_arg or { decl == NONE }) { any_arg } else if(visiting.contains(&decl)) { true }
-            else { with_visiting(visiting, decl) { visiting => let cs = ctors_of(ux, decl); any_of(cs.len()) { j => let fs = ctor_fields_at(p, cx, cs[j], &args); any_of(fs.len()) { i2 => destroys(p, cx, ux, fs[i2], visiting) } } } }
+            else { with_push(visiting, decl) { visiting => let cs = ctors_of(ux, decl); any_of(cs.len()) { j => let fs = ctor_fields_at(p, cx, cs[j], &args); any_of(fs.len()) { i2 => destroys(p, cx, ux, fs[i2], visiting) } } } }
         }
     }
 }
@@ -129,7 +132,7 @@ fn compared_by_ref(p: &Program, cx: &mut Cx, ux: &Ux, t: usize) -> Bool { open_i
 fn is_ref(cx: &Cx, t: usize) -> Bool { t != NONE and { cx.s.nodes[find(&cx.s, t)].k == T_REF } }
 fn is_fn(cx: &Cx, t: usize) -> Bool { t != NONE and { cx.s.nodes[find(&cx.s, t)].k == T_FN } }
 fn local_ty(cx: &Cx, l: usize) -> usize { HashMap::get_or(&cx.locals, &l, NONE) }
-fn place_text(p: &Program, file: usize, at: usize) -> String { let (l, c) = Tree::line_col_at(&p.files[file].tree, at); l.to_string() + ":" + c.to_string().as_str() }
+fn place_text(p: &Program, file: usize, at: usize) -> String { let (l, c) = Tree::line_col_at(&p.files[file].tree, at); str_cat((l, ":", c)) }
 
 fn bare(x: &str) -> String {
     let b = x.as_bytes(); let (mut start, mut end) = (0, b.len());
@@ -150,12 +153,12 @@ fn walk_ty(p: &Program, cx: &mut Cx, ux: &Ux, t: usize, what: TyProp, visiting: 
         else {
             let args = parts(&cx.s, x); let found = walk_list(p, cx, ux, &args, what, visiting);
             if(found.len() > 0 or { decl == NONE } or { visiting.contains(&decl) }) { found }
-            else { with_visiting(visiting, decl) { visiting => let cs = ctors_of(ux, decl); let (mut out, mut j) = (String::new(), 0); while({ out.len() == 0 and { j < cs.len() } }) { out = walk_list(p, cx, ux, &ctor_fields_at(p, cx, cs[j], &args), what, visiting); j = j + 1 }; out } }
+            else { with_push(visiting, decl) { visiting => let cs = ctors_of(ux, decl); find_map_n(cs.len()) { j => let r = walk_list(p, cx, ux, &ctor_fields_at(p, cx, cs[j], &args), what, visiting); some_if(r.len() > 0, r) } else { String::new() } } }
         }
     }
 }
 fn walk_list(p: &Program, cx: &mut Cx, ux: &Ux, ts: &Vec<usize>, what: TyProp, visiting: &mut Vec<usize>) -> String {
-    let (mut found, mut i) = (String::new(), 0); while({ found.len() == 0 and { i < ts.len() } }) { found = walk_ty(p, cx, ux, ts[i], what, visiting); i = i + 1 }; found
+    find_map_n(ts.len()) { i => let r = walk_ty(p, cx, ux, ts[i], what, visiting); some_if(r.len() > 0, r) } else { String::new() }
 }
 fn holds_itself(p: &Program, cx: &mut Cx, ux: &Ux, decl: usize, x: usize) -> Bool {
     let (args, cs, mut seen) = (parts(&cx.s, x), ctors_of(ux, decl), Vec::new());
@@ -175,27 +178,24 @@ fn first_of(p: &Program, cx: &mut Cx, ux: &Ux, t: usize, what: TyProp) -> String
 
 fn once_said(p: &Program, cx: &mut Cx, ux: &Ux, t: usize, held: Bool) -> String {
     let once = first_of(p, cx, ux, t, TyProp::Once);
-    if(once.len() > 0) { String::from("a `") + once.as_str() + "` can be used only once" }
+    if(once.len() > 0) { str_cat(("a `", &once, "` can be used only once")) }
     else {
         let own = first_of(p, cx, ux, t, TyProp::HoldsSelf);
-        if(own.len() > 0) { String::from("a `") + own.as_str() + "` holds a `" + own.as_str() + "` of its own, so it can be used only once: `clone` it to use it again" }
-        else { let dr = first_of(p, cx, ux, t, TyProp::HasDrop); if(dr.len() > 0) { String::from("a `") + dr.as_str() + "` has a `drop`, which would then run once for each" } else if(held) { String::from("a value that holds a resumption can be used only once") } else { String::new() } }
+        if(own.len() > 0) { str_cat(("a `", &own, "` holds a `", &own, "` of its own, so it can be used only once: `clone` it to use it again")) }
+        else { let dr = first_of(p, cx, ux, t, TyProp::HasDrop); if(dr.len() > 0) { str_cat(("a `", &dr, "` has a `drop`, which would then run once for each")) } else if(held) { String::from("a value that holds a resumption can be used only once") } else { String::new() } }
     }
 }
 
-fn push_err(dst: &mut Vec<UErr>, order: usize, file: usize, stmt: usize, name: &str, message: String) { Vec::push(dst, UErr { file: file, stmt: stmt, within: String::from("in `") + name + "`: ", message: message, order: order }) }
-fn refuse(ux: &mut Ux, file: usize, stmt: usize, name: &str, msg: String) { let o = ux.order; push_err(&mut ux.errors, o, file, stmt, name, msg) }
-fn refuse_late(ux: &mut Ux, file: usize, stmt: usize, name: &str, msg: String) { let o = ux.order; push_err(&mut ux.late, o, file, stmt, name, msg) }
-fn refuse_wild_must(p: &Program, cx: &mut Cx, ux: &mut Ux, file: usize, stmt: usize, name: &str, ty: usize) { when(ty != NONE) { let m = first_of(p, cx, ux, ty, TyProp::Must); when(m.len() > 0) { refuse_late(ux, file, stmt, name, String::from("`_` lets go of a value, but a `") + m.as_str() + "` has to be used") } } }
+fn refuse_wild_must(p: &Program, cx: &mut Cx, ux: &Ux, stmt: usize, ty: usize) / {UseDiag} { when(ty != NONE) { let m = first_of(p, cx, ux, ty, TyProp::Must); when(m.len() > 0) { use_late(stmt, str_cat(("`_` lets go of a value, but a `", &m, "` has to be used"))) } } }
 
-fn left_behind(p: &Program, cx: &mut Cx, ux: &mut Ux, file: usize, stmt: usize, name: &str, t: usize) {
+fn left_behind(p: &Program, cx: &mut Cx, ux: &Ux, stmt: usize, t: usize) / {UseDiag} {
     let d3 = first_of(p, cx, ux, t, TyProp::HasDrop); let dn = if(d3.len() > 0) { d3 } else { first_of(p, cx, ux, t, TyProp::HoldsSelf) };
-    when(dn.len() > 0) { let o = ux.order; push_err(&mut ux.unrun, o, file, stmt, name, String::from("taking one field of a value lets go of the rest, and here nothing would run the `drop` of a `") + dn.as_str() + "` in it: take the value apart with a pattern, which destroys what it does not name") }
+    when(dn.len() > 0) { use_unrun(stmt, str_cat(("taking one field of a value lets go of the rest, and here nothing would run the `drop` of a `", &dn, "` in it: take the value apart with a pattern, which destroys what it does not name"))) }
 }
-fn check_other_fields(p: &Program, cx: &mut Cx, ux: &mut Ux, file: usize, at: usize, name: &str, fts: &Vec<usize>, idx: usize) {
+fn check_other_fields(p: &Program, cx: &mut Cx, ux: &Ux, at: usize, fts: &Vec<usize>, idx: usize) / {UseDiag} {
     for_n(fts.len()) { i => when(i != idx) {
-        let m = first_of(p, cx, ux, fts[i], TyProp::Must); when(m.len() > 0) { refuse_late(ux, file, at, name, String::from("taking one field of a value lets go of the rest, but a `") + m.as_str() + "` has to be used") };
-        left_behind(p, cx, ux, file, at, name, fts[i])
+        let m = first_of(p, cx, ux, fts[i], TyProp::Must); when(m.len() > 0) { use_late(at, str_cat(("taking one field of a value lets go of the rest, but a `", &m, "` has to be used"))) };
+        left_behind(p, cx, ux, at, fts[i])
     } }
 }
 
@@ -537,48 +537,45 @@ fn copied_plain(p: &Program, cx: &mut Cx, ux: &Ux, t: usize) -> Bool {
     not(open_in(cx, t, true, 0)) and { not(is_fn(cx, t)) } and { first_of(p, cx, ux, t, TyProp::Once).len() == 0 } and { first_of(p, cx, ux, t, TyProp::HasDrop).len() == 0 }
 }
 
-fn check_wild_seq(p: &Program, cx: &mut Cx, ux: &mut Ux, file: usize, sp: HSpan, pts: &Vec<usize>, check_rest_only: Bool, stmt: usize, name: &str) {
+fn check_wild_seq(p: &Program, cx: &mut Cx, ux: &Ux, t: &Tree, sp: HSpan, pts: &Vec<usize>, check_rest_only: Bool, stmt: usize) / {UseDiag} {
     let (mut subs, mut before, mut has_rest) = (Vec::new(), 0, false);
     for_n(sp.len) { i => let q = cx.hir.ids[sp.start + i]; if(is_bare_rest(&cx.hir, q)) { when(not(has_rest)) { before = subs.len(); has_rest = true } } else { Vec::push(&mut subs, q) } };
     when(not(has_rest)) { before = subs.len() };
     let after = subs.len() - before;
-    for_n(before) { i => check_wild_pat(p, cx, ux, file, subs[i], if(i < pts.len()) { pts[i] } else { NONE }, stmt, name) };
+    for_n(before) { i => check_wild_pat(p, cx, ux, t, subs[i], if(i < pts.len()) { pts[i] } else { NONE }, stmt) };
     when(if(check_rest_only) { has_rest and { pts.len() > subs.len() } } else { before < subs.len() or { pts.len() > subs.len() } }) {
         let skip_end = if(pts.len() >= after) { pts.len() - after } else { before };
-        for_range(before, skip_end) { s => refuse_wild_must(p, cx, ux, file, stmt, name, pts[s]) }
+        for_range(before, skip_end) { s => refuse_wild_must(p, cx, ux, stmt, pts[s]) }
     };
-    for_n(after) { i => let pi = if(pts.len() >= after) { pts.len() - after + i } else { before + i }; check_wild_pat(p, cx, ux, file, subs[before + i], if(pi < pts.len()) { pts[pi] } else { NONE }, stmt, name) }
+    for_n(after) { i => let pi = if(pts.len() >= after) { pts.len() - after + i } else { before + i }; check_wild_pat(p, cx, ux, t, subs[before + i], if(pi < pts.len()) { pts[pi] } else { NONE }, stmt) }
 }
 
-fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &mut Ux, file: usize, q: usize, pt0: usize, stmt: usize, name: &str) {
+fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &Ux, t: &Tree, q: usize, pt0: usize, stmt: usize) / {UseDiag} {
     let pat = cx.hir.pt[q];
     let deref_ok = match(pat) { HPat::Wild => false, HPat::Bind(_, _, _) => false, HPat::Ref(_, _) => false, HPat::Rest(_, _, _) => false, _ => true };
     let pt = if(pt0 != NONE and { deref_ok } and { is_ref(cx, pt0) }) { kid(&cx.s, find(&cx.s, pt0), 0) } else { pt0 };
     match(pat) {
-        HPat::Wild => refuse_wild_must(p, cx, ux, file, stmt, name, pt),
-        HPat::Rest(inner, lid, _) => if(inner != HNONE) { check_wild_pat(p, cx, ux, file, inner, pt, stmt, name) } else when(lid == HNONE) { refuse_wild_must(p, cx, ux, file, stmt, name, pt) },
-        HPat::Ref(inner, _) => check_wild_pat(p, cx, ux, file, inner, if(pt != NONE and { is_ref(cx, pt) }) { kid(&cx.s, find(&cx.s, pt), 0) } else { pt }, stmt, name),
-        HPat::Tuple(sp, _) => let ps = if(pt != NONE and { cx.s.nodes[find(&cx.s, pt)].k == T_TUPLE }) { parts(&cx.s, find(&cx.s, pt)) } else { Vec::new() }; check_wild_seq(p, cx, ux, file, sp, &ps, false, stmt, name),
+        HPat::Wild => refuse_wild_must(p, cx, ux, stmt, pt),
+        HPat::Rest(inner, lid, _) => if(inner != HNONE) { check_wild_pat(p, cx, ux, t, inner, pt, stmt) } else when(lid == HNONE) { refuse_wild_must(p, cx, ux, stmt, pt) },
+        HPat::Ref(inner, _) => check_wild_pat(p, cx, ux, t, inner, if(pt != NONE and { is_ref(cx, pt) }) { kid(&cx.s, find(&cx.s, pt), 0) } else { pt }, stmt),
+        HPat::Tuple(sp, _) => let ps = if(pt != NONE and { cx.s.nodes[find(&cx.s, pt)].k == T_TUPLE }) { parts(&cx.s, find(&cx.s, pt)) } else { Vec::new() }; check_wild_seq(p, cx, ux, t, sp, &ps, false, stmt),
         HPat::Ctor(d, _, sp, _) => when(d != HNONE and { p.decls[d].kind == K_CTOR }) {
             let fts = if(pt != NONE) { let pr = find(&cx.s, pt); let args = if(cx.s.nodes[pr].k == T_CON) { parts(&cx.s, pr) } else { Vec::new() }; ctor_fields_at(p, cx, d, &args) } else { Vec::new() };
-            check_wild_seq(p, cx, ux, file, sp, &fts, true, stmt, name)
+            check_wild_seq(p, cx, ux, t, sp, &fts, true, stmt)
         },
         HPat::Record(d, _, fsp, has_rest) => when(d != HNONE and { p.decls[d].kind == K_CTOR }) {
-            let t = ftree(p, file);
             let fts = if(pt != NONE) { let pr = find(&cx.s, pt); let args = if(cx.s.nodes[pr].k == T_CON) { parts(&cx.s, pr) } else { Vec::new() }; ctor_fields_at(p, cx, d, &args) } else { Vec::new() };
             let (fnames, mut matched) = (&p.decls[d].fields, Vec::new());
             for_n(fsp.len) { i =>
                 let rf = cx.hir.rf[fsp.start + i]; let fi = field_idx_by_tok(t, rf.name_tok, fnames); when(fi != NONE) { Vec::push(&mut matched, fi) };
-                check_wild_pat(p, cx, ux, file, rf.val, if(fi != NONE and { fi < fts.len() }) { fts[fi] } else { NONE }, stmt, name)
+                check_wild_pat(p, cx, ux, t, rf.val, if(fi != NONE and { fi < fts.len() }) { fts[fi] } else { NONE }, stmt)
             };
-            when(has_rest) { for_n(fts.len()) { j => when(not(matched.contains(&j))) { refuse_wild_must(p, cx, ux, file, stmt, name, fts[j]) } } }
+            when(has_rest) { for_n(fts.len()) { j => when(not(matched.contains(&j))) { refuse_wild_must(p, cx, ux, stmt, fts[j]) } } }
         }, _ => ()
     }
 }
 
-fn drain_errs(src: &mut Vec<UErr>, dst: &mut Vec<UErr>) { while({ src.len() > 0 }) { when(Vec::remove(src, 0)) { e => Vec::push(dst, e) } } }
-
-fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi: usize, name: &str, quiet_fn: Bool, impl_idx: usize) {
+fn analyze_fn(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, ax: &mut Ax, bi: usize, name: &str, quiet_fn: Bool, impl_idx: usize) / {UseDiag} {
     let hb = cx.hir.bodies[bi]; let (file, t, ex0, cl0) = (hb.file, ftree(p, hb.file), hb.ex_start, hb.cl_start);
     let (live, pl) = reached(p, &cx.hir, ui, bi);
     populate_sure(p, cx, ui, bi, &live, ax, quiet_fn);
@@ -618,12 +615,12 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
                         when(not(shown.as_str().starts_with("%")) and { is_mut } and { kept }) {
                             let must = first_of(p, cx, ux, local_ty(cx, x), TyProp::Must);
                             when(must.len() > 0 and { not(i + 1 < sp.len and { match(cx.hir.st[cx.hir.ids[sp.start + i + 1]]) { HStmt::Defer(_) => true, _ => false } }) }) {
-                                refuse_late(ux, file, s0, name, String::from("the mutable variable `") + shown.as_str() + "` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `" + must.as_str() + "` has to be used")
+                                use_late(s0, str_cat(("the mutable variable `", &shown, "` lets go of what it holds when its block ends (a `defer` straight after it can take that out with `replace`), but a `", &must, "` has to be used")))
                             }
                         }
                     }
                 };
-                when(not(is_mut)) { let et = hir_ty(&cx.hir, init_e); match(cx.hir.pt[pat]) { HPat::Wild => refuse_wild_must(p, cx, ux, file, s0, name, et), HPat::Bind(_, _, _) => (), _ => check_wild_pat(p, cx, ux, file, pat, et, s0, name) } }
+                when(not(is_mut)) { let et = hir_ty(&cx.hir, init_e); match(cx.hir.pt[pat]) { HPat::Wild => refuse_wild_must(p, cx, ux, s0, et), HPat::Bind(_, _, _) => (), _ => check_wild_pat(p, cx, ux, t, pat, et, s0) } }
             },
             HStmt::Assign(lhs, rhs, op_tok, _) =>
                 let tt0 = hir_ty(&cx.hir, lhs); let (is_loc, lv) = match(cx.hir.ex[lhs]) { HExpr::Local(v) => (true, v), _ => (false, NONE) };
@@ -632,12 +629,12 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
                 let moved = is_loc and { needs_destroying(p, cx, ux, tt) } and { let u = name_use(p, &cx.hir, ui, file, lv, sp.start, i, 0); u[3] or { u[4] } };
                 let written = match(cx.hir.ex[lhs]) { HExpr::Local(_) => true, HExpr::Deref(_, _) => true, HExpr::Field(_, _, _) => true, HExpr::Index(_, _) => true, _ => false };
                 when(written and { not(refill) } and { not(moved) }) { let must = first_of(p, cx, ux, tt, TyProp::Must); when(must.len() > 0) {
-                    let who = if(is_loc) { String::from("assigning to `") + local_name(p, &cx.hir, lv).as_str() + "`" } else { String::from("assigning here") };
-                    refuse_late(ux, file, s0, name, who + " lets go of what it holds (`replace` takes it out instead), but a `" + must.as_str() + "` has to be used")
+                    let who = if(is_loc) { str_cat(("assigning to `", local_name(p, &cx.hir, lv), "`")) } else { String::from("assigning here") };
+                    use_late(s0, str_cat((&who, " lets go of what it holds (`replace` takes it out instead), but a `", &must, "` has to be used")))
                 } },
             HStmt::Expr(ex, has_semi) => when(has_semi) {
                 let et = hir_ty(&cx.hir, ex); let must = first_of(p, cx, ux, et, TyProp::Must);
-                when(must.len() > 0 and { not(match(cx.hir.ex[ex]) { HExpr::Local(_) => is_fn(cx, et), _ => false }) }) { refuse(ux, file, s0, name, String::from("the value of a statement is let go, but a `") + must.as_str() + "` has to be used") }
+                when(must.len() > 0 and { not(match(cx.hir.ex[ex]) { HExpr::Local(_) => is_fn(cx, et), _ => false }) }) { use_err(s0, str_cat(("the value of a statement is let go, but a `", &must, "` has to be used"))) }
             }, _ => ()
         }
     } };
@@ -649,14 +646,14 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
             let (reads, whole) = parts_read(p, &cx.hir, bi, &live, &pl, x, field_names(p, cx, ux, xt));
             let fts = field_types(p, cx, ux, xt); let apart = reads.len() > 0 and { not(whole) };
             if(apart) {
-                let mut taken = Vec::with_capacity(reads.len()); for_n(reads.len()) { q => Vec::push(&mut taken, reads[q].0) };
+                let taken = map_n(reads.len()) { q => reads[q].0 };
                 let first_stmt = HashMap::get_or(&stmt_at, &reads[0].1, bd.stmt); let (_, xr) = chase(cx, xt);
                 let own_drop = cx.s.nodes[xr].k == T_CON and { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; hd != NONE and { ux.drops.contains(&hd) } };
                 when(not(own_drop and { all_of(taken.len()) { q => taken[q] < fts.len() and { copied_plain(p, cx, ux, fts[taken[q]]) } } })) {
-                    when(own_drop) { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; when(p.decls[hd].home != hb.module) { let tn = bare(cx.s.heads[cx.s.nodes[xr].h].name.as_str()); refuse_late(ux, file, first_stmt, name, String::from("`") + tn.as_str() + "` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it") } };
+                    when(own_drop) { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; when(p.decls[hd].home != hb.module) { let tn = bare(cx.s.heads[cx.s.nodes[xr].h].name.as_str()); use_late(first_stmt, str_cat(("`", &tn, "` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it"))) } };
                     for_n(fts.len()) { i => when(not(taken.contains(&i))) {
-                        let m = first_of(p, cx, ux, fts[i], TyProp::Must); when(m.len() > 0) { refuse_late(ux, file, first_stmt, name, String::from("taking one field of a value lets go of the rest, but a `") + m.as_str() + "` has to be used") };
-                        when(site == NONE) { left_behind(p, cx, ux, file, first_stmt, name, fts[i]) }
+                        let m = first_of(p, cx, ux, fts[i], TyProp::Must); when(m.len() > 0) { use_late(first_stmt, str_cat(("taking one field of a value lets go of the rest, but a `", &m, "` has to be used"))) };
+                        when(site == NONE) { left_behind(p, cx, ux, first_stmt, fts[i]) }
                     } }
                 }
             } else when(reads.len() > 0 and { not(bd.mutable) }) {
@@ -666,7 +663,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
                     let top_ty = if(top != e0) { hir_ty(&cx.hir, top) } else { NONE };
                     (idx < fts.len() and { copied_plain(p, cx, ux, fts[idx]) }) or { top_ty != NONE and { copied_plain(p, cx, ux, top_ty) } }
                 };
-                when(not(copied)) { for_n(reads.len()) { q => let (idx, e) = reads[q]; check_other_fields(p, cx, ux, file, HashMap::get_or(&stmt_at, &e, bd.stmt), name, &fts, idx) } }
+                when(not(copied)) { for_n(reads.len()) { q => let (idx, e) = reads[q]; check_other_fields(p, cx, ux, HashMap::get_or(&stmt_at, &e, bd.stmt), &fts, idx) } }
             };
             when(not(apart)) {
                 let held = res.contains(&x) or { let me = HashMap::get_or(&made, &x, NONE); me != NONE and { let mut ms = Vec::new(); mentions(&cx.hir, me, &mut ms); any_of(ms.len()) { q => res.contains(&ms[q]) } } };
@@ -675,15 +672,15 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
                     when(why.len() > 0) {
                         let dropped = first_of(p, cx, ux, xt, TyProp::HasDrop).len() > 0 or { first_of(p, cx, ux, xt, TyProp::HoldsSelf).len() > 0 } or { first_of(p, cx, ux, xt, TyProp::Once).len() > 0 };
                         match(if(dropped) { path_uses_handed(p, &cx.hir, ui, ax, bi, x, bd.start, bd.len, false) } else { path_uses(p, &cx.hir, ui, ax, bi, x, bd.start, bd.len, false) }) {
-                            Some(m) => when(m >= 2) { refuse(ux, file, bd.stmt, name, String::from("`") + shown.as_str() + "` is used more than once, but " + why.as_str()) },
-                            None => refuse(ux, file, bd.stmt, name, String::from("`") + shown.as_str() + "` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`), but " + why.as_str())
+                            Some(m) => when(m >= 2) { use_err(bd.stmt, str_cat(("`", &shown, "` is used more than once, but ", &why))) },
+                            None => use_err(bd.stmt, str_cat(("`", &shown, "` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`), but ", &why)))
                         }
                     }
                 };
-                let must = if(res_exact.contains(&x)) { String::from("a resumption of an operation declared `[1, 1]`") } else { let m = first_of(p, cx, ux, xt, TyProp::Must); if(m.len() > 0) { String::from("a `") + m.as_str() + "`" } else { m } };
+                let must = if(res_exact.contains(&x)) { String::from("a resumption of an operation declared `[1, 1]`") } else { let m = first_of(p, cx, ux, xt, TyProp::Must); if(m.len() > 0) { str_cat(("a `", &m, "`")) } else { m } };
                 when(must.len() > 0 and { not(bd.kept) }) {
                     let unused = n == 0 or { not(used_first(p, &cx.hir, ui, ax, bi, x, bd.start, bd.len)) and { match(path_uses(p, &cx.hir, ui, ax, bi, x, bd.start, bd.len, true)) { Some(m) => m == 0, None => true } } };
-                    when(unused) { refuse_late(ux, file, bd.stmt, name, String::from("`") + shown.as_str() + "` is not used on every path, but " + must.as_str() + " has to be used") }
+                    when(unused) { use_late(bd.stmt, str_cat(("`", &shown, "` is not used on every path, but ", &must, " has to be used"))) }
                 }
             }
         }
@@ -692,22 +689,22 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
         let cl = cx.hir.cl[hb.root];
         let sig = if(impl_idx != NONE) { impl_fn_sig(p, cx, impl_idx) } else if(hb.decl != NONE and { hb.decl != HNONE }) { fn_sig(p, cx, hb.decl) } else { Sig { ty: NONE, gstart: 0, glen: 0, bstart: 0, blen: 0, ok: false, self_ty: NONE } };
         when(sig.ok) { let fx = find(&cx.s, sig.ty); when(cx.s.nodes[fx].k == T_FN) {
-            let ps = fn_params(&cx.s, fx); for_n(cl.pats.len) { j => check_wild_pat(p, cx, ux, file, cx.hir.ids[cl.pats.start + j], if(j < ps.len()) { ps[j] } else { NONE }, NONE, name) };
-            when(impl_idx == NONE and { name == "main" }) { let m = first_of(p, cx, ux, fn_ret(&cx.s, fx), TyProp::Must); when(m.len() > 0) { let o = ux.order; Vec::push(&mut ux.late, UErr { file: file, stmt: NONE, within: String::new(), message: String::from("the result of `main` is let go when the program ends, but a `") + m.as_str() + "` has to be used", order: o }) } }
+            let ps = fn_params(&cx.s, fx); for_n(cl.pats.len) { j => check_wild_pat(p, cx, ux, t, cx.hir.ids[cl.pats.start + j], if(j < ps.len()) { ps[j] } else { NONE }, NONE) };
+            when(impl_idx == NONE and { name == "main" }) { let m = first_of(p, cx, ux, fn_ret(&cx.s, fx), TyProp::Must); when(m.len() > 0) { use_main_late(str_cat(("the result of `main` is let go when the program ends, but a `", &m, "` has to be used"))) } }
         } }
     };
     for_range(hb.ex_start, hb.ex_end) { k => when(live[k - ex0]) { match(cx.hir.ex[k]) {
         HExpr::Closure(cs, _, _) =>
             let ct = hir_ty(&cx.hir, k); let ps = if(ct != NONE and { cx.s.nodes[find(&cx.s, ct)].k == T_FN }) { fn_params(&cx.s, find(&cx.s, ct)) } else { Vec::new() };
-            for_n(cs.len) { ci => let cidx = cx.hir.ids[cs.start + ci]; let cl = cx.hir.cl[cidx]; let stmt = if(at_of[cidx - cl0] == NONE) { NONE } else { let (s0, _) = Tree::span(t, at_of[cidx - cl0]); s0 }; for_n(cl.pats.len) { j => check_wild_pat(p, cx, ux, file, cx.hir.ids[cl.pats.start + j], if(j < ps.len()) { ps[j] } else { NONE }, stmt, name) } },
+            for_n(cs.len) { ci => let cidx = cx.hir.ids[cs.start + ci]; let cl = cx.hir.cl[cidx]; let stmt = if(at_of[cidx - cl0] == NONE) { NONE } else { let (s0, _) = Tree::span(t, at_of[cidx - cl0]); s0 }; for_n(cl.pats.len) { j => check_wild_pat(p, cx, ux, t, cx.hir.ids[cl.pats.start + j], if(j < ps.len()) { ps[j] } else { NONE }, stmt) } },
         HExpr::Handle(subj, cs) =>
             let st_sub = hir_ty(&cx.hir, subj);
             for_n(cs.len) { ci => let cidx = cx.hir.ids[cs.start + ci]; let cl = cx.hir.cl[cidx]; let stmt = if(at_of[cidx - cl0] == NONE) { NONE } else { let (s0, _) = Tree::span(t, at_of[cidx - cl0]); s0 };
                 when(cl.pats.len == 1) { let pq = cx.hir.ids[cl.pats.start]; match(cx.hir.pt[pq]) {
                     HPat::Ctor(d, _, sp, _) => if(d != HNONE and { p.decls[d].kind == K_OP }) {
-                        let subs = pat_subs(&cx.hir, sp); when(subs.len() > 0 and { match(cx.hir.pt[subs[subs.len() - 1]]) { HPat::Wild => true, _ => false } } and { ux.exact.contains(&d) }) { refuse_late(ux, file, stmt, name, String::from("`_` lets go of a value, but a resumption of an operation declared `[1, 1]` has to be used")) }
-                    } else { check_wild_pat(p, cx, ux, file, pq, st_sub, stmt, name) },
-                    _ => check_wild_pat(p, cx, ux, file, pq, st_sub, stmt, name)
+                        let subs = pat_subs(&cx.hir, sp); when(subs.len() > 0 and { match(cx.hir.pt[subs[subs.len() - 1]]) { HPat::Wild => true, _ => false } } and { ux.exact.contains(&d) }) { use_late(stmt, String::from("`_` lets go of a value, but a resumption of an operation declared `[1, 1]` has to be used")) }
+                    } else { check_wild_pat(p, cx, ux, t, pq, st_sub, stmt) },
+                    _ => check_wild_pat(p, cx, ux, t, pq, st_sub, stmt)
                 } }
             },
         HExpr::Field(base_e, ntok, tidx) => when(not(pl[k - ex0])) {
@@ -718,16 +715,13 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi
                 when(cx.s.nodes[sr].k == T_CON) {
                     let hd = cx.s.heads[cx.s.nodes[sr].h].decl;
                     let in_own_drop = impl_idx != NONE and { let im = cx.impls[cx.impl_fns[impl_idx].0]; im.trait_decl != NONE and { p.decls[im.trait_decl].name.as_str() == "Drop" } and { let ir = find(&cx.s, im.self_ty); cx.s.nodes[ir].k == T_CON and { cx.s.heads[cx.s.nodes[ir].h].decl == hd } } };
-                    when(hd != NONE and { ux.drops.contains(&hd) } and { not(in_own_drop) }) { let tn = bare(cx.s.heads[cx.s.nodes[sr].h].name.as_str()); refuse(ux, file, at, name, String::from("a field is read of a `") + tn.as_str() + "` that is in no variable, and a `" + tn.as_str() + "` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`"); refused_own = true }
+                    when(hd != NONE and { ux.drops.contains(&hd) } and { not(in_own_drop) }) { let tn = bare(cx.s.heads[cx.s.nodes[sr].h].name.as_str()); use_err(at, str_cat(("a field is read of a `", &tn, "` that is in no variable, and a `", &tn, "` has a `drop` to run, which nothing then would: give the value a name first, `let value = ..; value.field`"))); refused_own = true }
                 };
-                when(not(refused_own)) { let idx = if(tidx != HNONE) { tidx } else { field_idx_by_tok(t, ntok, &field_names(p, cx, ux, st)) }; let fts = field_types(p, cx, ux, st); when(idx != NONE and { idx < fts.len() }) { check_other_fields(p, cx, ux, file, at, name, &fts, idx) } }
+                when(not(refused_own)) { let idx = if(tidx != HNONE) { tidx } else { field_idx_by_tok(t, ntok, &field_names(p, cx, ux, st)) }; let fts = field_types(p, cx, ux, st); when(idx != NONE and { idx < fts.len() }) { check_other_fields(p, cx, ux, at, &fts, idx) } }
             }
         }, _ => ()
     } } };
-    check_calls(p, cx, ux, ui, bi, &res, &res_exact, &made, name);
-    let mut late = replace(&mut ux.late, Vec::new()); drain_errs(&mut late, &mut ux.errors);
-    let mut unrun = replace(&mut ux.unrun, Vec::new()); drain_errs(&mut unrun, &mut ux.errors);
-    let (at, said) = check_borrows(p, cx, ui, bi); when(said.len() > 0) { refuse(ux, file, at, name, said) }
+    check_calls(p, cx, ux, ui, bi, &res, &res_exact, &made)
 }
 
 // ---------------------------------------------------------------- the program
@@ -794,7 +788,7 @@ fn generic_named(t: &Tree, node: usize, name: &str) -> Bool {
     let mut hit = false; when(Tree::child(t, node, Kind::Generics)) { gs => each_kid(t, gs) { gp => when(Tree::kind(t, gp) == Kind::GenericParam and { Tree::name_text(t, gp) == name }) { hit = true } } }; hit
 }
 
-fn scheme_of(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi: usize, quiet_fn: Bool, name: &str, impl_idx: usize) {
+fn scheme_of(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, ax: &mut Ax, bi: usize, quiet_fn: Bool, impl_idx: usize) / {UseDiag} {
     let hb = cx.hir.bodies[bi]; let (t, cl0) = (ftree(p, hb.file), hb.cl_start);
     let (mut sure_done, mut names, at_of) = (false, Vec::new(), clause_places(&cx.hir, bi));
     for_range(hb.cl_start, hb.cl_end) { c =>
@@ -812,8 +806,7 @@ fn scheme_of(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi:
     when(impl_idx != NONE) { let (ii, fnode) = cx.impl_fns[impl_idx]; let im = cx.impls[ii]; when(im.trait_decl != NONE) { let mname = Tree::name_text(t, fnode); for_n(p.decls.len()) { td => when(p.decls[td].kind == K_METHOD and { p.decls[td].owner == im.trait_decl } and { p.decls[td].name.as_str() == mname } and { p.decls[td].file != NO }) { uses_said_at(ftree(p, p.decls[td].file), p.decls[td].node, &mut said) } } } };
     let mut fn_param_names: Vec<(usize, String)> = Vec::new();
     when(hb.root != HNONE) { let cl = cx.hir.cl[hb.root]; let written = Tree::fn_params(t, hb.node); for_n(if(cl.pats.len < written.len()) { cl.pats.len } else { written.len() }) { j => match(cx.hir.pt[cx.hir.ids[cl.pats.start + j]]) { HPat::Bind(lv, _, _) => let ty = type_child(t, written[j]); when(ty != NONE) { let pt = path_text(t, ty); when(generic_named(t, hb.node, pt.as_str())) { Vec::push(&mut fn_param_names, (lv, pt)) } }, _ => () } } };
-    let (mut stopped, mut q) = (false, 0);
-    while({ not(stopped) and { q < names.len() } }) {
+    for_n_break(names.len()) { q =>
         let (x, start, len, at) = names[q]; let xt = local_ty(cx, x);
         when(xt != NONE) {
             let (_, rt) = chase(cx, xt); let n = cx.s.nodes[rt];
@@ -824,20 +817,22 @@ fn scheme_of(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, ax: &mut Ax, bi:
                     when(not(sure_done)) { let (live, _) = reached(p, &cx.hir, ui, bi); populate_sure(p, cx, ui, bi, &live, ax, quiet_fn); sure_done = true };
                     let uses = uses_stmts(p, &cx.hir, ui, &ux.ops, hb.file, x, start, len);
                     when(w != 2 and { uses >= 2 } and { match(path_uses(p, &cx.hir, ui, ax, bi, x, start, len, false)) { Some(m) => m >= 2, None => true } }) {
-                        let why = (if(at == NONE) { String::new() } else { place_text(p, hb.file, at) + ": " }) + "`" + local_name(p, &cx.hir, x).as_str() + "` is used more than once";
-                        let msg = if(is_fn_param) { String::from("`") + pname.as_str() + ": Use<[.., 1]>` says it is called at most once, but " + why.as_str() }
-                            else if(w < 0) { let where_to = if(generic_named(t, hb.node, pname.as_str()) and { match(Tree::parent(t, hb.node)) { Some(im) => Tree::kind(t, im) == Kind::Impl, None => false } }) { " in the trait's function" } else { "" }; String::from("`") + pname.as_str() + "` says nothing of how often it is used, so a `" + pname.as_str() + "` is used at most once, but " + why.as_str() + ": write `" + pname.as_str() + ": Use<[0, *]>`" + where_to + " for one that can be used any number of times" }
-                            else { String::from("`") + pname.as_str() + ": Use<[.., 1]>` says a `" + pname.as_str() + "` is used at most once, but " + why.as_str() };
-                        refuse(ux, hb.file, NONE, name, msg); stopped = true
+                        let pre = if(at == NONE) { String::new() } else { str_cat((place_text(p, hb.file, at), ": ")) };
+                        let why = str_cat((&pre, "`", local_name(p, &cx.hir, x), "` is used more than once"));
+                        let msg = if(is_fn_param) { str_cat(("`", &pname, ": Use<[.., 1]>` says it is called at most once, but ", &why)) }
+                            else if(w < 0) { let where_to = if(generic_named(t, hb.node, pname.as_str()) and { match(Tree::parent(t, hb.node)) { Some(im) => Tree::kind(t, im) == Kind::Impl, None => false } }) { " in the trait's function" } else { "" }; str_cat(("`", &pname, "` says nothing of how often it is used, so a `", &pname, "` is used at most once, but ", &why, ": write `", &pname, ": Use<[0, *]>`", where_to, " for one that can be used any number of times")) }
+                            else { str_cat(("`", &pname, ": Use<[.., 1]>` says a `", &pname, "` is used at most once, but ", &why)) };
+                        use_err(NONE, msg); break(())
                     };
-                    when(not(stopped) and { w == 1 } and { uses == 0 or { not(used_first(p, &cx.hir, ui, ax, bi, x, start, len)) and { match(path_uses(p, &cx.hir, ui, ax, bi, x, start, len, true)) { Some(m) => m == 0, None => true } } } }) {
-                        let why = (if(at == NONE) { String::new() } else { place_text(p, hb.file, at) + ": " }) + "`" + local_name(p, &cx.hir, x).as_str() + "` is not used on every path";
-                        let msg = if(is_fn_param) { String::from("`") + pname.as_str() + ": Use<[1, ..]>` says it has to be called or given on, but " + why.as_str() } else { String::from("`") + pname.as_str() + ": Use<[1, ..]>` says a `" + pname.as_str() + "` has to be used, but " + why.as_str() };
-                        refuse(ux, hb.file, NONE, name, msg); stopped = true
+                    when(w == 1 and { uses == 0 or { not(used_first(p, &cx.hir, ui, ax, bi, x, start, len)) and { match(path_uses(p, &cx.hir, ui, ax, bi, x, start, len, true)) { Some(m) => m == 0, None => true } } } }) {
+                        let pre = if(at == NONE) { String::new() } else { str_cat((place_text(p, hb.file, at), ": ")) };
+                        let why = str_cat((&pre, "`", local_name(p, &cx.hir, x), "` is not used on every path"));
+                        let msg = if(is_fn_param) { str_cat(("`", &pname, ": Use<[1, ..]>` says it has to be called or given on, but ", &why)) } else { str_cat(("`", &pname, ": Use<[1, ..]>` says a `", &pname, "` has to be used, but ", &why)) };
+                        use_err(NONE, msg); break(())
                     }
                 }
             }
-        }; q = q + 1
+        }
     }
 }
 
@@ -849,7 +844,7 @@ fn holds_param(p: &Program, cx: &mut Cx, ux: &Ux, t: usize, k: usize, visiting: 
         let decl = cx.s.heads[n.h].decl; let cs = if(decl != NONE) { ctors_of(ux, decl) } else { Vec::new() };
         if(cs.len() == 0) { any_of(n.n) { i => holds_param(p, cx, ux, cx.s.kids[n.a + i], k, visiting, depth + 1) } }
         else if(visiting.contains(&decl)) { false }
-        else { with_visiting(visiting, decl) { visiting => let args = parts(&cx.s, x); any_of(cs.len()) { j => let fs = ctor_fields_at(p, cx, cs[j], &args); any_of(fs.len()) { i => holds_param(p, cx, ux, fs[i], k, visiting, depth + 1) } } } }
+        else { with_push(visiting, decl) { visiting => let args = parts(&cx.s, x); any_of(cs.len()) { j => let fs = ctor_fields_at(p, cx, cs[j], &args); any_of(fs.len()) { i => holds_param(p, cx, ux, fs[i], k, visiting, depth + 1) } } } }
     } else { false }
 }
 
@@ -874,7 +869,7 @@ fn said_scheme(p: &Program, cx: &mut Cx, ux: &Ux, d: usize) -> (Sig, Vec<usize>,
 
 fn callable_once(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, file: usize, e: usize, res: &Vec<usize>, made: &HashMap<usize, usize>, cells: &Vec<usize>) -> String {
     let (dropped, once) = taken_once(p, cx, ux, ui, file, e, res, made, cells, 0);
-    if(dropped.len() > 0) { String::from("a `") + dropped.as_str() + "` has a `drop`, which would then run once for each" } else if(once) { String::from("a value that holds a resumption can be used only once") } else { String::new() }
+    if(dropped.len() > 0) { str_cat(("a `", &dropped, "` has a `drop`, which would then run once for each")) } else if(once) { String::from("a value that holds a resumption can be used only once") } else { String::new() }
 }
 
 fn taken_once(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, file: usize, e: usize, res: &Vec<usize>, made: &HashMap<usize, usize>, cells: &Vec<usize>, depth: usize) -> (String, Bool) {
@@ -911,7 +906,7 @@ fn calls_in(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize, out: &mut V
     }
 }
 
-fn check_calls(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, bi: usize, res: &Vec<usize>, res_exact: &Vec<usize>, made: &HashMap<usize, usize>, name: &str) {
+fn check_calls(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, bi: usize, res: &Vec<usize>, res_exact: &Vec<usize>, made: &HashMap<usize, usize>) / {UseDiag} {
     let hb = cx.hir.bodies[bi]; let (t, mut cells, rs) = (ftree(p, hb.file), Vec::new(), body_runs(&cx.hir, bi));
     for_range(hb.st_start, hb.st_end) { sid => match(cx.hir.st[sid]) { HStmt::Let(pat, _, _, is_mut) => when(is_mut) { let lv = let_mut_local(&cx.hir, pat); when(lv != NONE) { Vec::push(&mut cells, lv) } }, _ => () } };
     for_n(rs.len()) { r => let sp = rs[r]; for_n(sp.len) { i =>
@@ -938,13 +933,13 @@ fn check_calls(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &UInfo, bi: usize, res
                         let mut seen = Vec::new();
                         for_n(found.len()) { q => let (pk, inst) = found[q]; when(not(seen.contains(&pk))) {
                             Vec::push(&mut seen, pk); let local = match(find_idx(direct.len()) { z => direct[z].0 == pk }) { Some(z) => direct[z].1, None => NONE };
-                            when(twice.contains(&pk)) { let why = once_said(p, cx, ux, inst, local != NONE and { res.contains(&local) }); when(why.len() > 0) { refuse(ux, hb.file, s0, name, String::from("`") + f.as_str() + "` may use what it is given more than once, but " + why.as_str()) } };
-                            when(leaves.contains(&pk)) { let m = first_of(p, cx, ux, inst, TyProp::Must); let must = if(local != NONE and { res_exact.contains(&local) }) { String::from("a resumption of an operation declared `[1, 1]`") } else if(m.len() > 0) { String::from("a `") + m.as_str() + "`" } else { m }; when(must.len() > 0) { refuse_late(ux, hb.file, s0, name, String::from("`") + f.as_str() + "` may leave what it is given unused, but " + must.as_str() + " has to be used") } }
+                            when(twice.contains(&pk)) { let why = once_said(p, cx, ux, inst, local != NONE and { res.contains(&local) }); when(why.len() > 0) { use_err(s0, str_cat(("`", &f, "` may use what it is given more than once, but ", &why))) } };
+                            when(leaves.contains(&pk)) { let m = first_of(p, cx, ux, inst, TyProp::Must); let must = if(local != NONE and { res_exact.contains(&local) }) { String::from("a resumption of an operation declared `[1, 1]`") } else if(m.len() > 0) { str_cat(("a `", &m, "`")) } else { m }; when(must.len() > 0) { use_late(s0, str_cat(("`", &f, "` may leave what it is given unused, but ", &must, " has to be used"))) } }
                         } };
-                        for_n(called.len()) { c => let a = called[c]; when(a < args.len()) { let why = callable_once(p, cx, ux, ui, hb.file, args[a], res, made, &cells); when(why.len() > 0) { refuse(ux, hb.file, s0, name, String::from("`") + f.as_str() + "` may use what it is given more than once, but " + why.as_str()) } } }
+                        for_n(called.len()) { c => let a = called[c]; when(a < args.len()) { let why = callable_once(p, cx, ux, ui, hb.file, args[a], res, made, &cells); when(why.len() > 0) { use_err(s0, str_cat(("`", &f, "` may use what it is given more than once, but ", &why))) } } }
                     }
                 } else when(p.decls[d].kind == K_METHOD and { p.decls[d].owner != NO } and { p.decls[p.decls[d].owner].kind == K_TRAIT } and { args.len() > 0 }) {
-                    let at0 = hir_ty(&cx.hir, args[0]); when(at0 != NONE) { ask_impl_uses(p, cx, ux, p.decls[d].owner, strip_refs(cx, at0), hb.file, s0, name, 0) }
+                    let at0 = hir_ty(&cx.hir, args[0]); when(at0 != NONE) { ask_impl_uses(p, cx, ux, p.decls[d].owner, strip_refs(cx, at0), s0, 0) }
                 }
             }
         }
@@ -963,26 +958,24 @@ fn match_impl_ty(cx: &Cx, pt: usize, at: usize, out: &mut Vec<(usize, usize)>, d
 fn impl_shown(cx: &Cx, ii: usize) -> String {
     let im = cx.impls[ii]; let x = find(&cx.s, im.self_ty); let n = cx.s.nodes[x]; let mut joined = String::new();
     for_n(im.glen) { k => let gp = cx.gparams[im.gstart + k]; when(gp.kind == 0) { when(joined.len() > 0) { joined.push_str(", ") }; joined.push_str(cx.s.names[gp.name].as_str()) } };
-    if(n.k == T_TUPLE) { String::from("(") + joined.as_str() + ")" } else if(n.k == T_CON) { let h = bare(cx.s.heads[n.h].name.as_str()); if(joined.len() == 0) { h } else { h + "<" + joined.as_str() + ">" } } else { show(&cx.s, x, true) }
+    if(n.k == T_TUPLE) { str_cat(("(", &joined, ")")) } else if(n.k == T_CON) { let h = bare(cx.s.heads[n.h].name.as_str()); if(joined.len() == 0) { h } else { str_cat((&h, "<", &joined, ">")) } } else { show(&cx.s, x, true) }
 }
 
-fn ask_impl_uses(p: &Program, cx: &mut Cx, ux: &mut Ux, tr: usize, subj: usize, file: usize, stmt: usize, name: &str, depth: usize) {
+fn ask_impl_uses(p: &Program, cx: &mut Cx, ux: &Ux, tr: usize, subj: usize, stmt: usize, depth: usize) / {UseDiag} {
     when(depth > 8 or { tr == NONE } or { subj == NONE }) { return((), @ask_impl_uses) };
     let list = match(HashMap::get(&cx.impls_of, &tr)) { Some(v) => clone(v), None => return((), @ask_impl_uses) };
-    let (mut chosen, mut insts, mut k) = (NONE, Vec::new(), 0);
-    while({ chosen == NONE and { k < list.len() } }) { let mut ti = Vec::new(); when(match_impl_ty(cx, cx.impls[list[k]].self_ty, subj, &mut ti, 0)) { chosen = list[k]; insts = ti }; k = k + 1 };
-    when(chosen != NONE) {
+    when(find_map_n(list.len()) { k => let mut ti = Vec::new(); some_if(match_impl_ty(cx, cx.impls[list[k]].self_ty, subj, &mut ti, 0), (list[k], ti)) }) { (chosen, insts) =>
         let im = cx.impls[chosen];
         when(im.file != NO and { not(p.files[im.file].library) }) {
             let (said, tname, shown) = (written_uses(ftree(p, im.file), im.node), bare(p.decls[tr].name.as_str()), impl_shown(cx, chosen));
             for_n(im.glen) { g => let gp = cx.gparams[im.gstart + g]; when(gp.kind == 0) { when(find_idx(insts.len()) { z => insts[z].0 == g }) { z =>
                 let (pname, inst) = (clone(&cx.s.names[gp.name]), insts[z].1);
-                let (w, whose) = (said_of(&said, pname.as_str()), String::from("the implementation of `") + tname.as_str() + "` for `" + shown.as_str() + "`");
-                when(w != 1) { let m = first_of(p, cx, ux, inst, TyProp::Must); when(m.len() > 0) { refuse_late(ux, file, stmt, name, clone(&whose) + " may leave a `" + pname.as_str() + "` unused, but a `" + m.as_str() + "` has to be used") } };
-                when(w == 2) { let why = once_said(p, cx, ux, inst, false); when(why.len() > 0) { refuse(ux, file, stmt, name, whose + " may use a `" + pname.as_str() + "` more than once, but " + why.as_str()) } }
+                let (w, whose) = (said_of(&said, pname.as_str()), str_cat(("the implementation of `", &tname, "` for `", &shown, "`")));
+                when(w != 1) { let m = first_of(p, cx, ux, inst, TyProp::Must); when(m.len() > 0) { use_late(stmt, str_cat((&whose, " may leave a `", &pname, "` unused, but a `", &m, "` has to be used"))) } };
+                when(w == 2) { let why = once_said(p, cx, ux, inst, false); when(why.len() > 0) { use_err(stmt, str_cat((&whose, " may use a `", &pname, "` more than once, but ", &why))) } }
             } } }
         };
-        for_n(im.blen) { bi => let bd = cx.bounds[im.bstart + bi]; when(not(bd.callable) and { bd.trait_decl != NONE }) { let sx = find(&cx.s, bd.subject); when(cx.s.nodes[sx].k == T_PARAM) { when(find_idx(insts.len()) { z => insts[z].0 == cx.s.nodes[sx].h }) { z => ask_impl_uses(p, cx, ux, bd.trait_decl, insts[z].1, file, stmt, name, depth + 1) } } } }
+        for_n(im.blen) { bi => let bd = cx.bounds[im.bstart + bi]; when(not(bd.callable) and { bd.trait_decl != NONE }) { let sx = find(&cx.s, bd.subject); when(cx.s.nodes[sx].k == T_PARAM) { when(find_idx(insts.len()) { z => insts[z].0 == cx.s.nodes[sx].h }) { z => ask_impl_uses(p, cx, ux, bd.trait_decl, insts[z].1, stmt, depth + 1) } } } }
     }
 }
 
@@ -1053,10 +1046,23 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
     };
     let mut ax = new_ax(p, &ux);
     for_n(own_body.len()) { k =>
-        cx.locals = replace(&mut saved_locals[k], HashMap::new()); cx.open_lits = replace(&mut saved_lits[k], Vec::new()); cx.file = cx.hir.bodies[own_body[k]].file;
-        scheme_of(p, cx, &mut ux, &ui, &mut ax, own_body[k], quiet_fns[k], names[k].as_str(), own_impl[k]);
-        analyze_fn(p, cx, &mut ux, &ui, &mut ax, own_body[k], names[k].as_str(), quiet_fns[k], own_impl[k]);
-        ux.order = ux.order + 1
+        let (bi, fname, qf, imp) = (own_body[k], names[k].as_str(), quiet_fns[k], own_impl[k]);
+        let (file, within) = (cx.hir.bodies[bi].file, str_cat(("in `", fname, "`: ")));
+        cx.locals = replace(&mut saved_locals[k], HashMap::new()); cx.open_lits = replace(&mut saved_lits[k], Vec::new()); cx.file = file;
+        let (mut errs, mut late, mut unrun): (Vec<UErr>, Vec<UErr>, Vec<UErr>) = (Vec::new(), Vec::new(), Vec::new());
+        handle {
+            scheme_of(p, cx, &ux, &ui, &mut ax, bi, qf, imp);
+            analyze_fn(p, cx, &ux, &ui, &mut ax, bi, fname, qf, imp)
+        }() {
+            _ => (),
+            use_err(stmt, msg) => Vec::push(&mut errs, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
+            use_late(stmt, msg) => Vec::push(&mut late, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
+            use_unrun(stmt, msg) => Vec::push(&mut unrun, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
+            use_main_late(msg) => Vec::push(&mut late, UErr { file: file, stmt: NONE, within: String::new(), message: msg, order: k })
+        };
+        Vec::append(&mut ux.errors, errs); Vec::append(&mut ux.errors, late); Vec::append(&mut ux.errors, unrun);
+        let (at, said) = check_borrows(p, cx, &ui, bi);
+        when(said.len() > 0) { Vec::push(&mut ux.errors, UErr { file: file, stmt: at, within: within, message: said, order: k }) }
     };
     ux
 }
@@ -1071,10 +1077,9 @@ fn new_ax(p: &Program, ux: &Ux) -> Ax {
 }
 
 pub fn said(p: &Program, ux: &Ux) -> Vec<String> {
-    let mut out = Vec::with_capacity(ux.errors.len());
-    for_n(ux.errors.len()) { k =>
-        let e = &ux.errors[k]; let mut line = String::new();
-        when(e.stmt != NONE and { e.file != NONE }) { line.push_str(place_text(p, e.file, e.stmt).as_str()); line.push_str(": ") };
-        line.push_str(e.within.as_str()); line.push_str(e.message.as_str()); Vec::push(&mut out, line)
-    }; out
+    map_n(ux.errors.len()) { k =>
+        let e = &ux.errors[k];
+        if(e.stmt != NONE and { e.file != NONE }) { str_cat((place_text(p, e.file, e.stmt), ": ", &e.within, &e.message)) }
+        else { str_cat((&e.within, &e.message)) }
+    }
 }

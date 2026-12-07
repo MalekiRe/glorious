@@ -90,48 +90,17 @@ struct Prog {
 
 fn fail(s: &mut St, why: String) { when(s.err.is_empty()) { s.err = why } }
 fn unsupported(s: &mut St, what: &str) { fail(s, ir_fmt(("not built natively yet: ", what))) }
-fn unsupported_ir<P: IrPart>(s: &mut St, parts: P) { fail(s, ir_fmt(("not built natively yet: ", parts))) }
-const DIGITS: &'static str = "0123456789";
+fn unsupported_ir<P: WritePart>(s: &mut St, parts: P) { fail(s, str_cat(("not built natively yet: ", parts))) }
 
-fn push_usize(out: &mut String, x: usize) { when(x >= 10) { push_usize(out, x / 10) }; let d = x % 10; out.push_str(DIGITS.slice(d, d + 1)) }
-fn push_u128(out: &mut String, x: u128) { when(x >= 10u128) { push_u128(out, x / 10u128) }; let d = (x % 10u128) as usize; out.push_str(DIGITS.slice(d, d + 1)) }
-fn push_i128(out: &mut String, x: i128) {
-    if(x < 0i128) {
-        out.push_str("-");
-        let (q, r) = (0i128 - (x / 10i128), (0i128 - (x % 10i128)) as usize);
-        when(q > 0i128) { push_u128(out, q as u128) };
-        out.push_str(DIGITS.slice(r, r + 1))
-    } else { push_u128(out, x as u128) }
-}
-
-trait IrPart { fn push_ir(Self, &mut String) -> () }
-impl<'a> IrPart for &'a str { fn push_ir(v: &'a str, out: &mut String) { out.push_str(v) } }
-impl<'a> IrPart for &'a String { fn push_ir(v: &'a String, out: &mut String) { out.push_str(v.as_str()) } }
-impl IrPart for usize { fn push_ir(v: usize, out: &mut String) { push_usize(out, v) } }
-impl IrPart for i128 { fn push_ir(v: i128, out: &mut String) { push_i128(out, v) } }
-impl IrPart for u128 { fn push_ir(v: u128, out: &mut String) { push_u128(out, v) } }
-impl IrPart for () { fn push_ir(_: (), _o: &mut String) { () } }
-impl<A: IrPart, B: IrPart> IrPart for (A, B) { fn push_ir(t: (A, B), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart> IrPart for (A, B, C) { fn push_ir(t: (A, B, C), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart> IrPart for (A, B, C, D) { fn push_ir(t: (A, B, C, D), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart> IrPart for (A, B, C, D, E) { fn push_ir(t: (A, B, C, D, E), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart> IrPart for (A, B, C, D, E, F) { fn push_ir(t: (A, B, C, D, E, F), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart> IrPart for (A, B, C, D, E, F, G) { fn push_ir(t: (A, B, C, D, E, F, G), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart, H: IrPart> IrPart for (A, B, C, D, E, F, G, H) { fn push_ir(t: (A, B, C, D, E, F, G, H), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o); push_ir(t.7, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart, H: IrPart, I: IrPart> IrPart for (A, B, C, D, E, F, G, H, I) { fn push_ir(t: (A, B, C, D, E, F, G, H, I), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o); push_ir(t.7, o); push_ir(t.8, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart, H: IrPart, I: IrPart, J: IrPart> IrPart for (A, B, C, D, E, F, G, H, I, J) { fn push_ir(t: (A, B, C, D, E, F, G, H, I, J), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o); push_ir(t.7, o); push_ir(t.8, o); push_ir(t.9, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart, H: IrPart, I: IrPart, J: IrPart, K: IrPart> IrPart for (A, B, C, D, E, F, G, H, I, J, K) { fn push_ir(t: (A, B, C, D, E, F, G, H, I, J, K), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o); push_ir(t.7, o); push_ir(t.8, o); push_ir(t.9, o); push_ir(t.10, o) } }
-impl<A: IrPart, B: IrPart, C: IrPart, D: IrPart, E: IrPart, F: IrPart, G: IrPart, H: IrPart, I: IrPart, J: IrPart, K: IrPart, L: IrPart> IrPart for (A, B, C, D, E, F, G, H, I, J, K, L) { fn push_ir(t: (A, B, C, D, E, F, G, H, I, J, K, L), o: &mut String) { push_ir(t.0, o); push_ir(t.1, o); push_ir(t.2, o); push_ir(t.3, o); push_ir(t.4, o); push_ir(t.5, o); push_ir(t.6, o); push_ir(t.7, o); push_ir(t.8, o); push_ir(t.9, o); push_ir(t.10, o); push_ir(t.11, o) } }
-
-fn ir_cap<P: IrPart>(cap: usize, parts: P) -> String { let mut buf = String::with_capacity(cap); push_ir(parts, &mut buf); buf }
-fn ir_fmt<P: IrPart>(parts: P) -> String { ir_cap(32, parts) }
-fn ir_push<P: IrPart>(out: &mut Vec<String>, parts: P) { Vec::push(out, ir_fmt(parts)) }
-fn ir<P: IrPart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, ir_cap(64, ("  ", parts))) }
-fn ir_bind_f<P: IrPart>(s: &mut St, pre: &str, parts: P) -> String { let x = fresh(s, pre); Vec::push(&mut s.f.lines, ir_cap(64, ("  ", &x, " = ", parts))); x }
-fn ir_bind<P: IrPart>(s: &mut St, parts: P) -> String { ir_bind_f(s, "t", parts) }
-fn ir_entry<P: IrPart>(s: &mut St, parts: P) { Vec::push(&mut s.f.entry, ir_cap(64, ("  ", parts))) }
-fn ir_label<P: IrPart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, ir_cap(24, (parts, ":"))) }
-fn ir_br<P: IrPart>(s: &mut St, parts: P) { ir(s, ("br label %", parts)) }
+fn ir_cap<P: WritePart>(cap: usize, parts: P) -> String { fmt_cap(cap, parts) }
+fn ir_fmt<P: WritePart>(parts: P) -> String { str_cat(parts) }
+fn ir_push<P: WritePart>(out: &mut Vec<String>, parts: P) { Vec::push(out, str_cat(parts)) }
+fn ir<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, fmt_cap(64, ("  ", parts))) }
+fn ir_bind_f<P: WritePart>(s: &mut St, pre: &str, parts: P) -> String { let x = fresh(s, pre); Vec::push(&mut s.f.lines, fmt_cap(64, ("  ", &x, " = ", parts))); x }
+fn ir_bind<P: WritePart>(s: &mut St, parts: P) -> String { ir_bind_f(s, "t", parts) }
+fn ir_entry<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.entry, fmt_cap(64, ("  ", parts))) }
+fn ir_label<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, fmt_cap(24, (parts, ":"))) }
+fn ir_br<P: WritePart>(s: &mut St, parts: P) { ir(s, ("br label %", parts)) }
 
 fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
 fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
@@ -196,7 +165,7 @@ where FT: Fn<(&mut St,), Output = String>, FT: Use<[1, 1]>, FE: Fn<(&mut St,), O
 
 fn emit_switch(s: &mut St, ty: &str, val: &str, def_lbl: &str, cases: &Vec<(usize, String)>) {
     let mut buf = ir_fmt(("switch ", ty, " ", val, ", label %", def_lbl, " ["));
-    for_n(cases.len()) { k => when(k > 0) { buf.push_str(" ") }; push_ir((ty, " ", cases[k].0, ", label %", &cases[k].1), &mut buf) };
+    for_n(cases.len()) { k => when(k > 0) { buf.push_str(" ") }; push_parts(&mut buf, (ty, " ", cases[k].0, ", label %", &cases[k].1)) };
     buf.push_str("]"); ir(s, &buf)
 }
 
@@ -219,7 +188,7 @@ fn push_lines(out: &mut Vec<String>, text: &str) {
     for_n(b.len()) { i => when(int(b[i]) == 10) { Vec::push(out, String::from(text.slice(start, i))); start = i + 1 } };
     Vec::push(out, String::from(text.slice(start, b.len())))
 }
-fn call_rt_i64<P: IrPart>(s: &mut St, p: &Program, q: &str, l: Laid, parts: P) { let r = ir_bind(s, parts); store_int(s, p, q, l.lay, r.as_str(), "i64") }
+fn call_rt_i64<P: WritePart>(s: &mut St, p: &Program, q: &str, l: Laid, parts: P) { let r = ir_bind(s, parts); store_int(s, p, q, l.lay, r.as_str(), "i64") }
 fn sig_params(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.params), None => Vec::new() } }
 fn sig_caps(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.caps), None => Vec::new() } }
 fn mk_block(name: String, proto: String, hdr_tail: String, body: Vec<String>) -> FnBlock {
@@ -2534,7 +2503,7 @@ fn name_prefix(n: &str) -> String {
     let cs = codes_of(n);
     let arr = if(cs.len() == 0) { String::from("[0 x i32] zeroinitializer") } else {
         let mut x = ir_fmt(("[", cs.len(), " x i32] ["));
-        for_n(cs.len()) { k => when(k > 0) { x.push_str(", ") }; push_ir(("i32 ", cs[k]), &mut x) };
+        for_n(cs.len()) { k => when(k > 0) { x.push_str(", ") }; push_parts(&mut x, ("i32 ", cs[k])) };
         x.push_str("]"); x
     };
     ir_fmt((" prefix <{ [", cs.len(), " x i32], i64 }> <{ ", &arr, ", i64 ", cs.len(), " }>"))
@@ -2915,7 +2884,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
 fn push_nls(buf: &mut String, ls: &Vec<String>) { for_n(ls.len()) { k => buf.push_str(ls[k].as_str()); buf.push_str("\n") } }
 fn emit_define(buf: &mut String, kw: &str, b: &FnBlock, with_comment: Bool) {
     when(with_comment and { not(b.comment.is_empty()) }) { buf.push_str(b.comment.as_str()); buf.push_str("\n") };
-    push_ir(("define ", kw, &b.proto, &b.hdr_tail, "\n"), buf); push_nls(buf, &b.body); buf.push_str("}\n")
+    push_parts(buf, ("define ", kw, &b.proto, &b.hdr_tail, "\n")); push_nls(buf, &b.body); buf.push_str("}\n")
 }
 fn mark_need_tab(ids: &Vec<usize>, tab: &Vec<usize>, need: &mut Vec<Bool>) { for_n(ids.len()) { i => let ix = vec_get_no(tab, ids[i]); when(ix != NO) { need[ix] = true } } }
 
@@ -2930,17 +2899,17 @@ fn shard_bucket(b: &FnBlock, n_shards: usize) -> usize {
 
 fn emit_globals(buf: &mut String, p: &Program, s: &St, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, priv_kw: &str) {
     let (nlit, blit) = (bytes_lit(names), bytes_lit(boxes));
-    push_ir(("@glo3_scratch = ", priv_kw, "global [", SCRATCH_SIZE, " x i8] zeroinitializer, align 16\n@glo3_main_result = global ptr null, align 8\n"), buf);
-    push_ir(("@names = ", priv_kw, "constant [", names.len(), " x i8] ", &nlit, "\n"), buf);
-    push_ir(("@boxes = ", priv_kw, "constant [", boxes.len(), " x i8] ", &blit, "\n"), buf);
-    for_n(s.descs.len()) { k => let (dk, dlit) = (&s.descs[k], bytes_lit(&s.descs[k])); push_ir(("@desc", k, " = ", priv_kw, "constant [", dk.len(), " x i8] ", &dlit, "\n"), buf) };
+    push_parts(buf, ("@glo3_scratch = ", priv_kw, "global [", SCRATCH_SIZE, " x i8] zeroinitializer, align 16\n@glo3_main_result = global ptr null, align 8\n"));
+    push_parts(buf, ("@names = ", priv_kw, "constant [", names.len(), " x i8] ", &nlit, "\n"));
+    push_parts(buf, ("@boxes = ", priv_kw, "constant [", boxes.len(), " x i8] ", &blit, "\n"));
+    for_n(s.descs.len()) { k => let (dk, dlit) = (&s.descs[k], bytes_lit(&s.descs[k])); push_parts(buf, ("@desc", k, " = ", priv_kw, "constant [", dk.len(), " x i8] ", &dlit, "\n")) };
     for_n(p.statics.len()) { k =>
         let (sp, mut bs) = (p.statics[k], Vec::with_capacity(max1(p.statics[k].len)));
         for_n(sp.len) { j => Vec::push(&mut bs, p.nums[sp.start + j]) }; when(bs.len() == 0) { Vec::push(&mut bs, 0) };
-        let slit = bytes_lit(&bs); push_ir(("@static", k, " = ", priv_kw, "global [", bs.len(), " x i8] ", &slit, "\n"), buf)
+        let slit = bytes_lit(&bs); push_parts(buf, ("@static", k, " = ", priv_kw, "global [", bs.len(), " x i8] ", &slit, "\n"))
     };
-    for_n(rel_globals.len()) { k => push_ir(("@", &rel_globals[k].0, " = ", priv_kw, &rel_globals[k].1, "\n"), buf) };
-    for_n(s.extra_globals.len()) { k => push_ir(("@", &s.extra_globals[k].0, " = ", priv_kw, &s.extra_globals[k].1, "\n"), buf) }
+    for_n(rel_globals.len()) { k => push_parts(buf, ("@", &rel_globals[k].0, " = ", priv_kw, &rel_globals[k].1, "\n")) };
+    for_n(s.extra_globals.len()) { k => push_parts(buf, ("@", &s.extra_globals[k].0, " = ", priv_kw, &s.extra_globals[k].1, "\n")) }
 }
 
 fn mark_refs(r: &IrRefs, f_tab: &Vec<usize>, other_fn: &HashMap<String, usize>, other_g: &HashMap<String, usize>, nf: &mut Vec<Bool>, nd: &mut Vec<Bool>, ns: &mut Vec<Bool>, ng: &mut Vec<Bool>) {
@@ -3012,12 +2981,12 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
                 for_n(n_fns) { pk => when(need_fn[pk] and { shard_of[pk] != si }) { Vec::push(&mut protos, pk); when(pure_leaf[pk]) { mark_refs(&blocks[pk].refs, &f_tab, &other_fn, &other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) } } };
                 let mut buf = String::with_capacity(65536);
                 if(si == 0) { emit_globals(&mut buf, p, s, names, boxes, rel_globals, "") } else {
-                    for_n(n_desc) { k => when(need_desc[k]) { push_ir(("@desc", k, " = external global i8\n"), &mut buf) } };
-                    for_n(n_stat) { k => when(need_stat[k]) { push_ir(("@static", k, " = external global i8\n"), &mut buf) } };
-                    for_n(n_ng) { k => when(need_ng[k]) { push_ir(("@", &named_g[k], " = external global i8\n"), &mut buf) } }
+                    for_n(n_desc) { k => when(need_desc[k]) { push_parts(&mut buf, ("@desc", k, " = external global i8\n")) } };
+                    for_n(n_stat) { k => when(need_stat[k]) { push_parts(&mut buf, ("@static", k, " = external global i8\n")) } };
+                    for_n(n_ng) { k => when(need_ng[k]) { push_parts(&mut buf, ("@", &named_g[k], " = external global i8\n")) } }
                 };
                 buf.push_str("\n"); push_nls(&mut buf, if(si == 0) { &decls0 } else { &decls_other }); push_nls(&mut buf, &cdecls); buf.push_str("\n");
-                for_n(protos.len()) { k => let pk = protos[k]; if(pure_leaf[pk]) { emit_define(&mut buf, "available_externally ", &blocks[pk], false) } else { push_ir(("declare ", &blocks[pk].proto, "\n"), &mut buf) } };
+                for_n(protos.len()) { k => let pk = protos[k]; if(pure_leaf[pk]) { emit_define(&mut buf, "available_externally ", &blocks[pk], false) } else { push_parts(&mut buf, ("declare ", &blocks[pk].proto, "\n")) } };
                 buf.push_str("\n");
                 for_n(my.len()) { k => let bk = my[k]; emit_define(&mut buf, if(blocks[bk].is_internal and { not(ext_ref[bk]) }) { "internal " } else { "" }, &blocks[bk], false) };
                 when(si == 0) { buf.push_str(main_fn.as_str()) };
