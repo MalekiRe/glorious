@@ -22,7 +22,7 @@ use crate::stage2::native::bitcode::{
     BIN_ADD, BIN_SUB, BIN_MUL, BIN_UDIV, BIN_SDIV, BIN_UREM, BIN_SREM, BIN_SHL, BIN_LSHR, BIN_ASHR, BIN_AND, BIN_OR, BIN_XOR,
     CAST_TRUNC, CAST_ZEXT, CAST_SEXT, CAST_FPTOUI, CAST_FPTOSI, CAST_UITOFP, CAST_SITOFP, CAST_FPTRUNC, CAST_FPEXT, CAST_PTRTOINT, CAST_INTTOPTR, CAST_BITCAST,
     FCMP_OEQ, FCMP_OLT, ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
-    rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_SIGNEXT, PA_ZEROEXT,
+    rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_SIGNEXT, PA_ZEROEXT, PA_NOCAPTURE,
     BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
     IrTy, IrParamAttr, pa_none, pa_bits, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body,
     intern_ir_ty, intern_fn_attrs, add_prefix_const, stream_fn_body, encode_module_with_bodies
@@ -50,7 +50,7 @@ struct CDecl { name: String, vararg: Bool, ret_ty: IrTy, params: Vec<(IrTy, IrPa
 struct FnBlock {
     is_fn: Bool, id: usize, name: String, sym_hash: i64, shard_key: String,
     cc: usize, ret_ty: IrTy, ret_attr: usize, params: Vec<(IrTy, IrParamAttr)>, fn_hint: usize,
-    is_internal: Bool, pin0: Bool, has_prefix: Bool, prefix_codes: Vec<usize>, body: IrFnBody, n_insts: usize, refs: IrRefs
+    is_internal: Bool, pin0: Bool, has_prefix: Bool, prefix_codes: Vec<usize>, mem_kind: usize, body: IrFnBody, n_insts: usize, refs: IrRefs
 }
 
 fn bhas(v: &Vec<Bool>, i: usize) -> Bool { get_bool(v, i) }
@@ -77,7 +77,7 @@ struct DeferredEnv {
 }
 struct SlotMeta { sz: usize, al: usize, pending: Bool, ssa_val: IrVal, ssa_kind: usize, is_stack_env: Bool, deferred_id: usize }
 struct FnSt {
-    body: IrFnBody, cur_bb: usize, bb_emitted: Vec<Bool>, unwind_to: usize, top_bb: usize,
+    body: IrFnBody, cur_bb: usize, bb_emitted: Vec<Bool>, unwind_to: usize, fn_unwind_bb: usize, unwind_used: Bool, top_bb: usize,
     self_fi: usize, self_slots: Vec<IrVal>, self_lays: Span, self_cap_slots: Vec<IrVal>, self_cap_fields: Vec<(usize, Laid)>,
     looped: Bool, statics: Vec<HandlerFrame>, slot_meta: Vec<SlotMeta>, heap_envs: HashMap<usize, Bool>, consumed_slot: IrVal,
     deferred_stores: HashMap<usize, Vec<(usize, usize, IrVal, usize)>>, slot_deps: HashMap<usize, Vec<usize>>, deferred_envs: Vec<DeferredEnv>,
@@ -87,7 +87,7 @@ struct FnSt {
 }
 fn new_fn_st() -> FnSt {
     FnSt {
-        body: new_ir_fn_body(), cur_bb: 0, bb_emitted: Vec::new(), unwind_to: BC_NONE, top_bb: BC_NONE,
+        body: new_ir_fn_body(), cur_bb: 0, bb_emitted: Vec::new(), unwind_to: BC_NONE, fn_unwind_bb: BC_NONE, unwind_used: false, top_bb: BC_NONE,
         self_fi: NO, self_slots: Vec::new(), self_lays: empty(), self_cap_slots: Vec::new(), self_cap_fields: Vec::new(),
         looped: false, statics: Vec::new(), slot_meta: Vec::new(), heap_envs: HashMap::new(), consumed_slot: IrVal::Empty,
         deferred_stores: HashMap::new(), slot_deps: HashMap::new(), deferred_envs: Vec::new(),
@@ -306,7 +306,7 @@ fn mk_block(name: String, cc: usize, ret_ty: IrTy, params: Vec<(IrTy, IrParamAtt
     FnBlock {
         is_fn: false, id: 0, name: name, sym_hash: sh, shard_key: String::new(),
         cc: cc, ret_ty: ret_ty, ret_attr: 0, params: params, fn_hint: 0,
-        is_internal: true, pin0: false, has_prefix: false, prefix_codes: Vec::new(),
+        is_internal: true, pin0: false, has_prefix: false, prefix_codes: Vec::new(), mem_kind: 0,
         body: body, n_insts: 0, refs: empty_refs()
     }
 }
@@ -1110,7 +1110,8 @@ fn call_with_args(s: &mut St, p: &Program, f: &Frame, fa: Atom, lays: &Vec<Laid>
 }
 
 fn status_of(s: &mut St, p: &Program, r: Laid, res: IrVal) -> IrVal { if(not(is_scalar(scalar_ty(p, r.lay)))) { res } else { extract_val(s, res, 0) } }
-fn unwind_if(s: &mut St, st: IrVal) { let (ok, to) = (new_bb(s), s.f.unwind_to); emit_cbr(s, st, to, ok); set_bb(s, ok) }
+fn use_unwind(s: &mut St) -> usize { when(s.f.unwind_to == s.f.fn_unwind_bb) { s.f.unwind_used = true }; s.f.unwind_to }
+fn unwind_if(s: &mut St, st: IrVal) { let (ok, to) = (new_bb(s), use_unwind(s)); emit_cbr(s, st, to, ok); set_bb(s, ok) }
 fn gives_of(p: &Program, f: &Frame, fa: Atom, res: Laid) -> Laid {
     match(fa) { Atom::Var(i) => match(HashMap::get(&f.known, &i)) { Some(kn) => sig_ret_or(p, kn.0, res), None => res }, _ => res }
 }
@@ -1681,11 +1682,18 @@ fn give_back(s: &mut St, p: &Program, f: &Frame, ret: Laid, out: IrVal, a: Atom)
     }
 }
 fn entry_slot(s: &mut St, l: Laid) -> IrVal { alloca_bytes(s, l.size, l.align) }
-fn settle_call_into(s: &mut St, p: &Program, r: Laid, raw: IrVal, q: IrVal, l: Laid, ssa_dst: Bool) -> Bool {
-    let st = status_of(s, p, r, raw); unwind_if(s, st);
+fn callee_no_unwind(g: &Prog, f: &Frame, fa: Atom) -> Bool {
+    match(fa) {
+        Atom::Var(i) => match(known_of(f, i)) { Some((gf, _)) => gf < LABEL_BASE and { bhas(&g.no_unwind, gf) }, None => false },
+        _ => false
+    }
+}
+fn settle_call_opt(s: &mut St, p: &Program, r: Laid, raw: IrVal, q: IrVal, l: Laid, ssa_dst: Bool, nu: Bool) -> Bool {
+    when(not(nu)) { let st = status_of(s, p, r, raw); unwind_if(s, st) };
     if(is_nothing(p, r) or { is_nothing(p, l) }) { emit_unreach(s); false } else { store_given_raw_into(s, p, r, raw, q, l, ssa_dst); true }
 }
-fn settle_call(s: &mut St, p: &Program, r: Laid, raw: IrVal, q: IrVal, l: Laid) -> Bool { settle_call_into(s, p, r, raw, q, l, false) }
+fn settle_call_into(s: &mut St, p: &Program, r: Laid, raw: IrVal, q: IrVal, l: Laid, ssa_dst: Bool) -> Bool { settle_call_opt(s, p, r, raw, q, l, ssa_dst, false) }
+fn settle_call(s: &mut St, p: &Program, r: Laid, raw: IrVal, q: IrVal, l: Laid) -> Bool { settle_call_opt(s, p, r, raw, q, l, false, false) }
 fn define_extra_fn(s: &mut St, name: String, cc: usize, rty: IrTy, params: Vec<(IrTy, IrParamAttr)>, body: IrFnBody, has_prefix: Bool, pfx_codes: Vec<usize>) {
     let mut b = mk_block(name, cc, rty, params, body); b.has_prefix = has_prefix; b.prefix_codes = pfx_codes; Vec::push(&mut s.extra_fns, b)
 }
@@ -1809,6 +1817,39 @@ fn bind_atom_to_slot(s: &mut St, p: &Program, f: &Frame, q: IrVal, l: Laid, a: A
         } }
     }
 }
+fn inline_settled<F>(s: &mut St, p: &Program, r: Laid, q: IrVal, l: Laid, ssa_dst: Bool, body: F) -> Bool
+where F: for<'a> Fn<(&'a mut St, IrVal, usize), Output = ()>, F: Use<[1, 1]> {
+    let (same, rt) = (same_laid(r, l), scalar_ty(p, r.lay));
+    let slot = if(same) { when(l.size > 0) { ensure_alloc(s, q) }; q }
+        else if(sret(p, r)) { ensure_alloc(s, q); q }
+        else if(is_scalar(rt)) { entry_slot(s, r) }
+        else { lazy_slot(s, r) };
+    let ok = new_bb(s);
+    body(s, slot, ok);
+    set_bb(s, ok);
+    if(is_nothing(p, r) or { is_nothing(p, l) }) { emit_unreach(s); false } else {
+        let lt = scalar_ty(p, l.lay);
+        if(same) {
+            when(ssa_dst and { is_scalar(rt) }) {
+                let k = ssa_ty_kind(rt);
+                when(k != 0) { let v = load_ty(s, rt, q, align_of(rt)); bind_ssa(s, q, v, k) }
+            }
+        } else when(is_scalar(rt) and { is_scalar(lt) }) {
+            let (v, k) = (load_ty(s, rt, slot, align_of(rt)), if(ssa_dst and { same_ir_ty(rt, lt) }) { ssa_ty_kind(lt) } else { 0 });
+            if(k != 0) { bind_ssa(s, q, v, k) } else { ensure_alloc(s, q); store_ty(s, v, q, align_of(lt)) }
+        };
+        true
+    }
+}
+fn call_settled(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<Atom>, l: Laid, q: IrVal, ret_like: Bool, ssa_dst: Bool, cons: Cons) -> Bool {
+    match(inlinable(s, p, g, f, fa, av)) {
+        Some((gf, env)) => match(sig_of(p, gf)) {
+            Some(sg) => inline_settled(s, p, sg.ret, q, l, ssa_dst) { s, slot, ok => inline_body(s, p, g, f, gf, env, av, sg.ret, slot, true, ok, slot, ret_like, cons) },
+            None => let raw = call(s, p, g, f, fa, av, l, q, false, cons); settle_call_opt(s, p, gives_of(p, f, fa, l), raw, q, l, ssa_dst, callee_no_unwind(g, f, fa))
+        },
+        None => let raw = call(s, p, g, f, fa, av, l, q, false, cons); settle_call_opt(s, p, gives_of(p, f, fa, l), raw, q, l, ssa_dst, callee_no_unwind(g, f, fa))
+    }
+}
 fn inlined_or_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<Atom>, l: Laid, q: IrVal, ret_like: Bool, cons: Cons) -> IrVal {
     let raw0 = inlined(s, p, g, f, fa, av, l, q, ret_like, cons);
     if(is_empty_val(raw0)) { call(s, p, g, f, fa, av, l, q, false, cons) } else { raw0 }
@@ -1897,9 +1938,8 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                 if((cons_is_false(cons) or { not(may_need(g, f, fa)) }) and { cons_call(s, p, g, f, n, fa, &av, body) }) { going = false } else {
                     let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n));
                     let ret_like = match(p.tms[body]) { Tm::Ret(Atom::Var(m)) => m == n and { not(f.leave_on) or { f.ret_like } }, _ => false };
-                    let raw = inlined_or_call(s, p, g, f, fa, &av, l, q, ret_like, cons);
                     when(av.len() == 0) { match(fa) { Atom::Var(c) => when(known_of(f, c)) { (gf, _) => when(gf < p.fns.len() and { p.fns[gf].len == 1 }) { match(p.tms[clause_at(p, p.fns[gf], 0).body]) { Tm::Ret(Atom::Int(k)) => HashMap::insert(&mut f.consts, n, k); (), _ => () } } }, _ => () } };
-                    if(settle_call_into(s, p, gives_of(p, f, fa, l), raw, q, l, true)) { n = n + 1; t = body } else { going = false }
+                    if(call_settled(s, p, g, f, fa, &av, l, q, ret_like, true, cons)) { n = n + 1; t = body } else { going = false }
                 } },
             Tm::Tail(fa, a) =>
                 going = false;
@@ -1909,8 +1949,11 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                     if(f.leave_on) {
                         let (slot, join, rl) = (f.leave_slot, f.leave_join, f.ret_like);
                         when(not(rl and { self_call(s, p, g, f, fa, &av, cons) })) {
-                            let raw = inlined_or_call(s, p, g, f, fa, &av, ret, slot, rl, cons);
-                            when(settle_call(s, p, gives_of(p, f, fa, ret), raw, slot, ret)) { emit_br(s, join) }
+                            let mut jumped = false;
+                            when(inlinable(s, p, g, f, fa, &av)) { (gf, env) => when(same_laid(sig_ret_or(p, gf, laid(NO, 0, 0)), ret)) {
+                                inline_body(s, p, g, f, gf, env, &av, ret, out, true, join, slot, rl, cons); jumped = true
+                            } };
+                            when(not(jumped)) { when(call_settled(s, p, g, f, fa, &av, ret, slot, rl, false, cons)) { emit_br(s, join) } }
                         }
                     } else {
                         let mut done = false;
@@ -1930,8 +1973,7 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
             Tm::Lend(_, r, th, pre, post, body) =>
                 let ((q, l), mut all) = ((f_slot_raw(s, f, n), f_lay(s, p, f, n)), atoms_of(p, pre));
                 Vec::push(&mut all, r); for_n(post.len) { k => Vec::push(&mut all, p.atoms[post.start + k]) };
-                let raw = inlined_or_call(s, p, g, f, th, &all, l, q, false, Cons::False);
-                if(settle_call_into(s, p, gives_of(p, f, th, l), raw, q, l, true)) { n = n + 1; t = body } else { going = false },
+                if(call_settled(s, p, g, f, th, &all, l, q, false, true, Cons::False)) { n = n + 1; t = body } else { going = false },
             Tm::Host(id, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); when(l.size > 0) { ensure_alloc(s, q) }; host(s, p, g, f, id, a, q, l); n = n + 1; t = body,
             Tm::Mem(op, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); mem_op(s, p, f, op, a, q, l); n = n + 1; t = body,
             Tm::CellL(cl, init, th, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); if(cell_scope(s, p, g, f, cl, init, th, q, l, false, IrVal::Empty)) { n = n + 1; t = body } else { going = false },
@@ -2026,12 +2068,12 @@ fn raise(s: &mut St, p: &Program, g: &Prog, f: &Frame, op: usize, av: &Vec<Atom>
         let (fields, size, align) = tuple_of(&arg_lays(s, p, g, f, av));
         let pay = if(size == 0) { b_null(s, IrTy::Ptr) } else { rt_alloc(s, size, align) };
         fill_fields(s, p, f, pay, &fields, av, true);
-        let cop = b_i64(s, op as i64); rt_void2(s, RT_RAISE, IrTy::I64, IrTy::Ptr, cop, pay); emit_br(s, s.f.unwind_to)
+        let cop = b_i64(s, op as i64); rt_void2(s, RT_RAISE, IrTy::I64, IrTy::Ptr, cop, pay); emit_br(s, use_unwind(s))
     }
 }
 
 fn arm_unwind_check(s: &mut St, p: &Program, l: Laid, raw: IrVal, rec: IrVal) {
-    let (gave, scope, to) = (branch_status(s, p, l, raw), load_i64_at(s, rec, 24), s.f.unwind_to);
+    let (gave, scope, to) = (branch_status(s, p, l, raw), load_i64_at(s, rec, 24), use_unwind(s));
     rt_void1(s, RT_ARM_LEFT, IrTy::I64, scope); emit_br(s, to); set_bb(s, gave)
 }
 fn call_direct_arm(s: &mut St, p: &Program, f: &Frame, arm: usize, env: IrVal, av: &Vec<Atom>, q: IrVal, l: Laid) -> IrVal {
@@ -2118,7 +2160,7 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
                 let need_env = d != NO or { not(is_null_env(env0)) and { bhas(&g.rel.owning, fun) } } or { not(is_deferred_env(env0)) };
                 when(need_env) {
                     let env = materialize_env(s, env0);
-                    if(d != NO) { let st = call_drop_fn(s, p, g, fun, d, env); unwind_if(s, st) }
+                    if(d != NO) { let st = call_drop_fn(s, p, g, fun, d, env); when(not(bhas(&g.no_unwind, d))) { unwind_if(s, st) } }
                     else when(not(is_null_env(env0)) and { bhas(&g.rel.owning, fun) }) {
                         let (cf, _, _) = caps_of(&sig_caps(p, fun));
                         for_n(cf.len()) { j => when(bm2_has(&g.rel.owned, fun, j)) { let qa = at(s, env, cf[j].0); release_slot(s, qa, Cons::True) } }
@@ -2395,15 +2437,14 @@ fn cell_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, cl: Laid, init: Atom
                 inline_at(s, p, g, gf, env, &ps, HashMap::new(), 0, l, out, f.leave_on, if(f.leave_on) { f.leave_join } else { BC_NONE }, if(f.leave_on) { f.leave_slot } else { IrVal::Empty }, if(f.leave_on) { f.ret_like } else { true }, consumed_of(&g.rel, gf, String::from("true")), IrVal::Empty);
                 false
             } else {
-                let raw = with_joined(s, p, sg.ret, q) { s, slot, ok =>
+                inline_settled(s, p, sg.ret, q, l, true) { s, slot, ok =>
                     inline_at(s, p, g, gf, env, &ps, HashMap::new(), 0, sg.ret, slot, true, ok, slot, false, consumed_of(&g.rel, gf, String::from("true")), IrVal::Empty)
-                };
-                settle_call_into(s, p, sg.ret, raw, q, l, true)
+                }
             },
         None =>
             when(sret(p, l)) { ensure_alloc(s, q) };
             let raw = call_with_args(s, p, f, thunk, &vec1(laid(g.addr, 8, 8)), vec1((IrTy::Ptr, c)), l, q, false, true);
-            settle_call_into(s, p, gives_of(p, f, thunk, l), raw, q, l, true)
+            settle_call_opt(s, p, gives_of(p, f, thunk, l), raw, q, l, true, callee_no_unwind(g, f, thunk))
     }
 }
 
@@ -2465,17 +2506,19 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: IrV
     if(plain != NO or { local_gf != NO }) {
         let (is_loc, gf, r) = (local_gf != NO, if(local_gf != NO) { local_gf } else { plain }, gives_of(p, f, thunk, l));
         let sg = match(sig_of(p, gf)) { Some(x) => x, None => Sig { known: false, params: empty(), caps: empty(), ret: l, ret_plain: false, attrs: empty() } };
-        let raw = if(is_loc or { small_fn(s, p, g, gf) }) {
+        if(is_loc or { small_fn(s, p, g, gf) }) {
             let dummy = lazy_slot(s, callable_laid(g));
             when(g.rel.on) { ensure_alloc(s, dummy); let zc = b_null(s, IrTy::Clo); store_ty(s, zc, dummy, 8) };
             let ps = vec1(dummy);
-            with_joined(s, p, sg.ret, q) { s, slot, ok =>
+            inline_settled(s, p, sg.ret, q, l, false) { s, slot, ok =>
                 let mut kn0: HashMap<usize, (usize, EnvRef)> = HashMap::new();
                 when(is_loc) { let lid = s.f.local_labels.len(); Vec::push(&mut s.f.local_labels, (slot, ok, sg.ret)); HashMap::insert(&mut kn0, 0, (LABEL_BASE + lid, EnvRef::Null)); () };
                 inline_at(s, p, g, gf, penv, &ps, kn0, if(is_loc) { 1 } else { 0 }, sg.ret, slot, true, ok, slot, false, String::from("false"), IrVal::Empty)
             }
-        } else { call_with_args(s, p, f, thunk, &vec1(callable_laid(g)), vec1((IrTy::Clo, b_null(s, IrTy::Clo))), l, q, false, true) };
-        settle_call(s, p, r, raw, q, l)
+        } else {
+            let raw = call_with_args(s, p, f, thunk, &vec1(callable_laid(g)), vec1((IrTy::Clo, b_null(s, IrTy::Clo))), l, q, false, true);
+            settle_call_opt(s, p, r, raw, q, l, false, bhas(&g.no_unwind, gf))
+        }
     } else {
         ensure_alloc(s, q);
         let (id, rec_) = (alloc_scope_id(s), entry_slot(s, nothing_laid(g, 16, if(g.rel.on) { 16 } else { 8 })));
@@ -2497,7 +2540,7 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: IrV
         store_clo(s, lsym, rec_, lab);
         let lv = load_ty(s, IrTy::Clo, lab, 8);
         let raw = call_with_args(s, p, f, thunk, &vec1(callable_laid(g)), vec1((IrTy::Clo, lv)), l, q, false, true);
-        let (normal, done, tg, to) = (branch_status(s, p, r, raw), new_bb(s), rt_v0(s, RT_TARGET, IrTy::I64), s.f.unwind_to);
+        let (normal, done, tg, to) = (branch_status(s, p, r, raw), new_bb(s), rt_v0(s, RT_TARGET, IrTy::I64), use_unwind(s));
         let c = cmp_op(s, ICMP_EQ, tg, id); guard_ir(s, c, to);
         rt_void0(s, RT_CLEAR); emit_br(s, done);
         set_bb(s, normal);
@@ -2511,21 +2554,20 @@ fn guarded(s: &mut St, p: &Program, g: &Prog, f: &Frame, cleanup: Atom, thunk: A
     let raw = with_static(s, HandlerFrame::Barrier) { s => call(s, p, g, f, thunk, &none, l, q, false, Cons::False) };
     let normal = branch_status(s, p, r, raw);
     when(HashMap::len(&g.direct) > 0) {
-        let (ab, clean, to) = (rt_v0(s, RT_ABANDONING, IrTy::I1), new_bb(s), s.f.unwind_to);
+        let (ab, clean, to) = (rt_v0(s, RT_ABANDONING, IrTy::I1), new_bb(s), use_unwind(s));
         emit_cbr(s, ab, to, clean); set_bb(s, clean)
     };
     let (kept, u) = (rt_v0(s, RT_SAVE, IrTy::Ptr), unit_laid(g));
     let unit = lazy_slot(s, u);
     let craw = inlined_or_call(s, p, g, f, cleanup, &none, u, unit, false, Cons::False);
-    let (cs, superseded, cleaned, to) = (status_of(s, p, gives_of(p, f, cleanup, u), craw), new_bb(s), new_bb(s), s.f.unwind_to);
+    let (cs, superseded, cleaned, to) = (status_of(s, p, gives_of(p, f, cleanup, u), craw), new_bb(s), new_bb(s), use_unwind(s));
     emit_cbr(s, cs, superseded, cleaned);
     set_bb(s, superseded); rt_void1(s, RT_DISCARD, IrTy::Ptr, kept); emit_br(s, to);
     set_bb(s, cleaned); rt_void1(s, RT_RESTORE, IrTy::Ptr, kept); emit_br(s, to);
     set_bb(s, normal);
     if(is_nothing(p, r)) { emit_unreach(s); false } else {
         store_given_raw(s, p, r, raw, q, l);
-        let craw2 = inlined_or_call(s, p, g, f, cleanup, &none, u, unit, false, Cons::False);
-        let cs2 = status_of(s, p, gives_of(p, f, cleanup, u), craw2); unwind_if(s, cs2);
+        let _ = call_settled(s, p, g, f, cleanup, &none, u, unit, false, false, Cons::False);
         not(is_nothing(p, l))
     }
 }
@@ -2672,7 +2714,7 @@ fn placeable(s: &St, p: &Program, g: &Prog, tail_out: Bool, gf: usize, l: Laid) 
 fn placed(s: &mut St, p: &Program, g: &Prog, f: &Frame, tail_out: Bool, out: IrVal, q: IrVal, gf: usize, env: EnvRef, slots: &Vec<IrVal>, l: Laid) -> Bool {
     let sg = match(sig_of(p, gf)) { Some(x) => x, None => fail(s, str_cat(("no signature of ", gf))); return(false, @placed) };
     if(tail_out) { inline_at(s, p, g, gf, env, slots, HashMap::new(), 0, l, out, f.leave_on, f.leave_join, f.leave_slot, false, String::from("false"), IrVal::Empty); false }
-    else { let raw = with_joined(s, p, sg.ret, q) { s, slot, ok => inline_at(s, p, g, gf, env, slots, HashMap::new(), 0, sg.ret, slot, true, ok, slot, false, String::from("false"), IrVal::Empty) }; settle_call(s, p, sg.ret, raw, q, l) }
+    else { inline_settled(s, p, sg.ret, q, l, false) { s, slot, ok => inline_at(s, p, g, gf, env, slots, HashMap::new(), 0, sg.ret, slot, true, ok, slot, false, String::from("false"), IrVal::Empty) } }
 }
 fn finish(s: &mut St, p: &Program, tail_out: Bool, r: Laid, raw: IrVal, q: IrVal, l: Laid) -> Bool {
     if(tail_out) { emit_ret(s, raw); false } else { settle_call(s, p, r, raw, q, l) }
@@ -2734,7 +2776,7 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
         let hframe = if(not(is_empty_val(rec_))) { HandlerFrame::Placed(sarms, rec_, env, ds) } else { HandlerFrame::RaiseOnly(sarms) };
         let raw = with_static(s, hframe) { s => inlined_or_call(s, p, g, f, thunk, &Vec::new(), given, v, false, consume) };
         when(not(is_empty_val(rec_))) { uninstall(s, rec_) };
-        let (normal, done, to) = (branch_status(s, p, r, raw), new_bb(s), s.f.unwind_to);
+        let (normal, done, to) = (branch_status(s, p, r, raw), new_bb(s), use_unwind(s));
         when(not(is_empty_val(rec_id))) {
             let (past_h, here) = (rt_v1(s, RT_HANDLER_LEFT, IrTy::I1, IrTy::I64, rec_id), new_bb(s));
             emit_cbr(s, past_h, to, here); set_bb(s, here)
@@ -2967,7 +3009,10 @@ fn parse_sig_attr(a: &str) -> IrParamAttr {
     when(a.contains("readonly")) { bits = int_or(bits, PA_READONLY) };
     IrParamAttr { bits: bits, deref: parse_deref_str(a), align: 0, byval: 0, sret: 0 }
 }
-fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid) -> IrParamAttr {
+fn param_escapes(esc: &Escapes, fi: usize, j: usize) -> Bool {
+    bm2_has(&esc.always, fi, j) or { bm2_has(&esc.has_calls, fi, j) } or { bm2_has(&esc.back, fi, j) } or { bm2_has(&esc.has_back_if, fi, j) }
+}
+fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid, can_alias_ro_agg: Bool) -> IrParamAttr {
     let (st_j, is_ptr, base_attr) = (scalar_ty(p, l.lay), is_ptr_ty(arg_ty(p, l)), if(j < sg.attrs.len) { p.texts[sg.attrs.start + j].as_str() } else { "" });
     let is_pair = is_pair_ty(st_j);
     if(not(base_attr.is_empty())) {
@@ -2976,7 +3021,10 @@ fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid) -
     } else if(is_ptr and { not(is_pair) }) {
         let ro = not(bm2_has(&g.written, fi, j));
         if(not(is_scalar(st_j)) and { l.size > 0 }) {
-            IrParamAttr { bits: int_or(if(ro) { PA_READONLY } else { 0 }, PA_NONNULL), deref: l.size, align: 0, byval: 0, sret: 0 }
+            let copied = not(can_alias_ro_agg) or { not(ro) };
+            let nc = copied or { not(param_escapes(&g.esc, fi, j)) };
+            let bits = int_or(int_or(PA_READONLY, PA_NONNULL), if(nc) { PA_NOCAPTURE } else { 0 });
+            IrParamAttr { bits: bits, deref: l.size, align: 0, byval: 0, sret: 0 }
         } else if(ro) { pa_bits(PA_READONLY) } else { pa_none() }
     } else { pa_none() }
 }
@@ -3228,21 +3276,23 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     s.dps_state = if(no_dps) { DpsState::Disabled } else { DpsState::Off };
     let ((np, nc), params_l, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
     let untag = nc > 0 and { bhas(&g.rel.tagged, fi) };
-    let mut ps: Vec<(IrTy, IrParamAttr)> = vec1((IrTy::Ptr, pa_none()));
-    for_n(np) { j => let attr = fn_param_attr(p, g, fi, sg, j, params_l[j]); push_param_decls(p, params_l[j], attr, &mut ps) };
+    let can_alias_ro_agg = not(bhas(&g.cyclic, fi)) and { not(bhas(&g.loops, fi)) };
+    let env_attr = pa_bits(if(nc == 0 or { not(untag and { bhas(&g.rel.heap, fi) }) }) { int_or(PA_READONLY, PA_NOCAPTURE) } else { PA_NOCAPTURE });
+    let mut ps: Vec<(IrTy, IrParamAttr)> = vec1((IrTy::Ptr, env_attr));
+    for_n(np) { j => let attr = fn_param_attr(p, g, fi, sg, j, params_l[j], can_alias_ro_agg); push_param_decls(p, params_l[j], attr, &mut ps) };
     let out_idx = ps.len();
     let has_sret = sret(p, sg.ret);
-    when(has_sret) { Vec::push(&mut ps, (IrTy::Ptr, IrParamAttr { bits: int_or(PA_NOALIAS, PA_NONNULL), deref: sg.ret.size, align: 0, byval: 0, sret: 0 })) };
+    when(has_sret) { Vec::push(&mut ps, (IrTy::Ptr, IrParamAttr { bits: int_or(int_or(PA_NOALIAS, PA_NONNULL), PA_NOCAPTURE), deref: sg.ret.size, align: 0, byval: 0, sret: 0 })) };
     s.f.body.n_params = ps.len();
     let hint = if(bhas(&g.cold, fi)) { 2 } else if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { 1 } else { 0 };
     let (entry_bb, unwind_bb) = (new_bb(s), new_bb(s));
-    s.f.unwind_to = unwind_bb;
+    s.f.fn_unwind_bb = unwind_bb; s.f.unwind_to = unwind_bb; s.f.unwind_used = false;
     set_bb(s, entry_bb);
     let mut pvals: Vec<IrVal> = Vec::with_capacity(np);
     let mut pidx = 1usize;
     for_n(np) { j => let (pv, nxt) = join_param(s, p, params_l[j], pidx); Vec::push(&mut pvals, pv); pidx = nxt };
     let (env_v, envb_v) = if(untag) { untag_env(s, IrVal::Param(0)) } else { (IrVal::Param(0), IrVal::Empty) };
-    let (can_alias_ro_agg, mut shared) = (not(bhas(&g.cyclic, fi)) and { not(bhas(&g.loops, fi)) }, Vec::with_capacity(np + nc));
+    let mut shared: Vec<IrVal> = Vec::with_capacity(np + nc);
     for_n(np) { j =>
         let (l, ty, pv) = (params_l[j], scalar_ty(p, params_l[j].lay), pvals[j]);
         if(can_alias_ro_agg and { not(is_scalar(ty)) } and { l.size > 0 } and { not(bm2_has(&g.written, fi, j)) }) { Vec::push(&mut shared, pv) }
@@ -3281,7 +3331,7 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     let (known, ks): (HashMap<usize, (usize, EnvRef)>, Vec<usize>) = (HashMap::new(), Vec::new());
     let out_v = if(has_sret) { IrVal::Param(out_idx) } else { IrVal::Empty };
     emit_clauses(s, p, g, fi, sg, &shared, &known, &ks, false, told, "", IrVal::Empty, false, BC_NONE, IrVal::Empty, false, sg.ret, out_v);
-    set_bb(s, unwind_bb); let ru = ret_unwound_val(s, p, sg.ret); emit_ret(s, ru);
+    when(s.f.unwind_used) { set_bb(s, unwind_bb); let ru = ret_unwound_val(s, p, sg.ret); emit_ret(s, ru) };
     let (dps, looped) = (match(s.dps_state) { DpsState::Active => true, _ => false }, s.f.looped);
     s.f.reuse_gone = HashMap::new(); s.dps_state = DpsState::Off;
     FnBodyOut { rty: ret_ty(p, sg.ret), params: ps, hint: hint, dps: dps, looped: looped, tail_called: dps and { s.f.had_tail_call } }
@@ -3364,22 +3414,40 @@ fn record_inst_refs(sc: &mut ScanState, g: &Prog, ns: &Vec<String>, refs: &mut I
         _ => ()
     }
 }
+fn is_local_ptr(v: IrVal) -> Bool { match(v) { IrVal::EntryInst(_) => true, _ => false } }
+fn check_inst_mem(inst: &IrInst, ext_w: &mut Bool, ext_r: &mut Bool) {
+    match(inst) {
+        IrInst::Load(_, p, _, _) => when(not(is_local_ptr(*p))) { *ext_r = true },
+        IrInst::Store(_, p, _) => when(not(is_local_ptr(*p))) { *ext_w = true },
+        IrInst::Memcpy(_, d, src, _, _) => when(not(is_local_ptr(*d))) { *ext_w = true }; when(not(is_local_ptr(*src))) { *ext_r = true },
+        IrInst::Call(_, _, _, _, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::CallVarArg(_, _, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::LoadAtomic(_, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::StoreAtomic(_, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::AtomicRmw(_, _, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::CmpXchg(_, _, _, _, _, _) => *ext_w = true; *ext_r = true,
+        IrInst::Fence(_) => *ext_w = true; *ext_r = true,
+        IrInst::SwapAsm(_, _) => *ext_w = true; *ext_r = true,
+        _ => ()
+    }
+}
 fn collect_refs(sc: &mut ScanState, g: &Prog, blk: &mut FnBlock) {
-    let mut n_insts = 0usize;
+    let (mut n_insts, mut ext_w, mut ext_r) = (0usize, not(blk.is_fn), false);
     let body = &blk.body;
     let refs = &mut blk.refs;
     for_n(body.entry_insts.len()) { ei =>
         let inst = &body.entry_insts[ei];
-        when(match(inst) { IrInst::Nop => false, _ => true }) { n_insts = n_insts + 1; record_inst_refs(sc, g, &body.named_syms, refs, inst) }
+        when(match(inst) { IrInst::Nop => false, _ => true }) { n_insts = n_insts + 1; record_inst_refs(sc, g, &body.named_syms, refs, inst); when(not(ext_w)) { check_inst_mem(inst, &mut ext_w, &mut ext_r) } }
     };
     for_n(body.emit_order.len()) { bi =>
         let b = &body.blocks[body.emit_order[bi]];
         for_n(b.len()) { ii =>
             let inst = &b[ii].1;
-            when(match(inst) { IrInst::Nop => false, _ => true }) { n_insts = n_insts + 1; record_inst_refs(sc, g, &body.named_syms, refs, inst) }
+            when(match(inst) { IrInst::Nop => false, _ => true }) { n_insts = n_insts + 1; record_inst_refs(sc, g, &body.named_syms, refs, inst); when(not(ext_w)) { check_inst_mem(inst, &mut ext_w, &mut ext_r) } }
         }
     };
-    blk.n_insts = n_insts
+    blk.n_insts = n_insts;
+    blk.mem_kind = if(ext_w) { 0 } else if(ext_r) { 2 } else { 1 }
 }
 
 // ---------------------------------------------------------------- C export bridges
@@ -3621,7 +3689,7 @@ fn add_blk_to_mod(m: &mut BcMod, b: &FnBlock, is_proto: Bool, linkage: usize) ->
     let rt = intern_ir_ty(m, b.ret_ty);
     let ps = map_n(b.params.len()) { j => intern_ir_ty(m, b.params[j].0) };
     let fty = ty_fn(m, false, rt, ps);
-    let aid = intern_fn_attrs(m, if(is_proto) { 0 } else { b.fn_hint }, b.ret_attr, &b.params);
+    let aid = intern_fn_attrs(m, if(is_proto) { 0 } else { b.fn_hint }, b.mem_kind, b.ret_attr, &b.params);
     add_fn(m, BcFn { name: clone(&b.name), fn_ty: fty, ret_ty: rt, n_params: b.params.len(), cc: b.cc, is_proto: is_proto, linkage: linkage, attr_id: aid, prefix_const: BC_NONE })
 }
 
@@ -3681,7 +3749,7 @@ fn build_one_shard_bc(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Ve
     for_n(n_cd) { k => when(need_cd[k]) {
         let cd = &sd.cdecls[k]; let rt = intern_ir_ty(&mut m, cd.ret_ty);
         let ps = map_n(cd.params.len()) { j => intern_ir_ty(&mut m, cd.params[j].0) };
-        let (fty, aid) = (ty_fn(&mut m, cd.vararg, rt, ps), intern_fn_attrs(&mut m, 0, 0, &cd.params));
+        let (fty, aid) = (ty_fn(&mut m, cd.vararg, rt, ps), intern_fn_attrs(&mut m, 0, 3, 0, &cd.params));
         let fi = add_fn(&mut m, BcFn { name: clone(&cd.name), fn_ty: fty, ret_ty: rt, n_params: cd.params.len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid, prefix_const: BC_NONE });
         HashMap::insert(&mut named_fn_vid, clone(&cd.name), n_globals + fi); ()
     } };
@@ -3943,8 +4011,8 @@ fn prepare_shard_data(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize
     let mut pm = match(prepare_module_base(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @prepare_shard_data) };
     let (has_main, entry, names, boxes, box_by_text) = (pm.has_main, pm.entry, replace(&mut pm.names, Vec::new()), replace(&mut pm.boxes, Vec::new()), replace(&mut pm.box_by_text, Vec::new()));
     let p: &Program = p;
-    let (mut roots, mut direct_set) = (Vec::new(), Vec::filled(p.fns.len(), false));
-    for_n(pm.dr.order.len()) { k => when(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => Vec::push(&mut roots, *x); bset(&mut direct_set, *x) } };
+    let mut direct_set = Vec::filled(p.fns.len(), false);
+    for_n(pm.dr.order.len()) { k => when(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => bset(&mut direct_set, *x) } };
     let once = map_n(pm.named.len()) { k => pm.named[k] == 1 or { bhas(&pm.was_once, k) } };
     let (par, mut esc_opt, mut rel_opt, mut outlives): (Bool, Option<Escapes>, Option<Release>, Vec<Vec<Bool>>) = (p.fns.len() >= 128 and { os_available_parallelism() > 1i64 }, None, None, Vec::new());
     let (mut written, mut cold, mut quiet, mut no_unwind, mut asks_names) = (BitMap2 { lo: Vec::new(), hi: HashMap::new() }, Vec::new(), Vec::new(), Vec::new(), false);
@@ -3954,7 +4022,7 @@ fn prepare_shard_data(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize
         let (rel0, out0) = release_of(p, &esc0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
         esc_opt = Some(esc0); rel_opt = Some(rel0); outlives = out0
     } { join2(par) { join2(par) { written = written_params_with(p, &pm.callers, &pm.reach) } { cold = diverging_fns_with(p, &pm.callers, &pm.reach) } } {
-        join2(par) { join2(par) { let (q0, nu0) = effect_free_pair(p, &roots); quiet = q0; no_unwind = nu0 } { asks_names = check_asks_names(p, has_main) } } {
+        join2(par) { join2(par) { let (q0, nu0) = effect_free_pair(p, &pm.callers, &pm.reach, &direct_set); quiet = q0; no_unwind = nu0 } { asks_names = check_asks_names(p, has_main) } } {
             syms = compute_syms(p, ctor_names, &box_by_text, &pm.reach, &pm.dr.direct, &direct_set, entry)
         }
     } };

@@ -89,20 +89,21 @@ fn dec_ty(m: &BcMod, c: u8) -> usize {
 fn rt_attrs(m: &mut BcMod, id: usize) -> usize {
     let ag = fn(m: &mut BcMod, slot: u64, items: Vec<BcAttrItem>) -> usize { intern_attr_group(m, slot, items) };
     if(id == RT_FREE) {
-        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Int(ATTR_ALLOCKIND, 4u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND), BcAttrItem::Int(ATTR_ALLOCKIND, 4u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
         let g1 = ag(m, 1u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALLOCPTR), BcAttrItem::Int(ATTR_CAPTURES, 0u64)]));
         intern_attr_set(m, Vec::from_array([g, g1]))
     } else if(id == RT_REALLOC or { id == RT_REALLOC_UNSET }) {
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND)]));
         let g0 = ag(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS)]));
-        intern_attr_set(m, Vec::from_array([g0]))
+        intern_attr_set(m, Vec::from_array([g, g0]))
     } else if(id == RT_ALLOC or { id == RT_ALLOC_ZEROED }) {
         let ak = if(id == RT_ALLOC) { 41u64 } else { 49u64 };
-        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Int(ATTR_ALLOCKIND, ak), BcAttrItem::Int(ATTR_ALLOCSIZE, 4294967295u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND), BcAttrItem::Int(ATTR_ALLOCKIND, ak), BcAttrItem::Int(ATTR_ALLOCSIZE, 4294967295u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
         let g0 = ag(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS)]));
         let g2 = ag(m, 2u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALLOCALIGN)]));
         intern_attr_set(m, Vec::from_array([g, g0, g2]))
     } else if(id == RT_WRONG or { id == RT_EXPORT_UNWOUND }) {
-        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_COLD), BcAttrItem::Enum(ATTR_NORETURN)]));
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_COLD), BcAttrItem::Enum(ATTR_NORETURN), BcAttrItem::Enum(ATTR_NOUNWIND)]));
         intern_attr_set(m, Vec::from_array([g]))
     } else if(id == RT_MEMCMP) {
         let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND), BcAttrItem::Enum(ATTR_WILLRETURN), BcAttrItem::Int(ATTR_MEMORY, 72057594037927937u64)]));
@@ -110,14 +111,15 @@ fn rt_attrs(m: &mut BcMod, id: usize) -> usize {
         let g2 = ag(m, 2u64, Vec::from_array([BcAttrItem::Int(ATTR_CAPTURES, 0u64)]));
         intern_attr_set(m, Vec::from_array([g, g1, g2]))
     } else if(id == RT_FIBER_FINISH) {
-        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NORETURN)]));
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NORETURN), BcAttrItem::Enum(ATTR_NOUNWIND)]));
         let g2 = ag(m, 2u64, Vec::from_array([BcAttrItem::Enum(ATTR_ZEROEXT)]));
         intern_attr_set(m, Vec::from_array([g, g2]))
     } else if(id == RT_HANDLER_LEFT) {
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND)]));
         let g0 = ag(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_ZEROEXT)]));
-        intern_attr_set(m, Vec::from_array([g0]))
+        intern_attr_set(m, Vec::from_array([g, g0]))
     } else if(id >= RT_UNWINDING and { id <= RT_NEAR }) {
-        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALWAYSINLINE)]));
+        let g = ag(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALWAYSINLINE), BcAttrItem::Enum(ATTR_NOUNWIND)]));
         intern_attr_set(m, Vec::from_array([g]))
     } else { 0 }
 }

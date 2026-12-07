@@ -642,80 +642,144 @@ pub fn effects_of(p: &Program) -> Effects {
     Effects { resumed_at: resumed_at, arity: ar, resumptions: resumptions }
 }
 
-fn q_ok(q: &Vec<Bool>, known: &Vec<usize>, a: Atom) -> Bool { let f = get_known(known, a); f != NO and { get_bool(q, f) } }
+fn is_callable_var(p: &Program, lays: Span, v: usize) -> Bool {
+    v < lays.len and { match(p.lays[p.laids[lays.start + v].lay]) { Lay::Callable => true, _ => false } }
+}
 
-fn effect_free_ok_pair(p: &Program, qv: &Vec<Bool>, nuv: &Vec<Bool>, n0: usize, t0: usize, mut ok_q: Bool, mut ok_nu: Bool) -> (Bool, Bool) {
-    let (mut known, mut n, mut t) = (Vec::new(), n0, t0);
+fn ef_check_atom(p: &Program, base: &Vec<Bool>, deps: &Vec<u64>, kn_f: &Vec<usize>, kn_c: &Vec<Span>, np_nc: usize, a: Atom, depth: usize) -> (Bool, u64) {
+    if(depth == 0) { (false, 0u64) } else { match(a) {
+        Atom::Int(_) => (false, 0u64),
+        Atom::Var(v) =>
+            let h = vec_get_no(kn_f, v);
+            if(h != NO) {
+                if(not(get_bool(base, h))) { (false, 0u64) }
+                else {
+                    let mut rem = deps[h];
+                    if(rem == 0u64) { (true, 0u64) }
+                    else {
+                        let (nph, caps, mut ok, mut out, mut j) = (arity(p, h), kn_c[v], true, 0u64, 0usize);
+                        while({ ok and { rem != 0u64 } }) {
+                            when(int_and(rem, 1u64) != 0u64 and { j >= nph }) {
+                                let ci = j - nph;
+                                if(ci >= caps.len) { ok = false }
+                                else { let (ok1, m1) = ef_check_atom(p, base, deps, kn_f, kn_c, np_nc, p.atoms[caps.start + ci], depth - 1); if(ok1) { out = int_or(out, m1) } else { ok = false } }
+                            };
+                            rem = int_shr(rem, 1u64); j = j + 1
+                        };
+                        (ok, out)
+                    }
+                }
+            } else if(v < np_nc and { v < 64 }) { (true, int_shl(1u64, v as u64)) }
+            else { (false, 0u64) }
+    } }
+}
+
+fn ef_check_call(p: &Program, base: &Vec<Bool>, deps: &Vec<u64>, kn_f: &Vec<usize>, kn_c: &Vec<Span>, lays: Span, np_nc: usize, callee: Atom, args: Args, is_label: Bool) -> (Bool, u64) {
+    match(callee) {
+        Atom::Int(_) => (false, 0u64),
+        Atom::Var(v) =>
+            let h = vec_get_no(kn_f, v);
+            if(h != NO) {
+                if(not(get_bool(base, h))) { (false, 0u64) }
+                else {
+                    let mut rem = deps[h];
+                    if(rem == 0u64) { (true, 0u64) }
+                    else {
+                        let (nph, caps, alen, mut ok, mut out, mut j) = (arity(p, h), kn_c[v], args_len(args), true, 0u64, 0usize);
+                        while({ ok and { rem != 0u64 } }) {
+                            when(int_and(rem, 1u64) != 0u64 and { not(is_label and { j == 0 }) }) {
+                                let sub = if(j < nph) { if(j < alen) { Some(args_at(p, args, j)) } else { None } }
+                                    else { let ci = j - nph; if(ci < caps.len) { Some(p.atoms[caps.start + ci]) } else { None } };
+                                match(sub) {
+                                    Some(sa) => let (ok1, m1) = ef_check_atom(p, base, deps, kn_f, kn_c, np_nc, sa, 6); if(ok1) { out = int_or(out, m1) } else { ok = false },
+                                    None => ok = false
+                                }
+                            };
+                            rem = int_shr(rem, 1u64); j = j + 1
+                        };
+                        (ok, out)
+                    }
+                }
+            } else if(not(is_label) and { v < np_nc } and { v < 64 }) {
+                let (alen, mut ok, mut out) = (args_len(args), true, int_shl(1u64, v as u64));
+                for_n(alen) { k => when(ok) { match(args_at(p, args, k)) {
+                    Atom::Var(av) => when(is_callable_var(p, lays, av)) {
+                        let (ok1, m1) = ef_check_atom(p, base, deps, kn_f, kn_c, np_nc, Atom::Var(av), 6);
+                        if(ok1) { out = int_or(out, m1) } else { ok = false }
+                    },
+                    Atom::Int(_) => ()
+                } } };
+                (ok, out)
+            } else { (false, 0u64) }
+    }
+}
+
+fn ef_step(p: &Program, qb: &Vec<Bool>, qd: &Vec<u64>, nub: &Vec<Bool>, nud: &Vec<u64>, lays: Span, np_nc: usize, n0: usize, t0: usize,
+           mut ok_q: Bool, mut dm_q: u64, mut ok_nu: Bool, mut dm_nu: u64) -> (Bool, u64, Bool, u64) {
+    let (mut kn_f, mut kn_c, mut n, mut t): (Vec<usize>, Vec<Span>, usize, usize) = (Vec::new(), Vec::new(), n0, t0);
     while({ (ok_q or { ok_nu }) and { t != NO } }) {
         let nxt = tm_next(p, t);
-        let (mut c0, mut c1, mut chk) = (Atom::Int(0i128), Atom::Int(0i128), 0i64);
+        let (mut c0, mut c1, mut args0, mut is_lbl, mut chk) = (Atom::Int(0i128), Atom::Int(0i128), Args::Empty, false, 0i64);
         match(p.tms[t]) {
             Tm::Ret(_) => (), Tm::Host(_, _, _) => (), Tm::Mem(_, _, _) => (),
             Tm::Raise(_, _) => ok_nu = false,
-            Tm::Let(Rhs::Closure(f, _), _) => vec_set_no(&mut known, n, f),
+            Tm::Let(Rhs::Closure(f, caps), _) => set_at(&mut kn_f, n, NO, f); set_at(&mut kn_c, n, empty(), caps),
+            Tm::Let(Rhs::Atom(Atom::Var(src)), _) => let hf = vec_get_no(&kn_f, src); when(hf != NO) { set_at(&mut kn_f, n, NO, hf); set_at(&mut kn_c, n, empty(), kn_c[src]) },
             Tm::Let(_, _) => (),
-            Tm::Call(f, _, _) => c0 = f; chk = 1, Tm::Tail(f, _) => c0 = f; chk = 1,
-            Tm::Label(f, _) => c0 = f; chk = 1, Tm::LabelTail(f) => c0 = f; chk = 1,
+            Tm::Call(f, a, _) => c0 = f; args0 = Args::Span(a); chk = 1,
+            Tm::Tail(f, a) => c0 = f; args0 = Args::Span(a); chk = 1,
+            Tm::Label(f, _) => c0 = f; is_lbl = true; chk = 1,
+            Tm::LabelTail(f) => c0 = f; is_lbl = true; chk = 1,
             Tm::Cell(_, f, _) => c0 = f; chk = 1, Tm::CellTail(_, f) => c0 = f; chk = 1,
             Tm::CellL(_, _, f, _) => c0 = f; chk = 1, Tm::CellTailL(_, _, f) => c0 = f; chk = 1,
-            Tm::Lend(_, _, f, _, _, _) => c0 = f; chk = 1,
+            Tm::Lend(_, r, f, pre, post, _) => c0 = f; args0 = Args::Lend(pre, r, post); chk = 1,
             Tm::Guard(cl, f, _) => c0 = cl; c1 = f; chk = 2, Tm::GuardTail(cl, f) => c0 = cl; c1 = f; chk = 2,
             _ => ok_q = false; ok_nu = false
         };
         when(chk >= 1) {
-            when(ok_q) { ok_q = q_ok(qv, &known, c0) and { chk < 2 or { q_ok(qv, &known, c1) } } };
-            when(ok_nu) { ok_nu = q_ok(nuv, &known, c0) and { chk < 2 or { q_ok(nuv, &known, c1) } } }
+            when(ok_q) {
+                let (o1, m1) = ef_check_call(p, qb, qd, &kn_f, &kn_c, lays, np_nc, c0, args0, is_lbl);
+                if(not(o1)) { ok_q = false } else { dm_q = int_or(dm_q, m1); when(chk == 2) { let (o2, m2) = ef_check_call(p, qb, qd, &kn_f, &kn_c, lays, np_nc, c1, Args::Empty, false); if(o2) { dm_q = int_or(dm_q, m2) } else { ok_q = false } } }
+            };
+            when(ok_nu) {
+                let (o1, m1) = ef_check_call(p, nub, nud, &kn_f, &kn_c, lays, np_nc, c0, args0, is_lbl);
+                if(not(o1)) { ok_nu = false } else { dm_nu = int_or(dm_nu, m1); when(chk == 2) { let (o2, m2) = ef_check_call(p, nub, nud, &kn_f, &kn_c, lays, np_nc, c1, Args::Empty, false); if(o2) { dm_nu = int_or(dm_nu, m2) } else { ok_nu = false } } }
+            }
         };
         n = n + 1; t = nxt
     };
-    (ok_q, ok_nu)
+    (ok_q, dm_q, ok_nu, dm_nu)
 }
 
-pub fn effect_free_pair(p: &Program, roots: &Vec<usize>) -> (Vec<Bool>, Vec<Bool>) {
+pub fn effect_free_pair(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<Bool>, direct_set: &Vec<Bool>) -> (Vec<Bool>, Vec<Bool>) {
     let nf = p.fns.len();
-    let (mut seen, mut qv, mut nuv, mut order, mut todo) = (Vec::filled(nf, false), Vec::filled(nf, false), Vec::filled(nf, false), Vec::new(), Vec::new());
-    for_n(roots.len()) { k => Vec::push(&mut todo, roots[roots.len() - 1 - k]) };
-    while({ todo.len() > 0 }) {
-        let f = Vec::pop(&mut todo) else { 0 };
-        when(not(get_bool(&seen, f))) {
-            mark_bool(&mut seen, f); mark_bool(&mut qv, f); mark_bool(&mut nuv, f); Vec::push(&mut order, f);
-            when(f < nf) { for_clauses(p, f) { _, c =>
-                let (mut made, mut t) = (Vec::new(), c.body);
-                while({ t != NO }) { match(p.tms[t]) {
-                    Tm::Let(Rhs::Closure(g, _), b) => Vec::push(&mut made, g); t = b,
-                    Tm::Perform(_, _, _) => t = NO, Tm::Handle(_, _, _, _, _) => t = NO, Tm::Cancel(_, _) => t = NO,
-                    _ => t = tm_next(p, t)
-                } };
-                for_n(made.len()) { z => Vec::push(&mut todo, made[made.len() - 1 - z]) }
-            } }
+    let active = map_n(nf) { i => get_bool(reach, i) or { get_bool(direct_set, i) } };
+    let (mut qb, mut qd, mut nub, mut nud) = (clone(&active), Vec::filled(nf, 0u64), clone(&active), Vec::filled(nf, 0u64));
+    caller_fixpoint_reach(nf, callers, &active) { fi =>
+        let (was_qb, was_qd, was_nb, was_nd) = (qb[fi], qd[fi], nub[fi], nud[fi]);
+        if(not(was_qb or { was_nb })) { false } else {
+            let (mut fqb, mut fqd, mut fnb, mut fnd) = (was_qb, was_qd, was_nb, was_nd);
+            match(sig_of(p, fi)) {
+                None => fqb = false; fnb = false,
+                Some(s) =>
+                    let (cs, np_nc) = (p.fns[fi], s.params.len + s.caps.len);
+                    for_n(cs.len) { ci => when(fqb or { fnb }) {
+                        let c = clause_at(p, cs, ci);
+                        let (rqb, rqd, rnb, rnd) = ef_step(p, &qb, &qd, &nub, &nud, c.lays, np_nc, np_nc + binds_count(p, c), c.body, fqb, fqd, fnb, fnd);
+                        fqb = rqb; fqd = rqd; fnb = rnb; fnd = rnd
+                    } }
+            };
+            let ch = (fqb != was_qb) or { fqb and { fqd != was_qd } } or { fnb != was_nb } or { fnb and { fnd != was_nd } };
+            when(ch) { qb[fi] = fqb; qd[fi] = fqd; nub[fi] = fnb; nud[fi] = fnd };
+            ch
         }
     };
-    let mut changed = true;
-    while({ changed }) {
-        changed = false;
-        for_n(order.len()) { k =>
-            let fi = order[k];
-            let (was_q, was_nu) = (get_bool(&qv, fi), get_bool(&nuv, fi));
-            when(was_q or { was_nu }) {
-                let (mut fq, mut fnu) = (was_q, was_nu);
-                if(fi >= nf) { fq = false; fnu = false } else { match(sig_of(p, fi)) {
-                    None => fq = false; fnu = false,
-                    Some(s) =>
-                        let cs = p.fns[fi];
-                        for_n(cs.len) { ci => when(fq or { fnu }) {
-                            let c = clause_at(p, cs, ci);
-                            let (rq, rnu) = effect_free_ok_pair(p, &qv, &nuv, s.params.len + s.caps.len + binds_count(p, c), c.body, fq, fnu);
-                            fq = rq; fnu = rnu
-                        } }
-                } };
-                when(was_q and { not(fq) }) { qv[fi] = false; changed = true };
-                when(was_nu and { not(fnu) }) { nuv[fi] = false; changed = true }
-            }
-        }
-    };
+    let qv = map_n(nf) { i => qb[i] and { qd[i] == 0u64 } };
+    let nuv = map_n(nf) { i => nub[i] and { nud[i] == 0u64 } };
     (qv, nuv)
 }
 
+fn q_ok(q: &Vec<Bool>, known: &Vec<usize>, a: Atom) -> Bool { let f = get_known(known, a); f != NO and { get_bool(q, f) } }
 fn span_in_vec(p: &Program, set: &Vec<Bool>, s: Span) -> Bool { any_of(s.len) { k => match(p.atoms[s.start + k]) { Atom::Var(v) => get_bool(set, v), _ => false } } }
 fn atom_in_vec(set: &Vec<Bool>, a: Atom) -> Bool { match(a) { Atom::Var(v) => get_bool(set, v), _ => false } }
 
