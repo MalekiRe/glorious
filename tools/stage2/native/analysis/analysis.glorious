@@ -779,6 +779,46 @@ pub fn effect_free_pair(p: &Program, callers: &Vec<Vec<usize>>, reach: &Vec<Bool
     (qv, nuv)
 }
 
+fn dab_kill(made: &Vec<usize>, ok: &mut Vec<Bool>, a: Atom) {
+    match(a) { Atom::Var(v) => let f = vec_get_no(made, v); when(f != NO and { f < ok.len() }) { ok[f] = false }, _ => () }
+}
+fn dab_scan_body(p: &Program, ok: &mut Vec<Bool>, n0: usize, t0: usize) {
+    let mut made: Vec<usize> = Vec::new();
+    walk_anf(p, n0, t0) { n, t =>
+        let tm = p.tms[t];
+        match(tm) {
+            Tm::Let(Rhs::Closure(f, caps), _) => vec_set_no(&mut made, n, f); for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) },
+            Tm::Call(_, a, _) => for_n(a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
+            Tm::Tail(_, a) => for_n(a.len) { k => dab_kill(&made, ok, p.atoms[a.start + k]) },
+            Tm::Lend(_, r, _, pre, post, _) => dab_kill(&made, ok, r); for_n(pre.len) { k => dab_kill(&made, ok, p.atoms[pre.start + k]) }; for_n(post.len) { k => dab_kill(&made, ok, p.atoms[post.start + k]) },
+            Tm::Cell(init, _, _) => dab_kill(&made, ok, init), Tm::CellTail(init, _) => dab_kill(&made, ok, init),
+            Tm::CellL(_, init, _, _) => dab_kill(&made, ok, init), Tm::CellTailL(_, init, _) => dab_kill(&made, ok, init),
+            Tm::Guard(_, _, _) => (), Tm::GuardTail(_, _) => (),
+            Tm::Handle(hr, ops, caps, th, _) =>
+                when(hr < ok.len()) { ok[hr] = false };
+                for_n(ops.len) { k => let arm = p.pairs[ops.start + k].1; when(arm < ok.len()) { ok[arm] = false } };
+                for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
+            Tm::HandleTail(hr, ops, caps, th) =>
+                when(hr < ok.len()) { ok[hr] = false };
+                for_n(ops.len) { k => let arm = p.pairs[ops.start + k].1; when(arm < ok.len()) { ok[arm] = false } };
+                for_n(caps.len) { k => dab_kill(&made, ok, p.atoms[caps.start + k]) }; dab_kill(&made, ok, th),
+            _ => each_tm_var(p, tm) { v => dab_kill(&made, ok, Atom::Var(v)) }
+        }
+    }
+}
+
+pub fn direct_abi_fns(p: &Program, reach: &Vec<Bool>, no_unwind: &Vec<Bool>, direct_set: &Vec<Bool>, entry: usize) -> Vec<Bool> {
+    let nf = p.fns.len();
+    let mut ok = map_n(nf) { fi => get_bool(reach, fi) and { get_bool(no_unwind, fi) } and { not(get_bool(direct_set, fi)) } and { fi != entry } and { sig_of(p, fi).is_some() } };
+    for_n(p.exports.len()) { k => let fi = p.exports[k].fn_id; when(fi < nf) { ok[fi] = false } };
+    for_n(p.drops.len()) { k => let d = p.drops[k].1; when(d < nf) { ok[d] = false } };
+    for_n(nf) { fi => when(get_bool(reach, fi) or { get_bool(direct_set, fi) }) { when(sig_of(p, fi)) { s =>
+        for_clauses(p, fi) { _, c => dab_scan_body(p, &mut ok, s.params.len + s.caps.len + binds_count(p, c), c.body) }
+    } } };
+    dab_scan_body(p, &mut ok, 0, p.main);
+    ok
+}
+
 fn q_ok(q: &Vec<Bool>, known: &Vec<usize>, a: Atom) -> Bool { let f = get_known(known, a); f != NO and { get_bool(q, f) } }
 fn span_in_vec(p: &Program, set: &Vec<Bool>, s: Span) -> Bool { any_of(s.len) { k => match(p.atoms[s.start + k]) { Atom::Var(v) => get_bool(set, v), _ => false } } }
 fn atom_in_vec(set: &Vec<Bool>, a: Atom) -> Bool { match(a) { Atom::Var(v) => get_bool(set, v), _ => false } }
