@@ -15,6 +15,7 @@ impl String {
         if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) { Ok(Self { bytes: bytes }) } else { Err(bytes) }
     }
     pub fn into_bytes(value: Self) -> Vec<u8> { match(value) { String { bytes } => bytes } }
+    #[inline(always)]
     pub fn as_bytes<'a>(value: &'a Self) -> &'a [u8] { Vec::as_slice(&value.bytes) }
     // Its characters, read from its bytes as the `Vec`'s elements.
     fn chars_typed(value: &Self) -> Chars<'static> { Chars { text: unsafe { str_at(0usize, Vec::len(&value.bytes)) }, at: 0, end: Vec::len(&value.bytes) } }
@@ -23,8 +24,11 @@ impl String {
         unsafe { vec_append_raw(&mut value.bytes, ptr_mut_address(Vec::as_mut_ptr(&other.bytes)), Vec::len(&other.bytes)) }
     }
     // How many bytes.
+    #[inline(always)]
     pub fn len(value: &Self) -> usize { Vec::len(&value.bytes) }
+    #[inline(always)]
     pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.bytes) == 0 }
+    #[inline(always)]
     pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.bytes) }
     // Borrowed text's bytes put after these, copied as a block.
     pub fn push_str(value: &mut Self, text: &str) { unsafe { vec_append_raw(&mut value.bytes, text.address(), text.len()) } }
@@ -33,6 +37,7 @@ impl String {
     pub fn clear(value: &mut Self) { Vec::clear(&mut value.bytes) }
     pub fn truncate(value: &mut Self, length: usize) { Vec::truncate(&mut value.bytes, length) }
     // The text, borrowed where it is.
+    #[inline(always)]
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
         unsafe { str_at(ptr_mut_address(Vec::as_mut_ptr(&value.bytes)), Vec::len(&value.bytes)) }
     }
@@ -118,6 +123,7 @@ impl AsStr for String { fn as_str(s: &String) -> &str { String::as_str(s) } }
 // Borrowed text's own functions, as Rust's `str` has them. Places are of
 // bytes; what is cut out is borrowed from the same text.
 impl<'a> StrRef<'a> {
+    #[inline(always)]
     pub fn as_bytes(s: Self) -> &'a [u8] { unsafe { slice_at(ptr_mut_at(s.at), s.len) } }
     // The bytes from `from` up to `to`, which must be there.
     pub fn slice(s: Self, from: usize, to: usize) -> &'a str {

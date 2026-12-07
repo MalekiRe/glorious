@@ -655,9 +655,12 @@ impl<T> Vec<T> {
     }
     // Of the elements of an array, a `[T; N]` or a `Vec`, given away.
     pub fn from_array<A>(items: A) -> Self where A: ToVec<Elem = T>, A: Use<[1, 1]> { to_vec(items) }
+    #[inline(always)]
     pub fn len(value: &Self) -> usize { value.len }
     // Where its elements are.
+    #[inline(always)]
     pub fn as_mut_ptr(value: &Self) -> *mut T { value.at }
+    #[inline(always)]
     pub fn is_empty(value: &Self) -> Bool { value.len == 0 }
     pub fn get<'a>(value: &'a Self, index: usize) -> Option<&'a T> where T: Use<[1, 1]> {
         if(index >= value.len) { None } else { Some(vec_at_ref(value, index)) }
@@ -738,6 +741,7 @@ impl<T> Vec<T> {
         } else { () }
     }
     // How many it holds room for without growing.
+    #[inline(always)]
     pub fn capacity(value: &Self) -> usize { value.cap }
     pub fn reserve(value: &mut Self, additional: usize) { let want = value.len + additional; vec_reserve_total(value, want) }
     pub fn shrink_to_fit(value: &mut Self) { () }
@@ -845,6 +849,7 @@ impl<T> Vec<T> {
     }
     pub fn clear(value: &mut Self) { Vec::truncate(value, 0) }
     // The elements as a slice: looked at where they are.
+    #[inline(always)]
     pub fn as_slice<'a>(value: &'a Self) -> &'a [T] where T: Use<[1, 1]> { unsafe { slice_at(value.at, value.len) } }
     // Its elements, borrowed where they are.
     pub fn as_elements<'a>(value: &'a Self) -> SliceRef<'a, T> { unsafe { slice_at(value.at, value.len) } }
