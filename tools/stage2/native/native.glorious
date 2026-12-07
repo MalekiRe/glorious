@@ -324,16 +324,48 @@ fn is_zero_lay(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Nothing 
 fn is_enum_tag_lay(p: &Program, l: usize) -> Bool {
     match(p.lays[l]) { Lay::Tagged(cs) => cs.len >= 2 and { cs.len <= 256 } and { all_of(cs.len) { k => let fs = p.lay_ctors[cs.start + k].1; all_of(fs.len) { j => is_zero_lay(p, p.lay_fields[fs.start + j].1) } } }, _ => false }
 }
+fn is_ptr_like(p: &Program, l: usize) -> Bool {
+    is_addr(p, l) or { match(p.lays[l]) { Lay::Boxed(_) => true, Lay::Held => true, _ => false } }
+}
+fn is_byte_like(p: &Program, l: usize) -> Bool {
+    match(p.lays[l]) { Lay::Int(n, _) => n == 1, Lay::Tagged(_) => is_enum_tag_lay(p, l), _ => false }
+}
 fn scalar_ty(p: &Program, l: usize) -> IrTy {
     match(p.lays[l]) {
         Lay::Int(n, _) => int_ty(n), Lay::Tagged(_) => if(is_enum_tag_lay(p, l)) { IrTy::I8 } else { IrTy::Void },
         Lay::Addr => IrTy::Ptr, Lay::Pointer => IrTy::Ptr, Lay::Boxed(_) => IrTy::Ptr, Lay::Held => IrTy::Ptr, Lay::Callable => IrTy::Clo,
-        Lay::Fields(_, fs) => if(fs.len == 2) { let ((o0, a), (o1, b)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]); if(o0 == 0 and { o1 == 8 } and { is_int8(p, b) } and { is_addr(p, a) }) { IrTy::Pair } else { IrTy::Void } } else { IrTy::Void },
+        Lay::Fields(_, fs) =>
+            if(fs.len == 1) {
+                let (o0, a) = p.lay_fields[fs.start];
+                if(o0 != 0) { IrTy::Void }
+                else if(is_ptr_like(p, a)) { IrTy::Ptr }
+                else { match(p.lays[a]) { Lay::Int(n, _) => int_ty(n), _ => IrTy::Void } }
+            } else if(fs.len == 2) {
+                let ((o0, a), (o1, b)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]);
+                if(o0 == 0 and { o1 == 8 }) {
+                    if(is_ptr_like(p, a) and { is_int8(p, b) }) { IrTy::Pair }
+                    else if(is_int8(p, a) and { is_int8(p, b) }) { IrTy::CPairII }
+                    else if(is_int8(p, a) and { is_ptr_like(p, b) }) { IrTy::PairIP }
+                    else if(is_ptr_like(p, a) and { is_ptr_like(p, b) }) { IrTy::PairPP }
+                    else if(is_byte_like(p, a) and { is_int8(p, b) }) { IrTy::PairBI }
+                    else if(is_int8(p, a) and { is_byte_like(p, b) }) { IrTy::PairIB }
+                    else if(is_byte_like(p, a) and { is_ptr_like(p, b) }) { IrTy::PairBP }
+                    else { IrTy::Void }
+                } else { IrTy::Void }
+            } else { IrTy::Void },
         _ => IrTy::Void
     }
 }
 fn is_scalar(t: IrTy) -> Bool { match(t) { IrTy::Void => false, _ => true } }
-fn is_pair_ty(t: IrTy) -> Bool { match(t) { IrTy::Pair => true, _ => false } }
+fn pair_elems(t: IrTy) -> Option<(IrTy, IrTy)> {
+    match(t) {
+        IrTy::Pair => Some((IrTy::Ptr, IrTy::I64)), IrTy::CPairII => Some((IrTy::I64, IrTy::I64)),
+        IrTy::PairIP => Some((IrTy::I64, IrTy::Ptr)), IrTy::PairPP => Some((IrTy::Ptr, IrTy::Ptr)),
+        IrTy::PairBI => Some((IrTy::I8, IrTy::I64)), IrTy::PairIB => Some((IrTy::I64, IrTy::I8)),
+        IrTy::PairBP => Some((IrTy::I8, IrTy::Ptr)), _ => None
+    }
+}
+fn is_pair_ty(t: IrTy) -> Bool { pair_elems(t).is_some() }
 fn is_ptr_ty(t: IrTy) -> Bool { match(t) { IrTy::Ptr => true, _ => false } }
 fn same_ir_ty(a: IrTy, b: IrTy) -> Bool {
     match((a, b)) {
@@ -341,6 +373,8 @@ fn same_ir_ty(a: IrTy, b: IrTy) -> Bool {
         (IrTy::I16, IrTy::I16) => true, (IrTy::I32, IrTy::I32) => true, (IrTy::I64, IrTy::I64) => true,
         (IrTy::I128, IrTy::I128) => true, (IrTy::F32, IrTy::F32) => true, (IrTy::F64, IrTy::F64) => true,
         (IrTy::Ptr, IrTy::Ptr) => true, (IrTy::Pair, IrTy::Pair) => true, (IrTy::Clo, IrTy::Clo) => true,
+        (IrTy::CPairII, IrTy::CPairII) => true, (IrTy::PairIP, IrTy::PairIP) => true, (IrTy::PairPP, IrTy::PairPP) => true,
+        (IrTy::PairBI, IrTy::PairBI) => true, (IrTy::PairIB, IrTy::PairIB) => true, (IrTy::PairBP, IrTy::PairBP) => true,
         _ => false
     }
 }
@@ -354,7 +388,9 @@ fn ret_ty(p: &Program, l: Laid) -> IrTy {
     match(scalar_ty(p, l.lay)) {
         IrTy::Void => IrTy::I1, IrTy::I8 => IrTy::RetI8, IrTy::I16 => IrTy::RetI16, IrTy::I32 => IrTy::RetI32,
         IrTy::I64 => IrTy::RetI64, IrTy::I128 => IrTy::RetI128, IrTy::Ptr => IrTy::RetPtr,
-        IrTy::Clo => IrTy::RetClo, _ => IrTy::RetPair
+        IrTy::Clo => IrTy::RetClo, IrTy::PairPP => IrTy::RetClo, IrTy::CPairII => IrTy::RetPairII,
+        IrTy::PairIP => IrTy::RetPairIP, IrTy::PairBI => IrTy::RetPairBI, IrTy::PairIB => IrTy::RetPairIB,
+        IrTy::PairBP => IrTy::RetPairBP, _ => IrTy::RetPair
     }
 }
 fn ret_ty_direct(p: &Program, l: Laid, direct: Bool) -> IrTy { if(direct) { scalar_ty(p, l.lay) } else { ret_ty(p, l) } }
@@ -364,21 +400,26 @@ fn sret(p: &Program, l: Laid) -> Bool { not(is_scalar(scalar_ty(p, l.lay))) and 
 fn arg_ty(p: &Program, l: Laid) -> IrTy { let t = scalar_ty(p, l.lay); if(is_scalar(t)) { t } else { IrTy::Ptr } }
 
 fn push_param_decls(p: &Program, l: Laid, attr: IrParamAttr, out: &mut Vec<(IrTy, IrParamAttr)>) {
-    if(is_pair_ty(scalar_ty(p, l.lay))) { Vec::push(out, (IrTy::Ptr, attr)); Vec::push(out, (IrTy::I64, pa_none())) }
-    else { Vec::push(out, (arg_ty(p, l), attr)) }
+    match(pair_elems(scalar_ty(p, l.lay))) {
+        Some((t0, t1)) => Vec::push(out, (t0, if(is_ptr_ty(t0)) { attr } else { pa_none() })); Vec::push(out, (t1, pa_none())),
+        None => Vec::push(out, (arg_ty(p, l), attr))
+    }
 }
 fn join_param(s: &mut St, p: &Program, l: Laid, pidx: usize) -> (IrVal, usize) {
-    if(is_pair_ty(scalar_ty(p, l.lay))) {
-        let h = insert_val(s, b_poison(s, IrTy::Pair), IrVal::Param(pidx), 0);
+    let st = scalar_ty(p, l.lay);
+    if(is_pair_ty(st)) {
+        let h = insert_val(s, b_poison(s, st), IrVal::Param(pidx), 0);
         (insert_val(s, h, IrVal::Param(pidx + 1), 1), pidx + 2)
     } else { (IrVal::Param(pidx), pidx + 1) }
 }
 fn spread_arg(s: &mut St, p: &Program, l: Laid, a: (IrTy, IrVal), ptys: &mut Vec<IrTy>, vals: &mut Vec<IrVal>) {
-    if(is_pair_ty(scalar_ty(p, l.lay))) {
-        let (x, y) = (extract_val(s, a.1, 0), extract_val(s, a.1, 1));
-        Vec::push(ptys, IrTy::Ptr); Vec::push(vals, x);
-        Vec::push(ptys, IrTy::I64); Vec::push(vals, y)
-    } else { Vec::push(ptys, a.0); Vec::push(vals, a.1) }
+    match(pair_elems(scalar_ty(p, l.lay))) {
+        Some((t0, t1)) =>
+            let (x, y) = (extract_val(s, a.1, 0), extract_val(s, a.1, 1));
+            Vec::push(ptys, t0); Vec::push(vals, x);
+            Vec::push(ptys, t1); Vec::push(vals, y),
+        None => Vec::push(ptys, a.0); Vec::push(vals, a.1)
+    }
 }
 
 // ---------------------------------------------------------------- reading, writing, SSA slots
@@ -2557,8 +2598,10 @@ fn label_scope(s: &mut St, p: &Program, g: &Prog, f: &Frame, thunk: Atom, q: IrV
             let env = if(g.rel.on) { untag_env(s, IrVal::Param(0)).0 } else { IrVal::Param(0) };
             let slot = load_ptr_at(s, env, 8);
             if(is_scalar(ty)) {
-                if(is_pair_ty(ty)) { store_ptr(s, IrVal::Param(1), slot); store_i64(s, IrVal::Param(2), at(s, slot, 8)) }
-                else { store_ty(s, IrVal::Param(1), slot, align_of(ty)) }
+                match(pair_elems(ty)) {
+                    Some((t0, t1)) => store_ty(s, IrVal::Param(1), slot, align_of(t0)); store_ty(s, IrVal::Param(2), at(s, slot, 8), align_of(t1)),
+                    None => store_ty(s, IrVal::Param(1), slot, align_of(ty))
+                }
             } else when(l.size > 0) { let ln = b_i64(s, l.size as i64); emit_void(s, IrInst::Memcpy(false, slot, IrVal::Param(1), ln, 1)) };
             let lid = load_i64(s, env); rt_void1(s, RT_UNWIND_TO, IrTy::I64, lid); emit_ret(s, b_bool(s, true))
         };
@@ -3251,6 +3294,28 @@ fn dedup_sym(map: &mut HashMap<String, usize>, base: String, id: usize) -> Strin
     while({ HashMap::contains_key(map, &sym) }) { sym = str_cat((&base, "_", dup)); dup = dup + 1 };
     HashMap::insert(map, clone(&sym), id); sym
 }
+fn par_hash_bodies(lo: usize, hi: usize, p: &Program, ctor_names: &Vec<String>, lay_h: &Vec<i64>, stat_h: &Vec<i64>, sig_h: &Vec<i64>, direct: &HashMap<usize, usize>, active: &Vec<Bool>) -> (Vec<i64>, Vec<Vec<usize>>) {
+    let n = hi - lo;
+    if(n <= 256) {
+        let (mut hs, mut cs): (Vec<i64>, Vec<Vec<usize>>) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for_range(lo, hi) { fi =>
+            let mut c = Vec::new();
+            let h = if(active[fi]) { let bh = h_fn_body(p, ctor_names, lay_h, stat_h, sig_h, direct, fi, &mut c); combine(sig_h[fi], bh) } else { 0i64 };
+            Vec::push(&mut hs, h); Vec::push(&mut cs, c)
+        };
+        (hs, cs)
+    } else {
+        let (mid, mut l, mut r): (usize, (Vec<i64>, Vec<Vec<usize>>), (Vec<i64>, Vec<Vec<usize>>)) = (lo + n / 2, (Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
+        unsafe { par_join(
+            fn() -> i64 { l = par_hash_bodies(lo, mid, p, ctor_names, lay_h, stat_h, sig_h, direct, active); 0 },
+            fn() -> i64 { r = par_hash_bodies(mid, hi, p, ctor_names, lay_h, stat_h, sig_h, direct, active); 0 }
+        ) };
+        let ((mut lh, mut lc), (rh, rc)) = (l, r);
+        for_n(rh.len()) { i => Vec::push(&mut lh, rh[i]) };
+        take_vec(&mut lc, rc) { Vec::new() };
+        (lh, lc)
+    }
+}
 fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>, reach: &Vec<Bool>, direct: &HashMap<usize, usize>, direct_set: &Vec<Bool>, entry: usize) -> StableSyms {
     let (nl, ns_, nf) = (p.lays.len(), p.statics.len(), p.fns.len());
     let (mut lay_h, mut desc_syms, mut desc_canon) = (Vec::filled(nl, 0i64), Vec::with_capacity(nl), Vec::filled(nl, 0));
@@ -3287,11 +3352,16 @@ fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>,
         };
         sig_h[fi] = h
     } };
-    let (mut base_h, mut callees_of): (Vec<i64>, Vec<Vec<usize>>) = (Vec::filled(nf, 0i64), Vec::with_capacity(nf));
-    for_n(nf) { fi =>
-        let mut cs = Vec::new();
-        when(active[fi]) { let bh = h_fn_body(p, ctor_names, &lay_h, &stat_h, &sig_h, direct, fi, &mut cs); base_h[fi] = combine(sig_h[fi], bh) };
-        Vec::push(&mut callees_of, cs)
+    let (mut base_h, callees_of) = if(nf >= 512 and { os_available_parallelism() > 1i64 }) {
+        par_hash_bodies(0, nf, p, ctor_names, &lay_h, &stat_h, &sig_h, direct, &active)
+    } else {
+        let (mut bh0, mut cs0): (Vec<i64>, Vec<Vec<usize>>) = (Vec::filled(nf, 0i64), Vec::with_capacity(nf));
+        for_n(nf) { fi =>
+            let mut cs = Vec::new();
+            when(active[fi]) { let bh = h_fn_body(p, ctor_names, &lay_h, &stat_h, &sig_h, direct, fi, &mut cs); bh0[fi] = combine(sig_h[fi], bh) };
+            Vec::push(&mut cs0, cs)
+        };
+        (bh0, cs0)
     };
     let (mut anchored, mut q): (Vec<Bool>, Vec<usize>) = (Vec::filled(nf, false), Vec::new());
     for_n(nf) { fi => when(active[fi] and { fi < p.names.len() } and { is_named_fn(p.names[fi].as_str()) }) { anchored[fi] = true; Vec::push(&mut q, fi) } };

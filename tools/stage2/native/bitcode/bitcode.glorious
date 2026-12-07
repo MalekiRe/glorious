@@ -121,6 +121,8 @@ pub struct BcMod {
     pub ty_ptr: usize, pub ty_void: usize, pub ty_i1: usize, pub ty_i8: usize, pub ty_i16: usize, pub ty_i32: usize, pub ty_i64: usize, pub ty_i128: usize,
     pub ty_f32: usize, pub ty_f64: usize, pub ty_meta: usize, pub ty_label: usize, pub ty_pair: usize, pub ty_clo: usize, pub ty_rel_entry: usize,
     pub ty_ret_i8: usize, pub ty_ret_i16: usize, pub ty_ret_i32: usize, pub ty_ret_i64: usize, pub ty_ret_i128: usize, pub ty_ret_ptr: usize, pub ty_ret_clo: usize, pub ty_ret_pair: usize,
+    pub ty_pair_ip: usize, pub ty_pair_bi: usize, pub ty_pair_ib: usize, pub ty_pair_bp: usize,
+    pub ty_ret_pair_ii: usize, pub ty_ret_pair_ip: usize, pub ty_ret_pair_bi: usize, pub ty_ret_pair_ib: usize, pub ty_ret_pair_bp: usize,
     pub ty_ov_i8: usize, pub ty_ov_i16: usize, pub ty_ov_i32: usize, pub ty_ov_i64: usize, pub ty_ov_i128: usize, pub ty_ov_ptr: usize,
     pub ty_cpair_ii: usize, pub ty_cpair_id: usize, pub ty_cpair_di: usize, pub ty_cpair_dd: usize,
     pub attr_groups: Vec<BcAttrEntry>, attr_group_map: HashMap<String, usize>,
@@ -134,6 +136,8 @@ pub fn new_bc_mod() -> BcMod {
         ty_ptr: 0, ty_void: 0, ty_i1: 0, ty_i8: 0, ty_i16: 0, ty_i32: 0, ty_i64: 0, ty_i128: 0,
         ty_f32: 0, ty_f64: 0, ty_meta: 0, ty_label: 0, ty_pair: 0, ty_clo: 0, ty_rel_entry: 0,
         ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0, ty_ret_i128: 0, ty_ret_ptr: 0, ty_ret_clo: 0, ty_ret_pair: 0,
+        ty_pair_ip: 0, ty_pair_bi: 0, ty_pair_ib: 0, ty_pair_bp: 0,
+        ty_ret_pair_ii: 0, ty_ret_pair_ip: 0, ty_ret_pair_bi: 0, ty_ret_pair_ib: 0, ty_ret_pair_bp: 0,
         ty_ov_i8: 0, ty_ov_i16: 0, ty_ov_i32: 0, ty_ov_i64: 0, ty_ov_i128: 0, ty_ov_ptr: 0,
         ty_cpair_ii: 0, ty_cpair_id: 0, ty_cpair_di: 0, ty_cpair_dd: 0,
         attr_groups: Vec::new(), attr_group_map: HashMap::new(), attr_sets: Vec::new(), attr_set_map: HashMap::new(),
@@ -153,7 +157,11 @@ pub fn new_bc_mod() -> BcMod {
     m.ty_ret_i128 = s2(&mut m, t1, t128); m.ty_ret_ptr = s2(&mut m, t1, tp); m.ty_ret_clo = s2(&mut m, t1, tclo); m.ty_ret_pair = s2(&mut m, t1, tpair);
     m.ty_ov_i8 = s2(&mut m, t8, t1); m.ty_ov_i16 = s2(&mut m, t16, t1); m.ty_ov_i32 = s2(&mut m, t32, t1); m.ty_ov_i64 = s2(&mut m, t64, t1);
     m.ty_ov_i128 = s2(&mut m, t128, t1); m.ty_ov_ptr = s2(&mut m, tp, t1);
-    m.ty_cpair_ii = s2(&mut m, t64, t64); m.ty_cpair_id = s2(&mut m, t64, tf64); m.ty_cpair_di = s2(&mut m, tf64, t64); m.ty_cpair_dd = s2(&mut m, tf64, tf64);
+    let (tpii, tpip, tpbi, tpib, tpbp) = (s2(&mut m, t64, t64), s2(&mut m, t64, tp), s2(&mut m, t8, t64), s2(&mut m, t64, t8), s2(&mut m, t8, tp));
+    m.ty_cpair_ii = tpii; m.ty_pair_ip = tpip; m.ty_pair_bi = tpbi; m.ty_pair_ib = tpib; m.ty_pair_bp = tpbp;
+    m.ty_ret_pair_ii = s2(&mut m, t1, tpii); m.ty_ret_pair_ip = s2(&mut m, t1, tpip); m.ty_ret_pair_bi = s2(&mut m, t1, tpbi);
+    m.ty_ret_pair_ib = s2(&mut m, t1, tpib); m.ty_ret_pair_bp = s2(&mut m, t1, tpbp);
+    m.ty_cpair_id = s2(&mut m, t64, tf64); m.ty_cpair_di = s2(&mut m, tf64, t64); m.ty_cpair_dd = s2(&mut m, tf64, tf64);
     m
 }
 
@@ -194,9 +202,11 @@ fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
     match(t) {
         IrTy::Void => m.ty_void, IrTy::I1 => m.ty_i1, IrTy::I8 => m.ty_i8, IrTy::I16 => m.ty_i16, IrTy::I32 => m.ty_i32,
         IrTy::I64 => m.ty_i64, IrTy::I128 => m.ty_i128, IrTy::F32 => m.ty_f32, IrTy::F64 => m.ty_f64, IrTy::Ptr => m.ty_ptr,
-        IrTy::Pair => m.ty_pair, IrTy::Clo => m.ty_clo, IrTy::RelEntry => m.ty_rel_entry,
+        IrTy::Pair => m.ty_pair, IrTy::PairIP => m.ty_pair_ip, IrTy::PairPP => m.ty_clo, IrTy::PairBI => m.ty_pair_bi, IrTy::PairIB => m.ty_pair_ib, IrTy::PairBP => m.ty_pair_bp,
+        IrTy::Clo => m.ty_clo, IrTy::RelEntry => m.ty_rel_entry,
         IrTy::RetI8 => m.ty_ret_i8, IrTy::RetI16 => m.ty_ret_i16, IrTy::RetI32 => m.ty_ret_i32, IrTy::RetI64 => m.ty_ret_i64,
         IrTy::RetI128 => m.ty_ret_i128, IrTy::RetPtr => m.ty_ret_ptr, IrTy::RetClo => m.ty_ret_clo, IrTy::RetPair => m.ty_ret_pair,
+        IrTy::RetPairII => m.ty_ret_pair_ii, IrTy::RetPairIP => m.ty_ret_pair_ip, IrTy::RetPairBI => m.ty_ret_pair_bi, IrTy::RetPairIB => m.ty_ret_pair_ib, IrTy::RetPairBP => m.ty_ret_pair_bp,
         IrTy::OvI8 => m.ty_ov_i8, IrTy::OvI16 => m.ty_ov_i16, IrTy::OvI32 => m.ty_ov_i32, IrTy::OvI64 => m.ty_ov_i64, IrTy::OvI128 => m.ty_ov_i128, IrTy::OvPtr => m.ty_ov_ptr,
         IrTy::CPairII => m.ty_cpair_ii, IrTy::CPairID => m.ty_cpair_id, IrTy::CPairDI => m.ty_cpair_di, IrTy::CPairDD => m.ty_cpair_dd,
         _ => BC_NONE
@@ -254,8 +264,8 @@ fn const_ty(c: &BcConst) -> usize {
 // ---------------------------------------------------------------- structured IrFnBody
 
 pub enum IrTy {
-    Void, I1, I8, I16, I32, I64, I128, F32, F64, Ptr, Pair, Clo, RelEntry,
-    RetI8, RetI16, RetI32, RetI64, RetI128, RetPtr, RetClo, RetPair,
+    Void, I1, I8, I16, I32, I64, I128, F32, F64, Ptr, Pair, PairIP, PairPP, PairBI, PairIB, PairBP, Clo, RelEntry,
+    RetI8, RetI16, RetI32, RetI64, RetI128, RetPtr, RetClo, RetPair, RetPairII, RetPairIP, RetPairBI, RetPairIB, RetPairBP,
     OvI8, OvI16, OvI32, OvI64, OvI128, OvPtr, CPairII, CPairID, CPairDI, CPairDD,
     Bytes(usize), ArrI32(usize), ArrI64(usize), ArrI128(usize), ArrRel(usize), Prefix(usize)
 }
@@ -415,7 +425,9 @@ where FR: Fn<(IrSym,), Output = usize>
             IrConst::UnwoundRet(elem_ty) =>
                 let (ti1, et, rt) = (m.ty_i1, intern_ir_ty(m, elem_ty), intern_ir_ty(m, match(elem_ty) {
                     IrTy::I8 => IrTy::RetI8, IrTy::I16 => IrTy::RetI16, IrTy::I32 => IrTy::RetI32, IrTy::I64 => IrTy::RetI64,
-                    IrTy::I128 => IrTy::RetI128, IrTy::Ptr => IrTy::RetPtr, IrTy::Clo => IrTy::RetClo, _ => IrTy::RetPair
+                    IrTy::I128 => IrTy::RetI128, IrTy::Ptr => IrTy::RetPtr, IrTy::Clo => IrTy::RetClo, IrTy::PairPP => IrTy::RetClo,
+                    IrTy::CPairII => IrTy::RetPairII, IrTy::PairIP => IrTy::RetPairIP, IrTy::PairBI => IrTy::RetPairBI,
+                    IrTy::PairIB => IrTy::RetPairIB, IrTy::PairBP => IrTy::RetPairBP, _ => IrTy::RetPair
                 }));
                 let c_true = base_c + push_lc(&mut lc, BcConst::Int(ti1, -1i64));
                 let c_pois = base_c + push_lc(&mut lc, BcConst::Poison(et));

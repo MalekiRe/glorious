@@ -102,13 +102,24 @@ fn pat_binds(p: &Program, v: usize, path: &Vec<(usize, usize)>, q: usize, out: &
     }
 }
 fn pat_binds_count(p: &Program, q: usize) -> usize {
-    match(p.pats[q]) { Pat::Bind => 1, Pat::Ctor(_, ps) => fold_n(ps.len, 0) { n, j => n + pat_binds_count(p, p.nums[ps.start + j]) }, _ => 0 }
+    match(p.pats[q]) {
+        Pat::Bind => 1,
+        Pat::Ctor(_, ps) => let (mut n, mut j) = (0usize, 0usize); while({ j < ps.len }) { n = n + pat_binds_count(p, p.nums[ps.start + j]); j = j + 1 }; n,
+        _ => 0
+    }
 }
 pub fn clause_binds(p: &Program, c: Clause) -> Vec<Bound> {
     let (mut out, none): (Vec<Bound>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
     for_n(c.pats.len) { j => pat_binds(p, j, &none, p.nums[c.pats.start + j], &mut out) }; out
 }
-pub fn binds_count(p: &Program, c: Clause) -> usize { fold_n(c.pats.len, 0) { n, j => n + pat_binds_count(p, p.nums[c.pats.start + j]) } }
+pub fn binds_count(p: &Program, c: Clause) -> usize {
+    let (mut n, mut j) = (0usize, 0usize);
+    while({ j < c.pats.len }) {
+        let q = p.nums[c.pats.start + j];
+        match(p.pats[q]) { Pat::Bind => n = n + 1, Pat::Ctor(_, _) => n = n + pat_binds_count(p, q), _ => () };
+        j = j + 1
+    }; n
+}
 
 fn aliases_of(p: &Program, c: Clause, from: usize) -> Vec<(usize, usize)> {
     let (mut out, mut next) = (Vec::new(), from);
