@@ -1,0 +1,420 @@
+// Futexes, OS threads, and the parallel work-stealing pool
+// (`glo3_futex_*`, `glo3_thread_*`, `glo3_par_*`).
+
+use crate::mem::{
+    OFF_NEXT_TID, OFF_THREADS_MUTEX, OFF_THREADS_PTR, OFF_THREADS_LEN, OFF_THREADS_CAP,
+    OFF_POOL_INIT, OFF_POOL_PTR, TLS_THREAD_NUM, TLS_WORKER_IDX,
+    st_at, tls_get, xmalloc, xcalloc, xrealloc,
+    r_u8, r_i32, r_u64, w_u64, r_i64, w_i64, r_usize, w_usize,
+    a_load_u64, a_store_u64, a_cas_u64, a_add_u64, a_sub_u64,
+    tsan_sync, glo3_call_void1, glo3_call_adapt,
+    glo3_addr_os_thread_entry, glo3_addr_pool_worker,
+    glo3_addr_run_cold, glo3_addr_run_scoped, glo3_addr_run_join,
+    free, sysconf, sched_yield, syscall, __errno_location,
+    pthread_mutex_lock, pthread_mutex_unlock,
+    pthread_cond_wait, pthread_cond_signal, pthread_cond_broadcast,
+    pthread_attr_init, pthread_attr_setstacksize, pthread_attr_destroy,
+    pthread_create, pthread_join, rt_wrong
+};
+use crate::fiber::{note_stack};
+
+const THREAD_STACK: usize = 1073741824usize; // 1 GiB
+const SYS_FUTEX: i64 = 202i64;
+const FUTEX_WAIT_PRIVATE: i64 = 128i64;
+const FUTEX_WAKE_PRIVATE: i64 = 129i64;
+
+unsafe fn call_once(adapt: usize, code: usize, env: usize) -> u64 {
+    let mut unw: [u8; 8] = [0u8; 8];
+    let up = ptr_mut_address(fixed_ptr(&unw));
+    let r = glo3_call_adapt(adapt, code, env, 0u64, 0u64, 0u64, 0u64, 0u64, up);
+    when(r_u8(up) != 0u8) { rt_wrong() };
+    r
+}
+
+// ---------------------------------------------------------------- futex & OS thread basics
+
+#[export_name = "glo3_futex_wait"]
+pub extern "C" fn glo3_futex_wait_exp(p: *const u32, expected: u32, timeout: i64) -> i64 {
+    unsafe {
+        let mut ts: [i64; 2] = [0i64, 0i64];
+        let tp = if(timeout < 0) { 0usize } else {
+            let p_ts = ptr_mut_address(fixed_ptr(&ts));
+            w_i64(p_ts, timeout / 1000000000i64);
+            w_i64(p_ts + 8, timeout % 1000000000i64);
+            p_ts
+        };
+        let r = syscall(SYS_FUTEX, ptr_address(p), FUTEX_WAIT_PRIVATE, expected, tp, 0usize, 0u32);
+        if(r == 0) { 0 } else {
+            let err = r_i32(__errno_location());
+            if(err == 11i32) { 1 } else if(err == 110i32) { 2 } else { 0 }
+        }
+    }
+}
+
+#[export_name = "glo3_futex_wake"]
+pub extern "C" fn glo3_futex_wake_exp(p: *const u32, n: i64) -> i64 {
+    unsafe {
+        let c = if(n <= 0) { 0u32 } else if(n > 2147483647) { 2147483647u32 } else { n as u32 };
+        let r = syscall(SYS_FUTEX, ptr_address(p), FUTEX_WAKE_PRIVATE, c, 0usize, 0usize, 0u32);
+        if(r < 0) { 0 } else { r }
+    }
+}
+
+pub unsafe fn available_par() -> i64 {
+    let n = sysconf(84i32); // _SC_NPROCESSORS_ONLN
+    if(n < 1) { 1 } else { n }
+}
+
+#[export_name = "glo3_available_parallelism"]
+pub extern "C" fn glo3_available_parallelism_exp() -> i64 {
+    unsafe { available_par() }
+}
+
+#[export_name = "glo3_thread_id"]
+pub extern "C" fn glo3_thread_id_exp() -> i64 {
+    unsafe {
+        let tls = tls_get();
+        let mut id = r_u64(tls + TLS_THREAD_NUM);
+        when(id == 0u64) {
+            id = a_add_u64(st_at(OFF_NEXT_TID), 1u64, 0) + 1u64;
+            w_u64(tls + TLS_THREAD_NUM, id)
+        };
+        id as i64
+    }
+}
+
+#[export_name = "glo3_yield_now"]
+pub extern "C" fn glo3_yield_now_exp() {
+    unsafe { let _ = sched_yield(); () }
+}
+
+// ---------------------------------------------------------------- OS thread spawn / join
+// ThreadStart (24 bytes): 0: adapt, 8: code, 16: env
+
+#[export_name = "glo3_os_thread_entry"]
+pub extern "C" fn glo3_os_thread_entry_exp(arg: usize) -> usize {
+    unsafe {
+        let adapt = r_usize(arg);
+        let code = r_usize(arg + 8);
+        let env = r_usize(arg + 16);
+        free(arg);
+        note_stack();
+        call_once(adapt, code, env) as usize
+    }
+}
+
+#[export_name = "glo3_thread_spawn"]
+pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: *const u8, stack: i64) -> i64 {
+    unsafe {
+        let arg = xmalloc(24);
+        w_usize(arg, ptr_address(adapt));
+        w_usize(arg + 8, ptr_address(code));
+        w_usize(arg + 16, ptr_address(env));
+        let sz = if(stack > 0) { stack as usize } else { THREAD_STACK };
+        let attr = xcalloc(64);
+        let _ = pthread_attr_init(attr);
+        let _ = pthread_attr_setstacksize(attr, sz);
+        let mut th: [usize; 1] = [0usize];
+        let thp = ptr_mut_address(fixed_ptr(&th));
+        let rc = pthread_create(thp, attr, glo3_addr_os_thread_entry(), arg);
+        let _ = pthread_attr_destroy(attr);
+        free(attr);
+        when(rc != 0i32) { free(arg); rt_wrong() };
+        let id = a_add_u64(st_at(OFF_NEXT_TID), 1u64, 0) + 1u64;
+        let _ = pthread_mutex_lock(st_at(OFF_THREADS_MUTEX));
+        let mut ptr = r_usize(st_at(OFF_THREADS_PTR));
+        let len = r_usize(st_at(OFF_THREADS_LEN));
+        let cap = r_usize(st_at(OFF_THREADS_CAP));
+        when(len >= cap) {
+            let ncap = if(cap == 0) { 16 } else { cap * 2 };
+            ptr = xrealloc(ptr, ncap * 16);
+            w_usize(st_at(OFF_THREADS_PTR), ptr);
+            w_usize(st_at(OFF_THREADS_CAP), ncap)
+        };
+        w_u64(ptr + len * 16, id);
+        w_usize(ptr + len * 16 + 8, r_usize(thp));
+        w_usize(st_at(OFF_THREADS_LEN), len + 1);
+        let _ = pthread_mutex_unlock(st_at(OFF_THREADS_MUTEX));
+        id as i64
+    }
+}
+
+#[export_name = "glo3_thread_join"]
+pub extern "C" fn glo3_thread_join_exp(id: i64) -> i64 {
+    unsafe {
+        let _ = pthread_mutex_lock(st_at(OFF_THREADS_MUTEX));
+        let ptr = r_usize(st_at(OFF_THREADS_PTR));
+        let len = r_usize(st_at(OFF_THREADS_LEN));
+        let mut i = 0;
+        let mut found = false;
+        let mut th = 0usize;
+        while({ not(found) and { i < len } }) {
+            if(r_u64(ptr + i * 16) == (id as u64)) {
+                th = r_usize(ptr + i * 16 + 8);
+                let last = len - 1;
+                w_u64(ptr + i * 16, r_u64(ptr + last * 16));
+                w_usize(ptr + i * 16 + 8, r_usize(ptr + last * 16 + 8));
+                w_usize(st_at(OFF_THREADS_LEN), last);
+                found = true
+            } else { i = i + 1 }
+        };
+        let _ = pthread_mutex_unlock(st_at(OFF_THREADS_MUTEX));
+        when(not(found)) { rt_wrong() };
+        let mut ret: [usize; 1] = [0usize];
+        let rp = ptr_mut_address(fixed_ptr(&ret));
+        when(pthread_join(th, rp) != 0i32) { rt_wrong() };
+        r_usize(rp) as i64
+    }
+}
+
+// ---------------------------------------------------------------- parallel pool
+// Pool layout (128 bytes):
+//   0: mutex (40 bytes)
+//   48: cond (48 bytes)
+//   96: queue_ptr (ring buffer of Task pointers)
+//   104: queue_head (usize)
+//   112: queue_len (usize)
+//   120: queue_cap (usize)
+// Every Task starts with `runs: fn(data: usize)` at offset 0.
+
+const P_MUTEX: usize = 0;
+const P_COND: usize = 48;
+const P_QPTR: usize = 96;
+const P_QHEAD: usize = 104;
+const P_QLEN: usize = 112;
+const P_QCAP: usize = 120;
+
+unsafe fn pool_push(pool: usize, task: usize) {
+    tsan_sync(true, task);
+    let _ = pthread_mutex_lock(pool + P_MUTEX);
+    let mut ptr = r_usize(pool + P_QPTR);
+    let head = r_usize(pool + P_QHEAD);
+    let len = r_usize(pool + P_QLEN);
+    let cap = r_usize(pool + P_QCAP);
+    when(len >= cap) {
+        let ncap = if(cap == 0) { 64 } else { cap * 2 };
+        let nptr = xmalloc(ncap * 8);
+        let mut i = 0;
+        while({ i < len }) {
+            w_usize(nptr + i * 8, r_usize(ptr + ((head + i) % cap) * 8));
+            i = i + 1
+        };
+        when(ptr != 0) { free(ptr) };
+        ptr = nptr;
+        w_usize(pool + P_QPTR, ptr);
+        w_usize(pool + P_QHEAD, 0);
+        w_usize(pool + P_QCAP, ncap)
+    };
+    let h2 = r_usize(pool + P_QHEAD);
+    let c2 = r_usize(pool + P_QCAP);
+    // LIFO push at tail for good cache locality; pop from tail for owner/help, head for steal.
+    w_usize(ptr + ((h2 + len) % c2) * 8, task);
+    w_usize(pool + P_QLEN, len + 1);
+    let _ = pthread_cond_signal(pool + P_COND);
+    let _ = pthread_mutex_unlock(pool + P_MUTEX);
+    ()
+}
+
+// Pop one task (from tail, LIFO) without blocking; returns 0 if empty.
+unsafe fn pool_try_pop(pool: usize) -> usize {
+    let _ = pthread_mutex_lock(pool + P_MUTEX);
+    let len = r_usize(pool + P_QLEN);
+    let task = if(len == 0) { 0usize } else {
+        let ptr = r_usize(pool + P_QPTR);
+        let head = r_usize(pool + P_QHEAD);
+        let cap = r_usize(pool + P_QCAP);
+        let nlen = len - 1;
+        let t = r_usize(ptr + ((head + nlen) % cap) * 8);
+        w_usize(pool + P_QLEN, nlen);
+        t
+    };
+    let _ = pthread_mutex_unlock(pool + P_MUTEX);
+    when(task != 0) { tsan_sync(false, task) };
+    task
+}
+
+// Pop one task (from head, FIFO steal) blocking on condvar until available.
+unsafe fn pool_steal_wait(pool: usize) -> usize {
+    let _ = pthread_mutex_lock(pool + P_MUTEX);
+    while({ r_usize(pool + P_QLEN) == 0 }) {
+        let _ = pthread_cond_wait(pool + P_COND, pool + P_MUTEX); ()
+    };
+    let ptr = r_usize(pool + P_QPTR);
+    let head = r_usize(pool + P_QHEAD);
+    let len = r_usize(pool + P_QLEN);
+    let cap = r_usize(pool + P_QCAP);
+    let t = r_usize(ptr + head * 8);
+    w_usize(pool + P_QHEAD, (head + 1) % cap);
+    w_usize(pool + P_QLEN, len - 1);
+    let _ = pthread_mutex_unlock(pool + P_MUTEX);
+    tsan_sync(false, t);
+    t
+}
+
+unsafe fn run_task(task: usize) {
+    let runs = r_usize(task);
+    glo3_call_void1(runs, task)
+}
+
+#[export_name = "glo3_pool_worker"]
+pub extern "C" fn glo3_pool_worker_exp(arg: usize) -> usize {
+    unsafe {
+        let pool = r_usize(arg);
+        let idx = r_usize(arg + 8);
+        free(arg);
+        note_stack();
+        let tls = tls_get();
+        w_usize(tls + TLS_WORKER_IDX, idx + 1);
+        while({ true }) {
+            let task = pool_steal_wait(pool);
+            run_task(task)
+        };
+        0usize
+    }
+}
+
+unsafe fn get_pool() -> usize {
+    let init_at = st_at(OFF_POOL_INIT);
+    if(a_load_u64(init_at, 1) != 2u64) {
+        if(a_cas_u64(init_at, 0u64, 1u64, 3, 1) == 0u64) {
+            let pool = xcalloc(128);
+            w_usize(st_at(OFF_POOL_PTR), pool);
+            let n = available_par() as usize;
+            let attr = xcalloc(64);
+            let _ = pthread_attr_init(attr);
+            let _ = pthread_attr_setstacksize(attr, THREAD_STACK);
+            let mut i = 0;
+            while({ i < n }) {
+                let wa = xmalloc(16);
+                w_usize(wa, pool);
+                w_usize(wa + 8, i);
+                let mut th: [usize; 1] = [0usize];
+                let _ = pthread_create(ptr_mut_address(fixed_ptr(&th)), attr, glo3_addr_pool_worker(), wa);
+                i = i + 1
+            };
+            let _ = pthread_attr_destroy(attr);
+            free(attr);
+            a_store_u64(init_at, 2u64, 2)
+        } else {
+            while({ a_load_u64(init_at, 1) != 2u64 }) { let _ = sched_yield(); () }
+        }
+    } else { () };
+    r_usize(st_at(OFF_POOL_PTR))
+}
+
+// JoinTask (40 bytes): 0: runs, 8: state (0=queued,1=claimed,2=done), 16: adapt, 24: code, 32: env
+#[export_name = "glo3_run_join"]
+pub extern "C" fn glo3_run_join_exp(data: usize) {
+    unsafe {
+        if(a_cas_u64(data + 8, 0u64, 1u64, 3, 0) == 0u64) {
+            let _ = call_once(r_usize(data + 16), r_usize(data + 24), r_usize(data + 32));
+            tsan_sync(true, data);
+            a_store_u64(data + 8, 2u64, 2)
+        } else { () }
+    }
+}
+
+unsafe fn join_on(pool: usize, adapt: usize, ca: usize, ea: usize, cb: usize, eb: usize) {
+    let mut jt: [usize; 5] = [0usize; 5];
+    let jp = ptr_mut_address(fixed_ptr(&jt));
+    w_usize(jp, glo3_addr_run_join());
+    w_u64(jp + 8, 0u64);
+    w_usize(jp + 16, adapt);
+    w_usize(jp + 24, cb);
+    w_usize(jp + 32, eb);
+    pool_push(pool, jp);
+    let _ = call_once(adapt, ca, ea);
+    if(a_cas_u64(jp + 8, 0u64, 1u64, 3, 0) == 0u64) {
+        let _ = call_once(adapt, cb, eb); ()
+    } else {
+        while({ a_load_u64(jp + 8, 1) != 2u64 }) {
+            let t = pool_try_pop(pool);
+            if(t != 0) { run_task(t) } else { let _ = sched_yield(); () }
+        };
+        tsan_sync(false, jp)
+    }
+}
+
+// ColdJoin (144 bytes): 0: runs, 8: adapt, 16: ca, 24: ea, 32: cb, 40: eb,
+//   48: done (u64), 56: mutex (40B), 96: cond (48B)
+#[export_name = "glo3_run_cold"]
+pub extern "C" fn glo3_run_cold_exp(data: usize) {
+    unsafe {
+        join_on(get_pool(), r_usize(data + 8), r_usize(data + 16), r_usize(data + 24), r_usize(data + 32), r_usize(data + 40));
+        tsan_sync(true, data);
+        let _ = pthread_mutex_lock(data + 56);
+        w_u64(data + 48, 1u64);
+        let _ = pthread_cond_broadcast(data + 96);
+        let _ = pthread_mutex_unlock(data + 56);
+        ()
+    }
+}
+
+#[export_name = "glo3_par_join"]
+pub extern "C" fn glo3_par_join_exp(adapt: *const u8, ca: *const u8, ea: *const u8, cb: *const u8, eb: *const u8) {
+    unsafe {
+        let pool = get_pool();
+        let tls = tls_get();
+        if(r_usize(tls + TLS_WORKER_IDX) != 0) {
+            join_on(pool, ptr_address(adapt), ptr_address(ca), ptr_address(ea), ptr_address(cb), ptr_address(eb))
+        } else {
+            let mut cold: [u64; 18] = [0u64; 18];
+            let cp = ptr_mut_address(fixed_ptr(&cold));
+            w_usize(cp, glo3_addr_run_cold());
+            w_usize(cp + 8, ptr_address(adapt));
+            w_usize(cp + 16, ptr_address(ca));
+            w_usize(cp + 24, ptr_address(ea));
+            w_usize(cp + 32, ptr_address(cb));
+            w_usize(cp + 40, ptr_address(eb));
+            pool_push(pool, cp);
+            let _ = pthread_mutex_lock(cp + 56);
+            while({ r_u64(cp + 48) == 0u64 }) {
+                let _ = pthread_cond_wait(cp + 96, cp + 56); ()
+            };
+            let _ = pthread_mutex_unlock(cp + 56);
+            tsan_sync(false, cp)
+        }
+    }
+}
+
+// ScopeTask (40 bytes): 0: runs, 8: scope, 16: adapt, 24: code, 32: env
+#[export_name = "glo3_run_scoped"]
+pub extern "C" fn glo3_run_scoped_exp(data: usize) {
+    unsafe {
+        let scope = r_usize(data + 8);
+        let adapt = r_usize(data + 16);
+        let code = r_usize(data + 24);
+        let env = r_usize(data + 32);
+        free(data);
+        let _ = call_once(adapt, code, env);
+        tsan_sync(true, scope);
+        let _ = a_sub_u64(scope, 1u64, 2);
+        ()
+    }
+}
+
+#[export_name = "glo3_par_spawn"]
+pub extern "C" fn glo3_par_spawn_exp(scope: *const u8, adapt: *const u8, code: *const u8, env: *const u8) {
+    unsafe {
+        let _ = a_add_u64(ptr_address(scope), 1u64, 0);
+        let t = xmalloc(40);
+        w_usize(t, glo3_addr_run_scoped());
+        w_usize(t + 8, ptr_address(scope));
+        w_usize(t + 16, ptr_address(adapt));
+        w_usize(t + 24, ptr_address(code));
+        w_usize(t + 32, ptr_address(env));
+        pool_push(get_pool(), t)
+    }
+}
+
+#[export_name = "glo3_par_wait"]
+pub extern "C" fn glo3_par_wait_exp(scope: *const u8) {
+    unsafe {
+        let pool = get_pool();
+        while({ a_load_u64(ptr_address(scope), 1) != 0u64 }) {
+            let t = pool_try_pop(pool);
+            if(t != 0) { run_task(t) } else { let _ = sched_yield(); () }
+        };
+        tsan_sync(false, ptr_address(scope))
+    }
+}

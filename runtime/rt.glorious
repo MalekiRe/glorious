@@ -1,0 +1,15 @@
+// The Glorious native runtime (`libglorious_rt.a`), written in Glorious itself
+// (plus ~100 lines of x86-64 SysV assembly in `runtime/switch.S` for raw stack
+// switching and zero-init `.bss` global state).
+//
+// Compiled with:
+//   glorious2 ir runtime/rt.glorious --raw-rt -o runtime/rt.ll --library library
+//   clang -O2 -ffunction-sections -fdata-sections -c -Wno-override-module runtime/rt.ll -o runtime/rt.o
+//   clang -O2 -c runtime/switch.S -o runtime/switch.o
+//   ar rcs runtime/libglorious_rt.a runtime/rt.o runtime/switch.o
+
+pub mod mem;
+pub mod io;
+pub mod fiber;
+pub mod cells;
+pub mod par;

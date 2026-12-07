@@ -1,3 +1,6 @@
 /.lake/
 /.idea/
 /vm/target/
+/runtime/libglorious_rt.a
+/runtime/*.o
+/runtime/*.ll

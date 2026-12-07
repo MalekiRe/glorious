@@ -70,13 +70,14 @@ pub struct St {
     f: FnSt, dps_state: DpsState, inlining: Vec<usize>, shared: usize,
     descs: Vec<Vec<usize>>, desc_ix: HashMap<i64, usize>, desc_next: Vec<usize>,
     extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>,
+    raw_exports: Bool,
     pub err: String
 }
 
 fn new_st() -> St {
     St { f: new_fn_st(), dps_state: DpsState::Off, inlining: Vec::new(), shared: 0,
          descs: Vec::new(), desc_ix: HashMap::new(), desc_next: Vec::new(),
-         extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(), err: String::new() }
+         extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(), raw_exports: false, err: String::new() }
 }
 
 struct Prog {
@@ -1270,11 +1271,11 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: &str, l:
                 let c = ir_bind(s, ("getelementptr i8, ptr ", &b, ", i64 ", &x)); store_ptr(s, c.as_str(), q)
             } else { mem_unsupported(s, op) },
         (MemOp::ReadBits, _) => match(int_arg_at(p, args, 2, 1)) {
-            Some(w) => let (a, bits) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w)); let v = ir_bind(s, ("load i", bits, ", ptr ", &a, ", align 1")); let x = ir_bind(s, (if(w > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &v, " to i128")); store_int(s, p, q, l.lay, x.as_str(), "i128"),
+            Some(w) => let (a, bits) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w)); let v = ir_bind(s, ("load i", bits, ", ptr ", &a, ", align 1")); let x = if(bits == 128i128) { v } else { ir_bind(s, (if(w > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &v, " to i128")) }; store_int(s, p, q, l.lay, x.as_str(), "i128"),
             None => mem_unsupported(s, op)
         },
         (MemOp::WriteBits, _) => match(int_arg_at(p, args, 3, 1)) {
-            Some(w) => let (a, bits, x) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w), int_atom(s, p, f, p.atoms[a0 + 2], "i128")); let t = ir_bind(s, ("trunc i128 ", &x, " to i", bits)); ir(s, ("store i", bits, " ", &t, ", ptr ", &a, ", align 1")),
+            Some(w) => let (a, bits, x) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w), int_atom(s, p, f, p.atoms[a0 + 2], "i128")); let t = if(bits == 128i128) { x } else { ir_bind(s, ("trunc i128 ", &x, " to i", bits)) }; ir(s, ("store i", bits, " ", &t, ", ptr ", &a, ", align 1")),
             None => mem_unsupported(s, op)
         },
         (MemOp::Copy, 3) => let (a, b, x) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], "i64")); ir(s, ("call void @llvm.memmove.p0.p0.i64(ptr align 1 ", &a, ", ptr align 1 ", &b, ", i64 ", &x, ", i1 false)")),
@@ -1399,7 +1400,7 @@ fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l
             } else { join(&tys, ", ") };
             let (callee_s, decl, head) = (if(fixed != NO) { ir_fmt((&rt, " (", &params, ") @", &name)) } else { ir_fmt((&rt, " @", &name)) }, ir_fmt(("declare ", &rt, " @", &name, "(", &params, ")")), ir_fmt(("declare ", &rt, " @", &name, "(")));
             when(not(any_of(s.cdecls.len()) { z => s.cdecls[z].as_str().starts_with(head.as_str()) or { s.cdecls[z].as_str() == decl.as_str() } })) { Vec::push(&mut s.cdecls, decl) };
-            ir(s, "call void @glo3_flush()");
+            when(not(s.raw_exports)) { ir(s, "call void @glo3_flush()") };
             let all = join(&vals, ", ");
             if(rt.as_str() == "void") { ir(s, ("call ", &callee_s, "(", &all, ")")) }
             else if(ret_sh != NO) {
@@ -1416,7 +1417,7 @@ fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l
                 };
                 match(p.lays[l.lay]) { Lay::Int(_, _) => store_int(s, p, q, l.lay, v.as_str(), "i64"), _ => () }
             };
-            ir(s, "call i32 @fflush(ptr null)")
+            when(not(s.raw_exports)) { ir(s, "call i32 @fflush(ptr null)") }
         }
     }
 }
@@ -2838,6 +2839,7 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_name
     enc_nat(&mut boxes, p.boxes.len() as u128);
     for_n(p.boxes.len()) { k => let (_, l) = p.boxes[k]; enc_nat(&mut boxes, l.size as u128); enc_nat(&mut boxes, l.align as u128); enc_lay(p, g, l.lay, &mut boxes) };
     let s = &mut new_st();
+    s.raw_exports = raw_exports;
     let (mut blocks, mut tail_blocks, mut extra_pos) = (Vec::new(), Vec::new(), 0);
     let mut sc = ScanState { todo_fns: Vec::new(), emitted_fns: Vec::with_capacity(p.fns.len()), addr_taken_fns: Vec::with_capacity(p.fns.len()), addr_taken_list: Vec::new(), uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false) };
     when(has_main and { entry != NO }) {

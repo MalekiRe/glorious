@@ -1,0 +1,481 @@
+// Low-level libc FFI, global .bss state offsets, per-thread TLS block,
+// raw memory helpers, and the native allocator / closure-env hooks (`glo3_*`).
+
+pub extern "C" {
+    fn glo3_rt_state() -> usize;
+    fn glo3_switch(save: usize, to: usize);
+    fn glo3_call_void0(f: usize);
+    fn glo3_call_void1(f: usize, a0: usize);
+    fn glo3_call_ptr0(f: usize) -> usize;
+    fn glo3_call_adapt(adapt: usize, code: usize, env: usize, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, unw: usize) -> u64;
+    fn glo3_addr_fiber_start() -> usize;
+    fn glo3_addr_start_thread() -> usize;
+    fn glo3_addr_overflowed() -> usize;
+    fn glo3_addr_called_back() -> usize;
+    fn glo3_addr_os_thread_entry() -> usize;
+    fn glo3_addr_pool_worker() -> usize;
+    fn glo3_addr_run_cold() -> usize;
+    fn glo3_addr_run_scoped() -> usize;
+    fn glo3_addr_run_join() -> usize;
+
+    fn malloc(size: usize) -> usize;
+    fn calloc(nmemb: usize, size: usize) -> usize;
+    fn realloc(at: usize, size: usize) -> usize;
+    fn free(at: usize);
+    fn posix_memalign(at: usize, align: usize, size: usize) -> i32;
+    fn malloc_usable_size(at: usize) -> usize;
+    fn memset(dst: usize, c: i32, n: usize) -> usize;
+    fn memcpy(dst: usize, src: usize, n: usize) -> usize;
+    fn memmove(dst: usize, src: usize, n: usize) -> usize;
+    fn strlen(s: usize) -> usize;
+
+    fn write(fd: i32, buf: usize, n: usize) -> isize;
+    fn _exit(code: i32);
+    fn exit(code: i32);
+    fn abort();
+    fn getenv(name: usize) -> usize;
+    fn sysconf(name: i32) -> i64;
+    fn sched_yield() -> i32;
+    fn mmap(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> usize;
+    fn mprotect(addr: usize, len: usize, prot: i32) -> i32;
+    fn sigaction(sig: i32, act: usize, old: usize) -> i32;
+    fn sigaltstack(ss: usize, old: usize) -> i32;
+    fn dlsym(handle: usize, sym: usize) -> usize;
+    fn syscall(n: i64, a1: usize, a2: i64, a3: u32, a4: usize, a5: usize, a6: u32) -> i64;
+    fn __errno_location() -> usize;
+
+    fn pthread_self() -> usize;
+    fn pthread_key_create(key: usize, dtor: usize) -> i32;
+    fn pthread_getspecific(key: u32) -> usize;
+    fn pthread_setspecific(key: u32, val: usize) -> i32;
+    fn pthread_mutex_lock(m: usize) -> i32;
+    fn pthread_mutex_trylock(m: usize) -> i32;
+    fn pthread_mutex_unlock(m: usize) -> i32;
+    fn pthread_cond_wait(c: usize, m: usize) -> i32;
+    fn pthread_cond_broadcast(c: usize) -> i32;
+    fn pthread_cond_signal(c: usize) -> i32;
+    fn pthread_attr_init(a: usize) -> i32;
+    fn pthread_attr_setstacksize(a: usize, sz: usize) -> i32;
+    fn pthread_attr_destroy(a: usize) -> i32;
+    fn pthread_create(t: usize, a: usize, start: usize, arg: usize) -> i32;
+    fn pthread_join(t: usize, ret: usize) -> i32;
+    fn pthread_getattr_np(t: usize, a: usize) -> i32;
+    fn pthread_attr_getstack(a: usize, addr: usize, size: usize) -> i32;
+
+    fn strtod(s: usize, endp: usize) -> f64;
+    fn snprintf(buf: usize, cap: usize, fmt: usize, prec: i32, val: f64) -> i32;
+    fn floor(x: f64) -> f64;
+    fn ceil(x: f64) -> f64;
+    fn trunc(x: f64) -> f64;
+    fn rint(x: f64) -> f64;
+}
+
+// Global `.bss` state offsets inside `glo3_rt_state()` (4096 bytes, zero-init).
+pub const OFF_HANDLERS_AT: usize = 0;
+pub const OFF_TLS_INIT: usize = 8;
+pub const OFF_TLS_KEY: usize = 16;
+pub const OFF_TABLES_INIT: usize = 24;
+pub const OFF_NAMES_PTR: usize = 32;
+pub const OFF_NAMES_LEN: usize = 40;
+pub const OFF_BOXES_PTR: usize = 48;
+pub const OFF_BOXES_LEN: usize = 56;
+pub const OFF_IO_MUTEX: usize = 64;       // 40 bytes
+pub const OFF_IO_OUT_PTR: usize = 112;
+pub const OFF_IO_OUT_LEN: usize = 120;
+pub const OFF_IO_OUT_CAP: usize = 128;
+pub const OFF_IO_IN_PTR: usize = 136;
+pub const OFF_IO_IN_HEAD: usize = 144;
+pub const OFF_IO_IN_LEN: usize = 152;
+pub const OFF_CELLS_MUTEX: usize = 160;   // 40 bytes
+pub const OFF_CELLS_COND: usize = 208;    // 48 bytes
+pub const OFF_CELLS_PTR: usize = 256;
+pub const OFF_CELLS_LEN: usize = 264;
+pub const OFF_CELLS_CAP: usize = 272;
+pub const OFF_CELLS_THREADS: usize = 280;
+pub const OFF_CELLS_WAIT_PTR: usize = 288;
+pub const OFF_CELLS_WAIT_LEN: usize = 296;
+pub const OFF_CELLS_WAIT_CAP: usize = 304;
+pub const OFF_CB_MUTEX: usize = 312;      // 40 bytes
+pub const OFF_CB_PTR: usize = 352;
+pub const OFF_CB_LEN: usize = 360;
+pub const OFF_CB_CAP: usize = 368;
+pub const OFF_NEXT_TID: usize = 376;
+pub const OFF_THREADS_MUTEX: usize = 384; // 40 bytes
+pub const OFF_THREADS_PTR: usize = 424;
+pub const OFF_THREADS_LEN: usize = 432;
+pub const OFF_THREADS_CAP: usize = 440;
+pub const OFF_POOL_INIT: usize = 448;
+pub const OFF_POOL_PTR: usize = 456;
+pub const OFF_TSAN_INIT: usize = 464;
+pub const OFF_TSAN_ACQ: usize = 472;
+pub const OFF_TSAN_REL: usize = 480;
+
+// Per-thread TLS block offsets (`calloc(1, 256)` stored under `TLS_KEY`).
+pub const TLS_RUNNING: usize = 0;         // 7 * 8 = 56 bytes
+pub const TLS_SCOPES: usize = 56;
+pub const TLS_THREAD_LOW: usize = 64;
+pub const TLS_LINE_PTR: usize = 72;
+pub const TLS_LINE_LEN: usize = 80;
+pub const TLS_LINE_CAP: usize = 88;
+pub const TLS_STACKS_PTR: usize = 96;
+pub const TLS_STACKS_LEN: usize = 104;
+pub const TLS_STACKS_CAP: usize = 112;
+pub const TLS_MADE_PTR: usize = 120;
+pub const TLS_MADE_LEN: usize = 128;
+pub const TLS_MADE_CAP: usize = 136;
+pub const TLS_THREAD_NUM: usize = 144;
+pub const TLS_WORKER_IDX: usize = 152;    // stored as idx + 1 (0 = not a worker)
+
+// Raw pointer read/write helpers (never touch `glo3_alloc`).
+pub unsafe fn r_u8(at: usize) -> u8 { ptr_read<u8>(at, -8) }
+pub unsafe fn w_u8(at: usize, v: u8) { ptr_write(at, 8, v) }
+pub unsafe fn r_u32(at: usize) -> u32 { ptr_read<u32>(at, -32) }
+pub unsafe fn w_u32(at: usize, v: u32) { ptr_write(at, 32, v) }
+pub unsafe fn r_i32(at: usize) -> i32 { ptr_read<i32>(at, 32) }
+pub unsafe fn r_u64(at: usize) -> u64 { ptr_read<u64>(at, -64) }
+pub unsafe fn w_u64(at: usize, v: u64) { ptr_write(at, 64, v) }
+pub unsafe fn r_i64(at: usize) -> i64 { ptr_read<i64>(at, 64) }
+pub unsafe fn w_i64(at: usize, v: i64) { ptr_write(at, 64, v) }
+pub unsafe fn r_usize(at: usize) -> usize { ptr_read<usize>(at, -64) }
+pub unsafe fn w_usize(at: usize, v: usize) { ptr_write(at, 64, v) }
+pub unsafe fn r_i128(at: usize) -> i128 { ptr_read<i128>(at, 128) }
+pub unsafe fn w_i128(at: usize, v: i128) { ptr_write(at, 128, v) }
+
+pub unsafe fn st_at(off: usize) -> usize { glo3_rt_state() + off }
+
+pub unsafe fn a_load_u64(at: usize, ord: i64) -> u64 { atomic_load<u64>(ptr_at<u64>(at), ord) }
+pub unsafe fn a_store_u64(at: usize, v: u64, ord: i64) { atomic_store<u64>(ptr_mut_at(at), v, ord) }
+pub unsafe fn a_cas_u64(at: usize, exp: u64, nv: u64, s: i64, f: i64) -> u64 { atomic_cmpxchg<u64>(ptr_mut_at(at), exp, nv, s, f) }
+pub unsafe fn a_add_u64(at: usize, v: u64, ord: i64) -> u64 { atomic_rmw<u64>(1, ptr_mut_at(at), v, ord) }
+pub unsafe fn a_sub_u64(at: usize, v: u64, ord: i64) -> u64 { atomic_rmw<u64>(2, ptr_mut_at(at), v, ord) }
+pub unsafe fn a_load_usize(at: usize, ord: i64) -> usize { atomic_load<usize>(ptr_at<usize>(at), ord) }
+pub unsafe fn a_store_usize(at: usize, v: usize, ord: i64) { atomic_store<usize>(ptr_mut_at(at), v, ord) }
+
+pub unsafe fn xmalloc(n: usize) -> usize {
+    let p = malloc(if(n == 0) { 1 } else { n });
+    when(p == 0) { abort() };
+    p
+}
+pub unsafe fn xcalloc(n: usize) -> usize {
+    let p = calloc(1, if(n == 0) { 1 } else { n });
+    when(p == 0) { abort() };
+    p
+}
+pub unsafe fn xrealloc(at: usize, n: usize) -> usize {
+    let p = realloc(at, if(n == 0) { 1 } else { n });
+    when(p == 0) { abort() };
+    p
+}
+
+// Ensure the single `pthread_key_t` is created, then return this thread's TLS block.
+pub unsafe fn tls_key() -> u32 {
+    let init_at = st_at(OFF_TLS_INIT);
+    if(a_load_u64(init_at, 1) != 2u64) {
+        if(a_cas_u64(init_at, 0u64, 1u64, 3, 1) == 0u64) {
+            let _ = pthread_key_create(st_at(OFF_TLS_KEY), 0);
+            a_store_u64(init_at, 2u64, 2)
+        } else {
+            while({ a_load_u64(init_at, 1) != 2u64 }) { let _ = sched_yield(); () }
+        }
+    } else { () };
+    r_u32(st_at(OFF_TLS_KEY))
+}
+
+pub unsafe fn tls_get() -> usize {
+    let k = tls_key();
+    let p = pthread_getspecific(k);
+    if(p != 0) { p } else {
+        let nb = xcalloc(256);
+        let _ = pthread_setspecific(k, nb);
+        nb
+    }
+}
+
+pub unsafe fn tls_peek() -> usize {
+    if(a_load_u64(st_at(OFF_TLS_INIT), 1) != 2u64) { 0 }
+    else { pthread_getspecific(r_u32(st_at(OFF_TLS_KEY))) }
+}
+
+// Growable raw array of `usize` stored in 3 consecutive words `(ptr, len, cap)` at `base`.
+pub unsafe fn raw_vec_push(base: usize, val: usize) {
+    let mut ptr = r_usize(base);
+    let len = r_usize(base + 8);
+    let cap = r_usize(base + 16);
+    when(len >= cap) {
+        let ncap = if(cap == 0) { 16 } else { cap * 2 };
+        ptr = xrealloc(ptr, ncap * 8);
+        w_usize(base, ptr);
+        w_usize(base + 16, ncap)
+    };
+    w_usize(ptr + len * 8, val);
+    w_usize(base + 8, len + 1)
+}
+
+pub unsafe fn raw_vec_pop(base: usize) -> usize {
+    let len = r_usize(base + 8);
+    if(len == 0) { 0 } else {
+        let nlen = len - 1;
+        w_usize(base + 8, nlen);
+        r_usize(r_usize(base) + nlen * 8)
+    }
+}
+
+// Growable raw byte buffer stored in 3 words `(ptr, len, cap)` at `base`.
+pub unsafe fn raw_buf_reserve(base: usize, extra: usize) {
+    let len = r_usize(base + 8);
+    let cap = r_usize(base + 16);
+    when(len + extra > cap) {
+        let mut ncap = if(cap == 0) { 256 } else { cap * 2 };
+        while({ ncap < len + extra }) { ncap = ncap * 2 };
+        let ptr = xrealloc(r_usize(base), ncap);
+        w_usize(base, ptr);
+        w_usize(base + 16, ncap)
+    }
+}
+
+pub unsafe fn raw_buf_push_byte(base: usize, b: u8) {
+    raw_buf_reserve(base, 1);
+    let len = r_usize(base + 8);
+    w_u8(r_usize(base) + len, b);
+    w_usize(base + 8, len + 1)
+}
+
+pub unsafe fn raw_buf_push_bytes(base: usize, src: usize, n: usize) {
+    when(n > 0) {
+        raw_buf_reserve(base, n);
+        let len = r_usize(base + 8);
+        let _ = memcpy(r_usize(base) + len, src, n);
+        w_usize(base + 8, len + n)
+    }
+}
+
+pub unsafe fn raw_buf_push_str(base: usize, s: &str) {
+    let bs = s.as_bytes();
+    let n = bs.len();
+    when(n > 0) {
+        raw_buf_reserve(base, n);
+        let dst = r_usize(base) + r_usize(base + 8);
+        let mut i = 0;
+        while({ i < n }) { w_u8(dst + i, bs[i]); i = i + 1 };
+        w_usize(base + 8, r_usize(base + 8) + n)
+    }
+}
+
+pub unsafe fn raw_buf_push_utf8(base: usize, cp: u32) {
+    let c = if(cp <= 0x10FFFFu32 and { not(cp >= 0xD800u32 and { cp <= 0xDFFFu32 }) }) { cp } else { 0xFFFDu32 };
+    if(c < 0x80u32) {
+        raw_buf_push_byte(base, c as u8)
+    } else if(c < 0x800u32) {
+        raw_buf_push_byte(base, (0xC0u32 + (c / 64u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + (c % 64u32)) as u8)
+    } else if(c < 0x10000u32) {
+        raw_buf_push_byte(base, (0xE0u32 + (c / 4096u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + ((c / 64u32) % 64u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + (c % 64u32)) as u8)
+    } else {
+        raw_buf_push_byte(base, (0xF0u32 + (c / 262144u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + ((c / 4096u32) % 64u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + ((c / 64u32) % 64u32)) as u8);
+        raw_buf_push_byte(base, (0x80u32 + (c % 64u32)) as u8)
+    }
+}
+
+pub fn cstr_ptr(s: &str) -> usize { ptr_mut_address(s.as_bytes().as_ptr()) }
+
+// Optional ThreadSanitizer hooks (`__tsan_acquire` / `__tsan_release`).
+pub unsafe fn tsan_sync(release: Bool, at: usize) {
+    let init_at = st_at(OFF_TSAN_INIT);
+    if(a_load_u64(init_at, 1) != 2u64) {
+        if(a_cas_u64(init_at, 0u64, 1u64, 3, 1) == 0u64) {
+            let acq = dlsym(0, cstr_ptr("__tsan_acquire\0"));
+            let rel = dlsym(0, cstr_ptr("__tsan_release\0"));
+            when(acq != 0 and { rel != 0 }) {
+                w_usize(st_at(OFF_TSAN_ACQ), acq);
+                w_usize(st_at(OFF_TSAN_REL), rel)
+            };
+            a_store_u64(init_at, 2u64, 2)
+        } else {
+            while({ a_load_u64(init_at, 1) != 2u64 }) { let _ = sched_yield(); () }
+        }
+    } else { () };
+    let fn_ptr = r_usize(st_at(if(release) { OFF_TSAN_REL } else { OFF_TSAN_ACQ }));
+    when(fn_ptr != 0) { glo3_call_void1(fn_ptr, at) }
+}
+
+// ---------------------------------------------------------------- allocator & closure env
+
+pub const ENV_IN_FRAME: u64 = 0u64;
+pub const ENV_OF_FIBER: u64 = 1u64;
+
+pub unsafe fn env_word(env: usize) -> u64 {
+    if(int_and(env as i64, 8i64) == 0i64) { ENV_IN_FRAME } else { r_u64(env - 8) }
+}
+
+pub unsafe fn rt_alloc(size: i64, align: i64) -> usize {
+    let sz = if(size < 1) { 1usize } else { size as usize };
+    let al = if(align < 1) { 1usize } else { align as usize };
+    let p = if(al <= 16) {
+        malloc(sz)
+    } else {
+        let mut slot: [usize; 1] = [0usize];
+        let sp = ptr_mut_address(fixed_ptr(&slot));
+        let rc = posix_memalign(sp, al, sz);
+        if(rc == 0i32) { r_usize(sp) } else { 0usize }
+    };
+    when(p == 0) { abort() };
+    p
+}
+
+pub unsafe fn rt_free(at: usize) {
+    when(at != 0) { free(at) }
+}
+
+#[export_name = "glo3_alloc"]
+pub extern "C" fn glo3_alloc_exp(size: i64, align: i64) -> *mut u8 {
+    unsafe { ptr_mut_at(rt_alloc(size, align)) }
+}
+
+#[export_name = "glo3_alloc_zeroed"]
+pub extern "C" fn glo3_alloc_zeroed_exp(size: i64, align: i64) -> *mut u8 {
+    unsafe {
+        let p = rt_alloc(size, align);
+        let u = malloc_usable_size(p);
+        let _ = memset(p, 0i32, u);
+        ptr_mut_at(p)
+    }
+}
+
+#[export_name = "glo3_realloc"]
+pub extern "C" fn glo3_realloc_exp(at: *mut u8, size: i64, align: i64) -> *mut u8 {
+    unsafe {
+        let p0 = ptr_mut_address(at);
+        let sz = if(size < 1) { 1usize } else { size as usize };
+        let al = if(align < 1) { 1usize } else { align as usize };
+        let old = malloc_usable_size(p0);
+        let p = if(al <= 16) {
+            let np = realloc(p0, sz);
+            when(np == 0) { abort() };
+            np
+        } else {
+            let to = rt_alloc(size, align);
+            let n = if(old < sz) { old } else { sz };
+            let _ = memcpy(to, p0, n);
+            free(p0);
+            to
+        };
+        let kept = if(old < sz) { old } else { sz };
+        let room = malloc_usable_size(p);
+        when(room > kept) { let _ = memset(p + kept, 0i32, room - kept); () };
+        ptr_mut_at(p)
+    }
+}
+
+#[export_name = "glo3_realloc_unset"]
+pub extern "C" fn glo3_realloc_unset_exp(at: *mut u8, size: i64, align: i64) -> *mut u8 {
+    unsafe {
+        let p0 = ptr_mut_address(at);
+        let sz = if(size < 1) { 1usize } else { size as usize };
+        let al = if(align < 1) { 1usize } else { align as usize };
+        if(al <= 16) {
+            let np = realloc(p0, sz);
+            when(np == 0) { abort() };
+            ptr_mut_at(np)
+        } else {
+            let old = malloc_usable_size(p0);
+            let to = rt_alloc(size, align);
+            let n = if(old < sz) { old } else { sz };
+            let _ = memcpy(to, p0, n);
+            free(p0);
+            ptr_mut_at(to)
+        }
+    }
+}
+
+#[export_name = "glo3_free"]
+pub extern "C" fn glo3_free_exp(at: *mut u8) {
+    unsafe { rt_free(ptr_mut_address(at)) }
+}
+
+#[export_name = "glo3_env_alloc"]
+pub extern "C" fn glo3_env_alloc_exp(size: i64, align: i64) -> *mut u8 {
+    unsafe {
+        let a = if(align < 16) { 16usize } else { align as usize };
+        let sz = if(size < 1) { 1usize } else { size as usize };
+        let p = rt_alloc((a - 1 + 8 + sz) as i64, 8);
+        let mask = int_xor((a - 1) as i64, -1i64);
+        let aligned = (int_and((p + a - 1) as i64, mask)) as usize;
+        let before = aligned + 8 - p;
+        let env = p + before;
+        w_u64(env - 8, before as u64);
+        ptr_mut_at(env)
+    }
+}
+
+pub unsafe fn rt_env_release(env: usize) -> u8 {
+    let before = env_word(env);
+    if(before == ENV_IN_FRAME or { before == ENV_OF_FIBER }) { 0u8 }
+    else { rt_free(env - (before as usize)); 1u8 }
+}
+
+#[export_name = "glo3_env_release"]
+pub extern "C" fn glo3_env_release_exp(env: *mut u8) -> u8 {
+    unsafe { rt_env_release(ptr_mut_address(env)) }
+}
+
+// ---------------------------------------------------------------- raw stdout / stderr / wrong
+
+pub unsafe fn write_all(fd: i32, buf: usize, len: usize) {
+    let mut off = 0;
+    while({ off < len }) {
+        let n = write(fd, buf + off, len - off);
+        if(n <= 0isize) { off = len } else { off = off + (n as usize) }
+    }
+}
+
+pub unsafe fn write_stderr_str(s: &str) {
+    let bs = s.as_bytes();
+    let n = bs.len();
+    let mut tmp: [u8; 128] = [0u8; 128];
+    let tp = ptr_mut_address(fixed_ptr(&tmp));
+    let mut off = 0;
+    while({ off < n }) {
+        let chunk = if(n - off > 128) { 128 } else { n - off };
+        let mut i = 0;
+        while({ i < chunk }) { w_u8(tp + i, bs[off + i]); i = i + 1 };
+        write_all(2i32, tp, chunk);
+        off = off + chunk
+    }
+}
+
+pub unsafe fn io_flush_locked() {
+    let len = r_usize(st_at(OFF_IO_OUT_LEN));
+    when(len > 0) {
+        let ptr = r_usize(st_at(OFF_IO_OUT_PTR));
+        write_all(1i32, ptr, len);
+        w_usize(st_at(OFF_IO_OUT_LEN), 0)
+    }
+}
+
+pub unsafe fn rt_flush() {
+    let m = st_at(OFF_IO_MUTEX);
+    let _ = pthread_mutex_lock(m);
+    io_flush_locked();
+    let _ = pthread_mutex_unlock(m);
+    ()
+}
+
+pub unsafe fn rt_try_flush() {
+    let m = st_at(OFF_IO_MUTEX);
+    when(pthread_mutex_trylock(m) == 0i32) {
+        io_flush_locked();
+        let _ = pthread_mutex_unlock(m); ()
+    }
+}
+
+pub unsafe fn rt_wrong() {
+    rt_flush();
+    when(getenv(cstr_ptr("GLORIOUS_RUN\0")) == 0) {
+        write_stderr_str("the program went wrong\n")
+    };
+    exit(2i32)
+}

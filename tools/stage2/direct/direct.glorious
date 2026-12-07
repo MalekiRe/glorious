@@ -2363,9 +2363,19 @@ fn lower_mem_op(p: &mut Program, t: &mut Types, c: &mut Cache, op: MemOp, args: 
         let referred = if(arg0_ty != NO and { arg0_ty < t.tys.len() }) { match(t.tys[arg0_ty]) { Ty::Ref(x) => x, _ => NO } } else { NO };
         let need_lay = match(op) { MemOp::Load => true, MemOp::Store => true, MemOp::Swap => true, MemOp::Tag => true, MemOp::Focus => true, _ => false };
         let rl = if(need_lay and { referred != NO }) { lay_of(p, t, c, referred).lay } else { 0 };
-        let is_unit = match(op) { MemOp::Store => true, MemOp::Free => true, MemOp::WriteBits => true, MemOp::Copy => true, _ => false };
+        let atom_el = match(op) {
+            MemOp::Atomic(k) =>
+                if(k == 1) {
+                    let of = if(arg0_ty != NO and { arg0_ty < t.tys.len() }) { match(t.tys[arg0_ty]) { Ty::Data(_, ls) => if(ls.len > 0) { t.lists[ls.start] } else { NO }, _ => NO } } else { NO };
+                    if(of != NO) { lay_of(p, t, c, of).lay } else { 0 }
+                } else if(k == 0 or { k == 2 } or { k == 3 }) {
+                    if(fallback_rty != NO and { fallback_rty < t.tys.len() }) { lay_of(p, t, c, fallback_rty).lay } else { 0 }
+                } else { 0 },
+            _ => 0
+        };
+        let is_unit = match(op) { MemOp::Store => true, MemOp::Free => true, MemOp::WriteBits => true, MemOp::Copy => true, MemOp::Atomic(1) => true, MemOp::Atomic(4) => true, _ => false };
         let is_u64 = match(op) { MemOp::Alloc => true, MemOp::Realloc => true, MemOp::StaticAt => true, MemOp::AllocUnset => true, MemOp::ReallocUnset => true, MemOp::Differ => true, _ => false };
-        let op2 = match(op) { MemOp::Load => MemOp::LoadL(rl), MemOp::Store => MemOp::StoreL(rl), MemOp::Swap => MemOp::SwapL(rl), MemOp::Tag => MemOp::TagL(rl), MemOp::Focus => MemOp::FocusL(rl), _ => op };
+        let op2 = match(op) { MemOp::Load => MemOp::LoadL(rl), MemOp::Store => MemOp::StoreL(rl), MemOp::Swap => MemOp::SwapL(rl), MemOp::Tag => MemOp::TagL(rl), MemOp::Focus => MemOp::FocusL(rl), MemOp::Atomic(k) => MemOp::AtomicL(k, atom_el), _ => op };
         let rty = if(is_unit) { intern(t, Ty::Tuple(empty())) }
             else if(is_u64) { intern(t, Ty::Scalar(-64i128)) }
             else { match(op) {

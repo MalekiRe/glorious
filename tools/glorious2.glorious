@@ -87,8 +87,15 @@ fn run_native(prog: &mut stage2::core::Program, ctors: &Vec<String>, links: &Vec
         Err(why) => fail(1i32, why.as_str()); Vec::new()
     };
     let t_ir = monotonic();
-    let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
-    let rt = vm_dir + "/libglorious_vm.a";
+    let rt = match(env(String::from("GLORIOUS_RT"))) {
+        Ok(Some(v)) => if(not(v.is_empty())) { v } else { String::from("runtime/libglorious_rt.a") },
+        _ => match(file_kind(String::from("runtime/libglorious_rt.a"))) {
+            Ok(_) => String::from("runtime/libglorious_rt.a"),
+            Err(_) =>
+                let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
+                vm_dir + "/libglorious_vm.a"
+        }
+    };
     let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
         Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else { String::from("-O2") },
         _ => String::from("-O2")
@@ -109,6 +116,7 @@ fn run_native(prog: &mut stage2::core::Program, ctors: &Vec<String>, links: &Vec
         Vec::push(&mut cc, String::from("-Wno-override-module"));
         Vec::push(&mut cc, ll);
         Vec::push(&mut cc, clone(&rt));
+        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
         Vec::push(&mut cc, String::from(target));
         let mut li = 0;
@@ -197,6 +205,7 @@ fn run_native(prog: &mut stage2::core::Program, ctors: &Vec<String>, links: &Vec
         let mut oi = 0;
         while({ oi < obj_files.len() }) { Vec::push(&mut cc, clone(&obj_files[oi])); oi = oi + 1 };
         Vec::push(&mut cc, clone(&rt));
+        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
         Vec::push(&mut cc, String::from(target));
         let mut li = 0;

@@ -1,0 +1,443 @@
+// Unwinding, direct/resumptive effect fibers, stack-overflow guard,
+// and closure/resumption release (`glo3_give_up`, `glo3_cancel_callable`, etc.).
+
+use crate::mem::{
+    OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
+    TLS_STACKS_PTR, TLS_MADE_PTR,
+    ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_env_release,
+    st_at, tls_get, tls_peek, xmalloc, xcalloc,
+    r_u64, w_u64, r_usize, w_usize,
+    a_load_usize, a_store_usize,
+    raw_vec_push, raw_vec_pop,
+    glo3_switch, glo3_call_void1, glo3_call_ptr0,
+    glo3_addr_fiber_start, glo3_addr_overflowed,
+    free, mmap, mprotect, sigaction, sigaltstack, write, _exit,
+    pthread_self, pthread_getattr_np, pthread_attr_getstack, pthread_attr_destroy,
+    rt_wrong, rt_try_flush, cstr_ptr
+};
+
+// Offsets inside `Running` (56 bytes: 7 words):
+//   0: handlers, 8: current, 16: root,
+//   24: unwinding.target, 32: unwinding.op, 40: unwinding.payload, 48: unwinding.abandon
+const RUN_HANDLERS: usize = 0;
+const RUN_CURRENT: usize = 8;
+const RUN_ROOT: usize = 16;
+const RUN_UNWIND: usize = 24;
+
+// Offsets inside `Fiber` (112 bytes: 14 words):
+//   0: magic, 8: sp, 16: back, 24: stack, 32: body, 40: data,
+//   48: state, 56: op, 64: payload, 72: resume, 80: parent,
+//   88: handlers, 96: ops, 104: nops
+const F_MAGIC: usize = 0;
+const F_SP: usize = 8;
+const F_BACK: usize = 16;
+const F_STACK: usize = 24;
+const F_BODY: usize = 32;
+const F_DATA: usize = 40;
+const F_STATE: usize = 48;
+const F_OP: usize = 56;
+const F_PAYLOAD: usize = 64;
+const F_RESUME: usize = 72;
+const F_PARENT: usize = 80;
+const F_HANDLERS: usize = 88;
+const F_OPS: usize = 96;
+const F_NOPS: usize = 104;
+
+// Offsets inside `Direct`:
+//   0: prev, 8: n, 16: caps, 24: scope, 32: arms[(op: u64, code: ptr)]
+const D_PREV: usize = 0;
+const D_N: usize = 8;
+const D_ARMS: usize = 32;
+
+const FIBER_MAGIC: u64 = 7379539778079582060u64; // 0x6669_6265_725f_676c
+const FIBER_STACK: usize = 268435456usize;        // 256 MiB reserved
+const U64_MAX: u64 = 18446744073709551615u64;
+const CANCEL_TARGET: u64 = 18446744073709551614u64;
+
+const MAP_OWN: i32 = 34i32;         // MAP_PRIVATE | MAP_ANONYMOUS
+const MAP_NORESERVE: i32 = 16384i32;
+const SIGSEGV: i32 = 11i32;
+const SIGBUS: i32 = 7i32;
+const SA_SIGINFO_ONSTACK: i32 = 134217732i32; // SA_SIGINFO | SA_ONSTACK
+const SI_ADDR: usize = 16;
+
+// ---------------------------------------------------------------- Running & Unwinding
+
+#[export_name = "glo3_handlers_from"]
+pub extern "C" fn glo3_handlers_from_exp(at: *const u8) {
+    unsafe { a_store_usize(st_at(OFF_HANDLERS_AT), ptr_address(at), 0) }
+}
+
+unsafe fn running() -> usize {
+    let at = a_load_usize(st_at(OFF_HANDLERS_AT), 0);
+    if(at == 0) { tls_get() + TLS_RUNNING } else { glo3_call_ptr0(at) }
+}
+
+unsafe fn unwind_to(target: u64) {
+    let w = running() + RUN_UNWIND;
+    w_u64(w, target);
+    w_u64(w + 8, 0u64);
+    w_usize(w + 16, 0);
+    w_u64(w + 24, 0u64)
+}
+
+#[export_name = "glo3_scope"]
+pub extern "C" fn glo3_scope_exp() -> u64 {
+    unsafe {
+        let p = tls_get() + TLS_SCOPES;
+        let next = r_u64(p) + 1u64;
+        w_u64(p, next);
+        next
+    }
+}
+
+#[export_name = "glo3_arm_left"]
+pub extern "C" fn glo3_arm_left_exp(scope: u64) {
+    unsafe {
+        let w = running() + RUN_UNWIND;
+        when(r_u64(w) == U64_MAX) { w_u64(w, scope) };
+        w_u64(w + 24, scope)
+    }
+}
+
+#[export_name = "glo3_handler_left"]
+pub extern "C" fn glo3_handler_left_exp(scope: u64) -> u8 {
+    unsafe {
+        let w = running() + RUN_UNWIND;
+        when(r_u64(w + 24) == scope) { w_u64(w + 24, 0u64) };
+        let raised = r_u64(w) == scope;
+        when(raised) { w_u64(w, U64_MAX) };
+        if(raised) { 1u8 } else { 0u8 }
+    }
+}
+
+#[export_name = "glo3_save"]
+pub extern "C" fn glo3_save_exp() -> *mut u8 {
+    unsafe {
+        let w = running() + RUN_UNWIND;
+        let k = xmalloc(32);
+        w_u64(k, r_u64(w));
+        w_u64(k + 8, r_u64(w + 8));
+        w_usize(k + 16, r_usize(w + 16));
+        w_u64(k + 24, r_u64(w + 24));
+        ptr_mut_at(k)
+    }
+}
+
+#[export_name = "glo3_restore"]
+pub extern "C" fn glo3_restore_exp(kept: *mut u8) {
+    unsafe {
+        let k = ptr_mut_address(kept);
+        let w = running() + RUN_UNWIND;
+        w_u64(w, r_u64(k));
+        w_u64(w + 8, r_u64(k + 8));
+        w_usize(w + 16, r_usize(k + 16));
+        w_u64(w + 24, r_u64(k + 24));
+        free(k)
+    }
+}
+
+#[export_name = "glo3_discard"]
+pub extern "C" fn glo3_discard_exp(kept: *mut u8) {
+    unsafe {
+        let k = ptr_mut_address(kept);
+        let pay = r_usize(k + 16);
+        when(pay != 0) { rt_free(pay) };
+        free(k)
+    }
+}
+
+// ---------------------------------------------------------------- Direct far lookup
+
+unsafe fn direct_arm(d: usize, op: u64) -> usize {
+    let n = r_u64(d + D_N) as usize;
+    let arms = d + D_ARMS;
+    let mut i = 0;
+    let mut res = 0;
+    while({ res == 0 and { i < n } }) {
+        when(r_u64(arms + i * 16) == op) { res = r_usize(arms + i * 16 + 8) };
+        i = i + 1
+    };
+    res
+}
+
+unsafe fn kept_handlers(run: usize, f: usize) -> usize {
+    if(f == 0) { run + RUN_ROOT } else { f + F_HANDLERS }
+}
+
+#[export_name = "glo3_far"]
+pub extern "C" fn glo3_far_exp(op: u64, save: *mut usize) -> *mut u8 {
+    unsafe {
+        let run = running();
+        let h = run + RUN_HANDLERS;
+        let cur = r_usize(run + RUN_CURRENT);
+        let mut list = r_usize(h);
+        let mut f = cur;
+        let mut out = 0;
+        let mut going = true;
+        while({ going }) {
+            let mut d = list;
+            while({ going and { d != 0 } }) {
+                let code = direct_arm(d, op);
+                if(code != 0) {
+                    let kept = kept_handlers(run, f);
+                    w_usize(ptr_mut_address(save), cur);
+                    w_usize(ptr_mut_address(save) + 8, r_usize(h));
+                    w_usize(ptr_mut_address(save) + 16, f);
+                    w_usize(ptr_mut_address(save) + 24, r_usize(kept));
+                    w_usize(ptr_mut_address(save) + 32, code);
+                    w_usize(run + RUN_CURRENT, f);
+                    w_usize(h, r_usize(d + D_PREV));
+                    out = d;
+                    going = false
+                } else { d = r_usize(d + D_PREV) }
+            };
+            when(going) {
+                if(f == 0) {
+                    going = false
+                } else {
+                    let nops = r_u64(f + F_NOPS) as usize;
+                    let ops = r_usize(f + F_OPS);
+                    let mut i = 0;
+                    let mut served = false;
+                    while({ not(served) and { i < nops } }) {
+                        when(r_u64(ops + i * 8) == op) { served = true };
+                        i = i + 1
+                    };
+                    if(served) { going = false }
+                    else { f = r_usize(f + F_PARENT); list = r_usize(kept_handlers(run, f)) }
+                }
+            }
+        };
+        ptr_mut_at(out)
+    }
+}
+
+#[export_name = "glo3_far_back"]
+pub extern "C" fn glo3_far_back_exp(save: *const usize) {
+    unsafe {
+        let run = running();
+        w_usize(kept_handlers(run, r_usize(ptr_address(save) + 16)), r_usize(ptr_address(save) + 24));
+        w_usize(run + RUN_HANDLERS, r_usize(ptr_address(save) + 8));
+        w_usize(run + RUN_CURRENT, r_usize(ptr_address(save)))
+    }
+}
+
+// ---------------------------------------------------------------- Fibers
+
+#[export_name = "glo3_fiber_main"]
+pub extern "C" fn glo3_fiber_main_exp(f: *mut u8) {
+    unsafe {
+        glo3_call_void1(r_usize(ptr_mut_address(f) + F_BODY), ptr_mut_address(f));
+        rt_wrong()
+    }
+}
+
+unsafe fn new_stack() -> usize {
+    let p = mmap(0, FIBER_STACK, 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
+    when(p == 18446744073709551615usize) { rt_wrong() };
+    let _ = mprotect(p, 4096, 0i32);
+    p
+}
+
+#[export_name = "glo3_fiber_new"]
+pub extern "C" fn glo3_fiber_new_exp(body: *const u8, data: *mut u8, ops: *const u64, nops: u64) -> *mut u8 {
+    unsafe {
+        let tls = tls_get();
+        let popped = raw_vec_pop(tls + TLS_STACKS_PTR);
+        let stack = if(popped != 0) { popped } else {
+            let s = new_stack();
+            raw_vec_push(tls + TLS_MADE_PTR, s);
+            s
+        };
+        // Place Fiber 8 past a 16-byte boundary, with ENV_OF_FIBER right before it.
+        // Allocate 16 + 112 = 128 bytes at alignment 32 (so block % 32 == 0, fiber at block + 8).
+        let blk = rt_alloc(128, 32);
+        w_u64(blk, ENV_OF_FIBER);
+        let f = blk + 8;
+        w_u64(f + F_MAGIC, FIBER_MAGIC);
+        w_usize(f + F_BACK, 0);
+        w_usize(f + F_STACK, stack);
+        w_usize(f + F_BODY, ptr_address(body));
+        w_usize(f + F_DATA, ptr_mut_address(data));
+        w_u64(f + F_STATE, 0u64);
+        w_u64(f + F_OP, 0u64);
+        w_usize(f + F_PAYLOAD, 0);
+        w_usize(f + F_RESUME, 0);
+        w_usize(f + F_PARENT, 0);
+        w_usize(f + F_HANDLERS, 0);
+        w_usize(f + F_OPS, ptr_address(ops));
+        w_u64(f + F_NOPS, nops);
+        let frame = stack + FIBER_STACK - 32;
+        w_u64(frame, glo3_addr_fiber_start() as u64);
+        w_u64(frame + 8, f as u64);
+        w_u64(frame + 16, 0u64);
+        w_u64(frame + 24, 0u64);
+        w_usize(f + F_SP, frame);
+        ptr_mut_at(f)
+    }
+}
+
+unsafe fn fiber_run(f: usize, resume: usize) -> u64 {
+    let run = running();
+    let h = run + RUN_HANDLERS;
+    let parent = r_usize(run + RUN_CURRENT);
+    w_usize(kept_handlers(run, parent), r_usize(h));
+    w_usize(h, r_usize(f + F_HANDLERS));
+    w_usize(f + F_RESUME, resume);
+    w_usize(f + F_PARENT, parent);
+    w_usize(run + RUN_CURRENT, f);
+    glo3_switch(f + F_BACK, r_usize(f + F_SP));
+    let back_p = r_usize(f + F_PARENT);
+    w_usize(run + RUN_CURRENT, back_p);
+    w_usize(h, r_usize(kept_handlers(run, back_p)));
+    r_u64(f + F_STATE)
+}
+
+#[export_name = "glo3_fiber_finish"]
+pub extern "C" fn glo3_fiber_finish_exp(f: *mut u8, unwound: u8) {
+    unsafe {
+        w_u64(ptr_mut_address(f) + F_STATE, if(unwound != 0u8) { 3u64 } else { 1u64 });
+        let mut dead: [usize; 1] = [0usize];
+        glo3_switch(ptr_mut_address(fixed_ptr(&dead)), r_usize(ptr_mut_address(f) + F_BACK));
+        rt_wrong()
+    }
+}
+
+unsafe fn perform_in_fiber(op: u64, payload: usize) -> usize {
+    let run = running();
+    let f = r_usize(run + RUN_CURRENT);
+    when(f == 0) { rt_wrong() };
+    w_u64(f + F_STATE, 2u64);
+    w_u64(f + F_OP, op);
+    w_usize(f + F_PAYLOAD, payload);
+    w_usize(f + F_HANDLERS, r_usize(run + RUN_HANDLERS));
+    glo3_switch(f + F_SP, r_usize(f + F_BACK));
+    let r = r_usize(f + F_RESUME);
+    when(r == 0) { unwind_to(CANCEL_TARGET) };
+    r
+}
+
+#[export_name = "glo3_unwind_cancel"]
+pub extern "C" fn glo3_unwind_cancel_exp() {
+    unsafe { unwind_to(CANCEL_TARGET) }
+}
+
+pub unsafe fn rt_fiber_free(f: usize) {
+    let stack = r_usize(f + F_STACK);
+    let data = r_usize(f + F_DATA);
+    rt_free(data);
+    rt_free(f - 8);
+    let tls = tls_get();
+    raw_vec_push(tls + TLS_STACKS_PTR, stack)
+}
+
+#[export_name = "glo3_fiber_free"]
+pub extern "C" fn glo3_fiber_free_exp(f: *mut u8) {
+    unsafe { rt_fiber_free(ptr_mut_address(f)) }
+}
+
+pub unsafe fn rt_cancel_callable(env: usize) -> u8 {
+    if(env_word(env) != ENV_OF_FIBER) { 0u8 } else {
+        let f = env;
+        let mut resume = 0usize;
+        let mut unw = 0u8;
+        let mut going = true;
+        while({ going }) {
+            let st = fiber_run(f, resume);
+            if(st == 1u64) { unw = 0u8; going = false }
+            else if(st == 3u64) {
+                let tgt = r_u64(running() + RUN_UNWIND);
+                if(tgt == CANCEL_TARGET) { unwind_to(0u64); unw = 0u8; going = false }
+                else { unw = 1u8; going = false }
+            } else {
+                resume = perform_in_fiber(r_u64(f + F_OP), r_usize(f + F_PAYLOAD))
+            }
+        };
+        rt_fiber_free(f);
+        unw
+    }
+}
+
+#[export_name = "glo3_cancel_callable"]
+pub extern "C" fn glo3_cancel_callable_exp(env: *mut u8) -> u8 {
+    unsafe { rt_cancel_callable(ptr_mut_address(env)) }
+}
+
+#[export_name = "glo3_give_up"]
+pub extern "C" fn glo3_give_up_exp(env: *mut u8) -> u8 {
+    unsafe {
+        if(env_word(ptr_mut_address(env)) == ENV_OF_FIBER) { rt_cancel_callable(ptr_mut_address(env)) }
+        else { let _ = rt_env_release(ptr_mut_address(env)); 0u8 }
+    }
+}
+
+// ---------------------------------------------------------------- stack overflow handler
+
+pub unsafe fn on_overflow() {
+    // Linux x86_64 `struct sigaction` (152 bytes): handler at 0, sa_flags at 136.
+    let mut act: [u64; 20] = [0u64; 20];
+    let ap = ptr_mut_address(fixed_ptr(&act));
+    w_usize(ap, glo3_addr_overflowed());
+    w_u64(ap + 136, SA_SIGINFO_ONSTACK as u64);
+    let _ = sigaction(SIGSEGV, ap, 0);
+    let _ = sigaction(SIGBUS, ap, 0);
+    ()
+}
+
+pub unsafe fn note_stack() {
+    let mut attr: [u64; 8] = [0u64; 8];
+    let ap = ptr_mut_address(fixed_ptr(&attr));
+    when(pthread_getattr_np(pthread_self(), ap) == 0i32) {
+        let mut addr: [usize; 1] = [0usize];
+        let mut sz: [usize; 1] = [0usize];
+        let got = pthread_attr_getstack(ap, ptr_mut_address(fixed_ptr(&addr)), ptr_mut_address(fixed_ptr(&sz))) == 0i32;
+        let _ = pthread_attr_destroy(ap);
+        when(got) {
+            let tls = tls_get();
+            w_usize(tls + TLS_THREAD_LOW, r_usize(ptr_mut_address(fixed_ptr(&addr))))
+        }
+    };
+    let sp = mmap(0, 65536, 3i32, MAP_OWN, -1i32, 0i64);
+    when(sp != 18446744073709551615usize) {
+        // Linux x86_64 `stack_t`: sp at 0, flags at 8, size at 16.
+        let mut ss: [usize; 3] = [0usize; 3];
+        let ssp = ptr_mut_address(fixed_ptr(&ss));
+        w_usize(ssp, sp);
+        w_usize(ssp + 8, 0);
+        w_usize(ssp + 16, 65536);
+        let _ = sigaltstack(ssp, 0); ()
+    }
+}
+
+#[export_name = "glo3_overflowed"]
+pub extern "C" fn glo3_overflowed_exp(sig: i32, info: *const u8, _ctx: *mut u8) {
+    unsafe {
+        let at = r_usize(ptr_address(info) + SI_ADDR);
+        let tls = tls_peek();
+        let mut ex = false;
+        when(tls != 0) {
+            let low = r_usize(tls + TLS_THREAD_LOW);
+            when(low != 0 and { at + 1048576 >= low } and { at < low + 65536 }) { ex = true };
+            when(not(ex)) {
+                let mptr = r_usize(tls + TLS_MADE_PTR);
+                let mlen = r_usize(tls + TLS_MADE_PTR + 8);
+                let mut i = 0;
+                while({ not(ex) and { i < mlen } }) {
+                    let base = r_usize(mptr + i * 8);
+                    when(at >= base and { at < base + 65536 }) { ex = true };
+                    i = i + 1
+                }
+            }
+        };
+        if(not(ex)) {
+            let mut act: [u64; 20] = [0u64; 20];
+            let _ = sigaction(sig, ptr_mut_address(fixed_ptr(&act)), 0); ()
+        } else {
+            rt_try_flush();
+            let msg = cstr_ptr("the program went wrong: its stack is exhausted\n");
+            let _ = write(2i32, msg, 47);
+            _exit(2i32)
+        }
+    }
+}
