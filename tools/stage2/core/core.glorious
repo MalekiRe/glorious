@@ -78,6 +78,8 @@ impl Use<[0, *]> for Clause {}
 pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span }
 impl Use<[0, *]> for Sig {}
 
+pub struct CExport { pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128> }
+
 pub struct Program {
     pub tms: Vec<Tm>,
     pub atoms: Vec<Atom>,
@@ -93,19 +95,21 @@ pub struct Program {
     pub texts: Vec<String>,
     pub fns: Vec<Span>,
     pub main: usize,
+    pub has_main: Bool,
     pub drops: Vec<(usize, usize)>,
     pub names: Vec<String>,
     pub statics: Vec<Span>,
     pub main_lays: Span,
     pub boxes: Vec<(usize, Laid)>,
-    pub sigs: Vec<Sig>
+    pub sigs: Vec<Sig>,
+    pub exports: Vec<CExport>
 }
 
 pub fn new_program() -> Program {
     Program { tms: Vec::new(), atoms: Vec::new(), nums: Vec::new(), pairs: Vec::new(), pats: Vec::new(),
               clauses: Vec::new(), laids: Vec::new(), flags: Vec::new(), lays: Vec::new(), lay_fields: Vec::new(),
-              lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(), main: 0, drops: Vec::new(), names: Vec::new(),
-              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new() }
+              lay_ctors: Vec::new(), texts: Vec::new(), fns: Vec::new(), main: 0, has_main: true, drops: Vec::new(), names: Vec::new(),
+              statics: Vec::new(), main_lays: empty(), boxes: Vec::new(), sigs: Vec::new(), exports: Vec::new() }
 }
 
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }

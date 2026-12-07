@@ -59,7 +59,7 @@ fn collect_ops(p: &Program, t0: usize, fi: usize, out: &mut Vec<(usize, Span, Sp
 
 fn all_handle_sites(p: &Program) -> Vec<(usize, Span, Span)> {
     let mut sites: Vec<(usize, Span, Span)> = Vec::new();
-    collect_ops(p, p.main, p.fns.len(), &mut sites);
+    when(p.has_main) { collect_ops(p, p.main, p.fns.len(), &mut sites) };
     for_n(p.fns.len()) { fi => for_clauses(p, fi) { _, c => collect_ops(p, c.body, fi, &mut sites) } };
     sites
 }
@@ -574,7 +574,8 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),
         spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new()
     };
-    seed_opt(p, &mut st, entry);
+    when(entry != NO) { seed_opt(p, &mut st, entry) };
+    for_n(p.exports.len()) { k => seed_opt(p, &mut st, p.exports[k].fn_id) };
     for_n(top.ops.len()) { k => when(HashMap::get(&top.map, &top.ops[k])) { gg => seed_opt(p, &mut st, *gg) } };
     for_n(dr.order.len()) { k => when(HashMap::get(&dr.direct, &dr.order[k])) { gg => seed_opt(p, &mut st, *gg) } };
     let mut tmp: Vec<usize> = Vec::new();

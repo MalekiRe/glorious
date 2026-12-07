@@ -16,10 +16,10 @@ use front::types::{load, check_fast as check_types, said as types_said};
 use front::uses::{check_uses_with, said as uses_said};
 use stage2::core::{new_program};
 use stage2::core::exchange::{write as write_core};
-use stage2::direct::{lower_direct};
-use stage2::native::{module_shards};
+use stage2::direct::{lower_direct_opts};
+use stage2::native::{module_shards, module_shards_opts};
 
-const USAGE: &str = "usage: glorious2 core|native FILE.glorious [-o OUT] [--library DIR] [--stats]";
+const USAGE: &str = "usage: glorious2 core|native|ir FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]";
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
     eprintln(msg);
@@ -264,6 +264,8 @@ fn main() {
         let mut out = String::new();
         let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") };
         let mut stats = false;
+        let mut lib_mode = false;
+        let mut raw_rt = false;
         let mut ok = true;
         let mut k = 1;
         while({ k < a.len() }) {
@@ -272,7 +274,9 @@ fn main() {
             if(arg == "-o" and { more }) { k = k + 1; out = clone(&a[k]) }
             else if(arg == "--library" and { more }) { k = k + 1; library = clone(&a[k]) }
             else if(arg == "--stats") { stats = true }
-            else if(cmd.is_empty() and { arg == "core" or { arg == "native" } }) { cmd = String::from(arg) }
+            else if(arg == "--lib") { lib_mode = true }
+            else if(arg == "--raw-rt") { lib_mode = true; raw_rt = true }
+            else if(cmd.is_empty() and { arg == "core" or { arg == "native" } or { arg == "ir" } }) { cmd = String::from(arg) }
             else if(path.is_empty() and { not(arg.starts_with("-")) }) { path = String::from(arg) }
             else { ok = false };
             k = k + 1
@@ -289,7 +293,7 @@ fn main() {
             let us = uses_said(&p, &ux);
             if(us.len() > 0) { fail(1i32, us[0].as_str()) } else { () };
             let t1 = monotonic();
-            let mut d = lower_direct(&mut p, &mut cx);
+            let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
             if(not(d.error.is_empty())) { fail(3i32, (String::from("glorious2: ") + d.error.as_str()).as_str()) } else { () };
             let mut prog = replace(&mut d.program, new_program());
             let ctors = replace(&mut d.ctors, Vec::new());
@@ -300,6 +304,14 @@ fn main() {
                 let text = write_core(&prog, &ctors, &none);
                 if(out.is_empty()) { print(text.as_str()) }
                 else { match(write_file(replace(&mut out, String::new()), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write core") } }
+            } else if(command == "ir") {
+                let mut shards = match(module_shards_opts(&mut prog, &ctors, 1, lib_mode, raw_rt)) {
+                    Ok(v) => v,
+                    Err(why) => fail(1i32, why.as_str()); Vec::new()
+                };
+                let ir_text = if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() };
+                if(out.is_empty()) { print(ir_text.as_str()) }
+                else { match(write_file(replace(&mut out, String::new()), String::into_bytes(ir_text))) { Ok(_) => (), Err(_) => fail(1i32, "glorious2: cannot write ir") } }
             } else {
                 let target = if(out.is_empty()) { stem_of(path.as_str()) } else { replace(&mut out, String::new()) };
                 let links = links_of(&p);

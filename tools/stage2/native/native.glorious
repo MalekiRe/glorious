@@ -9,7 +9,7 @@ pub mod runtime;
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, empty};
 use crate::stage2::native::analysis::{NO, key2, has, has2, put_in, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count, named_at, cyclic_fns};
 use crate::stage2::native::analysis::{Escapes, build_callers, escaping, escaping_params_with, written_params_with, Effects, effects_of, reached_fns};
 use crate::stage2::native::analysis::{quiet_fns, no_unwind_fns, diverging_fns_with, tm_uses, tm_next, each_tm_var, atoms_of, fn_size, refs, self_named, same_laid};
@@ -2721,16 +2721,87 @@ fn scan_block(sc: &mut ScanState, blk: &mut FnBlock) {
     }
 }
 
+fn c_abi_ty(k: i128) -> (String, &'static str) {
+    if(k == 1000i128) { (String::from("double"), "") }
+    else if(k == 1001i128) { (String::from("float"), "") }
+    else if(k == 2000i128) { (String::from("ptr"), "") }
+    else {
+        let bits = if(k < 0i128) { 0i128 - k } else { k };
+        let attr = if(bits < 32i128) { if(k > 0i128) { " signext" } else { " zeroext" } } else { "" };
+        (ir_fmt(("i", bits)), attr)
+    }
+}
+
+fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_len: usize, raw_exports: Bool) -> Option<FnBlock> {
+    match(sig_of(p, exp.fn_id)) {
+        None => fail(s, ir_fmt(("`", &exp.sym, "` has no signature"))); None,
+        Some(sg) =>
+            let eps = laids_vec(p, sg.params);
+            if(exp.param_kinds.len() != eps.len()) { fail(s, ir_fmt(("`", &exp.sym, "`: parameter count mismatch"))); None } else {
+                s.f = new_fn_st(); label(s, "entry");
+                when(not(raw_exports)) {
+                    ir(s, "call void @glo3_handlers_from(ptr @glo3_handlers_at)");
+                    ir(s, ("call void @glo3_enter(ptr @names, i64 ", names_len, ", ptr @boxes, i64 ", boxes_len, ")"))
+                };
+                let (mut cparams, mut gargs) = (Vec::with_capacity(eps.len()), Vec::with_capacity(eps.len()));
+                for_n(eps.len()) { i =>
+                    let (pl, (ty, attr)) = (eps[i], c_abi_ty(exp.param_kinds[i]));
+                    let sz = align_up(if(pl.size > 16) { pl.size } else { 16 }, 8);
+                    let al = if(pl.align > 8) { pl.align } else { 8 };
+                    let slot = ir_bind_f(s, "arg", ("alloca [", sz, " x i8], align ", al));
+                    ir_push(&mut cparams, (&ty, attr, " %a", i));
+                    ir(s, ("store ", &ty, " %a", i, ", ptr ", &slot, ", align 8"));
+                    let sty = scalar_ty(p, pl.lay);
+                    if(sty.is_empty()) { ir_push(&mut gargs, ("ptr ", &slot)) }
+                    else { let v = load_ty(s, sty.as_str(), slot.as_str(), align_of(sty.as_str())); ir_push(&mut gargs, (&sty, " ", &v)) }
+                };
+                let rsz = align_up(if(sg.ret.size > 16) { sg.ret.size } else { 16 }, 8);
+                let ral = if(sg.ret.align > 8) { sg.ret.align } else { 8 };
+                let rs = ir_bind_f(s, "given", ("alloca [", rsz, " x i8], align ", ral));
+                let fname = ir_fmt(("@f", exp.fn_id));
+                let raw = call_code(s, p, &eps, sg.ret, fname.as_str(), "null", gargs, rs.as_str(), false, false);
+                let st = status_of(s, p, sg.ret, raw.as_str());
+                emit_cbr(s, st.as_str(), "unwound", "ok");
+                label(s, "unwound");
+                when(not(raw_exports)) { ir(s, "call void @glo3_export_unwound()") };
+                ir(s, "unreachable");
+                label(s, "ok");
+                store_given_raw(s, p, sg.ret, raw.as_str(), rs.as_str(), sg.ret);
+                when(not(raw_exports)) { ir(s, "call void @glo3_flush()") };
+                let cret = if(exp.ret_kind == 0i128) { ir(s, "ret void"); String::from("void") } else {
+                    let (rty, rattr) = c_abi_ty(exp.ret_kind);
+                    let v = load_ty(s, rty.as_str(), rs.as_str(), 8);
+                    ir(s, ("ret ", &rty, " ", &v));
+                    if(rattr == " signext") { ir_fmt(("signext ", &rty)) }
+                    else if(rattr == " zeroext") { ir_fmt(("zeroext ", &rty)) }
+                    else { rty }
+                };
+                let pjoin = join(&cparams, ", ");
+                let proto = ir_fmt((&cret, " @\"", &exp.sym, "\"(", &pjoin, ")"));
+                let mut blk = mk_block(clone(&exp.sym), proto, String::from(" {"), splice_entry(replace(&mut s.f.lines, Vec::new()), replace(&mut s.f.entry, Vec::new())));
+                blk.is_internal = not(exp.is_pub); blk.pin0 = true;
+                Some(blk)
+            }
+    }
+}
+
 pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize) -> Result<Vec<String>, String> {
+    module_shards_opts(p, ctor_names, n_shards, false, false)
+}
+
+pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     let effects = effects_of(p);
     let mut dr = direct_arms(p, &effects);
     let mut top_s = top_served(p, &dr.direct);
-    let entry0 = match(p.tms[p.main]) {
-        Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
-        _ => NO
-    };
-    when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @module_shards) };
-    let entry = match(main_under(p, &top_s.map)) { Some(m) => m, None => entry0 };
+    let has_main = not(lib_mode) and { p.has_main };
+    let entry = if(has_main) {
+        let entry0 = match(p.tms[p.main]) {
+            Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
+            _ => NO
+        };
+        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @module_shards_opts) };
+        match(main_under(p, &top_s.map)) { Some(m) => m, None => entry0 }
+    } else { NO };
     let was_once = optimize_core(p, entry, &dr, &top_s);
     let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
     let p: &Program = p;
@@ -2740,9 +2811,10 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
     let (esc, written, na) = (escaping_params_with(p, &callers, &cyclic), written_params_with(p, &callers), named_at(p));
     let mut once: Vec<Bool> = Vec::with_capacity(na.len());
     for_n(na.len()) { k => Vec::push(&mut once, na[k] == 1 or { bhas(&was_once, k) }) };
-    let asks_names = asks(p, 9, p.main) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } };
+    let asks_names = (has_main and { asks(p, 9, p.main) }) or { any_of(p.fns.len()) { k => let cs = p.fns[k]; any_of(cs.len) { c => asks(p, 9, clause_at(p, cs, c).body) } } };
     let (labels, mut reach) = (label_thunks_of(p), Vec::filled(p.fns.len(), false));
-    reached_fns(p, entry, &mut reach);
+    when(entry != NO) { reached_fns(p, entry, &mut reach) };
+    for_n(p.exports.len()) { k => reached_fns(p, p.exports[k].fn_id, &mut reach) };
     for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(p, *gg, &mut reach) } };
     for_n(dr.order.len()) { k => when(bhas(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => bset(&mut reach, *x) } } };
     let ((rel, outlives), mut roots, mut direct_set) = (release_of(p, &esc, &effects, &labels, &reach, &cyclic), Vec::new(), Vec::filled(p.fns.len(), false));
@@ -2750,7 +2822,7 @@ pub fn module_shards(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize)
     let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: diverging_fns_with(p, &callers), effects: effects, direct: replace(&mut dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut dr.takes, HashMap::new()),
                    quiet: quiet_fns(p, &roots), no_unwind: no_unwind_fns(p, &roots), top: replace(&mut top_s.map, HashMap::new()), once: once, loops: self_named(p), cyclic: cyclic,
                    rel: rel, label_thunks: labels, outlives: outlives, box_ix: bx, int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr };
-    module_from(p, &g, entry, &reach, ctor_names, n_shards)
+    module_from(p, &g, entry, &reach, ctor_names, n_shards, has_main, raw_exports)
 }
 
 fn take_blocks(dst: &mut Vec<FnBlock>, mut src: Vec<FnBlock>) {
@@ -2760,7 +2832,7 @@ fn drain_extra_fns(s: &mut St, sc: &mut ScanState, pos: &mut usize) {
     while({ *pos < s.extra_fns.len() }) { scan_block(sc, &mut s.extra_fns[*pos]); *pos = *pos + 1 }
 }
 
-fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_names: &Vec<String>, n_shards: usize) -> Result<Vec<String>, String> {
+fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_names: &Vec<String>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     let (mut names, mut boxes) = (Vec::new(), Vec::new());
     enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
     enc_nat(&mut boxes, p.boxes.len() as u128);
@@ -2768,20 +2840,27 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_name
     let s = &mut new_st();
     let (mut blocks, mut tail_blocks, mut extra_pos) = (Vec::new(), Vec::new(), 0);
     let mut sc = ScanState { todo_fns: Vec::new(), emitted_fns: Vec::with_capacity(p.fns.len()), addr_taken_fns: Vec::with_capacity(p.fns.len()), addr_taken_list: Vec::new(), uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false) };
-    match(sig_of(p, entry)) {
-        None => fail(s, String::from("main has no signature")),
-        Some(sg) =>
-            s.f.lines = Vec::new(); s.f.fresh = 0; label(s, "entry");
-            ir(s, ("%v = call ptr @glo3_alloc(i64 ", max1(sg.ret.size), ", i64 ", max1(sg.ret.align), ")")); store_ptr(s, "%v", "@glo3_main_result");
-            let nol: Vec<Laid> = Vec::new();
-            let ((eps, er), ename) = (call_params(p, entry, &nol, sg.ret), ir_fmt(("@f", entry)));
-            let raw = call_code(s, p, &eps, er, ename.as_str(), "null", Vec::new(), "%v", false, false);
-            let st = status_of(s, p, sg.ret, raw.as_str()); emit_cbr(s, st.as_str(), "unwind", "given");
-            label(s, "unwind"); wrong(s); label(s, "given");
-            store_given_raw(s, p, sg.ret, raw.as_str(), "%v", sg.ret);
-            let d = desc_of(s, p, g, sg.ret.lay); ir(s, ("call void @glo3_result(ptr %v, ptr ", &d, ")")); ir(s, "ret void");
-            let mut eblk = mk_block(String::from("glo3_entry"), String::from("void @glo3_entry()"), String::from(" {"), replace(&mut s.f.lines, Vec::new()));
-            eblk.is_internal = false; eblk.pin0 = true; scan_block(&mut sc, &mut eblk); Vec::push(&mut tail_blocks, eblk)
+    when(has_main and { entry != NO }) {
+        match(sig_of(p, entry)) {
+            None => fail(s, String::from("main has no signature")),
+            Some(sg) =>
+                s.f.lines = Vec::new(); s.f.fresh = 0; label(s, "entry");
+                ir(s, ("%v = call ptr @glo3_alloc(i64 ", max1(sg.ret.size), ", i64 ", max1(sg.ret.align), ")")); store_ptr(s, "%v", "@glo3_main_result");
+                let nol: Vec<Laid> = Vec::new();
+                let ((eps, er), ename) = (call_params(p, entry, &nol, sg.ret), ir_fmt(("@f", entry)));
+                let raw = call_code(s, p, &eps, er, ename.as_str(), "null", Vec::new(), "%v", false, false);
+                let st = status_of(s, p, sg.ret, raw.as_str()); emit_cbr(s, st.as_str(), "unwind", "given");
+                label(s, "unwind"); wrong(s); label(s, "given");
+                store_given_raw(s, p, sg.ret, raw.as_str(), "%v", sg.ret);
+                let d = desc_of(s, p, g, sg.ret.lay); ir(s, ("call void @glo3_result(ptr %v, ptr ", &d, ")")); ir(s, "ret void");
+                let mut eblk = mk_block(String::from("glo3_entry"), String::from("void @glo3_entry()"), String::from(" {"), replace(&mut s.f.lines, Vec::new()));
+                eblk.is_internal = false; eblk.pin0 = true; scan_block(&mut sc, &mut eblk); Vec::push(&mut tail_blocks, eblk)
+        }
+    };
+    for_n(p.exports.len()) { k =>
+        when(bridge_block(s, p, &p.exports[k], names.len(), boxes.len(), raw_exports)) { mut bblk =>
+            scan_block(&mut sc, &mut bblk); Vec::push(&mut tail_blocks, bblk)
+        }
     };
     drain_extra_fns(s, &mut sc, &mut extra_pos);
     let mut fix_done = false;
@@ -2803,7 +2882,7 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_name
         };
         when(not(added)) { fix_done = true }
     };
-    if(not(s.err.is_empty())) { Err(clone(&s.err)) } else { module_rest(s, p, g, reach, &mut sc, &names, &boxes, blocks, tail_blocks, n_shards) }
+    if(not(s.err.is_empty())) { Err(clone(&s.err)) } else { module_rest(s, p, g, reach, &mut sc, &names, &boxes, blocks, tail_blocks, n_shards, has_main, raw_exports) }
 }
 
 fn addr_taken_codes(sc: &ScanState, fns: &Vec<usize>) -> Vec<(String, usize)> {
@@ -2812,7 +2891,7 @@ fn addr_taken_codes(sc: &ScanState, fns: &Vec<usize>) -> Vec<(String, usize)> {
     codes
 }
 
-fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut ScanState, names: &Vec<usize>, boxes: &Vec<usize>, mut blocks: Vec<FnBlock>, tail_blocks: Vec<FnBlock>, n_shards: usize) -> Result<Vec<String>, String> {
+fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut ScanState, names: &Vec<usize>, boxes: &Vec<usize>, mut blocks: Vec<FnBlock>, tail_blocks: Vec<FnBlock>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     let (mut rel_globals, mut rel_tab_refs): (Vec<(String, String)>, IrRefs) = (Vec::new(), empty_refs());
     when(sc.uses_drop and { p.drops.len() > 0 }) {
         when(g.rel.on) { sc.uses_release = true };
@@ -2882,7 +2961,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
         fblk.pin0 = true; Vec::push(&mut blocks, fblk)
     };
     take_blocks(&mut blocks, tail_blocks); take_blocks(&mut blocks, replace(&mut s.extra_fns, Vec::new()));
-    module_text(s, p, names, boxes, &rel_globals, &rel_tab_refs, blocks, n_shards)
+    module_text(s, p, names, boxes, &rel_globals, &rel_tab_refs, blocks, n_shards, has_main, raw_exports)
 }
 
 fn push_nls(buf: &mut String, ls: &Vec<String>) { for_n(ls.len()) { k => buf.push_str(ls[k].as_str()); buf.push_str("\n") } }
@@ -2901,9 +2980,10 @@ fn shard_bucket(b: &FnBlock, n_shards: usize) -> usize {
     }
 }
 
-fn emit_globals(buf: &mut String, p: &Program, s: &St, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, priv_kw: &str) {
+fn emit_globals(buf: &mut String, p: &Program, s: &St, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, priv_kw: &str, has_main: Bool) {
     let (nlit, blit) = (bytes_lit(names), bytes_lit(boxes));
-    push_parts(buf, ("@glo3_scratch = ", priv_kw, "global [", SCRATCH_SIZE, " x i8] zeroinitializer, align 16\n@glo3_main_result = global ptr null, align 8\n"));
+    push_parts(buf, ("@glo3_scratch = ", priv_kw, "global [", SCRATCH_SIZE, " x i8] zeroinitializer, align 16\n"));
+    when(has_main) { push_parts(buf, ("@glo3_main_result = global ptr null, align 8\n")) };
     push_parts(buf, ("@names = ", priv_kw, "constant [", names.len(), " x i8] ", &nlit, "\n"));
     push_parts(buf, ("@boxes = ", priv_kw, "constant [", boxes.len(), " x i8] ", &blit, "\n"));
     for_n(s.descs.len()) { k => let (dk, dlit) = (&s.descs[k], bytes_lit(&s.descs[k])); push_parts(buf, ("@desc", k, " = ", priv_kw, "constant [", dk.len(), " x i8] ", &dlit, "\n")) };
@@ -2923,19 +3003,35 @@ fn mark_refs(r: &IrRefs, f_tab: &Vec<usize>, other_fn: &HashMap<String, usize>, 
     for_n(r.other.len()) { i => match(HashMap::get(other_fn, &r.other[i])) { Some(ix) => nf[*ix] = true, None => when(HashMap::get(other_g, &r.other[i])) { gx => ng[*gx] = true } } }
 }
 
-fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, blocks: Vec<FnBlock>, n_shards: usize) -> Result<Vec<String>, String> {
+fn filter_decls(decls: &Vec<String>, defined: &HashMap<String, Bool>) -> Vec<String> {
+    if(defined.len() == 0) { clone(decls) } else {
+        let mut out = Vec::with_capacity(decls.len());
+        for_n(decls.len()) { k =>
+            let d = &decls[k];
+            let skip = d.as_str().starts_with("declare ") and { HashMap::contains_key(defined, &decl_name(d)) };
+            when(not(skip)) { Vec::push(&mut out, clone(d)) }
+        };
+        out
+    }
+}
+
+fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, rel_globals: &Vec<(String, String)>, rel_tab_refs: &IrRefs, blocks: Vec<FnBlock>, n_shards: usize, has_main: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
     when(not(s.err.is_empty())) { return(Err(clone(&s.err)), @module_text) };
-    let (n_fns, sharded) = (blocks.len(), n_shards > 1 and { blocks.len() >= n_shards * 4 });
-    let (decls0, mut heads, mut cdecls) = (declarations(if(sharded) { 1i64 } else { 0i64 }), HashMap::new(), Vec::new());
+    let (n_fns, sharded) = (blocks.len(), not(raw_exports) and { n_shards > 1 } and { blocks.len() >= n_shards * 4 });
+    let mut defined_exp: HashMap<String, Bool> = HashMap::new();
+    for_n(p.exports.len()) { k => HashMap::insert(&mut defined_exp, clone(&p.exports[k].sym), true); () };
+    let decls0_raw = declarations(if(sharded) { 1i64 } else { 0i64 });
+    let (decls0, mut heads, mut cdecls) = (filter_decls(&decls0_raw, &defined_exp), HashMap::new(), Vec::new());
     for_n(decls0.len()) { k => HashMap::insert(&mut heads, decl_name(&decls0[k]), true); () };
+    for_n(p.exports.len()) { k => HashMap::insert(&mut heads, clone(&p.exports[k].sym), true); () };
     for_n(s.cdecls.len()) { k => when(not(HashMap::contains_key(&heads, &decl_name(&s.cdecls[k])))) { Vec::push(&mut cdecls, clone(&s.cdecls[k])) } };
-    let main_fn = ir_fmt(("define i32 @main(i32 %argc, ptr %argv) {\n  call void @glo3_handlers_from(ptr @glo3_handlers_at)\n  %r = call i32 @glo3_start(ptr @names, i64 ", names.len(), ", ptr @boxes, i64 ", boxes.len(), ", ptr @glo3_entry, i32 %argc, ptr %argv)\n  ret i32 %r\n}\n"));
+    let main_fn = if(has_main) { ir_fmt(("define i32 @main(i32 %argc, ptr %argv) {\n  call void @glo3_handlers_from(ptr @glo3_handlers_at)\n  %r = call i32 @glo3_start(ptr @names, i64 ", names.len(), ", ptr @boxes, i64 ", boxes.len(), ", ptr @glo3_entry, i32 %argc, ptr %argv)\n  ret i32 %r\n}\n")) } else { String::new() };
     if(not(sharded)) {
         let mut buf = String::with_capacity(65536);
-        emit_globals(&mut buf, p, s, names, boxes, rel_globals, "private ");
+        emit_globals(&mut buf, p, s, names, boxes, rel_globals, "private ", has_main);
         buf.push_str("\n"); push_nls(&mut buf, &decls0); push_nls(&mut buf, &cdecls); buf.push_str("\n");
         for_n(n_fns) { k => emit_define(&mut buf, if(blocks[k].is_internal) { "internal " } else { "" }, &blocks[k], true); buf.push_str("\n") };
-        buf.push_str(main_fn.as_str()); Ok(vec1(buf))
+        when(has_main) { buf.push_str(main_fn.as_str()) }; Ok(vec1(buf))
     } else {
         let (mut f_tab, mut other_fn) = (Vec::new(), HashMap::new());
         for_n(n_fns) { k => let b = &blocks[k]; if(b.is_fn) { vec_set_no(&mut f_tab, b.id, k) } else { HashMap::insert(&mut other_fn, clone(&b.name), k); () } };
@@ -2975,7 +3071,8 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
         for_n(s.extra_globals.len()) { k => Vec::push(&mut named_g, clone(&s.extra_globals[k].0)) };
         let mut other_g: HashMap<String, usize> = HashMap::new();
         for_n(named_g.len()) { k => HashMap::insert(&mut other_g, clone(&named_g[k]), k); () };
-        let (decls_other, n_desc, n_stat, n_ng, mut shards) = (declarations(2i64), s.descs.len(), p.statics.len(), named_g.len(), Vec::with_capacity(n_shards));
+        let decls_other_raw = declarations(2i64);
+        let (decls_other, n_desc, n_stat, n_ng, mut shards) = (filter_decls(&decls_other_raw, &defined_exp), s.descs.len(), p.statics.len(), named_g.len(), Vec::with_capacity(n_shards));
         for_n(n_shards) { si =>
             let my = &shard_blocks[si];
             when(si == 0 or { my.len() > 0 }) {
@@ -2984,7 +3081,7 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
                 when(si == 0) { mark_refs(rel_tab_refs, &f_tab, &other_fn, &other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) };
                 for_n(n_fns) { pk => when(need_fn[pk] and { shard_of[pk] != si }) { Vec::push(&mut protos, pk); when(pure_leaf[pk]) { mark_refs(&blocks[pk].refs, &f_tab, &other_fn, &other_g, &mut need_fn, &mut need_desc, &mut need_stat, &mut need_ng) } } };
                 let mut buf = String::with_capacity(65536);
-                if(si == 0) { emit_globals(&mut buf, p, s, names, boxes, rel_globals, "") } else {
+                if(si == 0) { emit_globals(&mut buf, p, s, names, boxes, rel_globals, "", has_main) } else {
                     for_n(n_desc) { k => when(need_desc[k]) { push_parts(&mut buf, ("@desc", k, " = external global i8\n")) } };
                     for_n(n_stat) { k => when(need_stat[k]) { push_parts(&mut buf, ("@static", k, " = external global i8\n")) } };
                     for_n(n_ng) { k => when(need_ng[k]) { push_parts(&mut buf, ("@", &named_g[k], " = external global i8\n")) } }
@@ -2993,7 +3090,7 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
                 for_n(protos.len()) { k => let pk = protos[k]; if(pure_leaf[pk]) { emit_define(&mut buf, "available_externally ", &blocks[pk], false) } else { push_parts(&mut buf, ("declare ", &blocks[pk].proto, "\n")) } };
                 buf.push_str("\n");
                 for_n(my.len()) { k => let bk = my[k]; emit_define(&mut buf, if(blocks[bk].is_internal and { not(ext_ref[bk]) }) { "internal " } else { "" }, &blocks[bk], false) };
-                when(si == 0) { buf.push_str(main_fn.as_str()) };
+                when(si == 0 and { has_main }) { buf.push_str(main_fn.as_str()) };
                 Vec::push(&mut shards, buf)
             }
         };

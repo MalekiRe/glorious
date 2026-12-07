@@ -10,12 +10,12 @@
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree};
+use crate::front::syntax::{Kind, Tree, own_has_text, each_own_tok};
 use crate::front::names::{
     Program as Source, Target, refers_at, resolve_library_file,
     K_FN, K_BLOCK_FN, K_TYPE, K_CTOR, K_EFFECT, K_OP, K_METHOD, K_TRAIT, K_CONST, NO as NAMES_NO
 };
-use crate::front::names::model::{ftree};
+use crate::front::names::model::{ftree, V_PUB};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{
     Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, ensure_value_body, any_hex_sub,
@@ -29,7 +29,7 @@ use crate::front::types::model::{
 use crate::front::types::declare::{fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children};
 use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
-    Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Program, new_program
+    Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program
 };
 use crate::stage2::lower::types::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
@@ -60,6 +60,7 @@ effect CoreEmit {
     [1, 1] emit_static(bytes: Vec<u8>) -> usize
     [1, 1] set_special_tys(uc: usize, ptrs: Vec<usize>) -> ()
     [1, 1] record_ctor_name(tag: usize, name: String) -> ()
+    [1, 1] record_export(exp: CExport) -> ()
     [1, 1] lay_of_deref(ref_ty: usize) -> Laid
     [1, 1] deref_ty(ref_ty: usize) -> usize
     [1, 1] int_width_of(ty: usize) -> i128
@@ -2380,14 +2381,69 @@ fn lower_mem_op(p: &mut Program, t: &mut Types, c: &mut Cache, op: MemOp, args: 
 
 pub struct DirectOut { pub program: Program, pub ctors: Vec<String>, pub error: String }
 
+fn export_name_of_attr(t: &Tree, n: usize) -> Option<String> {
+    let mut is_exp = false;
+    let mut val = String::new();
+    each_own_tok(t, n) { i =>
+        let s = Tree::token_text(t, i);
+        if(s == "export_name") { is_exp = true }
+        else when(is_exp and { val.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
+            val = String::from(s.slice(1, s.len() - 1))
+        }
+    };
+    some_if(is_exp and { not(val.is_empty()) }, val)
+}
+
+fn collect_c_export_names(p: &Source) -> HashMap<usize, String> {
+    let mut out: HashMap<usize, String> = HashMap::new();
+    for_n(p.modules.len()) { m =>
+        let items = &p.modules[m].items;
+        for_n(items.len()) { i =>
+            let (f, mut cur, mut sym) = (items[i].file, items[i].node, String::new());
+            when(not(p.files[f].library)) {
+                let t = ftree(p, f);
+                let mut going = true;
+                while({ going and { Tree::kind(t, cur) == Kind::Attr } }) {
+                    when(export_name_of_attr(t, cur)) { s => sym = s };
+                    match(Tree::last_child(t, cur)) { Some(c) => cur = c, None => going = false }
+                };
+                when(Tree::kind(t, cur) == Kind::Fn and { own_has_text(t, cur, "extern") } and { Tree::fn_body(t, cur).is_some() }) {
+                    let key = f * 1000000 + cur;
+                    HashMap::insert(&mut out, key, sym); ()
+                }
+            }
+        }
+    };
+    out
+}
+
+fn c_kind_of_store(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> i128 / {CoreEmit, LowerErr} {
+    let ty = lower_ty(p, cx, le, st);
+    if(ty == le.unit_ty) { 0i128 } else {
+        match(scalar_bits_of_store(cx, le, st)) {
+            Some((b, true)) => if(b == 64i128) { 1000i128 } else { 1001i128 },
+            Some((b, false)) => b,
+            None =>
+                let x = resolve_store_ty(cx, le, st);
+                if(x != NONE and { cx.s.nodes[x].k == T_CON }) {
+                    let nm = cx.s.heads[cx.s.nodes[x].h].name.as_str();
+                    if(nm == "Ptr" or { nm == "PtrMut" }) { 2000i128 } else if(nm == "c_bool") { -8i128 } else { 64i128 }
+                } else { 64i128 }
+        }
+    }
+}
+
+pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut { lower_direct_opts(p, cx, false) }
+
 // Single explicit handler owning the `Core::Program`, `Types`, and `layout::Cache` arenas.
-pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
+pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectOut {
     let mut prog = new_program();
     let mut types = new_types();
     let mut cache = new_cache();
     let mut ctors: Vec<String> = Vec::new();
     let mut static_keys: HashMap<String, usize> = HashMap::new();
     let mut err = String::new();
+    let export_names = collect_c_export_names(p);
     handle {
         let mut le = LowerEnv {
             type_ids: HashMap::new(), next_type_id: 0,
@@ -2412,7 +2468,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         record_ctor_name(0, String::from("()"));
         index_cx_tables(cx, &mut le, 0, 0);
         // Index constructors by owning type decl, and find Result, StrRef, PtrMut, and main.
-        let (mut main_decl, mut ptr_mut_decl, mut ptr_decl, mut uc_decl) = (NONE, NONE, NONE, NONE);
+        let (mut main_decl, mut ptr_mut_decl, mut ptr_decl, mut uc_decl, mut c_export_decls) = (NONE, NONE, NONE, NONE, Vec::new());
         for_n(p.decls.len()) { d =>
             let dk = p.decls[d].kind;
             if(dk == K_CTOR and { p.decls[d].owner != NAMES_NO }) { HashMap::push_at(&mut le.ctors_of, p.decls[d].owner, d) }
@@ -2421,7 +2477,11 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 if(nm == "Result") { le.bool_decl = d } else if(nm == "StrRef") { le.strref_decl = d }
                 else if(nm == "PtrMut") { ptr_mut_decl = d } else if(nm == "Ptr") { ptr_decl = d }
                 else when(nm == "UnsafeCell") { uc_decl = d }
-            } else when(dk == K_FN and { p.decls[d].global.as_str() == "main" }) { main_decl = d }
+            } else when(dk == K_FN) {
+                when(p.decls[d].global.as_str() == "main") { main_decl = d };
+                let key = p.decls[d].file * 1000000 + p.decls[d].node;
+                when(HashMap::contains_key(&export_names, &key)) { Vec::push(&mut c_export_decls, d) }
+            }
         };
         let mut ptr_ids: Vec<usize> = Vec::new();
         when(ptr_mut_decl != NONE) {
@@ -2455,40 +2515,58 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
                 emit_data(Data { name: stid, args: empty(), ctors: emit_ctors(vec1((stag, emit_ty_list(vec2(usize_ty, usize_ty))))) })
             }
         };
-        when(main_decl == NONE) { abort_lower(String::from("no `main` function")) };
-        let rm_decl = if(cx.main_effs.len() > 0) { lang_fn(p, cx, "run_main") } else { NONE };
-        let (main_id, main_fty, wrap_rm) = if(rm_decl != NONE) {
-            let (mret, rm_ps) = (fn_ret(&cx.s, fn_sig(p, cx, main_decl).ty), fn_params(&cx.s, fn_sig(p, cx, rm_decl).ty));
-            let (host_effs, _) = if(rm_ps.len() > 0) { fn_row(&cx.s, rm_ps[0]) } else { (Vec::new(), NONE) };
-            let (empty_ps, no_effs): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
-            let main_call_st = callable(&mut cx.s, &empty_ps, mret, &host_effs, NONE);
-            let (mid, mfty) = ensure_fn_at(p, cx, &mut le, main_decl, main_call_st);
-            let rm_arg_ps = vec1(main_call_st);
-            let rm_call_st = callable(&mut cx.s, &rm_arg_ps, mret, &no_effs, NONE);
-            (mid, mfty, Some(ensure_fn_at(p, cx, &mut le, rm_decl, rm_call_st)))
-        } else { let (mid, mfty) = ensure_fn_at(p, cx, &mut le, main_decl, NONE); (mid, mfty, None) };
+        for_n(c_export_decls.len()) { ei =>
+            let ed = c_export_decls[ei];
+            let (eid, _) = ensure_fn_at(p, cx, &mut le, ed, NONE);
+            let fty_s = find(&cx.s, fn_sig(p, cx, ed).ty);
+            let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
+            let rk = c_kind_of_store(p, cx, &mut le, r0);
+            let mut pks: Vec<i128> = Vec::with_capacity(ps0.len());
+            for_n(ps0.len()) { pi => Vec::push(&mut pks, c_kind_of_store(p, cx, &mut le, ps0[pi])) };
+            let key = p.decls[ed].file * 1000000 + p.decls[ed].node;
+            let sym = match(HashMap::get(&export_names, &key)) { Some(s) => if(s.is_empty()) { clone(&p.decls[ed].name) } else { clone(s) }, None => clone(&p.decls[ed].name) };
+            record_export(CExport { fn_id: eid, sym: sym, is_pub: p.decls[ed].vis == V_PUB, ret_kind: rk, param_kinds: pks })
+        };
+        let has_main = not(lib_mode) and { main_decl != NONE };
+        when(not(lib_mode) and { main_decl == NONE }) { abort_lower(String::from("no `main` function")) };
+        let (main_id, main_fty, wrap_rm) = if(has_main) {
+            let rm_decl = if(cx.main_effs.len() > 0) { lang_fn(p, cx, "run_main") } else { NONE };
+            if(rm_decl != NONE) {
+                let (mret, rm_ps) = (fn_ret(&cx.s, fn_sig(p, cx, main_decl).ty), fn_params(&cx.s, fn_sig(p, cx, rm_decl).ty));
+                let (host_effs, _) = if(rm_ps.len() > 0) { fn_row(&cx.s, rm_ps[0]) } else { (Vec::new(), NONE) };
+                let (empty_ps, no_effs): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+                let main_call_st = callable(&mut cx.s, &empty_ps, mret, &host_effs, NONE);
+                let (mid, mfty) = ensure_fn_at(p, cx, &mut le, main_decl, main_call_st);
+                let rm_arg_ps = vec1(main_call_st);
+                let rm_call_st = callable(&mut cx.s, &rm_arg_ps, mret, &no_effs, NONE);
+                (mid, mfty, Some(ensure_fn_at(p, cx, &mut le, rm_decl, rm_call_st)))
+            } else { let (mid, mfty) = ensure_fn_at(p, cx, &mut le, main_decl, NONE); (mid, mfty, None) }
+        } else { (NONE, 0, None) };
         while({ le.todo.len() > 0 }) {
             when(Vec::pop(&mut le.todo)) { item =>
                 le.in_drop_fn = item.impl_fn_idx != NONE and { le.drop_impl_fns.contains(&item.impl_fn_idx) };
                 lower_top_fn(p, cx, &mut le, item)
             }
         };
-        // Entry term `p.main`: MUST be a single 0-arg closure tail-call for `stage2::native`!
-        let (entry_id, entry_fty) = match(wrap_rm) {
-            Some((rmid, rmfty)) =>
-                let (mret_ty, eid) = (lower_ty(p, cx, &mut le, fn_ret(&cx.s, fn_sig(p, cx, main_decl).ty)), reserve_fn(String::from("%entry")));
-                let (mut eofn, mut eanf) = (open_fn_reserved(eid), open_anf(0));
-                let (mclo, rmclo) = (anf_closure(&mut eanf, main_id, Vec::new(), main_fty), anf_closure(&mut eanf, rmid, Vec::new(), rmfty));
-                finish_clause(&mut eofn, open_clause(Vec::new()), anf_tail_call(replace(&mut eanf, open_anf(0)), rmclo, vec1(mclo)));
-                let _ = close_fn(eofn, Vec::new(), Vec::new(), mret_ty);
-                (eid, emit_ty(Ty::Fn(empty(), mret_ty))),
-            None => (main_id, main_fty)
-        };
-        let mut manf = open_anf(0);
-        let eclo = anf_closure(&mut manf, entry_id, Vec::new(), entry_fty);
-        anf_tail(replace(&mut manf, open_anf(0)), emit_tm(Tm::Tail(eclo, empty())))
+        if(has_main) {
+            // Entry term `p.main`: MUST be a single 0-arg closure tail-call for `stage2::native`!
+            let (entry_id, entry_fty) = match(wrap_rm) {
+                Some((rmid, rmfty)) =>
+                    let (mret_ty, eid) = (lower_ty(p, cx, &mut le, fn_ret(&cx.s, fn_sig(p, cx, main_decl).ty)), reserve_fn(String::from("%entry")));
+                    let (mut eofn, mut eanf) = (open_fn_reserved(eid), open_anf(0));
+                    let (mclo, rmclo) = (anf_closure(&mut eanf, main_id, Vec::new(), main_fty), anf_closure(&mut eanf, rmid, Vec::new(), rmfty));
+                    finish_clause(&mut eofn, open_clause(Vec::new()), anf_tail_call(replace(&mut eanf, open_anf(0)), rmclo, vec1(mclo)));
+                    let _ = close_fn(eofn, Vec::new(), Vec::new(), mret_ty);
+                    (eid, emit_ty(Ty::Fn(empty(), mret_ty))),
+                None => (main_id, main_fty)
+            };
+            let mut manf = open_anf(0);
+            let eclo = anf_closure(&mut manf, entry_id, Vec::new(), entry_fty);
+            (true, anf_tail(replace(&mut manf, open_anf(0)), emit_tm(Tm::Tail(eclo, empty()))))
+        } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new())) }
     }() {
-        (m_tm, m_tys) =>
+        (hm, (m_tm, m_tys)) =>
+            prog.has_main = hm;
             prog.main = m_tm;
             prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys);
             collect_boxes(&mut prog, &cache),
@@ -2541,6 +2619,7 @@ pub fn lower_direct(p: &mut Source, cx: &mut Cx) -> DirectOut {
         record_ctor_name(tag, name) =>
             while({ ctors.len() <= tag }) { Vec::push(&mut ctors, String::new()) };
             Vec::replace(&mut ctors, tag, name); (),
+        record_export(exp) => Vec::push(&mut prog.exports, exp); (),
         lay_of_deref(ref_ty) =>
             let inner = if(ref_ty < types.tys.len()) { match(types.tys[ref_ty]) { Ty::Ref(x) => x, _ => ref_ty } } else { ref_ty };
             lay_of(&mut prog, &mut types, &mut cache, inner),
