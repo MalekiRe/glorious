@@ -42,6 +42,36 @@ fn hash_shard(opt: &str, ir: &str) -> String {
     hex_i64(h1) + hex_i64(h2).as_str()
 }
 
+fn hash_shards_par(opt: &str, shards: &Vec<String>, lo: usize, hi: usize) -> Vec<String> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo == 1) {
+        let mut v: Vec<String> = Vec::with_capacity(1);
+        Vec::push(&mut v, hash_shard(opt, shards[lo].as_str()));
+        v
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut left, mut right): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { left = hash_shards_par(opt, shards, lo, mid); 0 },
+            fn() -> i64 { right = hash_shards_par(opt, shards, mid, hi); 0 }
+        ) };
+        for_n(right.len()) { i => Vec::push(&mut left, replace(&mut right[i], String::new())) };
+        left
+    }
+}
+
+fn has_lld() -> Bool / {FileList} {
+    match(file_kind(String::from("/usr/bin/ld.lld"))) {
+        Ok(_) => true,
+        Err(_) => match(file_kind(String::from("/usr/lib/llvm-18/bin/ld.lld"))) { Ok(_) => true, Err(_) => false }
+    }
+}
+
+fn default_jobs() -> usize {
+    let n = os_available_parallelism();
+    if(n < 1i64) { 4 } else if(n > 64i64) { 64 } else { n as usize }
+}
+
 fn parse_pos_usize(s: &str, fallback: usize) -> usize {
     let b = s.as_bytes();
     if(b.len() == 0) { fallback } else {
@@ -79,9 +109,11 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
     / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
 {
     let t2 = monotonic();
+    let par_jobs = default_jobs();
+    let default_shards = if(par_jobs >= 20) { 24 } else { 16 };
     let n_shards = match(env(String::from("GLORIOUS_SHARDS"))) {
-        Ok(Some(v)) => parse_pos_usize(v.as_str(), 16),
-        _ => 16
+        Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
+        _ => default_shards
     };
     let mut shards = match(emit_ir_shards(compiled, n_shards, false, false)) {
         Ok(v) => v,
@@ -134,19 +166,20 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         Vec::push(&mut mk_args, clone(&cache_root));
         let _ = run_process(String::from("mkdir"), mk_args, Vec::new());
         let jobs = match(env(String::from("GLORIOUS_JOBS"))) {
-            Ok(Some(v)) => parse_pos_usize(v.as_str(), 12),
+            Ok(Some(v)) => parse_pos_usize(v.as_str(), par_jobs),
             _ => match(env(String::from("JOBS"))) {
-                Ok(Some(v)) => parse_pos_usize(v.as_str(), 12),
-                _ => 12
+                Ok(Some(v)) => parse_pos_usize(v.as_str(), par_jobs),
+                _ => par_jobs
             }
         };
+        let hashes = hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards);
         let mut obj_files: Vec<String> = Vec::new();
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_input = String::new();
         let mut miss_count = 0;
         for_n(total_shards) { si =>
             let ir = replace(&mut shards[si], String::new());
-            let h = hash_shard(cache_tag.as_str(), ir.as_str());
+            let h = clone(&hashes[si]);
             let obj_path = clone(&cache_root) + "/" + h.as_str() + ".o";
             let hit = match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false };
             if(hit) {
@@ -184,12 +217,15 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
             }
         };
         let mut cc: Vec<String> = Vec::new();
-        when(use_thin_lto) {
+        let lld_ok = has_lld();
+        if(use_thin_lto) {
             Vec::push(&mut cc, clone(&opt_flag));
             Vec::push(&mut cc, String::from("-flto=thin"));
             Vec::push(&mut cc, String::from("-fuse-ld=lld"));
             Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str());
             Vec::push(&mut cc, String::from("-Wl,--thinlto-cache-dir=") + cache_root.as_str() + "/thinlto")
+        } else when(lld_ok) {
+            Vec::push(&mut cc, String::from("-fuse-ld=lld"))
         };
         for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
         Vec::push(&mut cc, clone(&rt));

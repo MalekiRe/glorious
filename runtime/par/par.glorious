@@ -302,21 +302,23 @@ unsafe fn get_pool() -> usize {
     r_usize(st_at(OFF_POOL_PTR))
 }
 
-// JoinTask (40 bytes): 0: runs, 8: state (0=queued,1=claimed,2=done), 16: adapt, 24: code, 32: env
+// JoinTask (40 bytes, heap-allocated): 0: runs, 8: state (0=queued,1=worker_running,2=worker_done,3=owner_claimed), 16: adapt, 24: code, 32: env
 #[export_name = "glo3_run_join"]
 pub extern "C" fn glo3_run_join_exp(data: usize) {
     unsafe {
-        if(a_cas_u64(data + 8, 0u64, 1u64, 3, 0) == 0u64) {
+        if(a_cas_u64(data + 8, 0u64, 1u64, 3, 1) == 0u64) {
             let _ = call_once(r_usize(data + 16), r_usize(data + 24), r_usize(data + 32));
             tsan_sync(true, data);
             a_store_u64(data + 8, 2u64, 2)
-        } else { () }
+        } else {
+            // Owner already claimed and ran `cb`; worker frees the queued task node.
+            free(data)
+        }
     }
 }
 
 unsafe fn join_on(pool: usize, adapt: usize, ca: usize, ea: usize, cb: usize, eb: usize) {
-    let mut jt: [usize; 5] = [0usize; 5];
-    let jp = ptr_mut_address(fixed_ptr(&jt));
+    let jp = xmalloc(40);
     w_usize(jp, glo3_addr_run_join());
     w_u64(jp + 8, 0u64);
     w_usize(jp + 16, adapt);
@@ -324,14 +326,15 @@ unsafe fn join_on(pool: usize, adapt: usize, ca: usize, ea: usize, cb: usize, eb
     w_usize(jp + 32, eb);
     pool_push(pool, jp);
     let _ = call_once(adapt, ca, ea);
-    if(a_cas_u64(jp + 8, 0u64, 1u64, 3, 0) == 0u64) {
+    if(a_cas_u64(jp + 8, 0u64, 3u64, 3, 1) == 0u64) {
         let _ = call_once(adapt, cb, eb); ()
     } else {
         while({ a_load_u64(jp + 8, 1) != 2u64 }) {
             let t = pool_try_pop(pool);
             if(t != 0) { run_task(t) } else { let _ = sched_yield(); () }
         };
-        tsan_sync(false, jp)
+        tsan_sync(false, jp);
+        free(jp)
     }
 }
 

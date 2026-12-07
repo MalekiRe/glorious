@@ -103,7 +103,7 @@ struct CSt {
 struct CFrame {
     slots: Vec<String>, lays: Vec<Laid>,
     known: HashMap<usize, (usize, String)>, consts: HashMap<usize, i128>,
-    resumptions: HashMap<usize, Bool>, heap_envs: HashMap<String, Bool>,
+    resumption: usize, heap_envs: HashMap<String, Bool>,
     consumed: HashMap<usize, String>, outlives: Vec<Bool>
 }
 
@@ -1168,7 +1168,7 @@ fn emit_cancel(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, k: Atom) {
                     emit_release_env(s, env.as_str(), false, "")
                 },
             None =>
-                let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, has(&f.resumptions, c) or { p.drops.len() == 0 });
+                let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, f.resumption == c or { p.drops.len() == 0 });
                 if(simple and { fibers or { g.rel.on } }) {
                     let sl = f_slot(s, f, c);
                     let (code, env) = (if(g.rel.on) { load_ptr(s, sl.as_str()) } else { String::new() }, load_ptr(s, ptr_at(sl.as_str(), 8).as_str()));
@@ -1347,12 +1347,12 @@ fn emit_clauses(s: &mut CSt, p: &Program, g: &CProg, fi: usize, sg: Sig, shared_
         };
         let outl = escaping(&g.esc, p, &g.cyclic, fi, cl, sg.ret, sg.ret_plain, np, nc);
         let res = resumptions_of(&g.effects, fi, np);
-        let not_owned = not_owned_of(&g.labels, fi, resumptions_of(&g.effects, fi, np));
+        let not_owned = not_owned_of(&g.labels, fi, res);
         let cons_var = consumed_of(&g.rel, fi, clone(&told));
-        let (plan, unused) = consume_plan(p, &g.rel, fi, cl, np, nc, &not_owned, cons_var);
+        let (plan, unused) = consume_plan(p, &g.rel, fi, cl, np, nc, not_owned, cons_var);
         let mut fr = CFrame {
             slots: slots, lays: lays, known: HashMap::new(), consts: HashMap::new(),
-            resumptions: res, heap_envs: HashMap::new(),
+            resumption: res, heap_envs: HashMap::new(),
             consumed: plan, outlives: outl
         };
         let empty_path: Vec<(usize, usize)> = Vec::new();

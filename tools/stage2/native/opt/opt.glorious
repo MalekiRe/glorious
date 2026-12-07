@@ -589,7 +589,7 @@ pub struct PreparedModule {
     pub has_main: Bool, pub entry: usize, pub effects: Effects, pub dr: Direct, pub top_s: TopServed,
     pub was_once: Vec<Bool>, pub box_by_text: Vec<usize>,
     pub callers: Vec<Vec<usize>>, pub cyclic: Vec<Bool>, pub named: Vec<usize>, pub loops: Vec<Bool>,
-    pub esc: Escapes, pub labels: Vec<Bool>, pub reach: Vec<Bool>, pub rel: Release, pub outlives: HashMap<u128, Vec<Bool>>,
+    pub esc: Escapes, pub labels: Vec<Bool>, pub reach: Vec<Bool>, pub rel: Release, pub outlives: Vec<Vec<Bool>>,
     pub int8: usize, pub unit: usize, pub nothing: usize, pub callable: usize, pub addr: usize,
     pub names: Vec<usize>, pub boxes: Vec<usize>
 }
@@ -613,12 +613,12 @@ pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool)
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
     let (callers, cyclic, named, loops) = call_graph(pr, true);
-    let esc = escaping_params_with(pr, &callers, &cyclic);
     let (labels, mut reach) = (label_thunks_of(pr), Vec::filled(pr.fns.len(), false));
     when(entry != NO) { reached_fns(pr, entry, &mut reach) };
     for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
     for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
     for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
+    let esc = escaping_params_with(pr, &callers, &cyclic, &reach);
     let (rel, outlives) = release_of(pr, &esc, &effects, &labels, &reach, &cyclic);
     let (mut names, mut boxes) = (Vec::new(), Vec::new());
     enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
