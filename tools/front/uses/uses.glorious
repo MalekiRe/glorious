@@ -707,23 +707,19 @@ fn add_body(p: &Program, cx: &mut Cx, ui: &mut UInfo, file: usize, module: usize
     mark_arg_blocks(&cx.hir, ui, bi); when(decl != NONE and { decl != HNONE }) { HashMap::insert(&mut ui.body_of, decl, bi); () }; bi
 }
 
-fn borrows_recv_cached(p: &Program, ux: &mut Ux, d: usize) -> Bool {
-    when(d == NONE or { d == HNONE } or { d >= ux.borrows_recv.len() }) { return(false, @borrows_recv_cached) };
-    let v = ux.borrows_recv[d];
-    if(v != 0u8) { v == 2u8 }
-    else { let b = borrows_receiver(p, d); ux.borrows_recv[d] = if(b) { 2u8 } else { 1u8 }; b }
+fn borrows_recv_ro(ux: &Ux, d: usize) -> Bool {
+    d != NONE and { d != HNONE } and { d < ux.borrows_recv.len() } and { ux.borrows_recv[d] == 2u8 }
 }
 
-fn resolve_readings(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &mut UInfo, bi: usize) {
+fn resolve_readings_into(p: &Program, cx: &Cx, ux: &Ux, open_lits: &Vec<usize>, ls: &mut LocalStore, bi: usize, dots: &mut Vec<(usize, (usize, Bool))>, cmps: &mut Vec<(usize, (Bool, Bool))>) {
     let hb = cx.hir.bodies[bi]; let t = ftree(p, hb.file);
-    let mut ls = new_ls(&cx.s);
     for_range(hb.ex_start, hb.ex_end) { e => match(cx.hir.ex[e]) {
         HExpr::DotCall(recv, ntok, _, _, _) =>
             let st = hir_ty(&cx.hir, recv);
             when(ntok != HNONE and { st != NONE }) { let n = cx.s.nodes[strip_refs(&cx.s, st)]; when(n.k == T_CON) {
                 let (hd, mname) = (cx.s.heads[n.h].decl, Tree::token_text(t, ntok));
                 let inh = inherent_lookup(cx, n.h, mname);
-                if(inh != NONE) { let br = borrows_recv_cached(p, ux, inh); HashMap::insert(&mut ui.dots, e, (inh, br)); () }
+                if(inh != NONE) { Vec::push(dots, (e, (inh, borrows_recv_ro(ux, inh)))) }
                 else {
                     let (mut ci, mut found_d, mut coerced_ref) = (0, NONE, false);
                     while({ found_d == NONE and { ci < cx.coercions.len() } }) {
@@ -734,7 +730,7 @@ fn resolve_readings(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &mut UInfo, bi: u
                             }
                         }; ci = ci + 1
                     };
-                    when(found_d != NONE) { let br = coerced_ref or { borrows_recv_cached(p, ux, found_d) }; HashMap::insert(&mut ui.dots, e, (found_d, br)); () }
+                    when(found_d != NONE) { Vec::push(dots, (e, (found_d, coerced_ref or { borrows_recv_ro(ux, found_d) }))) }
                 }
             } },
         HExpr::Binary(op_tok, _, lhs, rhs) =>
@@ -742,10 +738,29 @@ fn resolve_readings(p: &Program, cx: &mut Cx, ux: &mut Ux, ui: &mut UInfo, bi: u
             let cmp_ops = ["==", "!=", "<", ">", "<=", ">="];
             when(any_of(6) { k => cmp_ops[k] == op } and { is_borrowable_op(&cx.hir, lhs) } and { is_borrowable_op(&cx.hir, rhs) }) {
                 let (tl, tr) = (hir_ty(&cx.hir, lhs), hir_ty(&cx.hir, rhs));
-                let found = if(tl == NONE or { open_in(cx, &ls, &cx.open_lits, tl, false, 0) and { tr != NONE } }) { tr } else { tl };
-                when(found == NONE or { compared_by_ref(cx, &mut ls, &cx.open_lits, ux, found) }) { let (bl, br) = (not(is_ref(cx, &ls, tl)), not(is_ref(cx, &ls, tr))); when(bl or { br }) { HashMap::insert(&mut ui.cmps, e, (bl, br)); () } }
+                let found = if(tl == NONE or { open_in(cx, ls, open_lits, tl, false, 0) and { tr != NONE } }) { tr } else { tl };
+                when(found == NONE or { compared_by_ref(cx, ls, open_lits, ux, found) }) { let (bl, br) = (not(is_ref(cx, ls, tl)), not(is_ref(cx, ls, tr))); when(bl or { br }) { Vec::push(cmps, (e, (bl, br))) } }
             }, _ => ()
     } }
+}
+
+fn resolve_readings_range(
+    lo: usize, hi: usize, par: Bool,
+    p: &Program, cx: &Cx, ux: &Ux, own: &Vec<(usize, usize, usize)>, saved_lits: &Vec<Vec<usize>>
+) -> (Vec<(usize, (usize, Bool))>, Vec<(usize, (Bool, Bool))>) {
+    if(not(par) or { hi - lo <= 32 }) {
+        let (mut dots, mut cmps, mut ls) = (Vec::new(), Vec::new(), new_ls(&cx.s));
+        for_range(lo, hi) { k => ls_reset(&mut ls); resolve_readings_into(p, cx, ux, &saved_lits[k], &mut ls, own[k].2, &mut dots, &mut cmps) };
+        (dots, cmps)
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let ((mut ld, mut lc), (mut rd, mut rc)) = ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
+        unsafe { par_join(
+            fn() -> i64 { let r = resolve_readings_range(lo, mid, true, p, cx, ux, own, saved_lits); ld = r.0; lc = r.1; 0 },
+            fn() -> i64 { let r = resolve_readings_range(mid, hi, true, p, cx, ux, own, saved_lits); rd = r.0; rc = r.1; 0 }
+        ) };
+        Vec::append(&mut ld, rd); Vec::append(&mut lc, rc); (ld, lc)
+    }
 }
 
 fn each_item_bound<F, e: EffectRow>(t: &Tree, node: usize, f: F) / {| e} where F: for<'a> Fn<(&'a str, usize), Output = (), Effects = {| e}> {
@@ -1027,7 +1042,8 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
         when(f != NO and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn }) {
             let (t, node) = (ftree(p, f), p.decls[d].node); let written = Tree::fn_params(t, node);
             let b = written.len() >= 2 and { let ty = type_child(t, written[1]); ty != NONE and { runs_in_lent(t, node, path_text(t, ty).as_str()) == 0 } };
-            ux.runs_in_1[d] = if(b) { 2u8 } else { 1u8 }
+            ux.runs_in_1[d] = if(b) { 2u8 } else { 1u8 };
+            ux.borrows_recv[d] = if(borrows_receiver(p, d)) { 2u8 } else { 1u8 }
         };
         when((kind == K_FN or { kind == K_BLOCK_FN }) and { has_fn_body(p, d, true) } and { not(p.files[f].library) }) {
             let bi = add_body(p, cx, &mut ui, f, p.decls[d].home, d, p.decls[d].node);
@@ -1060,10 +1076,13 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
                 cx.effs.len() == 0
             };
         if(imp != NONE) { impl_fn_sig(p, cx, imp); () } else when(d != NONE and { d != HNONE }) { fn_sig(p, cx, d); () };
-        resolve_readings(p, cx, &mut ux, &mut ui, bi);
         Vec::push(&mut meta, (name, q));
         Vec::push(&mut saved_locals, replace(&mut cx.locals, HashMap::new())); Vec::push(&mut saved_lits, replace(&mut cx.open_lits, Vec::new()))
     };
+    let par = own.len() >= 32 and { os_available_parallelism() > 1i64 };
+    let (rdots, rcmps) = resolve_readings_range(0, own.len(), par, p, cx, &ux, &own, &saved_lits);
+    for_n(rdots.len()) { i => HashMap::insert(&mut ui.dots, rdots[i].0, rdots[i].1); () };
+    for_n(rcmps.len()) { i => HashMap::insert(&mut ui.cmps, rcmps[i].0, rcmps[i].1); () };
     for_n(ux.ops.back.len()) { i => fn_sig(p, cx, ux.ops.back[i]); () };
     let mut k = 0;
     while({ k < queue.len() }) {
@@ -1095,7 +1114,6 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
         k = k + 1
     };
     let ac = new_ax_const(p, &ux);
-    let par = own.len() >= 32 and { os_available_parallelism() > 1i64 };
     let cx_ro: &Cx = cx;
     let ux_ro: &Ux = &ux;
     let errs = analyze_range(0, own.len(), par, p, cx_ro, ux_ro, &ui, &ac, &own, &meta, &saved_locals, &saved_lits);

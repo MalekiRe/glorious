@@ -143,20 +143,30 @@ pub fn main_under(p: &Program, top: &HashMap<usize, usize>, e: usize) -> Option<
 // ---------------------------------------------------------------- Core-to-Core specialization & inlining
 
 struct OptState {
-    was_once: Vec<Bool>, cyclic: Vec<Bool>, labels: Vec<Bool>,
+    was_once: Vec<Bool>, cyclic: Vec<Bool>, labels: Vec<Bool>, drops: Vec<usize>,
     specs: Vec<(usize, Vec<(usize, usize)>, usize)>, spec_ix: HashMap<i64, usize>, spec_next: Vec<usize>,
     spec_depth: Vec<usize>, visited: Vec<Bool>, todo: Vec<usize>
+}
+
+fn opt_drop_of(st: &OptState, f: usize) -> usize { if(f < st.drops.len()) { st.drops[f] } else { NO } }
+fn fn_size_le(p: &Program, f: usize, lim: usize) -> Bool {
+    let cs = p.fns[f]; let mut n = 0usize;
+    for_n(cs.len) { ci =>
+        let mut t = clause_at(p, cs, ci).body;
+        while({ t != NO and { n <= lim } }) { n = n + 1; t = tm_next(p, t) }
+    };
+    n <= lim
 }
 
 fn is_triv_pat(p: &Program, q: usize) -> Bool { match(p.pats[q]) { Pat::Wild => true, Pat::Bind => true, _ => false } }
 
 fn can_inline_core(p: &Program, st: &OptState, gf: usize) -> Bool {
-    when(gf >= p.fns.len() or { p.fns[gf].len != 1 } or { get_bool(&st.cyclic, gf) } or { get_bool(&st.labels, gf) } or { drop_of(p, gf) != NO }) { return(false, @can_inline_core) };
+    when(gf >= p.fns.len() or { p.fns[gf].len != 1 } or { get_bool(&st.cyclic, gf) } or { get_bool(&st.labels, gf) } or { opt_drop_of(st, gf) != NO }) { return(false, @can_inline_core) };
     let sg = match(sig_of(p, gf)) { Some(s) => s, None => return(false, @can_inline_core) };
     when(any_of(sg.attrs.len) { i => not(p.texts[sg.attrs.start + i].is_empty()) }) { return(false, @can_inline_core) };
     let cl = clause_at(p, p.fns[gf], 0);
-    let sz = fn_size(p, gf);
-    all_of(cl.pats.len) { i => is_triv_pat(p, p.nums[cl.pats.start + i]) } and { sz <= 4 or { get_bool(&st.was_once, gf) and { sz <= 24 } } }
+    let lim = if(get_bool(&st.was_once, gf)) { 24 } else { 4 };
+    all_of(cl.pats.len) { i => is_triv_pat(p, p.nums[cl.pats.start + i]) } and { fn_size_le(p, gf, lim) }
 }
 
 fn is_scalar_lay(p: &Program, l: usize) -> Bool {
@@ -187,14 +197,14 @@ fn find_spec(st: &OptState, h: i64, fun: usize, spec: &Vec<(usize, usize)>) -> u
 }
 
 fn can_spec_fn(p: &Program, st: &OptState, fun: usize, spec: &Vec<(usize, usize)>) -> Bool {
-    when(spec.len() == 0 or { fun >= p.fns.len() } or { drop_of(p, fun) != NO }) { return(false, @can_spec_fn) };
+    when(spec.len() == 0 or { fun >= p.fns.len() } or { opt_drop_of(st, fun) != NO }) { return(false, @can_spec_fn) };
     when(find_spec(st, spec_hash(fun, spec), fun, spec) != NO) { return(true, @can_spec_fn) };
     when(st.specs.len() >= 12000 or { spec_new_depth(st, fun, spec) > 3 }) { return(false, @can_spec_fn) };
     let sg = match(sig_of(p, fun)) { Some(s) => s, None => return(false, @can_spec_fn) };
     let (np, nc, cs) = (sg.params.len, sg.caps.len, p.fns[fun]);
     all_of(spec.len()) { i =>
         let (pos, kf) = spec[i];
-        kf < p.fns.len() and { drop_of(p, kf) == NO } and { match(sig_of(p, kf)) { Some(ks) => ks.caps.len <= 24, None => false } } and {
+        kf < p.fns.len() and { opt_drop_of(st, kf) == NO } and { match(sig_of(p, kf)) { Some(ks) => ks.caps.len <= 24, None => false } } and {
             if(pos < np) {
                 (pos >= sg.attrs.len or { p.texts[sg.attrs.start + pos].is_empty() }) and {
                     all_of(cs.len) { ci => let cl = clause_at(p, cs, ci); pos >= cl.pats.len or { is_triv_pat(p, p.nums[cl.pats.start + pos]) } }
@@ -536,8 +546,10 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
     let pr: &Program = p;
     join2(nf >= 128 and { os_available_parallelism() > 1i64 }) { let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0 } { labels = label_thunks_of(pr) };
     let was_once = map_n(nf) { i => named[i] == 1 };
+    let mut drops = Vec::filled(nf, NO);
+    for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; when(f0 < nf and { drops[f0] == NO }) { drops[f0] = d0 } };
     let mut st = OptState {
-        was_once: was_once, cyclic: cyclic, labels: labels,
+        was_once: was_once, cyclic: cyclic, labels: labels, drops: drops,
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),
         spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new()
     };
@@ -551,7 +563,8 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
         when(fi < p.fns.len()) {
             when(sig_of(p, fi)) { sg => for_n(p.fns[fi].len) { ci => optimize_clause(p, &mut st, dr, fi, ci, sg.params.len, sg.caps.len) } };
             Vec::clear(&mut tmp);
-            when(drop_of(p, fi) != NO) { Vec::push(&mut tmp, drop_of(p, fi)) };
+            let df = opt_drop_of(&st, fi);
+            when(df != NO) { Vec::push(&mut tmp, df) };
             for_clauses(p, fi) { _, c => refs(p, c.body, &mut tmp) };
             for_n(tmp.len()) { k => seed_opt(p, &mut st, tmp[k]) }
         }

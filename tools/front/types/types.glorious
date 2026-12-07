@@ -22,18 +22,46 @@ pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     if(im.trait_decl != NONE) { str_cat((&p.decls[im.trait_decl].global, "::", fname, "@", &head)) } else { str_cat((&head, "::", fname)) }
 }
 
+fn parse_synth_par(items: Vec<(usize, String)>) -> Vec<(usize, Tree)> {
+    let n = items.len();
+    if(n <= 1) {
+        let mut items = items; let mut out: Vec<(usize, Tree)> = Vec::with_capacity(n);
+        Vec::reverse(&mut items);
+        while({ items.len() > 0 }) { when(Vec::pop(&mut items)) { (k, txt) => Vec::push(&mut out, (k, crate::front::syntax::parse(txt))) } };
+        out
+    } else {
+        let mid = n / 2;
+        let mut l_in = items;
+        let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
+        let (mut left, mut right): (Vec<(usize, Tree)>, Vec<(usize, Tree)>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { left = parse_synth_par(replace(&mut l_in, Vec::new())); 0 },
+            fn() -> i64 { right = parse_synth_par(replace(&mut r_in, Vec::new())); 0 }
+        ) };
+        Vec::append(&mut left, right); left
+    }
+}
+
 pub fn load(path: &str, library: &str) -> Program / {std::host::FileRead} {
-    let (mut files, mut written) = (read_program(path, library), 0);
+    let (mut files, mut written, mut jobs): (Vec<File>, usize, Vec<(usize, String)>) = (read_program(path, library), 0, Vec::new());
     for_n(files.len()) { k =>
         let pth = files[k].path.as_str();
         if(pth == "<the prelude, as the compiler writes it>") {
-            if(written == 1) { files[k].tree = crate::front::syntax::parse(whole_numbers()) }
-            else when(written == 2) { files[k].tree = crate::front::syntax::parse(fixed_elements()) };
+            if(written == 1) { Vec::push(&mut jobs, (k, whole_numbers())) }
+            else when(written == 2) { Vec::push(&mut jobs, (k, fixed_elements())) };
             written = written + 1
         } else when(files[k].library) {
             let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else if(pth.ends_with("std/reflect.glorious")) { reflect_scalars() } else { String::new() };
-            when(extra.len() > 0) { let cur = clone(&files[k].tree.text); files[k].tree = crate::front::syntax::parse(str_cat((&cur, &extra))) }
+            when(extra.len() > 0) { let cur = clone(&files[k].tree.text); Vec::push(&mut jobs, (k, str_cat((&cur, &extra)))) }
         }
+    };
+    when(jobs.len() > 0) {
+        let mut done = if(jobs.len() >= 2 and { os_available_parallelism() > 1i64 }) { parse_synth_par(jobs) } else {
+            let mut j = jobs; let mut o = Vec::with_capacity(j.len()); Vec::reverse(&mut j);
+            while({ j.len() > 0 }) { when(Vec::pop(&mut j)) { (k, txt) => Vec::push(&mut o, (k, crate::front::syntax::parse(txt))) } }; o
+        };
+        Vec::reverse(&mut done);
+        while({ done.len() > 0 }) { when(Vec::pop(&mut done)) { (k, tr) => files[k].tree = tr } }
     };
     resolve(files)
 }

@@ -109,7 +109,7 @@ struct Prog {
     esc: Escapes, written: BitMap2, asks_names: Bool, cold: Vec<Bool>, effects: Effects,
     direct: HashMap<usize, usize>, direct_set: Vec<Bool>, direct_takes: HashMap<usize, Span>,
     quiet: Vec<Bool>, no_unwind: Vec<Bool>, direct_abi: Vec<Bool>, top: HashMap<usize, usize>,
-    once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, rel: Release, label_thunks: Vec<Bool>, outlives: Vec<Vec<Bool>>,
+    once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, drops: Vec<usize>, rel: Release, label_thunks: Vec<Bool>, outlives: Vec<Vec<Bool>>,
     int8: usize, unit: usize, nothing: usize, callable: usize, addr: usize,
     fn_syms: Vec<String>, fn_h: Vec<i64>, desc_syms: Vec<String>, desc_canon: Vec<usize>, stat_syms: Vec<String>
 }
@@ -2226,7 +2226,7 @@ fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
     match(k) {
         Atom::Var(c) => match(known_of(f, c)) {
             Some((fun, env0)) =>
-                let d = drop_of(p, fun);
+                let d = vec_get_no(&g.drops, fun);
                 let need_env = d != NO or { not(is_null_env(env0)) and { bhas(&g.rel.owning, fun) } } or { not(is_deferred_env(env0)) };
                 when(need_env) {
                     let env = materialize_env(s, env0);
@@ -3962,12 +3962,12 @@ fn emit_module_shards(p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &V
     while({ not(fix_done) and { s.err.is_empty() } }) {
         while({ sc.todo_fns.len() > 0 and { s.err.is_empty() } }) {
             let wave = replace(&mut sc.todo_fns, Vec::new());
-            if(n_threads <= 1 or { wave.len() < 16 }) {
+            if(n_threads <= 1 or { wave.len() < 4 }) {
                 let mut wi = 0usize;
                 while({ wi < wave.len() and { s.err.is_empty() } }) { emit_wave_fn(&mut s, &mut sc, p, g, &mut blocks, &mut extra_pos, wave[wi]); wi = wi + 1 }
             } else {
                 let raw_chunk = wave.len() / (n_threads * 2);
-                let min_chunk = if(raw_chunk < 16) { 16 } else { raw_chunk };
+                let min_chunk = if(raw_chunk < 4) { 4 } else { raw_chunk };
                 let WaveOut { blocks: wblocks, extra_fns: wextra_fns, extra_globals: wextra_globals, cdecls: wcdecls, todo: wtodo, addr_taken: waddr_taken, uses_release: wrel, uses_drop: wdrop, uses_fn_name_at: wfn_name, uses_adapt: wadapt, err: werr } = emit_wave_range(p, g, box_by_text, &wave, 0, wave.len(), min_chunk, raw_exports);
                 take_vec(&mut blocks, wblocks) { empty_blk() }; take_vec(&mut s.extra_fns, wextra_fns) { empty_blk() }; extra_pos = s.extra_fns.len();
                 take_vec(&mut s.extra_globals, wextra_globals) { empty_eg() }; take_vec(&mut s.cdecls, wcdecls) { empty_cd() };
@@ -3980,7 +3980,7 @@ fn emit_module_shards(p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &V
         let mut added = false;
         when(sc.uses_drop and { p.drops.len() > 0 }) {
             for_n(sc.addr_taken_list.len()) { ai =>
-                let d = drop_of(p, sc.addr_taken_list[ai]);
+                let d = vec_get_no(&g.drops, sc.addr_taken_list[ai]);
                 when(d != NO and { not(bhas(&sc.emitted_fns, d)) }) { bset(&mut sc.emitted_fns, d); Vec::push(&mut sc.todo_fns, d); added = true }
             }
         };
@@ -3996,7 +3996,7 @@ fn emit_module_shards(p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &V
         for_n(codes.len()) { i =>
             let (fun, bb_d, bb_n) = (codes[i], new_bb(&mut s), new_bb(&mut s));
             let c = cmp_op(&mut s, ICMP_EQ, pcode, b_fn(fun)); emit_cbr(&mut s, c, bb_d, bb_n); set_bb(&mut s, bb_d);
-            let d = drop_of(p, fun);
+            let d = vec_get_no(&g.drops, fun);
             when(d != NO) { let st = call_drop_fn(&mut s, p, g, fun, d, penv); let _ = rt_v1(&mut s, RT_ENV_RELEASE, IrTy::I1, IrTy::Ptr, penv); emit_ret(&mut s, st) };
             set_bb(&mut s, bb_n)
         };
@@ -4153,10 +4153,12 @@ fn prepare_shard_data(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize
     let esc = match(esc_opt) { Some(v) => v, None => escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach) };
     let rel = match(rel_opt) { Some(v) => v, None => let (r0, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic); r0 };
     let StableSyms { fn_syms, fn_h, desc_syms, desc_canon, stat_syms } = syms;
+    let mut drops = Vec::filled(p.fns.len(), NO);
+    for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; when(f0 < drops.len() and { drops[f0] == NO }) { drops[f0] = d0 } };
     let g = Prog { esc: esc, written: written, asks_names: asks_names, cold: cold, effects: pm.effects,
                    direct: replace(&mut pm.dr.direct, HashMap::new()), direct_set: direct_set, direct_takes: replace(&mut pm.dr.takes, HashMap::new()),
                    quiet: quiet, no_unwind: no_unwind, direct_abi: direct_abi, top: replace(&mut pm.top_s.map, HashMap::new()), once: once, loops: pm.loops, cyclic: pm.cyclic,
-                   rel: rel, label_thunks: pm.labels, outlives: outlives, int8: pm.int8, unit: pm.unit, nothing: pm.nothing, callable: pm.callable, addr: pm.addr,
+                   drops: drops, rel: rel, label_thunks: pm.labels, outlives: outlives, int8: pm.int8, unit: pm.unit, nothing: pm.nothing, callable: pm.callable, addr: pm.addr,
                    fn_syms: fn_syms, fn_h: fn_h, desc_syms: desc_syms, desc_canon: desc_canon, stat_syms: stat_syms };
     match(emit_module_shards(p, &g, &box_by_text, &pm.reach, entry, &names, &boxes, n_shards, has_main, raw_exports)) {
         Err(e) => Err(e),

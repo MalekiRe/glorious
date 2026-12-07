@@ -477,16 +477,30 @@ fn for_adj_vars<F>(adj: &Adj, cv: usize, result: usize, body: F) where F: Fn<(us
         while({ i < hi }) { let xn = adj.dst[i]; when(xn > 0) { body(xn, xn - 1) }; i = i + 1 }
     }
 }
+fn cond3_key(i: usize, k: usize, j: usize) -> u128 { ((i as u128) * 1099511627776u128 + (k as u128)) * 1099511627776u128 + (j as u128) }
 fn seen3(at: &mut HashMap<u128, Bool>, i: usize, k: usize, j: usize) -> Bool {
-    let kk = ((i as u128) * 1099511627776u128 + (k as u128)) * 1099511627776u128 + (j as u128);
+    let kk = cond3_key(i, k, j);
     if(HashMap::contains_key(at, &kk)) { true } else { HashMap::insert(at, kk, true); false }
 }
 fn close_conds_adj(adj: &Adj, result: usize, conds: &Vec<(usize, usize, usize)>) -> Vec<(usize, usize, usize)> {
-    let (mut at, mut out, mut todo) = (HashMap::new(), Vec::new(), Vec::new());
-    for_n(conds.len()) { k => let (i, kk, j) = conds[k]; when(not(seen3(&mut at, i, kk, j))) { Vec::push(&mut out, (i, kk, j)); Vec::push(&mut todo, (i, kk, j)) } };
+    let (mut at, mut use_map, mut out, mut todo) = (HashMap::new(), false, Vec::with_capacity(conds.len()), Vec::with_capacity(conds.len()));
+    let add_one = fn(at: &mut HashMap<u128, Bool>, use_map: &mut Bool, out: &mut Vec<(usize, usize, usize)>, todo: &mut Vec<(usize, usize, usize)>, i: usize, kk: usize, j: usize) {
+        let dup = if(*use_map) { seen3(at, i, kk, j) }
+            else if(any_of(out.len()) { q => out[q].0 == i and { out[q].1 == kk } and { out[q].2 == j } }) { true }
+            else {
+                when(out.len() >= 16) {
+                    *use_map = true;
+                    for_n(out.len()) { q => HashMap::insert(at, cond3_key(out[q].0, out[q].1, out[q].2), true); () };
+                    HashMap::insert(at, cond3_key(i, kk, j), true); ()
+                };
+                false
+            };
+        when(not(dup)) { Vec::push(out, (i, kk, j)); Vec::push(todo, (i, kk, j)) }
+    };
+    for_n(conds.len()) { k => let (i, kk, j) = conds[k]; add_one(&mut at, &mut use_map, &mut out, &mut todo, i, kk, j) };
     while({ todo.len() > 0 }) {
         let (cv, kk, j) = Vec::pop(&mut todo) else { (0, 0, 0) };
-        for_adj_vars(adj, cv, result) { _, x => when(not(seen3(&mut at, x, kk, j))) { Vec::push(&mut out, (x, kk, j)); Vec::push(&mut todo, (x, kk, j)) } }
+        for_adj_vars(adj, cv, result) { _, x => add_one(&mut at, &mut use_map, &mut out, &mut todo, x, kk, j) }
     }; out
 }
 fn reach_from_zero(adj: &Adj, sz: usize) -> Vec<Bool> {
