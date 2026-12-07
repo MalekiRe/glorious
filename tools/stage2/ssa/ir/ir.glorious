@@ -53,6 +53,9 @@ pub enum SOp {
     StackAddr(usize), PtrAdd(usize, usize), Load(usize, usize), Store(usize, usize, usize),
     Memcpy(usize, usize, usize), Alloc(usize, usize), Free(usize), Realloc(usize, usize, usize),
     MemDiffer(usize, usize, usize), F64Sqrt(usize), StaticAddr(usize), FnAddr(usize),
+    GlobalAddr(usize), TlsAddr(usize),
+    AtomicLoad(usize, usize), AtomicStore(usize, usize, usize),
+    AtomicCas(usize, usize, usize, usize), AtomicRmw(usize, usize, usize, usize), AtomicFence,
     Call(usize, Span), CallExt(usize, Span), CallInd(usize, Span),
     GpuPrim(usize, Span), GpuMem(usize, Span), GpuMemOut(usize, usize)
 }
@@ -89,13 +92,19 @@ pub struct SFn {
     pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize
 }
 
+pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
+
 pub struct SProg {
     pub fns: Vec<SFn>, pub main_fn: usize, pub has_main: Bool,
-    pub statics: Vec<Vec<u8>>, pub ext_names: Vec<String>
+    pub statics: Vec<Vec<u8>>, pub ext_names: Vec<String>,
+    pub globals: Vec<SGlobal>, pub has_tls: Bool, pub raw_main: Bool
 }
 
 pub fn new_sprog() -> SProg {
-    SProg { fns: Vec::new(), main_fn: SNO, has_main: false, statics: Vec::new(), ext_names: Vec::new() }
+    SProg {
+        fns: Vec::new(), main_fn: SNO, has_main: false, statics: Vec::new(), ext_names: Vec::new(),
+        globals: Vec::new(), has_tls: false, raw_main: false
+    }
 }
 
 pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
@@ -141,6 +150,7 @@ pub fn sop_is_pure(op: SOp) -> Bool {
         SOp::Bin(b, _, _) => not(b is SBin::SDiv or { b is SBin::UDiv } or { b is SBin::SRem } or { b is SBin::URem }),
         SOp::Cmp(_, _, _) => true, SOp::Cast(_, _) => true, SOp::Select(_, _, _) => true, SOp::Fma(_, _, _) => true,
         SOp::StackAddr(_) => true, SOp::PtrAdd(_, _) => true, SOp::StaticAddr(_) => true, SOp::FnAddr(_) => true,
+        SOp::GlobalAddr(_) => true, SOp::TlsAddr(_) => true,
         SOp::GpuPrim(k, _) => k <= 14 or { k >= 26 and { k <= 57 } },
         _ => false
     }
@@ -149,6 +159,8 @@ pub fn sop_is_pure(op: SOp) -> Bool {
 pub fn sop_has_side_effect(op: SOp) -> Bool {
     op is SOp::SlotStore(_, _) or { op is SOp::Store(_, _, _) } or { op is SOp::Memcpy(_, _, _) }
         or { op is SOp::Alloc(_, _) } or { op is SOp::Free(_) } or { op is SOp::Realloc(_, _, _) }
+        or { op is SOp::AtomicLoad(_, _) } or { op is SOp::AtomicStore(_, _, _) }
+        or { op is SOp::AtomicCas(_, _, _, _) } or { op is SOp::AtomicRmw(_, _, _, _) } or { op is SOp::AtomicFence }
         or { op is SOp::Call(_, _) } or { op is SOp::CallExt(_, _) } or { op is SOp::CallInd(_, _) }
         or { op is SOp::GpuMem(_, _) }
 }
@@ -244,6 +256,13 @@ pub fn format_ssa(sp: &SProg) -> String {
                         SOp::F64Sqrt(a) => push_parts(&mut out, ("f64.sqrt v", a)),
                         SOp::StaticAddr(i) => push_parts(&mut out, ("static.addr ", i)),
                         SOp::FnAddr(i) => push_parts(&mut out, ("fn.addr @f", i)),
+                        SOp::GlobalAddr(i) => push_parts(&mut out, ("global.addr g", i)),
+                        SOp::TlsAddr(off) => push_parts(&mut out, ("tls.addr +", off)),
+                        SOp::AtomicLoad(p, sz) => push_parts(&mut out, ("atomic.load.", sz, " [v", p, "]")),
+                        SOp::AtomicStore(p, v, sz) => push_parts(&mut out, ("atomic.store.", sz, " [v", p, "], v", v)),
+                        SOp::AtomicCas(p, e, x, sz) => push_parts(&mut out, ("atomic.cas.", sz, " [v", p, "], v", e, ", v", x)),
+                        SOp::AtomicRmw(op, p, v, sz) => push_parts(&mut out, ("atomic.rmw.", sz, " v", op, ", [v", p, "], v", v)),
+                        SOp::AtomicFence => out.push_str("atomic.fence"),
                         SOp::Call(ci, a) => push_parts(&mut out, ("call @f", ci)); push_arg_list(&mut out, f, a),
                         SOp::CallExt(ei, a) =>
                             let nm = if(ei < sp.ext_names.len()) { sp.ext_names[ei].as_str() } else { "?" };

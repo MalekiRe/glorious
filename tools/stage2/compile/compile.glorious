@@ -20,10 +20,10 @@ use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_bc_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
-use crate::stage2::ssa::{build_ssa, format_ssa};
+use crate::stage2::ssa::{build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
-use crate::stage2::x86::{emit_x86_elf};
+use crate::stage2::x86::{emit_x86_elf, emit_x86_native_elf};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
@@ -120,11 +120,15 @@ pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); wr
 pub fn emit_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
-    match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) { Ok(sp) => Ok(format_ssa(&sp)), Err(e) => Err(e) }
+    match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) {
+        Ok(sp) => Ok(format_ssa(&sp)),
+        Err(_) => match(build_ssa_full(&mut c.program, &c.ctors, lib_mode, false, true)) { Ok(sp) => Ok(format_ssa(&sp)), Err(e) => Err(e) }
+    }
 }
 pub fn emit_ptx(c: &mut Compiled, sm: &str) -> Result<String, String> { emit_ptx_module(&mut c.program, &c.ctors, sm) }
 pub fn emit_spirv(c: &mut Compiled) -> Result<Vec<u8>, String> { emit_spirv_module(&mut c.program, &c.ctors) }
 pub fn emit_x86(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_elf(&mut c.program, &c.ctors, lib_mode) }
+pub fn emit_x86_native(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_native_elf(&mut c.program, &c.ctors, lib_mode) }
 
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,

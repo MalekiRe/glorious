@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
     eprintln, write_file, file_kind, env, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards};
+use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards, emit_x86_native};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -108,6 +108,38 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
     / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
 {
     let t2 = monotonic();
+    // Optional direct x86-64 ELF64 `.o` backend (`GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
+    let use_x86 = match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false };
+    when(use_x86) {
+        let obj = match(emit_x86_native(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled(Err(why)) };
+        let t_x86 = monotonic();
+        let obj_path = String::from(target) + ".o";
+        match(write_file(clone(&obj_path), obj)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .o"))) };
+        let rt = locate_runtime();
+        let mut cc: Vec<String> = Vec::new();
+        when(has_lld()) { Vec::push(&mut cc, String::from("-fuse-ld=lld")) };
+        Vec::push(&mut cc, clone(&obj_path));
+        Vec::push(&mut cc, rt);
+        Vec::push(&mut cc, String::from("-o"));
+        Vec::push(&mut cc, String::from(target));
+        let links = &compiled.links;
+        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
+        Vec::push(&mut cc, String::from("-lpthread"));
+        Vec::push(&mut cc, String::from("-ldl"));
+        Vec::push(&mut cc, String::from("-lm"));
+        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+            Ok(r) => when(r.code != 0i32) {
+                let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("x86 link failed") };
+                @link_compiled(Err(e))
+            },
+            Err(_) => @link_compiled(Err(String::from("glorious-build: cannot run clang link")))
+        };
+        let t_end = monotonic();
+        when(stats) {
+            let _ = eprintln(str_cat(("glorious2: x86-64 direct: emit ", (t_x86 - t2) / 1000000, " ms, link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
+        };
+        return(Ok(()), @link_compiled)
+    };
     let par_jobs = default_jobs();
     let default_shards = if(par_jobs >= 20) { 48 } else if(par_jobs >= 10) { 32 } else { 16 };
     let n_shards = match(env(String::from("GLORIOUS_SHARDS"))) {

@@ -1,0 +1,3052 @@
+// Full-Language Core IR -> Shared SSA IR Lowerer (`stage2::ssa::full`).
+//
+// Lowers 100% of Glorious Core IR (closures, boxed ADTs, Fixed arrays, checked integer
+// arithmetic, atomics, C FFI, Host runtime ops, Guard/Drop, Label, direct & fiber
+// algebraic effects, C ABI exports, and `glo3_start` entry) into `stage2::ssa::ir::SProg`!
+//
+// Idiomatic Glorious design:
+//   - Aborting `[0, 0]` `effect FullErr`
+//   - Uniform `(env: ptr, out: ptr, a0: ptr, ...) -> i32` ABI (0 = ok, 1 = unwind)
+//   - Self-tail loops & single-caller tail-inlining into SSA loops + shared `opt_sprog`
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, empty, tm_next};
+use crate::stage2::native::analysis::{
+    NO, sig_of, drop_of, clause_at, clause_binds,
+    Escapes, escaping, escaping_params_with, Effects, atoms_of, same_laid,
+    get_bool, Release, release_of, resumptions_of, not_owned_of, consumed_of, consume_plan,
+    pow2u, max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n,
+    is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given,
+    tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, enc_lay,
+    find_box, const_of, direct_of, elems_of, ForeignHdr, parse_foreign_hdr,
+    variadic, c_shape_size, c_pieces
+};
+use crate::stage2::native::opt::{PreparedBase};
+use crate::stage2::ssa::ir::{
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg,
+    sty_eq, sty_bytes, new_sprog, new_sfn, sfn_block, sfn_block_param, sfn_push_args,
+    sfn_emit, sfn_emit_void, sfn_frame_buf
+};
+
+effect FullErr { [0, 0] fail_full(msg: String) -> ! }
+
+// ---------------------------------------------------------------- Context & helpers
+
+fn is_pointer(p: &Program, l: usize) -> Bool {
+    match(p.lays[l]) { Lay::Pointer => true, Lay::Addr => true, Lay::Boxed(_) => true, _ => false }
+}
+fn int_sty_b(bytes: usize) -> STy {
+    if(bytes <= 1) { STy::I8 } else if(bytes <= 2) { STy::I16 } else if(bytes <= 4) { STy::I32 } else { STy::I64 }
+}
+fn i128_split(n: i128) -> (i64, i64) {
+    let (lo_u, hi_u) = if(n >= 0i128) {
+        let u = n as u128; (u % 18446744073709551616u128, u / 18446744073709551616u128)
+    } else {
+        let mag = (0i128 - (n + 1i128)) as u128;
+        (18446744073709551615u128 - (mag % 18446744073709551616u128), 18446744073709551615u128 - (mag / 18446744073709551616u128))
+    };
+    let to_i64 = fn(u: u128) -> i64 {
+        if(u <= 9223372036854775807u128) { u as i64 } else { -1i64 - ((18446744073709551615u128 - u) as i64) }
+    };
+    (to_i64(lo_u), to_i64(hi_u))
+}
+fn i128_to_i64_bits(n: i128) -> i64 { let (lo, _) = i128_split(n); lo }
+
+struct FullProg {
+    esc: Escapes, effects: Effects, direct: HashMap<usize, usize>, direct_takes: HashMap<usize, Span>,
+    top: HashMap<usize, usize>, cyclic: Vec<Bool>, named: Vec<usize>, labels: Vec<Bool>, rel: Release, int8: usize, unit: usize
+}
+
+struct FullCtx {
+    sp: SProg,
+    core_to_sfn: Vec<usize>,
+    todo_fns: Vec<usize>,
+    addr_fns: Vec<Bool>,
+    addr_list: Vec<usize>,
+    ext_map: HashMap<String, usize>,
+    desc_static: Vec<usize>,
+    core_static: Vec<usize>,
+    box_by_text: Vec<usize>,
+    names_static: usize, names_len: usize,
+    boxes_static: usize, boxes_len: usize,
+    main_res_glob: usize,
+    handlers_at_fn: usize,
+    near_fn: usize, run_fn: usize, suspend_fn: usize,
+    release_fn: usize, drop_fn: usize, udivmod128_fn: usize, adapt_fns: Vec<usize>,
+    uses_release: Bool, uses_drop: Bool, uses_adapt: Vec<Bool>,
+    raw_exports: Bool
+}
+
+struct FnCtx {
+    f: SFn,
+    cur_bb: usize,
+    dead_bb: Bool,
+    unwind_bb: usize,
+    top_bb: usize,
+    ret_bb: usize,
+    env_p: usize,
+    out_p: usize,
+    g_consumed_slot: usize, // SNO unless untag
+    self_fi: usize, self_np: usize, self_nc: usize,
+    self_param_lays: Vec<Laid>, self_cap_fields: Vec<(usize, Laid)>,
+    self_slots: Vec<usize>,
+    self_untag: Bool,
+    inline_stack: Vec<usize>
+}
+
+struct FFrame {
+    slots: Vec<usize>,
+    lays: Vec<Laid>,
+    known: HashMap<usize, (usize, usize)>, // local -> (core_fi, env_ptr_val)
+    consts: HashMap<usize, i128>,
+    resumption: usize,
+    heap_envs: HashMap<usize, Bool>,
+    consumed: HashMap<usize, String>,
+    outlives: Vec<Bool>
+}
+
+// ---------------------------------------------------------------- Low-level SSA emission helpers
+
+fn intern_ext(cx: &mut FullCtx, name: &str) -> usize {
+    let k = String::from(name);
+    match(HashMap::get(&cx.ext_map, &k)) {
+        Some(id) => *id,
+        None =>
+            let id = cx.sp.ext_names.len();
+            Vec::push(&mut cx.sp.ext_names, clone(&k));
+            HashMap::insert(&mut cx.ext_map, k, id); id
+    }
+}
+
+fn add_static_bytes(cx: &mut FullCtx, bs: &Vec<usize>) -> usize {
+    let id = cx.sp.statics.len();
+    let v = map_n(bs.len()) { i => (bs[i] % 256) as u8 };
+    Vec::push(&mut cx.sp.statics, v); id
+}
+
+fn add_static_i64s(cx: &mut FullCtx, xs: &Vec<usize>) -> usize {
+    let id = cx.sp.statics.len();
+    let mut v: Vec<u8> = Vec::with_capacity(max1(xs.len()) * 8);
+    if(xs.len() == 0) { for_n(8) { _ => Vec::push(&mut v, 0u8) } }
+    else {
+        for_n(xs.len()) { i =>
+            let n = xs[i] as i64;
+            for_n(8) { b => Vec::push(&mut v, int_and(int_shr(n, (b * 8) as i64), 255i64) as u8) }
+        }
+    };
+    Vec::push(&mut cx.sp.statics, v); id
+}
+
+fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
+    if(l < cx.desc_static.len() and { cx.desc_static[l] != SNO }) { cx.desc_static[l] }
+    else {
+        let mut bs: Vec<usize> = Vec::new();
+        enc_lay(p, &cx.box_by_text, l, &mut bs);
+        let sid = add_static_bytes(cx, &bs);
+        when(l < cx.desc_static.len()) { cx.desc_static[l] = sid };
+        sid
+    }
+}
+
+fn ensure_core_sfn(cx: &mut FullCtx, p: &Program, fi: usize, addr_taken: Bool) -> usize {
+    when(fi >= cx.core_to_sfn.len()) { return(0, @ensure_core_sfn) };
+    when(addr_taken and { not(cx.addr_fns[fi]) }) { cx.addr_fns[fi] = true; Vec::push(&mut cx.addr_list, fi) };
+    if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] }
+    else {
+        let sid = cx.sp.fns.len();
+        let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+        let bb0 = sfn_block(&mut sf);
+        let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
+        let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);
+        let np = match(sig_of(p, fi)) { Some(sg) => sg.params.len, None => 0 };
+        for_n(np) { _ => let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap) };
+        Vec::push(&mut cx.sp.fns, sf);
+        cx.core_to_sfn[fi] = sid;
+        Vec::push(&mut cx.todo_fns, fi);
+        sid
+    }
+}
+
+fn k_int(fc: &mut FnCtx, ty: STy, v: i64) -> usize { sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::ConstInt(v)) }
+fn k_i64(fc: &mut FnCtx, v: i64) -> usize { k_int(fc, STy::I64, v) }
+fn k_i32(fc: &mut FnCtx, v: i64) -> usize { k_int(fc, STy::I32, v) }
+fn k_ptr0(fc: &mut FnCtx) -> usize { k_int(fc, STy::Ptr, 0i64) }
+
+fn coerce(fc: &mut FnCtx, v: usize, dst: STy, signed: Bool) -> usize {
+    let src = fc.f.val_tys[v];
+    when(sty_eq(src, dst)) { return(v, @coerce) };
+    match((src, dst)) {
+        (STy::F32, STy::I32) => sfn_emit(&mut fc.f, fc.cur_bb, STy::I32, SOp::Cast(SCast::Bitcast, v)),
+        (STy::I32, STy::F32) => sfn_emit(&mut fc.f, fc.cur_bb, STy::F32, SOp::Cast(SCast::Bitcast, v)),
+        (STy::F64, STy::I64) => sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Cast(SCast::Bitcast, v)),
+        (STy::I64, STy::F64) => sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::Bitcast, v)),
+        (STy::Ptr, STy::I64) => sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Cast(SCast::Bitcast, v)),
+        (STy::I64, STy::Ptr) => sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::Cast(SCast::Bitcast, v)),
+        _ =>
+            if(dst is STy::I1) { let z = k_int(fc, src, 0i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, v, z)) }
+            else if(dst is STy::Ptr) { let i64v = coerce(fc, v, STy::I64, false); sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::Cast(SCast::Bitcast, i64v)) }
+            else if(src is STy::Ptr) { let i64v = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Cast(SCast::Bitcast, v)); coerce(fc, i64v, dst, signed) }
+            else if(src is STy::I1 or { sty_bytes(src) < sty_bytes(dst) }) {
+                sfn_emit(&mut fc.f, fc.cur_bb, dst, SOp::Cast(if(signed and { not(src is STy::I1) }) { SCast::SExt } else { SCast::ZExt }, v))
+            } else if(sty_bytes(src) > sty_bytes(dst)) { sfn_emit(&mut fc.f, fc.cur_bb, dst, SOp::Cast(SCast::Trunc, v)) }
+            else { sfn_emit(&mut fc.f, fc.cur_bb, dst, SOp::Cast(SCast::Bitcast, v)) }
+    }
+}
+
+fn ptr_off(fc: &mut FnCtx, base: usize, off: usize) -> usize {
+    if(off == 0) { base } else { let kv = k_i64(fc, off as i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::PtrAdd(base, kv)) }
+}
+fn ptr_add_v(fc: &mut FnCtx, base: usize, off_v: usize) -> usize {
+    let ov = coerce(fc, off_v, STy::I64, true);
+    sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::PtrAdd(base, ov))
+}
+fn alloc_buf(fc: &mut FnCtx, sz: usize, al: usize) -> usize {
+    let bid = sfn_frame_buf(&mut fc.f, max1(sz), max1(al));
+    sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StackAddr(bid))
+}
+fn call_ext(cx: &mut FullCtx, fc: &mut FnCtx, name: &str, ty: STy, args: &Vec<usize>) -> usize {
+    let eid = intern_ext(cx, name);
+    let sp = sfn_push_args(&mut fc.f, args);
+    sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::CallExt(eid, sp))
+}
+fn call_ext_v(cx: &mut FullCtx, fc: &mut FnCtx, name: &str, args: &Vec<usize>) {
+    let eid = intern_ext(cx, name);
+    let sp = sfn_push_args(&mut fc.f, args);
+    let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::CallExt(eid, sp)); ()
+}
+fn call_sfn(fc: &mut FnCtx, sid: usize, ty: STy, args: &Vec<usize>) -> usize {
+    let sp = sfn_push_args(&mut fc.f, args);
+    sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Call(sid, sp))
+}
+fn call_ind(fc: &mut FnCtx, fp: usize, ty: STy, args: &Vec<usize>) -> usize {
+    let sp = sfn_push_args(&mut fc.f, args);
+    sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::CallInd(fp, sp))
+}
+
+fn copy_mem(fc: &mut FnCtx, dst: usize, src: usize, sz: usize) {
+    when(sz == 0 or { dst == src }) { return((), @copy_mem) };
+    if(sz == 1 or { sz == 2 } or { sz == 4 } or { sz == 8 }) {
+        let ty = int_sty_b(sz);
+        let v = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Load(src, sz));
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, v, sz)); ()
+    } else if(sz == 16) {
+        let v0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(src, 8));
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, v0, 8));
+        let s8 = ptr_off(fc, src, 8); let d8 = ptr_off(fc, dst, 8);
+        let v1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(s8, 8));
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(d8, v1, 8)); ()
+    } else {
+        let n = k_i64(fc, sz as i64);
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Memcpy(dst, src, n)); ()
+    }
+}
+fn zero_mem(cx: &mut FullCtx, fc: &mut FnCtx, dst: usize, sz: usize) {
+    when(sz == 0) { return((), @zero_mem) };
+    if(sz == 8) { let z = k_i64(fc, 0i64); let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, z, 8)); () }
+    else if(sz == 16) {
+        let z = k_i64(fc, 0i64);
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, z, 8));
+        let d8 = ptr_off(fc, dst, 8);
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(d8, z, 8)); ()
+    } else {
+        let z = k_i32(fc, 0i64); let n = k_i64(fc, sz as i64);
+        call_ext_v(cx, fc, "memset", &Vec::from_array([dst, z, n]))
+    }
+}
+
+fn ld_ptr(fc: &mut FnCtx, p: usize) -> usize { sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::Load(p, 8)) }
+fn st_ptr(fc: &mut FnCtx, p: usize, v: usize) { let pv = coerce(fc, v, STy::Ptr, false); let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(p, pv, 8)); () }
+fn ld_i64(fc: &mut FnCtx, p: usize) -> usize { sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(p, 8)) }
+fn st_i64(fc: &mut FnCtx, p: usize, v: usize) { let iv = coerce(fc, v, STy::I64, true); let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(p, iv, 8)); () }
+fn ld_u8(fc: &mut FnCtx, p: usize) -> usize { sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Load(p, 1)) }
+fn st_u8(fc: &mut FnCtx, p: usize, v: usize) { let bv = coerce(fc, v, STy::I8, false); let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(p, bv, 1)); () }
+fn ld_clo(fc: &mut FnCtx, sl: usize) -> (usize, usize) { let p8 = ptr_off(fc, sl, 8); (ld_ptr(fc, sl), ld_ptr(fc, p8)) }
+fn st_clo(fc: &mut FnCtx, dst: usize, code: usize, env: usize) { st_ptr(fc, dst, code); let d8 = ptr_off(fc, dst, 8); st_ptr(fc, d8, env) }
+
+// TLS helpers (`glo3_tls`: offsets 0..48 = glo3_handlers[0..6], offset 56 = glo3_scopes)
+fn tls_ld_i64(cx: &mut FullCtx, fc: &mut FnCtx, off: usize) -> usize { cx.sp.has_tls = true; let p = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::TlsAddr(off)); ld_i64(fc, p) }
+fn tls_st_i64(cx: &mut FullCtx, fc: &mut FnCtx, off: usize, v: usize) { cx.sp.has_tls = true; let p = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::TlsAddr(off)); st_i64(fc, p, v) }
+fn tls_ld_ptr(cx: &mut FullCtx, fc: &mut FnCtx, off: usize) -> usize { cx.sp.has_tls = true; let p = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::TlsAddr(off)); ld_ptr(fc, p) }
+fn tls_st_ptr(cx: &mut FullCtx, fc: &mut FnCtx, off: usize, v: usize) { cx.sp.has_tls = true; let p = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::TlsAddr(off)); st_ptr(fc, p, v) }
+fn tls_unwinding(cx: &mut FullCtx, fc: &mut FnCtx, tg: usize, op: usize, pay: usize) {
+    tls_st_i64(cx, fc, 24, tg); tls_st_i64(cx, fc, 32, op); tls_st_ptr(cx, fc, 40, pay);
+    let z = k_i64(fc, 0i64); tls_st_i64(cx, fc, 48, z)
+}
+fn tls_clear(cx: &mut FullCtx, fc: &mut FnCtx) { let z = k_i64(fc, 0i64); let np = k_ptr0(fc); tls_unwinding(cx, fc, z, z, np) }
+fn tls_inc_scopes(cx: &mut FullCtx, fc: &mut FnCtx) -> usize {
+    cx.sp.has_tls = true;
+    let p = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::TlsAddr(56));
+    let cur = ld_i64(fc, p); let one = k_i64(fc, 1i64);
+    let nxt = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, cur, one));
+    st_i64(fc, p, nxt); nxt
+}
+
+fn emit_wrong_if(cx: &mut FullCtx, fc: &mut FnCtx, cond: usize) {
+    let c1 = coerce(fc, cond, STy::I1, false);
+    let (bad_bb, ok_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, bad_bb, empty(), ok_bb, empty());
+    fc.cur_bb = bad_bb;
+    call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
+    fc.f.blocks[bad_bb].term = STerm::Unreachable;
+    fc.cur_bb = ok_bb
+}
+
+fn emit_unwind_jump(fc: &mut FnCtx) {
+    when(fc.unwind_bb == SNO) {
+        let ubb = sfn_block(&mut fc.f);
+        let one = sfn_emit(&mut fc.f, ubb, STy::I32, SOp::ConstInt(1i64));
+        fc.f.blocks[ubb].term = STerm::Ret(one);
+        fc.unwind_bb = ubb
+    };
+    fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.unwind_bb, empty());
+    fc.dead_bb = true
+}
+fn check_unwind_cond(fc: &mut FnCtx, cond: usize) {
+    let c1 = coerce(fc, cond, STy::I1, false);
+    when(fc.unwind_bb == SNO) {
+        let ubb = sfn_block(&mut fc.f);
+        let one = sfn_emit(&mut fc.f, ubb, STy::I32, SOp::ConstInt(1i64));
+        fc.f.blocks[ubb].term = STerm::Ret(one);
+        fc.unwind_bb = ubb
+    };
+    let ok_bb = sfn_block(&mut fc.f);
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, fc.unwind_bb, empty(), ok_bb, empty());
+    fc.cur_bb = ok_bb
+}
+fn emit_ret_ok(fc: &mut FnCtx) {
+    if(fc.ret_bb != SNO) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.ret_bb, empty()) }
+    else { let z = k_i32(fc, 0i64); fc.f.blocks[fc.cur_bb].term = STerm::Ret(z) };
+    fc.dead_bb = true
+}
+fn check_unwind_tail(fc: &mut FnCtx, st: usize, is_tail: Bool) {
+    check_unwind_cond(fc, st);
+    when(is_tail) { emit_ret_ok(fc) }
+}
+
+// ---------------------------------------------------------------- Frame & scalar/aggregate value access
+
+fn f_slot(fr: &FFrame, i: usize) -> usize / {FullErr} {
+    if(i < fr.slots.len()) { fr.slots[i] } else { fail_full(str_cat(("ssa::full: local ", i, " has no slot"))) }
+}
+fn f_lay(fr: &FFrame, i: usize) -> Laid / {FullErr} {
+    if(i < fr.lays.len()) { fr.lays[i] } else { fail_full(str_cat(("ssa::full: local ", i, " has no layout"))) }
+}
+fn box_laid(cx: &FullCtx, p: &Program, k: usize) -> Laid / {FullErr} {
+    match(find_box(&cx.box_by_text, p, k)) { Some(l) => l, None => fail_full(str_cat(("ssa::full: no box ", &p.texts[k]))) }
+}
+
+fn load_int(fc: &mut FnCtx, p: &Program, q: usize, l: usize, want_bits: usize, want_signed: Bool) -> usize {
+    let wty = int_sty_b(want_bits / 8);
+    if(is_pointer(p, l)) { coerce(fc, ld_ptr(fc, q), wty, false) }
+    else {
+        match(lay_int(p, l)) {
+            Some((nb, sg)) =>
+                let raw = sfn_emit(&mut fc.f, fc.cur_bb, int_sty_b(nb), SOp::Load(q, if(nb > 8) { 8 } else { nb }));
+                coerce(fc, raw, wty, sg),
+            None => coerce(fc, ld_i64(fc, q), wty, want_signed)
+        }
+    }
+}
+fn store_int(fc: &mut FnCtx, p: &Program, q: usize, l: usize, val: usize, src_signed: Bool) {
+    if(is_pointer(p, l)) { st_ptr(fc, q, val) }
+    else {
+        when(lay_int(p, l)) { (nb, sg) =>
+            let sz = if(nb > 8) { 8 } else { nb };
+            let cv = coerce(fc, val, int_sty_b(sz), src_signed);
+            let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(q, cv, sz));
+            when(nb == 16) {
+                let q8 = ptr_off(fc, q, 8);
+                let hi = if(sg) { let s63 = k_i64(fc, 63i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, cv, s63)) } else { k_i64(fc, 0i64) };
+                st_i64(fc, q8, hi)
+            }
+        }
+    }
+}
+fn int_atom(fc: &mut FnCtx, p: &Program, fr: &FFrame, a: Atom, bits: usize, signed: Bool) -> usize / {FullErr} {
+    match(a) {
+        Atom::Int(n) => k_int(fc, int_sty_b(bits / 8), i128_to_i64_bits(n)),
+        Atom::Var(i) => load_int(fc, p, f_slot(fr, i), f_lay(fr, i).lay, bits, signed)
+    }
+}
+fn addr_of(fc: &mut FnCtx, p: &Program, fr: &FFrame, a: Atom) -> usize / {FullErr} {
+    match(a) {
+        Atom::Int(n) => k_int(fc, STy::Ptr, i128_to_i64_bits(n)),
+        Atom::Var(i) =>
+            let (q, l) = (f_slot(fr, i), f_lay(fr, i));
+            if(is_pointer(p, l.lay)) { ld_ptr(fc, q) }
+            else { coerce(fc, load_int(fc, p, q, l.lay, 64, false), STy::Ptr, false) }
+    }
+}
+fn ref_of(fc: &mut FnCtx, fr: &FFrame, a: Atom) -> usize / {FullErr} {
+    match(a) { Atom::Var(i) => ld_ptr(fc, f_slot(fr, i)), Atom::Int(_) => fail_full(String::from("ssa::full: int as ref")) }
+}
+
+fn load_i128(fc: &mut FnCtx, p: &Program, fr: &FFrame, a: Atom, want_signed: Bool) -> (usize, usize) / {FullErr} {
+    match(a) {
+        Atom::Int(n) => let (lo, hi) = i128_split(n); (k_i64(fc, lo), k_i64(fc, hi)),
+        Atom::Var(i) =>
+            let (q, fl) = (f_slot(fr, i), f_lay(fr, i));
+            match(lay_int(p, fl.lay)) {
+                Some((16, _)) => let q8 = ptr_off(fc, q, 8); (ld_i64(fc, q), ld_i64(fc, q8)),
+                Some((nb, sg)) =>
+                    let lo = load_int(fc, p, q, fl.lay, 64, sg);
+                    let hi = if(sg) { let s63 = k_i64(fc, 63i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, lo, s63)) } else { k_i64(fc, 0i64) };
+                    (lo, hi),
+                None =>
+                    let lo = load_int(fc, p, q, fl.lay, 64, want_signed);
+                    let hi = if(want_signed) { let s63 = k_i64(fc, 63i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, lo, s63)) } else { k_i64(fc, 0i64) };
+                    (lo, hi)
+            }
+    }
+}
+fn store_i128(fc: &mut FnCtx, q: usize, lo: usize, hi: usize) {
+    st_i64(fc, q, lo); let q8 = ptr_off(fc, q, 8); st_i64(fc, q8, hi)
+}
+fn put_lay(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, dst: usize, lay: usize, dl_sz: usize, a: Atom) / {FullErr} {
+    match(a) {
+        Atom::Int(n) =>
+            if(is_pointer(p, lay)) { st_ptr(fc, dst, k_int(fc, STy::Ptr, i128_to_i64_bits(n))) }
+            else { when(lay_int(p, lay)) { (nb, sg) =>
+                if(nb == 16) { let (lo, hi) = i128_split(n); store_i128(fc, dst, k_i64(fc, lo), k_i64(fc, hi)) }
+                else { store_int(fc, p, dst, lay, k_int(fc, int_sty_b(nb), i128_to_i64_bits(n)), sg) }
+            } },
+        Atom::Var(i) =>
+            let (src, sl) = (f_slot(fr, i), f_lay(fr, i));
+            match((lay_int(p, sl.lay), lay_int(p, lay))) {
+                (Some((sn, ssg)), Some((dn, dsg))) =>
+                    if(sn == dn) { copy_mem(fc, dst, src, if(dl_sz == NO) { dn } else { dl_sz }) }
+                    else { let v = load_int(fc, p, src, sl.lay, dn * 8, ssg); store_int(fc, p, dst, lay, v, dsg) },
+                _ =>
+                    if(dl_sz == NO or { sl.size == dl_sz }) { copy_mem(fc, dst, src, sl.size) }
+                    else when(dl_sz > 0) { when(sl.size < dl_sz) { zero_mem(cx, fc, dst, dl_sz) }; copy_mem(fc, dst, src, min_u(sl.size, dl_sz)) }
+            }
+    }
+}
+fn put_atom(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, dst: usize, dl: Laid, a: Atom) / {FullErr} {
+    put_lay(cx, fc, p, fr, dst, dl.lay, dl.size, a)
+}
+fn put_field(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, dst: usize, fl: usize, a: Atom) / {FullErr} {
+    put_lay(cx, fc, p, fr, dst, fl, NO, a)
+}
+
+// ---------------------------------------------------------------- Layouts, build, follow, patterns
+
+fn follow(cx: &FullCtx, fc: &mut FnCtx, p: &Program, q: usize, l: usize, steps: &Vec<(usize, usize)>, from: usize) -> (usize, usize) / {FullErr} {
+    if(from == steps.len()) { (q, l) } else {
+        let (built, i) = steps[from];
+        match(p.lays[l]) {
+            Lay::Boxed(k) => let (u, bl) = (ld_ptr(fc, q), box_laid(cx, p, k)); follow(cx, fc, p, u, bl.lay, steps, from),
+            Lay::Fields(_, fs) => match(field_of(p, fs, i)) {
+                Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, q, off), fl, steps, from + 1),
+                None => fail_full(str_cat(("ssa::full: no field ", i)))
+            },
+            Lay::Tagged(cs) =>
+                if(built != NO) { match(field_of(p, ctor_fields(p, cs, built), i)) {
+                    Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, q, off), fl, steps, from + 1),
+                    None => fail_full(str_cat(("ssa::full: no field ", i, " of ", built)))
+                } } else {
+                    let mut hs: Vec<(usize, usize)> = Vec::new();
+                    for_n(cs.len) { k => when(field_of(p, p.lay_ctors[cs.start + k].1, i)) { fl => Vec::push(&mut hs, fl) } };
+                    if(hs.len() == 0) { fail_full(str_cat(("ssa::full: no field ", i))) }
+                    else { follow(cx, fc, p, ptr_off(fc, q, hs[0].0), hs[0].1, steps, from + 1) }
+                },
+            _ => fail_full(String::from("ssa::full: field of non-aggregate"))
+        }
+    }
+}
+
+fn put_fields(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usize, fs: Span, args: Span) / {FullErr} {
+    for_n(min_u(fs.len, args.len)) { k =>
+        let (off, fl) = p.lay_fields[fs.start + k];
+        put_field(cx, fc, p, fr, ptr_off(fc, q, off), fl, p.atoms[args.start + k])
+    }
+}
+
+fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usize, l: usize, tag: usize, args: Span) / {FullErr} {
+    match(p.lays[l]) {
+        Lay::Boxed(k) =>
+            let inner = box_laid(cx, p, k); let z = null_ctor(p, inner.lay);
+            let is_null = z != NO and { match(p.lays[inner.lay]) { Lay::Tagged(cs) => find_ctor_ix(p, cs, tag) == z, _ => false } };
+            if(is_null) { st_ptr(fc, q, k_ptr0(fc)) } else {
+                let (sz, al) = (k_i64(fc, max1(inner.size) as i64), k_i64(fc, max1(inner.align) as i64));
+                let b = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al]));
+                build_val(cx, fc, p, fr, b, inner.lay, tag, args);
+                st_ptr(fc, q, b)
+            },
+        Lay::Fields(_, fs) => put_fields(cx, fc, p, fr, q, fs, args),
+        Lay::Tagged(cs) =>
+            let found = find_ctor_ix(p, cs, tag);
+            if(found == NO) { fail_full(str_cat(("ssa::full: ctor ", tag, " not in layout"))) }
+            else { st_u8(fc, q, k_int(fc, STy::I8, found as i64)); put_fields(cx, fc, p, fr, q, p.lay_ctors[cs.start + found].1, args) },
+        Lay::Nothing => (),
+        _ => fail_full(str_cat(("ssa::full: construct on non-aggregate ", tag)))
+    }
+}
+
+fn tag_at(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, q0: usize, l0: usize, path: &Vec<(usize, usize)>, from: usize) -> usize / {FullErr} {
+    let (q1, l1) = follow(cx, fc, p, q0, l0, path, from);
+    let (q, l, boxed) = match(p.lays[l1]) { Lay::Boxed(k) => (ld_ptr(fc, q1), box_laid(cx, p, k).lay, true), _ => (q1, l1, false) };
+    let z = if(boxed) { null_ctor(p, l) } else { NO };
+    match(p.lays[l]) {
+        Lay::Fields(tag, _) => k_i64(fc, tag as i64),
+        Lay::Tagged(cs) =>
+            let tag_ix = if(z != NO) {
+                let np = k_ptr0(fc);
+                let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, q, np));
+                if(cs.len == 2) {
+                    let (kz, ko) = (k_i64(fc, z as i64), k_i64(fc, (1 - z) as i64));
+                    sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(is_null, kz, ko))
+                } else {
+                    let (null_bb, non_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                    let jv = sfn_block_param(&mut fc.f, join_bb, STy::I64);
+                    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_null, null_bb, empty(), non_bb, empty());
+                    fc.cur_bb = null_bb;
+                    let kz = k_i64(fc, z as i64); let spz = sfn_push_args(&mut fc.f, &Vec::from_array([kz]));
+                    fc.f.blocks[null_bb].term = STerm::Br(join_bb, spz);
+                    fc.cur_bb = non_bb;
+                    let b = coerce(fc, ld_u8(fc, q), STy::I64, false); let spb = sfn_push_args(&mut fc.f, &Vec::from_array([b]));
+                    fc.f.blocks[non_bb].term = STerm::Br(join_bb, spb);
+                    fc.cur_bb = join_bb; jv
+                }
+            } else { coerce(fc, ld_u8(fc, q), STy::I64, false) };
+            // Map tag_ix -> ctor tag via Switch
+            let (def_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            let res_v = sfn_block_param(&mut fc.f, join_bb, STy::I64);
+            let sw_start = fc.f.sw_cases.len();
+            let case_bbs = map_n(cs.len) { k =>
+                let cbb = sfn_block(&mut fc.f);
+                Vec::push(&mut fc.f.sw_cases, (k as i64, cbb)); cbb
+            };
+            fc.f.blocks[fc.cur_bb].term = STerm::Switch(tag_ix, def_bb, empty(), Span { start: sw_start, len: cs.len });
+            for_n(cs.len) { k =>
+                fc.cur_bb = case_bbs[k];
+                let tv = k_i64(fc, p.lay_ctors[cs.start + k].0 as i64);
+                let sp = sfn_push_args(&mut fc.f, &Vec::from_array([tv]));
+                fc.f.blocks[case_bbs[k]].term = STerm::Br(join_bb, sp)
+            };
+            fc.cur_bb = def_bb;
+            call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
+            fc.f.blocks[def_bb].term = STerm::Unreachable;
+            fc.cur_bb = join_bb; res_v,
+        _ => fail_full(String::from("ssa::full: tag of non-tagged layout"))
+    }
+}
+
+fn emit_pat_tests(cx: &FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fail_bb: usize, v: usize, path: &Vec<(usize, usize)>, q: usize) / {FullErr} {
+    when(fc.dead_bb) { return((), @emit_pat_tests) };
+    match(p.pats[q]) {
+        Pat::Int(n) =>
+            let (sl, lv) = (f_slot(fr, v), f_lay(fr, v));
+            let (qq, l) = follow(cx, fc, p, sl, lv.lay, path, 0);
+            let (nb, sg) = match(lay_int(p, l)) { Some((nb0, b)) => (nb0, b), None => (8, true) };
+            let ne = if(nb == 16) {
+                let (lo_c, hi_c) = i128_split(n);
+                let q8 = ptr_off(fc, qq, 8);
+                let (xlo, xhi) = (ld_i64(fc, qq), ld_i64(fc, q8));
+                let (klo, khi) = (k_i64(fc, lo_c), k_i64(fc, hi_c));
+                let n1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, xlo, klo));
+                let n2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, xhi, khi));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, n1, n2))
+            } else {
+                let x = load_int(fc, p, qq, l, nb * 8, sg);
+                let kv = k_int(fc, int_sty_b(nb), i128_to_i64_bits(n));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, x, kv))
+            };
+            let ok_bb = sfn_block(&mut fc.f);
+            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(ne, fail_bb, empty(), ok_bb, empty());
+            fc.cur_bb = ok_bb,
+        Pat::Ctor(tag, ps) =>
+            let (sl, lv) = (f_slot(fr, v), f_lay(fr, v));
+            let (q0, l0) = follow(cx, fc, p, sl, lv.lay, path, 0);
+            let (qq, l, boxed) = match(p.lays[l0]) { Lay::Boxed(k) => (ld_ptr(fc, q0), box_laid(cx, p, k).lay, true), _ => (q0, l0, false) };
+            let z = if(boxed) { null_ctor(p, l) } else { NO };
+            match(p.lays[l]) {
+                Lay::Fields(t, _) => when(t != tag) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fail_bb, empty()); fc.dead_bb = true },
+                Lay::Tagged(cs) =>
+                    let found = find_ctor_ix(p, cs, tag);
+                    if(found == NO) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fail_bb, empty()); fc.dead_bb = true }
+                    else if(z != NO and { found == z or { cs.len == 2 } }) {
+                        let np = k_ptr0(fc);
+                        let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(found == z) { SCmp::Ne } else { SCmp::Eq }, qq, np));
+                        let ok_bb = sfn_block(&mut fc.f);
+                        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(bad, fail_bb, empty(), ok_bb, empty());
+                        fc.cur_bb = ok_bb
+                    } else {
+                        when(z != NO) {
+                            let np = k_ptr0(fc);
+                            let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, qq, np));
+                            let ok0 = sfn_block(&mut fc.f);
+                            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_null, fail_bb, empty(), ok0, empty());
+                            fc.cur_bb = ok0
+                        };
+                        let b = ld_u8(fc, qq); let kf = k_int(fc, STy::I8, found as i64);
+                        let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, b, kf));
+                        let ok_bb = sfn_block(&mut fc.f);
+                        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(bad, fail_bb, empty(), ok_bb, empty());
+                        fc.cur_bb = ok_bb
+                    },
+                _ => fail_full(String::from("ssa::full: ctor pat on non-aggregate"))
+            };
+            when(not(fc.dead_bb)) {
+                for_n(ps.len) { j => let mut c = copy_vec(path); Vec::push(&mut c, (tag, j)); emit_pat_tests(cx, fc, p, fr, fail_bb, v, &c, p.nums[ps.start + j]) }
+            },
+        _ => ()
+    }
+}
+
+// ---------------------------------------------------------------- Primitives (checked int, float, fixed)
+
+fn emit_checked_int(cx: &mut FullCtx, fc: &mut FnCtx, op: IntOp, bits: usize, signed: Bool, a: usize, b: usize) -> usize {
+    let ty = int_sty_b(bits / 8);
+    let smin_v = fn(bs: usize) -> i64 { if(bs == 8) { -128i64 } else if(bs == 16) { -32768i64 } else if(bs == 32) { -2147483648i64 } else { -9223372036854775807i64 - 1i64 } };
+    let smax_v = fn(bs: usize) -> i64 { if(bs == 8) { 127i64 } else if(bs == 16) { 32767i64 } else if(bs == 32) { 2147483647i64 } else { 9223372036854775807i64 } };
+    let umax_v = fn(bs: usize) -> i64 { if(bs == 8) { 255i64 } else if(bs == 16) { 65535i64 } else { 4294967295i64 } };
+    match(op) {
+        IntOp::Wadd => sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Add, a, b)),
+        IntOp::Wmul => sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Mul, a, b)),
+        IntOp::And => sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::And, a, b)),
+        IntOp::Or => sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Or, a, b)),
+        IntOp::Xor => sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Xor, a, b)),
+        IntOp::Lt => coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(signed) { SCmp::SLt } else { SCmp::ULt }, a, b)), STy::I32, false),
+        IntOp::Eq => coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, a, b)), STy::I32, false),
+        IntOp::Add =>
+            if(bits < 64) {
+                let (a64, b64) = (coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
+                let r64 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, a64, b64));
+                if(signed) {
+                    let (lo, hi) = (k_i64(fc, smin_v(bits)), k_i64(fc, smax_v(bits)));
+                    let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, r64, lo));
+                    let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SGt, r64, hi));
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, c1, c2));
+                    emit_wrong_if(cx, fc, ov)
+                } else {
+                    let hi = k_i64(fc, umax_v(bits));
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGt, r64, hi));
+                    emit_wrong_if(cx, fc, ov)
+                };
+                coerce(fc, r64, ty, signed)
+            } else {
+                let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Add, a, b));
+                let ov = if(signed) {
+                    let x1 = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Xor, a, r));
+                    let x2 = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Xor, b, r));
+                    let an = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::And, x1, x2));
+                    let z = k_int(fc, ty, 0i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, an, z))
+                } else { sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, r, a)) };
+                emit_wrong_if(cx, fc, ov); r
+            },
+        IntOp::Sub =>
+            if(bits < 64) {
+                let (a64, b64) = (coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
+                let r64 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, a64, b64));
+                if(signed) {
+                    let (lo, hi) = (k_i64(fc, smin_v(bits)), k_i64(fc, smax_v(bits)));
+                    let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, r64, lo));
+                    let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SGt, r64, hi));
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, c1, c2));
+                    emit_wrong_if(cx, fc, ov)
+                } else {
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, a64, b64));
+                    emit_wrong_if(cx, fc, ov)
+                };
+                coerce(fc, r64, ty, signed)
+            } else {
+                let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Sub, a, b));
+                let ov = if(signed) {
+                    let x1 = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Xor, a, b));
+                    let x2 = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Xor, a, r));
+                    let an = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::And, x1, x2));
+                    let z = k_int(fc, ty, 0i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, an, z))
+                } else { sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, a, b)) };
+                emit_wrong_if(cx, fc, ov); r
+            },
+        IntOp::Mul =>
+            if(bits <= 32) {
+                let (a64, b64) = (coerce(fc, a, STy::I64, signed), coerce(fc, b, STy::I64, signed));
+                let r64 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a64, b64));
+                if(signed) {
+                    let (lo, hi) = (k_i64(fc, smin_v(bits)), k_i64(fc, smax_v(bits)));
+                    let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, r64, lo));
+                    let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SGt, r64, hi));
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, c1, c2));
+                    emit_wrong_if(cx, fc, ov)
+                } else {
+                    let hi = k_i64(fc, umax_v(bits));
+                    let ov = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGt, r64, hi));
+                    emit_wrong_if(cx, fc, ov)
+                };
+                coerce(fc, r64, ty, signed)
+            } else {
+                let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Mul, a, b));
+                let z = k_i64(fc, 0i64);
+                let nz = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, a, z));
+                let (chk_bb, ok_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(nz, chk_bb, empty(), ok_bb, empty());
+                fc.cur_bb = chk_bb;
+                when(signed) {
+                    let (m1, mn) = (k_i64(fc, -1i64), k_i64(fc, smin_v(64)));
+                    let e1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, a, m1));
+                    let e2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, mn));
+                    let e3 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, m1));
+                    let e4 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, a, mn));
+                    let b1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, e1, e2));
+                    let b2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, e3, e4));
+                    let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, b1, b2));
+                    emit_wrong_if(cx, fc, bad)
+                };
+                let q = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(if(signed) { SBin::SDiv } else { SBin::UDiv }, r, a));
+                let ne = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, q, b));
+                emit_wrong_if(cx, fc, ne);
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(ok_bb, empty());
+                fc.cur_bb = ok_bb; r
+            },
+        IntOp::Div =>
+            let z = k_int(fc, ty, 0i64);
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, z));
+            emit_wrong_if(cx, fc, b0);
+            when(signed) {
+                let (m1, mn) = (k_int(fc, ty, -1i64), k_int(fc, ty, smin_v(bits)));
+                let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, a, mn));
+                let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, m1));
+                let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, c1, c2));
+                emit_wrong_if(cx, fc, bad)
+            };
+            sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(if(signed) { SBin::SDiv } else { SBin::UDiv }, a, b)),
+        IntOp::Rem =>
+            let z = k_int(fc, ty, 0i64);
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, z));
+            emit_wrong_if(cx, fc, b0);
+            if(signed) {
+                let (m1, mn) = (k_int(fc, ty, -1i64), k_int(fc, ty, smin_v(bits)));
+                let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, a, mn));
+                let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b, m1));
+                let sp = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, c1, c2));
+                let (z_bb, d_bb, j_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                let jv = sfn_block_param(&mut fc.f, j_bb, ty);
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(sp, z_bb, empty(), d_bb, empty());
+                fc.cur_bb = z_bb;
+                let kz = k_int(fc, ty, 0i64); let spz = sfn_push_args(&mut fc.f, &Vec::from_array([kz]));
+                fc.f.blocks[z_bb].term = STerm::Br(j_bb, spz);
+                fc.cur_bb = d_bb;
+                let rm = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::SRem, a, b));
+                let spr = sfn_push_args(&mut fc.f, &Vec::from_array([rm]));
+                fc.f.blocks[d_bb].term = STerm::Br(j_bb, spr);
+                fc.cur_bb = j_bb; jv
+            } else { sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::URem, a, b)) },
+        IntOp::Shl =>
+            let kb = k_int(fc, ty, bits as i64);
+            let ge = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, b, kb));
+            emit_wrong_if(cx, fc, ge);
+            let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(SBin::Shl, a, b));
+            let bk = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(if(signed) { SBin::AShr } else { SBin::LShr }, r, b));
+            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, bk, a));
+            emit_wrong_if(cx, fc, bad); r,
+        IntOp::Shr =>
+            when(signed) {
+                let z = k_int(fc, ty, 0i64);
+                let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, b, z));
+                emit_wrong_if(cx, fc, lt0)
+            };
+            let kb = k_int(fc, ty, bits as i64);
+            let ge = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, b, kb));
+            let (ov_bb, ok_bb, j_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            let jv = sfn_block_param(&mut fc.f, j_bb, ty);
+            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(ge, ov_bb, empty(), ok_bb, empty());
+            fc.cur_bb = ov_bb;
+            let ov_val = if(signed) {
+                let z = k_int(fc, ty, 0i64); let neg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, a, z));
+                let m1 = k_int(fc, ty, -1i64); sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Select(neg, m1, z))
+            } else { k_int(fc, ty, 0i64) };
+            let spo = sfn_push_args(&mut fc.f, &Vec::from_array([ov_val]));
+            fc.f.blocks[ov_bb].term = STerm::Br(j_bb, spo);
+            fc.cur_bb = ok_bb;
+            let sh = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Bin(if(signed) { SBin::AShr } else { SBin::LShr }, a, b));
+            let sps = sfn_push_args(&mut fc.f, &Vec::from_array([sh]));
+            fc.f.blocks[ok_bb].term = STerm::Br(j_bb, sps);
+            fc.cur_bb = j_bb; jv,
+        IntOp::Below =>
+            when(signed) {
+                let z = k_int(fc, ty, 0i64);
+                let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, a, z));
+                emit_wrong_if(cx, fc, lt0)
+            };
+            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(signed) { SCmp::SGe } else { SCmp::UGe }, a, b));
+            emit_wrong_if(cx, fc, bad); a
+    }
+}
+
+fn emit_fixed(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, k: usize, args: Span, dst: usize, dl: Laid) / {FullErr} {
+    let get_elems = fn(l: usize, sz: usize) -> (usize, usize, usize) / {FullErr} {
+        match(elems_of(p, g.unit, l, sz)) { Some(x) => x, None => fail_full(String::from("ssa::full: fixed layout")) }
+    };
+    if(k == 0 and { args.len == 2 }) {
+        let ((n, stride, el), a0) = (get_elems(dl.lay, dl.size), p.atoms[args.start]);
+        if(n <= 8) { for_n(n) { j => put_field(cx, fc, p, fr, ptr_off(fc, dst, j * stride), el, a0) } }
+        else {
+            let (hdr_bb, body_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            let iv = sfn_block_param(&mut fc.f, hdr_bb, STy::I64);
+            let z = k_i64(fc, 0i64); let spz = sfn_push_args(&mut fc.f, &Vec::from_array([z]));
+            fc.f.blocks[fc.cur_bb].term = STerm::Br(hdr_bb, spz);
+            fc.cur_bb = hdr_bb;
+            let kn = k_i64(fc, n as i64);
+            let lt = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, iv, kn));
+            fc.f.blocks[hdr_bb].term = STerm::CondBr(lt, body_bb, empty(), done_bb, empty());
+            fc.cur_bb = body_bb;
+            let kst = k_i64(fc, stride as i64);
+            let off = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, iv, kst));
+            let ep = ptr_add_v(fc, dst, off);
+            put_field(cx, fc, p, fr, ep, el, a0);
+            let one = k_i64(fc, 1i64);
+            let nxt = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, iv, one));
+            let spn = sfn_push_args(&mut fc.f, &Vec::from_array([nxt]));
+            fc.f.blocks[fc.cur_bb].term = STerm::Br(hdr_bb, spn);
+            fc.cur_bb = done_bb
+        }
+    } else if((k == 2 and { args.len == 2 } or { k == 3 and { args.len == 3 } } or { k == 4 and { args.len == 1 } }) and { is_var(p.atoms[args.start]) }) {
+        let a = var_of(p.atoms[args.start]); let al = f_lay(fr, a);
+        let (n, stride, el) = get_elems(al.lay, al.size);
+        if(k == 4) { store_int(fc, p, dst, dl.lay, k_i64(fc, n as i64), false) }
+        else {
+            let (base, idx) = (f_slot(fr, a), int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false));
+            let kn = k_i64(fc, n as i64);
+            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, idx, kn));
+            emit_wrong_if(cx, fc, bad);
+            let kst = k_i64(fc, stride as i64);
+            let off = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, idx, kst));
+            if(k == 2) { copy_mem(fc, dst, ptr_add_v(fc, base, off), dl.size) }
+            else { copy_mem(fc, dst, base, al.size); put_field(cx, fc, p, fr, ptr_add_v(fc, dst, off), el, p.atoms[args.start + 2]) }
+        }
+    } else { fail_full(str_cat(("ssa::full: unsupported Fixed prim ", k))) }
+}
+
+fn emit_f64_rt(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args: Span, dst: usize, dl: Laid, code: usize) / {FullErr} {
+    let buf = alloc_buf(fc, 32, 16);
+    let a = int_atom(fc, p, fr, p.atoms[args.start], 64, true);
+    let b = int_atom(fc, p, fr, p.atoms[args.start + 1], 64, true);
+    let s63 = k_i64(fc, 63i64);
+    let ahi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, a, s63));
+    let bhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, b, s63));
+    st_i64(fc, buf, a); let p8 = ptr_off(fc, buf, 8); st_i64(fc, p8, ahi);
+    let p16 = ptr_off(fc, buf, 16); st_i64(fc, p16, b); let p24 = ptr_off(fc, buf, 24); st_i64(fc, p24, bhi);
+    let kc = k_i64(fc, code as i64);
+    call_ext_v(cx, fc, "glo3_float", &Vec::from_array([kc, buf]));
+    let rv = ld_i64(fc, buf);
+    store_int(fc, p, dst, dl.lay, rv, true)
+}
+
+fn ensure_udivmod128_fn(cx: &mut FullCtx) -> usize {
+    when(cx.udivmod128_fn != SNO) { return(cx.udivmod128_fn, @ensure_udivmod128_fn) };
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("__glo_udivmod128"), STy::Void);
+    let (b0, bh, bb, bd) = (sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf));
+    let p_alo = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_alo);
+    let p_ahi = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_ahi);
+    let p_blo = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_blo);
+    let p_bhi = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_bhi);
+    let p_oq  = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, p_oq);
+    let p_or  = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, p_or);
+    let z0 = sfn_emit(&mut sf, b0, STy::I64, SOp::ConstInt(0i64));
+    let k1 = sfn_emit(&mut sf, b0, STy::I64, SOp::ConstInt(1i64));
+    let k63 = sfn_emit(&mut sf, b0, STy::I64, SOp::ConstInt(63i64));
+    let k128 = sfn_emit(&mut sf, b0, STy::I64, SOp::ConstInt(128i64));
+    let sp0 = sfn_push_args(&mut sf, &Vec::from_array([p_alo, p_ahi, z0, z0, z0, z0, z0]));
+    sf.blocks[b0].term = STerm::Br(bh, sp0);
+    // bh(alo, ahi, qlo, qhi, rlo, rhi, i)
+    let alo = sfn_block_param(&mut sf, bh, STy::I64); let ahi = sfn_block_param(&mut sf, bh, STy::I64);
+    let qlo = sfn_block_param(&mut sf, bh, STy::I64); let qhi = sfn_block_param(&mut sf, bh, STy::I64);
+    let rlo = sfn_block_param(&mut sf, bh, STy::I64); let rhi = sfn_block_param(&mut sf, bh, STy::I64);
+    let iv  = sfn_block_param(&mut sf, bh, STy::I64);
+    let lt = sfn_emit(&mut sf, bh, STy::I1, SOp::Cmp(SCmp::SLt, iv, k128));
+    sf.blocks[bh].term = STerm::CondBr(lt, bb, empty(), bd, empty());
+    // bb: shift-subtract restoring division step
+    let top_a = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::LShr, ahi, k63));
+    let rlo_top = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::LShr, rlo, k63));
+    let rhi_s = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, rhi, k1));
+    let rhi1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Or, rhi_s, rlo_top));
+    let rlo_s = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, rlo, k1));
+    let rlo1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Or, rlo_s, top_a));
+    let alo_top = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::LShr, alo, k63));
+    let ahi_s = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, ahi, k1));
+    let ahi1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Or, ahi_s, alo_top));
+    let alo1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, alo, k1));
+    let qlo_top = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::LShr, qlo, k63));
+    let qhi_s = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, qhi, k1));
+    let qhi1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Or, qhi_s, qlo_top));
+    let qlo1 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Shl, qlo, k1));
+    let gt_hi = sfn_emit(&mut sf, bb, STy::I1, SOp::Cmp(SCmp::UGt, rhi1, p_bhi));
+    let eq_hi = sfn_emit(&mut sf, bb, STy::I1, SOp::Cmp(SCmp::Eq, rhi1, p_bhi));
+    let ge_lo = sfn_emit(&mut sf, bb, STy::I1, SOp::Cmp(SCmp::UGe, rlo1, p_blo));
+    let eq_ge = sfn_emit(&mut sf, bb, STy::I1, SOp::Bin(SBin::And, eq_hi, ge_lo));
+    let ge = sfn_emit(&mut sf, bb, STy::I1, SOp::Bin(SBin::Or, gt_hi, eq_ge));
+    let blt = sfn_emit(&mut sf, bb, STy::I1, SOp::Cmp(SCmp::ULt, rlo1, p_blo));
+    let bor = sfn_emit(&mut sf, bb, STy::I64, SOp::Cast(SCast::ZExt, blt));
+    let s_rlo = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Sub, rlo1, p_blo));
+    let s_rhi0 = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Sub, rhi1, p_bhi));
+    let s_rhi = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Sub, s_rhi0, bor));
+    let n_rlo = sfn_emit(&mut sf, bb, STy::I64, SOp::Select(ge, s_rlo, rlo1));
+    let n_rhi = sfn_emit(&mut sf, bb, STy::I64, SOp::Select(ge, s_rhi, rhi1));
+    let qlo_set = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Or, qlo1, k1));
+    let n_qlo = sfn_emit(&mut sf, bb, STy::I64, SOp::Select(ge, qlo_set, qlo1));
+    let inxt = sfn_emit(&mut sf, bb, STy::I64, SOp::Bin(SBin::Add, iv, k1));
+    let spn = sfn_push_args(&mut sf, &Vec::from_array([alo1, ahi1, n_qlo, qhi1, n_rlo, n_rhi, inxt]));
+    sf.blocks[bb].term = STerm::Br(bh, spn);
+    // bd: store results
+    let k8 = sfn_emit(&mut sf, bd, STy::I64, SOp::ConstInt(8i64));
+    let _ = sfn_emit_void(&mut sf, bd, SOp::Store(p_oq, qlo, 8));
+    let oq8 = sfn_emit(&mut sf, bd, STy::Ptr, SOp::PtrAdd(p_oq, k8));
+    let _ = sfn_emit_void(&mut sf, bd, SOp::Store(oq8, qhi, 8));
+    let _ = sfn_emit_void(&mut sf, bd, SOp::Store(p_or, rlo, 8));
+    let or8 = sfn_emit(&mut sf, bd, STy::Ptr, SOp::PtrAdd(p_or, k8));
+    let _ = sfn_emit_void(&mut sf, bd, SOp::Store(or8, rhi, 8));
+    sf.blocks[bd].term = STerm::Ret(SNO);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.udivmod128_fn = sid; sid
+}
+
+fn neg128(fc: &mut FnCtx, lo: usize, hi: usize) -> (usize, usize) {
+    let z = k_i64(fc, 0i64);
+    let nz = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, lo, z));
+    let bor = coerce(fc, nz, STy::I64, false);
+    let nlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, z, lo));
+    let t = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, z, hi));
+    let nhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, t, bor));
+    (nlo, nhi)
+}
+
+fn emit_i128_op(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: IntOp, signed: Bool, args: Span, dst: usize, dl: Laid) / {FullErr} {
+    let (alo, ahi) = load_i128(fc, p, fr, p.atoms[args.start], signed);
+    let (blo, bhi) = load_i128(fc, p, fr, p.atoms[args.start + 1], signed);
+    let z = k_i64(fc, 0i64);
+    match(op) {
+        IntOp::And => let rl = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, alo, blo)); let rh = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ahi, bhi)); store_i128(fc, dst, rl, rh),
+        IntOp::Or => let rl = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, alo, blo)); let rh = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, ahi, bhi)); store_i128(fc, dst, rl, rh),
+        IntOp::Xor => let rl = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, alo, blo)); let rh = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, ahi, bhi)); store_i128(fc, dst, rl, rh),
+        IntOp::Eq =>
+            let e1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, alo, blo));
+            let e2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ahi, bhi));
+            let eq = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, e1, e2));
+            store_int(fc, p, dst, dl.lay, coerce(fc, eq, STy::I32, false), false),
+        IntOp::Lt =>
+            let lt_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(signed) { SCmp::SLt } else { SCmp::ULt }, ahi, bhi));
+            let eq_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ahi, bhi));
+            let lt_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, alo, blo));
+            let an = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, eq_h, lt_l));
+            let lt = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, lt_h, an));
+            store_int(fc, p, dst, dl.lay, coerce(fc, lt, STy::I32, false), false),
+        IntOp::Wadd =>
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, alo, blo));
+            let cy = coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, rlo, alo)), STy::I64, false);
+            let t = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, ahi, bhi));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, t, cy));
+            store_i128(fc, dst, rlo, rhi),
+        IntOp::Add =>
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, alo, blo));
+            let cy = coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, rlo, alo)), STy::I64, false);
+            let t = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, ahi, bhi));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, t, cy));
+            let ov = if(signed) {
+                let x1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, ahi, rhi));
+                let x2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, bhi, rhi));
+                let an = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, x1, x2));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, an, z))
+            } else {
+                let lt_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, rhi, ahi));
+                let eq_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, rhi, ahi));
+                let lt_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, rlo, alo));
+                let an = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, eq_h, lt_l));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, lt_h, an))
+            };
+            emit_wrong_if(cx, fc, ov); store_i128(fc, dst, rlo, rhi),
+        IntOp::Sub =>
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, alo, blo));
+            let bor = coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, alo, blo)), STy::I64, false);
+            let t = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, ahi, bhi));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, t, bor));
+            let ov = if(signed) {
+                let x1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, ahi, bhi));
+                let x2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Xor, ahi, rhi));
+                let an = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, x1, x2));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, an, z))
+            } else {
+                let lt_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, ahi, bhi));
+                let eq_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ahi, bhi));
+                let lt_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, alo, blo));
+                let an = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, eq_h, lt_l));
+                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, lt_h, an))
+            };
+            emit_wrong_if(cx, fc, ov); store_i128(fc, dst, rlo, rhi),
+        IntOp::Mul =>
+            let mask32 = k_i64(fc, 4294967295i64); let k32 = k_i64(fc, 32i64);
+            let a0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, alo, mask32));
+            let a1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, alo, k32));
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, blo, mask32));
+            let b1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, blo, k32));
+            let p00 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a0, b0));
+            let p01 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a0, b1));
+            let p10 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a1, b0));
+            let p11 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a1, b1));
+            let p00_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p00, k32));
+            let p01_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, p01, mask32));
+            let mid1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, p00_hi, p01_lo));
+            let p10_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, p10, mask32));
+            let mid2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, mid1, p10_lo));
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, alo, blo));
+            let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p01, k32));
+            let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p10, k32));
+            let c3 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, mid2, k32));
+            let h0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, p11, c1));
+            let h1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h0, c2));
+            let h2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h1, c3));
+            let mhb = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, ahi, blo));
+            let h3 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h2, mhb));
+            let mlb = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, alo, bhi));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h3, mlb));
+            store_i128(fc, dst, rlo, rhi),
+        IntOp::Wmul =>
+            let mask32 = k_i64(fc, 4294967295i64); let k32 = k_i64(fc, 32i64);
+            let a0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, alo, mask32));
+            let a1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, alo, k32));
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, blo, mask32));
+            let b1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, blo, k32));
+            let p00 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a0, b0));
+            let p01 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a0, b1));
+            let p10 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a1, b0));
+            let p11 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, a1, b1));
+            let p00_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p00, k32));
+            let p01_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, p01, mask32));
+            let mid1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, p00_hi, p01_lo));
+            let p10_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, p10, mask32));
+            let mid2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, mid1, p10_lo));
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, alo, blo));
+            let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p01, k32));
+            let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, p10, k32));
+            let c3 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, mid2, k32));
+            let h0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, p11, c1));
+            let h1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h0, c2));
+            let h2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h1, c3));
+            let mhb = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, ahi, blo));
+            let h3 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h2, mhb));
+            let mlb = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, alo, bhi));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Add, h3, mlb));
+            store_i128(fc, dst, rlo, rhi),
+        IntOp::Shl =>
+            let k64 = k_i64(fc, 64i64); let k128 = k_i64(fc, 128i64);
+            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, blo, k128));
+            emit_wrong_if(cx, fc, bad);
+            let s0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, blo, z));
+            let lt64 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, blo, k64));
+            let inv = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, k64, blo));
+            let l_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Shl, alo, blo));
+            let sh_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Shl, ahi, blo));
+            let sr_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, alo, inv));
+            let l_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, sh_h, sr_l));
+            let sh2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, blo, k64));
+            let g_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Shl, alo, sh2));
+            let rlo0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(lt64, l_lo, z));
+            let rhi0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(lt64, l_hi, g_hi));
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(s0, alo, rlo0));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(s0, ahi, rhi0));
+            store_i128(fc, dst, rlo, rhi),
+        IntOp::Shr =>
+            let k64 = k_i64(fc, 64i64); let k128 = k_i64(fc, 128i64); let k63 = k_i64(fc, 63i64);
+            let ge128 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, blo, k128));
+            let s0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, blo, z));
+            let lt64 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, blo, k64));
+            let inv = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, k64, blo));
+            let sfill = if(signed) { sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, ahi, k63)) } else { z };
+            let rshop = if(signed) { SBin::AShr } else { SBin::LShr };
+            let sr_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::LShr, alo, blo));
+            let sh_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Shl, ahi, inv));
+            let l_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, sr_l, sh_h));
+            let l_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(rshop, ahi, blo));
+            let sh2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Sub, blo, k64));
+            let g_lo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(rshop, ahi, sh2));
+            let rlo0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(lt64, l_lo, g_lo));
+            let rhi0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(lt64, l_hi, sfill));
+            let rlo1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(s0, alo, rlo0));
+            let rhi1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(s0, ahi, rhi0));
+            let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(ge128, sfill, rlo1));
+            let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(ge128, sfill, rhi1));
+            store_i128(fc, dst, rlo, rhi),
+        IntOp::Div =>
+            let b_or = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, blo, bhi));
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b_or, z));
+            emit_wrong_if(cx, fc, b0);
+            let dsid = ensure_udivmod128_fn(cx);
+            let (oq, or_b) = (alloc_buf(fc, 16, 8), alloc_buf(fc, 16, 8));
+            if(not(signed)) {
+                let _ = call_sfn(fc, dsid, STy::Void, &Vec::from_array([alo, ahi, blo, bhi, oq, or_b]));
+                copy_mem(fc, dst, oq, 16)
+            } else {
+                let aneg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, ahi, z));
+                let bneg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, bhi, z));
+                let (nalo, nahi) = neg128(fc, alo, ahi);
+                let (nblo, nbhi) = neg128(fc, blo, bhi);
+                let ualo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nalo, alo));
+                let uahi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nahi, ahi));
+                let ublo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(bneg, nblo, blo));
+                let ubhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(bneg, nbhi, bhi));
+                let _ = call_sfn(fc, dsid, STy::Void, &Vec::from_array([ualo, uahi, ublo, ubhi, oq, or_b]));
+                let (qlo, qhi) = (ld_i64(fc, oq), ld_i64(fc, ptr_off(fc, oq, 8)));
+                let (nqlo, nqhi) = neg128(fc, qlo, qhi);
+                let qneg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Xor, aneg, bneg));
+                let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(qneg, nqlo, qlo));
+                let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(qneg, nqhi, qhi));
+                store_i128(fc, dst, rlo, rhi)
+            },
+        IntOp::Rem =>
+            let b_or = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, blo, bhi));
+            let b0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b_or, z));
+            emit_wrong_if(cx, fc, b0);
+            let dsid = ensure_udivmod128_fn(cx);
+            let (oq, or_b) = (alloc_buf(fc, 16, 8), alloc_buf(fc, 16, 8));
+            if(not(signed)) {
+                let _ = call_sfn(fc, dsid, STy::Void, &Vec::from_array([alo, ahi, blo, bhi, oq, or_b]));
+                copy_mem(fc, dst, or_b, 16)
+            } else {
+                let aneg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, ahi, z));
+                let bneg = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, bhi, z));
+                let (nalo, nahi) = neg128(fc, alo, ahi);
+                let (nblo, nbhi) = neg128(fc, blo, bhi);
+                let ualo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nalo, alo));
+                let uahi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nahi, ahi));
+                let ublo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(bneg, nblo, blo));
+                let ubhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(bneg, nbhi, bhi));
+                let _ = call_sfn(fc, dsid, STy::Void, &Vec::from_array([ualo, uahi, ublo, ubhi, oq, or_b]));
+                let (rlo0, rhi0) = (ld_i64(fc, or_b), ld_i64(fc, ptr_off(fc, or_b, 8)));
+                let (nrlo, nrhi) = neg128(fc, rlo0, rhi0);
+                let rlo = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nrlo, rlo0));
+                let rhi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(aneg, nrhi, rhi0));
+                store_i128(fc, dst, rlo, rhi)
+            },
+        IntOp::Below =>
+            when(signed) { let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, ahi, z)); emit_wrong_if(cx, fc, lt0) };
+            let lt_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(signed) { SCmp::SLt } else { SCmp::ULt }, ahi, bhi));
+            let eq_h = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ahi, bhi));
+            let lt_l = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, alo, blo));
+            let eq_lt = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, eq_h, lt_l));
+            let ok = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, lt_h, eq_lt));
+            let one1 = k_int(fc, STy::I1, 1i64);
+            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Xor, ok, one1));
+            emit_wrong_if(cx, fc, bad); store_i128(fc, dst, alo, ahi)
+    }
+}
+
+fn emit_prim(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, pr: Prim, args: Span, dst: usize, dl: Laid) / {FullErr} {
+    match(pr) {
+        Prim::Int(op, w) =>
+            let (bits0, signed) = (width_abs(w), w >= 0i128);
+            if(bits0 > 64) { emit_i128_op(cx, fc, p, fr, op, signed, args, dst, dl) }
+            else {
+                let a = int_atom(fc, p, fr, p.atoms[args.start], bits0, signed);
+                let b = int_atom(fc, p, fr, p.atoms[args.start + 1], bits0, signed);
+                let r = emit_checked_int(cx, fc, op, bits0, signed, a, b);
+                store_int(fc, p, dst, dl.lay, r, signed)
+            },
+        Prim::Conv(src, dst_w) =>
+            let (sw, dw, ss, ds) = (width_abs(src), width_abs(dst_w), src >= 0i128, dst_w >= 0i128);
+            if(sw > 64 or { dw > 64 }) {
+                let (lo, hi) = load_i128(fc, p, fr, p.atoms[args.start], ss);
+                let z = k_i64(fc, 0i64);
+                if(dw > 64) {
+                    when(ss and { not(ds) }) { let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, hi, z)); emit_wrong_if(cx, fc, lt0) };
+                    when(not(ss) and { ds }) { let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, hi, z)); emit_wrong_if(cx, fc, lt0) };
+                    store_i128(fc, dst, lo, hi)
+                } else {
+                    // Narrowing 128 -> dw (<= 64)
+                    if(ss) {
+                        let s63 = k_i64(fc, 63i64);
+                        let exp_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, lo, s63));
+                        let bad_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, hi, exp_hi));
+                        emit_wrong_if(cx, fc, bad_hi);
+                        when(not(ds)) { let lt0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, lo, z)); emit_wrong_if(cx, fc, lt0) };
+                        when(ds and { dw < 64 }) {
+                            let klo = k_i64(fc, i128_to_i64_bits(0i128 - (pow2u(dw - 1) as i128)));
+                            let khi = k_i64(fc, i128_to_i64_bits((pow2u(dw - 1) - 1u128) as i128));
+                            let c1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, lo, klo));
+                            let c2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SGt, lo, khi));
+                            emit_wrong_if(cx, fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, c1, c2)))
+                        };
+                        when(not(ds) and { dw < 64 }) {
+                            let khi = k_i64(fc, i128_to_i64_bits((pow2u(dw) - 1u128) as i128));
+                            emit_wrong_if(cx, fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGt, lo, khi)))
+                        }
+                    } else {
+                        let bad_hi = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, hi, z));
+                        emit_wrong_if(cx, fc, bad_hi);
+                        let db = if(ds) { dw - 1 } else { dw };
+                        when(db < 64) {
+                            let khi = k_i64(fc, i128_to_i64_bits((pow2u(db) - 1u128) as i128));
+                            emit_wrong_if(cx, fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGt, lo, khi)))
+                        }
+                    };
+                    let rv = coerce(fc, lo, int_sty_b(dw / 8), ss);
+                    store_int(fc, p, dst, dl.lay, rv, ds)
+                }
+            } else {
+                let (x, sb, db) = (int_atom(fc, p, fr, p.atoms[args.start], sw, ss), if(ss) { sw - 1 } else { sw }, if(ds) { dw - 1 } else { dw });
+                let sty = int_sty_b(sw / 8);
+                when(ss and { not(ds) or { sw > dw } }) {
+                    let lo = if(not(ds)) { 0i64 } else { i128_to_i64_bits(0i128 - (pow2u(dw - 1) as i128)) };
+                    let klo = k_int(fc, sty, lo);
+                    let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::SLt, x, klo));
+                    emit_wrong_if(cx, fc, bad)
+                };
+                when(db < sb) {
+                    let hi = i128_to_i64_bits((pow2u(db) - 1u128) as i128);
+                    let khi = k_int(fc, sty, hi);
+                    let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(ss) { SCmp::SGt } else { SCmp::UGt }, x, khi));
+                    emit_wrong_if(cx, fc, bad)
+                };
+                let rv = coerce(fc, x, int_sty_b(dw / 8), ss);
+                store_int(fc, p, dst, dl.lay, rv, ds)
+            },
+        Prim::Cast(_, sg) =>
+            if(dl.size == 16) { let (lo, hi) = load_i128(fc, p, fr, p.atoms[args.start], sg); store_i128(fc, dst, lo, hi) }
+            else { let v = int_atom(fc, p, fr, p.atoms[args.start], 64, sg); store_int(fc, p, dst, dl.lay, v, sg) },
+        Prim::FloatAs(kind, s0, d0) =>
+            let (a, src, dst_w) = (p.atoms[args.start], if(s0 == 0i128) { 64i128 } else { s0 }, if(d0 == 0i128) { 64i128 } else { d0 });
+            if(kind == 0) {
+                let (sw, ss, d64) = (width_abs(src), src >= 0i128, dst_w == 64i128);
+                let x = int_atom(fc, p, fr, a, if(sw > 64) { 64 } else { sw }, ss);
+                let fty = if(d64) { STy::F64 } else { STy::F32 };
+                let fl = sfn_emit(&mut fc.f, fc.cur_bb, fty, SOp::Cast(if(ss) { SCast::SIToFP } else { SCast::UIToFP }, x));
+                let bits = coerce(fc, fl, if(d64) { STy::I64 } else { STy::I32 }, false);
+                store_int(fc, p, dst, dl.lay, bits, false)
+            } else if(kind == 1) {
+                let (dw, ds, s64) = (width_abs(dst_w), dst_w >= 0i128, src == 64i128);
+                let bits = int_atom(fc, p, fr, a, if(s64) { 64 } else { 32 }, false);
+                let f0 = coerce(fc, bits, if(s64) { STy::F64 } else { STy::F32 }, false);
+                let iv = sfn_emit(&mut fc.f, fc.cur_bb, int_sty_b(if(dw > 64) { 8 } else { dw / 8 }), SOp::Cast(if(ds) { SCast::FPToSI } else { SCast::FPToUI }, f0));
+                store_int(fc, p, dst, dl.lay, iv, ds)
+            } else if(src == dst_w) {
+                let x = int_atom(fc, p, fr, a, width_abs(src), false);
+                store_int(fc, p, dst, dl.lay, x, false)
+            } else if(dst_w == 64i128) {
+                let x = coerce(fc, int_atom(fc, p, fr, a, 32, false), STy::F32, false);
+                let d = sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::FPExt, x));
+                store_int(fc, p, dst, dl.lay, coerce(fc, d, STy::I64, false), false)
+            } else {
+                let x = coerce(fc, int_atom(fc, p, fr, a, 64, false), STy::F64, false);
+                let fl = sfn_emit(&mut fc.f, fc.cur_bb, STy::F32, SOp::Cast(SCast::FPTrunc, x));
+                store_int(fc, p, dst, dl.lay, coerce(fc, fl, STy::I32, false), false)
+            },
+        Prim::F64Add =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Bin(SBin::FAdd, a, b)), STy::I64, false), false),
+        Prim::F64Sub =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Bin(SBin::FSub, a, b)), STy::I64, false), false),
+        Prim::F64Mul =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Bin(SBin::FMul, a, b)), STy::I64, false), false),
+        Prim::F64Div =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Bin(SBin::FDiv, a, b)), STy::I64, false), false),
+        Prim::F64Lt =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::FOLt, a, b)), STy::I64, false), false),
+        Prim::F64Eq =>
+            let (a, b) = (coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false), coerce(fc, int_atom(fc, p, fr, p.atoms[args.start + 1], 64, false), STy::F64, false));
+            store_int(fc, p, dst, dl.lay, coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::FOEq, a, b)), STy::I64, false), false),
+        Prim::F64OfInt =>
+            let a = int_atom(fc, p, fr, p.atoms[args.start], 64, true);
+            let d = sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::SIToFP, a));
+            store_int(fc, p, dst, dl.lay, coerce(fc, d, STy::I64, false), false),
+        Prim::F64Sqrt =>
+            let a = coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false);
+            let r = sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::F64Sqrt(a));
+            store_int(fc, p, dst, dl.lay, coerce(fc, r, STy::I64, false), false),
+        Prim::F64Widen =>
+            let a = coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 32, false), STy::F32, false);
+            let d = sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::FPExt, a));
+            store_int(fc, p, dst, dl.lay, coerce(fc, d, STy::I64, false), false),
+        Prim::F64Narrow =>
+            let a = coerce(fc, int_atom(fc, p, fr, p.atoms[args.start], 64, false), STy::F64, false);
+            let fl = sfn_emit(&mut fc.f, fc.cur_bb, STy::F32, SOp::Cast(SCast::FPTrunc, a));
+            store_int(fc, p, dst, dl.lay, coerce(fc, coerce(fc, fl, STy::I32, false), STy::I64, false), false),
+        Prim::F64ToInt => emit_f64_rt(cx, fc, p, fr, args, dst, dl, 0),
+        Prim::F64OfDecimal => emit_f64_rt(cx, fc, p, fr, args, dst, dl, 1),
+        Prim::F64Digits => emit_f64_rt(cx, fc, p, fr, args, dst, dl, 2),
+        Prim::F64Exp10 => emit_f64_rt(cx, fc, p, fr, args, dst, dl, 3),
+        Prim::F64Round => emit_f64_rt(cx, fc, p, fr, args, dst, dl, 4),
+        Prim::Fixed(k) => emit_fixed(cx, fc, p, g, fr, k, args, dst, dl),
+        Prim::Gpu(_) => zero_mem(cx, fc, dst, dl.size)
+    }
+}
+
+// ---------------------------------------------------------------- Memory & Atomics
+
+fn emit_atomic(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, k: usize, al: usize, args: Span, dst: usize, dl: Laid) / {FullErr} {
+    let (a0, sz) = (args.start, if(is_pointer(p, al)) { 8 } else { match(lay_int(p, al)) { Some((nb, _)) => nb, None => 8 } });
+    let ty = int_sty_b(sz);
+    if(k == 0 and { args.len == 2 }) {
+        let pq = ref_of(fc, fr, p.atoms[a0]);
+        let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::AtomicLoad(pq, sz));
+        store_int(fc, p, dst, dl.lay, r, false)
+    } else if(k == 1 and { args.len == 3 }) {
+        let (pq, x) = (ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], sz * 8, false));
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::AtomicStore(pq, x, sz)); ()
+    } else if(k == 2 and { args.len == 4 }) {
+        let (opv, pq, x) = (int_atom(fc, p, fr, p.atoms[a0], 64, true), ref_of(fc, fr, p.atoms[a0 + 1]), int_atom(fc, p, fr, p.atoms[a0 + 2], sz * 8, false));
+        let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::AtomicRmw(opv, pq, x, sz));
+        store_int(fc, p, dst, dl.lay, r, false)
+    } else if(k == 3 and { args.len == 5 }) {
+        let (pq, ev, xv) = (ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], sz * 8, false), int_atom(fc, p, fr, p.atoms[a0 + 2], sz * 8, false));
+        let r = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::AtomicCas(pq, ev, xv, sz));
+        store_int(fc, p, dst, dl.lay, r, false)
+    } else if(k == 4 and { args.len == 1 }) {
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::AtomicFence); ()
+    } else if(k == 5 and { args.len == 3 }) {
+        let (pq, ex, to) = (ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 32, true), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, true));
+        let r = call_ext(cx, fc, "glo3_futex_wait", STy::I64, &Vec::from_array([pq, ex, to]));
+        store_int(fc, p, dst, dl.lay, r, true)
+    } else if(k == 6 and { args.len == 2 }) {
+        let (pq, wn) = (ref_of(fc, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true));
+        let r = call_ext(cx, fc, "glo3_futex_wake", STy::I64, &Vec::from_array([pq, wn]));
+        store_int(fc, p, dst, dl.lay, r, true)
+    } else { fail_full(str_cat(("ssa::full: unsupported atomic ", k))) }
+}
+
+fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemOp, args: Span, dst: usize, dl: Laid) / {FullErr} {
+    let a0 = args.start;
+    match((op, args.len)) {
+        (MemOp::LoadL(_), 1) => copy_mem(fc, dst, ref_of(fc, fr, p.atoms[a0]), dl.size),
+        (MemOp::StoreL(fl), 2) => let r = ref_of(fc, fr, p.atoms[a0]); put_field(cx, fc, p, fr, r, fl, p.atoms[a0 + 1]),
+        (MemOp::SwapL(fl), 2) => let r = ref_of(fc, fr, p.atoms[a0]); copy_mem(fc, dst, r, dl.size); put_field(cx, fc, p, fr, r, fl, p.atoms[a0 + 1]),
+        (MemOp::TagL(fl), n) =>
+            let mut path = Vec::new();
+            for_range(1, n) { k => match(p.atoms[a0 + k]) { Atom::Int(i) => Vec::push(&mut path, (NO, if(i < 0i128) { 0 } else { i as usize })), _ => fail_full(String::from("ssa::full: dynamic tag path")) } };
+            let t = tag_at(cx, fc, p, ref_of(fc, fr, p.atoms[a0]), fl, &path, 0);
+            store_int(fc, p, dst, dl.lay, t, true),
+        (MemOp::FocusL(fl0), _) =>
+            let base0 = ref_of(fc, fr, p.atoms[a0]);
+            let (base, fl) = match(p.lays[fl0]) { Lay::Boxed(k) => (ld_ptr(fc, base0), box_laid(cx, p, k).lay), _ => (base0, fl0) };
+            let r = match((p.lays[fl], p.atoms[a0 + 1])) {
+                (Lay::Fields(_, fs), Atom::Int(j)) => match(field_of(p, fs, if(j < 0i128) { 0 } else { j as usize })) {
+                    Some((o, _)) => ptr_off(fc, base, o), None => fail_full(str_cat(("ssa::full: focus no field ", j)))
+                },
+                (Lay::Fields(_, fs), Atom::Var(_)) =>
+                    let stride = if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { dl.size };
+                    let idx = int_atom(fc, p, fr, p.atoms[a0 + 1], 64, false);
+                    let kn = k_i64(fc, fs.len as i64);
+                    let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, idx, kn));
+                    emit_wrong_if(cx, fc, bad);
+                    let kst = k_i64(fc, stride as i64);
+                    let off = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Mul, idx, kst));
+                    ptr_add_v(fc, base, off),
+                (Lay::Tagged(cs), Atom::Int(j)) => match(int_arg_at(p, args, 3, 2)) {
+                    Some(built) => match(field_of(p, ctor_fields(p, cs, if(built < 0i128) { 0 } else { built as usize }), if(j < 0i128) { 0 } else { j as usize })) {
+                        Some((o, _)) => ptr_off(fc, base, o), None => fail_full(str_cat(("ssa::full: focus tagged no field ", j)))
+                    },
+                    None => fail_full(String::from("ssa::full: focus tagged without ctor"))
+                },
+                _ => fail_full(String::from("ssa::full: focus unsupported layout"))
+            };
+            st_ptr(fc, dst, r),
+        (MemOp::Alloc, 2) =>
+            let (sz, al) = (int_atom(fc, p, fr, p.atoms[a0], 64, true), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true));
+            let r = call_ext(cx, fc, "glo3_alloc_zeroed", STy::Ptr, &Vec::from_array([sz, al]));
+            store_int(fc, p, dst, dl.lay, r, false),
+        (MemOp::AllocUnset, 2) =>
+            let (sz, al) = (int_atom(fc, p, fr, p.atoms[a0], 64, true), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true));
+            let r = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al]));
+            store_int(fc, p, dst, dl.lay, r, false),
+        (MemOp::Realloc, 3) =>
+            let (ad, sz, al) = (addr_of(fc, p, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, true));
+            let r = call_ext(cx, fc, "glo3_realloc", STy::Ptr, &Vec::from_array([ad, sz, al]));
+            store_int(fc, p, dst, dl.lay, r, false),
+        (MemOp::ReallocUnset, 3) =>
+            let (ad, sz, al) = (addr_of(fc, p, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, true));
+            let r = call_ext(cx, fc, "glo3_realloc_unset", STy::Ptr, &Vec::from_array([ad, sz, al]));
+            store_int(fc, p, dst, dl.lay, r, false),
+        (MemOp::Free, 1) => let ad = addr_of(fc, p, fr, p.atoms[a0]); call_ext_v(cx, fc, "glo3_free", &Vec::from_array([ad])),
+        (MemOp::Differ, 3) =>
+            let (a, b, n) = (addr_of(fc, p, fr, p.atoms[a0]), addr_of(fc, p, fr, p.atoms[a0 + 1]), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, false));
+            let d = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::MemDiffer(a, b, n));
+            store_int(fc, p, dst, dl.lay, coerce(fc, d, STy::I64, false), false),
+        (MemOp::Offset, 2) =>
+            let (b, x) = (addr_of(fc, p, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true));
+            st_ptr(fc, dst, ptr_add_v(fc, b, x)),
+        (MemOp::ReadBits, _) => match(int_arg_at(p, args, 2, 1)) {
+            Some(w) =>
+                let (ad, nb, sg) = (addr_of(fc, p, fr, p.atoms[a0]), (abs_i128(w) as usize) / 8, w > 0i128);
+                let v = sfn_emit(&mut fc.f, fc.cur_bb, int_sty_b(nb), SOp::Load(ad, if(nb > 8) { 8 } else { nb }));
+                store_int(fc, p, dst, dl.lay, v, sg),
+            None => fail_full(String::from("ssa::full: readbits"))
+        },
+        (MemOp::WriteBits, _) => match(int_arg_at(p, args, 3, 1)) {
+            Some(w) =>
+                let (ad, nb, sg) = (addr_of(fc, p, fr, p.atoms[a0]), (abs_i128(w) as usize) / 8, w > 0i128);
+                let x = int_atom(fc, p, fr, p.atoms[a0 + 2], nb * 8, sg);
+                let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(ad, x, if(nb > 8) { 8 } else { nb })); (),
+            None => fail_full(String::from("ssa::full: writebits"))
+        },
+        (MemOp::Copy, 3) =>
+            let (a, b, n) = (addr_of(fc, p, fr, p.atoms[a0]), addr_of(fc, p, fr, p.atoms[a0 + 1]), int_atom(fc, p, fr, p.atoms[a0 + 2], 64, false));
+            let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Memcpy(a, b, n)); (),
+        (MemOp::StaticAt, _) => match(int_arg_at(p, args, 1, 0)) {
+            Some(i) =>
+                let idx = cx.core_static[i as usize];
+                let sp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(idx));
+                store_int(fc, p, dst, dl.lay, sp, false),
+            None => fail_full(String::from("ssa::full: static_at"))
+        },
+        (MemOp::AddressOf, _) => match(int_arg_at(p, args, 2, 1)) {
+            Some(_) =>
+                let r = ref_of(fc, fr, p.atoms[a0]);
+                match(p.lays[dl.lay]) {
+                    Lay::Fields(_, fs) => if(fs.len >= 1) { let (off, fl) = p.lay_fields[fs.start]; store_int(fc, p, ptr_off(fc, dst, off), fl, r, false) }
+                        else { fail_full(String::from("ssa::full: address_of layout")) },
+                    _ => fail_full(String::from("ssa::full: address_of layout"))
+                },
+            None => fail_full(String::from("ssa::full: address_of"))
+        },
+        (MemOp::AtomicL(k, al), _) => emit_atomic(cx, fc, p, fr, k, al, args, dst, dl),
+        (MemOp::Gpu(_), _) => zero_mem(cx, fc, dst, dl.size),
+        _ => fail_full(String::from("ssa::full: unsupported mem op"))
+    }
+}
+
+// ---------------------------------------------------------------- C FFI (`Host 2`) & Host ops
+
+fn emit_foreign(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args: &Vec<Atom>, dst: usize, dl: Laid) / {FullErr} {
+    let ForeignHdr { name, width, classes, from } = match(parse_foreign_hdr(&fr.consts, args)) {
+        Err(why) => fail_full(str_cat(("ssa::full: ", why))),
+        Ok(h) => h
+    };
+    let (mut at_g, mut ret_sh, mut ret_q) = (from, NO, 0usize);
+    when(width == 2000i128) {
+        ret_sh = match(const_of(&fr.consts, args[at_g])) { Some(sh) => sh as usize, None => NO };
+        ret_q = addr_of(fc, p, fr, args[at_g + 1]); at_g = at_g + 2
+    };
+    let (fixed, mut cls, mut vals, mut i) = (variadic(name.as_str()), if(classes < 0i128) { 0u128 } else { classes as u128 }, Vec::new(), at_g);
+    while({ i < args.len() }) {
+        let (a, kk, extra) = (args[i], cls % 4u128, fixed != NO and { fixed <= vals.len() });
+        cls = cls / 4u128; i = i + 1;
+        if(kk == 3u128) {
+            let adr = args[i]; i = i + 1;
+            let (sh, qa) = (match(const_of(&fr.consts, a)) { Some(sh0) => sh0 as usize, None => 0 }, addr_of(fc, p, fr, adr));
+            match(c_pieces(sh)) {
+                Some(ps) => for_n(ps.len()) { j =>
+                    let p8 = ptr_off(fc, qa, 8 * j);
+                    let v = sfn_emit(&mut fc.f, fc.cur_bb, if(ps[j]) { STy::F64 } else { STy::I64 }, SOp::Load(p8, 8));
+                    Vec::push(&mut vals, v)
+                },
+                None => Vec::push(&mut vals, qa)
+            }
+        } else if(kk == 0u128) { Vec::push(&mut vals, int_atom(fc, p, fr, a, 64, true)) }
+        else if(kk == 1u128) { Vec::push(&mut vals, coerce(fc, int_atom(fc, p, fr, a, 64, false), STy::F64, false)) }
+        else {
+            let fl = coerce(fc, int_atom(fc, p, fr, a, 32, false), STy::F32, false);
+            Vec::push(&mut vals, if(extra) { sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::FPExt, fl)) } else { fl })
+        }
+    };
+    when(not(cx.raw_exports)) { call_ext_v(cx, fc, "glo3_flush", &Vec::new()) };
+    let rty = if(ret_sh != NO) {
+        match(c_pieces(ret_sh)) {
+            Some(ps) => if(ps.len() == 1) { if(ps[0]) { STy::F64 } else { STy::I64 } } else { fail_full(String::from("ssa::full: 2-piece C struct return")) },
+            None => STy::Void
+        }
+    } else if(width == 0i128) { STy::Void } else if(width == 1000i128) { STy::F64 }
+      else if(width == 1001i128) { STy::F32 } else { STy::I64 };
+    if(rty is STy::Void) { call_ext_v(cx, fc, name.as_str(), &vals) }
+    else {
+        let r = call_ext(cx, fc, name.as_str(), rty, &vals);
+        if(ret_sh != NO) {
+            let sz = c_shape_size(ret_sh);
+            let rv = coerce(fc, r, STy::I64, false);
+            let tmp = alloc_buf(fc, 8, 8); st_i64(fc, tmp, rv); copy_mem(fc, ret_q, tmp, sz)
+        } else if(rty is STy::F64) { store_int(fc, p, dst, dl.lay, coerce(fc, r, STy::I64, false), false) }
+        else if(rty is STy::F32) { store_int(fc, p, dst, dl.lay, coerce(fc, coerce(fc, r, STy::I32, false), STy::I64, false), false) }
+        else {
+            let bits = abs_i128(width) as usize;
+            let v = if(bits >= 64 or { bits == 0 }) { r } else { coerce(fc, coerce(fc, r, int_sty_b(bits / 8), width > 0i128), STy::I64, width > 0i128) };
+            store_int(fc, p, dst, dl.lay, v, width > 0i128)
+        }
+    };
+    when(not(cx.raw_exports)) { let np = k_ptr0(fc); call_ext_v(cx, fc, "fflush", &Vec::from_array([np])) }
+}
+
+fn held_at(fc: &mut FnCtx, fr: &FFrame, a: Atom) -> (usize, usize) / {FullErr} {
+    match(a) {
+        Atom::Var(i) => (f_slot(fr, i), f_lay(fr, i).size),
+        Atom::Int(k) => let sl = alloc_buf(fc, 8, 8); st_i64(fc, sl, k_i64(fc, i128_to_i64_bits(k))); (sl, 8)
+    }
+}
+fn once_clo(fc: &mut FnCtx, g: &FullProg, fr: &FFrame, fa: Atom) -> (usize, usize) / {FullErr} {
+    match(fa) {
+        Atom::Var(v) =>
+            let (code, env0) = ld_clo(fc, f_slot(fr, v));
+            let env = if(g.rel.on) {
+                let ei = coerce(fc, env0, STy::I64, false); let one = k_i64(fc, 1i64);
+                coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, ei, one)), STy::Ptr, false)
+            } else { env0 };
+            (code, env),
+        Atom::Int(_) => fail_full(String::from("ssa::full: int as callable"))
+    }
+}
+
+fn ensure_adapt_fn(cx: &mut FullCtx, n: usize) -> usize {
+    when(n < 6 and { cx.adapt_fns[n] != SNO }) { return(cx.adapt_fns[n], @ensure_adapt_fn) };
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, str_cat(("glo3_adapt", n)), STy::I64);
+    let bb0 = sfn_block(&mut sf);
+    let p_code = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, p_code);
+    let p_env  = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, p_env);
+    let pa = map_n(5) { _ => let v = sfn_block_param(&mut sf, bb0, STy::I64); Vec::push(&mut sf.params, v); v };
+    let p_unw  = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, p_unw);
+    let rb = sfn_frame_buf(&mut sf, 8, 8);
+    let rp = sfn_emit(&mut sf, bb0, STy::Ptr, SOp::StackAddr(rb));
+    let z = sfn_emit(&mut sf, bb0, STy::I64, SOp::ConstInt(0i64));
+    let _ = sfn_emit_void(&mut sf, bb0, SOp::Store(rp, z, 8));
+    let mut cargs = Vec::from_array([p_env, rp]);
+    for_n(n) { j =>
+        let ab = sfn_frame_buf(&mut sf, 8, 8);
+        let ap = sfn_emit(&mut sf, bb0, STy::Ptr, SOp::StackAddr(ab));
+        let _ = sfn_emit_void(&mut sf, bb0, SOp::Store(ap, pa[j], 8));
+        Vec::push(&mut cargs, ap)
+    };
+    let sp = sfn_push_args(&mut sf, &cargs);
+    let u = sfn_emit(&mut sf, bb0, STy::I32, SOp::CallInd(p_code, sp));
+    let u8v = sfn_emit(&mut sf, bb0, STy::I8, SOp::Cast(SCast::Trunc, u));
+    let _ = sfn_emit_void(&mut sf, bb0, SOp::Store(p_unw, u8v, 1));
+    let rv = sfn_emit(&mut sf, bb0, STy::I64, SOp::Load(rp, 8));
+    sf.blocks[bb0].term = STerm::Ret(rv);
+    Vec::push(&mut cx.sp.fns, sf);
+    when(n < 6) { cx.adapt_fns[n] = sid; cx.uses_adapt[n] = true };
+    sid
+}
+
+fn emit_host(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, id: usize, av: Span, dst: usize, dl: Laid) / {FullErr} {
+    let a0 = av.start;
+    match((id, av.len)) {
+        (0, 1) =>
+            let (sl, _) = held_at(fc, fr, p.atoms[a0]);
+            let lay = match(p.atoms[a0]) { Atom::Var(i) => f_lay(fr, i).lay, Atom::Int(_) => g.int8 };
+            let did = ensure_desc_static(cx, p, lay);
+            let dp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(did));
+            call_ext_v(cx, fc, "glo3_write", &Vec::from_array([sl, dp])),
+        (1, 0) => call_ext_v(cx, fc, "glo3_read", &Vec::from_array([dst])),
+        (2, _) => let v = atoms_of(p, av); emit_foreign(cx, fc, p, fr, &v, dst, dl),
+        (5, 2) =>
+            let ar = match(p.atoms[a0 + 1]) { Atom::Int(k) => k as usize, _ => 0 };
+            let aid = ensure_adapt_fn(cx, ar);
+            let afp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(aid));
+            let (code, env) = ld_clo(fc, f_slot(fr, var_of(p.atoms[a0])));
+            let r = call_ext(cx, fc, "glo3_callback", STy::I64, &Vec::from_array([afp, code, env]));
+            store_int(fc, p, dst, dl.lay, r, true),
+        (6, 2) =>
+            let (src, sz) = held_at(fc, fr, p.atoms[a0]); let ksz = k_i64(fc, sz as i64);
+            let r = call_ext(cx, fc, "glo3_heap_new", STy::I64, &Vec::from_array([src, ksz]));
+            store_int(fc, p, dst, dl.lay, r, true),
+        (7, 2) =>
+            let x = int_atom(fc, p, fr, p.atoms[a0], 64, true); let ksz = k_i64(fc, dl.size as i64);
+            call_ext_v(cx, fc, "glo3_heap_take", &Vec::from_array([x, dst, ksz])),
+        (8, 3) =>
+            let (c, (src, sz)) = (int_atom(fc, p, fr, p.atoms[a0], 64, true), held_at(fc, fr, p.atoms[a0 + 1]));
+            let ksz = k_i64(fc, sz as i64);
+            call_ext_v(cx, fc, "glo3_heap_put", &Vec::from_array([c, src, ksz])),
+        (9, 2) =>
+            let fv = var_of(p.atoms[a0]);
+            match(p.lays[dl.lay]) {
+                Lay::Fields(_, fs) => if(fs.len == 2) {
+                    let ((o0, cl), (o1, _)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]);
+                    store_int(fc, p, ptr_off(fc, dst, o0), cl, k_i64(fc, -1i64), true);
+                    copy_mem(fc, ptr_off(fc, dst, o1), f_slot(fr, fv), f_lay(fr, fv).size)
+                } else { fail_full(String::from("ssa::full: fn_name layout")) },
+                _ => fail_full(String::from("ssa::full: fn_name layout"))
+            },
+        (10, 0) => call_ext_v(cx, fc, "glo3_heap_coming", &Vec::new()),
+        (14, 1) => match(p.atoms[a0]) {
+            Atom::Var(i) => if(f_lay(fr, i).size > dl.size) { copy_mem(fc, dst, f_slot(fr, i), dl.size) } else { put_atom(cx, fc, p, fr, dst, dl, p.atoms[a0]) },
+            _ => put_atom(cx, fc, p, fr, dst, dl, p.atoms[a0])
+        },
+        (21, 1) => let x = int_atom(fc, p, fr, p.atoms[a0], 64, true); call_ext_v(cx, fc, "glo3_char", &Vec::from_array([x])),
+        (22, 0) => call_ext_v(cx, fc, "glo3_line", &Vec::new()),
+        (35, 2) =>
+            let aid = ensure_adapt_fn(cx, 0); let afp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(aid));
+            let ((c, e), st) = (once_clo(fc, g, fr, p.atoms[a0]), int_atom(fc, p, fr, p.atoms[a0 + 1], 64, true));
+            let r = call_ext(cx, fc, "glo3_thread_spawn", STy::I64, &Vec::from_array([afp, c, e, st]));
+            store_int(fc, p, dst, dl.lay, r, true),
+        (36, 1) => let h = int_atom(fc, p, fr, p.atoms[a0], 64, true); let r = call_ext(cx, fc, "glo3_thread_join", STy::I64, &Vec::from_array([h])); store_int(fc, p, dst, dl.lay, r, true),
+        (37, 0) => let r = call_ext(cx, fc, "glo3_available_parallelism", STy::I64, &Vec::new()); store_int(fc, p, dst, dl.lay, r, true),
+        (38, 0) => let r = call_ext(cx, fc, "glo3_thread_id", STy::I64, &Vec::new()); store_int(fc, p, dst, dl.lay, r, true),
+        (39, 0) => call_ext_v(cx, fc, "glo3_yield_now", &Vec::new()),
+        (40, 2) =>
+            let aid = ensure_adapt_fn(cx, 0); let afp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(aid));
+            let ((ca, ea), (cb, eb)) = (once_clo(fc, g, fr, p.atoms[a0]), once_clo(fc, g, fr, p.atoms[a0 + 1]));
+            call_ext_v(cx, fc, "glo3_par_join", &Vec::from_array([afp, ca, ea, cb, eb])),
+        (41, 2) =>
+            let aid = ensure_adapt_fn(cx, 0); let afp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(aid));
+            let ((c, e), sc) = (once_clo(fc, g, fr, p.atoms[a0 + 1]), ref_of(fc, fr, p.atoms[a0]));
+            call_ext_v(cx, fc, "glo3_par_spawn", &Vec::from_array([sc, afp, c, e])),
+        (42, 1) => let sc = ref_of(fc, fr, p.atoms[a0]); call_ext_v(cx, fc, "glo3_par_wait", &Vec::from_array([sc])),
+        _ => fail_full(str_cat(("ssa::full: unsupported host op ", id)))
+    }
+}
+
+// ---------------------------------------------------------------- Runtime helper SFn builders (near, run, suspend, release, drop)
+
+fn ensure_handlers_at_fn(cx: &mut FullCtx) -> usize {
+    when(cx.handlers_at_fn != SNO) { return(cx.handlers_at_fn, @ensure_handlers_at_fn) };
+    cx.sp.has_tls = true;
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_handlers_at"), STy::Ptr);
+    let bb0 = sfn_block(&mut sf);
+    let p = sfn_emit(&mut sf, bb0, STy::Ptr, SOp::TlsAddr(0));
+    sf.blocks[bb0].term = STerm::Ret(p);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.handlers_at_fn = sid; sid
+}
+
+fn ensure_near_fn(cx: &mut FullCtx) -> usize {
+    when(cx.near_fn != SNO) { return(cx.near_fn, @ensure_near_fn) };
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_near"), STy::Ptr);
+    let (b0, bh, bn, bl, bchk, bhit, bnext, bdone) = (sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf));
+    let p_top = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, p_top);
+    let p_op  = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_op);
+    let p_out = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, p_out);
+    let sp0 = sfn_push_args(&mut sf, &Vec::from_array([p_top]));
+    sf.blocks[b0].term = STerm::Br(bh, sp0);
+    // bh(h): while (h != NULL)
+    let hv = sfn_block_param(&mut sf, bh, STy::Ptr);
+    let np = sfn_emit(&mut sf, bh, STy::Ptr, SOp::ConstInt(0i64));
+    let hne = sfn_emit(&mut sf, bh, STy::I1, SOp::Cmp(SCmp::Ne, hv, np));
+    sf.blocks[bh].term = STerm::CondBr(hne, bn, empty(), bdone, empty());
+    // bn: n = *(h+8); br bl(0)
+    let k8 = sfn_emit(&mut sf, bn, STy::I64, SOp::ConstInt(8i64));
+    let p8 = sfn_emit(&mut sf, bn, STy::Ptr, SOp::PtrAdd(hv, k8));
+    let nv = sfn_emit(&mut sf, bn, STy::I64, SOp::Load(p8, 8));
+    let z0 = sfn_emit(&mut sf, bn, STy::I64, SOp::ConstInt(0i64));
+    let spz = sfn_push_args(&mut sf, &Vec::from_array([z0]));
+    sf.blocks[bn].term = STerm::Br(bl, spz);
+    // bl(i): while (i < n)
+    let iv = sfn_block_param(&mut sf, bl, STy::I64);
+    let ilt = sfn_emit(&mut sf, bl, STy::I1, SOp::Cmp(SCmp::SLt, iv, nv));
+    sf.blocks[bl].term = STerm::CondBr(ilt, bchk, empty(), bnext, empty());
+    // bchk: o = *(h + 32 + i*16); if o == op goto bhit else bl(i+1)
+    let k16 = sfn_emit(&mut sf, bchk, STy::I64, SOp::ConstInt(16i64));
+    let k32 = sfn_emit(&mut sf, bchk, STy::I64, SOp::ConstInt(32i64));
+    let m16 = sfn_emit(&mut sf, bchk, STy::I64, SOp::Bin(SBin::Mul, iv, k16));
+    let off = sfn_emit(&mut sf, bchk, STy::I64, SOp::Bin(SBin::Add, m16, k32));
+    let po  = sfn_emit(&mut sf, bchk, STy::Ptr, SOp::PtrAdd(hv, off));
+    let ov  = sfn_emit(&mut sf, bchk, STy::I64, SOp::Load(po, 8));
+    let oeq = sfn_emit(&mut sf, bchk, STy::I1, SOp::Cmp(SCmp::Eq, ov, p_op));
+    let one = sfn_emit(&mut sf, bchk, STy::I64, SOp::ConstInt(1i64));
+    let inxt = sfn_emit(&mut sf, bchk, STy::I64, SOp::Bin(SBin::Add, iv, one));
+    let spin = sfn_push_args(&mut sf, &Vec::from_array([inxt]));
+    sf.blocks[bchk].term = STerm::CondBr(oeq, bhit, empty(), bl, spin);
+    // bhit: *p_out = *(po + 8); ret h
+    let k8h = sfn_emit(&mut sf, bhit, STy::I64, SOp::ConstInt(8i64));
+    let pc  = sfn_emit(&mut sf, bhit, STy::Ptr, SOp::PtrAdd(po, k8h));
+    let cd  = sfn_emit(&mut sf, bhit, STy::Ptr, SOp::Load(pc, 8));
+    let _ = sfn_emit_void(&mut sf, bhit, SOp::Store(p_out, cd, 8));
+    sf.blocks[bhit].term = STerm::Ret(hv);
+    // bnext: h = *h; br bh(h)
+    let hn = sfn_emit(&mut sf, bnext, STy::Ptr, SOp::Load(hv, 8));
+    let sphn = sfn_push_args(&mut sf, &Vec::from_array([hn]));
+    sf.blocks[bnext].term = STerm::Br(bh, sphn);
+    // bdone: *p_out = NULL; ret NULL
+    let _ = sfn_emit_void(&mut sf, bdone, SOp::Store(p_out, np, 8));
+    sf.blocks[bdone].term = STerm::Ret(np);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.near_fn = sid; sid
+}
+
+fn ensure_run_fn(cx: &mut FullCtx) -> usize {
+    when(cx.run_fn != SNO) { return(cx.run_fn, @ensure_run_fn) };
+    cx.sp.has_tls = true;
+    let sw_eid = intern_ext(cx, "glo3_switch");
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_run"), STy::I64);
+    let (b0, b_p0, b_p1, b_mid, b_b0, b_b1, b_end) = (sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf));
+    let pf = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pf);
+    let pr = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pr);
+    let t0 = sfn_emit(&mut sf, b0, STy::Ptr, SOp::TlsAddr(0));
+    let t1 = sfn_emit(&mut sf, b0, STy::Ptr, SOp::TlsAddr(8));
+    let t2 = sfn_emit(&mut sf, b0, STy::Ptr, SOp::TlsAddr(16));
+    let parent = sfn_emit(&mut sf, b0, STy::Ptr, SOp::Load(t1, 8));
+    let top    = sfn_emit(&mut sf, b0, STy::Ptr, SOp::Load(t0, 8));
+    let np     = sfn_emit(&mut sf, b0, STy::Ptr, SOp::ConstInt(0i64));
+    let p_null = sfn_emit(&mut sf, b0, STy::I1, SOp::Cmp(SCmp::Eq, parent, np));
+    sf.blocks[b0].term = STerm::CondBr(p_null, b_p0, empty(), b_p1, empty());
+    let _ = sfn_emit_void(&mut sf, b_p0, SOp::Store(t2, top, 8)); sf.blocks[b_p0].term = STerm::Br(b_mid, empty());
+    let k88 = sfn_emit(&mut sf, b_p1, STy::I64, SOp::ConstInt(88i64));
+    let p88 = sfn_emit(&mut sf, b_p1, STy::Ptr, SOp::PtrAdd(parent, k88));
+    let _ = sfn_emit_void(&mut sf, b_p1, SOp::Store(p88, top, 8)); sf.blocks[b_p1].term = STerm::Br(b_mid, empty());
+    // b_mid
+    let km88 = sfn_emit(&mut sf, b_mid, STy::I64, SOp::ConstInt(88i64));
+    let f88  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::PtrAdd(pf, km88));
+    let own  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::Load(f88, 8));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::Store(t0, own, 8));
+    let k72  = sfn_emit(&mut sf, b_mid, STy::I64, SOp::ConstInt(72i64));
+    let f72  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::PtrAdd(pf, k72));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::Store(f72, pr, 8));
+    let k80  = sfn_emit(&mut sf, b_mid, STy::I64, SOp::ConstInt(80i64));
+    let f80  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::PtrAdd(pf, k80));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::Store(f80, parent, 8));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::Store(t1, pf, 8));
+    let k8   = sfn_emit(&mut sf, b_mid, STy::I64, SOp::ConstInt(8i64));
+    let f8   = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::PtrAdd(pf, k8));
+    let spv  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::Load(f8, 8));
+    let k16  = sfn_emit(&mut sf, b_mid, STy::I64, SOp::ConstInt(16i64));
+    let f16  = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::PtrAdd(pf, k16));
+    let swa  = sfn_push_args(&mut sf, &Vec::from_array([f16, spv]));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::CallExt(sw_eid, swa));
+    let back = sfn_emit(&mut sf, b_mid, STy::Ptr, SOp::Load(f80, 8));
+    let _ = sfn_emit_void(&mut sf, b_mid, SOp::Store(t1, back, 8));
+    let b_null = sfn_emit(&mut sf, b_mid, STy::I1, SOp::Cmp(SCmp::Eq, back, np));
+    sf.blocks[b_mid].term = STerm::CondBr(b_null, b_b0, empty(), b_b1, empty());
+    let was0 = sfn_emit(&mut sf, b_b0, STy::Ptr, SOp::Load(t2, 8));
+    let _ = sfn_emit_void(&mut sf, b_b0, SOp::Store(t0, was0, 8)); sf.blocks[b_b0].term = STerm::Br(b_end, empty());
+    let b88  = sfn_emit(&mut sf, b_b1, STy::Ptr, SOp::PtrAdd(back, km88));
+    let was1 = sfn_emit(&mut sf, b_b1, STy::Ptr, SOp::Load(b88, 8));
+    let _ = sfn_emit_void(&mut sf, b_b1, SOp::Store(t0, was1, 8)); sf.blocks[b_b1].term = STerm::Br(b_end, empty());
+    let k48  = sfn_emit(&mut sf, b_end, STy::I64, SOp::ConstInt(48i64));
+    let f48  = sfn_emit(&mut sf, b_end, STy::Ptr, SOp::PtrAdd(pf, k48));
+    let stv  = sfn_emit(&mut sf, b_end, STy::I64, SOp::Load(f48, 8));
+    sf.blocks[b_end].term = STerm::Ret(stv);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.run_fn = sid; sid
+}
+
+fn ensure_suspend_fn(cx: &mut FullCtx) -> usize {
+    when(cx.suspend_fn != SNO) { return(cx.suspend_fn, @ensure_suspend_fn) };
+    cx.sp.has_tls = true;
+    let sw_eid = intern_ext(cx, "glo3_switch");
+    let wr_eid = intern_ext(cx, "glo3_wrong");
+    let uc_eid = intern_ext(cx, "glo3_unwind_cancel");
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_suspend"), STy::Ptr);
+    let (b0, b_bad, b_ok, b_canc, b_ret) = (sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf), sfn_block(&mut sf));
+    let p_op  = sfn_block_param(&mut sf, b0, STy::I64); Vec::push(&mut sf.params, p_op);
+    let p_pay = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, p_pay);
+    let t0 = sfn_emit(&mut sf, b0, STy::Ptr, SOp::TlsAddr(0));
+    let t1 = sfn_emit(&mut sf, b0, STy::Ptr, SOp::TlsAddr(8));
+    let fv = sfn_emit(&mut sf, b0, STy::Ptr, SOp::Load(t1, 8));
+    let np = sfn_emit(&mut sf, b0, STy::Ptr, SOp::ConstInt(0i64));
+    let fnull = sfn_emit(&mut sf, b0, STy::I1, SOp::Cmp(SCmp::Eq, fv, np));
+    sf.blocks[b0].term = STerm::CondBr(fnull, b_bad, empty(), b_ok, empty());
+    let _ = sfn_emit_void(&mut sf, b_bad, SOp::CallExt(wr_eid, empty())); sf.blocks[b_bad].term = STerm::Unreachable;
+    let k2  = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(2i64));
+    let k48 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(48i64));
+    let k56 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(56i64));
+    let k64 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(64i64));
+    let k88 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(88i64));
+    let k16 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(16i64));
+    let k8  = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(8i64));
+    let k72 = sfn_emit(&mut sf, b_ok, STy::I64, SOp::ConstInt(72i64));
+    let f48 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k48)); let _ = sfn_emit_void(&mut sf, b_ok, SOp::Store(f48, k2, 8));
+    let f56 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k56)); let _ = sfn_emit_void(&mut sf, b_ok, SOp::Store(f56, p_op, 8));
+    let f64 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k64)); let _ = sfn_emit_void(&mut sf, b_ok, SOp::Store(f64, p_pay, 8));
+    let top = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::Load(t0, 8));
+    let f88 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k88)); let _ = sfn_emit_void(&mut sf, b_ok, SOp::Store(f88, top, 8));
+    let f16 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k16));
+    let back = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::Load(f16, 8));
+    let f8  = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k8));
+    let swa = sfn_push_args(&mut sf, &Vec::from_array([f8, back]));
+    let _ = sfn_emit_void(&mut sf, b_ok, SOp::CallExt(sw_eid, swa));
+    let f72 = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::PtrAdd(fv, k72));
+    let r   = sfn_emit(&mut sf, b_ok, STy::Ptr, SOp::Load(f72, 8));
+    let rnull = sfn_emit(&mut sf, b_ok, STy::I1, SOp::Cmp(SCmp::Eq, r, np));
+    sf.blocks[b_ok].term = STerm::CondBr(rnull, b_canc, empty(), b_ret, empty());
+    let _ = sfn_emit_void(&mut sf, b_canc, SOp::CallExt(uc_eid, empty())); sf.blocks[b_canc].term = STerm::Br(b_ret, empty());
+    sf.blocks[b_ret].term = STerm::Ret(r);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.suspend_fn = sid; sid
+}
+
+fn ensure_release_stub(cx: &mut FullCtx) -> usize {
+    when(cx.release_fn != SNO) { return(cx.release_fn, @ensure_release_stub) };
+    cx.uses_release = true;
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_release"), STy::Void);
+    let b0 = sfn_block(&mut sf);
+    let pc = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pc);
+    let pe = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pe);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.release_fn = sid; sid
+}
+
+fn ensure_drop_stub(cx: &mut FullCtx) -> usize {
+    when(cx.drop_fn != SNO) { return(cx.drop_fn, @ensure_drop_stub) };
+    cx.uses_drop = true;
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, String::from("glo3_drop_callable"), STy::I32);
+    let b0 = sfn_block(&mut sf);
+    let pc = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pc);
+    let pe = sfn_block_param(&mut sf, b0, STy::Ptr); Vec::push(&mut sf.params, pe);
+    Vec::push(&mut cx.sp.fns, sf);
+    cx.drop_fn = sid; sid
+}
+
+// ---------------------------------------------------------------- Calls, closures, release
+
+fn resolve_callee(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fa: Atom, addr_taken: Bool) -> (usize, usize, usize) / {FullErr} {
+    match(fa) {
+        Atom::Var(i) => match(HashMap::get(&fr.known, &i)) {
+            Some(kn) =>
+                let (gf, env) = *kn;
+                let sid = ensure_core_sfn(cx, p, gf, addr_taken);
+                let code = if(addr_taken) { sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(sid)) } else { sid };
+                (gf, code, env),
+            None => let (c, e) = ld_clo(fc, f_slot(fr, i)); (NO, c, e)
+        },
+        Atom::Int(_) => fail_full(String::from("ssa::full: call int"))
+    }
+}
+
+fn eval_cons(fc: &mut FnCtx, cons: &str) -> Option<usize> {
+    if(cons.is_empty() or { cons == "false" }) { None }
+    else if(cons == "true") { Some(k_int(fc, STy::I1, 1i64)) }
+    else if(fc.g_consumed_slot != SNO) {
+        let v = ld_i64(fc, fc.g_consumed_slot); Some(coerce(fc, v, STy::I1, false))
+    } else { None }
+}
+
+fn tag_env_if(fc: &mut FnCtx, g: &FullProg, env: usize, fun: usize, cons: &str) -> usize {
+    if(not(cons.is_empty()) and { cons != "false" } and { g.rel.on } and { fun == NO or { get_bool(&g.rel.tagged, fun) } }) {
+        match(eval_cons(fc, cons)) {
+            Some(c1) =>
+                let ei = coerce(fc, env, STy::I64, false);
+                let ci = coerce(fc, c1, STy::I64, false);
+                coerce(fc, sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::Or, ei, ci)), STy::Ptr, false),
+            None => env
+        }
+    } else { env }
+}
+
+fn emit_call_args_slots(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, av: &Vec<Atom>, expected_ps: Option<Vec<Laid>>) -> Vec<usize> / {FullErr} {
+    let mut out: Vec<usize> = Vec::with_capacity(av.len());
+    for_n(av.len()) { j =>
+        let want_l = match(&expected_ps) {
+            Some(ps) => if(j < ps.len()) { ps[j] } else { laid(g.int8, 8, 8) },
+            None => match(av[j]) { Atom::Var(v) => f_lay(fr, v), Atom::Int(_) => laid(g.int8, 8, 8) }
+        };
+        let reuse = match(av[j]) { Atom::Var(v) => same_laid(f_lay(fr, v), want_l), Atom::Int(_) => false };
+        let sl = if(reuse) { f_slot(fr, var_of(av[j])) }
+            else { let t = alloc_buf(fc, want_l.size, want_l.align); put_atom(cx, fc, p, fr, t, want_l, av[j]); t };
+        Vec::push(&mut out, sl)
+    };
+    out
+}
+
+fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> usize / {FullErr} {
+    let (fun, code, env0) = resolve_callee(cx, fc, p, fr, fa, false);
+    let expected = if(fun != NO) { match(sig_of(p, fun)) { Some(sg) => Some(laids_vec(p, sg.params)), None => None } } else { None };
+    let aptrs = emit_call_args_slots(cx, fc, p, g, fr, av, expected);
+    let env = tag_env_if(fc, g, env0, fun, cons);
+    let mut cargs = Vec::with_capacity(2 + aptrs.len());
+    Vec::push(&mut cargs, env); Vec::push(&mut cargs, out_ptr);
+    for_n(aptrs.len()) { j => Vec::push(&mut cargs, aptrs[j]) };
+    if(fun != NO) { call_sfn(fc, code, STy::I32, &cargs) }
+    else { call_ind(fc, code, STy::I32, &cargs) }
+}
+
+fn emit_release_env(cx: &mut FullCtx, fc: &mut FnCtx, env: usize, fibers: Bool, code_opt: Option<usize>) {
+    let ei = coerce(fc, env, STy::I64, false);
+    let k8 = k_i64(fc, 8i64);
+    let bit = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ei, k8));
+    let z0 = k_i64(fc, 0i64);
+    let is_heap = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, bit, z0));
+    let (then_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_heap, then_bb, empty(), done_bb, empty());
+    fc.cur_bb = then_bb;
+    match(code_opt) {
+        None =>
+            if(fibers) {
+                let gu = call_ext(cx, fc, "glo3_give_up", STy::I8, &Vec::from_array([env]));
+                check_unwind_cond(fc, gu)
+            } else {
+                let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env])); ()
+            },
+        Some(code) =>
+            let rsid = ensure_release_stub(cx);
+            if(fibers) {
+                let pm8 = ptr_add_v(fc, env, k_i64(fc, -8i64));
+                let rw = ld_i64(fc, pm8); let one = k_i64(fc, 1i64);
+                let is_fib = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, rw, one));
+                let (fib_bb, rel_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_fib, fib_bb, empty(), rel_bb, empty());
+                fc.cur_bb = fib_bb;
+                let cc = call_ext(cx, fc, "glo3_cancel_callable", STy::I8, &Vec::from_array([env]));
+                check_unwind_cond(fc, cc);
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
+                fc.cur_bb = rel_bb;
+                let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); ()
+            } else {
+                let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); ()
+            }
+    };
+    fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
+    fc.cur_bb = done_bb
+}
+
+fn fill_fields(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, base: usize, fields: &Vec<(usize, Laid)>, vals: &Vec<Atom>) / {FullErr} {
+    for_n(min_u(fields.len(), vals.len())) { k => put_atom(cx, fc, p, fr, ptr_off(fc, base, fields[k].0), fields[k].1, vals[k]) }
+}
+
+fn arg_lays_of(g: &FullProg, fr: &FFrame, av: &Vec<Atom>) -> Vec<Laid> / {FullErr} {
+    let mut out = Vec::with_capacity(av.len());
+    for_n(av.len()) { k => Vec::push(&mut out, match(av[k]) { Atom::Var(i) => f_lay(fr, i), Atom::Int(_) => laid(g.int8, 8, 8) }) };
+    out
+}
+
+// ---------------------------------------------------------------- Guards, Labels, Handlers, Fibers, Perform, Raise, Cancel
+
+fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, cl: Laid, init: Atom, th: Atom, dst: usize, is_tail: Bool) / {FullErr} {
+    let (cell, rslot) = (alloc_buf(fc, cl.size, cl.align), alloc_buf(fc, 8, 8));
+    put_atom(cx, fc, p, fr, cell, cl, init); st_ptr(fc, rslot, cell);
+    let inlined = match(th) {
+        Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
+            Some(kn) =>
+                let (fun, env) = *kn;
+                if(can_inline_small(p, g, fc, fun, 28)) {
+                    emit_inline_call_slots(cx, fc, p, g, fr, fun, env, Vec::from_array([rslot]), dst, "")
+                } else { false },
+            None => false
+        },
+        Atom::Int(_) => false
+    };
+    if(inlined) { when(is_tail) { emit_ret_ok(fc) } }
+    else {
+        let (fun, code, env) = resolve_callee(cx, fc, p, fr, th, false);
+        let cargs = Vec::from_array([env, dst, rslot]);
+        let st = if(fun != NO) { call_sfn(fc, code, STy::I32, &cargs) } else { call_ind(fc, code, STy::I32, &cargs) };
+        check_unwind_tail(fc, st, is_tail)
+    }
+}
+
+fn emit_guard(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, cl: Atom, th: Atom, dst: usize, is_tail: Bool) / {FullErr} {
+    let (st, us) = (emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), dst, ""), alloc_buf(fc, 1, 1));
+    let st1 = coerce(fc, st, STy::I1, false);
+    let (unw_bb, ok_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(st1, unw_bb, empty(), ok_bb, empty());
+    // Unwind path: if (!glo3_abandoning()) { sv = glo3_save(); if (cl()) discard(sv) else restore(sv); } unwind!
+    fc.cur_bb = unw_bb;
+    let ab = tls_ld_i64(cx, fc, 48); let z0 = k_i64(fc, 0i64);
+    let not_ab = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ab, z0));
+    let (run_cl_bb, do_unw_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(not_ab, run_cl_bb, empty(), do_unw_bb, empty());
+    fc.cur_bb = run_cl_bb;
+    let sv = call_ext(cx, fc, "glo3_save", STy::Ptr, &Vec::new());
+    let cst = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, "");
+    let cst1 = coerce(fc, cst, STy::I1, false);
+    let (disc_bb, rest_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(cst1, disc_bb, empty(), rest_bb, empty());
+    fc.cur_bb = disc_bb; call_ext_v(cx, fc, "glo3_discard", &Vec::from_array([sv])); fc.f.blocks[fc.cur_bb].term = STerm::Br(do_unw_bb, empty());
+    fc.cur_bb = rest_bb; call_ext_v(cx, fc, "glo3_restore", &Vec::from_array([sv])); fc.f.blocks[fc.cur_bb].term = STerm::Br(do_unw_bb, empty());
+    fc.cur_bb = do_unw_bb; emit_unwind_jump(fc);
+    // Normal path: run cleanup
+    fc.cur_bb = ok_bb; fc.dead_bb = false;
+    let cst2 = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, "");
+    check_unwind_tail(fc, cst2, is_tail);
+    when(not(fc.dead_bb)) { fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty()); fc.cur_bb = done_bb }
+}
+
+fn emit_label_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, th: Atom, dst: usize, dl: Laid, is_tail: Bool) / {FullErr} {
+    // Emit dedicated label-abort closure function `g_lbl<sid>(env, out, a0) -> 1`
+    cx.sp.has_tls = true;
+    let lsid = cx.sp.fns.len();
+    let mut lf = new_sfn(lsid, NO, str_cat(("g_lbl", lsid)), STy::I32);
+    let b0 = sfn_block(&mut lf);
+    let pe = sfn_block_param(&mut lf, b0, STy::Ptr); Vec::push(&mut lf.params, pe);
+    let po = sfn_block_param(&mut lf, b0, STy::Ptr); Vec::push(&mut lf.params, po);
+    let pa = sfn_block_param(&mut lf, b0, STy::Ptr); Vec::push(&mut lf.params, pa);
+    let ei = sfn_emit(&mut lf, b0, STy::I64, SOp::Cast(SCast::Bitcast, pe));
+    let mask = sfn_emit(&mut lf, b0, STy::I64, SOp::ConstInt(-2i64));
+    let masked = sfn_emit(&mut lf, b0, STy::I64, SOp::Bin(SBin::And, ei, mask));
+    let ep = sfn_emit(&mut lf, b0, STy::Ptr, SOp::Cast(SCast::Bitcast, masked));
+    let idv = sfn_emit(&mut lf, b0, STy::I64, SOp::Load(ep, 8));
+    let k8 = sfn_emit(&mut lf, b0, STy::I64, SOp::ConstInt(8i64));
+    let p8 = sfn_emit(&mut lf, b0, STy::Ptr, SOp::PtrAdd(ep, k8));
+    let slot = sfn_emit(&mut lf, b0, STy::Ptr, SOp::Load(p8, 8));
+    when(dl.size > 0) {
+        let ksz = sfn_emit(&mut lf, b0, STy::I64, SOp::ConstInt(dl.size as i64));
+        let _ = sfn_emit_void(&mut lf, b0, SOp::Memcpy(slot, pa, ksz)); ()
+    };
+    let z0 = sfn_emit(&mut lf, b0, STy::I64, SOp::ConstInt(0i64));
+    let np = sfn_emit(&mut lf, b0, STy::Ptr, SOp::ConstInt(0i64));
+    let t3 = sfn_emit(&mut lf, b0, STy::Ptr, SOp::TlsAddr(24)); let _ = sfn_emit_void(&mut lf, b0, SOp::Store(t3, idv, 8));
+    let t4 = sfn_emit(&mut lf, b0, STy::Ptr, SOp::TlsAddr(32)); let _ = sfn_emit_void(&mut lf, b0, SOp::Store(t4, z0, 8));
+    let t5 = sfn_emit(&mut lf, b0, STy::Ptr, SOp::TlsAddr(40)); let _ = sfn_emit_void(&mut lf, b0, SOp::Store(t5, np, 8));
+    let t6 = sfn_emit(&mut lf, b0, STy::Ptr, SOp::TlsAddr(48)); let _ = sfn_emit_void(&mut lf, b0, SOp::Store(t6, z0, 8));
+    let one = sfn_emit(&mut lf, b0, STy::I32, SOp::ConstInt(1i64));
+    lf.blocks[b0].term = STerm::Ret(one);
+    Vec::push(&mut cx.sp.fns, lf);
+
+    let id_v = tls_inc_scopes(cx, fc);
+    let (rec, lclo) = (alloc_buf(fc, 16, 16), alloc_buf(fc, 16, 8));
+    st_i64(fc, rec, id_v); let rec8 = ptr_off(fc, rec, 8); st_ptr(fc, rec8, dst);
+    let lfp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(lsid));
+    st_clo(fc, lclo, lfp, rec);
+    let (fun, code, env) = resolve_callee(cx, fc, p, fr, th, false);
+    let cargs = Vec::from_array([env, dst, lclo]);
+    let st = if(fun != NO) { call_sfn(fc, code, STy::I32, &cargs) } else { call_ind(fc, code, STy::I32, &cargs) };
+    let st1 = coerce(fc, st, STy::I1, false);
+    let (unw_bb, clr_bb, prop_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(st1, unw_bb, empty(), done_bb, empty());
+    fc.cur_bb = unw_bb;
+    let tg = tls_ld_i64(cx, fc, 24);
+    let hit = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, tg, id_v));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(hit, clr_bb, empty(), prop_bb, empty());
+    fc.cur_bb = clr_bb; tls_clear(cx, fc); fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
+    fc.cur_bb = prop_bb; emit_unwind_jump(fc);
+    fc.cur_bb = done_bb; fc.dead_bb = false;
+    when(is_tail) { emit_ret_ok(fc) }
+}
+
+fn emit_call_from_buf_sfn(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, gf: usize, env: usize, buf: usize, extra_arg: usize, out_ptr: usize) -> usize {
+    let sid = ensure_core_sfn(cx, p, gf, false);
+    let ps = sig_params(p, gf);
+    let n = if(extra_arg != SNO and { ps.len() > 0 }) { ps.len() - 1 } else { ps.len() };
+    let first = map_n(n) { k => ps[k] };
+    let (pf, _, _) = tuple_of(&first);
+    let mut cargs = Vec::with_capacity(2 + n + 1);
+    Vec::push(&mut cargs, env); Vec::push(&mut cargs, out_ptr);
+    for_n(n) { k => Vec::push(&mut cargs, ptr_off(fc, buf, pf[k].0)) };
+    when(extra_arg != SNO) { Vec::push(&mut cargs, extra_arg) };
+    call_sfn(fc, sid, STy::I32, &cargs)
+}
+
+fn emit_fiber_handle(
+    cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame,
+    hret: usize, ops: &Vec<(usize, usize)>, caps: &Vec<Atom>, th: Atom, dst: usize, dl: Laid, cons: &str, is_tail: Bool
+) / {FullErr} {
+    let run_sid = ensure_run_fn(cx);
+    let susp_sid = ensure_suspend_fn(cx);
+    let ((fields, size, calign), given) = (caps_of(&arg_lays_of(g, fr, caps)), handler_given(p, hret, dl));
+    let base = if(calign > 16) { calign } else { 16 };
+    let caps_from = align_up(24 + max1(given.size), base) + (if(calign <= 8) { 0 } else { 8 });
+    let data = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([k_i64(fc, (caps_from + size) as i64), k_i64(fc, base as i64)]));
+    when(caps.len() > 0) { fill_fields(cx, fc, p, fr, ptr_off(fc, data, caps_from), &fields, caps) };
+    let env_v = if(caps.len() == 0) { k_ptr0(fc) } else { ptr_off(fc, data, caps_from) };
+    let (tfun, tcode, tenv0) = resolve_callee(cx, fc, p, fr, th, true);
+    let tenv = tag_env_if(fc, g, tenv0, tfun, cons);
+    st_clo(fc, data, tcode, tenv); let d16 = ptr_off(fc, data, 16); st_ptr(fc, d16, env_v);
+
+    // 1. Fiber body function `g_fbodyK(f: ptr) -> void`
+    let bsid = cx.sp.fns.len();
+    let ff_eid = intern_ext(cx, "glo3_fiber_finish");
+    let mut bf = new_sfn(bsid, NO, str_cat(("g_fbody", bsid)), STy::Void);
+    let bb0 = sfn_block(&mut bf);
+    let pf = sfn_block_param(&mut bf, bb0, STy::Ptr); Vec::push(&mut bf.params, pf);
+    let k40 = sfn_emit(&mut bf, bb0, STy::I64, SOp::ConstInt(40i64));
+    let pf40 = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::PtrAdd(pf, k40));
+    let dp = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::Load(pf40, 8));
+    let cc = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::Load(dp, 8));
+    let k8 = sfn_emit(&mut bf, bb0, STy::I64, SOp::ConstInt(8i64));
+    let dp8 = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::PtrAdd(dp, k8));
+    let ee = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::Load(dp8, 8));
+    let k24 = sfn_emit(&mut bf, bb0, STy::I64, SOp::ConstInt(24i64));
+    let d24 = sfn_emit(&mut bf, bb0, STy::Ptr, SOp::PtrAdd(dp, k24));
+    let cargs_b = sfn_push_args(&mut bf, &Vec::from_array([ee, d24]));
+    let st = sfn_emit(&mut bf, bb0, STy::I32, SOp::CallInd(cc, cargs_b));
+    let st8 = sfn_emit(&mut bf, bb0, STy::I8, SOp::Cast(SCast::Trunc, st));
+    let fargs_b = sfn_push_args(&mut bf, &Vec::from_array([pf, st8]));
+    let _ = sfn_emit_void(&mut bf, bb0, SOp::CallExt(ff_eid, fargs_b));
+    bf.blocks[bb0].term = STerm::Ret(SNO);
+    Vec::push(&mut cx.sp.fns, bf);
+
+    // 2. Reserve driver function `g_driveK(f: ptr, st: i64, out: ptr) -> i32`
+    let dsid = cx.sp.fns.len();
+    let mut df_stub = new_sfn(dsid, NO, str_cat(("g_drive", dsid)), STy::I32);
+    let db0 = sfn_block(&mut df_stub);
+    let df_f = sfn_block_param(&mut df_stub, db0, STy::Ptr); Vec::push(&mut df_stub.params, df_f);
+    let df_st = sfn_block_param(&mut df_stub, db0, STy::I64); Vec::push(&mut df_stub.params, df_st);
+    let df_out = sfn_block_param(&mut df_stub, db0, STy::Ptr); Vec::push(&mut df_stub.params, df_out);
+    Vec::push(&mut cx.sp.fns, df_stub);
+
+    // 3. Emit per-op resumption closures `g_resumeK_o(env, out, a0) -> i32`
+    let mut resume_sids: HashMap<usize, usize> = HashMap::new();
+    for_n(ops.len()) { k => let (o, _) = ops[k]; when(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
+        let vl = *vlr;
+        let rsid = cx.sp.fns.len();
+        let mut rf = new_sfn(rsid, NO, str_cat(("g_resume", dsid, "_", o)), STy::I32);
+        let rb0 = sfn_block(&mut rf);
+        let re = sfn_block_param(&mut rf, rb0, STy::Ptr); Vec::push(&mut rf.params, re);
+        let ro = sfn_block_param(&mut rf, rb0, STy::Ptr); Vec::push(&mut rf.params, ro);
+        let ra = sfn_block_param(&mut rf, rb0, STy::Ptr); Vec::push(&mut rf.params, ra);
+        let ei = sfn_emit(&mut rf, rb0, STy::I64, SOp::Cast(SCast::Bitcast, re));
+        let m2 = sfn_emit(&mut rf, rb0, STy::I64, SOp::ConstInt(-2i64));
+        let rm = sfn_emit(&mut rf, rb0, STy::I64, SOp::Bin(SBin::And, ei, m2));
+        let ep = sfn_emit(&mut rf, rb0, STy::Ptr, SOp::Cast(SCast::Bitcast, rm));
+        let k64 = sfn_emit(&mut rf, rb0, STy::I64, SOp::ConstInt(64i64));
+        let ep64 = sfn_emit(&mut rf, rb0, STy::Ptr, SOp::PtrAdd(ep, k64));
+        let blk = sfn_emit(&mut rf, rb0, STy::Ptr, SOp::Load(ep64, 8));
+        when(vl.size > 0) {
+            let ksz = sfn_emit(&mut rf, rb0, STy::I64, SOp::ConstInt(vl.size as i64));
+            let _ = sfn_emit_void(&mut rf, rb0, SOp::Memcpy(blk, ra, ksz)); ()
+        };
+        let sp_r1 = sfn_push_args(&mut rf, &Vec::from_array([ep, blk]));
+        let rst = sfn_emit(&mut rf, rb0, STy::I64, SOp::Call(run_sid, sp_r1));
+        let sp_r2 = sfn_push_args(&mut rf, &Vec::from_array([ep, rst, ro]));
+        let rv = sfn_emit(&mut rf, rb0, STy::I32, SOp::Call(dsid, sp_r2));
+        rf.blocks[rb0].term = STerm::Ret(rv);
+        Vec::push(&mut cx.sp.fns, rf);
+        HashMap::insert(&mut resume_sids, o, rsid); ()
+    } };
+
+    // 4. Populate driver body `g_driveK` using a temporary FnCtx!
+    let mut dfc = FnCtx {
+        f: replace(&mut cx.sp.fns[dsid], new_sfn(0, NO, String::new(), STy::I32)),
+        cur_bb: db0, dead_bb: false, unwind_bb: SNO, top_bb: db0, ret_bb: SNO,
+        env_p: df_f, out_p: df_out, g_consumed_slot: SNO,
+        self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
+        self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+    };
+    let dd_p = ptr_off(&mut dfc, df_f, 40); let dd = ld_ptr(&mut dfc, dd_p);
+    let cp0_p = ptr_off(&mut dfc, dd, 16); let cp0 = ld_ptr(&mut dfc, cp0_p);
+    let cp = if(caps.len() > 0) { let b = alloc_buf(&mut dfc, max1(size), 16); copy_mem(&mut dfc, b, cp0, size); b } else { cp0 };
+
+    let (b_st1, b_c3, b_st3, b_c2, b_st2, b_wr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+    let k1 = k_i64(&mut dfc, 1i64);
+    let is1 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k1));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is1, b_st1, empty(), b_c3, empty());
+
+    // st == 1 (normal completion)
+    dfc.cur_bb = b_st1;
+    let gv = alloc_buf(&mut dfc, max1(given.size), 16);
+    when(given.size > 0) { let dd24 = ptr_off(&mut dfc, dd, 24); copy_mem(&mut dfc, gv, dd24, given.size) };
+    let hret_sid = ensure_core_sfn(cx, p, hret, false);
+    let r1 = call_sfn(&mut dfc, hret_sid, STy::I32, &Vec::from_array([cp, df_out, gv]));
+    call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r1);
+
+    // st == 3 (aborting raise / unwind)
+    dfc.cur_bb = b_c3;
+    let k3 = k_i64(&mut dfc, 3i64);
+    let is3 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k3));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is3, b_st3, empty(), b_c2, empty());
+    dfc.cur_bb = b_st3;
+    let b_st3_prop = sfn_block(&mut dfc.f);
+    let tg3 = tls_ld_i64(cx, &mut dfc, 24); let m1 = k_i64(&mut dfc, -1i64);
+    let is_raise = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, tg3, m1));
+    let b_st3_sw = sfn_block(&mut dfc.f);
+    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is_raise, b_st3_sw, empty(), b_st3_prop, empty());
+    dfc.cur_bb = b_st3_sw;
+    let op3 = tls_ld_i64(cx, &mut dfc, 32);
+    let mut ab_ops: Vec<(usize, usize)> = Vec::new();
+    for_n(ops.len()) { k => when(not(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0))) { Vec::push(&mut ab_ops, ops[k]) } };
+    let sw3_s = dfc.f.sw_cases.len();
+    let ab_bbs = map_n(ab_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (ab_ops[k].0 as i64, b)); b };
+    dfc.f.blocks[b_st3_sw].term = STerm::Switch(op3, b_st3_prop, empty(), Span { start: sw3_s, len: ab_ops.len() });
+    for_n(ab_ops.len()) { k =>
+        dfc.cur_bb = ab_bbs[k];
+        let pay = tls_ld_ptr(cx, &mut dfc, 40); tls_clear(cx, &mut dfc);
+        let r = emit_call_from_buf_sfn(cx, &mut dfc, p, ab_ops[k].1, cp, pay, SNO, df_out);
+        call_ext_v(cx, &mut dfc, "glo3_free", &Vec::from_array([pay]));
+        call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
+        dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+    };
+    dfc.cur_bb = b_st3_prop;
+    call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
+    let one3 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(one3);
+
+    // st == 2 (suspended effect)
+    dfc.cur_bb = b_c2;
+    let k2 = k_i64(&mut dfc, 2i64);
+    let is2 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k2));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is2, b_st2, empty(), b_wr, empty());
+    dfc.cur_bb = b_st2;
+    let pop_p = ptr_off(&mut dfc, df_f, 56); let pop = ld_i64(&mut dfc, pop_p);
+    let pay2_p = ptr_off(&mut dfc, df_f, 64); let pay2 = ld_ptr(&mut dfc, pay2_p);
+    let b_fwd = sfn_block(&mut dfc.f);
+    let mut res_ops: Vec<(usize, usize)> = Vec::new();
+    for_n(ops.len()) { k => when(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0)) { Vec::push(&mut res_ops, ops[k]) } };
+    let sw2_s = dfc.f.sw_cases.len();
+    let res_bbs = map_n(res_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (res_ops[k].0 as i64, b)); b };
+    dfc.f.blocks[b_st2].term = STerm::Switch(pop, b_fwd, empty(), Span { start: sw2_s, len: res_ops.len() });
+    for_n(res_ops.len()) { k =>
+        dfc.cur_bb = res_bbs[k];
+        let (o, arm) = res_ops[k];
+        let (takes, ar) = (match(sig_of(p, arm)) { Some(sg) => sg.params.len, None => 0 }, HashMap::get_or(&g.effects.arity, &o, 0));
+        if(takes > ar) {
+            let kclo = alloc_buf(&mut dfc, 16, 8);
+            let rsid = match(HashMap::get(&resume_sids, &o)) { Some(x) => *x, None => 0 };
+            let rfp = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::Ptr, SOp::FnAddr(rsid));
+            st_clo(&mut dfc, kclo, rfp, df_f);
+            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, pay2, kclo, df_out);
+            dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+        } else {
+            let (_, psize, _) = tuple_of(&sig_params(p, arm));
+            let kept = alloc_buf(&mut dfc, max1(psize), 16);
+            when(psize > 0) { copy_mem(&mut dfc, kept, pay2, psize) };
+            let cc = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
+            let cc1 = coerce(&mut dfc, cc, STy::I1, false);
+            let (b_cu, b_co) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+            dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(cc1, b_cu, empty(), b_co, empty());
+            dfc.cur_bb = b_cu;
+            call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
+            let o1 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(o1);
+            dfc.cur_bb = b_co;
+            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, kept, SNO, df_out);
+            dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+        }
+    };
+    // b_fwd: forward unhandled suspension outward
+    dfc.cur_bb = b_fwd;
+    let sr = call_sfn(&mut dfc, susp_sid, STy::Ptr, &Vec::from_array([pop, pay2]));
+    let np2 = k_ptr0(&mut dfc);
+    let sr_null = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, sr, np2));
+    let (b_fc, b_fr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(sr_null, b_fc, empty(), b_fr, empty());
+    dfc.cur_bb = b_fc;
+    let _ = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
+    call_ext_v(cx, &mut dfc, "glo3_unwind_cancel", &Vec::new());
+    let o2 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(o2);
+    dfc.cur_bb = b_fr;
+    let st2 = call_sfn(&mut dfc, run_sid, STy::I64, &Vec::from_array([df_f, sr]));
+    let dr2 = call_sfn(&mut dfc, dsid, STy::I32, &Vec::from_array([df_f, st2, df_out]));
+    dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(dr2);
+
+    // b_wr
+    dfc.cur_bb = b_wr;
+    call_ext_v(cx, &mut dfc, "glo3_wrong", &Vec::new());
+    dfc.f.blocks[b_wr].term = STerm::Unreachable;
+    cx.sp.fns[dsid] = dfc.f;
+
+    // 5. Launch fiber from caller
+    let sv = filter_map_n(ops.len()) { k => let o = ops[k].0; some_if(HashMap::contains_key(&g.effects.resumed_at, &o), o) };
+    let tsid = add_static_i64s(cx, &sv);
+    let bfp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(bsid));
+    let tp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(tsid));
+    let fb = call_ext(cx, fc, "glo3_fiber_new", STy::Ptr, &Vec::from_array([bfp, data, tp, k_i64(fc, sv.len() as i64)]));
+    let fst = call_sfn(fc, run_sid, STy::I64, &Vec::from_array([fb, k_ptr0(fc)]));
+    let dr = call_sfn(fc, dsid, STy::I32, &Vec::from_array([fb, fst, dst]));
+    check_unwind_tail(fc, dr, is_tail)
+}
+
+fn emit_handle(
+    cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame,
+    hret: usize, ops_s: Span, caps_s: Span, th: Atom, dst: usize, dl: Laid, cons: &str, is_tail: Bool
+) / {FullErr} {
+    let (mut ops, caps, mut resumptive, mut ops2) = (Vec::with_capacity(ops_s.len), atoms_of(p, caps_s), Vec::new(), Vec::new());
+    for_n(ops_s.len) { k =>
+        let e = p.pairs[ops_s.start + k]; Vec::push(&mut ops, e);
+        if(HashMap::contains_key(&g.effects.resumed_at, &e.0)) { Vec::push(&mut resumptive, e) } else { Vec::push(&mut ops2, e) }
+    };
+    if(not(all_of(resumptive.len()) { k => HashMap::contains_key(&g.direct, &resumptive[k].1) })) {
+        emit_fiber_handle(cx, fc, p, g, fr, hret, &ops, &caps, th, dst, dl, cons, is_tail)
+    } else {
+        let (fields, size, calign) = caps_of(&arg_lays_of(g, fr, &caps));
+        let env = if(caps.len() == 0) { k_ptr0(fc) } else { let e = alloc_buf(fc, size, if(calign < 16) { 16 } else { calign }); fill_fields(cx, fc, p, fr, e, &fields, &caps); e };
+        let unasked = all_of(resumptive.len()) { k => HashMap::contains_key(&g.top, &resumptive[k].0) };
+        let (mut rec, mut rec_id) = (SNO, SNO);
+        when(resumptive.len() > 0 and { not(unasked) }) {
+            rec = alloc_buf(fc, 32 + 16 * resumptive.len(), 8);
+            rec_id = tls_inc_scopes(cx, fc);
+            let htop = tls_ld_ptr(cx, fc, 0);
+            st_ptr(fc, rec, htop);
+            let r8 = ptr_off(fc, rec, 8); st_i64(fc, r8, k_i64(fc, resumptive.len() as i64));
+            let r16 = ptr_off(fc, rec, 16); st_ptr(fc, r16, env);
+            let r24 = ptr_off(fc, rec, 24); st_i64(fc, r24, rec_id);
+            for_n(resumptive.len()) { k =>
+                let (o, arm) = resumptive[k]; let darm = direct_of(&g.direct, arm);
+                let dsid = ensure_core_sfn(cx, p, darm, true);
+                let dfp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(dsid));
+                let ro = ptr_off(fc, rec, 32 + 16 * k); st_i64(fc, ro, k_i64(fc, o as i64));
+                let rc = ptr_off(fc, rec, 40 + 16 * k); st_ptr(fc, rc, dfp)
+            };
+            tls_st_ptr(cx, fc, 0, rec)
+        };
+        let given = handler_given(p, hret, dl);
+        let gv = alloc_buf(fc, given.size, given.align);
+        let st = emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), gv, cons);
+        when(rec != SNO) { let prev = ld_ptr(fc, rec); tls_st_ptr(cx, fc, 0, prev) };
+        let st1 = coerce(fc, st, STy::I1, false);
+        let (unw_bb, ok_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(st1, unw_bb, empty(), ok_bb, empty());
+        // Unwind path
+        fc.cur_bb = unw_bb;
+        when(rec_id != SNO) {
+            let hl = call_ext(cx, fc, "glo3_handler_left", STy::I8, &Vec::from_array([rec_id]));
+            check_unwind_cond(fc, hl)
+        };
+        if(ops2.len() == 0) { emit_unwind_jump(fc) } else {
+            let tg = tls_ld_i64(cx, fc, 24); let m1 = k_i64(fc, -1i64);
+            let not_r = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, tg, m1));
+            check_unwind_cond(fc, not_r);
+            let opv = tls_ld_i64(cx, fc, 32);
+            let def_bb = sfn_block(&mut fc.f);
+            let sw_s = fc.f.sw_cases.len();
+            let ab_bbs = map_n(ops2.len()) { k => let b = sfn_block(&mut fc.f); Vec::push(&mut fc.f.sw_cases, (ops2[k].0 as i64, b)); b };
+            fc.f.blocks[fc.cur_bb].term = STerm::Switch(opv, def_bb, empty(), Span { start: sw_s, len: ops2.len() });
+            for_n(ops2.len()) { k =>
+                fc.cur_bb = ab_bbs[k]; fc.dead_bb = false;
+                let pay = tls_ld_ptr(cx, fc, 40); tls_clear(cx, fc);
+                let ast = emit_call_from_buf_sfn(cx, fc, p, ops2[k].1, env, pay, SNO, dst);
+                call_ext_v(cx, fc, "glo3_free", &Vec::from_array([pay]));
+                check_unwind_cond(fc, ast);
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty())
+            };
+            fc.cur_bb = def_bb; emit_unwind_jump(fc)
+        };
+        // Normal path
+        fc.cur_bb = ok_bb; fc.dead_bb = false;
+        let hsid = ensure_core_sfn(cx, p, hret, false);
+        let hst = call_sfn(fc, hsid, STy::I32, &Vec::from_array([env, dst, gv]));
+        check_unwind_cond(fc, hst);
+        fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
+        fc.cur_bb = done_bb; fc.dead_bb = false;
+        when(is_tail) { emit_ret_ok(fc) }
+    }
+}
+
+fn emit_raise(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, op: usize, av: &Vec<Atom>) / {FullErr} {
+    let (fields, size, align) = tuple_of(&arg_lays_of(g, fr, av));
+    let pay = if(size == 0) { k_ptr0(fc) } else {
+        let pp = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([k_i64(fc, size as i64), k_i64(fc, max1(align) as i64)]));
+        fill_fields(cx, fc, p, fr, pp, &fields, av); pp
+    };
+    let m1 = k_i64(fc, -1i64); let kop = k_i64(fc, op as i64);
+    tls_unwinding(cx, fc, m1, kop, pay);
+    emit_unwind_jump(fc)
+}
+
+fn emit_direct_arm_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, sid_or_fp: usize, is_ind: Bool, env: usize, ps: Vec<Laid>, av: &Vec<Atom>, dst: usize) -> usize / {FullErr} {
+    let aptrs = emit_call_args_slots(cx, fc, p, g, fr, av, Some(ps));
+    let dummy = alloc_buf(fc, 16, 8); zero_mem(cx, fc, dummy, 16);
+    let mut cargs = Vec::with_capacity(3 + aptrs.len());
+    Vec::push(&mut cargs, env); Vec::push(&mut cargs, dst);
+    for_n(aptrs.len()) { j => Vec::push(&mut cargs, aptrs[j]) };
+    Vec::push(&mut cargs, dummy);
+    if(is_ind) { call_ind(fc, sid_or_fp, STy::I32, &cargs) } else { call_sfn(fc, sid_or_fp, STy::I32, &cargs) }
+}
+
+fn emit_perform(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, op: usize, av: &Vec<Atom>, dst: usize, dl: Laid) / {FullErr} {
+    match(HashMap::get(&g.top, &op)) {
+        Some(gr) =>
+            let gg = *gr; let sid = ensure_core_sfn(cx, p, gg, false);
+            let st = emit_direct_arm_call(cx, fc, p, g, fr, sid, false, k_ptr0(fc), sig_params(p, gg), av, dst);
+            check_unwind_cond(fc, st),
+        None =>
+            let done_bb = sfn_block(&mut fc.f);
+            when(HashMap::get(&g.direct_takes, &op)) { tk =>
+                let near_sid = ensure_near_fn(cx);
+                let top = tls_ld_ptr(cx, fc, 0);
+                let (save, out_code) = (alloc_buf(fc, 40, 8), alloc_buf(fc, 8, 8));
+                let nr = call_sfn(fc, near_sid, STy::Ptr, &Vec::from_array([top, k_i64(fc, op as i64), out_code]));
+                let np = k_ptr0(fc);
+                let nr_ok = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, nr, np));
+                let (b_near, b_far, b_chk) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                let j_rec = sfn_block_param(&mut fc.f, b_chk, STy::Ptr);
+                let j_code = sfn_block_param(&mut fc.f, b_chk, STy::Ptr);
+                let j_isf = sfn_block_param(&mut fc.f, b_chk, STy::I1);
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(nr_ok, b_near, empty(), b_far, empty());
+                // Near hit
+                fc.cur_bb = b_near;
+                let prev = ld_ptr(fc, nr); tls_st_ptr(cx, fc, 0, prev);
+                let nc = ld_ptr(fc, out_code); let kf0 = k_int(fc, STy::I1, 0i64);
+                let spn = sfn_push_args(&mut fc.f, &Vec::from_array([nr, nc, kf0]));
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(b_chk, spn);
+                // Far lookup
+                fc.cur_bb = b_far;
+                let fr_rec = call_ext(cx, fc, "glo3_far", STy::Ptr, &Vec::from_array([k_i64(fc, op as i64), save]));
+                let fr_ok = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, fr_rec, np));
+                let (b_fhit, b_fmiss) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(fr_ok, b_fhit, empty(), b_fmiss, empty());
+                fc.cur_bb = b_fhit;
+                let fcode = ld_ptr(fc, ptr_off(fc, save, 32)); let kf1 = k_int(fc, STy::I1, 1i64);
+                let spfh = sfn_push_args(&mut fc.f, &Vec::from_array([fr_rec, fcode, kf1]));
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(b_chk, spfh);
+                fc.cur_bb = b_fmiss;
+                let kf0b = k_int(fc, STy::I1, 0i64);
+                let spfm = sfn_push_args(&mut fc.f, &Vec::from_array([np, np, kf0b]));
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(b_chk, spfm);
+                // Check if direct handler found
+                fc.cur_bb = b_chk;
+                let got = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, j_rec, np));
+                let (b_call, b_susp) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(got, b_call, empty(), b_susp, empty());
+                fc.cur_bb = b_call;
+                let caps = ld_ptr(fc, ptr_off(fc, j_rec, 16));
+                let ast = emit_direct_arm_call(cx, fc, p, g, fr, j_code, true, caps, laids_vec(p, *tk), av, dst);
+                let (b_fb, b_nb, b_aft) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(j_isf, b_fb, empty(), b_nb, empty());
+                fc.cur_bb = b_fb; call_ext_v(cx, fc, "glo3_far_back", &Vec::from_array([save])); fc.f.blocks[fc.cur_bb].term = STerm::Br(b_aft, empty());
+                fc.cur_bb = b_nb; tls_st_ptr(cx, fc, 0, top); fc.f.blocks[fc.cur_bb].term = STerm::Br(b_aft, empty());
+                fc.cur_bb = b_aft;
+                let ast1 = coerce(fc, ast, STy::I1, false);
+                let b_au = sfn_block(&mut fc.f);
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(ast1, b_au, empty(), done_bb, empty());
+                fc.cur_bb = b_au;
+                let sc = ld_i64(fc, ptr_off(fc, j_rec, 24));
+                call_ext_v(cx, fc, "glo3_arm_left", &Vec::from_array([sc]));
+                emit_unwind_jump(fc);
+                fc.cur_bb = b_susp; fc.dead_bb = false
+            };
+            // Fiber suspension fallback
+            let susp_sid = ensure_suspend_fn(cx);
+            let (fields, size, align) = tuple_of(&arg_lays_of(g, fr, av));
+            let pay = alloc_buf(fc, max1(if(size > dl.size) { size } else { dl.size }), max1(if(align > dl.align) { align } else { dl.align }));
+            fill_fields(cx, fc, p, fr, pay, &fields, av);
+            let r = call_sfn(fc, susp_sid, STy::Ptr, &Vec::from_array([k_i64(fc, op as i64), pay]));
+            let np = k_ptr0(fc);
+            let r_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, r, np));
+            check_unwind_cond(fc, r_null);
+            copy_mem(fc, dst, r, dl.size);
+            fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
+            fc.cur_bb = done_bb
+    }
+}
+
+fn emit_cancel(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, k: Atom) / {FullErr} {
+    match(k) {
+        Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
+            Some(kn) =>
+                let (fun, env) = *kn;
+                let d = drop_of(p, fun);
+                when(d != NO) {
+                    let dsid = ensure_core_sfn(cx, p, d, false);
+                    let ((cf, _, _), u) = (caps_of(&sig_caps(p, fun)), alloc_buf(fc, 1, 1));
+                    let mut cargs = Vec::with_capacity(2 + cf.len());
+                    Vec::push(&mut cargs, k_ptr0(fc)); Vec::push(&mut cargs, u);
+                    for_n(cf.len()) { j => Vec::push(&mut cargs, ptr_off(fc, env, cf[j].0)) };
+                    let st = call_sfn(fc, dsid, STy::I32, &cargs);
+                    check_unwind_cond(fc, st)
+                };
+                when(HashMap::contains_key(&fr.heap_envs, &env)) { emit_release_env(cx, fc, env, false, None) },
+            None =>
+                let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, fr.resumption == c or { p.drops.len() == 0 });
+                if(simple and { fibers or { g.rel.on } }) {
+                    let (code, env) = ld_clo(fc, f_slot(fr, c));
+                    emit_release_env(cx, fc, env, fibers, some_if(g.rel.on, code))
+                } else when(not(simple)) {
+                    let dsid = ensure_drop_stub(cx);
+                    let (code, env) = ld_clo(fc, f_slot(fr, c));
+                    let st = call_sfn(fc, dsid, STy::I32, &Vec::from_array([code, env]));
+                    check_unwind_cond(fc, st)
+                }
+        },
+        Atom::Int(_) => ()
+    }
+}
+
+// ---------------------------------------------------------------- ANF body, tail calls, clauses, functions
+
+fn cons_of(fr: &FFrame, n: usize) -> String { match(HashMap::get(&fr.consumed, &n)) { Some(c) => clone(c), None => String::new() } }
+
+fn emit_self_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, cons: &str) -> Bool / {FullErr} {
+    when(fc.self_fi == NO or { av.len() != fc.self_np }) { return(false, @emit_self_tail) };
+    match(fa) {
+        Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
+            Some(kn) =>
+                let (fun, env) = *kn;
+                if(fun != fc.self_fi) { false } else {
+                    let mut next_ps: Vec<usize> = Vec::with_capacity(av.len());
+                    for_n(av.len()) { i =>
+                        let pl = fc.self_param_lays[i]; let t = alloc_buf(fc, pl.size, pl.align);
+                        put_atom(cx, fc, p, fr, t, pl, av[i]); Vec::push(&mut next_ps, t)
+                    };
+                    for_n(av.len()) { i => copy_mem(fc, fc.self_slots[i], next_ps[i], fc.self_param_lays[i].size) };
+                    for_n(fc.self_nc) { i =>
+                        let (off, cl) = fc.self_cap_fields[i];
+                        copy_mem(fc, fc.self_slots[fc.self_np + i], ptr_off(fc, env, off), cl.size)
+                    };
+                    when(fc.self_nc > 0 and { HashMap::contains_key(&fr.heap_envs, &env) }) {
+                        when(eval_cons(fc, cons)) { c1 =>
+                            let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
+                            fc.cur_bb = rb; let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
+                            fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+                        }
+                    };
+                    when(fc.self_untag and { fc.g_consumed_slot != SNO }) {
+                        let cv = match(eval_cons(fc, cons)) { Some(c1) => coerce(fc, c1, STy::I64, false), None => k_i64(fc, 0i64) };
+                        st_i64(fc, fc.g_consumed_slot, cv)
+                    };
+                    fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.top_bb, empty());
+                    fc.dead_bb = true; true
+                },
+            None => false
+        },
+        Atom::Int(_) => false
+    }
+}
+
+fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, cons: &str) -> Bool / {FullErr} {
+    when(fc.inline_stack.len() >= 8) { return(false, @emit_inline_tail) };
+    let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
+    let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_tail) };
+    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { not(fun < g.named.len() and { g.named[fun] == 1 }) }) {
+        return(false, @emit_inline_tail)
+    };
+    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
+    let (np, nc) = (sg.params.len, sg.caps.len);
+    when(av.len() != np) { return(false, @emit_inline_tail) };
+    let (params, caps) = (laids_vec(p, sg.params), laids_vec(p, sg.caps));
+    let (cap_fields, _, _) = caps_of(&caps);
+    let mut shared_slots: Vec<usize> = Vec::with_capacity(np + nc);
+    for_n(np) { j => let t = alloc_buf(fc, params[j].size, params[j].align); put_atom(cx, fc, p, fr, t, params[j], av[j]); Vec::push(&mut shared_slots, t) };
+    for_n(nc) { j =>
+        let t = alloc_buf(fc, caps[j].size, caps[j].align);
+        when(j < cap_fields.len()) { copy_mem(fc, t, ptr_off(fc, env, cap_fields[j].0), cap_fields[j].1.size) };
+        Vec::push(&mut shared_slots, t)
+    };
+    when(nc > 0 and { get_bool(&g.rel.needs, fun) } and { HashMap::contains_key(&fr.heap_envs, &env) }) {
+        when(eval_cons(fc, cons)) { c1 =>
+            let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
+            fc.cur_bb = rb; let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
+            fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+        }
+    };
+    let told = if(nc > 0 and { get_bool(&g.rel.tagged, fun) }) { String::from(cons) } else { String::from("false") };
+    Vec::push(&mut fc.inline_stack, fun);
+    emit_clauses(cx, fc, p, g, fun, sg, &shared_slots, told);
+    let _ = Vec::pop(&mut fc.inline_stack);
+    true
+}
+
+fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, max_tms: usize) -> Bool {
+    when(fc.inline_stack.len() >= 6 or { fun == fc.self_fi } or { contains_n(&fc.inline_stack, fun) }
+         or { fun >= p.fns.len() } or { g.cyclic[fun] } or { p.fns[fun].len == 0 } or { p.fns[fun].len > 2 }) { return(false, @can_inline_small) };
+    let mut cnt = 0usize;
+    for_n(p.fns[fun].len) { ci =>
+        let mut t = clause_at(p, p.fns[fun], ci).body;
+        while({ t != NO and { cnt <= max_tms } }) {
+            let bad = match(p.tms[t]) {
+                Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
+                Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
+                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _) => true,
+                Tm::Raise(_, _) => true, Tm::Perform(_, _, _) => true,
+                Tm::Cell(_, _, _) => true, Tm::CellTail(_, _) => true,
+                _ => false
+            };
+            when(bad) { return(false, @can_inline_small) };
+            cnt = cnt + 1; t = tm_next(p, t)
+        }
+    };
+    cnt <= max_tms
+}
+
+fn emit_inline_call_slots(
+    cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame,
+    fun: usize, env: usize, arg_slots: Vec<usize>, out_ptr: usize, cons: &str
+) -> Bool / {FullErr} {
+    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call_slots) };
+    let (np, nc) = (sg.params.len, sg.caps.len);
+    when(arg_slots.len() != np) { return(false, @emit_inline_call_slots) };
+    let caps = laids_vec(p, sg.caps);
+    let (cap_fields, _, _) = caps_of(&caps);
+    let mut shared_slots = arg_slots;
+    for_n(nc) { j =>
+        let t = alloc_buf(fc, caps[j].size, caps[j].align);
+        when(j < cap_fields.len()) { copy_mem(fc, t, ptr_off(fc, env, cap_fields[j].0), cap_fields[j].1.size) };
+        Vec::push(&mut shared_slots, t)
+    };
+    when(nc > 0 and { get_bool(&g.rel.needs, fun) } and { HashMap::contains_key(&fr.heap_envs, &env) }) {
+        when(eval_cons(fc, cons)) { c1 =>
+            let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
+            fc.cur_bb = rb; let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
+            fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+        }
+    };
+    let told = if(nc > 0 and { get_bool(&g.rel.tagged, fun) }) { String::from(cons) } else { String::from("false") };
+    let join_bb = sfn_block(&mut fc.f);
+    let (sv_out, sv_ret, sv_self) = (fc.out_p, fc.ret_bb, fc.self_fi);
+    fc.out_p = out_ptr; fc.ret_bb = join_bb; fc.self_fi = NO;
+    Vec::push(&mut fc.inline_stack, fun);
+    emit_clauses(cx, fc, p, g, fun, sg, &shared_slots, told);
+    let _ = Vec::pop(&mut fc.inline_stack);
+    fc.out_p = sv_out; fc.ret_bb = sv_ret; fc.self_fi = sv_self;
+    fc.cur_bb = join_bb; fc.dead_bb = false;
+    true
+}
+
+fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> Bool / {FullErr} {
+    let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_call) };
+    let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_call) };
+    when(not(can_inline_small(p, g, fc, fun, 28))) { return(false, @emit_inline_call) };
+    let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call) };
+    let params = laids_vec(p, sg.params);
+    when(av.len() != params.len()) { return(false, @emit_inline_call) };
+    let mut arg_slots: Vec<usize> = Vec::with_capacity(params.len());
+    for_n(params.len()) { j =>
+        let t = alloc_buf(fc, params[j].size, params[j].align);
+        put_atom(cx, fc, p, fr, t, params[j], av[j]); Vec::push(&mut arg_slots, t)
+    };
+    emit_inline_call_slots(cx, fc, p, g, fr, fun, env, arg_slots, out_ptr, cons)
+}
+
+fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut FFrame, n0: usize, ret: Laid, t0: usize) / {FullErr} {
+    let (mut n, mut t, mut going) = (n0, t0, true);
+    while({ going and { not(fc.dead_bb) } }) {
+        match(p.tms[t]) {
+            Tm::Ret(a) =>
+                going = false;
+                when(not(is_nothing(p, ret))) { put_atom(cx, fc, p, fr, fc.out_p, ret, a) };
+                emit_ret_ok(fc),
+            Tm::Let(rhs, body) =>
+                let (q, l) = (f_slot(fr, n), f_lay(fr, n));
+                match(rhs) {
+                    Rhs::Atom(a) =>
+                        put_atom(cx, fc, p, fr, q, l, a);
+                        when(const_of(&fr.consts, a)) { k => HashMap::insert(&mut fr.consts, n, k); () };
+                        match(a) { Atom::Var(i) => when(HashMap::get(&fr.known, &i)) { kn => HashMap::insert(&mut fr.known, n, *kn); () }, _ => () },
+                    Rhs::Prim(pr, args) =>
+                        when(args.len == 1 and { match(pr) { Prim::Conv(_, _) => true, Prim::Cast(_, _) => true, _ => false } }) {
+                            when(const_of(&fr.consts, p.atoms[args.start])) { k => HashMap::insert(&mut fr.consts, n, k); () }
+                        };
+                        emit_prim(cx, fc, p, g, fr, pr, args, q, l),
+                    Rhs::Construct(tag, args) => build_val(cx, fc, p, fr, q, l.lay, tag, args),
+                    Rhs::Place(v, path_s) =>
+                        let (steps, sl) = (map_n(path_s.len) { k => (NO, p.nums[path_s.start + k]) }, f_slot(fr, v));
+                        let (src, _) = follow(cx, fc, p, sl, f_lay(fr, v).lay, &steps, 0);
+                        copy_mem(fc, q, src, l.size),
+                    Rhs::Closure(fun, caps_s) =>
+                        let fsid = ensure_core_sfn(cx, p, fun, true);
+                        let caps = atoms_of(p, caps_s);
+                        let (fields, size, calign) = caps_of(&arg_lays_of(g, fr, &caps));
+                        let need_heap = caps.len() > 0 and { get_bool(&fr.outlives, n) or { get_bool(&g.rel.heap, fun) } };
+                        let env = if(caps.len() == 0) { k_ptr0(fc) }
+                            else if(need_heap) {
+                                let he = call_ext(cx, fc, "glo3_env_alloc", STy::Ptr, &Vec::from_array([k_i64(fc, max1(size) as i64), k_i64(fc, max1(calign) as i64)]));
+                                fill_fields(cx, fc, p, fr, he, &fields, &caps);
+                                HashMap::insert(&mut fr.heap_envs, he, true); he
+                            } else {
+                                let se = alloc_buf(fc, max1(size), if(calign > 16) { calign } else { 16 });
+                                fill_fields(cx, fc, p, fr, se, &fields, &caps); se
+                            };
+                        let fp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(fsid));
+                        st_clo(fc, q, fp, env);
+                        HashMap::insert(&mut fr.known, n, (fun, env)); ()
+                };
+                n = n + 1; t = body,
+            Tm::Call(fa, a, body) =>
+                let (q, av, cons) = (f_slot(fr, n), atoms_of(p, a), cons_of(fr, n));
+                when(av.len() == 0) { match(fa) { Atom::Var(c) => when(HashMap::get(&fr.known, &c)) { kn => let gf = kn.0; when(gf < p.fns.len() and { p.fns[gf].len == 1 }) { match(p.tms[clause_at(p, p.fns[gf], 0).body]) { Tm::Ret(Atom::Int(k)) => HashMap::insert(&mut fr.consts, n, k); (), _ => () } } }, _ => () } };
+                when(not(emit_inline_call(cx, fc, p, g, fr, fa, &av, q, cons.as_str()))) {
+                    let st = emit_call_expr(cx, fc, p, g, fr, fa, &av, q, cons.as_str());
+                    check_unwind_cond(fc, st)
+                };
+                n = n + 1; t = body,
+            Tm::Tail(fa, a) =>
+                going = false;
+                let (av, cons) = (atoms_of(p, a), cons_of(fr, n));
+                when(not(emit_self_tail(cx, fc, p, g, fr, fa, &av, cons.as_str())) and { not(emit_inline_tail(cx, fc, p, g, fr, fa, &av, cons.as_str())) }) {
+                    let st = emit_call_expr(cx, fc, p, g, fr, fa, &av, fc.out_p, cons.as_str());
+                    check_unwind_tail(fc, st, true)
+                },
+            Tm::Lend(_, r, th, pre, post, body) =>
+                let (q, mut all) = (f_slot(fr, n), atoms_of(p, pre));
+                Vec::push(&mut all, r); for_n(post.len) { k => Vec::push(&mut all, p.atoms[post.start + k]) };
+                when(not(emit_inline_call(cx, fc, p, g, fr, th, &all, q, ""))) {
+                    let st = emit_call_expr(cx, fc, p, g, fr, th, &all, q, "");
+                    check_unwind_cond(fc, st)
+                };
+                n = n + 1; t = body,
+            Tm::Host(id, a, body) => let (q, l) = (f_slot(fr, n), f_lay(fr, n)); emit_host(cx, fc, p, g, fr, id, a, q, l); n = n + 1; t = body,
+            Tm::Mem(op, a, body) => let (q, l) = (f_slot(fr, n), f_lay(fr, n)); emit_mem(cx, fc, p, fr, op, a, q, l); n = n + 1; t = body,
+            Tm::CellL(cl, init, th, body) => let q = f_slot(fr, n); emit_cell_scope(cx, fc, p, g, fr, cl, init, th, q, false); n = n + 1; t = body,
+            Tm::CellTailL(cl, init, th) => going = false; emit_cell_scope(cx, fc, p, g, fr, cl, init, th, fc.out_p, true),
+            Tm::Label(th, body) => let (q, l) = (f_slot(fr, n), f_lay(fr, n)); emit_label_scope(cx, fc, p, fr, th, q, l, false); n = n + 1; t = body,
+            Tm::LabelTail(th) => going = false; emit_label_scope(cx, fc, p, fr, th, fc.out_p, ret, true),
+            Tm::Guard(cl, th, body) => let q = f_slot(fr, n); emit_guard(cx, fc, p, g, fr, cl, th, q, false); n = n + 1; t = body,
+            Tm::GuardTail(cl, th) => going = false; emit_guard(cx, fc, p, g, fr, cl, th, fc.out_p, true),
+            Tm::Handle(hret, ops, caps, th, body) => let (q, l) = (f_slot(fr, n), f_lay(fr, n)); let c = cons_of(fr, n); emit_handle(cx, fc, p, g, fr, hret, ops, caps, th, q, l, c.as_str(), false); n = n + 1; t = body,
+            Tm::HandleTail(hret, ops, caps, th) => going = false; let c = cons_of(fr, n); emit_handle(cx, fc, p, g, fr, hret, ops, caps, th, fc.out_p, ret, c.as_str(), true),
+            Tm::Raise(op, a) => going = false; emit_raise(cx, fc, p, g, fr, op, &atoms_of(p, a)),
+            Tm::Perform(op, a, body) => let (q, l) = (f_slot(fr, n), f_lay(fr, n)); emit_perform(cx, fc, p, g, fr, op, &atoms_of(p, a), q, l); n = n + 1; t = body,
+            Tm::Cancel(k, body) => emit_cancel(cx, fc, p, g, fr, k); n = n + 1; t = body,
+            Tm::Cell(_, _, _) => fail_full(String::from("ssa::full: unlaid Cell")),
+            Tm::CellTail(_, _) => fail_full(String::from("ssa::full: unlaid CellTail"))
+        }
+    }
+}
+
+fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi: usize, sg: Sig, shared_slots: &Vec<usize>, told: String) / {FullErr} {
+    let ((np, nc), cs) = ((sg.params.len, sg.caps.len), p.fns[fi]);
+    let cl_bbs = map_n(cs.len + 1) { _ => sfn_block(&mut fc.f) };
+    fc.f.blocks[fc.cur_bb].term = STerm::Br(cl_bbs[0], empty());
+    for_n(cs.len) { k =>
+        fc.cur_bb = cl_bbs[k]; fc.dead_bb = false;
+        let (cl, next_bb) = (clause_at(p, cs, k), cl_bbs[k + 1]);
+        let (bs, lays) = (clause_binds(p, cl), laids_vec(p, cl.lays));
+        let mut slots = Vec::with_capacity(cl.lays.len);
+        for_n(np + nc) { j => Vec::push(&mut slots, shared_slots[j]) };
+        for_range(np + nc, cl.lays.len) { j => Vec::push(&mut slots, alloc_buf(fc, lays[j].size, lays[j].align)) };
+        let (outl, res) = (escaping(&g.esc, p, &g.cyclic, fi, cl, sg.ret, sg.ret_plain, np, nc), resumptions_of(&g.effects, fi, np));
+        let (plan, unused) = consume_plan(p, &g.rel, fi, cl, np, nc, not_owned_of(&g.labels, fi, res), consumed_of(&g.rel, fi, clone(&told)));
+        let mut fr = FFrame { slots: slots, lays: lays, known: HashMap::new(), consts: HashMap::new(), resumption: res, heap_envs: HashMap::new(), consumed: plan, outlives: outl };
+        let empty_path: Vec<(usize, usize)> = Vec::new();
+        for_n(cl.pats.len) { j => emit_pat_tests(cx, fc, p, &fr, next_bb, j, &empty_path, p.nums[cl.pats.start + j]) };
+        when(not(fc.dead_bb)) {
+            for_n(bs.len()) { j =>
+                let b = &bs[j]; let (sl, lv) = (f_slot(&fr, b.v), f_lay(&fr, b.v));
+                let ((src, _), bi) = (follow(cx, fc, p, sl, lv.lay, &b.path, 0), np + nc + j);
+                copy_mem(fc, fr.slots[bi], src, fr.lays[bi].size)
+            };
+            let fibers = HashMap::len(&g.effects.resumed_at) > 0;
+            for_n(unused.len()) { ui =>
+                let ucond = unused[ui].1.as_str();
+                when(ucond != "false") {
+                    let (ucode, uenv) = ld_clo(fc, f_slot(&fr, unused[ui].0));
+                    if(ucond == "true") { emit_release_env(cx, fc, uenv, fibers, Some(ucode)) }
+                    else when(eval_cons(fc, ucond)) { c1 =>
+                        let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
+                        fc.cur_bb = rb; emit_release_env(cx, fc, uenv, fibers, Some(ucode));
+                        fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+                    }
+                }
+            };
+            emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body)
+        }
+    };
+    fc.cur_bb = cl_bbs[cs.len];
+    call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
+    fc.f.blocks[fc.cur_bb].term = STerm::Unreachable;
+    fc.dead_bb = true
+}
+
+fn emit_core_fn(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sg: Sig) / {FullErr} {
+    let sid = cx.core_to_sfn[fi];
+    let sf = replace(&mut cx.sp.fns[sid], new_sfn(0, NO, String::new(), STy::I32));
+    let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
+    let ((cap_fields, _, _), untag) = (caps_of(&caps), nc > 0 and { get_bool(&g.rel.tagged, fi) });
+    let (ep, op) = (sf.params[0], sf.params[1]);
+    let mut fc = FnCtx {
+        f: sf, cur_bb: 0, dead_bb: false, unwind_bb: SNO, top_bb: SNO, ret_bb: SNO,
+        env_p: ep, out_p: op, g_consumed_slot: SNO,
+        self_fi: fi, self_np: np, self_nc: nc,
+        self_param_lays: copy_vec(&params), self_cap_fields: copy_vec(&cap_fields),
+        self_slots: Vec::with_capacity(np + nc), self_untag: untag, inline_stack: Vec::from_array([fi])
+    };
+    let env_var = if(untag) {
+        let ei = coerce(&mut fc, ep, STy::I64, false);
+        let cslot = alloc_buf(&mut fc, 8, 8);
+        let k1 = k_i64(&mut fc, 1i64);
+        let bit1 = sfn_emit(&mut fc.f, 0, STy::I64, SOp::Bin(SBin::And, ei, k1));
+        st_i64(&mut fc, cslot, bit1); fc.g_consumed_slot = cslot;
+        let m2 = k_i64(&mut fc, -2i64);
+        let masked_e = sfn_emit(&mut fc.f, 0, STy::I64, SOp::Bin(SBin::And, ei, m2));
+        coerce(&mut fc, masked_e, STy::Ptr, false)
+    } else { ep };
+    for_n(np) { j =>
+        let l = params[j]; let sl = alloc_buf(&mut fc, l.size, l.align);
+        let pa = fc.f.params[2 + j];
+        copy_mem(&mut fc, sl, pa, l.size); Vec::push(&mut fc.self_slots, sl)
+    };
+    for_n(nc) { j =>
+        let l = caps[j]; let sl = alloc_buf(&mut fc, l.size, l.align);
+        when(j < cap_fields.len()) { let src_c = ptr_off(&mut fc, env_var, cap_fields[j].0); copy_mem(&mut fc, sl, src_c, cap_fields[j].1.size) };
+        Vec::push(&mut fc.self_slots, sl)
+    };
+    when(untag and { get_bool(&g.rel.needs, fi) }) {
+        let gcs = fc.g_consumed_slot;
+        let cv = ld_i64(&mut fc, gcs);
+        let c1 = coerce(&mut fc, cv, STy::I1, false);
+        let ei = coerce(&mut fc, env_var, STy::I64, false);
+        let k8 = k_i64(&mut fc, 8i64);
+        let b8 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ei, k8));
+        let h1 = coerce(&mut fc, b8, STy::I1, false);
+        let both = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, c1, h1));
+        let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(both, rb, empty(), db, empty());
+        fc.cur_bb = rb; let _ = call_ext(cx, &mut fc, "glo3_env_release", STy::I8, &Vec::from_array([env_var]));
+        fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+    };
+    let top_bb = sfn_block(&mut fc.f);
+    fc.f.blocks[fc.cur_bb].term = STerm::Br(top_bb, empty());
+    fc.cur_bb = top_bb; fc.top_bb = top_bb;
+    let shared = copy_vec(&fc.self_slots);
+    emit_clauses(cx, &mut fc, p, g, fi, sg, &shared, if(untag) { String::from("g_consumed") } else { String::from("false") });
+    cx.sp.fns[sid] = fc.f
+}
+
+// ---------------------------------------------------------------- Finalize release, drop, exports, and runtime `main`
+
+fn finalize_release_and_drop(cx: &mut FullCtx, p: &Program, g: &FullProg) {
+    when(cx.uses_release) {
+        let sid = cx.release_fn;
+        let sf = replace(&mut cx.sp.fns[sid], new_sfn(0, NO, String::new(), STy::Void));
+        let (pc, pe) = (sf.params[0], sf.params[1]);
+        let mut fc = FnCtx {
+            f: sf, cur_bb: 0, dead_bb: false, unwind_bb: SNO, top_bb: 0, ret_bb: SNO,
+            env_p: pe, out_p: pc, g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0,
+            self_param_lays: Vec::new(), self_cap_fields: Vec::new(), self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+        };
+        let (mut by_fn, mut keys): (HashMap<usize, Vec<usize>>, Vec<usize>) = (HashMap::new(), Vec::new());
+        for_n(g.rel.owned_list.len()) { k =>
+            let (fun, j) = g.rel.owned_list[k];
+            when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] }) {
+                when(not(HashMap::contains_key(&by_fn, &fun))) { Vec::push(&mut keys, fun) };
+                HashMap::push_at(&mut by_fn, fun, j)
+            }
+        };
+        for_n(keys.len()) { k =>
+            let fun = keys[k]; let (cf, _, _) = caps_of(&sig_caps(p, fun));
+            when(HashMap::get(&by_fn, &fun)) { js =>
+                let fsid = cx.core_to_sfn[fun];
+                let fp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(fsid));
+                let eq = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, pc, fp));
+                let (tb, nb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(eq, tb, empty(), nb, empty());
+                fc.cur_bb = tb;
+                for_n(js.len()) { zi => let j = js[zi]; when(j < cf.len()) {
+                    let kp = ptr_off(&mut fc, pe, cf[j].0);
+                    let (kc, ke) = ld_clo(&mut fc, kp);
+                    let _ = call_sfn(&mut fc, sid, STy::Void, &Vec::from_array([kc, ke])); ()
+                } };
+                fc.f.blocks[fc.cur_bb].term = STerm::Br(nb, empty()); fc.cur_bb = nb
+            }
+        };
+        let _ = call_ext(cx, &mut fc, "glo3_env_release", STy::I8, &Vec::from_array([pe]));
+        fc.f.blocks[fc.cur_bb].term = STerm::Ret(SNO);
+        cx.sp.fns[sid] = fc.f
+    };
+    when(cx.uses_drop) {
+        let sid = cx.drop_fn;
+        let sf = replace(&mut cx.sp.fns[sid], new_sfn(0, NO, String::new(), STy::I32));
+        let (pc, pe) = (sf.params[0], sf.params[1]);
+        let mut fc = FnCtx {
+            f: sf, cur_bb: 0, dead_bb: false, unwind_bb: SNO, top_bb: 0, ret_bb: SNO,
+            env_p: pe, out_p: pc, g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0,
+            self_param_lays: Vec::new(), self_cap_fields: Vec::new(), self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+        };
+        for_n(p.drops.len()) { k =>
+            let (fun, d) = p.drops[k];
+            when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] != SNO }) {
+                let (cf, _, _) = caps_of(&sig_caps(p, fun));
+                let fp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(cx.core_to_sfn[fun]));
+                let eq = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, pc, fp));
+                let (tb, nb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(eq, tb, empty(), nb, empty());
+                fc.cur_bb = tb;
+                let u = alloc_buf(&mut fc, 1, 1);
+                let mut cargs = Vec::from_array([k_ptr0(&mut fc), u]);
+                for_n(cf.len()) { j => Vec::push(&mut cargs, ptr_off(&mut fc, pe, cf[j].0)) };
+                let st = call_sfn(&mut fc, cx.core_to_sfn[d], STy::I32, &cargs);
+                let _ = call_ext(cx, &mut fc, "glo3_env_release", STy::I8, &Vec::from_array([pe]));
+                fc.f.blocks[fc.cur_bb].term = STerm::Ret(st);
+                fc.cur_bb = nb
+            }
+        };
+        let ei = coerce(&mut fc, pe, STy::I64, false);
+        let k8 = k_i64(&mut fc, 8i64);
+        let b8 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ei, k8));
+        let k0 = k_i64(&mut fc, 0i64);
+        let is0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, b8, k0));
+        let (b_ret0, b_heap) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is0, b_ret0, empty(), b_heap, empty());
+        fc.cur_bb = b_ret0; let z = k_i32(&mut fc, 0i64); fc.f.blocks[b_ret0].term = STerm::Ret(z);
+        fc.cur_bb = b_heap;
+        if(g.rel.on) {
+            let rsid = ensure_release_stub(cx);
+            let km8 = k_i64(&mut fc, -8i64); let pm8 = ptr_add_v(&mut fc, pe, km8);
+            let w = ld_i64(&mut fc, pm8);
+            let k1 = k_i64(&mut fc, 1i64);
+            let is1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, w, k1));
+            let (b_f, b_r) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is1, b_f, empty(), b_r, empty());
+            fc.cur_bb = b_f;
+            let cc0 = call_ext(cx, &mut fc, "glo3_cancel_callable", STy::I8, &Vec::from_array([pe]));
+            let cc = coerce(&mut fc, cc0, STy::I32, false);
+            fc.f.blocks[fc.cur_bb].term = STerm::Ret(cc);
+            fc.cur_bb = b_r;
+            let _ = call_sfn(&mut fc, rsid, STy::Void, &Vec::from_array([pc, pe]));
+            let z2 = k_i32(&mut fc, 0i64); fc.f.blocks[fc.cur_bb].term = STerm::Ret(z2)
+        } else {
+            let gu0 = call_ext(cx, &mut fc, "glo3_give_up", STy::I8, &Vec::from_array([pe]));
+            let gu = coerce(&mut fc, gu0, STy::I32, false);
+            fc.f.blocks[fc.cur_bb].term = STerm::Ret(gu)
+        };
+        cx.sp.fns[sid] = fc.f
+    }
+}
+
+fn c_export_sty(k: i128) -> STy {
+    if(k == 0i128) { STy::Void } else if(k == 1000i128) { STy::F64 } else if(k == 1001i128) { STy::F32 }
+    else if(k == 2000i128) { STy::Ptr } else { int_sty_b((abs_i128(k) as usize) / 8) }
+}
+
+fn emit_c_export_wrapper(cx: &mut FullCtx, p: &Program, exp: &CExport) / {FullErr} {
+    let sg = match(sig_of(p, exp.fn_id)) { Some(x) => x, None => fail_full(str_cat(("ssa::full: export ", &exp.sym, " has no sig"))) };
+    let target_sid = ensure_core_sfn(cx, p, exp.fn_id, false);
+    let rty = c_export_sty(exp.ret_kind);
+    let eps = laids_vec(p, sg.params);
+    let sid = cx.sp.fns.len();
+    let mut sf = new_sfn(sid, NO, clone(&exp.sym), rty);
+    sf.export_kind = EXP_C; sf.export_sym = clone(&exp.sym); sf.is_pub = exp.is_pub;
+    let b0 = sfn_block(&mut sf);
+    let pvals = map_n(eps.len()) { i => let pv = sfn_block_param(&mut sf, b0, c_export_sty(exp.param_kinds[i])); Vec::push(&mut sf.params, pv); pv };
+    let mut fc = FnCtx {
+        f: sf, cur_bb: b0, dead_bb: false, unwind_bb: SNO, top_bb: b0, ret_bb: SNO, env_p: SNO, out_p: SNO,
+        g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
+        self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+    };
+    when(not(cx.raw_exports)) {
+        let hat = ensure_handlers_at_fn(cx);
+        let hfp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(hat));
+        call_ext_v(cx, &mut fc, "glo3_handlers_from", &Vec::from_array([hfp]));
+        let np = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(cx.names_static));
+        let bp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(cx.boxes_static));
+        let nl = k_i64(&mut fc, cx.names_len as i64); let bl = k_i64(&mut fc, cx.boxes_len as i64);
+        call_ext_v(cx, &mut fc, "glo3_enter", &Vec::from_array([np, nl, bp, bl]))
+    };
+    let mut cargs = Vec::with_capacity(2 + eps.len());
+    let p0 = k_ptr0(&mut fc); Vec::push(&mut cargs, p0);
+    let rv = alloc_buf(&mut fc, if(sg.ret.size > 16) { sg.ret.size } else { 16 }, 16);
+    zero_mem(cx, &mut fc, rv, if(sg.ret.size > 16) { sg.ret.size } else { 16 });
+    Vec::push(&mut cargs, rv);
+    for_n(eps.len()) { i =>
+        let sz = if(eps[i].size > 16) { eps[i].size } else { 16 };
+        let pb = alloc_buf(&mut fc, sz, 16); zero_mem(cx, &mut fc, pb, sz);
+        let pt = fc.f.val_tys[pvals[i]];
+        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(pb, pvals[i], sty_bytes(pt)));
+        Vec::push(&mut cargs, pb)
+    };
+    let st = call_sfn(&mut fc, target_sid, STy::I32, &cargs);
+    let st1 = coerce(&mut fc, st, STy::I1, false);
+    let (bad_bb, ok_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(st1, bad_bb, empty(), ok_bb, empty());
+    fc.cur_bb = bad_bb;
+    call_ext_v(cx, &mut fc, if(cx.raw_exports) { "glo3_wrong" } else { "glo3_export_unwound" }, &Vec::new());
+    fc.f.blocks[bad_bb].term = STerm::Unreachable;
+    fc.cur_bb = ok_bb;
+    when(not(cx.raw_exports)) { call_ext_v(cx, &mut fc, "glo3_flush", &Vec::new()) };
+    if(rty is STy::Void) { fc.f.blocks[fc.cur_bb].term = STerm::Ret(SNO) }
+    else { let out = sfn_emit(&mut fc.f, fc.cur_bb, rty, SOp::Load(rv, sty_bytes(rty))); fc.f.blocks[fc.cur_bb].term = STerm::Ret(out) };
+    Vec::push(&mut cx.sp.fns, fc.f)
+}
+
+fn emit_runtime_main(cx: &mut FullCtx, p: &Program, entry_fi: usize, sg: Sig) {
+    let entry_sfn = ensure_core_sfn(cx, p, entry_fi, false);
+    let hat_sfn = ensure_handlers_at_fn(cx);
+    let main_desc = ensure_desc_static(cx, p, sg.ret.lay);
+
+    // 1. `glo3_entry() -> void`
+    let esid = cx.sp.fns.len();
+    let mut ef = new_sfn(esid, NO, String::from("glo3_entry"), STy::Void);
+    let eb0 = sfn_block(&mut ef);
+    let mut efc = FnCtx {
+        f: ef, cur_bb: eb0, dead_bb: false, unwind_bb: SNO, top_bb: eb0, ret_bb: SNO, env_p: SNO, out_p: SNO,
+        g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
+        self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+    };
+    let sz = k_i64(&mut efc, max1(sg.ret.size) as i64);
+    let al = k_i64(&mut efc, max1(sg.ret.align) as i64);
+    let v = call_ext(cx, &mut efc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al]));
+    let mr = sfn_emit(&mut efc.f, efc.cur_bb, STy::Ptr, SOp::GlobalAddr(cx.main_res_glob));
+    st_ptr(&mut efc, mr, v);
+    let p0 = k_ptr0(&mut efc);
+    let st = call_sfn(&mut efc, entry_sfn, STy::I32, &Vec::from_array([p0, v]));
+    emit_wrong_if(cx, &mut efc, st);
+    let dp = sfn_emit(&mut efc.f, efc.cur_bb, STy::Ptr, SOp::StaticAddr(main_desc));
+    call_ext_v(cx, &mut efc, "glo3_result", &Vec::from_array([v, dp]));
+    efc.f.blocks[efc.cur_bb].term = STerm::Ret(SNO);
+    Vec::push(&mut cx.sp.fns, efc.f);
+
+    // 2. `export fn @main(argc: i32, argv: ptr) -> i32`
+    let msid = cx.sp.fns.len();
+    let mut mf = new_sfn(msid, NO, String::from("main"), STy::I32);
+    mf.export_kind = EXP_C; mf.export_sym = String::from("main"); mf.is_pub = true;
+    let mb0 = sfn_block(&mut mf);
+    let argc = sfn_block_param(&mut mf, mb0, STy::I32); Vec::push(&mut mf.params, argc);
+    let argv = sfn_block_param(&mut mf, mb0, STy::Ptr); Vec::push(&mut mf.params, argv);
+    let mut mfc = FnCtx {
+        f: mf, cur_bb: mb0, dead_bb: false, unwind_bb: SNO, top_bb: mb0, ret_bb: SNO, env_p: SNO, out_p: SNO,
+        g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
+        self_slots: Vec::new(), self_untag: false, inline_stack: Vec::new()
+    };
+    let hfp = sfn_emit(&mut mfc.f, mfc.cur_bb, STy::Ptr, SOp::FnAddr(hat_sfn));
+    call_ext_v(cx, &mut mfc, "glo3_handlers_from", &Vec::from_array([hfp]));
+    let np = sfn_emit(&mut mfc.f, mfc.cur_bb, STy::Ptr, SOp::StaticAddr(cx.names_static));
+    let bp = sfn_emit(&mut mfc.f, mfc.cur_bb, STy::Ptr, SOp::StaticAddr(cx.boxes_static));
+    let efp = sfn_emit(&mut mfc.f, mfc.cur_bb, STy::Ptr, SOp::FnAddr(esid));
+    let argc64 = coerce(&mut mfc, argc, STy::I64, true);
+    let nl = k_i64(&mut mfc, cx.names_len as i64); let bl = k_i64(&mut mfc, cx.boxes_len as i64);
+    let r = call_ext(cx, &mut mfc, "glo3_start", STy::I32, &Vec::from_array([np, nl, bp, bl, efp, argc64, argv]));
+    mfc.f.blocks[mfc.cur_bb].term = STerm::Ret(r);
+    Vec::push(&mut cx.sp.fns, mfc.f);
+    cx.sp.has_main = true; cx.sp.main_fn = msid; cx.sp.raw_main = true
+}
+
+// ---------------------------------------------------------------- Top-level entry point
+
+pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool) -> Result<SProg, String> {
+    let esc = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+    let (rel, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+    let empty_eff = Effects { resumed_at: HashMap::new(), arity: HashMap::new(), resumptions: crate::stage2::native::analysis::bm2_new(0) };
+    let g = FullProg {
+        esc: esc,
+        effects: replace(&mut pm.effects, empty_eff),
+        direct: replace(&mut pm.dr.direct, HashMap::new()),
+        direct_takes: replace(&mut pm.dr.takes, HashMap::new()),
+        top: replace(&mut pm.top_s.map, HashMap::new()),
+        cyclic: copy_vec(&pm.cyclic), named: copy_vec(&pm.named), labels: copy_vec(&pm.labels),
+        rel: rel, int8: pm.int8, unit: pm.unit
+    };
+    let mut sp = new_sprog();
+    sp.has_tls = true;
+    let main_glob = if(not(lib_mode) and { pm.has_main }) {
+        let gid = sp.globals.len();
+        Vec::push(&mut sp.globals, SGlobal { name: String::from("glo3_main_result"), size: 8, is_global: true });
+        gid
+    } else { SNO };
+    let mut cx = FullCtx {
+        sp: sp,
+        core_to_sfn: Vec::filled(p.fns.len(), SNO),
+        todo_fns: Vec::new(),
+        addr_fns: Vec::filled(p.fns.len(), false),
+        addr_list: Vec::new(),
+        ext_map: HashMap::new(),
+        desc_static: Vec::filled(p.lays.len(), SNO),
+        core_static: Vec::with_capacity(p.statics.len()),
+        box_by_text: copy_vec(&pm.box_by_text),
+        names_static: 0, names_len: pm.names.len(),
+        boxes_static: 0, boxes_len: pm.boxes.len(),
+        main_res_glob: main_glob,
+        handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO,
+        release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
+        uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false),
+        raw_exports: raw_exports
+    };
+    cx.names_static = add_static_bytes(&mut cx, &pm.names);
+    cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
+    for_n(p.statics.len()) { k =>
+        let ssp = p.statics[k];
+        let bs = map_n(ssp.len) { j => p.nums[ssp.start + j] };
+        let sid = add_static_bytes(&mut cx, &bs);
+        Vec::push(&mut cx.core_static, sid)
+    };
+
+    let mut err = String::new();
+    handle {
+        when(not(lib_mode) and { pm.has_main } and { pm.entry != NO }) {
+            when(sig_of(p, pm.entry)) { sg => emit_runtime_main(&mut cx, p, pm.entry, sg) }
+        };
+        for_n(p.exports.len()) { k =>
+            when(p.exports[k].export_kind == EXP_C) { emit_c_export_wrapper(&mut cx, p, &p.exports[k]) }
+        };
+        let mut fix_done = false;
+        while({ not(fix_done) }) {
+            while({ cx.todo_fns.len() > 0 }) {
+                when(Vec::pop(&mut cx.todo_fns)) { fi =>
+                    when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg => emit_core_fn(&mut cx, p, &g, fi, sg) } }
+                }
+            };
+            let mut added = false;
+            when(cx.uses_drop and { p.drops.len() > 0 }) {
+                for_n(cx.addr_list.len()) { ai =>
+                    let d = drop_of(p, cx.addr_list[ai]);
+                    when(d != NO and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] == SNO }) {
+                        let _ = ensure_core_sfn(&mut cx, p, d, false); added = true
+                    }
+                }
+            };
+            when(not(added)) { fix_done = true }
+        };
+        finalize_release_and_drop(&mut cx, p, &g)
+    }() {
+        _ => (),
+        fail_full(msg) => err = msg
+    };
+    if(not(err.is_empty())) { Err(err) } else { Ok(cx.sp) }
+}

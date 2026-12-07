@@ -1,4 +1,3 @@
-
 enum Result<T, E> { Ok(T), Err(E) }
 
 // Truth is success. `Option<T>` is `Result<T, ()>` and `Bool` is `Option<()>`.
@@ -57,10 +56,10 @@ fn branch_bool(cond: fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool) -> Bool {
 // still there to be used. The body runs in an environment of its own (`E`),
 // and performs what `if` does.
 fn if<'e, E, C, A, X, B, F, e: EffectRow>(condition: C, body: F) -> Result<B, F> / {| e}
-where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
-      E: Environment<'e>, F: RunsIn<E, (A,), Output = B, Effects = {| e}>, F: Use<[1, 1]>, A: Use<[1, 1]>, B: Use<[1, 1]>
+where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>, E: Environment<'e>,
+    F: RunsIn<E, (A,), Output = B, Effects = {| e}>, F: Use<[1, 1]>, A: Use<[1, 1]>, B: Use<[1, 1]>
 {
-    match(into_branch(condition, fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
+    match(to_result(condition)) {
         Ok(found) => Ok(body(found)),
         Err(_) => Err(body)
     }
@@ -72,10 +71,10 @@ where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
 // too, so the fallback runs in its place, over what it captured.
 infixr 1 else
 fn else<'e, E, C, B, X, G, e: EffectRow>(value: C, fallback: G) -> B / {| e}
-where C: IntoBranch<B, X, Result<B, X>>, C: Use<[1, 1]>,
-      E: Environment<'e>, G: RunsIn<E, (X,), Output = B, Effects = {| e}>, X: Use<[1, 1]>, B: Use<[1, 1]>
+where C: IntoBranch<B, X, Result<B, X>>, C: Use<[1, 1]>, E: Environment<'e>,
+    G: RunsIn<E, (X,), Output = B, Effects = {| e}>, X: Use<[1, 1]>, B: Use<[1, 1]>
 {
-    match(into_branch(value, fn(b: B) -> Result<B, X> { Ok(b) }, fn(x: X) -> Result<B, X> { Err(x) })) {
+    match(to_result(value)) {
         Ok(result) => result,
         Err(failure) => tail fallback(failure)
     }
@@ -95,12 +94,12 @@ fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
 // That of `and` is given what the left one found, as the body of an `if` is.
 infixl 3 and
 fn and<C, D, A, X, B, F, e: EffectRow>(left: C, right: F) -> Result<B, X> / {| e}
-where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
-      D: IntoBranch<B, X, Result<B, X>>, D: Use<[1, 1]>,
-      F: Fn<(A,), Output = D, Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>, X: Use<[1, 1]>, B: Use<[1, 1]>
+where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>, D: IntoBranch<B, X, Result<B, X>>,
+    D: Use<[1, 1]>, F: Fn<(A,), Output = D, Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>,
+    X: Use<[1, 1]>, B: Use<[1, 1]>
 {
-    match(into_branch(left, fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
-        Ok(found) => into_branch(right(found), fn(b: B) -> Result<B, X> { Ok(b) }, fn(x: X) -> Result<B, X> { Err(x) }),
+    match(to_result(left)) {
+        Ok(found) => to_result(right(found)),
         Err(error) => Err(error)
     }
 }
@@ -111,29 +110,33 @@ where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
 // over what the first body captured.
 infixl 2 or
 fn or<'e, E, C, D, A, X, Y, G, e: EffectRow>(left: C, right: G) -> Result<A, Y> / {| e}
-where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
-      D: IntoBranch<A, Y, Result<A, Y>>, D: Use<[1, 1]>,
-      E: Environment<'e>, G: RunsIn<E, (X,), Output = D, Effects = {| e}>, X: Use<[1, 1]>, A: Use<[1, 1]>, Y: Use<[1, 1]>
+where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>, D: IntoBranch<A, Y, Result<A, Y>>,
+    D: Use<[1, 1]>, E: Environment<'e>, G: RunsIn<E, (X,), Output = D, Effects = {| e}>,
+    X: Use<[1, 1]>, A: Use<[1, 1]>, Y: Use<[1, 1]>
 {
-    match(into_branch(left, fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
+    match(to_result(left)) {
         Ok(value) => Ok(value),
-        Err(failure) => into_branch(right(failure), fn(a: A) -> Result<A, Y> { Ok(a) }, fn(y: Y) -> Result<A, Y> { Err(y) })
+        Err(failure) => to_result(right(failure))
     }
 }
 
 prefix 8 not
 fn not<C, A, X>(value: C) -> Result<X, A>
 where C: IntoBranch<A, X, Result<X, A>>, C: Use<[1, 1]>, A: Use<[1, 1]>, X: Use<[1, 1]> {
-    into_branch(value, fn(payload: A) -> Result<X, A> { Err(payload) }, fn(payload: X) -> Result<X, A> { Ok(payload) })
+    into_branch(
+        value,
+        fn(payload: A) -> Result<X, A> { Err(payload) },
+        fn(payload: X) -> Result<X, A> { Ok(payload) }
+    )
 }
 
 // Run `body` when `condition` succeeds (a `Bool`, `Option`, `Result`, `is`,
 // or any `IntoBranch`), handing it what succeeded, and give `()` either way.
 fn when<C, A, X, F, e: EffectRow>(condition: C, body: F) -> () / {| e}
-where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>,
-      F: Fn<(A,), Output = (), Effects = {| e}>, F: Use<[0, 1]>, A: Use<[1, 1]>
+where C: IntoBranch<A, X, Result<A, X>>, C: Use<[1, 1]>, F: Fn<(A,), Output = (), Effects = {| e}>,
+    F: Use<[0, 1]>, A: Use<[1, 1]>
 {
-    match(into_branch(condition, fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
+    match(to_result(condition)) {
         Ok(found) => body(found),
         Err(_) => ()
     }
@@ -151,4 +154,3 @@ fn opt_both<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
         None => discard(b); None
     }
 }
-

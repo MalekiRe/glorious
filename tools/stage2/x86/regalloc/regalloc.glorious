@@ -17,7 +17,7 @@ use crate::stage2::x86::enc::{
     XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14
 };
 
-pub enum Loc { Reg(u8), Xmm(u8), Spill(i32) }
+pub enum Loc { Reg(u8), Xmm(u8), Spill(i32), FrameAddr(i32), Imm(i64), FnAddr(usize), StaticAddr(usize), GlobalAddr(usize) }
 impl Use<[0, *]> for Loc {}
 
 pub fn loc_eq(a: Loc, b: Loc) -> Bool {
@@ -25,6 +25,11 @@ pub fn loc_eq(a: Loc, b: Loc) -> Bool {
         (Loc::Reg(x), Loc::Reg(y)) => x == y,
         (Loc::Xmm(x), Loc::Xmm(y)) => x == y,
         (Loc::Spill(x), Loc::Spill(y)) => x == y,
+        (Loc::FrameAddr(x), Loc::FrameAddr(y)) => x == y,
+        (Loc::Imm(x), Loc::Imm(y)) => x == y,
+        (Loc::FnAddr(x), Loc::FnAddr(y)) => x == y,
+        (Loc::StaticAddr(x), Loc::StaticAddr(y)) => x == y,
+        (Loc::GlobalAddr(x), Loc::GlobalAddr(y)) => x == y,
         _ => false
     }
 }
@@ -99,6 +104,10 @@ fn for_each_op_use(f: &SFn, op: SOp, visit: fn(usize)) {
         SOp::Memcpy(a, b, c) => visit(a); visit(b); visit(c),
         SOp::Realloc(a, b, c) => visit(a); visit(b); visit(c),
         SOp::MemDiffer(a, b, c) => visit(a); visit(b); visit(c),
+        SOp::AtomicLoad(p, _) => visit(p),
+        SOp::AtomicStore(p, v, _) => visit(p); visit(v),
+        SOp::AtomicCas(p, e, x, _) => visit(p); visit(e); visit(x),
+        SOp::AtomicRmw(op, p, v, _) => visit(op); visit(p); visit(v),
         SOp::Call(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
         SOp::CallExt(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
         SOp::CallInd(fp, sp) => visit(fp); for_n(sp.len) { i => visit(f.args[sp.start + i]) },
@@ -159,6 +168,11 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     let mut iv_s = Vec::filled(nv, SNO);
     let mut iv_e = Vec::filled(nv, 0usize);
     let mut used = Vec::filled(nv, false);
+    // Rematerializable values (NEVER occupy a register or spill slot!):
+    //   1 = FrameAddr, 2 = Imm, 3 = FnAddr, 4 = StaticAddr, 5 = GlobalAddr
+    let mut remat_kind = Vec::filled(nv, 0u8);
+    let mut remat_buf = Vec::filled(nv, SNO);
+    let mut remat_off = Vec::filled(nv, 0i64);
     let mut pos = 0usize;
 
     for_n(nl) { ri =>
@@ -175,6 +189,28 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
             let inst = f.insts[f.blocks[bi].insts[k]];
             when(not(inst.dead)) {
                 let p = pos;
+                when(inst.res != SNO and { inst.res < nv } and { not(is_fp_ty(f.val_tys[inst.res])) }) {
+                    match(inst.op) {
+                        SOp::StackAddr(bid) =>
+                            when(bid < f.frame_bufs.len()) { remat_kind[inst.res] = 1u8; remat_buf[inst.res] = bid; remat_off[inst.res] = 0i64 },
+                        SOp::ConstInt(n) =>
+                            remat_kind[inst.res] = 2u8; remat_off[inst.res] = n,
+                        SOp::FnAddr(fi) =>
+                            remat_kind[inst.res] = 3u8; remat_buf[inst.res] = fi,
+                        SOp::StaticAddr(si) =>
+                            remat_kind[inst.res] = 4u8; remat_buf[inst.res] = si,
+                        SOp::GlobalAddr(gi) =>
+                            remat_kind[inst.res] = 5u8; remat_buf[inst.res] = gi,
+                        SOp::PtrAdd(pv, ov) =>
+                            when(pv < nv and { ov < nv } and { remat_kind[pv] == 1u8 } and { remat_kind[ov] == 2u8 } and { remat_off[ov] >= 0i64 } and { remat_off[ov] <= 1048576i64 }) {
+                                let noff = remat_off[pv] + remat_off[ov];
+                                when(noff <= 1048576i64) {
+                                    remat_kind[inst.res] = 1u8; remat_buf[inst.res] = remat_buf[pv]; remat_off[inst.res] = noff
+                                }
+                            },
+                        _ => ()
+                    }
+                };
                 for_each_op_use(f, inst.op) { u =>
                     when(u < nv) {
                         when(not(bs_get(&def_b, base, u))) { bs_set(&mut use_b, base, u) };
@@ -279,8 +315,8 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     let caller_pool = [RDI, RSI, R8, R9, R10];
     let xmm_pool = [XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14];
 
-    // --- GPR Linear Scan ---
-    let mut gpr_vs = filter_map_n(nv) { v => some_if(used[v] and { not(is_fp_ty(f.val_tys[v])) }, v) };
+    // --- GPR Linear Scan (skips rematerialized FrameAddr & Imm values!) ---
+    let mut gpr_vs = filter_map_n(nv) { v => some_if(used[v] and { remat_kind[v] == 0u8 } and { not(is_fp_ty(f.val_tys[v])) }, v) };
     sort_by_start(&mut gpr_vs, &iv_s, &iv_e);
     let mut g_active: Vec<(usize, u8)> = Vec::new(); // (val_id, reg)
     let mut g_reg_busy = Vec::filled(16, false);
@@ -384,13 +420,31 @@ pub fn allocate_regs(f: &SFn) -> RegPlan {
     let k_saved = saved_gprs.len();
     for_n(nv) { v => when(spill_idx[v] != SNO) { locs[v] = Loc::Spill(0i32 - ((k_saved + 1 + spill_idx[v]) * 8) as i32) } };
 
+    // Also track which `frame_bufs` are still live after `stack2reg` + `dce`!
+    let mut live_buf = Vec::filled(f.frame_bufs.len(), false);
+    for_n(nl) { ri =>
+        let bi = rpo[ri];
+        for_n(f.blocks[bi].insts.len()) { k =>
+            let inst = f.insts[f.blocks[bi].insts[k]];
+            when(not(inst.dead)) { match(inst.op) { SOp::StackAddr(bid) => when(bid < live_buf.len()) { live_buf[bid] = true }, _ => () } }
+        }
+    };
     let mut off_from_rbp = (k_saved + n_spills) * 8;
     let mut buf_disps: Vec<i32> = Vec::with_capacity(f.frame_bufs.len());
     for_n(f.frame_bufs.len()) { i =>
-        let fb = f.frame_bufs[i];
-        let al = if(fb.align > 8) { fb.align } else { 8 };
-        off_from_rbp = ((off_from_rbp + fb.size + al - 1) / al) * al;
-        Vec::push(&mut buf_disps, 0i32 - (off_from_rbp as i32))
+        if(live_buf[i]) {
+            let fb = f.frame_bufs[i];
+            let al = if(fb.align > 8) { fb.align } else { 8 };
+            off_from_rbp = ((off_from_rbp + fb.size + al - 1) / al) * al;
+            Vec::push(&mut buf_disps, 0i32 - (off_from_rbp as i32))
+        } else { Vec::push(&mut buf_disps, 0i32) }
+    };
+    for_n(nv) { v =>
+        if(remat_kind[v] == 1u8) { locs[v] = Loc::FrameAddr(buf_disps[remat_buf[v]] + (remat_off[v] as i32)) }
+        else if(remat_kind[v] == 2u8) { locs[v] = Loc::Imm(remat_off[v]) }
+        else if(remat_kind[v] == 3u8) { locs[v] = Loc::FnAddr(remat_buf[v]) }
+        else if(remat_kind[v] == 4u8) { locs[v] = Loc::StaticAddr(remat_buf[v]) }
+        else when(remat_kind[v] == 5u8) { locs[v] = Loc::GlobalAddr(remat_buf[v]) }
     };
     // Ensure total frame below RBP (`k_saved*8 + local_sz`) is a multiple of 16 whenever a call or local exists!
     let mut total_below = off_from_rbp;
