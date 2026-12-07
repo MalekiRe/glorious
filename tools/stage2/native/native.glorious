@@ -1,7 +1,7 @@
 // Native binary LLVM 22 bitcode backend for Stage 2 (`docs/abi-3.md`, `vm/src/rt3.rs`):
 // runs `opt` (direct-arm lowering + Core-to-Core specialization/inlining),
 // `analysis` (escape, mutability, effects, release planning), and emits
-// structured `IrFnBody` -> binary LLVM 22 `.bc` shards (or `.ll` via `render_ll`).
+// structured `IrFnBody` -> binary LLVM 22 `.bc` shards (direct streaming, zero `libLLVM`).
 
 pub mod analysis;
 pub mod bitcode;
@@ -23,9 +23,9 @@ use crate::stage2::native::bitcode::{
     CAST_TRUNC, CAST_ZEXT, CAST_SEXT, CAST_FPTOUI, CAST_FPTOSI, CAST_UITOFP, CAST_SITOFP, CAST_FPTRUNC, CAST_FPEXT, CAST_PTRTOINT, CAST_INTTOPTR, CAST_BITCAST,
     FCMP_OEQ, FCMP_OLT, ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
     rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_SIGNEXT, PA_ZEROEXT,
-    BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
+    BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
     IrTy, IrParamAttr, pa_none, pa_bits, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body,
-    intern_ir_ty, intern_fn_attrs, add_prefix_const, lower_body_to_bc, encode_module, render_ll
+    intern_ir_ty, intern_fn_attrs, add_prefix_const, stream_fn_body, encode_module_with_bodies
 };
 use crate::stage2::native::runtime::{
     RT_SCOPES, RT_HANDLERS, RT_SCRATCH, RT_MEMCPY, RT_MEMMOVE, RT_SQRT_F64,
@@ -38,7 +38,7 @@ use crate::stage2::native::runtime::{
     RT_HANDLERS_FROM, RT_FAR, RT_FAR_BACK, RT_ARM_LEFT, RT_HANDLER_LEFT, RT_START, RT_ENTER,
     RT_EXPORT_UNWOUND, RT_HANDLERS_AT, RT_UNWIND_TO, RT_CLEAR, RT_RAISE, RT_TARGET, RT_OP,
     RT_PAYLOAD, RT_ABANDONING, RT_RUN, RT_SUSPEND, RT_NEAR, RT_COUNT,
-    rt_ov_id, rt_sat_id, expand_rt_uses, add_rt_globals, add_rt_fns, fill_rt_bodies
+    rt_ov_id, rt_sat_id, expand_rt_uses, add_rt_globals, add_rt_fns, stream_rt_bodies
 };
 
 struct IrRefs { f: Vec<usize>, desc: Vec<usize>, stat: Vec<usize>, rt: Vec<usize>, other: Vec<String> }
@@ -48,7 +48,7 @@ enum GlobalInit { Zero(IrTy), Bytes(Vec<u8>), I32s(Vec<u64>), I64s(Vec<u64>), Re
 struct ExtraGlobal { name: String, init: GlobalInit, is_const: Bool, align: usize }
 struct CDecl { name: String, vararg: Bool, ret_ty: IrTy, params: Vec<(IrTy, IrParamAttr)> }
 struct FnBlock {
-    is_fn: Bool, id: usize, name: String, sym_hash: i64, shard_key: String, comment: String,
+    is_fn: Bool, id: usize, name: String, sym_hash: i64, shard_key: String,
     cc: usize, ret_ty: IrTy, ret_attr: usize, params: Vec<(IrTy, IrParamAttr)>, fn_hint: usize,
     is_internal: Bool, pin0: Bool, has_prefix: Bool, prefix_codes: Vec<usize>, body: IrFnBody, n_insts: usize, refs: IrRefs
 }
@@ -304,7 +304,7 @@ fn copy_cases(v: &Vec<(i64, usize)>) -> Vec<(i64, usize)> { map_n(v.len()) { i =
 fn mk_block(name: String, cc: usize, ret_ty: IrTy, params: Vec<(IrTy, IrParamAttr)>, body: IrFnBody) -> FnBlock {
     let sh = h_str(1469598103934665603i64, name.as_str());
     FnBlock {
-        is_fn: false, id: 0, name: name, sym_hash: sh, shard_key: String::new(), comment: String::new(),
+        is_fn: false, id: 0, name: name, sym_hash: sh, shard_key: String::new(),
         cc: cc, ret_ty: ret_ty, ret_attr: 0, params: params, fn_hint: 0,
         is_internal: true, pin0: false, has_prefix: false, prefix_codes: Vec::new(),
         body: body, n_insts: 0, refs: empty_refs()
@@ -2983,15 +2983,15 @@ fn fn_param_attr(p: &Program, g: &Prog, fi: usize, sg: Sig, j: usize, l: Laid) -
 
 struct FnBodyOut { rty: IrTy, params: Vec<(IrTy, IrParamAttr)>, hint: usize, dps: Bool, looped: Bool, tail_called: Bool }
 
-fn function(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, fi: usize, sg: Sig, comment: String, no_dps: Bool) -> FnBlock {
+fn function(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, fi: usize, sg: Sig, no_dps: Bool) -> FnBlock {
     let (ef0, eg0, cd0) = (s.extra_fns.len(), s.extra_globals.len(), s.cdecls.len());
     let FnBodyOut { rty, params, hint, dps, looped, tail_called } = emit_function_body(s, p, g, fi, sg, no_dps);
     if(tail_called and { s.err.is_empty() }) {
         s.f.reuse = Vec::new(); s.f.reusing = false;
         Vec::truncate(&mut s.extra_fns, ef0); Vec::truncate(&mut s.extra_globals, eg0); Vec::truncate(&mut s.cdecls, cd0);
-        function(s, sc, p, g, fi, sg, comment, true)
+        function(s, sc, p, g, fi, sg, true)
     } else {
-        function_block(s, sc, p, g, fi, if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }, comment, rty, params, hint, dps, looped)
+        function_block(s, sc, p, g, fi, if(fi < p.names.len()) { clone(&p.names[fi]) } else { String::new() }, rty, params, hint, dps, looped)
     }
 }
 
@@ -3287,14 +3287,14 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     FnBodyOut { rty: ret_ty(p, sg.ret), params: ps, hint: hint, dps: dps, looped: looped, tail_called: dps and { s.f.had_tail_call } }
 }
 
-fn function_block(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, fi: usize, skey: String, comment: String, rty: IrTy, params: Vec<(IrTy, IrParamAttr)>, hint0: usize, dps: Bool, looped: Bool) -> FnBlock {
+fn function_block(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, fi: usize, skey: String, rty: IrTy, params: Vec<(IrTy, IrParamAttr)>, hint0: usize, dps: Bool, looped: Bool) -> FnBlock {
     free_reused_body(s);
     when(dps) { dest_rets_body(s) };
     let bname = if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { clone(&g.fn_syms[fi]) } else { str_cat(("f", fi)) };
     let body = replace(&mut s.f.body, new_ir_fn_body());
     let mut blk = mk_block(bname, CC_FAST, rty, params, body);
     blk.is_fn = true; blk.id = fi; when(fi < g.fn_h.len()) { blk.sym_hash = g.fn_h[fi] };
-    blk.shard_key = skey; blk.comment = comment; blk.has_prefix = g.asks_names;
+    blk.shard_key = skey; blk.has_prefix = g.asks_names;
     when(g.asks_names) { blk.prefix_codes = codes_of(if(fi < p.names.len()) { p.names[fi].as_str() } else { "" }) };
     collect_refs(sc, g, &mut blk);
     let extra_hint = looped and { hint0 == 0 } and { not(any_of(blk.refs.f.len()) { i => blk.refs.f[i] == fi }) };
@@ -3468,9 +3468,7 @@ fn merge_wave_out(dst: &mut WaveOut, src: WaveOut) {
 
 fn emit_wave_fn(s: &mut St, sc: &mut ScanState, p: &Program, g: &Prog, blocks: &mut Vec<FnBlock>, epos: &mut usize, fi: usize) {
     when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg =>
-        let fsym = if(fi < g.fn_syms.len() and { not(g.fn_syms[fi].is_empty()) }) { g.fn_syms[fi].as_str() } else { "" };
-        let hdr = str_cat(("; @", fsym, ": ", if(fi < p.names.len()) { p.names[fi].as_str() } else { "" }));
-        Vec::push(blocks, function(s, sc, p, g, fi, sg, hdr, false));
+        Vec::push(blocks, function(s, sc, p, g, fi, sg, false));
         when(not(s.err.is_empty())) { let lbl = fn_label(p, fi); s.err = str_cat((&s.err, " (in `", &lbl, "`)")) }
     } };
     drain_extra_fns(s, sc, g, epos)
@@ -3619,20 +3617,15 @@ fn add_extra_global(m: &mut BcMod, eg: &ExtraGlobal, linkage: usize, rel_tab_out
     }
 }
 
-fn add_blk_to_mod(m: &mut BcMod, b: &FnBlock, is_proto: Bool, linkage: usize, with_comment: Bool) -> usize {
+fn add_blk_to_mod(m: &mut BcMod, b: &FnBlock, is_proto: Bool, linkage: usize) -> usize {
     let rt = intern_ir_ty(m, b.ret_ty);
     let ps = map_n(b.params.len()) { j => intern_ir_ty(m, b.params[j].0) };
     let fty = ty_fn(m, false, rt, ps);
     let aid = intern_fn_attrs(m, if(is_proto) { 0 } else { b.fn_hint }, b.ret_attr, &b.params);
-    add_fn(m, BcFn {
-        name: clone(&b.name), fn_ty: fty, ret_ty: rt, n_params: b.params.len(), cc: b.cc,
-        is_proto: is_proto, linkage: linkage, attr_id: aid, prefix_const: BC_NONE,
-        n_blocks: 0, consts: Vec::new(), insts: Vec::new(),
-        comment: if(with_comment) { clone(&b.comment) } else { String::new() }
-    })
+    add_fn(m, BcFn { name: clone(&b.name), fn_ty: fty, ret_ty: rt, n_params: b.params.len(), cc: b.cc, is_proto: is_proto, linkage: linkage, attr_id: aid, prefix_const: BC_NONE })
 }
 
-fn build_one_shard_mod(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, sd: &ShardData) -> BcMod {
+fn build_one_shard_bc(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, sd: &ShardData) -> Vec<u8> {
     let (n_fns, n_desc, n_stat, n_ng, n_cd) = (sd.blocks.len(), p.lays.len(), p.statics.len(), sd.named_g.len(), sd.cdecls.len());
     let mut my = if(sd.sharded) { copy_vec(&sd.shard_blocks[si]) } else { map_n(n_fns) { k => k } };
     when(sd.sharded) { sort_by_block(&mut my, &sd.blocks) };
@@ -3689,15 +3682,16 @@ fn build_one_shard_mod(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &V
         let cd = &sd.cdecls[k]; let rt = intern_ir_ty(&mut m, cd.ret_ty);
         let ps = map_n(cd.params.len()) { j => intern_ir_ty(&mut m, cd.params[j].0) };
         let (fty, aid) = (ty_fn(&mut m, cd.vararg, rt, ps), intern_fn_attrs(&mut m, 0, 0, &cd.params));
-        let fi = add_fn(&mut m, BcFn { name: clone(&cd.name), fn_ty: fty, ret_ty: rt, n_params: cd.params.len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid, prefix_const: BC_NONE, n_blocks: 0, consts: Vec::new(), insts: Vec::new(), comment: String::new() });
+        let fi = add_fn(&mut m, BcFn { name: clone(&cd.name), fn_ty: fty, ret_ty: rt, n_params: cd.params.len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid, prefix_const: BC_NONE });
         HashMap::insert(&mut named_fn_vid, clone(&cd.name), n_globals + fi); ()
     } };
-    for_n(protos.len()) { k => let (pk, b) = (protos[k], &sd.blocks[protos[k]]); let mfi = if(sd.pure_leaf[pk]) { add_blk_to_mod(&mut m, b, false, LINK_AVAIL_EXT, false) } else { add_blk_to_mod(&mut m, b, true, LINK_EXTERNAL, false) }; blk_mfi[pk] = mfi; when(not(b.is_fn)) { HashMap::insert(&mut named_fn_vid, clone(&b.name), n_globals + mfi); () } };
-    for_n(my.len()) { k => let (bk, b) = (my[k], &sd.blocks[my[k]]); let lk = if(b.is_internal and { not(sd.sharded and { sd.ext_ref[bk] }) }) { LINK_INTERNAL } else { LINK_EXTERNAL }; let mfi = add_blk_to_mod(&mut m, b, false, lk, not(sd.sharded)); blk_mfi[bk] = mfi; when(not(b.is_fn)) { HashMap::insert(&mut named_fn_vid, clone(&b.name), n_globals + mfi); () } };
-    let main_mfi = if(si == 0 and { sd.has_main }) {
+    for_n(protos.len()) { k => let (pk, b) = (protos[k], &sd.blocks[protos[k]]); let mfi = if(sd.pure_leaf[pk]) { add_blk_to_mod(&mut m, b, false, LINK_AVAIL_EXT) } else { add_blk_to_mod(&mut m, b, true, LINK_EXTERNAL) }; blk_mfi[pk] = mfi; when(not(b.is_fn)) { HashMap::insert(&mut named_fn_vid, clone(&b.name), n_globals + mfi); () } };
+    for_n(my.len()) { k => let (bk, b) = (my[k], &sd.blocks[my[k]]); let lk = if(b.is_internal and { not(sd.sharded and { sd.ext_ref[bk] }) }) { LINK_INTERNAL } else { LINK_EXTERNAL }; let mfi = add_blk_to_mod(&mut m, b, false, lk); blk_mfi[bk] = mfi; when(not(b.is_fn)) { HashMap::insert(&mut named_fn_vid, clone(&b.name), n_globals + mfi); () } };
+    let has_main_fn = si == 0 and { sd.has_main };
+    when(has_main_fn) {
         let (ti32, tp) = (m.ty_i32, m.ty_ptr); let fty = ty_fn(&mut m, false, ti32, Vec::from_array([ti32, tp]));
-        add_fn(&mut m, BcFn { name: String::from("main"), fn_ty: fty, ret_ty: ti32, n_params: 2, cc: CC_C, is_proto: false, linkage: LINK_EXTERNAL, attr_id: 0, prefix_const: BC_NONE, n_blocks: 0, consts: Vec::new(), insts: Vec::new(), comment: String::new() })
-    } else { BC_NONE };
+        let _ = add_fn(&mut m, BcFn { name: String::from("main"), fn_ty: fty, ret_ty: ti32, n_params: 2, cc: CC_C, is_proto: false, linkage: LINK_EXTERNAL, attr_id: 0, prefix_const: BC_NONE }); ()
+    };
     let n_gv_fn = n_globals + m.fns.len();
     when(rel_tab_info) { (gid, entries) =>
         let (tre, ti32, mut elem_vids) = (m.ty_rel_entry, m.ty_i32, Vec::with_capacity(entries.len()));
@@ -3710,37 +3704,35 @@ fn build_one_shard_mod(si: usize, p: &Program, g: &Prog, s: &St, box_by_text: &V
     };
     for_n(my.len()) { k => let (bk, b) = (my[k], &sd.blocks[my[k]]); when(b.has_prefix) { m.fns[blk_mfi[bk]].prefix_const = add_prefix_const(&mut m, &b.prefix_codes, n_gv_fn) } };
     let (n_mod_vals, memcpy_vid, memmove_vid) = (n_gv_fn + m.consts.len(), if(rt_fn_idx[RT_MEMCPY] != BC_NONE) { n_globals + rt_fn_idx[RT_MEMCPY] } else { 0 }, if(rt_fn_idx[RT_MEMMOVE] != BC_NONE) { n_globals + rt_fn_idx[RT_MEMMOVE] } else { 0 });
-    fill_rt_bodies(&mut m, &rt_g_vid, &rt_fn_idx, n_globals, n_mod_vals);
-    let lower_body = fn(m: &mut BcMod, body: &IrFnBody, mfi: usize) {
-        let (nb, lc, insts) = lower_body_to_bc(m, body, n_globals, n_gv_fn, n_mod_vals, memcpy_vid, memmove_vid) { sym => match(sym) {
+    let mut fw = new_body_writer(my.len() * 448 + 8192);
+    stream_rt_bodies(&mut m, &mut fw, &rt_g_vid, &rt_fn_idx, n_globals, n_mod_vals);
+    let stream_one = fn(m: &mut BcMod, fw: &mut BcWriter, body: &IrFnBody) {
+        stream_fn_body(m, fw, body, n_globals, n_gv_fn, n_mod_vals, memcpy_vid, memmove_vid) { sym => match(sym) {
             IrSym::Fn(fid) => n_globals + blk_mfi[vec_get_no(&sd.f_tab, fid)],
             IrSym::Desc(l) => desc_vid[if(l < g.desc_canon.len()) { g.desc_canon[l] } else { l }],
             IrSym::Stat(k) => stat_vid[k],
             IrSym::Rt(rid) => if(rid < 3) { rt_g_vid[rid] } else { n_globals + rt_fn_idx[rid] },
             IrSym::NamedFn(ni) => HashMap::get_or(&named_fn_vid, &body.named_syms[ni], 0),
             IrSym::NamedGlobal(ni) => HashMap::get_or(&named_g_vid, &body.named_syms[ni], 0)
-        } };
-        m.fns[mfi].n_blocks = nb; m.fns[mfi].consts = lc; m.fns[mfi].insts = insts
+        } }
     };
-    for_n(protos.len()) { k => let pk = protos[k]; when(sd.pure_leaf[pk]) { let pb = &sd.blocks[pk].body; lower_body(&mut m, pb, blk_mfi[pk]) } };
-    for_n(my.len()) { k => let bk = my[k]; let bb = &sd.blocks[bk].body; lower_body(&mut m, bb, blk_mfi[bk]) };
-    when(main_mfi != BC_NONE) { let mb = build_main_body(names.len(), boxes.len()); lower_body(&mut m, &mb, main_mfi) };
-    m
+    for_n(protos.len()) { k => let pk = protos[k]; when(sd.pure_leaf[pk]) { let pb = &sd.blocks[pk].body; stream_one(&mut m, &mut fw, pb) } };
+    for_n(my.len()) { k => let bk = my[k]; let bb = &sd.blocks[bk].body; stream_one(&mut m, &mut fw, bb) };
+    when(has_main_fn) { let mb = build_main_body(names.len(), boxes.len()); stream_one(&mut m, &mut fw, &mb) };
+    encode_module_with_bodies(&m, &fw.bytes)
 }
 
-fn build_shards_par<T, FF, FE>(lo: usize, hi: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, sd: &ShardData, fin: FF, mk_empty: FE) -> Vec<T>
-where FF: for<'a> Fn<(&'a BcMod,), Output = T>, FF: Use<[0, *]>, FE: Fn<(), Output = T>, FE: Use<[0, *]>
-{
+fn build_bc_shards_par(lo: usize, hi: usize, p: &Program, g: &Prog, s: &St, box_by_text: &Vec<usize>, names: &Vec<usize>, boxes: &Vec<usize>, sd: &ShardData) -> Vec<Vec<u8>> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
-        if(lo == 0 or { sd.shard_blocks[lo].len() > 0 }) { let m = build_one_shard_mod(lo, p, g, s, box_by_text, names, boxes, sd); vec1(fin(&m)) } else { Vec::new() }
+        if(lo == 0 or { sd.shard_blocks[lo].len() > 0 }) { vec1(build_one_shard_bc(lo, p, g, s, box_by_text, names, boxes, sd)) } else { Vec::new() }
     } else {
-        let (mid, mut left, mut right): (usize, Vec<T>, Vec<T>) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
+        let (mid, mut left, mut right): (usize, Vec<Vec<u8>>, Vec<Vec<u8>>) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
         unsafe { par_join(
-            fn() -> i64 { left = build_shards_par(lo, mid, p, g, s, box_by_text, names, boxes, sd, fin, mk_empty); 0 },
-            fn() -> i64 { right = build_shards_par(mid, hi, p, g, s, box_by_text, names, boxes, sd, fin, mk_empty); 0 }
+            fn() -> i64 { left = build_bc_shards_par(lo, mid, p, g, s, box_by_text, names, boxes, sd); 0 },
+            fn() -> i64 { right = build_bc_shards_par(mid, hi, p, g, s, box_by_text, names, boxes, sd); 0 }
         ) };
-        take_vec(&mut left, right, mk_empty); left
+        take_vec(&mut left, right) { Vec::new() }; left
     }
 }
 
@@ -3985,15 +3977,6 @@ pub fn module_bc_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards
         Err(e) => Err(e),
         Ok((g, s, box_by_text, names, boxes, sd, eff)) =>
             let p_ro: &Program = p;
-            Ok(build_shards_par(0, eff, p_ro, &g, &s, &box_by_text, &names, &boxes, &sd, fn(m: &BcMod) -> Vec<u8> { encode_module(m) }, fn() -> Vec<u8> { Vec::new() }))
-    }
-}
-
-pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<String>, String> {
-    match(prepare_shard_data(p, ctor_names, n_shards, lib_mode, raw_exports)) {
-        Err(e) => Err(e),
-        Ok((g, s, box_by_text, names, boxes, sd, eff)) =>
-            let p_ro: &Program = p;
-            Ok(build_shards_par(0, eff, p_ro, &g, &s, &box_by_text, &names, &boxes, &sd, fn(m: &BcMod) -> String { render_ll(m) }, fn() -> String { String::new() }))
+            Ok(build_bc_shards_par(0, eff, p_ro, &g, &s, &box_by_text, &names, &boxes, &sd))
     }
 }

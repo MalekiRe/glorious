@@ -18,7 +18,7 @@ use crate::front::names::{
 use crate::front::names::model::{ftree, V_PUB};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, any_hex_sub,
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, ensure_body, any_hex_sub, for_hex_sub,
     borrow_mut, borrow_stars as hir_borrow_stars, BLK_PLAIN, BLK_LABEL, BLK_MOVE, CLO_ARMS
 };
 use crate::front::types::{Cx, check_library_item};
@@ -187,7 +187,8 @@ struct LowerEnv {
     unit_ty: usize, int_ty: usize, bool_ty: usize, bool_decl: usize, true_tag: usize, false_tag: usize,
     strref_decl: usize, strref_ty: usize, strref_tag: usize, ptr_mut_tag: usize,
     lib_files_resolved: HashMap<usize, Bool>, lib_items_checked: HashMap<usize, Bool>,
-    pending_refs: Vec<(usize, usize, usize)>, cur_match_scrut: usize, drop_impl_fns: Vec<usize>, in_drop_fn: Bool,
+    pending_refs: Vec<(usize, usize, usize)>, cur_match_scrut: usize, drop_impl_fns: Vec<usize>, drop_decls: HashMap<usize, Bool>, drop_has_generic: Bool, in_drop_fn: Bool,
+    borrowed_lids: HashMap<usize, usize>,
     impl_fns_by_name: HashMap<i64, Vec<usize>>, trait_methods: HashMap<usize, Vec<usize>>,
     free_fns_by_name: HashMap<i64, Vec<usize>>, consts_by_name: HashMap<i64, Vec<usize>>
 }
@@ -1654,14 +1655,39 @@ fn root_place_local(cx: &Cx, e: usize) -> Option<(usize, usize)> {
         _ => None
     }
 }
-fn local_is_borrowed_expr(cx: &Cx, e: usize, lid: usize, ty_is_ref: Bool) -> Bool {
-    let hit = match(cx.hir.ex[e]) {
-        HExpr::Borrow(inner, flags) => hir_borrow_stars(flags) == 0 and { match(root_place_local(cx, inner)) { Some((l, d)) => l == lid and { not(ty_is_ref) or { d == 0 } }, None => false } },
-        HExpr::Index(base, _) => not(ty_is_ref) and { match(root_place_local(cx, base)) { Some((l, _)) => l == lid, None => false } },
-        HExpr::DotCall(recv, _, _, _, _) => not(ty_is_ref) and { match(root_place_local(cx, recv)) { Some((l, _)) => l == lid, None => false } },
-        _ => false
+fn mark_borrowed(m: &mut HashMap<usize, usize>, lid: usize, bit: usize) {
+    let cur = HashMap::get_or(m, &lid, 0);
+    let nxt = if(cur == 0) { bit } else if(cur == bit) { cur } else { 3 };
+    when(nxt != cur) { HashMap::insert(m, lid, nxt); () }
+}
+fn scan_borrowed_expr(cx: &Cx, e: usize, m: &mut HashMap<usize, usize>) {
+    match(cx.hir.ex[e]) {
+        HExpr::Borrow(inner, flags) => when(hir_borrow_stars(flags) == 0) { when(root_place_local(cx, inner)) { (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 }) } },
+        HExpr::Index(base, _) => when(root_place_local(cx, base)) { (l, _) => mark_borrowed(m, l, 2) },
+        HExpr::DotCall(recv, _, _, _, _) => when(root_place_local(cx, recv)) { (l, _) => mark_borrowed(m, l, 2) },
+        _ => ()
     };
-    hit or { any_hex_sub(&cx.hir, e, { sub => local_is_borrowed_expr(cx, sub, lid, ty_is_ref) }, { ss => local_is_borrowed_stmts(cx, ss, 0, lid, ty_is_ref) }) }
+    match(cx.hir.ex[e]) {
+        HExpr::Block(stmts, _, _) => scan_borrowed_stmts(cx, stmts, m),
+        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => scan_borrowed_stmts(cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, m) },
+        HExpr::Handle(subj, cs) => scan_borrowed_expr(cx, subj, m); for_n(cs.len) { i => scan_borrowed_stmts(cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, m) },
+        _ => for_hex_sub(&cx.hir, e) { sub => scan_borrowed_expr(cx, sub, m) }
+    }
+}
+fn scan_borrowed_stmts(cx: &Cx, stmts: HSpan, m: &mut HashMap<usize, usize>) {
+    for_n(stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+        HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { scan_borrowed_expr(cx, init_e, m) },
+        HStmt::Expr(e, _) => scan_borrowed_expr(cx, e, m),
+        HStmt::Defer(e) => scan_borrowed_expr(cx, e, m),
+        HStmt::Assign(lhs, rhs, _, _) =>
+            when(root_place_local(cx, lhs)) { (l, d) => mark_borrowed(m, l, if(d == 0) { 1 } else { 2 }) };
+            scan_borrowed_expr(cx, lhs, m); scan_borrowed_expr(cx, rhs, m),
+        HStmt::ItemFn(_) => ()
+    } }
+}
+fn local_is_borrowed(le: &LowerEnv, lid: usize, ty_is_ref: Bool) -> Bool {
+    let mask = HashMap::get_or(&le.borrowed_lids, &lid, 0);
+    if(ty_is_ref) { mask == 1 or { mask == 3 } } else { mask != 0 }
 }
 fn any_stmt_from<F, G>(cx: &Cx, stmts: HSpan, start: usize, check_e: F, check_lhs: G) -> Bool
 where F: Fn<(usize,), Output = Bool>, G: Fn<(usize,), Output = Bool> {
@@ -1670,19 +1696,16 @@ where F: Fn<(usize,), Output = Bool>, G: Fn<(usize,), Output = Bool> {
         HStmt::Assign(lhs, rhs, _, _) => check_lhs(lhs) or { check_e(rhs) }, HStmt::ItemFn(_) => false
     } } }
 }
-fn local_is_borrowed_stmts(cx: &Cx, stmts: HSpan, start: usize, lid: usize, ty_is_ref: Bool) -> Bool {
-    any_stmt_from(cx, stmts, start, { e => local_is_borrowed_expr(cx, e, lid, ty_is_ref) },
-        { lhs => (match(root_place_local(cx, lhs)) { Some((l, d)) => l == lid and { not(ty_is_ref) or { d == 0 } }, None => false }) or { local_is_borrowed_expr(cx, lhs, lid, ty_is_ref) } })
-}
-fn resolve_drop_fn(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> Option<(usize, usize)> / {CoreEmit, LowerErr} {
-    when(le.in_drop_fn or { st == NONE }) { return(None, @resolve_drop_fn) };
+fn find_drop_impl(cx: &mut Cx, le: &LowerEnv, st: usize) -> Option<(usize, usize)> {
+    when(le.in_drop_fn or { st == NONE }) { return(None, @find_drop_impl) };
+    let x0 = resolve_store_ty(cx, le, st);
+    when(x0 == NONE) { return(None, @find_drop_impl) };
+    let k0 = cx.s.nodes[x0].k;
+    when(k0 != T_CON and { k0 != T_ASSOC }) { return(None, @find_drop_impl) };
+    when(k0 == T_CON and { not(le.drop_has_generic) } and { not(HashMap::contains_key(&le.drop_decls, &cx.s.heads[cx.s.nodes[x0].h].decl)) }) { return(None, @find_drop_impl) };
     let x = resolve_deep(cx, le, st, 0);
-    when(not(is_k(cx, x, T_CON))) { return(None, @resolve_drop_fn) };
-    find_idx(le.drop_impl_fns.len()) { k => self_matches(cx, cx.impls[cx.impl_fns[le.drop_impl_fns[k]].0].self_ty, x) } and { k =>
-        let (j, u) = (le.drop_impl_fns[k], cx.s.unit); let rx = reference(&mut cx.s, true, x);
-        let call_st = callable(&mut cx.s, &vec1(rx), u, &Vec::new(), NONE);
-        Some(ensure_impl_fn_at(p, cx, le, j, x, call_st))
-    }
+    when(not(is_k(cx, x, T_CON))) { return(None, @find_drop_impl) };
+    find_idx(le.drop_impl_fns.len()) { k => self_matches(cx, cx.impls[cx.impl_fns[le.drop_impl_fns[k]].0].self_ty, x) } and { k => Some((le.drop_impl_fns[k], x)) }
 }
 fn local_is_moved_expr(cx: &Cx, e: usize, lid: usize, in_place_ok: Bool) -> Bool {
     match(cx.hir.ex[e]) {
@@ -1706,9 +1729,9 @@ fn collect_mut_pat_lids(cx: &Cx, q: usize, out: &mut Vec<usize>) {
     }
 }
 fn local_is_ref_ty(p: &Source, cx: &Cx, le: &LowerEnv, lid: usize) -> Bool { lid < p.locals.len() and { let loc = &p.locals[lid]; let st = bind_store_ty(le, loc.file, loc.start); st != NONE and { ref_depth(cx, le, st) > 0 } } }
-fn pick_cell_bind(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, stmts: HSpan, idx: usize, bind_idx: usize, mut_lids: &Vec<usize>) -> usize {
+fn pick_cell_bind(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, bind_idx: usize, mut_lids: &Vec<usize>) -> usize {
     if(bind_idx < fc.binds.len()) {
-        match(find_idx(fc.binds.len() - bind_idx) { off => let b = fc.binds[bind_idx + off]; not(b.is_cell) and { mut_lids.contains(&b.local_id) or { local_is_borrowed_stmts(cx, stmts, idx, b.local_id, local_is_ref_ty(p, cx, le, b.local_id)) } } }) { Some(off) => bind_idx + off, None => NONE }
+        match(find_idx(fc.binds.len() - bind_idx) { off => let b = fc.binds[bind_idx + off]; not(b.is_cell) and { mut_lids.contains(&b.local_id) or { local_is_borrowed(le, b.local_id, local_is_ref_ty(p, cx, le, b.local_id)) } } }) { Some(off) => bind_idx + off, None => NONE }
     } else { NONE }
 }
 fn cell_env_for(fc: &FnCtx, pick: usize) -> (usize, Vec<Atom>, Vec<usize>, Vec<Binding>) / CoreEmit {
@@ -1717,7 +1740,7 @@ fn cell_env_for(fc: &FnCtx, pick: usize) -> (usize, Vec<Atom>, Vec<usize>, Vec<B
     (emit_ty(Ty::Ref(b.ty)), cap_atoms, cap_tys, inner_binds)
 }
 fn lower_body_with_cells(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: OpenAnf, stmts: HSpan, bind_idx: usize, mut_lids: &Vec<usize>, rty: usize) -> (usize, Vec<usize>) / {CoreEmit, LowerErr} {
-    let pick = pick_cell_bind(p, cx, le, fc, stmts, 0, bind_idx, mut_lids);
+    let pick = pick_cell_bind(p, cx, le, fc, bind_idx, mut_lids);
     if(pick == NONE) { lower_stmts_tail(p, cx, le, fc, anf, stmts) } else {
         let (slot, (ref_ty, cap_atoms, cap_tys, inner_binds)) = (fc.binds[pick].slot, cell_env_for(fc, pick));
         let (nc, mut ofn) = (cap_atoms.len(), open_synth(fc, "%pcell_"));
@@ -1727,7 +1750,7 @@ fn lower_body_with_cells(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut Fn
     }
 }
 fn lower_stmts_with_cells(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: HSpan, idx: usize, bind_idx: usize, mut_lids: &Vec<usize>) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let pick = pick_cell_bind(p, cx, le, fc, stmts, idx, bind_idx, mut_lids);
+    let pick = pick_cell_bind(p, cx, le, fc, bind_idx, mut_lids);
     if(pick == NONE) { lower_stmts(p, cx, le, fc, anf, stmts, idx) } else {
         let (slot, (ref_ty, cap_atoms, cap_tys, inner_binds)) = (fc.binds[pick].slot, cell_env_for(fc, pick));
         with_cell_scope(fc, anf, "%scell_", Atom::Var(slot), ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai => lower_stmts_with_cells(p, cx, le, fci, ai, stmts, idx, pick + 1, mut_lids) }
@@ -1758,8 +1781,18 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                     None =>
                         let ((va, vty), vst) = (lower_expr(p, cx, le, fc, anf, init_e), expr_store_ty(cx, init_e));
                         let vty_is_ref = ref_depth(cx, le, vst) > 0;
-                        let drop_opt = simple_lid and { lid => if(not(vty_is_ref) and { local_is_never_moved_stmts(cx, stmts, i + 1, lid) }) { resolve_drop_fn(p, cx, le, vst) } else { None } };
-                        if(is_mut or { drop_opt.is_some() } or { match(simple_lid) { Some(lid) => local_is_borrowed_stmts(cx, stmts, i + 1, lid, vty_is_ref), None => false } }) {
+                        let drop_opt = simple_lid and { lid =>
+                            if(not(vty_is_ref)) {
+                                find_drop_impl(cx, le, vst) and { (j, x) =>
+                                    if(local_is_never_moved_stmts(cx, stmts, i + 1, lid)) {
+                                        let u = cx.s.unit; let rx = reference(&mut cx.s, true, x);
+                                        let call_st = callable(&mut cx.s, &vec1(rx), u, &Vec::new(), NONE);
+                                        Some(ensure_impl_fn_at(p, cx, le, j, x, call_st))
+                                    } else { None }
+                                }
+                            } else { None }
+                        };
+                        if(is_mut or { drop_opt.is_some() } or { match(simple_lid) { Some(lid) => local_is_borrowed(le, lid, vty_is_ref), None => false } }) {
                             let lid = simple_lid else { abort_lower(String::from("let cell without local")) };
                             let (ref_ty, nc, cap_atoms, cap_tys, inner_binds) = prep_cell_binds(fc, vty, lid, true);
                             early = Some(with_cell_scope(fc, anf, "%cell_", va, ref_ty, Pat::Bind, 1, cap_atoms, cap_tys, inner_binds) { fci, ai =>
@@ -1822,6 +1855,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
     if(impl_fn_idx == NONE and { decl != NONE } and { p.decls[decl].kind == K_CONST }) {
         let (f, rty) = (p.decls[decl].file, lower_ty(p, cx, le, fn_ty_store));
         let val_e = check_const_val(p, cx, f, p.decls[decl].home, decl, p.decls[decl].node, fn_ty_store);
+        HashMap::clear(&mut le.borrowed_lids); when(val_e != HNONE) { scan_borrowed_expr(cx, val_e, &mut le.borrowed_lids) };
         let (mut fc, mut ofn) = (FnCtx { file: f, binds: Vec::new(), next_id: 0 }, open_fn_reserved(spec_id));
         with_clause(&mut ofn, Vec::new(), 0) { anf =>
             let (v0, vty0) = if(val_e != HNONE) { lower_expr(p, cx, le, &mut fc, anf, val_e) } else { lower_unit(le, anf) };
@@ -1841,6 +1875,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
         let rty = lower_ty(p, cx, le, r0); let body = cx.hir.bodies[ensure_body(p, &mut cx.hir, file, module, decl, node, false)];
         let (root_cl, mut fc, mut d, mut mut_lids) = (cx.hir.cl[body.root], FnCtx { file: file, binds: Vec::new(), next_id: 0 }, ps0.len(), Vec::new());
+        HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, root_cl.stmts, &mut le.borrowed_lids);
         let (param_tys, param_pats) = lower_fn_params(p, cx, le, &mut fc, root_cl.pats, &ps0, &mut d, &mut mut_lids);
         let (mut ofn, oc, is_extern) = (open_fn_reserved(spec_id), open_clause(param_pats), Tree::kind(t, node) == Kind::ExternFn);
         let body_tm = if(is_extern) {
@@ -1998,7 +2033,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             cur_rigids: Vec::new(), cur_params: Vec::new(), cur_self_ty: NONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())), int_ty: emit_ty(Ty::Int), bool_ty: 0, bool_decl: NONE, true_tag: 1, false_tag: 0,
             strref_decl: NONE, strref_ty: 0, strref_tag: 0, ptr_mut_tag: 0, lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
-            pending_refs: Vec::new(), cur_match_scrut: NONE, drop_impl_fns: Vec::new(), in_drop_fn: false,
+            pending_refs: Vec::new(), cur_match_scrut: NONE, drop_impl_fns: Vec::new(), drop_decls: HashMap::new(), drop_has_generic: false, in_drop_fn: false,
+            borrowed_lids: HashMap::new(),
             impl_fns_by_name: HashMap::new(), trait_methods: HashMap::new(), free_fns_by_name: HashMap::new(), consts_by_name: HashMap::new()
         };
         record_ctor_name(0, String::from("()")); index_cx_tables(cx, &mut le, 0, 0);
@@ -2007,7 +2043,12 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             HashMap::push_at(&mut le.impl_fns_by_name, name_hash(mnm), j);
             when(im.trait_decl == NONE and { im.node != NONE } and { mnm == "drop" }) {
                 let t = ftree(p, im.file); let tys = type_children(t, im.node);
-                when(tys.len() > 0 and { path_text(t, tys[0]).as_str() == "Drop" }) { Vec::push(&mut le.drop_impl_fns, j) }
+                when(tys.len() > 0 and { path_text(t, tys[0]).as_str() == "Drop" }) {
+                    Vec::push(&mut le.drop_impl_fns, j);
+                    let sx = find(&cx.s, im.self_ty);
+                    if(cx.s.nodes[sx].k == T_CON and { cx.s.heads[cx.s.nodes[sx].h].decl != NONE }) { HashMap::insert(&mut le.drop_decls, cx.s.heads[cx.s.nodes[sx].h].decl, true); () }
+                    else { le.drop_has_generic = true }
+                }
             }
         };
         let (mut main_decl, mut ptr_mut_decl, mut ptr_decl, mut uc_decl, mut c_export_decls) = (NONE, NONE, NONE, NONE, Vec::new());

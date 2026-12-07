@@ -21,7 +21,7 @@ pub fn lit_kind_eq(a: LitKind, b: LitKind) -> Bool {
 pub struct Store {
     pub nodes: Vec<TNode>, pub kids: Vec<usize>, pub binds: Vec<usize>, pub lits: Vec<LitKind>,
     pub heads: Vec<Head>, pub head_of: HashMap<String, usize>, pub names: Vec<String>, pub name_of: HashMap<String, usize>,
-    pub unit: usize, pub cons: usize, pub unhandled: usize,
+    pub unit: usize, pub cons: usize, pub never: usize, pub spread: usize, pub unhandled: usize,
     pub trail_binds: Vec<(usize, usize)>, pub trail_lits: Vec<(usize, LitKind)>, pub trail_depth: usize
 }
 
@@ -52,10 +52,10 @@ fn set_lit(s: &mut Store, i: usize, val: LitKind) { when(s.trail_depth > 0) { Ve
 pub fn new_store() -> Store {
     let mut s = Store {
         nodes: Vec::new(), kids: Vec::new(), binds: Vec::new(), lits: Vec::new(), heads: Vec::new(),
-        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, unhandled: NONE,
+        head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, never: 0, spread: 0, unhandled: NONE,
         trail_binds: Vec::new(), trail_lits: Vec::new(), trail_depth: 0
     };
-    s.unit = tuple(&mut s, &Vec::new()); s.cons = head_id(&mut s, "%Cons", NONE); s
+    s.unit = tuple(&mut s, &Vec::new()); s.cons = head_id(&mut s, "%Cons", NONE); s.never = head_id(&mut s, "Never", NONE); s.spread = head_id(&mut s, "%Spread", NONE); s
 }
 
 pub fn node(s: &Store, t: usize) -> TNode { s.nodes[t] }
@@ -109,7 +109,40 @@ pub fn fn_effs(s: &Store, t: usize) -> Vec<usize> { let n = s.nodes[t]; slice_ki
 pub fn parts(s: &Store, t: usize) -> Vec<usize> { let n = s.nodes[t]; slice_kids(s, n.a, if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }) }
 
 pub fn find(s: &Store, mut x: usize) -> usize {
-    while({ s.nodes[x].k == T_VAR and { s.binds[s.nodes[x].h] != NONE } }) { x = s.binds[s.nodes[x].h] }; x
+    let n0 = s.nodes[x];
+    if(n0.k != T_VAR) { x }
+    else {
+        let b0 = s.binds[n0.h];
+        if(b0 == NONE) { x }
+        else {
+            x = b0; let mut go = true;
+            while({ go }) {
+                let n = s.nodes[x];
+                if(n.k == T_VAR) { let b = s.binds[n.h]; if(b != NONE) { x = b } else { go = false } } else { go = false }
+            };
+            x
+        }
+    }
+}
+pub fn find_mut(s: &mut Store, x: usize) -> usize {
+    let n0 = s.nodes[x];
+    if(n0.k != T_VAR) { x }
+    else {
+        let b0 = s.binds[n0.h];
+        if(b0 == NONE) { x }
+        else {
+            let (mut cur, mut hops, mut go) = (b0, 0usize, true);
+            while({ go }) {
+                let n = s.nodes[cur];
+                if(n.k == T_VAR) { let b = s.binds[n.h]; if(b != NONE) { cur = b; hops = hops + 1 } else { go = false } } else { go = false }
+            };
+            when(hops > 0 and { s.trail_depth == 0 }) {
+                let mut p = x;
+                while({ p != cur }) { let v = s.nodes[p].h; let nxt = s.binds[v]; s.binds[v] = cur; p = nxt }
+            };
+            cur
+        }
+    }
 }
 pub fn strip_refs(s: &Store, t: usize) -> usize { let mut x = find(s, t); while({ x != NONE and { s.nodes[x].k == T_REF } }) { x = find(s, kid(s, x, 0)) }; x }
 pub fn is_var(s: &Store, t: usize) -> Bool { s.nodes[find(s, t)].k == T_VAR }
@@ -187,7 +220,7 @@ pub fn occurs(s: &Store, v: usize, t: usize) -> Bool {
 
 fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
     when(occurs(s, v, t)) { return(false, @bind) };
-    let x = find(s, t); let (n, lit) = (s.nodes[x], s.lits[v]);
+    let x = find_mut(s, t); let (n, lit) = (s.nodes[x], s.lits[v]);
     let fits = match(lit) {
         LitKind::Plain => true,
         _ => if(n.k == T_VAR) { let other = s.lits[n.h]; if(match(other) { LitKind::Plain => true, _ => lit_kind_eq(other, lit) }) { set_lit(s, n.h, lit); true } else { false } }
@@ -197,16 +230,17 @@ fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
 }
 
 pub fn is_cons(s: &Store, n: TNode) -> Bool { n.k == T_CON and { n.h == s.cons } and { n.n == 2 } }
-fn is_never(s: &Store, n: TNode) -> Bool { n.k == T_CON and { n.n == 0 } and { s.heads[n.h].name.as_str() == "Never" } }
+fn is_never(s: &Store, n: TNode) -> Bool { n.k == T_CON and { n.h == s.never } and { n.n == 0 } }
 
 fn unify_spread_fn(s: &mut Store, sp_fn: usize, other: usize) -> Bool {
-    let (pack, ps) = (kid(s, find(s, s.kids[s.nodes[sp_fn].a]), 0), fn_params(s, other));
+    let k0 = s.kids[s.nodes[sp_fn].a]; let fx = find_mut(s, k0);
+    let (pack, ps) = (kid(s, fx, 0), fn_params(s, other));
     let (pt, r1, r2) = (tuple(s, &ps), fn_ret(s, sp_fn), fn_ret(s, other));
     unify(s, pack, pt) and { unify(s, r1, r2) } and { let (e1, e2, rs, ro) = (fn_effs(s, sp_fn), fn_effs(s, other), s.nodes[sp_fn].row, s.nodes[other].row); unify_row(s, &e1, rs, &e2, ro) }
 }
 
 pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
-    let (x, y) = (find(s, a), find(s, b)); when(x == y) { return(true, @unify) };
+    let x = find_mut(s, a); let y = find_mut(s, b); when(x == y) { return(true, @unify) };
     let (n, m) = (s.nodes[x], s.nodes[y]);
     if(is_never(s, n) or { is_never(s, m) }) { true }
     else if(n.k == T_VAR and { m.k == T_VAR }) { n.h == m.h or { bind(s, n.h, y) } }
@@ -268,7 +302,7 @@ pub fn apart(s: &Store, a: usize, b: usize) -> Bool {
 }
 
 pub fn is_spread_fn(s: &Store, t: usize) -> Bool {
-    let n = s.nodes[find(s, t)]; n.k == T_FN and { n.n == 1 } and { let h = head_of(s, s.kids[n.a]); h != NONE and { s.heads[h].name.as_str() == "%Spread" } }
+    let n = s.nodes[find(s, t)]; n.k == T_FN and { n.n == 1 } and { head_of(s, s.kids[n.a]) == s.spread }
 }
 fn same_effect(s: &Store, e: usize, f: usize) -> Bool {
     let (n, m) = (s.nodes[e], s.nodes[f]); n.h == m.h and { n.n == m.n } and { all_of(n.n) { i => same(s, s.kids[n.a + i], s.kids[m.a + i]) } }
@@ -319,7 +353,7 @@ pub fn unify_row(s: &mut Store, a: &Vec<usize>, ta: usize, b: &Vec<usize>, tb: u
 }
 
 fn unhandled(s: &mut Store, e: usize) -> Bool { s.unhandled = s.nodes[e].h; false }
-fn bind_row(s: &mut Store, v: usize, effs: &Vec<usize>, rtail: usize) -> Bool { let (r, fx) = (row_node(s, effs, rtail), find(s, v)); set_bind(s, s.nodes[fx].h, r); true }
+fn bind_row(s: &mut Store, v: usize, effs: &Vec<usize>, rtail: usize) -> Bool { let r = row_node(s, effs, rtail); let fx = find_mut(s, v); set_bind(s, s.nodes[fx].h, r); true }
 fn unify_run(s: &mut Store, a: usize, b: usize, count: usize) -> Bool { all_of(count) { i => let (p, q) = (s.kids[a + i], s.kids[b + i]); unify(s, p, q) } }
 
 pub fn could(s: &Store, a: usize, b: usize) -> Bool {
@@ -359,7 +393,7 @@ fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool { all_of(count
 // ---------------------------------------------------------------- copies
 
 pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
-    let x = find(s, t); let n = s.nodes[x];
+    let x = find_mut(s, t); let n = s.nodes[x];
     if(n.k == T_PARAM) { if(n.h < args.len()) { args[n.h] } else { x } }
     else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.n == 0 } }) { x }
     else {

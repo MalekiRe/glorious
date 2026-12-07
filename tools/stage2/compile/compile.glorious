@@ -18,7 +18,7 @@ use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, new_program};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::{module_shards_opts, module_bc_shards_opts};
+use crate::stage2::native::{module_bc_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
@@ -115,7 +115,6 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
 }
 
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
-pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> { module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 
@@ -161,24 +160,29 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
             Err(e) => Err(e),
             Ok(compiled) =>
                 let (mut compiled, t2) = (compiled, monotonic());
-                let emitted = if(command == "core") { Ok(emit_core(&compiled)) }
-                    else if(command == "c") { emit_c(&mut compiled, o.lib_mode, o.raw_rt) }
-                    else { match(emit_ir_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
-                        Ok(shards) => let mut shards = shards; Ok(if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() }),
-                        Err(why) => Err(why)
-                    } };
-                match(emitted) {
-                    Err(why) => Err((1i32, why)),
-                    Ok(text) =>
-                        let wr = if(out.is_empty()) { print(text.as_str()); Ok(()) }
-                            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } };
-                        when(wr.is_ok() and { o.stats }) {
-                            let emit_ms = (monotonic() - t2) / 1000000;
-                            let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
-                            eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
-                        };
-                        wr
-                }
+                let wr = if(command == "ir") {
+                    if(out.is_empty()) { Err((2i32, str_cat((tool, ": `ir` emits binary bitcode; pass `-o <file>`")))) }
+                    else { match(emit_bc_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
+                        Err(why) => Err((1i32, why)),
+                        Ok(shards) =>
+                            let mut shards = shards;
+                            let bytes = if(shards.len() > 0) { replace(&mut shards[0], Vec::new()) } else { Vec::new() };
+                            match(write_file(out, bytes)) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) }
+                    } }
+                } else {
+                    let emitted = if(command == "core") { Ok(emit_core(&compiled)) } else { emit_c(&mut compiled, o.lib_mode, o.raw_rt) };
+                    match(emitted) {
+                        Err(why) => Err((1i32, why)),
+                        Ok(text) => if(out.is_empty()) { print(text.as_str()); Ok(()) }
+                            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } }
+                    }
+                };
+                when(wr.is_ok() and { o.stats }) {
+                    let emit_ms = (monotonic() - t2) / 1000000;
+                    let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
+                    eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
+                };
+                wr
         }
     }
 }

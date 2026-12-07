@@ -9,9 +9,9 @@ use crate::stage2::native::bitcode::{
     ATTR_ALWAYSINLINE, ATTR_NOALIAS, ATTR_NORETURN, ATTR_NOUNWIND, ATTR_COLD,
     ATTR_ZEROEXT, ATTR_ALLOCSIZE, ATTR_WILLRETURN, ATTR_ALLOCALIGN, ATTR_ALLOCPTR,
     ATTR_ALLOCKIND, ATTR_MEMORY, ATTR_CAPTURES,
-    BcAttrItem, BcConst, BcGlobal, BcFn, BcMod,
+    BcWriter, BcAttrItem, BcConst, BcGlobal, BcFn, BcMod,
     ty_fn, intern_attr_group, intern_attr_set, add_global, add_fn, add_mod_const,
-    IrTy, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body, intern_ir_ty, lower_body_to_bc
+    IrTy, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body, intern_ir_ty, stream_fn_body
 };
 
 // Runtime globals (0..2), external decls (3..55), internal helpers (56..68), intrinsics (69..108).
@@ -289,20 +289,19 @@ pub fn add_rt_fns(m: &mut BcMod, used: &Vec<Bool>, defined_exp: &HashMap<String,
                 else if(is_helper) { LINK_INTERNAL } else { LINK_EXTERNAL };
             fn_idx[id] = add_fn(m, BcFn {
                 name: nm, fn_ty: fty, ret_ty: rty, n_params: np, cc: cc, is_proto: not(is_helper), linkage: lk,
-                attr_id: aid, prefix_const: BC_NONE, n_blocks: 0, consts: Vec::new(), insts: Vec::new(), comment: String::new()
+                attr_id: aid, prefix_const: BC_NONE
             })
         }
     } };
     fn_idx
 }
 
-pub fn fill_rt_bodies(m: &mut BcMod, g_vid: &Vec<usize>, fn_idx: &Vec<usize>, n_globals: usize, n_mod_vals: usize) {
+pub fn stream_rt_bodies(m: &mut BcMod, fw: &mut BcWriter, g_vid: &Vec<usize>, fn_idx: &Vec<usize>, n_globals: usize, n_mod_vals: usize) {
     let n_gv_fn = n_globals + m.fns.len();
     for_range(RT_HANDLERS_AT, RT_NEAR + 1) { id => when(fn_idx[id] != BC_NONE) {
-        let (fi, body) = (fn_idx[id], build_rt_helper(id));
-        let (nb, lc, insts) = lower_body_to_bc(m, &body, n_globals, n_gv_fn, n_mod_vals, 0, 0) { sym =>
+        let body = build_rt_helper(id);
+        stream_fn_body(m, fw, &body, n_globals, n_gv_fn, n_mod_vals, 0, 0) { sym =>
             match(sym) { IrSym::Rt(rid) => if(rid < 3) { g_vid[rid] } else { n_globals + fn_idx[rid] }, _ => 0 }
-        };
-        m.fns[fi].n_blocks = nb; m.fns[fi].consts = lc; m.fns[fi].insts = insts
+        }
     } }
 }
