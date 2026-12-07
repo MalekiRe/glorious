@@ -3,7 +3,7 @@
 // node counts `size`. Reprinting all tokens reproduces the source byte for byte.
 
 use std::vec::{Vec};
-use crate::front::lex::{Token, Kind as TokenKind, is_trivia};
+use crate::front::lex::{Token, Kind as TokenKind, kind_code as tok_kind_code, kind_from_code as tok_kind_from_code, is_trivia};
 
 pub const TREE_NONE: usize = 1000000000000;
 
@@ -240,4 +240,201 @@ pub fn line_col(text: &str, at: usize) -> (usize, usize) {
     let (src, mut line, mut col) = (text.as_bytes(), 1, 1);
     for_n(if(at > src.len()) { src.len() } else { at }) { i => let b = int(src[i]); if(b == 10) { line = line + 1; col = 1 } else when(b < 128 or { b >= 192 }) { col = col + 1 } };
     (line, col)
+}
+
+// ---------------------------------------------------------------- Flat Binary CST Cache Codec (GAST01)
+
+pub fn kind_from_code(c: u8) -> Kind {
+    let tbl = [
+        Kind::File, Kind::Error, Kind::Attr, Kind::Visibility, Kind::Fn, Kind::Struct, Kind::Enum, Kind::Variant,
+        Kind::TupleFields, Kind::RecordFields, Kind::Field, Kind::Trait, Kind::TraitType, Kind::TraitConst,
+        Kind::TraitFn, Kind::Impl, Kind::ImplType, Kind::ImplConst, Kind::Effect, Kind::EffectOp, Kind::Use,
+        Kind::UseTree, Kind::Mod, Kind::TypeAlias, Kind::Const, Kind::Let, Kind::Coerce, Kind::Fixity, Kind::Extern,
+        Kind::ExternFn, Kind::Generics, Kind::GenericParam, Kind::Where, Kind::WherePred, Kind::Bounds, Kind::Bound,
+        Kind::Quantity, Kind::Pack, Kind::AssocArg, Kind::Params, Kind::Param, Kind::RetType, Kind::EffectRow,
+        Kind::PathType, Kind::TypeArgs, Kind::RefType, Kind::TupleType, Kind::SliceType, Kind::ArrayType,
+        Kind::FnType, Kind::NeverType, Kind::HoleType, Kind::PtrType, Kind::QualifiedType, Kind::LifetimeType,
+        Kind::NumberType, Kind::ForType, Kind::SpreadType, Kind::Block, Kind::ArmBlock, Kind::Arm, Kind::LetStmt,
+        Kind::DeferStmt, Kind::ExprStmt, Kind::AssignStmt, Kind::Literal, Kind::NameExpr, Kind::ParenExpr,
+        Kind::TupleExpr, Kind::ArrayExpr, Kind::RepeatExpr, Kind::CallExpr, Kind::ArgList, Kind::IndexExpr,
+        Kind::FieldExpr, Kind::BinaryExpr, Kind::PrefixExpr, Kind::BorrowExpr, Kind::DerefExpr, Kind::AsExpr,
+        Kind::IsExpr, Kind::TailExpr, Kind::MoveExpr, Kind::MoveBlock, Kind::HandleExpr, Kind::ConstBlock,
+        Kind::FnExpr, Kind::UnsafeBlock, Kind::LabelExpr, Kind::LabelScope, Kind::QualifiedExpr, Kind::TypePathExpr,
+        Kind::RecordExpr, Kind::RecordField, Kind::SpreadExpr, Kind::WildPat, Kind::NamePat, Kind::CtorPat,
+        Kind::RecordPat, Kind::TuplePat, Kind::ArrayPat, Kind::RestPat, Kind::LitPat, Kind::RefPat, Kind::LetPat,
+        Kind::MutPat
+    ];
+    let idx = c as usize;
+    if(idx < 106) { tbl[idx] } else { Kind::Error }
+}
+
+fn c_put_u32(o: &mut Vec<u8>, v: usize) {
+    Vec::push(o, int_and(v, 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 8usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 16usize), 255usize) as u8);
+    Vec::push(o, int_and(int_shr(v, 24usize), 255usize) as u8)
+}
+
+fn c_put_i64(o: &mut Vec<u8>, v: i64) {
+    for_n(8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) }
+}
+
+fn c_get_u32(b: &Vec<u8>, p: usize) -> usize {
+    int_or(
+        int_or(b[p] as usize, int_shl(b[p + 1] as usize, 8usize)),
+        int_or(int_shl(b[p + 2] as usize, 16usize), int_shl(b[p + 3] as usize, 24usize))
+    )
+}
+
+fn c_i64_eq(b: &Vec<u8>, p: usize, want: i64) -> Bool {
+    all_of(8) { i => b[p + i] == int_and(int_shr(want, (i * 8) as i64), 255i64) as u8 }
+}
+
+pub fn ast_hash_text(s: &str) -> (i64, i64) {
+    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+    let bs = s.as_bytes();
+    let (n, mut i) = (bs.len(), 0usize);
+    while({ i < n }) {
+        let b = int(bs[i]);
+        h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64);
+        i = i + 1
+    };
+    (h1, h2)
+}
+
+pub fn ast_hash_recs(recs: &Vec<String>) -> (i64, i64) {
+    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+    h1 = int_wrapping_mul(int_xor(h1, recs.len() as i64), 1099511628211i64);
+    h2 = int_wrapping_mul(int_xor(h2, recs.len() as i64), 6364136223846793005i64);
+    for_n(recs.len()) { i =>
+        let bs = recs[i].as_bytes();
+        for_n(bs.len()) { j =>
+            let b = int(bs[j]);
+            h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+            h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
+        };
+        h1 = int_wrapping_mul(int_xor(h1, 255i64), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, 255i64), 6364136223846793005i64)
+    };
+    (h1, h2)
+}
+
+pub fn ast_hex(h1: i64, h2: i64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(32);
+    let mut sh = 60i64;
+    while({ sh >= 0i64 }) { Vec::push(&mut out, digits[int_and(int_shr(h1, sh), 15i64) as usize]); sh = sh - 4i64 };
+    sh = 60i64;
+    while({ sh >= 0i64 }) { Vec::push(&mut out, digits[int_and(int_shr(h2, sh), 15i64) as usize]); sh = sh - 4i64 };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0") }
+}
+
+pub fn encode_tree(t: &Tree, rec_h1: i64, rec_h2: i64) -> Option<Vec<u8>> {
+    when(t.diags.len() > 0 or { t.text.len() > 100000000 }) { return(None, @encode_tree) };
+    let nt = t.tokens.len();
+    let mut i = 0usize;
+    while({ i < nt }) {
+        when(t.tokens[i].kind == TokenKind::Bad) { return(None, @encode_tree) };
+        i = i + 1
+    };
+    let (nn, nl) = (t.nodes.len(), t.lines.len());
+    let mut out: Vec<u8> = Vec::with_capacity(36 + nt * 9 + nl * 4 + nn * 17);
+    Vec::push(&mut out, 71u8); Vec::push(&mut out, 65u8); Vec::push(&mut out, 83u8);
+    Vec::push(&mut out, 84u8); Vec::push(&mut out, 48u8); Vec::push(&mut out, 49u8);
+    Vec::push(&mut out, 1u8); Vec::push(&mut out, 0u8);
+    c_put_i64(&mut out, rec_h1);
+    c_put_i64(&mut out, rec_h2);
+    c_put_u32(&mut out, nt);
+    c_put_u32(&mut out, nn);
+    c_put_u32(&mut out, nl);
+    i = 0;
+    while({ i < nt }) {
+        let tk = t.tokens[i];
+        Vec::push(&mut out, tok_kind_code(tk.kind) as u8);
+        c_put_u32(&mut out, tk.start);
+        c_put_u32(&mut out, tk.end);
+        i = i + 1
+    };
+    i = 0;
+    while({ i < nl }) { c_put_u32(&mut out, t.lines[i]); i = i + 1 };
+    i = 0;
+    while({ i < nn }) {
+        let nd = t.nodes[i];
+        Vec::push(&mut out, kind_code(nd.kind) as u8);
+        c_put_u32(&mut out, nd.start);
+        c_put_u32(&mut out, nd.end);
+        c_put_u32(&mut out, nd.size);
+        i = i + 1
+    };
+    i = 0;
+    while({ i < nn }) {
+        let pa = t.parents[i];
+        c_put_u32(&mut out, if(pa == TREE_NONE) { 4294967295usize } else { pa });
+        i = i + 1
+    };
+    Some(out)
+}
+
+fn ast_magic_ok(b: &Vec<u8>) -> Bool {
+    b.len() >= 36 and { b[0] == 71u8 } and { b[1] == 65u8 } and { b[2] == 83u8 }
+        and { b[3] == 84u8 } and { b[4] == 48u8 } and { b[5] == 49u8 }
+}
+
+pub fn decode_tokens(b: &Vec<u8>) -> Option<Vec<Token>> {
+    when(not(ast_magic_ok(b))) { return(None, @decode_tokens) };
+    let nt = c_get_u32(b, 24);
+    when(b.len() < 36 + nt * 9) { return(None, @decode_tokens) };
+    let mut toks: Vec<Token> = Vec::with_capacity(nt);
+    let (mut p, mut i) = (36usize, 0usize);
+    while({ i < nt }) {
+        let k = tok_kind_from_code(b[p]);
+        let s = c_get_u32(b, p + 1);
+        let e = c_get_u32(b, p + 5);
+        Vec::push(&mut toks, Token { kind: k, start: s, end: e, why: "" });
+        p = p + 9; i = i + 1
+    };
+    Some(toks)
+}
+
+pub fn decode_tree_with_toks(text: String, toks: Vec<Token>, b: &Vec<u8>, want_h1: i64, want_h2: i64) -> Result<Tree, (String, Vec<Token>)> {
+    let ok = ast_magic_ok(b) and { c_i64_eq(b, 8, want_h1) } and { c_i64_eq(b, 16, want_h2) }
+        and {
+            let (nt, nn, nl) = (c_get_u32(b, 24), c_get_u32(b, 28), c_get_u32(b, 32));
+            nt == toks.len() and { b.len() == 36 + nt * 9 + nl * 4 + nn * 17 }
+        };
+    if(not(ok)) {
+        Err((text, toks))
+    } else {
+        let (nt, nn, nl) = (c_get_u32(b, 24), c_get_u32(b, 28), c_get_u32(b, 32));
+        let mut p = 36 + nt * 9;
+        let mut lines: Vec<usize> = Vec::with_capacity(nl);
+        let mut i = 0usize;
+        while({ i < nl }) { Vec::push(&mut lines, c_get_u32(b, p)); p = p + 4; i = i + 1 };
+        let mut nodes: Vec<Node> = Vec::with_capacity(nn);
+        i = 0;
+        while({ i < nn }) {
+            let k = kind_from_code(b[p]);
+            let s = c_get_u32(b, p + 1);
+            let e = c_get_u32(b, p + 5);
+            let sz = c_get_u32(b, p + 9);
+            Vec::push(&mut nodes, Node { kind: k, start: s, end: e, size: sz });
+            p = p + 13; i = i + 1
+        };
+        let mut parents: Vec<usize> = Vec::with_capacity(nn);
+        i = 0;
+        while({ i < nn }) {
+            let pv = c_get_u32(b, p);
+            Vec::push(&mut parents, if(pv == 4294967295usize) { TREE_NONE } else { pv });
+            p = p + 4; i = i + 1
+        };
+        Ok(Tree { text: text, tokens: toks, nodes: nodes, parents: parents, diags: Vec::new(), lines: lines })
+    }
+}
+
+pub fn decode_tree(text: String, b: &Vec<u8>, want_h1: i64, want_h2: i64) -> Result<Tree, String> {
+    match(decode_tokens(b)) {
+        None => Err(text),
+        Some(toks) => match(decode_tree_with_toks(text, toks, b, want_h1, want_h2)) { Ok(tr) => Ok(tr), Err((t, _)) => Err(t) }
+    }
 }

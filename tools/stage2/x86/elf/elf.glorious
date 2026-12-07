@@ -12,6 +12,7 @@ pub struct ElfSym {
     pub off: u64,
     pub size: u64,
     pub is_global: Bool,
+    pub is_hidden: Bool,
     pub is_func: Bool,
     pub is_tls: Bool
 }
@@ -37,10 +38,10 @@ fn add_str(tbl: &mut Vec<u8>, s: &str) -> u32 {
     off
 }
 
-fn push_sym_entry(out: &mut Vec<u8>, name_off: u32, bind: u8, stype: u8, shndx: u16, val: u64, sz: u64) {
+fn push_sym_entry(out: &mut Vec<u8>, name_off: u32, bind: u8, stype: u8, other: u8, shndx: u16, val: u64, sz: u64) {
     p_u32(out, name_off);
     p_u8(out, int_or(int_shl(bind, 4u8), int_and(stype, 15u8)));
-    p_u8(out, 0u8);
+    p_u8(out, other);
     p_u16(out, shndx);
     p_u64(out, val);
     p_u64(out, sz)
@@ -83,11 +84,11 @@ pub fn write_elf64_o(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_sz: u
     let mut cur_idx = 0u32;
 
     // 0: NULL symbol
-    push_sym_entry(&mut symtab, 0u32, 0u8, 0u8, 0u16, 0u64, 0u64); cur_idx = cur_idx + 1u32;
+    push_sym_entry(&mut symtab, 0u32, 0u8, 0u8, 0u8, 0u16, 0u64, 0u64); cur_idx = cur_idx + 1u32;
     // 1: section symbol for .text (STT_SECTION = 3)
-    push_sym_entry(&mut symtab, 0u32, 0u8, 3u8, 1u16, 0u64, 0u64); cur_idx = cur_idx + 1u32;
+    push_sym_entry(&mut symtab, 0u32, 0u8, 3u8, 0u8, 1u16, 0u64, 0u64); cur_idx = cur_idx + 1u32;
     // 2: section symbol for .rodata (STT_SECTION = 3)
-    push_sym_entry(&mut symtab, 0u32, 0u8, 3u8, 2u16, 0u64, 0u64);
+    push_sym_entry(&mut symtab, 0u32, 0u8, 3u8, 0u8, 2u16, 0u64, 0u64);
     HashMap::insert(&mut sym_idx, String::from(".rodata"), cur_idx); cur_idx = cur_idx + 1u32;
 
     // Emit local symbols first
@@ -96,7 +97,7 @@ pub fn write_elf64_o(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_sz: u
         when(not(s.is_global)) {
             let no = add_str(&mut strtab, s.name.as_str());
             let st = if(s.is_tls) { 6u8 } else if(s.is_func) { 2u8 } else { 1u8 };
-            push_sym_entry(&mut symtab, no, 0u8, st, s.sec, s.off, s.size);
+            push_sym_entry(&mut symtab, no, 0u8, st, 0u8, s.sec, s.off, s.size);
             HashMap::insert(&mut sym_idx, clone(&s.name), cur_idx);
             cur_idx = cur_idx + 1u32
         }
@@ -109,7 +110,8 @@ pub fn write_elf64_o(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_sz: u
         when(s.is_global) {
             let no = add_str(&mut strtab, s.name.as_str());
             let st = if(s.is_tls) { 6u8 } else if(s.is_func) { 2u8 } else { 1u8 };
-            push_sym_entry(&mut symtab, no, 1u8, st, s.sec, s.off, s.size);
+            let vis = if(s.is_hidden) { 2u8 } else { 0u8 };
+            push_sym_entry(&mut symtab, no, 1u8, st, vis, s.sec, s.off, s.size);
             HashMap::insert(&mut sym_idx, clone(&s.name), cur_idx);
             cur_idx = cur_idx + 1u32
         }
@@ -120,7 +122,7 @@ pub fn write_elf64_o(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_sz: u
         let nm = &relocs[i].sym;
         when(not(HashMap::contains_key(&sym_idx, nm))) {
             let no = add_str(&mut strtab, nm.as_str());
-            push_sym_entry(&mut symtab, no, 1u8, 0u8, 0u16, 0u64, 0u64); // SHN_UNDEF, STB_GLOBAL
+            push_sym_entry(&mut symtab, no, 1u8, 0u8, 0u8, 0u16, 0u64, 0u64); // SHN_UNDEF, STB_GLOBAL
             HashMap::insert(&mut sym_idx, clone(nm), cur_idx);
             cur_idx = cur_idx + 1u32
         }

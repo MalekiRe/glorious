@@ -8,8 +8,16 @@ pub enum Kind { Space, Comment, Ident, Lifetime, Int, Float, Char, Text, Bytes, 
 impl Use<[0, *]> for Kind {}
 impl Eq for Kind { fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) } }
 
-fn kind_code(k: Kind) -> i64 {
+pub fn kind_code(k: Kind) -> i64 {
     match(k) { Space => 0, Comment => 1, Ident => 2, Lifetime => 3, Int => 4, Float => 5, Char => 6, Text => 7, Bytes => 8, Byte => 9, Op => 10, Punct => 11, Bad => 12 }
+}
+
+pub fn kind_from_code(c: u8) -> Kind {
+    if(c == 0u8) { Kind::Space } else if(c == 1u8) { Kind::Comment } else if(c == 2u8) { Kind::Ident }
+    else if(c == 3u8) { Kind::Lifetime } else if(c == 4u8) { Kind::Int } else if(c == 5u8) { Kind::Float }
+    else if(c == 6u8) { Kind::Char } else if(c == 7u8) { Kind::Text } else if(c == 8u8) { Kind::Bytes }
+    else if(c == 9u8) { Kind::Byte } else if(c == 10u8) { Kind::Op } else if(c == 11u8) { Kind::Punct }
+    else { Kind::Bad }
 }
 
 pub struct Token { pub kind: Kind, pub start: usize, pub end: usize, pub why: &'static str }

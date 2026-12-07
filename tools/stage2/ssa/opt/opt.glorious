@@ -1074,7 +1074,7 @@ fn has_back_edge(f: &SFn) -> Bool {
     }
 }
 
-fn opt_sfn_ex(f: &mut SFn, large: Bool) {
+pub fn opt_sfn_ex(f: &mut SFn, large: Bool) {
     pass_stack2reg(f, large);
     pass_mem2reg(f);
     let max_it = if(large) { 1usize } else { 6usize };

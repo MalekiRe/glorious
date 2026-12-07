@@ -29,6 +29,7 @@ trap cleanup EXIT
 
 mkdir -p "$out_dir/cache"
 export XDG_CACHE_HOME="$out_dir/cache"
+export GLORIOUS_CACHE_DIR="$out_dir/cache"
 export GLORIOUS_LIBRARY="$root/library"
 export GLORIOUS_RT="$root/runtime/libglorious_rt.a"
 

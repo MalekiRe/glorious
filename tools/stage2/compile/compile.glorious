@@ -10,10 +10,10 @@
 use std::vec::{Vec};
 use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, ProcessEnvironment, print, eprintln, write_file, args, env, monotonic};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree, each_own_tok};
+use crate::front::syntax::{Kind, Tree, each_own_tok, ast_hash_text, ast_hex};
 use crate::front::names::{Program as Source, said as names_said};
 use crate::front::names::model::{K_FN};
-use crate::front::types::{Cx, load, check_fast as check_types, said as types_said};
+use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program};
 use crate::stage2::core::exchange::{write as write_core};
@@ -24,12 +24,12 @@ use crate::stage2::ssa::{build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::ssa::opt::{opt_sprog};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
-use crate::stage2::x86::{emit_x86_elf, emit_x86_native_elf, emit_x86_sprog};
+use crate::stage2::x86::{X86ShardPlan, emit_x86_elf, emit_x86_native_elf, emit_x86_sprog, plan_x86_shards, emit_x86_data_shard, emit_x86_code_shards};
 use crate::stage2::wasm::{emit_wasm_module};
 use crate::stage2::wgsl::{emit_wgsl_module};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
-pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
+pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings }
 
 // Extract link library attributes declared in loaded sources (AST-based).
 pub fn links_of(p: &Source) -> Vec<String> {
@@ -83,15 +83,24 @@ fn has_root_main(p: &Source) -> Bool {
     any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
 }
 
-fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
-    let (t0, p) = (monotonic(), load(path, library));
-    let sx = syntax_errors(&p); when(sx.len() > 0) { return(Err(format_errors(path, &sx)), @run_front) };
-    let ns = names_said(&p); when(ns.len() > 0) { return(Err(format_errors(path, &ns)), @run_front) };
+fn finish_front(path: &str, p: Source, t0: i64) -> Result<(Source, Cx, i64), String> {
+    let sx = syntax_errors(&p); when(sx.len() > 0) { return(Err(format_errors(path, &sx)), @finish_front) };
+    let ns = names_said(&p); when(ns.len() > 0) { return(Err(format_errors(path, &ns)), @finish_front) };
     let mut cx = check_types(&p);
-    let ts = types_said(&p, &cx); when(ts.len() > 0) { return(Err(format_errors(path, &ts)), @run_front) };
+    let ts = types_said(&p, &cx); when(ts.len() > 0) { return(Err(format_errors(path, &ts)), @finish_front) };
     let ux = check_uses_with(&p, &mut cx);
     let us = uses_said(&p, &ux);
     if(us.len() > 0) { Err(format_errors(path, &us)) } else { Ok((p, cx, t0)) }
+}
+
+fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
+    let (t0, p) = (monotonic(), load(path, library));
+    finish_front(path, p, t0)
+}
+
+fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileWrite, FileList, Clock} {
+    let (t0, p) = (monotonic(), load_cached(path, library, front_cache));
+    finish_front(path, p, t0)
 }
 
 pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
@@ -145,12 +154,20 @@ fn embed_gpu_artifacts(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     Ok(())
 }
 
-pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
-    match(run_front(path, library)) {
+fn lower_front_result(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {Clock} {
+    match(res) {
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
             let (mut p, mut cx, t1) = (p, cx, monotonic());
             let links = links_of(&p);
+            let mut source_files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
+            for_n(p.files.len()) { fi =>
+                let fp = &p.files[fi].path;
+                when(not(fp.is_empty()) and { not(fp.as_str().starts_with("<")) }) {
+                    let (h1, h2) = ast_hash_text(p.files[fi].tree.text.as_str());
+                    Vec::push(&mut source_files, (clone(fp), ast_hex(h1, h2)))
+                }
+            };
             let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
             if(not(d.error.is_empty())) { Err((3i32, String::from("gloriousc: ") + d.error.as_str())) }
             else {
@@ -161,12 +178,20 @@ pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> R
                     Ok(_) =>
                         let t2 = monotonic();
                         Ok(Compiled {
-                            program: prog, ctors: ctors, links: links,
+                            program: prog, ctors: ctors, links: links, source_files: source_files,
                             timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
                         })
                 }
             }
     }
+}
+
+pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+    lower_front_result(run_front(path, library), lib_mode, sm)
+}
+
+pub fn compile_core_cached(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
+    lower_front_result(run_front_cached(path, library, front_cache), lib_mode, sm)
 }
 
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
@@ -198,6 +223,18 @@ pub fn emit_x86_native_timed(c: &mut Compiled, lib_mode: Bool) -> Result<(Vec<u8
     let t3 = monotonic();
     Ok((obj, (t1 - t0) / 1000000, (t2 - t1) / 1000000, (t3 - t2) / 1000000))
 }
+
+pub fn plan_x86_native(c: &mut Compiled, n_shards: usize, lib_mode: Bool) -> Result<(X86ShardPlan, i64, i64), String> / {Clock} {
+    let t0 = monotonic();
+    let sp = match(build_ssa_full(&mut c.program, &c.ctors, lib_mode, false, false)) { Ok(s) => s, Err(e) => return(Err(e), @plan_x86_native) };
+    let t1 = monotonic();
+    let plan = plan_x86_shards(sp, n_shards, lib_mode);
+    let t2 = monotonic();
+    Ok((plan, (t1 - t0) / 1000000, (t2 - t1) / 1000000))
+}
+
+pub fn build_x86_data_obj(plan: &X86ShardPlan) -> Vec<u8> { emit_x86_data_shard(plan) }
+pub fn build_x86_code_objs(plan: &mut X86ShardPlan, miss_indices: &Vec<usize>) -> Result<Vec<(usize, Vec<u8>)>, String> { emit_x86_code_shards(plan, miss_indices) }
 
 fn fp_mix(h1: &mut i64, h2: &mut i64, v: i64) {
     *h1 = int_wrapping_mul(int_xor(*h1, v), 1099511628211i64);
@@ -258,7 +295,7 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
-    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool
+    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool
 }
 
 pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessEnvironment} {
@@ -266,7 +303,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
-        sm: String::from("sm_86"), stats: false, lib_mode: false, raw_rt: false
+        sm: String::from("sm_86"), stats: false, lib_mode: false, raw_rt: false, no_cache: false
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
@@ -277,15 +314,17 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--stats") { o.stats = true }
         else if(arg == "--lib") { o.lib_mode = true }
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
+        else if(arg == "--no-cache") { o.no_cache = true }
         else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
             or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" } or { arg == "wasm" } or { arg == "wgsl" }
-            or { allow_native and { arg == "build" or { arg == "native" } } } }) { o.cmd = String::from(arg) }
+            or { allow_native and { arg == "build" or { arg == "native" } or { arg == "clean" } } } }) { o.cmd = String::from(arg) }
         else if(o.path.is_empty() and { not(arg.starts_with("-")) }) { o.path = String::from(arg) }
         else if(allow_native and { o.out.is_empty() } and { not(arg.starts_with("-")) }) { o.out = String::from(arg) }
         else { ok = false };
         k = k + 1
     };
-    if(not(ok) or { o.cmd.is_empty() } or { o.path.is_empty() }) { None } else { Some(o) }
+    let need_path = o.cmd.as_str() != "clean";
+    if(not(ok) or { o.cmd.is_empty() } or { need_path and { o.path.is_empty() } }) { None } else { Some(o) }
 }
 
 fn write_text_out(tool: &str, command: &str, out: String, emitted: Result<String, String>) -> Result<(), (i32, String)> / {FileWrite, Console} {
