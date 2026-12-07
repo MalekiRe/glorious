@@ -43,11 +43,71 @@ pub extern "C" fn f64_fma_like(a: f64, b: f64, c: f64) -> f64 {
     a * b + c
 }
 
+// LICM test: loop-invariant `(a * b + 17) * 3` hoisted out of the loop!
+pub extern "C" fn licm_loop(a: i64, b: i64, n: i64) -> i64 {
+    let mut s = 0i64;
+    let mut i = 0i64;
+    while({ i < n }) {
+        let k = (a * b + 17i64) * 3i64;
+        s = s + k + i;
+        i = i + 1i64
+    };
+    s
+}
+
+// 3-way cyclic register swap in a loop (exercises parallel-move cycle breaking!)
+pub extern "C" fn cycle_swap(a0: i64, b0: i64, c0: i64, n: i64) -> i64 {
+    let mut a = a0;
+    let mut b = b0;
+    let mut c = c0;
+    let mut i = 0i64;
+    while({ i < n }) {
+        let t = a;
+        a = b;
+        b = c;
+        c = t;
+        i = i + 1i64
+    };
+    a * 100i64 + b * 10i64 + c
+}
+
+// High register pressure across calls (>5 live values across calls -> forces spilling + callee-saved!)
+pub extern "C" fn high_pressure_calls(x: i64) -> i64 {
+    let v1 = x + 1i64;
+    let v2 = x + 2i64;
+    let v3 = x + 3i64;
+    let v4 = x + 4i64;
+    let v5 = x + 5i64;
+    let v6 = x + 6i64;
+    let v7 = x + 7i64;
+    let v8 = x + 8i64;
+    let f1 = fib(x);
+    let f2 = fib(x + 1i64);
+    v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + f1 + f2
+}
+
+// Hardware SSE2 `sqrtsd` (zero libm dependency in x86-64!)
+pub extern "C" fn f64_hypot(a: f64, b: f64) -> f64 {
+    sqrt(a * a + b * b)
+}
+
+// FP values live across an integer call (forces XMM spill + reload!)
+pub extern "C" fn fp_across_call(a: f64, b: f64, n: i64) -> f64 {
+    let p = a * b;
+    let q = a + b;
+    let k = fib(n);
+    p + q + (k as f64)
+}
+
 fn main() -> i32 {
     let ok = add_mul(6i64, 7i64, 1i64) == 43i64
         and { sum_to(100i64) == 5050i64 }
         and { fib(10i64) == 55i64 }
         and { gcd(1071i64, 462i64) == 21i64 }
-        and { dot_struct(3i64, 4i64, 5i64, 6i64) == 39i64 };
+        and { dot_struct(3i64, 4i64, 5i64, 6i64) == 39i64 }
+        and { licm_loop(4i64, 5i64, 10i64) == 1155i64 }
+        and { cycle_swap(1i64, 2i64, 3i64, 7i64) == 231i64 }
+        and { high_pressure_calls(8i64) == 155i64 }
+        and { f64_hypot(3.0, 4.0) == 5.0 };
     if(ok) { 0i32 } else { 1i32 }
 }

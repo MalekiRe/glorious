@@ -68,8 +68,10 @@ fn emit_c_edge_moves(f: &SFn, dst_bb: usize, sp: Span) / {C99Out} {
     if(not(conflict)) {
         for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("  v", d, " = v", s, ";"))) } }
     } else {
-        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("  ", c_ty(f.val_tys[d]), " _t", i, " = v", s, ";"))) } };
-        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("  v", d, " = _t", i, ";"))) } }
+        cln(String::from("  {"));
+        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("    ", c_ty(f.val_tys[d]), " _t", i, " = v", s, ";"))) } };
+        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("    v", d, " = _t", i, ";"))) } };
+        cln(String::from("  }"))
     }
 }
 

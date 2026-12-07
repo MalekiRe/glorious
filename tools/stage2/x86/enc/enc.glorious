@@ -6,8 +6,12 @@ use std::vec::{Vec};
 pub const RAX: u8 = 0u8; pub const RCX: u8 = 1u8; pub const RDX: u8 = 2u8; pub const RBX: u8 = 3u8;
 pub const RSP: u8 = 4u8; pub const RBP: u8 = 5u8; pub const RSI: u8 = 6u8; pub const RDI: u8 = 7u8;
 pub const R8: u8 = 8u8;  pub const R9: u8 = 9u8;  pub const R10: u8 = 10u8; pub const R11: u8 = 11u8;
+pub const R12: u8 = 12u8; pub const R13: u8 = 13u8; pub const R14: u8 = 14u8; pub const R15: u8 = 15u8;
 
-pub const XMM0: u8 = 0u8; pub const XMM1: u8 = 1u8; pub const XMM2: u8 = 2u8;
+pub const XMM0: u8 = 0u8; pub const XMM1: u8 = 1u8; pub const XMM2: u8 = 2u8; pub const XMM3: u8 = 3u8;
+pub const XMM4: u8 = 4u8; pub const XMM5: u8 = 5u8; pub const XMM6: u8 = 6u8; pub const XMM7: u8 = 7u8;
+pub const XMM8: u8 = 8u8; pub const XMM9: u8 = 9u8; pub const XMM10: u8 = 10u8; pub const XMM11: u8 = 11u8;
+pub const XMM12: u8 = 12u8; pub const XMM13: u8 = 13u8; pub const XMM14: u8 = 14u8; pub const XMM15: u8 = 15u8;
 
 // ELF64 x86-64 relocation types
 pub const R_X86_64_64: u32 = 1u32;
@@ -90,9 +94,13 @@ pub fn pop_r(c: &mut CodeBuf, r: u8) { when(r >= 8u8) { b1(c, 65u8) }; b1(c, 88u
 pub fn ret_op(c: &mut CodeBuf) { b1(c, 195u8) }
 pub fn ud2(c: &mut CodeBuf) { b2(c, 15u8, 11u8) }
 
-pub fn mov_rr(c: &mut CodeBuf, dst: u8, src: u8) { b3(c, rex(true, src, 0u8, dst), 137u8, modrm(3u8, src, dst)) }
-pub fn mov_ri64(c: &mut CodeBuf, dst: u8, imm: i64) { b2(c, rex(true, 0u8, 0u8, dst), 184u8 + int_and(dst, 7u8)); i64_le(c, imm) }
+pub fn mov_rr(c: &mut CodeBuf, dst: u8, src: u8) { when(dst != src) { b3(c, rex(true, src, 0u8, dst), 137u8, modrm(3u8, src, dst)) } }
 pub fn mov_ri32(c: &mut CodeBuf, dst: u8, imm: i32) { when(dst >= 8u8) { b1(c, 65u8) }; b1(c, 184u8 + int_and(dst, 7u8)); i32_le(c, imm) }
+pub fn mov_ri64(c: &mut CodeBuf, dst: u8, imm: i64) {
+    if(imm == 0i64) { xor_rr(c, false, dst, dst) }
+    else if(imm > 0i64 and { imm <= 2147483647i64 }) { mov_ri32(c, dst, imm as i32) }
+    else { b2(c, rex(true, 0u8, 0u8, dst), 184u8 + int_and(dst, 7u8)); i64_le(c, imm) }
+}
 
 // `sub rsp, imm32` / `add rsp, imm32`
 pub fn sub_rsp_imm(c: &mut CodeBuf, imm: i32) { b3(c, 72u8, 129u8, 236u8); i32_le(c, imm) }
@@ -103,15 +111,21 @@ pub fn load_rbp64(c: &mut CodeBuf, dst: u8, disp: i32) { b3(c, rex(true, dst, 0u
 pub fn store_rbp64(c: &mut CodeBuf, disp: i32, src: u8) { b3(c, rex(true, src, 0u8, RBP), 137u8, modrm(2u8, src, RBP)); i32_le(c, disp) }
 pub fn lea_rbp(c: &mut CodeBuf, dst: u8, disp: i32) { b3(c, rex(true, dst, 0u8, RBP), 141u8, modrm(2u8, dst, RBP)); i32_le(c, disp) }
 
-// Indirect memory load/store `[base]` (`base` != RSP/RBP/R12/R13; we use RCX/RDX/RAX!)
-pub fn load_mem64(c: &mut CodeBuf, dst: u8, base: u8) { b3(c, rex(true, dst, 0u8, base), 139u8, modrm(0u8, dst, base)) }
-pub fn load_mem32(c: &mut CodeBuf, dst: u8, base: u8) { when(dst >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, dst, 0u8, base)) }; b2(c, 139u8, modrm(0u8, dst, base)) }
-pub fn load_mem16(c: &mut CodeBuf, dst: u8, base: u8) { b1(c, 102u8); when(dst >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, dst, 0u8, base)) }; b2(c, 139u8, modrm(0u8, dst, base)) }
-pub fn load_mem8_zx(c: &mut CodeBuf, dst: u8, base: u8) { b4(c, rex(true, dst, 0u8, base), 15u8, 182u8, modrm(0u8, dst, base)) }
-pub fn store_mem64(c: &mut CodeBuf, base: u8, src: u8) { b3(c, rex(true, src, 0u8, base), 137u8, modrm(0u8, src, base)) }
-pub fn store_mem32(c: &mut CodeBuf, base: u8, src: u8) { when(src >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, src, 0u8, base)) }; b2(c, 137u8, modrm(0u8, src, base)) }
-pub fn store_mem16(c: &mut CodeBuf, base: u8, src: u8) { b1(c, 102u8); when(src >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, src, 0u8, base)) }; b2(c, 137u8, modrm(0u8, src, base)) }
-pub fn store_mem8(c: &mut CodeBuf, base: u8, src: u8) { b3(c, rex(false, src, 0u8, base), 136u8, modrm(0u8, src, base)) }
+// Indirect memory load/store `[base]` supporting ALL 16 GPRs (including R12 SIB & R13 disp8=0!)
+fn emit_mem_base(c: &mut CodeBuf, reg: u8, base: u8) {
+    let low = int_and(base, 7u8);
+    if(low == 4u8) { b2(c, modrm(0u8, reg, 4u8), 36u8) }
+    else if(low == 5u8) { b2(c, modrm(1u8, reg, 5u8), 0u8) }
+    else { b1(c, modrm(0u8, reg, base)) }
+}
+pub fn load_mem64(c: &mut CodeBuf, dst: u8, base: u8) { b2(c, rex(true, dst, 0u8, base), 139u8); emit_mem_base(c, dst, base) }
+pub fn load_mem32(c: &mut CodeBuf, dst: u8, base: u8) { when(dst >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, dst, 0u8, base)) }; b1(c, 139u8); emit_mem_base(c, dst, base) }
+pub fn load_mem16(c: &mut CodeBuf, dst: u8, base: u8) { b1(c, 102u8); when(dst >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, dst, 0u8, base)) }; b1(c, 139u8); emit_mem_base(c, dst, base) }
+pub fn load_mem8_zx(c: &mut CodeBuf, dst: u8, base: u8) { b3(c, rex(true, dst, 0u8, base), 15u8, 182u8); emit_mem_base(c, dst, base) }
+pub fn store_mem64(c: &mut CodeBuf, base: u8, src: u8) { b2(c, rex(true, src, 0u8, base), 137u8); emit_mem_base(c, src, base) }
+pub fn store_mem32(c: &mut CodeBuf, base: u8, src: u8) { when(src >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, src, 0u8, base)) }; b1(c, 137u8); emit_mem_base(c, src, base) }
+pub fn store_mem16(c: &mut CodeBuf, base: u8, src: u8) { b1(c, 102u8); when(src >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, src, 0u8, base)) }; b1(c, 137u8); emit_mem_base(c, src, base) }
+pub fn store_mem8(c: &mut CodeBuf, base: u8, src: u8) { b2(c, rex(false, src, 0u8, base), 136u8); emit_mem_base(c, src, base) }
 
 // 64-bit & 32-bit integer ALU (`dst = dst OP src`)
 pub fn alu_rr(c: &mut CodeBuf, w64: Bool, opcode: u8, dst: u8, src: u8) {
@@ -139,14 +153,19 @@ pub fn cdq(c: &mut CodeBuf) { b1(c, 153u8) }
 pub fn idiv_r(c: &mut CodeBuf, w64: Bool, src: u8) { when(w64 or { src >= 8u8 }) { b1(c, rex(w64, 0u8, 0u8, src)) }; b2(c, 247u8, modrm(3u8, 7u8, src)) }
 pub fn udiv_r(c: &mut CodeBuf, w64: Bool, src: u8) { when(w64 or { src >= 8u8 }) { b1(c, rex(w64, 0u8, 0u8, src)) }; b2(c, 247u8, modrm(3u8, 6u8, src)) }
 
-// `setcc al; movzx eax, al`
-pub fn setcc_rax(c: &mut CodeBuf, cc: u8) {
-    b3(c, 15u8, 144u8 + cc, modrm(3u8, 0u8, RAX)); // setcc al
-    b4(c, 72u8, 15u8, 182u8, modrm(3u8, RAX, RAX)) // movzx rax, al
+// `setcc r8; movzx r64, r8` (any GPR `0..15`) and `cmovcc r64, r64`
+pub fn setcc_r(c: &mut CodeBuf, cc: u8, dst: u8) {
+    when(dst >= 4u8) { b1(c, rex(false, 0u8, 0u8, dst)) };
+    b3(c, 15u8, 144u8 + cc, modrm(3u8, 0u8, dst));
+    b4(c, rex(true, dst, 0u8, dst), 15u8, 182u8, modrm(3u8, dst, dst))
+}
+pub fn setcc_rax(c: &mut CodeBuf, cc: u8) { setcc_r(c, cc, RAX) }
+pub fn cmovcc_rr(c: &mut CodeBuf, cc: u8, dst: u8, src: u8) {
+    b4(c, rex(true, dst, 0u8, src), 15u8, 64u8 + cc, modrm(3u8, dst, src))
 }
 pub fn test_rr(c: &mut CodeBuf, dst: u8, src: u8) { b3(c, rex(true, src, 0u8, dst), 133u8, modrm(3u8, src, dst)) }
 
-// Extensions (`movsxd rax, eax`, `mov eax, eax` zero-ext, `movsx`/`movzx` for 8/16)
+// Extensions (`movsxd`, `zext32`, `movsx`/`movzx` for 8/16)
 pub fn movsxd_rax(c: &mut CodeBuf) { b3(c, 72u8, 99u8, modrm(3u8, RAX, RAX)) }
 pub fn zext32_rax(c: &mut CodeBuf) { b2(c, 137u8, modrm(3u8, RAX, RAX)) }
 pub fn movzx8_rax(c: &mut CodeBuf) { b4(c, 72u8, 15u8, 182u8, modrm(3u8, RAX, RAX)) }
@@ -154,15 +173,34 @@ pub fn movzx16_rax(c: &mut CodeBuf) { b4(c, 72u8, 15u8, 183u8, modrm(3u8, RAX, R
 pub fn movsx8_rax(c: &mut CodeBuf) { b4(c, 72u8, 15u8, 190u8, modrm(3u8, RAX, RAX)) }
 pub fn movsx16_rax(c: &mut CodeBuf) { b4(c, 72u8, 15u8, 191u8, modrm(3u8, RAX, RAX)) }
 
-// SSE2 scalar float ops (`f32` prefix 0xF3, `f64` prefix 0xF2)
+// SSE2 scalar float ops (`f32` prefix 0xF3, `f64` prefix 0xF2; supports ALL XMM0..XMM15)
+pub fn mov_xx(c: &mut CodeBuf, dst: u8, src: u8) {
+    when(dst != src) { b1(c, 102u8); when(dst >= 8u8 or { src >= 8u8 }) { b1(c, rex(false, dst, 0u8, src)) }; b3(c, 15u8, 40u8, modrm(3u8, dst, src)) }
+}
+pub fn load_rbp_xmm(c: &mut CodeBuf, dst: u8, disp: i32) {
+    b1(c, 243u8); when(dst >= 8u8) { b1(c, rex(false, dst, 0u8, RBP)) };
+    b3(c, 15u8, 126u8, modrm(2u8, dst, RBP)); i32_le(c, disp)
+}
+pub fn store_rbp_xmm(c: &mut CodeBuf, disp: i32, src: u8) {
+    b1(c, 102u8); when(src >= 8u8) { b1(c, rex(false, src, 0u8, RBP)) };
+    b3(c, 15u8, 214u8, modrm(2u8, src, RBP)); i32_le(c, disp)
+}
 pub fn movq_xmm_gpr(c: &mut CodeBuf, xmm: u8, gpr: u8) { b4(c, 102u8, rex(true, xmm, 0u8, gpr), 15u8, 110u8); b1(c, modrm(3u8, xmm, gpr)) }
 pub fn movq_gpr_xmm(c: &mut CodeBuf, gpr: u8, xmm: u8) { b4(c, 102u8, rex(true, xmm, 0u8, gpr), 15u8, 126u8); b1(c, modrm(3u8, xmm, gpr)) }
 pub fn sse_bin(c: &mut CodeBuf, is_f64: Bool, op: u8, dst: u8, src: u8) {
     // add=0x58, mul=0x59, sub=0x5C, div=0x5E
-    b4(c, if(is_f64) { 242u8 } else { 243u8 }, 15u8, op, modrm(3u8, dst, src))
+    b1(c, if(is_f64) { 242u8 } else { 243u8 });
+    when(dst >= 8u8 or { src >= 8u8 }) { b1(c, rex(false, dst, 0u8, src)) };
+    b3(c, 15u8, op, modrm(3u8, dst, src))
+}
+pub fn sqrtsd_xx(c: &mut CodeBuf, dst: u8, src: u8) {
+    b1(c, 242u8); when(dst >= 8u8 or { src >= 8u8 }) { b1(c, rex(false, dst, 0u8, src)) };
+    b3(c, 15u8, 81u8, modrm(3u8, dst, src))
 }
 pub fn ucomi(c: &mut CodeBuf, is_f64: Bool, a: u8, b: u8) {
-    when(is_f64) { b1(c, 102u8) }; b3(c, 15u8, 46u8, modrm(3u8, a, b))
+    when(is_f64) { b1(c, 102u8) };
+    when(a >= 8u8 or { b >= 8u8 }) { b1(c, rex(false, a, 0u8, b)) };
+    b3(c, 15u8, 46u8, modrm(3u8, a, b))
 }
 pub fn cvtsi2fp(c: &mut CodeBuf, is_f64: Bool, dst_xmm: u8, src_gpr: u8) {
     b4(c, if(is_f64) { 242u8 } else { 243u8 }, rex(true, dst_xmm, 0u8, src_gpr), 15u8, 42u8); b1(c, modrm(3u8, dst_xmm, src_gpr))
@@ -170,8 +208,14 @@ pub fn cvtsi2fp(c: &mut CodeBuf, is_f64: Bool, dst_xmm: u8, src_gpr: u8) {
 pub fn cvttfp2si(c: &mut CodeBuf, is_f64: Bool, dst_gpr: u8, src_xmm: u8) {
     b4(c, if(is_f64) { 242u8 } else { 243u8 }, rex(true, dst_gpr, 0u8, src_xmm), 15u8, 44u8); b1(c, modrm(3u8, dst_gpr, src_xmm))
 }
-pub fn cvtss2sd(c: &mut CodeBuf, dst: u8, src: u8) { b4(c, 243u8, 15u8, 90u8, modrm(3u8, dst, src)) }
-pub fn cvtsd2ss(c: &mut CodeBuf, dst: u8, src: u8) { b4(c, 242u8, 15u8, 90u8, modrm(3u8, dst, src)) }
+pub fn cvtss2sd(c: &mut CodeBuf, dst: u8, src: u8) {
+    b1(c, 243u8); when(dst >= 8u8 or { src >= 8u8 }) { b1(c, rex(false, dst, 0u8, src)) };
+    b3(c, 15u8, 90u8, modrm(3u8, dst, src))
+}
+pub fn cvtsd2ss(c: &mut CodeBuf, dst: u8, src: u8) {
+    b1(c, 242u8); when(dst >= 8u8 or { src >= 8u8 }) { b1(c, rex(false, dst, 0u8, src)) };
+    b3(c, 15u8, 90u8, modrm(3u8, dst, src))
+}
 
 // Branches, calls & RIP-relative symbol addressing
 pub fn jmp_lbl(c: &mut CodeBuf, lbl: usize) {
