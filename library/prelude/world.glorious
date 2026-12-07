@@ -55,12 +55,13 @@ fn repeat_n<T, e: EffectRow>(count: i64, body: fn() -> T / {| e}) -> () / {| e} 
 // The body for as long as the condition holds, given what the condition
 // found; both may leave the loop (`LoopControl`), and perform what `while`
 // does.
-fn while<A, X, C, F, e: EffectRow>(condition: C, body: F) -> () / {| e}
-where C: Fn<(), Output = Result<A, X>, Effects = {LoopControl<()> | e}>,
+fn while<B, A, X, C, F, e: EffectRow>(condition: C, body: F) -> () / {| e}
+where C: Fn<(), Output = B, Effects = {LoopControl<()> | e}>,
+      B: IntoBranch<A, X, Result<A, X>>, B: Use<[1, 1]>,
       F: Fn<(A,), Output = (), Effects = {LoopControl<()> | e}>, A: Use<[1, 1]>
 {
     loop {
-        match(condition()) {
+        match(into_branch(condition(), fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
             Ok(found) => body(found),
             Err(_) => break(())
         }
@@ -176,7 +177,7 @@ where F: Fn<(usize,), Output = Option<T>, Effects = {| e}>
 
 // Fold `0..count` left-to-right starting from `init`.
 fn fold_n<A, F, e: EffectRow>(count: usize, init: A, f: F) -> A / {| e}
-where F: Fn<(A, usize), Output = A, Effects = {| e}>
+where F: Fn<(A, usize), Output = A, Effects = {| e}>, A: Use<[0, *]>
 {
     let mut acc = init;
     for_n(count) { i => acc = f(acc, i) };

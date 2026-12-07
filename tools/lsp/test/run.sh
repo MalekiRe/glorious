@@ -18,7 +18,9 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-G=${GLORIOUS:-$root/.lake/build/bin/glorious}
+G=${GLORIOUS:-$root/build/bootstrap/glorious2}
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/runtime/libglorious_rt.a}"
 update=false
 if [ "${1:-}" = "--update" ]; then update=true; shift; fi
 

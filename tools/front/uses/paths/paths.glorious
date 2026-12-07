@@ -9,7 +9,7 @@ use crate::front::uses::count::{
     UInfo, ExShape, view_ex, collect_u_args, let_mut_local, pat_subs, for_hstmt_ex
 };
 
-pub enum ValKind { Unknown, Tracked, Data, Clo, Fn, Gone }
+pub enum ValKind { Unknown, Tracked, Data, Clo, Fn, Method, Gone }
 impl Use<[0, *]> for ValKind {}
 
 pub const OP_BASE: usize = 2000000000000;
@@ -240,8 +240,16 @@ fn settle_drop(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts
 }
 
 fn cap(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    when(alts.len() <= 16) { return(alts, @cap) };
-    let (on, n, left) = settle(p, h, ui, ax, depth, &alts, true);
+    let mut dedup: Vec<(usize, usize)> = Vec::new();
+    let (mut has_u, mut u_n) = (false, 0);
+    for_n(alts.len()) { i =>
+        let (v, n) = alts[i];
+        if(v == 0) { if(not(has_u)) { has_u = true; u_n = n } else if(ax.lower) { when(n < u_n) { u_n = n } } else { when(n > u_n) { u_n = n } } }
+        else { Vec::push(&mut dedup, (v, n)) }
+    };
+    when(has_u) { Vec::push(&mut dedup, (0, u_n)) };
+    when(dedup.len() <= 16) { return(dedup, @cap) };
+    let (on, n, left) = settle(p, h, ui, ax, depth, &dedup, true);
     let mut out = Vec::new(); when(on) { Vec::push(&mut out, (0, n)) };
     when(left.len() > 0) { let ns = map_n(left.len()) { i => left[i].1 }; let g = gone(ax, ANYWHERE); Vec::push(&mut out, (g, fold(ax, &ns))) };
     out
@@ -292,7 +300,17 @@ fn call_value(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, f: us
             match(HashMap::get(&ui.body_of, &x.tag)) {
                 Some(bi0) => let bi = *bi0; if(lookup_env(ax, act0, x.tag) != NONE) { unfollowed(p, h, ui, ax, depth, args, true) }
                     else { let act = bind(ax, act0, x.tag, 0); apply_clauses(p, h, ui, ax, Run { depth: depth - 1, bi: bi, env: NONE, act: act }, &Vec::from_array([h.bodies[bi].root]), args) },
-                None => unfollowed(p, h, ui, ax, depth, args, false)
+                None => unfollowed(p, h, ui, ax, depth, args, HashMap::contains_key(&ax.quiet, &x.tag))
+            },
+        ValKind::Method =>
+            when(depth == 0 or { args.len() == 0 }) { return(unfollowed(p, h, ui, ax, depth, args, false), @call_value) };
+            let a0 = ax.vals[args[0]];
+            let tag = match(a0.k) { ValKind::Data => a0.tag, ValKind::Clo => 0, _ => NONE };
+            match(if(tag != NONE) { HashMap::get(&ui.method_impls, &(x.tag, tag)) } else { None }) {
+                Some(bi0) => let bi = *bi0; let act_key = 1000000000 + bi;
+                    if(lookup_env(ax, act0, act_key) != NONE) { unfollowed(p, h, ui, ax, depth, args, true) }
+                    else { let act = bind(ax, act0, act_key, 0); apply_clauses(p, h, ui, ax, Run { depth: depth - 1, bi: bi, env: NONE, act: act }, &Vec::from_array([h.bodies[bi].root]), args) },
+                None => unfollowed(p, h, ui, ax, depth, args, HashMap::contains_key(&ax.quiet, &x.tag))
             },
         _ => unfollowed(p, h, ui, ax, depth, args, false)
     }
@@ -344,6 +362,7 @@ fn run_global_val(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, a
     if(HashMap::contains_key(&ax.ctors_all, &d)) { one(data(ax, d + 1, &Vec::new()), 0) }
     else if(is_op_decl(ax, d)) { one(0, 0) }
     else if(HashMap::contains_key(&ui.body_of, &d)) { one(mk(ax, ValKind::Fn, d, 0, 0, 0, 0, NONE, NONE), 0) }
+    else if(HashMap::contains_key(&ui.method_has, &d)) { one(mk(ax, ValKind::Method, d, 0, 0, 0, 0, NONE, NONE), 0) }
     else { match(HashMap::get(&ui.alias_of, &d)) {
         Some(ai) =>
             let c = ctor_of(h, ui, ax, d);
@@ -411,7 +430,7 @@ fn run_handle(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, subj: usize
     let (mut done, mut most) = (Vec::new(), 0);
     for_n(subject.len()) { j =>
         let (v0, n) = subject[j];
-        let v = if(is_gone(ax, v0) and { handled.contains(&ax.vals[v0].tag) }) { 0 } else { v0 };
+        let v = if(is_gone(ax, v0) and { let tg = ax.vals[v0].tag; handled.contains(&tg) }) { 0 } else { v0 };
         when(n > most) { most = n };
         if(is_gone(ax, v) or { completions.len() == 0 }) { Vec::push(&mut done, (v, n)) }
         else { let found = apply_clauses(p, h, ui, ax, r, &completions, &Vec::from_array([v])); push_shifted(&mut done, &found, n) }
@@ -454,7 +473,7 @@ fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, d: usize,
             for_n(rows.len()) { ri => let found = unfollowed(p, h, ui, ax, r.depth, &rows[ri], false); for_n(found.len()) { j => when(ns[ri] + found[j].1 > worst) { worst = ns[ri] + found[j].1 } } };
             one(0, worst)
         }
-    } else if(ax.lower and { is_pure or { d != NONE and { HashMap::contains_key(&ax.quiet, &d) } and { not(HashMap::contains_key(&ui.body_of, &d)) } } }) {
+    } else if(ax.lower and { is_pure or { d != NONE and { HashMap::contains_key(&ax.quiet, &d) } and { not(HashMap::contains_key(&ui.body_of, &d)) } and { not(HashMap::contains_key(&ui.method_has, &d)) } } }) {
         handed_on(p, h, ui, ax, r, args, brs, 0, 0)
     } else {
         let found = if(callee != HNONE) { run_expr(p, h, ui, ax, r, callee) }
@@ -621,10 +640,10 @@ pub fn path_uses(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, bi: usize, x: us
         AV { k: ValKind::Unknown, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: false },
         AV { k: ValKind::Tracked, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: true }
     ]);
-    ax.vl = Vec::new(); ax.cells = Vec::new(); ax.fuel = 200000; ax.failed = false; ax.lower = lower;
+    ax.vl = Vec::new(); ax.cells = Vec::new(); ax.fuel = 400000; ax.failed = false; ax.lower = lower;
     let env = bind(ax, NONE, x, 1);
     let mut ns = Vec::new();
-    push_escaped(p, h, ui, ax, 8, &run_stmts_r(p, h, ui, ax, Run { depth: 8, bi: bi, env: env, act: NONE }, start, len), &mut ns);
+    push_escaped(p, h, ui, ax, 14, &run_stmts_r(p, h, ui, ax, Run { depth: 14, bi: bi, env: env, act: NONE }, start, len), &mut ns);
     if(ax.failed) { None } else { Some(fold(ax, &ns)) }
 }
 

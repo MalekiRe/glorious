@@ -36,7 +36,7 @@ pub struct Store {
 }
 
 pub struct StoreMark { nb: usize, nl: usize, tb: usize, tl: usize }
-impl Use<[1, 1]> for StoreMark {}
+impl Use<[0, 1]> for StoreMark {}
 
 pub fn store_mark(s: &mut Store) -> StoreMark {
     s.trail_depth = s.trail_depth + 1;
@@ -58,12 +58,12 @@ pub fn store_rollback(s: &mut Store, m: StoreMark) {
     finish_trail(s)
 }
 
-pub fn try_store<F, e: EffectRow>(s: &mut Store, body: F) -> Bool / {| e}
-where F: Fn<(&mut Store,), Output = Bool, Effects = {| e}>, F: Use<[0, 1]>
+pub fn try_store<'a, F, e: EffectRow>(s: &'a mut Store, body: F) -> Bool / {| e}
+where F: Fn<(&'a mut Store,), Output = Bool, Effects = {| e}>, F: Use<[0, 1]>
 {
     let m = store_mark(s);
     let ok = body(s);
-    if(ok) { store_commit(s, m) } else { store_rollback(s, m) };
+    match(ok) { Ok(_) => store_commit(s, m), Err(_) => store_rollback(s, m) };
     ok
 }
 
@@ -304,13 +304,14 @@ fn bind(s: &mut Store, v: usize, t: usize) -> Bool {
 pub fn is_cons(s: &Store, n: TNode) -> Bool { n.k == T_CON and { n.h == s.cons } and { n.n == 2 } }
 
 fn unify_spread_fn(s: &mut Store, sp_fn: usize, other: usize) -> Bool {
-    let pack = kid(s, find(s, s.kids[s.nodes[sp_fn].a]), 0);
+    let a0 = s.kids[s.nodes[sp_fn].a]; let fa0 = find(s, a0); let pack = kid(s, fa0, 0);
     let ps = fn_params(s, other);
     let pt = tuple(s, &ps);
     let (r1, r2) = (fn_ret(s, sp_fn), fn_ret(s, other));
     unify(s, pack, pt) and { unify(s, r1, r2) } and {
         let (e1, e2) = (fn_effs(s, sp_fn), fn_effs(s, other));
-        unify_row(s, &e1, s.nodes[sp_fn].row, &e2, s.nodes[other].row)
+        let (r_sp, r_ot) = (s.nodes[sp_fn].row, s.nodes[other].row);
+        unify_row(s, &e1, r_sp, &e2, r_ot)
     }
 }
 
@@ -477,7 +478,9 @@ pub fn unify_row(s: &mut Store, a: &Vec<usize>, ta: usize, b: &Vec<usize>, tb: u
 fn unhandled(s: &mut Store, e: usize) -> Bool { s.unhandled = s.nodes[e].h; false }
 fn bind_row(s: &mut Store, v: usize, effs: &Vec<usize>, rtail: usize) -> Bool {
     let r = row_node(s, effs, rtail);
-    set_bind(s, s.nodes[find(s, v)].h, r);
+    let fx = find(s, v);
+    let vi = s.nodes[fx].h;
+    set_bind(s, vi, r);
     true
 }
 fn unify_run(s: &mut Store, a: usize, b: usize, count: usize) -> Bool { all_of(count) { i => let (p, q) = (s.kids[a + i], s.kids[b + i]); unify(s, p, q) } }

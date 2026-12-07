@@ -3,7 +3,10 @@
 # `runtime/rt.glorious` + `runtime/switch.S` (zero Rust, zero C).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-compiler=${GLORIOUSC:-${GLORIOUS2:-/home/malek/Projects/agents/glorious2-good}}
+compiler=${GLORIOUSC:-${GLORIOUS2:-$root/build/bootstrap/gloriousc}}
+if [ ! -x "$compiler" ] && command -v gloriousc >/dev/null 2>&1; then
+    compiler=$(command -v gloriousc)
+fi
 lib=${GLORIOUS_LIBRARY:-$root/library}
 out=${1:-$root/runtime/libglorious_rt.a}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-rt-XXXXXX")

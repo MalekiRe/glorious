@@ -209,7 +209,7 @@ fn uses_std(raw: &Vec<RawFile>) -> Bool {
     };
     let first = raw[0].text.as_str();
     let own = first.contains("mod std {") or { first.contains("mod std{") };
-    let std_file = any_of(raw.len()) { k => raw[k].module.len() > 0 and { raw[k].module[0].as_str() == "std" } };
+    let std_file = any_of(raw.len()) { k => let m = &raw[k].module; m.len() > 0 and { m[0].as_str() == "std" } };
     named and { not(own) } and { not(std_file) }
 }
 
@@ -232,7 +232,7 @@ fn written_prelude(which: usize) -> String {
 
 fn root_only(needed: &Vec<Vec<String>>, path: &Vec<String>) -> Vec<String> {
     let mut only = Vec::new();
-    for_n(needed.len()) { j => when(Vec::len(&needed[j]) == 2 and { needed[j][0].as_str() == path[0].as_str() }) { Vec::push(&mut only, clone(&needed[j][1])) } };
+    for_n(needed.len()) { j => let nj = &needed[j]; when(nj.len() == 2 and { nj[0].as_str() == path[0].as_str() }) { Vec::push(&mut only, clone(&nj[1])) } };
     only
 }
 
@@ -247,8 +247,9 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
     push_raw(&mut raw, String::from(path), Vec::new(), root, rtoks, false, Vec::new(), false);
     let (dir, mut at) = (dir_of(path), 0);
     while({ at < raw.len() }) {
-        let here = copy_path(&raw[at].module);
-        let found = token_modules_of(raw[at].text.as_str(), &raw[at].toks);
+        let rf = &raw[at];
+        let here = copy_path(&rf.module);
+        let found = token_modules_of(rf.text.as_str(), &rf.toks);
         for_n(found.len()) { j =>
             let mut whole = copy_path(&here);
             for_n(Vec::len(&found[j])) { k => Vec::push(&mut whole, clone(&found[j][k])) };
@@ -291,7 +292,8 @@ pub fn read_program(path: &str, library: &str) -> Vec<File> / {std::host::FileRe
     // Collect record constructor names across all program + library texts, then parse each file ONCE.
     let (mut seen, mut all): (HashMap<String, Bool>, Vec<String>) = (HashMap::new(), Vec::new());
     for_n(raw.len()) { k =>
-        let r = records_of_toks(raw[k].text.as_str(), &raw[k].toks);
+        let rk = &raw[k];
+        let r = records_of_toks(rk.text.as_str(), &rk.toks);
         for_n(r.len()) { j => when(not(HashMap::contains_key(&seen, &r[j]))) { HashMap::insert(&mut seen, clone(&r[j]), true); Vec::push(&mut all, clone(&r[j])) } }
     };
     let mut files: Vec<File> = Vec::with_capacity(raw.len() + 15);

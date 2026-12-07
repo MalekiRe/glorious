@@ -33,11 +33,11 @@ fn new_cx(module: usize, file: usize) -> Cx {
 }
 
 fn with_locals<F, e: EffectRow>(cx: &mut Cx, f: F) -> () / {| e}
-where F: Fn<(&mut Cx,), Output = (), Effects = {| e}>, F: Use<[0, 1]>
+where F: for<'a> Fn<(&'a mut Cx,), Output = (), Effects = {| e}>, F: Use<[0, 1]>
 { let frame = cx.locals.len(); f(cx); Vec::truncate(&mut cx.locals, frame) }
 
 fn with_barrier<F, e: EffectRow>(cx: &mut Cx, f: F) -> () / {| e}
-where F: Fn<(&mut Cx,), Output = (), Effects = {| e}>, F: Use<[0, 1]>
+where F: for<'a> Fn<(&'a mut Cx,), Output = (), Effects = {| e}>, F: Use<[0, 1]>
 {
     let (barrier, sb, ss) = (cx.barrier, cx.at.body, cx.at.stmt);
     let (sw, sc) = (clone(&cx.at.within), clone(&cx.at.checked));
@@ -82,7 +82,7 @@ fn local_named(cx: &Cx, name: &str) -> (usize, usize) {
 
 fn generic_named(cx: &Cx, name: &str) -> usize {
     let n = cx.generics.len();
-    match(find_idx(n) { off => cx.generics[n - 1 - off].0.as_str() == name }) { Some(off) => cx.generics[n - 1 - off].1, None => NO }
+    match(find_idx(n) { off => let g = &cx.generics[n - 1 - off]; g.0.as_str() == name }) { Some(off) => let g = &cx.generics[n - 1 - off]; g.1, None => NO }
 }
 
 fn token_seg(t: &Tree, i: usize) -> Seg { Seg { text: String::from(Tree::token_text(t, i)), start: t.tokens[i].start, end: t.tokens[i].end } }
@@ -141,7 +141,7 @@ fn needs_self(cx: &Cx, segs: &Vec<Seg>) -> Bool { cx.self_segs.len() > 0 and { s
 
 fn expand_self(cx: &Cx, segs: &Vec<Seg>) -> Vec<Seg> {
     let mut out = Vec::with_capacity(cx.self_segs.len() + segs.len() - 1);
-    for_n(cx.self_segs.len()) { k => Vec::push(&mut out, Seg { text: clone(&cx.self_segs[k].text), start: segs[0].start, end: segs[0].end }) };
+    for_n(cx.self_segs.len()) { k => let ss = &cx.self_segs[k]; Vec::push(&mut out, Seg { text: clone(&ss.text), start: segs[0].start, end: segs[0].end }) };
     for_range(1, segs.len()) { k => let s = &segs[k]; Vec::push(&mut out, Seg { text: clone(&s.text), start: s.start, end: s.end }) };
     out
 }
@@ -155,7 +155,7 @@ fn value_path(p: &mut Program, cx: &mut Cx, written: &Vec<Seg>, pattern: Bool) -
 
 fn value_path_in(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool) -> usize {
     let n = segs.len();
-    let (ls, le, name) = (segs[n - 1].start, segs[n - 1].end, clone(&segs[n - 1].text));
+    let last = &segs[n - 1]; let (ls, le, name) = (last.start, last.end, clone(&last.text));
     let (l, ld) = if(n == 1 and { not(pattern) }) { local_named(cx, name.as_str()) } else { (NO, NO) };
     if(l != NO) { use_local(p, cx, ls, le, l); NO }
     else if(ld != NO) { use_decl(p, cx, ls, le, ld); calls(p, cx, ld); ld }
@@ -179,7 +179,7 @@ fn value_path_in(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool) -
 
 fn resolved_path(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool, prefix: Bool) -> usize {
     let n = segs.len();
-    let (ls, le, name) = (segs[n - 1].start, segs[n - 1].end, clone(&segs[n - 1].text));
+    let last = &segs[n - 1]; let (ls, le, name) = (last.start, last.end, clone(&last.text));
     let m = resolve_value(p, cx.module, segs, &cx.at);
     when(prefix) {
         for_n(n - 1) { k => let d = m.decls[k]; when(d != NO and { p.decls[d].kind != K_MODULE }) { use_decl(p, cx, segs[k].start, segs[k].end, d) } }
@@ -261,15 +261,22 @@ fn ty(p: &mut Program, cx: &mut Cx, n: usize, decl: Bool) {
 }
 
 fn try_str_ref(p: &mut Program, cx: &mut Cx, n: usize) -> Bool {
-    let t = ftree(p, cx.file);
-    let ti = single_ident_tok(t, n);
-    if(ti != TREE_NONE and { Tree::token_text(t, ti) == "str" } and { kid(p, cx, n, Kind::TypeArgs).is_none() } and { lookup_in(p, cx.module, S_TYPE, "str") == NO }) {
-        let tok = t.tokens[ti];
-        let named = Vec::from_array([Seg { text: String::from("StrRef"), start: tok.start, end: tok.end }]);
-        let d = resolve_named(p, cx.module, S_TYPE, &named, &cx.at).decls[0];
-        when(d != NO) { use_decl(p, cx, tok.start, tok.end, d); kept(p, cx, d) };
-        true
-    } else { false }
+    let span_opt = {
+        let pr: &Program = p;
+        let t = ftree(pr, cx.file);
+        let ti = single_ident_tok(t, n);
+        if(ti != TREE_NONE and { Tree::token_text(t, ti) == "str" } and { kid(pr, cx, n, Kind::TypeArgs).is_none() } and { lookup_in(pr, cx.module, S_TYPE, "str") == NO }) {
+            let tok = t.tokens[ti]; Some((tok.start, tok.end))
+        } else { None }
+    };
+    match(span_opt) {
+        Some((s, e)) =>
+            let named = Vec::from_array([Seg { text: String::from("StrRef"), start: s, end: e }]);
+            let d = resolve_named(p, cx.module, S_TYPE, &named, &cx.at).decls[0];
+            when(d != NO) { use_decl(p, cx, s, e, d); kept(p, cx, d) };
+            true,
+        None => false
+    }
 }
 
 fn types_in(p: &mut Program, cx: &mut Cx, n: usize, decl: Bool) { each_f_kid(p, cx.file, n) { p, c => any_part(p, cx, c, decl) } }
@@ -384,7 +391,7 @@ fn bound(p: &mut Program, cx: &mut Cx, b: usize, subject: &str) {
             when(p.errors.len() > before) {
                 let last = p.errors.len() - 1;
                 when(p.errors[last].message.as_str().starts_with("unknown trait")) {
-                    let base = str_cat(("`", subject, ": ", path_written(&written), "`: ", &p.errors[last].message));
+                    let base = str_cat(("`", subject, ": ", path_written(&written), "`: ", p.errors[last].message.as_str()));
                     p.errors[last].message = if(cx.bounds_of.len() > 0) { p.errors[last].within = String::new(); str_cat(("`", &cx.bounds_of, "`: ", &base)) } else { base }
                 }
             }
@@ -445,11 +452,14 @@ fn patterns_in(p: &mut Program, cx: &mut Cx, n: usize, binds: &mut Vec<Seg>) {
 
 fn name_pattern(p: &mut Program, cx: &mut Cx, s: Seg, binds: &mut Vec<Seg>) {
     let d = lookup_in(p, cx.module, S_VALUE, s.text.as_str());
-    if(d != NO and { p.decls[d].kind == K_CTOR or { p.decls[d].kind == K_CONST } }) {
-        note_edge(p, cx.module, p.decls[d].home);
-        check_sealed(p, cx.module, s.text.as_str(), d, &cx.at, s.start, s.end);
-        use_decl(p, cx, s.start, s.end, d); kept(p, cx, d)
-    } else { Vec::push(binds, s) }
+    match(d != NO and { p.decls[d].kind == K_CTOR or { p.decls[d].kind == K_CONST } }) {
+        true =>
+            let (home, st, en) = (p.decls[d].home, s.start, s.end);
+            note_edge(p, cx.module, home);
+            check_sealed(p, cx.module, s.text.as_str(), d, &cx.at, st, en);
+            use_decl(p, cx, st, en, d); kept(p, cx, d),
+        false => Vec::push(binds, s)
+    }
 }
 
 fn aliased(p: &Program, d: usize, fuel: usize) -> usize {
@@ -557,13 +567,16 @@ fn expr(p: &mut Program, cx: &mut Cx, n: usize) {
             let ti = single_ident_tok(ftree(p, cx.file), n);
             let mut handled = false;
             when(ti != TREE_NONE) {
-                let txt = Tree::token_text(ftree(p, cx.file), ti);
-                when(txt != "Self") {
-                    let (l, ld) = local_named(cx, txt);
-                    let tok = ftree(p, cx.file).tokens[ti];
-                    if(l != NO) { use_local(p, cx, tok.start, tok.end, l); handled = true }
-                    else when(ld != NO) { use_decl(p, cx, tok.start, tok.end, ld); calls(p, cx, ld); handled = true }
-                }
+                let (l, ld, tok) = {
+                    let t = &p.files[cx.file].tree;
+                    let txt = Tree::token_text(t, ti);
+                    if(txt != "Self") {
+                        let (l0, ld0) = local_named(cx, txt);
+                        (l0, ld0, t.tokens[ti])
+                    } else { (NO, NO, t.tokens[ti]) }
+                };
+                if(l != NO) { use_local(p, cx, tok.start, tok.end, l); handled = true }
+                else when(ld != NO) { use_decl(p, cx, tok.start, tok.end, ld); calls(p, cx, ld); handled = true }
             };
             when(not(handled)) { let segs = segs_of(ftree(p, cx.file), n); when(segs.len() > 0) { value_path(p, cx, &segs, false); () } },
         Kind::CallExpr =>
@@ -660,10 +673,12 @@ fn callee(p: &mut Program, cx: &mut Cx, c: usize) {
 }
 
 fn operator(p: &mut Program, cx: &mut Cx, n: usize) {
-    let (t, mut tok0) = (ftree(p, cx.file), TREE_NONE);
-    each_own_tok(t, n) { i => when(tok0 == TREE_NONE) { tok0 = i } };
-    when(tok0 != TREE_NONE and { t.tokens[tok0].kind == TokenKind::Ident or { Tree::kind(t, n) != Kind::PrefixExpr } }) {
-        let seg = token_seg(t, tok0);
+    let seg_opt = {
+        let t = ftree(p, cx.file); let mut tok0 = TREE_NONE;
+        each_own_tok(t, n) { i => when(tok0 == TREE_NONE) { tok0 = i } };
+        if(tok0 != TREE_NONE and { t.tokens[tok0].kind == TokenKind::Ident or { Tree::kind(t, n) != Kind::PrefixExpr } }) { Some(token_seg(t, tok0)) } else { None }
+    };
+    when(seg_opt) { seg =>
         let (s, e) = (seg.start, seg.end);
         let m = resolve_value(p, cx.module, &Vec::from_array([seg]), &cx.at);
         if(m.how == R_FOUND) { let d = m.decls[0]; use_decl(p, cx, s, e, d); kept(p, cx, d); calls(p, cx, d) }
@@ -677,14 +692,15 @@ fn arguments(p: &mut Program, cx: &mut Cx, args: &Vec<usize>) {
         let a = args[j];
         if(found.len() > 0 and { takes_nothing(p, cx, a) }) {
             with_locals(cx) { cx =>
-                for_n(found.len()) { q => Vec::push(&mut cx.locals, Scoped { name: clone(&found[q].0), local: found[q].1, decl: NO }) };
+                for_n(found.len()) { q => let fq = &found[q]; Vec::push(&mut cx.locals, Scoped { name: clone(&fq.0), local: fq.1, decl: NO }) };
                 expr(p, cx, a)
             }
         } else {
             expr(p, cx, a);
             let more = is_found(p, cx, a);
             for_n(more.len()) { q =>
-                when(not(any_of(found.len()) { r => found[r].0.as_str() == more[q].0.as_str() })) { Vec::push(&mut found, (clone(&more[q].0), more[q].1)) }
+                let mq = &more[q];
+                when(not(any_of(found.len()) { r => let fr = &found[r]; fr.0.as_str() == mq.0.as_str() })) { Vec::push(&mut found, (clone(&mq.0), mq.1)) }
             }
         }
     }
@@ -700,7 +716,7 @@ fn is_found(p: &Program, cx: &Cx, n: usize) -> Vec<(String, usize)> {
     match(Tree::kind(t, n)) {
         Kind::IsExpr =>
             let mut out = Vec::new();
-            for_n(cx.is_binds.len()) { j => when(cx.is_binds[j].0 == n) { Vec::push(&mut out, (clone(&cx.is_binds[j].1), cx.is_binds[j].2)) } };
+            for_n(cx.is_binds.len()) { j => let ib = &cx.is_binds[j]; when(ib.0 == n) { Vec::push(&mut out, (clone(&ib.1), ib.2)) } };
             out,
         Kind::CallExpr =>
             let (mut last, mut idx) = (NO, 0);
@@ -758,14 +774,14 @@ fn arm_arrow(t: &Tree, n: usize) -> usize { if(Tree::kind(t, n) == Kind::Arm) { 
 fn statements(p: &mut Program, cx: &mut Cx, n: usize) {
     let (arrow, mut fns) = (arm_arrow(ftree(p, cx.file), n), Vec::new());
     each_f_kid(p, cx.file, n) { p, s =>
-        when((arrow == NO or { ftree(p, cx.file).nodes[s].start > arrow }) and { kind_of(p, cx, s) == Kind::Fn }) {
+        when((arrow == NO or { p.files[cx.file].tree.nodes[s].start > arrow }) and { kind_of(p, cx, s) == Kind::Fn }) {
             let d = block_fn_decl(p, cx, s);
             when(d != NO) { Vec::push(&mut cx.locals, Scoped { name: clone(dname(p, d)), local: NO, decl: d }); Vec::push(&mut fns, (s, d)) }
         }
     };
     let saved = cx.at.stmt;
     each_f_kid(p, cx.file, n) { p, s =>
-        when(arrow == NO or { ftree(p, cx.file).nodes[s].start > arrow }) {
+        when(arrow == NO or { p.files[cx.file].tree.nodes[s].start > arrow }) {
             let k = kind_of(p, cx, s);
             if(k == Kind::Fn) {
                 when(find_idx(fns.len()) { q => fns[q].0 == s }) { q => block_fn(p, cx, s, fns[q].1) }
@@ -789,7 +805,7 @@ fn statements(p: &mut Program, cx: &mut Cx, n: usize) {
 fn arm(p: &mut Program, cx: &mut Cx, a: usize) {
     with_locals(cx) { cx =>
         let (arrow, mut binds) = (Tree::own_token(ftree(p, cx.file), a, "=>") else { 0 }, Vec::new());
-        each_f_kid(p, cx.file, a) { p, c => when(ftree(p, cx.file).nodes[c].start <= arrow and { is_pattern(kind_of(p, cx, c)) }) { pattern(p, cx, c, &mut binds) } };
+        each_f_kid(p, cx.file, a) { p, c => when(p.files[cx.file].tree.nodes[c].start <= arrow and { is_pattern(kind_of(p, cx, c)) }) { pattern(p, cx, c, &mut binds) } };
         bind_all(p, cx, &binds);
         statements(p, cx, a)
     }
@@ -995,7 +1011,7 @@ fn impl_item(p: &mut Program, cx: &mut Cx, n: usize) {
         when(paths.len() > 1) {
             head_decl = decl_of_path(p, cx, paths[1], S_TYPE, false);
             let what = str_cat(("`impl ", path_written(&segs_of(ftree(p, cx.file), paths[0])), " for ", path_written(&segs_of(ftree(p, cx.file), paths[1])), "`: "));
-            for_range(said, p.errors.len()) { q => when(p.errors[q].message.as_str().starts_with("unknown")) { p.errors[q].message = str_cat((&what, &p.errors[q].message)); p.errors[q].within = String::new() } }
+            for_range(said, p.errors.len()) { q => when(p.errors[q].message.as_str().starts_with("unknown")) { p.errors[q].message = str_cat((&what, p.errors[q].message.as_str())); p.errors[q].within = String::new() } }
         };
         when(negative) { Vec::truncate(&mut p.oracle, before) };
         let foreign = (trait_decl == NO or { p.decls[trait_decl].home != m }) and { head_decl == NO or { p.decls[head_decl].home != m } };

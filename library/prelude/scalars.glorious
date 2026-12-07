@@ -335,6 +335,13 @@ impl<'a> Eq for StrRef<'a> {
         }
     }
 }
+#[lang(str_eq_i64)]
+fn str_eq_i64(a: &str, b: &str) -> i32 {
+    match(int_eq(a.len, b.len)) {
+        0 => 0,
+        _ => int_eq(unsafe { mem_differ(a.at, b.at, a.len) }, 0)
+    }
+}
 #[intrinsic] fn size_of_at<T>(p: *mut T) -> usize;
 #[intrinsic] fn align_of_at<T>(p: *mut T) -> usize;
 // A `T` at an address, as a reference for as long as the caller says, for a

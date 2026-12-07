@@ -244,20 +244,34 @@ Glorious takes the `type_info` style all the way and makes it a first-class, bui
 
 ---
 
-## 7. Proved Sound in Lean 4 — Not "Formalization Coming Soon"
+## 7. Zero-Overhead Modding: A Sandboxed VM Interoperable with Native Code
 
-Rust shipped 1.0 in 2015 and is still working out Stacked/Tree Borrows and MiniRust a decade later.
+In Rust, adding user modding or plugin scripting to a game or application means bolting on a second language — Lua, Rhai, or WebAssembly — and paying for it twice: first in binding/glue-code boilerplate, and again at runtime on every call that crosses the FFI or serialization boundary.
 
-Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/Formal/`](Glorious/Formal/) over Glorious Core's operational semantics:
-- [`Soundness.lean`](Glorious/Formal/Soundness.lean) & [`Typing.lean`](Glorious/Formal/Typing.lean) — progress & preservation
-- [`Ownership.lean`](Glorious/Formal/Ownership.lean) — quantitative linearity (linear values are never duplicated or discarded) and one-shot continuation safety
-- [`Borrows.lean`](Glorious/Formal/Borrows.lean) — borrow & loan safety
-- [`Concurrency.lean`](Glorious/Formal/Concurrency.lean) — structured concurrency & cancellation
-- [`Layout.lean`](Glorious/Formal/Layout.lean) — memory layout soundness
+Glorious compiles every program through the **exact same Glorious Core IR** to two interoperable execution tiers: **optimized LLVM native machine code** and **Glorious's sandboxed bytecode VM (`glorious-vm`)**:
+
+- **Zero-overhead native ↔ VM interop:** Native code and sandboxed VM bytecode share the exact same types, algebraic data layouts, and effect ABI — so mods can inspect host structs, call native engine systems, and be invoked by native hooks with **zero serialization, zero FFI marshalling, and zero glue language**.
+- **Capability sandboxing by construction:** Because I/O, filesystem, networking, and engine hooks are all algebraic effects, a mod literally *cannot* access any resource the host doesn't explicitly handle for it — no `unsafe` escape hatch, no ambient OS authority, and instant hot-reloading of `.gbc` mod bytecode while the native engine keeps running.
+- **One language, seamless promotion:** Mod authors write real Glorious with full static types, ownership, and IDE support (`glorious-lsp`) — and verified or first-party mods can be ahead-of-time compiled straight to native LLVM machine code without changing a single line.
 
 ---
 
-## 8. Small Enough to Hold in Your Head, Fast Enough to Flow
+## 8. Core Semantics Proved Sound in Lean 4 — Not "Formalization Coming Soon"
+
+Rust shipped 1.0 in 2015 and is still working out Stacked/Tree Borrows and MiniRust a decade later.
+
+Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/Formal/`](Glorious/Formal/) proving specific properties directly over **Glorious Core's operational semantics** (the verified IR boundary — not the entire compiler stack):
+- [`Soundness.lean`](Glorious/Formal/Soundness.lean) & [`Typing.lean`](Glorious/Formal/Typing.lean) — Core progress & preservation
+- [`Ownership.lean`](Glorious/Formal/Ownership.lean) — quantitative linearity (linear values are never duplicated or discarded) and one-shot continuation safety
+- [`Borrows.lean`](Glorious/Formal/Borrows.lean) — Core borrow & loan safety
+- [`Concurrency.lean`](Glorious/Formal/Concurrency.lean) — structured concurrency & cancellation
+- [`Layout.lean`](Glorious/Formal/Layout.lean) — memory layout soundness
+
+To be clear about the trusted boundary: these proofs cover the **Glorious Core IR semantics and its static checkers** — they do **not** yet verify the surface front-end elaborator, the native Core optimization passes, the LLVM/C99 emitters, or the native runtime (extending verification further down the backend is on the roadmap below).
+
+---
+
+## 9. Small Enough to Hold in Your Head, Fast Enough to Flow
 
 `rustc` is over 600,000 lines of code. Glorious dogfoods every feature above so its entire self-hosted native compiler stays tiny and fast:
 
@@ -269,12 +283,13 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
         │
         ▼  tools/stage2/direct/ (monomorphizing single-pass lowering & layout)
   Glorious Core IR   ◄── formally verified in Lean 4 (Glorious/Formal/)
-        │
-        ▼  tools/stage2/native/ (whole-program analyses → Core opt → streaming LLVM IR → native code)
-   Native binary
+        ├──────────────────────────────┬───────────────────────────┐
+        ▼  stage2/native/ (LLVM IR)    ▼  stage2/cgen/ (C99 seed)  ▼  bytecode (.gbc)
+   Native binary  ◄── zero-overhead ──►  Sandboxed VM (glorious-vm)
 ```
 
-- **Pure self-hosted compiler (`gloriousc`, LLVM backend included):** **< 20,000 lines** (`~19,985` lines across 30 `.glorious` files; **3.3 MiB** ThinLTO ELF binary), structured as a pure compiler library (`stage2::compile`) consumed by both `gloriousc` and `glorious-build` (`tools/build/native`).
+- **Pure self-hosted compiler (`gloriousc`, LLVM + C99 backends included):** **~21.9k lines** across 31 `.glorious` files, structured as a pure compiler library (`stage2::compile`) consumed by `gloriousc`, `glorious2`, and `glorious-build`.
+- **Zero-Lean C99 bootstrap (`bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds (`gloriousc.c.gz` + `glorious_rt.c.gz`, stored on the orphan `bootstrap` branch and SHA-256 pinned in `bootstrap/seed.env`) plus 147-line `runtime/switch.S` compile with any `-std=c99` compiler → build native `runtime/libglorious_rt.a` & Stage 1/2 `gloriousc` via LLVM → verify Stage 1 == Stage 2 bit-for-bit identical Core IR! Lean 4 is dedicated strictly to the formal soundness proofs in [`Glorious/Formal/`](Glorious/Formal/).
 - **Pure-Glorious native runtime (`runtime/libglorious_rt.a`):** **2,277 lines** of Glorious + **147 lines** of `switch.S` (**78 KiB** archive, zero Rust and zero C; hello-world native binaries are **49 KiB**, **43 KiB** stripped).
 - **Self-compile (`tools/glorious2.glorious`):**
   - Full front-end + Core IR (`glorious2 core`): **`1.27 s`** (`front` `790 ms`, `direct+lower` `420 ms`)
@@ -297,16 +312,22 @@ See [covey/README.md](covey/README.md) for a factual comparison with Bevy ECS.
 ## Quick Start
 
 ```bash
-# Type-check and lower a program to Core IR:
-glorious2 core path/to/program.glorious -o /tmp/out.core --stats
+# 1. Bootstrap the self-hosted compiler from pure C99 (no Lean or prebuilt binaries needed):
+sh bootstrap/bootstrap.sh
 
-# Compile to an optimized native executable:
-GLORIOUS_OPT=2 GLORIOUS_LTO=thin glorious2 native path/to/program.glorious -o /tmp/program --stats
+# 2. Type-check and lower a program to Core IR:
+build/bootstrap/glorious2 core path/to/program.glorious -o /tmp/out.core --stats
+
+# 3. Compile to an optimized native executable:
+GLORIOUS_OPT=2 GLORIOUS_LTO=thin build/bootstrap/glorious2 native path/to/program.glorious -o /tmp/program --stats
 /tmp/program
 
-# Self-compile the compiler itself:
+# 4. Self-compile the compiler itself:
 GLORIOUS_OPT=2 GLORIOUS_LTO=thin GLORIOUS_JOBS=12 GLORIOUS_SHARDS=16 \
-  glorious2 native tools/glorious2.glorious -o /tmp/glorious2-new --stats
+  build/bootstrap/glorious2 native tools/glorious2.glorious -o /tmp/glorious2-new --stats
+
+# 5. (Optional) Verify the Lean 4 Core soundness proofs:
+lake build
 ```
 
 ---

@@ -61,7 +61,7 @@ impl Hash for () { fn hash(u: &()) -> i64 { 7 } }
 // Text by its UTF-8 bytes (djb2-xor + final avalanche mix).
 impl<'a> Hash for StrRef<'a> {
     fn hash(text: &StrRef<'a>) -> i64 {
-        let bs = (*text).as_bytes();
+        let bs = StrRef::as_bytes(*text);
         let mut h = 5381;
         let mut i = 0;
         while({ i < bs.len() }) {

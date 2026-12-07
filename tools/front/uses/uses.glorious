@@ -326,7 +326,21 @@ fn flow_merge(dst: &mut Flow, src: Flow) {
 }
 fn root_of(h: &Hir, e: usize) -> usize { match(h.ex[e]) { HExpr::Local(v) => v, HExpr::Field(b, _, _) => root_of(h, b), _ => NONE } }
 fn rooted_field(h: &Hir, x: usize, e: usize) -> Bool { match(h.ex[e]) { HExpr::Field(b, _, _) => match(h.ex[b]) { HExpr::Local(v) => v == x, _ => rooted_field(h, x, b) }, _ => false } }
-fn decl_named(p: &Program, h: &Hir, e: usize, name: &str) -> Bool { match(h.ex[e]) { HExpr::Decl(d, _, _) => p.decls[d].name.as_str() == name, _ => false } }
+fn decl_runs_in_arg1(p: &Program, h: &Hir, e: usize) -> Bool {
+    match(h.ex[e]) {
+        HExpr::Decl(d, _, _) =>
+            let df = p.decls[d].file;
+            if(df == NO) { false } else {
+                let (t, node) = (ftree(p, df), p.decls[d].node);
+                let written = Tree::fn_params(t, node);
+                if(written.len() >= 2) {
+                    let ty = type_child(t, written[1]);
+                    ty != NONE and { let pname = path_text(t, ty); runs_in_lent(t, node, pname.as_str()) == 0 }
+                } else { false }
+            },
+        _ => false
+    }
+}
 
 fn flow_stmts_in(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, start: usize, len: usize, inside: Bool, in_defer: Bool, f: &mut Flow) {
     for_n(len) { i => match(h.st[h.ids[start + i]]) {
@@ -366,11 +380,11 @@ fn flow_expr_in(p: &Program, h: &Hir, ui: &UInfo, file: usize, x: usize, e: usiz
         ExShape::Field(b, _, _) => if(root_of(h, b) == x) { flow_mark(f, 32, in_defer); when(f.seen) { f.after = true } } else { flow_expr_in(p, h, ui, file, x, b, inside, in_defer, true, f) },
         ExShape::Index(b, i) => flow_place_in(p, h, ui, file, x, b, inside, in_defer, false, f); flow_expr_in(p, h, ui, file, x, i, inside, in_defer, false, f),
         ExShape::Call(_, callee, _) =>
-            let is_if_else = match(h.ex[e]) {
-                HExpr::Call(c, sp, _) => sp.len == 2 and { decl_named(p, h, c, "else") } and { match(h.ex[h.ids[sp.start]]) { HExpr::Call(ic, isp, _) => isp.len == 2 and { decl_named(p, h, ic, "if") }, _ => false } },
+            let is_handoff = match(h.ex[e]) {
+                HExpr::Call(c, sp, _) => sp.len == 2 and { decl_runs_in_arg1(p, h, c) } and { match(h.ex[h.ids[sp.start]]) { HExpr::Call(ic, isp, _) => isp.len == 2 and { decl_runs_in_arg1(p, h, ic) }, _ => false } },
                 _ => false
             };
-            if(is_if_else) { match(h.ex[e]) { HExpr::Call(_, sp, _) => match(h.ex[h.ids[sp.start]]) { HExpr::Call(_, isp, _) =>
+            if(is_handoff) { match(h.ex[e]) { HExpr::Call(_, sp, _) => match(h.ex[h.ids[sp.start]]) { HExpr::Call(_, isp, _) =>
                 flow_expr_in(p, h, ui, file, x, h.ids[isp.start], inside, in_defer, false, f); let seen = f.seen;
                 flow_expr_in(p, h, ui, file, x, h.ids[isp.start + 1], inside, in_defer, false, f); let s1 = f.seen;
                 f.seen = seen; flow_expr_in(p, h, ui, file, x, h.ids[sp.start + 1], inside, in_defer, false, f); f.seen = f.seen or { s1 }, _ => () }, _ => () } }
@@ -501,7 +515,7 @@ fn check_wild_pat(p: &Program, cx: &mut Cx, ux: &Ux, t: &Tree, q: usize, pt0: us
             let fts = ctor_pat_fields(p, cx, d, pt); check_wild_seq(p, cx, ux, t, sp, &fts, true, stmt)
         },
         HPat::Record(d, _, fsp, has_rest) => when(d != HNONE and { p.decls[d].kind == K_CTOR }) {
-            let (fts, fnames, mut matched) = (ctor_pat_fields(p, cx, d, pt), &p.decls[d].fields, Vec::new());
+            let fts = ctor_pat_fields(p, cx, d, pt); let (fnames, mut matched) = (&p.decls[d].fields, Vec::new());
             for_n(fsp.len) { i =>
                 let rf = cx.hir.rf[fsp.start + i]; let fi = field_idx_by_tok(t, rf.name_tok, fnames); when(fi != NONE) { Vec::push(&mut matched, fi) };
                 check_wild_pat(p, cx, ux, t, rf.val, if(fi != NONE and { fi < fts.len() }) { fts[fi] } else { NONE }, stmt)
@@ -585,7 +599,7 @@ fn analyze_fn(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, ax: &mut Ax, counts
             let fts = field_types(p, cx, ux, xt); let apart = reads.len() > 0 and { not(whole) };
             if(apart) {
                 let taken = map_n(reads.len()) { q => reads[q].0 };
-                let first_stmt = HashMap::get_or(&stmt_at, &reads[0].1, bd.stmt); let (_, xr) = chase(cx, xt);
+                let r1 = reads[0].1; let first_stmt = HashMap::get_or(&stmt_at, &r1, bd.stmt); let (_, xr) = chase(cx, xt);
                 let own_drop = cx.s.nodes[xr].k == T_CON and { has_flag(&ux.drops, cx.s.heads[cx.s.nodes[xr].h].decl) };
                 when(not(own_drop and { all_of(taken.len()) { q => taken[q] < fts.len() and { copied_plain(p, cx, ux, fts[taken[q]]) } } })) {
                     when(own_drop) { let hd = cx.s.heads[cx.s.nodes[xr].h].decl; when(p.decls[hd].home != hb.module) { let tn = bare(cx.s.heads[cx.s.nodes[xr].h].name.as_str()); use_late(first_stmt, str_cat(("`", &tn, "` has `Drop`, so only the module that declares it can take a field out of one: what `drop` does would not be done. Borrow the field, or ask the module for it"))) } };
@@ -701,7 +715,7 @@ fn resolve_readings(p: &Program, cx: &mut Cx, ux: &Ux, ui: &mut UInfo, bi: usize
     } }
 }
 
-fn each_item_bound<F, e: EffectRow>(t: &Tree, node: usize, f: F) / {| e} where F: Fn<(&str, usize), Output = (), Effects = {| e}> {
+fn each_item_bound<F, e: EffectRow>(t: &Tree, node: usize, f: F) / {| e} where F: for<'a> Fn<(&'a str, usize), Output = (), Effects = {| e}> {
     when(Tree::child(t, node, Kind::Generics)) { gs => each_kid(t, gs) { gp => when(Tree::kind(t, gp) == Kind::GenericParam) { when(Tree::child(t, gp, Kind::Bounds)) { bs => each_kid(t, bs) { bnd => when(Tree::kind(t, bnd) == Kind::Bound) { f(Tree::name_text(t, gp), bnd) } } } } } };
     when(Tree::child(t, node, Kind::Where)) { w => each_kid(t, w) { pr => when(Tree::kind(t, pr) == Kind::WherePred) { let st = type_child(t, pr); let subj = path_text(t, if(st != NONE) { st } else { pr }); when(Tree::child(t, pr, Kind::Bounds)) { bs => each_kid(t, bs) { bnd => when(Tree::kind(t, bnd) == Kind::Bound) { f(subj.as_str(), bnd) } } } } } }
 }
@@ -855,7 +869,7 @@ fn check_calls(p: &Program, cx: &mut Cx, ux: &Ux, ui: &UInfo, bi: usize, res: &V
                 if(p.decls[d].kind == K_FN and { p.decls[d].file != NO }) {
                     let (sig, leaves, twice, called) = said_scheme(p, cx, ux, d);
                     when(leaves.len() > 0 or { twice.len() > 0 } or { called.len() > 0 }) {
-                        let (ps, f, mut found, ct, mut direct) = (fn_params(&cx.s, find(&cx.s, sig.ty)), clone(&p.decls[d].global), Vec::new(), hir_ty(&cx.hir, callee_e), Vec::new());
+                        let f = clone(&p.decls[d].global); let (ps, mut found, ct, mut direct) = (fn_params(&cx.s, find(&cx.s, sig.ty)), Vec::new(), hir_ty(&cx.hir, callee_e), Vec::new());
                         when(ct != NONE) { instances(cx, sig.ty, ct, &mut found, 0) };
                         for_n(if(ps.len() < args.len()) { ps.len() } else { args.len() }) { a =>
                             let ae = args[a]; let pn = cx.s.nodes[find(&cx.s, ps[a])];
@@ -973,7 +987,32 @@ fn check_uses_inner(p: &Program, cx: &mut Cx, reuse_cx: Bool) -> Ux {
     let mut k = 0;
     while({ k < queue.len() }) {
         let mut called = Vec::new(); collect_called_decls(p, &cx.hir, &ui, queue[k], &mut called);
-        for_n(called.len()) { q => let dd = called[q]; let f = p.decls[dd].file; when(HashMap::get(&ui.body_of, &dd).is_none() and { p.decls[dd].kind == K_FN } and { f != NO } and { Tree::kind(ftree(p, f), p.decls[dd].node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), p.decls[dd].node).is_some() }) { Vec::push(&mut queue, add_body(p, cx, &mut ui, f, p.decls[dd].home, dd, p.decls[dd].node)) } };
+        for_n(called.len()) { q =>
+            let dd = called[q]; let f = p.decls[dd].file;
+            if(HashMap::get(&ui.body_of, &dd).is_none() and { p.decls[dd].kind == K_FN } and { f != NO } and { Tree::kind(ftree(p, f), p.decls[dd].node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), p.decls[dd].node).is_some() }) {
+                Vec::push(&mut queue, add_body(p, cx, &mut ui, f, p.decls[dd].home, dd, p.decls[dd].node))
+            } else when(p.decls[dd].kind == K_METHOD and { HashMap::get(&ui.method_has, &dd).is_none() }) {
+                HashMap::insert(&mut ui.method_has, dd, true);
+                let (tr_d, mname) = (p.decls[dd].owner, p.decls[dd].name.as_str());
+                for_n(cx.impl_fns.len()) { j =>
+                    let (ii, fnode) = cx.impl_fns[j]; let im = cx.impls[ii];
+                    when(im.trait_decl == tr_d and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { Tree::fn_body(ftree(p, im.file), fnode).is_some() }) {
+                        let st = find(&cx.s, im.self_ty); let sn = cx.s.nodes[st];
+                        let mut tags = Vec::new();
+                        if(sn.k == T_FN) { Vec::push(&mut tags, 0) }
+                        else when(sn.k == T_CON and { cx.s.heads[sn.h].decl != NONE }) {
+                            let cs = ctors_of(&ux, cx.s.heads[sn.h].decl);
+                            for_n(cs.len()) { ci => Vec::push(&mut tags, cs[ci] + 1) }
+                        };
+                        when(tags.len() > 0) {
+                            let bi = add_body(p, cx, &mut ui, im.file, im.module, NONE, fnode);
+                            Vec::push(&mut queue, bi);
+                            for_n(tags.len()) { ti => HashMap::insert(&mut ui.method_impls, (dd, tags[ti]), bi); () }
+                        }
+                    }
+                }
+            }
+        };
         k = k + 1
     };
     let mut ax = new_ax(p, &ux);
@@ -1004,7 +1043,8 @@ fn new_ax(p: &Program, ux: &Ux) -> Ax {
     for_n(p.decls.len()) { d =>
         let (k, f) = (p.decls[d].kind, p.decls[d].file);
         if(k == K_CTOR) { HashMap::insert(&mut ax.ctors_all, d, 1); () } else when(k == K_OP) { HashMap::insert(&mut ax.ops_all, d, 1); () };
-        when(k == K_FN and { f != NO } and { p.files[f].library } and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_none() }) { HashMap::insert(&mut ax.quiet, d, 1); () }
+        when(k == K_FN and { f != NO } and { p.files[f].library } and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_none() }) { HashMap::insert(&mut ax.quiet, d, 1); () };
+        when(k == K_METHOD and { f != NO } and { let t = ftree(p, f); match(Tree::child(t, p.decls[d].node, Kind::RetType)) { Some(r) => Tree::result_effects(t, r).is_none(), None => true } }) { HashMap::insert(&mut ax.quiet, d, 1); () }
     }; ax
 }
 

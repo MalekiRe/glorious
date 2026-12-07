@@ -39,7 +39,7 @@ fn cons_ty(cx: &mut Cx, h: usize, r: usize) -> usize { let ch = cx.s.cons; let v
 fn hspan_vec(h: &Hir, sp: HSpan) -> Vec<usize> { let mut v = Vec::with_capacity(sp.len); for_n(sp.len) { i => Vec::push(&mut v, h.ids[sp.start + i]) }; v }
 
 fn with_trial<R, F, e: EffectRow>(cx: &mut Cx, body: F) -> R / {| e}
-where F: Fn<(&mut Cx,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+where F: for<'a> Fn<(&'a mut Cx,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     let mark = store_mark(&mut cx.s);
     let (npends, npeqs) = (cx.pends.len(), cx.peqs.len());
@@ -85,7 +85,7 @@ fn has_rigid(cx: &Cx, t: usize) -> Bool {
 fn mismatch(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     let u = cx.s.unhandled;
     let mut msg = str_cat((what, ": expected `", shown(cx, expected), "`, found `", shown(cx, found), "`"));
-    when(u != NONE) { push_parts(&mut msg, (" (effect `", &cx.s.heads[u].name, "` is not handled here)")) };
+    when(u != NONE) { push_parts(&mut msg, (" (effect `", cx.s.heads[u].name.as_str(), "` is not handled here)")) };
     cx.s.unhandled = NONE;
     let f = cx.file;
     fail(cx, f, at, msg)
@@ -94,7 +94,7 @@ fn fit(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     cx.s.unhandled = NONE;
     when(not(unify(&mut cx.s, expected, found))) { mismatch(cx, at, what, expected, found) }
 }
-fn fit_lazy<F>(p: &Program, cx: &mut Cx, at: usize, expected: usize, found: usize, what: F) where F: Fn<(&Program, &Cx), Output = String>, F: Use<[0, 1]> {
+fn fit_lazy<F>(p: &Program, cx: &mut Cx, at: usize, expected: usize, found: usize, what: F) where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]> {
     cx.s.unhandled = NONE;
     when(not(unify(&mut cx.s, expected, found))) { let w = what(p, cx); mismatch(cx, at, w.as_str(), expected, found) }
 }
@@ -711,7 +711,7 @@ fn finish_callable(cx: &mut Cx, params: &Vec<usize>, ret: usize, mark: usize) ->
 }
 
 fn check_with<F>(p: &Program, cx: &mut Cx, e: usize, want: usize, is_lazy: Bool, what: F) -> usize
-where F: Fn<(&Program, &Cx), Output = String>, F: Use<[0, 1]>
+where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]>
 {
     let t = if(is_lazy) {
         let (mark, _, _, params, ret) = want_fn_parts(cx, want);
@@ -941,9 +941,11 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
         HExpr::Is(scrut, pat) =>
             let t = infer(p, cx, scrut, NONE);
             bind_pat(p, cx, pat, t);
-            let a = fresh(&mut cx.s);
-            let u = cx.s.unit;
-            con2(cx, "Result", a, u),
+            let (a, u, r) = (fresh(&mut cx.s), cx.s.unit, fresh(&mut cx.s));
+            let empty_effs = Vec::new();
+            let yes = callable(&mut cx.s, &Vec::from_array([a]), r, &empty_effs, NONE);
+            let no = callable(&mut cx.s, &Vec::from_array([u]), r, &empty_effs, NONE);
+            callable(&mut cx.s, &Vec::from_array([yes, no]), r, &empty_effs, NONE),
         HExpr::Block(stmts, _, bkind) => if(bkind == BLK_MOVE) { block_callable(p, cx, stmts, cst, want) } else { infer_stmts(p, cx, stmts, want) },
         HExpr::Closure(_, _, _) => callable_of(p, cx, e, want),
         HExpr::Record(head_decl, _, fields, spread) => infer_record(p, cx, head_decl, fields, spread),
@@ -959,7 +961,7 @@ fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize 
     let mut insts: Vec<usize> = Vec::new();
     for_n(clauses.len) { j =>
         let d = arm_op(p, cx, cx.hir.ids[clauses.start + j]);
-        when(d != NONE and { not(handled.contains(&p.decls[d].owner)) }) {
+        when(d != NONE and { let own = p.decls[d].owner; not(handled.contains(&own)) }) {
             let e = p.decls[d].owner;
             let mut g = new_gx(p.decls[e].home, p.decls[e].file);
             let (gs, gl) = read_generics(p, cx, p.decls[e].file, p.decls[e].node, 0, &mut g);
@@ -1042,7 +1044,7 @@ fn op_arm(p: &Program, cx: &mut Cx, ci: usize, d: usize, r: usize, eargs: &Vec<u
     let (at, resumes) = (start_of(p, cx, cl.cst), returns and { subs.len == oparams.len() });
     let want = if(resumes) { oret } else { r };
     let t = infer_stmts(p, cx, cl.stmts, want);
-    fit_lazy(p, cx, at, want, t) { p, _ => str_cat((if(resumes) { "the value the arm for `" } else { "the result of the arm for `" }, &p.decls[d].global, if(resumes) { "` resumes with" } else { "`" })) };
+    fit_lazy(p, cx, at, want, t) { p, _ => str_cat((if(resumes) { "the value the arm for `" } else { "the result of the arm for `" }, p.decls[d].global.as_str(), if(resumes) { "` resumes with" } else { "`" })) };
     every
 }
 
@@ -1186,8 +1188,8 @@ fn show_call_name(p: &Program, cx: &Cx, cn: CallName) -> String {
         CallName::Plain => String::from("this callable"),
         CallName::Tok(tok) => if(tok != HNONE) { str_cat(("`", Tree::token_text(tr(p, cx), tok), "`")) } else { String::from("this callable") },
         CallName::Unary(tok) => let op = if(tok != HNONE) { Tree::token_text(tr(p, cx), tok) } else { "" }; str_cat(("`", if(op == "-") { "negate" } else { op }, "`")),
-        CallName::Local(l) => if(l < p.locals.len()) { str_cat(("`", &p.locals[l].name, "`")) } else { String::from("this callable") },
-        CallName::Decl(d) => str_cat(("`", &p.decls[d].name, "`"))
+        CallName::Local(l) => if(l < p.locals.len()) { str_cat(("`", p.locals[l].name.as_str(), "`")) } else { String::from("this callable") },
+        CallName::Decl(d) => str_cat(("`", p.decls[d].name.as_str(), "`"))
     }
 }
 
@@ -1515,7 +1517,7 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
                 let (fields, result) = ctor_fields(p, cx, c);
                 when(p.decls[d].kind == K_CONST) { let cx2 = find(&cx.s, const_type(p, cx, d)); when(cx.s.nodes[cx2].k == T_FN) { let r = fn_ret(&cx.s, cx2); unify(&mut cx.s, r, result); () } };
                 let got = through_ref(cx, t);
-                fit_lazy(p, cx, at, result, got) { p, _ => str_cat(("the pattern `", &p.decls[c].name, "(..)`")) };
+                fit_lazy(p, cx, at, result, got) { p, _ => str_cat(("the pattern `", p.decls[c].name.as_str(), "(..)`")) };
                 for_n(subs.len) { i => when(i != rest) { let ft = if(i < fields.len()) { fields[i] } else { fresh(&mut cx.s) }; bind_pat(p, cx, cx.hir.ids[subs.start + i], ft) } }
             },
         HPat::Record(d, _, fsp, _) =>
@@ -1523,7 +1525,7 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
             if(c == NONE) { for_n(fsp.len) { i => let v = fresh(&mut cx.s); bind_pat(p, cx, cx.hir.rf[fsp.start + i].val, v) } } else {
                 let ((fields, result), ci) = (ctor_fields(p, cx, c), ctor_info(p, cx, c));
                 let got = through_ref(cx, t);
-                fit_lazy(p, cx, at, result, got) { p, _ => str_cat(("the pattern `", &p.decls[c].name, "(..)`")) };
+                fit_lazy(p, cx, at, result, got) { p, _ => str_cat(("the pattern `", p.decls[c].name.as_str(), "(..)`")) };
                 for_n(fsp.len) { i =>
                     let rf = cx.hir.rf[fsp.start + i];
                     let ft = record_field_ty(p, cx, ci, &fields, rf.name_tok);

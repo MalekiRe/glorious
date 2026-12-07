@@ -15,8 +15,10 @@ set -u
 if [ $# -ne 3 ]; then echo "usage: sh tools/build/tool.sh PACKAGE_DIR PROGRAM OUT" >&2; exit 64; fi
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-GLORIOUS=${GLORIOUS:-$root/.lake/build/bin/glorious}
-export GLORIOUS
+GLORIOUS=${GLORIOUS:-$root/build/bootstrap/glorious2}
+GLORIOUS_LIBRARY=${GLORIOUS_LIBRARY:-$root/library}
+GLORIOUS_RT=${GLORIOUS_RT:-$root/runtime/libglorious_rt.a}
+export GLORIOUS GLORIOUS_LIBRARY GLORIOUS_RT
 dir=$(cd "$1" && pwd) || exit 1
 program=$2
 out=$3

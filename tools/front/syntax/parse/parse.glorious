@@ -312,7 +312,8 @@ fn whole_type(s: &str) -> Option<(i64, Bool)> {
 fn check_plain(p: &mut P, k: usize, neg: Bool) {
     let v = whole_number(p, k);
     when(not(fits(v, neg, 128, true) or { fits(v, neg, 128, false) })) {
-        fail_string(p, str_cat(("`", if(neg) { "-" } else { "" }, tx(p, k), "` does not fit in 128 bits")))
+        let msg = str_cat(("`", if(neg) { "-" } else { "" }, tx(p, k), "` does not fit in 128 bits"));
+        fail_string(p, msg)
     }
 }
 fn check_typed(p: &mut P, neg: Bool) { when(typed_wrong(p, neg)) { msg => fail_string(p, msg) } }
@@ -408,7 +409,7 @@ fn is_fixity_word(s: &str) -> Bool { s == "infixl" or { s == "infixr" } or { s =
 fn find_fix(p: &P, k: usize, want_prefix: Bool) -> Option<(i64, Assoc)> {
     let c = cl(p, k); ret_if(c != OP and { c != IDENT }, None, @find_fix);
     let s = tx(p, k); let mut j = p.fixes.len(); let mut out: Option<(i64, Assoc)> = None;
-    while({ out.is_none() and { j > 0 } }) { j = j - 1; let f = &p.fixes[j]; when((f.assoc is Assoc::Prefix) == want_prefix and { f.name.as_str() == s }) { out = Some((f.prec, f.assoc)) } };
+    while({ out.is_none() and { j > 0 } }) { j = j - 1; let f = &p.fixes[j]; when(match(f.assoc) { Assoc::Prefix => true, _ => false } == want_prefix and { f.name.as_str() == s }) { out = Some((f.prec, f.assoc)) } };
     out or { if(want_prefix) { if(s == "-") { Some((9, Assoc::Prefix)) } else if(s == "not") { Some((8, Assoc::Prefix)) } else { None } } else { prelude_infix(s) } }
 }
 fn infix_of(p: &P, k: usize) -> Option<(i64, Assoc)> { find_fix(p, k, false) }
@@ -475,7 +476,7 @@ fn prepass(p: &mut P) {
                 if(cl(p, 2) != IDENT and { cl(p, 2) != OP }) { fail_plain(p, String::from("a fixity declaration needs an operator name")); fix_stop = true }
                 else {
                     let prec = if(whole_number(p, 1)) { x => if(x <= 255u128) { x as i64 } else { 256 } } else { 256 };
-                    if(prec > 255) { fail_plain(p, str_cat(("a precedence is from 0 to 255, and `", tx(p, 2), "` is given ", tx(p, 1)))); fix_stop = true }
+                    if(prec > 255) { let t2 = String::from(tx(p, 2)); let msg = str_cat(("a precedence is from 0 to 255, and `", &t2, "` is given ", tx(p, 1))); fail_plain(p, msg); fix_stop = true }
                     else {
                         let assoc = if(at_w(p, "prefix")) { Assoc::Prefix } else if(at_w(p, "infixl")) { Assoc::Left } else if(at_w(p, "infixr")) { Assoc::Right } else { Assoc::Non };
                         let name = String::from(tx(p, 2)); Vec::push(&mut p.fixes, Fix { name: name, prec: prec, assoc: assoc })
@@ -874,7 +875,8 @@ fn where_clause(p: &mut P) -> Vec<String> {
 // A pattern; whether anything was read.
 fn pattern(p: &mut P) -> Bool {
     if(at_w(p, "tail") or { at_w(p, "handle") } or { at_w(p, "move") } or { at_w(p, "fn") }) {
-        fail_string(p, str_cat(("`", tx(p, 0), "` is a word of the language: what is bound here is named otherwise"))); skip_one(p); return(true, @pattern)
+        let msg = str_cat(("`", tx(p, 0), "` is a word of the language: what is bound here is named otherwise"));
+        fail_string(p, msg); skip_one(p); return(true, @pattern)
     } else { () };
     let (m, c) = (start(p), cl(p, 0));
     if(at_w(p, "_")) { bump(p); done(p, m, Kind::WildPat, true) }
@@ -957,9 +959,9 @@ fn parse_binary_as(p: &mut P, min: i64, no_block: Bool, before: Option<(i64, Ass
                 when(last) { (prec2, assoc2) =>
                     when(prec2 == prec) {
                         if(assoc is Assoc::Non or { assoc2 is Assoc::Non }) {
-                            fail_string(p, str_cat(("`", tx(p, 0), "` does not group with an operator of its own precedence: write brackets")))
+                            let msg = str_cat(("`", tx(p, 0), "` does not group with an operator of its own precedence: write brackets")); fail_string(p, msg)
                         } else when(assoc_code(assoc) != assoc_code(assoc2)) {
-                            fail_string(p, str_cat(("`", tx(p, 0), "` and the operator before it have one precedence and group opposite ways: write brackets")))
+                            let msg = str_cat(("`", tx(p, 0), "` and the operator before it have one precedence and group opposite ways: write brackets")); fail_string(p, msg)
                         }
                     }
                 };
@@ -1062,7 +1064,8 @@ fn operand(p: &P, k: usize) -> Bool { cl(p, k) == IDENT or { cl(p, k) == INT } }
 fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
     let (m, c) = (start(p), cl(p, 0));
     if(c == IDENT and { is_o(p, 1, "!") } and { is_p(p, 2, "(") or { is_p(p, 2, "[") } }) {
-        fail_string(p, str_cat(("`", tx(p, 0), "!` is not read: there are no macros; call a function, `say(value)`, `assert(condition)`, `abort(message)`"))); bump2(p); done(p, m, Kind::Error, S_OTHER)
+        let msg = str_cat(("`", tx(p, 0), "!` is not read: there are no macros; call a function, `say(value)`, `assert(condition)`, `abort(message)`"));
+        fail_string(p, msg); bump2(p); done(p, m, Kind::Error, S_OTHER)
     } else if(c == INT) { check_plain(p, 0, false); bump(p); done(p, m, Kind::Literal, S_INT) }
     else if(c == TYPED or { c == FLOAT } or { c == CHAR } or { c == TEXT } or { c == BYTES }) {
         check_scalar(p, false);
@@ -1453,8 +1456,8 @@ fn group_is(p: &P, r0: usize, k: Kind) -> Bool { if(group_kind(p, r0)) { gk => g
 
 fn repr_c_fields(p: &mut P, at: usize) {
     when(find_idx(p.strukt.fields.len()) { k => let f = &p.strukt.fields[k]; not(c_field(p, sig_span_text(p, f.1, f.2).as_str())) }) { k =>
-        let f = &p.strukt.fields[k]; let text = sig_span_text(p, f.1, f.2);
-        let msg = str_cat(("field `", f.0.as_str(), "` is a `", text.as_str(), "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs"));
+        let (f0, f1, f2) = { let f = &p.strukt.fields[k]; (clone(&f.0), f.1, f.2) }; let text = sig_span_text(p, f1, f2);
+        let msg = str_cat(("field `", f0.as_str(), "` is a `", text.as_str(), "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs"));
         let (s, e) = if(at < p.sig.len()) { let t = p.toks[p.sig[at]]; (t.start, t.end) } else { (p.text.len(), p.text.len()) };
         note(p, s, e, msg)
     }
@@ -1585,7 +1588,7 @@ fn trait_member(p: &mut P) {
                 let subject = String::from(tx(p, 0));
                 if(expect_ident(p) and { expect_p(p, ":") }) {
                     let log0 = p.blog.len(); bounds(p, subject.as_str());
-                    when(not(all_of(p.blog.len() - log0) { off => p.blog[log0 + off].which is BoundKind::Use })) {
+                    when(not(all_of(p.blog.len() - log0) { off => match(p.blog[log0 + off].which) { BoundKind::Use => true, _ => false } })) {
                         fail(p, "a trait's function says here only how often it uses a type parameter of its own: `T: Use<[0, *]>`")
                     };
                     true

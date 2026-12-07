@@ -6,4 +6,5 @@ pub mod core;
 pub mod direct;
 pub mod lower;
 pub mod native;
+pub mod cgen;
 pub mod compile;

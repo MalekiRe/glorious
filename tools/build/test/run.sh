@@ -24,8 +24,10 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-GLORIOUS=${GLORIOUS:-$repo/.lake/build/bin/glorious}
-export GLORIOUS
+GLORIOUS=${GLORIOUS:-$repo/build/bootstrap/glorious2}
+GLORIOUS_LIBRARY=${GLORIOUS_LIBRARY:-$repo/library}
+GLORIOUS_RT=${GLORIOUS_RT:-$repo/runtime/libglorious_rt.a}
+export GLORIOUS GLORIOUS_LIBRARY GLORIOUS_RT
 work=$(mktemp -d "${TMPDIR:-/tmp}/glorious-build-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 B=${GLORIOUS_BUILD:-$work/glorious-build}

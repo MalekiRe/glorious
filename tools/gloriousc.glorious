@@ -12,9 +12,9 @@ pub mod front;
 
 use std::vec::{Vec};
 use std::host::{run_host, print, eprintln, write_file, args, env, exit, monotonic};
-use stage2::compile::{check_only, compile_core, emit_core, emit_ir_shards};
+use stage2::compile::{check_only, compile_core, emit_core, emit_ir_shards, emit_c};
 
-const USAGE: &str = "usage: gloriousc check|core|ir FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]";
+const USAGE: &str = "usage: gloriousc check|core|ir|c FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]";
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
     eprintln(msg);
@@ -41,7 +41,7 @@ fn main() {
             else if(arg == "--stats") { stats = true }
             else if(arg == "--lib") { lib_mode = true }
             else if(arg == "--raw-rt") { lib_mode = true; raw_rt = true }
-            else if(cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ir" } }) { cmd = String::from(arg) }
+            else if(cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ir" } or { arg == "c" } }) { cmd = String::from(arg) }
             else if(path.is_empty() and { not(arg.starts_with("-")) }) { path = String::from(arg) }
             else { ok = false };
             k = k + 1
@@ -49,7 +49,7 @@ fn main() {
         if(not(ok) or { cmd.is_empty() } or { path.is_empty() }) { fail(64i32, USAGE) } else {
             let command = cmd.as_str();
             if(command == "check") {
-                match(check_only(path.as_str(), library.as_str())) {
+                match(check_only(path.as_str(), library.as_str(), lib_mode)) {
                     Ok(ms) => when(stats) { eprintln(str_cat(("gloriousc: check ", ms, " ms")).as_str()) },
                     Err(msg) => fail(1i32, msg.as_str())
                 }
@@ -62,6 +62,13 @@ fn main() {
                             let text = emit_core(&compiled);
                             if(out.is_empty()) { print(text.as_str()) }
                             else { match(write_file(replace(&mut out, String::new()), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, "gloriousc: cannot write core") } }
+                        } else if(command == "c") {
+                            let c_text = match(emit_c(&mut compiled, lib_mode, raw_rt)) {
+                                Ok(t) => t,
+                                Err(why) => fail(1i32, why.as_str()); String::new()
+                            };
+                            if(out.is_empty()) { print(c_text.as_str()) }
+                            else { match(write_file(replace(&mut out, String::new()), String::into_bytes(c_text))) { Ok(_) => (), Err(_) => fail(1i32, "gloriousc: cannot write c") } }
                         } else {
                             let mut shards = match(emit_ir_shards(&mut compiled, 1, lib_mode, raw_rt)) {
                                 Ok(v) => v,

@@ -93,13 +93,13 @@ pub fn mscope(p: &Program, m: usize) -> &Vec<Bound> { &p.modules[m].scope }
 pub fn dname(p: &Program, d: usize) -> &String { &p.decls[d].name }
 pub fn dglobal(p: &Program, d: usize) -> &String { &p.decls[d].global }
 pub fn ftree(p: &Program, f: usize) -> &Tree { &p.files[f].tree }
-pub fn bound_at(p: &Program, m: usize, k: usize) -> &Bound { &p.modules[m].scope[k] }
-pub fn bound_name(p: &Program, m: usize, k: usize) -> &String { &p.modules[m].scope[k].name }
+pub fn bound_at(p: &Program, m: usize, k: usize) -> &Bound { let ms = &p.modules[m].scope; &ms[k] }
+pub fn bound_name(p: &Program, m: usize, k: usize) -> &String { let ms = &p.modules[m].scope; let b = &ms[k]; &b.name }
 pub fn item_at(p: &Program, m: usize, i: usize) -> Item { p.modules[m].items[i] }
 
 // Zero-alloc child iteration over `p.files[file].tree` while keeping `&mut Program` usable in `f`.
 pub fn each_f_kid<F, e: EffectRow>(p: &mut Program, file: usize, n: usize, f: F) / {| e}
-where F: Fn<(&mut Program, usize), Output = (), Effects = {| e}>
+where F: for<'a> Fn<(&'a mut Program, usize), Output = (), Effects = {| e}>
 {
     let last = n + p.files[file].tree.nodes[n].size;
     let mut c = n + 1;

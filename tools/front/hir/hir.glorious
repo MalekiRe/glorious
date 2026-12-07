@@ -199,7 +199,7 @@ fn lookup_lib_local(b: &Build, name: &str) -> usize {
     match(find_idx(n) { off => b.scope_names[n - 1 - off].as_str() == name }) { Some(off) => b.scope_ids[n - 1 - off], None => HNONE }
 }
 fn with_lib_scope<R, F, e: EffectRow>(b: &mut Build, body: F) -> R / {| e}
-where F: Fn<(&mut Build,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+where F: for<'a> Fn<(&'a mut Build,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
 { let mark = b.scope_names.len(); let out = body(b); Vec::truncate(&mut b.scope_names, mark); Vec::truncate(&mut b.scope_ids, mark); out }
 fn lookup_val_decl(p: &Program, module: usize, name: &str) -> usize { let d = lookup_in(p, module, S_VALUE, name); if(d == NO) { HNONE } else { d } }
 

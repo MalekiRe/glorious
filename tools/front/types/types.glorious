@@ -213,7 +213,8 @@ pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: us
             if(kind == K_METHOD) { check_default_method(p, cx, decl) }
             else when((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
                 let sig = fn_sig(p, cx, decl);
-                check_fn(p, cx, f, p.decls[decl].home, node, clone(&p.decls[decl].global), sig, sig.self_ty, 0, 0, true)
+                let g = clone(&p.decls[decl].global);
+                check_fn(p, cx, f, p.decls[decl].home, node, g, sig, sig.self_ty, 0, 0, true)
             }
         }
     };
@@ -241,7 +242,7 @@ pub fn said(p: &Program, cx: &Cx) -> Vec<String> {
         let e = &cx.errors[k];
         let mut line = String::new();
         when(e.stmt != NONE and { e.file != NONE }) {
-            let (l, c) = line_col(ftree(p, e.file).text.as_str(), e.stmt);
+            let (l, c) = line_col(p.files[e.file].tree.text.as_str(), e.stmt);
             line.push_str(l.to_string().as_str()); line.push_str(":"); line.push_str(c.to_string().as_str()); line.push_str(": ")
         };
         line.push_str(e.within.as_str()); line.push_str(e.message.as_str());

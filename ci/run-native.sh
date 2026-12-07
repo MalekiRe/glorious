@@ -10,7 +10,10 @@
 # `ci/examples.sh`) to hold their native builds to it. `GLORIOUS`: the
 # compiler (default the repository's).
 set -u
-G=${GLORIOUS:-$(cd "$(dirname "$0")/.." && pwd)/.lake/build/bin/glorious}
+root=$(cd "$(dirname "$0")/.." && pwd)
+G=${GLORIOUS:-$root/build/bootstrap/glorious2}
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/runtime/libglorious_rt.a}"
 file=$1
 shift
 work=$(mktemp -d "${TMPDIR:-/tmp}/native.XXXXXX")

@@ -15,13 +15,15 @@ use crate::front::types::model::{NONE};
 pub struct UInfo {
     pub body_of: HashMap<usize, usize>,
     pub alias_of: HashMap<usize, usize>,
+    pub method_has: HashMap<usize, Bool>,
+    pub method_impls: HashMap<(usize, usize), usize>,
     pub as_clo: HashMap<usize, Bool>,
     pub dots: HashMap<usize, (usize, Bool)>,
     pub cmps: HashMap<usize, (Bool, Bool)>
 }
 
 pub fn new_uinfo() -> UInfo {
-    UInfo { body_of: HashMap::new(), alias_of: HashMap::new(), as_clo: HashMap::new(), dots: HashMap::new(), cmps: HashMap::new() }
+    UInfo { body_of: HashMap::new(), alias_of: HashMap::new(), method_has: HashMap::new(), method_impls: HashMap::new(), as_clo: HashMap::new(), dots: HashMap::new(), cmps: HashMap::new() }
 }
 
 pub enum ExShape {

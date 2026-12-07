@@ -4,3 +4,6 @@
 /runtime/libglorious_rt.a
 /runtime/*.o
 /runtime/*.ll
+/build/
+/bootstrap/*.c
+/bootstrap/*.c.gz

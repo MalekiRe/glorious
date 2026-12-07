@@ -119,7 +119,7 @@ pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
             }
         }
     };
-    for_n(sites.len()) { k => let (f, osp, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(osp.len) { j => HashMap::remove(&mut out, &p.pairs[osp.start + j].0); () } } };
+    for_n(sites.len()) { k => let (f, osp, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(osp.len) { j => let op = p.pairs[osp.start + j].0; HashMap::remove(&mut out, &op); () } } };
     let kept = filter_map_n(ops_list.len()) { k => some_if(HashMap::contains_key(&out, &ops_list[k]), ops_list[k]) };
     (Direct { direct: direct, takes: takes, order: order, ops: ops }, TopServed { map: out, ops: kept })
 }
@@ -147,7 +147,7 @@ pub fn main_under(p: &Program, top: &HashMap<usize, usize>, e: usize) -> Option<
                     match(p.tms[b3]) { Tm::HandleTail(ret0, ops0, hcs, Atom::Var(1)) => if(hcs.len == 0) { (ret0, ops0, th0) } else { (NO, empty(), NO) }, _ => (NO, empty(), NO) }
                 } else { (NO, empty(), NO) }, _ => (NO, empty(), NO)
             };
-            let ok = ret != NO and { all_of(ops.len) { k => HashMap::contains_key(top, &p.pairs[ops.start + k].0) } }
+            let ok = ret != NO and { all_of(ops.len) { k => let op = p.pairs[ops.start + k].0; HashMap::contains_key(top, &op) } }
                 and { th < p.fns.len() } and { p.fns[th].len == 1 } and { ret < p.fns.len() } and { p.fns[ret].len == 1 }
                 and { match(p.tms[clause_at(p, p.fns[th], 0).body]) { Tm::Tail(Atom::Var(0), a) => a.len == 0, Tm::Call(Atom::Var(0), a, b4) => a.len == 0 and { match(p.tms[b4]) { Tm::Ret(Atom::Var(1)) => true, _ => false } }, _ => false } }
                 and { match(p.tms[clause_at(p, p.fns[ret], 0).body]) { Tm::Ret(Atom::Var(0)) => true, _ => false } };
@@ -420,7 +420,7 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
 }
 
 fn spec_handle_caps(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut RewriteCtx, hret: usize, ops: Span, caps: Span) -> Option<(usize, Span, Span)> {
-    if(caps.len == 0 or { any_of(ops.len) { i => HashMap::contains_key(&dr.direct, &p.pairs[ops.start + i].1) } }) { None } else {
+    if(caps.len == 0 or { any_of(ops.len) { i => let op = p.pairs[ops.start + i].1; HashMap::contains_key(&dr.direct, &op) } }) { None } else {
         match(sig_of(p, hret)) { None => None, Some(hsg) =>
             let (mut hspec, mut flat) = (Vec::new(), Vec::new());
             collect_spec_args(p, rw, hsg.params.len, caps, &mut hspec, &mut flat);

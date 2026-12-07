@@ -12,12 +12,14 @@ use std::host::{FileRead, FileList, Clock, monotonic};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, each_own_tok};
 use crate::front::names::{Program as Source, said as names_said};
+use crate::front::names::model::{K_FN};
 use crate::front::types::{load, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, new_program};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_shards_opts};
+use crate::stage2::cgen::{emit_c_module};
 
 pub struct Timings {
     pub front_ms: i64,
@@ -58,18 +60,57 @@ pub fn links_of(p: &Source) -> Vec<String> {
     out
 }
 
+fn format_errors(path: &str, errs: &Vec<String>) -> String {
+    let mut out = String::new();
+    for_n(errs.len()) { i =>
+        when(i > 0) { out.push_str("\n") };
+        push_parts(&mut out, (path, ": ", errs[i].as_str()))
+    };
+    out
+}
+
+fn syntax_errors(p: &Source) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for_n(p.files.len()) { f =>
+        let src = &p.files[f];
+        when(not(src.library) and { src.tree.diags.len() > 0 }) {
+            let mut mprefix = String::new();
+            when(src.module.len() > 0) {
+                mprefix.push_str("module `");
+                for_n(src.module.len()) { j => when(j > 0) { mprefix.push_str("::") }; mprefix.push_str(src.module[j].as_str()) };
+                mprefix.push_str("`: ")
+            };
+            for_n(src.tree.diags.len()) { k =>
+                let d = &src.tree.diags[k];
+                let (l, c) = Tree::line_col_at(&src.tree, d.start);
+                Vec::push(&mut out, str_cat((mprefix.as_str(), l, ":", c, ": ", d.message.as_str())))
+            }
+        }
+    };
+    out
+}
+
+fn has_root_main(p: &Source) -> Bool {
+    any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
+}
+
 // Front-end check only: lex -> parse -> names -> types -> uses.
-pub fn check_only(path: &str, library: &str) -> Result<i64, String> / {FileRead, FileList, Clock} {
+pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
     let t0 = monotonic();
     let p = load(path, library);
-    let ns = names_said(&p);
-    if(ns.len() > 0) { Err(clone(&ns[0])) } else {
-        let mut cx = check_types(&p);
-        let ts = types_said(&p, &cx);
-        if(ts.len() > 0) { Err(clone(&ts[0])) } else {
-            let ux = check_uses_with(&p, &mut cx);
-            let us = uses_said(&p, &ux);
-            if(us.len() > 0) { Err(clone(&us[0])) } else { Ok((monotonic() - t0) / 1000000) }
+    let sx = syntax_errors(&p);
+    if(sx.len() > 0) { Err(format_errors(path, &sx)) } else {
+        let ns = names_said(&p);
+        if(ns.len() > 0) { Err(format_errors(path, &ns)) } else {
+            let mut cx = check_types(&p);
+            let ts = types_said(&p, &cx);
+            if(ts.len() > 0) { Err(format_errors(path, &ts)) } else {
+                let ux = check_uses_with(&p, &mut cx);
+                let us = uses_said(&p, &ux);
+                if(us.len() > 0) { Err(format_errors(path, &us)) }
+                else if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
+                else { Ok((monotonic() - t0) / 1000000) }
+            }
         }
     }
 }
@@ -78,14 +119,16 @@ pub fn check_only(path: &str, library: &str) -> Result<i64, String> / {FileRead,
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
     let t0 = monotonic();
     let mut p = load(path, library);
+    let sx = syntax_errors(&p);
+    if(sx.len() > 0) { Err((1i32, format_errors(path, &sx))) } else {
     let ns = names_said(&p);
-    if(ns.len() > 0) { Err((1i32, clone(&ns[0]))) } else {
+    if(ns.len() > 0) { Err((1i32, format_errors(path, &ns))) } else {
         let mut cx = check_types(&p);
         let ts = types_said(&p, &cx);
-        if(ts.len() > 0) { Err((1i32, clone(&ts[0]))) } else {
+        if(ts.len() > 0) { Err((1i32, format_errors(path, &ts))) } else {
             let ux = check_uses_with(&p, &mut cx);
             let us = uses_said(&p, &ux);
-            if(us.len() > 0) { Err((1i32, clone(&us[0]))) } else {
+            if(us.len() > 0) { Err((1i32, format_errors(path, &us))) } else {
                 let t1 = monotonic();
                 let links = links_of(&p);
                 let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
@@ -102,7 +145,7 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
                 }
             }
         }
-    }
+    } }
 }
 
 // Serialize Core IR exchange text.
@@ -114,4 +157,9 @@ pub fn emit_core(c: &Compiled) -> String {
 // Lower Core IR into LLVM IR shard(s).
 pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> {
     module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt)
+}
+
+// Lower Core IR into a single self-contained strict C99 (`-std=c99`) translation unit.
+pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> {
+    emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt)
 }
