@@ -1,106 +1,24 @@
 // Pure-Glorious binary LLVM 22 bitcode (`.bc`) writer + structured `IrFn` builder + `.ll` renderer.
-// Encodes LLVM bitstream blocks (`IDENTIFICATION`, `MODULE`, `TYPE`, `PARAMATTR`,
-// `CONSTANTS`, `METADATA_KIND`, `FUNCTION`, `METADATA`, `METADATA_ATTACHMENT`, `STRTAB`).
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
 
 pub const BC_NONE: usize = 1000000000000;
-
-// Linkage codes (LLVM Bitcode `GlobalValue::LinkageTypes`).
-pub const LINK_EXTERNAL: usize = 0;
-pub const LINK_INTERNAL: usize = 3;
-pub const LINK_PRIVATE: usize = 9;
-pub const LINK_AVAIL_EXT: usize = 12;
-pub const LINK_LINKONCE_ODR: usize = 19;
-
-// Calling conventions.
-pub const CC_C: usize = 0;
-pub const CC_FAST: usize = 8;
-
-// BinOp codes (LLVM Bitcode `BinaryOpcodes`: fadd=0, fsub=1, fmul=2, fdiv=4).
-pub const BIN_ADD: usize = 0;
-pub const BIN_SUB: usize = 1;
-pub const BIN_MUL: usize = 2;
-pub const BIN_UDIV: usize = 3;
-pub const BIN_SDIV: usize = 4;
-pub const BIN_UREM: usize = 5;
-pub const BIN_SREM: usize = 6;
-pub const BIN_SHL: usize = 7;
-pub const BIN_LSHR: usize = 8;
-pub const BIN_ASHR: usize = 9;
-pub const BIN_AND: usize = 10;
-pub const BIN_OR: usize = 11;
-pub const BIN_XOR: usize = 12;
-
-// Cast codes (LLVM Bitcode `CastOpcodes`).
-pub const CAST_TRUNC: usize = 0;
-pub const CAST_ZEXT: usize = 1;
-pub const CAST_SEXT: usize = 2;
-pub const CAST_FPTOUI: usize = 3;
-pub const CAST_FPTOSI: usize = 4;
-pub const CAST_UITOFP: usize = 5;
-pub const CAST_SITOFP: usize = 6;
-pub const CAST_FPTRUNC: usize = 7;
-pub const CAST_FPEXT: usize = 8;
-pub const CAST_PTRTOINT: usize = 9;
-pub const CAST_INTTOPTR: usize = 10;
-pub const CAST_BITCAST: usize = 11;
-
-// Compare predicates (LLVM `CmpInst::Predicate`).
-pub const FCMP_OEQ: usize = 1;
-pub const FCMP_OGT: usize = 2;
-pub const FCMP_OGE: usize = 3;
-pub const FCMP_OLT: usize = 4;
-pub const FCMP_OLE: usize = 5;
-pub const FCMP_ONE: usize = 6;
-pub const ICMP_EQ: usize = 32;
-pub const ICMP_NE: usize = 33;
-pub const ICMP_UGT: usize = 34;
-pub const ICMP_UGE: usize = 35;
-pub const ICMP_ULT: usize = 36;
-pub const ICMP_ULE: usize = 37;
-pub const ICMP_SGT: usize = 38;
-pub const ICMP_SGE: usize = 39;
-pub const ICMP_SLT: usize = 40;
-pub const ICMP_SLE: usize = 41;
-
-// AtomicRMW operations (LLVM Bitcode `RMWOperations`: skips nand=4).
+pub const LINK_EXTERNAL: usize = 0; pub const LINK_INTERNAL: usize = 3; pub const LINK_PRIVATE: usize = 9; pub const LINK_AVAIL_EXT: usize = 12; pub const LINK_LINKONCE_ODR: usize = 19;
+pub const CC_C: usize = 0; pub const CC_FAST: usize = 8;
+pub const BIN_ADD: usize = 0; pub const BIN_SUB: usize = 1; pub const BIN_MUL: usize = 2; pub const BIN_UDIV: usize = 3; pub const BIN_SDIV: usize = 4; pub const BIN_UREM: usize = 5; pub const BIN_SREM: usize = 6;
+pub const BIN_SHL: usize = 7; pub const BIN_LSHR: usize = 8; pub const BIN_ASHR: usize = 9; pub const BIN_AND: usize = 10; pub const BIN_OR: usize = 11; pub const BIN_XOR: usize = 12;
+pub const CAST_TRUNC: usize = 0; pub const CAST_ZEXT: usize = 1; pub const CAST_SEXT: usize = 2; pub const CAST_FPTOUI: usize = 3; pub const CAST_FPTOSI: usize = 4; pub const CAST_UITOFP: usize = 5;
+pub const CAST_SITOFP: usize = 6; pub const CAST_FPTRUNC: usize = 7; pub const CAST_FPEXT: usize = 8; pub const CAST_PTRTOINT: usize = 9; pub const CAST_INTTOPTR: usize = 10; pub const CAST_BITCAST: usize = 11;
+pub const FCMP_OEQ: usize = 1; pub const FCMP_OGT: usize = 2; pub const FCMP_OGE: usize = 3; pub const FCMP_OLT: usize = 4; pub const FCMP_OLE: usize = 5; pub const FCMP_ONE: usize = 6;
+pub const ICMP_EQ: usize = 32; pub const ICMP_NE: usize = 33; pub const ICMP_UGT: usize = 34; pub const ICMP_UGE: usize = 35; pub const ICMP_ULT: usize = 36; pub const ICMP_ULE: usize = 37;
+pub const ICMP_SGT: usize = 38; pub const ICMP_SGE: usize = 39; pub const ICMP_SLT: usize = 40; pub const ICMP_SLE: usize = 41;
 pub fn rmw_code(i: usize) -> usize { if(i < 4) { i } else if(i < 10) { i + 1 } else { 10 } }
-
-// Attribute enum keys (LLVM 22 `Attribute::AttrKind` bitcode encodings).
-pub const ATTR_ALIGN: usize = 1;
-pub const ATTR_ALWAYSINLINE: usize = 2;
-pub const ATTR_BYVAL: usize = 3;
-pub const ATTR_INLINEHINT: usize = 4;
-pub const ATTR_NOALIAS: usize = 9;
-pub const ATTR_NOINLINE: usize = 14;
-pub const ATTR_NORETURN: usize = 17;
-pub const ATTR_NOUNWIND: usize = 18;
-pub const ATTR_READONLY: usize = 21;
-pub const ATTR_SIGNEXT: usize = 24;
-pub const ATTR_SRET: usize = 29;
-pub const ATTR_ZEROEXT: usize = 34;
-pub const ATTR_COLD: usize = 36;
-pub const ATTR_NONNULL: usize = 39;
-pub const ATTR_DEREF: usize = 41;
-pub const ATTR_ALLOCSIZE: usize = 51;
-pub const ATTR_WILLRETURN: usize = 61;
-pub const ATTR_ALLOCALIGN: usize = 80;
-pub const ATTR_ALLOCPTR: usize = 81;
-pub const ATTR_ALLOCKIND: usize = 82;
-pub const ATTR_MEMORY: usize = 86;
-pub const ATTR_CAPTURES: usize = 102;
-
-// Param attribute bitmask flags for `IrParamAttr`.
-pub const PA_READONLY: usize = 1;
-pub const PA_NONNULL: usize = 2;
-pub const PA_NOALIAS: usize = 4;
-pub const PA_SIGNEXT: usize = 8;
-pub const PA_ZEROEXT: usize = 16;
-pub const PA_NOCAPTURE: usize = 32;
-pub const PA_ALLOCPTR: usize = 64;
-pub const PA_ALLOCALIGN: usize = 128;
+pub const ATTR_ALIGN: usize = 1; pub const ATTR_ALWAYSINLINE: usize = 2; pub const ATTR_BYVAL: usize = 3; pub const ATTR_INLINEHINT: usize = 4; pub const ATTR_NOALIAS: usize = 9; pub const ATTR_NOINLINE: usize = 14;
+pub const ATTR_NORETURN: usize = 17; pub const ATTR_NOUNWIND: usize = 18; pub const ATTR_READONLY: usize = 21; pub const ATTR_SIGNEXT: usize = 24; pub const ATTR_SRET: usize = 29; pub const ATTR_ZEROEXT: usize = 34;
+pub const ATTR_COLD: usize = 36; pub const ATTR_NONNULL: usize = 39; pub const ATTR_DEREF: usize = 41; pub const ATTR_ALLOCSIZE: usize = 51; pub const ATTR_WILLRETURN: usize = 61;
+pub const ATTR_ALLOCALIGN: usize = 80; pub const ATTR_ALLOCPTR: usize = 81; pub const ATTR_ALLOCKIND: usize = 82; pub const ATTR_MEMORY: usize = 86; pub const ATTR_CAPTURES: usize = 102;
+pub const PA_READONLY: usize = 1; pub const PA_NONNULL: usize = 2; pub const PA_NOALIAS: usize = 4; pub const PA_SIGNEXT: usize = 8; pub const PA_ZEROEXT: usize = 16; pub const PA_NOCAPTURE: usize = 32; pub const PA_ALLOCPTR: usize = 64; pub const PA_ALLOCALIGN: usize = 128;
 
 // ---------------------------------------------------------------- bitstream writer
 
@@ -113,77 +31,41 @@ pub fn new_writer(cap: usize) -> BcWriter {
 }
 
 fn w_bits_raw(w: &mut BcWriter, val: u64, width: usize) {
-    w.acc = int_or(w.acc, int_shl(val, w.bits as u64));
-    w.bits = w.bits + width;
-    when(w.bits >= 8) {
-        Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8);
-        w.acc = int_shr(w.acc, 8u64);
-        w.bits = w.bits - 8
-    }
+    w.acc = int_or(w.acc, int_shl(val, w.bits as u64)); w.bits = w.bits + width;
+    when(w.bits >= 8) { Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8); w.acc = int_shr(w.acc, 8u64); w.bits = w.bits - 8 }
 }
-
 fn w_bits(w: &mut BcWriter, val: u64, width: usize) {
     let mask = if(width >= 64) { 18446744073709551615u64 } else { int_shl(1u64, width as u64) - 1u64 };
-    w.acc = int_or(w.acc, int_shl(int_and(val, mask), w.bits as u64));
-    w.bits = w.bits + width;
-    while({ w.bits >= 8 }) {
-        Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8);
-        w.acc = int_shr(w.acc, 8u64);
-        w.bits = w.bits - 8
-    }
+    w.acc = int_or(w.acc, int_shl(int_and(val, mask), w.bits as u64)); w.bits = w.bits + width;
+    while({ w.bits >= 8 }) { Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8); w.acc = int_shr(w.acc, 8u64); w.bits = w.bits - 8 }
 }
-
 fn w_vbr6(w: &mut BcWriter, mut val: u64) {
-    if(val < 32u64) { w_bits_raw(w, val, 6) }
-    else {
-        while({ val >= 32u64 }) {
-            w_bits_raw(w, int_or(int_and(val, 31u64), 32u64), 6);
-            val = int_shr(val, 5u64)
-        };
+    if(val < 32u64) { w_bits_raw(w, val, 6) } else {
+        while({ val >= 32u64 }) { w_bits_raw(w, int_or(int_and(val, 31u64), 32u64), 6); val = int_shr(val, 5u64) };
         w_bits_raw(w, val, 6)
     }
 }
-
 fn w_vbr(w: &mut BcWriter, mut val: u64, width: usize) {
-    let shift = (width - 1) as u64;
-    let hi = int_shl(1u64, shift);
-    let mask = hi - 1u64;
-    while({ val >= hi }) {
-        w_bits(w, int_or(int_and(val, mask), hi), width);
-        val = int_shr(val, shift)
-    };
+    let (shift, hi) = ((width - 1) as u64, int_shl(1u64, (width - 1) as u64));
+    while({ val >= hi }) { w_bits(w, int_or(int_and(val, hi - 1u64), hi), width); val = int_shr(val, shift) };
     w_bits(w, val, width)
 }
-
 fn w_align32(w: &mut BcWriter) {
     when(w.bits > 0) { Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8); w.acc = 0u64; w.bits = 0 };
     while({ w.bytes.len() % 4 != 0 }) { Vec::push(&mut w.bytes, 0u8) }
 }
-
 fn w_enter(w: &mut BcWriter, block_id: usize, new_abw: usize) -> (usize, usize) {
-    w_bits_raw(w, 1u64, w.abw);
-    w_vbr(w, block_id as u64, 8);
-    w_vbr(w, new_abw as u64, 4);
-    w_align32(w);
-    let size_off = w.bytes.len();
-    for_n(4) { _ => Vec::push(&mut w.bytes, 0u8) };
+    w_bits_raw(w, 1u64, w.abw); w_vbr(w, block_id as u64, 8); w_vbr(w, new_abw as u64, 4); w_align32(w);
+    let size_off = w.bytes.len(); for_n(4) { _ => Vec::push(&mut w.bytes, 0u8) };
     let old = w.abw; w.abw = new_abw; (old, size_off)
 }
-
 fn w_exit(w: &mut BcWriter, old_abw: usize, size_off: usize) {
-    w_bits_raw(w, 0u64, w.abw);
-    w_align32(w);
+    w_bits_raw(w, 0u64, w.abw); w_align32(w);
     let words = ((w.bytes.len() - size_off - 4) / 4) as u64;
-    w.bytes[size_off] = int_and(words, 255u64) as u8;
-    w.bytes[size_off + 1] = int_and(int_shr(words, 8u64), 255u64) as u8;
-    w.bytes[size_off + 2] = int_and(int_shr(words, 16u64), 255u64) as u8;
-    w.bytes[size_off + 3] = int_and(int_shr(words, 24u64), 255u64) as u8;
+    for_n(4) { k => w.bytes[size_off + k] = int_and(int_shr(words, (k * 8) as u64), 255u64) as u8 };
     w.abw = old_abw
 }
-
-fn w_rec_hdr(w: &mut BcWriter, code: usize, n: usize) {
-    w_bits_raw(w, 3u64, w.abw); w_vbr6(w, code as u64); w_vbr6(w, n as u64)
-}
+fn w_rec_hdr(w: &mut BcWriter, code: usize, n: usize) { w_bits_raw(w, 3u64, w.abw); w_vbr6(w, code as u64); w_vbr6(w, n as u64) }
 fn w_rec0(w: &mut BcWriter, code: usize) { w_rec_hdr(w, code, 0) }
 fn w_rec1(w: &mut BcWriter, code: usize, a: u64) { w_rec_hdr(w, code, 1); w_vbr6(w, a) }
 fn w_rec2(w: &mut BcWriter, code: usize, a: u64, b: u64) { w_rec_hdr(w, code, 2); w_vbr6(w, a); w_vbr6(w, b) }
@@ -198,152 +80,81 @@ fn w_rec_str(w: &mut BcWriter, code: usize, s: &str) { let b = s.as_bytes(); w_r
 pub fn svbr_u64(u: u64) -> u64 {
     if(u == 9223372036854775808u64) { 1u64 }
     else if(int_and(u, 9223372036854775808u64) == 0u64) { int_shl(u, 1u64) }
-    else { let mag = int_xor(u, 18446744073709551615u64) + 1u64; int_or(int_shl(mag, 1u64), 1u64) }
+    else { int_or(int_shl(int_xor(u, 18446744073709551615u64) + 1u64, 1u64), 1u64) }
 }
 pub fn svbr_i64(v: i64) -> u64 {
     if(v >= 0i64) { int_shl(v as u64, 1u64) }
     else { let mag = if(v == -9223372036854775807i64 - 1i64) { 0u64 } else { (0i64 - v) as u64 }; int_or(int_shl(mag, 1u64), 1u64) }
 }
-pub fn enc_align(al: usize) -> u64 {
-    if(al == 0) { 0u64 } else { let mut x = al; let mut p = 1u64; while({ x > 1 }) { x = x / 2; p = p + 1u64 }; p }
-}
+pub fn enc_align(al: usize) -> u64 { if(al == 0) { 0u64 } else { let (mut x, mut p) = (al, 1u64); while({ x > 1 }) { x = x / 2; p = p + 1u64 }; p } }
 
 // ---------------------------------------------------------------- low-level BcMod IR
 
-pub enum BcTy {
-    Void, Float, Double, Label, Metadata, Ptr,
-    Int(usize), Array(usize, usize), Struct(Bool, Vec<usize>), Fn(Bool, usize, Vec<usize>)
-}
-
-pub enum BcAttrItem {
-    Enum(usize),
-    Int(usize, u64),
-    StrVal(String, String),
-    Ty(usize, usize)
-}
-
+pub enum BcTy { Void, Float, Double, Label, Metadata, Ptr, Int(usize), Array(usize, usize), Struct(Bool, Vec<usize>), Fn(Bool, usize, Vec<usize>) }
+pub enum BcAttrItem { Enum(usize), Int(usize, u64), StrVal(String, String), Ty(usize, usize) }
 pub struct BcAttrEntry { pub slot: u64, pub attrs: Vec<BcAttrItem> }
-
 pub enum BcConst {
     Null(usize), Poison(usize), Int(usize, i64), Int128(usize, u64, u64), FloatBits(usize, u64),
     Bytes(usize, Vec<u8>), I32Data(usize, Vec<u64>), I64Data(usize, Vec<u64>),
-    Agg(usize, Vec<usize>), IntToPtr(usize, usize, usize),
-    InlineAsm(usize, usize, String, String)
+    Agg(usize, Vec<usize>), IntToPtr(usize, usize, usize), InlineAsm(usize, usize, String, String)
 }
-
-pub struct BcGlobal {
-    pub name: String, pub val_ty: usize, pub is_const: Bool, pub init: usize,
-    pub linkage: usize, pub align: usize, pub tls: usize, pub unnamed_addr: Bool
-}
-
+pub struct BcGlobal { pub name: String, pub val_ty: usize, pub is_const: Bool, pub init: usize, pub linkage: usize, pub align: usize, pub tls: usize, pub unnamed_addr: Bool }
 pub enum BcInst {
-    Alloca(usize, usize, usize, usize),
-    GepI8(Bool, usize, usize),
-    Gep(Bool, usize, usize, Vec<usize>),
-    Load(usize, usize, usize, usize),
-    LoadAtomic(usize, usize, usize, usize),
-    Store(usize, usize, usize),
-    StoreAtomic(usize, usize, usize, usize),
-    BinOp(usize, usize, usize, usize),
-    Cast(usize, usize, usize),
-    Cmp(usize, usize, usize),
-    Select(usize, usize, usize),
-    ExtractVal(usize, usize),
-    InsertVal(usize, usize, usize),
-    Phi(usize, Vec<(usize, usize)>),
-    Call(Bool, usize, usize, usize, Bool, usize, Vec<usize>),
-    RetVoid,
-    Ret(usize),
-    Br(usize),
-    CondBr(usize, usize, usize),
-    Switch(usize, usize, usize, Vec<(usize, usize)>),
-    Unreachable,
-    AtomicRmw(usize, usize, usize, usize, usize),
-    CmpXchg(usize, usize, usize, usize, usize, usize),
-    Fence(usize)
+    Alloca(usize, usize, usize, usize), GepI8(Bool, usize, usize), Gep(Bool, usize, usize, Vec<usize>),
+    Load(usize, usize, usize, usize), LoadAtomic(usize, usize, usize, usize), Store(usize, usize, usize), StoreAtomic(usize, usize, usize, usize),
+    BinOp(usize, usize, usize, usize), Cast(usize, usize, usize), Cmp(usize, usize, usize), Select(usize, usize, usize),
+    ExtractVal(usize, usize), InsertVal(usize, usize, usize), Phi(usize, Vec<(usize, usize)>),
+    Call(Bool, usize, usize, usize, Bool, usize, Vec<usize>), RetVoid, Ret(usize), Br(usize), CondBr(usize, usize, usize),
+    Switch(usize, usize, usize, Vec<(usize, usize)>), Unreachable, AtomicRmw(usize, usize, usize, usize, usize),
+    CmpXchg(usize, usize, usize, usize, usize, usize), Fence(usize)
 }
-
 pub struct BcFn {
-    pub name: String, pub fn_ty: usize, pub ret_ty: usize, pub n_params: usize,
-    pub cc: usize, pub is_proto: Bool, pub linkage: usize, pub attr_id: usize, pub prefix_const: usize,
-    pub n_blocks: usize, pub consts: Vec<BcConst>, pub insts: Vec<BcInst>,
-    pub comment: String
+    pub name: String, pub fn_ty: usize, pub ret_ty: usize, pub n_params: usize, pub cc: usize, pub is_proto: Bool,
+    pub linkage: usize, pub attr_id: usize, pub prefix_const: usize, pub n_blocks: usize,
+    pub consts: Vec<BcConst>, pub insts: Vec<BcInst>, pub comment: String
 }
-
 pub struct BcMod {
-    pub tys: Vec<BcTy>,
-    ty_buckets: HashMap<i64, Vec<usize>>,
-    memcpy_align_attr: Vec<(usize, usize)>,
-    pub ty_ptr: usize, pub ty_void: usize, pub ty_i1: usize, pub ty_i8: usize,
-    pub ty_i16: usize, pub ty_i32: usize, pub ty_i64: usize, pub ty_i128: usize,
-    pub ty_f32: usize, pub ty_f64: usize, pub ty_meta: usize, pub ty_label: usize,
-    pub ty_pair: usize, pub ty_clo: usize, pub ty_rel_entry: usize,
-    pub ty_ret_i8: usize, pub ty_ret_i16: usize, pub ty_ret_i32: usize, pub ty_ret_i64: usize,
-    pub ty_ret_i128: usize, pub ty_ret_ptr: usize, pub ty_ret_clo: usize, pub ty_ret_pair: usize,
-    pub ty_ov_i8: usize, pub ty_ov_i16: usize, pub ty_ov_i32: usize, pub ty_ov_i64: usize,
-    pub ty_ov_i128: usize, pub ty_ov_ptr: usize,
+    pub tys: Vec<BcTy>, ty_buckets: HashMap<i64, Vec<usize>>, memcpy_align_attr: Vec<(usize, usize)>,
+    pub ty_ptr: usize, pub ty_void: usize, pub ty_i1: usize, pub ty_i8: usize, pub ty_i16: usize, pub ty_i32: usize, pub ty_i64: usize, pub ty_i128: usize,
+    pub ty_f32: usize, pub ty_f64: usize, pub ty_meta: usize, pub ty_label: usize, pub ty_pair: usize, pub ty_clo: usize, pub ty_rel_entry: usize,
+    pub ty_ret_i8: usize, pub ty_ret_i16: usize, pub ty_ret_i32: usize, pub ty_ret_i64: usize, pub ty_ret_i128: usize, pub ty_ret_ptr: usize, pub ty_ret_clo: usize, pub ty_ret_pair: usize,
+    pub ty_ov_i8: usize, pub ty_ov_i16: usize, pub ty_ov_i32: usize, pub ty_ov_i64: usize, pub ty_ov_i128: usize, pub ty_ov_ptr: usize,
     pub ty_cpair_ii: usize, pub ty_cpair_id: usize, pub ty_cpair_di: usize, pub ty_cpair_dd: usize,
-    pub attr_groups: Vec<BcAttrEntry>,
-    attr_group_map: HashMap<String, usize>,
-    pub attr_sets: Vec<Vec<usize>>,
-    attr_set_map: HashMap<String, usize>,
-    pub globals: Vec<BcGlobal>,
-    pub fns: Vec<BcFn>,
-    pub consts: Vec<BcConst>
+    pub attr_groups: Vec<BcAttrEntry>, attr_group_map: HashMap<String, usize>,
+    pub attr_sets: Vec<Vec<usize>>, attr_set_map: HashMap<String, usize>,
+    pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>
 }
 
 pub fn new_bc_mod() -> BcMod {
     let mut m = BcMod {
         tys: Vec::new(), ty_buckets: HashMap::new(), memcpy_align_attr: Vec::new(),
         ty_ptr: 0, ty_void: 0, ty_i1: 0, ty_i8: 0, ty_i16: 0, ty_i32: 0, ty_i64: 0, ty_i128: 0,
-        ty_f32: 0, ty_f64: 0, ty_meta: 0, ty_label: 0,
-        ty_pair: 0, ty_clo: 0, ty_rel_entry: 0,
-        ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0,
-        ty_ret_i128: 0, ty_ret_ptr: 0, ty_ret_clo: 0, ty_ret_pair: 0,
+        ty_f32: 0, ty_f64: 0, ty_meta: 0, ty_label: 0, ty_pair: 0, ty_clo: 0, ty_rel_entry: 0,
+        ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0, ty_ret_i128: 0, ty_ret_ptr: 0, ty_ret_clo: 0, ty_ret_pair: 0,
         ty_ov_i8: 0, ty_ov_i16: 0, ty_ov_i32: 0, ty_ov_i64: 0, ty_ov_i128: 0, ty_ov_ptr: 0,
         ty_cpair_ii: 0, ty_cpair_id: 0, ty_cpair_di: 0, ty_cpair_dd: 0,
-        attr_groups: Vec::new(), attr_group_map: HashMap::new(),
-        attr_sets: Vec::new(), attr_set_map: HashMap::new(),
+        attr_groups: Vec::new(), attr_group_map: HashMap::new(), attr_sets: Vec::new(), attr_set_map: HashMap::new(),
         globals: Vec::new(), fns: Vec::new(), consts: Vec::new()
     };
-    let tp = intern_ty(&mut m, BcTy::Ptr); m.ty_ptr = tp;
-    let tv = intern_ty(&mut m, BcTy::Void); m.ty_void = tv;
-    let t1 = intern_ty(&mut m, BcTy::Int(1)); m.ty_i1 = t1;
-    let t8 = intern_ty(&mut m, BcTy::Int(8)); m.ty_i8 = t8;
-    let t16 = intern_ty(&mut m, BcTy::Int(16)); m.ty_i16 = t16;
-    let t32 = intern_ty(&mut m, BcTy::Int(32)); m.ty_i32 = t32;
-    let t64 = intern_ty(&mut m, BcTy::Int(64)); m.ty_i64 = t64;
-    let t128 = intern_ty(&mut m, BcTy::Int(128)); m.ty_i128 = t128;
-    let tf32 = intern_ty(&mut m, BcTy::Float); m.ty_f32 = tf32;
-    let tf64 = intern_ty(&mut m, BcTy::Double); m.ty_f64 = tf64;
-    m.ty_meta = intern_ty(&mut m, BcTy::Metadata);
-    m.ty_label = intern_ty(&mut m, BcTy::Label);
-    let tpair = ty_struct(&mut m, false, Vec::from_array([tp, t64])); m.ty_pair = tpair;
-    let tclo = ty_struct(&mut m, false, Vec::from_array([tp, tp])); m.ty_clo = tclo;
-    m.ty_rel_entry = ty_struct(&mut m, false, Vec::from_array([tp, t32, t32]));
-    m.ty_ret_i8 = ty_struct(&mut m, false, Vec::from_array([t1, t8]));
-    m.ty_ret_i16 = ty_struct(&mut m, false, Vec::from_array([t1, t16]));
-    m.ty_ret_i32 = ty_struct(&mut m, false, Vec::from_array([t1, t32]));
-    m.ty_ret_i64 = ty_struct(&mut m, false, Vec::from_array([t1, t64]));
-    m.ty_ret_i128 = ty_struct(&mut m, false, Vec::from_array([t1, t128]));
-    m.ty_ret_ptr = ty_struct(&mut m, false, Vec::from_array([t1, tp]));
-    m.ty_ret_clo = ty_struct(&mut m, false, Vec::from_array([t1, tclo]));
-    m.ty_ret_pair = ty_struct(&mut m, false, Vec::from_array([t1, tpair]));
-    m.ty_ov_i8 = ty_struct(&mut m, false, Vec::from_array([t8, t1]));
-    m.ty_ov_i16 = ty_struct(&mut m, false, Vec::from_array([t16, t1]));
-    m.ty_ov_i32 = ty_struct(&mut m, false, Vec::from_array([t32, t1]));
-    m.ty_ov_i64 = ty_struct(&mut m, false, Vec::from_array([t64, t1]));
-    m.ty_ov_i128 = ty_struct(&mut m, false, Vec::from_array([t128, t1]));
-    m.ty_ov_ptr = ty_struct(&mut m, false, Vec::from_array([tp, t1]));
-    m.ty_cpair_ii = ty_struct(&mut m, false, Vec::from_array([t64, t64]));
-    m.ty_cpair_id = ty_struct(&mut m, false, Vec::from_array([t64, tf64]));
-    m.ty_cpair_di = ty_struct(&mut m, false, Vec::from_array([tf64, t64]));
-    m.ty_cpair_dd = ty_struct(&mut m, false, Vec::from_array([tf64, tf64]));
+    let (tp, tv, t1, t8, t16, t32, t64, t128, tf32, tf64) = (
+        intern_ty(&mut m, BcTy::Ptr), intern_ty(&mut m, BcTy::Void), intern_ty(&mut m, BcTy::Int(1)),
+        intern_ty(&mut m, BcTy::Int(8)), intern_ty(&mut m, BcTy::Int(16)), intern_ty(&mut m, BcTy::Int(32)),
+        intern_ty(&mut m, BcTy::Int(64)), intern_ty(&mut m, BcTy::Int(128)), intern_ty(&mut m, BcTy::Float), intern_ty(&mut m, BcTy::Double)
+    );
+    m.ty_ptr = tp; m.ty_void = tv; m.ty_i1 = t1; m.ty_i8 = t8; m.ty_i16 = t16; m.ty_i32 = t32; m.ty_i64 = t64; m.ty_i128 = t128; m.ty_f32 = tf32; m.ty_f64 = tf64;
+    m.ty_meta = intern_ty(&mut m, BcTy::Metadata); m.ty_label = intern_ty(&mut m, BcTy::Label);
+    let s2 = fn(m: &mut BcMod, a: usize, b: usize) -> usize { ty_struct(m, false, Vec::from_array([a, b])) };
+    let (tpair, tclo) = (s2(&mut m, tp, t64), s2(&mut m, tp, tp));
+    m.ty_pair = tpair; m.ty_clo = tclo; m.ty_rel_entry = ty_struct(&mut m, false, Vec::from_array([tp, t32, t32]));
+    m.ty_ret_i8 = s2(&mut m, t1, t8); m.ty_ret_i16 = s2(&mut m, t1, t16); m.ty_ret_i32 = s2(&mut m, t1, t32); m.ty_ret_i64 = s2(&mut m, t1, t64);
+    m.ty_ret_i128 = s2(&mut m, t1, t128); m.ty_ret_ptr = s2(&mut m, t1, tp); m.ty_ret_clo = s2(&mut m, t1, tclo); m.ty_ret_pair = s2(&mut m, t1, tpair);
+    m.ty_ov_i8 = s2(&mut m, t8, t1); m.ty_ov_i16 = s2(&mut m, t16, t1); m.ty_ov_i32 = s2(&mut m, t32, t1); m.ty_ov_i64 = s2(&mut m, t64, t1);
+    m.ty_ov_i128 = s2(&mut m, t128, t1); m.ty_ov_ptr = s2(&mut m, tp, t1);
+    m.ty_cpair_ii = s2(&mut m, t64, t64); m.ty_cpair_id = s2(&mut m, t64, tf64); m.ty_cpair_di = s2(&mut m, tf64, t64); m.ty_cpair_dd = s2(&mut m, tf64, tf64);
     m
 }
 
 fn mix_h(h: i64, x: usize) -> i64 { int_wrapping_mul(int_xor(h, x as i64), 1099511628211i64) }
-
 fn ty_hash(ty: &BcTy) -> i64 {
     let h0 = 1469598103934665603i64;
     match(ty) {
@@ -351,257 +162,152 @@ fn ty_hash(ty: &BcTy) -> i64 {
         BcTy::Label => mix_h(h0, 4), BcTy::Metadata => mix_h(h0, 5), BcTy::Ptr => mix_h(h0, 6),
         BcTy::Int(b) => mix_h(mix_h(h0, 7), *b),
         BcTy::Array(n, e) => mix_h(mix_h(mix_h(h0, 8), *n), *e),
-        BcTy::Struct(pk, fs) =>
-            let mut h = mix_h(mix_h(h0, if(*pk) { 9 } else { 10 }), fs.len());
-            for_n(fs.len()) { i => h = mix_h(h, fs[i]) }; h,
-        BcTy::Fn(va, r, ps) =>
-            let mut h = mix_h(mix_h(mix_h(h0, if(*va) { 11 } else { 12 }), *r), ps.len());
-            for_n(ps.len()) { i => h = mix_h(h, ps[i]) }; h
+        BcTy::Struct(pk, fs) => fold_n(fs.len(), mix_h(mix_h(h0, if(*pk) { 9 } else { 10 }), fs.len())) { h, i => mix_h(h, fs[i]) },
+        BcTy::Fn(va, r, ps) => fold_n(ps.len(), mix_h(mix_h(mix_h(h0, if(*va) { 11 } else { 12 }), *r), ps.len())) { h, i => mix_h(h, ps[i]) }
     }
 }
-
-fn vec_eq_u(a: &Vec<usize>, b: &Vec<usize>) -> Bool {
-    a.len() == b.len() and { all_of(a.len()) { i => a[i] == b[i] } }
-}
-
+fn vec_eq_u(a: &Vec<usize>, b: &Vec<usize>) -> Bool { a.len() == b.len() and { all_of(a.len()) { i => a[i] == b[i] } } }
 fn bc_ty_eq(a: &BcTy, b: &BcTy) -> Bool {
     match(a) {
-        BcTy::Void => match(b) { BcTy::Void => true, _ => false },
-        BcTy::Float => match(b) { BcTy::Float => true, _ => false },
-        BcTy::Double => match(b) { BcTy::Double => true, _ => false },
-        BcTy::Label => match(b) { BcTy::Label => true, _ => false },
-        BcTy::Metadata => match(b) { BcTy::Metadata => true, _ => false },
-        BcTy::Ptr => match(b) { BcTy::Ptr => true, _ => false },
+        BcTy::Void => match(b) { BcTy::Void => true, _ => false }, BcTy::Float => match(b) { BcTy::Float => true, _ => false },
+        BcTy::Double => match(b) { BcTy::Double => true, _ => false }, BcTy::Label => match(b) { BcTy::Label => true, _ => false },
+        BcTy::Metadata => match(b) { BcTy::Metadata => true, _ => false }, BcTy::Ptr => match(b) { BcTy::Ptr => true, _ => false },
         BcTy::Int(x) => match(b) { BcTy::Int(y) => *x == *y, _ => false },
         BcTy::Array(n1, e1) => match(b) { BcTy::Array(n2, e2) => *n1 == *n2 and { *e1 == *e2 }, _ => false },
         BcTy::Struct(p1, f1) => match(b) { BcTy::Struct(p2, f2) => *p1 == *p2 and { vec_eq_u(f1, f2) }, _ => false },
         BcTy::Fn(v1, r1, p1) => match(b) { BcTy::Fn(v2, r2, p2) => *v1 == *v2 and { *r1 == *r2 } and { vec_eq_u(p1, p2) }, _ => false }
     }
 }
-
 pub fn intern_ty(m: &mut BcMod, ty: BcTy) -> usize {
-    let h = ty_hash(&ty);
-    let mut hit = BC_NONE;
-    when(HashMap::get(&m.ty_buckets, &h)) { bs =>
-        for_n(bs.len()) { i => when(hit == BC_NONE and { bc_ty_eq(&m.tys[bs[i]], &ty) }) { hit = bs[i] } }
-    };
-    if(hit != BC_NONE) { hit } else {
-        let id = m.tys.len();
-        Vec::push(&mut m.tys, ty);
-        HashMap::push_at(&mut m.ty_buckets, h, id);
-        id
-    }
-}
-
-fn fn_ty_matches(m: &BcMod, fty: usize, vararg: Bool, ret: usize, ptys: &Vec<IrTy>) -> Bool {
-    match(&m.tys[fty]) {
-        BcTy::Fn(va, r, ps) =>
-            *va == vararg and { *r == ret } and { ps.len() == ptys.len() } and {
-                all_of(ptys.len()) { k =>
-                    let p = ps[k];
-                    match(ptys[k]) {
-                        IrTy::Void => p == m.ty_void, IrTy::I1 => p == m.ty_i1, IrTy::I8 => p == m.ty_i8, IrTy::I16 => p == m.ty_i16,
-                        IrTy::I32 => p == m.ty_i32, IrTy::I64 => p == m.ty_i64, IrTy::I128 => p == m.ty_i128,
-                        IrTy::F32 => p == m.ty_f32, IrTy::F64 => p == m.ty_f64, IrTy::Ptr => p == m.ty_ptr,
-                        IrTy::Pair => p == m.ty_pair, IrTy::Clo => p == m.ty_clo, IrTy::RelEntry => p == m.ty_rel_entry,
-                        IrTy::RetI8 => p == m.ty_ret_i8, IrTy::RetI16 => p == m.ty_ret_i16, IrTy::RetI32 => p == m.ty_ret_i32,
-                        IrTy::RetI64 => p == m.ty_ret_i64, IrTy::RetI128 => p == m.ty_ret_i128, IrTy::RetPtr => p == m.ty_ret_ptr,
-                        IrTy::RetClo => p == m.ty_ret_clo, IrTy::RetPair => p == m.ty_ret_pair,
-                        IrTy::CPairII => p == m.ty_cpair_ii, IrTy::CPairID => p == m.ty_cpair_id,
-                        IrTy::CPairDI => p == m.ty_cpair_di, IrTy::CPairDD => p == m.ty_cpair_dd,
-                        _ => false
-                    }
-                }
-            },
-        _ => false
-    }
-}
-
-fn intern_memcpy_align_attr(m: &mut BcMod, al: usize) -> usize {
-    if(al <= 1) { 0 } else {
-        match(find_idx(m.memcpy_align_attr.len()) { i => m.memcpy_align_attr[i].0 == al }) {
-            Some(i) => m.memcpy_align_attr[i].1,
-            None =>
-                let g1 = intern_attr_group(m, 1u64, Vec::from_array([BcAttrItem::Int(ATTR_ALIGN, al as u64)]));
-                let g2 = intern_attr_group(m, 2u64, Vec::from_array([BcAttrItem::Int(ATTR_ALIGN, al as u64)]));
-                let aid = intern_attr_set(m, Vec::from_array([g1, g2]));
-                Vec::push(&mut m.memcpy_align_attr, (al, aid)); aid
-        }
-    }
+    let (h, mut hit) = (ty_hash(&ty), BC_NONE);
+    when(HashMap::get(&m.ty_buckets, &h)) { bs => for_n(bs.len()) { i => when(hit == BC_NONE and { bc_ty_eq(&m.tys[bs[i]], &ty) }) { hit = bs[i] } } };
+    if(hit != BC_NONE) { hit } else { let id = m.tys.len(); Vec::push(&mut m.tys, ty); HashMap::push_at(&mut m.ty_buckets, h, id); id }
 }
 pub fn ty_array(m: &mut BcMod, len: usize, elem: usize) -> usize { intern_ty(m, BcTy::Array(len, elem)) }
 pub fn ty_struct(m: &mut BcMod, packed: Bool, fields: Vec<usize>) -> usize { intern_ty(m, BcTy::Struct(packed, fields)) }
 pub fn ty_fn(m: &mut BcMod, vararg: Bool, ret: usize, params: Vec<usize>) -> usize { intern_ty(m, BcTy::Fn(vararg, ret, params)) }
 
+fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
+    match(t) {
+        IrTy::Void => m.ty_void, IrTy::I1 => m.ty_i1, IrTy::I8 => m.ty_i8, IrTy::I16 => m.ty_i16, IrTy::I32 => m.ty_i32,
+        IrTy::I64 => m.ty_i64, IrTy::I128 => m.ty_i128, IrTy::F32 => m.ty_f32, IrTy::F64 => m.ty_f64, IrTy::Ptr => m.ty_ptr,
+        IrTy::Pair => m.ty_pair, IrTy::Clo => m.ty_clo, IrTy::RelEntry => m.ty_rel_entry,
+        IrTy::RetI8 => m.ty_ret_i8, IrTy::RetI16 => m.ty_ret_i16, IrTy::RetI32 => m.ty_ret_i32, IrTy::RetI64 => m.ty_ret_i64,
+        IrTy::RetI128 => m.ty_ret_i128, IrTy::RetPtr => m.ty_ret_ptr, IrTy::RetClo => m.ty_ret_clo, IrTy::RetPair => m.ty_ret_pair,
+        IrTy::OvI8 => m.ty_ov_i8, IrTy::OvI16 => m.ty_ov_i16, IrTy::OvI32 => m.ty_ov_i32, IrTy::OvI64 => m.ty_ov_i64, IrTy::OvI128 => m.ty_ov_i128, IrTy::OvPtr => m.ty_ov_ptr,
+        IrTy::CPairII => m.ty_cpair_ii, IrTy::CPairID => m.ty_cpair_id, IrTy::CPairDI => m.ty_cpair_di, IrTy::CPairDD => m.ty_cpair_dd,
+        _ => BC_NONE
+    }
+}
+fn fn_ty_matches(m: &BcMod, fty: usize, vararg: Bool, ret: usize, ptys: &Vec<IrTy>) -> Bool {
+    match(&m.tys[fty]) {
+        BcTy::Fn(va, r, ps) => *va == vararg and { *r == ret } and { ps.len() == ptys.len() } and { all_of(ptys.len()) { k => let pt = prim_ir_ty(m, ptys[k]); pt != BC_NONE and { ps[k] == pt } } },
+        _ => false
+    }
+}
+
+fn intern_memcpy_align_attr(m: &mut BcMod, al: usize) -> usize {
+    if(al <= 1) { 0 } else { match(find_idx(m.memcpy_align_attr.len()) { i => m.memcpy_align_attr[i].0 == al }) {
+        Some(i) => m.memcpy_align_attr[i].1,
+        None =>
+            let g1 = intern_attr_group(m, 1u64, Vec::from_array([BcAttrItem::Int(ATTR_ALIGN, al as u64)]));
+            let g2 = intern_attr_group(m, 2u64, Vec::from_array([BcAttrItem::Int(ATTR_ALIGN, al as u64)]));
+            let aid = intern_attr_set(m, Vec::from_array([g1, g2])); Vec::push(&mut m.memcpy_align_attr, (al, aid)); aid
+    } }
+}
+
 pub fn intern_attr_group(m: &mut BcMod, slot: u64, attrs: Vec<BcAttrItem>) -> usize {
     let mut k = str_cat((slot as usize, ":"));
-    for_n(attrs.len()) { i =>
-        match(&attrs[i]) {
-            BcAttrItem::Enum(c) => push_parts(&mut k, ("e", *c, ",")),
-            BcAttrItem::Int(c, v) => push_parts(&mut k, ("i", *c, "=", *v as usize, ",")),
-            BcAttrItem::StrVal(sk, sv) => push_parts(&mut k, ("s", sk.as_str(), "=", sv.as_str(), ",")),
-            BcAttrItem::Ty(c, tid) => push_parts(&mut k, ("t", *c, "=", *tid, ","))
-        }
-    };
+    for_n(attrs.len()) { i => match(&attrs[i]) {
+        BcAttrItem::Enum(c) => push_parts(&mut k, ("e", *c, ",")),
+        BcAttrItem::Int(c, v) => push_parts(&mut k, ("i", *c, "=", *v as usize, ",")),
+        BcAttrItem::StrVal(sk, sv) => push_parts(&mut k, ("s", sk.as_str(), "=", sv.as_str(), ",")),
+        BcAttrItem::Ty(c, tid) => push_parts(&mut k, ("t", *c, "=", *tid, ","))
+    } };
     match(HashMap::get(&m.attr_group_map, &k)) {
         Some(ix) => *ix,
         None => let id = m.attr_groups.len() + 1; Vec::push(&mut m.attr_groups, BcAttrEntry { slot: slot, attrs: attrs }); HashMap::insert(&mut m.attr_group_map, k, id); id
     }
 }
-
 pub fn intern_attr_set(m: &mut BcMod, groups: Vec<usize>) -> usize {
     if(groups.len() == 0) { 0 } else {
-        let mut k = String::new();
-        for_n(groups.len()) { i => push_parts(&mut k, (groups[i], ",")) };
+        let mut k = String::new(); for_n(groups.len()) { i => push_parts(&mut k, (groups[i], ",")) };
         match(HashMap::get(&m.attr_set_map, &k)) {
             Some(ix) => *ix,
             None => let id = m.attr_sets.len() + 1; Vec::push(&mut m.attr_sets, groups); HashMap::insert(&mut m.attr_set_map, k, id); id
         }
     }
 }
-
 pub fn add_global(m: &mut BcMod, g: BcGlobal) -> usize { let id = m.globals.len(); Vec::push(&mut m.globals, g); id }
 pub fn add_fn(m: &mut BcMod, f: BcFn) -> usize { let id = m.fns.len(); Vec::push(&mut m.fns, f); id }
 pub fn add_mod_const(m: &mut BcMod, c: BcConst) -> usize { let id = m.consts.len(); Vec::push(&mut m.consts, c); id }
 
 fn const_ty(c: &BcConst) -> usize {
     match(c) {
-        BcConst::Null(t) => *t, BcConst::Poison(t) => *t, BcConst::Int(t, _) => *t, BcConst::Int128(t, _, _) => *t,
-        BcConst::FloatBits(t, _) => *t, BcConst::Bytes(t, _) => *t, BcConst::I32Data(t, _) => *t,
-        BcConst::I64Data(t, _) => *t, BcConst::Agg(t, _) => *t, BcConst::IntToPtr(t, _, _) => *t,
-        BcConst::InlineAsm(t, _, _, _) => *t
+        BcConst::Null(t) => *t, BcConst::Poison(t) => *t, BcConst::Int(t, _) => *t, BcConst::Int128(t, _, _) => *t, BcConst::FloatBits(t, _) => *t,
+        BcConst::Bytes(t, _) => *t, BcConst::I32Data(t, _) => *t, BcConst::I64Data(t, _) => *t, BcConst::Agg(t, _) => *t,
+        BcConst::IntToPtr(t, _, _) => *t, BcConst::InlineAsm(t, _, _, _) => *t
     }
 }
-
 fn inst_has_val(inst: &BcInst) -> Bool {
     match(inst) {
-        BcInst::Store(_, _, _) => false, BcInst::StoreAtomic(_, _, _, _) => false,
-        BcInst::RetVoid => false, BcInst::Ret(_) => false,
-        BcInst::Br(_) => false, BcInst::CondBr(_, _, _) => false, BcInst::Switch(_, _, _, _) => false,
-        BcInst::Unreachable => false, BcInst::Fence(_) => false,
-        BcInst::Call(_, _, _, _, ret_void, _, _) => not(*ret_void),
-        _ => true
+        BcInst::Store(_, _, _) => false, BcInst::StoreAtomic(_, _, _, _) => false, BcInst::RetVoid => false, BcInst::Ret(_) => false,
+        BcInst::Br(_) => false, BcInst::CondBr(_, _, _) => false, BcInst::Switch(_, _, _, _) => false, BcInst::Unreachable => false,
+        BcInst::Fence(_) => false, BcInst::Call(_, _, _, _, ret_void, _, _) => not(*ret_void), _ => true
     }
 }
 
 // ---------------------------------------------------------------- high-level Copy IR types & builder
 
 pub enum IrTy {
-    Void, I1, I8, I16, I32, I64, I128, F32, F64, Ptr,
-    Pair, Clo, RelEntry,
+    Void, I1, I8, I16, I32, I64, I128, F32, F64, Ptr, Pair, Clo, RelEntry,
     RetI8, RetI16, RetI32, RetI64, RetI128, RetPtr, RetClo, RetPair,
-    OvI8, OvI16, OvI32, OvI64, OvI128, OvPtr,
-    CPairII, CPairID, CPairDI, CPairDD,
+    OvI8, OvI16, OvI32, OvI64, OvI128, OvPtr, CPairII, CPairID, CPairDI, CPairDD,
     Bytes(usize), ArrI32(usize), ArrI64(usize), ArrI128(usize), ArrRel(usize), Prefix(usize)
 }
 impl Use<[0, *]> for IrTy {}
 
-pub struct IrParamAttr {
-    pub bits: usize,
-    pub deref: usize,
-    pub align: usize,
-    pub byval: usize,
-    pub sret: usize
-}
+pub struct IrParamAttr { pub bits: usize, pub deref: usize, pub align: usize, pub byval: usize, pub sret: usize }
 impl Use<[0, *]> for IrParamAttr {}
-
 pub fn pa_none() -> IrParamAttr { IrParamAttr { bits: 0, deref: 0, align: 0, byval: 0, sret: 0 } }
 pub fn pa_bits(bits: usize) -> IrParamAttr { IrParamAttr { bits: bits, deref: 0, align: 0, byval: 0, sret: 0 } }
-pub fn pa_align(al: usize) -> IrParamAttr { IrParamAttr { bits: 0, deref: 0, align: al, byval: 0, sret: 0 } }
 pub fn pa_is_empty(a: IrParamAttr) -> Bool { a.bits == 0 and { a.deref == 0 } and { a.align == 0 } and { a.byval == 0 } and { a.sret == 0 } }
 
-pub enum IrSym {
-    Fn(usize),
-    Desc(usize),
-    Stat(usize),
-    Rt(usize),
-    NamedFn(usize),
-    NamedGlobal(usize)
-}
+pub enum IrSym { Fn(usize), Desc(usize), Stat(usize), Rt(usize), NamedFn(usize), NamedGlobal(usize) }
 impl Use<[0, *]> for IrSym {}
-
-pub enum IrVal {
-    Param(usize),
-    Inst(usize),
-    EntryInst(usize),
-    Const(usize),
-    Sym(IrSym),
-    Empty
-}
+pub enum IrVal { Param(usize), Inst(usize), EntryInst(usize), Const(usize), Sym(IrSym), Empty }
 impl Use<[0, *]> for IrVal {}
-
-pub enum IrConst {
-    Null(IrTy),
-    Poison(IrTy),
-    Int(IrTy, i64),
-    Int128(u64, u64),
-    IntToPtr(i64),
-    UnwoundRet(IrTy)
-}
+pub enum IrConst { Null(IrTy), Poison(IrTy), Int(IrTy, i64), Int128(u64, u64), IntToPtr(i64), UnwoundRet(IrTy) }
 impl Use<[0, *]> for IrConst {}
-
 pub enum IrInst {
-    Nop,
-    Alloca(IrTy, usize),
-    GepI8(Bool, IrVal, IrVal),
-    GepElem(IrTy, IrVal, Vec<IrVal>),
-    Load(IrTy, IrVal, usize, usize),
-    LoadAtomic(IrTy, IrVal, usize, usize),
-    Store(IrVal, IrVal, usize),
-    StoreAtomic(IrVal, IrVal, usize, usize),
-    BinOp(usize, usize, IrVal, IrVal),
-    Cast(usize, IrVal, IrTy),
-    Cmp(usize, IrVal, IrVal),
-    Select(IrVal, IrVal, IrVal),
-    ExtractVal(IrVal, usize),
-    InsertVal(IrVal, IrVal, usize),
-    Phi(IrTy, Vec<(IrVal, usize)>),
+    Nop, Alloca(IrTy, usize), GepI8(Bool, IrVal, IrVal), GepElem(IrTy, IrVal, Vec<IrVal>),
+    Load(IrTy, IrVal, usize, usize), LoadAtomic(IrTy, IrVal, usize, usize), Store(IrVal, IrVal, usize), StoreAtomic(IrVal, IrVal, usize, usize),
+    BinOp(usize, usize, IrVal, IrVal), Cast(usize, IrVal, IrTy), Cmp(usize, IrVal, IrVal), Select(IrVal, IrVal, IrVal),
+    ExtractVal(IrVal, usize), InsertVal(IrVal, IrVal, usize), Phi(IrTy, Vec<(IrVal, usize)>),
     Call(Bool, usize, IrTy, IrVal, Vec<IrTy>, Vec<IrVal>, Vec<(usize, IrParamAttr)>),
     CallVarArg(IrTy, IrVal, Vec<IrTy>, Vec<IrVal>, Vec<(usize, IrParamAttr)>),
-    Memcpy(Bool, IrVal, IrVal, IrVal, usize),
-    SwapAsm(IrVal, IrVal),
-    RetVoid,
-    Ret(IrVal),
-    Br(usize),
-    CondBr(IrVal, usize, usize),
-    Switch(IrTy, IrVal, usize, Vec<(i64, usize)>),
-    Unreachable,
-    AtomicRmw(usize, IrVal, IrVal, usize, usize),
-    CmpXchg(IrVal, IrVal, IrVal, usize, usize, usize),
-    Fence(usize)
+    Memcpy(Bool, IrVal, IrVal, IrVal, usize), SwapAsm(IrVal, IrVal),
+    RetVoid, Ret(IrVal), Br(usize), CondBr(IrVal, usize, usize), Switch(IrTy, IrVal, usize, Vec<(i64, usize)>),
+    Unreachable, AtomicRmw(usize, IrVal, IrVal, usize, usize), CmpXchg(IrVal, IrVal, IrVal, usize, usize, usize), Fence(usize)
 }
 
 pub fn intern_ir_ty(m: &mut BcMod, t: IrTy) -> usize {
-    match(t) {
-        IrTy::Void => m.ty_void, IrTy::I1 => m.ty_i1, IrTy::I8 => m.ty_i8, IrTy::I16 => m.ty_i16,
-        IrTy::I32 => m.ty_i32, IrTy::I64 => m.ty_i64, IrTy::I128 => m.ty_i128,
-        IrTy::F32 => m.ty_f32, IrTy::F64 => m.ty_f64, IrTy::Ptr => m.ty_ptr,
-        IrTy::Pair => m.ty_pair, IrTy::Clo => m.ty_clo, IrTy::RelEntry => m.ty_rel_entry,
-        IrTy::RetI8 => m.ty_ret_i8, IrTy::RetI16 => m.ty_ret_i16, IrTy::RetI32 => m.ty_ret_i32,
-        IrTy::RetI64 => m.ty_ret_i64, IrTy::RetI128 => m.ty_ret_i128, IrTy::RetPtr => m.ty_ret_ptr,
-        IrTy::RetClo => m.ty_ret_clo, IrTy::RetPair => m.ty_ret_pair,
-        IrTy::OvI8 => m.ty_ov_i8, IrTy::OvI16 => m.ty_ov_i16, IrTy::OvI32 => m.ty_ov_i32,
-        IrTy::OvI64 => m.ty_ov_i64, IrTy::OvI128 => m.ty_ov_i128, IrTy::OvPtr => m.ty_ov_ptr,
-        IrTy::CPairII => m.ty_cpair_ii, IrTy::CPairID => m.ty_cpair_id,
-        IrTy::CPairDI => m.ty_cpair_di, IrTy::CPairDD => m.ty_cpair_dd,
-        IrTy::Bytes(n) => let ti8 = m.ty_i8; ty_array(m, n, ti8),
-        IrTy::ArrI32(n) => let ti32 = m.ty_i32; ty_array(m, n, ti32),
-        IrTy::ArrI64(n) => let ti64 = m.ty_i64; ty_array(m, n, ti64),
-        IrTy::ArrI128(n) => let ti128 = m.ty_i128; ty_array(m, n, ti128),
-        IrTy::ArrRel(n) => let tre = m.ty_rel_entry; ty_array(m, n, tre),
-        IrTy::Prefix(n) => let ti32 = m.ty_i32; let ti64 = m.ty_i64; let ta = ty_array(m, n, ti32); ty_struct(m, true, Vec::from_array([ta, ti64]))
-    }
+    let p = prim_ir_ty(m, t);
+    if(p != BC_NONE) { p } else { match(t) {
+        IrTy::Bytes(n) => let e = m.ty_i8; ty_array(m, n, e), IrTy::ArrI32(n) => let e = m.ty_i32; ty_array(m, n, e),
+        IrTy::ArrI64(n) => let e = m.ty_i64; ty_array(m, n, e), IrTy::ArrI128(n) => let e = m.ty_i128; ty_array(m, n, e),
+        IrTy::ArrRel(n) => let e = m.ty_rel_entry; ty_array(m, n, e),
+        IrTy::Prefix(n) => let (t32, t64) = (m.ty_i32, m.ty_i64); let ta = ty_array(m, n, t32); ty_struct(m, true, Vec::from_array([ta, t64])),
+        _ => m.ty_void
+    } }
 }
 
 pub fn pa_to_items(m: &mut BcMod, a: IrParamAttr) -> Vec<BcAttrItem> {
-    let mut items: Vec<BcAttrItem> = Vec::new();
-    when(int_and(a.bits, PA_NOALIAS) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_NOALIAS)) };
-    when(int_and(a.bits, PA_READONLY) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_READONLY)) };
-    when(int_and(a.bits, PA_NONNULL) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_NONNULL)) };
-    when(int_and(a.bits, PA_SIGNEXT) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_SIGNEXT)) };
-    when(int_and(a.bits, PA_ZEROEXT) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_ZEROEXT)) };
-    when(int_and(a.bits, PA_ALLOCPTR) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_ALLOCPTR)) };
-    when(int_and(a.bits, PA_ALLOCALIGN) != 0) { Vec::push(&mut items, BcAttrItem::Enum(ATTR_ALLOCALIGN)) };
+    let (mut items, flags): (Vec<BcAttrItem>, [(usize, usize); 7]) = (Vec::new(), [
+        (PA_NOALIAS, ATTR_NOALIAS), (PA_READONLY, ATTR_READONLY), (PA_NONNULL, ATTR_NONNULL), (PA_SIGNEXT, ATTR_SIGNEXT),
+        (PA_ZEROEXT, ATTR_ZEROEXT), (PA_ALLOCPTR, ATTR_ALLOCPTR), (PA_ALLOCALIGN, ATTR_ALLOCALIGN)
+    ]);
+    for_n(7) { i => when(int_and(a.bits, flags[i].0) != 0) { Vec::push(&mut items, BcAttrItem::Enum(flags[i].1)) } };
     when(int_and(a.bits, PA_NOCAPTURE) != 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_CAPTURES, 0u64)) };
     when(a.deref > 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_DEREF, a.deref as u64)) };
     when(a.byval > 0) { let bt = intern_ir_ty(m, IrTy::Bytes(a.byval)); Vec::push(&mut items, BcAttrItem::Ty(ATTR_BYVAL, bt)) };
@@ -613,76 +319,53 @@ pub fn pa_to_items(m: &mut BcMod, a: IrParamAttr) -> Vec<BcAttrItem> {
 pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, ret_attr: usize, params: &Vec<(IrTy, IrParamAttr)>) -> usize {
     let mut groups: Vec<usize> = Vec::new();
     when(fn_hint != 0) {
-        let mut fi: Vec<BcAttrItem> = Vec::new();
-        if(fn_hint == 1) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_INLINEHINT)) }
-        else if(fn_hint == 2) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_COLD)); Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) }
-        else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) } else { () };
+        let fi = if(fn_hint == 1) { Vec::from_array([BcAttrItem::Enum(ATTR_INLINEHINT)]) }
+            else if(fn_hint == 2) { Vec::from_array([BcAttrItem::Enum(ATTR_COLD), BcAttrItem::Enum(ATTR_NOINLINE)]) }
+            else if(fn_hint == 3) { Vec::from_array([BcAttrItem::Enum(ATTR_ALWAYSINLINE)]) } else { Vec::new() };
         when(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) }
     };
-    when(ret_attr != 0) {
-        let mut ri: Vec<BcAttrItem> = Vec::new();
-        if(ret_attr == 1) { Vec::push(&mut ri, BcAttrItem::Enum(ATTR_SIGNEXT)) }
-        else if(ret_attr == 2) { Vec::push(&mut ri, BcAttrItem::Enum(ATTR_ZEROEXT)) } else { () };
-        when(ri.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 0u64, ri)) }
+    when(ret_attr == 1 or { ret_attr == 2 }) {
+        let ri = Vec::from_array([BcAttrItem::Enum(if(ret_attr == 1) { ATTR_SIGNEXT } else { ATTR_ZEROEXT })]);
+        Vec::push(&mut groups, intern_attr_group(m, 0u64, ri))
     };
-    for_n(params.len()) { j =>
-        let pa = params[j].1;
-        when(not(pa_is_empty(pa))) {
-            let items = pa_to_items(m, pa);
-            when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) }
-        }
-    };
+    for_n(params.len()) { j => when(not(pa_is_empty(params[j].1))) {
+        let items = pa_to_items(m, params[j].1);
+        when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) }
+    } };
     intern_attr_set(m, groups)
 }
 
 pub fn intern_call_attrs(m: &mut BcMod, pattrs: &Vec<(usize, IrParamAttr)>) -> usize {
     if(pattrs.len() == 0) { 0 } else {
         let mut groups: Vec<usize> = Vec::new();
-        for_n(pattrs.len()) { k =>
-            let (slot, pa) = pattrs[k];
-            let items = pa_to_items(m, pa);
-            when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (slot + 1) as u64, items)) }
-        };
+        for_n(pattrs.len()) { k => let (slot, pa) = pattrs[k]; let items = pa_to_items(m, pa); when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (slot + 1) as u64, items)) } };
         intern_attr_set(m, groups)
     }
 }
 
 pub fn ir_inst_has_val(inst: &IrInst) -> Bool {
     match(inst) {
-        IrInst::Nop => false, IrInst::Store(_, _, _) => false, IrInst::StoreAtomic(_, _, _, _) => false,
-        IrInst::Memcpy(_, _, _, _, _) => false, IrInst::RetVoid => false, IrInst::Ret(_) => false,
-        IrInst::Br(_) => false, IrInst::CondBr(_, _, _) => false, IrInst::Switch(_, _, _, _) => false,
-        IrInst::Unreachable => false, IrInst::Fence(_) => false,
+        IrInst::Nop => false, IrInst::Store(_, _, _) => false, IrInst::StoreAtomic(_, _, _, _) => false, IrInst::Memcpy(_, _, _, _, _) => false,
+        IrInst::RetVoid => false, IrInst::Ret(_) => false, IrInst::Br(_) => false, IrInst::CondBr(_, _, _) => false,
+        IrInst::Switch(_, _, _, _) => false, IrInst::Unreachable => false, IrInst::Fence(_) => false,
         IrInst::Call(_, _, rty, _, _, _, _) => match(rty) { IrTy::Void => false, _ => true },
-        IrInst::CallVarArg(rty, _, _, _, _) => match(rty) { IrTy::Void => false, _ => true },
-        _ => true
+        IrInst::CallVarArg(rty, _, _, _, _) => match(rty) { IrTy::Void => false, _ => true }, _ => true
     }
 }
 
 pub struct IrFnBody {
-    pub n_params: usize,
-    pub entry_insts: Vec<IrInst>,
-    pub blocks: Vec<Vec<(usize, IrInst)>>,
-    pub emit_order: Vec<usize>,
-    pub n_inst_vals: usize,
-    pub consts: Vec<IrConst>,
-    pub named_syms: Vec<String>
+    pub n_params: usize, pub entry_insts: Vec<IrInst>, pub blocks: Vec<Vec<(usize, IrInst)>>,
+    pub emit_order: Vec<usize>, pub n_inst_vals: usize, pub consts: Vec<IrConst>, pub named_syms: Vec<String>
 }
-
 pub fn new_ir_fn_body() -> IrFnBody {
-    IrFnBody {
-        n_params: 0, entry_insts: Vec::new(), blocks: Vec::new(), emit_order: Vec::new(),
-        n_inst_vals: 0, consts: Vec::new(), named_syms: Vec::new()
-    }
+    IrFnBody { n_params: 0, entry_insts: Vec::new(), blocks: Vec::new(), emit_order: Vec::new(), n_inst_vals: 0, consts: Vec::new(), named_syms: Vec::new() }
 }
 
 pub fn add_prefix_const(m: &mut BcMod, codes: &Vec<usize>, n_gv_fn: usize) -> usize {
     let pty = intern_ir_ty(m, IrTy::Prefix(codes.len()));
     if(codes.len() == 0) { add_mod_const(m, BcConst::Null(pty)) } else {
-        let aty = intern_ir_ty(m, IrTy::ArrI32(codes.len()));
-        let ds = map_n(codes.len()) { k => codes[k] as u64 };
-        let ca = add_mod_const(m, BcConst::I32Data(aty, ds));
-        let ti64 = m.ty_i64;
+        let (aty, ti64) = (intern_ir_ty(m, IrTy::ArrI32(codes.len())), m.ty_i64);
+        let ca = add_mod_const(m, BcConst::I32Data(aty, map_n(codes.len()) { k => codes[k] as u64 }));
         let cl = add_mod_const(m, BcConst::Int(ti64, codes.len() as i64));
         add_mod_const(m, BcConst::Agg(pty, Vec::from_array([n_gv_fn + ca, n_gv_fn + cl])))
     }
@@ -693,135 +376,78 @@ fn push_lc(lc: &mut Vec<BcConst>, c: BcConst) -> usize { let id = lc.len(); Vec:
 pub fn lower_body_to_bc<FR>(m: &mut BcMod, body: &IrFnBody, n_globals: usize, n_gv_fn: usize, n_mod_vals: usize, memcpy_vid: usize, memmove_vid: usize, resolve_sym: FR) -> (usize, Vec<BcConst>, Vec<BcInst>)
 where FR: Fn<(IrSym,), Output = usize>
 {
-    let n_bbs = body.emit_order.len();
-    let mut bb_map: Vec<usize> = Vec::filled(body.blocks.len(), 0);
+    let (n_bbs, mut bb_map) = (body.emit_order.len(), Vec::filled(body.blocks.len(), 0));
     for_n(n_bbs) { bi => bb_map[body.emit_order[bi]] = bi };
-
-    // 1. Count unique !range upper bounds (same logic as encode_fn_body so inst vids match!).
     let mut range_vals: Vec<usize> = Vec::new();
-    for_n(n_bbs) { bi =>
-        let blk = &body.blocks[body.emit_order[bi]];
-        for_n(blk.len()) { ii =>
-            match(&blk[ii].1) {
-                IrInst::Load(_, _, _, rhi) => when(*rhi > 0 and { not(any_of(range_vals.len()) { k => range_vals[k] == *rhi }) }) { Vec::push(&mut range_vals, *rhi) },
-                _ => ()
-            }
-        }
-    };
-    let n_range_consts = if(range_vals.len() > 0) { 1 + range_vals.len() } else { 0 };
-
-    // 2. Build local constants: user IrConsts + helper constants (i32 1, i1 false, swap asm, switch case consts).
-    let base_c = n_mod_vals + body.n_params;
-    let mut lc: Vec<BcConst> = Vec::with_capacity(body.consts.len() + 8);
-    let mut c_vid: Vec<usize> = Vec::filled(body.consts.len(), 0);
+    for_n(n_bbs) { bi => let blk = &body.blocks[body.emit_order[bi]]; for_n(blk.len()) { ii => match(&blk[ii].1) {
+        IrInst::Load(_, _, _, rhi) => when(*rhi > 0 and { not(any_of(range_vals.len()) { k => range_vals[k] == *rhi }) }) { Vec::push(&mut range_vals, *rhi) }, _ => ()
+    } } };
+    let (base_c, n_range_consts) = (n_mod_vals + body.n_params, if(range_vals.len() > 0) { 1 + range_vals.len() } else { 0 });
+    let (mut lc, mut c_vid): (Vec<BcConst>, Vec<usize>) = (Vec::with_capacity(body.consts.len() + 8), Vec::filled(body.consts.len(), 0));
     for_n(body.consts.len()) { ci =>
-        let vid = match(body.consts[ci]) {
+        c_vid[ci] = match(body.consts[ci]) {
             IrConst::Null(t) => let bt = intern_ir_ty(m, t); base_c + push_lc(&mut lc, BcConst::Null(bt)),
             IrConst::Poison(t) => let bt = intern_ir_ty(m, t); base_c + push_lc(&mut lc, BcConst::Poison(bt)),
-            IrConst::Int(t, v) =>
-                let bt = intern_ir_ty(m, t);
-                base_c + push_lc(&mut lc, if(v == 0i64) { BcConst::Null(bt) } else { BcConst::Int(bt, v) }),
-            IrConst::Int128(lo, hi) =>
-                let ti128 = m.ty_i128;
-                base_c + push_lc(&mut lc, if(lo == 0u64 and { hi == 0u64 }) { BcConst::Null(ti128) } else { BcConst::Int128(ti128, lo, hi) }),
+            IrConst::Int(t, v) => let bt = intern_ir_ty(m, t); base_c + push_lc(&mut lc, if(v == 0i64) { BcConst::Null(bt) } else { BcConst::Int(bt, v) }),
+            IrConst::Int128(lo, hi) => let ti128 = m.ty_i128; base_c + push_lc(&mut lc, if(lo == 0u64 and { hi == 0u64 }) { BcConst::Null(ti128) } else { BcConst::Int128(ti128, lo, hi) }),
             IrConst::IntToPtr(v) =>
                 let (ti64, tptr) = (m.ty_i64, m.ty_ptr);
                 let iv = base_c + push_lc(&mut lc, if(v == 0i64) { BcConst::Null(ti64) } else { BcConst::Int(ti64, v) });
                 base_c + push_lc(&mut lc, BcConst::IntToPtr(tptr, ti64, iv)),
             IrConst::UnwoundRet(elem_ty) =>
                 let (ti1, et, rt) = (m.ty_i1, intern_ir_ty(m, elem_ty), intern_ir_ty(m, match(elem_ty) {
-                    IrTy::I8 => IrTy::RetI8, IrTy::I16 => IrTy::RetI16, IrTy::I32 => IrTy::RetI32,
-                    IrTy::I64 => IrTy::RetI64, IrTy::I128 => IrTy::RetI128, IrTy::Ptr => IrTy::RetPtr,
-                    IrTy::Clo => IrTy::RetClo, _ => IrTy::RetPair
+                    IrTy::I8 => IrTy::RetI8, IrTy::I16 => IrTy::RetI16, IrTy::I32 => IrTy::RetI32, IrTy::I64 => IrTy::RetI64,
+                    IrTy::I128 => IrTy::RetI128, IrTy::Ptr => IrTy::RetPtr, IrTy::Clo => IrTy::RetClo, _ => IrTy::RetPair
                 }));
                 let c_true = base_c + push_lc(&mut lc, BcConst::Int(ti1, -1i64));
                 let c_pois = base_c + push_lc(&mut lc, BcConst::Poison(et));
                 base_c + push_lc(&mut lc, BcConst::Agg(rt, Vec::from_array([c_true, c_pois])))
-        };
-        c_vid[ci] = vid
-    };
-    let mut vid_i32_1 = BC_NONE;
-    let mut vid_i1_false = BC_NONE;
-    let mut vid_swap_asm = BC_NONE;
-    let mut fn_ty_swap = 0usize;
-    let mut fn_ty_memcpy = 0usize;
-    for_n(body.entry_insts.len()) { ei =>
-        match(&body.entry_insts[ei]) {
-            IrInst::Alloca(_, _) => when(vid_i32_1 == BC_NONE) { let ti32 = m.ty_i32; vid_i32_1 = base_c + push_lc(&mut lc, BcConst::Int(ti32, 1i64)) },
-            _ => ()
         }
     };
+    let (mut vid_i32_1, mut vid_i1_false, mut vid_swap_asm, mut fn_ty_swap, mut fn_ty_memcpy) = (BC_NONE, BC_NONE, BC_NONE, 0usize, 0usize);
     let mut sw_c_vids: Vec<usize> = Vec::new();
-    for_n(n_bbs) { bi =>
-        let blk = &body.blocks[body.emit_order[bi]];
-        for_n(blk.len()) { ii =>
-            match(&blk[ii].1) {
-                IrInst::Alloca(_, _) => when(vid_i32_1 == BC_NONE) { let ti32 = m.ty_i32; vid_i32_1 = base_c + push_lc(&mut lc, BcConst::Int(ti32, 1i64)) },
-                IrInst::Memcpy(_, _, _, _, _) =>
-                    when(vid_i1_false == BC_NONE) {
-                        let (ti1, tptr, ti64, tvoid) = (m.ty_i1, m.ty_ptr, m.ty_i64, m.ty_void);
-                        vid_i1_false = base_c + push_lc(&mut lc, BcConst::Null(ti1));
-                        fn_ty_memcpy = ty_fn(m, false, tvoid, Vec::from_array([tptr, tptr, ti64, ti1]))
-                    },
-                IrInst::SwapAsm(_, _) =>
-                    when(vid_swap_asm == BC_NONE) {
-                        let (tptr, tclo) = (m.ty_ptr, m.ty_clo);
-                        fn_ty_swap = ty_fn(m, false, tclo, Vec::from_array([tptr, tptr]));
-                        vid_swap_asm = base_c + push_lc(&mut lc, BcConst::InlineAsm(
-                            tptr, fn_ty_swap,
-                            String::from("leaq -128(%rsp), %rsp\n\tpushq %rbx\n\tpushq %rbp\n\tleaq 1f(%rip), %rax\n\tpushq %rax\n\tmovq %rsp, (%rdi)\n\tmovq %rsi, %rsp\n\tpopq %rax\n\tjmpq *%rax\n\t1:\n\tpopq %rbp\n\tpopq %rbx\n\tleaq 128(%rsp), %rsp"),
-                            String::from("={rdi},={rsi},0,1,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{r12},~{r13},~{r14},~{r15},~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{dirflag},~{fpsr},~{flags}")
-                        ))
-                    },
-                IrInst::Switch(ty, _, _, cases) =>
-                    let bt = intern_ir_ty(m, *ty);
-                    for_n(cases.len()) { k =>
-                        let cv = cases[k].0;
-                        let v = base_c + push_lc(&mut lc, if(cv == 0i64) { BcConst::Null(bt) } else { BcConst::Int(bt, cv) });
-                        Vec::push(&mut sw_c_vids, v)
-                    },
-                _ => ()
-            }
-        }
-    };
+    let scan_hc = fn(m: &mut BcMod, inst: &IrInst) { match(inst) {
+        IrInst::Alloca(_, _) => when(vid_i32_1 == BC_NONE) { let ti32 = m.ty_i32; vid_i32_1 = base_c + push_lc(&mut lc, BcConst::Int(ti32, 1i64)) },
+        IrInst::Memcpy(_, _, _, _, _) => when(vid_i1_false == BC_NONE) {
+            let (ti1, tptr, ti64, tvoid) = (m.ty_i1, m.ty_ptr, m.ty_i64, m.ty_void);
+            vid_i1_false = base_c + push_lc(&mut lc, BcConst::Null(ti1)); fn_ty_memcpy = ty_fn(m, false, tvoid, Vec::from_array([tptr, tptr, ti64, ti1]))
+        },
+        IrInst::SwapAsm(_, _) => when(vid_swap_asm == BC_NONE) {
+            let (tptr, tclo) = (m.ty_ptr, m.ty_clo); fn_ty_swap = ty_fn(m, false, tclo, Vec::from_array([tptr, tptr]));
+            vid_swap_asm = base_c + push_lc(&mut lc, BcConst::InlineAsm(tptr, fn_ty_swap,
+                String::from("leaq -128(%rsp), %rsp\n\tpushq %rbx\n\tpushq %rbp\n\tleaq 1f(%rip), %rax\n\tpushq %rax\n\tmovq %rsp, (%rdi)\n\tmovq %rsi, %rsp\n\tpopq %rax\n\tjmpq *%rax\n\t1:\n\tpopq %rbp\n\tpopq %rbx\n\tleaq 128(%rsp), %rsp"),
+                String::from("={rdi},={rsi},0,1,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{r12},~{r13},~{r14},~{r15},~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{dirflag},~{fpsr},~{flags}")
+            ))
+        },
+        IrInst::Switch(ty, _, _, cases) =>
+            let bt = intern_ir_ty(m, *ty);
+            for_n(cases.len()) { k => let cv = cases[k].0; Vec::push(&mut sw_c_vids, base_c + push_lc(&mut lc, if(cv == 0i64) { BcConst::Null(bt) } else { BcConst::Int(bt, cv) })) },
+        _ => ()
+    } };
+    for_n(body.entry_insts.len()) { ei => scan_hc(m, &body.entry_insts[ei]) };
+    for_n(n_bbs) { bi => let blk = &body.blocks[body.emit_order[bi]]; for_n(blk.len()) { ii => let inst = &blk[ii].1; scan_hc(m, inst) } };
 
-    // 3. Pre-assign sequential instruction value IDs across entry_insts + emit_order blocks.
-    let mut next_vid = base_c + lc.len() + n_range_consts;
-    let mut entry_vid: Vec<usize> = Vec::filled(body.entry_insts.len(), 0);
-    for_n(body.entry_insts.len()) { ei =>
-        when(ir_inst_has_val(&body.entry_insts[ei])) { entry_vid[ei] = next_vid; next_vid = next_vid + 1 }
-    };
-    let mut inst_vid: Vec<usize> = Vec::filled(body.n_inst_vals, 0);
-    for_n(n_bbs) { bi =>
-        let blk = &body.blocks[body.emit_order[bi]];
-        for_n(blk.len()) { ii =>
-            let id = blk[ii].0;
-            when(id != BC_NONE) { inst_vid[id] = next_vid; next_vid = next_vid + 1 }
-        }
-    };
+    let (mut next_vid, mut entry_vid, mut inst_vid) = (base_c + lc.len() + n_range_consts, Vec::filled(body.entry_insts.len(), 0), Vec::filled(body.n_inst_vals, 0));
+    for_n(body.entry_insts.len()) { ei => when(ir_inst_has_val(&body.entry_insts[ei])) { entry_vid[ei] = next_vid; next_vid = next_vid + 1 } };
+    for_n(n_bbs) { bi => let blk = &body.blocks[body.emit_order[bi]]; for_n(blk.len()) { ii => when(blk[ii].0 != BC_NONE) { inst_vid[blk[ii].0] = next_vid; next_vid = next_vid + 1 } } };
 
-    // Helper closure-free value resolver via inline function? We just resolve directly.
-    let mut out: Vec<BcInst> = Vec::with_capacity(body.entry_insts.len() + body.n_inst_vals + n_bbs);
-    let mut sw_pos = 0usize;
+    let (mut out, mut sw_pos): (Vec<BcInst>, usize) = (Vec::with_capacity(body.entry_insts.len() + body.n_inst_vals + n_bbs), 0);
     let emit_one = fn(m: &mut BcMod, out: &mut Vec<BcInst>, sw_pos: &mut usize, inst: &IrInst) {
-        let rv = fn(v: IrVal) -> usize {
-            match(v) {
-                IrVal::Param(j) => n_mod_vals + j,
-                IrVal::EntryInst(ei) => entry_vid[ei],
-                IrVal::Inst(id) => inst_vid[id],
-                IrVal::Const(ci) => c_vid[ci],
-                IrVal::Sym(sym) => resolve_sym(sym),
-                IrVal::Empty => 0
-            }
+        let rv = fn(v: IrVal) -> usize { match(v) {
+            IrVal::Param(j) => n_mod_vals + j, IrVal::EntryInst(ei) => entry_vid[ei], IrVal::Inst(id) => inst_vid[id],
+            IrVal::Const(ci) => c_vid[ci], IrVal::Sym(sym) => resolve_sym(sym), IrVal::Empty => 0
+        } };
+        let lower_call = fn(m: &mut BcMod, is_tail: Bool, cc: usize, vararg: Bool, rty: IrTy, callee: IrVal, ptys: &Vec<IrTy>, args: &Vec<IrVal>, pattrs: &Vec<(usize, IrParamAttr)>) -> BcInst {
+            let (rt, ret_void, cv) = (intern_ir_ty(m, rty), match(rty) { IrTy::Void => true, _ => false }, rv(callee));
+            let fty = if(cv >= n_globals and { cv < n_gv_fn } and { fn_ty_matches(m, m.fns[cv - n_globals].fn_ty, vararg, rt, ptys) }) { m.fns[cv - n_globals].fn_ty }
+                else { let bpt = map_n(ptys.len()) { k => intern_ir_ty(m, ptys[k]) }; ty_fn(m, vararg, rt, bpt) };
+            BcInst::Call(is_tail, cc, intern_call_attrs(m, pattrs), fty, ret_void, cv, map_n(args.len()) { k => rv(args[k]) })
         };
         match(inst) {
             IrInst::Nop => (),
-            IrInst::Alloca(ty, al) => let aty = intern_ir_ty(m, *ty); let ti32 = m.ty_i32; Vec::push(out, BcInst::Alloca(aty, ti32, vid_i32_1, *al)),
+            IrInst::Alloca(ty, al) => let (aty, ti32) = (intern_ir_ty(m, *ty), m.ty_i32); Vec::push(out, BcInst::Alloca(aty, ti32, vid_i32_1, *al)),
             IrInst::GepI8(inb, base, off) => Vec::push(out, BcInst::GepI8(*inb, rv(*base), rv(*off))),
-            IrInst::GepElem(ety, base, idxs) =>
-                let bt = intern_ir_ty(m, *ety);
-                let ivs = map_n(idxs.len()) { k => rv(idxs[k]) };
-                Vec::push(out, BcInst::Gep(true, bt, rv(*base), ivs)),
+            IrInst::GepElem(ety, base, idxs) => let bt = intern_ir_ty(m, *ety); Vec::push(out, BcInst::Gep(true, bt, rv(*base), map_n(idxs.len()) { k => rv(idxs[k]) })),
             IrInst::Load(ty, ptr, al, rhi) => let bt = intern_ir_ty(m, *ty); Vec::push(out, BcInst::Load(bt, rv(*ptr), *al, *rhi)),
             IrInst::LoadAtomic(ty, ptr, al, ord) => let bt = intern_ir_ty(m, *ty); Vec::push(out, BcInst::LoadAtomic(bt, rv(*ptr), *al, *ord)),
             IrInst::Store(val, ptr, al) => Vec::push(out, BcInst::Store(rv(*val), rv(*ptr), *al)),
@@ -832,48 +458,18 @@ where FR: Fn<(IrSym,), Output = usize>
             IrInst::Select(c, tv, fv) => Vec::push(out, BcInst::Select(rv(*c), rv(*tv), rv(*fv))),
             IrInst::ExtractVal(agg, idx) => Vec::push(out, BcInst::ExtractVal(rv(*agg), *idx)),
             IrInst::InsertVal(agg, val, idx) => Vec::push(out, BcInst::InsertVal(rv(*agg), rv(*val), *idx)),
-            IrInst::Phi(ty, pairs) =>
-                let bt = intern_ir_ty(m, *ty);
-                let ps = map_n(pairs.len()) { k => (rv(pairs[k].0), bb_map[pairs[k].1]) };
-                Vec::push(out, BcInst::Phi(bt, ps)),
-            IrInst::Call(is_tail, cc, rty, callee, ptys, args, pattrs) =>
-                let (rt, ret_void, cv) = (intern_ir_ty(m, *rty), match(rty) { IrTy::Void => true, _ => false }, rv(*callee));
-                let fty = if(cv >= n_globals and { cv < n_gv_fn } and { fn_ty_matches(m, m.fns[cv - n_globals].fn_ty, false, rt, ptys) }) {
-                    m.fns[cv - n_globals].fn_ty
-                } else {
-                    let bpt = map_n(ptys.len()) { k => intern_ir_ty(m, ptys[k]) };
-                    ty_fn(m, false, rt, bpt)
-                };
-                let aid = intern_call_attrs(m, pattrs);
-                let av = map_n(args.len()) { k => rv(args[k]) };
-                Vec::push(out, BcInst::Call(*is_tail, *cc, aid, fty, ret_void, cv, av)),
-            IrInst::CallVarArg(rty, callee, ptys, args, pattrs) =>
-                let (rt, ret_void, cv) = (intern_ir_ty(m, *rty), match(rty) { IrTy::Void => true, _ => false }, rv(*callee));
-                let fty = if(cv >= n_globals and { cv < n_gv_fn } and { fn_ty_matches(m, m.fns[cv - n_globals].fn_ty, true, rt, ptys) }) {
-                    m.fns[cv - n_globals].fn_ty
-                } else {
-                    let bpt = map_n(ptys.len()) { k => intern_ir_ty(m, ptys[k]) };
-                    ty_fn(m, true, rt, bpt)
-                };
-                let aid = intern_call_attrs(m, pattrs);
-                let av = map_n(args.len()) { k => rv(args[k]) };
-                Vec::push(out, BcInst::Call(false, CC_C, aid, fty, ret_void, cv, av)),
+            IrInst::Phi(ty, pairs) => let bt = intern_ir_ty(m, *ty); Vec::push(out, BcInst::Phi(bt, map_n(pairs.len()) { k => (rv(pairs[k].0), bb_map[pairs[k].1]) })),
+            IrInst::Call(is_tail, cc, rty, callee, ptys, args, pattrs) => Vec::push(out, lower_call(m, *is_tail, *cc, false, *rty, *callee, ptys, args, pattrs)),
+            IrInst::CallVarArg(rty, callee, ptys, args, pattrs) => Vec::push(out, lower_call(m, false, CC_C, true, *rty, *callee, ptys, args, pattrs)),
             IrInst::Memcpy(is_mv, dst, src, len, al) =>
                 let aid = intern_memcpy_align_attr(m, *al);
-                let cv = if(*is_mv) { memmove_vid } else { memcpy_vid };
-                Vec::push(out, BcInst::Call(false, CC_C, aid, fn_ty_memcpy, true, cv, Vec::from_array([rv(*dst), rv(*src), rv(*len), vid_i1_false]))),
-            IrInst::SwapAsm(save, to) =>
-                Vec::push(out, BcInst::Call(false, CC_C, 0, fn_ty_swap, false, vid_swap_asm, Vec::from_array([rv(*save), rv(*to)]))),
-            IrInst::RetVoid => Vec::push(out, BcInst::RetVoid),
-            IrInst::Ret(v) => Vec::push(out, BcInst::Ret(rv(*v))),
-            IrInst::Br(bb) => Vec::push(out, BcInst::Br(bb_map[*bb])),
-            IrInst::CondBr(c, tb, fb) => Vec::push(out, BcInst::CondBr(rv(*c), bb_map[*tb], bb_map[*fb])),
+                Vec::push(out, BcInst::Call(false, CC_C, aid, fn_ty_memcpy, true, if(*is_mv) { memmove_vid } else { memcpy_vid }, Vec::from_array([rv(*dst), rv(*src), rv(*len), vid_i1_false]))),
+            IrInst::SwapAsm(save, to) => Vec::push(out, BcInst::Call(false, CC_C, 0, fn_ty_swap, false, vid_swap_asm, Vec::from_array([rv(*save), rv(*to)]))),
+            IrInst::RetVoid => Vec::push(out, BcInst::RetVoid), IrInst::Ret(v) => Vec::push(out, BcInst::Ret(rv(*v))),
+            IrInst::Br(bb) => Vec::push(out, BcInst::Br(bb_map[*bb])), IrInst::CondBr(c, tb, fb) => Vec::push(out, BcInst::CondBr(rv(*c), bb_map[*tb], bb_map[*fb])),
             IrInst::Switch(ty, val, def_bb, cases) =>
-                let bt = intern_ir_ty(m, *ty);
-                let p0 = *sw_pos;
-                let cs = map_n(cases.len()) { k => (sw_c_vids[p0 + k], bb_map[cases[k].1]) };
-                *sw_pos = p0 + cases.len();
-                Vec::push(out, BcInst::Switch(bt, rv(*val), bb_map[*def_bb], cs)),
+                let (bt, p0) = (intern_ir_ty(m, *ty), *sw_pos); *sw_pos = p0 + cases.len();
+                Vec::push(out, BcInst::Switch(bt, rv(*val), bb_map[*def_bb], map_n(cases.len()) { k => (sw_c_vids[p0 + k], bb_map[cases[k].1]) })),
             IrInst::Unreachable => Vec::push(out, BcInst::Unreachable),
             IrInst::AtomicRmw(op, ptr, val, ord, al) => Vec::push(out, BcInst::AtomicRmw(*op, rv(*ptr), rv(*val), *ord, *al)),
             IrInst::CmpXchg(ptr, cmp, nw, sord, ford, al) => Vec::push(out, BcInst::CmpXchg(rv(*ptr), rv(*cmp), rv(*nw), *sord, *ford, *al)),
@@ -881,10 +477,7 @@ where FR: Fn<(IrSym,), Output = usize>
         }
     };
     for_n(body.entry_insts.len()) { ei => emit_one(m, &mut out, &mut sw_pos, &body.entry_insts[ei]) };
-    for_n(n_bbs) { bi =>
-        let blk = &body.blocks[body.emit_order[bi]];
-        for_n(blk.len()) { ii => let inst = &blk[ii].1; emit_one(m, &mut out, &mut sw_pos, inst) }
-    };
+    for_n(n_bbs) { bi => let blk = &body.blocks[body.emit_order[bi]]; for_n(blk.len()) { ii => let inst = &blk[ii].1; emit_one(m, &mut out, &mut sw_pos, inst) } };
     (n_bbs, lc, out)
 }
 
@@ -893,61 +486,43 @@ where FR: Fn<(IrSym,), Output = usize>
 fn encode_const_list(w: &mut BcWriter, cs: &Vec<BcConst>, ti8: usize, range_vals: &Vec<usize>) {
     let has_ranges = range_vals.len() > 0;
     when(cs.len() > 0 or { has_ranges }) {
-        let (ob, so) = w_enter(w, 11, 4);
-        let mut cur_ty = BC_NONE;
+        let ((ob, so), mut cur_ty) = (w_enter(w, 11, 4), BC_NONE);
         for_n(cs.len()) { i =>
-            let c = &cs[i];
-            let ct = const_ty(c);
+            let (c, ct) = (&cs[i], const_ty(&cs[i]));
             when(ct != cur_ty) { w_rec1(w, 1, ct as u64); cur_ty = ct };
             match(c) {
-                BcConst::Null(_) => w_rec0(w, 2),
-                BcConst::Poison(_) => w_rec0(w, 26),
+                BcConst::Null(_) => w_rec0(w, 2), BcConst::Poison(_) => w_rec0(w, 26),
                 BcConst::Int(_, v) => w_rec1(w, 4, svbr_i64(*v)),
-                BcConst::Int128(_, lo, hi) =>
-                    if(*hi == 0u64) { w_rec1(w, 5, svbr_u64(*lo)) } else { w_rec2(w, 5, svbr_u64(*lo), svbr_u64(*hi)) },
+                BcConst::Int128(_, lo, hi) => if(*hi == 0u64) { w_rec1(w, 5, svbr_u64(*lo)) } else { w_rec2(w, 5, svbr_u64(*lo), svbr_u64(*hi)) },
                 BcConst::FloatBits(_, bits) => w_rec1(w, 6, *bits),
                 BcConst::Bytes(_, bs) => w_rec_hdr(w, 8, bs.len()); for_n(bs.len()) { k => w_vbr6(w, bs[k] as u64) },
-                BcConst::I32Data(_, ds) => w_rec(w, 22, ds),
-                BcConst::I64Data(_, ds) => w_rec(w, 22, ds),
+                BcConst::I32Data(_, ds) => w_rec(w, 22, ds), BcConst::I64Data(_, ds) => w_rec(w, 22, ds),
                 BcConst::Agg(_, vs) => w_rec_hdr(w, 7, vs.len()); for_n(vs.len()) { k => w_vbr6(w, vs[k] as u64) },
                 BcConst::IntToPtr(_, sty, sv) => w_rec3(w, 11, CAST_INTTOPTR as u64, *sty as u64, *sv as u64),
                 BcConst::InlineAsm(_, fty, asm_s, cons_s) =>
                     let (ab, cb) = (asm_s.as_bytes(), cons_s.as_bytes());
-                    w_rec_hdr(w, 30, 4 + ab.len() + cb.len());
-                    w_vbr6(w, *fty as u64); w_vbr6(w, 1u64);
+                    w_rec_hdr(w, 30, 4 + ab.len() + cb.len()); w_vbr6(w, *fty as u64); w_vbr6(w, 1u64);
                     w_vbr6(w, ab.len() as u64); for_n(ab.len()) { k => w_vbr6(w, ab[k] as u64) };
                     w_vbr6(w, cb.len() as u64); for_n(cb.len()) { k => w_vbr6(w, cb[k] as u64) }
             }
         };
         when(has_ranges) {
-            when(cur_ty != ti8) { w_rec1(w, 1, ti8 as u64) };
-            w_rec0(w, 2);
-            for_n(range_vals.len()) { k =>
-                let rv = if(range_vals[k] >= 128) { (range_vals[k] as i64) - 256i64 } else { range_vals[k] as i64 };
-                w_rec1(w, 4, svbr_i64(rv))
-            }
+            when(cur_ty != ti8) { w_rec1(w, 1, ti8 as u64) }; w_rec0(w, 2);
+            for_n(range_vals.len()) { k => w_rec1(w, 4, svbr_i64(if(range_vals[k] >= 128) { (range_vals[k] as i64) - 256i64 } else { range_vals[k] as i64 })) }
         };
         w_exit(w, ob, so)
     }
 }
 
 fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
-    let (ob, so) = w_enter(w, 17, 4);
-    w_rec1(w, 1, tys.len() as u64);
-    for_n(tys.len()) { i =>
-        match(&tys[i]) {
-            BcTy::Void => w_rec0(w, 2), BcTy::Float => w_rec0(w, 3), BcTy::Double => w_rec0(w, 4),
-            BcTy::Label => w_rec0(w, 5), BcTy::Metadata => w_rec0(w, 16), BcTy::Ptr => w_rec1(w, 25, 0u64),
-            BcTy::Int(bits) => w_rec1(w, 7, *bits as u64),
-            BcTy::Array(len, el) => w_rec2(w, 11, *len as u64, *el as u64),
-            BcTy::Struct(pk, fs) =>
-                w_rec_hdr(w, 18, 1 + fs.len()); w_vbr6(w, if(*pk) { 1u64 } else { 0u64 });
-                for_n(fs.len()) { k => w_vbr6(w, fs[k] as u64) },
-            BcTy::Fn(va, r, ps) =>
-                w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, if(*va) { 1u64 } else { 0u64 }); w_vbr6(w, *r as u64);
-                for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
-        }
-    };
+    let (ob, so) = w_enter(w, 17, 4); w_rec1(w, 1, tys.len() as u64);
+    for_n(tys.len()) { i => match(&tys[i]) {
+        BcTy::Void => w_rec0(w, 2), BcTy::Float => w_rec0(w, 3), BcTy::Double => w_rec0(w, 4),
+        BcTy::Label => w_rec0(w, 5), BcTy::Metadata => w_rec0(w, 16), BcTy::Ptr => w_rec1(w, 25, 0u64),
+        BcTy::Int(bits) => w_rec1(w, 7, *bits as u64), BcTy::Array(len, el) => w_rec2(w, 11, *len as u64, *el as u64),
+        BcTy::Struct(pk, fs) => w_rec_hdr(w, 18, 1 + fs.len()); w_vbr6(w, if(*pk) { 1u64 } else { 0u64 }); for_n(fs.len()) { k => w_vbr6(w, fs[k] as u64) },
+        BcTy::Fn(va, r, ps) => w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, if(*va) { 1u64 } else { 0u64 }); w_vbr6(w, *r as u64); for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
+    } };
     w_exit(w, ob, so)
 }
 
@@ -955,84 +530,53 @@ fn encode_attrs(w: &mut BcWriter, m: &BcMod) {
     when(m.attr_groups.len() > 0) {
         let (ob, so) = w_enter(w, 10, 3);
         for_n(m.attr_groups.len()) { i =>
-            let g = &m.attr_groups[i];
-            let mut ops: Vec<u64> = Vec::with_capacity(2 + g.attrs.len() * 3);
+            let (g, mut ops) = (&m.attr_groups[i], Vec::with_capacity(2 + m.attr_groups[i].attrs.len() * 3));
             Vec::push(&mut ops, (i + 1) as u64); Vec::push(&mut ops, g.slot);
-            for_n(g.attrs.len()) { j =>
-                match(&g.attrs[j]) {
-                    BcAttrItem::Enum(k) => Vec::push(&mut ops, 0u64); Vec::push(&mut ops, *k as u64),
-                    BcAttrItem::Int(k, v) => Vec::push(&mut ops, 1u64); Vec::push(&mut ops, *k as u64); Vec::push(&mut ops, *v),
-                    BcAttrItem::StrVal(sk, sv) =>
-                        Vec::push(&mut ops, 4u64);
-                        let (kb, vb) = (sk.as_bytes(), sv.as_bytes());
-                        for_n(kb.len()) { z => Vec::push(&mut ops, kb[z] as u64) }; Vec::push(&mut ops, 0u64);
-                        for_n(vb.len()) { z => Vec::push(&mut ops, vb[z] as u64) }; Vec::push(&mut ops, 0u64),
-                    BcAttrItem::Ty(k, tid) => Vec::push(&mut ops, 6u64); Vec::push(&mut ops, *k as u64); Vec::push(&mut ops, *tid as u64)
-                }
-            };
+            for_n(g.attrs.len()) { j => match(&g.attrs[j]) {
+                BcAttrItem::Enum(k) => Vec::push(&mut ops, 0u64); Vec::push(&mut ops, *k as u64),
+                BcAttrItem::Int(k, v) => Vec::push(&mut ops, 1u64); Vec::push(&mut ops, *k as u64); Vec::push(&mut ops, *v),
+                BcAttrItem::StrVal(sk, sv) =>
+                    Vec::push(&mut ops, 4u64); let (kb, vb) = (sk.as_bytes(), sv.as_bytes());
+                    for_n(kb.len()) { z => Vec::push(&mut ops, kb[z] as u64) }; Vec::push(&mut ops, 0u64);
+                    for_n(vb.len()) { z => Vec::push(&mut ops, vb[z] as u64) }; Vec::push(&mut ops, 0u64),
+                BcAttrItem::Ty(k, tid) => Vec::push(&mut ops, 6u64); Vec::push(&mut ops, *k as u64); Vec::push(&mut ops, *tid as u64)
+            } };
             w_rec(w, 3, &ops)
         };
         w_exit(w, ob, so)
     };
     when(m.attr_sets.len() > 0) {
         let (ob, so) = w_enter(w, 9, 3);
-        for_n(m.attr_sets.len()) { i =>
-            let gs = &m.attr_sets[i];
-            w_rec_hdr(w, 2, gs.len());
-            for_n(gs.len()) { j => w_vbr6(w, gs[j] as u64) }
-        };
+        for_n(m.attr_sets.len()) { i => let gs = &m.attr_sets[i]; w_rec_hdr(w, 2, gs.len()); for_n(gs.len()) { j => w_vbr6(w, gs[j] as u64) } };
         w_exit(w, ob, so)
     }
 }
 
 fn encode_strtab(w: &mut BcWriter, blob: &Vec<u8>) {
     let (ob, so) = w_enter(w, 23, 3);
-    w_bits(w, 2u64, w.abw);
-    w_vbr(w, 2u64, 5);
-    w_bits(w, 1u64, 1); w_vbr(w, 1u64, 8);
-    w_bits(w, 0u64, 1); w_bits(w, 5u64, 3);
-    w_bits(w, 4u64, w.abw);
-    w_vbr6(w, blob.len() as u64);
-    w_align32(w);
-    for_n(blob.len()) { i => Vec::push(&mut w.bytes, blob[i]) };
-    w_align32(w);
-    w_exit(w, ob, so)
+    w_bits(w, 2u64, w.abw); w_vbr(w, 2u64, 5); w_bits(w, 1u64, 1); w_vbr(w, 1u64, 8); w_bits(w, 0u64, 1); w_bits(w, 5u64, 3);
+    w_bits(w, 4u64, w.abw); w_vbr6(w, blob.len() as u64); w_align32(w);
+    for_n(blob.len()) { i => Vec::push(&mut w.bytes, blob[i]) }; w_align32(w); w_exit(w, ob, so)
 }
-
 fn push_strtab(blob: &mut Vec<u8>, s: &str) -> (u64, u64) {
-    let (off, bs) = (blob.len() as u64, s.as_bytes());
-    for_n(bs.len()) { i => Vec::push(blob, bs[i]) };
-    (off, bs.len() as u64)
+    let (off, bs) = (blob.len() as u64, s.as_bytes()); for_n(bs.len()) { i => Vec::push(blob, bs[i]) }; (off, bs.len() as u64)
 }
 
 fn encode_fn_body(w: &mut BcWriter, m: &BcMod, f: &BcFn, n_mod_vals: usize) {
-    let (ob, so) = w_enter(w, 12, 5);
-    w_rec1(w, 1, f.n_blocks as u64);
-    let mut range_insts: Vec<(usize, usize)> = Vec::new();
-    let mut range_vals: Vec<usize> = Vec::new();
-    for_n(f.insts.len()) { idx =>
-        match(&f.insts[idx]) {
-            BcInst::Load(_, _, _, rhi) => when(*rhi > 0) {
-                Vec::push(&mut range_insts, (idx, *rhi));
-                when(not(any_of(range_vals.len()) { k => range_vals[k] == *rhi })) { Vec::push(&mut range_vals, *rhi) }
-            }, _ => ()
-        }
-    };
-    let has_ranges = range_vals.len() > 0;
-    let base_c = n_mod_vals + f.n_params;
+    let (ob, so) = w_enter(w, 12, 5); w_rec1(w, 1, f.n_blocks as u64);
+    let (mut range_insts, mut range_vals): (Vec<(usize, usize)>, Vec<usize>) = (Vec::new(), Vec::new());
+    for_n(f.insts.len()) { idx => match(&f.insts[idx]) {
+        BcInst::Load(_, _, _, rhi) => when(*rhi > 0) { Vec::push(&mut range_insts, (idx, *rhi)); when(not(any_of(range_vals.len()) { k => range_vals[k] == *rhi })) { Vec::push(&mut range_vals, *rhi) } }, _ => ()
+    } };
+    let (has_ranges, base_c) = (range_vals.len() > 0, n_mod_vals + f.n_params);
     encode_const_list(w, &f.consts, m.ty_i8, &range_vals);
-    let rzero_vid = base_c + f.consts.len();
-    let mut range_md_ids: Vec<usize> = Vec::new();
+    let (rzero_vid, mut range_md_ids) = (base_c + f.consts.len(), Vec::new());
     when(has_ranges) {
-        let (mob, mso) = w_enter(w, 15, 3);
+        let ((mob, mso), mut next_md) = (w_enter(w, 15, 3), 1usize);
         w_rec2(w, 2, m.ty_i8 as u64, rzero_vid as u64);
-        let mut next_md = 1usize;
         for_n(range_vals.len()) { k =>
-            w_rec2(w, 2, m.ty_i8 as u64, (rzero_vid + 1 + k) as u64);
-            let hi_md = next_md; next_md = next_md + 1;
-            w_rec2(w, 3, 1u64, (hi_md + 1) as u64);
-            Vec::push(&mut range_md_ids, next_md);
-            next_md = next_md + 1
+            w_rec2(w, 2, m.ty_i8 as u64, (rzero_vid + 1 + k) as u64); let hi_md = next_md; next_md = next_md + 1;
+            w_rec2(w, 3, 1u64, (hi_md + 1) as u64); Vec::push(&mut range_md_ids, next_md); next_md = next_md + 1
         };
         w_exit(w, mob, mso)
     };
@@ -1043,10 +587,7 @@ fn encode_fn_body(w: &mut BcWriter, m: &BcMod, f: &BcFn, n_mod_vals: usize) {
             BcInst::Alloca(aty, sty, sv, al) => w_rec4(w, 19, *aty as u64, *sty as u64, *sv as u64, int_or(64u64, enc_align(*al))),
             BcInst::GepI8(inb, base, off) => w_rec4(w, 43, if(*inb) { 1u64 } else { 0u64 }, m.ty_i8 as u64, (cur - *base) as u64, (cur - *off) as u64),
             BcInst::Gep(inb, ety, base, idxs) =>
-                w_rec_hdr(w, 43, 3 + idxs.len());
-                w_vbr6(w, if(*inb) { 1u64 } else { 0u64 });
-                w_vbr6(w, *ety as u64);
-                w_vbr6(w, (cur - *base) as u64);
+                w_rec_hdr(w, 43, 3 + idxs.len()); w_vbr6(w, if(*inb) { 1u64 } else { 0u64 }); w_vbr6(w, *ety as u64); w_vbr6(w, (cur - *base) as u64);
                 for_n(idxs.len()) { k => w_vbr6(w, (cur - idxs[k]) as u64) },
             BcInst::Load(ty, ptr, al, _) => w_rec4(w, 20, (cur - *ptr) as u64, *ty as u64, enc_align(*al), 0u64),
             BcInst::LoadAtomic(ty, ptr, al, ord) => w_rec6(w, 41, (cur - *ptr) as u64, *ty as u64, enc_align(*al), 0u64, *ord as u64, 1u64),
@@ -1065,16 +606,12 @@ fn encode_fn_body(w: &mut BcWriter, m: &BcMod, f: &BcFn, n_mod_vals: usize) {
                 for_n(pairs.len()) { k => let (vid, bb) = pairs[k]; w_vbr6(w, svbr_i64((cur as i64) - (vid as i64))); w_vbr6(w, bb as u64) },
             BcInst::Call(is_tail, cc, aid, fty, _, callee, args) =>
                 let flags = int_or(32768u64, int_or(int_shl(*cc as u64, 1u64), if(*is_tail) { 1u64 } else { 0u64 }));
-                w_rec_hdr(w, 34, 4 + args.len());
-                w_vbr6(w, *aid as u64); w_vbr6(w, flags); w_vbr6(w, *fty as u64); w_vbr6(w, (cur - *callee) as u64);
+                w_rec_hdr(w, 34, 4 + args.len()); w_vbr6(w, *aid as u64); w_vbr6(w, flags); w_vbr6(w, *fty as u64); w_vbr6(w, (cur - *callee) as u64);
                 for_n(args.len()) { k => w_vbr6(w, (cur - args[k]) as u64) },
-            BcInst::RetVoid => w_rec0(w, 10),
-            BcInst::Ret(v) => w_rec1(w, 10, (cur - *v) as u64),
-            BcInst::Br(bb) => w_rec1(w, 11, *bb as u64),
-            BcInst::CondBr(cond, tb, fb) => w_rec3(w, 11, *tb as u64, *fb as u64, (cur - *cond) as u64),
+            BcInst::RetVoid => w_rec0(w, 10), BcInst::Ret(v) => w_rec1(w, 10, (cur - *v) as u64),
+            BcInst::Br(bb) => w_rec1(w, 11, *bb as u64), BcInst::CondBr(cond, tb, fb) => w_rec3(w, 11, *tb as u64, *fb as u64, (cur - *cond) as u64),
             BcInst::Switch(ty, cond, def_bb, cases) =>
-                w_rec_hdr(w, 12, 3 + cases.len() * 2);
-                w_vbr6(w, *ty as u64); w_vbr6(w, (cur - *cond) as u64); w_vbr6(w, *def_bb as u64);
+                w_rec_hdr(w, 12, 3 + cases.len() * 2); w_vbr6(w, *ty as u64); w_vbr6(w, (cur - *cond) as u64); w_vbr6(w, *def_bb as u64);
                 for_n(cases.len()) { k => let (cv, bb) = cases[k]; w_vbr6(w, cv as u64); w_vbr6(w, bb as u64) },
             BcInst::Unreachable => w_rec0(w, 15),
             BcInst::AtomicRmw(op, ptr, val, ord, al) => w_rec7(w, 59, (cur - *ptr) as u64, (cur - *val) as u64, *op as u64, 0u64, *ord as u64, 1u64, enc_align(*al)),
@@ -1085,11 +622,7 @@ fn encode_fn_body(w: &mut BcWriter, m: &BcMod, f: &BcFn, n_mod_vals: usize) {
     };
     when(has_ranges) {
         let (aob, aso) = w_enter(w, 16, 3);
-        for_n(range_insts.len()) { k =>
-            let (iidx, rhi) = range_insts[k];
-            let ri = find_idx(range_vals.len()) { j => range_vals[j] == rhi } else { 0 };
-            w_rec3(w, 11, iidx as u64, 4u64, range_md_ids[ri] as u64)
-        };
+        for_n(range_insts.len()) { k => let (iidx, rhi) = range_insts[k]; let ri = find_idx(range_vals.len()) { j => range_vals[j] == rhi } else { 0 }; w_rec3(w, 11, iidx as u64, 4u64, range_md_ids[ri] as u64) };
         w_exit(w, aob, aso)
     };
     w_exit(w, ob, so)
@@ -1097,54 +630,28 @@ fn encode_fn_body(w: &mut BcWriter, m: &BcMod, f: &BcFn, n_mod_vals: usize) {
 
 pub fn encode_module(m: &BcMod) -> Vec<u8> {
     let mut w = new_writer(m.fns.len() * 384 + m.globals.len() * 64 + 16384);
-    let (iob, iso) = w_enter(&mut w, 13, 5);
-    w_rec_str(&mut w, 1, "LLVM22.1.6");
-    w_rec1(&mut w, 2, 0u64);
-    w_exit(&mut w, iob, iso);
-
-    let mut strtab: Vec<u8> = Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096);
-    let (mob, mso) = w_enter(&mut w, 8, 3);
-    w_rec1(&mut w, 1, 2u64);
-    encode_types(&mut w, &m.tys);
-    encode_attrs(&mut w, m);
-
+    let (iob, iso) = w_enter(&mut w, 13, 5); w_rec_str(&mut w, 1, "LLVM22.1.6"); w_rec1(&mut w, 2, 0u64); w_exit(&mut w, iob, iso);
+    let (mut strtab, (mob, mso)) = (Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096), w_enter(&mut w, 8, 3));
+    w_rec1(&mut w, 1, 2u64); encode_types(&mut w, &m.tys); encode_attrs(&mut w, m);
     let n_gv_fn = m.globals.len() + m.fns.len();
     for_n(m.globals.len()) { i =>
-        let g = &m.globals[i];
-        let (soff, slen) = push_strtab(&mut strtab, g.name.as_str());
-        let flags = if(g.is_const) { 3u64 } else { 2u64 };
-        let init_op = if(g.init == BC_NONE) { 0u64 } else { (n_gv_fn + g.init + 1) as u64 };
-        let ua = if(g.unnamed_addr) { 1u64 } else { 0u64 };
-        w_rec_hdr(&mut w, 7, 16);
-        w_vbr6(&mut w, soff); w_vbr6(&mut w, slen); w_vbr6(&mut w, g.val_ty as u64); w_vbr6(&mut w, flags);
-        w_vbr6(&mut w, init_op); w_vbr6(&mut w, g.linkage as u64); w_vbr6(&mut w, enc_align(g.align));
-        w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, g.tls as u64); w_vbr6(&mut w, ua);
-        w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64)
+        let g = &m.globals[i]; let (soff, slen) = push_strtab(&mut strtab, g.name.as_str());
+        w_rec_hdr(&mut w, 7, 16); w_vbr6(&mut w, soff); w_vbr6(&mut w, slen); w_vbr6(&mut w, g.val_ty as u64);
+        w_vbr6(&mut w, if(g.is_const) { 3u64 } else { 2u64 }); w_vbr6(&mut w, if(g.init == BC_NONE) { 0u64 } else { (n_gv_fn + g.init + 1) as u64 });
+        w_vbr6(&mut w, g.linkage as u64); w_vbr6(&mut w, enc_align(g.align)); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64);
+        w_vbr6(&mut w, g.tls as u64); w_vbr6(&mut w, if(g.unnamed_addr) { 1u64 } else { 0u64 }); for_n(5) { _ => w_vbr6(&mut w, 0u64) }
     };
     for_n(m.fns.len()) { i =>
-        let f = &m.fns[i];
-        let (soff, slen) = push_strtab(&mut strtab, f.name.as_str());
-        let pfx = if(f.prefix_const == BC_NONE) { 0u64 } else { (n_gv_fn + f.prefix_const + 1) as u64 };
-        w_rec_hdr(&mut w, 8, 16);
-        w_vbr6(&mut w, soff); w_vbr6(&mut w, slen); w_vbr6(&mut w, f.fn_ty as u64); w_vbr6(&mut w, f.cc as u64);
+        let f = &m.fns[i]; let (soff, slen) = push_strtab(&mut strtab, f.name.as_str());
+        w_rec_hdr(&mut w, 8, 16); w_vbr6(&mut w, soff); w_vbr6(&mut w, slen); w_vbr6(&mut w, f.fn_ty as u64); w_vbr6(&mut w, f.cc as u64);
         w_vbr6(&mut w, if(f.is_proto) { 1u64 } else { 0u64 }); w_vbr6(&mut w, f.linkage as u64); w_vbr6(&mut w, f.attr_id as u64);
-        w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64);
-        w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, 0u64); w_vbr6(&mut w, pfx)
+        for_n(8) { _ => w_vbr6(&mut w, 0u64) }; w_vbr6(&mut w, if(f.prefix_const == BC_NONE) { 0u64 } else { (n_gv_fn + f.prefix_const + 1) as u64 })
     };
-
-    let no_ranges: Vec<usize> = Vec::new();
-    encode_const_list(&mut w, &m.consts, m.ty_i8, &no_ranges);
-
-    let (kob, kso) = w_enter(&mut w, 22, 3);
-    w_rec6(&mut w, 6, 4u64, 114u64, 97u64, 110u64, 103u64, 101u64);
-    w_exit(&mut w, kob, kso);
-
+    let no_ranges: Vec<usize> = Vec::new(); encode_const_list(&mut w, &m.consts, m.ty_i8, &no_ranges);
+    let (kob, kso) = w_enter(&mut w, 22, 3); w_rec6(&mut w, 6, 4u64, 114u64, 97u64, 110u64, 103u64, 101u64); w_exit(&mut w, kob, kso);
     let n_mod_vals = n_gv_fn + m.consts.len();
     for_n(m.fns.len()) { i => when(not(m.fns[i].is_proto)) { encode_fn_body(&mut w, m, &m.fns[i], n_mod_vals) } };
-    w_exit(&mut w, mob, mso);
-
-    encode_strtab(&mut w, &strtab);
-    w.bytes
+    w_exit(&mut w, mob, mso); encode_strtab(&mut w, &strtab); w.bytes
 }
 
 // ---------------------------------------------------------------- textual LLVM IR renderer (`glorious2 ir`)
@@ -1157,337 +664,190 @@ fn fmt_ty(m: &BcMod, tid: usize, out: &mut String) {
         BcTy::Array(n, el) => push_parts(out, ("[", *n, " x ")); fmt_ty(m, *el, out); out.push_str("]"),
         BcTy::Struct(pk, fs) =>
             out.push_str(if(*pk) { "<{" } else { "{" });
-            for_n(fs.len()) { i => when(i > 0) { out.push_str(", ") }; fmt_ty(m, fs[i], out) };
-            out.push_str(if(*pk) { "}>" } else { "}" }),
+            for_n(fs.len()) { i => when(i > 0) { out.push_str(", ") }; fmt_ty(m, fs[i], out) }; out.push_str(if(*pk) { "}>" } else { "}" }),
         BcTy::Fn(va, r, ps) =>
             fmt_ty(m, *r, out); out.push_str(" (");
             for_n(ps.len()) { i => when(i > 0) { out.push_str(", ") }; fmt_ty(m, ps[i], out) };
-            when(*va) { when(ps.len() > 0) { out.push_str(", ") }; out.push_str("...") };
-            out.push_str(")")
+            when(*va) { when(ps.len() > 0) { out.push_str(", ") }; out.push_str("...") }; out.push_str(")")
     }
 }
-
 fn fmt_sym(s: &str, out: &mut String) {
     let b = s.as_bytes();
     let plain = b.len() > 0 and { all_of(b.len()) { i => let c = int(b[i]); (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } } or { c == 95 } or { c == 46 } or { c == 36 } or { c == 45 } } };
     if(plain) { push_parts(out, ("@", s)) } else { push_parts(out, ("@\"", s, "\"")) }
 }
-
-fn fmt_bytes_c(bs: &Vec<u8>, out: &mut String) {
-    let h = "0123456789ABCDEF";
-    out.push_str("c\"");
-    for_n(bs.len()) { i => let b = bs[i] as usize; out.push_str("\\"); out.push_str(h.slice(b / 16, b / 16 + 1)); out.push_str(h.slice(b % 16, b % 16 + 1)) };
-    out.push_str("\"")
+fn fmt_hex_byte(b: usize, out: &mut String) {
+    let h = "0123456789ABCDEF"; push_parts(out, ("\\", h.slice(b / 16, b / 16 + 1), h.slice(b % 16, b % 16 + 1)))
 }
-
 fn fmt_str_esc(s: &str, out: &mut String) {
-    let (bs, h) = (s.as_bytes(), "0123456789ABCDEF");
-    out.push_str("\"");
-    for_n(bs.len()) { i =>
-        let b = bs[i] as usize;
-        if(b >= 32 and { b < 127 } and { b != 34 } and { b != 92 }) { out.push_str(s.slice(i, i + 1)) }
-        else { out.push_str("\\"); out.push_str(h.slice(b / 16, b / 16 + 1)); out.push_str(h.slice(b % 16, b % 16 + 1)) }
-    };
+    let bs = s.as_bytes(); out.push_str("\"");
+    for_n(bs.len()) { i => let b = bs[i] as usize; if(b >= 32 and { b < 127 } and { b != 34 } and { b != 92 }) { out.push_str(s.slice(i, i + 1)) } else { fmt_hex_byte(b, out) } };
     out.push_str("\"")
 }
 
 fn fmt_attr_item(m: &BcMod, item: &BcAttrItem, out: &mut String) {
     match(item) {
         BcAttrItem::Enum(k) =>
-            let nm = if(*k == ATTR_ALWAYSINLINE) { "alwaysinline" } else if(*k == ATTR_INLINEHINT) { "inlinehint" }
-                else if(*k == ATTR_NOALIAS) { "noalias" } else if(*k == ATTR_NOINLINE) { "noinline" }
-                else if(*k == ATTR_NORETURN) { "noreturn" } else if(*k == ATTR_NOUNWIND) { "nounwind" }
-                else if(*k == ATTR_READONLY) { "readonly" } else if(*k == ATTR_SIGNEXT) { "signext" }
-                else if(*k == ATTR_ZEROEXT) { "zeroext" } else if(*k == ATTR_COLD) { "cold" }
-                else if(*k == ATTR_NONNULL) { "nonnull" } else if(*k == ATTR_WILLRETURN) { "willreturn" }
-                else if(*k == ATTR_ALLOCALIGN) { "allocalign" } else if(*k == ATTR_ALLOCPTR) { "allocptr" } else { "" };
-            when(not(nm.is_empty())) { out.push_str(" "); out.push_str(nm) },
+            let tbl = [(ATTR_ALWAYSINLINE, "alwaysinline"), (ATTR_INLINEHINT, "inlinehint"), (ATTR_NOALIAS, "noalias"), (ATTR_NOINLINE, "noinline"),
+                (ATTR_NORETURN, "noreturn"), (ATTR_NOUNWIND, "nounwind"), (ATTR_READONLY, "readonly"), (ATTR_SIGNEXT, "signext"), (ATTR_ZEROEXT, "zeroext"),
+                (ATTR_COLD, "cold"), (ATTR_NONNULL, "nonnull"), (ATTR_WILLRETURN, "willreturn"), (ATTR_ALLOCALIGN, "allocalign"), (ATTR_ALLOCPTR, "allocptr")];
+            when(find_idx(14) { i => tbl[i].0 == *k }) { i => push_parts(out, (" ", tbl[i].1)) },
         BcAttrItem::Int(k, v) =>
             if(*k == ATTR_ALIGN) { push_parts(out, (" align ", *v as usize)) }
             else if(*k == ATTR_DEREF) { push_parts(out, (" dereferenceable(", *v as usize, ")")) }
             else if(*k == ATTR_ALLOCSIZE) { out.push_str(" allocsize(0)") }
-            else if(*k == ATTR_ALLOCKIND) {
-                if(*v == 4u64) { out.push_str(" allockind(\"free\")") }
-                else if(*v == 41u64) { out.push_str(" allockind(\"alloc,uninitialized,aligned\")") }
-                else if(*v == 49u64) { out.push_str(" allockind(\"alloc,zeroed,aligned\")") } else { () }
-            } else if(*k == ATTR_MEMORY) { out.push_str(" memory(argmem: read)") }
-            else if(*k == ATTR_CAPTURES) { out.push_str(" captures(none)") } else { () },
+            else if(*k == ATTR_ALLOCKIND) { out.push_str(if(*v == 4u64) { " allockind(\"free\")" } else if(*v == 41u64) { " allockind(\"alloc,uninitialized,aligned\")" } else { " allockind(\"alloc,zeroed,aligned\")" }) }
+            else if(*k == ATTR_MEMORY) { out.push_str(" memory(argmem: read)") } else if(*k == ATTR_CAPTURES) { out.push_str(" captures(none)") } else { () },
         BcAttrItem::StrVal(sk, sv) => push_parts(out, (" \"", sk.as_str(), "\"=\"", sv.as_str(), "\"")),
-        BcAttrItem::Ty(k, tid) =>
-            out.push_str(if(*k == ATTR_BYVAL) { " byval(" } else { " sret(" });
-            fmt_ty(m, *tid, out); out.push_str(")")
+        BcAttrItem::Ty(k, tid) => out.push_str(if(*k == ATTR_BYVAL) { " byval(" } else { " sret(" }); fmt_ty(m, *tid, out); out.push_str(")")
     }
 }
-
 fn fmt_slot_attrs(m: &BcMod, attr_id: usize, slot: u64, out: &mut String) {
     when(attr_id > 0 and { attr_id <= m.attr_sets.len() }) {
         let gs = &m.attr_sets[attr_id - 1];
-        for_n(gs.len()) { i =>
-            let g = &m.attr_groups[gs[i] - 1];
-            when(g.slot == slot) { for_n(g.attrs.len()) { j => fmt_attr_item(m, &g.attrs[j], out) } }
-        }
+        for_n(gs.len()) { i => let g = &m.attr_groups[gs[i] - 1]; when(g.slot == slot) { for_n(g.attrs.len()) { j => fmt_attr_item(m, &g.attrs[j], out) } } }
     }
 }
-
+fn fmt_int_arr(ty_s: &str, ds: &Vec<u64>, out: &mut String) {
+    out.push_str("["); for_n(ds.len()) { i => when(i > 0) { out.push_str(", ") }; push_parts(out, (ty_s, ds[i] as usize)) }; out.push_str("]")
+}
 fn fmt_const(m: &BcMod, c: &BcConst, vals: &Vec<String>, vtys: &Vec<usize>, out: &mut String) {
     match(c) {
-        BcConst::Null(t) =>
-            match(&m.tys[*t]) {
-                BcTy::Ptr => out.push_str("null"),
-                BcTy::Int(b) => out.push_str(if(*b == 1) { "false" } else { "0" }),
-                _ => out.push_str("zeroinitializer")
-            },
+        BcConst::Null(t) => out.push_str(match(&m.tys[*t]) { BcTy::Ptr => "null", BcTy::Int(b) => if(*b == 1) { "false" } else { "0" }, _ => "zeroinitializer" }),
         BcConst::Poison(_) => out.push_str("poison"),
-        BcConst::Int(t, v) =>
-            match(&m.tys[*t]) {
-                BcTy::Int(b) => if(*b == 1) { out.push_str(if(*v != 0i64) { "true" } else { "false" }) } else { push_parts(out, (*v)) },
-                _ => push_parts(out, (*v))
-            },
+        BcConst::Int(t, v) => match(&m.tys[*t]) { BcTy::Int(b) => if(*b == 1) { out.push_str(if(*v != 0i64) { "true" } else { "false" }) } else { push_parts(out, (*v)) }, _ => push_parts(out, (*v)) },
         BcConst::Int128(_, lo, hi) =>
             if(*lo == 0u64 and { *hi == 9223372036854775808u64 }) { out.push_str("-170141183460469231731687303715884105728") }
-            else if(int_and(*hi, 9223372036854775808u64) == 0u64) {
-                let val = int_or(*lo as u128, int_shl(*hi as u128, 64u128));
-                push_parts(out, (val as i128))
-            } else {
-                let nlo = int_xor(*lo, 18446744073709551615u64);
-                let nhi = int_xor(*hi, 18446744073709551615u64);
-                let mag = int_or(nlo as u128, int_shl(nhi as u128, 64u128)) + 1u128;
-                push_parts(out, ("-", mag as i128))
-            },
+            else if(int_and(*hi, 9223372036854775808u64) == 0u64) { push_parts(out, (int_or(*lo as u128, int_shl(*hi as u128, 64u128)) as i128)) }
+            else { let mag = int_or(int_xor(*lo, 18446744073709551615u64) as u128, int_shl(int_xor(*hi, 18446744073709551615u64) as u128, 64u128)) + 1u128; push_parts(out, ("-", mag as i128)) },
         BcConst::FloatBits(_, bits) => push_parts(out, ("0x", *bits as usize)),
-        BcConst::Bytes(_, bs) => fmt_bytes_c(bs, out),
-        BcConst::I32Data(_, ds) =>
-            out.push_str("[");
-            for_n(ds.len()) { i => when(i > 0) { out.push_str(", ") }; push_parts(out, ("i32 ", ds[i] as usize)) };
-            out.push_str("]"),
-        BcConst::I64Data(_, ds) =>
-            out.push_str("[");
-            for_n(ds.len()) { i => when(i > 0) { out.push_str(", ") }; push_parts(out, ("i64 ", ds[i] as usize)) };
-            out.push_str("]"),
+        BcConst::Bytes(_, bs) => out.push_str("c\""); for_n(bs.len()) { i => fmt_hex_byte(bs[i] as usize, out) }; out.push_str("\""),
+        BcConst::I32Data(_, ds) => fmt_int_arr("i32 ", ds, out), BcConst::I64Data(_, ds) => fmt_int_arr("i64 ", ds, out),
         BcConst::Agg(t, vs) =>
             let (op, cl) = match(&m.tys[*t]) { BcTy::Array(_, _) => ("[", "]"), BcTy::Struct(true, _) => ("<{ ", " }>"), _ => ("{ ", " }") };
-            out.push_str(op);
-            for_n(vs.len()) { i =>
-                when(i > 0) { out.push_str(", ") };
-                let vid = vs[i];
-                fmt_ty(m, vtys[vid], out); out.push_str(" "); out.push_str(vals[vid].as_str())
-            };
-            out.push_str(cl),
-        BcConst::IntToPtr(_, sty, sv) =>
-            out.push_str("inttoptr ("); fmt_ty(m, *sty, out); push_parts(out, (" ", vals[*sv].as_str(), " to ptr)")),
-        BcConst::InlineAsm(_, _, asm_s, cons_s) =>
-            out.push_str("asm sideeffect "); fmt_str_esc(asm_s.as_str(), out); out.push_str(", "); fmt_str_esc(cons_s.as_str(), out)
+            out.push_str(op); for_n(vs.len()) { i => when(i > 0) { out.push_str(", ") }; fmt_ty(m, vtys[vs[i]], out); push_parts(out, (" ", vals[vs[i]].as_str())) }; out.push_str(cl),
+        BcConst::IntToPtr(_, sty, sv) => out.push_str("inttoptr ("); fmt_ty(m, *sty, out); push_parts(out, (" ", vals[*sv].as_str(), " to ptr)")),
+        BcConst::InlineAsm(_, _, asm_s, cons_s) => out.push_str("asm sideeffect "); fmt_str_esc(asm_s.as_str(), out); out.push_str(", "); fmt_str_esc(cons_s.as_str(), out)
     }
 }
 
 fn linkage_str(lk: usize) -> &'static str {
-    if(lk == LINK_INTERNAL) { "internal " } else if(lk == LINK_PRIVATE) { "private " }
-    else if(lk == LINK_AVAIL_EXT) { "available_externally " } else if(lk == LINK_LINKONCE_ODR) { "linkonce_odr " } else { "" }
+    if(lk == LINK_INTERNAL) { "internal " } else if(lk == LINK_PRIVATE) { "private " } else if(lk == LINK_AVAIL_EXT) { "available_externally " } else if(lk == LINK_LINKONCE_ODR) { "linkonce_odr " } else { "" }
 }
-fn ord_str(ord: usize) -> &'static str {
-    if(ord == 2) { "monotonic" } else if(ord == 3) { "acquire" } else if(ord == 4) { "release" } else if(ord == 5) { "acq_rel" } else { "seq_cst" }
-}
+fn ord_str(ord: usize) -> &'static str { let t = ["seq_cst", "seq_cst", "monotonic", "acquire", "release", "acq_rel", "seq_cst"]; if(ord < 7) { t[ord] } else { "seq_cst" } }
 fn bin_name(op: usize, is_fp: Bool) -> &'static str {
-    if(is_fp) { if(op == 0) { "fadd" } else if(op == 1) { "fsub" } else if(op == 2) { "fmul" } else { "fdiv" } }
-    else { let t = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"]; if(op < 13) { t[op] } else { "add" } }
+    if(is_fp) { ["fadd", "fsub", "fmul", "fdiv", "fdiv"][if(op < 5) { op } else { 4 }] }
+    else { ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"][if(op < 13) { op } else { 0 }] }
 }
-fn cast_name(op: usize) -> &'static str {
-    let t = ["trunc", "zext", "sext", "fptoui", "fptosi", "uitofp", "sitofp", "fptrunc", "fpext", "ptrtoint", "inttoptr", "bitcast"];
-    if(op < 12) { t[op] } else { "bitcast" }
-}
+fn cast_name(op: usize) -> &'static str { ["trunc", "zext", "sext", "fptoui", "fptosi", "uitofp", "sitofp", "fptrunc", "fpext", "ptrtoint", "inttoptr", "bitcast"][if(op < 12) { op } else { 11 }] }
 fn pred_name(p: usize) -> &'static str {
-    if(p == FCMP_OEQ) { "oeq" } else if(p == FCMP_OGT) { "ogt" } else if(p == FCMP_OGE) { "oge" }
-    else if(p == FCMP_OLT) { "olt" } else if(p == FCMP_OLE) { "ole" } else if(p == FCMP_ONE) { "one" }
-    else if(p == ICMP_EQ) { "eq" } else if(p == ICMP_NE) { "ne" } else if(p == ICMP_UGT) { "ugt" }
-    else if(p == ICMP_UGE) { "uge" } else if(p == ICMP_ULT) { "ult" } else if(p == ICMP_ULE) { "ule" }
-    else if(p == ICMP_SGT) { "sgt" } else if(p == ICMP_SGE) { "sge" } else if(p == ICMP_SLT) { "slt" } else { "sle" }
+    if(p < 7) { ["", "oeq", "ogt", "oge", "olt", "ole", "one"][p] }
+    else if(p >= 32 and { p <= 41 }) { ["eq", "ne", "ugt", "uge", "ult", "ule", "sgt", "sge", "slt", "sle"][p - 32] } else { "sle" }
 }
-fn rmw_name(op: usize) -> &'static str {
-    let t = ["xchg", "add", "sub", "and", "nand", "or", "xor", "max", "min", "umax", "umin"];
-    if(op < 11) { t[op] } else { "xchg" }
-}
-
+fn rmw_name(op: usize) -> &'static str { ["xchg", "add", "sub", "and", "nand", "or", "xor", "max", "min", "umax", "umin"][if(op < 11) { op } else { 0 }] }
 fn is_term(inst: &BcInst) -> Bool {
     match(inst) { BcInst::RetVoid => true, BcInst::Ret(_) => true, BcInst::Br(_) => true, BcInst::CondBr(_, _, _) => true, BcInst::Switch(_, _, _, _) => true, BcInst::Unreachable => true, _ => false }
 }
-
 fn inst_res_ty(m: &BcMod, vtys: &Vec<usize>, inst: &BcInst) -> usize {
     match(inst) {
         BcInst::Alloca(_, _, _, _) => m.ty_ptr, BcInst::GepI8(_, _, _) => m.ty_ptr, BcInst::Gep(_, _, _, _) => m.ty_ptr,
-        BcInst::Load(ty, _, _, _) => *ty, BcInst::LoadAtomic(ty, _, _, _) => *ty,
-        BcInst::BinOp(_, _, lhs, _) => vtys[*lhs], BcInst::Cast(_, _, dty) => *dty,
-        BcInst::Cmp(_, _, _) => m.ty_i1, BcInst::Select(_, tv, _) => vtys[*tv],
+        BcInst::Load(ty, _, _, _) => *ty, BcInst::LoadAtomic(ty, _, _, _) => *ty, BcInst::BinOp(_, _, lhs, _) => vtys[*lhs],
+        BcInst::Cast(_, _, dty) => *dty, BcInst::Cmp(_, _, _) => m.ty_i1, BcInst::Select(_, tv, _) => vtys[*tv],
         BcInst::ExtractVal(agg, idx) => match(&m.tys[vtys[*agg]]) { BcTy::Struct(_, fs) => fs[*idx], BcTy::Array(_, el) => *el, _ => m.ty_i64 },
         BcInst::InsertVal(agg, _, _) => vtys[*agg], BcInst::Phi(ty, _) => *ty,
         BcInst::Call(_, _, _, fty, _, _, _) => match(&m.tys[*fty]) { BcTy::Fn(_, r, _) => *r, _ => m.ty_void },
         BcInst::AtomicRmw(_, _, val, _, _) => vtys[*val],
         BcInst::CmpXchg(_, cmp, _, _, _, _) =>
             let ct = vtys[*cmp];
-            if(ct == m.ty_i8) { m.ty_ov_i8 } else if(ct == m.ty_i16) { m.ty_ov_i16 }
-            else if(ct == m.ty_i32) { m.ty_ov_i32 } else if(ct == m.ty_i64) { m.ty_ov_i64 }
-            else if(ct == m.ty_i128) { m.ty_ov_i128 } else { m.ty_ov_ptr },
+            if(ct == m.ty_i8) { m.ty_ov_i8 } else if(ct == m.ty_i16) { m.ty_ov_i16 } else if(ct == m.ty_i32) { m.ty_ov_i32 }
+            else if(ct == m.ty_i64) { m.ty_ov_i64 } else if(ct == m.ty_i128) { m.ty_ov_i128 } else { m.ty_ov_ptr },
         _ => m.ty_void
     }
 }
 
+fn fmt_tv(m: &BcMod, lv: &Vec<String>, lt: &Vec<usize>, v: usize, out: &mut String) { fmt_ty(m, lt[v], out); push_parts(out, (" ", lv[v].as_str())) }
+
 pub fn render_ll(m: &BcMod) -> String {
-    let mut out = String::with_capacity(65536);
-    let n_gv_fn = m.globals.len() + m.fns.len();
-    let mut vals: Vec<String> = Vec::with_capacity(n_gv_fn + m.consts.len());
-    let mut vtys: Vec<usize> = Vec::with_capacity(n_gv_fn + m.consts.len());
+    let (mut out, n_gv_fn) = (String::with_capacity(65536), m.globals.len() + m.fns.len());
+    let (mut vals, mut vtys): (Vec<String>, Vec<usize>) = (Vec::with_capacity(n_gv_fn + m.consts.len()), Vec::with_capacity(n_gv_fn + m.consts.len()));
     for_n(m.globals.len()) { i => let mut s = String::new(); fmt_sym(m.globals[i].name.as_str(), &mut s); Vec::push(&mut vals, s); Vec::push(&mut vtys, m.ty_ptr) };
     for_n(m.fns.len()) { i => let mut s = String::new(); fmt_sym(m.fns[i].name.as_str(), &mut s); Vec::push(&mut vals, s); Vec::push(&mut vtys, m.ty_ptr) };
-    for_n(m.consts.len()) { i =>
-        let mut s = String::new();
-        fmt_const(m, &m.consts[i], &vals, &vtys, &mut s);
-        Vec::push(&mut vals, s); Vec::push(&mut vtys, const_ty(&m.consts[i]))
-    };
+    for_n(m.consts.len()) { i => let mut s = String::new(); fmt_const(m, &m.consts[i], &vals, &vtys, &mut s); Vec::push(&mut vals, s); Vec::push(&mut vtys, const_ty(&m.consts[i])) };
     for_n(m.globals.len()) { i =>
-        let g = &m.globals[i];
-        fmt_sym(g.name.as_str(), &mut out); out.push_str(" = ");
-        if(g.init == BC_NONE) { out.push_str("external ") } else { out.push_str(linkage_str(g.linkage)) };
-        when(g.tls == 4) { out.push_str("thread_local(localexec) ") };
-        when(g.unnamed_addr) { out.push_str("unnamed_addr ") };
-        out.push_str(if(g.is_const) { "constant " } else { "global " });
-        fmt_ty(m, g.val_ty, &mut out);
-        when(g.init != BC_NONE) { out.push_str(" "); out.push_str(vals[n_gv_fn + g.init].as_str()) };
-        when(g.align > 0) { push_parts(&mut out, (", align ", g.align)) };
-        out.push_str("\n")
+        let g = &m.globals[i]; fmt_sym(g.name.as_str(), &mut out); out.push_str(" = ");
+        out.push_str(if(g.init == BC_NONE) { "external " } else { linkage_str(g.linkage) });
+        when(g.tls == 4) { out.push_str("thread_local(localexec) ") }; when(g.unnamed_addr) { out.push_str("unnamed_addr ") };
+        out.push_str(if(g.is_const) { "constant " } else { "global " }); fmt_ty(m, g.val_ty, &mut out);
+        when(g.init != BC_NONE) { push_parts(&mut out, (" ", vals[n_gv_fn + g.init].as_str())) };
+        when(g.align > 0) { push_parts(&mut out, (", align ", g.align)) }; out.push_str("\n")
     };
     out.push_str("\n");
-    let n_mod_vals = vals.len();
+    let empty_ps: Vec<usize> = Vec::new();
     for_n(m.fns.len()) { fi =>
-        let f = &m.fns[fi];
-        when(not(f.comment.is_empty())) { push_parts(&mut out, (f.comment.as_str(), "\n")) };
-        out.push_str(if(f.is_proto) { "declare " } else { "define " });
-        when(not(f.is_proto)) { out.push_str(linkage_str(f.linkage)) };
+        let f = &m.fns[fi]; when(not(f.comment.is_empty())) { push_parts(&mut out, (f.comment.as_str(), "\n")) };
+        out.push_str(if(f.is_proto) { "declare " } else { "define " }); when(not(f.is_proto)) { out.push_str(linkage_str(f.linkage)) };
         when(f.cc == CC_FAST) { out.push_str("fastcc ") };
-        let mut ra = String::new(); fmt_slot_attrs(m, f.attr_id, 0u64, &mut ra);
-        when(not(ra.is_empty())) { out.push_str(ra.as_str().slice(1, ra.len())); out.push_str(" ") };
+        let mut ra = String::new(); fmt_slot_attrs(m, f.attr_id, 0u64, &mut ra); when(not(ra.is_empty())) { push_parts(&mut out, (ra.as_str().slice(1, ra.len()), " ")) };
         fmt_ty(m, f.ret_ty, &mut out); out.push_str(" "); fmt_sym(f.name.as_str(), &mut out); out.push_str("(");
-        let empty_ps: Vec<usize> = Vec::new();
         let (va, ps) = match(&m.tys[f.fn_ty]) { BcTy::Fn(v, _, p) => (*v, p), _ => (false, &empty_ps) };
-        for_n(ps.len()) { j =>
-            when(j > 0) { out.push_str(", ") };
-            fmt_ty(m, ps[j], &mut out);
-            fmt_slot_attrs(m, f.attr_id, (j + 1) as u64, &mut out);
-            when(not(f.is_proto)) { push_parts(&mut out, (" %p", j)) }
-        };
-        when(va) { when(ps.len() > 0) { out.push_str(", ") }; out.push_str("...") };
-        out.push_str(")");
-        fmt_slot_attrs(m, f.attr_id, 4294967295u64, &mut out);
-        when(f.prefix_const != BC_NONE) {
-            out.push_str(" prefix "); fmt_ty(m, vtys[n_gv_fn + f.prefix_const], &mut out);
-            out.push_str(" "); out.push_str(vals[n_gv_fn + f.prefix_const].as_str())
-        };
+        for_n(ps.len()) { j => when(j > 0) { out.push_str(", ") }; fmt_ty(m, ps[j], &mut out); fmt_slot_attrs(m, f.attr_id, (j + 1) as u64, &mut out); when(not(f.is_proto)) { push_parts(&mut out, (" %p", j)) } };
+        when(va) { when(ps.len() > 0) { out.push_str(", ") }; out.push_str("...") }; out.push_str(")"); fmt_slot_attrs(m, f.attr_id, 4294967295u64, &mut out);
+        when(f.prefix_const != BC_NONE) { out.push_str(" prefix "); fmt_ty(m, vtys[n_gv_fn + f.prefix_const], &mut out); push_parts(&mut out, (" ", vals[n_gv_fn + f.prefix_const].as_str())) };
         if(f.is_proto) { out.push_str("\n") } else {
             out.push_str(" {\n");
             let mut rvals: Vec<usize> = Vec::new();
             for_n(f.insts.len()) { idx => match(&f.insts[idx]) { BcInst::Load(_, _, _, rhi) => when(*rhi > 0 and { not(any_of(rvals.len()) { k => rvals[k] == *rhi }) }) { Vec::push(&mut rvals, *rhi) }, _ => () } };
-            let n_rc = if(rvals.len() > 0) { 1 + rvals.len() } else { 0 };
-            let mut lv = clone(&vals);
-            let mut lt = copy_vec_u(&vtys);
+            let (mut lv, mut lt) = (clone(&vals), map_n(vtys.len()) { i => vtys[i] });
             for_n(ps.len()) { j => Vec::push(&mut lv, str_cat(("%p", j))); Vec::push(&mut lt, ps[j]) };
-            for_n(f.consts.len()) { ci =>
-                let mut cs = String::new(); fmt_const(m, &f.consts[ci], &lv, &lt, &mut cs);
-                Vec::push(&mut lv, cs); Vec::push(&mut lt, const_ty(&f.consts[ci]))
-            };
-            for_n(n_rc) { _ => Vec::push(&mut lv, String::from("0")); Vec::push(&mut lt, m.ty_i8) };
-            // Pre-assign inst names and types so PHI forward refs work!
+            for_n(f.consts.len()) { ci => let mut cs = String::new(); fmt_const(m, &f.consts[ci], &lv, &lt, &mut cs); Vec::push(&mut lv, cs); Vec::push(&mut lt, const_ty(&f.consts[ci])) };
+            for_n(if(rvals.len() > 0) { 1 + rvals.len() } else { 0 }) { _ => Vec::push(&mut lv, String::from("0")); Vec::push(&mut lt, m.ty_i8) };
             let base_i = lv.len();
-            for_n(f.insts.len()) { idx =>
-                when(inst_has_val(&f.insts[idx])) {
-                    let nm = str_cat(("%v", lv.len() - base_i)); Vec::push(&mut lv, nm);
-                    let rt = inst_res_ty(m, &lt, &f.insts[idx]); Vec::push(&mut lt, rt)
-                }
-            };
-            let mut cur = base_i;
-            let mut bb = 0usize;
-            let mut at_bb = true;
+            for_n(f.insts.len()) { idx => when(inst_has_val(&f.insts[idx])) { let nm = str_cat(("%v", lv.len() - base_i)); Vec::push(&mut lv, nm); let rt = inst_res_ty(m, &lt, &f.insts[idx]); Vec::push(&mut lt, rt) } };
+            let (mut cur, mut bb, mut at_bb) = (base_i, 0usize, true);
             for_n(f.insts.len()) { idx =>
                 when(at_bb) { push_parts(&mut out, ("b", bb, ":\n")); at_bb = false };
-                let inst = &f.insts[idx];
-                out.push_str("  ");
+                let inst = &f.insts[idx]; out.push_str("  ");
                 when(inst_has_val(inst)) { push_parts(&mut out, (lv[cur].as_str(), " = ")) };
                 match(inst) {
                     BcInst::Alloca(aty, _, _, al) => out.push_str("alloca "); fmt_ty(m, *aty, &mut out); when(*al > 0) { push_parts(&mut out, (", align ", *al)) },
-                    BcInst::GepI8(inb, base, off) =>
-                        out.push_str(if(*inb) { "getelementptr inbounds i8, ptr " } else { "getelementptr i8, ptr " });
-                        push_parts(&mut out, (lv[*base].as_str(), ", ")); fmt_ty(m, lt[*off], &mut out); push_parts(&mut out, (" ", lv[*off].as_str())),
+                    BcInst::GepI8(inb, base, off) => out.push_str(if(*inb) { "getelementptr inbounds i8, ptr " } else { "getelementptr i8, ptr " }); push_parts(&mut out, (lv[*base].as_str(), ", ")); fmt_tv(m, &lv, &lt, *off, &mut out),
                     BcInst::Gep(inb, ety, base, idxs) =>
-                        out.push_str(if(*inb) { "getelementptr inbounds " } else { "getelementptr " });
-                        fmt_ty(m, *ety, &mut out); push_parts(&mut out, (", ptr ", lv[*base].as_str()));
-                        for_n(idxs.len()) { k => out.push_str(", "); fmt_ty(m, lt[idxs[k]], &mut out); push_parts(&mut out, (" ", lv[idxs[k]].as_str())) },
-                    BcInst::Load(ty, ptr, al, rhi) =>
-                        out.push_str("load "); fmt_ty(m, *ty, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), ", align ", *al));
-                        when(*rhi > 0) { push_parts(&mut out, (", !range !{i8 0, i8 ", *rhi, "}")) },
-                    BcInst::LoadAtomic(ty, ptr, al, ord) =>
-                        out.push_str("load atomic "); fmt_ty(m, *ty, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), " ", ord_str(*ord), ", align ", *al)),
-                    BcInst::Store(val, ptr, al) =>
-                        out.push_str("store "); fmt_ty(m, lt[*val], &mut out); push_parts(&mut out, (" ", lv[*val].as_str(), ", ptr ", lv[*ptr].as_str(), ", align ", *al)),
-                    BcInst::StoreAtomic(val, ptr, al, ord) =>
-                        out.push_str("store atomic "); fmt_ty(m, lt[*val], &mut out); push_parts(&mut out, (" ", lv[*val].as_str(), ", ptr ", lv[*ptr].as_str(), " ", ord_str(*ord), ", align ", *al)),
+                        out.push_str(if(*inb) { "getelementptr inbounds " } else { "getelementptr " }); fmt_ty(m, *ety, &mut out); push_parts(&mut out, (", ptr ", lv[*base].as_str()));
+                        for_n(idxs.len()) { k => out.push_str(", "); fmt_tv(m, &lv, &lt, idxs[k], &mut out) },
+                    BcInst::Load(ty, ptr, al, rhi) => out.push_str("load "); fmt_ty(m, *ty, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), ", align ", *al)); when(*rhi > 0) { push_parts(&mut out, (", !range !{i8 0, i8 ", *rhi, "}")) },
+                    BcInst::LoadAtomic(ty, ptr, al, ord) => out.push_str("load atomic "); fmt_ty(m, *ty, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), " ", ord_str(*ord), ", align ", *al)),
+                    BcInst::Store(val, ptr, al) => out.push_str("store "); fmt_tv(m, &lv, &lt, *val, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), ", align ", *al)),
+                    BcInst::StoreAtomic(val, ptr, al, ord) => out.push_str("store atomic "); fmt_tv(m, &lv, &lt, *val, &mut out); push_parts(&mut out, (", ptr ", lv[*ptr].as_str(), " ", ord_str(*ord), ", align ", *al)),
                     BcInst::BinOp(op, flags, lhs, rhs) =>
-                        let is_fp = lt[*lhs] == m.ty_f32 or { lt[*lhs] == m.ty_f64 };
-                        out.push_str(bin_name(*op, is_fp));
-                        when(int_and(*flags, 1) != 0) { out.push_str(" nuw") };
-                        when(int_and(*flags, 2) != 0) { out.push_str(" nsw") };
-                        out.push_str(" "); fmt_ty(m, lt[*lhs], &mut out); push_parts(&mut out, (" ", lv[*lhs].as_str(), ", ", lv[*rhs].as_str())),
-                    BcInst::Cast(op, val, dty) =>
-                        push_parts(&mut out, (cast_name(*op), " ")); fmt_ty(m, lt[*val], &mut out); push_parts(&mut out, (" ", lv[*val].as_str(), " to ")); fmt_ty(m, *dty, &mut out),
-                    BcInst::Cmp(pred, lhs, rhs) =>
-                        push_parts(&mut out, (if(*pred < 32) { "fcmp " } else { "icmp " }, pred_name(*pred), " "));
-                        fmt_ty(m, lt[*lhs], &mut out); push_parts(&mut out, (" ", lv[*lhs].as_str(), ", ", lv[*rhs].as_str())),
-                    BcInst::Select(c, tv, fv) =>
-                        push_parts(&mut out, ("select i1 ", lv[*c].as_str(), ", ")); fmt_ty(m, lt[*tv], &mut out); push_parts(&mut out, (" ", lv[*tv].as_str(), ", "));
-                        fmt_ty(m, lt[*fv], &mut out); push_parts(&mut out, (" ", lv[*fv].as_str())),
-                    BcInst::ExtractVal(agg, i0) => out.push_str("extractvalue "); fmt_ty(m, lt[*agg], &mut out); push_parts(&mut out, (" ", lv[*agg].as_str(), ", ", *i0)),
-                    BcInst::InsertVal(agg, val, i0) =>
-                        out.push_str("insertvalue "); fmt_ty(m, lt[*agg], &mut out); push_parts(&mut out, (" ", lv[*agg].as_str(), ", "));
-                        fmt_ty(m, lt[*val], &mut out); push_parts(&mut out, (" ", lv[*val].as_str(), ", ", *i0)),
-                    BcInst::Phi(ty, pairs) =>
-                        out.push_str("phi "); fmt_ty(m, *ty, &mut out); out.push_str(" ");
-                        for_n(pairs.len()) { k => when(k > 0) { out.push_str(", ") }; push_parts(&mut out, ("[", lv[pairs[k].0].as_str(), ", %b", pairs[k].1, "]")) },
+                        out.push_str(bin_name(*op, lt[*lhs] == m.ty_f32 or { lt[*lhs] == m.ty_f64 }));
+                        when(int_and(*flags, 1) != 0) { out.push_str(" nuw") }; when(int_and(*flags, 2) != 0) { out.push_str(" nsw") };
+                        out.push_str(" "); fmt_tv(m, &lv, &lt, *lhs, &mut out); push_parts(&mut out, (", ", lv[*rhs].as_str())),
+                    BcInst::Cast(op, val, dty) => push_parts(&mut out, (cast_name(*op), " ")); fmt_tv(m, &lv, &lt, *val, &mut out); out.push_str(" to "); fmt_ty(m, *dty, &mut out),
+                    BcInst::Cmp(pred, lhs, rhs) => push_parts(&mut out, (if(*pred < 32) { "fcmp " } else { "icmp " }, pred_name(*pred), " ")); fmt_tv(m, &lv, &lt, *lhs, &mut out); push_parts(&mut out, (", ", lv[*rhs].as_str())),
+                    BcInst::Select(c, tv, fv) => push_parts(&mut out, ("select i1 ", lv[*c].as_str(), ", ")); fmt_tv(m, &lv, &lt, *tv, &mut out); out.push_str(", "); fmt_tv(m, &lv, &lt, *fv, &mut out),
+                    BcInst::ExtractVal(agg, i0) => out.push_str("extractvalue "); fmt_tv(m, &lv, &lt, *agg, &mut out); push_parts(&mut out, (", ", *i0)),
+                    BcInst::InsertVal(agg, val, i0) => out.push_str("insertvalue "); fmt_tv(m, &lv, &lt, *agg, &mut out); out.push_str(", "); fmt_tv(m, &lv, &lt, *val, &mut out); push_parts(&mut out, (", ", *i0)),
+                    BcInst::Phi(ty, pairs) => out.push_str("phi "); fmt_ty(m, *ty, &mut out); out.push_str(" "); for_n(pairs.len()) { k => when(k > 0) { out.push_str(", ") }; push_parts(&mut out, ("[", lv[pairs[k].0].as_str(), ", %b", pairs[k].1, "]")) },
                     BcInst::Call(is_tail, cc, aid, fty, _, callee, args) =>
-                        out.push_str(if(*is_tail) { "tail call " } else { "call " });
-                        when(*cc == CC_FAST) { out.push_str("fastcc ") };
+                        out.push_str(if(*is_tail) { "tail call " } else { "call " }); when(*cc == CC_FAST) { out.push_str("fastcc ") };
                         let (cva, cr, cps) = match(&m.tys[*fty]) { BcTy::Fn(v, r, p) => (*v, *r, p), _ => (false, m.ty_void, &empty_ps) };
-                        if(cva) { fmt_ty(m, *fty, &mut out) } else { fmt_ty(m, cr, &mut out) };
-                        push_parts(&mut out, (" ", lv[*callee].as_str(), "("));
-                        for_n(args.len()) { k =>
-                            when(k > 0) { out.push_str(", ") };
-                            let at = if(k < cps.len()) { cps[k] } else { lt[args[k]] };
-                            fmt_ty(m, at, &mut out); fmt_slot_attrs(m, *aid, (k + 1) as u64, &mut out);
-                            push_parts(&mut out, (" ", lv[args[k]].as_str()))
-                        };
+                        if(cva) { fmt_ty(m, *fty, &mut out) } else { fmt_ty(m, cr, &mut out) }; push_parts(&mut out, (" ", lv[*callee].as_str(), "("));
+                        for_n(args.len()) { k => when(k > 0) { out.push_str(", ") }; fmt_ty(m, if(k < cps.len()) { cps[k] } else { lt[args[k]] }, &mut out); fmt_slot_attrs(m, *aid, (k + 1) as u64, &mut out); push_parts(&mut out, (" ", lv[args[k]].as_str())) };
                         out.push_str(")"),
-                    BcInst::RetVoid => out.push_str("ret void"),
-                    BcInst::Ret(v) => out.push_str("ret "); fmt_ty(m, lt[*v], &mut out); push_parts(&mut out, (" ", lv[*v].as_str())),
-                    BcInst::Br(t) => push_parts(&mut out, ("br label %b", *t)),
-                    BcInst::CondBr(c, tb, fb) => push_parts(&mut out, ("br i1 ", lv[*c].as_str(), ", label %b", *tb, ", label %b", *fb)),
+                    BcInst::RetVoid => out.push_str("ret void"), BcInst::Ret(v) => out.push_str("ret "); fmt_tv(m, &lv, &lt, *v, &mut out),
+                    BcInst::Br(t) => push_parts(&mut out, ("br label %b", *t)), BcInst::CondBr(c, tb, fb) => push_parts(&mut out, ("br i1 ", lv[*c].as_str(), ", label %b", *tb, ", label %b", *fb)),
                     BcInst::Switch(ty, c, def_bb, cases) =>
                         out.push_str("switch "); fmt_ty(m, *ty, &mut out); push_parts(&mut out, (" ", lv[*c].as_str(), ", label %b", *def_bb, " ["));
-                        for_n(cases.len()) { k => when(k > 0) { out.push_str(" ") }; fmt_ty(m, *ty, &mut out); push_parts(&mut out, (" ", lv[cases[k].0].as_str(), ", label %b", cases[k].1)) };
-                        out.push_str("]"),
+                        for_n(cases.len()) { k => when(k > 0) { out.push_str(" ") }; fmt_ty(m, *ty, &mut out); push_parts(&mut out, (" ", lv[cases[k].0].as_str(), ", label %b", cases[k].1)) }; out.push_str("]"),
                     BcInst::Unreachable => out.push_str("unreachable"),
-                    BcInst::AtomicRmw(op, ptr, val, ord, al) =>
-                        push_parts(&mut out, ("atomicrmw ", rmw_name(*op), " ptr ", lv[*ptr].as_str(), ", ")); fmt_ty(m, lt[*val], &mut out);
-                        push_parts(&mut out, (" ", lv[*val].as_str(), " ", ord_str(*ord), ", align ", *al)),
-                    BcInst::CmpXchg(ptr, cmp, nw, sord, ford, al) =>
-                        push_parts(&mut out, ("cmpxchg ptr ", lv[*ptr].as_str(), ", ")); fmt_ty(m, lt[*cmp], &mut out);
-                        push_parts(&mut out, (" ", lv[*cmp].as_str(), ", ")); fmt_ty(m, lt[*nw], &mut out);
-                        push_parts(&mut out, (" ", lv[*nw].as_str(), " ", ord_str(*sord), " ", ord_str(*ford), ", align ", *al)),
+                    BcInst::AtomicRmw(op, ptr, val, ord, al) => push_parts(&mut out, ("atomicrmw ", rmw_name(*op), " ptr ", lv[*ptr].as_str(), ", ")); fmt_tv(m, &lv, &lt, *val, &mut out); push_parts(&mut out, (" ", ord_str(*ord), ", align ", *al)),
+                    BcInst::CmpXchg(ptr, cmp, nw, sord, ford, al) => push_parts(&mut out, ("cmpxchg ptr ", lv[*ptr].as_str(), ", ")); fmt_tv(m, &lv, &lt, *cmp, &mut out); out.push_str(", "); fmt_tv(m, &lv, &lt, *nw, &mut out); push_parts(&mut out, (" ", ord_str(*sord), " ", ord_str(*ford), ", align ", *al)),
                     BcInst::Fence(ord) => push_parts(&mut out, ("fence ", ord_str(*ord)))
                 };
-                out.push_str("\n");
-                when(inst_has_val(inst)) { cur = cur + 1 };
-                when(is_term(inst)) { bb = bb + 1; at_bb = true }
+                out.push_str("\n"); when(inst_has_val(inst)) { cur = cur + 1 }; when(is_term(inst)) { bb = bb + 1; at_bb = true }
             };
             out.push_str("}\n\n")
         }
     };
-    let _ = n_mod_vals;
     out
 }
-
-fn copy_vec_u(v: &Vec<usize>) -> Vec<usize> { map_n(v.len()) { i => v[i] } }

@@ -11,8 +11,7 @@ use crate::stage2::native::analysis::{
     NO, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_uses, head_uses, each_tm_var, at_is,
     same_laid, fn_size, call_graph, refs, label_thunks_of, Effects, effects_of,
-    Escapes, escaping_params_with, reached_fns, Release, release_of,
-    find_lay, enc_nat, enc_bytes, enc_lay
+    reached_fns, find_lay, enc_nat, enc_bytes, enc_lay
 };
 
 // ---------------------------------------------------------------- direct arms & top-level handlers
@@ -528,18 +527,14 @@ fn seed_opt(p: &Program, st: &mut OptState, f: usize) {
     when(f < p.fns.len() and { not(get_bool(&st.visited, f)) }) { mark_bool(&mut st.visited, f); Vec::push(&mut st.todo, f) }
 }
 
+pub fn join2<FA, FB>(par: Bool, a: FA, b: FB) where FA: Fn<(), Output = ()>, FA: Use<[1, 1]>, FB: Fn<(), Output = ()>, FB: Use<[1, 1]> {
+    if(par) { unsafe { par_join(fn() -> i64 { a(); 0 }, fn() -> i64 { b(); 0 }) } } else { a(); b() }
+}
+
 pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
-    let nf = p.fns.len();
-    let (mut cyclic, mut named, mut labels) = (Vec::new(), Vec::new(), Vec::new());
+    let (nf, mut cyclic, mut named, mut labels) = (p.fns.len(), Vec::new(), Vec::new(), Vec::new());
     let pr: &Program = p;
-    if(nf >= 128 and { os_available_parallelism() > 1i64 }) {
-        unsafe { par_join(
-            fn() -> i64 { let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0; 0 },
-            fn() -> i64 { labels = label_thunks_of(pr); 0 }
-        ) }
-    } else {
-        let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0; labels = label_thunks_of(pr)
-    };
+    join2(nf >= 128 and { os_available_parallelism() > 1i64 }) { let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0 } { labels = label_thunks_of(pr) };
     let was_once = map_n(nf) { i => named[i] == 1 };
     let mut st = OptState {
         was_once: was_once, cyclic: cyclic, labels: labels,
@@ -564,11 +559,11 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
     st.was_once
 }
 
-pub struct PreparedModule {
+pub struct PreparedBase {
     pub has_main: Bool, pub entry: usize, pub effects: Effects, pub dr: Direct, pub top_s: TopServed,
     pub was_once: Vec<Bool>, pub box_by_text: Vec<usize>,
     pub callers: Vec<Vec<usize>>, pub cyclic: Vec<Bool>, pub named: Vec<usize>, pub loops: Vec<Bool>,
-    pub esc: Escapes, pub labels: Vec<Bool>, pub reach: Vec<Bool>, pub rel: Release, pub outlives: Vec<Vec<Bool>>,
+    pub labels: Vec<Bool>, pub reach: Vec<Bool>,
     pub int8: usize, pub unit: usize, pub nothing: usize, pub callable: usize, pub addr: usize,
     pub names: Vec<usize>, pub boxes: Vec<usize>
 }
@@ -580,15 +575,6 @@ fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct) -> 
     for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
     for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
     reach
-}
-
-pub struct PreparedBase {
-    pub has_main: Bool, pub entry: usize, pub effects: Effects, pub dr: Direct, pub top_s: TopServed,
-    pub was_once: Vec<Bool>, pub box_by_text: Vec<usize>,
-    pub callers: Vec<Vec<usize>>, pub cyclic: Vec<Bool>, pub named: Vec<usize>, pub loops: Vec<Bool>,
-    pub labels: Vec<Bool>, pub reach: Vec<Bool>,
-    pub int8: usize, pub unit: usize, pub nothing: usize, pub callable: usize, pub addr: usize,
-    pub names: Vec<usize>, pub boxes: Vec<usize>
 }
 
 pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedBase, String> {
@@ -607,15 +593,9 @@ pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: 
     let pr: &Program = p; let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
-    let (mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    if(pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }) {
-        unsafe { par_join(
-            fn() -> i64 { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0; 0 },
-            fn() -> i64 { par_join(fn() -> i64 { labels = label_thunks_of(pr); 0 }, fn() -> i64 { reach = compute_reach(pr, entry, &top_s, &dr); 0 }); 0 }
-        ) }
-    } else {
-        let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0;
-        labels = label_thunks_of(pr); reach = compute_reach(pr, entry, &top_s, &dr)
+    let (par, mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    join2(par) { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0 } {
+        join2(par) { labels = label_thunks_of(pr) } { reach = compute_reach(pr, entry, &top_s, &dr) }
     };
     let (mut names, mut boxes) = (Vec::new(), Vec::new());
     enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
@@ -626,19 +606,5 @@ pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: 
         was_once: was_once, box_by_text: box_by_text, callers: callers, cyclic: cyclic, named: named, loops: loops,
         labels: labels, reach: reach, int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr,
         names: names, boxes: boxes
-    })
-}
-
-pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedModule, String> {
-    let PreparedBase { has_main, entry, effects, dr, top_s, was_once, box_by_text, callers, cyclic, named, loops, labels, reach, int8, unit, nothing, callable, addr, names, boxes } =
-        match(prepare_module_base(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @prepare_module) };
-    let pr: &Program = p;
-    let esc = escaping_params_with(pr, &callers, &cyclic, &reach);
-    let (rel, outlives) = release_of(pr, &esc, &effects, &labels, &reach, &cyclic);
-    Ok(PreparedModule {
-        has_main: has_main, entry: entry, effects: effects, dr: dr, top_s: top_s,
-        was_once: was_once, box_by_text: box_by_text, callers: callers, cyclic: cyclic, named: named, loops: loops,
-        esc: esc, labels: labels, reach: reach, rel: rel, outlives: outlives,
-        int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr, names: names, boxes: boxes
     })
 }

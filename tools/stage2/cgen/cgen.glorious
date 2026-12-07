@@ -10,15 +10,15 @@ use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport};
 use crate::stage2::native::analysis::{
     NO, sig_of, drop_of, clause_at, clause_binds,
-    Escapes, escaping, Effects, atoms_of, same_laid,
-    get_bool, mark_bool, Release, resumptions_of, not_owned_of, consumed_of, consume_plan,
+    Escapes, escaping, escaping_params_with, Effects, atoms_of, same_laid,
+    get_bool, mark_bool, Release, release_of, resumptions_of, not_owned_of, consumed_of, consume_plan,
     pow2u, join_strs, max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n,
     is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given,
     tuple_of, caps_of, null_ctor, find_ctor_ix, ctor_fields, field_of, enc_lay,
     find_box, const_of, direct_of, elems_of, ForeignHdr, parse_foreign_hdr,
     variadic, c_shape_size, c_pieces
 };
-use crate::stage2::native::opt::{PreparedModule, prepare_module};
+use crate::stage2::native::opt::{PreparedBase, prepare_module_base};
 
 fn is_pointer(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Pointer => true, Lay::Addr => true, Lay::Boxed(_) => true, _ => false } }
 fn c_int_ty(bits: usize, signed: Bool) -> &'static str {
@@ -1207,10 +1207,12 @@ fn push_c99_preamble(out: &mut String, defined: &HashMap<String, Bool>, export_p
 // ---------------------------------------------------------------- module entry point
 
 pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, raw_exports: Bool) -> Result<String, String> {
-    let mut pm = match(prepare_module(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @emit_c_module) };
+    let mut pm = match(prepare_module_base(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @emit_c_module) };
     let (has_main, entry, names, boxes) = (pm.has_main, pm.entry, replace(&mut pm.names, Vec::new()), replace(&mut pm.boxes, Vec::new()));
     let p: &Program = p;
-    let g = CProg { esc: pm.esc, effects: pm.effects, direct: replace(&mut pm.dr.direct, HashMap::new()), direct_takes: replace(&mut pm.dr.takes, HashMap::new()), top: replace(&mut pm.top_s.map, HashMap::new()), cyclic: pm.cyclic, named: pm.named, labels: pm.labels, rel: pm.rel, int8: pm.int8, unit: pm.unit };
+    let esc = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+    let (rel, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+    let g = CProg { esc: esc, effects: pm.effects, direct: replace(&mut pm.dr.direct, HashMap::new()), direct_takes: replace(&mut pm.dr.takes, HashMap::new()), top: replace(&mut pm.top_s.map, HashMap::new()), cyclic: pm.cyclic, named: pm.named, labels: pm.labels, rel: rel, int8: pm.int8, unit: pm.unit };
     let mut s = new_cst(p, pm.box_by_text, raw_exports);
     when(has_main and { entry != NO }) { mark_fn(&mut s, entry, false) };
     let mut exp_defs = String::new();
