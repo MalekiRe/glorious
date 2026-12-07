@@ -19,8 +19,11 @@ clang_bin=${CLANG:-clang}
 lib_dir=${GLORIOUS_LIBRARY:-$root/library}
 rt_out=${GLORIOUS_RT_OUT:-$root/runtime/libglorious_rt.a}
 
-# shellcheck source=bootstrap/seed.env
-. "$root/bootstrap/seed.env"
+read_seed() { awk -F= -v k="$1" '$1 == k { print $2; exit }' "$root/bootstrap/seed.env"; }
+SEED_BRANCH=$(read_seed SEED_BRANCH)
+SEED_COMMIT=$(read_seed SEED_COMMIT)
+GLORIOUSC_SHA256=$(read_seed GLORIOUSC_SHA256)
+GLORIOUS_RT_SHA256=$(read_seed GLORIOUS_RT_SHA256)
 
 mkdir -p "$out_dir"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-boot-XXXXXX")
