@@ -95,7 +95,8 @@ pub struct SFn {
     pub params: Vec<usize>, pub ret_ty: STy, pub ret_tys: Vec<STy>,
     pub val_tys: Vec<STy>, pub insts: Vec<SInst>, pub blocks: Vec<SBlock>,
     pub args: Vec<usize>, pub sw_cases: Vec<(i64, usize)>,
-    pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize
+    pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize,
+    pub max_threads: usize, pub min_blocks: usize, pub fast_math: Bool
 }
 
 pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
@@ -118,7 +119,8 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
         id: id, core_id: core_id, name: name, export_kind: SNO, export_sym: String::new(), is_pub: false, inline_hint: 0,
         params: Vec::new(), ret_ty: ret_ty, ret_tys: Vec::new(), val_tys: Vec::new(),
         insts: Vec::new(), blocks: Vec::new(), args: Vec::new(), sw_cases: Vec::new(),
-        slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0
+        slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0,
+        max_threads: 0, min_blocks: 0, fast_math: false
     }
 }
 

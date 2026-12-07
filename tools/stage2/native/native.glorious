@@ -2367,7 +2367,7 @@ fn names_through(p: &Program, g: &Prog, root: usize, gf: usize, d: usize) -> Boo
 fn small_fn(s: &St, p: &Program, g: &Prog, gf: usize) -> Bool {
     let bad = (contains_n(&s.inlining, gf) and { bhas(&g.cyclic, gf) }) or { s.inlining.len() > 30 } or { bhas(&g.cold, gf) } or { bhas(&g.loops, gf) } or { gf >= p.fns.len() };
     if(bad) { false } else {
-        let ih = match(sig_of(p, gf)) { Some(sg) => sg.inline_hint, None => INLINE_DEFAULT };
+        let ih = match(sig_of(p, gf)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
         if(ih == INLINE_NEVER) { false }
         else if(ih == INLINE_ALWAYS and { not(bhas(&g.cyclic, gf)) } and { not(contains_n(&s.inlining, gf)) }) { true }
         else {
@@ -3506,8 +3506,9 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
     let has_sret = sret(p, sg.ret);
     when(has_sret) { Vec::push(&mut ps, (IrTy::Ptr, IrParamAttr { bits: int_or(int_or(PA_NOALIAS, PA_NONNULL), PA_NOCAPTURE), deref: sg.ret.size, align: 0, byval: 0, sret: 0 })) };
     s.f.body.n_params = ps.len();
-    let hint = if(sg.inline_hint == INLINE_NEVER) { if(bhas(&g.cold, fi)) { 2 } else { 4 } }
-        else if(sg.inline_hint == INLINE_ALWAYS and { not(bhas(&g.cyclic, fi)) }) { 3 }
+    let im = int_and(sg.inline_hint, 3usize);
+    let hint = if(im == INLINE_NEVER) { if(bhas(&g.cold, fi)) { 2 } else { 4 } }
+        else if(im == INLINE_ALWAYS and { not(bhas(&g.cyclic, fi)) }) { 3 }
         else if(bhas(&g.cold, fi)) { 2 }
         else if(bhas(&g.once, fi) or { bhas(&g.direct_set, fi) }) { 1 }
         else { 0 };

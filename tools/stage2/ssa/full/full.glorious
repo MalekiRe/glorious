@@ -2053,8 +2053,9 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_tail) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
-    when(sg.inline_hint == INLINE_NEVER) { return(false, @emit_inline_tail) };
-    let forced = sg.inline_hint == INLINE_ALWAYS and { fun < g.cyclic.len() } and { not(g.cyclic[fun]) };
+    let im = int_and(sg.inline_hint, 3usize);
+    when(im == INLINE_NEVER) { return(false, @emit_inline_tail) };
+    let forced = im == INLINE_ALWAYS and { fun < g.cyclic.len() } and { not(g.cyclic[fun]) };
     let once_ok = fun < g.named.len() and { g.named[fun] == 1 };
     when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { not(once_ok or { forced }) }) {
         return(false, @emit_inline_tail)
@@ -2089,7 +2090,7 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, allow_heu
     when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { g.cyclic[fun] } or { p.fns[fun].len == 0 }) {
         return(false, @can_inline_small)
     };
-    let ih = match(sig_of(p, fun)) { Some(sg) => sg.inline_hint, None => INLINE_DEFAULT };
+    let ih = match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
     when(ih == INLINE_NEVER) { return(false, @can_inline_small) };
     let forced = ih == INLINE_ALWAYS;
     when(not(forced) and { not(allow_heur) }) { return(false, @can_inline_small) };

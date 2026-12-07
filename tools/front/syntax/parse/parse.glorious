@@ -1164,12 +1164,13 @@ fn attributed(p: &mut P, m: Mark) -> Group {
     let name = String::from(tx(p, 0)); expect_ident(p);
     let mut arg = String::new();
     if(accept_p(p, "(")) {
-        arg = String::from(tx(p, 0)); expect_ident(p);
+        arg = String::from(tx(p, 0));
+        if(cl(p, 0) == INT) { bump(p) } else { expect_ident(p); () };
         when(accept_p(p, "=")) {
             if(cl(p, 0) == TEXT) { arg.push_str("="); arg.push_str(text_inside(p).as_str()); bump(p) }
             else { fail(p, "expected a text: `#[link(name = \"m\")]`") }
         };
-        while({ accept_p(p, ",") }) { expect_ident(p); () };
+        while({ accept_p(p, ",") }) { if(cl(p, 0) == INT) { bump(p) } else { expect_ident(p); () } };
         expect_p(p, ")"); ()
     } else when(accept_p(p, "=")) {
         if(cl(p, 0) == TEXT) { arg = text_inside(p); bump(p) } else { fail(p, "expected a text: `#[export_name = \"name\"]`") }
@@ -1181,7 +1182,7 @@ fn attributed(p: &mut P, m: Mark) -> Group {
         grp(GroupKind::Other, false)
     } else if(n == "intrinsic") {
         let tok = push_flag(&mut p.intrinsic, true); let g = item_group(p); pop_flag(&mut p.intrinsic, tok); g
-    } else if(n == "fallback" or { n == "prelude" } or { (n == "gpu_kernel" or { n == "spirv_compute" } or { n == "spirv_vertex" } or { n == "spirv_fragment" }) and { arg.len() == 0 } }) { item_group(p) }
+    } else if(n == "fallback" or { n == "prelude" } or { (n == "gpu_kernel" or { n == "spirv_compute" } or { n == "spirv_vertex" } or { n == "spirv_fragment" } or { n == "fast_math" }) and { arg.len() == 0 } } or { (n == "launch_bounds" or { n == "smem" }) and { arg.len() > 0 } }) { item_group(p) }
     else if(n == "lang") {
         when(arg.len() == 0) { fail(p, "`#[lang(key)]` says the key") };
         let g = item_group(p); let ext_ok = not(g.first is GroupKind::None);

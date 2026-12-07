@@ -235,7 +235,7 @@ fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {Ptx
         ln(str_cat(("    setp.ne.u32 %pt0, ", a0.as_str(), ", 0;")));
         ln(str_cat(("    vote.sync.", op, ".pred %pt1, %pt0, 0xffffffff;")));
         ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt1;")))
-    } else if(k == GPU_F32_SQRT) { let a0 = a(0); ln(str_cat(("    sqrt.rn.f32 ", r, ", ", a0.as_str(), ";"))) }
+    } else if(k == GPU_F32_SQRT) { let a0 = a(0); let m = if(f.fast_math) { "approx" } else { "rn" }; ln(str_cat(("    sqrt.", m, ".f32 ", r, ", ", a0.as_str(), ";"))) }
     else if(k == GPU_F32_RSQRT) { let a0 = a(0); ln(str_cat(("    rsqrt.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
     else if(k == GPU_F32_EXP2) { let a0 = a(0); ln(str_cat(("    ex2.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
     else if(k == GPU_F32_LOG2) { let a0 = a(0); ln(str_cat(("    lg2.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
@@ -416,6 +416,21 @@ fn emit_gpu_mem(f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usi
     } else { fail_ptx(str_cat(("ptx: unsupported gpu.mem#", k))) }
 }
 
+fn ptx_hex_u32(v: u32) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(10);
+    Vec::push(&mut out, 48u8); Vec::push(&mut out, 120u8);
+    for_n(8) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (28 - i * 4) as u32), 15u32) as usize]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0x0") }
+}
+fn ptx_hex_u64(v: u64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(18);
+    Vec::push(&mut out, 48u8); Vec::push(&mut out, 120u8);
+    for_n(16) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (60 - i * 4) as u64), 15u64) as usize]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0x0") }
+}
+
 fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, ii: usize) / {PtxOut, PtxErr} {
     let inst = f.insts[ii];
     when(inst.dead) { return((), @emit_inst) };
@@ -428,10 +443,12 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
             if(inst.ty is STy::I1) { ln(str_cat(("    setp.ne.u32 ", r, ", ", if(n != 0i64) { 1i64 } else { 0i64 }, ", 0;"))) }
             else { ln(str_cat(("    mov", ptx_ty(inst.ty), " ", r, ", ", n, ";"))) },
         SOp::ConstF32(b) =>
-            ln(str_cat(("    mov.u32 %rt0, ", b as i64, ";")));
+            let hx = ptx_hex_u32(b);
+            ln(str_cat(("    mov.u32 %rt0, ", hx.as_str(), ";")));
             ln(str_cat(("    mov.b32 ", r, ", %rt0;"))),
         SOp::ConstF64(b) =>
-            ln(str_cat(("    mov.u64 %rdt0, ", b as i64, ";")));
+            let hx = ptx_hex_u64(b);
+            ln(str_cat(("    mov.u64 %rdt0, ", hx.as_str(), ";")));
             ln(str_cat(("    mov.b64 ", r, ", %rdt0;"))),
         SOp::Bin(op, a, b) =>
             let (sa, sb) = (reg_of(f, a), reg_of(f, b));
@@ -463,7 +480,9 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
                     SBin::FAdd => ln(str_cat(("    add", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
                     SBin::FSub => ln(str_cat(("    sub", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
                     SBin::FMul => ln(str_cat(("    mul", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::FDiv => ln(str_cat(("    div.rn", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";")))
+                    SBin::FDiv =>
+                        let mode = if(f.fast_math and { inst.ty is STy::F32 }) { "approx" } else { "rn" };
+                        ln(str_cat(("    div.", mode, ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";")))
                 }
             },
         SOp::Cmp(cop, a, b) =>
@@ -510,6 +529,8 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
         SOp::Fma(a, b, c) =>
             let (sa, sb, sc) = (reg_of(f, a), reg_of(f, b), reg_of(f, c));
             ln(str_cat((("    fma.rn", ptx_ty(inst.ty), " ", r, ", "), (sa.as_str(), ", ", sb.as_str(), ", ", sc.as_str(), ";")))),
+        SOp::StackAddr(id) =>
+            ln(str_cat(("    cvta.local.u64 ", r, ", __glo_loc_", id, ";"))),
         SOp::PtrAdd(p, o) =>
             let (sp_, so) = (reg_of(f, p), reg_of(f, o));
             ln(str_cat(("    add.u64 ", r, ", ", sp_.as_str(), ", ", so.as_str(), ";"))),
@@ -524,9 +545,10 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
         SOp::GpuMemOut(_, _) => (), // populated directly by `ld.*.v4.f32`!
         SOp::Call(cid, asp) =>
             let callee = &sp.fns[cid];
+            let cname = ptx_ident(if(not(callee.export_sym.is_empty())) { callee.export_sym.as_str() } else { callee.name.as_str() });
             let mut call_s = String::from("    call ");
             when(inst.res != SNO) { push_parts(&mut call_s, ("(", r, "), ")) };
-            push_parts(&mut call_s, (callee.name.as_str(), ", ("));
+            push_parts(&mut call_s, (cname.as_str(), ", ("));
             for_n(asp.len) { i => when(i > 0) { call_s.push_str(", ") }; call_s.push_str(reg_of(f, f.args[asp.start + i]).as_str()) };
             call_s.push_str(");"); ln(call_s),
         SOp::CallExt(eid, _) =>
@@ -538,14 +560,25 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
 
 // ---------------------------------------------------------------- Function / Kernel emission
 
+fn ptx_ident(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(b.len());
+    for_n(b.len()) { i =>
+        let c = b[i];
+        let ok = (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 95u8 };
+        out.push(if(ok) { c as char } else { '_' })
+    };
+    out
+}
+
 fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, PtxErr} {
-    let sym = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
+    let sym = ptx_ident(if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() });
     let mut hdr = String::new();
-    if(is_entry) { push_parts(&mut hdr, (".visible .entry ", sym, "(\n")) }
+    if(is_entry) { push_parts(&mut hdr, (".visible .entry ", sym.as_str(), "(\n")) }
     else {
         hdr.push_str(".func ");
         when(not(f.ret_ty is STy::Void)) { push_parts(&mut hdr, ("(.reg ", ptx_ty(f.ret_ty), " %fret) ")) };
-        push_parts(&mut hdr, (sym, "(\n"))
+        push_parts(&mut hdr, (sym.as_str(), "(\n"))
     };
     for_n(f.params.len()) { i =>
         let pv = f.params[i];
@@ -553,7 +586,12 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
         if(is_entry) { push_parts(&mut hdr, ("    .param ", ptx_param_ty(f.val_tys[pv]), " __p", i, comma, "\n")) }
         else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " %arg", i, comma, "\n")) }
     };
-    hdr.push_str(") {");
+    hdr.push_str(")");
+    when(is_entry) {
+        when(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) };
+        when(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }
+    };
+    hdr.push_str(" {");
     ln(hdr);
     let h = OpenPtxFn { is_entry: is_entry };
 
@@ -561,6 +599,13 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
     when(is_entry and { fn_uses_smem(f) }) {
         let sz = if(f.smem_bytes > 0) { f.smem_bytes } else { 16384usize };
         ln(str_cat(("    .shared .align 16 .b8 __glo_smem[", sz, "];")))
+    };
+
+    // Per-thread `.local` stack buffers (e.g. fixed arrays `[f32; N]` inside GPU kernels).
+    for_n(f.frame_bufs.len()) { i =>
+        let fb = f.frame_bufs[i];
+        let al = if(fb.align > 0) { fb.align } else { 8usize };
+        ln(str_cat(("    .local .align ", al, " .b8 __glo_loc_", i, "[", fb.size, "];")))
     };
 
     // Declare typed virtual registers for all SSA values + scratch temps.

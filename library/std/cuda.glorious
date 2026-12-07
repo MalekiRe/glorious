@@ -160,6 +160,42 @@ impl DeviceBuf {
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
+    pub fn upload_i32(self, src: &Vec<i32>) -> Result<(), i32> {
+        let nbytes = src.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn download_i32(self, dst: &mut Vec<i32>) -> Result<(), i32> {
+        let nbytes = dst.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn upload_u64(self, src: &Vec<u64>) -> Result<(), i32> {
+        let nbytes = src.len() * 8;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn upload_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+        if(nbytes == 0) { Ok(()) } else {
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, host_ptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn download_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+        if(nbytes == 0) { Ok(()) } else {
+            let rc = unsafe { cuMemcpyDtoH_v2(host_ptr, self.dptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
     pub fn free(self) -> i32 { unsafe { cuMemFree_v2(self.dptr) } }
 }
 
