@@ -203,10 +203,11 @@ fn note(p: &mut P, start: usize, end: usize, message: String) {
 }
 fn fail(p: &mut P, msg: &str) { fail_string(p, String::from(msg)) }
 fn fail_string(p: &mut P, msg: String) { let d = describe(p); fail_plain(p, str_cat((msg.as_str(), ", found ", d.as_str()))) }
-fn fail_plain(p: &mut P, msg: String) {
-    let (s, e) = if(p.at < p.sig.len()) { let t = p.toks[p.sig[p.at]]; (t.start, t.end) } else { (p.text.len(), p.text.len()) };
+fn fail_at(p: &mut P, at: usize, msg: String) {
+    let (s, e) = if(at < p.sig.len()) { let t = p.toks[p.sig[at]]; (t.start, t.end) } else { (p.text.len(), p.text.len()) };
     note(p, s, e, msg)
 }
+fn fail_plain(p: &mut P, msg: String) { let at = p.at; fail_at(p, at, msg) }
 fn expect_p(p: &mut P, s: &str) -> Bool { if(at_p(p, s)) { bump(p); true } else { fail_string(p, str_cat(("expected `", s, "`"))); false } }
 fn accept_p(p: &mut P, s: &str) -> Bool { if(at_p(p, s)) { bump(p); true } else { false } }
 fn expect_o(p: &mut P, s: &str) -> Bool { if(at_o(p, s)) { bump(p); true } else { fail_string(p, str_cat(("expected `", s, "`"))); false } }
@@ -421,7 +422,6 @@ fn prelude_infix(s: &str) -> Option<(i64, Assoc)> {
 }
 fn sig_is_p(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == PUNCT } and { sig_text(p, i) == s } }
 fn sig_is_o(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == OP } and { sig_text(p, i) == s } }
-fn sig_is_w(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == IDENT } and { sig_text(p, i) == s } }
 fn sig_text<'a>(p: &'a P, i: usize) -> &'a str { let t = p.toks[p.sig[i]]; p.text.as_str().slice(t.start, t.end) }
 fn angle_delta(p: &P, i: usize) -> i64 { if(sig_is_o(p, i, "<")) { 1 } else if(sig_is_o(p, i, ">")) { -1 } else { 0 } }
 fn scan_record_at(text: &str, toks: &Vec<Token>, sig: &Vec<usize>, i: usize, records: &mut Vec<String>, reprs: &mut Vec<String>, want_reprs: Bool) {
@@ -1458,8 +1458,7 @@ fn repr_c_fields(p: &mut P, at: usize) {
     when(find_idx(p.strukt.fields.len()) { k => let f = &p.strukt.fields[k]; not(c_field(p, sig_span_text(p, f.1, f.2).as_str())) }) { k =>
         let (f0, f1, f2) = { let f = &p.strukt.fields[k]; (clone(&f.0), f.1, f.2) }; let text = sig_span_text(p, f1, f2);
         let msg = str_cat(("field `", f0.as_str(), "` is a `", text.as_str(), "`: a `#[repr(C)]` struct's fields are whole numbers, floats, addresses (`*const T`, `*mut T`), arrays of them and `#[repr(C)]` structs"));
-        let (s, e) = if(at < p.sig.len()) { let t = p.toks[p.sig[at]]; (t.start, t.end) } else { (p.text.len(), p.text.len()) };
-        note(p, s, e, msg)
+        fail_at(p, at, msg)
     }
 }
 
@@ -1503,7 +1502,8 @@ fn last_segment(t: &str) -> &str {
     while({ i > 0 and { int(b[i - 1]) != 58 } }) { i = i - 1 };
     t.slice(i, t.len())
 }
-fn c_type(s: &str) -> Bool {
+pub fn is_builtin_type(s: &str) -> Bool { whole_type(s).is_some() or { s == "f32" } or { s == "f64" } or { s == "char" } }
+pub fn c_type(s: &str) -> Bool {
     s == "c_char" or { s == "c_schar" } or { s == "c_uchar" } or { s == "c_short" } or { s == "c_ushort" } or { s == "c_int" }
         or { s == "c_uint" } or { s == "c_long" } or { s == "c_ulong" } or { s == "c_longlong" } or { s == "c_ulonglong" }
         or { s == "c_size_t" } or { s == "c_ssize_t" } or { s == "c_float" } or { s == "c_double" }
@@ -1773,8 +1773,6 @@ pub fn parse_lexed(text: String, toks: Vec<Token>, known: &Vec<String>) -> Tree 
     t
 }
 
-pub fn records_in(text: String) -> Vec<String> { let toks = lex(text.as_str()); records_of_toks(text.as_str(), &toks) }
-
 pub fn records_of_toks(text: &str, toks: &Vec<Token>) -> Vec<String> {
     let mut sig = Vec::with_capacity(toks.len() / 2 + 8);
     for_n(toks.len()) { i => when(not(is_trivia(toks[i].kind))) { Vec::push(&mut sig, i) } };
@@ -1950,24 +1948,24 @@ fn element_or(t: &Tree, base: usize, mutable: Bool) -> (Bool, Bool) {
     let b = strip(t, base);
     if(Tree::kind(t, b) == Kind::IndexExpr) { borrowed(t, b, false, mutable) } else { hoist(t, b, false) }
 }
+fn is_plain_name(t: &Tree, n: usize) -> Bool { Tree::kind(t, n) == Kind::NameExpr and { Tree::own_token(t, n, "::").is_none() } }
 fn through_root(t: &Tree, f: usize) -> Option<usize> {
     Tree::nth_child(t, f, 0) and { b0 =>
         let b = strip(t, b0);
         let k = Tree::kind(t, b);
-        if(k == Kind::NameExpr and { Tree::own_token(t, b, "::").is_none() }) { None }
+        if(is_plain_name(t, b)) { None }
         else if(k == Kind::DerefExpr) {
             Tree::nth_child(t, b, 0) and { i0 =>
                 let i = strip(t, i0);
-                if(Tree::kind(t, i) == Kind::NameExpr and { Tree::own_token(t, i, "::").is_none() } and { Tree::own_token(t, b, "*").is_some() }) { None } else { Some(i) }
+                if(is_plain_name(t, i) and { Tree::own_token(t, b, "*").is_some() }) { None } else { Some(i) }
             }
         } else if(k == Kind::FieldExpr) { tail through_root(t, b) } else { Some(b) }
     }
 }
 fn place_path(t: &Tree, n0: usize) -> Bool {
     let n = strip(t, n0);
-    let k = Tree::kind(t, n);
-    if(k == Kind::NameExpr) { Tree::own_token(t, n, "::").is_none() }
-    else if(k == Kind::FieldExpr) { if(Tree::nth_child(t, n, 0)) { b => tail place_path(t, b) } else { false } } else { false }
+    if(is_plain_name(t, n)) { true }
+    else if(Tree::kind(t, n) == Kind::FieldExpr) { if(Tree::nth_child(t, n, 0)) { b => tail place_path(t, b) } else { false } } else { false }
 }
 fn has_through(t: &Tree, n: usize) -> Bool {
     let k = Tree::kind(t, n);

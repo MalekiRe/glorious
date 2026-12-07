@@ -113,12 +113,3 @@ pub fn new_program() -> Program {
 }
 
 pub fn push_tm(p: &mut Program, t: Tm) -> usize { Vec::push(&mut p.tms, t); p.tms.len() - 1 }
-
-// How many locals a pattern binds.
-pub fn bind_count(p: &Program, q: usize) -> usize {
-    match(p.pats[q]) {
-        Pat::Bind => 1,
-        Pat::Ctor(_, ps) => let mut n = 0; let mut k = 0; while({ k < ps.len }) { n = n + bind_count(p, p.nums[ps.start + k]); k = k + 1 }; n,
-        _ => 0
-    }
-}

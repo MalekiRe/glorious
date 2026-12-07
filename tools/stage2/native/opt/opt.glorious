@@ -10,7 +10,9 @@ use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, 
 use crate::stage2::native::analysis::{
     NO, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_next, tm_uses, head_uses, each_tm_var, at_is,
-    same_laid, fn_size, call_graph, refs, label_thunks_of, Effects
+    same_laid, fn_size, call_graph, refs, label_thunks_of, Effects, effects_of,
+    Escapes, escaping_params_with, reached_fns, Release, release_of,
+    find_lay, enc_nat, enc_bytes, enc_lay
 };
 
 fn push_span<T: Use<[0, *]>>(dst: &mut Vec<T>, src: &Vec<T>) -> Span { let s = dst.len(); for_n(src.len()) { i => Vec::push(dst, src[i]) }; Span { start: s, len: src.len() } }
@@ -581,4 +583,51 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
         }
     };
     st.was_once
+}
+
+pub struct PreparedModule {
+    pub has_main: Bool, pub entry: usize, pub effects: Effects, pub dr: Direct, pub top_s: TopServed,
+    pub was_once: Vec<Bool>, pub box_by_text: Vec<usize>,
+    pub callers: Vec<Vec<usize>>, pub cyclic: Vec<Bool>, pub named: Vec<usize>, pub loops: Vec<Bool>,
+    pub esc: Escapes, pub labels: Vec<Bool>, pub reach: Vec<Bool>, pub rel: Release, pub outlives: HashMap<u128, Vec<Bool>>,
+    pub int8: usize, pub unit: usize, pub nothing: usize, pub callable: usize, pub addr: usize,
+    pub names: Vec<usize>, pub boxes: Vec<usize>
+}
+
+pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedModule, String> {
+    let effects = effects_of(p);
+    let (dr, top_s) = prepare_handlers(p, &effects);
+    let has_main = not(lib_mode) and { p.has_main };
+    let entry = if(has_main) {
+        let entry0 = match(p.tms[p.main]) {
+            Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
+            _ => NO
+        };
+        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @prepare_module) };
+        match(main_under(p, &top_s.map, entry0)) { Some(m) => m, None => entry0 }
+    } else { NO };
+    let was_once = optimize_core(p, entry, &dr, &top_s);
+    let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
+    let pr: &Program = p;
+    let mut bx: HashMap<String, usize> = HashMap::new();
+    for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
+    let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
+    let (callers, cyclic, named, loops) = call_graph(pr, true);
+    let esc = escaping_params_with(pr, &callers, &cyclic);
+    let (labels, mut reach) = (label_thunks_of(pr), Vec::filled(pr.fns.len(), false));
+    when(entry != NO) { reached_fns(pr, entry, &mut reach) };
+    for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
+    for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
+    for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
+    let (rel, outlives) = release_of(pr, &esc, &effects, &labels, &reach, &cyclic);
+    let (mut names, mut boxes) = (Vec::new(), Vec::new());
+    enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
+    enc_nat(&mut boxes, pr.boxes.len() as u128);
+    for_n(pr.boxes.len()) { k => let (_, l) = pr.boxes[k]; enc_nat(&mut boxes, l.size as u128); enc_nat(&mut boxes, l.align as u128); enc_lay(pr, &box_by_text, l.lay, &mut boxes) };
+    Ok(PreparedModule {
+        has_main: has_main, entry: entry, effects: effects, dr: dr, top_s: top_s,
+        was_once: was_once, box_by_text: box_by_text, callers: callers, cyclic: cyclic, named: named, loops: loops,
+        esc: esc, labels: labels, reach: reach, rel: rel, outlives: outlives,
+        int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr, names: names, boxes: boxes
+    })
 }

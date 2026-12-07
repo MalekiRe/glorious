@@ -10,81 +10,18 @@
 pub mod stage2;
 pub mod front;
 
-use std::vec::{Vec};
-use std::host::{run_host, print, eprintln, write_file, args, env, exit, monotonic};
-use stage2::compile::{check_only, compile_core, emit_core, emit_ir_shards, emit_c};
+use std::host::{run_host, eprintln, exit};
+use stage2::compile::{parse_cli, run_cli_cmd};
 
 const USAGE: &str = "usage: gloriousc check|core|ir|c FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]";
 
-fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
-    eprintln(msg);
-    exit(code)
-}
+fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprintln(msg); exit(code) }
 
 fn main() {
     run_host({
-        let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
-        let mut cmd = String::new();
-        let mut path = String::new();
-        let mut out = String::new();
-        let mut library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") };
-        let mut stats = false;
-        let mut lib_mode = false;
-        let mut raw_rt = false;
-        let mut ok = true;
-        let mut k = 1;
-        while({ k < a.len() }) {
-            let arg = a[k].as_str();
-            let more = k + 1 < a.len();
-            if(arg == "-o" and { more }) { k = k + 1; out = clone(&a[k]) }
-            else if(arg == "--library" and { more }) { k = k + 1; library = clone(&a[k]) }
-            else if(arg == "--stats") { stats = true }
-            else if(arg == "--lib") { lib_mode = true }
-            else if(arg == "--raw-rt") { lib_mode = true; raw_rt = true }
-            else if(cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ir" } or { arg == "c" } }) { cmd = String::from(arg) }
-            else if(path.is_empty() and { not(arg.starts_with("-")) }) { path = String::from(arg) }
-            else { ok = false };
-            k = k + 1
-        };
-        if(not(ok) or { cmd.is_empty() } or { path.is_empty() }) { fail(64i32, USAGE) } else {
-            let command = cmd.as_str();
-            if(command == "check") {
-                match(check_only(path.as_str(), library.as_str(), lib_mode)) {
-                    Ok(ms) => when(stats) { eprintln(str_cat(("gloriousc: check ", ms, " ms")).as_str()) },
-                    Err(msg) => fail(1i32, msg.as_str())
-                }
-            } else {
-                match(compile_core(path.as_str(), library.as_str(), lib_mode)) {
-                    Err((code, msg)) => fail(code, msg.as_str()),
-                    Ok(mut compiled) =>
-                        let t2 = monotonic();
-                        if(command == "core") {
-                            let text = emit_core(&compiled);
-                            if(out.is_empty()) { print(text.as_str()) }
-                            else { match(write_file(replace(&mut out, String::new()), String::into_bytes(text))) { Ok(_) => (), Err(_) => fail(1i32, "gloriousc: cannot write core") } }
-                        } else if(command == "c") {
-                            let c_text = match(emit_c(&mut compiled, lib_mode, raw_rt)) {
-                                Ok(t) => t,
-                                Err(why) => fail(1i32, why.as_str()); String::new()
-                            };
-                            if(out.is_empty()) { print(c_text.as_str()) }
-                            else { match(write_file(replace(&mut out, String::new()), String::into_bytes(c_text))) { Ok(_) => (), Err(_) => fail(1i32, "gloriousc: cannot write c") } }
-                        } else {
-                            let mut shards = match(emit_ir_shards(&mut compiled, 1, lib_mode, raw_rt)) {
-                                Ok(v) => v,
-                                Err(why) => fail(1i32, why.as_str()); Vec::new()
-                            };
-                            let ir_text = if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() };
-                            if(out.is_empty()) { print(ir_text.as_str()) }
-                            else { match(write_file(replace(&mut out, String::new()), String::into_bytes(ir_text))) { Ok(_) => (), Err(_) => fail(1i32, "gloriousc: cannot write ir") } }
-                        };
-                        when(stats) {
-                            let emit_ms = (monotonic() - t2) / 1000000;
-                            let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
-                            eprintln(str_cat(("gloriousc: front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, ", command, " ", emit_ms, " ms; total ", tot, " ms")).as_str())
-                        }
-                }
-            }
+        match(parse_cli(false)) {
+            None => fail(64i32, USAGE),
+            Some(mut o) => match(run_cli_cmd("gloriousc", &mut o)) { Ok(_) => (), Err((code, msg)) => fail(code, msg.as_str()) }
         }
     })
 }

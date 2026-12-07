@@ -4,7 +4,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree, TREE_NONE, is_expr, is_type, is_pattern, each_kid, each_own_tok, own_first_ident, own_has_text};
+use crate::front::syntax::{Kind, Tree, TREE_NONE, is_expr, is_type, is_pattern, each_kid, each_own_tok, own_first_ident, own_has_text, c_type, is_builtin_type};
 use crate::front::names::model::{Program, Decl, Local, NO, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT};
@@ -305,7 +305,7 @@ fn named(p: &mut Program, cx: &mut Cx, written: &Vec<Seg>, space: i64, decl: Boo
     if(g != NO) {
         use_local(p, cx, written[0].start, written[0].end, g);
         for_range(1, n) { k => member(p, cx, written[k].start, written[k].end) }
-    } else if(n == 1 and { (space == S_TYPE and { builtin_type(first) }) or { space == S_TRAIT and { first == "Drop" } } }) { () }
+    } else if(n == 1 and { (space == S_TYPE and { is_builtin_type(first) }) or { space == S_TRAIT and { first == "Drop" } } }) { () }
     else if(first == "Self" and { cx.self_segs.len() == 0 }) {
         self_ref(p, cx, written[0].start, written[0].end);
         for_range(1, n) { k => member(p, cx, written[k].start, written[k].end) }
@@ -332,11 +332,6 @@ fn named_resolve(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, space: i64, decl
             check_error(p, cx, ls, le, msg)
         }
     }
-}
-
-fn builtin_type(s: &str) -> Bool {
-    s == "i64" or { s == "i8" } or { s == "i16" } or { s == "i32" } or { s == "isize" } or { s == "i128" } or { s == "u8" } or { s == "u16" }
-        or { s == "u32" } or { s == "u64" } or { s == "usize" } or { s == "u128" } or { s == "f32" } or { s == "f64" } or { s == "char" }
 }
 
 // ---------------------------------------------------------------- generics
@@ -713,32 +708,31 @@ fn takes_nothing(p: &Program, cx: &Cx, a: usize) -> Bool {
 
 fn is_found(p: &Program, cx: &Cx, n: usize) -> Vec<(String, usize)> {
     let t = ftree(p, cx.file);
-    match(Tree::kind(t, n)) {
-        Kind::IsExpr =>
-            let mut out = Vec::new();
-            for_n(cx.is_binds.len()) { j => let ib = &cx.is_binds[j]; when(ib.0 == n) { Vec::push(&mut out, (clone(&ib.1), ib.2)) } };
-            out,
-        Kind::CallExpr =>
-            let (mut last, mut idx) = (NO, 0);
-            each_kid(t, n) { c =>
-                when(idx > 0) {
-                    let ck = Tree::kind(t, c);
-                    if(ck == Kind::ArgList) { when(Tree::last_child(t, c)) { a => last = a } } else when(ck != Kind::TypeArgs) { last = c }
-                };
-                idx = idx + 1
+    let k = Tree::kind(t, n);
+    if(k == Kind::IsExpr) {
+        let mut out = Vec::new();
+        for_n(cx.is_binds.len()) { j => let ib = &cx.is_binds[j]; when(ib.0 == n) { Vec::push(&mut out, (clone(&ib.1), ib.2)) } };
+        out
+    } else if(k == Kind::CallExpr) {
+        let (mut last, mut idx) = (NO, 0);
+        each_kid(t, n) { c =>
+            when(idx > 0) {
+                let ck = Tree::kind(t, c);
+                if(ck == Kind::ArgList) { when(Tree::last_child(t, c)) { a => last = a } } else when(ck != Kind::TypeArgs) { last = c }
             };
-            if(last == NO) { Vec::new() } else { is_found(p, cx, last) },
-        Kind::BinaryExpr => match(Tree::last_child(t, n)) { Some(c) => is_found(p, cx, c), None => Vec::new() },
-        Kind::PrefixExpr => match(Tree::last_child(t, n)) { Some(c) => is_found(p, cx, c), None => Vec::new() },
-        Kind::ParenExpr => match(Tree::last_child(t, n)) { Some(c) => is_found(p, cx, c), None => Vec::new() },
-        Kind::Block => match(Tree::last_child(t, n)) {
+            idx = idx + 1
+        };
+        if(last == NO) { Vec::new() } else { is_found(p, cx, last) }
+    } else if(k == Kind::BinaryExpr or { k == Kind::PrefixExpr } or { k == Kind::ParenExpr }) {
+        match(Tree::last_child(t, n)) { Some(c) => is_found(p, cx, c), None => Vec::new() }
+    } else if(k == Kind::Block) {
+        match(Tree::last_child(t, n)) {
             Some(s) => if(Tree::kind(t, s) == Kind::ExprStmt and { not(own_has_text(t, s, ";")) }) {
                 match(Tree::last_child(t, s)) { Some(e) => is_found(p, cx, e), None => Vec::new() }
             } else { Vec::new() },
             None => Vec::new()
-        },
-        _ => Vec::new()
-    }
+        }
+    } else { Vec::new() }
 }
 
 fn checker_known(s: &str) -> Bool {
@@ -944,12 +938,6 @@ fn extern_types(p: &mut Program, cx: &mut Cx, n: usize) {
         else if(ck == Kind::Params or { ck == Kind::Param } or { ck == Kind::RetType }) { extern_types(p, cx, c) }
         else { any_part(p, cx, c, false) }
     }
-}
-
-fn c_type(s: &str) -> Bool {
-    s == "c_char" or { s == "c_schar" } or { s == "c_uchar" } or { s == "c_short" } or { s == "c_ushort" } or { s == "c_int" } or { s == "c_uint" }
-        or { s == "c_long" } or { s == "c_ulong" } or { s == "c_longlong" } or { s == "c_ulonglong" } or { s == "c_size_t" } or { s == "c_ssize_t" }
-        or { s == "c_float" } or { s == "c_double" }
 }
 
 fn declared_types(p: &mut Program, cx: &mut Cx, n: usize, decl: Bool) {

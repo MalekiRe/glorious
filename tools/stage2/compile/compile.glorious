@@ -8,12 +8,12 @@
 // no linker flags.
 
 use std::vec::{Vec};
-use std::host::{FileRead, FileList, Clock, monotonic};
+use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, ProcessEnvironment, print, eprintln, write_file, args, env, monotonic};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, each_own_tok};
 use crate::front::names::{Program as Source, said as names_said};
 use crate::front::names::model::{K_FN};
-use crate::front::types::{load, check_fast as check_types, said as types_said};
+use crate::front::types::{Cx, load, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, new_program};
 use crate::stage2::core::exchange::{write as write_core};
@@ -21,17 +21,8 @@ use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
 
-pub struct Timings {
-    pub front_ms: i64,
-    pub lower_ms: i64
-}
-
-pub struct Compiled {
-    pub program: Program,
-    pub ctors: Vec<String>,
-    pub links: Vec<String>,
-    pub timings: Timings
-}
+pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
+pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
 
 // Extract link library attributes declared in non-library sources (AST-based so
 // comments and string literals never trigger false positives).
@@ -94,8 +85,7 @@ fn has_root_main(p: &Source) -> Bool {
     any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
 }
 
-// Front-end check only: lex -> parse -> names -> types -> uses.
-pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
+fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
     let t0 = monotonic();
     let p = load(path, library);
     let sx = syntax_errors(&p);
@@ -107,52 +97,47 @@ pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, Stri
             if(ts.len() > 0) { Err(format_errors(path, &ts)) } else {
                 let ux = check_uses_with(&p, &mut cx);
                 let us = uses_said(&p, &ux);
-                if(us.len() > 0) { Err(format_errors(path, &us)) }
-                else if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
-                else { Ok((monotonic() - t0) / 1000000) }
+                if(us.len() > 0) { Err(format_errors(path, &us)) } else { Ok((p, cx, t0)) }
             }
         }
     }
 }
 
+// Front-end check only: lex -> parse -> names -> types -> uses.
+pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
+    match(run_front(path, library)) {
+        Err(e) => Err(e),
+        Ok((p, _, t0)) =>
+            if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
+            else { Ok((monotonic() - t0) / 1000000) }
+    }
+}
+
 // Full front-end + direct Core lowering (no codegen or external processes).
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
-    let t0 = monotonic();
-    let mut p = load(path, library);
-    let sx = syntax_errors(&p);
-    if(sx.len() > 0) { Err((1i32, format_errors(path, &sx))) } else {
-    let ns = names_said(&p);
-    if(ns.len() > 0) { Err((1i32, format_errors(path, &ns))) } else {
-        let mut cx = check_types(&p);
-        let ts = types_said(&p, &cx);
-        if(ts.len() > 0) { Err((1i32, format_errors(path, &ts))) } else {
-            let ux = check_uses_with(&p, &mut cx);
-            let us = uses_said(&p, &ux);
-            if(us.len() > 0) { Err((1i32, format_errors(path, &us))) } else {
-                let t1 = monotonic();
-                let links = links_of(&p);
-                let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
-                if(not(d.error.is_empty())) {
-                    Err((3i32, String::from("gloriousc: ") + d.error.as_str()))
-                } else {
-                    let t2 = monotonic();
-                    Ok(Compiled {
-                        program: replace(&mut d.program, new_program()),
-                        ctors: replace(&mut d.ctors, Vec::new()),
-                        links: links,
-                        timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
-                    })
-                }
+    match(run_front(path, library)) {
+        Err(e) => Err((1i32, e)),
+        Ok((p, cx, t0)) =>
+            let (mut p, mut cx) = (p, cx);
+            let t1 = monotonic();
+            let links = links_of(&p);
+            let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
+            if(not(d.error.is_empty())) {
+                Err((3i32, String::from("gloriousc: ") + d.error.as_str()))
+            } else {
+                let t2 = monotonic();
+                Ok(Compiled {
+                    program: replace(&mut d.program, new_program()),
+                    ctors: replace(&mut d.ctors, Vec::new()),
+                    links: links,
+                    timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
+                })
             }
-        }
-    } }
+    }
 }
 
 // Serialize Core IR exchange text.
-pub fn emit_core(c: &Compiled) -> String {
-    let none: Vec<usize> = Vec::new();
-    write_core(&c.program, &c.ctors, &none)
-}
+pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
 
 // Lower Core IR into LLVM IR shard(s).
 pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> {
@@ -160,6 +145,73 @@ pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt:
 }
 
 // Lower Core IR into a single self-contained strict C99 (`-std=c99`) translation unit.
-pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> {
-    emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt)
+pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
+
+pub struct CliOpts {
+    pub cmd: String, pub path: String, pub out: String, pub library: String,
+    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool
+}
+
+pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessEnvironment} {
+    let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
+    let mut o = CliOpts {
+        cmd: String::new(), path: String::new(), out: String::new(),
+        library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
+        stats: false, lib_mode: false, raw_rt: false
+    };
+    let mut ok = true;
+    let mut k = 1;
+    while({ k < a.len() }) {
+        let arg = a[k].as_str();
+        let more = k + 1 < a.len();
+        if(arg == "-o" and { more }) { k = k + 1; o.out = clone(&a[k]) }
+        else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
+        else if(arg == "--stats") { o.stats = true }
+        else if(arg == "--lib") { o.lib_mode = true }
+        else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
+        else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ir" } or { arg == "c" }
+            or { allow_native and { arg == "build" or { arg == "native" } } } }) { o.cmd = String::from(arg) }
+        else if(o.path.is_empty() and { not(arg.starts_with("-")) }) { o.path = String::from(arg) }
+        else if(allow_native and { o.out.is_empty() } and { not(arg.starts_with("-")) }) { o.out = String::from(arg) }
+        else { ok = false };
+        k = k + 1
+    };
+    if(not(ok) or { o.cmd.is_empty() } or { o.path.is_empty() }) { None } else { Some(o) }
+}
+
+pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {FileRead, FileList, FileWrite, Console, Clock} {
+    let out = replace(&mut o.out, String::new());
+    let command = o.cmd.as_str();
+    if(command == "check" or { command == "build" }) {
+        match(check_only(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
+            Ok(ms) => when(o.stats) { eprintln(str_cat((tool, ": check ", ms, " ms")).as_str()) }; Ok(()),
+            Err(msg) => Err((1i32, msg))
+        }
+    } else {
+        match(compile_core(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
+            Err(e) => Err(e),
+            Ok(mut compiled) =>
+                let t2 = monotonic();
+                let emitted = if(command == "core") { Ok(emit_core(&compiled)) }
+                    else if(command == "c") { emit_c(&mut compiled, o.lib_mode, o.raw_rt) }
+                    else {
+                        match(emit_ir_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
+                            Ok(mut shards) => Ok(if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() }),
+                            Err(why) => Err(why)
+                        }
+                    };
+                match(emitted) {
+                    Err(why) => Err((1i32, why)),
+                    Ok(text) =>
+                        let wr = if(out.is_empty()) { print(text.as_str()); Ok(()) }
+                            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } };
+                        when(wr.is_ok() and { o.stats }) {
+                            let emit_ms = (monotonic() - t2) / 1000000;
+                            let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
+                            eprintln(str_cat((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, ", command, " ", emit_ms, " ms; total ", tot, " ms")).as_str())
+                        };
+                        wr
+                }
+        }
+    }
 }

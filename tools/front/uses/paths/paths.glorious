@@ -506,10 +506,6 @@ fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, d: usize,
     }
 }
 
-pub fn run_stmts(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, bi: usize, env: usize, act: usize, start: usize, len: usize) -> Vec<(usize, usize)> {
-    run_stmts_r(p, h, ui, ax, Run { depth: depth, bi: bi, env: env, act: act }, start, len)
-}
-
 fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, start: usize, len: usize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if(ax.failed) { () }

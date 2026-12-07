@@ -5,7 +5,7 @@
 // and closure lifetime/release planning (`release_of`, `consume_plan`).
 
 use std::vec::{Vec};
-use std::hash::{HashMap};
+use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty};
 
 pub const NO: usize = 1000000000000;
@@ -1017,5 +1017,111 @@ pub fn consume_plan(p: &Program, r: &Release, fi: usize, c: Clause, np: usize, n
             } }
         };
         (plan, unused)
+    }
+}
+
+// ---------------------------------------------------------------- shared backend helpers
+
+pub fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
+pub fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
+pub fn abs_i128(x: i128) -> i128 { if(x < 0i128) { 0i128 - x } else { x } }
+pub fn copy_vec<T: Use<[0, *]>>(v: &Vec<T>) -> Vec<T> { map_n(v.len()) { i => v[i] } }
+pub fn align_up(size: usize, align: usize) -> usize { let m = max1(align); let top = size + align; (if(top > 0) { top - 1 } else { 0 }) / m * m }
+pub fn laids_vec(p: &Program, sp: Span) -> Vec<Laid> { map_n(sp.len) { k => p.laids[sp.start + k] } }
+pub fn laid(l: usize, size: usize, align: usize) -> Laid { Laid { lay: l, size: size, align: align } }
+pub fn width_abs(w: i128) -> usize { if(w == 0i128) { 64 } else { abs_i128(w) as usize } }
+pub fn contains_n(v: &Vec<usize>, x: usize) -> Bool { any_of(v.len()) { k => v[k] == x } }
+pub fn is_var(a: Atom) -> Bool { match(a) { Atom::Var(_) => true, _ => false } }
+pub fn var_of(a: Atom) -> usize { match(a) { Atom::Var(i) => i, _ => 0 } }
+pub fn is_nothing(p: &Program, l: Laid) -> Bool { match(p.lays[l.lay]) { Lay::Nothing => true, _ => false } }
+pub fn lay_int(p: &Program, l: usize) -> Option<(usize, Bool)> { match(p.lays[l]) { Lay::Int(n, sg) => Some((n, sg)), _ => None } }
+pub fn int_arg_at(p: &Program, args: Span, n: usize, i: usize) -> Option<i128> { if(args.len == n) { match(p.atoms[args.start + i]) { Atom::Int(k) => Some(k), _ => None } } else { None } }
+pub fn sig_params(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.params), None => Vec::new() } }
+pub fn sig_caps(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.caps), None => Vec::new() } }
+pub fn handler_given(p: &Program, hret: usize, l: Laid) -> Laid { match(sig_of(p, hret)) { Some(sg) => if(sg.params.len > 0) { p.laids[sg.params.start] } else { l }, None => l } }
+
+pub fn find_lay(p: &mut Program, want: Lay) -> usize {
+    match(find_idx(p.lays.len()) { k => match((p.lays[k], want)) {
+        (Lay::Int(n, sg), Lay::Int(m, sh)) => n == m and { sg == sh },
+        (Lay::Fields(t, fs), Lay::Fields(u, gs)) => t == u and { fs.len == 0 } and { gs.len == 0 },
+        (Lay::Nothing, Lay::Nothing) => true, (Lay::Callable, Lay::Callable) => true,
+        (Lay::Addr, Lay::Addr) => true, (Lay::Pointer, Lay::Pointer) => true, _ => false
+    } }) { Some(k) => k, None => Vec::push(&mut p.lays, want); p.lays.len() - 1 }
+}
+
+pub fn tuple_of(ls: &Vec<Laid>) -> (Vec<(usize, Laid)>, usize, usize) {
+    let (mut out, mut size, mut align) = (Vec::with_capacity(ls.len()), 0, 1);
+    for_n(ls.len()) { k => let l = ls[k]; let a = align_up(size, l.align); Vec::push(&mut out, (a, l)); size = a + l.size; when(l.align > align) { align = l.align } };
+    (out, align_up(size, align), align)
+}
+pub fn caps_of(ls: &Vec<Laid>) -> (Vec<(usize, Laid)>, usize, usize) {
+    let (fields, size, align) = tuple_of(ls);
+    if(align <= 8) { (fields, size, align) } else {
+        let (mut out, mut end) = (Vec::with_capacity(ls.len()), 8);
+        for_n(ls.len()) { k => let l = ls[k]; let a = align_up(end, l.align); Vec::push(&mut out, (a - 8, l)); end = a + l.size };
+        (out, align_up(end, align) - 8, align)
+    }
+}
+
+pub fn null_ctor(p: &Program, l: usize) -> usize {
+    match(p.lays[l]) { Lay::Tagged(cs) => if(cs.len < 2) { NO } else { match(find_idx(cs.len) { k => p.lay_ctors[cs.start + k].1.len == 0 }) { Some(k) => k, None => NO } }, _ => NO }
+}
+pub fn find_ctor_ix(p: &Program, cs: Span, tag: usize) -> usize { match(find_idx(cs.len) { k => p.lay_ctors[cs.start + k].0 == tag }) { Some(k) => k, None => NO } }
+pub fn ctor_fields(p: &Program, cs: Span, tag: usize) -> Span { let k = find_ctor_ix(p, cs, tag); if(k != NO) { p.lay_ctors[cs.start + k].1 } else { crate::stage2::core::Span { start: NO, len: 0 } } }
+pub fn field_of(p: &Program, fs: Span, i: usize) -> Option<(usize, usize)> { if(fs.start != NO and { i < fs.len }) { Some(p.lay_fields[fs.start + i]) } else { None } }
+
+pub fn enc_nat(out: &mut Vec<usize>, n0: u128) {
+    let mut n = n0;
+    while({ n >= 128u128 }) { Vec::push(out, ((n % 128u128) + 128u128) as usize); n = n / 128u128 };
+    Vec::push(out, n as usize)
+}
+pub fn enc_bytes(out: &mut Vec<usize>, t: &String) { let b = t.as_bytes(); enc_nat(out, b.len() as u128); for_n(b.len()) { k => Vec::push(out, b[k] as usize) } }
+pub fn enc_lay(p: &Program, box_by_text: &Vec<usize>, l: usize, out: &mut Vec<usize>) {
+    match(p.lays[l]) {
+        Lay::Int(n, sg) => Vec::push(out, 0); enc_nat(out, n as u128); Vec::push(out, if(sg) { 1 } else { 0 }),
+        Lay::Fields(tag, fs) => Vec::push(out, 1); enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out),
+        Lay::Tagged(cs) =>
+            Vec::push(out, 2); enc_nat(out, cs.len as u128);
+            for_n(cs.len) { k => let (tag, fs) = p.lay_ctors[cs.start + k]; enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out) },
+        Lay::Addr => Vec::push(out, 3),
+        Lay::Pointer => Vec::push(out, 0); enc_nat(out, 8u128); Vec::push(out, 0),
+        Lay::Held => Vec::push(out, 4), Lay::Nothing => Vec::push(out, 5),
+        Lay::Boxed(k) => Vec::push(out, 6); let bi = if(k < box_by_text.len() and { box_by_text[k] != NO }) { box_by_text[k] } else { 0 }; enc_nat(out, bi as u128),
+        Lay::Callable => Vec::push(out, 7)
+    }
+}
+pub fn enc_fields(p: &Program, box_by_text: &Vec<usize>, fs: Span, out: &mut Vec<usize>) {
+    enc_nat(out, fs.len as u128);
+    for_n(fs.len) { k => let (o, x) = p.lay_fields[fs.start + k]; enc_nat(out, o as u128); enc_lay(p, box_by_text, x, out) }
+}
+pub fn bytes_hash(bs: &Vec<usize>) -> i64 { let mut h = bs.len() as i64; for_n(bs.len()) { i => h = combine(h, bs[i] as i64) }; h }
+pub fn same_usizes(a: &Vec<usize>, b: &Vec<usize>) -> Bool { a.len() == b.len() and { all_of(a.len()) { i => a[i] == b[i] } } }
+pub fn desc_intern(descs: &mut Vec<Vec<usize>>, desc_ix: &mut HashMap<i64, usize>, desc_next: &mut Vec<usize>, p: &Program, box_by_text: &Vec<usize>, l: usize) -> usize {
+    let mut bs: Vec<usize> = Vec::new();
+    enc_lay(p, box_by_text, l, &mut bs);
+    let h = bytes_hash(&bs);
+    let (mut cur, mut found) = (HashMap::get_or(desc_ix, &h, NO), NO);
+    while({ found == NO and { cur != NO } }) { if(same_usizes(&descs[cur], &bs)) { found = cur } else { cur = desc_next[cur] } };
+    if(found != NO) { found } else {
+        let (prev, i) = (HashMap::get_or(desc_ix, &h, NO), descs.len());
+        Vec::push(descs, bs); Vec::push(desc_next, prev); HashMap::insert(desc_ix, h, i); i
+    }
+}
+
+pub fn variadic(name: &str) -> usize {
+    if(name == "open" or { name == "fcntl" } or { name == "ioctl" } or { name == "fprintf" } or { name == "dprintf" } or { name == "sprintf" }
+       or { name == "fscanf" } or { name == "sscanf" } or { name == "execl" } or { name == "execlp" } or { name == "execle" } or { name == "syslog" }) { 2 }
+    else if(name == "openat" or { name == "snprintf" }) { 3 }
+    else if(name == "prctl" or { name == "ptrace" } or { name == "syscall" } or { name == "printf" } or { name == "scanf" }) { 1 }
+    else { NO }
+}
+pub fn c_shape_size(sh: usize) -> usize { sh % 1048576 }
+pub fn pow256(j: usize) -> usize { let mut m = 1; for_n(j) { _ => m = m * 256 }; m }
+pub fn c_pieces(sh: usize) -> Option<Vec<Bool>> {
+    let sz = c_shape_size(sh);
+    if(sz > 16 or { sz == 0 }) { None } else {
+        let mut out = Vec::new();
+        for_n((sz + 7) / 8) { j => Vec::push(&mut out, (sh / 268435456 % 65536) / pow256(j) % 256 == 0 and { (sh / 17592186044416 % 65536) / pow256(j) % 256 != 0 }) };
+        Some(out)
     }
 }

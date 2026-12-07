@@ -51,7 +51,7 @@ pub struct Cx {
     pub fn_saved: HashMap<usize, usize>, pub saved_locals: Vec<HashMap<usize, usize>>, pub saved_lits: Vec<Vec<usize>>, pub saved_quiet: Vec<Bool>,
     pub bind_log: Vec<(usize, usize, usize, usize)>, pub self_ty: usize, pub ret_ty: usize,
     pub gx_names: Vec<usize>, pub gx_tys: Vec<usize>, pub out_spans: Vec<(usize, usize, usize)>, pub out_texts: Vec<String>,
-    pub trial_failed: Bool, pub effs: Vec<usize>, pub ref_mode: usize, pub spread_arms: Bool, pub lazy: usize, pub index_write: usize,
+    pub trial_failed: Bool, pub effs: Vec<usize>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
     pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir
 }
 
@@ -75,7 +75,7 @@ pub fn new_cx(p: &Program) -> Cx {
         all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
         fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(),
         bind_log: Vec::new(), self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(),
-        out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, spread_arms: false, lazy: NONE, index_write: NONE, langs: Vec::new(),
+        out_spans: Vec::new(), out_texts: Vec::new(), trial_failed: false, effs: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
         projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir()
     }
 }
@@ -209,11 +209,7 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
         let parts = type_children(t, n);
         let mut spread = NONE;
         for_n(parts.len()) { i => when(t.nodes[parts[i]].kind == Kind::SpreadType) { spread = i } };
-        if(spread == NONE) {
-            let mut v = Vec::with_capacity(parts.len());
-            for_n(parts.len()) { i => Vec::push(&mut v, resolve_type(p, cx, g, parts[i])) };
-            tuple(&mut cx.s, &v)
-        } else if(spread + 1 == parts.len()) {
+        if(spread == NONE) { let v = map_n(parts.len()) { i => resolve_type(p, cx, g, parts[i]) }; tuple(&mut cx.s, &v) } else if(spread + 1 == parts.len()) {
             let mut acc = resolve_or_fresh(p, cx, g, first_type_kid(t, parts[spread]));
             let mut i = spread;
             while({ i > 0 }) { i = i - 1; let h = resolve_type(p, cx, g, parts[i]); let ch = cx.s.cons; acc = con2(&mut cx.s, ch, h, acc) };
@@ -452,11 +448,9 @@ pub fn ctor_info(p: &Program, cx: &mut Cx, c: usize) -> Ctor {
             let ti = type_info(p, cx, td);
             let (file, node) = (p.decls[c].file, p.decls[c].node);
             let mut g = new_gx(p.decls[c].home, file);
-            let mut args = Vec::with_capacity(ti.glen);
-            for_n(ti.glen) { k =>
-                let gp = cx.gparams[ti.gstart + k];
-                let x = if(gp.kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) };
-                Vec::push(&mut g.names, gp.name); Vec::push(&mut g.tys, x); Vec::push(&mut args, x)
+            let args = map_n(ti.glen) { k =>
+                let gp = cx.gparams[ti.gstart + k]; let x = if(gp.kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) };
+                Vec::push(&mut g.names, gp.name); Vec::push(&mut g.tys, x); x
             };
             let result = con(&mut cx.s, ti.head, &args);
             g.self_ty = result;
@@ -562,11 +556,7 @@ fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: us
     idx
 }
 
-pub fn gparams_of(cx: &Cx, start: usize, len: usize) -> Vec<GParam> {
-    let mut out = Vec::with_capacity(len);
-    for_n(len) { k => Vec::push(&mut out, cx.gparams[start + k]) };
-    out
-}
+pub fn gparams_of(cx: &Cx, start: usize, len: usize) -> Vec<GParam> { map_n(len) { k => cx.gparams[start + k] } }
 
 pub fn read_where(p: &Program, cx: &mut Cx, g: &Gx, w: usize) {
     let t = ftree(p, g.file);
@@ -725,11 +715,10 @@ fn library_trait(p: &Program, global: &str) -> usize {
 
 fn written_impl(p: &Program, cx: &mut Cx, tr: usize, head: usize, kinds: &Vec<i64>, asked: &Vec<Bool>, tuple_of: Bool) {
     let gs = cx.gparams.len();
-    let mut args = Vec::with_capacity(kinds.len());
-    for_n(kinds.len()) { k =>
-        let nm = name_id(&mut cx.s, (String::from("%l") + k.to_string().as_str()).as_str());
+    let args = map_n(kinds.len()) { k =>
+        let nm = name_id(&mut cx.s, str_cat(("%l", k)).as_str());
         Vec::push(&mut cx.gparams, GParam { name: nm, kind: kinds[k], default: NONE });
-        Vec::push(&mut args, if(kinds[k] == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) })
+        if(kinds[k] == 1) { life(&mut cx.s) } else { param(&mut cx.s, k) }
     };
     let self_ty = if(tuple_of) { tuple(&mut cx.s, &args) } else { con(&mut cx.s, head, &args) };
     let bstart = cx.bounds.len();
