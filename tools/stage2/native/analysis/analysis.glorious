@@ -241,13 +241,13 @@ pub fn fn_size(p: &Program, f: usize) -> usize {
 
 // ---------------------------------------------------------------- escapes
 
-pub struct Returns { pub held: Bool, pub k: usize, pub j: usize }
+pub enum Returns { Param(usize, usize), Held(usize) }
 impl Use<[0, *]> for Returns {}
 impl Clone for Returns { fn clone(r: &Returns) -> Returns { *r } }
 
-fn same_ret(a: Returns, b: Returns) -> Bool { a.held == b.held and { a.k == b.k } and { a.j == b.j } }
-fn ret_param(k: usize, j: usize) -> Returns { Returns { held: false, k: k, j: j } }
-fn ret_held(k: usize) -> Returns { Returns { held: true, k: k, j: 0 } }
+fn same_ret(a: Returns, b: Returns) -> Bool {
+    match((a, b)) { (Returns::Param(k1, j1), Returns::Param(k2, j2)) => k1 == k2 and { j1 == j2 }, (Returns::Held(k1), Returns::Held(k2)) => k1 == k2, _ => false }
+}
 fn has_ret(v: &Vec<Returns>, r: Returns) -> Bool { any_of(v.len()) { k => same_ret(v[k], r) } }
 
 pub struct Escapes {
@@ -271,11 +271,8 @@ fn args_at(p: &Program, a: Args, k: usize) -> Atom {
     }
 }
 
-struct Gives { kind: i64, r: Returns }
+enum Gives { GNone, GAny, GOn(Returns) }
 impl Use<[0, *]> for Gives {}
-fn g_none() -> Gives { Gives { kind: 0, r: ret_held(0) } }
-fn g_any() -> Gives { Gives { kind: 1, r: ret_held(0) } }
-fn g_on(r: Returns) -> Gives { Gives { kind: 2, r: r } }
 
 struct Ec { fi: usize, lays: Span, plain: Span, ret_holds: Bool, np: usize, nc: usize, start: usize, result: usize }
 struct Acc { out: Vec<Bool>, held: Vec<(usize, usize)>, held_if: Vec<(usize, usize, Returns)>, conds: Vec<(usize, usize, usize)>, known: Vec<(usize, Span)>, tailed: usize, upto: usize }
@@ -317,24 +314,27 @@ fn lets(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, depth: usi
 }
 
 fn add_gives(acc: Gives, g: Gives) -> Gives {
-    if(g.kind == 0) { acc } else if(acc.kind == 0) { g }
-    else if(acc.kind == 2 and { g.kind == 2 } and { same_ret(acc.r, g.r) }) { acc } else { g_any() }
+    match((acc, g)) {
+        (_, Gives::GNone) => acc, (Gives::GNone, _) => g,
+        (Gives::GOn(r1), Gives::GOn(r2)) => if(same_ret(r1, r2)) { acc } else { Gives::GAny },
+        _ => Gives::GAny
+    }
 }
 
 fn gives_param(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, depth: usize) -> Gives {
-    if(depth == 0) { g_any() } else { match(x) {
-        Atom::Int(_) => g_none(),
+    if(depth == 0) { Gives::GAny } else { match(x) {
+        Atom::Int(_) => Gives::GNone,
         Atom::Var(v) => match(acc_known_get(a, v)) {
-            None => if(v < c.np + c.nc) { g_on(ret_param(v, j)) } else { g_any() },
-            Some((h, caps)) => if(has2(&e.back, h, j)) { g_any() } else {
-                let (nph, mut acc) = (arity(p, h), g_none());
+            None => if(v < c.np + c.nc) { Gives::GOn(Returns::Param(v, j)) } else { Gives::GAny },
+            Some((h, caps)) => if(has2(&e.back, h, j)) { Gives::GAny } else {
+                let (nph, mut acc) = (arity(p, h), Gives::GNone);
                 when(HashMap::get(&e.back_if, &key2(h, j))) { rs =>
                     for_n(rs.len()) { i =>
-                        let r = rs[i];
-                        let one = if(r.k < nph) { g_any() } else { match(cap_at(p, caps, r.k - nph)) {
-                            None => g_any(),
-                            Some(a2) => if(not(r.held)) { gives_param(e, p, c, a, a2, r.j, depth - 1) } else {
-                                match(a2) { Atom::Var(w) => if(acc_known_get(a, w).is_none() and { w < c.np + c.nc }) { g_on(ret_held(w)) } else { g_any() }, Atom::Int(_) => g_none() }
+                        let (rk, is_held, rj) = match(rs[i]) { Returns::Param(k, jj) => (k, false, jj), Returns::Held(k) => (k, true, 0) };
+                        let one = if(rk < nph) { Gives::GAny } else { match(cap_at(p, caps, rk - nph)) {
+                            None => Gives::GAny,
+                            Some(a2) => if(not(is_held)) { gives_param(e, p, c, a, a2, rj, depth - 1) } else {
+                                match(a2) { Atom::Var(w) => if(acc_known_get(a, w).is_none() and { w < c.np + c.nc }) { Gives::GOn(Returns::Held(w)) } else { Gives::GAny }, Atom::Int(_) => Gives::GNone }
                             }
                         } };
                         acc = add_gives(acc, one)
@@ -349,14 +349,14 @@ fn gives_param(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom, j: usize, dep
 fn gives_held(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom) -> Vec<(usize, Gives)> {
     let mut out: Vec<(usize, Gives)> = Vec::new();
     each_atom_var(x) { v => match(acc_known_get(a, v)) {
-        None => Vec::push(&mut out, (v, if(v < c.np + c.nc) { g_on(ret_held(v)) } else { g_any() })),
+        None => Vec::push(&mut out, (v, if(v < c.np + c.nc) { Gives::GOn(Returns::Held(v)) } else { Gives::GAny })),
         Some((h, caps)) =>
             let nph = arity(p, h);
             for_n(caps.len) { k => each_atom_var(p.atoms[caps.start + k]) { w =>
-                if(has2(&e.back, h, nph + k)) { Vec::push(&mut out, (w, g_any())) }
+                if(has2(&e.back, h, nph + k)) { Vec::push(&mut out, (w, Gives::GAny)) }
                 else when(HashMap::get(&e.back_if, &key2(h, nph + k))) { rs => when(rs.len() > 0) {
                     let g = gives_param(e, p, c, a, Atom::Var(v), nph + k, 4);
-                    when(g.kind != 0) { Vec::push(&mut out, (w, g)) }
+                    when(not(g is Gives::GNone)) { Vec::push(&mut out, (w, g)) }
                 } }
             } }
     } };
@@ -364,7 +364,7 @@ fn gives_held(e: &Escapes, p: &Program, c: &Ec, a: &Acc, x: Atom) -> Vec<(usize,
 }
 
 fn record_gives(a: &mut Acc, into: usize, gs: &Vec<(usize, Gives)>) {
-    for_n(gs.len()) { z => let (w, g) = gs[z]; if(g.kind == 2) { Vec::push(&mut a.held_if, (into, w, g.r)) } else { Vec::push(&mut a.held, (into, w)) } }
+    for_n(gs.len()) { z => let (w, g) = gs[z]; match(g) { Gives::GOn(r) => Vec::push(&mut a.held_if, (into, w, r)), _ => Vec::push(&mut a.held, (into, w)) } }
 }
 
 fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: usize, f: Atom, args: Args) {
@@ -378,12 +378,11 @@ fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: us
                     if(has2(&e.back, fun, j)) { Vec::push(&mut a.held, (into, i)) }
                     else when(HashMap::get(&e.back_if, &key2(fun, j))) { rs =>
                         for_n(rs.len()) { q =>
-                            let r = rs[q];
-                            match(arg_or_cap(p, args, caps, np2, r.k)) {
+                            let (rk, is_held, rj) = match(rs[q]) { Returns::Param(k, jj) => (k, false, jj), Returns::Held(k) => (k, true, 0) };
+                            match(arg_or_cap(p, args, caps, np2, rk)) {
                                 None => Vec::push(&mut a.held, (into, i)),
-                                Some(a2) => if(not(r.held)) {
-                                    let g = gives_param(e, p, c, a, a2, r.j, 4);
-                                    if(g.kind == 1) { Vec::push(&mut a.held, (into, i)) } else when(g.kind == 2) { Vec::push(&mut a.held_if, (into, i, g.r)) }
+                                Some(a2) => if(not(is_held)) {
+                                    match(gives_param(e, p, c, a, a2, rj, 4)) { Gives::GAny => Vec::push(&mut a.held, (into, i)), Gives::GOn(r) => Vec::push(&mut a.held_if, (into, i, r)), Gives::GNone => () }
                                 } else { let gs = gives_held(e, p, c, a, a2); record_gives(a, into, &gs) }
                             }
                         }
@@ -405,8 +404,8 @@ fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: us
             } },
         None =>
             if(cv < c.np + c.nc) {
-                when(keep) { Vec::push(&mut a.held_if, (into, cv, ret_held(cv))) };
-                for_n(alen) { j => each_atom_var(args_at(p, args, j)) { i => when(keep) { Vec::push(&mut a.held_if, (into, i, ret_param(cv, j))) }; Vec::push(&mut a.conds, (i, cv, j)) } }
+                when(keep) { Vec::push(&mut a.held_if, (into, cv, Returns::Held(cv))) };
+                for_n(alen) { j => each_atom_var(args_at(p, args, j)) { i => when(keep) { Vec::push(&mut a.held_if, (into, i, Returns::Param(cv, j))) }; Vec::push(&mut a.conds, (i, cv, j)) } }
             } else { for_n(alen) { j => each_atom_var(args_at(p, args, j)) { i => mark_bool(&mut a.out, i) } } }
     } }
 }
@@ -494,7 +493,7 @@ fn given_if(adj: &HashMap<usize, Vec<usize>>, held: &Vec<(usize, usize)>, held_i
         when(has(&sure, cv) and { not(has(&sure, i)) } and { not(had) }) { HashMap::push_at(&mut m, i, r); Vec::push(&mut todo, (i, r)) }
     };
     while({ todo.len() > 0 }) {
-        let (cv, r) = Vec::pop(&mut todo) else { (0, ret_held(0)) };
+        let (cv, r) = Vec::pop(&mut todo) else { (0, Returns::Held(0)) };
         when(HashMap::get(adj, &cv)) { is => for_n(is.len()) { i =>
             let x = is[i];
             let had = match(HashMap::get(&m, &x)) { Some(v) => has_ret(v, r), None => false };
@@ -533,13 +532,18 @@ fn escapes_with(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, mh: &Vec<Bool>, fi
     }
 }
 
-pub fn escaping(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
-    let (start, al, empty_mh) = (np + nc + binds_count(p, c), aliases_of(p, c, np + nc), Vec::new());
-    let mut x = escapes_with(e, p, cyclic, &empty_mh, fi, c.lays, c.plain, may_hold(p, ret.lay) and { not(ret_plain) }, np, nc, start, &al, c.body);
+fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, mh: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
+    let (start, al) = (np + nc + binds_count(p, c), aliases_of(p, c, np + nc));
+    let ret_holds = (if(ret.lay < mh.len()) { mh[ret.lay] } else { may_hold(p, ret.lay) }) and { not(ret_plain) };
+    let mut x = escapes_with(e, p, cyclic, mh, fi, c.lays, c.plain, ret_holds, np, nc, start, &al, c.body);
     let mut out = replace(&mut x.out, Vec::new());
     for_n(x.upto + 1) { k => when(has(&x.given, k)) { mark_bool(&mut out, k) } };
     for_n(x.conds.len()) { k => mark_bool(&mut out, x.conds[k].0) };
     out
+}
+
+pub fn escaping(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
+    escaping_mh(e, p, cyclic, &Vec::new(), fi, c, ret, ret_plain, np, nc)
 }
 
 pub fn escaping_params_with(p: &Program, callers: &Vec<Vec<usize>>, cyclic: &Vec<Bool>) -> Escapes {
@@ -909,13 +913,14 @@ fn used_once(once: &HashMap<u128, Bool>, cu: &ClauseUses, v: usize) -> Bool {
 
 pub fn release_of(p: &Program, esc: &Escapes, eff: &Effects, labels: &Vec<Bool>, reach: &Vec<Bool>, cyclic: &Vec<Bool>) -> (Release, HashMap<u128, Vec<Bool>>) {
     let nf = p.fns.len();
+    let mh = map_n(p.lays.len()) { l => may_hold(p, l) };
     let (mut outlives, mut cls, mut by_fn) = (HashMap::new(), Vec::new(), HashMap::new());
     let (mut heap, mut tagged, mut handlers, mut any_heap) = (Vec::filled(nf, false), Vec::filled(nf, false), Vec::filled(nf, false), false);
     for_n(nf) { fi => when(get_bool(reach, fi)) { when(sig_of(p, fi)) { s =>
         let (np, nc) = (s.params.len, s.caps.len);
         for_clauses(p, fi) { ci, c =>
             let base = np + nc + binds_count(p, c);
-            let out = escaping(esc, p, cyclic, fi, c, s.ret, s.ret_plain, np, nc);
+            let out = escaping_mh(esc, p, cyclic, &mh, fi, c, s.ret, s.ret_plain, np, nc);
             let (mut sites, mut closures) = (Vec::new(), Vec::new());
             let (occ, made, _) = scan_uses(p, base, c.body) { n, tm => match(tm) {
                 Tm::Let(Rhs::Closure(g, caps), _) =>

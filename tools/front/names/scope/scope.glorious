@@ -32,13 +32,13 @@ fn mangle(path: &Vec<String>, name: &str, taken: &Vec<String>) -> String {
     if(path.len() == 0) { String::from(name) }
     else if(is_prelude_path(path)) {
         if(path.len() == 1) {
-            if(any_of(taken.len()) { k => taken[k].as_str() == name }) { String::from("prelude::") + name } else { String::from(name) }
+            if(any_of(taken.len()) { k => taken[k].as_str() == name }) { str_cat(("prelude::", name)) } else { String::from(name) }
         } else {
-            let mut rest = Vec::new();
-            for_range(1, path.len()) { j => Vec::push(&mut rest, clone(&path[j])) };
-            String::from("prelude::") + key_of(&rest).as_str() + "::" + name
+            let mut out = String::from("prelude");
+            for_range(1, path.len()) { j => push_parts(&mut out, ("::", path[j].as_str())) };
+            push_parts(&mut out, ("::", name)); out
         }
-    } else { key_of(path) + "::" + name }
+    } else { str_cat((key_of(path).as_str(), "::", name)) }
 }
 
 fn path_plus(path: &Vec<String>, name: &str) -> Vec<String> { let mut out = copy_path(path); Vec::push(&mut out, String::from(name)); out }
@@ -120,7 +120,7 @@ fn gather_at(p: &mut Program, file: usize, node: usize, path: Vec<String>, paren
     if(any_of(p.modules.len()) { k => same_path(mpath(p, k), &path) }) {
         let at = no_at(file);
         let (s, e) = if(decl != NO) { (p.decls[decl].start, p.decls[decl].end) } else { (0, 0) };
-        error(p, &at, s, e, String::from("module `") + key_of(&path).as_str() + "` is written twice", P_LOAD)
+        error(p, &at, s, e, str_cat(("module `", key_of(&path).as_str(), "` is written twice")), P_LOAD)
     } else {
         each_kid(ftree(p, file), node) { c =>
             when(node == 0 or { Tree::kind(ftree(p, file), c) != Kind::Visibility }) { Vec::push(&mut m.items, Item { file: file, node: c }) }
@@ -138,12 +138,12 @@ fn gather_at(p: &mut Program, file: usize, node: usize, path: Vec<String>, paren
                     if(inline) {
                         if(name.as_str() == "crate" or { name.as_str() == "self" } or { name.as_str() == "super" }) {
                             let at = no_at(file);
-                            error(p, &at, s, e, String::from("a module cannot be named `") + name.as_str() + "`", P_LOAD)
+                            error(p, &at, s, e, str_cat(("a module cannot be named `", name.as_str(), "`")), P_LOAD)
                         } else { gather_at(p, file, n, child, index, d, vis == V_PRIV) }
                     } else {
                         match(find_file(p, &child, library)) {
                             Some(f) => gather_at(p, f, 0, child, index, d, vis == V_PRIV),
-                            None => let at = no_at(file); error(p, &at, s, e, String::from("module `") + key_of(&child).as_str() + "` has no file", P_LOAD)
+                            None => let at = no_at(file); error(p, &at, s, e, str_cat(("module `", key_of(&child).as_str(), "` has no file")), P_LOAD)
                         }
                     }
                 }
@@ -170,15 +170,10 @@ pub fn declare(p: &mut Program) {
 }
 
 fn inc_count(m: &mut HashMap<String, usize>, s: &str) {
-    let key = String::from(s);
-    let cur = match(HashMap::get(m, &key)) { Some(v) => *v, None => 0 };
-    HashMap::insert(m, key, cur + 1);
-    ()
+    let cur = HashMap::get_or(m, &s, 0);
+    HashMap::insert(m, String::from(s), cur + 1); ()
 }
-fn get_count(m: &HashMap<String, usize>, s: &str) -> usize {
-    let key = String::from(s);
-    match(HashMap::get(m, &key)) { Some(v) => *v, None => 0 }
-}
+fn get_count(m: &HashMap<String, usize>, s: &str) -> usize { HashMap::get_or(m, &s, 0) }
 
 fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, out: &mut Vec<String>) {
     let path = copy_path(mpath(p, m));
@@ -218,7 +213,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 when(Tree::kind(ftree(p, f), v) == Kind::Variant) {
                     let cname = String::from(Tree::name_text(ftree(p, f), v));
                     let shared = get_count(&ctors, cname.as_str()) > 1;
-                    let name = if(shared) { clone(&ename) + "::" + cname.as_str() } else { clone(&cname) };
+                    let name = if(shared) { str_cat((ename.as_str(), "::", cname.as_str())) } else { clone(&cname) };
                     let c = add_decl(p, m, f, v, name, K_CTOR, vis, &path, taken, names_only, out);
                     when(c != NO) {
                         fields_of(p, c, f, v, true);
@@ -247,7 +242,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                         p.decls[o].owner = tr;
                         p.decls[o].constant = fk == Kind::TraitConst;
                         when(get_count(&methods, mname.as_str()) > 1) {
-                            p.decls[o].global = mangle(&path, (clone(&tname) + "::" + mname.as_str()).as_str(), taken)
+                            p.decls[o].global = mangle(&path, str_cat((tname.as_str(), "::", mname.as_str())).as_str(), taken)
                         }
                     }
                 }
@@ -261,7 +256,7 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
                     let own = String::from(Tree::name_text(ftree(p, f), fn_n));
                     let v = if(everyone) { V_PUB } else { vis_of(ftree(p, f), fn_n) };
-                    let o = add_decl(p, m, f, fn_n, clone(&ty) + "::" + own.as_str(), if(fk == Kind::Fn) { K_FN } else { K_CONST }, v, &path, taken, names_only, out);
+                    let o = add_decl(p, m, f, fn_n, str_cat((ty.as_str(), "::", own.as_str())), if(fk == Kind::Fn) { K_FN } else { K_CONST }, v, &path, taken, names_only, out);
                     when(o != NO) { p.decls[o].own_type = clone(&ty); p.decls[o].own_name = own }
                 }
             }
@@ -275,9 +270,8 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
         when(dup) { off =>
             let j = first_decl + off;
             let at = no_at(p.decls[j].file);
-            let msg = String::from("`") + p.decls[j].name.as_str() + "` is the name of two constructors in one module (a `struct` is the constructor of its own name, and those of an `enum` are named as they are written): give one of them another name";
             let (s, e) = (p.decls[j].start, p.decls[j].end);
-            error(p, &at, s, e, msg, P_RESOLVE)
+            error(p, &at, s, e, str_cat(("`", p.decls[j].name.as_str(), "` is the name of two constructors in one module (a `struct` is the constructor of its own name, and those of an `enum` are named as they are written): give one of them another name")), P_RESOLVE)
         }
     }
 }
@@ -325,7 +319,7 @@ fn fields_of(p: &mut Program, c: usize, f: usize, n: usize, variant: Bool) {
                 when(named) {
                     let fname = String::from(Tree::name_text(ftree(p, f), fn_n));
                     let (s, e) = name_span(ftree(p, f), fn_n);
-                    let mut d = new_decl(clone(&fname), clone(dglobal(p, c)) + "." + fname.as_str(), K_FIELD, home, V_PUB, f, s, e, fn_n);
+                    let mut d = new_decl(clone(&fname), str_cat((dglobal(p, c).as_str(), ".", fname.as_str())), K_FIELD, home, V_PUB, f, s, e, fn_n);
                     d.owner = c;
                     Vec::push(&mut p.decls, d);
                     note_ref(p, f, s, e, W_DECL, p.decls.len() - 1, H_DECLARED);
@@ -380,7 +374,8 @@ pub fn visible(v: i64, home: &Vec<String>, viewer: &Vec<String>) -> Bool {
 
 pub fn note_edge(p: &mut Program, viewer: usize, target: usize) {
     when(viewer != target and { viewer != NO } and { target != NO } and { not(is_prelude_path(mpath(p, viewer))) } and { not(is_prelude_path(mpath(p, target))) }) {
-        when(not(any_of(p.edges.len()) { k => let (a, b) = p.edges[k]; a == viewer and { b == target } })) { Vec::push(&mut p.edges, (viewer, target)) }
+        let ek = viewer * 1000000 + target;
+        when(not(HashMap::contains_key(&p.edges_set, &ek))) { HashMap::insert(&mut p.edges_set, ek, true); Vec::push(&mut p.edges, (viewer, target)) }
     }
 }
 
@@ -388,42 +383,25 @@ fn each_bound_named<F, e: EffectRow>(p: &Program, m: usize, name: &str, f: F) / 
 where F: Fn<(usize,), Output = (), Effects = {| e}>
 {
     if(p.modules[m].state == 2) {
-        let key = String::from(name);
-        when(HashMap::get(&p.modules[m].named, &key)) { v => for_n(v.len()) { k => f(v[k]) } }
+        when(HashMap::get(&p.modules[m].named, &name)) { v => for_n(v.len()) { k => f(v[k]) } }
     } else {
         for_n(p.modules[m].scope.len()) { k => when(bound_name(p, m, k).as_str() == name) { f(k) } }
     }
 }
 
-pub fn lookup_in(p: &Program, m: usize, space: i64, name: &str) -> usize {
-    let mut best = NO;
-    let mut rank = 99;
+fn resolve_bound(p: &Program, m: usize, space: i64, name: &str) -> (usize, usize) {
+    let (mut rank, mut first, mut other) = (99, NO, NO);
     each_bound_named(p, m, name) { idx =>
         let b = bound_at(p, m, idx);
-        when(space_of(p.decls[b.decl].kind) == space and { b.rank < rank }) { best = b.decl; rank = b.rank }
+        when(space_of(p.decls[b.decl].kind) == space) {
+            if(b.rank < rank) { rank = b.rank; first = b.decl; other = NO }
+            else when(b.rank == rank and { rank <= 1 } and { other == NO } and { p.decls[b.decl].global.as_str() != p.decls[first].global.as_str() }) { other = b.decl }
+        }
     };
-    best
+    (first, other)
 }
 
-pub fn clash(p: &Program, m: usize, space: i64, name: &str) -> Option<(usize, usize)> {
-    let mut best = 99;
-    each_bound_named(p, m, name) { idx =>
-        let b = bound_at(p, m, idx);
-        when(space_of(p.decls[b.decl].kind) == space and { b.rank < best }) { best = b.rank }
-    };
-    if(best > 1) { None } else {
-        let mut first = NO;
-        let mut other = NO;
-        each_bound_named(p, m, name) { idx =>
-            let b = bound_at(p, m, idx);
-            when(space_of(p.decls[b.decl].kind) == space and { b.rank == best }) {
-                if(first == NO) { first = b.decl }
-                else when(other == NO and { p.decls[b.decl].global.as_str() != p.decls[first].global.as_str() }) { other = b.decl }
-            }
-        };
-        if(other == NO) { None } else { Some((first, other)) }
-    }
-}
+pub fn lookup_in(p: &Program, m: usize, space: i64, name: &str) -> usize { resolve_bound(p, m, space, name).0 }
 
 fn push_bound(p: &mut Program, m: usize, name: String, decl: usize, shown: i64, rank: i64) {
     Vec::push(&mut p.modules[m].scope, Bound { name: name, decl: decl, shown: shown, rank: rank })
@@ -438,7 +416,7 @@ pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
         for_n(p.busy.len()) { k => chain.push_str(module_shown(p, p.busy[k]).as_str()); chain.push_str(" -> ") };
         chain.push_str(module_shown(p, m).as_str());
         let at = no_at(p.modules[m].file);
-        error(p, &at, 0, 0, String::from("modules use each other in a circle (") + chain.as_str() + "); which module uses which must have no cycle", P_RESOLVE);
+        error(p, &at, 0, 0, str_cat(("modules use each other in a circle (", chain.as_str(), "); which module uses which must have no cycle")), P_RESOLVE);
         false
     } else {
         p.modules[m].state = 1;
@@ -470,18 +448,20 @@ pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
             for_n(p.modules[0].own.len()) { k => let d = p.modules[0].own[k]; let name = clone(dname(p, d)); push_bound(p, m, name, d, V_PRIV, 2) }
         };
         when(not(is_library_path(&path)) and { not(is_prelude_path(&path)) } and { not(p.bare) }) {
-            let names = library_prelude();
-            for_n(names.len()) { k =>
-                let (name, lib) = names[k];
-                let lp = Vec::from_array([String::from("std"), String::from(lib)]);
-                when(unit_of(p, &lp)) { q =>
-                    let root = p.root;
-                    let seen = exported(p, root, q, name, &no_at(p.modules[m].file), 0, 0);
-                    for_n(seen.len()) { j =>
-                        let (bn, bd) = (clone(bound_name(p, q, seen[j])), bound_at(p, q, seen[j]).decl);
-                        push_bound(p, m, bn, bd, V_PRIV, 3)
+            when(not(p.prelude_ready)) {
+                p.prelude_ready = true;
+                let (names, root, at0) = (library_prelude(), p.root, no_at(p.modules[m].file));
+                for_n(names.len()) { k =>
+                    let (name, lib) = names[k];
+                    when(find_idx(p.modules.len()) { u => let mp = mpath(p, u); mp.len() == 2 and { mp[0].as_str() == "std" } and { mp[1].as_str() == lib } }) { q =>
+                        let seen = exported(p, root, q, name, &at0, 0, 0);
+                        for_n(seen.len()) { j => let (bn, bd) = (clone(bound_name(p, q, seen[j])), bound_at(p, q, seen[j]).decl); Vec::push(&mut p.prelude_bounds, (bn, bd)) }
                     }
                 }
+            };
+            for_n(p.prelude_bounds.len()) { k =>
+                let (bn, bd) = (clone(&p.prelude_bounds[k].0), p.prelude_bounds[k].1);
+                push_bound(p, m, bn, bd, V_PRIV, 3)
             }
         };
         let mut named: HashMap<String, Vec<usize>> = HashMap::new();
@@ -550,9 +530,9 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
         let (s0, e0) = (im.segs[0].start, im.segs[n - 1].end);
         if(im.glob) {
             match(module_at(p, m, &im.segs, n, true, &at, true)) {
-                None => error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "::*`: there is no module `" + written.as_str() + "`", P_RESOLVE),
+                None => error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "::*`: there is no module `", written.as_str(), "`")), P_RESOLVE),
                 Some(q) =>
-                    if(q == m) { error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "::*`: a module does not use itself", P_RESOLVE) } else {
+                    if(q == m) { error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "::*`: a module does not use itself")), P_RESOLVE) } else {
                         note_edge(p, m, q);
                         when(scope_asked(p, q, &at)) {
                             let (qpath, mp) = (copy_path(mpath(p, q)), copy_path(mpath(p, m)));
@@ -577,7 +557,7 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
             };
             when(n > 1) {
                 when(module_at(p, m, &im.segs, n - 1, true, &at, true)) { q =>
-                    if(q == m) { error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "`: a module does not use itself", P_RESOLVE); failed = true } else {
+                    if(q == m) { error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "`: a module does not use itself")), P_RESOLVE); failed = true } else {
                         note_edge(p, m, q);
                         let before = p.errors.len();
                         let seen = exported(p, m, q, name.as_str(), &at, im.segs[n - 1].start, im.segs[n - 1].end);
@@ -609,7 +589,7 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
                         let op = op_of(p, eff, name.as_str());
                         if(op == NO) {
                             failed = true;
-                            error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "`: the effect `" + effect.as_str() + "` has no operation `" + name.as_str() + "`", P_RESOLVE)
+                            error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "`: the effect `", effect.as_str(), "` has no operation `", name.as_str(), "`")), P_RESOLVE)
                         } else {
                             let h = p.decls[op].home;
                             note_edge(p, m, h);
@@ -620,11 +600,11 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
                 }
             };
             when(found.len() == 0 and { not(failed) }) {
-                if(n == 1) { error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "`: there is no module `" + written.as_str() + "`", P_RESOLVE) }
+                if(n == 1) { error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "`: there is no module `", written.as_str(), "`")), P_RESOLVE) }
                 else {
                     match(module_at(p, m, &im.segs, n - 1, true, &at, false)) {
-                        Some(q) => let msg = String::from("`use ") + written.as_str() + "`: " + show_path(mpath(p, q)).as_str() + " has no `" + name.as_str() + "`"; error(p, &at, s0, e0, msg, P_RESOLVE),
-                        None => error(p, &at, s0, e0, String::from("`use ") + written.as_str() + "`: there is no module `" + written_of_n(&im.segs, n - 1).as_str() + "`", P_RESOLVE)
+                        Some(q) => error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "`: ", show_path(mpath(p, q)).as_str(), " has no `", name.as_str(), "`")), P_RESOLVE),
+                        None => error(p, &at, s0, e0, str_cat(("`use ", written.as_str(), "`: there is no module `", written_of_n(&im.segs, n - 1).as_str(), "`")), P_RESOLVE)
                     }
                 }
             };
@@ -673,8 +653,7 @@ pub fn exported(p: &mut Program, viewer: usize, q: usize, name: &str, at: &At, s
             }
         };
         when(out.len() == 0 and { named > 0 }) {
-            let msg = String::from("`") + name + "` is private to " + show_path(mpath(p, q)).as_str() + ": only what is `pub` can be named from outside";
-            error(p, at, start, end, msg, P_RESOLVE)
+            error(p, at, start, end, str_cat(("`", name, "` is private to ", show_path(mpath(p, q)).as_str(), ": only what is `pub` can be named from outside")), P_RESOLVE)
         }
     };
     out
@@ -684,10 +663,8 @@ fn enter(p: &mut Program, viewer: usize, target: usize, at: &At, start: usize, e
     when(p.modules[target].hidden) {
         let mut parent = copy_path(mpath(p, target));
         Vec::pop(&mut parent);
-        let ok = same_path(mpath(p, viewer), &parent) or { is_prefix(mpath(p, target), mpath(p, viewer)) };
-        when(not(ok)) {
-            let msg = show_path(mpath(p, viewer)) + " cannot name " + show_path(mpath(p, target)).as_str() + ", which is private to " + show_path(&parent).as_str() + ": only a `pub mod` can be named from outside the module it is written in";
-            error(p, at, start, end, msg, P_RESOLVE)
+        when(not(same_path(mpath(p, viewer), &parent) or { is_prefix(mpath(p, target), mpath(p, viewer)) })) {
+            error(p, at, start, end, str_cat((show_path(mpath(p, viewer)).as_str(), " cannot name ", show_path(mpath(p, target)).as_str(), ", which is private to ", show_path(&parent).as_str(), ": only a `pub mod` can be named from outside the module it is written in")), P_RESOLVE)
         }
     }
 }
@@ -767,8 +744,7 @@ pub fn named_in_module(p: &mut Program, here: usize, m: usize, name: &str, at: &
 
 pub fn check_sealed(p: &mut Program, here: usize, written: &str, d: usize, at: &At, start: usize, end: usize) {
     when(p.decls[d].kind == K_CTOR and { p.decls[d].home != here } and { p.decls[d].sealed }) {
-        let msg = String::from("`") + written + "` has private fields: only " + show_path(mpath(p, p.decls[d].home)).as_str() + " can build one or take one apart";
-        error(p, at, start, end, msg, P_RESOLVE)
+        error(p, at, start, end, str_cat(("`", written, "` has private fields: only ", show_path(mpath(p, p.decls[d].home)).as_str(), " can build one or take one apart")), P_RESOLVE)
     }
 }
 
@@ -777,18 +753,14 @@ pub fn prelude_not_in(p: &mut Program, here: usize, space: i64, name: &str, at: 
     if(p.bare and { not(library) }) {
         let own = mown(p, 0);
         let found = any_of(own.len()) { k => space_of(p.decls[own[k]].kind) == space and { p.decls[own[k]].name.as_str() == name } };
-        when(found) { error(p, at, start, end, String::from("unknown name `") + name + "`: the prelude is not brought in here (`use prelude::" + name + ";`)", P_RESOLVE) };
+        when(found) { error(p, at, start, end, str_cat(("unknown name `", name, "`: the prelude is not brought in here (`use prelude::", name, ";`)")), P_RESOLVE) };
         found
     } else { false }
 }
 
 // ---------------------------------------------------------------- resolution
 
-pub const R_FOUND: i64 = 0;
-pub const R_NONE: i64 = 1;
-pub const R_MEMBER: i64 = 2;
-pub const R_ERROR: i64 = 3;
-
+pub const R_FOUND: i64 = 0; pub const R_NONE: i64 = 1; pub const R_MEMBER: i64 = 2; pub const R_ERROR: i64 = 3;
 pub struct Meaning { pub decls: Vec<usize>, pub how: i64, pub qual: usize }
 
 fn meaning(n: usize) -> Meaning { Meaning { decls: Vec::filled(n, NO), how: R_NONE, qual: NO } }
@@ -800,101 +772,75 @@ fn is_owner_kind(kd: i64) -> Bool { kd == K_TYPE or { kd == K_EFFECT } or { kd =
 fn no_member_err(p: &mut Program, m: usize, name: &str, nfound: usize, at: &At, s: usize, e: usize) {
     let already_priv = nfound == 0 and { p.errors.len() > 0 } and { p.errors[p.errors.len() - 1].start == s }
         and { p.errors[p.errors.len() - 1].message.as_str().contains("is private to") };
-    when(not(already_priv)) { let msg = show_path(mpath(p, m)) + " has no `" + name + "`"; error(p, at, s, e, msg, P_RESOLVE) }
+    when(not(already_priv)) { error(p, at, s, e, str_cat((show_path(mpath(p, m)).as_str(), " has no `", name, "`")), P_RESOLVE) }
 }
 
 fn resolve_in_mod(p: &mut Program, here: usize, m: usize, space: i64, name: &str, at: &At, s: usize, e: usize, seal: Bool, out: &mut Meaning) {
     let found = named_in_module(p, here, m, name, at, s, e);
     let d = first_in_space(p, &found, space);
     if(d != NO) {
-        let home = p.decls[d].home;
-        note_edge(p, here, home);
+        let home = p.decls[d].home; note_edge(p, here, home);
         when(seal) { check_sealed(p, here, name, d, at, s, e) };
-        let last = out.decls.len() - 1;
-        out.decls[last] = d;
-        out.how = R_FOUND
-    } else {
+        let last = out.decls.len() - 1; out.decls[last] = d; out.how = R_FOUND
+    } else { out.how = R_ERROR; no_member_err(p, m, name, found.len(), at, s, e) }
+}
+
+fn resolve_one(p: &mut Program, here: usize, space: i64, name: &str, at: &At, s: usize, e: usize, is_val: Bool, out: &mut Meaning) {
+    let (a, b) = resolve_bound(p, here, space, name);
+    if(b != NO) {
         out.how = R_ERROR;
-        no_member_err(p, m, name, found.len(), at, s, e)
-    }
+        if(is_val and { p.decls[a].kind == K_METHOD } and { p.decls[b].kind == K_METHOD }) {
+            let (ta, tb) = (trait_name(p, a), trait_name(p, b));
+            error(p, at, s, e, str_cat((("`", name, "` is a function of more than one trait here, `", ta.as_str(), "` and `", tb.as_str(), "`: say which, `"), (ta.as_str(), "::", name, "(..)` or `<T as ", tb.as_str(), ">::", name, "(..)`, or call it on a value, `x.", name, "(..)`"))), P_RESOLVE)
+        } else { error(p, at, s, e, str_cat(("`", name, "` is two things here, `", p.decls[a].global.as_str(), "` and `", p.decls[b].global.as_str(), "`: say which with its module")), P_RESOLVE) }
+    } else if(a != NO) {
+        let home = p.decls[a].home; note_edge(p, here, home);
+        when(is_val) { check_sealed(p, here, name, a, at, s, e) };
+        out.decls[0] = a; out.how = R_FOUND
+    } else if(is_val) {
+        let shared = ctors_by_last(p, here, name);
+        if(shared.len() > 0) {
+            let mut ways = String::new();
+            for_n(shared.len()) { k => when(k > 0) { ways.push_str(" or ") }; push_parts(&mut ways, ("`", p.decls[shared[k]].name.as_str(), "`")) };
+            out.how = R_ERROR; error(p, at, s, e, str_cat(("`", name, "` is a constructor of more than one type here: write ", ways.as_str())), P_RESOLVE)
+        } else when(prelude_not_in(p, here, space, name, at, s, e)) { out.how = R_ERROR }
+    } else when(prelude_not_in(p, here, space, name, at, s, e)) { out.how = R_ERROR }
 }
 
 pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> Meaning {
-    let n = segs.len();
-    let mut out = meaning(n);
-    let name = clone(&segs[n - 1].text);
+    let (n, mut out, name) = (segs.len(), meaning(segs.len()), clone(&segs[segs.len() - 1].text));
     let (ns, ne) = (segs[n - 1].start, segs[n - 1].end);
-    if(n == 1) {
-        match(clash(p, here, S_VALUE, name.as_str())) {
-            Some((a, b)) =>
-                out.how = R_ERROR;
-                if(p.decls[a].kind == K_METHOD and { p.decls[b].kind == K_METHOD }) {
-                    let (ta, tb) = (trait_name(p, a), trait_name(p, b));
-                    error(p, at, ns, ne, String::from("`") + name.as_str() + "` is a function of more than one trait here, `" + ta.as_str() + "` and `" + tb.as_str()
-                        + "`: say which, `" + ta.as_str() + "::" + name.as_str() + "(..)` or `<T as " + tb.as_str() + ">::" + name.as_str() + "(..)`, or call it on a value, `x." + name.as_str() + "(..)`", P_RESOLVE)
-                } else {
-                    let msg = String::from("`") + name.as_str() + "` is two things here, `" + p.decls[a].global.as_str() + "` and `" + p.decls[b].global.as_str() + "`: say which with its module";
-                    error(p, at, ns, ne, msg, P_RESOLVE)
-                },
-            None =>
-                let d = lookup_in(p, here, S_VALUE, name.as_str());
-                if(d != NO) {
-                    let home = p.decls[d].home;
-                    note_edge(p, here, home);
-                    check_sealed(p, here, name.as_str(), d, at, ns, ne);
-                    out.decls[0] = d; out.how = R_FOUND
-                } else {
-                    let shared = ctors_by_last(p, here, name.as_str());
-                    if(shared.len() > 0) {
-                        let mut ways = String::new();
-                        for_n(shared.len()) { k => when(k > 0) { ways.push_str(" or ") }; ways.push_str("`"); ways.push_str(p.decls[shared[k]].name.as_str()); ways.push_str("`") };
-                        out.how = R_ERROR;
-                        error(p, at, ns, ne, String::from("`") + name.as_str() + "` is a constructor of more than one type here: write " + ways.as_str(), P_RESOLVE)
-                    } else when(prelude_not_in(p, here, S_VALUE, name.as_str(), at, ns, ne)) { out.how = R_ERROR }
-                }
-        }
-    } else {
+    if(n == 1) { resolve_one(p, here, S_VALUE, name.as_str(), at, ns, ne, true, &mut out) }
+    else {
         match(module_at(p, here, segs, n - 1, false, at, true)) {
             Some(m) => resolve_in_mod(p, here, m, S_VALUE, name.as_str(), at, ns, ne, true, &mut out),
             None =>
-                let last = clone(&segs[n - 2].text);
-                let (ls, le) = (segs[n - 2].start, segs[n - 2].end);
+                let (last, ls, le) = (clone(&segs[n - 2].text), segs[n - 2].start, segs[n - 2].end);
                 let owner = if(n == 2) {
                     let mut o = NO;
-                    each_bound_named(p, here, last.as_str()) { idx =>
-                        let d = bound_at(p, here, idx).decl;
-                        when(o == NO and { is_owner_kind(p.decls[d].kind) }) { o = d }
-                    };
-                    o
+                    each_bound_named(p, here, last.as_str()) { idx => let d = bound_at(p, here, idx).decl; when(o == NO and { is_owner_kind(p.decls[d].kind) }) { o = d } }; o
                 } else {
                     match(module_at(p, here, segs, n - 2, false, at, true)) {
                         Some(m) =>
                             let found = named_in_module(p, here, m, last.as_str(), at, ls, le);
                             let o = match(find_idx(found.len()) { k => is_owner_kind(p.decls[found[k]].kind) }) { Some(k) => found[k], None => NO };
-                            when(o == NO) { out.how = R_ERROR; let msg = show_path(mpath(p, m)) + " has no `" + last.as_str() + "`"; error(p, at, ls, le, msg, P_RESOLVE) };
-                            o,
+                            when(o == NO) { out.how = R_ERROR; error(p, at, ls, le, str_cat((show_path(mpath(p, m)).as_str(), " has no `", last.as_str(), "`")), P_RESOLVE) }; o,
                         None =>
                             out.how = R_ERROR;
-                            let q = written_of_n(segs, n - 1);
-                            error(p, at, segs[0].start, segs[n - 2].end, String::from("`") + q.as_str() + "::" + name.as_str() + "`: there is no module `" + written_of_n(segs, n - 2).as_str() + "`", P_RESOLVE);
-                            NO
+                            error(p, at, segs[0].start, segs[n - 2].end, str_cat(("`", written_of_n(segs, n - 1).as_str(), "::", name.as_str(), "`: there is no module `", written_of_n(segs, n - 2).as_str(), "`")), P_RESOLVE); NO
                     }
                 };
                 when(owner != NO) {
-                    let ohome = p.decls[owner].home;
-                    note_edge(p, here, ohome);
-                    out.decls[n - 2] = owner;
-                    let own_name = clone(&last) + "::" + name.as_str();
+                    let ohome = p.decls[owner].home; note_edge(p, here, ohome); out.decls[n - 2] = owner;
+                    let own_name = str_cat((last.as_str(), "::", name.as_str()));
                     let inherent = own_value(p, ohome, own_name.as_str());
                     if(inherent != NO) {
                         when(not(ohome == here or { visible(p.decls[inherent].vis, mpath(p, ohome), mpath(p, here)) })) {
-                            let msg = String::from("`") + own_name.as_str() + "` is private to " + show_path(mpath(p, ohome)).as_str() + ": only what is `pub` can be named from outside";
-                            error(p, at, ns, ne, msg, P_RESOLVE)
+                            error(p, at, ns, ne, str_cat(("`", own_name.as_str(), "` is private to ", show_path(mpath(p, ohome)).as_str(), ": only what is `pub` can be named from outside")), P_RESOLVE)
                         };
                         out.decls[n - 1] = inherent; out.how = R_FOUND
                     } else {
-                        let member = member_of(p, ohome, owner, last.as_str(), name.as_str());
-                        out.qual = owner;
+                        let member = member_of(p, ohome, owner, last.as_str(), name.as_str()); out.qual = owner;
                         if(member != NO) { check_sealed(p, here, name.as_str(), member, at, ns, ne); out.decls[n - 1] = member; out.how = R_FOUND }
                         else { out.how = R_MEMBER }
                     }
@@ -910,10 +856,7 @@ pub fn own_value(p: &Program, m: usize, name: &str) -> usize {
 }
 
 fn member_of(p: &Program, m: usize, owner: usize, last: &str, name: &str) -> usize {
-    let shared = String::from(last) + "::" + name;
-    let own = mown(p, m);
-    let mut first = NO;
-    let mut mine = NO;
+    let (shared, own, mut first, mut mine) = (str_cat((last, "::", name)), mown(p, m), NO, NO);
     for_n(own.len()) { k =>
         let d = own[k];
         when(p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE }) {
@@ -924,42 +867,21 @@ fn member_of(p: &Program, m: usize, owner: usize, last: &str, name: &str) -> usi
     if(mine != NO) { mine } else { first }
 }
 
-fn trait_name(p: &Program, d: usize) -> String {
-    let t = p.decls[d].owner;
-    if(t == NO) { clone(dglobal(p, d)) } else { clone(dname(p, t)) }
-}
+fn trait_name(p: &Program, d: usize) -> String { let t = p.decls[d].owner; if(t == NO) { clone(dglobal(p, d)) } else { clone(dname(p, t)) } }
 
 fn ctors_by_last(p: &Program, m: usize, name: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let scope = mscope(p, m);
-    for_n(scope.len()) { k =>
-        let d = scope[k].decl;
-        when(p.decls[d].kind == K_CTOR and { p.decls[d].own_name.as_str() == name } and { scope[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) }
-    };
+    let (mut out, scope) = (Vec::new(), mscope(p, m));
+    for_n(scope.len()) { k => let d = scope[k].decl; when(p.decls[d].kind == K_CTOR and { p.decls[d].own_name.as_str() == name } and { scope[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } };
     out
 }
 
 pub fn resolve_named(p: &mut Program, here: usize, space: i64, segs: &Vec<Seg>, at: &At) -> Meaning {
-    let n = segs.len();
-    let mut out = meaning(n);
-    let last = clone(&segs[n - 1].text);
+    let (n, mut out, last) = (segs.len(), meaning(segs.len()), clone(&segs[segs.len() - 1].text));
     let (ls, le) = (segs[n - 1].start, segs[n - 1].end);
-    if(n == 1) {
-        match(clash(p, here, space, last.as_str())) {
-            Some((a, b)) =>
-                out.how = R_ERROR;
-                let msg = String::from("`") + last.as_str() + "` is two things here, `" + p.decls[a].global.as_str() + "` and `" + p.decls[b].global.as_str() + "`: say which with its module";
-                error(p, at, ls, le, msg, P_RESOLVE),
-            None =>
-                let d = lookup_in(p, here, space, last.as_str());
-                if(d != NO) { let home = p.decls[d].home; note_edge(p, here, home); out.decls[0] = d; out.how = R_FOUND }
-                else when(prelude_not_in(p, here, space, last.as_str(), at, ls, le)) { out.how = R_ERROR }
-        }
-    } else {
+    if(n == 1) { resolve_one(p, here, space, last.as_str(), at, ls, le, false, &mut out) }
+    else {
         match(module_at(p, here, segs, n - 1, false, at, true)) {
-            None =>
-                out.how = R_ERROR;
-                error(p, at, segs[0].start, le, String::from("`") + written_of(segs).as_str() + "`: there is no module `" + written_of_n(segs, n - 1).as_str() + "`", P_RESOLVE),
+            None => out.how = R_ERROR; error(p, at, segs[0].start, le, str_cat(("`", written_of(segs).as_str(), "`: there is no module `", written_of_n(segs, n - 1).as_str(), "`")), P_RESOLVE),
             Some(m) => resolve_in_mod(p, here, m, space, last.as_str(), at, ls, le, false, &mut out)
         }
     };
@@ -990,7 +912,7 @@ pub fn find_cycle(p: &Program) -> Option<String> {
         Some(cycle) =>
             let mut chain = String::new();
             for_n(cycle.len()) { k => when(k > 0) { chain.push_str(" -> ") }; chain.push_str(module_shown(p, cycle[k]).as_str()) };
-            Some(String::from("modules use each other in a circle (") + chain.as_str() + "); which module uses which must have no cycle")
+            Some(str_cat(("modules use each other in a circle (", chain.as_str(), "); which module uses which must have no cycle")))
     }
 }
 

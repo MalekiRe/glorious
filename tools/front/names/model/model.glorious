@@ -82,7 +82,8 @@ pub struct NameError {
 pub struct Program {
     pub files: Vec<File>, pub modules: Vec<Module>, pub decls: Vec<Decl>, pub refs: Vec<Ref>,
     pub locals: Vec<Local>, pub errors: Vec<NameError>, pub oracle: Vec<(usize, usize)>,
-    pub bare: Bool, pub busy: Vec<usize>, pub edges: Vec<(usize, usize)>,
+    pub bare: Bool, pub busy: Vec<usize>, pub edges: Vec<(usize, usize)>, pub edges_set: HashMap<usize, Bool>,
+    pub prelude_bounds: Vec<(String, usize)>, pub prelude_ready: Bool,
     pub by_global: HashMap<String, usize>, pub calls: Vec<(usize, usize)>, pub root: usize
 }
 
@@ -112,7 +113,8 @@ where F: Fn<(&mut Program, usize), Output = (), Effects = {| e}>
 pub fn new_program() -> Program {
     Program {
         files: Vec::new(), modules: Vec::new(), decls: Vec::new(), refs: Vec::new(), locals: Vec::new(),
-        errors: Vec::new(), oracle: Vec::new(), bare: false, busy: Vec::new(), edges: Vec::new(),
+        errors: Vec::new(), oracle: Vec::new(), bare: false, busy: Vec::new(), edges: Vec::new(), edges_set: HashMap::new(),
+        prelude_bounds: Vec::new(), prelude_ready: false,
         by_global: HashMap::new(), calls: Vec::new(), root: NO
     }
 }
@@ -126,7 +128,7 @@ pub fn key_of(path: &Vec<String>) -> String {
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
     else if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
-    else { String::from("module `") + key_of(path).as_str() + "`" }
+    else { str_cat(("module `", key_of(path).as_str(), "`")) }
 }
 
 pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
@@ -151,10 +153,9 @@ pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
     when(e.stmt != NO) {
         let (line, col) = place_of(p, e.stmt_file, e.stmt);
-        out.push_str(line.to_string().as_str()); out.push_str(":"); out.push_str(col.to_string().as_str()); out.push_str(": ")
+        push_parts(&mut out, (line, ":", col, ": "))
     };
-    out.push_str(e.within.as_str());
-    out.push_str(e.message.as_str());
+    push_parts(&mut out, (e.within.as_str(), e.message.as_str()));
     out
 }
 
