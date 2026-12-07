@@ -3,7 +3,7 @@
 use std::vec::{Vec};
 use crate::front::lex::{Token, lex, is_trivia, digit_of, scan_digits};
 use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::tree::{Kind, Node, Diag, Tree, is_expr, each_child, find_child};
+use crate::front::syntax::tree::{Kind, Node, Diag, Tree, is_expr, each_child, find_child, each_own_tok};
 
 struct Raw { kind: Kind, start: usize, end: usize, first: usize }
 impl Use<[0, *]> for Raw {}
@@ -1930,10 +1930,11 @@ fn hoist(t: &Tree, n: usize, seen: Bool) -> (Bool, Bool) {
     } else if(k == Kind::TupleExpr) { hoist_all(t, n, seen) }
     else if(k == Kind::BorrowExpr) {
         if(Tree::nth_child(t, n, 0)) { c =>
-            let op = Tree::own_tokens(t, n);
-            let first = if(op.len() > 0) { Tree::token_text(t, op[0]) } else { "&" };
-            let mutable = op.len() > 1 and { Tree::token_text(t, op[1]) == "mut" };
-            let star = (op.len() > 1 and { Tree::token_text(t, op[op.len() - 1]) == "*" }) or { first.starts_with("&*") };
+            let (mut cnt, mut t0, mut t1, mut last) = (0, 0, 0, 0);
+            each_own_tok(t, n) { ti => if(cnt == 0) { t0 = ti } else when(cnt == 1) { t1 = ti }; last = ti; cnt = cnt + 1 };
+            let first = if(cnt > 0) { Tree::token_text(t, t0) } else { "&" };
+            let mutable = cnt > 1 and { Tree::token_text(t, t1) == "mut" };
+            let star = (cnt > 1 and { Tree::token_text(t, last) == "*" }) or { first.starts_with("&*") };
             if(star) { let (s2, b2) = hoist(t, c, seen); (s2 or { first.len() > 2 }, b2) }
             else if(first == "&&") { (true, borrowed(t, c, seen, mutable).1) }
             else { borrowed(t, c, seen, mutable) }
@@ -1961,11 +1962,9 @@ fn fn_expr_typed(t: &Tree, n: usize) -> Bool {
     } else { false }
 }
 fn whole_literal(t: &Tree, n: usize) -> Bool {
-    let own = Tree::own_tokens(t, n);
-    own.len() > 0 and {
-        let tok = t.tokens[own[own.len() - 1]];
-        tok.kind == TokenKind::Int and { number_digits_end(t.text.as_bytes(), tok.start, tok.end) == tok.end }
-    }
+    let (mut has, mut last) = (false, 0);
+    each_own_tok(t, n) { ti => has = true; last = ti };
+    has and { let tok = t.tokens[last]; tok.kind == TokenKind::Int and { number_digits_end(t.text.as_bytes(), tok.start, tok.end) == tok.end } }
 }
 
 // `&e` or `&mut e` of the operand `o`.
