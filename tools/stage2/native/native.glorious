@@ -530,6 +530,7 @@ fn store_addr_ssa(s: &mut St, p: &Program, slot: IrVal, l: Laid, a: IrVal) {
 }
 fn wrong(s: &mut St) { rt_void0(s, RT_WRONG); emit_unreach(s) }
 fn check(s: &mut St, cond: IrVal) { let (ok, bad) = (new_bb(s), new_bb(s)); emit_cbr(s, cond, ok, bad); set_bb(s, bad); wrong(s); set_bb(s, ok) }
+fn check_not(s: &mut St, bad_cond: IrVal) { let (ok, bad) = (new_bb(s), new_bb(s)); emit_cbr(s, bad_cond, bad, ok); set_bb(s, bad); wrong(s); set_bb(s, ok) }
 fn load_tag(s: &mut St, q: IrVal, n: usize) -> IrVal { emit_v(s, IrInst::Load(IrTy::I8, q, 1, if(0 < n and { n < 256 }) { n } else { 0 })) }
 
 // ---------------------------------------------------------------- a clause's frame
@@ -875,8 +876,8 @@ fn ov_ret_ty(t: IrTy) -> IrTy {
 }
 fn checked_op(s: &mut St, op: usize, t: IrTy, a: IrVal, b: IrVal) -> IrVal {
     let r = rt_v2(s, rt_ov_id(op, width_of(t) / 8), ov_ret_ty(t), t, t, a, b);
-    let (v, o, tr) = (extract_val(s, r, 0), extract_val(s, r, 1), b_bool(s, true));
-    let ok = bin_op(s, BIN_XOR, o, tr); check(s, ok); v
+    let (v, o) = (extract_val(s, r, 0), extract_val(s, r, 1));
+    check_not(s, o); v
 }
 
 fn bool_of(s: &mut St, c: IrVal, ty: IrTy) -> IrVal { cast_op(s, CAST_ZEXT, c, ty) }
@@ -923,8 +924,10 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (IrVal, IrTy
                     let r0 = bin_op(s, if(signed) { BIN_ASHR } else { BIN_LSHR }, a, sh);
                     (if(signed) { r0 } else { select_v(s, big, z, r0) }, t),
                 IntOp::Below =>
-                    when(signed) { let z = b_null(s, t); let c = cmp_op(s, ICMP_SGE, a, z); check(s, c) };
-                    let c = cmp_op(s, if(signed) { ICMP_SLT } else { ICMP_ULT }, a, b); check(s, c); (a, t)
+                    if(signed) {
+                        let z = b_null(s, t); let c1 = cmp_op(s, ICMP_SGE, a, z);
+                        let c2 = cmp_op(s, ICMP_SLT, a, b); let c = bin_op(s, BIN_AND, c1, c2); check(s, c); (a, t)
+                    } else { let c = cmp_op(s, ICMP_ULT, a, b); check(s, c); (a, t) }
             },
         Prim::Conv(src, dst) =>
             if(args.len != 1) { fail(s, String::from("`as` of other than one")); (b_i64(s, 0i64), IrTy::I64) } else {
@@ -975,9 +978,9 @@ fn div_rem(s: &mut St, t: IrTy, signed: Bool, div: Bool, a: IrVal, b: IrVal) -> 
         let q = bin_op(s, if(div) { BIN_SDIV } else { BIN_SREM }, a, safe);
         if(not(div)) { (select_v(s, m1, z, q), t) } else {
             let o = rt_v2(s, rt_ov_id(1, width_of(t) / 8), ov_ret_ty(t), t, t, z, a);
-            let (neg, over, tr) = (extract_val(s, o, 0), extract_val(s, o, 1), b_bool(s, true));
+            let (neg, over) = (extract_val(s, o, 0), extract_val(s, o, 1));
             let bad = bin_op(s, BIN_AND, m1, over);
-            let fine = bin_op(s, BIN_XOR, bad, tr); check(s, fine);
+            check_not(s, bad);
             (select_v(s, m1, neg, q), t)
         }
     }
@@ -1271,7 +1274,7 @@ fn nat_elems_of(s: &mut St, p: &Program, g: &Prog, l: usize, size: usize) -> (us
 fn elem_at(s: &mut St, p: &Program, f: &Frame, base: IrVal, n: usize, stride: usize, i: Atom) -> IrVal {
     let j = int_atom(s, p, f, i, IrTy::I64);
     let cn = b_i64(s, n as i64); let c = cmp_op(s, ICMP_ULT, j, cn); check(s, c);
-    let cs = b_i64(s, stride as i64); let off = bin_op(s, BIN_MUL, j, cs); gep_i8(s, true, base, off)
+    let cs = b_i64(s, stride as i64); let off = emit_v(s, IrInst::BinOp(BIN_MUL, 3, j, cs)); gep_i8(s, true, base, off)
 }
 
 fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: Span, q: IrVal, l: Laid) {
@@ -1285,9 +1288,9 @@ fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: Span, 
             let (phi_id, phi_pos, iv) = begin_phi(s, top);
             let cn = b_i64(s, n as i64); let c = cmp_op(s, ICMP_ULT, iv, cn); emit_cbr(s, c, body, done);
             set_bb(s, body);
-            let cs = b_i64(s, stride as i64); let off = bin_op(s, BIN_MUL, iv, cs);
+            let cs = b_i64(s, stride as i64); let off = emit_v(s, IrInst::BinOp(BIN_MUL, 3, iv, cs));
             let a = gep_i8(s, true, q, off); put_field(s, p, f, a, el, a0);
-            let c1 = b_i64(s, 1i64); let next = bin_op(s, BIN_ADD, iv, c1);
+            let c1 = b_i64(s, 1i64); let next = emit_v(s, IrInst::BinOp(BIN_ADD, 3, iv, c1));
             let (body_end, z) = (s.f.cur_bb, b_i64(s, 0i64));
             emit_br(s, top); end_phi(s, top, phi_id, phi_pos, IrTy::I64, z, pre, next, body_end); set_bb(s, done)
         }
