@@ -171,6 +171,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
                 _ => par_jobs
             }
         };
+        let run_tag = hex_i64(t2);
         let hashes = hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards);
         let mut obj_files: Vec<String> = Vec::new();
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
@@ -185,7 +186,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
             } else when(not(HashMap::contains_key(&miss_seen, &h))) {
                 HashMap::insert(&mut miss_seen, clone(&h), true);
                 let sz = bc.len();
-                let bc_path = clone(&cache_root) + "/" + h.as_str() + ".bc";
+                let bc_path = clone(&cache_root) + "/" + h.as_str() + "." + run_tag.as_str() + ".bc";
                 match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write shard .bc"))) };
                 let mut at = miss_list.len();
                 while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
@@ -198,9 +199,9 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
         when(miss_count > 0) {
             let lto_c = if(use_thin_lto) { " -flto=thin" } else { "" };
-            let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_root.as_str()
+            let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_root.as_str() + "\"; t=\"" + run_tag.as_str()
                 + "\"; clang -c " + opt_flag.as_str() + lto_c
-                + " -Wno-override-module \"$d/$h.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.bc\"";
+                + " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"";
             let mut x_args: Vec<String> = Vec::new();
             Vec::push(&mut x_args, String::from("-P"));
             Vec::push(&mut x_args, jobs.to_string());
