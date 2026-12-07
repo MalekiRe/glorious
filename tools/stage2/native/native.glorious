@@ -22,7 +22,7 @@ fn empty_refs() -> IrRefs { IrRefs { f: Vec::new(), desc: Vec::new(), stat: Vec:
 
 struct FnBlock {
     is_fn: Bool, id: usize, name: String, shard_key: String, comment: String,
-    proto: String, hdr_tail: String, body: Vec<String>,
+    proto: String, hdr_tail: String, body: String, n_lines: usize,
     is_internal: Bool, pin0: Bool, has_prefix: Bool, refs: IrRefs
 }
 
@@ -47,22 +47,22 @@ struct MadeTxn { descs: usize, extra_fns: usize, extra_globals: usize, cdecls: u
 impl Use<[1, 1]> for MadeTxn {}
 
 struct FnSt {
-    lines: Vec<String>, fresh: usize, entry: Vec<String>, unwind_to: String,
+    lines: String, fresh: usize, entry: String, unwind_to: String,
     self_fi: usize, self_slots: Vec<String>, self_lays: Span,
     self_cap_slots: Vec<String>, self_cap_fields: Vec<(usize, Laid)>,
     looped: Bool, statics: Vec<HandlerFrame>,
     stack_envs: HashMap<String, Bool>, heap_envs: HashMap<String, Bool>, consumed_slot: Bool,
     deferred_stores: HashMap<String, Vec<(usize, String, String)>>, slot_deps: HashMap<String, Vec<String>>,
-    had_deferred: Bool, had_tail_call: Bool,
+    patches: Vec<(usize, String, String)>, had_tail_call: Bool,
     reuse: Vec<(usize, usize, String, usize)>, reusing: Bool, reuse_gone: HashMap<usize, Bool>,
     local_labels: Vec<(String, String, Laid)>, cap_labels: HashMap<String, Vec<(usize, usize)>>
 }
 
 fn new_fn_st() -> FnSt {
-    FnSt { lines: Vec::new(), fresh: 0, entry: Vec::new(), unwind_to: String::from("unwind"),
+    FnSt { lines: String::with_capacity(512), fresh: 0, entry: String::new(), unwind_to: String::from("unwind"),
            self_fi: NO, self_slots: Vec::new(), self_lays: empty(), self_cap_slots: Vec::new(), self_cap_fields: Vec::new(),
            looped: false, statics: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
-           deferred_stores: HashMap::new(), slot_deps: HashMap::new(), had_deferred: false, had_tail_call: false,
+           deferred_stores: HashMap::new(), slot_deps: HashMap::new(), patches: Vec::new(), had_tail_call: false,
            reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), local_labels: Vec::new(), cap_labels: HashMap::new() }
 }
 
@@ -93,14 +93,13 @@ fn fail(s: &mut St, why: String) { when(s.err.is_empty()) { s.err = why } }
 fn unsupported(s: &mut St, what: &str) { fail(s, ir_fmt(("not built natively yet: ", what))) }
 fn unsupported_ir<P: WritePart>(s: &mut St, parts: P) { fail(s, str_cat(("not built natively yet: ", parts))) }
 
-fn ir_cap<P: WritePart>(cap: usize, parts: P) -> String { fmt_cap(cap, parts) }
 fn ir_fmt<P: WritePart>(parts: P) -> String { str_cat(parts) }
 fn ir_push<P: WritePart>(out: &mut Vec<String>, parts: P) { Vec::push(out, str_cat(parts)) }
-fn ir<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, fmt_cap(64, ("  ", parts))) }
-fn ir_bind_f<P: WritePart>(s: &mut St, pre: &str, parts: P) -> String { let x = fresh(s, pre); Vec::push(&mut s.f.lines, fmt_cap(64, ("  ", &x, " = ", parts))); x }
+fn ir<P: WritePart>(s: &mut St, parts: P) { push_parts(&mut s.f.lines, ("  ", parts, "\n")) }
+fn ir_bind_f<P: WritePart>(s: &mut St, pre: &str, parts: P) -> String { let x = fresh(s, pre); push_parts(&mut s.f.lines, ("  ", &x, " = ", parts, "\n")); x }
 fn ir_bind<P: WritePart>(s: &mut St, parts: P) -> String { ir_bind_f(s, "t", parts) }
-fn ir_entry<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.entry, fmt_cap(64, ("  ", parts))) }
-fn ir_label<P: WritePart>(s: &mut St, parts: P) { Vec::push(&mut s.f.lines, fmt_cap(24, (parts, ":"))) }
+fn ir_entry<P: WritePart>(s: &mut St, parts: P) { push_parts(&mut s.f.entry, ("  ", parts, "\n")) }
+fn ir_label<P: WritePart>(s: &mut St, parts: P) { push_parts(&mut s.f.lines, (parts, ":\n")) }
 fn ir_br<P: WritePart>(s: &mut St, parts: P) { ir(s, ("br label %", parts)) }
 
 fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
@@ -182,18 +181,20 @@ where FC: Fn<(&mut St, usize), Output = ()>, FD: Fn<(&mut St, &str), Output = ()
 
 fn vec1<T>(a: T) -> Vec<T> { let mut v: Vec<T> = Vec::with_capacity(1); Vec::push(&mut v, a); v }
 fn copy_vec<T: Use<[0, *]>>(v: &Vec<T>) -> Vec<T> { let mut o = Vec::with_capacity(v.len()); for_n(v.len()) { k => Vec::push(&mut o, v[k]) }; o }
-fn copy_strs(v: &Vec<String>) -> Vec<String> { let mut o = Vec::with_capacity(v.len()); for_n(v.len()) { k => Vec::push(&mut o, clone(&v[k])) }; o }
-fn push_lines(out: &mut Vec<String>, text: &str) {
-    let b = text.as_bytes();
-    let mut start: usize = 0;
-    for_n(b.len()) { i => when(int(b[i]) == 10) { Vec::push(out, String::from(text.slice(start, i))); start = i + 1 } };
-    Vec::push(out, String::from(text.slice(start, b.len())))
+fn push_lines(out: &mut String, text: &str) { out.push_str(text); out.push('\n') }
+fn for_lines<F>(text: &str, body: F) where F: Fn<(&str,), Output = ()> {
+    let (b, mut s, mut i) = (text.as_bytes(), 0, 0);
+    while({ i < b.len() }) {
+        when(b[i] == 10u8) { body(text.slice(s, i)); s = i + 1 };
+        i = i + 1
+    };
+    when(s < b.len()) { body(text.slice(s, b.len())) }
 }
 fn call_rt_i64<P: WritePart>(s: &mut St, p: &Program, q: &str, l: Laid, parts: P) { let r = ir_bind(s, parts); store_int(s, p, q, l.lay, r.as_str(), "i64") }
 fn sig_params(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.params), None => Vec::new() } }
 fn sig_caps(p: &Program, f: usize) -> Vec<Laid> { match(sig_of(p, f)) { Some(sg) => laids_vec(p, sg.caps), None => Vec::new() } }
-fn mk_block(name: String, proto: String, hdr_tail: String, body: Vec<String>) -> FnBlock {
-    FnBlock { is_fn: false, id: 0, name: name, shard_key: String::new(), comment: String::new(), proto: proto, hdr_tail: hdr_tail, body: body, is_internal: true, pin0: false, has_prefix: false, refs: empty_refs() }
+fn mk_block(name: String, proto: String, hdr_tail: String, body: String) -> FnBlock {
+    FnBlock { is_fn: false, id: 0, name: name, shard_key: String::new(), comment: String::new(), proto: proto, hdr_tail: hdr_tail, body: body, n_lines: 0, is_internal: true, pin0: false, has_prefix: false, refs: empty_refs() }
 }
 
 // ---------------------------------------------------------------- layouts as LLVM sees them
@@ -417,8 +418,8 @@ fn f_lay(s: &mut St, p: &Program, f: &Frame, i: usize) -> Laid {
 }
 
 fn defer_code_store(s: &mut St, owner: &str, dst: &str, sym: &str) {
-    let idx = s.f.lines.len(); Vec::push(&mut s.f.lines, String::new()); s.f.had_deferred = true;
-    HashMap::push_at(&mut s.f.deferred_stores, String::from(owner), (idx, String::from(dst), String::from(sym)))
+    let off = s.f.lines.len();
+    HashMap::push_at(&mut s.f.deferred_stores, String::from(owner), (off, String::from(dst), String::from(sym)))
 }
 fn has_pending_slot(s: &St, slot: &str) -> Bool {
     HashMap::len(&s.f.deferred_stores) > 0 and { let k = String::from(slot); HashMap::contains_key(&s.f.deferred_stores, &k) or { HashMap::contains_key(&s.f.slot_deps, &k) } }
@@ -430,16 +431,36 @@ fn materialize_slot(s: &mut St, slot: &str) {
         while({ work.len() > 0 }) {
             let cur = Vec::pop(&mut work) else { String::new() };
             when(HashMap::remove(&mut s.f.deferred_stores, &cur)) { stores =>
-                for_n(stores.len()) { i => let e = &stores[i]; when(e.0 < s.f.lines.len()) { s.f.lines[e.0] = ir_fmt(("  store ptr ", &e.2, ", ptr ", &e.1, ", align 8")) } }
+                for_n(stores.len()) { i => let e = &stores[i]; Vec::push(&mut s.f.patches, (e.0, clone(&e.1), clone(&e.2))) }
             };
             when(HashMap::remove(&mut s.f.slot_deps, &cur)) { deps => for_n(deps.len()) { i => Vec::push(&mut work, clone(&deps[i])) } }
         }
     }
 }
-fn strip_empty_lines(mut lines: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    for_n(lines.len()) { i => when(not(lines[i].is_empty())) { Vec::push(&mut out, replace(&mut lines[i], String::new())) } };
-    out
+fn apply_patches(lines: String, mut patches: Vec<(usize, String, String)>) -> String {
+    if(patches.len() == 0) { lines } else {
+        // Insertion-sort tiny patch list by byte offset (stable).
+        for_range(1, patches.len()) { i =>
+            let mut j = i;
+            while({ j > 0 and { patches[j - 1].0 > patches[j].0 } }) {
+                let tmp = replace(&mut patches[j], (0, String::new(), String::new()));
+                let prev = replace(&mut patches[j - 1], tmp);
+                let _ = replace(&mut patches[j], prev);
+                j = j - 1
+            }
+        };
+        let (src, mut out, mut pos) = (lines.as_str(), String::with_capacity(lines.len() + patches.len() * 48), 0);
+        for_n(patches.len()) { k =>
+            let off = patches[k].0;
+            when(off <= src.len() and { off >= pos }) {
+                out.push_str(src.slice(pos, off));
+                push_parts(&mut out, ("  store ptr ", &patches[k].2, ", ptr ", &patches[k].1, ", align 8\n"));
+                pos = off
+            }
+        };
+        out.push_str(src.slice(pos, src.len()));
+        out
+    }
 }
 fn f_slot_raw(s: &mut St, f: &Frame, i: usize) -> String { if(i < f.slots.len()) { clone(&f.slots[i]) } else { fail(s, ir_fmt(("local ", i, " has no slot"))); String::from("%none") } }
 fn f_slot(s: &mut St, f: &Frame, i: usize) -> String { let sl = f_slot_raw(s, f, i); materialize_slot(s, sl.as_str()); sl }
@@ -1507,7 +1528,7 @@ fn settle_call(s: &mut St, p: &Program, r: Laid, raw: &str, q: &str, l: Laid) ->
     let st = status_of(s, p, r, raw); unwind_if(s, st.as_str());
     if(is_nothing(p, r) or { is_nothing(p, l) }) { ir(s, "unreachable"); false } else { store_given_raw(s, p, r, raw, q, l); true }
 }
-fn define_extra_fn(s: &mut St, name: String, proto: String, hdr_tail: String, body: Vec<String>, has_prefix: Bool) {
+fn define_extra_fn(s: &mut St, name: String, proto: String, hdr_tail: String, body: String, has_prefix: Bool) {
     let mut b = mk_block(name, proto, hdr_tail, body); b.has_prefix = has_prefix; Vec::push(&mut s.extra_fns, b)
 }
 fn load_handlers(s: &mut St) -> String { ir_bind_f(s, "top", "load ptr, ptr @glo3_handlers, align 8") }
@@ -1548,20 +1569,19 @@ fn free_taken(s: &mut St, p: &Program, f: &Frame, c: Clause) {
     }
 }
 
-fn free_reused(slots: &Vec<String>, lines: &Vec<String>) -> Vec<String> {
-    if(slots.len() == 0) { copy_strs(lines) } else {
-        let (mut out, mut n, mut entered): (Vec<String>, usize, Bool) = (Vec::with_capacity(lines.len()), 0, false);
-        for_n(lines.len()) { i =>
-            let line = lines[i].as_str();
-            let (tc, at, back) = (line.contains(" = tail call "), i > 0 and { lines[i - 1].as_str().contains(" = tail call ") }, line.starts_with("  br label %top"));
-            let leaves = tc or { line.starts_with("  ret ") and { not(at) } } or { back and { entered } };
+fn free_reused(slots: &Vec<String>, lines: String) -> String {
+    if(slots.len() == 0) { lines } else {
+        let (mut out, mut n, mut entered, mut prev_tc) = (String::with_capacity(lines.len() + 256), 0usize, false, false);
+        for_lines(lines.as_str()) { line =>
+            let (tc, back) = (line.contains(" = tail call "), line.starts_with("  br label %top"));
+            let leaves = tc or { line.starts_with("  ret ") and { not(prev_tc) } } or { back and { entered } };
             when(back) { entered = true };
             when(leaves) { for_n(slots.len()) { k =>
-                ir_push(&mut out, ("  %spare", n, " = load ptr, ptr ", &slots[k], ", align 8"));
-                ir_push(&mut out, ("  call void @glo3_free(ptr %spare", n, ")"));
-                ir_push(&mut out, ("  store ptr null, ptr ", &slots[k], ", align 8")); n = n + 1
+                push_parts(&mut out, ("  %spare", n, " = load ptr, ptr ", &slots[k], ", align 8\n  call void @glo3_free(ptr %spare", n, ")\n  store ptr null, ptr ", &slots[k], ", align 8\n"));
+                n = n + 1
             } };
-            Vec::push(&mut out, clone(&lines[i]))
+            out.push_str(line); out.push('\n');
+            prev_tc = tc
         };
         out
     }
@@ -1981,7 +2001,7 @@ fn inline_at(s: &mut St, p: &Program, g: &Prog, gf: usize, env: &str, params: &V
     let sg = match(sig_of(p, gf)) { Some(x) => x, None => fail(s, ir_fmt(("no signature of ", gf))); return((), @inline_at) };
     when(gf >= p.fns.len()) { fail(s, ir_fmt(("no function ", gf))); return((), @inline_at) };
     with_inlining(s, gf, bhas(&g.once, gf)) { s =>
-        let (mut shared, (fields, _, _), pre) = (copy_strs(params), caps_of(&laids_vec(p, sg.caps)), fresh_label(s, "in"));
+        let (mut shared, (fields, _, _), pre) = (clone(params), caps_of(&laids_vec(p, sg.caps)), fresh_label(s, "in"));
         for_n(fields.len()) { i => let a = at(s, env, fields[i].0); link_slot_dep(s, a.as_str(), env); Vec::push(&mut shared, a) };
         let (pre_c, mut ks) = (ir_fmt((&pre, "c")), Vec::with_capacity(args));
         for_n(args) { i => Vec::push(&mut ks, i) };
@@ -1998,7 +2018,7 @@ fn emit_clauses(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, shared: &
                 leave_on: Bool, leave_join: &str, leave_slot: &str, ret_like: Bool, ret: Laid, out: &str) {
     let ((np, nc, cls), mut frames, mut unused_all) = ((sg.params.len, sg.caps.len, p.fns[fi]), Vec::new(), Vec::new());
     for_n(cls.len) { ci =>
-        let (c, mut slots) = (clause_at(p, cls, ci), copy_strs(shared));
+        let (c, mut slots) = (clause_at(p, cls, ci), clone(shared));
         if(inline_slots) { for_range(np + nc, c.lays.len) { z => Vec::push(&mut slots, entry_slot(s, p.laids[c.lays.start + z], "l")) } }
         else {
             let mut ls: Vec<Laid> = Vec::new(); for_range(np + nc, c.lays.len) { z => Vec::push(&mut ls, p.laids[c.lays.start + z]) };
@@ -2367,20 +2387,22 @@ fn handled(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, hret: usize, ops_s:
 
 // ---------------------------------------------------------------- handlers on fibers
 
-fn splice_entry(mut lines: Vec<String>, mut entry: Vec<String>) -> Vec<String> {
-    if(entry.len() == 0) { lines } else {
-        let mut body: Vec<String> = Vec::with_capacity(lines.len() + entry.len());
-        when(lines.len() > 0) { Vec::push(&mut body, replace(&mut lines[0], String::new())) };
-        for_n(entry.len()) { k => Vec::push(&mut body, replace(&mut entry[k], String::new())) };
-        for_range(1, lines.len()) { k => Vec::push(&mut body, replace(&mut lines[k], String::new())) };
-        body
+fn splice_entry(lines: String, entry: String) -> String {
+    if(entry.is_empty()) { lines } else {
+        let (ls, bs) = (lines.as_str(), lines.as_bytes());
+        let split = match(find_idx(bs.len()) { i => bs[i] == 10u8 }) { Some(i) => i + 1, None => bs.len() };
+        let mut out = String::with_capacity(lines.len() + entry.len());
+        out.push_str(ls.slice(0, split));
+        out.push_str(entry.as_str());
+        out.push_str(ls.slice(split, ls.len()));
+        out
     }
 }
 fn aside<F>(s: &mut St, sym_name: String, proto: String, hdr_tail: String, has_prefix: Bool, body: F) where F: Fn<(&mut St,), Output = ()>, F: Use<[1, 1]> {
     let saved = replace(&mut s.f, new_fn_st()); body(s);
-    let mut cur = replace(&mut s.f, saved);
-    when(cur.had_deferred) { cur.lines = strip_empty_lines(cur.lines) };
-    define_extra_fn(s, sym_name, proto, hdr_tail, splice_entry(cur.lines, cur.entry), has_prefix)
+    let cur = replace(&mut s.f, saved);
+    let patched = apply_patches(cur.lines, cur.patches);
+    define_extra_fn(s, sym_name, proto, hdr_tail, splice_entry(patched, cur.entry), has_prefix)
 }
 
 fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: Vec<String>, l: Laid, out: &str) -> String {
@@ -2535,21 +2557,20 @@ fn made_rollback(s: &mut St, m: MadeTxn) {
     Vec::truncate(&mut s.extra_fns, extra_fns); Vec::truncate(&mut s.extra_globals, extra_globals); Vec::truncate(&mut s.cdecls, cdecls)
 }
 
-fn dest_rets(ty: &str, lines: &Vec<String>) -> Vec<String> {
-    let (pre, mut out, mut n): (String, Vec<String>, usize) = (ir_fmt(("  ret ", ty, " %")), Vec::with_capacity(lines.len()), 0);
-    for_n(lines.len()) { k =>
-        let line = lines[k].as_str();
+fn dest_rets(ty: &str, lines: String) -> String {
+    let (pre, mut out, mut n) = (ir_fmt(("  ret ", ty, " %")), String::with_capacity(lines.len() + 256), 0usize);
+    for_lines(lines.as_str()) { line =>
         if(line.starts_with(pre.as_str())) {
             let rest = line.slice(pre.len(), line.len());
             let rb = rest.as_bytes();
-            let raw = ir_fmt(("%", match(find_idx(rb.len()) { i => int(rb[i]) == 44 }) { Some(ci) => rest.slice(0, ci), None => rest }));
-            ir_push(&mut out, ("  %dps.v", n, " = extractvalue ", ty, " ", &raw, ", 1"));
-            ir_push(&mut out, ("  %dps.d", n, " = load ptr, ptr %dps.dst, align 8"));
-            ir_push(&mut out, ("  store ptr %dps.v", n, ", ptr %dps.d", n, ", align 8"));
-            ir_push(&mut out, ("  %dps.r", n, " = load ptr, ptr %dps.root, align 8"));
-            ir_push(&mut out, ("  %dps.x", n, " = insertvalue ", ty, " ", &raw, ", ptr %dps.r", n, ", 1"));
-            ir_push(&mut out, ("  ret ", ty, " %dps.x", n)); n = n + 1
-        } else { Vec::push(&mut out, clone(&lines[k])) }
+            let raw = match(find_idx(rb.len()) { i => rb[i] == 44u8 }) { Some(ci) => rest.slice(0, ci), None => rest };
+            push_parts(&mut out, (
+                ("  %dps.v", n, " = extractvalue ", ty, " %", raw, ", 1\n  %dps.d", n, " = load ptr, ptr %dps.dst, align 8\n"),
+                ("  store ptr %dps.v", n, ", ptr %dps.d", n, ", align 8\n  %dps.r", n, " = load ptr, ptr %dps.root, align 8\n"),
+                ("  %dps.x", n, " = insertvalue ", ty, " %", raw, ", ptr %dps.r", n, ", 1\n  ret ", ty, " %dps.x", n, "\n")
+            ));
+            n = n + 1
+        } else { out.push_str(line); out.push('\n') }
     };
     out
 }
@@ -2638,9 +2659,9 @@ fn emit_function_body(s: &mut St, p: &Program, g: &Prog, fi: usize, sg: Sig, no_
 fn function_block(s: &mut St, sc: &mut ScanState, g: &Prog, fi: usize, skey: String, comment: String, proto: String, head_post: String, dps: Bool, looped: Bool, rt: &str) -> FnBlock {
     let mut rs: Vec<String> = Vec::with_capacity(s.f.reuse.len());
     for_n(s.f.reuse.len()) { j => Vec::push(&mut rs, clone(&s.f.reuse[j].2)) };
-    let clean = if(s.f.had_deferred) { strip_empty_lines(replace(&mut s.f.lines, Vec::new())) } else { replace(&mut s.f.lines, Vec::new()) };
-    let freed = if(rs.len() == 0) { clean } else { free_reused(&rs, &clean) };
-    let body = splice_entry(if(dps) { dest_rets(rt, &freed) } else { freed }, replace(&mut s.f.entry, Vec::new()));
+    let clean = apply_patches(replace(&mut s.f.lines, String::new()), replace(&mut s.f.patches, Vec::new()));
+    let freed = free_reused(&rs, clean);
+    let body = splice_entry(if(dps) { dest_rets(rt, freed) } else { freed }, replace(&mut s.f.entry, String::new()));
     let mut blk = mk_block(ir_fmt(("f", fi)), proto, String::new(), body);
     blk.is_fn = true; blk.id = fi; blk.shard_key = skey; blk.comment = comment; blk.has_prefix = g.asks_names;
     scan_block(sc, &mut blk);
@@ -2680,46 +2701,50 @@ fn parse_nat_bytes(b: &[u8], start: usize, end: usize) -> usize {
 }
 
 fn scan_block(sc: &mut ScanState, blk: &mut FnBlock) {
-    for_n(blk.body.len()) { i =>
-        let line = blk.body[i].as_str();
+    let mut n_lines = 0usize;
+    let body = &blk.body;
+    let refs = &mut blk.refs;
+    for_lines(body.as_str()) { line =>
+        n_lines = n_lines + 1;
         when(not(line.starts_with(";"))) {
             let (b, mut prev_start, mut pos) = (line.as_bytes(), 0, 0);
             while({ pos < b.len() }) {
-                if(int(b[pos]) == 64) {
+                if(b[pos] == 64u8) {
                     let (start, mut j) = (pos + 1, pos + 1);
                     while({ j < b.len() and { is_ir_ref_char(int(b[j])) } }) { j = j + 1 };
                     when(j > start) {
                         let nm = line.slice(start, j);
                         if(nm.starts_with("f") and { parse_nat_bytes(b, start + 1, j) != NO }) {
                             let (id, mut is_direct) = (parse_nat_bytes(b, start + 1, j), false);
-                            when(j < b.len() and { int(b[j]) == 40 }) {
+                            when(j < b.len() and { b[j] == 40u8 }) {
                                 let (mut last_call, mut cp) = (NO, prev_start);
                                 while({ cp + 5 <= pos }) { when(line.slice(cp, cp + 5) == "call ") { last_call = cp + 5 }; cp = cp + 1 };
                                 when(last_call != NO) {
                                     let mut has_lp = false; cp = last_call;
-                                    while({ not(has_lp) and { cp < pos } }) { when(int(b[cp]) == 40) { has_lp = true }; cp = cp + 1 };
+                                    while({ not(has_lp) and { cp < pos } }) { when(b[cp] == 40u8) { has_lp = true }; cp = cp + 1 };
                                     is_direct = not(has_lp)
                                 }
                             };
-                            Vec::push(&mut blk.refs.f, id);
+                            Vec::push(&mut refs.f, id);
                             when(not(is_direct) and { not(bhas(&sc.addr_taken_fns, id)) }) { bset(&mut sc.addr_taken_fns, id); Vec::push(&mut sc.addr_taken_list, id) };
                             when(not(bhas(&sc.emitted_fns, id))) { bset(&mut sc.emitted_fns, id); Vec::push(&mut sc.todo_fns, id) }
-                        } else if(nm.starts_with("desc") and { parse_nat_bytes(b, start + 4, j) != NO }) { Vec::push(&mut blk.refs.desc, parse_nat_bytes(b, start + 4, j)) }
-                        else if(nm.starts_with("static") and { parse_nat_bytes(b, start + 6, j) != NO }) { Vec::push(&mut blk.refs.stat, parse_nat_bytes(b, start + 6, j)) }
+                        } else if(nm.starts_with("desc") and { parse_nat_bytes(b, start + 4, j) != NO }) { Vec::push(&mut refs.desc, parse_nat_bytes(b, start + 4, j)) }
+                        else if(nm.starts_with("static") and { parse_nat_bytes(b, start + 6, j) != NO }) { Vec::push(&mut refs.stat, parse_nat_bytes(b, start + 6, j)) }
                         else if(nm.starts_with("llvm.")) { () }
                         else if(nm.starts_with("glo3_")) {
-                            if(nm == "glo3_release") { sc.uses_release = true; Vec::push(&mut blk.refs.other, String::from(nm)) }
-                            else if(nm == "glo3_drop_callable") { sc.uses_drop = true; Vec::push(&mut blk.refs.other, String::from(nm)) }
-                            else if(nm == "glo3_fn_name_at") { sc.uses_fn_name_at = true; Vec::push(&mut blk.refs.other, String::from(nm)) }
-                            else if(nm.starts_with("glo3_adapt")) { let aid = parse_nat_bytes(b, start + 10, j); when(aid < 6) { sc.uses_adapt[aid] = true }; Vec::push(&mut blk.refs.other, String::from(nm)) }
-                            else when(nm == "glo3_entry" or { nm == "glo3_scratch" } or { nm == "glo3_main_result" } or { nm == "glo3_rel_offs" } or { nm == "glo3_rel_tab" }) { Vec::push(&mut blk.refs.other, String::from(nm)) }
-                        } else { Vec::push(&mut blk.refs.other, String::from(nm)) }
+                            if(nm == "glo3_release") { sc.uses_release = true; Vec::push(&mut refs.other, String::from(nm)) }
+                            else if(nm == "glo3_drop_callable") { sc.uses_drop = true; Vec::push(&mut refs.other, String::from(nm)) }
+                            else if(nm == "glo3_fn_name_at") { sc.uses_fn_name_at = true; Vec::push(&mut refs.other, String::from(nm)) }
+                            else if(nm.starts_with("glo3_adapt")) { let aid = parse_nat_bytes(b, start + 10, j); when(aid < 6) { sc.uses_adapt[aid] = true }; Vec::push(&mut refs.other, String::from(nm)) }
+                            else when(nm == "glo3_entry" or { nm == "glo3_scratch" } or { nm == "glo3_main_result" } or { nm == "glo3_rel_offs" } or { nm == "glo3_rel_tab" }) { Vec::push(&mut refs.other, String::from(nm)) }
+                        } else { Vec::push(&mut refs.other, String::from(nm)) }
                     };
                     prev_start = pos + 1; pos = j
                 } else { pos = pos + 1 }
             }
         }
-    }
+    };
+    blk.n_lines = n_lines
 }
 
 fn c_abi_ty(k: i128) -> (String, &'static str) {
@@ -2779,7 +2804,7 @@ fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_
                 };
                 let pjoin = join(&cparams, ", ");
                 let proto = ir_fmt((&cret, " @\"", &exp.sym, "\"(", &pjoin, ")"));
-                let mut blk = mk_block(clone(&exp.sym), proto, String::from(" {"), splice_entry(replace(&mut s.f.lines, Vec::new()), replace(&mut s.f.entry, Vec::new())));
+                let mut blk = mk_block(clone(&exp.sym), proto, String::from(" {"), splice_entry(replace(&mut s.f.lines, String::new()), replace(&mut s.f.entry, String::new())));
                 blk.is_internal = not(exp.is_pub); blk.pin0 = true;
                 Some(blk)
             }
@@ -2827,7 +2852,7 @@ pub fn module_shards_opts(p: &mut Program, ctor_names: &Vec<String>, n_shards: u
 }
 
 fn take_blocks(dst: &mut Vec<FnBlock>, mut src: Vec<FnBlock>) {
-    for_n(src.len()) { i => Vec::push(dst, replace(&mut src[i], mk_block(String::new(), String::new(), String::new(), Vec::new()))) }
+    for_n(src.len()) { i => Vec::push(dst, replace(&mut src[i], mk_block(String::new(), String::new(), String::new(), String::new()))) }
 }
 fn drain_extra_fns(s: &mut St, sc: &mut ScanState, pos: &mut usize) {
     while({ *pos < s.extra_fns.len() }) { scan_block(sc, &mut s.extra_fns[*pos]); *pos = *pos + 1 }
@@ -2846,7 +2871,7 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_name
         match(sig_of(p, entry)) {
             None => fail(s, String::from("main has no signature")),
             Some(sg) =>
-                s.f.lines = Vec::new(); s.f.fresh = 0; label(s, "entry");
+                s.f.lines = String::new(); s.f.fresh = 0; label(s, "entry");
                 ir(s, ("%v = call ptr @glo3_alloc(i64 ", max1(sg.ret.size), ", i64 ", max1(sg.ret.align), ")")); store_ptr(s, "%v", "@glo3_main_result");
                 let nol: Vec<Laid> = Vec::new();
                 let ((eps, er), ename) = (call_params(p, entry, &nol, sg.ret), ir_fmt(("@f", entry)));
@@ -2855,7 +2880,7 @@ fn module_from(p: &Program, g: &Prog, entry: usize, reach: &Vec<Bool>, ctor_name
                 label(s, "unwind"); wrong(s); label(s, "given");
                 store_given_raw(s, p, sg.ret, raw.as_str(), "%v", sg.ret);
                 let d = desc_of(s, p, g, sg.ret.lay); ir(s, ("call void @glo3_result(ptr %v, ptr ", &d, ")")); ir(s, "ret void");
-                let mut eblk = mk_block(String::from("glo3_entry"), String::from("void @glo3_entry()"), String::from(" {"), replace(&mut s.f.lines, Vec::new()));
+                let mut eblk = mk_block(String::from("glo3_entry"), String::from("void @glo3_entry()"), String::from(" {"), replace(&mut s.f.lines, String::new()));
                 eblk.is_internal = false; eblk.pin0 = true; scan_block(&mut sc, &mut eblk); Vec::push(&mut tail_blocks, eblk)
         }
     };
@@ -2913,7 +2938,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
         if(g.rel.on) { push_lines(&mut s.f.lines, "  %wp = getelementptr inbounds i8, ptr %env, i64 -8\n  %w = load i64, ptr %wp, align 8\n  %fib = icmp eq i64 %w, 1\n  br i1 %fib, label %fiber, label %block\nfiber:\n  %u = call i1 @glo3_cancel_callable(ptr %env)\n  ret i1 %u\nblock:\n  call fastcc void @glo3_release(ptr %code, ptr %env)\n  ret i1 false") }
         else { push_lines(&mut s.f.lines, "  %u = call i1 @glo3_give_up(ptr %env)\n  ret i1 %u") };
         push_lines(&mut s.f.lines, "released:\n  ret i1 false");
-        let mut dblk = mk_block(String::from("glo3_drop_callable"), String::from("fastcc i1 @glo3_drop_callable(ptr %code, ptr %env)"), String::from(" {"), splice_entry(replace(&mut s.f.lines, Vec::new()), replace(&mut s.f.entry, Vec::new())));
+        let mut dblk = mk_block(String::from("glo3_drop_callable"), String::from("fastcc i1 @glo3_drop_callable(ptr %code, ptr %env)"), String::from(" {"), splice_entry(replace(&mut s.f.lines, String::new()), replace(&mut s.f.entry, String::new())));
         dblk.pin0 = true; scan_block(sc, &mut dblk); Vec::push(&mut blocks, dblk)
     };
     when(g.rel.on and { sc.uses_release }) {
@@ -2933,15 +2958,14 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
             let cnt = all_offs.len() - start_idx;
             when(cnt > 0) { ir_push(&mut tab_entries, ("{ptr, i32, i32} {ptr ", cname, ", i32 ", start_idx, ", i32 ", cnt, "}")); Vec::push(&mut rel_tab_refs.f, fun) }
         };
-        let mut rbody: Vec<String> = Vec::new();
+        let mut rbody = String::new();
         if(tab_entries.len() == 0) { push_lines(&mut rbody, "entry:\n  call i1 @glo3_env_release(ptr %env)\n  ret void") } else {
             let mut os: Vec<String> = Vec::with_capacity(all_offs.len());
             for_n(all_offs.len()) { k => ir_push(&mut os, ("i32 ", all_offs[k])) };
             let (ojoin, tjoin) = (join(&os, ", "), join(&tab_entries, ", "));
             Vec::push(&mut rel_globals, (String::from("glo3_rel_offs"), ir_fmt(("constant [", all_offs.len(), " x i32] [", &ojoin, "]"))));
             Vec::push(&mut rel_globals, (String::from("glo3_rel_tab"), ir_fmt(("constant [", tab_entries.len(), " x {ptr, i32, i32}] [", &tjoin, "]"))));
-            push_lines(&mut rbody, "entry:\n  br label %scan\nscan:\n  %i = phi i64 [0, %entry], [%i1, %next]");
-            ir_push(&mut rbody, ("  %more = icmp ult i64 %i, ", tab_entries.len()));
+            push_parts(&mut rbody, ("entry:\n  br label %scan\nscan:\n  %i = phi i64 [0, %entry], [%i1, %next]\n  %more = icmp ult i64 %i, ", tab_entries.len(), "\n"));
             push_lines(&mut rbody, "  br i1 %more, label %chk, label %done\nchk:\n  %ep = getelementptr inbounds {ptr, i32, i32}, ptr @glo3_rel_tab, i64 %i\n  %fn = load ptr, ptr %ep, align 8\n  %hit = icmp eq ptr %code, %fn\n  br i1 %hit, label %found, label %next\nnext:\n  %i1 = add nuw i64 %i, 1\n  br label %scan\nfound:\n  %sp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 1\n  %s32 = load i32, ptr %sp, align 4\n  %s = zext i32 %s32 to i64\n  %cp = getelementptr inbounds {ptr, i32, i32}, ptr %ep, i64 0, i32 2\n  %c32 = load i32, ptr %cp, align 4\n  %c = zext i32 %c32 to i64\n  %end = add nuw i64 %s, %c\n  br label %loop\nloop:\n  %j = phi i64 [%s, %found], [%j1, %body]\n  %lmore = icmp ult i64 %j, %end\n  br i1 %lmore, label %body, label %done\nbody:\n  %op = getelementptr inbounds i32, ptr @glo3_rel_offs, i64 %j\n  %o32 = load i32, ptr %op, align 4\n  %o = zext i32 %o32 to i64\n  %q = getelementptr inbounds i8, ptr %env, i64 %o\n  %kc = load ptr, ptr %q, align 8\n  %qp = getelementptr inbounds i8, ptr %q, i64 8\n  %ke = load ptr, ptr %qp, align 8\n  call fastcc void @glo3_release(ptr %kc, ptr %ke)\n  %j1 = add nuw i64 %j, 1\n  br label %loop\ndone:\n  call i1 @glo3_env_release(ptr %env)\n  ret void")
         };
         let mut rblk = mk_block(String::from("glo3_release"), String::from("fastcc void @glo3_release(ptr %code, ptr %env)"), String::from(" {"), rbody);
@@ -2951,14 +2975,12 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
         let mut ps = vec1(String::from("ptr %env")); for_n(n) { j => ir_push(&mut ps, ("i64 %a", j)) };
         let (aname, pjoin) = (ir_fmt(("glo3_adapt", n)), join(&ps, ", "));
         let aproto = ir_fmt(("i64 @", &aname, "(ptr %code, ptr %env, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, ptr %unwound)"));
-        let mut abody = vec1(ir_fmt(("  %r = call fastcc {i1, i64} %code(", &pjoin, ")")));
-        push_lines(&mut abody, "  %u = extractvalue {i1, i64} %r, 0\n  %b = zext i1 %u to i8\n  store i8 %b, ptr %unwound, align 1\n  %v = extractvalue {i1, i64} %r, 1\n  ret i64 %v");
+        let abody = ir_fmt(("  %r = call fastcc {i1, i64} %code(", &pjoin, ")\n  %u = extractvalue {i1, i64} %r, 0\n  %b = zext i1 %u to i8\n  store i8 %b, ptr %unwound, align 1\n  %v = extractvalue {i1, i64} %r, 1\n  ret i64 %v\n"));
         let mut ablk = mk_block(aname, aproto, String::from(" {"), abody); ablk.pin0 = true; Vec::push(&mut blocks, ablk)
     } };
     when(sc.uses_fn_name_at) {
-        let mut fn_body = vec1(String::from("entry:"));
-        if(not(g.asks_names)) { Vec::push(&mut fn_body, String::from("  ret i64 -1")) }
-        else { push_lines(&mut fn_body, "  %none = icmp eq ptr %code, null\n  br i1 %none, label %past, label %named\nnamed:\n  %lenat = getelementptr inbounds i8, ptr %code, i64 -8\n  %len = load i64, ptr %lenat, align 1\n  %in = icmp ult i64 %i, %len\n  br i1 %in, label %char, label %past\nchar:\n  %back = sub i64 %len, %i\n  %off = mul i64 %back, -4\n  %at = getelementptr inbounds i8, ptr %lenat, i64 %off\n  %c = load i32, ptr %at, align 1\n  %w = zext i32 %c to i64\n  ret i64 %w\npast:\n  ret i64 -1") };
+        let fn_body = if(not(g.asks_names)) { String::from("entry:\n  ret i64 -1\n") }
+            else { String::from("entry:\n  %none = icmp eq ptr %code, null\n  br i1 %none, label %past, label %named\nnamed:\n  %lenat = getelementptr inbounds i8, ptr %code, i64 -8\n  %len = load i64, ptr %lenat, align 1\n  %in = icmp ult i64 %i, %len\n  br i1 %in, label %char, label %past\nchar:\n  %back = sub i64 %len, %i\n  %off = mul i64 %back, -4\n  %at = getelementptr inbounds i8, ptr %lenat, i64 %off\n  %c = load i32, ptr %at, align 1\n  %w = zext i32 %c to i64\n  ret i64 %w\npast:\n  ret i64 -1\n") };
         let mut fblk = mk_block(String::from("glo3_fn_name_at"), String::from("i64 @glo3_fn_name_at(ptr %code, i64 %i)"), String::from(" {"), fn_body);
         fblk.pin0 = true; Vec::push(&mut blocks, fblk)
     };
@@ -2968,8 +2990,8 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, reach: &Vec<Bool>, sc: &mut Sc
 
 fn push_nls(buf: &mut String, ls: &Vec<String>) { for_n(ls.len()) { k => buf.push_str(ls[k].as_str()); buf.push_str("\n") } }
 fn emit_define(buf: &mut String, kw: &str, b: &FnBlock, with_comment: Bool) {
-    when(with_comment and { not(b.comment.is_empty()) }) { buf.push_str(b.comment.as_str()); buf.push_str("\n") };
-    push_parts(buf, ("define ", kw, &b.proto, &b.hdr_tail, "\n")); push_nls(buf, &b.body); buf.push_str("}\n")
+    when(with_comment and { not(b.comment.is_empty()) }) { push_parts(buf, (&b.comment, "\n")) };
+    push_parts(buf, ("define ", kw, &b.proto, &b.hdr_tail, "\n", &b.body, "}\n"))
 }
 fn mark_need_tab(ids: &Vec<usize>, tab: &Vec<usize>, need: &mut Vec<Bool>) { for_n(ids.len()) { i => let ix = vec_get_no(tab, ids[i]); when(ix != NO) { need[ix] = true } } }
 
@@ -3064,7 +3086,7 @@ fn module_text(s: &mut St, p: &Program, names: &Vec<usize>, boxes: &Vec<usize>, 
             when(in_rel[k] and { shard_of[k] != 0 }) { ext_ref[k] = true };
             let (sk, es, b) = (shard_of[k], &edges[k], &blocks[k]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
-            when(not(b.pin0) and { b.body.len() <= 19 } and { not(b.has_prefix) }) {
+            when(not(b.pin0) and { b.n_lines <= 19 } and { not(b.has_prefix) }) {
                 pure_leaf[k] = not(any_of(b.refs.f.len()) { i => vec_get_no(&f_tab, b.refs.f[i]) != NO } or { any_of(b.refs.other.len()) { i => HashMap::contains_key(&other_fn, &b.refs.other[i]) } })
             }
         };
