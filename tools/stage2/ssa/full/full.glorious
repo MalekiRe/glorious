@@ -77,7 +77,12 @@ struct FullCtx {
     release_fn: usize, drop_fn: usize, udivmod128_fn: usize, adapt_fns: Vec<usize>,
     uses_release: Bool, uses_drop: Bool, uses_adapt: Vec<Bool>,
     raw_exports: Bool,
-    inline_small: Bool
+    inline_small: Bool,
+    par_mode: Bool,
+    fn_base: usize,
+    stat_base: usize,
+    local_desc: HashMap<usize, usize>,
+    miss_fn: usize
 }
 
 struct FnCtx {
@@ -122,13 +127,13 @@ fn intern_ext(cx: &mut FullCtx, name: &str) -> usize {
 }
 
 fn add_static_bytes(cx: &mut FullCtx, bs: &Vec<usize>) -> usize {
-    let id = cx.sp.statics.len();
+    let id = cx.stat_base + cx.sp.statics.len();
     let v = map_n(bs.len()) { i => (bs[i] % 256) as u8 };
     Vec::push(&mut cx.sp.statics, v); id
 }
 
 fn add_static_i64s(cx: &mut FullCtx, xs: &Vec<usize>) -> usize {
-    let id = cx.sp.statics.len();
+    let id = cx.stat_base + cx.sp.statics.len();
     let mut v: Vec<u8> = Vec::with_capacity(max1(xs.len()) * 8);
     if(xs.len() == 0) { for_n(8) { _ => Vec::push(&mut v, 0u8) } }
     else {
@@ -141,7 +146,17 @@ fn add_static_i64s(cx: &mut FullCtx, xs: &Vec<usize>) -> usize {
 }
 
 fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
-    if(l < cx.desc_static.len() and { cx.desc_static[l] != SNO }) { cx.desc_static[l] }
+    if(cx.par_mode) {
+        match(HashMap::get(&cx.local_desc, &l)) {
+            Some(id) => *id,
+            None =>
+                let mut bs: Vec<usize> = Vec::new();
+                enc_lay(p, &cx.box_by_text, l, &mut bs);
+                let sid = add_static_bytes(cx, &bs);
+                HashMap::insert(&mut cx.local_desc, l, sid);
+                sid
+        }
+    } else if(l < cx.desc_static.len() and { cx.desc_static[l] != SNO }) { cx.desc_static[l] }
     else {
         let mut bs: Vec<usize> = Vec::new();
         enc_lay(p, &cx.box_by_text, l, &mut bs);
@@ -153,20 +168,25 @@ fn ensure_desc_static(cx: &mut FullCtx, p: &Program, l: usize) -> usize {
 
 fn ensure_core_sfn(cx: &mut FullCtx, p: &Program, fi: usize, addr_taken: Bool) -> usize {
     when(fi >= cx.core_to_sfn.len()) { return(0, @ensure_core_sfn) };
-    when(addr_taken and { not(cx.addr_fns[fi]) }) { cx.addr_fns[fi] = true; Vec::push(&mut cx.addr_list, fi) };
-    if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] }
-    else {
-        let sid = cx.sp.fns.len();
-        let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
-        let bb0 = sfn_block(&mut sf);
-        let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
-        let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);
-        let np = match(sig_of(p, fi)) { Some(sg) => sg.params.len, None => 0 };
-        for_n(np) { _ => let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap) };
-        Vec::push(&mut cx.sp.fns, sf);
-        cx.core_to_sfn[fi] = sid;
-        Vec::push(&mut cx.todo_fns, fi);
-        sid
+    if(cx.par_mode) {
+        when(addr_taken) { Vec::push(&mut cx.addr_list, fi) };
+        if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] } else { cx.miss_fn = fi; 0 }
+    } else {
+        when(addr_taken and { not(cx.addr_fns[fi]) }) { cx.addr_fns[fi] = true; Vec::push(&mut cx.addr_list, fi) };
+        if(cx.core_to_sfn[fi] != SNO) { cx.core_to_sfn[fi] }
+        else {
+            let sid = cx.sp.fns.len();
+            let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+            let bb0 = sfn_block(&mut sf);
+            let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
+            let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);
+            let np = match(sig_of(p, fi)) { Some(sg) => sg.params.len, None => 0 };
+            for_n(np) { _ => let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap) };
+            Vec::push(&mut cx.sp.fns, sf);
+            cx.core_to_sfn[fi] = sid;
+            Vec::push(&mut cx.todo_fns, fi);
+            sid
+        }
     }
 }
 
@@ -1491,6 +1511,7 @@ fn once_clo(fc: &mut FnCtx, g: &FullProg, fr: &FFrame, fa: Atom) -> (usize, usiz
 }
 
 fn ensure_adapt_fn(cx: &mut FullCtx, n: usize) -> usize {
+    when(n < 6) { cx.uses_adapt[n] = true };
     when(n < 6 and { cx.adapt_fns[n] != SNO }) { return(cx.adapt_fns[n], @ensure_adapt_fn) };
     let sid = cx.sp.fns.len();
     let mut sf = new_sfn(sid, NO, str_cat(("glo3_adapt", n)), STy::I64);
@@ -1762,8 +1783,8 @@ fn ensure_suspend_fn(cx: &mut FullCtx) -> usize {
 }
 
 fn ensure_release_stub(cx: &mut FullCtx) -> usize {
-    when(cx.release_fn != SNO) { return(cx.release_fn, @ensure_release_stub) };
     cx.uses_release = true;
+    when(cx.release_fn != SNO) { return(cx.release_fn, @ensure_release_stub) };
     let sid = cx.sp.fns.len();
     let mut sf = new_sfn(sid, NO, String::from("glo3_release"), STy::Void);
     let b0 = sfn_block(&mut sf);
@@ -1774,8 +1795,8 @@ fn ensure_release_stub(cx: &mut FullCtx) -> usize {
 }
 
 fn ensure_drop_stub(cx: &mut FullCtx) -> usize {
-    when(cx.drop_fn != SNO) { return(cx.drop_fn, @ensure_drop_stub) };
     cx.uses_drop = true;
+    when(cx.drop_fn != SNO) { return(cx.drop_fn, @ensure_drop_stub) };
     let sid = cx.sp.fns.len();
     let mut sf = new_sfn(sid, NO, String::from("glo3_drop_callable"), STy::I32);
     let b0 = sfn_block(&mut sf);
@@ -1952,7 +1973,7 @@ fn emit_guard(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &
 fn emit_label_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, th: Atom, dst: usize, dl: Laid, is_tail: Bool) / {FullErr} {
     // Emit dedicated label-abort closure function `g_lbl<sid>(env, out, a0) -> 1`
     cx.sp.has_tls = true;
-    let lsid = cx.sp.fns.len();
+    let lsid = cx.fn_base + cx.sp.fns.len();
     let mut lf = new_sfn(lsid, NO, str_cat(("g_lbl", lsid)), STy::I32);
     let b0 = sfn_block(&mut lf);
     let pe = sfn_block_param(&mut lf, b0, STy::Ptr); Vec::push(&mut lf.params, pe);
@@ -2031,7 +2052,7 @@ fn emit_fiber_handle(
     st_clo(fc, data, tcode, tenv); let d16 = ptr_off(fc, data, 16); st_ptr(fc, d16, env_v);
 
     // 1. Fiber body function `g_fbodyK(f: ptr) -> void`
-    let bsid = cx.sp.fns.len();
+    let bsid = cx.fn_base + cx.sp.fns.len();
     let ff_eid = intern_ext(cx, "glo3_fiber_finish");
     let mut bf = new_sfn(bsid, NO, str_cat(("g_fbody", bsid)), STy::Void);
     let bb0 = sfn_block(&mut bf);
@@ -2054,7 +2075,8 @@ fn emit_fiber_handle(
     Vec::push(&mut cx.sp.fns, bf);
 
     // 2. Reserve driver function `g_driveK(f: ptr, st: i64, out: ptr) -> i32`
-    let dsid = cx.sp.fns.len();
+    let d_idx = cx.sp.fns.len();
+    let dsid = cx.fn_base + d_idx;
     let mut df_stub = new_sfn(dsid, NO, str_cat(("g_drive", dsid)), STy::I32);
     let db0 = sfn_block(&mut df_stub);
     let df_f = sfn_block_param(&mut df_stub, db0, STy::Ptr); Vec::push(&mut df_stub.params, df_f);
@@ -2066,7 +2088,7 @@ fn emit_fiber_handle(
     let mut resume_sids: HashMap<usize, usize> = HashMap::new();
     for_n(ops.len()) { k => let (o, _) = ops[k]; when(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
         let vl = *vlr;
-        let rsid = cx.sp.fns.len();
+        let rsid = cx.fn_base + cx.sp.fns.len();
         let mut rf = new_sfn(rsid, NO, str_cat(("g_resume", dsid, "_", o)), STy::I32);
         let rb0 = sfn_block(&mut rf);
         let re = sfn_block_param(&mut rf, rb0, STy::Ptr); Vec::push(&mut rf.params, re);
@@ -2094,7 +2116,7 @@ fn emit_fiber_handle(
 
     // 4. Populate driver body `g_driveK` using a temporary FnCtx!
     let mut dfc = FnCtx {
-        f: replace(&mut cx.sp.fns[dsid], new_sfn(0, NO, String::new(), STy::I32)),
+        f: replace(&mut cx.sp.fns[d_idx], new_sfn(0, NO, String::new(), STy::I32)),
         cur_bb: db0, dead_bb: false, unwind_bb: SNO, top_bb: db0, ret_bb: SNO,
         env_p: df_f, out_p: df_out, g_consumed_slot: SNO,
         self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
@@ -2209,7 +2231,7 @@ fn emit_fiber_handle(
     dfc.cur_bb = b_wr;
     call_ext_v(cx, &mut dfc, "glo3_wrong", &Vec::new());
     dfc.f.blocks[b_wr].term = STerm::Unreachable;
-    cx.sp.fns[dsid] = dfc.f;
+    cx.sp.fns[d_idx] = dfc.f;
 
     // 5. Launch fiber from caller
     let sv = filter_map_n(ops.len()) { k => let o = ops[k].0; some_if(HashMap::contains_key(&g.effects.resumed_at, &o), o) };
@@ -2712,12 +2734,14 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
     fc.dead_bb = true
 }
 
-fn emit_core_fn(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sg: Sig) / {FullErr} {
-    let sid = cx.core_to_sfn[fi];
-    let sf = replace(&mut cx.sp.fns[sid], new_sfn(0, NO, String::new(), STy::I32));
+fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sid: usize, sg: Sig) -> SFn / {FullErr} {
+    let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), STy::I32);
+    let bb0 = sfn_block(&mut sf);
+    let ep = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ep);
+    let op = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, op);
+    for_n(sg.params.len) { _ => let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap) };
     let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
     let ((cap_fields, _, _), untag) = (caps_of(&caps), nc > 0 and { get_bool(&g.rel.tagged, fi) });
-    let (ep, op) = (sf.params[0], sf.params[1]);
     let mut fc = FnCtx {
         f: sf, cur_bb: 0, dead_bb: false, unwind_bb: SNO, top_bb: SNO, ret_bb: SNO,
         env_p: ep, out_p: op, g_consumed_slot: SNO,
@@ -2764,7 +2788,13 @@ fn emit_core_fn(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sg: Sig)
     fc.cur_bb = top_bb; fc.top_bb = top_bb;
     let shared = copy_vec(&fc.self_slots);
     emit_clauses(cx, &mut fc, p, g, fi, sg, &shared, if(untag) { String::from("g_consumed") } else { String::from("false") });
-    cx.sp.fns[sid] = fc.f
+    fc.f
+}
+
+fn emit_core_fn(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sg: Sig) / {FullErr} {
+    let sid = cx.core_to_sfn[fi];
+    let built = emit_core_fn_build(cx, p, g, fi, sid, sg);
+    cx.sp.fns[sid] = built
 }
 
 // ---------------------------------------------------------------- Finalize release, drop, exports, and runtime `main`
@@ -2975,12 +3005,174 @@ fn emit_runtime_main(cx: &mut FullCtx, p: &Program, entry_fi: usize, sg: Sig) {
     cx.sp.has_main = true; cx.sp.main_fn = msid; cx.sp.raw_main = true
 }
 
+// ---------------------------------------------------------------- Parallel worker lowering & merge
+
+struct ParShared {
+    core_to_sfn: Vec<usize>,
+    core_static: Vec<usize>,
+    box_by_text: Vec<usize>,
+    names_static: usize, names_len: usize,
+    boxes_static: usize, boxes_len: usize,
+    main_res_glob: usize,
+    handlers_at_fn: usize,
+    near_fn: usize, run_fn: usize, suspend_fn: usize,
+    release_fn: usize, drop_fn: usize, udivmod128_fn: usize,
+    adapt_fns: Vec<usize>,
+    raw_exports: Bool,
+    inline_small: Bool
+}
+
+struct ParChunk {
+    emitted: Vec<(usize, SFn)>,
+    extra_fns: Vec<SFn>,
+    extra_statics: Vec<Vec<u8>>,
+    ext_names: Vec<String>,
+    addr_list: Vec<usize>,
+    has_tls: Bool,
+    uses_release: Bool,
+    uses_drop: Bool,
+    uses_adapt: Vec<Bool>,
+    err: String
+}
+
+fn remap_sfn(sf: &mut SFn, fn_base: usize, fn_off: usize, stat_base: usize, stat_off: usize, ext_remap: &Vec<usize>) {
+    for_n(sf.insts.len()) { i =>
+        match(sf.insts[i].op) {
+            SOp::Call(id, sp) => when(id >= fn_base) { sf.insts[i].op = SOp::Call(fn_off + (id - fn_base), sp) },
+            SOp::FnAddr(id) => when(id >= fn_base) { sf.insts[i].op = SOp::FnAddr(fn_off + (id - fn_base)) },
+            SOp::StaticAddr(id) => when(id >= stat_base) { sf.insts[i].op = SOp::StaticAddr(stat_off + (id - stat_base)) },
+            SOp::CallExt(eid, sp) => when(eid < ext_remap.len()) { sf.insts[i].op = SOp::CallExt(ext_remap[eid], sp) },
+            _ => ()
+        }
+    }
+}
+
+fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &FullProg, sh: &ParShared) -> ParChunk {
+    let lbase = 1000000000usize;
+    let n_r = fis.len();
+    let mut wcx = FullCtx {
+        sp: new_sprog(),
+        core_to_sfn: copy_vec(&sh.core_to_sfn),
+        todo_fns: Vec::new(),
+        addr_fns: Vec::new(),
+        addr_list: Vec::new(),
+        ext_map: HashMap::new(),
+        desc_static: Vec::new(),
+        core_static: copy_vec(&sh.core_static),
+        box_by_text: copy_vec(&sh.box_by_text),
+        names_static: sh.names_static, names_len: sh.names_len,
+        boxes_static: sh.boxes_static, boxes_len: sh.boxes_len,
+        main_res_glob: sh.main_res_glob,
+        handlers_at_fn: sh.handlers_at_fn,
+        near_fn: sh.near_fn, run_fn: sh.run_fn, suspend_fn: sh.suspend_fn,
+        release_fn: sh.release_fn, drop_fn: sh.drop_fn, udivmod128_fn: sh.udivmod128_fn,
+        adapt_fns: copy_vec(&sh.adapt_fns),
+        uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false),
+        raw_exports: sh.raw_exports,
+        inline_small: sh.inline_small,
+        par_mode: true,
+        fn_base: lbase,
+        stat_base: lbase,
+        local_desc: HashMap::new(),
+        miss_fn: NO
+    };
+    let mut emitted: Vec<(usize, SFn)> = Vec::with_capacity((n_r + nc - 1) / nc);
+    let mut err = String::new();
+    handle {
+        let mut i = w;
+        while({ i < n_r }) {
+            let fi = fis[i];
+            when(fi < p.fns.len()) {
+                when(sig_of(p, fi)) { sg =>
+                    let sid = wcx.core_to_sfn[fi];
+                    let sf = emit_core_fn_build(&mut wcx, p, g, fi, sid, sg);
+                    Vec::push(&mut emitted, (sid, sf))
+                }
+            };
+            i = i + nc
+        }
+    }() {
+        _ => (),
+        fail_full(msg) => err = msg
+    };
+    when(err.is_empty() and { wcx.miss_fn != NO }) { err = str_cat(("ssa::full par miss f", wcx.miss_fn)) };
+    ParChunk {
+        emitted: emitted,
+        extra_fns: wcx.sp.fns,
+        extra_statics: wcx.sp.statics,
+        ext_names: wcx.sp.ext_names,
+        addr_list: wcx.addr_list,
+        has_tls: wcx.sp.has_tls,
+        uses_release: wcx.uses_release,
+        uses_drop: wcx.uses_drop,
+        uses_adapt: wcx.uses_adapt,
+        err: err
+    }
+}
+
+fn lower_workers_par(wlo: usize, whi: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &FullProg, sh: &ParShared) -> Vec<ParChunk> {
+    if(whi <= wlo) { Vec::new() }
+    else if(whi - wlo == 1) {
+        let mut v: Vec<ParChunk> = Vec::with_capacity(1);
+        Vec::push(&mut v, lower_chunk_strided(wlo, nc, fis, p, g, sh));
+        v
+    } else {
+        let mid = wlo + (whi - wlo) / 2;
+        let (mut l, mut r): (Vec<ParChunk>, Vec<ParChunk>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = lower_workers_par(wlo, mid, nc, fis, p, g, sh); 0 },
+            fn() -> i64 { r = lower_workers_par(mid, whi, nc, fis, p, g, sh); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+fn remap_emitted_par(mut batches: Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)>, lbase: usize) -> Vec<Vec<(usize, SFn)>> {
+    let n = batches.len();
+    if(n == 0) { Vec::new() }
+    else if(n == 1) {
+        let (mut em, fn_off, stat_off, ext_remap) = replace(&mut batches[0], (Vec::new(), 0, 0, Vec::new()));
+        for_n(em.len()) { j => remap_sfn(&mut em[j].1, lbase, fn_off, lbase, stat_off, &ext_remap) };
+        let mut out: Vec<Vec<(usize, SFn)>> = Vec::with_capacity(1);
+        Vec::push(&mut out, em); out
+    } else {
+        let mid = n / 2;
+        let (mut l, mut r): (Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)>, Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)>) = (Vec::with_capacity(mid), Vec::with_capacity(n - mid));
+        for_n(n) { i =>
+            let it = replace(&mut batches[i], (Vec::new(), 0, 0, Vec::new()));
+            if(i < mid) { Vec::push(&mut l, it) } else { Vec::push(&mut r, it) }
+        };
+        let (mut ol, mut or_): (Vec<Vec<(usize, SFn)>>, Vec<Vec<(usize, SFn)>>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { ol = remap_emitted_par(l, lbase); 0 },
+            fn() -> i64 { or_ = remap_emitted_par(r, lbase); 0 }
+        ) };
+        Vec::append(&mut ol, or_); ol
+    }
+}
+
 // ---------------------------------------------------------------- Top-level entry point
 
 pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool) -> Result<SProg, String> {
-    let esc = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
-    let (rel, outlives) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
-    let has_drop = make_has_drop(p);
+    let par = p.fns.len() >= 256 and { os_available_parallelism() > 1i64 };
+    let (mut esc_opt, mut rel_opt, mut outlives, mut has_drop): (Option<Escapes>, Option<Release>, Vec<Vec<Bool>>, Vec<Bool>) = (None, None, Vec::new(), Vec::new());
+    if(par) {
+        unsafe { par_join(
+            fn() -> i64 {
+                let e0 = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+                let (r0, o0) = release_of(p, &e0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+                esc_opt = Some(e0); rel_opt = Some(r0); outlives = o0; 0
+            },
+            fn() -> i64 { has_drop = make_has_drop(p); 0 }
+        ) }
+    } else {
+        let e0 = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
+        let (r0, o0) = release_of(p, &e0, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+        esc_opt = Some(e0); rel_opt = Some(r0); outlives = o0;
+        has_drop = make_has_drop(p)
+    };
+    let esc = match(esc_opt) { Some(v) => v, None => escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach) };
+    let rel = match(rel_opt) { Some(v) => v, None => let (r0, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic); r0 };
     let empty_eff = Effects { resumed_at: HashMap::new(), arity: HashMap::new(), resumptions: crate::stage2::native::analysis::bm2_new(0) };
     let g = FullProg {
         esc: esc,
@@ -3015,7 +3207,12 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false),
         raw_exports: raw_exports,
-        inline_small: inline_small
+        inline_small: inline_small and { p.fns.len() <= 2048 },
+        par_mode: false,
+        fn_base: 0,
+        stat_base: 0,
+        local_desc: HashMap::new(),
+        miss_fn: NO
     };
     cx.names_static = add_static_bytes(&mut cx, &pm.names);
     cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
@@ -3034,23 +3231,112 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         for_n(p.exports.len()) { k =>
             when(p.exports[k].export_kind == EXP_C) { emit_c_export_wrapper(&mut cx, p, &p.exports[k]) }
         };
-        let mut fix_done = false;
-        while({ not(fix_done) }) {
-            while({ cx.todo_fns.len() > 0 }) {
-                when(Vec::pop(&mut cx.todo_fns)) { fi =>
-                    when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg => emit_core_fn(&mut cx, p, &g, fi, sg) } }
+        if(par) {
+            // Pre-create all fixed helper stubs so workers never mutate global helper IDs.
+            let _ = ensure_handlers_at_fn(&mut cx);
+            let _ = ensure_near_fn(&mut cx);
+            let _ = ensure_run_fn(&mut cx);
+            let _ = ensure_suspend_fn(&mut cx);
+            let _ = ensure_release_stub(&mut cx);
+            let _ = ensure_drop_stub(&mut cx);
+            let _ = ensure_udivmod128_fn(&mut cx);
+            for_n(6) { k => let _ = ensure_adapt_fn(&mut cx, k); () };
+            // Pre-allocate SFn IDs for all reachable functions and their drop hooks (lightweight placeholders).
+            let mut reach_fis = replace(&mut cx.todo_fns, Vec::new());
+            for_n(p.fns.len()) { fi =>
+                when(get_bool(&pm.reach, fi) and { cx.core_to_sfn[fi] == SNO }) {
+                    let sid = cx.sp.fns.len();
+                    cx.core_to_sfn[fi] = sid;
+                    Vec::push(&mut cx.sp.fns, new_sfn(sid, fi, String::new(), STy::I32));
+                    Vec::push(&mut reach_fis, fi)
                 }
             };
-            let mut added = false;
-            when(cx.uses_drop and { p.drops.len() > 0 }) {
-                for_n(p.drops.len()) { k =>
-                    let (fun, d) = p.drops[k];
-                    when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d != NO } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] == SNO }) {
-                        let _ = ensure_core_sfn(&mut cx, p, d, false); added = true
+            for_n(p.drops.len()) { k =>
+                let (fun, d) = p.drops[k];
+                when(get_bool(&pm.reach, fun) and { d != NO } and { d < p.fns.len() } and { cx.core_to_sfn[d] == SNO }) {
+                    let sid = cx.sp.fns.len();
+                    cx.core_to_sfn[d] = sid;
+                    Vec::push(&mut cx.sp.fns, new_sfn(sid, d, String::new(), STy::I32));
+                    Vec::push(&mut reach_fis, d)
+                }
+            };
+            let sh = ParShared {
+                core_to_sfn: copy_vec(&cx.core_to_sfn),
+                core_static: copy_vec(&cx.core_static),
+                box_by_text: copy_vec(&cx.box_by_text),
+                names_static: cx.names_static, names_len: cx.names_len,
+                boxes_static: cx.boxes_static, boxes_len: cx.boxes_len,
+                main_res_glob: cx.main_res_glob,
+                handlers_at_fn: cx.handlers_at_fn,
+                near_fn: cx.near_fn, run_fn: cx.run_fn, suspend_fn: cx.suspend_fn,
+                release_fn: cx.release_fn, drop_fn: cx.drop_fn, udivmod128_fn: cx.udivmod128_fn,
+                adapt_fns: copy_vec(&cx.adapt_fns),
+                raw_exports: cx.raw_exports,
+                inline_small: cx.inline_small
+            };
+            let nc0 = os_available_parallelism() as usize;
+            let nc = if(nc0 < 2) { 2 } else if(nc0 > 32) { 32 } else { nc0 };
+            let mut chunks = lower_workers_par(0, nc, nc, &reach_fis, p, &g, &sh);
+            let lbase = 1000000000usize;
+            let mut remap_batches: Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)> = Vec::with_capacity(chunks.len());
+            for_n(chunks.len()) { ci =>
+                when(not(chunks[ci].err.is_empty()) and { err.is_empty() }) { let cerr = &chunks[ci].err; err = clone(cerr) };
+                when(chunks[ci].has_tls) { cx.sp.has_tls = true };
+                when(chunks[ci].uses_release) { cx.uses_release = true };
+                when(chunks[ci].uses_drop) { cx.uses_drop = true };
+                for_n(6) { k => when(chunks[ci].uses_adapt[k]) { cx.uses_adapt[k] = true } };
+                for_n(chunks[ci].addr_list.len()) { j =>
+                    let fi = chunks[ci].addr_list[j];
+                    when(fi < cx.addr_fns.len() and { not(cx.addr_fns[fi]) }) { cx.addr_fns[fi] = true; Vec::push(&mut cx.addr_list, fi) }
+                };
+                let fn_off = cx.sp.fns.len();
+                let stat_off = cx.sp.statics.len();
+                let mut ext_remap: Vec<usize> = Vec::with_capacity(chunks[ci].ext_names.len());
+                for_n(chunks[ci].ext_names.len()) { j =>
+                    let ename = &chunks[ci].ext_names[j];
+                    let eid = intern_ext(&mut cx, ename.as_str());
+                    Vec::push(&mut ext_remap, eid)
+                };
+                let est = replace(&mut chunks[ci].extra_statics, Vec::new());
+                Vec::append(&mut cx.sp.statics, est);
+                let mut efns = replace(&mut chunks[ci].extra_fns, Vec::new());
+                for_n(efns.len()) { j =>
+                    let mut sf = replace(&mut efns[j], new_sfn(0, NO, String::new(), STy::Void));
+                    let nid = fn_off + j;
+                    sf.id = nid;
+                    sf.name = str_cat(("g_x", nid));
+                    remap_sfn(&mut sf, lbase, fn_off, lbase, stat_off, &ext_remap);
+                    Vec::push(&mut cx.sp.fns, sf)
+                };
+                let em = replace(&mut chunks[ci].emitted, Vec::new());
+                Vec::push(&mut remap_batches, (em, fn_off, stat_off, ext_remap))
+            };
+            let mut remapped = remap_emitted_par(remap_batches, lbase);
+            for_n(remapped.len()) { ci =>
+                let mut em = replace(&mut remapped[ci], Vec::new());
+                while({ em.len() > 0 }) {
+                    when(Vec::pop(&mut em)) { (sid, sf) => cx.sp.fns[sid] = sf }
+                }
+            }
+        } else {
+            let mut fix_done = false;
+            while({ not(fix_done) }) {
+                while({ cx.todo_fns.len() > 0 }) {
+                    when(Vec::pop(&mut cx.todo_fns)) { fi =>
+                        when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg => emit_core_fn(&mut cx, p, &g, fi, sg) } }
                     }
-                }
-            };
-            when(not(added)) { fix_done = true }
+                };
+                let mut added = false;
+                when(cx.uses_drop and { p.drops.len() > 0 }) {
+                    for_n(p.drops.len()) { k =>
+                        let (fun, d) = p.drops[k];
+                        when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d != NO } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] == SNO }) {
+                            let _ = ensure_core_sfn(&mut cx, p, d, false); added = true
+                        }
+                    }
+                };
+                when(not(added)) { fix_done = true }
+            }
         };
         finalize_release_and_drop(&mut cx, p, &g)
     }() {

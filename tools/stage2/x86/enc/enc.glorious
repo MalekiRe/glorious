@@ -35,9 +35,10 @@ pub struct CodeBuf {
     pub fixups: Vec<Fixup>
 }
 
-pub fn new_code_buf() -> CodeBuf {
-    CodeBuf { bytes: Vec::with_capacity(4096), relocs: Vec::new(), labels: Vec::new(), fixups: Vec::new() }
+pub fn new_code_buf_cap(cap: usize) -> CodeBuf {
+    CodeBuf { bytes: Vec::with_capacity(cap), relocs: Vec::new(), labels: Vec::new(), fixups: Vec::new() }
 }
+pub fn new_code_buf() -> CodeBuf { new_code_buf_cap(4096) }
 
 pub fn b1(c: &mut CodeBuf, x: u8) { Vec::push(&mut c.bytes, x) }
 pub fn b2(c: &mut CodeBuf, a: u8, b: u8) { b1(c, a); b1(c, b) }

@@ -12,12 +12,14 @@ pub mod elf;
 pub mod regalloc;
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, EXP_C};
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, i64_bits, build_ssa, build_ssa_full};
 use enc::{
     RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15,
     CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
-    CodeBuf, new_code_buf, new_label, bind_label, patch_labels,
+    R_X86_64_PC32, R_X86_64_PLT32, Reloc,
+    CodeBuf, new_code_buf, new_code_buf_cap, new_label, bind_label, patch_labels,
     push_r, pop_r, ret_op, ud2, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm,
     load_rbp64, load_rbp32, load_rbp16, load_rbp8_zx,
     store_rbp64, store_rbp32, store_rbp16, store_rbp8, store_rsp64, lea_rbp, lea_disp,
@@ -39,11 +41,13 @@ effect X86Err { [0, 0] fail_x86(msg: String) -> ! }
 struct OpenX86Fn { name: String, start_off: usize, is_global: Bool }
 impl Use<[0, 1]> for OpenX86Fn {}
 
-fn close_x86_fn(c: &mut CodeBuf, syms: &mut Vec<ElfSym>, h: OpenX86Fn) {
-    let OpenX86Fn { name, start_off, is_global } = h;
-    patch_labels(c);
-    let sz = (c.bytes.len() - start_off) as u64;
-    Vec::push(syms, ElfSym { name: name, sec: 1u16, off: start_off as u64, size: sz, is_global: is_global, is_func: true, is_tls: false })
+struct FnCode { name: String, is_global: Bool, bytes: Vec<u8>, relocs: Vec<Reloc> }
+
+fn close_x86_fn_code(c: CodeBuf, h: OpenX86Fn) -> FnCode {
+    let OpenX86Fn { name, start_off: _, is_global } = h;
+    let mut c = c;
+    patch_labels(&mut c);
+    FnCode { name: name, is_global: is_global, bytes: c.bytes, relocs: c.relocs }
 }
 
 fn is_f64_ty(t: STy) -> Bool { match(t) { STy::F64 => true, _ => false } }
@@ -760,21 +764,20 @@ fn emit_x86_blocks(
     }
 }
 
-fn emit_x86_fn(c: &mut CodeBuf, syms: &mut Vec<ElfSym>, sp: &SProg, f: &SFn, static_offs: &Vec<usize>) / {X86Err} {
-    // Align function entry to 16 bytes
-    while({ c.bytes.len() % 16 != 0 }) { enc::b1(c, 144u8) };
+fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {X86Err} {
+    let mut c = new_code_buf_cap(128);
     let sym_nm = fn_sym_name(f);
     let is_glob = f.export_kind == EXP_C or { f.is_pub };
-    let h = OpenX86Fn { name: sym_nm, start_off: c.bytes.len(), is_global: is_glob };
+    let h = OpenX86Fn { name: sym_nm, start_off: 0, is_global: is_glob };
 
     let plan = allocate_regs(f);
     let use_cnt = count_val_uses(f, &plan.rpo);
 
     // Compact Prologue: push rbp; mov rbp, rsp; push used callee-saved; sub rsp, local_sz (only if needed!)
-    push_r(c, RBP);
-    mov_rr(c, RBP, RSP);
-    for_n(plan.saved_gprs.len()) { i => push_r(c, plan.saved_gprs[i]) };
-    when(plan.local_sz > 0) { sub_rsp_imm(c, plan.local_sz as i32) };
+    push_r(&mut c, RBP);
+    mov_rr(&mut c, RBP, RSP);
+    for_n(plan.saved_gprs.len()) { i => push_r(&mut c, plan.saved_gprs[i]) };
+    when(plan.local_sz > 0) { sub_rsp_imm(&mut c, plan.local_sz as i32) };
 
     // Move incoming System V AMD64 params (6 GPR + 8 XMM + extra stack args at [rbp + 16 + 8*k])!
     let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
@@ -790,28 +793,58 @@ fn emit_x86_fn(c: &mut CodeBuf, syms: &mut Vec<ElfSym>, sp: &SProg, f: &SFn, sta
             else { when(plan.used[pv]) { Vec::push(&mut gd, plan.locs[pv]); Vec::push(&mut gs, Loc::Spill(16i32 + (stk_i * 8) as i32)) }; stk_i = stk_i + 1 }
         }
     };
-    emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, RAX);
-    emit_parallel_moves(c, sp, static_offs, &xd, &xs, true, XMM15);
+    emit_parallel_moves(&mut c, sp, static_offs, &gd, &gs, false, RAX);
+    emit_parallel_moves(&mut c, sp, static_offs, &xd, &xs, true, XMM15);
 
-    let bb_lbls = map_n(f.blocks.len()) { _ => new_label(c) };
-    emit_x86_blocks(c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs);
-    close_x86_fn(c, syms, h)
+    let bb_lbls = map_n(f.blocks.len()) { _ => new_label(&mut c) };
+    emit_x86_blocks(&mut c, sp, f, &plan, &use_cnt, &bb_lbls, static_offs);
+    close_x86_fn_code(c, h)
+}
+
+fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec<usize>) -> (Vec<FnCode>, String) {
+    if(not(par) or { hi - lo <= 64 }) {
+        let (mut out, mut err) = (Vec::with_capacity(hi - lo), String::new());
+        handle {
+            for_range(lo, hi) { i => Vec::push(&mut out, emit_x86_fn_code(sp, &sp.fns[i], static_offs)) }
+        }() {
+            _ => (),
+            fail_x86(msg) => err = msg
+        };
+        (out, err)
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let ((mut lout, mut lerr), (mut rout, mut rerr)) = ((Vec::new(), String::new()), (Vec::new(), String::new()));
+        unsafe { par_join(
+            fn() -> i64 { let r = emit_x86_range(lo, mid, true, sp, static_offs); lout = r.0; lerr = r.1; 0 },
+            fn() -> i64 { let r = emit_x86_range(mid, hi, true, sp, static_offs); rout = r.0; rerr = r.1; 0 }
+        ) };
+        if(not(lerr.is_empty())) { (Vec::new(), lerr) }
+        else if(not(rerr.is_empty())) { (Vec::new(), rerr) }
+        else { Vec::append(&mut lout, rout); (lout, String::new()) }
+    }
+}
+
+fn patch_i32_le(bytes: &mut Vec<u8>, off: usize, v: i32) {
+    bytes[off] = int_and(v, 255i32) as u8;
+    bytes[off + 1] = int_and(int_shr(v, 8i32), 255i32) as u8;
+    bytes[off + 2] = int_and(int_shr(v, 16i32), 255i32) as u8;
+    bytes[off + 3] = int_and(int_shr(v, 24i32), 255i32) as u8
 }
 
 // ---------------------------------------------------------------- Top-level ELF64 `.o` emitter
 
-fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
+pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     let mut rodata: Vec<u8> = Vec::new();
     let mut static_offs: Vec<usize> = Vec::with_capacity(sp.statics.len());
     for_n(sp.statics.len()) { i =>
         while({ rodata.len() % 8 != 0 }) { Vec::push(&mut rodata, 0u8) };
         Vec::push(&mut static_offs, rodata.len());
         let st = &sp.statics[i];
-        for_n(st.len()) { j => Vec::push(&mut rodata, st[j]) };
+        when(st.len() > 0) { unsafe { vec_append_raw(&mut rodata, ptr_mut_address(Vec::as_mut_ptr(st)), st.len()) } };
         Vec::push(&mut rodata, 0u8)
     };
     let mut bss_sz = 0usize;
-    let (mut c, mut syms, mut err) = (new_code_buf(), Vec::new(), String::new());
+    let mut syms: Vec<ElfSym> = Vec::new();
     for_n(sp.globals.len()) { i =>
         let g = &sp.globals[i];
         bss_sz = ((bss_sz + 7) / 8) * 8;
@@ -822,23 +855,68 @@ fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         Vec::push(&mut syms, ElfSym { name: String::from("glo3_tls"), sec: 9u16, off: 0u64, size: 64u64, is_global: false, is_func: false, is_tls: true });
         64usize
     } else { 0usize };
-    handle {
-        for_n(sp.fns.len()) { i => emit_x86_fn(&mut c, &mut syms, sp, &sp.fns[i], &static_offs) };
-        // Emit standard C `main()` wrapper calling `glorious_main` when building a lean executable!
-        when(not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
-            while({ c.bytes.len() % 16 != 0 }) { enc::b1(&mut c, 144u8) };
-            let h = OpenX86Fn { name: String::from("main"), start_off: c.bytes.len(), is_global: true };
-            push_r(&mut c, RBP); mov_rr(&mut c, RBP, RSP);
-            call_sym(&mut c, fn_sym_name(&sp.fns[sp.main_fn]));
-            pop_r(&mut c, RBP); ret_op(&mut c);
-            close_x86_fn(&mut c, &mut syms, h)
-        }
-    }() {
-        _ => (),
-        fail_x86(msg) => err = msg
+
+    let par = sp.fns.len() >= 128 and { os_available_parallelism() > 1i64 };
+    let (mut fcodes, err) = emit_x86_range(0, sp.fns.len(), par, sp, &static_offs);
+    when(not(err.is_empty())) { return(Err(err), @emit_x86_sprog) };
+
+    // Emit standard C `main()` wrapper calling `glorious_main` when building a lean executable!
+    when(not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
+        let mut mc = new_code_buf_cap(64);
+        let h = OpenX86Fn { name: String::from("main"), start_off: 0, is_global: true };
+        push_r(&mut mc, RBP); mov_rr(&mut mc, RBP, RSP);
+        call_sym(&mut mc, fn_sym_name(&sp.fns[sp.main_fn]));
+        pop_r(&mut mc, RBP); ret_op(&mut mc);
+        Vec::push(&mut fcodes, close_x86_fn_code(mc, h))
     };
-    if(not(err.is_empty())) { Err(err) }
-    else { Ok(write_elf64_o(&c.bytes, &rodata, bss_sz, tbss_sz, &c.relocs, &syms)) }
+
+    // Layout all functions at 16-byte alignment, build intra-module local symbol map & bulk-copy `.text`!
+    let nf = fcodes.len();
+    let mut fn_off: Vec<usize> = Vec::with_capacity(nf);
+    let mut cur_off = 0usize;
+    let mut local_off: HashMap<String, usize> = HashMap::new();
+    for_n(nf) { i =>
+        let r = cur_off % 16;
+        when(r != 0) { cur_off = cur_off + (16 - r) };
+        Vec::push(&mut fn_off, cur_off);
+        let fc = &fcodes[i];
+        if(fc.is_global) {
+            Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: cur_off as u64, size: fc.bytes.len() as u64, is_global: true, is_func: true, is_tls: false })
+        } else {
+            HashMap::insert(&mut local_off, clone(&fc.name), cur_off); ()
+        };
+        cur_off = cur_off + fc.bytes.len()
+    };
+
+    let mut text: Vec<u8> = Vec::with_capacity(cur_off + 16);
+    for_n(nf) { i =>
+        while({ text.len() < fn_off[i] }) { Vec::push(&mut text, 144u8) };
+        let bs = &fcodes[i].bytes;
+        when(bs.len() > 0) { unsafe { vec_append_raw(&mut text, ptr_mut_address(Vec::as_mut_ptr(bs)), bs.len()) } }
+    };
+
+    // Patch intra-module direct `call rel32` and `lea [rip + rel32]` directly in `.text`!
+    // Eliminates ~50k local ELF symbols & ~250k `.rela.text` entries in large compilations!
+    let mut relocs: Vec<Reloc> = Vec::new();
+    for_n(nf) { i =>
+        let base = fn_off[i];
+        let rs = &fcodes[i].relocs;
+        for_n(rs.len()) { j =>
+            let r = &rs[j];
+            let abs_off = base + r.off;
+            let mut patched = false;
+            when(r.rtype == R_X86_64_PLT32 or { r.rtype == R_X86_64_PC32 }) {
+                when(HashMap::get(&local_off, &r.sym)) { tgt =>
+                    let disp = (*tgt as i64) + r.addend - (abs_off as i64);
+                    when(fits_i32(disp)) { patch_i32_le(&mut text, abs_off, disp as i32); patched = true }
+                }
+            };
+            when(not(patched)) {
+                Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), rtype: r.rtype, addend: r.addend })
+            }
+        }
+    };
+    Ok(write_elf64_o(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms))
 }
 
 pub fn emit_x86_elf(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<Vec<u8>, String> {

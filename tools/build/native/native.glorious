@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
     eprintln, write_file, file_kind, env, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards, emit_x86_native};
+use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards, emit_x86_native_timed};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -111,7 +111,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
     // Optional direct x86-64 ELF64 `.o` backend (`GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
     let use_x86 = match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false };
     when(use_x86) {
-        let obj = match(emit_x86_native(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled(Err(why)) };
+        let (obj, ssa_ms, opt_ms, cg_ms) = match(emit_x86_native_timed(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled(Err(why)) };
         let t_x86 = monotonic();
         let obj_path = String::from(target) + ".o";
         match(write_file(clone(&obj_path), obj)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .o"))) };
@@ -136,7 +136,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         };
         let t_end = monotonic();
         when(stats) {
-            let _ = eprintln(str_cat(("glorious2: x86-64 direct: emit ", (t_x86 - t2) / 1000000, " ms, link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
+            let _ = eprintln(str_cat(("glorious2: x86-64 direct: ssa ", ssa_ms, " ms, opt ", opt_ms, " ms, codegen ", cg_ms, " ms, link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
         };
         return(Ok(()), @link_compiled)
     };

@@ -21,9 +21,10 @@ use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_bc_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
 use crate::stage2::ssa::{build_ssa, build_ssa_full, format_ssa};
+use crate::stage2::ssa::opt::{opt_sprog};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
-use crate::stage2::x86::{emit_x86_elf, emit_x86_native_elf};
+use crate::stage2::x86::{emit_x86_elf, emit_x86_native_elf, emit_x86_sprog};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
@@ -129,6 +130,16 @@ pub fn emit_ptx(c: &mut Compiled, sm: &str) -> Result<String, String> { emit_ptx
 pub fn emit_spirv(c: &mut Compiled) -> Result<Vec<u8>, String> { emit_spirv_module(&mut c.program, &c.ctors) }
 pub fn emit_x86(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_elf(&mut c.program, &c.ctors, lib_mode) }
 pub fn emit_x86_native(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_native_elf(&mut c.program, &c.ctors, lib_mode) }
+pub fn emit_x86_native_timed(c: &mut Compiled, lib_mode: Bool) -> Result<(Vec<u8>, i64, i64, i64), String> / {Clock} {
+    let t0 = monotonic();
+    let mut sp = match(build_ssa_full(&mut c.program, &c.ctors, lib_mode, false, false)) { Ok(s) => s, Err(e) => return(Err(e), @emit_x86_native_timed) };
+    let t1 = monotonic();
+    opt_sprog(&mut sp);
+    let t2 = monotonic();
+    let obj = match(emit_x86_sprog(&sp, lib_mode)) { Ok(v) => v, Err(e) => return(Err(e), @emit_x86_native_timed) };
+    let t3 = monotonic();
+    Ok((obj, (t1 - t0) / 1000000, (t2 - t1) / 1000000, (t3 - t2) / 1000000))
+}
 
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,

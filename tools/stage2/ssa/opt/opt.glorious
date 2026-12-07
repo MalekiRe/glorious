@@ -30,18 +30,18 @@ fn term_succs(f: &SFn, t: STerm, out: &mut Vec<usize>) {
 
 fn compute_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
     let nb = f.blocks.len();
+    when(nb == 0) { return((Vec::new(), Vec::new()), @compute_rpo) };
+    when(nb == 1) { return((Vec::from_array([0usize]), Vec::from_array([true])), @compute_rpo) };
     let (mut vis, mut post) = (Vec::filled(nb, false), Vec::with_capacity(nb));
-    when(nb > 0) {
-        let succs = map_n(nb) { bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss };
-        let (mut st_b, mut st_i) = (Vec::from_array([0usize]), Vec::from_array([0usize]));
-        vis[0] = true;
-        while({ st_b.len() > 0 }) {
-            let top = st_b.len() - 1; let (b, si) = (st_b[top], st_i[top]);
-            if(si < succs[b].len()) {
-                st_i[top] = si + 1; let nx = succs[b][si];
-                when(nx < nb and { not(vis[nx]) }) { vis[nx] = true; Vec::push(&mut st_b, nx); Vec::push(&mut st_i, 0) }
-            } else { let _ = Vec::pop(&mut st_b); let _ = Vec::pop(&mut st_i); Vec::push(&mut post, b) }
-        }
+    let succs = map_n(nb) { bi => let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss); ss };
+    let (mut st_b, mut st_i) = (Vec::from_array([0usize]), Vec::from_array([0usize]));
+    vis[0] = true;
+    while({ st_b.len() > 0 }) {
+        let top = st_b.len() - 1; let (b, si) = (st_b[top], st_i[top]);
+        if(si < succs[b].len()) {
+            st_i[top] = si + 1; let nx = succs[b][si];
+            when(nx < nb and { not(vis[nx]) }) { vis[nx] = true; Vec::push(&mut st_b, nx); Vec::push(&mut st_i, 0) }
+        } else { let _ = Vec::pop(&mut st_b); let _ = Vec::pop(&mut st_i); Vec::push(&mut post, b) }
     };
     let n = post.len();
     (map_n(n) { i => post[n - 1 - i] }, vis)
@@ -49,6 +49,7 @@ fn compute_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
 
 fn compute_preds(f: &SFn, reach: &Vec<Bool>) -> Vec<Vec<usize>> {
     let nb = f.blocks.len();
+    when(nb <= 1) { return(map_n(nb) { _ => Vec::new() }, @compute_preds) };
     let mut preds = map_n(nb) { _ => Vec::new() };
     for_n(nb) { bi => when(reach[bi]) {
         let mut ss: Vec<usize> = Vec::new(); term_succs(f, f.blocks[bi].term, &mut ss);
@@ -91,7 +92,7 @@ fn compute_idom(f: &SFn, rpo: &Vec<usize>, preds: &Vec<Vec<usize>>) -> Vec<usize
 
 // ---------------------------------------------------------------- Pass 0: `stack2reg` (O(N) single-block local fold + bounded cross-block `SSlot` promotion)
 
-fn pass_stack2reg(f: &mut SFn) {
+fn pass_stack2reg(f: &mut SFn, large: Bool) {
     let nbuf = f.frame_bufs.len();
     let nb = f.blocks.len();
     when(nbuf == 0 or { nb == 0 }) { return((), @pass_stack2reg) };
@@ -206,12 +207,16 @@ fn pass_stack2reg(f: &mut SFn) {
     };
 
     // Phase B: Cross-block non-escaping scalar buffers -> `SSlot`s for `mem2reg` (bounded to avoid O(slots * merges) blowup!)
+    when(large and { nb > 64 }) { return((), @pass_stack2reg) };
+    let any_cross = any_of(nbuf) { b => ok[b] and { first_bb[b] != SNO } and { not(is_local[b]) } and { has_ty[b] } };
+    when(not(any_cross)) { return((), @pass_stack2reg) };
     when(any_of(nb) { bi => match(f.blocks[bi].term) { STerm::Switch(_, _, _, _) => true, _ => false } }) { return((), @pass_stack2reg) };
     let (_, reach) = compute_rpo(f);
     let preds = compute_preds(f, &reach);
     let mut n_merges = 0usize;
     for_n(nb) { bi => when(reach[bi] and { bi != 0 } and { preds[bi].len() >= 2 or { f.blocks[bi].hint is StructHint::Loop(_, _) } }) { n_merges = n_merges + 1 } };
-    let max_cross = if(n_merges == 0) { 64usize } else { let c = 4096usize / n_merges; if(c > 64usize) { 64usize } else { c } };
+    let budget = if(large) { 512usize } else { 4096usize };
+    let max_cross = if(n_merges == 0) { 64usize } else { let c = budget / n_merges; if(c > 64usize) { 64usize } else { c } };
     when(max_cross == 0) { return((), @pass_stack2reg) };
 
     let mut buf_slot = Vec::filled(nbuf, SNO);
@@ -566,65 +571,79 @@ fn pass_simplify(f: &mut SFn) -> Bool {
         for_n(old0.len()) { k => Vec::push(&mut f.blocks[0].insts, old0[k]) }
     };
 
-    // Eliminate trivial block parameters (all incoming edges agree on one value).
-    let mut bp_changed = false;
-    for_n(f.blocks.len()) { bi => when(reach[bi] and { bi != 0 } and { f.blocks[bi].params.len() > 0 }) {
-        let np = f.blocks[bi].params.len();
-        let (mut uniq, mut multi) = (Vec::filled(np, SNO), Vec::filled(np, false));
+    // Eliminate trivial block parameters in O(blocks) (all incoming edges agree on one value).
+    let nb = f.blocks.len();
+    let any_bp = nb > 1 and { any_of(nb) { bi => bi != 0 and { reach[bi] } and { f.blocks[bi].params.len() > 0 } } };
+    when(any_bp) {
+        let mut uniq = map_n(nb) { bi => Vec::filled(if(bi != 0 and { reach[bi] }) { f.blocks[bi].params.len() } else { 0 }, SNO) };
+        let mut multi = map_n(nb) { bi => Vec::filled(if(bi != 0 and { reach[bi] }) { f.blocks[bi].params.len() } else { 0 }, false) };
         let check_e = fn(target: usize, sp: Span) {
-            when(target == bi) { for_n(if(sp.len < np) { sp.len } else { np }) { pi =>
-                let (pv, av) = (f.blocks[bi].params[pi], resolve(&alias, f.args[sp.start + pi]));
-                when(av != pv) { if(uniq[pi] == SNO) { uniq[pi] = av } else when(uniq[pi] != av) { multi[pi] = true } }
-            } }
+            when(target != 0 and { target < nb } and { reach[target] }) {
+                let np = f.blocks[target].params.len();
+                let n = if(sp.len < np) { sp.len } else { np };
+                for_n(n) { pi =>
+                    let (pv, av) = (f.blocks[target].params[pi], resolve(&alias, f.args[sp.start + pi]));
+                    when(av != pv) { if(uniq[target][pi] == SNO) { uniq[target][pi] = av } else when(uniq[target][pi] != av) { multi[target][pi] = true } }
+                }
+            }
         };
-        for_n(f.blocks.len()) { src => when(reach[src]) { match(f.blocks[src].term) {
+        for_n(nb) { src => when(reach[src]) { match(f.blocks[src].term) {
             STerm::Br(tb, tsp) => check_e(tb, tsp),
             STerm::CondBr(_, tb, tsp, fb, fsp) => check_e(tb, tsp); check_e(fb, fsp),
             STerm::Switch(_, db, dsp, _) => check_e(db, dsp), _ => ()
         } } };
-        for_n(np) { pi => let pv = f.blocks[bi].params[pi]; when(not(multi[pi]) and { uniq[pi] != SNO } and { alias[pv] == SNO }) { alias[pv] = uniq[pi]; bp_changed = true } }
-    } };
-    when(bp_changed) {
-        changed = true;
-        for_n(f.blocks.len()) { bi =>
-            for_n(f.blocks[bi].insts.len()) { k => let ii = f.blocks[bi].insts[k]; when(not(f.insts[ii].dead)) { rewrite_inst(f, ii, &alias) } };
-            rewrite_term(f, bi, &alias)
+        let mut bp_changed = false;
+        for_n(nb) { bi => when(bi != 0 and { reach[bi] }) {
+            let np = f.blocks[bi].params.len();
+            for_n(np) { pi =>
+                let pv = f.blocks[bi].params[pi];
+                when(not(multi[bi][pi]) and { uniq[bi][pi] != SNO } and { alias[pv] == SNO }) { alias[pv] = uniq[bi][pi]; bp_changed = true }
+            }
+        } };
+        when(bp_changed) {
+            changed = true;
+            for_n(nb) { bi =>
+                for_n(f.blocks[bi].insts.len()) { k => let ii = f.blocks[bi].insts[k]; when(not(f.insts[ii].dead)) { rewrite_inst(f, ii, &alias) } };
+                rewrite_term(f, bi, &alias)
+            }
         }
     };
     // Fold trivial 2-branch value diamonds (e.g. Bool construction) into `SOp::Select`!
-    let preds = compute_preds(f, &reach);
-    for_n(f.blocks.len()) { bi => when(reach[bi]) {
-        match(f.blocks[bi].term) {
-            STerm::CondBr(c, tb, tsp, fb, fsp) =>
-                when(tb != fb and { tsp.len == 0 } and { fsp.len == 0 }
-                     and { f.blocks[tb].params.len() == 0 } and { f.blocks[fb].params.len() == 0 }
-                     and { preds[tb].len() == 1 } and { preds[fb].len() == 1 }) {
-                    let t_pure_k = all_of(f.blocks[tb].insts.len()) { k => match(f.insts[f.blocks[tb].insts[k]].op) { SOp::ConstInt(_) => true, _ => false } };
-                    let f_pure_k = all_of(f.blocks[fb].insts.len()) { k => match(f.insts[f.blocks[fb].insts[k]].op) { SOp::ConstInt(_) => true, _ => false } };
-                    when(t_pure_k and { f_pure_k }) {
-                        match((f.blocks[tb].term, f.blocks[fb].term)) {
-                            (STerm::Br(mt, mta), STerm::Br(mf, mfa)) =>
-                                when(mt == mf and { mta.len == mfa.len } and { mta.len == 1 } and { preds[mt].len() == 2 }) {
-                                    // Hoist constants from tb/fb into bi and replace diamond with Select!
-                                    for_n(f.blocks[tb].insts.len()) { k => Vec::push(&mut f.blocks[bi].insts, f.blocks[tb].insts[k]) };
-                                    for_n(f.blocks[fb].insts.len()) { k => Vec::push(&mut f.blocks[bi].insts, f.blocks[fb].insts[k]) };
-                                    f.blocks[tb].insts = Vec::new(); f.blocks[fb].insts = Vec::new();
-                                    let (vt, vf) = (f.args[mta.start], f.args[mfa.start]);
-                                    let sv = f.val_tys.len(); Vec::push(&mut f.val_tys, f.val_tys[vt]);
-                                    let si = f.insts.len(); Vec::push(&mut f.insts, SInst { res: sv, ty: f.val_tys[vt], op: SOp::Select(c, vt, vf), dead: false });
-                                    Vec::push(&mut f.blocks[bi].insts, si);
-                                    let nsp = sfn_push_args(f, &Vec::from_array([sv]));
-                                    f.blocks[bi].term = STerm::Br(mt, nsp);
-                                    f.blocks[bi].hint = StructHint::None;
-                                    changed = true
-                                },
-                            _ => ()
+    when(f.blocks.len() >= 4) {
+        let preds = compute_preds(f, &reach);
+        for_n(f.blocks.len()) { bi => when(reach[bi]) {
+            match(f.blocks[bi].term) {
+                STerm::CondBr(c, tb, tsp, fb, fsp) =>
+                    when(tb != fb and { tsp.len == 0 } and { fsp.len == 0 }
+                         and { f.blocks[tb].params.len() == 0 } and { f.blocks[fb].params.len() == 0 }
+                         and { preds[tb].len() == 1 } and { preds[fb].len() == 1 }) {
+                        let t_pure_k = all_of(f.blocks[tb].insts.len()) { k => match(f.insts[f.blocks[tb].insts[k]].op) { SOp::ConstInt(_) => true, _ => false } };
+                        let f_pure_k = all_of(f.blocks[fb].insts.len()) { k => match(f.insts[f.blocks[fb].insts[k]].op) { SOp::ConstInt(_) => true, _ => false } };
+                        when(t_pure_k and { f_pure_k }) {
+                            match((f.blocks[tb].term, f.blocks[fb].term)) {
+                                (STerm::Br(mt, mta), STerm::Br(mf, mfa)) =>
+                                    when(mt == mf and { mta.len == mfa.len } and { mta.len == 1 } and { preds[mt].len() == 2 }) {
+                                        // Hoist constants from tb/fb into bi and replace diamond with Select!
+                                        for_n(f.blocks[tb].insts.len()) { k => Vec::push(&mut f.blocks[bi].insts, f.blocks[tb].insts[k]) };
+                                        for_n(f.blocks[fb].insts.len()) { k => Vec::push(&mut f.blocks[bi].insts, f.blocks[fb].insts[k]) };
+                                        f.blocks[tb].insts = Vec::new(); f.blocks[fb].insts = Vec::new();
+                                        let (vt, vf) = (f.args[mta.start], f.args[mfa.start]);
+                                        let sv = f.val_tys.len(); Vec::push(&mut f.val_tys, f.val_tys[vt]);
+                                        let si = f.insts.len(); Vec::push(&mut f.insts, SInst { res: sv, ty: f.val_tys[vt], op: SOp::Select(c, vt, vf), dead: false });
+                                        Vec::push(&mut f.blocks[bi].insts, si);
+                                        let nsp = sfn_push_args(f, &Vec::from_array([sv]));
+                                        f.blocks[bi].term = STerm::Br(mt, nsp);
+                                        f.blocks[bi].hint = StructHint::None;
+                                        changed = true
+                                    },
+                                _ => ()
+                            }
                         }
-                    }
-                },
-            _ => ()
-        }
-    } };
+                    },
+                _ => ()
+            }
+        } }
+    };
     changed
 }
 
@@ -643,7 +662,7 @@ fn map_tramp_args(f: &mut SFn, t_bb: usize, in_sp: Span, out_sp: Span) -> Span {
 }
 
 fn pass_cfg_cleanup(f: &mut SFn) -> Bool {
-    let nb = f.blocks.len(); when(nb == 0) { return(false, @pass_cfg_cleanup) };
+    let nb = f.blocks.len(); when(nb <= 1) { return(false, @pass_cfg_cleanup) };
     let mut changed = false;
     let (rpo, reach) = compute_rpo(f);
     let preds = compute_preds(f, &reach);
@@ -1042,19 +1061,81 @@ fn pass_compact_blocks(f: &mut SFn) {
     f.blocks = new_bs
 }
 
-pub fn opt_sfn(f: &mut SFn) {
-    pass_stack2reg(f);
+fn has_back_edge(f: &SFn) -> Bool {
+    let nb = f.blocks.len();
+    when(nb <= 1) { return(false, @has_back_edge) };
+    any_of(nb) { bi =>
+        match(f.blocks[bi].term) {
+            STerm::Br(t, _) => t <= bi,
+            STerm::CondBr(_, tb, _, fb, _) => tb <= bi or { fb <= bi },
+            STerm::Switch(_, db, _, cs) => db <= bi or { any_of(cs.len) { j => f.sw_cases[cs.start + j].1 <= bi } },
+            _ => false
+        }
+    }
+}
+
+fn opt_sfn_ex(f: &mut SFn, large: Bool) {
+    pass_stack2reg(f, large);
     pass_mem2reg(f);
+    let max_it = if(large) { 1usize } else { 6usize };
     let (mut iter, mut going) = (0usize, true);
-    while({ going and { iter < 6 } }) {
+    while({ going and { iter < max_it } }) {
         let c1 = pass_simplify(f);
         let c2 = pass_cfg_cleanup(f);
-        let c3 = pass_licm(f);
-        let c4 = pass_gvn(f);
+        let c3 = if(not(large) and { has_back_edge(f) }) { pass_licm(f) } else { false };
+        let c4 = if(not(large) and { f.insts.len() >= 8 }) { pass_gvn(f) } else { false };
         pass_dce(f);
         going = c1 or { c2 } or { c3 } or { c4 };
         iter = iter + 1
     };
     pass_compact_blocks(f)
 }
-pub fn opt_sprog(sp: &mut SProg) { for_n(sp.fns.len()) { fi => opt_sfn(&mut sp.fns[fi]) } }
+
+pub fn opt_sfn(f: &mut SFn) { opt_sfn_ex(f, false) }
+
+fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool) -> Vec<Vec<SFn>> {
+    let n = chunks.len();
+    if(n <= 1) {
+        when(n == 1) { for_n(chunks[0].len()) { i => opt_sfn_ex(&mut chunks[0][i], large) } };
+        chunks
+    } else {
+        let mid = n / 2;
+        let (mut l, mut r): (Vec<Vec<SFn>>, Vec<Vec<SFn>>) = (Vec::with_capacity(mid), Vec::with_capacity(n - mid));
+        for_n(n) { i =>
+            let ch = replace(&mut chunks[i], Vec::new());
+            if(i < mid) { Vec::push(&mut l, ch) } else { Vec::push(&mut r, ch) }
+        };
+        let (mut ol, mut or_): (Vec<Vec<SFn>>, Vec<Vec<SFn>>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { ol = opt_chunks_par(l, large); 0 },
+            fn() -> i64 { or_ = opt_chunks_par(r, large); 0 }
+        ) };
+        Vec::append(&mut ol, or_); ol
+    }
+}
+
+pub fn opt_sprog(sp: &mut SProg) {
+    let n = sp.fns.len();
+    let large = n >= 2048;
+    if(n >= 128 and { os_available_parallelism() > 1i64 }) {
+        let mut fns = replace(&mut sp.fns, Vec::new());
+        let nc0 = (os_available_parallelism() as usize) * 2;
+        let nc = if(nc0 < 4) { 4 } else if(nc0 > 64) { 64 } else { nc0 };
+        let chunk_sz = (n + nc - 1) / nc;
+        // Strided distribution from back (zero dummy SFn allocs, balances giant fns across all cores, exact order on pop-back!).
+        let mut chunks: Vec<Vec<SFn>> = map_n(nc) { _ => Vec::with_capacity(chunk_sz) };
+        let mut idx = n;
+        while({ idx > 0 }) {
+            idx = idx - 1;
+            when(Vec::pop(&mut fns)) { f => Vec::push(&mut chunks[idx % nc], f) }
+        };
+        let mut done = opt_chunks_par(chunks, large);
+        let mut out: Vec<SFn> = Vec::with_capacity(n);
+        for_n(n) { i =>
+            when(Vec::pop(&mut done[i % nc])) { f => Vec::push(&mut out, f) }
+        };
+        sp.fns = out
+    } else {
+        for_n(n) { fi => opt_sfn_ex(&mut sp.fns[fi], large) }
+    }
+}

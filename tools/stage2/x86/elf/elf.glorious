@@ -24,7 +24,9 @@ fn p_u32(o: &mut Vec<u8>, v: u32) {
 }
 fn p_u64(o: &mut Vec<u8>, v: u64) { p_u32(o, int_and(v, 4294967295u64) as u32); p_u32(o, int_and(int_shr(v, 32u64), 4294967295u64) as u32) }
 fn p_i64(o: &mut Vec<u8>, v: i64) { for_n(8) { i => p_u8(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
-fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) { for_n(src.len()) { i => Vec::push(o, src[i]) } }
+fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) {
+    when(src.len() > 0) { unsafe { vec_append_raw(o, ptr_mut_address(Vec::as_mut_ptr(src)), src.len()) } }
+}
 fn align_to(o: &mut Vec<u8>, al: usize) { while({ o.len() % al != 0 }) { Vec::push(o, 0u8) } }
 
 fn add_str(tbl: &mut Vec<u8>, s: &str) -> u32 {
