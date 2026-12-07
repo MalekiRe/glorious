@@ -1,0 +1,775 @@
+// Direct Pure-Glorious Binary SPIR-V Backend (`stage2::spirv`):
+//   Shared SSA IR (`stage2::ssa::SProg`) -> Binary SPIR-V 1.5 (`.spv`, 32-bit LE words).
+//
+// Zero LLVM dependency. Supports Vulkan Compute (`#[spirv_compute]` / `#[gpu_kernel]`)
+// AND Graphics shaders (`#[spirv_vertex]`, `#[spirv_fragment]`), structured control flow
+// (`OpSelectionMerge` / `OpLoopMerge`), Subgroup shuffles/votes, Workgroup shared memory,
+// and strict IEEE 754 `f16` / `u16` arithmetic without implicit `f32` widening.
+//
+// Idiomatic Glorious design:
+//   - Aborting `[0, 0]` `effect SpvErr`
+//   - Tail-resumptive `[1, 1]` `effect SpvIds` for monotonically increasing SPIR-V `<id>`s
+//   - Affine `Use<[0, 1]>` `OpenSpvFn` typestate guaranteeing balanced `OpFunction`/`OpFunctionEnd`
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{
+    Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT,
+    GPU_TID_X, GPU_TID_Y, GPU_TID_Z, GPU_BID_X, GPU_BID_Y, GPU_BID_Z,
+    GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
+    GPU_LANE_ID, GPU_WARP_ID, GPU_WARP_SIZE, GPU_ELECT_SYNC,
+    GPU_SHFL_DOWN_F32, GPU_SHFL_XOR_F32, GPU_SHFL_IDX_F32,
+    GPU_SHFL_DOWN_U32, GPU_SHFL_XOR_U32, GPU_SHFL_IDX_U32,
+    GPU_VOTE_BALLOT, GPU_VOTE_ANY, GPU_VOTE_ALL,
+    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
+    GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
+    GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
+    GPU_VERTEX_ID, GPU_INSTANCE_ID, GPU_FRAG_COORD_X, GPU_FRAG_COORD_Y,
+    GM_SYNCTHREADS, GM_SYNCWARP, GM_MEMBAR_CTA, GM_MEMBAR_GL,
+    GM_LD_GLOBAL_F32, GM_ST_GLOBAL_F32, GM_LD_GLOBAL_U32, GM_ST_GLOBAL_U32,
+    GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4, GM_ATOMIC_ADD_U32,
+    GM_LD_SHARED_F32, GM_ST_SHARED_F32, GM_LD_SHARED_U32, GM_ST_SHARED_U32,
+    GM_SET_POSITION, GM_SET_FRAG_COLOR
+};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SFn, SProg, build_ssa};
+
+// ---------------------------------------------------------------- Effects & Affine Typestate
+
+effect SpvErr { [0, 0] fail_spv(msg: String) -> ! }
+effect SpvIds { [1, 1] fresh_id() -> u32 }
+
+struct OpenSpvFn { fn_id: u32 }
+impl Use<[0, 1]> for OpenSpvFn {}
+
+// ---------------------------------------------------------------- SPIR-V 1.5 Word Encoding Helpers
+
+fn op_hdr(opcode: u32, word_count: u32) -> u32 { int_or(int_shl(word_count, 16u32), opcode) }
+
+fn w0(out: &mut Vec<u32>, op: u32) { Vec::push(out, op_hdr(op, 1u32)) }
+fn w1(out: &mut Vec<u32>, op: u32, a: u32) { Vec::push(out, op_hdr(op, 2u32)); Vec::push(out, a) }
+fn w2(out: &mut Vec<u32>, op: u32, a: u32, b: u32) { Vec::push(out, op_hdr(op, 3u32)); Vec::push(out, a); Vec::push(out, b) }
+fn w3(out: &mut Vec<u32>, op: u32, a: u32, b: u32, c: u32) { Vec::push(out, op_hdr(op, 4u32)); Vec::push(out, a); Vec::push(out, b); Vec::push(out, c) }
+fn w4(out: &mut Vec<u32>, op: u32, a: u32, b: u32, c: u32, d: u32) { Vec::push(out, op_hdr(op, 5u32)); Vec::push(out, a); Vec::push(out, b); Vec::push(out, c); Vec::push(out, d) }
+fn w5(out: &mut Vec<u32>, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32) { Vec::push(out, op_hdr(op, 6u32)); Vec::push(out, a); Vec::push(out, b); Vec::push(out, c); Vec::push(out, d); Vec::push(out, e) }
+fn w6(out: &mut Vec<u32>, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) { Vec::push(out, op_hdr(op, 7u32)); Vec::push(out, a); Vec::push(out, b); Vec::push(out, c); Vec::push(out, d); Vec::push(out, e); Vec::push(out, f) }
+fn w7(out: &mut Vec<u32>, op: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32) { Vec::push(out, op_hdr(op, 8u32)); Vec::push(out, a); Vec::push(out, b); Vec::push(out, c); Vec::push(out, d); Vec::push(out, e); Vec::push(out, f); Vec::push(out, g) }
+
+fn str_words(s: &str) -> Vec<u32> {
+    let bs = s.as_bytes();
+    let nw = (bs.len() + 4) / 4;
+    let mut out = Vec::with_capacity(nw);
+    for_n(nw) { wi =>
+        let mut word = 0u32;
+        for_n(4) { bi =>
+            let idx = wi * 4 + bi;
+            let b = if(idx < bs.len()) { bs[idx] as u32 } else { 0u32 };
+            word = int_or(word, int_shl(b, (bi * 8) as u32))
+        };
+        Vec::push(&mut out, word)
+    };
+    out
+}
+
+fn words_to_le_bytes(ws: &Vec<u32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ws.len() * 4);
+    for_n(ws.len()) { i =>
+        let w = ws[i];
+        Vec::push(&mut out, int_and(w, 255u32) as u8);
+        Vec::push(&mut out, int_and(int_shr(w, 8u32), 255u32) as u8);
+        Vec::push(&mut out, int_and(int_shr(w, 16u32), 255u32) as u8);
+        Vec::push(&mut out, int_and(int_shr(w, 24u32), 255u32) as u8)
+    };
+    out
+}
+
+// ---------------------------------------------------------------- SPIR-V Module Builder
+
+struct SpvMod {
+    // Sections (concatenated in strict SPIR-V spec order!)
+    caps: Vec<u32>,
+    exts: Vec<u32>,
+    entries: Vec<u32>,
+    exec_modes: Vec<u32>,
+    names: Vec<u32>,
+    decs: Vec<u32>,
+    types_consts: Vec<u32>,
+    funcs: Vec<u32>,
+    // Core pre-interned IDs
+    glsl_ext: u32,
+    t_void: u32, t_bool: u32, t_u32: u32, t_i32: u32, t_u64: u32, t_f16: u32, t_f32: u32, t_f64: u32,
+    t_v3u32: u32, t_v4f32: u32, t_fn_void: u32,
+    t_ptr_in_v3u32: u32, t_ptr_in_u32: u32, t_ptr_in_v4f32: u32, t_ptr_out_v4f32: u32,
+    t_ptr_sb_u32: u32, t_ptr_sb_f32: u32, t_ptr_wg_u32: u32,
+    // Feature flags (emit capabilities only when needed!)
+    need_i64: Bool, need_f16: Bool, need_f64: Bool, need_subgroup: Bool, need_subgroup_shfl: Bool, need_subgroup_vote: Bool,
+    // Interned constants
+    c_u32: HashMap<i64, u32>,
+    c_u64: HashMap<i64, u32>,
+    c_f32: HashMap<i64, u32>,
+    c_true: u32, c_false: u32,
+    // BuiltIn global variables (created lazily)
+    bi_lid: u32, bi_wid: u32, bi_wsize: u32, bi_nwgs: u32,
+    bi_sub_lid: u32, bi_sub_id: u32, bi_sub_sz: u32,
+    bi_vert_id: u32, bi_inst_id: u32, bi_frag_coord: u32,
+    out_pos: u32, out_color: u32,
+    smem_var: u32
+}
+
+fn new_spv_mod() -> SpvMod / {SpvIds} {
+    let mut m = SpvMod {
+        caps: Vec::new(), exts: Vec::new(), entries: Vec::new(), exec_modes: Vec::new(),
+        names: Vec::new(), decs: Vec::new(), types_consts: Vec::new(), funcs: Vec::new(),
+        glsl_ext: fresh_id(),
+        t_void: fresh_id(), t_bool: fresh_id(), t_u32: fresh_id(), t_i32: fresh_id(),
+        t_u64: 0u32, t_f16: 0u32, t_f32: fresh_id(), t_f64: 0u32,
+        t_v3u32: fresh_id(), t_v4f32: fresh_id(), t_fn_void: fresh_id(),
+        t_ptr_in_v3u32: fresh_id(), t_ptr_in_u32: fresh_id(), t_ptr_in_v4f32: fresh_id(), t_ptr_out_v4f32: fresh_id(),
+        t_ptr_sb_u32: fresh_id(), t_ptr_sb_f32: fresh_id(), t_ptr_wg_u32: fresh_id(),
+        need_i64: false, need_f16: false, need_f64: false, need_subgroup: false, need_subgroup_shfl: false, need_subgroup_vote: false,
+        c_u32: HashMap::new(), c_u64: HashMap::new(), c_f32: HashMap::new(), c_true: fresh_id(), c_false: fresh_id(),
+        bi_lid: 0u32, bi_wid: 0u32, bi_wsize: 0u32, bi_nwgs: 0u32,
+        bi_sub_lid: 0u32, bi_sub_id: 0u32, bi_sub_sz: 0u32,
+        bi_vert_id: 0u32, bi_inst_id: 0u32, bi_frag_coord: 0u32,
+        out_pos: 0u32, out_color: 0u32, smem_var: 0u32
+    };
+    // OpExtInstImport %glsl_ext "GLSL.std.450"
+    let gw = str_words("GLSL.std.450");
+    Vec::push(&mut m.exts, op_hdr(11u32, (2 + gw.len()) as u32));
+    Vec::push(&mut m.exts, m.glsl_ext);
+    for_n(gw.len()) { i => Vec::push(&mut m.exts, gw[i]) };
+    // Core scalar, vector & pointer types
+    w1(&mut m.types_consts, 19u32, m.t_void);                      // OpTypeVoid
+    w1(&mut m.types_consts, 20u32, m.t_bool);                      // OpTypeBool
+    w3(&mut m.types_consts, 21u32, m.t_u32, 32u32, 0u32);          // OpTypeInt 32 0
+    w3(&mut m.types_consts, 21u32, m.t_i32, 32u32, 1u32);          // OpTypeInt 32 1
+    w2(&mut m.types_consts, 22u32, m.t_f32, 32u32);                // OpTypeFloat 32
+    w3(&mut m.types_consts, 23u32, m.t_v3u32, m.t_u32, 3u32);      // OpTypeVector u32 3
+    w3(&mut m.types_consts, 23u32, m.t_v4f32, m.t_f32, 4u32);      // OpTypeVector f32 4
+    w2(&mut m.types_consts, 33u32, m.t_fn_void, m.t_void);         // OpTypeFunction void ()
+    w3(&mut m.types_consts, 32u32, m.t_ptr_in_v3u32, 1u32, m.t_v3u32);  // Input v3u32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_in_u32, 1u32, m.t_u32);      // Input u32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_in_v4f32, 1u32, m.t_v4f32);  // Input v4f32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_out_v4f32, 3u32, m.t_v4f32); // Output v4f32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_sb_u32, 12u32, m.t_u32);     // StorageBuffer u32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_sb_f32, 12u32, m.t_f32);     // StorageBuffer f32
+    w3(&mut m.types_consts, 32u32, m.t_ptr_wg_u32, 4u32, m.t_u32);      // Workgroup u32
+    w2(&mut m.types_consts, 41u32, m.t_bool, m.c_true);            // OpConstantTrue
+    w2(&mut m.types_consts, 42u32, m.t_bool, m.c_false);           // OpConstantFalse
+    m
+}
+
+fn ensure_u64_ty(m: &mut SpvMod) -> u32 / {SpvIds} {
+    when(m.t_u64 == 0u32) {
+        m.need_i64 = true; m.t_u64 = fresh_id();
+        w3(&mut m.types_consts, 21u32, m.t_u64, 64u32, 0u32)
+    };
+    m.t_u64
+}
+fn ensure_f16_ty(m: &mut SpvMod) -> u32 / {SpvIds} {
+    when(m.t_f16 == 0u32) {
+        m.need_f16 = true; m.t_f16 = fresh_id();
+        w2(&mut m.types_consts, 22u32, m.t_f16, 16u32)
+    };
+    m.t_f16
+}
+fn ensure_f64_ty(m: &mut SpvMod) -> u32 / {SpvIds} {
+    when(m.t_f64 == 0u32) {
+        m.need_f64 = true; m.t_f64 = fresh_id();
+        w2(&mut m.types_consts, 22u32, m.t_f64, 64u32)
+    };
+    m.t_f64
+}
+
+fn spv_ty(m: &mut SpvMod, t: STy) -> u32 / {SpvIds} {
+    match(t) {
+        STy::Void => m.t_void, STy::I1 => m.t_bool,
+        STy::F16 => ensure_f16_ty(m), STy::F32 => m.t_f32, STy::F64 => ensure_f64_ty(m),
+        STy::I64 => ensure_u64_ty(m), STy::Ptr => ensure_u64_ty(m),
+        _ => m.t_u32
+    }
+}
+
+fn k_u32(m: &mut SpvMod, v: u32) -> u32 / {SpvIds} {
+    let key = v as i64;
+    match(HashMap::get(&m.c_u32, &key)) {
+        Some(id) => *id,
+        None => let id = fresh_id(); w3(&mut m.types_consts, 43u32, m.t_u32, id, v); HashMap::insert(&mut m.c_u32, key, id); id
+    }
+}
+fn k_u64(m: &mut SpvMod, v: i64) -> u32 / {SpvIds} {
+    let tu64 = ensure_u64_ty(m);
+    match(HashMap::get(&m.c_u64, &v)) {
+        Some(id) => *id,
+        None =>
+            let id = fresh_id();
+            let lo = int_and(v as u64, 4294967295u64) as u32;
+            let hi = int_and(int_shr(v as u64, 32u64), 4294967295u64) as u32;
+            w4(&mut m.types_consts, 43u32, tu64, id, lo, hi);
+            HashMap::insert(&mut m.c_u64, v, id); id
+    }
+}
+fn k_f32(m: &mut SpvMod, bits: u32) -> u32 / {SpvIds} {
+    let key = bits as i64;
+    match(HashMap::get(&m.c_f32, &key)) {
+        Some(id) => *id,
+        None => let id = fresh_id(); w3(&mut m.types_consts, 43u32, m.t_f32, id, bits); HashMap::insert(&mut m.c_f32, key, id); id
+    }
+}
+
+fn ensure_bi_v3(m: &mut SpvMod, slot: &mut u32, builtin_code: u32, iface: &mut Vec<u32>) -> u32 / {SpvIds} {
+    when(*slot == 0u32) {
+        let id = fresh_id();
+        w3(&mut m.types_consts, 59u32, m.t_ptr_in_v3u32, id, 1u32); // OpVariable Input
+        w3(&mut m.decs, 71u32, id, 11u32, builtin_code);            // OpDecorate BuiltIn
+        *slot = id
+    };
+    when(not(iface.contains(slot))) { Vec::push(iface, *slot) };
+    *slot
+}
+fn ensure_bi_u32(m: &mut SpvMod, slot: &mut u32, builtin_code: u32, iface: &mut Vec<u32>) -> u32 / {SpvIds} {
+    when(*slot == 0u32) {
+        let id = fresh_id();
+        w3(&mut m.types_consts, 59u32, m.t_ptr_in_u32, id, 1u32);
+        w3(&mut m.decs, 71u32, id, 11u32, builtin_code);
+        *slot = id
+    };
+    when(not(iface.contains(slot))) { Vec::push(iface, *slot) };
+    *slot
+}
+fn ensure_bi_v4_in(m: &mut SpvMod, slot: &mut u32, builtin_code: u32, iface: &mut Vec<u32>) -> u32 / {SpvIds} {
+    when(*slot == 0u32) {
+        let id = fresh_id();
+        w3(&mut m.types_consts, 59u32, m.t_ptr_in_v4f32, id, 1u32);
+        w3(&mut m.decs, 71u32, id, 11u32, builtin_code);
+        *slot = id
+    };
+    when(not(iface.contains(slot))) { Vec::push(iface, *slot) };
+    *slot
+}
+fn ensure_out_pos(m: &mut SpvMod, iface: &mut Vec<u32>) -> u32 / {SpvIds} {
+    when(m.out_pos == 0u32) {
+        let id = fresh_id();
+        w3(&mut m.types_consts, 59u32, m.t_ptr_out_v4f32, id, 3u32); // Output
+        w3(&mut m.decs, 71u32, id, 11u32, 0u32);                     // BuiltIn Position
+        m.out_pos = id
+    };
+    when(not(iface.contains(&m.out_pos))) { Vec::push(iface, m.out_pos) };
+    m.out_pos
+}
+fn ensure_out_color(m: &mut SpvMod, iface: &mut Vec<u32>) -> u32 / {SpvIds} {
+    when(m.out_color == 0u32) {
+        let id = fresh_id();
+        w3(&mut m.types_consts, 59u32, m.t_ptr_out_v4f32, id, 3u32); // Output
+        w3(&mut m.decs, 71u32, id, 30u32, 0u32);                     // Location 0
+        m.out_color = id
+    };
+    when(not(iface.contains(&m.out_color))) { Vec::push(iface, m.out_color) };
+    m.out_color
+}
+fn ensure_smem(m: &mut SpvMod) -> u32 / {SpvIds} {
+    when(m.smem_var == 0u32) {
+        let len_k = k_u32(m, 4096u32);
+        let arr_t = fresh_id(); w3(&mut m.types_consts, 28u32, arr_t, m.t_u32, len_k); // OpTypeArray u32 4096
+        let ptr_t = fresh_id(); w3(&mut m.types_consts, 32u32, ptr_t, 4u32, arr_t);    // Ptr Workgroup [u32; 4096]
+        let v = fresh_id(); w3(&mut m.types_consts, 59u32, ptr_t, v, 4u32);            // OpVariable Workgroup
+        m.smem_var = v
+    };
+    m.smem_var
+}
+
+// Create a StorageBuffer binding (`DescriptorSet 0, Binding b`) of `struct { uint data[]; }` (bitcast to f32 on load/store!).
+fn make_storage_buf(m: &mut SpvMod, binding: u32) -> u32 / {SpvIds} {
+    let rta = fresh_id(); w2(&mut m.types_consts, 29u32, rta, m.t_u32);       // OpTypeRuntimeArray u32
+    w3(&mut m.decs, 71u32, rta, 6u32, 4u32);                                  // ArrayStride 4
+    let st = fresh_id(); w2(&mut m.types_consts, 30u32, st, rta);             // OpTypeStruct { rta }
+    w2(&mut m.decs, 71u32, st, 2u32);                                         // Block
+    w4(&mut m.decs, 72u32, st, 0u32, 35u32, 0u32);                            // MemberDecorate Offset 0
+    let pt = fresh_id(); w3(&mut m.types_consts, 32u32, pt, 12u32, st);       // Ptr StorageBuffer
+    let gv = fresh_id(); w3(&mut m.types_consts, 59u32, pt, gv, 12u32);       // OpVariable StorageBuffer
+    w3(&mut m.decs, 71u32, gv, 34u32, 0u32);                                  // DescriptorSet 0
+    w3(&mut m.decs, 71u32, gv, 33u32, binding);                               // Binding
+    gv
+}
+
+// ---------------------------------------------------------------- RPO & Predecessor Order (mandatory for SPIR-V dominance!)
+
+fn spv_term_succs(f: &SFn, t: STerm, out: &mut Vec<usize>) {
+    match(t) {
+        STerm::Br(b, _) => Vec::push(out, b),
+        STerm::CondBr(_, tb, _, fb, _) => Vec::push(out, tb); when(fb != tb) { Vec::push(out, fb) },
+        STerm::Switch(_, db, _, cs) => Vec::push(out, db); for_n(cs.len) { i => Vec::push(out, f.sw_cases[cs.start + i].1) },
+        _ => ()
+    }
+}
+
+fn spv_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
+    let nb = f.blocks.len();
+    let (mut vis, mut post) = (Vec::filled(nb, false), Vec::with_capacity(nb));
+    when(nb > 0) {
+        let succs = map_n(nb) { bi => let mut ss: Vec<usize> = Vec::new(); spv_term_succs(f, f.blocks[bi].term, &mut ss); ss };
+        let (mut sb, mut si) = (Vec::from_array([0usize]), Vec::from_array([0usize]));
+        vis[0] = true;
+        while({ sb.len() > 0 }) {
+            let top = sb.len() - 1; let (b, k) = (sb[top], si[top]);
+            if(k < succs[b].len()) {
+                si[top] = k + 1; let nx = succs[b][k];
+                when(nx < nb and { not(vis[nx]) }) { vis[nx] = true; Vec::push(&mut sb, nx); Vec::push(&mut si, 0) }
+            } else { let _ = Vec::pop(&mut sb); let _ = Vec::pop(&mut si); Vec::push(&mut post, b) }
+        }
+    };
+    let n = post.len();
+    (map_n(n) { i => post[n - 1 - i] }, vis)
+}
+
+// ---------------------------------------------------------------- Shader Function Emission
+
+fn load_bi_comp(m: &mut SpvMod, out: &mut Vec<u32>, gv: u32, comp: u32) -> u32 / {SpvIds} {
+    let vec_id = fresh_id(); w3(out, 61u32, m.t_v3u32, vec_id, gv);          // OpLoad v3u32
+    let res = fresh_id(); w4(out, 81u32, m.t_u32, res, vec_id, comp);        // OpCompositeExtract
+    res
+}
+
+fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvIds, SpvErr} {
+    let fn_id = fresh_id();
+    let mut iface: Vec<u32> = Vec::new();
+
+    // Map kernel params: I64/Ptr -> StorageBuffer bindings (0, 1, ...), scalar I32/F32 -> PushConstant block!
+    let mut param_buf: Vec<u32> = Vec::filled(f.val_tys.len(), 0u32); // SSA val -> StorageBuffer var id
+    let mut pc_fields: Vec<(usize, u32, usize)> = Vec::new();         // (param_val, spv_ty, byte_off)
+    let (mut next_bind, mut pc_off) = (0u32, 0usize);
+    when(exec_model == 5u32) {
+        for_n(f.params.len()) { i =>
+            let pv = f.params[i];
+            let pt = f.val_tys[pv];
+            if(pt is STy::I64 or { pt is STy::Ptr }) {
+                let gv = make_storage_buf(m, next_bind);
+                param_buf[pv] = gv; Vec::push(&mut iface, gv); next_bind = next_bind + 1u32
+            } else {
+                let st = spv_ty(m, pt);
+                Vec::push(&mut pc_fields, (pv, st, pc_off));
+                pc_off = pc_off + 4
+            }
+        }
+    };
+    // Build PushConstant struct variable if scalar params exist
+    let mut pc_var = 0u32;
+    when(pc_fields.len() > 0) {
+        let pc_st = fresh_id();
+        Vec::push(&mut m.types_consts, op_hdr(30u32, (2 + pc_fields.len()) as u32));
+        Vec::push(&mut m.types_consts, pc_st);
+        for_n(pc_fields.len()) { i => Vec::push(&mut m.types_consts, pc_fields[i].1) };
+        w2(&mut m.decs, 71u32, pc_st, 2u32); // Block
+        for_n(pc_fields.len()) { i => w4(&mut m.decs, 72u32, pc_st, i as u32, 35u32, pc_fields[i].2 as u32) };
+        let pc_pt = fresh_id(); w3(&mut m.types_consts, 32u32, pc_pt, 9u32, pc_st); // PushConstant
+        pc_var = fresh_id(); w3(&mut m.types_consts, 59u32, pc_pt, pc_var, 9u32);
+        Vec::push(&mut iface, pc_var)
+    };
+
+    // Pre-allocate SPIR-V IDs for every SSA value and every reachable block label!
+    let (rpo, reach) = spv_rpo(f);
+    let nb = f.blocks.len();
+    let nv = f.val_tys.len();
+    let bb_lbl = map_n(nb) { _ => fresh_id() };
+    let mut val_id = map_n(nv) { _ => fresh_id() };
+
+    // Pre-populate constant values directly in global `types_consts` section!
+    // (In SPIR-V, `OpConstant` MUST live in the global section, never inside a function body!)
+    let mut is_global_const = Vec::filled(nv, false);
+    for_n(nb) { bi => when(reach[bi]) { for_n(f.blocks[bi].insts.len()) { k =>
+        let inst = f.insts[f.blocks[bi].insts[k]];
+        when(not(inst.dead) and { inst.res != SNO }) {
+            match(inst.op) {
+                SOp::ConstInt(n) =>
+                    let cid = if(inst.ty is STy::I1) { if(n != 0i64) { m.c_true } else { m.c_false } }
+                        else if(inst.ty is STy::I64 or { inst.ty is STy::Ptr }) { k_u64(m, n) }
+                        else { k_u32(m, n as u32) };
+                    val_id[inst.res] = cid; is_global_const[inst.res] = true,
+                SOp::ConstF32(bits) => val_id[inst.res] = k_f32(m, bits); is_global_const[inst.res] = true,
+                _ => ()
+            }
+        }
+    } } };
+
+    // Pre-collect incoming edges per block for `OpPhi` emission!
+    let mut in_edges: Vec<Vec<(usize, Span)>> = map_n(nb) { _ => Vec::new() };
+    for_n(nb) { bi => when(reach[bi]) { match(f.blocks[bi].term) {
+        STerm::Br(tb, sp_) => Vec::push(&mut in_edges[tb], (bi, sp_)),
+        STerm::CondBr(_, tb, tsp, fb, fsp) => Vec::push(&mut in_edges[tb], (bi, tsp)); Vec::push(&mut in_edges[fb], (bi, fsp)),
+        STerm::Switch(_, db, dsp, _) => Vec::push(&mut in_edges[db], (bi, dsp)),
+        _ => ()
+    } } };
+
+    // Pre-collect v4 output value IDs
+    let mut v4_outs: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for_n(f.insts.len()) { i =>
+        let inst = f.insts[i];
+        when(not(inst.dead)) { match(inst.op) {
+            SOp::GpuMemOut(h, lane) =>
+                let pos = match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == h }) {
+                    Some(j) => j, None => Vec::push(&mut v4_outs, (h, SNO, SNO, SNO, SNO)); v4_outs.len() - 1
+                };
+                let (a, b, c, d) = (v4_outs[pos].1, v4_outs[pos].2, v4_outs[pos].3, v4_outs[pos].4);
+                v4_outs[pos] = if(lane == 0) { (h, inst.res, b, c, d) } else if(lane == 1) { (h, a, inst.res, c, d) }
+                    else if(lane == 2) { (h, a, b, inst.res, d) } else { (h, a, b, c, inst.res) },
+            _ => ()
+        } }
+    };
+
+    // Emit `OpFunction`
+    let mut body: Vec<u32> = Vec::with_capacity(256);
+    w4(&mut body, 54u32, m.t_void, fn_id, 0u32, m.t_fn_void); // OpFunction
+    let open_fn = OpenSpvFn { fn_id: fn_id };
+
+    for_n(rpo.len()) { ri =>
+        let bi = rpo[ri];
+        let blk = &f.blocks[bi];
+        w1(&mut body, 248u32, bb_lbl[bi]); // OpLabel
+
+        // In entry block (bi == 0), load PushConstant fields into parameter SSA IDs!
+        when(bi == 0 and { pc_var != 0u32 }) {
+            for_n(pc_fields.len()) { fi =>
+                let (pv, pt, _) = pc_fields[fi];
+                let idx_k = k_u32(m, fi as u32);
+                let ptr_t = fresh_id(); w3(&mut m.types_consts, 32u32, ptr_t, 9u32, pt); // Ptr PushConstant pt
+                let gep = fresh_id(); w4(&mut body, 65u32, ptr_t, gep, pc_var, idx_k);   // OpAccessChain
+                w3(&mut body, 61u32, pt, val_id[pv], gep)                               // OpLoad
+            }
+        };
+
+        // Emit `OpPhi` for every block parameter (bi != 0)!
+        when(bi != 0) {
+            for_n(blk.params.len()) { pi =>
+                let pv = blk.params[pi];
+                let pty = spv_ty(m, f.val_tys[pv]);
+                let ie = &in_edges[bi];
+                Vec::push(&mut body, op_hdr(245u32, (3 + ie.len() * 2) as u32)); // OpPhi
+                Vec::push(&mut body, pty);
+                Vec::push(&mut body, val_id[pv]);
+                for_n(ie.len()) { ei =>
+                    let (pbb, sp_) = ie[ei];
+                    let av = if(pi < sp_.len) { val_id[f.args[sp_.start + pi]] } else { k_u32(m, 0u32) };
+                    Vec::push(&mut body, av); Vec::push(&mut body, bb_lbl[pbb])
+                }
+            }
+        };
+
+        // Emit instructions
+        for_n(blk.insts.len()) { k =>
+            let inst = f.insts[blk.insts[k]];
+            when(not(inst.dead) and { not(inst.res != SNO and { is_global_const[inst.res] }) }) {
+                emit_spv_inst(m, sp, f, &param_buf, &v4_outs, &val_id, &mut iface, &mut body, inst)
+            }
+        };
+
+        // Emit structured merge annotation BEFORE terminator!
+        match(blk.hint) {
+            StructHint::Loop(mbb, cbb) =>
+                when(mbb < nb and { cbb < nb } and { reach[mbb] } and { reach[cbb] }) {
+                    w3(&mut body, 246u32, bb_lbl[mbb], bb_lbl[cbb], 0u32) // OpLoopMerge
+                },
+            StructHint::Selection(mbb) =>
+                when(blk.term is STerm::CondBr(_, _, _, _, _) and { mbb < nb } and { reach[mbb] }) {
+                    w2(&mut body, 247u32, bb_lbl[mbb], 0u32)              // OpSelectionMerge
+                },
+            StructHint::None => ()
+        };
+
+        // Emit terminator
+        match(blk.term) {
+            STerm::Unreachable => w0(&mut body, 255u32), // OpUnreachable
+            STerm::Ret(_) => w0(&mut body, 253u32),      // OpReturn
+            STerm::Br(tb, _) => w1(&mut body, 249u32, bb_lbl[tb]), // OpBranch
+            STerm::CondBr(c, tb, _, fb, _) => w3(&mut body, 250u32, val_id[c], bb_lbl[tb], bb_lbl[fb]),
+            STerm::Switch(v, db, _, cs) =>
+                Vec::push(&mut body, op_hdr(251u32, (3 + cs.len * 2) as u32));
+                Vec::push(&mut body, val_id[v]); Vec::push(&mut body, bb_lbl[db]);
+                for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; Vec::push(&mut body, cv as u32); Vec::push(&mut body, bb_lbl[tb]) }
+        }
+    };
+
+    let OpenSpvFn { fn_id: _ } = open_fn;
+    w0(&mut body, 56u32); // OpFunctionEnd
+    for_n(body.len()) { i => Vec::push(&mut m.funcs, body[i]) };
+
+    // Emit `OpEntryPoint` + `OpExecutionMode`
+    let sym = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
+    let sw = str_words(sym);
+    Vec::push(&mut m.entries, op_hdr(15u32, (3 + sw.len() + iface.len()) as u32));
+    Vec::push(&mut m.entries, exec_model);
+    Vec::push(&mut m.entries, fn_id);
+    for_n(sw.len()) { i => Vec::push(&mut m.entries, sw[i]) };
+    for_n(iface.len()) { i => Vec::push(&mut m.entries, iface[i]) };
+
+    if(exec_model == 5u32) { w5(&mut m.exec_modes, 16u32, fn_id, 17u32, 64u32, 1u32, 1u32) } // LocalSize 64 1 1
+    else when(exec_model == 4u32) { w2(&mut m.exec_modes, 16u32, fn_id, 7u32) }              // OriginUpperLeft
+}
+
+fn spv_buf_elem_ptr(m: &mut SpvMod, out: &mut Vec<u32>, gv: u32, idx_val: u32, idx_ty: STy) -> u32 / {SpvIds} {
+    let idx32 = if(idx_ty is STy::I64 or { idx_ty is STy::Ptr }) {
+        let t = fresh_id(); w3(out, 113u32, m.t_u32, t, idx_val); t // OpUConvert u64 -> u32
+    } else { idx_val };
+    let z0 = k_u32(m, 0u32);
+    let ptr = fresh_id();
+    w5(out, 65u32, m.t_ptr_sb_u32, ptr, gv, z0, idx32); // OpAccessChain StorageBuffer -> u32
+    ptr
+}
+
+fn emit_spv_inst(
+    m: &mut SpvMod, sp: &SProg, f: &SFn, param_buf: &Vec<u32>,
+    v4_outs: &Vec<(usize, usize, usize, usize, usize)>, val_id: &Vec<u32>,
+    iface: &mut Vec<u32>, out: &mut Vec<u32>, inst: crate::stage2::ssa::SInst
+) / {SpvIds, SpvErr} {
+    let rid = if(inst.res != SNO) { val_id[inst.res] } else { 0u32 };
+    let rty = spv_ty(m, inst.ty);
+    match(inst.op) {
+        SOp::Nop => (),
+        SOp::Copy(a) => w3(out, 83u32, rty, rid, val_id[a]), // OpCopyObject
+        SOp::Bin(op, a, b) =>
+            let (va, vb) = (val_id[a], val_id[b]);
+            if(inst.ty is STy::I1) {
+                let spv_op = match(op) { SBin::And => 167u32, SBin::Or => 166u32, _ => 165u32 }; // LogicalAnd/Or/NotEqual
+                w4(out, spv_op, rty, rid, va, vb)
+            } else {
+                let spv_op = match(op) {
+                    SBin::Add => 128u32, SBin::Sub => 130u32, SBin::Mul => 132u32,
+                    SBin::UDiv => 134u32, SBin::SDiv => 135u32, SBin::URem => 137u32, SBin::SRem => 138u32,
+                    SBin::And => 199u32, SBin::Or => 197u32, SBin::Xor => 200u32,
+                    SBin::Shl => 196u32, SBin::LShr => 194u32, SBin::AShr => 195u32,
+                    SBin::FAdd => 129u32, SBin::FSub => 131u32, SBin::FMul => 133u32, SBin::FDiv => 136u32
+                };
+                w4(out, spv_op, rty, rid, va, vb)
+            },
+        SOp::Cmp(cop, a, b) =>
+            let (va, vb) = (val_id[a], val_id[b]);
+            let spv_op = match(cop) {
+                SCmp::Eq => 170u32, SCmp::Ne => 171u32,
+                SCmp::UGt => 172u32, SCmp::SGt => 173u32, SCmp::UGe => 174u32, SCmp::SGe => 175u32,
+                SCmp::ULt => 176u32, SCmp::SLt => 177u32, SCmp::ULe => 178u32, SCmp::SLe => 179u32,
+                SCmp::FOEq => 180u32, SCmp::FONe => 183u32,
+                SCmp::FOLt => 184u32, SCmp::FOLe => 188u32, SCmp::FOGt => 186u32, SCmp::FOGe => 190u32
+            };
+            w4(out, spv_op, m.t_bool, rid, va, vb),
+        SOp::Cast(cop, a) =>
+            let (va, st, dt) = (val_id[a], f.val_tys[a], inst.ty);
+            if(st is STy::I1) {
+                let (k1, k0) = if(dt is STy::I64) { (k_u64(m, 1i64), k_u64(m, 0i64)) } else { (k_u32(m, 1u32), k_u32(m, 0u32)) };
+                w5(out, 169u32, rty, rid, va, k1, k0) // OpSelect
+            } else if(dt is STy::I1) {
+                let k0 = if(st is STy::I64) { k_u64(m, 0i64) } else { k_u32(m, 0u32) };
+                w4(out, 171u32, m.t_bool, rid, va, k0)
+            } else {
+                match(cop) {
+                    SCast::Bitcast => w3(out, 124u32, rty, rid, va),
+                    SCast::ZExt => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 113u32, rty, rid, va) },
+                    SCast::SExt => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 114u32, rty, rid, va) },
+                    SCast::Trunc => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 113u32, rty, rid, va) },
+                    SCast::SIToFP => w3(out, 111u32, rty, rid, va),
+                    SCast::UIToFP => w3(out, 112u32, rty, rid, va),
+                    SCast::FPToSI => w3(out, 110u32, rty, rid, va),
+                    SCast::FPToUI => w3(out, 109u32, rty, rid, va),
+                    SCast::FPExt => w3(out, 115u32, rty, rid, va),
+                    SCast::FPTrunc => w3(out, 115u32, rty, rid, va)
+                }
+            },
+        SOp::Select(c, tv, fv) => w5(out, 169u32, rty, rid, val_id[c], val_id[tv], val_id[fv]),
+        SOp::Fma(a, b, c) => w7(out, 12u32, rty, rid, m.glsl_ext, 50u32, val_id[a], val_id[b], val_id[c]), // GLSL.std.450 Fma
+        SOp::GpuPrim(k, asp) => emit_spv_gpu_prim(m, f, val_id, iface, out, rid, rty, k, asp),
+        SOp::GpuMem(k, asp) => emit_spv_gpu_mem(m, f, param_buf, v4_outs, val_id, iface, out, inst.res, rid, rty, k, asp),
+        SOp::GpuMemOut(_, _) => (),
+        SOp::CallExt(eid, _) =>
+            let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "host" };
+            fail_spv(str_cat(("spirv: host call `", nm, "` is not allowed in a shader"))),
+        _ => fail_spv(String::from("spirv: unsupported SSA instruction in shader"))
+    }
+}
+
+fn emit_spv_gpu_prim(
+    m: &mut SpvMod, f: &SFn, val_id: &Vec<u32>, iface: &mut Vec<u32>, out: &mut Vec<u32>,
+    rid: u32, rty: u32, k: usize, asp: Span
+) / {SpvIds, SpvErr} {
+    let a = fn(i: usize) -> u32 { val_id[f.args[asp.start + i]] };
+    if(k <= GPU_TID_Z) { let gv = ensure_bi_v3(m, &mut m.bi_lid, 27u32, iface); let v = load_bi_comp(m, out, gv, (k - GPU_TID_X) as u32); w3(out, 83u32, rty, rid, v) }
+    else if(k <= GPU_BID_Z) { let gv = ensure_bi_v3(m, &mut m.bi_wid, 26u32, iface); let v = load_bi_comp(m, out, gv, (k - GPU_BID_X) as u32); w3(out, 83u32, rty, rid, v) }
+    else if(k <= GPU_BDIM_Z) {
+        let v = k_u32(m, if(k == GPU_BDIM_X) { 64u32 } else { 1u32 }); w3(out, 83u32, rty, rid, v)
+    } else if(k <= GPU_GDIM_Z) { let gv = ensure_bi_v3(m, &mut m.bi_nwgs, 24u32, iface); let v = load_bi_comp(m, out, gv, (k - GPU_GDIM_X) as u32); w3(out, 83u32, rty, rid, v) }
+    else if(k == GPU_LANE_ID) { m.need_subgroup = true; let gv = ensure_bi_u32(m, &mut m.bi_sub_lid, 41u32, iface); w3(out, 61u32, m.t_u32, rid, gv) }
+    else if(k == GPU_WARP_ID) { m.need_subgroup = true; let gv = ensure_bi_u32(m, &mut m.bi_sub_id, 40u32, iface); w3(out, 61u32, m.t_u32, rid, gv) }
+    else if(k == GPU_WARP_SIZE) { m.need_subgroup = true; let gv = ensure_bi_u32(m, &mut m.bi_sub_sz, 36u32, iface); w3(out, 61u32, m.t_u32, rid, gv) }
+    else if(k == GPU_ELECT_SYNC) {
+        m.need_subgroup = true;
+        let sc = k_u32(m, 3u32); // Subgroup scope = 3
+        let b = fresh_id(); w3(out, 333u32, m.t_bool, b, sc); // OpGroupNonUniformElect
+        w5(out, 169u32, m.t_u32, rid, b, k_u32(m, 1u32), k_u32(m, 0u32))
+    } else if(k == GPU_SHFL_DOWN_F32 or { k == GPU_SHFL_DOWN_U32 }) {
+        m.need_subgroup = true; m.need_subgroup_shfl = true;
+        w5(out, 348u32, rty, rid, k_u32(m, 3u32), a(0), a(1)) // OpGroupNonUniformShuffleDown
+    } else if(k == GPU_SHFL_XOR_F32 or { k == GPU_SHFL_XOR_U32 }) {
+        m.need_subgroup = true; m.need_subgroup_shfl = true;
+        w5(out, 346u32, rty, rid, k_u32(m, 3u32), a(0), a(1)) // OpGroupNonUniformShuffleXor
+    } else if(k == GPU_SHFL_IDX_F32 or { k == GPU_SHFL_IDX_U32 }) {
+        m.need_subgroup = true; m.need_subgroup_shfl = true;
+        w5(out, 345u32, rty, rid, k_u32(m, 3u32), a(0), a(1)) // OpGroupNonUniformShuffle
+    } else if(k == GPU_VOTE_ANY or { k == GPU_VOTE_ALL }) {
+        m.need_subgroup = true; m.need_subgroup_vote = true;
+        let p = fresh_id(); w4(out, 171u32, m.t_bool, p, a(0), k_u32(m, 0u32));
+        let b = fresh_id(); w4(out, if(k == GPU_VOTE_ANY) { 335u32 } else { 334u32 }, m.t_bool, b, k_u32(m, 3u32), p);
+        w5(out, 169u32, m.t_u32, rid, b, k_u32(m, 1u32), k_u32(m, 0u32))
+    } else if(k == GPU_F32_SQRT) { w5(out, 12u32, rty, rid, m.glsl_ext, 31u32, a(0)) }
+    else if(k == GPU_F32_RSQRT) { w5(out, 12u32, rty, rid, m.glsl_ext, 32u32, a(0)) }
+    else if(k == GPU_F32_EXP2) { w5(out, 12u32, rty, rid, m.glsl_ext, 29u32, a(0)) }
+    else if(k == GPU_F32_LOG2) { w5(out, 12u32, rty, rid, m.glsl_ext, 30u32, a(0)) }
+    else if(k == GPU_F32_SIN) { w5(out, 12u32, rty, rid, m.glsl_ext, 13u32, a(0)) }
+    else if(k == GPU_F32_COS) { w5(out, 12u32, rty, rid, m.glsl_ext, 14u32, a(0)) }
+    else if(k == GPU_F32_MAX) { w6(out, 12u32, rty, rid, m.glsl_ext, 40u32, a(0), a(1)) }
+    else if(k == GPU_F32_MIN) { w6(out, 12u32, rty, rid, m.glsl_ext, 37u32, a(0), a(1)) }
+    else if(k == GPU_F32_ABS) { w5(out, 12u32, rty, rid, m.glsl_ext, 4u32, a(0)) }
+    // Strict binary16 arithmetic (`OpTypeFloat 16`, NEVER silently widened to f32!)
+    else if(k == GPU_F16_ADD) { let tf16 = ensure_f16_ty(m); w4(out, 129u32, tf16, rid, a(0), a(1)) }
+    else if(k == GPU_F16_SUB) { let tf16 = ensure_f16_ty(m); w4(out, 131u32, tf16, rid, a(0), a(1)) }
+    else if(k == GPU_F16_MUL) { let tf16 = ensure_f16_ty(m); w4(out, 133u32, tf16, rid, a(0), a(1)) }
+    else if(k == GPU_F16_FMA) { let tf16 = ensure_f16_ty(m); w7(out, 12u32, tf16, rid, m.glsl_ext, 50u32, a(0), a(1), a(2)) }
+    else if(k == GPU_F16_FROM_F32) { let tf16 = ensure_f16_ty(m); w3(out, 115u32, tf16, rid, a(0)) }
+    else if(k == GPU_F16_TO_F32) { w3(out, 115u32, m.t_f32, rid, a(0)) }
+    // Graphics builtins
+    else if(k == GPU_VERTEX_ID) { let gv = ensure_bi_u32(m, &mut m.bi_vert_id, 42u32, iface); w3(out, 61u32, m.t_u32, rid, gv) }
+    else if(k == GPU_INSTANCE_ID) { let gv = ensure_bi_u32(m, &mut m.bi_inst_id, 43u32, iface); w3(out, 61u32, m.t_u32, rid, gv) }
+    else if(k == GPU_FRAG_COORD_X or { k == GPU_FRAG_COORD_Y }) {
+        let gv = ensure_bi_v4_in(m, &mut m.bi_frag_coord, 15u32, iface);
+        let v4 = fresh_id(); w3(out, 61u32, m.t_v4f32, v4, gv);
+        w4(out, 81u32, m.t_f32, rid, v4, if(k == GPU_FRAG_COORD_X) { 0u32 } else { 1u32 })
+    } else { fail_spv(str_cat(("spirv: unsupported gpu.prim#", k))) }
+}
+
+fn emit_spv_gpu_mem(
+    m: &mut SpvMod, f: &SFn, param_buf: &Vec<u32>,
+    v4_outs: &Vec<(usize, usize, usize, usize, usize)>, val_id: &Vec<u32>,
+    iface: &mut Vec<u32>, out: &mut Vec<u32>, res_v: usize, rid: u32, rty: u32, k: usize, asp: Span
+) / {SpvIds, SpvErr} {
+    let arg_v = fn(i: usize) -> usize { f.args[asp.start + i] };
+    if(k == GM_SYNCTHREADS) {
+        w3(out, 224u32, k_u32(m, 2u32), k_u32(m, 2u32), k_u32(m, 264u32)) // OpControlBarrier Workgroup Workgroup AcqRel|WorkgroupMem
+    } else if(k == GM_SYNCWARP) {
+        w3(out, 224u32, k_u32(m, 3u32), k_u32(m, 3u32), k_u32(m, 264u32)) // Subgroup barrier
+    } else if(k == GM_MEMBAR_CTA or { k == GM_MEMBAR_GL }) {
+        w2(out, 225u32, k_u32(m, if(k == GM_MEMBAR_CTA) { 2u32 } else { 1u32 }), k_u32(m, 328u32)) // OpMemoryBarrier
+    } else if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 }) {
+        let gv = param_buf[arg_v(0)];
+        when(gv == 0u32) { fail_spv(String::from("spirv: global load pointer must be a kernel buffer parameter")) };
+        let ptr = spv_buf_elem_ptr(m, out, gv, val_id[arg_v(1)], f.val_tys[arg_v(1)]);
+        if(k == GM_LD_GLOBAL_U32) { w3(out, 61u32, m.t_u32, rid, ptr) }
+        else { let raw = fresh_id(); w3(out, 61u32, m.t_u32, raw, ptr); w3(out, 124u32, m.t_f32, rid, raw) }
+    } else if(k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 }) {
+        let gv = param_buf[arg_v(0)];
+        when(gv == 0u32) { fail_spv(String::from("spirv: global store pointer must be a kernel buffer parameter")) };
+        let ptr = spv_buf_elem_ptr(m, out, gv, val_id[arg_v(1)], f.val_tys[arg_v(1)]);
+        let v_u32 = if(k == GM_ST_GLOBAL_U32) { val_id[arg_v(2)] } else { let b = fresh_id(); w3(out, 124u32, m.t_u32, b, val_id[arg_v(2)]); b };
+        w2(out, 62u32, ptr, v_u32)
+    } else if(k == GM_LD_GLOBAL_F32X4) {
+        let gv = param_buf[arg_v(0)];
+        when(gv == 0u32) { fail_spv(String::from("spirv: global f32x4 load pointer must be a kernel buffer parameter")) };
+        let idx_v = arg_v(1);
+        let idx32 = if(f.val_tys[idx_v] is STy::I64) { let t = fresh_id(); w3(out, 113u32, m.t_u32, t, val_id[idx_v]); t } else { val_id[idx_v] };
+        let base = fresh_id(); w4(out, 196u32, m.t_u32, base, idx32, k_u32(m, 2u32)); // idx4 * 4
+        when(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res_v }) { j =>
+            let (_, v0, v1, v2, v3) = v4_outs[j];
+            let vs = [v0, v1, v2, v3];
+            for_n(4) { lane =>
+                when(vs[lane] != SNO) {
+                    let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
+                    let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32);
+                    let raw = fresh_id(); w3(out, 61u32, m.t_u32, raw, ptr);
+                    w3(out, 124u32, m.t_f32, val_id[vs[lane]], raw)
+                }
+            }
+        }
+    } else if(k == GM_ST_GLOBAL_F32X4) {
+        let gv = param_buf[arg_v(0)];
+        when(gv == 0u32) { fail_spv(String::from("spirv: global f32x4 store pointer must be a kernel buffer parameter")) };
+        let idx_v = arg_v(1);
+        let idx32 = if(f.val_tys[idx_v] is STy::I64) { let t = fresh_id(); w3(out, 113u32, m.t_u32, t, val_id[idx_v]); t } else { val_id[idx_v] };
+        let base = fresh_id(); w4(out, 196u32, m.t_u32, base, idx32, k_u32(m, 2u32));
+        for_n(4) { lane =>
+            let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
+            let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32);
+            let b = fresh_id(); w3(out, 124u32, m.t_u32, b, val_id[arg_v(2 + lane)]);
+            w2(out, 62u32, ptr, b)
+        }
+    } else if(k == GM_ATOMIC_ADD_U32) {
+        let gv = param_buf[arg_v(0)];
+        let ptr = spv_buf_elem_ptr(m, out, gv, val_id[arg_v(1)], f.val_tys[arg_v(1)]);
+        w6(out, 234u32, m.t_u32, rid, ptr, k_u32(m, 1u32), k_u32(m, 0u32), val_id[arg_v(2)]) // OpAtomicIAdd
+    } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 }) {
+        let sm = ensure_smem(m); when(not(iface.contains(&sm))) { Vec::push(iface, sm) };
+        let widx = fresh_id(); w4(out, 194u32, m.t_u32, widx, val_id[arg_v(0)], k_u32(m, 2u32)); // byte_off >> 2
+        let ptr = fresh_id(); w4(out, 65u32, m.t_ptr_wg_u32, ptr, sm, widx);
+        if(k == GM_LD_SHARED_U32) { w3(out, 61u32, m.t_u32, rid, ptr) }
+        else { let raw = fresh_id(); w3(out, 61u32, m.t_u32, raw, ptr); w3(out, 124u32, m.t_f32, rid, raw) }
+    } else if(k == GM_ST_SHARED_F32 or { k == GM_ST_SHARED_U32 }) {
+        let sm = ensure_smem(m); when(not(iface.contains(&sm))) { Vec::push(iface, sm) };
+        let widx = fresh_id(); w4(out, 194u32, m.t_u32, widx, val_id[arg_v(0)], k_u32(m, 2u32));
+        let ptr = fresh_id(); w4(out, 65u32, m.t_ptr_wg_u32, ptr, sm, widx);
+        let v_u32 = if(k == GM_ST_SHARED_U32) { val_id[arg_v(1)] } else { let b = fresh_id(); w3(out, 124u32, m.t_u32, b, val_id[arg_v(1)]); b };
+        w2(out, 62u32, ptr, v_u32)
+    } else if(k == GM_SET_POSITION) {
+        let gv = ensure_out_pos(m, iface);
+        let v4 = fresh_id(); w6(out, 80u32, m.t_v4f32, v4, val_id[arg_v(0)], val_id[arg_v(1)], val_id[arg_v(2)], val_id[arg_v(3)]);
+        w2(out, 62u32, gv, v4)
+    } else if(k == GM_SET_FRAG_COLOR) {
+        let gv = ensure_out_color(m, iface);
+        let v4 = fresh_id(); w6(out, 80u32, m.t_v4f32, v4, val_id[arg_v(0)], val_id[arg_v(1)], val_id[arg_v(2)], val_id[arg_v(3)]);
+        w2(out, 62u32, gv, v4)
+    } else { fail_spv(str_cat(("spirv: unsupported gpu.mem#", k))) }
+}
+
+// ---------------------------------------------------------------- Top-level SPIR-V binary emitter
+
+pub fn emit_spirv_module(p: &mut Program, ctors: &Vec<String>) -> Result<Vec<u8>, String> {
+    let sp = match(build_ssa(p, ctors, true, true)) { Err(e) => return(Err(e), @emit_spirv_module), Ok(s) => s };
+    let (mut next, mut err, mut words) = (1u32, String::new(), Vec::new());
+    handle {
+        let mut m = new_spv_mod();
+        let has_spv_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind >= EXP_SPIRV_COMPUTE and { sp.fns[i].export_kind <= EXP_SPIRV_FRAGMENT } };
+        let mut emitted = 0usize;
+        for_n(sp.fns.len()) { i =>
+            let ek = sp.fns[i].export_kind;
+            let model = if(ek == EXP_SPIRV_COMPUTE) { 5u32 }
+                else if(ek == EXP_SPIRV_VERTEX) { 0u32 }
+                else if(ek == EXP_SPIRV_FRAGMENT) { 4u32 }
+                else if(not(has_spv_attr) and { ek == EXP_GPU_KERNEL or { ek == EXP_C } }) { 5u32 }
+                else { 99u32 };
+            when(model != 99u32) { emit_spv_entry(&mut m, &sp, &sp.fns[i], model); emitted = emitted + 1 }
+        };
+        when(emitted == 0) { fail_spv(String::from("spirv: no `#[spirv_compute]`, `#[spirv_vertex]`, `#[spirv_fragment]`, or `#[gpu_kernel]` functions found")) };
+
+        // Emit minimal required Capabilities
+        w1(&mut m.caps, 17u32, 1u32); // Shader
+        when(m.need_i64) { w1(&mut m.caps, 17u32, 11u32) };
+        when(m.need_f16) { w1(&mut m.caps, 17u32, 9u32) };
+        when(m.need_f64) { w1(&mut m.caps, 17u32, 10u32) };
+        when(m.need_subgroup) { w1(&mut m.caps, 17u32, 61u32) };
+        when(m.need_subgroup_vote) { w1(&mut m.caps, 17u32, 62u32) };
+        when(m.need_subgroup_shfl) { w1(&mut m.caps, 17u32, 65u32); w1(&mut m.caps, 17u32, 66u32) };
+
+        // Assemble SPIR-V 1.5 binary word stream in exact spec section order!
+        Vec::push(&mut words, 119734787u32); // 0x07230203 Magic
+        Vec::push(&mut words, 66816u32);     // 0x00010500 SPIR-V 1.5
+        Vec::push(&mut words, 0u32);         // Generator
+        Vec::push(&mut words, next);         // Bound
+        Vec::push(&mut words, 0u32);         // Schema
+        for_n(m.caps.len()) { i => Vec::push(&mut words, m.caps[i]) };
+        for_n(m.exts.len()) { i => Vec::push(&mut words, m.exts[i]) };
+        w2(&mut words, 14u32, 0u32, 1u32);   // OpMemoryModel Logical GLSL450
+        for_n(m.entries.len()) { i => Vec::push(&mut words, m.entries[i]) };
+        for_n(m.exec_modes.len()) { i => Vec::push(&mut words, m.exec_modes[i]) };
+        for_n(m.names.len()) { i => Vec::push(&mut words, m.names[i]) };
+        for_n(m.decs.len()) { i => Vec::push(&mut words, m.decs[i]) };
+        for_n(m.types_consts.len()) { i => Vec::push(&mut words, m.types_consts[i]) };
+        for_n(m.funcs.len()) { i => Vec::push(&mut words, m.funcs[i]) }
+    }() {
+        _ => (),
+        fail_spv(msg) => err = msg,
+        fresh_id() => let id = next; next = next + 1u32; id
+    };
+    if(not(err.is_empty())) { Err(err) } else { Ok(words_to_le_bytes(&words)) }
+}

@@ -1,0 +1,355 @@
+// Direct Pure-Glorious x86-64 Machine Code + ELF64 `.o` Backend (`stage2::x86`):
+//   Shared SSA IR (`stage2::ssa::SProg`) -> x86-64 machine code -> ELF64 `.o` bytes.
+//
+// Zero LLVM dependency, zero external assembler! Links directly with `cc`/`ld.lld`.
+// Idiomatic Glorious design:
+//   - Aborting `[0, 0]` `effect X86Err`
+//   - Affine `Use<[0, 1]>` `OpenX86Fn` typestate guaranteeing balanced prologue/epilogue & label patching
+
+pub mod enc;
+pub mod elf;
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program, Span, EXP_C};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, build_ssa};
+use enc::{
+    RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, XMM0, XMM1,
+    CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
+    CodeBuf, new_code_buf, new_label, bind_label, patch_labels,
+    push_r, pop_r, ret_op, ud2, mov_rr, mov_ri64, sub_rsp_imm,
+    load_rbp64, store_rbp64, lea_rbp,
+    load_mem64, load_mem32, load_mem16, load_mem8_zx,
+    store_mem64, store_mem32, store_mem16, store_mem8,
+    add_rr, sub_rr, and_rr, or_rr, xor_rr, cmp_rr, imul_rr, shift_cl,
+    cqo, cdq, idiv_r, udiv_r, setcc_rax, test_rr,
+    movsxd_rax, zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax,
+    movq_xmm_gpr, movq_gpr_xmm, sse_bin, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
+    jmp_lbl, jcc_lbl, call_sym, call_r, lea_rip_sym
+};
+use elf::{ElfSym, write_elf64_o};
+
+effect X86Err { [0, 0] fail_x86(msg: String) -> ! }
+
+struct OpenX86Fn { name: String, start_off: usize, is_global: Bool }
+impl Use<[0, 1]> for OpenX86Fn {}
+
+fn close_x86_fn(c: &mut CodeBuf, syms: &mut Vec<ElfSym>, h: OpenX86Fn) {
+    let OpenX86Fn { name, start_off, is_global } = h;
+    patch_labels(c);
+    let sz = (c.bytes.len() - start_off) as u64;
+    Vec::push(syms, ElfSym { name: name, sec: 1u16, off: start_off as u64, size: sz, is_global: is_global, is_func: true })
+}
+
+fn slot_disp(v: usize) -> i32 { 0i32 - ((v + 1) * 8) as i32 }
+fn is_f64_ty(t: STy) -> Bool { match(t) { STy::F64 => true, _ => false } }
+fn is_fp_ty(t: STy) -> Bool { match(t) { STy::F32 => true, STy::F64 => true, _ => false } }
+fn is_64_ty(t: STy) -> Bool { match(t) { STy::I64 => true, STy::Ptr => true, STy::F64 => true, _ => false } }
+
+fn fn_sym_name(f: &SFn) -> String {
+    if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
+    else { str_cat(("__glo_fn_", f.id)) }
+}
+
+fn emit_edge_moves(c: &mut CodeBuf, f: &SFn, dst_bb: usize, sp: Span, scratch_disp: i32) {
+    let params = &f.blocks[dst_bb].params;
+    let n = if(sp.len < params.len()) { sp.len } else { params.len() };
+    when(n == 0) { return((), @emit_edge_moves) };
+    let conflict = any_of(n) { i => let src = f.args[sp.start + i]; any_of(n) { j => j != i and { params[j] == src } } };
+    if(not(conflict)) {
+        for_n(n) { i =>
+            let (dst, src) = (params[i], f.args[sp.start + i]);
+            when(dst != src) { load_rbp64(c, RAX, slot_disp(src)); store_rbp64(c, slot_disp(dst), RAX) }
+        }
+    } else {
+        for_n(n) { i =>
+            let (dst, src) = (params[i], f.args[sp.start + i]);
+            when(dst != src) { load_rbp64(c, RAX, slot_disp(src)); store_rbp64(c, scratch_disp - (i * 8) as i32, RAX) }
+        };
+        for_n(n) { i =>
+            let (dst, src) = (params[i], f.args[sp.start + i]);
+            when(dst != src) { load_rbp64(c, RAX, scratch_disp - (i * 8) as i32); store_rbp64(c, slot_disp(dst), RAX) }
+        }
+    }
+}
+
+fn emit_x86_inst(
+    c: &mut CodeBuf, sp: &SProg, f: &SFn, buf_disps: &Vec<i32>, static_offs: &Vec<usize>, ii: usize
+) / {X86Err} {
+    let inst = f.insts[ii];
+    when(inst.dead) { return((), @emit_x86_inst) };
+    let d_off = if(inst.res != SNO) { slot_disp(inst.res) } else { 0i32 };
+    match(inst.op) {
+        SOp::Nop => (),
+        SOp::Copy(a) => load_rbp64(c, RAX, slot_disp(a)); store_rbp64(c, d_off, RAX),
+        SOp::ConstInt(n) => mov_ri64(c, RAX, n); store_rbp64(c, d_off, RAX),
+        SOp::ConstF32(b) => mov_ri64(c, RAX, b as i64); store_rbp64(c, d_off, RAX),
+        SOp::ConstF64(b) => mov_ri64(c, RAX, b as i64); store_rbp64(c, d_off, RAX),
+        SOp::Bin(op, a, b) =>
+            if(op is SBin::FAdd or { op is SBin::FSub } or { op is SBin::FMul } or { op is SBin::FDiv }) {
+                let is_d = match(inst.ty) { STy::F64 => true, _ => false };
+                load_rbp64(c, RAX, slot_disp(a)); movq_xmm_gpr(c, XMM0, RAX);
+                load_rbp64(c, RCX, slot_disp(b)); movq_xmm_gpr(c, XMM1, RCX);
+                let sop = match(op) { SBin::FAdd => 88u8, SBin::FSub => 92u8, SBin::FMul => 89u8, _ => 94u8 };
+                sse_bin(c, is_d, sop, XMM0, XMM1);
+                movq_gpr_xmm(c, RAX, XMM0); store_rbp64(c, d_off, RAX)
+            } else {
+                let w64 = is_64_ty(inst.ty);
+                load_rbp64(c, RAX, slot_disp(a));
+                load_rbp64(c, RCX, slot_disp(b));
+                match(op) {
+                    SBin::Add => add_rr(c, w64, RAX, RCX),
+                    SBin::Sub => sub_rr(c, w64, RAX, RCX),
+                    SBin::Mul => imul_rr(c, w64, RAX, RCX),
+                    SBin::And => and_rr(c, w64, RAX, RCX),
+                    SBin::Or => or_rr(c, w64, RAX, RCX),
+                    SBin::Xor => xor_rr(c, w64, RAX, RCX),
+                    SBin::Shl => shift_cl(c, w64, 4u8, RAX),
+                    SBin::LShr => shift_cl(c, w64, 5u8, RAX),
+                    SBin::AShr => shift_cl(c, w64, 7u8, RAX),
+                    SBin::SDiv => if(w64) { cqo(c) } else { cdq(c) }; idiv_r(c, w64, RCX),
+                    SBin::SRem => if(w64) { cqo(c) } else { cdq(c) }; idiv_r(c, w64, RCX); mov_rr(c, RAX, RDX),
+                    SBin::UDiv => xor_rr(c, true, RDX, RDX); udiv_r(c, w64, RCX),
+                    SBin::URem => xor_rr(c, true, RDX, RDX); udiv_r(c, w64, RCX); mov_rr(c, RAX, RDX),
+                    _ => ()
+                };
+                store_rbp64(c, d_off, RAX)
+            },
+        SOp::Fma(a, b, cv) =>
+            let is_d = match(inst.ty) { STy::F64 => true, _ => false };
+            load_rbp64(c, RAX, slot_disp(a)); movq_xmm_gpr(c, XMM0, RAX);
+            load_rbp64(c, RCX, slot_disp(b)); movq_xmm_gpr(c, XMM1, RCX);
+            sse_bin(c, is_d, 89u8, XMM0, XMM1); // mul
+            load_rbp64(c, RCX, slot_disp(cv)); movq_xmm_gpr(c, XMM1, RCX);
+            sse_bin(c, is_d, 88u8, XMM0, XMM1); // add
+            movq_gpr_xmm(c, RAX, XMM0); store_rbp64(c, d_off, RAX),
+        SOp::Cmp(cop, a, b) =>
+            let aty = f.val_tys[a];
+            if(is_fp_ty(aty)) {
+                load_rbp64(c, RAX, slot_disp(a)); movq_xmm_gpr(c, XMM0, RAX);
+                load_rbp64(c, RCX, slot_disp(b)); movq_xmm_gpr(c, XMM1, RCX);
+                ucomi(c, is_f64_ty(aty), XMM0, XMM1);
+                let cc = match(cop) {
+                    SCmp::FOEq => CC_E, SCmp::FONe => CC_NE, SCmp::FOLt => CC_B,
+                    SCmp::FOLe => CC_BE, SCmp::FOGt => CC_A, _ => CC_AE
+                };
+                setcc_rax(c, cc); store_rbp64(c, d_off, RAX)
+            } else {
+                let w64 = is_64_ty(aty);
+                load_rbp64(c, RAX, slot_disp(a));
+                load_rbp64(c, RCX, slot_disp(b));
+                cmp_rr(c, w64, RAX, RCX);
+                let cc = match(cop) {
+                    SCmp::Eq => CC_E, SCmp::Ne => CC_NE, SCmp::SLt => CC_L, SCmp::SLe => CC_LE,
+                    SCmp::SGt => CC_G, SCmp::SGe => CC_GE, SCmp::ULt => CC_B, SCmp::ULe => CC_BE,
+                    SCmp::UGt => CC_A, _ => CC_AE
+                };
+                setcc_rax(c, cc); store_rbp64(c, d_off, RAX)
+            },
+        SOp::Cast(cop, a) =>
+            let (st, dt) = (f.val_tys[a], inst.ty);
+            load_rbp64(c, RAX, slot_disp(a));
+            match(cop) {
+                SCast::Bitcast => (),
+                SCast::ZExt =>
+                    if(st is STy::I1 or { st is STy::I8 }) { movzx8_rax(c) }
+                    else if(st is STy::I16) { movzx16_rax(c) }
+                    else when(st is STy::I32) { zext32_rax(c) },
+                SCast::SExt =>
+                    if(st is STy::I8) { movsx8_rax(c) }
+                    else if(st is STy::I16) { movsx16_rax(c) }
+                    else when(st is STy::I32) { movsxd_rax(c) },
+                SCast::Trunc =>
+                    if(dt is STy::I1) { mov_ri64(c, RCX, 1i64); and_rr(c, true, RAX, RCX) }
+                    else if(dt is STy::I8) { movzx8_rax(c) }
+                    else if(dt is STy::I16) { movzx16_rax(c) }
+                    else when(dt is STy::I32) { zext32_rax(c) },
+                SCast::SIToFP =>
+                    when(st is STy::I32) { movsxd_rax(c) };
+                    cvtsi2fp(c, is_f64_ty(dt), XMM0, RAX); movq_gpr_xmm(c, RAX, XMM0),
+                SCast::UIToFP =>
+                    when(st is STy::I32) { zext32_rax(c) };
+                    cvtsi2fp(c, is_f64_ty(dt), XMM0, RAX); movq_gpr_xmm(c, RAX, XMM0),
+                SCast::FPToSI => movq_xmm_gpr(c, XMM0, RAX); cvttfp2si(c, is_f64_ty(st), RAX, XMM0),
+                SCast::FPToUI => movq_xmm_gpr(c, XMM0, RAX); cvttfp2si(c, is_f64_ty(st), RAX, XMM0),
+                SCast::FPExt => movq_xmm_gpr(c, XMM0, RAX); cvtss2sd(c, XMM0, XMM0); movq_gpr_xmm(c, RAX, XMM0),
+                SCast::FPTrunc => movq_xmm_gpr(c, XMM0, RAX); cvtsd2ss(c, XMM0, XMM0); movq_gpr_xmm(c, RAX, XMM0)
+            };
+            store_rbp64(c, d_off, RAX),
+        SOp::Select(cv, tv, fv) =>
+            let l_false = new_label(c); let l_done = new_label(c);
+            load_rbp64(c, RAX, slot_disp(cv));
+            test_rr(c, RAX, RAX);
+            jcc_lbl(c, CC_E, l_false);
+            load_rbp64(c, RAX, slot_disp(tv));
+            jmp_lbl(c, l_done);
+            bind_label(c, l_false);
+            load_rbp64(c, RAX, slot_disp(fv));
+            bind_label(c, l_done);
+            store_rbp64(c, d_off, RAX),
+        SOp::StackAddr(bi) => lea_rbp(c, RAX, buf_disps[bi]); store_rbp64(c, d_off, RAX),
+        SOp::PtrAdd(p, o) => load_rbp64(c, RAX, slot_disp(p)); load_rbp64(c, RCX, slot_disp(o)); add_rr(c, true, RAX, RCX); store_rbp64(c, d_off, RAX),
+        SOp::Load(p, _) =>
+            load_rbp64(c, RCX, slot_disp(p));
+            let sz = sty_bytes(inst.ty);
+            if(sz <= 1) { load_mem8_zx(c, RAX, RCX) }
+            else if(sz == 2) { load_mem16(c, RAX, RCX); movzx16_rax(c) }
+            else if(sz == 4) { load_mem32(c, RAX, RCX) }
+            else { load_mem64(c, RAX, RCX) };
+            store_rbp64(c, d_off, RAX),
+        SOp::Store(p, v, _) =>
+            load_rbp64(c, RCX, slot_disp(p));
+            load_rbp64(c, RAX, slot_disp(v));
+            let sz = sty_bytes(f.val_tys[v]);
+            if(sz <= 1) { store_mem8(c, RCX, RAX) }
+            else if(sz == 2) { store_mem16(c, RCX, RAX) }
+            else if(sz == 4) { store_mem32(c, RCX, RAX) }
+            else { store_mem64(c, RCX, RAX) },
+        SOp::StaticAddr(idx) =>
+            let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
+            lea_rip_sym(c, RAX, String::from(".rodata"), soff);
+            store_rbp64(c, d_off, RAX),
+        SOp::FnAddr(fi) =>
+            let nm = if(fi < sp.fns.len()) { fn_sym_name(&sp.fns[fi]) } else { String::from("main") };
+            lea_rip_sym(c, RAX, nm, 0i64); store_rbp64(c, d_off, RAX),
+        SOp::Call(cid, asp) =>
+            emit_sysv_call(c, f, asp, Some(fn_sym_name(&sp.fns[cid])), SNO, inst.res, inst.ty),
+        SOp::CallExt(eid, asp) =>
+            let nm = if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") };
+            emit_sysv_call(c, f, asp, Some(nm), SNO, inst.res, inst.ty),
+        SOp::CallInd(fp, asp) => emit_sysv_call(c, f, asp, None, fp, inst.res, inst.ty),
+        _ => fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend"))
+    }
+}
+
+fn emit_sysv_call(c: &mut CodeBuf, f: &SFn, asp: Span, sym: Option<String>, fp_v: usize, res: usize, rty: STy) {
+    let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
+    let (mut gi, mut xi) = (0usize, 0usize);
+    for_n(asp.len) { i =>
+        let av = f.args[asp.start + i];
+        if(is_fp_ty(f.val_tys[av])) {
+            when(xi < 8) { load_rbp64(c, RAX, slot_disp(av)); movq_xmm_gpr(c, xi as u8, RAX); xi = xi + 1 }
+        } else {
+            when(gi < 6) { load_rbp64(c, gpr_regs[gi], slot_disp(av)); gi = gi + 1 }
+        }
+    };
+    match(sym) {
+        Some(nm) => call_sym(c, nm),
+        None => load_rbp64(c, RAX, slot_disp(fp_v)); call_r(c, RAX)
+    };
+    when(res != SNO) {
+        when(is_fp_ty(rty)) { movq_gpr_xmm(c, RAX, XMM0) };
+        store_rbp64(c, slot_disp(res), RAX)
+    }
+}
+
+fn emit_x86_fn(c: &mut CodeBuf, syms: &mut Vec<ElfSym>, sp: &SProg, f: &SFn, static_offs: &Vec<usize>) / {X86Err} {
+    // Align function entry to 16 bytes
+    while({ c.bytes.len() % 16 != 0 }) { enc::b1(c, 144u8) }; // NOP pad
+    let sym_nm = fn_sym_name(f);
+    let is_glob = f.export_kind == EXP_C or { f.is_pub };
+    let h = OpenX86Fn { name: sym_nm, start_off: c.bytes.len(), is_global: is_glob };
+
+    // Compute stack frame layout: [SSA value slots] + [edge-move scratch] + [frame_bufs]
+    let nv = f.val_tys.len();
+    let max_bp = fold_n(f.blocks.len(), 0) { mx, bi => if(f.blocks[bi].params.len() > mx) { f.blocks[bi].params.len() } else { mx } };
+    let mut frame_sz = (nv + max_bp + 2) * 8;
+    let scratch_disp = 0i32 - ((nv + 1) * 8) as i32;
+    let mut buf_disps: Vec<i32> = Vec::with_capacity(f.frame_bufs.len());
+    for_n(f.frame_bufs.len()) { i =>
+        let fb = f.frame_bufs[i];
+        let al = if(fb.align > 8) { fb.align } else { 8 };
+        frame_sz = ((frame_sz + fb.size + al - 1) / al) * al;
+        Vec::push(&mut buf_disps, 0i32 - (frame_sz as i32))
+    };
+    // Keep RSP 16-byte aligned (push rbp + call pushed 16 bytes, so frame_sz must be a multiple of 16!)
+    frame_sz = ((frame_sz + 15) / 16) * 16;
+
+    // Prologue
+    push_r(c, RBP);
+    mov_rr(c, RBP, RSP);
+    when(frame_sz > 0) { sub_rsp_imm(c, frame_sz as i32) };
+
+    // Save incoming System V AMD64 params into their SSA slots
+    let gpr_regs = [RDI, RSI, RDX, RCX, R8, R9];
+    let (mut gi, mut xi) = (0usize, 0usize);
+    for_n(f.params.len()) { i =>
+        let pv = f.params[i];
+        if(is_fp_ty(f.val_tys[pv])) {
+            when(xi < 8) { movq_gpr_xmm(c, RAX, xi as u8); store_rbp64(c, slot_disp(pv), RAX); xi = xi + 1 }
+        } else {
+            when(gi < 6) { store_rbp64(c, slot_disp(pv), gpr_regs[gi]); gi = gi + 1 }
+        }
+    };
+
+    let bb_lbls = map_n(f.blocks.len()) { _ => new_label(c) };
+    for_n(f.blocks.len()) { bi =>
+        let blk = &f.blocks[bi];
+        when(not(blk.term is STerm::Unreachable and { blk.insts.len() == 0 })) {
+            bind_label(c, bb_lbls[bi]);
+            for_n(blk.insts.len()) { k => emit_x86_inst(c, sp, f, &buf_disps, static_offs, blk.insts[k]) };
+            match(blk.term) {
+                STerm::Unreachable => ud2(c),
+                STerm::Ret(v) =>
+                    when(v != SNO) {
+                        load_rbp64(c, RAX, slot_disp(v));
+                        when(is_fp_ty(f.val_tys[v])) { movq_xmm_gpr(c, XMM0, RAX) }
+                    };
+                    mov_rr(c, RSP, RBP); pop_r(c, RBP); ret_op(c),
+                STerm::Br(tb, asp) =>
+                    emit_edge_moves(c, f, tb, asp, scratch_disp);
+                    jmp_lbl(c, bb_lbls[tb]),
+                STerm::CondBr(cv, tb, tsp, fb, fsp) =>
+                    let l_true = new_label(c);
+                    load_rbp64(c, RAX, slot_disp(cv));
+                    test_rr(c, RAX, RAX);
+                    jcc_lbl(c, CC_NE, l_true);
+                    emit_edge_moves(c, f, fb, fsp, scratch_disp);
+                    jmp_lbl(c, bb_lbls[fb]);
+                    bind_label(c, l_true);
+                    emit_edge_moves(c, f, tb, tsp, scratch_disp);
+                    jmp_lbl(c, bb_lbls[tb]),
+                STerm::Switch(vv, db, dsp, cs) =>
+                    load_rbp64(c, RAX, slot_disp(vv));
+                    for_n(cs.len) { j =>
+                        let (cv, tb) = f.sw_cases[cs.start + j];
+                        mov_ri64(c, RCX, cv); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_E, bb_lbls[tb])
+                    };
+                    emit_edge_moves(c, f, db, dsp, scratch_disp);
+                    jmp_lbl(c, bb_lbls[db])
+            }
+        }
+    };
+    close_x86_fn(c, syms, h)
+}
+
+// ---------------------------------------------------------------- Top-level ELF64 `.o` emitter
+
+pub fn emit_x86_elf(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<Vec<u8>, String> {
+    let sp = match(build_ssa(p, ctors, lib_mode, true)) { Err(e) => return(Err(e), @emit_x86_elf), Ok(s) => s };
+    let mut rodata: Vec<u8> = Vec::new();
+    let mut static_offs: Vec<usize> = Vec::with_capacity(sp.statics.len());
+    for_n(sp.statics.len()) { i =>
+        Vec::push(&mut static_offs, rodata.len());
+        let st = &sp.statics[i];
+        for_n(st.len()) { j => Vec::push(&mut rodata, st[j]) };
+        Vec::push(&mut rodata, 0u8)
+    };
+    let (mut c, mut syms, mut err) = (new_code_buf(), Vec::new(), String::new());
+    handle {
+        for_n(sp.fns.len()) { i => emit_x86_fn(&mut c, &mut syms, &sp, &sp.fns[i], &static_offs) };
+        // Emit standard C `main()` wrapper calling `glorious_main` when building an executable!
+        when(not(lib_mode) and { sp.has_main } and { sp.main_fn != SNO }) {
+            while({ c.bytes.len() % 16 != 0 }) { enc::b1(&mut c, 144u8) };
+            let h = OpenX86Fn { name: String::from("main"), start_off: c.bytes.len(), is_global: true };
+            push_r(&mut c, RBP); mov_rr(&mut c, RBP, RSP);
+            call_sym(&mut c, fn_sym_name(&sp.fns[sp.main_fn]));
+            mov_rr(&mut c, RSP, RBP); pop_r(&mut c, RBP); ret_op(&mut c);
+            close_x86_fn(&mut c, &mut syms, h)
+        }
+    }() {
+        _ => (),
+        fail_x86(msg) => err = msg
+    };
+    if(not(err.is_empty())) { Err(err) }
+    else { Ok(write_elf64_o(&c.bytes, &rodata, &c.relocs, &syms)) }
+}

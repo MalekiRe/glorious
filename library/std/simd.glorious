@@ -1,0 +1,132 @@
+// Warp-width 32-lane SIMD types (`F32x32`, `U32x32`, `Mask32`):
+// "Warp = Thread, Lanes = Simd<T, 32>".
+// Works identically on CPU (for bit-exact differential testing) and GPU.
+
+pub struct Mask32 { pub bits: u32 }
+impl Use<[0, *]> for Mask32 {}
+
+impl Mask32 {
+    pub fn none() -> Mask32 { Mask32 { bits: 0u32 } }
+    pub fn all() -> Mask32 { Mask32 { bits: 4294967295u32 } }
+    pub fn from_bits(b: u32) -> Mask32 { Mask32 { bits: b } }
+    pub fn test(self, lane: usize) -> Bool { int_and(int_shr(self.bits, lane as u32), 1u32) != 0u32 }
+    pub fn any(self) -> Bool { self.bits != 0u32 }
+    pub fn is_all(self) -> Bool { self.bits == 4294967295u32 }
+    pub fn and(self, other: Mask32) -> Mask32 { Mask32 { bits: int_and(self.bits, other.bits) } }
+    pub fn or(self, other: Mask32) -> Mask32 { Mask32 { bits: int_or(self.bits, other.bits) } }
+    pub fn xor(self, other: Mask32) -> Mask32 { Mask32 { bits: int_xor(self.bits, other.bits) } }
+    pub fn not(self) -> Mask32 { Mask32 { bits: int_xor(self.bits, 4294967295u32) } }
+    pub fn count_ones(self) -> u32 {
+        let mut c = 0u32;
+        for_n(32) { i => when(self.test(i)) { c = c + 1u32 } };
+        c
+    }
+}
+
+pub struct F32x32 { pub lanes: [f32; 32] }
+impl Use<[0, *]> for F32x32 {}
+
+impl F32x32 {
+    pub fn splat(v: f32) -> F32x32 { F32x32 { lanes: [v; 32] } }
+    pub fn iota() -> F32x32 {
+        let mut a = [0.0f32; 32];
+        for_n(32) { i => a[i] = i as f32 };
+        F32x32 { lanes: a }
+    }
+    pub fn get(self, i: usize) -> f32 { self.lanes[i] }
+    pub fn add(self, b: F32x32) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => r[i] = self.lanes[i] + b.lanes[i] };
+        F32x32 { lanes: r }
+    }
+    pub fn sub(self, b: F32x32) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => r[i] = self.lanes[i] - b.lanes[i] };
+        F32x32 { lanes: r }
+    }
+    pub fn mul(self, b: F32x32) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => r[i] = self.lanes[i] * b.lanes[i] };
+        F32x32 { lanes: r }
+    }
+    pub fn fma(self, b: F32x32, c: F32x32) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => r[i] = self.lanes[i] * b.lanes[i] + c.lanes[i] };
+        F32x32 { lanes: r }
+    }
+    pub fn select(m: Mask32, a: F32x32, b: F32x32) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => r[i] = if(m.test(i)) { a.lanes[i] } else { b.lanes[i] } };
+        F32x32 { lanes: r }
+    }
+    pub fn lt(self, b: F32x32) -> Mask32 {
+        let mut bits = 0u32;
+        for_n(32) { i => when(self.lanes[i] < b.lanes[i]) { bits = int_or(bits, int_shl(1u32, i as u32)) } };
+        Mask32 { bits: bits }
+    }
+    pub fn shfl_down(self, delta: usize) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
+        F32x32 { lanes: r }
+    }
+    pub fn shfl_xor(self, mask: usize) -> F32x32 {
+        let mut r = [0.0f32; 32];
+        for_n(32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
+        F32x32 { lanes: r }
+    }
+    pub fn shfl_idx(self, lane: usize) -> F32x32 {
+        let v = self.lanes[if(lane < 32) { lane } else { 0 }];
+        F32x32::splat(v)
+    }
+    pub fn reduce_sum(self) -> f32 {
+        // Tree-order butterfly reduction matching GPU `shfl.sync.down` order.
+        let mut v = self;
+        v = v.add(v.shfl_down(16));
+        v = v.add(v.shfl_down(8));
+        v = v.add(v.shfl_down(4));
+        v = v.add(v.shfl_down(2));
+        v = v.add(v.shfl_down(1));
+        v.lanes[0]
+    }
+    pub fn reduce_max(self) -> f32 {
+        let mut m = self.lanes[0];
+        for_n(32) { i => when(self.lanes[i] > m) { m = self.lanes[i] } };
+        m
+    }
+}
+
+pub struct U32x32 { pub lanes: [u32; 32] }
+impl Use<[0, *]> for U32x32 {}
+
+impl U32x32 {
+    pub fn splat(v: u32) -> U32x32 { U32x32 { lanes: [v; 32] } }
+    pub fn iota() -> U32x32 {
+        let mut a = [0u32; 32];
+        for_n(32) { i => a[i] = i as u32 };
+        U32x32 { lanes: a }
+    }
+    pub fn add(self, b: U32x32) -> U32x32 {
+        let mut r = [0u32; 32];
+        for_n(32) { i => r[i] = int_wrapping_add(self.lanes[i], b.lanes[i]) };
+        U32x32 { lanes: r }
+    }
+    pub fn shfl_down(self, delta: usize) -> U32x32 {
+        let mut r = [0u32; 32];
+        for_n(32) { i => let src = if(i + delta < 32) { i + delta } else { i }; r[i] = self.lanes[src] };
+        U32x32 { lanes: r }
+    }
+    pub fn shfl_xor(self, mask: usize) -> U32x32 {
+        let mut r = [0u32; 32];
+        for_n(32) { i => let src = int_xor(i, mask); r[i] = self.lanes[if(src < 32) { src } else { i }] };
+        U32x32 { lanes: r }
+    }
+    pub fn reduce_sum(self) -> u32 {
+        let mut v = self;
+        v = v.add(v.shfl_down(16));
+        v = v.add(v.shfl_down(8));
+        v = v.add(v.shfl_down(4));
+        v = v.add(v.shfl_down(2));
+        v = v.add(v.shfl_down(1));
+        v.lanes[0]
+    }
+}

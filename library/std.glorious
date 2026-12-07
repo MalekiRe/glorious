@@ -51,3 +51,6 @@ pub mod net;
 pub mod num;
 pub mod f64;
 pub mod f32;
+pub mod simd;
+pub mod gpu;
+pub mod cuda;

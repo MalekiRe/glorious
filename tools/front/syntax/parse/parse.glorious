@@ -1166,7 +1166,7 @@ fn attributed(p: &mut P, m: Mark) -> Group {
         grp(GroupKind::Other, false)
     } else if(n == "intrinsic") {
         let tok = push_flag(&mut p.intrinsic, true); let g = item_group(p); pop_flag(&mut p.intrinsic, tok); g
-    } else if(n == "fallback" or { n == "prelude" }) { item_group(p) }
+    } else if(n == "fallback" or { n == "prelude" } or { (n == "gpu_kernel" or { n == "spirv_compute" } or { n == "spirv_vertex" } or { n == "spirv_fragment" }) and { arg.len() == 0 } }) { item_group(p) }
     else if(n == "lang") {
         when(arg.len() == 0) { fail(p, "`#[lang(key)]` says the key") };
         let g = item_group(p); let ext_ok = not(g.first is GroupKind::None);

@@ -1,0 +1,176 @@
+// Thin, zero-dependency host wrapper over the NVIDIA CUDA Driver API (`libcuda.so`).
+// Loads PTX strings emitted directly by `glorious2 ptx`, allocates device buffers,
+// launches kernels on local NVIDIA GPUs, and copies results back to host memory.
+
+use std::vec::{Vec};
+
+#[link(name = "cuda")]
+extern "C" {
+    fn cuInit(flags: u32) -> i32;
+    fn cuDeviceGet(device: usize, ordinal: i32) -> i32;
+    fn cuDeviceGetName(name: usize, len: i32, dev: i32) -> i32;
+    fn cuCtxCreate_v2(pctx: usize, flags: u32, dev: i32) -> i32;
+    fn cuCtxDestroy_v2(ctx: u64) -> i32;
+    fn cuCtxSynchronize() -> i32;
+    fn cuModuleLoadDataEx(module: usize, image: usize, num_opts: u32, opts: usize, opt_vals: usize) -> i32;
+    fn cuModuleUnload(hmod: u64) -> i32;
+    fn cuModuleGetFunction(hfunc: usize, hmod: u64, name: usize) -> i32;
+    fn cuMemAlloc_v2(dptr: usize, bytesize: usize) -> i32;
+    fn cuMemFree_v2(dptr: u64) -> i32;
+    fn cuMemcpyHtoD_v2(dst: u64, src: usize, bytesize: usize) -> i32;
+    fn cuMemcpyDtoH_v2(dst: usize, src: u64, bytesize: usize) -> i32;
+    fn cuLaunchKernel(
+        f: u64,
+        grid_x: u32, grid_y: u32, grid_z: u32,
+        block_x: u32, block_y: u32, block_z: u32,
+        shared_mem_bytes: u32,
+        stream: u64,
+        kernel_params: usize,
+        extra: usize
+    ) -> i32;
+}
+
+pub struct CudaCtx { pub dev: i32, pub ctx: u64 }
+impl Use<[0, *]> for CudaCtx {}
+
+pub struct CudaModule { pub handle: u64 }
+impl Use<[0, *]> for CudaModule {}
+
+pub struct CudaFunc { pub handle: u64 }
+impl Use<[0, *]> for CudaFunc {}
+
+pub struct DeviceBuf { pub dptr: u64, pub bytes: usize }
+impl Use<[0, *]> for DeviceBuf {}
+
+fn cstr_bytes(s: &str) -> Vec<u8> {
+    let bs = s.as_bytes();
+    let mut out = Vec::with_capacity(bs.len() + 1);
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    Vec::push(&mut out, 0u8);
+    out
+}
+
+impl CudaCtx {
+    pub fn new(ordinal: i32) -> Result<CudaCtx, i32> {
+        let rc0 = unsafe { cuInit(0u32) };
+        if(rc0 != 0i32) { Err(rc0) } else {
+            let dev = [0i32; 1];
+            let rc1 = unsafe { cuDeviceGet(ptr_address(ptr_const(fixed_ptr(&dev))), ordinal) };
+            if(rc1 != 0i32) { Err(rc1) } else {
+                let ctx = [0u64; 1];
+                let rc2 = unsafe { cuCtxCreate_v2(ptr_address(ptr_const(fixed_ptr(&ctx))), 0u32, dev[0]) };
+                if(rc2 != 0i32) { Err(rc2) } else { Ok(CudaCtx { dev: dev[0], ctx: ctx[0] }) }
+            }
+        }
+    }
+    pub fn device_name(self) -> String {
+        let buf = [0u8; 128];
+        let rc = unsafe { cuDeviceGetName(ptr_address(ptr_const(fixed_ptr(&buf))), 128i32, self.dev) };
+        if(rc != 0i32) { String::from("unknown") } else {
+            let mut n = 0usize;
+            while({ n < 128 and { buf[n] != 0u8 } }) { n = n + 1 };
+            let mut out = String::with_capacity(n);
+            for_n(n) { i => out.push(char(int(buf[i])) else { '?' }) };
+            out
+        }
+    }
+    pub fn load_ptx(self, ptx: &str) -> Result<CudaModule, (i32, String)> {
+        let img = cstr_bytes(ptx);
+        // CU_JIT_ERROR_LOG_BUFFER = 5, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6
+        let log_buf = [0u8; 4096];
+        let opts = [5u32, 6u32];
+        let log_ptr = ptr_address(ptr_const(unsafe { fixed_ptr(&log_buf) })) as u64;
+        let vals = [log_ptr, 4096u64];
+        let hmod = [0u64; 1];
+        let rc = unsafe { cuModuleLoadDataEx(
+            ptr_address(ptr_const(fixed_ptr(&hmod))),
+            ptr_address(ptr_const(Vec::as_mut_ptr(&img))),
+            2u32,
+            ptr_address(ptr_const(fixed_ptr(&opts))),
+            ptr_address(ptr_const(fixed_ptr(&vals)))
+        ) };
+        if(rc == 0i32) { Ok(CudaModule { handle: hmod[0] }) } else {
+            let mut n = 0usize;
+            while({ n < 4096 and { log_buf[n] != 0u8 } }) { n = n + 1 };
+            let mut msg = String::with_capacity(n);
+            for_n(n) { i => msg.push(char(int(log_buf[i])) else { '?' }) };
+            Err((rc, msg))
+        }
+    }
+    pub fn sync(self) -> Result<(), i32> {
+        let rc = unsafe { cuCtxSynchronize() };
+        if(rc == 0i32) { Ok(()) } else { Err(rc) }
+    }
+    pub fn destroy(self) -> i32 { unsafe { cuCtxDestroy_v2(self.ctx) } }
+}
+
+impl CudaModule {
+    pub fn get_func(self, name: &str) -> Result<CudaFunc, i32> {
+        let nm = cstr_bytes(name);
+        let hf = [0u64; 1];
+        let rc = unsafe { cuModuleGetFunction(
+            ptr_address(ptr_const(fixed_ptr(&hf))),
+            self.handle,
+            ptr_address(ptr_const(Vec::as_mut_ptr(&nm)))
+        ) };
+        if(rc == 0i32) { Ok(CudaFunc { handle: hf[0] }) } else { Err(rc) }
+    }
+    pub fn unload(self) -> i32 { unsafe { cuModuleUnload(self.handle) } }
+}
+
+impl DeviceBuf {
+    pub fn alloc(bytes: usize) -> Result<DeviceBuf, i32> {
+        let dptr = [0u64; 1];
+        let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), bytes) };
+        if(rc == 0i32) { Ok(DeviceBuf { dptr: dptr[0], bytes: bytes }) } else { Err(rc) }
+    }
+    pub fn upload_f32(self, src: &Vec<f32>) -> Result<(), i32> {
+        let nbytes = src.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn download_f32(self, dst: &mut Vec<f32>) -> Result<(), i32> {
+        let nbytes = dst.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn upload_u32(self, src: &Vec<u32>) -> Result<(), i32> {
+        let nbytes = src.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn download_u32(self, dst: &mut Vec<u32>) -> Result<(), i32> {
+        let nbytes = dst.len() * 4;
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
+            let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn free(self) -> i32 { unsafe { cuMemFree_v2(self.dptr) } }
+}
+
+impl CudaFunc {
+    // Launch a 1D kernel passing N 64-bit parameter slots (pointers, u32/f32 bit-patterns).
+    pub fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+        let n = params.len();
+        let base = ptr_address(ptr_const(Vec::as_mut_ptr(params))) as u64;
+        let mut ptrs = Vec::with_capacity(if(n > 0) { n } else { 1 });
+        for_n(n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
+        when(n == 0) { Vec::push(&mut ptrs, 0u64) };
+        let rc = unsafe { cuLaunchKernel(
+            self.handle, grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, 0u64,
+            ptr_address(ptr_const(Vec::as_mut_ptr(&ptrs))), 0usize
+        ) };
+        if(rc == 0i32) { Ok(()) } else { Err(rc) }
+    }
+}

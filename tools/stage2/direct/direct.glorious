@@ -30,7 +30,7 @@ use crate::front::types::declare::{BoundI, fn_sig, impl_fn_sig, method_sig, ctor
 use crate::front::types::infer::{lang_fn, const_type, check_const_val};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program,
-    push_span, tm_next, set_tm_next
+    push_span, tm_next, set_tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT
 };
 use crate::stage2::lower::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
@@ -1149,9 +1149,47 @@ fn lower_call_args(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, a
 fn lower_fn_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, fid: usize, fty: usize, args: &Vec<usize>, want_refs: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} { let fa = anf_closure(anf, fid, Vec::new(), fty); lower_call_args(p, cx, le, fc, anf, CallTarget::CFn(fa, fty), args, want_refs, rty) }
 fn tbl_find<'a, T: Use<[0, *]>>(key: &str, xs: &[(&'a str, T)]) -> Option<T> { find_idx(xs.len()) { i => xs[i].0 == key } and { i => Some(xs[i].1) } }
 
+fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
+    let pt = [
+        ("tid_x", 0), ("tid_y", 1), ("tid_z", 2), ("bid_x", 3), ("bid_y", 4), ("bid_z", 5),
+        ("bdim_x", 6), ("bdim_y", 7), ("bdim_z", 8), ("gdim_x", 9), ("gdim_y", 10), ("gdim_z", 11),
+        ("lane_id", 12), ("warp_id", 13), ("warp_size", 14), ("elect_sync", 15), ("clock_u64", 16),
+        ("shfl_down_f32", 17), ("shfl_xor_f32", 18), ("shfl_idx_f32", 19),
+        ("shfl_down_u32", 20), ("shfl_xor_u32", 21), ("shfl_idx_u32", 22),
+        ("vote_ballot", 23), ("vote_any", 24), ("vote_all", 25),
+        ("f32_add", 26), ("f32_sub", 27), ("f32_mul", 28), ("f32_div", 29),
+        ("f32_fma", 30), ("f32_sqrt", 31), ("f32_rsqrt", 32), ("f32_exp2", 33), ("f32_log2", 34),
+        ("f32_sin", 35), ("f32_cos", 36), ("f32_max", 37), ("f32_min", 38), ("f32_abs", 39),
+        ("f32_lt", 40), ("f32_eq", 41), ("f32_from_i32", 42), ("f32_from_u32", 43),
+        ("f32_to_i32", 44), ("f32_to_u32", 45), ("f32_bits", 46), ("f32_from_bits", 47),
+        ("f16_add", 48), ("f16_sub", 49), ("f16_mul", 50), ("f16_fma", 51),
+        ("f16_from_f32", 52), ("f16_to_f32", 53),
+        ("vertex_id", 54), ("instance_id", 55), ("frag_coord_x", 56), ("frag_coord_y", 57)
+    ];
+    if(tbl_find(s, fixed_slice(&pt))) { k => Some(CallTarget::CPrim(Prim::Gpu(k))) } else {
+        let mt = [
+            ("syncthreads", 0), ("syncwarp", 1), ("bar_named_sync", 2), ("bar_named_arrive", 3),
+            ("membar_cta", 4), ("membar_gl", 5),
+            ("ld_global_f32", 6), ("st_global_f32", 7), ("ld_global_u32", 8), ("st_global_u32", 9),
+            ("ld_global_u64", 10), ("st_global_u64", 11), ("ld_global_f32x4", 12), ("st_global_f32x4", 13),
+            ("atomic_add_u32", 14), ("atomic_add_f32", 15),
+            ("ld_shared_f32", 16), ("st_shared_f32", 17), ("ld_shared_u32", 18), ("st_shared_u32", 19),
+            ("ld_shared_u64", 20), ("st_shared_u64", 21), ("ld_shared_f32x4", 22), ("st_shared_f32x4", 23),
+            ("smem_ptr", 24),
+            ("mbar_init", 25), ("mbar_arrive", 26), ("mbar_arrive_tx", 27), ("mbar_wait_parity", 28),
+            ("cp_async_16", 29), ("cp_async_commit", 30), ("cp_async_wait_all", 31), ("cp_async_mbar_arrive", 32),
+            ("setmaxnreg_dec", 33), ("setmaxnreg_inc", 34), ("tma_load_1d", 35), ("fence_proxy_async", 36),
+            ("tcgen05_alloc", 37), ("tcgen05_dealloc", 38), ("tcgen05_mma", 39), ("tcgen05_commit", 40),
+            ("set_position", 41), ("set_frag_color", 42), ("set_varying", 43), ("get_varying", 44)
+        ];
+        tbl_find(s, fixed_slice(&mt)) and { k => Some(CallTarget::CMem(MemOp::Gpu(k))) }
+    }
+}
+
 // Prefix-gated table-driven intrinsic dispatch (zero heap alloc, short-circuits non-intrinsics immediately).
 fn intrinsic_target(name: &str, argc: usize) -> Option<CallTarget> {
     if(name.strip_suffix("_of") is Some(base)) { scalar_bits(base) and { b => Some(CallTarget::CPrim(Prim::Cast(b, true))) } }
+    else if(name.strip_prefix("gpu_") is Some(s)) { gpu_intrinsic_target(s) }
     else if(name.strip_prefix("int_") is Some(s)) {
         let t = [("add", IntOp::Add), ("sub", IntOp::Sub), ("mul", IntOp::Mul), ("div", IntOp::Div), ("rem", IntOp::Rem),
             ("lt", IntOp::Lt), ("eq", IntOp::Eq), ("and", IntOp::And), ("or", IntOp::Or), ("xor", IntOp::Xor),
@@ -1992,19 +2030,33 @@ fn export_name_of_attr(t: &Tree, n: usize) -> Option<String> {
     };
     some_if(is_exp and { not(val.is_empty()) }, val)
 }
-fn collect_c_export_names(p: &Source) -> HashMap<usize, String> {
-    let mut out: HashMap<usize, String> = HashMap::new();
+fn gpu_attr_kind(t: &Tree, n: usize) -> usize {
+    let mut k = 0;
+    each_own_tok(t, n) { i =>
+        let s = Tree::token_text(t, i);
+        if(s == "gpu_kernel") { k = EXP_GPU_KERNEL }
+        else if(s == "spirv_compute") { k = EXP_SPIRV_COMPUTE }
+        else if(s == "spirv_vertex") { k = EXP_SPIRV_VERTEX }
+        else when(s == "spirv_fragment") { k = EXP_SPIRV_FRAGMENT }
+    };
+    k
+}
+fn collect_c_export_names(p: &Source) -> HashMap<usize, (String, usize)> {
+    let mut out: HashMap<usize, (String, usize)> = HashMap::new();
     for_n(p.modules.len()) { m =>
         let items = &p.modules[m].items;
         for_n(items.len()) { i =>
-            let (f, mut cur, mut sym) = (items[i].file, items[i].node, String::new());
+            let (f, mut cur, mut sym, mut gkind) = (items[i].file, items[i].node, String::new(), EXP_C);
             when(not(p.files[f].library)) {
                 let (t, mut going) = (ftree(p, f), true);
                 while({ going and { Tree::kind(t, cur) == Kind::Attr } }) {
                     when(export_name_of_attr(t, cur)) { s => sym = s };
+                    let gk = gpu_attr_kind(t, cur); when(gk != 0) { gkind = gk };
                     match(Tree::last_child(t, cur)) { Some(c) => cur = c, None => going = false }
                 };
-                when(Tree::kind(t, cur) == Kind::Fn and { own_has_text(t, cur, "extern") } and { Tree::fn_body(t, cur).is_some() }) { HashMap::insert(&mut out, f * 1000000 + cur, sym); () }
+                when(Tree::kind(t, cur) == Kind::Fn and { Tree::fn_body(t, cur).is_some() } and { gkind != EXP_C or { own_has_text(t, cur, "extern") } }) {
+                    HashMap::insert(&mut out, f * 1000000 + cur, (sym, gkind)); ()
+                }
             }
         }
     };
@@ -2025,7 +2077,7 @@ fn c_kind_of_store(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> i12
 // Single explicit handler owning the `Core::Program`, `Types`, and `layout::Cache` arenas.
 pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectOut {
     let (mut prog, mut types, mut cache, mut ctors): (Program, Types, Cache, Vec<String>) = (new_program(), new_types(), new_cache(), Vec::new());
-    let (mut static_buckets, mut static_next, mut err, export_names): (HashMap<i64, usize>, Vec<usize>, String, HashMap<usize, String>) = (HashMap::new(), Vec::new(), String::new(), collect_c_export_names(p));
+    let (mut static_buckets, mut static_next, mut err, export_names): (HashMap<i64, usize>, Vec<usize>, String, HashMap<usize, (String, usize)>) = (HashMap::new(), Vec::new(), String::new(), collect_c_export_names(p));
     handle {
         let mut le = LowerEnv {
             type_ids: HashMap::new(), next_type_id: 0, ctor_tags: HashMap::new(), next_ctor_tag: 1, op_ids: HashMap::new(), next_op_id: 0, datas_done: HashMap::new(),
@@ -2097,8 +2149,11 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             let fty_s = find(&cx.s, fn_sig(p, cx, ed).ty); let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
             let rk = c_kind_of_store(p, cx, &mut le, r0); let pks = map_n(ps0.len()) { pi => c_kind_of_store(p, cx, &mut le, ps0[pi]) };
             let key = p.decls[ed].file * 1000000 + p.decls[ed].node;
-            let sym = match(HashMap::get(&export_names, &key)) { Some(s) => if(s.is_empty()) { clone(&p.decls[ed].name) } else { clone(s) }, None => clone(&p.decls[ed].name) };
-            record_export(CExport { fn_id: eid, sym: sym, is_pub: p.decls[ed].vis == V_PUB, ret_kind: rk, param_kinds: pks })
+            let (sym, ekind) = match(HashMap::get(&export_names, &key)) {
+                Some(pair) => (if(pair.0.is_empty()) { clone(&p.decls[ed].name) } else { clone(&pair.0) }, pair.1),
+                None => (clone(&p.decls[ed].name), EXP_C)
+            };
+            record_export(CExport { fn_id: eid, sym: sym, is_pub: p.decls[ed].vis == V_PUB, ret_kind: rk, param_kinds: pks, export_kind: ekind })
         };
         let has_main = not(lib_mode) and { main_decl != NONE };
         when(not(lib_mode) and { main_decl == NONE }) { abort_lower(String::from("no `main` function")) };

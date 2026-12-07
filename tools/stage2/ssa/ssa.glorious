@@ -1,0 +1,19 @@
+// Shared low-level CFG + Block-Arguments + Structured-Hints SSA IR (`stage2::ssa`).
+pub mod ir;
+pub mod lower;
+pub mod opt;
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program};
+
+pub use ir::{
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SBlock, SSlot, SFrameBuf,
+    OpenBlock, blk_id, SFn, SProg, sty_eq, sty_bytes, sty_name, sty_tag, format_ssa
+};
+
+pub fn build_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool, run_opt: Bool) -> Result<SProg, String> {
+    match(lower::lower_to_ssa(p, ctors, lib_mode)) {
+        Err(e) => Err(e),
+        Ok(mut sp) => when(run_opt) { opt::opt_sprog(&mut sp) }; Ok(sp)
+    }
+}

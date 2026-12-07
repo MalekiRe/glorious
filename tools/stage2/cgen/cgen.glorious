@@ -7,7 +7,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C};
 use crate::stage2::native::analysis::{
     NO, sig_of, drop_of, clause_at, clause_binds,
     Escapes, escaping, escaping_params_with, Effects, atoms_of, same_laid,
@@ -78,7 +78,7 @@ struct CFrame {
 
 fn new_cst(p: &Program, box_by_text: Vec<usize>, raw_exports: Bool) -> CSt {
     let mut def = HashMap::new();
-    for_n(p.exports.len()) { k => let nm = clone(&p.exports[k].sym); HashMap::insert(&mut def, nm, true); () };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C) { let nm = clone(&p.exports[k].sym); HashMap::insert(&mut def, nm, true); () } };
     CSt {
         decls: String::new(), body: String::new(), fresh: 0,
         self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(), self_cap_fields: Vec::new(),
@@ -343,7 +343,8 @@ fn emit_prim(s: &mut CSt, p: &Program, g: &CProg, f: &CFrame, pr: Prim, args: Sp
         Prim::F64Narrow => let a = int_atom(s, p, f, p.atoms[args.start], 64, false); emit_store_expr(s, p, dst, dl.lay, "uint64_t", "nr", ("(uint64_t)g_f32_to_bits((float)g_bits_to_f64(", &a, "))")),
         Prim::F64ToInt => emit_f64_rt(s, p, f, args, dst, dl, 0), Prim::F64OfDecimal => emit_f64_rt(s, p, f, args, dst, dl, 1),
         Prim::F64Digits => emit_f64_rt(s, p, f, args, dst, dl, 2), Prim::F64Exp10 => emit_f64_rt(s, p, f, args, dst, dl, 3),
-        Prim::F64Round => emit_f64_rt(s, p, f, args, dst, dl, 4), Prim::Fixed(k) => emit_fixed(s, p, g, f, k, args, dst, dl)
+        Prim::F64Round => emit_f64_rt(s, p, f, args, dst, dl, 4), Prim::Fixed(k) => emit_fixed(s, p, g, f, k, args, dst, dl),
+        Prim::Gpu(_) => when(dl.size > 0) { ln(s, ("memset(", dst, ", 0, ", dl.size, "u);")) }
     }
 }
 
@@ -450,6 +451,7 @@ fn emit_mem(s: &mut CSt, p: &Program, f: &CFrame, op: MemOp, args: Span, dst: &s
             None => fail(s, String::from("cgen: address_of"))
         },
         (MemOp::AtomicL(k, al), _) => emit_atomic(s, p, f, k, al, args, dst, dl),
+        (MemOp::Gpu(_), _) => when(dl.size > 0) { ln(s, ("memset(", dst, ", 0, ", dl.size, "u);")) },
         _ => fail(s, String::from("cgen: unsupported mem op"))
     }
 }
@@ -1216,7 +1218,7 @@ pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, 
     let mut s = new_cst(p, pm.box_by_text, raw_exports);
     when(has_main and { entry != NO }) { mark_fn(&mut s, entry, false) };
     let mut exp_defs = String::new();
-    for_n(p.exports.len()) { k => exp_defs.push_str(emit_export(&mut s, p, &p.exports[k], names.len(), boxes.len()).as_str()) };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C) { exp_defs.push_str(emit_export(&mut s, p, &p.exports[k], names.len(), boxes.len()).as_str()) } };
     let mut fn_defs: Vec<(usize, usize, String)> = Vec::new();
     let mut fix_done = false;
     while({ not(fix_done) and { s.err.is_empty() } }) {
@@ -1237,7 +1239,7 @@ pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, 
         match(sig_of(p, entry)) { Some(sg) => desc_of(&mut s, sg.ret.lay), None => String::new() }
     } else { String::new() };
     let mut exp_protos = String::new();
-    for_n(p.exports.len()) { k => let pr = export_proto(p, &p.exports[k]); when(not(pr.is_empty())) { push_parts(&mut exp_protos, (&pr, ";\n")) } };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C) { let pr = export_proto(p, &p.exports[k]); when(not(pr.is_empty())) { push_parts(&mut exp_protos, (&pr, ";\n")) } } };
     let mut out = String::with_capacity(65536);
     push_c99_preamble(&mut out, &s.defined_syms, exp_protos.as_str());
     for_n(s.cdecls.len()) { k => push_parts(&mut out, (&s.cdecls[k], "\n")) };

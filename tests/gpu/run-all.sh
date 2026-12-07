@@ -1,0 +1,51 @@
+#!/bin/sh
+# End-to-end verification suite for Glorious's 3 direct backends:
+#   1. CUDA/PTX (sm_86 live on NVIDIA GPU + Blackwell sm_100a/sm_120a PTX 8.7/8.8)
+#   2. Direct binary SPIR-V 1.5 (spirv-val + live Vulkan 1.2 Compute)
+#   3. Direct x86-64 ELF64 .o (zero LLVM, zero assembler, native execution)
+set -eu
+
+GLORIOUS="${GLORIOUS:-./glorious2}"
+TMP="${TMPDIR:-/tmp}/glo-multi-$$"
+mkdir -p "$TMP"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "=== 1. Direct CUDA/PTX Backend (sm_86 + Blackwell sm_100a / sm_120a) ==="
+"$GLORIOUS" ptx tests/gpu/kernels.glorious --sm sm_86 -o "$TMP/kernels.ptx" --stats
+"$GLORIOUS" ptx tests/gpu/blackwell_megakernel.glorious --sm sm_100a -o "$TMP/bw100a.ptx" --stats
+"$GLORIOUS" ptx tests/gpu/blackwell_megakernel.glorious --sm sm_120a -o "$TMP/bw120a.ptx" --stats
+
+for tok in ".version 8.7" ".target sm_100a" "setmaxnreg.dec" "setmaxnreg.inc" "elect.sync" "cp.async.bulk" "mbarrier.arrive.expect_tx" "tcgen05.alloc" "tcgen05.mma" "tcgen05.commit" "tcgen05.dealloc"; do
+    grep -q "$tok" "$TMP/bw100a.ptx" || { echo "MISSING Blackwell token in sm_100a: $tok"; exit 1; }
+done
+grep -q "\.version 8.8" "$TMP/bw120a.ptx" && grep -q "\.target sm_120a" "$TMP/bw120a.ptx"
+echo "PASS: Blackwell sm_100a (PTX 8.7) & sm_120a (PTX 8.8) independent-warp megakernel verified!"
+
+if [ -e /usr/lib/libcuda.so.1 ] || [ -e /usr/lib64/libcuda.so.1 ]; then
+    XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/run_cuda_live.glorious -o "$TMP/run_cuda_live"
+    timeout 15 "$TMP/run_cuda_live" "$TMP/kernels.ptx"
+fi
+
+echo "=== 2. Direct Binary SPIR-V 1.5 Backend (Compute + Graphics) ==="
+"$GLORIOUS" spirv tests/gpu/spv_compute.glorious -o "$TMP/compute.spv" --stats
+"$GLORIOUS" spirv tests/gpu/spv_graphics.glorious -o "$TMP/graphics.spv" --stats
+if command -v spirv-val >/dev/null 2>&1; then
+    spirv-val --target-env vulkan1.2 "$TMP/compute.spv"
+    spirv-val --target-env vulkan1.2 "$TMP/graphics.spv"
+    echo "PASS: spirv-val validated compute.spv (SAXPY + Subgroup + Workgroup + strict f16) and graphics.spv (Vertex + Fragment)!"
+fi
+if [ -e /usr/include/vulkan/vulkan.h ] && { [ -e /usr/lib/libvulkan.so ] || [ -e /usr/lib64/libvulkan.so ]; }; then
+    cc -O2 tests/gpu/run_vulkan_live.c -o "$TMP/run_vulkan_live" -lvulkan -lm
+    "$TMP/run_vulkan_live" "$TMP/compute.spv"
+fi
+
+echo "=== 3. Direct x86-64 ELF64 .o Backend (zero LLVM, zero as) ==="
+"$GLORIOUS" x86 tests/x86/x86_suite.glorious --lib -o "$TMP/x86_lib.o" --stats
+"$GLORIOUS" x86 tests/x86/x86_suite.glorious -o "$TMP/x86_exe.o" --stats
+cc "$TMP/x86_lib.o" tests/x86/driver.c -o "$TMP/x86_driver" -lm
+"$TMP/x86_driver"
+cc "$TMP/x86_exe.o" -o "$TMP/x86_exe"
+"$TMP/x86_exe"
+echo "PASS: standalone x86-64 ELF64 executable exited 0!"
+
+echo "=== ALL MULTI-BACKEND VERIFICATION SUITES PASSED! ==="

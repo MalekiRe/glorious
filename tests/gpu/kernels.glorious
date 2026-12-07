@@ -1,0 +1,82 @@
+// GPU kernel suite compiled directly to PTX (`sm_86`) by Glorious Stage 2 (zero LLVM)
+// and executed live on NVIDIA GeForce RTX 3080 via `std::cuda`.
+
+use std::gpu::{
+    global_id_x, warp_reduce_sum_f32, SmemChannel, ProducerSlot, ConsumerSlot,
+    gpu_tid_x, gpu_warp_id, gpu_lane_id, gpu_syncthreads,
+    gpu_f32_add, gpu_f32_mul, gpu_f32_fma,
+    gpu_ld_global_f32, gpu_st_global_f32,
+    gpu_ld_global_f32x4, gpu_st_global_f32x4,
+    gpu_ld_shared_f32, gpu_st_shared_f32
+};
+
+// 1. Standard SAXPY (triggers shared SSA automatic FMA fusion!).
+#[gpu_kernel]
+pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
+    let i = global_id_x();
+    when(i < n) {
+        let xv = gpu_ld_global_f32(x, i as u64);
+        let yv = gpu_ld_global_f32(y, i as u64);
+        gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+    }
+}
+
+// 2. 128-bit `.v4` vectorized SAXPY (`ld.global.v4.f32` + 4x `fma.rn.f32` + `st.global.v4.f32`).
+#[gpu_kernel]
+pub fn saxpy_v4(a: f32, x: u64, y: u64, n4: u32) {
+    let i = global_id_x();
+    when(i < n4) {
+        let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x, i as u64);
+        let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y, i as u64);
+        gpu_st_global_f32x4(
+            y, i as u64,
+            gpu_f32_fma(a, x0, y0), gpu_f32_fma(a, x1, y1),
+            gpu_f32_fma(a, x2, y2), gpu_f32_fma(a, x3, y3)
+        )
+    }
+}
+
+// 3. Warp-level `shfl.sync.down.b32` butterfly reduction (32 lanes -> 1 sum per warp).
+#[gpu_kernel]
+pub fn warp_sum(inp: u64, out: u64) {
+    let i = global_id_x();
+    let v = gpu_ld_global_f32(inp, i as u64);
+    let s = warp_reduce_sum_f32(v);
+    when(gpu_lane_id() == 0u32) {
+        let w = i / 32u32;
+        gpu_st_global_f32(out, w as u64, s)
+    }
+}
+
+// 4. Independent-warp async producer/consumer `SmemChannel` over hardware `mbarrier`!
+//    Warp 0 (Producer) streams tiles from global -> shared memory;
+//    Warp 1 (Consumer) transforms tiles from shared -> global memory;
+//    ZERO `__syncthreads()` inside the pipeline loop!
+//    Linear `Use<[1, 1]>` `ProducerSlot` / `ConsumerSlot` statically prevents deadlocks.
+#[gpu_kernel]
+pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
+    let mut ch = SmemChannel::new(0u32, 2u32, 128u32);
+    when(gpu_tid_x() == 0u32) { ch.init(32u32, 32u32) };
+    gpu_syncthreads();
+    let wid = gpu_warp_id();
+    let lane = gpu_lane_id();
+    if(wid == 0u32) {
+        let mut t = 0u32;
+        while({ t < ntiles }) {
+            let slot = SmemChannel::acquire_produce(&mut ch, t >= 2u32);
+            let val = gpu_ld_global_f32(inp, (t * 32u32 + lane) as u64);
+            gpu_st_shared_f32(slot.data_off + lane * 4u32, val);
+            SmemChannel::commit_produce(slot);
+            t = t + 1u32
+        }
+    } else when(wid == 1u32) {
+        let mut t = 0u32;
+        while({ t < ntiles }) {
+            let slot = SmemChannel::acquire_consume(&mut ch);
+            let val = gpu_ld_shared_f32(slot.data_off + lane * 4u32);
+            gpu_st_global_f32(out, (t * 32u32 + lane) as u64, gpu_f32_fma(val, 3.0f32, 1.0f32));
+            SmemChannel::release_consume(slot);
+            t = t + 1u32
+        }
+    }
+}

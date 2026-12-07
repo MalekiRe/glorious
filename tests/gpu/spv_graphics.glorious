@@ -1,0 +1,22 @@
+// Vulkan SPIR-V 1.5 Graphics shaders (Vertex + Fragment) compiled directly to binary `.spv`!
+
+use std::gpu::{
+    gpu_vertex_id, gpu_frag_coord_x, gpu_frag_coord_y,
+    gpu_f32_from_u32, gpu_f32_mul, gpu_f32_sub,
+    gpu_set_position, gpu_set_frag_color
+};
+
+#[spirv_vertex]
+pub fn vert_main() {
+    let id = gpu_vertex_id();
+    let x = gpu_f32_sub(gpu_f32_mul(gpu_f32_from_u32(int_and(id, 1u32)), 2.0f32), 1.0f32);
+    let y = gpu_f32_sub(gpu_f32_mul(gpu_f32_from_u32(int_shr(id, 1u32)), 2.0f32), 1.0f32);
+    gpu_set_position(x, y, 0.0f32, 1.0f32)
+}
+
+#[spirv_fragment]
+pub fn frag_main() {
+    let r = gpu_f32_mul(gpu_frag_coord_x(), 0.001f32);
+    let g = gpu_f32_mul(gpu_frag_coord_y(), 0.001f32);
+    gpu_set_frag_color(r, g, 0.5f32, 1.0f32)
+}

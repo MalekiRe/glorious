@@ -20,30 +20,32 @@ use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_bc_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
+use crate::stage2::ssa::{build_ssa, format_ssa};
+use crate::stage2::cuda::{emit_ptx_module};
+use crate::stage2::spirv::{emit_spirv_module};
+use crate::stage2::x86::{emit_x86_elf};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
 
-// Extract link library attributes declared in non-library sources (AST-based).
+// Extract link library attributes declared in loaded sources (AST-based).
 pub fn links_of(p: &Source) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for_n(p.files.len()) { f =>
         let src = &p.files[f];
-        when(not(src.library)) {
-            let t = &src.tree;
-            for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::Attr) {
-                let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
-                each_own_tok(t, n) { i =>
-                    let s = Tree::token_text(t, i);
-                    if(s == "link") { is_link = true }
-                    else if(is_link and { s == "name" }) { saw_name = true }
-                    else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
-                        lib = String::from("-l") + s.slice(1, s.len() - 1)
-                    }
-                };
-                when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
-            } }
-        }
+        let t = &src.tree;
+        for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::Attr) {
+            let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
+            each_own_tok(t, n) { i =>
+                let s = Tree::token_text(t, i);
+                if(s == "link") { is_link = true }
+                else if(is_link and { s == "name" }) { saw_name = true }
+                else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
+                    lib = String::from("-l") + s.slice(1, s.len() - 1)
+                }
+            };
+            when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
+        } }
     };
     out
 }
@@ -117,9 +119,15 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
 pub fn emit_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
+pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
+    match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) { Ok(sp) => Ok(format_ssa(&sp)), Err(e) => Err(e) }
+}
+pub fn emit_ptx(c: &mut Compiled, sm: &str) -> Result<String, String> { emit_ptx_module(&mut c.program, &c.ctors, sm) }
+pub fn emit_spirv(c: &mut Compiled) -> Result<Vec<u8>, String> { emit_spirv_module(&mut c.program, &c.ctors) }
+pub fn emit_x86(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_elf(&mut c.program, &c.ctors, lib_mode) }
 
 pub struct CliOpts {
-    pub cmd: String, pub path: String, pub out: String, pub library: String,
+    pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool
 }
 
@@ -128,17 +136,19 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
-        stats: false, lib_mode: false, raw_rt: false
+        sm: String::from("sm_86"), stats: false, lib_mode: false, raw_rt: false
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
         let (arg, more) = (a[k].as_str(), k + 1 < a.len());
         if(arg == "-o" and { more }) { k = k + 1; o.out = clone(&a[k]) }
         else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
+        else if(arg == "--sm" and { more }) { k = k + 1; o.sm = clone(&a[k]) }
         else if(arg == "--stats") { o.stats = true }
         else if(arg == "--lib") { o.lib_mode = true }
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
-        else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ir" } or { arg == "c" }
+        else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
+            or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" }
             or { allow_native and { arg == "build" or { arg == "native" } } } }) { o.cmd = String::from(arg) }
         else if(o.path.is_empty() and { not(arg.starts_with("-")) }) { o.path = String::from(arg) }
         else if(allow_native and { o.out.is_empty() } and { not(arg.starts_with("-")) }) { o.out = String::from(arg) }
@@ -146,6 +156,40 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         k = k + 1
     };
     if(not(ok) or { o.cmd.is_empty() } or { o.path.is_empty() }) { None } else { Some(o) }
+}
+
+fn write_text_out(tool: &str, command: &str, out: String, emitted: Result<String, String>) -> Result<(), (i32, String)> / {FileWrite, Console} {
+    match(emitted) {
+        Err(why) => Err((1i32, why)),
+        Ok(text) => if(out.is_empty()) { print(text.as_str()); Ok(()) }
+            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } }
+    }
+}
+
+fn emit_text_cmd(command: &str, compiled: &mut Compiled, eff_lib: Bool, o: &CliOpts) -> Result<String, String> {
+    if(command == "core") { Ok(emit_core(compiled)) }
+    else if(command == "ssa") { emit_ssa(compiled, eff_lib) }
+    else if(command == "ptx") { emit_ptx(compiled, o.sm.as_str()) }
+    else { emit_c(compiled, o.lib_mode, o.raw_rt) }
+}
+
+fn write_bin_out(tool: &str, command: &str, out: String, bytes_res: Result<Vec<u8>, String>) -> Result<(), (i32, String)> / {FileWrite} {
+    if(out.is_empty()) { Err((2i32, str_cat((tool, ": `", command, "` emits binary output; pass `-o <file>`")))) }
+    else { match(bytes_res) {
+        Err(why) => Err((1i32, why)),
+        Ok(bytes) => match(write_file(out, bytes)) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) }
+    } }
+}
+
+fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<Vec<u8>, String> {
+    if(command == "spirv") { emit_spirv(compiled) }
+    else if(command == "x86") { emit_x86(compiled, o.lib_mode) }
+    else {
+        match(emit_bc_shards(compiled, 1, o.lib_mode, o.raw_rt)) {
+            Err(why) => Err(why),
+            Ok(mut shards) => Ok(if(shards.len() > 0) { replace(&mut shards[0], Vec::new()) } else { Vec::new() })
+        }
+    }
 }
 
 pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {FileRead, FileList, FileWrite, Console, Clock} {
@@ -156,26 +200,15 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
             Err(msg) => Err((1i32, msg))
         }
     } else {
-        match(compile_core(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
+        let eff_lib = o.lib_mode or { command == "ptx" } or { command == "spirv" };
+        match(compile_core(o.path.as_str(), o.library.as_str(), eff_lib)) {
             Err(e) => Err(e),
             Ok(compiled) =>
                 let (mut compiled, t2) = (compiled, monotonic());
-                let wr = if(command == "ir") {
-                    if(out.is_empty()) { Err((2i32, str_cat((tool, ": `ir` emits binary bitcode; pass `-o <file>`")))) }
-                    else { match(emit_bc_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
-                        Err(why) => Err((1i32, why)),
-                        Ok(shards) =>
-                            let mut shards = shards;
-                            let bytes = if(shards.len() > 0) { replace(&mut shards[0], Vec::new()) } else { Vec::new() };
-                            match(write_file(out, bytes)) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) }
-                    } }
+                let wr = if(command == "ir" or { command == "spirv" } or { command == "x86" }) {
+                    write_bin_out(tool, command, out, emit_bin_cmd(command, &mut compiled, o))
                 } else {
-                    let emitted = if(command == "core") { Ok(emit_core(&compiled)) } else { emit_c(&mut compiled, o.lib_mode, o.raw_rt) };
-                    match(emitted) {
-                        Err(why) => Err((1i32, why)),
-                        Ok(text) => if(out.is_empty()) { print(text.as_str()); Ok(()) }
-                            else { match(write_file(out, String::into_bytes(text))) { Ok(_) => Ok(()), Err(_) => Err((1i32, str_cat((tool, ": cannot write ", command)))) } }
-                    }
+                    write_text_out(tool, command, out, emit_text_cmd(command, &mut compiled, eff_lib, o))
                 };
                 when(wr.is_ok() and { o.stats }) {
                     let emit_ms = (monotonic() - t2) / 1000000;

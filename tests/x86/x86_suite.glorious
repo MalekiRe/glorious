@@ -1,0 +1,53 @@
+// Direct x86-64 ELF64 `.o` backend test suite (zero LLVM, zero external assembler!).
+// Exported `extern "C"` functions test loops, recursion, structs, enums, floats, and branches.
+
+pub extern "C" fn add_mul(a: i64, b: i64, c: i64) -> i64 {
+    a * b + c
+}
+
+pub extern "C" fn sum_to(n: i64) -> i64 {
+    let mut s = 0i64;
+    let mut i = 1i64;
+    while({ i <= n }) {
+        s = s + i;
+        i = i + 1i64
+    };
+    s
+}
+
+pub extern "C" fn fib(n: i64) -> i64 {
+    if(n <= 1i64) { n } else { fib(n - 1i64) + fib(n - 2i64) }
+}
+
+pub extern "C" fn gcd(a0: i64, b0: i64) -> i64 {
+    let mut a = a0;
+    let mut b = b0;
+    while({ b != 0i64 }) {
+        let r = a % b;
+        a = b;
+        b = r
+    };
+    a
+}
+
+struct Vec2 { x: i64, y: i64 }
+impl Use<[0, *]> for Vec2 {}
+
+pub extern "C" fn dot_struct(x1: i64, y1: i64, x2: i64, y2: i64) -> i64 {
+    let p = Vec2 { x: x1, y: y1 };
+    let q = Vec2 { x: x2, y: y2 };
+    p.x * q.x + p.y * q.y
+}
+
+pub extern "C" fn f64_fma_like(a: f64, b: f64, c: f64) -> f64 {
+    a * b + c
+}
+
+fn main() -> i32 {
+    let ok = add_mul(6i64, 7i64, 1i64) == 43i64
+        and { sum_to(100i64) == 5050i64 }
+        and { fib(10i64) == 55i64 }
+        and { gcd(1071i64, 462i64) == 21i64 }
+        and { dot_struct(3i64, 4i64, 5i64, 6i64) == 39i64 };
+    if(ok) { 0i32 } else { 1i32 }
+}

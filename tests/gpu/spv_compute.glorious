@@ -1,0 +1,41 @@
+// Vulkan SPIR-V 1.5 Compute shaders compiled directly to binary `.spv` by Glorious Stage 2 (zero LLVM).
+
+use std::gpu::{
+    global_id_x, warp_reduce_sum_f32,
+    gpu_tid_x, gpu_lane_id, gpu_warp_id, gpu_syncthreads,
+    gpu_f32_add, gpu_f32_mul, gpu_f32_fma,
+    gpu_f16_from_f32, gpu_f16_add, gpu_f16_mul, gpu_f16_to_f32,
+    gpu_ld_global_f32, gpu_st_global_f32,
+    gpu_ld_shared_f32, gpu_st_shared_f32
+};
+
+// 1. Vulkan Compute SAXPY (DescriptorSet 0 Binding 0 = x, Binding 1 = y; PushConstant { a, n }).
+#[spirv_compute]
+pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
+    let i = global_id_x();
+    when(i < n) {
+        let xv = gpu_ld_global_f32(x, i as u64);
+        let yv = gpu_ld_global_f32(y, i as u64);
+        gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+    }
+}
+
+// 2. Vulkan Compute Subgroup reduction + Workgroup shared memory + strict f16 arithmetic!
+#[spirv_compute]
+pub fn spv_subgroup_f16(inp: u64, out: u64, n: u32) {
+    let i = global_id_x();
+    when(i < n) {
+        let v = gpu_ld_global_f32(inp, i as u64);
+        // Strict hardware binary16 multiply-add (OpTypeFloat 16, never widened to f32!)
+        let h = gpu_f16_from_f32(v);
+        let h2 = gpu_f16_add(gpu_f16_mul(h, h), h);
+        let f = gpu_f16_to_f32(h2);
+        gpu_st_shared_f32(gpu_tid_x() * 4u32, f);
+        gpu_syncthreads();
+        let sv = gpu_ld_shared_f32(gpu_tid_x() * 4u32);
+        let s = warp_reduce_sum_f32(sv);
+        when(gpu_lane_id() == 0u32) {
+            gpu_st_global_f32(out, (i / 32u32) as u64, s)
+        }
+    }
+}

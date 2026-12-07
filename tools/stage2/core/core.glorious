@@ -19,7 +19,7 @@ pub enum Prim {
     Int(IntOp, i128), Conv(i128, i128), FloatAs(usize, i128, i128),
     F64Add, F64Sub, F64Mul, F64Div, F64Lt, F64Eq, F64OfInt, F64ToInt, F64Narrow, F64Widen,
     F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round,
-    Cast(i128, Bool), Fixed(usize)
+    Cast(i128, Bool), Fixed(usize), Gpu(usize)
 }
 impl Use<[0, *]> for Prim {}
 
@@ -30,9 +30,64 @@ pub enum MemOp {
     Load, Store, Swap, Tag, Focus, Alloc, Free, Offset, Realloc, ReadBits, WriteBits, Copy,
     SizeOf, AlignOf, Deref, StaticAt, AddressOf, AllocUnset, ReallocUnset, Differ,
     LoadL(usize), StoreL(usize), SwapL(usize), TagL(usize), FocusL(usize),
-    Atomic(usize), AtomicL(usize, usize)
+    Atomic(usize), AtomicL(usize, usize), Gpu(usize)
 }
 impl Use<[0, *]> for MemOp {}
+
+// Neutral GPU/SIMD pure opcodes (`Prim::Gpu`).
+pub const GPU_TID_X: usize = 0; pub const GPU_TID_Y: usize = 1; pub const GPU_TID_Z: usize = 2;
+pub const GPU_BID_X: usize = 3; pub const GPU_BID_Y: usize = 4; pub const GPU_BID_Z: usize = 5;
+pub const GPU_BDIM_X: usize = 6; pub const GPU_BDIM_Y: usize = 7; pub const GPU_BDIM_Z: usize = 8;
+pub const GPU_GDIM_X: usize = 9; pub const GPU_GDIM_Y: usize = 10; pub const GPU_GDIM_Z: usize = 11;
+pub const GPU_LANE_ID: usize = 12; pub const GPU_WARP_ID: usize = 13; pub const GPU_WARP_SIZE: usize = 14;
+pub const GPU_ELECT_SYNC: usize = 15; pub const GPU_CLOCK_U64: usize = 16;
+pub const GPU_SHFL_DOWN_F32: usize = 17; pub const GPU_SHFL_XOR_F32: usize = 18; pub const GPU_SHFL_IDX_F32: usize = 19;
+pub const GPU_SHFL_DOWN_U32: usize = 20; pub const GPU_SHFL_XOR_U32: usize = 21; pub const GPU_SHFL_IDX_U32: usize = 22;
+pub const GPU_VOTE_BALLOT: usize = 23; pub const GPU_VOTE_ANY: usize = 24; pub const GPU_VOTE_ALL: usize = 25;
+pub const GPU_F32_ADD: usize = 26; pub const GPU_F32_SUB: usize = 27; pub const GPU_F32_MUL: usize = 28; pub const GPU_F32_DIV: usize = 29;
+pub const GPU_F32_FMA: usize = 30; pub const GPU_F32_SQRT: usize = 31; pub const GPU_F32_RSQRT: usize = 32;
+pub const GPU_F32_EXP2: usize = 33; pub const GPU_F32_LOG2: usize = 34; pub const GPU_F32_SIN: usize = 35; pub const GPU_F32_COS: usize = 36;
+pub const GPU_F32_MAX: usize = 37; pub const GPU_F32_MIN: usize = 38; pub const GPU_F32_ABS: usize = 39;
+pub const GPU_F32_LT: usize = 40; pub const GPU_F32_EQ: usize = 41;
+pub const GPU_F32_FROM_I32: usize = 42; pub const GPU_F32_FROM_U32: usize = 43;
+pub const GPU_F32_TO_I32: usize = 44; pub const GPU_F32_TO_U32: usize = 45;
+pub const GPU_F32_BITS: usize = 46; pub const GPU_F32_FROM_BITS: usize = 47;
+pub const GPU_F16_ADD: usize = 48; pub const GPU_F16_SUB: usize = 49; pub const GPU_F16_MUL: usize = 50; pub const GPU_F16_FMA: usize = 51;
+pub const GPU_F16_FROM_F32: usize = 52; pub const GPU_F16_TO_F32: usize = 53;
+pub const GPU_VERTEX_ID: usize = 54; pub const GPU_INSTANCE_ID: usize = 55;
+pub const GPU_FRAG_COORD_X: usize = 56; pub const GPU_FRAG_COORD_Y: usize = 57;
+
+// Neutral GPU/SIMD memory, sync, mbarrier, TMA & tcgen05 opcodes (`MemOp::Gpu`).
+pub const GM_SYNCTHREADS: usize = 0; pub const GM_SYNCWARP: usize = 1;
+pub const GM_BAR_NAMED_SYNC: usize = 2; pub const GM_BAR_NAMED_ARRIVE: usize = 3;
+pub const GM_MEMBAR_CTA: usize = 4; pub const GM_MEMBAR_GL: usize = 5;
+pub const GM_LD_GLOBAL_F32: usize = 6; pub const GM_ST_GLOBAL_F32: usize = 7;
+pub const GM_LD_GLOBAL_U32: usize = 8; pub const GM_ST_GLOBAL_U32: usize = 9;
+pub const GM_LD_GLOBAL_U64: usize = 10; pub const GM_ST_GLOBAL_U64: usize = 11;
+pub const GM_LD_GLOBAL_F32X4: usize = 12; pub const GM_ST_GLOBAL_F32X4: usize = 13;
+pub const GM_ATOMIC_ADD_U32: usize = 14; pub const GM_ATOMIC_ADD_F32: usize = 15;
+pub const GM_LD_SHARED_F32: usize = 16; pub const GM_ST_SHARED_F32: usize = 17;
+pub const GM_LD_SHARED_U32: usize = 18; pub const GM_ST_SHARED_U32: usize = 19;
+pub const GM_LD_SHARED_U64: usize = 20; pub const GM_ST_SHARED_U64: usize = 21;
+pub const GM_LD_SHARED_F32X4: usize = 22; pub const GM_ST_SHARED_F32X4: usize = 23;
+pub const GM_SMEM_PTR: usize = 24;
+pub const GM_MBAR_INIT: usize = 25; pub const GM_MBAR_ARRIVE: usize = 26;
+pub const GM_MBAR_ARRIVE_TX: usize = 27; pub const GM_MBAR_WAIT_PARITY: usize = 28;
+pub const GM_CP_ASYNC_16: usize = 29; pub const GM_CP_ASYNC_COMMIT: usize = 30;
+pub const GM_CP_ASYNC_WAIT_ALL: usize = 31; pub const GM_CP_ASYNC_MBAR_ARRIVE: usize = 32;
+pub const GM_SETMAXNREG_DEC: usize = 33; pub const GM_SETMAXNREG_INC: usize = 34;
+pub const GM_TMA_LOAD_1D: usize = 35; pub const GM_FENCE_PROXY_ASYNC: usize = 36;
+pub const GM_TCGEN05_ALLOC: usize = 37; pub const GM_TCGEN05_DEALLOC: usize = 38;
+pub const GM_TCGEN05_MMA: usize = 39; pub const GM_TCGEN05_COMMIT: usize = 40;
+pub const GM_SET_POSITION: usize = 41; pub const GM_SET_FRAG_COLOR: usize = 42;
+pub const GM_SET_VARYING: usize = 43; pub const GM_GET_VARYING: usize = 44;
+
+// `CExport.export_kind` tags.
+pub const EXP_C: usize = 0;
+pub const EXP_GPU_KERNEL: usize = 1;
+pub const EXP_SPIRV_COMPUTE: usize = 2;
+pub const EXP_SPIRV_VERTEX: usize = 3;
+pub const EXP_SPIRV_FRAGMENT: usize = 4;
 
 // Memory layout (`Lay`): fields in `lay_fields`, tagged ctors in `lay_ctors`, box keys in `texts`.
 pub enum Lay {
@@ -78,7 +133,7 @@ impl Use<[0, *]> for Clause {}
 pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span }
 impl Use<[0, *]> for Sig {}
 
-pub struct CExport { pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128> }
+pub struct CExport { pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128>, pub export_kind: usize }
 
 pub struct Program {
     pub tms: Vec<Tm>,

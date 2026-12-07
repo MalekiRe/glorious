@@ -16,7 +16,7 @@ use std::host::{run_host, eprintln, exit};
 use stage2::compile::{parse_cli, run_cli_cmd};
 use build::native::{stem_of, build_native};
 
-const USAGE: &str = "usage: glorious2 check|core|ir|c|native FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]";
+const USAGE: &str = "usage: glorious2 check|core|ssa|ir|c|ptx|spirv|x86|native FILE.glorious [-o OUT] [--sm ARCH] [--library DIR] [--lib] [--raw-rt] [--stats]";
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprintln(msg); exit(code) }
 

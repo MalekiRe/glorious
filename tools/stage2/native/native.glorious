@@ -10,7 +10,7 @@ pub mod runtime;
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, empty, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, empty, tm_next};
 use crate::stage2::native::analysis::{NO, BitMap2, bm2_has, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count};
 use crate::stage2::native::analysis::{Escapes, escaping, escaping_params_with, written_params_with, Effects};
 use crate::stage2::native::analysis::{effect_free_pair, direct_abi_fns, diverging_fns_with, tm_uses, each_tm_var, atoms_of, fn_size, refs, same_laid};
@@ -21,7 +21,7 @@ use crate::stage2::native::bitcode::{
     BC_NONE, LINK_EXTERNAL, LINK_INTERNAL, LINK_PRIVATE, LINK_AVAIL_EXT, LINK_LINKONCE_ODR, CC_C, CC_FAST,
     BIN_ADD, BIN_SUB, BIN_MUL, BIN_UDIV, BIN_SDIV, BIN_UREM, BIN_SREM, BIN_SHL, BIN_LSHR, BIN_ASHR, BIN_AND, BIN_OR, BIN_XOR,
     CAST_TRUNC, CAST_ZEXT, CAST_SEXT, CAST_FPTOUI, CAST_FPTOSI, CAST_UITOFP, CAST_SITOFP, CAST_FPTRUNC, CAST_FPEXT, CAST_PTRTOINT, CAST_INTTOPTR, CAST_BITCAST,
-    FCMP_OEQ, FCMP_OLT, ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
+    FCMP_OEQ, FCMP_OGT, FCMP_OLT, ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
     rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_SIGNEXT, PA_ZEROEXT, PA_NOCAPTURE,
     BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
     IrTy, IrParamAttr, pa_none, pa_bits, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body,
@@ -965,8 +965,52 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (IrVal, IrTy
         Prim::F64Narrow => let (a, _) = two(s, p, f, args, IrTy::I64); let fa = to_f64(s, a); let fl = cast_op(s, CAST_FPTRUNC, fa, IrTy::F32); (of_f32(s, fl), IrTy::I64),
         Prim::F64ToInt => f64_rt(s, p, f, args, 0), Prim::F64OfDecimal => f64_rt(s, p, f, args, 1),
         Prim::F64Digits => f64_rt(s, p, f, args, 2), Prim::F64Exp10 => f64_rt(s, p, f, args, 3), Prim::F64Round => f64_rt(s, p, f, args, 4),
-        Prim::Fixed(_) => unsupported(s, "an array primitive"); (b_i64(s, 0i64), IrTy::I64)
+        Prim::Fixed(_) => unsupported(s, "an array primitive"); (b_i64(s, 0i64), IrTy::I64),
+        Prim::Gpu(k) => gpu_prim_cpu(s, p, f, k, args)
     }
+}
+
+fn gpu_f32_arg(s: &mut St, p: &Program, f: &Frame, args: Span, i: usize) -> IrVal {
+    let x = int_atom(s, p, f, p.atoms[args.start + i], IrTy::I32);
+    cast_op(s, CAST_BITCAST, x, IrTy::F32)
+}
+fn gpu_prim_cpu(s: &mut St, p: &Program, f: &Frame, k: usize, args: Span) -> (IrVal, IrTy) {
+    if(k >= 26 and { k <= 29 } and { args.len == 2 }) {
+        let (a, b) = (gpu_f32_arg(s, p, f, args, 0), gpu_f32_arg(s, p, f, args, 1));
+        let op = if(k == 26) { BIN_ADD } else if(k == 27) { BIN_SUB } else if(k == 28) { BIN_MUL } else { BIN_SDIV };
+        (cast_op(s, CAST_BITCAST, bin_op(s, op, a, b), IrTy::I32), IrTy::I32)
+    } else if(k == 30 and { args.len == 3 }) {
+        let (a, b, c) = (gpu_f32_arg(s, p, f, args, 0), gpu_f32_arg(s, p, f, args, 1), gpu_f32_arg(s, p, f, args, 2));
+        let m = bin_op(s, BIN_MUL, a, b);
+        (cast_op(s, CAST_BITCAST, bin_op(s, BIN_ADD, m, c), IrTy::I32), IrTy::I32)
+    } else if(k == 31 and { args.len == 1 }) {
+        let d = cast_op(s, CAST_FPEXT, gpu_f32_arg(s, p, f, args, 0), IrTy::F64);
+        let r = cast_op(s, CAST_FPTRUNC, rt_v1(s, RT_SQRT_F64, IrTy::F64, IrTy::F64, d), IrTy::F32);
+        (cast_op(s, CAST_BITCAST, r, IrTy::I32), IrTy::I32)
+    } else if((k == 37 or { k == 38 }) and { args.len == 2 }) {
+        let (a, b) = (gpu_f32_arg(s, p, f, args, 0), gpu_f32_arg(s, p, f, args, 1));
+        let c = cmp_op(s, if(k == 37) { FCMP_OGT } else { FCMP_OLT }, a, b);
+        (cast_op(s, CAST_BITCAST, select_v(s, c, a, b), IrTy::I32), IrTy::I32)
+    } else if(k == 39 and { args.len == 1 }) {
+        let x = int_atom(s, p, f, p.atoms[args.start], IrTy::I32);
+        (bin_op(s, BIN_AND, x, b_int(s, IrTy::I32, 2147483647i128)), IrTy::I32)
+    } else if((k == 40 or { k == 41 }) and { args.len == 2 }) {
+        let (a, b) = (gpu_f32_arg(s, p, f, args, 0), gpu_f32_arg(s, p, f, args, 1));
+        let c = cmp_op(s, if(k == 40) { FCMP_OLT } else { FCMP_OEQ }, a, b);
+        (bool_of(s, c, IrTy::I32), IrTy::I32)
+    } else if((k == 42 or { k == 43 }) and { args.len == 1 }) {
+        let x = int_atom(s, p, f, p.atoms[args.start], IrTy::I32);
+        let r = cast_op(s, if(k == 42) { CAST_SITOFP } else { CAST_UITOFP }, x, IrTy::F32);
+        (cast_op(s, CAST_BITCAST, r, IrTy::I32), IrTy::I32)
+    } else if((k == 44 or { k == 45 }) and { args.len == 1 }) {
+        let d = cast_op(s, CAST_FPEXT, gpu_f32_arg(s, p, f, args, 0), IrTy::F64);
+        (rt_v1(s, rt_sat_id(k == 44, 4), IrTy::I32, IrTy::F64, d), IrTy::I32)
+    } else if((k == 46 or { k == 47 }) and { args.len == 1 }) {
+        (int_atom(s, p, f, p.atoms[args.start], IrTy::I32), IrTy::I32)
+    } else if(k == 14) { (b_int(s, IrTy::I32, 32i128), IrTy::I32) }
+    else if(k == 15) { (b_int(s, IrTy::I32, 1i128), IrTy::I32) }
+    else if(k == 16) { (b_i64(s, 0i64), IrTy::I64) }
+    else { (b_int(s, IrTy::I32, 0i128), IrTy::I32) }
 }
 
 fn div_rem(s: &mut St, t: IrTy, signed: Bool, div: Bool, a: IrVal, b: IrVal) -> (IrVal, IrTy) {
@@ -1543,6 +1587,7 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: IrVal, l
             None => mem_unsupported(s, op)
         },
         (MemOp::AtomicL(k, al), _) => when(l.size > 0) { ensure_alloc(s, q) }; atomic_op(s, p, f, k, al, args, q, l),
+        (MemOp::Gpu(_), _) => when(l.size > 0) { ensure_alloc(s, q); let z = b_null(s, IrTy::I8); for_n(l.size) { j => let p2 = at(s, q, j); store_ty(s, z, p2, 1) } },
         _ => mem_unsupported(s, op)
     }
 }
@@ -3221,6 +3266,7 @@ fn h_prim(h: i64, pr: Prim) -> i64 {
         Prim::FloatAs(k, a, b) => h_i128(h_i128(h_usize(h_u64(h, 23i64), k), a), b),
         Prim::Cast(w, sg) => h_u64(h_i128(h_u64(h, 39i64), w), if(sg) { 1i64 } else { 0i64 }),
         Prim::Fixed(k) => h_usize(h_u64(h, 40i64), k),
+        Prim::Gpu(k) => h_usize(h_u64(h, 41i64), k),
         _ => h_u64(h, match(pr) {
             Prim::F64Add => 24i64, Prim::F64Sub => 25i64, Prim::F64Mul => 26i64, Prim::F64Div => 27i64, Prim::F64Lt => 28i64, Prim::F64Eq => 29i64,
             Prim::F64OfInt => 30i64, Prim::F64ToInt => 31i64, Prim::F64Narrow => 32i64, Prim::F64Widen => 33i64, Prim::F64OfDecimal => 34i64,
@@ -3234,6 +3280,7 @@ fn h_memop(h: i64, op: MemOp) -> i64 {
         MemOp::SwapL(l) => h_usize(h_u64(h, 73i64), l), MemOp::TagL(l) => h_usize(h_u64(h, 74i64), l),
         MemOp::FocusL(l) => h_usize(h_u64(h, 75i64), l), MemOp::Atomic(k) => h_usize(h_u64(h, 76i64), k),
         MemOp::AtomicL(k, l) => h_usize(h_usize(h_u64(h, 77i64), k), l),
+        MemOp::Gpu(k) => h_usize(h_u64(h, 78i64), k),
         _ => h_u64(h, match(op) {
             MemOp::Load => 51i64, MemOp::Store => 52i64, MemOp::Swap => 53i64, MemOp::Tag => 54i64, MemOp::Focus => 55i64,
             MemOp::Alloc => 56i64, MemOp::Free => 57i64, MemOp::Offset => 58i64, MemOp::Realloc => 59i64, MemOp::ReadBits => 60i64,
@@ -3343,7 +3390,7 @@ fn compute_syms(p: &Program, ctor_names: &Vec<String>, box_by_text: &Vec<usize>,
     };
     let (mut active, mut sig_h) = (Vec::filled(nf, false), Vec::filled(nf, 0i64));
     for_n(nf) { fi => when(bhas(reach, fi) or { bhas(direct_set, fi) } or { fi == entry }) { active[fi] = true } };
-    for_n(p.exports.len()) { k => let fi = p.exports[k].fn_id; when(fi < nf) { active[fi] = true } };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C) { let fi = p.exports[k].fn_id; when(fi < nf) { active[fi] = true } } };
     for_n(p.drops.len()) { k => let (f0, d0) = p.drops[k]; when(f0 < nf and { active[f0] } and { d0 < nf }) { active[d0] = true } };
     for_n(nf) { fi => when(active[fi]) {
         let nm = if(fi < p.names.len()) { norm_fn_name(p.names[fi].as_str()) } else { String::new() };
@@ -3951,8 +3998,10 @@ fn emit_module_shards(p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &V
         }
     };
     for_n(p.exports.len()) { k =>
-        when(bridge_block(&mut s, p, &p.exports[k], names.len(), boxes.len(), raw_exports)) { mut bblk =>
-            collect_refs(&mut sc, g, &mut bblk); Vec::push(&mut tail_blocks, bblk)
+        when(p.exports[k].export_kind == EXP_C) {
+            when(bridge_block(&mut s, p, &p.exports[k], names.len(), boxes.len(), raw_exports)) { mut bblk =>
+                collect_refs(&mut sc, g, &mut bblk); Vec::push(&mut tail_blocks, bblk)
+            }
         }
     };
     drain_extra_fns(&mut s, &mut sc, g, &mut extra_pos);
@@ -4060,7 +4109,7 @@ fn emit_module_shards(p: &Program, g: &Prog, box_by_text: &Vec<usize>, reach: &V
     for_n(n_fns) { k => let ds = &blocks[k].refs.desc; for_n(ds.len()) { j => let l = ds[j]; when(l < desc_seen.len() and { not(desc_seen[l]) }) { desc_seen[l] = true; Vec::push(&mut used_descs, l) } } };
     sort_by_strs(&mut used_descs, &g.desc_syms);
     let (mut defined_exp, mut cd_seen, mut cdecls_raw): (HashMap<String, Bool>, HashMap<String, Bool>, Vec<CDecl>) = (HashMap::new(), HashMap::new(), Vec::new());
-    for_n(p.exports.len()) { k => let sym = &p.exports[k].sym; HashMap::insert(&mut defined_exp, clone(sym), true); HashMap::insert(&mut cd_seen, clone(sym), true); () };
+    for_n(p.exports.len()) { k => when(p.exports[k].export_kind == EXP_C) { let sym = &p.exports[k].sym; HashMap::insert(&mut defined_exp, clone(sym), true); HashMap::insert(&mut cd_seen, clone(sym), true); () } };
     let old_cd = replace(&mut s.cdecls, Vec::new());
     for_n(old_cd.len()) { k =>
         let oc = &old_cd[k];

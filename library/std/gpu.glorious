@@ -1,0 +1,260 @@
+// Standard GPU device primitives, linear independent-warp synchronization
+// (`SmemChannel`, `MBarrierTicket`, `SmemSlot`), and CPU warp simulator.
+//
+// All `gpu_*` intrinsics lower to neutral `Core::Prim::Gpu` / `Core::MemOp::Gpu`
+// opcodes consumed directly by the PTX (standard `sm_86` + Blackwell `sm_100a`/`sm_120a`)
+// and SPIR-V (Vulkan Compute & Graphics) backends.
+
+use std::vec::{Vec};
+
+// ---------------------------------------------------------------- Thread, block, grid & warp queries
+#[intrinsic] pub fn gpu_tid_x() -> u32;
+#[intrinsic] pub fn gpu_tid_y() -> u32;
+#[intrinsic] pub fn gpu_tid_z() -> u32;
+#[intrinsic] pub fn gpu_bid_x() -> u32;
+#[intrinsic] pub fn gpu_bid_y() -> u32;
+#[intrinsic] pub fn gpu_bid_z() -> u32;
+#[intrinsic] pub fn gpu_bdim_x() -> u32;
+#[intrinsic] pub fn gpu_bdim_y() -> u32;
+#[intrinsic] pub fn gpu_bdim_z() -> u32;
+#[intrinsic] pub fn gpu_gdim_x() -> u32;
+#[intrinsic] pub fn gpu_gdim_y() -> u32;
+#[intrinsic] pub fn gpu_gdim_z() -> u32;
+#[intrinsic] pub fn gpu_lane_id() -> u32;
+#[intrinsic] pub fn gpu_warp_id() -> u32;
+#[intrinsic] pub fn gpu_warp_size() -> u32;
+#[intrinsic] pub fn gpu_elect_sync() -> u32;
+#[intrinsic] pub fn gpu_clock_u64() -> u64;
+
+// ---------------------------------------------------------------- Warp shuffles & votes
+#[intrinsic] pub fn gpu_shfl_down_f32(val: f32, delta: u32) -> f32;
+#[intrinsic] pub fn gpu_shfl_xor_f32(val: f32, mask: u32) -> f32;
+#[intrinsic] pub fn gpu_shfl_idx_f32(val: f32, lane: u32) -> f32;
+#[intrinsic] pub fn gpu_shfl_down_u32(val: u32, delta: u32) -> u32;
+#[intrinsic] pub fn gpu_shfl_xor_u32(val: u32, mask: u32) -> u32;
+#[intrinsic] pub fn gpu_shfl_idx_u32(val: u32, lane: u32) -> u32;
+#[intrinsic] pub fn gpu_vote_ballot(pred: u32) -> u32;
+#[intrinsic] pub fn gpu_vote_any(pred: u32) -> u32;
+#[intrinsic] pub fn gpu_vote_all(pred: u32) -> u32;
+
+// ---------------------------------------------------------------- Native hardware f32 & strict f16
+#[intrinsic] pub fn gpu_f32_add(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_sub(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_mul(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_div(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_fma(a: f32, b: f32, c: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_sqrt(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_rsqrt(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_exp2(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_log2(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_sin(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_cos(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_max(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_min(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_abs(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_lt(a: f32, b: f32) -> u32;
+#[intrinsic] pub fn gpu_f32_eq(a: f32, b: f32) -> u32;
+#[intrinsic] pub fn gpu_f32_from_i32(x: i32) -> f32;
+#[intrinsic] pub fn gpu_f32_from_u32(x: u32) -> f32;
+#[intrinsic] pub fn gpu_f32_to_i32(x: f32) -> i32;
+#[intrinsic] pub fn gpu_f32_to_u32(x: f32) -> u32;
+#[intrinsic] pub fn gpu_f32_bits(x: f32) -> u32;
+#[intrinsic] pub fn gpu_f32_from_bits(x: u32) -> f32;
+
+// Strict IEEE 754 binary16 (stored in `u16` bits; never widened silently).
+#[intrinsic] pub fn gpu_f16_add(a: u16, b: u16) -> u16;
+#[intrinsic] pub fn gpu_f16_sub(a: u16, b: u16) -> u16;
+#[intrinsic] pub fn gpu_f16_mul(a: u16, b: u16) -> u16;
+#[intrinsic] pub fn gpu_f16_fma(a: u16, b: u16, c: u16) -> u16;
+#[intrinsic] pub fn gpu_f16_from_f32(x: f32) -> u16;
+#[intrinsic] pub fn gpu_f16_to_f32(x: u16) -> f32;
+
+// Graphics shader builtins (SPIR-V Vertex / Fragment).
+#[intrinsic] pub fn gpu_vertex_id() -> u32;
+#[intrinsic] pub fn gpu_instance_id() -> u32;
+#[intrinsic] pub fn gpu_frag_coord_x() -> f32;
+#[intrinsic] pub fn gpu_frag_coord_y() -> f32;
+
+// ---------------------------------------------------------------- Barriers & fences
+#[intrinsic] pub fn gpu_syncthreads();
+#[intrinsic] pub fn gpu_syncwarp(mask: u32);
+#[intrinsic] pub fn gpu_bar_named_sync(bar_id: u32, nthreads: u32);
+#[intrinsic] pub fn gpu_bar_named_arrive(bar_id: u32, nthreads: u32);
+#[intrinsic] pub fn gpu_membar_cta();
+#[intrinsic] pub fn gpu_membar_gl();
+
+// ---------------------------------------------------------------- Explicit global & shared memory
+#[intrinsic] pub fn gpu_ld_global_f32(ptr: u64, idx: u64) -> f32;
+#[intrinsic] pub fn gpu_st_global_f32(ptr: u64, idx: u64, val: f32);
+#[intrinsic] pub fn gpu_ld_global_u32(ptr: u64, idx: u64) -> u32;
+#[intrinsic] pub fn gpu_st_global_u32(ptr: u64, idx: u64, val: u32);
+#[intrinsic] pub fn gpu_ld_global_u64(ptr: u64, idx: u64) -> u64;
+#[intrinsic] pub fn gpu_st_global_u64(ptr: u64, idx: u64, val: u64);
+#[intrinsic] pub fn gpu_ld_global_f32x4(ptr: u64, idx4: u64) -> (f32, f32, f32, f32);
+#[intrinsic] pub fn gpu_st_global_f32x4(ptr: u64, idx4: u64, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub fn gpu_atomic_add_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub fn gpu_atomic_add_f32(ptr: u64, idx: u64, val: f32) -> f32;
+
+#[intrinsic] pub fn gpu_ld_shared_f32(byte_off: u32) -> f32;
+#[intrinsic] pub fn gpu_st_shared_f32(byte_off: u32, val: f32);
+#[intrinsic] pub fn gpu_ld_shared_u32(byte_off: u32) -> u32;
+#[intrinsic] pub fn gpu_st_shared_u32(byte_off: u32, val: u32);
+#[intrinsic] pub fn gpu_ld_shared_u64(byte_off: u32) -> u64;
+#[intrinsic] pub fn gpu_st_shared_u64(byte_off: u32, val: u64);
+#[intrinsic] pub fn gpu_ld_shared_f32x4(byte_off: u32) -> (f32, f32, f32, f32);
+#[intrinsic] pub fn gpu_st_shared_f32x4(byte_off: u32, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub fn gpu_smem_ptr(byte_off: u32) -> u32;
+
+// ---------------------------------------------------------------- Async mbarrier & Ampere cp.async
+#[intrinsic] pub fn gpu_mbar_init(mbar_off: u32, count: u32);
+#[intrinsic] pub fn gpu_mbar_arrive(mbar_off: u32) -> u64;
+#[intrinsic] pub fn gpu_mbar_arrive_tx(mbar_off: u32, tx_bytes: u32);
+#[intrinsic] pub fn gpu_mbar_wait_parity(mbar_off: u32, parity: u32);
+#[intrinsic] pub fn gpu_cp_async_16(smem_off: u32, gmem_ptr: u64);
+#[intrinsic] pub fn gpu_cp_async_commit();
+#[intrinsic] pub fn gpu_cp_async_wait_all();
+#[intrinsic] pub fn gpu_cp_async_mbar_arrive(mbar_off: u32);
+
+// ---------------------------------------------------------------- Blackwell sm_100a/sm_120a warp-specialization, TMA & tcgen05
+#[intrinsic] pub fn gpu_setmaxnreg_dec(nregs: u32);
+#[intrinsic] pub fn gpu_setmaxnreg_inc(nregs: u32);
+#[intrinsic] pub fn gpu_tma_load_1d(smem_off: u32, gmem_ptr: u64, nbytes: u32, mbar_off: u32);
+#[intrinsic] pub fn gpu_fence_proxy_async();
+#[intrinsic] pub fn gpu_tcgen05_alloc(smem_tmem_addr_off: u32, ncols: u32);
+#[intrinsic] pub fn gpu_tcgen05_dealloc(tmem_addr: u32, ncols: u32);
+#[intrinsic] pub fn gpu_tcgen05_mma(d_tmem: u32, a_desc: u64, b_desc: u64, idesc: u32, scale_d: u32);
+#[intrinsic] pub fn gpu_tcgen05_commit(mbar_off: u32);
+
+// ---------------------------------------------------------------- SPIR-V graphics shader outputs
+#[intrinsic] pub fn gpu_set_position(x: f32, y: f32, z: f32, w: f32);
+#[intrinsic] pub fn gpu_set_frag_color(r: f32, g: f32, b: f32, a: f32);
+#[intrinsic] pub fn gpu_set_varying(loc: u32, x: f32, y: f32, z: f32, w: f32);
+#[intrinsic] pub fn gpu_get_varying(loc: u32) -> (f32, f32, f32, f32);
+
+// ---------------------------------------------------------------- Helpers
+pub fn global_id_x() -> u32 { gpu_bid_x() * gpu_bdim_x() + gpu_tid_x() }
+
+pub fn warp_reduce_sum_f32(mut v: f32) -> f32 {
+    v = gpu_f32_add(v, gpu_shfl_down_f32(v, 16u32));
+    v = gpu_f32_add(v, gpu_shfl_down_f32(v, 8u32));
+    v = gpu_f32_add(v, gpu_shfl_down_f32(v, 4u32));
+    v = gpu_f32_add(v, gpu_shfl_down_f32(v, 2u32));
+    v = gpu_f32_add(v, gpu_shfl_down_f32(v, 1u32));
+    v
+}
+
+pub fn warp_reduce_sum_u32(mut v: u32) -> u32 {
+    v = v + gpu_shfl_down_u32(v, 16u32);
+    v = v + gpu_shfl_down_u32(v, 8u32);
+    v = v + gpu_shfl_down_u32(v, 4u32);
+    v = v + gpu_shfl_down_u32(v, 2u32);
+    v = v + gpu_shfl_down_u32(v, 1u32);
+    v
+}
+
+// ---------------------------------------------------------------- Linear (`Use<[1, 1]>`) Independent-Warp `SmemChannel`
+//
+// Compile-time deadlock-free producer/consumer warp-specialization protocol!
+// Every acquired `ProducerSlot` MUST be consumed by `commit_produce` (signaling
+// `full_mbar`), and every acquired `ConsumerSlot` MUST be consumed by
+// `release_consume` (signaling `empty_mbar`). Glorious's `Use<[1, 1]>` linear
+// type checker statically rejects forgetting to arrive on an `mbarrier`!
+
+pub struct ProducerSlot { pub data_off: u32, pub full_mbar: u32 }
+impl Use<[1, 1]> for ProducerSlot {}
+
+pub struct ConsumerSlot { pub data_off: u32, pub empty_mbar: u32 }
+impl Use<[1, 1]> for ConsumerSlot {}
+
+// Fixed-stride K-stage ringbuffer in `__glo_smem`:
+//   Layout: `[full_mbars: K * 8 B] [empty_mbars: K * 8 B] [data: K * slot_bytes B]`
+pub struct SmemChannel {
+    pub base_off: u32,
+    pub stages: u32,
+    pub slot_bytes: u32,
+    pub stage: u32,
+    pub parity: u32
+}
+impl Use<[0, *]> for SmemChannel {}
+
+impl SmemChannel {
+    pub fn new(base_off: u32, stages: u32, slot_bytes: u32) -> SmemChannel {
+        SmemChannel { base_off: base_off, stages: stages, slot_bytes: slot_bytes, stage: 0u32, parity: 0u32 }
+    }
+    pub fn full_mbar_off(self, s: u32) -> u32 { self.base_off + s * 8u32 }
+    pub fn empty_mbar_off(self, s: u32) -> u32 { self.base_off + self.stages * 8u32 + s * 8u32 }
+    pub fn data_off(self, s: u32) -> u32 {
+        let hdr = self.stages * 16u32;
+        // 16-byte align data region
+        let aligned = ((hdr + 15u32) / 16u32) * 16u32;
+        self.base_off + aligned + s * self.slot_bytes
+    }
+    // Initialize barriers from a single elected thread before warps diverge!
+    pub fn init(self, producer_arrivals: u32, consumer_arrivals: u32) {
+        let mut s = 0u32;
+        while({ s < self.stages }) {
+            gpu_mbar_init(self.full_mbar_off(s), producer_arrivals);
+            gpu_mbar_init(self.empty_mbar_off(s), consumer_arrivals);
+            s = s + 1u32
+        }
+    }
+    // Producer acquires a linear `ProducerSlot` (waiting on `empty_mbar` once the ring wraps).
+    // Note: on lap 1 (`t = stages`), `ch.parity` has already flipped from 0 -> 1 on lap 0,
+    // while `empty_mbar` is completing its first phase (0), so the expected phase is `ch.parity ^ 1`!
+    pub fn acquire_produce(ch: &mut SmemChannel, wait_empty: Bool) -> ProducerSlot {
+        let s = ch.stage;
+        when(wait_empty) { gpu_mbar_wait_parity(ch.empty_mbar_off(s), int_xor(ch.parity, 1u32)) };
+        let slot = ProducerSlot { data_off: ch.data_off(s), full_mbar: ch.full_mbar_off(s) };
+        let next = s + 1u32;
+        if(next == ch.stages) { ch.stage = 0u32; ch.parity = int_xor(ch.parity, 1u32) } else { ch.stage = next };
+        slot
+    }
+    // Producer commits a filled `ProducerSlot` via `mbarrier.arrive` (consumes the linear token!).
+    pub fn commit_produce(slot: ProducerSlot) {
+        let ProducerSlot { data_off: _, full_mbar } = slot;
+        let _ = gpu_mbar_arrive(full_mbar); ()
+    }
+    // Producer commits via Ampere `cp.async.mbarrier.arrive` (ties pending `cp.async` copies to `full_mbar`).
+    pub fn commit_produce_cp_async(slot: ProducerSlot) {
+        let ProducerSlot { data_off: _, full_mbar } = slot;
+        gpu_cp_async_mbar_arrive(full_mbar)
+    }
+    // Blackwell/Hopper TMA producer: expects `nbytes` async transfer bytes on `full_mbar` and launches TMA load.
+    pub fn commit_produce_tma(slot: ProducerSlot, gmem_ptr: u64, nbytes: u32) {
+        let ProducerSlot { data_off, full_mbar } = slot;
+        when(gpu_elect_sync() != 0u32) {
+            gpu_mbar_arrive_tx(full_mbar, nbytes);
+            gpu_tma_load_1d(data_off, gmem_ptr, nbytes, full_mbar)
+        }
+    }
+    // Consumer waits for `full_mbar` and receives a linear `ConsumerSlot`.
+    pub fn acquire_consume(ch: &mut SmemChannel) -> ConsumerSlot {
+        let s = ch.stage;
+        gpu_mbar_wait_parity(ch.full_mbar_off(s), ch.parity);
+        let slot = ConsumerSlot { data_off: ch.data_off(s), empty_mbar: ch.empty_mbar_off(s) };
+        let next = s + 1u32;
+        if(next == ch.stages) { ch.stage = 0u32; ch.parity = int_xor(ch.parity, 1u32) } else { ch.stage = next };
+        slot
+    }
+    // Consumer releases a `ConsumerSlot` by arriving on `empty_mbar` (consumes the linear token!).
+    pub fn release_consume(slot: ConsumerSlot) {
+        let ConsumerSlot { data_off: _, empty_mbar } = slot;
+        let _ = gpu_mbar_arrive(empty_mbar); ()
+    }
+}
+
+// ---------------------------------------------------------------- CPU Differential Simulator
+pub struct CpuSimGrid { pub grid_x: u32, pub block_x: u32 }
+impl Use<[0, *]> for CpuSimGrid {}
+
+pub fn cpu_sim_launch_1d<F>(grid_x: u32, block_x: u32, f: F) where F: Fn<(u32, u32, u32, u32), Output = ()> {
+    let mut b = 0u32;
+    while({ b < grid_x }) {
+        let mut t = 0u32;
+        while({ t < block_x }) {
+            f(b, t, block_x, grid_x);
+            t = t + 1u32
+        };
+        b = b + 1u32
+    }
+}

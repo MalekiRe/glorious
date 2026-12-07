@@ -54,6 +54,7 @@ fn push_prim(out: &mut String, q: Prim) {
         Prim::FloatAs(kd, a, b) => push_parts(out, (" floatAs ", kd as i128, " ", a, " ", b)),
         Prim::Cast(b, into) => push_parts(out, (" cast ", b, flag_str(into))),
         Prim::Fixed(o) => push_parts(out, (" fixed ", o)),
+        Prim::Gpu(o) => push_parts(out, (" gpu ", o)),
         _ => out.push_str(match(q) {
             Prim::F64Add => " f64Add", Prim::F64Sub => " f64Sub", Prim::F64Mul => " f64Mul", Prim::F64Div => " f64Div",
             Prim::F64Lt => " f64Lt", Prim::F64Eq => " f64Eq", Prim::F64OfInt => " f64OfInt", Prim::F64ToInt => " f64ToInt",
@@ -78,6 +79,7 @@ fn push_mem(w: &mut Writer, p: &Program, o: MemOp) {
         MemOp::SwapL(l) => push_mem_l(w, p, " swapL ", l), MemOp::TagL(l) => push_mem_l(w, p, " tagL ", l),
         MemOp::FocusL(l) => push_mem_l(w, p, " focusL ", l), MemOp::Atomic(k) => push_parts(&mut w.body, (" atomic ", k)),
         MemOp::AtomicL(k, l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" atomicL ", k, " ", r)),
+        MemOp::Gpu(k) => push_parts(&mut w.body, (" gpu ", k)),
         _ => w.body.push_str(match(o) {
             MemOp::Load => " load", MemOp::Store => " store", MemOp::Swap => " swap", MemOp::Tag => " tag",
             MemOp::Focus => " focus", MemOp::Alloc => " alloc", MemOp::Free => " free", MemOp::Offset => " offset",
