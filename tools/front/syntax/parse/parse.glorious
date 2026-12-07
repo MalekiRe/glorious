@@ -500,13 +500,20 @@ fn expect_path(p: &mut P) -> Bool { if(expect_ident(p)) { path_rest(p); true } e
 fn path_type(p: &mut P) -> Bool { node(p, Kind::PathType) { p => let ok = expect_path(p); when(ok) { type_args(p) }; ok } }
 fn expect_life(p: &mut P, msg: &str) -> Bool { let ok = at_life(p); if(expect_ident(p)) { when(not(ok)) { fail(p, msg) }; true } else { false } }
 fn braced_effects(p: &mut P) { node(p, Kind::EffectRow) { p => when(expect_p(p, "{")) { effects(p, true) } } }
+fn effect_row(p: &mut P) { node(p, Kind::EffectRow) { p => let braced = accept_p(p, "{"); effects(p, braced) } }
 fn opt_ret_result(p: &mut P) -> Option<(usize, usize)> {
     if(at_p(p, "->") or { at_o(p, "/") }) { Some(node(p, Kind::RetType) { p => accept_p(p, "->"); let from = p.at; parse_result(p); (from, p.at) }) } else { None }
 }
 fn parse_block(p: &mut P) { node(p, Kind::Block) { p => delim_close(p, "{", "}") { p => stmts(p) } } }
 fn bound_type_args(p: &mut P, strict_ident: Bool) {
     angled(p, Kind::TypeArgs) { p =>
-        if(is_p(p, 1, "=") and { not(strict_ident) or { cl(p, 0) == IDENT } }) { node(p, Kind::AssocArg) { p => if(strict_ident) { bump2(p) } else { expect_ident(p); expect_p(p, "="); () }; parse_type(p); () } }
+        if(is_p(p, 1, "=") and { not(strict_ident) or { cl(p, 0) == IDENT } }) {
+            node(p, Kind::AssocArg) { p =>
+                let effects_row = at_w(p, "Effects");
+                if(strict_ident) { bump2(p) } else { expect_ident(p); expect_p(p, "="); () };
+                if(effects_row) { effect_row(p) } else { parse_type(p); () }
+            }
+        }
         else { type_arg(p); () }
     }
 }
@@ -569,16 +576,24 @@ fn type_list(p: &mut P, close_tok: &str) {
 fn parse_result(p: &mut P) -> i64 {
     let starts = cl(p, 0) == IDENT or { at_p(p, "(") } or { at_p(p, "[") } or { at_o(p, "!") } or { at_o(p, "&") } or { at_o(p, "&&") } or { at_o(p, "*") } or { at_o(p, "<") };
     let shape = if(starts) { parse_type(p) } else { TY_TUPLE };
-    when(eat_o(p, "/")) { node(p, Kind::EffectRow) { p => let braced = accept_p(p, "{"); effects(p, braced) } }; shape
+    when(eat_o(p, "/")) { effect_row(p) }; shape
 }
 fn effects(p: &mut P, braced: Bool) {
-    let mut going = true;
-    while({ going }) {
-        if(braced and { at_p(p, "}") }) { going = false }
-        else if(braced and { at_o(p, "|") or { at_p(p, "|") } }) { bump(p); sep_while(p, ",") { p => if(at_o(p, "<")) { parse_type(p); () } else { node(p, Kind::PathType) { p => expect_path(p); () } }; true }; going = false }
-        else { let before = p.at; path_type(p); if(not(braced) or { p.at == before }) { going = false } else if(at_o(p, "|") or { at_p(p, "|") }) { () } else when(not(accept_p(p, ","))) { going = false } }
-    };
-    when(braced) { close(p, "}") }
+    if(not(braced)) {
+        let mut going = true;
+        while({ going }) {
+            let before = p.at; path_type(p);
+            when(p.at == before or { not(eat_o(p, "+")) }) { going = false }
+        }
+    } else {
+        let mut going = true;
+        while({ going }) {
+            if(at_p(p, "}")) { going = false }
+            else if(at_o(p, "|") or { at_p(p, "|") }) { bump(p); sep_while(p, ",") { p => if(at_o(p, "<")) { parse_type(p); () } else { node(p, Kind::PathType) { p => expect_path(p); () } }; true }; going = false }
+            else { let before = p.at; path_type(p); if(p.at == before) { going = false } else if(at_o(p, "|") or { at_p(p, "|") }) { () } else when(not(accept_p(p, ","))) { going = false } }
+        };
+        close(p, "}")
+    }
 }
 
 // ---------------------------------------------------------------- bounds and parameters
@@ -617,7 +632,7 @@ fn assoc_args(p: &mut P) -> Bool {
     while({ going and { accept_p(p, ",") } }) {
         node(p, Kind::AssocArg) { p =>
             let effects_row = at_w(p, "Effects"); when(not(effects_row or { at_w(p, "Output") })) { odd = true };
-            if(expect_ident(p) and { expect_p(p, "=") }) { if(effects_row) { braced_effects(p) } else { parse_type(p); () } } else { going = false }
+            if(expect_ident(p) and { expect_p(p, "=") }) { if(effects_row) { effect_row(p) } else { parse_type(p); () } } else { going = false }
         }
     };
     expect_o(p, ">"); odd

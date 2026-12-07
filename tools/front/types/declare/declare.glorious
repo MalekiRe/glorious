@@ -202,15 +202,16 @@ pub fn read_effects(p: &Program, cx: &mut Cx, g: &Gx, row: usize, out: &mut Vec<
     let t = ftree(p, g.file); let (bar_at, mut rtail) = (Tree::own_token(t, row, "|") else { NONE }, NONE);
     each_kid(t, row) { c =>
         let (before, ck) = (bar_at == NONE or { t.nodes[c].start < bar_at }, t.nodes[c].kind);
-        let d0 = if(before and { ck == Kind::PathType }) { path_decl(p, g.file, g.module, c, S_EFFECT) } else { NONE };
-        let d = if(d0 != NONE and { p.decls[d0].kind != K_EFFECT }) {
-            let tok = own_last_ident(t, c);
-            if(tok == NONE) { NONE } else { let f = lookup(p, g.module, S_EFFECT, Tree::token_text(t, tok)); if(f != NONE and { p.decls[f].kind == K_EFFECT }) { f } else { NONE } }
-        } else { d0 };
-        if(d != NONE) { let (args, h) = (type_args(p, cx, g, c), decl_head(p, cx, d)); Vec::push(out, effect(&mut cx.s, h, &args)) }
-        else when(ck == Kind::PathType or { not(before) }) {
-            let named = if(ck == Kind::PathType) { let text = path_text(t, c); scope_name(g, name_id(&mut cx.s, text.as_str())) } else { NONE };
-            when(rtail == NONE) { if(named != NONE) { rtail = named } else when(not(before)) { rtail = rigid(&mut cx.s, "%any") } }
+        let named = if(ck == Kind::PathType) { let text = path_text(t, c); scope_name(g, name_id(&mut cx.s, text.as_str())) } else { NONE };
+        if(named != NONE) { when(rtail == NONE) { rtail = named } }
+        else {
+            let d0 = if(before and { ck == Kind::PathType }) { path_decl(p, g.file, g.module, c, S_EFFECT) } else { NONE };
+            let d = if(d0 != NONE and { p.decls[d0].kind != K_EFFECT }) {
+                let tok = own_last_ident(t, c);
+                if(tok == NONE) { NONE } else { let f = lookup(p, g.module, S_EFFECT, Tree::token_text(t, tok)); if(f != NONE and { p.decls[f].kind == K_EFFECT }) { f } else { NONE } }
+            } else { d0 };
+            if(d != NONE) { let (args, h) = (type_args(p, cx, g, c), decl_head(p, cx, d)); Vec::push(out, effect(&mut cx.s, h, &args)) }
+            else when(not(before) and { rtail == NONE }) { rtail = rigid(&mut cx.s, "%any") }
         }
     }; rtail
 }

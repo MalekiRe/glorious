@@ -1,0 +1,40 @@
+// End-to-end test for bare and `+`-separated effect rows with capitalized
+// generic effect row parameters (`E: EffectRow`, `/ E`, `/ A + B`, `/ A + E`,
+// `Effects = E`, `Effects = A + E`).
+// expect:
+// 13
+// 42
+
+effect Tick { [1, 1] tick(i64) -> i64 }
+effect Offset { [1, 1] offset() -> i64 }
+
+fn bump(x: i64) -> i64 / Tick + Offset { tick(x) + offset() }
+
+fn with_offset<R, F, E: EffectRow>(n: i64, body: F) -> R / E
+where
+    F: Fn<(), Output = R, Effects = Offset + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => v,
+        offset() => n
+    }
+}
+
+fn run_both<E: EffectRow>(x: i64, f: fn(i64) -> i64 / Tick + Offset + E) -> i64 / E {
+    with_offset(10) {
+        handle f(x) {
+            v => v,
+            tick(a) => a + 1
+        }
+    }
+}
+
+fn main() {
+    print(run_both(2, bump));
+    let mut sum = 0;
+    for_n_break(100) { i =>
+        if(sum >= 42) { break(()) } else { sum = sum + (i as i64) * 0 + 7 }
+    };
+    print(sum)
+}

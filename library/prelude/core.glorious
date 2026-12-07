@@ -9,9 +9,9 @@ let true: Result<(), ()> = Ok(());
 let false: Result<(), ()> = Err(());
 
 // Matching is applying a pattern callable: its clauses are the arms.
-fn match<S, R, F, e: EffectRow>(subject: S, arms: F) -> R / {| e}
+fn match<S, R, F, E: EffectRow>(subject: S, arms: F) -> R / E
 where
-    F: Fn<(S,), Output = R, Effects = {| e}> + Use<[1, 1]>,
+    F: Fn<(S,), Output = R, Effects = E> + Use<[1, 1]>,
     S: Use<[1, 1]>,
     R: Use<[1, 1]>
 { tail arms(subject) }
@@ -39,13 +39,13 @@ where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
 // failure it gives the body back: it was not run, so whatever it captured is
 // still there to be used. The body runs in an environment of its own (`Env`),
 // and performs what `if` does.
-fn if<'e, Env, Found, Miss, Out, Body, e: EffectRow>(
+fn if<'e, Env, Found, Miss, Out, Body, E: EffectRow>(
     condition: Result<Found, Miss>,
     body: Body
-) -> Result<Out, Body> / {| e}
+) -> Result<Out, Body> / E
 where
     Env: Environment<'e>,
-    Body: RunsIn<Env, (Found,), Output = Out, Effects = {| e}> + Use<[1, 1]>,
+    Body: RunsIn<Env, (Found,), Output = Out, Effects = E> + Use<[1, 1]>,
     Found: Use<[1, 1]>,
     Out: Use<[1, 1]>
 {
@@ -60,13 +60,13 @@ where
 // `if`, that is the body that was not run, given to run in an environment
 // too, so the fallback runs in its place, over what it captured.
 infixr 1 else
-fn else<'e, Env, Out, Miss, Fallback, e: EffectRow>(
+fn else<'e, Env, Out, Miss, Fallback, E: EffectRow>(
     value: Result<Out, Miss>,
     fallback: Fallback
-) -> Out / {| e}
+) -> Out / E
 where
     Env: Environment<'e>,
-    Fallback: RunsIn<Env, (Miss,), Output = Out, Effects = {| e}>,
+    Fallback: RunsIn<Env, (Miss,), Output = Out, Effects = E>,
     Miss: Use<[1, 1]>,
     Out: Use<[1, 1]>
 {
@@ -89,12 +89,12 @@ fn option<T, U>(value: Result<T, U>) -> Option<T> where T: Use<[1, 1]> {
 // The right operands of `and` and `or` are callables, run only when needed.
 // That of `and` is given what the left one found, as the body of an `if` is.
 infixl 3 and
-fn and<Found, Miss, Out, Right, e: EffectRow>(
+fn and<Found, Miss, Out, Right, E: EffectRow>(
     left: Result<Found, Miss>,
     right: Right
-) -> Result<Out, Miss> / {| e}
+) -> Result<Out, Miss> / E
 where
-    Right: Fn<(Found,), Output = Result<Out, Miss>, Effects = {| e}> + Use<[0, 1]>,
+    Right: Fn<(Found,), Output = Result<Out, Miss>, Effects = E> + Use<[0, 1]>,
     Found: Use<[1, 1]>,
     Miss: Use<[1, 1]>,
     Out: Use<[1, 1]>
@@ -110,13 +110,13 @@ where
 // `if(a) { .. } or { if(b) { .. } } else { .. }` is a chain of alternatives
 // over what the first body captured.
 infixl 2 or
-fn or<'e, Env, Found, Miss, Miss2, Right, e: EffectRow>(
+fn or<'e, Env, Found, Miss, Miss2, Right, E: EffectRow>(
     left: Result<Found, Miss>,
     right: Right
-) -> Result<Found, Miss2> / {| e}
+) -> Result<Found, Miss2> / E
 where
     Env: Environment<'e>,
-    Right: RunsIn<Env, (Miss,), Output = Result<Found, Miss2>, Effects = {| e}>,
+    Right: RunsIn<Env, (Miss,), Output = Result<Found, Miss2>, Effects = E>,
     Found: Use<[1, 1]>,
     Miss: Use<[1, 1]>,
     Miss2: Use<[1, 1]>
@@ -138,12 +138,12 @@ where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
 
 // Run `body` when `condition` succeeds (a `Bool`, `Option`, `Result`, or `is`),
 // handing it what succeeded, and give `()` either way.
-fn when<Found, Miss, Body, e: EffectRow>(
+fn when<Found, Miss, Body, E: EffectRow>(
     condition: Result<Found, Miss>,
     body: Body
-) -> () / {| e}
+) -> () / E
 where
-    Body: Fn<(Found,), Output = (), Effects = {| e}> + Use<[0, 1]>,
+    Body: Fn<(Found,), Output = (), Effects = E> + Use<[0, 1]>,
     Found: Use<[1, 1]>
 {
     match(condition) {
