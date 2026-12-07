@@ -540,7 +540,7 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
         let mut self_ty = resolve_or_fresh(p, cx, &g, impl_self_node(inherent, &tys)); g.self_ty = self_ty;
         if(inherent) {
             let x = find(&cx.s, self_ty); let (has_con, h_id) = (cx.s.nodes[x].k == T_CON, cx.s.nodes[x].h);
-            each_kid(t, n) { c => let fk = t.nodes[c].kind; when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
+            each_kid(t, n) { raw_c => let c = Tree::inner_item(t, raw_c); let fk = t.nodes[c].kind; when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
                 let d = decl_at(p, file, c);
                 when(d != NONE) { let key = if(has_con) { inherent_key(cx, h_id, Tree::name_text(t, c)) } else { str_cat(("#", Tree::name_text(t, c))) }; HashMap::insert(&mut cx.inherent, key, d); () }
             } }

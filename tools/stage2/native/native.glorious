@@ -1587,7 +1587,53 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: IrVal, l
             None => mem_unsupported(s, op)
         },
         (MemOp::AtomicL(k, al), _) => when(l.size > 0) { ensure_alloc(s, q) }; atomic_op(s, p, f, k, al, args, q, l),
-        (MemOp::Gpu(_), _) => when(l.size > 0) { ensure_alloc(s, q); let z = b_null(s, IrTy::I8); for_n(l.size) { j => let p2 = at(s, q, j); store_ty(s, z, p2, 1) } },
+        (MemOp::Gpu(k), _) =>
+            if(k >= 46 and { k <= 48 } and { args.len == 3 }) {
+                let (dp, ap, bp) = (
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 1], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 2], IrTy::I64), IrTy::Ptr)
+                );
+                let bop = if(k == 46) { BIN_ADD } else if(k == 47) { BIN_SUB } else { BIN_MUL };
+                for_n(4) { j =>
+                    let va = load_ty(s, IrTy::F32, at(s, ap, j * 4), 4);
+                    let vb = load_ty(s, IrTy::F32, at(s, bp, j * 4), 4);
+                    store_ty(s, bin_op(s, bop, va, vb), at(s, dp, j * 4), 4)
+                }
+            } else if((k == 49 or { k == 51 }) and { args.len == 4 }) {
+                let (dp, ap, bp, cp) = (
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 1], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 2], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 3], IrTy::I64), IrTy::Ptr)
+                );
+                let lanes = if(k == 49) { 4 } else { 8 };
+                for_n(lanes) { j =>
+                    let va = load_ty(s, IrTy::F32, at(s, ap, j * 4), 4);
+                    let vb = load_ty(s, IrTy::F32, at(s, bp, j * 4), 4);
+                    let vc = load_ty(s, IrTy::F32, at(s, cp, j * 4), 4);
+                    let r = bin_op(s, BIN_ADD, bin_op(s, BIN_MUL, va, vb), vc);
+                    store_ty(s, r, at(s, dp, j * 4), 4)
+                }
+            } else if(k == 50 and { args.len == 2 }) {
+                let (ap, bp) = (
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start], IrTy::I64), IrTy::Ptr),
+                    cast_op(s, CAST_INTTOPTR, int_atom(s, p, f, p.atoms[args.start + 1], IrTy::I64), IrTy::Ptr)
+                );
+                let mut acc = bin_op(s, BIN_MUL, load_ty(s, IrTy::F32, ap, 4), load_ty(s, IrTy::F32, bp, 4));
+                for_n(3) { j =>
+                    let off = (j + 1) * 4;
+                    let m = bin_op(s, BIN_MUL, load_ty(s, IrTy::F32, at(s, ap, off), 4), load_ty(s, IrTy::F32, at(s, bp, off), 4));
+                    acc = bin_op(s, BIN_ADD, acc, m)
+                };
+                when(l.size > 0) {
+                    ensure_alloc(s, q);
+                    let bits = cast_op(s, CAST_BITCAST, acc, IrTy::I32);
+                    store_int(s, p, q, l.lay, bits, IrTy::I32)
+                }
+            } else {
+                when(l.size > 0) { ensure_alloc(s, q); let z = b_null(s, IrTy::I8); for_n(l.size) { j => let p2 = at(s, q, j); store_ty(s, z, p2, 1) } }
+            },
         _ => mem_unsupported(s, op)
     }
 }

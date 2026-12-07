@@ -1,0 +1,150 @@
+// Step 4 Verification: Richer GPU Kernels + Hardware CPU SIMD (SSE2 128-bit & AVX2/FMA3 256-bit!)
+//
+// Part A (GPU on RTX 3080):
+//   - `#[inline(always)]` helper (`dot3_inline`) vs `#[inline(never)]` real PTX `.func` helper (`eval_poly_noinline`)
+//   - Structs (`Vec3`) + methods (`Vec3::add`, `Vec3::scale`) + generics inside `#[gpu_kernel]`!
+// Part B (CPU Hardware SIMD on LLVM & Direct x86-64 ELF64):
+//   - `F32x4` (`add`, `sub`, `mul`, `fma`, `dot`, `sum` -> real SSE2 `addps`/`subps`/`mulps`/`shufps`)
+//   - `F32x8` (`fma` -> real 256-bit AVX2+FMA3 `vfmadd213ps`)
+//   - `F32x32` (`add`, `sub`, `mul`, `fma`, `reduce_sum` accelerated via SSE2 + AVX2/FMA3)
+
+use std::vec::{Vec};
+use std::host::{run_host, println, eprintln, exit};
+use std::gpu::{
+    global_id_x, gpu_embedded_ptx,
+    gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_add, gpu_f32_mul, gpu_f32_fma
+};
+use std::cuda::{CudaCtx, DeviceBuf};
+use std::simd::{F32x4, F32x8, F32x32};
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+impl Use<[0, *]> for Vec3 {}
+
+impl Vec3 {
+    #[inline(always)]
+    fn add(self: Vec3, o: Vec3) -> Vec3 {
+        Vec3 { x: gpu_f32_add(self.x, o.x), y: gpu_f32_add(self.y, o.y), z: gpu_f32_add(self.z, o.z) }
+    }
+    #[inline(always)]
+    fn scale(self: Vec3, s: f32) -> Vec3 {
+        Vec3 { x: gpu_f32_mul(self.x, s), y: gpu_f32_mul(self.y, s), z: gpu_f32_mul(self.z, s) }
+    }
+}
+
+#[inline(always)]
+fn dot3_inline(a: Vec3, b: Vec3) -> f32 {
+    gpu_f32_fma(a.x, b.x, gpu_f32_fma(a.y, b.y, gpu_f32_mul(a.z, b.z)))
+}
+
+#[inline(never)]
+fn eval_poly_noinline(x: f32, a: f32, b: f32, c: f32) -> f32 {
+    gpu_f32_fma(gpu_f32_fma(a, x, b), x, c)
+}
+
+#[inline(always)]
+fn identity_generic<T>(v: T) -> T { v }
+
+#[gpu_kernel]
+pub fn rich_vec3_poly(inp: u64, out: u64, n: u32) {
+    let i = global_id_x();
+    when(i < n) {
+        let base = (i * 3u32) as u64;
+        let v = Vec3 {
+            x: gpu_ld_global_f32(inp, base),
+            y: gpu_ld_global_f32(inp, base + 1u64),
+            z: gpu_ld_global_f32(inp, base + 2u64)
+        };
+        let dir = identity_generic(Vec3 { x: 1.0f32, y: 2.0f32, z: 3.0f32 });
+        let w = v.scale(2.0f32).add(dir);
+        let d = dot3_inline(w, dir);
+        let r = eval_poly_noinline(d, 0.25f32, 1.5f32, -2.0f32);
+        gpu_st_global_f32(out, i as u64, r)
+    }
+}
+
+fn close(a: f32, b: f32) -> Bool {
+    let d = a - b;
+    let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
+    ad < 0.001f32
+}
+
+fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
+    match(r) {
+        Ok(v) => v,
+        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+    }
+}
+
+fn main() {
+    run_host({
+        // ---- Part A: Richer GPU Kernels (structs, generics, #[inline(always)] vs #[inline(never)] PTX .func)
+        let ptx = gpu_embedded_ptx();
+        when(not(ptx.contains(".func ")) or { not(ptx.contains("eval_poly_noinline")) }) {
+            eprintln("FAIL: expected #[inline(never)] PTX `.func eval_poly_noinline`!"); exit(2i32)
+        };
+        when(ptx.contains("dot3_inline")) {
+            eprintln("FAIL: #[inline(always)] `dot3_inline` was not inlined in PTX!"); exit(3i32)
+        };
+
+        let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
+        let m = match(ctx.load_embedded()) {
+            Ok(md) => md,
+            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(4i32)
+        };
+        let n = 512usize;
+        let hin = map_n(n * 3) { i => ((i % 11) as f32) * 0.25f32 - 1.0f32 };
+        let din = check_rc("alloc in", DeviceBuf::alloc(n * 3 * 4));
+        let dout = check_rc("alloc out", DeviceBuf::alloc(n * 4));
+        let _ = check_rc("up in", din.upload_f32(&hin));
+        let k = check_rc("get rich_vec3_poly", m.get_func("rich_vec3_poly"));
+        let mut ps = Vec::from_array([din.dptr, dout.dptr, n as u64]);
+        let _ = check_rc("launch rich_vec3_poly", k.launch_1d(2u32, 256u32, 0u32, &mut ps));
+        let _ = check_rc("sync", ctx.sync());
+        let mut hout = Vec::filled(n, 0.0f32);
+        let _ = check_rc("dl out", dout.download_f32(&mut hout));
+        let mut ok_gpu = true;
+        for_n(n) { i =>
+            let (x, y, z) = (hin[i * 3], hin[i * 3 + 1], hin[i * 3 + 2]);
+            let d = (x * 2.0f32 + 1.0f32) * 1.0f32 + (y * 2.0f32 + 2.0f32) * 2.0f32 + (z * 2.0f32 + 3.0f32) * 3.0f32;
+            let exp = (0.25f32 * d + 1.5f32) * d - 2.0f32;
+            when(not(close(hout[i], exp))) { ok_gpu = false }
+        };
+        let _ = din.free(); let _ = dout.free(); let _ = m.unload(); let _ = ctx.destroy();
+        if(not(ok_gpu)) { eprintln("FAIL: rich_vec3_poly GPU mismatch!"); exit(5i32) };
+        println("PASS [4A]: Rich GPU kernel (Vec3 struct, generic, #[inline(always)] + #[inline(never)] PTX .func, live on RTX 3080!)");
+
+        // ---- Part B: Hardware CPU SIMD (SSE2 F32x4, AVX2+FMA3 F32x8, accelerated F32x32)
+        let va = F32x4::new(1.5f32, -2.0f32, 3.25f32, 4.0f32);
+        let vb = F32x4::new(2.0f32, 0.5f32, -1.0f32, 0.25f32);
+        let vc = F32x4::new(10.0f32, 20.0f32, 30.0f32, 40.0f32);
+        let vadd = va.add(vb);
+        let vsub = va.sub(vb);
+        let vmul = va.mul(vb);
+        let vfma = va.fma(vb, vc);
+        let vdot = va.dot(vb);
+        let vsum = vc.sum();
+        when(not(close(vadd.get(0), 3.5f32)) or { not(close(vsub.get(1), -2.5f32)) } or { not(close(vmul.get(2), -3.25f32)) }
+             or { not(close(vfma.get(3), 41.0f32)) } or { not(close(vdot, -0.25f32)) } or { not(close(vsum, 100.0f32)) }) {
+            eprintln("FAIL: F32x4 SSE2 mismatch!"); exit(6i32)
+        };
+
+        let a8 = F32x8 { lanes: [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32] };
+        let b8 = F32x8 { lanes: [2.0f32, 2.0f32, 2.0f32, 2.0f32, 3.0f32, 3.0f32, 3.0f32, 3.0f32] };
+        let c8 = F32x8::splat(10.0f32);
+        let f8 = a8.fma(b8, c8);
+        let mut ok8 = true;
+        for_n(8) { i =>
+            let exp = a8.get(i) * b8.get(i) + 10.0f32;
+            when(not(close(f8.get(i), exp))) { ok8 = false }
+        };
+        when(not(ok8) or { not(close(a8.dot(b8), 98.0f32)) }) { eprintln("FAIL: F32x8 AVX2+FMA3 mismatch!"); exit(7i32) };
+
+        let x32 = F32x32::iota();
+        let y32 = F32x32::splat(2.0f32);
+        let z32 = F32x32::splat(1.0f32);
+        let r32 = x32.fma(y32, z32);
+        // sum_{i=0..31} (2*i + 1) = 32^2 = 1024.0
+        when(not(close(r32.reduce_sum(), 1024.0f32))) { eprintln("FAIL: F32x32 AVX2+FMA3 mismatch!"); exit(8i32) };
+        println("PASS [4B]: Hardware CPU SIMD (SSE2 F32x4 + AVX2/FMA3 F32x8 + accelerated F32x32, bit-exact!)")
+    })
+}

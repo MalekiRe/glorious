@@ -83,6 +83,9 @@ pub const GM_TCGEN05_MMA: usize = 39; pub const GM_TCGEN05_COMMIT: usize = 40;
 pub const GM_SET_POSITION: usize = 41; pub const GM_SET_FRAG_COLOR: usize = 42;
 pub const GM_SET_VARYING: usize = 43; pub const GM_GET_VARYING: usize = 44;
 pub const GM_MMA_M16N8K8_TF32: usize = 45;
+pub const GM_SIMD_F32X4_ADD: usize = 46; pub const GM_SIMD_F32X4_SUB: usize = 47;
+pub const GM_SIMD_F32X4_MUL: usize = 48; pub const GM_SIMD_F32X4_FMA: usize = 49;
+pub const GM_SIMD_F32X4_DOT: usize = 50; pub const GM_SIMD_F32X8_FMA: usize = 51;
 
 // `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;

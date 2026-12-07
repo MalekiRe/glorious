@@ -1136,7 +1136,18 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
             None => fail_full(String::from("ssa::full: address_of"))
         },
         (MemOp::AtomicL(k, al), _) => emit_atomic(cx, fc, p, fr, k, al, args, dst, dl),
-        (MemOp::Gpu(_), _) => zero_mem(cx, fc, dst, dl.size),
+        (MemOp::Gpu(k), _) =>
+            if(k >= 46 and { k <= 51 }) {
+                let av = map_n(args.len) { i => int_atom(fc, p, fr, p.atoms[args.start + i], 64, false) };
+                let sp = sfn_push_args(&mut fc.f, &av);
+                if(k == 50) {
+                    let rf = e_op(fc, STy::F32, SOp::GpuMem(k, sp));
+                    let ri = e_op(fc, STy::I32, SOp::Cast(SCast::Bitcast, rf));
+                    store_int(fc, p, dst, dl.lay, ri, false)
+                } else {
+                    e_void(fc, SOp::GpuMem(k, sp))
+                }
+            } else { zero_mem(cx, fc, dst, dl.size) },
         _ => fail_full(String::from("ssa::full: unsupported mem op"))
     }
 }

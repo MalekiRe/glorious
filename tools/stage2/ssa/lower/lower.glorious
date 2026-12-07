@@ -268,10 +268,11 @@ fn gpu_mem_arg_ty(k: usize, i: usize) -> STy {
     else if(k == 41 or { k == 42 }) { STy::F32 }
     else if(k == 43) { if(i == 0) { STy::I32 } else { STy::F32 } }
     else if(k == 45) { if(i < 6) { STy::I32 } else { STy::F32 } }
+    else if(k >= 46 and { k <= 51 }) { STy::I64 }
     else { STy::I32 }
 }
 fn gpu_mem_ret_ty(k: usize) -> STy {
-    if(k == 6 or { k == 15 } or { k == 16 }) { STy::F32 }
+    if(k == 6 or { k == 15 } or { k == 16 } or { k == 50 }) { STy::F32 }
     else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 } or { k == 45 }) { STy::I32 }
     else if(k == 10 or { k == 20 } or { k == 26 }) { STy::I64 }
     else { STy::Void }

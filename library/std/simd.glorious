@@ -1,6 +1,80 @@
-// Warp-width 32-lane SIMD types (`F32x32`, `U32x32`, `Mask32`):
-// "Warp = Thread, Lanes = Simd<T, 32>".
-// Works identically on CPU (for bit-exact differential testing) and GPU.
+// Hardware CPU SIMD & Warp-width 32-lane SIMD types (`F32x4`, `F32x8`, `F32x32`, `U32x32`, `Mask32`):
+//   - Direct x86-64 ELF64 backend emits real SSE2 (`movups`/`addps`/`mulps`/`shufps`) &
+//     AVX2+FMA3 (`vmovups`/`vfmadd213ps`/`vzeroupper`) machine code!
+//   - LLVM backend emits unrolled 4/8-wide `float` ops SLP-vectorized to SSE/AVX2!
+//   - Works identically across CPU and GPU for bit-exact differential testing.
+
+#[intrinsic] pub unsafe fn simd_f32x4_add(dst: usize, a: usize, b: usize);
+#[intrinsic] pub unsafe fn simd_f32x4_sub(dst: usize, a: usize, b: usize);
+#[intrinsic] pub unsafe fn simd_f32x4_mul(dst: usize, a: usize, b: usize);
+#[intrinsic] pub unsafe fn simd_f32x4_fma(dst: usize, a: usize, b: usize, c: usize);
+#[intrinsic] pub unsafe fn simd_f32x4_dot(a: usize, b: usize) -> f32;
+#[intrinsic] pub unsafe fn simd_f32x8_fma(dst: usize, a: usize, b: usize, c: usize);
+
+pub struct F32x4 { pub lanes: [f32; 4] }
+impl Use<[0, *]> for F32x4 {}
+
+impl F32x4 {
+    #[inline(always)] pub fn splat(v: f32) -> F32x4 { F32x4 { lanes: [v; 4] } }
+    #[inline(always)] pub fn new(a: f32, b: f32, c: f32, d: f32) -> F32x4 { F32x4 { lanes: [a, b, c, d] } }
+    #[inline(always)] pub fn get(self: F32x4, i: usize) -> f32 { self.lanes[i] }
+    #[inline(always)] pub fn add(self: F32x4, b: F32x4) -> F32x4 {
+        let mut r = [0.0f32; 4];
+        unsafe { simd_f32x4_add(ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        F32x4 { lanes: r }
+    }
+    #[inline(always)] pub fn sub(self: F32x4, b: F32x4) -> F32x4 {
+        let mut r = [0.0f32; 4];
+        unsafe { simd_f32x4_sub(ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        F32x4 { lanes: r }
+    }
+    #[inline(always)] pub fn mul(self: F32x4, b: F32x4) -> F32x4 {
+        let mut r = [0.0f32; 4];
+        unsafe { simd_f32x4_mul(ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        F32x4 { lanes: r }
+    }
+    #[inline(always)] pub fn fma(self: F32x4, b: F32x4, c: F32x4) -> F32x4 {
+        let mut r = [0.0f32; 4];
+        unsafe { simd_f32x4_fma(ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
+        F32x4 { lanes: r }
+    }
+    #[inline(always)] pub fn dot(self: F32x4, b: F32x4) -> f32 {
+        unsafe { simd_f32x4_dot(ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) }
+    }
+    #[inline(always)] pub fn sum(self: F32x4) -> f32 {
+        let ones = [1.0f32; 4];
+        unsafe { simd_f32x4_dot(ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&ones))) }
+    }
+}
+
+pub struct F32x8 { pub lanes: [f32; 8] }
+impl Use<[0, *]> for F32x8 {}
+
+impl F32x8 {
+    #[inline(always)] pub fn splat(v: f32) -> F32x8 { F32x8 { lanes: [v; 8] } }
+    #[inline(always)] pub fn get(self: F32x8, i: usize) -> f32 { self.lanes[i] }
+    #[inline(always)] pub fn fma(self: F32x8, b: F32x8, c: F32x8) -> F32x8 {
+        let mut r = [0.0f32; 8];
+        unsafe { simd_f32x8_fma(ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
+        F32x8 { lanes: r }
+    }
+    #[inline(always)] pub fn add(self: F32x8, b: F32x8) -> F32x8 {
+        let mut r = [0.0f32; 8];
+        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        unsafe { simd_f32x4_add(dp, ap, bp); simd_f32x4_add(dp + 16, ap + 16, bp + 16) };
+        F32x8 { lanes: r }
+    }
+    #[inline(always)] pub fn mul(self: F32x8, b: F32x8) -> F32x8 {
+        let mut r = [0.0f32; 8];
+        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        unsafe { simd_f32x4_mul(dp, ap, bp); simd_f32x4_mul(dp + 16, ap + 16, bp + 16) };
+        F32x8 { lanes: r }
+    }
+    #[inline(always)] pub fn dot(self: F32x8, b: F32x8) -> f32 {
+        let (ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        unsafe { simd_f32x4_dot(ap, bp) + simd_f32x4_dot(ap + 16, bp + 16) }
+    }
+}
 
 pub struct Mask32 { pub bits: u32 }
 impl Use<[0, *]> for Mask32 {}
@@ -36,22 +110,26 @@ impl F32x32 {
     pub fn get(self, i: usize) -> f32 { self.lanes[i] }
     pub fn add(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => r[i] = self.lanes[i] + b.lanes[i] };
+        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_add(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn sub(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => r[i] = self.lanes[i] - b.lanes[i] };
+        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_sub(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn mul(self, b: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => r[i] = self.lanes[i] * b.lanes[i] };
+        let (dp, ap, bp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes))) };
+        for_n(8) { k => let o = k * 16; unsafe { simd_f32x4_mul(dp + o, ap + o, bp + o) } };
         F32x32 { lanes: r }
     }
     pub fn fma(self, b: F32x32, c: F32x32) -> F32x32 {
         let mut r = [0.0f32; 32];
-        for_n(32) { i => r[i] = self.lanes[i] * b.lanes[i] + c.lanes[i] };
+        let (dp, ap, bp, cp) = unsafe { (ptr_mut_address(fixed_ptr(&r)), ptr_mut_address(fixed_ptr(&self.lanes)), ptr_mut_address(fixed_ptr(&b.lanes)), ptr_mut_address(fixed_ptr(&c.lanes))) };
+        for_n(4) { k => let o = k * 32; unsafe { simd_f32x8_fma(dp + o, ap + o, bp + o, cp + o) } };
         F32x32 { lanes: r }
     }
     pub fn select(m: Mask32, a: F32x32, b: F32x32) -> F32x32 {

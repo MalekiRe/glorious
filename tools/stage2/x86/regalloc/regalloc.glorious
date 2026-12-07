@@ -111,6 +111,7 @@ fn for_each_op_use(f: &SFn, op: SOp, visit: fn(usize)) {
         SOp::Call(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
         SOp::CallExt(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
         SOp::CallInd(fp, sp) => visit(fp); for_n(sp.len) { i => visit(f.args[sp.start + i]) },
+        SOp::GpuMem(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
         _ => ()
     }
 }

@@ -1398,11 +1398,17 @@ fn impl_decl_body(p: &mut P) -> Group {
     if(at_p(p, "{")) {
         when(is_rec) { p.self_record = true }; bump(p); let (mut first, mut subject, mut going) = (GroupKind::None, false, true);
         while({ going and { not(at_p(p, "}") or { at_eof(p) }) } }) {
-            let (before, im, public) = (p.at, start(p), visibility(p));
-            if(at_w(p, "const") or { at_w(p, "fn") }) {
-                let is_fn = at_w(p, "fn"); if(is_fn) { parse_fn(p, im); () } else { parse_const_decl(p, im, Kind::ImplConst, false, true) };
-                subject = true; when(first is GroupKind::None) { first = if(public) { GroupKind::Pub } else if(is_fn) { GroupKind::Fn } else { GroupKind::Other } }
-            } else { fail(p, "expected `fn` or `const`: an implementation gives functions and values"); going = false };
+            let (before, im) = (p.at, start(p));
+            if(at_p(p, "#")) {
+                let g = attributed(p, im); subject = true;
+                when(first is GroupKind::None) { first = g.first }
+            } else {
+                let public = visibility(p);
+                if(at_w(p, "const") or { at_w(p, "fn") }) {
+                    let is_fn = at_w(p, "fn"); if(is_fn) { parse_fn(p, im); () } else { parse_const_decl(p, im, Kind::ImplConst, false, true) };
+                    subject = true; when(first is GroupKind::None) { first = if(public) { GroupKind::Pub } else if(is_fn) { GroupKind::Fn } else { GroupKind::Other } }
+                } else { fail(p, "expected `fn` or `const`: an implementation gives functions and values"); going = false }
+            };
             when(p.at == before) { going = false }
         };
         close(p, "}"); grp(first, subject)

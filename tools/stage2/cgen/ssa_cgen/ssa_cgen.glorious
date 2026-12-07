@@ -519,6 +519,25 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
             },
         SOp::CallInd(fp, asp) =>
             push_fn_ptr_call(out, sp, f, remat, buf_off, inst.ty, false, "", fp, asp, d),
+        SOp::GpuMem(k, asp) =>
+            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
+                let op_s = if(k == 46) { " + " } else if(k == 47) { " - " } else { " * " };
+                out.push_str("  { float *sd = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start]);
+                out.push_str(", *sa = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 1]);
+                out.push_str(", *sb = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 2]);
+                out.push_str("; for (int si = 0; si < 4; si++) sd[si] = sa[si]"); out.push_str(op_s); out.push_str("sb[si]; }\n")
+            } else if((k == 49 or { k == 51 }) and { asp.len == 4 }) {
+                let n = if(k == 49) { "4" } else { "8" };
+                out.push_str("  { float *sd = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start]);
+                out.push_str(", *sa = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 1]);
+                out.push_str(", *sb = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 2]);
+                out.push_str(", *sc = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 3]);
+                push_parts(out, ("; for (int si = 0; si < ", n, "; si++) sd[si] = sa[si] * sb[si] + sc[si]; }\n"))
+            } else if(k == 50 and { asp.len == 2 }) {
+                out.push_str("  { float *sa = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start]);
+                out.push_str(", *sb = (float *)(uintptr_t)"); push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + 1]);
+                push_parts(out, ("; v", d, " = sa[0]*sb[0] + sa[1]*sb[1] + sa[2]*sb[2] + sa[3]*sb[3]; }\n"))
+            } else { fail_c99(String::from("ssa_cgen: unsupported GPU-only SSA op in C99 backend")) },
         _ => fail_c99(String::from("ssa_cgen: unsupported GPU-only SSA op in C99 backend"))
     }
 }

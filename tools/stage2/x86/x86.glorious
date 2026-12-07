@@ -31,7 +31,8 @@ use enc::{
     mov_xx, load_rbp_xmm, store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm,
     sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
     jmp_lbl, jcc_lbl, call_sym, call_r, lea_rip_sym, tls_addr_rax,
-    mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem
+    mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem,
+    simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma
 };
 use elf::{ElfSym, write_elf64_o};
 use regalloc::{Loc, loc_eq, is_fp_ty, RegPlan, allocate_regs};
@@ -607,6 +608,24 @@ fn emit_x86_inst(
             let nm = if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") };
             emit_sysv_call(c, sp, static_offs, f, plan, asp, Some(nm), true, SNO, inst.res, inst.ty),
         SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, None, false, fp, inst.res, inst.ty),
+        SOp::GpuMem(k, asp) =>
+            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
+                emit_load_gpr(c, sp, static_offs, RDX, plan.locs[f.args[asp.start]]);
+                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start + 1]]);
+                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 2]]);
+                simd_sse_f32x4_bin(c, k - 46)
+            } else if((k == 49 or { k == 51 }) and { asp.len == 4 }) {
+                emit_load_gpr(c, sp, static_offs, R11, plan.locs[f.args[asp.start]]);
+                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start + 1]]);
+                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 2]]);
+                emit_load_gpr(c, sp, static_offs, RDX, plan.locs[f.args[asp.start + 3]]);
+                if(k == 49) { simd_sse_f32x4_fma(c) } else { simd_avx2_f32x8_fma(c) }
+            } else if(k == 50 and { asp.len == 2 }) {
+                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start]]);
+                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 1]]);
+                simd_sse_f32x4_dot(c);
+                emit_store_xmm(c, dloc, XMM0)
+            } else { fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend")) },
         _ => fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend"))
     }
 }
@@ -633,6 +652,7 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
                     SOp::AtomicCas(p, e, x, _) => bump(p); bump(e); bump(x), SOp::AtomicRmw(op, p, v, _) => bump(op); bump(p); bump(v),
                     SOp::Call(_, sp) => for_n(sp.len) { i => bump(f.args[sp.start + i]) },
                     SOp::CallExt(_, sp) => for_n(sp.len) { i => bump(f.args[sp.start + i]) },
+                    SOp::GpuMem(_, sp) => for_n(sp.len) { i => bump(f.args[sp.start + i]) },
                     SOp::CallInd(fp, sp) => bump(fp); for_n(sp.len) { i => bump(f.args[sp.start + i]) },
                     _ => ()
                 }

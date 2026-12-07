@@ -1224,6 +1224,10 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
 fn intrinsic_target(name: &str, argc: usize) -> Option<CallTarget> {
     if(name.strip_suffix("_of") is Some(base)) { scalar_bits(base) and { b => Some(CallTarget::CPrim(Prim::Cast(b, true))) } }
     else if(name.strip_prefix("gpu_") is Some(s)) { gpu_intrinsic_target(s) }
+    else if(name.strip_prefix("simd_") is Some(s)) {
+        let st = [("f32x4_add", 46), ("f32x4_sub", 47), ("f32x4_mul", 48), ("f32x4_fma", 49), ("f32x4_dot", 50), ("f32x8_fma", 51)];
+        tbl_find(s, fixed_slice(&st)) and { k => Some(CallTarget::CMem(MemOp::Gpu(k))) }
+    }
     else if(name.strip_prefix("int_") is Some(s)) {
         let t = [("add", IntOp::Add), ("sub", IntOp::Sub), ("mul", IntOp::Mul), ("div", IntOp::Div), ("rem", IntOp::Rem),
             ("lt", IntOp::Lt), ("eq", IntOp::Eq), ("and", IntOp::And), ("or", IntOp::Or), ("xor", IntOp::Xor),

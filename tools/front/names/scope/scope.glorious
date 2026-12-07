@@ -156,7 +156,8 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
                 each_f_kid(p, f, n) { p, op => when(Tree::kind(ftree(p, f), op) == Kind::EffectOp) { let o = add_named(p, m, f, op, K_OP, vis, &path, taken, names_only, out); when(o != NO) { p.decls[o].owner = e } } },
             Kind::Trait =>
                 let (tr, tname) = (add_named(p, m, f, n, K_TRAIT, vis, &path, taken, names_only, out), String::from(Tree::name_text(ftree(p, f), n)));
-                each_f_kid(p, f, n) { p, fn_n =>
+                each_f_kid(p, f, n) { p, raw_fn =>
+                    let fn_n = Tree::inner_item(ftree(p, f), raw_fn);
                     let fk = Tree::kind(ftree(p, f), fn_n);
                     when(fk == Kind::TraitFn or { fk == Kind::TraitConst }) {
                         let mname = String::from(Tree::name_text(ftree(p, f), fn_n));
@@ -167,7 +168,8 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
             Kind::Extern => each_f_kid(p, f, n) { p, ef => when(Tree::kind(ftree(p, f), ef) == Kind::ExternFn) { add_named(p, m, f, ef, K_FN, vis, &path, taken, names_only, out); () } },
             Kind::Impl => when(is_inherent(ftree(p, f), n)) {
                 let ty = impl_head_text(ftree(p, f), n);
-                each_f_kid(p, f, n) { p, fn_n =>
+                each_f_kid(p, f, n) { p, raw_fn =>
+                    let fn_n = Tree::inner_item(ftree(p, f), raw_fn);
                     let fk = Tree::kind(ftree(p, f), fn_n);
                     when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
                         let (own, v) = (String::from(Tree::name_text(ftree(p, f), fn_n)), if(everyone) { V_PUB } else { vis_of(ftree(p, f), fn_n) });

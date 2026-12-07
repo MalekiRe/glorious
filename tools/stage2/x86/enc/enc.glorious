@@ -300,3 +300,47 @@ pub fn lock_xadd_mem(c: &mut CodeBuf, sz: usize, base: u8, reg: u8) {
     else if(sz == 4) { b1(c, 240u8); when(reg >= 8u8 or { base >= 8u8 }) { b1(c, rex(false, reg, 0u8, base)) }; b2(c, 15u8, 193u8); emit_mem_base(c, reg, base) }
     else { b4(c, 240u8, rex(true, reg, 0u8, base), 15u8, 193u8); emit_mem_base(c, reg, base) }
 }
+
+// ---------------------------------------------------------------- Hardware CPU SIMD (SSE2 128-bit & AVX2/FMA3 256-bit)
+// Uses ONLY scratch regs (`RAX`, `RCX`, `RDX`, `R11`, `XMM0`/`YMM0`, `XMM1`/`YMM1`) — zero regalloc clobbers!
+
+// SSE2 128-bit `dst[0..4] = a[0..4] <op> b[0..4]` (`op`: 0=addps, 1=subps, 2=mulps); `RDX=dst, RAX=a, RCX=b`
+pub fn simd_sse_f32x4_bin(c: &mut CodeBuf, op: usize) {
+    b3(c, 15u8, 16u8, 0u8);   // movups xmm0, [rax]
+    b3(c, 15u8, 16u8, 9u8);   // movups xmm1, [rcx]
+    let opc = if(op == 0) { 88u8 } else if(op == 1) { 92u8 } else { 89u8 };
+    b3(c, 15u8, opc, 193u8);  // addps/subps/mulps xmm0, xmm1
+    b3(c, 15u8, 17u8, 2u8)    // movups [rdx], xmm0
+}
+
+// SSE2 128-bit `dst[0..4] = a[0..4] * b[0..4] + c[0..4]`; `R11=dst, RAX=a, RCX=b, RDX=c`
+pub fn simd_sse_f32x4_fma(c: &mut CodeBuf) {
+    b3(c, 15u8, 16u8, 0u8);      // movups xmm0, [rax]
+    b3(c, 15u8, 16u8, 9u8);      // movups xmm1, [rcx]
+    b3(c, 15u8, 89u8, 193u8);    // mulps xmm0, xmm1
+    b3(c, 15u8, 16u8, 10u8);     // movups xmm1, [rdx]
+    b3(c, 15u8, 88u8, 193u8);    // addps xmm0, xmm1
+    b4(c, 65u8, 15u8, 17u8, 3u8) // movups [r11], xmm0
+}
+
+// SSE2 128-bit horizontal dot product: `xmm0 = dot(a[0..4], b[0..4])`; `RAX=a, RCX=b`
+pub fn simd_sse_f32x4_dot(c: &mut CodeBuf) {
+    b3(c, 15u8, 16u8, 0u8);          // movups xmm0, [rax]
+    b3(c, 15u8, 16u8, 9u8);          // movups xmm1, [rcx]
+    b3(c, 15u8, 89u8, 193u8);        // mulps xmm0, xmm1
+    b3(c, 15u8, 40u8, 200u8);        // movaps xmm1, xmm0
+    b4(c, 15u8, 198u8, 201u8, 78u8); // shufps xmm1, xmm1, 0x4e
+    b3(c, 15u8, 88u8, 193u8);        // addps xmm0, xmm1
+    b3(c, 15u8, 40u8, 200u8);        // movaps xmm1, xmm0
+    b4(c, 15u8, 198u8, 201u8, 17u8); // shufps xmm1, xmm1, 0x11
+    b4(c, 243u8, 15u8, 88u8, 193u8)  // addss xmm0, xmm1
+}
+
+// AVX2 + FMA3 256-bit `dst[0..8] = a[0..8] * b[0..8] + c[0..8]`; `R11=dst, RAX=a, RCX=b, RDX=c`
+pub fn simd_avx2_f32x8_fma(c: &mut CodeBuf) {
+    b4(c, 197u8, 252u8, 16u8, 0u8);                // vmovups ymm0, [rax]
+    b4(c, 197u8, 252u8, 16u8, 9u8);                // vmovups ymm1, [rcx]
+    b4(c, 196u8, 226u8, 117u8, 168u8); b1(c, 2u8); // vfmadd213ps ymm0, ymm1, [rdx]
+    b4(c, 196u8, 193u8, 124u8, 17u8); b1(c, 3u8);  // vmovups [r11], ymm0
+    b3(c, 197u8, 248u8, 119u8)                     // vzeroupper
+}
