@@ -264,21 +264,21 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
 ```text
   .glorious source
         │
-        ▼  tools/front/ (lex → parse → names → types & effects → linearity & borrows)
-   Checked syntax tree
+        ▼  tools/front/ (lex → lossless CST → names → flat HIR → types & effects → linearity & borrows)
+    Checked HIR
         │
         ▼  tools/stage2/direct/ (monomorphizing single-pass lowering & layout)
   Glorious Core IR   ◄── formally verified in Lean 4 (Glorious/Formal/)
         │
-        ▼  tools/stage2/native/ (whole-program analyses → streaming LLVM IR → native code)
+        ▼  tools/stage2/native/ (whole-program analyses → Core opt → streaming LLVM IR → native code)
    Native binary
 ```
 
-- **Entire self-hosted compiler (LLVM backend included):** **~28,200 lines** (~24,600 lines of code excluding comments and blanks)
+- **Entire self-hosted compiler (LLVM backend included):** **~20,900 lines** (~19,100 SLOC excluding comments and blanks; ~14,800 SLOC excluding the LLVM backend)
 - **Self-compile (`tools/glorious2.glorious`):**
-  - Full type-check + Core IR build (`glorious2 core`): **`~2.56s`**
-  - Cached optimized native self-build: **`~7.1s`** (`~17.5s` completely cold)
-- **Self-hosting verification:** three-stage bootstrap produces **bit-for-bit identical Core IR** and passes all **36/36** end-to-end native test suites.
+  - Full type-check + Core IR build (`glorious2 core`): **`~1.73s`**
+  - Cached optimized native self-build: **`~5.9s`** (`~18.4s` completely cold)
+- **Self-hosting verification:** three-stage LTO bootstrap produces **bit-for-bit identical Core IR** and passes all **36/36** end-to-end native test suites.
 
 ---
 
