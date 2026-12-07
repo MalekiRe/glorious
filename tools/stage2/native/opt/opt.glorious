@@ -601,12 +601,30 @@ pub fn prepare_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool)
     let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
-    let (callers, cyclic, named, loops) = call_graph(pr, true);
-    let (labels, mut reach) = (label_thunks_of(pr), Vec::filled(pr.fns.len(), false));
-    when(entry != NO) { reached_fns(pr, entry, &mut reach) };
-    for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
-    for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
-    for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
+    let (mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::filled(pr.fns.len(), false));
+    if(pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }) {
+        unsafe { par_join(
+            fn() -> i64 { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0; 0 },
+            fn() -> i64 {
+                par_join(
+                    fn() -> i64 { labels = label_thunks_of(pr); 0 },
+                    fn() -> i64 {
+                        when(entry != NO) { reached_fns(pr, entry, &mut reach) };
+                        for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
+                        for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
+                        for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } }; 0
+                    }
+                ); 0
+            }
+        ) }
+    } else {
+        let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0;
+        labels = label_thunks_of(pr);
+        when(entry != NO) { reached_fns(pr, entry, &mut reach) };
+        for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
+        for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
+        for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } }
+    };
     let esc = escaping_params_with(pr, &callers, &cyclic, &reach);
     let (rel, outlives) = release_of(pr, &esc, &effects, &labels, &reach, &cyclic);
     let (mut names, mut boxes) = (Vec::new(), Vec::new());

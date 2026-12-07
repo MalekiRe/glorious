@@ -175,8 +175,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         let hashes = hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards);
         let mut obj_files: Vec<String> = Vec::new();
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
-        let mut miss_input = String::new();
-        let mut miss_count = 0;
+        let mut miss_list: Vec<(usize, String)> = Vec::new();
         for_n(total_shards) { si =>
             let ir = replace(&mut shards[si], String::new());
             let h = clone(&hashes[si]);
@@ -186,14 +185,18 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
                 cache_hits = cache_hits + 1
             } else when(not(HashMap::contains_key(&miss_seen, &h))) {
                 HashMap::insert(&mut miss_seen, clone(&h), true);
+                let sz = ir.len();
                 let ll_path = clone(&cache_root) + "/" + h.as_str() + ".ll";
                 match(write_file(ll_path, String::into_bytes(ir))) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write shard .ll"))) };
-                miss_input.push_str(h.as_str());
-                miss_input.push_str("\n");
-                miss_count = miss_count + 1
+                let mut at = miss_list.len();
+                while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
+                match(Vec::insert(&mut miss_list, at, (sz, h))) { Ok(_) => (), Err(_) => () }
             };
             Vec::push(&mut obj_files, obj_path)
         };
+        let miss_count = miss_list.len();
+        let mut miss_input = String::new();
+        for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
         when(miss_count > 0) {
             let lto_c = if(use_thin_lto) { " -flto=thin" } else { "" };
             let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_root.as_str()
