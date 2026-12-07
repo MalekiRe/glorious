@@ -24,28 +24,25 @@ use crate::stage2::cgen::{emit_c_module};
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
 
-// Extract link library attributes declared in non-library sources (AST-based so
-// comments and string literals never trigger false positives).
+// Extract link library attributes declared in non-library sources (AST-based).
 pub fn links_of(p: &Source) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for_n(p.files.len()) { f =>
         let src = &p.files[f];
         when(not(src.library)) {
             let t = &src.tree;
-            for_n(t.nodes.len()) { n =>
-                when(t.nodes[n].kind == Kind::Attr) {
-                    let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
-                    each_own_tok(t, n) { i =>
-                        let s = Tree::token_text(t, i);
-                        if(s == "link") { is_link = true }
-                        else if(is_link and { s == "name" }) { saw_name = true }
-                        else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
-                            lib = String::from("-l") + s.slice(1, s.len() - 1)
-                        }
-                    };
-                    when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
-                }
-            }
+            for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::Attr) {
+                let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
+                each_own_tok(t, n) { i =>
+                    let s = Tree::token_text(t, i);
+                    if(s == "link") { is_link = true }
+                    else if(is_link and { s == "name" }) { saw_name = true }
+                    else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
+                        lib = String::from("-l") + s.slice(1, s.len() - 1)
+                    }
+                };
+                when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
+            } }
         }
     };
     out
@@ -53,10 +50,7 @@ pub fn links_of(p: &Source) -> Vec<String> {
 
 fn format_errors(path: &str, errs: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(errs.len()) { i =>
-        when(i > 0) { out.push_str("\n") };
-        push_parts(&mut out, (path, ": ", errs[i].as_str()))
-    };
+    for_n(errs.len()) { i => when(i > 0) { out.push_str("\n") }; push_parts(&mut out, (path, ": ", errs[i].as_str())) };
     out
 }
 
@@ -65,16 +59,15 @@ fn syntax_errors(p: &Source) -> Vec<String> {
     for_n(p.files.len()) { f =>
         let src = &p.files[f];
         when(not(src.library) and { src.tree.diags.len() > 0 }) {
-            let mut mprefix = String::new();
+            let mut mp = String::new();
             when(src.module.len() > 0) {
-                mprefix.push_str("module `");
-                for_n(src.module.len()) { j => when(j > 0) { mprefix.push_str("::") }; mprefix.push_str(src.module[j].as_str()) };
-                mprefix.push_str("`: ")
+                mp.push_str("module `");
+                for_n(src.module.len()) { j => when(j > 0) { mp.push_str("::") }; mp.push_str(src.module[j].as_str()) };
+                mp.push_str("`: ")
             };
             for_n(src.tree.diags.len()) { k =>
-                let d = &src.tree.diags[k];
-                let (l, c) = Tree::line_col_at(&src.tree, d.start);
-                Vec::push(&mut out, str_cat((mprefix.as_str(), l, ":", c, ": ", d.message.as_str())))
+                let d = &src.tree.diags[k]; let (l, c) = Tree::line_col_at(&src.tree, d.start);
+                Vec::push(&mut out, str_cat((mp.as_str(), l, ":", c, ": ", d.message.as_str())))
             }
         }
     };
@@ -86,65 +79,43 @@ fn has_root_main(p: &Source) -> Bool {
 }
 
 fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
-    let t0 = monotonic();
-    let p = load(path, library);
-    let sx = syntax_errors(&p);
-    if(sx.len() > 0) { Err(format_errors(path, &sx)) } else {
-        let ns = names_said(&p);
-        if(ns.len() > 0) { Err(format_errors(path, &ns)) } else {
-            let mut cx = check_types(&p);
-            let ts = types_said(&p, &cx);
-            if(ts.len() > 0) { Err(format_errors(path, &ts)) } else {
-                let ux = check_uses_with(&p, &mut cx);
-                let us = uses_said(&p, &ux);
-                if(us.len() > 0) { Err(format_errors(path, &us)) } else { Ok((p, cx, t0)) }
-            }
-        }
-    }
+    let (t0, p) = (monotonic(), load(path, library));
+    let sx = syntax_errors(&p); when(sx.len() > 0) { return(Err(format_errors(path, &sx)), @run_front) };
+    let ns = names_said(&p); when(ns.len() > 0) { return(Err(format_errors(path, &ns)), @run_front) };
+    let mut cx = check_types(&p);
+    let ts = types_said(&p, &cx); when(ts.len() > 0) { return(Err(format_errors(path, &ts)), @run_front) };
+    let ux = check_uses_with(&p, &mut cx);
+    let us = uses_said(&p, &ux);
+    if(us.len() > 0) { Err(format_errors(path, &us)) } else { Ok((p, cx, t0)) }
 }
 
-// Front-end check only: lex -> parse -> names -> types -> uses.
 pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
     match(run_front(path, library)) {
         Err(e) => Err(e),
-        Ok((p, _, t0)) =>
-            if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) }
-            else { Ok((monotonic() - t0) / 1000000) }
+        Ok((p, _, t0)) => if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) } else { Ok((monotonic() - t0) / 1000000) }
     }
 }
 
-// Full front-end + direct Core lowering (no codegen or external processes).
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
     match(run_front(path, library)) {
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
-            let (mut p, mut cx) = (p, cx);
-            let t1 = monotonic();
+            let (mut p, mut cx, t1) = (p, cx, monotonic());
             let links = links_of(&p);
             let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
-            if(not(d.error.is_empty())) {
-                Err((3i32, String::from("gloriousc: ") + d.error.as_str()))
-            } else {
+            if(not(d.error.is_empty())) { Err((3i32, String::from("gloriousc: ") + d.error.as_str())) }
+            else {
                 let t2 = monotonic();
                 Ok(Compiled {
-                    program: replace(&mut d.program, new_program()),
-                    ctors: replace(&mut d.ctors, Vec::new()),
-                    links: links,
+                    program: replace(&mut d.program, new_program()), ctors: replace(&mut d.ctors, Vec::new()), links: links,
                     timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
                 })
             }
     }
 }
 
-// Serialize Core IR exchange text.
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
-
-// Lower Core IR into LLVM IR shard(s).
-pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> {
-    module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt)
-}
-
-// Lower Core IR into a single self-contained strict C99 (`-std=c99`) translation unit.
+pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> { module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 
 pub struct CliOpts {
@@ -159,11 +130,9 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
         stats: false, lib_mode: false, raw_rt: false
     };
-    let mut ok = true;
-    let mut k = 1;
+    let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
-        let arg = a[k].as_str();
-        let more = k + 1 < a.len();
+        let (arg, more) = (a[k].as_str(), k + 1 < a.len());
         if(arg == "-o" and { more }) { k = k + 1; o.out = clone(&a[k]) }
         else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
         else if(arg == "--stats") { o.stats = true }
@@ -180,8 +149,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
 }
 
 pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {FileRead, FileList, FileWrite, Console, Clock} {
-    let out = replace(&mut o.out, String::new());
-    let command = o.cmd.as_str();
+    let out = replace(&mut o.out, String::new()); let command = o.cmd.as_str();
     if(command == "check" or { command == "build" }) {
         match(check_only(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
             Ok(ms) => when(o.stats) { eprintln(str_cat((tool, ": check ", ms, " ms")).as_str()) }; Ok(()),
@@ -190,16 +158,14 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
     } else {
         match(compile_core(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
             Err(e) => Err(e),
-            Ok(mut compiled) =>
-                let t2 = monotonic();
+            Ok(compiled) =>
+                let (mut compiled, t2) = (compiled, monotonic());
                 let emitted = if(command == "core") { Ok(emit_core(&compiled)) }
                     else if(command == "c") { emit_c(&mut compiled, o.lib_mode, o.raw_rt) }
-                    else {
-                        match(emit_ir_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
-                            Ok(mut shards) => Ok(if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() }),
-                            Err(why) => Err(why)
-                        }
-                    };
+                    else { match(emit_ir_shards(&mut compiled, 1, o.lib_mode, o.raw_rt)) {
+                        Ok(shards) => let mut shards = shards; Ok(if(shards.len() > 0) { replace(&mut shards[0], String::new()) } else { String::new() }),
+                        Err(why) => Err(why)
+                    } };
                 match(emitted) {
                     Err(why) => Err((1i32, why)),
                     Ok(text) =>
@@ -208,7 +174,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
                         when(wr.is_ok() and { o.stats }) {
                             let emit_ms = (monotonic() - t2) / 1000000;
                             let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
-                            eprintln(str_cat((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, ", command, " ", emit_ms, " ms; total ", tot, " ms")).as_str())
+                            eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
                         };
                         wr
                 }

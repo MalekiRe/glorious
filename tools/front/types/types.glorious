@@ -18,50 +18,38 @@ use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, m
 use crate::front::types::infer::{check_fn};
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
-    let im = cx.impls[ii];
-    let head = show(&cx.s, im.self_ty, false);
-    if(im.trait_decl != NONE) { clone(&p.decls[im.trait_decl].global) + "::" + fname + "@" + head.as_str() }
-    else { head + "::" + fname }
+    let im = cx.impls[ii]; let head = show(&cx.s, im.self_ty, false);
+    if(im.trait_decl != NONE) { str_cat((&p.decls[im.trait_decl].global, "::", fname, "@", &head)) } else { str_cat((&head, "::", fname)) }
 }
 
 pub fn load(path: &str, library: &str) -> Program / {std::host::FileRead} {
-    let mut files = read_program(path, library);
-    let mut written = 0;
+    let (mut files, mut written) = (read_program(path, library), 0);
     for_n(files.len()) { k =>
-        if(files[k].path.as_str() == "<the prelude, as the compiler writes it>") {
+        let pth = files[k].path.as_str();
+        if(pth == "<the prelude, as the compiler writes it>") {
             if(written == 1) { files[k].tree = crate::front::syntax::parse(whole_numbers()) }
             else when(written == 2) { files[k].tree = crate::front::syntax::parse(fixed_elements()) };
             written = written + 1
-        } else if(files[k].library and { files[k].path.as_str().ends_with("std/tuple.glorious") }) {
-            let text = clone(&files[k].tree.text) + tuple_text().as_str();
-            files[k].tree = crate::front::syntax::parse(text)
-        } else when(files[k].library and { files[k].path.as_str().ends_with("std/reflect.glorious") }) {
-            let text = clone(&files[k].tree.text) + reflect_scalars().as_str();
-            files[k].tree = crate::front::syntax::parse(text)
+        } else when(files[k].library) {
+            let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else if(pth.ends_with("std/reflect.glorious")) { reflect_scalars() } else { String::new() };
+            when(extra.len() > 0) { let cur = clone(&files[k].tree.text); files[k].tree = crate::front::syntax::parse(str_cat((&cur, &extra))) }
         }
     };
     resolve(files)
 }
 
-fn joined(xs: &Vec<String>) -> String {
-    let mut out = String::new();
-    for_n(xs.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) };
-    out
-}
+fn joined(xs: &Vec<String>) -> String { let mut out = String::new(); for_n(xs.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) }; out }
 fn tuple_of(xs: &Vec<String>) -> String { str_cat(("(", joined(xs), if(xs.len() == 1) { ",)" } else { ")" })) }
 fn nested_of(xs: &Vec<String>) -> String {
     let mut out = String::new();
     for_n(xs.len()) { i => push_parts(&mut out, ("(", &xs[i], ", ")) };
-    out.push_str("()");
-    for_n(xs.len()) { _ => out.push(')') };
-    out
+    out.push_str("()"); for_n(xs.len()) { _ => out.push(')') }; out
 }
 fn with_one(xs: &Vec<String>, x: &str, first: Bool) -> Vec<String> {
     let mut out = Vec::with_capacity(xs.len() + 1);
     when(first) { Vec::push(&mut out, String::from(x)) };
     for_n(xs.len()) { i => Vec::push(&mut out, clone(&xs[i])) };
-    when(not(first)) { Vec::push(&mut out, String::from(x)) };
-    out
+    when(not(first)) { Vec::push(&mut out, String::from(x)) }; out
 }
 
 fn tuple_text() -> String {
@@ -75,14 +63,13 @@ fn tuple_text() -> String {
         let (pushed, prepended) = (tuple_of(&with_one(&ps, "TX", false)), tuple_of(&with_one(&ps, "TX", true)));
         let wf = joined(&with_one(&with_one(&ps, "TO", false), "TF", false));
         push_parts(&mut out, (
-            ("impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ", &t, ") -> ", &nest, " { () } fn flat(n: ", &nest, ") -> ", &t),
-            (" { () } }\nimpl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest, "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest, ") -> R { () } }\n"),
-            ("impl<", &wtx, "> Push<TX> for ", &t, " { type Out = ", &pushed, "; fn push(t: ", &t, ", x: TX) -> ", &pushed, " { () } }\n"),
+            ("impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ", &t, ") -> ", &nest, " { () } fn flat(n: ", &nest),
+            (") -> ", &t, " { () } }\nimpl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest, "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest),
+            (") -> R { () } }\nimpl<", &wtx, "> Push<TX> for ", &t, " { type Out = ", &pushed, "; fn push(t: ", &t, ", x: TX) -> ", &pushed, " { () } }\n"),
             ("impl<", &wtx, "> Prepend<TX> for ", &t, " { type Out = ", &prepended, "; fn prepend(x: TX, t: ", &t, ") -> ", &prepended, " { () } }\n")
         ));
         when(n > 0) {
-            let rest = map_n(n - 1) { i => String::from(names[i + 1]) };
-            let rt = tuple_of(&rest);
+            let rest = map_n(n - 1) { i => String::from(names[i + 1]) }; let rt = tuple_of(&rest);
             push_parts(&mut out, ("impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt, "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { () } }\n"))
         };
         push_parts(&mut out, (
@@ -96,42 +83,30 @@ fn tuple_text() -> String {
 fn reflect_scalars() -> String {
     let names = ["i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
     let mut out = String::from("\n// Synthesized `std::reflect` scalar impls.\n");
-    for_n(11) { k =>
-        let t = names[k];
-        push_parts(&mut out, ("impl Reflect for ", t, " { const INFO: TypeInfo = TypeInfo { name: \"", t, "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &", t, ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut ", t, ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n"))
-    };
+    for_n(11) { k => let t = names[k]; push_parts(&mut out, ("impl Reflect for ", t, " { const INFO: TypeInfo = TypeInfo { name: \"", t, "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &", t, ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut ", t, ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n")) };
     out
 }
 
 fn whole_numbers() -> String {
     let names = ["i64", "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
     let ops = [("Add", "+", "int_add"), ("Sub", "-", "int_sub"), ("Mul", "*", "int_mul"), ("Div", "/", "int_div"), ("Rem", "%", "int_rem")];
-    let mut out = String::with_capacity(16384);
-    out.push_str("// Synthesized prelude integer impls.\n");
+    let mut out = String::with_capacity(16384); out.push_str("// Synthesized prelude integer impls.\n");
     for_n(12) { k =>
         let t = names[k];
-        for_n(5) { oi =>
-            let (tr, op, intr) = ops[oi];
-            push_parts(&mut out, ("impl ", tr, " for ", t, " { "));
-            when(oi == 0) { push_parts(&mut out, ("type Output = ", t, "; ")) };
-            push_parts(&mut out, ("fn ", op, "(a: ", t, ", b: ", t, ") -> ", t, " { ", intr, "(a, b) } }\n"))
-        };
+        for_n(5) { oi => let (tr, op, intr) = ops[oi]; push_parts(&mut out, (("impl ", tr, " for ", t, " { ", if(oi == 0) { "type Output = " } else { "" }, if(oi == 0) { t } else { "" }, if(oi == 0) { "; " } else { "" }), ("fn ", op, "(a: ", t, ", b: ", t, ") -> ", t, " { ", intr, "(a, b) } }\n"))) };
         when(k < 6) { push_parts(&mut out, ("impl Neg for ", t, " { fn negate(a: ", t, ") -> ", t, " { int_sub(0", t, ", a) } }\n")) };
         let shown = if(t == "u128") { String::from("write_unsigned(out, *x)") }
             else if(t == "u64" or { t == "usize" }) { str_cat(("let v = *x; if(v <= 9223372036854775807", t, ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }")) }
-            else if(t == "i128") { String::from("write_whole(out, *x as i128)") }
-            else { String::from("write_small(out, *x as i64)") };
+            else if(t == "i128") { String::from("write_whole(out, *x as i128)") } else { String::from("write_small(out, *x as i64)") };
         push_parts(&mut out, (
             ("impl Eq for ", t, " { fn ==(a: ", t, ", b: ", t, ") -> Bool { bool(int_eq(a, b)) } }\nimpl Ord for ", t, " { fn <(a: ", t, ", b: ", t, ") -> Bool { bool(int_lt(a, b)) } }\n"),
-            ("impl Bits for ", t, " { fn bit_and(a: ", t, ", b: ", t, ") -> ", t, " { int_and(a, b) } "),
-            ("fn bit_or(a: ", t, ", b: ", t, ") -> ", t, " { int_or(a, b) } "),
-            ("fn bit_xor(a: ", t, ", b: ", t, ") -> ", t, " { int_xor(a, b) } "),
-            ("fn shl(a: ", t, ", n: i64) -> ", t, " { int_shl(a, n as ", t, ") } "),
-            ("fn shr(a: ", t, ", n: i64) -> ", t, " { int_shr(a, n as ", t, ") } }\n"),
+            ("impl Bits for ", t, " { fn bit_and(a: ", t, ", b: ", t, ") -> ", t, " { int_and(a, b) } fn bit_or(a: ", t, ", b: ", t, ") -> ", t),
+            (" { int_or(a, b) } fn bit_xor(a: ", t, ", b: ", t, ") -> ", t, " { int_xor(a, b) } fn shl(a: ", t, ", n: i64) -> ", t),
+            (" { int_shl(a, n as ", t, ") } fn shr(a: ", t, ", n: i64) -> ", t, " { int_shr(a, n as ", t, ") } }\n"),
             ("impl Step for ", t, " { fn step_up(a: ", t, ") -> ", t, " { int_add(a, 1", t, ") } }\nimpl ToInt for ", t, " { fn int(x: ", t, ") -> i64 { x as i64 } }\n"),
             ("impl Whole for ", t, " { fn whole(x: ", t, ") -> i128 { x as i128 } fn of_whole(n: i128) -> ", t, " { n as ", t, " } }\n"),
-            ("impl Display for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\n"),
-            ("impl Debug for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\nimpl Clone for ", t, " { fn clone(v: &", t, ") -> ", t, " { *v } }\n")
+            ("impl Display for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\nimpl Debug for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown),
+            (" } }\nimpl Clone for ", t, " { fn clone(v: &", t, ") -> ", t, " { *v } }\n")
         ));
         when(t != "i64") { push_parts(&mut out, ("fn ", t, "(n: i64) -> ", t, " { n as ", t, " }\n")) }
     };
@@ -141,8 +116,7 @@ fn whole_numbers() -> String {
 fn fixed_elements() -> String {
     let mut out = String::from("// Synthesized prelude `Elements` impls.\ntrait Elements { type Each; fn elements(Self) -> Each }\n");
     for_n(9) { n =>
-        let mut tup = String::from("(");
-        for_n(n) { i => when(i > 0) { tup.push_str(", ") }; tup.push('T') };
+        let mut tup = String::from("("); for_n(n) { i => when(i > 0) { tup.push_str(", ") }; tup.push('T') };
         tup.push_str(if(n == 1) { ",)" } else { ")" });
         push_parts(&mut out, ("impl<T> Elements for [T; ", n, "] { type Each = ", &tup, "; fn elements(a: [T; ", n, "]) -> ", &tup, " { elements(a) } }\n"))
     };
@@ -151,25 +125,28 @@ fn fixed_elements() -> String {
 
 fn check_default_method(p: &Program, cx: &mut Cx, decl: usize) {
     let (f, node, tr) = (p.decls[decl].file, p.decls[decl].node, p.decls[decl].owner);
-    let ti = trait_info(p, cx, tr);
-    let sig = method_sig(p, cx, decl);
-    let mut targs = Vec::new();
-    for_n(ti.glen) { k => Vec::push(&mut targs, param(&mut cx.s, k + 1)) };
-    let a = tuple(&mut cx.s, &targs);
-    let subject = param(&mut cx.s, 0);
-    let (es, given) = (cx.eqs.len(), cx.bounds.len());
+    let (ti, sig) = (trait_info(p, cx, tr), method_sig(p, cx, decl));
+    let targs = map_n(ti.glen) { k => param(&mut cx.s, k + 1) };
+    let (a, subject, es, given) = (tuple(&mut cx.s, &targs), param(&mut cx.s, 0), cx.eqs.len(), cx.bounds.len());
     Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: es, eq_len: 0, callable: false });
-    let name = String::from("%default:") + p.decls[tr].global.as_str() + "::" + p.decls[decl].name.as_str();
+    let name = str_cat(("%default:", p.decls[tr].global.as_str(), "::", p.decls[decl].name.as_str()));
     check_fn(p, cx, f, p.decls[decl].home, node, name, sig, sig.self_ty, given, 1, true)
 }
 
 fn check_impl_fn(p: &Program, cx: &mut Cx, j: usize) {
-    let (ii, node) = cx.impl_fns[j];
-    let im = cx.impls[ii];
+    let (ii, node) = cx.impl_fns[j]; let im = cx.impls[ii];
     when(Tree::fn_body(ftree(p, im.file), node).is_some()) {
-        let sig = impl_fn_sig(p, cx, j);
-        let name = impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node));
+        let (sig, name) = (impl_fn_sig(p, cx, j), impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node)));
         check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
+    }
+}
+
+fn check_fn_decl(p: &Program, cx: &mut Cx, d: usize, mangle_block: Bool) {
+    let (f, kind, node) = (p.decls[d].file, p.decls[d].kind, p.decls[d].node);
+    when((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { Tree::kind(ftree(p, f), node) == Kind::Fn } and { Tree::fn_body(ftree(p, f), node).is_some() }) {
+        let sig = fn_sig(p, cx, d);
+        let name = if(mangle_block and { kind == K_BLOCK_FN }) { let pref = module_prefix(p, p.decls[d].home); str_cat((&pref, p.decls[d].global.as_str(), "0")) } else { clone(&p.decls[d].global) };
+        check_fn(p, cx, f, p.decls[d].home, node, name, sig, sig.self_ty, 0, 0, true)
     }
 }
 
@@ -177,76 +154,39 @@ pub fn check(p: &Program) -> Cx { check_inner(p, true) }
 pub fn check_fast(p: &Program) -> Cx { check_inner(p, false) }
 
 fn check_inner(p: &Program, record_hover: Bool) -> Cx {
-    let mut cx = new_cx(p);
-    cx.record_hover = record_hover;
-    collect_impls(p, &mut cx);
-    for_n(p.decls.len()) { d =>
-        let (f, kind) = (p.decls[d].file, p.decls[d].kind);
-        when((kind == K_FN or { kind == K_BLOCK_FN }) and { f != NO } and { not(p.files[f].library) }
-            and { Tree::kind(ftree(p, f), p.decls[d].node) == Kind::Fn }
-            and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
-            let sig = fn_sig(p, &mut cx, d);
-            let name = if(kind == K_BLOCK_FN) { module_prefix(p, p.decls[d].home) + p.decls[d].global.as_str() + "0" } else { clone(&p.decls[d].global) };
-            check_fn(p, &mut cx, f, p.decls[d].home, p.decls[d].node, name, sig, sig.self_ty, 0, 0, true)
-        }
-    };
-    for_n(p.decls.len()) { d =>
-        let f = p.decls[d].file;
-        when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) {
-            check_default_method(p, &mut cx, d)
-        }
-    };
-    for_n(cx.impl_fns.len()) { j =>
-        let (ii, _) = cx.impl_fns[j];
-        when(not(p.files[cx.impls[ii].file].library)) { check_impl_fn(p, &mut cx, j) }
-    };
+    let mut cx = new_cx(p); cx.record_hover = record_hover; collect_impls(p, &mut cx);
+    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(f != NO and { not(p.files[f].library) }) { check_fn_decl(p, &mut cx, d, true) } };
+    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) { check_default_method(p, &mut cx, d) } };
+    for_n(cx.impl_fns.len()) { j => when(not(p.files[cx.impls[cx.impl_fns[j].0].file].library)) { check_impl_fn(p, &mut cx, j) } };
     cx
 }
 
 pub fn check_library_item(p: &Program, cx: &mut Cx, decl: usize, impl_fn_idx: usize) {
-    let (err_len, prev_hover) = (cx.errors.len(), cx.record_hover);
-    cx.record_hover = false;
+    let (err_len, prev_hover) = (cx.errors.len(), cx.record_hover); cx.record_hover = false;
     if(impl_fn_idx != NONE) { check_impl_fn(p, cx, impl_fn_idx) }
     else when(decl != NONE) {
         let (f, kind, node) = (p.decls[decl].file, p.decls[decl].kind, p.decls[decl].node);
-        when(f != NO and { Tree::fn_body(ftree(p, f), node).is_some() }) {
-            if(kind == K_METHOD) { check_default_method(p, cx, decl) }
-            else when((kind == K_FN or { kind == K_BLOCK_FN }) and { Tree::kind(ftree(p, f), node) == Kind::Fn }) {
-                let sig = fn_sig(p, cx, decl);
-                let g = clone(&p.decls[decl].global);
-                check_fn(p, cx, f, p.decls[decl].home, node, g, sig, sig.self_ty, 0, 0, true)
-            }
-        }
+        if(kind == K_METHOD and { f != NO } and { Tree::fn_body(ftree(p, f), node).is_some() }) { check_default_method(p, cx, decl) }
+        else { check_fn_decl(p, cx, decl, false) }
     };
-    Vec::truncate(&mut cx.errors, err_len);
-    cx.record_hover = prev_hover
+    Vec::truncate(&mut cx.errors, err_len); cx.record_hover = prev_hover
 }
 
 pub fn module_prefix(p: &Program, m: usize) -> String {
     let path = &p.modules[m].path;
-    if(path.len() == 0) { String::new() } else { crate::front::names::model::key_of(path) + "::" }
+    if(path.len() == 0) { String::new() } else { str_cat((crate::front::names::model::key_of(path), "::")) }
 }
 
 pub fn type_at(cx: &Cx, file: usize, at: usize) -> Option<String> {
     let (mut best, mut width) = (NONE, NONE);
-    for_n(cx.out_spans.len()) { k =>
-        let (f, a, b) = cx.out_spans[k];
-        when(f == file and { a <= at } and { at < b } and { b - a <= width }) { best = k; width = b - a }
-    };
-    if(best == NONE) { None } else { Some(clone(&cx.out_texts[best])) }
+    for_n(cx.out_spans.len()) { k => let (f, a, b) = cx.out_spans[k]; when(f == file and { a <= at } and { at < b } and { b - a <= width }) { best = k; width = b - a } };
+    some_if(best != NONE, if(best != NONE) { clone(&cx.out_texts[best]) } else { String::new() })
 }
 
 pub fn said(p: &Program, cx: &Cx) -> Vec<String> {
-    let mut out = Vec::new();
-    for_n(cx.errors.len()) { k =>
-        let e = &cx.errors[k];
-        let mut line = String::new();
-        when(e.stmt != NONE and { e.file != NONE }) {
-            let (l, c) = line_col(p.files[e.file].tree.text.as_str(), e.stmt);
-            line.push_str(l.to_string().as_str()); line.push_str(":"); line.push_str(c.to_string().as_str()); line.push_str(": ")
-        };
-        line.push_str(e.within.as_str()); line.push_str(e.message.as_str());
-        Vec::push(&mut out, line)
-    };
-    out
+    map_n(cx.errors.len()) { k =>
+        let e = &cx.errors[k]; let mut line = String::new();
+        when(e.stmt != NONE and { e.file != NONE }) { let (l, c) = line_col(p.files[e.file].tree.text.as_str(), e.stmt); push_parts(&mut line, (l, ":", c, ": ")) };
+        push_parts(&mut line, (e.within.as_str(), e.message.as_str())); line
+    }
 }

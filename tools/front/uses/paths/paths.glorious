@@ -12,8 +12,7 @@ use crate::front::uses::count::{
 pub enum ValKind { Unknown, Tracked, Data, Clo, Fn, Method, Gone }
 impl Use<[0, *]> for ValKind {}
 
-pub const OP_BASE: usize = 2000000000000;
-pub const ANYWHERE: usize = 3000000000000;
+pub const OP_BASE: usize = 2000000000000; pub const ANYWHERE: usize = 3000000000000;
 
 pub struct AV { pub k: ValKind, pub tag: usize, pub a: usize, pub n: usize, pub body: usize, pub e: usize, pub env: usize, pub act: usize, pub has_tracked: Bool }
 impl Use<[0, *]> for AV {}
@@ -30,44 +29,39 @@ struct Run { depth: usize, bi: usize, env: usize, act: usize }
 impl Use<[0, *]> for Run {}
 fn with_env(r: Run, env: usize) -> Run { Run { depth: r.depth, bi: r.bi, env: env, act: r.act } }
 
-fn mk(ax: &mut Ax, k: ValKind, tag: usize, a: usize, n: usize, body: usize, e: usize, env: usize, act: usize) -> usize {
-    let ht = match(k) { ValKind::Tracked => true, ValKind::Clo => env != NONE and { ax.cells[env].any_tracked }, _ => false };
+fn mk_av(ax: &mut Ax, k: ValKind, tag: usize, a: usize, n: usize, body: usize, e: usize, env: usize, act: usize, ht: Bool) -> usize {
     let idx = ax.vals.len(); Vec::push(&mut ax.vals, AV { k: k, tag: tag, a: a, n: n, body: body, e: e, env: env, act: act, has_tracked: ht }); idx
 }
-
+fn mk_tag(ax: &mut Ax, k: ValKind, tag: usize) -> usize { mk_av(ax, k, tag, 0, 0, 0, 0, NONE, NONE, match(k) { ValKind::Tracked => true, _ => false }) }
+fn mk_clo(ax: &mut Ax, r: Run, e: usize) -> usize { mk_av(ax, ValKind::Clo, 0, 0, 0, r.bi, e, r.env, r.act, r.env != NONE and { ax.cells[r.env].any_tracked }) }
 fn data(ax: &mut Ax, tag: usize, args: &Vec<usize>) -> usize {
     let (a, mut ht) = (ax.vl.len(), false);
     for_n(args.len()) { i => let av = args[i]; when(ax.vals[av].has_tracked) { ht = true }; Vec::push(&mut ax.vl, av) };
-    let idx = ax.vals.len(); Vec::push(&mut ax.vals, AV { k: ValKind::Data, tag: tag, a: a, n: args.len(), body: 0, e: 0, env: NONE, act: NONE, has_tracked: ht }); idx
+    mk_av(ax, ValKind::Data, tag, a, args.len(), 0, 0, NONE, NONE, ht)
 }
 
 fn one(v: usize, n: usize) -> Vec<(usize, usize)> { Vec::from_array([(v, n)]) }
-fn gone(ax: &mut Ax, to: usize) -> usize { mk(ax, ValKind::Gone, to, 0, 0, 0, 0, NONE, NONE) }
+fn gone(ax: &mut Ax, to: usize) -> usize { mk_tag(ax, ValKind::Gone, to) }
 fn is_gone(ax: &Ax, v: usize) -> Bool { match(ax.vals[v].k) { ValKind::Gone => true, _ => false } }
 fn tick(ax: &mut Ax) { if(ax.fuel == 0) { ax.failed = true } else { ax.fuel = ax.fuel - 1 } }
 fn slice_ids(h: &Hir, sp: HSpan) -> Vec<usize> { map_n(sp.len) { i => h.ids[sp.start + i] } }
 fn record_subs(h: &Hir, fsp: HSpan) -> Vec<usize> { map_n(fsp.len) { i => h.rf[fsp.start + i].val } }
 fn push_shifted(out: &mut Vec<(usize, usize)>, alts: &Vec<(usize, usize)>, delta: usize) { for_n(alts.len()) { i => let (v, n) = alts[i]; Vec::push(out, (v, n + delta)) } }
-
+fn better_n(ax: &Ax, a: usize, b: usize) -> usize { if(if(ax.lower) { b < a } else { b > a }) { b } else { a } }
+fn merge_fit(a: i64, b: i64) -> i64 { if(a == 0 or { b == 0 }) { 0 } else if(a == 2 or { b == 2 }) { 2 } else { 1 } }
 fn fold(ax: &Ax, ns: &Vec<usize>) -> usize {
     when(ns.len() == 0) { return(0, @fold) };
-    let mut r = ns[0];
-    for_range(1, ns.len()) { i => if(ax.lower) { when(ns[i] < r) { r = ns[i] } } else { when(ns[i] > r) { r = ns[i] } } };
-    r
+    let mut r = ns[0]; for_range(1, ns.len()) { i => r = better_n(ax, r, ns[i]) }; r
 }
 
 fn bind(ax: &mut Ax, env: usize, key: usize, val: usize) -> usize {
     let any_t = (val < ax.vals.len() and { ax.vals[val].has_tracked }) or { env != NONE and { ax.cells[env].any_tracked } };
     let idx = ax.cells.len(); Vec::push(&mut ax.cells, Cell { key: key, val: val, next: env, any_tracked: any_t }); idx
 }
-fn bind_pairs(ax: &mut Ax, mut env: usize, binds: &Vec<(usize, usize)>) -> usize {
-    for_n(binds.len()) { j => env = bind(ax, env, binds[j].0, binds[j].1) }; env
-}
+fn bind_pairs(ax: &mut Ax, mut env: usize, binds: &Vec<(usize, usize)>) -> usize { for_n(binds.len()) { j => env = bind(ax, env, binds[j].0, binds[j].1) }; env }
 fn bind_pat_unknown(h: &Hir, ax: &mut Ax, mut env: usize, q: usize) -> usize {
-    let mut names = Vec::new(); pat_binders(h, q, &mut names);
-    for_n(names.len()) { j => env = bind(ax, env, names[j], 0) }; env
+    let mut names = Vec::new(); pat_binders(h, q, &mut names); for_n(names.len()) { j => env = bind(ax, env, names[j], 0) }; env
 }
-
 fn lookup_env(ax: &Ax, mut c: usize, key: usize) -> usize {
     while({ c != NONE }) { let cell = ax.cells[c]; when(cell.key == key) { return(cell.val, @lookup_env) }; c = cell.next }; NONE
 }
@@ -75,20 +69,15 @@ fn lookup_env(ax: &Ax, mut c: usize, key: usize) -> usize {
 fn ctor_of(h: &Hir, ui: &UInfo, ax: &Ax, mut x: usize) -> usize {
     let mut fuel = 8;
     while({ fuel > 0 and { x != NONE } and { x != HNONE } }) {
-        fuel = fuel - 1;
-        when(HashMap::contains_key(&ax.ctors_all, &x)) { return(x, @ctor_of) };
+        fuel = fuel - 1; when(HashMap::contains_key(&ax.ctors_all, &x)) { return(x, @ctor_of) };
         x = match(HashMap::get(&ui.alias_of, &x)) {
-            Some(ai) => let val = h.bodies[*ai].val; if(val != HNONE) { match(h.ex[val]) { HExpr::Decl(d, _, _) => d, _ => NONE } } else { NONE },
-            None => NONE
+            Some(ai) => let val = h.bodies[*ai].val; if(val != HNONE) { match(h.ex[val]) { HExpr::Decl(d, _, _) => d, _ => NONE } } else { NONE }, None => NONE
         }
-    };
-    NONE
+    }; NONE
 }
-
 fn alias_value(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, ai: usize) -> usize {
     let val = h.bodies[ai].val; when(val == HNONE) { return(0, @alias_value) };
-    let alts = run_expr(p, h, ui, ax, Run { depth: 0, bi: ai, env: NONE, act: NONE }, val);
-    if(alts.len() > 0) { alts[0].0 } else { 0 }
+    let alts = run_expr(p, h, ui, ax, Run { depth: 0, bi: ai, env: NONE, act: NONE }, val); if(alts.len() > 0) { alts[0].0 } else { 0 }
 }
 
 fn fit_value(ax: &Ax, want: usize, v: usize) -> i64 {
@@ -96,19 +85,16 @@ fn fit_value(ax: &Ax, want: usize, v: usize) -> i64 {
     when(not(match((w.k, x.k)) { (ValKind::Data, ValKind::Data) => true, _ => false })) { return(2, @fit_value) };
     when(w.tag != x.tag or { w.n != x.n }) { return(0, @fit_value) };
     let mut r = 1;
-    for_n(w.n) { i => let f = fit_value(ax, ax.vl[w.a + i], ax.vl[x.a + i]); when(f == 0) { return(0, @fit_value) }; when(f == 2) { r = 2 } };
-    r
+    for_n(w.n) { i => r = merge_fit(r, fit_value(ax, ax.vl[w.a + i], ax.vl[x.a + i])); when(r == 0) { return(0, @fit_value) } }; r
 }
 
 effect VisitLocal { [1, 1] on_local(id: usize) -> Bool }
-
 fn visit_expr_locals(h: &Hir, e: usize) -> Bool / {VisitLocal} {
     match(h.ex[e]) {
         HExpr::Local(v) => on_local(v),
         _ => any_hex_sub(h, e, { sub => visit_expr_locals(h, sub) }, { st => any_of(st.len) { i => let mut hit = false; for_hstmt_ex(h.st[h.ids[st.start + i]]) { ex => when(not(hit) and { visit_expr_locals(h, ex) }) { hit = true } }; hit } })
     }
 }
-
 pub fn mentions(h: &Hir, e: usize, out: &mut Vec<usize>) {
     handle { visit_expr_locals(h, e) }() { _ => (), on_local(id) => when(not(out.contains(&id))) { Vec::push(out, id) }; false }
 }
@@ -129,10 +115,8 @@ fn holds_tracked(h: &Hir, ax: &Ax, v: usize, depth: usize) -> Bool {
         _ => false
     }
 }
-
 fn tracked_in(ax: &Ax, v: usize) -> usize {
-    let x = ax.vals[v];
-    match(x.k) { ValKind::Tracked => 1, ValKind::Data => fold_n(x.n, 0) { s, i => s + tracked_in(ax, ax.vl[x.a + i]) }, _ => 0 }
+    let x = ax.vals[v]; match(x.k) { ValKind::Tracked => 1, ValKind::Data => fold_n(x.n, 0) { s, i => s + tracked_in(ax, ax.vl[x.a + i]) }, _ => 0 }
 }
 
 // ---------------------------------------------------------------- patterns
@@ -140,7 +124,6 @@ fn tracked_in(ax: &Ax, v: usize) -> usize {
 fn bind_unknown_pat(h: &Hir, q: usize, binds: &mut Vec<(usize, usize)>) {
     let mut names = Vec::new(); pat_binders(h, q, &mut names); for_n(names.len()) { i => Vec::push(binds, (names[i], 0)) }
 }
-
 fn fit_ctor(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, q: usize, d: usize, subs: &Vec<usize>, v: usize, binds: &mut Vec<(usize, usize)>) -> i64 {
     let c = if(d != HNONE) { ctor_of(h, ui, ax, d) } else { NONE };
     if(c != NONE) { fit_data(p, h, ui, ax, c + 1, subs, v, binds) } else { bind_unknown_pat(h, q, binds); 2 }
@@ -148,8 +131,7 @@ fn fit_ctor(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, q: usize, d: usize, s
 
 fn fit(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, q: usize, v: usize, binds: &mut Vec<(usize, usize)>) -> i64 {
     match(h.pt[q]) {
-        HPat::Wild => 1,
-        HPat::Bind(l, _, _) => Vec::push(binds, (l, v)); 1,
+        HPat::Wild => 1, HPat::Bind(l, _, _) => Vec::push(binds, (l, v)); 1,
         HPat::Rest(inner, lid, _) => if(inner != HNONE) { fit(p, h, ui, ax, inner, v, binds) } else { when(lid != HNONE) { Vec::push(binds, (lid, v)) }; 1 },
         HPat::Const(d, _) =>
             if(d == HNONE) { 1 } else {
@@ -169,9 +151,7 @@ fn fit_data(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, tag: usize, subs: &Ve
     match(x.k) {
         ValKind::Data =>
             when(x.tag != tag or { x.n != subs.len() }) { return(0, @fit_data) };
-            let mut r = 1;
-            for_n(subs.len()) { i => let f = fit(p, h, ui, ax, subs[i], ax.vl[x.a + i], binds); if(f == 0) { r = 0 } else when(f == 2 and { r == 1 }) { r = 2 } };
-            r,
+            let mut r = 1; for_n(subs.len()) { i => r = merge_fit(r, fit(p, h, ui, ax, subs[i], ax.vl[x.a + i], binds)) }; r,
         _ => for_n(subs.len()) { i => bind_unknown_pat(h, subs[i], binds) }; 2
     }
 }
@@ -190,7 +170,7 @@ fn taken_apart(ax: &Ax, h: &Hir, q: usize, v: usize) -> usize {
 fn taken_data(ax: &Ax, h: &Hir, ok: Bool, subs: &Vec<usize>, w: AV) -> usize {
     match(w.k) {
         ValKind::Tracked => 1,
-        ValKind::Data => if(not(ok)) { 0 } else { let lim = if(subs.len() < w.n) { subs.len() } else { w.n }; fold_n(lim, 0) { s, i => s + taken_apart(ax, h, subs[i], ax.vl[w.a + i]) } },
+        ValKind::Data => if(not(ok)) { 0 } else { fold_n(if(subs.len() < w.n) { subs.len() } else { w.n }, 0) { s, i => s + taken_apart(ax, h, subs[i], ax.vl[w.a + i]) } },
         _ => 0
     }
 }
@@ -205,18 +185,14 @@ fn escapes(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, v: usize
         ValKind::Data => let mut s = 0; for_n(x.n) { i => s = s + escapes(p, h, ui, ax, depth, ax.vl[x.a + i]) }; s,
         ValKind::Clo =>
             when(ax.lower and { not(holds_tracked(h, ax, v, 0)) }) { return(0, @escapes) };
-            tick(ax);
-            let (mut ns, rc) = (Vec::new(), Run { depth: depth, bi: x.body, env: x.env, act: x.act });
+            tick(ax); let (mut ns, rc) = (Vec::new(), Run { depth: depth, bi: x.body, env: x.env, act: x.act });
             match(h.ex[x.e]) {
                 HExpr::Block(stmts, _, _) => push_escaped(p, h, ui, ax, depth, &run_stmts_r(p, h, ui, ax, rc, stmts.start, stmts.len), &mut ns),
-                HExpr::Closure(cs, _, _) =>
-                    let mut i = 0;
-                    while({ i < cs.len and { not(ax.failed) } }) {
-                        let cl = h.cl[h.ids[cs.start + i]]; let mut env = x.env;
-                        for_n(cl.pats.len) { j => env = bind_pat_unknown(h, ax, env, h.ids[cl.pats.start + j]) };
-                        push_escaped(p, h, ui, ax, depth, &run_stmts_r(p, h, ui, ax, with_env(rc, env), cl.stmts.start, cl.stmts.len), &mut ns);
-                        i = i + 1
-                    },
+                HExpr::Closure(cs, _, _) => for_n(cs.len) { i => when(not(ax.failed)) {
+                    let (cl, mut env) = (h.cl[h.ids[cs.start + i]], x.env);
+                    for_n(cl.pats.len) { j => env = bind_pat_unknown(h, ax, env, h.ids[cl.pats.start + j]) };
+                    push_escaped(p, h, ui, ax, depth, &run_stmts_r(p, h, ui, ax, with_env(rc, env), cl.stmts.start, cl.stmts.len), &mut ns)
+                } },
                 _ => ()
             };
             fold(ax, &ns),
@@ -227,25 +203,21 @@ fn escapes(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, v: usize
 fn push_escaped(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, found: &Vec<(usize, usize)>, ns: &mut Vec<usize>) {
     for_n(found.len()) { i => let (w, n) = found[i]; Vec::push(ns, n + escapes(p, h, ui, ax, depth, w)) }
 }
-
 fn settle(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts: &Vec<(usize, usize)>, leaves: Bool) -> (Bool, usize, Vec<(usize, usize)>) {
     let (mut ns, mut left) = (Vec::new(), Vec::new());
     for_n(alts.len()) { i => let (v, n) = alts[i]; if(is_gone(ax, v)) { Vec::push(&mut left, (v, n)) } else { Vec::push(&mut ns, if(leaves) { n + escapes(p, h, ui, ax, depth, v) } else { n }) } };
     (ns.len() > 0, fold(ax, &ns), left)
 }
-
 fn settle_drop(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts: &Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     let (on, n, left) = settle(p, h, ui, ax, depth, alts, true);
     let mut out = Vec::new(); when(on) { Vec::push(&mut out, (0, n)) }; push_shifted(&mut out, &left, 0); out
 }
 
 fn cap(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    let mut dedup: Vec<(usize, usize)> = Vec::new();
-    let (mut has_u, mut u_n) = (false, 0);
+    let (mut dedup, mut has_u, mut u_n) = (Vec::new(), false, 0);
     for_n(alts.len()) { i =>
         let (v, n) = alts[i];
-        if(v == 0) { if(not(has_u)) { has_u = true; u_n = n } else if(ax.lower) { when(n < u_n) { u_n = n } } else { when(n > u_n) { u_n = n } } }
-        else { Vec::push(&mut dedup, (v, n)) }
+        if(v == 0) { u_n = if(not(has_u)) { has_u = true; n } else { better_n(ax, u_n, n) } } else { Vec::push(&mut dedup, (v, n)) }
     };
     when(has_u) { Vec::push(&mut dedup, (0, u_n)) };
     when(dedup.len() <= 16) { return(dedup, @cap) };
@@ -257,9 +229,7 @@ fn cap(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, alts: Vec<(u
 
 fn unfollowed(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, args: &Vec<usize>, quiet: Bool) -> Vec<(usize, usize)> {
     let mut n = 0; for_n(args.len()) { i => n = n + escapes(p, h, ui, ax, depth, args[i]) };
-    let mut out = one(0, n);
-    when(ax.lower and { not(quiet) }) { let g = gone(ax, ANYWHERE); Vec::push(&mut out, (g, n)) };
-    out
+    let mut out = one(0, n); when(ax.lower and { not(quiet) }) { let g = gone(ax, ANYWHERE); Vec::push(&mut out, (g, n)) }; out
 }
 
 fn apply_clauses(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, clauses: &Vec<usize>, args: &Vec<usize>) -> Vec<(usize, usize)> {
@@ -269,20 +239,21 @@ fn apply_clauses(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, clauses:
         when(pats.len() == 1 and { args.len() >= 2 }) { match(h.pt[pats[0]]) { HPat::Tuple(sp, _) => let subs = pat_subs(h, sp); when(subs.len() == args.len()) { pats = subs }, _ => () } };
         when(pats.len() == args.len() or { pats.len() == 0 and { args.len() == 1 } }) {
             let (mut binds, mut fitness, mut taken) = (Vec::new(), 1, 0);
-            for_n(pats.len()) { j =>
-                let f = fit(p, h, ui, ax, pats[j], args[j], &mut binds);
-                if(f == 0) { fitness = 0 } else when(f == 2 and { fitness == 1 }) { fitness = 2 };
-                taken = taken + taken_apart(ax, h, pats[j], args[j])
-            };
+            for_n(pats.len()) { j => fitness = merge_fit(fitness, fit(p, h, ui, ax, pats[j], args[j], &mut binds)); taken = taken + taken_apart(ax, h, pats[j], args[j]) };
             when(fitness != 0) {
                 let env2 = bind_pairs(ax, r.env, &binds);
-                let found = run_stmts_r(p, h, ui, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len);
-                push_shifted(&mut out, &found, taken); when(fitness == 1) { stop = true }
+                push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len), taken);
+                when(fitness == 1) { stop = true }
             }
         };
         i = i + 1
     };
     if(out.len() == 0) { unfollowed(p, h, ui, ax, r.depth, args, false) } else { cap(p, h, ui, ax, r.depth, out) }
+}
+
+fn call_body(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, bi: usize, act0: usize, act_key: usize, args: &Vec<usize>) -> Vec<(usize, usize)> {
+    if(lookup_env(ax, act0, act_key) != NONE) { unfollowed(p, h, ui, ax, depth, args, true) }
+    else { let act = bind(ax, act0, act_key, 0); apply_clauses(p, h, ui, ax, Run { depth: depth - 1, bi: bi, env: NONE, act: act }, &Vec::from_array([h.bodies[bi].root]), args) }
 }
 
 fn call_value(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, f: usize, args: &Vec<usize>, act0: usize) -> Vec<(usize, usize)> {
@@ -297,19 +268,12 @@ fn call_value(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, f: us
         },
         ValKind::Fn =>
             when(depth == 0) { return(unfollowed(p, h, ui, ax, depth, args, false), @call_value) };
-            match(HashMap::get(&ui.body_of, &x.tag)) {
-                Some(bi0) => let bi = *bi0; if(lookup_env(ax, act0, x.tag) != NONE) { unfollowed(p, h, ui, ax, depth, args, true) }
-                    else { let act = bind(ax, act0, x.tag, 0); apply_clauses(p, h, ui, ax, Run { depth: depth - 1, bi: bi, env: NONE, act: act }, &Vec::from_array([h.bodies[bi].root]), args) },
-                None => unfollowed(p, h, ui, ax, depth, args, HashMap::contains_key(&ax.quiet, &x.tag))
-            },
+            match(HashMap::get(&ui.body_of, &x.tag)) { Some(bi0) => call_body(p, h, ui, ax, depth, *bi0, act0, x.tag, args), None => unfollowed(p, h, ui, ax, depth, args, HashMap::contains_key(&ax.quiet, &x.tag)) },
         ValKind::Method =>
             when(depth == 0 or { args.len() == 0 }) { return(unfollowed(p, h, ui, ax, depth, args, false), @call_value) };
-            let a0 = ax.vals[args[0]];
-            let tag = match(a0.k) { ValKind::Data => a0.tag, ValKind::Clo => 0, _ => NONE };
+            let tag = match(ax.vals[args[0]].k) { ValKind::Data => ax.vals[args[0]].tag, ValKind::Clo => 0, _ => NONE };
             match(if(tag != NONE) { HashMap::get(&ui.method_impls, &(x.tag, tag)) } else { None }) {
-                Some(bi0) => let bi = *bi0; let act_key = 1000000000 + bi;
-                    if(lookup_env(ax, act0, act_key) != NONE) { unfollowed(p, h, ui, ax, depth, args, true) }
-                    else { let act = bind(ax, act0, act_key, 0); apply_clauses(p, h, ui, ax, Run { depth: depth - 1, bi: bi, env: NONE, act: act }, &Vec::from_array([h.bodies[bi].root]), args) },
+                Some(bi0) => let bi = *bi0; call_body(p, h, ui, ax, depth, bi, act0, 1000000000 + bi, args),
                 None => unfollowed(p, h, ui, ax, depth, args, HashMap::contains_key(&ax.quiet, &x.tag))
             },
         _ => unfollowed(p, h, ui, ax, depth, args, false)
@@ -330,8 +294,7 @@ fn run_list(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, es: &Vec<usiz
         } };
         rows = rows2; ns = ns2;
         when(rows.len() > 16) {
-            let mut totals = Vec::with_capacity(rows.len());
-            for_n(rows.len()) { ri => let mut total = ns[ri]; let row = &rows[ri]; for_n(row.len()) { j => total = total + escapes(p, h, ui, ax, r.depth, row[j]) }; Vec::push(&mut totals, total) };
+            let totals = map_n(rows.len()) { ri => let (mut total, row) = (ns[ri], &rows[ri]); for_n(row.len()) { j => total = total + escapes(p, h, ui, ax, r.depth, row[j]) }; total };
             rows = Vec::from_array([Vec::filled(i + 1, 0)]); ns = Vec::from_array([fold(ax, &totals)])
         };
         i = i + 1
@@ -355,14 +318,13 @@ fn run_place(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, e: usize, de
 fn data_alts(ax: &mut Ax, tag: usize, rows: &Vec<Vec<usize>>, ns: &Vec<usize>, mut out: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     for_n(rows.len()) { ri => let v = data(ax, tag, &rows[ri]); let k = tracked_in(ax, v); Vec::push(&mut out, (v, if(k >= 2 and { not(ax.lower) }) { ns[ri] + k } else { ns[ri] })) }; out
 }
-
 fn is_op_decl(ax: &Ax, d: usize) -> Bool { HashMap::contains_key(&ax.ops_all, &d) }
 
 fn run_global_val(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, depth: usize, act: usize, d: usize) -> Vec<(usize, usize)> {
     if(HashMap::contains_key(&ax.ctors_all, &d)) { one(data(ax, d + 1, &Vec::new()), 0) }
     else if(is_op_decl(ax, d)) { one(0, 0) }
-    else if(HashMap::contains_key(&ui.body_of, &d)) { one(mk(ax, ValKind::Fn, d, 0, 0, 0, 0, NONE, NONE), 0) }
-    else if(HashMap::contains_key(&ui.method_has, &d)) { one(mk(ax, ValKind::Method, d, 0, 0, 0, 0, NONE, NONE), 0) }
+    else if(HashMap::contains_key(&ui.body_of, &d)) { one(mk_tag(ax, ValKind::Fn, d), 0) }
+    else if(HashMap::contains_key(&ui.method_has, &d)) { one(mk_tag(ax, ValKind::Method, d), 0) }
     else { match(HashMap::get(&ui.alias_of, &d)) {
         Some(ai) =>
             let c = ctor_of(h, ui, ax, d);
@@ -381,16 +343,12 @@ fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, e: usize) -> 
         ExShape::Global(d) => run_global_val(p, h, ui, ax, r.depth, r.act, d),
         ExShape::Tuple(sp) => let (rows, ns, left) = run_list(p, h, ui, ax, r, &slice_ids(h, sp), &Vec::new()); data_alts(ax, 0, &rows, &ns, left),
         ExShape::Field(base, _, tidx) =>
-            let is_copy = r.bi == ax.sure_body and { HashMap::contains_key(&ax.copy_reads, &e) };
-            let alts = run_expr(p, h, ui, ax, r, base);
+            let (is_copy, alts) = (r.bi == ax.sure_body and { HashMap::contains_key(&ax.copy_reads, &e) }, run_expr(p, h, ui, ax, r, base));
             map_n(alts.len()) { i => let (v, n) = alts[i]; let w = ax.vals[v]; match(w.k) {
                 ValKind::Data => (if(tidx != HNONE and { tidx < w.n }) { ax.vl[w.a + tidx] } else { 0 }, n),
-                ValKind::Tracked => (0, if(is_copy) { n } else { n + 1 }),
-                ValKind::Gone => (v, n), _ => (0, n)
+                ValKind::Tracked => (0, if(is_copy) { n } else { n + 1 }), ValKind::Gone => (v, n), _ => (0, n)
             } },
-        ExShape::Reborrow(inner) =>
-            let alts = run_expr(p, h, ui, ax, r, inner);
-            map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) },
+        ExShape::Reborrow(inner) => let alts = run_expr(p, h, ui, ax, r, inner); map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) },
         ExShape::Refp(target, _) => let a = run_place(p, h, ui, ax, r, target, true); settle_drop(p, h, ui, ax, r.depth, &a),
         ExShape::Deref(inner) => let a = run_expr(p, h, ui, ax, r, inner); settle_drop(p, h, ui, ax, r.depth, &a),
         ExShape::Index(base, idx) =>
@@ -398,22 +356,20 @@ fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, e: usize) -> 
             let (on2, n2, l2) = settle(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, idx), true);
             let mut out = Vec::new(); when(on1 and { on2 }) { Vec::push(&mut out, (0, n1 + n2)) }; push_shifted(&mut out, &l1, 0); when(on1) { push_shifted(&mut out, &l2, n1) }; out,
         ExShape::Call(d, callee, is_pure) => run_call_site(p, h, ui, ax, r, e, d, callee, is_pure),
-        ExShape::Closure(_) => one(mk(ax, ValKind::Clo, 0, 0, 0, r.bi, e, r.env, r.act), 0),
-        ExShape::CloBlock(_) => one(mk(ax, ValKind::Clo, 0, 0, 0, r.bi, e, r.env, r.act), 0),
+        ExShape::Closure(_) => one(mk_clo(ax, r, e), 0), ExShape::CloBlock(_) => one(mk_clo(ax, r, e), 0),
         ExShape::Handle(subj, cs) => run_handle(p, h, ui, ax, r, subj, cs),
         ExShape::Scope(stmts, lbl) =>
             let mut alts = run_stmts_r(p, h, ui, ax, r, stmts.start, stmts.len);
-            if(ax.lower) { for_n(alts.len()) { i => let (v, n) = alts[i]; when(match(ax.vals[v].k) { ValKind::Gone => lbl != HNONE and { ax.vals[v].tag == lbl }, _ => false }) { alts[i] = (0, n) } }; alts }
+            if(ax.lower) { for_n(alts.len()) { i => let (v, n) = alts[i]; when(is_gone(ax, v) and { lbl != HNONE } and { ax.vals[v].tag == lbl }) { alts[i] = (0, n) } }; alts }
             else { when(lbl != HNONE) { let mut most = 0; for_n(alts.len()) { i => when(alts[i].1 > most) { most = alts[i].1 } }; Vec::push(&mut alts, (0, most)) }; alts }
     }
 }
 
 fn run_handle(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, subj: usize, cs: HSpan) -> Vec<(usize, usize)> {
     let subject = run_expr(p, h, ui, ax, r, subj);
-    let (mut completions, mut repeated, mut terminal, mut handled, mut i) = (Vec::new(), 0, Vec::new(), Vec::new(), 0);
-    while({ i < cs.len and { not(ax.failed) } }) {
-        let c = h.ids[cs.start + i]; let cl = h.cl[c];
-        let (mut op_d, mut op_names) = (NONE, Vec::new());
+    let (mut completions, mut repeated, mut terminal, mut handled) = (Vec::new(), 0, Vec::new(), Vec::new());
+    for_n(cs.len) { i => when(not(ax.failed)) {
+        let c = h.ids[cs.start + i]; let (cl, mut op_d, mut op_names) = (h.cl[c], NONE, Vec::new());
         when(cl.pats.len == 1) { match(h.pt[h.ids[cl.pats.start]]) {
             HPat::Ctor(d, _, sp, _) => when(d != HNONE and { is_op_decl(ax, d) }) { op_d = d; let subs = pat_subs(h, sp); for_n(subs.len()) { j => pat_binders(h, subs[j], &mut op_names) } },
             HPat::Const(d, _) => when(d != HNONE and { is_op_decl(ax, d) }) { op_d = d }, _ => ()
@@ -424,16 +380,15 @@ fn run_handle(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, subj: usize
             let alts = run_stmts_r(p, h, ui, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len);
             if(ax.back.contains(&op_d)) { when(not(ax.lower)) { for_n(alts.len()) { j => let (v, n) = alts[j]; when(n + escapes(p, h, ui, ax, r.depth, v) > 0) { repeated = 2 } } } }
             else { push_shifted(&mut terminal, &alts, 0) }
-        } else { Vec::push(&mut completions, c) };
-        i = i + 1
-    };
+        } else { Vec::push(&mut completions, c) }
+    } };
     let (mut done, mut most) = (Vec::new(), 0);
     for_n(subject.len()) { j =>
         let (v0, n) = subject[j];
         let v = if(is_gone(ax, v0) and { let tg = ax.vals[v0].tag; handled.contains(&tg) }) { 0 } else { v0 };
         when(n > most) { most = n };
         if(is_gone(ax, v) or { completions.len() == 0 }) { Vec::push(&mut done, (v, n)) }
-        else { let found = apply_clauses(p, h, ui, ax, r, &completions, &Vec::from_array([v])); push_shifted(&mut done, &found, n) }
+        else { push_shifted(&mut done, &apply_clauses(p, h, ui, ax, r, &completions, &Vec::from_array([v])), n) }
     };
     push_shifted(&mut done, &terminal, if(ax.lower) { 0 } else { most });
     let mut out = Vec::with_capacity(done.len()); push_shifted(&mut out, &done, repeated);
@@ -443,7 +398,7 @@ fn run_handle(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, subj: usize
 fn handed_on(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, args: &Vec<usize>, brs: &Vec<usize>, how: i64, to: usize) -> Vec<(usize, usize)> {
     let (rows, ns, mut out) = run_list(p, h, ui, ax, r, args, brs);
     for_n(rows.len()) { ri =>
-        let mut k = ns[ri]; let row = &rows[ri]; for_n(row.len()) { j => k = k + escapes(p, h, ui, ax, r.depth, row[j]) };
+        let (mut k, row) = (ns[ri], &rows[ri]); for_n(row.len()) { j => k = k + escapes(p, h, ui, ax, r.depth, row[j]) };
         when(how != 1) { Vec::push(&mut out, (0, k)) };
         when(how != 0) { let g = gone(ax, to); Vec::push(&mut out, (g, k)) }
     };
@@ -452,11 +407,9 @@ fn handed_on(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, args: &Vec<u
 
 fn run_call_site(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, e: usize, d: usize, callee: usize, is_pure: Bool) -> Vec<(usize, usize)> {
     tick(ax); when(ax.failed) { return(Vec::new(), @run_call_site) };
-    let sure = ax.lower and { r.bi == ax.sure_body } and { HashMap::contains_key(&ax.sure, &e) };
-    let (args, brs) = collect_u_args(p, h, ui, h.bodies[r.bi].file, e, true);
+    let (sure, (args, brs)) = (ax.lower and { r.bi == ax.sure_body } and { HashMap::contains_key(&ax.sure, &e) }, collect_u_args(p, h, ui, h.bodies[r.bi].file, e, true));
     let mut alts = run_dispatch(p, h, ui, ax, r, d, callee, is_pure, &args, &brs, sure);
-    when(sure) { for_n(alts.len()) { i => let (v, n) = alts[i]; when(is_gone(ax, v)) { alts[i] = (0, n) } } };
-    alts
+    when(sure) { for_n(alts.len()) { i => let (v, n) = alts[i]; when(is_gone(ax, v)) { alts[i] = (0, n) } } }; alts
 }
 
 fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, d: usize, callee: usize, is_pure: Bool, args: &Vec<usize>, brs: &Vec<usize>, sure: Bool) -> Vec<(usize, usize)> {
@@ -469,23 +422,20 @@ fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, d: usize,
             if(ax.back.contains(&d) and { ax.exact.contains(&d) }) { handed_on(p, h, ui, ax, r, args, brs, 0, 0) }
             else { handed_on(p, h, ui, ax, r, args, brs, if(ax.back.contains(&d)) { 2 } else { 1 }, OP_BASE + d) }
         } else {
-            let (rows, ns, _) = run_list(p, h, ui, ax, r, args, brs); let mut worst = 0;
+            let ((rows, ns, _), mut worst) = (run_list(p, h, ui, ax, r, args, brs), 0);
             for_n(rows.len()) { ri => let found = unfollowed(p, h, ui, ax, r.depth, &rows[ri], false); for_n(found.len()) { j => when(ns[ri] + found[j].1 > worst) { worst = ns[ri] + found[j].1 } } };
             one(0, worst)
         }
     } else if(ax.lower and { is_pure or { d != NONE and { HashMap::contains_key(&ax.quiet, &d) } and { not(HashMap::contains_key(&ui.body_of, &d)) } and { not(HashMap::contains_key(&ui.method_has, &d)) } } }) {
         handed_on(p, h, ui, ax, r, args, brs, 0, 0)
     } else {
-        let found = if(callee != HNONE) { run_expr(p, h, ui, ax, r, callee) }
-            else if(d != NONE) { run_global_val(p, h, ui, ax, r.depth, r.act, d) } else { one(0, 0) };
-        let (mut out, mut i) = (Vec::new(), 0);
-        while({ i < found.len() and { not(ax.failed) } }) {
+        let found = if(callee != HNONE) { run_expr(p, h, ui, ax, r, callee) } else if(d != NONE) { run_global_val(p, h, ui, ax, r.depth, r.act, d) } else { one(0, 0) };
+        let mut out = Vec::new();
+        for_n(found.len()) { i => when(not(ax.failed)) {
             let (fv, n) = found[i];
             if(is_gone(ax, fv)) { Vec::push(&mut out, (fv, n)) } else {
-                let (rows, ns, left) = run_list(p, h, ui, ax, r, args, brs);
-                push_shifted(&mut out, &left, n);
-                let mut ri = 0;
-                while({ ri < rows.len() and { not(ax.failed) } }) {
+                let (rows, ns, left) = run_list(p, h, ui, ax, r, args, brs); push_shifted(&mut out, &left, n);
+                for_n(rows.len()) { ri => when(not(ax.failed)) {
                     let (m, row) = (ns[ri], &rows[ri]);
                     let any = any_of(row.len()) { q => holds_tracked(h, ax, row[q], 0) };
                     let mut given = 0; when(ax.handed) { for_n(row.len()) { q => given = given + tracked_in(ax, row[q]) } };
@@ -496,67 +446,57 @@ fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, d: usize,
                         let found2 = call_value(p, h, ui, ax, r.depth, fv, &rows[ri], r.act);
                         if(ax.failed) { ax.failed = false; ax.fuel = fuel - budget; Vec::push(&mut out, (0, n + m)) }
                         else { ax.fuel = fuel - (budget - ax.fuel); push_shifted(&mut out, &found2, n + m) }
-                    } else { let found2 = call_value(p, h, ui, ax, r.depth, fv, &rows[ri], r.act); push_shifted(&mut out, &found2, n + m) };
-                    ri = ri + 1
-                }
-            };
-            i = i + 1
-        };
+                    } else { let found2 = call_value(p, h, ui, ax, r.depth, fv, &rows[ri], r.act); push_shifted(&mut out, &found2, n + m) }
+                } }
+            }
+        } };
         cap(p, h, ui, ax, r.depth, out)
     }
 }
 
+fn settle_cont(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, alts: &Vec<(usize, usize)>, leaves: Bool, env_next: usize, start: usize, len: usize) -> Vec<(usize, usize)> {
+    let ((on, first, left), mut out) = (settle(p, h, ui, ax, r.depth, alts, leaves), Vec::new());
+    when(on) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, with_env(r, env_next), start, len), first) };
+    push_shifted(&mut out, &left, 0); out
+}
+
 fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, start: usize, len: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    if(ax.failed) { () }
-    else if(len == 0) {
-        let (a, v) = (ax.vl.len(), ax.vals.len());
-        Vec::push(&mut ax.vals, AV { k: ValKind::Data, tag: 0, a: a, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: false });
-        Vec::push(&mut out, (v, 0))
-    } else {
-        match(h.st[h.ids[start]]) {
-            HStmt::Expr(ex, _) =>
-                if(len == 1) { out = run_expr(p, h, ui, ax, r, ex) } else {
-                    let (on, first, left) = settle(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, ex), false);
-                    when(on) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, r, start + 1, len - 1), first) };
-                    push_shifted(&mut out, &left, 0)
-                },
-            HStmt::Let(pat, _, init_e, is_mut) =>
-                let found = if(init_e != HNONE) { run_expr(p, h, ui, ax, r, init_e) } else { one(0, 0) };
-                if(is_mut) {
-                    let (on, first, left) = settle(p, h, ui, ax, r.depth, &found, true);
-                    when(on) { let env2 = bind(ax, r.env, let_mut_local(h, pat), 0); push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, with_env(r, env2), start + 1, len - 1), first) };
-                    push_shifted(&mut out, &left, 0)
-                } else {
-                    let mut i = 0;
-                    while({ i < found.len() and { not(ax.failed) } }) {
-                        let (v, n) = found[i];
-                        if(is_gone(ax, v)) { Vec::push(&mut out, (v, n)) } else {
-                            let mut binds = Vec::new(); fit(p, h, ui, ax, pat, v, &mut binds);
-                            let (env2, taken) = (bind_pairs(ax, r.env, &binds), taken_apart(ax, h, pat, v));
-                            push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, with_env(r, env2), start + 1, len - 1), n + taken)
-                        };
-                        i = i + 1
-                    };
-                    out = cap(p, h, ui, ax, r.depth, replace(&mut out, Vec::new()))
-                },
-            HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
-                let found = if(op_tok != HNONE) { run_dispatch(p, h, ui, ax, r, if(op_decl == HNONE) { NONE } else { op_decl }, HNONE, false, &Vec::from_array([lhs, rhs]), &Vec::new(), false) }
-                    else { run_expr(p, h, ui, ax, r, rhs) };
-                let (on, first, left) = settle(p, h, ui, ax, r.depth, &found, true);
-                when(on) {
-                    let (on2, inside, left2) = match(h.ex[lhs]) { HExpr::Deref(di, _) => settle(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, di), true), _ => (true, 0, Vec::new()) };
-                    when(on2) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, r, start + 1, len - 1), first + inside) };
-                    push_shifted(&mut out, &left2, first)
-                };
-                push_shifted(&mut out, &left, 0),
-            HStmt::Defer(ex) =>
-                let mut ns = Vec::new(); push_escaped(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, ex), &mut ns);
-                push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, r, start + 1, len - 1), fold(ax, &ns)),
-            HStmt::ItemFn(_) => out = run_stmts_r(p, h, ui, ax, r, start + 1, len - 1)
-        }
-    };
-    out
+    when(ax.failed) { return(Vec::new(), @run_stmts_r) };
+    when(len == 0) { return(one(data(ax, 0, &Vec::new()), 0), @run_stmts_r) };
+    match(h.st[h.ids[start]]) {
+        HStmt::Expr(ex, _) =>
+            let a = run_expr(p, h, ui, ax, r, ex);
+            if(len == 1) { a } else { settle_cont(p, h, ui, ax, r, &a, false, r.env, start + 1, len - 1) },
+        HStmt::Let(pat, _, init_e, is_mut) =>
+            let found = if(init_e != HNONE) { run_expr(p, h, ui, ax, r, init_e) } else { one(0, 0) };
+            if(is_mut) { let env2 = bind(ax, r.env, let_mut_local(h, pat), 0); settle_cont(p, h, ui, ax, r, &found, true, env2, start + 1, len - 1) }
+            else {
+                let mut out = Vec::new();
+                for_n(found.len()) { i => when(not(ax.failed)) {
+                    let (v, n) = found[i];
+                    if(is_gone(ax, v)) { Vec::push(&mut out, (v, n)) } else {
+                        let mut binds = Vec::new(); fit(p, h, ui, ax, pat, v, &mut binds);
+                        let (env2, taken) = (bind_pairs(ax, r.env, &binds), taken_apart(ax, h, pat, v));
+                        push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, with_env(r, env2), start + 1, len - 1), n + taken)
+                    }
+                } };
+                cap(p, h, ui, ax, r.depth, out)
+            },
+        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
+            let found = if(op_tok != HNONE) { run_dispatch(p, h, ui, ax, r, if(op_decl == HNONE) { NONE } else { op_decl }, HNONE, false, &Vec::from_array([lhs, rhs]), &Vec::new(), false) }
+                else { run_expr(p, h, ui, ax, r, rhs) };
+            let ((on, first, left), mut out) = (settle(p, h, ui, ax, r.depth, &found, true), Vec::new());
+            when(on) {
+                let (on2, inside, left2) = match(h.ex[lhs]) { HExpr::Deref(di, _) => settle(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, di), true), _ => (true, 0, Vec::new()) };
+                when(on2) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, r, start + 1, len - 1), first + inside) };
+                push_shifted(&mut out, &left2, first)
+            };
+            push_shifted(&mut out, &left, 0); out,
+        HStmt::Defer(ex) =>
+            let (mut ns, mut out) = (Vec::new(), Vec::new()); push_escaped(p, h, ui, ax, r.depth, &run_expr(p, h, ui, ax, r, ex), &mut ns);
+            push_shifted(&mut out, &run_stmts_r(p, h, ui, ax, r, start + 1, len - 1), fold(ax, &ns)); out,
+        HStmt::ItemFn(_) => run_stmts_r(p, h, ui, ax, r, start + 1, len - 1)
+    }
 }
 
 // ---------------------------------------------------------------- used first
@@ -564,7 +504,6 @@ fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, r: Run, start: usi
 fn quiet_decl(h: &Hir, ui: &UInfo, ax: &Ax, d: usize) -> Bool {
     d != HNONE and { d != NONE } and { ctor_of(h, ui, ax, d) != NONE or { HashMap::contains_key(&ax.quiet, &d) and { not(HashMap::contains_key(&ui.body_of, &d)) } } }
 }
-
 fn still(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, e: usize) -> Bool {
     match(view_ex(p, h, ui, file, e)) {
         ExShape::Lit => true, ExShape::Local(_) => true, ExShape::Global(_) => true, ExShape::Label(_) => true,
@@ -575,7 +514,6 @@ fn still(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, e: usize) -> Bo
         _ => false
     }
 }
-
 fn is_name(h: &Hir, x: usize, e: usize) -> Bool { match(h.ex[e]) { HExpr::Local(v) => v == x, _ => false } }
 
 fn first_use(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, x: usize, e: usize) -> i64 {
@@ -583,16 +521,13 @@ fn first_use(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, x: usize, e
         ExShape::Wrap(inner, is_op1) => if(is_op1) { first_parts(p, h, ui, ax, file, x, false, &Vec::from_array([inner])) } else { first_use(p, h, ui, ax, file, x, inner) },
         ExShape::Tuple(sp) => first_parts(p, h, ui, ax, file, x, true, &slice_ids(h, sp)),
         ExShape::Call(d, callee, _) =>
-            let (args, brs) = collect_u_args(p, h, ui, file, e, true);
-            let mut es = Vec::with_capacity(args.len() + 1);
+            let ((args, brs), mut es) = (collect_u_args(p, h, ui, file, e, true), Vec::new());
             when(callee != HNONE) { Vec::push(&mut es, callee) };
             for_n(args.len()) { i => when(brs[i] == 0) { Vec::push(&mut es, args[i]) } };
             first_parts(p, h, ui, ax, file, x, quiet_decl(h, ui, ax, d), &es),
         ExShape::Field(base, _, tidx) => if(tidx != HNONE) { if(is_name(h, x, base)) { 1 } else { first_use(p, h, ui, ax, file, x, base) } } else { 0 },
         ExShape::Deref(inner) => if(is_name(h, x, inner)) { 0 } else { first_use(p, h, ui, ax, file, x, inner) },
-        ExShape::Handle(_, _) => 2,
-        ExShape::Scope(_, lbl) => if(lbl != HNONE) { 2 } else { 0 },
-        _ => 0
+        ExShape::Handle(_, _) => 2, ExShape::Scope(_, lbl) => if(lbl != HNONE) { 2 } else { 0 }, _ => 0
     }
 }
 
@@ -610,35 +545,32 @@ fn first_parts(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, x: usize,
     if(pending) { 1 } else if(builds) { 0 } else { 2 }
 }
 
+fn check_first_ex(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, file: usize, x: usize, ex: usize) -> Option<Bool> {
+    if(is_name(h, x, ex)) { Some(true) } else { let r = first_use(p, h, ui, ax, file, x, ex); some_if(r != 0, r == 1) }
+}
+
 pub fn used_first(p: &Program, h: &Hir, ui: &UInfo, ax: &Ax, bi: usize, x: usize, start: usize, len: usize) -> Bool {
     let file = h.bodies[bi].file;
-    for_n(len) { i =>
-        match(h.st[h.ids[start + i]]) {
-            HStmt::Defer(_) => return(false, @used_first),
-            HStmt::ItemFn(_) => (),
-            HStmt::Expr(ex, _) =>
-                when(i + 1 == len) { return(is_name(h, x, ex) or { first_use(p, h, ui, ax, file, x, ex) == 1 }, @used_first) };
-                let r = first_use(p, h, ui, ax, file, x, ex); when(r != 0) { return(r == 1, @used_first) },
-            HStmt::Let(pat, _, init_e, is_mut) =>
-                when(init_e != HNONE) { when(is_name(h, x, init_e)) { return(true, @used_first) }; let r = first_use(p, h, ui, ax, file, x, init_e); when(r != 0) { return(r == 1, @used_first) } };
-                if(is_mut) { when(let_mut_local(h, pat) == x) { return(false, @used_first) } }
-                else { let mut b = Vec::new(); pat_binders(h, pat, &mut b); when(b.contains(&x)) { return(false, @used_first) } },
-            HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
-                if(op_tok != HNONE) { let r = first_parts(p, h, ui, ax, file, x, quiet_decl(h, ui, ax, op_decl), &Vec::from_array([lhs, rhs])); when(r != 0) { return(r == 1, @used_first) } }
-                else { when(is_name(h, x, rhs)) { return(true, @used_first) }; let r = first_use(p, h, ui, ax, file, x, rhs); when(r != 0) { return(r == 1, @used_first) } }
-        }
-    };
+    for_n(len) { i => match(h.st[h.ids[start + i]]) {
+        HStmt::Defer(_) => return(false, @used_first), HStmt::ItemFn(_) => (),
+        HStmt::Expr(ex, _) =>
+            when(i + 1 == len) { return(is_name(h, x, ex) or { first_use(p, h, ui, ax, file, x, ex) == 1 }, @used_first) };
+            let r = first_use(p, h, ui, ax, file, x, ex); when(r != 0) { return(r == 1, @used_first) },
+        HStmt::Let(pat, _, init_e, is_mut) =>
+            when(init_e != HNONE) { when(check_first_ex(p, h, ui, ax, file, x, init_e)) { res => return(res, @used_first) } };
+            if(is_mut) { when(let_mut_local(h, pat) == x) { return(false, @used_first) } }
+            else { let mut b = Vec::new(); pat_binders(h, pat, &mut b); when(b.contains(&x)) { return(false, @used_first) } },
+        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
+            if(op_tok != HNONE) { let r = first_parts(p, h, ui, ax, file, x, quiet_decl(h, ui, ax, op_decl), &Vec::from_array([lhs, rhs])); when(r != 0) { return(r == 1, @used_first) } }
+            else { when(check_first_ex(p, h, ui, ax, file, x, rhs)) { res => return(res, @used_first) } }
+    } };
     false
 }
 
 pub fn path_uses(p: &Program, h: &Hir, ui: &UInfo, ax: &mut Ax, bi: usize, x: usize, start: usize, len: usize, lower: Bool) -> Option<usize> {
-    ax.vals = Vec::from_array([
-        AV { k: ValKind::Unknown, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: false },
-        AV { k: ValKind::Tracked, tag: 0, a: 0, n: 0, body: 0, e: 0, env: NONE, act: NONE, has_tracked: true }
-    ]);
+    ax.vals = Vec::new(); mk_tag(ax, ValKind::Unknown, 0); mk_tag(ax, ValKind::Tracked, 0);
     ax.vl = Vec::new(); ax.cells = Vec::new(); ax.fuel = 400000; ax.failed = false; ax.lower = lower;
-    let env = bind(ax, NONE, x, 1);
-    let mut ns = Vec::new();
+    let (env, mut ns) = (bind(ax, NONE, x, 1), Vec::new());
     push_escaped(p, h, ui, ax, 14, &run_stmts_r(p, h, ui, ax, Run { depth: 14, bi: bi, env: env, act: NONE }, start, len), &mut ns);
     if(ax.failed) { None } else { Some(fold(ax, &ns)) }
 }

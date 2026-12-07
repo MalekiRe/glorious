@@ -2,38 +2,21 @@
 // format for Core IR inspection and bit-for-bit identity verification.
 
 use std::vec::{Vec};
-use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause};
+use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, tm_next};
 
 struct Writer { body: String, lays: String, nlays: usize, at: Vec<usize> }
-
 const NO: usize = 1000000000000;
 
 fn push_hex(out: &mut String, t: &String) {
     let (digits, bs) = ("0123456789abcdef".as_bytes(), t.as_bytes());
     out.push('x');
-    for_n(bs.len()) { k =>
-        let b = int(bs[k]) as usize;
-        out.push(char(int(digits[b / 16])) else { '?' });
-        out.push(char(int(digits[b % 16])) else { '?' })
-    }
+    for_n(bs.len()) { k => let b = int(bs[k]) as usize; out.push(char(int(digits[b / 16])) else { '?' }); out.push(char(int(digits[b % 16])) else { '?' }) }
 }
-
 fn flag_str(b: Bool) -> &'static str { if(b) { " 1" } else { " 0" } }
-
-fn push_atom(out: &mut String, a: Atom) {
-    match(a) { Atom::Var(i) => push_parts(out, (" v", i)), Atom::Int(n) => push_parts(out, (" #", n)) }
-}
-fn push_atoms(out: &mut String, p: &Program, a: Span) {
-    push_parts(out, (" ", a.len)); for_n(a.len) { k => push_atom(out, p.atoms[a.start + k]) }
-}
-fn push_nums(out: &mut String, p: &Program, a: Span) {
-    push_parts(out, (" ", a.len)); for_n(a.len) { k => push_parts(out, (" ", p.nums[a.start + k])) }
-}
-fn push_ops(out: &mut String, p: &Program, a: Span) {
-    push_parts(out, (" ", a.len));
-    for_n(a.len) { k => let (o, f) = p.pairs[a.start + k]; push_parts(out, (" ", o, " ", f)) }
-}
-
+fn push_atom(out: &mut String, a: Atom) { match(a) { Atom::Var(i) => push_parts(out, (" v", i)), Atom::Int(n) => push_parts(out, (" #", n)) } }
+fn push_atoms(out: &mut String, p: &Program, a: Span) { push_parts(out, (" ", a.len)); for_n(a.len) { k => push_atom(out, p.atoms[a.start + k]) } }
+fn push_nums(out: &mut String, p: &Program, a: Span) { push_parts(out, (" ", a.len)); for_n(a.len) { k => push_parts(out, (" ", p.nums[a.start + k])) } }
+fn push_ops(out: &mut String, p: &Program, a: Span) { push_parts(out, (" ", a.len)); for_n(a.len) { k => let (o, f) = p.pairs[a.start + k]; push_parts(out, (" ", o, " ", f)) } }
 fn push_lay_fields(out: &mut String, w: &mut Writer, p: &Program, fs: Span) {
     push_parts(out, (" ", fs.len));
     for_n(fs.len) { k => let (o, l) = p.lay_fields[fs.start + k]; let r = lay_ref(w, p, l); push_parts(out, (" ", o, " ", r)) }
@@ -49,130 +32,114 @@ fn lay_ref(w: &mut Writer, p: &Program, l: usize) -> usize {
             Lay::Tagged(cs) =>
                 push_parts(&mut s, ("tagged ", cs.len));
                 for_n(cs.len) { k => let (tag, fs) = p.lay_ctors[cs.start + k]; push_parts(&mut s, (" ", tag)); push_lay_fields(&mut s, w, p, fs) },
-            Lay::Addr => s.push_str("addr"),
-            Lay::Pointer => s.push_str("pointer"),
             Lay::Boxed(k) => s.push_str("boxed "); push_hex(&mut s, &p.texts[k]),
-            Lay::Callable => s.push_str("callable"),
-            Lay::Held => s.push_str("held"),
-            Lay::Nothing => s.push_str("nothing")
+            Lay::Addr => s.push_str("addr"), Lay::Pointer => s.push_str("pointer"),
+            Lay::Callable => s.push_str("callable"), Lay::Held => s.push_str("held"), Lay::Nothing => s.push_str("nothing")
         };
         push_parts(&mut w.lays, (&s, "\n"));
         let id = w.nlays; w.nlays = id + 1; w.at[l] = id; id
     }
 }
 
-fn int_op_text(o: IntOp) -> &'static str {
-    match(o) {
-        IntOp::Add => "add", IntOp::Sub => "sub", IntOp::Mul => "mul", IntOp::Div => "div", IntOp::Rem => "rem", IntOp::Lt => "lt",
-        IntOp::Eq => "eq", IntOp::And => "and", IntOp::Or => "or", IntOp::Xor => "xor", IntOp::Shl => "shl", IntOp::Shr => "shr",
-        IntOp::Below => "below", IntOp::Wadd => "wadd", IntOp::Wmul => "wmul"
-    }
-}
-
 fn push_prim(out: &mut String, q: Prim) {
     match(q) {
-        Prim::Int(o, w) => push_parts(out, (" int ", int_op_text(o), " ", w)),
+        Prim::Int(o, w) =>
+            let s = match(o) {
+                IntOp::Add => "add", IntOp::Sub => "sub", IntOp::Mul => "mul", IntOp::Div => "div", IntOp::Rem => "rem",
+                IntOp::Lt => "lt", IntOp::Eq => "eq", IntOp::And => "and", IntOp::Or => "or", IntOp::Xor => "xor",
+                IntOp::Shl => "shl", IntOp::Shr => "shr", IntOp::Below => "below", IntOp::Wadd => "wadd", IntOp::Wmul => "wmul"
+            };
+            push_parts(out, (" int ", s, " ", w)),
         Prim::Conv(a, b) => push_parts(out, (" conv ", a, " ", b)),
         Prim::FloatAs(kd, a, b) => push_parts(out, (" floatAs ", kd as i128, " ", a, " ", b)),
         Prim::Cast(b, into) => push_parts(out, (" cast ", b, flag_str(into))),
         Prim::Fixed(o) => push_parts(out, (" fixed ", o)),
-        Prim::F64Add => out.push_str(" f64Add"), Prim::F64Sub => out.push_str(" f64Sub"), Prim::F64Mul => out.push_str(" f64Mul"),
-        Prim::F64Div => out.push_str(" f64Div"), Prim::F64Lt => out.push_str(" f64Lt"), Prim::F64Eq => out.push_str(" f64Eq"),
-        Prim::F64OfInt => out.push_str(" f64OfInt"), Prim::F64ToInt => out.push_str(" f64ToInt"), Prim::F64Narrow => out.push_str(" f64Narrow"),
-        Prim::F64Widen => out.push_str(" f64Widen"), Prim::F64OfDecimal => out.push_str(" f64OfDecimal"), Prim::F64Digits => out.push_str(" f64Digits"),
-        Prim::F64Exp10 => out.push_str(" f64Exp10"), Prim::F64Sqrt => out.push_str(" f64Sqrt"), Prim::F64Round => out.push_str(" f64Round")
+        _ => out.push_str(match(q) {
+            Prim::F64Add => " f64Add", Prim::F64Sub => " f64Sub", Prim::F64Mul => " f64Mul", Prim::F64Div => " f64Div",
+            Prim::F64Lt => " f64Lt", Prim::F64Eq => " f64Eq", Prim::F64OfInt => " f64OfInt", Prim::F64ToInt => " f64ToInt",
+            Prim::F64Narrow => " f64Narrow", Prim::F64Widen => " f64Widen", Prim::F64OfDecimal => " f64OfDecimal",
+            Prim::F64Digits => " f64Digits", Prim::F64Exp10 => " f64Exp10", Prim::F64Sqrt => " f64Sqrt", _ => " f64Round"
+        })
     }
 }
-
 fn push_rhs(out: &mut String, p: &Program, r: Rhs) {
     match(r) {
-        Rhs::Atom(a) => out.push_str(" atom"); push_atom(out, a),
+        Rhs::Atom(a) => push_a1(out, " atom", a),
         Rhs::Prim(q, a) => out.push_str(" prim"); push_prim(out, q); push_atoms(out, p, a),
         Rhs::Construct(t, a) => push_parts(out, (" con ", t)); push_atoms(out, p, a),
         Rhs::Place(v, a) => push_parts(out, (" place ", v)); push_nums(out, p, a),
         Rhs::Closure(g, a) => push_parts(out, (" clo ", g)); push_atoms(out, p, a)
     }
 }
-
+fn push_mem_l(w: &mut Writer, p: &Program, tag: &str, l: usize) { let r = lay_ref(w, p, l); push_parts(&mut w.body, (tag, r)) }
 fn push_mem(w: &mut Writer, p: &Program, o: MemOp) {
     match(o) {
-        MemOp::Load => w.body.push_str(" load"), MemOp::Store => w.body.push_str(" store"), MemOp::Swap => w.body.push_str(" swap"), MemOp::Tag => w.body.push_str(" tag"),
-        MemOp::Focus => w.body.push_str(" focus"), MemOp::Alloc => w.body.push_str(" alloc"), MemOp::Free => w.body.push_str(" free"), MemOp::Offset => w.body.push_str(" offset"),
-        MemOp::Realloc => w.body.push_str(" realloc"), MemOp::ReadBits => w.body.push_str(" readBits"), MemOp::WriteBits => w.body.push_str(" writeBits"),
-        MemOp::Copy => w.body.push_str(" copy"), MemOp::SizeOf => w.body.push_str(" sizeOf"), MemOp::AlignOf => w.body.push_str(" alignOf"), MemOp::Deref => w.body.push_str(" deref"),
-        MemOp::StaticAt => w.body.push_str(" staticAt"), MemOp::AddressOf => w.body.push_str(" addressOf"),
-        MemOp::AllocUnset => w.body.push_str(" allocUnset"), MemOp::ReallocUnset => w.body.push_str(" reallocUnset"), MemOp::Differ => w.body.push_str(" differ"),
-        MemOp::LoadL(l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" loadL ", r)),
-        MemOp::StoreL(l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" storeL ", r)),
-        MemOp::SwapL(l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" swapL ", r)),
-        MemOp::TagL(l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" tagL ", r)),
-        MemOp::FocusL(l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" focusL ", r)),
-        MemOp::Atomic(k) => push_parts(&mut w.body, (" atomic ", k)),
-        MemOp::AtomicL(k, l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" atomicL ", k, " ", r))
+        MemOp::LoadL(l) => push_mem_l(w, p, " loadL ", l), MemOp::StoreL(l) => push_mem_l(w, p, " storeL ", l),
+        MemOp::SwapL(l) => push_mem_l(w, p, " swapL ", l), MemOp::TagL(l) => push_mem_l(w, p, " tagL ", l),
+        MemOp::FocusL(l) => push_mem_l(w, p, " focusL ", l), MemOp::Atomic(k) => push_parts(&mut w.body, (" atomic ", k)),
+        MemOp::AtomicL(k, l) => let r = lay_ref(w, p, l); push_parts(&mut w.body, (" atomicL ", k, " ", r)),
+        _ => w.body.push_str(match(o) {
+            MemOp::Load => " load", MemOp::Store => " store", MemOp::Swap => " swap", MemOp::Tag => " tag",
+            MemOp::Focus => " focus", MemOp::Alloc => " alloc", MemOp::Free => " free", MemOp::Offset => " offset",
+            MemOp::Realloc => " realloc", MemOp::ReadBits => " readBits", MemOp::WriteBits => " writeBits",
+            MemOp::Copy => " copy", MemOp::SizeOf => " sizeOf", MemOp::AlignOf => " alignOf", MemOp::Deref => " deref",
+            MemOp::StaticAt => " staticAt", MemOp::AddressOf => " addressOf", MemOp::AllocUnset => " allocUnset",
+            MemOp::ReallocUnset => " reallocUnset", _ => " differ"
+        })
     }
 }
-
 fn push_pat(out: &mut String, p: &Program, q: usize) {
     match(p.pats[q]) {
-        Pat::Wild => out.push_str(" _"),
-        Pat::Bind => out.push_str(" b"),
-        Pat::Int(n) => push_parts(out, (" n ", n)),
+        Pat::Wild => out.push_str(" _"), Pat::Bind => out.push_str(" b"), Pat::Int(n) => push_parts(out, (" n ", n)),
         Pat::Ctor(t, ps) => push_parts(out, (" c ", t, " ", ps.len)); for_n(ps.len) { k => push_pat(out, p, p.nums[ps.start + k]) }
     }
 }
-
 fn write_laid_body(w: &mut Writer, p: &Program, l: Laid) { let r = lay_ref(w, p, l.lay); push_parts(&mut w.body, (" ", l.size, " ", l.align, " ", r)) }
 fn write_laids_body(w: &mut Writer, p: &Program, a: Span) { push_parts(&mut w.body, (" ", a.len)); for_n(a.len) { k => write_laid_body(w, p, p.laids[a.start + k]) } }
+fn push_a1(out: &mut String, tag: &str, a: Atom) { out.push_str(tag); push_atom(out, a) }
+fn push_a2(out: &mut String, tag: &str, a: Atom, b: Atom) { out.push_str(tag); push_atom(out, a); push_atom(out, b) }
+fn push_h(out: &mut String, p: &Program, tag: &str, r: usize, o: Span, c: Span, th: Atom) {
+    push_parts(out, (tag, r)); push_ops(out, p, o); push_atoms(out, p, c); push_atom(out, th)
+}
+fn push_cell_l(w: &mut Writer, p: &Program, tag: &str, l: Laid, i: Atom, th: Atom) {
+    w.body.push_str(tag); write_laid_body(w, p, l); push_atom(&mut w.body, i); push_atom(&mut w.body, th)
+}
 
 fn write_clause(w: &mut Writer, p: &Program, c: Clause) {
-    push_parts(&mut w.body, c.pats.len);
-    for_n(c.pats.len) { k => push_pat(&mut w.body, p, p.nums[c.pats.start + k]) };
-    w.body.push('\n');
-    write_tm(w, p, c.body);
-    push_parts(&mut w.body, c.lays.len);
-    for_n(c.lays.len) { k => write_laid_body(w, p, p.laids[c.lays.start + k]) };
-    push_parts(&mut w.body, (" ", c.plain.len));
-    for_n(c.plain.len) { k => w.body.push_str(flag_str(p.flags[c.plain.start + k])) };
+    push_parts(&mut w.body, c.pats.len); for_n(c.pats.len) { k => push_pat(&mut w.body, p, p.nums[c.pats.start + k]) };
+    w.body.push('\n'); write_tm(w, p, c.body);
+    push_parts(&mut w.body, c.lays.len); for_n(c.lays.len) { k => write_laid_body(w, p, p.laids[c.lays.start + k]) };
+    push_parts(&mut w.body, (" ", c.plain.len)); for_n(c.plain.len) { k => w.body.push_str(flag_str(p.flags[c.plain.start + k])) };
     w.body.push('\n')
 }
 
-fn write_tm(w: &mut Writer, p: &Program, t0: usize) {
-    let mut t = t0;
+fn write_tm(w: &mut Writer, p: &Program, mut t: usize) {
     while({ t != NO }) {
-        let mut next = NO;
         match(p.tms[t]) {
-            Tm::Ret(a) => w.body.push_str("ret"); push_atom(&mut w.body, a),
-            Tm::Let(r, b) => w.body.push_str("let"); push_rhs(&mut w.body, p, r); next = b,
-            Tm::Call(f, a, b) => w.body.push_str("call"); push_atom(&mut w.body, f); push_atoms(&mut w.body, p, a); next = b,
-            Tm::Tail(f, a) => w.body.push_str("tail"); push_atom(&mut w.body, f); push_atoms(&mut w.body, p, a),
-            Tm::Handle(r, o, c, th, b) => push_parts(&mut w.body, ("handle ", r)); push_ops(&mut w.body, p, o); push_atoms(&mut w.body, p, c); push_atom(&mut w.body, th); next = b,
+            Tm::Ret(a) => push_a1(&mut w.body, "ret", a), Tm::Let(r, _) => w.body.push_str("let"); push_rhs(&mut w.body, p, r),
+            Tm::Call(f, a, _) => push_a1(&mut w.body, "call", f); push_atoms(&mut w.body, p, a),
+            Tm::Tail(f, a) => push_a1(&mut w.body, "tail", f); push_atoms(&mut w.body, p, a),
+            Tm::Handle(r, o, c, th, _) => push_h(&mut w.body, p, "handle ", r, o, c, th),
+            Tm::HandleTail(r, o, c, th) => push_h(&mut w.body, p, "handleTail ", r, o, c, th),
             Tm::Raise(o, a) => push_parts(&mut w.body, ("raise ", o)); push_atoms(&mut w.body, p, a),
-            Tm::Perform(o, a, b) => push_parts(&mut w.body, ("perform ", o)); push_atoms(&mut w.body, p, a); next = b,
-            Tm::Label(th, b) => w.body.push_str("label"); push_atom(&mut w.body, th); next = b,
-            Tm::HandleTail(r, o, c, th) => push_parts(&mut w.body, ("handleTail ", r)); push_ops(&mut w.body, p, o); push_atoms(&mut w.body, p, c); push_atom(&mut w.body, th),
-            Tm::LabelTail(th) => w.body.push_str("labelTail"); push_atom(&mut w.body, th),
-            Tm::Guard(c, th, b) => w.body.push_str("guard"); push_atom(&mut w.body, c); push_atom(&mut w.body, th); next = b,
-            Tm::GuardTail(c, th) => w.body.push_str("guardTail"); push_atom(&mut w.body, c); push_atom(&mut w.body, th),
-            Tm::Cancel(k, b) => w.body.push_str("cancel"); push_atom(&mut w.body, k); next = b,
-            Tm::Cell(i, th, b) => w.body.push_str("cell"); push_atom(&mut w.body, i); push_atom(&mut w.body, th); next = b,
-            Tm::CellTail(i, th) => w.body.push_str("cellTail"); push_atom(&mut w.body, i); push_atom(&mut w.body, th),
-            Tm::CellL(l, i, th, b) => w.body.push_str("cellL"); write_laid_body(w, p, l); push_atom(&mut w.body, i); push_atom(&mut w.body, th); next = b,
-            Tm::CellTailL(l, i, th) => w.body.push_str("cellTailL"); write_laid_body(w, p, l); push_atom(&mut w.body, i); push_atom(&mut w.body, th),
-            Tm::Lend(u, r, th, pre, post, b) =>
+            Tm::Perform(o, a, _) => push_parts(&mut w.body, ("perform ", o)); push_atoms(&mut w.body, p, a),
+            Tm::Label(th, _) => push_a1(&mut w.body, "label", th), Tm::LabelTail(th) => push_a1(&mut w.body, "labelTail", th),
+            Tm::Guard(c, th, _) => push_a2(&mut w.body, "guard", c, th), Tm::GuardTail(c, th) => push_a2(&mut w.body, "guardTail", c, th),
+            Tm::Cancel(k, _) => push_a1(&mut w.body, "cancel", k),
+            Tm::Cell(i, th, _) => push_a2(&mut w.body, "cell", i, th), Tm::CellTail(i, th) => push_a2(&mut w.body, "cellTail", i, th),
+            Tm::CellL(l, i, th, _) => push_cell_l(w, p, "cellL", l, i, th), Tm::CellTailL(l, i, th) => push_cell_l(w, p, "cellTailL", l, i, th),
+            Tm::Lend(u, r, th, pre, post, _) =>
                 push_parts(&mut w.body, ("lend", flag_str(u))); push_atom(&mut w.body, r); push_atom(&mut w.body, th);
-                push_atoms(&mut w.body, p, pre); push_atoms(&mut w.body, p, post); next = b,
-            Tm::Mem(o, a, b) => w.body.push_str("mem"); push_mem(w, p, o); push_atoms(&mut w.body, p, a); next = b,
-            Tm::Host(id, a, b) => push_parts(&mut w.body, ("host ", id)); push_atoms(&mut w.body, p, a); next = b
+                push_atoms(&mut w.body, p, pre); push_atoms(&mut w.body, p, post),
+            Tm::Mem(o, a, _) => w.body.push_str("mem"); push_mem(w, p, o); push_atoms(&mut w.body, p, a),
+            Tm::Host(id, a, _) => push_parts(&mut w.body, ("host ", id)); push_atoms(&mut w.body, p, a)
         };
-        w.body.push('\n');
-        t = next
+        w.body.push('\n'); t = tm_next(p, t)
     }
 }
 
 fn push_texts_line(out: &mut String, head: &str, ts: &Vec<String>) {
-    push_parts(out, (head, " ", ts.len()));
-    for_n(ts.len()) { k => out.push(' '); push_hex(out, &ts[k]) };
-    out.push('\n')
+    push_parts(out, (head, " ", ts.len())); for_n(ts.len()) { k => out.push(' '); push_hex(out, &ts[k]) }; out.push('\n')
 }
 
 pub fn write(p: &Program, ctors: &Vec<String>, starts: &Vec<usize>) -> String {
@@ -187,28 +154,20 @@ pub fn write(p: &Program, ctors: &Vec<String>, starts: &Vec<usize>) -> String {
     for_n(p.sigs.len()) { k =>
         let g = p.sigs[k];
         if(g.known) {
-            w.body.push('s');
-            write_laids_body(&mut w, p, g.params);
-            write_laids_body(&mut w, p, g.caps);
-            write_laid_body(&mut w, p, g.ret);
+            w.body.push('s'); write_laids_body(&mut w, p, g.params); write_laids_body(&mut w, p, g.caps); write_laid_body(&mut w, p, g.ret);
             push_parts(&mut w.body, (flag_str(g.ret_plain), " ", g.attrs.len as i128));
             for_n(g.attrs.len) { i => w.body.push(' '); push_hex(&mut w.body, &p.texts[g.attrs.start + i]) };
             w.body.push('\n')
         } else { w.body.push_str("-\n") }
     };
-    w.body.push_str("mainLays");
-    write_laids_body(&mut w, p, p.main_lays);
+    w.body.push_str("mainLays"); write_laids_body(&mut w, p, p.main_lays);
     push_parts(&mut w.body, ("\nfns ", p.fns.len(), "\n"));
     for_n(p.fns.len()) { k => let f = p.fns[k]; push_parts(&mut w.body, (f.len, "\n")); for_n(f.len) { c => write_clause(&mut w, p, p.clauses[p.nums[f.start + c]]) } };
-    w.body.push_str("main\n");
-    write_tm(&mut w, p, p.main);
-
+    w.body.push_str("main\n"); write_tm(&mut w, p, p.main);
     let mut out = String::with_capacity(w.lays.len() + w.body.len() + 4096);
     out.push_str("core 1\n");
-    push_texts_line(&mut out, "ctors", ctors);
-    push_texts_line(&mut out, "names", &p.names);
-    push_parts(&mut out, ("starts ", starts.len()));
-    for_n(starts.len()) { k => push_parts(&mut out, (" ", starts[k])) };
+    push_texts_line(&mut out, "ctors", ctors); push_texts_line(&mut out, "names", &p.names);
+    push_parts(&mut out, ("starts ", starts.len())); for_n(starts.len()) { k => push_parts(&mut out, (" ", starts[k])) };
     push_parts(&mut out, ("\nlays ", w.nlays, "\n", &w.lays, &w.body));
     out
 }

@@ -4,33 +4,19 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::syntax::{Tree, line_col};
 
-pub const K_FN: i64 = 0;
-pub const K_CTOR: i64 = 1;
-pub const K_OP: i64 = 2;
-pub const K_CONST: i64 = 3;
-pub const K_METHOD: i64 = 4;
-pub const K_TYPE: i64 = 5;
-pub const K_EFFECT: i64 = 6;
-pub const K_TRAIT: i64 = 7;
-pub const K_MODULE: i64 = 8;
-pub const K_FIELD: i64 = 9;
-pub const K_BLOCK_FN: i64 = 10;
+pub const K_FN: i64 = 0; pub const K_CTOR: i64 = 1; pub const K_OP: i64 = 2; pub const K_CONST: i64 = 3;
+pub const K_METHOD: i64 = 4; pub const K_TYPE: i64 = 5; pub const K_EFFECT: i64 = 6; pub const K_TRAIT: i64 = 7;
+pub const K_MODULE: i64 = 8; pub const K_FIELD: i64 = 9; pub const K_BLOCK_FN: i64 = 10;
 
-pub const S_VALUE: i64 = 0;
-pub const S_TYPE: i64 = 1;
-pub const S_EFFECT: i64 = 2;
-pub const S_TRAIT: i64 = 3;
-pub const S_MODULE: i64 = 4;
-pub const S_NONE: i64 = 5;
+pub const S_VALUE: i64 = 0; pub const S_TYPE: i64 = 1; pub const S_EFFECT: i64 = 2;
+pub const S_TRAIT: i64 = 3; pub const S_MODULE: i64 = 4; pub const S_NONE: i64 = 5;
 
 pub fn space_of(k: i64) -> i64 {
     if(k == K_TYPE) { S_TYPE } else if(k == K_EFFECT) { S_EFFECT } else if(k == K_TRAIT) { S_TRAIT }
     else if(k == K_MODULE) { S_MODULE } else if(k == K_FIELD or { k == K_BLOCK_FN }) { S_NONE } else { S_VALUE }
 }
 
-pub const V_PRIV: i64 = 0;
-pub const V_PARENT: i64 = 1;
-pub const V_PUB: i64 = 2;
+pub const V_PRIV: i64 = 0; pub const V_PARENT: i64 = 1; pub const V_PUB: i64 = 2;
 pub const NO: usize = 1000000000000;
 
 pub struct File { pub path: String, pub module: Vec<String>, pub tree: Tree, pub library: Bool, pub only: Vec<String>, pub few: Bool }
@@ -55,24 +41,12 @@ pub struct Module {
 pub enum Target { Declared(usize), Binding(usize) }
 pub struct Local { pub file: usize, pub start: usize, pub end: usize, pub name: String }
 
-pub const H_NAME: i64 = 0;
-pub const H_DECLARED: i64 = 1;
-pub const H_USE: i64 = 2;
-pub const H_MEMBER: i64 = 3;
-pub const H_UNKNOWN: i64 = 4;
-
-pub const W_DECL: i64 = 0;
-pub const W_LOCAL: i64 = 1;
-pub const W_NONE: i64 = 2;
-
+pub const H_NAME: i64 = 0; pub const H_DECLARED: i64 = 1; pub const H_USE: i64 = 2; pub const H_MEMBER: i64 = 3; pub const H_UNKNOWN: i64 = 4;
+pub const W_DECL: i64 = 0; pub const W_LOCAL: i64 = 1; pub const W_NONE: i64 = 2;
 pub struct Ref { pub file: usize, pub start: usize, pub end: usize, pub what: i64, pub index: usize, pub how: i64 }
 impl Use<[0, *]> for Ref {}
 
-pub const P_LOAD: i64 = 0;
-pub const P_RESOLVE: i64 = 1;
-pub const P_ALIAS: i64 = 2;
-pub const P_CHECK: i64 = 3;
-pub const P_ELAB: i64 = 4;
+pub const P_LOAD: i64 = 0; pub const P_RESOLVE: i64 = 1; pub const P_ALIAS: i64 = 2; pub const P_CHECK: i64 = 3; pub const P_ELAB: i64 = 4;
 
 pub struct NameError {
     pub file: usize, pub start: usize, pub end: usize, pub stmt: usize, pub stmt_file: usize,
@@ -101,85 +75,55 @@ pub fn item_at(p: &Program, m: usize, i: usize) -> Item { p.modules[m].items[i] 
 pub fn each_f_kid<F, e: EffectRow>(p: &mut Program, file: usize, n: usize, f: F) / {| e}
 where F: for<'a> Fn<(&'a mut Program, usize), Output = (), Effects = {| e}>
 {
-    let last = n + p.files[file].tree.nodes[n].size;
-    let mut c = n + 1;
-    while({ c <= last }) {
-        let next = c + 1 + p.files[file].tree.nodes[c].size;
-        f(p, c);
-        c = next
-    }
+    let (last, mut c) = (n + p.files[file].tree.nodes[n].size, n + 1);
+    while({ c <= last }) { let next = c + 1 + p.files[file].tree.nodes[c].size; f(p, c); c = next }
 }
 
 pub fn new_program() -> Program {
     Program {
         files: Vec::new(), modules: Vec::new(), decls: Vec::new(), refs: Vec::new(), locals: Vec::new(),
         errors: Vec::new(), oracle: Vec::new(), bare: false, busy: Vec::new(), edges: Vec::new(), edges_set: HashMap::new(),
-        prelude_bounds: Vec::new(), prelude_ready: false,
-        by_global: HashMap::new(), calls: Vec::new(), root: NO
+        prelude_bounds: Vec::new(), prelude_ready: false, by_global: HashMap::new(), calls: Vec::new(), root: NO
     }
 }
 
 pub fn key_of(path: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(path.len()) { k => when(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) };
-    out
+    for_n(path.len()) { k => when(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
 }
-
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
     else if(path.len() == 1 and { path[0].as_str() == "%prelude" }) { String::from("the prelude") }
     else { str_cat(("module `", key_of(path).as_str(), "`")) }
 }
-
-pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool {
-    a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
-}
-pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool {
-    a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } }
-}
-pub fn copy_path(a: &Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for_n(a.len()) { k => Vec::push(&mut out, clone(&a[k])) };
-    out
-}
+pub fn same_path(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() == b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }
+pub fn is_prefix(a: &Vec<String>, b: &Vec<String>) -> Bool { a.len() <= b.len() and { all_of(a.len()) { k => a[k].as_str() == b[k].as_str() } } }
+pub fn copy_path(a: &Vec<String>) -> Vec<String> { map_n(a.len()) { k => clone(&a[k]) } }
 pub fn is_prelude_path(a: &Vec<String>) -> Bool { a.len() > 0 and { a[0].as_str() == "%prelude" } }
-pub fn is_library_path(a: &Vec<String>) -> Bool {
-    a.len() > 0 and { let h = a[0].as_str(); h == "std" or { h == "core" } or { h == "alloc" } }
-}
-
+pub fn is_library_path(a: &Vec<String>) -> Bool { a.len() > 0 and { let h = a[0].as_str(); h == "std" or { h == "core" } or { h == "alloc" } } }
 pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) { line_col(p.files[file].tree.text.as_str(), at) }
 
 pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
-    when(e.stmt != NO) {
-        let (line, col) = place_of(p, e.stmt_file, e.stmt);
-        push_parts(&mut out, (line, ":", col, ": "))
-    };
-    push_parts(&mut out, (e.within.as_str(), e.message.as_str()));
-    out
+    when(e.stmt != NO) { let (line, col) = place_of(p, e.stmt_file, e.stmt); push_parts(&mut out, (line, ":", col, ": ")) };
+    push_parts(&mut out, (e.within.as_str(), e.message.as_str())); out
 }
 
 pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
-    let mut lo = 0;
-    let mut hi = p.refs.len();
+    let (mut lo, mut hi) = (0, p.refs.len());
     while({ lo < hi }) {
-        let mid = (lo + hi) / 2;
-        let r = p.refs[mid];
+        let mid = (lo + hi) / 2; let r = p.refs[mid];
         if(r.file < file or { r.file == file and { r.start <= at } }) { lo = mid + 1 } else { hi = mid }
     };
-    if(lo == 0) { None } else {
-        let r = p.refs[lo - 1];
-        if(r.file == file and { r.start <= at } and { at < r.end }) {
-            if(r.what == W_DECL) { Some(Declared(r.index)) } else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
-        } else { None }
-    }
+    when(lo == 0) { return(None, @refers_at) };
+    let r = p.refs[lo - 1];
+    if(r.file == file and { r.start <= at } and { at < r.end }) {
+        if(r.what == W_DECL) { Some(Declared(r.index)) } else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
+    } else { None }
 }
 
 pub fn uses_of(p: &Program, t: Target) -> Vec<usize> {
     let (what, index) = match(t) { Declared(d) => (W_DECL, d), Binding(l) => (W_LOCAL, l) };
-    let mut out = Vec::new();
-    for_n(p.refs.len()) { k => let r = p.refs[k]; when(r.what == what and { r.index == index }) { Vec::push(&mut out, k) } };
-    out
+    filter_map_n(p.refs.len()) { k => let r = p.refs[k]; some_if(r.what == what and { r.index == index }, k) }
 }
-
 pub fn file_of(p: &Program, path: &str) -> Option<usize> { find_idx(p.files.len()) { k => p.files[k].path.as_str() == path } }

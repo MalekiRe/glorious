@@ -20,21 +20,17 @@ use crate::stage2::native::runtime::{declarations, decl_name};
 
 struct IrRefs { f: Vec<usize>, desc: Vec<usize>, stat: Vec<usize>, other: Vec<String> }
 fn empty_refs() -> IrRefs { IrRefs { f: Vec::new(), desc: Vec::new(), stat: Vec::new(), other: Vec::new() } }
-
 struct FnBlock {
     is_fn: Bool, id: usize, name: String, shard_key: String, comment: String,
-    proto: String, hdr_tail: String, body: String, n_lines: usize,
-    is_internal: Bool, pin0: Bool, has_prefix: Bool, refs: IrRefs
+    proto: String, hdr_tail: String, body: String, n_lines: usize, is_internal: Bool, pin0: Bool, has_prefix: Bool, refs: IrRefs
 }
 
 fn join(v: &Vec<String>, sep: &str) -> String {
-    let (mut total, sl) = (0, sep.len());
-    for_n(v.len()) { k => when(k > 0) { total = total + sl }; total = total + v[k].len() };
+    let mut total = if(v.len() > 1) { (v.len() - 1) * sep.len() } else { 0 };
+    for_n(v.len()) { k => total = total + v[k].len() };
     let mut o = String::with_capacity(total);
-    for_n(v.len()) { k => when(k > 0) { o.push_str(sep) }; o.push_str(v[k].as_str()) };
-    o
+    for_n(v.len()) { k => when(k > 0) { o.push_str(sep) }; o.push_str(v[k].as_str()) }; o
 }
-
 fn bhas(v: &Vec<Bool>, i: usize) -> Bool { get_bool(v, i) }
 fn bset(v: &mut Vec<Bool>, i: usize) { mark_bool(v, i) }
 
@@ -46,23 +42,14 @@ enum DpsState { Off, Active, Disabled }
 impl Use<[0, *]> for DpsState {}
 struct MadeTxn { extra_fns: usize, extra_globals: usize, cdecls: usize }
 impl Use<[1, 1]> for MadeTxn {}
-
 struct DeferredEnv {
-    fun: usize,
-    cap_slots: Vec<String>,
-    cap_ints: Vec<(Bool, i128)>,
-    cap_lays: Vec<Laid>,
-    cap_int_tys: Vec<usize>,
-    cap_known: Vec<(usize, usize, String)>,
-    cap_is_callable: Vec<Bool>
+    fun: usize, cap_slots: Vec<String>, cap_ints: Vec<(Bool, i128)>, cap_lays: Vec<Laid>,
+    cap_int_tys: Vec<usize>, cap_known: Vec<(usize, usize, String)>, cap_is_callable: Vec<Bool>
 }
-
 struct FnSt {
     lines: String, fresh: usize, entry: String, unwind_to: String,
-    self_fi: usize, self_slots: Vec<String>, self_lays: Span,
-    self_cap_slots: Vec<String>, self_cap_fields: Vec<(usize, Laid)>,
-    looped: Bool, statics: Vec<HandlerFrame>,
-    stack_envs: HashMap<u128, Bool>, heap_envs: HashMap<u128, Bool>, consumed_slot: Bool,
+    self_fi: usize, self_slots: Vec<String>, self_lays: Span, self_cap_slots: Vec<String>, self_cap_fields: Vec<(usize, Laid)>,
+    looped: Bool, statics: Vec<HandlerFrame>, stack_envs: HashMap<u128, Bool>, heap_envs: HashMap<u128, Bool>, consumed_slot: Bool,
     deferred_stores: HashMap<u128, Vec<(usize, String, String)>>, slot_deps: HashMap<u128, Vec<u128>>,
     deferred_envs: Vec<DeferredEnv>, slot_deferred: HashMap<u128, usize>,
     pending_allocs: HashMap<u128, (usize, usize)>, slot_vals: HashMap<u128, (String, usize)>,
@@ -70,35 +57,27 @@ struct FnSt {
     reuse: Vec<(usize, usize, String, usize)>, reusing: Bool, reuse_gone: HashMap<usize, Bool>,
     local_labels: Vec<(String, String, Laid)>, cap_labels: HashMap<u128, Vec<(usize, usize)>>
 }
-
 fn new_fn_st() -> FnSt {
     FnSt { lines: String::with_capacity(512), fresh: 0, entry: String::new(), unwind_to: String::from("unwind"),
            self_fi: NO, self_slots: Vec::new(), self_lays: empty(), self_cap_slots: Vec::new(), self_cap_fields: Vec::new(),
            looped: false, statics: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
            deferred_stores: HashMap::new(), slot_deps: HashMap::new(), deferred_envs: Vec::new(), slot_deferred: HashMap::new(),
-           pending_allocs: HashMap::new(), slot_vals: HashMap::new(),
-           patches: Vec::new(), had_tail_call: false,
+           pending_allocs: HashMap::new(), slot_vals: HashMap::new(), patches: Vec::new(), had_tail_call: false,
            reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), local_labels: Vec::new(), cap_labels: HashMap::new() }
 }
-
 pub struct St {
     f: FnSt, dps_state: DpsState, inlining: Vec<usize>, shared: usize, sym_tag: usize,
-    extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>,
-    box_by_text: Vec<usize>, raw_exports: Bool,
-    pub err: String
+    extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>, box_by_text: Vec<usize>, raw_exports: Bool, pub err: String
 }
-
 fn new_st(box_by_text: Vec<usize>) -> St {
     St { f: new_fn_st(), dps_state: DpsState::Off, inlining: Vec::new(), shared: 0, sym_tag: 0,
          extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(), box_by_text: box_by_text, raw_exports: false, err: String::new() }
 }
-
 struct Prog {
     esc: Escapes, written: BitMap2, asks_names: Bool, cold: Vec<Bool>, effects: Effects,
     direct: HashMap<usize, usize>, direct_set: Vec<Bool>, direct_takes: HashMap<usize, Span>,
     quiet: Vec<Bool>, no_unwind: Vec<Bool>, top: HashMap<usize, usize>,
-    once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, rel: Release, label_thunks: Vec<Bool>,
-    outlives: Vec<Vec<Bool>>,
+    once: Vec<Bool>, loops: Vec<Bool>, cyclic: Vec<Bool>, rel: Release, label_thunks: Vec<Bool>, outlives: Vec<Vec<Bool>>,
     int8: usize, unit: usize, nothing: usize, callable: usize, addr: usize
 }
 
@@ -205,13 +184,9 @@ fn mk_block(name: String, proto: String, hdr_tail: String, body: String) -> FnBl
 fn is_pointer(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Pointer => true, _ => false } }
 fn is_int8(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Int(n, _) => n == 8, _ => false } }
 fn wide(p: &Program, l: usize) -> Bool { match(p.lays[l]) { Lay::Int(n, sg) => 8 < n or { n == 8 and { not(sg) } }, _ => false } }
-fn int_ty(n: usize) -> &'static str {
-    if(n == 0) { "i1" } else if(n == 1) { "i8" } else if(n == 2) { "i16" } else if(n == 4) { "i32" } else if(n == 8) { "i64" } else { "i128" }
-}
+fn int_ty(n: usize) -> &'static str { if(n == 0) { "i1" } else if(n == 1) { "i8" } else if(n == 2) { "i16" } else if(n == 4) { "i32" } else if(n == 8) { "i64" } else { "i128" } }
 fn val_ty(p: &Program, l: usize) -> &'static str { if(wide(p, l)) { "i128" } else { "i64" } }
 fn pair_ty() -> &'static str { "{ptr, i64}" }
-
-// Whether a field of this layout is an address (`isAddr`).
 fn is_addr(p: &Program, l: usize) -> Bool {
     match(p.lays[l]) {
         Lay::Addr => true, Lay::Pointer => true,
@@ -219,134 +194,76 @@ fn is_addr(p: &Program, l: usize) -> Bool {
         _ => false
     }
 }
-
 fn is_zero_lay(p: &Program, l: usize) -> Bool {
-    match(p.lays[l]) {
-        Lay::Nothing => true,
-        Lay::Fields(_, fs) => all_of(fs.len) { k => is_zero_lay(p, p.lay_fields[fs.start + k].1) },
-        _ => false
-    }
+    match(p.lays[l]) { Lay::Nothing => true, Lay::Fields(_, fs) => all_of(fs.len) { k => is_zero_lay(p, p.lay_fields[fs.start + k].1) }, _ => false }
 }
-
 fn is_enum_tag_lay(p: &Program, l: usize) -> Bool {
     match(p.lays[l]) {
         Lay::Tagged(cs) => cs.len >= 2 and { cs.len <= 256 } and { all_of(cs.len) { k => let fs = p.lay_ctors[cs.start + k].1; all_of(fs.len) { j => is_zero_lay(p, p.lay_fields[fs.start + j].1) } } },
         _ => false
     }
 }
-
-// What a value of the layout is passed and given as (`scalarTy`); "" none.
 fn scalar_ty(p: &Program, l: usize) -> &'static str {
     match(p.lays[l]) {
-        Lay::Int(n, _) => int_ty(n),
-        Lay::Tagged(_) => if(is_enum_tag_lay(p, l)) { "i8" } else { "" },
-        Lay::Addr => "ptr", Lay::Pointer => "ptr", Lay::Boxed(_) => "ptr", Lay::Held => "ptr",
-        Lay::Callable => "{ptr, ptr}",
-        Lay::Fields(_, fs) =>
-            if(fs.len == 2) {
-                let ((o0, a), (o1, b)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]);
-                if(o0 == 0 and { o1 == 8 } and { is_int8(p, b) } and { is_addr(p, a) }) { pair_ty() } else { "" }
-            } else { "" },
+        Lay::Int(n, _) => int_ty(n), Lay::Tagged(_) => if(is_enum_tag_lay(p, l)) { "i8" } else { "" },
+        Lay::Addr => "ptr", Lay::Pointer => "ptr", Lay::Boxed(_) => "ptr", Lay::Held => "ptr", Lay::Callable => "{ptr, ptr}",
+        Lay::Fields(_, fs) => if(fs.len == 2) { let ((o0, a), (o1, b)) = (p.lay_fields[fs.start], p.lay_fields[fs.start + 1]); if(o0 == 0 and { o1 == 8 } and { is_int8(p, b) } and { is_addr(p, a) }) { pair_ty() } else { "" } } else { "" },
         _ => ""
     }
 }
-
-fn align_of(ty: &str) -> usize {
-    if(ty == "i1" or { ty == "i8" }) { 1 }
-    else if(ty == "i16") { 2 }
-    else if(ty == "i32") { 4 }
-    else if(ty == "i128") { 16 }
-    else { 8 }
-}
-
+fn align_of(ty: &str) -> usize { if(ty == "i1" or { ty == "i8" }) { 1 } else if(ty == "i16") { 2 } else if(ty == "i32") { 4 } else if(ty == "i128") { 16 } else { 8 } }
 fn ret_ty(p: &Program, l: Laid) -> &'static str {
     let t = scalar_ty(p, l.lay);
-    if(t.is_empty()) { "i1" }
-    else if(t == "i8") { "{i1, i8}" } else if(t == "i16") { "{i1, i16}" }
-    else if(t == "i32") { "{i1, i32}" } else if(t == "i64") { "{i1, i64}" }
-    else if(t == "i128") { "{i1, i128}" } else if(t == "ptr") { "{i1, ptr}" }
+    if(t.is_empty()) { "i1" } else if(t == "i8") { "{i1, i8}" } else if(t == "i16") { "{i1, i16}" } else if(t == "i32") { "{i1, i32}" }
+    else if(t == "i64") { "{i1, i64}" } else if(t == "i128") { "{i1, i128}" } else if(t == "ptr") { "{i1, ptr}" }
     else if(t == "{ptr, ptr}") { "{i1, {ptr, ptr}}" } else { "{i1, {ptr, i64}}" }
 }
 fn sret(p: &Program, l: Laid) -> Bool { scalar_ty(p, l.lay).is_empty() and { not(is_nothing(p, l)) } and { l.size > 0 } }
 fn arg_ty(p: &Program, l: Laid) -> &'static str { let t = scalar_ty(p, l.lay); if(t.is_empty()) { "ptr" } else { t } }
-
 fn param_decl(p: &Program, l: Laid, name: &str, attr: &str) -> String {
     let sp = if(attr.is_empty()) { "" } else { " " };
-    if(scalar_ty(p, l.lay) == pair_ty()) { ir_fmt(("ptr", sp, attr, " ", name, ".0, i64 ", name, ".1")) }
-    else { ir_fmt((arg_ty(p, l), sp, attr, " ", name)) }
+    if(scalar_ty(p, l.lay) == pair_ty()) { ir_fmt(("ptr", sp, attr, " ", name, ".0, i64 ", name, ".1")) } else { ir_fmt((arg_ty(p, l), sp, attr, " ", name)) }
 }
-
 fn join_param(s: &mut St, p: &Program, l: Laid, name: &str) {
     when(scalar_ty(p, l.lay) == pair_ty()) {
         ir(s, (name, ".h = insertvalue ", pair_ty(), " poison, ptr ", name, ".0, 0"));
         ir(s, (name, " = insertvalue ", pair_ty(), " ", name, ".h, i64 ", name, ".1, 1"))
     }
 }
-
 fn spread_arg(s: &mut St, p: &Program, l: Laid, a: String) -> String {
     if(scalar_ty(p, l.lay) != pair_ty()) { a } else {
         let pre = "{ptr, i64} ";
         if(not(a.as_str().starts_with(pre))) { fail(s, ir_fmt(("an address and a whole number passed as `", &a, "`"))); a } else {
             let v = a.as_str().slice(pre.len(), a.len());
-            let x = extract_val(s, pair_ty(), v, 0);
-            let y = extract_val(s, pair_ty(), v, 1);
+            let (x, y) = (extract_val(s, pair_ty(), v, 0), extract_val(s, pair_ty(), v, 1));
             ir_fmt(("ptr ", &x, ", i64 ", &y))
         }
     }
 }
 
-// ---------------------------------------------------------------- what the runtime reads
-
-fn desc_of(_s: &mut St, _p: &Program, _g: &Prog, l: usize) -> String { ir_fmt(("@desc", l)) }
-
 // ---------------------------------------------------------------- reading and writing slots
 
-fn at(s: &mut St, base: &str, off: usize) -> String {
-    if(off == 0) { String::from(base) } else { ir_bind(s, ("getelementptr inbounds i8, ptr ", base, ", i64 ", off)) }
-}
-fn width_of(ty: &str) -> usize {
-    if(ty == "i64") { 64 } else if(ty == "i8") { 8 } else if(ty == "i32") { 32 } else if(ty == "i128") { 128 } else if(ty == "i16") { 16 } else if(ty == "i1") { 1 } else { 0 }
-}
-
+fn desc_of(_s: &mut St, _p: &Program, _g: &Prog, l: usize) -> String { ir_fmt(("@desc", l)) }
+fn at(s: &mut St, base: &str, off: usize) -> String { if(off == 0) { String::from(base) } else { ir_bind(s, ("getelementptr inbounds i8, ptr ", base, ", i64 ", off)) } }
+fn width_of(ty: &str) -> usize { if(ty == "i64") { 64 } else if(ty == "i8") { 8 } else if(ty == "i32") { 32 } else if(ty == "i128") { 128 } else if(ty == "i16") { 16 } else if(ty == "i1") { 1 } else { 0 } }
 fn conv(s: &mut St, v: String, bits: usize, signed: Bool, want: &str) -> String {
     let w = width_of(want);
-    if(bits == w) { v } else {
-        let op = if(bits < w) { if(signed) { "sext" } else { "zext" } } else { "trunc" };
-        ir_bind(s, (op, " i", bits, " ", &v, " to ", want))
-    }
+    if(bits == w) { v } else { ir_bind(s, (if(bits < w) { if(signed) { "sext" } else { "zext" } } else { "trunc" }, " i", bits, " ", &v, " to ", want)) }
 }
-
 fn load_int(s: &mut St, p: &Program, q: &str, l: usize, want: &str) -> String {
-    if(is_pointer(p, l)) {
-        let a = load_ptr(s, q);
-        let raw = cast_op(s, "ptrtoint", "ptr", a.as_str(), "i64");
-        conv(s, raw, 64, false, want)
-    } else {
-        match(lay_int(p, l)) {
-            Some((n, sg)) =>
-                let raw = ir_bind(s, ("load i", 8 * n, ", ptr ", q, ", align ", n));
-                conv(s, raw, 8 * n, sg, want),
-            None => fail(s, String::from("a whole number read as another layout")); String::from("0")
-        }
-    }
+    if(is_pointer(p, l)) { let a = load_ptr(s, q); let raw = cast_op(s, "ptrtoint", "ptr", a.as_str(), "i64"); conv(s, raw, 64, false, want) }
+    else { match(lay_int(p, l)) { Some((n, sg)) => let raw = ir_bind(s, ("load i", 8 * n, ", ptr ", q, ", align ", n)); conv(s, raw, 8 * n, sg, want), None => fail(s, String::from("a whole number read as another layout")); String::from("0") } }
 }
-
 fn conv_int_val(s: &mut St, p: &Program, l: usize, v: &str, ty: &str) -> Option<(String, usize)> {
+    let w = width_of(ty);
     if(is_pointer(p, l)) {
-        let w = width_of(ty);
         let x = if(w == 64) { String::from(v) } else { cast_op(s, if(w < 64) { "zext" } else { "trunc" }, ty, v, "i64") };
         Some((cast_op(s, "inttoptr", "i64", x.as_str(), "ptr"), 99))
-    } else {
-        match(lay_int(p, l)) {
-            Some((n, _)) =>
-                let w = width_of(ty);
-                let r = if(8 * n == w) { String::from(v) } else { ir_bind(s, (if(8 * n < w) { "trunc" } else { "sext" }, " ", ty, " ", v, " to i", 8 * n)) };
-                Some((r, n)),
-            None => None
-        }
-    }
+    } else { match(lay_int(p, l)) {
+        Some((n, _)) => Some((if(8 * n == w) { String::from(v) } else { ir_bind(s, (if(8 * n < w) { "trunc" } else { "sext" }, " ", ty, " ", v, " to i", 8 * n)) }, n)),
+        None => None
+    } }
 }
-
 fn store_int(s: &mut St, p: &Program, q: &str, l: usize, v: &str, ty: &str) {
     match(conv_int_val(s, p, l, v, ty)) {
         Some((r, k)) => let kt = kind_to_ty(k); store_ty(s, kt, r.as_str(), q, if(k == 99) { 8 } else { k }),
@@ -880,8 +797,7 @@ fn two(s: &mut St, p: &Program, f: &Frame, args: Span, ty: &str) -> (String, Str
 fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (String, &'static str) {
     match(q) {
         Prim::Int(op, w) =>
-            let (t, signed) = (width_ty(w), w >= 0i128);
-            let (a, b) = two(s, p, f, args, t);
+            let ((t, signed), (a, b)) = ((width_ty(w), w >= 0i128), two(s, p, f, args, width_ty(w)));
             match(op) {
                 IntOp::Add => (checked_op(s, if(signed) { "sadd" } else { "uadd" }, t, a.as_str(), b.as_str()), t),
                 IntOp::Sub => (checked_op(s, if(signed) { "ssub" } else { "usub" }, t, a.as_str(), b.as_str()), t),
@@ -917,26 +833,23 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (String, &'s
                     Vec::push(&mut tests, icmp(s, if(ss) { "sge" } else { "uge" }, sty, x.as_str(), lo.as_str()))
                 };
                 when(db < sb) { let hi = ir_fmt(pow2s(db) - 1u128); Vec::push(&mut tests, icmp(s, if(ss) { "sle" } else { "ule" }, sty, x.as_str(), hi.as_str())) };
-                if(tests.len() == 1) { check(s, tests[0].as_str()) }
-                else when(tests.len() == 2) { let c = bin_op(s, "and", "i1", tests[0].as_str(), tests[1].as_str()); check(s, c.as_str()) };
-                let res = if(dw == sw) { x } else { cast_op(s, if(dw < sw) { "trunc" } else if(ss) { "sext" } else { "zext" }, sty, x.as_str(), dty) };
-                (res, dty)
+                if(tests.len() == 1) { check(s, tests[0].as_str()) } else when(tests.len() == 2) { let c = bin_op(s, "and", "i1", tests[0].as_str(), tests[1].as_str()); check(s, c.as_str()) };
+                (if(dw == sw) { x } else { cast_op(s, if(dw < sw) { "trunc" } else if(ss) { "sext" } else { "zext" }, sty, x.as_str(), dty) }, dty)
             },
         Prim::FloatAs(kind, src0, dst0) =>
             if(args.len != 1) { fail(s, String::from("`as` of other than one")); (String::from("0"), "i64") } else {
                 let (a, src, dst) = (p.atoms[args.start], if(src0 == 0i128) { 64i128 } else { src0 }, if(dst0 == 0i128) { 64i128 } else { dst0 });
                 if(kind == 0) { let sty = width_ty(src); let x = int_atom(s, p, f, a, sty); held_float(s, dst, cast_op(s, if(src >= 0i128) { "sitofp" } else { "uitofp" }, sty, x.as_str(), fty(dst))) }
                 else if(kind == 1) {
-                    let fl = float_of(s, p, f, a, src);
-                    let (d, ty) = (if(src == 64i128) { fl } else { cast_op(s, "fpext", "float", fl.as_str(), "double") }, width_ty(dst));
+                    let fl = float_of(s, p, f, a, src); let (d, ty) = (if(src == 64i128) { fl } else { cast_op(s, "fpext", "float", fl.as_str(), "double") }, width_ty(dst));
                     (ir_bind(s, ("call ", ty, " @llvm.", if(dst >= 0i128) { "fptosi" } else { "fptoui" }, ".sat.", ty, ".f64(double ", &d, ")")), ty)
                 } else if(src == dst) { let sty = width_ty(src); (int_atom(s, p, f, a, sty), sty) }
                 else { let fl = float_of(s, p, f, a, src); held_float(s, dst, cast_op(s, if(dst == 64i128) { "fpext" } else { "fptrunc" }, fty(src), fl.as_str(), fty(dst))) }
             },
         Prim::Cast(_, _) => if(args.len == 1) { (int_atom(s, p, f, p.atoms[args.start], "i128"), "i128") } else { fail(s, String::from("a cast of other than one")); (String::from("0"), "i128") },
-        Prim::F64Add => f64_bin(s, p, f, args, "fadd"), Prim::F64Sub => f64_bin(s, p, f, args, "fsub"),
-        Prim::F64Mul => f64_bin(s, p, f, args, "fmul"), Prim::F64Div => f64_bin(s, p, f, args, "fdiv"),
-        Prim::F64Lt => f64_cmp(s, p, f, args, "olt"), Prim::F64Eq => f64_cmp(s, p, f, args, "oeq"),
+        Prim::F64Add => f64_op(s, p, f, args, "fadd", false), Prim::F64Sub => f64_op(s, p, f, args, "fsub", false),
+        Prim::F64Mul => f64_op(s, p, f, args, "fmul", false), Prim::F64Div => f64_op(s, p, f, args, "fdiv", false),
+        Prim::F64Lt => f64_op(s, p, f, args, "olt", true), Prim::F64Eq => f64_op(s, p, f, args, "oeq", true),
         Prim::F64OfInt => let (a, _) = two(s, p, f, args, "i128"); let r = cast_op(s, "sitofp", "i128", a.as_str(), "double"); (of_f64(s, r.as_str()), "i64"),
         Prim::F64Sqrt => let (a, _) = two(s, p, f, args, "i64"); let fa = to_f64(s, a.as_str()); let r = ir_bind(s, ("call double @llvm.sqrt.f64(double ", &fa, ")")); (of_f64(s, r.as_str()), "i64"),
         Prim::F64Widen => let (a, _) = two(s, p, f, args, "i64"); let t = cast_op(s, "trunc", "i64", a.as_str(), "i32"); let fl = cast_op(s, "bitcast", "i32", t.as_str(), "float"); let d = cast_op(s, "fpext", "float", fl.as_str(), "double"); (of_f64(s, d.as_str()), "i64"),
@@ -950,8 +863,7 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (String, &'s
 fn div_rem(s: &mut St, t: &'static str, signed: Bool, div: Bool, a: String, b: String) -> (String, &'static str) {
     let c = icmp(s, "ne", t, b.as_str(), "0"); check(s, c.as_str());
     if(not(signed)) { (bin_op(s, if(div) { "udiv" } else { "urem" }, t, a.as_str(), b.as_str()), t) } else {
-        let m1 = icmp(s, "eq", t, b.as_str(), "-1");
-        let safe = select_ty(s, m1.as_str(), t, "1", b.as_str());
+        let m1 = icmp(s, "eq", t, b.as_str(), "-1"); let safe = select_ty(s, m1.as_str(), t, "1", b.as_str());
         let q = bin_op(s, if(div) { "sdiv" } else { "srem" }, t, a.as_str(), safe.as_str());
         if(not(div)) { (select_ty(s, m1.as_str(), t, "0", q.as_str()), t) } else {
             let agg = ir_fmt(("{", t, ", i1}"));
@@ -963,25 +875,16 @@ fn div_rem(s: &mut St, t: &'static str, signed: Bool, div: Bool, a: String, b: S
         }
     }
 }
-
-fn f64_bin(s: &mut St, p: &Program, f: &Frame, args: Span, op: &str) -> (String, &'static str) {
-    let (a, b) = two(s, p, f, args, "i64");
-    let (fa, fb) = (to_f64(s, a.as_str()), to_f64(s, b.as_str()));
-    (of_f64(s, bin_op(s, op, "double", fa.as_str(), fb.as_str()).as_str()), "i64")
-}
-fn f64_cmp(s: &mut St, p: &Program, f: &Frame, args: Span, pred: &str) -> (String, &'static str) {
-    let (a, b) = two(s, p, f, args, "i64");
-    let (fa, fb) = (to_f64(s, a.as_str()), to_f64(s, b.as_str()));
-    let c = ir_bind(s, ("fcmp ", pred, " double ", &fa, ", ", &fb));
-    (bool_of(s, c.as_str(), "i64"), "i64")
+fn f64_op(s: &mut St, p: &Program, f: &Frame, args: Span, op: &str, is_cmp: Bool) -> (String, &'static str) {
+    let (a, b) = two(s, p, f, args, "i64"); let (fa, fb) = (to_f64(s, a.as_str()), to_f64(s, b.as_str()));
+    if(is_cmp) { let c = ir_bind(s, ("fcmp ", op, " double ", &fa, ", ", &fb)); (bool_of(s, c.as_str(), "i64"), "i64") }
+    else { (of_f64(s, bin_op(s, op, "double", fa.as_str(), fb.as_str()).as_str()), "i64") }
 }
 fn f64_rt(s: &mut St, p: &Program, f: &Frame, args: Span, code: usize) -> (String, &'static str) {
     let ((a, b), sl) = (two(s, p, f, args, "i128"), fresh(s, "fl"));
-    ir_entry(s, (&sl, " = alloca [2 x i128], align 16"));
-    store_ty(s, "i128", a.as_str(), sl.as_str(), 16);
+    ir_entry(s, (&sl, " = alloca [2 x i128], align 16")); store_ty(s, "i128", a.as_str(), sl.as_str(), 16);
     let s1 = at(s, sl.as_str(), 16); store_ty(s, "i128", b.as_str(), s1.as_str(), 16);
-    ir(s, ("call void @glo3_float(i64 ", code, ", ptr ", &sl, ")"));
-    (load_ty(s, "i128", sl.as_str(), 16), "i128")
+    ir(s, ("call void @glo3_float(i64 ", code, ", ptr ", &sl, ")")); (load_ty(s, "i128", sl.as_str(), 16), "i128")
 }
 
 // ---------------------------------------------------------------- tests and patterns
@@ -1349,8 +1252,7 @@ fn held_at(s: &mut St, p: &Program, g: &Prog, f: &Frame, a: Atom) -> (String, us
 }
 
 fn ord_name(kind: usize, o0: usize) -> &'static str {
-    let o = if((kind == 0 or { kind == 7 }) and { o0 == 2 or { o0 == 3 } }) { o0 - 2 }
-        else if(kind == 1 and { o0 == 1 or { o0 == 3 } }) { o0 - 1 } else { o0 };
+    let o = if((kind == 0 or { kind == 7 }) and { o0 == 2 or { o0 == 3 } }) { o0 - 2 } else if(kind == 1 and { o0 == 1 or { o0 == 3 } }) { o0 - 1 } else { o0 };
     if(o == 0) { "monotonic" } else if(o == 1) { "acquire" } else if(o == 2) { "release" } else if(o == 3) { "acq_rel" } else { "seq_cst" }
 }
 fn atomic_ty(p: &Program, l: usize) -> (&'static str, usize) { match(p.lays[l]) { Lay::Int(n, _) => (int_ty(n), n), _ => ("ptr", 8) } }
@@ -1366,20 +1268,14 @@ fn with_ord<F>(s: &mut St, p: &Program, f: &Frame, a: Atom, body: F) where F: fo
         Atom::Var(_) => let v = int_atom(s, p, f, a, "i64"); switch_range(s, v.as_str(), 5) { s, i => body(s, i) } { s, done => body(s, 4); ir_br(s, done) }
     }
 }
-
 fn emit_rmw(s: &mut St, p: &Program, f: &Frame, op_i: usize, pq: &str, rty: &str, x: &str, ord_a: Atom, align: usize, q: &str, lay: usize) {
     with_ord(s, p, f, ord_a) { s, o => let r = ir_bind(s, ("atomicrmw ", atomic_rmw_name(op_i), " ptr ", pq, ", ", rty, " ", x, " ", ord_name(2, o), ", align ", align)); atomic_put(s, p, q, lay, r.as_str(), rty) }
 }
-
 fn atomic_op(s: &mut St, p: &Program, f: &Frame, k: usize, al: usize, args: Span, q: &str, l: Laid) {
     let ((ty, align), n, a0) = (atomic_ty(p, al), args.len, args.start);
-    if(k == 0 and { n == 2 }) {
-        let pq = ref_of(s, f, p.atoms[a0]);
-        with_ord(s, p, f, p.atoms[a0 + 1]) { s, o => let v = ir_bind(s, ("load atomic ", ty, ", ptr ", &pq, " ", ord_name(0, o), ", align ", align)); atomic_put(s, p, q, l.lay, v.as_str(), ty) }
-    } else if(k == 1 and { n == 3 }) {
-        let (pq, x) = (ref_of(s, f, p.atoms[a0]), atomic_val(s, p, f, p.atoms[a0 + 1], ty));
-        with_ord(s, p, f, p.atoms[a0 + 2]) { s, o => ir(s, ("store atomic ", ty, " ", &x, ", ptr ", &pq, " ", ord_name(1, o), ", align ", align)) }
-    } else if(k == 2 and { n == 4 }) {
+    if(k == 0 and { n == 2 }) { let pq = ref_of(s, f, p.atoms[a0]); with_ord(s, p, f, p.atoms[a0 + 1]) { s, o => let v = ir_bind(s, ("load atomic ", ty, ", ptr ", &pq, " ", ord_name(0, o), ", align ", align)); atomic_put(s, p, q, l.lay, v.as_str(), ty) } }
+    else if(k == 1 and { n == 3 }) { let (pq, x) = (ref_of(s, f, p.atoms[a0]), atomic_val(s, p, f, p.atoms[a0 + 1], ty)); with_ord(s, p, f, p.atoms[a0 + 2]) { s, o => ir(s, ("store atomic ", ty, " ", &x, ", ptr ", &pq, " ", ord_name(1, o), ", align ", align)) } }
+    else if(k == 2 and { n == 4 }) {
         let pq = ref_of(s, f, p.atoms[a0 + 1]);
         let (rty, x) = if(ty == "ptr") { let pv = ref_of(s, f, p.atoms[a0 + 2]); ("i64", cast_op(s, "ptrtoint", "ptr", pv.as_str(), "i64")) } else { (ty, atomic_val(s, p, f, p.atoms[a0 + 2], ty)) };
         match(p.atoms[a0]) {
@@ -1507,13 +1403,9 @@ const C_STRUCT_KIND: i128 = 2000i128;
 fn c_shape_align(sh: usize) -> usize { sh / 1048576 % 256 }
 fn piece_ty(fl: Bool) -> &'static str { if(fl) { "double" } else { "i64" } }
 fn pieces_ty(ps: &Vec<Bool>) -> String {
-    if(ps.len() == 1) { String::from(piece_ty(ps[0])) } else {
-        let mut o = String::from("{");
-        for_n(ps.len()) { k => when(k > 0) { o.push_str(", ") }; o.push_str(piece_ty(ps[k])) };
-        o.push_str("}"); o
-    }
+    if(ps.len() == 1) { String::from(piece_ty(ps[0])) } else { let mut o = String::from("{"); for_n(ps.len()) { k => when(k > 0) { o.push_str(", ") }; o.push_str(piece_ty(ps[k])) }; o.push_str("}"); o }
 }
-fn count_pieces(ps: &Vec<Bool>, fl: Bool) -> usize { let mut n = 0; for_n(ps.len()) { k => when(ps[k] == fl) { n = n + 1 } }; n }
+fn count_pieces(ps: &Vec<Bool>, fl: Bool) -> usize { fold_n(ps.len(), 0) { n, k => n + (if(ps[k] == fl) { 1 } else { 0 }) } }
 fn push_c_arg(tys: &mut Vec<String>, vals: &mut Vec<String>, ty: &str, v: &str) { Vec::push(tys, String::from(ty)); ir_push(vals, (ty, " ", v)) }
 fn push_c_ptr_attr(tys: &mut Vec<String>, vals: &mut Vec<String>, attr: &str, sh: usize, q: &str) {
     let (al, cb) = (if(c_shape_align(sh) > 8) { c_shape_align(sh) } else { 8 }, ir_fmt(("[", max1(c_shape_size(sh)), " x i8]")));
@@ -1523,83 +1415,76 @@ fn push_c_ptr_attr(tys: &mut Vec<String>, vals: &mut Vec<String>, attr: &str, sh
 fn foreign(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l: Laid) {
     match(parse_foreign_hdr(&f.consts, args)) {
         Err(why) => unsupported(s, why),
-        Ok(hdr) => let ForeignHdr { name, width, classes, from } = hdr; foreign_call(s, p, f, args, q, l, name, width, classes, from)
-    }
-}
-
-fn foreign_call(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, q: &str, l: Laid, name: String, width: i128, classes: i128, from: usize) {
-    let (mut at_g, mut ret_sh, mut ret_q, mut ok) = (from, NO, String::new(), true);
-    when(width == C_STRUCT_KIND) {
-        if(at_g + 1 < args.len()) { match(const_of(&f.consts, args[at_g])) {
-            Some(sh) => ret_sh = sh as usize; ret_q = addr_of(s, p, f, args[at_g + 1]); at_g = at_g + 2,
-            None => unsupported(s, "a struct C gives whose shape is not known when the program is built"); ok = false
-        } } else { unsupported(s, "a C call whose types are not written"); ok = false }
-    };
-    when(ok) {
-        let (fixed, mut cls, mut tys, mut vals, mut ints, mut floats, mut i) = (variadic(name.as_str()), if(classes < 0i128) { 0u128 } else { classes as u128 }, Vec::new(), Vec::new(), 0, 0, at_g);
-        when(ret_sh != NO and { c_pieces(ret_sh).is_none() }) { push_c_ptr_attr(&mut tys, &mut vals, "sret", ret_sh, ret_q.as_str()); ints = 1 };
-        while({ ok and { i < args.len() } }) {
-            let (a, kk, extra) = (args[i], cls % 4u128, fixed != NO and { fixed <= tys.len() });
-            cls = cls / 4u128; i = i + 1;
-            if(kk == 3u128) {
-                if(i >= args.len()) { unsupported(s, "a C call whose struct is not given"); ok = false } else {
-                    let adr = args[i]; i = i + 1;
-                    match(const_of(&f.consts, a)) {
-                        None => unsupported(s, "a struct given to C whose shape is not known when the program is built"); ok = false,
-                        Some(sh0) =>
-                            let (sh, qa) = (sh0 as usize, addr_of(s, p, f, adr));
-                            match(c_pieces(sh)) {
-                                Some(ps) =>
-                                    if(ints + count_pieces(&ps, false) <= 6 and { floats + count_pieces(&ps, true) <= 8 }) {
-                                        for_n(ps.len()) { j =>
-                                            let (pty, aa) = (piece_ty(ps[j]), at(s, qa.as_str(), 8 * j));
-                                            let r = load_ty(s, pty, aa.as_str(), 8); push_c_arg(&mut tys, &mut vals, pty, r.as_str());
-                                            if(ps[j]) { floats = floats + 1 } else { ints = ints + 1 }
-                                        }
-                                    } else { push_c_ptr_attr(&mut tys, &mut vals, "byval", sh, qa.as_str()) },
-                                None => push_c_ptr_attr(&mut tys, &mut vals, "byval", sh, qa.as_str())
-                            }
-                    }
-                }
-            } else if(kk == 0u128) { let x = int_atom(s, p, f, a, "i64"); push_c_arg(&mut tys, &mut vals, "i64", x.as_str()); ints = ints + 1 }
-            else if(kk == 1u128) { let x = int_atom(s, p, f, a, "i64"); let d = to_f64(s, x.as_str()); push_c_arg(&mut tys, &mut vals, "double", d.as_str()); floats = floats + 1 }
-            else {
-                let w = int_atom(s, p, f, a, "i64"); let t32 = cast_op(s, "trunc", "i64", w.as_str(), "i32");
-                let fl = cast_op(s, "bitcast", "i32", t32.as_str(), "float"); floats = floats + 1;
-                if(extra) { let d = cast_op(s, "fpext", "float", fl.as_str(), "double"); push_c_arg(&mut tys, &mut vals, "double", d.as_str()) }
-                else { push_c_arg(&mut tys, &mut vals, "float", fl.as_str()) }
-            }
-        };
-        when(ok) {
-            let rt = if(ret_sh != NO) { match(c_pieces(ret_sh)) { Some(ps) => pieces_ty(&ps), None => String::from("void") } }
-                else if(width == 0i128) { String::from("void") } else if(width == 1000i128) { String::from("double") }
-                else if(width == 1001i128) { String::from("float") } else { String::from("i64") };
-            let params = if(fixed != NO) {
-                let mut first = Vec::new();
-                for_n(min_u(fixed, tys.len())) { z => Vec::push(&mut first, clone(&tys[z])) };
-                Vec::push(&mut first, String::from("...")); join(&first, ", ")
-            } else { join(&tys, ", ") };
-            let (callee_s, decl, head) = (if(fixed != NO) { ir_fmt((&rt, " (", &params, ") @", &name)) } else { ir_fmt((&rt, " @", &name)) }, ir_fmt(("declare ", &rt, " @", &name, "(", &params, ")")), ir_fmt(("declare ", &rt, " @", &name, "(")));
-            when(not(any_of(s.cdecls.len()) { z => s.cdecls[z].as_str().starts_with(head.as_str()) or { s.cdecls[z].as_str() == decl.as_str() } })) { Vec::push(&mut s.cdecls, decl) };
-            when(not(s.raw_exports)) { ir(s, "call void @glo3_flush()") };
-            let all = join(&vals, ", ");
-            if(rt.as_str() == "void") { ir(s, ("call ", &callee_s, "(", &all, ")")) }
-            else if(ret_sh != NO) {
-                let (r, ps) = (ir_bind(s, ("call ", &callee_s, "(", &all, ")")), match(c_pieces(ret_sh)) { Some(x) => x, None => Vec::new() });
-                for_n(ps.len()) { j =>
-                    let (v, aa) = (if(ps.len() == 1) { clone(&r) } else { extract_val(s, rt.as_str(), r.as_str(), j) }, at(s, ret_q.as_str(), 8 * j));
-                    store_ty(s, piece_ty(ps[j]), v.as_str(), aa.as_str(), 8)
-                }
-            } else {
-                let r = ir_bind(s, ("call ", &callee_s, "(", &all, ")"));
-                let v = if(rt.as_str() == "double") { of_f64(s, r.as_str()) } else if(rt.as_str() == "float") { of_f32(s, r.as_str()) } else {
-                    let bits = abs_i128(width);
-                    if(bits >= 64i128 or { bits == 0i128 }) { r } else { let t = ir_bind(s, ("trunc i64 ", &r, " to i", bits)); ir_bind(s, (if(width > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &t, " to i64")) }
-                };
-                match(p.lays[l.lay]) { Lay::Int(_, _) => store_int(s, p, q, l.lay, v.as_str(), "i64"), _ => () }
+        Ok(hdr) =>
+            let ForeignHdr { name, width, classes, from } = hdr;
+            let (mut at_g, mut ret_sh, mut ret_q, mut ok) = (from, NO, String::new(), true);
+            when(width == C_STRUCT_KIND) {
+                if(at_g + 1 < args.len()) { match(const_of(&f.consts, args[at_g])) {
+                    Some(sh) => ret_sh = sh as usize; ret_q = addr_of(s, p, f, args[at_g + 1]); at_g = at_g + 2,
+                    None => unsupported(s, "a struct C gives whose shape is not known when the program is built"); ok = false
+                } } else { unsupported(s, "a C call whose types are not written"); ok = false }
             };
-            when(not(s.raw_exports)) { ir(s, "call i32 @fflush(ptr null)") }
-        }
+            when(ok) {
+                let (fixed, mut cls, mut tys, mut vals, mut ints, mut floats, mut i) = (variadic(name.as_str()), if(classes < 0i128) { 0u128 } else { classes as u128 }, Vec::new(), Vec::new(), 0, 0, at_g);
+                when(ret_sh != NO and { c_pieces(ret_sh).is_none() }) { push_c_ptr_attr(&mut tys, &mut vals, "sret", ret_sh, ret_q.as_str()); ints = 1 };
+                while({ ok and { i < args.len() } }) {
+                    let (a, kk, extra) = (args[i], cls % 4u128, fixed != NO and { fixed <= tys.len() }); cls = cls / 4u128; i = i + 1;
+                    if(kk == 3u128) {
+                        if(i >= args.len()) { unsupported(s, "a C call whose struct is not given"); ok = false } else {
+                            let adr = args[i]; i = i + 1;
+                            match(const_of(&f.consts, a)) {
+                                None => unsupported(s, "a struct given to C whose shape is not known when the program is built"); ok = false,
+                                Some(sh0) =>
+                                    let (sh, qa) = (sh0 as usize, addr_of(s, p, f, adr));
+                                    match(c_pieces(sh)) {
+                                        Some(ps) =>
+                                            if(ints + count_pieces(&ps, false) <= 6 and { floats + count_pieces(&ps, true) <= 8 }) {
+                                                for_n(ps.len()) { j =>
+                                                    let (pty, aa) = (piece_ty(ps[j]), at(s, qa.as_str(), 8 * j));
+                                                    let r = load_ty(s, pty, aa.as_str(), 8); push_c_arg(&mut tys, &mut vals, pty, r.as_str());
+                                                    if(ps[j]) { floats = floats + 1 } else { ints = ints + 1 }
+                                                }
+                                            } else { push_c_ptr_attr(&mut tys, &mut vals, "byval", sh, qa.as_str()) },
+                                        None => push_c_ptr_attr(&mut tys, &mut vals, "byval", sh, qa.as_str())
+                                    }
+                            }
+                        }
+                    } else if(kk == 0u128) { let x = int_atom(s, p, f, a, "i64"); push_c_arg(&mut tys, &mut vals, "i64", x.as_str()); ints = ints + 1 }
+                    else if(kk == 1u128) { let x = int_atom(s, p, f, a, "i64"); let d = to_f64(s, x.as_str()); push_c_arg(&mut tys, &mut vals, "double", d.as_str()); floats = floats + 1 }
+                    else {
+                        let w = int_atom(s, p, f, a, "i64"); let t32 = cast_op(s, "trunc", "i64", w.as_str(), "i32");
+                        let fl = cast_op(s, "bitcast", "i32", t32.as_str(), "float"); floats = floats + 1;
+                        if(extra) { let d = cast_op(s, "fpext", "float", fl.as_str(), "double"); push_c_arg(&mut tys, &mut vals, "double", d.as_str()) }
+                        else { push_c_arg(&mut tys, &mut vals, "float", fl.as_str()) }
+                    }
+                };
+                when(ok) {
+                    let rt = if(ret_sh != NO) { match(c_pieces(ret_sh)) { Some(ps) => pieces_ty(&ps), None => String::from("void") } }
+                        else if(width == 0i128) { String::from("void") } else if(width == 1000i128) { String::from("double") }
+                        else if(width == 1001i128) { String::from("float") } else { String::from("i64") };
+                    let params = if(fixed != NO) {
+                        let mut first = map_n(min_u(fixed, tys.len())) { z => clone(&tys[z]) }; Vec::push(&mut first, String::from("...")); join(&first, ", ")
+                    } else { join(&tys, ", ") };
+                    let (callee_s, decl, head) = (if(fixed != NO) { ir_fmt((&rt, " (", &params, ") @", &name)) } else { ir_fmt((&rt, " @", &name)) }, ir_fmt(("declare ", &rt, " @", &name, "(", &params, ")")), ir_fmt(("declare ", &rt, " @", &name, "(")));
+                    when(not(any_of(s.cdecls.len()) { z => s.cdecls[z].as_str().starts_with(head.as_str()) or { s.cdecls[z].as_str() == decl.as_str() } })) { Vec::push(&mut s.cdecls, decl) };
+                    when(not(s.raw_exports)) { ir(s, "call void @glo3_flush()") };
+                    let all = join(&vals, ", ");
+                    if(rt.as_str() == "void") { ir(s, ("call ", &callee_s, "(", &all, ")")) } else {
+                        let r = ir_bind(s, ("call ", &callee_s, "(", &all, ")"));
+                        if(ret_sh != NO) {
+                            let ps = match(c_pieces(ret_sh)) { Some(x) => x, None => Vec::new() };
+                            for_n(ps.len()) { j => let (v, aa) = (if(ps.len() == 1) { clone(&r) } else { extract_val(s, rt.as_str(), r.as_str(), j) }, at(s, ret_q.as_str(), 8 * j)); store_ty(s, piece_ty(ps[j]), v.as_str(), aa.as_str(), 8) }
+                        } else {
+                            let v = if(rt.as_str() == "double") { of_f64(s, r.as_str()) } else if(rt.as_str() == "float") { of_f32(s, r.as_str()) } else {
+                                let bits = abs_i128(width);
+                                if(bits >= 64i128 or { bits == 0i128 }) { r } else { let t = ir_bind(s, ("trunc i64 ", &r, " to i", bits)); ir_bind(s, (if(width > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &t, " to i64")) }
+                            };
+                            match(p.lays[l.lay]) { Lay::Int(_, _) => store_int(s, p, q, l.lay, v.as_str(), "i64"), _ => () }
+                        }
+                    };
+                    when(not(s.raw_exports)) { ir(s, "call i32 @fflush(ptr null)") }
+                }
+            }
     }
 }
 
@@ -2749,28 +2634,21 @@ fn splice_entry(lines: String, entry: String) -> String {
     if(entry.is_empty()) { lines } else {
         let (ls, bs) = (lines.as_str(), lines.as_bytes());
         let split = match(find_idx(bs.len()) { i => bs[i] == 10u8 }) { Some(i) => i + 1, None => bs.len() };
-        let mut out = String::with_capacity(lines.len() + entry.len());
-        out.push_str(ls.slice(0, split));
-        out.push_str(entry.as_str());
-        out.push_str(ls.slice(split, ls.len()));
-        out
+        str_cat((ls.slice(0, split), entry.as_str(), ls.slice(split, ls.len())))
     }
 }
 fn aside<F>(s: &mut St, sym_name: String, proto: String, hdr_tail: String, has_prefix: Bool, body: F) where F: for<'a> Fn<(&'a mut St,), Output = ()>, F: Use<[1, 1]> {
-    let saved = replace(&mut s.f, new_fn_st()); body(s);
-    let cur = replace(&mut s.f, saved);
-    let patched = apply_patches(cur.lines, cur.patches);
-    define_extra_fn(s, sym_name, proto, hdr_tail, splice_entry(patched, cur.entry), has_prefix)
+    let saved = replace(&mut s.f, new_fn_st()); body(s); let cur = replace(&mut s.f, saved);
+    define_extra_fn(s, sym_name, proto, hdr_tail, splice_entry(apply_patches(cur.lines, cur.patches), cur.entry), has_prefix)
 }
 
 fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: Vec<String>, l: Laid, out: &str) -> String {
     let ps = sig_params(p, gf);
-    let (n, mut first, mut given) = (if(ps.len() >= extra.len()) { ps.len() - extra.len() } else { 0 }, Vec::new(), Vec::new());
-    for_n(n) { k => Vec::push(&mut first, ps[k]) };
-    let (pf, _, _) = tuple_of(&first);
+    let (n, mut given) = (if(ps.len() >= extra.len()) { ps.len() - extra.len() } else { 0 }, Vec::new());
+    let psub = map_n(n) { k => ps[k] };
+    let (pf, _, _) = tuple_of(&psub);
     for_n(min_u(n, pf.len())) { k =>
-        let (pl, q) = (ps[k], at(s, blk, pf[k].0));
-        let ty = scalar_ty(p, pl.lay);
+        let ((pl, q), ty) = ((ps[k], at(s, blk, pf[k].0)), scalar_ty(p, ps[k].lay));
         if(not(ty.is_empty())) { let x = load_ty(s, ty, q.as_str(), align_of(ty)); ir_push(&mut given, (ty, " ", &x)) }
         else { let c = entry_slot(s, pl, "arg"); copy_bytes(s, c.as_str(), q.as_str(), pl.size, pl.align); ir_push(&mut given, ("ptr ", &c)) }
     };
@@ -2779,14 +2657,10 @@ fn call_from(s: &mut St, p: &Program, gf: usize, caps: &str, blk: &str, extra: V
     call_code(s, p, &cps, r, fname.as_str(), caps, given, out, false, false)
 }
 
-fn ret_unwound(p: &Program, l: Laid) -> String {
-    let ty = scalar_ty(p, l.lay);
-    if(ty.is_empty()) { String::from("ret i1 true") } else { ir_fmt(("ret ", ret_ty(p, l), " { i1 true, ", ty, " poison }")) }
-}
+fn ret_unwound(p: &Program, l: Laid) -> String { let ty = scalar_ty(p, l.lay); if(ty.is_empty()) { String::from("ret i1 true") } else { ir_fmt(("ret ", ret_ty(p, l), " { i1 true, ", ty, " poison }")) } }
 fn resumed_at(g: &Prog, o: usize) -> Bool { HashMap::contains_key(&g.effects.resumed_at, &o) }
 fn fiber_ops_switch<F>(s: &mut St, g: &Prog, ops: &Vec<(usize, usize)>, want_resumed: Bool, op_val: &str, def_lbl: &str, lbl_pre: &str, on_op: F) where F: for<'a> Fn<(&'a mut St, usize, usize), Output = ()> {
-    let mut cases: Vec<(usize, String)> = Vec::new();
-    for_n(ops.len()) { k => let (o, _) = ops[k]; when(resumed_at(g, o) == want_resumed) { Vec::push(&mut cases, (o, ir_fmt((lbl_pre, o)))) } };
+    let cases = filter_map_n(ops.len()) { k => let (o, _) = ops[k]; if(resumed_at(g, o) == want_resumed) { Some((o, ir_fmt((lbl_pre, o)))) } else { None } };
     emit_switch(s, "i64", op_val, def_lbl, &cases);
     for_n(ops.len()) { k => let (o, arm) = ops[k]; when(resumed_at(g, o) == want_resumed) { ir_label(s, (lbl_pre, o)); on_op(s, o, arm) } }
 }
@@ -2813,7 +2687,7 @@ fn fiber_handled(s: &mut St, p: &Program, g: &Prog, f: &Frame, hret: usize, ops:
     for_n(ops.len()) { k => let (o, _) = ops[k]; when(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
         let (vl, renv, rsym) = (*vlr, if(g.rel.on) { "%envt" } else { "%env" }, ir_fmt(("resume", &id, "_", o)));
         let (pd, np) = (param_decl(p, vl, "%a0", ""), name_prefix_if(g));
-        aside(s, rsym, ir_fmt(("fastcc ", rt, " @resume", &id, "_", o, "(ptr ", renv, ", ", &pd, post, ")")), ir_fmt((&np, " {")), g.asks_names) { s =>
+        aside(s, rsym, ir_fmt((("fastcc ", rt, " @resume", &id, "_", o), ("(ptr ", renv, ", ", &pd, post, ")"))), ir_fmt((&np, " {")), g.asks_names) { s =>
             ir_label(s, "entry"); when(g.rel.on) { untag_env(s) }; join_param(s, p, vl, "%a0");
             let (blk, ty) = (load_ptr_at(s, "%env", 64), scalar_ty(p, vl.lay));
             if(not(ty.is_empty())) { store_ty(s, ty, "%a0", blk.as_str(), align_of(ty)) } else { copy_bytes(s, blk.as_str(), "%a0", vl.size, vl.align) };
@@ -2883,7 +2757,6 @@ fn codes_of(t: &str) -> Vec<usize> {
     };
     out
 }
-
 fn name_prefix(n: &str) -> String {
     let cs = codes_of(n);
     let arr = if(cs.len() == 0) { String::from("[0 x i32] zeroinitializer") } else {
@@ -2893,14 +2766,9 @@ fn name_prefix(n: &str) -> String {
     };
     ir_fmt((" prefix <{ [", cs.len(), " x i32], i64 }> <{ ", &arr, ", i64 ", cs.len(), " }>"))
 }
-
-fn slots_for(s: &mut St, pre: &str, ls: &Vec<Laid>) -> Vec<String> {
-    map_n(ls.len()) { i => let l = ls[i]; defer_alloca(s, ir_fmt(("%", pre, i)), l.size, l.align) }
-}
-
+fn slots_for(s: &mut St, pre: &str, ls: &Vec<Laid>) -> Vec<String> { map_n(ls.len()) { i => let l = ls[i]; defer_alloca(s, ir_fmt(("%", pre, i)), l.size, l.align) } }
 fn made_begin(s: &St) -> MadeTxn { MadeTxn { extra_fns: s.extra_fns.len(), extra_globals: s.extra_globals.len(), cdecls: s.cdecls.len() } }
 fn made_commit(m: MadeTxn) { let MadeTxn { extra_fns: _, extra_globals: _, cdecls: _ } = m; () }
-
 fn made_rollback(s: &mut St, m: MadeTxn) {
     let MadeTxn { extra_fns, extra_globals, cdecls } = m;
     Vec::truncate(&mut s.extra_fns, extra_fns); Vec::truncate(&mut s.extra_globals, extra_globals); Vec::truncate(&mut s.cdecls, cdecls)
@@ -3106,20 +2974,12 @@ fn scan_block(sc: &mut ScanState, blk: &mut FnBlock) {
 }
 
 fn c_abi_ty(k: i128) -> (&'static str, &'static str) {
-    if(k == 1000i128) { ("double", "") }
-    else if(k == 1001i128) { ("float", "") }
-    else if(k == 2000i128) { ("ptr", "") }
-    else {
-        let bits = if(k < 0i128) { 0i128 - k } else { k };
-        let attr = if(bits < 32i128) { if(k > 0i128) { " signext" } else { " zeroext" } } else { "" };
-        (width_ty(bits), attr)
-    }
+    if(k == 1000i128) { ("double", "") } else if(k == 1001i128) { ("float", "") } else if(k == 2000i128) { ("ptr", "") }
+    else { let bits = abs_i128(k); (width_ty(bits), if(bits < 32i128) { if(k > 0i128) { " signext" } else { " zeroext" } } else { "" }) }
 }
-
 fn bridge_slot(s: &mut St, pre: &str, l: Laid) -> String {
     ir_bind_f(s, pre, ("alloca [", align_up(if(l.size > 16) { l.size } else { 16 }, 8), " x i8], align ", if(l.align > 8) { l.align } else { 8 }))
 }
-
 fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_len: usize, raw_exports: Bool) -> Option<FnBlock> {
     match(sig_of(p, exp.fn_id)) {
         None => fail(s, ir_fmt(("`", &exp.sym, "` has no signature"))); None,
@@ -3136,19 +2996,16 @@ fn bridge_block(s: &mut St, p: &Program, exp: &CExport, names_len: usize, boxes_
                     let ((pl, (ty, attr)), slot) = ((eps[i], c_abi_ty(exp.param_kinds[i])), bridge_slot(s, "arg", eps[i]));
                     ir_push(&mut cparams, (ty, attr, " %a", i)); ir(s, ("store ", ty, " %a", i, ", ptr ", &slot, ", align 8"));
                     let sty = scalar_ty(p, pl.lay);
-                    if(sty.is_empty()) { ir_push(&mut gargs, ("ptr ", &slot)) }
-                    else { let v = load_ty(s, sty, slot.as_str(), align_of(sty)); ir_push(&mut gargs, (sty, " ", &v)) }
+                    if(sty.is_empty()) { ir_push(&mut gargs, ("ptr ", &slot)) } else { let v = load_ty(s, sty, slot.as_str(), align_of(sty)); ir_push(&mut gargs, (sty, " ", &v)) }
                 };
                 let (rs, fname) = (bridge_slot(s, "given", sg.ret), ir_fmt(("@f", exp.fn_id)));
                 let raw = call_code(s, p, &eps, sg.ret, fname.as_str(), "null", gargs, rs.as_str(), false, false);
-                let st = status_of(s, p, sg.ret, raw.as_str());
-                emit_cbr(s, st.as_str(), "unwound", "ok");
+                let st = status_of(s, p, sg.ret, raw.as_str()); emit_cbr(s, st.as_str(), "unwound", "ok");
                 ir_label(s, "unwound"); when(not(raw_exports)) { ir(s, "call void @glo3_export_unwound()") }; ir(s, "unreachable");
                 ir_label(s, "ok"); store_given_raw(s, p, sg.ret, raw.as_str(), rs.as_str(), sg.ret);
                 when(not(raw_exports)) { ir(s, "call void @glo3_flush()") };
                 let cret = if(exp.ret_kind == 0i128) { ir(s, "ret void"); String::from("void") } else {
-                    let (rty, rattr) = c_abi_ty(exp.ret_kind);
-                    let v = load_ty(s, rty, rs.as_str(), 8); ir(s, ("ret ", rty, " ", &v));
+                    let (rty, rattr) = c_abi_ty(exp.ret_kind); let v = load_ty(s, rty, rs.as_str(), 8); ir(s, ("ret ", rty, " ", &v));
                     if(rattr.is_empty()) { String::from(rty) } else { ir_fmt((rattr.slice(1, rattr.len()), " ", rty)) }
                 };
                 let pjoin = join(&cparams, ", ");
@@ -3201,30 +3058,22 @@ fn drain_extra_fns(s: &mut St, sc: &mut ScanState, pos: &mut usize) { while({ *p
 
 struct WaveOut {
     blocks: Vec<FnBlock>, extra_fns: Vec<FnBlock>, extra_globals: Vec<(String, String)>, cdecls: Vec<String>,
-    todo: Vec<usize>, addr_taken: Vec<usize>,
-    uses_release: Bool, uses_drop: Bool, uses_fn_name_at: Bool, uses_adapt: Vec<Bool>, err: String
+    todo: Vec<usize>, addr_taken: Vec<usize>, uses_release: Bool, uses_drop: Bool, uses_fn_name_at: Bool, uses_adapt: Vec<Bool>, err: String
 }
-
 fn empty_wave_out() -> WaveOut {
-    WaveOut { blocks: Vec::new(), extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(),
-              todo: Vec::new(), addr_taken: Vec::new(), uses_release: false, uses_drop: false,
-              uses_fn_name_at: false, uses_adapt: Vec::filled(6, false), err: String::new() }
+    WaveOut { blocks: Vec::new(), extra_fns: Vec::new(), extra_globals: Vec::new(), cdecls: Vec::new(), todo: Vec::new(), addr_taken: Vec::new(),
+              uses_release: false, uses_drop: false, uses_fn_name_at: false, uses_adapt: Vec::filled(6, false), err: String::new() }
 }
-
 fn merge_flags(r: &mut Bool, d: &mut Bool, f: &mut Bool, ad: &mut Vec<Bool>, wr: Bool, wd: Bool, wf: Bool, wad: &Vec<Bool>) {
-    when(wr) { *r = true }; when(wd) { *d = true }; when(wf) { *f = true };
-    for_n(6) { n => when(wad[n]) { ad[n] = true } }
+    when(wr) { *r = true }; when(wd) { *d = true }; when(wf) { *f = true }; for_n(6) { n => when(wad[n]) { ad[n] = true } }
 }
 fn push_unique_fns(seen: &mut Vec<Bool>, out: &mut Vec<usize>, ids: &Vec<usize>) {
     for_n(ids.len()) { i => let fid = ids[i]; when(not(bhas(seen, fid))) { bset(seen, fid); Vec::push(out, fid) } }
 }
-
 fn merge_wave_out(dst: &mut WaveOut, src: WaveOut) {
     let WaveOut { blocks, extra_fns, extra_globals, cdecls, todo, addr_taken, uses_release, uses_drop, uses_fn_name_at, uses_adapt, err } = src;
-    take_blocks(&mut dst.blocks, blocks); take_blocks(&mut dst.extra_fns, extra_fns);
-    take_pairs(&mut dst.extra_globals, extra_globals); take_strs(&mut dst.cdecls, cdecls);
-    for_n(todo.len()) { i => Vec::push(&mut dst.todo, todo[i]) };
-    for_n(addr_taken.len()) { i => Vec::push(&mut dst.addr_taken, addr_taken[i]) };
+    take_blocks(&mut dst.blocks, blocks); take_blocks(&mut dst.extra_fns, extra_fns); take_pairs(&mut dst.extra_globals, extra_globals); take_strs(&mut dst.cdecls, cdecls);
+    for_n(todo.len()) { i => Vec::push(&mut dst.todo, todo[i]) }; for_n(addr_taken.len()) { i => Vec::push(&mut dst.addr_taken, addr_taken[i]) };
     merge_flags(&mut dst.uses_release, &mut dst.uses_drop, &mut dst.uses_fn_name_at, &mut dst.uses_adapt, uses_release, uses_drop, uses_fn_name_at, &uses_adapt);
     when(dst.err.is_empty() and { not(err.is_empty()) }) { dst.err = err }
 }
@@ -3329,9 +3178,8 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
     when(sc.uses_drop and { p.drops.len() > 0 }) {
         when(g.rel.on) { sc.uses_release = true };
         s.f = new_fn_st(); ir_label(s, "entry");
-        let mut drop_fns: Vec<usize> = Vec::with_capacity(p.drops.len());
-        for_n(p.drops.len()) { k => Vec::push(&mut drop_fns, p.drops[k].0) };
-        let codes = addr_taken_codes(sc, &drop_fns);
+        let dfns = map_n(p.drops.len()) { k => p.drops[k].0 };
+        let codes = addr_taken_codes(sc, &dfns);
         for_n(codes.len()) { i =>
             let (name, fun) = (clone(&codes[i].0), codes[i].1);
             let c = icmp(s, "eq", "ptr", "%code", name.as_str());
@@ -3366,8 +3214,7 @@ fn module_rest(s: &mut St, p: &Program, g: &Prog, box_by_text: &Vec<usize>, reac
         };
         let mut rbody = String::new();
         if(tab_entries.len() == 0) { push_lines(&mut rbody, "entry:\n  call i1 @glo3_env_release(ptr %env)\n  ret void") } else {
-            let mut os: Vec<String> = Vec::with_capacity(all_offs.len());
-            for_n(all_offs.len()) { k => ir_push(&mut os, ("i32 ", all_offs[k])) };
+            let os = map_n(all_offs.len()) { k => ir_fmt(("i32 ", all_offs[k])) };
             let (ojoin, tjoin) = (join(&os, ", "), join(&tab_entries, ", "));
             Vec::push(&mut rel_globals, (String::from("glo3_rel_offs"), ir_fmt(("constant [", all_offs.len(), " x i32] [", &ojoin, "]"))));
             Vec::push(&mut rel_globals, (String::from("glo3_rel_tab"), ir_fmt(("constant [", tab_entries.len(), " x {ptr, i32, i32}] [", &tjoin, "]"))));

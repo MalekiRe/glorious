@@ -4,22 +4,16 @@
 
 use std::vec::{Vec};
 
-pub enum Kind {
-    Space, Comment, Ident, Lifetime, Int, Float, Char, Text, Bytes, Byte, Op, Punct, Bad
-}
+pub enum Kind { Space, Comment, Ident, Lifetime, Int, Float, Char, Text, Bytes, Byte, Op, Punct, Bad }
 impl Use<[0, *]> for Kind {}
 impl Eq for Kind { fn ==(a: Kind, b: Kind) -> Bool { kind_code(a) == kind_code(b) } }
 
 fn kind_code(k: Kind) -> i64 {
-    match(k) {
-        Space => 0, Comment => 1, Ident => 2, Lifetime => 3, Int => 4, Float => 5, Char => 6,
-        Text => 7, Bytes => 8, Byte => 9, Op => 10, Punct => 11, Bad => 12
-    }
+    match(k) { Space => 0, Comment => 1, Ident => 2, Lifetime => 3, Int => 4, Float => 5, Char => 6, Text => 7, Bytes => 8, Byte => 9, Op => 10, Punct => 11, Bad => 12 }
 }
 
 pub struct Token { pub kind: Kind, pub start: usize, pub end: usize, pub why: &'static str }
 impl Use<[0, *]> for Token {}
-
 pub fn is_trivia(k: Kind) -> Bool { k == Kind::Space or { k == Kind::Comment } }
 
 fn byte_at(src: &[u8], i: usize) -> i64 { if(i < src.len()) { int(src[i]) } else { 0 } }
@@ -29,103 +23,72 @@ fn ident_start(b: i64) -> Bool { is_alpha(b) or { b == 95 } }
 fn ident_rest(b: i64) -> Bool { is_alpha(b) or { is_digit(b) } or { b == 95 } }
 fn is_space(b: i64) -> Bool { b == 32 or { b == 9 } or { b == 10 } or { b == 13 } }
 fn is_blank(b: i64) -> Bool { b == 32 or { b == 9 } }
-fn is_op(b: i64) -> Bool {
-    b == 43 or { b == 45 } or { b == 42 } or { b == 47 } or { b == 60 } or { b == 62 } or { b == 61 }
-        or { b == 33 } or { b == 38 } or { b == 124 } or { b == 37 } or { b == 94 } or { b == 126 } or { b == 63 }
-}
-fn is_punct(b: i64) -> Bool {
-    b == 40 or { b == 41 } or { b == 123 } or { b == 125 } or { b == 91 } or { b == 93 }
-        or { b == 44 } or { b == 59 } or { b == 46 } or { b == 64 } or { b == 35 }
-}
+fn is_op(b: i64) -> Bool { b == 43 or { b == 45 } or { b == 42 } or { b == 47 } or { b == 60 } or { b == 62 } or { b == 61 } or { b == 33 } or { b == 38 } or { b == 124 } or { b == 37 } or { b == 94 } or { b == 126 } or { b == 63 } }
+fn is_punct(b: i64) -> Bool { b == 40 or { b == 41 } or { b == 123 } or { b == 125 } or { b == 91 } or { b == 93 } or { b == 44 } or { b == 59 } or { b == 46 } or { b == 64 } or { b == 35 } }
 fn utf8_width(b: i64) -> usize { if(b < 128) { 1 } else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 } }
-
-fn span_while(src: &[u8], i: usize, p: fn(i64) -> Bool) -> usize {
-    let mut j = i;
-    while({ j < src.len() and { p(int(src[j])) } }) { j = j + 1 };
-    j
-}
-
-fn slice_eq(src: &[u8], a: usize, b: usize, pat: &str) -> Bool {
-    let p = pat.as_bytes();
-    b - a == p.len() and { all_of(p.len()) { k => src[a + k] == p[k] } }
-}
-
-pub fn digit_of(b: i64) -> i64 {
-    if(is_digit(b)) { b - 48 } else if(b >= 97 and { b <= 102 }) { b - 87 } else if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 }
-}
+fn span_while(src: &[u8], mut j: usize, p: fn(i64) -> Bool) -> usize { while({ j < src.len() and { p(int(src[j])) } }) { j = j + 1 }; j }
+fn slice_eq(src: &[u8], a: usize, b: usize, pat: &str) -> Bool { let p = pat.as_bytes(); b - a == p.len() and { all_of(p.len()) { k => src[a + k] == p[k] } } }
+pub fn digit_of(b: i64) -> i64 { if(is_digit(b)) { b - 48 } else if(b >= 97 and { b <= 102 }) { b - 87 } else if(b >= 65 and { b <= 70 }) { b - 55 } else { 99 } }
 
 // Past digits of a base up to `end`, `_` between them: where they end, and how many.
-pub fn scan_digits(src: &[u8], i: usize, end: usize, base: i64) -> (usize, usize) {
-    let mut j = i;
-    let mut count = 0;
-    let mut going = true;
+pub fn scan_digits(src: &[u8], mut j: usize, end: usize, base: i64) -> (usize, usize) {
+    let (mut count, mut going) = (0, true);
     while({ going and { j < end } }) {
         let b = int(src[j]);
-        if(b == 95) {
-            if(count > 0 and { j + 1 < end } and { digit_of(int(src[j + 1])) < base }) { j = j + 1 } else { going = false }
-        } else if(digit_of(b) < base) { j = j + 1; count = count + 1 } else { going = false }
+        if(b == 95) { if(count > 0 and { j + 1 < end } and { digit_of(int(src[j + 1])) < base }) { j = j + 1 } else { going = false } }
+        else if(digit_of(b) < base) { j = j + 1; count = count + 1 } else { going = false }
     };
     (j, count)
 }
-fn ret_if<T, L>(c: Bool, v: T, out: L) where L: Label<T> { if(c) { return(v, out) } else { () } }
+fn ret_if<T, L>(c: Bool, v: T, out: L) where L: Label<T> { when(c) { return(v, out) } }
 
 // Past an escape after `\` at `i`: where it ends, or why it is invalid.
 fn escape_end(src: &[u8], i: usize, byte: Bool) -> Result<usize, &'static str> {
     let c = byte_at(src, i);
-    ret_if(c == 110 or { c == 114 } or { c == 116 } or { c == 48 } or { c == 92 } or { c == 39 } or { c == 34 }, Ok(i + 1), @escape_end);
+    when(c == 110 or { c == 114 } or { c == 116 } or { c == 48 } or { c == 92 } or { c == 39 } or { c == 34 }) { return(Ok(i + 1), @escape_end) };
     if(c == 120) {
         let (a, b) = (digit_of(byte_at(src, i + 1)), digit_of(byte_at(src, i + 2)));
-        ret_if(a >= 16 or { b >= 16 }, Err("`\\x` is followed by two digits in base 16"), @escape_end);
+        when(a >= 16 or { b >= 16 }) { return(Err("`\\x` is followed by two digits in base 16"), @escape_end) };
         if(a * 16 + b < 128 or { byte }) { Ok(i + 3) } else { Err("`\\x` is for the codes below 80") }
     } else if(c == 117) {
         let err = Err("`\\u` is followed by `{`, digits in base 16, and `}`");
-        ret_if(byte_at(src, i + 1) != 123, err, @escape_end);
+        when(byte_at(src, i + 1) != 123) { return(err, @escape_end) };
         let (j, count) = scan_digits(src, i + 2, src.len(), 16);
         if(count == 0 or { byte_at(src, j) != 125 }) { err } else { Ok(j + 1) }
     } else { Err("unknown escape after `\\`") }
 }
 
 // Past a text whose inside starts at `i`, to its closing `"`.
-fn text_end(src: &[u8], i: usize, byte: Bool) -> Result<usize, (usize, &'static str)> {
-    let mut j = i;
+fn text_end(src: &[u8], mut j: usize, byte: Bool) -> Result<usize, (usize, &'static str)> {
     let mut out: Option<Result<usize, (usize, &'static str)>> = None;
-    while({ out.is_none() }) {
-        if(j >= src.len()) { out = Some(Err((j, "this text is not closed"))) } else {
-            let c = int(src[j]);
-            if(c == 10) { out = Some(Err((j, "this text is not closed on its line"))) }
-            else if(c == 34) { out = Some(Ok(j + 1)) }
-            else if(c == 92) { match(escape_end(src, j + 1, byte)) { Ok(k) => j = k, Err(why) => out = Some(Err((j + 1, why))) } }
-            else { j = j + 1 }
-        }
+    while({ out.is_none() and { j < src.len() } }) {
+        let c = int(src[j]);
+        if(c == 10) { out = Some(Err((j, "this text is not closed on its line"))) }
+        else if(c == 34) { out = Some(Ok(j + 1)) }
+        else if(c == 92) { match(escape_end(src, j + 1, byte)) { Ok(k) => j = k, Err(why) => out = Some(Err((j + 1, why))) } }
+        else { j = j + 1 }
     };
     out else { Err((j, "this text is not closed")) }
 }
 
 // Past a `/* .. */` whose inside starts at `i`, including nested comments.
-fn comment_end(src: &[u8], i: usize) -> Option<usize> {
-    let mut j = i;
+fn comment_end(src: &[u8], mut j: usize) -> Option<usize> {
     let mut depth = 1;
     while({ depth > 0 and { j < src.len() } }) {
-        let a = int(src[j]);
-        let b = byte_at(src, j + 1);
+        let (a, b) = (int(src[j]), byte_at(src, j + 1));
         if(a == 42 and { b == 47 }) { depth = depth - 1; j = j + 2 }
         else if(a == 47 and { b == 42 }) { depth = depth + 1; j = j + 2 } else { j = j + 1 }
     };
-    if(depth == 0) { Some(j) } else { None }
+    some_if(depth == 0, j)
 }
 
 fn tok_at(kind: Kind, start: usize, end: usize) -> Token { Token { kind: kind, start: start, end: end, why: "" } }
-fn tok_bad(start: usize, end: usize, why: &'static str) -> Token {
-    Token { kind: Kind::Bad, start: start, end: if(end > start) { end } else { start + 1 }, why: why }
-}
+fn tok_bad(start: usize, end: usize, why: &'static str) -> Token { Token { kind: Kind::Bad, start: start, end: if(end > start) { end } else { start + 1 }, why: why } }
 fn lex_text(src: &[u8], i: usize, body: usize, kind: Kind, byte: Bool) -> Token {
     match(text_end(src, body, byte)) { Ok(j) => tok_at(kind, i, j), Err((j, why)) => tok_bad(i, j, why) }
 }
 fn close_quote(src: &[u8], i: usize, kind: Kind, end: Result<usize, &'static str>, msg: &'static str) -> Token {
-    match(end) {
-        Ok(j) => if(byte_at(src, j) == 39) { tok_at(kind, i, j + 1) } else { tok_bad(i, j, msg) },
-        Err(why) => tok_bad(i, i + 2, why)
-    }
+    match(end) { Ok(j) => if(byte_at(src, j) == 39) { tok_at(kind, i, j + 1) } else { tok_bad(i, j, msg) }, Err(why) => tok_bad(i, i + 2, why) }
 }
 
 // The token starting at `i`, with `prev` the last non-trivia token.
@@ -137,15 +100,9 @@ fn next_token(src: &[u8], i: usize, prev: Option<Token>) -> Token {
     else if(c == 98 and { c1 == 34 }) { lex_text(src, i, i + 2, Kind::Bytes, true) }
     else if(c == 98 and { c1 == 39 }) {
         let c2 = byte_at(src, i + 2);
-        if(c2 >= 128) {
-            let k = i + 2 + utf8_width(c2);
-            tok_bad(i, if(byte_at(src, k) == 39) { k + 1 } else { k }, "a byte is a character below 128, or `\\xNN`")
-        } else {
-            let end = if(c2 == 92) { escape_end(src, i + 3, true) } else if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) };
-            close_quote(src, i, Kind::Byte, end, "a byte is closed with `'`")
-        }
-    }
-    else if(is_digit(c)) { number(src, i, prev) }
+        if(c2 >= 128) { let k = i + 2 + utf8_width(c2); tok_bad(i, if(byte_at(src, k) == 39) { k + 1 } else { k }, "a byte is a character below 128, or `\\xNN`") }
+        else { close_quote(src, i, Kind::Byte, if(c2 == 92) { escape_end(src, i + 3, true) } else if(i + 2 >= n) { Err("a byte is closed with `'`") } else { Ok(i + 3) }, "a byte is closed with `'`") }
+    } else if(is_digit(c)) { number(src, i, prev) }
     else if(ident_start(c)) { tok_at(Kind::Ident, i, span_while(src, i, ident_rest)) }
     else if(c == 34) { lex_text(src, i, i + 1, Kind::Text, false) }
     else if(c == 39 and { c1 == 92 }) { close_quote(src, i, Kind::Char, escape_end(src, i + 2, false), "a character is closed with `'`") }
@@ -160,35 +117,27 @@ fn next_token(src: &[u8], i: usize, prev: Option<Token>) -> Token {
 fn number(src: &[u8], i: usize, prev: Option<Token>) -> Token {
     let (c, next) = (int(src[i]), byte_at(src, i + 1));
     let base = if(c == 48 and { next == 120 }) { 16 } else if(c == 48 and { next == 98 }) { 2 } else if(c == 48 and { next == 111 }) { 8 } else { 10 };
-    let (j0, count) = scan_digits(src, if(base == 10) { i } else { i + 2 }, src.len(), base);
-    ret_if(count == 0, Token { kind: Kind::Bad, start: i, end: j0, why: "a number needs a digit after its base" }, @number);
-    let mut j = j0;
+    let (mut j, count) = scan_digits(src, if(base == 10) { i } else { i + 2 }, src.len(), base);
+    ret_if(count == 0, Token { kind: Kind::Bad, start: i, end: j, why: "a number needs a digit after its base" }, @number);
     let after_point = if(prev) { t => t.kind == Kind::Punct and { t.end == t.start + 1 } and { int(src[t.start]) == 46 } } else { false };
     let mut floating = false;
-    when(base == 10 and { not(after_point) } and { byte_at(src, j) == 46 } and { is_digit(byte_at(src, j + 1)) }) {
-        let (k, _) = scan_digits(src, j + 1, src.len(), 10);
-        j = k; floating = true
-    };
+    when(base == 10 and { not(after_point) } and { byte_at(src, j) == 46 } and { is_digit(byte_at(src, j + 1)) }) { j = scan_digits(src, j + 1, src.len(), 10).0; floating = true };
     when(base == 10 and { not(after_point) } and { byte_at(src, j) == 101 or { byte_at(src, j) == 69 } }) {
         let signed = byte_at(src, j + 1) == 45 or { byte_at(src, j + 1) == 43 };
         let (k, ec) = scan_digits(src, if(signed) { j + 2 } else { j + 1 }, src.len(), 10);
         when(ec > 0) { j = k; floating = true }
     };
     let k = if(ident_start(byte_at(src, j))) { span_while(src, j, ident_rest) } else { j };
-    let suffix_float = slice_eq(src, j, k, "f32") or { slice_eq(src, j, k, "f64") };
-    tok_at(if(floating or { suffix_float }) { Kind::Float } else { Kind::Int }, i, k)
+    tok_at(if(floating or { slice_eq(src, j, k, "f32") } or { slice_eq(src, j, k, "f64") }) { Kind::Float } else { Kind::Int }, i, k)
 }
 
 // Operator run, splitting `>>`/`<<`, `<&`, `[*&!-]<`, and `<*` before `const`/`mut`.
 fn operator(src: &[u8], i: usize) -> Token {
-    let c = int(src[i]);
-    let j = span_while(src, i, is_op);
+    let (c, j, c1) = (int(src[i]), span_while(src, i, is_op), byte_at(src, i + 1));
     let same = all_of(j - i) { k => int(src[i + k]) == c };
-    let c1 = byte_at(src, i + 1);
     let one = j > i + 1 and {
-        (same and { c == 62 or { c == 60 } })
-            or { c == 60 and { c1 == 38 } }
-            or { c == 60 and { j == i + 2 } and { c1 == 42 } and { address_word_at(src, j) } }
+        (same and { c == 62 or { c == 60 } }) or { c == 60 and { c1 == 38 } }
+            or { c == 60 and { j == i + 2 } and { c1 == 42 } and { let w = span_while(src, j, is_blank); let e = span_while(src, w, ident_rest); slice_eq(src, w, e, "const") or { slice_eq(src, w, e, "mut") } } }
             or { (c == 42 or { c == 38 } or { c == 33 } or { c == 45 }) and { c1 == 60 } }
     };
     let end = if(one) { i + 1 } else { j };
@@ -197,24 +146,9 @@ fn operator(src: &[u8], i: usize) -> Token {
     tok_at(if(punct) { Kind::Punct } else { Kind::Op }, i, end)
 }
 
-fn address_word_at(src: &[u8], i: usize) -> Bool {
-    let w = span_while(src, i, is_blank);
-    let e = span_while(src, w, ident_rest);
-    slice_eq(src, w, e, "const") or { slice_eq(src, w, e, "mut") }
-}
-
 pub fn lex(text: &str) -> Vec<Token> {
-    let src = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = if(src.len() >= 3 and { int(src[0]) == 239 } and { int(src[1]) == 187 } and { int(src[2]) == 191 }) {
-        Vec::push(&mut out, tok_at(Kind::Space, 0, 3)); 3
-    } else { 0 };
-    let mut prev: Option<Token> = None;
-    while({ i < src.len() }) {
-        let t = next_token(src, i, prev);
-        when(not(is_trivia(t.kind))) { prev = Some(t) };
-        Vec::push(&mut out, t);
-        i = t.end
-    };
+    let (src, mut out, mut prev): (&[u8], Vec<Token>, Option<Token>) = (text.as_bytes(), Vec::new(), None);
+    let mut i = if(src.len() >= 3 and { int(src[0]) == 239 } and { int(src[1]) == 187 } and { int(src[2]) == 191 }) { Vec::push(&mut out, tok_at(Kind::Space, 0, 3)); 3 } else { 0 };
+    while({ i < src.len() }) { let t = next_token(src, i, prev); when(not(is_trivia(t.kind))) { prev = Some(t) }; Vec::push(&mut out, t); i = t.end };
     out
 }
