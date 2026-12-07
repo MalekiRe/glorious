@@ -14,7 +14,7 @@ use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, empty, tm_next};
 use crate::stage2::native::analysis::{
     NO, sig_of, drop_of, clause_at, clause_binds,
-    Escapes, escaping, escaping_params_with, Effects, atoms_of, same_laid,
+    Escapes, escaping_mh, make_has_drop, escaping_params_with, Effects, atoms_of, same_laid,
     get_bool, Release, release_of, resumptions_of, not_owned_of, consumed_of, consume_plan,
     pow2u, max1, min_u, abs_i128, copy_vec, align_up, laids_vec, laid, width_abs, contains_n,
     is_var, var_of, is_nothing, lay_int, int_arg_at, sig_params, sig_caps, handler_given,
@@ -55,7 +55,8 @@ fn i128_to_i64_bits(n: i128) -> i64 { let (lo, _) = i128_split(n); lo }
 
 struct FullProg {
     esc: Escapes, effects: Effects, direct: HashMap<usize, usize>, direct_takes: HashMap<usize, Span>,
-    top: HashMap<usize, usize>, cyclic: Vec<Bool>, named: Vec<usize>, labels: Vec<Bool>, rel: Release, int8: usize, unit: usize
+    top: HashMap<usize, usize>, cyclic: Vec<Bool>, named: Vec<usize>, labels: Vec<Bool>, rel: Release,
+    outlives: Vec<Vec<Bool>>, has_drop: Vec<Bool>, int8: usize, unit: usize
 }
 
 struct FullCtx {
@@ -75,7 +76,8 @@ struct FullCtx {
     near_fn: usize, run_fn: usize, suspend_fn: usize,
     release_fn: usize, drop_fn: usize, udivmod128_fn: usize, adapt_fns: Vec<usize>,
     uses_release: Bool, uses_drop: Bool, uses_adapt: Vec<Bool>,
-    raw_exports: Bool
+    raw_exports: Bool,
+    inline_small: Bool
 }
 
 struct FnCtx {
@@ -1904,7 +1906,7 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
         Atom::Var(c) => match(HashMap::get(&fr.known, &c)) {
             Some(kn) =>
                 let (fun, env) = *kn;
-                if(can_inline_small(p, g, fc, fun, 28)) {
+                if(cx.inline_small and { can_inline_small(p, g, fc, fun, 24) }) {
                     emit_inline_call_slots(cx, fc, p, g, fr, fun, env, Vec::from_array([rslot]), dst, "")
                 } else { false },
             None => false
@@ -2469,7 +2471,7 @@ fn emit_self_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, f
 }
 
 fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, cons: &str) -> Bool / {FullErr} {
-    when(fc.inline_stack.len() >= 8) { return(false, @emit_inline_tail) };
+    when(fc.inline_stack.len() >= 6 or { fc.f.blocks.len() >= 256 } or { fc.f.insts.len() >= 4096 }) { return(false, @emit_inline_tail) };
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_tail) };
     when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { not(fun < g.named.len() and { g.named[fun] == 1 }) }) {
@@ -2503,7 +2505,8 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
 }
 
 fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, max_tms: usize) -> Bool {
-    when(fc.inline_stack.len() >= 6 or { fun == fc.self_fi } or { contains_n(&fc.inline_stack, fun) }
+    when(fc.inline_stack.len() >= 4 or { fc.f.blocks.len() >= 128 } or { fc.f.insts.len() >= 2048 }
+         or { fun == fc.self_fi } or { contains_n(&fc.inline_stack, fun) }
          or { fun >= p.fns.len() } or { g.cyclic[fun] } or { p.fns[fun].len == 0 } or { p.fns[fun].len > 2 }) { return(false, @can_inline_small) };
     let mut cnt = 0usize;
     for_n(p.fns[fun].len) { ci =>
@@ -2560,9 +2563,10 @@ fn emit_inline_call_slots(
 }
 
 fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> Bool / {FullErr} {
+    when(not(cx.inline_small)) { return(false, @emit_inline_call) };
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_call) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_call) };
-    when(not(can_inline_small(p, g, fc, fun, 28))) { return(false, @emit_inline_call) };
+    when(not(can_inline_small(p, g, fc, fun, 24))) { return(false, @emit_inline_call) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call) };
     let params = laids_vec(p, sg.params);
     when(av.len() != params.len()) { return(false, @emit_inline_call) };
@@ -2671,7 +2675,10 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
         let mut slots = Vec::with_capacity(cl.lays.len);
         for_n(np + nc) { j => Vec::push(&mut slots, shared_slots[j]) };
         for_range(np + nc, cl.lays.len) { j => Vec::push(&mut slots, alloc_buf(fc, lays[j].size, lays[j].align)) };
-        let (outl, res) = (escaping(&g.esc, p, &g.cyclic, fi, cl, sg.ret, sg.ret_plain, np, nc), resumptions_of(&g.effects, fi, np));
+        let cid = p.nums[cs.start + k];
+        let outl = if(cid < g.outlives.len() and { g.outlives[cid].len() > 0 }) { clone(&g.outlives[cid]) }
+            else { escaping_mh(&g.esc, p, &g.cyclic, &g.has_drop, &Vec::new(), fi, cl, sg.ret, sg.ret_plain, np, nc) };
+        let res = resumptions_of(&g.effects, fi, np);
         let (plan, unused) = consume_plan(p, &g.rel, fi, cl, np, nc, not_owned_of(&g.labels, fi, res), consumed_of(&g.rel, fi, clone(&told)));
         let mut fr = FFrame { slots: slots, lays: lays, known: HashMap::new(), consts: HashMap::new(), resumption: res, heap_envs: HashMap::new(), consumed: plan, outlives: outl };
         let empty_path: Vec<(usize, usize)> = Vec::new();
@@ -2970,9 +2977,10 @@ fn emit_runtime_main(cx: &mut FullCtx, p: &Program, entry_fi: usize, sg: Sig) {
 
 // ---------------------------------------------------------------- Top-level entry point
 
-pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool) -> Result<SProg, String> {
+pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool) -> Result<SProg, String> {
     let esc = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
-    let (rel, _) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+    let (rel, outlives) = release_of(p, &esc, &pm.effects, &pm.labels, &pm.reach, &pm.cyclic);
+    let has_drop = make_has_drop(p);
     let empty_eff = Effects { resumed_at: HashMap::new(), arity: HashMap::new(), resumptions: crate::stage2::native::analysis::bm2_new(0) };
     let g = FullProg {
         esc: esc,
@@ -2981,7 +2989,7 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         direct_takes: replace(&mut pm.dr.takes, HashMap::new()),
         top: replace(&mut pm.top_s.map, HashMap::new()),
         cyclic: copy_vec(&pm.cyclic), named: copy_vec(&pm.named), labels: copy_vec(&pm.labels),
-        rel: rel, int8: pm.int8, unit: pm.unit
+        rel: rel, outlives: outlives, has_drop: has_drop, int8: pm.int8, unit: pm.unit
     };
     let mut sp = new_sprog();
     sp.has_tls = true;
@@ -3006,7 +3014,8 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO,
         release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false),
-        raw_exports: raw_exports
+        raw_exports: raw_exports,
+        inline_small: inline_small
     };
     cx.names_static = add_static_bytes(&mut cx, &pm.names);
     cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
@@ -3034,9 +3043,9 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
             };
             let mut added = false;
             when(cx.uses_drop and { p.drops.len() > 0 }) {
-                for_n(cx.addr_list.len()) { ai =>
-                    let d = drop_of(p, cx.addr_list[ai]);
-                    when(d != NO and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] == SNO }) {
+                for_n(p.drops.len()) { k =>
+                    let (fun, d) = p.drops[k];
+                    when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d != NO } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] == SNO }) {
                         let _ = ensure_core_sfn(&mut cx, p, d, false); added = true
                     }
                 }

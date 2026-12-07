@@ -16,6 +16,12 @@ pub const SNO: usize = 1000000000000;
 pub enum STy { Void, I1, I8, I16, I32, I64, F16, F32, F64, Ptr }
 impl Use<[0, *]> for STy {}
 
+pub fn u64_bits(x: i64) -> u64 {
+    if(x >= 0i64) { x as u64 } else { int_or(int_and(x, 9223372036854775807i64) as u64, 9223372036854775808u64) }
+}
+pub fn i64_bits(x: u64) -> i64 {
+    if(x < 9223372036854775808u64) { x as i64 } else { int_or(int_and(x, 9223372036854775807u64) as i64, -9223372036854775807i64 - 1i64) }
+}
 pub fn sty_tag(t: STy) -> i64 {
     match(t) {
         STy::Void => 0i64, STy::I1 => 1i64, STy::I8 => 2i64, STy::I16 => 3i64, STy::I32 => 4i64,
@@ -236,7 +242,7 @@ pub fn format_ssa(sp: &SProg) -> String {
                         SOp::Copy(a) => push_parts(&mut out, ("copy v", a)),
                         SOp::ConstInt(n) => push_parts(&mut out, ("const ", n)),
                         SOp::ConstF32(b) => push_parts(&mut out, ("const.f32 ", b as i64)),
-                        SOp::ConstF64(b) => push_parts(&mut out, ("const.f64 ", b as i64)),
+                        SOp::ConstF64(b) => push_parts(&mut out, ("const.f64 ", i64_bits(b))),
                         SOp::Bin(op, a, b) => push_parts(&mut out, (bin_name(op), " v", a, ", v", b)),
                         SOp::Cmp(op, a, b) => push_parts(&mut out, ("cmp.", cmp_name(op), " v", a, ", v", b)),
                         SOp::Cast(op, a) => push_parts(&mut out, (cast_name(op), " v", a)),

@@ -13,7 +13,7 @@ pub mod regalloc;
 
 use std::vec::{Vec};
 use crate::stage2::core::{Program, Span, EXP_C};
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, build_ssa, build_ssa_full};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, i64_bits, build_ssa, build_ssa_full};
 use enc::{
     RAX, RCX, RDX, RSP, RBP, RSI, RDI, R8, R9, R11, XMM0, XMM1, XMM15,
     CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
@@ -247,7 +247,7 @@ fn emit_x86_inst(
         SOp::ConstInt(n) =>
             match(dloc) { Loc::Reg(dr) => mov_ri64(c, dr, n), _ => mov_ri64(c, RAX, n); emit_store_gpr(c, dloc, RAX) },
         SOp::ConstF32(b) => mov_ri64(c, RAX, b as i64); emit_store_gpr(c, dloc, RAX),
-        SOp::ConstF64(b) => mov_ri64(c, RAX, b as i64); emit_store_gpr(c, dloc, RAX),
+        SOp::ConstF64(b) => mov_ri64(c, RAX, i64_bits(b)); emit_store_gpr(c, dloc, RAX),
         SOp::Bin(op, a, b) =>
             if(op is SBin::FAdd or { op is SBin::FSub } or { op is SBin::FMul } or { op is SBin::FDiv }) {
                 let is_d = is_f64_ty(inst.ty);

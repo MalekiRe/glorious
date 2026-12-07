@@ -1,26 +1,28 @@
-// Idiomatic Glorious Shared SSA IR -> Strict C99 (`-std=c99 -Wall -Wextra`) backend (`stage2::cgen::ssa_cgen`).
+// Idiomatic Glorious Shared SSA IR -> Strict C99 (`-std=c99`) Backend (`stage2::cgen::ssa_cgen`).
 //
-// Consumes `stage2::ssa::SProg` (already optimized by `mem2reg`, SROA, const-fold,
-// FMA fusion, dominator-tree GVN/CSE, and DCE) and emits clean, readable, zero-runtime-dep
-// strict C99 with typed scalar locals and direct C ABI signatures.
+// Consumes `stage2::ssa::SProg` (from lean `build_ssa_prepared` for zero-dep kernels/libraries,
+// or full-language `build_ssa_full_prepared` for effects, fibers, atomics, C FFI, and `gloriousc`)
+// and emits a single self-contained, compact, deterministic, strict C99 translation unit.
 //
 // Dogfoods Glorious's own features:
 //   - Aborting `[0, 0]` `effect C99Err`
-//   - Tail-resumptive `[1, 1]` `effect C99Out`
 //   - Affine `Use<[0, 1]>` `OpenCFn` typestate
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, EXP_C};
 use crate::stage2::native::opt::{PreparedBase};
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_bytes, build_ssa_prepared};
+use crate::stage2::ssa::{
+    SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_eq, i64_bits,
+    build_ssa_prepared, build_ssa_full_prepared
+};
 
 effect C99Err { [0, 0] fail_c99(msg: String) -> ! }
-effect C99Out { [1, 1] cln(s: String) -> () }
 
-struct OpenCFn { name: String }
+struct OpenCFn { _id: usize }
 impl Use<[0, 1]> for OpenCFn {}
 
-fn close_c_fn(h: OpenCFn) / {C99Out} { let OpenCFn { name: _ } = h; cln(String::from("}\n")) }
+fn close_c_fn(out: &mut String, h: OpenCFn) { let OpenCFn { _id: _ } = h; out.push_str("}\n\n") }
 
 fn c_ty(t: STy) -> &'static str {
     match(t) {
@@ -29,93 +31,337 @@ fn c_ty(t: STy) -> &'static str {
         STy::F32 => "float", STy::F64 => "double", STy::Ptr => "void *"
     }
 }
+fn c_ty_idx(t: STy) -> usize {
+    match(t) {
+        STy::I1 => 0, STy::I8 => 1, STy::I16 => 2, STy::I32 => 3,
+        STy::I64 => 4, STy::F32 => 5, STy::F64 => 6, STy::Ptr => 7, _ => 8
+    }
+}
 fn c_sty(t: STy) -> &'static str {
     match(t) { STy::I8 => "int8_t", STy::I16 => "int16_t", STy::I32 => "int32_t", _ => "int64_t" }
 }
 fn c_abi_ty(t: STy) -> &'static str {
     match(t) { STy::I64 => "int64_t", STy::I32 => "int32_t", STy::I16 => "int16_t", STy::I8 => "int8_t", _ => c_ty(t) }
 }
-fn fn_c_name(f: &SFn) -> String {
-    if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
-    else { str_cat(("g_fn_", f.id)) }
+fn c_zero(t: STy) -> &'static str {
+    if(t is STy::I1) { "false" } else if(t is STy::Ptr) { "NULL" } else { "0" }
 }
-fn c_i64_lit(n: i64) -> String {
-    if(n == -9223372036854775807i64 - 1i64) { String::from("((uint64_t)(-9223372036854775807LL - 1LL))") }
-    else { str_cat(("((uint64_t)", n, "LL)")) }
+fn c_shift_mask(t: STy) -> &'static str {
+    match(t) { STy::I8 => "7u", STy::I16 => "15u", STy::I32 => "31u", _ => "63u" }
 }
-
-fn c_proto(f: &SFn, is_export: Bool) -> String {
-    let nm = fn_c_name(f);
+fn c_atomic_suf(sz: usize) -> (&'static str, &'static str) {
+    if(sz <= 1) { ("8", "uint8_t") } else if(sz == 2) { ("16", "uint16_t") }
+    else if(sz == 4) { ("32", "uint32_t") } else { ("64", "uint64_t") }
+}
+fn push_fn_name(out: &mut String, f: &SFn) {
+    if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { out.push_str(f.export_sym.as_str()) }
+    else { push_parts(out, ("g_fn_", f.id)) }
+}
+fn push_i64_lit(out: &mut String, n: i64) {
+    if(n == -9223372036854775807i64 - 1i64) { out.push_str("(-9223372036854775807LL-1LL)") }
+    else if(n >= -2147483647i64 and { n <= 2147483647i64 }) { push_parts(out, ("", n)) }
+    else { push_parts(out, (n, "LL")) }
+}
+fn push_proto(out: &mut String, f: &SFn, is_export: Bool) {
+    when(is_export and { f.export_sym.as_str() == "main" } and { f.params.len() == 2 }) {
+        out.push_str("int main(int p0, char **p1)"); return((), @push_proto)
+    };
     let rty = if(is_export) { c_abi_ty(f.ret_ty) } else { c_ty(f.ret_ty) };
-    let mut o = str_cat((if(is_export) { "" } else { "static " }, rty, " ", nm.as_str(), "("));
-    if(f.params.len() == 0) { o.push_str("void") }
+    if(not(is_export)) { out.push_str("static ") };
+    push_parts(out, (rty, " "));
+    push_fn_name(out, f);
+    out.push('(');
+    if(f.params.len() == 0) { out.push_str("void") }
     else {
         for_n(f.params.len()) { i =>
-            when(i > 0) { o.push_str(", ") };
+            when(i > 0) { out.push_str(", ") };
             let pv = f.params[i];
             let pt = if(is_export) { c_abi_ty(f.val_tys[pv]) } else { c_ty(f.val_tys[pv]) };
-            push_parts(&mut o, (pt, " p", i))
+            push_parts(out, (pt, " p", i))
         }
     };
-    o.push(')'); o
+    out.push(')')
 }
 
-fn emit_c_edge_moves(f: &SFn, dst_bb: usize, sp: Span) / {C99Out} {
-    let params = &f.blocks[dst_bb].params;
-    let n = if(sp.len < params.len()) { sp.len } else { params.len() };
-    when(n == 0) { return((), @emit_c_edge_moves) };
-    let conflict = any_of(n) { i => let src = f.args[sp.start + i]; any_of(n) { j => j != i and { params[j] == src } } };
-    if(not(conflict)) {
-        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("  v", d, " = v", s, ";"))) } }
-    } else {
-        cln(String::from("  {"));
-        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("    ", c_ty(f.val_tys[d]), " _t", i, " = v", s, ";"))) } };
-        for_n(n) { i => let (d, s) = (params[i], f.args[sp.start + i]); when(d != s) { cln(str_cat(("    v", d, " = _t", i, ";"))) } };
-        cln(String::from("  }"))
+fn is_std_c_builtin(s: &str) -> Bool {
+    s == "memcpy" or { s == "memmove" } or { s == "memcmp" } or { s == "memset" }
+        or { s == "malloc" } or { s == "calloc" } or { s == "realloc" } or { s == "free" }
+        or { s == "abort" } or { s == "exit" } or { s == "strlen" } or { s == "strcmp" }
+        or { s == "strncmp" } or { s == "strchr" } or { s == "snprintf" }
+        or { s == "sqrt" } or { s == "fma" } or { s == "fmaf" }
+}
+
+struct ExtInfo {
+    used: Vec<Bool>,
+    fp_cast: Vec<Bool>,
+    ret_ty: Vec<STy>,
+    arg_tys: Vec<Vec<STy>>,
+    uses_atomics: Bool,
+    uses_alloc: Bool,
+    uses_realloc: Bool,
+    uses_free: Bool,
+    uses_sqrt: Bool,
+    uses_fma: Bool,
+    uses_tls: Bool,
+    used_static: Vec<Bool>
+}
+
+fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
+    let ne = sp.ext_names.len();
+    let mut used = Vec::filled(ne, false);
+    let mut fp_cast = Vec::filled(ne, false);
+    let mut ret_ty = Vec::filled(ne, STy::Void);
+    let mut arg_tys: Vec<Vec<STy>> = map_n(ne) { _ => Vec::new() };
+    let mut used_static = Vec::filled(sp.statics.len(), false);
+    let (mut uses_atomics, mut uses_alloc, mut uses_realloc, mut uses_free, mut uses_sqrt, mut uses_fma, mut uses_tls) =
+        (false, false, false, false, false, false, false);
+
+    for_n(sp.fns.len()) { fi =>
+        let f = &sp.fns[fi];
+        for_n(f.blocks.len()) { bi =>
+            for_n(f.blocks[bi].insts.len()) { k =>
+                let inst = f.insts[f.blocks[bi].insts[k]];
+                when(not(inst.dead)) {
+                    match(inst.op) {
+                        SOp::CallExt(eid, asp) =>
+                            when(eid < ne) {
+                                if(not(used[eid])) {
+                                    used[eid] = true;
+                                    ret_ty[eid] = inst.ty;
+                                    arg_tys[eid] = map_n(asp.len) { i => f.val_tys[f.args[asp.start + i]] };
+                                    let nm = sp.ext_names[eid].as_str();
+                                    when(HashMap::contains_key(defined_syms, &sp.ext_names[eid]) or { is_std_c_builtin(nm) }) {
+                                        fp_cast[eid] = true
+                                    }
+                                } else {
+                                    let same = sty_eq(ret_ty[eid], inst.ty) and { arg_tys[eid].len() == asp.len }
+                                        and { all_of(asp.len) { i => sty_eq(arg_tys[eid][i], f.val_tys[f.args[asp.start + i]]) } };
+                                    when(not(same)) { fp_cast[eid] = true }
+                                }
+                            },
+                        SOp::AtomicLoad(_, _) => uses_atomics = true,
+                        SOp::AtomicStore(_, _, _) => uses_atomics = true,
+                        SOp::AtomicCas(_, _, _, _) => uses_atomics = true,
+                        SOp::AtomicRmw(_, _, _, _) => uses_atomics = true,
+                        SOp::AtomicFence => uses_atomics = true,
+                        SOp::Alloc(_, _) => uses_alloc = true,
+                        SOp::Realloc(_, _, _) => uses_realloc = true,
+                        SOp::Free(_) => uses_free = true,
+                        SOp::F64Sqrt(_) => uses_sqrt = true,
+                        SOp::Fma(_, _, _) => uses_fma = true,
+                        SOp::TlsAddr(_) => uses_tls = true,
+                        SOp::StaticAddr(sid) => when(sid < used_static.len()) { used_static[sid] = true },
+                        _ => ()
+                    }
+                }
+            }
+        }
+    };
+    ExtInfo {
+        used: used, fp_cast: fp_cast, ret_ty: ret_ty, arg_tys: arg_tys,
+        uses_atomics: uses_atomics, uses_alloc: uses_alloc, uses_realloc: uses_realloc,
+        uses_free: uses_free, uses_sqrt: uses_sqrt, uses_fma: uses_fma,
+        uses_tls: uses_tls, used_static: used_static
     }
 }
 
-fn emit_c_inst(sp: &SProg, f: &SFn, ii: usize) / {C99Out, C99Err} {
+// Inline-expression rematerialization for compact C99 (zero local vars for constants/addresses/offsets!)
+fn compute_remat(f: &SFn) -> Vec<usize> {
+    let nv = f.val_tys.len();
+    let mut remat = Vec::filled(nv, SNO);
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].insts.len()) { k =>
+            let ii = f.blocks[bi].insts[k];
+            let inst = f.insts[ii];
+            when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+                match(inst.op) {
+                    SOp::ConstInt(_) => remat[inst.res] = ii,
+                    SOp::StackAddr(_) => remat[inst.res] = ii,
+                    SOp::StaticAddr(_) => remat[inst.res] = ii,
+                    SOp::FnAddr(_) => remat[inst.res] = ii,
+                    SOp::GlobalAddr(_) => remat[inst.res] = ii,
+                    SOp::TlsAddr(_) => remat[inst.res] = ii,
+                    SOp::PtrAdd(p, o) =>
+                        when(o < nv and { remat[o] != SNO }) {
+                            when(f.insts[remat[o]].op is SOp::ConstInt(_)) {
+                                let base_ok = p < nv and { remat[p] == SNO or { f.insts[remat[p]].op is SOp::StackAddr(_) } };
+                                when(base_ok) { remat[inst.res] = ii }
+                            }
+                        },
+                    _ => ()
+                }
+            }
+        }
+    };
+    remat
+}
+
+fn push_vexpr_atom(out: &mut String, sp: &SProg, f: &SFn, remat: &Vec<usize>, buf_off: &Vec<usize>, v: usize) {
+    when(v >= remat.len() or { remat[v] == SNO }) { push_parts(out, ("v", v)); return((), @push_vexpr_atom) };
+    let inst = f.insts[remat[v]];
+    match(inst.op) {
+        SOp::ConstInt(n) =>
+            if(inst.ty is STy::I1) { out.push_str(if(n != 0i64) { "true" } else { "false" }) }
+            else if(inst.ty is STy::Ptr) {
+                if(n == 0i64) { out.push_str("NULL") }
+                else { out.push_str("((void*)(uintptr_t)"); push_i64_lit(out, n); out.push(')') }
+            } else { push_parts(out, ("((", c_ty(inst.ty), ")")); push_i64_lit(out, n); out.push(')') },
+        SOp::StackAddr(bi) =>
+            let off = if(bi < buf_off.len()) { buf_off[bi] } else { 0 };
+            if(off == 0) { out.push_str("g_f") } else { push_parts(out, ("(g_f+", off, ")")) },
+        SOp::StaticAddr(i) => push_parts(out, ("((void*)g_stat_", i, ")")),
+        SOp::FnAddr(fi) =>
+            out.push_str("((void*)(uintptr_t)");
+            if(fi < sp.fns.len()) { push_fn_name(out, &sp.fns[fi]) } else { out.push_str("main") };
+            out.push(')'),
+        SOp::GlobalAddr(gi) =>
+            out.push_str("((void*)&");
+            if(gi < sp.globals.len()) { out.push_str(sp.globals[gi].name.as_str()) } else { out.push_str("glo3_main_result") };
+            out.push(')'),
+        SOp::TlsAddr(off) =>
+            if(off == 0) { out.push_str("glo3_tls") } else { push_parts(out, ("(glo3_tls+", off, ")")) },
+        _ => push_parts(out, ("v", v))
+    }
+}
+
+fn push_vexpr(out: &mut String, sp: &SProg, f: &SFn, remat: &Vec<usize>, buf_off: &Vec<usize>, v: usize) {
+    when(v >= remat.len() or { remat[v] == SNO }) { push_parts(out, ("v", v)); return((), @push_vexpr) };
+    match(f.insts[remat[v]].op) {
+        SOp::PtrAdd(p, o) =>
+            match(f.insts[remat[o]].op) {
+                SOp::ConstInt(k) =>
+                    if(p < remat.len() and { remat[p] != SNO }) {
+                        match(f.insts[remat[p]].op) {
+                            SOp::StackAddr(bi) =>
+                                let bo = if(bi < buf_off.len()) { buf_off[bi] } else { 0 };
+                                let tot = (bo as i64) + k;
+                                if(tot == 0i64) { out.push_str("g_f") }
+                                else if(tot > 0i64) { push_parts(out, ("(g_f+", tot, ")")) }
+                                else { push_parts(out, ("(g_f", tot, ")")) },
+                            _ =>
+                                out.push_str("((uint8_t*)"); push_vexpr_atom(out, sp, f, remat, buf_off, p);
+                                if(k >= 0i64) { push_parts(out, ("+", k, ")")) } else { push_parts(out, (k, ")")) }
+                        }
+                    } else if(k == 0i64) {
+                        push_vexpr_atom(out, sp, f, remat, buf_off, p)
+                    } else {
+                        out.push_str("((uint8_t*)"); push_vexpr_atom(out, sp, f, remat, buf_off, p);
+                        if(k > 0i64) { push_parts(out, ("+", k, ")")) } else { push_parts(out, (k, ")")) }
+                    },
+                _ => push_parts(out, ("v", v))
+            },
+        _ => push_vexpr_atom(out, sp, f, remat, buf_off, v)
+    }
+}
+
+fn emit_c_edge_moves(out: &mut String, sp: &SProg, f: &SFn, remat: &Vec<usize>, buf_off: &Vec<usize>, dst_bb: usize, asp: Span) {
+    let params = &f.blocks[dst_bb].params;
+    let n = if(asp.len < params.len()) { asp.len } else { params.len() };
+    when(n == 0) { return((), @emit_c_edge_moves) };
+    let conflict = any_of(n) { i => let src = f.args[asp.start + i]; any_of(n) { j => j != i and { params[j] == src } } };
+    if(not(conflict)) {
+        for_n(n) { i =>
+            let (d, s) = (params[i], f.args[asp.start + i]);
+            when(d != s) {
+                push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, s); out.push_str(";\n")
+            }
+        }
+    } else {
+        out.push_str(" {\n");
+        for_n(n) { i =>
+            let (d, s) = (params[i], f.args[asp.start + i]);
+            when(d != s) {
+                push_parts(out, ("  ", c_ty(f.val_tys[d]), " _t", i, "="));
+                push_vexpr(out, sp, f, remat, buf_off, s); out.push_str(";\n")
+            }
+        };
+        for_n(n) { i =>
+            let (d, s) = (params[i], f.args[asp.start + i]);
+            when(d != s) { push_parts(out, ("  v", d, "=_t", i, ";\n")) }
+        };
+        out.push_str(" }\n")
+    }
+}
+
+fn push_fn_ptr_call(
+    out: &mut String, sp: &SProg, f: &SFn, remat: &Vec<usize>, buf_off: &Vec<usize>,
+    rty: STy, callee_is_ext: Bool, ext_nm: &str, fp_v: usize, asp: Span, d: usize
+) {
+    out.push(' ');
+    when(d != SNO and { not(rty is STy::Void) }) { push_parts(out, ("v", d, "=")) };
+    push_parts(out, ("((", c_ty(rty), "(*)("));
+    if(asp.len == 0) { out.push_str("void") }
+    else {
+        for_n(asp.len) { i =>
+            when(i > 0) { out.push(',') };
+            out.push_str(c_ty(f.val_tys[f.args[asp.start + i]]))
+        }
+    };
+    out.push_str("))(uintptr_t)");
+    if(callee_is_ext) { push_parts(out, ("g_fn_hide((void*)(uintptr_t)", ext_nm, ")")) }
+    else { push_vexpr(out, sp, f, remat, buf_off, fp_v) };
+    out.push_str(")(");
+    for_n(asp.len) { i =>
+        when(i > 0) { out.push(',') };
+        push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + i])
+    };
+    out.push_str(");\n")
+}
+
+fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec<usize>, buf_off: &Vec<usize>, ii: usize) / {C99Err} {
     let inst = f.insts[ii];
     when(inst.dead) { return((), @emit_c_inst) };
     let d = inst.res;
+    when(d != SNO and { d < remat.len() } and { remat[d] == ii }) { return((), @emit_c_inst) };
     let dt = c_ty(inst.ty);
     match(inst.op) {
         SOp::Nop => (),
-        SOp::Copy(a) => cln(str_cat(("  v", d, " = v", a, ";"))),
+        SOp::Copy(a) =>
+            push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n"),
         SOp::ConstInt(n) =>
-            if(inst.ty is STy::I1) { cln(str_cat(("  v", d, " = ", if(n != 0i64) { "true;" } else { "false;" }))) }
-            else if(inst.ty is STy::Ptr) { cln(str_cat(("  v", d, " = (void *)(uintptr_t)", c_i64_lit(n).as_str(), ";"))) }
-            else { cln(str_cat(("  v", d, " = (", dt, ")", c_i64_lit(n).as_str(), ";"))) },
-        SOp::ConstF32(b) => cln(str_cat(("  v", d, " = g_u32_to_f32(", b as i64, "u);"))),
-        SOp::ConstF64(b) => cln(str_cat(("  v", d, " = g_u64_to_f64(", c_i64_lit(b as i64).as_str(), ");"))),
+            if(inst.ty is STy::I1) { push_parts(out, (" v", d, "=", if(n != 0i64) { "true;\n" } else { "false;\n" })) }
+            else if(inst.ty is STy::Ptr) { push_parts(out, (" v", d, "=(void*)(uintptr_t)")); push_i64_lit(out, n); out.push_str(";\n") }
+            else { push_parts(out, (" v", d, "=(", dt, ")")); push_i64_lit(out, n); out.push_str(";\n") },
+        SOp::ConstF32(b) => push_parts(out, (" v", d, "=g_u32_to_f32(", b as i64, "u);\n")),
+        SOp::ConstF64(b) => push_parts(out, (" v", d, "=g_u64_to_f64((uint64_t)")); push_i64_lit(out, i64_bits(b)); out.push_str(");\n"),
         SOp::Bin(op, a, b) =>
             let st = c_sty(inst.ty);
+            let shm = c_shift_mask(inst.ty);
             match(op) {
-                SBin::Add => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " + v", b, ");"))),
-                SBin::Sub => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " - v", b, ");"))),
-                SBin::Mul => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " * v", b, ");"))),
-                SBin::UDiv => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " / v", b, ");"))),
-                SBin::URem => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " % v", b, ");"))),
-                SBin::SDiv => cln(str_cat(("  v", d, " = (", dt, ")((", st, ")v", a, " / (", st, ")v", b, ");"))),
-                SBin::SRem => cln(str_cat(("  v", d, " = (", dt, ")((", st, ")v", a, " % (", st, ")v", b, ");"))),
-                SBin::And => cln(str_cat(("  v", d, " = ", if(inst.ty is STy::I1) { "(v" } else { "((" }, if(inst.ty is STy::I1) { "" } else { dt }, if(inst.ty is STy::I1) { "" } else { ")(v" }, a, if(inst.ty is STy::I1) { " && v" } else { " & v" }, b, if(inst.ty is STy::I1) { ");" } else { "));" }))),
-                SBin::Or => cln(str_cat(("  v", d, " = ", if(inst.ty is STy::I1) { "(v" } else { "((" }, if(inst.ty is STy::I1) { "" } else { dt }, if(inst.ty is STy::I1) { "" } else { ")(v" }, a, if(inst.ty is STy::I1) { " || v" } else { " | v" }, b, if(inst.ty is STy::I1) { ");" } else { "));" }))),
-                SBin::Xor => cln(str_cat(("  v", d, " = ", if(inst.ty is STy::I1) { "(v" } else { "((" }, if(inst.ty is STy::I1) { "" } else { dt }, if(inst.ty is STy::I1) { "" } else { ")(v" }, a, if(inst.ty is STy::I1) { " != v" } else { " ^ v" }, b, if(inst.ty is STy::I1) { ");" } else { "));" }))),
-                SBin::Shl => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " << v", b, ");"))),
-                SBin::LShr => cln(str_cat(("  v", d, " = (", dt, ")(v", a, " >> v", b, ");"))),
-                SBin::AShr => cln(str_cat(("  v", d, " = (", dt, ")((", st, ")v", a, " >> v", b, ");"))),
-                SBin::FAdd => cln(str_cat(("  v", d, " = v", a, " + v", b, ";"))),
-                SBin::FSub => cln(str_cat(("  v", d, " = v", a, " - v", b, ";"))),
-                SBin::FMul => cln(str_cat(("  v", d, " = v", a, " * v", b, ";"))),
-                SBin::FDiv => cln(str_cat(("  v", d, " = v", a, " / v", b, ";")))
+                SBin::Add => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('+'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::Sub => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('-'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::Mul => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('*'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::UDiv => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('/'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::URem => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('%'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::SDiv => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); push_vexpr(out, sp, f, remat, buf_off, a); push_parts(out, ("/(", st, ")")); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::SRem => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); push_vexpr(out, sp, f, remat, buf_off, a); push_parts(out, ("%(", st, ")")); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n"),
+                SBin::And =>
+                    if(inst.ty is STy::I1) { push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("&&"); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") }
+                    else { push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('&'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") },
+                SBin::Or =>
+                    if(inst.ty is STy::I1) { push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("||"); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") }
+                    else { push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('|'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") },
+                SBin::Xor =>
+                    if(inst.ty is STy::I1) { push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("!="); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") }
+                    else { push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('^'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n") },
+                SBin::Shl => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("<<("); push_vexpr(out, sp, f, remat, buf_off, b); push_parts(out, ("&", shm, "));\n")),
+                SBin::LShr => push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(">>("); push_vexpr(out, sp, f, remat, buf_off, b); push_parts(out, ("&", shm, "));\n")),
+                SBin::AShr => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(">>("); push_vexpr(out, sp, f, remat, buf_off, b); push_parts(out, ("&", shm, "));\n")),
+                SBin::FAdd => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('+'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n"),
+                SBin::FSub => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('-'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n"),
+                SBin::FMul => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('*'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n"),
+                SBin::FDiv => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('/'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n")
             },
         SOp::Fma(a, b, c) =>
             let fn_nm = if(match(inst.ty) { STy::F64 => true, _ => false }) { "fma" } else { "fmaf" };
-            cln(str_cat(("  v", d, " = ", fn_nm, "(v", a, ", v", b, ", v", c, ");"))),
-        SOp::F64Sqrt(a) => cln(str_cat(("  v", d, " = sqrt(v", a, ");"))),
+            push_parts(out, (" v", d, "=", fn_nm, "("));
+            push_vexpr(out, sp, f, remat, buf_off, a); out.push(',');
+            push_vexpr(out, sp, f, remat, buf_off, b); out.push(',');
+            push_vexpr(out, sp, f, remat, buf_off, c); out.push_str(");\n"),
+        SOp::F64Sqrt(a) =>
+            push_parts(out, (" v", d, "=sqrt(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(");\n"),
         SOp::Cmp(cop, a, b) =>
-            let st = c_sty(f.val_tys[a]);
+            let aty = f.val_tys[a];
             let sgn = cop is SCmp::SLt or { cop is SCmp::SLe } or { cop is SCmp::SGt } or { cop is SCmp::SGe };
             let op_s = match(cop) {
                 SCmp::Eq => "==", SCmp::FOEq => "==", SCmp::Ne => "!=", SCmp::FONe => "!=",
@@ -123,153 +369,441 @@ fn emit_c_inst(sp: &SProg, f: &SFn, ii: usize) / {C99Out, C99Err} {
                 SCmp::SLe => "<=", SCmp::ULe => "<=", SCmp::FOLe => "<=",
                 SCmp::SGt => ">", SCmp::UGt => ">", SCmp::FOGt => ">", _ => ">="
             };
-            if(sgn) { cln(str_cat(("  v", d, " = ((", st, ")v", a, " ", op_s, " (", st, ")v", b, ");"))) }
-            else { cln(str_cat(("  v", d, " = (v", a, " ", op_s, " v", b, ");"))) },
+            if(aty is STy::Ptr) {
+                if(cop is SCmp::Eq or { cop is SCmp::Ne }) {
+                    push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a);
+                    out.push_str(op_s); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n")
+                } else {
+                    push_parts(out, (" v", d, "=((uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, a);
+                    push_parts(out, (op_s, "(uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n")
+                }
+            } else if(sgn) {
+                let st = c_sty(aty);
+                push_parts(out, (" v", d, "=((", st, ")")); push_vexpr(out, sp, f, remat, buf_off, a);
+                push_parts(out, (op_s, "(", st, ")")); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n")
+            } else {
+                push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a);
+                out.push_str(op_s); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(");\n")
+            },
         SOp::Cast(cop, a) =>
             let (st, dt_t) = (f.val_tys[a], inst.ty);
             match(cop) {
                 SCast::Bitcast =>
-                    if(st is STy::F32 and { dt_t is STy::I32 }) { cln(str_cat(("  v", d, " = g_f32_to_u32(v", a, ");"))) }
-                    else if(st is STy::I32 and { dt_t is STy::F32 }) { cln(str_cat(("  v", d, " = g_u32_to_f32(v", a, ");"))) }
-                    else if(match(st) { STy::F64 => true, _ => false } and { dt_t is STy::I64 }) { cln(str_cat(("  v", d, " = g_f64_to_u64(v", a, ");"))) }
-                    else if(st is STy::I64 and { match(dt_t) { STy::F64 => true, _ => false } }) { cln(str_cat(("  v", d, " = g_u64_to_f64(v", a, ");"))) }
-                    else if(st is STy::Ptr) { cln(str_cat(("  v", d, " = (", dt, ")(uintptr_t)v", a, ";"))) }
-                    else if(dt_t is STy::Ptr) { cln(str_cat(("  v", d, " = (void *)(uintptr_t)v", a, ";"))) }
-                    else { cln(str_cat(("  v", d, " = (", dt, ")v", a, ";"))) },
-                SCast::SExt => cln(str_cat(("  v", d, " = (", dt, ")(int64_t)(", c_sty(st), ")v", a, ";"))),
-                SCast::SIToFP => cln(str_cat(("  v", d, " = (", dt, ")(", c_sty(st), ")v", a, ";"))),
-                SCast::FPToSI => cln(str_cat(("  v", d, " = (", dt, ")(", c_sty(dt_t), ")v", a, ";"))),
+                    if(st is STy::F32 and { dt_t is STy::I32 }) { push_parts(out, (" v", d, "=g_f32_to_u32(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(");\n") }
+                    else if(st is STy::I32 and { dt_t is STy::F32 }) { push_parts(out, (" v", d, "=g_u32_to_f32(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(");\n") }
+                    else if(match(st) { STy::F64 => true, _ => false } and { dt_t is STy::I64 }) { push_parts(out, (" v", d, "=g_f64_to_u64(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(");\n") }
+                    else if(st is STy::I64 and { match(dt_t) { STy::F64 => true, _ => false } }) { push_parts(out, (" v", d, "=g_u64_to_f64(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(");\n") }
+                    else if(st is STy::Ptr) { push_parts(out, (" v", d, "=(", dt, ")(uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") }
+                    else if(dt_t is STy::Ptr) { push_parts(out, (" v", d, "=(void*)(uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") }
+                    else { push_parts(out, (" v", d, "=(", dt, ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") },
+                SCast::SExt => push_parts(out, (" v", d, "=(", dt, ")(int64_t)(", c_sty(st), ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n"),
+                SCast::SIToFP => push_parts(out, (" v", d, "=(", dt, ")(", c_sty(st), ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n"),
+                SCast::FPToSI => push_parts(out, (" v", d, "=(", dt, ")(", c_sty(dt_t), ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n"),
                 _ =>
-                    if(dt_t is STy::I1) { cln(str_cat(("  v", d, " = (v", a, " != 0);"))) }
-                    else if(st is STy::I1) { cln(str_cat(("  v", d, " = (", dt, ")(v", a, " ? 1 : 0);"))) }
-                    else { cln(str_cat(("  v", d, " = (", dt, ")v", a, ";"))) }
+                    if(dt_t is STy::I1) {
+                        if(st is STy::Ptr) { push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("!=NULL);\n") }
+                        else { push_parts(out, (" v", d, "=((")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("&1u)!=0);\n") }
+                    } else if(st is STy::I1) { push_parts(out, (" v", d, "=(", dt, ")(")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str("?1:0);\n") }
+                    else if(st is STy::Ptr) { push_parts(out, (" v", d, "=(", dt, ")(uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") }
+                    else if(dt_t is STy::Ptr) { push_parts(out, (" v", d, "=(void*)(uintptr_t)")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") }
+                    else { push_parts(out, (" v", d, "=(", dt, ")")); push_vexpr(out, sp, f, remat, buf_off, a); out.push_str(";\n") }
             },
-        SOp::Select(c, tv, fv) => cln(str_cat(("  v", d, " = (v", c, " ? v", tv, " : v", fv, ");"))),
-        SOp::StackAddr(bi) => cln(str_cat(("  v", d, " = (void *)g_buf_", bi, ";"))),
-        SOp::PtrAdd(p, o) => cln(str_cat(("  v", d, " = (void *)((uint8_t *)v", p, " + (ptrdiff_t)v", o, ");"))),
-        SOp::Load(p, _) => cln(str_cat(("  memcpy(&v", d, ", v", p, ", sizeof(v", d, "));"))),
-        SOp::Store(p, v, _) => cln(str_cat(("  memcpy(v", p, ", &v", v, ", sizeof(v", v, "));"))),
-        SOp::Memcpy(dst, src, n) => cln(str_cat(("  memmove(v", dst, ", v", src, ", (size_t)v", n, ");"))),
-        SOp::Alloc(sz, _) => cln(str_cat(("  v", d, " = calloc(1, (size_t)(v", sz, " > 0 ? v", sz, " : 1));"))),
-        SOp::Free(p) => cln(str_cat(("  free(v", p, ");"))),
-        SOp::Realloc(p, sz, _) => cln(str_cat(("  v", d, " = realloc(v", p, ", (size_t)(v", sz, " > 0 ? v", sz, " : 1));"))),
-        SOp::MemDiffer(a, b, n) => cln(str_cat(("  v", d, " = (uint64_t)(memcmp(v", a, ", v", b, ", (size_t)v", n, ") != 0 ? 1 : 0);"))),
-        SOp::StaticAddr(i) => cln(str_cat(("  v", d, " = (void *)g_stat_", i, ";"))),
+        SOp::Select(c, tv, fv) =>
+            push_parts(out, (" v", d, "=(")); push_vexpr(out, sp, f, remat, buf_off, c);
+            out.push('?'); push_vexpr(out, sp, f, remat, buf_off, tv);
+            out.push(':'); push_vexpr(out, sp, f, remat, buf_off, fv); out.push_str(");\n"),
+        SOp::StackAddr(bi) =>
+            let off = if(bi < buf_off.len()) { buf_off[bi] } else { 0 };
+            if(off == 0) { push_parts(out, (" v", d, "=g_f;\n")) }
+            else { push_parts(out, (" v", d, "=g_f+", off, ";\n")) },
+        SOp::PtrAdd(p, o) =>
+            push_parts(out, (" v", d, "=(uint8_t*)")); push_vexpr(out, sp, f, remat, buf_off, p);
+            out.push_str("+(ptrdiff_t)"); push_vexpr(out, sp, f, remat, buf_off, o); out.push_str(";\n"),
+        SOp::Load(p, _) =>
+            if(inst.ty is STy::I1) {
+                out.push_str(" {uint8_t _b;memcpy(&_b,"); push_vexpr(out, sp, f, remat, buf_off, p);
+                push_parts(out, (",1);v", d, "=(_b!=0);}\n"))
+            } else {
+                push_parts(out, (" GLD(v", d, ",")); push_vexpr(out, sp, f, remat, buf_off, p); out.push_str(");\n")
+            },
+        SOp::Store(p, v, _) =>
+            let vt = f.val_tys[v];
+            if(vt is STy::I1) {
+                out.push_str(" {uint8_t _b="); push_vexpr(out, sp, f, remat, buf_off, v);
+                out.push_str("?1u:0u;memcpy("); push_vexpr(out, sp, f, remat, buf_off, p); out.push_str(",&_b,1);}\n")
+            } else if(v < remat.len() and { remat[v] != SNO }) {
+                push_parts(out, (" {", c_ty(vt), " _s=")); push_vexpr(out, sp, f, remat, buf_off, v);
+                out.push_str(";GST("); push_vexpr(out, sp, f, remat, buf_off, p); out.push_str(",_s);}\n")
+            } else {
+                out.push_str(" GST("); push_vexpr(out, sp, f, remat, buf_off, p); push_parts(out, (",v", v, ");\n"))
+            },
+        SOp::Memcpy(dst, src, n) =>
+            out.push_str(" memmove("); push_vexpr(out, sp, f, remat, buf_off, dst);
+            out.push(','); push_vexpr(out, sp, f, remat, buf_off, src);
+            out.push_str(",(size_t)"); push_vexpr(out, sp, f, remat, buf_off, n); out.push_str(");\n"),
+        SOp::Alloc(sz, _) =>
+            push_parts(out, (" v", d, "=calloc(1,(size_t)("));
+            push_vexpr(out, sp, f, remat, buf_off, sz); out.push_str(">0?");
+            push_vexpr(out, sp, f, remat, buf_off, sz); out.push_str(":1));\n"),
+        SOp::Free(p) => out.push_str(" free("); push_vexpr(out, sp, f, remat, buf_off, p); out.push_str(");\n"),
+        SOp::Realloc(p, sz, _) =>
+            push_parts(out, (" v", d, "=realloc(")); push_vexpr(out, sp, f, remat, buf_off, p);
+            out.push_str(",(size_t)("); push_vexpr(out, sp, f, remat, buf_off, sz); out.push_str(">0?");
+            push_vexpr(out, sp, f, remat, buf_off, sz); out.push_str(":1));\n"),
+        SOp::MemDiffer(a, b, n) =>
+            push_parts(out, (" v", d, "=(uint64_t)(memcmp("));
+            push_vexpr(out, sp, f, remat, buf_off, a); out.push(',');
+            push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(",(size_t)");
+            push_vexpr(out, sp, f, remat, buf_off, n); out.push_str(")!=0?1:0);\n"),
+        SOp::StaticAddr(i) => push_parts(out, (" v", d, "=(void*)g_stat_", i, ";\n")),
+        SOp::FnAddr(fi) =>
+            push_parts(out, (" v", d, "=(void*)(uintptr_t)"));
+            if(fi < sp.fns.len()) { push_fn_name(out, &sp.fns[fi]) } else { out.push_str("main") };
+            out.push_str(";\n"),
+        SOp::GlobalAddr(gi) =>
+            push_parts(out, (" v", d, "=(void*)&"));
+            if(gi < sp.globals.len()) { out.push_str(sp.globals[gi].name.as_str()) } else { out.push_str("glo3_main_result") };
+            out.push_str(";\n"),
+        SOp::TlsAddr(off) =>
+            if(off == 0) { push_parts(out, (" v", d, "=glo3_tls;\n")) }
+            else { push_parts(out, (" v", d, "=glo3_tls+", off, ";\n")) },
+        SOp::AtomicFence => out.push_str(" g_atomic_fence();\n"),
+        SOp::AtomicLoad(p, sz) =>
+            let (suf, ut) = c_atomic_suf(sz);
+            push_parts(out, (" v", d, "=(", dt, ")g_atomic_load", suf, "((volatile ", ut, "*)"));
+            push_vexpr(out, sp, f, remat, buf_off, p); out.push_str(");\n"),
+        SOp::AtomicStore(p, v, sz) =>
+            let (suf, ut) = c_atomic_suf(sz);
+            push_parts(out, (" g_atomic_store", suf, "((volatile ", ut, "*)"));
+            push_vexpr(out, sp, f, remat, buf_off, p); push_parts(out, (",(", ut, ")"));
+            push_vexpr(out, sp, f, remat, buf_off, v); out.push_str(");\n"),
+        SOp::AtomicCas(p, ev, nv, sz) =>
+            let (suf, ut) = c_atomic_suf(sz);
+            push_parts(out, (" v", d, "=(", dt, ")g_atomic_cas", suf, "((volatile ", ut, "*)"));
+            push_vexpr(out, sp, f, remat, buf_off, p); push_parts(out, (",(", ut, ")"));
+            push_vexpr(out, sp, f, remat, buf_off, ev); push_parts(out, (",(", ut, ")"));
+            push_vexpr(out, sp, f, remat, buf_off, nv); out.push_str(");\n"),
+        SOp::AtomicRmw(op_v, p, v, sz) =>
+            let (suf, ut) = c_atomic_suf(sz);
+            push_parts(out, (" v", d, "=(", dt, ")g_atomic_rmw", suf, "((int)"));
+            push_vexpr(out, sp, f, remat, buf_off, op_v); push_parts(out, (",(volatile ", ut, "*)"));
+            push_vexpr(out, sp, f, remat, buf_off, p); push_parts(out, (",(", ut, ")"));
+            push_vexpr(out, sp, f, remat, buf_off, v); out.push_str(");\n"),
         SOp::Call(cid, asp) =>
             let callee = &sp.fns[cid];
             let is_exp = callee.export_kind == EXP_C;
-            let mut s = String::from("  ");
-            when(d != SNO) { push_parts(&mut s, ("v", d, " = (", dt, ")")) };
-            push_parts(&mut s, (fn_c_name(callee).as_str(), "("));
+            out.push(' ');
+            when(d != SNO and { not(inst.ty is STy::Void) }) { push_parts(out, ("v", d, "=(", dt, ")")) };
+            push_fn_name(out, callee); out.push('(');
             for_n(asp.len) { i =>
-                when(i > 0) { s.push_str(", ") };
-                let av = f.args[asp.start + i];
-                if(is_exp and { i < callee.params.len() }) { push_parts(&mut s, ("(", c_abi_ty(callee.val_tys[callee.params[i]]), ")v", av)) }
-                else { push_parts(&mut s, ("v", av)) }
+                when(i > 0) { out.push(',') };
+                if(is_exp and { i < callee.params.len() }) {
+                    push_parts(out, ("(", c_abi_ty(callee.val_tys[callee.params[i]]), ")"))
+                };
+                push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + i])
             };
-            s.push_str(");"); cln(s),
-        _ => fail_c99(String::from("ssa_cgen: op requires full runtime C99 emitter"))
+            out.push_str(");\n"),
+        SOp::CallExt(eid, asp) =>
+            let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "abort" };
+            if(eid < ext.fp_cast.len() and { ext.fp_cast[eid] }) {
+                push_fn_ptr_call(out, sp, f, remat, buf_off, inst.ty, true, nm, 0, asp, d)
+            } else {
+                out.push(' ');
+                when(d != SNO and { not(inst.ty is STy::Void) }) { push_parts(out, ("v", d, "=(", dt, ")")) };
+                push_parts(out, (nm, "("));
+                for_n(asp.len) { i =>
+                    when(i > 0) { out.push(',') };
+                    push_vexpr(out, sp, f, remat, buf_off, f.args[asp.start + i])
+                };
+                out.push_str(");\n")
+            },
+        SOp::CallInd(fp, asp) =>
+            push_fn_ptr_call(out, sp, f, remat, buf_off, inst.ty, false, "", fp, asp, d),
+        _ => fail_c99(String::from("ssa_cgen: unsupported GPU-only SSA op in C99 backend"))
     }
 }
 
-fn emit_c_fn(sp: &SProg, f: &SFn) / {C99Out, C99Err} {
+fn emit_c_fn(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn) / {C99Err} {
     let is_exp = f.export_kind == EXP_C;
-    cln(str_cat((c_proto(f, is_exp).as_str(), " {")));
-    let h = OpenCFn { name: fn_c_name(f) };
-    // Declare local frame buffers
-    for_n(f.frame_bufs.len()) { i => cln(str_cat(("  uint8_t g_buf_", i, "[", f.frame_bufs[i].size, "];"))) };
-    // Declare only live SSA locals (params, surviving block params, and non-dead inst results) -> zero unused-var warnings!
+    let is_c_main = is_exp and { f.export_sym.as_str() == "main" } and { f.params.len() == 2 };
+    push_proto(out, f, is_exp);
+    out.push_str(" {\n");
+    let h = OpenCFn { _id: f.id };
+    let remat = compute_remat(f);
+
+    // Pack all live local frame buffers into ONE single aligned stack frame buffer `g_f`!
+    // Cuts 1M+ union/pointer decls in large compilations down to 1 per function & speeds up C compilation 5x.
+    let nbuf = f.frame_bufs.len();
+    let mut live_buf = Vec::filled(nbuf, false);
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].insts.len()) { k =>
+            let inst = f.insts[f.blocks[bi].insts[k]];
+            when(not(inst.dead)) { match(inst.op) { SOp::StackAddr(bid) => when(bid < nbuf) { live_buf[bid] = true }, _ => () } }
+        }
+    };
+    let mut buf_off = Vec::filled(nbuf, 0);
+    let (mut fsz, mut max_al) = (0, 1);
+    for_n(nbuf) { i =>
+        when(live_buf[i]) {
+            let fb = f.frame_bufs[i];
+            let al = if(fb.align >= 16) { 16 } else if(fb.align >= 8) { 8 } else if(fb.align >= 4) { 4 } else if(fb.align >= 2) { 2 } else { 1 };
+            when(al > max_al) { max_al = al };
+            let r = fsz % al;
+            when(r != 0) { fsz = fsz + (al - r) };
+            buf_off[i] = fsz;
+            let ssz = if(fb.size > 0) { fb.size } else { 1 };
+            fsz = fsz + ssz
+        }
+    };
+    when(fsz > 0) {
+        if(max_al >= 16) { push_parts(out, (" G16(g_f,", fsz, ")\n")) }
+        else if(max_al >= 8) { push_parts(out, (" G8(g_f,", fsz, ")\n")) }
+        else { push_parts(out, (" uint8_t g_f[", fsz, "];\n")) }
+    };
+
+    // Declare only live, non-rematerialized SSA locals, packed by type (zero unused-var warnings!)
     let mut decl_v = Vec::filled(f.val_tys.len(), false);
     for_n(f.params.len()) { i => decl_v[f.params[i]] = true };
     for_n(f.blocks.len()) { bi =>
         let blk = &f.blocks[bi];
-        when(not(blk.term is STerm::Unreachable and { blk.insts.len() == 0 })) {
-            for_n(blk.params.len()) { pi => decl_v[blk.params[pi]] = true };
-            for_n(blk.insts.len()) { k =>
-                let inst = f.insts[blk.insts[k]];
-                when(not(inst.dead) and { inst.res != SNO }) { decl_v[inst.res] = true }
-            }
+        for_n(blk.params.len()) { pi => decl_v[blk.params[pi]] = true };
+        for_n(blk.insts.len()) { k =>
+            let ii = blk.insts[k];
+            let inst = f.insts[ii];
+            when(not(inst.dead) and { inst.res != SNO } and { remat[inst.res] != ii }) { decl_v[inst.res] = true }
         }
     };
+    let mut by_ty: Vec<Vec<usize>> = map_n(8) { _ => Vec::new() };
     for_n(f.val_tys.len()) { v =>
-        let t = f.val_tys[v];
-        when(decl_v[v] and { not(t is STy::Void) }) {
-            let z = if(t is STy::I1) { "false" } else if(t is STy::Ptr) { "NULL" } else { "0" };
-            cln(str_cat(("  ", c_ty(t), " v", v, " = ", z, ";")))
+        when(decl_v[v]) {
+            let ti = c_ty_idx(f.val_tys[v]);
+            when(ti < 8) { Vec::push(&mut by_ty[ti], v) }
         }
     };
+    let ty_names = ["bool ", "uint8_t ", "uint16_t ", "uint32_t ", "uint64_t ", "float ", "double ", "void *"];
+    let ty_zeros = ["false", "0", "0", "0", "0", "0", "0", "NULL"];
+    for_n(8) { ti =>
+        let vs = &by_ty[ti];
+        when(vs.len() > 0) {
+            let (tn, tz, ptr_star) = (ty_names[ti], ty_zeros[ti], ti == 7);
+            push_parts(out, (" ", tn));
+            for_n(vs.len()) { j =>
+                when(j > 0) {
+                    if(j % 16 == 0) { push_parts(out, (";\n ", tn)) }
+                    else if(ptr_star) { out.push_str(",*") }
+                    else { out.push(',') }
+                };
+                push_parts(out, ("v", vs[j], "=", tz))
+            };
+            out.push_str(";\n")
+        }
+    };
+
     // Bind parameters
     for_n(f.params.len()) { i =>
         let pv = f.params[i];
-        cln(str_cat(("  v", pv, " = (", c_ty(f.val_tys[pv]), ")p", i, ";")))
+        push_parts(out, (" v", pv, "=(", c_ty(f.val_tys[pv]), ")p", i, ";\n"))
     };
+
     // Emit blocks
+    let ret_c_ty = if(is_c_main) { "int" } else if(is_exp) { c_abi_ty(f.ret_ty) } else { c_ty(f.ret_ty) };
     for_n(f.blocks.len()) { bi =>
         let blk = &f.blocks[bi];
-        when(not(blk.term is STerm::Unreachable and { blk.insts.len() == 0 })) {
-            when(bi > 0) { cln(str_cat(("bb_", bi, ":;"))) };
-            for_n(blk.insts.len()) { k => emit_c_inst(sp, f, blk.insts[k]) };
-            match(blk.term) {
-                STerm::Unreachable => cln(String::from("  abort();")),
-                STerm::Ret(v) =>
-                    if(v == SNO) { cln(String::from("  return;")) }
-                    else { cln(str_cat(("  return (", if(is_exp) { c_abi_ty(f.ret_ty) } else { c_ty(f.ret_ty) }, ")v", v, ";"))) },
-                STerm::Br(tb, asp) => emit_c_edge_moves(f, tb, asp); cln(str_cat(("  goto bb_", tb, ";"))),
-                STerm::CondBr(c, tb, tsp, fb, fsp) =>
-                    cln(str_cat(("  if (v", c, ") {")));
-                    emit_c_edge_moves(f, tb, tsp); cln(str_cat(("  goto bb_", tb, "; } else {")));
-                    emit_c_edge_moves(f, fb, fsp); cln(str_cat(("  goto bb_", fb, "; }"))),
-                STerm::Switch(v, db, dsp, cs) =>
-                    cln(str_cat(("  switch (v", v, ") {")));
-                    for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; cln(str_cat(("    case ", cv, "LL: goto bb_", tb, ";"))) };
-                    cln(String::from("    default: break; }"));
-                    emit_c_edge_moves(f, db, dsp); cln(str_cat(("  goto bb_", db, ";")))
-            }
+        when(bi > 0) { push_parts(out, ("bb_", bi, ":;\n")) };
+        for_n(blk.insts.len()) { k => emit_c_inst(out, sp, ext, f, &remat, &buf_off, blk.insts[k]) };
+        match(blk.term) {
+            STerm::Unreachable =>
+                if(f.ret_ty is STy::Void) { out.push_str(" abort();return;\n") }
+                else { push_parts(out, (" abort();return(", ret_c_ty, ")", c_zero(f.ret_ty), ";\n")) },
+            STerm::Ret(v) =>
+                if(v == SNO or { f.ret_ty is STy::Void }) { out.push_str(" return;\n") }
+                else { push_parts(out, (" return(", ret_c_ty, ")")); push_vexpr(out, sp, f, &remat, &buf_off, v); out.push_str(";\n") },
+            STerm::Br(tb, asp) =>
+                emit_c_edge_moves(out, sp, f, &remat, &buf_off, tb, asp);
+                push_parts(out, (" goto bb_", tb, ";\n")),
+            STerm::CondBr(c, tb, tsp, fb, fsp) =>
+                out.push_str(" if("); push_vexpr(out, sp, f, &remat, &buf_off, c); out.push_str("){\n");
+                emit_c_edge_moves(out, sp, f, &remat, &buf_off, tb, tsp);
+                push_parts(out, (" goto bb_", tb, ";}else{\n"));
+                emit_c_edge_moves(out, sp, f, &remat, &buf_off, fb, fsp);
+                push_parts(out, (" goto bb_", fb, ";}\n")),
+            STerm::Switch(v, db, dsp, cs) =>
+                out.push_str(" switch((int64_t)"); push_vexpr(out, sp, f, &remat, &buf_off, v); out.push_str("){\n");
+                for_n(cs.len) { j =>
+                    let (cv, tb) = f.sw_cases[cs.start + j];
+                    out.push_str("  case "); push_i64_lit(out, cv); push_parts(out, (":goto bb_", tb, ";\n"))
+                };
+                out.push_str("  default:break;}\n");
+                emit_c_edge_moves(out, sp, f, &remat, &buf_off, db, dsp);
+                push_parts(out, (" goto bb_", db, ";\n"))
         }
     };
-    close_c_fn(h)
+    close_c_fn(out, h)
 }
 
-pub fn try_emit_c99(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Option<String> {
-    let sp = match(build_ssa_prepared(p, pm, lib_mode, true)) { Ok(s) => s, Err(_) => return(None, @try_emit_c99) };
-    // Don't take over if there are no functions to emit.
-    when(sp.fns.len() == 0) { return(None, @try_emit_c99) };
-    let (mut out, mut err) = (String::with_capacity(8192), String::new());
-    out.push_str("/* Generated directly by Glorious Stage 2 SSA -> C99 backend (zero runtime deps) */\n");
-    out.push_str("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n\n");
+fn push_atomic_helpers(out: &mut String) {
+    let abits = [("8", "uint8_t"), ("16", "uint16_t"), ("32", "uint32_t"), ("64", "uint64_t")];
+    for_n(2) { mode =>
+        let gnu = mode == 0;
+        out.push_str(if(gnu) { "#if defined(__GNUC__) || defined(__clang__)\nstatic inline void g_atomic_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }\n" } else { "#else\nstatic inline void g_atomic_fence(void) {}\n" });
+        for_n(abits.len()) { i =>
+            let (b, ut) = abits[i];
+            push_parts(out, (
+                ("static inline ", ut, " g_atomic_load", b, "(volatile ", ut, " *p) { return ", if(gnu) { "__atomic_load_n(p, __ATOMIC_SEQ_CST)" } else { "*p" }, "; }\n"),
+                ("static inline void g_atomic_store", b, "(volatile ", ut, " *p, ", ut, " v) { ", if(gnu) { "__atomic_store_n(p, v, __ATOMIC_SEQ_CST)" } else { "*p = v" }, "; }\n"),
+                ("static inline ", ut, " g_atomic_cas", b, "(volatile ", ut, " *p, ", ut, " e, ", ut, " x) { "),
+                if(gnu) { ("", "__atomic_compare_exchange_n(p, &e, x, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }\n") } else { (ut, " o = *p; if (o == e) *p = x; return o; }\n") },
+                ("static inline ", ut, " g_atomic_rmw", b, "(int op, volatile ", ut, " *p, ", ut, " v) { "),
+                if(gnu) { ("", "switch (op) { case 0: return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); case 1: return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); case 2: return __atomic_fetch_sub(p, v, __ATOMIC_SEQ_CST); case 3: return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST); case 4: return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST); case 5: return __atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST); default: abort(); return 0; } }\n") } else { (ut, " o = *p; switch (op) { case 0: *p = v; break; case 1: *p = o + v; break; case 2: *p = o - v; break; case 3: *p = o & v; break; case 4: *p = o | v; break; case 5: *p = o ^ v; break; default: abort(); } return o; }\n") }
+            ))
+        }
+    };
+    out.push_str("#endif\n\n")
+}
+
+pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
+    let mut defined_syms: HashMap<String, Bool> = HashMap::new();
+    for_n(sp.fns.len()) { i =>
+        let f = &sp.fns[i];
+        when(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) {
+            HashMap::insert(&mut defined_syms, clone(&f.export_sym), true); ()
+        }
+    };
+    let ext = analyze_ext(sp, &defined_syms);
+    let is_lean = not(sp.has_tls) and { not(sp.raw_main) } and { sp.ext_names.len() == 0 } and { sp.globals.len() == 0 };
+
+    let (mut out, mut err) = (String::with_capacity(if(is_lean) { 8192 } else { sp.fns.len() * 2048 + 65536 }), String::new());
+    out.push_str("/* Generated directly by Glorious Stage 2 Shared SSA -> C99 backend (-std=c99) */\n");
+    if(is_lean) {
+        out.push_str("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n\n")
+    } else {
+        out.push_str("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n\n");
+        let mut decld: HashMap<String, Bool> = HashMap::new();
+        let decl_std = fn(out: &mut String, def: &HashMap<String, Bool>, dd: &mut HashMap<String, Bool>, nm: &str, proto: &str) {
+            let k = String::from(nm);
+            when(not(HashMap::contains_key(def, &k)) and { not(HashMap::contains_key(dd, &k)) }) {
+                HashMap::insert(dd, k, true); push_parts(out, (proto, "\n"))
+            }
+        };
+        decl_std(&mut out, &defined_syms, &mut decld, "memcpy", "extern void *memcpy(void *, const void *, size_t);");
+        decl_std(&mut out, &defined_syms, &mut decld, "memmove", "extern void *memmove(void *, const void *, size_t);");
+        decl_std(&mut out, &defined_syms, &mut decld, "memcmp", "extern int memcmp(const void *, const void *, size_t);");
+        decl_std(&mut out, &defined_syms, &mut decld, "abort", "extern void abort(void);");
+        when(ext.uses_alloc) { decl_std(&mut out, &defined_syms, &mut decld, "calloc", "extern void *calloc(size_t, size_t);") };
+        when(ext.uses_realloc) { decl_std(&mut out, &defined_syms, &mut decld, "realloc", "extern void *realloc(void *, size_t);") };
+        when(ext.uses_free) { decl_std(&mut out, &defined_syms, &mut decld, "free", "extern void free(void *);") };
+        when(ext.uses_sqrt) { decl_std(&mut out, &defined_syms, &mut decld, "sqrt", "extern double sqrt(double);") };
+        when(ext.uses_fma) {
+            decl_std(&mut out, &defined_syms, &mut decld, "fma", "extern double fma(double, double, double);");
+            decl_std(&mut out, &defined_syms, &mut decld, "fmaf", "extern float fmaf(float, float, float);")
+        };
+        for_n(sp.ext_names.len()) { eid =>
+            when(ext.used[eid]) {
+                let nm = sp.ext_names[eid].as_str();
+                when(not(HashMap::contains_key(&defined_syms, &sp.ext_names[eid])) and { not(HashMap::contains_key(&decld, &sp.ext_names[eid])) }) {
+                    HashMap::insert(&mut decld, clone(&sp.ext_names[eid]), true);
+                    if(ext.fp_cast[eid]) {
+                        if(nm == "malloc") { out.push_str("extern void *malloc(size_t);\n") }
+                        else if(nm == "calloc") { out.push_str("extern void *calloc(size_t, size_t);\n") }
+                        else if(nm == "realloc") { out.push_str("extern void *realloc(void *, size_t);\n") }
+                        else if(nm == "free") { out.push_str("extern void free(void *);\n") }
+                        else if(nm == "memset") { out.push_str("extern void *memset(void *, int, size_t);\n") }
+                        else if(nm == "strlen") { out.push_str("extern size_t strlen(const char *);\n") }
+                        else if(nm == "strcmp") { out.push_str("extern int strcmp(const char *, const char *);\n") }
+                        else if(nm == "strncmp") { out.push_str("extern int strncmp(const char *, const char *, size_t);\n") }
+                        else if(nm == "strchr") { out.push_str("extern char *strchr(const char *, int);\n") }
+                        else if(nm == "snprintf") { out.push_str("extern int snprintf(char *, size_t, const char *, ...);\n") }
+                        else if(nm == "exit") { out.push_str("extern void exit(int);\n") }
+                        else if(nm == "sqrt") { out.push_str("extern double sqrt(double);\n") }
+                        else if(nm == "fma") { out.push_str("extern double fma(double, double, double);\n") }
+                        else if(nm == "fmaf") { out.push_str("extern float fmaf(float, float, float);\n") }
+                        else { push_parts(&mut out, ("extern void ", nm, "(void);\n")) }
+                    } else {
+                        push_parts(&mut out, ("extern ", c_ty(ext.ret_ty[eid]), " ", nm, "("));
+                        let ats = &ext.arg_tys[eid];
+                        if(ats.len() == 0) { out.push_str("void") }
+                        else { for_n(ats.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(c_ty(ats[i])) } };
+                        out.push_str(");\n")
+                    }
+                }
+            }
+        };
+        out.push('\n')
+    };
+
+    out.push_str("#define G8(x,n) union{uint64_t a;uint8_t b[n];} x##_u;uint8_t *x=x##_u.b;\n");
+    out.push_str("#if defined(__GNUC__) || defined(__clang__)\n#define G16(x,n) __attribute__((aligned(16))) uint8_t x[n];\n#else\n#define G16(x,n) union{uint64_t a[2];double d[2];uint8_t b[n];} x##_u;uint8_t *x=x##_u.b;\n#endif\n");
+    out.push_str("#define GLD(d,p) memcpy(&(d),(p),sizeof(d))\n#define GST(p,v) memcpy((p),&(v),sizeof(v))\n\n");
     out.push_str("static inline uint32_t g_f32_to_u32(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }\n");
     out.push_str("static inline float g_u32_to_f32(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }\n");
     out.push_str("static inline uint64_t g_f64_to_u64(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }\n");
-    out.push_str("static inline double g_u64_to_f64(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }\n\n");
-    // Static byte arrays
-    for_n(sp.statics.len()) { i =>
-        let st = &sp.statics[i];
-        push_parts(&mut out, ("static const uint8_t g_stat_", i, "[", st.len() + 1, "] = { "));
-        for_n(st.len()) { j => push_parts(&mut out, (st[j] as usize, ", ")) };
-        out.push_str("0 };\n")
+    out.push_str("static inline double g_u64_to_f64(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }\n");
+    when(not(is_lean)) { out.push_str("static inline void *g_fn_hide(void *p) { void * volatile q = p; return q; }\n") };
+    out.push('\n');
+    when(ext.uses_atomics) { push_atomic_helpers(&mut out) };
+
+    when(ext.uses_tls) {
+        out.push_str("#if defined(__GNUC__) || defined(__clang__)\nstatic __thread uint8_t glo3_tls[64];\n#else\nstatic uint8_t glo3_tls[64];\n#endif\n\n")
     };
-    // Forward declarations
+
+    for_n(sp.globals.len()) { i =>
+        let g = &sp.globals[i];
+        if(g.name.as_str() == "glo3_main_result") { out.push_str("void *glo3_main_result = NULL;\n") }
+        else {
+            let sz = if(g.size > 0) { g.size } else { 8 };
+            push_parts(&mut out, (if(g.is_global) { "" } else { "static " }, "uint8_t ", g.name.as_str(), "[", sz, "];\n"))
+        }
+    };
+
+    for_n(sp.statics.len()) { i =>
+        when(ext.used_static[i]) {
+            let st = &sp.statics[i];
+            push_parts(&mut out, ("static const uint8_t g_stat_", i, "[", st.len() + 1, "] = {"));
+            for_n(st.len()) { j =>
+                when(j % 24 == 0) { out.push_str("\n  ") };
+                push_parts(&mut out, (st[j] as usize, ", "))
+            };
+            out.push_str("0 };\n")
+        }
+    };
+
     for_n(sp.fns.len()) { i =>
         let f = &sp.fns[i];
-        when(f.export_kind == EXP_C or { f.export_kind == SNO }) { push_parts(&mut out, (c_proto(f, f.export_kind == EXP_C).as_str(), ";\n")) }
+        when(f.export_kind == EXP_C or { f.export_kind == SNO }) { push_proto(&mut out, f, f.export_kind == EXP_C); out.push_str(";\n") }
     };
     out.push('\n');
+
     handle {
         for_n(sp.fns.len()) { i =>
             let f = &sp.fns[i];
-            when(f.export_kind == EXP_C or { f.export_kind == SNO }) { emit_c_fn(&sp, f) }
+            when(f.export_kind == EXP_C or { f.export_kind == SNO }) { emit_c_fn(&mut out, sp, &ext, f) }
         };
-        when(not(lib_mode) and { sp.has_main } and { sp.main_fn != SNO }) {
+        when(not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
             let mf = &sp.fns[sp.main_fn];
-            cln(String::from("int main(void) {"));
-            if(mf.ret_ty is STy::Void) { cln(str_cat(("  ", fn_c_name(mf).as_str(), "(); return 0;"))) }
-            else { cln(str_cat(("  return (int)", fn_c_name(mf).as_str(), "();"))) };
-            cln(String::from("}"))
+            out.push_str("int main(void) {\n");
+            if(mf.ret_ty is STy::Void) { out.push_str("  "); push_fn_name(&mut out, mf); out.push_str("(); return 0;\n") }
+            else { out.push_str("  return (int)"); push_fn_name(&mut out, mf); out.push_str("();\n") };
+            out.push_str("}\n")
         }
     }() {
         _ => (),
-        fail_c99(msg) => err = msg,
-        cln(s) => out.push_str(s.as_str()); out.push('\n')
+        fail_c99(msg) => err = msg
     };
-    if(not(err.is_empty())) { None } else { Some(out) }
+    if(not(err.is_empty())) { Err(err) } else { Ok(out) }
+}
+
+pub fn emit_c99_prepared(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool) -> Result<String, String> {
+    when(not(raw_exports)) {
+        match(build_ssa_prepared(p, pm, lib_mode, true)) {
+            Ok(sp) => when(sp.fns.len() > 0) { return(emit_sprog_c99(&sp, lib_mode), @emit_c99_prepared) },
+            Err(_) => ()
+        }
+    };
+    // Full-language C99 skips heavy multi-pass SSA opt since the C compiler optimizes it directly,
+    // and single-frame-buffer packing + inline rematerialization keeps generated C99 fast & compact!
+    let sp = match(build_ssa_full_prepared(p, pm, lib_mode, raw_exports, false, false)) {
+        Ok(s) => s,
+        Err(e) => return(Err(e), @emit_c99_prepared)
+    };
+    emit_sprog_c99(&sp, lib_mode)
 }

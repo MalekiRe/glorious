@@ -664,7 +664,7 @@ fn lower_fn_inline(
     p: &Program, f: &mut SFn, entry: OpenBlock, core_fn: usize,
     preps: &Vec<ValRep>, creps: &Vec<ValRep>, dest: &RetDest, outer_lt: Option<&LoopTarget>, depth: usize
 ) / {SsaErr, SsaEnv} {
-    if(depth > 48) { close_term(f, entry, STerm::Unreachable); fail_ssa(String::from("ssa: inline depth exceeded")) } else {
+    if(depth > 48 or { f.blocks.len() > 1024 } or { f.insts.len() > 16384 }) { close_term(f, entry, STerm::Unreachable); fail_ssa(String::from("ssa: lean inline budget exceeded")) } else {
         let _ = enter_fn(core_fn);
         match(sig_of(p, core_fn)) {
             None => close_term(f, entry, STerm::Unreachable),
@@ -941,7 +941,32 @@ fn c_kind_sty(k: i128, fallback: STy) -> STy {
     if(k == 1000i128) { STy::F64 } else if(k == 1001i128) { STy::F32 } else { fallback }
 }
 
+fn program_needs_full_ssa(p: &Program, pm: &PreparedBase) -> Bool {
+    any_of(p.fns.len()) { fi =>
+        fi < pm.reach.len() and { pm.reach[fi] } and {
+            let sp = p.fns[fi];
+            any_of(sp.len) { ci =>
+                let mut t = clause_at(p, sp, ci).body;
+                let mut hit = false;
+                while({ t != NO and { not(hit) } }) {
+                    hit = match(p.tms[t]) {
+                        Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
+                        Tm::Perform(_, _, _) => true, Tm::Raise(_, _) => true, Tm::Cancel(_, _) => true,
+                        Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _, _) => true,
+                        Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
+                        Tm::Host(_, _, _) => true,
+                        _ => false
+                    };
+                    t = tm_next(p, t)
+                };
+                hit
+            }
+        }
+    }
+}
+
 pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {
+    when(program_needs_full_ssa(p, pm)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared) };
     let (mut sp, mut map, mut ext_map, mut todo, mut caps, mut act_stack): (SProg, HashMap<usize, usize>, HashMap<String, usize>, Vec<(usize, usize)>, Vec<ValRep>, Vec<usize>) =
         (new_sprog(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), Vec::new());
     for_n(p.statics.len()) { i =>

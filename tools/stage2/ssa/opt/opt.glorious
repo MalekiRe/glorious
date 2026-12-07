@@ -89,15 +89,15 @@ fn compute_idom(f: &SFn, rpo: &Vec<usize>, preds: &Vec<Vec<usize>>) -> Vec<usize
     idom
 }
 
-// ---------------------------------------------------------------- Pass 0: `stack2reg` (promote non-escaping scalar `StackAddr` buffers to `SSlot`s)
+// ---------------------------------------------------------------- Pass 0: `stack2reg` (O(N) single-block local fold + bounded cross-block `SSlot` promotion)
 
 fn pass_stack2reg(f: &mut SFn) {
     let nbuf = f.frame_bufs.len();
-    when(nbuf == 0 or { f.blocks.len() == 0 }) { return((), @pass_stack2reg) };
-    when(any_of(f.blocks.len()) { bi => match(f.blocks[bi].term) { STerm::Switch(_, _, _, _) => true, _ => false } }) { return((), @pass_stack2reg) };
+    let nb = f.blocks.len();
+    when(nbuf == 0 or { nb == 0 }) { return((), @pass_stack2reg) };
     let nv = f.val_tys.len();
     let mut val_buf = Vec::filled(nv, SNO);
-    for_n(f.blocks.len()) { bi =>
+    for_n(nb) { bi =>
         for_n(f.blocks[bi].insts.len()) { k =>
             let inst = f.insts[f.blocks[bi].insts[k]];
             when(not(inst.dead) and { inst.res != SNO }) {
@@ -108,17 +108,20 @@ fn pass_stack2reg(f: &mut SFn) {
     let mut ok = Vec::filled(nbuf, true);
     let mut has_ty = Vec::filled(nbuf, false);
     let mut bty = Vec::filled(nbuf, STy::Void);
-    let mut used = Vec::filled(nbuf, false);
+    let mut first_bb = Vec::filled(nbuf, SNO);
+    let mut multi_bb = Vec::filled(nbuf, false);
+    let mut first_is_store = Vec::filled(nbuf, false);
     let esc = fn(v: usize, ok_v: &mut Vec<Bool>) { when(v < nv and { val_buf[v] != SNO }) { ok_v[val_buf[v]] = false } };
 
-    for_n(f.blocks.len()) { bi =>
+    for_n(nb) { bi =>
         for_n(f.blocks[bi].insts.len()) { k =>
             let inst = f.insts[f.blocks[bi].insts[k]];
             when(not(inst.dead)) {
                 match(inst.op) {
                     SOp::Load(p, sz) =>
                         when(p < nv and { val_buf[p] != SNO }) {
-                            let b = val_buf[p]; used[b] = true;
+                            let b = val_buf[p];
+                            if(first_bb[b] == SNO) { first_bb[b] = bi } else when(first_bb[b] != bi) { multi_bb[b] = true };
                             if(sz != sty_bytes(inst.ty) or { inst.ty is STy::Void }) { ok[b] = false }
                             else if(not(has_ty[b])) { has_ty[b] = true; bty[b] = inst.ty }
                             else when(not(sty_eq(bty[b], inst.ty))) { ok[b] = false }
@@ -126,7 +129,9 @@ fn pass_stack2reg(f: &mut SFn) {
                     SOp::Store(p, v, sz) =>
                         esc(v, &mut ok);
                         when(p < nv and { val_buf[p] != SNO }) {
-                            let b = val_buf[p]; used[b] = true;
+                            let b = val_buf[p];
+                            if(first_bb[b] == SNO) { first_bb[b] = bi; first_is_store[b] = true }
+                            else when(first_bb[b] != bi) { multi_bb[b] = true };
                             let vt = f.val_tys[v];
                             if(sz != sty_bytes(vt) or { vt is STy::Void }) { ok[b] = false }
                             else if(not(has_ty[b])) { has_ty[b] = true; bty[b] = vt }
@@ -169,18 +174,58 @@ fn pass_stack2reg(f: &mut SFn) {
         }
     };
 
-    let mut buf_slot = Vec::filled(nbuf, SNO);
-    let mut any_prom = false;
+    // Phase A: O(N) single-block local scalar forwarding (zero `SSlot`s, zero block params, works even with Switch!)
+    let mut is_local = Vec::filled(nbuf, false);
+    let mut any_local = false;
     for_n(nbuf) { b =>
-        when(ok[b] and { used[b] } and { has_ty[b] }) {
-            let sl = f.slots.len();
-            Vec::push(&mut f.slots, crate::stage2::ssa::ir::SSlot { ty: bty[b], init_zero: true });
-            buf_slot[b] = sl; any_prom = true
+        when(ok[b] and { first_bb[b] != SNO } and { not(multi_bb[b]) } and { has_ty[b] } and { first_is_store[b] }) {
+            is_local[b] = true; any_local = true
         }
     };
-    when(not(any_prom)) { return((), @pass_stack2reg) };
+    when(any_local) {
+        let mut cur_v = Vec::filled(nbuf, SNO);
+        for_n(nb) { bi =>
+            for_n(f.blocks[bi].insts.len()) { k =>
+                let ii = f.blocks[bi].insts[k];
+                let inst = f.insts[ii];
+                when(not(inst.dead)) {
+                    match(inst.op) {
+                        SOp::Store(p, v, _) =>
+                            when(p < nv and { val_buf[p] != SNO } and { is_local[val_buf[p]] }) {
+                                cur_v[val_buf[p]] = v; f.insts[ii].dead = true
+                            },
+                        SOp::Load(p, _) =>
+                            when(p < nv and { val_buf[p] != SNO } and { is_local[val_buf[p]] } and { cur_v[val_buf[p]] != SNO }) {
+                                f.insts[ii].op = SOp::Copy(cur_v[val_buf[p]])
+                            },
+                        _ => ()
+                    }
+                }
+            }
+        }
+    };
 
-    for_n(f.blocks.len()) { bi =>
+    // Phase B: Cross-block non-escaping scalar buffers -> `SSlot`s for `mem2reg` (bounded to avoid O(slots * merges) blowup!)
+    when(any_of(nb) { bi => match(f.blocks[bi].term) { STerm::Switch(_, _, _, _) => true, _ => false } }) { return((), @pass_stack2reg) };
+    let (_, reach) = compute_rpo(f);
+    let preds = compute_preds(f, &reach);
+    let mut n_merges = 0usize;
+    for_n(nb) { bi => when(reach[bi] and { bi != 0 } and { preds[bi].len() >= 2 or { f.blocks[bi].hint is StructHint::Loop(_, _) } }) { n_merges = n_merges + 1 } };
+    let max_cross = if(n_merges == 0) { 64usize } else { let c = 4096usize / n_merges; if(c > 64usize) { 64usize } else { c } };
+    when(max_cross == 0) { return((), @pass_stack2reg) };
+
+    let mut buf_slot = Vec::filled(nbuf, SNO);
+    let mut n_prom = 0usize;
+    for_n(nbuf) { b =>
+        when(n_prom < max_cross and { ok[b] } and { first_bb[b] != SNO } and { not(is_local[b]) } and { has_ty[b] }) {
+            let sl = f.slots.len();
+            Vec::push(&mut f.slots, crate::stage2::ssa::ir::SSlot { ty: bty[b], init_zero: true });
+            buf_slot[b] = sl; n_prom = n_prom + 1
+        }
+    };
+    when(n_prom == 0) { return((), @pass_stack2reg) };
+
+    for_n(nb) { bi =>
         for_n(f.blocks[bi].insts.len()) { k =>
             let ii = f.blocks[bi].insts[k];
             let inst = f.insts[ii];
@@ -335,6 +380,12 @@ fn pow2_log2(v: i64) -> Option<i64> {
     while({ x > 1i64 }) { x = int_shr(x, 1i64); sh = sh + 1i64 };
     Some(sh)
 }
+fn u64_bits(x: i64) -> u64 {
+    if(x >= 0i64) { x as u64 } else { int_or(int_and(x, 9223372036854775807i64) as u64, 9223372036854775808u64) }
+}
+fn i64_bits(x: u64) -> i64 {
+    if(x < 9223372036854775808u64) { x as i64 } else { int_or(int_and(x, 9223372036854775807u64) as i64, -9223372036854775807i64 - 1i64) }
+}
 fn emit_entry_const(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, v: i64) -> usize {
     let kv = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
     let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: SOp::ConstInt(v), dead: false });
@@ -376,9 +427,9 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                                 f.insts[ii].op = SOp::ConstInt(m); changed = true
                             } else if(cop is SCast::SExt) {
                                 let m = match(st) {
-                                    STy::I8 => int_shr(int_shl(cv, 56i64), 56i64),
-                                    STy::I16 => int_shr(int_shl(cv, 48i64), 48i64),
-                                    STy::I32 => int_shr(int_shl(cv, 32i64), 32i64),
+                                    STy::I8 => let u = int_and(cv, 255i64); if(u >= 128i64) { u - 256i64 } else { u },
+                                    STy::I16 => let u = int_and(cv, 65535i64); if(u >= 32768i64) { u - 65536i64 } else { u },
+                                    STy::I32 => let u = int_and(cv, 4294967295i64); if(u >= 2147483648i64) { u - 4294967296i64 } else { u },
                                     _ => cv
                                 };
                                 f.insts[ii].op = SOp::ConstInt(m); changed = true
@@ -393,11 +444,14 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                         match((ca, cb)) {
                             (Some(va), Some(vb)) =>
                                 let folded = match(bop) {
-                                    SBin::Add => Some(int_wrapping_add(va, vb)), SBin::Sub => Some(int_wrapping_add(va, 0i64 - vb)),
+                                    SBin::Add => Some(int_wrapping_add(va, vb)), SBin::Sub => Some(int_wrapping_add(va, int_wrapping_add(int_xor(vb, -1i64), 1i64))),
                                     SBin::Mul => Some(int_wrapping_mul(va, vb)), SBin::And => Some(int_and(va, vb)),
                                     SBin::Or => Some(int_or(va, vb)), SBin::Xor => Some(int_xor(va, vb)),
-                                    SBin::Shl => Some(int_shl(va, int_and(vb, 63i64))),
-                                    SBin::LShr => Some((int_shr(va as u64, int_and(vb, 63i64) as u64)) as i64),
+                                    SBin::Shl =>
+                                        let sh = int_and(vb, 63i64) as usize;
+                                        let mut r = va; for_n(sh) { _ => r = int_wrapping_add(r, r) };
+                                        Some(r),
+                                    SBin::LShr => Some(i64_bits(int_shr(u64_bits(va), int_and(vb, 63i64) as u64))),
                                     SBin::AShr => Some(int_shr(va, int_and(vb, 63i64))), _ => None
                                 };
                                 when(folded) { r => f.insts[ii].op = SOp::ConstInt(r); changed = true },
@@ -463,8 +517,8 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                             let rb = match(cop) {
                                 SCmp::Eq => Some(va == vb), SCmp::Ne => Some(va != vb),
                                 SCmp::SLt => Some(va < vb), SCmp::SLe => Some(va <= vb), SCmp::SGt => Some(va > vb), SCmp::SGe => Some(va >= vb),
-                                SCmp::ULt => Some((va as u64) < (vb as u64)), SCmp::ULe => Some((va as u64) <= (vb as u64)),
-                                SCmp::UGt => Some((va as u64) > (vb as u64)), SCmp::UGe => Some((va as u64) >= (vb as u64)), _ => None
+                                SCmp::ULt => Some(u64_bits(va) < u64_bits(vb)), SCmp::ULe => Some(u64_bits(va) <= u64_bits(vb)),
+                                SCmp::UGt => Some(u64_bits(va) > u64_bits(vb)), SCmp::UGe => Some(u64_bits(va) >= u64_bits(vb)), _ => None
                             };
                             when(rb) { r => f.insts[ii].op = SOp::ConstInt(if(r) { 1i64 } else { 0i64 }); changed = true },
                             (None, Some(0i64)) =>
@@ -796,7 +850,7 @@ fn gvn_key(f: &SFn, inst: SInst) -> Option<i64> {
     match(inst.op) {
         SOp::ConstInt(n) => Some(combine(combine(h, 100i64), n)),
         SOp::ConstF32(b) => Some(combine(combine(h, 101i64), b as i64)),
-        SOp::ConstF64(b) => Some(combine(combine(h, 102i64), b as i64)),
+        SOp::ConstF64(b) => Some(combine(combine(h, 102i64), i64_bits(b))),
         SOp::Bin(op, a, b) => let (x, y) = if(bin_comm(op) and { b < a }) { (b, a) } else { (a, b) }; Some(combine(combine(combine(h, 200i64 + bin_tag(op)), x as i64), y as i64)),
         SOp::Cmp(op, a, b) => Some(combine(combine(combine(h, 300i64 + cmp_tag(op)), a as i64), b as i64)),
         SOp::Cast(op, a) => Some(combine(combine(h, 400i64 + cast_tag(op)), a as i64)),

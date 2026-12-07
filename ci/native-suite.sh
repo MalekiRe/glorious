@@ -3,6 +3,7 @@
 # `tests/formal/*.glorious`, `bench/*.glorious`, and `examples/*.glorious`
 # using the Stage 2 compiler (`GLORIOUS`, default `build/bootstrap/glorious2`),
 # checking any `// input:` and `// expect:` annotations.
+# Runs tests in parallel (override concurrency via `GLORIOUS_JOBS=N`).
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,23 +18,36 @@ if [ ! -x "$G" ]; then
     exit 1
 fi
 
+jobs=${GLORIOUS_JOBS:-}
+if [ -z "$jobs" ]; then
+    if command -v nproc >/dev/null 2>&1; then
+        jobs=$(nproc)
+    elif command -v getconf >/dev/null 2>&1; then
+        jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+    else
+        jobs=4
+    fi
+fi
+[ "$jobs" -ge 1 ] 2>/dev/null || jobs=4
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/glorious-native-suite-XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-passed=0
-failed=0
-total=0
-
 run_one() {
-    f=$1
-    total=$((total + 1))
-    bin="$work/prog"
-    rm -f "$bin"
-    if ! "$G" native "$f" -o "$bin" --library "$lib" >"$work/comp.out" 2>"$work/comp.err"; then
-        echo "FAIL [compile]: $f"
-        head -n 20 "$work/comp.err"
-        failed=$((failed + 1))
-        return
+    idx=$1
+    f=$2
+    d="$work/t_$idx"
+    mkdir -p "$d"
+    bin="$d/prog"
+    res="$d/result"
+    log="$d/log"
+    if ! "$G" native "$f" -o "$bin" --library "$lib" >"$d/comp.out" 2>"$d/comp.err"; then
+        {
+            echo "FAIL [compile]: $f"
+            head -n 20 "$d/comp.err"
+        } >"$log"
+        echo FAIL >"$res"
+        return 0
     fi
 
     # Extract // expect: and // input: blocks cleanly with awk.
@@ -61,47 +75,74 @@ run_one() {
                 mode = ""
             }
         }
-    ' expf="$work/expect" inpf="$work/input" "$f"
+    ' expf="$d/expect" inpf="$d/input" "$f"
 
-    rm -f "$work/run.out" "$work/run.err"
-    if [ -s "$work/input" ]; then
+    if [ -s "$d/input" ]; then
         # shellcheck disable=SC2046
-        if ! timeout 30 "$bin" $(cat "$work/input") >"$work/run.out" 2>"$work/run.err"; then
-            echo "FAIL [run]: $f"
-            head -n 20 "$work/run.err"
-            failed=$((failed + 1))
-            rm -f "$work/expect" "$work/input"
-            return
+        if ! timeout 30 "$bin" $(cat "$d/input") >"$d/run.out" 2>"$d/run.err"; then
+            {
+                echo "FAIL [run]: $f"
+                head -n 20 "$d/run.err"
+            } >"$log"
+            echo FAIL >"$res"
+            return 0
         fi
     else
-        if ! timeout 30 "$bin" >"$work/run.out" 2>"$work/run.err"; then
-            echo "FAIL [run]: $f"
-            head -n 20 "$work/run.err"
-            failed=$((failed + 1))
-            rm -f "$work/expect" "$work/input"
-            return
+        if ! timeout 30 "$bin" >"$d/run.out" 2>"$d/run.err"; then
+            {
+                echo "FAIL [run]: $f"
+                head -n 20 "$d/run.err"
+            } >"$log"
+            echo FAIL >"$res"
+            return 0
         fi
     fi
 
-    if [ -f "$work/expect" ]; then
-        if ! cmp -s "$work/expect" "$work/run.out"; then
-            echo "FAIL [expect]: $f"
-            diff -u "$work/expect" "$work/run.out" | head -n 20 || true
-            failed=$((failed + 1))
-            rm -f "$work/expect" "$work/input"
-            return
+    if [ -f "$d/expect" ]; then
+        if ! cmp -s "$d/expect" "$d/run.out"; then
+            {
+                echo "FAIL [expect]: $f"
+                diff -u "$d/expect" "$d/run.out" | head -n 20 || true
+            } >"$log"
+            echo FAIL >"$res"
+            return 0
         fi
     fi
 
-    rm -f "$work/expect" "$work/input"
-    passed=$((passed + 1))
+    echo PASS >"$res"
+    return 0
 }
 
+total=0
+active=0
 for dir in "$root/tests/formal" "$root/bench" "$root/examples"; do
     for f in "$dir"/*.glorious; do
         [ -f "$f" ] || continue
-        run_one "$f"
+        total=$((total + 1))
+        run_one "$total" "$f" &
+        active=$((active + 1))
+        if [ "$active" -ge "$jobs" ]; then
+            wait
+            active=0
+        fi
     done
+done
+wait
+
+passed=0
+failed=0
+i=1
+while [ "$i" -le "$total" ]; do
+    d="$work/t_$i"
+    if [ -f "$d/log" ]; then
+        cat "$d/log"
+    fi
+    if [ -f "$d/result" ] && [ "$(cat "$d/result")" = "PASS" ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+    fi
+    i=$((i + 1))
 done
 
 echo "NATIVE SUITE: $passed/$total passed ($failed failed)"

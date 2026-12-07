@@ -396,7 +396,7 @@ fn given(e: &Escapes, p: &Program, c: &Ec, mh: &Vec<Bool>, a: &mut Acc, into: us
     } }
 }
 
-fn make_has_drop(p: &Program) -> Vec<Bool> {
+pub fn make_has_drop(p: &Program) -> Vec<Bool> {
     let mut hd = Vec::filled(p.fns.len(), false);
     for_n(p.drops.len()) { k => mark_bool(&mut hd, p.drops[k].0) };
     hd
@@ -565,7 +565,7 @@ fn escapes_with(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<Boo
     }
 }
 
-fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<Bool>, mh: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
+pub fn escaping_mh(e: &Escapes, p: &Program, cyclic: &Vec<Bool>, has_drop: &Vec<Bool>, mh: &Vec<Bool>, fi: usize, c: Clause, ret: Laid, ret_plain: Bool, np: usize, nc: usize) -> Vec<Bool> {
     let (start, al) = (np + nc + binds_count(p, c), aliases_of(p, c, np + nc));
     let ret_holds = mh_of(p, mh, ret.lay) and { not(ret_plain) };
     let result = start + 1000000000;
