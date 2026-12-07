@@ -714,10 +714,20 @@ fn unescape_str(raw: &str) -> Vec<u8> {
     };
     out
 }
-fn lower_str_lit(le: &LowerEnv, anf: &mut OpenAnf, raw: &str) -> (Atom, usize) / {CoreEmit} {
-    let bytes = unescape_str(raw); let len = bytes.len();
+fn lower_static_bytes(le: &LowerEnv, anf: &mut OpenAnf, bytes: Vec<u8>) -> (Atom, usize) / {CoreEmit} {
+    let len = bytes.len();
     let at = anf_mem(anf, MemOp::StaticAt, vec1(Atom::Int(emit_static(bytes) as i128)), NO, emit_ty(Ty::Scalar(-64i128)));
     (anf_ctor(anf, le.strref_tag, vec2(at, Atom::Int(len as i128)), le.strref_ty), le.strref_ty)
+}
+fn lower_str_lit(le: &LowerEnv, anf: &mut OpenAnf, raw: &str) -> (Atom, usize) / {CoreEmit} {
+    lower_static_bytes(le, anf, unescape_str(raw))
+}
+fn marker_bytes(tag: &str) -> Vec<u8> {
+    let bs = tag.as_bytes();
+    let mut out = Vec::with_capacity(bs.len() + 1);
+    Vec::push(&mut out, 0u8);
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    out
 }
 fn scalar_bits_of_store(cx: &Cx, le: &LowerEnv, st: usize) -> Option<(i128, Bool)> {
     let x = resolve_store_ty(cx, le, st);
@@ -1279,6 +1289,8 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
     else if(is_prelude_fn(p, cdecl, "not") and { args.len() == 1 } and { is_result_ty(cx, le, args[0]) }) { let (ba, bty) = lower_expr(p, cx, le, fc, anf, args[0]); lower_not_val(le, fc, anf, ba, bty, rty) }
     else if((cname == "return" or { cname == "break_at" }) and { args.len() == 2 } and { cdecl != HNONE } and { p.decls[cdecl].file != NAMES_NO } and { p.files[p.decls[cdecl].file].library }) { lower_label_jump(p, cx, le, fc, anf, args[0], args[1], rty) }
     else if(match(cx.hir.ex[callee]) { HExpr::Label(_, _) => args.len() == 1, _ => false }) { lower_label_jump(p, cx, le, fc, anf, args[0], callee, rty) }
+    else if(cname == "gpu_embedded_ptx" and { args.len() == 0 }) { lower_static_bytes(le, anf, marker_bytes("__GLO_EMBED_PTX__")) }
+    else if(cname == "gpu_embedded_spirv_raw" and { args.len() == 0 }) { lower_static_bytes(le, anf, marker_bytes("__GLO_EMBED_SPIRV__")) }
     else if(cname == "fixed_len_at" and { args.len() == 1 }) {
         let base_st = strip_refs_store(cx, le, resolve_deep(cx, le, expr_store_ty(cx, args[0]), 0));
         let n_opt = if(is_k(cx, base_st, T_CON) and { cx.s.nodes[base_st].n > 1 }) { type_nat_val(cx, le, cx.s.kids[cx.s.nodes[base_st].a + 1], 0) } else { None };

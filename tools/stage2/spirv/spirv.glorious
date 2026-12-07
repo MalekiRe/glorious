@@ -31,7 +31,7 @@ use crate::stage2::core::{
     GM_LD_SHARED_F32, GM_ST_SHARED_F32, GM_LD_SHARED_U32, GM_ST_SHARED_U32,
     GM_SET_POSITION, GM_SET_FRAG_COLOR
 };
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SFn, SProg, build_ssa};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SFn, SProg, build_ssa_gpu};
 
 // ---------------------------------------------------------------- Effects & Affine Typestate
 
@@ -725,7 +725,7 @@ fn emit_spv_gpu_mem(
 // ---------------------------------------------------------------- Top-level SPIR-V binary emitter
 
 pub fn emit_spirv_module(p: &mut Program, ctors: &Vec<String>) -> Result<Vec<u8>, String> {
-    let sp = match(build_ssa(p, ctors, true, true)) { Err(e) => return(Err(e), @emit_spirv_module), Ok(s) => s };
+    let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_spirv_module), Ok(s) => s };
     let (mut next, mut err, mut words) = (1u32, String::new(), Vec::new());
     handle {
         let mut m = new_spv_mod();

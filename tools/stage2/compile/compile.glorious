@@ -15,7 +15,7 @@ use crate::front::names::{Program as Source, said as names_said};
 use crate::front::names::model::{K_FN};
 use crate::front::types::{Cx, load, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
-use crate::stage2::core::{Program, new_program};
+use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::{module_bc_shards_opts};
@@ -99,7 +99,51 @@ pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, Stri
     }
 }
 
-pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+fn static_matches_marker(p: &Program, sid: usize, tag: &str) -> Bool {
+    let sp = p.statics[sid];
+    let bs = tag.as_bytes();
+    sp.len == bs.len() + 1 and { p.nums[sp.start] == 0 } and { all_of(bs.len()) { i => p.nums[sp.start + 1 + i] == int(bs[i]) as usize } }
+}
+
+fn patch_embedded_static(p: &mut Program, sid: usize, bytes: &Vec<u8>) {
+    let start = p.nums.len();
+    for_n(bytes.len()) { i => Vec::push(&mut p.nums, int(bytes[i]) as usize) };
+    p.statics[sid] = Span { start: start, len: bytes.len() };
+    let target = sid as i128;
+    for_n(p.tms.len()) { ti =>
+        match(p.tms[ti]) {
+            Tm::Mem(MemOp::StaticAt, margs, next_tm) =>
+                when(margs.len == 1 and { match(p.atoms[margs.start]) { Atom::Int(k) => k == target, _ => false } } and { next_tm < p.tms.len() }) {
+                    match(p.tms[next_tm]) {
+                        Tm::Let(Rhs::Construct(_, cargs), _) =>
+                            when(cargs.len == 2) { p.atoms[cargs.start + 1] = Atom::Int(bytes.len() as i128) },
+                        _ => ()
+                    }
+                },
+            _ => ()
+        }
+    }
+}
+
+fn embed_gpu_artifacts(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<(), String> {
+    let ptx_sid = find_idx(p.statics.len()) { i => static_matches_marker(p, i, "__GLO_EMBED_PTX__") };
+    let spv_sid = find_idx(p.statics.len()) { i => static_matches_marker(p, i, "__GLO_EMBED_SPIRV__") };
+    when(ptx_sid) { sid =>
+        match(emit_ptx_module(p, ctors, sm)) {
+            Err(e) => return(Err(e), @embed_gpu_artifacts),
+            Ok(ptx) => let bs = String::into_bytes(ptx); patch_embedded_static(p, sid, &bs)
+        }
+    };
+    when(spv_sid) { sid =>
+        match(emit_spirv_module(p, ctors)) {
+            Err(e) => return(Err(e), @embed_gpu_artifacts),
+            Ok(bs) => patch_embedded_static(p, sid, &bs)
+        }
+    };
+    Ok(())
+}
+
+pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
     match(run_front(path, library)) {
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
@@ -108,13 +152,23 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
             let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
             if(not(d.error.is_empty())) { Err((3i32, String::from("gloriousc: ") + d.error.as_str())) }
             else {
-                let t2 = monotonic();
-                Ok(Compiled {
-                    program: replace(&mut d.program, new_program()), ctors: replace(&mut d.ctors, Vec::new()), links: links,
-                    timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
-                })
+                let mut prog = replace(&mut d.program, new_program());
+                let ctors = replace(&mut d.ctors, Vec::new());
+                match(embed_gpu_artifacts(&mut prog, &ctors, sm)) {
+                    Err(e) => Err((1i32, e)),
+                    Ok(_) =>
+                        let t2 = monotonic();
+                        Ok(Compiled {
+                            program: prog, ctors: ctors, links: links,
+                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
+                        })
+                }
             }
     }
+}
+
+pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+    compile_core_sm(path, library, lib_mode, "sm_86")
 }
 
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }

@@ -3,6 +3,7 @@
 // launches kernels on local NVIDIA GPUs, and copies results back to host memory.
 
 use std::vec::{Vec};
+use std::gpu::{gpu_embedded_ptx};
 
 #[link(name = "cuda")]
 extern "C" {
@@ -97,6 +98,9 @@ impl CudaCtx {
             Err((rc, msg))
         }
     }
+    pub fn load_embedded(self) -> Result<CudaModule, (i32, String)> {
+        self.load_ptx(gpu_embedded_ptx())
+    }
     pub fn sync(self) -> Result<(), i32> {
         let rc = unsafe { cuCtxSynchronize() };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
@@ -160,17 +164,29 @@ impl DeviceBuf {
 }
 
 impl CudaFunc {
-    // Launch a 1D kernel passing N 64-bit parameter slots (pointers, u32/f32 bit-patterns).
-    pub fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+    // Launch a 3D kernel passing N 64-bit parameter slots (pointers, u32/f32 bit-patterns).
+    pub fn launch_3d(
+        self,
+        gx: u32, gy: u32, gz: u32,
+        bx: u32, by: u32, bz: u32,
+        shared_bytes: u32,
+        params: &mut Vec<u64>
+    ) -> Result<(), i32> {
         let n = params.len();
         let base = ptr_address(ptr_const(Vec::as_mut_ptr(params))) as u64;
         let mut ptrs = Vec::with_capacity(if(n > 0) { n } else { 1 });
         for_n(n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
         when(n == 0) { Vec::push(&mut ptrs, 0u64) };
         let rc = unsafe { cuLaunchKernel(
-            self.handle, grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, 0u64,
+            self.handle, gx, gy, gz, bx, by, bz, shared_bytes, 0u64,
             ptr_address(ptr_const(Vec::as_mut_ptr(&ptrs))), 0usize
         ) };
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
+    }
+    pub fn launch_2d(self, gx: u32, gy: u32, bx: u32, by: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+        self.launch_3d(gx, gy, 1u32, bx, by, 1u32, shared_bytes, params)
+    }
+    pub fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
+        self.launch_3d(grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, params)
     }
 }

@@ -27,6 +27,13 @@ pub fn build_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool, run_opt: 
     }
 }
 
+pub fn build_ssa_gpu(p: &mut Program, ctors: &Vec<String>, run_opt: Bool) -> Result<SProg, String> {
+    match(lower::lower_to_ssa_gpu(p, ctors)) {
+        Err(e) => Err(e),
+        Ok(mut sp) => when(run_opt) { opt::opt_sprog(&mut sp) }; Ok(sp)
+    }
+}
+
 pub fn build_ssa_full_prepared(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool, run_opt: Bool) -> Result<SProg, String> {
     match(full::lower_full_to_ssa(p, pm, lib_mode, raw_exports, inline_small)) {
         Err(e) => Err(e),

@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
     eprintln, write_file, file_kind, env, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards, emit_x86_native_timed};
+use crate::stage2::compile::{Compiled, compile_core_sm, emit_bc_shards, emit_x86_native_timed};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -286,13 +286,13 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
     Ok(())
 }
 
-// End-to-end in-process compile + native link for a single entry file.
-pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Result<(), (i32, String)>
+// End-to-end in-process compile + native link for a single entry file (with GPU target `--sm`).
+pub fn build_native_sm(path: &str, library: &str, target: &str, sm: &str, stats: Bool) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock}
 {
-    let mut compiled = match(compile_core(path, library, false)) {
+    let mut compiled = match(compile_core_sm(path, library, false, sm)) {
         Ok(c) => c,
-        Err(e) => @build_native(Err(e))
+        Err(e) => @build_native_sm(Err(e))
     };
     let t2 = monotonic();
     match(link_compiled(&mut compiled, target, stats)) {
@@ -305,4 +305,10 @@ pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Res
             Ok(()),
         Err(e) => Err((1i32, e))
     }
+}
+
+pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock}
+{
+    build_native_sm(path, library, target, "sm_86", stats)
 }

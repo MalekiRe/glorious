@@ -11,14 +11,14 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{
     Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig,
-    EXP_C, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA,
+    EXP_C, EXP_GPU_KERNEL, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA,
     GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
     GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
     GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING,
     empty, tm_next
 };
 use crate::stage2::native::analysis::{NO, sig_of, clause_at, width_abs, find_ctor_ix, int_arg_at};
-use crate::stage2::native::opt::{PreparedBase, prepare_module_base};
+use crate::stage2::native::opt::{PreparedBase, prepare_module_base, prepare_module_base_opts};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
     sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_block,
@@ -965,25 +965,30 @@ fn program_needs_full_ssa(p: &Program, pm: &PreparedBase) -> Bool {
     }
 }
 
-pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {
-    when(program_needs_full_ssa(p, pm)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared) };
+fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gpu_only: Bool) -> Result<SProg, String> {
+    when(program_needs_full_ssa(p, pm)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared_opts) };
     let (mut sp, mut map, mut ext_map, mut todo, mut caps, mut act_stack): (SProg, HashMap<usize, usize>, HashMap<String, usize>, Vec<(usize, usize)>, Vec<ValRep>, Vec<usize>) =
         (new_sprog(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), Vec::new());
     for_n(p.statics.len()) { i =>
         let st = p.statics[i]; Vec::push(&mut sp.statics, map_n(st.len) { j => p.nums[st.start + j] as u8 })
     };
     let mut exp_by_fn: HashMap<usize, usize> = HashMap::new();
+    let has_gpu_exp = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_GPU_KERNEL };
     for_n(p.exports.len()) { i =>
         let e = &p.exports[i];
-        let (sid, _) = reserve_sfn(p, &mut sp, &mut map, &mut todo, e.fn_id, e.export_kind, clone(&e.sym), e.is_pub);
-        HashMap::insert(&mut exp_by_fn, e.fn_id, i);
-        when(e.export_kind == EXP_C) {
-            let rt = c_kind_sty(e.ret_kind, sp.fns[sid].ret_ty);
-            sp.fns[sid].ret_ty = rt;
-            when(sp.fns[sid].ret_tys.len() == 1) { sp.fns[sid].ret_tys[0] = rt }
+        let want = if(gpu_only) { if(has_gpu_exp) { e.export_kind >= EXP_GPU_KERNEL } else { e.export_kind == EXP_C } }
+            else { e.export_kind == EXP_C };
+        when(want) {
+            let (sid, _) = reserve_sfn(p, &mut sp, &mut map, &mut todo, e.fn_id, e.export_kind, clone(&e.sym), e.is_pub);
+            HashMap::insert(&mut exp_by_fn, e.fn_id, i);
+            when(e.export_kind == EXP_C) {
+                let rt = c_kind_sty(e.ret_kind, sp.fns[sid].ret_ty);
+                sp.fns[sid].ret_ty = rt;
+                when(sp.fns[sid].ret_tys.len() == 1) { sp.fns[sid].ret_tys[0] = rt }
+            }
         }
     };
-    when(not(lib_mode) and { pm.entry != NO }) {
+    when(not(lib_mode) and { not(gpu_only) } and { pm.entry != NO }) {
         let (mid, _) = reserve_sfn(p, &mut sp, &mut map, &mut todo, pm.entry, EXP_C, String::from("glorious_main"), true);
         sp.main_fn = mid; sp.has_main = true
     };
@@ -1036,7 +1041,18 @@ pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> 
     if(not(err.is_empty())) { Err(err) } else { Ok(sp) }
 }
 
+pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {
+    lower_to_ssa_prepared_opts(p, pm, lib_mode, false)
+}
+
 pub fn lower_to_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<SProg, String> {
-    let pm = match(prepare_module_base(p, ctors, lib_mode)) { Err(e) => return(Err(e), @lower_to_ssa), Ok(x) => x };
-    lower_to_ssa_prepared(p, &pm, lib_mode)
+    let has_gpu = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_GPU_KERNEL };
+    let gpu_only = lib_mode and { has_gpu };
+    let pm = match(prepare_module_base_opts(p, ctors, lib_mode, gpu_only)) { Err(e) => return(Err(e), @lower_to_ssa), Ok(x) => x };
+    lower_to_ssa_prepared_opts(p, &pm, lib_mode, gpu_only)
+}
+
+pub fn lower_to_ssa_gpu(p: &mut Program, ctors: &Vec<String>) -> Result<SProg, String> {
+    let pm = match(prepare_module_base_opts(p, ctors, true, true)) { Err(e) => return(Err(e), @lower_to_ssa_gpu), Ok(x) => x };
+    lower_to_ssa_prepared_opts(p, &pm, true, true)
 }

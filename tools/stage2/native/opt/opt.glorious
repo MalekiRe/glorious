@@ -6,7 +6,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, push_tm, push_span, tm_next, set_tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, EXP_C, EXP_GPU_KERNEL, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, push_tm, push_span, tm_next, set_tm_next};
 use crate::stage2::native::analysis::{
     NO, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_uses, head_uses, each_tm_var, at_is,
@@ -542,9 +542,19 @@ pub fn join2<FA, FB>(par: Bool, a: FA, b: FB) where FA: Fn<(), Output = ()>, FA:
     if(par) { unsafe { par_join(fn() -> i64 { a(); 0 }, fn() -> i64 { b(); 0 }) } } else { a(); b() }
 }
 
-pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
+fn export_included(p: &Program, k: usize, gpu_only: Bool, has_gpu_exp: Bool) -> Bool {
+    let ek = p.exports[k].export_kind;
+    if(gpu_only) {
+        if(has_gpu_exp) { ek >= EXP_GPU_KERNEL } else { ek == EXP_C }
+    } else {
+        ek == EXP_C
+    }
+}
+
+pub fn optimize_core_opts(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed, gpu_only: Bool) -> Vec<Bool> {
     let (nf, mut cyclic, mut named, mut labels) = (p.fns.len(), Vec::new(), Vec::new(), Vec::new());
     let pr: &Program = p;
+    let has_gpu_exp = any_of(p.exports.len()) { k => p.exports[k].export_kind >= EXP_GPU_KERNEL };
     join2(nf >= 128 and { os_available_parallelism() > 1i64 }) { let (_, cy0, nm0, _) = call_graph(pr, false); cyclic = cy0; named = nm0 } { labels = label_thunks_of(pr) };
     let was_once = map_n(nf) { i => named[i] == 1 };
     let mut drops = Vec::filled(nf, NO);
@@ -555,9 +565,11 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
         spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new()
     };
     when(entry != NO) { seed_opt(p, &mut st, entry) };
-    for_n(p.exports.len()) { k => seed_opt(p, &mut st, p.exports[k].fn_id) };
-    for_n(top.ops.len()) { k => when(HashMap::get(&top.map, &top.ops[k])) { gg => seed_opt(p, &mut st, *gg) } };
-    for_n(dr.order.len()) { k => when(HashMap::get(&dr.direct, &dr.order[k])) { gg => seed_opt(p, &mut st, *gg) } };
+    for_n(p.exports.len()) { k => when(export_included(p, k, gpu_only, has_gpu_exp)) { seed_opt(p, &mut st, p.exports[k].fn_id) } };
+    when(not(gpu_only)) {
+        for_n(top.ops.len()) { k => when(HashMap::get(&top.map, &top.ops[k])) { gg => seed_opt(p, &mut st, *gg) } };
+        for_n(dr.order.len()) { k => when(HashMap::get(&dr.direct, &dr.order[k])) { gg => seed_opt(p, &mut st, *gg) } }
+    };
     let mut tmp: Vec<usize> = Vec::new();
     while({ st.todo.len() > 0 }) {
         let fi = Vec::pop(&mut st.todo) else { 0 };
@@ -573,6 +585,10 @@ pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed
     st.was_once
 }
 
+pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
+    optimize_core_opts(p, entry, dr, top, false)
+}
+
 pub struct PreparedBase {
     pub has_main: Bool, pub entry: usize, pub effects: Effects, pub dr: Direct, pub top_s: TopServed,
     pub was_once: Vec<Bool>, pub box_by_text: Vec<usize>,
@@ -582,34 +598,37 @@ pub struct PreparedBase {
     pub names: Vec<usize>, pub boxes: Vec<usize>
 }
 
-fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct) -> Vec<Bool> {
+fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct, gpu_only: Bool) -> Vec<Bool> {
     let mut reach = Vec::filled(pr.fns.len(), false);
+    let has_gpu_exp = any_of(pr.exports.len()) { k => pr.exports[k].export_kind >= EXP_GPU_KERNEL };
     when(entry != NO) { reached_fns(pr, entry, &mut reach) };
-    for_n(pr.exports.len()) { k => reached_fns(pr, pr.exports[k].fn_id, &mut reach) };
-    for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
-    for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } };
+    for_n(pr.exports.len()) { k => when(export_included(pr, k, gpu_only, has_gpu_exp)) { reached_fns(pr, pr.exports[k].fn_id, &mut reach) } };
+    when(not(gpu_only)) {
+        for_n(top_s.ops.len()) { k => when(HashMap::get(&top_s.map, &top_s.ops[k])) { gg => reached_fns(pr, *gg, &mut reach) } };
+        for_n(dr.order.len()) { k => when(get_bool(&reach, dr.order[k])) { when(HashMap::get(&dr.direct, &dr.order[k])) { x => mark_bool(&mut reach, *x) } } }
+    };
     reach
 }
 
-pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedBase, String> {
+pub fn prepare_module_base_opts(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool) -> Result<PreparedBase, String> {
     let effects = effects_of(p);
-    let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { p.has_main });
+    let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { not(gpu_only) } and { p.has_main });
     let entry = if(has_main) {
         let entry0 = match(p.tms[p.main]) {
             Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
             _ => NO
         };
-        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @prepare_module_base) };
+        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @prepare_module_base_opts) };
         match(main_under(p, &top_s.map, entry0)) { Some(m) => m, None => entry0 }
     } else { NO };
-    let was_once = optimize_core(p, entry, &dr, &top_s);
+    let was_once = optimize_core_opts(p, entry, &dr, &top_s, gpu_only);
     let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
     let pr: &Program = p; let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
     let box_by_text = map_n(pr.texts.len()) { t => HashMap::get_or(&bx, &pr.texts[t], NO) };
     let (par, mut callers, mut cyclic, mut named, mut loops, mut labels, mut reach) = (pr.fns.len() >= 128 and { os_available_parallelism() > 1i64 }, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     join2(par) { let (c0, cy0, nm0, lp0) = call_graph(pr, true); callers = c0; cyclic = cy0; named = nm0; loops = lp0 } {
-        join2(par) { labels = label_thunks_of(pr) } { reach = compute_reach(pr, entry, &top_s, &dr) }
+        join2(par) { labels = label_thunks_of(pr) } { reach = compute_reach(pr, entry, &top_s, &dr, gpu_only) }
     };
     let (mut names, mut boxes) = (Vec::new(), Vec::new());
     enc_nat(&mut names, ctor_names.len() as u128); for_n(ctor_names.len()) { k => enc_bytes(&mut names, &ctor_names[k]) };
@@ -621,4 +640,8 @@ pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: 
         labels: labels, reach: reach, int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr,
         names: names, boxes: boxes
     })
+}
+
+pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedBase, String> {
+    prepare_module_base_opts(p, ctor_names, lib_mode, false)
 }

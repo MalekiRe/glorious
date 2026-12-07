@@ -24,6 +24,10 @@ echo "PASS: Blackwell sm_100a (PTX 8.7) & sm_120a (PTX 8.8) independent-warp meg
 if [ -e /usr/lib/libcuda.so.1 ] || [ -e /usr/lib64/libcuda.so.1 ]; then
     XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/run_cuda_live.glorious -o "$TMP/run_cuda_live"
     timeout 15 "$TMP/run_cuda_live" "$TMP/kernels.ptx"
+    XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/single_file_cuda.glorious -o "$TMP/single_file_cuda"
+    timeout 15 "$TMP/single_file_cuda"
+    GLORIOUS_BACKEND=x86 "$GLORIOUS" native tests/gpu/single_file_cuda.glorious -o "$TMP/single_file_cuda_x86"
+    timeout 15 "$TMP/single_file_cuda_x86"
 fi
 
 echo "=== 2. Direct Binary SPIR-V 1.5 Backend (Compute + Graphics) ==="

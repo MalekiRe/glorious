@@ -9,7 +9,7 @@
 
 use std::vec::{Vec};
 use crate::stage2::core::{
-    Program, Span, EXP_C, EXP_GPU_KERNEL,
+    Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_FRAGMENT,
     GPU_TID_X, GPU_TID_Y, GPU_TID_Z, GPU_BID_X, GPU_BID_Y, GPU_BID_Z,
     GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
     GPU_LANE_ID, GPU_WARP_ID, GPU_WARP_SIZE, GPU_ELECT_SYNC, GPU_CLOCK_U64,
@@ -30,7 +30,7 @@ use crate::stage2::core::{
     GM_SETMAXNREG_DEC, GM_SETMAXNREG_INC, GM_TMA_LOAD_1D, GM_FENCE_PROXY_ASYNC,
     GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT
 };
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_gpu};
 
 // ---------------------------------------------------------------- Effects & Linear Typestate
 
@@ -532,7 +532,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
         let pv = f.params[i];
         let comma = if(i + 1 < f.params.len()) { "," } else { "" };
         if(is_entry) { push_parts(&mut hdr, ("    .param ", ptx_param_ty(f.val_tys[pv]), " __p", i, comma, "\n")) }
-        else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " ", reg_of(f, pv).as_str(), comma, "\n")) }
+        else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " %arg", i, comma, "\n")) }
     };
     hdr.push_str(") {");
     ln(hdr);
@@ -555,11 +555,16 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
     ln(str_cat(("    .reg .f64 %fd<", nv, ">; .reg .f64 %fdt<", nt, ">;")));
     ln(str_cat(("    .reg .b16 %rh<", nv, ">; .reg .b16 %rht<", nt, ">;")));
 
-    // Load `.entry` parameters from `.param` state space into SSA registers.
-    when(is_entry) {
+    // Load `.entry` parameters from `.param` state space, or copy `.func` register args into SSA regs.
+    if(is_entry) {
         for_n(f.params.len()) { i =>
             let pv = f.params[i]; let pr = reg_of(f, pv);
             ln(str_cat(("    ld.param", ptx_param_ty(f.val_tys[pv]), " ", pr.as_str(), ", [__p", i, "];")))
+        }
+    } else {
+        for_n(f.params.len()) { i =>
+            let pv = f.params[i]; let pr = reg_of(f, pv);
+            ln(str_cat(("    mov", ptx_ty(f.val_tys[pv]), " ", pr.as_str(), ", %arg", i, ";")))
         }
     };
 
@@ -612,7 +617,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
 // ---------------------------------------------------------------- Top-level PTX module entry point
 
 pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<String, String> {
-    let sp = match(build_ssa(p, ctors, true, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
+    let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
     let arch = parse_arch(sm);
     let has_gpu_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind == EXP_GPU_KERNEL };
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);
@@ -620,12 +625,16 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     push_parts(&mut out, (".version ", arch.ptx_ver, "\n.target ", arch.sm.as_str(), "\n.address_size 64\n\n"));
     handle {
         // Emit non-entry device helper functions first, then `.visible .entry` kernels.
+        // Skip SPIR-V-only shader entry points when co-located in a mixed host+GPU program.
         for_n(sp.fns.len()) { i =>
-            let is_k = sp.fns[i].export_kind == EXP_GPU_KERNEL or { not(has_gpu_attr) and { sp.fns[i].export_kind == EXP_C } };
-            when(not(is_k)) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false) }
+            let ek = sp.fns[i].export_kind;
+            let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
+            let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
+            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false) }
         };
         for_n(sp.fns.len()) { i =>
-            let is_k = sp.fns[i].export_kind == EXP_GPU_KERNEL or { not(has_gpu_attr) and { sp.fns[i].export_kind == EXP_C } };
+            let ek = sp.fns[i].export_kind;
+            let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
             when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true) }
         }
     }() {

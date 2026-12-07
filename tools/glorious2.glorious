@@ -14,7 +14,7 @@ mod build {
 
 use std::host::{run_host, eprintln, exit};
 use stage2::compile::{parse_cli, run_cli_cmd};
-use build::native::{stem_of, build_native};
+use build::native::{stem_of, build_native_sm};
 
 const USAGE: &str = "usage: glorious2 check|core|ssa|ir|c|ptx|spirv|x86|native FILE.glorious [-o OUT] [--sm ARCH] [--library DIR] [--lib] [--raw-rt] [--stats]";
 
@@ -27,7 +27,7 @@ fn main() {
             Some(mut o) =>
                 let res = if(o.cmd.as_str() == "native") {
                     let target = if(o.out.is_empty()) { stem_of(o.path.as_str()) } else { replace(&mut o.out, String::new()) };
-                    build_native(o.path.as_str(), o.library.as_str(), target.as_str(), o.stats)
+                    build_native_sm(o.path.as_str(), o.library.as_str(), target.as_str(), o.sm.as_str(), o.stats)
                 } else { run_cli_cmd("glorious2", &mut o) };
                 match(res) { Ok(_) => (), Err((code, msg)) => fail(code, msg.as_str()) }
         }

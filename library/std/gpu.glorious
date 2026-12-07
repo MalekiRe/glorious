@@ -131,6 +131,13 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_set_varying(loc: u32, x: f32, y: f32, z: f32, w: f32);
 #[intrinsic] pub fn gpu_get_varying(loc: u32) -> (f32, f32, f32, f32);
 
+// ---------------------------------------------------------------- Single-file embedded GPU binaries
+// Compile-time embedded PTX (from `#[gpu_kernel]`) and binary SPIR-V (from `#[spirv_*]` / `#[gpu_kernel]`)
+// automatically compiled and baked into the host executable by Stage 2 (LLVM, direct x86-64, and C99).
+#[intrinsic] pub fn gpu_embedded_ptx() -> &'static str;
+#[intrinsic] fn gpu_embedded_spirv_raw() -> &'static str;
+pub fn gpu_embedded_spirv() -> &'static [u8] { gpu_embedded_spirv_raw().as_bytes() }
+
 // ---------------------------------------------------------------- Helpers
 pub fn global_id_x() -> u32 { gpu_bid_x() * gpu_bdim_x() + gpu_tid_x() }
 
