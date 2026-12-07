@@ -22,9 +22,8 @@ use crate::front::names::{Program, Target, Declared, Binding, refers_at, render,
 use crate::front::names::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_MODULE, is_prefix};
 use crate::front::types::{Cx, check, show, type_at, NONE};
-use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_ret, T_CON, T_FN, T_REF};
+use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_ret, fn_row, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_RIGID};
 use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
-use crate::front::types::infer::{written_row};
 use crate::front::uses::{check_uses};
 use crate::navigate::{Names, Resolved, program_of, location};
 use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, owners, parents, range};
@@ -859,4 +858,84 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
     };
     put_back(n, i, cxs);
     Json::Array(out)
+}
+
+fn written_row(p: &Program, cx: &Cx, t: usize) -> String {
+    let x = find(&cx.s, t);
+    if(cx.s.nodes[x].k != T_FN) { String::from("{}") } else {
+        let (mut vars, mut rows) = (Vec::new(), Vec::new());
+        let n = cx.s.nodes[x];
+        for_n(n.n + 1) { i => let mut sink = String::new(); write_ty(p, cx, kid(&cx.s, x, i), &mut vars, &mut rows, &mut sink) };
+        let (effs, rtail) = fn_row(&cx.s, x);
+        let mut own = NONE;
+        for_n(rows.len()) { i => when(rtail != NONE and { same_tail(cx, rows[i], rtail) }) { own = i } };
+        let mut out = String::new();
+        write_effs(p, cx, &effs, if(own == NONE) { NONE } else { rows[own] }, &mut vars, &mut rows, &mut out);
+        if(out.len() == 0) { String::from("{}") } else { out }
+    }
+}
+
+fn same_tail(cx: &Cx, a: usize, b: usize) -> Bool {
+    let (x, y) = (find(&cx.s, a), find(&cx.s, b));
+    x == y or { let (n, m) = (cx.s.nodes[x], cx.s.nodes[y]); n.k == m.k and { n.k == T_PARAM or { n.k == T_RIGID } } and { n.h == m.h } }
+}
+
+fn write_ty_list(p: &Program, cx: &Cx, x: usize, count: usize, vars: &mut Vec<usize>, rows: &mut Vec<usize>, out: &mut String) {
+    for_n(count) { i => when(i > 0) { out.push_str(", ") }; write_ty(p, cx, kid(&cx.s, x, i), vars, rows, out) }
+}
+
+fn write_ty(p: &Program, cx: &Cx, t: usize, vars: &mut Vec<usize>, rows: &mut Vec<usize>, out: &mut String) {
+    let x = find(&cx.s, t);
+    let n = cx.s.nodes[x];
+    if(n.k == T_VAR) {
+        let at = match(find_idx(vars.len()) { i => vars[i] == x }) { Some(i) => i, None => Vec::push(vars, x); vars.len() - 1 };
+        let letters = ["T", "U", "V", "W", "X", "Y", "Z", "A", "B", "C", "D", "F", "G", "H", "K", "L", "M", "N", "P", "Q", "R", "S"];
+        if(at < 22) { out.push_str(letters[at]) } else { push_parts(out, ("T", at)) }
+    } else if(n.k == T_RIGID) { out.push_str(cx.s.names[n.h].as_str()) }
+    else if(n.k == T_CON) {
+        let name = type_name(p, cx, n.h);
+        if(n.n == 0) { out.push_str(if(name.as_str() == "Never") { "!" } else { name.as_str() }) }
+        else { out.push_str(name.as_str()); out.push_str("<"); write_ty_list(p, cx, x, n.n, vars, rows, out); out.push_str(">") }
+    } else if(n.k == T_TUPLE) { out.push_str("("); write_ty_list(p, cx, x, n.n, vars, rows, out); when(n.n == 1) { out.push_str(",") }; out.push_str(")") }
+    else if(n.k == T_FN) {
+        out.push_str("fn("); write_ty_list(p, cx, x, n.n, vars, rows, out); out.push_str(") -> "); write_ty(p, cx, kid(&cx.s, x, n.n), vars, rows, out);
+        let (effs, rtail) = fn_row(&cx.s, x);
+        let mut e = String::new();
+        write_effs(p, cx, &effs, rtail, vars, rows, &mut e);
+        when(e.len() > 0) { out.push_str(" / "); out.push_str(e.as_str()) }
+    } else if(n.k == T_REF) { out.push_str(if(n.h == 1) { "&mut " } else { "&" }); write_ty(p, cx, kid(&cx.s, x, 0), vars, rows, out) }
+    else { out.push_str("_") }
+}
+
+fn write_effs(p: &Program, cx: &Cx, effs: &Vec<usize>, rtail: usize, vars: &mut Vec<usize>, rows: &mut Vec<usize>, out: &mut String) {
+    let mut named = Vec::with_capacity(effs.len());
+    for_n(effs.len()) { i =>
+        let e = cx.s.nodes[effs[i]];
+        let mut one = String::from(last_segment(cx.s.heads[e.h].name.as_str()));
+        when(e.n > 0) { one.push_str("<"); write_ty_list(p, cx, effs[i], e.n, vars, rows, &mut one); one.push_str(">") };
+        Vec::push(&mut named, one)
+    };
+    let mut row = String::new();
+    when(rtail != NONE) {
+        let tx = find(&cx.s, rtail);
+        let tk = cx.s.nodes[tx].k;
+        when(tk == T_VAR or { tk == T_PARAM } or { tk == T_RIGID and { cx.s.names[cx.s.nodes[tx].h].as_str() != "%any" } }) {
+            let at = match(find_idx(rows.len()) { i => same_tail(cx, rows[i], tx) }) { Some(i) => i, None => Vec::push(rows, tx); rows.len() - 1 };
+            row.push_str("e"); when(at > 0) { push_parts(&mut row, at) }
+        }
+    };
+    when(named.len() > 0 or { row.len() > 0 }) {
+        out.push_str("{");
+        for_n(named.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(named[i].as_str()) };
+        when(row.len() > 0) { out.push_str(if(named.len() > 0) { " | " } else { "| " }); out.push_str(row.as_str()) };
+        out.push_str("}")
+    }
+}
+
+fn type_name(p: &Program, cx: &Cx, h: usize) -> String {
+    let (name, d) = (cx.s.heads[h].name.as_str(), cx.s.heads[h].decl);
+    let b = name.as_bytes();
+    let end = find_idx(b.len()) { i => int(b[i]) == 64 } else { b.len() };
+    let bare = String::from(name.slice(0, end));
+    if(d != NONE and { p.decls[d].file != NO } and { p.files[p.decls[d].file].library }) { String::from(last_segment(bare.as_str())) } else { bare }
 }
