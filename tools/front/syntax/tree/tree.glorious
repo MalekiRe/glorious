@@ -102,44 +102,22 @@ pub struct Diag { pub start: usize, pub end: usize, pub message: String }
 pub struct Tree { pub text: String, pub tokens: Vec<Token>, pub nodes: Vec<Node>, pub diags: Vec<Diag>, pub lines: Vec<usize> }
 
 pub fn compute_lines(text: &str) -> Vec<usize> {
-    let src = text.as_bytes();
-    let mut out: Vec<usize> = Vec::new();
-    Vec::push(&mut out, 0);
-    for_n(src.len()) { i => when(int(src[i]) == 10) { Vec::push(&mut out, i + 1) } };
-    out
+    let (src, mut out) = (text.as_bytes(), Vec::from_array([0]));
+    for_n(src.len()) { i => when(int(src[i]) == 10) { Vec::push(&mut out, i + 1) } }; out
 }
 
-pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    let last = n + t.nodes[n].size;
-    let mut c = n + 1;
+pub fn each_child<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e} where F: Fn<(usize,), Output = (), Effects = {| e}> {
+    let (last, mut c) = (n + t.nodes[n].size, n + 1);
     while({ c <= last }) { f(c); c = c + 1 + t.nodes[c].size }
 }
-
-pub fn find_child<F, e: EffectRow>(t: &Tree, n: usize, pred: F) -> Option<usize> / {| e}
-where F: Fn<(usize,), Output = Bool, Effects = {| e}>
-{
-    let last = n + t.nodes[n].size;
-    let mut c = n + 1;
-    let mut found = None;
-    while({ found.is_none() and { c <= last } }) {
-        if(pred(c)) { found = Some(c) } else { c = c + 1 + t.nodes[c].size }
-    };
-    found
+pub fn find_child<F, e: EffectRow>(t: &Tree, n: usize, pred: F) -> Option<usize> / {| e} where F: Fn<(usize,), Output = Bool, Effects = {| e}> {
+    let (last, mut c, mut found) = (n + t.nodes[n].size, n + 1, None);
+    while({ found.is_none() and { c <= last } }) { if(pred(c)) { found = Some(c) } else { c = c + 1 + t.nodes[c].size } }; found
 }
+pub fn each_kid<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e} where F: Fn<(usize,), Output = (), Effects = {| e}> { each_child(t, n, f) }
 
-pub fn each_kid<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{ each_child(t, n, f) }
-
-pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e}
-where F: Fn<(usize,), Output = (), Effects = {| e}>
-{
-    let node = t.nodes[n];
-    let last = n + node.size;
-    let mut c = n + 1;
-    let mut i = node.start;
+pub fn each_own_tok<F, e: EffectRow>(t: &Tree, n: usize, f: F) / {| e} where F: Fn<(usize,), Output = (), Effects = {| e}> {
+    let node = t.nodes[n]; let (last, mut c, mut i) = (n + node.size, n + 1, node.start);
     while({ i < node.end }) {
         while({ c <= last and { t.nodes[c].end <= i } and { t.nodes[c].start <= i } }) { c = c + 1 + t.nodes[c].size };
         if(c <= last and { t.nodes[c].start <= i } and { i < t.nodes[c].end }) { i = t.nodes[c].end; c = c + 1 + t.nodes[c].size }
@@ -147,119 +125,52 @@ where F: Fn<(usize,), Output = (), Effects = {| e}>
     }
 }
 
-pub fn own_first_ident(t: &Tree, n: usize) -> usize {
-    let mut found = TREE_NONE;
-    each_own_tok(t, n) { i => when(found == TREE_NONE and { t.tokens[i].kind == TokenKind::Ident }) { found = i } };
-    found
-}
-
-pub fn own_last_ident(t: &Tree, n: usize) -> usize {
-    let mut found = TREE_NONE;
-    each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { found = i } };
-    found
-}
-
-pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool {
-    let mut hit = false;
-    each_own_tok(t, n) { i => when(not(hit) and { Tree::token_text(t, i) == s }) { hit = true } };
-    hit
-}
-
+pub fn own_first_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => when(r == TREE_NONE and { t.tokens[i].kind == TokenKind::Ident }) { r = i } }; r }
+pub fn own_last_ident(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { r = i } }; r }
+pub fn own_has_text(t: &Tree, n: usize, s: &str) -> Bool { let mut h = false; each_own_tok(t, n) { i => when(not(h) and { Tree::token_text(t, i) == s }) { h = true } }; h }
 pub fn own_token_after(t: &Tree, n: usize, marker: &str) -> usize {
-    let mut seen = false;
-    let mut found = TREE_NONE;
-    each_own_tok(t, n) { i =>
-        if(seen and { found == TREE_NONE }) { found = i } else when(Tree::token_text(t, i) == marker) { seen = true }
-    };
-    found
+    let (mut seen, mut r) = (false, TREE_NONE);
+    each_own_tok(t, n) { i => if(seen and { r == TREE_NONE }) { r = i } else when(Tree::token_text(t, i) == marker) { seen = true } }; r
 }
 
-pub fn first_expr_kid(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_child(t, n) { c => when(r == TREE_NONE and { is_expr(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_pat_kid(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_child(t, n) { c => when(r == TREE_NONE and { is_pattern(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_type_kid(t: &Tree, n: usize) -> usize { let mut r = TREE_NONE; each_child(t, n) { c => when(r == TREE_NONE and { is_type(t.nodes[c].kind) }) { r = c } }; r }
-pub fn first_kind_kid(t: &Tree, n: usize, k: Kind) -> usize { let mut r = TREE_NONE; each_child(t, n) { c => when(r == TREE_NONE and { t.nodes[c].kind == k }) { r = c } }; r }
+pub fn first_expr_kid(t: &Tree, n: usize) -> usize { find_child(t, n) { c => is_expr(t.nodes[c].kind) } else { TREE_NONE } }
+pub fn first_pat_kid(t: &Tree, n: usize) -> usize { find_child(t, n) { c => is_pattern(t.nodes[c].kind) } else { TREE_NONE } }
+pub fn first_type_kid(t: &Tree, n: usize) -> usize { find_child(t, n) { c => is_type(t.nodes[c].kind) } else { TREE_NONE } }
+pub fn first_kind_kid(t: &Tree, n: usize, k: Kind) -> usize { find_child(t, n) { c => t.nodes[c].kind == k } else { TREE_NONE } }
 
 impl Tree {
     pub fn root(t: &Tree) -> usize { 0 }
     pub fn node(t: &Tree, n: usize) -> Node { t.nodes[n] }
     pub fn kind(t: &Tree, n: usize) -> Kind { t.nodes[n].kind }
-
-    pub fn children(t: &Tree, n: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        each_child(t, n) { c => Vec::push(&mut out, c) };
-        out
-    }
+    pub fn children(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_child(t, n) { c => Vec::push(&mut o, c) }; o }
     pub fn child(t: &Tree, n: usize, k: Kind) -> Option<usize> { find_child(t, n) { c => t.nodes[c].kind == k } }
-    pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> {
-        let mut out = Vec::new();
-        each_child(t, n) { c => when(t.nodes[c].kind == k) { Vec::push(&mut out, c) } };
-        out
-    }
+    pub fn children_of(t: &Tree, n: usize, k: Kind) -> Vec<usize> { let mut o = Vec::new(); each_child(t, n) { c => when(t.nodes[c].kind == k) { Vec::push(&mut o, c) } }; o }
     pub fn nth_child(t: &Tree, n: usize, i: usize) -> Option<usize> {
-        let last = n + t.nodes[n].size;
-        let mut c = n + 1;
-        let mut k = 0;
+        let (last, mut c, mut k) = (n + t.nodes[n].size, n + 1, 0);
         while({ k < i and { c <= last } }) { c = c + 1 + t.nodes[c].size; k = k + 1 };
-        if(c <= last) { Some(c) } else { None }
+        some_if(c <= last, c)
     }
-    pub fn last_child(t: &Tree, n: usize) -> Option<usize> {
-        let mut found = None;
-        each_child(t, n) { c => found = Some(c) };
-        found
-    }
+    pub fn last_child(t: &Tree, n: usize) -> Option<usize> { let mut r = None; each_child(t, n) { c => r = Some(c) }; r }
     pub fn parent(t: &Tree, n: usize) -> Option<usize> {
-        let mut p = n;
-        let mut found = None;
-        while({ found.is_none() and { p > 0 } }) {
-            p = p - 1;
-            when(p + t.nodes[p].size >= n) { found = Some(p) }
-        };
-        found
+        let (mut p, mut r) = (n, None);
+        while({ r.is_none() and { p > 0 } }) { p = p - 1; when(p + t.nodes[p].size >= n) { r = Some(p) } }; r
     }
-
-    // Tokens of `n` not inside any child node, excluding trivia.
-    pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> {
-        let mut out = Vec::new();
-        each_own_tok(t, n) { i => Vec::push(&mut out, i) };
-        out
-    }
-    pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> {
-        let mut found = None;
-        each_own_tok(t, n) { i => when(found.is_none() and { Tree::token_text(t, i) == s }) { found = Some(i) } };
-        found
-    }
-
-    pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str {
-        let tok = t.tokens[i];
-        t.text.as_str().slice(tok.start, tok.end)
-    }
+    pub fn own_tokens(t: &Tree, n: usize) -> Vec<usize> { let mut o = Vec::new(); each_own_tok(t, n) { i => Vec::push(&mut o, i) }; o }
+    pub fn own_token(t: &Tree, n: usize, s: &str) -> Option<usize> { let mut r = None; each_own_tok(t, n) { i => when(r.is_none() and { Tree::token_text(t, i) == s }) { r = Some(i) } }; r }
+    pub fn token_text<'a>(t: &'a Tree, i: usize) -> &'a str { let tok = t.tokens[i]; t.text.as_str().slice(tok.start, tok.end) }
     pub fn span(t: &Tree, n: usize) -> (usize, usize) {
         let node = t.nodes[n];
         if(node.start < node.end) { (t.tokens[node.start].start, t.tokens[node.end - 1].end) }
         else if(node.start < t.tokens.len()) { (t.tokens[node.start].start, t.tokens[node.start].start) }
         else { (t.text.len(), t.text.len()) }
     }
-    pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str {
-        let (a, b) = Tree::span(t, n);
-        t.text.as_str().slice(a, b)
-    }
-    pub fn reprint(t: &Tree) -> String {
-        let mut out = String::with_capacity(t.text.len());
-        for_n(t.tokens.len()) { i => out.push_str(Tree::token_text(t, i)) };
-        out
-    }
-
+    pub fn text_of<'a>(t: &'a Tree, n: usize) -> &'a str { let (a, b) = Tree::span(t, n); t.text.as_str().slice(a, b) }
+    pub fn reprint(t: &Tree) -> String { let mut o = String::with_capacity(t.text.len()); for_n(t.tokens.len()) { i => o.push_str(Tree::token_text(t, i)) }; o }
     pub fn items(t: &Tree) -> Vec<usize> { Tree::children(t, 0) }
     pub fn items_of(t: &Tree, n: usize) -> Vec<usize> {
-        if(n == 0) { Tree::children(t, 0) } else {
-            let mut out = Vec::new();
-            each_child(t, n) { c => when(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut out, c) } };
-            out
-        }
+        if(n == 0) { Tree::children(t, 0) } else { let mut o = Vec::new(); each_child(t, n) { c => when(t.nodes[c].kind != Kind::Visibility) { Vec::push(&mut o, c) } }; o }
     }
-    pub fn inner_item(t: &Tree, n: usize) -> usize {
-        if(t.nodes[n].kind == Kind::Attr) { if(Tree::last_child(t, n)) { c => tail Tree::inner_item(t, c) } else { n } } else { n }
-    }
+    pub fn inner_item(t: &Tree, n: usize) -> usize { if(t.nodes[n].kind == Kind::Attr) { if(Tree::last_child(t, n)) { c => tail Tree::inner_item(t, c) } else { n } } else { n } }
     pub fn is_pub(t: &Tree, n: usize) -> Bool { Tree::child(t, n, Kind::Visibility).is_some() }
 
     // The token naming a declaration (after its keyword, or first own token).
@@ -274,74 +185,52 @@ impl Tree {
             _ => None
         };
         match(kw) {
-            Some(w) =>
-                let tok = own_token_after(t, n, w);
-                if(tok == TREE_NONE) { None } else { Some(tok) },
+            Some(w) => let tok = own_token_after(t, n, w); some_if(tok != TREE_NONE, tok),
             None =>
-                let mut idx = 0;
-                let mut skip = if(k == Kind::Fixity) { 2 } else { 0 };
-                let mut found = None;
+                let (mut idx, mut skip, mut found) = (0, if(k == Kind::Fixity) { 2 } else { 0 }, None);
                 each_own_tok(t, n) { i =>
                     when(idx == 0 and { k == Kind::GenericParam } and { Tree::token_text(t, i) == "const" }) { skip = 1 };
-                    when(idx == skip and { found.is_none() }) { found = Some(i) };
-                    idx = idx + 1
-                };
-                found
+                    when(idx == skip and { found.is_none() }) { found = Some(i) }; idx = idx + 1
+                }; found
         }
     }
     pub fn name_text<'a>(t: &'a Tree, n: usize) -> &'a str { if(Tree::name(t, n)) { i => Tree::token_text(t, i) } else { "" } }
-
     pub fn fn_generics(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Generics) }
     pub fn fn_params(t: &Tree, f: usize) -> Vec<usize> { if(Tree::child(t, f, Kind::Params)) { ps => Tree::children_of(t, ps, Kind::Param) } else { Vec::new() } }
     pub fn fn_result(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::RetType) }
     pub fn fn_where(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Where) }
     pub fn fn_body(t: &Tree, f: usize) -> Option<usize> { Tree::child(t, f, Kind::Block) }
-    pub fn param_pattern(t: &Tree, p: usize) -> Option<usize> { Tree::nth_child(t, p, 0) and { c => if(is_pattern(t.nodes[c].kind)) { Some(c) } else { None } } }
+    pub fn param_pattern(t: &Tree, p: usize) -> Option<usize> { Tree::nth_child(t, p, 0) and { c => some_if(is_pattern(t.nodes[c].kind), c) } }
     pub fn param_type(t: &Tree, p: usize) -> Option<usize> { find_child(t, p) { c => is_type(t.nodes[c].kind) } }
-    pub fn result_type(t: &Tree, r: usize) -> Option<usize> { Tree::nth_child(t, r, 0) and { c => if(t.nodes[c].kind != Kind::EffectRow) { Some(c) } else { None } } }
+    pub fn result_type(t: &Tree, r: usize) -> Option<usize> { Tree::nth_child(t, r, 0) and { c => some_if(t.nodes[c].kind != Kind::EffectRow, c) } }
     pub fn result_effects(t: &Tree, r: usize) -> Option<usize> { Tree::child(t, r, Kind::EffectRow) }
     pub fn statements(t: &Tree, b: usize) -> Vec<usize> {
         if(t.nodes[b].kind != Kind::Arm) { Tree::children(t, b) } else {
-            let arrow = Tree::own_token(t, b, "=>") else { 0 };
-            let mut out = Vec::new();
-            each_child(t, b) { c => when(t.nodes[c].start > arrow) { Vec::push(&mut out, c) } };
-            out
+            let (arrow, mut o) = (Tree::own_token(t, b, "=>") else { 0 }, Vec::new());
+            each_child(t, b) { c => when(t.nodes[c].start > arrow) { Vec::push(&mut o, c) } }; o
         }
     }
     // O(log L) line and column lookup using `t.lines`.
     pub fn line_col_at(t: &Tree, at: usize) -> (usize, usize) {
-        let src = t.text.as_bytes();
+        let (src, mut lo, mut hi) = (t.text.as_bytes(), 0, t.lines.len());
         let to = if(at > src.len()) { src.len() } else { at };
-        let mut lo = 0;
-        let mut hi = t.lines.len();
-        while({ lo + 1 < hi }) {
-            let mid = lo + (hi - lo) / 2;
-            if(t.lines[mid] <= to) { lo = mid } else { hi = mid }
-        };
+        while({ lo + 1 < hi }) { let mid = lo + (hi - lo) / 2; if(t.lines[mid] <= to) { lo = mid } else { hi = mid } };
         let mut col = 1;
-        for_range(if(lo < t.lines.len()) { t.lines[lo] } else { 0 }, to) { i =>
-            let b = int(src[i]);
-            when(b < 128 or { b >= 192 }) { col = col + 1 }
-        };
+        for_range(if(lo < t.lines.len()) { t.lines[lo] } else { 0 }, to) { i => let b = int(src[i]); when(b < 128 or { b >= 192 }) { col = col + 1 } };
         (lo + 1, col)
     }
 }
 
-pub fn is_expr(k: Kind) -> Bool {
-    let c = kind_code(k);
-    (c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) }) or { k == Kind::Block } or { k == Kind::ArmBlock }
-}
+pub fn is_expr(k: Kind) -> Bool { let c = kind_code(k); (c >= kind_code(Kind::Literal) and { c <= kind_code(Kind::SpreadExpr) }) or { k == Kind::Block } or { k == Kind::ArmBlock } }
 pub fn is_type(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::PathType) and { c <= kind_code(Kind::SpreadType) } }
 pub fn is_pattern(k: Kind) -> Bool { let c = kind_code(k); c >= kind_code(Kind::WildPat) and { c <= kind_code(Kind::MutPat) } }
 
 // 1-based line and UTF-8 character column at byte offset `at`.
 pub fn line_col(text: &str, at: usize) -> (usize, usize) {
-    let src = text.as_bytes();
-    let mut line = 1;
-    let mut col = 1;
+    let (src, mut line, mut col) = (text.as_bytes(), 1, 1);
     for_n(if(at > src.len()) { src.len() } else { at }) { i =>
         let b = int(src[i]);
-        if(b == 10) { line = line + 1; col = 1 } else { when(b < 128 or { b >= 192 }) { col = col + 1 } }
+        if(b == 10) { line = line + 1; col = 1 } else when(b < 128 or { b >= 192 }) { col = col + 1 }
     };
     (line, col)
 }

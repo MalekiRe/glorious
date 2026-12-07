@@ -35,7 +35,6 @@ pub fn holds_refs(cx: &Cx, t: usize, depth: usize) -> Bool {
 }
 
 fn is_uniq_ref(cx: &Cx, t: usize) -> Bool { t != NONE and { let x = find(&cx.s, t); cx.s.nodes[x].k == T_REF and { cx.s.nodes[x].h == 1 } } }
-fn mentioned(h: &Hir, start: usize, len: usize, out: &mut Vec<usize>) { for_n(len) { i => for_hstmt_ex(h.st[h.ids[start + i]]) { e => mentions(h, e, out) } } }
 fn add_all(to: &mut Vec<usize>, from: &Vec<usize>) { for_n(from.len()) { i => when(not(to.contains(&from[i]))) { Vec::push(to, from[i]) } } }
 fn held_by(bx: &Bx, l: usize) -> Vec<usize> { match(HashMap::get(&bx.held, &l)) { Some(v) => clone(v), None => Vec::new() } }
 fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field }); i }
@@ -109,8 +108,12 @@ fn place_root(p: &Program, h: &Hir, bx: &mut Bx, e: usize) -> (usize, usize) {
         HExpr::Local(v) => (v, NONE),
         HExpr::Field(base, ntok, tidx) =>
             let (root, prev_f) = place_root(p, h, bx, base);
-            let name = if(ntok != HNONE) { String::from(Tree::token_text(ftree(p, bx.file), ntok)) } else if(tidx != HNONE) { tidx.to_string() } else { String::new() };
-            let id = match(find_idx(bx.fields.len()) { i => bx.fields[i].as_str() == name.as_str() }) { Some(i) => i, None => Vec::push(&mut bx.fields, name); bx.fields.len() - 1 };
+            let idx_s = if(ntok == HNONE and { tidx != HNONE }) { tidx.to_string() } else { String::new() };
+            let fname = if(ntok != HNONE) { Tree::token_text(ftree(p, bx.file), ntok) } else { idx_s.as_str() };
+            let id = match(find_idx(bx.fields.len()) { i => bx.fields[i].as_str() == fname }) {
+                Some(i) => i,
+                None => Vec::push(&mut bx.fields, String::from(fname)); bx.fields.len() - 1
+            };
             (root, if(match(h.ex[base]) { HExpr::Local(_) => true, _ => false }) { id } else { prev_f }),
         HExpr::Index(base, _) => place_root(p, h, bx, base),
         HExpr::Deref(inner, _) => place_root(p, h, bx, inner),
@@ -200,12 +203,8 @@ fn expr(p: &Program, cx: &Cx, ui: &UInfo, bx: &mut Bx, e: usize, later: &Vec<usi
             if(holds_refs(cx, hir_ty(h, e), 0)) { all } else { Vec::new() },
         ExShape::Closure(cs) =>
             for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; stmts(p, cx, ui, bx, cl.stmts.start, cl.stmts.len, later); () };
-            let (mut ms, mut out) = (Vec::new(), Vec::new()); mentions(h, e, &mut ms);
-            for_n(ms.len()) { j => add_all(&mut out, &held_by(bx, ms[j])) }; out,
-        ExShape::CloBlock(sp) =>
-            stmts(p, cx, ui, bx, sp.start, sp.len, later);
-            let (mut ms, mut out) = (Vec::new(), Vec::new()); mentions(h, e, &mut ms);
-            for_n(ms.len()) { j => add_all(&mut out, &held_by(bx, ms[j])) }; out,
+            held_mentions(h, bx, e),
+        ExShape::CloBlock(sp) => stmts(p, cx, ui, bx, sp.start, sp.len, later); held_mentions(h, bx, e),
         ExShape::Scope(sp, _) => stmts(p, cx, ui, bx, sp.start, sp.len, later),
         ExShape::Handle(subj, cs) =>
             let mut out = expr(p, cx, ui, bx, subj, later);
@@ -251,12 +250,31 @@ fn stmt_one(p: &Program, cx: &Cx, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: 
     }
 }
 
+fn held_mentions(h: &Hir, bx: &Bx, e: usize) -> Vec<usize> {
+    let (mut ms, mut out) = (Vec::new(), Vec::new()); mentions(h, e, &mut ms);
+    for_n(ms.len()) { j => add_held(bx, ms[j], &mut out) }; out
+}
+
 fn stmts(p: &Program, cx: &Cx, ui: &UInfo, bx: &mut Bx, start: usize, len: usize, outer: &Vec<usize>) -> Vec<usize> {
-    let h = &cx.hir; let mut result = Vec::new();
+    when(len == 0) { return(Vec::new(), @stmts) };
+    let h = &cx.hir;
+    when(len == 1) {
+        let sid = h.ids[start]; let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]);
+        let prev = bx.stmt; bx.stmt = s0; let res = stmt_one(p, cx, ui, bx, sid, true, outer); bx.stmt = prev;
+        return(res, @stmts)
+    };
+    let (mut suf, mut acc) = (Vec::with_capacity(len - 1), clone(outer));
+    for_n(len - 1) { k =>
+        let sid = h.ids[start + len - 1 - k];
+        for_hstmt_ex(h.st[sid]) { e => mentions(h, e, &mut acc) };
+        Vec::push(&mut suf, clone(&acc))
+    };
+    let mut result = Vec::new();
     for_n(len) { i =>
-        let sid = h.ids[start + i]; let mut later = clone(outer); mentioned(h, start + i + 1, len - i - 1, &mut later);
-        let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]); let prev = bx.stmt; bx.stmt = s0;
-        result = stmt_one(p, cx, ui, bx, sid, i + 1 == len, &later); bx.stmt = prev
+        let sid = h.ids[start + i]; let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]);
+        let prev = bx.stmt; bx.stmt = s0;
+        let lat = if(i + 1 == len) { outer } else { &suf[len - 2 - i] };
+        result = stmt_one(p, cx, ui, bx, sid, i + 1 == len, lat); bx.stmt = prev
     };
     result
 }
@@ -270,8 +288,8 @@ pub fn escapes(p: &Program, cx: &Cx, bx: &Bx, start: usize, len: usize, result: 
             let l = bx.loans[result[k]];
             when(msg.len() == 0 and { l.cell == mine[j] }) {
                 let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]);
-                let field = if(l.field == NONE) { String::new() } else { String::from(".") + bx.fields[l.field].as_str() };
-                at = s0; msg = String::from("`") + local_name(p, h, mine[j]).as_str() + field.as_str() + "` could be used after its block has ended: something that uses it is the block's result"
+                let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
+                at = s0; msg = str_cat(("`", local_name(p, h, mine[j]), dot, fname, "` could be used after its block has ended: something that uses it is the block's result"))
             }
         } };
         i = i + 1

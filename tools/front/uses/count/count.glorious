@@ -92,19 +92,27 @@ pub fn pat_subs(h: &Hir, sp: HSpan) -> Vec<usize> {
 }
 
 pub fn is_pure_builtin(s: &str) -> Bool {
-    s == "int_add" or { s == "int_sub" } or { s == "int_mul" } or { s == "int_div" } or { s == "int_rem" }
-        or { s == "int_lt" } or { s == "int_eq" } or { s == "int_and" } or { s == "int_or" } or { s == "int_xor" }
-        or { s == "int_shl" } or { s == "int_shr" } or { s == "int_below" } or { s == "int_as" }
-        or { s == "int_wrapping_add" } or { s == "int_wrapping_mul" } or { s == "bool" } or { s == "size_of_at" }
-        or { s == "align_of_at" } or { s == "ptr_offset_bytes" } or { s == "ptr_read" } or { s == "ptr_write" }
-        or { s == "ptr_ref_at" } or { s == "ptr_mut_ref_at" } or { s == "mem_alloc" } or { s == "mem_free" }
-        or { s == "mem_copy" } or { s == "mem_realloc" } or { s == "mem_alloc_unset" } or { s == "mem_realloc_unset" }
-        or { s == "mem_differ" } or { s == "fixed_at" } or { s == "fixed_make" } or { s == "fixed_fill" }
-        or { s == "fixed_get" } or { s == "fixed_set" } or { s == "fixed_len" } or { s == "fixed_ptr" }
-        or { s == "f64_add" } or { s == "f64_sub" } or { s == "f64_mul" } or { s == "f64_div" } or { s == "f64_lt" }
-        or { s == "f64_eq" } or { s == "f64_of_int" } or { s == "f64_to_int" } or { s == "f64_narrow" }
-        or { s == "f64_widen" } or { s == "f64_bits" } or { s == "f32_bits" } or { s == "char_bits" }
-        or { s == "replace" } or { s == "swap" } or { s == "overwrite" } or { s == "read_out" } or { s == "transmute" }
+    if(s.starts_with("int_")) {
+        s == "int_add" or { s == "int_sub" } or { s == "int_mul" } or { s == "int_div" } or { s == "int_rem" }
+            or { s == "int_lt" } or { s == "int_eq" } or { s == "int_and" } or { s == "int_or" } or { s == "int_xor" }
+            or { s == "int_shl" } or { s == "int_shr" } or { s == "int_below" } or { s == "int_as" }
+            or { s == "int_wrapping_add" } or { s == "int_wrapping_mul" }
+    } else if(s.starts_with("f64_")) {
+        s == "f64_add" or { s == "f64_sub" } or { s == "f64_mul" } or { s == "f64_div" } or { s == "f64_lt" }
+            or { s == "f64_eq" } or { s == "f64_of_int" } or { s == "f64_to_int" } or { s == "f64_narrow" }
+            or { s == "f64_widen" } or { s == "f64_bits" }
+    } else if(s.starts_with("ptr_")) {
+        s == "ptr_offset_bytes" or { s == "ptr_read" } or { s == "ptr_write" } or { s == "ptr_ref_at" } or { s == "ptr_mut_ref_at" }
+    } else if(s.starts_with("mem_")) {
+        s == "mem_alloc" or { s == "mem_free" } or { s == "mem_copy" } or { s == "mem_realloc" }
+            or { s == "mem_alloc_unset" } or { s == "mem_realloc_unset" } or { s == "mem_differ" }
+    } else if(s.starts_with("fixed_")) {
+        s == "fixed_at" or { s == "fixed_make" } or { s == "fixed_fill" } or { s == "fixed_get" }
+            or { s == "fixed_set" } or { s == "fixed_len" } or { s == "fixed_ptr" }
+    } else {
+        s == "bool" or { s == "size_of_at" } or { s == "align_of_at" } or { s == "f32_bits" } or { s == "char_bits" }
+            or { s == "replace" } or { s == "swap" } or { s == "overwrite" } or { s == "read_out" } or { s == "transmute" }
+    }
 }
 
 pub fn view_ex(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize) -> ExShape {
@@ -152,11 +160,7 @@ pub fn view_ex(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize) -> ExSha
 
 pub fn record_ordered(p: &Program, h: &Hir, file: usize, head_decl: usize, fsp: HSpan) -> Vec<usize> {
     let t = ftree(p, file);
-    let (mut raw, mut fnames) = (Vec::with_capacity(fsp.len), Vec::with_capacity(fsp.len));
-    for_n(fsp.len) { i =>
-        let rf = h.rf[fsp.start + i]; Vec::push(&mut raw, rf.val);
-        Vec::push(&mut fnames, if(rf.name_tok == HNONE) { String::new() } else { String::from(Tree::token_text(t, rf.name_tok)) })
-    };
+    let raw = map_n(fsp.len) { i => h.rf[fsp.start + i].val };
     let ctor = if(head_decl == HNONE) { NONE } else if(p.decls[head_decl].kind == K_CTOR) { head_decl }
         else { find_idx(p.decls.len()) { k => p.decls[k].kind == K_CTOR and { p.decls[k].owner == head_decl } } else { NONE } };
     let mut ordered = Vec::new();
@@ -164,7 +168,10 @@ pub fn record_ordered(p: &Program, h: &Hir, file: usize, head_decl: usize, fsp: 
         let dfields = &p.decls[ctor].fields;
         all_of(dfields.len()) { q =>
             let want = dfields[q].as_str();
-            match(find_idx(fnames.len()) { j => fnames[j].as_str() == want }) { Some(j) => Vec::push(&mut ordered, raw[j]); true, None => false }
+            match(find_idx(fsp.len) { j => let tok = h.rf[fsp.start + j].name_tok; tok != HNONE and { Tree::token_text(t, tok) == want } }) {
+                Some(j) => Vec::push(&mut ordered, raw[j]); true,
+                None => false
+            }
         }
     };
     if(ok) { ordered } else { raw }

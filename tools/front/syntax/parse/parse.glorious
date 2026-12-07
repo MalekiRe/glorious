@@ -423,49 +423,44 @@ fn sig_is_o(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] =
 fn sig_is_w(p: &P, i: usize, s: &str) -> Bool { i < p.sig.len() and { p.cls[i] == IDENT } and { sig_text(p, i) == s } }
 fn sig_text<'a>(p: &'a P, i: usize) -> &'a str { let t = p.toks[p.sig[i]]; p.text.as_str().slice(t.start, t.end) }
 fn angle_delta(p: &P, i: usize) -> i64 { if(sig_is_o(p, i, "<")) { 1 } else if(sig_is_o(p, i, ">")) { -1 } else { 0 } }
-fn past_generics(p: &P, i: usize) -> usize {
-    ret_if(not(sig_is_o(p, i, "<")), i, @past_generics);
-    let (mut j, mut depth) = (i + 1, 1);
-    while({ j < p.sig.len() + 1 and { depth != 0 } }) { depth = depth + angle_delta(p, j); j = j + 1 }; j
-}
-fn past_where(p: &P, i: usize) -> usize {
-    ret_if(not(sig_is_w(p, i, "where")), i, @past_where);
-    let (mut j, mut depth, mut going) = (i + 1, 0, true);
-    while({ going and { j < p.sig.len() + 1 } }) { depth = depth + angle_delta(p, j); if(depth == 0 and { sig_is_p(p, j, "{") or { sig_is_p(p, j, ";") } }) { going = false } else { j = j + 1 } }; j
-}
-
-fn scan_record_at(p: &P, i: usize, records: &mut Vec<String>, reprs: &mut Vec<String>, want_reprs: Bool) {
-    let n = p.sig.len();
-    when(i + 1 < n and { p.cls[i + 1] == IDENT }) {
-        if(sig_is_w(p, i, "struct")) {
-            when(sig_is_p(p, past_where(p, past_generics(p, i + 2)), "{")) { Vec::push(records, String::from(sig_text(p, i + 1))) };
-            when(want_reprs) {
-                let k = if(i >= 1 and { sig_is_w(p, i - 1, "pub") }) { i - 1 } else { i };
-                when(k >= 7 and { sig_is_p(p, k - 7, "#") } and { sig_is_p(p, k - 6, "[") } and { sig_is_w(p, k - 5, "repr") }
-                    and { sig_is_p(p, k - 4, "(") } and { sig_is_w(p, k - 3, "C") } and { sig_is_p(p, k - 2, ")") } and { sig_is_p(p, k - 1, "]") }) {
-                    Vec::push(reprs, String::from(sig_text(p, i + 1)))
+fn scan_record_at(text: &str, toks: &Vec<Token>, sig: &Vec<usize>, i: usize, records: &mut Vec<String>, reprs: &mut Vec<String>, want_reprs: Bool) {
+    let n = sig.len();
+    let tx_at = fn(k: usize) { if(k < n) { let t = toks[sig[k]]; text.slice(t.start, t.end) } else { "" } };
+    let is_id = fn(k: usize) { k < n and { toks[sig[k]].kind == TokenKind::Ident } };
+    let is_p_ = fn(k: usize, s: &str) { k < n and { toks[sig[k]].kind == TokenKind::Punct } and { tx_at(k) == s } };
+    let is_o_ = fn(k: usize, s: &str) { k < n and { toks[sig[k]].kind == TokenKind::Op } and { tx_at(k) == s } };
+    let is_w_ = fn(k: usize, s: &str) { is_id(k) and { tx_at(k) == s } };
+    let angle = fn(k: usize) { if(is_o_(k, "<")) { 1 } else if(is_o_(k, ">")) { -1 } else { 0 } };
+    when(i + 1 < n and { is_id(i) } and { is_id(i + 1) }) {
+        let w = tx_at(i);
+        when(w == "struct" or { w == "enum" }) {
+            let mut j = i + 2;
+            when(is_o_(j, "<")) { let mut d = 1; j = j + 1; while({ j < n + 1 and { d != 0 } }) { d = d + angle(j); j = j + 1 } };
+            when(is_w_(j, "where")) {
+                j = j + 1; let (mut d, mut go) = (0, true);
+                while({ go and { j < n + 1 } }) { d = d + angle(j); if(d == 0 and { is_p_(j, "{") or { is_p_(j, ";") } }) { go = false } else { j = j + 1 } }
+            };
+            if(w == "struct") {
+                when(is_p_(j, "{")) { Vec::push(records, String::from(tx_at(i + 1))) };
+                when(want_reprs) {
+                    let k = if(i >= 1 and { is_w_(i - 1, "pub") }) { i - 1 } else { i };
+                    when(k >= 7 and { is_p_(k - 7, "#") } and { is_p_(k - 6, "[") } and { is_w_(k - 5, "repr") }
+                        and { is_p_(k - 4, "(") } and { is_w_(k - 3, "C") } and { is_p_(k - 2, ")") } and { is_p_(k - 1, "]") }) {
+                        Vec::push(reprs, String::from(tx_at(i + 1)))
+                    }
                 }
-            }
-        } else when(sig_is_w(p, i, "enum")) {
-            let mut j = past_where(p, past_generics(p, i + 2));
-            when(sig_is_p(p, j, "{")) {
+            } else when(is_p_(j, "{")) {
                 let (mut depth, mut going) = (0, true); j = j + 1;
                 while({ going and { j < n + 1 } }) {
-                    if(sig_is_p(p, j, "}")) { if(depth == 0) { going = false } else { depth = depth - 1 } }
-                    else if(sig_is_p(p, j, "(") or { sig_is_p(p, j, "{") }) { depth = depth + 1 }
-                    else if(sig_is_p(p, j, ")")) { depth = depth - 1 }
-                    else when(j < n and { p.cls[j] == IDENT } and { depth == 0 } and { sig_is_p(p, j + 1, "{") }) { Vec::push(records, String::from(sig_text(p, j))) };
+                    if(is_p_(j, "}")) { if(depth == 0) { going = false } else { depth = depth - 1 } }
+                    else if(is_p_(j, "(") or { is_p_(j, "{") }) { depth = depth + 1 }
+                    else if(is_p_(j, ")")) { depth = depth - 1 }
+                    else when(is_id(j) and { depth == 0 } and { is_p_(j + 1, "{") }) { Vec::push(records, String::from(tx_at(j))) };
                     j = j + 1
                 }
             }
         }
     }
-}
-
-fn records_of(p: &P) -> Vec<String> {
-    let (mut recs, mut none) = (Vec::new(), Vec::new());
-    for_n(p.sig.len()) { i => scan_record_at(p, i, &mut recs, &mut none, false) };
-    recs
 }
 
 fn prepass(p: &mut P) {
@@ -474,7 +469,7 @@ fn prepass(p: &mut P) {
     for_n(n) { i =>
         when(p.cls[i] == IDENT) {
             let w = sig_text(p, i);
-            when(w == "struct" or { w == "enum" }) { scan_record_at(p, i, &mut recs, &mut reprs, true) };
+            when(w == "struct" or { w == "enum" }) { scan_record_at(p.text.as_str(), &p.toks, &p.sig, i, &mut recs, &mut reprs, true) };
             when(not(fix_stop) and { i + 1 < n } and { p.cls[i + 1] == INT } and { is_fixity_word(w) }) {
                 p.at = i;
                 if(cl(p, 2) != IDENT and { cl(p, 2) != OP }) { fail_plain(p, String::from("a fixity declaration needs an operator name")); fix_stop = true }
@@ -1747,12 +1742,13 @@ fn impl_member(p: &mut P) {
 // The syntax tree of a source.
 pub fn parse(text: String) -> Tree { parse_with(text, &Vec::new()) }
 
-// The syntax tree of a source of a program whose other texts declare the
-// constructors with named fields `known` (`records_in` of each): as the
-// compiler reads each of a program's texts, `Name { .. }` builds or matches
-// one of those too.
 pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
-    let mut p = reader(text);
+    let toks = lex(text.as_str());
+    parse_lexed(text, toks, known)
+}
+
+pub fn parse_lexed(text: String, toks: Vec<Token>, known: &Vec<String>) -> Tree {
+    let mut p = reader_from(text, toks);
     lex_checks(&mut p);
     prepass(&mut p);
     for_n(known.len()) { k => Vec::push(&mut p.records, clone(&known[k])) };
@@ -1774,12 +1770,17 @@ pub fn parse_with(text: String, known: &Vec<String>) -> Tree {
     t
 }
 
-// The constructors with named fields a source declares (`collectRecords`).
-pub fn records_in(text: String) -> Vec<String> { let p = reader(text); records_of(&p) }
+pub fn records_in(text: String) -> Vec<String> { let toks = lex(text.as_str()); records_of_toks(text.as_str(), &toks) }
 
-// A reader at the start of a source.
-fn reader(text: String) -> P {
-    let toks = lex(text.as_str());
+pub fn records_of_toks(text: &str, toks: &Vec<Token>) -> Vec<String> {
+    let mut sig = Vec::with_capacity(toks.len() / 2 + 8);
+    for_n(toks.len()) { i => when(not(is_trivia(toks[i].kind))) { Vec::push(&mut sig, i) } };
+    let (mut recs, mut none) = (Vec::new(), Vec::new());
+    for_n(sig.len()) { i => scan_record_at(text, toks, &sig, i, &mut recs, &mut none, false) };
+    recs
+}
+
+fn reader_from(text: String, toks: Vec<Token>) -> P {
     let cap = toks.len() / 2 + 8;
     let (mut sig, mut cls) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
     for_n(toks.len()) { i => let t = toks[i]; when(not(is_trivia(t.kind))) { Vec::push(&mut sig, i); Vec::push(&mut cls, class_of(text.as_bytes(), t)) } };

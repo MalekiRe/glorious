@@ -9,4 +9,4 @@ pub use tree::{
     each_child, find_child, each_kid, each_own_tok, own_first_ident, own_last_ident, own_has_text,
     own_token_after, first_expr_kid, first_pat_kid, first_type_kid, first_kind_kid
 };
-pub use parse::{parse, parse_with, records_in};
+pub use parse::{parse, parse_with, parse_lexed, records_in, records_of_toks};
