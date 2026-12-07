@@ -66,7 +66,7 @@ fn all_handle_sites(p: &Program) -> Vec<(usize, Span, Span)> {
 
 pub struct Direct { pub direct: HashMap<usize, usize>, pub takes: HashMap<usize, Span>, pub order: Vec<usize>, pub ops: Vec<usize> }
 
-pub fn direct_arms(p: &mut Program, eff: &Effects) -> Direct {
+pub fn prepare_handlers(p: &mut Program, eff: &Effects) -> (Direct, TopServed) {
     let (sites, n) = (all_handle_sites(p), p.fns.len());
     while({ p.sigs.len() < n }) { Vec::push(&mut p.sigs, Sig { known: false, params: empty(), caps: empty(), ret: Laid { lay: 0, size: 0, align: 0 }, ret_plain: false, attrs: empty() }) };
     while({ p.names.len() < n }) { Vec::push(&mut p.names, String::new()) };
@@ -109,7 +109,19 @@ pub fn direct_arms(p: &mut Program, eff: &Effects) -> Direct {
             } }
         }
     };
-    Direct { direct: direct, takes: takes, order: order, ops: ops }
+    let (mut out, mut ops_list) = (HashMap::new(), Vec::new());
+    for_n(sites.len()) { k =>
+        let (f, osp, cs) = sites[k];
+        when(is_run_main(p, f) and { cs.len == 0 }) {
+            for_n(osp.len) { j =>
+                let (o, arm) = p.pairs[osp.start + j];
+                when(HashMap::get(&direct, &arm)) { g => when(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) } }
+            }
+        }
+    };
+    for_n(sites.len()) { k => let (f, osp, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(osp.len) { j => HashMap::remove(&mut out, &p.pairs[osp.start + j].0); () } } };
+    let kept = filter_map_n(ops_list.len()) { k => some_if(HashMap::contains_key(&out, &ops_list[k]), ops_list[k]) };
+    (Direct { direct: direct, takes: takes, order: order, ops: ops }, TopServed { map: out, ops: kept })
 }
 
 fn is_run_main(p: &Program, fi: usize) -> Bool {
@@ -118,27 +130,7 @@ fn is_run_main(p: &Program, fi: usize) -> Bool {
 
 pub struct TopServed { pub map: HashMap<usize, usize>, pub ops: Vec<usize> }
 
-pub fn top_served(p: &Program, direct: &HashMap<usize, usize>) -> TopServed {
-    let (sites, mut out, mut ops_list) = (all_handle_sites(p), HashMap::new(), Vec::new());
-    for_n(sites.len()) { k =>
-        let (f, ops, cs) = sites[k];
-        when(is_run_main(p, f) and { cs.len == 0 }) {
-            for_n(ops.len) { j =>
-                let (o, arm) = p.pairs[ops.start + j];
-                when(HashMap::get(direct, &arm)) { g => when(not(HashMap::contains_key(&out, &o))) { HashMap::insert(&mut out, o, *g); Vec::push(&mut ops_list, o) } }
-            }
-        }
-    };
-    for_n(sites.len()) { k => let (f, ops, _) = sites[k]; when(not(is_run_main(p, f))) { for_n(ops.len) { j => HashMap::remove(&mut out, &p.pairs[ops.start + j].0); () } } };
-    let kept = filter_map_n(ops_list.len()) { k => some_if(HashMap::contains_key(&out, &ops_list[k]), ops_list[k]) };
-    TopServed { map: out, ops: kept }
-}
-
-pub fn main_under(p: &Program, top: &HashMap<usize, usize>) -> Option<usize> {
-    let e = match(p.tms[p.main]) {
-        Tm::Let(Rhs::Closure(f, cs), b) => if(cs.len == 0) { match(p.tms[b]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { f } else { NO }, _ => NO } } else { NO },
-        _ => NO
-    };
+pub fn main_under(p: &Program, top: &HashMap<usize, usize>, e: usize) -> Option<usize> {
     if(e == NO or { e >= p.fns.len() } or { p.fns[e].len != 1 } or { clause_at(p, p.fns[e], 0).pats.len != 0 }) { None } else {
         let (r, m) = match(p.tms[clause_at(p, p.fns[e], 0).body]) {
             Tm::Let(Rhs::Closure(r0, c1), b1) => if(c1.len == 0) { match(p.tms[b1]) {
@@ -304,7 +296,7 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
             for_n(bs.len()) { b => sub[np + nc + b] = if(bmap[b].0) { sub[bmap[b].1] } else { new_np + new_nc + bmap[b].1 } };
             let (mut cur_t, mut cur_n, mut term_tm) = (cl.body, orig_base, Tm::Ret(Atom::Int(0i128)));
             while({ cur_t != NO }) {
-                let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, cur_t, &sub));
+                let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, p.tms[cur_t], &sub));
                 if(nxt == NO) { term_tm = rm } else {
                     Vec::push(&mut steps, rm); Vec::push(&mut sub, next_loc);
                     Vec::push(&mut nlays, laid_or(p, cl.lays, cur_n)); Vec::push(&mut nplain, flag_or(p, cl.plain, cur_n));
@@ -341,8 +333,8 @@ fn sub_sp(p: &mut Program, sub: &Vec<usize>, sp: Span) -> Span {
     Span { start: start, len: sp.len }
 }
 
-fn remap_tm(p: &mut Program, t: usize, sub: &Vec<usize>) -> Tm {
-    match(p.tms[t]) {
+fn remap_tm(p: &mut Program, tm: Tm, sub: &Vec<usize>) -> Tm {
+    match(tm) {
         Tm::Ret(a) => Tm::Ret(sub_a(sub, a)),
         Tm::Let(r, _) => Tm::Let(match(r) {
             Rhs::Atom(a) => Rhs::Atom(sub_a(sub, a)), Rhs::Prim(pr, a) => Rhs::Prim(pr, sub_sp(p, sub, a)),
@@ -401,7 +393,7 @@ fn splice_inline(p: &mut Program, st: &mut OptState, dr: &Direct, rw: &mut Rewri
         for_n(bs.len()) { b => sub[np + nc + b] = sub[bs[b].v] };
         let (mut cur_t, mut cur_n, mut out_t, mut out_v, mut done) = (cl.body, orig_base, None, 0, false);
         while({ not(done) and { cur_t != NO } and { rw.early_term.is_none() } }) {
-            let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, cur_t, &sub));
+            let (nxt, rm) = (tm_next(p, cur_t), remap_tm(p, p.tms[cur_t], &sub));
             if(nxt == NO) {
                 done = true;
                 if(is_tail) { out_t = Some(rw_tail(p, st, dr, rw, rm, id)) }
@@ -530,11 +522,10 @@ fn compact_and_emit(p: &mut Program, base: usize, steps: &Vec<Tm>, lays: &Vec<La
         for_n(n) { k =>
             if(keep[k]) {
                 Vec::push(&mut sub, base + ksteps.len()); Vec::push(&mut nlays, lays[base + k]); Vec::push(&mut nplain, plain[base + k]);
-                let tmp = push_tm(p, steps[k]); Vec::push(&mut ksteps, remap_tm(p, tmp, &sub))
+                Vec::push(&mut ksteps, remap_tm(p, steps[k], &sub))
             } else { Vec::push(&mut sub, 0) }
         };
-        let ttmp = push_tm(p, term);
-        (emit_chain(p, &ksteps, remap_tm(p, ttmp, &sub)), push_span(&mut p.laids, &nlays), push_span(&mut p.flags, &nplain))
+        (emit_chain(p, &ksteps, remap_tm(p, term, &sub)), push_span(&mut p.laids, &nlays), push_span(&mut p.flags, &nplain))
     }
 }
 
@@ -549,7 +540,7 @@ fn optimize_clause(p: &mut Program, st: &mut OptState, dr: &Direct, fi: usize, c
     let mut rw = RewriteCtx { steps: Vec::new(), lays: lays, plain: plain, known: HashMap::new(), base: base, changed: false, early_term: None };
     let (mut cur_t, mut cur_n, mut term, mut done) = (cl.body, base, Tm::Ret(Atom::Int(0i128)), false);
     while({ not(done) and { cur_t != NO } }) {
-        let (nxt, mapped) = (tm_next(p, cur_t), if(rw.changed) { remap_tm(p, cur_t, &sub) } else { p.tms[cur_t] });
+        let (nxt, mapped) = (tm_next(p, cur_t), if(rw.changed) { remap_tm(p, p.tms[cur_t], &sub) } else { p.tms[cur_t] });
         if(nxt == NO) { term = rw_tail(p, st, dr, &mut rw, mapped, 0); done = true }
         else {
             let nv = rw_step(p, st, dr, &mut rw, mapped, laid_or(p, cl.lays, cur_n), flag_or(p, cl.plain, cur_n), 0);
