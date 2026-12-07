@@ -471,6 +471,7 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
     let w = find_node(t, &es, 0, Kind::Where);
     // (Where the head is on lines of its own already, `where` on its last
     // line if it fits.)
+    let has_where_body = w < body and { w > 0 } and { body < es.len() };
     let head = if(w < body and { w > 0 }) {
         let a = run(o, n, &es, 0, w);
         let g = gap(o);
@@ -479,13 +480,21 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
             group(o, l)
         }
         else { sep(o, &g, LINE, true, false) };
-        let b = run(o, n, &es, w, body);
+        let b = if(has_where_body) {
+            let wb = run(o, n, &es, w, body);
+            let gb = gap(o);
+            let sb = sep(o, &gb, LINE, true, false);
+            let wbs = cat(o, wb, sb);
+            group(o, wbs)
+        } else {
+            let wb = run(o, n, &es, w, body);
+            group(o, wb)
+        };
         let all = cat3(o, a, s, b);
         group(o, all)
     } else { run(o, n, &es, 0, body) };
     if(body >= es.len()) { head } else {
-        let g = gap(o);
-        let s = sep(o, &g, SPACE, true, false);
+        let s = if(has_where_body) { Docs::nil(&mut o.d) } else { let g = gap(o); sep(o, &g, SPACE, true, false) };
         let (b, after) = if(body == open) {
             let close = find_last_tok(t, &es, open, "}");
             let l = list(o, n, &es, open, close, comma, BLOCK, false);
@@ -500,15 +509,14 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
     }
 }
 
-// `where` and what it asks: as many on a line as fit, the rest on lines
-// indented four.
+// `where` and what it asks: all on one line where it fits, else broken
+// after `where` with one predicate per line indented four.
 fn where_clause(o: &mut Out, n: usize) -> Doc {
     let t = o.t;
     let es = elems(t, n);
     if(es.len() < 2 or { not(is_tok(t, es[0], "where")) }) { run(o, n, &es, 0, es.len()) } else {
-        let mut parts = Vec::new();
         let w = tok(o, es[0].at);
-        Vec::push(&mut parts, w);
+        let mut preds = Vec::new();
         let mut k = 1;
         while({ k < es.len() }) {
             let g = gap(o);
@@ -521,20 +529,14 @@ fn where_clause(o: &mut Out, n: usize) -> Doc {
                 to = to + 1;
                 cat3(o, pred, s, c)
             } else { pred };
-            if(k == 1) {
-                let s = sep(o, &g, SPACE, false, false);
-                Vec::push(&mut parts, s);
-                Vec::push(&mut parts, withc)
-            } else {
-                let s = sep(o, &g, LINE, false, false);
-                let x = cat(o, s, withc);
-                let nx = nest(o, 4, x);
-                let gx = group(o, nx);
-                Vec::push(&mut parts, gx)
-            };
+            let s = sep(o, &g, LINE, k == 1, false);
+            Vec::push(&mut preds, s);
+            Vec::push(&mut preds, withc);
             k = to
         };
-        cats(o, &parts)
+        let body = cats(o, &preds);
+        let ind = nest(o, 4, body);
+        cat(o, w, ind)
     }
 }
 
