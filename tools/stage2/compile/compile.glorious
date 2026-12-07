@@ -25,6 +25,8 @@ use crate::stage2::ssa::opt::{opt_sprog};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
 use crate::stage2::x86::{emit_x86_elf, emit_x86_native_elf, emit_x86_sprog};
+use crate::stage2::wasm::{emit_wasm_module};
+use crate::stage2::wgsl::{emit_wgsl_module};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub timings: Timings }
@@ -182,6 +184,8 @@ pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
 }
 pub fn emit_ptx(c: &mut Compiled, sm: &str) -> Result<String, String> { emit_ptx_module(&mut c.program, &c.ctors, sm) }
 pub fn emit_spirv(c: &mut Compiled) -> Result<Vec<u8>, String> { emit_spirv_module(&mut c.program, &c.ctors) }
+pub fn emit_wasm(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_wasm_module(&mut c.program, &c.ctors, lib_mode) }
+pub fn emit_wgsl(c: &mut Compiled) -> Result<String, String> { emit_wgsl_module(&mut c.program, &c.ctors) }
 pub fn emit_x86(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_elf(&mut c.program, &c.ctors, lib_mode) }
 pub fn emit_x86_native(c: &mut Compiled, lib_mode: Bool) -> Result<Vec<u8>, String> { emit_x86_native_elf(&mut c.program, &c.ctors, lib_mode) }
 pub fn emit_x86_native_timed(c: &mut Compiled, lib_mode: Bool) -> Result<(Vec<u8>, i64, i64, i64), String> / {Clock} {
@@ -274,7 +278,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--lib") { o.lib_mode = true }
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
         else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
-            or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" }
+            or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" } or { arg == "wasm" } or { arg == "wgsl" }
             or { allow_native and { arg == "build" or { arg == "native" } } } }) { o.cmd = String::from(arg) }
         else if(o.path.is_empty() and { not(arg.starts_with("-")) }) { o.path = String::from(arg) }
         else if(allow_native and { o.out.is_empty() } and { not(arg.starts_with("-")) }) { o.out = String::from(arg) }
@@ -296,6 +300,7 @@ fn emit_text_cmd(command: &str, compiled: &mut Compiled, eff_lib: Bool, o: &CliO
     if(command == "core") { Ok(emit_core(compiled)) }
     else if(command == "ssa") { emit_ssa(compiled, eff_lib) }
     else if(command == "ptx") { emit_ptx(compiled, o.sm.as_str()) }
+    else if(command == "wgsl") { emit_wgsl(compiled) }
     else { emit_c(compiled, o.lib_mode, o.raw_rt) }
 }
 
@@ -310,6 +315,7 @@ fn write_bin_out(tool: &str, command: &str, out: String, bytes_res: Result<Vec<u
 fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<Vec<u8>, String> {
     if(command == "spirv") { emit_spirv(compiled) }
     else if(command == "x86") { emit_x86(compiled, o.lib_mode) }
+    else if(command == "wasm") { emit_wasm(compiled, o.lib_mode) }
     else {
         match(emit_bc_shards(compiled, 1, o.lib_mode, o.raw_rt)) {
             Err(why) => Err(why),
@@ -318,20 +324,24 @@ fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<V
     }
 }
 
+fn is_bin_cmd(c: &str) -> Bool { c == "ir" or { c == "spirv" } or { c == "x86" } or { c == "wasm" } }
+fn is_gpu_lib_cmd(c: &str) -> Bool { c == "ptx" or { c == "spirv" } or { c == "wgsl" } }
+
 pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {FileRead, FileList, FileWrite, Console, Clock} {
-    let out = replace(&mut o.out, String::new()); let command = o.cmd.as_str();
+    let command = o.cmd.as_str();
     if(command == "check" or { command == "build" }) {
         match(check_only(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
             Ok(ms) => when(o.stats) { eprintln(str_cat((tool, ": check ", ms, " ms")).as_str()) }; Ok(()),
             Err(msg) => Err((1i32, msg))
         }
     } else {
-        let eff_lib = o.lib_mode or { command == "ptx" } or { command == "spirv" };
+        let eff_lib = o.lib_mode or { is_gpu_lib_cmd(command) };
         match(compile_core(o.path.as_str(), o.library.as_str(), eff_lib)) {
             Err(e) => Err(e),
             Ok(compiled) =>
                 let (mut compiled, t2) = (compiled, monotonic());
-                let wr = if(command == "ir" or { command == "spirv" } or { command == "x86" }) {
+                let out = replace(&mut o.out, String::new());
+                let wr = if(is_bin_cmd(command)) {
                     write_bin_out(tool, command, out, emit_bin_cmd(command, &mut compiled, o))
                 } else {
                     write_text_out(tool, command, out, emit_text_cmd(command, &mut compiled, eff_lib, o))

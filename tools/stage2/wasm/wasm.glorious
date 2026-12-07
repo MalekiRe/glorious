@@ -1,0 +1,469 @@
+// Direct Pure-Glorious Binary WebAssembly 1.0 Backend (`stage2::wasm`):
+//   Shared SSA IR (`stage2::ssa::SProg`) -> Binary WebAssembly 1.0 (`.wasm`).
+//
+// Zero LLVM dependency, zero external assembler! Executes directly in V8 / browsers / wasmtime.
+// Idiomatic Glorious design:
+//   - Aborting `[0, 0]` `effect WasmErr`
+//   - Direct LEB128 + IEEE-754 binary encoding + structured CFG `br_table` dispatcher
+
+use std::vec::{Vec};
+use crate::stage2::core::{Program, Span, EXP_C};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa};
+
+effect WasmErr { [0, 0] fail_wasm(msg: String) -> ! }
+
+// ---------------------------------------------------------------- Binary LEB128 & IEEE-754 helpers
+
+fn push_u8(out: &mut Vec<u8>, b: u8) { Vec::push(out, b) }
+
+fn push_u32_leb(out: &mut Vec<u8>, mut v: u32) {
+    let mut more = true;
+    while({ more }) {
+        let mut byte = int_and(v, 127u32) as u8;
+        v = int_shr(v, 7u32);
+        if(v != 0u32) { byte = int_or(byte, 128u8) } else { more = false };
+        Vec::push(out, byte)
+    }
+}
+
+fn push_i32_leb(out: &mut Vec<u8>, mut v: i32) {
+    let mut more = true;
+    while({ more }) {
+        let mut byte = int_and(v, 127i32) as u8;
+        v = int_shr(v, 7i32);
+        let sign = int_and(byte, 64u8) != 0u8;
+        if((v == 0i32 and { not(sign) }) or { v == -1i32 and { sign } }) { more = false }
+        else { byte = int_or(byte, 128u8) };
+        Vec::push(out, byte)
+    }
+}
+
+fn push_i64_leb(out: &mut Vec<u8>, mut v: i64) {
+    let mut more = true;
+    while({ more }) {
+        let mut byte = int_and(v, 127i64) as u8;
+        v = int_shr(v, 7i64);
+        let sign = int_and(byte, 64u8) != 0u8;
+        if((v == 0i64 and { not(sign) }) or { v == -1i64 and { sign } }) { more = false }
+        else { byte = int_or(byte, 128u8) };
+        Vec::push(out, byte)
+    }
+}
+
+fn push_f32_le(out: &mut Vec<u8>, bits: u32) {
+    Vec::push(out, int_and(bits, 255u32) as u8);
+    Vec::push(out, int_and(int_shr(bits, 8u32), 255u32) as u8);
+    Vec::push(out, int_and(int_shr(bits, 16u32), 255u32) as u8);
+    Vec::push(out, int_and(int_shr(bits, 24u32), 255u32) as u8)
+}
+
+fn push_f64_le(out: &mut Vec<u8>, bits: u64) {
+    for_n(8) { i => Vec::push(out, int_and(int_shr(bits, (i * 8) as u64), 255u64) as u8) }
+}
+
+fn push_str(out: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes();
+    push_u32_leb(out, bs.len() as u32);
+    for_n(bs.len()) { i => Vec::push(out, bs[i]) }
+}
+
+fn push_section(out: &mut Vec<u8>, id: u8, payload: &Vec<u8>) {
+    Vec::push(out, id);
+    push_u32_leb(out, payload.len() as u32);
+    for_n(payload.len()) { i => Vec::push(out, payload[i]) }
+}
+
+// ---------------------------------------------------------------- WASM Value Types
+// i32 = 0x7F (127), i64 = 0x7E (126), f32 = 0x7D (125), f64 = 0x7C (124)
+
+fn wasm_valtype(t: STy) -> u8 {
+    match(t) {
+        STy::I64 => 126u8,
+        STy::F32 => 125u8,
+        STy::F64 => 124u8,
+        _ => 127u8 // I1, I8, I16, I32, Ptr -> i32
+    }
+}
+
+fn is_i64(t: STy) -> Bool { t is STy::I64 }
+fn is_f32(t: STy) -> Bool { t is STy::F32 }
+fn is_f64(t: STy) -> Bool { t is STy::F64 }
+
+fn local_get(out: &mut Vec<u8>, idx: u32) { push_u8(out, 32u8); push_u32_leb(out, idx) }
+fn local_set(out: &mut Vec<u8>, idx: u32) { push_u8(out, 33u8); push_u32_leb(out, idx) }
+fn global_get(out: &mut Vec<u8>, idx: u32) { push_u8(out, 35u8); push_u32_leb(out, idx) }
+fn global_set(out: &mut Vec<u8>, idx: u32) { push_u8(out, 36u8); push_u32_leb(out, idx) }
+fn i32_const(out: &mut Vec<u8>, v: i32) { push_u8(out, 65u8); push_i32_leb(out, v) }
+fn i64_const(out: &mut Vec<u8>, v: i64) { push_u8(out, 66u8); push_i64_leb(out, v) }
+fn f32_const(out: &mut Vec<u8>, bits: u32) { push_u8(out, 67u8); push_f32_le(out, bits) }
+fn f64_const(out: &mut Vec<u8>, bits: u64) { push_u8(out, 68u8); push_f64_le(out, bits) }
+
+// ---------------------------------------------------------------- Instruction & Edge Emission
+
+fn emit_wasm_inst(
+    out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, buf_off: &Vec<u32>, fp_local: u32, ii: usize
+) / {WasmErr} {
+    let inst = f.insts[ii];
+    when(inst.dead) { return((), @emit_wasm_inst) };
+    let dst = if(inst.res != SNO) { local_of[inst.res] } else { 0u32 };
+    match(inst.op) {
+        SOp::Nop => (),
+        SOp::ConstInt(k) =>
+            if(is_i64(inst.ty)) { i64_const(out, k) } else { i32_const(out, k as i32) };
+            local_set(out, dst),
+        SOp::ConstF32(v) => f32_const(out, v); local_set(out, dst),
+        SOp::ConstF64(v) => f64_const(out, v); local_set(out, dst),
+        SOp::Copy(a) => local_get(out, local_of[a]); local_set(out, dst),
+        SOp::StackAddr(bid) =>
+            local_get(out, fp_local);
+            let bo = if(bid < buf_off.len()) { buf_off[bid] } else { 0u32 };
+            when(bo > 0u32) { i32_const(out, bo as i32); push_u8(out, 106u8) }; // i32.add
+            local_set(out, dst),
+        SOp::PtrAdd(p, o) =>
+            local_get(out, local_of[p]);
+            local_get(out, local_of[o]);
+            when(is_i64(f.val_tys[o])) { push_u8(out, 167u8) }; // i32.wrap_i64
+            push_u8(out, 106u8); // i32.add
+            local_set(out, dst),
+        SOp::Load(p, sz) =>
+            local_get(out, local_of[p]);
+            if(is_f64(inst.ty)) { push_u8(out, 43u8); push_u8(out, 3u8); push_u8(out, 0u8) } // f64.load
+            else if(is_f32(inst.ty)) { push_u8(out, 42u8); push_u8(out, 2u8); push_u8(out, 0u8) } // f32.load
+            else if(is_i64(inst.ty)) { push_u8(out, 41u8); push_u8(out, 3u8); push_u8(out, 0u8) } // i64.load
+            else if(sz <= 1) { push_u8(out, 45u8); push_u8(out, 0u8); push_u8(out, 0u8) } // i32.load8_u
+            else if(sz == 2) { push_u8(out, 47u8); push_u8(out, 1u8); push_u8(out, 0u8) } // i32.load16_u
+            else { push_u8(out, 40u8); push_u8(out, 2u8); push_u8(out, 0u8) }; // i32.load
+            local_set(out, dst),
+        SOp::Store(p, v, sz) =>
+            local_get(out, local_of[p]);
+            local_get(out, local_of[v]);
+            let vt = f.val_tys[v];
+            if(is_f64(vt)) { push_u8(out, 57u8); push_u8(out, 3u8); push_u8(out, 0u8) } // f64.store
+            else if(is_f32(vt)) { push_u8(out, 56u8); push_u8(out, 2u8); push_u8(out, 0u8) } // f32.store
+            else if(is_i64(vt)) { push_u8(out, 55u8); push_u8(out, 3u8); push_u8(out, 0u8) } // i64.store
+            else if(sz <= 1) { push_u8(out, 58u8); push_u8(out, 0u8); push_u8(out, 0u8) } // i32.store8
+            else if(sz == 2) { push_u8(out, 59u8); push_u8(out, 1u8); push_u8(out, 0u8) } // i32.store16
+            else { push_u8(out, 54u8); push_u8(out, 2u8); push_u8(out, 0u8) }, // i32.store
+        SOp::Bin(bop, a, b) =>
+            local_get(out, local_of[a]);
+            local_get(out, local_of[b]);
+            let ty = inst.ty;
+            let op_byte = if(is_f64(ty)) {
+                match(bop) { SBin::FAdd => 160u8, SBin::FSub => 161u8, SBin::FMul => 162u8, _ => 163u8 }
+            } else if(is_f32(ty)) {
+                match(bop) { SBin::FAdd => 146u8, SBin::FSub => 147u8, SBin::FMul => 148u8, _ => 149u8 }
+            } else if(is_i64(ty)) {
+                match(bop) {
+                    SBin::Add => 124u8, SBin::Sub => 125u8, SBin::Mul => 126u8, SBin::SDiv => 127u8,
+                    SBin::UDiv => 128u8, SBin::SRem => 129u8, SBin::URem => 130u8,
+                    SBin::And => 131u8, SBin::Or => 132u8, SBin::Xor => 133u8,
+                    SBin::Shl => 134u8, SBin::AShr => 135u8, _ => 136u8
+                }
+            } else {
+                match(bop) {
+                    SBin::Add => 106u8, SBin::Sub => 107u8, SBin::Mul => 108u8, SBin::SDiv => 109u8,
+                    SBin::UDiv => 110u8, SBin::SRem => 111u8, SBin::URem => 112u8,
+                    SBin::And => 113u8, SBin::Or => 114u8, SBin::Xor => 115u8,
+                    SBin::Shl => 116u8, SBin::AShr => 117u8, _ => 118u8
+                }
+            };
+            push_u8(out, op_byte);
+            local_set(out, dst),
+        SOp::Fma(a, b, c) =>
+            local_get(out, local_of[a]);
+            local_get(out, local_of[b]);
+            push_u8(out, if(is_f64(inst.ty)) { 162u8 } else { 148u8 });
+            local_get(out, local_of[c]);
+            push_u8(out, if(is_f64(inst.ty)) { 160u8 } else { 146u8 });
+            local_set(out, dst),
+        SOp::F64Sqrt(a) =>
+            local_get(out, local_of[a]);
+            push_u8(out, 159u8); // f64.sqrt
+            local_set(out, dst),
+        SOp::Cmp(cop, a, b) =>
+            local_get(out, local_of[a]);
+            local_get(out, local_of[b]);
+            let at = f.val_tys[a];
+            let op_byte = if(is_f64(at)) {
+                match(cop) { SCmp::FOEq => 97u8, SCmp::FONe => 98u8, SCmp::FOLt => 99u8, SCmp::FOGt => 100u8, SCmp::FOLe => 101u8, _ => 102u8 }
+            } else if(is_f32(at)) {
+                match(cop) { SCmp::FOEq => 91u8, SCmp::FONe => 92u8, SCmp::FOLt => 93u8, SCmp::FOGt => 94u8, SCmp::FOLe => 95u8, _ => 96u8 }
+            } else if(is_i64(at)) {
+                match(cop) {
+                    SCmp::Eq => 81u8, SCmp::Ne => 82u8, SCmp::SLt => 83u8, SCmp::ULt => 84u8,
+                    SCmp::SGt => 85u8, SCmp::UGt => 86u8, SCmp::SLe => 87u8, SCmp::ULe => 88u8,
+                    SCmp::SGe => 89u8, _ => 90u8
+                }
+            } else {
+                match(cop) {
+                    SCmp::Eq => 70u8, SCmp::Ne => 71u8, SCmp::SLt => 72u8, SCmp::ULt => 73u8,
+                    SCmp::SGt => 74u8, SCmp::UGt => 75u8, SCmp::SLe => 76u8, SCmp::ULe => 77u8,
+                    SCmp::SGe => 78u8, _ => 79u8
+                }
+            };
+            push_u8(out, op_byte);
+            local_set(out, dst),
+        SOp::Select(cv, tv, fv) =>
+            local_get(out, local_of[tv]);
+            local_get(out, local_of[fv]);
+            local_get(out, local_of[cv]);
+            push_u8(out, 27u8); // select
+            local_set(out, dst),
+        SOp::Cast(cop, a) =>
+            local_get(out, local_of[a]);
+            let (st, dt) = (f.val_tys[a], inst.ty);
+            match(cop) {
+                SCast::ZExt =>
+                    when(is_i64(dt) and { not(is_i64(st)) }) { push_u8(out, 173u8) }, // i64.extend_i32_u
+                SCast::SExt =>
+                    if(is_i64(dt) and { not(is_i64(st)) }) { push_u8(out, 172u8) } // i64.extend_i32_s
+                    else when(st is STy::I8) { i32_const(out, 24i32); push_u8(out, 116u8); i32_const(out, 24i32); push_u8(out, 117u8) },
+                SCast::Trunc =>
+                    if(is_i64(st) and { not(is_i64(dt)) }) { push_u8(out, 167u8) } // i32.wrap_i64
+                    else when(dt is STy::I1) { i32_const(out, 1i32); push_u8(out, 113u8) },
+                SCast::Bitcast =>
+                    if(is_i64(st) and { is_f64(dt) }) { push_u8(out, 191u8) } // f64.reinterpret_i64
+                    else if(is_f64(st) and { is_i64(dt) }) { push_u8(out, 189u8) } // i64.reinterpret_f64
+                    else if(not(is_i64(st)) and { is_f32(dt) }) { push_u8(out, 190u8) } // f32.reinterpret_i32
+                    else if(is_f32(st) and { not(is_i64(dt)) }) { push_u8(out, 188u8) } // i32.reinterpret_f32
+                    else if(is_i64(st) and { not(is_i64(dt)) }) { push_u8(out, 167u8) }
+                    else when(not(is_i64(st)) and { is_i64(dt) }) { push_u8(out, 173u8) },
+                SCast::SIToFP =>
+                    if(is_f64(dt)) { push_u8(out, if(is_i64(st)) { 185u8 } else { 183u8 }) }
+                    else { push_u8(out, if(is_i64(st)) { 180u8 } else { 178u8 }) },
+                SCast::UIToFP =>
+                    if(is_f64(dt)) { push_u8(out, if(is_i64(st)) { 186u8 } else { 184u8 }) }
+                    else { push_u8(out, if(is_i64(st)) { 181u8 } else { 179u8 }) },
+                SCast::FPToSI =>
+                    if(is_i64(dt)) { push_u8(out, if(is_f64(st)) { 176u8 } else { 174u8 }) }
+                    else { push_u8(out, if(is_f64(st)) { 170u8 } else { 168u8 }) },
+                SCast::FPToUI =>
+                    if(is_i64(dt)) { push_u8(out, if(is_f64(st)) { 177u8 } else { 175u8 }) }
+                    else { push_u8(out, if(is_f64(st)) { 171u8 } else { 169u8 }) },
+                SCast::FPExt => push_u8(out, 187u8), // f64.promote_f32
+                SCast::FPTrunc => push_u8(out, 182u8) // f32.demote_f64
+            };
+            local_set(out, dst),
+        SOp::Call(cid, asp) =>
+            for_n(asp.len) { i => local_get(out, local_of[f.args[asp.start + i]]) };
+            push_u8(out, 16u8); push_u32_leb(out, cid as u32); // call cid
+            when(inst.res != SNO and { not(inst.ty is STy::Void) }) { local_set(out, dst) },
+        _ => fail_wasm(String::from("wasm: unsupported SSA op in WebAssembly backend"))
+    }
+}
+
+fn emit_edge_copies(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, tb: usize, asp: Span) {
+    let bps = &f.blocks[tb].params;
+    let n = if(asp.len < bps.len()) { asp.len } else { bps.len() };
+    // Push all source values onto WASM's operand stack, then pop into target locals in reverse (cycle-safe!)
+    for_n(n) { i => local_get(out, local_of[f.args[asp.start + i]]) };
+    for_n(n) { i => local_set(out, local_of[bps[n - 1 - i]]) }
+}
+
+fn emit_epilogue_ret(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, frame_sz: u32, v: usize) {
+    when(frame_sz > 0u32) {
+        global_get(out, 0u32);
+        i32_const(out, frame_sz as i32);
+        push_u8(out, 106u8); // i32.add
+        global_set(out, 0u32)
+    };
+    when(v != SNO and { not(f.ret_ty is STy::Void) }) { local_get(out, local_of[v]) };
+    push_u8(out, 15u8) // return
+}
+
+fn emit_wasm_fn_body(f: &SFn) -> Vec<u8> / {WasmErr} {
+    let nv = f.val_tys.len();
+    let np = f.params.len();
+    let mut local_of = Vec::filled(nv, 0u32);
+    let mut is_param = Vec::filled(nv, false);
+    for_n(np) { i => local_of[f.params[i]] = i as u32; is_param[f.params[i]] = true };
+    let mut next_loc = np as u32;
+    let mut extra_tys: Vec<u8> = Vec::new();
+    for_n(nv) { v =>
+        when(not(is_param[v])) {
+            local_of[v] = next_loc;
+            Vec::push(&mut extra_tys, wasm_valtype(f.val_tys[v]));
+            next_loc = next_loc + 1u32
+        }
+    };
+    let bb_loc = next_loc; Vec::push(&mut extra_tys, 127u8); next_loc = next_loc + 1u32;
+    let fp_loc = next_loc; Vec::push(&mut extra_tys, 127u8);
+
+    // Compute linear-memory frame layout for `frame_bufs`
+    let mut buf_off: Vec<u32> = Vec::with_capacity(f.frame_bufs.len());
+    let mut frame_sz = 0u32;
+    for_n(f.frame_bufs.len()) { i =>
+        let fb = f.frame_bufs[i];
+        let al = if(fb.align > 8) { fb.align as u32 } else { 8u32 };
+        frame_sz = ((frame_sz + al - 1u32) / al) * al;
+        Vec::push(&mut buf_off, frame_sz);
+        frame_sz = frame_sz + (fb.size as u32)
+    };
+    when(frame_sz > 0u32) { frame_sz = ((frame_sz + 15u32) / 16u32) * 16u32 };
+
+    let mut body: Vec<u8> = Vec::new();
+    // Prologue: allocate linear-memory stack frame if needed
+    when(frame_sz > 0u32) {
+        global_get(&mut body, 0u32);
+        i32_const(&mut body, frame_sz as i32);
+        push_u8(&mut body, 107u8); // i32.sub
+        push_u8(&mut body, 34u8); push_u32_leb(&mut body, fp_loc); // local.tee fp
+        global_set(&mut body, 0u32)
+    };
+
+    let nb = f.blocks.len();
+    if(nb <= 1) {
+        when(nb == 1) {
+            let blk = &f.blocks[0];
+            for_n(blk.insts.len()) { k => emit_wasm_inst(&mut body, f, &local_of, &buf_off, fp_loc, blk.insts[k]) };
+            match(blk.term) {
+                STerm::Ret(v) => emit_epilogue_ret(&mut body, f, &local_of, frame_sz, v),
+                _ => push_u8(&mut body, 0u8) // unreachable
+            }
+        }
+    } else {
+        // Structured CFG dispatcher: `bb = 0; loop $L { block $b_{N-1} { ... block $b_0 { br_table } ... } }`
+        i32_const(&mut body, 0i32); local_set(&mut body, bb_loc);
+        push_u8(&mut body, 3u8); push_u8(&mut body, 64u8); // loop (void) -> depth = nb + 1 from inside innermost
+        for_n(nb) { _ => push_u8(&mut body, 2u8); push_u8(&mut body, 64u8) }; // block (void)
+        local_get(&mut body, bb_loc);
+        push_u8(&mut body, 14u8); // br_table
+        push_u32_leb(&mut body, nb as u32);
+        for_n(nb) { bi => push_u32_leb(&mut body, bi as u32) };
+        push_u32_leb(&mut body, 0u32); // default
+        for_n(nb) { bi =>
+            push_u8(&mut body, 11u8); // end block $b_bi
+            let blk = &f.blocks[bi];
+            for_n(blk.insts.len()) { k => emit_wasm_inst(&mut body, f, &local_of, &buf_off, fp_loc, blk.insts[k]) };
+            let loop_depth = (nb - 1 - bi) as u32;
+            match(blk.term) {
+                STerm::Unreachable => push_u8(&mut body, 0u8),
+                STerm::Ret(v) => emit_epilogue_ret(&mut body, f, &local_of, frame_sz, v),
+                STerm::Br(tb, asp) =>
+                    emit_edge_copies(&mut body, f, &local_of, tb, asp);
+                    i32_const(&mut body, tb as i32); local_set(&mut body, bb_loc);
+                    push_u8(&mut body, 12u8); push_u32_leb(&mut body, loop_depth),
+                STerm::CondBr(cv, tb, tsp, fb, fsp) =>
+                    local_get(&mut body, local_of[cv]);
+                    push_u8(&mut body, 4u8); push_u8(&mut body, 64u8); // if (void)
+                    emit_edge_copies(&mut body, f, &local_of, tb, tsp);
+                    i32_const(&mut body, tb as i32); local_set(&mut body, bb_loc);
+                    push_u8(&mut body, 5u8); // else
+                    emit_edge_copies(&mut body, f, &local_of, fb, fsp);
+                    i32_const(&mut body, fb as i32); local_set(&mut body, bb_loc);
+                    push_u8(&mut body, 11u8); // end if
+                    push_u8(&mut body, 12u8); push_u32_leb(&mut body, loop_depth),
+                STerm::Switch(vv, db, dsp, cs) =>
+                    let v64 = is_i64(f.val_tys[vv]);
+                    for_n(cs.len) { j =>
+                        let (cv, tb) = f.sw_cases[cs.start + j];
+                        local_get(&mut body, local_of[vv]);
+                        if(v64) { i64_const(&mut body, cv); push_u8(&mut body, 81u8) }
+                        else { i32_const(&mut body, cv as i32); push_u8(&mut body, 70u8) };
+                        push_u8(&mut body, 4u8); push_u8(&mut body, 64u8);
+                        i32_const(&mut body, tb as i32); local_set(&mut body, bb_loc);
+                        push_u8(&mut body, 12u8); push_u32_leb(&mut body, loop_depth + 1u32);
+                        push_u8(&mut body, 11u8)
+                    };
+                    emit_edge_copies(&mut body, f, &local_of, db, dsp);
+                    i32_const(&mut body, db as i32); local_set(&mut body, bb_loc);
+                    push_u8(&mut body, 12u8); push_u32_leb(&mut body, loop_depth)
+            }
+        };
+        push_u8(&mut body, 11u8); // end loop
+        push_u8(&mut body, 0u8)   // unreachable after infinite loop
+    };
+    push_u8(&mut body, 11u8); // end function
+
+    // Prepend RLE-compressed local declarations
+    let mut full: Vec<u8> = Vec::new();
+    let mut groups: Vec<(u32, u8)> = Vec::new();
+    for_n(extra_tys.len()) { i =>
+        let t = extra_tys[i];
+        if(groups.len() > 0 and { groups[groups.len() - 1].1 == t }) {
+            let last = groups.len() - 1;
+            groups[last] = (groups[last].0 + 1u32, t)
+        } else { Vec::push(&mut groups, (1u32, t)) }
+    };
+    push_u32_leb(&mut full, groups.len() as u32);
+    for_n(groups.len()) { i => push_u32_leb(&mut full, groups[i].0); push_u8(&mut full, groups[i].1) };
+    for_n(body.len()) { i => Vec::push(&mut full, body[i]) };
+    full
+}
+
+// ---------------------------------------------------------------- Top-level Binary `.wasm` Module Emitter
+
+pub fn emit_wasm_sprog(sp: &SProg) -> Result<Vec<u8>, String> {
+    let nf = sp.fns.len();
+    let mut err = String::new();
+    let mut out: Vec<u8> = Vec::new();
+    handle {
+        // Magic `\0asm` + Version 1
+        push_u8(&mut out, 0u8); push_u8(&mut out, 97u8); push_u8(&mut out, 115u8); push_u8(&mut out, 109u8);
+        push_u8(&mut out, 1u8); push_u8(&mut out, 0u8); push_u8(&mut out, 0u8); push_u8(&mut out, 0u8);
+
+        // Section 1: Type section (1 signature per function)
+        let mut s_type: Vec<u8> = Vec::new();
+        push_u32_leb(&mut s_type, nf as u32);
+        for_n(nf) { i =>
+            let f = &sp.fns[i];
+            push_u8(&mut s_type, 96u8); // functype 0x60
+            push_u32_leb(&mut s_type, f.params.len() as u32);
+            for_n(f.params.len()) { pi => push_u8(&mut s_type, wasm_valtype(f.val_tys[f.params[pi]])) };
+            if(f.ret_ty is STy::Void) { push_u8(&mut s_type, 0u8) }
+            else { push_u8(&mut s_type, 1u8); push_u8(&mut s_type, wasm_valtype(f.ret_ty)) }
+        };
+        push_section(&mut out, 1u8, &s_type);
+
+        // Section 3: Function section
+        let mut s_func: Vec<u8> = Vec::new();
+        push_u32_leb(&mut s_func, nf as u32);
+        for_n(nf) { i => push_u32_leb(&mut s_func, i as u32) };
+        push_section(&mut out, 3u8, &s_func);
+
+        // Section 5: Memory section (1 memory, min 16 pages = 1 MB)
+        let mut s_mem: Vec<u8> = Vec::new();
+        push_u8(&mut s_mem, 1u8); push_u8(&mut s_mem, 0u8); push_u32_leb(&mut s_mem, 16u32);
+        push_section(&mut out, 5u8, &s_mem);
+
+        // Section 6: Global section (global 0: mutable i32 stack pointer = 65536)
+        let mut s_glob: Vec<u8> = Vec::new();
+        push_u8(&mut s_glob, 1u8); push_u8(&mut s_glob, 127u8); push_u8(&mut s_glob, 1u8);
+        i32_const(&mut s_glob, 65536i32); push_u8(&mut s_glob, 11u8);
+        push_section(&mut out, 6u8, &s_glob);
+
+        // Section 7: Export section (`memory` + all exported/public functions)
+        let mut exps: Vec<(String, u8, u32)> = Vec::new();
+        Vec::push(&mut exps, (String::from("memory"), 2u8, 0u32));
+        for_n(nf) { i =>
+            let f = &sp.fns[i];
+            when(f.export_kind == EXP_C or { f.is_pub }) {
+                let nm = if(not(f.export_sym.is_empty())) { clone(&f.export_sym) } else { clone(&f.name) };
+                Vec::push(&mut exps, (nm, 0u8, i as u32))
+            }
+        };
+        let mut s_exp: Vec<u8> = Vec::new();
+        push_u32_leb(&mut s_exp, exps.len() as u32);
+        for_n(exps.len()) { i => push_str(&mut s_exp, exps[i].0.as_str()); push_u8(&mut s_exp, exps[i].1); push_u32_leb(&mut s_exp, exps[i].2) };
+        push_section(&mut out, 7u8, &s_exp);
+
+        // Section 10: Code section
+        let mut s_code: Vec<u8> = Vec::new();
+        push_u32_leb(&mut s_code, nf as u32);
+        for_n(nf) { i =>
+            let body = emit_wasm_fn_body(&sp.fns[i]);
+            push_u32_leb(&mut s_code, body.len() as u32);
+            for_n(body.len()) { j => Vec::push(&mut s_code, body[j]) }
+        };
+        push_section(&mut out, 10u8, &s_code)
+    }() {
+        _ => (),
+        fail_wasm(msg) => err = msg
+    };
+    if(not(err.is_empty())) { Err(err) } else { Ok(out) }
+}
+
+pub fn emit_wasm_module(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<Vec<u8>, String> {
+    let sp = match(build_ssa(p, ctors, lib_mode, true)) { Err(e) => return(Err(e), @emit_wasm_module), Ok(s) => s };
+    emit_wasm_sprog(&sp)
+}

@@ -11,4 +11,6 @@ pub mod ssa;
 pub mod cuda;
 pub mod spirv;
 pub mod x86;
+pub mod wasm;
+pub mod wgsl;
 pub mod compile;

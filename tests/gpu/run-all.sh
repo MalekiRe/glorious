@@ -74,4 +74,31 @@ cc -std=c99 -O2 -Wall -Wextra -Werror "$TMP/ssa_exe.c" -o "$TMP/ssa_c_exe" -lm
 "$TMP/ssa_c_exe"
 echo "PASS: Shared SSA IR -> strict C99 (-Wall -Wextra -Werror) library & standalone executable!"
 
+echo "=== 5. Direct Binary WebAssembly 1.0 (.wasm) & WebGPU WGSL Compute Backends ==="
+"$GLORIOUS" wasm tests/x86/x86_suite.glorious --lib -o "$TMP/suite.wasm" --stats
+if command -v node >/dev/null 2>&1; then
+    node -e '
+const fs = require("fs");
+const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))).exports;
+const ck = (n, g, x) => { if (g !== x) { console.error("FAIL " + n + ": " + g + " != " + x); process.exit(1); } };
+const ckf = (n, g, x) => { if (Math.abs(g - x) > 1e-12) { console.error("FAIL " + n); process.exit(1); } };
+ck("add_mul", e.add_mul(6n, 7n, 1n), 43n);
+ck("sum_to", e.sum_to(100n), 5050n);
+ck("fib20", e.fib(20n), 6765n);
+ck("gcd", e.gcd(1071n, 462n), 21n);
+ck("dot_struct", e.dot_struct(3n, 4n, 5n, 6n), 39n);
+ckf("f64_fma_like", e.f64_fma_like(2.5, 4.0, 1.25), 11.25);
+ck("licm_loop", e.licm_loop(4n, 5n, 10n), 1155n);
+ck("cycle_swap", e.cycle_swap(1n, 2n, 3n, 7n), 231n);
+ck("high_pressure_calls", e.high_pressure_calls(8n), 155n);
+ckf("f64_hypot", e.f64_hypot(3.0, 4.0), 5.0);
+ckf("fp_across_call", e.fp_across_call(2.5, 4.0, 10n), 71.5);
+console.log("PASS: Direct Binary WebAssembly 1.0 (11 tests executed live in V8, zero LLVM!)");
+' "$TMP/suite.wasm"
+fi
+"$GLORIOUS" wgsl tests/gpu/spv_compute.glorious -o "$TMP/compute.wgsl" --stats
+grep -q "@compute @workgroup_size(64, 1, 1)" "$TMP/compute.wgsl"
+grep -q "fn spv_saxpy" "$TMP/compute.wgsl"
+echo "PASS: Direct WebGPU WGSL Compute shader emitted!"
+
 echo "=== ALL MULTI-BACKEND VERIFICATION SUITES PASSED! ==="
