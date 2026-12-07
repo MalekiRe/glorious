@@ -55,13 +55,14 @@ fn repeat_n<T, e: EffectRow>(count: i64, body: fn() -> T / {| e}) -> () / {| e} 
 // The body for as long as the condition holds, given what the condition
 // found; both may leave the loop (`LoopControl`), and perform what `while`
 // does.
-fn while<B, A, X, C, F, e: EffectRow>(condition: C, body: F) -> () / {| e}
-where C: Fn<(), Output = B, Effects = {LoopControl<()> | e}>,
-      B: IntoBranch<A, X, Result<A, X>>, B: Use<[1, 1]>,
-      F: Fn<(A,), Output = (), Effects = {LoopControl<()> | e}>, A: Use<[1, 1]>
+fn while<Found, Miss, Cond, Body, e: EffectRow>(condition: Cond, body: Body) -> () / {| e}
+where
+    Cond: Fn<(), Output = Result<Found, Miss>, Effects = {LoopControl<()> | e}>,
+    Body: Fn<(Found,), Output = (), Effects = {LoopControl<()> | e}>,
+    Found: Use<[1, 1]>
 {
     loop {
-        match(into_branch(condition(), fn(a: A) -> Result<A, X> { Ok(a) }, fn(x: X) -> Result<A, X> { Err(x) })) {
+        match(condition()) {
             Ok(found) => body(found),
             Err(_) => break(())
         }

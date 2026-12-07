@@ -11,7 +11,7 @@ use crate::front::hir::{
 use crate::front::names::{Program, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_VALUE};
-use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind, store_mark, store_rollback, try_store};
+use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind, store_mark, store_commit, store_rollback, try_store};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_any, life, rigid, param, effect, callable, assoc, name_id, find, strip_refs, subst, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, fn_row, parts, is_var, lit_of, head_of, whole_name, float_name, scalar_name, has_var, lit_vars, is_cons, tuple_from, push_node, collapse, find_instance};
 use crate::front::types::declare::{Cx, Sig, BoundI, Pend, Proj, Ctor, new_gx, fail, path_decl, lookup, resolve_type, type_child, inherent_lookup, con1, con2, read_fn_params};
@@ -541,8 +541,20 @@ fn want_fn_parts(cx: &mut Cx, want: usize) -> (usize, usize, Bool, Vec<usize>, u
 fn finish_callable(cx: &mut Cx, params: &Vec<usize>, ret: usize, mark: usize) -> usize {
     let (effs, rest) = (effects_since(cx, mark), fresh(&mut cx.s)); callable(&mut cx.s, params, ret, &effs, rest)
 }
+fn tail_stmt_expr(h: &Hir, stmts: HSpan) -> usize {
+    if(stmts.len == 0) { HNONE }
+    else { match(h.st[h.ids[stmts.start + stmts.len - 1]]) { HStmt::Expr(e, semi) => if(semi) { HNONE } else { e }, _ => HNONE } }
+}
+fn fit_expr(p: &Program, cx: &mut Cx, e: usize, at: usize, what: &str, expected: usize, found: usize) {
+    cx.s.unhandled = NONE;
+    when(not(unify(&mut cx.s, expected, found))) {
+        let u = cx.s.unhandled;
+        when(not(coerce(p, cx, e, expected, found))) { cx.s.unhandled = u; mismatch(cx, at, what, expected, found) }
+    }
+}
 fn finish_clause(p: &Program, cx: &mut Cx, stmts: HSpan, cst: usize, ret: usize) {
-    let r = infer_stmts(p, cx, stmts, ret); fit(cx, start_of(p, cx, cst), "the result of a clause", ret, r)
+    let r = infer_stmts(p, cx, stmts, ret);
+    fit_expr(p, cx, tail_stmt_expr(&cx.hir, stmts), start_of(p, cx, cst), "the result of a clause", ret, r)
 }
 
 fn check_with<F>(p: &Program, cx: &mut Cx, e: usize, want: usize, is_lazy: Bool, what: F) -> usize
@@ -550,14 +562,14 @@ where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]>
 {
     let t = if(is_lazy) {
         let (mark, _, _, params, ret) = want_fn_parts(cx, want);
-        let r = infer(p, cx, e, ret); fit(cx, ex_start(p, cx, e), "the result of a clause", ret, r);
+        let r = infer(p, cx, e, ret); fit_expr(p, cx, e, ex_start(p, cx, e), "the result of a clause", ret, r);
         finish_callable(cx, &params, ret, mark)
     } else if(is_callable_expr(cx, e)) { arg_callable(p, cx, e, want) } else { infer(p, cx, e, want) };
     when(want != NONE) {
         cx.s.unhandled = NONE;
         when(not(unify(&mut cx.s, want, t))) {
             let u = cx.s.unhandled;
-            when(is_lazy or { not(coerce(p, cx, want, t)) }) { let (at, w) = (ex_start(p, cx, e), what(p, cx)); cx.s.unhandled = u; mismatch(cx, at, w.as_str(), want, t) }
+            when(is_lazy or { not(coerce(p, cx, e, want, t)) }) { let (at, w) = (ex_start(p, cx, e), what(p, cx)); cx.s.unhandled = u; mismatch(cx, at, w.as_str(), want, t) }
         }
     };
     t
@@ -600,7 +612,7 @@ fn arg_callable(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
     cx.hir.ex_ty[e] = t; t
 }
 
-fn coerce(p: &Program, cx: &mut Cx, want: usize, t: usize) -> Bool {
+fn coerce(p: &Program, cx: &mut Cx, e: usize, want: usize, t: usize) -> Bool {
     let (wx, tx, mut done) = (find(&cx.s, want), find(&cx.s, t), false);
     let t_eff = if(cx.s.nodes[tx].k == T_REF and { cx.s.nodes[tx].h == 1 }) {
         let inner = kid(&cx.s, tx, 0);
@@ -609,9 +621,20 @@ fn coerce(p: &Program, cx: &mut Cx, want: usize, t: usize) -> Bool {
     } else { t };
     done or {
         any_of(cx.coercions.len()) { k =>
-            let sig = fn_sig(p, cx, cx.coercions[k]); let f = instantiate(p, cx, sig, &Vec::new(), 0); let ps = fn_params(&cx.s, f);
-            ps.len() == 1 and { could(&cx.s, ps[0], t_eff) } and { could(&cx.s, fn_ret(&cx.s, f), want) }
-                and { unify(&mut cx.s, ps[0], t_eff); let r = fn_ret(&cx.s, f); unify(&mut cx.s, r, want); true }
+            let d = cx.coercions[k];
+            let sig = fn_sig(p, cx, d);
+            let (pm, eqm, sm) = (cx.pends.len(), cx.peqs.len(), store_mark(&mut cx.s));
+            let f = instantiate(p, cx, sig, &Vec::new(), 0); let ps = fn_params(&cx.s, f);
+            let r = fn_ret(&cx.s, f);
+            let ok = ps.len() == 1 and { unify(&mut cx.s, ps[0], t_eff) } and { unify(&mut cx.s, r, want) };
+            if(ok) {
+                store_commit(&mut cx.s, sm);
+                when(e != HNONE) { HashMap::insert(&mut cx.expr_coerce, e, (d, ps[0], r)); () };
+                true
+            } else {
+                store_rollback(&mut cx.s, sm);
+                Vec::truncate(&mut cx.pends, pm); Vec::truncate(&mut cx.peqs, eqm); false
+            }
         }
     }
 }
@@ -677,7 +700,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let count = if(cnt_e != HNONE) { literal_count(p, cx, cnt_e) } else { -1 };
             when(cnt_e != HNONE) { let u = con0(&mut cx.s, "usize"); infer(p, cx, cnt_e, u); () };
             if(count >= 0) { fixed(cx, el, count) } else { let l = fresh(&mut cx.s); con2(&mut cx.s, "Fixed", el, l) },
-        HExpr::Call(callee, args, call_ta) => infer_call(p, cx, callee, args, call_ta, start_of(p, cx, cst)),
+        HExpr::Call(callee, args, call_ta) => infer_call(p, cx, callee, args, call_ta, start_of(p, cx, cst), want),
         HExpr::DotCall(recv, mtok, _, args, _) => infer_dot_call(p, cx, recv, mtok, args, start_of(p, cx, cst)),
         HExpr::Field(base, ntok, tidx) =>
             let st = infer(p, cx, base, NONE);
@@ -694,10 +717,10 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                 else if((nm == "SliceRef" or { nm == "SliceMut" }) and { bn.n == 2 }) { kid(&cx.s, b, 1) } else { fresh(&mut cx.s) }
             } else { fresh(&mut cx.s) };
             let u = con0(&mut cx.s, "usize"); check(p, cx, idx, u, "an index"); el,
-        HExpr::Binary(op_tok, op_decl, lhs, rhs) => infer_binary(p, cx, op_tok, op_decl, lhs, rhs, start_of(p, cx, cst)),
+        HExpr::Binary(op_tok, op_decl, lhs, rhs) => infer_binary(p, cx, op_tok, op_decl, lhs, rhs, start_of(p, cx, cst), want),
         HExpr::Unary(op_tok, op_decl, inner) =>
             if(op_decl == HNONE) { infer(p, cx, inner, want) }
-            else { let at = start_of(p, cx, cst); let f = decl_type(p, cx, op_decl, &Vec::new(), at); apply(p, cx, f, &Vec::from_array([inner]), NONE, CallName::Unary(op_tok), at) },
+            else { let at = start_of(p, cx, cst); let f = decl_type(p, cx, op_decl, &Vec::new(), at); apply(p, cx, f, &Vec::from_array([inner]), NONE, CallName::Unary(op_tok), at, want) },
         HExpr::Borrow(inner, flags) =>
             let (uniq, double, stars) = (borrow_mut(flags), borrow_double(flags), borrow_stars(flags));
             let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
@@ -752,7 +775,7 @@ fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize 
             let cl = cx.hir.cl[ci];
             when(cl.pats.len > 0) { bind_pat(p, cx, cx.hir.ids[cl.pats.start], st) };
             let t = infer_stmts(p, cx, cl.stmts, r);
-            fit(cx, start_of(p, cx, cl.cst), "the result of a completion clause", r, t); completions = completions + 1
+            fit_expr(p, cx, tail_stmt_expr(&cx.hir, cl.stmts), start_of(p, cx, cl.cst), "the result of a completion clause", r, t); completions = completions + 1
         }
     };
     when(completions == 0) { unify(&mut cx.s, r, st); () };
@@ -803,7 +826,7 @@ fn infer_qualified(p: &Program, cx: &mut Cx, sty: usize, tty: usize, d: usize, a
         let ta = if(tty != HNONE) { Tree::child(tr(p, cx), tty, Kind::TypeArgs) else { HNONE } } else { HNONE };
         let written = explicit_ta(p, cx, ta, HNONE);
         add_method_pend(p, cx, p.decls[d].owner, &args, &written, at);
-        if(args_sp.len > 0) { let es = hspan_vec(&cx.hir, args_sp); apply(p, cx, t, &es, NONE, CallName::Decl(d), at) } else { t }
+        if(args_sp.len > 0) { let es = hspan_vec(&cx.hir, args_sp); apply(p, cx, t, &es, NONE, CallName::Decl(d), at, NONE) } else { t }
     }
 }
 
@@ -912,15 +935,15 @@ fn show_call_name(p: &Program, cx: &Cx, cn: CallName) -> String {
     }
 }
 
-fn infer_binary(p: &Program, cx: &mut Cx, op_tok: usize, d: usize, lhs: usize, rhs: usize, at: usize) -> usize {
+fn infer_binary(p: &Program, cx: &mut Cx, op_tok: usize, d: usize, lhs: usize, rhs: usize, at: usize, want: usize) -> usize {
     if(d == HNONE) { infer(p, cx, lhs, NONE); infer(p, cx, rhs, NONE); fresh(&mut cx.s) } else {
         let f = decl_type(p, cx, d, &Vec::new(), at);
         when(lazy_operand(p, cx, rhs) and { takes_callable(p, cx, d, 1) }) { cx.lazy = rhs };
-        apply(p, cx, f, &Vec::from_array([lhs, rhs]), NONE, CallName::Tok(op_tok), at)
+        apply(p, cx, f, &Vec::from_array([lhs, rhs]), NONE, CallName::Tok(op_tok), at, want)
     }
 }
 
-fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn: CallName, at: usize) -> usize {
+fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn: CallName, at: usize, want: usize) -> usize {
     let lazy = cx.lazy; cx.lazy = NONE;
     let mut fx = find(&cx.s, f);
     when(cx.s.nodes[fx].k == T_RIGID) {
@@ -946,6 +969,25 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
             for_n(args.len()) { i => infer(p, cx, args[i], NONE); () }; r
         } else {
             let off = if(first != NONE) { 1 } else { 0 };
+            let rx = find(&cx.s, r);
+            let has_cb = any_of(args.len()) { j => is_callable_expr(cx, args[j]) or { args[j] == lazy } };
+            let plain_var = fn(cx: &Cx, v: usize) -> Bool {
+                cx.s.nodes[v].k == T_VAR and { match(cx.s.lits[cx.s.nodes[v].h]) { LitKind::Int => false, LitKind::Float => false, _ => true } }
+            };
+            when(want != NONE and { has_cb }) {
+                let wx = find(&cx.s, want);
+                if(plain_var(cx, rx) and { could(&cx.s, rx, wx) }) {
+                    unify(&mut cx.s, rx, wx); ()
+                } else when(cx.s.nodes[rx].k == T_CON and { cx.s.nodes[wx].k == T_CON } and { cx.s.nodes[rx].h == cx.s.nodes[wx].h } and { cx.s.nodes[rx].n == cx.s.nodes[wx].n }) {
+                    for_n(cx.s.nodes[rx].n) { ki =>
+                        let ak = find(&cx.s, kid(&cx.s, rx, ki));
+                        when(plain_var(cx, ak) and { not(any_of(ps.len()) { pi => find(&cx.s, ps[pi]) == ak }) }) {
+                            let bk = find(&cx.s, kid(&cx.s, wx, ki));
+                            when(could(&cx.s, ak, bk)) { unify(&mut cx.s, ak, bk); () }
+                        }
+                    }
+                }
+            };
             for_n(args.len()) { i =>
                 let px = find(&cx.s, ps[i + off]);
                 when(cx.s.nodes[px].k == T_VAR and { int_literal(p, cx, args[i]) }) { let v = cx.s.nodes[px].h; any_of(cx.pends.len()) { q => self_defaults(p, cx, q, true, v) }; () };
@@ -959,7 +1001,7 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
     }
 }
 
-fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: usize, at: usize) -> usize {
+fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: usize, at: usize, want: usize) -> usize {
     let (args, c_at) = (hspan_vec(&cx.hir, args_sp), start_of(p, cx, cx.hir.ex_cst[callee]));
     let (f, cn) = match(cx.hir.ex[callee]) {
         HExpr::Decl(d, tok, ta) => let ex = explicit_ta(p, cx, ta, call_ta); (decl_type(p, cx, d, &ex, c_at), CallName::Tok(tok)),
@@ -969,7 +1011,7 @@ fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: 
         HExpr::Closure(_, _, _) => (callable_of(p, cx, callee, NONE), CallName::Plain),
         _ => (infer(p, cx, callee, NONE), CallName::Plain)
     };
-    cx.hir.ex_ty[callee] = f; apply(p, cx, f, &args, NONE, cn, at)
+    cx.hir.ex_ty[callee] = f; apply(p, cx, f, &args, NONE, cn, at, want)
 }
 
 fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, args_sp: HSpan, at: usize) -> usize {
@@ -987,8 +1029,8 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, args_sp: H
                 else if(sk == T_REF and { pk != T_VAR or { p.decls[d].kind == K_METHOD and { not(any_impl_of(cx, p.decls[d].owner) { i => cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].k == T_REF }) } } }) { strip_refs(&cx.s, sx) }
                 else { sx };
             when(not(unify(&mut cx.s, p0, recv_t))) { let w = str_cat(("the value a dot call is made on, of ", show_call_name(p, cx, CallName::Tok(mtok)))); mismatch(cx, at, w.as_str(), p0, recv_t) };
-            apply(p, cx, fx, &args, recv_t, CallName::Tok(mtok), at)
-        } else { apply(p, cx, fx, &args, st, CallName::Tok(mtok), at) }
+            apply(p, cx, fx, &args, recv_t, CallName::Tok(mtok), at, NONE)
+        } else { apply(p, cx, fx, &args, st, CallName::Tok(mtok), at, NONE) }
     }
 }
 
@@ -1276,7 +1318,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         let (at, want) = (start_of(p, cx, b), cx.ret_ty); cx.err_stmt = at;
         let r = infer_stmts(p, cx, root_cl.stmts, want);
         when(root_cl.stmts.len > 0) { cx.err_stmt = start_of(p, cx, cx.hir.st_cst[cx.hir.ids[root_cl.stmts.start + root_cl.stmts.len - 1]]) };
-        fit(cx, at, "the result of a clause", want, r)
+        fit_expr(p, cx, tail_stmt_expr(&cx.hir, root_cl.stmts), at, "the result of a clause", want, r)
     };
     solve_body_pends(p, cx);
     when(own_row) {

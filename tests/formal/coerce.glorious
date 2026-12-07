@@ -1,0 +1,63 @@
+// End-to-end test for general `coerce` across argument, `let`, closure,
+// match arm, `if`/`else`, and function return positions, plus prelude coercions
+// (`branch_result`, `option`, `string_as_str`).
+// expect:
+// 10
+// 20
+// 30
+// 40
+// 50
+// 60
+// 9
+// 7
+// 5
+// Ok(())
+// Ok(())
+// Ok(())
+// 42
+
+struct Meters { n: i64 }
+struct Feet { n: i64 }
+
+coerce meters_to_feet
+fn meters_to_feet(m: Meters) -> Feet { Feet { n: m.n * 10 } }
+
+fn take_feet(f: Feet) -> i64 { f.n }
+fn make_feet(n: i64) -> Feet { Meters { n: n } }
+fn apply_feet(f: fn(i64) -> Feet, x: i64) -> i64 { f(x).n }
+fn match_feet(b: Bool) -> Feet { match(b) { Ok(_) => Meters { n: 5 }, Err(_) => Feet { n: 0 } } }
+fn if_feet(b: Bool) -> Feet { if(b) { Meters { n: 6 } } else { Feet { n: 0 } } }
+fn take_opt(o: Option<i64>) -> i64 { match(o) { Some(x) => x, None => 0 } }
+fn str_echo(s: &str) -> &str { s }
+fn is_some_val(x: Option<i64>) -> Bool { x is Some(_) }
+
+fn main() {
+    // 1. User coerce in arg position
+    print(take_feet(Meters { n: 1 }));
+    // 2. User coerce in let binding
+    let f2: Feet = Meters { n: 2 };
+    print(f2.n);
+    // 3. User coerce in function return position
+    print(make_feet(3).n);
+    // 4. User coerce in closure return position
+    print(apply_feet(fn(x: i64) -> Feet { Meters { n: x } }, 4));
+    // 5. User coerce in match arm position
+    print(match_feet(true).n);
+    // 6. User coerce in if/else position + `if` coerced via `option`
+    print(if_feet(true).n);
+    let o2: Option<i64> = if(true) { 9 };
+    print(take_opt(o2));
+    // 7. Prelude `coerce option` (`Result<i64, i64>` -> `Option<i64>`)
+    let r: Result<i64, i64> = Ok(7);
+    print(take_opt(r));
+    // 8. Prelude `coerce string_as_str` (`&String` -> `&str`)
+    let s = String::from("hello");
+    print(str_echo(&s).len());
+    // 9. Prelude `coerce branch_result` in fn return, `or { x is ... }`, `not(x is ...)`, `let: Result`
+    let x: Option<i64> = Some(42);
+    print(is_some_val(x));
+    print(false or { x is Some(_) });
+    print(not(None is Some(_)));
+    let br: Result<i64, ()> = x is Some(v);
+    print(match(br) { Ok(v) => v, Err(_) => 0 })
+}

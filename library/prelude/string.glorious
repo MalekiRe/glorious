@@ -490,10 +490,10 @@ impl Debug for Result<(), ()> {
     fn fmt(b: &Result<(), ()>, out: &mut Formatter) { match(b) { Ok(_) => Formatter::write_str(out, "true"), Err(_) => Formatter::write_str(out, "false") } }
 }
 impl Display for fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool {
-    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Display::fmt(&branch_bool(*b), out) }
+    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Display::fmt(&branch_result(*b), out) }
 }
 impl Debug for fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool {
-    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Debug::fmt(&branch_bool(*b), out) }
+    fn fmt(b: &fn(fn(()) -> Bool, fn(()) -> Bool) -> Bool, out: &mut Formatter) { Debug::fmt(&branch_result(*b), out) }
 }
 // An `Option`, `Result<T, ()>`, as `Some(..)` and `None` (preferred, as the
 // more particular implementation, over the one of every `Result`).

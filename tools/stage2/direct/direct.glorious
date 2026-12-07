@@ -762,8 +762,24 @@ fn resolve_type_path(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, hea
 fn make_call_st(cx: &mut Cx, le: &LowerEnv, fps: &Vec<usize>, ret_st: usize) -> usize { let r = resolve_store_ty(cx, le, ret_st); callable(&mut cx.s, fps, r, &Vec::new(), NONE) }
 fn lower_none_val(le: &LowerEnv, anf: &mut OpenAnf, ty: usize) -> (Atom, usize) / {CoreEmit} { let (u, _) = lower_unit(le, anf); (anf_ctor(anf, le.false_tag, vec1(u), ty), ty) }
 fn lower_int_neg(anf: &mut OpenAnf, ea: Atom, ety: usize) -> (Atom, usize) / {CoreEmit} { (anf_prim(anf, Prim::Int(IntOp::Sub, atom_int_width(ea, ety)), vec2(Atom::Int(0i128), ea), ety), ety) }
+fn coerced_store_ty(cx: &Cx, e: usize) -> usize {
+    match(HashMap::get(&cx.expr_coerce, &e)) { Some(c) => c.2, None => expr_store_ty(cx, e) }
+}
+fn apply_expr_coerce(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf, e: usize, va: Atom, vty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    match(HashMap::get(&cx.expr_coerce, &e)) {
+        None => (va, vty),
+        Some(info) =>
+            let (cdecl, src_st, dst_st) = *info;
+            let (src_r, dst_r) = (resolve_store_ty(cx, le, src_st), resolve_store_ty(cx, le, dst_st));
+            let call_st = make_call_st(cx, le, &vec1(src_r), dst_r);
+            let (fid, fty) = ensure_fn_at(p, cx, le, cdecl, call_st);
+            let rty = lower_ty(p, cx, le, dst_r);
+            let fa = anf_closure(anf, fid, Vec::new(), fty);
+            (anf_call(anf, fa, vec1(va), fty, rty), rty)
+    }
+}
 fn lower_op_fn_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, decl: usize, arg_es: &Vec<usize>, e: usize, rty: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let fps = map_n(arg_es.len()) { i => resolve_store_ty(cx, le, expr_store_ty(cx, arg_es[i])) };
+    let fps = map_n(arg_es.len()) { i => resolve_store_ty(cx, le, coerced_store_ty(cx, arg_es[i])) };
     let (fid, fty) = ensure_fn_at(p, cx, le, decl, make_call_st(cx, le, &fps, expr_store_ty(cx, e)));
     lower_fn_call(p, cx, le, fc, anf, fid, fty, arg_es, NONE, rty)
 }
@@ -799,6 +815,10 @@ fn lower_decl_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, a
 }
 
 fn lower_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let (va, vty) = lower_expr_raw(p, cx, le, fc, anf, e);
+    apply_expr_coerce(p, cx, le, anf, e, va, vty)
+}
+fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (t, cst) = (ftree(p, fc.file), cx.hir.ex_cst[e]);
     match(cx.hir.ex[e]) {
         HExpr::Move(inner) => lower_expr(p, cx, le, fc, anf, inner), HExpr::Tail(inner) => lower_expr(p, cx, le, fc, anf, inner), HExpr::Spread(inner) => lower_expr(p, cx, le, fc, anf, inner),
@@ -1009,7 +1029,7 @@ fn callee_tok_name<'a>(t: &'a Tree, cx: &Cx, callee: usize) -> (&'a str, usize, 
     (tok_text(t, tok), tok, d)
 }
 fn is_prelude_fn(p: &Source, d: usize, name: &str) -> Bool { d != HNONE and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].name.as_str() == name } }
-fn is_result_ty(cx: &Cx, le: &LowerEnv, e: usize) -> Bool { let st = resolve_store_ty(cx, le, expr_store_ty(cx, e)); is_k(cx, st, T_CON) and { cx.s.heads[cx.s.nodes[st].h].name.as_str() == "Result" } }
+fn is_result_ty(cx: &Cx, le: &LowerEnv, e: usize) -> Bool { let st = resolve_store_ty(cx, le, coerced_store_ty(cx, e)); is_k(cx, st, T_CON) and { cx.s.heads[cx.s.nodes[st].h].name.as_str() == "Result" } }
 fn block_last_expr(cx: &Cx, e: usize) -> usize {
     match(cx.hir.ex[e]) { HExpr::Block(stmts, _, bk) => if(bk == BLK_PLAIN and { stmts.len > 0 }) { match(cx.hir.st[cx.hir.ids[stmts.start + stmts.len - 1]]) { HStmt::Expr(last_e, _) => last_e, _ => HNONE } } else { HNONE }, _ => HNONE }
 }
@@ -1018,7 +1038,7 @@ fn is_result_expr(cx: &Cx, le: &LowerEnv, e: usize) -> Bool { match(cx.hir.ex[e]
 fn is_while_bool_cond(cx: &Cx, le: &LowerEnv, cond_e: usize) -> Bool {
     let last_e = block_last_expr(cx, cond_e);
     last_e != HNONE and { is_result_ty(cx, le, last_e) } and {
-        let st = resolve_store_ty(cx, le, expr_store_ty(cx, last_e));
+        let st = resolve_store_ty(cx, le, coerced_store_ty(cx, last_e));
         cx.s.nodes[st].n == 2 and { let a = resolve_store_ty(cx, le, cx.s.kids[cx.s.nodes[st].a]); is_k(cx, a, T_TUPLE) and { cx.s.nodes[a].n == 0 } }
     }
 }
@@ -1039,7 +1059,7 @@ fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
     } else if(op == "or" and { is_prelude_fn(p, op_decl, "or") } and { is_result_ty(cx, le, lhs) } and { is_block_result_ty(cx, le, rhs) }) { lower_short_circuit(p, cx, le, fc, anf, lhs, rhs, rty, false) }
     else if(op_decl != HNONE and { p.decls[op_decl].kind == K_FN or { p.decls[op_decl].kind == K_BLOCK_FN } }) { lower_op_fn_call(p, cx, le, fc, anf, op_decl, &vec2(lhs, rhs), e, rty) }
     else {
-        let lhs_st = expr_store_ty(cx, lhs);
+        let lhs_st = coerced_store_ty(cx, lhs);
         if(not(is_int_store(cx, le, lhs_st))) {
             let trait_hint = if(op_decl != HNONE and { p.decls[op_decl].kind == K_METHOD }) { p.decls[op_decl].owner } else { NONE };
             let f_ps = vec2(resolve_store_ty(cx, le, lhs_st), resolve_store_ty(cx, le, expr_store_ty(cx, rhs)));
@@ -1118,7 +1138,7 @@ fn lower_call_args_rec(
     target: CallTarget, args: &Vec<usize>, idx: usize, mut acc: Vec<Atom>, mut acc_tys: Vec<usize>, first_want_refs: usize, rty: usize
 ) -> (Atom, usize) / {CoreEmit, LowerErr} {
     if(idx >= args.len()) { let (vals, vtys) = (replace(&mut acc, Vec::new()), replace(&mut acc_tys, Vec::new())); emit_call_target(le, fc, anf, target, vals, &vtys, rty) } else {
-        let arg_e = args[idx]; let have_refs = ref_depth(cx, le, expr_store_ty(cx, arg_e));
+        let arg_e = args[idx]; let have_refs = ref_depth(cx, le, coerced_store_ty(cx, arg_e));
         let (want_auto_ref, want_auto_deref) = (idx == 0 and { first_want_refs != NONE } and { have_refs < first_want_refs }, idx == 0 and { first_want_refs != NONE } and { have_refs > first_want_refs });
         match(temp_borrow_inner(cx, le, fc, arg_e) or { if(want_auto_ref and { not(is_direct_place(cx, le, fc, arg_e)) }) { Some(arg_e) } else { None } }) {
             Some(inner_e) =>
@@ -1129,10 +1149,11 @@ fn lower_call_args_rec(
                     CallTarget::CFn(fa, fty) => let fslot = 1 + cap_atoms.len(); Vec::push(&mut cap_atoms, fa); Vec::push(&mut cap_tys, fty); CallTarget::CFn(Atom::Var(fslot), fty),
                     other => other
                 };
-                Vec::push(&mut inner_acc, Atom::Var(0)); Vec::push(&mut acc_tys, ref_ty);
                 let (mut next_acc, mut next_tys) = (Some(inner_acc), Some(acc_tys));
                 with_cell_scope(fc, anf, "%tcell_", va, ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, shift_binds(&base_binds, 1)) { fci, ci_anf =>
-                    let (na, nt) = (replace(&mut next_acc, None) else { Vec::new() }, replace(&mut next_tys, None) else { Vec::new() });
+                    let (mut na, mut nt) = (replace(&mut next_acc, None) else { Vec::new() }, replace(&mut next_tys, None) else { Vec::new() });
+                    let (ca, cty) = apply_expr_coerce(p, cx, le, ci_anf, arg_e, Atom::Var(0), ref_ty);
+                    Vec::push(&mut na, ca); Vec::push(&mut nt, cty);
                     lower_call_args_rec(p, cx, le, fci, ci_anf, inner_target, args, idx + 1, na, nt, NONE, rty)
                 },
             None =>
@@ -1232,7 +1253,7 @@ fn build_call_store_ty(cx: &mut Cx, le: &LowerEnv, callee: usize, recv_st: usize
     if(call_st0 != NONE and { cx.s.nodes[find(&cx.s, call_st0)].k == T_FN }) { call_st0 } else {
         let mut fps: Vec<usize> = Vec::new();
         when(recv_st != NONE) { Vec::push(&mut fps, resolve_store_ty(cx, le, recv_st)) };
-        for_n(args.len()) { ai => Vec::push(&mut fps, resolve_store_ty(cx, le, expr_store_ty(cx, args[ai]))) };
+        for_n(args.len()) { ai => Vec::push(&mut fps, resolve_store_ty(cx, le, coerced_store_ty(cx, args[ai]))) };
         make_call_st(cx, le, &fps, expr_store_ty(cx, call_e))
     }
 }
@@ -1651,9 +1672,15 @@ fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
 
 fn lower_stmts_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} { with_scope(fc) { fc => lower_stmts(p, cx, le, fc, anf, stmts, 0) } }
 fn lower_block_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    match(cx.hir.ex[e]) { HExpr::Block(stmts, _, bkind) => if(bkind == BLK_PLAIN) { lower_stmts_val(p, cx, le, fc, anf, stmts) } else { lower_expr(p, cx, le, fc, anf, e) }, _ => lower_expr(p, cx, le, fc, anf, e) }
+    match(cx.hir.ex[e]) {
+        HExpr::Block(stmts, _, bkind) =>
+            if(bkind == BLK_PLAIN) { let (va, vty) = lower_stmts_val(p, cx, le, fc, anf, stmts); apply_expr_coerce(p, cx, le, anf, e, va, vty) }
+            else { lower_expr(p, cx, le, fc, anf, e) },
+        _ => lower_expr(p, cx, le, fc, anf, e)
+    }
 }
 fn is_direct_tail_call(p: &Source, cx: &Cx, file: usize, e: usize) -> Option<(usize, HSpan)> {
+    when(HashMap::contains_key(&cx.expr_coerce, &e)) { return(None, @is_direct_tail_call) };
     match(cx.hir.ex[e]) {
         HExpr::Tail(inner) => match(cx.hir.ex[inner]) {
             HExpr::Call(callee, args, _) =>
