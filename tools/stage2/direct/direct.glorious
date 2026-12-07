@@ -31,11 +31,9 @@ use crate::front::types::infer::{lang_fn, const_type};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program
 };
-use crate::stage2::lower::types::{
+use crate::stage2::lower::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
-    NO, FIXED_NAME, LEN_BASE, FIXED_BASE
-};
-use crate::stage2::lower::layout::{
+    NO, FIXED_NAME, LEN_BASE, FIXED_BASE,
     Cache, new_cache, lay_of, reaches, freeze_ty, undecided, boxes_of
 };
 

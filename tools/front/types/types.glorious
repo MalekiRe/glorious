@@ -48,18 +48,16 @@ fn joined(xs: &Vec<String>) -> String {
     for_n(xs.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(xs[i].as_str()) };
     out
 }
-fn tuple_of(xs: &Vec<String>) -> String {
-    String::from("(") + joined(xs).as_str() + (if(xs.len() == 1) { ",)" } else { ")" })
-}
+fn tuple_of(xs: &Vec<String>) -> String { str_cat(("(", joined(xs), if(xs.len() == 1) { ",)" } else { ")" })) }
 fn nested_of(xs: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(xs.len()) { i => out.push_str("("); out.push_str(xs[i].as_str()); out.push_str(", ") };
+    for_n(xs.len()) { i => push_parts(&mut out, ("(", &xs[i], ", ")) };
     out.push_str("()");
-    for_n(xs.len()) { _ => out.push_str(")") };
+    for_n(xs.len()) { _ => out.push(')') };
     out
 }
 fn with_one(xs: &Vec<String>, x: &str, first: Bool) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(xs.len() + 1);
     when(first) { Vec::push(&mut out, String::from(x)) };
     for_n(xs.len()) { i => Vec::push(&mut out, clone(&xs[i])) };
     when(not(first)) { Vec::push(&mut out, String::from(x)) };
@@ -70,27 +68,27 @@ fn tuple_text() -> String {
     let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
     let mut out = String::from("\n// Synthesized `std::tuple` impls.\n");
     for_n(17) { n =>
-        let mut ps: Vec<String> = Vec::new();
-        for_n(n) { i => Vec::push(&mut ps, String::from(names[i])) };
-        let gen = if(n == 0) { String::new() } else { String::from("<") + joined(&ps).as_str() + ">" };
+        let ps = map_n(n) { i => String::from(names[i]) };
+        let gen = if(n == 0) { String::new() } else { str_cat(("<", joined(&ps), ">")) };
         let (t, nest, jp) = (tuple_of(&ps), nested_of(&ps), joined(&ps));
         let (wr, wtx) = (joined(&with_one(&ps, "R", false)), joined(&with_one(&ps, "TX", false)));
         let (pushed, prepended) = (tuple_of(&with_one(&ps, "TX", false)), tuple_of(&with_one(&ps, "TX", true)));
-        let mut wf_v = with_one(&ps, "TO", false);
-        Vec::push(&mut wf_v, String::from("TF"));
-        let wf = joined(&wf_v);
-        out.push_str((String::from("impl") + gen.as_str() + " Tuple for " + t.as_str() + " { type Nested = " + nest.as_str() + "; fn nest(t: " + t.as_str() + ") -> " + nest.as_str() + " { () } fn flat(n: " + nest.as_str() + ") -> " + t.as_str() + " { () } }\n").as_str());
-        out.push_str((String::from("impl<") + wr.as_str() + "> Callable for fn(" + jp.as_str() + ") -> R { type Args = " + nest.as_str() + "; type Output = R; fn call_with(f: &fn(" + jp.as_str() + ") -> R, args: " + nest.as_str() + ") -> R { () } }\n").as_str());
-        out.push_str((String::from("impl<") + wtx.as_str() + "> Push<TX> for " + t.as_str() + " { type Out = " + pushed.as_str() + "; fn push(t: " + t.as_str() + ", x: TX) -> " + pushed.as_str() + " { () } }\n").as_str());
-        out.push_str((String::from("impl<") + wtx.as_str() + "> Prepend<TX> for " + t.as_str() + " { type Out = " + prepended.as_str() + "; fn prepend(x: TX, t: " + t.as_str() + ") -> " + prepended.as_str() + " { () } }\n").as_str());
+        let wf = joined(&with_one(&with_one(&ps, "TO", false), "TF", false));
+        push_parts(&mut out, (
+            ("impl", &gen, " Tuple for ", &t, " { type Nested = ", &nest, "; fn nest(t: ", &t, ") -> ", &nest, " { () } fn flat(n: ", &nest, ") -> ", &t),
+            (" { () } }\nimpl<", &wr, "> Callable for fn(", &jp, ") -> R { type Args = ", &nest, "; type Output = R; fn call_with(f: &fn(", &jp, ") -> R, args: ", &nest, ") -> R { () } }\n"),
+            ("impl<", &wtx, "> Push<TX> for ", &t, " { type Out = ", &pushed, "; fn push(t: ", &t, ", x: TX) -> ", &pushed, " { () } }\n"),
+            ("impl<", &wtx, "> Prepend<TX> for ", &t, " { type Out = ", &prepended, "; fn prepend(x: TX, t: ", &t, ") -> ", &prepended, " { () } }\n")
+        ));
         when(n > 0) {
-            let mut rest = Vec::new();
-            for_range(1, n) { i => Vec::push(&mut rest, String::from(names[i])) };
+            let rest = map_n(n - 1) { i => String::from(names[i + 1]) };
             let rt = tuple_of(&rest);
-            out.push_str((String::from("impl") + gen.as_str() + " SplitFirst for " + t.as_str() + " { type First = A; type Rest = " + rt.as_str() + "; fn split_first(t: " + t.as_str() + ") -> (A, " + rt.as_str() + ") { () } }\n").as_str())
+            push_parts(&mut out, ("impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt, "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { () } }\n"))
         };
-        out.push_str((String::from("impl<") + wf.as_str() + "> Apply<TF, TO> for " + t.as_str() + " where TF: Fn<" + t.as_str() + ", Output = TO> { fn apply_parts(f: &TF, t: " + t.as_str() + ") -> TO { () } }\n").as_str());
-        out.push_str((String::from("impl<") + wf.as_str() + "> ApplyWaiting<TF, TO> for " + t.as_str() + " where TF: Fn<" + t.as_str() + ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: " + t.as_str() + ") -> TO / {std::thread::Threads} { () } }\n").as_str())
+        push_parts(&mut out, (
+            ("impl<", &wf, "> Apply<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO> { fn apply_parts(f: &TF, t: ", &t, ") -> TO { () } }\n"),
+            ("impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ", &t, ") -> TO / {std::thread::Threads} { () } }\n")
+        ))
     };
     out
 }
@@ -100,39 +98,42 @@ fn reflect_scalars() -> String {
     let mut out = String::from("\n// Synthesized `std::reflect` scalar impls.\n");
     for_n(11) { k =>
         let t = names[k];
-        out.push_str((String::from("impl Reflect for ") + t + " { const INFO: TypeInfo = TypeInfo { name: \"" + t + "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &" + t + ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut " + t + ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n").as_str())
+        push_parts(&mut out, ("impl Reflect for ", t, " { const INFO: TypeInfo = TypeInfo { name: \"", t, "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &", t, ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut ", t, ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n"))
     };
     out
 }
 
 fn whole_numbers() -> String {
     let names = ["i64", "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let mut out = String::from("// Synthesized prelude integer impls.\n");
+    let ops = [("Add", "+", "int_add"), ("Sub", "-", "int_sub"), ("Mul", "*", "int_mul"), ("Div", "/", "int_div"), ("Rem", "%", "int_rem")];
+    let mut out = String::with_capacity(16384);
+    out.push_str("// Synthesized prelude integer impls.\n");
     for_n(12) { k =>
         let t = names[k];
-        let bin = fn(tr: &str, op: &str, intr: &str, extra: &str) {
-            String::from("impl ") + tr + " for " + t + " { " + extra + "fn " + op + "(a: " + t + ", b: " + t + ") -> " + t + " { " + intr + "(a, b) } }\n"
+        for_n(5) { oi =>
+            let (tr, op, intr) = ops[oi];
+            push_parts(&mut out, ("impl ", tr, " for ", t, " { "));
+            when(oi == 0) { push_parts(&mut out, ("type Output = ", t, "; ")) };
+            push_parts(&mut out, ("fn ", op, "(a: ", t, ", b: ", t, ") -> ", t, " { ", intr, "(a, b) } }\n"))
         };
-        out.push_str(bin("Add", "+", "int_add", (String::from("type Output = ") + t + "; ").as_str()).as_str());
-        out.push_str(bin("Sub", "-", "int_sub", "").as_str());
-        out.push_str(bin("Mul", "*", "int_mul", "").as_str());
-        out.push_str(bin("Div", "/", "int_div", "").as_str());
-        out.push_str(bin("Rem", "%", "int_rem", "").as_str());
-        when(k < 6) { out.push_str((String::from("impl Neg for ") + t + " { fn negate(a: " + t + ") -> " + t + " { int_sub(0" + t + ", a) } }\n").as_str()) };
-        out.push_str((String::from("impl Eq for ") + t + " { fn ==(a: " + t + ", b: " + t + ") -> Bool { bool(int_eq(a, b)) } }\n").as_str());
-        out.push_str((String::from("impl Ord for ") + t + " { fn <(a: " + t + ", b: " + t + ") -> Bool { bool(int_lt(a, b)) } }\n").as_str());
-        out.push_str((String::from("impl Bits for ") + t + " {\n    fn bit_and(a: " + t + ", b: " + t + ") -> " + t + " { int_and(a, b) }\n    fn bit_or(a: " + t + ", b: " + t + ") -> " + t + " { int_or(a, b) }\n    fn bit_xor(a: " + t + ", b: " + t + ") -> " + t + " { int_xor(a, b) }\n    fn shl(a: " + t + ", n: i64) -> " + t + " { int_shl(a, n as " + t + ") }\n    fn shr(a: " + t + ", n: i64) -> " + t + " { int_shr(a, n as " + t + ") }\n}\n").as_str());
-        out.push_str((String::from("impl Step for ") + t + " { fn step_up(a: " + t + ") -> " + t + " { int_add(a, 1" + t + ") } }\n").as_str());
-        out.push_str((String::from("impl ToInt for ") + t + " { fn int(x: " + t + ") -> i64 { x as i64 } }\n").as_str());
-        out.push_str((String::from("impl Whole for ") + t + " {\n    fn whole(x: " + t + ") -> i128 { x as i128 }\n    fn of_whole(n: i128) -> " + t + " { n as " + t + " }\n}\n").as_str());
+        when(k < 6) { push_parts(&mut out, ("impl Neg for ", t, " { fn negate(a: ", t, ") -> ", t, " { int_sub(0", t, ", a) } }\n")) };
         let shown = if(t == "u128") { String::from("write_unsigned(out, *x)") }
-            else if(t == "u64" or { t == "usize" }) { String::from("let v = *x; if(v <= 9223372036854775807") + t + ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }" }
+            else if(t == "u64" or { t == "usize" }) { str_cat(("let v = *x; if(v <= 9223372036854775807", t, ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }")) }
             else if(t == "i128") { String::from("write_whole(out, *x as i128)") }
             else { String::from("write_small(out, *x as i64)") };
-        out.push_str((String::from("impl Display for ") + t + " { fn fmt(x: &" + t + ", out: &mut Formatter) { " + shown.as_str() + " } }\n").as_str());
-        out.push_str((String::from("impl Debug for ") + t + " { fn fmt(x: &" + t + ", out: &mut Formatter) { " + shown.as_str() + " } }\n").as_str());
-        out.push_str((String::from("impl Clone for ") + t + " { fn clone(v: &" + t + ") -> " + t + " { *v } }\n").as_str());
-        when(t != "i64") { out.push_str((String::from("fn ") + t + "(n: i64) -> " + t + " { n as " + t + " }\n").as_str()) }
+        push_parts(&mut out, (
+            ("impl Eq for ", t, " { fn ==(a: ", t, ", b: ", t, ") -> Bool { bool(int_eq(a, b)) } }\nimpl Ord for ", t, " { fn <(a: ", t, ", b: ", t, ") -> Bool { bool(int_lt(a, b)) } }\n"),
+            ("impl Bits for ", t, " { fn bit_and(a: ", t, ", b: ", t, ") -> ", t, " { int_and(a, b) } "),
+            ("fn bit_or(a: ", t, ", b: ", t, ") -> ", t, " { int_or(a, b) } "),
+            ("fn bit_xor(a: ", t, ", b: ", t, ") -> ", t, " { int_xor(a, b) } "),
+            ("fn shl(a: ", t, ", n: i64) -> ", t, " { int_shl(a, n as ", t, ") } "),
+            ("fn shr(a: ", t, ", n: i64) -> ", t, " { int_shr(a, n as ", t, ") } }\n"),
+            ("impl Step for ", t, " { fn step_up(a: ", t, ") -> ", t, " { int_add(a, 1", t, ") } }\nimpl ToInt for ", t, " { fn int(x: ", t, ") -> i64 { x as i64 } }\n"),
+            ("impl Whole for ", t, " { fn whole(x: ", t, ") -> i128 { x as i128 } fn of_whole(n: i128) -> ", t, " { n as ", t, " } }\n"),
+            ("impl Display for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\n"),
+            ("impl Debug for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\nimpl Clone for ", t, " { fn clone(v: &", t, ") -> ", t, " { *v } }\n")
+        ));
+        when(t != "i64") { push_parts(&mut out, ("fn ", t, "(n: i64) -> ", t, " { n as ", t, " }\n")) }
     };
     out
 }
@@ -140,11 +141,10 @@ fn whole_numbers() -> String {
 fn fixed_elements() -> String {
     let mut out = String::from("// Synthesized prelude `Elements` impls.\ntrait Elements { type Each; fn elements(Self) -> Each }\n");
     for_n(9) { n =>
-        let mut ts = Vec::new();
-        for_n(n) { _ => Vec::push(&mut ts, String::from("T")) };
-        let tup = tuple_of(&ts);
-        let ns = n.to_string();
-        out.push_str((String::from("impl<T> Elements for [T; ") + ns.as_str() + "] { type Each = " + tup.as_str() + "; fn elements(a: [T; " + ns.as_str() + "]) -> " + tup.as_str() + " { elements(a) } }\n").as_str())
+        let mut tup = String::from("(");
+        for_n(n) { i => when(i > 0) { tup.push_str(", ") }; tup.push('T') };
+        tup.push_str(if(n == 1) { ",)" } else { ")" });
+        push_parts(&mut out, ("impl<T> Elements for [T; ", n, "] { type Each = ", &tup, "; fn elements(a: [T; ", n, "]) -> ", &tup, " { elements(a) } }\n"))
     };
     out
 }
