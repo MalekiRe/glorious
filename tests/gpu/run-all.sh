@@ -48,4 +48,14 @@ cc "$TMP/x86_exe.o" -o "$TMP/x86_exe"
 "$TMP/x86_exe"
 echo "PASS: standalone x86-64 ELF64 executable exited 0!"
 
+echo "=== 4. Shared SSA IR -> Strict C99 Backend (-std=c99 -Wall -Wextra -Werror) ==="
+"$GLORIOUS" c tests/x86/x86_suite.glorious --lib -o "$TMP/ssa_lib.c" --stats
+"$GLORIOUS" c tests/x86/x86_suite.glorious -o "$TMP/ssa_exe.c" --stats
+grep -q "SSA -> C99 backend" "$TMP/ssa_lib.c"
+cc -std=c99 -O2 -Wall -Wextra -Werror "$TMP/ssa_lib.c" tests/x86/driver.c -o "$TMP/ssa_c_driver" -lm
+"$TMP/ssa_c_driver"
+cc -std=c99 -O2 -Wall -Wextra -Werror "$TMP/ssa_exe.c" -o "$TMP/ssa_c_exe" -lm
+"$TMP/ssa_c_exe"
+echo "PASS: Shared SSA IR -> strict C99 (-Wall -Wextra -Werror) library & standalone executable!"
+
 echo "=== ALL MULTI-BACKEND VERIFICATION SUITES PASSED! ==="

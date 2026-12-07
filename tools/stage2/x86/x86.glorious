@@ -204,6 +204,24 @@ fn emit_x86_inst(
             else if(sz == 2) { store_mem16(c, RCX, RAX) }
             else if(sz == 4) { store_mem32(c, RCX, RAX) }
             else { store_mem64(c, RCX, RAX) },
+        SOp::Alloc(sz, _) =>
+            mov_ri64(c, RDI, 1i64); load_rbp64(c, RSI, slot_disp(sz));
+            call_sym(c, String::from("calloc")); store_rbp64(c, d_off, RAX),
+        SOp::Free(p) =>
+            load_rbp64(c, RDI, slot_disp(p)); call_sym(c, String::from("free")),
+        SOp::Realloc(p, sz, _) =>
+            load_rbp64(c, RDI, slot_disp(p)); load_rbp64(c, RSI, slot_disp(sz));
+            call_sym(c, String::from("realloc")); store_rbp64(c, d_off, RAX),
+        SOp::Memcpy(d, s, n) =>
+            load_rbp64(c, RDI, slot_disp(d)); load_rbp64(c, RSI, slot_disp(s)); load_rbp64(c, RDX, slot_disp(n));
+            call_sym(c, String::from("memmove")),
+        SOp::MemDiffer(a, b, n) =>
+            load_rbp64(c, RDI, slot_disp(a)); load_rbp64(c, RSI, slot_disp(b)); load_rbp64(c, RDX, slot_disp(n));
+            call_sym(c, String::from("memcmp"));
+            mov_ri64(c, RCX, 0i64); cmp_rr(c, false, RAX, RCX); setcc_rax(c, CC_NE); store_rbp64(c, d_off, RAX),
+        SOp::F64Sqrt(a) =>
+            load_rbp64(c, RAX, slot_disp(a)); movq_xmm_gpr(c, XMM0, RAX);
+            call_sym(c, String::from("sqrt")); movq_gpr_xmm(c, RAX, XMM0); store_rbp64(c, d_off, RAX),
         SOp::StaticAddr(idx) =>
             let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
             lea_rip_sym(c, RAX, String::from(".rodata"), soff);

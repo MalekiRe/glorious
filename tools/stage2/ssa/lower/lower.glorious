@@ -18,7 +18,7 @@ use crate::stage2::core::{
     empty, tm_next
 };
 use crate::stage2::native::analysis::{NO, sig_of, clause_at, width_abs, find_ctor_ix, int_arg_at};
-use crate::stage2::native::opt::{prepare_module_base};
+use crate::stage2::native::opt::{PreparedBase, prepare_module_base};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
     sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_block,
@@ -376,6 +376,9 @@ fn lower_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, q: Prim, a
         Prim::F64ToInt =>
             let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
             rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::I64, SOp::Cast(SCast::FPToSI, d)), dst, true), dst),
+        Prim::F64Sqrt =>
+            let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
+            rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::F64Sqrt(d)), dst, false), dst),
         Prim::Gpu(k) => lower_gpu_prim(p, f, bb, env, k, args, dst),
         _ => zero_rep(p, f, bb, dl)
     }
@@ -556,6 +559,38 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
             let w = match(int_arg_at(p, args, args.len, 1)) { Some(k) => k, None => 64i128 };
             let v = atom_scalar(f, bb, env, p.atoms[args.start + 2], int_sty(width_abs(w) / 8), w >= 0i128);
             let _ = sfn_emit_void(f, bb, SOp::Store(addr, v, width_abs(w) / 8)); ValRep::Void,
+        MemOp::Alloc =>
+            let (sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false));
+            let pv = sfn_emit(f, bb, STy::Ptr, SOp::Alloc(sz, al));
+            let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
+            rep_scalar(coerce(f, bb, pv, dst, false), dst),
+        MemOp::AllocUnset =>
+            let (sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false));
+            let pv = sfn_emit(f, bb, STy::Ptr, SOp::Alloc(sz, al));
+            let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
+            rep_scalar(coerce(f, bb, pv, dst, false), dst),
+        MemOp::Free =>
+            let pv = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
+            let _ = sfn_emit_void(f, bb, SOp::Free(pv)); ValRep::Void,
+        MemOp::Realloc =>
+            let (pv, sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let r = sfn_emit(f, bb, STy::Ptr, SOp::Realloc(pv, sz, al));
+            let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
+            rep_scalar(coerce(f, bb, r, dst, false), dst),
+        MemOp::ReallocUnset =>
+            let (pv, sz, al) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let r = sfn_emit(f, bb, STy::Ptr, SOp::Realloc(pv, sz, al));
+            let dst = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => STy::I64 };
+            rep_scalar(coerce(f, bb, r, dst, false), dst),
+        MemOp::Copy =>
+            let (d, s, n) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            let _ = sfn_emit_void(f, bb, SOp::Memcpy(d, s, n)); ValRep::Void,
+        MemOp::Differ =>
+            let (a, b, n) = (atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::Ptr, false), atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false));
+            rep_scalar(sfn_emit(f, bb, STy::I64, SOp::MemDiffer(a, b, n)), STy::I64),
+        MemOp::Deref =>
+            let pv = atom_scalar(f, bb, env, p.atoms[args.start], STy::Ptr, false);
+            ValRep::MemPtr(pv, dl.lay),
         MemOp::StaticAt =>
             let idx = match(int_arg_at(p, args, args.len, 0)) { Some(i) => i as usize, None => 0 };
             let pv = sfn_emit(f, bb, STy::Ptr, SOp::StaticAddr(idx));
@@ -869,13 +904,10 @@ fn lower_tail(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, fn_a:
     }
 }
 
-fn lower_host(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, id: usize, args: Span, dl: Laid) -> ValRep / {SsaEnv} {
-    let ext = intern_ext(if(id == 2) { String::from("__glo_c_ffi") } else { str_cat(("__glo_host_", id)) });
-    let av = map_n(args.len) { i => atom_scalar(f, bb, env, p.atoms[args.start + i], STy::I64, false) };
-    let sp = sfn_push_args(f, &av);
-    let rty = match(scalar_sty_of(p, dl.lay)) { Some((t, _)) => t, None => if(id == 2) { STy::I64 } else { STy::Void } };
-    let r = sfn_emit(f, bb, rty, SOp::CallExt(ext, sp));
-    if(r == SNO) { ValRep::Void } else { rep_scalar(r, rty) }
+fn lower_host(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, id: usize, args: Span, dl: Laid) -> ValRep / {SsaErr, SsaEnv} {
+    // Reject full-runtime host/effect ops in SSA until runtime descriptors are ported,
+    // so C99 `cgen` cleanly falls back to the bootstrap runtime emitter when needed!
+    fail_ssa(str_cat(("ssa: host op ", id, " requires full runtime")))
 }
 
 // ---------------------------------------------------------------- Top-level handler & driver
@@ -909,8 +941,7 @@ fn c_kind_sty(k: i128, fallback: STy) -> STy {
     if(k == 1000i128) { STy::F64 } else if(k == 1001i128) { STy::F32 } else { fallback }
 }
 
-pub fn lower_to_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<SProg, String> {
-    let pm = match(prepare_module_base(p, ctors, lib_mode)) { Err(e) => return(Err(e), @lower_to_ssa), Ok(x) => x };
+pub fn lower_to_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool) -> Result<SProg, String> {
     let (mut sp, mut map, mut ext_map, mut todo, mut caps, mut act_stack): (SProg, HashMap<usize, usize>, HashMap<String, usize>, Vec<(usize, usize)>, Vec<ValRep>, Vec<usize>) =
         (new_sprog(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), Vec::new());
     for_n(p.statics.len()) { i =>
@@ -978,4 +1009,9 @@ pub fn lower_to_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Res
         is_active_fn(cf) => act_stack.contains(&cf)
     };
     if(not(err.is_empty())) { Err(err) } else { Ok(sp) }
+}
+
+pub fn lower_to_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool) -> Result<SProg, String> {
+    let pm = match(prepare_module_base(p, ctors, lib_mode)) { Err(e) => return(Err(e), @lower_to_ssa), Ok(x) => x };
+    lower_to_ssa_prepared(p, &pm, lib_mode)
 }

@@ -51,7 +51,8 @@ pub enum SOp {
     Select(usize, usize, usize), Fma(usize, usize, usize),
     SlotLoad(usize), SlotStore(usize, usize),
     StackAddr(usize), PtrAdd(usize, usize), Load(usize, usize), Store(usize, usize, usize),
-    Memcpy(usize, usize, usize), StaticAddr(usize), FnAddr(usize),
+    Memcpy(usize, usize, usize), Alloc(usize, usize), Free(usize), Realloc(usize, usize, usize),
+    MemDiffer(usize, usize, usize), F64Sqrt(usize), StaticAddr(usize), FnAddr(usize),
     Call(usize, Span), CallExt(usize, Span), CallInd(usize, Span),
     GpuPrim(usize, Span), GpuMem(usize, Span), GpuMemOut(usize, usize)
 }
@@ -147,6 +148,7 @@ pub fn sop_is_pure(op: SOp) -> Bool {
 
 pub fn sop_has_side_effect(op: SOp) -> Bool {
     op is SOp::SlotStore(_, _) or { op is SOp::Store(_, _, _) } or { op is SOp::Memcpy(_, _, _) }
+        or { op is SOp::Alloc(_, _) } or { op is SOp::Free(_) } or { op is SOp::Realloc(_, _, _) }
         or { op is SOp::Call(_, _) } or { op is SOp::CallExt(_, _) } or { op is SOp::CallInd(_, _) }
         or { op is SOp::GpuMem(_, _) }
 }
@@ -235,6 +237,11 @@ pub fn format_ssa(sp: &SProg) -> String {
                         SOp::Load(p, al) => push_parts(&mut out, ("load [v", p, "] align=", al)),
                         SOp::Store(p, v, al) => push_parts(&mut out, ("store [v", p, "], v", v, " align=", al)),
                         SOp::Memcpy(d, s, n) => push_parts(&mut out, ("memcpy v", d, ", v", s, ", v", n)),
+                        SOp::Alloc(sz, al) => push_parts(&mut out, ("alloc v", sz, ", align v", al)),
+                        SOp::Free(p) => push_parts(&mut out, ("free v", p)),
+                        SOp::Realloc(p, sz, al) => push_parts(&mut out, ("realloc v", p, ", v", sz, ", v", al)),
+                        SOp::MemDiffer(a, b, n) => push_parts(&mut out, ("memdiffer v", a, ", v", b, ", v", n)),
+                        SOp::F64Sqrt(a) => push_parts(&mut out, ("f64.sqrt v", a)),
                         SOp::StaticAddr(i) => push_parts(&mut out, ("static.addr ", i)),
                         SOp::FnAddr(i) => push_parts(&mut out, ("fn.addr @f", i)),
                         SOp::Call(ci, a) => push_parts(&mut out, ("call @f", ci)); push_arg_list(&mut out, f, a),

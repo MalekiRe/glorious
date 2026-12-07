@@ -5,11 +5,19 @@ pub mod opt;
 
 use std::vec::{Vec};
 use crate::stage2::core::{Program};
+use crate::stage2::native::opt::{PreparedBase};
 
 pub use ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SBlock, SSlot, SFrameBuf,
     OpenBlock, blk_id, SFn, SProg, sty_eq, sty_bytes, sty_name, sty_tag, format_ssa
 };
+
+pub fn build_ssa_prepared(p: &Program, pm: &PreparedBase, lib_mode: Bool, run_opt: Bool) -> Result<SProg, String> {
+    match(lower::lower_to_ssa_prepared(p, pm, lib_mode)) {
+        Err(e) => Err(e),
+        Ok(mut sp) => when(run_opt) { opt::opt_sprog(&mut sp) }; Ok(sp)
+    }
+}
 
 pub fn build_ssa(p: &mut Program, ctors: &Vec<String>, lib_mode: Bool, run_opt: Bool) -> Result<SProg, String> {
     match(lower::lower_to_ssa(p, ctors, lib_mode)) {

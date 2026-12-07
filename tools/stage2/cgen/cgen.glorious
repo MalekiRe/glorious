@@ -5,6 +5,8 @@
 // support for closures, boxed layouts, algebraic effects/fibers, atomics,
 // C FFI, and `#[export_name]` C ABI bridges (including `runtime/rt.glorious`).
 
+pub mod ssa_cgen;
+
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C};
@@ -1210,6 +1212,11 @@ fn push_c99_preamble(out: &mut String, defined: &HashMap<String, Bool>, export_p
 
 pub fn emit_c_module(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, raw_exports: Bool) -> Result<String, String> {
     let mut pm = match(prepare_module_base(p, ctor_names, lib_mode)) { Ok(m) => m, Err(e) => return(Err(e), @emit_c_module) };
+    // Prefer the shared SSA IR -> strict C99 backend (mem2reg + SROA + GVN + FMA, zero runtime deps);
+    // fall back seamlessly to the full-runtime bootstrap C99 emitter for effect/fiber/host programs!
+    when(not(raw_exports)) {
+        when(ssa_cgen::try_emit_c99(p, &pm, lib_mode)) { code => return(Ok(code), @emit_c_module) }
+    };
     let (has_main, entry, names, boxes) = (pm.has_main, pm.entry, replace(&mut pm.names, Vec::new()), replace(&mut pm.boxes, Vec::new()));
     let p: &Program = p;
     let esc = escaping_params_with(p, &pm.callers, &pm.cyclic, &pm.reach);
