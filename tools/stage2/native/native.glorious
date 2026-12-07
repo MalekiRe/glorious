@@ -614,7 +614,7 @@ fn put_lay(s: &mut St, p: &Program, f: &Frame, q: &str, lay: usize, a: Atom, str
 fn put(s: &mut St, p: &Program, f: &Frame, q: &str, l: Laid, a: Atom) { put_lay(s, p, f, q, l.lay, a, true) }
 fn put_field(s: &mut St, p: &Program, f: &Frame, q: &str, fl: usize, a: Atom) { put_lay(s, p, f, q, fl, a, false) }
 
-fn build(s: &mut St, p: &Program, f: &Frame, q: &str, l: usize, tag: usize, args: &Vec<Atom>) {
+fn build(s: &mut St, p: &Program, f: &Frame, q: &str, l: usize, tag: usize, args: Span) {
     match(p.lays[l]) {
         Lay::Boxed(k) =>
             let inner = box_laid(s, p, k);
@@ -647,8 +647,8 @@ fn build(s: &mut St, p: &Program, f: &Frame, q: &str, l: usize, tag: usize, args
     }
 }
 
-fn build_fields(s: &mut St, p: &Program, f: &Frame, q: &str, fs: Span, args: &Vec<Atom>) {
-    for_n(min_u(fs.len, args.len())) { k => let (off, fl) = p.lay_fields[fs.start + k]; let a = at(s, q, off); put_field(s, p, f, a.as_str(), fl, args[k]) }
+fn build_fields(s: &mut St, p: &Program, f: &Frame, q: &str, fs: Span, args: Span) {
+    for_n(min_u(fs.len, args.len)) { k => let (off, fl) = p.lay_fields[fs.start + k]; let a = at(s, q, off); put_field(s, p, f, a.as_str(), fl, p.atoms[args.start + k]) }
 }
 
 // ---------------------------------------------------------------- primitives
@@ -671,12 +671,12 @@ fn width_ty(w: i128) -> String { ir_fmt(("i", width_abs(w))) }
 fn pow2s(n: usize) -> u128 { let mut m = 1u128; for_n(n) { _ => m = m * 2u128 }; m }
 fn float_of(s: &mut St, p: &Program, f: &Frame, a: Atom, w: i128) -> String { let ty = width_ty(w); let x = int_atom(s, p, f, a, ty.as_str()); cast_op(s, "bitcast", ty.as_str(), x.as_str(), fty(w)) }
 fn held_float(s: &mut St, w: i128, fl: String) -> (String, String) { let ty = width_ty(w); (cast_op(s, "bitcast", fty(w), fl.as_str(), ty.as_str()), ty) }
-fn two(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, ty: &str) -> (String, String) {
-    if(args.len() == 2) { (int_atom(s, p, f, args[0], ty), int_atom(s, p, f, args[1], ty)) }
+fn two(s: &mut St, p: &Program, f: &Frame, args: Span, ty: &str) -> (String, String) {
+    if(args.len == 2) { (int_atom(s, p, f, p.atoms[args.start], ty), int_atom(s, p, f, p.atoms[args.start + 1], ty)) }
     else { fail(s, String::from("a primitive of two given another number")); (String::from("0"), String::from("0")) }
 }
 
-fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (String, String) {
+fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (String, String) {
     match(q) {
         Prim::Int(op, w) =>
             let (ty, signed) = (width_ty(w), w >= 0i128);
@@ -709,9 +709,9 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                     let c = icmp(s, if(signed) { "slt" } else { "ult" }, t, a.as_str(), b.as_str()); check(s, c.as_str()); (a, ty)
             },
         Prim::Conv(src, dst) =>
-            if(args.len() != 1) { fail(s, String::from("`as` of other than one")); (String::from("0"), String::from("i64")) } else {
+            if(args.len != 1) { fail(s, String::from("`as` of other than one")); (String::from("0"), String::from("i64")) } else {
                 let (sty, dty, sw, dw, ss, ds) = (width_ty(src), width_ty(dst), width_abs(src), width_abs(dst), src >= 0i128, dst >= 0i128);
-                let (x, sb, db, mut tests) = (int_atom(s, p, f, args[0], sty.as_str()), if(ss) { sw - 1 } else { sw }, if(ds) { dw - 1 } else { dw }, Vec::new());
+                let (x, sb, db, mut tests) = (int_atom(s, p, f, p.atoms[args.start], sty.as_str()), if(ss) { sw - 1 } else { sw }, if(ds) { dw - 1 } else { dw }, Vec::new());
                 when(ss and { not(ds) or { sw > dw } }) {
                     let lo = if(not(ds)) { String::from("0") } else { ir_fmt(("-", pow2s(dw - 1))) };
                     Vec::push(&mut tests, icmp(s, if(ss) { "sge" } else { "uge" }, sty.as_str(), x.as_str(), lo.as_str()))
@@ -723,8 +723,8 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                 (res, dty)
             },
         Prim::FloatAs(kind, src0, dst0) =>
-            if(args.len() != 1) { fail(s, String::from("`as` of other than one")); (String::from("0"), String::from("i64")) } else {
-                let (a, src, dst) = (args[0], if(src0 == 0i128) { 64i128 } else { src0 }, if(dst0 == 0i128) { 64i128 } else { dst0 });
+            if(args.len != 1) { fail(s, String::from("`as` of other than one")); (String::from("0"), String::from("i64")) } else {
+                let (a, src, dst) = (p.atoms[args.start], if(src0 == 0i128) { 64i128 } else { src0 }, if(dst0 == 0i128) { 64i128 } else { dst0 });
                 if(kind == 0) { let sty = width_ty(src); let x = int_atom(s, p, f, a, sty.as_str()); held_float(s, dst, cast_op(s, if(src >= 0i128) { "sitofp" } else { "uitofp" }, sty.as_str(), x.as_str(), fty(dst))) }
                 else if(kind == 1) {
                     let fl = float_of(s, p, f, a, src);
@@ -733,7 +733,7 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: &Vec<Atom>) -> (Strin
                 } else if(src == dst) { let sty = width_ty(src); (int_atom(s, p, f, a, sty.as_str()), sty) }
                 else { let fl = float_of(s, p, f, a, src); held_float(s, dst, cast_op(s, if(dst == 64i128) { "fpext" } else { "fptrunc" }, fty(src), fl.as_str(), fty(dst))) }
             },
-        Prim::Cast(_, _) => if(args.len() == 1) { (int_atom(s, p, f, args[0], "i128"), String::from("i128")) } else { fail(s, String::from("a cast of other than one")); (String::from("0"), String::from("i128")) },
+        Prim::Cast(_, _) => if(args.len == 1) { (int_atom(s, p, f, p.atoms[args.start], "i128"), String::from("i128")) } else { fail(s, String::from("a cast of other than one")); (String::from("0"), String::from("i128")) },
         Prim::F64Add => f64_bin(s, p, f, args, "fadd"), Prim::F64Sub => f64_bin(s, p, f, args, "fsub"),
         Prim::F64Mul => f64_bin(s, p, f, args, "fmul"), Prim::F64Div => f64_bin(s, p, f, args, "fdiv"),
         Prim::F64Lt => f64_cmp(s, p, f, args, "olt"), Prim::F64Eq => f64_cmp(s, p, f, args, "oeq"),
@@ -764,19 +764,19 @@ fn div_rem(s: &mut St, t: &str, signed: Bool, div: Bool, a: String, b: String) -
     }
 }
 
-fn f64_bin(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, op: &str) -> (String, String) {
+fn f64_bin(s: &mut St, p: &Program, f: &Frame, args: Span, op: &str) -> (String, String) {
     let (a, b) = two(s, p, f, args, "i64");
     let (fa, fb) = (to_f64(s, a.as_str()), to_f64(s, b.as_str()));
     let r = bin_op(s, op, "double", fa.as_str(), fb.as_str());
     (of_f64(s, r.as_str()), String::from("i64"))
 }
-fn f64_cmp(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, pred: &str) -> (String, String) {
+fn f64_cmp(s: &mut St, p: &Program, f: &Frame, args: Span, pred: &str) -> (String, String) {
     let (a, b) = two(s, p, f, args, "i64");
     let (fa, fb) = (to_f64(s, a.as_str()), to_f64(s, b.as_str()));
     let c = ir_bind(s, ("fcmp ", pred, " double ", &fa, ", ", &fb));
     (bool_of(s, c.as_str(), "i64"), String::from("i64"))
 }
-fn f64_rt(s: &mut St, p: &Program, f: &Frame, args: &Vec<Atom>, code: usize) -> (String, String) {
+fn f64_rt(s: &mut St, p: &Program, f: &Frame, args: Span, code: usize) -> (String, String) {
     let ((a, b), sl) = (two(s, p, f, args, "i128"), fresh(s, "fl"));
     ir_entry(s, (&sl, " = alloca [2 x i128], align 16"));
     store_ty(s, "i128", a.as_str(), sl.as_str(), 16);
@@ -1044,10 +1044,11 @@ fn elem_at(s: &mut St, p: &Program, f: &Frame, base: &str, n: usize, stride: usi
     let off = ir_bind(s, ("mul i64 ", &j, ", ", stride)); gep_i8(s, base, off.as_str())
 }
 
-fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: &Vec<Atom>, q: &str, l: Laid) {
-    if(k == 0 and { args.len() == 2 }) {
+fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: Span, q: &str, l: Laid) {
+    if(k == 0 and { args.len == 2 }) {
         let (n, stride, el) = elems_of(s, p, g, l.lay, l.size);
-        if(n <= 16) { for_n(n) { j => let a = at(s, q, j * stride); put_field(s, p, f, a.as_str(), el, args[0]) } }
+        let a0 = p.atoms[args.start];
+        if(n <= 16) { for_n(n) { j => let a = at(s, q, j * stride); put_field(s, p, f, a.as_str(), el, a0) } }
         else {
             let ((i, next), (pre, top, body, done)) = ((fresh(s, "i"), fresh_t(s)), (fresh_label(s, "fillfrom"), fresh_label(s, "fill"), fresh_label(s, "filling"), fresh_label(s, "filled")));
             emit_br(s, pre.as_str()); label(s, pre.as_str()); emit_br(s, top.as_str()); label(s, top.as_str());
@@ -1055,17 +1056,18 @@ fn fixed_op(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: usize, args: &Vec<A
             let c = ir_bind(s, ("icmp ult i64 ", &i, ", ", n)); emit_cbr(s, c.as_str(), body.as_str(), done.as_str());
             label(s, body.as_str());
             let off = ir_bind(s, ("mul i64 ", &i, ", ", stride));
-            let a = gep_i8(s, q, off.as_str()); put_field(s, p, f, a.as_str(), el, args[0]);
+            let a = gep_i8(s, q, off.as_str()); put_field(s, p, f, a.as_str(), el, a0);
             ir(s, (&next, " = add i64 ", &i, ", 1")); emit_br(s, top.as_str()); label(s, done.as_str())
         }
-    } else if((k == 2 and { args.len() == 2 } or { k == 3 and { args.len() == 3 } } or { k == 4 and { args.len() == 1 } }) and { is_var(args[0]) }) {
-        let (a, al) = (var_of(args[0]), f_lay(s, p, f, var_of(args[0])));
+    } else if((k == 2 and { args.len == 2 } or { k == 3 and { args.len == 3 } } or { k == 4 and { args.len == 1 } }) and { is_var(p.atoms[args.start]) }) {
+        let a0 = p.atoms[args.start];
+        let (a, al) = (var_of(a0), f_lay(s, p, f, var_of(a0)));
         let (n, stride, el) = elems_of(s, p, g, al.lay, al.size);
         if(k == 4) { let ns_n = ns(n); store_int(s, p, q, l.lay, ns_n.as_str(), "i64") }
         else {
             let base = f_slot(s, f, a);
-            if(k == 2) { let e = elem_at(s, p, f, base.as_str(), n, stride, args[1]); copy_bytes(s, q, e.as_str(), l.size, l.align) }
-            else { copy_bytes(s, q, base.as_str(), al.size, al.align); let e = elem_at(s, p, f, q, n, stride, args[1]); put_field(s, p, f, e.as_str(), el, args[2]) }
+            if(k == 2) { let e = elem_at(s, p, f, base.as_str(), n, stride, p.atoms[args.start + 1]); copy_bytes(s, q, e.as_str(), l.size, l.align) }
+            else { copy_bytes(s, q, base.as_str(), al.size, al.align); let e = elem_at(s, p, f, q, n, stride, p.atoms[args.start + 1]); put_field(s, p, f, e.as_str(), el, p.atoms[args.start + 2]) }
         }
     } else { unsupported_ir(s, ("array primitive ", k)) }
 }
@@ -1169,30 +1171,30 @@ fn emit_rmw(s: &mut St, p: &Program, f: &Frame, op_i: usize, pq: &str, rty: &str
     with_ord(s, p, f, ord_a) { s, o => let r = ir_bind(s, ("atomicrmw ", atomic_rmw_name(op_i), " ptr ", pq, ", ", rty, " ", x, " ", ord_name(2, o), ", align ", align)); atomic_put(s, p, q, lay, r.as_str(), rty) }
 }
 
-fn atomic_op(s: &mut St, p: &Program, f: &Frame, k: usize, al: usize, args: &Vec<Atom>, q: &str, l: Laid) {
-    let ((ty, align), n) = (atomic_ty(p, al), args.len());
+fn atomic_op(s: &mut St, p: &Program, f: &Frame, k: usize, al: usize, args: Span, q: &str, l: Laid) {
+    let ((ty, align), n, a0) = (atomic_ty(p, al), args.len, args.start);
     if(k == 0 and { n == 2 }) {
-        let pq = ref_of(s, f, args[0]);
-        with_ord(s, p, f, args[1]) { s, o => let v = ir_bind(s, ("load atomic ", &ty, ", ptr ", &pq, " ", ord_name(0, o), ", align ", align)); atomic_put(s, p, q, l.lay, v.as_str(), ty.as_str()) }
+        let pq = ref_of(s, f, p.atoms[a0]);
+        with_ord(s, p, f, p.atoms[a0 + 1]) { s, o => let v = ir_bind(s, ("load atomic ", &ty, ", ptr ", &pq, " ", ord_name(0, o), ", align ", align)); atomic_put(s, p, q, l.lay, v.as_str(), ty.as_str()) }
     } else if(k == 1 and { n == 3 }) {
-        let (pq, x) = (ref_of(s, f, args[0]), atomic_val(s, p, f, args[1], ty.as_str()));
-        with_ord(s, p, f, args[2]) { s, o => ir(s, ("store atomic ", &ty, " ", &x, ", ptr ", &pq, " ", ord_name(1, o), ", align ", align)) }
+        let (pq, x) = (ref_of(s, f, p.atoms[a0]), atomic_val(s, p, f, p.atoms[a0 + 1], ty.as_str()));
+        with_ord(s, p, f, p.atoms[a0 + 2]) { s, o => ir(s, ("store atomic ", &ty, " ", &x, ", ptr ", &pq, " ", ord_name(1, o), ", align ", align)) }
     } else if(k == 2 and { n == 4 }) {
-        let pq = ref_of(s, f, args[1]);
-        let (rty, x) = if(ty.as_str() == "ptr") { let pv = ref_of(s, f, args[2]); (String::from("i64"), cast_op(s, "ptrtoint", "ptr", pv.as_str(), "i64")) } else { (clone(&ty), atomic_val(s, p, f, args[2], ty.as_str())) };
-        match(args[0]) {
-            Atom::Int(v) => if(0i128 <= v and { v < 10i128 }) { emit_rmw(s, p, f, v as usize, pq.as_str(), rty.as_str(), x.as_str(), args[3], align, q, l.lay) } else { wrong(s) },
-            Atom::Var(_) => let v = int_atom(s, p, f, args[0], "i64"); switch_range(s, v.as_str(), 10) { s, i => emit_rmw(s, p, f, i, pq.as_str(), rty.as_str(), x.as_str(), args[3], align, q, l.lay) } { s, _ => wrong(s) }
+        let pq = ref_of(s, f, p.atoms[a0 + 1]);
+        let (rty, x) = if(ty.as_str() == "ptr") { let pv = ref_of(s, f, p.atoms[a0 + 2]); (String::from("i64"), cast_op(s, "ptrtoint", "ptr", pv.as_str(), "i64")) } else { (clone(&ty), atomic_val(s, p, f, p.atoms[a0 + 2], ty.as_str())) };
+        match(p.atoms[a0]) {
+            Atom::Int(v) => if(0i128 <= v and { v < 10i128 }) { emit_rmw(s, p, f, v as usize, pq.as_str(), rty.as_str(), x.as_str(), p.atoms[a0 + 3], align, q, l.lay) } else { wrong(s) },
+            Atom::Var(_) => let v = int_atom(s, p, f, p.atoms[a0], "i64"); switch_range(s, v.as_str(), 10) { s, i => emit_rmw(s, p, f, i, pq.as_str(), rty.as_str(), x.as_str(), p.atoms[a0 + 3], align, q, l.lay) } { s, _ => wrong(s) }
         }
     } else if(k == 3 and { n == 5 }) {
-        let (pq, e, x) = (ref_of(s, f, args[0]), atomic_val(s, p, f, args[1], ty.as_str()), atomic_val(s, p, f, args[2], ty.as_str()));
-        with_ord(s, p, f, args[3]) { s, o1 => with_ord(s, p, f, args[4]) { s, o2 =>
+        let (pq, e, x) = (ref_of(s, f, p.atoms[a0]), atomic_val(s, p, f, p.atoms[a0 + 1], ty.as_str()), atomic_val(s, p, f, p.atoms[a0 + 2], ty.as_str()));
+        with_ord(s, p, f, p.atoms[a0 + 3]) { s, o1 => with_ord(s, p, f, p.atoms[a0 + 4]) { s, o2 =>
             let (r, agg) = (ir_bind(s, (("cmpxchg ptr ", &pq, ", ", &ty, " ", &e, ", "), (&ty, " ", &x, " ", ord_name(3, o1), " ", ord_name(7, o2), ", align ", align))), ir_fmt(("{", &ty, ", i1}")));
             let v = extract_val(s, agg.as_str(), r.as_str(), 0); atomic_put(s, p, q, l.lay, v.as_str(), ty.as_str())
         } }
-    } else if(k == 4 and { n == 1 }) { with_ord(s, p, f, args[0]) { s, o => when(o != 0) { ir(s, ("fence ", ord_name(4, o))) } } }
-    else if(k == 5 and { n == 3 }) { let (pq, ex, to) = (ref_of(s, f, args[0]), int_atom(s, p, f, args[1], "i32"), int_atom(s, p, f, args[2], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_futex_wait(ptr ", &pq, ", i32 ", &ex, ", i64 ", &to, ")")) }
-    else if(k == 6 and { n == 2 }) { let (pq, wn) = (ref_of(s, f, args[0]), int_atom(s, p, f, args[1], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_futex_wake(ptr ", &pq, ", i64 ", &wn, ")")) }
+    } else if(k == 4 and { n == 1 }) { with_ord(s, p, f, p.atoms[a0]) { s, o => when(o != 0) { ir(s, ("fence ", ord_name(4, o))) } } }
+    else if(k == 5 and { n == 3 }) { let (pq, ex, to) = (ref_of(s, f, p.atoms[a0]), int_atom(s, p, f, p.atoms[a0 + 1], "i32"), int_atom(s, p, f, p.atoms[a0 + 2], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_futex_wait(ptr ", &pq, ", i32 ", &ex, ", i64 ", &to, ")")) }
+    else if(k == 6 and { n == 2 }) { let (pq, wn) = (ref_of(s, f, p.atoms[a0]), int_atom(s, p, f, p.atoms[a0 + 1], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_futex_wake(ptr ", &pq, ", i64 ", &wn, ")")) }
     else { unsupported_ir(s, ("atomic access ", k)) }
 }
 
@@ -1209,39 +1211,40 @@ fn lay_name(op: MemOp) -> &'static str {
 fn store_mem_val(s: &mut St, p: &Program, f: &Frame, dst: &str, fl: usize, val: Atom) {
     match(val) { Atom::Var(i) => let src = f_slot(s, f, i); copy_bytes(s, dst, src.as_str(), f_lay(s, p, f, i).size, 1), Atom::Int(_) => put_field(s, p, f, dst, fl, val) }
 }
-fn mem_alloc_call(s: &mut St, p: &Program, f: &Frame, fnm: &str, args: &Vec<Atom>, q: &str, l: Laid) {
-    let (x, y) = (int_atom(s, p, f, args[0], "i64"), int_atom(s, p, f, args[1], "i64"));
+fn mem_alloc_call(s: &mut St, p: &Program, f: &Frame, fnm: &str, args: Span, q: &str, l: Laid) {
+    let (x, y) = (int_atom(s, p, f, p.atoms[args.start], "i64"), int_atom(s, p, f, p.atoms[args.start + 1], "i64"));
     let b = ir_bind(s, ("call ptr ", fnm, "(i64 ", &x, ", i64 ", &y, ")")); store_addr(s, p, q, l, b.as_str())
 }
-fn mem_realloc_call(s: &mut St, p: &Program, f: &Frame, fnm: &str, args: &Vec<Atom>, q: &str, l: Laid) {
-    let (a, x, y) = (addr_of(s, p, f, args[0]), int_atom(s, p, f, args[1], "i64"), int_atom(s, p, f, args[2], "i64"));
+fn mem_realloc_call(s: &mut St, p: &Program, f: &Frame, fnm: &str, args: Span, q: &str, l: Laid) {
+    let (a, x, y) = (addr_of(s, p, f, p.atoms[args.start]), int_atom(s, p, f, p.atoms[args.start + 1], "i64"), int_atom(s, p, f, p.atoms[args.start + 2], "i64"));
     let b = ir_bind(s, ("call ptr ", fnm, "(ptr ", &a, ", i64 ", &x, ", i64 ", &y, ")")); store_addr(s, p, q, l, b.as_str())
 }
-fn int_arg_at(args: &Vec<Atom>, n: usize, i: usize) -> Option<i128> { if(args.len() == n) { match(args[i]) { Atom::Int(k) => Some(k), _ => None } } else { None } }
+fn int_arg_at(p: &Program, args: Span, n: usize, i: usize) -> Option<i128> { if(args.len == n) { match(p.atoms[args.start + i]) { Atom::Int(k) => Some(k), _ => None } } else { None } }
 fn mem_unsupported(s: &mut St, op: MemOp) { unsupported_ir(s, ("memory operation ", lay_name(op))) }
 
-fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &str, l: Laid) {
-    match((op, args.len())) {
-        (MemOp::LoadL(_), 1) => let r = ref_of(s, f, args[0]); copy_bytes(s, q, r.as_str(), l.size, l.align),
-        (MemOp::StoreL(fl), 2) => let r = ref_of(s, f, args[0]); store_mem_val(s, p, f, r.as_str(), fl, args[1]),
-        (MemOp::SwapL(fl), 2) => let r = ref_of(s, f, args[0]); copy_bytes(s, q, r.as_str(), l.size, l.align); store_mem_val(s, p, f, r.as_str(), fl, args[1]),
+fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: Span, q: &str, l: Laid) {
+    let a0 = args.start;
+    match((op, args.len)) {
+        (MemOp::LoadL(_), 1) => let r = ref_of(s, f, p.atoms[a0]); copy_bytes(s, q, r.as_str(), l.size, l.align),
+        (MemOp::StoreL(fl), 2) => let r = ref_of(s, f, p.atoms[a0]); store_mem_val(s, p, f, r.as_str(), fl, p.atoms[a0 + 1]),
+        (MemOp::SwapL(fl), 2) => let r = ref_of(s, f, p.atoms[a0]); copy_bytes(s, q, r.as_str(), l.size, l.align); store_mem_val(s, p, f, r.as_str(), fl, p.atoms[a0 + 1]),
         (MemOp::TagL(fl), n) =>
             if(n < 1) { mem_unsupported(s, op) } else {
                 let (mut path, mut ok) = (Vec::new(), true);
-                for_range(1, n) { k => when(ok) { match(args[k]) {
+                for_range(1, n) { k => when(ok) { match(p.atoms[a0 + k]) {
                     Atom::Int(i) => Vec::push(&mut path, (NO, if(i < 0i128) { 0 } else { i as usize })),
                     Atom::Var(_) => unsupported(s, "a tag asked through a place not written"); ok = false
                 } } };
-                when(ok) { let r = ref_of(s, f, args[0]); let t = tag_at(s, p, r, fl, &path, 0); store_int(s, p, q, l.lay, t.as_str(), "i64") }
+                when(ok) { let r = ref_of(s, f, p.atoms[a0]); let t = tag_at(s, p, r, fl, &path, 0); store_int(s, p, q, l.lay, t.as_str(), "i64") }
             },
         (MemOp::FocusL(fl0), n) =>
             if(n < 2) { mem_unsupported(s, op) } else {
-                let base0 = ref_of(s, f, args[0]);
+                let base0 = ref_of(s, f, p.atoms[a0]);
                 let (base, fl) = match(p.lays[fl0]) { Lay::Boxed(k) => (unbox(s, base0.as_str()), box_laid(s, p, k).lay), _ => (base0, fl0) };
-                let r = match((p.lays[fl], args[1])) {
+                let r = match((p.lays[fl], p.atoms[a0 + 1])) {
                     (Lay::Fields(_, fs), Atom::Int(j)) => match(field_of(p, fs, if(j < 0i128) { 0 } else { j as usize })) { Some((o, _)) => at(s, base.as_str(), o), None => fail(s, ir_fmt(("no field ", j))); clone(&base) },
-                    (Lay::Fields(_, fs), Atom::Var(_)) => elem_at(s, p, f, base.as_str(), fs.len, if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { l.size }, args[1]),
-                    (Lay::Tagged(cs), Atom::Int(j)) => match(int_arg_at(args, 3, 2)) {
+                    (Lay::Fields(_, fs), Atom::Var(_)) => elem_at(s, p, f, base.as_str(), fs.len, if(fs.len >= 2) { p.lay_fields[fs.start + 1].0 - p.lay_fields[fs.start].0 } else { l.size }, p.atoms[a0 + 1]),
+                    (Lay::Tagged(cs), Atom::Int(j)) => match(int_arg_at(p, args, 3, 2)) {
                         Some(built) => match(field_of(p, ctor_fields(p, cs, if(built < 0i128) { 0 } else { built as usize }), if(j < 0i128) { 0 } else { j as usize })) {
                             Some((o, _)) => at(s, base.as_str(), o), None => fail(s, ir_fmt(("no field ", j))); clone(&base)
                         },
@@ -1256,29 +1259,29 @@ fn mem_op(s: &mut St, p: &Program, f: &Frame, op: MemOp, args: &Vec<Atom>, q: &s
         (MemOp::ReallocUnset, 3) => mem_realloc_call(s, p, f, "@glo3_realloc_unset", args, q, l),
         (MemOp::Realloc, 3) => mem_realloc_call(s, p, f, "@glo3_realloc", args, q, l),
         (MemOp::Differ, 3) =>
-            let (a, b, x) = (addr_of(s, p, f, args[0]), addr_of(s, p, f, args[1]), int_atom(s, p, f, args[2], "i64"));
+            let (a, b, x) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], "i64"));
             let r = ir_bind(s, ("call i32 @memcmp(ptr ", &a, ", ptr ", &b, ", i64 ", &x, ")"));
             let d = icmp(s, "ne", "i32", r.as_str(), "0"); let z = bool_of(s, d.as_str(), "i64"); store_int(s, p, q, l.lay, z.as_str(), "i64"),
-        (MemOp::Free, 1) => let a = addr_of(s, p, f, args[0]); ir(s, ("call void @glo3_free(ptr ", &a, ")")),
+        (MemOp::Free, 1) => let a = addr_of(s, p, f, p.atoms[a0]); ir(s, ("call void @glo3_free(ptr ", &a, ")")),
         (MemOp::Offset, 2) =>
-            if(is_var(args[0])) {
-                let sl = f_slot(s, f, var_of(args[0]));
-                let (b, x) = (load_ptr(s, sl.as_str()), int_atom(s, p, f, args[1], "i64"));
+            if(is_var(p.atoms[a0])) {
+                let sl = f_slot(s, f, var_of(p.atoms[a0]));
+                let (b, x) = (load_ptr(s, sl.as_str()), int_atom(s, p, f, p.atoms[a0 + 1], "i64"));
                 let c = ir_bind(s, ("getelementptr i8, ptr ", &b, ", i64 ", &x)); store_ptr(s, c.as_str(), q)
             } else { mem_unsupported(s, op) },
-        (MemOp::ReadBits, _) => match(int_arg_at(args, 2, 1)) {
-            Some(w) => let (a, bits) = (addr_of(s, p, f, args[0]), abs_i128(w)); let v = ir_bind(s, ("load i", bits, ", ptr ", &a, ", align 1")); let x = ir_bind(s, (if(w > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &v, " to i128")); store_int(s, p, q, l.lay, x.as_str(), "i128"),
+        (MemOp::ReadBits, _) => match(int_arg_at(p, args, 2, 1)) {
+            Some(w) => let (a, bits) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w)); let v = ir_bind(s, ("load i", bits, ", ptr ", &a, ", align 1")); let x = ir_bind(s, (if(w > 0i128) { "sext" } else { "zext" }, " i", bits, " ", &v, " to i128")); store_int(s, p, q, l.lay, x.as_str(), "i128"),
             None => mem_unsupported(s, op)
         },
-        (MemOp::WriteBits, _) => match(int_arg_at(args, 3, 1)) {
-            Some(w) => let (a, bits, x) = (addr_of(s, p, f, args[0]), abs_i128(w), int_atom(s, p, f, args[2], "i128")); let t = ir_bind(s, ("trunc i128 ", &x, " to i", bits)); ir(s, ("store i", bits, " ", &t, ", ptr ", &a, ", align 1")),
+        (MemOp::WriteBits, _) => match(int_arg_at(p, args, 3, 1)) {
+            Some(w) => let (a, bits, x) = (addr_of(s, p, f, p.atoms[a0]), abs_i128(w), int_atom(s, p, f, p.atoms[a0 + 2], "i128")); let t = ir_bind(s, ("trunc i128 ", &x, " to i", bits)); ir(s, ("store i", bits, " ", &t, ", ptr ", &a, ", align 1")),
             None => mem_unsupported(s, op)
         },
-        (MemOp::Copy, 3) => let (a, b, x) = (addr_of(s, p, f, args[0]), addr_of(s, p, f, args[1]), int_atom(s, p, f, args[2], "i64")); ir(s, ("call void @llvm.memmove.p0.p0.i64(ptr align 1 ", &a, ", ptr align 1 ", &b, ", i64 ", &x, ", i1 false)")),
-        (MemOp::StaticAt, _) => match(int_arg_at(args, 1, 0)) { Some(i) => let nm = ir_fmt(("@static", i)); store_addr(s, p, q, l, nm.as_str()), None => mem_unsupported(s, op) },
-        (MemOp::AddressOf, _) => match(int_arg_at(args, 2, 1)) {
+        (MemOp::Copy, 3) => let (a, b, x) = (addr_of(s, p, f, p.atoms[a0]), addr_of(s, p, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0 + 2], "i64")); ir(s, ("call void @llvm.memmove.p0.p0.i64(ptr align 1 ", &a, ", ptr align 1 ", &b, ", i64 ", &x, ", i1 false)")),
+        (MemOp::StaticAt, _) => match(int_arg_at(p, args, 1, 0)) { Some(i) => let nm = ir_fmt(("@static", i)); store_addr(s, p, q, l, nm.as_str()), None => mem_unsupported(s, op) },
+        (MemOp::AddressOf, _) => match(int_arg_at(p, args, 2, 1)) {
             Some(_) =>
-                let r = ref_of(s, f, args[0]);
+                let r = ref_of(s, f, p.atoms[a0]);
                 match(p.lays[l.lay]) {
                     Lay::Fields(_, fs) => if(fs.len >= 1) {
                         let (off, fl) = p.lay_fields[fs.start]; let a = at(s, q, off);
@@ -1588,8 +1591,8 @@ fn consume_str(f: &Frame, n: usize) -> String { match(HashMap::get(&f.consume, &
 fn const_rhs(p: &Program, r: Rhs) -> Option<i128> {
     match(r) {
         Rhs::Atom(Atom::Int(k)) => Some(k),
-        Rhs::Prim(Prim::Conv(_, _), a) => int_arg_at(&atoms_of(p, a), 1, 0),
-        Rhs::Prim(Prim::Cast(_, _), a) => int_arg_at(&atoms_of(p, a), 1, 0),
+        Rhs::Prim(Prim::Conv(_, _), a) => int_arg_at(p, a, 1, 0),
+        Rhs::Prim(Prim::Cast(_, _), a) => int_arg_at(p, a, 1, 0),
         _ => None
     }
 }
@@ -1607,9 +1610,9 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                 when(const_rhs(p, r)) { k => HashMap::insert(&mut f.consts, n, k); () };
                 match(r) {
                     Rhs::Atom(a) => put(s, p, f, q.as_str(), l, a),
-                    Rhs::Prim(Prim::Fixed(k), a) => fixed_op(s, p, g, f, k, &atoms_of(p, a), q.as_str(), l),
-                    Rhs::Prim(pr, a) => let (v, ty) = prim(s, p, f, pr, &atoms_of(p, a)); store_int(s, p, q.as_str(), l.lay, v.as_str(), ty.as_str()),
-                    Rhs::Construct(tag, a) => build(s, p, f, q.as_str(), l.lay, tag, &atoms_of(p, a)),
+                    Rhs::Prim(Prim::Fixed(k), a) => fixed_op(s, p, g, f, k, a, q.as_str(), l),
+                    Rhs::Prim(pr, a) => let (v, ty) = prim(s, p, f, pr, a); store_int(s, p, q.as_str(), l.lay, v.as_str(), ty.as_str()),
+                    Rhs::Construct(tag, a) => build(s, p, f, q.as_str(), l.lay, tag, a),
                     Rhs::Place(v, path) => copy_place(s, p, f, q.as_str(), l, v, path),
                     Rhs::Closure(fun, caps) =>
                         let cv = atoms_of(p, caps);
@@ -1662,8 +1665,8 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                 Vec::push(&mut all, r); for_n(post.len) { k => Vec::push(&mut all, p.atoms[post.start + k]) };
                 let raw = call(s, p, g, f, th, &all, l, q.as_str(), false, "");
                 if(settle_call(s, p, gives_of(p, f, th, l), raw.as_str(), q.as_str(), l)) { n = n + 1; t = body } else { going = false },
-            Tm::Host(id, a, body) => let (q, l, av) = (f_slot_raw(s, f, n), f_lay(s, p, f, n), atoms_of(p, a)); host(s, p, g, f, id, &av, q.as_str(), l); n = n + 1; t = body,
-            Tm::Mem(op, a, body) => let (q, l, av) = (f_slot_raw(s, f, n), f_lay(s, p, f, n), atoms_of(p, a)); mem_op(s, p, f, op, &av, q.as_str(), l); n = n + 1; t = body,
+            Tm::Host(id, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); host(s, p, g, f, id, a, q.as_str(), l); n = n + 1; t = body,
+            Tm::Mem(op, a, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); mem_op(s, p, f, op, a, q.as_str(), l); n = n + 1; t = body,
             Tm::CellL(cl, init, th, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); if(scope_body(s, p, g, f, Scope { kind: 0, cl: cl, init: init, thunk: th, cleanup: th }, q.as_str(), l)) { n = n + 1; t = body } else { going = false },
             Tm::CellTailL(cl, init, th) => going = false; tail_scoped(s, p, g, f, Scope { kind: 0, cl: cl, init: init, thunk: th, cleanup: th }, ret, out),
             Tm::Label(th, body) => let (q, l) = (f_slot_raw(s, f, n), f_lay(s, p, f, n)); if(scope_body(s, p, g, f, Scope { kind: 1, cl: l, init: th, thunk: th, cleanup: th }, q.as_str(), l)) { n = n + 1; t = body } else { going = false },
@@ -1686,46 +1689,47 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
     }
 }
 
-fn host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, av: &Vec<Atom>, q: &str, l: Laid) {
-    match((id, av.len())) {
-        (0, 1) => match(av[0]) {
+fn host(s: &mut St, p: &Program, g: &Prog, f: &Frame, id: usize, av: Span, q: &str, l: Laid) {
+    let a0 = av.start;
+    match((id, av.len)) {
+        (0, 1) => match(p.atoms[a0]) {
             Atom::Var(i) => let (d, sl) = (desc_of(s, p, g, f_lay(s, p, f, i).lay), f_slot(s, f, i)); ir(s, ("call void @glo3_write(ptr ", &sl, ", ptr ", &d, ")")),
             Atom::Int(k) => let (il, ks) = (int_laid(g), is(k)); let x = entry_slot(s, il, "tmp"); store_int(s, p, x.as_str(), il.lay, ks.as_str(), "i64"); let d = desc_of(s, p, g, il.lay); ir(s, ("call void @glo3_write(ptr ", &x, ", ptr ", &d, ")"))
         },
         (1, 0) => ir(s, ("call void @glo3_read(ptr ", q, ")")),
-        (2, _) => foreign(s, p, f, av, q, l),
-        (5, 2) => if(is_var(av[0]) and { not(is_var(av[1])) }) {
-            let (ar, sl) = (match(av[1]) { Atom::Int(k) => k, _ => 0i128 }, f_slot(s, f, var_of(av[0])));
+        (2, _) => let v = atoms_of(p, av); foreign(s, p, f, &v, q, l),
+        (5, 2) => if(is_var(p.atoms[a0]) and { not(is_var(p.atoms[a0 + 1])) }) {
+            let (ar, sl) = (match(p.atoms[a0 + 1]) { Atom::Int(k) => k, _ => 0i128 }, f_slot(s, f, var_of(p.atoms[a0])));
             let (code, env) = (load_ptr(s, sl.as_str()), load_env(s, sl.as_str()));
             call_rt_i64(s, p, q, l, ("call i64 @glo3_callback(ptr @glo3_adapt", ar, ", ptr ", &code, ", ptr ", &env, ")"))
         } else { unsupported_ir(s, ("host operation ", id)) },
-        (6, 2) => let (x, sz) = held_at(s, p, g, f, av[0]); call_rt_i64(s, p, q, l, ("call i64 @glo3_heap_new(ptr ", &x, ", i64 ", sz, ")")),
-        (7, 2) => let x = int_atom(s, p, f, av[0], "i64"); ir(s, ("call void @glo3_heap_take(i64 ", &x, ", ptr ", q, ", i64 ", l.size, ")")),
-        (8, 3) => let ((x, sz), c) = (held_at(s, p, g, f, av[1]), int_atom(s, p, f, av[0], "i64")); ir(s, ("call void @glo3_heap_put(i64 ", &c, ", ptr ", &x, ", i64 ", sz, ")")),
-        (9, 2) => if(is_var(av[0])) {
-            let fv = var_of(av[0]);
+        (6, 2) => let (x, sz) = held_at(s, p, g, f, p.atoms[a0]); call_rt_i64(s, p, q, l, ("call i64 @glo3_heap_new(ptr ", &x, ", i64 ", sz, ")")),
+        (7, 2) => let x = int_atom(s, p, f, p.atoms[a0], "i64"); ir(s, ("call void @glo3_heap_take(i64 ", &x, ", ptr ", q, ", i64 ", l.size, ")")),
+        (8, 3) => let ((x, sz), c) = (held_at(s, p, g, f, p.atoms[a0 + 1]), int_atom(s, p, f, p.atoms[a0], "i64")); ir(s, ("call void @glo3_heap_put(i64 ", &c, ", ptr ", &x, ", i64 ", sz, ")")),
+        (9, 2) => if(is_var(p.atoms[a0])) {
+            let fv = var_of(p.atoms[a0]);
             match(p.lays[l.lay]) {
                 Lay::Fields(_, fs) => if(fs.len == 2) {
                     let (((o0, cl), (o1, _)), sl) = ((p.lay_fields[fs.start], p.lay_fields[fs.start + 1]), f_slot(s, f, fv));
-                    let (code, x) = (load_ptr(s, sl.as_str()), int_atom(s, p, f, av[1], "i64"));
-                    let (c, a0, a1) = (ir_bind(s, ("call i64 @glo3_fn_name_at(ptr ", &code, ", i64 ", &x, ")")), at(s, q, o0), at(s, q, o1));
-                    store_int(s, p, a0.as_str(), cl, c.as_str(), "i64"); copy_bytes(s, a1.as_str(), sl.as_str(), f_lay(s, p, f, fv).size, 1)
+                    let (code, x) = (load_ptr(s, sl.as_str()), int_atom(s, p, f, p.atoms[a0 + 1], "i64"));
+                    let (c, a0p, a1p) = (ir_bind(s, ("call i64 @glo3_fn_name_at(ptr ", &code, ", i64 ", &x, ")")), at(s, q, o0), at(s, q, o1));
+                    store_int(s, p, a0p.as_str(), cl, c.as_str(), "i64"); copy_bytes(s, a1p.as_str(), sl.as_str(), f_lay(s, p, f, fv).size, 1)
                 } else { fail(s, String::from("a function's name laid out otherwise")) },
                 _ => fail(s, String::from("a function's name laid out otherwise"))
             }
         } else { unsupported_ir(s, ("host operation ", id)) },
         (10, 0) => ir(s, "call void @glo3_heap_coming()"),
-        (14, 1) => match(av[0]) { Atom::Var(i) => if(f_lay(s, p, f, i).size > l.size) { let src = f_slot(s, f, i); copy_bytes(s, q, src.as_str(), l.size, 1) } else { put(s, p, f, q, l, av[0]) }, _ => put(s, p, f, q, l, av[0]) },
-        (21, 1) => let x = int_atom(s, p, f, av[0], "i64"); ir(s, ("call void @glo3_char(i64 ", &x, ")")),
+        (14, 1) => match(p.atoms[a0]) { Atom::Var(i) => if(f_lay(s, p, f, i).size > l.size) { let src = f_slot(s, f, i); copy_bytes(s, q, src.as_str(), l.size, 1) } else { put(s, p, f, q, l, p.atoms[a0]) }, _ => put(s, p, f, q, l, p.atoms[a0]) },
+        (21, 1) => let x = int_atom(s, p, f, p.atoms[a0], "i64"); ir(s, ("call void @glo3_char(i64 ", &x, ")")),
         (22, 0) => ir(s, "call void @glo3_line()"),
-        (35, 2) => let ((code, env), st) = (once_callable(s, g, f, av[0]), int_atom(s, p, f, av[1], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_thread_spawn(ptr @glo3_adapt0, ptr ", &code, ", ptr ", &env, ", i64 ", &st, ")")),
-        (36, 1) => let h = int_atom(s, p, f, av[0], "i64"); call_rt_i64(s, p, q, l, ("call i64 @glo3_thread_join(i64 ", &h, ")")),
+        (35, 2) => let ((code, env), st) = (once_callable(s, g, f, p.atoms[a0]), int_atom(s, p, f, p.atoms[a0 + 1], "i64")); call_rt_i64(s, p, q, l, ("call i64 @glo3_thread_spawn(ptr @glo3_adapt0, ptr ", &code, ", ptr ", &env, ", i64 ", &st, ")")),
+        (36, 1) => let h = int_atom(s, p, f, p.atoms[a0], "i64"); call_rt_i64(s, p, q, l, ("call i64 @glo3_thread_join(i64 ", &h, ")")),
         (37, 0) => call_rt_i64(s, p, q, l, "call i64 @glo3_available_parallelism()"),
         (38, 0) => call_rt_i64(s, p, q, l, "call i64 @glo3_thread_id()"),
         (39, 0) => ir(s, "call void @glo3_yield_now()"),
-        (40, 2) => let ((ca, ea), (cb, eb)) = (once_callable(s, g, f, av[0]), once_callable(s, g, f, av[1])); ir(s, ("call void @glo3_par_join(ptr @glo3_adapt0, ptr ", &ca, ", ptr ", &ea, ", ptr ", &cb, ", ptr ", &eb, ")")),
-        (41, 2) => let ((code, env), sc) = (once_callable(s, g, f, av[1]), ref_of(s, f, av[0])); ir(s, ("call void @glo3_par_spawn(ptr ", &sc, ", ptr @glo3_adapt0, ptr ", &code, ", ptr ", &env, ")")),
-        (42, 1) => let sc = ref_of(s, f, av[0]); ir(s, ("call void @glo3_par_wait(ptr ", &sc, ")")),
+        (40, 2) => let ((ca, ea), (cb, eb)) = (once_callable(s, g, f, p.atoms[a0]), once_callable(s, g, f, p.atoms[a0 + 1])); ir(s, ("call void @glo3_par_join(ptr @glo3_adapt0, ptr ", &ca, ", ptr ", &ea, ", ptr ", &cb, ", ptr ", &eb, ")")),
+        (41, 2) => let ((code, env), sc) = (once_callable(s, g, f, p.atoms[a0 + 1]), ref_of(s, f, p.atoms[a0])); ir(s, ("call void @glo3_par_spawn(ptr ", &sc, ", ptr @glo3_adapt0, ptr ", &code, ", ptr ", &env, ")")),
+        (42, 1) => let sc = ref_of(s, f, p.atoms[a0]); ir(s, ("call void @glo3_par_wait(ptr ", &sc, ")")),
         _ => unsupported_ir(s, ("host operation ", id))
     }
 }
@@ -2224,8 +2228,8 @@ fn cons_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fa: Atom, a
                     _ => false
                 } }
             };
-            let (cv, mut uses, mut j) = (atoms_of(p, cargs), 0, NO);
-            for_n(cv.len()) { k => match(cv[k]) { Atom::Var(x) => when(x == n) { uses = uses + 1; when(j == NO) { j = k } }, _ => () } };
+            let (mut uses, mut j) = (0, NO);
+            for_n(cargs.len) { k => match(p.atoms[cargs.start + k]) { Atom::Var(x) => when(x == n) { uses = uses + 1; when(j == NO) { j = k } }, _ => () } };
             if(not(ok) or { uses != 1 }) { false } else {
                 let bl = f_lay(s, p, f, built);
                 let off = match(p.lays[bl.lay]) {
@@ -2240,7 +2244,7 @@ fn cons_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fa: Atom, a
                         let (q, ql) = (f_slot_raw(s, f, n + 1 + k), f_lay(s, p, f, n + 1 + k));
                         match(reads[k]) { Rhs::Atom(a) => put(s, p, f, q.as_str(), ql, a), Rhs::Place(v, path) => copy_place(s, p, f, q.as_str(), ql, v, path), _ => () }
                     };
-                    let q = f_slot_raw(s, f, built); build(s, p, f, q.as_str(), bl.lay, tag, &cv);
+                    let q = f_slot_raw(s, f, built); build(s, p, f, q.as_str(), bl.lay, tag, cargs);
                     let (b, d) = (load_ptr(s, q.as_str()), load_ptr(s, "%dps.dst"));
                     store_ptr(s, b.as_str(), d.as_str()); let fo = at(s, b.as_str(), off); store_ptr(s, fo.as_str(), "%dps.dst");
                     self_call(s, p, g, f, fa, av, "")
