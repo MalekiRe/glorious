@@ -46,6 +46,16 @@ impl Use<[0, *]> for DpsState {}
 struct MadeTxn { descs: usize, extra_fns: usize, extra_globals: usize, cdecls: usize }
 impl Use<[1, 1]> for MadeTxn {}
 
+struct DeferredEnv {
+    fun: usize,
+    cap_slots: Vec<String>,
+    cap_ints: Vec<(Bool, i128)>,
+    cap_lays: Vec<Laid>,
+    cap_int_tys: Vec<usize>,
+    cap_known: Vec<(usize, usize, String)>,
+    cap_is_callable: Vec<Bool>
+}
+
 struct FnSt {
     lines: String, fresh: usize, entry: String, unwind_to: String,
     self_fi: usize, self_slots: Vec<String>, self_lays: Span,
@@ -53,6 +63,7 @@ struct FnSt {
     looped: Bool, statics: Vec<HandlerFrame>,
     stack_envs: HashMap<String, Bool>, heap_envs: HashMap<String, Bool>, consumed_slot: Bool,
     deferred_stores: HashMap<String, Vec<(usize, String, String)>>, slot_deps: HashMap<String, Vec<String>>,
+    deferred_envs: Vec<DeferredEnv>, slot_deferred: HashMap<String, usize>,
     patches: Vec<(usize, String, String)>, had_tail_call: Bool,
     reuse: Vec<(usize, usize, String, usize)>, reusing: Bool, reuse_gone: HashMap<usize, Bool>,
     local_labels: Vec<(String, String, Laid)>, cap_labels: HashMap<String, Vec<(usize, usize)>>
@@ -62,7 +73,8 @@ fn new_fn_st() -> FnSt {
     FnSt { lines: String::with_capacity(512), fresh: 0, entry: String::new(), unwind_to: String::from("unwind"),
            self_fi: NO, self_slots: Vec::new(), self_lays: empty(), self_cap_slots: Vec::new(), self_cap_fields: Vec::new(),
            looped: false, statics: Vec::new(), stack_envs: HashMap::new(), heap_envs: HashMap::new(), consumed_slot: false,
-           deferred_stores: HashMap::new(), slot_deps: HashMap::new(), patches: Vec::new(), had_tail_call: false,
+           deferred_stores: HashMap::new(), slot_deps: HashMap::new(), deferred_envs: Vec::new(), slot_deferred: HashMap::new(),
+           patches: Vec::new(), had_tail_call: false,
            reuse: Vec::new(), reusing: false, reuse_gone: HashMap::new(), local_labels: Vec::new(), cap_labels: HashMap::new() }
 }
 
@@ -422,17 +434,86 @@ fn f_lay(s: &mut St, p: &Program, f: &Frame, i: usize) -> Laid {
     if(i < f.lays.len) { p.laids[f.lays.start + i] } else { fail(s, ir_fmt(("local ", i, " has no layout"))); laid(0, 0, 1) }
 }
 
+fn is_deferred_env(e: &str) -> Bool { e.starts_with("#d") }
+fn deferred_id(e: &str) -> usize {
+    let b = e.as_bytes();
+    let mut acc = 0;
+    for_range(2, b.len()) { i => acc = acc * 10 + ((int(b[i]) - 48) as usize) };
+    acc
+}
+fn int_lit_kind(p: &Program, l: usize) -> usize {
+    if(is_pointer(p, l)) { 1 } else { match(lay_int(p, l)) { Some((n, _)) => n * 8, None => 0 } }
+}
+fn store_lit_kind(s: &mut St, ik: usize, k: i128, dst: &str) {
+    if(ik == 1) { store_ptr(s, ir_fmt(("inttoptr (i64 ", k, " to ptr)")).as_str(), dst) }
+    else when(ik > 0) { let it = int_ty(ik / 8); store_ty(s, it, is(k).as_str(), dst, align_of(it)) }
+}
+fn deferred_has_label(s: &St, e: &str) -> Bool {
+    if(is_deferred_env(e)) {
+        let d = &s.f.deferred_envs[deferred_id(e)];
+        any_of(d.cap_known.len()) { i => d.cap_known[i].1 >= LABEL_BASE }
+    } else { e != "null" and { HashMap::contains_key(&s.f.cap_labels, &String::from(e)) } }
+}
+fn materialize_deferred_env(s: &mut St, id: usize) -> String {
+    let cap_lays = copy_vec(&s.f.deferred_envs[id].cap_lays);
+    let cap_ints = copy_vec(&s.f.deferred_envs[id].cap_ints);
+    let cap_int_tys = copy_vec(&s.f.deferred_envs[id].cap_int_tys);
+    let cap_is_callable = copy_vec(&s.f.deferred_envs[id].cap_is_callable);
+    let n_caps = s.f.deferred_envs[id].cap_slots.len();
+    let cap_slots = map_n(n_caps) { k => clone(&s.f.deferred_envs[id].cap_slots[k]) };
+    let n_kn = s.f.deferred_envs[id].cap_known.len();
+    let cap_known = map_n(n_kn) { k => let e = &s.f.deferred_envs[id].cap_known[k]; (e.0, e.1, clone(&e.2)) };
+    let (fields, size, align) = caps_of(&cap_lays);
+    let env = caps_slot(s, size, align);
+    HashMap::insert(&mut s.f.stack_envs, clone(&env), true);
+    for_n(min_u(fields.len(), n_caps)) { k =>
+        let ((off, l), mut done) = (fields[k], false);
+        let a = at(s, env.as_str(), off);
+        when(cap_is_callable[k]) {
+            when(find_idx(cap_known.len()) { zi => cap_known[zi].0 == k and { cap_known[zi].1 < LABEL_BASE } }) { zi =>
+                let kf = cap_known[zi].1;
+                let kenv = clone(&cap_known[zi].2);
+                let real_kenv = materialize_env(s, kenv);
+                store_ptr(s, ir_fmt(("@f", kf)).as_str(), a.as_str());
+                store_ptr_at(s, real_kenv.as_str(), a.as_str(), 8);
+                done = true
+            }
+        };
+        when(not(done)) {
+            if(cap_ints[k].0) { store_lit_kind(s, cap_int_tys[k], cap_ints[k].1, a.as_str()) }
+            else {
+                materialize_slot(s, cap_slots[k].as_str());
+                copy_bytes(s, a.as_str(), cap_slots[k].as_str(), l.size, l.align)
+            }
+        }
+    };
+    env
+}
+fn materialize_env(s: &mut St, env: String) -> String {
+    if(is_deferred_env(env.as_str())) { materialize_deferred_env(s, deferred_id(env.as_str())) }
+    else { materialize_slot(s, env.as_str()); env }
+}
+
 fn defer_code_store(s: &mut St, owner: &str, dst: &str, sym: &str) {
     let off = s.f.lines.len();
     HashMap::push_at(&mut s.f.deferred_stores, String::from(owner), (off, String::from(dst), String::from(sym)))
 }
 fn has_pending_slot(s: &St, slot: &str) -> Bool {
-    HashMap::len(&s.f.deferred_stores) > 0 and { let k = String::from(slot); HashMap::contains_key(&s.f.deferred_stores, &k) or { HashMap::contains_key(&s.f.slot_deps, &k) } }
+    (HashMap::len(&s.f.deferred_stores) > 0 or { HashMap::len(&s.f.slot_deferred) > 0 })
+        and { let k = String::from(slot); HashMap::contains_key(&s.f.deferred_stores, &k) or { HashMap::contains_key(&s.f.slot_deps, &k) } or { HashMap::contains_key(&s.f.slot_deferred, &k) } }
 }
 fn link_slot_dep(s: &mut St, from: &str, to: &str) { when(from != to and { has_pending_slot(s, to) }) { HashMap::push_at(&mut s.f.slot_deps, String::from(from), String::from(to)) } }
 fn materialize_slot(s: &mut St, slot: &str) {
-    when(has_pending_slot(s, slot)) {
-        let mut work = vec1(String::from(slot));
+    let k0 = String::from(slot);
+    when(HashMap::get(&s.f.slot_deferred, &k0)) { idr =>
+        let id = *idr;
+        let fun = s.f.deferred_envs[id].fun;
+        let real_env = materialize_deferred_env(s, id);
+        store_ptr(s, ir_fmt(("@f", fun)).as_str(), slot);
+        store_ptr_at(s, real_env.as_str(), slot, 8)
+    };
+    when(HashMap::len(&s.f.deferred_stores) > 0 and { HashMap::contains_key(&s.f.deferred_stores, &k0) or { HashMap::contains_key(&s.f.slot_deps, &k0) } }) {
+        let mut work = vec1(k0);
         while({ work.len() > 0 }) {
             let cur = Vec::pop(&mut work) else { String::new() };
             when(HashMap::remove(&mut s.f.deferred_stores, &cur)) { stores =>
@@ -927,7 +1008,7 @@ fn arg_lays(s: &mut St, p: &Program, g: &Prog, f: &Frame, args: &Vec<Atom>) -> V
 fn callee(s: &mut St, f: &Frame, a: Atom) -> (usize, String, String) {
     match(a) {
         Atom::Var(i) => match(known_of(f, i)) {
-            Some((fun, env)) => materialize_slot(s, env.as_str()); (fun, ir_fmt(("@f", fun)), env),
+            Some((fun, env)) => let real_env = materialize_env(s, env); (fun, ir_fmt(("@f", fun)), real_env),
             None => let sl = f_slot(s, f, i); (NO, load_ptr(s, sl.as_str()), load_ptr_at(s, sl.as_str(), 8))
         },
         Atom::Int(_) => fail(s, String::from("a number called")); (NO, String::from("null"), String::from("null"))
@@ -1490,7 +1571,8 @@ fn closure(s: &mut St, p: &Program, g: &Prog, f: &Frame, n: usize, fun: usize, c
             let ((off, l), mut def) = (fields[k], false);
             let a = at(s, env.as_str(), off);
             when(on_stack and { match(p.lays[l.lay]) { Lay::Callable => true, _ => false } }) { match(caps[k]) {
-                Atom::Var(v) => when(known_of(f, v)) { (kf, cenv) => when(kf < LABEL_BASE) {
+                Atom::Var(v) => when(known_of(f, v)) { (kf, cenv0) => when(kf < LABEL_BASE) {
+                    let cenv = materialize_env(s, cenv0);
                     let nm_c = ir_fmt(("@f", kf));
                     defer_code_store(s, env.as_str(), a.as_str(), nm_c.as_str()); store_ptr_at(s, cenv.as_str(), a.as_str(), 8);
                     when(cenv.as_str() != "null") { link_slot_dep(s, env.as_str(), cenv.as_str()) }; def = true
@@ -1629,11 +1711,36 @@ fn tm(s: &mut St, p: &Program, g: &Prog, f: &mut Frame, n0: usize, ret: Laid, ou
                     Rhs::Place(v, path) => copy_place(s, p, f, q.as_str(), l, v, path),
                     Rhs::Closure(fun, caps) =>
                         let cv = atoms_of(p, caps);
-                        let (env, nm) = (closure(s, p, g, f, n, fun, &cv), ir_fmt(("@f", fun)));
-                        defer_code_store(s, q.as_str(), q.as_str(), nm.as_str()); store_ptr_at(s, env.as_str(), q.as_str(), 8);
-                        when(env.as_str() != "null" and { not(bhas(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
-                        when(env.as_str() != "null") { for_n(cv.len()) { j => match(cv[j]) { Atom::Var(v) => when(known_of(f, v)) { kn => when(kn.0 >= LABEL_BASE) { HashMap::push_at(&mut s.f.cap_labels, clone(&env), (j, kn.0)) } }, _ => () } } };
-                        HashMap::insert(&mut f.known, n, (fun, env)); ()
+                        let ls = match(sig_of(p, fun)) { Some(sg) => laids_vec(p, sg.caps), None => arg_lays(s, p, g, f, &cv) };
+                        let can_defer = cv.len() > 0 and { not(bhas(&f.outlive, n)) } and { ls.len() == cv.len() } and {
+                            all_of(cv.len()) { k => match(cv[k]) {
+                                Atom::Var(v) => same_laid(f_lay(s, p, f, v), ls[k]),
+                                Atom::Int(_) => int_lit_kind(p, ls[k].lay) != 0
+                            } }
+                        };
+                        if(can_defer) {
+                            let (mut cslots, mut cints, mut citys, mut ckn, mut ccal) = (Vec::with_capacity(cv.len()), Vec::with_capacity(cv.len()), Vec::with_capacity(cv.len()), Vec::new(), Vec::with_capacity(cv.len()));
+                            for_n(cv.len()) { j =>
+                                Vec::push(&mut citys, int_lit_kind(p, ls[j].lay));
+                                Vec::push(&mut ccal, match(p.lays[ls[j].lay]) { Lay::Callable => true, _ => false });
+                                match(cv[j]) {
+                                    Atom::Var(v) =>
+                                        Vec::push(&mut cslots, f_slot_raw(s, f, v)); Vec::push(&mut cints, (false, 0i128));
+                                        when(known_of(f, v)) { kn => Vec::push(&mut ckn, (j, kn.0, kn.1)) },
+                                    Atom::Int(iv) => Vec::push(&mut cslots, String::new()); Vec::push(&mut cints, (true, iv))
+                                }
+                            };
+                            let id = s.f.deferred_envs.len();
+                            Vec::push(&mut s.f.deferred_envs, DeferredEnv { fun: fun, cap_slots: cslots, cap_ints: cints, cap_lays: ls, cap_int_tys: citys, cap_known: ckn, cap_is_callable: ccal });
+                            HashMap::insert(&mut s.f.slot_deferred, clone(&q), id);
+                            HashMap::insert(&mut f.known, n, (fun, ir_fmt(("#d", id)))); ()
+                        } else {
+                            let (env, nm) = (closure(s, p, g, f, n, fun, &cv), ir_fmt(("@f", fun)));
+                            defer_code_store(s, q.as_str(), q.as_str(), nm.as_str()); store_ptr_at(s, env.as_str(), q.as_str(), 8);
+                            when(env.as_str() != "null" and { not(bhas(&f.outlive, n)) }) { link_slot_dep(s, q.as_str(), env.as_str()) };
+                            when(env.as_str() != "null") { for_n(cv.len()) { j => match(cv[j]) { Atom::Var(v) => when(known_of(f, v)) { kn => when(kn.0 >= LABEL_BASE) { HashMap::push_at(&mut s.f.cap_labels, clone(&env), (j, kn.0)) } }, _ => () } } };
+                            HashMap::insert(&mut f.known, n, (fun, env)); ()
+                        }
                 };
                 n = n + 1; t = body,
             Tm::Call(fa, a, body) =>
@@ -1855,15 +1962,18 @@ fn call_drop_fn(s: &mut St, p: &Program, g: &Prog, fun: usize, d: usize, env: &s
 fn cancel(s: &mut St, p: &Program, g: &Prog, f: &Frame, k: Atom) {
     match(k) {
         Atom::Var(c) => match(known_of(f, c)) {
-            Some((fun, env)) =>
-                materialize_slot(s, env.as_str());
+            Some((fun, env0)) =>
                 let d = drop_of(p, fun);
-                if(d != NO) { let st = call_drop_fn(s, p, g, fun, d, env.as_str()); unwind_if(s, st.as_str()) }
-                else when(env.as_str() != "null" and { bhas(&g.rel.owning, fun) }) {
-                    let (cf, _, _) = caps_of(&sig_caps(p, fun));
-                    for_n(cf.len()) { j => when(HashMap::contains_key(&g.rel.owned, &key2(fun, j))) { let qa = at(s, env.as_str(), cf[j].0); release_slot(s, qa.as_str(), "true") } }
-                };
-                when(env.as_str() != "null" and { not(HashMap::contains_key(&s.f.stack_envs, &env)) } and { bhas(&g.rel.heap, fun) }) { release_env(s, env.as_str(), false, "") },
+                let need_env = d != NO or { env0.as_str() != "null" and { bhas(&g.rel.owning, fun) } } or { not(is_deferred_env(env0.as_str())) };
+                when(need_env) {
+                    let env = materialize_env(s, env0);
+                    if(d != NO) { let st = call_drop_fn(s, p, g, fun, d, env.as_str()); unwind_if(s, st.as_str()) }
+                    else when(env.as_str() != "null" and { bhas(&g.rel.owning, fun) }) {
+                        let (cf, _, _) = caps_of(&sig_caps(p, fun));
+                        for_n(cf.len()) { j => when(HashMap::contains_key(&g.rel.owned, &key2(fun, j))) { let qa = at(s, env.as_str(), cf[j].0); release_slot(s, qa.as_str(), "true") } }
+                    };
+                    when(env.as_str() != "null" and { not(HashMap::contains_key(&s.f.stack_envs, &env)) } and { bhas(&g.rel.heap, fun) }) { release_env(s, env.as_str(), false, "") }
+                },
             None =>
                 let (fibers, simple) = (HashMap::len(&g.effects.resumed_at) > 0, has(&f.resumptions, c) or { p.drops.len() == 0 });
                 if(simple and { fibers or { g.rel.on } }) {
@@ -1922,7 +2032,7 @@ fn inlinable(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<At
         Atom::Var(c) => match(known_of(f, c)) {
             Some((gf, env)) =>
                 if(gf >= LABEL_BASE) { None } else {
-                    let force_lbl = (env.as_str() != "null" and { HashMap::contains_key(&s.f.cap_labels, &env) }) or { any_of(av.len()) { i => match(av[i]) { Atom::Var(v) => is_local_label(f, v), _ => false } } };
+                    let force_lbl = deferred_has_label(s, env.as_str()) or { any_of(av.len()) { i => match(av[i]) { Atom::Var(v) => is_local_label(f, v), _ => false } } };
                     let ok_sz = small_fn(s, p, g, gf) or { force_lbl and { gf < p.fns.len() } and { not(bhas(&g.cyclic, gf)) } and { not(contains_n(&s.inlining, gf)) } and { s.inlining.len() <= 30 } };
                     if(not(ok_sz)) { None } else { match(sig_of(p, gf)) {
                         None => None,
@@ -1978,7 +2088,7 @@ fn inline_body(s: &mut St, p: &Program, g: &Prog, f: &Frame, gf: usize, env0: &s
     for_n(av.len()) { i => match(av[i]) { Atom::Var(v) => when(known_of(f, v)) { kn => HashMap::insert(&mut known, i, kn); () }, _ => () } };
     let cons_str = if(consume.is_empty()) { String::from("false") } else { String::from(consume) };
     let (consumed, env_key) = (consumed_of(&g.rel, gf, clone(&cons_str)), String::from(env0));
-    let env = if(bhas(&g.rel.heap, gf) and { cons_str.as_str() != "false" } and { env0 != "null" } and { not(HashMap::contains_key(&s.f.stack_envs, &env_key)) }) {
+    let env = if(bhas(&g.rel.heap, gf) and { cons_str.as_str() != "false" } and { env0 != "null" } and { not(is_deferred_env(env0)) } and { not(HashMap::contains_key(&s.f.stack_envs, &env_key)) }) {
         let (_, size, align) = caps_of(&laids_vec(p, sg.caps));
         let e = caps_slot(s, size, align); copy_bytes(s, e.as_str(), env0, size, 8);
         let c = if(HashMap::contains_key(&s.f.heap_envs, &env_key) and { cons_str.as_str() == "true" }) { String::from("true") } else { on_heap(s, cons_str.as_str(), env0) };
@@ -1993,13 +2103,38 @@ fn inline_at(s: &mut St, p: &Program, g: &Prog, gf: usize, env: &str, params: &V
     let sg = match(sig_of(p, gf)) { Some(x) => x, None => fail(s, ir_fmt(("no signature of ", gf))); return((), @inline_at) };
     when(gf >= p.fns.len()) { fail(s, ir_fmt(("no function ", gf))); return((), @inline_at) };
     with_inlining(s, gf, bhas(&g.once, gf)) { s =>
-        let (mut shared, (fields, _, _), pre) = (clone(params), caps_of(&laids_vec(p, sg.caps)), fresh_label(s, "in"));
-        for_n(fields.len()) { i => let a = at(s, env, fields[i].0); link_slot_dep(s, a.as_str(), env); Vec::push(&mut shared, a) };
+        let (mut shared, pre) = (clone(params), fresh_label(s, "in"));
         let (pre_c, mut ks) = (ir_fmt((&pre, "c")), Vec::with_capacity(args));
         for_n(args) { i => Vec::push(&mut ks, i) };
-        when(env != "null") {
-            let ek = String::from(env);
-            when(HashMap::get(&s.f.cap_labels, &ek)) { cls => for_n(cls.len()) { z => let (cj, kf) = cls[z]; HashMap::insert(&mut known, sg.params.len + cj, (kf, String::from("null"))); Vec::push(&mut ks, sg.params.len + cj) } }
+        if(is_deferred_env(env)) {
+            let id = deferred_id(env);
+            let n_caps = s.f.deferred_envs[id].cap_slots.len();
+            let cap_slots = map_n(n_caps) { k => clone(&s.f.deferred_envs[id].cap_slots[k]) };
+            let cap_ints = copy_vec(&s.f.deferred_envs[id].cap_ints);
+            let cap_lays = copy_vec(&s.f.deferred_envs[id].cap_lays);
+            let cap_int_tys = copy_vec(&s.f.deferred_envs[id].cap_int_tys);
+            let n_kn = s.f.deferred_envs[id].cap_known.len();
+            let cap_known = map_n(n_kn) { k => let e = &s.f.deferred_envs[id].cap_known[k]; (e.0, e.1, clone(&e.2)) };
+            for_n(n_caps) { i =>
+                if(cap_ints[i].0) {
+                    let t = entry_slot(s, cap_lays[i], "ic");
+                    store_lit_kind(s, cap_int_tys[i], cap_ints[i].1, t.as_str());
+                    Vec::push(&mut shared, t)
+                } else { Vec::push(&mut shared, clone(&cap_slots[i])) }
+            };
+            for_n(cap_known.len()) { z =>
+                let e = &cap_known[z];
+                let (cj, kf, kenv) = (e.0, e.1, clone(&e.2));
+                HashMap::insert(&mut known, sg.params.len + cj, (kf, kenv));
+                Vec::push(&mut ks, sg.params.len + cj)
+            }
+        } else {
+            let (fields, _, _) = caps_of(&laids_vec(p, sg.caps));
+            for_n(fields.len()) { i => let a = at(s, env, fields[i].0); link_slot_dep(s, a.as_str(), env); Vec::push(&mut shared, a) };
+            when(env != "null") {
+                let ek = String::from(env);
+                when(HashMap::get(&s.f.cap_labels, &ek)) { cls => for_n(cls.len()) { z => let (cj, kf) = cls[z]; HashMap::insert(&mut known, sg.params.len + cj, (kf, String::from("null"))); Vec::push(&mut ks, sg.params.len + cj) } }
+            }
         };
         emit_clauses(s, p, g, gf, sg, &shared, &known, &ks, pre_c.as_str(), true, false, consumed.as_str(), leave_on, leave_join.as_str(), leave_slot.as_str(), ret_like, ret, out)
     }
@@ -2204,16 +2339,41 @@ fn self_call(s: &mut St, p: &Program, g: &Prog, f: &Frame, fa: Atom, av: &Vec<At
     match(self_callable(s, p, g, f, fa, av)) {
         None => false,
         Some(env) =>
-            materialize_slot(s, env.as_str());
             let lays = laids_vec(p, s.f.self_lays);
             let (na, mut next) = (min_u(av.len(), lays.len()), Vec::new());
             for_n(na) { i => let q = entry_slot(s, lays[i], "next"); put(s, p, f, q.as_str(), lays[i], av[i]); Vec::push(&mut next, q) };
             for_n(min_u(next.len(), s.f.self_slots.len())) { i => let sl = clone(&s.f.self_slots[i]); copy_bytes(s, sl.as_str(), next[i].as_str(), lays[i].size, lays[i].align) };
-            for_n(min_u(s.f.self_cap_slots.len(), s.f.self_cap_fields.len())) { i => let (sl, (off, l)) = (clone(&s.f.self_cap_slots[i]), s.f.self_cap_fields[i]); let a = at(s, env.as_str(), off); copy_bytes(s, sl.as_str(), a.as_str(), l.size, l.align) };
-            when(s.f.self_cap_slots.len() > 0) {
-                let c = if(consume.is_empty()) { "false" } else { consume };
-                when(HashMap::contains_key(&s.f.heap_envs, &env)) { release_if(s, c, ir_fmt(("call i1 @glo3_env_release(ptr ", &env, ")"))) };
-                when(s.f.consumed_slot) { store_ty(s, "i1", c, "%consumedS", 1) }
+            let nc_self = min_u(s.f.self_cap_slots.len(), s.f.self_cap_fields.len());
+            if(is_deferred_env(env.as_str())) {
+                let id = deferred_id(env.as_str());
+                let n_caps = min_u(nc_self, s.f.deferred_envs[id].cap_slots.len());
+                let cap_slots = map_n(n_caps) { k => clone(&s.f.deferred_envs[id].cap_slots[k]) };
+                let cap_ints = copy_vec(&s.f.deferred_envs[id].cap_ints);
+                let cap_lays = copy_vec(&s.f.deferred_envs[id].cap_lays);
+                let cap_int_tys = copy_vec(&s.f.deferred_envs[id].cap_int_tys);
+                let all_same = all_of(n_caps) { i => not(cap_ints[i].0) and { cap_slots[i].as_str() == s.f.self_cap_slots[i].as_str() } };
+                when(not(all_same)) {
+                    let mut cnext = Vec::with_capacity(n_caps);
+                    for_n(n_caps) { i =>
+                        let q = entry_slot(s, cap_lays[i], "cnext");
+                        if(cap_ints[i].0) { store_lit_kind(s, cap_int_tys[i], cap_ints[i].1, q.as_str()) }
+                        else { materialize_slot(s, cap_slots[i].as_str()); copy_bytes(s, q.as_str(), cap_slots[i].as_str(), cap_lays[i].size, cap_lays[i].align) };
+                        Vec::push(&mut cnext, q)
+                    };
+                    for_n(n_caps) { i => let sl = clone(&s.f.self_cap_slots[i]); copy_bytes(s, sl.as_str(), cnext[i].as_str(), cap_lays[i].size, cap_lays[i].align) }
+                };
+                when(s.f.self_cap_slots.len() > 0 and { s.f.consumed_slot }) {
+                    let c = if(consume.is_empty()) { "false" } else { consume };
+                    store_ty(s, "i1", c, "%consumedS", 1)
+                }
+            } else {
+                materialize_slot(s, env.as_str());
+                for_n(nc_self) { i => let (sl, (off, l)) = (clone(&s.f.self_cap_slots[i]), s.f.self_cap_fields[i]); let a = at(s, env.as_str(), off); copy_bytes(s, sl.as_str(), a.as_str(), l.size, l.align) };
+                when(s.f.self_cap_slots.len() > 0) {
+                    let c = if(consume.is_empty()) { "false" } else { consume };
+                    when(HashMap::contains_key(&s.f.heap_envs, &env)) { release_if(s, c, ir_fmt(("call i1 @glo3_env_release(ptr ", &env, ")"))) };
+                    when(s.f.consumed_slot) { store_ty(s, "i1", c, "%consumedS", 1) }
+                }
             };
             ir(s, "br label %top"); s.f.looped = true; true
     }
