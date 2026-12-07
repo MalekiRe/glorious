@@ -1,73 +1,449 @@
-// LLVM IR runtime declarations, fiber switching helpers, and overflow/saturation
-// intrinsic prototypes emitted for every Glorious native module.
+// Structured LLVM 22 runtime declarations, TLS globals, overflow/saturation
+// intrinsics, and fiber-switching helpers emitted on demand per shard.
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::native::bitcode::{
+    BC_NONE, LINK_EXTERNAL, LINK_INTERNAL, LINK_PRIVATE, CC_C, CC_FAST,
+    BIN_ADD, BIN_SHL, ICMP_EQ, ICMP_NE, ICMP_ULT,
+    ATTR_ALWAYSINLINE, ATTR_NOALIAS, ATTR_NORETURN, ATTR_NOUNWIND, ATTR_COLD,
+    ATTR_ZEROEXT, ATTR_ALLOCSIZE, ATTR_WILLRETURN, ATTR_ALLOCALIGN, ATTR_ALLOCPTR,
+    ATTR_ALLOCKIND, ATTR_MEMORY, ATTR_CAPTURES,
+    BcAttrItem, BcConst, BcGlobal, BcFn, BcMod,
+    ty_fn, intern_attr_group, intern_attr_set, add_global, add_fn, add_mod_const,
+    IrTy, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body, intern_ir_ty, lower_body_to_bc
+};
 
-// The name a declaration declares: after the last `@` before `(`.
-pub fn decl_name(d: &String) -> String {
-    let b = d.as_bytes();
-    let mut k = 0;
-    let mut from = 0;
-    while({ k < b.len() and { b[k] != 40u8 } }) { when(b[k] == 64u8) { from = k + 1 }; k = k + 1 };
-    String::from(d.as_str().slice(from, k))
+// Runtime globals (0..2)
+pub const RT_SCOPES: usize = 0;
+pub const RT_HANDLERS: usize = 1;
+pub const RT_SCRATCH: usize = 2;
+
+// External declarations (3..55)
+pub const RT_MEMCPY: usize = 3;
+pub const RT_MEMMOVE: usize = 4;
+pub const RT_TL_ADDR: usize = 5;
+pub const RT_SQRT_F64: usize = 6;
+pub const RT_FREE: usize = 7;
+pub const RT_REALLOC: usize = 8;
+pub const RT_REALLOC_UNSET: usize = 9;
+pub const RT_FLUSH: usize = 10;
+pub const RT_FFLUSH: usize = 11;
+pub const RT_WRONG: usize = 12;
+pub const RT_ALLOC: usize = 13;
+pub const RT_ALLOC_ZEROED: usize = 14;
+pub const RT_FLOAT: usize = 15;
+pub const RT_WRITE: usize = 16;
+pub const RT_READ: usize = 17;
+pub const RT_CHAR: usize = 18;
+pub const RT_LINE: usize = 19;
+pub const RT_RESULT: usize = 20;
+pub const RT_SAVE: usize = 21;
+pub const RT_RESTORE: usize = 22;
+pub const RT_DISCARD: usize = 23;
+pub const RT_FIBER_NEW: usize = 24;
+pub const RT_CALLBACK: usize = 25;
+pub const RT_HEAP_NEW: usize = 26;
+pub const RT_HEAP_TAKE: usize = 27;
+pub const RT_HEAP_PUT: usize = 28;
+pub const RT_HEAP_COMING: usize = 29;
+pub const RT_FUTEX_WAIT: usize = 30;
+pub const RT_FUTEX_WAKE: usize = 31;
+pub const RT_THREAD_SPAWN: usize = 32;
+pub const RT_THREAD_JOIN: usize = 33;
+pub const RT_AVAIL_PAR: usize = 34;
+pub const RT_THREAD_ID: usize = 35;
+pub const RT_YIELD_NOW: usize = 36;
+pub const RT_PAR_JOIN: usize = 37;
+pub const RT_PAR_SPAWN: usize = 38;
+pub const RT_PAR_WAIT: usize = 39;
+pub const RT_FIBER_FINISH: usize = 40;
+pub const RT_FIBER_FREE: usize = 41;
+pub const RT_CANCEL_CALLABLE: usize = 42;
+pub const RT_ENV_ALLOC: usize = 43;
+pub const RT_ENV_RELEASE: usize = 44;
+pub const RT_GIVE_UP: usize = 45;
+pub const RT_MEMCMP: usize = 46;
+pub const RT_UNWIND_CANCEL: usize = 47;
+pub const RT_HANDLERS_FROM: usize = 48;
+pub const RT_FAR: usize = 49;
+pub const RT_FAR_BACK: usize = 50;
+pub const RT_ARM_LEFT: usize = 51;
+pub const RT_HANDLER_LEFT: usize = 52;
+pub const RT_START: usize = 53;
+pub const RT_ENTER: usize = 54;
+pub const RT_EXPORT_UNWOUND: usize = 55;
+
+// Internal alwaysinline helpers (56..68)
+pub const RT_HANDLERS_AT: usize = 56;
+pub const RT_UNWINDING: usize = 57;
+pub const RT_UNWIND_TO: usize = 58;
+pub const RT_CLEAR: usize = 59;
+pub const RT_RAISE: usize = 60;
+pub const RT_TARGET: usize = 61;
+pub const RT_OP: usize = 62;
+pub const RT_PAYLOAD: usize = 63;
+pub const RT_ABANDONING: usize = 64;
+pub const RT_SWAP: usize = 65;
+pub const RT_RUN: usize = 66;
+pub const RT_SUSPEND: usize = 67;
+pub const RT_NEAR: usize = 68;
+
+// Intrinsics: 6 ops * 5 widths (69..98), 2 sat ops * 5 widths (99..108).
+pub const RT_OV_BASE: usize = 69;
+pub const RT_SAT_BASE: usize = 99;
+pub const RT_COUNT: usize = 109;
+
+pub const SCRATCH_BYTES: usize = 65536;
+
+pub fn rt_ov_id(op: usize, width_bytes: usize) -> usize {
+    let wi = if(width_bytes == 1) { 0 } else if(width_bytes == 2) { 1 } else if(width_bytes == 4) { 2 } else if(width_bytes == 8) { 3 } else { 4 };
+    RT_OV_BASE + op * 5 + wi
+}
+pub fn rt_sat_id(signed: Bool, width_bytes: usize) -> usize {
+    let wi = if(width_bytes == 1) { 0 } else if(width_bytes == 2) { 1 } else if(width_bytes == 4) { 2 } else if(width_bytes == 8) { 3 } else { 4 };
+    RT_SAT_BASE + (if(signed) { 0 } else { 5 }) + wi
 }
 
-fn push_block(o: &mut Vec<String>, text: &str) {
-    let b = text.as_bytes();
-    let mut s: usize = 0;
-    for_n(b.len()) { i => when(b[i] == 10u8) { Vec::push(o, String::from(text.slice(s, i))); s = i + 1 } };
-    Vec::push(o, String::from(text.slice(s, b.len())))
+pub fn rt_name(id: usize) -> String {
+    if(id < 69) {
+        let t = [
+            "glo3_scopes", "glo3_handlers", "glo3_scratch",
+            "llvm.memcpy.p0.p0.i64", "llvm.memmove.p0.p0.i64", "llvm.threadlocal.address.p0", "llvm.sqrt.f64",
+            "glo3_free", "glo3_realloc", "glo3_realloc_unset", "glo3_flush", "fflush", "glo3_wrong",
+            "glo3_alloc", "glo3_alloc_zeroed", "glo3_float", "glo3_write", "glo3_read", "glo3_char",
+            "glo3_line", "glo3_result", "glo3_save", "glo3_restore", "glo3_discard", "glo3_fiber_new",
+            "glo3_callback", "glo3_heap_new", "glo3_heap_take", "glo3_heap_put", "glo3_heap_coming",
+            "glo3_futex_wait", "glo3_futex_wake", "glo3_thread_spawn", "glo3_thread_join",
+            "glo3_available_parallelism", "glo3_thread_id", "glo3_yield_now", "glo3_par_join",
+            "glo3_par_spawn", "glo3_par_wait", "glo3_fiber_finish", "glo3_fiber_free",
+            "glo3_cancel_callable", "glo3_env_alloc", "glo3_env_release", "glo3_give_up", "memcmp",
+            "glo3_unwind_cancel", "glo3_handlers_from", "glo3_far", "glo3_far_back", "glo3_arm_left",
+            "glo3_handler_left", "glo3_start", "glo3_enter", "glo3_export_unwound",
+            "glo3_handlers_at", "glo3_unwinding", "glo3_unwind_to", "glo3_clear", "glo3_raise",
+            "glo3_target", "glo3_op", "glo3_payload", "glo3_abandoning", "glo3_swap", "glo3_run",
+            "glo3_suspend", "glo3_near"
+        ];
+        String::from(t[id])
+    } else if(id < RT_SAT_BASE) {
+        let d = id - RT_OV_BASE;
+        let ops = ["sadd", "ssub", "smul", "uadd", "usub", "umul"];
+        let tys = ["i8", "i16", "i32", "i64", "i128"];
+        str_cat(("llvm.", ops[d / 5], ".with.overflow.", tys[d % 5]))
+    } else {
+        let d = id - RT_SAT_BASE;
+        let ops = ["fptosi", "fptoui"];
+        let tys = ["i8", "i16", "i32", "i64", "i128"];
+        str_cat(("llvm.", ops[d / 5], ".sat.", tys[d % 5], ".f64"))
+    }
 }
 
-fn push_fiber_code(o: &mut Vec<String>, mode: i64) {
-    let hdef = if(mode == 0i64) { "@glo3_handlers = internal thread_local(localexec) global [7 x i64] zeroinitializer, align 8" }
-        else if(mode == 1i64) { "@glo3_handlers = thread_local(localexec) global [7 x i64] zeroinitializer, align 8" }
-        else { "@glo3_handlers = external thread_local(localexec) global [7 x i64], align 8" };
-    Vec::push(o, String::from(hdef));
-    Vec::push(o, String::from("declare ptr @llvm.threadlocal.address.p0(ptr)"));
-    when(mode != 2i64) {
-        Vec::push(o, String::from(if(mode == 0i64) { "define internal ptr @glo3_handlers_at() {" } else { "define ptr @glo3_handlers_at() {" }));
-        push_block(o, "  %a = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  ret ptr %a\n}")
+pub fn expand_rt_uses(used: &mut Vec<Bool>, mode: i64) {
+    when(mode == 0i64 or { mode == 1i64 }) {
+        used[RT_SCOPES] = true; used[RT_HANDLERS] = true; used[RT_SCRATCH] = true; used[RT_HANDLERS_AT] = true
     };
-    push_block(o, "define internal void @glo3_unwinding(i64 %target, i64 %op, ptr %payload) alwaysinline {\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  %at = getelementptr inbounds i8, ptr %t, i64 24\n  store i64 %target, ptr %at, align 8\n  %opAt = getelementptr inbounds i8, ptr %t, i64 32\n  store i64 %op, ptr %opAt, align 8\n  %payAt = getelementptr inbounds i8, ptr %t, i64 40\n  store ptr %payload, ptr %payAt, align 8\n  %abAt = getelementptr inbounds i8, ptr %t, i64 48\n  store i64 0, ptr %abAt, align 8\n  ret void\n}");
-    let wraps = [("glo3_unwind_to(i64 %target)", "i64 %target, i64 0, ptr null"), ("glo3_clear()", "i64 0, i64 0, ptr null"), ("glo3_raise(i64 %op, ptr %payload)", "i64 -1, i64 %op, ptr %payload")];
-    for_n(wraps.len()) { k =>
-        let (sig, args) = wraps[k];
-        Vec::push(o, String::from("define internal void @") + sig + " alwaysinline {");
-        Vec::push(o, String::from("  call void @glo3_unwinding(") + args + ")");
-        push_block(o, "  ret void\n}")
-    };
-    let getters = [("i64", "glo3_target", "24"), ("i64", "glo3_op", "32"), ("ptr", "glo3_payload", "40")];
-    for_n(getters.len()) { k =>
-        let (ty, nm, off) = getters[k];
-        Vec::push(o, String::from("define internal ") + ty + " @" + nm + "() alwaysinline {");
-        Vec::push(o, String::from("  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)"));
-        Vec::push(o, String::from("  %at = getelementptr inbounds i8, ptr %t, i64 ") + off);
-        Vec::push(o, String::from("  %v = load ") + ty + ", ptr %at, align 8");
-        Vec::push(o, String::from("  ret ") + ty + " %v");
-        Vec::push(o, String::from("}"))
-    };
-    push_block(o, "define internal i1 @glo3_abandoning() alwaysinline {\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  %at = getelementptr inbounds i8, ptr %t, i64 48\n  %v = load i64, ptr %at, align 8\n  %r = icmp ne i64 %v, 0\n  ret i1 %r\n}");
-    push_block(o, "define internal void @glo3_swap(ptr %save, ptr %to) alwaysinline {\n  %r = call {ptr, ptr} asm sideeffect \"leaq -128(%rsp), %rsp\\0A\\09pushq %rbx\\0A\\09pushq %rbp\\0A\\09leaq 1f(%rip), %rax\\0A\\09pushq %rax\\0A\\09movq %rsp, (%rdi)\\0A\\09movq %rsi, %rsp\\0A\\09popq %rax\\0A\\09jmpq *%rax\\0A\\091:\\0A\\09popq %rbp\\0A\\09popq %rbx\\0A\\09leaq 128(%rsp), %rsp\", \"={rdi},={rsi},0,1,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{r12},~{r13},~{r14},~{r15},~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{xmm8},~{xmm9},~{xmm10},~{xmm11},~{xmm12},~{xmm13},~{xmm14},~{xmm15},~{memory},~{dirflag},~{fpsr},~{flags}\"(ptr %save, ptr %to)\n  ret void\n}");
-    push_block(o, "define internal i64 @glo3_run(ptr %f, ptr %resume) alwaysinline {\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  %curAt = getelementptr inbounds i8, ptr %t, i64 8\n  %rootAt = getelementptr inbounds i8, ptr %t, i64 16\n  %parent = load ptr, ptr %curAt, align 8\n  %top = load ptr, ptr %t, align 8\n  %isRoot = icmp eq ptr %parent, null\n  %parentAt = getelementptr i8, ptr %parent, i64 88\n  %kept = select i1 %isRoot, ptr %rootAt, ptr %parentAt\n  store ptr %top, ptr %kept, align 8\n  %handlersAt = getelementptr inbounds i8, ptr %f, i64 88\n  %own = load ptr, ptr %handlersAt, align 8\n  store ptr %own, ptr %t, align 8\n  %resumeAt = getelementptr inbounds i8, ptr %f, i64 72\n  store ptr %resume, ptr %resumeAt, align 8\n  %parentOf = getelementptr inbounds i8, ptr %f, i64 80\n  store ptr %parent, ptr %parentOf, align 8\n  store ptr %f, ptr %curAt, align 8\n  %spAt = getelementptr inbounds i8, ptr %f, i64 8\n  %sp = load ptr, ptr %spAt, align 8\n  %backAt = getelementptr inbounds i8, ptr %f, i64 16\n  call void @glo3_swap(ptr %backAt, ptr %sp)\n  %t2 = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  %curAt2 = getelementptr inbounds i8, ptr %t2, i64 8\n  %rootAt2 = getelementptr inbounds i8, ptr %t2, i64 16\n  %back = load ptr, ptr %parentOf, align 8\n  store ptr %back, ptr %curAt2, align 8\n  %isRoot2 = icmp eq ptr %back, null\n  %backAt2 = getelementptr i8, ptr %back, i64 88\n  %kept2 = select i1 %isRoot2, ptr %rootAt2, ptr %backAt2\n  %was = load ptr, ptr %kept2, align 8\n  store ptr %was, ptr %t2, align 8\n  %stateAt = getelementptr inbounds i8, ptr %f, i64 48\n  %state = load i64, ptr %stateAt, align 8\n  ret i64 %state\n}");
-    push_block(o, "define internal ptr @glo3_suspend(i64 %op, ptr %pay) alwaysinline {\nentry:\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @glo3_handlers)\n  %curAt = getelementptr inbounds i8, ptr %t, i64 8\n  %f = load ptr, ptr %curAt, align 8\n  %none = icmp eq ptr %f, null\n  br i1 %none, label %wrong, label %go\nwrong:\n  call void @glo3_wrong()\n  unreachable\ngo:\n  %stateAt = getelementptr inbounds i8, ptr %f, i64 48\n  store i64 2, ptr %stateAt, align 8\n  %opAt = getelementptr inbounds i8, ptr %f, i64 56\n  store i64 %op, ptr %opAt, align 8\n  %payAt = getelementptr inbounds i8, ptr %f, i64 64\n  store ptr %pay, ptr %payAt, align 8\n  %top = load ptr, ptr %t, align 8\n  %handlersAt = getelementptr inbounds i8, ptr %f, i64 88\n  store ptr %top, ptr %handlersAt, align 8\n  %spAt = getelementptr inbounds i8, ptr %f, i64 8\n  %backAt = getelementptr inbounds i8, ptr %f, i64 16\n  %back = load ptr, ptr %backAt, align 8\n  call void @glo3_swap(ptr %spAt, ptr %back)\n  %resumeAt = getelementptr inbounds i8, ptr %f, i64 72\n  %r = load ptr, ptr %resumeAt, align 8\n  %gone = icmp eq ptr %r, null\n  br i1 %gone, label %cancelled, label %resumed\ncancelled:\n  call void @glo3_unwind_cancel()\n  br label %resumed\nresumed:\n  ret ptr %r\n}")
+    when(used[RT_UNWIND_TO] or { used[RT_CLEAR] } or { used[RT_RAISE] }) { used[RT_UNWINDING] = true };
+    when(used[RT_SUSPEND]) { used[RT_SWAP] = true; used[RT_WRONG] = true; used[RT_UNWIND_CANCEL] = true; used[RT_HANDLERS] = true; used[RT_TL_ADDR] = true };
+    when(used[RT_RUN]) { used[RT_SWAP] = true; used[RT_HANDLERS] = true; used[RT_TL_ADDR] = true };
+    when(used[RT_HANDLERS_AT] or { used[RT_UNWINDING] } or { used[RT_TARGET] } or { used[RT_OP] } or { used[RT_PAYLOAD] } or { used[RT_ABANDONING] }) {
+        used[RT_HANDLERS] = true; used[RT_TL_ADDR] = true
+    }
 }
 
-// Common runtime declarations emitted for every program (`mode`: 0 single, 1 shard 0, 2 shard > 0).
-pub fn declarations(mode: i64) -> Vec<String> {
-    let mut d: Vec<String> = Vec::new();
-    let sdef = if(mode == 0i64) { "@glo3_scopes = internal thread_local(localexec) global i64 0, align 8" }
-        else if(mode == 1i64) { "@glo3_scopes = thread_local(localexec) global i64 0, align 8" }
-        else { "@glo3_scopes = external thread_local(localexec) global i64, align 8" };
-    Vec::push(&mut d, String::from(sdef));
-    push_block(&mut d, "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\ndeclare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)\ndeclare void @glo3_free(ptr allocptr nocapture) allockind(\"free\") \"alloc-family\"=\"glo3\"\ndeclare noalias ptr @glo3_realloc(ptr, i64, i64)\ndeclare void @glo3_flush()\ndeclare i32 @fflush(ptr)\ndeclare double @llvm.sqrt.f64(double)\ndeclare void @glo3_wrong() noreturn cold\ndeclare noalias ptr @glo3_alloc(i64, i64 allocalign) allockind(\"alloc,uninitialized,aligned\") allocsize(0) \"alloc-family\"=\"glo3\"\ndeclare noalias ptr @glo3_alloc_zeroed(i64, i64 allocalign) allockind(\"alloc,zeroed,aligned\") allocsize(0) \"alloc-family\"=\"glo3\"\ndeclare void @glo3_float(i64, ptr)\ndeclare void @glo3_write(ptr, ptr)\ndeclare void @glo3_read(ptr)\ndeclare void @glo3_char(i64)\ndeclare void @glo3_line()\ndeclare void @glo3_result(ptr, ptr)\ndeclare ptr @glo3_save()\ndeclare void @glo3_restore(ptr)\ndeclare void @glo3_discard(ptr)\ndeclare ptr @glo3_fiber_new(ptr, ptr, ptr, i64)\ndeclare i64 @glo3_callback(ptr, ptr, ptr)\ndeclare i64 @glo3_heap_new(ptr, i64)\ndeclare void @glo3_heap_take(i64, ptr, i64)\ndeclare void @glo3_heap_put(i64, ptr, i64)\ndeclare void @glo3_heap_coming()\ndeclare i64 @glo3_futex_wait(ptr, i32, i64)\ndeclare i64 @glo3_futex_wake(ptr, i64)\ndeclare i64 @glo3_thread_spawn(ptr, ptr, ptr, i64)\ndeclare i64 @glo3_thread_join(i64)\ndeclare i64 @glo3_available_parallelism()\ndeclare i64 @glo3_thread_id()\ndeclare void @glo3_yield_now()\ndeclare void @glo3_par_join(ptr, ptr, ptr, ptr, ptr)\ndeclare void @glo3_par_spawn(ptr, ptr, ptr, ptr)\ndeclare void @glo3_par_wait(ptr)\ndeclare void @glo3_fiber_finish(ptr, i1 zeroext) noreturn\ndeclare void @glo3_fiber_free(ptr)\ndeclare i1 @glo3_cancel_callable(ptr)\ndeclare ptr @glo3_env_alloc(i64, i64)\ndeclare i1 @glo3_env_release(ptr)\ndeclare i1 @glo3_give_up(ptr)\ndeclare noalias ptr @glo3_realloc_unset(ptr, i64, i64)\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\ndeclare void @glo3_unwind_cancel()\ndeclare void @glo3_handlers_from(ptr)");
-    push_block(&mut d, "define internal fastcc {ptr, ptr} @glo3_near(ptr %top, i64 %op) alwaysinline {\nentry:\n  br label %handler\nhandler:\n  %h = phi ptr [%top, %entry], [%prev, %next]\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %missed, label %arms\narms:\n  %nat = getelementptr inbounds i8, ptr %h, i64 8\n  %n = load i64, ptr %nat, align 8\n  br label %arm\narm:\n  %i = phi i64 [0, %arms], [%i1, %other]\n  %more = icmp ult i64 %i, %n\n  br i1 %more, label %look, label %next\nlook:\n  %off = shl i64 %i, 4\n  %at0 = getelementptr inbounds i8, ptr %h, i64 32\n  %at = getelementptr inbounds i8, ptr %at0, i64 %off\n  %o = load i64, ptr %at, align 8\n  %hit = icmp eq i64 %o, %op\n  br i1 %hit, label %found, label %other\nother:\n  %i1 = add i64 %i, 1\n  br label %arm\nnext:\n  %prev = load ptr, ptr %h, align 8\n  br label %handler\nfound:\n  %codeat = getelementptr inbounds i8, ptr %at, i64 8\n  %code = load ptr, ptr %codeat, align 8\n  %r0 = insertvalue {ptr, ptr} poison, ptr %h, 0\n  %r1 = insertvalue {ptr, ptr} %r0, ptr %code, 1\n  ret {ptr, ptr} %r1\nmissed:\n  ret {ptr, ptr} zeroinitializer\n}");
-    push_block(&mut d, "declare ptr @glo3_far(i64, ptr)\ndeclare void @glo3_far_back(ptr)\ndeclare void @glo3_arm_left(i64)\ndeclare zeroext i1 @glo3_handler_left(i64)\ndeclare i32 @glo3_start(ptr, i64, ptr, i64, ptr, i32, ptr)\ndeclare void @glo3_enter(ptr, i64, ptr, i64)\ndeclare void @glo3_export_unwound() noreturn cold");
-    let ops = ["sadd", "ssub", "smul", "uadd", "usub", "umul"];
-    let tys = ["i8", "i16", "i32", "i64", "i128"];
-    for_n(ops.len()) { i => for_n(tys.len()) { j => Vec::push(&mut d, String::from("declare {") + tys[j] + ", i1} @llvm." + ops[i] + ".with.overflow." + tys[j] + "(" + tys[j] + ", " + tys[j] + ")") } };
-    let sops = ["fptosi", "fptoui"];
-    for_n(sops.len()) { i => for_n(tys.len()) { j => Vec::push(&mut d, String::from("declare ") + tys[j] + " @llvm." + sops[i] + ".sat." + tys[j] + ".f64(double)") } };
-    push_fiber_code(&mut d, mode);
-    d
+fn rt_sig(m: &mut BcMod, id: usize) -> (usize, usize, usize, usize, usize) {
+    // Returns (fn_ty, ret_ty, n_params, cc, attr_id).
+    let (tv, tp, t1, t32, t64, tf64, tclo) = (m.ty_void, m.ty_ptr, m.ty_i1, m.ty_i32, m.ty_i64, m.ty_f64, m.ty_clo);
+    let ai_fn = fn(m: &mut BcMod) -> usize { let g = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALWAYSINLINE)])); intern_attr_set(m, Vec::from_array([g])) };
+    if(id >= RT_SAT_BASE) {
+        let wi = (id - RT_SAT_BASE) % 5;
+        let rt = if(wi == 0) { m.ty_i8 } else if(wi == 1) { m.ty_i16 } else if(wi == 2) { m.ty_i32 } else if(wi == 3) { m.ty_i64 } else { m.ty_i128 };
+        (ty_fn(m, false, rt, Vec::from_array([tf64])), rt, 1, CC_C, 0)
+    } else if(id >= RT_OV_BASE) {
+        let wi = (id - RT_OV_BASE) % 5;
+        let (et, rt) = if(wi == 0) { (m.ty_i8, m.ty_ov_i8) } else if(wi == 1) { (m.ty_i16, m.ty_ov_i16) }
+            else if(wi == 2) { (m.ty_i32, m.ty_ov_i32) } else if(wi == 3) { (m.ty_i64, m.ty_ov_i64) } else { (m.ty_i128, m.ty_ov_i128) };
+        (ty_fn(m, false, rt, Vec::from_array([et, et])), rt, 2, CC_C, 0)
+    } else if(id == RT_MEMCPY or { id == RT_MEMMOVE }) { (ty_fn(m, false, tv, Vec::from_array([tp, tp, t64, t1])), tv, 4, CC_C, 0) }
+    else if(id == RT_TL_ADDR) { (ty_fn(m, false, tp, Vec::from_array([tp])), tp, 1, CC_C, 0) }
+    else if(id == RT_SQRT_F64) { (ty_fn(m, false, tf64, Vec::from_array([tf64])), tf64, 1, CC_C, 0) }
+    else if(id == RT_FREE) {
+        let gf = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Int(ATTR_ALLOCKIND, 4u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
+        let g1 = intern_attr_group(m, 1u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALLOCPTR), BcAttrItem::Int(ATTR_CAPTURES, 0u64)]));
+        (ty_fn(m, false, tv, Vec::from_array([tp])), tv, 1, CC_C, intern_attr_set(m, Vec::from_array([gf, g1])))
+    } else if(id == RT_REALLOC or { id == RT_REALLOC_UNSET }) {
+        let g0 = intern_attr_group(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS)]));
+        (ty_fn(m, false, tp, Vec::from_array([tp, t64, t64])), tp, 3, CC_C, intern_attr_set(m, Vec::from_array([g0])))
+    } else if(id == RT_ALLOC or { id == RT_ALLOC_ZEROED }) {
+        let ak = if(id == RT_ALLOC) { 41u64 } else { 49u64 };
+        let gf = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Int(ATTR_ALLOCKIND, ak), BcAttrItem::Int(ATTR_ALLOCSIZE, 4294967295u64), BcAttrItem::StrVal(String::from("alloc-family"), String::from("glo3"))]));
+        let g0 = intern_attr_group(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS)]));
+        let g2 = intern_attr_group(m, 2u64, Vec::from_array([BcAttrItem::Enum(ATTR_ALLOCALIGN)]));
+        (ty_fn(m, false, tp, Vec::from_array([t64, t64])), tp, 2, CC_C, intern_attr_set(m, Vec::from_array([gf, g0, g2])))
+    } else if(id == RT_WRONG or { id == RT_EXPORT_UNWOUND }) {
+        let gf = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_COLD), BcAttrItem::Enum(ATTR_NORETURN)]));
+        (ty_fn(m, false, tv, Vec::new()), tv, 0, CC_C, intern_attr_set(m, Vec::from_array([gf])))
+    } else if(id == RT_MEMCMP) {
+        let gf = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOUNWIND), BcAttrItem::Enum(ATTR_WILLRETURN), BcAttrItem::Int(ATTR_MEMORY, 72057594037927937u64)]));
+        let g1 = intern_attr_group(m, 1u64, Vec::from_array([BcAttrItem::Int(ATTR_CAPTURES, 0u64)]));
+        let g2 = intern_attr_group(m, 2u64, Vec::from_array([BcAttrItem::Int(ATTR_CAPTURES, 0u64)]));
+        (ty_fn(m, false, t32, Vec::from_array([tp, tp, t64])), t32, 3, CC_C, intern_attr_set(m, Vec::from_array([gf, g1, g2])))
+    } else if(id == RT_FIBER_FINISH) {
+        let gf = intern_attr_group(m, 4294967295u64, Vec::from_array([BcAttrItem::Enum(ATTR_NORETURN)]));
+        let g2 = intern_attr_group(m, 2u64, Vec::from_array([BcAttrItem::Enum(ATTR_ZEROEXT)]));
+        (ty_fn(m, false, tv, Vec::from_array([tp, t1])), tv, 2, CC_C, intern_attr_set(m, Vec::from_array([gf, g2])))
+    } else if(id == RT_HANDLER_LEFT) {
+        let g0 = intern_attr_group(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_ZEROEXT)]));
+        (ty_fn(m, false, t1, Vec::from_array([t64])), t1, 1, CC_C, intern_attr_set(m, Vec::from_array([g0])))
+    } else if(id == RT_FLUSH or { id == RT_LINE } or { id == RT_HEAP_COMING } or { id == RT_YIELD_NOW } or { id == RT_UNWIND_CANCEL }) {
+        (ty_fn(m, false, tv, Vec::new()), tv, 0, CC_C, 0)
+    } else if(id == RT_FFLUSH) { (ty_fn(m, false, t32, Vec::from_array([tp])), t32, 1, CC_C, 0) }
+    else if(id == RT_FLOAT) { (ty_fn(m, false, tv, Vec::from_array([t64, tp])), tv, 2, CC_C, 0) }
+    else if(id == RT_WRITE or { id == RT_RESULT }) { (ty_fn(m, false, tv, Vec::from_array([tp, tp])), tv, 2, CC_C, 0) }
+    else if(id == RT_READ or { id == RT_RESTORE } or { id == RT_DISCARD } or { id == RT_PAR_WAIT } or { id == RT_FIBER_FREE } or { id == RT_HANDLERS_FROM } or { id == RT_FAR_BACK }) {
+        (ty_fn(m, false, tv, Vec::from_array([tp])), tv, 1, CC_C, 0)
+    } else if(id == RT_CHAR or { id == RT_ARM_LEFT }) { (ty_fn(m, false, tv, Vec::from_array([t64])), tv, 1, CC_C, 0) }
+    else if(id == RT_SAVE) { (ty_fn(m, false, tp, Vec::new()), tp, 0, CC_C, 0) }
+    else if(id == RT_FIBER_NEW) { (ty_fn(m, false, tp, Vec::from_array([tp, tp, tp, t64])), tp, 4, CC_C, 0) }
+    else if(id == RT_CALLBACK) { (ty_fn(m, false, t64, Vec::from_array([tp, tp, tp])), t64, 3, CC_C, 0) }
+    else if(id == RT_HEAP_NEW or { id == RT_FUTEX_WAKE }) { (ty_fn(m, false, t64, Vec::from_array([tp, t64])), t64, 2, CC_C, 0) }
+    else if(id == RT_HEAP_TAKE or { id == RT_HEAP_PUT }) { (ty_fn(m, false, tv, Vec::from_array([t64, tp, t64])), tv, 3, CC_C, 0) }
+    else if(id == RT_FUTEX_WAIT) { (ty_fn(m, false, t64, Vec::from_array([tp, t32, t64])), t64, 3, CC_C, 0) }
+    else if(id == RT_THREAD_SPAWN) { (ty_fn(m, false, t64, Vec::from_array([tp, tp, tp, t64])), t64, 4, CC_C, 0) }
+    else if(id == RT_THREAD_JOIN) { (ty_fn(m, false, t64, Vec::from_array([t64])), t64, 1, CC_C, 0) }
+    else if(id == RT_AVAIL_PAR or { id == RT_THREAD_ID }) { (ty_fn(m, false, t64, Vec::new()), t64, 0, CC_C, 0) }
+    else if(id == RT_PAR_JOIN) { (ty_fn(m, false, tv, Vec::from_array([tp, tp, tp, tp, tp])), tv, 5, CC_C, 0) }
+    else if(id == RT_PAR_SPAWN) { (ty_fn(m, false, tv, Vec::from_array([tp, tp, tp, tp])), tv, 4, CC_C, 0) }
+    else if(id == RT_CANCEL_CALLABLE or { id == RT_ENV_RELEASE } or { id == RT_GIVE_UP }) { (ty_fn(m, false, t1, Vec::from_array([tp])), t1, 1, CC_C, 0) }
+    else if(id == RT_ENV_ALLOC) { (ty_fn(m, false, tp, Vec::from_array([t64, t64])), tp, 2, CC_C, 0) }
+    else if(id == RT_FAR) { (ty_fn(m, false, tp, Vec::from_array([t64, tp])), tp, 2, CC_C, 0) }
+    else if(id == RT_START) { (ty_fn(m, false, t32, Vec::from_array([tp, t64, tp, t64, tp, t32, tp])), t32, 7, CC_C, 0) }
+    else if(id == RT_ENTER) { (ty_fn(m, false, tv, Vec::from_array([tp, t64, tp, t64])), tv, 4, CC_C, 0) }
+    else if(id == RT_HANDLERS_AT) { (ty_fn(m, false, tp, Vec::new()), tp, 0, CC_C, 0) }
+    else if(id == RT_UNWINDING) { let a = ai_fn(m); (ty_fn(m, false, tv, Vec::from_array([t64, t64, tp])), tv, 3, CC_C, a) }
+    else if(id == RT_UNWIND_TO) { let a = ai_fn(m); (ty_fn(m, false, tv, Vec::from_array([t64])), tv, 1, CC_C, a) }
+    else if(id == RT_CLEAR) { let a = ai_fn(m); (ty_fn(m, false, tv, Vec::new()), tv, 0, CC_C, a) }
+    else if(id == RT_RAISE) { let a = ai_fn(m); (ty_fn(m, false, tv, Vec::from_array([t64, tp])), tv, 2, CC_C, a) }
+    else if(id == RT_TARGET or { id == RT_OP }) { let a = ai_fn(m); (ty_fn(m, false, t64, Vec::new()), t64, 0, CC_C, a) }
+    else if(id == RT_PAYLOAD) { let a = ai_fn(m); (ty_fn(m, false, tp, Vec::new()), tp, 0, CC_C, a) }
+    else if(id == RT_ABANDONING) { let a = ai_fn(m); (ty_fn(m, false, t1, Vec::new()), t1, 0, CC_C, a) }
+    else if(id == RT_SWAP) { let a = ai_fn(m); (ty_fn(m, false, tv, Vec::from_array([tp, tp])), tv, 2, CC_C, a) }
+    else if(id == RT_RUN) { let a = ai_fn(m); (ty_fn(m, false, t64, Vec::from_array([tp, tp])), t64, 2, CC_C, a) }
+    else if(id == RT_SUSPEND) { let a = ai_fn(m); (ty_fn(m, false, tp, Vec::from_array([t64, tp])), tp, 2, CC_C, a) }
+    else { let a = ai_fn(m); (ty_fn(m, false, tclo, Vec::from_array([tp, t64])), tclo, 2, CC_FAST, a) }
+}
+
+// Tiny local IrFnBody builder helpers for the 13 internal runtime functions.
+fn rb_bb(b: &mut IrFnBody) -> usize { let id = b.blocks.len(); Vec::push(&mut b.blocks, Vec::new()); id }
+fn rb_set(b: &mut IrFnBody, bb: usize) { Vec::push(&mut b.emit_order, bb) }
+fn rb_c(b: &mut IrFnBody, c: IrConst) -> IrVal { let id = b.consts.len(); Vec::push(&mut b.consts, c); IrVal::Const(id) }
+fn rb_i64(b: &mut IrFnBody, v: i64) -> IrVal { rb_c(b, IrConst::Int(IrTy::I64, v)) }
+fn rb_v(b: &mut IrFnBody, bb: usize, inst: IrInst) -> IrVal { let id = b.n_inst_vals; b.n_inst_vals = id + 1; Vec::push(&mut b.blocks[bb], (id, inst)); IrVal::Inst(id) }
+fn rb_void(b: &mut IrFnBody, bb: usize, inst: IrInst) { Vec::push(&mut b.blocks[bb], (BC_NONE, inst)) }
+fn rb_tl(b: &mut IrFnBody, bb: usize) -> IrVal {
+    rb_v(b, bb, IrInst::Call(false, CC_C, IrTy::Ptr, IrVal::Sym(IrSym::Rt(RT_TL_ADDR)), Vec::from_array([IrTy::Ptr]), Vec::from_array([IrVal::Sym(IrSym::Rt(RT_HANDLERS))]), Vec::new()))
+}
+fn rb_gep(b: &mut IrFnBody, bb: usize, inb: Bool, base: IrVal, off: i64) -> IrVal {
+    let co = rb_i64(b, off); rb_v(b, bb, IrInst::GepI8(inb, base, co))
+}
+
+fn build_rt_helper(id: usize) -> IrFnBody {
+    let mut b = new_ir_fn_body();
+    let e = rb_bb(&mut b); rb_set(&mut b, e);
+    if(id == RT_HANDLERS_AT) {
+        let t = rb_tl(&mut b, e); rb_void(&mut b, e, IrInst::Ret(t))
+    } else if(id == RT_UNWINDING) {
+        b.n_params = 3;
+        let t = rb_tl(&mut b, e);
+        let a24 = rb_gep(&mut b, e, true, t, 24i64); rb_void(&mut b, e, IrInst::Store(IrVal::Param(0), a24, 8));
+        let a32 = rb_gep(&mut b, e, true, t, 32i64); rb_void(&mut b, e, IrInst::Store(IrVal::Param(1), a32, 8));
+        let a40 = rb_gep(&mut b, e, true, t, 40i64); rb_void(&mut b, e, IrInst::Store(IrVal::Param(2), a40, 8));
+        let a48 = rb_gep(&mut b, e, true, t, 48i64); let z = rb_i64(&mut b, 0i64); rb_void(&mut b, e, IrInst::Store(z, a48, 8));
+        rb_void(&mut b, e, IrInst::RetVoid)
+    } else if(id == RT_UNWIND_TO or { id == RT_CLEAR } or { id == RT_RAISE }) {
+        let (a0, a1, a2) = if(id == RT_UNWIND_TO) {
+            b.n_params = 1; (IrVal::Param(0), rb_i64(&mut b, 0i64), rb_c(&mut b, IrConst::Null(IrTy::Ptr)))
+        } else if(id == RT_CLEAR) {
+            (rb_i64(&mut b, 0i64), rb_i64(&mut b, 0i64), rb_c(&mut b, IrConst::Null(IrTy::Ptr)))
+        } else {
+            b.n_params = 2; (rb_i64(&mut b, -1i64), IrVal::Param(0), IrVal::Param(1))
+        };
+        rb_void(&mut b, e, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(RT_UNWINDING)), Vec::from_array([IrTy::I64, IrTy::I64, IrTy::Ptr]), Vec::from_array([a0, a1, a2]), Vec::new()));
+        rb_void(&mut b, e, IrInst::RetVoid)
+    } else if(id == RT_TARGET or { id == RT_OP } or { id == RT_PAYLOAD } or { id == RT_ABANDONING }) {
+        let (off, ty) = if(id == RT_TARGET) { (24i64, IrTy::I64) } else if(id == RT_OP) { (32i64, IrTy::I64) }
+            else if(id == RT_PAYLOAD) { (40i64, IrTy::Ptr) } else { (48i64, IrTy::I64) };
+        let t = rb_tl(&mut b, e); let a = rb_gep(&mut b, e, true, t, off);
+        let v = rb_v(&mut b, e, IrInst::Load(ty, a, 8, 0));
+        if(id == RT_ABANDONING) {
+            let z = rb_i64(&mut b, 0i64); let r = rb_v(&mut b, e, IrInst::Cmp(ICMP_NE, v, z)); rb_void(&mut b, e, IrInst::Ret(r))
+        } else { rb_void(&mut b, e, IrInst::Ret(v)) }
+    } else if(id == RT_SWAP) {
+        b.n_params = 2;
+        let _ = rb_v(&mut b, e, IrInst::SwapAsm(IrVal::Param(0), IrVal::Param(1)));
+        rb_void(&mut b, e, IrInst::RetVoid)
+    } else if(id == RT_RUN) {
+        b.n_params = 2;
+        let (f, res, np) = (IrVal::Param(0), IrVal::Param(1), rb_c(&mut b, IrConst::Null(IrTy::Ptr)));
+        let t = rb_tl(&mut b, e);
+        let cur_at = rb_gep(&mut b, e, true, t, 8i64); let root_at = rb_gep(&mut b, e, true, t, 16i64);
+        let par = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, cur_at, 8, 0));
+        let top = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, t, 8, 0));
+        let is_root = rb_v(&mut b, e, IrInst::Cmp(ICMP_EQ, par, np));
+        let par_at = rb_gep(&mut b, e, false, par, 88i64);
+        let kept = rb_v(&mut b, e, IrInst::Select(is_root, root_at, par_at));
+        rb_void(&mut b, e, IrInst::Store(top, kept, 8));
+        let h_at = rb_gep(&mut b, e, true, f, 88i64); let own = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, h_at, 8, 0));
+        rb_void(&mut b, e, IrInst::Store(own, t, 8));
+        let r_at = rb_gep(&mut b, e, true, f, 72i64); rb_void(&mut b, e, IrInst::Store(res, r_at, 8));
+        let p_of = rb_gep(&mut b, e, true, f, 80i64); rb_void(&mut b, e, IrInst::Store(par, p_of, 8));
+        rb_void(&mut b, e, IrInst::Store(f, cur_at, 8));
+        let sp_at = rb_gep(&mut b, e, true, f, 8i64); let sp = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, sp_at, 8, 0));
+        let bk_at = rb_gep(&mut b, e, true, f, 16i64);
+        rb_void(&mut b, e, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(RT_SWAP)), Vec::from_array([IrTy::Ptr, IrTy::Ptr]), Vec::from_array([bk_at, sp]), Vec::new()));
+        let t2 = rb_tl(&mut b, e);
+        let cur2 = rb_gep(&mut b, e, true, t2, 8i64); let root2 = rb_gep(&mut b, e, true, t2, 16i64);
+        let back = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, p_of, 8, 0));
+        rb_void(&mut b, e, IrInst::Store(back, cur2, 8));
+        let is_root2 = rb_v(&mut b, e, IrInst::Cmp(ICMP_EQ, back, np));
+        let back_at2 = rb_gep(&mut b, e, false, back, 88i64);
+        let kept2 = rb_v(&mut b, e, IrInst::Select(is_root2, root2, back_at2));
+        let was = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, kept2, 8, 0));
+        rb_void(&mut b, e, IrInst::Store(was, t2, 8));
+        let st_at = rb_gep(&mut b, e, true, f, 48i64); let st = rb_v(&mut b, e, IrInst::Load(IrTy::I64, st_at, 8, 0));
+        rb_void(&mut b, e, IrInst::Ret(st))
+    } else if(id == RT_SUSPEND) {
+        b.n_params = 2;
+        let (bb_w, bb_go, bb_can, bb_res) = (rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b));
+        let np = rb_c(&mut b, IrConst::Null(IrTy::Ptr));
+        let t = rb_tl(&mut b, e); let cur_at = rb_gep(&mut b, e, true, t, 8i64);
+        let f = rb_v(&mut b, e, IrInst::Load(IrTy::Ptr, cur_at, 8, 0));
+        let none = rb_v(&mut b, e, IrInst::Cmp(ICMP_EQ, f, np));
+        rb_void(&mut b, e, IrInst::CondBr(none, bb_w, bb_go));
+        rb_set(&mut b, bb_w);
+        rb_void(&mut b, bb_w, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(RT_WRONG)), Vec::new(), Vec::new(), Vec::new()));
+        rb_void(&mut b, bb_w, IrInst::Unreachable);
+        rb_set(&mut b, bb_go);
+        let st_at = rb_gep(&mut b, bb_go, true, f, 48i64); let c2 = rb_i64(&mut b, 2i64); rb_void(&mut b, bb_go, IrInst::Store(c2, st_at, 8));
+        let op_at = rb_gep(&mut b, bb_go, true, f, 56i64); rb_void(&mut b, bb_go, IrInst::Store(IrVal::Param(0), op_at, 8));
+        let py_at = rb_gep(&mut b, bb_go, true, f, 64i64); rb_void(&mut b, bb_go, IrInst::Store(IrVal::Param(1), py_at, 8));
+        let top = rb_v(&mut b, bb_go, IrInst::Load(IrTy::Ptr, t, 8, 0));
+        let h_at = rb_gep(&mut b, bb_go, true, f, 88i64); rb_void(&mut b, bb_go, IrInst::Store(top, h_at, 8));
+        let sp_at = rb_gep(&mut b, bb_go, true, f, 8i64); let bk_at = rb_gep(&mut b, bb_go, true, f, 16i64);
+        let back = rb_v(&mut b, bb_go, IrInst::Load(IrTy::Ptr, bk_at, 8, 0));
+        rb_void(&mut b, bb_go, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(RT_SWAP)), Vec::from_array([IrTy::Ptr, IrTy::Ptr]), Vec::from_array([sp_at, back]), Vec::new()));
+        let r_at = rb_gep(&mut b, bb_go, true, f, 72i64); let r = rb_v(&mut b, bb_go, IrInst::Load(IrTy::Ptr, r_at, 8, 0));
+        let gone = rb_v(&mut b, bb_go, IrInst::Cmp(ICMP_EQ, r, np));
+        rb_void(&mut b, bb_go, IrInst::CondBr(gone, bb_can, bb_res));
+        rb_set(&mut b, bb_can);
+        rb_void(&mut b, bb_can, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(RT_UNWIND_CANCEL)), Vec::new(), Vec::new(), Vec::new()));
+        rb_void(&mut b, bb_can, IrInst::Br(bb_res));
+        rb_set(&mut b, bb_res); rb_void(&mut b, bb_res, IrInst::Ret(r))
+    } else {
+        // RT_NEAR(ptr %top, i64 %op) -> {ptr, ptr}
+        b.n_params = 2;
+        let (bb_h, bb_arms, bb_arm, bb_look, bb_oth, bb_nxt, bb_fnd, bb_mis) = (rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b), rb_bb(&mut b));
+        let (np, c0, c1, c4, pois, zclo) = (rb_c(&mut b, IrConst::Null(IrTy::Ptr)), rb_i64(&mut b, 0i64), rb_i64(&mut b, 1i64), rb_i64(&mut b, 4i64), rb_c(&mut b, IrConst::Poison(IrTy::Clo)), rb_c(&mut b, IrConst::Null(IrTy::Clo)));
+        rb_void(&mut b, e, IrInst::Br(bb_h));
+        rb_set(&mut b, bb_h);
+        let h_phi_id = b.n_inst_vals; b.n_inst_vals = h_phi_id + 1; let h = IrVal::Inst(h_phi_id);
+        Vec::push(&mut b.blocks[bb_h], (h_phi_id, IrInst::Nop));
+        let none = rb_v(&mut b, bb_h, IrInst::Cmp(ICMP_EQ, h, np));
+        rb_void(&mut b, bb_h, IrInst::CondBr(none, bb_mis, bb_arms));
+        rb_set(&mut b, bb_arms);
+        let nat = rb_gep(&mut b, bb_arms, true, h, 8i64); let n = rb_v(&mut b, bb_arms, IrInst::Load(IrTy::I64, nat, 8, 0));
+        rb_void(&mut b, bb_arms, IrInst::Br(bb_arm));
+        rb_set(&mut b, bb_arm);
+        let i_phi_id = b.n_inst_vals; b.n_inst_vals = i_phi_id + 1; let iv = IrVal::Inst(i_phi_id);
+        Vec::push(&mut b.blocks[bb_arm], (i_phi_id, IrInst::Nop));
+        let more = rb_v(&mut b, bb_arm, IrInst::Cmp(ICMP_ULT, iv, n));
+        rb_void(&mut b, bb_arm, IrInst::CondBr(more, bb_look, bb_nxt));
+        rb_set(&mut b, bb_look);
+        let off = rb_v(&mut b, bb_look, IrInst::BinOp(BIN_SHL, 0, iv, c4));
+        let at0 = rb_gep(&mut b, bb_look, true, h, 32i64);
+        let atp = rb_v(&mut b, bb_look, IrInst::GepI8(true, at0, off));
+        let o = rb_v(&mut b, bb_look, IrInst::Load(IrTy::I64, atp, 8, 0));
+        let hit = rb_v(&mut b, bb_look, IrInst::Cmp(ICMP_EQ, o, IrVal::Param(1)));
+        rb_void(&mut b, bb_look, IrInst::CondBr(hit, bb_fnd, bb_oth));
+        rb_set(&mut b, bb_oth);
+        let i1 = rb_v(&mut b, bb_oth, IrInst::BinOp(BIN_ADD, 0, iv, c1));
+        rb_void(&mut b, bb_oth, IrInst::Br(bb_arm));
+        rb_set(&mut b, bb_nxt);
+        let prev = rb_v(&mut b, bb_nxt, IrInst::Load(IrTy::Ptr, h, 8, 0));
+        rb_void(&mut b, bb_nxt, IrInst::Br(bb_h));
+        rb_set(&mut b, bb_fnd);
+        let cat = rb_gep(&mut b, bb_fnd, true, atp, 8i64); let code = rb_v(&mut b, bb_fnd, IrInst::Load(IrTy::Ptr, cat, 8, 0));
+        let r0 = rb_v(&mut b, bb_fnd, IrInst::InsertVal(pois, h, 0));
+        let r1 = rb_v(&mut b, bb_fnd, IrInst::InsertVal(r0, code, 1));
+        rb_void(&mut b, bb_fnd, IrInst::Ret(r1));
+        rb_set(&mut b, bb_mis); rb_void(&mut b, bb_mis, IrInst::Ret(zclo));
+        b.blocks[bb_h][0] = (h_phi_id, IrInst::Phi(IrTy::Ptr, Vec::from_array([(IrVal::Param(0), e), (prev, bb_nxt)])));
+        b.blocks[bb_arm][0] = (i_phi_id, IrInst::Phi(IrTy::I64, Vec::from_array([(c0, bb_arms), (i1, bb_oth)])))
+    };
+    b
+}
+
+pub struct RtModMap {
+    pub g_vid: Vec<usize>,
+    pub fn_idx: Vec<usize>
+}
+
+pub fn add_rt_globals(m: &mut BcMod, used: &Vec<Bool>, mode: i64) -> Vec<usize> {
+    let mut g_vid: Vec<usize> = Vec::filled(3, BC_NONE);
+    let lk = if(mode == 0i64) { LINK_INTERNAL } else { LINK_EXTERNAL };
+    let is_ext = mode == 2i64;
+    when(used[RT_SCOPES]) {
+        let t64 = m.ty_i64;
+        let init = if(is_ext) { BC_NONE } else { add_mod_const(m, BcConst::Null(t64)) };
+        g_vid[RT_SCOPES] = add_global(m, BcGlobal { name: String::from("glo3_scopes"), val_ty: t64, is_const: false, init: init, linkage: lk, align: 8, tls: 4, unnamed_addr: false })
+    };
+    when(used[RT_HANDLERS]) {
+        let th = intern_ir_ty(m, IrTy::ArrI64(7));
+        let init = if(is_ext) { BC_NONE } else { add_mod_const(m, BcConst::Null(th)) };
+        g_vid[RT_HANDLERS] = add_global(m, BcGlobal { name: String::from("glo3_handlers"), val_ty: th, is_const: false, init: init, linkage: lk, align: 8, tls: 4, unnamed_addr: false })
+    };
+    when(used[RT_SCRATCH]) {
+        let ts = if(is_ext) { m.ty_i8 } else { intern_ir_ty(m, IrTy::Bytes(SCRATCH_BYTES)) };
+        let init = if(is_ext) { BC_NONE } else { add_mod_const(m, BcConst::Null(ts)) };
+        let slk = if(mode == 0i64) { LINK_PRIVATE } else { LINK_EXTERNAL };
+        g_vid[RT_SCRATCH] = add_global(m, BcGlobal { name: String::from("glo3_scratch"), val_ty: ts, is_const: false, init: init, linkage: slk, align: if(is_ext) { 0 } else { 16 }, tls: 4, unnamed_addr: false })
+    };
+    g_vid
+}
+
+pub fn add_rt_fns(m: &mut BcMod, used: &Vec<Bool>, defined_exp: &HashMap<String, Bool>, mode: i64) -> Vec<usize> {
+    let mut fn_idx: Vec<usize> = Vec::filled(RT_COUNT, BC_NONE);
+    for_range(3, RT_COUNT) { id =>
+        when(used[id]) {
+            let is_helper = id >= RT_HANDLERS_AT and { id <= RT_NEAR };
+            let skip_hat = id == RT_HANDLERS_AT and { mode == 2i64 };
+            let nm = rt_name(id);
+            let skip_exp = not(is_helper) and { HashMap::contains_key(defined_exp, &nm) };
+            when(not(skip_hat) and { not(skip_exp) }) {
+                let (fty, rty, np, cc, aid) = rt_sig(m, id);
+                let lk = if(id == RT_HANDLERS_AT) { if(mode == 0i64) { LINK_INTERNAL } else { LINK_EXTERNAL } }
+                    else if(is_helper) { LINK_INTERNAL } else { LINK_EXTERNAL };
+                fn_idx[id] = add_fn(m, BcFn {
+                    name: nm, fn_ty: fty, ret_ty: rty, n_params: np, cc: cc,
+                    is_proto: not(is_helper), linkage: lk, attr_id: aid, prefix_const: BC_NONE,
+                    n_blocks: 0, consts: Vec::new(), insts: Vec::new(), comment: String::new()
+                })
+            }
+        }
+    };
+    fn_idx
+}
+
+pub fn fill_rt_bodies(m: &mut BcMod, g_vid: &Vec<usize>, fn_idx: &Vec<usize>, n_globals: usize, n_mod_vals: usize) {
+    let vid_of = fn(id: usize) -> usize { if(id < 3) { g_vid[id] } else { n_globals + fn_idx[id] } };
+    for_range(RT_HANDLERS_AT, RT_NEAR + 1) { id =>
+        let fi = fn_idx[id];
+        when(fi != BC_NONE) {
+            let body = build_rt_helper(id);
+            let n_gv_fn = n_globals + m.fns.len();
+            let (nb, lc, insts) = lower_body_to_bc(m, &body, n_globals, n_gv_fn, n_mod_vals, 0, 0) { sym =>
+                match(sym) { IrSym::Rt(rid) => vid_of(rid), _ => 0 }
+            };
+            m.fns[fi].n_blocks = nb; m.fns[fi].consts = lc; m.fns[fi].insts = insts
+        }
+    }
 }

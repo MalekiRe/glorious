@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::host::{Console, FileRead, FileWrite, FileList, Process, ProcessEnvironment, Clock,
     eprintln, write_file, file_kind, env, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core, emit_ir_shards};
+use crate::stage2::compile::{Compiled, compile_core, emit_bc_shards};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -22,7 +22,7 @@ fn hex_i64(v: i64) -> String {
     match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0000000000000000") }
 }
 
-fn hash_shard(opt: &str, ir: &str) -> String {
+fn hash_shard(opt: &str, ir: &Vec<u8>) -> String {
     let mut h1 = 1469598103934665603i64;
     let mut h2 = 3735928559i64;
     let ob = opt.as_bytes();
@@ -33,20 +33,19 @@ fn hash_shard(opt: &str, ir: &str) -> String {
     };
     h1 = int_wrapping_mul(int_xor(h1, 255i64), 1099511628211i64);
     h2 = int_wrapping_mul(int_xor(h2, 255i64), 6364136223846793005i64);
-    let ib = ir.as_bytes();
-    for_n(ib.len()) { i =>
-        let b = int(ib[i]);
+    for_n(ir.len()) { i =>
+        let b = int(ir[i]);
         h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
         h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
     };
     hex_i64(h1) + hex_i64(h2).as_str()
 }
 
-fn hash_shards_par(opt: &str, shards: &Vec<String>, lo: usize, hi: usize) -> Vec<String> {
+fn hash_shards_par(opt: &str, shards: &Vec<Vec<u8>>, lo: usize, hi: usize) -> Vec<String> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
         let mut v: Vec<String> = Vec::with_capacity(1);
-        Vec::push(&mut v, hash_shard(opt, shards[lo].as_str()));
+        Vec::push(&mut v, hash_shard(opt, &shards[lo]));
         v
     } else {
         let mid = lo + (hi - lo) / 2;
@@ -115,7 +114,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards
     };
-    let mut shards = match(emit_ir_shards(compiled, n_shards, false, false)) {
+    let mut shards = match(emit_bc_shards(compiled, n_shards, false, false)) {
         Ok(v) => v,
         Err(why) => @link_compiled(Err(why))
     };
@@ -129,18 +128,18 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         Ok(Some(v)) => v.as_str() == "thin" or { v.as_str() == "1" },
         _ => false
     };
-    let cache_tag = if(use_thin_lto) { clone(&opt_flag) + "+thinlto" } else { clone(&opt_flag) };
+    let cache_tag = if(use_thin_lto) { String::from("bc:") + opt_flag.as_str() + "+thinlto" } else { String::from("bc:") + opt_flag.as_str() };
     let mut cache_hits: usize = 0;
     let total_shards = shards.len();
     let links = &compiled.links;
     if(total_shards <= 1) {
-        let ir = if(total_shards == 1) { replace(&mut shards[0], String::new()) } else { String::new() };
-        let ll = String::from(target) + ".ll";
-        match(write_file(clone(&ll), String::into_bytes(ir))) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .ll"))) };
+        let bc = if(total_shards == 1) { replace(&mut shards[0], Vec::new()) } else { Vec::new() };
+        let bc_path = String::from(target) + ".bc";
+        match(write_file(clone(&bc_path), bc)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write .bc"))) };
         let mut cc: Vec<String> = Vec::new();
         Vec::push(&mut cc, clone(&opt_flag));
         Vec::push(&mut cc, String::from("-Wno-override-module"));
-        Vec::push(&mut cc, ll);
+        Vec::push(&mut cc, bc_path);
         Vec::push(&mut cc, clone(&rt));
         Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
@@ -177,7 +176,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_list: Vec<(usize, String)> = Vec::new();
         for_n(total_shards) { si =>
-            let ir = replace(&mut shards[si], String::new());
+            let bc = replace(&mut shards[si], Vec::new());
             let h = clone(&hashes[si]);
             let obj_path = clone(&cache_root) + "/" + h.as_str() + ".o";
             let hit = match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false };
@@ -185,9 +184,9 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
                 cache_hits = cache_hits + 1
             } else when(not(HashMap::contains_key(&miss_seen, &h))) {
                 HashMap::insert(&mut miss_seen, clone(&h), true);
-                let sz = ir.len();
-                let ll_path = clone(&cache_root) + "/" + h.as_str() + ".ll";
-                match(write_file(ll_path, String::into_bytes(ir))) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write shard .ll"))) };
+                let sz = bc.len();
+                let bc_path = clone(&cache_root) + "/" + h.as_str() + ".bc";
+                match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled(Err(String::from("glorious-build: cannot write shard .bc"))) };
                 let mut at = miss_list.len();
                 while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
                 match(Vec::insert(&mut miss_list, at, (sz, h))) { Ok(_) => (), Err(_) => () }
@@ -201,7 +200,7 @@ pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Resu
             let lto_c = if(use_thin_lto) { " -flto=thin" } else { "" };
             let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_root.as_str()
                 + "\"; clang -c " + opt_flag.as_str() + lto_c
-                + " -Wno-override-module \"$d/$h.ll\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.ll\"";
+                + " -Wno-override-module \"$d/$h.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.bc\"";
             let mut x_args: Vec<String> = Vec::new();
             Vec::push(&mut x_args, String::from("-P"));
             Vec::push(&mut x_args, jobs.to_string());

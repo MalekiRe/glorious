@@ -18,7 +18,7 @@ use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, new_program};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::{module_shards_opts};
+use crate::stage2::native::{module_shards_opts, module_bc_shards_opts};
 use crate::stage2::cgen::{emit_c_module};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
@@ -116,6 +116,7 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
 
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
 pub fn emit_ir_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<String>, String> { module_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
+pub fn emit_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 
 pub struct CliOpts {
