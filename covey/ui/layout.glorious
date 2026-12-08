@@ -1,0 +1,1773 @@
+// Clay Flexbox Layout Engine in Glorious — zero-alloc-when-warm flat arena,
+// linear `Use<[1, 1]>` `OpenElem` typestate handle for balanced open/close,
+// and algebraic effect `TextMeasure` (zero boxed trait objects!).
+
+use std::vec::{Vec};
+use std::text::{String};
+
+pub const CLAY_EPSILON: f32 = 0.01f32;
+pub const CLAY_MAX: f32 = 340282346638528859811704183484516925440.0f32;
+pub const NONE_ELEM: usize = 18446744073709551615usize;
+
+fn fmax(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
+fn fmin(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
+fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+fn float_eq(a: f32, b: f32) -> Bool {
+    let d = a - b;
+    d < CLAY_EPSILON and { d > 0.0f32 - CLAY_EPSILON }
+}
+
+// ---------------------------------------------------------------- Geometry
+
+pub struct Size { pub width: f32, pub height: f32 }
+impl Use<[0, *]> for Size {}
+impl Eq for Size {
+    fn ==(a: Size, b: Size) -> Bool { a.width == b.width and { a.height == b.height } }
+}
+impl Size {
+    pub fn new(width: f32, height: f32) -> Size { Size { width: width, height: height } }
+    pub fn zero() -> Size { Size { width: 0.0f32, height: 0.0f32 } }
+    pub fn get(s: Size, is_x: Bool) -> f32 { if(is_x) { s.width } else { s.height } }
+    pub fn set(s: &mut Size, is_x: Bool, val: f32) {
+        if(is_x) { s.width = val } else { s.height = val }
+    }
+}
+
+pub struct Vec2 { pub x: f32, pub y: f32 }
+impl Use<[0, *]> for Vec2 {}
+impl Eq for Vec2 {
+    fn ==(a: Vec2, b: Vec2) -> Bool { a.x == b.x and { a.y == b.y } }
+}
+impl Vec2 {
+    pub fn new(x: f32, y: f32) -> Vec2 { Vec2 { x: x, y: y } }
+    pub fn zero() -> Vec2 { Vec2 { x: 0.0f32, y: 0.0f32 } }
+}
+
+pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+impl Use<[0, *]> for Rect {}
+impl Eq for Rect {
+    fn ==(a: Rect, b: Rect) -> Bool {
+        a.x == b.x and { a.y == b.y } and { a.width == b.width } and { a.height == b.height }
+    }
+}
+impl Rect {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect { x: x, y: y, width: width, height: height }
+    }
+    pub fn zero() -> Rect { Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 } }
+    pub fn is_empty(r: Rect) -> Bool { r.width <= 0.0f32 or { r.height <= 0.0f32 } }
+    pub fn contains(r: Rect, pt: Vec2) -> Bool {
+        pt.x >= r.x and { pt.x <= r.x + r.width } and { pt.y >= r.y } and { pt.y <= r.y + r.height }
+    }
+    pub fn intersect(a: Rect, b: Rect) -> Rect {
+        let x = fmax(a.x, b.x);
+        let y = fmax(a.y, b.y);
+        let r = fmin(a.x + a.width, b.x + b.width);
+        let bot = fmin(a.y + a.height, b.y + b.height);
+        Rect::new(x, y, fmax(r - x, 0.0f32), fmax(bot - y, 0.0f32))
+    }
+    pub fn union(a: Rect, b: Rect) -> Rect {
+        if(Rect::is_empty(a)) { b }
+        else {
+            if(Rect::is_empty(b)) { a }
+            else {
+                let x = fmin(a.x, b.x);
+                let y = fmin(a.y, b.y);
+                let r = fmax(a.x + a.width, b.x + b.width);
+                let bot = fmax(a.y + a.height, b.y + b.height);
+                Rect::new(x, y, r - x, bot - y)
+            }
+        }
+    }
+}
+
+pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+impl Use<[0, *]> for Color {}
+impl Eq for Color {
+    fn ==(x: Color, y: Color) -> Bool {
+        x.r == y.r and { x.g == y.g } and { x.b == y.b } and { x.a == y.a }
+    }
+}
+impl Color {
+    pub fn rgb(r: u8, g: u8, b: u8) -> Color { Color { r: r, g: g, b: b, a: 255u8 } }
+    pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color { Color { r: r, g: g, b: b, a: a } }
+    pub fn transparent() -> Color { Color { r: 0u8, g: 0u8, b: 0u8, a: 0u8 } }
+    pub fn black() -> Color { Color { r: 0u8, g: 0u8, b: 0u8, a: 255u8 } }
+    pub fn white() -> Color { Color { r: 255u8, g: 255u8, b: 255u8, a: 255u8 } }
+}
+
+pub struct CornerRadius {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_left: f32,
+    pub bottom_right: f32
+}
+impl Use<[0, *]> for CornerRadius {}
+impl Eq for CornerRadius {
+    fn ==(a: CornerRadius, b: CornerRadius) -> Bool {
+        a.top_left == b.top_left and { a.top_right == b.top_right }
+            and { a.bottom_left == b.bottom_left } and { a.bottom_right == b.bottom_right }
+    }
+}
+impl CornerRadius {
+    pub fn zero() -> CornerRadius {
+        CornerRadius { top_left: 0.0f32, top_right: 0.0f32, bottom_left: 0.0f32, bottom_right: 0.0f32 }
+    }
+    pub fn all(r: f32) -> CornerRadius {
+        CornerRadius { top_left: r, top_right: r, bottom_left: r, bottom_right: r }
+    }
+}
+
+pub struct BorderWidth {
+    pub left: u16,
+    pub right: u16,
+    pub top: u16,
+    pub bottom: u16,
+    pub between: u16
+}
+impl Use<[0, *]> for BorderWidth {}
+impl Eq for BorderWidth {
+    fn ==(a: BorderWidth, b: BorderWidth) -> Bool {
+        a.left == b.left and { a.right == b.right } and { a.top == b.top }
+            and { a.bottom == b.bottom } and { a.between == b.between }
+    }
+}
+impl BorderWidth {
+    pub fn zero() -> BorderWidth { BorderWidth { left: 0u16, right: 0u16, top: 0u16, bottom: 0u16, between: 0u16 } }
+    pub fn all(w: u16) -> BorderWidth { BorderWidth { left: w, right: w, top: w, bottom: w, between: 0u16 } }
+}
+
+// ---------------------------------------------------------------- Layout Config
+
+pub enum SizingKind { Fit, Grow, Percent, Fixed }
+impl Use<[0, *]> for SizingKind {}
+impl Eq for SizingKind {
+    fn ==(a: SizingKind, b: SizingKind) -> Bool { sizing_rank(a) == sizing_rank(b) }
+}
+fn sizing_rank(k: SizingKind) -> i64 {
+    match(k) { SizingKind::Fit => 0, SizingKind::Grow => 1, SizingKind::Percent => 2, SizingKind::Fixed => 3 }
+}
+
+pub struct SizingAxis {
+    pub kind: SizingKind,
+    pub min: f32,
+    pub max: f32
+}
+impl Use<[0, *]> for SizingAxis {}
+impl Eq for SizingAxis {
+    fn ==(a: SizingAxis, b: SizingAxis) -> Bool {
+        a.kind == b.kind and { a.min == b.min } and { a.max == b.max }
+    }
+}
+impl SizingAxis {
+    pub fn fit(min_v: f32, max_v: f32) -> SizingAxis {
+        SizingAxis { kind: SizingKind::Fit, min: min_v, max: max_v }
+    }
+    pub fn grow(min_v: f32, max_v: f32) -> SizingAxis {
+        SizingAxis { kind: SizingKind::Grow, min: min_v, max: max_v }
+    }
+    pub fn fixed(px: f32) -> SizingAxis {
+        SizingAxis { kind: SizingKind::Fixed, min: px, max: px }
+    }
+    pub fn percent(frac: f32) -> SizingAxis {
+        SizingAxis { kind: SizingKind::Percent, min: frac, max: 0.0f32 }
+    }
+    pub fn fit_auto() -> SizingAxis { SizingAxis::fit(0.0f32, 0.0f32) }
+    pub fn grow_auto() -> SizingAxis { SizingAxis::grow(0.0f32, 0.0f32) }
+    pub fn share(s: SizingAxis) -> f32 { s.min }
+}
+
+pub struct Padding {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32
+}
+impl Use<[0, *]> for Padding {}
+impl Eq for Padding {
+    fn ==(a: Padding, b: Padding) -> Bool {
+        a.left == b.left and { a.right == b.right } and { a.top == b.top } and { a.bottom == b.bottom }
+    }
+}
+impl Padding {
+    pub fn zero() -> Padding { Padding { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 } }
+    pub fn all(p: f32) -> Padding { Padding { left: p, right: p, top: p, bottom: p } }
+    pub fn xy(x: f32, y: f32) -> Padding { Padding { left: x, right: x, top: y, bottom: y } }
+    pub fn ltrb(l: f32, t: f32, r: f32, b: f32) -> Padding { Padding { left: l, right: r, top: t, bottom: b } }
+    pub fn along(p: Padding, is_x: Bool) -> f32 {
+        if(is_x) { p.left + p.right } else { p.top + p.bottom }
+    }
+}
+
+pub enum Direction { LeftToRight, TopToBottom }
+impl Use<[0, *]> for Direction {}
+impl Eq for Direction {
+    fn ==(a: Direction, b: Direction) -> Bool {
+        match((a, b)) {
+            (Direction::LeftToRight, Direction::LeftToRight) => true,
+            (Direction::TopToBottom, Direction::TopToBottom) => true,
+            _ => false
+        }
+    }
+}
+
+pub enum AlignX { Left, Center, Right }
+impl Use<[0, *]> for AlignX {}
+impl Eq for AlignX {
+    fn ==(a: AlignX, b: AlignX) -> Bool { alignx_rank(a) == alignx_rank(b) }
+}
+fn alignx_rank(a: AlignX) -> i64 { match(a) { AlignX::Left => 0, AlignX::Center => 1, AlignX::Right => 2 } }
+
+pub enum AlignY { Top, Center, Bottom }
+impl Use<[0, *]> for AlignY {}
+impl Eq for AlignY {
+    fn ==(a: AlignY, b: AlignY) -> Bool { aligny_rank(a) == aligny_rank(b) }
+}
+fn aligny_rank(a: AlignY) -> i64 { match(a) { AlignY::Top => 0, AlignY::Center => 1, AlignY::Bottom => 2 } }
+
+pub enum AttachPoint {
+    LeftTop, LeftCenter, LeftBottom,
+    CenterTop, CenterCenter, CenterBottom,
+    RightTop, RightCenter, RightBottom
+}
+impl Use<[0, *]> for AttachPoint {}
+impl Eq for AttachPoint {
+    fn ==(a: AttachPoint, b: AttachPoint) -> Bool { attach_pt_rank(a) == attach_pt_rank(b) }
+}
+fn attach_pt_rank(p: AttachPoint) -> i64 {
+    match(p) {
+        AttachPoint::LeftTop => 0, AttachPoint::LeftCenter => 1, AttachPoint::LeftBottom => 2,
+        AttachPoint::CenterTop => 3, AttachPoint::CenterCenter => 4, AttachPoint::CenterBottom => 5,
+        AttachPoint::RightTop => 6, AttachPoint::RightCenter => 7, AttachPoint::RightBottom => 8
+    }
+}
+fn attach_x(p: AttachPoint) -> i64 {
+    match(p) {
+        AttachPoint::LeftTop => 0, AttachPoint::LeftCenter => 0, AttachPoint::LeftBottom => 0,
+        AttachPoint::CenterTop => 1, AttachPoint::CenterCenter => 1, AttachPoint::CenterBottom => 1,
+        _ => 2
+    }
+}
+fn attach_y(p: AttachPoint) -> i64 {
+    match(p) {
+        AttachPoint::LeftTop => 0, AttachPoint::CenterTop => 0, AttachPoint::RightTop => 0,
+        AttachPoint::LeftCenter => 1, AttachPoint::CenterCenter => 1, AttachPoint::RightCenter => 1,
+        _ => 2
+    }
+}
+
+pub enum AttachTo { None, Parent, Element(usize), Root }
+impl Use<[0, *]> for AttachTo {}
+impl Eq for AttachTo {
+    fn ==(a: AttachTo, b: AttachTo) -> Bool {
+        match((a, b)) {
+            (AttachTo::None, AttachTo::None) => true,
+            (AttachTo::Parent, AttachTo::Parent) => true,
+            (AttachTo::Root, AttachTo::Root) => true,
+            (AttachTo::Element(x), AttachTo::Element(y)) => x == y,
+            _ => false
+        }
+    }
+}
+
+pub enum PointerCapture { Capture, Passthrough }
+impl Use<[0, *]> for PointerCapture {}
+impl Eq for PointerCapture {
+    fn ==(a: PointerCapture, b: PointerCapture) -> Bool {
+        match((a, b)) {
+            (PointerCapture::Capture, PointerCapture::Capture) => true,
+            (PointerCapture::Passthrough, PointerCapture::Passthrough) => true,
+            _ => false
+        }
+    }
+}
+
+pub struct Floating {
+    pub attach_to: AttachTo,
+    pub elem_anchor: AttachPoint,
+    pub parent_anchor: AttachPoint,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub expand_w: f32,
+    pub expand_h: f32,
+    pub z_index: i32,
+    pub pointer_capture: PointerCapture,
+    pub clip_to_parent: Bool
+}
+impl Use<[0, *]> for Floating {}
+impl Eq for Floating {
+    fn ==(a: Floating, b: Floating) -> Bool {
+        a.attach_to == b.attach_to and { a.elem_anchor == b.elem_anchor }
+            and { a.parent_anchor == b.parent_anchor }
+            and { a.offset_x == b.offset_x } and { a.offset_y == b.offset_y }
+            and { a.expand_w == b.expand_w } and { a.expand_h == b.expand_h }
+            and { a.z_index == b.z_index } and { a.pointer_capture == b.pointer_capture }
+            and { a.clip_to_parent == b.clip_to_parent }
+    }
+}
+impl Floating {
+    pub fn none() -> Floating {
+        Floating {
+            attach_to: AttachTo::None,
+            elem_anchor: AttachPoint::LeftTop,
+            parent_anchor: AttachPoint::LeftTop,
+            offset_x: 0.0f32, offset_y: 0.0f32,
+            expand_w: 0.0f32, expand_h: 0.0f32,
+            z_index: 0i32,
+            pointer_capture: PointerCapture::Capture,
+            clip_to_parent: false
+        }
+    }
+    pub fn is_active(f: Floating) -> Bool {
+        match(f.attach_to) { AttachTo::None => false, _ => true }
+    }
+}
+
+pub struct Clip {
+    pub clip_x: Bool,
+    pub clip_y: Bool,
+    pub scroll_x: f32,
+    pub scroll_y: f32
+}
+impl Use<[0, *]> for Clip {}
+impl Eq for Clip {
+    fn ==(a: Clip, b: Clip) -> Bool {
+        a.clip_x == b.clip_x and { a.clip_y == b.clip_y }
+            and { a.scroll_x == b.scroll_x } and { a.scroll_y == b.scroll_y }
+    }
+}
+impl Clip {
+    pub fn none() -> Clip { Clip { clip_x: false, clip_y: false, scroll_x: 0.0f32, scroll_y: 0.0f32 } }
+    pub fn any(c: Clip) -> Bool { c.clip_x or { c.clip_y } }
+}
+
+pub struct ElemConfig {
+    pub width: SizingAxis,
+    pub height: SizingAxis,
+    pub direction: Direction,
+    pub padding: Padding,
+    pub gap: f32,
+    pub align_x: AlignX,
+    pub align_y: AlignY,
+    pub floating: Floating,
+    pub clip: Clip,
+    pub aspect_ratio: f32,
+    pub has_bg: Bool,
+    pub bg: Color,
+    pub corner_radius: CornerRadius,
+    pub has_border: Bool,
+    pub border_color: Color,
+    pub border_width: BorderWidth,
+    pub has_overlay: Bool,
+    pub overlay: Color,
+    pub entity_id: usize
+}
+impl Use<[0, *]> for ElemConfig {}
+impl ElemConfig {
+    pub fn row() -> ElemConfig {
+        ElemConfig {
+            width: SizingAxis::fit_auto(),
+            height: SizingAxis::fit_auto(),
+            direction: Direction::LeftToRight,
+            padding: Padding::zero(),
+            gap: 0.0f32,
+            align_x: AlignX::Left,
+            align_y: AlignY::Top,
+            floating: Floating::none(),
+            clip: Clip::none(),
+            aspect_ratio: 0.0f32,
+            has_bg: false,
+            bg: Color::transparent(),
+            corner_radius: CornerRadius::zero(),
+            has_border: false,
+            border_color: Color::transparent(),
+            border_width: BorderWidth::zero(),
+            has_overlay: false,
+            overlay: Color::transparent(),
+            entity_id: 0
+        }
+    }
+    pub fn column() -> ElemConfig {
+        let mut c = ElemConfig::row();
+        c.direction = Direction::TopToBottom;
+        c
+    }
+    pub fn with_width(c: ElemConfig, w: SizingAxis) -> ElemConfig { let mut r = c; r.width = w; r }
+    pub fn with_height(c: ElemConfig, h: SizingAxis) -> ElemConfig { let mut r = c; r.height = h; r }
+    pub fn with_padding(c: ElemConfig, p: Padding) -> ElemConfig { let mut r = c; r.padding = p; r }
+    pub fn with_gap(c: ElemConfig, g: f32) -> ElemConfig { let mut r = c; r.gap = g; r }
+    pub fn with_align(c: ElemConfig, ax: AlignX, ay: AlignY) -> ElemConfig {
+        let mut r = c; r.align_x = ax; r.align_y = ay; r
+    }
+    pub fn with_bg(c: ElemConfig, col: Color, rad: CornerRadius) -> ElemConfig {
+        let mut r = c; r.has_bg = true; r.bg = col; r.corner_radius = rad; r
+    }
+    pub fn with_border(c: ElemConfig, col: Color, w: BorderWidth, rad: CornerRadius) -> ElemConfig {
+        let mut r = c; r.has_border = true; r.border_color = col; r.border_width = w; r.corner_radius = rad; r
+    }
+    pub fn with_overlay(c: ElemConfig, col: Color) -> ElemConfig {
+        let mut r = c; r.has_overlay = true; r.overlay = col; r
+    }
+    pub fn with_floating(c: ElemConfig, f: Floating) -> ElemConfig {
+        let mut r = c; r.floating = f; r
+    }
+    pub fn with_clip(c: ElemConfig, cl: Clip) -> ElemConfig {
+        let mut r = c; r.clip = cl; r
+    }
+    pub fn with_aspect(c: ElemConfig, ratio: f32) -> ElemConfig {
+        let mut r = c; r.aspect_ratio = ratio; r
+    }
+    pub fn with_entity(c: ElemConfig, id: usize) -> ElemConfig {
+        let mut r = c; r.entity_id = id; r
+    }
+}
+
+// ---------------------------------------------------------------- Text Config & Effect
+
+pub enum WrapMode { Words, Newlines, None }
+impl Use<[0, *]> for WrapMode {}
+impl Eq for WrapMode {
+    fn ==(a: WrapMode, b: WrapMode) -> Bool {
+        match((a, b)) {
+            (WrapMode::Words, WrapMode::Words) => true,
+            (WrapMode::Newlines, WrapMode::Newlines) => true,
+            (WrapMode::None, WrapMode::None) => true,
+            _ => false
+        }
+    }
+}
+
+pub enum TextAlign { Left, Center, Right }
+impl Use<[0, *]> for TextAlign {}
+impl Eq for TextAlign {
+    fn ==(a: TextAlign, b: TextAlign) -> Bool {
+        match((a, b)) {
+            (TextAlign::Left, TextAlign::Left) => true,
+            (TextAlign::Center, TextAlign::Center) => true,
+            (TextAlign::Right, TextAlign::Right) => true,
+            _ => false
+        }
+    }
+}
+
+pub struct TextConfig {
+    pub font_id: u16,
+    pub font_size: f32,
+    pub letter_spacing: f32,
+    pub line_height: f32,
+    pub wrap: WrapMode,
+    pub align: TextAlign,
+    pub color: Color,
+    pub entity_id: usize
+}
+impl Use<[0, *]> for TextConfig {}
+impl TextConfig {
+    pub fn new(font_size: f32, color: Color) -> TextConfig {
+        TextConfig {
+            font_id: 0u16,
+            font_size: font_size,
+            letter_spacing: 0.0f32,
+            line_height: 0.0f32,
+            wrap: WrapMode::Words,
+            align: TextAlign::Left,
+            color: color,
+            entity_id: 0
+        }
+    }
+}
+
+pub struct WrappedLine {
+    pub start: usize,
+    pub len: usize,
+    pub width: f32,
+    pub height: f32
+}
+impl Use<[0, *]> for WrappedLine {}
+
+// Algebraic effect for text measurement — ZERO boxed trait objects!
+// `text_id` encodes `(byte_start << 32) | byte_len` into the LayoutArena's
+// text buffer (or `0` with high bit for a single space), so any handler can
+// measure slices directly without allocation!
+pub effect TextMeasure {
+    [1, 1] measure_text(usize, f32, f32) -> (f32, f32)
+}
+
+pub fn pack_text_id(start: usize, length: usize) -> usize {
+    start * 4294967296usize + (length % 4294967296usize)
+}
+pub fn unpack_text_start(text_id: usize) -> usize { text_id / 4294967296usize }
+pub fn unpack_text_len(text_id: usize) -> usize { text_id % 4294967296usize }
+
+// Deterministic monospace measurement handler: 0.5 * font_size per byte, 1.25 * font_size line height.
+pub fn monospace_measure(text_id: usize, font_size: f32, _max_w: f32) -> (f32, f32) {
+    let n = unpack_text_len(text_id);
+    ((n as f32) * (font_size * 0.5f32), font_size * 1.25f32)
+}
+
+// ---------------------------------------------------------------- Render Commands
+
+pub enum RenderCmdKind {
+    Rect { color: Color, radius: CornerRadius },
+    Border { color: Color, width: BorderWidth, radius: CornerRadius },
+    Text { elem_idx: usize, line: WrappedLine, color: Color, font_id: u16, font_size: f32, letter_spacing: f32 },
+    ScissorStart,
+    ScissorEnd,
+    Overlay { color: Color }
+}
+impl Use<[0, *]> for RenderCmdKind {}
+impl Eq for RenderCmdKind {
+    fn ==(a: RenderCmdKind, b: RenderCmdKind) -> Bool {
+        match((a, b)) {
+            (RenderCmdKind::Rect { color: c1, radius: r1 }, RenderCmdKind::Rect { color: c2, radius: r2 }) =>
+                c1 == c2 and { r1 == r2 },
+            (RenderCmdKind::Border { color: c1, width: w1, radius: r1 }, RenderCmdKind::Border { color: c2, width: w2, radius: r2 }) =>
+                c1 == c2 and { w1 == w2 } and { r1 == r2 },
+            (RenderCmdKind::Text { elem_idx: e1, line: l1, color: c1, font_id: f1, font_size: s1, letter_spacing: ls1 },
+             RenderCmdKind::Text { elem_idx: e2, line: l2, color: c2, font_id: f2, font_size: s2, letter_spacing: ls2 }) =>
+                e1 == e2 and { l1.start == l2.start } and { l1.len == l2.len }
+                    and { c1 == c2 } and { f1 == f2 } and { s1 == s2 } and { ls1 == ls2 },
+            (RenderCmdKind::ScissorStart, RenderCmdKind::ScissorStart) => true,
+            (RenderCmdKind::ScissorEnd, RenderCmdKind::ScissorEnd) => true,
+            (RenderCmdKind::Overlay { color: c1 }, RenderCmdKind::Overlay { color: c2 }) => c1 == c2,
+            _ => false
+        }
+    }
+}
+
+pub struct RenderCmd {
+    pub entity_id: usize,
+    pub elem_idx: usize,
+    pub rect: Rect,
+    pub clip: Rect,
+    pub z_index: i32,
+    pub kind: RenderCmdKind
+}
+impl Use<[0, *]> for RenderCmd {}
+impl Eq for RenderCmd {
+    fn ==(a: RenderCmd, b: RenderCmd) -> Bool {
+        a.entity_id == b.entity_id and { a.elem_idx == b.elem_idx }
+            and { a.rect == b.rect } and { a.clip == b.clip }
+            and { a.z_index == b.z_index } and { a.kind == b.kind }
+    }
+}
+
+// ---------------------------------------------------------------- Linear OpenElem Typestate
+
+// Linear `Use<[1, 1]>` handle: MUST be consumed by `close_elem(arena, handle)`.
+// Forgetting to close or closing twice is a COMPILE-TIME error!
+pub struct OpenElem { idx: usize }
+impl Use<[1, 1]> for OpenElem {}
+impl OpenElem {
+    pub fn index(h: &OpenElem) -> usize { h.idx }
+}
+
+// ---------------------------------------------------------------- Internal Arena Elements
+
+struct MeasuredWord {
+    start: usize,
+    len: usize,
+    width: f32
+}
+impl Use<[0, *]> for MeasuredWord {}
+
+struct LayoutElem {
+    config: ElemConfig,
+    sizing_x: SizingAxis,
+    sizing_y: SizingAxis,
+    is_text: Bool,
+    text: TextConfig,
+    text_start: usize,
+    text_len: usize,
+    words_start: usize,
+    words_len: usize,
+    contains_newlines: Bool,
+    preferred: Size,
+    lines_start: usize,
+    lines_len: usize,
+    children_start: usize,
+    children_len: usize,
+    dimensions: Size,
+    min_dimensions: Size,
+    attached: usize
+}
+impl Use<[0, *]> for LayoutElem {}
+
+impl LayoutElem {
+    fn new_container(cfg: ElemConfig) -> LayoutElem {
+        LayoutElem {
+            config: cfg,
+            sizing_x: cfg.width,
+            sizing_y: cfg.height,
+            is_text: false,
+            text: TextConfig::new(16.0f32, Color::black()),
+            text_start: 0, text_len: 0,
+            words_start: 0, words_len: 0,
+            contains_newlines: false,
+            preferred: Size::zero(),
+            lines_start: 0, lines_len: 0,
+            children_start: 0, children_len: 0,
+            dimensions: Size::zero(),
+            min_dimensions: Size::zero(),
+            attached: NONE_ELEM
+        }
+    }
+    fn sizing(e: LayoutElem, is_x: Bool) -> SizingAxis {
+        if(e.is_text) { SizingAxis::fit_auto() }
+        else { if(is_x) { e.sizing_x } else { e.sizing_y } }
+    }
+    fn is_floating(e: LayoutElem) -> Bool {
+        not(e.is_text) and { Floating::is_active(e.config.floating) }
+    }
+    fn clips(e: LayoutElem, is_x: Bool) -> Bool {
+        if(is_x) { e.config.clip.clip_x } else { e.config.clip.clip_y }
+    }
+}
+
+struct RootEntry { elem: usize, z: i32, order: usize }
+impl Use<[0, *]> for RootEntry {}
+
+struct PosWalk {
+    elem: usize,
+    pos_x: f32,
+    pos_y: f32,
+    next_x: f32,
+    next_y: f32,
+    visited: Bool
+}
+impl Use<[0, *]> for PosWalk {}
+
+struct PaintStep {
+    elem: usize,
+    leaving: Bool
+}
+impl Use<[0, *]> for PaintStep {}
+
+// ---------------------------------------------------------------- LayoutArena
+
+pub struct LayoutArena {
+    elems: Vec<LayoutElem>,
+    children: Vec<usize>,
+    roots: Vec<RootEntry>,
+    paint_roots: Vec<RootEntry>,
+    text_buf: Vec<u8>,
+    words: Vec<MeasuredWord>,
+    lines: Vec<WrappedLine>,
+    boxes: Vec<Rect>,
+    subtree_bounds: Vec<Rect>,
+    content_sizes: Vec<Size>,
+    // Declaration stacks
+    open_stack: Vec<usize>,
+    pending: Vec<usize>,
+    // Layout scratch (reused across frames, zero alloc when warm!)
+    bfs: Vec<usize>,
+    resizable: Vec<usize>,
+    text_elems: Vec<usize>,
+    aspect_elems: Vec<usize>,
+    walk: Vec<PosWalk>,
+    paint_walk: Vec<PaintStep>,
+    clip_stack: Vec<Rect>,
+    elem_clips: Vec<Rect>,
+    cmds: Vec<RenderCmd>,
+    stalls: u64
+}
+
+impl LayoutArena {
+    pub fn new() -> LayoutArena {
+        LayoutArena {
+            elems: Vec::new(),
+            children: Vec::new(),
+            roots: Vec::new(),
+            paint_roots: Vec::new(),
+            text_buf: Vec::new(),
+            words: Vec::new(),
+            lines: Vec::new(),
+            boxes: Vec::new(),
+            subtree_bounds: Vec::new(),
+            content_sizes: Vec::new(),
+            open_stack: Vec::new(),
+            pending: Vec::new(),
+            bfs: Vec::new(),
+            resizable: Vec::new(),
+            text_elems: Vec::new(),
+            aspect_elems: Vec::new(),
+            walk: Vec::new(),
+            paint_walk: Vec::new(),
+            clip_stack: Vec::new(),
+            elem_clips: Vec::new(),
+            cmds: Vec::new(),
+            stalls: 0u64
+        }
+    }
+
+    pub fn begin(arena: &mut LayoutArena, width: f32, height: f32) {
+        Vec::clear(&mut arena.elems);
+        Vec::clear(&mut arena.children);
+        Vec::clear(&mut arena.roots);
+        Vec::clear(&mut arena.text_buf);
+        Vec::clear(&mut arena.open_stack);
+        Vec::clear(&mut arena.pending);
+        // Reserve byte 0 as a single ASCII space for space measurement
+        Vec::push(&mut arena.text_buf, 32u8);
+        let root_cfg = ElemConfig::with_height(ElemConfig::with_width(ElemConfig::row(), SizingAxis::fixed(width)), SizingAxis::fixed(height));
+        Vec::push(&mut arena.elems, LayoutElem::new_container(root_cfg));
+        Vec::push(&mut arena.open_stack, 0);
+        Vec::push(&mut arena.roots, RootEntry { elem: 0, z: 0i32, order: 0 });
+    }
+
+    pub fn open_elem(arena: &mut LayoutArena, cfg: ElemConfig) -> OpenElem {
+        let idx = Vec::len(&arena.elems);
+        let mut el = LayoutElem::new_container(cfg);
+        let parent = match(Vec::last(&arena.open_stack)) {
+            Some(p) => *p,
+            None => abort("LayoutArena::open_elem called outside begin/end")
+        };
+        if(Floating::is_active(cfg.floating)) {
+            el.attached = match(cfg.floating.attach_to) {
+                AttachTo::Parent => parent,
+                AttachTo::Root => 0,
+                AttachTo::Element(t) => t,
+                AttachTo::None => NONE_ELEM
+            };
+            let order = Vec::len(&arena.roots);
+            Vec::push(&mut arena.roots, RootEntry { elem: idx, z: cfg.floating.z_index, order: order });
+        };
+        Vec::push(&mut arena.elems, el);
+        Vec::push(&mut arena.open_stack, idx);
+        OpenElem { idx: idx }
+    }
+
+    pub fn close_elem(arena: &mut LayoutArena, open_h: OpenElem) -> usize {
+        let idx = match(open_h) { OpenElem { idx } => idx };
+        let popped = match(Vec::pop(&mut arena.open_stack)) {
+            Some(p) => p,
+            None => abort("LayoutArena::close_elem with empty open stack")
+        };
+        if(popped != idx or { idx == 0 }) {
+            abort("LayoutArena::close_elem out of LIFO order")
+        };
+        close_element_internal(arena, idx);
+        if(not(LayoutElem::is_floating(*Vec::index(&arena.elems, idx)))) {
+            Vec::push(&mut arena.pending, idx);
+        };
+        idx
+    }
+
+    // Scoped container helper using linear `OpenElem` — guaranteed balanced!
+    pub fn elem<e: EffectRow>(arena: &mut LayoutArena, cfg: ElemConfig, body: fn(&mut LayoutArena) -> () / {| e}) -> usize / {| e} {
+        let h = LayoutArena::open_elem(arena, cfg);
+        body(arena);
+        LayoutArena::close_elem(arena, h)
+    }
+
+    pub fn add_text(arena: &mut LayoutArena, text: &str, cfg: TextConfig) -> usize {
+        let idx = Vec::len(&arena.elems);
+        let mut el = LayoutElem::new_container(ElemConfig::row());
+        el.is_text = true;
+        el.text = cfg;
+        el.config.entity_id = cfg.entity_id;
+        el.text_start = Vec::len(&arena.text_buf);
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        el.text_len = n;
+        let mut i = 0;
+        while({ i < n }) {
+            Vec::push(&mut arena.text_buf, bytes[i]);
+            i = i + 1
+        };
+        Vec::push(&mut arena.elems, el);
+        Vec::push(&mut arena.pending, idx);
+        idx
+    }
+
+    pub fn end(arena: &mut LayoutArena) {
+        if(Vec::len(&arena.open_stack) != 1 or { *Vec::index(&arena.open_stack, 0) != 0 }) {
+            abort("LayoutArena::end with unclosed elements")
+        };
+        Vec::clear(&mut arena.open_stack);
+        close_element_internal(arena, 0);
+        let n = Vec::len(&arena.elems);
+        let mut i = 0;
+        while({ i < n }) {
+            let e = Vec::index_mut(&mut arena.elems, i);
+            if(e.attached != NONE_ELEM and { e.attached >= n }) {
+                e.attached = NONE_ELEM;
+            };
+            i = i + 1
+        };
+        Vec::resize(&mut arena.boxes, n, Rect::zero());
+        Vec::resize(&mut arena.subtree_bounds, n, Rect::zero());
+        Vec::resize(&mut arena.content_sizes, n, Size::zero());
+    }
+
+    pub fn len(arena: &LayoutArena) -> usize { Vec::len(&arena.elems) }
+    pub fn rect(arena: &LayoutArena, idx: usize) -> Rect { *Vec::index(&arena.boxes, idx) }
+    pub fn subtree_bounds(arena: &LayoutArena, idx: usize) -> Rect { *Vec::index(&arena.subtree_bounds, idx) }
+    pub fn content_size(arena: &LayoutArena, idx: usize) -> Size { *Vec::index(&arena.content_sizes, idx) }
+    pub fn config(arena: &LayoutArena, idx: usize) -> ElemConfig { (*Vec::index(&arena.elems, idx)).config }
+    pub fn config_mut<'a>(arena: &'a mut LayoutArena, idx: usize) -> &'a mut ElemConfig {
+        &mut Vec::index_mut(&mut arena.elems, idx).config
+    }
+    pub fn set_attached(arena: &mut LayoutArena, elem_idx: usize, target: usize) {
+        let n = Vec::len(&arena.elems);
+        let e = Vec::index_mut(&mut arena.elems, elem_idx);
+        e.attached = if(target < n) { target } else { NONE_ELEM };
+    }
+    pub fn set_root_size(arena: &mut LayoutArena, width: f32, height: f32) {
+        if(Vec::len(&arena.elems) > 0) {
+            let r = Vec::index_mut(&mut arena.elems, 0);
+            r.config.width = SizingAxis::fixed(width);
+            r.config.height = SizingAxis::fixed(height);
+        } else { () }
+    }
+    pub fn is_text(arena: &LayoutArena, idx: usize) -> Bool { (*Vec::index(&arena.elems, idx)).is_text }
+    pub fn text_bytes(arena: &LayoutArena) -> &Vec<u8> { &arena.text_buf }
+    pub fn text_range(arena: &LayoutArena, idx: usize) -> (usize, usize) {
+        let e = *Vec::index(&arena.elems, idx);
+        (e.text_start, e.text_len)
+    }
+    pub fn text_string(arena: &LayoutArena, idx: usize) -> String {
+        let e = *Vec::index(&arena.elems, idx);
+        slice_to_string(&arena.text_buf, e.text_start, e.text_len)
+    }
+    pub fn line_count(arena: &LayoutArena, idx: usize) -> usize {
+        (*Vec::index(&arena.elems, idx)).lines_len
+    }
+    pub fn line_at(arena: &LayoutArena, elem_idx: usize, line_idx: usize) -> WrappedLine {
+        let e = *Vec::index(&arena.elems, elem_idx);
+        *Vec::index(&arena.lines, e.lines_start + line_idx)
+    }
+    pub fn child_count(arena: &LayoutArena, idx: usize) -> usize {
+        (*Vec::index(&arena.elems, idx)).children_len
+    }
+    pub fn child_at(arena: &LayoutArena, elem_idx: usize, i: usize) -> usize {
+        let e = *Vec::index(&arena.elems, elem_idx);
+        *Vec::index(&arena.children, e.children_start + i)
+    }
+    pub fn paint_root_count(arena: &LayoutArena) -> usize { Vec::len(&arena.paint_roots) }
+    pub fn paint_root_at(arena: &LayoutArena, i: usize) -> usize { (*Vec::index(&arena.paint_roots, i)).elem }
+    pub fn cmds(arena: &LayoutArena) -> &Vec<RenderCmd> { &arena.cmds }
+    pub fn stalls(arena: &LayoutArena) -> u64 { arena.stalls }
+    pub fn elem_entity(arena: &LayoutArena, idx: usize) -> usize { (*Vec::index(&arena.elems, idx)).config.entity_id }
+
+    // Run all 7 Clay layout passes + emit sorted RenderCmds!
+    // Text measurement is performed through `effect TextMeasure`!
+    pub fn layout(arena: &mut LayoutArena) / {TextMeasure} {
+        Vec::clear(&mut arena.words);
+        Vec::clear(&mut arena.lines);
+        Vec::clear(&mut arena.text_elems);
+        Vec::clear(&mut arena.aspect_elems);
+
+        // Pass 1: Fit sizes bottom-up (and measure text words via TextMeasure effect)
+        fit_pass(arena);
+
+        // Pass 2: Size containers along X axis top-down
+        size_along_axis(arena, true);
+
+        // Pass 3: Wrap text to final widths
+        wrap_pass(arena);
+
+        // Pass 4: Scale vertical heights for aspect ratio
+        let an = Vec::len(&arena.aspect_elems);
+        let mut ai = 0;
+        while({ ai < an }) {
+            let idx = *Vec::index(&arena.aspect_elems, ai);
+            let e = Vec::index_mut(&mut arena.elems, idx);
+            let h = (1.0f32 / e.config.aspect_ratio) * e.dimensions.width;
+            e.dimensions.height = h;
+            e.sizing_y.max = h;
+            ai = ai + 1
+        };
+
+        // Pass 5: Propagate heights bottom-up after text wrapping & aspect scaling
+        propagate_heights(arena);
+
+        // Pass 6: Size containers along Y axis top-down
+        size_along_axis(arena, false);
+
+        // Aspect ratio width fix-up
+        let mut ai = 0;
+        while({ ai < an }) {
+            let idx = *Vec::index(&arena.aspect_elems, ai);
+            let e = Vec::index_mut(&mut arena.elems, idx);
+            e.dimensions.width = e.config.aspect_ratio * e.dimensions.height;
+            ai = ai + 1
+        };
+
+        // Pass 7: Stable sort roots by z_index, position elements depth-first,
+        // compute subtree bounding boxes, and emit sorted RenderCmds!
+        Vec::clear(&mut arena.paint_roots);
+        let rn = Vec::len(&arena.roots);
+        let mut ri = 0;
+        while({ ri < rn }) {
+            Vec::push(&mut arena.paint_roots, *Vec::index(&arena.roots, ri));
+            ri = ri + 1
+        };
+        Vec::sort_by(&mut arena.paint_roots, fn(a: &RootEntry, b: &RootEntry) -> Bool {
+            if(a.z != b.z) { a.z < b.z } else { a.order < b.order }
+        });
+
+        position_pass(arena);
+        compute_subtree_bounds(arena);
+        emit_render_cmds(arena);
+    }
+}
+
+pub fn slice_to_string(buf: &Vec<u8>, start: usize, length: usize) -> String {
+    let mut bytes = Vec::with_capacity(length);
+    let mut i = 0;
+    while({ i < length }) {
+        Vec::push(&mut bytes, *Vec::index(buf, start + i));
+        i = i + 1
+    };
+    match(String::from_utf8(bytes)) { Ok(s) => s, Err(_) => String::new() }
+}
+
+// ---------------------------------------------------------------- Internal Helpers
+
+fn close_element_internal(arena: &mut LayoutArena, idx: usize) {
+    let plen = Vec::len(&arena.pending);
+    let mut start = 0;
+    while({ start < plen and { *Vec::index(&arena.pending, start) < idx } }) {
+        start = start + 1
+    };
+    let children_start = Vec::len(&arena.children);
+    let mut i = start;
+    while({ i < plen }) {
+        Vec::push(&mut arena.children, *Vec::index(&arena.pending, i));
+        i = i + 1
+    };
+    let children_len = plen - start;
+    Vec::truncate(&mut arena.pending, start);
+    let el = Vec::index_mut(&mut arena.elems, idx);
+    el.children_start = children_start;
+    el.children_len = children_len;
+}
+
+fn update_aspect_ratio(e: &mut LayoutElem) {
+    let ratio = e.config.aspect_ratio;
+    if(ratio != 0.0f32) {
+        if(e.dimensions.width == 0.0f32 and { e.dimensions.height != 0.0f32 }) {
+            e.dimensions.width = e.dimensions.height * ratio;
+        } else {
+            if(e.dimensions.width != 0.0f32 and { e.dimensions.height == 0.0f32 }) {
+                e.dimensions.height = e.dimensions.width * (1.0f32 / ratio);
+            } else { () }
+        }
+    } else { () }
+}
+
+fn fit_pass(arena: &mut LayoutArena) / {TextMeasure} {
+    let n = Vec::len(&arena.elems);
+    let mut index = n;
+    while({ index > 0 }) {
+        index = index - 1;
+        let el = *Vec::index(&arena.elems, index);
+        if(el.is_text) {
+            let tstart = el.text_start;
+            let tlen = el.text_len;
+            let fs = el.text.font_size;
+            let lsp = el.text.letter_spacing;
+            let words_start = Vec::len(&arena.words);
+            let (space_w, space_h) = measure_text(pack_text_id(0, 1), fs, CLAY_MAX);
+            let mut wstart = 0usize;
+            let mut wend = 0usize;
+            let mut line_w = 0.0f32;
+            let mut measured_w = 0.0f32;
+            let mut measured_h = if(tlen == 0) { space_h } else { 0.0f32 };
+            let mut min_w = 0.0f32;
+            let mut has_nl = false;
+            while({ wend < tlen }) {
+                let b = *Vec::index(&arena.text_buf, tstart + wend);
+                if(b == 32u8 or { b == 10u8 }) {
+                    let seg_len = wend - wstart;
+                    let mut dw = 0.0f32;
+                    let mut dh = space_h;
+                    if(seg_len > 0) {
+                        let (mw, mh) = measure_text(pack_text_id(tstart + wstart, seg_len), fs, CLAY_MAX);
+                        dw = mw;
+                        dh = mh;
+                    };
+                    min_w = fmax(dw, min_w);
+                    measured_h = fmax(measured_h, dh);
+                    if(b == 32u8) {
+                        dw = dw + space_w;
+                        Vec::push(&mut arena.words, MeasuredWord { start: wstart, len: seg_len + 1, width: dw });
+                        line_w = line_w + dw;
+                    } else {
+                        if(seg_len > 0) {
+                            Vec::push(&mut arena.words, MeasuredWord { start: wstart, len: seg_len, width: dw });
+                        };
+                        Vec::push(&mut arena.words, MeasuredWord { start: wend + 1, len: 0, width: 0.0f32 });
+                        line_w = line_w + dw;
+                        measured_w = fmax(line_w, measured_w);
+                        has_nl = true;
+                        line_w = 0.0f32;
+                    };
+                    wstart = wend + 1;
+                };
+                wend = wend + 1
+            };
+            if(wend > wstart) {
+                let seg_len = wend - wstart;
+                let (dw, dh) = measure_text(pack_text_id(tstart + wstart, seg_len), fs, CLAY_MAX);
+                Vec::push(&mut arena.words, MeasuredWord { start: wstart, len: seg_len, width: dw });
+                line_w = line_w + dw;
+                measured_h = fmax(measured_h, dh);
+                min_w = fmax(dw, min_w);
+            };
+            measured_w = fmax(0.0f32, fmax(line_w, measured_w) - lsp);
+            let h = if(el.text.line_height > 0.0f32) { el.text.line_height } else { measured_h };
+            let words_len = Vec::len(&arena.words) - words_start;
+            let em = Vec::index_mut(&mut arena.elems, index);
+            em.words_start = words_start;
+            em.words_len = words_len;
+            em.contains_newlines = has_nl;
+            em.preferred = Size::new(measured_w, measured_h);
+            em.dimensions = Size::new(measured_w, h);
+            em.min_dimensions = Size::new(min_w, h);
+        } else {
+            let pad = el.config.padding;
+            let lr = pad.left + pad.right;
+            let tb = pad.top + pad.bottom;
+            let clip_x = el.config.clip.clip_x;
+            let clip_y = el.config.clip.clip_y;
+            let mut dims = Size::zero();
+            let mut mins = Size::zero();
+            let cstart = el.children_start;
+            let clen = el.children_len;
+            if(el.config.direction == Direction::LeftToRight) {
+                dims.width = lr;
+                mins.width = lr;
+                let mut ci = 0;
+                while({ ci < clen }) {
+                    let cidx = *Vec::index(&arena.children, cstart + ci);
+                    let child = *Vec::index(&arena.elems, cidx);
+                    dims.width = dims.width + child.dimensions.width;
+                    dims.height = fmax(dims.height, child.dimensions.height + tb);
+                    if(not(clip_x)) { mins.width = mins.width + child.min_dimensions.width };
+                    if(not(clip_y)) { mins.height = fmax(mins.height, child.min_dimensions.height + tb) };
+                    ci = ci + 1
+                };
+                let gaps = if(clen > 1) { ((clen - 1) as f32) * el.config.gap } else { 0.0f32 };
+                dims.width = dims.width + gaps;
+                if(not(clip_x)) { mins.width = mins.width + gaps };
+            } else {
+                dims.height = tb;
+                mins.height = tb;
+                let mut ci = 0;
+                while({ ci < clen }) {
+                    let cidx = *Vec::index(&arena.children, cstart + ci);
+                    let child = *Vec::index(&arena.elems, cidx);
+                    dims.height = dims.height + child.dimensions.height;
+                    dims.width = fmax(dims.width, child.dimensions.width + lr);
+                    if(not(clip_y)) { mins.height = mins.height + child.min_dimensions.height };
+                    if(not(clip_x)) { mins.width = fmax(mins.width, child.min_dimensions.width + lr) };
+                    ci = ci + 1
+                };
+                let gaps = if(clen > 1) { ((clen - 1) as f32) * el.config.gap } else { 0.0f32 };
+                dims.height = dims.height + gaps;
+                if(not(clip_y)) { mins.height = mins.height + gaps };
+            };
+            let mut sx = el.config.width;
+            let mut sy = el.config.height;
+            if(sx.kind != SizingKind::Percent) {
+                if(sx.max <= 0.0f32) { sx.max = CLAY_MAX };
+                dims.width = fclamp(dims.width, sx.min, sx.max);
+                mins.width = fclamp(mins.width, sx.min, sx.max);
+            } else {
+                dims.width = 0.0f32;
+            };
+            if(sy.kind != SizingKind::Percent) {
+                if(sy.max <= 0.0f32) { sy.max = CLAY_MAX };
+                dims.height = fclamp(dims.height, sy.min, sy.max);
+                mins.height = fclamp(mins.height, sy.min, sy.max);
+            } else {
+                dims.height = 0.0f32;
+            };
+            let em = Vec::index_mut(&mut arena.elems, index);
+            em.sizing_x = sx;
+            em.sizing_y = sy;
+            em.dimensions = dims;
+            em.min_dimensions = mins;
+            update_aspect_ratio(em);
+        }
+    }
+}
+
+fn size_along_axis(arena: &mut LayoutArena, is_x: Bool) {
+    let rn = Vec::len(&arena.roots);
+    let mut r = 0;
+    while({ r < rn }) {
+        Vec::clear(&mut arena.bfs);
+        let root_idx = (*Vec::index(&arena.roots, r)).elem;
+        Vec::push(&mut arena.bfs, root_idx);
+        let root = *Vec::index(&arena.elems, root_idx);
+        // Size floating containers to their attached parent
+        if(LayoutElem::is_floating(root) and { root.attached != NONE_ELEM }) {
+            let pdims = (*Vec::index(&arena.elems, root.attached)).dimensions;
+            let rem = Vec::index_mut(&mut arena.elems, root_idx);
+            match(root.config.width.kind) {
+                SizingKind::Grow => rem.dimensions.width = pdims.width,
+                SizingKind::Percent => rem.dimensions.width = pdims.width * SizingAxis::share(root.config.width),
+                _ => ()
+            };
+            match(root.config.height.kind) {
+                SizingKind::Grow => rem.dimensions.height = pdims.height,
+                SizingKind::Percent => rem.dimensions.height = pdims.height * SizingAxis::share(root.config.height),
+                _ => ()
+            };
+        };
+        let rem = Vec::index_mut(&mut arena.elems, root_idx);
+        if(rem.sizing_x.kind != SizingKind::Percent) {
+            rem.dimensions.width = fclamp(rem.dimensions.width, rem.sizing_x.min, rem.sizing_x.max);
+        };
+        if(rem.sizing_y.kind != SizingKind::Percent) {
+            rem.dimensions.height = fclamp(rem.dimensions.height, rem.sizing_y.min, rem.sizing_y.max);
+        };
+
+        let mut bi = 0;
+        while({ bi < Vec::len(&arena.bfs) }) {
+            let pidx = *Vec::index(&arena.bfs, bi);
+            bi = bi + 1;
+            let parent = *Vec::index(&arena.elems, pidx);
+            let parent_size = Size::get(parent.dimensions, is_x);
+            let parent_pad = Padding::along(parent.config.padding, is_x);
+            let along = (is_x and { parent.config.direction == Direction::LeftToRight })
+                or { not(is_x) and { parent.config.direction == Direction::TopToBottom } };
+            let gap = parent.config.gap;
+            let cstart = parent.children_start;
+            let clen = parent.children_len;
+            let mut grow_count = 0usize;
+            let mut inner_content = 0.0f32;
+            let mut total_pad_gaps = parent_pad;
+            Vec::clear(&mut arena.resizable);
+
+            let mut ci = 0;
+            while({ ci < clen }) {
+                let cidx = *Vec::index(&arena.children, cstart + ci);
+                let child = *Vec::index(&arena.elems, cidx);
+                let sz = LayoutElem::sizing(child, is_x);
+                let csize = Size::get(child.dimensions, is_x);
+                if(child.is_text) {
+                    if(is_x) { Vec::push(&mut arena.text_elems, cidx) };
+                } else {
+                    if(child.children_len > 0) { Vec::push(&mut arena.bfs, cidx) };
+                    if(is_x and { child.config.aspect_ratio != 0.0f32 }) {
+                        Vec::push(&mut arena.aspect_elems, cidx);
+                    };
+                };
+                if(sz.kind != SizingKind::Percent and { sz.kind != SizingKind::Fixed }
+                    and { not(child.is_text) or { child.text.wrap == WrapMode::Words } }) {
+                    Vec::push(&mut arena.resizable, cidx);
+                };
+                if(along) {
+                    if(sz.kind != SizingKind::Percent) { inner_content = inner_content + csize };
+                    if(sz.kind == SizingKind::Grow) { grow_count = grow_count + 1 };
+                    if(ci > 0) {
+                        inner_content = inner_content + gap;
+                        total_pad_gaps = total_pad_gaps + gap;
+                    };
+                } else {
+                    inner_content = fmax(csize, inner_content);
+                };
+                ci = ci + 1
+            };
+
+            // Expand percent children
+            let mut ci = 0;
+            while({ ci < clen }) {
+                let cidx = *Vec::index(&arena.children, cstart + ci);
+                let child = Vec::index_mut(&mut arena.elems, cidx);
+                let sz = LayoutElem::sizing(*child, is_x);
+                if(sz.kind == SizingKind::Percent) {
+                    let nv = (parent_size - total_pad_gaps) * SizingAxis::share(sz);
+                    Size::set(&mut child.dimensions, is_x, nv);
+                    if(along) { inner_content = inner_content + nv };
+                    update_aspect_ratio(child);
+                };
+                ci = ci + 1
+            };
+
+            if(along) {
+                let mut dist = parent_size - parent_pad - inner_content;
+                if(dist < 0.0f32) {
+                    // Clipping parent does not compress children
+                    if(not(LayoutElem::clips(parent, is_x))) {
+                        while({ dist < 0.0f32 - CLAY_EPSILON and { Vec::len(&arena.resizable) > 0 } }) {
+                            let before = dist;
+                            let count = Vec::len(&arena.resizable);
+                            let mut largest = 0.0f32;
+                            let mut second_largest = 0.0f32;
+                            let mut delta = dist;
+                            let mut ri = 0;
+                            while({ ri < count }) {
+                                let ridx = *Vec::index(&arena.resizable, ri);
+                                let cs = Size::get((*Vec::index(&arena.elems, ridx)).dimensions, is_x);
+                                if(not(float_eq(cs, largest))) {
+                                    if(cs > largest) {
+                                        second_largest = largest;
+                                        largest = cs;
+                                    };
+                                    if(cs < largest) {
+                                        second_largest = fmax(second_largest, cs);
+                                        delta = second_largest - largest;
+                                    };
+                                };
+                                ri = ri + 1
+                            };
+                            delta = fmax(delta, dist / (count as f32));
+                            let mut ri = 0;
+                            while({ ri < Vec::len(&arena.resizable) }) {
+                                let ridx = *Vec::index(&arena.resizable, ri);
+                                let ch = Vec::index_mut(&mut arena.elems, ridx);
+                                let min_s = Size::get(ch.min_dimensions, is_x);
+                                let prev = Size::get(ch.dimensions, is_x);
+                                if(float_eq(prev, largest)) {
+                                    let mut nv = prev + delta;
+                                    let mut clamped = false;
+                                    if(nv <= min_s) {
+                                        nv = min_s;
+                                        clamped = true;
+                                    };
+                                    Size::set(&mut ch.dimensions, is_x, nv);
+                                    dist = dist - (nv - prev);
+                                    if(clamped) {
+                                        discard(Vec::swap_remove(&mut arena.resizable, ri));
+                                    } else {
+                                        ri = ri + 1
+                                    }
+                                } else {
+                                    ri = ri + 1
+                                }
+                            };
+                            if(dist == before and { Vec::len(&arena.resizable) == count }) {
+                                arena.stalls = arena.stalls + 1u64;
+                                Vec::clear(&mut arena.resizable);
+                            } else { () }
+                        }
+                    } else { () }
+                } else {
+                    if(dist > 0.0f32 and { grow_count > 0 }) {
+                        // Filter resizable to Grow only
+                        let mut ri = 0;
+                        while({ ri < Vec::len(&arena.resizable) }) {
+                            let ridx = *Vec::index(&arena.resizable, ri);
+                            if(LayoutElem::sizing(*Vec::index(&arena.elems, ridx), is_x).kind != SizingKind::Grow) {
+                                discard(Vec::swap_remove(&mut arena.resizable, ri));
+                            } else {
+                                ri = ri + 1
+                            }
+                        };
+                        while({ dist > CLAY_EPSILON and { Vec::len(&arena.resizable) > 0 } }) {
+                            let before = dist;
+                            let count = Vec::len(&arena.resizable);
+                            let mut smallest = CLAY_MAX;
+                            let mut second_smallest = CLAY_MAX;
+                            let mut delta = dist;
+                            let mut ri = 0;
+                            while({ ri < count }) {
+                                let ridx = *Vec::index(&arena.resizable, ri);
+                                let cs = Size::get((*Vec::index(&arena.elems, ridx)).dimensions, is_x);
+                                if(not(float_eq(cs, smallest))) {
+                                    if(cs < smallest) {
+                                        second_smallest = smallest;
+                                        smallest = cs;
+                                    };
+                                    if(cs > smallest) {
+                                        second_smallest = fmin(second_smallest, cs);
+                                        delta = second_smallest - smallest;
+                                    };
+                                };
+                                ri = ri + 1
+                            };
+                            delta = fmin(delta, dist / (count as f32));
+                            let mut ri = 0;
+                            while({ ri < Vec::len(&arena.resizable) }) {
+                                let ridx = *Vec::index(&arena.resizable, ri);
+                                let ch = Vec::index_mut(&mut arena.elems, ridx);
+                                let max_s = LayoutElem::sizing(*ch, is_x).max;
+                                let prev = Size::get(ch.dimensions, is_x);
+                                if(float_eq(prev, smallest)) {
+                                    let mut nv = prev + delta;
+                                    let mut clamped = false;
+                                    if(nv >= max_s) {
+                                        nv = max_s;
+                                        clamped = true;
+                                    };
+                                    Size::set(&mut ch.dimensions, is_x, nv);
+                                    dist = dist - (nv - prev);
+                                    if(clamped) {
+                                        discard(Vec::swap_remove(&mut arena.resizable, ri));
+                                    } else {
+                                        ri = ri + 1
+                                    }
+                                } else {
+                                    ri = ri + 1
+                                }
+                            };
+                            if(dist == before and { Vec::len(&arena.resizable) == count }) {
+                                arena.stalls = arena.stalls + 1u64;
+                                Vec::clear(&mut arena.resizable);
+                            } else { () }
+                        }
+                    } else { () }
+                }
+            } else {
+                // Cross-axis sizing
+                let count = Vec::len(&arena.resizable);
+                let mut ri = 0;
+                while({ ri < count }) {
+                    let ridx = *Vec::index(&arena.resizable, ri);
+                    let ch = Vec::index_mut(&mut arena.elems, ridx);
+                    let sz = LayoutElem::sizing(*ch, is_x);
+                    let min_s = Size::get(ch.min_dimensions, is_x);
+                    let mut max_s = parent_size - parent_pad;
+                    if(LayoutElem::clips(parent, is_x)) {
+                        max_s = fmax(max_s, inner_content);
+                    };
+                    let mut nv = Size::get(ch.dimensions, is_x);
+                    if(sz.kind == SizingKind::Grow) {
+                        nv = fmin(max_s, sz.max);
+                    };
+                    nv = fmax(min_s, fmin(nv, max_s));
+                    Size::set(&mut ch.dimensions, is_x, nv);
+                    ri = ri + 1
+                }
+            }
+        };
+        r = r + 1
+    }
+}
+
+fn wrap_pass(arena: &mut LayoutArena) / {TextMeasure} {
+    let tn = Vec::len(&arena.text_elems);
+    let mut ti = 0;
+    while({ ti < tn }) {
+        let idx = *Vec::index(&arena.text_elems, ti);
+        let el = *Vec::index(&arena.elems, idx);
+        let lines_start = Vec::len(&arena.lines);
+        let line_h = if(el.text.line_height > 0.0f32) { el.text.line_height } else { el.preferred.height };
+        let width = el.dimensions.width;
+        if(not(el.contains_newlines) and { el.preferred.width <= width }) {
+            Vec::push(&mut arena.lines, WrappedLine {
+                start: 0, len: el.text_len, width: el.dimensions.width, height: el.dimensions.height
+            });
+            let em = Vec::index_mut(&mut arena.elems, idx);
+            em.lines_start = lines_start;
+            em.lines_len = 1;
+        } else {
+            let (space_w, _) = measure_text(pack_text_id(0, 1), el.text.font_size, CLAY_MAX);
+            let lsp = el.text.letter_spacing;
+            let mut line_w = 0.0f32;
+            let mut line_len = 0usize;
+            let mut line_start = 0usize;
+            let mut w = 0usize;
+            let wend = el.words_len;
+            while({ w < wend }) {
+                let word = *Vec::index(&arena.words, el.words_start + w);
+                if(line_len == 0 and { line_w + word.width > width }) {
+                    Vec::push(&mut arena.lines, WrappedLine {
+                        start: word.start, len: word.len, width: word.width, height: line_h
+                    });
+                    w = w + 1;
+                    line_start = word.start + word.len;
+                } else {
+                    if(word.len == 0 or { line_w + word.width > width }) {
+                        let has_trailing_space = if(line_len > 0) {
+                            *Vec::index(&arena.text_buf, el.text_start + line_start + line_len - 1) == 32u8
+                        } else { false };
+                        let trim_len = if(has_trailing_space) { line_len - 1 } else { line_len };
+                        let trim_w = if(has_trailing_space) { line_w - space_w } else { line_w };
+                        Vec::push(&mut arena.lines, WrappedLine {
+                            start: line_start, len: trim_len, width: trim_w, height: line_h
+                        });
+                        if(line_len == 0 or { word.len == 0 }) { w = w + 1 };
+                        line_w = 0.0f32;
+                        line_len = 0;
+                        line_start = word.start;
+                    } else {
+                        line_w = line_w + word.width + lsp;
+                        line_len = line_len + word.len;
+                        w = w + 1;
+                    }
+                }
+            };
+            if(line_len > 0) {
+                Vec::push(&mut arena.lines, WrappedLine {
+                    start: line_start, len: line_len, width: fmax(0.0f32, line_w - lsp), height: line_h
+                });
+            };
+            let lines_len = Vec::len(&arena.lines) - lines_start;
+            let em = Vec::index_mut(&mut arena.elems, idx);
+            em.lines_start = lines_start;
+            em.lines_len = lines_len;
+            em.dimensions.height = line_h * (lines_len as f32);
+        };
+        ti = ti + 1
+    }
+}
+
+fn propagate_heights(arena: &mut LayoutArena) {
+    let n = Vec::len(&arena.elems);
+    let mut index = n;
+    while({ index > 0 }) {
+        index = index - 1;
+        let el = *Vec::index(&arena.elems, index);
+        if(not(el.is_text) and { el.children_len > 0 }) {
+            let pad = el.config.padding;
+            let tb = pad.top + pad.bottom;
+            let sy = el.sizing_y;
+            let cstart = el.children_start;
+            let clen = el.children_len;
+            let mut h = el.dimensions.height;
+            if(el.config.direction == Direction::LeftToRight) {
+                let mut ci = 0;
+                while({ ci < clen }) {
+                    let ch = *Vec::index(&arena.elems, *Vec::index(&arena.children, cstart + ci));
+                    let wp = fmax(ch.dimensions.height + tb, h);
+                    h = fclamp(wp, sy.min, sy.max);
+                    ci = ci + 1
+                };
+            } else {
+                let mut content = tb;
+                let mut ci = 0;
+                while({ ci < clen }) {
+                    let ch = *Vec::index(&arena.elems, *Vec::index(&arena.children, cstart + ci));
+                    content = content + ch.dimensions.height;
+                    ci = ci + 1
+                };
+                if(clen > 1) { content = content + ((clen - 1) as f32) * el.config.gap };
+                h = fclamp(content, sy.min, sy.max);
+            };
+            Vec::index_mut(&mut arena.elems, index).dimensions.height = h;
+        } else { () }
+    }
+}
+
+fn position_pass(arena: &mut LayoutArena) {
+    let rn = Vec::len(&arena.paint_roots);
+    let mut r = 0;
+    while({ r < rn }) {
+        Vec::clear(&mut arena.walk);
+        let root_idx = (*Vec::index(&arena.paint_roots, r)).elem;
+        let root = *Vec::index(&arena.elems, root_idx);
+        let mut rx = 0.0f32;
+        let mut ry = 0.0f32;
+        if(LayoutElem::is_floating(root)) {
+            let fc = root.config.floating;
+            let sz = root.dimensions;
+            let pbox = if(root.attached == NONE_ELEM) { Rect::zero() } else { *Vec::index(&arena.boxes, root.attached) };
+            let mut tx = match(attach_x(fc.parent_anchor)) {
+                0 => pbox.x,
+                1 => pbox.x + pbox.width * 0.5f32,
+                _ => pbox.x + pbox.width
+            };
+            let mut ty = match(attach_y(fc.parent_anchor)) {
+                0 => pbox.y,
+                1 => pbox.y + pbox.height * 0.5f32,
+                _ => pbox.y + pbox.height
+            };
+            let ex = attach_x(fc.elem_anchor);
+            if(ex == 1) { tx = tx - sz.width * 0.5f32 } else { if(ex == 2) { tx = tx - sz.width } else { () } };
+            let ey = attach_y(fc.elem_anchor);
+            if(ey == 1) { ty = ty - sz.height * 0.5f32 } else { if(ey == 2) { ty = ty - sz.height } else { () } };
+            rx = tx + fc.offset_x;
+            ry = ty + fc.offset_y;
+        };
+        Vec::push(&mut arena.walk, PosWalk {
+            elem: root_idx, pos_x: rx, pos_y: ry,
+            next_x: root.config.padding.left, next_y: root.config.padding.top,
+            visited: false
+        });
+        while({ Vec::len(&arena.walk) > 0 }) {
+            let top = Vec::len(&arena.walk) - 1;
+            let node = *Vec::index(&arena.walk, top);
+            if(node.visited) {
+                discard(Vec::pop(&mut arena.walk));
+            } else {
+                Vec::index_mut(&mut arena.walk, top).visited = true;
+                let el = *Vec::index(&arena.elems, node.elem);
+                let mut b = Rect::new(node.pos_x, node.pos_y, el.dimensions.width, el.dimensions.height);
+                let mut scx = 0.0f32;
+                let mut scy = 0.0f32;
+                if(not(el.is_text)) {
+                    if(LayoutElem::is_floating(el)) {
+                        b.x = b.x - el.config.floating.expand_w;
+                        b.width = b.width + el.config.floating.expand_w * 2.0f32;
+                        b.y = b.y - el.config.floating.expand_h;
+                        b.height = b.height + el.config.floating.expand_h * 2.0f32;
+                    };
+                    if(Clip::any(el.config.clip)) {
+                        scx = 0.0f32 - el.config.clip.scroll_x;
+                        scy = 0.0f32 - el.config.clip.scroll_y;
+                    };
+                };
+                *Vec::index_mut(&mut arena.boxes, node.elem) = b;
+                if(not(el.is_text)) {
+                    let pad = el.config.padding;
+                    let cstart = el.children_start;
+                    let clen = el.children_len;
+                    let gaps = if(clen > 1) { ((clen - 1) as f32) * el.config.gap } else { 0.0f32 };
+                    let mut cw = 0.0f32;
+                    let mut ch = 0.0f32;
+                    let mut nx = node.next_x;
+                    let mut ny = node.next_y;
+                    if(el.config.direction == Direction::LeftToRight) {
+                        let mut ci = 0;
+                        while({ ci < clen }) {
+                            let c = *Vec::index(&arena.elems, *Vec::index(&arena.children, cstart + ci));
+                            cw = cw + c.dimensions.width;
+                            ch = fmax(ch, c.dimensions.height);
+                            ci = ci + 1
+                        };
+                        cw = cw + gaps;
+                        let mut extra = el.dimensions.width - (pad.left + pad.right) - cw;
+                        extra = match(el.config.align_x) {
+                            AlignX::Left => 0.0f32,
+                            AlignX::Center => extra * 0.5f32,
+                            AlignX::Right => extra
+                        };
+                        nx = nx + fmax(0.0f32, extra);
+                    } else {
+                        let mut ci = 0;
+                        while({ ci < clen }) {
+                            let c = *Vec::index(&arena.elems, *Vec::index(&arena.children, cstart + ci));
+                            cw = fmax(cw, c.dimensions.width);
+                            ch = ch + c.dimensions.height;
+                            ci = ci + 1
+                        };
+                        ch = ch + gaps;
+                        let mut extra = el.dimensions.height - (pad.top + pad.bottom) - ch;
+                        extra = match(el.config.align_y) {
+                            AlignY::Top => 0.0f32,
+                            AlignY::Center => extra * 0.5f32,
+                            AlignY::Bottom => extra
+                        };
+                        ny = ny + fmax(0.0f32, extra);
+                    };
+                    if(Clip::any(el.config.clip)) {
+                        *Vec::index_mut(&mut arena.content_sizes, node.elem) = Size::new(
+                            cw + pad.left + pad.right,
+                            ch + pad.top + pad.bottom
+                        );
+                    };
+                    let base = Vec::len(&arena.walk) + clen;
+                    Vec::resize(&mut arena.walk, base, node);
+                    let mut ci = 0;
+                    while({ ci < clen }) {
+                        let cidx = *Vec::index(&arena.children, cstart + ci);
+                        let child = *Vec::index(&arena.elems, cidx);
+                        if(el.config.direction == Direction::LeftToRight) {
+                            ny = pad.top;
+                            let ws = el.dimensions.height - (pad.top + pad.bottom) - child.dimensions.height;
+                            match(el.config.align_y) {
+                                AlignY::Top => (),
+                                AlignY::Center => ny = ny + ws * 0.5f32,
+                                AlignY::Bottom => ny = ny + ws
+                            };
+                        } else {
+                            nx = pad.left;
+                            let ws = el.dimensions.width - (pad.left + pad.right) - child.dimensions.width;
+                            match(el.config.align_x) {
+                                AlignX::Left => (),
+                                AlignX::Center => nx = nx + ws * 0.5f32,
+                                AlignX::Right => nx = nx + ws
+                            };
+                        };
+                        let cpl = if(child.is_text) { 0.0f32 } else { child.config.padding.left };
+                        let cpt = if(child.is_text) { 0.0f32 } else { child.config.padding.top };
+                        *Vec::index_mut(&mut arena.walk, base - 1 - ci) = PosWalk {
+                            elem: cidx,
+                            pos_x: b.x + nx + scx,
+                            pos_y: b.y + ny + scy,
+                            next_x: cpl,
+                            next_y: cpt,
+                            visited: false
+                        };
+                        if(el.config.direction == Direction::LeftToRight) {
+                            nx = nx + child.dimensions.width + el.config.gap;
+                        } else {
+                            ny = ny + child.dimensions.height + el.config.gap;
+                        };
+                        ci = ci + 1
+                    };
+                    let top_ref = Vec::index_mut(&mut arena.walk, top);
+                    top_ref.next_x = nx;
+                    top_ref.next_y = ny;
+                } else { () }
+            }
+        };
+        r = r + 1
+    }
+}
+
+fn compute_subtree_bounds(arena: &mut LayoutArena) {
+    let n = Vec::len(&arena.elems);
+    let mut i = 0;
+    while({ i < n }) {
+        *Vec::index_mut(&mut arena.subtree_bounds, i) = *Vec::index(&arena.boxes, i);
+        i = i + 1
+    };
+    let mut idx = n;
+    while({ idx > 0 }) {
+        idx = idx - 1;
+        let el = *Vec::index(&arena.elems, idx);
+        let mut b = *Vec::index(&arena.subtree_bounds, idx);
+        let mut ci = 0;
+        while({ ci < el.children_len }) {
+            let cidx = *Vec::index(&arena.children, el.children_start + ci);
+            b = Rect::union(b, *Vec::index(&arena.subtree_bounds, cidx));
+            ci = ci + 1
+        };
+        *Vec::index_mut(&mut arena.subtree_bounds, idx) = b;
+    }
+}
+
+fn emit_render_cmds(arena: &mut LayoutArena) {
+    Vec::clear(&mut arena.cmds);
+    let n = Vec::len(&arena.elems);
+    if(n == 0) { () } else {
+    let window = *Vec::index(&arena.boxes, 0);
+    Vec::clear(&mut arena.elem_clips);
+    Vec::resize(&mut arena.elem_clips, n, window);
+
+    let rn = Vec::len(&arena.paint_roots);
+    let mut ri = 0;
+    while({ ri < rn }) {
+        let root_entry = *Vec::index(&arena.paint_roots, ri);
+        let root_idx = root_entry.elem;
+        let root_z = root_entry.z;
+        let root_el = *Vec::index(&arena.elems, root_idx);
+        let root_clip = if(root_idx != 0 and { root_el.config.floating.clip_to_parent }
+            and { root_el.attached != NONE_ELEM } and { root_el.attached != 0 }) {
+            *Vec::index(&arena.elem_clips, root_el.attached)
+        } else { window };
+
+        Vec::clear(&mut arena.paint_walk);
+        Vec::clear(&mut arena.clip_stack);
+        Vec::push(&mut arena.paint_walk, PaintStep { elem: root_idx, leaving: false });
+        Vec::push(&mut arena.clip_stack, root_clip);
+
+        while({ Vec::len(&arena.paint_walk) > 0 }) {
+            match(Vec::pop(&mut arena.paint_walk)) {
+                None => (),
+                Some(step) =>
+            let eidx = step.elem;
+            let el = *Vec::index(&arena.elems, eidx);
+            let rect = *Vec::index(&arena.boxes, eidx);
+            let cur_clip = *Vec::index(&arena.clip_stack, Vec::len(&arena.clip_stack) - 1);
+            let visible = not(Rect::is_empty(Rect::intersect(rect, window)));
+            if(step.leaving) {
+                if(eidx != 0 and { Clip::any(el.config.clip) }) {
+                    Vec::push(&mut arena.cmds, RenderCmd {
+                        entity_id: el.config.entity_id,
+                        elem_idx: eidx,
+                        rect: rect,
+                        clip: cur_clip,
+                        z_index: root_z,
+                        kind: RenderCmdKind::ScissorEnd
+                    });
+                };
+                if(eidx != 0 and { visible }) {
+                    if(el.config.has_border) {
+                        Vec::push(&mut arena.cmds, RenderCmd {
+                            entity_id: el.config.entity_id,
+                            elem_idx: eidx,
+                            rect: rect,
+                            clip: cur_clip,
+                            z_index: root_z,
+                            kind: RenderCmdKind::Border {
+                                color: el.config.border_color,
+                                width: el.config.border_width,
+                                radius: el.config.corner_radius
+                            }
+                        });
+                    };
+                    if(el.config.has_overlay) {
+                        Vec::push(&mut arena.cmds, RenderCmd {
+                            entity_id: el.config.entity_id,
+                            elem_idx: eidx,
+                            rect: rect,
+                            clip: cur_clip,
+                            z_index: root_z,
+                            kind: RenderCmdKind::Overlay { color: el.config.overlay }
+                        });
+                    };
+                };
+                discard(Vec::pop(&mut arena.clip_stack));
+            } else {
+                *Vec::index_mut(&mut arena.elem_clips, eidx) = cur_clip;
+                if(el.is_text) {
+                    if(visible) {
+                        let natural = if(el.lines_len > 0) { (*Vec::index(&arena.lines, el.lines_start)).height } else { 0.0f32 };
+                        let lh = if(el.text.line_height > 0.0f32) { el.text.line_height } else { natural };
+                        let mut y = 0.0f32;
+                        let mut li = 0;
+                        while({ li < el.lines_len }) {
+                            let ln = *Vec::index(&arena.lines, el.lines_start + li);
+                            if(ln.len > 0) {
+                                let off = match(el.text.align) {
+                                    TextAlign::Left => 0.0f32,
+                                    TextAlign::Center => (rect.width - ln.width) * 0.5f32,
+                                    TextAlign::Right => rect.width - ln.width
+                                };
+                                let lrect = Rect::new(rect.x + off, rect.y + y, ln.width, lh);
+                                Vec::push(&mut arena.cmds, RenderCmd {
+                                    entity_id: el.config.entity_id,
+                                    elem_idx: eidx,
+                                    rect: lrect,
+                                    clip: cur_clip,
+                                    z_index: root_z,
+                                    kind: RenderCmdKind::Text {
+                                        elem_idx: eidx,
+                                        line: ln,
+                                        color: el.text.color,
+                                        font_id: el.text.font_id,
+                                        font_size: el.text.font_size,
+                                        letter_spacing: el.text.letter_spacing
+                                    }
+                                });
+                            };
+                            y = y + lh;
+                            li = li + 1
+                        };
+                    };
+                } else {
+                    if(eidx != 0 and { visible } and { el.config.has_bg }) {
+                        Vec::push(&mut arena.cmds, RenderCmd {
+                            entity_id: el.config.entity_id,
+                            elem_idx: eidx,
+                            rect: rect,
+                            clip: cur_clip,
+                            z_index: root_z,
+                            kind: RenderCmdKind::Rect { color: el.config.bg, radius: el.config.corner_radius }
+                        });
+                    };
+                    let inner_clip = if(eidx != 0 and { Clip::any(el.config.clip) }) {
+                        let c = Rect::intersect(cur_clip, rect);
+                        Vec::push(&mut arena.cmds, RenderCmd {
+                            entity_id: el.config.entity_id,
+                            elem_idx: eidx,
+                            rect: rect,
+                            clip: c,
+                            z_index: root_z,
+                            kind: RenderCmdKind::ScissorStart
+                        });
+                        c
+                    } else { cur_clip };
+                    Vec::push(&mut arena.clip_stack, inner_clip);
+                    Vec::push(&mut arena.paint_walk, PaintStep { elem: eidx, leaving: true });
+                    let mut ci = el.children_len;
+                    while({ ci > 0 }) {
+                        ci = ci - 1;
+                        let cidx = *Vec::index(&arena.children, el.children_start + ci);
+                        Vec::push(&mut arena.paint_walk, PaintStep { elem: cidx, leaving: false });
+                    };
+                }
+            }
+            }
+        };
+        ri = ri + 1
+    }
+    }
+}

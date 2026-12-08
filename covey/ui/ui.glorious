@@ -1,0 +1,2621 @@
+// Retained Covey ECS UI + Algebraic-Effect `Behavior` Fibers in Glorious!
+//
+// Features:
+// - Covey ECS storage (`Entity`, `Column<T>` with change ticks, ordered `ChildOf`,
+//   `Disabled`/`Closed`/`Template`/`HiddenBy` with `disable_subtree`/`enable_subtree`
+//   preserving nested closes and giving hidden panels ZERO per-frame layout/hit-test/
+//   render/behavior cost).
+// - Real algebraic-effect `Bridge` fiber behaviors (`on`, `on_either`, `on_any`, `with`):
+//   straight-line coroutines (`Button`, `Toggle`, `Slider`, `TextInput`, `ScrollView`,
+//   `Tabs`, `Tooltip`, `Modal`) with per-entity mailboxes and O(woken) targeted wakeups.
+// - `UiClock` (deterministic ns clock) + `Transition` animations (Linear, EaseIn,
+//   EaseOut, EaseInOut, Cubic, Spring).
+// - Subtree-pruned hit testing + z-ordered floating layers + event bubbling.
+// - Merged damage rects (`UiDamage`) diffed against previous frame's `RenderCmd`s
+//   (idle frame = 0 dirty rects; small edit = tight dirty rect!).
+
+use std::vec::{Vec};
+use std::text::{String};
+use super::layout::{
+    LayoutArena, OpenElem, ElemConfig, SizingAxis, SizingKind, Padding, Direction,
+    AlignX, AlignY, AttachPoint, AttachTo, PointerCapture, Floating, Clip,
+    TextConfig, WrapMode, TextAlign, WrappedLine, TextMeasure, monospace_measure,
+    Size, Vec2, Rect, Color, CornerRadius, BorderWidth, RenderCmd, RenderCmdKind,
+    NONE_ELEM, pack_text_id, unpack_text_start, unpack_text_len
+};
+
+pub const DRAG_THRESHOLD: f32 = 3.0f32;
+const NO_SLOT: usize = 18446744073709551615usize;
+
+fn fmax(a: f32, b: f32) -> f32 { if(a > b) { a } else { b } }
+fn fmin(a: f32, b: f32) -> f32 { if(a < b) { a } else { b } }
+fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+
+// ---------------------------------------------------------------- Entity & Column<T>
+
+pub struct Entity {
+    pub index: usize,
+    pub generation: i64
+}
+impl Use<[0, *]> for Entity {}
+impl Eq for Entity {
+    fn ==(a: Entity, b: Entity) -> Bool {
+        a.index == b.index and { a.generation == b.generation }
+    }
+}
+impl Entity {
+    pub fn none() -> Entity { Entity { index: NO_SLOT, generation: 0 } }
+    pub fn is_none(e: Entity) -> Bool { e.index == NO_SLOT }
+}
+
+pub struct Column<T> {
+    pub dense: Vec<T>,
+    pub owners: Vec<Entity>,
+    pub slots: Vec<usize>,
+    pub changed: Vec<i64>
+}
+
+impl<T> Column<T> {
+    pub fn new() -> Column<T> {
+        Column {
+            dense: Vec::new(),
+            owners: Vec::new(),
+            slots: Vec::new(),
+            changed: Vec::new()
+        }
+    }
+    pub fn len(c: &Column<T>) -> usize { Vec::len(&c.dense) }
+    pub fn slot_of(c: &Column<T>, e: Entity) -> Option<usize> {
+        if(e.index >= Vec::len(&c.slots)) { None }
+        else {
+            let s = *Vec::index(&c.slots, e.index);
+            if(s == NO_SLOT) { None }
+            else {
+                if(*Vec::index(&c.owners, s) == e) { Some(s) } else { None }
+            }
+        }
+    }
+    pub fn has(c: &Column<T>, e: Entity) -> Bool { Column::slot_of(c, e).is_some() }
+    pub fn get<'a>(c: &'a Column<T>, e: Entity) -> Option<&'a T> {
+        match(Column::slot_of(c, e)) {
+            Some(s) => Some(Vec::index(&c.dense, s)),
+            None => None
+        }
+    }
+    pub fn get_mut<'a>(c: &'a mut Column<T>, e: Entity, tick: i64) -> Option<&'a mut T> {
+        match(Column::slot_of(c, e)) {
+            Some(s) =>
+                *Vec::index_mut(&mut c.changed, s) = tick;
+                Some(Vec::index_mut(&mut c.dense, s)),
+            None => None
+        }
+    }
+    pub fn insert(c: &mut Column<T>, e: Entity, val: T, tick: i64) {
+        if(e.index >= Vec::len(&c.slots)) {
+            Vec::resize(&mut c.slots, e.index + 1, NO_SLOT);
+        };
+        match(Column::slot_of(c, e)) {
+            Some(s) =>
+                *Vec::index_mut(&mut c.dense, s) = val;
+                *Vec::index_mut(&mut c.changed, s) = tick,
+            None =>
+                let s = Vec::len(&c.dense);
+                Vec::push(&mut c.dense, val);
+                Vec::push(&mut c.owners, e);
+                Vec::push(&mut c.changed, tick);
+                *Vec::index_mut(&mut c.slots, e.index) = s
+        }
+    }
+    pub fn remove(c: &mut Column<T>, e: Entity) -> Bool {
+        match(Column::slot_of(c, e)) {
+            None => false,
+            Some(s) =>
+                let last = Vec::len(&c.dense) - 1;
+                discard(Vec::swap_remove(&mut c.dense, s));
+                discard(Vec::swap_remove(&mut c.owners, s));
+                discard(Vec::swap_remove(&mut c.changed, s));
+                *Vec::index_mut(&mut c.slots, e.index) = NO_SLOT;
+                if(s < last) {
+                    let moved = *Vec::index(&c.owners, s);
+                    *Vec::index_mut(&mut c.slots, moved.index) = s;
+                };
+                true
+        }
+    }
+    pub fn changed_since(c: &Column<T>, e: Entity, since: i64) -> Bool {
+        match(Column::slot_of(c, e)) {
+            Some(s) => *Vec::index(&c.changed, s) > since,
+            None => false
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Disabling & Relations
+
+pub struct Disabled
+impl Use<[0, *]> for Disabled {}
+pub struct Closed
+impl Use<[0, *]> for Closed {}
+pub struct Template
+impl Use<[0, *]> for Template {}
+// HiddenBy marks entities hidden because an ancestor was disabled/closed,
+// so re-enabling an ancestor restores them while preserving nested self-closes!
+pub struct HiddenBy { pub count: u32 }
+impl Use<[0, *]> for HiddenBy {}
+
+pub struct ChildOf { pub parent: Entity }
+impl Use<[0, *]> for ChildOf {}
+pub struct Children { pub list: Vec<Entity> }
+
+// ---------------------------------------------------------------- UI Components
+
+pub struct UiRoot
+impl Use<[0, *]> for UiRoot {}
+
+pub struct UiStyle {
+    pub width: SizingAxis,
+    pub height: SizingAxis,
+    pub direction: Direction,
+    pub padding: Padding,
+    pub gap: f32,
+    pub align_x: AlignX,
+    pub align_y: AlignY,
+    pub clip_x: Bool,
+    pub clip_y: Bool,
+    pub aspect_ratio: f32
+}
+impl Use<[0, *]> for UiStyle {}
+impl Eq for UiStyle {
+    fn ==(a: UiStyle, b: UiStyle) -> Bool {
+        a.width == b.width and { a.height == b.height } and { a.direction == b.direction }
+            and { a.padding == b.padding } and { a.gap == b.gap }
+            and { a.align_x == b.align_x } and { a.align_y == b.align_y }
+            and { a.clip_x == b.clip_x } and { a.clip_y == b.clip_y }
+            and { a.aspect_ratio == b.aspect_ratio }
+    }
+}
+impl UiStyle {
+    pub fn row() -> UiStyle {
+        UiStyle {
+            width: SizingAxis::fit_auto(),
+            height: SizingAxis::fit_auto(),
+            direction: Direction::LeftToRight,
+            padding: Padding::zero(),
+            gap: 0.0f32,
+            align_x: AlignX::Left,
+            align_y: AlignY::Top,
+            clip_x: false,
+            clip_y: false,
+            aspect_ratio: 0.0f32
+        }
+    }
+    pub fn column() -> UiStyle {
+        let mut s = UiStyle::row();
+        s.direction = Direction::TopToBottom;
+        s
+    }
+    pub fn with_width(s: UiStyle, w: SizingAxis) -> UiStyle { let mut r = s; r.width = w; r }
+    pub fn with_height(s: UiStyle, h: SizingAxis) -> UiStyle { let mut r = s; r.height = h; r }
+    pub fn with_padding(s: UiStyle, p: Padding) -> UiStyle { let mut r = s; r.padding = p; r }
+    pub fn with_gap(s: UiStyle, g: f32) -> UiStyle { let mut r = s; r.gap = g; r }
+    pub fn with_align(s: UiStyle, ax: AlignX, ay: AlignY) -> UiStyle {
+        let mut r = s; r.align_x = ax; r.align_y = ay; r
+    }
+    pub fn with_clip(s: UiStyle, cx: Bool, cy: Bool) -> UiStyle {
+        let mut r = s; r.clip_x = cx; r.clip_y = cy; r
+    }
+    pub fn with_aspect(s: UiStyle, ar: f32) -> UiStyle { let mut r = s; r.aspect_ratio = ar; r }
+}
+
+pub struct UiBg { pub color: Color, pub corner_radius: CornerRadius }
+impl Use<[0, *]> for UiBg {}
+impl UiBg {
+    pub fn solid(c: Color) -> UiBg { UiBg { color: c, corner_radius: CornerRadius::zero() } }
+    pub fn rounded(c: Color, r: f32) -> UiBg { UiBg { color: c, corner_radius: CornerRadius::all(r) } }
+}
+
+pub struct UiBorder { pub color: Color, pub widths: BorderWidth, pub corner_radius: CornerRadius }
+impl Use<[0, *]> for UiBorder {}
+impl UiBorder {
+    pub fn all(c: Color, w: u16, r: f32) -> UiBorder {
+        UiBorder { color: c, widths: BorderWidth::all(w), corner_radius: CornerRadius::all(r) }
+    }
+}
+
+pub struct UiText {
+    pub content: String,
+    pub font_id: u16,
+    pub font_size: f32,
+    pub letter_spacing: f32,
+    pub line_height: f32,
+    pub color: Color,
+    pub wrap: WrapMode,
+    pub align: TextAlign
+}
+impl UiText {
+    pub fn new(text: &str, font_size: f32, color: Color) -> UiText {
+        UiText {
+            content: String::from(text),
+            font_id: 0u16,
+            font_size: font_size,
+            letter_spacing: 0.0f32,
+            line_height: 0.0f32,
+            color: color,
+            wrap: WrapMode::Words,
+            align: TextAlign::Left
+        }
+    }
+}
+
+pub enum AttachTarget { Parent, Root, To(Entity) }
+impl Use<[0, *]> for AttachTarget {}
+
+pub struct UiFloating {
+    pub attach: AttachTarget,
+    pub elem_anchor: AttachPoint,
+    pub parent_anchor: AttachPoint,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub expand_w: f32,
+    pub expand_h: f32,
+    pub z_index: i32,
+    pub pointer_capture: PointerCapture,
+    pub clip_to_parent: Bool
+}
+impl Use<[0, *]> for UiFloating {}
+impl UiFloating {
+    pub fn on_parent(z: i32) -> UiFloating {
+        UiFloating {
+            attach: AttachTarget::Parent,
+            elem_anchor: AttachPoint::LeftTop,
+            parent_anchor: AttachPoint::LeftBottom,
+            offset_x: 0.0f32, offset_y: 0.0f32,
+            expand_w: 0.0f32, expand_h: 0.0f32,
+            z_index: z,
+            pointer_capture: PointerCapture::Capture,
+            clip_to_parent: false
+        }
+    }
+    pub fn on_root(z: i32) -> UiFloating {
+        let mut f = UiFloating::on_parent(z);
+        f.attach = AttachTarget::Root;
+        f.parent_anchor = AttachPoint::LeftTop;
+        f
+    }
+}
+
+pub struct UiScroll {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub content_w: f32,
+    pub content_h: f32
+}
+impl Use<[0, *]> for UiScroll {}
+impl UiScroll {
+    pub fn zero() -> UiScroll {
+        UiScroll { offset_x: 0.0f32, offset_y: 0.0f32, content_w: 0.0f32, content_h: 0.0f32 }
+    }
+}
+
+pub struct UiOverlay { pub color: Color }
+impl Use<[0, *]> for UiOverlay {}
+
+pub struct UiBox {
+    pub rect: Rect,
+    pub subtree_bounds: Rect
+}
+impl Use<[0, *]> for UiBox {}
+impl UiBox {
+    pub fn zero() -> UiBox { UiBox { rect: Rect::zero(), subtree_bounds: Rect::zero() } }
+}
+
+pub struct UiInteractive {
+    pub focusable: Bool,
+    pub draggable: Bool,
+    pub hoverable: Bool,
+    pub inert: Bool
+}
+impl Use<[0, *]> for UiInteractive {}
+impl UiInteractive {
+    pub fn clickable() -> UiInteractive {
+        UiInteractive { focusable: true, draggable: false, hoverable: true, inert: false }
+    }
+    pub fn draggable() -> UiInteractive {
+        UiInteractive { focusable: true, draggable: true, hoverable: true, inert: false }
+    }
+    pub fn inert() -> UiInteractive {
+        UiInteractive { focusable: false, draggable: false, hoverable: false, inert: true }
+    }
+}
+
+pub struct UiState {
+    pub hovered: Bool,
+    pub pressed: Bool,
+    pub focused: Bool,
+    pub disabled: Bool
+}
+impl Use<[0, *]> for UiState {}
+impl UiState {
+    pub fn idle() -> UiState { UiState { hovered: false, pressed: false, focused: false, disabled: false } }
+}
+
+// ---------------------------------------------------------------- Widget State Components
+
+pub struct ButtonColors {
+    pub normal: Color,
+    pub hovered: Color,
+    pub pressed: Color
+}
+impl Use<[0, *]> for ButtonColors {}
+impl ButtonColors {
+    pub fn default_theme() -> ButtonColors {
+        ButtonColors {
+            normal: Color::rgb(225u8, 225u8, 232u8),
+            hovered: Color::rgb(205u8, 210u8, 225u8),
+            pressed: Color::rgb(175u8, 185u8, 208u8)
+        }
+    }
+}
+
+pub struct Clicked { pub count: u32 }
+impl Use<[0, *]> for Clicked {}
+
+pub struct Checked { pub value: Bool, pub mark_entity: Entity }
+impl Use<[0, *]> for Checked {}
+
+pub struct SliderValue {
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub thumb_w: f32,
+    pub fill_entity: Entity
+}
+impl Use<[0, *]> for SliderValue {}
+
+pub struct TextInputState {
+    pub text: String,
+    pub cursor: usize,
+    pub anchor: usize,
+    pub label_entity: Entity,
+    pub caret_entity: Entity
+}
+
+pub struct TabsState {
+    pub active: usize,
+    pub tab_buttons: Vec<Entity>,
+    pub tab_panels: Vec<Entity>
+}
+
+pub struct TooltipState {
+    pub popup: Entity,
+    pub open: Bool
+}
+impl Use<[0, *]> for TooltipState {}
+
+pub struct ModalState {
+    pub dialog: Entity,
+    pub open: Bool
+}
+impl Use<[0, *]> for ModalState {}
+
+// ---------------------------------------------------------------- Clock & Transitions
+
+pub struct UiClock {
+    pub manual: Bool,
+    pub now_ns: i64
+}
+impl Use<[0, *]> for UiClock {}
+impl UiClock {
+    pub fn manual(start_ns: i64) -> UiClock { UiClock { manual: true, now_ns: start_ns } }
+    pub fn advance_ns(c: &mut UiClock, dt_ns: i64) { c.now_ns = c.now_ns + dt_ns; }
+    pub fn advance_ms(c: &mut UiClock, dt_ms: i64) { c.now_ns = c.now_ns + dt_ms * 1000000; }
+}
+
+pub enum EaseKind { Linear, EaseIn, EaseOut, EaseInOut, Cubic, Spring }
+impl Use<[0, *]> for EaseKind {}
+
+pub fn eval_ease(kind: EaseKind, t_in: f32) -> f32 {
+    let t = fclamp(t_in, 0.0f32, 1.0f32);
+    match(kind) {
+        EaseKind::Linear => t,
+        EaseKind::EaseIn => t * t,
+        EaseKind::EaseOut => let u = 1.0f32 - t; 1.0f32 - u * u * u,
+        EaseKind::EaseInOut =>
+            if(t < 0.5f32) { 2.0f32 * t * t }
+            else { let u = 0.0f32 - 2.0f32 * t + 2.0f32; 1.0f32 - (u * u) * 0.5f32 },
+        EaseKind::Cubic => t * t * (3.0f32 - 2.0f32 * t),
+        EaseKind::Spring =>
+            // Critically/slightly underdamped spring curve reaching 1.0 cleanly at t=1
+            let u = 1.0f32 - t;
+            1.0f32 - u * u * u * (1.0f32 - 2.5f32 * t * u)
+    }
+}
+
+pub enum TransitionProp {
+    BgColor { from: Color, to: Color },
+    Width { from: f32, to: f32 },
+    Height { from: f32, to: f32 },
+    ScrollY { from: f32, to: f32 },
+    FloatOffset { from: Vec2, to: Vec2 }
+}
+impl Use<[0, *]> for TransitionProp {}
+
+pub struct Transition {
+    pub prop: TransitionProp,
+    pub start_ns: i64,
+    pub started: Bool,
+    pub duration_ns: i64,
+    pub ease: EaseKind,
+    pub then_close: Bool
+}
+impl Use<[0, *]> for Transition {}
+impl Transition {
+    pub fn new(prop: TransitionProp, duration_ms: i64, ease: EaseKind) -> Transition {
+        Transition {
+            prop: prop,
+            start_ns: 0,
+            started: false,
+            duration_ns: duration_ms * 1000000,
+            ease: ease,
+            then_close: false
+        }
+    }
+    pub fn closing(prop: TransitionProp, duration_ms: i64, ease: EaseKind) -> Transition {
+        let mut tr = Transition::new(prop, duration_ms, ease);
+        tr.then_close = true;
+        tr
+    }
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let v = fclamp(lerp_f32(a as f32, b as f32, t) + 0.5f32, 0.0f32, 255.0f32);
+    v as u8
+}
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    Color::rgba(lerp_u8(a.r, b.r, t), lerp_u8(a.g, b.g, t), lerp_u8(a.b, b.b, t), lerp_u8(a.a, b.a, t))
+}
+
+// ---------------------------------------------------------------- Events & Input
+
+pub const EV_HOVER_ENTER: u32 = 1u32;
+pub const EV_HOVER_LEAVE: u32 = 2u32;
+pub const EV_PRESS: u32       = 4u32;
+pub const EV_RELEASE: u32     = 8u32;
+pub const EV_CLICK: u32       = 16u32;
+pub const EV_DRAG_START: u32  = 32u32;
+pub const EV_DRAG_MOVE: u32   = 64u32;
+pub const EV_DRAG_END: u32    = 128u32;
+pub const EV_WHEEL: u32       = 256u32;
+pub const EV_KEY: u32         = 512u32;
+pub const EV_TEXT: u32        = 1024u32;
+pub const EV_FOCUS_IN: u32    = 2048u32;
+pub const EV_FOCUS_OUT: u32   = 4096u32;
+pub const EV_TRIGGER: u32     = 8192u32;
+
+pub enum KeyCode {
+    Enter, Space, Escape, Tab, Backspace, Delete, Left, Right, Home, End, Other(u32)
+}
+impl Use<[0, *]> for KeyCode {}
+impl Eq for KeyCode {
+    fn ==(a: KeyCode, b: KeyCode) -> Bool { key_rank(a) == key_rank(b) }
+}
+fn key_rank(k: KeyCode) -> i64 {
+    match(k) {
+        KeyCode::Enter => 1, KeyCode::Space => 2, KeyCode::Escape => 3, KeyCode::Tab => 4,
+        KeyCode::Backspace => 5, KeyCode::Delete => 6, KeyCode::Left => 7, KeyCode::Right => 8,
+        KeyCode::Home => 9, KeyCode::End => 10, KeyCode::Other(c) => 100 + (c as i64)
+    }
+}
+
+pub enum UiEvent {
+    HoverEnter,
+    HoverLeave,
+    Press { x: f32, y: f32, button: u8 },
+    Release { x: f32, y: f32, button: u8 },
+    Click { x: f32, y: f32, button: u8, source: Entity },
+    DragStart { x: f32, y: f32 },
+    DragMove { x: f32, y: f32, dx: f32, dy: f32 },
+    DragEnd { x: f32, y: f32 },
+    Wheel { dx: f32, dy: f32 },
+    Key { key: KeyCode, shift: Bool },
+    TextInput { ch: char },
+    FocusIn,
+    FocusOut,
+    Trigger { tag: i64 }
+}
+impl Use<[0, *]> for UiEvent {}
+
+pub fn event_bit(ev: UiEvent) -> u32 {
+    match(ev) {
+        UiEvent::HoverEnter => EV_HOVER_ENTER,
+        UiEvent::HoverLeave => EV_HOVER_LEAVE,
+        UiEvent::Press { .. } => EV_PRESS,
+        UiEvent::Release { .. } => EV_RELEASE,
+        UiEvent::Click { .. } => EV_CLICK,
+        UiEvent::DragStart { .. } => EV_DRAG_START,
+        UiEvent::DragMove { .. } => EV_DRAG_MOVE,
+        UiEvent::DragEnd { .. } => EV_DRAG_END,
+        UiEvent::Wheel { .. } => EV_WHEEL,
+        UiEvent::Key { .. } => EV_KEY,
+        UiEvent::TextInput { .. } => EV_TEXT,
+        UiEvent::FocusIn => EV_FOCUS_IN,
+        UiEvent::FocusOut => EV_FOCUS_OUT,
+        UiEvent::Trigger { .. } => EV_TRIGGER
+    }
+}
+
+pub enum RawInput {
+    PointerMove { x: f32, y: f32 },
+    PointerLeave,
+    MouseDown { button: u8 },
+    MouseUp { button: u8 },
+    Wheel { dx: f32, dy: f32 },
+    KeyDown { key: KeyCode, shift: Bool },
+    TextChar { ch: char }
+}
+impl Use<[0, *]> for RawInput {}
+
+// ---------------------------------------------------------------- Focus & Damage Resources
+
+pub struct UiFocus {
+    pub focused: Entity,
+    pub hovered: Entity,
+    pub hovered_interactive: Entity,
+    pub pointer_valid: Bool,
+    pub pointer_x: f32,
+    pub pointer_y: f32,
+    pub pressing: Bool,
+    pub press_entity: Entity,
+    pub press_interactive: Entity,
+    pub press_button: u8,
+    pub press_x: f32,
+    pub press_y: f32,
+    pub dragging: Bool,
+    pub drag_entity: Entity,
+    pub drag_is_scroll: Bool
+}
+impl Use<[0, *]> for UiFocus {}
+impl UiFocus {
+    pub fn new() -> UiFocus {
+        UiFocus {
+            focused: Entity::none(),
+            hovered: Entity::none(),
+            hovered_interactive: Entity::none(),
+            pointer_valid: false,
+            pointer_x: 0.0f32, pointer_y: 0.0f32,
+            pressing: false,
+            press_entity: Entity::none(),
+            press_interactive: Entity::none(),
+            press_button: 0u8,
+            press_x: 0.0f32, press_y: 0.0f32,
+            dragging: false,
+            drag_entity: Entity::none(),
+            drag_is_scroll: false
+        }
+    }
+}
+
+pub struct UiDamage {
+    pub rects: Vec<Rect>
+}
+impl UiDamage {
+    pub fn new() -> UiDamage { UiDamage { rects: Vec::new() } }
+    pub fn push(d: &mut UiDamage, r: Rect) {
+        if(not(Rect::is_empty(r))) { Vec::push(&mut d.rects, r) } else { () }
+    }
+    pub fn clear(d: &mut UiDamage) { Vec::clear(&mut d.rects); }
+    pub fn merge_all(d: &mut UiDamage) {
+        let mut merged = true;
+        while({ merged }) {
+            merged = false;
+            let n = Vec::len(&d.rects);
+            let mut i = 0;
+            while({ i < n and { not(merged) } }) {
+                let mut j = i + 1;
+                while({ j < n and { not(merged) } }) {
+                    let ri = *Vec::index(&d.rects, i);
+                    let rj = *Vec::index(&d.rects, j);
+                    if(not(Rect::is_empty(Rect::intersect(ri, rj)))) {
+                        *Vec::index_mut(&mut d.rects, i) = Rect::union(ri, rj);
+                        discard(Vec::swap_remove(&mut d.rects, j));
+                        merged = true;
+                    };
+                    j = j + 1
+                };
+                i = i + 1
+            }
+        };
+        if(Vec::len(&d.rects) > 16) {
+            let mut acc = Rect::zero();
+            let mut i = 0;
+            while({ i < Vec::len(&d.rects) }) {
+                acc = Rect::union(acc, *Vec::index(&d.rects, i));
+                i = i + 1
+            };
+            Vec::clear(&mut d.rects);
+            Vec::push(&mut d.rects, acc);
+        } else { () }
+    }
+}
+
+pub struct UiFrameOutput {
+    pub cmds: Vec<RenderCmd>,
+    pub dirty_rects: Vec<Rect>,
+    pub layout_runs: u64,
+    pub rebuilds: u64,
+    pub render_builds: u64,
+    pub hit_tests: u64,
+    pub hit_nodes_visited: u64,
+    pub hit_nodes_pruned: u64,
+    pub behavior_polls: u64
+}
+impl UiFrameOutput {
+    pub fn new() -> UiFrameOutput {
+        UiFrameOutput {
+            cmds: Vec::new(),
+            dirty_rects: Vec::new(),
+            layout_runs: 0u64,
+            rebuilds: 0u64,
+            render_builds: 0u64,
+            hit_tests: 0u64,
+            hit_nodes_visited: 0u64,
+            hit_nodes_pruned: 0u64,
+            behavior_polls: 0u64
+        }
+    }
+}
+
+// ---------------------------------------------------------------- UiWorld (Covey ECS Storage)
+
+pub struct Mailbox {
+    pub events: Vec<UiEvent>
+}
+
+pub struct UiWorld {
+    // Entity allocator
+    pub generations: Vec<i64>,
+    pub alive: Vec<Bool>,
+    pub free_ids: Vec<usize>,
+    pub tick: i64,
+    pub last_layout_tick: i64,
+    pub structure_dirty: Bool,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+
+    // Disabling & Relations
+    pub disabled: Column<Disabled>,
+    pub closed: Column<Closed>,
+    pub template: Column<Template>,
+    pub hidden_by: Column<HiddenBy>,
+    pub parents: Column<ChildOf>,
+    pub children: Column<Children>,
+
+    // Core UI Components
+    pub roots: Column<UiRoot>,
+    pub styles: Column<UiStyle>,
+    pub bgs: Column<UiBg>,
+    pub borders: Column<UiBorder>,
+    pub texts: Column<UiText>,
+    pub floatings: Column<UiFloating>,
+    pub scrolls: Column<UiScroll>,
+    pub overlays: Column<UiOverlay>,
+    pub boxes: Column<UiBox>,
+    pub interactives: Column<UiInteractive>,
+    pub states: Column<UiState>,
+
+    // Widget State Components
+    pub button_colors: Column<ButtonColors>,
+    pub clicks: Column<Clicked>,
+    pub checked: Column<Checked>,
+    pub sliders: Column<SliderValue>,
+    pub text_inputs: Column<TextInputState>,
+    pub tabs: Column<TabsState>,
+    pub tooltips: Column<TooltipState>,
+    pub modals: Column<ModalState>,
+    pub transitions: Column<Transition>,
+
+    // Per-entity event mailboxes + behavior listen masks (indexed by entity.index)
+    pub mailboxes: Vec<Mailbox>,
+    pub listen_masks: Vec<u32>,
+
+    // Resources
+    pub clock: UiClock,
+    pub focus: UiFocus,
+    pub damage: UiDamage,
+    pub prev_cmds: Vec<RenderCmd>,
+    pub output: UiFrameOutput,
+
+    // Flattened layout arena + entity<->element mapping
+    pub arena: LayoutArena,
+    pub elem_entities: Vec<Entity>,
+    pub entity_to_elem: Vec<usize>
+}
+
+impl UiWorld {
+    pub fn new(width: f32, height: f32) -> UiWorld {
+        UiWorld {
+            generations: Vec::new(),
+            alive: Vec::new(),
+            free_ids: Vec::new(),
+            tick: 1,
+            last_layout_tick: 0,
+            structure_dirty: true,
+            viewport_w: width,
+            viewport_h: height,
+            disabled: Column::new(),
+            closed: Column::new(),
+            template: Column::new(),
+            hidden_by: Column::new(),
+            parents: Column::new(),
+            children: Column::new(),
+            roots: Column::new(),
+            styles: Column::new(),
+            bgs: Column::new(),
+            borders: Column::new(),
+            texts: Column::new(),
+            floatings: Column::new(),
+            scrolls: Column::new(),
+            overlays: Column::new(),
+            boxes: Column::new(),
+            interactives: Column::new(),
+            states: Column::new(),
+            button_colors: Column::new(),
+            clicks: Column::new(),
+            checked: Column::new(),
+            sliders: Column::new(),
+            text_inputs: Column::new(),
+            tabs: Column::new(),
+            tooltips: Column::new(),
+            modals: Column::new(),
+            transitions: Column::new(),
+            mailboxes: Vec::new(),
+            listen_masks: Vec::new(),
+            clock: UiClock::manual(0),
+            focus: UiFocus::new(),
+            damage: UiDamage::new(),
+            prev_cmds: Vec::new(),
+            output: UiFrameOutput::new(),
+            arena: LayoutArena::new(),
+            elem_entities: Vec::new(),
+            entity_to_elem: Vec::new()
+        }
+    }
+
+    pub fn next_tick(w: &mut UiWorld) -> i64 {
+        w.tick = w.tick + 1;
+        w.tick
+    }
+
+    pub fn spawn(w: &mut UiWorld) -> Entity {
+        w.structure_dirty = true;
+        match(Vec::pop(&mut w.free_ids)) {
+            Some(idx) =>
+                let gen = *Vec::index(&w.generations, idx) + 1;
+                *Vec::index_mut(&mut w.generations, idx) = gen;
+                *Vec::index_mut(&mut w.alive, idx) = true;
+                Vec::clear(&mut Vec::index_mut(&mut w.mailboxes, idx).events);
+                *Vec::index_mut(&mut w.listen_masks, idx) = 0u32;
+                Entity { index: idx, generation: gen },
+            None =>
+                let idx = Vec::len(&w.generations);
+                Vec::push(&mut w.generations, 1);
+                Vec::push(&mut w.alive, true);
+                Vec::push(&mut w.mailboxes, Mailbox { events: Vec::new() });
+                Vec::push(&mut w.listen_masks, 0u32);
+                Vec::push(&mut w.entity_to_elem, NONE_ELEM);
+                Entity { index: idx, generation: 1 }
+        }
+    }
+
+    pub fn is_alive(w: &UiWorld, e: Entity) -> Bool {
+        if(Entity::is_none(e) or { e.index >= Vec::len(&w.alive) }) { false }
+        else { *Vec::index(&w.alive, e.index) and { *Vec::index(&w.generations, e.index) == e.generation } }
+    }
+
+    pub fn is_hidden(w: &UiWorld, e: Entity) -> Bool {
+        Column::has(&w.disabled, e) or { Column::has(&w.closed, e) }
+            or { Column::has(&w.template, e) } or { Column::has(&w.hidden_by, e) }
+    }
+
+    pub fn relate_child(w: &mut UiWorld, child: Entity, parent: Entity) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.parents, child, ChildOf { parent: parent }, t);
+        match(Column::get_mut(&mut w.children, parent, t)) {
+            Some(ch) => Vec::push(&mut ch.list, child),
+            None =>
+                let mut list = Vec::new();
+                Vec::push(&mut list, child);
+                Column::insert(&mut w.children, parent, Children { list: list }, t)
+        };
+        // Inherit hiding if parent is already hidden!
+        if(UiWorld::is_hidden(w, parent)) {
+            hide_descendant_inc(w, child);
+        };
+        w.structure_dirty = true;
+    }
+
+    pub fn parent_of(w: &UiWorld, e: Entity) -> Option<Entity> {
+        match(Column::get(&w.parents, e)) {
+            Some(c) => Some(c.parent),
+            None => None
+        }
+    }
+
+    pub fn children_copy(w: &UiWorld, parent: Entity) -> Vec<Entity> {
+        let mut out = Vec::new();
+        match(Column::get(&w.children, parent)) {
+            Some(ch) =>
+                let mut i = 0;
+                while({ i < Vec::len(&ch.list) }) {
+                    Vec::push(&mut out, *Vec::index(&ch.list, i));
+                    i = i + 1
+                },
+            None => ()
+        };
+        out
+    }
+
+    // Covey's `disable_subtree<ChildOf>`: marks root with `Closed` (or `Disabled`)
+    // and increments `HiddenBy` on all descendants so nested self-closes are preserved!
+    pub fn close_subtree(w: &mut UiWorld, root: Entity) {
+        if(not(Column::has(&w.closed, root))) {
+            let t = UiWorld::next_tick(w);
+            Column::insert(&mut w.closed, root, Closed, t);
+            let mut stack = UiWorld::children_copy(w, root);
+            while({ Vec::len(&stack) > 0 }) {
+                match(Vec::pop(&mut stack)) {
+                    None => (),
+                    Some(e) =>
+                        hide_descendant_inc(w, e);
+                        let ch = UiWorld::children_copy(w, e);
+                        let mut i = 0;
+                        while({ i < Vec::len(&ch) }) {
+                            Vec::push(&mut stack, *Vec::index(&ch, i));
+                            i = i + 1
+                        }
+                }
+            };
+            w.structure_dirty = true;
+        } else { () }
+    }
+
+    pub fn open_subtree(w: &mut UiWorld, root: Entity) {
+        if(Column::remove(&mut w.closed, root)) {
+            discard(UiWorld::next_tick(w));
+            let mut stack = UiWorld::children_copy(w, root);
+            while({ Vec::len(&stack) > 0 }) {
+                match(Vec::pop(&mut stack)) {
+                    None => (),
+                    Some(e) =>
+                        hide_descendant_dec(w, e);
+                        let ch = UiWorld::children_copy(w, e);
+                        let mut i = 0;
+                        while({ i < Vec::len(&ch) }) {
+                            Vec::push(&mut stack, *Vec::index(&ch, i));
+                            i = i + 1
+                        }
+                }
+            };
+            w.structure_dirty = true;
+        } else { () }
+    }
+
+    pub fn disable_subtree(w: &mut UiWorld, root: Entity) {
+        if(not(Column::has(&w.disabled, root))) {
+            let t = UiWorld::next_tick(w);
+            Column::insert(&mut w.disabled, root, Disabled, t);
+            let mut stack = UiWorld::children_copy(w, root);
+            while({ Vec::len(&stack) > 0 }) {
+                match(Vec::pop(&mut stack)) {
+                    None => (),
+                    Some(e) =>
+                        hide_descendant_inc(w, e);
+                        let ch = UiWorld::children_copy(w, e);
+                        let mut i = 0;
+                        while({ i < Vec::len(&ch) }) {
+                            Vec::push(&mut stack, *Vec::index(&ch, i));
+                            i = i + 1
+                        }
+                }
+            };
+            w.structure_dirty = true;
+        } else { () }
+    }
+
+    pub fn enable_subtree(w: &mut UiWorld, root: Entity) {
+        if(Column::remove(&mut w.disabled, root)) {
+            discard(UiWorld::next_tick(w));
+            let mut stack = UiWorld::children_copy(w, root);
+            while({ Vec::len(&stack) > 0 }) {
+                match(Vec::pop(&mut stack)) {
+                    None => (),
+                    Some(e) =>
+                        hide_descendant_dec(w, e);
+                        let ch = UiWorld::children_copy(w, e);
+                        let mut i = 0;
+                        while({ i < Vec::len(&ch) }) {
+                            Vec::push(&mut stack, *Vec::index(&ch, i));
+                            i = i + 1
+                        }
+                }
+            };
+            w.structure_dirty = true;
+        } else { () }
+    }
+
+    pub fn set_style(w: &mut UiWorld, e: Entity, s: UiStyle) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.styles, e, s, t);
+    }
+    pub fn set_bg(w: &mut UiWorld, e: Entity, bg: UiBg) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.bgs, e, bg, t);
+    }
+    pub fn set_border(w: &mut UiWorld, e: Entity, b: UiBorder) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.borders, e, b, t);
+    }
+    pub fn set_text(w: &mut UiWorld, e: Entity, txt: UiText) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.texts, e, txt, t);
+    }
+    pub fn set_text_content(w: &mut UiWorld, e: Entity, s: &str) {
+        let t = UiWorld::next_tick(w);
+        match(Column::get_mut(&mut w.texts, e, t)) {
+            Some(tx) => tx.content = String::from(s),
+            None => ()
+        }
+    }
+    pub fn set_floating(w: &mut UiWorld, e: Entity, f: UiFloating) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.floatings, e, f, t);
+        w.structure_dirty = true;
+    }
+    pub fn set_scroll(w: &mut UiWorld, e: Entity, sc: UiScroll) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.scrolls, e, sc, t);
+    }
+    pub fn set_overlay(w: &mut UiWorld, e: Entity, ov: UiOverlay) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.overlays, e, ov, t);
+    }
+    pub fn set_interactive(w: &mut UiWorld, e: Entity, inter: UiInteractive) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.interactives, e, inter, t);
+        if(not(Column::has(&w.states, e))) {
+            Column::insert(&mut w.states, e, UiState::idle(), t);
+        };
+    }
+    pub fn set_transition(w: &mut UiWorld, e: Entity, tr: Transition) {
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.transitions, e, tr, t);
+    }
+
+    pub fn box_of(w: &UiWorld, e: Entity) -> Rect {
+        match(Column::get(&w.boxes, e)) { Some(b) => b.rect, None => Rect::zero() }
+    }
+    pub fn subtree_bounds_of(w: &UiWorld, e: Entity) -> Rect {
+        match(Column::get(&w.boxes, e)) { Some(b) => b.subtree_bounds, None => Rect::zero() }
+    }
+
+    pub fn pop_matching_event(w: &mut UiWorld, e: Entity, mask: u32) -> Option<UiEvent> {
+        if(Entity::is_none(e) or { e.index >= Vec::len(&w.mailboxes) }) { None }
+        else {
+            let mb = Vec::index_mut(&mut w.mailboxes, e.index);
+            let n = Vec::len(&mb.events);
+            let mut found = NO_SLOT;
+            let mut i = 0;
+            while({ i < n and { found == NO_SLOT } }) {
+                let ev = *Vec::index(&mb.events, i);
+                if(int_and(event_bit(ev), mask) != 0u32) { found = i };
+                i = i + 1
+            };
+            if(found == NO_SLOT) { None }
+            else { Vec::remove(&mut mb.events, found) }
+        }
+    }
+
+    pub fn push_event(w: &mut UiWorld, e: Entity, ev: UiEvent) -> Bool {
+        if(Entity::is_none(e) or { e.index >= Vec::len(&w.mailboxes) }) { false }
+        else {
+            let mask = *Vec::index(&w.listen_masks, e.index);
+            if(mask == 0u32) { false }
+            else {
+                Vec::push(&mut Vec::index_mut(&mut w.mailboxes, e.index).events, ev);
+                int_and(event_bit(ev), mask) != 0u32
+            }
+        }
+    }
+
+    // Spawn a container node (optionally under a parent)
+    pub fn spawn_node(w: &mut UiWorld, parent: Entity, style: UiStyle) -> Entity {
+        let e = UiWorld::spawn(w);
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.styles, e, style, t);
+        Column::insert(&mut w.boxes, e, UiBox::zero(), t);
+        if(Entity::is_none(parent)) {
+            Column::insert(&mut w.roots, e, UiRoot, t);
+        } else {
+            UiWorld::relate_child(w, e, parent);
+        };
+        e
+    }
+
+    // Spawn a text leaf (optionally under a parent)
+    pub fn spawn_text(w: &mut UiWorld, parent: Entity, text: &str, font_size: f32, color: Color) -> Entity {
+        let e = UiWorld::spawn(w);
+        let t = UiWorld::next_tick(w);
+        Column::insert(&mut w.texts, e, UiText::new(text, font_size, color), t);
+        Column::insert(&mut w.boxes, e, UiBox::zero(), t);
+        if(Entity::is_none(parent)) {
+            Column::insert(&mut w.roots, e, UiRoot, t);
+        } else {
+            UiWorld::relate_child(w, e, parent);
+        };
+        e
+    }
+}
+
+fn hide_descendant_inc(w: &mut UiWorld, e: Entity) {
+    let t = UiWorld::next_tick(w);
+    match(Column::get_mut(&mut w.hidden_by, e, t)) {
+        Some(h) => h.count = h.count + 1u32,
+        None => Column::insert(&mut w.hidden_by, e, HiddenBy { count: 1u32 }, t)
+    }
+}
+
+fn hide_descendant_dec(w: &mut UiWorld, e: Entity) {
+    let t = UiWorld::next_tick(w);
+    let drop_it = match(Column::get_mut(&mut w.hidden_by, e, t)) {
+        Some(h) =>
+            if(h.count <= 1u32) { true } else { h.count = h.count - 1u32; false },
+        None => false
+    };
+    if(drop_it) { discard(Column::remove(&mut w.hidden_by, e)) } else { () }
+}
+
+// ---------------------------------------------------------------- Algebraic-Effect Bridge Fibers!
+
+pub struct Cx {
+    pub me: Entity,
+    world: Option<UiWorld>
+}
+
+pub effect Bridge {
+    bridge_wait(Entity, u32, UiWorld) -> (UiEvent, UiWorld)
+}
+
+pub enum FiberStep {
+    Waiting { target: Entity, mask: u32, world: UiWorld, rest: fn((UiEvent, UiWorld)) -> FiberStep },
+    Done(UiWorld)
+}
+
+pub enum FiberSlot {
+    Empty,
+    Waiting { target: Entity, mask: u32, rest: fn((UiEvent, UiWorld)) -> FiberStep },
+    Finished
+}
+
+pub fn with<R>(cx: &mut Cx, f: fn(&mut UiWorld) -> R) -> R {
+    match(&mut cx.world) {
+        &mut Some(w) => f(w),
+        &mut None => abort("UiBridge::with called while world suspended")
+    }
+}
+
+// Await an event matching `mask` on `target` (typically `cx.me`, or another entity like a tab button!)
+pub fn on_target(cx: &mut Cx, target: Entity, mask: u32) -> UiEvent / {Bridge} {
+    let maybe = with(cx, fn(w: &mut UiWorld) -> Option<UiEvent> {
+        UiWorld::pop_matching_event(w, target, mask)
+    });
+    match(maybe) {
+        Some(ev) => ev,
+        None =>
+            let w = match(replace(&mut cx.world, None)) {
+                Some(w) => w,
+                None => abort("UiBridge::on_target missing world")
+            };
+            let (ev, w2) = bridge_wait(target, mask, w);
+            cx.world = Some(w2);
+            ev
+    }
+}
+
+pub fn on(cx: &mut Cx, ev_bit: u32) -> UiEvent / {Bridge} {
+    on_target(cx, cx.me, ev_bit)
+}
+
+pub fn on_either(cx: &mut Cx, a: u32, b: u32) -> UiEvent / {Bridge} {
+    on_target(cx, cx.me, int_or(a, b))
+}
+
+pub fn on_any(cx: &mut Cx, mask: u32) -> UiEvent / {Bridge} {
+    on_target(cx, cx.me, mask)
+}
+
+pub struct BehaviorEntry {
+    pub owner: Entity,
+    pub target: Entity,
+    pub listen_mask: u32,
+    pub started: Bool,
+    pub woken: Bool,
+    pub inbox: Vec<UiEvent>,
+    pub start_fn: Option<fn(Entity, Cx) -> Cx / {Bridge}>,
+    pub slot: FiberSlot
+}
+
+fn launch_fiber(me: Entity, w: UiWorld, body: fn(Entity, Cx) -> Cx / {Bridge}) -> FiberStep {
+    handle body(me, Cx { me: me, world: Some(w) }) {
+        cx => match(cx.world) { Some(w2) => FiberStep::Done(w2), None => abort("behavior ended without world") },
+        bridge_wait(target, mask, w2, k) =>
+            FiberStep::Waiting {
+                target: target,
+                mask: mask,
+                world: w2,
+                rest: fn(arg: (UiEvent, UiWorld)) -> FiberStep { k(arg) }
+            }
+    }
+}
+
+// ---------------------------------------------------------------- UiApp (World + Behavior Fiber Scheduler)
+
+pub struct UiApp {
+    pub world: UiWorld,
+    pub behaviors: Vec<BehaviorEntry>
+}
+
+impl UiApp {
+    pub fn new(width: f32, height: f32) -> UiApp {
+        UiApp {
+            world: UiWorld::new(width, height),
+            behaviors: Vec::new()
+        }
+    }
+
+    pub fn attach_behavior(app: &mut UiApp, entity: Entity, beh: fn(Entity, Cx) -> Cx / {Bridge}) {
+        Vec::push(&mut app.behaviors, BehaviorEntry {
+            owner: entity,
+            target: entity,
+            listen_mask: 0u32,
+            started: false,
+            woken: true,
+            inbox: Vec::new(),
+            start_fn: Some(beh),
+            slot: FiberSlot::Empty
+        });
+    }
+
+    // Recompute per-entity listen masks from active (visible!) behaviors
+    pub fn sync_listen_masks(app: &mut UiApp) {
+        let mut i = 0;
+        while({ i < Vec::len(&app.world.listen_masks) }) {
+            *Vec::index_mut(&mut app.world.listen_masks, i) = 0u32;
+            i = i + 1
+        };
+        let mut bi = 0;
+        while({ bi < Vec::len(&app.behaviors) }) {
+            let owner = Vec::index(&app.behaviors, bi).owner;
+            let target = Vec::index(&app.behaviors, bi).target;
+            let mask = Vec::index(&app.behaviors, bi).listen_mask;
+            if(UiWorld::is_alive(&app.world, owner) and { not(UiWorld::is_hidden(&app.world, owner)) }
+                and { not(Entity::is_none(target)) } and { target.index < Vec::len(&app.world.listen_masks) }) {
+                let prev = *Vec::index(&app.world.listen_masks, target.index);
+                *Vec::index_mut(&mut app.world.listen_masks, target.index) = int_or(prev, mask);
+            };
+            bi = bi + 1
+        }
+    }
+
+    // Deliver event directly to `entity`; marks matching behaviors woken!
+    // Returns true if any active (or paused-while-hidden) behavior accepts this event type.
+    pub fn deliver(app: &mut UiApp, entity: Entity, ev: UiEvent) -> Bool {
+        if(not(UiWorld::is_alive(&app.world, entity)) or { UiWorld::is_hidden(&app.world, entity) }) {
+            false
+        } else {
+            let bit = event_bit(ev);
+            let mut matched = false;
+            let mut bi = 0;
+            while({ bi < Vec::len(&app.behaviors) }) {
+                let b = Vec::index_mut(&mut app.behaviors, bi);
+                if(b.target == entity and { b.listen_mask != 0u32 }) {
+                    let awaits = int_and(b.listen_mask, bit) != 0u32;
+                    if(awaits or { b.woken }) {
+                        Vec::push(&mut b.inbox, ev);
+                    };
+                    if(awaits) {
+                        b.woken = true;
+                        matched = true;
+                    };
+                };
+                bi = bi + 1
+            };
+            matched
+        }
+    }
+
+    // Deliver event to `from`, bubbling up `ChildOf` until a behavior consumes it!
+    pub fn bubble(app: &mut UiApp, from: Entity, ev: UiEvent) -> Option<Entity> {
+        let mut cur = Some(from);
+        let mut taker = None;
+        while({ cur.is_some() and { taker.is_none() } }) {
+            match(cur) {
+                None => (),
+                Some(e) =>
+                    if(UiApp::deliver(app, e, ev)) {
+                        taker = Some(e);
+                    } else {
+                        cur = UiWorld::parent_of(&app.world, e);
+                    }
+            }
+        };
+        taker
+    }
+
+    // Poll ONLY woken behaviors whose owner is alive & visible!
+    // Hidden entities keep `woken = true` and their mailbox intact, freezing with ZERO polls
+    // until `open_subtree`/`enable_subtree` makes them visible again!
+    pub fn step_behaviors(app: &mut UiApp) {
+        step_behaviors_parts(&mut app.world, &mut app.behaviors);
+        UiApp::sync_listen_masks(app);
+    }
+
+    // Handle raw pointer / keyboard / wheel input: hit test with subtree pruning,
+    // update UiState & UiFocus, bubble events to behaviors!
+    pub fn send_input(app: &mut UiApp, input: RawInput) {
+        match(input) {
+            RawInput::PointerMove { x, y } =>
+                let prev_x = if(app.world.focus.pointer_valid) { app.world.focus.pointer_x } else { x };
+                let prev_y = if(app.world.focus.pointer_valid) { app.world.focus.pointer_y } else { y };
+                app.world.focus.pointer_valid = true;
+                app.world.focus.pointer_x = x;
+                app.world.focus.pointer_y = y;
+                let hit = hit_test(&mut app.world, Vec2::new(x, y));
+                let hit_e = match(hit) { Some(e) => e, None => Entity::none() };
+                if(not(hit_e == app.world.focus.hovered)) {
+                    let old_h = app.world.focus.hovered;
+                    let old_i = app.world.focus.hovered_interactive;
+                    let new_i = if(Entity::is_none(hit_e)) { Entity::none() } else { nearest_interactive(&app.world, hit_e) };
+                    if(not(Entity::is_none(old_h)) and { not(old_h == hit_e) } and { not(old_h == new_i) }) {
+                        discard(UiApp::deliver(app, old_h, UiEvent::HoverLeave));
+                    };
+                    if(not(Entity::is_none(old_i)) and { not(old_i == old_h) } and { not(old_i == hit_e) } and { not(old_i == new_i) }) {
+                        discard(UiApp::deliver(app, old_i, UiEvent::HoverLeave));
+                    };
+                    if(not(Entity::is_none(hit_e)) and { not(hit_e == old_h) } and { not(hit_e == old_i) }) {
+                        discard(UiApp::deliver(app, hit_e, UiEvent::HoverEnter));
+                    };
+                    if(not(Entity::is_none(new_i)) and { not(new_i == hit_e) } and { not(new_i == old_h) } and { not(new_i == old_i) }) {
+                        discard(UiApp::deliver(app, new_i, UiEvent::HoverEnter));
+                    };
+                    app.world.focus.hovered = hit_e;
+                    if(not(new_i == old_i)) {
+                        set_hover_state(&mut app.world, old_i, false);
+                        set_hover_state(&mut app.world, new_i, true);
+                        app.world.focus.hovered_interactive = new_i;
+                    };
+                };
+                if(app.world.focus.pressing) {
+                    let sx = app.world.focus.press_x;
+                    let sy = app.world.focus.press_y;
+                    let target = app.world.focus.press_entity;
+                    if(not(app.world.focus.dragging)) {
+                        let ddx = x - sx;
+                        let ddy = y - sy;
+                        let dist_sq = ddx * ddx + ddy * ddy;
+                        if(dist_sq >= DRAG_THRESHOLD * DRAG_THRESHOLD) {
+                            app.world.focus.dragging = true;
+                            match(UiApp::bubble(app, target, UiEvent::DragStart { x: sx, y: sy })) {
+                                Some(taker) =>
+                                    app.world.focus.drag_entity = taker;
+                                    app.world.focus.drag_is_scroll = false,
+                                None =>
+                                    let sc = nearest_scroll(&app.world, target);
+                                    if(not(Entity::is_none(sc))) {
+                                        app.world.focus.drag_entity = sc;
+                                        app.world.focus.drag_is_scroll = true;
+                                    } else {
+                                        app.world.focus.drag_entity = target;
+                                        app.world.focus.drag_is_scroll = false;
+                                    }
+                            }
+                        }
+                    };
+                    if(app.world.focus.dragging) {
+                        let dx = x - prev_x;
+                        let dy = y - prev_y;
+                        let de = app.world.focus.drag_entity;
+                        if(app.world.focus.drag_is_scroll) {
+                            discard(scroll_by(&mut app.world, de, 0.0f32 - dx, 0.0f32 - dy));
+                        } else {
+                            discard(UiApp::deliver(app, de, UiEvent::DragMove { x: x, y: y, dx: dx, dy: dy }));
+                        }
+                    } else { () }
+                } else { () },
+            RawInput::PointerLeave =>
+                let old_h = app.world.focus.hovered;
+                let old_i = app.world.focus.hovered_interactive;
+                app.world.focus.hovered = Entity::none();
+                app.world.focus.hovered_interactive = Entity::none();
+                app.world.focus.pointer_valid = false;
+                if(not(Entity::is_none(old_h))) { discard(UiApp::deliver(app, old_h, UiEvent::HoverLeave)) };
+                if(not(Entity::is_none(old_i)) and { not(old_i == old_h) }) {
+                    discard(UiApp::deliver(app, old_i, UiEvent::HoverLeave));
+                };
+                set_hover_state(&mut app.world, old_i, false),
+            RawInput::MouseDown { button } =>
+                if(app.world.focus.pointer_valid) {
+                    let px = app.world.focus.pointer_x;
+                    let py = app.world.focus.pointer_y;
+                    let hit_e = app.world.focus.hovered;
+                    if(Entity::is_none(hit_e)) {
+                        set_focus(app, Entity::none());
+                    } else {
+                        discard(UiApp::bubble(app, hit_e, UiEvent::Press { x: px, y: py, button: button }));
+                        let inter = nearest_interactive(&app.world, hit_e);
+                        set_pressed_state(&mut app.world, inter, true);
+                        app.world.focus.pressing = true;
+                        app.world.focus.press_entity = hit_e;
+                        app.world.focus.press_interactive = inter;
+                        app.world.focus.press_button = button;
+                        app.world.focus.press_x = px;
+                        app.world.focus.press_y = py;
+                        app.world.focus.dragging = false;
+                        let foc = nearest_focusable(&app.world, hit_e);
+                        set_focus(app, foc);
+                    }
+                } else { () },
+            RawInput::MouseUp { button } =>
+                if(app.world.focus.pressing and { app.world.focus.press_button == button }) {
+                    let target = app.world.focus.press_entity;
+                    let inter = app.world.focus.press_interactive;
+                    let px = app.world.focus.pointer_x;
+                    let py = app.world.focus.pointer_y;
+                    app.world.focus.pressing = false;
+                    set_pressed_state(&mut app.world, inter, false);
+                    if(app.world.focus.dragging) {
+                        app.world.focus.dragging = false;
+                        let de = app.world.focus.drag_entity;
+                        if(not(app.world.focus.drag_is_scroll)) {
+                            discard(UiApp::deliver(app, de, UiEvent::DragEnd { x: px, y: py }));
+                        };
+                    } else {
+                        let hit_e = app.world.focus.hovered;
+                        if(not(Entity::is_none(hit_e))) {
+                            discard(UiApp::bubble(app, hit_e, UiEvent::Release { x: px, y: py, button: button }));
+                            if(is_ancestor_or_same(&app.world, target, hit_e) or { is_ancestor_or_same(&app.world, hit_e, target) }) {
+                                discard(UiApp::bubble(app, target, UiEvent::Click { x: px, y: py, button: button, source: target }));
+                            } else { () };
+                        } else { () }
+                    }
+                } else { () },
+            RawInput::Wheel { dx, dy } =>
+                let hit_e = app.world.focus.hovered;
+                if(not(Entity::is_none(hit_e))) {
+                    let mut cur = Some(hit_e);
+                    let mut handled = false;
+                    while({ cur.is_some() and { not(handled) } }) {
+                        match(cur) {
+                            None => (),
+                            Some(e) =>
+                                if(UiApp::deliver(app, e, UiEvent::Wheel { dx: dx, dy: dy })) {
+                                    handled = true;
+                                } else {
+                                    if(Column::has(&app.world.scrolls, e) and { scroll_by(&mut app.world, e, dx, dy) }) {
+                                        handled = true;
+                                    } else {
+                                        cur = UiWorld::parent_of(&app.world, e);
+                                    }
+                                }
+                        }
+                    }
+                } else { () },
+            RawInput::KeyDown { key, shift } =>
+                let foc = app.world.focus.focused;
+                if(not(Entity::is_none(foc))) {
+                    discard(UiApp::bubble(app, foc, UiEvent::Key { key: key, shift: shift }));
+                } else { () },
+            RawInput::TextChar { ch } =>
+                let foc = app.world.focus.focused;
+                if(not(Entity::is_none(foc))) {
+                    discard(UiApp::bubble(app, foc, UiEvent::TextInput { ch: ch }));
+                } else { () }
+        }
+    }
+
+    // Run one complete UI frame:
+    // 1. Poll woken behaviors (algebraic-effect fibers)
+    // 2. Step `Transition` animations using `UiClock`
+    // 3. Flatten visible `ChildOf` tree (skipping Closed/Disabled/Template!) + Clay layout via `TextMeasure`
+    // 4. Diff `RenderCmd`s against previous frame -> merged `UiDamage` dirty rects!
+    pub fn update_frame(app: &mut UiApp) / {TextMeasure} {
+        UiApp::step_behaviors(app);
+        step_transitions(&mut app.world);
+        // If transitions closed something or behaviors mutated state, re-sync
+        UiApp::step_behaviors(app);
+        run_layout_and_damage(&mut app.world);
+    }
+
+    // Convenience: run frame using built-in monospace TextMeasure effect handler
+    pub fn update_frame_monospace(app: &mut UiApp) {
+        handle UiApp::update_frame(app) {
+            x => x,
+            measure_text(tid, fs, mw, k) => k(monospace_measure(tid, fs, mw))
+        }
+    }
+}
+
+fn step_behaviors_parts(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>) {
+    let mut more = true;
+    let mut guard = 0;
+    while({ more and { guard < 8 } }) {
+        more = false;
+        guard = guard + 1;
+        let bn = Vec::len(behaviors);
+        let mut bi = 0;
+        while({ bi < bn }) {
+            let owner = Vec::index(behaviors, bi).owner;
+            let started = Vec::index(behaviors, bi).started;
+            let woken = Vec::index(behaviors, bi).woken;
+            let visible = UiWorld::is_alive(world, owner) and { not(UiWorld::is_hidden(world, owner)) };
+            if(visible and { not(started) or { woken } }) {
+                if(not(started)) {
+                    let start_opt = replace(&mut Vec::index_mut(behaviors, bi).start_fn, None);
+                    Vec::index_mut(behaviors, bi).started = true;
+                    Vec::index_mut(behaviors, bi).woken = false;
+                    match(start_opt) {
+                        Some(start_fn) =>
+                            world.output.behavior_polls = world.output.behavior_polls + 1u64;
+                            let w = replace(world, UiWorld::new(0.0f32, 0.0f32));
+                            let step = launch_fiber(owner, w, start_fn);
+                            apply_fiber_step(world, behaviors, bi, step);
+                            more = true,
+                        None => ()
+                    }
+                } else {
+                    let mask = Vec::index(behaviors, bi).listen_mask;
+                    match(pop_from_inbox(&mut Vec::index_mut(behaviors, bi).inbox, mask)) {
+                        None =>
+                            Vec::index_mut(behaviors, bi).woken = false,
+                        Some(ev) =>
+                            let slot = replace(&mut Vec::index_mut(behaviors, bi).slot, FiberSlot::Empty);
+                            match(slot) {
+                                FiberSlot::Waiting { target: _, mask: _, rest } =>
+                                    world.output.behavior_polls = world.output.behavior_polls + 1u64;
+                                    let w = replace(world, UiWorld::new(0.0f32, 0.0f32));
+                                    let step = rest((ev, w));
+                                    apply_fiber_step(world, behaviors, bi, step);
+                                    let new_m = Vec::index(behaviors, bi).listen_mask;
+                                    let has_more = inbox_has_match(&Vec::index(behaviors, bi).inbox, new_m);
+                                    Vec::index_mut(behaviors, bi).woken = has_more;
+                                    if(has_more) { more = true } else { () },
+                                other =>
+                                    Vec::index_mut(behaviors, bi).slot = other;
+                                    Vec::index_mut(behaviors, bi).woken = false
+                            }
+                    }
+                }
+            } else { () };
+            bi = bi + 1
+        }
+    }
+}
+
+fn apply_fiber_step(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>, bi: usize, step: FiberStep) {
+    match(step) {
+        FiberStep::Done(w) =>
+            *world = w;
+            let b = Vec::index_mut(behaviors, bi);
+            b.listen_mask = 0u32;
+            b.slot = FiberSlot::Finished,
+        FiberStep::Waiting { target, mask, world: w2, rest } =>
+            *world = w2;
+            let b = Vec::index_mut(behaviors, bi);
+            b.target = target;
+            b.listen_mask = mask;
+            b.slot = FiberSlot::Waiting { target: target, mask: mask, rest: rest }
+    }
+}
+
+fn pop_from_inbox(inbox: &mut Vec<UiEvent>, mask: u32) -> Option<UiEvent> {
+    let n = Vec::len(inbox);
+    let mut found = NO_SLOT;
+    let mut i = 0;
+    while({ i < n and { found == NO_SLOT } }) {
+        if(int_and(event_bit(*Vec::index(inbox, i)), mask) != 0u32) { found = i };
+        i = i + 1
+    };
+    if(found == NO_SLOT) { None } else { Vec::remove(inbox, found) }
+}
+
+fn inbox_has_match(inbox: &Vec<UiEvent>, mask: u32) -> Bool {
+    if(mask == 0u32) { false } else {
+        let mut found = false;
+        let mut i = 0;
+        while({ i < Vec::len(inbox) and { not(found) } }) {
+            if(int_and(event_bit(*Vec::index(inbox, i)), mask) != 0u32) { found = true };
+            i = i + 1
+        };
+        found
+    }
+}
+
+// ---------------------------------------------------------------- Transitions System
+
+fn step_transitions(w: &mut UiWorld) {
+    let now = w.clock.now_ns;
+    let n = Column::len(&w.transitions);
+    if(n == 0) { () } else {
+        let mut owners = Vec::with_capacity(n);
+        let mut i = 0;
+        while({ i < n }) {
+            Vec::push(&mut owners, *Vec::index(&w.transitions.owners, i));
+            i = i + 1
+        };
+        let mut idx = 0;
+        while({ idx < Vec::len(&owners) }) {
+            let e = *Vec::index(&owners, idx);
+            if(UiWorld::is_alive(w, e) and { not(UiWorld::is_hidden(w, e)) }) {
+                match(Column::get(&w.transitions, e)) {
+                    None => (),
+                    Some(tr_ref) =>
+                        let mut tr = *tr_ref;
+                        if(not(tr.started)) {
+                            tr.started = true;
+                            tr.start_ns = now;
+                        };
+                        let elapsed = if(now > tr.start_ns) { now - tr.start_ns } else { 0 };
+                        let raw_t = if(tr.duration_ns <= 0) { 1.0f32 } else {
+                            fmin(1.0f32, (elapsed as f32) / (tr.duration_ns as f32))
+                        };
+                        let eased = if(raw_t >= 1.0f32) { 1.0f32 } else { eval_ease(tr.ease, raw_t) };
+                        let tk = UiWorld::next_tick(w);
+                        match(tr.prop) {
+                            TransitionProp::BgColor { from, to } =>
+                                let col = if(raw_t >= 1.0f32) { to } else { lerp_color(from, to, eased) };
+                                match(Column::get_mut(&mut w.bgs, e, tk)) {
+                                    Some(bg) => bg.color = col,
+                                    None => Column::insert(&mut w.bgs, e, UiBg::solid(col), tk)
+                                },
+                            TransitionProp::Width { from, to } =>
+                                let v = if(raw_t >= 1.0f32) { to } else { lerp_f32(from, to, eased) };
+                                match(Column::get_mut(&mut w.styles, e, tk)) {
+                                    Some(st) => st.width = SizingAxis::fixed(v),
+                                    None => ()
+                                },
+                            TransitionProp::Height { from, to } =>
+                                let v = if(raw_t >= 1.0f32) { to } else { lerp_f32(from, to, eased) };
+                                match(Column::get_mut(&mut w.styles, e, tk)) {
+                                    Some(st) => st.height = SizingAxis::fixed(v),
+                                    None => ()
+                                },
+                            TransitionProp::ScrollY { from, to } =>
+                                let v = if(raw_t >= 1.0f32) { to } else { lerp_f32(from, to, eased) };
+                                match(Column::get_mut(&mut w.scrolls, e, tk)) {
+                                    Some(sc) => sc.offset_y = v,
+                                    None => ()
+                                },
+                            TransitionProp::FloatOffset { from, to } =>
+                                let vx = if(raw_t >= 1.0f32) { to.x } else { lerp_f32(from.x, to.x, eased) };
+                                let vy = if(raw_t >= 1.0f32) { to.y } else { lerp_f32(from.y, to.y, eased) };
+                                match(Column::get_mut(&mut w.floatings, e, tk)) {
+                                    Some(fl) => fl.offset_x = vx; fl.offset_y = vy,
+                                    None => ()
+                                }
+                        };
+                        if(raw_t >= 1.0f32) {
+                            discard(Column::remove(&mut w.transitions, e));
+                            if(tr.then_close) {
+                                UiWorld::close_subtree(w, e);
+                            };
+                        } else {
+                            Column::insert(&mut w.transitions, e, tr, tk);
+                        }
+                }
+            };
+            idx = idx + 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Flattening, Layout & Damage
+
+fn build_elem_config(w: &UiWorld, e: Entity) -> ElemConfig {
+    let mut cfg = ElemConfig::row();
+    cfg.entity_id = e.index;
+    match(Column::get(&w.styles, e)) {
+        Some(st) =>
+            cfg.width = st.width;
+            cfg.height = st.height;
+            cfg.direction = st.direction;
+            cfg.padding = st.padding;
+            cfg.gap = st.gap;
+            cfg.align_x = st.align_x;
+            cfg.align_y = st.align_y;
+            cfg.clip.clip_x = st.clip_x;
+            cfg.clip.clip_y = st.clip_y;
+            cfg.aspect_ratio = st.aspect_ratio,
+        None => ()
+    };
+    match(Column::get(&w.scrolls, e)) {
+        Some(sc) =>
+            cfg.clip.scroll_x = sc.offset_x;
+            cfg.clip.scroll_y = sc.offset_y,
+        None => ()
+    };
+    match(Column::get(&w.floatings, e)) {
+        Some(fl) =>
+            let att = match(fl.attach) {
+                AttachTarget::Parent => AttachTo::Parent,
+                AttachTarget::Root => AttachTo::Root,
+                AttachTarget::To(_) => AttachTo::Element(NONE_ELEM)
+            };
+            cfg.floating = Floating {
+                attach_to: att,
+                elem_anchor: fl.elem_anchor,
+                parent_anchor: fl.parent_anchor,
+                offset_x: fl.offset_x,
+                offset_y: fl.offset_y,
+                expand_w: fl.expand_w,
+                expand_h: fl.expand_h,
+                z_index: fl.z_index,
+                pointer_capture: fl.pointer_capture,
+                clip_to_parent: fl.clip_to_parent
+            },
+        None => ()
+    };
+    match(Column::get(&w.bgs, e)) {
+        Some(bg) =>
+            cfg.has_bg = true;
+            cfg.bg = bg.color;
+            cfg.corner_radius = bg.corner_radius,
+        None => ()
+    };
+    match(Column::get(&w.borders, e)) {
+        Some(bd) =>
+            cfg.has_border = true;
+            cfg.border_color = bd.color;
+            cfg.border_width = bd.widths;
+            if(not(cfg.has_bg)) { cfg.corner_radius = bd.corner_radius } else { () },
+        None => ()
+    };
+    match(Column::get(&w.overlays, e)) {
+        Some(ov) =>
+            cfg.has_overlay = true;
+            cfg.overlay = ov.color,
+        None => ()
+    };
+    cfg
+}
+
+fn flatten_subtree(w: &mut UiWorld, e: Entity, deferred_attach: &mut Vec<(usize, Entity)>) {
+    if(not(UiWorld::is_alive(w, e)) or { UiWorld::is_hidden(w, e) }) { () } else {
+        match(Column::get(&w.texts, e)) {
+            Some(tx) =>
+                let mut tc = TextConfig::new(tx.font_size, tx.color);
+                tc.font_id = tx.font_id;
+                tc.letter_spacing = tx.letter_spacing;
+                tc.line_height = tx.line_height;
+                tc.wrap = tx.wrap;
+                tc.align = tx.align;
+                tc.entity_id = e.index;
+                let s = clone(&tx.content);
+                let elem_idx = LayoutArena::add_text(&mut w.arena, String::as_str(&s), tc);
+                record_entity_elem(w, e, elem_idx),
+            None =>
+                if(Column::has(&w.styles, e)) {
+                    let cfg = build_elem_config(w, e);
+                    let open_h = LayoutArena::open_elem(&mut w.arena, cfg);
+                    let elem_idx = OpenElem::index(&open_h);
+                    record_entity_elem(w, e, elem_idx);
+                    match(Column::get(&w.floatings, e)) {
+                        Some(fl) => match(fl.attach) {
+                            AttachTarget::To(target) => Vec::push(deferred_attach, (elem_idx, target)),
+                            _ => ()
+                        },
+                        None => ()
+                    };
+                    let kids = UiWorld::children_copy(w, e);
+                    let mut i = 0;
+                    while({ i < Vec::len(&kids) }) {
+                        flatten_subtree(w, *Vec::index(&kids, i), deferred_attach);
+                        i = i + 1
+                    };
+                    discard(LayoutArena::close_elem(&mut w.arena, open_h));
+                } else { () }
+        }
+    }
+}
+
+fn record_entity_elem(w: &mut UiWorld, e: Entity, elem_idx: usize) {
+    while({ Vec::len(&w.elem_entities) <= elem_idx }) {
+        Vec::push(&mut w.elem_entities, Entity::none());
+    };
+    *Vec::index_mut(&mut w.elem_entities, elem_idx) = e;
+    if(e.index >= Vec::len(&w.entity_to_elem)) {
+        Vec::resize(&mut w.entity_to_elem, e.index + 1, NONE_ELEM);
+    };
+    *Vec::index_mut(&mut w.entity_to_elem, e.index) = elem_idx;
+}
+
+fn run_layout_and_damage(w: &mut UiWorld) / {TextMeasure} {
+    Vec::clear(&mut w.output.dirty_rects);
+    let dirty = w.structure_dirty or { w.tick > w.last_layout_tick };
+    if(not(dirty)) { () } else {
+        // Clear old entity_to_elem
+        let mut i = 0;
+        while({ i < Vec::len(&w.entity_to_elem) }) {
+            *Vec::index_mut(&mut w.entity_to_elem, i) = NONE_ELEM;
+            i = i + 1
+        };
+        Vec::clear(&mut w.elem_entities);
+        Vec::push(&mut w.elem_entities, Entity::none()); // elem 0 = window root
+
+        // Collect visible roots in creation order
+        let mut root_list = Vec::new();
+        let rn = Column::len(&w.roots);
+        let mut ri = 0;
+        while({ ri < rn }) {
+            let e = *Vec::index(&w.roots.owners, ri);
+            if(UiWorld::is_alive(w, e) and { not(UiWorld::is_hidden(w, e)) } and { not(Column::has(&w.parents, e)) }) {
+                Vec::push(&mut root_list, e);
+            };
+            ri = ri + 1
+        };
+        Vec::sort_by(&mut root_list, fn(a: &Entity, b: &Entity) -> Bool { a.index < b.index });
+
+        LayoutArena::begin(&mut w.arena, w.viewport_w, w.viewport_h);
+        let mut deferred = Vec::new();
+        let mut ri = 0;
+        while({ ri < Vec::len(&root_list) }) {
+            flatten_subtree(w, *Vec::index(&root_list, ri), &mut deferred);
+            ri = ri + 1
+        };
+        LayoutArena::end(&mut w.arena);
+
+        let mut di = 0;
+        while({ di < Vec::len(&deferred) }) {
+            let (eidx, target) = *Vec::index(&deferred, di);
+            let tidx = if(target.index < Vec::len(&w.entity_to_elem)) { *Vec::index(&w.entity_to_elem, target.index) } else { NONE_ELEM };
+            LayoutArena::set_attached(&mut w.arena, eidx, tidx);
+            di = di + 1
+        };
+
+        if(w.structure_dirty) {
+            w.output.rebuilds = w.output.rebuilds + 1u64;
+            w.structure_dirty = false;
+        };
+
+        // Run all 7 Clay layout passes + emit RenderCmds via TextMeasure effect!
+        LayoutArena::layout(&mut w.arena);
+        w.output.layout_runs = w.output.layout_runs + 1u64;
+        w.output.render_builds = w.output.render_builds + 1u64;
+
+        // Write back UiBox (rect + subtree_bounds) and UiScroll content sizes
+        let en = Vec::len(&w.elem_entities);
+        let mut ei = 1;
+        while({ ei < en }) {
+            let ent = *Vec::index(&w.elem_entities, ei);
+            if(not(Entity::is_none(ent))) {
+                let r = LayoutArena::rect(&w.arena, ei);
+                let sb = LayoutArena::subtree_bounds(&w.arena, ei);
+                Column::insert(&mut w.boxes, ent, UiBox { rect: r, subtree_bounds: sb }, w.tick);
+                if(Column::has(&w.scrolls, ent)) {
+                    let cs = LayoutArena::content_size(&w.arena, ei);
+                    match(Column::get_mut(&mut w.scrolls, ent, w.tick)) {
+                        Some(sc) => sc.content_w = cs.width; sc.content_h = cs.height,
+                        None => ()
+                    }
+                };
+            };
+            ei = ei + 1
+        };
+
+        // Diff new RenderCmds against previous frame's RenderCmds to compute tight UiDamage!
+        UiDamage::clear(&mut w.damage);
+        let new_cmds = LayoutArena::cmds(&w.arena);
+        compute_cmd_damage(&w.prev_cmds, new_cmds, &mut w.damage);
+        UiDamage::merge_all(&mut w.damage);
+
+        // Copy output cmds & dirty_rects, save prev_cmds for next frame diff
+        Vec::clear(&mut w.output.cmds);
+        Vec::clear(&mut w.prev_cmds);
+        let cn = Vec::len(new_cmds);
+        let mut ci = 0;
+        while({ ci < cn }) {
+            let cmd = *Vec::index(new_cmds, ci);
+            Vec::push(&mut w.output.cmds, cmd);
+            Vec::push(&mut w.prev_cmds, cmd);
+            ci = ci + 1
+        };
+        let dn = Vec::len(&w.damage.rects);
+        let mut d_i = 0;
+        while({ d_i < dn }) {
+            Vec::push(&mut w.output.dirty_rects, *Vec::index(&w.damage.rects, d_i));
+            d_i = d_i + 1
+        };
+        w.last_layout_tick = w.tick;
+    }
+}
+
+fn is_visual_cmd(k: RenderCmdKind) -> Bool {
+    match(k) {
+        RenderCmdKind::ScissorStart => false,
+        RenderCmdKind::ScissorEnd => false,
+        _ => true
+    }
+}
+
+fn compute_cmd_damage(old_cmds: &Vec<RenderCmd>, new_cmds: &Vec<RenderCmd>, damage: &mut UiDamage) {
+    let on = Vec::len(old_cmds);
+    let nn = Vec::len(new_cmds);
+    // For every command in old_cmds not identical at any position in new_cmds -> damage its clipped box
+    let mut oi = 0;
+    while({ oi < on }) {
+        let oc = *Vec::index(old_cmds, oi);
+        if(is_visual_cmd(oc.kind)) {
+            let mut matched = false;
+            if(oi < nn and { *Vec::index(new_cmds, oi) == oc }) {
+                matched = true;
+            } else {
+                let mut ni = 0;
+                while({ ni < nn and { not(matched) } }) {
+                    if(*Vec::index(new_cmds, ni) == oc) { matched = true };
+                    ni = ni + 1
+                }
+            };
+            if(not(matched)) {
+                UiDamage::push(damage, Rect::intersect(oc.rect, oc.clip));
+            }
+        };
+        oi = oi + 1
+    };
+    // For every command in new_cmds not identical in old_cmds -> damage its clipped box
+    let mut ni = 0;
+    while({ ni < nn }) {
+        let nc = *Vec::index(new_cmds, ni);
+        if(is_visual_cmd(nc.kind)) {
+            let mut matched = false;
+            if(ni < on and { *Vec::index(old_cmds, ni) == nc }) {
+                matched = true;
+            } else {
+                let mut oi = 0;
+                while({ oi < on and { not(matched) } }) {
+                    if(*Vec::index(old_cmds, oi) == nc) { matched = true };
+                    oi = oi + 1
+                }
+            };
+            if(not(matched)) {
+                UiDamage::push(damage, Rect::intersect(nc.rect, nc.clip));
+            }
+        };
+        ni = ni + 1
+    }
+}
+
+// ---------------------------------------------------------------- Subtree-Pruned Hit Testing
+
+pub fn hit_test(w: &mut UiWorld, pt: Vec2) -> Option<Entity> {
+    w.output.hit_tests = w.output.hit_tests + 1u64;
+    if(LayoutArena::len(&w.arena) <= 1) { None } else {
+        let window = LayoutArena::rect(&w.arena, 0);
+        let rn = LayoutArena::paint_root_count(&w.arena);
+        let mut r = rn;
+        let mut result = None;
+        while({ r > 0 and { result.is_none() } }) {
+            r = r - 1;
+            let root = LayoutArena::paint_root_at(&w.arena, r);
+            match(hit_in(w, root, pt, window)) {
+                None => (),
+                Some(hit) =>
+                    let passthrough = root != 0 and { LayoutArena::config(&w.arena, root).floating.pointer_capture == PointerCapture::Passthrough };
+                    let root_ent = *Vec::index(&w.elem_entities, root);
+                    if(passthrough and { hit == root_ent }) { () } else { result = Some(hit) }
+            }
+        };
+        result
+    }
+}
+
+fn hit_in(w: &mut UiWorld, elem: usize, pt: Vec2, clip: Rect) -> Option<Entity> {
+    // Subtree bounding-box pruning! Skip entire subtree if point is outside!
+    let sb = LayoutArena::subtree_bounds(&w.arena, elem);
+    if(not(Rect::contains(sb, pt))) {
+        w.output.hit_nodes_pruned = w.output.hit_nodes_pruned + 1u64;
+        None
+    } else {
+        w.output.hit_nodes_visited = w.output.hit_nodes_visited + 1u64;
+        let rect = LayoutArena::rect(&w.arena, elem);
+        let inside = Rect::contains(rect, pt) and { Rect::contains(clip, pt) };
+        let ent = if(elem == 0) { Entity::none() } else { *Vec::index(&w.elem_entities, elem) };
+        let is_inert = if(Entity::is_none(ent)) { false } else {
+            match(Column::get(&w.interactives, ent)) { Some(it) => it.inert, None => false }
+        };
+        if(is_inert) { None } else {
+            let cfg = LayoutArena::config(&w.arena, elem);
+            let child_clip = if(not(LayoutArena::is_text(&w.arena, elem)) and { Clip::any(cfg.clip) }) {
+                Rect::intersect(clip, rect)
+            } else { clip };
+            let clen = LayoutArena::child_count(&w.arena, elem);
+            let mut ci = clen;
+            let mut found = None;
+            while({ ci > 0 and { found.is_none() } }) {
+                ci = ci - 1;
+                let cidx = LayoutArena::child_at(&w.arena, elem, ci);
+                found = hit_in(w, cidx, pt, child_clip);
+            };
+            match(found) {
+                Some(h) => Some(h),
+                None => if(inside and { not(Entity::is_none(ent)) }) { Some(ent) } else { None }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Input Helpers
+
+fn nearest_interactive(w: &UiWorld, start: Entity) -> Entity {
+    let mut cur = Some(start);
+    let mut out = Entity::none();
+    while({ cur.is_some() and { Entity::is_none(out) } }) {
+        match(cur) {
+            None => (),
+            Some(e) =>
+                if(Column::has(&w.states, e)) { out = e }
+                else { cur = UiWorld::parent_of(w, e) }
+        }
+    };
+    out
+}
+
+fn nearest_focusable(w: &UiWorld, start: Entity) -> Entity {
+    let mut cur = Some(start);
+    let mut out = Entity::none();
+    while({ cur.is_some() and { Entity::is_none(out) } }) {
+        match(cur) {
+            None => (),
+            Some(e) =>
+                let ok = match(Column::get(&w.interactives, e)) { Some(it) => it.focusable and { not(it.inert) }, None => false };
+                if(ok) { out = e } else { cur = UiWorld::parent_of(w, e) }
+        }
+    };
+    out
+}
+
+fn nearest_scroll(w: &UiWorld, start: Entity) -> Entity {
+    let mut cur = Some(start);
+    let mut out = Entity::none();
+    while({ cur.is_some() and { Entity::is_none(out) } }) {
+        match(cur) {
+            None => (),
+            Some(e) =>
+                let ok = Column::has(&w.scrolls, e) and {
+                    match(Column::get(&w.styles, e)) { Some(st) => st.clip_x or { st.clip_y }, None => false }
+                };
+                if(ok) { out = e } else { cur = UiWorld::parent_of(w, e) }
+        }
+    };
+    out
+}
+
+fn is_ancestor_or_same(w: &UiWorld, anc: Entity, node: Entity) -> Bool {
+    let mut cur = Some(node);
+    let mut found = false;
+    while({ cur.is_some() and { not(found) } }) {
+        match(cur) {
+            None => (),
+            Some(e) =>
+                if(e == anc) { found = true } else { cur = UiWorld::parent_of(w, e) }
+        }
+    };
+    found
+}
+
+fn set_hover_state(w: &mut UiWorld, e: Entity, hovered: Bool) {
+    if(not(Entity::is_none(e))) {
+        let t = UiWorld::next_tick(w);
+        match(Column::get_mut(&mut w.states, e, t)) { Some(st) => st.hovered = hovered, None => () }
+    } else { () }
+}
+fn set_pressed_state(w: &mut UiWorld, e: Entity, pressed: Bool) {
+    if(not(Entity::is_none(e))) {
+        let t = UiWorld::next_tick(w);
+        match(Column::get_mut(&mut w.states, e, t)) { Some(st) => st.pressed = pressed, None => () }
+    } else { () }
+}
+fn set_focus(app: &mut UiApp, next: Entity) {
+    let prev = app.world.focus.focused;
+    if(not(prev == next)) {
+        if(not(Entity::is_none(prev))) {
+            let t = UiWorld::next_tick(&mut app.world);
+            match(Column::get_mut(&mut app.world.states, prev, t)) { Some(st) => st.focused = false, None => () };
+            discard(UiApp::deliver(app, prev, UiEvent::FocusOut));
+        };
+        app.world.focus.focused = next;
+        if(not(Entity::is_none(next))) {
+            let t = UiWorld::next_tick(&mut app.world);
+            match(Column::get_mut(&mut app.world.states, next, t)) { Some(st) => st.focused = true, None => () };
+            discard(UiApp::deliver(app, next, UiEvent::FocusIn));
+        };
+    } else { () }
+}
+
+pub fn scroll_by(w: &mut UiWorld, container: Entity, dx: f32, dy: f32) -> Bool {
+    let rect = UiWorld::box_of(w, container);
+    let (cx, cy) = match(Column::get(&w.styles, container)) {
+        Some(st) => (st.clip_x, st.clip_y),
+        None => (false, false)
+    };
+    let t = UiWorld::next_tick(w);
+    match(Column::get_mut(&mut w.scrolls, container, t)) {
+        None => false,
+        Some(sc) =>
+            let max_x = fmax(0.0f32, sc.content_w - rect.width);
+            let max_y = fmax(0.0f32, sc.content_h - rect.height);
+            if(cx) { sc.offset_x = fclamp(sc.offset_x + dx, 0.0f32, max_x) };
+            if(cy) { sc.offset_y = fclamp(sc.offset_y + dy, 0.0f32, max_y) };
+            true
+    }
+}
+
+// =========================================================================
+// SUPER GLORIOUS-ESQUE ALGEBRAIC-EFFECT WIDGET BEHAVIORS!
+// =========================================================================
+
+// 1. BUTTON: Hover/Press/Release restyling + Click/Enter/Space -> Clicked!
+pub fn button_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    let mut hovered = false;
+    let mut pressed = false;
+    let mask = int_or(EV_HOVER_ENTER, int_or(EV_HOVER_LEAVE, int_or(EV_PRESS, int_or(EV_RELEASE, int_or(EV_CLICK, EV_KEY)))));
+    while({ true }) {
+        let ev = on_any(&mut cx, mask);
+        let mut activated = false;
+        match(ev) {
+            UiEvent::HoverEnter => hovered = true,
+            UiEvent::HoverLeave => hovered = false; pressed = false,
+            UiEvent::Press { .. } => pressed = true,
+            UiEvent::Release { .. } => pressed = false,
+            UiEvent::Click { .. } => activated = true,
+            UiEvent::Key { key, .. } =>
+                if(key == KeyCode::Enter or { key == KeyCode::Space }) { activated = true } else { () },
+            _ => ()
+        };
+        let is_h = hovered;
+        let is_p = pressed;
+        let is_act = activated;
+        with(&mut cx, fn(w: &mut UiWorld) {
+            let tk = UiWorld::next_tick(w);
+            if(is_act) {
+                match(Column::get_mut(&mut w.clicks, me, tk)) {
+                    Some(c) => c.count = c.count + 1u32,
+                    None => ()
+                }
+            };
+            match(Column::get(&w.button_colors, me)) {
+                Some(bc) =>
+                    let col = if(is_p) { bc.pressed } else { if(is_h) { bc.hovered } else { bc.normal } };
+                    match(Column::get_mut(&mut w.bgs, me, tk)) {
+                        Some(bg) => bg.color = col,
+                        None => ()
+                    },
+                None => ()
+            }
+        });
+    };
+    cx
+}
+
+pub fn spawn_button(app: &mut UiApp, parent: Entity, label: &str) -> Entity {
+    let st = UiStyle::with_align(
+        UiStyle::with_padding(UiStyle::row(), Padding::xy(14.0f32, 8.0f32)),
+        AlignX::Center, AlignY::Center
+    );
+    let btn = UiWorld::spawn_node(&mut app.world, parent, st);
+    let colors = ButtonColors::default_theme();
+    UiWorld::set_bg(&mut app.world, btn, UiBg::rounded(colors.normal, 6.0f32));
+    UiWorld::set_border(&mut app.world, btn, UiBorder::all(Color::rgb(170u8, 175u8, 190u8), 1u16, 6.0f32));
+    UiWorld::set_interactive(&mut app.world, btn, UiInteractive::clickable());
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.button_colors, btn, colors, tk);
+    Column::insert(&mut app.world.clicks, btn, Clicked { count: 0u32 }, tk);
+    discard(UiWorld::spawn_text(&mut app.world, btn, label, 16.0f32, Color::rgb(25u8, 25u8, 32u8)));
+    UiApp::attach_behavior(app, btn, button_behavior);
+    btn
+}
+
+// 2. TOGGLE (Checkbox): Flips Checked(Bool) on Click / Space / Enter & opens/closes checkmark!
+pub fn toggle_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    let mask = int_or(EV_CLICK, EV_KEY);
+    while({ true }) {
+        let ev = on_any(&mut cx, mask);
+        let fire = match(ev) {
+            UiEvent::Click { .. } => true,
+            UiEvent::Key { key, .. } => key == KeyCode::Space or { key == KeyCode::Enter },
+            _ => false
+        };
+        if(fire) {
+            with(&mut cx, fn(w: &mut UiWorld) {
+                let tk = UiWorld::next_tick(w);
+                let res = match(Column::get_mut(&mut w.checked, me, tk)) {
+                    Some(c) =>
+                        c.value = not(c.value);
+                        Some((c.value, c.mark_entity)),
+                    None => None
+                };
+                match(res) {
+                    Some((val, mark)) =>
+                        if(not(Entity::is_none(mark))) {
+                            if(val) { UiWorld::open_subtree(w, mark) } else { UiWorld::close_subtree(w, mark) }
+                        } else { () },
+                    None => ()
+                }
+            })
+        } else { () }
+    };
+    cx
+}
+
+pub fn spawn_toggle(app: &mut UiApp, parent: Entity, initial: Bool) -> Entity {
+    let st = UiStyle::with_align(
+        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(24.0f32)), SizingAxis::fixed(24.0f32)),
+        AlignX::Center, AlignY::Center
+    );
+    let box_e = UiWorld::spawn_node(&mut app.world, parent, st);
+    UiWorld::set_bg(&mut app.world, box_e, UiBg::rounded(Color::white(), 4.0f32));
+    UiWorld::set_border(&mut app.world, box_e, UiBorder::all(Color::rgb(130u8, 135u8, 150u8), 2u16, 4.0f32));
+    UiWorld::set_interactive(&mut app.world, box_e, UiInteractive::clickable());
+
+    let mst = UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(12.0f32)), SizingAxis::fixed(12.0f32));
+    let mark = UiWorld::spawn_node(&mut app.world, box_e, mst);
+    UiWorld::set_bg(&mut app.world, mark, UiBg::rounded(Color::rgb(66u8, 133u8, 244u8), 2.0f32));
+    if(not(initial)) { UiWorld::close_subtree(&mut app.world, mark) };
+
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.checked, box_e, Checked { value: initial, mark_entity: mark }, tk);
+    UiApp::attach_behavior(app, box_e, toggle_behavior);
+    box_e
+}
+
+// 3. SLIDER: Straight-line `on_either(Press, DragStart) -> loop on_either(DragMove, DragEnd)`!
+fn slider_apply_x(w: &mut UiWorld, me: Entity, px: f32) {
+    let rect = UiWorld::box_of(w, me);
+    let tk = UiWorld::next_tick(w);
+    let fill_upd = match(Column::get_mut(&mut w.sliders, me, tk)) {
+        None => None,
+        Some(sl) =>
+            let travel = fmax(1.0f32, rect.width - sl.thumb_w);
+            let frac = fclamp((px - rect.x - sl.thumb_w * 0.5f32) / travel, 0.0f32, 1.0f32);
+            sl.value = sl.min + frac * (sl.max - sl.min);
+            Some((sl.fill_entity, frac * travel))
+    };
+    match(fill_upd) {
+        Some((fill_e, fw)) =>
+            if(not(Entity::is_none(fill_e))) {
+                match(Column::get_mut(&mut w.styles, fill_e, tk)) {
+                    Some(st) => st.width = SizingAxis::fixed(fw),
+                    None => ()
+                }
+            } else { () },
+        None => ()
+    }
+}
+
+pub fn slider_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    while({ true }) {
+        match(on_either(&mut cx, EV_PRESS, EV_DRAG_START)) {
+            UiEvent::Press { x, .. } =>
+                with(&mut cx, fn(w: &mut UiWorld) { slider_apply_x(w, me, x) }),
+            UiEvent::DragStart { x, .. } =>
+                with(&mut cx, fn(w: &mut UiWorld) { slider_apply_x(w, me, x) });
+                let mut dragging = true;
+                while({ dragging }) {
+                    match(on_either(&mut cx, EV_DRAG_MOVE, EV_DRAG_END)) {
+                        UiEvent::DragMove { x, .. } =>
+                            with(&mut cx, fn(w: &mut UiWorld) { slider_apply_x(w, me, x) }),
+                        _ => dragging = false
+                    }
+                },
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_slider(app: &mut UiApp, parent: Entity, width: f32, min_v: f32, max_v: f32, initial: f32) -> Entity {
+    let thumb_w = 16.0f32;
+    let frac = fclamp((initial - min_v) / fmax(0.0001f32, max_v - min_v), 0.0f32, 1.0f32);
+    let track_st = UiStyle::with_align(
+        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(width)), SizingAxis::fixed(20.0f32)),
+        AlignX::Left, AlignY::Center
+    );
+    let track = UiWorld::spawn_node(&mut app.world, parent, track_st);
+    UiWorld::set_bg(&mut app.world, track, UiBg::rounded(Color::rgb(215u8, 218u8, 226u8), 10.0f32));
+    UiWorld::set_interactive(&mut app.world, track, UiInteractive::draggable());
+
+    let fill_st = UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(frac * (width - thumb_w))), SizingAxis::fixed(6.0f32));
+    let fill = UiWorld::spawn_node(&mut app.world, track, fill_st);
+    UiWorld::set_bg(&mut app.world, fill, UiBg::rounded(Color::rgb(66u8, 133u8, 244u8), 3.0f32));
+
+    let thumb_st = UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(thumb_w)), SizingAxis::fixed(thumb_w));
+    let thumb = UiWorld::spawn_node(&mut app.world, track, thumb_st);
+    UiWorld::set_bg(&mut app.world, thumb, UiBg::rounded(Color::rgb(52u8, 108u8, 220u8), 8.0f32));
+
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.sliders, track, SliderValue {
+        value: initial, min: min_v, max: max_v, thumb_w: thumb_w, fill_entity: fill
+    }, tk);
+    UiApp::attach_behavior(app, track, slider_behavior);
+    track
+}
+
+// 4. TEXT INPUT: Focus -> caret/selection/insert/backspace/delete/arrows on UiKey & UiTextInput!
+fn string_insert_ascii(s: &String, pos: usize, ch: char) -> String {
+    let bytes = String::as_bytes(s);
+    let n = bytes.len();
+    let p = if(pos < n) { pos } else { n };
+    let mut out = String::new();
+    let mut i = 0;
+    while({ i < p }) { String::push(&mut out, bytes[i] as char); i = i + 1 };
+    String::push(&mut out, ch);
+    while({ i < n }) { String::push(&mut out, bytes[i] as char); i = i + 1 };
+    out
+}
+
+fn string_erase_range(s: &String, from: usize, to: usize) -> String {
+    let bytes = String::as_bytes(s);
+    let n = bytes.len();
+    let a = if(from < n) { from } else { n };
+    let b = if(to < n) { to } else { n };
+    let mut out = String::new();
+    let mut i = 0;
+    while({ i < a }) { String::push(&mut out, bytes[i] as char); i = i + 1 };
+    let mut j = b;
+    while({ j < n }) { String::push(&mut out, bytes[j] as char); j = j + 1 };
+    out
+}
+
+pub fn text_input_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    let mask = int_or(EV_FOCUS_IN, int_or(EV_FOCUS_OUT, int_or(EV_KEY, EV_TEXT)));
+    while({ true }) {
+        let ev = on_any(&mut cx, mask);
+        match(ev) {
+            UiEvent::FocusIn =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let caret = match(Column::get(&w.text_inputs, me)) { Some(ti) => ti.caret_entity, None => Entity::none() };
+                    if(not(Entity::is_none(caret))) { UiWorld::open_subtree(w, caret) } else { () }
+                }),
+            UiEvent::FocusOut =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let caret = match(Column::get(&w.text_inputs, me)) { Some(ti) => ti.caret_entity, None => Entity::none() };
+                    if(not(Entity::is_none(caret))) { UiWorld::close_subtree(w, caret) } else { () }
+                }),
+            UiEvent::TextInput { ch } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let tk = UiWorld::next_tick(w);
+                    let synced = match(Column::get_mut(&mut w.text_inputs, me, tk)) {
+                        None => None,
+                        Some(ti) =>
+                            let lo = if(ti.cursor < ti.anchor) { ti.cursor } else { ti.anchor };
+                            let hi = if(ti.cursor > ti.anchor) { ti.cursor } else { ti.anchor };
+                            let base = if(lo != hi) { string_erase_range(&ti.text, lo, hi) } else { clone(&ti.text) };
+                            ti.text = string_insert_ascii(&base, lo, ch);
+                            ti.cursor = lo + 1;
+                            ti.anchor = lo + 1;
+                            Some((ti.label_entity, clone(&ti.text)))
+                    };
+                    match(synced) {
+                        Some((lbl, txt)) => UiWorld::set_text_content(w, lbl, String::as_str(&txt)),
+                        None => ()
+                    }
+                }),
+            UiEvent::Key { key, shift } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let tk = UiWorld::next_tick(w);
+                    let synced = match(Column::get_mut(&mut w.text_inputs, me, tk)) {
+                        None => None,
+                        Some(ti) =>
+                            let n = String::len(&ti.text);
+                            let lo = if(ti.cursor < ti.anchor) { ti.cursor } else { ti.anchor };
+                            let hi = if(ti.cursor > ti.anchor) { ti.cursor } else { ti.anchor };
+                            match(key) {
+                                KeyCode::Left =>
+                                    if(not(shift) and { lo != hi }) { ti.cursor = lo; ti.anchor = lo }
+                                    else {
+                                        if(ti.cursor > 0) { ti.cursor = ti.cursor - 1 } else { () };
+                                        if(not(shift)) { ti.anchor = ti.cursor } else { () }
+                                    },
+                                KeyCode::Right =>
+                                    if(not(shift) and { lo != hi }) { ti.cursor = hi; ti.anchor = hi }
+                                    else {
+                                        if(ti.cursor < n) { ti.cursor = ti.cursor + 1 } else { () };
+                                        if(not(shift)) { ti.anchor = ti.cursor } else { () }
+                                    },
+                                KeyCode::Home => ti.cursor = 0; if(not(shift)) { ti.anchor = 0 } else { () },
+                                KeyCode::End => ti.cursor = n; if(not(shift)) { ti.anchor = n } else { () },
+                                KeyCode::Backspace =>
+                                    if(lo != hi) {
+                                        ti.text = string_erase_range(&ti.text, lo, hi);
+                                        ti.cursor = lo; ti.anchor = lo;
+                                    } else {
+                                        if(ti.cursor > 0) {
+                                            ti.text = string_erase_range(&ti.text, ti.cursor - 1, ti.cursor);
+                                            ti.cursor = ti.cursor - 1; ti.anchor = ti.cursor;
+                                        } else { () }
+                                    },
+                                KeyCode::Delete =>
+                                    if(lo != hi) {
+                                        ti.text = string_erase_range(&ti.text, lo, hi);
+                                        ti.cursor = lo; ti.anchor = lo;
+                                    } else {
+                                        if(ti.cursor < n) {
+                                            ti.text = string_erase_range(&ti.text, ti.cursor, ti.cursor + 1);
+                                        } else { () }
+                                    },
+                                _ => ()
+                            };
+                            Some((ti.label_entity, clone(&ti.text)))
+                    };
+                    match(synced) {
+                        Some((lbl, txt)) => UiWorld::set_text_content(w, lbl, String::as_str(&txt)),
+                        None => ()
+                    }
+                }),
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_text_input(app: &mut UiApp, parent: Entity, width: f32, initial: &str) -> Entity {
+    let st = UiStyle::with_clip(
+        UiStyle::with_align(
+            UiStyle::with_padding(
+                UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(width)), SizingAxis::fixed(32.0f32)),
+                Padding::xy(8.0f32, 4.0f32)
+            ),
+            AlignX::Left, AlignY::Center
+        ),
+        true, false
+    );
+    let field = UiWorld::spawn_node(&mut app.world, parent, st);
+    UiWorld::set_bg(&mut app.world, field, UiBg::rounded(Color::white(), 4.0f32));
+    UiWorld::set_border(&mut app.world, field, UiBorder::all(Color::rgb(160u8, 165u8, 180u8), 1u16, 4.0f32));
+    UiWorld::set_interactive(&mut app.world, field, UiInteractive::clickable());
+
+    let lbl = UiWorld::spawn_text(&mut app.world, field, initial, 16.0f32, Color::rgb(25u8, 25u8, 32u8));
+    let cst = UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(2.0f32)), SizingAxis::fixed(18.0f32));
+    let caret = UiWorld::spawn_node(&mut app.world, field, cst);
+    UiWorld::set_bg(&mut app.world, caret, UiBg::solid(Color::rgb(40u8, 100u8, 230u8)));
+    UiWorld::close_subtree(&mut app.world, caret);
+
+    let init_s = String::from(initial);
+    let end = String::len(&init_s);
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.text_inputs, field, TextInputState {
+        text: init_s, cursor: end, anchor: end, label_entity: lbl, caret_entity: caret
+    }, tk);
+    UiApp::attach_behavior(app, field, text_input_behavior);
+    field
+}
+
+// 5. SCROLL VIEW: Wheel scroll + clamp to content bounds via behavior!
+pub fn scroll_view_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    while({ true }) {
+        match(on(&mut cx, EV_WHEEL)) {
+            UiEvent::Wheel { dx, dy } =>
+                with(&mut cx, fn(w: &mut UiWorld) { discard(scroll_by(w, me, dx, dy)) }),
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_scroll_view(app: &mut UiApp, parent: Entity, width: f32, height: f32) -> Entity {
+    let st = UiStyle::with_clip(
+        UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(width)), SizingAxis::fixed(height)),
+        false, true
+    );
+    let sv = UiWorld::spawn_node(&mut app.world, parent, st);
+    UiWorld::set_bg(&mut app.world, sv, UiBg::rounded(Color::rgb(248u8, 249u8, 252u8), 4.0f32));
+    UiWorld::set_border(&mut app.world, sv, UiBorder::all(Color::rgb(195u8, 200u8, 210u8), 1u16, 4.0f32));
+    UiWorld::set_scroll(&mut app.world, sv, UiScroll::zero());
+    UiApp::attach_behavior(app, sv, scroll_view_behavior);
+    sv
+}
+
+// 6. TABS: Switches active tab panel via real `disable_subtree` / `enable_subtree`!
+pub fn tabs_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    while({ true }) {
+        match(on(&mut cx, EV_CLICK)) {
+            UiEvent::Click { source, .. } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let tk = UiWorld::next_tick(w);
+                    let mut chosen = NO_SLOT;
+                    let mut panels = Vec::new();
+                    let mut btns = Vec::new();
+                    match(Column::get(&w.tabs, me)) {
+                        None => (),
+                        Some(ts) =>
+                            let mut i = 0;
+                            while({ i < Vec::len(&ts.tab_buttons) }) {
+                                let b = *Vec::index(&ts.tab_buttons, i);
+                                Vec::push(&mut btns, b);
+                                if(b == source or { is_ancestor_or_same(w, b, source) }) {
+                                    chosen = i;
+                                };
+                                i = i + 1
+                            };
+                            let mut j = 0;
+                            while({ j < Vec::len(&ts.tab_panels) }) {
+                                Vec::push(&mut panels, *Vec::index(&ts.tab_panels, j));
+                                j = j + 1
+                            }
+                    };
+                    if(chosen != NO_SLOT) {
+                        match(Column::get_mut(&mut w.tabs, me, tk)) {
+                            Some(ts) => ts.active = chosen,
+                            None => ()
+                        };
+                        let mut i = 0;
+                        while({ i < Vec::len(&panels) }) {
+                            let p = *Vec::index(&panels, i);
+                            if(i == chosen) { UiWorld::enable_subtree(w, p) }
+                            else { UiWorld::disable_subtree(w, p) };
+                            i = i + 1
+                        };
+                        let mut i = 0;
+                        while({ i < Vec::len(&btns) }) {
+                            let b = *Vec::index(&btns, i);
+                            let col = if(i == chosen) { Color::rgb(66u8, 133u8, 244u8) } else { Color::rgb(225u8, 225u8, 232u8) };
+                            match(Column::get_mut(&mut w.bgs, b, tk)) { Some(bg) => bg.color = col, None => () };
+                            i = i + 1
+                        };
+                    } else { () }
+                }),
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_tabs(app: &mut UiApp, parent: Entity, titles: &Vec<&'static str>) -> (Entity, Vec<Entity>, Vec<Entity>) {
+    let root = UiWorld::spawn_node(&mut app.world, parent, UiStyle::with_gap(UiStyle::column(), 4.0f32));
+    let bar = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_gap(UiStyle::row(), 4.0f32));
+    let panels_box = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_padding(UiStyle::column(), Padding::all(8.0f32)));
+    UiWorld::set_bg(&mut app.world, panels_box, UiBg::rounded(Color::rgb(242u8, 244u8, 248u8), 6.0f32));
+
+    let mut tab_btns = Vec::new();
+    let mut tab_panels = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(titles) }) {
+        let btn_st = UiStyle::with_padding(UiStyle::row(), Padding::xy(12.0f32, 6.0f32));
+        let btn = UiWorld::spawn_node(&mut app.world, bar, btn_st);
+        let col = if(i == 0) { Color::rgb(66u8, 133u8, 244u8) } else { Color::rgb(225u8, 225u8, 232u8) };
+        UiWorld::set_bg(&mut app.world, btn, UiBg::rounded(col, 4.0f32));
+        UiWorld::set_interactive(&mut app.world, btn, UiInteractive::clickable());
+        discard(UiWorld::spawn_text(&mut app.world, btn, *Vec::index(titles, i), 14.0f32, Color::rgb(25u8, 25u8, 32u8)));
+        Vec::push(&mut tab_btns, btn);
+
+        let panel = UiWorld::spawn_node(&mut app.world, panels_box, UiStyle::column());
+        if(i > 0) { UiWorld::disable_subtree(&mut app.world, panel) };
+        Vec::push(&mut tab_panels, panel);
+        i = i + 1
+    };
+
+    let mut btns_copy = Vec::new();
+    let mut panels_copy = Vec::new();
+    let mut i = 0;
+    while({ i < Vec::len(&tab_btns) }) {
+        Vec::push(&mut btns_copy, *Vec::index(&tab_btns, i));
+        Vec::push(&mut panels_copy, *Vec::index(&tab_panels, i));
+        i = i + 1
+    };
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.tabs, root, TabsState {
+        active: 0, tab_buttons: btns_copy, tab_panels: panels_copy
+    }, tk);
+    UiApp::attach_behavior(app, root, tabs_behavior);
+    (root, tab_btns, tab_panels)
+}
+
+// 7. TOOLTIP & MODAL: Floating overlays shown/hidden via open_subtree / close_subtree!
+pub fn tooltip_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    while({ true }) {
+        discard(on(&mut cx, EV_HOVER_ENTER));
+        with(&mut cx, fn(w: &mut UiWorld) {
+            let tk = UiWorld::next_tick(w);
+            let popup = match(Column::get_mut(&mut w.tooltips, me, tk)) {
+                Some(tt) => tt.open = true; tt.popup,
+                None => Entity::none()
+            };
+            if(not(Entity::is_none(popup))) { UiWorld::open_subtree(w, popup) } else { () }
+        });
+        discard(on_either(&mut cx, EV_HOVER_LEAVE, EV_PRESS));
+        with(&mut cx, fn(w: &mut UiWorld) {
+            let tk = UiWorld::next_tick(w);
+            let popup = match(Column::get_mut(&mut w.tooltips, me, tk)) {
+                Some(tt) => tt.open = false; tt.popup,
+                None => Entity::none()
+            };
+            if(not(Entity::is_none(popup))) { UiWorld::close_subtree(w, popup) } else { () }
+        });
+    };
+    cx
+}
+
+pub fn attach_tooltip(app: &mut UiApp, host: Entity, tip_text: &str) -> Entity {
+    let pst = UiStyle::with_padding(UiStyle::row(), Padding::xy(8.0f32, 4.0f32));
+    let popup = UiWorld::spawn_node(&mut app.world, host, pst);
+    UiWorld::set_bg(&mut app.world, popup, UiBg::rounded(Color::rgb(30u8, 32u8, 40u8), 4.0f32));
+    let mut fl = UiFloating::on_parent(50i32);
+    fl.elem_anchor = AttachPoint::CenterTop;
+    fl.parent_anchor = AttachPoint::CenterBottom;
+    fl.offset_y = 6.0f32;
+    fl.pointer_capture = PointerCapture::Passthrough;
+    UiWorld::set_floating(&mut app.world, popup, fl);
+    discard(UiWorld::spawn_text(&mut app.world, popup, tip_text, 12.0f32, Color::white()));
+    UiWorld::close_subtree(&mut app.world, popup);
+
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.tooltips, host, TooltipState { popup: popup, open: false }, tk);
+    UiApp::attach_behavior(app, host, tooltip_behavior);
+    popup
+}
+
+pub fn modal_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    let mask = int_or(EV_CLICK, int_or(EV_KEY, EV_TRIGGER));
+    while({ true }) {
+        let ev = on_any(&mut cx, mask);
+        match(ev) {
+            UiEvent::Trigger { tag } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let tk = UiWorld::next_tick(w);
+                    match(Column::get_mut(&mut w.modals, me, tk)) { Some(m) => m.open = tag != 0, None => () };
+                    if(tag != 0) { UiWorld::open_subtree(w, me) } else { UiWorld::close_subtree(w, me) }
+                }),
+            UiEvent::Key { key, .. } =>
+                if(key == KeyCode::Escape) {
+                    with(&mut cx, fn(w: &mut UiWorld) {
+                        let tk = UiWorld::next_tick(w);
+                        match(Column::get_mut(&mut w.modals, me, tk)) { Some(m) => m.open = false, None => () };
+                        UiWorld::close_subtree(w, me)
+                    })
+                } else { () },
+            UiEvent::Click { x, y, .. } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let dlg = match(Column::get(&w.modals, me)) { Some(m) => m.dialog, None => Entity::none() };
+                    let inside = if(Entity::is_none(dlg)) { false } else { Rect::contains(UiWorld::box_of(w, dlg), Vec2::new(x, y)) };
+                    if(not(inside)) {
+                        let tk = UiWorld::next_tick(w);
+                        match(Column::get_mut(&mut w.modals, me, tk)) { Some(m) => m.open = false, None => () };
+                        UiWorld::close_subtree(w, me)
+                    } else { () }
+                }),
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_modal(app: &mut UiApp, title: &str) -> (Entity, Entity) {
+    let bst = UiStyle::with_align(
+        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()), SizingAxis::grow_auto()),
+        AlignX::Center, AlignY::Center
+    );
+    let backdrop = UiWorld::spawn_node(&mut app.world, Entity::none(), bst);
+    UiWorld::set_overlay(&mut app.world, backdrop, UiOverlay { color: Color::rgba(0u8, 0u8, 0u8, 110u8) });
+    UiWorld::set_floating(&mut app.world, backdrop, UiFloating::on_root(100i32));
+    UiWorld::set_interactive(&mut app.world, backdrop, UiInteractive::clickable());
+
+    let dst = UiStyle::with_gap(UiStyle::with_padding(UiStyle::column(), Padding::all(16.0f32)), 8.0f32);
+    let dialog = UiWorld::spawn_node(&mut app.world, backdrop, dst);
+    UiWorld::set_bg(&mut app.world, dialog, UiBg::rounded(Color::rgb(250u8, 250u8, 254u8), 8.0f32));
+    UiWorld::set_border(&mut app.world, dialog, UiBorder::all(Color::rgb(175u8, 180u8, 195u8), 1u16, 8.0f32));
+    discard(UiWorld::spawn_text(&mut app.world, dialog, title, 18.0f32, Color::rgb(20u8, 20u8, 28u8)));
+
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.modals, backdrop, ModalState { dialog: dialog, open: false }, tk);
+    UiWorld::close_subtree(&mut app.world, backdrop);
+    UiApp::attach_behavior(app, backdrop, modal_behavior);
+    (backdrop, dialog)
+}
