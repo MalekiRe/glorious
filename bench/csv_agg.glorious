@@ -1,0 +1,188 @@
+// Streaming CSV parser and multi-column group-by aggregation: generates 600,000
+// sales records (`region,category,qty,price,discount`), parses them line by line
+// without per-row Vec allocations, aggregates per-group statistics in a
+// HashMap<String, Stats>, sorts keys lexicographically, and prints a checksum.
+use std::hash::{HashMap};
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
+}
+
+struct Stats {
+    count: i64,
+    qty: i64,
+    revenue: f64,
+    min_price: f64,
+    max_price: f64
+}
+
+fn push_int(out: &mut String, mut n: i64) {
+    if(n == 0) { out.push('0') } else {
+        let mut buf: [u8; 20] = [0u8; 20];
+        let mut len: usize = 0;
+        while({ n > 0 }) {
+            buf[len] = u8(48 + n % 10);
+            n = n / 10;
+            len = len + 1
+        };
+        while({ len > 0 }) {
+            len = len - 1;
+            out.push(char_of(int(buf[len])))
+        }
+    }
+}
+
+fn push_cents(out: &mut String, cents: i64) {
+    push_int(out, cents / 100);
+    out.push('.');
+    let frac = cents % 100;
+    out.push(char_of(48 + frac / 10));
+    out.push(char_of(48 + frac % 10))
+}
+
+fn generate_csv(rng: &mut Rng, rows: i64) -> String {
+    let mut out = String::with_capacity((rows * 34) as usize);
+    let regions = ["us-east", "us-west", "eu-west", "eu-cent", "ap-east", "ap-south", "sa-east", "ca-cent", "af-south", "me-cent", "oc-east", "uk-lon"];
+    let cats = ["books", "elec", "home", "toys", "sport", "food", "auto", "music", "tools", "cloth", "health", "garden", "office", "pet", "baby", "art"];
+    out.push_str("region,category,qty,price,discount\n");
+    let mut i: i64 = 0;
+    while({ i < rows }) {
+        out.push_str(regions[(rng.next() % 12) as usize]);
+        out.push('-');
+        push_int(&mut out, rng.next() % 5);
+        out.push(',');
+        out.push_str(cats[(rng.next() % 16) as usize]);
+        out.push(',');
+        push_int(&mut out, 1 + rng.next() % 25);
+        out.push(',');
+        push_cents(&mut out, 199 + rng.next() % 50000);
+        out.push(',');
+        push_cents(&mut out, rng.next() % 35);
+        out.push('\n');
+        i = i + 1
+    };
+    out
+}
+
+fn parse_i64_slice(bytes: &[u8], from: usize, to: usize) -> i64 {
+    let mut val: i64 = 0;
+    let mut i = from;
+    while({ i < to }) {
+        val = val * 10 + (int(bytes[i]) - 48);
+        i = i + 1
+    };
+    val
+}
+
+fn parse_f64_slice(bytes: &[u8], from: usize, to: usize) -> f64 {
+    let mut whole: i64 = 0;
+    let mut frac: i64 = 0;
+    let mut div = 1.0;
+    let mut seen_dot = false;
+    let mut i = from;
+    while({ i < to }) {
+        let b = bytes[i];
+        if(b == 46u8) {
+            seen_dot = true
+        } else {
+            let d = int(b) - 48;
+            if(seen_dot) {
+                frac = frac * 10 + d;
+                div = div * 10.0
+            } else {
+                whole = whole * 10 + d
+            }
+        };
+        i = i + 1
+    };
+    f64(whole) + f64(frac) / div
+}
+
+fn next_delim(bytes: &[u8], mut i: usize, end: usize, delim: u8) -> usize {
+    while({ i < end and { bytes[i] != delim } }) { i = i + 1 };
+    i
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 2025 };
+    let csv = generate_csv(&mut rng, 600000);
+    let text = csv.as_str();
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+
+    let mut groups: HashMap<String, Stats> = HashMap::new();
+    let mut rows: i64 = 0;
+
+    // Skip header line.
+    let mut pos = next_delim(bytes, 0, n, 10u8);
+    if(pos < n) { pos = pos + 1 };
+
+    let mut key_buf = String::with_capacity(32);
+
+    while({ pos < n }) {
+        let line_end = next_delim(bytes, pos, n, 10u8);
+        if(line_end > pos) {
+            let c1 = next_delim(bytes, pos, line_end, 44u8);
+            let c2 = next_delim(bytes, c1 + 1, line_end, 44u8);
+            let c3 = next_delim(bytes, c2 + 1, line_end, 44u8);
+            let c4 = next_delim(bytes, c3 + 1, line_end, 44u8);
+
+            let region = text.slice(pos, c1);
+            let cat = text.slice(c1 + 1, c2);
+            let qty = parse_i64_slice(bytes, c2 + 1, c3);
+            let price = parse_f64_slice(bytes, c3 + 1, c4);
+            let disc = parse_f64_slice(bytes, c4 + 1, line_end);
+            let rev = f64(qty) * price * (1.0 - disc);
+
+            key_buf.clear();
+            key_buf.push_str(region);
+            key_buf.push(':');
+            key_buf.push_str(cat);
+
+            match(groups.get_mut(&key_buf)) {
+                Some(st) =>
+                    st.count = st.count + 1;
+                    st.qty = st.qty + qty;
+                    st.revenue = st.revenue + rev;
+                    if(price < st.min_price) { st.min_price = price };
+                    if(price > st.max_price) { st.max_price = price } else { () },
+                None =>
+                    groups.insert(key_buf.clone(), Stats {
+                        count: 1,
+                        qty: qty,
+                        revenue: rev,
+                        min_price: price,
+                        max_price: price
+                    });
+                    ()
+            };
+            rows = rows + 1
+        };
+        pos = if(line_end < n) { line_end + 1 } else { n }
+    };
+
+    let mut entries = groups.into_entries();
+    entries.sort_by(fn(a, b) { a.0.as_str() < b.0.as_str() });
+
+    let mut checksum: i64 = 0;
+    let mut total_rev = 0.0;
+    let mut i: usize = 0;
+    while({ i < entries.len() }) {
+        let st = &entries[i].1;
+        total_rev = total_rev + st.revenue;
+        let r_cents = int(st.revenue * 100.0 + 0.5);
+        let mn = int(st.min_price * 100.0 + 0.5);
+        let mx = int(st.max_price * 100.0 + 0.5);
+        checksum = int_and(checksum * 31 + st.count * 7 + st.qty * 13 + r_cents + mn + mx, 1099511627775);
+        i = i + 1
+    };
+
+    say(rows);
+    say(entries.len());
+    say(int(total_rev * 100.0 + 0.5));
+    checksum
+}

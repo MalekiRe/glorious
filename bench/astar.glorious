@@ -1,0 +1,255 @@
+// 2D weighted Grid A* pathfinding across 40 generated 256x256 terrain mazes
+// using an explicit binary min-heap, Manhattan heuristic, and flat grid arrays.
+
+const W: usize = 256;
+const H: usize = 256;
+const CELLS: usize = 65536;
+const INF: i64 = 1000000000000;
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
+}
+
+struct HeapNode { f: i64, g: i64, idx: usize }
+
+fn node_less(a: &HeapNode, b: &HeapNode) -> Bool {
+    a.f < b.f or { a.f == b.f and { a.idx < b.idx } }
+}
+
+struct MinHeap { data: Vec<HeapNode> }
+
+impl MinHeap {
+    fn new() -> MinHeap { MinHeap { data: Vec::with_capacity(4096) } }
+    fn clear(h: &mut MinHeap) { h.data.clear() }
+    fn is_empty(h: &MinHeap) -> Bool { h.data.is_empty() }
+
+    fn push(h: &mut MinHeap, item: HeapNode) {
+        let mut i = h.data.len();
+        h.data.push(item);
+        while({ i > 0 }) {
+            let p = (i - 1) / 2;
+            if(node_less(&h.data[i], &h.data[p])) {
+                h.data.swap(i, p);
+                i = p
+            } else { i = 0 }
+        }
+    }
+
+    fn pop(h: &mut MinHeap) -> Option<HeapNode> {
+        let n = h.data.len();
+        if(n == 0) { None } else {
+            h.data.swap(0, n - 1);
+            let top = h.data.pop().unwrap();
+            let len = h.data.len();
+            let mut i: usize = 0;
+            let mut going = true;
+            while({ going }) {
+                let l = 2 * i + 1;
+                let r = l + 1;
+                let mut best = i;
+                if(l < len and { node_less(&h.data[l], &h.data[best]) }) { best = l };
+                if(r < len and { node_less(&h.data[r], &h.data[best]) }) { best = r };
+                if(best != i) {
+                    h.data.swap(i, best);
+                    i = best
+                } else { going = false }
+            };
+            Some(top)
+        }
+    }
+}
+
+fn heuristic(x: usize, y: usize, gx: usize, gy: usize) -> i64 {
+    let dx = if(x > gx) { (x - gx) as i64 } else { (gx - x) as i64 };
+    let dy = if(y > gy) { (y - gy) as i64 } else { (gy - y) as i64 };
+    dx + dy
+}
+
+fn fill_maze(grid: &mut Vec<u8>, rng: &mut Rng) {
+    let mut i: usize = 0;
+    while({ i < CELLS }) {
+        let r = rng.next() % 100;
+        // 28% walls (cost 0), otherwise terrain cost 1..=9.
+        grid[i] = if(r < 28) { 0u8 } else { u8(1 + rng.next() % 9) };
+        i = i + 1
+    };
+    // Carve several horizontal and vertical barrier walls with gaps for realistic A* search.
+    let mut b: usize = 0;
+    while({ b < 14 }) {
+        let y = (16 + b * 17) % H;
+        let gap1 = (rng.next() % (W as i64 - 8) + 4) as usize;
+        let gap2 = (rng.next() % (W as i64 - 8) + 4) as usize;
+        let mut x: usize = 0;
+        while({ x < W }) {
+            let near1 = x + 2 >= gap1 and { x <= gap1 + 2 };
+            let near2 = x + 2 >= gap2 and { x <= gap2 + 2 };
+            if(not near1 and { not near2 }) { grid[y * W + x] = 0u8 }
+            else { grid[y * W + x] = 1u8 };
+            x = x + 1
+        };
+        b = b + 1
+    };
+    // Keep start/goal neighborhoods open.
+    let mut dy: usize = 0;
+    while({ dy < 4 }) {
+        let mut dx: usize = 0;
+        while({ dx < 4 }) {
+            grid[dy * W + dx] = 1u8;
+            grid[(H - 1 - dy) * W + (W - 1 - dx)] = 1u8;
+            dx = dx + 1
+        };
+        dy = dy + 1
+    }
+}
+
+fn astar(
+    grid: &Vec<u8>,
+    g_score: &mut Vec<i64>,
+    closed: &mut Vec<u8>,
+    parent: &mut Vec<i32>,
+    heap: &mut MinHeap,
+    sx: usize, sy: usize, gx: usize, gy: usize
+) -> (i64, i64, i64) {
+    let mut i: usize = 0;
+    while({ i < CELLS }) {
+        g_score[i] = INF;
+        closed[i] = 0u8;
+        parent[i] = -1i32;
+        i = i + 1
+    };
+    heap.clear();
+
+    let start = sy * W + sx;
+    let goal = gy * W + gx;
+    g_score[start] = 0;
+    heap.push(HeapNode { f: heuristic(sx, sy, gx, gy), g: 0, idx: start });
+
+    let mut expanded: i64 = 0;
+    let mut found = false;
+
+    while({ not heap.is_empty() and { not found } }) {
+        match(heap.pop()) {
+            Some(cur) =>
+                let u = cur.idx;
+                if(closed[u] == 0u8) {
+                    closed[u] = 1u8;
+                    expanded = expanded + 1;
+                    if(u == goal) {
+                        found = true
+                    } else {
+                        let ux = u % W;
+                        let uy = u / W;
+                        let gu = cur.g;
+
+                        // Left
+                        if(ux > 0) {
+                            let v = u - 1;
+                            let cost = int(grid[v]);
+                            if(cost > 0 and { closed[v] == 0u8 }) {
+                                let ng = gu + cost;
+                                if(ng < g_score[v]) {
+                                    g_score[v] = ng;
+                                    parent[v] = u as i32;
+                                    heap.push(HeapNode { f: ng + heuristic(ux - 1, uy, gx, gy), g: ng, idx: v })
+                                }
+                            }
+                        };
+                        // Right
+                        if(ux + 1 < W) {
+                            let v = u + 1;
+                            let cost = int(grid[v]);
+                            if(cost > 0 and { closed[v] == 0u8 }) {
+                                let ng = gu + cost;
+                                if(ng < g_score[v]) {
+                                    g_score[v] = ng;
+                                    parent[v] = u as i32;
+                                    heap.push(HeapNode { f: ng + heuristic(ux + 1, uy, gx, gy), g: ng, idx: v })
+                                }
+                            }
+                        };
+                        // Up
+                        if(uy > 0) {
+                            let v = u - W;
+                            let cost = int(grid[v]);
+                            if(cost > 0 and { closed[v] == 0u8 }) {
+                                let ng = gu + cost;
+                                if(ng < g_score[v]) {
+                                    g_score[v] = ng;
+                                    parent[v] = u as i32;
+                                    heap.push(HeapNode { f: ng + heuristic(ux, uy - 1, gx, gy), g: ng, idx: v })
+                                }
+                            }
+                        };
+                        // Down
+                        if(uy + 1 < H) {
+                            let v = u + W;
+                            let cost = int(grid[v]);
+                            if(cost > 0 and { closed[v] == 0u8 }) {
+                                let ng = gu + cost;
+                                if(ng < g_score[v]) {
+                                    g_score[v] = ng;
+                                    parent[v] = u as i32;
+                                    heap.push(HeapNode { f: ng + heuristic(ux, uy + 1, gx, gy), g: ng, idx: v })
+                                } else { () }
+                            } else { () }
+                        } else { () }
+                    }
+                } else { () },
+            None => ()
+        }
+    };
+
+    if(found) {
+        let mut steps: i64 = 0;
+        let mut p = goal as i32;
+        while({ p >= 0 and { p as usize != start } }) {
+            steps = steps + 1;
+            p = parent[p as usize]
+        };
+        (g_score[goal], steps, expanded)
+    } else {
+        (-1, 0, expanded)
+    }
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 777 };
+    let mut grid: Vec<u8> = Vec::new();
+    grid.resize(CELLS, 1u8);
+    let mut g_score: Vec<i64> = Vec::new();
+    g_score.resize(CELLS, INF);
+    let mut closed: Vec<u8> = Vec::new();
+    closed.resize(CELLS, 0u8);
+    let mut parent: Vec<i32> = Vec::new();
+    parent.resize(CELLS, -1i32);
+    let mut heap = MinHeap::new();
+
+    let mut solved: i64 = 0;
+    let mut total_cost: i64 = 0;
+    let mut total_expanded: i64 = 0;
+    let mut checksum: i64 = 0;
+
+    let mut m: i64 = 0;
+    while({ m < 40 }) {
+        fill_maze(&mut grid, &mut rng);
+        let (cost, steps, expanded) = astar(&grid, &mut g_score, &mut closed, &mut parent, &mut heap, 1, 1, W - 2, H - 2);
+        total_expanded = total_expanded + expanded;
+        if(cost >= 0) {
+            solved = solved + 1;
+            total_cost = total_cost + cost;
+            checksum = int_and(checksum * 31 + cost * 7 + steps * 13 + expanded, 1099511627775)
+        } else {
+            checksum = int_and(checksum * 31 + expanded, 1099511627775)
+        };
+        m = m + 1
+    };
+
+    say(solved);
+    say(total_cost);
+    say(total_expanded);
+    checksum
+}

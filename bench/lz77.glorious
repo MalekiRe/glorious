@@ -1,0 +1,231 @@
+// Sliding-window hash-chain LZ77 compressor and decompressor: compresses ~2.5 MB
+// of synthetic structured text using a 32 KiB window and 3-byte rolling hash
+// chains, decompresses back, verifies byte-for-byte roundtrip equality, and
+// prints compressed size and checksum.
+
+const WIN_SIZE: usize = 32768;
+const WIN_MASK: usize = 32767;
+const HASH_SIZE: usize = 32768;
+const HASH_MASK: usize = 32767;
+const MAX_CHAIN: i64 = 96;
+const MIN_MATCH: usize = 3;
+const MAX_MATCH: usize = 258;
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
+}
+
+fn push_bytes(dst: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    let mut i: usize = 0;
+    while({ i < b.len() }) { dst.push(b[i]); i = i + 1 }
+}
+
+fn push_digits(dst: &mut Vec<u8>, mut n: i64) {
+    if(n == 0) { dst.push(48u8) } else {
+        let mut buf: [u8; 20] = [0u8; 20];
+        let mut len: usize = 0;
+        while({ n > 0 }) {
+            buf[len] = u8(48 + n % 10);
+            n = n / 10;
+            len = len + 1
+        };
+        while({ len > 0 }) {
+            len = len - 1;
+            dst.push(buf[len])
+        }
+    }
+}
+
+fn generate_input(rng: &mut Rng, target_bytes: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(target_bytes + 128);
+    let methods = ["GET", "POST", "PUT", "DELETE"];
+    let paths = ["/api/v1/users/", "/api/v1/orders/", "/api/v2/items/", "/static/assets/bundle-"];
+    let agents = ["Mozilla/5.0 (X11; Linux x86_64)", "curl/8.4.0", "BenchClient/2.1"];
+    let mut seq: i64 = 0;
+    while({ out.len() < target_bytes }) {
+        push_bytes(&mut out, "{\"seq\":");
+        push_digits(&mut out, seq);
+        push_bytes(&mut out, ",\"method\":\"");
+        push_bytes(&mut out, methods[(rng.next() % 4) as usize]);
+        push_bytes(&mut out, "\",\"path\":\"");
+        push_bytes(&mut out, paths[(rng.next() % 4) as usize]);
+        push_digits(&mut out, rng.next() % 500);
+        push_bytes(&mut out, "\",\"status\":");
+        let st = rng.next() % 10;
+        if(st < 7) { push_bytes(&mut out, "200") }
+        else { if(st < 9) { push_bytes(&mut out, "404") }
+        else { push_bytes(&mut out, "500") } };
+        push_bytes(&mut out, ",\"latency_us\":");
+        push_digits(&mut out, 100 + rng.next() % 4000);
+        push_bytes(&mut out, ",\"agent\":\"");
+        push_bytes(&mut out, agents[(rng.next() % 3) as usize]);
+        push_bytes(&mut out, "\",\"tag\":\"");
+        let tag_len = 4 + rng.next() % 10;
+        let mut k: i64 = 0;
+        while({ k < tag_len }) { out.push(u8(97 + rng.next() % 12)); k = k + 1 };
+        push_bytes(&mut out, "\"}\n");
+        seq = seq + 1
+    };
+    out
+}
+
+fn hash3(b0: u8, b1: u8, b2: u8) -> usize {
+    let x = int_xor(int_xor(int_shl(int(b0), 10), int_shl(int(b1), 5)), int(b2));
+    int_and(x as usize, HASH_MASK)
+}
+
+fn compress(src: &Vec<u8>) -> Vec<u8> {
+    let n = src.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n / 2 + 64);
+    let mut head: Vec<i32> = Vec::new();
+    head.resize(HASH_SIZE, -1i32);
+    let mut prev: Vec<i32> = Vec::new();
+    prev.resize(WIN_SIZE, -1i32);
+
+    // Emit original length as 4-byte little-endian header.
+    out.push(u8(int_and(n as i64, 255)));
+    out.push(u8(int_and(int_shr(n as i64, 8), 255)));
+    out.push(u8(int_and(int_shr(n as i64, 16), 255)));
+    out.push(u8(int_and(int_shr(n as i64, 24), 255)));
+
+    let mut pos: usize = 0;
+    let mut flag_pos: usize = out.len();
+    let mut flags: u8 = 0u8;
+    let mut bit: u32 = 0u32;
+    out.push(0u8);
+
+    while({ pos < n }) {
+        let mut best_len: usize = 0;
+        let mut best_dist: usize = 0;
+
+        if(pos + MIN_MATCH <= n) {
+            let h = hash3(src[pos], src[pos + 1], src[pos + 2]);
+            let mut cand = head[h] as i64;
+            prev[int_and(pos, WIN_MASK)] = head[h];
+            head[h] = pos as i32;
+
+            let min_pos = if(pos > WIN_SIZE) { pos - WIN_SIZE } else { 0 };
+            let max_len = if(n - pos < MAX_MATCH) { n - pos } else { MAX_MATCH };
+            let mut chain: i64 = 0;
+            while({ cand >= min_pos as i64 and { chain < MAX_CHAIN } }) {
+                let c = cand as usize;
+                if(src[c + best_len] == src[pos + best_len] and { src[c] == src[pos] }) {
+                    let mut mlen: usize = 0;
+                    while({ mlen < max_len and { src[c + mlen] == src[pos + mlen] } }) {
+                        mlen = mlen + 1
+                    };
+                    if(mlen >= MIN_MATCH and { mlen > best_len }) {
+                        best_len = mlen;
+                        best_dist = pos - c;
+                        if(best_len == max_len) { chain = MAX_CHAIN }
+                    }
+                };
+                let next_c = prev[int_and(c, WIN_MASK)] as i64;
+                if(next_c >= cand) { cand = -1 } else { cand = next_c };
+                chain = chain + 1
+            }
+        };
+
+        if(best_len >= MIN_MATCH) {
+            flags = int_or(flags, u8(int_shl(1, bit as i64)));
+            let d = (best_dist - 1) as i64;
+            out.push(u8(int_and(d, 255)));
+            out.push(u8(int_and(int_shr(d, 8), 255)));
+            out.push(u8((best_len - MIN_MATCH) as i64));
+
+            // Insert intermediate positions into hash chain.
+            let mut k: usize = 1;
+            while({ k < best_len }) {
+                let p = pos + k;
+                if(p + MIN_MATCH <= n) {
+                    let h = hash3(src[p], src[p + 1], src[p + 2]);
+                    prev[int_and(p, WIN_MASK)] = head[h];
+                    head[h] = p as i32
+                };
+                k = k + 1
+            };
+            pos = pos + best_len
+        } else {
+            out.push(src[pos]);
+            pos = pos + 1
+        };
+
+        bit = bit + 1u32;
+        if(bit == 8u32) {
+            out[flag_pos] = flags;
+            flags = 0u8;
+            bit = 0u32;
+            if(pos < n) {
+                flag_pos = out.len();
+                out.push(0u8)
+            } else { () }
+        } else { () }
+    };
+    if(bit > 0u32) { out[flag_pos] = flags };
+    out
+}
+
+fn decompress(comp: &Vec<u8>) -> Vec<u8> {
+    let orig_len = (int(comp[0]) + int_shl(int(comp[1]), 8) + int_shl(int(comp[2]), 16) + int_shl(int(comp[3]), 24)) as usize;
+    let mut out: Vec<u8> = Vec::with_capacity(orig_len);
+    let mut idx: usize = 4;
+    let mut flags: u8 = 0u8;
+    let mut bits_left: u32 = 0u32;
+
+    while({ out.len() < orig_len }) {
+        if(bits_left == 0u32) {
+            flags = comp[idx];
+            idx = idx + 1;
+            bits_left = 8u32
+        };
+        if(int_and(flags, 1u8) != 0u8) {
+            let d = (int(comp[idx]) + int_shl(int(comp[idx + 1]), 8)) as usize + 1;
+            let len = int(comp[idx + 2]) as usize + MIN_MATCH;
+            idx = idx + 3;
+            let start = out.len() - d;
+            let mut k: usize = 0;
+            while({ k < len }) {
+                let b = out[start + k];
+                out.push(b);
+                k = k + 1
+            }
+        } else {
+            out.push(comp[idx]);
+            idx = idx + 1
+        };
+        flags = int_shr(flags, 1u8);
+        bits_left = bits_left - 1u32
+    };
+    out
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 9001 };
+    let input = generate_input(&mut rng, 2500000);
+    let comp = compress(&input);
+    let decomp = decompress(&comp);
+
+    let mut ok: i64 = if(decomp.len() == input.len()) { 1 } else { 0 };
+    let mut checksum: i64 = 0;
+    let mut i: usize = 0;
+    while({ i < input.len() }) {
+        if(decomp[i] != input[i]) { ok = 0 };
+        checksum = int_and(checksum * 31 + int(decomp[i]), 1099511627775);
+        i = i + 1
+    };
+    let mut comp_hash: i64 = 0;
+    let mut j: usize = 0;
+    while({ j < comp.len() }) {
+        comp_hash = int_and(comp_hash * 131 + int(comp[j]), 1099511627775);
+        j = j + 1
+    };
+    say(input.len());
+    say(comp.len());
+    say(ok);
+    int_xor(checksum, comp_hash)
+}

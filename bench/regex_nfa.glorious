@@ -1,0 +1,415 @@
+// Thompson NFA regex engine: compiles regex ASTs (literals, character ranges,
+// wildcards, concatenation, alternation, Kleene star, plus, optional) to NFA
+// bytecode and runs linear-time lockstep state-set simulation over a generated
+// corpus of structured log lines.
+
+struct Rng { state: i64 }
+impl Rng {
+    fn next(r: &mut Rng) -> i64 {
+        r.state = int_and(r.state * 1103515245 + 12345, 2147483647);
+        r.state / 16
+    }
+}
+
+enum Regex {
+    Lit(u8),
+    Range(u8, u8),
+    Any,
+    Seq(Regex, Regex),
+    Alt(Regex, Regex),
+    Star(Regex),
+    Plus(Regex),
+    Opt(Regex)
+}
+
+enum Inst {
+    Byte(u8, usize),
+    Range(u8, u8, usize),
+    Any(usize),
+    Split(usize, usize),
+    Match
+}
+
+struct Nfa {
+    insts: Vec<Inst>,
+    start: usize
+}
+
+fn emit(insts: &mut Vec<Inst>, inst: Inst) -> usize {
+    let idx = insts.len();
+    insts.push(inst);
+    idx
+}
+
+// Compile `r` so that its entry is the returned state and every exit transitions to `out`.
+fn compile_into(r: &Regex, insts: &mut Vec<Inst>, out: usize) -> usize {
+    match(r) {
+        &Regex::Lit(b) => emit(insts, Inst::Byte(*b, out)),
+        &Regex::Range(lo, hi) => emit(insts, Inst::Range(*lo, *hi, out)),
+        &Regex::Any => emit(insts, Inst::Any(out)),
+        &Regex::Seq(a, b) =>
+            let b_start = compile_into(b, insts, out);
+            compile_into(a, insts, b_start),
+        &Regex::Alt(a, b) =>
+            let a_start = compile_into(a, insts, out);
+            let b_start = compile_into(b, insts, out);
+            emit(insts, Inst::Split(a_start, b_start)),
+        &Regex::Opt(a) =>
+            let a_start = compile_into(a, insts, out);
+            emit(insts, Inst::Split(a_start, out)),
+        &Regex::Star(a) =>
+            let split_idx = emit(insts, Inst::Split(0, out));
+            let a_start = compile_into(a, insts, split_idx);
+            insts[split_idx] = Inst::Split(a_start, out);
+            split_idx,
+        &Regex::Plus(a) =>
+            let split_idx = emit(insts, Inst::Split(0, out));
+            let a_start = compile_into(a, insts, split_idx);
+            insts[split_idx] = Inst::Split(a_start, out);
+            a_start
+    }
+}
+
+fn compile(r: &Regex) -> Nfa {
+    let mut insts: Vec<Inst> = Vec::new();
+    let m = emit(&mut insts, Inst::Match);
+    let start = compile_into(r, &mut insts, m);
+    Nfa { insts: insts, start: start }
+}
+
+struct Sim {
+    curr: Vec<usize>,
+    next: Vec<usize>,
+    stack: Vec<usize>,
+    seen: Vec<u32>,
+    gen: u32
+}
+
+impl Sim {
+    fn new(max_states: usize) -> Sim {
+        let mut seen: Vec<u32> = Vec::new();
+        seen.resize(max_states, 0u32);
+        Sim {
+            curr: Vec::with_capacity(max_states),
+            next: Vec::with_capacity(max_states),
+            stack: Vec::with_capacity(max_states),
+            seen: seen,
+            gen: 0u32
+        }
+    }
+
+    fn add_state(sim: &mut Sim, insts: &Vec<Inst>, start_s: usize, to_next: Bool) {
+        sim.stack.push(start_s);
+        while({ not sim.stack.is_empty() }) {
+            let s = sim.stack.pop().unwrap();
+            if(sim.seen[s] != sim.gen) {
+                sim.seen[s] = sim.gen;
+                match(&insts[s]) {
+                    &Inst::Split(a, b) =>
+                        sim.stack.push(*b);
+                        sim.stack.push(*a),
+                    _ =>
+                        if(to_next) { sim.next.push(s) } else { sim.curr.push(s) }
+                }
+            } else { () }
+        }
+    }
+
+    // Returns the earliest end offset + 1 where `nfa` matches anywhere in `text[from..to]`, or 0.
+    fn find_end(sim: &mut Sim, nfa: &Nfa, bytes: &Vec<u8>, from: usize, to: usize) -> usize {
+        sim.curr.clear();
+        sim.next.clear();
+        sim.gen = sim.gen + 1u32;
+        sim.add_state(&nfa.insts, nfa.start, false);
+
+        let mut matched: usize = 0;
+        let mut i = from;
+        while({ i < to and { matched == 0 } }) {
+            let b = bytes[i];
+            sim.gen = sim.gen + 1u32;
+            sim.next.clear();
+            let mut k: usize = 0;
+            while({ k < sim.curr.len() }) {
+                let s = sim.curr[k];
+                match(&nfa.insts[s]) {
+                    &Inst::Byte(c, out) =>
+                        if(b == *c) { sim.add_state(&nfa.insts, *out, true) } else { () },
+                    &Inst::Range(lo, hi, out) =>
+                        if(b >= *lo and { b <= *hi }) { sim.add_state(&nfa.insts, *out, true) } else { () },
+                    &Inst::Any(out) =>
+                        sim.add_state(&nfa.insts, *out, true),
+                    &Inst::Match =>
+                        matched = i - from + 1,
+                    _ => ()
+                };
+                k = k + 1
+            };
+            if(matched == 0) {
+                // Unanchored search: allow a new match to begin after consuming `b`.
+                sim.add_state(&nfa.insts, nfa.start, true);
+                sim.curr.clear();
+                let mut m: usize = 0;
+                while({ m < sim.next.len() }) {
+                    sim.curr.push(sim.next[m]);
+                    m = m + 1
+                }
+            };
+            i = i + 1
+        };
+        if(matched == 0) {
+            let mut k: usize = 0;
+            while({ k < sim.curr.len() and { matched == 0 } }) {
+                match(&nfa.insts[sim.curr[k]]) {
+                    &Inst::Match => matched = to - from + 1,
+                    _ => ()
+                };
+                k = k + 1
+            }
+        };
+        matched
+    }
+}
+
+fn lit_str(s: &str) -> Regex {
+    let b = s.as_bytes();
+    let mut r = Regex::Lit(b[0]);
+    let mut i: usize = 1;
+    while({ i < b.len() }) {
+        r = Regex::Seq(r, Regex::Lit(b[i]));
+        i = i + 1
+    };
+    r
+}
+
+fn digits() -> Regex { Regex::Plus(Regex::Range(48u8, 57u8)) }
+fn lowers() -> Regex { Regex::Plus(Regex::Range(97u8, 122u8)) }
+fn alnum() -> Regex { Regex::Alt(Regex::Range(97u8, 122u8), Regex::Range(48u8, 57u8)) }
+fn hex_digit() -> Regex { Regex::Alt(Regex::Range(48u8, 57u8), Regex::Range(97u8, 102u8)) }
+
+fn build_patterns() -> Vec<Nfa> {
+    let mut out: Vec<Nfa> = Vec::new();
+    // 1. Log error/warn line: [0-9]+-[0-9]+ (ERR|WARN) [a-z]+_[0-9]+
+    let p1 = Regex::Seq(
+        Regex::Seq(digits(), Regex::Seq(Regex::Lit(45u8), digits())),
+        Regex::Seq(
+            Regex::Lit(32u8),
+            Regex::Seq(
+                Regex::Alt(lit_str("ERR"), lit_str("WARN")),
+                Regex::Seq(Regex::Lit(32u8), Regex::Seq(lowers(), Regex::Seq(Regex::Lit(95u8), digits())))
+            )
+        )
+    );
+    out.push(compile(&p1));
+
+    // 2. Email-like: [a-z][a-z0-9]+@[a-z]+\.(com|org|net)
+    let p2 = Regex::Seq(
+        Regex::Seq(Regex::Range(97u8, 122u8), Regex::Plus(alnum())),
+        Regex::Seq(
+            Regex::Lit(64u8),
+            Regex::Seq(
+                lowers(),
+                Regex::Seq(
+                    Regex::Lit(46u8),
+                    Regex::Alt(lit_str("com"), Regex::Alt(lit_str("org"), lit_str("net")))
+                )
+            )
+        )
+    );
+    out.push(compile(&p2));
+
+    // 3. Hex literal or dotted version: 0x[0-9a-f]+ | v[0-9]+\.[0-9]+\.[0-9]+
+    let p3 = Regex::Alt(
+        Regex::Seq(lit_str("0x"), Regex::Plus(hex_digit())),
+        Regex::Seq(
+            Regex::Lit(118u8),
+            Regex::Seq(
+                digits(),
+                Regex::Seq(Regex::Lit(46u8), Regex::Seq(digits(), Regex::Seq(Regex::Lit(46u8), digits())))
+            )
+        )
+    );
+    out.push(compile(&p3));
+
+    // 4. Nested alternation + quantifiers: (ab|cd)+(ef?g|hi*j)[0-9]+
+    let p4 = Regex::Seq(
+        Regex::Plus(Regex::Alt(lit_str("ab"), lit_str("cd"))),
+        Regex::Seq(
+            Regex::Alt(
+                Regex::Seq(Regex::Lit(101u8), Regex::Seq(Regex::Opt(Regex::Lit(102u8)), Regex::Lit(103u8))),
+                Regex::Seq(Regex::Lit(104u8), Regex::Seq(Regex::Star(Regex::Lit(105u8)), Regex::Lit(106u8)))
+            ),
+            digits()
+        )
+    );
+    out.push(compile(&p4));
+
+    // 5. Path-like with wildcard: /[a-z]+/([a-z0-9]+/)*[a-z]+..\.(rs|gl|txt)
+    let p5 = Regex::Seq(
+        Regex::Lit(47u8),
+        Regex::Seq(
+            lowers(),
+            Regex::Seq(
+                Regex::Lit(47u8),
+                Regex::Seq(
+                    Regex::Star(Regex::Seq(Regex::Plus(alnum()), Regex::Lit(47u8))),
+                    Regex::Seq(
+                        Regex::Seq(lowers(), Regex::Any),
+                        Regex::Seq(
+                            Regex::Lit(46u8),
+                            Regex::Alt(lit_str("rs"), Regex::Alt(lit_str("gl"), lit_str("txt")))
+                        )
+                    )
+                )
+            )
+        )
+    );
+    out.push(compile(&p5));
+    out
+}
+
+fn push_bytes(dst: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    let mut i: usize = 0;
+    while({ i < b.len() }) { dst.push(b[i]); i = i + 1 }
+}
+
+fn push_digits(dst: &mut Vec<u8>, mut n: i64) {
+    if(n == 0) { dst.push(48u8) } else {
+        let mut buf: [u8; 20] = [0u8; 20];
+        let mut len: usize = 0;
+        while({ n > 0 }) {
+            buf[len] = u8(48 + n % 10);
+            n = n / 10;
+            len = len + 1
+        };
+        while({ len > 0 }) {
+            len = len - 1;
+            dst.push(buf[len])
+        }
+    }
+}
+
+fn generate_corpus(rng: &mut Rng, lines: usize) -> (Vec<u8>, Vec<usize>) {
+    let mut text: Vec<u8> = Vec::with_capacity(lines * 56);
+    let mut offsets: Vec<usize> = Vec::with_capacity(lines + 1);
+    offsets.push(0);
+    let levels = ["INFO", "ERR", "WARN", "DBG"];
+    let tlds = ["com", "org", "net", "io"];
+    let exts = ["rs", "gl", "txt", "md"];
+    let mut i: usize = 0;
+    while({ i < lines }) {
+        let kind = rng.next() % 6;
+        if(kind == 0) {
+            push_digits(&mut text, 100 + rng.next() % 900);
+            text.push(45u8);
+            push_digits(&mut text, 10 + rng.next() % 90);
+            text.push(32u8);
+            push_bytes(&mut text, levels[(rng.next() % 4) as usize]);
+            text.push(32u8);
+            let wlen = 3 + rng.next() % 6;
+            let mut k: i64 = 0;
+            while({ k < wlen }) { text.push(u8(97 + rng.next() % 26)); k = k + 1 };
+            text.push(95u8);
+            push_digits(&mut text, rng.next() % 9999)
+        } else { if(kind == 1) {
+            push_bytes(&mut text, "user ");
+            let wlen = 4 + rng.next() % 6;
+            let mut k: i64 = 0;
+            while({ k < wlen }) { text.push(u8(97 + rng.next() % 26)); k = k + 1 };
+            push_digits(&mut text, rng.next() % 99);
+            text.push(64u8);
+            let dlen = 3 + rng.next() % 5;
+            let mut k: i64 = 0;
+            while({ k < dlen }) { text.push(u8(97 + rng.next() % 26)); k = k + 1 };
+            text.push(46u8);
+            push_bytes(&mut text, tlds[(rng.next() % 4) as usize]);
+            push_bytes(&mut text, " active")
+        } else { if(kind == 2) {
+            push_bytes(&mut text, "tok=");
+            if(rng.next() % 2 == 0) {
+                push_bytes(&mut text, "0x");
+                let hlen = 4 + rng.next() % 6;
+                let mut k: i64 = 0;
+                while({ k < hlen }) {
+                    let v = rng.next() % 16;
+                    text.push(u8(if(v < 10) { 48 + v } else { 87 + v }));
+                    k = k + 1
+                }
+            } else {
+                text.push(118u8);
+                push_digits(&mut text, rng.next() % 12);
+                text.push(46u8);
+                push_digits(&mut text, rng.next() % 30);
+                text.push(46u8);
+                push_digits(&mut text, rng.next() % 99)
+            };
+            push_bytes(&mut text, " ok")
+        } else { if(kind == 3) {
+            push_bytes(&mut text, "sig:");
+            let reps = 1 + rng.next() % 4;
+            let mut k: i64 = 0;
+            while({ k < reps }) {
+                if(rng.next() % 2 == 0) { push_bytes(&mut text, "ab") } else { push_bytes(&mut text, "cd") };
+                k = k + 1
+            };
+            let mid = rng.next() % 3;
+            if(mid == 0) { push_bytes(&mut text, "efg") }
+            else { if(mid == 1) { push_bytes(&mut text, "hiiij") }
+            else { push_bytes(&mut text, "xyz") } };
+            push_digits(&mut text, 10 + rng.next() % 900)
+        } else { if(kind == 4) {
+            push_bytes(&mut text, "open /src/");
+            let depth = rng.next() % 3;
+            let mut d: i64 = 0;
+            while({ d < depth }) {
+                push_bytes(&mut text, "mod");
+                push_digits(&mut text, rng.next() % 9);
+                text.push(47u8);
+                d = d + 1
+            };
+            push_bytes(&mut text, "file.");
+            push_bytes(&mut text, exts[(rng.next() % 4) as usize])
+        } else {
+            let len = 24 + rng.next() % 32;
+            let mut k: i64 = 0;
+            while({ k < len }) { text.push(u8(97 + rng.next() % 26)); k = k + 1 }
+        } } } } };
+        offsets.push(text.len());
+        i = i + 1
+    };
+    (text, offsets)
+}
+
+fn main() -> i64 {
+    let mut rng = Rng { state: 2026 };
+    let patterns = build_patterns();
+    let mut max_states: usize = 0;
+    let mut p: usize = 0;
+    while({ p < patterns.len() }) {
+        if(patterns[p].insts.len() > max_states) { max_states = patterns[p].insts.len() };
+        p = p + 1
+    };
+    let (corpus, offsets) = generate_corpus(&mut rng, 40000);
+    let mut sim = Sim::new(max_states);
+
+    let mut total_matches: i64 = 0;
+    let mut checksum: i64 = 0;
+    let num_lines = offsets.len() - 1;
+    let mut p: usize = 0;
+    while({ p < patterns.len() }) {
+        let nfa = &patterns[p];
+        let mut l: usize = 0;
+        while({ l < num_lines }) {
+            let end = sim.find_end(nfa, &corpus, offsets[l], offsets[l + 1]);
+            if(end > 0) {
+                total_matches = total_matches + 1;
+                checksum = int_and(checksum * 31 + (p as i64 + 1) * 1000 + end as i64, 1099511627775)
+            };
+            l = l + 1
+        };
+        p = p + 1
+    };
+    say(corpus.len());
+    say(total_matches);
+    checksum
+}
