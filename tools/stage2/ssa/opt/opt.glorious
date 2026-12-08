@@ -16,7 +16,7 @@ use std::hash::{HashMap, combine};
 use crate::stage2::core::{Span, INLINE_ALWAYS, INLINE_NEVER, EXP_GPU_KERNEL};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SFn, SProg, SSlot, SBlock,
-    sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, sfn_block_param, sfn_push_args
+    sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, sfn_block_param, sfn_push_args, sfn_emit
 };
 
 // ---------------------------------------------------------------- Idiomatic Operand & CFG Helpers
@@ -881,6 +881,20 @@ fn pass_cfg_cleanup(f: &mut SFn) -> Bool {
                         if(ntb == nfb and { same_args(f, ntsp, nfsp) }) { f.blocks[bi].term = STerm::Br(ntb, ntsp); f.blocks[bi].hint = StructHint::None }
                         else { f.blocks[bi].term = STerm::CondBr(c, ntb, ntsp, nfb, nfsp) };
                         changed = true
+                    };
+                    when(not(is_hint_hdr[bi]) and { ntb != nfb } and { f.blocks[ntb].insts.len() == 0 } and { f.blocks[nfb].insts.len() == 0 }
+                         and { f.blocks[ntb].params.len() == 0 } and { f.blocks[nfb].params.len() == 0 }) {
+                        match((f.blocks[ntb].term, f.blocks[nfb].term)) {
+                            (STerm::Ret(tv), STerm::Ret(fv)) => when(tv != SNO and { fv != SNO } and { sty_eq(f.val_tys[tv], f.val_tys[fv]) }) {
+                                let sv = if(tv == fv) { tv } else { sfn_emit(f, bi, f.val_tys[tv], SOp::Select(c, tv, fv)) };
+                                f.blocks[bi].term = STerm::Ret(sv); changed = true
+                            },
+                            (STerm::Br(u1, sp1), STerm::Br(u2, sp2)) => when(u1 == u2 and { sp1.len == sp2.len } and { sp1.len <= 2 } and { can_redir(bi, u1, SNO) }) {
+                                let nvals = map_n(sp1.len) { pi => let (v1, v2) = (f.args[sp1.start + pi], f.args[sp2.start + pi]); if(v1 == v2) { v1 } else { sfn_emit(f, bi, f.val_tys[v1], SOp::Select(c, v1, v2)) } };
+                                f.blocks[bi].term = STerm::Br(u1, sfn_push_args(f, &nvals)); changed = true
+                            },
+                            _ => ()
+                        }
                     }
                 },
             _ => ()

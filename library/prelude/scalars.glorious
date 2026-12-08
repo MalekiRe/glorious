@@ -737,8 +737,8 @@ impl Eq for f64 {
 impl Ord for f64 {
     fn <(a: f64, b: f64) -> Bool { bool(f64_lt(f64_bits(a), f64_bits(b))) }
     fn >(a: f64, b: f64) -> Bool { bool(f64_lt(f64_bits(b), f64_bits(a))) }
-    fn <=(a: f64, b: f64) -> Bool { bool(int_add(f64_lt(f64_bits(a), f64_bits(b)), f64_eq(f64_bits(a), f64_bits(b)))) }
-    fn >=(a: f64, b: f64) -> Bool { bool(int_add(f64_lt(f64_bits(b), f64_bits(a)), f64_eq(f64_bits(a), f64_bits(b)))) }
+    fn <=(a: f64, b: f64) -> Bool { bool(int_or(f64_lt(f64_bits(a), f64_bits(b)), f64_eq(f64_bits(a), f64_bits(b)))) }
+    fn >=(a: f64, b: f64) -> Bool { bool(int_or(f64_lt(f64_bits(b), f64_bits(a)), f64_eq(f64_bits(a), f64_bits(b)))) }
 }
 impl ToInt for f64 { fn int(x: f64) -> i64 { x as i64 } }
 
