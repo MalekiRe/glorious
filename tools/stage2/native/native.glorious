@@ -7,10 +7,11 @@ pub mod analysis;
 pub mod bitcode;
 pub mod opt;
 pub mod runtime;
+pub mod ssa_bc;
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, IntOp, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Niche, niche_of_tagged, niche_unit_code, EXP_C, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, tm_next};
 use crate::stage2::native::analysis::{NO, BitMap2, bm2_has, sig_of, arity, drop_of, clause_at, Bound, clause_binds, binds_count};
 use crate::stage2::native::analysis::{Escapes, escaping, escaping_params_with, written_params_with, Effects};
 use crate::stage2::native::analysis::{effect_free_pair, direct_abi_fns, diverging_fns_with, tm_uses, each_tm_var, atoms_of, fn_size, refs, same_laid};
@@ -748,6 +749,37 @@ fn follow(s: &mut St, p: &Program, q: IrVal, l: usize, steps: &Vec<(usize, usize
     }
 }
 
+fn load_tagged_ctor(s: &mut St, p: &Program, q: IrVal, cs: Span) -> IrVal {
+    match(niche_of_tagged(p, cs)) {
+        Niche::NoNiche => load_tag(s, q, cs.len),
+        Niche::NullPtr(pay_ix, null_ix, boff) =>
+            let pq = at(s, q, boff);
+            let pv = load_ptr(s, pq);
+            let np = b_null(s, IrTy::Ptr);
+            let c = cmp_op(s, ICMP_EQ, pv, np);
+            let kn = b_int(s, IrTy::I8, null_ix as i128);
+            let kp = b_int(s, IrTy::I8, pay_ix as i128);
+            select_v(s, c, kn, kp),
+        Niche::TagByte(pay_ix, boff, btag) =>
+            let rhi = btag + cs.len - 1;
+            let pq = at(s, q, boff);
+            let b = load_tag(s, pq, if(rhi < 256) { rhi } else { 0 });
+            let kb = b_int(s, IrTy::I8, btag as i128);
+            let is_pay = cmp_op(s, ICMP_ULT, b, kb);
+            let kp = b_int(s, IrTy::I8, pay_ix as i128);
+            if(cs.len == 2) {
+                let ku = b_int(s, IrTy::I8, (1 - pay_ix) as i128);
+                select_v(s, is_pay, kp, ku)
+            } else {
+                let u = bin_op(s, BIN_SUB, b, kb);
+                let ge = cmp_op(s, ICMP_UGE, u, kp);
+                let adj = cast_op(s, CAST_ZEXT, ge, IrTy::I8);
+                let u2 = bin_op(s, BIN_ADD, u, adj);
+                select_v(s, is_pay, kp, u2)
+            }
+    }
+}
+
 fn ctor_switch<FP, FA, FD>(s: &mut St, p: &Program, q: IrVal, cs: Span, field_i: usize, ty: IrTy, want: FP, on_default: FD, on_arm: FA) -> IrVal
 where FP: for<'a> Fn<(&'a mut St, usize), Output = Bool>, FD: for<'a> Fn<(&'a mut St, IrVal, usize), Output = ()>, FD: Use<[1, 1]>, FA: for<'a> Fn<(&'a mut St, usize, usize, IrVal), Output = ()>
 {
@@ -755,7 +787,7 @@ where FP: for<'a> Fn<(&'a mut St, usize), Output = Bool>, FD: for<'a> Fn<(&'a mu
     for_n(cs.len) { k => when(field_of(p, p.lay_ctors[cs.start + k].1, field_i)) { (o, fl) =>
         when(want(s, fl)) { let lb = new_bb(s); Vec::push(&mut cases, (k as i64, lb)); Vec::push(&mut arms, (o, fl, lb)) }
     } };
-    let (slot, tag, done, none_) = (alloca_bytes(s, 8, 8), load_tag(s, q, cs.len), new_bb(s), new_bb(s));
+    let (slot, tag, done, none_) = (alloca_bytes(s, 8, 8), load_tagged_ctor(s, p, q, cs), new_bb(s), new_bb(s));
     emit_void(s, IrInst::Switch(IrTy::I8, tag, none_, cases));
     set_bb(s, none_); on_default(s, slot, done);
     for_n(arms.len()) { k =>
@@ -860,7 +892,22 @@ fn build(s: &mut St, p: &Program, f: &Frame, q: IrVal, l: usize, tag: usize, arg
         Lay::Tagged(cs) =>
             let found = find_ctor_ix(p, cs, tag);
             if(found == NO) { fail(s, str_cat(("constructor ", tag, " is not one of the layout's"))) }
-            else { let tv = b_int(s, IrTy::I8, found as i128); store_ty(s, tv, q, 1); build_fields(s, p, f, q, p.lay_ctors[cs.start + found].1, args) },
+            else {
+                match(niche_of_tagged(p, cs)) {
+                    Niche::NullPtr(pay_ix, _, boff) =>
+                        if(found == pay_ix) { build_fields(s, p, f, q, p.lay_ctors[cs.start + found].1, args) }
+                        else { let np = b_null(s, IrTy::Ptr); let pq = at(s, q, boff); store_ptr(s, np, pq) },
+                    Niche::TagByte(pay_ix, boff, btag) =>
+                        if(found == pay_ix) { build_fields(s, p, f, q, p.lay_ctors[cs.start + found].1, args) }
+                        else {
+                            let code = niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found);
+                            let kc = b_int(s, IrTy::I8, code as i128); let pq = at(s, q, boff);
+                            store_ty(s, kc, pq, 1)
+                        },
+                    Niche::NoNiche =>
+                        let tv = b_int(s, IrTy::I8, found as i128); store_ty(s, tv, q, 1); build_fields(s, p, f, q, p.lay_ctors[cs.start + found].1, args)
+                }
+            },
         Lay::Nothing => (),
         _ => fail(s, str_cat(("a constructor's value laid out otherwise (constructor ", tag, ")")))
     }
@@ -1095,8 +1142,33 @@ fn test_ctor(s: &mut St, p: &Program, f: &Frame, v: usize, path: &Vec<(usize, us
                     guard_ir(s, cmp_op(s, if(found == z) { ICMP_EQ } else { ICMP_NE }, q, np), fl)
                 } else {
                     when(z != NO) { let np = b_null(s, IrTy::Ptr); guard_ir(s, cmp_op(s, ICMP_NE, q, np), fl) };
-                    let b = load_tag(s, q, cs.len); let cf = b_int(s, IrTy::I8, found as i128);
-                    guard_ir(s, cmp_op(s, ICMP_EQ, b, cf), fl)
+                    if(z != NO) {
+                        let b = load_tag(s, q, cs.len); let cf = b_int(s, IrTy::I8, found as i128);
+                        guard_ir(s, cmp_op(s, ICMP_EQ, b, cf), fl)
+                    } else {
+                        match(niche_of_tagged(p, cs)) {
+                            Niche::NullPtr(pay_ix, _, boff) =>
+                                let pq = at(s, q, boff); let pv = load_ptr(s, pq); let np = b_null(s, IrTy::Ptr);
+                                let cc = cmp_op(s, if(found == pay_ix) { ICMP_NE } else { ICMP_EQ }, pv, np);
+                                guard_ir(s, cc, fl),
+                            Niche::TagByte(pay_ix, boff, btag) =>
+                                let rhi = btag + cs.len - 1;
+                                let pq = at(s, q, boff);
+                                let b = load_tag(s, pq, if(rhi < 256) { rhi } else { 0 });
+                                if(found == pay_ix) {
+                                    let kb = b_int(s, IrTy::I8, btag as i128);
+                                    let cc = cmp_op(s, ICMP_ULT, b, kb);
+                                    guard_ir(s, cc, fl)
+                                } else {
+                                    let kc = b_int(s, IrTy::I8, niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found) as i128);
+                                    let cc = cmp_op(s, ICMP_EQ, b, kc);
+                                    guard_ir(s, cc, fl)
+                                },
+                            Niche::NoNiche =>
+                                let b = load_tag(s, q, cs.len); let cf = b_int(s, IrTy::I8, found as i128);
+                                guard_ir(s, cmp_op(s, ICMP_EQ, b, cf), fl)
+                        }
+                    }
                 },
             _ => fail(s, String::from("a constructor asked of another layout"))
         }
@@ -1152,7 +1224,7 @@ fn enter_clauses(s: &mut St, p: &Program, f: &Frame, cls: Span, cl_bbs: &Vec<usi
                         let (q, z) = (unbox_var(s, f, col), null_ctor(p, bl));
                         if(z != NO) { box_tag(s, q, cs, z) } else { load_tag(s, q, cs.len) }
                     } else if(is_enum_tag_lay(p, lj.lay)) { load_scalar_var(s, f, col, IrTy::I8) }
-                    else { let sl = f_slot(s, f, col); load_tag(s, sl, cs.len) };
+                    else { let sl = f_slot(s, f, col); load_tagged_ctor(s, p, sl, cs) };
                     let none_ = new_bb(s);
                     emit_void(s, IrInst::Switch(IrTy::I8, tag, none_, cases));
                     set_bb(s, none_); emit_unreach(s); col
@@ -1392,7 +1464,7 @@ fn tag_of(s: &mut St, p: &Program, q0: IrVal, l0: usize) -> IrVal {
             (u, bl.lay),
         _ => (q0, l0)
     };
-    match(p.lays[l]) { Lay::Fields(t, _) => b_i64(s, t as i64), Lay::Tagged(cs) => let b = load_tag(s, q, cs.len); of_byte(s, p, cs, b), _ => b_i64(s, -1i64) }
+    match(p.lays[l]) { Lay::Fields(t, _) => b_i64(s, t as i64), Lay::Tagged(cs) => let b = load_tagged_ctor(s, p, q, cs); of_byte(s, p, cs, b), _ => b_i64(s, -1i64) }
 }
 fn of_byte(s: &mut St, p: &Program, cs: Span, b: IrVal) -> IrVal {
     let first = if(cs.len > 0) { p.lay_ctors[cs.start].0 } else { 0 };

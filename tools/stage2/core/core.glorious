@@ -219,3 +219,67 @@ pub fn set_tm_next(t: Tm, b: usize) -> Tm {
         x => x
     }
 }
+
+// Rust-style niche representation for unboxed `Lay::Tagged(cs)`:
+//   - `Niche::NoNiche`: standard 1-byte tag at offset 0 (all constructor fields at offset >= 1).
+//   - `Niche::NullPtr(pay_ix, null_ix, byte_off)`: 1 payload variant + 1 unit variant;
+//     NULL pointer at `byte_off` encodes `null_ix`, non-NULL encodes `pay_ix`.
+//   - `Niche::TagByte(pay_ix, byte_off, base_tag)`: 1 payload variant + m unit variants (`base_tag + m <= 256`);
+//     byte at `byte_off` < `base_tag` encodes `pay_ix`; `base_tag + u` encodes u-th unit variant skipping `pay_ix`.
+pub enum Niche { NoNiche, NullPtr(usize, usize, usize), TagByte(usize, usize, usize) }
+impl Use<[0, *]> for Niche {}
+
+pub fn niche_unit_code(n: Niche, k: usize) -> usize {
+    match(n) {
+        Niche::TagByte(pay_ix, _, btag) => btag + (if(k < pay_ix) { k } else { k - 1 }),
+        _ => k
+    }
+}
+
+pub fn find_lay_niche(p: &Program, l: usize, need_vals: usize) -> Option<(usize, usize, Bool)> {
+    when(need_vals == 0 or { l >= p.lays.len() }) { return(None, @find_lay_niche) };
+    match(p.lays[l]) {
+        Lay::Addr => if(need_vals == 1) { Some((0, 0, true)) } else { None },
+        Lay::Callable => if(need_vals == 1) { Some((0, 0, true)) } else { None },
+        Lay::Tagged(cs) =>
+            match(niche_of_tagged(p, cs)) {
+                Niche::NoNiche =>
+                    if(cs.len > 0 and { cs.len + need_vals <= 256 }) { Some((0, cs.len, false)) } else { None },
+                Niche::TagByte(_, boff, btag) =>
+                    let hi = btag + cs.len - 1;
+                    if(hi + need_vals <= 256) { Some((boff, hi, false)) } else { None },
+                Niche::NullPtr(_, _, _) => None
+            },
+        Lay::Fields(_, fs) => if(fs.len <= 16) { find_fields_niche(p, fs, need_vals) } else { None },
+        _ => None
+    }
+}
+
+pub fn find_fields_niche(p: &Program, fs: Span, need_vals: usize) -> Option<(usize, usize, Bool)> {
+    let mut best_null: Option<(usize, usize, Bool)> = None;
+    for_n(fs.len) { k =>
+        let (foff, fl) = p.lay_fields[fs.start + k];
+        when(find_lay_niche(p, fl, need_vals)) { (sub_off, btag, is_null) =>
+            if(not(is_null)) { return(Some((foff + sub_off, btag, false)), @find_fields_niche) }
+            else when(best_null.is_none()) { best_null = Some((foff + sub_off, 0, true)) }
+        }
+    };
+    best_null
+}
+
+pub fn niche_of_tagged(p: &Program, cs: Span) -> Niche {
+    when(cs.len < 2) { return(Niche::NoNiche, @niche_of_tagged) };
+    let mut pay_ix = 1000000000000usize;
+    for_n(cs.len) { k =>
+        let fs = p.lay_ctors[cs.start + k].1;
+        when(fs.len > 0 and { p.lay_fields[fs.start].0 == 0 }) { pay_ix = k }
+    };
+    when(pay_ix == 1000000000000usize) { return(Niche::NoNiche, @niche_of_tagged) };
+    let fs = p.lay_ctors[cs.start + pay_ix].1;
+    let m = cs.len - 1;
+    match(find_fields_niche(p, fs, m)) {
+        Some((boff, _, true)) => if(m == 1) { Niche::NullPtr(pay_ix, 1 - pay_ix, boff) } else { Niche::NoNiche },
+        Some((boff, btag, false)) => Niche::TagByte(pay_ix, boff, btag),
+        None => Niche::NoNiche
+    }
+}

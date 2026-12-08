@@ -6,7 +6,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, empty, tm_next};
+use crate::stage2::core::{Program, Span, Atom, Rhs, Prim, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Niche, niche_of_tagged, empty, tm_next};
 
 pub const NO: usize = 1000000000000;
 
@@ -1310,7 +1310,14 @@ pub fn enc_lay(p: &Program, box_by_text: &Vec<usize>, l: usize, out: &mut Vec<us
         Lay::Int(n, sg) => Vec::push(out, 0); enc_nat(out, n as u128); Vec::push(out, if(sg) { 1 } else { 0 }),
         Lay::Fields(tag, fs) => Vec::push(out, 1); enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out),
         Lay::Tagged(cs) =>
-            Vec::push(out, 2); enc_nat(out, cs.len as u128);
+            match(niche_of_tagged(p, cs)) {
+                Niche::NullPtr(pay_ix, null_ix, boff) =>
+                    Vec::push(out, 8); enc_nat(out, pay_ix as u128); enc_nat(out, null_ix as u128); enc_nat(out, boff as u128),
+                Niche::TagByte(pay_ix, boff, btag) =>
+                    Vec::push(out, 9); enc_nat(out, pay_ix as u128); enc_nat(out, boff as u128); enc_nat(out, btag as u128),
+                Niche::NoNiche => Vec::push(out, 2)
+            };
+            enc_nat(out, cs.len as u128);
             for_n(cs.len) { k => let (tag, fs) = p.lay_ctors[cs.start + k]; enc_nat(out, tag as u128); enc_fields(p, box_by_text, fs, out) },
         Lay::Addr => Vec::push(out, 3),
         Lay::Pointer => Vec::push(out, 0); enc_nat(out, 8u128); Vec::push(out, 0),

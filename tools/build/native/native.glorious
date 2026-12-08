@@ -9,7 +9,7 @@ use std::hash::{HashMap};
 use std::time::{Duration, SystemTime};
 use std::host::{Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Metadata, IoError, Process, ProcessEnvironment, Clock,
     eprintln, read_file, write_file, write_file_atomic, file_kind, file_metadata, rename_path, env, current_dir, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_cached, emit_bc_shards, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
+use crate::stage2::compile::{Compiled, compile_core_cached, emit_bc_shards, emit_ssa_bc_shards, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -140,7 +140,7 @@ fn build_config_key(path: &str, library: &str, sm: &str, rt: &str) -> String / {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
     let desc = str_cat((
         ("v1\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n", rt, "\n"),
-        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
+        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_LLVM_VIA_SSA", "").as_str(), "\n", env_or("GLORIOUS_LLVM_DIRECT", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
     hash_str_hex(desc.as_str())
 }
@@ -445,7 +445,10 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards
     };
-    let mut shards = match(emit_bc_shards(compiled, n_shards, false, false)) {
+    let use_direct = match(env(String::from("GLORIOUS_LLVM_DIRECT"))) { Ok(Some(v)) => v.as_str() == "1", _ => false }
+        or { match(env(String::from("GLORIOUS_LLVM_VIA_SSA"))) { Ok(Some(v)) => v.as_str() == "0", _ => false } };
+    let use_ssa_bc = not(use_direct);
+    let mut shards = match(if(use_ssa_bc) { emit_ssa_bc_shards(compiled, n_shards, false, false) } else { emit_bc_shards(compiled, n_shards, false, false) }) {
         Ok(v) => v,
         Err(why) => @link_compiled_opts(Err(why))
     };
@@ -469,7 +472,7 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         Ok(Some(v)) => if(v.as_str() == "full") { 2usize } else if(v.as_str() == "thin" or { v.as_str() == "1" }) { 1usize } else { 0usize },
         _ => 0usize
     };
-    let mut cache_tag = String::from("bc:") + opt_flag.as_str();
+    let mut cache_tag = String::from(if(use_ssa_bc) { "ssabc:" } else { "bc:" }) + opt_flag.as_str();
     when(not(cpu_flag.is_empty())) { push_parts(&mut cache_tag, ("+", cpu_flag.as_str())) };
     if(lto_mode == 2) { cache_tag.push_str("+fulllto") } else when(lto_mode == 1) { cache_tag.push_str("+thinlto") };
     let mut cache_hits: usize = 0;

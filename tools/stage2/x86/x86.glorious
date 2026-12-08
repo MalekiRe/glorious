@@ -28,7 +28,7 @@ use enc::{
     load_mem64, load_mem32, load_mem16, load_mem8_zx,
     store_mem64, store_mem32, store_mem16, store_mem8,
     alu_ri, shift_ri, add_rr, sub_rr, and_rr, or_rr, xor_rr, cmp_rr, imul_rr, shift_cl,
-    cqo, cdq, idiv_r, udiv_r, setcc_r, cmovcc_rr, test_rr,
+    cqo, cdq, idiv_r, udiv_r, umul_r, setcc_r, cmovcc_rr, test_rr,
     movsxd_rax, zext32_rax, movzx8_rax, movzx16_rax, movsx8_rax, movsx16_rax,
     mov_xx, load_rbp_xmm, store_rbp_xmm, movq_xmm_gpr, movq_gpr_xmm,
     sse_bin, sqrtsd_xx, ucomi, cvtsi2fp, cvttfp2si, cvtss2sd, cvtsd2ss,
@@ -351,6 +351,20 @@ fn emit_x86_inst(
                     }
                 }
             },
+        SOp::CheckedBin(k, a, b) =>
+            let w64 = is_64_ty(inst.ty);
+            emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
+            let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX);
+            if(k == 0 or { k == 1 }) { add_rr(c, w64, RAX, rb) }
+            else if(k == 2 or { k == 3 }) { sub_rr(c, w64, RAX, rb) }
+            else if(k == 4) { umul_r(c, w64, rb) }
+            else { imul_rr(c, w64, RAX, rb) };
+            let ok_l = new_label(c);
+            let ok_cc = if(k == 0 or { k == 2 } or { k == 4 }) { CC_AE } else { 1u8 };
+            jcc_lbl(c, ok_cc, ok_l);
+            call_sym(c, String::from("glo3_wrong"));
+            bind_label(c, ok_l);
+            emit_store_gpr(c, dloc, RAX),
         SOp::Fma(a, b, cv) =>
             let is_d = is_f64_ty(inst.ty);
             emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
@@ -535,7 +549,7 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
                 match(inst.op) {
                     SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(p, _) => bump(p),
                     SOp::Free(p) => bump(p), SOp::F64Sqrt(a) => bump(a),
-                    SOp::Bin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
+                    SOp::Bin(_, a, b) => bump(a); bump(b), SOp::CheckedBin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
                     SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
                     SOp::Alloc(a, b) => bump(a); bump(b), SOp::Select(a, b, cv) => bump(a); bump(b); bump(cv),
                     SOp::Fma(a, b, cv) => bump(a); bump(b); bump(cv), SOp::Memcpy(a, b, n) => bump(a); bump(b); bump(n),
@@ -897,6 +911,7 @@ fn hash_sfn_body(sp: &SProg, f: &SFn, static_syms: &Vec<String>, fn_syms: &Vec<S
                 SOp::ConstInt(k) => sh_m(&mut h, 3i64); sh_m(&mut h, k), SOp::ConstF32(b) => sh_m(&mut h, 4i64); sh_m(&mut h, int(b)),
                 SOp::ConstF64(b) => sh_m(&mut h, 5i64); sh_m(&mut h, i64_bits(b)),
                 SOp::Bin(op, a, b) => sh_m(&mut h, 6i64); sh_m(&mut h, sbin_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
+                SOp::CheckedBin(k, a, b) => sh_m(&mut h, 43i64); sh_u(&mut h, k); sh_u(&mut h, a); sh_u(&mut h, b),
                 SOp::Cmp(op, a, b) => sh_m(&mut h, 7i64); sh_m(&mut h, scmp_tag(op)); sh_u(&mut h, a); sh_u(&mut h, b),
                 SOp::Cast(op, a) => sh_m(&mut h, 8i64); sh_m(&mut h, scast_tag(op)); sh_u(&mut h, a),
                 SOp::Select(c, a, b) => sh_u3(&mut h, 9i64, c, a, b), SOp::Fma(a, b, c) => sh_u3(&mut h, 10i64, a, b, c),

@@ -103,6 +103,7 @@ struct ExtInfo {
     uses_sqrt: Bool,
     uses_fma: Bool,
     uses_tls: Bool,
+    uses_checked: Bool,
     used_static: Vec<Bool>
 }
 
@@ -113,8 +114,8 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
     let mut ret_ty = Vec::filled(ne, STy::Void);
     let mut arg_tys: Vec<Vec<STy>> = map_n(ne) { _ => Vec::new() };
     let mut used_static = Vec::filled(sp.statics.len(), false);
-    let (mut uses_atomics, mut uses_alloc, mut uses_realloc, mut uses_free, mut uses_sqrt, mut uses_fma, mut uses_tls) =
-        (false, false, false, false, false, false, false);
+    let (mut uses_atomics, mut uses_alloc, mut uses_realloc, mut uses_free, mut uses_sqrt, mut uses_fma, mut uses_tls, mut uses_checked) =
+        (false, false, false, false, false, false, false, false);
 
     for_n(sp.fns.len()) { fi =>
         let f = &sp.fns[fi];
@@ -150,6 +151,7 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
                         SOp::F64Sqrt(_) => uses_sqrt = true,
                         SOp::Fma(_, _, _) => uses_fma = true,
                         SOp::TlsAddr(_) => uses_tls = true,
+                        SOp::CheckedBin(_, _, _) => uses_checked = true,
                         SOp::StaticAddr(sid) => when(sid < used_static.len()) { used_static[sid] = true },
                         _ => ()
                     }
@@ -161,7 +163,7 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
         used: used, fp_cast: fp_cast, ret_ty: ret_ty, arg_tys: arg_tys,
         uses_atomics: uses_atomics, uses_alloc: uses_alloc, uses_realloc: uses_realloc,
         uses_free: uses_free, uses_sqrt: uses_sqrt, uses_fma: uses_fma,
-        uses_tls: uses_tls, used_static: used_static
+        uses_tls: uses_tls, uses_checked: uses_checked, used_static: used_static
     }
 }
 
@@ -351,6 +353,18 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
                 SBin::FSub => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('-'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n"),
                 SBin::FMul => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('*'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n"),
                 SBin::FDiv => push_parts(out, (" v", d, "=")); push_vexpr(out, sp, f, remat, buf_off, a); out.push('/'); push_vexpr(out, sp, f, remat, buf_off, b); out.push_str(";\n")
+            },
+        SOp::CheckedBin(k, a, b) =>
+            let bfn = if(k <= 1) { "__builtin_add_overflow" } else if(k <= 3) { "__builtin_sub_overflow" } else { "__builtin_mul_overflow" };
+            if(k == 0 or { k == 2 } or { k == 4 }) {
+                push_parts(out, (" if(", bfn, "((")); push_parts(out, (dt, ")")); push_vexpr(out, sp, f, remat, buf_off, a);
+                push_parts(out, (",(", dt, ")")); push_vexpr(out, sp, f, remat, buf_off, b);
+                push_parts(out, (",&v", d, ")) g_chk_fail();\n"))
+            } else {
+                let st = c_sty(inst.ty);
+                push_parts(out, (" {", st, " _r;if(", bfn, "((")); push_parts(out, (st, ")")); push_vexpr(out, sp, f, remat, buf_off, a);
+                push_parts(out, (",(", st, ")")); push_vexpr(out, sp, f, remat, buf_off, b);
+                push_parts(out, (",&_r)) g_chk_fail();v", d, "=(", dt, ")_r;}\n"))
             },
         SOp::Fma(a, b, c) =>
             let fn_nm = if(match(inst.ty) { STy::F64 => true, _ => false }) { "fma" } else { "fmaf" };
@@ -716,6 +730,9 @@ pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
             decl_std(&mut out, &defined_syms, &mut decld, "fma", "extern double fma(double, double, double);");
             decl_std(&mut out, &defined_syms, &mut decld, "fmaf", "extern float fmaf(float, float, float);")
         };
+        when(ext.uses_checked) {
+            decl_std(&mut out, &defined_syms, &mut decld, "glo3_wrong", "extern void glo3_wrong(void);")
+        };
         for_n(sp.ext_names.len()) { eid =>
             when(ext.used[eid]) {
                 let nm = sp.ext_names[eid].as_str();
@@ -789,6 +806,9 @@ pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
     for_n(sp.fns.len()) { i =>
         let f = &sp.fns[i];
         when(f.export_kind == EXP_C or { f.export_kind == SNO }) { push_proto(&mut out, f, f.export_kind == EXP_C); out.push_str(";\n") }
+    };
+    when(ext.uses_checked) {
+        out.push_str(if(is_lean) { "static inline void g_chk_fail(void) { abort(); }\n" } else { "static inline void g_chk_fail(void) { glo3_wrong(); }\n" })
     };
     out.push('\n');
 

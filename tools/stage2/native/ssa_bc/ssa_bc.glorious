@@ -1,0 +1,1396 @@
+// Unified Shared-SSA (`stage2::ssa::SProg`) -> Binary LLVM 22 Bitcode (`.bc`) Backend.
+//
+// Consumes `SProg` produced by `stage2::ssa::full` + `opt_sprog_for_llvm` and emits
+// sharded LLVM 22 bitcode using `stage2::native::bitcode`, preserving:
+//   - Glorious borrow/ABI param attributes (`noalias`, `readonly`, `nonnull`, `nocapture`, `dereferenceable(N)`)
+//   - Interprocedural effect-row purity (`memory(none)`, `memory(read)`, `willreturn`, `nounwind`)
+//   - Enum tag `!range !{i8 0, i8 K}` metadata on `SOp::Load`
+//   - Per-instruction `SInst.fast` -> LLVM `fast` math flags (`0xFE`)
+//   - Parallel multi-shard `.bc` emission with `par_join`
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::core::{Program, Span, EXP_C, INLINE_ALWAYS, INLINE_NEVER};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_eq, sty_bytes, i64_bits, build_ssa_full};
+use crate::stage2::ssa::opt::{opt_sprog_for_llvm};
+use crate::stage2::native::bitcode::{
+    BC_NONE, LINK_EXTERNAL, LINK_INTERNAL, LINK_AVAIL_EXT, LINK_LINKONCE_ODR, CC_C, CC_FAST,
+    BIN_ADD, BIN_SUB, BIN_MUL, BIN_UDIV, BIN_SDIV, BIN_UREM, BIN_SREM, BIN_SHL, BIN_LSHR, BIN_ASHR, BIN_AND, BIN_OR, BIN_XOR,
+    CAST_TRUNC, CAST_ZEXT, CAST_SEXT, CAST_FPTOUI, CAST_FPTOSI, CAST_UITOFP, CAST_SITOFP, CAST_FPTRUNC, CAST_FPEXT,
+    CAST_PTRTOINT, CAST_INTTOPTR, CAST_BITCAST,
+    FCMP_OEQ, FCMP_OGT, FCMP_OGE, FCMP_OLT, FCMP_OLE, FCMP_ONE,
+    ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
+    rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_NOCAPTURE,
+    BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
+    IrTy, IrParamAttr, pa_none, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body,
+    intern_ir_ty, intern_fn_attrs, stream_fn_body, encode_module_with_bodies
+};
+
+// Return-value register promotion plan for `fastcc` functions:
+//   kind = 0: emit SProg signature as-is
+//   kind = 1: unwinding `i32` + `out_idx` (`deref` in {1,2,4,8}) -> `{ i1, iN }` (`IrTy::RetI8/I16/I32/I64`)
+//   kind = 2: direct `void` + `out_idx` (`deref == 16`) -> `{ i64, i64 }` (`IrTy::CPairII`)
+//   kind = 3: unwinding `i32` + `out_idx` (`deref == 16`) -> `{ i1, { i64, i64 } }` (`IrTy::RetPairII`)
+//   kind = 4: unwinding `i32` without promoted `out` -> `i1` (`IrTy::I1`)
+struct RetPromo { kind: usize, out_idx: usize, sz: usize }
+
+fn promo_elem_ty(sz: usize) -> IrTy {
+    if(sz == 1) { IrTy::I8 } else if(sz == 2) { IrTy::I16 } else if(sz == 4) { IrTy::I32 } else { IrTy::I64 }
+}
+
+fn promo_ret_ty(rp: RetPromo) -> IrTy {
+    if(rp.kind == 2) { IrTy::CPairII }
+    else if(rp.kind == 3) { IrTy::RetPairII }
+    else if(rp.kind == 4) { IrTy::I1 }
+    else if(rp.sz == 1) { IrTy::RetI8 }
+    else if(rp.sz == 2) { IrTy::RetI16 }
+    else if(rp.sz == 4) { IrTy::RetI32 }
+    else { IrTy::RetI64 }
+}
+
+fn compute_ret_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> Vec<RetPromo> {
+    let n = sp.fns.len();
+    let mut promos: Vec<RetPromo> = Vec::with_capacity(n);
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        let mut rp = RetPromo { kind: 0, out_idx: SNO, sz: 0 };
+        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { f.ret_ty is STy::I32 or { f.ret_ty is STy::Void } }) {
+            let lim = if(f.params.len() < 2) { f.params.len() } else { 2usize };
+            for_n(lim) { j =>
+                when(rp.kind == 0 and { j < f.param_attrs.len() } and { f.val_tys[f.params[j]] is STy::Ptr }) {
+                    let pa = parse_param_attr(f.param_attrs[j].as_str());
+                    let is_out = int_and(pa.bits, PA_NOALIAS) != 0 and { int_and(pa.bits, PA_NONNULL) != 0 }
+                        and { int_and(pa.bits, PA_NOCAPTURE) != 0 } and { int_and(pa.bits, PA_READONLY) == 0 };
+                    when(is_out) {
+                        if(f.ret_ty is STy::I32 and { pa.deref == 1 or { pa.deref == 2 } or { pa.deref == 4 } or { pa.deref == 8 } }) {
+                            rp = RetPromo { kind: 1, out_idx: j, sz: pa.deref }
+                        } else if(f.ret_ty is STy::I32 and { pa.deref == 16 }) {
+                            rp = RetPromo { kind: 3, out_idx: j, sz: 16 }
+                        } else when(f.ret_ty is STy::Void and { pa.deref == 16 }) {
+                            rp = RetPromo { kind: 2, out_idx: j, sz: 16 }
+                        }
+                    }
+                }
+            };
+            when(rp.kind == 0 and { f.is_unw_ret } and { f.ret_ty is STy::I32 }) {
+                rp = RetPromo { kind: 4, out_idx: SNO, sz: 0 }
+            }
+        };
+        Vec::push(&mut promos, rp)
+    };
+    // Defensive check: disable promotion if any call site has mismatched argument count.
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        for_n(f.blocks.len()) { bi =>
+            for_n(f.blocks[bi].insts.len()) { ki =>
+                let inst = f.insts[f.blocks[bi].insts[ki]];
+                when(not(inst.dead)) {
+                    match(inst.op) {
+                        SOp::Call(cid, asp) =>
+                            when(cid < n and { promos[cid].kind != 0 } and { asp.len != sp.fns[cid].params.len() }) {
+                                promos[cid] = RetPromo { kind: 0, out_idx: SNO, sz: 0 }
+                            },
+                        _ => ()
+                    }
+                }
+            }
+        }
+    };
+    promos
+}
+
+// ---------------------------------------------------------------- Type & attribute helpers
+
+fn sty_to_ir(t: STy) -> IrTy {
+    match(t) {
+        STy::Void => IrTy::Void, STy::I1 => IrTy::I1, STy::I8 => IrTy::I8, STy::I16 => IrTy::I16,
+        STy::I32 => IrTy::I32, STy::I64 => IrTy::I64, STy::F16 => IrTy::I16,
+        STy::F32 => IrTy::F32, STy::F64 => IrTy::F64, STy::Ptr => IrTy::Ptr
+    }
+}
+
+fn sty_align(t: STy) -> usize {
+    let b = sty_bytes(t);
+    if(b == 0) { 1 } else { b }
+}
+
+fn parse_param_attr(s: &str) -> IrParamAttr {
+    when(s.is_empty()) { return(pa_none(), @parse_param_attr) };
+    let mut bits = 0usize;
+    when(s.contains("noalias")) { bits = int_or(bits, PA_NOALIAS) };
+    when(s.contains("readonly")) { bits = int_or(bits, PA_READONLY) };
+    when(s.contains("nonnull")) { bits = int_or(bits, PA_NONNULL) };
+    when(s.contains("nocapture")) { bits = int_or(bits, PA_NOCAPTURE) };
+    let mut deref = 0usize;
+    when(s.find("dereferenceable(")) { pos =>
+        let bs = s.as_bytes();
+        let mut i = pos + 16;
+        while({ i < bs.len() and { int(bs[i]) >= 48 } and { int(bs[i]) <= 57 } }) {
+            deref = deref * 10 + ((int(bs[i]) - 48) as usize);
+            i = i + 1
+        }
+    };
+    IrParamAttr { bits: bits, deref: deref, align: 0, byval: 0, sret: 0 }
+}
+
+fn sfn_sym_name(f: &SFn) -> String {
+    if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
+    else { str_cat(("__glo_fn_", f.id)) }
+}
+
+fn hex_u64(v: i64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(16);
+    let mut sh = 60i64;
+    while({ sh >= 0i64 }) {
+        let nib = int_and(int_shr(v, sh), 15i64) as usize;
+        Vec::push(&mut out, digits[nib]);
+        sh = sh - 4i64
+    };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0000000000000000") }
+}
+
+fn static_sym_name(bs: &Vec<u8>) -> String {
+    let mut h1 = 1469598103934665603i64;
+    let mut h2 = 3735928559i64;
+    for_n(bs.len()) { i =>
+        let b = int(bs[i]);
+        h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
+    };
+    str_cat(("__gs_", hex_u64(h1).as_str(), hex_u64(h2).as_str(), "_", bs.len()))
+}
+
+fn is_exported_sfn(f: &SFn) -> Bool { f.export_kind == EXP_C and { not(f.export_sym.is_empty()) } }
+
+// Builtin runtime helper IDs (mapped to `IrSym::Rt(id)`).
+const SRT_MEMCPY: usize = 0;
+const SRT_MEMMOVE: usize = 1;
+const SRT_SQRT_F64: usize = 2;
+const SRT_MEMCMP: usize = 3;
+const SRT_ALLOC: usize = 4;
+const SRT_FREE: usize = 5;
+const SRT_REALLOC: usize = 6;
+const SRT_WRONG: usize = 7;
+const SRT_OV_BASE: usize = 8; // 6 ops (uadd, sadd, usub, ssub, umul, smul) x 2 widths (i32, i64) = 12 IDs (8..20)
+const SRT_COUNT: usize = 20;
+
+fn ov_rt_id(k: usize, ty: STy) -> usize { SRT_OV_BASE + k * 2 + (if(ty is STy::I32) { 0 } else { 1 }) }
+fn ov_ir_ty(ty: STy) -> IrTy { if(ty is STy::I32) { IrTy::OvI32 } else { IrTy::OvI64 } }
+fn ov_fn_name(k: usize, is64: Bool) -> String {
+    let op = if(k == 0) { "uadd" } else if(k == 1) { "sadd" } else if(k == 2) { "usub" }
+        else if(k == 3) { "ssub" } else if(k == 4) { "umul" } else { "smul" };
+    str_cat(("llvm.", op, ".with.overflow.", if(is64) { "i64" } else { "i32" }))
+}
+
+// ---------------------------------------------------------------- Per-function SProg -> IrFnBody lowering
+
+struct BcBuilder {
+    body: IrFnBody,
+    cur_bb: usize
+}
+
+fn bb_new(b: &mut BcBuilder) -> usize {
+    let id = b.body.blocks.len();
+    Vec::push(&mut b.body.blocks, Vec::new());
+    id
+}
+
+fn bb_const(b: &mut BcBuilder, c: IrConst) -> IrVal {
+    let id = b.body.consts.len();
+    Vec::push(&mut b.body.consts, c);
+    IrVal::Const(id)
+}
+
+fn bb_emit(b: &mut BcBuilder, inst: IrInst) -> IrVal {
+    let id = b.body.n_inst_vals;
+    b.body.n_inst_vals = id + 1;
+    Vec::push(&mut b.body.blocks[b.cur_bb], (id, inst));
+    IrVal::Inst(id)
+}
+
+fn bb_void(b: &mut BcBuilder, inst: IrInst) {
+    Vec::push(&mut b.body.blocks[b.cur_bb], (BC_NONE, inst))
+}
+
+fn bb_coerce(b: &mut BcBuilder, v: IrVal, from: STy, to: STy, signed: Bool) -> IrVal {
+    when(sty_eq(from, to)) { return(v, @bb_coerce) };
+    let dt = sty_to_ir(to);
+    if(from is STy::Ptr) {
+        let i64v = bb_emit(b, IrInst::Cast(CAST_PTRTOINT, v, IrTy::I64));
+        if(to is STy::I64) { i64v }
+        else if(to is STy::I1) { let z = bb_const(b, IrConst::Int(IrTy::I64, 0i64)); bb_emit(b, IrInst::Cmp(ICMP_NE, i64v, z)) }
+        else if(to is STy::F64) { bb_emit(b, IrInst::Cast(CAST_BITCAST, i64v, IrTy::F64)) }
+        else { bb_emit(b, IrInst::Cast(CAST_TRUNC, i64v, dt)) }
+    } else if(to is STy::Ptr) {
+        let i64v = if(from is STy::I64) { v }
+            else if(from is STy::F64) { bb_emit(b, IrInst::Cast(CAST_BITCAST, v, IrTy::I64)) }
+            else { bb_emit(b, IrInst::Cast(CAST_ZEXT, v, IrTy::I64)) };
+        bb_emit(b, IrInst::Cast(CAST_INTTOPTR, i64v, IrTy::Ptr))
+    } else if((from is STy::F32 and { to is STy::I32 }) or { from is STy::I32 and { to is STy::F32 } }
+              or { from is STy::F64 and { to is STy::I64 } } or { from is STy::I64 and { to is STy::F64 } }) {
+        bb_emit(b, IrInst::Cast(CAST_BITCAST, v, dt))
+    } else if(from is STy::F32) {
+        let i32v = bb_emit(b, IrInst::Cast(CAST_BITCAST, v, IrTy::I32));
+        bb_coerce(b, i32v, STy::I32, to, signed)
+    } else if(from is STy::F64) {
+        let i64v = bb_emit(b, IrInst::Cast(CAST_BITCAST, v, IrTy::I64));
+        bb_coerce(b, i64v, STy::I64, to, signed)
+    } else if(to is STy::F32) {
+        let i32v = bb_coerce(b, v, from, STy::I32, signed);
+        bb_emit(b, IrInst::Cast(CAST_BITCAST, i32v, IrTy::F32))
+    } else if(to is STy::F64) {
+        let i64v = bb_coerce(b, v, from, STy::I64, signed);
+        bb_emit(b, IrInst::Cast(CAST_BITCAST, i64v, IrTy::F64))
+    } else if(to is STy::I1) {
+        let z = bb_const(b, IrConst::Int(sty_to_ir(from), 0i64));
+        bb_emit(b, IrInst::Cmp(ICMP_NE, v, z))
+    } else {
+        let (sb, db) = (if(from is STy::I1) { 0usize } else { sty_bytes(from) }, sty_bytes(to));
+        if(db > sb) { bb_emit(b, IrInst::Cast(if(signed and { not(from is STy::I1) }) { CAST_SEXT } else { CAST_ZEXT }, v, dt)) }
+        else if(db < sb) { bb_emit(b, IrInst::Cast(CAST_TRUNC, v, dt)) }
+        else { v }
+    }
+}
+
+fn const_i64_of_sfn(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<i64> {
+    when(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @const_i64_of_sfn) };
+    match(f.insts[def_i[v]].op) { SOp::ConstInt(k) => Some(k), _ => None }
+}
+
+fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, ext_sig_rty: &Vec<STy>, ext_sig_args: &Vec<Vec<STy>>) -> IrFnBody {
+    let nb = f.blocks.len();
+    let nv = f.val_tys.len();
+    let rp = if(f.id < promos.len()) { promos[f.id] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
+    let has_out_promo = rp.kind >= 1 and { rp.kind <= 3 };
+    let mut b = BcBuilder { body: new_ir_fn_body(), cur_bb: 0 };
+    b.body.n_params = if(has_out_promo) { f.params.len() - 1 } else { f.params.len() };
+    when(nb == 0) { return(b.body, @lower_sfn_to_body) };
+
+    // Local entry-block alloca for promoted `out` parameter (SROA promotes it to registers!).
+    let out_alloca = if(has_out_promo) {
+        let ei = b.body.entry_insts.len();
+        let al = if(rp.sz >= 8) { 8usize } else { rp.sz };
+        Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(rp.sz), al));
+        IrVal::EntryInst(ei)
+    } else { IrVal::Empty };
+
+    // Entry-block allocas for all `f.frame_bufs`.
+    let mut buf_val: Vec<IrVal> = Vec::with_capacity(f.frame_bufs.len());
+    for_n(f.frame_bufs.len()) { i =>
+        let fb = f.frame_bufs[i];
+        let sz = if(fb.size > 0) { fb.size } else { 1 };
+        let al = if(fb.align > 0) { fb.align } else { 8 };
+        let ei = b.body.entry_insts.len();
+        Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(sz), al));
+        Vec::push(&mut buf_val, IrVal::EntryInst(ei))
+    };
+
+    // Pre-create one LLVM block per `SFn` block.
+    for_n(nb) { _ => let _ = bb_new(&mut b); () };
+
+    // Build `def_i` for constant lookups.
+    let mut def_i = Vec::filled(nv, SNO);
+    for_n(f.insts.len()) { i =>
+        let inst = f.insts[i];
+        when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) { def_i[inst.res] = i }
+    };
+
+    // Value table mapping SSA value ID -> `IrVal`.
+    let mut vmap: Vec<IrVal> = Vec::filled(nv, IrVal::Empty);
+    for_n(f.params.len()) { pi =>
+        let pv = f.params[pi];
+        when(pv < nv) {
+            if(has_out_promo) {
+                if(pi < rp.out_idx) { vmap[pv] = IrVal::Param(pi) }
+                else if(pi == rp.out_idx) { vmap[pv] = out_alloca }
+                else { vmap[pv] = IrVal::Param(pi - 1) }
+            } else {
+                vmap[pv] = IrVal::Param(pi)
+            }
+        }
+    };
+
+    // Pre-allocate Phi instruction slots at the head of each non-entry block.
+    // `phi_ids[bi][pi]` = instruction ID for `f.blocks[bi].params[pi]`.
+    let mut phi_ids: Vec<Vec<usize>> = map_n(nb) { _ => Vec::new() };
+    for_n(nb) { bi =>
+        when(bi > 0) {
+            let np = f.blocks[bi].params.len();
+            for_n(np) { pi =>
+                let pv = f.blocks[bi].params[pi];
+                let pid = b.body.n_inst_vals;
+                b.body.n_inst_vals = pid + 1;
+                Vec::push(&mut b.body.blocks[bi], (pid, IrInst::Nop));
+                Vec::push(&mut phi_ids[bi], pid);
+                when(pv < nv) { vmap[pv] = IrVal::Inst(pid) }
+            }
+        }
+    };
+
+    let get_v = fn(b: &mut BcBuilder, vmap: &Vec<IrVal>, f: &SFn, v: usize) -> IrVal {
+        if(v < vmap.len()) {
+            match(vmap[v]) {
+                IrVal::Empty => bb_const(b, IrConst::Poison(sty_to_ir(f.val_tys[v]))),
+                other => other
+            }
+        } else { bb_const(b, IrConst::Int(IrTy::I64, 0i64)) }
+    };
+
+    // Pending Phi incoming edges: `(dst_bb, param_idx, pred_llvm_bb, src_ssa_val)`.
+    let mut phi_edges: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut wrong_bb = SNO;
+    b.body.emit_order = Vec::with_capacity(nb + 8);
+
+    // Emit all blocks in RPO order (pushing any split/trampoline blocks immediately after `bi` to preserve dominance order!).
+    for_n(nb) { bi =>
+        b.cur_bb = bi;
+        Vec::push(&mut b.body.emit_order, bi);
+        let blk = &f.blocks[bi];
+        for_n(blk.insts.len()) { ki =>
+            let ii = blk.insts[ki];
+            let inst = f.insts[ii];
+            when(not(inst.dead)) {
+                let rty = sty_to_ir(inst.ty);
+                let out_v = match(inst.op) {
+                    SOp::Nop => IrVal::Empty,
+                    SOp::Copy(a) =>
+                        let va = get_v(&mut b, &vmap, f, a);
+                        bb_coerce(&mut b, va, f.val_tys[a], inst.ty, false),
+                    SOp::ConstInt(n) =>
+                        if(inst.ty is STy::Ptr) { bb_const(&mut b, if(n == 0i64) { IrConst::Null(IrTy::Ptr) } else { IrConst::IntToPtr(n) }) }
+                        else if(inst.ty is STy::I1) { bb_const(&mut b, IrConst::Int(IrTy::I1, if(n != 0i64) { 1i64 } else { 0i64 })) }
+                        else { bb_const(&mut b, IrConst::Int(rty, n)) },
+                    SOp::ConstF32(bits) =>
+                        let iv = bb_const(&mut b, IrConst::Int(IrTy::I32, bits as i64));
+                        bb_emit(&mut b, IrInst::Cast(CAST_BITCAST, iv, IrTy::F32)),
+                    SOp::ConstF64(bits) =>
+                        let iv = bb_const(&mut b, IrConst::Int(IrTy::I64, i64_bits(bits)));
+                        bb_emit(&mut b, IrInst::Cast(CAST_BITCAST, iv, IrTy::F64)),
+                    SOp::Bin(op, a, bv) =>
+                        let va0 = get_v(&mut b, &vmap, f, a);
+                        let vb0 = get_v(&mut b, &vmap, f, bv);
+                        let (va, vb) = (bb_coerce(&mut b, va0, f.val_tys[a], inst.ty, false), bb_coerce(&mut b, vb0, f.val_tys[bv], inst.ty, false));
+                        let (bop, is_fp) = match(op) {
+                            SBin::Add => (BIN_ADD, false), SBin::Sub => (BIN_SUB, false), SBin::Mul => (BIN_MUL, false),
+                            SBin::UDiv => (BIN_UDIV, false), SBin::SDiv => (BIN_SDIV, false),
+                            SBin::URem => (BIN_UREM, false), SBin::SRem => (BIN_SREM, false),
+                            SBin::And => (BIN_AND, false), SBin::Or => (BIN_OR, false), SBin::Xor => (BIN_XOR, false),
+                            SBin::Shl => (BIN_SHL, false), SBin::LShr => (BIN_LSHR, false), SBin::AShr => (BIN_ASHR, false),
+                            SBin::FAdd => (BIN_ADD, true), SBin::FSub => (BIN_SUB, true), SBin::FMul => (BIN_MUL, true), SBin::FDiv => (BIN_SDIV, true)
+                        };
+                        let flags = if(is_fp and { inst.fast }) { 254usize } else { 0usize };
+                        bb_emit(&mut b, IrInst::BinOp(bop, flags, va, vb)),
+                    SOp::Cmp(cop, a, bv) =>
+                        let aty = f.val_tys[a];
+                        let va = get_v(&mut b, &vmap, f, a);
+                        let vb0 = get_v(&mut b, &vmap, f, bv);
+                        let vb = bb_coerce(&mut b, vb0, f.val_tys[bv], aty, false);
+                        let pred = match(cop) {
+                            SCmp::Eq => ICMP_EQ, SCmp::Ne => ICMP_NE,
+                            SCmp::SLt => ICMP_SLT, SCmp::SLe => ICMP_SLE, SCmp::SGt => ICMP_SGT, SCmp::SGe => ICMP_SGE,
+                            SCmp::ULt => ICMP_ULT, SCmp::ULe => ICMP_ULE, SCmp::UGt => ICMP_UGT, SCmp::UGe => ICMP_UGE,
+                            SCmp::FOEq => FCMP_OEQ, SCmp::FONe => FCMP_ONE,
+                            SCmp::FOLt => FCMP_OLT, SCmp::FOLe => FCMP_OLE, SCmp::FOGt => FCMP_OGT, SCmp::FOGe => FCMP_OGE
+                        };
+                        let c1 = bb_emit(&mut b, IrInst::Cmp(pred, va, vb));
+                        bb_coerce(&mut b, c1, STy::I1, inst.ty, false),
+                    SOp::Cast(cop, a) =>
+                        let (st, dt) = (f.val_tys[a], inst.ty);
+                        let va = get_v(&mut b, &vmap, f, a);
+                        if(sty_eq(st, dt)) { va }
+                        else {
+                            match(cop) {
+                                SCast::Bitcast => bb_coerce(&mut b, va, st, dt, false),
+                                SCast::ZExt => bb_coerce(&mut b, va, st, dt, false),
+                                SCast::SExt => bb_coerce(&mut b, va, st, dt, true),
+                                SCast::Trunc => bb_coerce(&mut b, va, st, dt, false),
+                                SCast::SIToFP => bb_emit(&mut b, IrInst::Cast(CAST_SITOFP, va, rty)),
+                                SCast::UIToFP => bb_emit(&mut b, IrInst::Cast(CAST_UITOFP, va, rty)),
+                                SCast::FPToSI => bb_emit(&mut b, IrInst::Cast(CAST_FPTOSI, va, rty)),
+                                SCast::FPToUI => bb_emit(&mut b, IrInst::Cast(CAST_FPTOUI, va, rty)),
+                                SCast::FPExt => bb_emit(&mut b, IrInst::Cast(CAST_FPEXT, va, rty)),
+                                SCast::FPTrunc => bb_emit(&mut b, IrInst::Cast(CAST_FPTRUNC, va, rty))
+                            }
+                        },
+                    SOp::Select(c, tv, fv) =>
+                        let vc0 = get_v(&mut b, &vmap, f, c);
+                        let vc = bb_coerce(&mut b, vc0, f.val_tys[c], STy::I1, false);
+                        let vt0 = get_v(&mut b, &vmap, f, tv);
+                        let vf0 = get_v(&mut b, &vmap, f, fv);
+                        let (vt, vf) = (bb_coerce(&mut b, vt0, f.val_tys[tv], inst.ty, false), bb_coerce(&mut b, vf0, f.val_tys[fv], inst.ty, false));
+                        bb_emit(&mut b, IrInst::Select(vc, vt, vf)),
+                    SOp::CheckedBin(k, a, bv) =>
+                        let (va0, vb0) = (get_v(&mut b, &vmap, f, a), get_v(&mut b, &vmap, f, bv));
+                        let (va, vb) = (bb_coerce(&mut b, va0, f.val_tys[a], inst.ty, false), bb_coerce(&mut b, vb0, f.val_tys[bv], inst.ty, false));
+                        let ety = sty_to_ir(inst.ty);
+                        let ovp = bb_emit(&mut b, IrInst::Call(false, CC_C, ov_ir_ty(inst.ty), IrVal::Sym(IrSym::Rt(ov_rt_id(k, inst.ty))), Vec::from_array([ety, ety]), Vec::from_array([va, vb]), Vec::new()));
+                        let res = bb_emit(&mut b, IrInst::ExtractVal(ovp, 0));
+                        let ov = bb_emit(&mut b, IrInst::ExtractVal(ovp, 1));
+                        when(wrong_bb == SNO) { wrong_bb = bb_new(&mut b) };
+                        let ok_bb = bb_new(&mut b);
+                        Vec::push(&mut b.body.emit_order, ok_bb);
+                        bb_void(&mut b, IrInst::CondBr(ov, wrong_bb, ok_bb));
+                        b.cur_bb = ok_bb; res,
+                    SOp::Fma(a, bv, c) =>
+                        let (va0, vb0, vc0) = (get_v(&mut b, &vmap, f, a), get_v(&mut b, &vmap, f, bv), get_v(&mut b, &vmap, f, c));
+                        let (va, vb, vc) = (bb_coerce(&mut b, va0, f.val_tys[a], inst.ty, false), bb_coerce(&mut b, vb0, f.val_tys[bv], inst.ty, false), bb_coerce(&mut b, vc0, f.val_tys[c], inst.ty, false));
+                        let fl = if(inst.fast) { 254usize } else { 32usize };
+                        let prod = bb_emit(&mut b, IrInst::BinOp(BIN_MUL, fl, va, vb));
+                        bb_emit(&mut b, IrInst::BinOp(BIN_ADD, fl, prod, vc)),
+                    SOp::StackAddr(id) =>
+                        let pv = if(id < buf_val.len()) { buf_val[id] } else { bb_const(&mut b, IrConst::Null(IrTy::Ptr)) };
+                        bb_coerce(&mut b, pv, STy::Ptr, inst.ty, false),
+                    SOp::PtrAdd(p, o) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vo0 = get_v(&mut b, &vmap, f, o);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let vo = bb_coerce(&mut b, vo0, f.val_tys[o], STy::I64, true);
+                        let res_p = bb_emit(&mut b, IrInst::GepI8(false, vp, vo));
+                        bb_coerce(&mut b, res_p, STy::Ptr, inst.ty, false),
+                    SOp::Load(p, _) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let rhi = if(inst.ty is STy::I8 and { inst.range_hi >= 2 } and { inst.range_hi <= 127 }) { inst.range_hi } else { 0 };
+                        bb_emit(&mut b, IrInst::Load(rty, vp, 1, rhi)),
+                    SOp::Store(p, v, _) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let vv = get_v(&mut b, &vmap, f, v);
+                        bb_void(&mut b, IrInst::Store(vv, vp, 1));
+                        IrVal::Empty,
+                    SOp::Memcpy(d, s, n) =>
+                        let (vd0, vs0, vn0) = (get_v(&mut b, &vmap, f, d), get_v(&mut b, &vmap, f, s), get_v(&mut b, &vmap, f, n));
+                        let vd = bb_coerce(&mut b, vd0, f.val_tys[d], STy::Ptr, false);
+                        let vs = bb_coerce(&mut b, vs0, f.val_tys[s], STy::Ptr, false);
+                        let vn = bb_coerce(&mut b, vn0, f.val_tys[n], STy::I64, false);
+                        bb_void(&mut b, IrInst::Memcpy(true, vd, vs, vn, 1));
+                        IrVal::Empty,
+                    SOp::Alloc(sz, al) =>
+                        let (vs0, va0) = (get_v(&mut b, &vmap, f, sz), get_v(&mut b, &vmap, f, al));
+                        let vs = bb_coerce(&mut b, vs0, f.val_tys[sz], STy::I64, false);
+                        let va = bb_coerce(&mut b, va0, f.val_tys[al], STy::I64, false);
+                        let rp = bb_emit(&mut b, IrInst::Call(false, CC_C, IrTy::Ptr, IrVal::Sym(IrSym::Rt(SRT_ALLOC)), Vec::from_array([IrTy::I64, IrTy::I64]), Vec::from_array([vs, va]), Vec::new()));
+                        bb_coerce(&mut b, rp, STy::Ptr, inst.ty, false),
+                    SOp::Free(p) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        bb_void(&mut b, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(SRT_FREE)), Vec::from_array([IrTy::Ptr]), Vec::from_array([vp]), Vec::new()));
+                        IrVal::Empty,
+                    SOp::Realloc(p, sz, al) =>
+                        let (vp0, vs0, va0) = (get_v(&mut b, &vmap, f, p), get_v(&mut b, &vmap, f, sz), get_v(&mut b, &vmap, f, al));
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let vs = bb_coerce(&mut b, vs0, f.val_tys[sz], STy::I64, false);
+                        let va = bb_coerce(&mut b, va0, f.val_tys[al], STy::I64, false);
+                        let rp = bb_emit(&mut b, IrInst::Call(false, CC_C, IrTy::Ptr, IrVal::Sym(IrSym::Rt(SRT_REALLOC)), Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), Vec::from_array([vp, vs, va]), Vec::new()));
+                        bb_coerce(&mut b, rp, STy::Ptr, inst.ty, false),
+                    SOp::MemDiffer(a, bv, n) =>
+                        let (va0, vb0, vn0) = (get_v(&mut b, &vmap, f, a), get_v(&mut b, &vmap, f, bv), get_v(&mut b, &vmap, f, n));
+                        let va = bb_coerce(&mut b, va0, f.val_tys[a], STy::Ptr, false);
+                        let vb = bb_coerce(&mut b, vb0, f.val_tys[bv], STy::Ptr, false);
+                        let vn = bb_coerce(&mut b, vn0, f.val_tys[n], STy::I64, false);
+                        let c32 = bb_emit(&mut b, IrInst::Call(false, CC_C, IrTy::I32, IrVal::Sym(IrSym::Rt(SRT_MEMCMP)), Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64]), Vec::from_array([va, vb, vn]), Vec::new()));
+                        let z = bb_const(&mut b, IrConst::Int(IrTy::I32, 0i64));
+                        let ne = bb_emit(&mut b, IrInst::Cmp(ICMP_NE, c32, z));
+                        bb_coerce(&mut b, ne, STy::I1, inst.ty, false),
+                    SOp::F64Sqrt(a) =>
+                        let va0 = get_v(&mut b, &vmap, f, a);
+                        let va = bb_coerce(&mut b, va0, f.val_tys[a], STy::F64, false);
+                        let r = bb_emit(&mut b, IrInst::Call(false, CC_C, IrTy::F64, IrVal::Sym(IrSym::Rt(SRT_SQRT_F64)), Vec::from_array([IrTy::F64]), Vec::from_array([va]), Vec::new()));
+                        bb_coerce(&mut b, r, STy::F64, inst.ty, false),
+                    SOp::StaticAddr(sid) =>
+                        bb_coerce(&mut b, IrVal::Sym(IrSym::Stat(sid)), STy::Ptr, inst.ty, false),
+                    SOp::FnAddr(fid) =>
+                        bb_coerce(&mut b, IrVal::Sym(IrSym::Fn(fid)), STy::Ptr, inst.ty, false),
+                    SOp::GlobalAddr(gid) =>
+                        bb_coerce(&mut b, IrVal::Sym(IrSym::NamedGlobal(gid)), STy::Ptr, inst.ty, false),
+                    SOp::TlsAddr(off) =>
+                        let base = IrVal::Sym(IrSym::NamedGlobal(sp.globals.len()));
+                        let res = if(off == 0) { base } else {
+                            let ov = bb_const(&mut b, IrConst::Int(IrTy::I64, off as i64));
+                            bb_emit(&mut b, IrInst::GepI8(true, base, ov))
+                        };
+                        bb_coerce(&mut b, res, STy::Ptr, inst.ty, false),
+                    SOp::AtomicFence => bb_void(&mut b, IrInst::Fence(6)); IrVal::Empty,
+                    SOp::AtomicLoad(p, sz) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let at = if(sz <= 1) { STy::I8 } else if(sz <= 2) { STy::I16 } else if(sz <= 4) { STy::I32 } else { STy::I64 };
+                        let lv = bb_emit(&mut b, IrInst::LoadAtomic(sty_to_ir(at), vp, sty_align(at), 6));
+                        bb_coerce(&mut b, lv, at, inst.ty, false),
+                    SOp::AtomicStore(p, v, sz) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let at = if(sz <= 1) { STy::I8 } else if(sz <= 2) { STy::I16 } else if(sz <= 4) { STy::I32 } else { STy::I64 };
+                        let vv0 = get_v(&mut b, &vmap, f, v);
+                        let vv = bb_coerce(&mut b, vv0, f.val_tys[v], at, false);
+                        bb_void(&mut b, IrInst::StoreAtomic(vv, vp, sty_align(at), 6));
+                        IrVal::Empty,
+                    SOp::AtomicCas(p, ev, nv, sz) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let at = if(sz <= 1) { STy::I8 } else if(sz <= 2) { STy::I16 } else if(sz <= 4) { STy::I32 } else { STy::I64 };
+                        let ve0 = get_v(&mut b, &vmap, f, ev);
+                        let vn0 = get_v(&mut b, &vmap, f, nv);
+                        let ve = bb_coerce(&mut b, ve0, f.val_tys[ev], at, false);
+                        let vn = bb_coerce(&mut b, vn0, f.val_tys[nv], at, false);
+                        let pair = bb_emit(&mut b, IrInst::CmpXchg(vp, ve, vn, 6, 6, sty_align(at)));
+                        let old = bb_emit(&mut b, IrInst::ExtractVal(pair, 0));
+                        bb_coerce(&mut b, old, at, inst.ty, false),
+                    SOp::AtomicRmw(op_v, p, v, sz) =>
+                        let vp0 = get_v(&mut b, &vmap, f, p);
+                        let vp = bb_coerce(&mut b, vp0, f.val_tys[p], STy::Ptr, false);
+                        let at = if(sz <= 1) { STy::I8 } else if(sz <= 2) { STy::I16 } else if(sz <= 4) { STy::I32 } else { STy::I64 };
+                        let vv0 = get_v(&mut b, &vmap, f, v);
+                        let vv = bb_coerce(&mut b, vv0, f.val_tys[v], at, false);
+                        match(const_i64_of_sfn(f, &def_i, op_v)) {
+                            Some(k) =>
+                                let code = rmw_code(if(k >= 0i64) { k as usize } else { 0usize });
+                                let old = bb_emit(&mut b, IrInst::AtomicRmw(code, vp, vv, 6, sty_align(at)));
+                                bb_coerce(&mut b, old, at, inst.ty, false),
+                            None =>
+                                // Dynamic RMW op dispatch (rare): inline 10-way switch
+                                let vop0 = get_v(&mut b, &vmap, f, op_v);
+                                let vop = bb_coerce(&mut b, vop0, f.val_tys[op_v], STy::I32, false);
+                                let join_bb = bb_new(&mut b);
+                                let mut cases: Vec<(i64, usize)> = Vec::with_capacity(10);
+                                let mut arm_bbs: Vec<usize> = Vec::with_capacity(10);
+                                for_n(10) { ci => let ab = bb_new(&mut b); Vec::push(&mut b.body.emit_order, ab); Vec::push(&mut arm_bbs, ab); Vec::push(&mut cases, (ci as i64, ab)) };
+                                Vec::push(&mut b.body.emit_order, join_bb);
+                                bb_void(&mut b, IrInst::Switch(IrTy::I32, vop, arm_bbs[0], cases));
+                                let mut pairs: Vec<(IrVal, usize)> = Vec::with_capacity(10);
+                                for_n(10) { ci =>
+                                    b.cur_bb = arm_bbs[ci];
+                                    let old = bb_emit(&mut b, IrInst::AtomicRmw(rmw_code(ci), vp, vv, 6, sty_align(at)));
+                                    bb_void(&mut b, IrInst::Br(join_bb));
+                                    Vec::push(&mut pairs, (old, arm_bbs[ci]))
+                                };
+                                b.cur_bb = join_bb;
+                                let phi_r = bb_emit(&mut b, IrInst::Phi(sty_to_ir(at), pairs));
+                                bb_coerce(&mut b, phi_r, at, inst.ty, false)
+                        },
+                    SOp::Call(cid, asp) =>
+                        let callee = &sp.fns[cid];
+                        let cc = if(cid < use_fastcc.len() and { use_fastcc[cid] }) { CC_FAST } else { CC_C };
+                        let crp = if(cid < promos.len()) { promos[cid] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
+                        let mut ptys: Vec<IrTy> = Vec::with_capacity(asp.len);
+                        let mut cargs: Vec<IrVal> = Vec::with_capacity(asp.len);
+                        let mut out_ptr = IrVal::Empty;
+                        for_n(asp.len) { i =>
+                            let av = f.args[asp.start + i];
+                            let expected = if(i < callee.params.len()) { callee.val_tys[callee.params[i]] } else { f.val_tys[av] };
+                            let v0 = get_v(&mut b, &vmap, f, av);
+                            let vc = bb_coerce(&mut b, v0, f.val_tys[av], expected, false);
+                            if(crp.kind >= 1 and { crp.kind <= 3 } and { i == crp.out_idx }) { out_ptr = vc }
+                            else { Vec::push(&mut ptys, sty_to_ir(expected)); Vec::push(&mut cargs, vc) }
+                        };
+                        if(crp.kind == 4) {
+                            let rv = bb_emit(&mut b, IrInst::Call(false, cc, IrTy::I1, IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                            if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, rv, STy::I1, inst.ty, false) }
+                        } else if(crp.kind == 1) {
+                            let pair = bb_emit(&mut b, IrInst::Call(false, cc, promo_ret_ty(crp), IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                            let fl = bb_emit(&mut b, IrInst::ExtractVal(pair, 0));
+                            let val = bb_emit(&mut b, IrInst::ExtractVal(pair, 1));
+                            let (st_bb, af_bb) = (bb_new(&mut b), bb_new(&mut b));
+                            Vec::push(&mut b.body.emit_order, st_bb);
+                            Vec::push(&mut b.body.emit_order, af_bb);
+                            bb_void(&mut b, IrInst::CondBr(fl, af_bb, st_bb));
+                            b.cur_bb = st_bb;
+                            bb_void(&mut b, IrInst::Store(val, out_ptr, 1));
+                            bb_void(&mut b, IrInst::Br(af_bb));
+                            b.cur_bb = af_bb;
+                            if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, fl, STy::I1, inst.ty, false) }
+                        } else if(crp.kind == 3) {
+                            let res_p = bb_emit(&mut b, IrInst::Call(false, cc, IrTy::RetPairII, IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                            let fl = bb_emit(&mut b, IrInst::ExtractVal(res_p, 0));
+                            let pair = bb_emit(&mut b, IrInst::ExtractVal(res_p, 1));
+                            let v0 = bb_emit(&mut b, IrInst::ExtractVal(pair, 0));
+                            let v1 = bb_emit(&mut b, IrInst::ExtractVal(pair, 1));
+                            let (st_bb, af_bb) = (bb_new(&mut b), bb_new(&mut b));
+                            Vec::push(&mut b.body.emit_order, st_bb);
+                            Vec::push(&mut b.body.emit_order, af_bb);
+                            bb_void(&mut b, IrInst::CondBr(fl, af_bb, st_bb));
+                            b.cur_bb = st_bb;
+                            bb_void(&mut b, IrInst::Store(v0, out_ptr, 1));
+                            let off8 = bb_const(&mut b, IrConst::Int(IrTy::I64, 8i64));
+                            let p8 = bb_emit(&mut b, IrInst::GepI8(true, out_ptr, off8));
+                            bb_void(&mut b, IrInst::Store(v1, p8, 1));
+                            bb_void(&mut b, IrInst::Br(af_bb));
+                            b.cur_bb = af_bb;
+                            if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, fl, STy::I1, inst.ty, false) }
+                        } else if(crp.kind == 2) {
+                            let pair = bb_emit(&mut b, IrInst::Call(false, cc, IrTy::CPairII, IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                            let v0 = bb_emit(&mut b, IrInst::ExtractVal(pair, 0));
+                            let v1 = bb_emit(&mut b, IrInst::ExtractVal(pair, 1));
+                            bb_void(&mut b, IrInst::Store(v0, out_ptr, 1));
+                            let off8 = bb_const(&mut b, IrConst::Int(IrTy::I64, 8i64));
+                            let p8 = bb_emit(&mut b, IrInst::GepI8(true, out_ptr, off8));
+                            bb_void(&mut b, IrInst::Store(v1, p8, 1));
+                            IrVal::Empty
+                        } else {
+                            let crty = sty_to_ir(callee.ret_ty);
+                            if(callee.ret_ty is STy::Void) {
+                                bb_void(&mut b, IrInst::Call(false, cc, IrTy::Void, IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                                IrVal::Empty
+                            } else {
+                                let rv = bb_emit(&mut b, IrInst::Call(false, cc, crty, IrVal::Sym(IrSym::Fn(cid)), ptys, cargs, Vec::new()));
+                                if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, rv, callee.ret_ty, inst.ty, false) }
+                            }
+                        },
+                    SOp::CallExt(eid, asp) =>
+                        let exp_rty = if(eid < ext_sig_rty.len()) { ext_sig_rty[eid] } else { if(inst.res == SNO) { STy::Void } else { inst.ty } };
+                        let mut ptys: Vec<IrTy> = Vec::with_capacity(asp.len);
+                        let mut cargs: Vec<IrVal> = Vec::with_capacity(asp.len);
+                        for_n(asp.len) { i =>
+                            let av = f.args[asp.start + i];
+                            let at = f.val_tys[av];
+                            let want = if(eid < ext_sig_args.len() and { i < ext_sig_args[eid].len() }) { ext_sig_args[eid][i] } else { at };
+                            Vec::push(&mut ptys, sty_to_ir(want));
+                            let raw_v = get_v(&mut b, &vmap, f, av);
+                            Vec::push(&mut cargs, bb_coerce(&mut b, raw_v, at, want, false))
+                        };
+                        if(exp_rty is STy::Void) {
+                            bb_void(&mut b, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::NamedFn(eid)), ptys, cargs, Vec::new()));
+                            IrVal::Empty
+                        } else {
+                            let rv = bb_emit(&mut b, IrInst::Call(false, CC_C, sty_to_ir(exp_rty), IrVal::Sym(IrSym::NamedFn(eid)), ptys, cargs, Vec::new()));
+                            if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, rv, exp_rty, inst.ty, false) }
+                        },
+                    SOp::CallInd(fp, asp) =>
+                        let vfp0 = get_v(&mut b, &vmap, f, fp);
+                        let vfp = bb_coerce(&mut b, vfp0, f.val_tys[fp], STy::Ptr, false);
+                        let mut ptys: Vec<IrTy> = Vec::with_capacity(asp.len);
+                        let mut cargs: Vec<IrVal> = Vec::with_capacity(asp.len);
+                        for_n(asp.len) { i =>
+                            let av = f.args[asp.start + i];
+                            Vec::push(&mut ptys, sty_to_ir(f.val_tys[av]));
+                            Vec::push(&mut cargs, get_v(&mut b, &vmap, f, av))
+                        };
+                        if(inst.res == SNO or { inst.ty is STy::Void }) {
+                            bb_void(&mut b, IrInst::Call(false, CC_FAST, IrTy::Void, vfp, ptys, cargs, Vec::new()));
+                            IrVal::Empty
+                        } else {
+                            bb_emit(&mut b, IrInst::Call(false, CC_FAST, rty, vfp, ptys, cargs, Vec::new()))
+                        },
+                    SOp::GpuMem(k, asp) =>
+                        // CPU SIMD intrinsics (`f32x4` add/sub/mul/fma/dot, `f32x8` fma): emit unrolled lane ops for LLVM SLP/AVX2!
+                        if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
+                            let bop = if(k == 46) { BIN_ADD } else if(k == 47) { BIN_SUB } else { BIN_MUL };
+                            let (pd0, pa0, pb0) = (get_v(&mut b, &vmap, f, f.args[asp.start]), get_v(&mut b, &vmap, f, f.args[asp.start + 1]), get_v(&mut b, &vmap, f, f.args[asp.start + 2]));
+                            let (pd, pa, pb) = (bb_coerce(&mut b, pd0, f.val_tys[f.args[asp.start]], STy::Ptr, false), bb_coerce(&mut b, pa0, f.val_tys[f.args[asp.start + 1]], STy::Ptr, false), bb_coerce(&mut b, pb0, f.val_tys[f.args[asp.start + 2]], STy::Ptr, false));
+                            for_n(4) { lane =>
+                                let off = bb_const(&mut b, IrConst::Int(IrTy::I64, (lane * 4) as i64));
+                                let (pdl, pal, pbl) = (bb_emit(&mut b, IrInst::GepI8(true, pd, off)), bb_emit(&mut b, IrInst::GepI8(true, pa, off)), bb_emit(&mut b, IrInst::GepI8(true, pb, off)));
+                                let (la, lb) = (bb_emit(&mut b, IrInst::Load(IrTy::F32, pal, 4, 0)), bb_emit(&mut b, IrInst::Load(IrTy::F32, pbl, 4, 0)));
+                                let r = bb_emit(&mut b, IrInst::BinOp(bop, 0, la, lb));
+                                bb_void(&mut b, IrInst::Store(r, pdl, 4))
+                            };
+                            IrVal::Empty
+                        } else if((k == 49 or { k == 51 }) and { asp.len == 4 }) {
+                            let lanes = if(k == 49) { 4usize } else { 8usize };
+                            let (pd0, pa0, pb0, pc0) = (get_v(&mut b, &vmap, f, f.args[asp.start]), get_v(&mut b, &vmap, f, f.args[asp.start + 1]), get_v(&mut b, &vmap, f, f.args[asp.start + 2]), get_v(&mut b, &vmap, f, f.args[asp.start + 3]));
+                            let (pd, pa, pb, pc) = (bb_coerce(&mut b, pd0, f.val_tys[f.args[asp.start]], STy::Ptr, false), bb_coerce(&mut b, pa0, f.val_tys[f.args[asp.start + 1]], STy::Ptr, false), bb_coerce(&mut b, pb0, f.val_tys[f.args[asp.start + 2]], STy::Ptr, false), bb_coerce(&mut b, pc0, f.val_tys[f.args[asp.start + 3]], STy::Ptr, false));
+                            for_n(lanes) { lane =>
+                                let off = bb_const(&mut b, IrConst::Int(IrTy::I64, (lane * 4) as i64));
+                                let (pdl, pal, pbl, pcl) = (bb_emit(&mut b, IrInst::GepI8(true, pd, off)), bb_emit(&mut b, IrInst::GepI8(true, pa, off)), bb_emit(&mut b, IrInst::GepI8(true, pb, off)), bb_emit(&mut b, IrInst::GepI8(true, pc, off)));
+                                let (la, lb, lc) = (bb_emit(&mut b, IrInst::Load(IrTy::F32, pal, 4, 0)), bb_emit(&mut b, IrInst::Load(IrTy::F32, pbl, 4, 0)), bb_emit(&mut b, IrInst::Load(IrTy::F32, pcl, 4, 0)));
+                                let p = bb_emit(&mut b, IrInst::BinOp(BIN_MUL, 32, la, lb));
+                                let r = bb_emit(&mut b, IrInst::BinOp(BIN_ADD, 32, p, lc));
+                                bb_void(&mut b, IrInst::Store(r, pdl, 4))
+                            };
+                            IrVal::Empty
+                        } else if(k == 50 and { asp.len == 2 }) {
+                            let (pa0, pb0) = (get_v(&mut b, &vmap, f, f.args[asp.start]), get_v(&mut b, &vmap, f, f.args[asp.start + 1]));
+                            let (pa, pb) = (bb_coerce(&mut b, pa0, f.val_tys[f.args[asp.start]], STy::Ptr, false), bb_coerce(&mut b, pb0, f.val_tys[f.args[asp.start + 1]], STy::Ptr, false));
+                            let mut acc = bb_const(&mut b, IrConst::Null(IrTy::F32));
+                            for_n(4) { lane =>
+                                let off = bb_const(&mut b, IrConst::Int(IrTy::I64, (lane * 4) as i64));
+                                let (pal, pbl) = (bb_emit(&mut b, IrInst::GepI8(true, pa, off)), bb_emit(&mut b, IrInst::GepI8(true, pb, off)));
+                                let (la, lb) = (bb_emit(&mut b, IrInst::Load(IrTy::F32, pal, 4, 0)), bb_emit(&mut b, IrInst::Load(IrTy::F32, pbl, 4, 0)));
+                                let p = bb_emit(&mut b, IrInst::BinOp(BIN_MUL, 32, la, lb));
+                                acc = if(lane == 0) { p } else { bb_emit(&mut b, IrInst::BinOp(BIN_ADD, 32, acc, p)) }
+                            };
+                            bb_coerce(&mut b, acc, STy::F32, inst.ty, false)
+                        } else { IrVal::Empty },
+                    _ => IrVal::Empty
+                };
+                when(inst.res != SNO and { inst.res < nv }) { vmap[inst.res] = out_v }
+            }
+        };
+
+        // Emit terminator (note: `b.cur_bb` may have moved if dynamic `AtomicRmw` split the block!).
+        let pred_bb = b.cur_bb;
+        let record_args = fn(dst: usize, sp: Span, from_bb: usize, pe: &mut Vec<(usize, usize, usize, usize)>) {
+            let np = f.blocks[dst].params.len();
+            let n = if(sp.len < np) { sp.len } else { np };
+            for_n(n) { pi => Vec::push(pe, (dst, pi, from_bb, f.args[sp.start + pi])) }
+        };
+        match(blk.term) {
+            STerm::Unreachable => bb_void(&mut b, IrInst::Unreachable),
+            STerm::Ret(v) =>
+                if(rp.kind == 1) {
+                    let ety = promo_elem_ty(rp.sz);
+                    let rty_p = promo_ret_ty(rp);
+                    match(const_i64_of_sfn(f, &def_i, v)) {
+                        Some(1i64) =>
+                            let ur = bb_const(&mut b, IrConst::UnwoundRet(ety));
+                            bb_void(&mut b, IrInst::Ret(ur)),
+                        Some(0i64) =>
+                            let val = bb_emit(&mut b, IrInst::Load(ety, out_alloca, rp.sz, 0));
+                            let p0 = bb_const(&mut b, IrConst::Poison(rty_p));
+                            let f0 = bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64));
+                            let r0 = bb_emit(&mut b, IrInst::InsertVal(p0, f0, 0));
+                            let r1 = bb_emit(&mut b, IrInst::InsertVal(r0, val, 1));
+                            bb_void(&mut b, IrInst::Ret(r1)),
+                        _ =>
+                            let rv0 = get_v(&mut b, &vmap, f, v);
+                            let fl = bb_coerce(&mut b, rv0, f.val_tys[v], STy::I1, false);
+                            let val = bb_emit(&mut b, IrInst::Load(ety, out_alloca, rp.sz, 0));
+                            let p0 = bb_const(&mut b, IrConst::Poison(rty_p));
+                            let r0 = bb_emit(&mut b, IrInst::InsertVal(p0, fl, 0));
+                            let r1 = bb_emit(&mut b, IrInst::InsertVal(r0, val, 1));
+                            bb_void(&mut b, IrInst::Ret(r1))
+                    }
+                } else if(rp.kind == 3) {
+                    match(const_i64_of_sfn(f, &def_i, v)) {
+                        Some(1i64) =>
+                            let ur = bb_const(&mut b, IrConst::UnwoundRet(IrTy::CPairII));
+                            bb_void(&mut b, IrInst::Ret(ur)),
+                        _ =>
+                            let fl = match(const_i64_of_sfn(f, &def_i, v)) {
+                                Some(0i64) => bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64)),
+                                _ => let rv0 = get_v(&mut b, &vmap, f, v); bb_coerce(&mut b, rv0, f.val_tys[v], STy::I1, false)
+                            };
+                            let v0 = bb_emit(&mut b, IrInst::Load(IrTy::I64, out_alloca, 8, 0));
+                            let off8 = bb_const(&mut b, IrConst::Int(IrTy::I64, 8i64));
+                            let p8 = bb_emit(&mut b, IrInst::GepI8(true, out_alloca, off8));
+                            let v1 = bb_emit(&mut b, IrInst::Load(IrTy::I64, p8, 8, 0));
+                            let cp0 = bb_const(&mut b, IrConst::Poison(IrTy::CPairII));
+                            let cp1 = bb_emit(&mut b, IrInst::InsertVal(cp0, v0, 0));
+                            let cp2 = bb_emit(&mut b, IrInst::InsertVal(cp1, v1, 1));
+                            let rp0 = bb_const(&mut b, IrConst::Poison(IrTy::RetPairII));
+                            let rp1 = bb_emit(&mut b, IrInst::InsertVal(rp0, fl, 0));
+                            let rp2 = bb_emit(&mut b, IrInst::InsertVal(rp1, cp2, 1));
+                            bb_void(&mut b, IrInst::Ret(rp2))
+                    }
+                } else if(rp.kind == 2) {
+                    let v0 = bb_emit(&mut b, IrInst::Load(IrTy::I64, out_alloca, 8, 0));
+                    let off8 = bb_const(&mut b, IrConst::Int(IrTy::I64, 8i64));
+                    let p8 = bb_emit(&mut b, IrInst::GepI8(true, out_alloca, off8));
+                    let v1 = bb_emit(&mut b, IrInst::Load(IrTy::I64, p8, 8, 0));
+                    let p0 = bb_const(&mut b, IrConst::Poison(IrTy::CPairII));
+                    let r0 = bb_emit(&mut b, IrInst::InsertVal(p0, v0, 0));
+                    let r1 = bb_emit(&mut b, IrInst::InsertVal(r0, v1, 1));
+                    bb_void(&mut b, IrInst::Ret(r1))
+                } else if(rp.kind == 4) {
+                    let rv0 = get_v(&mut b, &vmap, f, v);
+                    let rv1 = bb_coerce(&mut b, rv0, f.val_tys[v], STy::I1, false);
+                    bb_void(&mut b, IrInst::Ret(rv1))
+                } else if(f.ret_ty is STy::Void or { v == SNO }) { bb_void(&mut b, IrInst::RetVoid) }
+                else {
+                    let rv0 = get_v(&mut b, &vmap, f, v);
+                    let rv = bb_coerce(&mut b, rv0, f.val_tys[v], f.ret_ty, false);
+                    bb_void(&mut b, IrInst::Ret(rv))
+                },
+            STerm::Br(tb, sp) =>
+                record_args(tb, sp, pred_bb, &mut phi_edges);
+                bb_void(&mut b, IrInst::Br(tb)),
+            STerm::CondBr(c, tb, tsp, fb, fsp) =>
+                let vc0 = get_v(&mut b, &vmap, f, c);
+                let vc = bb_coerce(&mut b, vc0, f.val_tys[c], STy::I1, false);
+                if(tb == fb and { tsp.len > 0 or { fsp.len > 0 } }) {
+                    let tramp = bb_new(&mut b); Vec::push(&mut b.body.emit_order, tramp);
+                    record_args(tb, tsp, pred_bb, &mut phi_edges);
+                    bb_void(&mut b, IrInst::CondBr(vc, tb, tramp));
+                    b.cur_bb = tramp;
+                    record_args(fb, fsp, tramp, &mut phi_edges);
+                    bb_void(&mut b, IrInst::Br(fb))
+                } else {
+                    record_args(tb, tsp, pred_bb, &mut phi_edges);
+                    record_args(fb, fsp, pred_bb, &mut phi_edges);
+                    bb_void(&mut b, IrInst::CondBr(vc, tb, fb))
+                },
+            STerm::Switch(v, db, dsp, cs) =>
+                let vv = get_v(&mut b, &vmap, f, v);
+                let vty = sty_to_ir(f.val_tys[v]);
+                let mut cases: Vec<(i64, usize)> = Vec::with_capacity(cs.len);
+                let mut hits_db = false;
+                for_n(cs.len) { j =>
+                    let (cv, tb) = f.sw_cases[cs.start + j];
+                    when(not(any_of(cases.len()) { u => cases[u].0 == cv })) {
+                        when(not(dsp.len == 0 and { tb == db })) {
+                            Vec::push(&mut cases, (cv, tb));
+                            when(tb == db) { hits_db = true }
+                        }
+                    }
+                };
+                if(dsp.len > 0 and { hits_db }) {
+                    let stub = bb_new(&mut b); Vec::push(&mut b.body.emit_order, stub);
+                    bb_void(&mut b, IrInst::Switch(vty, vv, stub, cases));
+                    b.cur_bb = stub;
+                    record_args(db, dsp, stub, &mut phi_edges);
+                    bb_void(&mut b, IrInst::Br(db))
+                } else {
+                    record_args(db, dsp, pred_bb, &mut phi_edges);
+                    bb_void(&mut b, IrInst::Switch(vty, vv, db, cases))
+                }
+        }
+    };
+    when(wrong_bb != SNO) {
+        Vec::push(&mut b.body.emit_order, wrong_bb);
+        b.cur_bb = wrong_bb;
+        bb_void(&mut b, IrInst::Call(false, CC_C, IrTy::Void, IrVal::Sym(IrSym::Rt(SRT_WRONG)), Vec::new(), Vec::new(), Vec::new()));
+        bb_void(&mut b, IrInst::Unreachable)
+    };
+
+    // Patch all pre-allocated Phi nodes with their resolved incoming `(IrVal, pred_bb)` pairs.
+    let mut phi_pairs: Vec<Vec<Vec<(IrVal, usize)>>> = map_n(nb) { bi =>
+        map_n(phi_ids[bi].len()) { _ => Vec::new() }
+    };
+    for_n(phi_edges.len()) { ei =>
+        let (dst, pi, from_bb, src_v) = phi_edges[ei];
+        when(dst > 0 and { dst < nb } and { pi < phi_pairs[dst].len() }) {
+            let pty = f.val_tys[f.blocks[dst].params[pi]];
+            let sv0 = get_v(&mut b, &vmap, f, src_v);
+            let sv = if(sty_eq(f.val_tys[src_v], pty)) { sv0 } else {
+                // Insert coercion right before `from_bb`'s terminator!
+                let bl = &mut b.body.blocks[from_bb];
+                let term = match(Vec::pop(bl)) { Some(t) => t, None => (BC_NONE, IrInst::Unreachable) };
+                b.cur_bb = from_bb;
+                let cv = bb_coerce(&mut b, sv0, f.val_tys[src_v], pty, false);
+                Vec::push(&mut b.body.blocks[from_bb], term);
+                cv
+            };
+            Vec::push(&mut phi_pairs[dst][pi], (sv, from_bb))
+        }
+    };
+    for_n(nb) { bi =>
+        when(bi > 0) {
+            for_n(phi_ids[bi].len()) { pi =>
+                let pid = phi_ids[bi][pi];
+                let pty = sty_to_ir(f.val_tys[f.blocks[bi].params[pi]]);
+                let mut ps = replace(&mut phi_pairs[bi][pi], Vec::new());
+                when(ps.len() == 0) {
+                    let pv = bb_const(&mut b, IrConst::Poison(pty));
+                    Vec::push(&mut ps, (pv, 0usize))
+                };
+                b.body.blocks[bi][pi] = (pid, IrInst::Phi(pty, ps))
+            }
+        }
+    };
+
+    b.body
+}
+
+// ---------------------------------------------------------------- Sharded SProg -> BcMod encoder
+
+fn find_addr_taken(sp: &SProg) -> (Vec<Bool>, Vec<Bool>) {
+    let n = sp.fns.len();
+    let mut taken = Vec::filled(n, false);
+    let mut c_abi = map_n(n) { fi => is_exported_sfn(&sp.fns[fi]) };
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        let mut fn_of_v = Vec::filled(f.val_tys.len(), SNO);
+        for_n(f.insts.len()) { ii =>
+            let inst = f.insts[ii];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::FnAddr(id) =>
+                        when(id < n) {
+                            taken[id] = true;
+                            when(inst.res != SNO and { inst.res < fn_of_v.len() }) { fn_of_v[inst.res] = id }
+                        },
+                    SOp::Copy(a) =>
+                        when(inst.res != SNO and { inst.res < fn_of_v.len() } and { a < fn_of_v.len() }) { fn_of_v[inst.res] = fn_of_v[a] },
+                    SOp::Cast(_, a) =>
+                        when(inst.res != SNO and { inst.res < fn_of_v.len() } and { a < fn_of_v.len() }) { fn_of_v[inst.res] = fn_of_v[a] },
+                    _ => ()
+                }
+            }
+        };
+        for_n(f.insts.len()) { ii =>
+            let inst = f.insts[ii];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::CallExt(_, asp) =>
+                        for_n(asp.len) { j =>
+                            let av = f.args[asp.start + j];
+                            when(av < fn_of_v.len() and { fn_of_v[av] != SNO }) { c_abi[fn_of_v[av]] = true }
+                        },
+                    _ => ()
+                }
+            }
+        }
+    };
+    (taken, c_abi)
+}
+
+fn scan_sfn_refs(
+    f: &SFn, n_fns: usize, n_exts: usize, n_stats: usize, n_globs: usize,
+    need_fn: &mut Vec<Bool>, need_ext: &mut Vec<Bool>, ext_sig_set: &mut Vec<Bool>,
+    ext_sig_rty: &mut Vec<STy>, ext_sig_args: &mut Vec<Vec<STy>>,
+    need_stat: &mut Vec<Bool>, need_glob: &mut Vec<Bool>, need_tls: &mut Bool, need_rt: &mut Vec<Bool>
+) {
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::Call(cid, _) => when(cid < n_fns) { need_fn[cid] = true },
+                    SOp::FnAddr(cid) => when(cid < n_fns) { need_fn[cid] = true },
+                    SOp::CallExt(eid, asp) =>
+                        when(eid < n_exts) {
+                            need_ext[eid] = true;
+                            when(not(ext_sig_set[eid])) {
+                                ext_sig_set[eid] = true;
+                                ext_sig_rty[eid] = if(inst.res == SNO) { STy::Void } else { inst.ty };
+                                ext_sig_args[eid] = map_n(asp.len) { j => f.val_tys[f.args[asp.start + j]] }
+                            }
+                        },
+                    SOp::StaticAddr(sid) => when(sid < n_stats) { need_stat[sid] = true },
+                    SOp::GlobalAddr(gid) => when(gid < n_globs) { need_glob[gid] = true },
+                    SOp::TlsAddr(_) => *need_tls = true,
+                    SOp::F64Sqrt(_) => need_rt[SRT_SQRT_F64] = true,
+                    SOp::MemDiffer(_, _, _) => need_rt[SRT_MEMCMP] = true,
+                    SOp::Alloc(_, _) => need_rt[SRT_ALLOC] = true,
+                    SOp::Free(_) => need_rt[SRT_FREE] = true,
+                    SOp::Realloc(_, _, _) => need_rt[SRT_REALLOC] = true,
+                    SOp::CheckedBin(k, _, _) => need_rt[SRT_WRONG] = true; need_rt[ov_rt_id(k, inst.ty)] = true,
+                    _ => ()
+                }
+            }
+        }
+    }
+}
+
+fn emit_shard_bc(
+    sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool
+) -> Vec<u8> {
+    let mut m = new_bc_mod();
+    let n_fns = sp.fns.len();
+    let n_exts = sp.ext_names.len();
+    let n_stats = sp.statics.len();
+    let n_globs = sp.globals.len();
+
+    // Scan references needed by functions in this shard.
+    let mut need_fn = Vec::filled(n_fns, false);
+    let mut in_shard = Vec::filled(n_fns, false);
+    let mut need_ext = Vec::filled(n_exts, false);
+    let mut ext_sig_rty = Vec::filled(n_exts, STy::Void);
+    let mut ext_sig_args: Vec<Vec<STy>> = map_n(n_exts) { _ => Vec::new() };
+    let mut ext_sig_set = Vec::filled(n_exts, false);
+    let mut need_stat = Vec::filled(n_stats, false);
+    let mut need_glob = Vec::filled(n_globs, is_data_shard);
+    let mut need_tls = is_data_shard and { sp.has_tls };
+    let mut need_rt = Vec::filled(SRT_COUNT, false);
+    need_rt[SRT_MEMCPY] = true;
+    need_rt[SRT_MEMMOVE] = true;
+
+    for_n(shard_fns.len()) { si =>
+        let fi = shard_fns[si];
+        in_shard[fi] = true;
+        need_fn[fi] = true;
+        scan_sfn_refs(
+            &sp.fns[fi], n_fns, n_exts, n_stats, n_globs,
+            &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args,
+            &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt
+        )
+    };
+    // Also scan refs of any cross-shard `available_externally` pure leaf functions we'll inline-expose here.
+    when(multi_shard) {
+        for_n(n_fns) { fi =>
+            when(need_fn[fi] and { not(in_shard[fi]) } and { pure_leaf[fi] } and { sp.fns[fi].blocks.len() > 0 }) {
+                scan_sfn_refs(
+                    &sp.fns[fi], n_fns, n_exts, n_stats, n_globs,
+                    &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args,
+                    &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt
+                )
+            }
+        }
+    };
+
+    // 1. Add globals (`sp.globals`, `glo3_tls`, `sp.statics`).
+    let mut glob_vid = Vec::filled(n_globs, 0usize);
+    let mut tls_vid = 0usize;
+    let mut stat_vid = Vec::filled(n_stats, 0usize);
+
+    for_n(n_globs) { gi =>
+        when(need_glob[gi]) {
+            let g = &sp.globals[gi];
+            let sz = if(g.size > 0) { g.size } else { 8 };
+            let gty = intern_ir_ty(&mut m, IrTy::Bytes(sz));
+            let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(gty)) } else { BC_NONE };
+            let link = if(multi_shard or { g.is_global }) { LINK_EXTERNAL } else { LINK_INTERNAL };
+            glob_vid[gi] = add_global(&mut m, BcGlobal {
+                name: clone(&g.name), val_ty: gty, is_const: false, init: init, linkage: link, align: 8, tls: 0, unnamed_addr: false
+            })
+        }
+    };
+    when(need_tls) {
+        let tty = intern_ir_ty(&mut m, IrTy::Bytes(64));
+        let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(tty)) } else { BC_NONE };
+        let link = if(multi_shard) { LINK_EXTERNAL } else { LINK_INTERNAL };
+        tls_vid = add_global(&mut m, BcGlobal {
+            name: String::from("glo3_tls"), val_ty: tty, is_const: false, init: init, linkage: link, align: 8, tls: 1, unnamed_addr: false
+        })
+    };
+    let mut stat_by_name: HashMap<String, usize> = HashMap::new();
+    let stat_link = if(multi_shard) { LINK_LINKONCE_ODR } else { LINK_INTERNAL };
+    for_n(n_stats) { sid =>
+        when(need_stat[sid]) {
+            let raw = &sp.statics[sid];
+            let mut bs: Vec<u8> = Vec::with_capacity(raw.len() + 1);
+            for_n(raw.len()) { j => Vec::push(&mut bs, raw[j]) };
+            Vec::push(&mut bs, 0u8);
+            let snm = static_sym_name(&bs);
+            match(HashMap::get(&stat_by_name, &snm)) {
+                Some(vid) => stat_vid[sid] = *vid,
+                None =>
+                    let sty = intern_ir_ty(&mut m, IrTy::Bytes(bs.len()));
+                    let init = add_mod_const(&mut m, BcConst::Bytes(sty, bs));
+                    let vid = add_global(&mut m, BcGlobal {
+                        name: clone(&snm), val_ty: sty, is_const: true, init: init, linkage: stat_link, align: 8, tls: 0, unnamed_addr: true
+                    });
+                    HashMap::insert(&mut stat_by_name, snm, vid);
+                    stat_vid[sid] = vid
+            }
+        }
+    };
+
+    let n_globals = m.globals.len();
+
+    // 2. Collect in-shard C-exported definitions so runtime/ext decls reuse them instead of colliding!
+    let mut exp_fn_by_name: HashMap<String, usize> = HashMap::new();
+    for_n(shard_fns.len()) { si =>
+        let fi = shard_fns[si];
+        let f = &sp.fns[fi];
+        when(is_exported_sfn(f) and { f.blocks.len() > 0 }) {
+            HashMap::insert(&mut exp_fn_by_name, clone(&f.export_sym), fi); ()
+        }
+    };
+
+    // 3. Declare runtime intrinsics / helpers (`SRT_*`) & external functions (`sp.ext_names`), deduplicated by name!
+    let mut rt_vid = Vec::filled(SRT_COUNT, 0usize);
+    let mut rt_exp_fi = Vec::filled(SRT_COUNT, SNO);
+    let mut decl_by_name: HashMap<String, usize> = HashMap::new();
+    let add_rt = fn(m: &mut BcMod, dbn: &mut HashMap<String, usize>, efn: &HashMap<String, usize>, nf: &mut Vec<Bool>, exp_out: &mut Vec<usize>, rid: usize, name: &str, rty: IrTy, ptys: Vec<IrTy>, fn_h: usize, mem_k: usize) -> usize {
+        let k = String::from(name);
+        match(HashMap::get(efn, &k)) {
+            Some(efi) => nf[*efi] = true; exp_out[rid] = *efi; 0usize,
+            None => match(HashMap::get(dbn, &k)) {
+                Some(v) => *v,
+                None =>
+                    let rt = intern_ir_ty(m, rty);
+                    let bpt = map_n(ptys.len()) { i => intern_ir_ty(m, ptys[i]) };
+                    let fty = ty_fn(m, false, rt, bpt);
+                    let pa = map_n(ptys.len()) { i => (ptys[i], pa_none()) };
+                    let aid = intern_fn_attrs(m, fn_h, mem_k, 0, &pa);
+                    let vid = n_globals + add_fn(m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ptys.len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid, prefix_const: BC_NONE });
+                    HashMap::insert(dbn, k, vid); vid
+            }
+        }
+    };
+    rt_vid[SRT_MEMCPY] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCPY, "llvm.memcpy.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
+    rt_vid[SRT_MEMMOVE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMMOVE, "llvm.memmove.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
+    when(need_rt[SRT_SQRT_F64]) { rt_vid[SRT_SQRT_F64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_SQRT_F64, "llvm.sqrt.f64", IrTy::F64, Vec::from_array([IrTy::F64]), 0, 4) };
+    when(need_rt[SRT_MEMCMP]) { rt_vid[SRT_MEMCMP] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCMP, "memcmp", IrTy::I32, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64]), 0, 5) };
+    when(need_rt[SRT_ALLOC]) { rt_vid[SRT_ALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_ALLOC, "glo3_alloc", IrTy::Ptr, Vec::from_array([IrTy::I64, IrTy::I64]), 0, 0) };
+    when(need_rt[SRT_FREE]) { rt_vid[SRT_FREE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FREE, "glo3_free", IrTy::Void, Vec::from_array([IrTy::Ptr]), 0, 0) };
+    when(need_rt[SRT_REALLOC]) { rt_vid[SRT_REALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_REALLOC, "glo3_realloc", IrTy::Ptr, Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), 0, 0) };
+    when(need_rt[SRT_WRONG]) { rt_vid[SRT_WRONG] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_WRONG, "glo3_wrong", IrTy::Void, Vec::new(), 2, 0) };
+    for_n(6) { k =>
+        for_n(2) { w =>
+            let rid = SRT_OV_BASE + k * 2 + w;
+            when(need_rt[rid]) {
+                let nm = ov_fn_name(k, w == 1);
+                let (et, rt) = if(w == 1) { (IrTy::I64, IrTy::OvI64) } else { (IrTy::I32, IrTy::OvI32) };
+                rt_vid[rid] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, rid, nm.as_str(), rt, Vec::from_array([et, et]), 0, 4)
+            }
+        }
+    };
+
+    // 4. Declare external functions (`sp.ext_names`), reusing any already-declared runtime or C-exported symbol.
+    let mut ext_vid = Vec::filled(n_exts, 0usize);
+    let mut ext_exp_fi = Vec::filled(n_exts, SNO);
+    for_n(n_exts) { eid =>
+        when(need_ext[eid]) {
+            let nm = sp.ext_names[eid].as_str();
+            let k = String::from(nm);
+            match(HashMap::get(&exp_fn_by_name, &k)) {
+                Some(efi) =>
+                    need_fn[*efi] = true; ext_exp_fi[eid] = *efi;
+                    let ef = &sp.fns[*efi];
+                    ext_sig_rty[eid] = ef.ret_ty;
+                    ext_sig_args[eid] = map_n(ef.params.len()) { j => ef.val_tys[ef.params[j]] },
+                None => match(HashMap::get(&decl_by_name, &k)) {
+                    Some(v) => ext_vid[eid] = *v,
+                    None =>
+                        let rt = intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid]));
+                        let pts = map_n(ext_sig_args[eid].len()) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) };
+                        let fty = ty_fn(&mut m, false, rt, pts);
+                        let fn_h = if(nm == "glo3_wrong") { 2usize } else { 0usize };
+                        let pa: Vec<(IrTy, IrParamAttr)> = Vec::new();
+                        let aid = intern_fn_attrs(&mut m, fn_h, 0, 0, &pa);
+                        let vid = n_globals + add_fn(&mut m, BcFn {
+                            name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ext_sig_args[eid].len(),
+                            cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid, prefix_const: BC_NONE
+                        });
+                        HashMap::insert(&mut decl_by_name, k, vid);
+                        ext_vid[eid] = vid
+                }
+            }
+        }
+    };
+
+    // 4. Add function prototypes (cross-shard) and definitions (in-shard) in `BcMod`.
+    let mut fn_vid = Vec::filled(n_fns, 0usize);
+    let mut def_order: Vec<usize> = Vec::with_capacity(shard_fns.len());
+    for_n(n_fns) { fi =>
+        when(need_fn[fi]) {
+            let f = &sp.fns[fi];
+            let rp = if(fi < promos.len()) { promos[fi] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
+            let is_avail = multi_shard and { not(in_shard[fi]) } and { pure_leaf[fi] } and { f.blocks.len() > 0 };
+            let is_def = (in_shard[fi] and { f.blocks.len() > 0 }) or { is_avail };
+            let rt_ir = if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) };
+            let rt = intern_ir_ty(&mut m, rt_ir);
+            let mut pts: Vec<usize> = Vec::with_capacity(f.params.len());
+            let mut pa: Vec<(IrTy, IrParamAttr)> = Vec::with_capacity(f.params.len());
+            for_n(f.params.len()) { j =>
+                when(rp.kind == 0 or { j != rp.out_idx }) {
+                    let ir_t = sty_to_ir(f.val_tys[f.params[j]]);
+                    Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
+                    let attr = if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() };
+                    Vec::push(&mut pa, (ir_t, attr))
+                }
+            };
+            let n_p_eff = pts.len();
+            let fty = ty_fn(&mut m, false, rt, pts);
+            let cc = if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C };
+            let link = if(is_avail) { LINK_AVAIL_EXT }
+                else if(not(is_def) or { is_exported_sfn(f) } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL }
+                else { LINK_INTERNAL };
+            let is_cold = int_and(f.inline_hint, 4usize) != 0;
+            let fn_h = if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { if(is_cold) { 2usize } else { 4usize } }
+                else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS) { 3usize }
+                else if(is_cold) { 2usize } else { 0usize };
+            let mk = if(f.mem_kind == 1) { if(f.is_acyclic) { 4usize } else { 1usize } }
+                else if(f.mem_kind == 2) { if(f.is_acyclic) { 5usize } else { 2usize } }
+                else { 0usize };
+            let aid = intern_fn_attrs(&mut m, if(is_def) { fn_h } else { 0 }, mk, 0, &pa);
+            fn_vid[fi] = n_globals + add_fn(&mut m, BcFn {
+                name: sfn_sym_name(f), fn_ty: fty, ret_ty: rt, n_params: n_p_eff,
+                cc: cc, is_proto: not(is_def), linkage: link, attr_id: aid, prefix_const: BC_NONE
+            });
+            when(is_def) { Vec::push(&mut def_order, fi) }
+        }
+    };
+
+    // 5. Resolve any runtime/ext symbols backed by in-shard C-exported definitions, then stream bodies.
+    for_n(SRT_COUNT) { rid => when(rt_exp_fi[rid] != SNO) { rt_vid[rid] = fn_vid[rt_exp_fi[rid]] } };
+    for_n(n_exts) { eid => when(ext_exp_fi[eid] != SNO) { ext_vid[eid] = fn_vid[ext_exp_fi[eid]] } };
+    let n_gv_fn = n_globals + m.fns.len();
+    let n_mod_vals = n_gv_fn + m.consts.len();
+    let mut bw = new_body_writer(def_order.len() * 512 + 4096);
+    for_n(def_order.len()) { di =>
+        let fi = def_order[di];
+        let body = lower_sfn_to_body(sp, &sp.fns[fi], use_fastcc, promos, &ext_sig_rty, &ext_sig_args);
+        stream_fn_body(
+            &mut m, &mut bw, &body, n_globals, n_gv_fn, n_mod_vals,
+            rt_vid[SRT_MEMCPY], rt_vid[SRT_MEMMOVE],
+            fn(sym: IrSym) -> usize {
+                match(sym) {
+                    IrSym::Fn(id) => fn_vid[id],
+                    IrSym::NamedFn(eid) => ext_vid[eid],
+                    IrSym::Stat(sid) => stat_vid[sid],
+                    IrSym::NamedGlobal(gid) => if(gid < n_globs) { glob_vid[gid] } else { tls_vid },
+                    IrSym::Rt(rid) => rt_vid[rid],
+                    IrSym::Desc(_) => 0
+                }
+            }
+        )
+    };
+    encode_module_with_bodies(&m, &bw.bytes)
+}
+
+fn emit_shards_par(
+    sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool
+) -> Vec<Vec<u8>> {
+    if(hi <= lo) { Vec::new() }
+    else if(hi - lo == 1) {
+        if(lo == 0 or { shards[lo].len() > 0 }) {
+            let mut out: Vec<Vec<u8>> = Vec::with_capacity(1);
+            Vec::push(&mut out, emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi));
+            out
+        } else { Vec::new() }
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let (mut l, mut r): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
+        unsafe { par_join(
+            fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi); 0 },
+            fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi); 0 }
+        ) };
+        Vec::append(&mut l, r); l
+    }
+}
+
+pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
+    let n_fns = sp.fns.len();
+    let mut live_fns: Vec<usize> = Vec::with_capacity(n_fns);
+    for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi) } };
+    let n_live = live_fns.len();
+    let eff = if(n_shards <= 1 or { n_live < 16 }) { 1usize } else if(n_shards > n_live) { n_live } else { n_shards };
+    let (taken, c_abi) = find_addr_taken(sp);
+    let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
+    let promos = compute_ret_promos(sp, &use_fastcc, &taken);
+    let multi = eff > 1;
+    let mut shards: Vec<Vec<usize>> = map_n(eff) { _ => Vec::new() };
+    let mut ext_ref = Vec::filled(n_fns, false);
+    let mut pure_leaf = Vec::filled(n_fns, false);
+    if(not(multi)) {
+        shards[0] = live_fns
+    } else {
+        // Call-graph BFS shard clustering + LPT greedy weight balancing:
+        // keep single-caller (`in_deg == 1`) callees in their caller's shard (`LINK_INTERNAL`!)
+        // while bin-packing seed subtrees by instruction weight across all shards so there is no straggler!
+        let mut edges: Vec<Vec<usize>> = map_n(n_fns) { _ => Vec::new() };
+        let mut in_deg = Vec::filled(n_fns, 0usize);
+        let mut has_int_ref = Vec::filled(n_fns, false);
+        let mut seen_edge = Vec::filled(n_fns, 0usize);
+        for_n(n_live) { li =>
+            let fi = live_fns[li];
+            let mark = li + 1;
+            let f = &sp.fns[fi];
+            let mut out: Vec<usize> = Vec::new();
+            for_n(f.blocks.len()) { bi =>
+                for_n(f.blocks[bi].insts.len()) { ki =>
+                    let inst = f.insts[f.blocks[bi].insts[ki]];
+                    when(not(inst.dead)) {
+                        match(inst.op) {
+                            SOp::Call(cid, _) => when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
+                                has_int_ref[fi] = true;
+                                when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid); in_deg[cid] = in_deg[cid] + 1 }
+                            },
+                            SOp::FnAddr(cid) => when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
+                                has_int_ref[fi] = true;
+                                when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid); in_deg[cid] = in_deg[cid] + 1 }
+                            },
+                            _ => ()
+                        }
+                    }
+                }
+            };
+            edges[fi] = out
+        };
+        // Partition live functions into rooted clusters (each seed owns its unique-caller subtree).
+        let mut owner = Vec::filled(n_fns, SNO);
+        let mut seeds: Vec<usize> = Vec::new();
+        for_n(n_live) { li =>
+            let fi = live_fns[li];
+            let f = &sp.fns[fi];
+            when(is_exported_sfn(f) or { in_deg[fi] != 1 } or { taken[fi] }) {
+                owner[fi] = seeds.len(); Vec::push(&mut seeds, fi)
+            }
+        };
+        let mut groups: Vec<Vec<usize>> = map_n(seeds.len()) { si => Vec::from_array([seeds[si]]) };
+        let mut g_cost: Vec<usize> = map_n(seeds.len()) { si => sp.fns[seeds[si]].insts.len() + 16 };
+        let mut todo: Vec<usize> = map_n(seeds.len()) { si => seeds[si] };
+        let mut qi = 0usize;
+        while({ qi < todo.len() }) {
+            let u = todo[qi]; qi = qi + 1;
+            let ou = owner[u];
+            let es = &edges[u];
+            for_n(es.len()) { i =>
+                let v = es[i];
+                when(owner[v] == SNO) {
+                    // Only split a giant single-caller subtree (> 1200 insts) if it was dragged in by an exported root (`main`).
+                    if(is_exported_sfn(&sp.fns[seeds[ou]]) and { sp.fns[v].insts.len() > 400 }) {
+                        owner[v] = seeds.len(); Vec::push(&mut seeds, v);
+                        Vec::push(&mut groups, Vec::from_array([v]));
+                        Vec::push(&mut g_cost, sp.fns[v].insts.len() + 16);
+                        Vec::push(&mut todo, v)
+                    } else {
+                        owner[v] = ou; Vec::push(&mut groups[ou], v);
+                        g_cost[ou] = g_cost[ou] + sp.fns[v].insts.len() + 16;
+                        Vec::push(&mut todo, v)
+                    }
+                }
+            }
+        };
+        for_n(n_live) { li =>
+            let fi = live_fns[li];
+            when(owner[fi] == SNO) {
+                owner[fi] = seeds.len(); Vec::push(&mut seeds, fi);
+                Vec::push(&mut groups, Vec::from_array([fi]));
+                Vec::push(&mut g_cost, sp.fns[fi].insts.len() + 16)
+            }
+        };
+        // Contiguous module-local weight-balanced partitioning in `core_id` order:
+        // preserves source-module locality (maximizing `LINK_INTERNAL` and minimizing ThinLTO
+        // cross-shard imports) while keeping shard compile weights balanced across all workers!
+        let n_grp = seeds.len();
+        let mut ord = map_n(n_grp) { i => i };
+        let mut step = n_grp / 2;
+        while({ step > 0 }) {
+            for_range(step, n_grp) { i =>
+                let tmp = ord[i];
+                let tc = sp.fns[seeds[tmp]].core_id;
+                let mut j = i;
+                while({ j >= step and { sp.fns[seeds[ord[j - step]]].core_id > tc or { sp.fns[seeds[ord[j - step]]].core_id == tc and { seeds[ord[j - step]] > seeds[tmp] } } } }) {
+                    ord[j] = ord[j - step]; j = j - step
+                };
+                ord[j] = tmp
+            };
+            step = step / 2
+        };
+        let mut tot_cost = 0usize;
+        for_n(n_grp) { gi => when(not(is_exported_sfn(&sp.fns[seeds[gi]]))) { tot_cost = tot_cost + g_cost[gi] } };
+        let target_w = if(tot_cost / eff > 0) { tot_cost / eff } else { 1usize };
+        let mut shard_of = Vec::filled(n_fns, 0usize);
+        let mut cur_s = 0usize;
+        let mut cur_w = 0usize;
+        for_n(n_grp) { oi =>
+            let gi = ord[oi];
+            let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else {
+                when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 };
+                cur_w = cur_w + g_cost[gi];
+                cur_s
+            };
+            let gfs = &groups[gi];
+            for_n(gfs.len()) { k =>
+                let fi = gfs[k];
+                shard_of[fi] = target;
+                Vec::push(&mut shards[target], fi)
+            }
+        };
+        for_n(n_live) { li =>
+            let fi = live_fns[li];
+            let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
+            for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
+            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { not(has_int_ref[fi]) } and { f.insts.len() <= 32 }) {
+                pure_leaf[fi] = true
+            }
+        }
+    };
+    if(not(multi) or { os_available_parallelism() <= 1i64 }) {
+        let mut out: Vec<Vec<u8>> = Vec::with_capacity(eff);
+        for_n(eff) { si =>
+            when(si == 0 or { shards[si].len() > 0 }) {
+                Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi))
+            }
+        };
+        out
+    } else {
+        emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi)
+    }
+}
+
+pub fn module_ssa_bc_shards_opts(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<Vec<u8>>, String> {
+    match(build_ssa_full(p, ctors, lib_mode, raw_exports, false)) {
+        Err(e) => Err(e),
+        Ok(mut sp) =>
+            opt_sprog_for_llvm(&mut sp);
+            Ok(emit_sprog_bc_shards(&sp, n_shards))
+    }
+}

@@ -1,0 +1,95 @@
+// Rust-style niche optimization end-to-end test:
+// verifies size reduction and full runtime semantics for pointer niches
+// (`Option<&T>`, `Option<&mut T>`, `Option<fn>`), tag-byte niches
+// (`Option<Bool>`, nested `Option<Option<Bool>>`, `Result<Bool, ()>`,
+// multi-unit enums with payload in the middle), struct-propagated niches,
+// and runtime `print` descriptors.
+// expect:
+// 8
+// 8
+// 16
+// 1
+// 1
+// 1
+// 1
+// 16
+// 16
+// 1
+// 42
+// 0
+// 1234
+// 1020213040
+// 99
+// 0
+// 1
+
+struct PairRef<'a> { x: i64, r: &'a i64 }
+struct PairBool { x: i64, flag: Bool }
+enum MultiUnit { U0, Pay(Bool), U1, U2 }
+
+fn unwrap_ref<'a>(o: Option<&'a i64>) -> i64 {
+    match(o) { Some(r) => *r, None => 0 }
+}
+
+fn nested_code(o: Option<Option<Bool>>) -> i64 {
+    match(o) {
+        Some(Some(false)) => 1,
+        Some(Some(true)) => 2,
+        Some(None) => 3,
+        None => 4
+    }
+}
+
+fn multi_code(m: MultiUnit) -> i64 {
+    match(m) {
+        MultiUnit::U0 => 10,
+        MultiUnit::Pay(false) => 20,
+        MultiUnit::Pay(true) => 21,
+        MultiUnit::U1 => 30,
+        MultiUnit::U2 => 40
+    }
+}
+
+fn call_opt_fn(o: Option<fn(i64) -> i64>, x: i64) -> i64 {
+    match(o) { Some(f) => f(x), None => 0 }
+}
+
+fn main() {
+    print(size_of<Option<&i64>>());
+    print(size_of<Option<&mut i64>>());
+    print(size_of<Option<fn(i64) -> i64>>());
+    print(size_of<Option<Bool>>());
+    print(size_of<Option<Option<Bool>>>());
+    print(size_of<Option<Option<Option<Bool>>>>());
+    print(size_of<Result<Bool, ()>>());
+    print(size_of<Option<PairRef>>());
+    print(size_of<Option<PairBool>>());
+    print(size_of<MultiUnit>());
+
+    let v = 42i64;
+    print(unwrap_ref(Some(&v)));
+    print(unwrap_ref(None));
+
+    let nc = nested_code(Some(Some(false))) * 1000
+        + nested_code(Some(Some(true))) * 100
+        + nested_code(Some(None)) * 10
+        + nested_code(None);
+    print(nc);
+
+    let mc = multi_code(MultiUnit::U0) * 100000000
+        + multi_code(MultiUnit::Pay(false)) * 1000000
+        + multi_code(MultiUnit::Pay(true)) * 10000
+        + multi_code(MultiUnit::U1) * 100
+        + multi_code(MultiUnit::U2);
+    print(mc);
+
+    let f: fn(i64) -> i64 = fn(x: i64) -> i64 { x + 1 };
+    print(call_opt_fn(Some(f), 98));
+    print(call_opt_fn(None, 98));
+
+    let pb: Option<PairBool> = Some(PairBool { x: 7, flag: true });
+    let pr: Option<PairRef> = Some(PairRef { x: 8, r: &v });
+    let ok1 = match(pb) { Some(p) => p.x == 7 and { p.flag }, None => false };
+    let ok2 = match(pr) { Some(p) => p.x == 8 and { *p.r == 42 }, None => false };
+    print(if(ok1 and { ok2 }) { 1 } else { 0 })
+}

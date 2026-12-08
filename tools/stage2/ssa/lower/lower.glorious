@@ -10,7 +10,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{
-    Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig,
+    Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, Niche, niche_of_tagged, niche_unit_code,
     EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS, INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA, GPU_F32_SQRT,
     GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
     GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
@@ -23,7 +23,7 @@ use crate::stage2::native::opt::{PreparedBase, prepare_module_base, prepare_modu
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
     sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_block,
-    sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_void, sfn_slot, sfn_frame_buf
+    sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_ranged, sfn_emit_void, sfn_slot, sfn_frame_buf
 };
 
 // ---------------------------------------------------------------- Effects
@@ -77,13 +77,22 @@ fn flatten_lay_go(p: &Program, lay: usize, base: usize, out: &mut Vec<Leaf>) -> 
         Lay::Pointer => Vec::push(out, Leaf { off: base, lay: lay, ty: STy::Ptr, signed: false }); true,
         Lay::Fields(tag, fs) => tag < FIXED_BASE and { all_of(fs.len) { i => let (o, fl) = p.lay_fields[fs.start + i]; flatten_lay_go(p, fl, base + o, out) } },
         Lay::Tagged(cs) =>
-            Vec::push(out, Leaf { off: base, lay: lay, ty: STy::I32, signed: false });
-            let (mut n_pay, mut pay_fs) = (0usize, empty());
-            for_n(cs.len) { ci =>
-                let (_, cfs) = p.lay_ctors[cs.start + ci];
-                when(any_of(cfs.len) { j => lay_size_approx(p, p.lay_fields[cfs.start + j].1) > 0 }) { n_pay = n_pay + 1; pay_fs = cfs }
-            };
-            n_pay == 0 or { n_pay == 1 and { all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) } } },
+            match(niche_of_tagged(p, cs)) {
+                Niche::NullPtr(pay_ix, _, _) =>
+                    let pay_fs = p.lay_ctors[cs.start + pay_ix].1;
+                    all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) },
+                Niche::TagByte(pay_ix, _, _) =>
+                    let pay_fs = p.lay_ctors[cs.start + pay_ix].1;
+                    all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) },
+                Niche::NoNiche =>
+                    Vec::push(out, Leaf { off: base, lay: lay, ty: STy::I32, signed: false });
+                    let (mut n_pay, mut pay_fs) = (0usize, empty());
+                    for_n(cs.len) { ci =>
+                        let (_, cfs) = p.lay_ctors[cs.start + ci];
+                        when(any_of(cfs.len) { j => lay_size_approx(p, p.lay_fields[cfs.start + j].1) > 0 }) { n_pay = n_pay + 1; pay_fs = cfs }
+                    };
+                    n_pay == 0 or { n_pay == 1 and { all_of(pay_fs.len) { j => let (o, fl) = p.lay_fields[pay_fs.start + j]; flatten_lay_go(p, fl, base + o, out) } } }
+            },
         _ => false
     }
 }
@@ -503,14 +512,40 @@ fn lower_construct(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, tag: 
                     rep_from_leaves(&ls, vals),
                 Lay::Tagged(cs) =>
                     let found = find_ctor_ix(p, cs, tag);
-                    vals[0] = k_int(f, bb, ls[0].ty, (if(found != NO) { found } else { 0 }) as i64);
-                    when(found != NO) {
-                        let cfs = p.lay_ctors[cs.start + found].1;
-                        for_n(if(cfs.len < args.len) { cfs.len } else { args.len }) { fi =>
-                            let (foff, fl) = p.lay_fields[cfs.start + fi];
-                            let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
-                            blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
-                        }
+                    match(niche_of_tagged(p, cs)) {
+                        Niche::NullPtr(pay_ix, _, boff) =>
+                            if(found == pay_ix) {
+                                let cfs = p.lay_ctors[cs.start + found].1;
+                                for_n(if(cfs.len < args.len) { cfs.len } else { args.len }) { fi =>
+                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
+                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                }
+                            } else {
+                                when(find_idx(ls.len()) { di => ls[di].off == boff }) { di => vals[di] = k_int(f, bb, ls[di].ty, 0i64) }
+                            },
+                        Niche::TagByte(pay_ix, boff, btag) =>
+                            if(found == pay_ix) {
+                                let cfs = p.lay_ctors[cs.start + found].1;
+                                for_n(if(cfs.len < args.len) { cfs.len } else { args.len }) { fi =>
+                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
+                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                }
+                            } else {
+                                let code = niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found);
+                                when(find_idx(ls.len()) { di => ls[di].off == boff }) { di => vals[di] = k_int(f, bb, ls[di].ty, code as i64) }
+                            },
+                        Niche::NoNiche =>
+                            vals[0] = k_int(f, bb, ls[0].ty, (if(found != NO) { found } else { 0 }) as i64);
+                            when(found != NO) {
+                                let cfs = p.lay_ctors[cs.start + found].1;
+                                for_n(if(cfs.len < args.len) { cfs.len } else { args.len }) { fi =>
+                                    let (foff, fl) = p.lay_fields[cfs.start + fi];
+                                    let ar = rep_for_atom(p, f, bb, env, p.atoms[args.start + fi], Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 });
+                                    blit_rep_into(f, bb, &ls, &mut vals, foff, &ar)
+                                }
+                            }
                     };
                     rep_from_leaves(&ls, vals),
                 _ => if(args.len > 0) { rep_for_atom(p, f, bb, env, p.atoms[args.start], dl) } else { zero_rep(p, f, bb, dl) }
@@ -633,11 +668,12 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
         MemOp::SwapL(_) =>
             let old = lower_mem(p, f, bb, env, MemOp::LoadL(dl.lay), Span { start: args.start, len: 1 }, dl);
             let _ = lower_mem(p, f, bb, env, MemOp::StoreL(dl.lay), args, dl); old,
-        MemOp::TagL(_) =>
+        MemOp::TagL(tl) =>
+            let rhi = match(p.lays[tl]) { Lay::Tagged(cs) => if(cs.len >= 2 and { cs.len <= 255 }) { cs.len } else { 0 }, _ => 0 };
             let rv = match(p.atoms[args.start]) { Atom::Var(v) => v, _ => SNO };
             let tv = if(rv < env.len()) { match(&env[rv]) {
-                ValRep::CellRef(_, sl, t) => if(sl.len() > 0) { sfn_emit(f, bb, t[0], SOp::SlotLoad(sl[0])) } else { k_int(f, bb, STy::I64, 0i64) },
-                other => match(rep_ptr(f, bb, other)) { Some(pv) => sfn_emit(f, bb, STy::I8, SOp::Load(pv, 1)), None => k_int(f, bb, STy::I64, 0i64) }
+                ValRep::CellRef(_, sl, t) => if(sl.len() > 0) { sfn_emit_ranged(f, bb, t[0], SOp::SlotLoad(sl[0]), rhi) } else { k_int(f, bb, STy::I64, 0i64) },
+                other => match(rep_ptr(f, bb, other)) { Some(pv) => sfn_emit_ranged(f, bb, STy::I8, SOp::Load(pv, 1), rhi), None => k_int(f, bb, STy::I64, 0i64) }
             } } else { k_int(f, bb, STy::I64, 0i64) };
             rep_scalar(coerce(f, bb, tv, STy::I64, false), STy::I64),
         MemOp::FocusL(l) =>
@@ -760,9 +796,33 @@ fn test_pat(p: &Program, f: &mut SFn, bb: usize, pat: usize, val: &ValRep, vlay:
         Pat::Ctor(tag, sub) => match(p.lays[vlay]) {
             Lay::Tagged(cs) =>
                 let cix = find_ctor_ix(p, cs, tag);
-                let tv = match(val) { ValRep::Flat(_, vs, _) => if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I32, 0i64) }, _ => k_int(f, bb, STy::I32, 0i64) };
-                let ct = k_int(f, bb, f.val_tys[tv], (if(cix != NO) { cix } else { 0 }) as i64);
-                let mut ok = sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, tv, ct));
+                let mut ok = match(niche_of_tagged(p, cs)) {
+                    Niche::NullPtr(pay_ix, _, boff) =>
+                        let tv = match(val) {
+                            ValRep::Flat(os, vs, _) => match(find_idx(os.len()) { i => os[i] == boff }) { Some(i) => vs[i], None => k_int(f, bb, STy::I64, 0i64) },
+                            ValRep::MemPtr(pv, _) => let pq = ptr_at(f, bb, *pv, boff); sfn_emit(f, bb, STy::I64, SOp::Load(pq, 8)),
+                            _ => k_int(f, bb, STy::I64, 0i64)
+                        };
+                        let z0 = k_int(f, bb, f.val_tys[tv], 0i64);
+                        sfn_emit(f, bb, STy::I1, SOp::Cmp(if(cix == pay_ix) { SCmp::Ne } else { SCmp::Eq }, tv, z0)),
+                    Niche::TagByte(pay_ix, boff, btag) =>
+                        let tv = match(val) {
+                            ValRep::Flat(os, vs, _) => match(find_idx(os.len()) { i => os[i] == boff }) { Some(i) => vs[i], None => k_int(f, bb, STy::I32, 0i64) },
+                            ValRep::MemPtr(pv, _) => let pq = ptr_at(f, bb, *pv, boff); let b = sfn_emit(f, bb, STy::I8, SOp::Load(pq, 1)); coerce(f, bb, b, STy::I32, false),
+                            _ => k_int(f, bb, STy::I32, 0i64)
+                        };
+                        if(cix == pay_ix) {
+                            let kb = k_int(f, bb, f.val_tys[tv], btag as i64);
+                            sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::ULt, tv, kb))
+                        } else {
+                            let kc = k_int(f, bb, f.val_tys[tv], niche_unit_code(Niche::TagByte(pay_ix, boff, btag), cix) as i64);
+                            sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, tv, kc))
+                        },
+                    Niche::NoNiche =>
+                        let tv = match(val) { ValRep::Flat(_, vs, _) => if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I32, 0i64) }, _ => k_int(f, bb, STy::I32, 0i64) };
+                        let ct = k_int(f, bb, f.val_tys[tv], (if(cix != NO) { cix } else { 0 }) as i64);
+                        sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, tv, ct))
+                };
                 when(cix != NO) {
                     let fs = p.lay_ctors[cs.start + cix].1;
                     for_n(if(sub.len < fs.len) { sub.len } else { fs.len }) { i =>

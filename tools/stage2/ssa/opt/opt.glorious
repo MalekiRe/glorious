@@ -11,7 +11,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Span};
+use crate::stage2::core::{Span, EXP_C};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SFn, SProg,
     sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, sfn_block_param, sfn_push_args
@@ -141,6 +141,7 @@ fn pass_stack2reg(f: &mut SFn, large: Bool) {
                     SOp::Copy(a) => esc(a, &mut ok), SOp::Cast(_, a) => esc(a, &mut ok),
                     SOp::SlotStore(_, a) => esc(a, &mut ok), SOp::Free(a) => esc(a, &mut ok), SOp::F64Sqrt(a) => esc(a, &mut ok),
                     SOp::Bin(_, a, b) => esc(a, &mut ok); esc(b, &mut ok),
+                    SOp::CheckedBin(_, a, b) => esc(a, &mut ok); esc(b, &mut ok),
                     SOp::Cmp(_, a, b) => esc(a, &mut ok); esc(b, &mut ok),
                     SOp::PtrAdd(a, b) => esc(a, &mut ok); esc(b, &mut ok),
                     SOp::Alloc(a, b) => esc(a, &mut ok); esc(b, &mut ok),
@@ -270,7 +271,7 @@ fn pass_mem2reg(f: &mut SFn) {
         let ty = f.slots[sl].ty;
         let z = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
         let zop = match(ty) { STy::F32 => SOp::ConstF32(0u32), STy::F64 => SOp::ConstF64(0u64), _ => SOp::ConstInt(0i64) };
-        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false });
+        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false, range_hi: 0 });
         Vec::push(&mut zeros, z); Vec::push(&mut z_insts, ii)
     };
     let old0 = replace(&mut f.blocks[0].insts, z_insts);
@@ -333,6 +334,7 @@ fn rewrite_inst(f: &mut SFn, ii: usize, alias: &Vec<usize>) {
     match(f.insts[ii].op) {
         SOp::Copy(a) => f.insts[ii].op = SOp::Copy(resolve(alias, a)),
         SOp::Bin(op, a, b) => f.insts[ii].op = SOp::Bin(op, resolve(alias, a), resolve(alias, b)),
+        SOp::CheckedBin(k, a, b) => f.insts[ii].op = SOp::CheckedBin(k, resolve(alias, a), resolve(alias, b)),
         SOp::Cmp(op, a, b) => f.insts[ii].op = SOp::Cmp(op, resolve(alias, a), resolve(alias, b)),
         SOp::Cast(op, a) => f.insts[ii].op = SOp::Cast(op, resolve(alias, a)),
         SOp::Select(c, t, fv) => f.insts[ii].op = SOp::Select(resolve(alias, c), resolve(alias, t), resolve(alias, fv)),
@@ -393,12 +395,12 @@ fn i64_bits(x: u64) -> i64 {
 }
 fn emit_entry_const(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, v: i64) -> usize {
     let kv = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
-    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: SOp::ConstInt(v), dead: false, fast: false });
+    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: SOp::ConstInt(v), dead: false, fast: false, range_hi: 0 });
     Vec::push(ec, ki); kv
 }
 fn emit_entry_const_fp(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, op: SOp) -> usize {
     let kv = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
-    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false });
+    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false, range_hi: 0 });
     Vec::push(ec, ki); kv
 }
 fn neg_fp_const(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<SOp> {
@@ -446,10 +448,10 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                             }
                         } else when(const_of(f, &def_i, a)) { cv =>
                             let st = f.val_tys[a];
-                            if(cop is SCast::Bitcast) {
-                                if(inst.ty is STy::F32) { f.insts[ii].op = SOp::ConstF32(int_and(u64_bits(cv), 4294967295u64) as u32); changed = true }
-                                else when(inst.ty is STy::F64) { f.insts[ii].op = SOp::ConstF64(u64_bits(cv)); changed = true }
-                            } else if(cop is SCast::ZExt) {
+                                if(cop is SCast::Bitcast) {
+                                    if(inst.ty is STy::F32) { f.insts[ii].op = SOp::ConstF32(int_and(u64_bits(cv), 4294967295u64) as u32); changed = true }
+                                    else when(inst.ty is STy::F64) { f.insts[ii].op = SOp::ConstF64(u64_bits(cv)); changed = true }
+                                } else if(cop is SCast::ZExt) {
                                 let m = match(st) { STy::I1 => int_and(cv, 1i64), STy::I8 => int_and(cv, 255i64), STy::I16 => int_and(cv, 65535i64), STy::I32 => int_and(cv, 4294967295i64), _ => cv };
                                 f.insts[ii].op = SOp::ConstInt(m); changed = true
                             } else if(cop is SCast::SExt) {
@@ -511,7 +513,13 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                                 SBin::And =>
                                     if(a == b or { inst.ty is STy::I1 and { cb is Some(1i64) } }) { alias[inst.res] = a; f.insts[ii].dead = true; changed = true }
                                     else if(inst.ty is STy::I1 and { ca is Some(1i64) }) { alias[inst.res] = b; f.insts[ii].dead = true; changed = true }
-                                    else when(cb is Some(0i64) or { ca is Some(0i64) }) { f.insts[ii].op = SOp::ConstInt(0i64); changed = true },
+                                    else if(cb is Some(0i64) or { ca is Some(0i64) }) { f.insts[ii].op = SOp::ConstInt(0i64); changed = true }
+                                    else when(f.insts[ii].range_hi == 0) {
+                                        let mk = match(cb) { Some(k) => k, None => match(ca) { Some(k) => k, None => 0i64 } };
+                                        when(mk > 0i64 and { mk < 65536i64 } and { int_and(mk, mk + 1i64) == 0i64 }) {
+                                            f.insts[ii].range_hi = (mk + 1i64) as usize
+                                        }
+                                    },
                                 SBin::Or =>
                                     if(a == b or { cb is Some(0i64) }) { alias[inst.res] = a; f.insts[ii].dead = true; changed = true }
                                     else when(ca is Some(0i64)) { alias[inst.res] = b; f.insts[ii].dead = true; changed = true },
@@ -693,7 +701,7 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                                         f.blocks[tb].insts = Vec::new(); f.blocks[fb].insts = Vec::new();
                                         let (vt, vf) = (f.args[mta.start], f.args[mfa.start]);
                                         let sv = f.val_tys.len(); Vec::push(&mut f.val_tys, f.val_tys[vt]);
-                                        let si = f.insts.len(); Vec::push(&mut f.insts, SInst { res: sv, ty: f.val_tys[vt], op: SOp::Select(c, vt, vf), dead: false, fast: false });
+                                        let si = f.insts.len(); Vec::push(&mut f.insts, SInst { res: sv, ty: f.val_tys[vt], op: SOp::Select(c, vt, vf), dead: false, fast: false, range_hi: 0 });
                                         Vec::push(&mut f.blocks[bi].insts, si);
                                         let nsp = sfn_push_args(f, &Vec::from_array([sv]));
                                         f.blocks[bi].term = STerm::Br(mt, nsp);
@@ -810,7 +818,7 @@ fn pass_cfg_cleanup(f: &mut SFn) -> Bool {
                                     let pv = f.blocks[b].params[pi];
                                     let av = f.args[asp.start + pi];
                                     let ci = f.insts.len();
-                                    Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false });
+                                    Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false, range_hi: 0 });
                                     Vec::push(&mut f.blocks[a].insts, ci)
                                 }
                             };
@@ -837,6 +845,10 @@ fn dominates(idom: &Vec<usize>, a: usize, mut b: usize) -> Bool {
     b == a
 }
 
+fn call_is_pure_acyclic(op: SOp, pa: &Vec<Bool>) -> Bool {
+    match(op) { SOp::Call(cid, _) => cid < pa.len() and { pa[cid] }, _ => false }
+}
+
 fn op_all_outside(f: &SFn, def_bb: &Vec<usize>, in_loop: &Vec<Bool>, op: SOp) -> Bool {
     let ok = fn(v: usize) -> Bool { v < def_bb.len() and { def_bb[v] != SNO } and { not(in_loop[def_bb[v]]) } };
     match(op) {
@@ -850,11 +862,12 @@ fn op_all_outside(f: &SFn, def_bb: &Vec<usize>, in_loop: &Vec<Bool>, op: SOp) ->
         SOp::Fma(a, b, c) => ok(a) and { ok(b) } and { ok(c) },
         SOp::PtrAdd(p, o) => ok(p) and { ok(o) },
         SOp::GpuPrim(_, sp) => all_of(sp.len) { i => ok(f.args[sp.start + i]) },
+        SOp::Call(_, sp) => all_of(sp.len) { i => ok(f.args[sp.start + i]) },
         _ => false
     }
 }
 
-fn pass_licm(f: &mut SFn) -> Bool {
+fn pass_licm(f: &mut SFn, pa: &Vec<Bool>) -> Bool {
     let nb = f.blocks.len(); when(nb <= 1) { return(false, @pass_licm) };
     let (rpo, reach) = compute_rpo(f);
     let preds = compute_preds(f, &reach);
@@ -896,7 +909,7 @@ fn pass_licm(f: &mut SFn) -> Bool {
                                 let old = replace(&mut f.blocks[bi].insts, Vec::new());
                                 for_n(old.len()) { k =>
                                     let ii = old[k]; let inst = f.insts[ii];
-                                    let hoist = not(inst.dead) and { inst.res != SNO } and { sop_is_pure(inst.op) }
+                                    let hoist = not(inst.dead) and { inst.res != SNO } and { sop_is_pure(inst.op) or { call_is_pure_acyclic(inst.op, pa) } }
                                         and { not(inst.op is SOp::Nop or { inst.op is SOp::Copy(_) }) }
                                         and { op_all_outside(f, &def_bb, &in_loop, inst.op) };
                                     if(hoist) { Vec::push(&mut f.blocks[pre].insts, ii); def_bb[inst.res] = pre; l_ch = true; changed = true }
@@ -927,8 +940,9 @@ fn cast_tag(c: SCast) -> i64 {
     match(c) { SCast::ZExt => 1i64, SCast::SExt => 2i64, SCast::Trunc => 3i64, SCast::Bitcast => 4i64, SCast::SIToFP => 5i64, SCast::UIToFP => 6i64, SCast::FPToSI => 7i64, SCast::FPToUI => 8i64, SCast::FPExt => 9i64, SCast::FPTrunc => 10i64 }
 }
 
-fn gvn_key(f: &SFn, inst: SInst) -> Option<i64> {
-    when(not(sop_is_pure(inst.op))) { return(None, @gvn_key) };
+fn gvn_key(f: &SFn, inst: SInst, pa: &Vec<Bool>) -> Option<i64> {
+    let is_pure_c = call_is_pure_acyclic(inst.op, pa);
+    when(not(sop_is_pure(inst.op)) and { not(is_pure_c) }) { return(None, @gvn_key) };
     let h = combine(sty_tag(inst.ty), if(inst.fast) { 1i64 } else { 0i64 });
     match(inst.op) {
         SOp::ConstInt(n) => Some(combine(combine(h, 100i64), n)),
@@ -941,6 +955,7 @@ fn gvn_key(f: &SFn, inst: SInst) -> Option<i64> {
         SOp::Fma(a, b, c) => Some(combine(combine(combine(combine(h, 501i64), a as i64), b as i64), c as i64)),
         SOp::PtrAdd(p, o) => Some(combine(combine(combine(h, 502i64), p as i64), o as i64)),
         SOp::GpuPrim(k, sp) => Some(fold_n(sp.len, combine(h, 600i64 + k as i64)) { acc, i => combine(acc, f.args[sp.start + i] as i64) }),
+        SOp::Call(cid, sp) => Some(fold_n(sp.len, combine(h, 700i64 + cid as i64)) { acc, i => combine(acc, f.args[sp.start + i] as i64) }),
         _ => None
     }
 }
@@ -955,26 +970,27 @@ fn inst_same(f: &SFn, a: SInst, b: SInst) -> Bool {
         (SOp::Fma(a1, b1, c1), SOp::Fma(a2, b2, c2)) => a1 == a2 and { b1 == b2 } and { c1 == c2 },
         (SOp::PtrAdd(p1, o1), SOp::PtrAdd(p2, o2)) => p1 == p2 and { o1 == o2 },
         (SOp::GpuPrim(k1, s1), SOp::GpuPrim(k2, s2)) => k1 == k2 and { s1.len == s2.len } and { all_of(s1.len) { i => f.args[s1.start + i] == f.args[s2.start + i] } },
+        (SOp::Call(c1, s1), SOp::Call(c2, s2)) => c1 == c2 and { s1.len == s2.len } and { all_of(s1.len) { i => f.args[s1.start + i] == f.args[s2.start + i] } },
         _ => false
     } }
 }
 
-fn gvn_dfs(f: &mut SFn, kids: &Vec<Vec<usize>>, bb: usize, tbl: &mut HashMap<i64, usize>, changed: &mut Bool) {
+fn gvn_dfs(f: &mut SFn, kids: &Vec<Vec<usize>>, bb: usize, tbl: &mut HashMap<i64, usize>, pa: &Vec<Bool>, changed: &mut Bool) {
     let mut added: Vec<i64> = Vec::new();
     for_n(f.blocks[bb].insts.len()) { k =>
         let ii = f.blocks[bb].insts[k]; let inst = f.insts[ii];
-        when(not(inst.dead) and { inst.res != SNO }) { when(gvn_key(f, inst)) { key =>
+        when(not(inst.dead) and { inst.res != SNO }) { when(gvn_key(f, inst, pa)) { key =>
             match(HashMap::get(tbl, &key)) {
                 Some(pii) => when(inst_same(f, inst, f.insts[*pii])) { f.insts[ii].op = SOp::Copy(f.insts[*pii].res); *changed = true },
                 None => HashMap::insert(tbl, key, ii); Vec::push(&mut added, key)
             }
         } }
     };
-    for_n(kids[bb].len()) { ci => gvn_dfs(f, kids, kids[bb][ci], tbl, changed) };
+    for_n(kids[bb].len()) { ci => gvn_dfs(f, kids, kids[bb][ci], tbl, pa, changed) };
     for_n(added.len()) { ai => let _ = HashMap::remove(tbl, &added[ai]); () }
 }
 
-fn pass_gvn(f: &mut SFn) -> Bool {
+fn pass_gvn(f: &mut SFn, pa: &Vec<Bool>) -> Bool {
     when(f.blocks.len() == 0) { return(false, @pass_gvn) };
     let (rpo, reach) = compute_rpo(f);
     let preds = compute_preds(f, &reach);
@@ -983,7 +999,7 @@ fn pass_gvn(f: &mut SFn) -> Bool {
     let mut kids = map_n(nb) { _ => Vec::new() };
     for_n(nb) { bi => when(bi != 0 and { idom[bi] != SNO } and { idom[bi] < nb }) { Vec::push(&mut kids[idom[bi]], bi) } };
     let (mut tbl, mut changed) = (HashMap::new(), false);
-    gvn_dfs(f, &kids, 0, &mut tbl, &mut changed); changed
+    gvn_dfs(f, &kids, 0, &mut tbl, pa, &mut changed); changed
 }
 
 // ---------------------------------------------------------------- Pass 4: Dead Code & Dead Block-Param Elimination
@@ -997,6 +1013,7 @@ fn mark_ops(f: &SFn, op: SOp, live: &mut Vec<Bool>, wl: &mut Vec<usize>) {
         SOp::SlotStore(_, v) => mark_live(v, live, wl), SOp::Load(p, _) => mark_live(p, live, wl),
         SOp::GpuMemOut(h, _) => mark_live(h, live, wl),
         SOp::Bin(_, a, b) => mark_live(a, live, wl); mark_live(b, live, wl),
+        SOp::CheckedBin(_, a, b) => mark_live(a, live, wl); mark_live(b, live, wl),
         SOp::Cmp(_, a, b) => mark_live(a, live, wl); mark_live(b, live, wl),
         SOp::PtrAdd(a, b) => mark_live(a, live, wl); mark_live(b, live, wl),
         SOp::Store(a, b, _) => mark_live(a, live, wl); mark_live(b, live, wl),
@@ -1027,8 +1044,8 @@ fn filter_args(f: &mut SFn, sp: Span, kb: &Vec<Bool>) -> Span {
     else { let na = filter_map_n(n) { i => some_if(kb[i], f.args[sp.start + i]) }; sfn_push_args(f, &na) }
 }
 
-fn pass_dce(f: &mut SFn) {
-    let nb = f.blocks.len(); when(nb == 0) { return((), @pass_dce) };
+fn pass_dce_ex(f: &mut SFn, pa: &Vec<Bool>) {
+    let nb = f.blocks.len(); when(nb == 0) { return((), @pass_dce_ex) };
     let (_, reach) = compute_rpo(f);
     let nv = f.val_tys.len();
     let (mut def_i, mut bp_bb, mut bp_ix) = (Vec::filled(nv, SNO), Vec::filled(nv, SNO), Vec::filled(nv, 0usize));
@@ -1047,7 +1064,8 @@ fn pass_dce(f: &mut SFn) {
     for_n(nb) { bi => when(reach[bi]) {
         for_n(f.blocks[bi].insts.len()) { k =>
             let inst = f.insts[f.blocks[bi].insts[k]];
-            when(not(inst.dead) and { sop_has_side_effect(inst.op) }) { mark_ops(f, inst.op, &mut live, &mut wl); when(inst.res != SNO) { mark_live(inst.res, &mut live, &mut wl) } }
+            let has_eff = sop_has_side_effect(inst.op) and { not(call_is_pure_acyclic(inst.op, pa)) };
+            when(not(inst.dead) and { has_eff }) { mark_ops(f, inst.op, &mut live, &mut wl); when(inst.res != SNO) { mark_live(inst.res, &mut live, &mut wl) } }
         };
         match(f.blocks[bi].term) {
             STerm::Ret(v) => when(v != SNO) { mark_live(v, &mut live, &mut wl) },
@@ -1070,7 +1088,8 @@ fn pass_dce(f: &mut SFn) {
         else {
             let kept = filter_map_n(f.blocks[bi].insts.len()) { k =>
                 let ii = f.blocks[bi].insts[k]; let inst = f.insts[ii];
-                let ok = not(inst.dead) and { sop_has_side_effect(inst.op) or { inst.res != SNO and { live[inst.res] } } };
+                let has_eff = sop_has_side_effect(inst.op) and { not(call_is_pure_acyclic(inst.op, pa)) };
+                let ok = not(inst.dead) and { has_eff or { inst.res != SNO and { live[inst.res] } } };
                 when(not(ok)) { f.insts[ii].dead = true }; some_if(ok, ii)
             };
             f.blocks[bi].insts = kept
@@ -1086,6 +1105,8 @@ fn pass_dce(f: &mut SFn) {
         _ => ()
     } } }
 }
+
+fn pass_dce(f: &mut SFn) { let no_pa: Vec<Bool> = Vec::new(); pass_dce_ex(f, &no_pa) }
 
 // ---------------------------------------------------------------- Pass 7: Dense RPO Dead-Block Compaction
 
@@ -1277,7 +1298,176 @@ pub fn fold_if_chains_to_switch(f: &mut SFn) {
     when(changed) { pass_dce(f); pass_compact_blocks(f) }
 }
 
-pub fn opt_sfn_ex(f: &mut SFn, large: Bool) {
+// ---------------------------------------------------------------- Pass 8: Linear Heap Reuse (Perceus-style FBIP in-place reuse)
+//
+// In any basic block, if a uniquely-owned heap block `p` of known constant `(size, align)` is freed
+// via `glo3_free(p)` / `SOp::Free(p)` and a subsequent `glo3_alloc(sz, al)` / `SOp::Alloc(sz, al)`
+// requests the exact same size with `al_old >= al`, reuse `p` in place (delete `free`, replace
+// `alloc` with `Copy(p)`). Also eliminates dead non-escaping `alloc`+`free` pairs in the same block!
+
+fn pass_heap_reuse(f: &mut SFn, alloc_eid: usize, alloc_z_eid: usize, free_eid: usize) -> Bool {
+    let nb = f.blocks.len();
+    when(nb == 0) { return(false, @pass_heap_reuse) };
+    let nv = f.val_tys.len();
+    let mut def_i = Vec::filled(nv, SNO);
+    for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { k =>
+        let ii = f.blocks[bi].insts[k];
+        when(not(f.insts[ii].dead) and { f.insts[ii].res != SNO }) { def_i[f.insts[ii].res] = ii }
+    } };
+    // Record constant `(size, align)` for every heap allocation in `f`.
+    let (mut alloc_sz, mut alloc_al, mut alloc_ii) = (Vec::filled(nv, 0i64), Vec::filled(nv, 0i64), Vec::filled(nv, SNO));
+    let mut has_any = false;
+    for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { k =>
+        let ii = f.blocks[bi].insts[k];
+        let inst = f.insts[ii];
+        when(not(inst.dead) and { inst.res != SNO }) {
+            match(inst.op) {
+                SOp::Alloc(sv, av) =>
+                    match((const_of(f, &def_i, sv), const_of(f, &def_i, av))) {
+                        (Some(sz), Some(al)) =>
+                            when(sz > 0i64 and { al > 0i64 }) { alloc_sz[inst.res] = sz; alloc_al[inst.res] = al; alloc_ii[inst.res] = ii; has_any = true },
+                        _ => ()
+                    },
+                SOp::CallExt(eid, sp) =>
+                    when((eid == alloc_eid or { eid == alloc_z_eid }) and { sp.len == 2 }) {
+                        match((const_of(f, &def_i, f.args[sp.start]), const_of(f, &def_i, f.args[sp.start + 1]))) {
+                            (Some(sz), Some(al)) =>
+                                when(sz > 0i64 and { al > 0i64 }) { alloc_sz[inst.res] = sz; alloc_al[inst.res] = al; alloc_ii[inst.res] = ii; has_any = true },
+                            _ => ()
+                        }
+                    },
+                _ => ()
+            }
+        }
+    } };
+    when(not(has_any)) { return(false, @pass_heap_reuse) };
+
+    let mut changed = false;
+    for_n(nb) { bi =>
+        // Pool of freed pointers available for 1-to-1 linear reuse in this block: `(free_ii, ptr_v, sz, al)`.
+        let mut pool: Vec<(usize, usize, i64, i64)> = Vec::new();
+        for_n(f.blocks[bi].insts.len()) { k =>
+            let ii = f.blocks[bi].insts[k];
+            let inst = f.insts[ii];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::Free(pv) =>
+                        when(pv < nv and { alloc_sz[pv] > 0i64 }) { Vec::push(&mut pool, (ii, pv, alloc_sz[pv], alloc_al[pv])) },
+                    SOp::CallExt(eid, sp) =>
+                        if(eid == free_eid and { sp.len == 1 }) {
+                            let pv = f.args[sp.start];
+                            when(pv < nv and { alloc_sz[pv] > 0i64 }) { Vec::push(&mut pool, (ii, pv, alloc_sz[pv], alloc_al[pv])) }
+                        } else when(eid == alloc_eid and { sp.len == 2 } and { inst.res != SNO } and { pool.len() > 0 }) {
+                            let (sz, al) = (alloc_sz[inst.res], alloc_al[inst.res]);
+                            when(sz > 0i64) {
+                                when(find_idx(pool.len()) { pi => pool[pi].2 == sz and { pool[pi].3 >= al } }) { pi =>
+                                    let (fii, reused_p, _, _) = pool[pi];
+                                    let _ = Vec::remove(&mut pool, pi);
+                                    f.insts[fii].dead = true;
+                                    f.insts[ii].op = SOp::Copy(reused_p);
+                                    changed = true
+                                }
+                            }
+                        },
+                    SOp::Alloc(_, _) =>
+                        when(inst.res != SNO and { pool.len() > 0 }) {
+                            let (sz, al) = (alloc_sz[inst.res], alloc_al[inst.res]);
+                            when(sz > 0i64) {
+                                when(find_idx(pool.len()) { pi => pool[pi].2 == sz and { pool[pi].3 >= al } }) { pi =>
+                                    let (fii, reused_p, _, _) = pool[pi];
+                                    let _ = Vec::remove(&mut pool, pi);
+                                    f.insts[fii].dead = true;
+                                    f.insts[ii].op = SOp::Copy(reused_p);
+                                    changed = true
+                                }
+                            }
+                        },
+                    _ => ()
+                }
+            }
+        }
+    };
+    changed
+}
+
+// ---------------------------------------------------------------- Pass 9: Interprocedural Effect-Row Purity & Acyclicity Analysis
+//
+// Fixed-point over all functions in `SProg`:
+//   `mem_kind = 1`: `memory(none)` — pure (no memory loads/stores/allocs/host/GPU-mem/impure calls)
+//   `mem_kind = 2`: `memory(read)` — read-only (only loads + pure/read-only calls)
+//   `mem_kind = 0`: impure (writes memory, allocates, atomics, host/ext calls, or indirect calls)
+//   `is_acyclic`:   no CFG back-edges and only calls acyclic callees (guaranteed `willreturn`!)
+
+pub fn compute_fn_purity(sp: &mut SProg) {
+    let n = sp.fns.len();
+    when(n == 0) { return((), @compute_fn_purity) };
+    let mut mk = Vec::filled(n, 0usize);
+    let mut acyc = Vec::filled(n, false);
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        let is_k = f.export_kind == crate::stage2::core::EXP_GPU_KERNEL;
+        when(f.blocks.len() > 0 and { not(is_k) }) {
+            mk[fi] = 1usize;
+            acyc[fi] = not(has_back_edge(f))
+        }
+    };
+    let wrong_eid = find_ext_id(sp, "glo3_wrong");
+    let mut changed = true;
+    let mut it = 0usize;
+    while({ changed and { it < 16 } }) {
+        changed = false; it = it + 1;
+        for_n(n) { fi =>
+            when(mk[fi] > 0 or { acyc[fi] }) {
+                let f = &sp.fns[fi];
+                let mut m = mk[fi];
+                let mut ac = acyc[fi];
+                for_n(f.blocks.len()) { bi =>
+                    for_n(f.blocks[bi].insts.len()) { k =>
+                        let inst = f.insts[f.blocks[bi].insts[k]];
+                        when(not(inst.dead)) {
+                            match(inst.op) {
+                                SOp::Load(_, _) => when(m == 1) { m = 2 },
+                                SOp::AtomicLoad(_, _) => when(m == 1) { m = 2 },
+                                SOp::MemDiffer(_, _, _) => when(m == 1) { m = 2 },
+                                SOp::Store(_, _, _) => m = 0,
+                                SOp::Memcpy(_, _, _) => m = 0,
+                                SOp::Alloc(_, _) => m = 0,
+                                SOp::Free(_) => m = 0,
+                                SOp::Realloc(_, _, _) => m = 0,
+                                SOp::AtomicStore(_, _, _) => m = 0,
+                                SOp::AtomicCas(_, _, _, _) => m = 0,
+                                SOp::AtomicRmw(_, _, _, _) => m = 0,
+                                SOp::AtomicFence => m = 0,
+                                SOp::GpuMem(_, _) => m = 0,
+                                SOp::CheckedBin(_, _, _) => ac = false,
+                                SOp::CallExt(eid, _) =>
+                                    if(eid == wrong_eid) { ac = false } else { m = 0; ac = false },
+                                SOp::CallInd(_, _) => m = 0; ac = false,
+                                SOp::Call(cid, _) =>
+                                    if(cid >= n or { cid == fi }) { m = 0; ac = false }
+                                    else {
+                                        let cm = mk[cid];
+                                        if(cm == 0) { m = 0 } else when(cm == 2 and { m == 1 }) { m = 2 };
+                                        when(not(acyc[cid])) { ac = false }
+                                    },
+                                _ => ()
+                            }
+                        }
+                    }
+                };
+                when(m != mk[fi]) { mk[fi] = m; changed = true };
+                when(ac != acyc[fi]) { acyc[fi] = ac; changed = true }
+            }
+        }
+    };
+    for_n(n) { fi => sp.fns[fi].mem_kind = mk[fi]; sp.fns[fi].is_acyclic = acyc[fi] }
+}
+
+fn find_ext_id(sp: &SProg, name: &str) -> usize {
+    match(find_idx(sp.ext_names.len()) { i => sp.ext_names[i].as_str() == name }) { Some(i) => i, None => SNO }
+}
+
+fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, free_eid: usize) {
     pass_stack2reg(f, large);
     pass_mem2reg(f);
     let max_it = if(large) { 1usize } else { 6usize };
@@ -1285,21 +1475,87 @@ pub fn opt_sfn_ex(f: &mut SFn, large: Bool) {
     while({ going and { iter < max_it } }) {
         let c1 = pass_simplify(f);
         let c2 = pass_cfg_cleanup(f);
-        let c3 = if(not(large) and { has_back_edge(f) }) { pass_licm(f) } else { false };
-        let c4 = if(not(large) and { f.insts.len() >= 8 }) { pass_gvn(f) } else { false };
-        pass_dce(f);
-        going = c1 or { c2 } or { c3 } or { c4 };
+        let c3 = if(not(large) and { has_back_edge(f) }) { pass_licm(f, pa) } else { false };
+        let c4 = if(not(large) and { f.insts.len() >= 8 }) { pass_gvn(f, pa) } else { false };
+        let c5 = pass_heap_reuse(f, alloc_eid, alloc_z_eid, free_eid);
+        pass_dce_ex(f, pa);
+        going = c1 or { c2 } or { c3 } or { c4 } or { c5 };
         iter = iter + 1
     };
     pass_compact_blocks(f)
 }
 
+pub fn opt_sfn_ex(f: &mut SFn, large: Bool) {
+    let no_pa: Vec<Bool> = Vec::new();
+    opt_sfn_full(f, large, &no_pa, SNO, SNO, SNO)
+}
+
 pub fn opt_sfn(f: &mut SFn) { opt_sfn_ex(f, false) }
 
-fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool) -> Vec<Vec<SFn>> {
+// Lightweight LLVM-targeted SSA optimization: skips redundant scalar `licm`/`gvn` (LLVM does those better!)
+// while running Glorious-specific linear heap reuse, `mem2reg`, 1-pass simplify/DCE, and purity analysis.
+fn opt_sfn_llvm(f: &mut SFn, alloc_eid: usize, alloc_z_eid: usize, free_eid: usize) {
+    when(f.blocks.len() == 0) { return((), @opt_sfn_llvm) };
+    pass_stack2reg(f, true);
+    pass_mem2reg(f);
+    let _ = pass_simplify(f);
+    let _ = pass_heap_reuse(f, alloc_eid, alloc_z_eid, free_eid);
+    let _ = pass_simplify(f);
+    pass_dce(f);
+    pass_compact_blocks(f)
+}
+
+fn prune_unreachable_fns(sp: &mut SProg) {
+    let n = sp.fns.len();
+    when(n < 8) { return((), @prune_unreachable_fns) };
+    let mut keep = Vec::filled(n, false);
+    let mut q: Vec<usize> = Vec::new();
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        let is_root = f.export_kind != 0 or { f.is_pub } or { not(f.export_sym.is_empty()) }
+            or { sp.has_main and { fi == sp.main_fn } }
+            or { f.name.as_str() == "glo3_start" } or { f.name.as_str() == "main" };
+        when(is_root and { f.blocks.len() > 0 }) {
+            keep[fi] = true; Vec::push(&mut q, fi)
+        }
+    };
+    when(q.len() == 0) { return((), @prune_unreachable_fns) };
+    let mut qi = 0usize;
+    while({ qi < q.len() }) {
+        let fi = q[qi]; qi = qi + 1;
+        let f = &sp.fns[fi];
+        for_n(f.blocks.len()) { bi =>
+            for_n(f.blocks[bi].insts.len()) { ki =>
+                let inst = f.insts[f.blocks[bi].insts[ki]];
+                when(not(inst.dead)) {
+                    match(inst.op) {
+                        SOp::Call(cid, _) => when(cid < n and { not(keep[cid]) } and { sp.fns[cid].blocks.len() > 0 }) { keep[cid] = true; Vec::push(&mut q, cid) },
+                        SOp::FnAddr(cid) => when(cid < n and { not(keep[cid]) } and { sp.fns[cid].blocks.len() > 0 }) { keep[cid] = true; Vec::push(&mut q, cid) },
+                        _ => ()
+                    }
+                }
+            }
+        }
+    };
+    for_n(n) { fi =>
+        when(not(keep[fi]) and { sp.fns[fi].blocks.len() > 0 }) {
+            sp.fns[fi].blocks = Vec::new();
+            sp.fns[fi].insts = Vec::new();
+            sp.fns[fi].frame_bufs = Vec::new();
+            sp.fns[fi].args = Vec::new()
+        }
+    }
+}
+
+fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, ae: usize, aze: usize, fe: usize, for_llvm: Bool) -> Vec<Vec<SFn>> {
     let n = chunks.len();
     if(n <= 1) {
-        when(n == 1) { for_n(chunks[0].len()) { i => opt_sfn_ex(&mut chunks[0][i], large) } };
+        when(n == 1) {
+            for_n(chunks[0].len()) { i =>
+                if(for_llvm) { opt_sfn_llvm(&mut chunks[0][i], ae, aze, fe) }
+                else { opt_sfn_full(&mut chunks[0][i], large, pa, ae, aze, fe) }
+            }
+        };
         chunks
     } else {
         let mid = n / 2;
@@ -1310,35 +1566,49 @@ fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool) -> Vec<Vec<SFn>> {
         };
         let (mut ol, mut or_): (Vec<Vec<SFn>>, Vec<Vec<SFn>>) = (Vec::new(), Vec::new());
         unsafe { par_join(
-            fn() -> i64 { ol = opt_chunks_par(l, large); 0 },
-            fn() -> i64 { or_ = opt_chunks_par(r, large); 0 }
+            fn() -> i64 { ol = opt_chunks_par(l, large, pa, ae, aze, fe, for_llvm); 0 },
+            fn() -> i64 { or_ = opt_chunks_par(r, large, pa, ae, aze, fe, for_llvm); 0 }
         ) };
         Vec::append(&mut ol, or_); ol
     }
 }
 
-pub fn opt_sprog(sp: &mut SProg) {
+fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
+    prune_unreachable_fns(sp);
     let n = sp.fns.len();
-    let large = n >= 2048;
+    let mut live_cnt = 0usize;
+    for_n(n) { fi => when(sp.fns[fi].blocks.len() > 0) { live_cnt = live_cnt + 1 } };
+    let large = live_cnt >= 2048;
+    let (ae, aze, fe) = (find_ext_id(sp, "glo3_alloc"), find_ext_id(sp, "glo3_alloc_zeroed"), find_ext_id(sp, "glo3_free"));
+    let pa = if(not(large) and { not(for_llvm) }) {
+        compute_fn_purity(sp);
+        map_n(n) { i => sp.fns[i].mem_kind == 1 and { sp.fns[i].is_acyclic } }
+    } else { Vec::new() };
     if(n >= 128 and { os_available_parallelism() > 1i64 }) {
         let mut fns = replace(&mut sp.fns, Vec::new());
         let nc0 = (os_available_parallelism() as usize) * 2;
         let nc = if(nc0 < 4) { 4 } else if(nc0 > 64) { 64 } else { nc0 };
         let chunk_sz = (n + nc - 1) / nc;
-        // Strided distribution from back (zero dummy SFn allocs, balances giant fns across all cores, exact order on pop-back!).
         let mut chunks: Vec<Vec<SFn>> = map_n(nc) { _ => Vec::with_capacity(chunk_sz) };
         let mut idx = n;
         while({ idx > 0 }) {
             idx = idx - 1;
             when(Vec::pop(&mut fns)) { f => Vec::push(&mut chunks[idx % nc], f) }
         };
-        let mut done = opt_chunks_par(chunks, large);
+        let mut done = opt_chunks_par(chunks, large, &pa, ae, aze, fe, for_llvm);
         let mut out: Vec<SFn> = Vec::with_capacity(n);
         for_n(n) { i =>
             when(Vec::pop(&mut done[i % nc])) { f => Vec::push(&mut out, f) }
         };
         sp.fns = out
     } else {
-        for_n(n) { fi => opt_sfn_ex(&mut sp.fns[fi], large) }
-    }
+        for_n(n) { fi =>
+            if(for_llvm) { opt_sfn_llvm(&mut sp.fns[fi], ae, aze, fe) }
+            else { opt_sfn_full(&mut sp.fns[fi], large, &pa, ae, aze, fe) }
+        }
+    };
+    compute_fn_purity(sp)
 }
+
+pub fn opt_sprog(sp: &mut SProg) { run_opt_sprog(sp, false) }
+pub fn opt_sprog_for_llvm(sp: &mut SProg) { run_opt_sprog(sp, true) }

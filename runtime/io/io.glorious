@@ -99,7 +99,10 @@ unsafe fn skip_lay(at: usize, pos: &mut usize) {
     } else if(tag == 1u8) {
         let _ = dec_nat(at, pos);
         skip_fields(at, pos)
-    } else if(tag == 2u8) {
+    } else if(tag == 2u8 or { tag == 8u8 } or { tag == 9u8 }) {
+        when(tag == 8u8 or { tag == 9u8 }) {
+            let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); ()
+        };
         let nc = dec_nat(at, pos) as usize;
         let mut i = 0;
         while({ i < nc }) {
@@ -530,10 +533,23 @@ unsafe fn show_val(buf: usize, at0: usize, desc0: usize, inner: Bool) {
             let tag = dec_nat(desc, &mut pos);
             let nf = dec_nat(desc, &mut pos) as usize;
             show_ctor(buf, at, tag, desc, pos, nf)
-        } else if(ltag == 2u8) {
+        } else if(ltag == 2u8 or { ltag == 8u8 } or { ltag == 9u8 }) {
             let mut pos = 1;
+            let k0 = if(ltag == 8u8) {
+                let pay_ix = dec_nat(desc, &mut pos) as usize;
+                let null_ix = dec_nat(desc, &mut pos) as usize;
+                let boff = dec_nat(desc, &mut pos) as usize;
+                if(r_usize(at + boff) == 0) { null_ix } else { pay_ix }
+            } else if(ltag == 9u8) {
+                let pay_ix = dec_nat(desc, &mut pos) as usize;
+                let boff = dec_nat(desc, &mut pos) as usize;
+                let btag = dec_nat(desc, &mut pos) as usize;
+                let b = r_u8(at + boff) as usize;
+                if(b < btag) { pay_ix } else { let u = b - btag; if(u < pay_ix) { u } else { u + 1 } }
+            } else {
+                r_u8(at) as usize
+            };
             let nc = dec_nat(desc, &mut pos) as usize;
-            let k0 = r_u8(at) as usize;
             let k = if(k0 < nc) { k0 } else { nc - 1 };
             let mut ci = 0;
             while({ ci < k }) { let _ = dec_nat(desc, &mut pos); skip_fields(desc, &mut pos); ci = ci + 1 };

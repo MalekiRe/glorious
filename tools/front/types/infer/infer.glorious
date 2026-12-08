@@ -6,7 +6,7 @@ use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok};
 use crate::front::hir::{
     Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, node_key, ensure_body, ensure_value_body,
-    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_MOVE, CLO_FN
+    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_MOVE, BLK_LABEL, CLO_FN
 };
 use crate::front::names::{Program, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
@@ -680,7 +680,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
         HExpr::Decl(d, _, ta) => let ex = explicit_ta(p, cx, ta, HNONE); decl_type(p, cx, d, &ex, start_of(p, cx, cst)),
         HExpr::Unresolved(tok, ta) => let ex = explicit_ta(p, cx, ta, HNONE); unresolved_name_type(p, cx, tok, &ex),
         HExpr::Spread(inner) => infer(p, cx, inner, want), HExpr::Tail(inner) => infer(p, cx, inner, want), HExpr::Move(inner) => infer(p, cx, inner, want),
-        HExpr::Label(_, _) => fresh(&mut cx.s),
+        HExpr::Label(lid, _) => if(lid != HNONE) { local_lookup(cx, lid) } else { fresh(&mut cx.s) },
         HExpr::Tuple(elems) =>
             let w = if(want == NONE) { NONE } else { find(&cx.s, want) };
             let wparts = if(w != NONE and { cx.s.nodes[w].k == T_TUPLE } and { cx.s.nodes[w].n == elems.len }) { parts(&cx.s, w) } else { Vec::new() };
@@ -743,7 +743,18 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let yes = callable(&mut cx.s, &Vec::from_array([a]), r, &empty_effs, NONE);
             let no = callable(&mut cx.s, &Vec::from_array([u]), r, &empty_effs, NONE);
             callable(&mut cx.s, &Vec::from_array([yes, no]), r, &empty_effs, NONE),
-        HExpr::Block(stmts, _, bkind) => if(bkind == BLK_MOVE) { block_callable(p, cx, stmts, cst, want) } else { infer_stmts(p, cx, stmts, want) },
+        HExpr::Block(stmts, lbl, bkind) =>
+            if(bkind == BLK_MOVE) { block_callable(p, cx, stmts, cst, want) }
+            else if(bkind == BLK_LABEL and { lbl != HNONE }) {
+                let lret = if(want != NONE) { want } else { fresh(&mut cx.s) };
+                let nev = con0(&mut cx.s, "Never");
+                let row = fresh(&mut cx.s);
+                let lty = callable(&mut cx.s, &Vec::from_array([lret]), nev, &Vec::new(), row);
+                HashMap::insert(&mut cx.locals, lbl, lty);
+                let r = infer_stmts(p, cx, stmts, lret);
+                unify(&mut cx.s, lret, r);
+                lret
+            } else { infer_stmts(p, cx, stmts, want) },
         HExpr::Closure(_, _, _) => callable_of(p, cx, e, want),
         HExpr::Record(head_decl, _, fields, spread) => infer_record(p, cx, head_decl, fields, spread),
         HExpr::Handle(subj, clauses) => infer_handle(p, cx, subj, clauses),
@@ -1312,6 +1323,13 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     };
     let fx = find(&cx.s, open(p, cx, ty, 0)); let params = fn_params(&cx.s, fx); cx.ret_ty = fn_ret(&cx.s, fx);
     let bi = ensure_body(p, &mut cx.hir, file, module, NONE, node, false);
+    let fn_lbl = cx.hir.bodies[bi].fn_lbl;
+    when(fn_lbl != HNONE) {
+        let nev = con0(&mut cx.s, "Never");
+        let row = fresh(&mut cx.s);
+        let lty = callable(&mut cx.s, &Vec::from_array([cx.ret_ty]), nev, &Vec::new(), row);
+        HashMap::insert(&mut cx.locals, fn_lbl, lty); ()
+    };
     let root_cl = cx.hir.cl[cx.hir.bodies[bi].root];
     for_n(min_u(root_cl.pats.len, params.len())) { k => bind_pat(p, cx, cx.hir.ids[root_cl.pats.start + k], params[k]) };
     when(Tree::fn_body(ftree(p, file), node)) { b =>

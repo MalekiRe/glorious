@@ -321,9 +321,10 @@ pub fn pa_to_items(m: &mut BcMod, a: IrParamAttr) -> Vec<BcAttrItem> {
 pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, ret_attr: usize, params: &Vec<(IrTy, IrParamAttr)>) -> usize {
     let mut groups: Vec<usize> = Vec::new();
     let mut fi: Vec<BcAttrItem> = Vec::new();
-    when(mem_kind < 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOUNWIND)) };
-    when(mem_kind == 1) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037927936u64)) };
-    when(mem_kind == 2) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037929301u64)) };
+    when(mem_kind != 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOUNWIND)) };
+    when(mem_kind == 1 or { mem_kind == 4 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037927936u64)) };
+    when(mem_kind == 2 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037929301u64)) };
+    when(mem_kind == 4 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_WILLRETURN)) };
     if(fn_hint == 1) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_INLINEHINT)) }
     else if(fn_hint == 2) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_COLD)); Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) }
     else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }

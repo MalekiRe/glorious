@@ -736,6 +736,20 @@ fn emit_switch_bst(vr: &str, ty_s: &str, sty_s: &str, cases: &Vec<(i64, usize)>,
     }
 }
 
+fn val_range_hi(f: &SFn, def_i: &Vec<usize>, mut v: usize) -> usize {
+    let mut hops = 0usize;
+    while({ hops < 4 and { v < def_i.len() } and { def_i[v] != SNO } }) {
+        let inst = f.insts[def_i[v]];
+        when(inst.range_hi > 0) { return(inst.range_hi, @val_range_hi) };
+        match(inst.op) {
+            SOp::Copy(a) => v = a; hops = hops + 1,
+            SOp::Cast(SCast::ZExt, a) => v = a; hops = hops + 1,
+            _ => return(0, @val_range_hi)
+        }
+    };
+    0
+}
+
 fn emit_ptx_switch(f: &SFn, def_i: &Vec<usize>, v: usize, db: usize, dsp: Span, cs: Span, next_live: usize) / {PtxOut} {
     let vr = reg_of(f, v);
     let vty = f.val_tys[v];
@@ -764,34 +778,41 @@ fn emit_ptx_switch(f: &SFn, def_i: &Vec<usize>, v: usize, db: usize, dsp: Span, 
         let span = (max_v - min_v + 1i64) as usize;
         let lid = fresh_lbl();
         let def_lbl = if(dsp.len == 0) { str_cat(("BB_", db)) } else { str_cat(("L_sw_def_", lid)) };
+        let rhi = val_range_hi(f, def_i, v);
+        let in_bounds = min_v == 0i64 and { rhi > 0 } and { rhi <= span };
         let idx_reg = if(vty is STy::I64) {
             if(min_v == 0i64) { ln(str_cat(("    mov.u64 %rdt0, ", vr.as_str(), ";"))) }
             else if(min_v > 0i64) { ln(str_cat(("    sub.u64 %rdt0, ", vr.as_str(), ", ", min_v, ";"))) }
             else { ln(str_cat(("    add.u64 %rdt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))) };
-            ln(str_cat(("    setp.ge.u64 %pt0, %rdt0, ", span, ";")));
-            ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")));
+            when(not(in_bounds)) {
+                ln(str_cat(("    setp.ge.u64 %pt0, %rdt0, ", span, ";")));
+                ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")))
+            };
             ln(String::from("    cvt.u32.u64 %rt0, %rdt0;"));
             String::from("%rt0")
         } else {
             let ir = if(min_v == 0i64) { clone(&vr) }
                 else if(min_v > 0i64) { ln(str_cat(("    sub.u32 %rt0, ", vr.as_str(), ", ", min_v, ";"))); String::from("%rt0") }
                 else { ln(str_cat(("    add.u32 %rt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))); String::from("%rt0") };
-            ln(str_cat(("    setp.ge.u32 %pt0, ", ir.as_str(), ", ", span, ";")));
-            ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")));
+            when(not(in_bounds)) {
+                ln(str_cat(("    setp.ge.u32 %pt0, ", ir.as_str(), ", ", span, ";")));
+                ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")))
+            };
             ir
         };
         let mut tbl = Vec::filled(span, SNO);
         for_n(n) { j => tbl[(uniq[j].0 - min_v) as usize] = uniq[j].1 };
+        let mut has_hole = false;
         let mut bt = str_cat(("L_sw_tbl_", lid, ": .branchtargets "));
         for_n(span) { si =>
             when(si > 0) { bt.push_str(", ") };
-            if(tbl[si] != SNO) { push_parts(&mut bt, ("BB_", tbl[si])) } else { bt.push_str(def_lbl.as_str()) }
+            if(tbl[si] != SNO) { push_parts(&mut bt, ("BB_", tbl[si])) } else { bt.push_str(def_lbl.as_str()); has_hole = true }
         };
         bt.push(';');
         ln(bt);
         let uni = if(int_and(f.gpu_flags, GPU_FLAG_UNIFORM) != 0) { ".uni" } else { "" };
         ln(str_cat(("    brx.idx", uni, " ", idx_reg.as_str(), ", L_sw_tbl_", lid, ";")));
-        when(dsp.len > 0) {
+        when(dsp.len > 0 and { not(in_bounds) or { has_hole } }) {
             ln(str_cat((def_lbl.as_str(), ":")));
             emit_edge_moves(f, def_i, db, dsp);
             when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }

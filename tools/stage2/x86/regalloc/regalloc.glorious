@@ -96,6 +96,7 @@ fn for_each_op_use(f: &SFn, op: SOp, visit: fn(usize)) {
         SOp::Free(p) => visit(p),
         SOp::F64Sqrt(a) => visit(a),
         SOp::Bin(_, a, b) => visit(a); visit(b),
+        SOp::CheckedBin(_, a, b) => visit(a); visit(b),
         SOp::Cmp(_, a, b) => visit(a); visit(b),
         SOp::PtrAdd(a, b) => visit(a); visit(b),
         SOp::Store(a, b, _) => visit(a); visit(b),

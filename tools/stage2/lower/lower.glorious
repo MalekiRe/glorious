@@ -4,7 +4,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
-use crate::stage2::core::{Program, Span, Lay, Laid, empty, push_span};
+use crate::stage2::core::{Program, Span, Lay, Laid, empty, push_span, find_fields_niche};
 
 pub const NO: usize = 1000000000000;
 pub const ANY_NAME: usize = 4611686018427387905;
@@ -179,16 +179,45 @@ pub fn holds(t: &Types, c: &mut Cache, data: usize) -> Bool {
 }
 fn lays_of(p: &mut Program, t: &mut Types, c: &mut Cache, fs: Span) -> Vec<Laid> { map_n(fs.len) { k => let elem = t.lists[fs.start + k]; lay_of(p, t, c, elem) } }
 
-fn declared(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize) -> Laid {
+fn declared(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize, allow_niche: Bool) -> Laid {
     match(find_data(t, ty)) {
         None => simple(p, c, Lay::Held, 8, 8),
         Some(cs) =>
             if(cs.len == 1) { let (tag, fs) = t.ctors[cs.start]; fields_lay(p, c, tag, &lays_of(p, t, c, fs)) }
             else {
+                // Rust-style niche optimization: if there is 1 non-zero-sized payload variant and (cs.len - 1)
+                // zero-sized/unit variants (including `Option<T> = Result<T, ()>` where `None` is `Err(())`),
+                // and the payload contains a non-null pointer (`&T`, `&mut T`, `&str`, `fn(...)`) or tag-byte
+                // niche (`Bool`, `Ordering`, nested `Option<...>`), pack the payload at offset 0 with ZERO tag byte!
+                let all_lays: Vec<Vec<Laid>> = map_n(cs.len) { k => lays_of(p, t, c, t.ctors[cs.start + k].1) };
+                when(allow_niche and { cs.len >= 2 }) {
+                    let (mut n_pay, mut pay_ix) = (0usize, 0usize);
+                    for_n(cs.len) { k =>
+                        when(any_of(all_lays[k].len()) { j => all_lays[k][j].size > 0 }) { n_pay = n_pay + 1; pay_ix = k }
+                    };
+                    when(n_pay == 1) {
+                        let prev_f = p.lay_fields.len();
+                        let (pat, psz, pal) = place_fields(p, 0, &all_lays[pay_ix]);
+                        if(psz > 0 and { find_fields_niche(p, pat, cs.len - 1).is_some() }) {
+                            let mut each: Vec<(usize, Span)> = Vec::with_capacity(cs.len);
+                            for_n(cs.len) { k =>
+                                let tag = t.ctors[cs.start + k].0;
+                                if(k == pay_ix) { Vec::push(&mut each, (tag, pat)) }
+                                else {
+                                    let (uat, _, _) = place_fields(p, 1, &all_lays[k]);
+                                    Vec::push(&mut each, (tag, uat))
+                                }
+                            };
+                            return(simple(p, c, Lay::Tagged(push_span(&mut p.lay_ctors, &each)), align_up(psz, pal), pal), @declared)
+                        } else {
+                            Vec::truncate(&mut p.lay_fields, prev_f)
+                        }
+                    }
+                };
                 let (mut each, mut size, mut align) = (Vec::with_capacity(cs.len), 1, 1);
                 for_n(cs.len) { k =>
-                    let (tag, fs) = t.ctors[cs.start + k];
-                    let (at, sz, al) = place_fields(p, 1, &lays_of(p, t, c, fs));
+                    let tag = t.ctors[cs.start + k].0;
+                    let (at, sz, al) = place_fields(p, 1, &all_lays[k]);
                     when(sz > size) { size = sz }; when(al > align) { align = al }; Vec::push(&mut each, (tag, at))
                 };
                 simple(p, c, Lay::Tagged(push_span(&mut p.lay_ctors, &each)), align_up(size, align), align)
@@ -214,8 +243,8 @@ pub fn lay_of(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize) -> Laid 
                     else if(holds(t, c, ty)) {
                         let text_id = p.texts.len(); Vec::push(&mut p.texts, str_cat(("box#", ty)));
                         let b = Laid { lay: push_lay(p, Lay::Boxed(text_id)), size: 8, align: 8 }; HashMap::insert(&mut c.lays, ty, b);
-                        let inner = declared(p, t, c, ty); HashMap::insert(&mut c.boxes, text_id, inner); b
-                    } else { declared(p, t, c, ty) },
+                        let inner = declared(p, t, c, ty, false); HashMap::insert(&mut c.boxes, text_id, inner); b
+                    } else { declared(p, t, c, ty, true) },
                 Ty::Fn(_, _) => simple(p, c, Lay::Callable, 16, 8), Ty::Ref(_) => simple(p, c, Lay::Addr, 8, 8), Ty::Never => simple(p, c, Lay::Nothing, 0, 1)
             };
             HashMap::insert(&mut c.lays, ty, l); l

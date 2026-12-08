@@ -190,6 +190,7 @@ pub fn cqo(c: &mut CodeBuf) { b2(c, 72u8, 153u8) }
 pub fn cdq(c: &mut CodeBuf) { b1(c, 153u8) }
 pub fn idiv_r(c: &mut CodeBuf, w64: Bool, src: u8) { when(w64 or { src >= 8u8 }) { b1(c, rex(w64, 0u8, 0u8, src)) }; b2(c, 247u8, modrm(3u8, 7u8, src)) }
 pub fn udiv_r(c: &mut CodeBuf, w64: Bool, src: u8) { when(w64 or { src >= 8u8 }) { b1(c, rex(w64, 0u8, 0u8, src)) }; b2(c, 247u8, modrm(3u8, 6u8, src)) }
+pub fn umul_r(c: &mut CodeBuf, w64: Bool, src: u8) { when(w64 or { src >= 8u8 }) { b1(c, rex(w64, 0u8, 0u8, src)) }; b2(c, 247u8, modrm(3u8, 4u8, src)) }
 
 // `setcc r8; movzx r64, r8` (any GPR `0..15`) and `cmovcc r64, r64`
 pub fn setcc_r(c: &mut CodeBuf, cc: u8, dst: u8) {

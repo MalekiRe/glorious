@@ -53,7 +53,7 @@ impl Use<[0, *]> for StructHint {}
 
 pub enum SOp {
     Nop, Copy(usize), ConstInt(i64), ConstF32(u32), ConstF64(u64),
-    Bin(SBin, usize, usize), Cmp(SCmp, usize, usize), Cast(SCast, usize),
+    Bin(SBin, usize, usize), CheckedBin(usize, usize, usize), Cmp(SCmp, usize, usize), Cast(SCast, usize),
     Select(usize, usize, usize), Fma(usize, usize, usize),
     SlotLoad(usize), SlotStore(usize, usize),
     StackAddr(usize), PtrAdd(usize, usize), Load(usize, usize), Store(usize, usize, usize),
@@ -67,7 +67,7 @@ pub enum SOp {
 }
 impl Use<[0, *]> for SOp {}
 
-pub struct SInst { pub res: usize, pub ty: STy, pub op: SOp, pub dead: Bool, pub fast: Bool }
+pub struct SInst { pub res: usize, pub ty: STy, pub op: SOp, pub dead: Bool, pub fast: Bool, pub range_hi: usize }
 impl Use<[0, *]> for SInst {}
 
 pub enum STerm {
@@ -97,7 +97,8 @@ pub struct SFn {
     pub args: Vec<usize>, pub sw_cases: Vec<(i64, usize)>,
     pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize,
     pub max_threads: usize, pub min_blocks: usize, pub fast_math: Bool,
-    pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize
+    pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize,
+    pub mem_kind: usize, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>
 }
 
 pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
@@ -122,7 +123,8 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
         insts: Vec::new(), blocks: Vec::new(), args: Vec::new(), sw_cases: Vec::new(),
         slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0,
         max_threads: 0, min_blocks: 0, fast_math: false,
-        req_threads: 0, max_nreg: 0, gpu_flags: 0, ro_mask: 0, ptr_mask: 0
+        req_threads: 0, max_nreg: 0, gpu_flags: 0, ro_mask: 0, ptr_mask: 0,
+        mem_kind: 0, is_acyclic: false, is_unw_ret: false, param_attrs: Vec::new()
     }
 }
 
@@ -141,16 +143,21 @@ pub fn sfn_push_args(f: &mut SFn, xs: &Vec<usize>) -> Span {
 }
 pub fn sfn_emit(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: 0 });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_fast(f: &mut SFn, bb: usize, ty: STy, op: SOp) -> usize {
     let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: true });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: true, range_hi: 0 });
+    Vec::push(&mut f.blocks[bb].insts, idx); res
+}
+pub fn sfn_emit_ranged(f: &mut SFn, bb: usize, ty: STy, op: SOp, range_hi: usize) -> usize {
+    let res = if(ty is STy::Void) { SNO } else { sfn_val(f, ty) };
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: res, ty: ty, op: op, dead: false, fast: false, range_hi: range_hi });
     Vec::push(&mut f.blocks[bb].insts, idx); res
 }
 pub fn sfn_emit_void(f: &mut SFn, bb: usize, op: SOp) -> usize {
-    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false });
+    let idx = f.insts.len(); Vec::push(&mut f.insts, SInst { res: SNO, ty: STy::Void, op: op, dead: false, fast: false, range_hi: 0 });
     Vec::push(&mut f.blocks[bb].insts, idx); idx
 }
 pub fn sfn_slot(f: &mut SFn, ty: STy) -> usize { let id = f.slots.len(); Vec::push(&mut f.slots, SSlot { ty: ty, init_zero: true }); id }
@@ -253,6 +260,7 @@ pub fn format_ssa(sp: &SProg) -> String {
                         SOp::ConstF32(b) => push_parts(&mut out, ("const.f32 ", b as i64)),
                         SOp::ConstF64(b) => push_parts(&mut out, ("const.f64 ", i64_bits(b))),
                         SOp::Bin(op, a, b) => push_parts(&mut out, (bin_name(op), " v", a, ", v", b)),
+                        SOp::CheckedBin(k, a, b) => push_parts(&mut out, ("checked.", k, " v", a, ", v", b)),
                         SOp::Cmp(op, a, b) => push_parts(&mut out, ("cmp.", cmp_name(op), " v", a, ", v", b)),
                         SOp::Cast(op, a) => push_parts(&mut out, (cast_name(op), " v", a)),
                         SOp::Select(c, t, fv) => push_parts(&mut out, ("select v", c, ", v", t, ", v", fv)),
