@@ -32,24 +32,58 @@ use crate::stage2::wgsl::{emit_wgsl_module};
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings }
 
-// Extract link library attributes declared in loaded sources (AST-based).
-pub fn links_of(p: &Source) -> Vec<String> {
+fn used_externs_of(prog: &Program) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for_n(prog.tms.len()) { ti =>
+        match(prog.tms[ti]) {
+            Tm::Host(2, as_, _) =>
+                let mut sym = String::new();
+                let mut done = false;
+                let mut k = 0;
+                while({ not(done) and { k < as_.len } }) {
+                    match(prog.atoms[as_.start + k]) {
+                        Atom::Int(v) =>
+                            if(v <= 0i128 or { v > 127i128 }) { done = true }
+                            else { sym.push(char(v as i64) else { '?' }) },
+                        _ => done = true
+                    };
+                    k = k + 1
+                };
+                when(not(sym.is_empty()) and { not(out.contains(&sym)) }) { Vec::push(&mut out, sym) },
+            _ => ()
+        }
+    };
+    out
+}
+
+// Extract link library attributes declared in loaded sources whose externs are reachable.
+pub fn links_of(p: &Source, used_externs: &Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for_n(p.files.len()) { f =>
         let src = &p.files[f];
         let t = &src.tree;
-        for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::Attr) {
-            let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
-            each_own_tok(t, n) { i =>
-                let s = Tree::token_text(t, i);
-                if(s == "link") { is_link = true }
-                else if(is_link and { s == "name" }) { saw_name = true }
-                else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
-                    lib = String::from("-l") + s.slice(1, s.len() - 1)
-                }
-            };
-            when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
-        } }
+        let (mut has_ext, mut any_used) = (false, false);
+        for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::ExternFn) {
+            has_ext = true;
+            when(not(any_used)) {
+                let name = String::from(Tree::name_text(t, n));
+                when(used_externs.contains(&name)) { any_used = true }
+            }
+        } };
+        when(any_used or { not(src.library) and { not(has_ext) } }) {
+            for_n(t.nodes.len()) { n => when(t.nodes[n].kind == Kind::Attr) {
+                let (mut is_link, mut saw_name, mut lib) = (false, false, String::new());
+                each_own_tok(t, n) { i =>
+                    let s = Tree::token_text(t, i);
+                    if(s == "link") { is_link = true }
+                    else if(is_link and { s == "name" }) { saw_name = true }
+                    else when(saw_name and { lib.is_empty() } and { t.tokens[i].kind == TokenKind::Text } and { s.len() >= 2 }) {
+                        lib = String::from("-l") + s.slice(1, s.len() - 1)
+                    }
+                };
+                when(not(lib.is_empty()) and { not(out.contains(&lib)) }) { Vec::push(&mut out, lib) }
+            } }
+        }
     };
     out
 }
@@ -160,7 +194,6 @@ fn lower_front_result(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
             let (mut p, mut cx, t1) = (p, cx, monotonic());
-            let links = links_of(&p);
             let mut source_files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
             for_n(p.files.len()) { fi =>
                 let fp = &p.files[fi].path;
@@ -174,6 +207,8 @@ fn lower_front_result(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm
             else {
                 let mut prog = replace(&mut d.program, new_program());
                 let ctors = replace(&mut d.ctors, Vec::new());
+                let used_ext = used_externs_of(&prog);
+                let links = links_of(&p, &used_ext);
                 match(embed_gpu_artifacts(&mut prog, &ctors, sm)) {
                     Err(e) => Err((1i32, e)),
                     Ok(_) =>
