@@ -1245,12 +1245,6 @@ pub fn consume_plan(p: &Program, r: &Release, fi: usize, c: Clause, np: usize, n
 // ---------------------------------------------------------------- shared backend helpers
 
 pub fn pow2u(n: usize) -> u128 { let mut m = 1u128; for_n(n) { _ => m = m * 2u128 }; m }
-pub fn join_strs(xs: &Vec<String>, n: usize, sep: &str) -> String {
-    let mut total = if(n > 1) { (n - 1) * sep.len() } else { 0 };
-    for_n(n) { k => total = total + xs[k].len() };
-    let mut o = String::with_capacity(total);
-    for_n(n) { k => when(k > 0) { o.push_str(sep) }; o.push_str(xs[k].as_str()) }; o
-}
 pub fn max1(n: usize) -> usize { if(n > 1) { n } else { 1 } }
 pub fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
 pub fn abs_i128(x: i128) -> i128 { if(x < 0i128) { 0i128 - x } else { x } }

@@ -21,7 +21,7 @@ use crate::stage2::ssa::ir::{
 
 // ---------------------------------------------------------------- Idiomatic Operand & CFG Helpers
 
-fn for_op_vals(f: &SFn, op: SOp, visit: fn(usize)) {
+pub fn for_op_vals(f: &SFn, op: SOp, visit: fn(usize)) {
     match(op) {
         SOp::Copy(a) => visit(a), SOp::Cast(_, a) => visit(a), SOp::SlotStore(_, a) => visit(a),
         SOp::Load(a, _) => visit(a), SOp::Free(a) => visit(a), SOp::F64Sqrt(a) => visit(a),
@@ -43,7 +43,7 @@ fn for_op_vals(f: &SFn, op: SOp, visit: fn(usize)) {
     }
 }
 
-fn for_term_vals(f: &SFn, t: STerm, visit: fn(usize)) {
+pub fn for_term_vals(f: &SFn, t: STerm, visit: fn(usize)) {
     match(t) {
         STerm::Ret(v) => when(v != SNO) { visit(v) },
         STerm::Br(_, sp) => for_n(sp.len) { i => visit(f.args[sp.start + i]) },
@@ -56,7 +56,7 @@ fn for_term_vals(f: &SFn, t: STerm, visit: fn(usize)) {
     }
 }
 
-fn term_succs(f: &SFn, t: STerm, out: &mut Vec<usize>) {
+pub fn term_succs(f: &SFn, t: STerm, out: &mut Vec<usize>) {
     match(t) {
         STerm::Br(b, _) => Vec::push(out, b),
         STerm::CondBr(_, tb, _, fb, _) => Vec::push(out, tb); when(fb != tb) { Vec::push(out, fb) },
@@ -74,7 +74,7 @@ fn build_def_i(f: &SFn) -> Vec<usize> {
     def_i
 }
 
-fn compute_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
+pub fn compute_rpo(f: &SFn) -> (Vec<usize>, Vec<Bool>) {
     let nb = f.blocks.len();
     when(nb == 0) { return((Vec::new(), Vec::new()), @compute_rpo) };
     when(nb == 1) { return((Vec::from_array([0usize]), Vec::from_array([true])), @compute_rpo) };

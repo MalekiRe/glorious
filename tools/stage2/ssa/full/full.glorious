@@ -364,69 +364,54 @@ fn tls_inc_scopes(cx: &mut FullCtx, fc: &mut FnCtx) -> usize {
     st_i64(fc, p, nxt); nxt
 }
 
-fn emit_wrong_if(cx: &mut FullCtx, fc: &mut FnCtx, cond: usize) {
-    let c1 = coerce(fc, cond, STy::I1, false);
+fn ensure_wrong_bb(cx: &mut FullCtx, fc: &mut FnCtx) -> usize {
     when(fc.wrong_bb == SNO) {
-        let wb = sfn_block(&mut fc.f);
-        let sv = fc.cur_bb;
-        fc.cur_bb = wb;
-        call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
-        fc.f.blocks[wb].term = STerm::Unreachable;
-        fc.cur_bb = sv;
-        fc.wrong_bb = wb
+        let (wb, sv) = (sfn_block(&mut fc.f), fc.cur_bb);
+        fc.cur_bb = wb; call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
+        fc.f.blocks[wb].term = STerm::Unreachable; fc.cur_bb = sv; fc.wrong_bb = wb
     };
-    let ok_bb = sfn_block(&mut fc.f);
-    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, fc.wrong_bb, empty(), ok_bb, empty());
-    fc.cur_bb = ok_bb
+    fc.wrong_bb
 }
-
-fn emit_unwind_jump(fc: &mut FnCtx) {
+fn emit_wrong_if(cx: &mut FullCtx, fc: &mut FnCtx, cond: usize) {
+    let (c1, wb, ok_bb) = (coerce(fc, cond, STy::I1, false), ensure_wrong_bb(cx, fc), sfn_block(&mut fc.f));
+    b_cbr(fc, c1, wb, ok_bb); fc.cur_bb = ok_bb
+}
+fn ensure_unwind_bb(fc: &mut FnCtx) -> usize {
     when(fc.unwind_bb == SNO) {
-        if(fc.self_direct) {
-            fc.f.blocks[fc.cur_bb].term = STerm::Unreachable;
-            fc.dead_bb = true;
-            return((), @emit_unwind_jump)
-        };
         let ubb = sfn_block(&mut fc.f);
-        let one = sfn_emit(&mut fc.f, ubb, STy::I32, SOp::ConstInt(1i64));
-        fc.f.blocks[ubb].term = STerm::Ret(one);
+        if(fc.self_direct) { fc.f.blocks[ubb].term = STerm::Unreachable }
+        else { let one = sfn_emit(&mut fc.f, ubb, STy::I32, SOp::ConstInt(1i64)); fc.f.blocks[ubb].term = STerm::Ret(one) };
         fc.unwind_bb = ubb
     };
-    fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.unwind_bb, empty());
+    fc.unwind_bb
+}
+fn emit_unwind_jump(fc: &mut FnCtx) {
+    if(fc.unwind_bb == SNO and { fc.self_direct }) { fc.f.blocks[fc.cur_bb].term = STerm::Unreachable }
+    else { let ubb = ensure_unwind_bb(fc); b_br(fc, ubb) };
     fc.dead_bb = true
 }
 fn check_unwind_cond(fc: &mut FnCtx, cond: usize) {
-    when(cond == SNO) { return((), @check_unwind_cond) };
-    let c1 = coerce(fc, cond, STy::I1, false);
-    when(fc.unwind_bb == SNO) {
-        let ubb = sfn_block(&mut fc.f);
-        if(fc.self_direct) {
-            fc.f.blocks[ubb].term = STerm::Unreachable
-        } else {
-            let one = sfn_emit(&mut fc.f, ubb, STy::I32, SOp::ConstInt(1i64));
-            fc.f.blocks[ubb].term = STerm::Ret(one)
-        };
-        fc.unwind_bb = ubb
-    };
-    let ok_bb = sfn_block(&mut fc.f);
-    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, fc.unwind_bb, empty(), ok_bb, empty());
-    fc.cur_bb = ok_bb
+    when(cond != SNO) {
+        let (c1, ubb, ok_bb) = (coerce(fc, cond, STy::I1, false), ensure_unwind_bb(fc), sfn_block(&mut fc.f));
+        b_cbr(fc, c1, ubb, ok_bb); fc.cur_bb = ok_bb
+    }
 }
 fn emit_ret_ok(fc: &mut FnCtx) {
-    if(fc.ret_bb != SNO) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.ret_bb, empty()) }
+    if(fc.ret_bb != SNO) { b_br(fc, fc.ret_bb) }
     else if(fc.self_direct) {
-        match(fc.self_ret_sty) {
-            Some(st) =>
-                let rv = sfn_emit(&mut fc.f, fc.cur_bb, st, SOp::Load(fc.out_p, sty_bytes(st)));
-                fc.f.blocks[fc.cur_bb].term = STerm::Ret(rv),
-            None => fc.f.blocks[fc.cur_bb].term = STerm::Ret(SNO)
-        }
-    } else { let z = k_i32(fc, 0i64); fc.f.blocks[fc.cur_bb].term = STerm::Ret(z) };
+        match(fc.self_ret_sty) { Some(st) => let rv = e_op(fc, st, SOp::Load(fc.out_p, sty_bytes(st))); b_ret(fc, rv), None => b_ret(fc, SNO) }
+    } else { let z = k_i32(fc, 0i64); b_ret(fc, z) };
     fc.dead_bb = true
 }
-fn check_unwind_tail(fc: &mut FnCtx, st: usize, is_tail: Bool) {
-    check_unwind_cond(fc, st);
-    when(is_tail) { emit_ret_ok(fc) }
+fn check_unwind_tail(fc: &mut FnCtx, st: usize, is_tail: Bool) { check_unwind_cond(fc, st); when(is_tail) { emit_ret_ok(fc) } }
+fn release_env_if(cx: &mut FullCtx, fc: &mut FnCtx, cond: usize, env: usize) {
+    let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    b_cbr(fc, cond, rb, db); fc.cur_bb = rb;
+    let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
+    b_br(fc, db); fc.cur_bb = db
+}
+fn fail_if(fc: &mut FnCtx, bad: usize, fail_bb: usize) {
+    let ok_bb = sfn_block(&mut fc.f); b_cbr(fc, bad, fail_bb, ok_bb); fc.cur_bb = ok_bb
 }
 
 // ---------------------------------------------------------------- Direct scalar/pair ABI classification
@@ -688,32 +673,37 @@ fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usiz
     }
 }
 
+fn load_boxed_tag(fc: &mut FnCtx, q: usize, cs: Span, z: usize, ty: STy) -> usize {
+    if(z == NO) { coerce(fc, ld_u8_ranged(fc, q, cs.len), ty, false) }
+    else {
+        let is_null = b_cmp(fc, SCmp::Eq, q, k_ptr0(fc));
+        if(cs.len == 2) { b_sel(fc, ty, is_null, k_int(fc, ty, z as i64), k_int(fc, ty, (1 - z) as i64)) }
+        else {
+            let (null_bb, non_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            let jv = sfn_block_param(&mut fc.f, join_bb, ty);
+            b_cbr(fc, is_null, null_bb, non_bb);
+            fc.cur_bb = null_bb; b_br_args(fc, join_bb, &Vec::from_array([k_int(fc, ty, z as i64)]));
+            fc.cur_bb = non_bb; b_br_args(fc, join_bb, &Vec::from_array([coerce(fc, ld_u8_ranged(fc, q, cs.len), ty, false)]));
+            fc.cur_bb = join_bb; jv
+        }
+    }
+}
+
 fn load_tagged_ctor_idx(fc: &mut FnCtx, p: &Program, q: usize, cs: Span) -> usize {
     match(niche_of_tagged(p, cs)) {
         Niche::NoNiche => ld_u8_ranged(fc, q, cs.len),
         Niche::NullPtr(pay_ix, null_ix, boff) =>
-            let pq = ptr_off(fc, q, boff);
-            let pv = ld_ptr(fc, pq);
-            let np = k_ptr0(fc);
-            let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, pv, np));
-            let (kn, kp) = (k_int(fc, STy::I8, null_ix as i64), k_int(fc, STy::I8, pay_ix as i64));
-            sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Select(is_null, kn, kp)),
+            let is_null = b_cmp(fc, SCmp::Eq, ld_ptr(fc, ptr_off(fc, q, boff)), k_ptr0(fc));
+            b_sel(fc, STy::I8, is_null, k_int(fc, STy::I8, null_ix as i64), k_int(fc, STy::I8, pay_ix as i64)),
         Niche::TagByte(pay_ix, boff, btag) =>
-            let rhi = btag + cs.len - 1;
-            let pq = ptr_off(fc, q, boff);
-            let b = ld_u8_ranged(fc, pq, if(rhi < 256) { rhi } else { 0 });
-            let kb = k_int(fc, STy::I8, btag as i64);
-            let is_pay = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::ULt, b, kb));
-            let kp = k_int(fc, STy::I8, pay_ix as i64);
-            if(cs.len == 2) {
-                let ku = k_int(fc, STy::I8, (1 - pay_ix) as i64);
-                sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Select(is_pay, kp, ku))
-            } else {
-                let u = sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Bin(SBin::Sub, b, kb));
-                let ge = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, u, kp));
-                let adj = coerce(fc, ge, STy::I8, false);
-                let u2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Bin(SBin::Add, u, adj));
-                sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Select(is_pay, kp, u2))
+            let (rhi, kb, kp) = (btag + cs.len - 1, k_int(fc, STy::I8, btag as i64), k_int(fc, STy::I8, pay_ix as i64));
+            let b = ld_u8_ranged(fc, ptr_off(fc, q, boff), if(rhi < 256) { rhi } else { 0 });
+            let is_pay = b_cmp(fc, SCmp::ULt, b, kb);
+            if(cs.len == 2) { b_sel(fc, STy::I8, is_pay, kp, k_int(fc, STy::I8, (1 - pay_ix) as i64)) }
+            else {
+                let u = b_bin(fc, STy::I8, SBin::Sub, b, kb);
+                let adj = coerce(fc, b_cmp(fc, SCmp::UGe, u, kp), STy::I8, false);
+                b_sel(fc, STy::I8, is_pay, kp, b_bin(fc, STy::I8, SBin::Add, u, adj))
             }
     }
 }
@@ -725,43 +715,13 @@ fn tag_at(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, q0: usize, l0: usize, p
     match(p.lays[l]) {
         Lay::Fields(tag, _) => k_i64(fc, tag as i64),
         Lay::Tagged(cs) =>
-            let tag_ix = if(z != NO) {
-                let np = k_ptr0(fc);
-                let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, q, np));
-                if(cs.len == 2) {
-                    let (kz, ko) = (k_i64(fc, z as i64), k_i64(fc, (1 - z) as i64));
-                    sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Select(is_null, kz, ko))
-                } else {
-                    let (null_bb, non_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-                    let jv = sfn_block_param(&mut fc.f, join_bb, STy::I64);
-                    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_null, null_bb, empty(), non_bb, empty());
-                    fc.cur_bb = null_bb;
-                    let kz = k_i64(fc, z as i64); let spz = sfn_push_args(&mut fc.f, &Vec::from_array([kz]));
-                    fc.f.blocks[null_bb].term = STerm::Br(join_bb, spz);
-                    fc.cur_bb = non_bb;
-                    let b = coerce(fc, ld_u8_ranged(fc, q, cs.len), STy::I64, false); let spb = sfn_push_args(&mut fc.f, &Vec::from_array([b]));
-                    fc.f.blocks[non_bb].term = STerm::Br(join_bb, spb);
-                    fc.cur_bb = join_bb; jv
-                }
-            } else { coerce(fc, load_tagged_ctor_idx(fc, p, q, cs), STy::I64, false) };
-            // Map tag_ix -> ctor tag via Switch
-            let (def_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+            let tag_ix = if(z != NO) { load_boxed_tag(fc, q, cs, z, STy::I64) } else { coerce(fc, load_tagged_ctor_idx(fc, p, q, cs), STy::I64, false) };
+            let (def_bb, join_bb, sw_start) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), fc.f.sw_cases.len());
             let res_v = sfn_block_param(&mut fc.f, join_bb, STy::I64);
-            let sw_start = fc.f.sw_cases.len();
-            let case_bbs = map_n(cs.len) { k =>
-                let cbb = sfn_block(&mut fc.f);
-                Vec::push(&mut fc.f.sw_cases, (k as i64, cbb)); cbb
-            };
+            let case_bbs = map_n(cs.len) { k => let cbb = sfn_block(&mut fc.f); Vec::push(&mut fc.f.sw_cases, (k as i64, cbb)); cbb };
             fc.f.blocks[fc.cur_bb].term = STerm::Switch(tag_ix, def_bb, empty(), Span { start: sw_start, len: cs.len });
-            for_n(cs.len) { k =>
-                fc.cur_bb = case_bbs[k];
-                let tv = k_i64(fc, p.lay_ctors[cs.start + k].0 as i64);
-                let sp = sfn_push_args(&mut fc.f, &Vec::from_array([tv]));
-                fc.f.blocks[case_bbs[k]].term = STerm::Br(join_bb, sp)
-            };
-            fc.cur_bb = def_bb;
-            call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
-            fc.f.blocks[def_bb].term = STerm::Unreachable;
+            for_n(cs.len) { k => fc.cur_bb = case_bbs[k]; b_br_args(fc, join_bb, &Vec::from_array([k_i64(fc, p.lay_ctors[cs.start + k].0 as i64)])) };
+            fc.cur_bb = def_bb; call_ext_v(cx, fc, "glo3_wrong", &Vec::new()); fc.f.blocks[def_bb].term = STerm::Unreachable;
             fc.cur_bb = join_bb; res_v,
         _ => fail_full(String::from("ssa::full: tag of non-tagged layout"))
     }
@@ -771,78 +731,38 @@ fn emit_pat_tests(cx: &FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fail_b
     when(fc.dead_bb) { return((), @emit_pat_tests) };
     match(p.pats[q]) {
         Pat::Int(n) =>
-            let (sl, lv) = (f_slot(fr, v), f_lay(fr, v));
-            let (qq, l) = follow(cx, fc, p, sl, lv.lay, path, 0);
+            let (qq, l) = follow(cx, fc, p, f_slot(fr, v), f_lay(fr, v).lay, path, 0);
             let (nb, sg) = match(lay_int(p, l)) { Some((nb0, b)) => (nb0, b), None => (8, true) };
             let ne = if(nb == 16) {
-                let (lo_c, hi_c) = i128_split(n);
-                let q8 = ptr_off(fc, qq, 8);
-                let (xlo, xhi) = (ld_i64(fc, qq), ld_i64(fc, q8));
-                let (klo, khi) = (k_i64(fc, lo_c), k_i64(fc, hi_c));
-                let n1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, xlo, klo));
-                let n2 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, xhi, khi));
-                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::Or, n1, n2))
-            } else {
-                let x = load_int(fc, p, qq, l, nb * 8, sg);
-                let kv = k_int(fc, int_sty_b(nb), i128_to_i64_bits(n));
-                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, x, kv))
-            };
-            let ok_bb = sfn_block(&mut fc.f);
-            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(ne, fail_bb, empty(), ok_bb, empty());
-            fc.cur_bb = ok_bb,
+                let ((lo_c, hi_c), xlo, xhi) = (i128_split(n), ld_i64(fc, qq), ld_i64_off(fc, qq, 8));
+                b1(fc, SBin::Or, b_cmp(fc, SCmp::Ne, xlo, k_i64(fc, lo_c)), b_cmp(fc, SCmp::Ne, xhi, k_i64(fc, hi_c)))
+            } else { b_cmp(fc, SCmp::Ne, load_int(fc, p, qq, l, nb * 8, sg), k_int(fc, int_sty_b(nb), i128_to_i64_bits(n))) };
+            fail_if(fc, ne, fail_bb),
         Pat::Ctor(tag, ps) =>
             when(not(skip_top)) {
-                let (sl, lv) = (f_slot(fr, v), f_lay(fr, v));
-                let (q0, l0) = follow(cx, fc, p, sl, lv.lay, path, 0);
+                let (q0, l0) = follow(cx, fc, p, f_slot(fr, v), f_lay(fr, v).lay, path, 0);
                 let (qq, l, boxed) = match(p.lays[l0]) { Lay::Boxed(k) => (ld_ptr(fc, q0), box_laid(cx, p, k).lay, true), _ => (q0, l0, false) };
                 let z = if(boxed) { null_ctor(p, l) } else { NO };
                 match(p.lays[l]) {
-                    Lay::Fields(t, _) => when(t != tag) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fail_bb, empty()); fc.dead_bb = true },
+                    Lay::Fields(t, _) => when(t != tag) { b_br(fc, fail_bb); fc.dead_bb = true },
                     Lay::Tagged(cs) =>
                         let found = find_ctor_ix(p, cs, tag);
-                        if(found == NO) { fc.f.blocks[fc.cur_bb].term = STerm::Br(fail_bb, empty()); fc.dead_bb = true }
+                        if(found == NO) { b_br(fc, fail_bb); fc.dead_bb = true }
                         else if(z != NO and { found == z or { cs.len == 2 } }) {
-                            let np = k_ptr0(fc);
-                            let bad = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(found == z) { SCmp::Ne } else { SCmp::Eq }, qq, np));
-                            let ok_bb = sfn_block(&mut fc.f);
-                            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(bad, fail_bb, empty(), ok_bb, empty());
-                            fc.cur_bb = ok_bb
+                            fail_if(fc, b_cmp(fc, if(found == z) { SCmp::Ne } else { SCmp::Eq }, qq, k_ptr0(fc)), fail_bb)
                         } else {
-                            when(z != NO) {
-                                let np = k_ptr0(fc);
-                                let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, qq, np));
-                                let ok0 = sfn_block(&mut fc.f);
-                                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_null, fail_bb, empty(), ok0, empty());
-                                fc.cur_bb = ok0
-                            };
-                            let bad = if(z != NO) {
-                                let b = ld_u8_ranged(fc, qq, cs.len); let kf = k_int(fc, STy::I8, found as i64);
-                                sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, b, kf))
-                            } else {
-                                match(niche_of_tagged(p, cs)) {
-                                    Niche::NullPtr(pay_ix, _, boff) =>
-                                        let pq = ptr_off(fc, qq, boff);
-                                        let pv = ld_ptr(fc, pq); let np = k_ptr0(fc);
-                                        sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(if(found == pay_ix) { SCmp::Eq } else { SCmp::Ne }, pv, np)),
-                                    Niche::TagByte(pay_ix, boff, btag) =>
-                                        let rhi = btag + cs.len - 1;
-                                        let pq = ptr_off(fc, qq, boff);
-                                        let b = ld_u8_ranged(fc, pq, if(rhi < 256) { rhi } else { 0 });
-                                        if(found == pay_ix) {
-                                            let kb = k_int(fc, STy::I8, btag as i64);
-                                            sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::UGe, b, kb))
-                                        } else {
-                                            let kc = k_int(fc, STy::I8, niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found) as i64);
-                                            sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, b, kc))
-                                        },
-                                    Niche::NoNiche =>
-                                        let b = ld_u8_ranged(fc, qq, cs.len); let kf = k_int(fc, STy::I8, found as i64);
-                                        sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, b, kf))
-                                }
-                            };
-                            let ok_bb = sfn_block(&mut fc.f);
-                            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(bad, fail_bb, empty(), ok_bb, empty());
-                            fc.cur_bb = ok_bb
+                            when(z != NO) { fail_if(fc, b_cmp(fc, SCmp::Eq, qq, k_ptr0(fc)), fail_bb) };
+                            let bad = if(z != NO) { b_cmp(fc, SCmp::Ne, ld_u8_ranged(fc, qq, cs.len), k_int(fc, STy::I8, found as i64)) }
+                            else { match(niche_of_tagged(p, cs)) {
+                                Niche::NullPtr(pay_ix, _, boff) => b_cmp(fc, if(found == pay_ix) { SCmp::Eq } else { SCmp::Ne }, ld_ptr(fc, ptr_off(fc, qq, boff)), k_ptr0(fc)),
+                                Niche::TagByte(pay_ix, boff, btag) =>
+                                    let rhi = btag + cs.len - 1;
+                                    let b = ld_u8_ranged(fc, ptr_off(fc, qq, boff), if(rhi < 256) { rhi } else { 0 });
+                                    if(found == pay_ix) { b_cmp(fc, SCmp::UGe, b, k_int(fc, STy::I8, btag as i64)) }
+                                    else { b_cmp(fc, SCmp::Ne, b, k_int(fc, STy::I8, niche_unit_code(Niche::TagByte(pay_ix, boff, btag), found) as i64)) },
+                                Niche::NoNiche => b_cmp(fc, SCmp::Ne, ld_u8_ranged(fc, qq, cs.len), k_int(fc, STy::I8, found as i64))
+                            } };
+                            fail_if(fc, bad, fail_bb)
                         },
                     _ => fail_full(String::from("ssa::full: ctor pat on non-aggregate"))
                 }
@@ -1858,42 +1778,26 @@ fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, f
 }
 
 fn emit_release_env(cx: &mut FullCtx, fc: &mut FnCtx, env: usize, fibers: Bool, code_opt: Option<usize>) {
-    let ei = coerce(fc, env, STy::I64, false);
-    let k8 = k_i64(fc, 8i64);
-    let bit = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ei, k8));
-    let z0 = k_i64(fc, 0i64);
-    let is_heap = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Ne, bit, z0));
+    let is_heap = b_cmp(fc, SCmp::Ne, b64(fc, SBin::And, coerce(fc, env, STy::I64, false), k_i64(fc, 8i64)), k_i64(fc, 0i64));
     let (then_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_heap, then_bb, empty(), done_bb, empty());
-    fc.cur_bb = then_bb;
+    b_cbr(fc, is_heap, then_bb, done_bb); fc.cur_bb = then_bb;
     match(code_opt) {
         None =>
-            if(fibers) {
-                let gu = call_ext(cx, fc, "glo3_give_up", STy::I8, &Vec::from_array([env]));
-                check_unwind_cond(fc, gu)
-            } else {
-                let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env])); ()
-            },
+            if(fibers) { let gu = call_ext(cx, fc, "glo3_give_up", STy::I8, &Vec::from_array([env])); check_unwind_cond(fc, gu) }
+            else { let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env])); () },
         Some(code) =>
             let rsid = ensure_release_stub(cx);
             if(fibers) {
-                let pm8 = ptr_add_v(fc, env, k_i64(fc, -8i64));
-                let rw = ld_i64(fc, pm8); let one = k_i64(fc, 1i64);
-                let is_fib = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, rw, one));
+                let rw = ld_i64(fc, ptr_add_v(fc, env, k_i64(fc, -8i64)));
                 let (fib_bb, rel_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-                fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_fib, fib_bb, empty(), rel_bb, empty());
+                b_cbr(fc, b_cmp(fc, SCmp::Eq, rw, k_i64(fc, 1i64)), fib_bb, rel_bb);
                 fc.cur_bb = fib_bb;
                 let cc = call_ext(cx, fc, "glo3_cancel_callable", STy::I8, &Vec::from_array([env]));
-                check_unwind_cond(fc, cc);
-                fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
-                fc.cur_bb = rel_bb;
-                let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); ()
-            } else {
-                let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); ()
-            }
+                check_unwind_cond(fc, cc); b_br(fc, done_bb);
+                fc.cur_bb = rel_bb; let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); ()
+            } else { let _ = call_sfn(fc, rsid, STy::Void, &Vec::from_array([code, env])); () }
     };
-    fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty());
-    fc.cur_bb = done_bb
+    b_br(fc, done_bb); fc.cur_bb = done_bb
 }
 
 fn fill_fields(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, base: usize, fields: &Vec<(usize, Laid)>, vals: &Vec<Atom>) / {FullErr} {
@@ -1993,39 +1897,26 @@ fn emit_guard(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &
     Vec::push(&mut fc.statics, StaticFrame::Barrier);
     let (st, us) = (emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), dst, ""), alloc_buf(fc, 1, 1));
     let _ = Vec::pop(&mut fc.statics);
-    when(st == SNO) {
-        let cst2 = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, "");
-        check_unwind_tail(fc, cst2, is_tail);
-        return((), @emit_guard)
-    };
-    let st1 = coerce(fc, st, STy::I1, false);
-    let (unw_bb, ok_bb, done_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(st1, unw_bb, empty(), ok_bb, empty());
-    // Unwind path: if (!glo3_abandoning()) { sv = glo3_save(); if (cl()) discard(sv) else restore(sv); } unwind!
+    when(st == SNO) { let cst2 = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, ""); check_unwind_tail(fc, cst2, is_tail); return((), @emit_guard) };
+    let (unw_bb, ok_bb, done_bb, run_cl_bb, do_unw_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+    b_cbr(fc, coerce(fc, st, STy::I1, false), unw_bb, ok_bb);
     fc.cur_bb = unw_bb;
-    let ab = tls_ld_i64(cx, fc, 48); let z0 = k_i64(fc, 0i64);
-    let not_ab = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, ab, z0));
-    let (run_cl_bb, do_unw_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(not_ab, run_cl_bb, empty(), do_unw_bb, empty());
+    b_cbr(fc, b_cmp(fc, SCmp::Eq, tls_ld_i64(cx, fc, 48), k_i64(fc, 0i64)), run_cl_bb, do_unw_bb);
     fc.cur_bb = run_cl_bb;
     let sv = call_ext(cx, fc, "glo3_save", STy::Ptr, &Vec::new());
     let cst = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, "");
-    if(cst == SNO) {
-        call_ext_v(cx, fc, "glo3_restore", &Vec::from_array([sv]));
-        fc.f.blocks[fc.cur_bb].term = STerm::Br(do_unw_bb, empty())
-    } else {
-        let cst1 = coerce(fc, cst, STy::I1, false);
+    if(cst == SNO) { call_ext_v(cx, fc, "glo3_restore", &Vec::from_array([sv])); b_br(fc, do_unw_bb) }
+    else {
         let (disc_bb, rest_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(cst1, disc_bb, empty(), rest_bb, empty());
-        fc.cur_bb = disc_bb; call_ext_v(cx, fc, "glo3_discard", &Vec::from_array([sv])); fc.f.blocks[fc.cur_bb].term = STerm::Br(do_unw_bb, empty());
-        fc.cur_bb = rest_bb; call_ext_v(cx, fc, "glo3_restore", &Vec::from_array([sv])); fc.f.blocks[fc.cur_bb].term = STerm::Br(do_unw_bb, empty())
+        b_cbr(fc, coerce(fc, cst, STy::I1, false), disc_bb, rest_bb);
+        fc.cur_bb = disc_bb; call_ext_v(cx, fc, "glo3_discard", &Vec::from_array([sv])); b_br(fc, do_unw_bb);
+        fc.cur_bb = rest_bb; call_ext_v(cx, fc, "glo3_restore", &Vec::from_array([sv])); b_br(fc, do_unw_bb)
     };
     fc.cur_bb = do_unw_bb; emit_unwind_jump(fc);
-    // Normal path: run cleanup
     fc.cur_bb = ok_bb; fc.dead_bb = false;
     let cst2 = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, "");
     check_unwind_tail(fc, cst2, is_tail);
-    when(not(fc.dead_bb)) { fc.f.blocks[fc.cur_bb].term = STerm::Br(done_bb, empty()); fc.cur_bb = done_bb }
+    when(not(fc.dead_bb)) { b_br(fc, done_bb); fc.cur_bb = done_bb }
 }
 
 fn lbl_ok_v(x: usize, vi: usize, lc: &HashMap<usize, (usize, usize)>) -> Bool { x != vi and { not(HashMap::contains_key(lc, &x)) } }
@@ -2216,14 +2107,12 @@ fn emit_fiber_handle(
 
     // 4. Populate driver body `g_driveK` using a temporary FnCtx!
     let mut dfc = wrap_helper_fc(replace(&mut cx.sp.fns[d_idx], new_sfn(0, NO, String::new(), STy::I32)), 0, df_f, df_out);
-    let dd_p = ptr_off(&mut dfc, df_f, 40); let dd = ld_ptr(&mut dfc, dd_p);
-    let cp0_p = ptr_off(&mut dfc, dd, 16); let cp0 = ld_ptr(&mut dfc, cp0_p);
+    let dd = ld_p_off(&mut dfc, df_f, 40);
+    let cp0 = ld_p_off(&mut dfc, dd, 16);
     let cp = if(caps.len() > 0) { let b = alloc_buf(&mut dfc, max1(size), 16); copy_mem(&mut dfc, b, cp0, size); b } else { cp0 };
-
     let (b_st1, b_c3, b_st3, b_c2, b_st2, b_wr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
-    let k1 = k_i64(&mut dfc, 1i64);
-    let is1 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k1));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is1, b_st1, empty(), b_c3, empty());
+    let (k1, k3, k2, m1, np2) = (k_i64(&mut dfc, 1i64), k_i64(&mut dfc, 3i64), k_i64(&mut dfc, 2i64), k_i64(&mut dfc, -1i64), k_ptr0(&mut dfc));
+    let is1 = b_cmp(&mut dfc, SCmp::Eq, df_st, k1); b_cbr(&mut dfc, is1, b_st1, b_c3);
 
     // st == 1 (normal completion)
     dfc.cur_bb = b_st1;
@@ -2231,51 +2120,30 @@ fn emit_fiber_handle(
     when(given.size > 0) { let dd24 = ptr_off(&mut dfc, dd, 24); copy_mem(&mut dfc, gv, dd24, given.size) };
     let hret_sid = ensure_core_sfn(cx, p, hret, false);
     let r1 = call_sfn(&mut dfc, hret_sid, STy::I32, &Vec::from_array([cp, df_out, gv]));
-    call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r1);
+    call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); b_ret(&mut dfc, r1);
 
     // st == 3 (aborting raise / unwind)
-    dfc.cur_bb = b_c3;
-    let k3 = k_i64(&mut dfc, 3i64);
-    let is3 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k3));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is3, b_st3, empty(), b_c2, empty());
+    dfc.cur_bb = b_c3; let is3 = b_cmp(&mut dfc, SCmp::Eq, df_st, k3); b_cbr(&mut dfc, is3, b_st3, b_c2);
     dfc.cur_bb = b_st3;
-    let b_st3_prop = sfn_block(&mut dfc.f);
-    let tg3 = tls_ld_i64(cx, &mut dfc, 24); let m1 = k_i64(&mut dfc, -1i64);
-    let is_raise = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, tg3, m1));
-    let b_st3_sw = sfn_block(&mut dfc.f);
-    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is_raise, b_st3_sw, empty(), b_st3_prop, empty());
+    let (b_st3_prop, b_st3_sw, tg3) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), tls_ld_i64(cx, &mut dfc, 24));
+    let is_r = b_cmp(&mut dfc, SCmp::Eq, tg3, m1); b_cbr(&mut dfc, is_r, b_st3_sw, b_st3_prop);
     dfc.cur_bb = b_st3_sw;
-    let op3 = tls_ld_i64(cx, &mut dfc, 32);
-    let mut ab_ops: Vec<(usize, usize)> = Vec::new();
-    for_n(ops.len()) { k => when(not(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0))) { Vec::push(&mut ab_ops, ops[k]) } };
-    let sw3_s = dfc.f.sw_cases.len();
+    let (op3, ab_ops, sw3_s) = (tls_ld_i64(cx, &mut dfc, 32), filter_map_n(ops.len()) { k => some_if(not(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0)), ops[k]) }, dfc.f.sw_cases.len());
     let ab_bbs = map_n(ab_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (ab_ops[k].0 as i64, b)); b };
     dfc.f.blocks[b_st3_sw].term = STerm::Switch(op3, b_st3_prop, empty(), Span { start: sw3_s, len: ab_ops.len() });
     for_n(ab_ops.len()) { k =>
         dfc.cur_bb = ab_bbs[k];
         let pay = tls_ld_ptr(cx, &mut dfc, 40); tls_clear(cx, &mut dfc);
         let r = emit_call_from_buf_sfn(cx, &mut dfc, p, ab_ops[k].1, cp, pay, SNO, df_out);
-        call_ext_v(cx, &mut dfc, "glo3_free", &Vec::from_array([pay]));
-        call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
-        dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+        call_ext_v(cx, &mut dfc, "glo3_free", &Vec::from_array([pay])); call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); b_ret(&mut dfc, r)
     };
-    dfc.cur_bb = b_st3_prop;
-    call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
-    let one3 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(one3);
+    dfc.cur_bb = b_st3_prop; call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); let o3 = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o3);
 
     // st == 2 (suspended effect)
-    dfc.cur_bb = b_c2;
-    let k2 = k_i64(&mut dfc, 2i64);
-    let is2 = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, df_st, k2));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(is2, b_st2, empty(), b_wr, empty());
+    dfc.cur_bb = b_c2; let is2 = b_cmp(&mut dfc, SCmp::Eq, df_st, k2); b_cbr(&mut dfc, is2, b_st2, b_wr);
     dfc.cur_bb = b_st2;
-    let pop_p = ptr_off(&mut dfc, df_f, 56); let pop = ld_i64(&mut dfc, pop_p);
-    let pay2_p = ptr_off(&mut dfc, df_f, 64); let pay2 = ld_ptr(&mut dfc, pay2_p);
-    let b_fwd = sfn_block(&mut dfc.f);
-    let mut res_ops: Vec<(usize, usize)> = Vec::new();
-    for_n(ops.len()) { k => when(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0)) { Vec::push(&mut res_ops, ops[k]) } };
-    let sw2_s = dfc.f.sw_cases.len();
+    let (pop, pay2, b_fwd) = (ld_i64_off(&mut dfc, df_f, 56), ld_p_off(&mut dfc, df_f, 64), sfn_block(&mut dfc.f));
+    let (res_ops, sw2_s) = (filter_map_n(ops.len()) { k => some_if(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0), ops[k]) }, dfc.f.sw_cases.len());
     let res_bbs = map_n(res_ops.len()) { k => let b = sfn_block(&mut dfc.f); Vec::push(&mut dfc.f.sw_cases, (res_ops[k].0 as i64, b)); b };
     dfc.f.blocks[b_st2].term = STerm::Switch(pop, b_fwd, empty(), Span { start: sw2_s, len: res_ops.len() });
     for_n(res_ops.len()) { k =>
@@ -2284,58 +2152,37 @@ fn emit_fiber_handle(
         let (takes, ar) = (match(sig_of(p, arm)) { Some(sg) => sg.params.len, None => 0 }, HashMap::get_or(&g.effects.arity, &o, 0));
         if(takes > ar) {
             let kclo = alloc_buf(&mut dfc, 16, 8);
-            let rsid = match(HashMap::get(&resume_sids, &o)) { Some(x) => *x, None => 0 };
-            let rfp = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::Ptr, SOp::FnAddr(rsid));
+            let rfp = e_op(&mut dfc, STy::Ptr, SOp::FnAddr(HashMap::get_or(&resume_sids, &o, 0)));
             st_clo(&mut dfc, kclo, rfp, df_f);
-            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, pay2, kclo, df_out);
-            dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, pay2, kclo, df_out); b_ret(&mut dfc, r)
         } else {
             let (_, psize, _) = tuple_of(&sig_params(p, arm));
             let kept = alloc_buf(&mut dfc, max1(psize), 16);
             when(psize > 0) { copy_mem(&mut dfc, kept, pay2, psize) };
             let cc = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
-            let cc1 = coerce(&mut dfc, cc, STy::I1, false);
-            let (b_cu, b_co) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
-            dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(cc1, b_cu, empty(), b_co, empty());
-            dfc.cur_bb = b_cu;
-            call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f]));
-            let o1 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(o1);
-            dfc.cur_bb = b_co;
-            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, kept, SNO, df_out);
-            dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(r)
+            let (cc1, b_cu, b_co) = (coerce(&mut dfc, cc, STy::I1, false), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+            b_cbr(&mut dfc, cc1, b_cu, b_co);
+            dfc.cur_bb = b_cu; call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); let o1 = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o1);
+            dfc.cur_bb = b_co; let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, kept, SNO, df_out); b_ret(&mut dfc, r)
         }
     };
-    // b_fwd: forward unhandled suspension outward
     dfc.cur_bb = b_fwd;
-    let sr = call_sfn(&mut dfc, susp_sid, STy::Ptr, &Vec::from_array([pop, pay2]));
-    let np2 = k_ptr0(&mut dfc);
-    let sr_null = sfn_emit(&mut dfc.f, dfc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, sr, np2));
-    let (b_fc, b_fr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::CondBr(sr_null, b_fc, empty(), b_fr, empty());
-    dfc.cur_bb = b_fc;
-    let _ = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
-    call_ext_v(cx, &mut dfc, "glo3_unwind_cancel", &Vec::new());
-    let o2 = k_i32(&mut dfc, 1i64); dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(o2);
+    let (sr, b_fc, b_fr) = (call_sfn(&mut dfc, susp_sid, STy::Ptr, &Vec::from_array([pop, pay2])), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+    let srn = b_cmp(&mut dfc, SCmp::Eq, sr, np2); b_cbr(&mut dfc, srn, b_fc, b_fr);
+    dfc.cur_bb = b_fc; let _ = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
+    call_ext_v(cx, &mut dfc, "glo3_unwind_cancel", &Vec::new()); let o2 = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o2);
     dfc.cur_bb = b_fr;
     let st2 = call_sfn(&mut dfc, run_sid, STy::I64, &Vec::from_array([df_f, sr]));
-    let dr2 = call_sfn(&mut dfc, dsid, STy::I32, &Vec::from_array([df_f, st2, df_out]));
-    dfc.f.blocks[dfc.cur_bb].term = STerm::Ret(dr2);
-
-    // b_wr
-    dfc.cur_bb = b_wr;
-    call_ext_v(cx, &mut dfc, "glo3_wrong", &Vec::new());
-    dfc.f.blocks[b_wr].term = STerm::Unreachable;
+    let dr2 = call_sfn(&mut dfc, dsid, STy::I32, &Vec::from_array([df_f, st2, df_out])); b_ret(&mut dfc, dr2);
+    dfc.cur_bb = b_wr; call_ext_v(cx, &mut dfc, "glo3_wrong", &Vec::new()); dfc.f.blocks[b_wr].term = STerm::Unreachable;
     cx.sp.fns[d_idx] = dfc.f;
 
     // 5. Launch fiber from caller
     let sv = filter_map_n(ops.len()) { k => let o = ops[k].0; some_if(HashMap::contains_key(&g.effects.resumed_at, &o), o) };
-    let tsid = add_static_i64s(cx, &sv);
-    let bfp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(bsid));
-    let tp = sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::StaticAddr(tsid));
+    let (bfp, tp) = (e_op(fc, STy::Ptr, SOp::FnAddr(bsid)), e_op(fc, STy::Ptr, SOp::StaticAddr(add_static_i64s(cx, &sv))));
     let fb = call_ext(cx, fc, "glo3_fiber_new", STy::Ptr, &Vec::from_array([bfp, data, tp, k_i64(fc, sv.len() as i64)]));
     let fst = call_sfn(fc, run_sid, STy::I64, &Vec::from_array([fb, k_ptr0(fc)]));
-    let dr = call_sfn(fc, dsid, STy::I32, &Vec::from_array([fb, fst, dst]));
-    check_unwind_tail(fc, dr, is_tail)
+    check_unwind_tail(fc, call_sfn(fc, dsid, STy::I32, &Vec::from_array([fb, fst, dst])), is_tail)
 }
 
 fn emit_handle(
@@ -2725,6 +2572,45 @@ fn dst_slot_for(fc: &mut FnCtx, p: &Program, fr: &mut FFrame, n: usize, body: us
     q
 }
 
+fn collect_inline_args(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, params: &Vec<Laid>, av: &Vec<Atom>) -> (Vec<usize>, HashMap<usize, (usize, usize)>) / {FullErr} {
+    let (mut slots, mut kn0): (Vec<usize>, HashMap<usize, (usize, usize)>) = (Vec::with_capacity(params.len()), HashMap::new());
+    for_n(params.len()) { j =>
+        let mut pushed = false;
+        match(av[j]) {
+            Atom::Var(v) => when(HashMap::get(&fr.known, &v)) { kn =>
+                HashMap::insert(&mut kn0, j, *kn);
+                when(v < fr.slots.len() and { fr.slots[v] == SNO }) { Vec::push(&mut slots, SNO); pushed = true }
+            },
+            Atom::Int(_) => ()
+        };
+        when(not(pushed)) { Vec::push(&mut slots, slot_for_atom(cx, fc, p, fr, params[j], av[j])) }
+    };
+    (slots, kn0)
+}
+
+fn inline_prepare_caps(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fun: usize, env: usize, sg: Sig, cons: &str, shared_slots: &mut Vec<usize>, kn0: &mut HashMap<usize, (usize, usize)>) -> (String, usize) {
+    let ((np, nc), caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.caps));
+    let ((cap_fields, _, _), is_heap_env) = (caps_of(&caps), not(is_def_env(env)) and { get_bool(&g.rel.needs, fun) or { get_bool(&g.rel.heap, fun) } or { HashMap::contains_key(&fr.heap_envs, &env) } });
+    if(is_def_env(env)) {
+        let dslots = copy_vec(&fc.def_envs[env - DEF_ENV_BASE]);
+        for_n(nc) { j => Vec::push(shared_slots, if(j < dslots.len()) { dslots[j].0 } else { alloc_buf(fc, caps[j].size, caps[j].align) }) }
+    } else {
+        for_n(nc) { j =>
+            if(not(is_heap_env) and { j < cap_fields.len() }) { Vec::push(shared_slots, ptr_off(fc, env, cap_fields[j].0)) }
+            else { let t = alloc_buf(fc, caps[j].size, caps[j].align); when(j < cap_fields.len()) { copy_mem(fc, t, ptr_off(fc, env, cap_fields[j].0), cap_fields[j].1.size) }; Vec::push(shared_slots, t) }
+        }
+    };
+    when(HashMap::get(&fc.cap_labels, &env)) { cls => for_n(cls.len()) { k => HashMap::insert(kn0, np + cls[k].0, (cls[k].1, SNO)); () } };
+    when(HashMap::get(&fc.cap_known, &env)) { cks => for_n(cks.len()) { k => HashMap::insert(kn0, np + cks[k].0, (cks[k].1, cks[k].2)); () } };
+    when(nc > 0 and { get_bool(&g.rel.needs, fun) } and { HashMap::contains_key(&fr.heap_envs, &env) }) {
+        when(eval_cons(fc, cons)) { c1 => release_env_if(cx, fc, c1, env) }
+    };
+    let once_ok = is_truly_once(g, fun) or { get_bool(&g.was_once, fun) };
+    let next_sh = if(is_def_env(env) and { let did = env - DEF_ENV_BASE; did < fc.def_env_depth.len() }) { fc.def_env_depth[env - DEF_ENV_BASE] }
+        else if(once_ok) { fc.shared_depth } else { fc.shared_depth + 1 };
+    (if(nc > 0 and { get_bool(&g.rel.tagged, fun) }) { String::from(cons) } else { String::from("false") }, next_sh)
+}
+
 fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, cons: &str) -> Bool / {FullErr} {
     let c = match(fa) { Atom::Var(v) => v, Atom::Int(_) => return(false, @emit_inline_tail) };
     let (fun, env) = match(HashMap::get(&fr.known, &c)) { Some(kn) => *kn, None => return(false, @emit_inline_tail) };
@@ -2733,81 +2619,20 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_tail) };
     let im = int_and(sg.inline_hint, 3usize);
     when(not(force_lbl) and { im == INLINE_NEVER or { get_bool(&g.cold, fun) } or { get_bool(&g.loops, fun) } }) { return(false, @emit_inline_tail) };
-    let not_cyc = not(get_bool(&g.cyclic, fun));
-    let once_ok = is_truly_once(g, fun) or { get_bool(&g.was_once, fun) };
-    let forced = (im == INLINE_ALWAYS or { force_lbl }) and { not_cyc };
-    let ho_tiny = not_cyc and { has_known_clo_arg(fc, fr, env, av) } and { fn_size(p, fun) <= 4 } and { fc.inline_stack.len() <= 256 };
+    let (not_cyc, once_ok) = (not(get_bool(&g.cyclic, fun)), is_truly_once(g, fun) or { get_bool(&g.was_once, fun) });
     let ok_tail = if(force_lbl) { fc.inline_stack.len() <= 256 }
-        else if(once_ok) {
-            (fc.inline_stack.len() < 6 and { fc.f.blocks.len() < 256 } and { fc.f.insts.len() < 4096 })
-                or { env_at_root(fc, env) and { fn_size(p, fun) <= 24 } and { fc.inline_stack.len() <= 256 } }
-                or { not(not_cyc) and { fc.inline_stack.len() <= 256 } }
-        }
-        else if(ho_tiny) { true }
-        else if(forced) { fc.inline_stack.len() < 8 and { fc.f.blocks.len() < 512 } and { fc.f.insts.len() < 6144 } }
+        else if(once_ok) { (fc.inline_stack.len() < 6 and { fc.f.blocks.len() < 256 } and { fc.f.insts.len() < 4096 }) or { env_at_root(fc, env) and { fn_size(p, fun) <= 24 } and { fc.inline_stack.len() <= 256 } } or { not(not_cyc) and { fc.inline_stack.len() <= 256 } } }
+        else if(not_cyc and { has_known_clo_arg(fc, fr, env, av) } and { fn_size(p, fun) <= 4 } and { fc.inline_stack.len() <= 256 }) { true }
+        else if(im == INLINE_ALWAYS and { not_cyc }) { fc.inline_stack.len() < 8 and { fc.f.blocks.len() < 512 } and { fc.f.insts.len() < 6144 } }
         else { false };
-    when(not(ok_tail)) { return(false, @emit_inline_tail) };
-    let (np, nc) = (sg.params.len, sg.caps.len);
-    when(av.len() != np) { return(false, @emit_inline_tail) };
-    let (params, caps) = (laids_vec(p, sg.params), laids_vec(p, sg.caps));
-    let (cap_fields, _, _) = caps_of(&caps);
-    let mut shared_slots: Vec<usize> = Vec::with_capacity(np + nc);
-    let mut kn0: HashMap<usize, (usize, usize)> = HashMap::new();
-    for_n(np) { j =>
-        let mut pushed = false;
-        match(av[j]) {
-            Atom::Var(v) =>
-                when(HashMap::get(&fr.known, &v)) { kn =>
-                    HashMap::insert(&mut kn0, j, *kn);
-                    when(v < fr.slots.len() and { fr.slots[v] == SNO }) { Vec::push(&mut shared_slots, SNO); pushed = true }
-                },
-            Atom::Int(_) => ()
-        };
-        when(not(pushed)) { let t = slot_for_atom(cx, fc, p, fr, params[j], av[j]); Vec::push(&mut shared_slots, t) }
-    };
-    let is_heap_env = not(is_def_env(env)) and { get_bool(&g.rel.needs, fun) or { get_bool(&g.rel.heap, fun) } or { HashMap::contains_key(&fr.heap_envs, &env) } };
-    if(is_def_env(env)) {
-        let dslots = copy_vec(&fc.def_envs[env - DEF_ENV_BASE]);
-        for_n(nc) { j =>
-            if(j < dslots.len()) { Vec::push(&mut shared_slots, dslots[j].0) }
-            else { Vec::push(&mut shared_slots, alloc_buf(fc, caps[j].size, caps[j].align)) }
-        }
-    } else {
-        for_n(nc) { j =>
-            if(not(is_heap_env) and { j < cap_fields.len() }) {
-                Vec::push(&mut shared_slots, ptr_off(fc, env, cap_fields[j].0))
-            } else {
-                let t = alloc_buf(fc, caps[j].size, caps[j].align);
-                when(j < cap_fields.len()) { copy_mem(fc, t, ptr_off(fc, env, cap_fields[j].0), cap_fields[j].1.size) };
-                Vec::push(&mut shared_slots, t)
-            }
-        }
-    };
-    when(HashMap::get(&fc.cap_labels, &env)) { cls =>
-        for_n(cls.len()) { k => HashMap::insert(&mut kn0, np + cls[k].0, (cls[k].1, SNO)); () }
-    };
-    when(HashMap::get(&fc.cap_known, &env)) { cks =>
-        for_n(cks.len()) { k => HashMap::insert(&mut kn0, np + cks[k].0, (cks[k].1, cks[k].2)); () }
-    };
-    when(nc > 0 and { get_bool(&g.rel.needs, fun) } and { HashMap::contains_key(&fr.heap_envs, &env) }) {
-        when(eval_cons(fc, cons)) { c1 =>
-            let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
-            fc.cur_bb = rb; let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
-            fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
-        }
-    };
-    let told = if(nc > 0 and { get_bool(&g.rel.tagged, fun) }) { String::from(cons) } else { String::from("false") };
-    let sv_sh = fc.shared_depth;
-    let next_sh = if(is_def_env(env) and { let did = env - DEF_ENV_BASE; did < fc.def_env_depth.len() }) {
-        fc.def_env_depth[env - DEF_ENV_BASE]
-    } else if(once_ok) { sv_sh } else { sv_sh + 1 };
-    fc.shared_depth = next_sh;
+    when(not(ok_tail) or { av.len() != sg.params.len }) { return(false, @emit_inline_tail) };
+    let params = laids_vec(p, sg.params);
+    let (mut shared_slots, mut kn0) = collect_inline_args(cx, fc, p, fr, &params, av);
+    let (told, next_sh) = inline_prepare_caps(cx, fc, p, g, fr, fun, env, sg, cons, &mut shared_slots, &mut kn0);
+    let sv_sh = fc.shared_depth; fc.shared_depth = next_sh;
     Vec::push(&mut fc.inline_stack, fun);
     emit_clauses(cx, fc, p, g, fun, sg, &shared_slots, told, kn0);
-    let _ = Vec::pop(&mut fc.inline_stack);
-    fc.shared_depth = sv_sh;
-    true
+    let _ = Vec::pop(&mut fc.inline_stack); fc.shared_depth = sv_sh; true
 }
 
 fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usize, allow_heur: Bool, max_tms: usize) -> Bool {
@@ -2815,26 +2640,20 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usiz
         return(false, @can_inline_small)
     };
     let ih = match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
-    when(ih == INLINE_NEVER) { return(false, @can_inline_small) };
     let forced = ih == INLINE_ALWAYS;
-    when(not(forced) and { not(allow_heur) }) { return(false, @can_inline_small) };
+    when(ih == INLINE_NEVER or { not(forced) and { not(allow_heur) } }) { return(false, @can_inline_small) };
     let once_ok = is_truly_once(g, fun) or { get_bool(&g.was_once, fun) };
     let (max_depth, max_bb, max_in, max_cl, lim) = if(forced) { (8usize, 512usize, 6144usize, 4usize, 64usize) }
         else if(once_ok and { env_at_root(fc, env) }) { (10usize, 384usize, 6144usize, 6usize, 128usize) }
         else { (4usize, 128usize, 1536usize, 1usize, max_tms) };
-    when(fc.inline_stack.len() >= max_depth or { fc.f.blocks.len() >= max_bb } or { fc.f.insts.len() >= max_in } or { p.fns[fun].len > max_cl }) {
-        return(false, @can_inline_small)
-    };
+    when(fc.inline_stack.len() >= max_depth or { fc.f.blocks.len() >= max_bb } or { fc.f.insts.len() >= max_in } or { p.fns[fun].len > max_cl }) { return(false, @can_inline_small) };
     let mut cnt = 0usize;
     for_n(p.fns[fun].len) { ci =>
         let mut t = clause_at(p, p.fns[fun], ci).body;
         while({ t != NO and { cnt <= lim } }) {
             let bad = match(p.tms[t]) {
-                Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
-                Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
-                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _) => true,
-                Tm::Raise(_, _) => true, Tm::Perform(_, _, _) => true,
-                _ => false
+                Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true, Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
+                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _) => true, Tm::Raise(_, _) => true, Tm::Perform(_, _, _) => true, _ => false
             };
             when(bad) { return(false, @can_inline_small) };
             cnt = cnt + 1; t = tm_next(p, t)
@@ -2845,62 +2664,20 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usiz
 
 fn emit_inline_call_slots(
     cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame,
-    fun: usize, env: usize, arg_slots: Vec<usize>, out_ptr: usize, cons: &str,
+    fun: usize, env: usize, mut shared_slots: Vec<usize>, out_ptr: usize, cons: &str,
     mut init_known: HashMap<usize, (usize, usize)>, join_bb_in: usize, keep_self: Bool
 ) -> Bool / {FullErr} {
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call_slots) };
-    let (np, nc) = (sg.params.len, sg.caps.len);
-    when(arg_slots.len() != np) { return(false, @emit_inline_call_slots) };
-    let caps = laids_vec(p, sg.caps);
-    let (cap_fields, _, _) = caps_of(&caps);
-    let mut shared_slots = arg_slots;
-    let is_heap_env = not(is_def_env(env)) and { get_bool(&g.rel.needs, fun) or { get_bool(&g.rel.heap, fun) } or { HashMap::contains_key(&fr.heap_envs, &env) } };
-    if(is_def_env(env)) {
-        let dslots = copy_vec(&fc.def_envs[env - DEF_ENV_BASE]);
-        for_n(nc) { j =>
-            if(j < dslots.len()) { Vec::push(&mut shared_slots, dslots[j].0) }
-            else { Vec::push(&mut shared_slots, alloc_buf(fc, caps[j].size, caps[j].align)) }
-        }
-    } else {
-        for_n(nc) { j =>
-            if(not(is_heap_env) and { j < cap_fields.len() }) {
-                Vec::push(&mut shared_slots, ptr_off(fc, env, cap_fields[j].0))
-            } else {
-                let t = alloc_buf(fc, caps[j].size, caps[j].align);
-                when(j < cap_fields.len()) { copy_mem(fc, t, ptr_off(fc, env, cap_fields[j].0), cap_fields[j].1.size) };
-                Vec::push(&mut shared_slots, t)
-            }
-        }
-    };
-    when(HashMap::get(&fc.cap_labels, &env)) { cls =>
-        for_n(cls.len()) { k => HashMap::insert(&mut init_known, np + cls[k].0, (cls[k].1, SNO)); () }
-    };
-    when(HashMap::get(&fc.cap_known, &env)) { cks =>
-        for_n(cks.len()) { k => HashMap::insert(&mut init_known, np + cks[k].0, (cks[k].1, cks[k].2)); () }
-    };
-    when(nc > 0 and { get_bool(&g.rel.needs, fun) } and { HashMap::contains_key(&fr.heap_envs, &env) }) {
-        when(eval_cons(fc, cons)) { c1 =>
-            let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-            fc.f.blocks[fc.cur_bb].term = STerm::CondBr(c1, rb, empty(), db, empty());
-            fc.cur_bb = rb; let _ = call_ext(cx, fc, "glo3_env_release", STy::I8, &Vec::from_array([env]));
-            fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
-        }
-    };
-    let once_ok = (fun < g.named.len() and { g.named[fun] == 1 }) or { get_bool(&g.was_once, fun) };
-    let told = if(nc > 0 and { get_bool(&g.rel.tagged, fun) }) { String::from(cons) } else { String::from("false") };
+    when(shared_slots.len() != sg.params.len) { return(false, @emit_inline_call_slots) };
+    let (told, next_sh) = inline_prepare_caps(cx, fc, p, g, fr, fun, env, sg, cons, &mut shared_slots, &mut init_known);
     let join_bb = if(join_bb_in != SNO) { join_bb_in } else { sfn_block(&mut fc.f) };
     let (sv_out, sv_ret, sv_self, sv_sh) = (fc.out_p, fc.ret_bb, fc.self_fi, fc.shared_depth);
-    fc.out_p = out_ptr; fc.ret_bb = join_bb; when(not(keep_self)) { fc.self_fi = NO };
-    let next_sh = if(is_def_env(env) and { let did = env - DEF_ENV_BASE; did < fc.def_env_depth.len() }) {
-        fc.def_env_depth[env - DEF_ENV_BASE]
-    } else if(once_ok) { sv_sh } else { sv_sh + 1 };
-    fc.shared_depth = next_sh;
+    fc.out_p = out_ptr; fc.ret_bb = join_bb; when(not(keep_self)) { fc.self_fi = NO }; fc.shared_depth = next_sh;
     Vec::push(&mut fc.inline_stack, fun);
     emit_clauses(cx, fc, p, g, fun, sg, &shared_slots, told, init_known);
     let _ = Vec::pop(&mut fc.inline_stack);
     fc.out_p = sv_out; fc.ret_bb = sv_ret; fc.self_fi = sv_self; fc.shared_depth = sv_sh;
-    fc.cur_bb = join_bb; fc.dead_bb = false;
-    true
+    fc.cur_bb = join_bb; fc.dead_bb = false; true
 }
 
 fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> Bool / {FullErr} {
@@ -2912,29 +2689,13 @@ fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
         and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 }
         and { match(sig_of(p, fun)) { Some(s) => int_and(s.inline_hint, 3usize) != INLINE_NEVER, None => false } }
         and { has_known_clo_arg(fc, fr, env, av) } and { fn_size(p, fun) <= 4 };
-    let ok_sz = if(force_lbl) {
-        fun < p.fns.len() and { not(get_bool(&g.cyclic, fun)) } and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 }
-    } else if(ho_tiny) { true } else {
-        can_inline_small(p, g, fc, fun, env, cx.inline_small, 4)
-    };
+    let ok_sz = if(force_lbl) { fun < p.fns.len() and { not(get_bool(&g.cyclic, fun)) } and { not(contains_n(&fc.inline_stack, fun)) } and { fc.inline_stack.len() <= 256 } }
+        else if(ho_tiny) { true } else { can_inline_small(p, g, fc, fun, env, cx.inline_small, 4) };
     when(not(ok_sz)) { return(false, @emit_inline_call) };
     let sg = match(sig_of(p, fun)) { Some(x) => x, None => return(false, @emit_inline_call) };
     let params = laids_vec(p, sg.params);
     when(av.len() != params.len()) { return(false, @emit_inline_call) };
-    let mut arg_slots: Vec<usize> = Vec::with_capacity(params.len());
-    let mut kn0: HashMap<usize, (usize, usize)> = HashMap::new();
-    for_n(params.len()) { j =>
-        let mut pushed = false;
-        match(av[j]) {
-            Atom::Var(v) =>
-                when(HashMap::get(&fr.known, &v)) { kn =>
-                    HashMap::insert(&mut kn0, j, *kn);
-                    when(v < fr.slots.len() and { fr.slots[v] == SNO }) { Vec::push(&mut arg_slots, SNO); pushed = true }
-                },
-            Atom::Int(_) => ()
-        };
-        when(not(pushed)) { let t = slot_for_atom(cx, fc, p, fr, params[j], av[j]); Vec::push(&mut arg_slots, t) }
-    };
+    let (arg_slots, kn0) = collect_inline_args(cx, fc, p, fr, &params, av);
     emit_inline_call_slots(cx, fc, p, g, fr, fun, env, arg_slots, out_ptr, cons, kn0, SNO, false)
 }
 
@@ -3123,31 +2884,8 @@ fn enter_clauses_ssa(cx: &FullCtx, fc: &mut FnCtx, p: &Program, cls: Span, cl_bb
                     if(distinct.len() < 2) { fc.f.blocks[fc.cur_bb].term = STerm::Br(cl_bbs[0], empty()); NO }
                     else {
                         let sl = shared_slots[col];
-                        let tag = if(boxed) {
-                            let q = ld_ptr(fc, sl);
-                            let z = null_ctor(p, bl);
-                            if(z != NO) {
-                                let np = k_ptr0(fc);
-                                let is_null = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Cmp(SCmp::Eq, q, np));
-                                if(cs.len == 2) {
-                                    let (kz, ko) = (k_int(fc, STy::I8, z as i64), k_int(fc, STy::I8, (1 - z) as i64));
-                                    sfn_emit(&mut fc.f, fc.cur_bb, STy::I8, SOp::Select(is_null, kz, ko))
-                                } else {
-                                    let (null_bb, non_bb, join_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-                                    let jv = sfn_block_param(&mut fc.f, join_bb, STy::I8);
-                                    fc.f.blocks[fc.cur_bb].term = STerm::CondBr(is_null, null_bb, empty(), non_bb, empty());
-                                    fc.cur_bb = null_bb;
-                                    let kz = k_int(fc, STy::I8, z as i64);
-                                    b_br_args(fc, join_bb, &Vec::from_array([kz]));
-                                    fc.cur_bb = non_bb;
-                                    let b = ld_u8_ranged(fc, q, cs.len);
-                                    b_br_args(fc, join_bb, &Vec::from_array([b]));
-                                    fc.cur_bb = join_bb; jv
-                                }
-                            } else { ld_u8_ranged(fc, q, cs.len) }
-                        } else { load_tagged_ctor_idx(fc, p, sl, cs) };
-                        let none_bb = sfn_block(&mut fc.f);
-                        let sw_s = fc.f.sw_cases.len();
+                        let tag = if(boxed) { load_boxed_tag(fc, ld_ptr(fc, sl), cs, null_ctor(p, bl), STy::I8) } else { load_tagged_ctor_idx(fc, p, sl, cs) };
+                        let (none_bb, sw_s) = (sfn_block(&mut fc.f), fc.f.sw_cases.len());
                         for_n(cs.len) { k => Vec::push(&mut fc.f.sw_cases, (k as i64, cl_bbs[hits[k]])) };
                         fc.f.blocks[fc.cur_bb].term = STerm::Switch(tag, none_bb, empty(), Span { start: sw_s, len: cs.len });
                         fc.f.blocks[none_bb].term = STerm::Unreachable;
@@ -3228,17 +2966,7 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
         }
     };
     fc.cur_bb = cl_bbs[cs.len];
-    when(fc.wrong_bb == SNO) {
-        let wb = sfn_block(&mut fc.f);
-        let sv = fc.cur_bb;
-        fc.cur_bb = wb;
-        call_ext_v(cx, fc, "glo3_wrong", &Vec::new());
-        fc.f.blocks[wb].term = STerm::Unreachable;
-        fc.cur_bb = sv;
-        fc.wrong_bb = wb
-    };
-    fc.f.blocks[fc.cur_bb].term = STerm::Br(fc.wrong_bb, empty());
-    fc.dead_bb = true
+    let wb = ensure_wrong_bb(cx, fc); b_br(fc, wb); fc.dead_bb = true
 }
 
 fn param_escapes_ssa(esc: &Escapes, fi: usize, j: usize) -> Bool {
@@ -3410,20 +3138,13 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
     };
     when(untag and { get_bool(&g.rel.needs, fi) }) {
         let gcs = fc.g_consumed_slot;
-        let cv = ld_i64(&mut fc, gcs);
-        let c1 = coerce(&mut fc, cv, STy::I1, false);
-        let ei = coerce(&mut fc, env_var, STy::I64, false);
-        let k8 = k_i64(&mut fc, 8i64);
-        let b8 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::And, ei, k8));
+        let (cv, ei, k8) = (ld_i64(&mut fc, gcs), coerce(&mut fc, env_var, STy::I64, false), k_i64(&mut fc, 8i64));
+        let (c1, b8) = (coerce(&mut fc, cv, STy::I1, false), b64(&mut fc, SBin::And, ei, k8));
         let h1 = coerce(&mut fc, b8, STy::I1, false);
-        let both = sfn_emit(&mut fc.f, fc.cur_bb, STy::I1, SOp::Bin(SBin::And, c1, h1));
-        let (rb, db) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
-        fc.f.blocks[fc.cur_bb].term = STerm::CondBr(both, rb, empty(), db, empty());
-        fc.cur_bb = rb; let _ = call_ext(cx, &mut fc, "glo3_env_release", STy::I8, &Vec::from_array([env_var]));
-        fc.f.blocks[fc.cur_bb].term = STerm::Br(db, empty()); fc.cur_bb = db
+        let both = b1(&mut fc, SBin::And, c1, h1);
+        release_env_if(cx, &mut fc, both, env_var)
     };
-    let top_bb = sfn_block(&mut fc.f);
-    fc.f.blocks[fc.cur_bb].term = STerm::Br(top_bb, empty());
+    let top_bb = sfn_block(&mut fc.f); b_br(&mut fc, top_bb);
     fc.cur_bb = top_bb; fc.top_bb = top_bb;
     let shared = copy_vec(&fc.self_slots);
     emit_clauses(cx, &mut fc, p, g, fi, sg, &shared, if(untag) { String::from("g_consumed") } else { String::from("false") }, HashMap::new());
@@ -3474,6 +3195,21 @@ fn finalize_release_and_drop(cx: &mut FullCtx, p: &Program, g: &FullProg) {
         let sf = replace(&mut cx.sp.fns[sid], new_sfn(0, NO, String::new(), STy::I32));
         let (pc, pe) = (sf.params[0], sf.params[1]);
         let mut fc = wrap_helper_fc(sf, 0, pe, pc);
+        let mut any_empty_cap = false;
+        for_n(p.drops.len()) { k =>
+            let (fun, d) = p.drops[k];
+            when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] != SNO }) {
+                let (cf, _, _) = caps_of(&sig_caps(p, fun));
+                when(cf.len() == 0) { any_empty_cap = true }
+            }
+        };
+        let b_ret0 = sfn_block(&mut fc.f);
+        when(not(any_empty_cap)) {
+            let (b_nonnull, pnull) = (sfn_block(&mut fc.f), k_ptr0(&mut fc));
+            let is_null = b_cmp(&mut fc, SCmp::Eq, pe, pnull);
+            b_cbr(&mut fc, is_null, b_ret0, b_nonnull);
+            fc.cur_bb = b_nonnull
+        };
         for_n(p.drops.len()) { k =>
             let (fun, d) = p.drops[k];
             when(fun < cx.addr_fns.len() and { cx.addr_fns[fun] } and { d < cx.core_to_sfn.len() } and { cx.core_to_sfn[d] != SNO }) {
@@ -3489,7 +3225,7 @@ fn finalize_release_and_drop(cx: &mut FullCtx, p: &Program, g: &FullProg) {
                 b_ret(&mut fc, st); fc.cur_bb = nb
             }
         };
-        let (b_ret0, b_heap) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+        let b_heap = sfn_block(&mut fc.f);
         let (ei, k8, k0) = (coerce(&mut fc, pe, STy::I64, false), k_i64(&mut fc, 8i64), k_i64(&mut fc, 0i64));
         let b8 = b64(&mut fc, SBin::And, ei, k8); let is0 = b_cmp(&mut fc, SCmp::Eq, b8, k0);
         b_cbr(&mut fc, is0, b_ret0, b_heap);
@@ -3872,13 +3608,23 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
             while({ not(fix_done) and { err.is_empty() } }) {
                 while({ wave.len() > 0 and { err.is_empty() } }) {
                     let cur_wave = replace(&mut wave, Vec::new());
-                    let nc = if(cur_wave.len() < 8) { 1usize } else if(cur_wave.len() / 2 < nc_max) { cur_wave.len() / 2 } else { nc_max };
-                    let mut chunks = if(nc <= 1) {
-                        let mut v: Vec<ParChunk> = Vec::with_capacity(1);
-                        Vec::push(&mut v, lower_chunk_strided(0, 1, &cur_wave, p, &g, &sh)); v
+                    if(cur_wave.len() < 16) {
+                        cx.par_mode = true;
+                        let al0 = cx.addr_list.len();
+                        for_n(cur_wave.len()) { wi =>
+                            let fi = cur_wave[wi];
+                            when(fi < p.fns.len()) { when(sig_of(p, fi)) { sg => emit_core_fn(&mut cx, p, &g, fi, sg) } }
+                        };
+                        cx.par_mode = false;
+                        for_range(al0, cx.addr_list.len()) { j => let fi = cx.addr_list[j]; when(fi < cx.addr_fns.len()) { cx.addr_fns[fi] = true } };
+                        while({ cx.todo_fns.len() > 0 }) {
+                            when(Vec::pop(&mut cx.todo_fns)) { fi =>
+                                when(fi < queued.len() and { not(queued[fi]) }) { queued[fi] = true; Vec::push(&mut wave, fi) }
+                            }
+                        }
                     } else {
-                        lower_workers_par(0, nc, nc, &cur_wave, p, &g, &sh)
-                    };
+                    let nc = if(cur_wave.len() / 8 < nc_max) { let n0 = cur_wave.len() / 8; if(n0 < 2) { 2usize } else { n0 } } else { nc_max };
+                    let mut chunks = lower_workers_par(0, nc, nc, &cur_wave, p, &g, &sh);
                     let mut remap_batches: Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usize>)> = Vec::with_capacity(chunks.len());
                     for_n(chunks.len()) { ci =>
                         when(not(chunks[ci].err.is_empty()) and { err.is_empty() }) { let cerr = &chunks[ci].err; err = clone(cerr) };
@@ -3922,6 +3668,7 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
                         while({ em.len() > 0 }) {
                             when(Vec::pop(&mut em)) { (sid, sf) => cx.sp.fns[sid] = sf }
                         }
+                    }
                     }
                 };
                 let mut added = false;
