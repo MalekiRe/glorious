@@ -8,7 +8,7 @@
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process};
 use std::fingerprint::{FingerprintWriter, Digest256};
-use manifest::{Manifest, Dependency, Source, read_manifest, allows};
+use manifest::{Manifest, BuildProfile, Dependency, Source, read_manifest, allows};
 use scan::{scan, joined};
 use fetch::{Fetch, locked_of, from_git, choose, registry_dir, registry_source};
 
@@ -35,6 +35,10 @@ pub struct Package {
     pub lib: Unit,
     // Its `[[bin]]` programs; only the root's are found.
     pub bins: Vec<Unit>,
+    // Build profiles from `Glorious.toml`.
+    pub build: BuildProfile,
+    pub profile_dev: BuildProfile,
+    pub profile_release: BuildProfile,
     // BLAKE3 of its manifest and its modules' files, as hex.
     pub hash: String
 }
@@ -132,7 +136,8 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
             None => ()
         }
     } else { () };
-    pkgs.push(Package { name: name, version: m.version.clone(), dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, hash: hash });
+    let Manifest { name: _, version, entry: _, deps: _, bins: _, build, profile_dev, profile_release } = m;
+    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
     Ok(())
 }
 

@@ -34,12 +34,28 @@ pub struct Dependency { pub name: String, pub source: Source, pub version: Optio
 // A program of the package besides its entry: its name and its entry file.
 pub struct BinDecl { pub name: String, pub entry: String }
 
+// Compiler optimization settings (`[build]`, `[profile.dev]`, `[profile.release]`).
+pub struct BuildProfile {
+    pub lto: Option<String>,
+    pub opt: Option<String>,
+    pub cpu: Option<String>,
+    pub backend: Option<String>,
+    pub sm: Option<String>
+}
+
+pub fn empty_profile() -> BuildProfile {
+    BuildProfile { lto: None, opt: None, cpu: None, backend: None, sm: None }
+}
+
 pub struct Manifest {
     pub name: String,
     pub version: String,
     pub entry: Option<String>,
     pub deps: Vec<Dependency>,
-    pub bins: Vec<BinDecl>
+    pub bins: Vec<BinDecl>,
+    pub build: BuildProfile,
+    pub profile_dev: BuildProfile,
+    pub profile_release: BuildProfile
 }
 
 fn text(s: &str) -> String { String::from(s) }
@@ -62,7 +78,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let mut i = 0;
     while({ i < top.len() }) {
         let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
+        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "build" } and { k != "profile" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
         i = i + 1
     };
     let package = match(doc.get("package")) {
@@ -114,7 +130,84 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
         None => Vec::new(),
         Some(b) => match(read_bins(b, name.as_str())) { Ok(bs) => bs, Err(e) => @read_manifest(Err(e)) }
     };
-    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins })
+    let build_prof = match(doc.get("build")) {
+        None => empty_profile(),
+        Some(b) => match(read_profile(b, "[build]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+    };
+    let mut prof_dev = empty_profile();
+    let mut prof_rel = empty_profile();
+    match(doc.get("profile")) {
+        None => (),
+        Some(pv) => match(pv.as_table()) {
+            None => @read_manifest(Err(text("`profile` is not a table"))),
+            Some(pt) =>
+                let mut pi = 0;
+                while({ pi < pt.len() }) {
+                    let entry = &pt[pi];
+                    let pk = entry.0.as_str();
+                    if(pk == "dev") {
+                        prof_dev = match(read_profile(&entry.1, "[profile.dev]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+                    } else if(pk == "release") {
+                        prof_rel = match(read_profile(&entry.1, "[profile.release]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
+                    } else {
+                        @read_manifest(Err(text("unknown profile ") + tick(pk).as_str() + " in [profile]: `dev` and `release` are supported"))
+                    };
+                    pi = pi + 1
+                }
+        }
+    };
+    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins, build: build_prof, profile_dev: prof_dev, profile_release: prof_rel })
+}
+
+fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
+    let t = match(v.as_table()) { Some(t) => t, None => @read_profile(Err(text(where_) + " is not a table")) };
+    let keys = ["lto", "opt", "opt-level", "cpu", "backend", "sm"];
+    let mut i = 0;
+    while({ i < t.len() }) {
+        let k = t[i].0.as_str();
+        let mut found = false;
+        let mut n = 0;
+        while({ n < keys.len() }) { if(keys[n] == k) { found = true } else { () }; n = n + 1 };
+        if(not(found)) { @read_profile(Err(text("unknown key ") + tick(k).as_str() + " in " + where_)) } else { () };
+        i = i + 1
+    };
+    let lto = match(toml::member(t, "lto")) {
+        None => None,
+        Some(lv) => match(lv.as_bool()) {
+            Some(b) => Some(text(if(b) { "thin" } else { "none" })),
+            None => match(lv.as_str()) {
+                Some(s) =>
+                    if(s == "none" or { s == "off" } or { s == "0" }) { Some(text("none")) }
+                    else if(s == "thin" or { s == "1" }) { Some(text("thin")) }
+                    else if(s == "full" or { s == "fat" }) { Some(text("full")) }
+                    else { @read_profile(Err(text("`lto` in ") + where_ + " must be `\"none\"`, `\"thin\"`, `\"full\"`, or a boolean")) },
+                None => @read_profile(Err(text("`lto` in ") + where_ + " is " + lv.kind() + ", not a string or boolean"))
+            }
+        }
+    };
+    let opt_v = match(toml::member(t, "opt")) { Some(x) => Some(x), None => toml::member(t, "opt-level") };
+    let opt = match(opt_v) {
+        None => None,
+        Some(ov) => match(ov.as_int()) {
+            Some(n) => if(n >= 0 and { n <= 3 }) { Some(n.to_string()) } else { @read_profile(Err(text("`opt` in ") + where_ + " must be 0..=3")) },
+            None => match(ov.as_str()) {
+                Some(s) =>
+                    if(s == "0" or { s == "1" } or { s == "2" } or { s == "3" } or { s == "s" } or { s == "z" }) { Some(text(s)) }
+                    else { @read_profile(Err(text("`opt` in ") + where_ + " must be 0, 1, 2, 3, \"s\", or \"z\"")) },
+                None => @read_profile(Err(text("`opt` in ") + where_ + " is " + ov.kind() + ", not an integer or string"))
+            }
+        }
+    };
+    let cpu = match(string_in(t, "cpu", where_)) { Ok(c) => c, Err(e) => @read_profile(Err(e)) };
+    let backend = match(string_in(t, "backend", where_)) {
+        Ok(None) => None,
+        Ok(Some(b)) =>
+            if(b.as_str() == "llvm" or { b.as_str() == "x86" }) { Some(b) }
+            else { @read_profile(Err(text("`backend` in ") + where_ + " must be `\"llvm\"` or `\"x86\"`")) },
+        Err(e) => @read_profile(Err(e))
+    };
+    let sm = match(string_in(t, "sm", where_)) { Ok(s) => s, Err(e) => @read_profile(Err(e)) };
+    Ok(BuildProfile { lto: lto, opt: opt, cpu: cpu, backend: backend, sm: sm })
 }
 
 // The `[[bin]]` tables: each a `name` (lower-case letters, digits, `_` and

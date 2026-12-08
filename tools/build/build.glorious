@@ -33,6 +33,7 @@ use std::vec::{Vec};
 use std::host::{run_host, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs,
     run_process, exit, env, current_dir, args, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
+use manifest::{BuildProfile};
 use layout::{Layout, lay_out, map_errors};
 use fetch::{Fetch};
 use say::{status};
@@ -41,7 +42,7 @@ fn text(s: &str) -> String { String::from(s) }
 fn tick(s: &str) -> String { text("`") + s + "`" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, made and published\n\nusage: glorious-build [--manifest-path PATH] [--target-dir DIR] COMMAND\n\n  new NAME [--lib]                  a package in the directory NAME\n  build [--bin NAME]                its programs, target/bin/NAME\n  run [--bin NAME] [--] [ARGS...]   built, and run with these arguments\n  check [--bin NAME]                compiled, nothing made\n  clean                             target taken away\n  update [NAME...]                  the packages fetched (git, registry) chosen again\n  publish                           put in the registry\n\nThe compiler is the one the environment variable GLORIOUS names, else `glorious`;\ngit checkouts are kept in GLORIOUS_HOME (else ~/.glorious); the registry is the\ndirectory GLORIOUS_REGISTRY names, else GLORIOUS_HOME/registry."
+    "glorious-build: Glorious packages built, run, checked, made and published\n\nusage: glorious-build [--manifest-path PATH] [--target-dir DIR] COMMAND\n\n  new NAME [--lib]                        a package in the directory NAME\n  build [--release] [--bin NAME]          its programs, target/bin/NAME\n  run [--release] [--bin NAME] [--] ...   built, and run with these arguments\n  check [--release] [--bin NAME]          compiled, nothing made\n  clean                                   target taken away\n  update [NAME...]                        the packages fetched (git, registry) chosen again\n  publish                                 put in the registry\n\nThe compiler is the one the environment variable GLORIOUS names, else `glorious`;\ngit checkouts are kept in GLORIOUS_HOME (else ~/.glorious); the registry is the\ndirectory GLORIOUS_REGISTRY names, else GLORIOUS_HOME/registry."
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -73,6 +74,8 @@ struct Options {
     target_dir: Option<String>,
     // (`--bin NAME`: build, run, check.)
     bin: Option<String>,
+    // (`--release`: use `[profile.release]`.)
+    release: Bool,
     // (`update NAME...`.)
     names: Vec<String>
 }
@@ -159,13 +162,66 @@ fn programs(r: &Package, bin: &Option<String>) -> Result<Vec<usize>, String> {
     }
 }
 
+fn opt_or(over: &Option<String>, base: &Option<String>) -> Option<String> {
+    match(over) { Some(v) => Some(v.clone()), None => match(base) { Some(v) => Some(v.clone()), None => None } }
+}
+
+fn effective_profile(r: &Package, release: Bool) -> BuildProfile {
+    let ov = if(release) { &r.profile_release } else { &r.profile_dev };
+    BuildProfile {
+        lto: opt_or(&ov.lto, &r.build.lto),
+        opt: opt_or(&ov.opt, &r.build.opt),
+        cpu: opt_or(&ov.cpu, &r.build.cpu),
+        backend: opt_or(&ov.backend, &r.build.backend),
+        sm: opt_or(&ov.sm, &r.build.sm)
+    }
+}
+
+fn profile_stamp(prof: &BuildProfile, release: Bool) -> String / {ProcessEnvironment} {
+    let pick = fn(env_k: &str, cfg: &Option<String>) -> String {
+        match(variable(env_k)) { Some(v) => v, None => match(cfg) { Some(v) => v.clone(), None => String::new() } }
+    };
+    text("profile ") + (if(release) { "release" } else { "dev" })
+        + " lto=" + pick("GLORIOUS_LTO", &prof.lto).as_str()
+        + " opt=" + pick("GLORIOUS_OPT", &prof.opt).as_str()
+        + " cpu=" + pick("GLORIOUS_CPU", &prof.cpu).as_str()
+        + " backend=" + pick("GLORIOUS_BACKEND", &prof.backend).as_str()
+        + " sm=" + match(&prof.sm) { Some(s) => s.as_str(), None => "" } + "\n"
+}
+
 // The compiler run on a program laid out: `Ok` where it says nothing is
 // wrong; what it says, of the packages' own files, written either way.
-fn compile(layout: &Layout, how: &str, out: &str, root_name: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
     let c = compiler();
-    let mut a: Vec<String> = Vec::new();
+    let mut env_args: Vec<String> = Vec::new();
+    let add_env = fn(out_v: &mut Vec<String>, k: &str, v: &Option<String>) / {ProcessEnvironment} {
+        if(variable(k).is_none()) {
+            match(v) {
+                Some(val) =>
+                    let mapped = if(k == "GLORIOUS_LTO") {
+                        if(val.as_str() == "thin") { "1" } else if(val.as_str() == "none") { "0" } else { val.as_str() }
+                    } else { val.as_str() };
+                    out_v.push(text(k) + "=" + mapped),
+                None => ()
+            }
+        } else { () }
+    };
+    if(how == "native") {
+        add_env(&mut env_args, "GLORIOUS_LTO", &prof.lto);
+        add_env(&mut env_args, "GLORIOUS_OPT", &prof.opt);
+        add_env(&mut env_args, "GLORIOUS_CPU", &prof.cpu);
+        add_env(&mut env_args, "GLORIOUS_BACKEND", &prof.backend)
+    } else { () };
+    let (prog, mut a) = if(env_args.len() > 0) {
+        let mut v = env_args;
+        v.push(c.clone());
+        (text("env"), v)
+    } else { (c.clone(), Vec::new()) };
     a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
-    let done = match(run_process(c.clone(), a, Vec::new())) {
+    if(how == "native") {
+        match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () }
+    } else { () };
+    let done = match(run_process(prog, a, Vec::new())) {
         Ok(d) => d,
         Err(e) => @compile(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": " + fsx::why(e).as_str()))
     };
@@ -208,7 +264,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
         let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
         let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
         match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-        match(compile(&layout, "build", out.as_str(), r.name.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+        match(compile(&layout, "build", out.as_str(), r.name.as_str(), &effective_profile(r, o.release))) { Ok(_) => (), Err(e) => @check(Err(e)) };
         i = i + 1
     };
     status("Finished", "checking, nothing wrong");
@@ -222,8 +278,9 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
     let r = root_of(&p);
     let units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @build(Err(e)) };
     let bin = paths::join(p.target.as_str(), "bin");
-    // (What a program is built from: the compiler, and every package's sources.)
-    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + p.lock.as_str();
+    let prof = effective_profile(r, o.release);
+    // (What a program is built from: the compiler, active profile, and every package's sources.)
+    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(&prof, o.release).as_str() + p.lock.as_str();
     let pkgs = &p.pkgs;
     let mut k = 0;
     while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
@@ -246,7 +303,7 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
             let u = unit_of(r, stale[j]);
             let exe = paths::join(bin.as_str(), u.name.as_str());
             let layout = match(layout_of(&p, Some(u), cwd)) { Ok(l) => l, Err(e) => @build(Err(e)) };
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @build(Err(e)) };
             // (The LLVM IR `glorious native` leaves beside the program.)
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
@@ -285,7 +342,7 @@ fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> 
 // code ours.
 fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let which = match(to_run(root, cwd, o)) { Ok(w) => w, Err(e) => @run(Err(e)) };
-    let one = Options { manifest_path: o.manifest_path.clone(), target_dir: o.target_dir.clone(), bin: match(which) { Some(w) => Some(w), None => o.bin.clone() }, names: Vec::new() };
+    let one = Options { manifest_path: o.manifest_path.clone(), target_dir: o.target_dir.clone(), bin: match(which) { Some(w) => Some(w), None => o.bin.clone() }, release: o.release, names: Vec::new() };
     let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
     let exe = exes[0].clone();
     let mut shown = paths::relative(exe.as_str(), cwd);
@@ -387,7 +444,7 @@ fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Er
 
 fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
-    let mut o = Options { manifest_path: None, target_dir: None, bin: None, names: Vec::new() };
+    let mut o = Options { manifest_path: None, target_dir: None, bin: None, release: false, names: Vec::new() };
     // (Before the command: `--manifest-path PATH`, `--target-dir DIR`; after it, its own.)
     let mut command = String::new();
     let mut rest: Vec<String> = Vec::new();
@@ -429,7 +486,9 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     while({ k < rest.len() }) {
         let w = rest[k].as_str();
         let takes_bin = c == "build" or { c == "run" } or { c == "check" };
-        if(own and { w == "--bin" } and { takes_bin }) {
+        if(own and { w == "--release" } and { takes_bin }) {
+            o.release = true
+        } else if(own and { w == "--bin" } and { takes_bin }) {
             if(k + 1 < rest.len()) { o.bin = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--bin needs a name"))) }
         } else if(own and { c != "run" } and { w == "--manifest-path" or { w == "--target-dir" } } and { k + 1 < rest.len() }) {
             if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
