@@ -368,11 +368,20 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>,
             for_n(found.len()) { j =>
                 let mut whole = copy_path(&here);
                 for_n(Vec::len(&found[j])) { k => Vec::push(&mut whole, clone(&found[j][k])) };
+                // Support Rust-style flat sibling `a/b/m.glorious` as well as `a/b/m/m.glorious`.
+                let mut flat = String::new();
+                for_n(whole.len()) { k => when(k > 0) { flat.push_str("/") }; flat.push_str(whole[k].as_str()) };
+                flat.push_str(".glorious");
+                let flat_file = joined(dir.as_str(), flat.as_str());
                 let mut rel = String::new();
                 for_n(whole.len()) { k => push_parts(&mut rel, (whole[k].as_str(), "/")) };
                 push_parts(&mut rel, (whole[whole.len() - 1].as_str(), ".glorious"));
-                let file = joined(dir.as_str(), rel.as_str());
-                when(read_text(file.as_str())) { text =>
+                let nested_file = joined(dir.as_str(), rel.as_str());
+                let (file, got) = match(read_text(flat_file.as_str())) {
+                    Ok(t) => (flat_file, Some(t)),
+                    Err(_) => match(read_text(nested_file.as_str())) { Ok(t) => (nested_file, Some(t)), Err(_) => (nested_file, None) }
+                };
+                when(got) { text =>
                     let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
                     Vec::push(&mut batch, (whole, file, text, ckey, cbin))
                 }

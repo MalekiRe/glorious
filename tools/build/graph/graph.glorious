@@ -211,7 +211,9 @@ fn collect(dir: &str, base: &str, here: &Vec<String>, from: &str, source: &str, 
         let mut k = 0;
         while({ k < decl.path.len() }) { whole.push(decl.path[k].clone()); k = k + 1 };
         let last = match(whole.last()) { Some(l) => l.clone(), None => String::new() };
-        let rel = paths::join(base, (joined(&whole, "/") + "/" + last.as_str() + ".glorious").as_str());
+        let flat_rel = paths::join(base, (joined(&whole, "/") + ".glorious").as_str());
+        let nested_rel = paths::join(base, (joined(&whole, "/") + "/" + last.as_str() + ".glorious").as_str());
+        let rel = if(fsx::is_file(paths::join(dir, flat_rel.as_str()).as_str())) { flat_rel } else { nested_rel };
         let path = joined(&whole, "::");
         let file = paths::join(dir, rel.as_str());
         if(not(fsx::is_file(file.as_str()))) {

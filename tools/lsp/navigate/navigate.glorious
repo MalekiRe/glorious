@@ -226,8 +226,8 @@ fn parent_file(docs: &Vec<Doc>, dir: &str, name: &str, skip: &str) -> Option<Str
 }
 
 // The first module of the program a file is part of, as far as the files
-// say: the file itself unless it is a module's (`D/a/a.glorious`) that a
-// file in `D` names, and so on up.
+// say: the file itself unless it is a module's (`D/a/a.glorious` or flat
+// sibling `D/a.glorious`) that a parent file names (`mod a;`), and so on up.
 fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
     let mut at = String::from(path);
     let mut going = true;
@@ -235,13 +235,32 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
     while({ going and { fuel > 0 } }) {
         fuel = fuel - 1;
         let dir = String::from(dir_of(at.as_str()));
-        let name = String::from(base_of(dir.as_str()));
-        let file_name = clone(&name) + ".glorious";
-        if(name.len() == 0 or { base_of(at.as_str()) != file_name.as_str() }) { going = false } else {
-            match(parent_file(docs, dir_of(dir.as_str()), name.as_str(), at.as_str())) {
-                Some(f) => at = f,
-                None => going = false
-            }
+        let base = String::from(base_of(at.as_str()));
+        let dir_name = String::from(base_of(dir.as_str()));
+        let dir_file = clone(&dir_name) + ".glorious";
+        let mut next: Option<String> = None;
+        if(dir_name.len() > 0 and { base.as_str() == dir_file.as_str() }) {
+            // Directory-style `D/a/a.glorious`: look in `D` for `mod a;`.
+            next = parent_file(docs, dir_of(dir.as_str()), dir_name.as_str(), at.as_str())
+        } else { () };
+        if(next.is_none() and { base.as_str().ends_with(".glorious") } and { base.len() > 9 }) {
+            // Rust-style flat sibling `D/a.glorious`: look for a sibling in `D`
+            // (e.g. `D/main.glorious` or `D/sub.glorious`), or `P/sub.glorious`
+            // if `D` is `P/sub`.
+            let stem = String::from(base.as_str().slice(0, base.len() - 9));
+            next = parent_file(docs, dir.as_str(), stem.as_str(), at.as_str());
+            if(next.is_none() and { dir_name.len() > 0 }) {
+                let cand = joined(dir_of(dir.as_str()), dir_file.as_str());
+                let said = String::from("mod ") + stem.as_str() + ";";
+                match(text_at_path(docs, cand.as_str())) {
+                    Some(t) => if(t.as_str().contains(said.as_str())) { next = Some(cand) } else { () },
+                    None => ()
+                }
+            } else { () }
+        } else { () };
+        match(next) {
+            Some(f) => at = f,
+            None => going = false
         }
     };
     at
