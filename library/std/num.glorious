@@ -1,2 +1,54 @@
-// Numbers: what Rust's `std::num` has. What a float is (`f64::classify`).
+// Numbers: what Rust's `std::num` has. What a float is (`f64::classify`),
+// plus type-level zero-cost fast-math floats (`FastF32`, `FastF64`) whose
+// standard arithmetic operators (`+`, `-`, `*`, `/`, `-x`) lower directly to
+// LLVM `fast` math flags on CPU and PTX `.ftz`/`.approx` on GPU — keeping
+// strict IEEE-754 `f32`/`f64` untouched everywhere else!
 pub use prelude::float_category::{FpCategory};
+
+#[intrinsic] pub fn fast_f32_add(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn fast_f32_sub(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn fast_f32_mul(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn fast_f32_div(a: f32, b: f32) -> f32;
+#[intrinsic] pub fn fast_f32_fma(a: f32, b: f32, c: f32) -> f32;
+#[intrinsic] pub fn fast_f32_sqrt(a: f32) -> f32;
+
+#[intrinsic] pub fn fast_f64_add(a: f64, b: f64) -> f64;
+#[intrinsic] pub fn fast_f64_sub(a: f64, b: f64) -> f64;
+#[intrinsic] pub fn fast_f64_mul(a: f64, b: f64) -> f64;
+#[intrinsic] pub fn fast_f64_div(a: f64, b: f64) -> f64;
+#[intrinsic] pub fn fast_f64_fma(a: f64, b: f64, c: f64) -> f64;
+
+pub struct FastF32 { pub val: f32 }
+impl Use<[0, *]> for FastF32 {}
+
+impl FastF32 {
+    pub fn new(val: f32) -> FastF32 { FastF32 { val: val } }
+    pub fn get(self) -> f32 { self.val }
+    pub fn fma(self, b: FastF32, c: FastF32) -> FastF32 { FastF32 { val: fast_f32_fma(self.val, b.val, c.val) } }
+    pub fn sqrt(self) -> FastF32 { FastF32 { val: fast_f32_sqrt(self.val) } }
+}
+
+impl Add for FastF32 { type Output = FastF32; fn +(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_add(a.val, b.val) } } }
+impl Sub for FastF32 { fn -(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_sub(a.val, b.val) } } }
+impl Mul for FastF32 { fn *(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_mul(a.val, b.val) } } }
+impl Div for FastF32 { fn /(a: FastF32, b: FastF32) -> FastF32 { FastF32 { val: fast_f32_div(a.val, b.val) } } }
+impl Neg for FastF32 { fn negate(a: FastF32) -> FastF32 { FastF32 { val: fast_f32_sub(0.0f32, a.val) } } }
+impl Eq for FastF32 { fn ==(a: FastF32, b: FastF32) -> Bool { a.val == b.val } }
+impl Ord for FastF32 { fn <(a: FastF32, b: FastF32) -> Bool { a.val < b.val } }
+
+pub struct FastF64 { pub val: f64 }
+impl Use<[0, *]> for FastF64 {}
+
+impl FastF64 {
+    pub fn new(val: f64) -> FastF64 { FastF64 { val: val } }
+    pub fn get(self) -> f64 { self.val }
+    pub fn fma(self, b: FastF64, c: FastF64) -> FastF64 { FastF64 { val: fast_f64_fma(self.val, b.val, c.val) } }
+}
+
+impl Add for FastF64 { type Output = FastF64; fn +(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_add(a.val, b.val) } } }
+impl Sub for FastF64 { fn -(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_sub(a.val, b.val) } } }
+impl Mul for FastF64 { fn *(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_mul(a.val, b.val) } } }
+impl Div for FastF64 { fn /(a: FastF64, b: FastF64) -> FastF64 { FastF64 { val: fast_f64_div(a.val, b.val) } } }
+impl Neg for FastF64 { fn negate(a: FastF64) -> FastF64 { FastF64 { val: fast_f64_sub(0.0, a.val) } } }
+impl Eq for FastF64 { fn ==(a: FastF64, b: FastF64) -> Bool { a.val == b.val } }
+impl Ord for FastF64 { fn <(a: FastF64, b: FastF64) -> Bool { a.val < b.val } }

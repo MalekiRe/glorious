@@ -55,6 +55,7 @@ fn push_prim(out: &mut String, q: Prim) {
         Prim::Cast(b, into) => push_parts(out, (" cast ", b, flag_str(into))),
         Prim::Fixed(o) => push_parts(out, (" fixed ", o)),
         Prim::Gpu(o) => push_parts(out, (" gpu ", o)),
+        Prim::FastFloat(o) => push_parts(out, (" fastFloat ", o)),
         _ => out.push_str(match(q) {
             Prim::F64Add => " f64Add", Prim::F64Sub => " f64Sub", Prim::F64Mul => " f64Mul", Prim::F64Div => " f64Div",
             Prim::F64Lt => " f64Lt", Prim::F64Eq => " f64Eq", Prim::F64OfInt => " f64OfInt", Prim::F64ToInt => " f64ToInt",

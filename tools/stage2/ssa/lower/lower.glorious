@@ -11,7 +11,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::stage2::core::{
     Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig,
-    EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS, INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA,
+    EXP_C, EXP_GPU_KERNEL, INLINE_ALWAYS, INLINE_NEVER, GPU_F32_ADD, GPU_F32_SUB, GPU_F32_MUL, GPU_F32_DIV, GPU_F32_FMA, GPU_F32_SQRT,
     GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
     GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
     GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING, GM_MMA_M16N8K8_TF32,
@@ -23,7 +23,7 @@ use crate::stage2::native::opt::{PreparedBase, prepare_module_base, prepare_modu
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, OpenBlock, blk_id, SFn, SProg,
     sty_eq, sty_bytes, new_sprog, new_sfn, open_block, close_term, sfn_block,
-    sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_void, sfn_slot, sfn_frame_buf
+    sfn_block_param, sfn_push_args, sfn_emit, sfn_emit_fast, sfn_emit_void, sfn_slot, sfn_frame_buf
 };
 
 // ---------------------------------------------------------------- Effects
@@ -383,6 +383,29 @@ fn lower_prim(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, q: Prim, a
             let d = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
             rep_scalar(coerce(f, bb, sfn_emit(f, bb, STy::F64, SOp::F64Sqrt(d)), dst, false), dst),
         Prim::Gpu(k) => lower_gpu_prim(p, f, bb, env, k, args, dst),
+        Prim::FastFloat(k) =>
+            if(k <= 3) {
+                let (a, b) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1));
+                let op = if(k == 0) { SBin::FAdd } else if(k == 1) { SBin::FSub } else if(k == 2) { SBin::FMul } else { SBin::FDiv };
+                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Bin(op, a, b)), dst, false), dst)
+            } else if(k == 4) {
+                let (a, b, c) = (atom_f32(p, f, bb, env, args, 0), atom_f32(p, f, bb, env, args, 1), atom_f32(p, f, bb, env, args, 2));
+                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::Fma(a, b, c)), dst, false), dst)
+            } else if(k == 5) {
+                let a = atom_f32(p, f, bb, env, args, 0);
+                let sp = sfn_push_args(f, &Vec::from_array([a]));
+                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F32, SOp::GpuPrim(GPU_F32_SQRT, sp)), dst, false), dst)
+            } else if(k <= 9) {
+                let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
+                let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
+                let op = if(k == 6) { SBin::FAdd } else if(k == 7) { SBin::FSub } else if(k == 8) { SBin::FMul } else { SBin::FDiv };
+                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Bin(op, a, b)), dst, false), dst)
+            } else {
+                let a = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start], STy::I64, false), STy::F64, false);
+                let b = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 1], STy::I64, false), STy::F64, false);
+                let c = coerce(f, bb, atom_scalar(f, bb, env, p.atoms[args.start + 2], STy::I64, false), STy::F64, false);
+                rep_scalar(coerce(f, bb, sfn_emit_fast(f, bb, STy::F64, SOp::Fma(a, b, c)), dst, false), dst)
+            },
         Prim::Fixed(k) => lower_fixed_prim(p, f, bb, env, k, args, dl, dst),
         _ => zero_rep(p, f, bb, dl)
     }
@@ -1112,6 +1135,11 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
             sp.fns[sid].min_blocks = e.min_blocks;
             sp.fns[sid].smem_bytes = e.smem_bytes;
             sp.fns[sid].fast_math = e.fast_math;
+            sp.fns[sid].req_threads = e.req_threads;
+            sp.fns[sid].max_nreg = e.max_nreg;
+            sp.fns[sid].gpu_flags = e.gpu_flags;
+            sp.fns[sid].ro_mask = e.ro_mask;
+            sp.fns[sid].ptr_mask = e.ptr_mask;
             HashMap::insert(&mut exp_by_fn, e.fn_id, i);
             when(e.export_kind == EXP_C) {
                 let rt = c_kind_sty(e.ret_kind, sp.fns[sid].ret_ty);
@@ -1134,7 +1162,19 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
                 // Preserve `ret_ty` on placeholder so direct self-recursion sees the real return type!
                 let saved_rty = sp.fns[sid].ret_ty;
                 let mut sf = replace(&mut sp.fns[sid], new_sfn(sid, core_fn, String::new(), saved_rty));
-                when(int_and(sg.inline_hint, 4usize) != 0) { sf.fast_math = true };
+                when(int_and(sg.inline_hint, 4usize) != 0) { sf.fast_math = true; sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
+                when(int_and(sg.inline_hint, 8usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
+                when(int_and(sg.inline_hint, 16usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 2usize) };
+                when(int_and(sg.inline_hint, 32usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 4usize) };
+                // Automatically propagate Glorious `&T` (`readonly noalias`) / `&mut T` (`noalias`) borrow knowledge to GPU pointer masks!
+                for_n(sg.attrs.len) { pi =>
+                    when(pi < 60) {
+                        let attr = p.texts[sg.attrs.start + pi].as_str();
+                        let bit = int_shl(1usize, pi);
+                        if(attr.contains("readonly")) { sf.ro_mask = int_or(sf.ro_mask, bit); sf.ptr_mask = int_or(sf.ptr_mask, bit) }
+                        else when(attr.contains("noalias")) { sf.ptr_mask = int_or(sf.ptr_mask, bit) }
+                    }
+                };
                 let entry = open_block(&mut sf); let eid = blk_id(&entry);
                 let exp_opt = HashMap::get(&exp_by_fn, &core_fn);
                 let preps = map_n(sg.params.len) { pi =>

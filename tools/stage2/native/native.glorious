@@ -237,6 +237,7 @@ fn alloca_bytes(s: &mut St, sz: usize, al: usize) -> IrVal {
 fn gep_i8(s: &mut St, inb: Bool, base: IrVal, off: IrVal) -> IrVal { emit_v(s, IrInst::GepI8(inb, base, off)) }
 fn cmp_op(s: &mut St, pred: usize, a: IrVal, b: IrVal) -> IrVal { emit_v(s, IrInst::Cmp(pred, a, b)) }
 fn bin_op(s: &mut St, op: usize, a: IrVal, b: IrVal) -> IrVal { emit_v(s, IrInst::BinOp(op, 0, a, b)) }
+fn fbin_fast(s: &mut St, op: usize, a: IrVal, b: IrVal) -> IrVal { emit_v(s, IrInst::BinOp(op, 254, a, b)) }
 fn cast_op(s: &mut St, op: usize, v: IrVal, to_ty: IrTy) -> IrVal { emit_v(s, IrInst::Cast(op, v, to_ty)) }
 fn select_v(s: &mut St, c: IrVal, a: IrVal, b: IrVal) -> IrVal { emit_v(s, IrInst::Select(c, a, b)) }
 fn extract_val(s: &mut St, agg: IrVal, idx: usize) -> IrVal { emit_v(s, IrInst::ExtractVal(agg, idx)) }
@@ -961,6 +962,27 @@ fn prim(s: &mut St, p: &Program, f: &Frame, q: Prim, args: Span) -> (IrVal, IrTy
         Prim::F64Lt => f64_op(s, p, f, args, FCMP_OLT, true), Prim::F64Eq => f64_op(s, p, f, args, FCMP_OEQ, true),
         Prim::F64OfInt => let (a, _) = two(s, p, f, args, IrTy::I128); let r = cast_op(s, CAST_SITOFP, a, IrTy::F64); (of_f64(s, r), IrTy::I64),
         Prim::F64Sqrt => let (a, _) = two(s, p, f, args, IrTy::I64); let fa = to_f64(s, a); (of_f64(s, rt_v1(s, RT_SQRT_F64, IrTy::F64, IrTy::F64, fa)), IrTy::I64),
+        Prim::FastFloat(k) =>
+            if(k <= 3) {
+                let (fa, fb) = (float_of(s, p, f, p.atoms[args.start], 32i128), float_of(s, p, f, p.atoms[args.start + 1], 32i128));
+                let op = if(k == 0) { BIN_ADD } else if(k == 1) { BIN_SUB } else if(k == 2) { BIN_MUL } else { BIN_SDIV };
+                held_float(s, 32i128, fbin_fast(s, op, fa, fb))
+            } else if(k == 4) {
+                let (fa, fb, fc) = (float_of(s, p, f, p.atoms[args.start], 32i128), float_of(s, p, f, p.atoms[args.start + 1], 32i128), float_of(s, p, f, p.atoms[args.start + 2], 32i128));
+                held_float(s, 32i128, fbin_fast(s, BIN_ADD, fbin_fast(s, BIN_MUL, fa, fb), fc))
+            } else if(k == 5) {
+                let fa = float_of(s, p, f, p.atoms[args.start], 32i128);
+                let d = cast_op(s, CAST_FPEXT, fa, IrTy::F64);
+                let r = rt_v1(s, RT_SQRT_F64, IrTy::F64, IrTy::F64, d);
+                held_float(s, 32i128, cast_op(s, CAST_FPTRUNC, r, IrTy::F32))
+            } else if(k <= 9) {
+                let (fa, fb) = (float_of(s, p, f, p.atoms[args.start], 64i128), float_of(s, p, f, p.atoms[args.start + 1], 64i128));
+                let op = if(k == 6) { BIN_ADD } else if(k == 7) { BIN_SUB } else if(k == 8) { BIN_MUL } else { BIN_SDIV };
+                held_float(s, 64i128, fbin_fast(s, op, fa, fb))
+            } else {
+                let (fa, fb, fc) = (float_of(s, p, f, p.atoms[args.start], 64i128), float_of(s, p, f, p.atoms[args.start + 1], 64i128), float_of(s, p, f, p.atoms[args.start + 2], 64i128));
+                held_float(s, 64i128, fbin_fast(s, BIN_ADD, fbin_fast(s, BIN_MUL, fa, fb), fc))
+            },
         Prim::F64Widen => let (a, _) = two(s, p, f, args, IrTy::I64); let t = cast_op(s, CAST_TRUNC, a, IrTy::I32); let fl = cast_op(s, CAST_BITCAST, t, IrTy::F32); let d = cast_op(s, CAST_FPEXT, fl, IrTy::F64); (of_f64(s, d), IrTy::I64),
         Prim::F64Narrow => let (a, _) = two(s, p, f, args, IrTy::I64); let fa = to_f64(s, a); let fl = cast_op(s, CAST_FPTRUNC, fa, IrTy::F32); (of_f32(s, fl), IrTy::I64),
         Prim::F64ToInt => f64_rt(s, p, f, args, 0), Prim::F64OfDecimal => f64_rt(s, p, f, args, 1),
@@ -3318,6 +3340,7 @@ fn h_prim(h: i64, pr: Prim) -> i64 {
         Prim::Cast(w, sg) => h_u64(h_i128(h_u64(h, 39i64), w), if(sg) { 1i64 } else { 0i64 }),
         Prim::Fixed(k) => h_usize(h_u64(h, 40i64), k),
         Prim::Gpu(k) => h_usize(h_u64(h, 41i64), k),
+        Prim::FastFloat(k) => h_usize(h_u64(h, 42i64), k),
         _ => h_u64(h, match(pr) {
             Prim::F64Add => 24i64, Prim::F64Sub => 25i64, Prim::F64Mul => 26i64, Prim::F64Div => 27i64, Prim::F64Lt => 28i64, Prim::F64Eq => 29i64,
             Prim::F64OfInt => 30i64, Prim::F64ToInt => 31i64, Prim::F64Narrow => 32i64, Prim::F64Widen => 33i64, Prim::F64OfDecimal => 34i64,

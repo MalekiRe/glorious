@@ -19,7 +19,7 @@ pub enum Prim {
     Int(IntOp, i128), Conv(i128, i128), FloatAs(usize, i128, i128),
     F64Add, F64Sub, F64Mul, F64Div, F64Lt, F64Eq, F64OfInt, F64ToInt, F64Narrow, F64Widen,
     F64OfDecimal, F64Digits, F64Exp10, F64Sqrt, F64Round,
-    Cast(i128, Bool), Fixed(usize), Gpu(usize)
+    Cast(i128, Bool), Fixed(usize), Gpu(usize), FastFloat(usize)
 }
 impl Use<[0, *]> for Prim {}
 
@@ -57,6 +57,12 @@ pub const GPU_F16_FROM_F32: usize = 52; pub const GPU_F16_TO_F32: usize = 53;
 pub const GPU_VERTEX_ID: usize = 54; pub const GPU_INSTANCE_ID: usize = 55;
 pub const GPU_FRAG_COORD_X: usize = 56; pub const GPU_FRAG_COORD_Y: usize = 57;
 pub const GPU_CVT_TF32: usize = 58;
+
+// Neutral fast-math float opcodes (`Prim::FastFloat`): LLVM `fast` flags on CPU, PTX `.ftz`/`.approx` on GPU.
+pub const FF_F32_ADD: usize = 0; pub const FF_F32_SUB: usize = 1; pub const FF_F32_MUL: usize = 2;
+pub const FF_F32_DIV: usize = 3; pub const FF_F32_FMA: usize = 4; pub const FF_F32_SQRT: usize = 5;
+pub const FF_F64_ADD: usize = 6; pub const FF_F64_SUB: usize = 7; pub const FF_F64_MUL: usize = 8;
+pub const FF_F64_DIV: usize = 9; pub const FF_F64_FMA: usize = 10;
 
 // Neutral GPU/SIMD memory, sync, mbarrier, TMA & tcgen05 opcodes (`MemOp::Gpu`).
 pub const GM_SYNCTHREADS: usize = 0; pub const GM_SYNCWARP: usize = 1;
@@ -140,13 +146,21 @@ pub const INLINE_DEFAULT: usize = 0;
 pub const INLINE_ALWAYS: usize = 1;
 pub const INLINE_NEVER: usize = 2;
 pub const HINT_FAST_MATH: usize = 4;
+pub const HINT_FTZ: usize = 8;
+pub const HINT_UNIFORM: usize = 16;
+pub const HINT_NOUNROLL: usize = 32;
+
+pub const GPU_FLAG_FTZ: usize = 1;
+pub const GPU_FLAG_UNIFORM: usize = 2;
+pub const GPU_FLAG_NOUNROLL: usize = 4;
 
 pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span, pub inline_hint: usize }
 impl Use<[0, *]> for Sig {}
 
 pub struct CExport {
     pub fn_id: usize, pub sym: String, pub is_pub: Bool, pub ret_kind: i128, pub param_kinds: Vec<i128>,
-    pub export_kind: usize, pub max_threads: usize, pub min_blocks: usize, pub smem_bytes: usize, pub fast_math: Bool
+    pub export_kind: usize, pub max_threads: usize, pub min_blocks: usize, pub smem_bytes: usize, pub fast_math: Bool,
+    pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize
 }
 
 pub struct Program {

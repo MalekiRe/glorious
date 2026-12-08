@@ -10,6 +10,7 @@
 use std::vec::{Vec};
 use crate::stage2::core::{
     Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_FRAGMENT,
+    INLINE_NEVER, GPU_FLAG_FTZ, GPU_FLAG_UNIFORM, GPU_FLAG_NOUNROLL,
     GPU_TID_X, GPU_TID_Y, GPU_TID_Z, GPU_BID_X, GPU_BID_Y, GPU_BID_Z,
     GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
     GPU_LANE_ID, GPU_WARP_ID, GPU_WARP_SIZE, GPU_ELECT_SYNC, GPU_CLOCK_U64,
@@ -31,6 +32,7 @@ use crate::stage2::core::{
     GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT, GM_MMA_M16N8K8_TF32
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_gpu};
+use crate::stage2::ssa::opt::{fold_if_chains_to_switch};
 
 // ---------------------------------------------------------------- Effects & Linear Typestate
 
@@ -93,10 +95,96 @@ fn scratch_of(t: STy, idx: usize) -> String {
     }
 }
 
-fn const_i64_of(f: &SFn, v: usize) -> Option<i64> {
-    find_idx(f.insts.len()) { i => not(f.insts[i].dead) and { f.insts[i].res == v } } and { i =>
-        match(f.insts[i].op) { SOp::ConstInt(k) => Some(k), _ => None }
+fn build_ro_vals(f: &SFn) -> Vec<Bool> {
+    let nv = f.val_tys.len();
+    let mut ro = Vec::filled(nv, false);
+    when(f.ro_mask == 0) { return(ro, @build_ro_vals) };
+    for_n(f.params.len()) { i =>
+        when(i < 60 and { int_and(f.ro_mask, int_shl(1usize, i)) != 0 } and { f.params[i] < nv }) { ro[f.params[i]] = true }
+    };
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        for_n(f.insts.len()) { i =>
+            let inst = f.insts[i];
+            when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv } and { not(ro[inst.res]) }) {
+                let prop = match(inst.op) {
+                    SOp::Copy(a) => a < nv and { ro[a] },
+                    SOp::PtrAdd(a, _) => a < nv and { ro[a] },
+                    SOp::Bin(SBin::Add, a, b) => (a < nv and { ro[a] }) or { b < nv and { ro[b] } },
+                    _ => false
+                };
+                when(prop) { ro[inst.res] = true; changed = true }
+            }
+        }
+    };
+    // Defensive guard: never mark a pointer read-only if the function writes through it.
+    for_n(f.insts.len()) { i =>
+        let inst = f.insts[i];
+        when(not(inst.dead)) {
+            match(inst.op) {
+                SOp::Store(p, _, _) => when(p < nv) { ro[p] = false },
+                SOp::GpuMem(k, sp) =>
+                    when((k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 }
+                          or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_ATOMIC_ADD_U32 } or { k == GM_ATOMIC_ADD_F32 })
+                         and { sp.len > 0 }) {
+                        let p = f.args[sp.start]; when(p < nv) { ro[p] = false }
+                    },
+                _ => ()
+            }
+        }
+    };
+    ro
+}
+
+fn fn_ftz(f: &SFn) -> Bool { f.fast_math or { int_and(f.gpu_flags, GPU_FLAG_FTZ) != 0 } }
+
+fn build_def_i(f: &SFn) -> Vec<usize> {
+    let mut def_i = Vec::filled(f.val_tys.len(), SNO);
+    for_n(f.insts.len()) { i =>
+        let inst = f.insts[i];
+        when(not(inst.dead) and { inst.res != SNO } and { inst.res < def_i.len() }) { def_i[inst.res] = i }
+    };
+    def_i
+}
+
+fn const_i64_fast(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<i64> {
+    when(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @const_i64_fast) };
+    match(f.insts[def_i[v]].op) { SOp::ConstInt(k) => Some(k), _ => None }
+}
+
+fn ptx_f32_lit(v: u32) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(10);
+    Vec::push(&mut out, 48u8); Vec::push(&mut out, 102u8); // "0f"
+    for_n(8) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (28 - i * 4) as u32), 15u32) as usize]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0f00000000") }
+}
+fn ptx_f64_lit(v: u64) -> String {
+    let digits = "0123456789abcdef".as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(18);
+    Vec::push(&mut out, 48u8); Vec::push(&mut out, 100u8); // "0d"
+    for_n(16) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (60 - i * 4) as u64), 15u64) as usize]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0d0000000000000000") }
+}
+
+fn imm_operand(f: &SFn, def_i: &Vec<usize>, v: usize, signed_ok: Bool) -> Option<String> {
+    when(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @imm_operand) };
+    let inst = f.insts[def_i[v]];
+    match(inst.op) {
+        SOp::ConstInt(n) =>
+            if(inst.ty is STy::I1) { None }
+            else if(n >= 0i64 and { n <= 2147483647i64 }) { Some(n.to_string()) }
+            else if(signed_ok and { n >= -2147483648i64 } and { n < 0i64 }) { Some(n.to_string()) }
+            else { None },
+        SOp::ConstF32(b) => Some(ptx_f32_lit(b)),
+        SOp::ConstF64(b) => Some(ptx_f64_lit(b)),
+        _ => None
     }
+}
+
+fn op_or_imm(f: &SFn, def_i: &Vec<usize>, v: usize, signed_ok: Bool) -> String {
+    match(imm_operand(f, def_i, v, signed_ok)) { Some(s) => s, None => reg_of(f, v) }
 }
 
 // Pre-collect the 4 SSA result value IDs for each `GpuMem` handle that has `GpuMemOut(h, 0..3)`.
@@ -130,7 +218,7 @@ fn fn_uses_smem(f: &SFn) -> Bool {
 
 // ---------------------------------------------------------------- Parallel block-arg edge moves
 
-fn emit_edge_moves(f: &SFn, dst_bb: usize, sp: Span) / {PtxOut} {
+fn emit_edge_moves(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, sp: Span) / {PtxOut} {
     let params = &f.blocks[dst_bb].params;
     let n = if(sp.len < params.len()) { sp.len } else { params.len() };
     when(n == 0) { return((), @emit_edge_moves) };
@@ -144,7 +232,8 @@ fn emit_edge_moves(f: &SFn, dst_bb: usize, sp: Span) / {PtxOut} {
         for_n(n) { i =>
             let (dst, src) = (params[i], f.args[sp.start + i]);
             when(dst != src) {
-                let (dr, sr) = (reg_of(f, dst), reg_of(f, src));
+                let dr = reg_of(f, dst);
+                let sr = if(f.val_tys[dst] is STy::I1) { reg_of(f, src) } else { op_or_imm(f, def_i, src, false) };
                 ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", dr.as_str(), ", ", sr.as_str(), ";")))
             }
         }
@@ -174,16 +263,61 @@ fn emit_smem_addr(reg_out: &str, off_reg: &str) / {PtxOut} {
     ln(str_cat(("    add.u32 ", reg_out, ", ", reg_out, ", ", off_reg, ";")))
 }
 
-fn emit_gmem_addr(ptr_reg: &str, idx_reg: &str, shift: usize) / {PtxOut} {
-    if(shift == 0) {
-        ln(str_cat(("    add.u64 %rdt0, ", ptr_reg, ", ", idx_reg, ";")))
-    } else {
-        ln(str_cat(("    shl.b64 %rdt0, ", idx_reg, ", ", shift, ";")));
-        ln(str_cat(("    add.u64 %rdt0, ", ptr_reg, ", %rdt0;")))
-    }
+fn smem_addr_expr(f: &SFn, def_i: &Vec<usize>, off_v: usize) -> String / {PtxOut} {
+    when(const_i64_fast(f, def_i, off_v)) { k =>
+        when(k >= 0i64 and { k <= 2147483647i64 }) {
+            return(if(k == 0i64) { String::from("[__glo_smem]") } else { str_cat(("[__glo_smem+", k, "]")) }, @smem_addr_expr)
+        }
+    };
+    when(off_v < def_i.len() and { def_i[off_v] != SNO }) {
+        match(f.insts[def_i[off_v]].op) {
+            SOp::Bin(SBin::Add, x, y) =>
+                when(const_i64_fast(f, def_i, y)) { k => when(k >= 0i64 and { k <= 65535i64 }) {
+                    let rx = reg_of(f, x); emit_smem_addr("%rt0", rx.as_str());
+                    return(if(k == 0i64) { String::from("[%rt0]") } else { str_cat(("[%rt0+", k, "]")) }, @smem_addr_expr)
+                } };
+                when(const_i64_fast(f, def_i, x)) { k => when(k >= 0i64 and { k <= 65535i64 }) {
+                    let ry = reg_of(f, y); emit_smem_addr("%rt0", ry.as_str());
+                    return(if(k == 0i64) { String::from("[%rt0]") } else { str_cat(("[%rt0+", k, "]")) }, @smem_addr_expr)
+                } },
+            _ => ()
+        }
+    };
+    let ro = reg_of(f, off_v);
+    emit_smem_addr("%rt0", ro.as_str());
+    String::from("[%rt0]")
 }
 
-fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {PtxOut, PtxErr} {
+fn gmem_addr_expr(f: &SFn, def_i: &Vec<usize>, ptr_v: usize, idx_v: usize, shift: usize) -> String / {PtxOut} {
+    let pr = reg_of(f, ptr_v);
+    let scale = if(shift == 0) { 1i64 } else if(shift == 1) { 2i64 } else if(shift == 2) { 4i64 } else if(shift == 3) { 8i64 } else { 16i64 };
+    when(const_i64_fast(f, def_i, idx_v)) { k =>
+        when(k >= 0i64 and { k <= 134217727i64 }) {
+            let boff = k * scale;
+            return(if(boff == 0i64) { str_cat(("[", pr.as_str(), "]")) } else { str_cat(("[", pr.as_str(), "+", boff, "]")) }, @gmem_addr_expr)
+        }
+    };
+    when(idx_v < def_i.len() and { def_i[idx_v] != SNO }) {
+        match(f.insts[def_i[idx_v]].op) {
+            SOp::Cast(SCast::ZExt, src) => when(f.val_tys[src] is STy::I32) {
+                let rs = reg_of(f, src);
+                ln(str_cat(("    mad.wide.u32 %rdt0, ", rs.as_str(), ", ", scale, ", ", pr.as_str(), ";")));
+                return(String::from("[%rdt0]"), @gmem_addr_expr)
+            },
+            _ => ()
+        }
+    };
+    let ir = reg_of(f, idx_v);
+    if(shift == 0) {
+        ln(str_cat(("    add.u64 %rdt0, ", pr.as_str(), ", ", ir.as_str(), ";")))
+    } else {
+        ln(str_cat(("    shl.b64 %rdt0, ", ir.as_str(), ", ", shift, ";")));
+        ln(str_cat(("    add.u64 %rdt0, ", pr.as_str(), ", %rdt0;")))
+    };
+    String::from("[%rdt0]")
+}
+
+fn emit_gpu_prim(f: &SFn, def_i: &Vec<usize>, arch: &PtxArch, res: usize, k: usize, sp: Span, inst_fast: Bool) / {PtxOut, PtxErr} {
     let rd = reg_of(f, res);
     let r = rd.as_str();
     let a = fn(i: usize) -> String { reg_of(f, f.args[sp.start + i]) };
@@ -217,13 +351,13 @@ fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {Ptx
     } else if(k == GPU_CLOCK_U64) { ln(str_cat(("    mov.u64 ", r, ", %clock64;"))) }
     else if(k == GPU_SHFL_DOWN_F32 or { k == GPU_SHFL_XOR_F32 } or { k == GPU_SHFL_IDX_F32 }) {
         let mode = if(k == GPU_SHFL_DOWN_F32) { "down" } else if(k == GPU_SHFL_XOR_F32) { "bfly" } else { "idx" };
-        let (a0, a1) = (a(0), a(1));
+        let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false));
         ln(str_cat(("    mov.b32 %rt0, ", a0.as_str(), ";")));
         ln(str_cat(("    shfl.sync.", mode, ".b32 %rt1, %rt0, ", a1.as_str(), ", 31, 0xffffffff;")));
         ln(str_cat(("    mov.b32 ", r, ", %rt1;")))
     } else if(k == GPU_SHFL_DOWN_U32 or { k == GPU_SHFL_XOR_U32 } or { k == GPU_SHFL_IDX_U32 }) {
         let mode = if(k == GPU_SHFL_DOWN_U32) { "down" } else if(k == GPU_SHFL_XOR_U32) { "bfly" } else { "idx" };
-        let (a0, a1) = (a(0), a(1));
+        let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false));
         ln(str_cat(("    shfl.sync.", mode, ".b32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", 31, 0xffffffff;")))
     } else if(k == GPU_VOTE_BALLOT) {
         let a0 = a(0);
@@ -235,15 +369,15 @@ fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {Ptx
         ln(str_cat(("    setp.ne.u32 %pt0, ", a0.as_str(), ", 0;")));
         ln(str_cat(("    vote.sync.", op, ".pred %pt1, %pt0, 0xffffffff;")));
         ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt1;")))
-    } else if(k == GPU_F32_SQRT) { let a0 = a(0); let m = if(f.fast_math) { "approx" } else { "rn" }; ln(str_cat(("    sqrt.", m, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_RSQRT) { let a0 = a(0); ln(str_cat(("    rsqrt.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_EXP2) { let a0 = a(0); ln(str_cat(("    ex2.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_LOG2) { let a0 = a(0); ln(str_cat(("    lg2.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_SIN) { let a0 = a(0); ln(str_cat(("    sin.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_COS) { let a0 = a(0); ln(str_cat(("    cos.approx.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_MAX) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    max.f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F32_MIN) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    min.f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F32_ABS) { let a0 = a(0); ln(str_cat(("    abs.f32 ", r, ", ", a0.as_str(), ";"))) }
+    } else if(k == GPU_F32_SQRT) { let a0 = a(0); let is_f = f.fast_math or { inst_fast }; let m = if(is_f) { "approx" } else { "rn" }; let ftz = if(is_f or { fn_ftz(f) }) { ".ftz" } else { "" }; ln(str_cat(("    sqrt.", m, ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_RSQRT) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    rsqrt.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_EXP2) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    ex2.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_LOG2) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    lg2.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_SIN) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    sin.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_COS) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    cos.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
+    else if(k == GPU_F32_MAX) { let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false)); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    max", ftz, ".f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
+    else if(k == GPU_F32_MIN) { let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false)); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    min", ftz, ".f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
+    else if(k == GPU_F32_ABS) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    abs", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
     else if(k == GPU_F16_ADD) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    add.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GPU_F16_SUB) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    sub.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GPU_F16_MUL) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    mul.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
@@ -254,89 +388,82 @@ fn emit_gpu_prim(f: &SFn, arch: &PtxArch, res: usize, k: usize, sp: Span) / {Ptx
     else { fail_ptx(str_cat(("ptx: unsupported gpu.prim#", k))) }
 }
 
-fn emit_gpu_mem(f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usize, k: usize, sp: Span) / {PtxOut, PtxErr} {
+fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usize, k: usize, sp: Span) / {PtxOut, PtxErr} {
     let a = fn(i: usize) -> String { reg_of(f, f.args[sp.start + i]) };
+    let av = fn(i: usize) -> usize { f.args[sp.start + i] };
+    let nc_of = fn(p: usize) -> &'static str { if(p < ro_vals.len() and { ro_vals[p] }) { ".nc" } else { "" } };
     if(k == GM_SYNCTHREADS) { ln(String::from("    bar.sync 0;")) }
-    else if(k == GM_SYNCWARP) { let a0 = a(0); ln(str_cat(("    bar.warp.sync ", a0.as_str(), ";"))) }
+    else if(k == GM_SYNCWARP) { let a0 = op_or_imm(f, def_i, av(0), false); ln(str_cat(("    bar.warp.sync ", a0.as_str(), ";"))) }
     else if(k == GM_BAR_NAMED_SYNC) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    bar.sync ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GM_BAR_NAMED_ARRIVE) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    bar.arrive ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GM_MEMBAR_CTA) { ln(String::from("    membar.cta;")) }
     else if(k == GM_MEMBAR_GL) { ln(String::from("    membar.gl;")) }
     else if(k == GM_LD_GLOBAL_F32) {
-        let (a0, a1, rd) = (a(0), a(1), reg_of(f, res));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 2);
-        ln(str_cat(("    ld.global.f32 ", rd.as_str(), ", [%rdt0];")))
+        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), reg_of(f, res));
+        ln(str_cat(("    ld.global", nc_of(av(0)), ".f32 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_GLOBAL_F32) {
-        let (a0, a1, a2) = (a(0), a(1), a(2));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 2);
-        ln(str_cat(("    st.global.f32 [%rdt0], ", a2.as_str(), ";")))
+        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2));
+        ln(str_cat(("    st.global.f32 ", addr.as_str(), ", ", a2.as_str(), ";")))
     } else if(k == GM_LD_GLOBAL_U32) {
-        let (a0, a1, rd) = (a(0), a(1), reg_of(f, res));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 2);
-        ln(str_cat(("    ld.global.u32 ", rd.as_str(), ", [%rdt0];")))
+        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), reg_of(f, res));
+        ln(str_cat(("    ld.global", nc_of(av(0)), ".u32 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_GLOBAL_U32) {
-        let (a0, a1, a2) = (a(0), a(1), a(2));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 2);
-        ln(str_cat(("    st.global.u32 [%rdt0], ", a2.as_str(), ";")))
+        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2));
+        ln(str_cat(("    st.global.u32 ", addr.as_str(), ", ", a2.as_str(), ";")))
     } else if(k == GM_LD_GLOBAL_U64) {
-        let (a0, a1, rd) = (a(0), a(1), reg_of(f, res));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 3);
-        ln(str_cat(("    ld.global.u64 ", rd.as_str(), ", [%rdt0];")))
+        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 3), reg_of(f, res));
+        ln(str_cat(("    ld.global", nc_of(av(0)), ".u64 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_GLOBAL_U64) {
-        let (a0, a1, a2) = (a(0), a(1), a(2));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 3);
-        ln(str_cat(("    st.global.u64 [%rdt0], ", a2.as_str(), ";")))
+        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 3), a(2));
+        ln(str_cat(("    st.global.u64 ", addr.as_str(), ", ", a2.as_str(), ";")))
     } else if(k == GM_LD_GLOBAL_F32X4) {
-        let (a0, a1) = (a(0), a(1));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 4);
+        let (addr, nc) = (gmem_addr_expr(f, def_i, av(0), av(1), 4), nc_of(av(0)));
         match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
             Some(j) =>
                 let (_, v0, v1, v2, v3) = v4_outs[j];
                 let (r0, r1) = (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") }, if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") });
                 let (r2, r3) = (if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") }, if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") });
-                ln(str_cat((("    ld.global.v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, [%rdt0];")))),
-            None => ln(String::from("    ld.global.v4.f32 {%ft0, %ft1, %ft2, %ft3}, [%rdt0];"))
+                ln(str_cat((("    ld.global", nc, ".v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";")))),
+            None => ln(str_cat(("    ld.global", nc, ".v4.f32 {%ft0, %ft1, %ft2, %ft3}, ", addr.as_str(), ";")))
         }
     } else if(k == GM_ST_GLOBAL_F32X4) {
-        let (a0, a1, a2, a3, a4, a5) = (a(0), a(1), a(2), a(3), a(4), a(5));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 4);
-        ln(str_cat((("    st.global.v4.f32 [%rdt0], {", a2.as_str(), ", ", a3.as_str(), ", "), (a4.as_str(), ", ", a5.as_str(), "};"))))
+        let (addr, a2, a3, a4, a5) = (gmem_addr_expr(f, def_i, av(0), av(1), 4), a(2), a(3), a(4), a(5));
+        ln(str_cat((("    st.global.v4.f32 ", addr.as_str(), ", {", a2.as_str(), ", ", a3.as_str(), ", "), (a4.as_str(), ", ", a5.as_str(), "};"))))
     } else if(k == GM_ATOMIC_ADD_U32 or { k == GM_ATOMIC_ADD_F32 }) {
-        let (a0, a1, a2, rd) = (a(0), a(1), a(2), reg_of(f, res));
-        emit_gmem_addr(a0.as_str(), a1.as_str(), 2);
+        let (addr, a2, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), reg_of(f, res));
         let ty = if(k == GM_ATOMIC_ADD_U32) { "u32" } else { "f32" };
-        ln(str_cat(("    atom.global.add.", ty, " ", rd.as_str(), ", [%rdt0], ", a2.as_str(), ";")))
+        ln(str_cat(("    atom.global.add.", ty, " ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ";")))
     } else if(k == GM_LD_SHARED_F32) {
-        let (a0, rd) = (a(0), reg_of(f, res)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    ld.shared.f32 ", rd.as_str(), ", [%rt0];")))
+        let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
+        ln(str_cat(("    ld.shared.f32 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_SHARED_F32) {
-        let (a0, a1) = (a(0), a(1)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    st.shared.f32 [%rt0], ", a1.as_str(), ";")))
+        let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
+        ln(str_cat(("    st.shared.f32 ", addr.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_LD_SHARED_U32) {
-        let (a0, rd) = (a(0), reg_of(f, res)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    ld.shared.u32 ", rd.as_str(), ", [%rt0];")))
+        let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
+        ln(str_cat(("    ld.shared.u32 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_SHARED_U32) {
-        let (a0, a1) = (a(0), a(1)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    st.shared.u32 [%rt0], ", a1.as_str(), ";")))
+        let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
+        ln(str_cat(("    st.shared.u32 ", addr.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_LD_SHARED_U64) {
-        let (a0, rd) = (a(0), reg_of(f, res)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    ld.shared.u64 ", rd.as_str(), ", [%rt0];")))
+        let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
+        ln(str_cat(("    ld.shared.u64 ", rd.as_str(), ", ", addr.as_str(), ";")))
     } else if(k == GM_ST_SHARED_U64) {
-        let (a0, a1) = (a(0), a(1)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat(("    st.shared.u64 [%rt0], ", a1.as_str(), ";")))
+        let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
+        ln(str_cat(("    st.shared.u64 ", addr.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_LD_SHARED_F32X4) {
-        let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
+        let addr = smem_addr_expr(f, def_i, av(0));
         match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
             Some(j) =>
                 let (_, v0, v1, v2, v3) = v4_outs[j];
                 let (r0, r1) = (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") }, if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") });
                 let (r2, r3) = (if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") }, if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") });
-                ln(str_cat((("    ld.shared.v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, [%rt0];")))),
-            None => ln(String::from("    ld.shared.v4.f32 {%ft0, %ft1, %ft2, %ft3}, [%rt0];"))
+                ln(str_cat((("    ld.shared.v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";")))),
+            None => ln(str_cat(("    ld.shared.v4.f32 {%ft0, %ft1, %ft2, %ft3}, ", addr.as_str(), ";")))
         }
     } else if(k == GM_ST_SHARED_F32X4) {
-        let (a0, a1, a2, a3, a4) = (a(0), a(1), a(2), a(3), a(4)); emit_smem_addr("%rt0", a0.as_str());
-        ln(str_cat((("    st.shared.v4.f32 [%rt0], {", a1.as_str(), ", ", a2.as_str(), ", "), (a3.as_str(), ", ", a4.as_str(), "};"))))
+        let (addr, a1, a2, a3, a4) = (smem_addr_expr(f, def_i, av(0)), a(1), a(2), a(3), a(4));
+        ln(str_cat((("    st.shared.v4.f32 ", addr.as_str(), ", {", a1.as_str(), ", ", a2.as_str(), ", "), (a3.as_str(), ", ", a4.as_str(), "};"))))
     } else if(k == GM_SMEM_PTR) {
         let (a0, rd) = (a(0), reg_of(f, res)); emit_smem_addr(rd.as_str(), a0.as_str())
     } else if(k == GM_MBAR_INIT) {
@@ -367,7 +494,7 @@ fn emit_gpu_mem(f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usi
         ln(String::from("    cp.async.mbarrier.arrive.shared.b64 [%rt0];"))
     } else if(k == GM_SETMAXNREG_DEC or { k == GM_SETMAXNREG_INC }) {
         when(not(arch.has_hopper)) { fail_ptx(String::from("ptx: `gpu_setmaxnreg_*` requires `--sm sm_90a`, `sm_100a`, or `sm_120a`")) };
-        let imm = match(const_i64_of(f, f.args[sp.start])) { Some(n) => n, None => 40i64 };
+        let imm = match(const_i64_fast(f, def_i, f.args[sp.start])) { Some(n) => n, None => 40i64 };
         let dir = if(k == GM_SETMAXNREG_DEC) { "dec" } else { "inc" };
         ln(str_cat(("    setmaxnreg.", dir, ".sync.aligned.u32 ", imm, ";")))
     } else if(k == GM_TMA_LOAD_1D) {
@@ -416,26 +543,23 @@ fn emit_gpu_mem(f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usi
     } else { fail_ptx(str_cat(("ptx: unsupported gpu.mem#", k))) }
 }
 
-fn ptx_hex_u32(v: u32) -> String {
-    let digits = "0123456789abcdef".as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(10);
-    Vec::push(&mut out, 48u8); Vec::push(&mut out, 120u8);
-    for_n(8) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (28 - i * 4) as u32), 15u32) as usize]) };
-    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0x0") }
-}
-fn ptx_hex_u64(v: u64) -> String {
-    let digits = "0123456789abcdef".as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(18);
-    Vec::push(&mut out, 48u8); Vec::push(&mut out, 120u8);
-    for_n(16) { i => Vec::push(&mut out, digits[int_and(int_shr(v, (60 - i * 4) as u64), 15u64) as usize]) };
-    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("0x0") }
+fn comm_ops(f: &SFn, def_i: &Vec<usize>, a: usize, b: usize, signed_ok: Bool) -> (String, String) {
+    match(imm_operand(f, def_i, b, signed_ok)) {
+        Some(ib) => (reg_of(f, a), ib),
+        None => match(imm_operand(f, def_i, a, signed_ok)) {
+            Some(ia) => (reg_of(f, b), ia),
+            None => (reg_of(f, a), reg_of(f, b))
+        }
+    }
 }
 
-fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, ii: usize) / {PtxOut, PtxErr} {
+fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, ii: usize) / {PtxOut, PtxErr} {
     let inst = f.insts[ii];
     when(inst.dead) { return((), @emit_inst) };
     let rd = if(inst.res != SNO) { reg_of(f, inst.res) } else { String::new() };
     let r = rd.as_str();
+    let is_fast = f.fast_math or { inst.fast };
+    let ftz = if(inst.ty is STy::F32 and { is_fast or { fn_ftz(f) } }) { ".ftz" } else { "" };
     match(inst.op) {
         SOp::Nop => (),
         SOp::Copy(a) => let sa = reg_of(f, a); ln(str_cat(("    mov", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ";"))),
@@ -443,60 +567,77 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
             if(inst.ty is STy::I1) { ln(str_cat(("    setp.ne.u32 ", r, ", ", if(n != 0i64) { 1i64 } else { 0i64 }, ", 0;"))) }
             else { ln(str_cat(("    mov", ptx_ty(inst.ty), " ", r, ", ", n, ";"))) },
         SOp::ConstF32(b) =>
-            let hx = ptx_hex_u32(b);
-            ln(str_cat(("    mov.u32 %rt0, ", hx.as_str(), ";")));
-            ln(str_cat(("    mov.b32 ", r, ", %rt0;"))),
+            let lit = ptx_f32_lit(b);
+            ln(str_cat(("    mov.f32 ", r, ", ", lit.as_str(), ";"))),
         SOp::ConstF64(b) =>
-            let hx = ptx_hex_u64(b);
-            ln(str_cat(("    mov.u64 %rdt0, ", hx.as_str(), ";")));
-            ln(str_cat(("    mov.b64 ", r, ", %rdt0;"))),
+            let lit = ptx_f64_lit(b);
+            ln(str_cat(("    mov.f64 ", r, ", ", lit.as_str(), ";"))),
         SOp::Bin(op, a, b) =>
-            let (sa, sb) = (reg_of(f, a), reg_of(f, b));
-            let (a_s, b_s) = (sa.as_str(), sb.as_str());
             if(inst.ty is STy::I1) {
+                let (sa, sb) = (reg_of(f, a), reg_of(f, b));
                 let mn = match(op) { SBin::And => "and.pred", SBin::Or => "or.pred", _ => "xor.pred" };
-                ln(str_cat(("    ", mn, " ", r, ", ", a_s, ", ", b_s, ";")))
+                ln(str_cat(("    ", mn, " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";")))
             } else {
                 match(op) {
-                    SBin::Add => ln(str_cat(("    add", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::Sub => ln(str_cat(("    sub", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::Mul => ln(str_cat(("    mul.lo", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::UDiv => ln(str_cat(("    div", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::SDiv => ln(str_cat(("    div", ptx_sty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::URem => ln(str_cat(("    rem", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::SRem => ln(str_cat(("    rem", ptx_sty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::And => ln(str_cat(("    and", ptx_bty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::Or => ln(str_cat(("    or", ptx_bty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::Xor => ln(str_cat(("    xor", ptx_bty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
+                    SBin::Add => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    add", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::Sub => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    sub", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::Mul => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    mul.lo", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::UDiv => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    div", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::SDiv => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, true)); ln(str_cat(("    div", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::URem => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    rem", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::SRem => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, true)); ln(str_cat(("    rem", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::And => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    and", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::Or => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    or", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::Xor => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    xor", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::Shl =>
-                        if(inst.ty is STy::I64) { ln(str_cat(("    cvt.u32.u64 %rt0, ", b_s, ";"))); ln(str_cat(("    shl.b64 ", r, ", ", a_s, ", %rt0;"))) }
-                        else { ln(str_cat(("    shl.b32 ", r, ", ", a_s, ", ", b_s, ";"))) },
+                        let sa = reg_of(f, a);
+                        match(const_i64_fast(f, def_i, b)) {
+                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shl", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
+                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shl.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shl.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
+                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shl.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shl.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
+                        },
                     SBin::LShr =>
-                        if(inst.ty is STy::I64) { ln(str_cat(("    cvt.u32.u64 %rt0, ", b_s, ";"))); ln(str_cat(("    shr.b64 ", r, ", ", a_s, ", %rt0;"))) }
-                        else { ln(str_cat(("    shr.b32 ", r, ", ", a_s, ", ", b_s, ";"))) },
+                        let sa = reg_of(f, a);
+                        match(const_i64_fast(f, def_i, b)) {
+                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shr", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
+                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
+                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
+                        },
                     SBin::AShr =>
-                        if(inst.ty is STy::I64) { ln(str_cat(("    cvt.u32.u64 %rt0, ", b_s, ";"))); ln(str_cat(("    shr.s64 ", r, ", ", a_s, ", %rt0;"))) }
-                        else { ln(str_cat(("    shr.s32 ", r, ", ", a_s, ", ", b_s, ";"))) },
-                    SBin::FAdd => ln(str_cat(("    add", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::FSub => ln(str_cat(("    sub", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
-                    SBin::FMul => ln(str_cat(("    mul", ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";"))),
+                        let sa = reg_of(f, a);
+                        match(const_i64_fast(f, def_i, b)) {
+                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shr", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
+                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.s64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.s32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
+                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.s64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
+                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.s32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
+                        },
+                    SBin::FAdd => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    add", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::FSub => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    sub", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::FMul => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    mul", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::FDiv =>
-                        let mode = if(f.fast_math and { inst.ty is STy::F32 }) { "approx" } else { "rn" };
-                        ln(str_cat(("    div.", mode, ptx_ty(inst.ty), " ", r, ", ", a_s, ", ", b_s, ";")))
+                        let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false));
+                        let mode = if(is_fast and { inst.ty is STy::F32 }) { "approx" } else { "rn" };
+                        ln(str_cat(("    div.", mode, ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";")))
                 }
             },
         SOp::Cmp(cop, a, b) =>
-            let (sa, sb, aty) = (reg_of(f, a), reg_of(f, b), f.val_tys[a]);
-            let (cc, cty) = match(cop) {
-                SCmp::Eq => ("eq", ptx_ty(aty)), SCmp::Ne => ("ne", ptx_ty(aty)),
-                SCmp::SLt => ("lt", ptx_sty(aty)), SCmp::SLe => ("le", ptx_sty(aty)),
-                SCmp::SGt => ("gt", ptx_sty(aty)), SCmp::SGe => ("ge", ptx_sty(aty)),
-                SCmp::ULt => ("lt", ptx_ty(aty)), SCmp::ULe => ("le", ptx_ty(aty)),
-                SCmp::UGt => ("gt", ptx_ty(aty)), SCmp::UGe => ("ge", ptx_ty(aty)),
-                SCmp::FOEq => ("eq", ptx_ty(aty)), SCmp::FONe => ("neu", ptx_ty(aty)),
-                SCmp::FOLt => ("lt", ptx_ty(aty)), SCmp::FOLe => ("le", ptx_ty(aty)),
-                SCmp::FOGt => ("gt", ptx_ty(aty)), SCmp::FOGe => ("ge", ptx_ty(aty))
+            let aty = f.val_tys[a];
+            let (cc, cty, sgn) = match(cop) {
+                SCmp::Eq => ("eq", ptx_ty(aty), false), SCmp::Ne => ("ne", ptx_ty(aty), false),
+                SCmp::SLt => ("lt", ptx_sty(aty), true), SCmp::SLe => ("le", ptx_sty(aty), true),
+                SCmp::SGt => ("gt", ptx_sty(aty), true), SCmp::SGe => ("ge", ptx_sty(aty), true),
+                SCmp::ULt => ("lt", ptx_ty(aty), false), SCmp::ULe => ("le", ptx_ty(aty), false),
+                SCmp::UGt => ("gt", ptx_ty(aty), false), SCmp::UGe => ("ge", ptx_ty(aty), false),
+                SCmp::FOEq => ("eq", ptx_ty(aty), false), SCmp::FONe => ("neu", ptx_ty(aty), false),
+                SCmp::FOLt => ("lt", ptx_ty(aty), false), SCmp::FOLe => ("le", ptx_ty(aty), false),
+                SCmp::FOGt => ("gt", ptx_ty(aty), false), SCmp::FOGe => ("ge", ptx_ty(aty), false)
             };
+            let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, sgn));
             ln(str_cat(("    setp.", cc, cty, " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
         SOp::Cast(cop, a) =>
             let (sa, st, dt) = (reg_of(f, a), f.val_tys[a], inst.ty);
@@ -524,15 +665,16 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
                 }
             },
         SOp::Select(c, tv, fv) =>
-            let (sc, st, sf) = (reg_of(f, c), reg_of(f, tv), reg_of(f, fv));
+            let sc = reg_of(f, c);
+            let (st, sf) = if(inst.ty is STy::I1) { (reg_of(f, tv), reg_of(f, fv)) } else { (op_or_imm(f, def_i, tv, false), op_or_imm(f, def_i, fv, false)) };
             ln(str_cat(("    selp", ptx_ty(inst.ty), " ", r, ", ", st.as_str(), ", ", sf.as_str(), ", ", sc.as_str(), ";"))),
         SOp::Fma(a, b, c) =>
-            let (sa, sb, sc) = (reg_of(f, a), reg_of(f, b), reg_of(f, c));
-            ln(str_cat((("    fma.rn", ptx_ty(inst.ty), " ", r, ", "), (sa.as_str(), ", ", sb.as_str(), ", ", sc.as_str(), ";")))),
+            let ((sa, sb), sc) = (comm_ops(f, def_i, a, b, false), op_or_imm(f, def_i, c, false));
+            ln(str_cat((("    fma.rn", ftz, ptx_ty(inst.ty), " ", r, ", "), (sa.as_str(), ", ", sb.as_str(), ", ", sc.as_str(), ";")))),
         SOp::StackAddr(id) =>
             ln(str_cat(("    cvta.local.u64 ", r, ", __glo_loc_", id, ";"))),
         SOp::PtrAdd(p, o) =>
-            let (sp_, so) = (reg_of(f, p), reg_of(f, o));
+            let (sp_, so) = (reg_of(f, p), op_or_imm(f, def_i, o, false));
             ln(str_cat(("    add.u64 ", r, ", ", sp_.as_str(), ", ", so.as_str(), ";"))),
         SOp::Load(p, _) =>
             let sp_ = reg_of(f, p);
@@ -540,8 +682,8 @@ fn emit_inst(sp: &SProg, f: &SFn, arch: &PtxArch, v4_outs: &Vec<(usize, usize, u
         SOp::Store(p, v, _) =>
             let (sp_, sv) = (reg_of(f, p), reg_of(f, v));
             ln(str_cat(("    st", ptx_ty(f.val_tys[v]), " [", sp_.as_str(), "], ", sv.as_str(), ";"))),
-        SOp::GpuPrim(k, asp) => emit_gpu_prim(f, arch, inst.res, k, asp),
-        SOp::GpuMem(k, asp) => emit_gpu_mem(f, arch, v4_outs, inst.res, k, asp),
+        SOp::GpuPrim(k, asp) => emit_gpu_prim(f, def_i, arch, inst.res, k, asp, inst.fast),
+        SOp::GpuMem(k, asp) => emit_gpu_mem(f, def_i, ro_vals, arch, v4_outs, inst.res, k, asp),
         SOp::GpuMemOut(_, _) => (), // populated directly by `ld.*.v4.f32`!
         SOp::Call(cid, asp) =>
             let callee = &sp.fns[cid];
@@ -571,7 +713,118 @@ fn ptx_ident(s: &str) -> String {
     out
 }
 
+fn emit_switch_bst(vr: &str, ty_s: &str, sty_s: &str, cases: &Vec<(i64, usize)>, lo: usize, hi: usize, def_lbl: &str) / {PtxOut} {
+    let cnt = hi - lo;
+    if(cnt <= 3) {
+        for_n(cnt) { j =>
+            let (cv, tb) = cases[lo + j];
+            ln(str_cat(("    setp.eq", ty_s, " %pt0, ", vr, ", ", cv, ";")));
+            ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
+        };
+        ln(str_cat(("    bra ", def_lbl, ";")))
+    } else {
+        let mid = lo + cnt / 2;
+        let (mv, mtb) = cases[mid];
+        let hi_lbl = str_cat(("L_sw_hi_", fresh_lbl()));
+        ln(str_cat(("    setp.eq", ty_s, " %pt0, ", vr, ", ", mv, ";")));
+        ln(str_cat(("    @%pt0 bra BB_", mtb, ";")));
+        ln(str_cat(("    setp.gt", sty_s, " %pt0, ", vr, ", ", mv, ";")));
+        ln(str_cat(("    @%pt0 bra ", hi_lbl.as_str(), ";")));
+        emit_switch_bst(vr, ty_s, sty_s, cases, lo, mid, def_lbl);
+        ln(str_cat((hi_lbl.as_str(), ":")));
+        emit_switch_bst(vr, ty_s, sty_s, cases, mid + 1, hi, def_lbl)
+    }
+}
+
+fn emit_ptx_switch(f: &SFn, def_i: &Vec<usize>, v: usize, db: usize, dsp: Span, cs: Span, next_live: usize) / {PtxOut} {
+    let vr = reg_of(f, v);
+    let vty = f.val_tys[v];
+    // Deduplicate cases preserving first-match semantics.
+    let mut uniq: Vec<(i64, usize)> = Vec::with_capacity(cs.len);
+    for_n(cs.len) { j =>
+        let (cv, tb) = f.sw_cases[cs.start + j];
+        when(not(any_of(uniq.len()) { u => uniq[u].0 == cv })) { Vec::push(&mut uniq, (cv, tb)) }
+    };
+    let n = uniq.len();
+    let mut min_v = 0i64;
+    let mut max_v = 0i64;
+    when(n > 0) {
+        min_v = uniq[0].0; max_v = uniq[0].0;
+        for_n(n) { j =>
+            let cv = uniq[j].0;
+            when(cv < min_v) { min_v = cv };
+            when(cv > max_v) { max_v = cv }
+        }
+    };
+    let can_brx = n >= 4 and { vty is STy::I32 or { vty is STy::I64 } }
+        and { min_v >= -2147483647i64 } and { max_v <= 2147483647i64 }
+        and { max_v >= min_v } and { (max_v - min_v) < 256i64 }
+        and { (max_v - min_v + 1i64) <= (n as i64) * 2i64 + 8i64 };
+    if(can_brx) {
+        let span = (max_v - min_v + 1i64) as usize;
+        let lid = fresh_lbl();
+        let def_lbl = if(dsp.len == 0) { str_cat(("BB_", db)) } else { str_cat(("L_sw_def_", lid)) };
+        let idx_reg = if(vty is STy::I64) {
+            if(min_v == 0i64) { ln(str_cat(("    mov.u64 %rdt0, ", vr.as_str(), ";"))) }
+            else if(min_v > 0i64) { ln(str_cat(("    sub.u64 %rdt0, ", vr.as_str(), ", ", min_v, ";"))) }
+            else { ln(str_cat(("    add.u64 %rdt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))) };
+            ln(str_cat(("    setp.ge.u64 %pt0, %rdt0, ", span, ";")));
+            ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")));
+            ln(String::from("    cvt.u32.u64 %rt0, %rdt0;"));
+            String::from("%rt0")
+        } else {
+            let ir = if(min_v == 0i64) { clone(&vr) }
+                else if(min_v > 0i64) { ln(str_cat(("    sub.u32 %rt0, ", vr.as_str(), ", ", min_v, ";"))); String::from("%rt0") }
+                else { ln(str_cat(("    add.u32 %rt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))); String::from("%rt0") };
+            ln(str_cat(("    setp.ge.u32 %pt0, ", ir.as_str(), ", ", span, ";")));
+            ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")));
+            ir
+        };
+        let mut tbl = Vec::filled(span, SNO);
+        for_n(n) { j => tbl[(uniq[j].0 - min_v) as usize] = uniq[j].1 };
+        let mut bt = str_cat(("L_sw_tbl_", lid, ": .branchtargets "));
+        for_n(span) { si =>
+            when(si > 0) { bt.push_str(", ") };
+            if(tbl[si] != SNO) { push_parts(&mut bt, ("BB_", tbl[si])) } else { bt.push_str(def_lbl.as_str()) }
+        };
+        bt.push(';');
+        ln(bt);
+        let uni = if(int_and(f.gpu_flags, GPU_FLAG_UNIFORM) != 0) { ".uni" } else { "" };
+        ln(str_cat(("    brx.idx", uni, " ", idx_reg.as_str(), ", L_sw_tbl_", lid, ";")));
+        when(dsp.len > 0) {
+            ln(str_cat((def_lbl.as_str(), ":")));
+            emit_edge_moves(f, def_i, db, dsp);
+            when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
+        }
+    } else if(n >= 6) {
+        // Insertion-sort cases ascending by signed value for balanced binary search tree.
+        for_n(n) { i =>
+            let mut j = i;
+            while({ j > 0 and { uniq[j - 1].0 > uniq[j].0 } }) {
+                let tmp = uniq[j - 1]; uniq[j - 1] = uniq[j]; uniq[j] = tmp; j = j - 1
+            }
+        };
+        let def_lbl = if(dsp.len == 0) { str_cat(("BB_", db)) } else { str_cat(("L_sw_def_", fresh_lbl())) };
+        emit_switch_bst(vr.as_str(), ptx_ty(vty), ptx_sty(vty), &uniq, 0, n, def_lbl.as_str());
+        when(dsp.len > 0) {
+            ln(str_cat((def_lbl.as_str(), ":")));
+            emit_edge_moves(f, def_i, db, dsp);
+            when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
+        }
+    } else {
+        for_n(n) { j =>
+            let (cv, tb) = uniq[j];
+            ln(str_cat(("    setp.eq", ptx_ty(vty), " %pt0, ", vr.as_str(), ", ", cv, ";")));
+            ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
+        };
+        emit_edge_moves(f, def_i, db, dsp);
+        when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
+    }
+}
+
 fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, PtxErr} {
+    let def_i = build_def_i(f);
+    let ro_vals = build_ro_vals(f);
     let sym = ptx_ident(if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() });
     let mut hdr = String::new();
     if(is_entry) { push_parts(&mut hdr, (".visible .entry ", sym.as_str(), "(\n")) }
@@ -583,17 +836,24 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
     for_n(f.params.len()) { i =>
         let pv = f.params[i];
         let comma = if(i + 1 < f.params.len()) { "," } else { "" };
-        if(is_entry) { push_parts(&mut hdr, ("    .param ", ptx_param_ty(f.val_tys[pv]), " __p", i, comma, "\n")) }
-        else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " %arg", i, comma, "\n")) }
+        if(is_entry) {
+            let is_gptr = i < 60 and { int_and(f.ptr_mask, int_shl(1usize, i)) != 0 }
+                and { f.val_tys[pv] is STy::I64 or { f.val_tys[pv] is STy::Ptr } };
+            let ptr_qual = if(is_gptr) { " .ptr .global .align 1" } else { "" };
+            push_parts(&mut hdr, ("    .param ", ptx_param_ty(f.val_tys[pv]), ptr_qual, " __p", i, comma, "\n"))
+        } else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " %arg", i, comma, "\n")) }
     };
     hdr.push_str(")");
     when(is_entry) {
-        when(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) };
-        when(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }
+        if(f.req_threads > 0) { push_parts(&mut hdr, ("\n.reqntid ", f.req_threads, ", 1, 1")) }
+        else when(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) };
+        if(f.max_nreg > 0) { push_parts(&mut hdr, ("\n.maxnreg ", f.max_nreg)) }
+        else when(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }
     };
     hdr.push_str(" {");
     ln(hdr);
     let h = OpenPtxFn { is_entry: is_entry };
+    when(not(is_entry) and { f.inline_hint == INLINE_NEVER }) { ln(String::from("    .pragma \"noinline\";")) };
 
     // Static shared memory arena if any shared/mbarrier/TMA op is used in this kernel.
     when(is_entry and { fn_uses_smem(f) }) {
@@ -608,16 +868,23 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
         ln(str_cat(("    .local .align ", al, " .b8 __glo_loc_", i, "[", fb.size, "];")))
     };
 
-    // Declare typed virtual registers for all SSA values + scratch temps.
-    let nv = f.val_tys.len() + 1;
+    // Declare only needed virtual register classes + tight per-class bounds.
+    let (mut mp, mut mr, mut mrd, mut mf, mut mfd, mut mrh) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for_n(f.val_tys.len()) { v =>
+        match(f.val_tys[v]) {
+            STy::I1 => mp = v + 1, STy::F16 => mrh = v + 1, STy::F32 => mf = v + 1,
+            STy::F64 => mfd = v + 1, STy::I64 => mrd = v + 1, STy::Ptr => mrd = v + 1,
+            STy::Void => (), _ => mr = v + 1
+        }
+    };
     let max_bp = fold_n(f.blocks.len(), 0) { mx, bi => if(f.blocks[bi].params.len() > mx) { f.blocks[bi].params.len() } else { mx } };
     let nt = max_bp + 6;
-    ln(str_cat(("    .reg .pred %p<", nv, ">; .reg .pred %pt<", nt, ">;")));
-    ln(str_cat(("    .reg .b32 %r<", nv, ">; .reg .b32 %rt<", nt, ">;")));
-    ln(str_cat(("    .reg .b64 %rd<", nv, ">; .reg .b64 %rdt<", nt, ">;")));
-    ln(str_cat(("    .reg .f32 %f<", nv, ">; .reg .f32 %ft<", nt, ">;")));
-    ln(str_cat(("    .reg .f64 %fd<", nv, ">; .reg .f64 %fdt<", nt, ">;")));
-    ln(str_cat(("    .reg .b16 %rh<", nv, ">; .reg .b16 %rht<", nt, ">;")));
+    ln(str_cat(("    .reg .pred %pt<", nt, ">;", if(mp > 0) { str_cat((" .reg .pred %p<", mp, ">;")) } else { String::new() })));
+    ln(str_cat(("    .reg .b32 %rt<", nt, ">;", if(mr > 0) { str_cat((" .reg .b32 %r<", mr, ">;")) } else { String::new() })));
+    ln(str_cat(("    .reg .b64 %rdt<", nt, ">;", if(mrd > 0) { str_cat((" .reg .b64 %rd<", mrd, ">;")) } else { String::new() })));
+    ln(str_cat(("    .reg .f32 %ft<", nt, ">;", if(mf > 0) { str_cat((" .reg .f32 %f<", mf, ">;")) } else { String::new() })));
+    when(mfd > 0) { ln(str_cat(("    .reg .f64 %fd<", mfd, ">; .reg .f64 %fdt<", nt, ">;"))) };
+    when(mrh > 0) { ln(str_cat(("    .reg .b16 %rh<", mrh, ">; .reg .b16 %rht<", nt, ">;"))) };
 
     // Load `.entry` parameters from `.param` state space, or copy `.func` register args into SSA regs.
     if(is_entry) {
@@ -632,12 +899,39 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
         }
     };
 
+    // Precompute next emitted block for fallthrough `bra` elision.
+    let nb = f.blocks.len();
+    let is_live_bb = map_n(nb) { bi => not(f.blocks[bi].term is STerm::Unreachable and { f.blocks[bi].insts.len() == 0 }) };
+    let mut next_live = Vec::filled(nb, SNO);
+    let mut last_live = SNO;
+    let mut k_rev = nb;
+    while({ k_rev > 0 }) {
+        k_rev = k_rev - 1;
+        next_live[k_rev] = last_live;
+        when(is_live_bb[k_rev]) { last_live = k_rev }
+    };
+
+    // Identify loop headers for optional `#[nounroll]` pragma emission.
+    let mut is_loop_hdr = Vec::filled(nb, false);
+    when(int_and(f.gpu_flags, GPU_FLAG_NOUNROLL) != 0) {
+        for_n(nb) { bi => when(is_live_bb[bi]) { match(f.blocks[bi].term) {
+            STerm::Br(t, _) => when(t <= bi) { is_loop_hdr[t] = true },
+            STerm::CondBr(_, tb, _, fb, _) => when(tb <= bi) { is_loop_hdr[tb] = true }; when(fb <= bi) { is_loop_hdr[fb] = true },
+            STerm::Switch(_, db, _, cs) =>
+                when(db <= bi) { is_loop_hdr[db] = true };
+                for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; when(t <= bi) { is_loop_hdr[t] = true } },
+            _ => ()
+        } } }
+    };
+
     let v4_outs = collect_v4_outs(f);
-    for_n(f.blocks.len()) { bi =>
-        let blk = &f.blocks[bi];
-        when(not(blk.term is STerm::Unreachable and { blk.insts.len() == 0 })) {
+    for_n(nb) { bi =>
+        when(is_live_bb[bi]) {
+            let blk = &f.blocks[bi];
+            let nl = next_live[bi];
             ln(str_cat(("BB_", bi, ":")));
-            for_n(blk.insts.len()) { k => emit_inst(sp, f, arch, &v4_outs, blk.insts[k]) };
+            when(is_loop_hdr[bi]) { ln(String::from("    .pragma \"nounroll\";")) };
+            for_n(blk.insts.len()) { k => emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, blk.insts[k]) };
             match(blk.term) {
                 STerm::Unreachable => ln(String::from("    trap;")),
                 STerm::Ret(v) =>
@@ -647,31 +941,29 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
                     };
                     ln(String::from("    ret;")),
                 STerm::Br(tb, asp) =>
-                    emit_edge_moves(f, tb, asp);
-                    ln(str_cat(("    bra BB_", tb, ";"))),
+                    emit_edge_moves(f, &def_i, tb, asp);
+                    when(tb != nl) { ln(str_cat(("    bra BB_", tb, ";"))) },
                 STerm::CondBr(c, tb, tsp, fb, fsp) =>
                     let cr = reg_of(f, c);
                     if(tsp.len == 0 and { fsp.len == 0 }) {
-                        ln(str_cat(("    @", cr.as_str(), " bra BB_", tb, ";")));
-                        ln(str_cat(("    bra BB_", fb, ";")))
+                        if(fb == nl) {
+                            ln(str_cat(("    @", cr.as_str(), " bra BB_", tb, ";")))
+                        } else if(tb == nl) {
+                            ln(str_cat(("    @!", cr.as_str(), " bra BB_", fb, ";")))
+                        } else {
+                            ln(str_cat(("    @", cr.as_str(), " bra BB_", tb, ";")));
+                            ln(str_cat(("    bra BB_", fb, ";")))
+                        }
                     } else {
                         let tl = fresh_lbl();
                         ln(str_cat(("    @", cr.as_str(), " bra L_t_", tl, ";")));
-                        emit_edge_moves(f, fb, fsp);
+                        emit_edge_moves(f, &def_i, fb, fsp);
                         ln(str_cat(("    bra BB_", fb, ";")));
                         ln(str_cat(("L_t_", tl, ":")));
-                        emit_edge_moves(f, tb, tsp);
-                        ln(str_cat(("    bra BB_", tb, ";")))
+                        emit_edge_moves(f, &def_i, tb, tsp);
+                        when(tb != nl) { ln(str_cat(("    bra BB_", tb, ";"))) }
                     },
-                STerm::Switch(v, db, dsp, cs) =>
-                    let vr = reg_of(f, v);
-                    for_n(cs.len) { j =>
-                        let (cv, tb) = f.sw_cases[cs.start + j];
-                        ln(str_cat(("    setp.eq", ptx_ty(f.val_tys[v]), " %pt0, ", vr.as_str(), ", ", cv, ";")));
-                        ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
-                    };
-                    emit_edge_moves(f, db, dsp);
-                    ln(str_cat(("    bra BB_", db, ";")))
+                STerm::Switch(v, db, dsp, cs) => emit_ptx_switch(f, &def_i, v, db, dsp, cs, nl)
             }
         }
     };
@@ -681,7 +973,8 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
 // ---------------------------------------------------------------- Top-level PTX module entry point
 
 pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<String, String> {
-    let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
+    let mut sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
+    for_n(sp.fns.len()) { i => fold_if_chains_to_switch(&mut sp.fns[i]) };
     let arch = parse_arch(sm);
     let has_gpu_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind == EXP_GPU_KERNEL };
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);

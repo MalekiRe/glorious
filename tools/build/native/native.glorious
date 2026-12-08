@@ -140,7 +140,7 @@ fn build_config_key(path: &str, library: &str, sm: &str, rt: &str) -> String / {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
     let desc = str_cat((
         ("v1\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n", rt, "\n"),
-        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
+        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
     hash_str_hex(desc.as_str())
 }
@@ -452,14 +452,26 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
     let t_ir = monotonic();
     let rt = locate_runtime();
     let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
-        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else { String::from("-O2") },
+        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else if(v.as_str() == "3") { String::from("-O3") } else { String::from("-O2") },
         _ => String::from("-O2")
     };
-    let use_thin_lto = match(env(String::from("GLORIOUS_LTO"))) {
-        Ok(Some(v)) => v.as_str() == "thin" or { v.as_str() == "1" },
-        _ => false
+    let cpu_flag = match(env(String::from("GLORIOUS_CPU"))) {
+        Ok(Some(v)) =>
+            let bs = v.as_bytes();
+            let ok = bs.len() > 0 and { all_of(bs.len()) { i =>
+                let c = bs[i];
+                (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 45u8 } or { c == 95u8 }
+            } };
+            if(ok) { String::from("-march=") + v.as_str() } else { String::new() },
+        _ => String::new()
     };
-    let cache_tag = if(use_thin_lto) { String::from("bc:") + opt_flag.as_str() + "+thinlto" } else { String::from("bc:") + opt_flag.as_str() };
+    let lto_mode = match(env(String::from("GLORIOUS_LTO"))) {
+        Ok(Some(v)) => if(v.as_str() == "full") { 2usize } else if(v.as_str() == "thin" or { v.as_str() == "1" }) { 1usize } else { 0usize },
+        _ => 0usize
+    };
+    let mut cache_tag = String::from("bc:") + opt_flag.as_str();
+    when(not(cpu_flag.is_empty())) { push_parts(&mut cache_tag, ("+", cpu_flag.as_str())) };
+    if(lto_mode == 2) { cache_tag.push_str("+fulllto") } else when(lto_mode == 1) { cache_tag.push_str("+thinlto") };
     let mut cache_hits: usize = 0;
     let total_shards = shards.len();
     let links = &compiled.links;
@@ -469,6 +481,7 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         match(write_file(clone(&bc_path), bc)) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write .bc"))) };
         let mut cc: Vec<String> = Vec::new();
         Vec::push(&mut cc, clone(&opt_flag));
+        when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
         Vec::push(&mut cc, String::from("-Wno-override-module"));
         Vec::push(&mut cc, bc_path);
         Vec::push(&mut cc, clone(&rt));
@@ -523,9 +536,10 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         let mut miss_input = String::new();
         for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
         when(miss_count > 0) {
-            let lto_c = if(use_thin_lto) { " -flto=thin" } else { "" };
+            let lto_c = if(lto_mode == 2) { " -flto=full" } else if(lto_mode == 1) { " -flto=thin" } else { "" };
+            let cpu_c = if(cpu_flag.is_empty()) { String::new() } else { String::from(" ") + cpu_flag.as_str() };
             let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_dir.as_str() + "\"; t=\"" + run_tag.as_str()
-                + "\"; clang -c " + opt_flag.as_str() + lto_c
+                + "\"; clang -c " + opt_flag.as_str() + cpu_c.as_str() + lto_c
                 + " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"";
             let mut x_args: Vec<String> = Vec::new();
             Vec::push(&mut x_args, String::from("-P"));
@@ -546,12 +560,16 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         };
         let mut cc: Vec<String> = Vec::new();
         let lld_ok = has_lld();
-        if(use_thin_lto) {
+        if(lto_mode > 0) {
             Vec::push(&mut cc, clone(&opt_flag));
-            Vec::push(&mut cc, String::from("-flto=thin"));
+            when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
+            Vec::push(&mut cc, String::from(if(lto_mode == 2) { "-flto=full" } else { "-flto=thin" }));
             Vec::push(&mut cc, String::from("-fuse-ld=lld"));
-            Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str());
-            Vec::push(&mut cc, String::from("-Wl,--thinlto-cache-dir=") + cache_dir.as_str() + "/thinlto")
+            when(opt_flag.as_str() == "-O3") { Vec::push(&mut cc, String::from("-Wl,--lto-O3")) };
+            when(lto_mode == 1) {
+                Vec::push(&mut cc, String::from("-Wl,--thinlto-jobs=") + jobs.to_string().as_str());
+                Vec::push(&mut cc, String::from("-Wl,--thinlto-cache-dir=") + cache_dir.as_str() + "/thinlto")
+            }
         } else when(lld_ok) {
             Vec::push(&mut cc, String::from("-fuse-ld=lld"))
         };
