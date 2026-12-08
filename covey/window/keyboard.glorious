@@ -1,0 +1,424 @@
+// Pure-Glorious zero-dependency evdev -> Key & US-QWERTY text decoder with
+// shift/caps-lock/control handling and optional dead-key compose support.
+// Matches static-window's rules:
+// - `Key` follows the active shift level, while Control does NOT turn letters
+//   into control characters (`Ctrl+A` yields `Key::Char('a')` and types no text).
+// - `TextInput` never carries control characters (`insertable(text)`).
+// - Dead keys compose cleanly (e.g. dead_acute + e -> 'é'); unmatched pairs
+//   abort and produce nothing, matching libxkbcommon / sk_app.
+
+use super::input::{Key, KeyCode};
+
+pub enum Typed {
+    Nothing,
+    Composing,
+    Text
+}
+impl Use<[0, *]> for Typed {}
+
+impl Eq for Typed {
+    fn ==(a: Typed, b: Typed) -> Bool {
+        match((a, b)) {
+            (Typed::Nothing, Typed::Nothing) => true,
+            (Typed::Composing, Typed::Composing) => true,
+            (Typed::Text, Typed::Text) => true,
+            _ => false
+        }
+    }
+}
+
+// Whether `text` is insertable: non-empty and containing no ASCII/C0/DEL control bytes.
+pub fn insertable(text: &str) -> Bool {
+    let bs = text.as_bytes();
+    if(bs.len() == 0usize) {
+        false
+    } else {
+        let mut ok = true;
+        let mut i = 0usize;
+        while({ i < bs.len() and { ok } }) {
+            let b = bs[i];
+            when(b < 32u8 or { b == 127u8 }) {
+                ok = false
+            };
+            i = i + 1usize
+        };
+        ok
+    }
+}
+
+// Modifier bit masks (XKB standard bits: Shift=1, Caps=2, Ctrl=4, Alt=8, Super=64).
+pub const MOD_SHIFT: u32 = 1u32;
+pub const MOD_CAPS: u32 = 2u32;
+pub const MOD_CONTROL: u32 = 4u32;
+pub const MOD_ALT: u32 = 8u32;
+pub const MOD_SUPER: u32 = 64u32;
+
+pub struct Keymap {
+    depressed: u32,
+    latched: u32,
+    locked: u32,
+    group: u32,
+    // Enable US-International dead-key composition for apostrophe/grave/caret.
+    dead_keys: Bool,
+    // 0 = none, 1 = acute ('), 2 = grave (`), 3 = circumflex (^), 4 = tilde (~), 5 = diaeresis (")
+    pending_dead: u8,
+    last_text: String
+}
+
+impl Keymap {
+    pub fn us_qwerty() -> Keymap {
+        Keymap {
+            depressed: 0u32,
+            latched: 0u32,
+            locked: 0u32,
+            group: 0u32,
+            dead_keys: false,
+            pending_dead: 0u8,
+            last_text: String::new()
+        }
+    }
+
+    pub fn us_intl() -> Keymap {
+        Keymap {
+            depressed: 0u32,
+            latched: 0u32,
+            locked: 0u32,
+            group: 0u32,
+            dead_keys: true,
+            pending_dead: 0u8,
+            last_text: String::new()
+        }
+    }
+
+    pub fn set_modifiers(km: &mut Keymap, depressed: u32, latched: u32, locked: u32, group: u32) {
+        km.depressed = depressed;
+        km.latched = latched;
+        km.locked = locked;
+        km.group = group
+    }
+
+    pub fn reset_compose(km: &mut Keymap) {
+        km.pending_dead = 0u8
+    }
+
+    pub fn text(km: &Keymap) -> &str {
+        km.last_text.as_str()
+    }
+
+    fn eff_mods(km: &Keymap) -> u32 {
+        int_or(int_or(km.depressed, km.latched), km.locked)
+    }
+
+    fn shift_active(km: &Keymap) -> Bool {
+        int_and(Keymap::eff_mods(km), MOD_SHIFT) != 0u32
+    }
+
+    fn caps_active(km: &Keymap) -> Bool {
+        int_and(Keymap::eff_mods(km), MOD_CAPS) != 0u32
+    }
+
+    fn ctrl_active(km: &Keymap) -> Bool {
+        int_and(Keymap::eff_mods(km), MOD_CONTROL) != 0u32
+    }
+
+    fn alt_or_super_active(km: &Keymap) -> Bool {
+        int_and(Keymap::eff_mods(km), int_or(MOD_ALT, MOD_SUPER)) != 0u32
+    }
+
+    // Whether physical key `evdev` auto-repeats (modifiers and locks do not).
+    pub fn repeats(km: &Keymap, evdev: u32) -> Bool {
+        let kc = KeyCode::new(evdev as u16);
+        if(KeyCode::is_modifier(kc)) {
+            false
+        } else {
+            match(evdev) {
+                58u32 => false, // CAPS_LOCK
+                69u32 => false, // NUM_LOCK
+                70u32 => false, // SCROLL_LOCK
+                _ => true
+            }
+        }
+    }
+
+    // Decode a letter evdev code into lowercase/uppercase ASCII byte.
+    fn letter_ascii(evdev: u32, upper: Bool) -> u8 {
+        let lo = match(evdev) {
+            16u32 => 113u8, // q
+            17u32 => 119u8, // w
+            18u32 => 101u8, // e
+            19u32 => 114u8, // r
+            20u32 => 116u8, // t
+            21u32 => 121u8, // y
+            22u32 => 117u8, // u
+            23u32 => 105u8, // i
+            24u32 => 111u8, // o
+            25u32 => 112u8, // p
+            30u32 => 97u8,  // a
+            31u32 => 115u8, // s
+            32u32 => 100u8, // d
+            33u32 => 102u8, // f
+            34u32 => 103u8, // g
+            35u32 => 104u8, // h
+            36u32 => 106u8, // j
+            37u32 => 107u8, // k
+            38u32 => 108u8, // l
+            44u32 => 122u8, // z
+            45u32 => 120u8, // x
+            46u32 => 99u8,  // c
+            47u32 => 118u8, // v
+            48u32 => 98u8,  // b
+            49u32 => 110u8, // n
+            50u32 => 109u8, // m
+            _ => 0u8
+        };
+        if(lo == 0u8) { 0u8 } else { if(upper) { lo - 32u8 } else { lo } }
+    }
+
+    // Decode a non-letter printable evdev code on US-QWERTY.
+    fn symbol_ascii(evdev: u32, shift: Bool) -> u8 {
+        if(shift) {
+            match(evdev) {
+                2u32 => 33u8,  // !
+                3u32 => 64u8,  // @
+                4u32 => 35u8,  // #
+                5u32 => 36u8,  // $
+                6u32 => 37u8,  // %
+                7u32 => 94u8,  // ^
+                8u32 => 38u8,  // &
+                9u32 => 42u8,  // *
+                10u32 => 40u8, // (
+                11u32 => 41u8, // )
+                12u32 => 95u8, // _
+                13u32 => 43u8, // +
+                26u32 => 123u8,// {
+                27u32 => 125u8,// }
+                39u32 => 58u8, // :
+                40u32 => 34u8, // "
+                41u32 => 126u8,// ~
+                43u32 => 124u8,// |
+                51u32 => 60u8, // <
+                52u32 => 62u8, // >
+                53u32 => 63u8, // ?
+                57u32 => 32u8, // ' '
+                _ => 0u8
+            }
+        } else {
+            match(evdev) {
+                2u32 => 49u8,  // 1
+                3u32 => 50u8,  // 2
+                4u32 => 51u8,  // 3
+                5u32 => 52u8,  // 4
+                6u32 => 53u8,  // 5
+                7u32 => 54u8,  // 6
+                8u32 => 55u8,  // 7
+                9u32 => 56u8,  // 8
+                10u32 => 57u8, // 9
+                11u32 => 48u8, // 0
+                12u32 => 45u8, // -
+                13u32 => 61u8, // =
+                26u32 => 91u8, // [
+                27u32 => 93u8, // ]
+                39u32 => 59u8, // ;
+                40u32 => 39u8, // '
+                41u32 => 96u8, // `
+                43u32 => 92u8, // \
+                51u32 => 44u8, // ,
+                52u32 => 46u8, // .
+                53u32 => 47u8, // /
+                57u32 => 32u8, // ' '
+                _ => 0u8
+            }
+        }
+    }
+
+    // Check if evdev is a dead key in `us_intl` mode.
+    fn dead_kind(km: &Keymap, evdev: u32) -> u8 {
+        if(not(km.dead_keys)) {
+            0u8
+        } else {
+            let sh = Keymap::shift_active(km);
+            match(evdev) {
+                40u32 => if(sh) { 5u8 } else { 1u8 }, // " -> diaeresis, ' -> acute
+                41u32 => if(sh) { 4u8 } else { 2u8 }, // ~ -> tilde, ` -> grave
+                7u32 => if(sh) { 3u8 } else { 0u8 },  // ^ -> circumflex
+                _ => 0u8
+            }
+        }
+    }
+
+    // Compose a dead key + ASCII base byte into UTF-8 text (empty string = unmatched).
+    fn compose_utf8(dead: u8, base: u8) -> String {
+        if(dead == 1u8) {
+            // Acute accent
+            match(base) {
+                101u8 => String::from("é"),
+                69u8 => String::from("É"),
+                97u8 => String::from("á"),
+                65u8 => String::from("Á"),
+                105u8 => String::from("í"),
+                73u8 => String::from("Í"),
+                111u8 => String::from("ó"),
+                79u8 => String::from("Ó"),
+                117u8 => String::from("ú"),
+                85u8 => String::from("Ú"),
+                32u8 => String::from("'"),
+                _ => String::new()
+            }
+        } else {
+            if(dead == 2u8) {
+                // Grave accent
+                match(base) {
+                    101u8 => String::from("è"),
+                    97u8 => String::from("à"),
+                    117u8 => String::from("ù"),
+                    32u8 => String::from("`"),
+                    _ => String::new()
+                }
+            } else {
+                if(dead == 3u8) {
+                    // Circumflex
+                    match(base) {
+                        101u8 => String::from("ê"),
+                        97u8 => String::from("â"),
+                        111u8 => String::from("ô"),
+                        32u8 => String::from("^"),
+                        _ => String::new()
+                    }
+                } else {
+                    if(dead == 4u8) {
+                        // Tilde
+                        match(base) {
+                            110u8 => String::from("ñ"),
+                            78u8 => String::from("Ñ"),
+                            97u8 => String::from("ã"),
+                            32u8 => String::from("~"),
+                            _ => String::new()
+                        }
+                    } else {
+                        if(dead == 5u8) {
+                            // Diaeresis
+                            match(base) {
+                                101u8 => String::from("ë"),
+                                117u8 => String::from("ü"),
+                                111u8 => String::from("ö"),
+                                97u8 => String::from("ä"),
+                                32u8 => String::from("\""),
+                                _ => String::new()
+                            }
+                        } else {
+                            String::new()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The layout `Key` at the current shift level; control does not turn letters
+    // into control codes.
+    pub fn key(km: &Keymap, evdev: u32) -> Key {
+        // Dead keys report Unidentified on their own (matches kbvm/sk_app).
+        if(Keymap::dead_kind(km, evdev) != 0u8) {
+            Key::Unidentified
+        } else {
+            match(evdev) {
+                1u32 => Key::Escape,
+                14u32 => Key::Backspace,
+                15u32 => Key::Tab,
+                28u32 => Key::Enter,
+                29u32 => Key::Control,
+                42u32 => Key::Shift,
+                54u32 => Key::Shift,
+                56u32 => Key::Alt,
+                58u32 => Key::CapsLock,
+                59u32 => Key::F(1u8),
+                60u32 => Key::F(2u8),
+                61u32 => Key::F(3u8),
+                62u32 => Key::F(4u8),
+                63u32 => Key::F(5u8),
+                64u32 => Key::F(6u8),
+                65u32 => Key::F(7u8),
+                66u32 => Key::F(8u8),
+                67u32 => Key::F(9u8),
+                68u32 => Key::F(10u8),
+                87u32 => Key::F(11u8),
+                88u32 => Key::F(12u8),
+                97u32 => Key::Control,
+                100u32 => Key::Alt,
+                102u32 => Key::Home,
+                103u32 => Key::Up,
+                104u32 => Key::PageUp,
+                105u32 => Key::Left,
+                106u32 => Key::Right,
+                107u32 => Key::End,
+                108u32 => Key::Down,
+                109u32 => Key::PageDown,
+                110u32 => Key::Insert,
+                111u32 => Key::Delete,
+                125u32 => Key::Super,
+                126u32 => Key::Super,
+                _ =>
+                    let sh = Keymap::shift_active(km);
+                    let upper = if(Keymap::caps_active(km)) { not(sh) } else { sh };
+                    let lb = Keymap::letter_ascii(evdev, upper);
+                    let b = if(lb != 0u8) { lb } else { Keymap::symbol_ascii(evdev, sh) };
+                    if(b != 0u8) {
+                        Key::Char(char(int(b)) else { '?' })
+                    } else {
+                        Key::Unidentified
+                    }
+            }
+        }
+    }
+
+    // What pressing `evdev` types; if `Typed::Text` is returned, the UTF-8 text
+    // is available in `Keymap::text(km)`.
+    pub fn typed(km: &mut Keymap, evdev: u32) -> Typed {
+        km.last_text = String::new();
+        // Control / Alt / Super chords never type text.
+        if(Keymap::ctrl_active(&*km) or { Keymap::alt_or_super_active(&*km) }) {
+            Typed::Nothing
+        } else {
+            let dk = Keymap::dead_kind(&*km, evdev);
+            if(dk != 0u8) {
+                if(km.pending_dead == 0u8) {
+                    km.pending_dead = dk;
+                    Typed::Composing
+                } else {
+                    // Second dead key aborts the sequence.
+                    km.pending_dead = 0u8;
+                    Typed::Nothing
+                }
+            } else {
+                let sh = Keymap::shift_active(&*km);
+                let upper = if(Keymap::caps_active(&*km)) { not(sh) } else { sh };
+                let lb = Keymap::letter_ascii(evdev, upper);
+                let b = if(lb != 0u8) { lb } else { Keymap::symbol_ascii(evdev, sh) };
+                if(b == 0u8) {
+                    Typed::Nothing
+                } else {
+                    if(km.pending_dead != 0u8) {
+                        let d = km.pending_dead;
+                        km.pending_dead = 0u8;
+                        let composed = Keymap::compose_utf8(d, b);
+                        if(insertable(composed.as_str())) {
+                            km.last_text = composed;
+                            Typed::Text
+                        } else {
+                            Typed::Nothing
+                        }
+                    } else {
+                        let mut s = String::with_capacity(1usize);
+                        s.push(char(int(b)) else { '?' });
+                        if(insertable(s.as_str())) {
+                            km.last_text = s;
+                            Typed::Text
+                        } else {
+                            Typed::Nothing
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

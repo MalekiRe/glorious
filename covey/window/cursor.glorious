@@ -1,0 +1,107 @@
+// Cursor icon component (CSS names + `wp_cursor_shape_v1` protocol IDs)
+// and `PointerLock` marker component.
+
+pub enum CursorIcon {
+    Default,
+    Text,
+    Pointer,
+    Crosshair,
+    Move,
+    Grab,
+    Grabbing,
+    NotAllowed,
+    Wait,
+    Progress,
+    Help,
+    EwResize,
+    NsResize,
+    NwseResize,
+    NeswResize,
+    ColResize,
+    RowResize,
+    Hidden
+}
+impl Use<[0, *]> for CursorIcon {}
+
+impl Eq for CursorIcon {
+    fn ==(a: CursorIcon, b: CursorIcon) -> Bool {
+        CursorIcon::tag(a) == CursorIcon::tag(b)
+    }
+}
+
+impl CursorIcon {
+    pub fn tag(c: CursorIcon) -> u32 {
+        match(c) {
+            CursorIcon::Default => 0u32,
+            CursorIcon::Text => 1u32,
+            CursorIcon::Pointer => 2u32,
+            CursorIcon::Crosshair => 3u32,
+            CursorIcon::Move => 4u32,
+            CursorIcon::Grab => 5u32,
+            CursorIcon::Grabbing => 6u32,
+            CursorIcon::NotAllowed => 7u32,
+            CursorIcon::Wait => 8u32,
+            CursorIcon::Progress => 9u32,
+            CursorIcon::Help => 10u32,
+            CursorIcon::EwResize => 11u32,
+            CursorIcon::NsResize => 12u32,
+            CursorIcon::NwseResize => 13u32,
+            CursorIcon::NeswResize => 14u32,
+            CursorIcon::ColResize => 15u32,
+            CursorIcon::RowResize => 16u32,
+            CursorIcon::Hidden => 17u32
+        }
+    }
+
+    // Wayland `wp_cursor_shape_device_v1::shape` enum values (0 = Hidden).
+    pub fn wayland_shape_id(c: CursorIcon) -> u32 {
+        match(c) {
+            CursorIcon::Default => 1u32,
+            CursorIcon::Help => 3u32,
+            CursorIcon::Pointer => 4u32,
+            CursorIcon::Progress => 5u32,
+            CursorIcon::Wait => 6u32,
+            CursorIcon::Crosshair => 8u32,
+            CursorIcon::Text => 9u32,
+            CursorIcon::Move => 13u32,
+            CursorIcon::NotAllowed => 15u32,
+            CursorIcon::Grab => 16u32,
+            CursorIcon::Grabbing => 17u32,
+            CursorIcon::EwResize => 26u32,
+            CursorIcon::NsResize => 27u32,
+            CursorIcon::NeswResize => 28u32,
+            CursorIcon::NwseResize => 29u32,
+            CursorIcon::ColResize => 31u32,
+            CursorIcon::RowResize => 32u32,
+            CursorIcon::Hidden => 0u32
+        }
+    }
+
+    pub fn css_name(c: CursorIcon) -> &'static str {
+        match(c) {
+            CursorIcon::Default => "default",
+            CursorIcon::Text => "text",
+            CursorIcon::Pointer => "pointer",
+            CursorIcon::Crosshair => "crosshair",
+            CursorIcon::Move => "move",
+            CursorIcon::Grab => "grab",
+            CursorIcon::Grabbing => "grabbing",
+            CursorIcon::NotAllowed => "not-allowed",
+            CursorIcon::Wait => "wait",
+            CursorIcon::Progress => "progress",
+            CursorIcon::Help => "help",
+            CursorIcon::EwResize => "ew-resize",
+            CursorIcon::NsResize => "ns-resize",
+            CursorIcon::NwseResize => "nwse-resize",
+            CursorIcon::NeswResize => "nesw-resize",
+            CursorIcon::ColResize => "col-resize",
+            CursorIcon::RowResize => "row-resize",
+            CursorIcon::Hidden => "none"
+        }
+    }
+}
+
+// Marker component: lock the pointer over this window and report raw motion
+// as `PointerDelta`.
+pub struct PointerLock
+impl Use<[0, *]> for PointerLock {}

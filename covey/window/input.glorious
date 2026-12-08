@@ -1,0 +1,412 @@
+// Input vocabulary and state: physical evdev `KeyCode`, layout `Key`,
+// `Modifiers`, `MouseButton`, and the `Keys` and `Pointer` resources.
+
+// A physical key by Linux evdev code: `KeyCode::A` is the key where A sits
+// on a US keyboard regardless of active layout.
+pub struct KeyCode { pub code: u16 }
+impl Use<[0, *]> for KeyCode {}
+
+impl Eq for KeyCode {
+    fn ==(a: KeyCode, b: KeyCode) -> Bool { a.code == b.code }
+}
+
+impl KeyCode {
+    pub const ESCAPE: KeyCode = KeyCode { code: 1u16 };
+    pub const DIGIT1: KeyCode = KeyCode { code: 2u16 };
+    pub const DIGIT2: KeyCode = KeyCode { code: 3u16 };
+    pub const DIGIT3: KeyCode = KeyCode { code: 4u16 };
+    pub const DIGIT4: KeyCode = KeyCode { code: 5u16 };
+    pub const DIGIT5: KeyCode = KeyCode { code: 6u16 };
+    pub const DIGIT6: KeyCode = KeyCode { code: 7u16 };
+    pub const DIGIT7: KeyCode = KeyCode { code: 8u16 };
+    pub const DIGIT8: KeyCode = KeyCode { code: 9u16 };
+    pub const DIGIT9: KeyCode = KeyCode { code: 10u16 };
+    pub const DIGIT0: KeyCode = KeyCode { code: 11u16 };
+    pub const MINUS: KeyCode = KeyCode { code: 12u16 };
+    pub const EQUAL: KeyCode = KeyCode { code: 13u16 };
+    pub const BACKSPACE: KeyCode = KeyCode { code: 14u16 };
+    pub const TAB: KeyCode = KeyCode { code: 15u16 };
+    pub const Q: KeyCode = KeyCode { code: 16u16 };
+    pub const W: KeyCode = KeyCode { code: 17u16 };
+    pub const E: KeyCode = KeyCode { code: 18u16 };
+    pub const R: KeyCode = KeyCode { code: 19u16 };
+    pub const T: KeyCode = KeyCode { code: 20u16 };
+    pub const Y: KeyCode = KeyCode { code: 21u16 };
+    pub const U: KeyCode = KeyCode { code: 22u16 };
+    pub const I: KeyCode = KeyCode { code: 23u16 };
+    pub const O: KeyCode = KeyCode { code: 24u16 };
+    pub const P: KeyCode = KeyCode { code: 25u16 };
+    pub const LEFT_BRACKET: KeyCode = KeyCode { code: 26u16 };
+    pub const RIGHT_BRACKET: KeyCode = KeyCode { code: 27u16 };
+    pub const ENTER: KeyCode = KeyCode { code: 28u16 };
+    pub const LEFT_CONTROL: KeyCode = KeyCode { code: 29u16 };
+    pub const A: KeyCode = KeyCode { code: 30u16 };
+    pub const S: KeyCode = KeyCode { code: 31u16 };
+    pub const D: KeyCode = KeyCode { code: 32u16 };
+    pub const F: KeyCode = KeyCode { code: 33u16 };
+    pub const G: KeyCode = KeyCode { code: 34u16 };
+    pub const H: KeyCode = KeyCode { code: 35u16 };
+    pub const J: KeyCode = KeyCode { code: 36u16 };
+    pub const K: KeyCode = KeyCode { code: 37u16 };
+    pub const L: KeyCode = KeyCode { code: 38u16 };
+    pub const SEMICOLON: KeyCode = KeyCode { code: 39u16 };
+    pub const APOSTROPHE: KeyCode = KeyCode { code: 40u16 };
+    pub const GRAVE: KeyCode = KeyCode { code: 41u16 };
+    pub const LEFT_SHIFT: KeyCode = KeyCode { code: 42u16 };
+    pub const BACKSLASH: KeyCode = KeyCode { code: 43u16 };
+    pub const Z: KeyCode = KeyCode { code: 44u16 };
+    pub const X: KeyCode = KeyCode { code: 45u16 };
+    pub const C: KeyCode = KeyCode { code: 46u16 };
+    pub const V: KeyCode = KeyCode { code: 47u16 };
+    pub const B: KeyCode = KeyCode { code: 48u16 };
+    pub const N: KeyCode = KeyCode { code: 49u16 };
+    pub const M: KeyCode = KeyCode { code: 50u16 };
+    pub const COMMA: KeyCode = KeyCode { code: 51u16 };
+    pub const PERIOD: KeyCode = KeyCode { code: 52u16 };
+    pub const SLASH: KeyCode = KeyCode { code: 53u16 };
+    pub const RIGHT_SHIFT: KeyCode = KeyCode { code: 54u16 };
+    pub const LEFT_ALT: KeyCode = KeyCode { code: 56u16 };
+    pub const SPACE: KeyCode = KeyCode { code: 57u16 };
+    pub const CAPS_LOCK: KeyCode = KeyCode { code: 58u16 };
+    pub const F1: KeyCode = KeyCode { code: 59u16 };
+    pub const F2: KeyCode = KeyCode { code: 60u16 };
+    pub const F3: KeyCode = KeyCode { code: 61u16 };
+    pub const F4: KeyCode = KeyCode { code: 62u16 };
+    pub const F5: KeyCode = KeyCode { code: 63u16 };
+    pub const F6: KeyCode = KeyCode { code: 64u16 };
+    pub const F7: KeyCode = KeyCode { code: 65u16 };
+    pub const F8: KeyCode = KeyCode { code: 66u16 };
+    pub const F9: KeyCode = KeyCode { code: 67u16 };
+    pub const F10: KeyCode = KeyCode { code: 68u16 };
+    pub const F11: KeyCode = KeyCode { code: 87u16 };
+    pub const F12: KeyCode = KeyCode { code: 88u16 };
+    pub const RIGHT_CONTROL: KeyCode = KeyCode { code: 97u16 };
+    pub const RIGHT_ALT: KeyCode = KeyCode { code: 100u16 };
+    pub const HOME: KeyCode = KeyCode { code: 102u16 };
+    pub const UP: KeyCode = KeyCode { code: 103u16 };
+    pub const PAGE_UP: KeyCode = KeyCode { code: 104u16 };
+    pub const LEFT: KeyCode = KeyCode { code: 105u16 };
+    pub const RIGHT: KeyCode = KeyCode { code: 106u16 };
+    pub const END: KeyCode = KeyCode { code: 107u16 };
+    pub const DOWN: KeyCode = KeyCode { code: 108u16 };
+    pub const PAGE_DOWN: KeyCode = KeyCode { code: 109u16 };
+    pub const INSERT: KeyCode = KeyCode { code: 110u16 };
+    pub const DELETE: KeyCode = KeyCode { code: 111u16 };
+    pub const LEFT_SUPER: KeyCode = KeyCode { code: 125u16 };
+    pub const RIGHT_SUPER: KeyCode = KeyCode { code: 126u16 };
+
+    // Evdev codes run through KEY_MAX (0x2ff = 767).
+    pub const COUNT: usize = 768usize;
+
+    pub fn new(code: u16) -> KeyCode { KeyCode { code: code } }
+
+    // 0 = none, 1 = shift, 2 = control, 3 = alt, 4 = super
+    pub fn modifier_kind(k: KeyCode) -> u8 {
+        match(k.code) {
+            42u16 => 1u8,
+            54u16 => 1u8,
+            29u16 => 2u8,
+            97u16 => 2u8,
+            56u16 => 3u8,
+            100u16 => 3u8,
+            125u16 => 4u8,
+            126u16 => 4u8,
+            _ => 0u8
+        }
+    }
+
+    pub fn is_modifier(k: KeyCode) -> Bool {
+        KeyCode::modifier_kind(k) != 0u8
+    }
+}
+
+// A key as interpreted by the active layout.
+pub enum Key {
+    Enter,
+    Tab,
+    Escape,
+    Backspace,
+    Delete,
+    Insert,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Shift,
+    Control,
+    Alt,
+    Super,
+    CapsLock,
+    F(u8),
+    Char(char),
+    Unidentified
+}
+impl Use<[0, *]> for Key {}
+
+impl Eq for Key {
+    fn ==(a: Key, b: Key) -> Bool {
+        match((a, b)) {
+            (Key::Enter, Key::Enter) => true,
+            (Key::Tab, Key::Tab) => true,
+            (Key::Escape, Key::Escape) => true,
+            (Key::Backspace, Key::Backspace) => true,
+            (Key::Delete, Key::Delete) => true,
+            (Key::Insert, Key::Insert) => true,
+            (Key::Left, Key::Left) => true,
+            (Key::Right, Key::Right) => true,
+            (Key::Up, Key::Up) => true,
+            (Key::Down, Key::Down) => true,
+            (Key::Home, Key::Home) => true,
+            (Key::End, Key::End) => true,
+            (Key::PageUp, Key::PageUp) => true,
+            (Key::PageDown, Key::PageDown) => true,
+            (Key::Shift, Key::Shift) => true,
+            (Key::Control, Key::Control) => true,
+            (Key::Alt, Key::Alt) => true,
+            (Key::Super, Key::Super) => true,
+            (Key::CapsLock, Key::CapsLock) => true,
+            (Key::F(x), Key::F(y)) => x == y,
+            (Key::Char(x), Key::Char(y)) => x == y,
+            (Key::Unidentified, Key::Unidentified) => true,
+            _ => false
+        }
+    }
+}
+
+// Held modifier flags, derived directly from tracked physical keys.
+pub struct Modifiers {
+    pub shift: Bool,
+    pub control: Bool,
+    pub alt: Bool,
+    pub super_: Bool
+}
+impl Use<[0, *]> for Modifiers {}
+
+impl Modifiers {
+    pub fn empty() -> Modifiers {
+        Modifiers { shift: false, control: false, alt: false, super_: false }
+    }
+}
+
+impl Eq for Modifiers {
+    fn ==(a: Modifiers, b: Modifiers) -> Bool {
+        a.shift == b.shift
+            and { a.control == b.control }
+            and { a.alt == b.alt }
+            and { a.super_ == b.super_ }
+    }
+}
+
+// A pointer button (evdev `BTN_LEFT = 0x110 = 272`).
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+    Other(u16)
+}
+impl Use<[0, *]> for MouseButton {}
+
+impl Eq for MouseButton {
+    fn ==(a: MouseButton, b: MouseButton) -> Bool {
+        match((a, b)) {
+            (MouseButton::Left, MouseButton::Left) => true,
+            (MouseButton::Right, MouseButton::Right) => true,
+            (MouseButton::Middle, MouseButton::Middle) => true,
+            (MouseButton::Back, MouseButton::Back) => true,
+            (MouseButton::Forward, MouseButton::Forward) => true,
+            (MouseButton::Other(x), MouseButton::Other(y)) => x == y,
+            _ => false
+        }
+    }
+}
+
+impl MouseButton {
+    pub fn from_evdev(code: u32) -> MouseButton {
+        match(code) {
+            272u32 => MouseButton::Left,
+            273u32 => MouseButton::Right,
+            274u32 => MouseButton::Middle,
+            275u32 => MouseButton::Back,
+            276u32 => MouseButton::Forward,
+            other => MouseButton::Other(other as u16)
+        }
+    }
+
+    pub fn bit(b: MouseButton) -> u32 {
+        match(b) {
+            MouseButton::Left => 1u32,
+            MouseButton::Right => 2u32,
+            MouseButton::Middle => 4u32,
+            MouseButton::Back => 8u32,
+            MouseButton::Forward => 16u32,
+            MouseButton::Other(_) => 0u32
+        }
+    }
+}
+
+// Helper: index of lowest set bit in non-zero u64.
+fn ctz64(w: u64) -> usize {
+    let mut x = w;
+    let mut n = 0usize;
+    while({ int_and(x, 1u64) == 0u64 }) {
+        x = int_shr(x, 1u64);
+        n = n + 1usize
+    };
+    n
+}
+
+// The `Keys` resource: 768-bit pressed key bitset + derived modifiers.
+pub struct Keys {
+    pressed_words: [u64; 12],
+    modifiers: Modifiers
+}
+impl Use<[0, *]> for Keys {}
+
+impl Keys {
+    pub fn new() -> Keys {
+        Keys {
+            pressed_words: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
+            modifiers: Modifiers::empty()
+        }
+    }
+
+    pub fn pressed(k: &Keys, code: KeyCode) -> Bool {
+        let i = code.code as usize;
+        if(i >= KeyCode::COUNT) {
+            false
+        } else {
+            let word = k.pressed_words[i / 64usize];
+            let mask = int_shl(1u64, (i % 64usize) as u64);
+            int_and(word, mask) != 0u64
+        }
+    }
+
+    pub fn modifiers(k: &Keys) -> Modifiers {
+        k.modifiers
+    }
+
+    fn derive(k: &Keys) -> Modifiers {
+        let shift = Keys::pressed(k, KeyCode::LEFT_SHIFT) or { Keys::pressed(k, KeyCode::RIGHT_SHIFT) };
+        let control = Keys::pressed(k, KeyCode::LEFT_CONTROL) or { Keys::pressed(k, KeyCode::RIGHT_CONTROL) };
+        let alt = Keys::pressed(k, KeyCode::LEFT_ALT) or { Keys::pressed(k, KeyCode::RIGHT_ALT) };
+        let super_ = Keys::pressed(k, KeyCode::LEFT_SUPER) or { Keys::pressed(k, KeyCode::RIGHT_SUPER) };
+        Modifiers { shift: shift, control: control, alt: alt, super_: super_ }
+    }
+
+    // Record `code` going down or up; returns whether the state changed.
+    pub fn set(k: &mut Keys, code: KeyCode, down: Bool) -> Bool {
+        let i = code.code as usize;
+        if(i >= KeyCode::COUNT) {
+            false
+        } else {
+            let cur = Keys::pressed(&*k, code);
+            if(cur == down) {
+                false
+            } else {
+                let wi = i / 64usize;
+                let mask = int_shl(1u64, (i % 64usize) as u64);
+                k.pressed_words[wi] = int_xor(k.pressed_words[wi], mask);
+                when(KeyCode::is_modifier(code)) {
+                    k.modifiers = Keys::derive(&*k)
+                };
+                true
+            }
+        }
+    }
+
+    // Release one held key (lowest evdev code first), updating modifiers.
+    // Used when keyboard focus leaves so no key stays stuck down.
+    pub fn release_one(k: &mut Keys) -> Option<KeyCode> {
+        let mut found = false;
+        let mut out = KeyCode::new(0u16);
+        let mut wi = 0usize;
+        while({ wi < 12usize and { not(found) } }) {
+            let w = k.pressed_words[wi];
+            when(w != 0u64) {
+                let bit = ctz64(w);
+                out = KeyCode::new((wi * 64usize + bit) as u16);
+                let _ = Keys::set(k, out, false);
+                found = true
+            };
+            wi = wi + 1usize
+        };
+        if(found) { Some(out) } else { None }
+    }
+}
+
+// The `Pointer` resource: hovered window entity ID (0 = none), logical
+// position, pressed buttons mask, and accumulated motion delta.
+pub struct Pointer {
+    pub has_window: Bool,
+    pub window_id: u64,
+    pub x: f32,
+    pub y: f32,
+    buttons: u32,
+    dx: f32,
+    dy: f32
+}
+impl Use<[0, *]> for Pointer {}
+
+impl Pointer {
+    pub fn new() -> Pointer {
+        Pointer {
+            has_window: false,
+            window_id: 0u64,
+            x: 0.0f32,
+            y: 0.0f32,
+            buttons: 0u32,
+            dx: 0.0f32,
+            dy: 0.0f32
+        }
+    }
+
+    pub fn pressed(p: &Pointer, button: MouseButton) -> Bool {
+        int_and(p.buttons, MouseButton::bit(button)) != 0u32
+    }
+
+    pub fn take_delta(p: &mut Pointer) -> (f32, f32) {
+        let out = (p.dx, p.dy);
+        p.dx = 0.0f32;
+        p.dy = 0.0f32;
+        out
+    }
+
+    pub fn enter(p: &mut Pointer, window_id: u64, x: f32, y: f32) {
+        p.has_window = true;
+        p.window_id = window_id;
+        p.x = x;
+        p.y = y
+    }
+
+    pub fn leave(p: &mut Pointer) {
+        p.has_window = false;
+        p.window_id = 0u64
+    }
+
+    pub fn moved(p: &mut Pointer, x: f32, y: f32) {
+        p.dx = p.dx + (x - p.x);
+        p.dy = p.dy + (y - p.y);
+        p.x = x;
+        p.y = y
+    }
+
+    pub fn add_delta(p: &mut Pointer, dx: f32, dy: f32) {
+        p.dx = p.dx + dx;
+        p.dy = p.dy + dy
+    }
+
+    pub fn set_button(p: &mut Pointer, button: MouseButton, down: Bool) {
+        let b = MouseButton::bit(button);
+        if(down) {
+            p.buttons = int_or(p.buttons, b)
+        } else {
+            p.buttons = int_and(p.buttons, int_xor(b, 4294967295u32))
+        }
+    }
+}

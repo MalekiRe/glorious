@@ -1,0 +1,562 @@
+// Software rendering framebuffer with Glorious linear typestate (`FrameTicket`):
+// - Double-buffered XRGB8888 / ARGB8888 shared-memory buffers (`ShmPool`) backed
+//   by Linux `memfd_create` + `mmap` with RAII `Drop` cleanup (`munmap` + `close`).
+// - Each buffer independently tracks accumulated damage (`PixelRect`) since it
+//   was last drawn, merged cleanly in place.
+// - `Framebuffer::acquire_frame()` hands out a linear `Use<[1, 1]>` `FrameTicket`.
+//   Forgetting to commit/cancel or double-committing a `FrameTicket` is a
+//   compile-time error!
+
+use std::vec::{Vec};
+use super::scale::{Scale};
+
+extern "C" {
+    fn memfd_create(name: usize, flags: u32) -> i32;
+    fn ftruncate(fd: i32, length: i64) -> i32;
+    fn mmap(addr: usize, length: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize;
+    fn munmap(addr: usize, length: usize) -> i32;
+    fn close(fd: i32) -> i32;
+}
+
+const MFD_CLOEXEC: u32 = 1u32;
+const PROT_READ_WRITE: i32 = 3i32;
+const MAP_SHARED: i32 = 1i32;
+const MAP_FAILED: usize = 18446744073709551615usize;
+
+// A rectangle in physical buffer pixels.
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32
+}
+impl Use<[0, *]> for PixelRect {}
+
+impl Eq for PixelRect {
+    fn ==(a: PixelRect, b: PixelRect) -> Bool {
+        a.x == b.x
+            and { a.y == b.y }
+            and { a.width == b.width }
+            and { a.height == b.height }
+    }
+}
+
+fn min_u32(a: u32, b: u32) -> u32 { if(a < b) { a } else { b } }
+fn max_u32(a: u32, b: u32) -> u32 { if(a > b) { a } else { b } }
+
+impl PixelRect {
+    pub fn new(x: u32, y: u32, width: u32, height: u32) -> PixelRect {
+        PixelRect { x: x, y: y, width: width, height: height }
+    }
+
+    pub fn is_empty(r: PixelRect) -> Bool {
+        r.width == 0u32 or { r.height == 0u32 }
+    }
+
+    pub fn right(r: PixelRect) -> u32 {
+        r.x + r.width
+    }
+
+    pub fn bottom(r: PixelRect) -> u32 {
+        r.y + r.height
+    }
+
+    pub fn overlaps_or_touches(a: PixelRect, b: PixelRect) -> Bool {
+        a.x <= PixelRect::right(b)
+            and { b.x <= PixelRect::right(a) }
+            and { a.y <= PixelRect::bottom(b) }
+            and { b.y <= PixelRect::bottom(a) }
+    }
+
+    pub fn union(a: PixelRect, b: PixelRect) -> PixelRect {
+        let x = min_u32(a.x, b.x);
+        let y = min_u32(a.y, b.y);
+        let r = max_u32(PixelRect::right(a), PixelRect::right(b));
+        let bt = max_u32(PixelRect::bottom(a), PixelRect::bottom(b));
+        PixelRect { x: x, y: y, width: r - x, height: bt - y }
+    }
+
+    // Clip to a `width x height` buffer.
+    pub fn clip(r: PixelRect, width: u32, height: u32) -> PixelRect {
+        let x = min_u32(r.x, width);
+        let y = min_u32(r.y, height);
+        let rr = min_u32(PixelRect::right(r), width);
+        let bb = min_u32(PixelRect::bottom(r), height);
+        PixelRect {
+            x: x,
+            y: y,
+            width: if(rr > x) { rr - x } else { 0u32 },
+            height: if(bb > y) { bb - y } else { 0u32 }
+        }
+    }
+}
+
+// Merge overlapping or touching rectangles in place until none do,
+// dropping empty rectangles.
+pub fn merge_rects(rects: &mut Vec<PixelRect>) {
+    // Compact out empty rects first.
+    let mut kept = Vec::with_capacity(Vec::len(&*rects));
+    for_n(Vec::len(&*rects)) { k =>
+        let r = rects[k];
+        when(not(PixelRect::is_empty(r))) {
+            Vec::push(&mut kept, r)
+        }
+    };
+    *rects = kept;
+
+    let mut i = 0usize;
+    while({ i < Vec::len(&*rects) }) {
+        let mut j = i + 1usize;
+        let mut grew = false;
+        while({ j < Vec::len(&*rects) }) {
+            let ri = rects[i];
+            let rj = rects[j];
+            if(PixelRect::overlaps_or_touches(ri, rj)) {
+                rects[i] = PixelRect::union(ri, rj);
+                let last = Vec::len(&*rects) - 1usize;
+                rects[j] = rects[last];
+                let _ = Vec::pop(rects);
+                grew = true
+            } else {
+                j = j + 1usize
+            }
+        };
+        // A grown rectangle may now overlap or touch ones it previously skipped.
+        when(not(grew)) {
+            i = i + 1usize
+        }
+    }
+}
+
+fn clone_rects(src: &Vec<PixelRect>) -> Vec<PixelRect> {
+    let mut out = Vec::with_capacity(Vec::len(src));
+    for_n(Vec::len(src)) { i => Vec::push(&mut out, src[i]) };
+    out
+}
+
+// Owned RAII double-buffered shared-memory pixel pool (`memfd_create` + `mmap`).
+// Automatically unmaps memory and closes the file descriptor on `Drop`.
+pub struct ShmPool {
+    pub fd: i32,
+    pub ptr: usize,
+    pub bytes: usize,
+    pub frame_bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub scale: Scale,
+    pub generation: u32,
+    pub busy: [Bool; 2],
+    pub pending_a: Vec<PixelRect>,
+    pub pending_b: Vec<PixelRect>
+}
+
+impl Drop for ShmPool {
+    fn drop(pool: &mut ShmPool) {
+        when(pool.ptr != 0usize and { pool.bytes > 0usize }) {
+            let _ = unsafe { munmap(pool.ptr, pool.bytes) };
+            pool.ptr = 0usize
+        };
+        when(pool.fd >= 0i32) {
+            let _ = unsafe { close(pool.fd) };
+            pool.fd = 0i32 - 1i32
+        }
+    }
+}
+
+impl ShmPool {
+    pub fn allocate(width: u32, height: u32, scale: Scale, generation: u32) -> Option<ShmPool> {
+        let w = if(width == 0u32) { 1u32 } else { width };
+        let h = if(height == 0u32) { 1u32 } else { height };
+        let frame_bytes = (w as usize) * (h as usize) * 4usize;
+        let total_bytes = frame_bytes * 2usize;
+
+        let name = [99u8, 111u8, 118u8, 101u8, 121u8, 45u8, 119u8, 105u8, 110u8, 0u8]; // "covey-win\0"
+        let fd = unsafe { memfd_create(ptr_address(ptr_const(fixed_ptr(&name))), MFD_CLOEXEC) };
+        if(fd < 0i32) {
+            None
+        } else {
+            let rc = unsafe { ftruncate(fd, total_bytes as i64) };
+            if(rc != 0i32) {
+                let _ = unsafe { close(fd) };
+                None
+            } else {
+                let mapped = unsafe { mmap(0usize, total_bytes, PROT_READ_WRITE, MAP_SHARED, fd, 0i64) };
+                if(mapped == 0usize or { mapped == MAP_FAILED }) {
+                    let _ = unsafe { close(fd) };
+                    None
+                } else {
+                    let whole = PixelRect::new(0u32, 0u32, w, h);
+                    let mut pa = Vec::new();
+                    Vec::push(&mut pa, whole);
+                    let mut pb = Vec::new();
+                    Vec::push(&mut pb, whole);
+                    Some(ShmPool {
+                        fd: fd,
+                        ptr: mapped,
+                        bytes: total_bytes,
+                        frame_bytes: frame_bytes,
+                        width: w,
+                        height: h,
+                        scale: scale,
+                        generation: generation,
+                        busy: [false, false],
+                        pending_a: pa,
+                        pending_b: pb
+                    })
+                }
+            }
+        }
+    }
+
+    pub fn buffer_ptr(pool: &ShmPool, buf_idx: usize) -> usize {
+        pool.ptr + buf_idx * pool.frame_bytes
+    }
+
+    pub fn pixel_count(pool: &ShmPool) -> usize {
+        (pool.width as usize) * (pool.height as usize)
+    }
+
+    pub fn read_pixel(pool: &ShmPool, buf_idx: usize, x: u32, y: u32) -> u32 {
+        if(x >= pool.width or { y >= pool.height } or { buf_idx > 1usize } or { pool.ptr == 0usize }) {
+            0u32
+        } else {
+            let base = ShmPool::buffer_ptr(pool, buf_idx);
+            let idx = (y as usize) * (pool.width as usize) + (x as usize);
+            unsafe { ptr_read<u32>(base + idx * 4usize, -32) }
+        }
+    }
+}
+
+// Linear typestate handle to an acquired backbuffer (`Use<[1, 1]>`).
+// Must be consumed ONCE by `Framebuffer::commit_frame` or `Framebuffer::cancel_frame`:
+// forgetting to present or double-presenting is rejected at compile time!
+pub struct FrameTicket {
+    pub buf_idx: usize,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: Scale,
+    pub pixels_ptr: usize,
+    pub pixel_count: usize,
+    pub regions: Vec<PixelRect>
+}
+impl Use<[1, 1]> for FrameTicket {}
+
+impl FrameTicket {
+    // Bounds-checked ARGB8888 / XRGB8888 pixel write.
+    pub fn put_pixel(t: &mut FrameTicket, x: u32, y: u32, argb: u32) {
+        when(x < t.width and { y < t.height } and { t.pixels_ptr != 0usize }) {
+            let idx = (y as usize) * (t.width as usize) + (x as usize);
+            unsafe { ptr_write(t.pixels_ptr + idx * 4usize, 32, argb as i64) }
+        }
+    }
+
+    // Bounds-checked pixel read.
+    pub fn get_pixel(t: &FrameTicket, x: u32, y: u32) -> u32 {
+        if(x < t.width and { y < t.height } and { t.pixels_ptr != 0usize }) {
+            let idx = (y as usize) * (t.width as usize) + (x as usize);
+            unsafe { ptr_read<u32>(t.pixels_ptr + idx * 4usize, -32) }
+        } else {
+            0u32
+        }
+    }
+
+    // Fill a clipped rectangle with `argb`.
+    pub fn fill_rect(t: &mut FrameTicket, rect: PixelRect, argb: u32) {
+        let c = PixelRect::clip(rect, t.width, t.height);
+        when(not(PixelRect::is_empty(c)) and { t.pixels_ptr != 0usize }) {
+            let w = t.width as usize;
+            let base = t.pixels_ptr;
+            let mut ry = 0u32;
+            while({ ry < c.height }) {
+                let row_off = ((c.y + ry) as usize) * w + (c.x as usize);
+                let mut rx = 0u32;
+                while({ rx < c.width }) {
+                    unsafe { ptr_write(base + (row_off + (rx as usize)) * 4usize, 32, argb as i64) };
+                    rx = rx + 1u32
+                };
+                ry = ry + 1u32
+            }
+        }
+    }
+
+    // Fill all damaged regions of this backbuffer with `argb`.
+    pub fn fill_damaged(t: &mut FrameTicket, argb: u32) {
+        let n = Vec::len(&t.regions);
+        for_n(n) { i =>
+            let r = t.regions[i];
+            FrameTicket::fill_rect(t, r, argb)
+        }
+    }
+
+    // Clear the entire backbuffer to `argb`.
+    pub fn clear(t: &mut FrameTicket, argb: u32) {
+        FrameTicket::fill_rect(t, PixelRect::new(0u32, 0u32, t.width, t.height), argb)
+    }
+
+    // Consume an orphaned ticket if its owning Framebuffer was despawned mid-Redraw.
+    pub fn drop_orphan(t: FrameTicket) {
+        match(t) {
+            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = (buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions); ()
+        }
+    }
+}
+
+// Proof returned by `Framebuffer::commit_frame`: carries everything the
+// compositor backend needs to attach, damage, and commit the frame.
+pub struct CommittedFrame {
+    pub buf_idx: usize,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: Scale,
+    pub regions: Vec<PixelRect>,
+    pub pixels_ptr: usize,
+    pub shm_fd: i32,
+    pub shm_bytes: usize
+}
+
+// Double-buffered software framebuffer component.
+pub struct Framebuffer {
+    requested: Vec<PixelRect>,
+    request_all: Bool,
+    pub shm: Option<ShmPool>,
+    pub wanted: Bool,
+    pub in_flight: Bool,
+    pub has_fixed_scale: Bool,
+    pub fixed_scale: Scale
+}
+
+impl Framebuffer {
+    pub fn new() -> Framebuffer {
+        Framebuffer {
+            requested: Vec::new(),
+            request_all: false,
+            shm: None,
+            wanted: false,
+            in_flight: false,
+            has_fixed_scale: false,
+            fixed_scale: Scale::ONE
+        }
+    }
+
+    // A framebuffer drawn at a fixed scale regardless of display scale
+    // (the compositor stretches it via `wp_viewporter`).
+    pub fn at_scale(scale: Scale) -> Framebuffer {
+        Framebuffer {
+            requested: Vec::new(),
+            request_all: false,
+            shm: None,
+            wanted: false,
+            in_flight: false,
+            has_fixed_scale: true,
+            fixed_scale: scale
+        }
+    }
+
+    // Repaint `rect` (buffer pixels) on the next frame.
+    pub fn request(fb: &mut Framebuffer, rect: PixelRect) {
+        when(not(PixelRect::is_empty(rect))) {
+            Vec::push(&mut fb.requested, rect)
+        }
+    }
+
+    // Repaint the entire buffer on the next frame.
+    pub fn request_all(fb: &mut Framebuffer) {
+        fb.request_all = true
+    }
+
+    pub fn size(fb: &Framebuffer) -> Option<(u32, u32)> {
+        match(&fb.shm) {
+            Some(s) => Some((s.width, s.height)),
+            None => None
+        }
+    }
+
+    pub fn scale(fb: &Framebuffer) -> Scale {
+        match(&fb.shm) {
+            Some(s) => s.scale,
+            None => if(fb.has_fixed_scale) { fb.fixed_scale } else { Scale::ONE }
+        }
+    }
+
+    // Allocate or reallocate double-buffered SHM if dimensions/scale changed.
+    // Returns true if newly allocated or resized.
+    pub fn ensure_pool(fb: &mut Framebuffer, width: u32, height: u32, scale: Scale, generation: u32) -> Bool {
+        let need_alloc = match(&fb.shm) {
+            Some(s) => s.width != width or { s.height != height } or { s.scale != scale },
+            None => true
+        };
+        if(need_alloc) {
+            fb.shm = ShmPool::allocate(width, height, scale, generation);
+            fb.wanted = true;
+            fb.in_flight = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    // Fold pending `request`/`request_all` damage into BOTH buffers' independent
+    // pending lists, so whichever buffer is drawn later knows every rectangle
+    // changed since that buffer was last presented.
+    pub fn take_requests(fb: &mut Framebuffer) {
+        let all = fb.request_all;
+        fb.request_all = false;
+        let n_req = Vec::len(&fb.requested);
+        when(all or { n_req > 0usize }) {
+            let reqs = replace(&mut fb.requested, Vec::new());
+            match(&mut fb.shm) {
+                Some(s) =>
+                    fb.wanted = true;
+                    if(all) {
+                        let whole = PixelRect::new(0u32, 0u32, s.width, s.height);
+                        s.pending_a = Vec::new();
+                        Vec::push(&mut s.pending_a, whole);
+                        s.pending_b = Vec::new();
+                        Vec::push(&mut s.pending_b, whole)
+                    } else {
+                        for_n(Vec::len(&reqs)) { i =>
+                            let clipped = PixelRect::clip(reqs[i], s.width, s.height);
+                            when(not(PixelRect::is_empty(clipped))) {
+                                Vec::push(&mut s.pending_a, clipped);
+                                Vec::push(&mut s.pending_b, clipped)
+                            }
+                        }
+                    },
+                None =>
+                    // Re-stash until SHM pool exists.
+                    if(all) { fb.request_all = true } else { fb.requested = reqs }
+            }
+        }
+    }
+
+    // Acquire a free backbuffer as a linear `FrameTicket` (`Use<[1, 1]>`).
+    // Merges that buffer's accumulated damage list and hands ownership of the
+    // ticket to the caller, who MUST consume it via `commit_frame` or `cancel_frame`.
+    pub fn acquire_frame(fb: &mut Framebuffer) -> Option<FrameTicket> {
+        if(not(fb.wanted) or { fb.in_flight }) {
+            None
+        } else {
+            match(&mut fb.shm) {
+                None => None,
+                Some(s) =>
+                    let chosen = if(not(s.busy[0])) {
+                        0usize
+                    } else {
+                        if(not(s.busy[1])) { 1usize } else { 2usize }
+                    };
+                    if(chosen >= 2usize) {
+                        None
+                    } else {
+                        let regions = if(chosen == 0usize) {
+                            merge_rects(&mut s.pending_a);
+                            replace(&mut s.pending_a, Vec::new())
+                        } else {
+                            merge_rects(&mut s.pending_b);
+                            replace(&mut s.pending_b, Vec::new())
+                        };
+                        fb.wanted = false;
+                        fb.in_flight = true;
+                        Some(FrameTicket {
+                            buf_idx: chosen,
+                            generation: s.generation,
+                            width: s.width,
+                            height: s.height,
+                            scale: s.scale,
+                            pixels_ptr: ShmPool::buffer_ptr(&*s, chosen),
+                            pixel_count: ShmPool::pixel_count(&*s),
+                            regions: regions
+                        })
+                    }
+            }
+        }
+    }
+
+    // Linearly consume `FrameTicket`, marking the buffer busy with the compositor
+    // and returning a `CommittedFrame` descriptor for `WindowBackend::backend_commit_buffer`.
+    pub fn commit_frame(fb: &mut Framebuffer, ticket: FrameTicket) -> CommittedFrame {
+        match(ticket) {
+            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = pixel_count;
+                fb.in_flight = false;
+                let mut shm_fd = 0i32 - 1i32;
+                let mut shm_bytes = 0usize;
+                match(&mut fb.shm) {
+                    Some(s) =>
+                        when(s.generation == generation and { buf_idx < 2usize }) {
+                            s.busy[buf_idx] = true
+                        };
+                        shm_fd = s.fd;
+                        shm_bytes = s.bytes,
+                    None => ()
+                };
+                CommittedFrame {
+                    buf_idx: buf_idx,
+                    generation: generation,
+                    width: width,
+                    height: height,
+                    scale: scale,
+                    regions: regions,
+                    pixels_ptr: pixels_ptr,
+                    shm_fd: shm_fd,
+                    shm_bytes: shm_bytes
+                }
+        }
+    }
+
+    // Linearly consume `FrameTicket` without presenting, restoring its pending
+    // regions so the next frame will still repaint them.
+    pub fn cancel_frame(fb: &mut Framebuffer, ticket: FrameTicket) {
+        match(ticket) {
+            FrameTicket { buf_idx, generation, width, height, scale, pixels_ptr, pixel_count, regions } =>
+                let _ = (width, height, scale, pixels_ptr, pixel_count);
+                fb.in_flight = false;
+                fb.wanted = true;
+                match(&mut fb.shm) {
+                    Some(s) =>
+                        when(s.generation == generation) {
+                            if(buf_idx == 0usize) {
+                                for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_a, regions[i]) }
+                            } else {
+                                when(buf_idx == 1usize) {
+                                    for_n(Vec::len(&regions)) { i => Vec::push(&mut s.pending_b, regions[i]) }
+                                }
+                            }
+                        },
+                    None => ()
+                }
+        }
+    }
+
+    // Mark a buffer returned by the compositor (`wl_buffer.release`), ignoring
+    // stale releases from older generations.
+    pub fn release_buffer(fb: &mut Framebuffer, generation: u32, buf_idx: usize) {
+        match(&mut fb.shm) {
+            Some(s) =>
+                when(s.generation == generation and { buf_idx < 2usize }) {
+                    s.busy[buf_idx] = false
+                },
+            None => ()
+        }
+    }
+
+    // Inspect whether a specific buffer slot is currently held by the compositor.
+    pub fn is_busy(fb: &Framebuffer, buf_idx: usize) -> Bool {
+        match(&fb.shm) {
+            Some(s) => if(buf_idx < 2usize) { s.busy[buf_idx] } else { false },
+            None => false
+        }
+    }
+
+    // Inspect pending damage count on a specific buffer slot (for testing/diagnostics).
+    pub fn pending_count(fb: &Framebuffer, buf_idx: usize) -> usize {
+        match(&fb.shm) {
+            Some(s) =>
+                if(buf_idx == 0usize) { Vec::len(&s.pending_a) }
+                else { if(buf_idx == 1usize) { Vec::len(&s.pending_b) } else { 0usize } },
+            None => 0usize
+        }
+    }
+}

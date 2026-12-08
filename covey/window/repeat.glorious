@@ -1,0 +1,84 @@
+// Client-side key repeat state machine.
+// Wayland sends one key event per physical press and only states a rate and
+// delay (`wl_keyboard.repeat_info`), so repeats are timed on the client:
+// only the newest pressed key repeats, and after a stall the schedule catches
+// up to the original cadence without emitting a burst (after sk_app).
+
+pub const NS_PER_MS: u64 = 1000000u64;
+pub const NS_PER_SEC: u64 = 1000000000u64;
+
+pub struct KeyRepeat {
+    // Repeats per second; 0 disables repeat.
+    rate: u32,
+    delay_ns: u64,
+    active: Bool,
+    code: u32,
+    next_at_ns: u64
+}
+impl Use<[0, *]> for KeyRepeat {}
+
+impl KeyRepeat {
+    // X server defaults until the compositor sends `repeat_info`:
+    // 25 repeats/sec after a 600ms delay.
+    pub fn new() -> KeyRepeat {
+        KeyRepeat {
+            rate: 25u32,
+            delay_ns: 600u64 * NS_PER_MS,
+            active: false,
+            code: 0u32,
+            next_at_ns: 0u64
+        }
+    }
+
+    pub fn set_info(r: &mut KeyRepeat, rate: i32, delay_ms: i32) {
+        r.rate = if(rate > 0i32) { rate as u32 } else { 0u32 };
+        let d = if(delay_ms > 0i32) { delay_ms as u64 } else { 0u64 };
+        r.delay_ns = d * NS_PER_MS;
+        when(r.rate == 0u32) {
+            r.active = false
+        }
+    }
+
+    // Record `code` going down at `now_ns`; `repeats` is false for modifiers.
+    pub fn press(r: &mut KeyRepeat, code: u32, repeats: Bool, now_ns: u64) {
+        if(repeats and { r.rate > 0u32 }) {
+            r.active = true;
+            r.code = code;
+            r.next_at_ns = now_ns + r.delay_ns
+        } else {
+            r.active = false
+        }
+    }
+
+    // Release `code`: stops repeating only if it was the active repeating key.
+    pub fn release(r: &mut KeyRepeat, code: u32) {
+        when(r.active and { r.code == code }) {
+            r.active = false
+        }
+    }
+
+    // Focus left: nothing repeats.
+    pub fn clear(r: &mut KeyRepeat) {
+        r.active = false
+    }
+
+    // Monotonic deadline for the next repeat, if any.
+    pub fn deadline(r: &KeyRepeat) -> Option<u64> {
+        if(r.active) { Some(r.next_at_ns) } else { None }
+    }
+
+    // Return the key code to repeat at `now_ns`, if due. At most one per call:
+    // after a stall it emits one repeat and snaps the next deadline to the
+    // original cadence rather than bursting missed repeats.
+    pub fn due(r: &mut KeyRepeat, now_ns: u64) -> Option<u32> {
+        if(not(r.active) or { now_ns < r.next_at_ns }) {
+            None
+        } else {
+            let raw_iv = if(r.rate > 0u32) { NS_PER_SEC / (r.rate as u64) } else { NS_PER_SEC };
+            let interval = if(raw_iv == 0u64) { 1u64 } else { raw_iv };
+            let overdue = now_ns - r.next_at_ns;
+            r.next_at_ns = now_ns + interval - (overdue % interval);
+            Some(r.code)
+        }
+    }
+}

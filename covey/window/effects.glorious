@@ -1,0 +1,226 @@
+// First-class Algebraic Effects for Covey Windowing:
+// - `WindowErr`: zero-overhead lexical error unwinding (`[0, 0]`) for protocol
+//   and initialization failures without verbose `Result` plumbing.
+// - `WindowBackend`: tail-resumptive compositor effect (`[1, 1]`) abstracting
+//   window lifecycle, polling, buffer presentation, cursors, pointer lock,
+//   clipboard, and monotonic clock.
+//   The exact same `WindowLoop` runs over:
+//     1. `MockCompositor` (pure-Glorious deterministic headless test handler),
+//     2. `WaylandConn` (pure-Glorious zero-dependency Linux Wayland client),
+//     3. Future Android `ANativeWindow` or custom embedded backends.
+
+use std::vec::{Vec};
+use super::scale::{Scale};
+use super::cursor::{CursorIcon};
+use super::framebuffer::{PixelRect};
+use super::event::{Window, WindowMode, CompositorEvent};
+
+// Payload passed to `WindowBackend::backend_commit_buffer`.
+pub struct BufferCommit {
+    pub win_id: u32,
+    pub buf_idx: usize,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub logical_width: u32,
+    pub logical_height: u32,
+    pub scale: Scale,
+    pub damage: Vec<PixelRect>,
+    pub request_frame: Bool,
+    pub pixels_ptr: usize,
+    pub shm_fd: i32,
+    pub shm_bytes: usize
+}
+
+// Clean lexical error unwinding effect for window / protocol errors.
+pub effect WindowErr {
+    [0, 0] fail_window(msg: String) -> !
+}
+
+// Abstract compositor backend effect.
+pub effect WindowBackend {
+    [1, 1] backend_create_window(entity_id: u64, win: Window, mode: WindowMode) -> u32
+    [1, 1] backend_update_window(win_id: u32, win: Window, mode: WindowMode, minimize: Bool) -> ()
+    [1, 1] backend_destroy_window(win_id: u32) -> ()
+    [1, 1] backend_poll_events(timeout_ms: i32) -> Vec<CompositorEvent>
+    [1, 1] backend_commit_buffer(commit: BufferCommit) -> u64
+    [1, 1] backend_set_cursor(win_id: u32, icon: CursorIcon) -> ()
+    [1, 1] backend_set_pointer_lock(win_id: u32, locked: Bool) -> ()
+    [1, 1] backend_set_clipboard(text: String) -> ()
+    [1, 1] backend_request_clipboard() -> ()
+    [1, 1] backend_now_ns() -> u64
+}
+
+// ---- Headless Deterministic MockCompositor Effect Handler ----
+
+pub struct RecordedCommit {
+    pub win_id: u32,
+    pub buf_idx: usize,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: Scale,
+    pub damage_count: usize,
+    pub first_damage: PixelRect,
+    pub first_pixel: u32,
+    pub request_frame: Bool,
+    pub seq: u64
+}
+impl Use<[0, *]> for RecordedCommit {}
+
+pub struct MockCompositor {
+    pub next_win_id: u32,
+    pub next_seq: u64,
+    pub clock_ns: u64,
+    pub incoming: Vec<CompositorEvent>,
+    pub created_ids: Vec<u32>,
+    pub created_titles: Vec<String>,
+    pub updated_ids: Vec<u32>,
+    pub destroyed_ids: Vec<u32>,
+    pub commits: Vec<RecordedCommit>,
+    pub cursor_win_ids: Vec<u32>,
+    pub cursor_icons: Vec<CursorIcon>,
+    pub pointer_locks: Vec<(u32, Bool)>,
+    pub clipboard_text: String,
+    pub clipboard_sets: Vec<String>,
+    pub clipboard_requests: u64,
+    pub auto_release_buffers: Bool
+}
+
+impl MockCompositor {
+    pub fn new() -> MockCompositor {
+        MockCompositor {
+            next_win_id: 1u32,
+            next_seq: 0u64,
+            clock_ns: 1000000000u64,
+            incoming: Vec::new(),
+            created_ids: Vec::new(),
+            created_titles: Vec::new(),
+            updated_ids: Vec::new(),
+            destroyed_ids: Vec::new(),
+            commits: Vec::new(),
+            cursor_win_ids: Vec::new(),
+            cursor_icons: Vec::new(),
+            pointer_locks: Vec::new(),
+            clipboard_text: String::new(),
+            clipboard_sets: Vec::new(),
+            clipboard_requests: 0u64,
+            auto_release_buffers: false
+        }
+    }
+
+    pub fn push_event(m: &mut MockCompositor, ev: CompositorEvent) {
+        Vec::push(&mut m.incoming, ev)
+    }
+
+    pub fn advance_ns(m: &mut MockCompositor, delta_ns: u64) {
+        m.clock_ns = m.clock_ns + delta_ns
+    }
+
+    pub fn handle_create(m: &mut MockCompositor, _entity_id: u64, win: Window, _mode: WindowMode) -> u32 {
+        let id = m.next_win_id;
+        m.next_win_id = m.next_win_id + 1u32;
+        Vec::push(&mut m.created_ids, id);
+        Vec::push(&mut m.created_titles, win.title);
+        id
+    }
+
+    pub fn handle_update(m: &mut MockCompositor, win_id: u32, _win: Window, _mode: WindowMode, _min: Bool) {
+        Vec::push(&mut m.updated_ids, win_id)
+    }
+
+    pub fn handle_destroy(m: &mut MockCompositor, win_id: u32) {
+        Vec::push(&mut m.destroyed_ids, win_id)
+    }
+
+    pub fn handle_poll(m: &mut MockCompositor, _timeout_ms: i32) -> Vec<CompositorEvent> {
+        replace(&mut m.incoming, Vec::new())
+    }
+
+    pub fn handle_commit(m: &mut MockCompositor, commit: BufferCommit) -> u64 {
+        m.next_seq = m.next_seq + 1u64;
+        let seq = m.next_seq;
+        let dmg_count = Vec::len(&commit.damage);
+        let first_dmg = if(dmg_count > 0usize) { commit.damage[0] } else { PixelRect::new(0u32, 0u32, 0u32, 0u32) };
+        let first_px = if(commit.pixels_ptr != 0usize and { commit.width > 0u32 } and { commit.height > 0u32 }) {
+            unsafe { ptr_read<u32>(commit.pixels_ptr, -32) }
+        } else {
+            0u32
+        };
+        Vec::push(&mut m.commits, RecordedCommit {
+            win_id: commit.win_id,
+            buf_idx: commit.buf_idx,
+            generation: commit.generation,
+            width: commit.width,
+            height: commit.height,
+            scale: commit.scale,
+            damage_count: dmg_count,
+            first_damage: first_dmg,
+            first_pixel: first_px,
+            request_frame: commit.request_frame,
+            seq: seq
+        });
+        when(m.auto_release_buffers) {
+            Vec::push(&mut m.incoming, CompositorEvent::BufferReleased(
+                commit.win_id,
+                commit.generation,
+                commit.buf_idx
+            ))
+        };
+        seq
+    }
+
+    pub fn handle_set_cursor(m: &mut MockCompositor, win_id: u32, icon: CursorIcon) {
+        Vec::push(&mut m.cursor_win_ids, win_id);
+        Vec::push(&mut m.cursor_icons, icon)
+    }
+
+    pub fn handle_set_pointer_lock(m: &mut MockCompositor, win_id: u32, locked: Bool) {
+        Vec::push(&mut m.pointer_locks, (win_id, locked))
+    }
+
+    pub fn handle_set_clipboard(m: &mut MockCompositor, text: String) {
+        m.clipboard_text = String::from(text.as_str());
+        Vec::push(&mut m.clipboard_sets, text)
+    }
+
+    pub fn handle_request_clipboard(m: &mut MockCompositor) {
+        m.clipboard_requests = m.clipboard_requests + 1u64;
+        Vec::push(&mut m.incoming, CompositorEvent::ClipboardReceived(
+            String::from(m.clipboard_text.as_str())
+        ))
+    }
+}
+
+// Run any computation requiring `WindowBackend` against a deterministic `MockCompositor`.
+pub fn with_mock_compositor<R, F, E: EffectRow>(mock: &mut MockCompositor, body: F) -> R / E
+where
+    F: Fn<(), Output = R, Effects = WindowBackend + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => v,
+        backend_create_window(eid, win, mode) => MockCompositor::handle_create(mock, eid, win, mode),
+        backend_update_window(wid, win, mode, min) => MockCompositor::handle_update(mock, wid, win, mode, min),
+        backend_destroy_window(wid) => MockCompositor::handle_destroy(mock, wid),
+        backend_poll_events(ms) => MockCompositor::handle_poll(mock, ms),
+        backend_commit_buffer(commit) => MockCompositor::handle_commit(mock, commit),
+        backend_set_cursor(wid, icon) => MockCompositor::handle_set_cursor(mock, wid, icon),
+        backend_set_pointer_lock(wid, locked) => MockCompositor::handle_set_pointer_lock(mock, wid, locked),
+        backend_set_clipboard(text) => MockCompositor::handle_set_clipboard(mock, text),
+        backend_request_clipboard() => MockCompositor::handle_request_clipboard(mock),
+        backend_now_ns() => mock.clock_ns
+    }
+}
+
+// Catch `WindowErr` lexically into a `Result<R, String>`.
+pub fn catch_window_err<R, F, E: EffectRow>(body: F) -> Result<R, String> / E
+where
+    F: Fn<(), Output = R, Effects = WindowErr + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => Ok(v),
+        fail_window(msg) => Err(msg)
+    }
+}

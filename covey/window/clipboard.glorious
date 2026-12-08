@@ -1,0 +1,48 @@
+// Clipboard resource and `ClipboardText` event label.
+
+// Resource: call `Clipboard::set` to offer text on the selection, or
+// `Clipboard::request` to asynchronously receive `ClipboardText`.
+pub struct Clipboard {
+    pub has_set: Bool,
+    pub set_text: String,
+    pub requested: Bool
+}
+
+impl Clipboard {
+    pub fn new() -> Clipboard {
+        Clipboard {
+            has_set: false,
+            set_text: String::new(),
+            requested: false
+        }
+    }
+
+    pub fn set(c: &mut Clipboard, text: String) {
+        c.has_set = true;
+        c.set_text = text
+    }
+
+    pub fn request(c: &mut Clipboard) {
+        c.requested = true
+    }
+
+    pub fn take_set(c: &mut Clipboard) -> Option<String> {
+        if(c.has_set) {
+            c.has_set = false;
+            Some(replace(&mut c.set_text, String::new()))
+        } else {
+            None
+        }
+    }
+
+    pub fn take_request(c: &mut Clipboard) -> Bool {
+        let was = c.requested;
+        c.requested = false;
+        was
+    }
+}
+
+// Event emitted in answer to `Clipboard::request`.
+pub struct ClipboardText {
+    pub text: String
+}

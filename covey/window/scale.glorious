@@ -1,0 +1,54 @@
+// Display scale kept exact in 120ths: Wayland `fractional-scale-v1`'s unit,
+// so 120 is 100%, 150 is 125%, 180 is 150%, 240 is 200%.
+
+pub struct Scale { pub num: u32 }
+impl Use<[0, *]> for Scale {}
+
+impl Scale {
+    // 120ths per 1x.
+    pub const UNIT: u32 = 120u32;
+    pub const ONE: Scale = Scale { num: 120u32 };
+
+    pub fn new(num_120ths: u32) -> Scale {
+        Scale { num: if(num_120ths == 0u32) { Scale::UNIT } else { num_120ths } }
+    }
+
+    // Integer scale factor (e.g. `wl_output.scale`).
+    pub fn integer(factor: u32) -> Scale {
+        let f = if(factor == 0u32) { 1u32 } else { factor };
+        Scale { num: f * Scale::UNIT }
+    }
+
+    // Floating-point scale factor (`Scale::new(180).factor() == 1.5`).
+    pub fn factor(s: Scale) -> f32 {
+        (s.num as f32) / (Scale::UNIT as f32)
+    }
+
+    // Whole integer scale factor rounded up (for `wl_surface.set_buffer_scale` fallback).
+    pub fn ceiling_factor(s: Scale) -> u32 {
+        (s.num + Scale::UNIT - 1u32) / Scale::UNIT
+    }
+
+    // Whether this scale is an exact whole number (expressible without `wp_viewporter`).
+    pub fn is_integer(s: Scale) -> Bool {
+        (s.num % Scale::UNIT) == 0u32
+    }
+
+    // Physical pixels covering `logical` units, rounded up so a surface never
+    // resolves to fewer pixels than it covers.
+    pub fn to_pixels(s: Scale, logical: u32) -> u32 {
+        let prod: u64 = (logical as u64) * (s.num as u64);
+        let unit: u64 = Scale::UNIT as u64;
+        ((prod + unit - 1u64) / unit) as u32
+    }
+
+    // Logical units covered by `pixels` (rounded down).
+    pub fn to_logical(s: Scale, pixels: u32) -> u32 {
+        let prod: u64 = (pixels as u64) * (Scale::UNIT as u64);
+        (prod / (s.num as u64)) as u32
+    }
+}
+
+impl Eq for Scale {
+    fn ==(a: Scale, b: Scale) -> Bool { a.num == b.num }
+}
