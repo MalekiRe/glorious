@@ -123,6 +123,9 @@ pub fn is_keyword(word: &str) -> Bool {
     found
 }
 
+// Whether a token is an identifier or lifetime (including prelude names styled as keywords).
+pub fn is_word_token(t: &Tree, i: usize) -> Bool { is_word(t.tokens[i].kind) }
+
 // Whether a token is a name the program gives (not a keyword).
 pub fn is_name(t: &Tree, i: usize) -> Bool {
     is_word(t.tokens[i].kind) and { t.tokens[i].kind == TokenKind::Lifetime or { not(is_keyword(Tree::token_text(t, i))) } }

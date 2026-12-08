@@ -26,7 +26,7 @@ use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_re
 use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
 use crate::front::uses::{check_uses};
 use crate::navigate::{Names, Resolved, program_of, location};
-use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, owners, parents, range, in_attr};
+use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, is_word_token, owners, parents, range, in_attr};
 use crate::diag::{Found, parse_output};
 use crate::text::{position};
 use crate::rpc::{member};
@@ -647,18 +647,20 @@ pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / 
 
 fn hover_text(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<String> {
     let tk = t.tokens[tok];
-    if(is_name(t, tok)) {
+    if(is_word_token(t, tok)) {
         let target = match(refers_at(p, f, tk.start)) { Some(x) => Some(x), None => declared_at(p, f, tk.start, tk.end) };
         match(target) {
             Some(Declared(d)) => Some(decl_text(p, cx, d)),
             Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) { Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()), None => None },
-            None => match(member_meant(p, &*cx, t, f, tok)) {
-                Some(m) => match(m.field_type) {
-                    Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()),
-                    None => if(m.impl_fn != NONE) { Some(impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str())) } else { Some(decl_text(p, cx, m.decl)) }
-                },
-                None => None
-            }
+            None => if(is_name(t, tok)) {
+                match(member_meant(p, &*cx, t, f, tok)) {
+                    Some(m) => match(m.field_type) {
+                        Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()),
+                        None => if(m.impl_fn != NONE) { Some(impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str())) } else { Some(decl_text(p, cx, m.decl)) }
+                    },
+                    None => None
+                }
+            } else { None }
         }
     } else {
         let lit = tk.kind == TokenKind::Int or { tk.kind == TokenKind::Float } or { tk.kind == TokenKind::Text } or { tk.kind == TokenKind::Char }

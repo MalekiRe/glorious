@@ -29,7 +29,7 @@ use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of
 use crate::front::types::{Cx};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, H_DECLARED, H_MEMBER};
 use crate::text::{line_starts, position};
-use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_keyword, owners, parents, range, in_attr};
+use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_word_token, is_keyword, owners, parents, range, in_attr};
 use crate::highlight::{written};
 use crate::rpc::{member};
 
@@ -386,12 +386,13 @@ fn under(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, params: &Json) -> Op
             match(token_under(t, byte_at(src, position))) {
                 None => None,
                 Some(i) =>
-                    if(not(is_name(t, i))) { None } else {
+                    if(not(is_word_token(t, i))) { None } else {
                         let owner = owners(t);
                         if(in_attr(t, &owner, i)) { None } else {
                             let tok = t.tokens[i];
                             let target = match(refers_at(&r.program, f, tok.start)) { Some(x) => Some(x), None => declared_at(&r.program, f, tok.start, tok.end) };
-                            Some(Under { target: target, start: tok.start, end: tok.end })
+                            if(not(is_name(t, i)) and { target.is_none() }) { None }
+                            else { Some(Under { target: target, start: tok.start, end: tok.end }) }
                         }
                     }
             }
