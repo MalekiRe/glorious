@@ -1853,16 +1853,26 @@ fn find_drop_impl(cx: &mut Cx, le: &LowerEnv, st: usize) -> Option<(usize, usize
     when(not(is_k(cx, x, T_CON))) { return(None, @find_drop_impl) };
     find_idx(le.drop_impl_fns.len()) { k => self_matches(cx, cx.impls[cx.impl_fns[le.drop_impl_fns[k]].0].self_ty, x) } and { k => Some((le.drop_impl_fns[k], x)) }
 }
-fn local_is_moved_expr(cx: &Cx, e: usize, lid: usize, in_place_ok: Bool) -> Bool {
+fn dot_borrows_recv(p: &Source, cx: &Cx, le: &LowerEnv, file: usize, recv: usize, mtok: usize) -> Bool {
+    when(mtok == HNONE) { return(false, @dot_borrows_recv) };
+    let rst = resolve_store_ty(cx, le, expr_store_ty(cx, recv));
+    when(not(is_k(cx, rst, T_CON))) { return(false, @dot_borrows_recv) };
+    let d = inherent_lookup(cx, cx.s.nodes[rst].h, Tree::token_text(ftree(p, file), mtok));
+    d != NONE and { match(HashMap::get(&cx.sig_of, &d)) { Some(si) => sig_param0_ref_depth(cx, cx.sigs[*si].ty) > 0, None => false } }
+}
+fn local_is_moved_expr(p: &Source, cx: &Cx, le: &LowerEnv, file: usize, e: usize, lid: usize, in_place_ok: Bool) -> Bool {
     match(cx.hir.ex[e]) {
-        HExpr::Local(l) => l == lid and { not(in_place_ok) }, HExpr::Borrow(inner, _) => local_is_moved_expr(cx, inner, lid, true),
-        HExpr::Field(base, _, _) => local_is_moved_expr(cx, base, lid, in_place_ok),
-        HExpr::Index(base, idx) => local_is_moved_expr(cx, base, lid, true) or { local_is_moved_expr(cx, idx, lid, false) },
-        _ => any_hex_sub(&cx.hir, e, { sub => local_is_moved_expr(cx, sub, lid, false) }, { ss => not(local_is_never_moved_stmts(cx, ss, 0, lid)) })
+        HExpr::Local(l) => l == lid and { not(in_place_ok) }, HExpr::Borrow(inner, _) => local_is_moved_expr(p, cx, le, file, inner, lid, true),
+        HExpr::Field(base, _, _) => local_is_moved_expr(p, cx, le, file, base, lid, in_place_ok),
+        HExpr::Index(base, idx) => local_is_moved_expr(p, cx, le, file, base, lid, true) or { local_is_moved_expr(p, cx, le, file, idx, lid, false) },
+        HExpr::DotCall(recv, mtok, _, args_sp, _) =>
+            local_is_moved_expr(p, cx, le, file, recv, lid, dot_borrows_recv(p, cx, le, file, recv, mtok))
+            or { any_of(args_sp.len) { k => local_is_moved_expr(p, cx, le, file, cx.hir.ids[args_sp.start + k], lid, false) } },
+        _ => any_hex_sub(&cx.hir, e, { sub => local_is_moved_expr(p, cx, le, file, sub, lid, false) }, { ss => not(local_is_never_moved_stmts(p, cx, le, file, ss, 0, lid)) })
     }
 }
-fn local_is_never_moved_stmts(cx: &Cx, stmts: HSpan, start: usize, lid: usize) -> Bool {
-    not(any_stmt_from(cx, stmts, start, { e => local_is_moved_expr(cx, e, lid, false) }, { lhs => local_is_moved_expr(cx, lhs, lid, true) }))
+fn local_is_never_moved_stmts(p: &Source, cx: &Cx, le: &LowerEnv, file: usize, stmts: HSpan, start: usize, lid: usize) -> Bool {
+    not(any_stmt_from(cx, stmts, start, { e => local_is_moved_expr(p, cx, le, file, e, lid, false) }, { lhs => local_is_moved_expr(p, cx, le, file, lhs, lid, true) }))
 }
 fn collect_mut_pat_lids(cx: &Cx, q: usize, out: &mut Vec<usize>) {
     match(cx.hir.pt[q]) {
@@ -1930,7 +1940,7 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                         let drop_opt = simple_lid and { lid =>
                             if(not(vty_is_ref)) {
                                 find_drop_impl(cx, le, vst) and { (j, x) =>
-                                    if(local_is_never_moved_stmts(cx, stmts, i + 1, lid)) {
+                                    if(local_is_never_moved_stmts(p, cx, le, fc.file, stmts, i + 1, lid)) {
                                         let u = cx.s.unit; let rx = reference(&mut cx.s, true, x);
                                         let call_st = callable(&mut cx.s, &vec1(rx), u, &Vec::new(), NONE);
                                         Some(ensure_impl_fn_at(p, cx, le, j, x, call_st))

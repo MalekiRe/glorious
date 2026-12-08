@@ -3,7 +3,7 @@
 // rest.)
 
 // A value let go: its `drop` runs, if it has one.
-fn discard<T>(value: T) { () }
+fn discard<T>(value: T) { let _x = value; () }
 
 // One value at a time, asked for through a `&mut` reference: the shape the
 // library specification gives iteration (18). What is iterated says what its
@@ -111,6 +111,7 @@ fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, 
 // next is merged with what came after it first. Two not yet sorted are one
 // longer one; where one of two is sorted, the other is quicksorted and they
 // are merged. (Random elements: one quicksort of all.)
+#[inline(never)]
 fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
     let scale = (4611686018427387904usize + n - 1) / n;
     let least = vec_sqrt(n);
@@ -360,6 +361,7 @@ fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usi
 // 1) into the scratch memory, lengthened there by insertion, the halves
 // merged from both ends after them, and that back. (The scratch memory
 // must hold twice `n`.)
+#[inline(never)]
 fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
     if(n >= 2) {
         let half = n / 2;
@@ -556,19 +558,22 @@ unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) {
         v.len = v.len + count
     } else { () }
 }
+// Cold grow path outlined so `Vec::push` / `String::push_str` stay compact in hot loops.
+#[inline(never)]
+fn vec_grow<T>(v: &mut Vec<T>, want: usize) {
+    let size = vec_elem_size(&*v);
+    let doubled = if(v.cap == 0) { 4 } else { v.cap * 2 };
+    let cap = if(doubled < want) { want } else { doubled };
+    // (Grown where it is, where it can be. Past `len` nothing is read
+    // before it is written: not made zero, as Rust's is not.)
+    let fresh = if(v.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
+        else { unsafe { mem_alloc_unset(cap * size, align_of_at(v.at)) } };
+    v.at = ptr_mut_at(fresh);
+    v.cap = cap
+}
 // Room for at least so many in all: more memory, what is there moved to it.
 fn vec_reserve_total<T>(v: &mut Vec<T>, want: usize) {
-    if(want > v.cap) {
-        let size = vec_elem_size(&*v);
-        let doubled = if(v.cap == 0) { 4 } else { v.cap * 2 };
-        let cap = if(doubled < want) { want } else { doubled };
-        // (Grown where it is, where it can be. Past `len` nothing is read
-        // before it is written: not made zero, as Rust's is not.)
-        let fresh = if(v.cap > 0) { unsafe { mem_realloc_unset(ptr_mut_address(v.at), cap * size, align_of_at(v.at)) } }
-            else { unsafe { mem_alloc_unset(cap * size, align_of_at(v.at)) } };
-        v.at = ptr_mut_at(fresh);
-        v.cap = cap
-    } else { () }
+    if(want > v.cap) { vec_grow(v, want) } else { () }
 }
 // A place that is not there stops the program.
 #[inline(never)]
@@ -641,7 +646,15 @@ impl<T> Clone for Vec<T> where T: Clone, T: Use<[1, 1]> {
 
 impl<T> Vec<T> {
     pub fn new() -> Self { Self { at: ptr_mut_at(0usize), cap: 0, len: 0 } }
-    pub fn with_capacity(capacity: usize) -> Self { let mut v = Vec::new(); vec_reserve_total(&mut v, capacity); v }
+    pub fn with_capacity(capacity: usize) -> Self {
+        if(capacity == 0) { Vec::new() } else {
+            let mut v = Vec::new();
+            let sz = capacity * vec_elem_size(&v);
+            v.at = ptr_mut_at(unsafe { mem_alloc_unset(sz, align_of_at(v.at)) });
+            v.cap = capacity;
+            v
+        }
+    }
     pub fn filled(length: usize, fill: T) -> Self where T: Use<[0, *]> {
         let mut v = Vec::with_capacity(length);
         Vec::resize(&mut v, length, fill);

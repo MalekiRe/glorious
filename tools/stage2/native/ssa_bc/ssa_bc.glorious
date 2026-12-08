@@ -307,6 +307,13 @@ fn bb_gep_f32(b: &mut BcBuilder, p: IrVal, lane: usize) -> IrVal {
     bb_emit(b, IrInst::GepI8(true, p, off))
 }
 
+fn pow2_align_of_off(base: usize, off: i64) -> usize {
+    let mut a = base;
+    let u = if(off < 0i64) { (0i64 - off) as usize } else { off as usize };
+    while({ a > 1 and { int_and(u as i64, (a - 1) as i64) != 0i64 } }) { a = a / 2 };
+    a
+}
+
 fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, ext_sig_rty: &Vec<STy>, ext_sig_args: &Vec<Vec<STy>>) -> IrFnBody {
     let nb = f.blocks.len();
     let nv = f.val_tys.len();
@@ -316,6 +323,35 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     b.body.n_params = if(has_out_promo) { f.params.len() - 1 } else { f.params.len() };
     when(nb == 0) { return(b.body, @lower_sfn_to_body) };
 
+    // Build `def_i`, track live `frame_bufs` (skip dead allocas after `stack2reg`!), and infer pointer alignments.
+    let (mut def_i, mut buf_used, mut val_al, mut val_stack) = (Vec::filled(nv, SNO), Vec::filled(f.frame_bufs.len(), false), Vec::filled(nv, 1usize), Vec::filled(nv, false));
+    for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+        let ii = f.blocks[bi].insts[ki]; let inst = f.insts[ii];
+        when(not(inst.dead)) {
+            when(inst.res != SNO and { inst.res < nv }) { def_i[inst.res] = ii };
+            match(inst.op) { SOp::StackAddr(bid) => when(bid < buf_used.len()) { buf_used[bid] = true }, _ => () }
+        }
+    } };
+    for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+        let inst = f.insts[f.blocks[bi].insts[ki]];
+        when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+            let r = inst.res;
+            match(inst.op) {
+                SOp::StackAddr(bid) => when(bid < f.frame_bufs.len()) { let a = f.frame_bufs[bid].align; val_al[r] = if(a > 0) { a } else { 8 }; val_stack[r] = true },
+                SOp::Copy(a) => when(a < nv) { val_al[r] = val_al[a]; val_stack[r] = val_stack[a] },
+                SOp::PtrAdd(p, o) => when(p < nv and { val_al[p] > 1 }) {
+                    val_stack[r] = val_stack[p];
+                    when(const_i64_of_sfn(f, &def_i, o)) { off => val_al[r] = pow2_align_of_off(val_al[p], off) }
+                },
+                SOp::GlobalAddr(_) => val_al[r] = 8,
+                SOp::StaticAddr(_) => val_al[r] = 8,
+                SOp::TlsAddr(off) => val_al[r] = pow2_align_of_off(8, off as i64),
+                SOp::Alloc(_, av) => when(const_i64_of_sfn(f, &def_i, av)) { al => when(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize } },
+                _ => ()
+            }
+        }
+    } };
+
     // Local entry-block alloca for promoted `out` parameter (SROA promotes it to registers!).
     let out_alloca = if(has_out_promo) {
         let ei = b.body.entry_insts.len();
@@ -324,26 +360,21 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
         IrVal::EntryInst(ei)
     } else { IrVal::Empty };
 
-    // Entry-block allocas for all `f.frame_bufs`.
+    // Entry-block allocas only for live `f.frame_bufs`.
     let mut buf_val: Vec<IrVal> = Vec::with_capacity(f.frame_bufs.len());
     for_n(f.frame_bufs.len()) { i =>
-        let fb = f.frame_bufs[i];
-        let sz = if(fb.size > 0) { fb.size } else { 1 };
-        let al = if(fb.align > 0) { fb.align } else { 8 };
-        let ei = b.body.entry_insts.len();
-        Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(sz), al));
-        Vec::push(&mut buf_val, IrVal::EntryInst(ei))
+        if(buf_used[i]) {
+            let fb = f.frame_bufs[i];
+            let sz = if(fb.size > 0) { fb.size } else { 1 };
+            let al = if(fb.align > 0) { fb.align } else { 8 };
+            let ei = b.body.entry_insts.len();
+            Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(sz), al));
+            Vec::push(&mut buf_val, IrVal::EntryInst(ei))
+        } else { Vec::push(&mut buf_val, IrVal::Empty) }
     };
 
     // Pre-create one LLVM block per `SFn` block.
     for_n(nb) { _ => let _ = bb_new(&mut b); () };
-
-    // Build `def_i` for constant lookups.
-    let mut def_i = Vec::filled(nv, SNO);
-    for_n(f.insts.len()) { i =>
-        let inst = f.insts[i];
-        when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) { def_i[inst.res] = i }
-    };
 
     // Value table mapping SSA value ID -> `IrVal`.
     let mut vmap: Vec<IrVal> = Vec::filled(nv, IrVal::Empty);
@@ -459,15 +490,17 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         bb_coerce(&mut b, pv, STy::Ptr, inst.ty, false),
                     SOp::PtrAdd(p, o) =>
                         let (vp, vo) = (gva(&mut b, &vmap, f, p, STy::Ptr, false), gva(&mut b, &vmap, f, o, STy::I64, true));
-                        let rp = bb_emit(&mut b, IrInst::GepI8(false, vp, vo));
+                        let inb = p < nv and { val_stack[p] } and { match(const_i64_of_sfn(f, &def_i, o)) { Some(off) => off >= 0i64, None => false } };
+                        let rp = bb_emit(&mut b, IrInst::GepI8(inb, vp, vo));
                         bb_coerce(&mut b, rp, STy::Ptr, inst.ty, false),
                     SOp::Load(p, _) =>
                         let rhi = if(inst.ty is STy::I8 and { inst.range_hi >= 2 } and { inst.range_hi <= 127 }) { inst.range_hi } else { 0 };
-                        let vp = gva(&mut b, &vmap, f, p, STy::Ptr, false);
-                        bb_emit(&mut b, IrInst::Load(rty, vp, 1, rhi)),
+                        let (vp, pal, tal) = (gva(&mut b, &vmap, f, p, STy::Ptr, false), if(p < nv) { val_al[p] } else { 1 }, sty_align(inst.ty));
+                        bb_emit(&mut b, IrInst::Load(rty, vp, if(pal < tal) { pal } else { tal }, rhi)),
                     SOp::Store(p, v, _) =>
                         let (vv, vp) = (gv(&mut b, &vmap, f, v), gva(&mut b, &vmap, f, p, STy::Ptr, false));
-                        bb_void(&mut b, IrInst::Store(vv, vp, 1)); IrVal::Empty,
+                        let (pal, tal) = (if(p < nv) { val_al[p] } else { 1 }, sty_align(f.val_tys[v]));
+                        bb_void(&mut b, IrInst::Store(vv, vp, if(pal < tal) { pal } else { tal })); IrVal::Empty,
                     SOp::Memcpy(d, s, n) =>
                         let (vd, vs, vn) = (gva(&mut b, &vmap, f, d, STy::Ptr, false), gva(&mut b, &vmap, f, s, STy::Ptr, false), gva(&mut b, &vmap, f, n, STy::I64, false));
                         bb_void(&mut b, IrInst::Memcpy(true, vd, vs, vn, 1)); IrVal::Empty,
@@ -836,11 +869,18 @@ fn emit_shard_bc(
         let fi = shard_fns[si]; in_shard[fi] = true; need_fn[fi] = true;
         scan_sfn_refs(&sp.fns[fi], n_fns, n_exts, n_stats, n_globs, &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args, &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt)
     };
-    when(multi_shard) { for_n(n_fns) { fi =>
-        when(need_fn[fi] and { not(in_shard[fi]) } and { pure_leaf[fi] } and { sp.fns[fi].blocks.len() > 0 }) {
-            scan_sfn_refs(&sp.fns[fi], n_fns, n_exts, n_stats, n_globs, &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args, &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt)
+    when(multi_shard) {
+        let (mut scanned, mut more) = (Vec::filled(n_fns, false), true);
+        while({ more }) {
+            more = false;
+            for_n(n_fns) { fi =>
+                when(need_fn[fi] and { not(in_shard[fi]) } and { not(scanned[fi]) } and { pure_leaf[fi] } and { sp.fns[fi].blocks.len() > 0 }) {
+                    scanned[fi] = true; more = true;
+                    scan_sfn_refs(&sp.fns[fi], n_fns, n_exts, n_stats, n_globs, &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args, &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt)
+                }
+            }
         }
-    } };
+    };
     // 1. Globals (`sp.globals`, `glo3_tls`, `sp.statics`).
     let (mut glob_vid, mut tls_vid, mut stat_vid) = (Vec::filled(n_globs, 0usize), 0usize, Vec::filled(n_stats, 0usize));
     for_n(n_globs) { gi => when(need_glob[gi]) {
@@ -894,9 +934,9 @@ fn emit_shard_bc(
     rt_vid[SRT_MEMMOVE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMMOVE, "llvm.memmove.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
     when(need_rt[SRT_SQRT_F64]) { rt_vid[SRT_SQRT_F64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_SQRT_F64, "llvm.sqrt.f64", IrTy::F64, Vec::from_array([IrTy::F64]), 0, 4) };
     when(need_rt[SRT_MEMCMP]) { rt_vid[SRT_MEMCMP] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCMP, "memcmp", IrTy::I32, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64]), 0, 5) };
-    when(need_rt[SRT_ALLOC]) { rt_vid[SRT_ALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_ALLOC, "glo3_alloc", IrTy::Ptr, Vec::from_array([IrTy::I64, IrTy::I64]), 0, 0) };
+    when(need_rt[SRT_ALLOC]) { rt_vid[SRT_ALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_ALLOC, "glo3_alloc", IrTy::Ptr, Vec::from_array([IrTy::I64, IrTy::I64]), 6, 0) };
     when(need_rt[SRT_FREE]) { rt_vid[SRT_FREE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FREE, "glo3_free", IrTy::Void, Vec::from_array([IrTy::Ptr]), 0, 0) };
-    when(need_rt[SRT_REALLOC]) { rt_vid[SRT_REALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_REALLOC, "glo3_realloc", IrTy::Ptr, Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), 0, 0) };
+    when(need_rt[SRT_REALLOC]) { rt_vid[SRT_REALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_REALLOC, "glo3_realloc", IrTy::Ptr, Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), 6, 0) };
     when(need_rt[SRT_WRONG]) { rt_vid[SRT_WRONG] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_WRONG, "glo3_wrong", IrTy::Void, Vec::new(), 5, 0) };
     for_n(6) { k => for_n(2) { w => let rid = SRT_OV_BASE + k * 2 + w; when(need_rt[rid]) {
         let (et, rt) = if(w == 1) { (IrTy::I64, IrTy::OvI64) } else { (IrTy::I32, IrTy::OvI32) };
@@ -912,7 +952,8 @@ fn emit_shard_bc(
                 Some(v) => ext_vid[eid] = *v,
                 None =>
                     let (rt, pts, pa): (usize, Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid])), map_n(ext_sig_args[eid].len()) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) }, Vec::new());
-                    let (fty, aid) = (ty_fn(&mut m, false, rt, pts), intern_fn_attrs(&mut m, if(nm == "glo3_wrong") { 5usize } else { 0usize }, 0, &pa));
+                    let eh = if(nm == "glo3_wrong") { 5usize } else if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" }) { 6usize } else { 0usize };
+                    let (fty, aid) = (ty_fn(&mut m, false, rt, pts), intern_fn_attrs(&mut m, eh, 0, &pa));
                     let vid = n_globals + add_fn(&mut m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ext_sig_args[eid].len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
                     HashMap::insert(&mut decl_by_name, k, vid); ext_vid[eid] = vid
             }
@@ -973,8 +1014,8 @@ pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
 pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) -> Vec<Vec<u8>> {
     let ((triple, datalayout), n_fns, mut live_fns, mut total_insts) = (target_bc_meta(target), sp.fns.len(), Vec::with_capacity(sp.fns.len()), 0usize);
     for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi); total_insts = total_insts + sp.fns[fi].insts.len() } };
-    let (n_live, want) = (live_fns.len(), total_insts / 36000);
-    let eff = if(n_shards <= 1 or { n_live < 16 } or { want <= 1 }) { 1usize }
+    let (n_live, want) = (live_fns.len(), total_insts / 12000);
+    let eff = if(n_shards <= 1 or { n_live < 48 } or { want <= 1 }) { 1usize }
         else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } };
     let (taken, c_abi) = find_addr_taken(sp);
     let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
@@ -1025,10 +1066,15 @@ pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) ->
             let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else { when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 }; cur_w = cur_w + g_cost[gi]; cur_s };
             let gfs = &groups[gi]; for_n(gfs.len()) { k => let fi = gfs[k]; shard_of[fi] = target; Vec::push(&mut shards[target], fi) }
         };
+        let avail_lim = if(eff <= 4) { 260usize } else { 48usize };
         for_n(n_live) { li =>
             let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
-            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { not(has_int_ref[fi]) } and { f.insts.len() <= 32 }) { pure_leaf[fi] = true }
+            let inline_ok = int_and(f.inline_hint, 3usize) != INLINE_NEVER and { int_and(f.inline_hint, 4usize) == 0 };
+            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { inline_ok } and { f.insts.len() <= avail_lim }) {
+                pure_leaf[fi] = true;
+                for_n(es.len()) { i => ext_ref[es[i]] = true }
+            }
         }
     };
     if(not(multi) or { os_available_parallelism() <= 1i64 }) {

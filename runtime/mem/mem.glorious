@@ -9,6 +9,7 @@ pub extern "C" {
     fn glo3_call_ptr0(f: usize) -> usize;
     fn glo3_call_adapt(adapt: usize, code: usize, env: usize, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, unw: usize) -> u64;
     fn glo3_addr_fiber_start() -> usize;
+    fn glo3_addr_main_start() -> usize;
     fn glo3_addr_start_thread() -> usize;
     fn glo3_addr_overflowed() -> usize;
     fn glo3_addr_called_back() -> usize;
@@ -43,6 +44,7 @@ pub extern "C" {
     fn sysconf(name: i32) -> i64;
     fn sched_yield() -> i32;
     fn mmap(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> usize;
+    fn munmap(addr: usize, len: usize) -> i32;
     fn mprotect(addr: usize, len: usize, prot: i32) -> i32;
     fn sigaction(sig: i32, act: usize, old: usize) -> i32;
     fn sigaltstack(ss: usize, old: usize) -> i32;
@@ -344,9 +346,17 @@ pub extern "C" fn glo3_alloc_exp(size: i64, align: i64) -> *mut u8 {
 #[export_name = "glo3_alloc_zeroed"]
 pub extern "C" fn glo3_alloc_zeroed_exp(size: i64, align: i64) -> *mut u8 {
     unsafe {
-        let p = rt_alloc(size, align);
-        let u = malloc_usable_size(p);
-        let _ = memset(p, 0i32, u);
+        let sz = if(size < 1) { 1usize } else { size as usize };
+        let al = if(align < 1) { 1usize } else { align as usize };
+        let p = if(al <= 16) {
+            let q = calloc(1, sz);
+            when(q == 0) { abort() };
+            q
+        } else {
+            let q = rt_alloc(size, align);
+            let _ = memset(q, 0i32, sz);
+            q
+        };
         ptr_mut_at(p)
     }
 }

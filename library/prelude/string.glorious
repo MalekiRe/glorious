@@ -7,7 +7,14 @@ impl String {
     pub fn new() -> Self { Self { bytes: Vec::new() } }
     pub fn with_capacity(capacity: usize) -> Self { Self { bytes: Vec::with_capacity(capacity) } }
     // Of borrowed text, its bytes copied: `String::from("abc")`.
-    pub fn from(text: &str) -> Self { let mut s = String::new(); String::push_str(&mut s, text); s }
+    pub fn from(text: &str) -> Self {
+        let n = text.len();
+        if(n == 0) { String::new() } else {
+            let mut bytes = Vec::with_capacity(n);
+            unsafe { mem_copy(ptr_mut_address(bytes.at), text.address(), n); vec_set_len(&mut bytes, n) };
+            Self { bytes: bytes }
+        }
+    }
     pub fn from_str(text: &str) -> Self { String::from(text) }
     // Of bytes that are UTF-8; the bytes given back if they are not.
     pub fn from_utf8(bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
@@ -53,7 +60,14 @@ impl<'a> Add<&'a str> for String {
     type Output = String;
     fn +(a: String, b: &'a str) -> String { let mut a = a; String::push_str(&mut a, b); a }
 }
-impl Clone for String { fn clone(s: &String) -> String { String { bytes: clone(&s.bytes) } } }
+impl Drop for String {
+    fn drop(s: &mut String) {
+        if(s.bytes.cap > 0) { unsafe { mem_free(ptr_mut_address(s.bytes.at)) } } else { () };
+        s.bytes.cap = 0;
+        s.bytes.len = 0
+    }
+}
+impl Clone for String { fn clone(s: &String) -> String { String::from(String::as_str(s)) } }
 impl Eq for String {
     fn ==(a: String, b: String) -> Bool { a.bytes == b.bytes }
     fn eq(a: &String, b: &String) -> Bool { a.as_str() == b.as_str() }
@@ -218,15 +232,21 @@ fn str_slice_oob() { abort("a part of a text that is not there") }
 // Its bytes, each from `low` to `high` moved by `by`: ASCII letters' case.
 fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
     let n = s.len();
-    let mut bytes = Vec::with_capacity(n);
-    let mut i = 0;
-    while({ i < n }) {
-        let c = int(s.byte(i));
-        unsafe { vec_put_at(&mut bytes, i, u8(if(c >= low and { c <= high }) { c + by } else { c })) };
-        i = int_wrapping_add(i, 1)
-    };
-    unsafe { vec_set_len(&mut bytes, n) };
-    String { bytes: bytes }
+    if(n == 0) { String::new() } else {
+        let mut bytes = Vec::with_capacity(n);
+        let dst = ptr_mut_address(bytes.at);
+        let src = s.at;
+        let mut i = 0;
+        while({ i < n }) {
+            let b = unsafe { ptr_read<u8>(int_wrapping_add(src, i), -8) };
+            let c = b as i64;
+            let out = if(c >= low and { c <= high }) { (c + by) as u8 } else { b };
+            unsafe { ptr_write(int_wrapping_add(dst, i), 8, out) };
+            i = int_wrapping_add(i, 1)
+        };
+        unsafe { vec_set_len(&mut bytes, n) };
+        String { bytes: bytes }
+    }
 }
 
 // A text's characters, decoded from UTF-8 one at a time, from the front
@@ -302,10 +322,15 @@ impl Formatter {
     // Indentation is written before the first thing on a line, not on a
     // line that stays empty: before what is written next, which is not
     // empty.
+    #[inline(never)]
+    fn write_indent(value: &mut Self) {
+        let mut i = 0;
+        let spaces = value.depth * value.width;
+        while({ i < spaces }) { String::push(&mut value.text, ' '); i = i + 1 }
+    }
     fn begin(value: &mut Self) {
         if(value.fresh) {
-            let mut i = 0;
-            while({ i < value.depth * value.width }) { String::push(&mut value.text, ' '); i = i + 1 };
+            if(value.depth > 0) { Formatter::write_indent(value) } else { () };
             value.fresh = false
         } else { () }
     }
@@ -405,24 +430,43 @@ impl<'a, T> Debug for &'a mut T where T: Debug { fn fmt(r: &&'a mut T, out: &mut
 // and copied.
 fn write_whole(out: &mut Formatter, n: i128) { Formatter::begin(out); push_whole(&mut out.text, n) }
 fn write_unsigned(out: &mut Formatter, n: u128) { Formatter::begin(out); push_unsigned(&mut out.text, n) }
-// One that 64 bits hold with a sign, in their width: the digits of what is
-// not positive (which holds every such number negated), counted, the room
-// for them made once and each put in its place from the last.
+// One that 64 bits hold with a sign, in their width: two digits at a time via a
+// 200-byte lookup table, written directly into a stack buffer with zero bounds checks.
 fn write_small(out: &mut Formatter, n: i64) {
     Formatter::begin(out);
-    let mut buf: [u8; 24] = [0u8; 24];
+    let mut buf: [u64; 3] = [0u64, 0u64, 0u64];
+    let bp = ptr_mut_address(fixed_ptr(&buf));
     let neg = n < 0;
     let mut u = if(neg) { if(n == -9223372036854775807 - 1) { 9223372036854775808u64 } else { (0 - n) as u64 } } else { n as u64 };
     let mut p = 24usize;
-    let mut going = true;
-    while({ going }) {
-        p = p - 1;
-        buf[p] = (48u64 + u % 10u64) as u8;
-        u = u / 10u64;
-        if(u == 0u64) { going = false } else { () }
+    let tbl = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".address();
+    while({ u >= 100u64 }) {
+        let rem = (u % 100u64) as usize;
+        u = u / 100u64;
+        p = int_wrapping_add(p, 18446744073709551614usize);
+        let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+        unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
     };
-    if(neg) { p = p - 1; buf[p] = 45u8 } else { () };
-    unsafe { vec_append_raw(&mut out.text.bytes, ptr_mut_address(ptr_elem(fixed_ptr(&buf), p)), 24 - p) }
+    if(u >= 10u64) {
+        let rem = u as usize;
+        p = int_wrapping_add(p, 18446744073709551614usize);
+        let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+        unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
+    } else {
+        p = int_wrapping_add(p, 18446744073709551615usize);
+        unsafe { ptr_write(int_wrapping_add(bp, p), 8, (48u64 + u) as u8) }
+    };
+    if(neg) { p = int_wrapping_add(p, 18446744073709551615usize); unsafe { ptr_write(int_wrapping_add(bp, p), 8, 45u8) } } else { () };
+    let len = 24 - p;
+    if(out.text.bytes.cap == 0) {
+        let dst = unsafe { mem_alloc_unset(len, 1) };
+        unsafe { mem_copy(dst, int_wrapping_add(bp, p), len) };
+        out.text.bytes.at = ptr_mut_at(dst);
+        out.text.bytes.cap = len;
+        out.text.bytes.len = len
+    } else {
+        unsafe { vec_append_raw(&mut out.text.bytes, int_wrapping_add(bp, p), len) }
+    }
 }
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
 impl Debug for char {
@@ -771,7 +815,7 @@ fn str_parts<'a>(s: &'a str, part: &str, limit: usize, rev: Bool) -> Vec<&'a str
     else if(m == 1 and { not(rev) }) {
         let needle = part.byte(0);
         let n = s.len;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(4);
         let mut start = 0;
         let mut i = 0;
         let mut k = 0;

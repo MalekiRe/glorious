@@ -1881,13 +1881,16 @@ fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, alloc
 pub fn opt_sfn_ex(f: &mut SFn, large: Bool) { let (no_pa, no_mk): (Vec<Bool>, Vec<usize>) = (Vec::new(), Vec::new()); opt_sfn_full(f, large, &no_pa, &no_mk, SNO, SNO, SNO, SNO) }
 pub fn opt_sfn(f: &mut SFn) { opt_sfn_ex(f, false) }
 
-// LLVM-targeted SSA optimization: fast `stack2reg` + `mem2reg` + `simplify` + linear heap reuse +
-// dead heap-alloc elimination (skips stack-only DSE since LLVM already does it in C++).
-fn opt_sfn_llvm(f: &mut SFn, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize) {
+// LLVM-targeted SSA optimization: `simplify` + `cfg_cleanup` + `stack2reg` + `mem2reg` +
+// linear heap reuse + dead heap-alloc elimination (shrinks IR & allocas dramatically before LLVM).
+fn opt_sfn_llvm(f: &mut SFn, large: Bool, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize) {
     when(f.blocks.len() == 0) { return((), @opt_sfn_llvm) };
-    pass_stack2reg(f, true);
+    let _ = pass_simplify(f);
+    let _ = pass_cfg_cleanup(f);
+    pass_stack2reg(f, large);
     pass_mem2reg(f);
     let _ = pass_simplify(f);
+    let _ = pass_cfg_cleanup(f);
     let c_hr = pass_heap_reuse(f, alloc_eid, alloc_z_eid, free_eid);
     let c_da = pass_dead_mem_alloc(f, alloc_eid, alloc_z_eid, env_alloc_eid, free_eid, true);
     when(c_hr or { c_da }) { let _ = pass_simplify(f); () };
@@ -1951,7 +1954,7 @@ fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &V
     let n = chunks.len();
     if(n <= 1) {
         when(n == 1) { for_n(chunks[0].len()) { i =>
-            if(for_llvm) { opt_sfn_llvm(&mut chunks[0][i], ae, aze, eae, fe) } else { opt_sfn_full(&mut chunks[0][i], large, pa, mk, ae, aze, eae, fe) }
+            if(for_llvm) { opt_sfn_llvm(&mut chunks[0][i], large, ae, aze, eae, fe) } else { opt_sfn_full(&mut chunks[0][i], large, pa, mk, ae, aze, eae, fe) }
         } };
         chunks
     } else {
@@ -1991,7 +1994,7 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
         sp.fns = out
     } else {
         for_n(n) { fi =>
-            if(for_llvm) { opt_sfn_llvm(&mut sp.fns[fi], ae, aze, eae, fe) } else { opt_sfn_full(&mut sp.fns[fi], large, &pa, &mk, ae, aze, eae, fe) }
+            if(for_llvm) { opt_sfn_llvm(&mut sp.fns[fi], large, ae, aze, eae, fe) } else { opt_sfn_full(&mut sp.fns[fi], large, &pa, &mk, ae, aze, eae, fe) }
         }
     };
     // Inline tiny 1-block & small single-Ret guard SSA helpers (e.g. f64::add/mul/sub, Vec bounds checks!)

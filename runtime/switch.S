@@ -59,6 +59,19 @@ glo3_fiber_start:
 #endif
     ud2
 
+// Entry trampoline for main-thread large stack (pop ctx* into rdi).
+.globl glo3_main_start
+.hidden glo3_main_start
+.type glo3_main_start, @function
+glo3_main_start:
+    pop rdi
+#if defined(__PIC__) || defined(__PIE__)
+    call glo3_main_run@PLT
+#else
+    call glo3_main_run
+#endif
+    ud2
+
 // Indirect C function pointer calls from Glorious runtime code:
 // void glo3_call_void0(void (*fn)(void))
 .globl glo3_call_void0
@@ -110,6 +123,12 @@ glo3_call_adapt:
 .type glo3_addr_fiber_start, @function
 glo3_addr_fiber_start:
     lea rax, [rip + glo3_fiber_start]
+    ret
+
+.globl glo3_addr_main_start
+.type glo3_addr_main_start, @function
+glo3_addr_main_start:
+    lea rax, [rip + glo3_main_start]
     ret
 
 #if defined(__PIC__) || defined(__PIE__)
@@ -311,6 +330,16 @@ glo3_fiber_start:
     bl   glo3_fiber_main
     brk  #1
 
+.globl glo3_main_start
+.hidden glo3_main_start
+.type glo3_main_start, @function
+glo3_main_start:
+    ldr  x0, [sp, #8]
+    add  sp, sp, #16
+    mov  x29, #0
+    bl   glo3_main_run
+    brk  #1
+
 // Indirect C function pointer calls from Glorious runtime code:
 .globl glo3_call_void0
 .type glo3_call_void0, @function
@@ -352,6 +381,13 @@ glo3_call_adapt:
 glo3_addr_fiber_start:
     adrp x0, glo3_fiber_start
     add  x0, x0, :lo12:glo3_fiber_start
+    ret
+
+.globl glo3_addr_main_start
+.type glo3_addr_main_start, @function
+glo3_addr_main_start:
+    adrp x0, glo3_main_start
+    add  x0, x0, :lo12:glo3_main_start
     ret
 
 #define GLO3_A64_EXT(name, sym) \

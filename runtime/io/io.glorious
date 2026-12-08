@@ -12,14 +12,12 @@ use crate::mem::{
     a_load_u64, a_store_u64, a_cas_u64,
     raw_buf_reserve, raw_buf_push_byte, raw_buf_push_bytes, raw_buf_push_str, raw_buf_push_utf8,
     write_all, write_stderr_str, io_flush_locked, rt_flush, rt_wrong, cstr_ptr,
-    glo3_call_void0, glo3_addr_start_thread, glo3_default_thread_stack,
-    malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield,
+    glo3_switch, glo3_call_void0, glo3_addr_main_start, glo3_addr_start_thread, glo3_default_thread_stack,
+    malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield, mmap, munmap, mprotect,
     pthread_mutex_lock, pthread_mutex_trylock, pthread_mutex_unlock,
-    pthread_attr_init, pthread_attr_setstacksize, pthread_attr_destroy,
-    pthread_create, pthread_join,
     strtod, snprintf, floor as c_floor, ceil as c_ceil, trunc as c_trunc, rint as c_rint
 };
-use crate::fiber::{on_overflow, note_stack};
+use crate::fiber::{on_overflow, note_stack, setup_altstack_with_low};
 
 // ---------------------------------------------------------------- buffered line write & error exports
 
@@ -168,6 +166,16 @@ pub extern "C" fn glo3_start_thread_entry_exp(entry: usize) -> usize {
     }
 }
 
+#[export_name = "glo3_main_run"]
+pub extern "C" fn glo3_main_run_exp(ctx: usize) {
+    unsafe {
+        glo3_call_void0(r_usize(ctx));
+        let mut dead: [usize; 1] = [0usize];
+        glo3_switch(ptr_mut_address(fixed_ptr(&dead)), r_usize(ctx + 8));
+        rt_wrong()
+    }
+}
+
 #[export_name = "glo3_start"]
 pub extern "C" fn glo3_start_exp(
     names: *const u8,
@@ -186,17 +194,25 @@ pub extern "C" fn glo3_start_exp(
             w_usize(st_at(OFF_IO_IN_LEN), (argc - 1i32) as usize)
         };
         on_overflow();
-        let attr = xcalloc(64);
-        let _ = pthread_attr_init(attr);
-        let _ = pthread_attr_setstacksize(attr, glo3_default_thread_stack());
-        let mut th: [usize; 1] = [0usize];
-        let thp = ptr_mut_address(fixed_ptr(&th));
-        let rc = pthread_create(thp, attr, glo3_addr_start_thread(), ptr_address(entry));
-        let _ = pthread_attr_destroy(attr);
-        free(attr);
-        if(rc != 0i32) { 2i32 } else {
-            let jrc = pthread_join(r_usize(thp), 0);
-            if(jrc != 0i32) { 2i32 } else { rt_flush(); 0i32 }
+        // Run `entry` on the main thread using a large NORESERVE mmap stack + guard page.
+        // Avoiding `pthread_create` keeps glibc in fast single-threaded `brk()` arena mode
+        // (zero malloc mutexes, zero per-chunk secondary-arena `mprotect` syscalls).
+        let stack_sz = glo3_default_thread_stack();
+        let stack = mmap(0, stack_sz, 3i32, 34i32 + 16384i32, -1i32, 0i64);
+        if(stack == 18446744073709551615usize) { 2i32 } else {
+            let _ = mprotect(stack, 4096, 0i32);
+            setup_altstack_with_low(stack);
+            let mut ctx: [usize; 2] = [ptr_address(entry), 0usize];
+            let ctxp = ptr_mut_address(fixed_ptr(&ctx));
+            let frame = stack + stack_sz - 32;
+            w_u64(frame, glo3_addr_main_start() as u64);
+            w_u64(frame + 8, ctxp as u64);
+            w_u64(frame + 16, 0u64);
+            w_u64(frame + 24, 0u64);
+            glo3_switch(ctxp + 8, frame);
+            let _ = munmap(stack, stack_sz);
+            rt_flush();
+            0i32
         }
     }
 }

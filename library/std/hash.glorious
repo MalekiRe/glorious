@@ -10,11 +10,13 @@ use std::vec::{Vec, IntoIter};
 // hashed where it is, not copied.)
 pub trait Hash { fn hash(&Self) -> i64 }
 
-// Mixing: a multiply by an odd number near 2^64 over the golden ratio,
-// wrapping, and a fold of the high bits into the low ones.
+// Mixing: SplitMix64 / Murmur3 finalizer for full 64-bit avalanche into both
+// low bucket bits (`home`) and top 7 tag bits (`tag_of`), even on common-prefix keys.
+#[inline(always)]
 fn mix(h: i64) -> i64 {
-    let m = int_wrapping_mul(h, -7046029254386353131);
-    int_xor(m, int_shr(m, 32))
+    let x = int_wrapping_mul(int_xor(h, int_shr(h, 33)), -49064778989728563);
+    let y = int_wrapping_mul(int_xor(x, int_shr(x, 33)), -4265267296055464877);
+    int_xor(y, int_shr(y, 33))
 }
 pub fn combine(a: i64, b: i64) -> i64 { mix(int_xor(mix(a), int_wrapping_add(int_and(b, 4611686018427387903), 1))) }
 
@@ -58,17 +60,40 @@ impl Hash for u128 {
 }
 impl Hash for char { fn hash(c: &char) -> i64 { mix(int(*c)) } }
 impl Hash for () { fn hash(u: &()) -> i64 { 7 } }
-// Text by its UTF-8 bytes (djb2-xor + final avalanche mix).
+// Text by its UTF-8 bytes: fast word-at-a-time FxHash with golden-ratio avalanche mix.
 impl<'a> Hash for StrRef<'a> {
     fn hash(text: &StrRef<'a>) -> i64 {
-        let bs = StrRef::as_bytes(*text);
-        let mut h = 5381;
-        let mut i = 0;
-        while({ i < bs.len() }) {
-            h = int_xor(int_wrapping_mul(h, 33), bs[i] as i64);
-            i = i + 1
+        let s = *text;
+        let p = s.address();
+        let n = s.len();
+        let k = -7046029254386353131;
+        let h = if(n == 0) { 0 }
+        else if(n <= 3) {
+            let b0 = unsafe { ptr_read<u8>(p, -8) } as i64;
+            let b1 = unsafe { ptr_read<u8>(int_wrapping_add(p, int_shr(n, 1)), -8) } as i64;
+            let b2 = unsafe { ptr_read<u8>(int_wrapping_add(p, n - 1), -8) } as i64;
+            int_or(int_or(b0, int_shl(b1, 8)), int_or(int_shl(b2, 16), int_shl(n as i64, 24)))
+        } else if(n <= 8) {
+            let lo = unsafe { ptr_read<u32>(p, -32) } as i64;
+            let hi = unsafe { ptr_read<u32>(int_wrapping_add(p, n - 4), -32) } as i64;
+            int_or(lo, int_shl(hi, 32))
+        } else if(n <= 16) {
+            let lo = unsafe { ptr_read<i64>(p, 64) };
+            let hi = unsafe { ptr_read<i64>(int_wrapping_add(p, n - 8), 64) };
+            int_xor(int_wrapping_mul(lo, k), hi)
+        } else {
+            let mut acc = n as i64;
+            let mut i = 0usize;
+            let lim = n - 8;
+            while({ i < lim }) {
+                let w = unsafe { ptr_read<i64>(int_wrapping_add(p, i), 64) };
+                acc = int_wrapping_mul(int_xor(acc, w), k);
+                i = int_wrapping_add(i, 8)
+            };
+            let last = unsafe { ptr_read<i64>(int_wrapping_add(p, lim), 64) };
+            int_xor(acc, last)
         };
-        mix(h)
+        mix(int_xor(h, n as i64))
     }
 }
 impl Hash for String { fn hash(text: &String) -> i64 { hash(&String::as_str(text)) } }
@@ -108,20 +133,22 @@ pub struct HashMap<K, V> { tags: Vec<u8>, pairs: Vec<(K, V)>, count: usize }
 // The tags of so many empty slots, and 8 more after: the first 8 again,
 // so that the 8 tags from any slot on are one after another (a group).
 fn empty_tags(n: usize) -> Vec<u8> {
-    // (Each written where it goes in room made first, then all there.)
-    let mut out = Vec::with_capacity(n + 8);
-    let mut i = 0;
-    while({ i < n + 8 }) { unsafe { vec_put_at(&mut out, i, 0u8) }; i = i + 1 };
-    unsafe { vec_set_len(&mut out, n + 8) };
-    out
+    let sz = n + 8;
+    let p = unsafe { mem_alloc(sz, 1) };
+    Vec { at: ptr_mut_at(p), cap: sz, len: sz }
 }
 
 // A group's 8 tags as one number, a tag a byte (the first lowest), and
 // which bytes of it hold a tag (or an empty slot's 0): their top bits.
+#[inline(always)]
 fn tag_ones() -> u64 { 72340172838076673u64 }
+#[inline(always)]
 fn tag_tops() -> u64 { 9259542123273814144u64 }
+#[inline(always)]
 fn all_ones() -> u64 { 18446744073709551615u64 }
+#[inline(always)]
 fn empties_in(group: u64) -> u64 { int_and(int_xor(group, all_ones()), tag_tops()) }
+#[inline(always)]
 fn matches_in(group: u64, t: u8) -> u64 {
     // (A byte of `x` is 0 where the tag is `t`: one less with its top bit
     // clear is that.)
@@ -129,11 +156,15 @@ fn matches_in(group: u64, t: u8) -> u64 {
     int_and(int_and(int_wrapping_add(x, int_wrapping_mul(tag_ones(), all_ones())), int_xor(x, all_ones())), tag_tops())
 }
 // The lowest of the top bits set, and which byte it is in.
+#[inline(always)]
 fn lowest_bit(m: u64) -> u64 { int_and(m, int_wrapping_add(int_xor(m, all_ones()), 1u64)) }
+#[inline(always)]
 fn lowest_byte(m: u64) -> usize { int_shr(int_wrapping_mul(int_shr(lowest_bit(m), 7u64), 283686952306183u64), 56u64) as usize }
 
 // The slot a hash falls in, of so many (a power of two); and its tag.
+#[inline(always)]
 fn home(h: i64, n: usize) -> usize { int_and(int_and(h, 9223372036854775807) as usize, n - 1) }
+#[inline(always)]
 fn tag_of(h: i64) -> u8 { int_or(int_and(int_shr(h, 57), 127), 128) as u8 }
 
 impl<K, V> Drop for HashMap<K, V> {
@@ -400,7 +431,8 @@ impl<K, V> HashMap<K, V> {
         }
     }
     // With twice the slots: each key moved to where it now falls, taken out
-    // of its old slot.
+    // of its old slot. Outlined cold path so `entry` / `insert` stay compact.
+    #[inline(never)]
     fn regrow(value: &mut Self) where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
         let size = HashMap::slots(&*value) * 2;
         let old_tags = replace(&mut value.tags, empty_tags(size));

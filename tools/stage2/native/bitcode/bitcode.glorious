@@ -268,6 +268,7 @@ pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, params: &
         when(fn_hint == 5) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NORETURN)) }
     } else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }
     else when(fn_hint == 4) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) };
+    when(fn_hint == 6) { Vec::push(&mut groups, intern_attr_group(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS), BcAttrItem::Enum(ATTR_NONNULL)]))) };
     when(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) };
     for_n(params.len()) { j => when(not(pa_is_empty(params[j].1))) {
         let items = pa_to_items(params[j].1); when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) }

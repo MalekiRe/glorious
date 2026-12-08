@@ -596,6 +596,7 @@ pub fn link_compiled_target(
         let bc_path = String::from(target) + ".bc";
         match(write_file(clone(&bc_path), bc)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write .bc"))) };
         let mut cc: Vec<String> = Vec::new();
+        when(not(is_android) and { has_lld() }) { Vec::push(&mut cc, String::from("-fuse-ld=lld")) };
         Vec::push(&mut cc, clone(&opt_flag));
         when(need_pic) { Vec::push(&mut cc, String::from("-fPIC")) };
         when(shared) { Vec::push(&mut cc, String::from("-shared")) };

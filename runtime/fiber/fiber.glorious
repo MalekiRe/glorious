@@ -383,22 +383,14 @@ pub unsafe fn on_overflow() {
     ()
 }
 
-pub unsafe fn note_stack() {
-    let mut attr: [u64; 8] = [0u64; 8];
-    let ap = ptr_mut_address(fixed_ptr(&attr));
-    when(pthread_getattr_np(pthread_self(), ap) == 0i32) {
-        let mut addr: [usize; 1] = [0usize];
-        let mut sz: [usize; 1] = [0usize];
-        let got = pthread_attr_getstack(ap, ptr_mut_address(fixed_ptr(&addr)), ptr_mut_address(fixed_ptr(&sz))) == 0i32;
-        let _ = pthread_attr_destroy(ap);
-        when(got) {
-            let tls = tls_get();
-            w_usize(tls + TLS_THREAD_LOW, r_usize(ptr_mut_address(fixed_ptr(&addr))))
-        }
+pub unsafe fn setup_altstack_with_low(low: usize) {
+    when(low != 0) {
+        let tls = tls_get();
+        w_usize(tls + TLS_THREAD_LOW, low)
     };
     let sp = mmap(0, 65536, 3i32, MAP_OWN, -1i32, 0i64);
     when(sp != 18446744073709551615usize) {
-        // Linux x86_64 `stack_t`: sp at 0, flags at 8, size at 16.
+        // Linux `stack_t`: sp at 0, flags at 8, size at 16.
         let mut ss: [usize; 3] = [0usize; 3];
         let ssp = ptr_mut_address(fixed_ptr(&ss));
         w_usize(ssp, sp);
@@ -406,6 +398,20 @@ pub unsafe fn note_stack() {
         w_usize(ssp + 16, 65536);
         let _ = sigaltstack(ssp, 0); ()
     }
+}
+
+pub unsafe fn note_stack() {
+    let mut low: usize = 0;
+    let mut attr: [u64; 8] = [0u64; 8];
+    let ap = ptr_mut_address(fixed_ptr(&attr));
+    when(pthread_getattr_np(pthread_self(), ap) == 0i32) {
+        let mut addr: [usize; 1] = [0usize];
+        let mut sz: [usize; 1] = [0usize];
+        let got = pthread_attr_getstack(ap, ptr_mut_address(fixed_ptr(&addr)), ptr_mut_address(fixed_ptr(&sz))) == 0i32;
+        let _ = pthread_attr_destroy(ap);
+        when(got) { low = r_usize(ptr_mut_address(fixed_ptr(&addr))) }
+    };
+    setup_altstack_with_low(low)
 }
 
 #[export_name = "glo3_overflowed"]

@@ -121,7 +121,8 @@ struct FnCtx {
     cap_known: HashMap<usize, Vec<(usize, usize, usize)>>,
     def_envs: Vec<Vec<(usize, Laid)>>,
     def_env_depth: Vec<usize>,
-    statics: Vec<StaticFrame>
+    statics: Vec<StaticFrame>,
+    reuse_slot: usize, reuse_sz: usize, reuse_al: usize
 }
 
 const DEF_ENV_BASE: usize = 200000000000usize;
@@ -321,7 +322,7 @@ fn wrap_helper_fc(sf: SFn, bb0: usize, env_p: usize, out_p: usize) -> FnCtx {
         f: sf, cur_bb: bb0, dead_bb: false, unwind_bb: SNO, wrong_bb: SNO, top_bb: bb0, ret_bb: SNO, env_p: env_p, out_p: out_p,
         g_consumed_slot: SNO, self_fi: NO, self_np: 0, self_nc: 0, self_param_lays: Vec::new(),
         self_cap_fields: Vec::new(), self_slots: Vec::new(), self_untag: false, self_direct: false, self_ret_sty: None,
-        inline_stack: Vec::new(), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new()
+        inline_stack: Vec::new(), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0
     }
 }
 fn new_helper_fc(sid: usize, name: String, ret_ty: STy, ptys: &Vec<STy>) -> FnCtx {
@@ -644,7 +645,14 @@ fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usiz
             let is_null = z != NO and { match(p.lays[inner.lay]) { Lay::Tagged(cs) => find_ctor_ix(p, cs, tag) == z, _ => false } };
             if(is_null) { st_ptr(fc, q, k_ptr0(fc)) } else {
                 let (sz, al) = (k_i64(fc, max1(inner.size) as i64), k_i64(fc, max1(inner.align) as i64));
-                let b = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al]));
+                let b = if(fc.reuse_slot != SNO and { inner.size == fc.reuse_sz } and { inner.align <= fc.reuse_al }) {
+                    let (rp, use_bb, alc_bb, join_bb) = (ld_ptr(fc, fc.reuse_slot), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                    let bv = sfn_block_param(&mut fc.f, join_bb, STy::Ptr);
+                    b_cbr(fc, b_cmp(fc, SCmp::Eq, rp, k_ptr0(fc)), alc_bb, use_bb);
+                    fc.cur_bb = use_bb; st_ptr(fc, fc.reuse_slot, k_ptr0(fc)); b_br_args(fc, join_bb, &Vec::from_array([rp]));
+                    fc.cur_bb = alc_bb; let nb = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al])); b_br_args(fc, join_bb, &Vec::from_array([nb]));
+                    fc.cur_bb = join_bb; bv
+                } else { call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al])) };
                 build_val(cx, fc, p, fr, b, inner.lay, tag, args);
                 st_ptr(fc, q, b)
             },
@@ -1898,7 +1906,13 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
 
 fn emit_guard(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, cl: Atom, th: Atom, dst: usize, is_tail: Bool) / {FullErr} {
     Vec::push(&mut fc.statics, StaticFrame::Barrier);
-    let (st, us) = (emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), dst, ""), alloc_buf(fc, 1, 1));
+    let inl = if(fc.local_labels.len() == 0 and { fc.inline_stack.len() < 16 }) {
+        match(th) { Atom::Var(tv) => match(HashMap::get(&fr.known, &tv)) {
+            Some(kn) => let (tfun, tenv) = *kn; tfun < p.fns.len() and { get_bool(&g.direct_abi, tfun) } and { is_truly_once(g, tfun) } and { not(get_bool(&g.cyclic, tfun)) } and { not(get_bool(&g.loops, tfun)) } and { not(contains_n(&fc.inline_stack, tfun)) } and { emit_inline_call_slots(cx, fc, p, g, fr, tfun, tenv, Vec::new(), dst, "", HashMap::new(), SNO, false) },
+            None => false
+        }, Atom::Int(_) => false }
+    } else { false };
+    let (st, us) = (if(inl) { SNO } else { emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), dst, "") }, alloc_buf(fc, 1, 1));
     let _ = Vec::pop(&mut fc.statics);
     when(st == SNO) { let cst2 = emit_call_expr(cx, fc, p, g, fr, cl, &Vec::new(), us, ""); check_unwind_tail(fc, cst2, is_tail); return((), @emit_guard) };
     let (unw_bb, ok_bb, done_bb, run_cl_bb, do_unw_bb) = (sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
@@ -2675,14 +2689,15 @@ fn emit_inline_tail(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
 }
 
 fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usize, allow_heur: Bool, max_tms: usize) -> Bool {
-    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { get_bool(&g.loops, fun) } or { get_bool(&g.cold, fun) } or { get_bool(&g.cyclic, fun) } or { p.fns[fun].len == 0 }) {
+    let (once_ok, is_cyc) = (is_truly_once(g, fun) or { get_bool(&g.was_once, fun) }, get_bool(&g.cyclic, fun));
+    when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { get_bool(&g.loops, fun) } or { get_bool(&g.cold, fun) } or { not(once_ok) and { is_cyc } } or { p.fns[fun].len == 0 }) {
         return(false, @can_inline_small)
     };
     let ih = match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
     let forced = ih == INLINE_ALWAYS;
     when(ih == INLINE_NEVER or { not(forced) and { not(allow_heur) } }) { return(false, @can_inline_small) };
-    let once_ok = is_truly_once(g, fun) or { get_bool(&g.was_once, fun) };
     let (max_depth, max_bb, max_in, max_cl, lim) = if(forced) { (8usize, 512usize, 6144usize, 4usize, 64usize) }
+        else if(is_cyc) { (4usize, 128usize, 1024usize, 2usize, 48usize) }
         else if(once_ok and { env_at_root(fc, env) }) { (10usize, 384usize, 6144usize, 6usize, 128usize) }
         else { (4usize, 128usize, 1536usize, 1usize, max_tms) };
     when(fc.inline_stack.len() >= max_depth or { fc.f.blocks.len() >= max_bb } or { fc.f.insts.len() >= max_in } or { p.fns[fun].len > max_cl }) { return(false, @can_inline_small) };
@@ -2692,7 +2707,7 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usiz
         while({ t != NO and { cnt <= lim } }) {
             let bad = match(p.tms[t]) {
                 Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true, Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
-                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _) => true, Tm::Raise(_, _) => true, Tm::Perform(_, _, _) => true, _ => false
+                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _) => true, Tm::Raise(_, _) => true, _ => false
             };
             when(bad) { return(false, @can_inline_small) };
             cnt = cnt + 1; t = tm_next(p, t)
@@ -2974,6 +2989,21 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
         let empty_path: Vec<(usize, usize)> = Vec::new();
         for_n(cl.pats.len) { j => emit_pat_tests(cx, fc, p, &fr, next_bb, j, &empty_path, p.nums[cl.pats.start + j], j == skip_col) };
         when(not(fc.dead_bb)) {
+            let mut free_boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
+            for_n(cl.pats.len) { j =>
+                when(j < np and { not(get_bool(&fr.val_used, j)) }) {
+                    match(p.pats[p.nums[cl.pats.start + j]]) {
+                        Pat::Ctor(tag, _) => match(p.lays[f_lay(&fr, j).lay]) {
+                            Lay::Boxed(bk) =>
+                                let bi_laid = box_laid(cx, p, bk); let bl = bi_laid.lay; let z = null_ctor(p, bl);
+                                let is_null = z != NO and { match(p.lays[bl]) { Lay::Tagged(cs) => find_ctor_ix(p, cs, tag) == z, _ => false } };
+                                when(not(is_null)) { Vec::push(&mut free_boxes, (j, ld_ptr(fc, f_slot(&fr, j)), bi_laid.size, bi_laid.align)) },
+                            _ => ()
+                        },
+                        _ => ()
+                    }
+                }
+            };
             for_n(bs.len()) { j =>
                 let b = &bs[j]; let (sl, lv) = (f_slot(&fr, b.v), f_lay(&fr, b.v));
                 let bi = np + nc + j;
@@ -2982,10 +3012,25 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                     when(HashMap::get(&fr.known, &b.v)) { kn => HashMap::insert(&mut fr.known, bi, *kn); () }
                 } else {
                     let (src, slay) = follow(cx, fc, p, sl, lv.lay, &b.path, 0);
-                    if(slay == fr.lays[bi].lay) { fr.slots[bi] = src }
+                    let must_copy = any_of(free_boxes.len()) { fi => free_boxes[fi].0 == b.v };
+                    if(not(must_copy) and { slay == fr.lays[bi].lay }) { fr.slots[bi] = src }
                     else { let t = alloc_buf(fc, fr.lays[bi].size, fr.lays[bi].align); copy_mem(fc, t, src, fr.lays[bi].size); fr.slots[bi] = t }
                 }
             };
+            let mut use_reuse = free_boxes.len() == 1 and { fc.self_direct } and { fc.reuse_slot == SNO };
+            when(use_reuse) {
+                let mut tt = cl.body;
+                while({ tt != NO and { use_reuse } }) {
+                    match(p.tms[tt]) {
+                        Tm::Tail(_, _) => use_reuse = false, Tm::Raise(_, _) => use_reuse = false, Tm::Perform(_, _, _) => use_reuse = false,
+                        Tm::Handle(_, _, _, _, _) => use_reuse = false, Tm::HandleTail(_, _, _, _) => use_reuse = false,
+                        Tm::Label(_, _) => use_reuse = false, Tm::LabelTail(_) => use_reuse = false,
+                        Tm::Guard(_, _, _) => use_reuse = false, Tm::GuardTail(_, _) => use_reuse = false, _ => ()
+                    };
+                    tt = tm_next(p, tt)
+                }
+            };
+            when(not(use_reuse)) { for_n(free_boxes.len()) { fi => call_ext_v(cx, fc, "glo3_free", &Vec::from_array([free_boxes[fi].1])) } };
             let fibers = HashMap::len(&g.effects.resumed_at) > 0;
             for_n(unused.len()) { ui =>
                 let ucond = unused[ui].1.as_str();
@@ -3001,7 +3046,19 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                     }
                 }
             };
-            emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body)
+            if(use_reuse) {
+                let (_, rptr, rsz, ral) = free_boxes[0];
+                let (rslot, sv_rbb, cln_bb) = (alloc_buf(fc, 8, 8), fc.ret_bb, sfn_block(&mut fc.f));
+                st_ptr(fc, rslot, rptr);
+                fc.ret_bb = cln_bb; fc.reuse_slot = rslot; fc.reuse_sz = rsz; fc.reuse_al = ral;
+                emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body);
+                fc.ret_bb = sv_rbb; fc.reuse_slot = SNO; fc.reuse_sz = 0; fc.reuse_al = 0;
+                fc.cur_bb = cln_bb; fc.dead_bb = false;
+                let (rem, fr_bb, dn_bb) = (ld_ptr(fc, rslot), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
+                b_cbr(fc, b_cmp(fc, SCmp::Ne, rem, k_ptr0(fc)), fr_bb, dn_bb);
+                fc.cur_bb = fr_bb; call_ext_v(cx, fc, "glo3_free", &Vec::from_array([rem])); b_br(fc, dn_bb);
+                fc.cur_bb = dn_bb; emit_ret_ok(fc)
+            } else { emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body) }
         }
     };
     fc.cur_bb = cl_bbs[cs.len];
@@ -3105,7 +3162,7 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
         self_param_lays: copy_vec(&params), self_cap_fields: copy_vec(&cap_fields),
         self_slots: Vec::with_capacity(np + nc), self_untag: untag,
         self_direct: is_dir, self_ret_sty: ret_sty,
-        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new()
+        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0
     };
     when(is_reg and { not(has_out) }) {
         fc.out_p = if(ret_sty.is_some()) { alloc_buf(&mut fc, sg.ret.size, sg.ret.align) } else { k_ptr0(&mut fc) }
