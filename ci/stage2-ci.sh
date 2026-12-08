@@ -20,6 +20,7 @@ if [ "${1:-}" = "--gates-only" ]; then
     gates_only=1
 fi
 
+# shellcheck disable=SC2317
 cleanup() {
     if [ "$keep_out" = "0" ]; then
         rm -rf "$out_dir"

@@ -75,24 +75,24 @@ gzip -dc "$tmp/glorious_rt.c.gz" > "$tmp/glorious_rt.c"
 
 echo "[bootstrap 2/5] building native runtime/libglorious_rt.a via Stage 0..."
 "$tmp/gloriousc-stage0" ir "$root/runtime/rt.glorious" --raw-rt \
-    -o "$tmp/rt.ll" --library "$lib_dir" --stats
+    -o "$tmp/rt.bc" --library "$lib_dir" --stats
 "$clang_bin" -O2 -ffunction-sections -fdata-sections -c -Wno-override-module \
-    "$tmp/rt.ll" -o "$tmp/rt.o"
+    "$tmp/rt.bc" -o "$tmp/rt.o"
 "$clang_bin" -O2 -c "$root/runtime/switch.S" -o "$tmp/switch.o"
 ar rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o"
 mv -f "$tmp/libglorious_rt.a" "$rt_out"
 
 echo "[bootstrap 3/5] building Stage 1 native gloriousc (LLVM) via Stage 0..."
 "$tmp/gloriousc-stage0" ir "$root/tools/gloriousc.glorious" \
-    -o "$tmp/gloriousc1.ll" --library "$lib_dir" --stats
+    -o "$tmp/gloriousc1.bc" --library "$lib_dir" --stats
 "$clang_bin" -O1 -Wno-override-module \
-    "$tmp/gloriousc1.ll" "$rt_out" -lm -lpthread -o "$out_dir/gloriousc"
+    "$tmp/gloriousc1.bc" "$rt_out" -lm -lpthread -o "$out_dir/gloriousc"
 
 echo "[bootstrap 4/5] building Stage 1 native glorious2 via Stage 1 gloriousc..."
 "$out_dir/gloriousc" ir "$root/tools/glorious2.glorious" \
-    -o "$tmp/glorious2.ll" --library "$lib_dir" --stats
+    -o "$tmp/glorious2.bc" --library "$lib_dir" --stats
 "$clang_bin" -O1 -Wno-override-module \
-    "$tmp/glorious2.ll" "$rt_out" -lm -lpthread -o "$out_dir/glorious2"
+    "$tmp/glorious2.bc" "$rt_out" -lm -lpthread -o "$out_dir/glorious2"
 
 echo "[bootstrap 5/5] building Stage 2 gloriousc and verifying Stage 1 == Stage 2 Core IR fixed point..."
 GLORIOUS_LIBRARY="$lib_dir" GLORIOUS_RT="$rt_out" \
