@@ -1,0 +1,1250 @@
+// Covey ECS Integration for `covey/window`:
+// - Typed sparse-set `Column<T>` and `ImmutableColumn<T>` (enforcing Covey's
+//   `Immutable` contract on `Surface` and `WindowState`).
+// - Per-entity event `Inbox<E>` for Covey behaviors.
+// - `WindowWorld` & `WindowPlugin`: full window component + resource vocabulary.
+// - `WindowLoop`: effect-polymorphic 5-stage wakeup loop running identically
+//   over `MockCompositor`, Linux `WaylandConn`, or any `WindowBackend` handler,
+//   passing linear `FrameTicket` (`Use<[1, 1]>`) through `Redraw`!
+
+use std::vec::{Vec};
+use super::scale::{Scale};
+use super::pacer::{Pacer, Paced};
+use super::repeat::{KeyRepeat};
+use super::input::{Key, KeyCode, Modifiers, MouseButton, Keys, Pointer};
+use super::keyboard::{Keymap, Typed};
+use super::cursor::{CursorIcon, PointerLock};
+use super::clipboard::{Clipboard, ClipboardText};
+use super::framebuffer::{PixelRect, FrameTicket, CommittedFrame, Framebuffer};
+use super::event::{
+    Entity, Window, WindowMode, Minimize, Surface, WindowState,
+    KeyboardFocus, PointerOver, Animating,
+    FrameTime, WakeAt, Step, Redraw, CloseRequested, Resized, FocusChanged,
+    PointerMoved, PointerLeft, PointerButton, PointerDelta, Scroll,
+    KeyInput, TextInput, CompositorEvent
+};
+use super::effects::{WindowBackend, BufferCommit, backend_create_window, backend_update_window,
+    backend_destroy_window, backend_poll_events, backend_commit_buffer,
+    backend_set_cursor, backend_set_pointer_lock, backend_set_clipboard,
+    backend_request_clipboard, backend_now_ns};
+
+// ---- Covey Sparse-Set Component Column ----
+
+pub struct Column<T> {
+    pub dense: Vec<T>,
+    pub owners: Vec<Entity>,
+    pub slots: Vec<Option<usize>>,
+    pub added: Vec<i64>,
+    pub changed: Vec<i64>,
+    pub now: i64,
+    pub sparse: Bool
+}
+
+impl<T> Column<T> {
+    pub fn empty(sparse: Bool) -> Column<T> {
+        Column {
+            dense: Vec::new(),
+            owners: Vec::new(),
+            slots: Vec::new(),
+            added: Vec::new(),
+            changed: Vec::new(),
+            now: 1,
+            sparse: sparse
+        }
+    }
+
+    pub fn slot_of(c: &Column<T>, e: Entity) -> Option<usize> {
+        if(e.index >= Vec::len(&c.slots)) {
+            None
+        } else {
+            match(c.slots[e.index]) {
+                Some(at) => if(c.owners[at].generation == e.generation) { Some(at) } else { None },
+                None => None
+            }
+        }
+    }
+
+    pub fn contains(c: &Column<T>, e: Entity) -> Bool {
+        Column::slot_of(c, e).is_some()
+    }
+
+    pub fn len(c: &Column<T>) -> usize {
+        Vec::len(&c.dense)
+    }
+
+    pub fn get(c: &Column<T>, e: Entity) -> Option<&T> {
+        match(Column::slot_of(c, e)) {
+            Some(at) => Some(&c.dense[at]),
+            None => None
+        }
+    }
+
+    pub fn get_mut(c: &mut Column<T>, e: Entity) -> Option<&mut T> {
+        match(Column::slot_of(&*c, e)) {
+            Some(at) =>
+                c.changed[at] = c.now;
+                Some(&mut c.dense[at]),
+            None => None
+        }
+    }
+
+    pub fn insert(c: &mut Column<T>, e: Entity, val: T) {
+        while({ Vec::len(&c.slots) <= e.index }) {
+            Vec::push(&mut c.slots, None)
+        };
+        match(c.slots[e.index]) {
+            Some(at) =>
+                c.dense[at] = val;
+                c.owners[at] = e;
+                c.changed[at] = c.now,
+            None =>
+                let at = Vec::len(&c.dense);
+                c.slots[e.index] = Some(at);
+                Vec::push(&mut c.dense, val);
+                Vec::push(&mut c.owners, e);
+                Vec::push(&mut c.added, c.now);
+                Vec::push(&mut c.changed, c.now)
+        }
+    }
+
+    pub fn remove(c: &mut Column<T>, e: Entity) -> Option<T> {
+        match(Column::slot_of(&*c, e)) {
+            None => None,
+            Some(at) =>
+                let last = Vec::len(&c.dense) - 1usize;
+                let moved = c.owners[last];
+                let _ = Vec::pop(&mut c.owners);
+                match(Vec::pop(&mut c.added)) {
+                    Some(t) => when(at < last) { c.added[at] = t },
+                    None => ()
+                };
+                match(Vec::pop(&mut c.changed)) {
+                    Some(t) => when(at < last) { c.changed[at] = t },
+                    None => ()
+                };
+                match(Vec::pop(&mut c.dense)) {
+                    None => None,
+                    Some(final_val) =>
+                        c.slots[e.index] = None;
+                        if(at == last) {
+                            Some(final_val)
+                        } else {
+                            c.owners[at] = moved;
+                            c.slots[moved.index] = Some(at);
+                            Some(replace(&mut c.dense[at], final_val))
+                        }
+                }
+        }
+    }
+
+    pub fn changed_tick(c: &Column<T>, e: Entity) -> i64 {
+        match(Column::slot_of(c, e)) {
+            Some(at) => c.changed[at],
+            None => 0
+        }
+    }
+}
+
+// Immutable component column (Covey `Immutable` semantics):
+// exposes read-only access and whole-value replacement only; never in-place `&mut T`.
+pub struct ImmutableColumn<T> {
+    inner: Column<T>
+}
+
+impl<T> ImmutableColumn<T> {
+    pub fn empty() -> ImmutableColumn<T> {
+        ImmutableColumn { inner: Column::empty(false) }
+    }
+
+    pub fn get(c: &ImmutableColumn<T>, e: Entity) -> Option<&T> {
+        Column::get(&c.inner, e)
+    }
+
+    pub fn contains(c: &ImmutableColumn<T>, e: Entity) -> Bool {
+        Column::contains(&c.inner, e)
+    }
+
+    pub fn len(c: &ImmutableColumn<T>) -> usize {
+        Column::len(&c.inner)
+    }
+
+    pub fn changed_tick(c: &ImmutableColumn<T>, e: Entity) -> i64 {
+        Column::changed_tick(&c.inner, e)
+    }
+
+    pub fn set_tick(c: &mut ImmutableColumn<T>, tick: i64) {
+        c.inner.now = tick
+    }
+
+    pub fn replace_whole(c: &mut ImmutableColumn<T>, e: Entity, val: T) {
+        Column::insert(&mut c.inner, e, val)
+    }
+
+    pub fn remove(c: &mut ImmutableColumn<T>, e: Entity) -> Option<T> {
+        Column::remove(&mut c.inner, e)
+    }
+}
+
+// ---- Per-Entity Event Inbox (for Covey Behaviors) ----
+
+pub struct Inbox<E> {
+    pub targets: Vec<Entity>,
+    pub events: Vec<E>
+}
+
+impl<E> Inbox<E> {
+    pub fn new() -> Inbox<E> {
+        Inbox { targets: Vec::new(), events: Vec::new() }
+    }
+
+    pub fn deliver(box_: &mut Inbox<E>, entity: Entity, ev: E) {
+        Vec::push(&mut box_.targets, entity);
+        Vec::push(&mut box_.events, ev)
+    }
+
+    pub fn len(box_: &Inbox<E>) -> usize {
+        Vec::len(&box_.events)
+    }
+
+    pub fn clear(box_: &mut Inbox<E>) {
+        box_.targets = Vec::new();
+        box_.events = Vec::new()
+    }
+
+    pub fn count_for(box_: &Inbox<E>, entity: Entity) -> usize {
+        let mut n = 0usize;
+        for_n(Vec::len(&box_.targets)) { i =>
+            when(box_.targets[i] == entity) { n = n + 1usize }
+        };
+        n
+    }
+}
+
+// ---- Covey WindowWorld & WindowPlugin ----
+
+pub struct WindowWorld {
+    // Entity registry
+    generations: Vec<i64>,
+    alive_flags: Vec<Bool>,
+    free_indices: Vec<usize>,
+    pub tick: i64,
+    pub world_id: i64,
+
+    // Component columns
+    pub windows: Column<Window>,
+    pub modes: Column<WindowMode>,
+    pub minimizes: Column<Minimize>,
+    pub surfaces: ImmutableColumn<Surface>,
+    pub states: ImmutableColumn<WindowState>,
+    pub keyboard_focus: Column<KeyboardFocus>,
+    pub pointer_over: Column<PointerOver>,
+    pub animating: Column<Animating>,
+    pub cursors: Column<CursorIcon>,
+    pub pointer_locks: Column<PointerLock>,
+    pub framebuffers: Column<Framebuffer>,
+
+    // Resources
+    pub keys: Keys,
+    pub pointer: Pointer,
+    pub clipboard: Clipboard,
+    pub frame_time: FrameTime,
+    pub wake_at: WakeAt,
+    pub pacer: Pacer,
+    pub key_repeat: KeyRepeat,
+
+    // Per-step emitted event lists (read by systems during Step)
+    pub close_requested: Vec<CloseRequested>,
+    pub resized: Vec<Resized>,
+    pub focus_changed: Vec<FocusChanged>,
+    pub pointer_moved: Vec<PointerMoved>,
+    pub pointer_left: Vec<PointerLeft>,
+    pub pointer_buttons: Vec<PointerButton>,
+    pub pointer_deltas: Vec<PointerDelta>,
+    pub scrolls: Vec<Scroll>,
+    pub key_inputs: Vec<KeyInput>,
+    pub text_inputs: Vec<TextInput>,
+    pub clipboard_texts: Vec<ClipboardText>,
+    pub redraws: Vec<Redraw>,
+
+    // Per-entity behavior inboxes
+    pub inbox_close: Inbox<CloseRequested>,
+    pub inbox_resized: Inbox<Resized>,
+    pub inbox_focus: Inbox<FocusChanged>,
+    pub inbox_pointer_moved: Inbox<PointerMoved>,
+    pub inbox_pointer_left: Inbox<PointerLeft>,
+    pub inbox_pointer_button: Inbox<PointerButton>,
+    pub inbox_pointer_delta: Inbox<PointerDelta>,
+    pub inbox_scroll: Inbox<Scroll>,
+    pub inbox_key: Inbox<KeyInput>,
+    pub inbox_text: Inbox<TextInput>
+}
+
+pub struct WindowPlugin
+impl Use<[0, *]> for WindowPlugin {}
+
+impl WindowPlugin {
+    pub fn build() -> WindowWorld {
+        WindowWorld::new()
+    }
+}
+
+impl WindowWorld {
+    pub fn new() -> WindowWorld {
+        WindowWorld {
+            generations: Vec::new(),
+            alive_flags: Vec::new(),
+            free_indices: Vec::new(),
+            tick: 1,
+            world_id: 1,
+
+            windows: Column::empty(false),
+            modes: Column::empty(false),
+            minimizes: Column::empty(true),
+            surfaces: ImmutableColumn::empty(),
+            states: ImmutableColumn::empty(),
+            keyboard_focus: Column::empty(true),
+            pointer_over: Column::empty(true),
+            animating: Column::empty(true),
+            cursors: Column::empty(false),
+            pointer_locks: Column::empty(true),
+            framebuffers: Column::empty(false),
+
+            keys: Keys::new(),
+            pointer: Pointer::new(),
+            clipboard: Clipboard::new(),
+            frame_time: FrameTime::zero(),
+            wake_at: WakeAt::none(),
+            pacer: Pacer::new(),
+            key_repeat: KeyRepeat::new(),
+
+            close_requested: Vec::new(),
+            resized: Vec::new(),
+            focus_changed: Vec::new(),
+            pointer_moved: Vec::new(),
+            pointer_left: Vec::new(),
+            pointer_buttons: Vec::new(),
+            pointer_deltas: Vec::new(),
+            scrolls: Vec::new(),
+            key_inputs: Vec::new(),
+            text_inputs: Vec::new(),
+            clipboard_texts: Vec::new(),
+            redraws: Vec::new(),
+
+            inbox_close: Inbox::new(),
+            inbox_resized: Inbox::new(),
+            inbox_focus: Inbox::new(),
+            inbox_pointer_moved: Inbox::new(),
+            inbox_pointer_left: Inbox::new(),
+            inbox_pointer_button: Inbox::new(),
+            inbox_pointer_delta: Inbox::new(),
+            inbox_scroll: Inbox::new(),
+            inbox_key: Inbox::new(),
+            inbox_text: Inbox::new()
+        }
+    }
+
+    pub fn advance_tick(w: &mut WindowWorld) {
+        w.tick = w.tick + 1;
+        let t = w.tick;
+        w.windows.now = t;
+        w.modes.now = t;
+        w.minimizes.now = t;
+        ImmutableColumn::set_tick(&mut w.surfaces, t);
+        ImmutableColumn::set_tick(&mut w.states, t);
+        w.keyboard_focus.now = t;
+        w.pointer_over.now = t;
+        w.animating.now = t;
+        w.cursors.now = t;
+        w.pointer_locks.now = t;
+        w.framebuffers.now = t
+    }
+
+    pub fn clear_step_events(w: &mut WindowWorld) {
+        w.close_requested = Vec::new();
+        w.resized = Vec::new();
+        w.focus_changed = Vec::new();
+        w.pointer_moved = Vec::new();
+        w.pointer_left = Vec::new();
+        w.pointer_buttons = Vec::new();
+        w.pointer_deltas = Vec::new();
+        w.scrolls = Vec::new();
+        w.key_inputs = Vec::new();
+        w.text_inputs = Vec::new();
+        w.clipboard_texts = Vec::new();
+        w.redraws = Vec::new()
+    }
+
+    pub fn spawn_empty(w: &mut WindowWorld) -> Entity {
+        match(Vec::pop(&mut w.free_indices)) {
+            Some(idx) =>
+                let gen = w.generations[idx] + 1;
+                w.generations[idx] = gen;
+                w.alive_flags[idx] = true;
+                Entity { index: idx, generation: gen, world: w.world_id },
+            None =>
+                let idx = Vec::len(&w.generations);
+                Vec::push(&mut w.generations, 1);
+                Vec::push(&mut w.alive_flags, true);
+                Entity { index: idx, generation: 1, world: w.world_id }
+        }
+    }
+
+    pub fn contains(w: &WindowWorld, e: Entity) -> Bool {
+        if(e.world != w.world_id or { e.index >= Vec::len(&w.generations) }) {
+            false
+        } else {
+            w.alive_flags[e.index] and { w.generations[e.index] == e.generation }
+        }
+    }
+
+    pub fn spawn_window(w: &mut WindowWorld, win: Window) -> Entity {
+        let e = WindowWorld::spawn_empty(w);
+        Column::insert(&mut w.windows, e, win);
+        e
+    }
+
+    pub fn spawn_window_with_fb(w: &mut WindowWorld, win: Window, fb: Framebuffer) -> Entity {
+        let e = WindowWorld::spawn_window(w, win);
+        Column::insert(&mut w.framebuffers, e, fb);
+        e
+    }
+
+    pub fn despawn(w: &mut WindowWorld, e: Entity) -> Bool {
+        if(not(WindowWorld::contains(&*w, e))) {
+            false
+        } else {
+            w.alive_flags[e.index] = false;
+            let _ = Column::remove(&mut w.windows, e);
+            let _ = Column::remove(&mut w.modes, e);
+            let _ = Column::remove(&mut w.minimizes, e);
+            let _ = ImmutableColumn::remove(&mut w.surfaces, e);
+            let _ = ImmutableColumn::remove(&mut w.states, e);
+            let _ = Column::remove(&mut w.keyboard_focus, e);
+            let _ = Column::remove(&mut w.pointer_over, e);
+            let _ = Column::remove(&mut w.animating, e);
+            let _ = Column::remove(&mut w.cursors, e);
+            let _ = Column::remove(&mut w.pointer_locks, e);
+            let _ = Column::remove(&mut w.framebuffers, e);
+            Vec::push(&mut w.free_indices, e.index);
+            true
+        }
+    }
+
+    // Read-only Immutable component getters
+    pub fn surface(w: &WindowWorld, e: Entity) -> Option<Surface> {
+        match(ImmutableColumn::get(&w.surfaces, e)) { Some(s) => Some(*s), None => None }
+    }
+
+    pub fn window_state(w: &WindowWorld, e: Entity) -> Option<WindowState> {
+        match(ImmutableColumn::get(&w.states, e)) { Some(s) => Some(*s), None => None }
+    }
+
+    pub fn window(w: &WindowWorld, e: Entity) -> Option<&Window> {
+        Column::get(&w.windows, e)
+    }
+
+    pub fn window_mut(w: &mut WindowWorld, e: Entity) -> Option<&mut Window> {
+        Column::get_mut(&mut w.windows, e)
+    }
+
+    pub fn framebuffer(w: &WindowWorld, e: Entity) -> Option<&Framebuffer> {
+        Column::get(&w.framebuffers, e)
+    }
+
+    pub fn framebuffer_mut(w: &mut WindowWorld, e: Entity) -> Option<&mut Framebuffer> {
+        Column::get_mut(&mut w.framebuffers, e)
+    }
+
+    pub fn set_mode(w: &mut WindowWorld, e: Entity, mode: WindowMode) {
+        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.modes, e, mode) }
+    }
+
+    pub fn request_minimize(w: &mut WindowWorld, e: Entity) {
+        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.minimizes, e, Minimize) }
+    }
+
+    pub fn set_cursor(w: &mut WindowWorld, e: Entity, icon: CursorIcon) {
+        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.cursors, e, icon) }
+    }
+
+    pub fn set_animating(w: &mut WindowWorld, e: Entity, on: Bool) {
+        if(on) {
+            when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.animating, e, Animating) }
+        } else {
+            let _ = Column::remove(&mut w.animating, e); ()
+        }
+    }
+
+    pub fn set_pointer_lock(w: &mut WindowWorld, e: Entity, locked: Bool) {
+        if(locked) {
+            when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.pointer_locks, e, PointerLock) }
+        } else {
+            let _ = Column::remove(&mut w.pointer_locks, e); ()
+        }
+    }
+
+    pub fn has_keyboard_focus(w: &WindowWorld, e: Entity) -> Bool {
+        Column::contains(&w.keyboard_focus, e)
+    }
+
+    pub fn has_pointer_over(w: &WindowWorld, e: Entity) -> Bool {
+        Column::contains(&w.pointer_over, e)
+    }
+
+    pub fn window_count(w: &WindowWorld) -> usize {
+        Column::len(&w.windows)
+    }
+}
+
+// ---- Loop Flow & Stats ----
+
+pub enum Flow {
+    Continue,
+    Done,
+    Disconnected
+}
+impl Use<[0, *]> for Flow {}
+
+impl Eq for Flow {
+    fn ==(a: Flow, b: Flow) -> Bool {
+        match((a, b)) {
+            (Flow::Continue, Flow::Continue) => true,
+            (Flow::Done, Flow::Done) => true,
+            (Flow::Disconnected, Flow::Disconnected) => true,
+            _ => false
+        }
+    }
+}
+
+pub struct Stats {
+    pub wakeups: u64,
+    pub frames: u64,
+    pub commits: u64,
+    pub input_frames: u64,
+    pub callback_frames: u64,
+    pub timer_frames: u64
+}
+impl Use<[0, *]> for Stats {}
+
+impl Stats {
+    pub fn zero() -> Stats {
+        Stats {
+            wakeups: 0u64,
+            frames: 0u64,
+            commits: 0u64,
+            input_frames: 0u64,
+            callback_frames: 0u64,
+            timer_frames: 0u64
+        }
+    }
+}
+
+// Per-window binding between a Covey `Entity` and its backend `win_id`.
+struct WindowBinding {
+    entity: Entity,
+    win_id: u32,
+    sent: Window,
+    sent_mode: WindowMode,
+    configured: Bool,
+    width: u32,
+    height: u32,
+    scale: Scale,
+    state: WindowState,
+    frame_requested: Bool,
+    frame_done: Bool,
+    commits: u64,
+    frame_seq: u64,
+    has_cursor: Bool,
+    last_cursor: CursorIcon,
+    locked: Bool
+}
+
+// Effect-polymorphic WindowLoop: drives any `WindowWorld` over any `WindowBackend`.
+pub struct WindowLoop {
+    bindings: Vec<WindowBinding>,
+    pub keymap: Keymap,
+    pub keyboard_focus: Option<Entity>,
+    pub pointer_focus: Option<Entity>,
+    generation: u32,
+    started: Bool,
+    start_ns: u64,
+    last_step_ns: u64,
+    pub stats: Stats
+}
+
+impl WindowLoop {
+    pub fn new() -> WindowLoop {
+        WindowLoop {
+            bindings: Vec::new(),
+            keymap: Keymap::us_qwerty(),
+            keyboard_focus: None,
+            pointer_focus: None,
+            generation: 0u32,
+            started: false,
+            start_ns: 0u64,
+            last_step_ns: 0u64,
+            stats: Stats::zero()
+        }
+    }
+
+    fn find_by_entity(lp: &WindowLoop, e: Entity) -> Option<usize> {
+        let mut found = false;
+        let mut idx = 0usize;
+        let n = Vec::len(&lp.bindings);
+        let mut i = 0usize;
+        while({ i < n and { not(found) } }) {
+            when(lp.bindings[i].entity == e) { found = true; idx = i };
+            i = i + 1usize
+        };
+        if(found) { Some(idx) } else { None }
+    }
+
+    fn find_by_win_id(lp: &WindowLoop, wid: u32) -> Option<usize> {
+        let mut found = false;
+        let mut idx = 0usize;
+        let n = Vec::len(&lp.bindings);
+        let mut i = 0usize;
+        while({ i < n and { not(found) } }) {
+            when(lp.bindings[i].win_id == wid) { found = true; idx = i };
+            i = i + 1usize
+        };
+        if(found) { Some(idx) } else { None }
+    }
+
+    // Lookup the backend window ID assigned to a spawned `Entity`.
+    pub fn backend_id_of(lp: &WindowLoop, e: Entity) -> Option<u32> {
+        match(WindowLoop::find_by_entity(lp, e)) {
+            Some(i) => Some(lp.bindings[i].win_id),
+            None => None
+        }
+    }
+
+    // Emit a key event + optional text event into world lists & entity inboxes.
+    fn emit_key(lp: &mut WindowLoop, world: &mut WindowWorld, entity: Entity, evdev: u32, pressed: Bool, repeat: Bool) {
+        let code = KeyCode::new(evdev as u16);
+        let _ = Keys::set(&mut world.keys, code, pressed);
+        let mods = Keys::modifiers(&world.keys);
+        // Sync keymap shift/ctrl/alt/super from tracked keys as well as protocol modifiers.
+        let mut mask = 0u32;
+        when(mods.shift) { mask = int_or(mask, 1u32) };
+        when(mods.control) { mask = int_or(mask, 4u32) };
+        when(mods.alt) { mask = int_or(mask, 8u32) };
+        when(mods.super_) { mask = int_or(mask, 64u32) };
+        Keymap::set_modifiers(&mut lp.keymap, mask, 0u32, 0u32, 0u32);
+
+        let key = Keymap::key(&lp.keymap, evdev);
+        let kev = KeyInput {
+            window: entity,
+            code: code,
+            key: key,
+            pressed: pressed,
+            repeat: repeat,
+            modifiers: mods
+        };
+        Vec::push(&mut world.key_inputs, kev);
+        Inbox::deliver(&mut world.inbox_key, entity, kev);
+
+        when(pressed) {
+            let typed = Keymap::typed(&mut lp.keymap, evdev);
+            when(typed == Typed::Text) {
+                let s = Keymap::text(&lp.keymap);
+                Vec::push(&mut world.text_inputs, TextInput::new(entity, s));
+                Inbox::deliver(&mut world.inbox_text, entity, TextInput::new(entity, s))
+            }
+        }
+    }
+
+    // Stage 1: Poll & apply all compositor events to `WindowWorld`.
+    // Returns false if the compositor disconnected.
+    fn apply_events(lp: &mut WindowLoop, world: &mut WindowWorld, events: Vec<CompositorEvent>, now_ns: u64) -> Bool {
+        let mut disconnected = false;
+        let mut had_input = false;
+        let mut had_callback = false;
+        let n = Vec::len(&events);
+
+        for_n(n) { k =>
+            match(&events[k]) {
+                CompositorEvent::Disconnected => disconnected = true,
+
+                CompositorEvent::Configure(win_id, width, height, state) =>
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let first = not(lp.bindings[bi].configured);
+                                lp.bindings[bi].configured = true;
+                                when(*width > 0u32 and { *height > 0u32 }) {
+                                    lp.bindings[bi].width = *width;
+                                    lp.bindings[bi].height = *height
+                                };
+                                lp.bindings[bi].state = *state;
+                                let new_surface = Surface::new(lp.bindings[bi].width, lp.bindings[bi].height, lp.bindings[bi].scale);
+                                let prev_state = WindowWorld::window_state(&*world, entity);
+                                let state_changed = match(prev_state) { Some(ps) => ps != *state, None => true };
+                                when(state_changed) {
+                                    ImmutableColumn::replace_whole(&mut world.states, entity, *state)
+                                };
+                                let prev_surf = WindowWorld::surface(&*world, entity);
+                                let surf_changed = match(prev_surf) { Some(ps) => ps != new_surface, None => true };
+                                when(surf_changed) {
+                                    ImmutableColumn::replace_whole(&mut world.surfaces, entity, new_surface);
+                                    when(not(first) and { prev_surf.is_some() }) {
+                                        let ev = Resized { window: entity, surface: new_surface };
+                                        Vec::push(&mut world.resized, ev);
+                                        Inbox::deliver(&mut world.inbox_resized, entity, ev)
+                                    }
+                                }
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::ScaleChanged(win_id, scale) =>
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            when(lp.bindings[bi].scale != *scale) {
+                                lp.bindings[bi].scale = *scale;
+                                when(lp.bindings[bi].configured and { WindowWorld::contains(&*world, entity) }) {
+                                    let new_surface = Surface::new(lp.bindings[bi].width, lp.bindings[bi].height, *scale);
+                                    let prev_surf = WindowWorld::surface(&*world, entity);
+                                    let changed = match(prev_surf) { Some(ps) => ps != new_surface, None => true };
+                                    when(changed) {
+                                        ImmutableColumn::replace_whole(&mut world.surfaces, entity, new_surface);
+                                        when(prev_surf.is_some()) {
+                                            let ev = Resized { window: entity, surface: new_surface };
+                                            Vec::push(&mut world.resized, ev);
+                                            Inbox::deliver(&mut world.inbox_resized, entity, ev)
+                                        }
+                                    }
+                                }
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::OutputRefresh(win_id, refresh_ns) =>
+                    let _ = win_id;
+                    when(*refresh_ns > 0u64) {
+                        Pacer::set_refresh(&mut world.pacer, *refresh_ns)
+                    },
+
+                CompositorEvent::Close(win_id) =>
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let auto_close = match(WindowWorld::window(&*world, entity)) {
+                                    Some(w) => w.close_on_request,
+                                    None => false
+                                };
+                                let ev = CloseRequested { window: entity };
+                                Vec::push(&mut world.close_requested, ev);
+                                Inbox::deliver(&mut world.inbox_close, entity, ev);
+                                when(auto_close) {
+                                    let _ = WindowWorld::despawn(world, entity); ()
+                                }
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::FrameDone(win_id, time_ms) =>
+                    let _ = time_ms;
+                    had_callback = true;
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            lp.bindings[bi].frame_requested = false;
+                            lp.bindings[bi].frame_done = true,
+                        None => ()
+                    },
+
+                CompositorEvent::Presented(win_id, seq, display_ns, refresh_ns) =>
+                    let _ = win_id;
+                    Pacer::presented(&mut world.pacer, *seq, *display_ns);
+                    when(*refresh_ns > 0u64) {
+                        Pacer::set_refresh(&mut world.pacer, *refresh_ns)
+                    },
+
+                CompositorEvent::BufferReleased(win_id, generation, buf_idx) =>
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            match(WindowWorld::framebuffer_mut(world, entity)) {
+                                Some(fb) => Framebuffer::release_buffer(fb, *generation, *buf_idx),
+                                None => ()
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::KeyboardEnter(win_id) =>
+                    had_input = true;
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            when(WindowWorld::contains(&*world, entity)) {
+                                lp.keyboard_focus = Some(entity);
+                                Column::insert(&mut world.keyboard_focus, entity, KeyboardFocus);
+                                let ev = FocusChanged { window: entity, focused: true };
+                                Vec::push(&mut world.focus_changed, ev);
+                                Inbox::deliver(&mut world.inbox_focus, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::KeyboardLeave(win_id) =>
+                    had_input = true;
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            lp.keyboard_focus = None;
+                            KeyRepeat::clear(&mut world.key_repeat);
+                            Keymap::reset_compose(&mut lp.keymap);
+                            // Release every held key cleanly one at a time.
+                            let mut releasing = true;
+                            while({ releasing }) {
+                                match(Keys::release_one(&mut world.keys)) {
+                                    Some(kc) =>
+                                        when(WindowWorld::contains(&*world, entity)) {
+                                            let mods = Keys::modifiers(&world.keys);
+                                            let key = Keymap::key(&lp.keymap, kc.code as u32);
+                                            let kev = KeyInput {
+                                                window: entity,
+                                                code: kc,
+                                                key: key,
+                                                pressed: false,
+                                                repeat: false,
+                                                modifiers: mods
+                                            };
+                                            Vec::push(&mut world.key_inputs, kev);
+                                            Inbox::deliver(&mut world.inbox_key, entity, kev)
+                                        },
+                                    None => releasing = false
+                                }
+                            };
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let _ = Column::remove(&mut world.keyboard_focus, entity);
+                                let ev = FocusChanged { window: entity, focused: false };
+                                Vec::push(&mut world.focus_changed, ev);
+                                Inbox::deliver(&mut world.inbox_focus, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::Key(win_id, evdev, pressed) =>
+                    had_input = true;
+                    let target = match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) => Some(lp.bindings[bi].entity),
+                        None => lp.keyboard_focus
+                    };
+                    match(target) {
+                        Some(entity) =>
+                            when(WindowWorld::contains(&*world, entity)) {
+                                if(*pressed) {
+                                    let rep = Keymap::repeats(&lp.keymap, *evdev);
+                                    KeyRepeat::press(&mut world.key_repeat, *evdev, rep, now_ns)
+                                } else {
+                                    KeyRepeat::release(&mut world.key_repeat, *evdev)
+                                };
+                                WindowLoop::emit_key(lp, world, entity, *evdev, *pressed, false)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::ModifiersChanged(depressed, latched, locked, group) =>
+                    Keymap::set_modifiers(&mut lp.keymap, *depressed, *latched, *locked, *group),
+
+                CompositorEvent::RepeatInfo(rate, delay_ms) =>
+                    KeyRepeat::set_info(&mut world.key_repeat, *rate, *delay_ms),
+
+                CompositorEvent::PointerEnter(win_id, x, y) =>
+                    had_input = true;
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            when(WindowWorld::contains(&*world, entity)) {
+                                lp.pointer_focus = Some(entity);
+                                lp.bindings[bi].has_cursor = false;
+                                Pointer::enter(&mut world.pointer, Entity::raw_id(entity), *x, *y);
+                                Column::insert(&mut world.pointer_over, entity, PointerOver);
+                                let ev = PointerMoved { window: entity, x: *x, y: *y };
+                                Vec::push(&mut world.pointer_moved, ev);
+                                Inbox::deliver(&mut world.inbox_pointer_moved, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::PointerLeave(win_id) =>
+                    had_input = true;
+                    match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) =>
+                            let entity = lp.bindings[bi].entity;
+                            lp.pointer_focus = None;
+                            Pointer::leave(&mut world.pointer);
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let _ = Column::remove(&mut world.pointer_over, entity);
+                                let ev = PointerLeft { window: entity };
+                                Vec::push(&mut world.pointer_left, ev);
+                                Inbox::deliver(&mut world.inbox_pointer_left, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::PointerMotion(win_id, x, y) =>
+                    had_input = true;
+                    let target = match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) => Some(lp.bindings[bi].entity),
+                        None => lp.pointer_focus
+                    };
+                    match(target) {
+                        Some(entity) =>
+                            Pointer::moved(&mut world.pointer, *x, *y);
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let ev = PointerMoved { window: entity, x: *x, y: *y };
+                                Vec::push(&mut world.pointer_moved, ev);
+                                Inbox::deliver(&mut world.inbox_pointer_moved, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::PointerButton(win_id, button, pressed) =>
+                    had_input = true;
+                    let target = match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) => Some(lp.bindings[bi].entity),
+                        None => lp.pointer_focus
+                    };
+                    match(target) {
+                        Some(entity) =>
+                            Pointer::set_button(&mut world.pointer, *button, *pressed);
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let ev = PointerButton { window: entity, button: *button, pressed: *pressed };
+                                Vec::push(&mut world.pointer_buttons, ev);
+                                Inbox::deliver(&mut world.inbox_pointer_button, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::PointerDelta(win_id, dx, dy) =>
+                    had_input = true;
+                    let target = match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) => Some(lp.bindings[bi].entity),
+                        None => lp.pointer_focus
+                    };
+                    match(target) {
+                        Some(entity) =>
+                            Pointer::add_delta(&mut world.pointer, *dx, *dy);
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let ev = PointerDelta { window: entity, dx: *dx, dy: *dy };
+                                Vec::push(&mut world.pointer_deltas, ev);
+                                Inbox::deliver(&mut world.inbox_pointer_delta, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::Scroll(win_id, dx, dy, has_lines, lines_x, lines_y) =>
+                    had_input = true;
+                    let target = match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
+                        Some(bi) => Some(lp.bindings[bi].entity),
+                        None => lp.pointer_focus
+                    };
+                    match(target) {
+                        Some(entity) =>
+                            when(WindowWorld::contains(&*world, entity)) {
+                                let ev = Scroll {
+                                    window: entity,
+                                    dx: *dx,
+                                    dy: *dy,
+                                    has_lines: *has_lines,
+                                    lines_x: *lines_x,
+                                    lines_y: *lines_y
+                                };
+                                Vec::push(&mut world.scrolls, ev);
+                                Inbox::deliver(&mut world.inbox_scroll, entity, ev)
+                            },
+                        None => ()
+                    },
+
+                CompositorEvent::ClipboardReceived(text) =>
+                    Vec::push(&mut world.clipboard_texts, ClipboardText { text: String::from(text.as_str()) })
+            }
+        };
+
+        when(had_input) { lp.stats.input_frames = lp.stats.input_frames + 1u64 };
+        when(had_callback) { lp.stats.callback_frames = lp.stats.callback_frames + 1u64 };
+        not(disconnected)
+    }
+
+    // Stage 4: Sync ECS world requests -> `WindowBackend` effect.
+    fn sync_world(lp: &mut WindowLoop, world: &mut WindowWorld) / WindowBackend {
+        // 1. Destroy windows despawned or whose `Window` component was removed.
+        let mut kept = Vec::with_capacity(Vec::len(&lp.bindings));
+        let old = replace(&mut lp.bindings, Vec::new());
+        for_n(Vec::len(&old)) { i =>
+            let b = &old[i];
+            if(Column::contains(&world.windows, b.entity)) {
+                Vec::push(&mut kept, WindowBinding {
+                    entity: b.entity,
+                    win_id: b.win_id,
+                    sent: Window::clone_win(&b.sent),
+                    sent_mode: b.sent_mode,
+                    configured: b.configured,
+                    width: b.width,
+                    height: b.height,
+                    scale: b.scale,
+                    state: b.state,
+                    frame_requested: b.frame_requested,
+                    frame_done: b.frame_done,
+                    commits: b.commits,
+                    frame_seq: b.frame_seq,
+                    has_cursor: b.has_cursor,
+                    last_cursor: b.last_cursor,
+                    locked: b.locked
+                })
+            } else {
+                backend_destroy_window(b.win_id)
+            }
+        };
+        lp.bindings = kept;
+
+        // 2. Create newly spawned `Window` entities.
+        let nw = Column::len(&world.windows);
+        for_n(nw) { i =>
+            let e = world.windows.owners[i];
+            when(WindowLoop::find_by_entity(&*lp, e).is_none()) {
+                let win_copy = Window::clone_win(&world.windows.dense[i]);
+                let sent_copy = Window::clone_win(&world.windows.dense[i]);
+                let mode = match(Column::get(&world.modes, e)) { Some(m) => *m, None => WindowMode::Windowed };
+                let w0 = if(sent_copy.width > 0u32) { sent_copy.width } else { 1u32 };
+                let h0 = if(sent_copy.height > 0u32) { sent_copy.height } else { 1u32 };
+                let wid = backend_create_window(Entity::raw_id(e), win_copy, mode);
+                Vec::push(&mut lp.bindings, WindowBinding {
+                    entity: e,
+                    win_id: wid,
+                    sent: sent_copy,
+                    sent_mode: mode,
+                    configured: false,
+                    width: w0,
+                    height: h0,
+                    scale: Scale::ONE,
+                    state: WindowState::empty(),
+                    frame_requested: false,
+                    frame_done: false,
+                    commits: 0u64,
+                    frame_seq: 0u64,
+                    has_cursor: false,
+                    last_cursor: CursorIcon::Default,
+                    locked: false
+                })
+            }
+        };
+
+        // 3. Push mutations (Window / WindowMode / Minimize / CursorIcon / PointerLock).
+        let nb = Vec::len(&lp.bindings);
+        for_n(nb) { i =>
+            let entity = lp.bindings[i].entity;
+            let wid = lp.bindings[i].win_id;
+            let mode = match(Column::get(&world.modes, entity)) { Some(m) => *m, None => WindowMode::Windowed };
+            let min_req = Column::remove(&mut world.minimizes, entity).is_some();
+            let sent_ref = &lp.bindings[i].sent;
+            let win_changed = match(Column::get(&world.windows, entity)) {
+                Some(cur) => not(Window::equals(cur, sent_ref)),
+                None => false
+            };
+            when(win_changed or { mode != lp.bindings[i].sent_mode } or { min_req }) {
+                match(Column::get(&world.windows, entity)) {
+                    Some(cur) =>
+                        let send_w = Window::clone_win(cur);
+                        lp.bindings[i].sent = Window::clone_win(cur);
+                        lp.bindings[i].sent_mode = mode;
+                        backend_update_window(wid, send_w, mode, min_req),
+                    None => ()
+                }
+            };
+
+            // PointerLock sync
+            let want_lock = Column::contains(&world.pointer_locks, entity);
+            when(want_lock != lp.bindings[i].locked) {
+                lp.bindings[i].locked = want_lock;
+                backend_set_pointer_lock(wid, want_lock)
+            };
+
+            // CursorIcon sync
+            let want_cursor = if(want_lock) {
+                CursorIcon::Hidden
+            } else {
+                match(Column::get(&world.cursors, entity)) { Some(c) => *c, None => CursorIcon::Default }
+            };
+            when(not(lp.bindings[i].has_cursor) or { lp.bindings[i].last_cursor != want_cursor }) {
+                lp.bindings[i].has_cursor = true;
+                lp.bindings[i].last_cursor = want_cursor;
+                backend_set_cursor(wid, want_cursor)
+            }
+        };
+
+        // 4. Sync Clipboard resource.
+        match(Clipboard::take_set(&mut world.clipboard)) {
+            Some(txt) => backend_set_clipboard(txt),
+            None => ()
+        };
+        when(Clipboard::take_request(&mut world.clipboard)) {
+            backend_request_clipboard()
+        }
+    }
+
+    // Stage 5: Allocate/resize framebuffers, acquire linear `FrameTicket`, run
+    // caller's `on_redraw` consuming & returning the ticket, commit to backend!
+    fn present_framebuffers<R, E: EffectRow>(
+        lp: &mut WindowLoop,
+        world: &mut WindowWorld,
+        mut on_redraw: R
+    ) / WindowBackend + E
+    where
+        R: Fn<(&mut WindowWorld, Entity, FrameTicket), Output = FrameTicket, Effects = E>
+    {
+        let nb = Vec::len(&lp.bindings);
+        for_n(nb) { i =>
+            let entity = lp.bindings[i].entity;
+            let wid = lp.bindings[i].win_id;
+            let configured = lp.bindings[i].configured;
+            let log_w = lp.bindings[i].width;
+            let log_h = lp.bindings[i].height;
+            let win_scale = lp.bindings[i].scale;
+            let frame_req_out = lp.bindings[i].frame_requested;
+            let animating = Column::contains(&world.animating, entity);
+
+            // Check if entity has a Framebuffer and prepare pool + requests.
+            let mut has_fb = false;
+            let mut eff_scale = win_scale;
+            let mut pix_w = 0u32;
+            let mut pix_h = 0u32;
+            match(WindowWorld::framebuffer_mut(world, entity)) {
+                Some(fb) =>
+                    has_fb = true;
+                    eff_scale = if(fb.has_fixed_scale) { fb.fixed_scale } else { win_scale };
+                    pix_w = Scale::to_pixels(eff_scale, log_w);
+                    pix_h = Scale::to_pixels(eff_scale, log_h);
+                    lp.generation = lp.generation + 1u32;
+                    let _ = Framebuffer::ensure_pool(fb, pix_w, pix_h, eff_scale, lp.generation);
+                    Framebuffer::take_requests(fb),
+                None => ()
+            };
+
+            when(has_fb and { configured } and { not(frame_req_out) }) {
+                let maybe_ticket = match(WindowWorld::framebuffer_mut(world, entity)) {
+                    Some(fb) => Framebuffer::acquire_frame(fb),
+                    None => None
+                };
+                match(maybe_ticket) {
+                    Some(ticket) =>
+                        Vec::push(&mut world.redraws, Redraw { window: entity });
+                        let drawn_ticket = on_redraw(world, entity, ticket);
+                        let committed = match(WindowWorld::framebuffer_mut(world, entity)) {
+                            Some(fb) => Framebuffer::commit_frame(fb, drawn_ticket),
+                            None => FrameTicket::drop_orphan(drawn_ticket); abort("framebuffer removed during Redraw")
+                        };
+                        let want_cb = animating;
+                        let seq = backend_commit_buffer(BufferCommit {
+                            win_id: wid,
+                            buf_idx: committed.buf_idx,
+                            generation: committed.generation,
+                            width: committed.width,
+                            height: committed.height,
+                            logical_width: log_w,
+                            logical_height: log_h,
+                            scale: committed.scale,
+                            damage: committed.regions,
+                            request_frame: want_cb,
+                            pixels_ptr: committed.pixels_ptr,
+                            shm_fd: committed.shm_fd,
+                            shm_bytes: committed.shm_bytes
+                        });
+                        lp.bindings[i].commits = lp.bindings[i].commits + 1u64;
+                        when(want_cb) {
+                            lp.bindings[i].frame_requested = true;
+                            lp.bindings[i].frame_seq = seq
+                        };
+                        lp.stats.commits = lp.stats.commits + 1u64,
+                    None => ()
+                }
+            }
+        }
+    }
+
+    // One complete 5-stage wakeup of the Covey `WindowLoop`!
+    pub fn step_with<F, R, E: EffectRow>(
+        lp: &mut WindowLoop,
+        world: &mut WindowWorld,
+        timeout_ms: i32,
+        mut on_step: F,
+        mut on_redraw: R
+    ) -> Flow / WindowBackend + E
+    where
+        F: Fn<(&mut WindowWorld,), Output = (), Effects = E>,
+        R: Fn<(&mut WindowWorld, Entity, FrameTicket), Output = FrameTicket, Effects = E>
+    {
+        WindowWorld::advance_tick(world);
+        WindowWorld::clear_step_events(world);
+
+        let now0 = backend_now_ns();
+        when(not(lp.started)) {
+            lp.started = true;
+            lp.start_ns = now0;
+            lp.last_step_ns = now0
+        };
+
+        // 1. Poll and apply compositor events.
+        let events = backend_poll_events(timeout_ms);
+        lp.stats.wakeups = lp.stats.wakeups + 1u64;
+        let now_ns = backend_now_ns();
+        let connected = WindowLoop::apply_events(lp, world, events, now_ns);
+        if(not(connected)) {
+            Flow::Disconnected
+        } else {
+            // Pump client-side key repeat if due.
+            match(KeyRepeat::due(&mut world.key_repeat, now_ns)) {
+                Some(evdev) =>
+                    match(lp.keyboard_focus) {
+                        Some(focused) =>
+                            when(WindowWorld::contains(&*world, focused)) {
+                                WindowLoop::emit_key(lp, world, focused, evdev, true, true)
+                            },
+                        None => ()
+                    },
+                None => ()
+            };
+
+            // Check WakeAt timer trigger for stats before resetting it.
+            match(WakeAt::get(&world.wake_at)) {
+                Some(dl) => when(now_ns >= dl) { lp.stats.timer_frames = lp.stats.timer_frames + 1u64 },
+                None => ()
+            };
+            WakeAt::clear(&mut world.wake_at);
+
+            // 2. Compute FrameTime via StereoKit Pacer (with wall-clock fallback).
+            let main_commits = if(Vec::len(&lp.bindings) > 0usize) { lp.bindings[0].commits } else { 0u64 };
+            let paced = Pacer::next(&mut world.pacer, main_commits + 1u64, now_ns);
+            let wall_dt_ns = if(now_ns >= lp.last_step_ns) { now_ns - lp.last_step_ns } else { 0u64 };
+            lp.last_step_ns = now_ns;
+            let dt_ns = if(paced.dt_ns > 0u64) { paced.dt_ns } else { wall_dt_ns };
+            let elapsed_ns = if(now_ns >= lp.start_ns) { now_ns - lp.start_ns } else { 0u64 };
+            let next_count = world.frame_time.frame_count + 1u64;
+            world.frame_time = FrameTime {
+                now_ns: now_ns,
+                display_ns: paced.display_ns,
+                dt_ns: dt_ns,
+                dt: (dt_ns as f32) / 1000000000.0f32,
+                frame_count: next_count,
+                elapsed_ns: elapsed_ns
+            };
+            lp.stats.frames = lp.stats.frames + 1u64;
+
+            // 3. Emit `Step` (user update + UI layout hook).
+            on_step(world);
+
+            // 4. Sync world state -> compositor backend.
+            WindowLoop::sync_world(lp, world);
+
+            // 5. Present framebuffers via linear `FrameTicket` + `Redraw`.
+            WindowLoop::present_framebuffers(lp, world, on_redraw);
+
+            if(Vec::len(&lp.bindings) == 0usize) { Flow::Done } else { Flow::Continue }
+        }
+    }
+}

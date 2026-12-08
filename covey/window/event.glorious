@@ -1,0 +1,431 @@
+// Covey window components, immutable state components, timing resources,
+// event labels, and normalized backend-agnostic `CompositorEvent`.
+
+use super::scale::{Scale};
+use super::input::{Key, KeyCode, Modifiers, MouseButton};
+
+// ---- Entity (matches covey/ecs/ecs.glorious exact layout) ----
+
+pub struct Entity {
+    pub index: usize,
+    pub generation: i64,
+    pub world: i64
+}
+impl Use<[0, *]> for Entity {}
+
+impl Eq for Entity {
+    fn ==(a: Entity, b: Entity) -> Bool {
+        a.index == b.index and { a.generation == b.generation } and { a.world == b.world }
+    }
+}
+
+impl Entity {
+    pub const PLACEHOLDER: Entity = Entity { index: 18446744073709551615usize, generation: 0, world: 0 };
+
+    // Stable 64-bit packed identifier for backend protocol tagging.
+    pub fn raw_id(e: Entity) -> u64 {
+        int_or(int_shl((e.generation as u64), 32u64), int_and((e.index as u64), 4294967295u64))
+    }
+}
+
+// ---- Mutability markers (matching Covey's Immutable component contract) ----
+
+pub struct Mutable
+impl Use<[0, *]> for Mutable {}
+
+pub struct Immutable
+impl Use<[0, *]> for Immutable {}
+
+pub trait Mutability {
+    type Writes
+}
+
+// ---- Window Components ----
+
+// A window the app wants: spawn it to open one, despawn to close.
+// Mutating fields after creation sends updates to the compositor.
+pub struct Window {
+    pub title: String,
+    pub app_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub has_min_size: Bool,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub has_max_size: Bool,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub resizable: Bool,
+    pub decorated: Bool,
+    pub close_on_request: Bool,
+    pub passthrough: Bool
+}
+
+impl Window {
+    pub fn new(title: &str) -> Window {
+        Window {
+            title: String::from(title),
+            app_id: String::new(),
+            width: 800u32,
+            height: 600u32,
+            has_min_size: false,
+            min_width: 0u32,
+            min_height: 0u32,
+            has_max_size: false,
+            max_width: 0u32,
+            max_height: 0u32,
+            resizable: true,
+            decorated: true,
+            close_on_request: true,
+            passthrough: false
+        }
+    }
+
+    pub fn clone_win(w: &Window) -> Window {
+        Window {
+            title: String::from(w.title.as_str()),
+            app_id: String::from(w.app_id.as_str()),
+            width: w.width,
+            height: w.height,
+            has_min_size: w.has_min_size,
+            min_width: w.min_width,
+            min_height: w.min_height,
+            has_max_size: w.has_max_size,
+            max_width: w.max_width,
+            max_height: w.max_height,
+            resizable: w.resizable,
+            decorated: w.decorated,
+            close_on_request: w.close_on_request,
+            passthrough: w.passthrough
+        }
+    }
+
+    pub fn equals(a: &Window, b: &Window) -> Bool {
+        a.title.as_str() == b.title.as_str()
+            and { a.app_id.as_str() == b.app_id.as_str() }
+            and { a.width == b.width }
+            and { a.height == b.height }
+            and { a.has_min_size == b.has_min_size }
+            and { a.min_width == b.min_width }
+            and { a.min_height == b.min_height }
+            and { a.has_max_size == b.has_max_size }
+            and { a.max_width == b.max_width }
+            and { a.max_height == b.max_height }
+            and { a.resizable == b.resizable }
+            and { a.decorated == b.decorated }
+            and { a.close_on_request == b.close_on_request }
+            and { a.passthrough == b.passthrough }
+    }
+
+    pub fn with_size(mut w: Window, width: u32, height: u32) -> Window {
+        w.width = width;
+        w.height = height;
+        w
+    }
+
+    pub fn with_app_id(mut w: Window, app_id: &str) -> Window {
+        w.app_id = String::from(app_id);
+        w
+    }
+
+    pub fn with_min_size(mut w: Window, width: u32, height: u32) -> Window {
+        w.has_min_size = true;
+        w.min_width = width;
+        w.min_height = height;
+        w
+    }
+
+    pub fn with_max_size(mut w: Window, width: u32, height: u32) -> Window {
+        w.has_max_size = true;
+        w.max_width = width;
+        w.max_height = height;
+        w
+    }
+
+    pub fn with_resizable(mut w: Window, resizable: Bool) -> Window {
+        w.resizable = resizable;
+        w
+    }
+
+    pub fn with_decorated(mut w: Window, decorated: Bool) -> Window {
+        w.decorated = decorated;
+        w
+    }
+
+    pub fn with_close_on_request(mut w: Window, close: Bool) -> Window {
+        w.close_on_request = close;
+        w
+    }
+
+    pub fn with_passthrough(mut w: Window, passthrough: Bool) -> Window {
+        w.passthrough = passthrough;
+        w
+    }
+
+    // Min/max limits to send to the compositor: fixed size when not resizable.
+    pub fn limits(w: &Window) -> ((u32, u32), (u32, u32)) {
+        if(w.resizable) {
+            let mn = if(w.has_min_size) { (w.min_width, w.min_height) } else { (0u32, 0u32) };
+            let mx = if(w.has_max_size) { (w.max_width, w.max_height) } else { (0u32, 0u32) };
+            (mn, mx)
+        } else {
+            ((w.width, w.height), (w.width, w.height))
+        }
+    }
+}
+
+// Requested presentation mode.
+pub enum WindowMode {
+    Windowed,
+    Maximized,
+    Fullscreen
+}
+impl Use<[0, *]> for WindowMode {}
+
+impl Eq for WindowMode {
+    fn ==(a: WindowMode, b: WindowMode) -> Bool {
+        match((a, b)) {
+            (WindowMode::Windowed, WindowMode::Windowed) => true,
+            (WindowMode::Maximized, WindowMode::Maximized) => true,
+            (WindowMode::Fullscreen, WindowMode::Fullscreen) => true,
+            _ => false
+        }
+    }
+}
+
+// Insert to request minimizing once; removed automatically after sending.
+pub struct Minimize
+impl Use<[0, *]> for Minimize {}
+
+// Live logical size and exact fractional scale configured by the compositor.
+// `Immutable`: only replaced whole by `WindowLoop`, never mutated in place.
+pub struct Surface {
+    pub width: u32,
+    pub height: u32,
+    pub scale: Scale
+}
+impl Use<[0, *]> for Surface {}
+impl Mutability for Surface { type Writes = Immutable; }
+
+impl Surface {
+    pub fn new(width: u32, height: u32, scale: Scale) -> Surface {
+        Surface { width: width, height: height, scale: scale }
+    }
+
+    pub fn pixel_size(s: Surface) -> (u32, u32) {
+        (Scale::to_pixels(s.scale, s.width), Scale::to_pixels(s.scale, s.height))
+    }
+}
+
+impl Eq for Surface {
+    fn ==(a: Surface, b: Surface) -> Bool {
+        a.width == b.width and { a.height == b.height } and { a.scale == b.scale }
+    }
+}
+
+// Live compositor-granted window state (`Immutable`).
+pub struct WindowState {
+    pub maximized: Bool,
+    pub fullscreen: Bool,
+    pub activated: Bool,
+    pub resizing: Bool,
+    pub suspended: Bool
+}
+impl Use<[0, *]> for WindowState {}
+impl Mutability for WindowState { type Writes = Immutable; }
+
+impl WindowState {
+    pub fn empty() -> WindowState {
+        WindowState {
+            maximized: false,
+            fullscreen: false,
+            activated: false,
+            resizing: false,
+            suspended: false
+        }
+    }
+}
+
+impl Eq for WindowState {
+    fn ==(a: WindowState, b: WindowState) -> Bool {
+        a.maximized == b.maximized
+            and { a.fullscreen == b.fullscreen }
+            and { a.activated == b.activated }
+            and { a.resizing == b.resizing }
+            and { a.suspended == b.suspended }
+    }
+}
+
+// Focus / hover / animation marker components.
+pub struct KeyboardFocus
+impl Use<[0, *]> for KeyboardFocus {}
+
+pub struct PointerOver
+impl Use<[0, *]> for PointerOver {}
+
+pub struct Animating
+impl Use<[0, *]> for Animating {}
+
+// ---- Timing Resources ----
+
+// Frame timing resource, updated before each `Step`.
+pub struct FrameTime {
+    pub now_ns: u64,
+    pub display_ns: u64,
+    pub dt_ns: u64,
+    pub dt: f32,
+    pub frame_count: u64,
+    pub elapsed_ns: u64
+}
+impl Use<[0, *]> for FrameTime {}
+
+impl FrameTime {
+    pub fn zero() -> FrameTime {
+        FrameTime {
+            now_ns: 0u64,
+            display_ns: 0u64,
+            dt_ns: 0u64,
+            dt: 0.0f32,
+            frame_count: 0u64,
+            elapsed_ns: 0u64
+        }
+    }
+}
+
+// Next timer wakeup deadline in monotonic nanoseconds. Reset before each `Step`.
+pub struct WakeAt {
+    pub has_deadline: Bool,
+    pub deadline_ns: u64
+}
+impl Use<[0, *]> for WakeAt {}
+
+impl WakeAt {
+    pub fn none() -> WakeAt {
+        WakeAt { has_deadline: false, deadline_ns: 0u64 }
+    }
+
+    pub fn request(w: &mut WakeAt, at_ns: u64) {
+        when(not(w.has_deadline) or { at_ns < w.deadline_ns }) {
+            w.has_deadline = true;
+            w.deadline_ns = at_ns
+        }
+    }
+
+    pub fn get(w: &WakeAt) -> Option<u64> {
+        if(w.has_deadline) { Some(w.deadline_ns) } else { None }
+    }
+
+    pub fn clear(w: &mut WakeAt) {
+        w.has_deadline = false;
+        w.deadline_ns = 0u64
+    }
+}
+
+// ---- Covey Event Labels ----
+
+pub struct Step
+impl Use<[0, *]> for Step {}
+
+pub struct Redraw {
+    pub window: Entity
+}
+impl Use<[0, *]> for Redraw {}
+
+pub struct CloseRequested {
+    pub window: Entity
+}
+impl Use<[0, *]> for CloseRequested {}
+
+pub struct Resized {
+    pub window: Entity,
+    pub surface: Surface
+}
+impl Use<[0, *]> for Resized {}
+
+pub struct FocusChanged {
+    pub window: Entity,
+    pub focused: Bool
+}
+impl Use<[0, *]> for FocusChanged {}
+
+pub struct PointerMoved {
+    pub window: Entity,
+    pub x: f32,
+    pub y: f32
+}
+impl Use<[0, *]> for PointerMoved {}
+
+pub struct PointerLeft {
+    pub window: Entity
+}
+impl Use<[0, *]> for PointerLeft {}
+
+pub struct PointerButton {
+    pub window: Entity,
+    pub button: MouseButton,
+    pub pressed: Bool
+}
+impl Use<[0, *]> for PointerButton {}
+
+pub struct PointerDelta {
+    pub window: Entity,
+    pub dx: f32,
+    pub dy: f32
+}
+impl Use<[0, *]> for PointerDelta {}
+
+pub struct Scroll {
+    pub window: Entity,
+    pub dx: f32,
+    pub dy: f32,
+    pub has_lines: Bool,
+    pub lines_x: f32,
+    pub lines_y: f32
+}
+impl Use<[0, *]> for Scroll {}
+
+pub struct KeyInput {
+    pub window: Entity,
+    pub code: KeyCode,
+    pub key: Key,
+    pub pressed: Bool,
+    pub repeat: Bool,
+    pub modifiers: Modifiers
+}
+impl Use<[0, *]> for KeyInput {}
+
+pub struct TextInput {
+    pub window: Entity,
+    pub text: String
+}
+
+impl TextInput {
+    pub fn new(window: Entity, text: &str) -> TextInput {
+        TextInput { window: window, text: String::from(text) }
+    }
+}
+
+// ---- Normalized Backend -> WindowLoop Event Stream ----
+
+pub enum CompositorEvent {
+    Configure(u32, u32, u32, WindowState),
+    ScaleChanged(u32, Scale),
+    OutputRefresh(u32, u64),
+    Close(u32),
+    FrameDone(u32, u32),
+    Presented(u32, u64, u64, u64),
+    BufferReleased(u32, u32, usize),
+    KeyboardEnter(u32),
+    KeyboardLeave(u32),
+    Key(u32, u32, Bool),
+    ModifiersChanged(u32, u32, u32, u32),
+    RepeatInfo(i32, i32),
+    PointerEnter(u32, f32, f32),
+    PointerLeave(u32),
+    PointerMotion(u32, f32, f32),
+    PointerButton(u32, MouseButton, Bool),
+    PointerDelta(u32, f32, f32),
+    Scroll(u32, f32, f32, Bool, f32, f32),
+    ClipboardReceived(String),
+    Disconnected
+}

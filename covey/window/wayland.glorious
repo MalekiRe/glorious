@@ -1,0 +1,1762 @@
+// Pure-Glorious zero-dependency Linux Wayland binary wire-protocol client!
+// Talks raw Wayland binary wire protocol directly over `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`
+// Unix domain socket using POSIX `socket`/`connect`/`sendmsg`/`recvmsg` (`SCM_RIGHTS`
+// fd passing) and `poll`, with RAII `Drop` cleanup on `WaylandConn`.
+//
+// Supports:
+// - Wire-protocol packet encoding/decoding (`WlMsg`, `WlWriter`, `WlReader`)
+// - `wl_display`, `wl_registry`, `wl_callback`, `wl_compositor`, `wl_region`
+// - `wl_shm`, `wl_shm_pool`, `wl_buffer`, `wl_surface`, `wl_output`
+// - `xdg_wm_base`, `xdg_surface`, `xdg_toplevel`
+// - `zxdg_decoration_manager_v1`, `zxdg_toplevel_decoration_v1`
+// - `wp_viewporter`, `wp_viewport`, `wp_fractional_scale_manager_v1`, `wp_fractional_scale_v1`
+// - `wp_presentation`, `wp_presentation_feedback`
+// - `wp_cursor_shape_manager_v1`, `wp_cursor_shape_device_v1`
+// - `wl_seat`, `wl_pointer`, `wl_keyboard`
+// - `wl_data_device_manager`, `wl_data_device`, `wl_data_source`, `wl_data_offer`
+// - `with_wayland_backend`: `WindowBackend` effect handler driving real Wayland!
+
+use std::vec::{Vec};
+use super::scale::{Scale};
+use super::cursor::{CursorIcon};
+use super::input::{MouseButton};
+use super::framebuffer::{PixelRect};
+use super::event::{Window, WindowMode, WindowState, CompositorEvent};
+use super::effects::{WindowErr, WindowBackend, BufferCommit, fail_window};
+
+extern "C" {
+    fn socket(domain: i32, ty: i32, proto: i32) -> i32;
+    fn connect(fd: i32, addr: usize, addrlen: u32) -> i32;
+    fn sendmsg(fd: i32, msg: usize, flags: i32) -> isize;
+    fn recvmsg(fd: i32, msg: usize, flags: i32) -> isize;
+    fn poll(fds: usize, nfds: u64, timeout_ms: i32) -> i32;
+    fn close(fd: i32) -> i32;
+    fn read(fd: i32, buf: usize, count: usize) -> isize;
+    fn write(fd: i32, buf: usize, count: usize) -> isize;
+    fn pipe2(fds: usize, flags: i32) -> i32;
+    fn getenv(name: usize) -> usize;
+    fn clock_gettime(clk_id: i32, tp: usize) -> i32;
+    fn __errno_location() -> usize;
+}
+
+const AF_UNIX: i32 = 1i32;
+const SOCK_STREAM: i32 = 1i32;
+const SOCK_CLOEXEC: i32 = 524288i32;
+const SOL_SOCKET: i32 = 1i32;
+const SCM_RIGHTS: i32 = 1i32;
+const MSG_DONTWAIT: i32 = 64i32;
+const MSG_NOSIGNAL: i32 = 16384i32;
+const MSG_CMSG_CLOEXEC: i32 = 1073741824i32;
+const POLLIN: i16 = 1i16;
+const POLLERR: i16 = 8i16;
+const POLLHUP: i16 = 16i16;
+const CLOCK_MONOTONIC: i32 = 1i32;
+const O_CLOEXEC_NONBLOCK: i32 = 526336i32; // O_CLOEXEC (0x80000) | O_NONBLOCK (0x800)
+const EINTR: i32 = 4i32;
+const EAGAIN: i32 = 11i32;
+
+const WL_DISPLAY_ID: u32 = 1u32;
+const WL_SHM_FORMAT_XRGB8888: u32 = 1u32;
+
+// ---- Monotonic Clock & C-String Helpers ----
+
+pub fn monotonic_now_ns() -> u64 {
+    let ts = [0i64; 2];
+    let rc = unsafe { clock_gettime(CLOCK_MONOTONIC, ptr_address(ptr_const(fixed_ptr(&ts)))) };
+    if(rc == 0i32) {
+        ((ts[0] as u64) * 1000000000u64) + (ts[1] as u64)
+    } else {
+        0u64
+    }
+}
+
+fn cstr_bytes(s: &str) -> Vec<u8> {
+    let bs = s.as_bytes();
+    let mut out = Vec::with_capacity(bs.len() + 1usize);
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    Vec::push(&mut out, 0u8);
+    out
+}
+
+fn read_cstr(ptr: usize) -> String {
+    if(ptr == 0usize) {
+        String::new()
+    } else {
+        let mut n = 0usize;
+        while({ unsafe { ptr_read<u8>(ptr + n, -8) } != 0u8 and { n < 4096usize } }) {
+            n = n + 1usize
+        };
+        let mut out = String::with_capacity(n);
+        for_n(n) { i =>
+            let b = unsafe { ptr_read<u8>(ptr + i, -8) };
+            out.push(char(int(b)) else { '?' })
+        };
+        out
+    }
+}
+
+fn get_env_str(name: &str) -> Option<String> {
+    let c = cstr_bytes(name);
+    let p = unsafe { getenv(ptr_address(ptr_const(Vec::as_mut_ptr(&c)))) };
+    if(p == 0usize) { None } else { Some(read_cstr(p)) }
+}
+
+fn last_errno() -> i32 {
+    unsafe { ptr_read<i32>(__errno_location(), 32) }
+}
+
+// Resolve Wayland Unix socket path from `$WAYLAND_DISPLAY` and `$XDG_RUNTIME_DIR`.
+pub fn wayland_socket_path() -> Option<String> {
+    match(get_env_str("WAYLAND_DISPLAY")) {
+        None => None,
+        Some(disp) =>
+            if(disp.len() == 0usize) {
+                None
+            } else {
+                let dbs = disp.as_bytes();
+                if(dbs[0] == 47u8) {
+                    // Absolute path
+                    Some(disp)
+                } else {
+                    match(get_env_str("XDG_RUNTIME_DIR")) {
+                        Some(dir) =>
+                            if(dir.len() == 0usize) {
+                                None
+                            } else {
+                                let mut full = String::from(dir.as_str());
+                                String::push_str(&mut full, "/");
+                                String::push_str(&mut full, disp.as_str());
+                                Some(full)
+                            },
+                        None => None
+                    }
+                }
+            }
+    }
+}
+
+// ---- Wayland Binary Wire-Protocol Packet Codec ----
+
+fn put_u32_le(buf: &mut Vec<u8>, off: usize, v: u32) {
+    buf[off] = int_and(v, 255u32) as u8;
+    buf[off + 1usize] = int_and(int_shr(v, 8u32), 255u32) as u8;
+    buf[off + 2usize] = int_and(int_shr(v, 16u32), 255u32) as u8;
+    buf[off + 3usize] = int_and(int_shr(v, 24u32), 255u32) as u8
+}
+
+fn push_u32_le(buf: &mut Vec<u8>, v: u32) {
+    Vec::push(buf, int_and(v, 255u32) as u8);
+    Vec::push(buf, int_and(int_shr(v, 8u32), 255u32) as u8);
+    Vec::push(buf, int_and(int_shr(v, 16u32), 255u32) as u8);
+    Vec::push(buf, int_and(int_shr(v, 24u32), 255u32) as u8)
+}
+
+fn push_i32_le(buf: &mut Vec<u8>, v: i32) {
+    push_u32_le(buf, v as u32)
+}
+
+fn put_u64_le(buf: &mut Vec<u8>, off: usize, v: u64) {
+    put_u32_le(buf, off, int_and(v, 4294967295u64) as u32);
+    put_u32_le(buf, off + 4usize, int_shr(v, 32u64) as u32)
+}
+
+pub fn read_u32_le(buf: &Vec<u8>, off: usize) -> u32 {
+    int_or(
+        int_or(buf[off] as u32, int_shl(buf[off + 1usize] as u32, 8u32)),
+        int_or(int_shl(buf[off + 2usize] as u32, 16u32), int_shl(buf[off + 3usize] as u32, 24u32))
+    )
+}
+
+pub fn read_i32_le(buf: &Vec<u8>, off: usize) -> i32 {
+    read_u32_le(buf, off) as i32
+}
+
+pub fn fixed_to_f32(raw: i32) -> f32 {
+    (raw as f32) / 256.0f32
+}
+
+pub fn f32_to_fixed(v: f32) -> i32 {
+    (v * 256.0f32) as i32
+}
+
+// Structured Wayland wire packet (object_id, opcode, raw payload bytes, ancillary fds).
+pub struct WlMsg {
+    pub object_id: u32,
+    pub opcode: u16,
+    pub payload: Vec<u8>,
+    pub fds: Vec<i32>
+}
+
+// Builder for encoding Wayland wire packets.
+pub struct WlWriter {
+    pub object_id: u32,
+    pub opcode: u16,
+    pub payload: Vec<u8>,
+    pub fds: Vec<i32>
+}
+
+impl WlWriter {
+    pub fn begin(object_id: u32, opcode: u16) -> WlWriter {
+        WlWriter {
+            object_id: object_id,
+            opcode: opcode,
+            payload: Vec::new(),
+            fds: Vec::new()
+        }
+    }
+
+    pub fn arg_u32(w: &mut WlWriter, v: u32) {
+        push_u32_le(&mut w.payload, v)
+    }
+
+    pub fn arg_i32(w: &mut WlWriter, v: i32) {
+        push_i32_le(&mut w.payload, v)
+    }
+
+    pub fn arg_new_id(w: &mut WlWriter, id: u32) {
+        push_u32_le(&mut w.payload, id)
+    }
+
+    pub fn arg_fixed(w: &mut WlWriter, v: f32) {
+        push_i32_le(&mut w.payload, f32_to_fixed(v))
+    }
+
+    // Wayland string: u32 length (including trailing NUL) + UTF-8 bytes + NUL + 0..3 zero pad.
+    pub fn arg_str(w: &mut WlWriter, s: &str) {
+        let bs = s.as_bytes();
+        let len_nul = (bs.len() + 1usize) as u32;
+        push_u32_le(&mut w.payload, len_nul);
+        for_n(bs.len()) { i => Vec::push(&mut w.payload, bs[i]) };
+        Vec::push(&mut w.payload, 0u8);
+        let rem = (bs.len() + 1usize) % 4usize;
+        when(rem != 0usize) {
+            for_n(4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
+        }
+    }
+
+    // Wayland array: u32 byte length + bytes + 0..3 zero pad.
+    pub fn arg_array(w: &mut WlWriter, bytes: &Vec<u8>) {
+        let n = Vec::len(bytes);
+        push_u32_le(&mut w.payload, n as u32);
+        for_n(n) { i => Vec::push(&mut w.payload, bytes[i]) };
+        let rem = n % 4usize;
+        when(rem != 0usize) {
+            for_n(4usize - rem) { _ => Vec::push(&mut w.payload, 0u8) }
+        }
+    }
+
+    // Wayland file descriptor: marshaled out-of-band via `SCM_RIGHTS` cmsg (0 bytes in wire body).
+    pub fn arg_fd(w: &mut WlWriter, fd: i32) {
+        Vec::push(&mut w.fds, fd)
+    }
+
+    // Encode complete 8-byte header + payload bytes ready for `sendmsg`.
+    pub fn encode(w: &WlWriter) -> Vec<u8> {
+        let plen = Vec::len(&w.payload);
+        let total = (8usize + plen) as u32;
+        let header2 = int_or(int_shl(total, 16u32), (w.opcode as u32));
+        let mut out = Vec::with_capacity(8usize + plen);
+        push_u32_le(&mut out, w.object_id);
+        push_u32_le(&mut out, header2);
+        for_n(plen) { i => Vec::push(&mut out, w.payload[i]) };
+        out
+    }
+
+    pub fn finish(w: WlWriter) -> WlMsg {
+        WlMsg {
+            object_id: w.object_id,
+            opcode: w.opcode,
+            payload: w.payload,
+            fds: w.fds
+        }
+    }
+}
+
+// Decode a single Wayland wire packet starting at byte offset `off` in `buf`.
+// Returns `Some((msg, next_off))` if a full packet is present, else `None`.
+pub fn decode_wire_packet(buf: &Vec<u8>, off: usize) -> Option<(WlMsg, usize)> {
+    let avail = Vec::len(buf);
+    if(off + 8usize > avail) {
+        None
+    } else {
+        let obj = read_u32_le(buf, off);
+        let word = read_u32_le(buf, off + 4usize);
+        let opcode = int_and(word, 65535u32) as u16;
+        let size = int_shr(word, 16u32) as usize;
+        if(size < 8usize or { off + size > avail }) {
+            None
+        } else {
+            let plen = size - 8usize;
+            let mut payload = Vec::with_capacity(plen);
+            for_n(plen) { i => Vec::push(&mut payload, buf[off + 8usize + i]) };
+            Some((WlMsg { object_id: obj, opcode: opcode, payload: payload, fds: Vec::new() }, off + size))
+        }
+    }
+}
+
+// Cursor for parsing typed arguments out of a decoded `WlMsg` payload.
+pub struct WlReader {
+    pub data: Vec<u8>,
+    pub pos: usize
+}
+
+impl WlReader {
+    pub fn from_payload(payload: &Vec<u8>) -> WlReader {
+        let n = Vec::len(payload);
+        let mut copy = Vec::with_capacity(n);
+        for_n(n) { i => Vec::push(&mut copy, payload[i]) };
+        WlReader { data: copy, pos: 0usize }
+    }
+
+    pub fn read_u32(r: &mut WlReader) -> u32 {
+        if(r.pos + 4usize <= Vec::len(&r.data)) {
+            let v = read_u32_le(&r.data, r.pos);
+            r.pos = r.pos + 4usize;
+            v
+        } else {
+            0u32
+        }
+    }
+
+    pub fn read_i32(r: &mut WlReader) -> i32 {
+        WlReader::read_u32(r) as i32
+    }
+
+    pub fn read_fixed(r: &mut WlReader) -> f32 {
+        fixed_to_f32(WlReader::read_i32(r))
+    }
+
+    pub fn read_str(r: &mut WlReader) -> String {
+        let len_nul = WlReader::read_u32(r) as usize;
+        if(len_nul == 0usize) {
+            String::new()
+        } else {
+            let padded = ((len_nul + 3usize) / 4usize) * 4usize;
+            let avail = Vec::len(&r.data);
+            if(r.pos + padded > avail) {
+                r.pos = avail;
+                String::new()
+            } else {
+                let text_len = if(len_nul > 0usize and { r.data[r.pos + len_nul - 1usize] == 0u8 }) {
+                    len_nul - 1usize
+                } else {
+                    len_nul
+                };
+                let mut out = String::with_capacity(text_len);
+                for_n(text_len) { i =>
+                    out.push(char(int(r.data[r.pos + i])) else { '?' })
+                };
+                r.pos = r.pos + padded;
+                out
+            }
+        }
+    }
+
+    pub fn read_array(r: &mut WlReader) -> Vec<u8> {
+        let blen = WlReader::read_u32(r) as usize;
+        let padded = ((blen + 3usize) / 4usize) * 4usize;
+        let avail = Vec::len(&r.data);
+        if(r.pos + padded > avail) {
+            r.pos = avail;
+            Vec::new()
+        } else {
+            let mut out = Vec::with_capacity(blen);
+            for_n(blen) { i => Vec::push(&mut out, r.data[r.pos + i]) };
+            r.pos = r.pos + padded;
+            out
+        }
+    }
+}
+
+// ---- Low-level `sendmsg` / `recvmsg` with `SCM_RIGHTS` FD Passing ----
+
+fn vptr(v: &Vec<u8>) -> usize {
+    ptr_address(ptr_const(Vec::as_mut_ptr(v)))
+}
+
+// Send raw bytes + optional ancillary file descriptors over a Unix stream socket.
+fn send_wire_with_fds(sock: i32, bytes: &Vec<u8>, fds: &Vec<i32>) -> Bool {
+    let total = Vec::len(bytes);
+    if(total == 0usize) {
+        true
+    } else {
+        let n_fds = Vec::len(fds);
+        // struct iovec (16 B)
+        let mut iov = Vec::filled(16usize, 0u8);
+        put_u64_le(&mut iov, 0usize, vptr(bytes) as u64);
+        put_u64_le(&mut iov, 8usize, total as u64);
+
+        // Optional cmsg buffer for SCM_RIGHTS (16 B header + 4 * n_fds aligned to 8)
+        let cmsg_data_len = n_fds * 4usize;
+        let cmsg_len = 16usize + cmsg_data_len;
+        let cmsg_space = ((cmsg_len + 7usize) / 8usize) * 8usize;
+        let mut cmsg = Vec::filled(if(n_fds > 0usize) { cmsg_space } else { 8usize }, 0u8);
+        when(n_fds > 0usize) {
+            put_u64_le(&mut cmsg, 0usize, cmsg_len as u64);
+            put_u32_le(&mut cmsg, 8usize, SOL_SOCKET as u32);
+            put_u32_le(&mut cmsg, 12usize, SCM_RIGHTS as u32);
+            for_n(n_fds) { i =>
+                put_u32_le(&mut cmsg, 16usize + i * 4usize, fds[i] as u32)
+            }
+        };
+
+        // struct msghdr (56 B on x86-64 Linux)
+        let mut hdr = Vec::filled(56usize, 0u8);
+        put_u64_le(&mut hdr, 16usize, vptr(&iov) as u64);
+        put_u64_le(&mut hdr, 24usize, 1u64);
+        when(n_fds > 0usize) {
+            put_u64_le(&mut hdr, 32usize, vptr(&cmsg) as u64);
+            put_u64_le(&mut hdr, 40usize, cmsg_space as u64)
+        };
+
+        let mut ok = true;
+        let mut sent = 0usize;
+        let mut first = true;
+        while({ sent < total and { ok } }) {
+            when(not(first)) {
+                put_u64_le(&mut iov, 0usize, (vptr(bytes) + sent) as u64);
+                put_u64_le(&mut iov, 8usize, (total - sent) as u64);
+                put_u64_le(&mut hdr, 32usize, 0u64);
+                put_u64_le(&mut hdr, 40usize, 0u64)
+            };
+            let n = unsafe { sendmsg(sock, vptr(&hdr), MSG_NOSIGNAL) };
+            if(n > 0isize) {
+                sent = sent + (n as usize);
+                first = false
+            } else {
+                let err = last_errno();
+                when(err != EINTR) { ok = false }
+            }
+        };
+        ok
+    }
+}
+
+// Receive available bytes + any ancillary `SCM_RIGHTS` fds (non-blocking).
+// Returns: 1 = read data, 0 = would block (no data), -1 = EOF / error.
+fn recv_wire_nonblock(sock: i32, rx_buf: &mut Vec<u8>, rx_fds: &mut Vec<i32>) -> i32 {
+    let mut chunk = Vec::filled(4096usize, 0u8);
+    let mut cmsg = Vec::filled(256usize, 0u8);
+
+    let mut iov = Vec::filled(16usize, 0u8);
+    put_u64_le(&mut iov, 0usize, vptr(&chunk) as u64);
+    put_u64_le(&mut iov, 8usize, 4096u64);
+
+    let mut hdr = Vec::filled(56usize, 0u8);
+    put_u64_le(&mut hdr, 16usize, vptr(&iov) as u64);
+    put_u64_le(&mut hdr, 24usize, 1u64);
+    put_u64_le(&mut hdr, 32usize, vptr(&cmsg) as u64);
+    put_u64_le(&mut hdr, 40usize, 256u64);
+
+    let n = unsafe { recvmsg(sock, vptr(&hdr), int_or(MSG_DONTWAIT, MSG_CMSG_CLOEXEC)) };
+    if(n > 0isize) {
+        let count = n as usize;
+        for_n(count) { i => Vec::push(rx_buf, chunk[i]) };
+        // Parse any SCM_RIGHTS fds from cmsg buffer.
+        let ctrl_len = (read_u32_le(&hdr, 40usize) as usize) + (int_shl(read_u32_le(&hdr, 44usize) as u64, 32u64) as usize);
+        let mut off = 0usize;
+        while({ off + 16usize <= ctrl_len }) {
+            let clen = read_u32_le(&cmsg, off) as usize;
+            let level = read_i32_le(&cmsg, off + 8usize);
+            let ty = read_i32_le(&cmsg, off + 12usize);
+            if(clen < 16usize or { off + clen > ctrl_len }) {
+                off = ctrl_len
+            } else {
+                when(level == SOL_SOCKET and { ty == SCM_RIGHTS }) {
+                    let mut p = off + 16usize;
+                    while({ p + 4usize <= off + clen }) {
+                        Vec::push(rx_fds, read_i32_le(&cmsg, p));
+                        p = p + 4usize
+                    }
+                };
+                off = off + (((clen + 7usize) / 8usize) * 8usize)
+            }
+        };
+        1i32
+    } else {
+        if(n == 0isize) {
+            0i32 - 1i32
+        } else {
+            let err = last_errno();
+            if(err == EAGAIN or { err == EINTR }) { 0i32 } else { 0i32 - 1i32 }
+        }
+    }
+}
+
+// ---- Registry Globals & Object Tracking ----
+
+pub struct WlGlobal {
+    pub name: u32,
+    pub interface: String,
+    pub version: u32
+}
+
+struct WlWindowState {
+    win_id: u32,
+    surface_id: u32,
+    xdg_surface_id: u32,
+    xdg_toplevel_id: u32,
+    decoration_id: u32,
+    viewport_id: u32,
+    fractional_id: u32,
+    frame_cb_id: u32,
+    pending_w: u32,
+    pending_h: u32,
+    pending_state: WindowState,
+    commits: u64,
+    // Active SHM buffer tracking for double-buffered presentation
+    shm_gen: u32,
+    buf_ids: [u32; 2],
+    last_dest_w: u32,
+    last_dest_h: u32,
+    last_buf_scale: i32
+}
+
+struct WlFeedbackEntry {
+    fb_id: u32,
+    win_id: u32,
+    seq: u64
+}
+
+struct WlOutputEntry {
+    name: u32,
+    obj_id: u32,
+    scale: i32,
+    refresh_mhz: i32
+}
+
+// Owned RAII Wayland connection: closes socket & clipboard fds automatically on Drop!
+pub struct WaylandConn {
+    pub sock_fd: i32,
+    pub next_id: u32,
+    pub registry_id: u32,
+    pub sync_cb_id: u32,
+    pub sync_done: Bool,
+    pub disconnected: Bool,
+    pub last_error: String,
+
+    // Discovered & bound globals
+    pub globals: Vec<WlGlobal>,
+    pub compositor_id: u32,
+    pub shm_id: u32,
+    pub xdg_wm_base_id: u32,
+    pub decoration_mgr_id: u32,
+    pub viewporter_id: u32,
+    pub fractional_mgr_id: u32,
+    pub presentation_id: u32,
+    pub cursor_shape_mgr_id: u32,
+    pub seat_id: u32,
+    pub data_device_mgr_id: u32,
+
+    // Seat & input objects
+    pub pointer_id: u32,
+    pub keyboard_id: u32,
+    pub cursor_device_id: u32,
+    pub data_device_id: u32,
+    pub data_source_id: u32,
+    pub clipboard_offer_id: u32,
+    pub clipboard_offer_mime: String,
+    pub clipboard_owned_text: String,
+    pub pointer_focus_win: u32,
+    pub keyboard_focus_win: u32,
+    pub pointer_serial: u32,
+    pub input_serial: u32,
+    pub presentation_clock: u32,
+
+    // Pending scroll accumulator (flushed on `wl_pointer.frame`)
+    scroll_pending: Bool,
+    scroll_dx: f32,
+    scroll_dy: f32,
+    scroll_has_lines: Bool,
+    scroll_lines_x: f32,
+    scroll_lines_y: f32,
+
+    // Active windows, outputs, presentation feedback
+    windows: Vec<WlWindowState>,
+    outputs: Vec<WlOutputEntry>,
+    feedbacks: Vec<WlFeedbackEntry>,
+
+    // Wire I/O queues & emitted events
+    rx_buf: Vec<u8>,
+    rx_fds: Vec<i32>,
+    events: Vec<CompositorEvent>
+}
+
+fn close_fd(fd: i32) {
+    when(fd >= 0i32) {
+        let _ = unsafe { close(fd) }; ()
+    }
+}
+
+impl Drop for WaylandConn {
+    fn drop(c: &mut WaylandConn) {
+        when(c.sock_fd >= 0i32) {
+            close_fd(c.sock_fd);
+            c.sock_fd = 0i32 - 1i32
+        };
+        for_n(Vec::len(&c.rx_fds)) { i => close_fd(c.rx_fds[i]) };
+        c.rx_fds = Vec::new()
+    }
+}
+
+impl WaylandConn {
+    pub fn alloc_id(c: &mut WaylandConn) -> u32 {
+        let id = c.next_id;
+        c.next_id = c.next_id + 1u32;
+        id
+    }
+
+    pub fn send(c: &mut WaylandConn, w: &WlWriter) -> Bool {
+        if(c.sock_fd < 0i32 or { c.disconnected }) {
+            false
+        } else {
+            let raw = WlWriter::encode(w);
+            let ok = send_wire_with_fds(c.sock_fd, &raw, &w.fds);
+            when(not(ok)) { c.disconnected = true };
+            ok
+        }
+    }
+
+    pub fn send_req(c: &mut WaylandConn, w: &WlWriter) {
+        let _ = WaylandConn::send(c, w); ()
+    }
+
+    // Connect to the live Wayland compositor via `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`,
+    // perform initial `wl_display.get_registry` + `wl_display.sync` roundtrip,
+    // and bind standard globals! Uses `WindowErr` effect for clean lexical failure.
+    pub fn connect() -> WaylandConn / WindowErr {
+        let path = match(wayland_socket_path()) {
+            Some(p) => p,
+            None => fail_window(String::from("WAYLAND_DISPLAY / XDG_RUNTIME_DIR not set"))
+        };
+        WaylandConn::connect_path(path.as_str())
+    }
+
+    pub fn connect_path(path: &str) -> WaylandConn / WindowErr {
+        let fd = unsafe { socket(AF_UNIX, int_or(SOCK_STREAM, SOCK_CLOEXEC), 0i32) };
+        when(fd < 0i32) {
+            fail_window(String::from("socket(AF_UNIX) failed"))
+        };
+
+        // Build struct sockaddr_un (110 B)
+        let pbs = path.as_bytes();
+        when(pbs.len() >= 108usize) {
+            let _ = unsafe { close(fd) };
+            fail_window(String::from("Wayland socket path too long"))
+        };
+        let mut addr = Vec::filled(110usize, 0u8);
+        addr[0] = 1u8; // AF_UNIX low byte
+        addr[1] = 0u8;
+        for_n(pbs.len()) { i => addr[2usize + i] = pbs[i] };
+        addr[2usize + pbs.len()] = 0u8;
+
+        let addrlen = (2usize + pbs.len() + 1usize) as u32;
+        let rc = unsafe { connect(fd, vptr(&addr), addrlen) };
+        when(rc != 0i32) {
+            let _ = unsafe { close(fd) };
+            fail_window(String::from("connect() to Wayland socket failed: ") + path)
+        };
+
+        let mut conn = WaylandConn {
+            sock_fd: fd,
+            next_id: 2u32,
+            registry_id: 0u32,
+            sync_cb_id: 0u32,
+            sync_done: false,
+            disconnected: false,
+            last_error: String::new(),
+            globals: Vec::new(),
+            compositor_id: 0u32,
+            shm_id: 0u32,
+            xdg_wm_base_id: 0u32,
+            decoration_mgr_id: 0u32,
+            viewporter_id: 0u32,
+            fractional_mgr_id: 0u32,
+            presentation_id: 0u32,
+            cursor_shape_mgr_id: 0u32,
+            seat_id: 0u32,
+            data_device_mgr_id: 0u32,
+            pointer_id: 0u32,
+            keyboard_id: 0u32,
+            cursor_device_id: 0u32,
+            data_device_id: 0u32,
+            data_source_id: 0u32,
+            clipboard_offer_id: 0u32,
+            clipboard_offer_mime: String::new(),
+            clipboard_owned_text: String::new(),
+            pointer_focus_win: 0u32,
+            keyboard_focus_win: 0u32,
+            pointer_serial: 0u32,
+            input_serial: 0u32,
+            presentation_clock: 0u32,
+            scroll_pending: false,
+            scroll_dx: 0.0f32,
+            scroll_dy: 0.0f32,
+            scroll_has_lines: false,
+            scroll_lines_x: 0.0f32,
+            scroll_lines_y: 0.0f32,
+            windows: Vec::new(),
+            outputs: Vec::new(),
+            feedbacks: Vec::new(),
+            rx_buf: Vec::new(),
+            rx_fds: Vec::new(),
+            events: Vec::new()
+        };
+
+        // Request wl_registry (wl_display::get_registry = opcode 1)
+        let reg_id = WaylandConn::alloc_id(&mut conn);
+        conn.registry_id = reg_id;
+        let mut w_reg = WlWriter::begin(WL_DISPLAY_ID, 1u16);
+        WlWriter::arg_new_id(&mut w_reg, reg_id);
+        when(not(WaylandConn::send(&mut conn, &w_reg))) {
+            fail_window(String::from("failed to send wl_display.get_registry"))
+        };
+
+        // Roundtrip to collect all registry globals
+        when(not(WaylandConn::roundtrip(&mut conn, 500i32))) {
+            fail_window(String::from("initial Wayland registry roundtrip failed"))
+        };
+
+        // Bind core & optional globals discovered in registry
+        WaylandConn::bind_known_globals(&mut conn);
+        let _ = WaylandConn::roundtrip(&mut conn, 200i32);
+        conn
+    }
+
+    // Send `wl_display.sync` and pump events until `wl_callback.done` or timeout.
+    pub fn roundtrip(c: &mut WaylandConn, timeout_ms: i32) -> Bool {
+        let cb = WaylandConn::alloc_id(c);
+        c.sync_cb_id = cb;
+        c.sync_done = false;
+        let mut w = WlWriter::begin(WL_DISPLAY_ID, 0u16);
+        WlWriter::arg_new_id(&mut w, cb);
+        if(not(WaylandConn::send(c, &w))) {
+            false
+        } else {
+            let start = monotonic_now_ns();
+            let limit_ns = (timeout_ms as u64) * 1000000u64;
+            while({ not(c.sync_done) and { not(c.disconnected) } }) {
+                let elapsed = monotonic_now_ns() - start;
+                if(elapsed >= limit_ns) {
+                    return(c.sync_done, @roundtrip)
+                } else {
+                    let rem_ms = ((limit_ns - elapsed) / 1000000u64) as i32;
+                    let step_ms = if(rem_ms > 50i32) { 50i32 } else { if(rem_ms < 1i32) { 1i32 } else { rem_ms } };
+                    WaylandConn::poll_and_dispatch(c, step_ms)
+                }
+            };
+            c.sync_done and { not(c.disconnected) }
+        }
+    }
+
+    fn bind_global(c: &mut WaylandConn, name: u32, iface: &str, version: u32) -> u32 {
+        let new_id = WaylandConn::alloc_id(c);
+        let mut w = WlWriter::begin(c.registry_id, 0u16);
+        WlWriter::arg_u32(&mut w, name);
+        WlWriter::arg_str(&mut w, iface);
+        WlWriter::arg_u32(&mut w, version);
+        WlWriter::arg_new_id(&mut w, new_id);
+        let _ = WaylandConn::send(c, &w);
+        new_id
+    }
+
+    fn min_u32(a: u32, b: u32) -> u32 { if(a < b) { a } else { b } }
+
+    fn bind_known_globals(c: &mut WaylandConn) {
+        let n = Vec::len(&c.globals);
+        for_n(n) { i =>
+            let name = c.globals[i].name;
+            let ver = c.globals[i].version;
+            let iface = String::from(c.globals[i].interface.as_str());
+            let s = iface.as_str();
+            if(s == "wl_compositor" and { c.compositor_id == 0u32 }) {
+                c.compositor_id = WaylandConn::bind_global(c, name, "wl_compositor", WaylandConn::min_u32(ver, 6u32))
+            } else {
+                if(s == "wl_shm" and { c.shm_id == 0u32 }) {
+                    c.shm_id = WaylandConn::bind_global(c, name, "wl_shm", 1u32)
+                } else {
+                    if(s == "xdg_wm_base" and { c.xdg_wm_base_id == 0u32 }) {
+                        c.xdg_wm_base_id = WaylandConn::bind_global(c, name, "xdg_wm_base", WaylandConn::min_u32(ver, 6u32))
+                    } else {
+                        if(s == "zxdg_decoration_manager_v1" and { c.decoration_mgr_id == 0u32 }) {
+                            c.decoration_mgr_id = WaylandConn::bind_global(c, name, "zxdg_decoration_manager_v1", 1u32)
+                        } else {
+                            if(s == "wp_viewporter" and { c.viewporter_id == 0u32 }) {
+                                c.viewporter_id = WaylandConn::bind_global(c, name, "wp_viewporter", 1u32)
+                            } else {
+                                if(s == "wp_fractional_scale_manager_v1" and { c.fractional_mgr_id == 0u32 }) {
+                                    c.fractional_mgr_id = WaylandConn::bind_global(c, name, "wp_fractional_scale_manager_v1", 1u32)
+                                } else {
+                                    if(s == "wp_presentation" and { c.presentation_id == 0u32 }) {
+                                        c.presentation_id = WaylandConn::bind_global(c, name, "wp_presentation", WaylandConn::min_u32(ver, 2u32))
+                                    } else {
+                                        if(s == "wp_cursor_shape_manager_v1" and { c.cursor_shape_mgr_id == 0u32 }) {
+                                            c.cursor_shape_mgr_id = WaylandConn::bind_global(c, name, "wp_cursor_shape_manager_v1", 1u32)
+                                        } else {
+                                            if(s == "wl_seat" and { c.seat_id == 0u32 }) {
+                                                c.seat_id = WaylandConn::bind_global(c, name, "wl_seat", WaylandConn::min_u32(ver, 8u32))
+                                            } else {
+                                                if(s == "wl_data_device_manager" and { c.data_device_mgr_id == 0u32 }) {
+                                                    c.data_device_mgr_id = WaylandConn::bind_global(c, name, "wl_data_device_manager", WaylandConn::min_u32(ver, 3u32))
+                                                } else {
+                                                    when(s == "wl_output") {
+                                                        let oid = WaylandConn::bind_global(c, name, "wl_output", WaylandConn::min_u32(ver, 4u32));
+                                                        Vec::push(&mut c.outputs, WlOutputEntry { name: name, obj_id: oid, scale: 1i32, refresh_mhz: 0i32 })
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // Attach data device to seat if both exist.
+        when(c.data_device_mgr_id != 0u32 and { c.seat_id != 0u32 } and { c.data_device_id == 0u32 }) {
+            let ddid = WaylandConn::alloc_id(c);
+            c.data_device_id = ddid;
+            let mut w = WlWriter::begin(c.data_device_mgr_id, 1u16);
+            WlWriter::arg_new_id(&mut w, ddid);
+            WlWriter::arg_u32(&mut w, c.seat_id);
+            WaylandConn::send_req(c, &w)
+        }
+    }
+
+    pub fn has_global(c: &WaylandConn, iface: &str) -> Bool {
+        let mut found = false;
+        for_n(Vec::len(&c.globals)) { i =>
+            when(c.globals[i].interface.as_str() == iface) { found = true }
+        };
+        found
+    }
+
+    // Poll the Wayland socket (blocking up to `timeout_ms`, 0 = non-blocking)
+    // and dispatch all complete incoming Wayland events.
+    pub fn poll_and_dispatch(c: &mut WaylandConn, timeout_ms: i32) {
+        when(c.sock_fd >= 0i32 and { not(c.disconnected) }) {
+            // struct pollfd (8 B): fd(i32), events(i16), revents(i16)
+            let mut pfd = Vec::filled(8usize, 0u8);
+            put_u32_le(&mut pfd, 0usize, c.sock_fd as u32);
+            pfd[4] = 1u8; // POLLIN
+            let ready = unsafe { poll(vptr(&pfd), 1u64, timeout_ms) };
+            when(ready > 0i32) {
+                let revents = int_or(pfd[6] as u32, int_shl(pfd[7] as u32, 8u32)) as i16;
+                let has_in = int_and(revents as i32, POLLIN as i32) != 0i32;
+                let has_err = int_and(revents as i32, int_or(POLLERR as i32, POLLHUP as i32)) != 0i32;
+                if(has_in) {
+                    let mut draining = true;
+                    while({ draining }) {
+                        let r = recv_wire_nonblock(c.sock_fd, &mut c.rx_buf, &mut c.rx_fds);
+                        if(r < 0i32) {
+                            c.disconnected = true;
+                            Vec::push(&mut c.events, CompositorEvent::Disconnected);
+                            draining = false
+                        } else {
+                            when(r == 0i32) { draining = false }
+                        }
+                    }
+                } else {
+                    when(has_err) {
+                        c.disconnected = true;
+                        Vec::push(&mut c.events, CompositorEvent::Disconnected)
+                    }
+                }
+            };
+
+            // Decode and dispatch every complete packet in rx_buf.
+            let mut off = 0usize;
+            let mut parsing = true;
+            while({ parsing }) {
+                match(decode_wire_packet(&c.rx_buf, off)) {
+                    Some((msg, next_off)) =>
+                        WaylandConn::dispatch_msg(c, &msg);
+                        off = next_off,
+                    None => parsing = false
+                }
+            };
+            when(off > 0usize) {
+                let rem = Vec::len(&c.rx_buf) - off;
+                let mut rest = Vec::with_capacity(rem);
+                for_n(rem) { i => Vec::push(&mut rest, c.rx_buf[off + i]) };
+                c.rx_buf = rest
+            }
+        }
+    }
+
+    fn take_rx_fd(c: &mut WaylandConn) -> i32 {
+        if(Vec::len(&c.rx_fds) == 0usize) {
+            0i32 - 1i32
+        } else {
+            let fd = c.rx_fds[0];
+            let rem = Vec::len(&c.rx_fds) - 1usize;
+            let mut rest = Vec::with_capacity(rem);
+            for_n(rem) { i => Vec::push(&mut rest, c.rx_fds[i + 1usize]) };
+            c.rx_fds = rest;
+            fd
+        }
+    }
+
+    fn find_win_by_surface(c: &WaylandConn, sid: u32) -> Option<usize> {
+        let mut idx = 0usize;
+        let mut found = false;
+        for_n(Vec::len(&c.windows)) { i =>
+            when(c.windows[i].surface_id == sid) { idx = i; found = true }
+        };
+        if(found) { Some(idx) } else { None }
+    }
+
+    fn find_win_by_id(c: &WaylandConn, wid: u32) -> Option<usize> {
+        let mut idx = 0usize;
+        let mut found = false;
+        for_n(Vec::len(&c.windows)) { i =>
+            when(c.windows[i].win_id == wid) { idx = i; found = true }
+        };
+        if(found) { Some(idx) } else { None }
+    }
+
+    fn dispatch_msg(c: &mut WaylandConn, msg: &WlMsg) {
+        let obj = msg.object_id;
+        let op = msg.opcode;
+        let mut rd = WlReader::from_payload(&msg.payload);
+
+        // 1. wl_display
+        if(obj == WL_DISPLAY_ID) {
+            when(op == 0u16) {
+                let _err_obj = WlReader::read_u32(&mut rd);
+                let _err_code = WlReader::read_u32(&mut rd);
+                c.last_error = WlReader::read_str(&mut rd);
+                c.disconnected = true;
+                Vec::push(&mut c.events, CompositorEvent::Disconnected)
+            }
+        } else {
+            // 2. wl_registry
+            if(obj == c.registry_id) {
+                when(op == 0u16) {
+                    let name = WlReader::read_u32(&mut rd);
+                    let iface = WlReader::read_str(&mut rd);
+                    let ver = WlReader::read_u32(&mut rd);
+                    Vec::push(&mut c.globals, WlGlobal { name: name, interface: iface, version: ver })
+                }
+            } else {
+                // 3. Initial sync callback
+                if(obj == c.sync_cb_id and { op == 0u16 }) {
+                    c.sync_done = true
+                } else {
+                    // 4. xdg_wm_base.ping -> reply pong immediately
+                    if(obj == c.xdg_wm_base_id and { op == 0u16 }) {
+                        let serial = WlReader::read_u32(&mut rd);
+                        let mut wp = WlWriter::begin(c.xdg_wm_base_id, 3u16);
+                        WlWriter::arg_u32(&mut wp, serial);
+                        WaylandConn::send_req(c, &wp)
+                    } else {
+                        // 5. wp_presentation.clock_id
+                        if(obj == c.presentation_id and { op == 0u16 }) {
+                            c.presentation_clock = WlReader::read_u32(&mut rd)
+                        } else {
+                            // 6. wl_seat.capabilities
+                            if(obj == c.seat_id and { op == 0u16 }) {
+                                let caps = WlReader::read_u32(&mut rd);
+                                when(int_and(caps, 1u32) != 0u32 and { c.pointer_id == 0u32 }) {
+                                    let pid = WaylandConn::alloc_id(c);
+                                    c.pointer_id = pid;
+                                    let mut w = WlWriter::begin(c.seat_id, 0u16);
+                                    WlWriter::arg_new_id(&mut w, pid);
+                                    WaylandConn::send_req(c, &w)
+                                };
+                                when(int_and(caps, 2u32) != 0u32 and { c.keyboard_id == 0u32 }) {
+                                    let kid = WaylandConn::alloc_id(c);
+                                    c.keyboard_id = kid;
+                                    let mut w = WlWriter::begin(c.seat_id, 1u16);
+                                    WlWriter::arg_new_id(&mut w, kid);
+                                    WaylandConn::send_req(c, &w)
+                                }
+                            } else {
+                                // 7. wl_pointer events
+                                if(obj == c.pointer_id and { c.pointer_id != 0u32 }) {
+                                    WaylandConn::dispatch_pointer(c, op, &mut rd)
+                                } else {
+                                    // 8. wl_keyboard events
+                                    if(obj == c.keyboard_id and { c.keyboard_id != 0u32 }) {
+                                        WaylandConn::dispatch_keyboard(c, op, &mut rd)
+                                    } else {
+                                        // 9. wl_data_device / offer / source
+                                        if(obj == c.data_device_id and { c.data_device_id != 0u32 }) {
+                                            when(op == 0u16) {
+                                                c.clipboard_offer_id = WlReader::read_u32(&mut rd);
+                                                c.clipboard_offer_mime = String::new()
+                                            }
+                                        } else {
+                                            if(obj == c.clipboard_offer_id and { c.clipboard_offer_id != 0u32 } and { op == 0u16 }) {
+                                                let mime = WlReader::read_str(&mut rd);
+                                                when(mime.as_str() == "text/plain;charset=utf-8" or { mime.as_str() == "text/plain" and { c.clipboard_offer_mime.len() == 0usize } }) {
+                                                    c.clipboard_offer_mime = mime
+                                                }
+                                            } else {
+                                                if(obj == c.data_source_id and { c.data_source_id != 0u32 }) {
+                                                    if(op == 1u16) {
+                                                        // wl_data_source.send(mime, fd)
+                                                        let _mime = WlReader::read_str(&mut rd);
+                                                        let out_fd = WaylandConn::take_rx_fd(c);
+                                                        when(out_fd >= 0i32) {
+                                                            let bs = c.clipboard_owned_text.as_bytes();
+                                                            when(bs.len() > 0usize) {
+                                                                let mut raw = Vec::with_capacity(bs.len());
+                                                                for_n(bs.len()) { i => Vec::push(&mut raw, bs[i]) };
+                                                                let _ = unsafe { write(out_fd, vptr(&raw), bs.len()) }; ()
+                                                            };
+                                                            close_fd(out_fd)
+                                                        }
+                                                    } else {
+                                                        when(op == 2u16) {
+                                                            // cancelled
+                                                            let mut wd = WlWriter::begin(c.data_source_id, 1u16);
+                                                            let _ = WaylandConn::send(c, &wd);
+                                                            c.data_source_id = 0u32
+                                                        }
+                                                    }
+                                                } else {
+                                                    // 10. Per-window / output / feedback objects
+                                                    WaylandConn::dispatch_window_or_output(c, obj, op, &mut rd)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_pointer(c: &mut WaylandConn, op: u16, rd: &mut WlReader) {
+        if(op == 0u16) {
+            // enter(serial, surface, x, y)
+            let serial = WlReader::read_u32(rd);
+            let surf = WlReader::read_u32(rd);
+            let x = WlReader::read_fixed(rd);
+            let y = WlReader::read_fixed(rd);
+            c.pointer_serial = serial;
+            c.input_serial = serial;
+            match(WaylandConn::find_win_by_surface(&*c, surf)) {
+                Some(wi) =>
+                    let wid = c.windows[wi].win_id;
+                    c.pointer_focus_win = wid;
+                    Vec::push(&mut c.events, CompositorEvent::PointerEnter(wid, x, y)),
+                None => ()
+            }
+        } else {
+            if(op == 1u16) {
+                // leave(serial, surface)
+                let _serial = WlReader::read_u32(rd);
+                let surf = WlReader::read_u32(rd);
+                match(WaylandConn::find_win_by_surface(&*c, surf)) {
+                    Some(wi) =>
+                        let wid = c.windows[wi].win_id;
+                        c.pointer_focus_win = 0u32;
+                        Vec::push(&mut c.events, CompositorEvent::PointerLeave(wid)),
+                    None => ()
+                }
+            } else {
+                if(op == 2u16) {
+                    // motion(time, x, y)
+                    let _time = WlReader::read_u32(rd);
+                    let x = WlReader::read_fixed(rd);
+                    let y = WlReader::read_fixed(rd);
+                    when(c.pointer_focus_win != 0u32) {
+                        Vec::push(&mut c.events, CompositorEvent::PointerMotion(c.pointer_focus_win, x, y))
+                    }
+                } else {
+                    if(op == 3u16) {
+                        // button(serial, time, button, state)
+                        let serial = WlReader::read_u32(rd);
+                        let _time = WlReader::read_u32(rd);
+                        let btn = WlReader::read_u32(rd);
+                        let st = WlReader::read_u32(rd);
+                        c.input_serial = serial;
+                        when(c.pointer_focus_win != 0u32) {
+                            Vec::push(&mut c.events, CompositorEvent::PointerButton(
+                                c.pointer_focus_win,
+                                MouseButton::from_evdev(btn),
+                                st == 1u32
+                            ))
+                        }
+                    } else {
+                        if(op == 4u16) {
+                            // axis(time, axis, value)
+                            let _time = WlReader::read_u32(rd);
+                            let axis = WlReader::read_u32(rd);
+                            let val = WlReader::read_fixed(rd);
+                            c.scroll_pending = true;
+                            if(axis == 0u32) { c.scroll_dy = c.scroll_dy + val } else { c.scroll_dx = c.scroll_dx + val }
+                        } else {
+                            if(op == 9u16) {
+                                // axis_value120(axis, value120)
+                                let axis = WlReader::read_u32(rd);
+                                let v120 = WlReader::read_i32(rd);
+                                c.scroll_pending = true;
+                                c.scroll_has_lines = true;
+                                if(axis == 0u32) {
+                                    c.scroll_lines_y = c.scroll_lines_y + (v120 as f32) / 120.0f32
+                                } else {
+                                    c.scroll_lines_x = c.scroll_lines_x + (v120 as f32) / 120.0f32
+                                }
+                            } else {
+                                when(op == 5u16 and { c.scroll_pending }) {
+                                    c.scroll_pending = false;
+                                    when(c.pointer_focus_win != 0u32) {
+                                        Vec::push(&mut c.events, CompositorEvent::Scroll(
+                                            c.pointer_focus_win,
+                                            c.scroll_dx,
+                                            c.scroll_dy,
+                                            c.scroll_has_lines,
+                                            c.scroll_lines_x,
+                                            c.scroll_lines_y
+                                        ))
+                                    };
+                                    c.scroll_dx = 0.0f32;
+                                    c.scroll_dy = 0.0f32;
+                                    c.scroll_has_lines = false;
+                                    c.scroll_lines_x = 0.0f32;
+                                    c.scroll_lines_y = 0.0f32
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_keyboard(c: &mut WaylandConn, op: u16, rd: &mut WlReader) {
+        if(op == 0u16) {
+            // keymap(format, fd, size): close incoming keymap fd cleanly (we use pure-Glorious Keymap).
+            let _fmt = WlReader::read_u32(rd);
+            let _sz = WlReader::read_u32(rd);
+            let fd = WaylandConn::take_rx_fd(c);
+            close_fd(fd)
+        } else {
+            if(op == 1u16) {
+                // enter(serial, surface, keys)
+                let serial = WlReader::read_u32(rd);
+                let surf = WlReader::read_u32(rd);
+                let _keys = WlReader::read_array(rd);
+                c.input_serial = serial;
+                match(WaylandConn::find_win_by_surface(&*c, surf)) {
+                    Some(wi) =>
+                        let wid = c.windows[wi].win_id;
+                        c.keyboard_focus_win = wid;
+                        Vec::push(&mut c.events, CompositorEvent::KeyboardEnter(wid)),
+                    None => ()
+                }
+            } else {
+                if(op == 2u16) {
+                    // leave(serial, surface)
+                    let _serial = WlReader::read_u32(rd);
+                    let surf = WlReader::read_u32(rd);
+                    match(WaylandConn::find_win_by_surface(&*c, surf)) {
+                        Some(wi) =>
+                            let wid = c.windows[wi].win_id;
+                            c.keyboard_focus_win = 0u32;
+                            Vec::push(&mut c.events, CompositorEvent::KeyboardLeave(wid)),
+                        None => ()
+                    }
+                } else {
+                    if(op == 3u16) {
+                        // key(serial, time, key, state)
+                        let serial = WlReader::read_u32(rd);
+                        let _time = WlReader::read_u32(rd);
+                        let evdev = WlReader::read_u32(rd);
+                        let st = WlReader::read_u32(rd);
+                        c.input_serial = serial;
+                        when(c.keyboard_focus_win != 0u32) {
+                            Vec::push(&mut c.events, CompositorEvent::Key(
+                                c.keyboard_focus_win,
+                                evdev,
+                                st == 1u32
+                            ))
+                        }
+                    } else {
+                        if(op == 4u16) {
+                            // modifiers(serial, depressed, latched, locked, group)
+                            let _serial = WlReader::read_u32(rd);
+                            let dep = WlReader::read_u32(rd);
+                            let lat = WlReader::read_u32(rd);
+                            let loc = WlReader::read_u32(rd);
+                            let grp = WlReader::read_u32(rd);
+                            Vec::push(&mut c.events, CompositorEvent::ModifiersChanged(dep, lat, loc, grp))
+                        } else {
+                            when(op == 5u16) {
+                                let rate = WlReader::read_i32(rd);
+                                let delay = WlReader::read_i32(rd);
+                                Vec::push(&mut c.events, CompositorEvent::RepeatInfo(rate, delay))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_window_or_output(c: &mut WaylandConn, obj: u32, op: u16, rd: &mut WlReader) {
+        // Check outputs
+        for_n(Vec::len(&c.outputs)) { oi =>
+            when(c.outputs[oi].obj_id == obj) {
+                if(op == 1u16) {
+                    let flags = WlReader::read_u32(rd);
+                    let _w = WlReader::read_i32(rd);
+                    let _h = WlReader::read_i32(rd);
+                    let refresh = WlReader::read_i32(rd);
+                    when(int_and(flags, 1u32) != 0u32 and { refresh > 0i32 }) {
+                        c.outputs[oi].refresh_mhz = refresh;
+                        let refresh_ns = 1000000000000u64 / (refresh as u64);
+                        Vec::push(&mut c.events, CompositorEvent::OutputRefresh(0u32, refresh_ns))
+                    }
+                } else {
+                    when(op == 3u16) {
+                        c.outputs[oi].scale = WlReader::read_i32(rd)
+                    }
+                }
+            }
+        };
+
+        // Check presentation feedbacks
+        for_n(Vec::len(&c.feedbacks)) { fi =>
+            when(c.feedbacks[fi].fb_id == obj and { op == 1u16 }) {
+                let sec_hi = WlReader::read_u32(rd);
+                let sec_lo = WlReader::read_u32(rd);
+                let nsec = WlReader::read_u32(rd);
+                let refresh = WlReader::read_u32(rd);
+                let sec = int_or(int_shl(sec_hi as u64, 32u64), sec_lo as u64);
+                let display_ns = sec * 1000000000u64 + (nsec as u64);
+                Vec::push(&mut c.events, CompositorEvent::Presented(
+                    c.feedbacks[fi].win_id,
+                    c.feedbacks[fi].seq,
+                    display_ns,
+                    refresh as u64
+                ))
+            }
+        };
+
+        // Check windows
+        for_n(Vec::len(&c.windows)) { wi =>
+            let wid = c.windows[wi].win_id;
+            if(c.windows[wi].xdg_toplevel_id == obj) {
+                if(op == 0u16) {
+                    // xdg_toplevel.configure(width, height, states)
+                    let w = WlReader::read_i32(rd);
+                    let h = WlReader::read_i32(rd);
+                    let states = WlReader::read_array(rd);
+                    let mut st = WindowState::empty();
+                    let mut si = 0usize;
+                    while({ si + 4usize <= Vec::len(&states) }) {
+                        let code = read_u32_le(&states, si);
+                        match(code) {
+                            1u32 => st.maximized = true,
+                            2u32 => st.fullscreen = true,
+                            3u32 => st.resizing = true,
+                            4u32 => st.activated = true,
+                            9u32 => st.suspended = true,
+                            _ => ()
+                        };
+                        si = si + 4usize
+                    };
+                    c.windows[wi].pending_w = if(w > 0i32) { w as u32 } else { 0u32 };
+                    c.windows[wi].pending_h = if(h > 0i32) { h as u32 } else { 0u32 };
+                    c.windows[wi].pending_state = st
+                } else {
+                    when(op == 1u16) {
+                        Vec::push(&mut c.events, CompositorEvent::Close(wid))
+                    }
+                }
+            } else {
+                if(c.windows[wi].xdg_surface_id == obj and { op == 0u16 }) {
+                    // xdg_surface.configure(serial) -> ack_configure(serial) immediately!
+                    let serial = WlReader::read_u32(rd);
+                    let mut wa = WlWriter::begin(c.windows[wi].xdg_surface_id, 4u16);
+                    WlWriter::arg_u32(&mut wa, serial);
+                    let _ = WaylandConn::send(c, &wa);
+                    Vec::push(&mut c.events, CompositorEvent::Configure(
+                        wid,
+                        c.windows[wi].pending_w,
+                        c.windows[wi].pending_h,
+                        c.windows[wi].pending_state
+                    ))
+                } else {
+                    if(c.windows[wi].fractional_id == obj and { op == 0u16 }) {
+                        let sc = WlReader::read_u32(rd);
+                        Vec::push(&mut c.events, CompositorEvent::ScaleChanged(wid, Scale::new(sc)))
+                    } else {
+                        if(c.windows[wi].surface_id == obj and { op == 2u16 }) {
+                            // preferred_buffer_scale
+                            let factor = WlReader::read_i32(rd);
+                            when(factor > 0i32 and { c.windows[wi].fractional_id == 0u32 }) {
+                                Vec::push(&mut c.events, CompositorEvent::ScaleChanged(
+                                    wid,
+                                    Scale::integer(factor as u32)
+                                ))
+                            }
+                        } else {
+                            if(c.windows[wi].frame_cb_id == obj and { op == 0u16 }) {
+                                let ms = WlReader::read_u32(rd);
+                                c.windows[wi].frame_cb_id = 0u32;
+                                Vec::push(&mut c.events, CompositorEvent::FrameDone(wid, ms))
+                            } else {
+                                // wl_buffer.release
+                                when(op == 0u16) {
+                                    when(c.windows[wi].buf_ids[0] == obj and { obj != 0u32 }) {
+                                        Vec::push(&mut c.events, CompositorEvent::BufferReleased(
+                                            wid,
+                                            c.windows[wi].shm_gen,
+                                            0usize
+                                        ))
+                                    };
+                                    when(c.windows[wi].buf_ids[1] == obj and { obj != 0u32 }) {
+                                        Vec::push(&mut c.events, CompositorEvent::BufferReleased(
+                                            wid,
+                                            c.windows[wi].shm_gen,
+                                            1usize
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- WindowBackend Effect Operation Implementations ----
+
+    pub fn create_window(c: &mut WaylandConn, win: Window, mode: WindowMode) -> u32 {
+        let win_w = win.width;
+        let win_h = win.height;
+        let win_dec = win.decorated;
+        let ((mn_w, mn_h), (mx_w, mx_h)) = Window::limits(&win);
+        let title_copy = String::from(win.title.as_str());
+        let app_copy = if(win.app_id.len() > 0usize) { String::from(win.app_id.as_str()) } else { String::from("covey-window") };
+
+        let surf_id = WaylandConn::alloc_id(c);
+        let mut ws = WlWriter::begin(c.compositor_id, 0u16);
+        WlWriter::arg_new_id(&mut ws, surf_id);
+        WaylandConn::send_req(c, &ws);
+
+        let xdg_id = WaylandConn::alloc_id(c);
+        let mut wx = WlWriter::begin(c.xdg_wm_base_id, 2u16);
+        WlWriter::arg_new_id(&mut wx, xdg_id);
+        WlWriter::arg_u32(&mut wx, surf_id);
+        WaylandConn::send_req(c, &wx);
+
+        let top_id = WaylandConn::alloc_id(c);
+        let mut wt = WlWriter::begin(xdg_id, 1u16);
+        WlWriter::arg_new_id(&mut wt, top_id);
+        WaylandConn::send_req(c, &wt);
+
+        // Title, app_id, limits
+        let mut wtitle = WlWriter::begin(top_id, 2u16);
+        WlWriter::arg_str(&mut wtitle, title_copy.as_str());
+        WaylandConn::send_req(c, &wtitle);
+
+        let mut wapp = WlWriter::begin(top_id, 3u16);
+        WlWriter::arg_str(&mut wapp, app_copy.as_str());
+        WaylandConn::send_req(c, &wapp);
+
+        let mut wmin = WlWriter::begin(top_id, 8u16);
+        WlWriter::arg_i32(&mut wmin, mn_w as i32);
+        WlWriter::arg_i32(&mut wmin, mn_h as i32);
+        WaylandConn::send_req(c, &wmin);
+        let mut wmax = WlWriter::begin(top_id, 7u16);
+        WlWriter::arg_i32(&mut wmax, mx_w as i32);
+        WlWriter::arg_i32(&mut wmax, mx_h as i32);
+        WaylandConn::send_req(c, &wmax);
+
+        // Optional xdg-decoration (server-side title bars)
+        let mut dec_id = 0u32;
+        when(c.decoration_mgr_id != 0u32) {
+            dec_id = WaylandConn::alloc_id(c);
+            let mut wd = WlWriter::begin(c.decoration_mgr_id, 1u16);
+            WlWriter::arg_new_id(&mut wd, dec_id);
+            WlWriter::arg_u32(&mut wd, top_id);
+            WaylandConn::send_req(c, &wd);
+            let mut wm = WlWriter::begin(dec_id, 2u16);
+            WlWriter::arg_u32(&mut wm, if(win_dec) { 2u32 } else { 1u32 });
+            WaylandConn::send_req(c, &wm)
+        };
+
+        // Optional wp_viewporter + wp_fractional_scale_v1
+        let mut vp_id = 0u32;
+        when(c.viewporter_id != 0u32) {
+            vp_id = WaylandConn::alloc_id(c);
+            let mut wv = WlWriter::begin(c.viewporter_id, 1u16);
+            WlWriter::arg_new_id(&mut wv, vp_id);
+            WlWriter::arg_u32(&mut wv, surf_id);
+            WaylandConn::send_req(c, &wv)
+        };
+        let mut frac_id = 0u32;
+        when(c.fractional_mgr_id != 0u32 and { vp_id != 0u32 }) {
+            frac_id = WaylandConn::alloc_id(c);
+            let mut wf = WlWriter::begin(c.fractional_mgr_id, 1u16);
+            WlWriter::arg_new_id(&mut wf, frac_id);
+            WlWriter::arg_u32(&mut wf, surf_id);
+            WaylandConn::send_req(c, &wf)
+        };
+
+        // Apply requested initial mode
+        match(mode) {
+            WindowMode::Maximized =>
+                let w = WlWriter::begin(top_id, 9u16);
+                WaylandConn::send_req(c, &w),
+            WindowMode::Fullscreen =>
+                let mut w = WlWriter::begin(top_id, 11u16);
+                WlWriter::arg_u32(&mut w, 0u32);
+                WaylandConn::send_req(c, &w),
+            WindowMode::Windowed => ()
+        };
+
+        // Initial empty commit to trigger compositor's first xdg_surface.configure
+        let wc = WlWriter::begin(surf_id, 6u16);
+        WaylandConn::send_req(c, &wc);
+
+        let win_id = surf_id;
+        Vec::push(&mut c.windows, WlWindowState {
+            win_id: win_id,
+            surface_id: surf_id,
+            xdg_surface_id: xdg_id,
+            xdg_toplevel_id: top_id,
+            decoration_id: dec_id,
+            viewport_id: vp_id,
+            fractional_id: frac_id,
+            frame_cb_id: 0u32,
+            pending_w: win_w,
+            pending_h: win_h,
+            pending_state: WindowState::empty(),
+            commits: 0u64,
+            shm_gen: 0u32,
+            buf_ids: [0u32, 0u32],
+            last_dest_w: 0u32,
+            last_dest_h: 0u32,
+            last_buf_scale: 1i32
+        });
+        win_id
+    }
+
+    pub fn update_window(c: &mut WaylandConn, win_id: u32, win: Window, mode: WindowMode, minimize: Bool) {
+        match(WaylandConn::find_win_by_id(&*c, win_id)) {
+            Some(wi) =>
+                let top_id = c.windows[wi].xdg_toplevel_id;
+                let mut wt = WlWriter::begin(top_id, 2u16);
+                WlWriter::arg_str(&mut wt, win.title.as_str());
+                let _ = WaylandConn::send(c, &wt);
+                let ((mn_w, mn_h), (mx_w, mx_h)) = Window::limits(&win);
+                let mut wmin = WlWriter::begin(top_id, 8u16);
+                WlWriter::arg_i32(&mut wmin, mn_w as i32);
+                WlWriter::arg_i32(&mut wmin, mn_h as i32);
+                let _ = WaylandConn::send(c, &wmin);
+                let mut wmax = WlWriter::begin(top_id, 7u16);
+                WlWriter::arg_i32(&mut wmax, mx_w as i32);
+                WlWriter::arg_i32(&mut wmax, mx_h as i32);
+                let _ = WaylandConn::send(c, &wmax);
+                match(mode) {
+                    WindowMode::Windowed =>
+                        let w1 = WlWriter::begin(top_id, 10u16);
+                        WaylandConn::send_req(c, &w1);
+                        let w2 = WlWriter::begin(top_id, 12u16);
+                        WaylandConn::send_req(c, &w2),
+                    WindowMode::Maximized =>
+                        let w1 = WlWriter::begin(top_id, 9u16);
+                        WaylandConn::send_req(c, &w1),
+                    WindowMode::Fullscreen =>
+                        let mut w1 = WlWriter::begin(top_id, 11u16);
+                        WlWriter::arg_u32(&mut w1, 0u32);
+                        WaylandConn::send_req(c, &w1)
+                };
+                when(minimize) {
+                    let wm = WlWriter::begin(top_id, 13u16);
+                    WaylandConn::send_req(c, &wm)
+                },
+            None => ()
+        }
+    }
+
+    pub fn destroy_window(c: &mut WaylandConn, win_id: u32) {
+        match(WaylandConn::find_win_by_id(&*c, win_id)) {
+            Some(wi) =>
+                let dec = c.windows[wi].decoration_id;
+                let frac = c.windows[wi].fractional_id;
+                let vp = c.windows[wi].viewport_id;
+                let top = c.windows[wi].xdg_toplevel_id;
+                let xdg = c.windows[wi].xdg_surface_id;
+                let surf = c.windows[wi].surface_id;
+                let b0 = c.windows[wi].buf_ids[0];
+                let b1 = c.windows[wi].buf_ids[1];
+                when(b0 != 0u32) { let w = WlWriter::begin(b0, 0u16); WaylandConn::send_req(c, &w) };
+                when(b1 != 0u32) { let w = WlWriter::begin(b1, 0u16); WaylandConn::send_req(c, &w) };
+                when(dec != 0u32) { let w = WlWriter::begin(dec, 0u16); WaylandConn::send_req(c, &w) };
+                when(frac != 0u32) { let w = WlWriter::begin(frac, 0u16); WaylandConn::send_req(c, &w) };
+                when(vp != 0u32) { let w = WlWriter::begin(vp, 0u16); WaylandConn::send_req(c, &w) };
+                let wt = WlWriter::begin(top, 0u16); WaylandConn::send_req(c, &wt);
+                let wx = WlWriter::begin(xdg, 0u16); WaylandConn::send_req(c, &wx);
+                let ws = WlWriter::begin(surf, 0u16); WaylandConn::send_req(c, &ws);
+                let last = Vec::len(&c.windows) - 1usize;
+                if(wi < last) {
+                    let tail_w = match(Vec::pop(&mut c.windows)) { Some(x) => x, None => abort("pop") };
+                    c.windows[wi] = tail_w
+                } else {
+                    let _ = Vec::pop(&mut c.windows); ()
+                },
+            None => ()
+        }
+    }
+
+    pub fn commit_buffer(c: &mut WaylandConn, commit: BufferCommit) -> u64 {
+        match(WaylandConn::find_win_by_id(&*c, commit.win_id)) {
+            None => 0u64,
+            Some(wi) =>
+                let surf_id = c.windows[wi].surface_id;
+                let vp_id = c.windows[wi].viewport_id;
+
+                // Create wl_shm_pool + 2 wl_buffers whenever generation changes.
+                when(c.windows[wi].shm_gen != commit.generation and { commit.shm_fd >= 0i32 } and { c.shm_id != 0u32 }) {
+                    when(c.windows[wi].buf_ids[0] != 0u32) {
+                        let wd0 = WlWriter::begin(c.windows[wi].buf_ids[0], 0u16);
+                        WaylandConn::send_req(c, &wd0)
+                    };
+                    when(c.windows[wi].buf_ids[1] != 0u32) {
+                        let wd1 = WlWriter::begin(c.windows[wi].buf_ids[1], 0u16);
+                        WaylandConn::send_req(c, &wd1)
+                    };
+                    let pool_id = WaylandConn::alloc_id(c);
+                    let mut wp = WlWriter::begin(c.shm_id, 0u16);
+                    WlWriter::arg_new_id(&mut wp, pool_id);
+                    WlWriter::arg_fd(&mut wp, commit.shm_fd);
+                    WlWriter::arg_i32(&mut wp, commit.shm_bytes as i32);
+                    let _ = WaylandConn::send(c, &wp);
+
+                    let stride = (commit.width as i32) * 4i32;
+                    let frame_bytes = (commit.width as i32) * (commit.height as i32) * 4i32;
+                    let b0 = WaylandConn::alloc_id(c);
+                    let mut wb0 = WlWriter::begin(pool_id, 0u16);
+                    WlWriter::arg_new_id(&mut wb0, b0);
+                    WlWriter::arg_i32(&mut wb0, 0i32);
+                    WlWriter::arg_i32(&mut wb0, commit.width as i32);
+                    WlWriter::arg_i32(&mut wb0, commit.height as i32);
+                    WlWriter::arg_i32(&mut wb0, stride);
+                    WlWriter::arg_u32(&mut wb0, WL_SHM_FORMAT_XRGB8888);
+                    let _ = WaylandConn::send(c, &wb0);
+
+                    let b1 = WaylandConn::alloc_id(c);
+                    let mut wb1 = WlWriter::begin(pool_id, 0u16);
+                    WlWriter::arg_new_id(&mut wb1, b1);
+                    WlWriter::arg_i32(&mut wb1, frame_bytes);
+                    WlWriter::arg_i32(&mut wb1, commit.width as i32);
+                    WlWriter::arg_i32(&mut wb1, commit.height as i32);
+                    WlWriter::arg_i32(&mut wb1, stride);
+                    WlWriter::arg_u32(&mut wb1, WL_SHM_FORMAT_XRGB8888);
+                    let _ = WaylandConn::send(c, &wb1);
+
+                    // Destroy pool immediately (buffers keep the mapping alive on compositor).
+                    let wpd = WlWriter::begin(pool_id, 1u16);
+                    let _ = WaylandConn::send(c, &wpd);
+
+                    c.windows[wi].shm_gen = commit.generation;
+                    c.windows[wi].buf_ids = [b0, b1]
+                };
+
+                // Attach buffer
+                let buf_id = if(commit.buf_idx < 2usize) { c.windows[wi].buf_ids[commit.buf_idx] } else { 0u32 };
+                when(buf_id != 0u32) {
+                    let mut wa = WlWriter::begin(surf_id, 1u16);
+                    WlWriter::arg_u32(&mut wa, buf_id);
+                    WlWriter::arg_i32(&mut wa, 0i32);
+                    WlWriter::arg_i32(&mut wa, 0i32);
+                    WaylandConn::send_req(c, &wa)
+                };
+
+                // Send damage_buffer for each merged PixelRect
+                for_n(Vec::len(&commit.damage)) { di =>
+                    let r = commit.damage[di];
+                    let mut wd = WlWriter::begin(surf_id, 9u16);
+                    WlWriter::arg_i32(&mut wd, r.x as i32);
+                    WlWriter::arg_i32(&mut wd, r.y as i32);
+                    WlWriter::arg_i32(&mut wd, r.width as i32);
+                    WlWriter::arg_i32(&mut wd, r.height as i32);
+                    WaylandConn::send_req(c, &wd)
+                };
+
+                // Set logical viewport destination or integer buffer scale
+                if(vp_id != 0u32) {
+                    when(c.windows[wi].last_dest_w != commit.logical_width or { c.windows[wi].last_dest_h != commit.logical_height }) {
+                        c.windows[wi].last_dest_w = commit.logical_width;
+                        c.windows[wi].last_dest_h = commit.logical_height;
+                        let mut wv = WlWriter::begin(vp_id, 2u16);
+                        WlWriter::arg_i32(&mut wv, commit.logical_width as i32);
+                        WlWriter::arg_i32(&mut wv, commit.logical_height as i32);
+                        WaylandConn::send_req(c, &wv)
+                    }
+                } else {
+                    let factor = Scale::ceiling_factor(commit.scale) as i32;
+                    when(c.windows[wi].last_buf_scale != factor) {
+                        c.windows[wi].last_buf_scale = factor;
+                        let mut wbs = WlWriter::begin(surf_id, 8u16);
+                        WlWriter::arg_i32(&mut wbs, factor);
+                        WaylandConn::send_req(c, &wbs)
+                    }
+                };
+
+                c.windows[wi].commits = c.windows[wi].commits + 1u64;
+                let seq = c.windows[wi].commits;
+
+                // Optional presentation feedback
+                when(c.presentation_id != 0u32) {
+                    let fbid = WaylandConn::alloc_id(c);
+                    let mut wf = WlWriter::begin(c.presentation_id, 1u16);
+                    WlWriter::arg_u32(&mut wf, surf_id);
+                    WlWriter::arg_new_id(&mut wf, fbid);
+                    let _ = WaylandConn::send(c, &wf);
+                    Vec::push(&mut c.feedbacks, WlFeedbackEntry { fb_id: fbid, win_id: commit.win_id, seq: seq })
+                };
+
+                // Optional frame callback
+                when(commit.request_frame) {
+                    let cbid = WaylandConn::alloc_id(c);
+                    c.windows[wi].frame_cb_id = cbid;
+                    let mut wcb = WlWriter::begin(surf_id, 3u16);
+                    WlWriter::arg_new_id(&mut wcb, cbid);
+                    WaylandConn::send_req(c, &wcb)
+                };
+
+                // Commit surface!
+                let wc = WlWriter::begin(surf_id, 6u16);
+                WaylandConn::send_req(c, &wc);
+                seq
+        }
+    }
+
+    pub fn set_cursor(c: &mut WaylandConn, icon: CursorIcon) {
+        when(c.pointer_id != 0u32 and { c.pointer_serial != 0u32 }) {
+            let shape = CursorIcon::wayland_shape_id(icon);
+            if(shape == 0u32) {
+                // Hidden cursor: wl_pointer.set_cursor(serial, null, 0, 0)
+                let mut w = WlWriter::begin(c.pointer_id, 0u16);
+                WlWriter::arg_u32(&mut w, c.pointer_serial);
+                WlWriter::arg_u32(&mut w, 0u32);
+                WlWriter::arg_i32(&mut w, 0i32);
+                WlWriter::arg_i32(&mut w, 0i32);
+                WaylandConn::send_req(c, &w)
+            } else {
+                when(c.cursor_shape_mgr_id != 0u32) {
+                    when(c.cursor_device_id == 0u32) {
+                        let dev = WaylandConn::alloc_id(c);
+                        c.cursor_device_id = dev;
+                        let mut wg = WlWriter::begin(c.cursor_shape_mgr_id, 1u16);
+                        WlWriter::arg_new_id(&mut wg, dev);
+                        WlWriter::arg_u32(&mut wg, c.pointer_id);
+                        WaylandConn::send_req(c, &wg)
+                    };
+                    let mut ws = WlWriter::begin(c.cursor_device_id, 1u16);
+                    WlWriter::arg_u32(&mut ws, c.pointer_serial);
+                    WlWriter::arg_u32(&mut ws, shape);
+                    WaylandConn::send_req(c, &ws)
+                }
+            }
+        }
+    }
+
+    pub fn set_clipboard(c: &mut WaylandConn, text: String) {
+        when(c.data_device_mgr_id != 0u32 and { c.data_device_id != 0u32 }) {
+            when(c.data_source_id != 0u32) {
+                let wd = WlWriter::begin(c.data_source_id, 1u16);
+                WaylandConn::send_req(c, &wd)
+            };
+            let src = WaylandConn::alloc_id(c);
+            c.data_source_id = src;
+            c.clipboard_owned_text = text;
+            let mut wc = WlWriter::begin(c.data_device_mgr_id, 0u16);
+            WlWriter::arg_new_id(&mut wc, src);
+            WaylandConn::send_req(c, &wc);
+
+            let mut wo1 = WlWriter::begin(src, 0u16);
+            WlWriter::arg_str(&mut wo1, "text/plain;charset=utf-8");
+            WaylandConn::send_req(c, &wo1);
+            let mut wo2 = WlWriter::begin(src, 0u16);
+            WlWriter::arg_str(&mut wo2, "text/plain");
+            WaylandConn::send_req(c, &wo2);
+
+            let mut ws = WlWriter::begin(c.data_device_id, 1u16);
+            WlWriter::arg_u32(&mut ws, src);
+            WlWriter::arg_u32(&mut ws, c.input_serial);
+            WaylandConn::send_req(c, &ws)
+        }
+    }
+
+    pub fn request_clipboard(c: &mut WaylandConn) {
+        if(c.data_source_id != 0u32) {
+            Vec::push(&mut c.events, CompositorEvent::ClipboardReceived(
+                String::from(c.clipboard_owned_text.as_str())
+            ))
+        } else {
+            if(c.clipboard_offer_id == 0u32 or { c.clipboard_offer_mime.len() == 0usize }) {
+                Vec::push(&mut c.events, CompositorEvent::ClipboardReceived(String::new()))
+            } else {
+                let fds = [0i32; 2];
+                let rc = unsafe { pipe2(ptr_address(ptr_const(fixed_ptr(&fds))), O_CLOEXEC_NONBLOCK) };
+                if(rc != 0i32) {
+                    Vec::push(&mut c.events, CompositorEvent::ClipboardReceived(String::new()))
+                } else {
+                    let rfd = fds[0];
+                    let wfd = fds[1];
+                    let mut wr = WlWriter::begin(c.clipboard_offer_id, 1u16);
+                    WlWriter::arg_str(&mut wr, c.clipboard_offer_mime.as_str());
+                    WlWriter::arg_fd(&mut wr, wfd);
+                    let _ = WaylandConn::send(c, &wr);
+                    let _ = unsafe { close(wfd) };
+
+                    // Briefly poll & drain the clipboard pipe.
+                    let mut pfd = Vec::filled(8usize, 0u8);
+                    put_u32_le(&mut pfd, 0usize, rfd as u32);
+                    pfd[4] = 1u8;
+                    let _ = unsafe { poll(vptr(&pfd), 1u64, 50i32) };
+                    let mut tmp = Vec::filled(4096usize, 0u8);
+                    let n = unsafe { read(rfd, vptr(&tmp), 4096usize) };
+                    let _ = unsafe { close(rfd) };
+                    let mut txt = String::new();
+                    when(n > 0isize) {
+                        for_n(n as usize) { i => txt.push(char(int(tmp[i])) else { '?' }) }
+                    };
+                    Vec::push(&mut c.events, CompositorEvent::ClipboardReceived(txt))
+                }
+            }
+        }
+    }
+
+    pub fn take_events(c: &mut WaylandConn, timeout_ms: i32) -> Vec<CompositorEvent> {
+        WaylandConn::poll_and_dispatch(c, timeout_ms);
+        replace(&mut c.events, Vec::new())
+    }
+}
+
+// Run any computation requiring `WindowBackend` over a live Linux `WaylandConn`!
+pub fn with_wayland_backend<R, F, E: EffectRow>(conn: &mut WaylandConn, body: F) -> R / E
+where
+    F: Fn<(), Output = R, Effects = WindowBackend + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => v,
+        backend_create_window(_eid, win, mode) => WaylandConn::create_window(conn, win, mode),
+        backend_update_window(wid, win, mode, min) => WaylandConn::update_window(conn, wid, win, mode, min),
+        backend_destroy_window(wid) => WaylandConn::destroy_window(conn, wid),
+        backend_poll_events(ms) => WaylandConn::take_events(conn, ms),
+        backend_commit_buffer(commit) => WaylandConn::commit_buffer(conn, commit),
+        backend_set_cursor(_wid, icon) => WaylandConn::set_cursor(conn, icon),
+        backend_set_pointer_lock(_wid, _locked) => (),
+        backend_set_clipboard(text) => WaylandConn::set_clipboard(conn, text),
+        backend_request_clipboard() => WaylandConn::request_clipboard(conn),
+        backend_now_ns() => monotonic_now_ns()
+    }
+}

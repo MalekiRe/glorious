@@ -1,0 +1,102 @@
+// Display-driven time steps, after StereoKit's `frame_pacer`:
+// The frame being produced is predicted to reach the screen one refresh after
+// the newest presentation report per commit since, and each step's `dt_ns` is
+// the gap between consecutive predictions so animation moves exactly as far
+// as the display will show it moving.
+
+pub struct Anchor {
+    pub seq: u64,
+    pub display_ns: u64,
+    // True when guessed from a stall floor rather than reported by the display.
+    pub floor: Bool
+}
+impl Use<[0, *]> for Anchor {}
+
+pub struct Paced {
+    // Predicted CLOCK_MONOTONIC display timestamp in nanoseconds, or 0 before
+    // the first presentation/callback report.
+    pub display_ns: u64,
+    // Delta from the previous frame's prediction in nanoseconds, or 0 when
+    // unavailable (caller falls back to wall clock).
+    pub dt_ns: u64
+}
+impl Use<[0, *]> for Paced {}
+
+impl Paced {
+    pub fn zero() -> Paced { Paced { display_ns: 0u64, dt_ns: 0u64 } }
+}
+
+impl Eq for Paced {
+    fn ==(a: Paced, b: Paced) -> Bool {
+        a.display_ns == b.display_ns and { a.dt_ns == b.dt_ns }
+    }
+}
+
+pub struct Pacer {
+    refresh_ns: u64,
+    has_anchor: Bool,
+    anchor: Anchor,
+    predicted_ns: u64
+}
+impl Use<[0, *]> for Pacer {}
+
+impl Pacer {
+    pub fn new() -> Pacer {
+        Pacer {
+            refresh_ns: 0u64,
+            has_anchor: false,
+            anchor: Anchor { seq: 0u64, display_ns: 0u64, floor: false },
+            predicted_ns: 0u64
+        }
+    }
+
+    // Set the output's refresh period in nanoseconds (e.g. 16_666_666 for 60Hz,
+    // 8_333_333 for 120Hz). Updated whenever the window moves between outputs
+    // or a presentation report provides a fresh period.
+    pub fn set_refresh(p: &mut Pacer, refresh_ns: u64) {
+        p.refresh_ns = refresh_ns
+    }
+
+    pub fn refresh_ns(p: &Pacer) -> u64 {
+        p.refresh_ns
+    }
+
+    // Record that commit `seq` reached the display at `display_ns`.
+    // Older reports never roll back a newer anchor; a real report for the same
+    // sequence replaces a stall-floor guess.
+    pub fn presented(p: &mut Pacer, seq: u64, display_ns: u64) {
+        let newer = if(not(p.has_anchor)) {
+            true
+        } else {
+            seq > p.anchor.seq or { p.anchor.floor and { seq == p.anchor.seq } }
+        };
+        when(newer) {
+            p.has_anchor = true;
+            p.anchor = Anchor { seq: seq, display_ns: display_ns, floor: false }
+        }
+    }
+
+    // Predict the display time and delta for the frame whose commit will be
+    // `next_seq`, evaluated at monotonic timestamp `now_ns`.
+    pub fn next(p: &mut Pacer, next_seq: u64, now_ns: u64) -> Paced {
+        let mut predicted = 0u64;
+        when(p.has_anchor and { p.refresh_ns > 0u64 }) {
+            let commits_ahead = if(next_seq > p.anchor.seq) { next_seq - p.anchor.seq } else { 0u64 };
+            predicted = p.anchor.display_ns + commits_ahead * p.refresh_ns;
+            // After a stall the anchor is stale and the next commit cannot show
+            // before the refresh immediately after `now_ns`.
+            when(now_ns > predicted) {
+                let elapsed = if(now_ns >= p.anchor.display_ns) { now_ns - p.anchor.display_ns } else { 0u64 };
+                predicted = now_ns + p.refresh_ns - (elapsed % p.refresh_ns);
+                p.anchor = Anchor { seq: next_seq, display_ns: predicted, floor: true }
+            }
+        };
+        let dt_ns = if(predicted != 0u64 and { p.predicted_ns != 0u64 } and { predicted > p.predicted_ns }) {
+            predicted - p.predicted_ns
+        } else {
+            0u64
+        };
+        p.predicted_ns = predicted;
+        Paced { display_ns: predicted, dt_ns: dt_ns }
+    }
+}
