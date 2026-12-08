@@ -1,0 +1,338 @@
+// Android NDK Standard Library (`std::android`):
+//   - `liblog` bindings (`__android_log_print`, `__android_log_write`)
+//   - Algebraic effect `AndroidLog` (`log_info`, `log_warn`, `log_err`) with `with_android_log` handler
+//   - `libandroid` bindings for `ANativeActivity`, `ANativeWindow`, `ALooper`, `AInputQueue`,
+//     `AMotionEvent`, and `AKeyEvent`
+//   - Linear `Use<[1, 1]>` `LockedBuffer` handle guaranteeing every `window_lock` is paired
+//     with `window_unlock_and_post` at compile time.
+
+use std::vec::{Vec};
+
+// ---------------------------------------------------------------- Android NDK constants
+
+pub const ANDROID_LOG_DEBUG: i32 = 3i32;
+pub const ANDROID_LOG_INFO: i32 = 4i32;
+pub const ANDROID_LOG_WARN: i32 = 5i32;
+pub const ANDROID_LOG_ERROR: i32 = 6i32;
+
+pub const WINDOW_FORMAT_RGBA_8888: i32 = 1i32;
+pub const WINDOW_FORMAT_RGBX_8888: i32 = 2i32;
+pub const WINDOW_FORMAT_RGB_565: i32 = 4i32;
+
+pub const ALOOPER_PREPARE_ALLOW_NON_CALLBACKS: i32 = 1i32;
+pub const ALOOPER_POLL_WAKE: i32 = -1i32;
+pub const ALOOPER_POLL_CALLBACK: i32 = -2i32;
+pub const ALOOPER_POLL_TIMEOUT: i32 = -3i32;
+pub const ALOOPER_POLL_ERROR: i32 = -4i32;
+
+pub const AINPUT_EVENT_TYPE_KEY: i32 = 1i32;
+pub const AINPUT_EVENT_TYPE_MOTION: i32 = 2i32;
+pub const AMOTION_EVENT_ACTION_MASK: i32 = 255i32;
+pub const AMOTION_EVENT_ACTION_DOWN: i32 = 0i32;
+pub const AMOTION_EVENT_ACTION_UP: i32 = 1i32;
+pub const AMOTION_EVENT_ACTION_MOVE: i32 = 2i32;
+pub const AKEY_EVENT_ACTION_DOWN: i32 = 0i32;
+pub const AKEY_EVENT_ACTION_UP: i32 = 1i32;
+
+// Verified 64-bit Android (x86_64 & aarch64) field offsets for `ANativeActivity` (80 bytes)
+pub const ACT_OFF_CALLBACKS: usize = 0;
+pub const ACT_OFF_VM: usize = 8;
+pub const ACT_OFF_ENV: usize = 16;
+pub const ACT_OFF_CLAZZ: usize = 24;
+pub const ACT_OFF_INTERNAL_DATA_PATH: usize = 32;
+pub const ACT_OFF_EXTERNAL_DATA_PATH: usize = 40;
+pub const ACT_OFF_SDK_VERSION: usize = 48;
+pub const ACT_OFF_INSTANCE: usize = 56;
+pub const ACT_OFF_ASSET_MANAGER: usize = 64;
+pub const ACT_OFF_OBB_PATH: usize = 72;
+
+// Verified 64-bit Android field offsets for `ANativeActivityCallbacks` (128 bytes)
+pub const CB_OFF_ON_START: usize = 0;
+pub const CB_OFF_ON_RESUME: usize = 8;
+pub const CB_OFF_ON_SAVE_INSTANCE_STATE: usize = 16;
+pub const CB_OFF_ON_PAUSE: usize = 24;
+pub const CB_OFF_ON_STOP: usize = 32;
+pub const CB_OFF_ON_DESTROY: usize = 40;
+pub const CB_OFF_ON_WINDOW_FOCUS_CHANGED: usize = 48;
+pub const CB_OFF_ON_NATIVE_WINDOW_CREATED: usize = 56;
+pub const CB_OFF_ON_NATIVE_WINDOW_RESIZED: usize = 64;
+pub const CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED: usize = 72;
+pub const CB_OFF_ON_NATIVE_WINDOW_DESTROYED: usize = 80;
+pub const CB_OFF_ON_INPUT_QUEUE_CREATED: usize = 88;
+pub const CB_OFF_ON_INPUT_QUEUE_DESTROYED: usize = 96;
+pub const CB_OFF_ON_CONTENT_RECT_CHANGED: usize = 104;
+pub const CB_OFF_ON_CONFIGURATION_CHANGED: usize = 112;
+pub const CB_OFF_ON_LOW_MEMORY: usize = 120;
+
+// ---------------------------------------------------------------- NDK extern bindings
+
+// Linked automatically by `glorious2 --target *-linux-android` (`-ldl -llog -landroid`).
+pub extern "C" {
+    fn dlopen(filename: usize, flags: i32) -> usize;
+    fn dlsym(handle: usize, symbol: usize) -> usize;
+}
+
+pub extern "C" {
+    fn __android_log_write(prio: i32, tag: usize, text: usize) -> i32;
+    fn __android_log_print(prio: i32, tag: usize, fmt: usize, msg: usize) -> i32;
+}
+
+pub extern "C" {
+    fn ANativeWindow_lock(window: usize, out_buffer: usize, in_out_dirty_bounds: usize) -> i32;
+    fn ANativeWindow_unlockAndPost(window: usize) -> i32;
+    fn ANativeWindow_setBuffersGeometry(window: usize, width: i32, height: i32, format: i32) -> i32;
+    fn ANativeWindow_getWidth(window: usize) -> i32;
+    fn ANativeWindow_getHeight(window: usize) -> i32;
+    fn ANativeWindow_getFormat(window: usize) -> i32;
+    fn ANativeWindow_acquire(window: usize);
+    fn ANativeWindow_release(window: usize);
+
+    fn ALooper_prepare(opts: i32) -> usize;
+    fn ALooper_pollOnce(timeout_millis: i32, out_fd: usize, out_events: usize, out_data: usize) -> i32;
+
+    fn AInputQueue_attachLooper(queue: usize, looper: usize, ident: i32, callback: usize, data: usize);
+    fn AInputQueue_detachLooper(queue: usize);
+    fn AInputQueue_getEvent(queue: usize, out_event: usize) -> i32;
+    fn AInputQueue_finishEvent(queue: usize, event: usize, handled: i32);
+
+    fn AInputEvent_getType(event: usize) -> i32;
+    fn AMotionEvent_getAction(event: usize) -> i32;
+    fn AMotionEvent_getX(event: usize, pointer_index: usize) -> f32;
+    fn AMotionEvent_getY(event: usize, pointer_index: usize) -> f32;
+    fn AKeyEvent_getKeyCode(event: usize) -> i32;
+    fn AKeyEvent_getAction(event: usize) -> i32;
+}
+
+// ---------------------------------------------------------------- Logging & `AndroidLog` effect
+
+fn cstr_bytes(s: &str) -> Vec<u8> {
+    let bs = s.as_bytes();
+    let mut out = Vec::with_capacity(bs.len() + 1);
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    Vec::push(&mut out, 0u8);
+    out
+}
+
+pub fn log_print(prio: i32, tag: &str, msg: &str) -> i32 {
+    let t = cstr_bytes(tag);
+    let m = cstr_bytes(msg);
+    let fmt = cstr_bytes("%s");
+    unsafe {
+        __android_log_print(
+            prio,
+            ptr_address(ptr_const(Vec::as_mut_ptr(&t))),
+            ptr_address(ptr_const(Vec::as_mut_ptr(&fmt))),
+            ptr_address(ptr_const(Vec::as_mut_ptr(&m)))
+        )
+    }
+}
+
+pub fn log_debug(tag: &str, msg: &str) -> i32 { log_print(ANDROID_LOG_DEBUG, tag, msg) }
+pub fn log_error(tag: &str, msg: &str) -> i32 { log_print(ANDROID_LOG_ERROR, tag, msg) }
+
+// Algebraic effect for Android logcat output (tail-resumptive `[1, 1]`, safe across linear handles).
+pub effect AndroidLog {
+    [1, 1] log_info(msg: String) -> ()
+    [1, 1] log_warn(msg: String) -> ()
+    [1, 1] log_err(msg: String) -> ()
+}
+
+pub fn with_android_log<R, F, E: EffectRow>(tag: &str, body: F) -> R / E
+where
+    F: Fn<(), Output = R, Effects = AndroidLog + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => v,
+        log_info(msg) => let _ = log_print(ANDROID_LOG_INFO, tag, msg.as_str()); (),
+        log_warn(msg) => let _ = log_print(ANDROID_LOG_WARN, tag, msg.as_str()); (),
+        log_err(msg) => let _ = log_print(ANDROID_LOG_ERROR, tag, msg.as_str()); ()
+    }
+}
+
+// ---------------------------------------------------------------- NativeActivity wrapper
+
+pub struct NativeActivity { pub raw: usize }
+impl Use<[0, *]> for NativeActivity {}
+
+impl NativeActivity {
+    pub fn from_raw(raw: usize) -> NativeActivity { NativeActivity { raw: raw } }
+
+    pub fn callbacks_ptr(self: Self) -> usize {
+        unsafe { ptr_read<usize>(self.raw + ACT_OFF_CALLBACKS, -64) }
+    }
+
+    pub fn sdk_version(self: Self) -> i32 {
+        unsafe { ptr_read<i32>(self.raw + ACT_OFF_SDK_VERSION, 32) }
+    }
+
+    pub fn set_callback(self: Self, offset: usize, fn_ptr: usize) {
+        let cbs = self.callbacks_ptr();
+        when(cbs != 0) { unsafe { ptr_write(cbs + offset, 64, fn_ptr) } }
+    }
+
+    pub fn set_on_start(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_START, fn_ptr) }
+    pub fn set_on_resume(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_RESUME, fn_ptr) }
+    pub fn set_on_pause(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_PAUSE, fn_ptr) }
+    pub fn set_on_stop(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_STOP, fn_ptr) }
+    pub fn set_on_destroy(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_DESTROY, fn_ptr) }
+    pub fn set_on_window_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_CREATED, fn_ptr) }
+    pub fn set_on_window_resized(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_RESIZED, fn_ptr) }
+    pub fn set_on_window_redraw_needed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_REDRAW_NEEDED, fn_ptr) }
+    pub fn set_on_window_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_NATIVE_WINDOW_DESTROYED, fn_ptr) }
+    pub fn set_on_input_queue_created(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_CREATED, fn_ptr) }
+    pub fn set_on_input_queue_destroyed(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_INPUT_QUEUE_DESTROYED, fn_ptr) }
+}
+
+// Resolve an exported symbol address from an already-loaded shared library (SELinux/W^X safe,
+// no JIT trampoline needed). Uses RTLD_NOW | RTLD_NOLOAD (6) with RTLD_DEFAULT (0) fallback.
+pub fn resolve_sym(lib_name: &str, sym: &str) -> usize {
+    let lb = cstr_bytes(lib_name);
+    let sb = cstr_bytes(sym);
+    let sp = ptr_address(ptr_const(Vec::as_mut_ptr(&sb)));
+    let h = unsafe { dlopen(ptr_address(ptr_const(Vec::as_mut_ptr(&lb))), 6i32) };
+    let p = if(h != 0) { unsafe { dlsym(h, sp) } } else { 0usize };
+    if(p != 0) { p } else { unsafe { dlsym(0usize, sp) } }
+}
+
+// ---------------------------------------------------------------- NativeWindow & Linear `LockedBuffer`
+
+#[repr(C)]
+pub struct ANativeWindowBuffer {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub format: i32,
+    pub bits: usize,
+    pub reserved: [u32; 6]
+}
+
+pub struct NativeWindow { pub raw: usize }
+impl Use<[0, *]> for NativeWindow {}
+
+impl NativeWindow {
+    pub fn from_raw(raw: usize) -> NativeWindow { NativeWindow { raw: raw } }
+    pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
+    pub fn width(self: Self) -> i32 { unsafe { ANativeWindow_getWidth(self.raw) } }
+    pub fn height(self: Self) -> i32 { unsafe { ANativeWindow_getHeight(self.raw) } }
+    pub fn format(self: Self) -> i32 { unsafe { ANativeWindow_getFormat(self.raw) } }
+    pub fn set_buffers_geometry(self: Self, width: i32, height: i32, format: i32) -> i32 {
+        unsafe { ANativeWindow_setBuffersGeometry(self.raw, width, height, format) }
+    }
+    pub fn acquire(self: Self) { unsafe { ANativeWindow_acquire(self.raw) } }
+    pub fn release(self: Self) { unsafe { ANativeWindow_release(self.raw) } }
+}
+
+// Linear (`Use<[1, 1]>`) locked window buffer handle: MUST be consumed by
+// `window_unlock_and_post(buf)` — compile-time proof an `ANativeWindow` is never left locked!
+pub struct LockedBuffer {
+    window: usize,
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub format: i32,
+    pub bits: usize
+}
+impl Use<[1, 1]> for LockedBuffer {}
+
+pub fn window_lock(win: NativeWindow) -> Result<LockedBuffer, i32> {
+    if(win.raw == 0) { Err(-22i32) } else {
+        // `ANativeWindow_Buffer` is 48 bytes (6 x u64):
+        //   0: width (i32), 4: height (i32), 8: stride (i32), 12: format (i32), 16: bits (ptr)
+        let raw_buf: [u64; 6] = [0u64; 6];
+        let bp = unsafe { ptr_mut_address(fixed_ptr(&raw_buf)) };
+        let rc = unsafe { ANativeWindow_lock(win.raw, bp, 0usize) };
+        if(rc != 0i32) { Err(rc) } else {
+            Ok(LockedBuffer {
+                window: win.raw,
+                width: unsafe { ptr_read<i32>(bp, 32) },
+                height: unsafe { ptr_read<i32>(bp + 4, 32) },
+                stride: unsafe { ptr_read<i32>(bp + 8, 32) },
+                format: unsafe { ptr_read<i32>(bp + 12, 32) },
+                bits: unsafe { ptr_read<usize>(bp + 16, -64) }
+            })
+        }
+    }
+}
+
+pub fn window_unlock_and_post(buf: LockedBuffer) -> i32 {
+    match(buf) {
+        LockedBuffer { window, width: _, height: _, stride: _, format: _, bits: _ } =>
+            unsafe { ANativeWindow_unlockAndPost(window) }
+    }
+}
+
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    int_or(
+        int_or(r as u32, int_shl(g as u32, 8u32)),
+        int_or(int_shl(b as u32, 16u32), int_shl(a as u32, 24u32))
+    )
+}
+
+pub fn put_pixel_rgba(buf: &mut LockedBuffer, x: i32, y: i32, rgba: u32) {
+    when(x >= 0i32 and { x < buf.width } and { y >= 0i32 } and { y < buf.height } and { buf.bits != 0 }) {
+        let off = ((y as usize) * (buf.stride as usize) + (x as usize)) * 4usize;
+        unsafe { ptr_write(buf.bits + off, 32, rgba) }
+    }
+}
+
+pub fn put_pixel(buf: &mut LockedBuffer, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+    put_pixel_rgba(buf, x, y, pack_rgba(r, g, b, a))
+}
+
+pub fn fill_rect(buf: &mut LockedBuffer, x0: i32, y0: i32, w: i32, h: i32, rgba: u32) {
+    let mut y = y0;
+    let y1 = y0 + h;
+    let x1 = x0 + w;
+    while({ y < y1 }) {
+        when(y >= 0i32 and { y < buf.height }) {
+            let mut x = x0;
+            while({ x < x1 }) {
+                put_pixel_rgba(buf, x, y, rgba);
+                x = x + 1i32
+            }
+        };
+        y = y + 1i32
+    }
+}
+
+// ---------------------------------------------------------------- Looper & Input helpers
+
+pub struct Looper { pub raw: usize }
+impl Use<[0, *]> for Looper {}
+
+impl Looper {
+    pub fn prepare(opts: i32) -> Looper { Looper { raw: unsafe { ALooper_prepare(opts) } } }
+    pub fn poll_once(timeout_ms: i32) -> i32 { unsafe { ALooper_pollOnce(timeout_ms, 0usize, 0usize, 0usize) } }
+}
+
+pub struct InputQueue { pub raw: usize }
+impl Use<[0, *]> for InputQueue {}
+
+impl InputQueue {
+    pub fn from_raw(raw: usize) -> InputQueue { InputQueue { raw: raw } }
+    pub fn attach_looper(self: Self, looper: Looper, ident: i32) {
+        unsafe { AInputQueue_attachLooper(self.raw, looper.raw, ident, 0usize, 0usize) }
+    }
+    pub fn detach_looper(self: Self) { unsafe { AInputQueue_detachLooper(self.raw) } }
+    pub fn get_event(self: Self) -> Option<InputEvent> {
+        let ev: [usize; 1] = [0usize];
+        let rc = unsafe { AInputQueue_getEvent(self.raw, ptr_mut_address(fixed_ptr(&ev))) };
+        if(rc >= 0i32 and { ev[0] != 0 }) { Some(InputEvent { raw: ev[0] }) } else { None }
+    }
+    pub fn finish_event(self: Self, ev: InputEvent, handled: Bool) {
+        unsafe { AInputQueue_finishEvent(self.raw, ev.raw, if(handled) { 1i32 } else { 0i32 }) }
+    }
+}
+
+pub struct InputEvent { pub raw: usize }
+impl Use<[0, *]> for InputEvent {}
+
+impl InputEvent {
+    pub fn event_type(self: Self) -> i32 { unsafe { AInputEvent_getType(self.raw) } }
+    pub fn motion_action(self: Self) -> i32 { unsafe { AMotionEvent_getAction(self.raw) } }
+    pub fn motion_x(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getX(self.raw, pointer_index) } }
+    pub fn motion_y(self: Self, pointer_index: usize) -> f32 { unsafe { AMotionEvent_getY(self.raw, pointer_index) } }
+    pub fn key_code(self: Self) -> i32 { unsafe { AKeyEvent_getKeyCode(self.raw) } }
+    pub fn key_action(self: Self) -> i32 { unsafe { AKeyEvent_getAction(self.raw) } }
+}

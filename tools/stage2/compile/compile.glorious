@@ -18,7 +18,7 @@ use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts};
+use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target};
 use crate::stage2::cgen::{emit_c_module};
 use crate::stage2::ssa::{build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::ssa::opt::{opt_sprog};
@@ -235,6 +235,7 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
 
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
 pub fn emit_ssa_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
+pub fn emit_ssa_bc_shards_target(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_target(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
     match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) {
@@ -330,6 +331,7 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
+    pub target: String, pub shared: Bool,
     pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool
 }
 
@@ -338,7 +340,8 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
-        sm: String::from("sm_86"), stats: false, lib_mode: false, raw_rt: false, no_cache: false
+        sm: String::from("sm_86"), target: String::new(), shared: false,
+        stats: false, lib_mode: false, raw_rt: false, no_cache: false
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
@@ -346,6 +349,8 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         if(arg == "-o" and { more }) { k = k + 1; o.out = clone(&a[k]) }
         else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
         else if(arg == "--sm" and { more }) { k = k + 1; o.sm = clone(&a[k]) }
+        else if(arg == "--target" and { more }) { k = k + 1; o.target = clone(&a[k]) }
+        else if(arg == "--shared") { o.shared = true; o.lib_mode = true }
         else if(arg == "--stats") { o.stats = true }
         else if(arg == "--lib") { o.lib_mode = true }
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
@@ -391,7 +396,7 @@ fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<V
     else if(command == "x86") { emit_x86(compiled, o.lib_mode) }
     else if(command == "wasm") { emit_wasm(compiled, o.lib_mode) }
     else {
-        match(emit_ssa_bc_shards(compiled, 1, o.lib_mode, o.raw_rt)) {
+        match(emit_ssa_bc_shards_target(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())) {
             Err(why) => Err(why),
             Ok(mut shards) => Ok(if(shards.len() > 0) { replace(&mut shards[0], Vec::new()) } else { Vec::new() })
         }

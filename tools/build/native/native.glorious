@@ -8,8 +8,8 @@ use std::vec::{Vec};
 use std::hash::{HashMap};
 use std::time::{Duration, SystemTime};
 use std::host::{Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Metadata, IoError, Process, ProcessEnvironment, Clock,
-    eprintln, read_file, write_file, write_file_atomic, file_kind, file_metadata, rename_path, env, current_dir, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_cached, emit_ssa_bc_shards, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
+    eprintln, read_file, write_file, write_file_atomic, list_dir, file_kind, file_metadata, rename_path, env, current_dir, run_process, monotonic};
+use crate::stage2::compile::{Compiled, compile_core_cached, emit_ssa_bc_shards_target, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
 
 fn hex_i64(v: i64) -> String {
     let digits = "0123456789abcdef".as_bytes();
@@ -136,10 +136,11 @@ fn env_or(name: &str, fallback: &str) -> String / {ProcessEnvironment} {
     match(env(String::from(name))) { Ok(Some(v)) => v, _ => String::from(fallback) }
 }
 
-fn build_config_key(path: &str, library: &str, sm: &str, rt: &str) -> String / {ProcessEnvironment} {
+fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, rt: &str) -> String / {ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
     let desc = str_cat((
-        ("v1\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n", rt, "\n"),
+        ("v2\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
+        (target_triple, "\n", if(shared) { "shared" } else { "exe" }, "\n", if(lib_mode) { "lib" } else { "bin" }, "\n", rt, "\n"),
         (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
     hash_str_hex(desc.as_str())
@@ -323,6 +324,75 @@ pub fn stem_of(path: &str) -> String {
     else { String::from(path) }
 }
 
+fn parse_android_target(triple: &str) -> Option<(String, String)> / {ProcessEnvironment} {
+    if(triple.starts_with("x86_64-linux-android") or { triple.starts_with("x86_64-unknown-linux-android") }) {
+        let pfx = if(triple.starts_with("x86_64-unknown-linux-android")) { 28usize } else { 20usize };
+        let api = if(triple.len() > pfx) { String::from(triple.slice(pfx, triple.len())) } else { env_or("ANDROID_API", "35") };
+        Some((String::from("x86_64"), api))
+    } else if(triple.starts_with("aarch64-linux-android") or { triple.starts_with("aarch64-unknown-linux-android") }) {
+        let pfx = if(triple.starts_with("aarch64-unknown-linux-android")) { 29usize } else { 21usize };
+        let api = if(triple.len() > pfx) { String::from(triple.slice(pfx, triple.len())) } else { env_or("ANDROID_API", "35") };
+        Some((String::from("aarch64"), api))
+    } else { None }
+}
+
+fn str_gt(a: &str, b: &str) -> Bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let n = if(ab.len() < bb.len()) { ab.len() } else { bb.len() };
+    let mut i = 0usize;
+    while({ i < n and { ab[i] == bb[i] } }) { i = i + 1 };
+    if(i < n) { ab[i] > bb[i] } else { ab.len() > bb.len() }
+}
+
+fn check_ndk_dir(d: &str) -> Bool / {FileList} {
+    when(d.is_empty()) { return(false, @check_ndk_dir) };
+    match(file_kind(String::from(d) + "/toolchains/llvm/prebuilt/linux-x86_64/bin")) {
+        Ok(_) => true,
+        Err(_) => false
+    }
+}
+
+fn locate_android_ndk() -> Option<String> / {FileList, ProcessEnvironment} {
+    let h1 = env_or("ANDROID_NDK_HOME", "");
+    when(check_ndk_dir(h1.as_str())) { return(Some(h1), @locate_android_ndk) };
+    let h2 = env_or("ANDROID_NDK_ROOT", "");
+    when(check_ndk_dir(h2.as_str())) { return(Some(h2), @locate_android_ndk) };
+    let mut sdks: Vec<String> = Vec::new();
+    let s1 = env_or("ANDROID_HOME", "");
+    when(not(s1.is_empty())) { Vec::push(&mut sdks, s1) };
+    let s2 = env_or("ANDROID_SDK_ROOT", "");
+    when(not(s2.is_empty())) { Vec::push(&mut sdks, s2) };
+    let home = env_or("HOME", "");
+    when(not(home.is_empty())) { Vec::push(&mut sdks, home + "/Android/Sdk") };
+    let mut best = String::new();
+    for_n(sdks.len()) { si =>
+        let ndk_parent = clone(&sdks[si]) + "/ndk";
+        match(list_dir(clone(&ndk_parent))) {
+            Ok(entries) =>
+                for_n(entries.len()) { ei =>
+                    let cand = clone(&ndk_parent) + "/" + entries[ei].as_str();
+                    when(check_ndk_dir(cand.as_str())) {
+                        when(best.is_empty() or { str_gt(cand.as_str(), best.as_str()) }) { best = cand }
+                    }
+                },
+            Err(_) => ()
+        }
+    };
+    if(best.is_empty()) { None } else { Some(best) }
+}
+
+fn locate_android_clang(arch: &str, api: &str) -> Result<String, String> / {FileList, ProcessEnvironment} {
+    match(locate_android_ndk()) {
+        None => Err(String::from("glorious-build: Android NDK not found (set ANDROID_NDK_HOME or ANDROID_HOME)")),
+        Some(ndk) =>
+            let cc = str_cat((ndk.as_str(), "/toolchains/llvm/prebuilt/linux-x86_64/bin/", arch, "-linux-android", api, "-clang"));
+            match(file_kind(clone(&cc))) {
+                Ok(_) => Ok(cc),
+                Err(_) => Err(str_cat(("glorious-build: Android NDK compiler not found at ", cc.as_str())))
+            }
+    }
+}
+
 fn locate_runtime() -> String / {FileList, ProcessEnvironment} {
     match(env(String::from("GLORIOUS_RT"))) {
         Ok(Some(v)) => if(not(v.is_empty())) { v } else { String::from("runtime/libglorious_rt.a") },
@@ -335,21 +405,60 @@ fn locate_runtime() -> String / {FileList, ProcessEnvironment} {
     }
 }
 
-// Compile a lowered `Compiled` unit to a native executable at `target`.
+fn locate_runtime_for(target_triple: &str) -> String / {FileList, ProcessEnvironment} {
+    match(parse_android_target(target_triple)) {
+        None => locate_runtime(),
+        Some((arch, _)) =>
+            let env_art = env_or("GLORIOUS_ANDROID_RT", "");
+            when(not(env_art.is_empty())) { return(env_art, @locate_runtime_for) };
+            let suffix = str_cat(("/libglorious_rt_android_", arch.as_str(), ".a"));
+            let host_rt = env_or("GLORIOUS_RT", "");
+            when(host_rt.as_str().ends_with("/libglorious_rt.a")) {
+                let dir = host_rt.as_str().slice(0, host_rt.len() - 17);
+                let sib = String::from(dir) + suffix.as_str();
+                match(file_kind(clone(&sib))) { Ok(_) => return(sib, @locate_runtime_for), Err(_) => () }
+            };
+            String::from("runtime") + suffix.as_str()
+    }
+}
+
+fn push_unique_flag(cc: &mut Vec<String>, flag: &str) {
+    let f = String::from(flag);
+    when(not(cc.contains(&f))) { Vec::push(cc, f) }
+}
+
+// Compile a lowered `Compiled` unit to a native executable or shared library at `target`.
 pub fn link_compiled(compiled: &mut Compiled, target: &str, stats: Bool) -> Result<(), String>
     / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
 {
-    link_compiled_opts(compiled, target, stats, false)
+    link_compiled_target(compiled, target, "", false, false, stats, false)
 }
 
 pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no_cache_flag: Bool) -> Result<(), String>
     / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
 {
+    link_compiled_target(compiled, target, "", false, false, stats, no_cache_flag)
+}
+
+pub fn link_compiled_target(
+    compiled: &mut Compiled, target: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool
+) -> Result<(), String>
+    / {Console, FileWrite, FileList, Process, ProcessEnvironment, Clock}
+{
     let t2 = monotonic();
     let no_cache = cache_disabled(no_cache_flag);
     let obj_cache_root = cache_root() + "/objs";
+    let (is_android, clang_bin) = match(parse_android_target(target_triple)) {
+        Some((arch, api)) => match(locate_android_clang(arch.as_str(), api.as_str())) {
+            Ok(cc) => (true, cc),
+            Err(e) => return(Err(e), @link_compiled_target)
+        },
+        None => (false, String::from("clang"))
+    };
+    let eff_lib = lib_mode or { shared };
     // Optional direct x86-64 ELF64 `.o` backend (`GLORIOUS_BACKEND=x86`, zero LLVM, zero assembler!)
-    let use_x86 = match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false };
+    let use_x86 = not(is_android) and { not(eff_lib) } and { target_triple.is_empty() }
+        and { match(env(String::from("GLORIOUS_BACKEND"))) { Ok(Some(v)) => v.as_str() == "x86", _ => false } };
     when(use_x86) {
         let rt = locate_runtime();
         let mut obj_files: Vec<String> = Vec::new();
@@ -366,10 +475,10 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
             if(hit) {
                 hits = 1
             } else {
-                let (obj, s_ms, o_ms, c_ms) = match(emit_x86_native_timed(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled_opts(Err(why)) };
+                let (obj, s_ms, o_ms, c_ms) = match(emit_x86_native_timed(compiled, false)) { Ok(v) => v, Err(why) => @link_compiled_target(Err(why)) };
                 ssa_ms = s_ms; cg_ms = o_ms + c_ms;
                 let wr = if(no_cache) { write_file(clone(&obj_path), obj) } else { write_file_atomic(clone(&obj_path), obj) };
-                match(wr) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write .o"))) }
+                match(wr) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write .o"))) }
             };
             Vec::push(&mut obj_files, obj_path)
         } else {
@@ -378,7 +487,7 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
                 Ok(Some(v)) => parse_pos_usize(v.as_str(), 32),
                 _ => 32
             };
-            let (mut plan, s_ms, h_ms) = match(plan_x86_native(compiled, x86_n, false)) { Ok(v) => v, Err(why) => @link_compiled_opts(Err(why)) };
+            let (mut plan, s_ms, h_ms) = match(plan_x86_native(compiled, x86_n, false)) { Ok(v) => v, Err(why) => @link_compiled_target(Err(why)) };
             ssa_ms = s_ms;
             let t_cg0 = monotonic();
             let k = plan.shard_fns.len();
@@ -388,7 +497,7 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
                 hits = hits + 1
             } else {
                 let dobj = build_x86_data_obj(&plan);
-                match(write_file_atomic(clone(&data_path), dobj)) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write x86 data .o"))) }
+                match(write_file_atomic(clone(&data_path), dobj)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write x86 data .o"))) }
             };
             Vec::push(&mut obj_files, data_path);
             let mut shard_paths: Vec<String> = Vec::with_capacity(k);
@@ -405,10 +514,10 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
                 Vec::push(&mut obj_files, spath)
             };
             when(miss_indices.len() > 0) {
-                let mut built = match(build_x86_code_objs(&mut plan, &miss_indices)) { Ok(v) => v, Err(why) => @link_compiled_opts(Err(why)) };
+                let mut built = match(build_x86_code_objs(&mut plan, &miss_indices)) { Ok(v) => v, Err(why) => @link_compiled_target(Err(why)) };
                 Vec::reverse(&mut built);
                 while({ built.len() > 0 }) { when(Vec::pop(&mut built)) { (si, bytes) =>
-                    match(write_file_atomic(clone(&shard_paths[si]), bytes)) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write x86 shard .o"))) }
+                    match(write_file_atomic(clone(&shard_paths[si]), bytes)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write x86 shard .o"))) }
                 } }
             };
             cg_ms = h_ms + (monotonic() - t_cg0) / 1000000
@@ -429,15 +538,15 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("x86 link failed") };
-                @link_compiled_opts(Err(e))
+                @link_compiled_target(Err(e))
             },
-            Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot run clang link")))
+            Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot run clang link")))
         };
         let t_end = monotonic();
         when(stats) {
             let _ = eprintln(str_cat(("glorious2: x86-64 direct: ssa ", ssa_ms, " ms, opt+cg ", cg_ms, " ms (", hits, "/", total_sh, " cached), link ", (t_end - t_x86) / 1000000, " ms")).as_str()); ()
         };
-        return(Ok(()), @link_compiled_opts)
+        return(Ok(()), @link_compiled_target)
     };
     let par_jobs = default_jobs();
     let default_shards = if(par_jobs >= 20) { 48 } else if(par_jobs >= 10) { 32 } else { 16 };
@@ -445,31 +554,38 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards
     };
-    let mut shards = match(emit_ssa_bc_shards(compiled, n_shards, false, false)) {
+    let mut shards = match(emit_ssa_bc_shards_target(compiled, n_shards, eff_lib, false, target_triple)) {
         Ok(v) => v,
-        Err(why) => @link_compiled_opts(Err(why))
+        Err(why) => @link_compiled_target(Err(why))
     };
     let t_ir = monotonic();
-    let rt = locate_runtime();
+    let rt = locate_runtime_for(target_triple);
     let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
         Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else if(v.as_str() == "3") { String::from("-O3") } else { String::from("-O2") },
         _ => String::from("-O2")
     };
-    let cpu_flag = match(env(String::from("GLORIOUS_CPU"))) {
-        Ok(Some(v)) =>
-            let bs = v.as_bytes();
-            let ok = bs.len() > 0 and { all_of(bs.len()) { i =>
-                let c = bs[i];
-                (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 45u8 } or { c == 95u8 }
-            } };
-            if(ok) { String::from("-march=") + v.as_str() } else { String::new() },
-        _ => String::new()
+    let cpu_flag = if(is_android) { String::new() } else {
+        match(env(String::from("GLORIOUS_CPU"))) {
+            Ok(Some(v)) =>
+                let bs = v.as_bytes();
+                let ok = bs.len() > 0 and { all_of(bs.len()) { i =>
+                    let c = bs[i];
+                    (c >= 97u8 and { c <= 122u8 }) or { c >= 65u8 and { c <= 90u8 } } or { c >= 48u8 and { c <= 57u8 } } or { c == 45u8 } or { c == 95u8 }
+                } };
+                if(ok) { String::from("-march=") + v.as_str() } else { String::new() },
+            _ => String::new()
+        }
     };
-    let lto_mode = match(env(String::from("GLORIOUS_LTO"))) {
-        Ok(Some(v)) => if(v.as_str() == "full") { 2usize } else if(v.as_str() == "thin" or { v.as_str() == "1" }) { 1usize } else { 0usize },
-        _ => 0usize
+    let lto_mode = if(is_android) { 0usize } else {
+        match(env(String::from("GLORIOUS_LTO"))) {
+            Ok(Some(v)) => if(v.as_str() == "full") { 2usize } else if(v.as_str() == "thin" or { v.as_str() == "1" }) { 1usize } else { 0usize },
+            _ => 0usize
+        }
     };
+    let need_pic = is_android or { shared };
     let mut cache_tag = String::from("ssabc:") + opt_flag.as_str();
+    when(not(target_triple.is_empty())) { push_parts(&mut cache_tag, ("+tgt=", target_triple)) };
+    when(need_pic) { cache_tag.push_str("+pic") };
     when(not(cpu_flag.is_empty())) { push_parts(&mut cache_tag, ("+", cpu_flag.as_str())) };
     if(lto_mode == 2) { cache_tag.push_str("+fulllto") } else when(lto_mode == 1) { cache_tag.push_str("+thinlto") };
     let mut cache_hits: usize = 0;
@@ -478,9 +594,11 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
     if(total_shards <= 1) {
         let bc = if(total_shards == 1) { replace(&mut shards[0], Vec::new()) } else { Vec::new() };
         let bc_path = String::from(target) + ".bc";
-        match(write_file(clone(&bc_path), bc)) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write .bc"))) };
+        match(write_file(clone(&bc_path), bc)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write .bc"))) };
         let mut cc: Vec<String> = Vec::new();
         Vec::push(&mut cc, clone(&opt_flag));
+        when(need_pic) { Vec::push(&mut cc, String::from("-fPIC")) };
+        when(shared) { Vec::push(&mut cc, String::from("-shared")) };
         when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
         Vec::push(&mut cc, String::from("-Wno-override-module"));
         Vec::push(&mut cc, bc_path);
@@ -488,16 +606,26 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
         Vec::push(&mut cc, String::from(target));
-        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
-        Vec::push(&mut cc, String::from("-lpthread"));
-        Vec::push(&mut cc, String::from("-ldl"));
-        Vec::push(&mut cc, String::from("-lm"));
-        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+        for_n(links.len()) { li =>
+            let lf = links[li].as_str();
+            when(not(is_android and { lf == "-lpthread" })) { push_unique_flag(&mut cc, lf) }
+        };
+        if(is_android) {
+            push_unique_flag(&mut cc, "-llog");
+            push_unique_flag(&mut cc, "-landroid");
+            push_unique_flag(&mut cc, "-lm");
+            push_unique_flag(&mut cc, "-ldl")
+        } else {
+            push_unique_flag(&mut cc, "-lpthread");
+            push_unique_flag(&mut cc, "-ldl");
+            push_unique_flag(&mut cc, "-lm")
+        };
+        match(run_process(clone(&clang_bin), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang failed") };
-                @link_compiled_opts(Err(e))
+                @link_compiled_target(Err(e))
             },
-            Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot run clang")))
+            Err(_) => @link_compiled_target(Err(str_cat(("glorious-build: cannot run ", clang_bin.as_str()))))
         }
     } else {
         let cache_dir = clone(&obj_cache_root);
@@ -525,7 +653,7 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
                 HashMap::insert(&mut miss_seen, clone(&h), true);
                 let sz = bc.len();
                 let bc_path = clone(&cache_dir) + "/" + h.as_str() + "." + run_tag.as_str() + ".bc";
-                match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot write shard .bc"))) };
+                match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write shard .bc"))) };
                 let mut at = miss_list.len();
                 while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
                 match(Vec::insert(&mut miss_list, at, (sz, h))) { Ok(_) => (), Err(_) => () }
@@ -537,9 +665,10 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
         when(miss_count > 0) {
             let lto_c = if(lto_mode == 2) { " -flto=full" } else if(lto_mode == 1) { " -flto=thin" } else { "" };
+            let pic_c = if(need_pic) { " -fPIC" } else { "" };
             let cpu_c = if(cpu_flag.is_empty()) { String::new() } else { String::from(" ") + cpu_flag.as_str() };
             let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_dir.as_str() + "\"; t=\"" + run_tag.as_str()
-                + "\"; clang -c " + opt_flag.as_str() + cpu_c.as_str() + lto_c
+                + "\"; \"" + clang_bin.as_str() + "\" -c " + opt_flag.as_str() + pic_c + cpu_c.as_str() + lto_c
                 + " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"";
             let mut x_args: Vec<String> = Vec::new();
             Vec::push(&mut x_args, String::from("-P"));
@@ -553,13 +682,14 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
             match(run_process(String::from("xargs"), x_args, String::into_bytes(miss_input))) {
                 Ok(r) => when(r.code != 0i32) {
                     let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
-                    @link_compiled_opts(Err(e))
+                    @link_compiled_target(Err(e))
                 },
-                Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot run xargs")))
+                Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot run xargs")))
             }
         };
         let mut cc: Vec<String> = Vec::new();
-        let lld_ok = has_lld();
+        when(shared) { Vec::push(&mut cc, String::from("-shared")); Vec::push(&mut cc, String::from("-fPIC")) };
+        let lld_ok = not(is_android) and { has_lld() };
         if(lto_mode > 0) {
             Vec::push(&mut cc, clone(&opt_flag));
             when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
@@ -578,16 +708,26 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
         Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
         Vec::push(&mut cc, String::from("-o"));
         Vec::push(&mut cc, String::from(target));
-        for_n(links.len()) { li => Vec::push(&mut cc, clone(&links[li])) };
-        Vec::push(&mut cc, String::from("-lpthread"));
-        Vec::push(&mut cc, String::from("-ldl"));
-        Vec::push(&mut cc, String::from("-lm"));
-        match(run_process(String::from("clang"), replace(&mut cc, Vec::new()), Vec::new())) {
+        for_n(links.len()) { li =>
+            let lf = links[li].as_str();
+            when(not(is_android and { lf == "-lpthread" })) { push_unique_flag(&mut cc, lf) }
+        };
+        if(is_android) {
+            push_unique_flag(&mut cc, "-llog");
+            push_unique_flag(&mut cc, "-landroid");
+            push_unique_flag(&mut cc, "-lm");
+            push_unique_flag(&mut cc, "-ldl")
+        } else {
+            push_unique_flag(&mut cc, "-lpthread");
+            push_unique_flag(&mut cc, "-ldl");
+            push_unique_flag(&mut cc, "-lm")
+        };
+        match(run_process(clone(&clang_bin), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang link failed") };
-                @link_compiled_opts(Err(e))
+                @link_compiled_target(Err(e))
             },
-            Err(_) => @link_compiled_opts(Err(String::from("glorious-build: cannot run clang link")))
+            Err(_) => @link_compiled_target(Err(str_cat(("glorious-build: cannot run ", clang_bin.as_str(), " link"))))
         }
     };
     when(stats) {
@@ -597,28 +737,31 @@ pub fn link_compiled_opts(compiled: &mut Compiled, target: &str, stats: Bool, no
     Ok(())
 }
 
-// End-to-end in-process compile + native link for a single entry file (with GPU target `--sm`).
-pub fn build_native_opts(path: &str, library: &str, target: &str, sm: &str, stats: Bool, no_cache_flag: Bool) -> Result<(), (i32, String)>
+// End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`).
+pub fn build_native_target(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool
+) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
     let t0 = monotonic();
     let no_cache = cache_disabled(no_cache_flag);
     let root = cache_root();
-    let rt = locate_runtime();
-    let bkey = if(no_cache) { String::new() } else { build_config_key(path, library, sm, rt.as_str()) };
+    let rt = locate_runtime_for(target_triple);
+    let eff_lib = lib_mode or { shared };
+    let bkey = if(no_cache) { String::new() } else { build_config_key(path, library, sm, target_triple, shared, eff_lib, rt.as_str()) };
     when(not(no_cache) and { try_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target) }) {
         when(stats) {
             eprintln(str_cat(("glorious2: cached build hit (", (monotonic() - t0) / 1000000, " ms)")).as_str())
         };
-        return(Ok(()), @build_native_opts)
+        return(Ok(()), @build_native_target)
     };
     let front_dir = if(no_cache) { String::new() } else { let d = clone(&root) + "/front"; ensure_dir(d.as_str()); d };
-    let mut compiled = match(compile_core_cached(path, library, false, sm, front_dir.as_str())) {
+    let mut compiled = match(compile_core_cached(path, library, eff_lib, sm, front_dir.as_str())) {
         Ok(c) => c,
-        Err(e) => @build_native_opts(Err(e))
+        Err(e) => @build_native_target(Err(e))
     };
     let t2 = monotonic();
-    match(link_compiled_opts(&mut compiled, target, stats, no_cache_flag)) {
+    match(link_compiled_target(&mut compiled, target, target_triple, shared, eff_lib, stats, no_cache_flag)) {
         Ok(_) =>
             when(not(no_cache)) {
                 save_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target, &compiled.source_files, hex_i64(t2).as_str())
@@ -633,14 +776,20 @@ pub fn build_native_opts(path: &str, library: &str, target: &str, sm: &str, stat
     }
 }
 
+pub fn build_native_opts(path: &str, library: &str, target: &str, sm: &str, stats: Bool, no_cache_flag: Bool) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
+{
+    build_native_target(path, library, target, sm, "", false, false, stats, no_cache_flag)
+}
+
 pub fn build_native_sm(path: &str, library: &str, target: &str, sm: &str, stats: Bool) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
-    build_native_opts(path, library, target, sm, stats, false)
+    build_native_target(path, library, target, sm, "", false, false, stats, false)
 }
 
 pub fn build_native(path: &str, library: &str, target: &str, stats: Bool) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
-    build_native_opts(path, library, target, "sm_86", stats, false)
+    build_native_target(path, library, target, "sm_86", "", false, false, stats, false)
 }

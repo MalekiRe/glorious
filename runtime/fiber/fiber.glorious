@@ -11,6 +11,7 @@ use crate::mem::{
     raw_vec_push, raw_vec_pop,
     glo3_switch, glo3_call_void1, glo3_call_ptr0,
     glo3_addr_fiber_start, glo3_addr_overflowed,
+    glo3_default_fiber_stack, glo3_sigaction_set,
     free, mmap, mprotect, sigaction, sigaltstack, write, _exit,
     pthread_self, pthread_getattr_np, pthread_attr_getstack, pthread_attr_destroy,
     rt_wrong, rt_try_flush, cstr_ptr
@@ -50,7 +51,6 @@ const D_N: usize = 8;
 const D_ARMS: usize = 32;
 
 const FIBER_MAGIC: u64 = 7379539778079582060u64; // 0x6669_6265_725f_676c
-const FIBER_STACK: usize = 268435456usize;        // 256 MiB reserved
 const U64_MAX: u64 = 18446744073709551615u64;
 const CANCEL_TARGET: u64 = 18446744073709551614u64;
 
@@ -234,7 +234,7 @@ pub extern "C" fn glo3_fiber_main_exp(f: *mut u8) {
 }
 
 unsafe fn new_stack() -> usize {
-    let p = mmap(0, FIBER_STACK, 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
+    let p = mmap(0, glo3_default_fiber_stack(), 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
     when(p == 18446744073709551615usize) { rt_wrong() };
     let _ = mprotect(p, 4096, 0i32);
     p
@@ -268,7 +268,7 @@ pub extern "C" fn glo3_fiber_new_exp(body: *const u8, data: *mut u8, ops: *const
         w_usize(f + F_HANDLERS, 0);
         w_usize(f + F_OPS, ptr_address(ops));
         w_u64(f + F_NOPS, nops);
-        let frame = stack + FIBER_STACK - 32;
+        let frame = stack + glo3_default_fiber_stack() - 32;
         w_u64(frame, glo3_addr_fiber_start() as u64);
         w_u64(frame + 8, f as u64);
         w_u64(frame + 16, 0u64);
@@ -375,11 +375,9 @@ pub extern "C" fn glo3_give_up_exp(env: *mut u8) -> u8 {
 // ---------------------------------------------------------------- stack overflow handler
 
 pub unsafe fn on_overflow() {
-    // Linux x86_64 `struct sigaction` (152 bytes): handler at 0, sa_flags at 136.
     let mut act: [u64; 20] = [0u64; 20];
     let ap = ptr_mut_address(fixed_ptr(&act));
-    w_usize(ap, glo3_addr_overflowed());
-    w_u64(ap + 136, SA_SIGINFO_ONSTACK as u64);
+    glo3_sigaction_set(ap, glo3_addr_overflowed(), SA_SIGINFO_ONSTACK as i64);
     let _ = sigaction(SIGSEGV, ap, 0);
     let _ = sigaction(SIGBUS, ap, 0);
     ()

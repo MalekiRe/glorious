@@ -55,3 +55,4 @@ pub mod simd;
 pub mod gpu;
 pub mod cuda;
 pub mod vulkan;
+pub mod android;

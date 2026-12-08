@@ -801,11 +801,35 @@ fn scan_sfn_refs(
     } }
 }
 
+fn target_bc_meta(target: &str) -> (String, String) {
+    if(target.is_empty()) { (String::new(), String::new()) }
+    else if(target.starts_with("x86_64-linux-android") or { target.starts_with("x86_64-unknown-linux-android") }) {
+        let pfx_len = if(target.starts_with("x86_64-unknown-linux-android")) { 28usize } else { 20usize };
+        let api = if(target.len() > pfx_len) { target.slice(pfx_len, target.len()) } else { "35" };
+        (
+            String::from("x86_64-unknown-linux-android") + api,
+            String::from("e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+        )
+    } else if(target.starts_with("aarch64-linux-android") or { target.starts_with("aarch64-unknown-linux-android") }) {
+        let pfx_len = if(target.starts_with("aarch64-unknown-linux-android")) { 29usize } else { 21usize };
+        let api = if(target.len() > pfx_len) { target.slice(pfx_len, target.len()) } else { "35" };
+        (
+            String::from("aarch64-unknown-linux-android") + api,
+            String::from("e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32")
+        )
+    } else {
+        (String::from(target), String::new())
+    }
+}
+
 fn emit_shard_bc(
     sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
-    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
+    triple: &str, datalayout: &str
 ) -> Vec<u8> {
     let mut m = new_bc_mod();
+    m.triple = String::from(triple);
+    m.datalayout = String::from(datalayout);
     let n_fns = sp.fns.len();
     let n_exts = sp.ext_names.len();
     let n_stats = sp.statics.len();
@@ -1052,27 +1076,33 @@ fn emit_shard_bc(
 
 fn emit_shards_par(
     sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
-    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool
+    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool,
+    triple: &str, datalayout: &str
 ) -> Vec<Vec<u8>> {
     if(hi <= lo) { Vec::new() }
     else if(hi - lo == 1) {
         if(lo == 0 or { shards[lo].len() > 0 }) {
             let mut out: Vec<Vec<u8>> = Vec::with_capacity(1);
-            Vec::push(&mut out, emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi));
+            Vec::push(&mut out, emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi, triple, datalayout));
             out
         } else { Vec::new() }
     } else {
         let mid = lo + (hi - lo) / 2;
         let (mut l, mut r): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
         unsafe { par_join(
-            fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi); 0 },
-            fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi); 0 }
+            fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi, triple, datalayout); 0 },
+            fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi, triple, datalayout); 0 }
         ) };
         Vec::append(&mut l, r); l
     }
 }
 
 pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
+    emit_sprog_bc_shards_target(sp, n_shards, "")
+}
+
+pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) -> Vec<Vec<u8>> {
+    let (triple, datalayout) = target_bc_meta(target);
     let n_fns = sp.fns.len();
     let mut live_fns: Vec<usize> = Vec::with_capacity(n_fns);
     for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi) } };
@@ -1208,20 +1238,24 @@ pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
         let mut out: Vec<Vec<u8>> = Vec::with_capacity(eff);
         for_n(eff) { si =>
             when(si == 0 or { shards[si].len() > 0 }) {
-                Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi))
+                Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi, triple.as_str(), datalayout.as_str()))
             }
         };
         out
     } else {
-        emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi)
+        emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi, triple.as_str(), datalayout.as_str())
     }
 }
 
 pub fn module_ssa_bc_shards_opts(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<Vec<u8>>, String> {
+    module_ssa_bc_shards_target(p, ctors, n_shards, lib_mode, raw_exports, "")
+}
+
+pub fn module_ssa_bc_shards_target(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> {
     match(build_ssa_full(p, ctors, lib_mode, raw_exports, false)) {
         Err(e) => Err(e),
         Ok(mut sp) =>
             opt_sprog_for_llvm(&mut sp);
-            Ok(emit_sprog_bc_shards(&sp, n_shards))
+            Ok(emit_sprog_bc_shards_target(&sp, n_shards, target))
     }
 }

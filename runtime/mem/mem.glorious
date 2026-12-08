@@ -17,6 +17,12 @@ pub extern "C" {
     fn glo3_addr_run_cold() -> usize;
     fn glo3_addr_run_scoped() -> usize;
     fn glo3_addr_run_join() -> usize;
+    fn glo3_sys_futex() -> i64;
+    fn glo3_sc_nprocessors_onln() -> i32;
+    fn glo3_default_thread_stack() -> usize;
+    fn glo3_default_fiber_stack() -> usize;
+    fn glo3_sigaction_set(act: usize, handler: usize, flags: i64);
+    fn glo3_write_cb_trampoline(page: usize, ctx: usize, target: usize);
 
     fn malloc(size: usize) -> usize;
     fn calloc(nmemb: usize, size: usize) -> usize;
