@@ -320,7 +320,7 @@ impl<'a> StrRef<'a> {
     fn len(s: Self) -> usize { s.len }
     fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
     // The byte at a place, which is there.
-    fn byte(s: Self, i: usize) -> u8 { unsafe { ptr_read<u8>(int_add(s.at, i), -8) } }
+    fn byte(s: Self, i: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(s.at, i), -8) } }
     // Where its bytes are.
     fn address(s: Self) -> usize { s.at }
 }

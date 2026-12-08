@@ -169,22 +169,27 @@ impl<K, V> HashMap<K, V> {
     // the empty one where it would go.
     // A group at a time: the slots before its first empty one whose tag is
     // `t` looked at, then that empty one, or the next group.
-    fn find<Q>(value: &Self, key: &Q, t: u8, i: usize) -> Result<usize, usize> where Q: Query<K> {
+    fn find<Q>(value: &Self, key: &Q, t: u8, start: usize) -> Result<usize, usize> where Q: Query<K> {
         let mask = HashMap::slots(value) - 1;
-        let g = HashMap::group(value, i);
-        let e = empties_in(g);
-        let before = if(e == 0u64) { all_ones() } else { int_wrapping_add(lowest_bit(e), all_ones()) };
-        match(HashMap::among(value, key, i, int_and(matches_in(g, t), before))) {
-            Some(at) => Ok(at),
-            None => if(e != 0u64) { Err(int_and(i + lowest_byte(e), mask)) } else { tail HashMap::find(value, key, t, int_and(i + 8, mask)) }
-        }
-    }
-    // Of the slots from `i` on that `m` says, the one with the key.
-    fn among<Q>(value: &Self, key: &Q, i: usize, m: u64) -> Option<usize> where Q: Query<K> {
-        if(m == 0u64) { None } else {
-            let at = int_and(i + lowest_byte(m), HashMap::slots(value) - 1);
-            if(query_eq(key, HashMap::key_at(value, at))) { Some(at) } else { tail HashMap::among(value, key, i, int_and(m, int_wrapping_add(m, all_ones()))) }
-        }
+        let mut i = start;
+        let mut found = Err(0usize);
+        let mut going = true;
+        while({ going }) {
+            let g = HashMap::group(value, i);
+            let e = empties_in(g);
+            let before = if(e == 0u64) { all_ones() } else { int_wrapping_add(lowest_bit(e), all_ones()) };
+            let mut m = int_and(matches_in(g, t), before);
+            while({ going and { m != 0u64 } }) {
+                let at = int_and(int_wrapping_add(i, lowest_byte(m)), mask);
+                if(query_eq(key, HashMap::key_at(value, at))) { found = Ok(at); going = false }
+                else { m = int_and(m, int_wrapping_add(m, all_ones())) }
+            };
+            when(going) {
+                if(e != 0u64) { found = Err(int_and(int_wrapping_add(i, lowest_byte(e)), mask)); going = false }
+                else { i = int_and(int_wrapping_add(i, 8), mask) }
+            }
+        };
+        found
     }
     fn place_of<Q>(value: &Self, key: &Q) -> Result<usize, usize> where Q: Query<K> {
         let h = query_hash(key);

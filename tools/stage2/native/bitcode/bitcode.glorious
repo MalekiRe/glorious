@@ -14,7 +14,7 @@ pub const FCMP_OEQ: usize = 1; pub const FCMP_OGT: usize = 2; pub const FCMP_OGE
 pub const ICMP_EQ: usize = 32; pub const ICMP_NE: usize = 33; pub const ICMP_UGT: usize = 34; pub const ICMP_UGE: usize = 35; pub const ICMP_ULT: usize = 36; pub const ICMP_ULE: usize = 37;
 pub const ICMP_SGT: usize = 38; pub const ICMP_SGE: usize = 39; pub const ICMP_SLT: usize = 40; pub const ICMP_SLE: usize = 41;
 pub fn rmw_code(i: usize) -> usize { if(i < 4) { i } else if(i < 10) { i + 1 } else { 10 } }
-pub const ATTR_ALIGN: usize = 1; pub const ATTR_ALWAYSINLINE: usize = 2; pub const ATTR_INLINEHINT: usize = 4; pub const ATTR_NOALIAS: usize = 9; pub const ATTR_NOINLINE: usize = 14;
+pub const ATTR_ALIGN: usize = 1; pub const ATTR_ALWAYSINLINE: usize = 2; pub const ATTR_INLINEHINT: usize = 4; pub const ATTR_NOALIAS: usize = 9; pub const ATTR_NOINLINE: usize = 14; pub const ATTR_NORETURN: usize = 17;
 pub const ATTR_NOUNWIND: usize = 18; pub const ATTR_READONLY: usize = 21; pub const ATTR_COLD: usize = 36; pub const ATTR_NONNULL: usize = 39; pub const ATTR_DEREF: usize = 41;
 pub const ATTR_WILLRETURN: usize = 61; pub const ATTR_MEMORY: usize = 86; pub const ATTR_CAPTURES: usize = 102;
 pub const PA_READONLY: usize = 1; pub const PA_NONNULL: usize = 2; pub const PA_NOALIAS: usize = 4; pub const PA_NOCAPTURE: usize = 32;
@@ -261,8 +261,10 @@ pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, params: &
     when(mem_kind == 2 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037929301u64)) };
     when(mem_kind == 4 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_WILLRETURN)) };
     if(fn_hint == 1) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_INLINEHINT)) }
-    else if(fn_hint == 2) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_COLD)); Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) }
-    else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }
+    else if(fn_hint == 2 or { fn_hint == 5 }) {
+        Vec::push(&mut fi, BcAttrItem::Enum(ATTR_COLD)); Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE));
+        when(fn_hint == 5) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NORETURN)) }
+    } else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }
     else when(fn_hint == 4) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) };
     when(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) };
     for_n(params.len()) { j => when(not(pa_is_empty(params[j].1))) {

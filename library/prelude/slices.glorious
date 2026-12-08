@@ -141,7 +141,9 @@ impl<'a, T> DoubleEndedIterator for Windows<'a, T> {
 // place whose element is gone: the caller's to pair.
 unsafe fn slice_take<'a, T>(s: &SliceMut<'a, T>, i: usize) -> T { read_out(ptr_ref(ptr_elem(s.at, i))) }
 unsafe fn slice_put<'a, T>(s: &mut SliceMut<'a, T>, i: usize, x: T) where T: Use<[1, 1]> { overwrite(ptr_mut_ref(ptr_elem(s.at, i)), x) }
-fn slice_must_be_at(n: usize, i: usize) { if(i >= n) { abort("a place of a slice that is not there") } else { () } }
+#[inline(never)]
+fn slice_oob() { abort("a place of a slice that is not there") }
+fn slice_must_be_at(n: usize, i: usize) { if(i >= n) { slice_oob() } else { () } }
 impl<'a, T> SliceMut<'a, T> {
     // The elements at two places changed over.
     pub fn swap(s: &mut Self, a: usize, b: usize) where T: Use<[1, 1]> {

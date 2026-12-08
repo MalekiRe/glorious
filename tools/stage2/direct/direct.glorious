@@ -1349,6 +1349,43 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
 
 // ---------------------------------------------------------------- control forms -> Core closures
 
+fn scan_used_expr(cx: &Cx, e: usize, used: &mut HashMap<usize, Bool>) {
+    when(e == HNONE) { return((), @scan_used_expr) };
+    match(cx.hir.ex[e]) {
+        HExpr::Local(lid) => HashMap::insert(used, lid, true); (),
+        HExpr::Label(lid, _) => when(lid != HNONE) { HashMap::insert(used, lid, true); () },
+        HExpr::Block(stmts, _, _) => scan_used_stmts(cx, stmts, used),
+        HExpr::Closure(cs, _, _) => scan_used_clauses(cx, cs, used),
+        HExpr::Handle(subj, cs) => scan_used_expr(cx, subj, used); scan_used_clauses(cx, cs, used),
+        _ => for_hex_sub(&cx.hir, e) { sub => scan_used_expr(cx, sub, used) }
+    }
+}
+fn scan_used_stmts(cx: &Cx, stmts: HSpan, used: &mut HashMap<usize, Bool>) {
+    for_n(stmts.len) { i => match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+        HStmt::Let(_, _, init_e, _) => scan_used_expr(cx, init_e, used),
+        HStmt::Expr(e, _) => scan_used_expr(cx, e, used),
+        HStmt::Defer(e) => scan_used_expr(cx, e, used),
+        HStmt::Assign(lhs, rhs, _, _) => scan_used_expr(cx, lhs, used); scan_used_expr(cx, rhs, used),
+        HStmt::ItemFn(_) => ()
+    } }
+}
+fn scan_used_clauses(cx: &Cx, cs: HSpan, used: &mut HashMap<usize, Bool>) {
+    for_n(cs.len) { i => scan_used_stmts(cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, used) }
+}
+fn capture_env_used(fc: &FnCtx, used: &HashMap<usize, Bool>) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit} {
+    let n = fc.binds.len();
+    let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    for_n(n) { i =>
+        let b = fc.binds[i];
+        when(HashMap::contains_key(used, &b.local_id)) {
+            let slot = cap_atoms.len();
+            Vec::push(&mut cap_atoms, Atom::Var(b.slot));
+            Vec::push(&mut cap_tys, if(b.is_cell) { emit_ty(Ty::Ref(b.ty)) } else { b.ty });
+            Vec::push(&mut inner_binds, Binding { local_id: b.local_id, slot: slot, ty: b.ty, is_cell: b.is_cell })
+        }
+    };
+    (cap_atoms, cap_tys, inner_binds)
+}
 fn capture_env(fc: &FnCtx) -> (Vec<Atom>, Vec<usize>, Vec<Binding>) / {CoreEmit} {
     let n = fc.binds.len();
     let (mut cap_atoms, mut cap_tys, mut inner_binds) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
@@ -1485,7 +1522,8 @@ fn lower_fn_params(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, p
     (param_tys, param_pats)
 }
 fn lower_thunk_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: HSpan, fn_ty_store: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let (ps0, (cap_atoms, cap_tys, inner_binds)) = (fn_params(&cx.s, fn_ty_store), capture_env(fc));
+    let mut used: HashMap<usize, Bool> = HashMap::new(); scan_used_stmts(cx, stmts, &mut used);
+    let (ps0, (cap_atoms, cap_tys, inner_binds)) = (fn_params(&cx.s, fn_ty_store), capture_env_used(fc, &used));
     let (param_tys, rty, nc, mut ofn) = (lower_tys(p, cx, le, &ps0), lower_ty(p, cx, le, fn_ret(&cx.s, fn_ty_store)), cap_atoms.len(), open_synth(fc, "%thunk_"));
     let np = param_tys.len();
     let (oc, bi) = (open_clause(map_n(np) { _ => emit_pat(Pat::Wild) }), with_sub_ctx(fc, shift_binds(&inner_binds, np)) { fci => lower_stmts_tail(p, cx, le, fci, open_anf(np + nc), stmts) });
@@ -1494,7 +1532,8 @@ fn lower_thunk_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCt
 fn lower_closure_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, clauses: HSpan, is_arms: Bool) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let fsty = resolve_store_ty(cx, le, expr_store_ty(cx, e)); let is_fn = is_k(cx, fsty, T_FN);
     let (ps0, rty) = (if(is_fn) { fn_params(&cx.s, fsty) } else { Vec::new() }, lower_ty(p, cx, le, if(is_fn) { fn_ret(&cx.s, fsty) } else { NONE }));
-    let (param_tys, (cap_atoms, cap_tys, inner_binds)) = (lower_tys(p, cx, le, &ps0), capture_env(fc));
+    let mut used: HashMap<usize, Bool> = HashMap::new(); scan_used_clauses(cx, clauses, &mut used);
+    let (param_tys, (cap_atoms, cap_tys, inner_binds)) = (lower_tys(p, cx, le, &ps0), capture_env_used(fc, &used));
     let (np, nc, mut ofn) = (param_tys.len(), cap_atoms.len(), open_synth(fc, if(is_arms) { "%arm_" } else { "%fn_" }));
     for_n(if(is_arms) { clauses.len } else { 1 }) { i =>
         let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
@@ -1633,7 +1672,8 @@ fn lower_match(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
 }
 
 fn lower_while(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, cond_e: usize, body_e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let ((cap_atoms, cap_tys, inner_binds), fid) = (capture_env(fc), fc.next_id); fc.next_id = fid + 1;
+    let mut used: HashMap<usize, Bool> = HashMap::new(); scan_used_expr(cx, cond_e, &mut used); scan_used_expr(cx, body_e, &mut used);
+    let ((cap_atoms, cap_tys, inner_binds), fid) = (capture_env_used(fc, &used), fc.next_id); fc.next_id = fid + 1;
     let (nc, loop_id, loop_fty, mut if_fn) = (cap_atoms.len(), reserve_fn(str_cat(("%while_", fid))), emit_ty(Ty::Fn(empty(), le.unit_ty)), open_synth(fc, "%wstep_"));
     let b0 = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fc0 =>
         let mut a0 = open_anf(1 + nc); let _ = lower_block_body(p, cx, le, fc0, &mut a0, body_e);
@@ -1654,7 +1694,8 @@ fn lower_while(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
 }
 
 fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, subj_e: usize, clauses: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
-    let (t, rty, subj_ty, (cap_atoms, cap_tys, inner_binds)) = (ftree(p, fc.file), expr_ty(p, cx, le, e), expr_ty(p, cx, le, subj_e), capture_env(fc));
+    let mut h_used: HashMap<usize, Bool> = HashMap::new(); scan_used_clauses(cx, clauses, &mut h_used);
+    let (t, rty, subj_ty, (cap_atoms, cap_tys, inner_binds)) = (ftree(p, fc.file), expr_ty(p, cx, le, e), expr_ty(p, cx, le, subj_e), capture_env_used(fc, &h_used));
     let (nc, mut op_pairs, mut ret_fn_id) = (cap_atoms.len(), Vec::new(), NONE);
     for_n(clauses.len) { i =>
         let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
@@ -1702,7 +1743,9 @@ fn lower_handle(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf:
         let mut ofn = open_synth(fc, "%hret_"); finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), anf_ret(open_anf(1 + nc), Atom::Var(0)));
         ret_fn_id = close_fn(ofn, clone(&cap_tys), vec1(subj_ty), subj_ty)
     };
-    let (th_clo, _) = with_thunk_clo(fc, anf, "%hthunk_", copy_vec(&cap_atoms), clone(&cap_tys), inner_binds) { fc_th, a_th => (lower_expr(p, cx, le, fc_th, a_th, subj_e).0, subj_ty) };
+    let mut th_used: HashMap<usize, Bool> = HashMap::new(); scan_used_expr(cx, subj_e, &mut th_used);
+    let (th_caps, th_ctys, th_binds) = capture_env_used(fc, &th_used);
+    let (th_clo, _) = with_thunk_clo(fc, anf, "%hthunk_", th_caps, th_ctys, th_binds) { fc_th, a_th => (lower_expr(p, cx, le, fc_th, a_th, subj_e).0, subj_ty) };
     (anf_push(anf, Tm::Handle(ret_fn_id, emit_pairs(op_pairs), emit_atoms(cap_atoms), th_clo, 0), rty), rty)
 }
 

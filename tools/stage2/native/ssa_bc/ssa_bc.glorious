@@ -805,113 +805,54 @@ fn emit_shard_bc(
     sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
     ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool
 ) -> Vec<u8> {
-    let mut m = new_bc_mod();
-    let n_fns = sp.fns.len();
-    let n_exts = sp.ext_names.len();
-    let n_stats = sp.statics.len();
-    let n_globs = sp.globals.len();
-
-    // Scan references needed by functions in this shard.
-    let mut need_fn = Vec::filled(n_fns, false);
-    let mut in_shard = Vec::filled(n_fns, false);
-    let mut need_ext = Vec::filled(n_exts, false);
-    let mut ext_sig_rty = Vec::filled(n_exts, STy::Void);
-    let mut ext_sig_args: Vec<Vec<STy>> = map_n(n_exts) { _ => Vec::new() };
-    let mut ext_sig_set = Vec::filled(n_exts, false);
-    let mut need_stat = Vec::filled(n_stats, false);
-    let mut need_glob = Vec::filled(n_globs, is_data_shard);
-    let mut need_tls = is_data_shard and { sp.has_tls };
-    let mut need_rt = Vec::filled(SRT_COUNT, false);
-    need_rt[SRT_MEMCPY] = true;
-    need_rt[SRT_MEMMOVE] = true;
-
+    let (mut m, n_fns, n_exts, n_stats, n_globs) = (new_bc_mod(), sp.fns.len(), sp.ext_names.len(), sp.statics.len(), sp.globals.len());
+    let (mut need_fn, mut in_shard, mut need_ext, mut ext_sig_rty, mut ext_sig_set) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false), Vec::filled(n_exts, false), Vec::filled(n_exts, STy::Void), Vec::filled(n_exts, false));
+    let (mut ext_sig_args, mut need_stat, mut need_glob, mut need_tls, mut need_rt) = (map_n(n_exts) { _ => Vec::new() }, Vec::filled(n_stats, false), Vec::filled(n_globs, is_data_shard), is_data_shard and { sp.has_tls }, Vec::filled(SRT_COUNT, false));
+    need_rt[SRT_MEMCPY] = true; need_rt[SRT_MEMMOVE] = true;
     for_n(shard_fns.len()) { si =>
-        let fi = shard_fns[si];
-        in_shard[fi] = true;
-        need_fn[fi] = true;
-        scan_sfn_refs(
-            &sp.fns[fi], n_fns, n_exts, n_stats, n_globs,
-            &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args,
-            &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt
-        )
+        let fi = shard_fns[si]; in_shard[fi] = true; need_fn[fi] = true;
+        scan_sfn_refs(&sp.fns[fi], n_fns, n_exts, n_stats, n_globs, &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args, &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt)
     };
-    // Also scan refs of any cross-shard `available_externally` pure leaf functions we'll inline-expose here.
-    when(multi_shard) {
-        for_n(n_fns) { fi =>
-            when(need_fn[fi] and { not(in_shard[fi]) } and { pure_leaf[fi] } and { sp.fns[fi].blocks.len() > 0 }) {
-                scan_sfn_refs(
-                    &sp.fns[fi], n_fns, n_exts, n_stats, n_globs,
-                    &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args,
-                    &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt
-                )
-            }
+    when(multi_shard) { for_n(n_fns) { fi =>
+        when(need_fn[fi] and { not(in_shard[fi]) } and { pure_leaf[fi] } and { sp.fns[fi].blocks.len() > 0 }) {
+            scan_sfn_refs(&sp.fns[fi], n_fns, n_exts, n_stats, n_globs, &mut need_fn, &mut need_ext, &mut ext_sig_set, &mut ext_sig_rty, &mut ext_sig_args, &mut need_stat, &mut need_glob, &mut need_tls, &mut need_rt)
         }
-    };
-
-    // 1. Add globals (`sp.globals`, `glo3_tls`, `sp.statics`).
-    let mut glob_vid = Vec::filled(n_globs, 0usize);
-    let mut tls_vid = 0usize;
-    let mut stat_vid = Vec::filled(n_stats, 0usize);
-
-    for_n(n_globs) { gi =>
-        when(need_glob[gi]) {
-            let g = &sp.globals[gi];
-            let sz = if(g.size > 0) { g.size } else { 8 };
-            let gty = intern_ir_ty(&mut m, IrTy::Bytes(sz));
-            let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(gty)) } else { BC_NONE };
-            let link = if(multi_shard or { g.is_global }) { LINK_EXTERNAL } else { LINK_INTERNAL };
-            glob_vid[gi] = add_global(&mut m, BcGlobal {
-                name: clone(&g.name), val_ty: gty, is_const: false, init: init, linkage: link, align: 8, tls: 0, unnamed_addr: false
-            })
-        }
-    };
+    } };
+    // 1. Globals (`sp.globals`, `glo3_tls`, `sp.statics`).
+    let (mut glob_vid, mut tls_vid, mut stat_vid) = (Vec::filled(n_globs, 0usize), 0usize, Vec::filled(n_stats, 0usize));
+    for_n(n_globs) { gi => when(need_glob[gi]) {
+        let g = &sp.globals[gi];
+        let gty = intern_ir_ty(&mut m, IrTy::Bytes(if(g.size > 0) { g.size } else { 8 }));
+        let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(gty)) } else { BC_NONE };
+        let link = if(multi_shard or { g.is_global }) { LINK_EXTERNAL } else { LINK_INTERNAL };
+        glob_vid[gi] = add_global(&mut m, BcGlobal { name: clone(&g.name), val_ty: gty, is_const: false, init: init, linkage: link, align: 8, tls: 0, unnamed_addr: false })
+    } };
     when(need_tls) {
         let tty = intern_ir_ty(&mut m, IrTy::Bytes(64));
         let init = if(is_data_shard) { add_mod_const(&mut m, BcConst::Null(tty)) } else { BC_NONE };
-        let link = if(multi_shard) { LINK_EXTERNAL } else { LINK_INTERNAL };
-        tls_vid = add_global(&mut m, BcGlobal {
-            name: String::from("glo3_tls"), val_ty: tty, is_const: false, init: init, linkage: link, align: 8, tls: 1, unnamed_addr: false
-        })
+        tls_vid = add_global(&mut m, BcGlobal { name: String::from("glo3_tls"), val_ty: tty, is_const: false, init: init, linkage: if(multi_shard) { LINK_EXTERNAL } else { LINK_INTERNAL }, align: 8, tls: 1, unnamed_addr: false })
     };
-    let mut stat_by_name: HashMap<String, usize> = HashMap::new();
-    let stat_link = if(multi_shard) { LINK_LINKONCE_ODR } else { LINK_INTERNAL };
-    for_n(n_stats) { sid =>
-        when(need_stat[sid]) {
-            let raw = &sp.statics[sid];
-            let mut bs: Vec<u8> = Vec::with_capacity(raw.len() + 1);
-            for_n(raw.len()) { j => Vec::push(&mut bs, raw[j]) };
-            Vec::push(&mut bs, 0u8);
-            let snm = static_sym_name(&bs);
-            match(HashMap::get(&stat_by_name, &snm)) {
-                Some(vid) => stat_vid[sid] = *vid,
-                None =>
-                    let sty = intern_ir_ty(&mut m, IrTy::Bytes(bs.len()));
-                    let init = add_mod_const(&mut m, BcConst::Bytes(sty, bs));
-                    let vid = add_global(&mut m, BcGlobal {
-                        name: clone(&snm), val_ty: sty, is_const: true, init: init, linkage: stat_link, align: 8, tls: 0, unnamed_addr: true
-                    });
-                    HashMap::insert(&mut stat_by_name, snm, vid);
-                    stat_vid[sid] = vid
-            }
+    let (mut stat_by_name, stat_link): (HashMap<String, usize>, usize) = (HashMap::new(), if(multi_shard) { LINK_LINKONCE_ODR } else { LINK_INTERNAL });
+    for_n(n_stats) { sid => when(need_stat[sid]) {
+        let raw = &sp.statics[sid];
+        let mut bs: Vec<u8> = Vec::with_capacity(raw.len() + 1);
+        for_n(raw.len()) { j => Vec::push(&mut bs, raw[j]) }; Vec::push(&mut bs, 0u8);
+        let snm = static_sym_name(&bs);
+        match(HashMap::get(&stat_by_name, &snm)) {
+            Some(vid) => stat_vid[sid] = *vid,
+            None =>
+                let sty = intern_ir_ty(&mut m, IrTy::Bytes(bs.len()));
+                let init = add_mod_const(&mut m, BcConst::Bytes(sty, bs));
+                let vid = add_global(&mut m, BcGlobal { name: clone(&snm), val_ty: sty, is_const: true, init: init, linkage: stat_link, align: 8, tls: 0, unnamed_addr: true });
+                HashMap::insert(&mut stat_by_name, snm, vid); stat_vid[sid] = vid
         }
-    };
-
+    } };
     let n_globals = m.globals.len();
-
-    // 2. Collect in-shard C-exported definitions so runtime/ext decls reuse them instead of colliding!
+    // 2. Collect in-shard C-exported definitions so runtime/ext decls reuse them.
     let mut exp_fn_by_name: HashMap<String, usize> = HashMap::new();
-    for_n(shard_fns.len()) { si =>
-        let fi = shard_fns[si];
-        let f = &sp.fns[fi];
-        when(is_exported_sfn(f) and { f.blocks.len() > 0 }) {
-            HashMap::insert(&mut exp_fn_by_name, clone(&f.export_sym), fi); ()
-        }
-    };
-
-    // 3. Declare runtime intrinsics / helpers (`SRT_*`) & external functions (`sp.ext_names`), deduplicated by name!
-    let mut rt_vid = Vec::filled(SRT_COUNT, 0usize);
-    let mut rt_exp_fi = Vec::filled(SRT_COUNT, SNO);
-    let mut decl_by_name: HashMap<String, usize> = HashMap::new();
+    for_n(shard_fns.len()) { si => let fi = shard_fns[si]; let f = &sp.fns[fi]; when(is_exported_sfn(f) and { f.blocks.len() > 0 }) { HashMap::insert(&mut exp_fn_by_name, clone(&f.export_sym), fi); () } };
+    // 3. Declare runtime intrinsics / helpers (`SRT_*`) & external functions (`sp.ext_names`), deduplicated by name.
+    let (mut rt_vid, mut rt_exp_fi, mut decl_by_name): (Vec<usize>, Vec<usize>, HashMap<String, usize>) = (Vec::filled(SRT_COUNT, 0usize), Vec::filled(SRT_COUNT, SNO), HashMap::new());
     let add_rt = fn(m: &mut BcMod, dbn: &mut HashMap<String, usize>, efn: &HashMap<String, usize>, nf: &mut Vec<Bool>, exp_out: &mut Vec<usize>, rid: usize, name: &str, rty: IrTy, ptys: Vec<IrTy>, fn_h: usize, mem_k: usize) -> usize {
         let k = String::from(name);
         match(HashMap::get(efn, &k)) {
@@ -919,11 +860,8 @@ fn emit_shard_bc(
             None => match(HashMap::get(dbn, &k)) {
                 Some(v) => *v,
                 None =>
-                    let rt = intern_ir_ty(m, rty);
-                    let bpt = map_n(ptys.len()) { i => intern_ir_ty(m, ptys[i]) };
-                    let fty = ty_fn(m, false, rt, bpt);
-                    let pa = map_n(ptys.len()) { i => (ptys[i], pa_none()) };
-                    let aid = intern_fn_attrs(m, fn_h, mem_k, &pa);
+                    let (rt, bpt, pa) = (intern_ir_ty(m, rty), map_n(ptys.len()) { i => intern_ir_ty(m, ptys[i]) }, map_n(ptys.len()) { i => (ptys[i], pa_none()) });
+                    let (fty, aid) = (ty_fn(m, false, rt, bpt), intern_fn_attrs(m, fn_h, mem_k, &pa));
                     let vid = n_globals + add_fn(m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ptys.len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
                     HashMap::insert(dbn, k, vid); vid
             }
@@ -936,285 +874,140 @@ fn emit_shard_bc(
     when(need_rt[SRT_ALLOC]) { rt_vid[SRT_ALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_ALLOC, "glo3_alloc", IrTy::Ptr, Vec::from_array([IrTy::I64, IrTy::I64]), 0, 0) };
     when(need_rt[SRT_FREE]) { rt_vid[SRT_FREE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FREE, "glo3_free", IrTy::Void, Vec::from_array([IrTy::Ptr]), 0, 0) };
     when(need_rt[SRT_REALLOC]) { rt_vid[SRT_REALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_REALLOC, "glo3_realloc", IrTy::Ptr, Vec::from_array([IrTy::Ptr, IrTy::I64, IrTy::I64]), 0, 0) };
-    when(need_rt[SRT_WRONG]) { rt_vid[SRT_WRONG] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_WRONG, "glo3_wrong", IrTy::Void, Vec::new(), 2, 0) };
-    for_n(6) { k =>
-        for_n(2) { w =>
-            let rid = SRT_OV_BASE + k * 2 + w;
-            when(need_rt[rid]) {
-                let nm = ov_fn_name(k, w == 1);
-                let (et, rt) = if(w == 1) { (IrTy::I64, IrTy::OvI64) } else { (IrTy::I32, IrTy::OvI32) };
-                rt_vid[rid] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, rid, nm.as_str(), rt, Vec::from_array([et, et]), 0, 4)
+    when(need_rt[SRT_WRONG]) { rt_vid[SRT_WRONG] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_WRONG, "glo3_wrong", IrTy::Void, Vec::new(), 5, 0) };
+    for_n(6) { k => for_n(2) { w => let rid = SRT_OV_BASE + k * 2 + w; when(need_rt[rid]) {
+        let (et, rt) = if(w == 1) { (IrTy::I64, IrTy::OvI64) } else { (IrTy::I32, IrTy::OvI32) };
+        rt_vid[rid] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, rid, ov_fn_name(k, w == 1).as_str(), rt, Vec::from_array([et, et]), 0, 4)
+    } } };
+    // 4. External functions (`sp.ext_names`) & function prototypes/definitions.
+    let (mut ext_vid, mut ext_exp_fi) = (Vec::filled(n_exts, 0usize), Vec::filled(n_exts, SNO));
+    for_n(n_exts) { eid => when(need_ext[eid]) {
+        let nm = sp.ext_names[eid].as_str(); let k = String::from(nm);
+        match(HashMap::get(&exp_fn_by_name, &k)) {
+            Some(efi) => need_fn[*efi] = true; ext_exp_fi[eid] = *efi; let ef = &sp.fns[*efi]; ext_sig_rty[eid] = ef.ret_ty; ext_sig_args[eid] = map_n(ef.params.len()) { j => ef.val_tys[ef.params[j]] },
+            None => match(HashMap::get(&decl_by_name, &k)) {
+                Some(v) => ext_vid[eid] = *v,
+                None =>
+                    let (rt, pts, pa): (usize, Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid])), map_n(ext_sig_args[eid].len()) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) }, Vec::new());
+                    let (fty, aid) = (ty_fn(&mut m, false, rt, pts), intern_fn_attrs(&mut m, if(nm == "glo3_wrong") { 5usize } else { 0usize }, 0, &pa));
+                    let vid = n_globals + add_fn(&mut m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ext_sig_args[eid].len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
+                    HashMap::insert(&mut decl_by_name, k, vid); ext_vid[eid] = vid
             }
         }
-    };
-
-    // 4. Declare external functions (`sp.ext_names`), reusing any already-declared runtime or C-exported symbol.
-    let mut ext_vid = Vec::filled(n_exts, 0usize);
-    let mut ext_exp_fi = Vec::filled(n_exts, SNO);
-    for_n(n_exts) { eid =>
-        when(need_ext[eid]) {
-            let nm = sp.ext_names[eid].as_str();
-            let k = String::from(nm);
-            match(HashMap::get(&exp_fn_by_name, &k)) {
-                Some(efi) =>
-                    need_fn[*efi] = true; ext_exp_fi[eid] = *efi;
-                    let ef = &sp.fns[*efi];
-                    ext_sig_rty[eid] = ef.ret_ty;
-                    ext_sig_args[eid] = map_n(ef.params.len()) { j => ef.val_tys[ef.params[j]] },
-                None => match(HashMap::get(&decl_by_name, &k)) {
-                    Some(v) => ext_vid[eid] = *v,
-                    None =>
-                        let rt = intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid]));
-                        let pts = map_n(ext_sig_args[eid].len()) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) };
-                        let fty = ty_fn(&mut m, false, rt, pts);
-                        let fn_h = if(nm == "glo3_wrong") { 2usize } else { 0usize };
-                        let pa: Vec<(IrTy, IrParamAttr)> = Vec::new();
-                        let aid = intern_fn_attrs(&mut m, fn_h, 0, &pa);
-                        let vid = n_globals + add_fn(&mut m, BcFn {
-                            name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ext_sig_args[eid].len(),
-                            cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid
-                        });
-                        HashMap::insert(&mut decl_by_name, k, vid);
-                        ext_vid[eid] = vid
-                }
-            }
-        }
-    };
-
-    // 4. Add function prototypes (cross-shard) and definitions (in-shard) in `BcMod`.
-    let mut fn_vid = Vec::filled(n_fns, 0usize);
-    let mut def_order: Vec<usize> = Vec::with_capacity(shard_fns.len());
-    for_n(n_fns) { fi =>
-        when(need_fn[fi]) {
-            let f = &sp.fns[fi];
-            let rp = if(fi < promos.len()) { promos[fi] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
-            let is_avail = multi_shard and { not(in_shard[fi]) } and { pure_leaf[fi] } and { f.blocks.len() > 0 };
-            let is_def = (in_shard[fi] and { f.blocks.len() > 0 }) or { is_avail };
-            let rt_ir = if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) };
-            let rt = intern_ir_ty(&mut m, rt_ir);
-            let mut pts: Vec<usize> = Vec::with_capacity(f.params.len());
-            let mut pa: Vec<(IrTy, IrParamAttr)> = Vec::with_capacity(f.params.len());
-            for_n(f.params.len()) { j =>
-                when(rp.kind == 0 or { j != rp.out_idx }) {
-                    let ir_t = sty_to_ir(f.val_tys[f.params[j]]);
-                    Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
-                    let attr = if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() };
-                    Vec::push(&mut pa, (ir_t, attr))
-                }
-            };
-            let n_p_eff = pts.len();
-            let fty = ty_fn(&mut m, false, rt, pts);
-            let cc = if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C };
-            let link = if(is_avail) { LINK_AVAIL_EXT }
-                else if(not(is_def) or { is_exported_sfn(f) } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL }
-                else { LINK_INTERNAL };
-            let is_cold = int_and(f.inline_hint, 4usize) != 0;
-            let fn_h = if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { if(is_cold) { 2usize } else { 4usize } }
-                else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS) { 3usize }
-                else if(is_cold) { 2usize } else { 0usize };
-            let mk = if(f.mem_kind == 1) { if(f.is_acyclic) { 4usize } else { 1usize } }
-                else if(f.mem_kind == 2) { if(f.is_acyclic) { 5usize } else { 2usize } }
-                else { 0usize };
-            let aid = intern_fn_attrs(&mut m, if(is_def) { fn_h } else { 0 }, mk, &pa);
-            fn_vid[fi] = n_globals + add_fn(&mut m, BcFn {
-                name: sfn_sym_name(f), fn_ty: fty, ret_ty: rt, n_params: n_p_eff,
-                cc: cc, is_proto: not(is_def), linkage: link, attr_id: aid
-            });
-            when(is_def) { Vec::push(&mut def_order, fi) }
-        }
-    };
-
-    // 5. Resolve any runtime/ext symbols backed by in-shard C-exported definitions, then stream bodies.
+    } };
+    let (mut fn_vid, mut def_order): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, 0usize), Vec::with_capacity(shard_fns.len()));
+    for_n(n_fns) { fi => when(need_fn[fi]) {
+        let f = &sp.fns[fi];
+        let rp = if(fi < promos.len()) { promos[fi] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
+        let is_avail = multi_shard and { not(in_shard[fi]) } and { pure_leaf[fi] } and { f.blocks.len() > 0 };
+        let is_def = (in_shard[fi] and { f.blocks.len() > 0 }) or { is_avail };
+        let rt = intern_ir_ty(&mut m, if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) });
+        let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len()), Vec::with_capacity(f.params.len()));
+        for_n(f.params.len()) { j => when(rp.kind == 0 or { j != rp.out_idx }) {
+            let ir_t = sty_to_ir(f.val_tys[f.params[j]]); Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
+            Vec::push(&mut pa, (ir_t, if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() }))
+        } };
+        let (n_p_eff, fty, cc) = (pts.len(), ty_fn(&mut m, false, rt, pts), if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C });
+        let link = if(is_avail) { LINK_AVAIL_EXT } else if(not(is_def) or { is_exported_sfn(f) } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL } else { LINK_INTERNAL };
+        let is_cold = int_and(f.inline_hint, 4usize) != 0;
+        let fn_h = if(is_cold) { if(not(f.is_unw_ret)) { 5usize } else { 2usize } }
+            else if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { 4usize }
+            else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS) { 3usize } else { 0usize };
+        let mk = if(f.mem_kind == 1) { if(f.is_acyclic) { 4usize } else { 1usize } } else if(f.mem_kind == 2) { if(f.is_acyclic) { 5usize } else { 2usize } } else { 0usize };
+        let aid = intern_fn_attrs(&mut m, if(is_def or { is_cold }) { fn_h } else { 0 }, mk, &pa);
+        fn_vid[fi] = n_globals + add_fn(&mut m, BcFn { name: sfn_sym_name(f), fn_ty: fty, ret_ty: rt, n_params: n_p_eff, cc: cc, is_proto: not(is_def), linkage: link, attr_id: aid });
+        when(is_def) { Vec::push(&mut def_order, fi) }
+    } };
+    // 5. Resolve in-shard C-exported overrides & stream bodies.
     for_n(SRT_COUNT) { rid => when(rt_exp_fi[rid] != SNO) { rt_vid[rid] = fn_vid[rt_exp_fi[rid]] } };
     for_n(n_exts) { eid => when(ext_exp_fi[eid] != SNO) { ext_vid[eid] = fn_vid[ext_exp_fi[eid]] } };
-    let n_gv_fn = n_globals + m.fns.len();
+    let (n_gv_fn, mut bw) = (n_globals + m.fns.len(), new_body_writer(def_order.len() * 512 + 4096));
     let n_mod_vals = n_gv_fn + m.consts.len();
-    let mut bw = new_body_writer(def_order.len() * 512 + 4096);
     for_n(def_order.len()) { di =>
-        let fi = def_order[di];
-        let body = lower_sfn_to_body(sp, &sp.fns[fi], use_fastcc, promos, &ext_sig_rty, &ext_sig_args);
-        stream_fn_body(
-            &mut m, &mut bw, &body, n_globals, n_gv_fn, n_mod_vals,
-            rt_vid[SRT_MEMCPY], rt_vid[SRT_MEMMOVE],
-            fn(sym: IrSym) -> usize {
-                match(sym) {
-                    IrSym::Fn(id) => fn_vid[id],
-                    IrSym::NamedFn(eid) => ext_vid[eid],
-                    IrSym::Stat(sid) => stat_vid[sid],
-                    IrSym::NamedGlobal(gid) => if(gid < n_globs) { glob_vid[gid] } else { tls_vid },
-                    IrSym::Rt(rid) => rt_vid[rid]
-                }
-            }
-        )
+        let body = lower_sfn_to_body(sp, &sp.fns[def_order[di]], use_fastcc, promos, &ext_sig_rty, &ext_sig_args);
+        stream_fn_body(&mut m, &mut bw, &body, n_globals, n_gv_fn, n_mod_vals, rt_vid[SRT_MEMCPY], rt_vid[SRT_MEMMOVE], fn(sym: IrSym) -> usize { match(sym) {
+            IrSym::Fn(id) => fn_vid[id], IrSym::NamedFn(eid) => ext_vid[eid], IrSym::Stat(sid) => stat_vid[sid],
+            IrSym::NamedGlobal(gid) => if(gid < n_globs) { glob_vid[gid] } else { tls_vid }, IrSym::Rt(rid) => rt_vid[rid]
+        } })
     };
     encode_module_with_bodies(&m, &bw.bytes)
 }
 
-fn emit_shards_par(
-    sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
-    ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool
-) -> Vec<Vec<u8>> {
+fn emit_shards_par(sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool) -> Vec<Vec<u8>> {
     if(hi <= lo) { Vec::new() }
-    else if(hi - lo == 1) {
-        if(lo == 0 or { shards[lo].len() > 0 }) {
-            let mut out: Vec<Vec<u8>> = Vec::with_capacity(1);
-            Vec::push(&mut out, emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi));
-            out
-        } else { Vec::new() }
-    } else {
-        let mid = lo + (hi - lo) / 2;
-        let (mut l, mut r): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
-        unsafe { par_join(
-            fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi); 0 },
-            fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi); 0 }
-        ) };
+    else if(hi - lo == 1) { if(lo == 0 or { shards[lo].len() > 0 }) { Vec::from_array([emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi)]) } else { Vec::new() } }
+    else {
+        let (mid, mut l, mut r): (usize, Vec<Vec<u8>>, Vec<Vec<u8>>) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
+        unsafe { par_join(fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi); 0 }, fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi); 0 }) };
         Vec::append(&mut l, r); l
     }
 }
 
 pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
-    let n_fns = sp.fns.len();
-    let mut live_fns: Vec<usize> = Vec::with_capacity(n_fns);
-    for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi) } };
-    let n_live = live_fns.len();
-    let eff = if(n_shards <= 1 or { n_live < 16 }) { 1usize } else if(n_shards > n_live) { n_live } else { n_shards };
+    let (n_fns, mut live_fns, mut total_insts) = (sp.fns.len(), Vec::with_capacity(sp.fns.len()), 0usize);
+    for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi); total_insts = total_insts + sp.fns[fi].insts.len() } };
+    let (n_live, want) = (live_fns.len(), total_insts / 36000);
+    let eff = if(n_shards <= 1 or { n_live < 16 } or { want <= 1 }) { 1usize }
+        else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } };
     let (taken, c_abi) = find_addr_taken(sp);
     let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
-    let promos = compute_ret_promos(sp, &use_fastcc, &taken);
-    let multi = eff > 1;
-    let mut shards: Vec<Vec<usize>> = map_n(eff) { _ => Vec::new() };
-    let mut ext_ref = Vec::filled(n_fns, false);
-    let mut pure_leaf = Vec::filled(n_fns, false);
-    if(not(multi)) {
-        shards[0] = live_fns
-    } else {
-        // Call-graph BFS shard clustering + LPT greedy weight balancing:
-        // keep single-caller (`in_deg == 1`) callees in their caller's shard (`LINK_INTERNAL`!)
-        // while bin-packing seed subtrees by instruction weight across all shards so there is no straggler!
-        let mut edges: Vec<Vec<usize>> = map_n(n_fns) { _ => Vec::new() };
-        let mut in_deg = Vec::filled(n_fns, 0usize);
-        let mut has_int_ref = Vec::filled(n_fns, false);
-        let mut seen_edge = Vec::filled(n_fns, 0usize);
+    let (promos, multi) = (compute_ret_promos(sp, &use_fastcc, &taken), eff > 1);
+    let (mut shards, mut ext_ref, mut pure_leaf): (Vec<Vec<usize>>, Vec<Bool>, Vec<Bool>) = (map_n(eff) { _ => Vec::new() }, Vec::filled(n_fns, false), Vec::filled(n_fns, false));
+    if(not(multi)) { shards[0] = live_fns } else {
+        let (mut edges, mut in_deg, mut has_int_ref, mut seen_edge): (Vec<Vec<usize>>, Vec<usize>, Vec<Bool>, Vec<usize>) = (map_n(n_fns) { _ => Vec::new() }, Vec::filled(n_fns, 0usize), Vec::filled(n_fns, false), Vec::filled(n_fns, 0usize));
         for_n(n_live) { li =>
-            let fi = live_fns[li];
-            let mark = li + 1;
-            let f = &sp.fns[fi];
-            let mut out: Vec<usize> = Vec::new();
+            let (fi, mark, f, mut out): (usize, usize, &SFn, Vec<usize>) = (live_fns[li], li + 1, &sp.fns[live_fns[li]], Vec::new());
             for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
                 let inst = f.insts[f.blocks[bi].insts[ki]];
-                when(not(inst.dead)) { match(inst.op) {
-                    SOp::Call(cid, _) => when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
+                when(not(inst.dead)) {
+                    let cid = match(inst.op) { SOp::Call(c, _) => c, SOp::FnAddr(c) => c, _ => SNO };
+                    when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
                         has_int_ref[fi] = true; when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid); in_deg[cid] = in_deg[cid] + 1 }
-                    },
-                    SOp::FnAddr(cid) => when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
-                        has_int_ref[fi] = true; when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid); in_deg[cid] = in_deg[cid] + 1 }
-                    },
-                    _ => ()
-                } }
+                    }
+                }
             } };
             edges[fi] = out
         };
-        // Partition live functions into rooted clusters (each seed owns its unique-caller subtree).
-        let mut owner = Vec::filled(n_fns, SNO);
-        let mut seeds: Vec<usize> = Vec::new();
-        for_n(n_live) { li =>
-            let fi = live_fns[li];
-            let f = &sp.fns[fi];
-            when(is_exported_sfn(f) or { in_deg[fi] != 1 } or { taken[fi] }) {
-                owner[fi] = seeds.len(); Vec::push(&mut seeds, fi)
-            }
-        };
-        let mut groups: Vec<Vec<usize>> = map_n(seeds.len()) { si => Vec::from_array([seeds[si]]) };
-        let mut g_cost: Vec<usize> = map_n(seeds.len()) { si => sp.fns[seeds[si]].insts.len() + 16 };
-        let mut todo: Vec<usize> = map_n(seeds.len()) { si => seeds[si] };
-        let mut qi = 0usize;
+        let (mut owner, mut seeds): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, SNO), Vec::new());
+        for_n(n_live) { li => let fi = live_fns[li]; when(is_exported_sfn(&sp.fns[fi]) or { in_deg[fi] != 1 } or { taken[fi] }) { owner[fi] = seeds.len(); Vec::push(&mut seeds, fi) } };
+        let (mut groups, mut g_cost, mut todo, mut qi) = (map_n(seeds.len()) { si => Vec::from_array([seeds[si]]) }, map_n(seeds.len()) { si => sp.fns[seeds[si]].insts.len() + 16 }, map_n(seeds.len()) { si => seeds[si] }, 0usize);
         while({ qi < todo.len() }) {
-            let u = todo[qi]; qi = qi + 1;
-            let ou = owner[u];
-            let es = &edges[u];
-            for_n(es.len()) { i =>
-                let v = es[i];
-                when(owner[v] == SNO) {
-                    // Only split a giant single-caller subtree (> 1200 insts) if it was dragged in by an exported root (`main`).
-                    if(is_exported_sfn(&sp.fns[seeds[ou]]) and { sp.fns[v].insts.len() > 400 }) {
-                        owner[v] = seeds.len(); Vec::push(&mut seeds, v);
-                        Vec::push(&mut groups, Vec::from_array([v]));
-                        Vec::push(&mut g_cost, sp.fns[v].insts.len() + 16);
-                        Vec::push(&mut todo, v)
-                    } else {
-                        owner[v] = ou; Vec::push(&mut groups[ou], v);
-                        g_cost[ou] = g_cost[ou] + sp.fns[v].insts.len() + 16;
-                        Vec::push(&mut todo, v)
-                    }
-                }
-            }
+            let u = todo[qi]; qi = qi + 1; let (ou, es) = (owner[u], &edges[u]);
+            for_n(es.len()) { i => let v = es[i]; when(owner[v] == SNO) {
+                if(is_exported_sfn(&sp.fns[seeds[ou]]) and { sp.fns[v].insts.len() > 400 }) {
+                    owner[v] = seeds.len(); Vec::push(&mut seeds, v); Vec::push(&mut groups, Vec::from_array([v])); Vec::push(&mut g_cost, sp.fns[v].insts.len() + 16)
+                } else { owner[v] = ou; Vec::push(&mut groups[ou], v); g_cost[ou] = g_cost[ou] + sp.fns[v].insts.len() + 16 };
+                Vec::push(&mut todo, v)
+            } }
         };
-        for_n(n_live) { li =>
-            let fi = live_fns[li];
-            when(owner[fi] == SNO) {
-                owner[fi] = seeds.len(); Vec::push(&mut seeds, fi);
-                Vec::push(&mut groups, Vec::from_array([fi]));
-                Vec::push(&mut g_cost, sp.fns[fi].insts.len() + 16)
-            }
-        };
-        // Contiguous module-local weight-balanced partitioning in `core_id` order:
-        // preserves source-module locality (maximizing `LINK_INTERNAL` and minimizing ThinLTO
-        // cross-shard imports) while keeping shard compile weights balanced across all workers!
-        let n_grp = seeds.len();
-        let mut ord = map_n(n_grp) { i => i };
-        let mut step = n_grp / 2;
+        for_n(n_live) { li => let fi = live_fns[li]; when(owner[fi] == SNO) { owner[fi] = seeds.len(); Vec::push(&mut seeds, fi); Vec::push(&mut groups, Vec::from_array([fi])); Vec::push(&mut g_cost, sp.fns[fi].insts.len() + 16) } };
+        let (n_grp, mut ord, mut step) = (seeds.len(), map_n(seeds.len()) { i => i }, seeds.len() / 2);
         while({ step > 0 }) {
             for_range(step, n_grp) { i =>
-                let tmp = ord[i];
-                let tc = sp.fns[seeds[tmp]].core_id;
-                let mut j = i;
-                while({ j >= step and { sp.fns[seeds[ord[j - step]]].core_id > tc or { sp.fns[seeds[ord[j - step]]].core_id == tc and { seeds[ord[j - step]] > seeds[tmp] } } } }) {
-                    ord[j] = ord[j - step]; j = j - step
-                };
+                let (tmp, tc, mut j) = (ord[i], sp.fns[seeds[ord[i]]].core_id, i);
+                while({ j >= step and { sp.fns[seeds[ord[j - step]]].core_id > tc or { sp.fns[seeds[ord[j - step]]].core_id == tc and { seeds[ord[j - step]] > seeds[tmp] } } } }) { ord[j] = ord[j - step]; j = j - step };
                 ord[j] = tmp
             };
             step = step / 2
         };
         let mut tot_cost = 0usize;
         for_n(n_grp) { gi => when(not(is_exported_sfn(&sp.fns[seeds[gi]]))) { tot_cost = tot_cost + g_cost[gi] } };
-        let target_w = if(tot_cost / eff > 0) { tot_cost / eff } else { 1usize };
-        let mut shard_of = Vec::filled(n_fns, 0usize);
-        let mut cur_s = 0usize;
-        let mut cur_w = 0usize;
+        let (target_w, mut shard_of, mut cur_s, mut cur_w) = (if(tot_cost / eff > 0) { tot_cost / eff } else { 1usize }, Vec::filled(n_fns, 0usize), 0usize, 0usize);
         for_n(n_grp) { oi =>
             let gi = ord[oi];
-            let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else {
-                when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 };
-                cur_w = cur_w + g_cost[gi];
-                cur_s
-            };
-            let gfs = &groups[gi];
-            for_n(gfs.len()) { k =>
-                let fi = gfs[k];
-                shard_of[fi] = target;
-                Vec::push(&mut shards[target], fi)
-            }
+            let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else { when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 }; cur_w = cur_w + g_cost[gi]; cur_s };
+            let gfs = &groups[gi]; for_n(gfs.len()) { k => let fi = gfs[k]; shard_of[fi] = target; Vec::push(&mut shards[target], fi) }
         };
         for_n(n_live) { li =>
-            let fi = live_fns[li];
-            let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
+            let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
-            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { not(has_int_ref[fi]) } and { f.insts.len() <= 32 }) {
-                pure_leaf[fi] = true
-            }
+            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { not(has_int_ref[fi]) } and { f.insts.len() <= 32 }) { pure_leaf[fi] = true }
         }
     };
     if(not(multi) or { os_available_parallelism() <= 1i64 }) {
         let mut out: Vec<Vec<u8>> = Vec::with_capacity(eff);
-        for_n(eff) { si =>
-            when(si == 0 or { shards[si].len() > 0 }) {
-                Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi))
-            }
-        };
-        out
-    } else {
-        emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi)
-    }
+        for_n(eff) { si => when(si == 0 or { shards[si].len() > 0 }) { Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi)) } }; out
+    } else { emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi) }
 }
 
 pub fn module_ssa_bc_shards_opts(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<Vec<u8>>, String> {

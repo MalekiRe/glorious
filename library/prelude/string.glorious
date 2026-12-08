@@ -127,8 +127,8 @@ impl<'a> StrRef<'a> {
     pub fn as_bytes(s: Self) -> &'a [u8] { unsafe { slice_at(ptr_mut_at(s.at), s.len) } }
     // The bytes from `from` up to `to`, which must be there.
     pub fn slice(s: Self, from: usize, to: usize) -> &'a str {
-        if(to > s.len or { from > to }) { abort("a part of a text that is not there") } else { () };
-        unsafe { str_at(s.at + from, to - from) }
+        if(to > s.len or { from > to }) { str_slice_oob() } else { () };
+        unsafe { str_at(int_wrapping_add(s.at, from), to - from) }
     }
     pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
     pub fn ends_with(s: Self, end: &str) -> Bool { end.len() <= s.len and { str_same_at(&s, &end, s.len - end.len()) } }
@@ -153,12 +153,13 @@ impl<'a> StrRef<'a> {
     // The parts between white space, none of them empty.
     pub fn split_whitespace(s: Self) -> Vec<&'a str> {
         let mut out = Vec::new();
+        let n = s.len;
         let mut i = 0;
-        while({ i < s.len }) {
-            while({ i < s.len and { str_space(s.byte(i)) } }) { i = i + 1 };
+        while({ i < n }) {
+            while({ i < n and { str_space(s.byte(i)) } }) { i = int_wrapping_add(i, 1) };
             let start = i;
-            while({ i < s.len and { not(str_space(s.byte(i))) } }) { i = i + 1 };
-            if(i > start) { Vec::push(&mut out, StrRef::slice(s, start, i)) } else { () }
+            while({ i < n and { not(str_space(s.byte(i))) } }) { i = int_wrapping_add(i, 1) };
+            if(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), i - start) }) } else { () }
         };
         out
     }
@@ -212,16 +213,20 @@ fn str_same_at(s: &StrRef, part: &StrRef, at: usize) -> Bool {
     same
 }
 fn str_space(b: u8) -> Bool { let c = int(b); c == 32 or { c == 10 } or { c == 9 } or { c == 13 } }
+#[inline(never)]
+fn str_slice_oob() { abort("a part of a text that is not there") }
 // Its bytes, each from `low` to `high` moved by `by`: ASCII letters' case.
 fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
-    let mut out = String::new();
+    let n = s.len();
+    let mut bytes = Vec::with_capacity(n);
     let mut i = 0;
-    while({ i < s.len() }) {
+    while({ i < n }) {
         let c = int(s.byte(i));
-        String::push_str_byte(&mut out, u8(if(c >= low and { c <= high }) { c + by } else { c }));
-        i = i + 1
+        unsafe { vec_put_at(&mut bytes, i, u8(if(c >= low and { c <= high }) { c + by } else { c })) };
+        i = int_wrapping_add(i, 1)
     };
-    out
+    unsafe { vec_set_len(&mut bytes, n) };
+    String { bytes: bytes }
 }
 
 // A text's characters, decoded from UTF-8 one at a time, from the front
@@ -405,17 +410,19 @@ fn write_unsigned(out: &mut Formatter, n: u128) { Formatter::begin(out); push_un
 // for them made once and each put in its place from the last.
 fn write_small(out: &mut Formatter, n: i64) {
     Formatter::begin(out);
-    let bytes = &mut out.text.bytes;
-    let m = if(n < 0) { Vec::push(bytes, 45u8); n } else { 0 - n };
-    let mut count: usize = 1;
-    let mut q = m / 10;
-    while({ q != 0 }) { count = count + 1; q = q / 10 };
-    let start = Vec::len(bytes);
-    vec_reserve_total(bytes, start + count);
-    let mut i = start + count;
-    let mut r = m;
-    while({ i > start }) { i = i - 1; unsafe { vec_put_at(bytes, i, u8(48 - r % 10)) }; r = r / 10 };
-    unsafe { vec_set_len(bytes, start + count) }
+    let mut buf: [u8; 24] = [0u8; 24];
+    let neg = n < 0;
+    let mut u = if(neg) { if(n == -9223372036854775807 - 1) { 9223372036854775808u64 } else { (0 - n) as u64 } } else { n as u64 };
+    let mut p = 24usize;
+    let mut going = true;
+    while({ going }) {
+        p = p - 1;
+        buf[p] = (48u64 + u % 10u64) as u8;
+        u = u / 10u64;
+        if(u == 0u64) { going = false } else { () }
+    };
+    if(neg) { p = p - 1; buf[p] = 45u8 } else { () };
+    unsafe { vec_append_raw(&mut out.text.bytes, ptr_mut_address(ptr_elem(fixed_ptr(&buf), p)), 24 - p) }
 }
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
 impl Debug for char {
@@ -760,7 +767,25 @@ fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
 // or from the back, the last part first, where `rev`.
 fn str_parts<'a>(s: &'a str, part: &str, limit: usize, rev: Bool) -> Vec<&'a str> {
     let m = part.len();
-    if(m == 0) { str_pieces(s, &str_matches(s, part, limit, rev), 0, rev) } else {
+    if(m == 0) { str_pieces(s, &str_matches(s, part, limit, rev), 0, rev) }
+    else if(m == 1 and { not(rev) }) {
+        let needle = part.byte(0);
+        let n = s.len;
+        let mut out = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        let mut k = 0;
+        while({ i < n and { k < limit } }) {
+            if(s.byte(i) == needle) {
+                Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), i - start) });
+                start = int_wrapping_add(i, 1);
+                k = int_wrapping_add(k, 1)
+            } else { () };
+            i = int_wrapping_add(i, 1)
+        };
+        Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), n - start) });
+        out
+    } else {
         let w = str_two_way_of(&part, rev);
         let mut out = Vec::new();
         let mut start = 0;
