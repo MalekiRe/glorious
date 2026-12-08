@@ -8,9 +8,11 @@ use std::gpu::{gpu_embedded_ptx};
 #[link(name = "cuda")]
 extern "C" {
     fn cuInit(flags: u32) -> i32;
+    fn cuDeviceGetCount(count: usize) -> i32;
     fn cuDeviceGet(device: usize, ordinal: i32) -> i32;
     fn cuDeviceGetName(name: usize, len: i32, dev: i32) -> i32;
     fn cuCtxCreate_v2(pctx: usize, flags: u32, dev: i32) -> i32;
+    fn cuCtxSetCurrent(ctx: u64) -> i32;
     fn cuCtxDestroy_v2(ctx: u64) -> i32;
     fn cuCtxSynchronize() -> i32;
     fn cuModuleLoadDataEx(module: usize, image: usize, num_opts: u32, opts: usize, opt_vals: usize) -> i32;
@@ -52,6 +54,14 @@ fn cstr_bytes(s: &str) -> Vec<u8> {
 }
 
 impl CudaCtx {
+    pub fn device_count() -> Result<i32, i32> {
+        let rc0 = unsafe { cuInit(0u32) };
+        if(rc0 != 0i32) { Err(rc0) } else {
+            let cnt = [0i32; 1];
+            let rc1 = unsafe { cuDeviceGetCount(ptr_address(ptr_const(fixed_ptr(&cnt)))) };
+            if(rc1 != 0i32) { Err(rc1) } else { Ok(cnt[0]) }
+        }
+    }
     pub fn new(ordinal: i32) -> Result<CudaCtx, i32> {
         let rc0 = unsafe { cuInit(0u32) };
         if(rc0 != 0i32) { Err(rc0) } else {
@@ -63,6 +73,10 @@ impl CudaCtx {
                 if(rc2 != 0i32) { Err(rc2) } else { Ok(CudaCtx { dev: dev[0], ctx: ctx[0] }) }
             }
         }
+    }
+    pub fn set_current(self) -> Result<(), i32> {
+        let rc = unsafe { cuCtxSetCurrent(self.ctx) };
+        if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
     pub fn device_name(self) -> String {
         let buf = [0u8; 128];
