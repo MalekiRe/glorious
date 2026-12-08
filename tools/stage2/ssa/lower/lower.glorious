@@ -132,6 +132,11 @@ fn rep_from_leaves(ls: &Vec<Leaf>, vals: Vec<usize>) -> ValRep {
 
 // ---------------------------------------------------------------- Coercions & atoms
 
+fn i128_to_i64_bits(n: i128) -> i64 {
+    let lo_u = if(n >= 0i128) { (n as u128) % 18446744073709551616u128 }
+        else { 18446744073709551615u128 - (((0i128 - (n + 1i128)) as u128) % 18446744073709551616u128) };
+    if(lo_u <= 9223372036854775807u128) { lo_u as i64 } else { -1i64 - ((18446744073709551615u128 - lo_u) as i64) }
+}
 fn k_int(f: &mut SFn, bb: usize, ty: STy, v: i64) -> usize { sfn_emit(f, bb, ty, SOp::ConstInt(v)) }
 
 fn coerce(f: &mut SFn, bb: usize, v: usize, dst: STy, signed: Bool) -> usize {
@@ -157,7 +162,7 @@ fn coerce(f: &mut SFn, bb: usize, v: usize, dst: STy, signed: Bool) -> usize {
 
 fn atom_scalar(f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom, want: STy, signed: Bool) -> usize {
     match(a) {
-        Atom::Int(n) => k_int(f, bb, want, n as i64),
+        Atom::Int(n) => k_int(f, bb, want, i128_to_i64_bits(n)),
         Atom::Var(i) => if(i < env.len()) {
             match(&env[i]) {
                 ValRep::Flat(_, vs, _) => if(vs.len() > 0) { coerce(f, bb, vs[0], want, signed) } else { k_int(f, bb, want, 0i64) },
@@ -176,7 +181,7 @@ fn rep_for_atom(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, a: Atom,
                 Some(ls) => if(ls.len() > 0) { ls[0].ty } else { STy::I64 },
                 None => int_sty(if(want_l.size > 0) { want_l.size } else { 8 })
             };
-            rep_scalar(k_int(f, bb, ty, n as i64), ty)
+            rep_scalar(k_int(f, bb, ty, i128_to_i64_bits(n)), ty)
     }
 }
 
@@ -792,7 +797,7 @@ fn test_pat(p: &Program, f: &mut SFn, bb: usize, pat: usize, val: &ValRep, vlay:
         Pat::Bind => Vec::push(binds, rep_clone(val)); k_int(f, bb, STy::I1, 1i64),
         Pat::Int(n) =>
             let v = match(val) { ValRep::Flat(_, vs, _) => if(vs.len() > 0) { vs[0] } else { k_int(f, bb, STy::I64, 0i64) }, _ => k_int(f, bb, STy::I64, 0i64) };
-            let cn = k_int(f, bb, f.val_tys[v], n as i64); sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, v, cn)),
+            let cn = k_int(f, bb, f.val_tys[v], i128_to_i64_bits(n)); sfn_emit(f, bb, STy::I1, SOp::Cmp(SCmp::Eq, v, cn)),
         Pat::Ctor(tag, sub) => match(p.lays[vlay]) {
             Lay::Tagged(cs) =>
                 let cix = find_ctor_ix(p, cs, tag);
@@ -856,7 +861,9 @@ fn close_ret_dest(f: &mut SFn, blk: OpenBlock, dest: &RetDest, res: &ValRep) {
 
 fn is_loop_inv_rep(r: &ValRep) -> Bool { match(r) { ValRep::Clo(_, _) => true, ValRep::CellRef(_, _, _) => true, _ => false } }
 fn should_inline_core(p: &Program, core_fn: usize, caps: &Vec<ValRep>, args: &Vec<ValRep>) -> Bool / {SsaEnv} {
-    let has_local = any_of(caps.len()) { i => is_loop_inv_rep(&caps[i]) } or { any_of(args.len()) { i => is_loop_inv_rep(&args[i]) } };
+    // `emit_direct_call` only passes explicit params (not closure captures), so any
+    // closure with `caps.len() > 0` must always be inlined into its call site.
+    let has_local = caps.len() > 0 or { any_of(args.len()) { i => is_loop_inv_rep(&args[i]) } };
     // Allow re-entering a higher-order combinator or its match-arm helper (e.g. nested `when` / `if` / `for_n`)
     // whenever either its args OR its captured environment carries a fresh closure not already on `act_stack`!
     let has_fresh_clo = any_of(args.len()) { i => match(&args[i]) { ValRep::Clo(g, _) => not(is_active_fn(*g)), _ => false } }
@@ -1079,7 +1086,10 @@ fn lower_call_step(p: &Program, f: &mut SFn, blk: OpenBlock, env: &Vec<ValRep>, 
                 lower_fn_inline(p, f, blk, *g, areps, &creps, &sdest, None, depth + 1);
                 (merge, rrep)
             } else { let res = emit_direct_call(f, bid, *g, areps); (blk, res) },
-        _ => close_term(f, blk, STerm::Unreachable); fail_ssa(String::from("ssa: indirect closure call"))
+        _ =>
+            let a_desc = match(fn_a) { Atom::Var(i) => str_cat(("v", i, "/env=", env.len())), Atom::Int(k) => str_cat(("#", k as i64)) };
+            let r_desc = match(&fn_r) { ValRep::Void => "Void", ValRep::Flat(_, _, _) => "Flat", ValRep::MemPtr(_, _) => "MemPtr", ValRep::CellRef(_, _, _) => "CellRef", ValRep::Clo(_, _) => "Clo" };
+            close_term(f, blk, STerm::Unreachable); fail_ssa(str_cat(("ssa: indirect closure call in ", f.name.as_str(), " (", a_desc.as_str(), " = ", r_desc, ")")))
     }
 }
 

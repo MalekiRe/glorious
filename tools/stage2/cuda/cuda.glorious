@@ -843,9 +843,7 @@ fn emit_ptx_switch(f: &SFn, def_i: &Vec<usize>, v: usize, db: usize, dsp: Span, 
     }
 }
 
-fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, PtxErr} {
-    let def_i = build_def_i(f);
-    let ro_vals = build_ro_vals(f);
+fn emit_ptx_fn_decl(f: &SFn, is_entry: Bool) -> String {
     let sym = ptx_ident(if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() });
     let mut hdr = String::new();
     if(is_entry) { push_parts(&mut hdr, (".visible .entry ", sym.as_str(), "(\n")) }
@@ -865,6 +863,13 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
         } else { push_parts(&mut hdr, ("    .reg ", ptx_ty(f.val_tys[pv]), " %arg", i, comma, "\n")) }
     };
     hdr.push_str(")");
+    hdr
+}
+
+fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, mod_smem: Bool) / {PtxOut, PtxErr} {
+    let def_i = build_def_i(f);
+    let ro_vals = build_ro_vals(f);
+    let mut hdr = emit_ptx_fn_decl(f, is_entry);
     when(is_entry) {
         if(f.req_threads > 0) { push_parts(&mut hdr, ("\n.reqntid ", f.req_threads, ", 1, 1")) }
         else when(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) };
@@ -876,8 +881,8 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool) / {PtxOut, P
     let h = OpenPtxFn { is_entry: is_entry };
     when(not(is_entry) and { f.inline_hint == INLINE_NEVER }) { ln(String::from("    .pragma \"noinline\";")) };
 
-    // Static shared memory arena if any shared/mbarrier/TMA op is used in this kernel.
-    when(is_entry and { fn_uses_smem(f) }) {
+    // Static shared memory arena if any shared/mbarrier/TMA op is used in this kernel (unless declared module-wide).
+    when(is_entry and { not(mod_smem) } and { fn_uses_smem(f) }) {
         let sz = if(f.smem_bytes > 0) { f.smem_bytes } else { 16384usize };
         ln(str_cat(("    .shared .align 16 .b8 __glo_smem[", sz, "];")))
     };
@@ -1001,19 +1006,36 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);
     push_parts(&mut out, ("// Generated directly by Glorious Stage 2 PTX backend (zero LLVM)\n"));
     push_parts(&mut out, (".version ", arch.ptx_ver, "\n.target ", arch.sm.as_str(), "\n.address_size 64\n\n"));
+    let mut mod_smem = false;
+    let mut mod_smem_sz = 16384usize;
+    for_n(sp.fns.len()) { i =>
+        let ek = sp.fns[i].export_kind;
+        let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
+        let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
+        when(not(is_k) and { not(is_spv) } and { fn_uses_smem(&sp.fns[i]) }) { mod_smem = true };
+        when(is_k and { sp.fns[i].smem_bytes > mod_smem_sz }) { mod_smem_sz = sp.fns[i].smem_bytes }
+    };
+    when(mod_smem) { push_parts(&mut out, (".shared .align 16 .b8 __glo_smem[", mod_smem_sz, "];\n\n")) };
     handle {
+        // Forward-declare non-entry device helpers so arbitrary helper call orders validate in ptxas.
+        for_n(sp.fns.len()) { i =>
+            let ek = sp.fns[i].export_kind;
+            let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
+            let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
+            when(not(is_k) and { not(is_spv) }) { ln(str_cat((emit_ptx_fn_decl(&sp.fns[i], false).as_str(), ";"))) }
+        };
         // Emit non-entry device helper functions first, then `.visible .entry` kernels.
         // Skip SPIR-V-only shader entry points when co-located in a mixed host+GPU program.
         for_n(sp.fns.len()) { i =>
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false) }
+            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, mod_smem) }
         };
         for_n(sp.fns.len()) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true) }
+            when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, mod_smem) }
         }
     }() {
         _ => (),
