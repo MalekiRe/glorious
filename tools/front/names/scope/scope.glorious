@@ -25,17 +25,17 @@ pub fn note_ref(p: &mut Program, file: usize, start: usize, end: usize, what: i6
 }
 pub fn unit_of(p: &Program, path: &Vec<String>) -> Option<usize> { find_idx(p.modules.len()) { k => same_path(mpath(p, k), path) } }
 
-fn mangle(path: &Vec<String>, name: &str, taken: &Vec<String>) -> String {
+fn mangle(path: &Vec<String>, name: &str, taken: &HashMap<String, Bool>) -> String {
     if(path.len() == 0) { String::from(name) }
     else if(is_prelude_path(path)) {
-        if(path.len() == 1) { if(any_of(taken.len()) { k => taken[k].as_str() == name }) { str_cat(("prelude::", name)) } else { String::from(name) } }
+        if(path.len() == 1) { if(HashMap::contains_key(taken, &name)) { str_cat(("prelude::", name)) } else { String::from(name) } }
         else { let mut out = String::from("prelude"); for_range(1, path.len()) { j => push_parts(&mut out, ("::", path[j].as_str())) }; push_parts(&mut out, ("::", name)); out }
     } else { str_cat((key_of(path).as_str(), "::", name)) }
 }
 fn path_plus(path: &Vec<String>, name: &str) -> Vec<String> { let mut out = copy_path(path); Vec::push(&mut out, String::from(name)); out }
 
 fn new_module(path: Vec<String>, file: usize, node: usize, parent: usize, hidden: Bool) -> Module {
-    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), state: 0, named: HashMap::new() }
+    Module { path: path, file: file, node: node, parent: parent, decl: NO, hidden: hidden, items: Vec::new(), own: Vec::new(), scope: Vec::new(), state: 0, named: HashMap::new(), has_prelude: false, has_lib_prelude: false }
 }
 pub fn new_decl(name: String, global: String, kind: i64, home: usize, vis: i64, file: usize, start: usize, end: usize, node: usize) -> Decl {
     Decl { name: name, global: global, kind: kind, home: home, vis: vis, file: file, start: start, end: end, node: node,
@@ -111,13 +111,15 @@ pub fn unit_order(p: &Program) -> Vec<usize> {
 // ---------------------------------------------------------------- declared
 
 pub fn declare(p: &mut Program) {
-    let mut taken = Vec::new(); when(p.root != NO) { let root = p.root; declare_in(p, root, &Vec::new(), true, &mut taken) };
-    let (order, mut none) = (unit_order(p), Vec::new()); for_n(order.len()) { k => declare_in(p, order[k], &taken, false, &mut none) }
+    let (mut taken, empty_hm): (HashMap<String, Bool>, HashMap<String, Bool>) = (HashMap::new(), HashMap::new());
+    when(p.root != NO) { let root = p.root; declare_in(p, root, &empty_hm, true, &mut taken) };
+    let (order, mut none): (Vec<usize>, HashMap<String, Bool>) = (unit_order(p), HashMap::new());
+    for_n(order.len()) { k => declare_in(p, order[k], &taken, false, &mut none) }
 }
 fn inc_count(m: &mut HashMap<String, usize>, s: &str) { let cur = HashMap::get_or(m, &s, 0); HashMap::insert(m, String::from(s), cur + 1); () }
 fn get_count(m: &HashMap<String, usize>, s: &str) -> usize { HashMap::get_or(m, &s, 0) }
 
-fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, out: &mut Vec<String>) {
+fn declare_in(p: &mut Program, m: usize, taken: &HashMap<String, Bool>, names_only: Bool, out: &mut HashMap<String, Bool>) {
     let path = copy_path(mpath(p, m));
     let (everyone, n_items) = (is_prelude_path(&path) and { path.len() == 1 }, p.modules[m].items.len());
     let (mut ctors, mut methods): (HashMap<String, usize>, HashMap<String, usize>) = (HashMap::new(), HashMap::new());
@@ -193,11 +195,11 @@ fn declare_in(p: &mut Program, m: usize, taken: &Vec<String>, names_only: Bool, 
 
 pub fn is_name_text(s: &str) -> Bool { s.len() > 0 and { let b = int(s.as_bytes()[0]); (b >= 65 and { b <= 90 }) or { b >= 97 and { b <= 122 } } or { b == 95 } } }
 pub fn path_text(t: &Tree, n: usize) -> String { let mut out = String::new(); each_own_tok(t, n) { i => let s = Tree::token_text(t, i); when(s == "::" or { is_name_text(s) }) { out.push_str(s) } }; out }
-fn add_named(p: &mut Program, m: usize, f: usize, n: usize, kind: i64, vis: i64, path: &Vec<String>, taken: &Vec<String>, names_only: Bool, out: &mut Vec<String>) -> usize {
+fn add_named(p: &mut Program, m: usize, f: usize, n: usize, kind: i64, vis: i64, path: &Vec<String>, taken: &HashMap<String, Bool>, names_only: Bool, out: &mut HashMap<String, Bool>) -> usize {
     add_decl(p, m, f, n, String::from(Tree::name_text(ftree(p, f), n)), kind, vis, path, taken, names_only, out)
 }
-fn add_decl(p: &mut Program, m: usize, f: usize, n: usize, name: String, kind: i64, vis: i64, path: &Vec<String>, taken: &Vec<String>, names_only: Bool, out: &mut Vec<String>) -> usize {
-    if(name.len() == 0) { NO } else if(names_only) { Vec::push(out, name); NO } else {
+fn add_decl(p: &mut Program, m: usize, f: usize, n: usize, name: String, kind: i64, vis: i64, path: &Vec<String>, taken: &HashMap<String, Bool>, names_only: Bool, out: &mut HashMap<String, Bool>) -> usize {
+    if(name.len() == 0) { NO } else if(names_only) { HashMap::insert(out, name, true); NO } else {
         let ((s, e), global, index) = (name_span(ftree(p, f), n), mangle(path, name.as_str(), taken), p.decls.len());
         Vec::push(&mut p.decls, new_decl(name, global, kind, m, vis, f, s, e, n)); Vec::push(&mut p.modules[m].own, index); note_ref(p, f, s, e, W_DECL, index, H_DECLARED); index
     }
@@ -254,7 +256,20 @@ fn resolve_bound(p: &Program, m: usize, space: i64, name: &str) -> (usize, usize
             if(b.rank < rank) { rank = b.rank; first = b.decl; other = NO }
             else when(b.rank == rank and { rank <= 1 } and { other == NO } and { p.decls[b.decl].global.as_str() != p.decls[first].global.as_str() }) { other = b.decl }
         }
-    }; (first, other)
+    };
+    when(first == NO and { p.modules[m].has_prelude }) {
+        each_bound_named(p, 0, name) { idx =>
+            let b = bound_at(p, 0, idx);
+            when(first == NO and { b.rank == 0 } and { space_of(p.decls[b.decl].kind) == space }) { first = b.decl }
+        }
+    };
+    when(first == NO and { p.modules[m].has_lib_prelude }) {
+        for_n(p.prelude_bounds.len()) { k =>
+            let pb = &p.prelude_bounds[k];
+            when(first == NO and { pb.0.as_str() == name } and { space_of(p.decls[pb.1].kind) == space }) { first = pb.1 }
+        }
+    };
+    (first, other)
 }
 pub fn lookup_in(p: &Program, m: usize, space: i64, name: &str) -> usize { resolve_bound(p, m, space, name).0 }
 fn push_bound(p: &mut Program, m: usize, name: String, decl: usize, shown: i64, rank: i64) { Vec::push(&mut p.modules[m].scope, Bound { name: name, decl: decl, shown: shown, rank: rank }) }
@@ -276,20 +291,19 @@ pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
     };
     let path = copy_path(mpath(p, m));
     let std = path.len() > 0 and { path[0].as_str() == "std" };
-    when(m != 0 and { not(p.bare and { not(std) }) }) { for_n(p.modules[0].own.len()) { k => let d = p.modules[0].own[k]; push_decl_bound(p, m, d, V_PRIV, 2) } };
-    when(not(is_library_path(&path)) and { not(is_prelude_path(&path)) } and { not(p.bare) }) {
-        when(not(p.prelude_ready)) {
-            p.prelude_ready = true;
-            let (names, root, at0) = (library_prelude(), p.root, no_at(p.modules[m].file));
-            for_n(names.len()) { k =>
-                let (name, lib) = names[k];
-                when(find_idx(p.modules.len()) { u => let mp = mpath(p, u); mp.len() == 2 and { mp[0].as_str() == "std" } and { mp[1].as_str() == lib } }) { q =>
-                    let seen = exported(p, root, q, name, &at0, 0, 0);
-                    for_n(seen.len()) { j => let sj = seen[j]; let (bn, bd) = (clone(bound_name(p, q, sj)), bound_at(p, q, sj).decl); Vec::push(&mut p.prelude_bounds, (bn, bd)) }
-                }
+    p.modules[m].has_prelude = m != 0 and { not(p.bare and { not(std) }) };
+    let has_lp = not(is_library_path(&path)) and { not(is_prelude_path(&path)) } and { not(p.bare) };
+    p.modules[m].has_lib_prelude = has_lp;
+    when(has_lp and { not(p.prelude_ready) }) {
+        p.prelude_ready = true;
+        let (names, root, at0) = (library_prelude(), p.root, no_at(p.modules[m].file));
+        for_n(names.len()) { k =>
+            let (name, lib) = names[k];
+            when(find_idx(p.modules.len()) { u => let mp = mpath(p, u); mp.len() == 2 and { mp[0].as_str() == "std" } and { mp[1].as_str() == lib } }) { q =>
+                let seen = exported(p, root, q, name, &at0, 0, 0);
+                for_n(seen.len()) { j => let sj = seen[j]; let (bn, bd) = (clone(bound_name(p, q, sj)), bound_at(p, q, sj).decl); Vec::push(&mut p.prelude_bounds, (bn, bd)) }
             }
-        };
-        for_n(p.prelude_bounds.len()) { k => let (bn, bd) = { let pb = &p.prelude_bounds[k]; (clone(&pb.0), pb.1) }; push_bound(p, m, bn, bd, V_PRIV, 3) }
+        }
     };
     let mut named: HashMap<String, Vec<usize>> = HashMap::new();
     for_n(p.modules[m].scope.len()) { k => HashMap::push_at(&mut named, clone(bound_name(p, m, k)), k) };
@@ -535,7 +549,13 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                 let (last, ls, le) = (clone(&segs[n - 2].text), segs[n - 2].start, segs[n - 2].end);
                 let owner = if(n == 2) {
                     let pr: &Program = p; let mut o = NO;
-                    each_bound_named(pr, here, last.as_str()) { idx => let d = bound_at(pr, here, idx).decl; when(o == NO and { is_owner_kind(pr.decls[d].kind) }) { o = d } }; o
+                    each_bound_named(pr, here, last.as_str()) { idx => let d = bound_at(pr, here, idx).decl; when(o == NO and { is_owner_kind(pr.decls[d].kind) }) { o = d } };
+                    when(o == NO and { pr.modules[here].has_prelude }) {
+                        each_bound_named(pr, 0, last.as_str()) { idx => let b = bound_at(pr, 0, idx); when(o == NO and { b.rank == 0 } and { is_owner_kind(pr.decls[b.decl].kind) }) { o = b.decl } }
+                    };
+                    when(o == NO and { pr.modules[here].has_lib_prelude }) {
+                        for_n(pr.prelude_bounds.len()) { k => let pb = &pr.prelude_bounds[k]; when(o == NO and { pb.0.as_str() == last.as_str() } and { is_owner_kind(pr.decls[pb.1].kind) }) { o = pb.1 } }
+                    }; o
                 } else {
                     match(module_at(p, here, segs, n - 2, at, true)) {
                         Some(m) =>
@@ -562,23 +582,45 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
 }
 
 pub fn own_value(p: &Program, m: usize, name: &str) -> usize {
-    let own = mown(p, m); match(find_idx(own.len()) { k => let d = own[k]; p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE } }) { Some(k) => own[k], None => NO }
+    if(p.modules[m].state == 2) {
+        let mut found = NO;
+        each_bound_named(p, m, name) { idx => let b = bound_at(p, m, idx); when(found == NO and { b.rank == 0 } and { space_of(p.decls[b.decl].kind) == S_VALUE }) { found = b.decl } };
+        found
+    } else {
+        let own = mown(p, m); match(find_idx(own.len()) { k => let d = own[k]; p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE } }) { Some(k) => own[k], None => NO }
+    }
 }
 fn member_of(p: &Program, m: usize, owner: usize, last: &str, name: &str) -> usize {
-    let (shared, own, mut first, mut mine) = (str_cat((last, "::", name)), mown(p, m), NO, NO);
-    for_n(own.len()) { k =>
-        let d = own[k];
-        when(p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE }) {
-            when(first == NO) { first = d };
-            when(mine == NO and { p.decls[owner].kind == K_TRAIT } and { p.decls[d].global.as_str().ends_with(shared.as_str()) }) { mine = d }
+    let (shared, mut first, mut mine) = (str_cat((last, "::", name)), NO, NO);
+    if(p.modules[m].state == 2) {
+        each_bound_named(p, m, name) { idx =>
+            let b = bound_at(p, m, idx);
+            when(b.rank == 0 and { space_of(p.decls[b.decl].kind) == S_VALUE }) {
+                when(first == NO) { first = b.decl };
+                when(mine == NO and { p.decls[owner].kind == K_TRAIT } and { p.decls[b.decl].global.as_str().ends_with(shared.as_str()) }) { mine = b.decl }
+            }
+        }
+    } else {
+        let own = mown(p, m);
+        for_n(own.len()) { k =>
+            let d = own[k];
+            when(p.decls[d].name.as_str() == name and { space_of(p.decls[d].kind) == S_VALUE }) {
+                when(first == NO) { first = d };
+                when(mine == NO and { p.decls[owner].kind == K_TRAIT } and { p.decls[d].global.as_str().ends_with(shared.as_str()) }) { mine = d }
+            }
         }
     };
     if(mine != NO) { mine } else { first }
 }
 fn trait_name(p: &Program, d: usize) -> String { let t = p.decls[d].owner; if(t == NO) { clone(dglobal(p, d)) } else { clone(dname(p, t)) } }
 fn ctors_by_last(p: &Program, m: usize, name: &str) -> Vec<usize> {
+    let mut out = Vec::new();
     let scope = mscope(p, m);
-    filter_map_n(scope.len()) { k => let d = scope[k].decl; if(p.decls[d].kind == K_CTOR and { p.decls[d].own_name.as_str() == name } and { scope[k].name.as_str() == p.decls[d].name.as_str() }) { Some(d) } else { None } }
+    for_n(scope.len()) { k => let d = scope[k].decl; when(p.decls[d].kind == K_CTOR and { p.decls[d].own_name.as_str() == name } and { scope[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } };
+    when(p.modules[m].has_prelude) {
+        let psc = mscope(p, 0);
+        for_n(psc.len()) { k => let d = psc[k].decl; when(psc[k].rank == 0 and { p.decls[d].kind == K_CTOR } and { p.decls[d].own_name.as_str() == name } and { psc[k].name.as_str() == p.decls[d].name.as_str() }) { Vec::push(&mut out, d) } }
+    }; out
 }
 
 pub fn resolve_named(p: &mut Program, here: usize, space: i64, segs: &Vec<Seg>, at: &At) -> Meaning {

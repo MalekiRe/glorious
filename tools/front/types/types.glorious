@@ -11,7 +11,7 @@ pub use declare::{Cx, TErr};
 use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, read_file, write_file_atomic};
 use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree};
-use crate::front::names::{Program, File, resolve, read_program, read_program_cached, NO};
+use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
 use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN};
 use crate::front::names::model::{ftree};
 use crate::front::types::model::{param, tuple};
@@ -23,92 +23,41 @@ pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     if(im.trait_decl != NONE) { str_cat((&p.decls[im.trait_decl].global, "::", fname, "@", &head)) } else { str_cat((&head, "::", fname)) }
 }
 
-fn parse_synth_seq(items: Vec<(usize, String, String, Vec<u8>)>) -> (Vec<(usize, Tree)>, Vec<(String, Vec<u8>)>) {
-    let mut items = items;
-    let mut out: Vec<(usize, Tree)> = Vec::with_capacity(items.len());
-    let mut saves: Vec<(String, Vec<u8>)> = Vec::new();
-    Vec::reverse(&mut items);
-    while({ items.len() > 0 }) { when(Vec::pop(&mut items)) { (k, txt, ckey, cbin) =>
-        let tr = if(cbin.len() > 0) {
-            match(decode_tree(txt, &cbin, 0i64, 0i64)) {
-                Ok(t) => t,
-                Err(txt2) =>
-                    let t = crate::front::syntax::parse(txt2);
-                    when(not(ckey.is_empty())) {
-                        when(encode_tree(&t, 0i64, 0i64)) { enc => Vec::push(&mut saves, (ckey, enc)) }
-                    };
-                    t
-            }
-        } else {
-            let t = crate::front::syntax::parse(txt);
-            when(not(ckey.is_empty())) {
-                when(encode_tree(&t, 0i64, 0i64)) { enc => Vec::push(&mut saves, (ckey, enc)) }
-            };
-            t
-        };
-        Vec::push(&mut out, (k, tr))
-    } };
-    (out, saves)
-}
-
-fn parse_synth_par(items: Vec<(usize, String, String, Vec<u8>)>) -> (Vec<(usize, Tree)>, Vec<(String, Vec<u8>)>) {
-    let n = items.len();
-    if(n <= 1) { parse_synth_seq(items) }
-    else {
-        let mid = n / 2;
-        let mut l_in = items;
-        let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
-        let ((mut lo_, mut ls), (mut ro_, mut rs)): ((Vec<(usize, Tree)>, Vec<(String, Vec<u8>)>), (Vec<(usize, Tree)>, Vec<(String, Vec<u8>)>)) = ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
-        unsafe { par_join(
-            fn() -> i64 { let r = parse_synth_par(replace(&mut l_in, Vec::new())); lo_ = r.0; ls = r.1; 0 },
-            fn() -> i64 { let r = parse_synth_par(replace(&mut r_in, Vec::new())); ro_ = r.0; rs = r.1; 0 }
-        ) };
-        Vec::append(&mut lo_, ro_);
-        Vec::append(&mut ls, rs);
-        (lo_, ls)
-    }
-}
-
 fn finish_load(mut files: Vec<File>, cache_dir: &str) -> (Program, Vec<(String, Vec<u8>)>) / {FileRead} {
-    let (mut written, mut jobs): (usize, Vec<(usize, String, String, Vec<u8>)>) = (0, Vec::new());
-    for_n(files.len()) { k =>
-        let pth = files[k].path.as_str();
-        let mut txt_opt: Option<String> = None;
-        if(pth == "<the prelude, as the compiler writes it>") {
-            if(written == 1) { txt_opt = Some(whole_numbers()) }
-            else when(written == 2) { txt_opt = Some(fixed_elements()) };
-            written = written + 1
-        } else when(files[k].library) {
-            let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else if(pth.ends_with("std/reflect.glorious")) { reflect_scalars() } else { String::new() };
-            when(extra.len() > 0) { let cur = clone(&files[k].tree.text); txt_opt = Some(str_cat((&cur, &extra))) }
-        };
-        when(txt_opt) { txt =>
-            let (ckey, cbin) = if(cache_dir.is_empty()) { (String::new(), Vec::new()) } else {
-                let (h1, h2) = ast_hash_text(txt.as_str());
-                let key = ast_hex(h1, h2);
-                let cpath = str_cat((cache_dir, "/ast-v1-", key.as_str(), ".bin"));
-                let bytes = match(read_file(cpath)) { Ok(b) => b, Err(_) => Vec::new() };
-                (key, bytes)
-            };
-            Vec::push(&mut jobs, (k, txt, ckey, cbin))
-        }
-    };
     let mut saves: Vec<(String, Vec<u8>)> = Vec::new();
-    when(jobs.len() > 0) {
-        let (mut done, s) = if(jobs.len() >= 2 and { os_available_parallelism() > 1i64 }) { parse_synth_par(jobs) } else { parse_synth_seq(jobs) };
-        saves = s;
-        Vec::reverse(&mut done);
-        while({ done.len() > 0 }) { when(Vec::pop(&mut done)) { (k, tr) => files[k].tree = tr } }
+    for_n(files.len()) { k =>
+        when(files[k].library) {
+            let pth = files[k].path.as_str();
+            let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else if(pth.ends_with("std/reflect.glorious")) { reflect_scalars() } else { String::new() };
+            when(extra.len() > 0) {
+                let txt = str_cat((files[k].tree.text.as_str(), &extra));
+                let (ckey, cbin) = if(cache_dir.is_empty()) { (String::new(), Vec::new()) } else {
+                    let (h1, h2) = ast_hash_text(txt.as_str()); let key = ast_hex(h1, h2);
+                    let bytes = match(read_file(str_cat((cache_dir, "/ast-v1-", key.as_str(), ".bin")))) { Ok(b) => b, Err(_) => Vec::new() };
+                    (key, bytes)
+                };
+                let tr = if(cbin.len() > 0) {
+                    match(decode_tree(txt, &cbin, 0i64, 0i64)) {
+                        Ok(t) => t,
+                        Err(txt2) => let t = crate::front::syntax::parse(txt2); when(not(ckey.is_empty())) { when(encode_tree(&t, 0i64, 0i64)) { enc => Vec::push(&mut saves, (ckey, enc)) } }; t
+                    }
+                } else {
+                    let t = crate::front::syntax::parse(txt);
+                    when(not(ckey.is_empty())) { when(encode_tree(&t, 0i64, 0i64)) { enc => Vec::push(&mut saves, (ckey, enc)) } }; t
+                };
+                files[k].tree = tr
+            }
+        }
     };
     (resolve(files), saves)
 }
 
 pub fn load(path: &str, library: &str) -> Program / {FileRead} {
-    let (prog, _) = finish_load(read_program(path, library), ""); prog
+    let (prog, _) = finish_load(read_program_synth(path, library, whole_numbers(), fixed_elements()), ""); prog
 }
 
 pub fn load_cached(path: &str, library: &str, cache_dir: &str) -> Program / {FileRead, FileWrite} {
-    let files = read_program_cached(path, library, cache_dir);
+    let files = read_program_ext(path, library, cache_dir, Some(whole_numbers()), Some(fixed_elements()));
     let (prog, mut saves) = finish_load(files, cache_dir);
     when(not(cache_dir.is_empty())) {
         Vec::reverse(&mut saves);
