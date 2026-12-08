@@ -1199,7 +1199,12 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
         ("f32_to_i32", 44), ("f32_to_u32", 45), ("f32_bits", 46), ("f32_from_bits", 47),
         ("f16_add", 48), ("f16_sub", 49), ("f16_mul", 50), ("f16_fma", 51),
         ("f16_from_f32", 52), ("f16_to_f32", 53),
-        ("vertex_id", 54), ("instance_id", 55), ("frag_coord_x", 56), ("frag_coord_y", 57), ("cvt_tf32", 58)
+        ("vertex_id", 54), ("instance_id", 55), ("frag_coord_x", 56), ("frag_coord_y", 57), ("cvt_tf32", 58),
+        ("shfl_up_f32", 59), ("shfl_up_u32", 60), ("lanemask_lt", 61),
+        ("popc_u32", 62), ("clz_u32", 63), ("brev_u32", 64), ("bfe_u32", 65), ("prmt_u32", 66), ("f32_rcp", 67),
+        ("bf16_from_f32", 68), ("bf16_to_f32", 69), ("pack_f16x2", 70), ("pack_bf16x2", 71),
+        ("unpack_f16x2_lo", 72), ("unpack_f16x2_hi", 73),
+        ("f16x2_add", 74), ("f16x2_mul", 75), ("f16x2_fma", 76), ("dp4a_s32", 77)
     ];
     if(tbl_find(s, fixed_slice(&pt))) { k => Some(CallTarget::CPrim(Prim::Gpu(k))) } else {
         let mt = [
@@ -1216,7 +1221,13 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
             ("setmaxnreg_dec", 33), ("setmaxnreg_inc", 34), ("tma_load_1d", 35), ("fence_proxy_async", 36),
             ("tcgen05_alloc", 37), ("tcgen05_dealloc", 38), ("tcgen05_mma", 39), ("tcgen05_commit", 40),
             ("set_position", 41), ("set_frag_color", 42), ("set_varying", 43), ("get_varying", 44),
-            ("mma_m16n8k8_tf32", 45)
+            ("mma_m16n8k8_tf32", 45),
+            ("mma_m16n8k16_f16", 52), ("mma_m16n8k16_bf16", 53), ("mma_m16n8k16_f16_f16", 54), ("mma_m16n8k32_s8", 55),
+            ("ldmatrix_x2", 56), ("ldmatrix_x2_trans", 57), ("ldmatrix_x4", 58), ("ldmatrix_x4_trans", 59),
+            ("ld_global_u16", 60), ("st_global_u16", 61), ("ld_shared_u16", 62), ("st_shared_u16", 63),
+            ("ld_global_u32x4", 64), ("st_global_u32x4", 65), ("ld_shared_u32x4", 66), ("st_shared_u32x4", 67),
+            ("atomic_min_u32", 68), ("atomic_max_u32", 69), ("atomic_cas_u32", 70), ("atomic_exch_u32", 71),
+            ("atomic_add_shared_u32", 72), ("atomic_add_shared_f32", 73), ("cp_async_wait_group", 74)
         ];
         tbl_find(s, fixed_slice(&mt)) and { k => Some(CallTarget::CMem(MemOp::Gpu(k))) }
     }

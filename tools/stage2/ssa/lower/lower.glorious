@@ -15,6 +15,9 @@ use crate::stage2::core::{
     GPU_F32_LT, GPU_F32_EQ, GPU_F32_FROM_I32, GPU_F32_FROM_U32, GPU_F32_TO_I32,
     GPU_F32_TO_U32, GPU_F32_BITS, GPU_F32_FROM_BITS,
     GM_LD_GLOBAL_F32X4, GM_LD_SHARED_F32X4, GM_GET_VARYING, GM_MMA_M16N8K8_TF32,
+    GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16, GM_MMA_M16N8K32_S8,
+    GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS,
+    GM_LD_GLOBAL_U32X4, GM_LD_SHARED_U32X4,
     empty, tm_next
 };
 use crate::stage2::native::analysis::{NO, sig_of, clause_at, width_abs, find_ctor_ix, int_arg_at};
@@ -262,33 +265,36 @@ fn atom_f32(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, 
 }
 
 fn gpu_prim_arg_ty(k: usize, i: usize) -> STy {
-    if(k >= 17 and { k <= 19 }) { if(i == 0) { STy::F32 } else { STy::I32 } }
-    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 }) { STy::F32 }
+    if((k >= 17 and { k <= 19 }) or { k == 59 }) { if(i == 0) { STy::F32 } else { STy::I32 } }
+    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 } or { k == 67 } or { k == 68 } or { k == 70 } or { k == 71 }) { STy::F32 }
     else if((k >= 48 and { k <= 51 }) or { k == 53 }) { STy::F16 }
     else { STy::I32 }
 }
 fn gpu_prim_ret_ty(k: usize) -> STy {
     if(k == 16) { STy::I64 }
-    else if((k >= 17 and { k <= 19 }) or { k >= 31 and { k <= 39 } } or { k == 53 } or { k == 56 } or { k == 57 }) { STy::F32 }
+    else if((k >= 17 and { k <= 19 }) or { k >= 31 and { k <= 39 } } or { k == 53 } or { k == 56 } or { k == 57 }
+            or { k == 59 } or { k == 67 } or { k == 69 } or { k == 72 } or { k == 73 }) { STy::F32 }
     else if(k >= 48 and { k <= 52 }) { STy::F16 }
     else { STy::I32 }
 }
 fn gpu_mem_arg_ty(k: usize, i: usize) -> STy {
     if(k >= 6 and { k <= 15 }) {
         if(i <= 1) { STy::I64 } else if(k == 7 or { k == 13 } or { k == 15 }) { STy::F32 } else if(k == 11) { STy::I64 } else { STy::I32 }
-    } else if(k == 17 or { k == 23 }) { if(i == 0) { STy::I32 } else { STy::F32 } }
+    } else if(k == 17 or { k == 23 } or { k == 73 }) { if(i == 0) { STy::I32 } else { STy::F32 } }
     else if(k == 21) { if(i == 0) { STy::I32 } else { STy::I64 } }
     else if(k == 29 or { k == 35 }) { if(i == 1) { STy::I64 } else { STy::I32 } }
     else if(k == 39) { if(i == 1 or { i == 2 }) { STy::I64 } else { STy::I32 } }
     else if(k == 41 or { k == 42 }) { STy::F32 }
     else if(k == 43) { if(i == 0) { STy::I32 } else { STy::F32 } }
-    else if(k == 45) { if(i < 6) { STy::I32 } else { STy::F32 } }
+    else if(k == 45 or { k == 52 } or { k == 53 }) { if(i < 6) { STy::I32 } else { STy::F32 } }
     else if(k >= 46 and { k <= 51 }) { STy::I64 }
+    else if(k == 60 or { k == 61 } or { k == 64 } or { k == 65 } or { k >= 68 and { k <= 71 } }) { if(i <= 1) { STy::I64 } else { STy::I32 } }
     else { STy::I32 }
 }
 fn gpu_mem_ret_ty(k: usize) -> STy {
-    if(k == 6 or { k == 15 } or { k == 16 } or { k == 50 }) { STy::F32 }
-    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 } or { k == 45 }) { STy::I32 }
+    if(k == 6 or { k == 15 } or { k == 16 } or { k == 50 } or { k == 73 }) { STy::F32 }
+    else if(k == 8 or { k == 14 } or { k == 18 } or { k == 24 } or { k == 12 } or { k == 22 } or { k == 44 } or { k == 45 }
+            or { k == 60 } or { k == 62 } or { k >= 68 and { k <= 72 } }) { STy::I32 }
     else if(k == 10 or { k == 20 } or { k == 26 }) { STy::I64 }
     else { STy::Void }
 }
@@ -719,12 +725,21 @@ fn lower_mem(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, op: MemOp, 
             let av = map_n(args.len) { i => atom_scalar(f, bb, env, p.atoms[args.start + i], gpu_mem_arg_ty(k, i), false) };
             let sp = sfn_push_args(f, &av);
             let rty = gpu_mem_ret_ty(k);
-            if(k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 } or { k == GM_GET_VARYING } or { k == GM_MMA_M16N8K8_TF32 }) {
+            let is_f4 = k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_SHARED_F32X4 } or { k == GM_GET_VARYING }
+                or { k == GM_MMA_M16N8K8_TF32 } or { k == GM_MMA_M16N8K16_F16 } or { k == GM_MMA_M16N8K16_BF16 };
+            let is_u4 = k == GM_LD_GLOBAL_U32X4 or { k == GM_LD_SHARED_U32X4 } or { k == GM_LDMATRIX_X4 }
+                or { k == GM_LDMATRIX_X4_TRANS } or { k == GM_MMA_M16N8K32_S8 };
+            let is_u2 = k == GM_LDMATRIX_X2 or { k == GM_LDMATRIX_X2_TRANS } or { k == GM_MMA_M16N8K16_F16_F16 };
+            if(is_f4 or { is_u4 } or { is_u2 }) {
+                let n = if(is_u2) { 2 } else { 4 };
                 let h = sfn_emit(f, bb, STy::I32, SOp::GpuMem(k, sp));
                 ValRep::Flat(
-                    map_n(4) { lane => lane * 4 },
-                    map_n(4) { lane => coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::GpuMemOut(h, lane)), STy::I32, false) },
-                    Vec::filled(4, STy::I32)
+                    map_n(n) { lane => lane * 4 },
+                    map_n(n) { lane =>
+                        if(is_f4) { coerce(f, bb, sfn_emit(f, bb, STy::F32, SOp::GpuMemOut(h, lane)), STy::I32, false) }
+                        else { sfn_emit(f, bb, STy::I32, SOp::GpuMemOut(h, lane)) }
+                    },
+                    Vec::filled(n, STy::I32)
                 )
             } else if(rty is STy::Void) { let _ = sfn_emit_void(f, bb, SOp::GpuMem(k, sp)); ValRep::Void }
             else {

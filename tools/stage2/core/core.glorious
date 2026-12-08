@@ -57,6 +57,14 @@ pub const GPU_F16_FROM_F32: usize = 52; pub const GPU_F16_TO_F32: usize = 53;
 pub const GPU_VERTEX_ID: usize = 54; pub const GPU_INSTANCE_ID: usize = 55;
 pub const GPU_FRAG_COORD_X: usize = 56; pub const GPU_FRAG_COORD_Y: usize = 57;
 pub const GPU_CVT_TF32: usize = 58;
+pub const GPU_SHFL_UP_F32: usize = 59; pub const GPU_SHFL_UP_U32: usize = 60; pub const GPU_LANEMASK_LT: usize = 61;
+pub const GPU_POPC_U32: usize = 62; pub const GPU_CLZ_U32: usize = 63; pub const GPU_BREV_U32: usize = 64;
+pub const GPU_BFE_U32: usize = 65; pub const GPU_PRMT_U32: usize = 66; pub const GPU_F32_RCP: usize = 67;
+pub const GPU_BF16_FROM_F32: usize = 68; pub const GPU_BF16_TO_F32: usize = 69;
+pub const GPU_PACK_F16X2: usize = 70; pub const GPU_PACK_BF16X2: usize = 71;
+pub const GPU_UNPACK_F16X2_LO: usize = 72; pub const GPU_UNPACK_F16X2_HI: usize = 73;
+pub const GPU_F16X2_ADD: usize = 74; pub const GPU_F16X2_MUL: usize = 75; pub const GPU_F16X2_FMA: usize = 76;
+pub const GPU_DP4A_S32: usize = 77;
 
 // Neutral fast-math float opcodes (`Prim::FastFloat`): LLVM `fast` flags on CPU, PTX `.ftz`/`.approx` on GPU.
 pub const FF_F32_ADD: usize = 0; pub const FF_F32_SUB: usize = 1; pub const FF_F32_MUL: usize = 2;
@@ -92,6 +100,18 @@ pub const GM_MMA_M16N8K8_TF32: usize = 45;
 pub const GM_SIMD_F32X4_ADD: usize = 46; pub const GM_SIMD_F32X4_SUB: usize = 47;
 pub const GM_SIMD_F32X4_MUL: usize = 48; pub const GM_SIMD_F32X4_FMA: usize = 49;
 pub const GM_SIMD_F32X4_DOT: usize = 50; pub const GM_SIMD_F32X8_FMA: usize = 51;
+pub const GM_MMA_M16N8K16_F16: usize = 52; pub const GM_MMA_M16N8K16_BF16: usize = 53;
+pub const GM_MMA_M16N8K16_F16_F16: usize = 54; pub const GM_MMA_M16N8K32_S8: usize = 55;
+pub const GM_LDMATRIX_X2: usize = 56; pub const GM_LDMATRIX_X2_TRANS: usize = 57;
+pub const GM_LDMATRIX_X4: usize = 58; pub const GM_LDMATRIX_X4_TRANS: usize = 59;
+pub const GM_LD_GLOBAL_U16: usize = 60; pub const GM_ST_GLOBAL_U16: usize = 61;
+pub const GM_LD_SHARED_U16: usize = 62; pub const GM_ST_SHARED_U16: usize = 63;
+pub const GM_LD_GLOBAL_U32X4: usize = 64; pub const GM_ST_GLOBAL_U32X4: usize = 65;
+pub const GM_LD_SHARED_U32X4: usize = 66; pub const GM_ST_SHARED_U32X4: usize = 67;
+pub const GM_ATOMIC_MIN_U32: usize = 68; pub const GM_ATOMIC_MAX_U32: usize = 69;
+pub const GM_ATOMIC_CAS_U32: usize = 70; pub const GM_ATOMIC_EXCH_U32: usize = 71;
+pub const GM_ATOMIC_ADD_SHARED_U32: usize = 72; pub const GM_ATOMIC_ADD_SHARED_F32: usize = 73;
+pub const GM_CP_ASYNC_WAIT_GROUP: usize = 74;
 
 // `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;

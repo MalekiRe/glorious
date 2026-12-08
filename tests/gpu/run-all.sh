@@ -34,6 +34,10 @@ if [ -e /usr/lib/libcuda.so.1 ] || [ -e /usr/lib64/libcuda.so.1 ]; then
     timeout 15 "$TMP/rich_gpu_simd"
     GLORIOUS_BACKEND=x86 "$GLORIOUS" native tests/gpu/rich_gpu_and_simd.glorious -o "$TMP/rich_gpu_simd_x86"
     timeout 15 "$TMP/rich_gpu_simd_x86"
+    XDG_CACHE_HOME="$TMP/cache" "$GLORIOUS" native tests/gpu/tensor_llm_3dgs.glorious -o "$TMP/tensor_llm_3dgs"
+    timeout 15 "$TMP/tensor_llm_3dgs"
+    GLORIOUS_BACKEND=x86 "$GLORIOUS" native tests/gpu/tensor_llm_3dgs.glorious -o "$TMP/tensor_llm_3dgs_x86"
+    timeout 15 "$TMP/tensor_llm_3dgs_x86"
 fi
 
 echo "=== 2. Direct Binary SPIR-V 1.5 Backend (Compute + Graphics) ==="

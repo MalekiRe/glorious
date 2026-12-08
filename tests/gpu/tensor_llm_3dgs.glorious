@@ -1,0 +1,427 @@
+// Live RTX 3080 Verification of Pure-Glorious PTX Tensor Core, LLM & 3D Gaussian Splatting Primitives:
+//   1. FP16 Tensor Core GEMM (`mma.m16n8k16.{f32,f16}`, `ldmatrix.{x4,x2.trans}`, `cp.async` + `wait_group`, `pack/unpack_f16x2`)
+//   2. BF16 Tensor Core GEMM (`mma.m16n8k16.bf16`, `pack_bf16x2`, `bf16_from_f32`/`bf16_to_f32`)
+//   3. INT8 Tensor Core GEMM (`mma.m16n8k32.s8`, `ldmatrix.x2`) + `dp4a.s32.s32`
+//   4. 3DGS / LLM Warp Scan, 1-Cycle Stream Compaction, Bit Ops, Packed f16x2, u16/u32x4 Mem & Atomics
+
+use std::vec::{Vec};
+use std::host::{run_host, println, eprintln, exit};
+use std::gpu::{
+    gpu_tid_x, gpu_lane_id, gpu_lanemask_lt, gpu_embedded_ptx, gpu_syncthreads,
+    gpu_shfl_up_f32, gpu_vote_ballot,
+    gpu_popc_u32, gpu_clz_u32, gpu_brev_u32, gpu_bfe_u32, gpu_prmt_u32, gpu_dp4a_s32,
+    gpu_f32_rcp, gpu_f32_from_u32,
+    gpu_bf16_from_f32, gpu_bf16_to_f32,
+    gpu_pack_f16x2, gpu_pack_bf16x2, gpu_unpack_f16x2_lo, gpu_unpack_f16x2_hi,
+    gpu_f16x2_add, gpu_f16x2_mul, gpu_f16x2_fma,
+    gpu_mma_m16n8k16_f16, gpu_mma_m16n8k16_bf16, gpu_mma_m16n8k16_f16_f16, gpu_mma_m16n8k32_s8,
+    gpu_ldmatrix_x2, gpu_ldmatrix_x2_trans, gpu_ldmatrix_x4, gpu_ldmatrix_x4_trans,
+    gpu_ld_global_f32, gpu_st_global_f32, gpu_ld_global_u32, gpu_st_global_u32,
+    gpu_ld_global_u16, gpu_st_global_u16, gpu_ld_global_u32x4, gpu_st_global_u32x4,
+    gpu_ld_shared_u16, gpu_st_shared_u16, gpu_ld_shared_u32, gpu_st_shared_u32,
+    gpu_ld_shared_f32, gpu_st_shared_f32, gpu_ld_shared_u32x4, gpu_st_shared_u32x4,
+    gpu_atomic_min_u32, gpu_atomic_max_u32, gpu_atomic_cas_u32, gpu_atomic_exch_u32,
+    gpu_atomic_add_shared_u32, gpu_atomic_add_shared_f32,
+    gpu_cp_async_16, gpu_cp_async_commit, gpu_cp_async_wait_group,
+    warp_reduce_max_f32, warp_scan_inc_u32, warp_scan_exc_u32
+};
+use std::cuda::{CudaCtx, DeviceBuf};
+
+// 1. FP16 Tensor Core 16x8x16 GEMM (both FP32-acc and FP16-acc!) using cp.async + wait_group + ldmatrix.
+#[gpu_kernel]
+#[smem(2048)]
+pub fn mma_f16_tile(a_f32: u64, b_f32: u64, out_f32acc: u64, out_f16acc: u64) {
+    let lane = gpu_lane_id();
+    // Pack A (16x16 f32 -> 16x8 u32 f16x2, 512 B) into smem[0..512] via global staging + cp.async.
+    // First stage packed A (512 B) and B (256 B) directly in smem[1024..1792], then copy via u32x4 + test cp.async.
+    let mut k = 0u32;
+    while({ k < 4u32 }) {
+        let p = lane + k * 32u32; // 0..127 (each covers 2 f32 -> 1 f16x2 = 4 B)
+        let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
+        let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
+        gpu_st_shared_u32(p * 4u32, gpu_pack_f16x2(lo, hi));
+        k = k + 1u32
+    };
+    let mut kb = 0u32;
+    while({ kb < 2u32 }) {
+        let p = lane + kb * 32u32; // 0..63 (each covers 2 f32 -> 1 f16x2 = 4 B)
+        let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
+        let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
+        gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_f16x2(lo, hi));
+        kb = kb + 1u32
+    };
+    // Also exercise cp.async.cg + cp.async.wait_group(0) into scratch smem[1024..1536].
+    gpu_cp_async_16(1024u32 + lane * 16u32, a_f32 + (lane * 16u32) as u64);
+    gpu_cp_async_commit();
+    gpu_cp_async_wait_group(0u32);
+    gpu_syncthreads();
+
+    // Load A (16x16 f16 row-major) with ldmatrix.x4 and B (16x8 f16 row-major) with ldmatrix.x2.trans.
+    let a_row = int_and(lane, 15u32);
+    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+    let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
+
+    // FP32 accumulate: D = A * B + 0
+    let (d0, d1, d2, d3) = gpu_mma_m16n8k16_f16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    // FP16 accumulate (2x throughput on Ampere): H = A * B + 0
+    let (h0, h1) = gpu_mma_m16n8k16_f16_f16(a0, a1, a2, a3, b0, b1, 0u32, 0u32);
+
+    let g = int_shr(lane, 2u32);
+    let c = int_and(lane, 3u32) * 2u32;
+    gpu_st_global_f32(out_f32acc, (g * 8u32 + c) as u64, d0);
+    gpu_st_global_f32(out_f32acc, (g * 8u32 + c + 1u32) as u64, d1);
+    gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c) as u64, d2);
+    gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3);
+
+    gpu_st_global_f32(out_f16acc, (g * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h0));
+    gpu_st_global_f32(out_f16acc, (g * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h0));
+    gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h1));
+    gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h1))
+}
+
+// 2. BF16 Tensor Core 16x8x16 GEMM (`pack_bf16x2` + `ldmatrix` + `mma.m16n8k16.bf16`).
+#[gpu_kernel]
+#[smem(1024)]
+pub fn mma_bf16_tile(a_f32: u64, b_f32: u64, out_f32: u64) {
+    let lane = gpu_lane_id();
+    let mut k = 0u32;
+    while({ k < 4u32 }) {
+        let p = lane + k * 32u32;
+        let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
+        let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
+        gpu_st_shared_u32(p * 4u32, gpu_pack_bf16x2(lo, hi));
+        k = k + 1u32
+    };
+    let mut kb = 0u32;
+    while({ kb < 2u32 }) {
+        let p = lane + kb * 32u32;
+        let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
+        let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
+        gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_bf16x2(lo, hi));
+        kb = kb + 1u32
+    };
+    gpu_syncthreads();
+
+    let a_row = int_and(lane, 15u32);
+    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+    let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
+    let (d0, d1, d2, d3) = gpu_mma_m16n8k16_bf16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+
+    let g = int_shr(lane, 2u32);
+    let c = int_and(lane, 3u32) * 2u32;
+    gpu_st_global_f32(out_f32, (g * 8u32 + c) as u64, d0);
+    gpu_st_global_f32(out_f32, (g * 8u32 + c + 1u32) as u64, d1);
+    gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c) as u64, d2);
+    gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3)
+}
+
+// 3. INT8 Tensor Core 16x8x32 GEMM (`mma.m16n8k32.s8` + `ldmatrix.x4` + `ldmatrix.x2`).
+//    a_packed: 16x32 int8 row-major (128 u32 = 512 B)
+//    b_col_packed: 8x32 int8 col-major (64 u32 = 256 B; col n at row n)
+#[gpu_kernel]
+#[smem(1024)]
+pub fn mma_s8_tile(a_packed: u64, b_col_packed: u64, out_i32: u64) {
+    let lane = gpu_lane_id();
+    // Load 512 B of A via u32x4 (32 threads * 16 B = 512 B in a single vector load!).
+    let (x0, x1, x2, x3) = gpu_ld_global_u32x4(a_packed, lane as u64);
+    gpu_st_shared_u32x4(lane * 16u32, x0, x1, x2, x3);
+    when(lane < 16u32) {
+        let (y0, y1, y2, y3) = gpu_ld_global_u32x4(b_col_packed, lane as u64);
+        gpu_st_shared_u32x4(512u32 + lane * 16u32, y0, y1, y2, y3)
+    };
+    gpu_syncthreads();
+
+    let a_row = int_and(lane, 15u32);
+    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+    let b_col = int_and(lane, 7u32);
+    let b_k_b = int_and(int_shr(lane, 3u32), 1u32) * 16u32;
+    let (b0, b1) = gpu_ldmatrix_x2(512u32 + b_col * 32u32 + b_k_b);
+    let (d0, d1, d2, d3) = gpu_mma_m16n8k32_s8(a0, a1, a2, a3, b0, b1, 0i32, 0i32, 0i32, 0i32);
+
+    let g = int_shr(lane, 2u32);
+    let c = int_and(lane, 3u32) * 2u32;
+    gpu_st_global_u32(out_i32, (g * 8u32 + c) as u64, d0 as u32);
+    gpu_st_global_u32(out_i32, (g * 8u32 + c + 1u32) as u64, d1 as u32);
+    gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c) as u64, d2 as u32);
+    gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3 as u32)
+}
+
+// 4. 3DGS & LLM Warp Primitives, Bit-Ops, Packed f16x2, dp4a, u16/u32x4, ldmatrix.x4.trans, Atomics.
+#[gpu_kernel]
+#[smem(1024)]
+pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
+    let lane = gpu_lane_id();
+
+    // Warp prefix sum (inclusive & exclusive) using shfl_up_u32.
+    let inc = warp_scan_inc_u32(lane + 1u32);
+    let exc = warp_scan_exc_u32(lane + 1u32);
+    gpu_st_global_u32(u32_out, lane as u64, inc);
+    gpu_st_global_u32(u32_out, (32u32 + lane) as u64, exc);
+
+    // 1-cycle 3DGS stream compaction: keep even lanes (lane & 1 == 0).
+    let keep = if(int_and(lane, 1u32) == 0u32) { 1u32 } else { 0u32 };
+    let mask = gpu_vote_ballot(keep);
+    let dst_idx = gpu_popc_u32(int_and(mask, gpu_lanemask_lt()));
+    when(keep != 0u32) { gpu_st_global_u32(u32_out, (64u32 + dst_idx) as u64, lane) };
+
+    // Warp max f32 (online softmax) + shfl_up_f32.
+    let vf = gpu_f32_from_u32(lane);
+    let wmax = warp_reduce_max_f32(vf);
+    let upf = gpu_shfl_up_f32(vf, 2u32);
+    gpu_st_global_f32(f32_out, lane as u64, upf);
+    when(lane == 0u32) { gpu_st_global_f32(f32_out, 32u64, wmax) };
+
+    // u16 global & shared round-trip + bf16_from_f32 / bf16_to_f32.
+    let bf = gpu_bf16_from_f32(gpu_f32_from_u32(lane + 1u32) + 0.5f32);
+    gpu_st_shared_u16(lane * 2u32, bf);
+    gpu_syncthreads();
+    let bf_s = gpu_ld_shared_u16(lane * 2u32);
+    gpu_st_global_u16(u16_buf, lane as u64, bf_s);
+    let bf_g = gpu_ld_global_u16(u16_buf, lane as u64);
+    gpu_st_global_f32(f32_out, (33u32 + lane) as u64, gpu_bf16_to_f32(bf_g));
+
+    // Shared memory atomics (u32 + f32) + global atomics (min/max/cas/exch).
+    when(lane == 0u32) {
+        gpu_st_shared_u32(256u32, 0u32);
+        gpu_st_shared_f32(260u32, 0.0f32)
+    };
+    gpu_syncthreads();
+    let _ = gpu_atomic_add_shared_u32(256u32, lane + 1u32);
+    let _ = gpu_atomic_add_shared_f32(260u32, 0.5f32);
+    let _ = gpu_atomic_min_u32(atom_buf, 0u64, lane + 10u32);
+    let _ = gpu_atomic_max_u32(atom_buf, 1u64, lane + 10u32);
+    gpu_syncthreads();
+
+    // Shared u32x4 + ldmatrix.x4.trans smoke check (fill smem[512..1024] with 0x00010001).
+    gpu_st_shared_u32x4(512u32 + lane * 16u32, 0x00010001u32, 0x00010001u32, 0x00010001u32, 0x00010001u32);
+    gpu_syncthreads();
+    let (s0, s1, s2, s3) = gpu_ld_shared_u32x4(512u32 + lane * 16u32);
+    let (t0, _, _, _) = gpu_ldmatrix_x4_trans(512u32 + int_and(lane, 15u32) * 32u32 + int_and(int_shr(lane, 4u32), 1u32) * 16u32);
+
+    when(lane == 0u32) {
+        // Scalar checks: clz, brev, bfe, prmt, dp4a, f16x2 add/mul/fma, f32_rcp, cas, exch.
+        gpu_st_global_u32(u32_out, 80u64, gpu_clz_u32(0x00080000u32)); // 12
+        gpu_st_global_u32(u32_out, 81u64, gpu_brev_u32(0x80000001u32)); // 0x80000001
+        gpu_st_global_u32(u32_out, 82u64, gpu_bfe_u32(0x12345678u32, 8u32, 8u32)); // 0x56
+        gpu_st_global_u32(u32_out, 83u64, gpu_prmt_u32(0x44332211u32, 0x88776655u32, 0x00007520u32)); // 0x88663311
+        // dp4a: [1, -2, 3, -4] . [5, 6, 7, 8] + 100 = (5 - 12 + 21 - 32) + 100 = 82
+        let va = 0xFC03FE01u32; // bytes: 1, -2(0xfe), 3, -4(0xfc)
+        let vb = 0x08070605u32; // bytes: 5, 6, 7, 8
+        gpu_st_global_u32(u32_out, 84u64, gpu_dp4a_s32(va, vb, 100i32) as u32);
+        gpu_st_global_u32(u32_out, 85u64, gpu_ld_shared_u32(256u32)); // 528
+        gpu_st_global_f32(f32_out, 65u64, gpu_ld_shared_f32(260u32)); // 16.0
+        gpu_st_global_f32(f32_out, 66u64, gpu_f32_rcp(4.0f32)); // 0.25
+
+        // f16x2 add/mul/fma: (2, 3) * (4, 5) + (1, 2) = (9, 17); add (2,3)+(4,5) = (6,8)
+        let p0 = gpu_pack_f16x2(2.0f32, 3.0f32);
+        let p1 = gpu_pack_f16x2(4.0f32, 5.0f32);
+        let p2 = gpu_pack_f16x2(1.0f32, 2.0f32);
+        let padd = gpu_f16x2_add(p0, p1);
+        let pmul = gpu_f16x2_mul(p0, p1);
+        let pfma = gpu_f16x2_fma(p0, p1, p2);
+        gpu_st_global_f32(f32_out, 67u64, gpu_unpack_f16x2_lo(padd)); // 6.0
+        gpu_st_global_f32(f32_out, 68u64, gpu_unpack_f16x2_hi(pmul)); // 15.0
+        gpu_st_global_f32(f32_out, 69u64, gpu_unpack_f16x2_lo(pfma)); // 9.0
+        gpu_st_global_f32(f32_out, 70u64, gpu_unpack_f16x2_hi(pfma)); // 17.0
+
+        // CAS (slot 2 starts at 77 -> swap to 99) and EXCH (slot 3 starts at 123 -> swap to 456).
+        let old_cas = gpu_atomic_cas_u32(atom_buf, 2u64, 77u32, 99u32);
+        let old_exch = gpu_atomic_exch_u32(atom_buf, 3u64, 456u32);
+        gpu_st_global_u32(u32_out, 86u64, old_cas);
+        gpu_st_global_u32(u32_out, 87u64, old_exch);
+        gpu_st_global_u32(u32_out, 88u64, s0 + s1 + s2 + s3);
+        gpu_st_global_u32(u32_out, 89u64, t0)
+    }
+}
+
+fn close(a: f32, b: f32, tol: f32) -> Bool {
+    let d = a - b;
+    let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
+    ad <= tol
+}
+
+fn check_rc<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
+    match(r) {
+        Ok(v) => v,
+        Err(rc) => eprintln(str_cat(("CUDA ERROR in ", tag, ": ", rc as i64)).as_str()); exit(1i32)
+    }
+}
+
+fn fail_msg(msg: String) -> ! / {std::host::Console, std::host::Process} {
+    eprintln(msg.as_str()); exit(2i32)
+}
+
+fn main() {
+    run_host({
+        let ptx = gpu_embedded_ptx();
+        // Verify key PTX instructions were emitted.
+        for_n(11) { i =>
+            let tok = if(i == 0) { "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" }
+                else if(i == 1) { "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32" }
+                else if(i == 2) { "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16" }
+                else if(i == 3) { "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32" }
+                else if(i == 4) { "ldmatrix.sync.aligned.m8n8.x4.shared.b16" }
+                else if(i == 5) { "ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16" }
+                else if(i == 6) { "cp.async.wait_group 0;" }
+                else if(i == 7) { "dp4a.s32.s32" }
+                else if(i == 8) { "fma.rn.f16x2" }
+                else if(i == 9) { "shfl.sync.up.b32" }
+                else { "atom.global.cas.b32" };
+            when(not(ptx.contains(tok))) { fail_msg(str_cat(("MISSING PTX token: ", tok))) }
+        };
+
+        let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
+        let m = match(ctx.load_embedded()) {
+            Ok(md) => md,
+            Err((rc, log)) => eprintln(str_cat(("PTX JIT FAILED (rc=", rc as i64, "):\n", log.as_str())).as_str()); exit(3i32)
+        };
+
+        // ---- Test 1 & 2: FP16 (f32-acc & f16-acc) + BF16 Tensor Core 16x8x16 GEMM ----
+        let ha = map_n(16 * 16) { idx =>
+            let r = idx / 16; let c = idx % 16;
+            (((r * 3 + c * 5) % 9) as f32) * 0.5f32 - 2.0f32
+        };
+        let hb = map_n(16 * 8) { idx =>
+            let r = idx / 8; let c = idx % 8;
+            (((r * 7 + c * 2) % 7) as f32) * 0.5f32 - 1.5f32
+        };
+        let mut href = Vec::filled(16 * 8, 0.0f32);
+        for_n(16) { r => for_n(8) { c =>
+            let mut s = 0.0f32;
+            for_n(16) { k => s = s + ha[r * 16 + k] * hb[k * 8 + c] };
+            href[r * 8 + c] = s
+        } };
+
+        let da = check_rc("da", DeviceBuf::alloc(16 * 16 * 4));
+        let db = check_rc("db", DeviceBuf::alloc(16 * 8 * 4));
+        let dc1 = check_rc("dc1", DeviceBuf::alloc(16 * 8 * 4));
+        let dc2 = check_rc("dc2", DeviceBuf::alloc(16 * 8 * 4));
+        let dcb = check_rc("dcb", DeviceBuf::alloc(16 * 8 * 4));
+        let _ = check_rc("up a", da.upload_f32(&ha));
+        let _ = check_rc("up b", db.upload_f32(&hb));
+
+        let kf16 = check_rc("mma_f16_tile", m.get_func("mma_f16_tile"));
+        let mut pf16 = Vec::from_array([da.dptr, db.dptr, dc1.dptr, dc2.dptr]);
+        let _ = check_rc("launch f16", kf16.launch_1d(1u32, 32u32, 0u32, &mut pf16));
+        let kbf16 = check_rc("mma_bf16_tile", m.get_func("mma_bf16_tile"));
+        let mut pbf16 = Vec::from_array([da.dptr, db.dptr, dcb.dptr]);
+        let _ = check_rc("launch bf16", kbf16.launch_1d(1u32, 32u32, 0u32, &mut pbf16));
+        let _ = check_rc("sync mma", ctx.sync());
+
+        let mut hc1 = Vec::filled(128, 0.0f32);
+        let mut hc2 = Vec::filled(128, 0.0f32);
+        let mut hcb = Vec::filled(128, 0.0f32);
+        let _ = check_rc("dl c1", dc1.download_f32(&mut hc1));
+        let _ = check_rc("dl c2", dc2.download_f32(&mut hc2));
+        let _ = check_rc("dl cb", dcb.download_f32(&mut hcb));
+        for_n(128) { i =>
+            when(not(close(hc1[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL FP16(f32-acc) MMA at ", i))) };
+            when(not(close(hc2[i], href[i], 0.05f32))) { fail_msg(str_cat(("FAIL FP16(f16-acc) MMA at ", i))) };
+            when(not(close(hcb[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL BF16 MMA at ", i))) }
+        };
+        let _ = da.free(); let _ = db.free(); let _ = dc1.free(); let _ = dc2.free(); let _ = dcb.free();
+        println("PASS [Tensor-1]: FP16 (f32-acc & f16-acc) + BF16 mma.m16n8k16 + ldmatrix + cp.async.wait_group (128/128 exact!)");
+
+        // ---- Test 3: INT8 Tensor Core mma.m16n8k32.s8 ----
+        // A[r, k] = ((r * 3 + k) % 11) - 5; B[k, c] = ((k * 5 + c * 2) % 9) - 4
+        let mut ha8 = Vec::filled(16 * 8, 0u32);
+        for_n(16) { r => for_n(8) { w =>
+            let mut pk = 0u32;
+            for_n(4) { b =>
+                let k = w * 4 + b;
+                let v = (((r * 3 + k) % 11) as i32) - 5i32;
+                pk = int_or(pk, int_shl(int_and(v, 255i32) as u32, (b * 8) as u32))
+            };
+            ha8[r * 8 + w] = pk
+        } };
+        let mut hb8 = Vec::filled(8 * 8, 0u32); // col-major: col c, word w (k = w*4..w*4+3)
+        for_n(8) { c => for_n(8) { w =>
+            let mut pk = 0u32;
+            for_n(4) { b =>
+                let k = w * 4 + b;
+                let v = (((k * 5 + c * 2) % 9) as i32) - 4i32;
+                pk = int_or(pk, int_shl(int_and(v, 255i32) as u32, (b * 8) as u32))
+            };
+            hb8[c * 8 + w] = pk
+        } };
+        let da8 = check_rc("da8", DeviceBuf::alloc(128 * 4));
+        let db8 = check_rc("db8", DeviceBuf::alloc(64 * 4));
+        let dc8 = check_rc("dc8", DeviceBuf::alloc(128 * 4));
+        let _ = check_rc("up a8", da8.upload_u32(&ha8));
+        let _ = check_rc("up b8", db8.upload_u32(&hb8));
+        let ks8 = check_rc("mma_s8_tile", m.get_func("mma_s8_tile"));
+        let mut ps8 = Vec::from_array([da8.dptr, db8.dptr, dc8.dptr]);
+        let _ = check_rc("launch s8", ks8.launch_1d(1u32, 32u32, 0u32, &mut ps8));
+        let _ = check_rc("sync s8", ctx.sync());
+        let mut hc8 = Vec::filled(128, 0i32);
+        let _ = check_rc("dl c8", dc8.download_i32(&mut hc8));
+        for_n(16) { r => for_n(8) { c =>
+            let mut s = 0i32;
+            for_n(32) { k =>
+                let av = (((r * 3 + k) % 11) as i32) - 5i32;
+                let bv = (((k * 5 + c * 2) % 9) as i32) - 4i32;
+                s = s + av * bv
+            };
+            when(hc8[r * 8 + c] != s) { fail_msg(str_cat(("FAIL INT8 MMA at ", r, ",", c, ": got ", hc8[r * 8 + c] as i64, " exp ", s as i64))) }
+        } };
+        let _ = da8.free(); let _ = db8.free(); let _ = dc8.free();
+        println("PASS [Tensor-2]: INT8 mma.m16n8k32.s8 + u32x4 global/shared + ldmatrix.{x4,x2} (128/128 bit-exact!)");
+
+        // ---- Test 4: 3DGS / LLM Warp Scan, Stream Compaction, Bit Ops, f16x2, dp4a, u16, Atomics ----
+        let du32 = check_rc("du32", DeviceBuf::alloc(96 * 4));
+        let df32 = check_rc("df32", DeviceBuf::alloc(96 * 4));
+        let du16 = check_rc("du16", DeviceBuf::alloc(64));
+        let dat = check_rc("dat", DeviceBuf::alloc(16));
+        let hat_init = Vec::from_array([9999u32, 0u32, 77u32, 123u32]);
+        let _ = check_rc("up at", dat.upload_u32(&hat_init));
+        let kp = check_rc("prims_3dgs_llm", m.get_func("prims_3dgs_llm"));
+        let mut pp = Vec::from_array([du32.dptr, df32.dptr, du16.dptr, dat.dptr]);
+        let _ = check_rc("launch prims", kp.launch_1d(1u32, 32u32, 0u32, &mut pp));
+        let _ = check_rc("sync prims", ctx.sync());
+
+        let mut hu32 = Vec::filled(96, 0u32);
+        let mut hf32 = Vec::filled(96, 0.0f32);
+        let mut hat = Vec::filled(4, 0u32);
+        let _ = check_rc("dl u32", du32.download_u32(&mut hu32));
+        let _ = check_rc("dl f32", df32.download_f32(&mut hf32));
+        let _ = check_rc("dl at", dat.download_u32(&mut hat));
+
+        // Verify warp prefix sum & stream compaction.
+        for_n(32) { i =>
+            let exp_inc = ((i + 1) * (i + 2) / 2) as u32;
+            let exp_exc = (i * (i + 1) / 2) as u32;
+            when(hu32[i] != exp_inc) { fail_msg(str_cat(("FAIL warp_scan_inc at ", i))) };
+            when(hu32[32 + i] != exp_exc) { fail_msg(str_cat(("FAIL warp_scan_exc at ", i))) };
+            let exp_up = if(i < 2) { i as f32 } else { (i - 2) as f32 };
+            when(not(close(hf32[i], exp_up, 0.001f32))) { fail_msg(str_cat(("FAIL shfl_up_f32 at ", i))) };
+            let exp_bf = (i + 1) as f32 + 0.5f32;
+            when(not(close(hf32[33 + i], exp_bf, 0.001f32))) { fail_msg(str_cat(("FAIL bf16/u16 roundtrip at ", i))) }
+        };
+        for_n(16) { i =>
+            when(hu32[64 + i] != (i * 2) as u32) { fail_msg(str_cat(("FAIL 3DGS stream compaction at ", i))) }
+        };
+        when(not(close(hf32[32], 31.0f32, 0.001f32))) { fail_msg(String::from("FAIL warp_reduce_max_f32")) };
+        when(hu32[80] != 12u32 or { hu32[81] != 0x80000001u32 } or { hu32[82] != 0x56u32 } or { hu32[83] != 0x88663311u32 }) {
+            fail_msg(String::from("FAIL bit ops clz/brev/bfe/prmt"))
+        };
+        when(hu32[84] != 82u32) { fail_msg(str_cat(("FAIL dp4a_s32: got ", hu32[84] as i64))) };
+        when(hu32[85] != 528u32 or { not(close(hf32[65], 16.0f32, 0.001f32)) }) { fail_msg(String::from("FAIL shared atomics")) };
+        when(not(close(hf32[66], 0.25f32, 0.001f32))) { fail_msg(String::from("FAIL f32_rcp")) };
+        when(not(close(hf32[67], 6.0f32, 0.001f32)) or { not(close(hf32[68], 15.0f32, 0.001f32)) }
+             or { not(close(hf32[69], 9.0f32, 0.001f32)) } or { not(close(hf32[70], 17.0f32, 0.001f32)) }) {
+            fail_msg(String::from("FAIL f16x2 add/mul/fma"))
+        };
+        when(hat[0] != 10u32 or { hat[1] != 41u32 } or { hat[2] != 99u32 } or { hat[3] != 456u32 }
+             or { hu32[86] != 77u32 } or { hu32[87] != 123u32 }) {
+            fail_msg(String::from("FAIL global atomics min/max/cas/exch"))
+        };
+        when(hu32[88] != 0x00040004u32 or { hu32[89] != 0x00010001u32 }) { fail_msg(String::from("FAIL shared u32x4 / ldmatrix.x4.trans")) };
+
+        let _ = du32.free(); let _ = df32.free(); let _ = du16.free(); let _ = dat.free();
+        let _ = m.unload(); let _ = ctx.destroy();
+        println("PASS [3DGS/LLM]: warp scan/max, 1-cycle ballot+lanemask_lt+popc compaction, clz/brev/bfe/prmt, dp4a, f16x2, bf16/u16, u32x4, atomics (all bit-exact on RTX 3080!)")
+    })
+}

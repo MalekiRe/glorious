@@ -21,21 +21,30 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_gdim_y() -> u32;
 #[intrinsic] pub fn gpu_gdim_z() -> u32;
 #[intrinsic] pub fn gpu_lane_id() -> u32;
+#[intrinsic] pub fn gpu_lanemask_lt() -> u32;
 #[intrinsic] pub fn gpu_warp_id() -> u32;
 #[intrinsic] pub fn gpu_warp_size() -> u32;
 #[intrinsic] pub fn gpu_elect_sync() -> u32;
 #[intrinsic] pub fn gpu_clock_u64() -> u64;
 
-// ---------------------------------------------------------------- Warp shuffles & votes
+// ---------------------------------------------------------------- Warp shuffles, votes & bit-ops
 #[intrinsic] pub fn gpu_shfl_down_f32(val: f32, delta: u32) -> f32;
+#[intrinsic] pub fn gpu_shfl_up_f32(val: f32, delta: u32) -> f32;
 #[intrinsic] pub fn gpu_shfl_xor_f32(val: f32, mask: u32) -> f32;
 #[intrinsic] pub fn gpu_shfl_idx_f32(val: f32, lane: u32) -> f32;
 #[intrinsic] pub fn gpu_shfl_down_u32(val: u32, delta: u32) -> u32;
+#[intrinsic] pub fn gpu_shfl_up_u32(val: u32, delta: u32) -> u32;
 #[intrinsic] pub fn gpu_shfl_xor_u32(val: u32, mask: u32) -> u32;
 #[intrinsic] pub fn gpu_shfl_idx_u32(val: u32, lane: u32) -> u32;
 #[intrinsic] pub fn gpu_vote_ballot(pred: u32) -> u32;
 #[intrinsic] pub fn gpu_vote_any(pred: u32) -> u32;
 #[intrinsic] pub fn gpu_vote_all(pred: u32) -> u32;
+#[intrinsic] pub fn gpu_popc_u32(x: u32) -> u32;
+#[intrinsic] pub fn gpu_clz_u32(x: u32) -> u32;
+#[intrinsic] pub fn gpu_brev_u32(x: u32) -> u32;
+#[intrinsic] pub fn gpu_bfe_u32(x: u32, pos: u32, len: u32) -> u32;
+#[intrinsic] pub fn gpu_prmt_u32(a: u32, b: u32, sel: u32) -> u32;
+#[intrinsic] pub fn gpu_dp4a_s32(a: u32, b: u32, c: i32) -> i32;
 
 // ---------------------------------------------------------------- Native hardware f32 & strict f16
 #[intrinsic] pub fn gpu_f32_add(a: f32, b: f32) -> f32;
@@ -45,6 +54,7 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_f32_fma(a: f32, b: f32, c: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_sqrt(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_rsqrt(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_rcp(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_exp2(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_log2(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_sin(a: f32) -> f32;
@@ -61,19 +71,52 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_f32_bits(x: f32) -> u32;
 #[intrinsic] pub fn gpu_f32_from_bits(x: u32) -> f32;
 
-// Strict IEEE 754 binary16 (stored in `u16` bits; never widened silently) & Ampere Tensor Core TF32.
+// Strict IEEE 754 binary16 / bfloat16, packed f16x2, ldmatrix & Ampere+ Tensor Core MMA.
 #[intrinsic] pub fn gpu_f16_add(a: u16, b: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_sub(a: u16, b: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_mul(a: u16, b: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_fma(a: u16, b: u16, c: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_from_f32(x: f32) -> u16;
 #[intrinsic] pub fn gpu_f16_to_f32(x: u16) -> f32;
+#[intrinsic] pub fn gpu_bf16_from_f32(x: f32) -> u16;
+#[intrinsic] pub fn gpu_bf16_to_f32(x: u16) -> f32;
+#[intrinsic] pub fn gpu_pack_f16x2(lo: f32, hi: f32) -> u32;
+#[intrinsic] pub fn gpu_pack_bf16x2(lo: f32, hi: f32) -> u32;
+#[intrinsic] pub fn gpu_unpack_f16x2_lo(p: u32) -> f32;
+#[intrinsic] pub fn gpu_unpack_f16x2_hi(p: u32) -> f32;
+#[intrinsic] pub fn gpu_f16x2_add(a: u32, b: u32) -> u32;
+#[intrinsic] pub fn gpu_f16x2_mul(a: u32, b: u32) -> u32;
+#[intrinsic] pub fn gpu_f16x2_fma(a: u32, b: u32, c: u32) -> u32;
 #[intrinsic] pub fn gpu_cvt_tf32(x: f32) -> u32;
 #[intrinsic] pub fn gpu_mma_m16n8k8_tf32(
     a0: u32, a1: u32, a2: u32, a3: u32,
     b0: u32, b1: u32,
     c0: f32, c1: f32, c2: f32, c3: f32
 ) -> (f32, f32, f32, f32);
+#[intrinsic] pub fn gpu_mma_m16n8k16_f16(
+    a0: u32, a1: u32, a2: u32, a3: u32,
+    b0: u32, b1: u32,
+    c0: f32, c1: f32, c2: f32, c3: f32
+) -> (f32, f32, f32, f32);
+#[intrinsic] pub fn gpu_mma_m16n8k16_bf16(
+    a0: u32, a1: u32, a2: u32, a3: u32,
+    b0: u32, b1: u32,
+    c0: f32, c1: f32, c2: f32, c3: f32
+) -> (f32, f32, f32, f32);
+#[intrinsic] pub fn gpu_mma_m16n8k16_f16_f16(
+    a0: u32, a1: u32, a2: u32, a3: u32,
+    b0: u32, b1: u32,
+    c0: u32, c1: u32
+) -> (u32, u32);
+#[intrinsic] pub fn gpu_mma_m16n8k32_s8(
+    a0: u32, a1: u32, a2: u32, a3: u32,
+    b0: u32, b1: u32,
+    c0: i32, c1: i32, c2: i32, c3: i32
+) -> (i32, i32, i32, i32);
+#[intrinsic] pub fn gpu_ldmatrix_x2(smem_off: u32) -> (u32, u32);
+#[intrinsic] pub fn gpu_ldmatrix_x2_trans(smem_off: u32) -> (u32, u32);
+#[intrinsic] pub fn gpu_ldmatrix_x4(smem_off: u32) -> (u32, u32, u32, u32);
+#[intrinsic] pub fn gpu_ldmatrix_x4_trans(smem_off: u32) -> (u32, u32, u32, u32);
 
 // Graphics shader builtins (SPIR-V Vertex / Fragment).
 #[intrinsic] pub fn gpu_vertex_id() -> u32;
@@ -96,10 +139,18 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_st_global_u32(ptr: u64, idx: u64, val: u32);
 #[intrinsic] pub fn gpu_ld_global_u64(ptr: u64, idx: u64) -> u64;
 #[intrinsic] pub fn gpu_st_global_u64(ptr: u64, idx: u64, val: u64);
+#[intrinsic] pub fn gpu_ld_global_u16(ptr: u64, idx: u64) -> u16;
+#[intrinsic] pub fn gpu_st_global_u16(ptr: u64, idx: u64, val: u16);
 #[intrinsic] pub fn gpu_ld_global_f32x4(ptr: u64, idx4: u64) -> (f32, f32, f32, f32);
 #[intrinsic] pub fn gpu_st_global_f32x4(ptr: u64, idx4: u64, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub fn gpu_ld_global_u32x4(ptr: u64, idx4: u64) -> (u32, u32, u32, u32);
+#[intrinsic] pub fn gpu_st_global_u32x4(ptr: u64, idx4: u64, a: u32, b: u32, c: u32, d: u32);
 #[intrinsic] pub fn gpu_atomic_add_u32(ptr: u64, idx: u64, val: u32) -> u32;
 #[intrinsic] pub fn gpu_atomic_add_f32(ptr: u64, idx: u64, val: f32) -> f32;
+#[intrinsic] pub fn gpu_atomic_min_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub fn gpu_atomic_max_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub fn gpu_atomic_cas_u32(ptr: u64, idx: u64, cmp: u32, val: u32) -> u32;
+#[intrinsic] pub fn gpu_atomic_exch_u32(ptr: u64, idx: u64, val: u32) -> u32;
 
 #[intrinsic] pub fn gpu_ld_shared_f32(byte_off: u32) -> f32;
 #[intrinsic] pub fn gpu_st_shared_f32(byte_off: u32, val: f32);
@@ -107,8 +158,14 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_st_shared_u32(byte_off: u32, val: u32);
 #[intrinsic] pub fn gpu_ld_shared_u64(byte_off: u32) -> u64;
 #[intrinsic] pub fn gpu_st_shared_u64(byte_off: u32, val: u64);
+#[intrinsic] pub fn gpu_ld_shared_u16(byte_off: u32) -> u16;
+#[intrinsic] pub fn gpu_st_shared_u16(byte_off: u32, val: u16);
 #[intrinsic] pub fn gpu_ld_shared_f32x4(byte_off: u32) -> (f32, f32, f32, f32);
 #[intrinsic] pub fn gpu_st_shared_f32x4(byte_off: u32, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub fn gpu_ld_shared_u32x4(byte_off: u32) -> (u32, u32, u32, u32);
+#[intrinsic] pub fn gpu_st_shared_u32x4(byte_off: u32, a: u32, b: u32, c: u32, d: u32);
+#[intrinsic] pub fn gpu_atomic_add_shared_u32(byte_off: u32, val: u32) -> u32;
+#[intrinsic] pub fn gpu_atomic_add_shared_f32(byte_off: u32, val: f32) -> f32;
 #[intrinsic] pub fn gpu_smem_ptr(byte_off: u32) -> u32;
 
 // ---------------------------------------------------------------- Async mbarrier & Ampere cp.async
@@ -119,6 +176,7 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_cp_async_16(smem_off: u32, gmem_ptr: u64);
 #[intrinsic] pub fn gpu_cp_async_commit();
 #[intrinsic] pub fn gpu_cp_async_wait_all();
+#[intrinsic] pub fn gpu_cp_async_wait_group(n: u32);
 #[intrinsic] pub fn gpu_cp_async_mbar_arrive(mbar_off: u32);
 
 // ---------------------------------------------------------------- Blackwell sm_100a/sm_120a warp-specialization, TMA & tcgen05
@@ -164,6 +222,27 @@ pub fn warp_reduce_sum_u32(mut v: u32) -> u32 {
     v = v + gpu_shfl_down_u32(v, 1u32);
     v
 }
+
+pub fn warp_reduce_max_f32(mut v: f32) -> f32 {
+    v = gpu_f32_max(v, gpu_shfl_xor_f32(v, 16u32));
+    v = gpu_f32_max(v, gpu_shfl_xor_f32(v, 8u32));
+    v = gpu_f32_max(v, gpu_shfl_xor_f32(v, 4u32));
+    v = gpu_f32_max(v, gpu_shfl_xor_f32(v, 2u32));
+    v = gpu_f32_max(v, gpu_shfl_xor_f32(v, 1u32));
+    v
+}
+
+pub fn warp_scan_inc_u32(mut v: u32) -> u32 {
+    let lane = gpu_lane_id();
+    let n1 = gpu_shfl_up_u32(v, 1u32); when(lane >= 1u32) { v = v + n1 };
+    let n2 = gpu_shfl_up_u32(v, 2u32); when(lane >= 2u32) { v = v + n2 };
+    let n4 = gpu_shfl_up_u32(v, 4u32); when(lane >= 4u32) { v = v + n4 };
+    let n8 = gpu_shfl_up_u32(v, 8u32); when(lane >= 8u32) { v = v + n8 };
+    let n16 = gpu_shfl_up_u32(v, 16u32); when(lane >= 16u32) { v = v + n16 };
+    v
+}
+
+pub fn warp_scan_exc_u32(v: u32) -> u32 { warp_scan_inc_u32(v) - v }
 
 // ---------------------------------------------------------------- Linear (`Use<[1, 1]>`) Independent-Warp `SmemChannel`
 //

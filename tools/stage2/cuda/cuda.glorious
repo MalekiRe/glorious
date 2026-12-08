@@ -13,23 +13,31 @@ use crate::stage2::core::{
     INLINE_NEVER, GPU_FLAG_FTZ, GPU_FLAG_UNIFORM, GPU_FLAG_NOUNROLL,
     GPU_TID_X, GPU_TID_Y, GPU_TID_Z, GPU_BID_X, GPU_BID_Y, GPU_BID_Z,
     GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
-    GPU_LANE_ID, GPU_WARP_ID, GPU_WARP_SIZE, GPU_ELECT_SYNC, GPU_CLOCK_U64,
-    GPU_SHFL_DOWN_F32, GPU_SHFL_XOR_F32, GPU_SHFL_IDX_F32,
-    GPU_SHFL_DOWN_U32, GPU_SHFL_XOR_U32, GPU_SHFL_IDX_U32,
+    GPU_LANE_ID, GPU_LANEMASK_LT, GPU_WARP_ID, GPU_WARP_SIZE, GPU_ELECT_SYNC, GPU_CLOCK_U64,
+    GPU_SHFL_DOWN_F32, GPU_SHFL_UP_F32, GPU_SHFL_XOR_F32, GPU_SHFL_IDX_F32,
+    GPU_SHFL_DOWN_U32, GPU_SHFL_UP_U32, GPU_SHFL_XOR_U32, GPU_SHFL_IDX_U32,
     GPU_VOTE_BALLOT, GPU_VOTE_ANY, GPU_VOTE_ALL,
-    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
+    GPU_POPC_U32, GPU_CLZ_U32, GPU_BREV_U32, GPU_BFE_U32, GPU_PRMT_U32, GPU_DP4A_S32,
+    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
     GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
-    GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32, GPU_CVT_TF32,
+    GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
+    GPU_BF16_FROM_F32, GPU_BF16_TO_F32, GPU_PACK_F16X2, GPU_PACK_BF16X2,
+    GPU_UNPACK_F16X2_LO, GPU_UNPACK_F16X2_HI, GPU_F16X2_ADD, GPU_F16X2_MUL, GPU_F16X2_FMA, GPU_CVT_TF32,
     GM_SYNCTHREADS, GM_SYNCWARP, GM_BAR_NAMED_SYNC, GM_BAR_NAMED_ARRIVE, GM_MEMBAR_CTA, GM_MEMBAR_GL,
     GM_LD_GLOBAL_F32, GM_ST_GLOBAL_F32, GM_LD_GLOBAL_U32, GM_ST_GLOBAL_U32,
-    GM_LD_GLOBAL_U64, GM_ST_GLOBAL_U64, GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4,
-    GM_ATOMIC_ADD_U32, GM_ATOMIC_ADD_F32,
+    GM_LD_GLOBAL_U64, GM_ST_GLOBAL_U64, GM_LD_GLOBAL_U16, GM_ST_GLOBAL_U16,
+    GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4, GM_LD_GLOBAL_U32X4, GM_ST_GLOBAL_U32X4,
+    GM_ATOMIC_ADD_U32, GM_ATOMIC_ADD_F32, GM_ATOMIC_MIN_U32, GM_ATOMIC_MAX_U32, GM_ATOMIC_CAS_U32, GM_ATOMIC_EXCH_U32,
     GM_LD_SHARED_F32, GM_ST_SHARED_F32, GM_LD_SHARED_U32, GM_ST_SHARED_U32,
-    GM_LD_SHARED_U64, GM_ST_SHARED_U64, GM_LD_SHARED_F32X4, GM_ST_SHARED_F32X4, GM_SMEM_PTR,
+    GM_LD_SHARED_U64, GM_ST_SHARED_U64, GM_LD_SHARED_U16, GM_ST_SHARED_U16,
+    GM_LD_SHARED_F32X4, GM_ST_SHARED_F32X4, GM_LD_SHARED_U32X4, GM_ST_SHARED_U32X4,
+    GM_ATOMIC_ADD_SHARED_U32, GM_ATOMIC_ADD_SHARED_F32, GM_SMEM_PTR,
     GM_MBAR_INIT, GM_MBAR_ARRIVE, GM_MBAR_ARRIVE_TX, GM_MBAR_WAIT_PARITY,
-    GM_CP_ASYNC_16, GM_CP_ASYNC_COMMIT, GM_CP_ASYNC_WAIT_ALL, GM_CP_ASYNC_MBAR_ARRIVE,
+    GM_CP_ASYNC_16, GM_CP_ASYNC_COMMIT, GM_CP_ASYNC_WAIT_ALL, GM_CP_ASYNC_WAIT_GROUP, GM_CP_ASYNC_MBAR_ARRIVE,
     GM_SETMAXNREG_DEC, GM_SETMAXNREG_INC, GM_TMA_LOAD_1D, GM_FENCE_PROXY_ASYNC,
-    GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT, GM_MMA_M16N8K8_TF32
+    GM_TCGEN05_ALLOC, GM_TCGEN05_DEALLOC, GM_TCGEN05_MMA, GM_TCGEN05_COMMIT,
+    GM_MMA_M16N8K8_TF32, GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16, GM_MMA_M16N8K32_S8,
+    GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_gpu};
 use crate::stage2::ssa::opt::{fold_if_chains_to_switch};
@@ -126,7 +134,9 @@ fn build_ro_vals(f: &SFn) -> Vec<Bool> {
                 SOp::Store(p, _, _) => when(p < nv) { ro[p] = false },
                 SOp::GpuMem(k, sp) =>
                     when((k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 }
-                          or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_ATOMIC_ADD_U32 } or { k == GM_ATOMIC_ADD_F32 })
+                          or { k == GM_ST_GLOBAL_U16 } or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_ST_GLOBAL_U32X4 }
+                          or { k == GM_ATOMIC_ADD_U32 } or { k == GM_ATOMIC_ADD_F32 }
+                          or { k >= GM_ATOMIC_MIN_U32 and { k <= GM_ATOMIC_EXCH_U32 } })
                          and { sp.len > 0 }) {
                         let p = f.args[sp.start]; when(p < nv) { ro[p] = false }
                     },
@@ -210,10 +220,26 @@ fn collect_v4_outs(f: &SFn) -> Vec<(usize, usize, usize, usize, usize)> {
 fn fn_uses_smem(f: &SFn) -> Bool {
     any_of(f.insts.len()) { i =>
         not(f.insts[i].dead) and { match(f.insts[i].op) {
-            SOp::GpuMem(k, _) => k >= 16 and { k <= 40 },
+            SOp::GpuMem(k, _) => (k >= 16 and { k <= 40 }) or { k >= 56 and { k <= 59 } }
+                or { k == 62 } or { k == 63 } or { k == 66 } or { k == 67 } or { k >= 72 and { k <= 74 } },
             _ => false
         } }
     }
+}
+
+fn v4_regs(f: &SFn, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usize, is_f32: Bool) -> (String, String, String, String) {
+    let fb = fn(idx: usize) -> String { if(is_f32) { str_cat(("%ft", idx)) } else { str_cat(("%rt", idx + 1)) } };
+    match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
+        Some(j) =>
+            let (_, v0, v1, v2, v3) = v4_outs[j];
+            (if(v0 != SNO) { reg_of(f, v0) } else { fb(0) }, if(v1 != SNO) { reg_of(f, v1) } else { fb(1) },
+             if(v2 != SNO) { reg_of(f, v2) } else { fb(2) }, if(v3 != SNO) { reg_of(f, v3) } else { fb(3) }),
+        None => (fb(0), fb(1), fb(2), fb(3))
+    }
+}
+
+fn v2_regs(f: &SFn, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usize) -> (String, String) {
+    let (r0, r1, _, _) = v4_regs(f, v4_outs, res, false); (r0, r1)
 }
 
 // ---------------------------------------------------------------- Parallel block-arg edge moves
@@ -321,71 +347,91 @@ fn emit_gpu_prim(f: &SFn, def_i: &Vec<usize>, arch: &PtxArch, res: usize, k: usi
     let rd = reg_of(f, res);
     let r = rd.as_str();
     let a = fn(i: usize) -> String { reg_of(f, f.args[sp.start + i]) };
-    if(k == GPU_TID_X) { ln(str_cat(("    mov.u32 ", r, ", %tid.x;"))) }
-    else if(k == GPU_TID_Y) { ln(str_cat(("    mov.u32 ", r, ", %tid.y;"))) }
-    else if(k == GPU_TID_Z) { ln(str_cat(("    mov.u32 ", r, ", %tid.z;"))) }
-    else if(k == GPU_BID_X) { ln(str_cat(("    mov.u32 ", r, ", %ctaid.x;"))) }
-    else if(k == GPU_BID_Y) { ln(str_cat(("    mov.u32 ", r, ", %ctaid.y;"))) }
-    else if(k == GPU_BID_Z) { ln(str_cat(("    mov.u32 ", r, ", %ctaid.z;"))) }
-    else if(k == GPU_BDIM_X) { ln(str_cat(("    mov.u32 ", r, ", %ntid.x;"))) }
-    else if(k == GPU_BDIM_Y) { ln(str_cat(("    mov.u32 ", r, ", %ntid.y;"))) }
-    else if(k == GPU_BDIM_Z) { ln(str_cat(("    mov.u32 ", r, ", %ntid.z;"))) }
-    else if(k == GPU_GDIM_X) { ln(str_cat(("    mov.u32 ", r, ", %nctaid.x;"))) }
-    else if(k == GPU_GDIM_Y) { ln(str_cat(("    mov.u32 ", r, ", %nctaid.y;"))) }
-    else if(k == GPU_GDIM_Z) { ln(str_cat(("    mov.u32 ", r, ", %nctaid.z;"))) }
-    else if(k == GPU_LANE_ID) { ln(str_cat(("    mov.u32 ", r, ", %laneid;"))) }
-    else if(k == GPU_WARP_ID) {
-        // Portable deterministic warp ID within the CTA: %tid.x >> 5
-        ln(String::from("    mov.u32 %rt0, %tid.x;"));
-        ln(str_cat(("    shr.u32 ", r, ", %rt0, 5;")))
-    } else if(k == GPU_WARP_SIZE) { ln(str_cat(("    mov.u32 ", r, ", 32;"))) }
+    let ftz = if(fn_ftz(f)) { ".ftz" } else { "" };
+    if(k <= GPU_LANE_ID) {
+        let sregs = ["%tid.x", "%tid.y", "%tid.z", "%ctaid.x", "%ctaid.y", "%ctaid.z",
+            "%ntid.x", "%ntid.y", "%ntid.z", "%nctaid.x", "%nctaid.y", "%nctaid.z", "%laneid"];
+        ln(str_cat(("    mov.u32 ", r, ", ", sregs[k], ";")))
+    } else if(k == GPU_LANEMASK_LT) { ln(str_cat(("    mov.u32 ", r, ", %lanemask_lt;"))) }
+    else if(k == GPU_WARP_ID) { ln(String::from("    mov.u32 %rt0, %tid.x;")); ln(str_cat(("    shr.u32 ", r, ", %rt0, 5;"))) }
+    else if(k == GPU_WARP_SIZE) { ln(str_cat(("    mov.u32 ", r, ", 32;"))) }
     else if(k == GPU_ELECT_SYNC) {
-        if(arch.has_hopper) {
-            ln(String::from("    elect.sync _|%pt0, 0xffffffff;"));
-            ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt0;")))
-        } else {
-            ln(String::from("    mov.u32 %rt0, %laneid;"));
-            ln(String::from("    setp.eq.u32 %pt0, %rt0, 0;"));
-            ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt0;")))
-        }
+        if(arch.has_hopper) { ln(String::from("    elect.sync _|%pt0, 0xffffffff;")) }
+        else { ln(String::from("    mov.u32 %rt0, %laneid;")); ln(String::from("    setp.eq.u32 %pt0, %rt0, 0;")) };
+        ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt0;")))
     } else if(k == GPU_CLOCK_U64) { ln(str_cat(("    mov.u64 ", r, ", %clock64;"))) }
-    else if(k == GPU_SHFL_DOWN_F32 or { k == GPU_SHFL_XOR_F32 } or { k == GPU_SHFL_IDX_F32 }) {
-        let mode = if(k == GPU_SHFL_DOWN_F32) { "down" } else if(k == GPU_SHFL_XOR_F32) { "bfly" } else { "idx" };
+    else if((k >= GPU_SHFL_DOWN_F32 and { k <= GPU_SHFL_IDX_U32 }) or { k == GPU_SHFL_UP_F32 } or { k == GPU_SHFL_UP_U32 }) {
+        let is_f = (k >= GPU_SHFL_DOWN_F32 and { k <= GPU_SHFL_IDX_F32 }) or { k == GPU_SHFL_UP_F32 };
+        let is_up = k == GPU_SHFL_UP_F32 or { k == GPU_SHFL_UP_U32 };
+        let mode = if(k == GPU_SHFL_DOWN_F32 or { k == GPU_SHFL_DOWN_U32 }) { "down" }
+            else if(is_up) { "up" } else if(k == GPU_SHFL_XOR_F32 or { k == GPU_SHFL_XOR_U32 }) { "bfly" } else { "idx" };
+        let clamp = if(is_up) { "0" } else { "31" };
         let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false));
-        ln(str_cat(("    mov.b32 %rt0, ", a0.as_str(), ";")));
-        ln(str_cat(("    shfl.sync.", mode, ".b32 %rt1, %rt0, ", a1.as_str(), ", 31, 0xffffffff;")));
-        ln(str_cat(("    mov.b32 ", r, ", %rt1;")))
-    } else if(k == GPU_SHFL_DOWN_U32 or { k == GPU_SHFL_XOR_U32 } or { k == GPU_SHFL_IDX_U32 }) {
-        let mode = if(k == GPU_SHFL_DOWN_U32) { "down" } else if(k == GPU_SHFL_XOR_U32) { "bfly" } else { "idx" };
-        let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false));
-        ln(str_cat(("    shfl.sync.", mode, ".b32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", 31, 0xffffffff;")))
-    } else if(k == GPU_VOTE_BALLOT) {
+        if(is_f) {
+            ln(str_cat(("    mov.b32 %rt0, ", a0.as_str(), ";")));
+            ln(str_cat(("    shfl.sync.", mode, ".b32 %rt1, %rt0, ", a1.as_str(), ", ", clamp, ", 0xffffffff;")));
+            ln(str_cat(("    mov.b32 ", r, ", %rt1;")))
+        } else { ln(str_cat(("    shfl.sync.", mode, ".b32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", ", clamp, ", 0xffffffff;"))) }
+    } else if(k == GPU_VOTE_BALLOT or { k == GPU_VOTE_ANY } or { k == GPU_VOTE_ALL }) {
         let a0 = a(0);
         ln(str_cat(("    setp.ne.u32 %pt0, ", a0.as_str(), ", 0;")));
-        ln(str_cat(("    vote.sync.ballot.b32 ", r, ", %pt0, 0xffffffff;")))
-    } else if(k == GPU_VOTE_ANY or { k == GPU_VOTE_ALL }) {
+        if(k == GPU_VOTE_BALLOT) { ln(str_cat(("    vote.sync.ballot.b32 ", r, ", %pt0, 0xffffffff;"))) }
+        else {
+            ln(str_cat(("    vote.sync.", if(k == GPU_VOTE_ANY) { "any" } else { "all" }, ".pred %pt1, %pt0, 0xffffffff;")));
+            ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt1;")))
+        }
+    } else if(k == GPU_F32_SQRT) {
+        let a0 = a(0); let is_f = f.fast_math or { inst_fast };
+        ln(str_cat(("    sqrt.", if(is_f) { "approx" } else { "rn" }, if(is_f or { fn_ftz(f) }) { ".ftz" } else { "" }, ".f32 ", r, ", ", a0.as_str(), ";")))
+    } else if(k == GPU_F32_RSQRT or { k == GPU_F32_RCP } or { k == GPU_F32_EXP2 } or { k == GPU_F32_LOG2 }
+              or { k == GPU_F32_SIN } or { k == GPU_F32_COS } or { k == GPU_F32_ABS }) {
         let a0 = a(0);
-        let op = if(k == GPU_VOTE_ANY) { "any" } else { "all" };
-        ln(str_cat(("    setp.ne.u32 %pt0, ", a0.as_str(), ", 0;")));
-        ln(str_cat(("    vote.sync.", op, ".pred %pt1, %pt0, 0xffffffff;")));
-        ln(str_cat(("    selp.u32 ", r, ", 1, 0, %pt1;")))
-    } else if(k == GPU_F32_SQRT) { let a0 = a(0); let is_f = f.fast_math or { inst_fast }; let m = if(is_f) { "approx" } else { "rn" }; let ftz = if(is_f or { fn_ftz(f) }) { ".ftz" } else { "" }; ln(str_cat(("    sqrt.", m, ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_RSQRT) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    rsqrt.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_EXP2) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    ex2.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_LOG2) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    lg2.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_SIN) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    sin.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_COS) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    cos.approx", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F32_MAX) { let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false)); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    max", ftz, ".f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F32_MIN) { let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false)); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    min", ftz, ".f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F32_ABS) { let a0 = a(0); let ftz = if(fn_ftz(f)) { ".ftz" } else { "" }; ln(str_cat(("    abs", ftz, ".f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F16_ADD) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    add.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F16_SUB) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    sub.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F16_MUL) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    mul.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";"))) }
-    else if(k == GPU_F16_FMA) { let (a0, a1, a2) = (a(0), a(1), a(2)); ln(str_cat(("    fma.rn.f16 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ";"))) }
-    else if(k == GPU_F16_FROM_F32) { let a0 = a(0); ln(str_cat(("    cvt.rn.f16.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_F16_TO_F32) { let a0 = a(0); ln(str_cat(("    cvt.f32.f16 ", r, ", ", a0.as_str(), ";"))) }
-    else if(k == GPU_CVT_TF32) { let a0 = a(0); ln(str_cat(("    cvt.rna.tf32.f32 ", r, ", ", a0.as_str(), ";"))) }
-    else { fail_ptx(str_cat(("ptx: unsupported gpu.prim#", k))) }
+        let mn = if(k == GPU_F32_RSQRT) { "rsqrt.approx" } else if(k == GPU_F32_RCP) { "rcp.approx" }
+            else if(k == GPU_F32_EXP2) { "ex2.approx" } else if(k == GPU_F32_LOG2) { "lg2.approx" }
+            else if(k == GPU_F32_SIN) { "sin.approx" } else if(k == GPU_F32_COS) { "cos.approx" } else { "abs" };
+        ln(str_cat(("    ", mn, ftz, ".f32 ", r, ", ", a0.as_str(), ";")))
+    } else if(k == GPU_F32_MAX or { k == GPU_F32_MIN }) {
+        let (a0, a1) = (a(0), op_or_imm(f, def_i, f.args[sp.start + 1], false));
+        ln(str_cat(("    ", if(k == GPU_F32_MAX) { "max" } else { "min" }, ftz, ".f32 ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";")))
+    } else if(k == GPU_F16_FROM_F32 or { k == GPU_F16_TO_F32 } or { k == GPU_CVT_TF32 }
+              or { k == GPU_POPC_U32 } or { k == GPU_CLZ_U32 } or { k == GPU_BREV_U32 }) {
+        let a0 = a(0);
+        let mn = if(k == GPU_F16_FROM_F32) { "cvt.rn.f16.f32" } else if(k == GPU_F16_TO_F32) { "cvt.f32.f16" }
+            else if(k == GPU_CVT_TF32) { "cvt.rna.tf32.f32" } else if(k == GPU_POPC_U32) { "popc.b32" }
+            else if(k == GPU_CLZ_U32) { "clz.b32" } else { "brev.b32" };
+        ln(str_cat(("    ", mn, " ", r, ", ", a0.as_str(), ";")))
+    } else if(k == GPU_F16_ADD or { k == GPU_F16_SUB } or { k == GPU_F16_MUL } or { k == GPU_F16X2_ADD } or { k == GPU_F16X2_MUL }) {
+        let (a0, a1) = (a(0), a(1));
+        let mn = if(k == GPU_F16_ADD) { "add.f16" } else if(k == GPU_F16_SUB) { "sub.f16" }
+            else if(k == GPU_F16_MUL) { "mul.f16" } else if(k == GPU_F16X2_ADD) { "add.f16x2" } else { "mul.f16x2" };
+        ln(str_cat(("    ", mn, " ", r, ", ", a0.as_str(), ", ", a1.as_str(), ";")))
+    } else if(k == GPU_F16_FMA or { k == GPU_F16X2_FMA } or { k == GPU_DP4A_S32 }) {
+        let (a0, a1, a2) = (a(0), a(1), a(2));
+        let mn = if(k == GPU_F16_FMA) { "fma.rn.f16" } else if(k == GPU_F16X2_FMA) { "fma.rn.f16x2" } else { "dp4a.s32.s32" };
+        ln(str_cat(("    ", mn, " ", r, ", ", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ";")))
+    } else if(k == GPU_BFE_U32 or { k == GPU_PRMT_U32 }) {
+        let a0 = a(0);
+        let a1 = if(k == GPU_BFE_U32) { op_or_imm(f, def_i, f.args[sp.start + 1], false) } else { a(1) };
+        let a2 = op_or_imm(f, def_i, f.args[sp.start + 2], false);
+        ln(str_cat(("    ", if(k == GPU_BFE_U32) { "bfe.u32 " } else { "prmt.b32 " }, r, ", ", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ";")))
+    } else if(k == GPU_BF16_FROM_F32) {
+        let a0 = a(0);
+        ln(str_cat(("    cvt.rn.bf16x2.f32 %rt0, ", a0.as_str(), ", ", a0.as_str(), ";")));
+        ln(str_cat(("    and.b32 ", r, ", %rt0, 65535;")))
+    } else if(k == GPU_BF16_TO_F32) {
+        let a0 = a(0); ln(str_cat(("    shl.b32 %rt0, ", a0.as_str(), ", 16;"))); ln(str_cat(("    mov.b32 ", r, ", %rt0;")))
+    } else if(k == GPU_PACK_F16X2) {
+        let (a0, a1) = (a(0), a(1));
+        ln(str_cat(("    cvt.rn.f16.f32 %rht0, ", a0.as_str(), ";")));
+        ln(str_cat(("    cvt.rn.f16.f32 %rht1, ", a1.as_str(), ";")));
+        ln(str_cat(("    mov.b32 ", r, ", {%rht0, %rht1};")))
+    } else if(k == GPU_PACK_BF16X2) {
+        let (a0, a1) = (a(0), a(1)); ln(str_cat(("    cvt.rn.bf16x2.f32 ", r, ", ", a1.as_str(), ", ", a0.as_str(), ";")))
+    } else if(k == GPU_UNPACK_F16X2_LO or { k == GPU_UNPACK_F16X2_HI }) {
+        let a0 = a(0);
+        ln(str_cat(("    mov.b32 {%rht0, %rht1}, ", a0.as_str(), ";")));
+        ln(str_cat(("    cvt.f32.f16 ", r, ", ", if(k == GPU_UNPACK_F16X2_LO) { "%rht0" } else { "%rht1" }, ";")))
+    } else { fail_ptx(str_cat(("ptx: unsupported gpu.prim#", k))) }
 }
 
 fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usize, k: usize, sp: Span) / {PtxOut, PtxErr} {
@@ -398,72 +444,56 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
     else if(k == GM_BAR_NAMED_ARRIVE) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    bar.arrive ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GM_MEMBAR_CTA) { ln(String::from("    membar.cta;")) }
     else if(k == GM_MEMBAR_GL) { ln(String::from("    membar.gl;")) }
-    else if(k == GM_LD_GLOBAL_F32) {
-        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), reg_of(f, res));
-        ln(str_cat(("    ld.global", nc_of(av(0)), ".f32 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_GLOBAL_F32) {
-        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2));
-        ln(str_cat(("    st.global.f32 ", addr.as_str(), ", ", a2.as_str(), ";")))
-    } else if(k == GM_LD_GLOBAL_U32) {
-        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), reg_of(f, res));
-        ln(str_cat(("    ld.global", nc_of(av(0)), ".u32 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_GLOBAL_U32) {
-        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2));
-        ln(str_cat(("    st.global.u32 ", addr.as_str(), ", ", a2.as_str(), ";")))
-    } else if(k == GM_LD_GLOBAL_U64) {
-        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 3), reg_of(f, res));
-        ln(str_cat(("    ld.global", nc_of(av(0)), ".u64 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_GLOBAL_U64) {
-        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 3), a(2));
-        ln(str_cat(("    st.global.u64 ", addr.as_str(), ", ", a2.as_str(), ";")))
-    } else if(k == GM_LD_GLOBAL_F32X4) {
-        let (addr, nc) = (gmem_addr_expr(f, def_i, av(0), av(1), 4), nc_of(av(0)));
-        match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
-            Some(j) =>
-                let (_, v0, v1, v2, v3) = v4_outs[j];
-                let (r0, r1) = (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") }, if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") });
-                let (r2, r3) = (if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") }, if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") });
-                ln(str_cat((("    ld.global", nc, ".v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";")))),
-            None => ln(str_cat(("    ld.global", nc, ".v4.f32 {%ft0, %ft1, %ft2, %ft3}, ", addr.as_str(), ";")))
-        }
-    } else if(k == GM_ST_GLOBAL_F32X4) {
+    else if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 } or { k == GM_LD_GLOBAL_U64 } or { k == GM_LD_GLOBAL_U16 }) {
+        let (sh, ty) = if(k == GM_LD_GLOBAL_F32) { (2, ".f32 ") } else if(k == GM_LD_GLOBAL_U32) { (2, ".u32 ") }
+            else if(k == GM_LD_GLOBAL_U64) { (3, ".u64 ") } else { (1, ".u16 ") };
+        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), sh), reg_of(f, res));
+        ln(str_cat(("    ld.global", nc_of(av(0)), ty, rd.as_str(), ", ", addr.as_str(), ";")))
+    } else if(k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 } or { k == GM_ST_GLOBAL_U16 }) {
+        let (sh, ty) = if(k == GM_ST_GLOBAL_F32) { (2, ".f32 ") } else if(k == GM_ST_GLOBAL_U32) { (2, ".u32 ") }
+            else if(k == GM_ST_GLOBAL_U64) { (3, ".u64 ") } else { (1, ".u16 ") };
+        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), sh), a(2));
+        ln(str_cat(("    st.global", ty, addr.as_str(), ", ", a2.as_str(), ";")))
+    } else if(k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_GLOBAL_U32X4 }) {
+        let (addr, nc, is_f) = (gmem_addr_expr(f, def_i, av(0), av(1), 4), nc_of(av(0)), k == GM_LD_GLOBAL_F32X4);
+        let (r0, r1, r2, r3) = v4_regs(f, v4_outs, res, is_f);
+        let ty = if(is_f) { ".v4.f32" } else { ".v4.u32" };
+        ln(str_cat((("    ld.global", nc, ty, " {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";"))))
+    } else if(k == GM_ST_GLOBAL_F32X4 or { k == GM_ST_GLOBAL_U32X4 }) {
         let (addr, a2, a3, a4, a5) = (gmem_addr_expr(f, def_i, av(0), av(1), 4), a(2), a(3), a(4), a(5));
-        ln(str_cat((("    st.global.v4.f32 ", addr.as_str(), ", {", a2.as_str(), ", ", a3.as_str(), ", "), (a4.as_str(), ", ", a5.as_str(), "};"))))
-    } else if(k == GM_ATOMIC_ADD_U32 or { k == GM_ATOMIC_ADD_F32 }) {
+        let ty = if(k == GM_ST_GLOBAL_F32X4) { ".v4.f32 " } else { ".v4.u32 " };
+        ln(str_cat((("    st.global", ty, addr.as_str(), ", {", a2.as_str(), ", ", a3.as_str(), ", "), (a4.as_str(), ", ", a5.as_str(), "};"))))
+    } else if(k == GM_ATOMIC_ADD_U32 or { k == GM_ATOMIC_ADD_F32 } or { k == GM_ATOMIC_MIN_U32 } or { k == GM_ATOMIC_MAX_U32 } or { k == GM_ATOMIC_EXCH_U32 }) {
         let (addr, a2, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), reg_of(f, res));
-        let ty = if(k == GM_ATOMIC_ADD_U32) { "u32" } else { "f32" };
-        ln(str_cat(("    atom.global.add.", ty, " ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ";")))
-    } else if(k == GM_LD_SHARED_F32) {
+        let op = if(k == GM_ATOMIC_ADD_U32) { "add.u32" } else if(k == GM_ATOMIC_ADD_F32) { "add.f32" }
+            else if(k == GM_ATOMIC_MIN_U32) { "min.u32" } else if(k == GM_ATOMIC_MAX_U32) { "max.u32" } else { "exch.b32" };
+        ln(str_cat(("    atom.global.", op, " ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ";")))
+    } else if(k == GM_ATOMIC_CAS_U32) {
+        let (addr, a2, a3, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), a(3), reg_of(f, res));
+        ln(str_cat(("    atom.global.cas.b32 ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), ";")))
+    } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 } or { k == GM_LD_SHARED_U64 } or { k == GM_LD_SHARED_U16 }) {
+        let ty = if(k == GM_LD_SHARED_F32) { ".f32 " } else if(k == GM_LD_SHARED_U32) { ".u32 " }
+            else if(k == GM_LD_SHARED_U64) { ".u64 " } else { ".u16 " };
         let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
-        ln(str_cat(("    ld.shared.f32 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_SHARED_F32) {
+        ln(str_cat(("    ld.shared", ty, rd.as_str(), ", ", addr.as_str(), ";")))
+    } else if(k == GM_ST_SHARED_F32 or { k == GM_ST_SHARED_U32 } or { k == GM_ST_SHARED_U64 } or { k == GM_ST_SHARED_U16 }) {
+        let ty = if(k == GM_ST_SHARED_F32) { ".f32 " } else if(k == GM_ST_SHARED_U32) { ".u32 " }
+            else if(k == GM_ST_SHARED_U64) { ".u64 " } else { ".u16 " };
         let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
-        ln(str_cat(("    st.shared.f32 ", addr.as_str(), ", ", a1.as_str(), ";")))
-    } else if(k == GM_LD_SHARED_U32) {
-        let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
-        ln(str_cat(("    ld.shared.u32 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_SHARED_U32) {
-        let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
-        ln(str_cat(("    st.shared.u32 ", addr.as_str(), ", ", a1.as_str(), ";")))
-    } else if(k == GM_LD_SHARED_U64) {
-        let (addr, rd) = (smem_addr_expr(f, def_i, av(0)), reg_of(f, res));
-        ln(str_cat(("    ld.shared.u64 ", rd.as_str(), ", ", addr.as_str(), ";")))
-    } else if(k == GM_ST_SHARED_U64) {
-        let (addr, a1) = (smem_addr_expr(f, def_i, av(0)), a(1));
-        ln(str_cat(("    st.shared.u64 ", addr.as_str(), ", ", a1.as_str(), ";")))
-    } else if(k == GM_LD_SHARED_F32X4) {
-        let addr = smem_addr_expr(f, def_i, av(0));
-        match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
-            Some(j) =>
-                let (_, v0, v1, v2, v3) = v4_outs[j];
-                let (r0, r1) = (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") }, if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") });
-                let (r2, r3) = (if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") }, if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") });
-                ln(str_cat((("    ld.shared.v4.f32 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";")))),
-            None => ln(str_cat(("    ld.shared.v4.f32 {%ft0, %ft1, %ft2, %ft3}, ", addr.as_str(), ";")))
-        }
-    } else if(k == GM_ST_SHARED_F32X4) {
+        ln(str_cat(("    st.shared", ty, addr.as_str(), ", ", a1.as_str(), ";")))
+    } else if(k == GM_LD_SHARED_F32X4 or { k == GM_LD_SHARED_U32X4 }) {
+        let (addr, is_f) = (smem_addr_expr(f, def_i, av(0)), k == GM_LD_SHARED_F32X4);
+        let (r0, r1, r2, r3) = v4_regs(f, v4_outs, res, is_f);
+        let ty = if(is_f) { ".v4.f32" } else { ".v4.u32" };
+        ln(str_cat((("    ld.shared", ty, " {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, ", addr.as_str(), ";"))))
+    } else if(k == GM_ST_SHARED_F32X4 or { k == GM_ST_SHARED_U32X4 }) {
         let (addr, a1, a2, a3, a4) = (smem_addr_expr(f, def_i, av(0)), a(1), a(2), a(3), a(4));
-        ln(str_cat((("    st.shared.v4.f32 ", addr.as_str(), ", {", a1.as_str(), ", ", a2.as_str(), ", "), (a3.as_str(), ", ", a4.as_str(), "};"))))
+        let ty = if(k == GM_ST_SHARED_F32X4) { ".v4.f32 " } else { ".v4.u32 " };
+        ln(str_cat((("    st.shared", ty, addr.as_str(), ", {", a1.as_str(), ", ", a2.as_str(), ", "), (a3.as_str(), ", ", a4.as_str(), "};"))))
+    } else if(k == GM_ATOMIC_ADD_SHARED_U32 or { k == GM_ATOMIC_ADD_SHARED_F32 }) {
+        let (addr, a1, rd) = (smem_addr_expr(f, def_i, av(0)), a(1), reg_of(f, res));
+        let ty = if(k == GM_ATOMIC_ADD_SHARED_U32) { "u32" } else { "f32" };
+        ln(str_cat(("    atom.shared.add.", ty, " ", rd.as_str(), ", ", addr.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_SMEM_PTR) {
         let (a0, rd) = (a(0), reg_of(f, res)); emit_smem_addr(rd.as_str(), a0.as_str())
     } else if(k == GM_MBAR_INIT) {
@@ -489,6 +519,10 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         ln(str_cat(("    cp.async.cg.shared.global [%rt0], [", a1.as_str(), "], 16;")))
     } else if(k == GM_CP_ASYNC_COMMIT) { ln(String::from("    cp.async.commit_group;")) }
     else if(k == GM_CP_ASYNC_WAIT_ALL) { ln(String::from("    cp.async.wait_all;")) }
+    else if(k == GM_CP_ASYNC_WAIT_GROUP) {
+        let n = match(const_i64_fast(f, def_i, av(0))) { Some(v) => v, None => 0i64 };
+        ln(str_cat(("    cp.async.wait_group ", n, ";")))
+    }
     else if(k == GM_CP_ASYNC_MBAR_ARRIVE) {
         let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
         ln(String::from("    cp.async.mbarrier.arrive.shared.b64 [%rt0];"))
@@ -522,25 +556,48 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
         let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
         ln(String::from("    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%rt0];"))
-    } else if(k == GM_MMA_M16N8K8_TF32) {
-        let (a0, a1, a2, a3) = (a(0), a(1), a(2), a(3));
-        let (b0, b1) = (a(4), a(5));
+    } else if(k == GM_MMA_M16N8K8_TF32 or { k == GM_MMA_M16N8K16_F16 } or { k == GM_MMA_M16N8K16_BF16 } or { k == GM_MMA_M16N8K32_S8 }) {
+        let (a0, a1, a2, a3, b0, b1) = (a(0), a(1), a(2), a(3), a(4), a(5));
         let (c0, c1, c2, c3) = (a(6), a(7), a(8), a(9));
-        let (r0, r1, r2, r3) = match(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res }) {
-            Some(j) =>
-                let (_, v0, v1, v2, v3) = v4_outs[j];
-                (if(v0 != SNO) { reg_of(f, v0) } else { String::from("%ft0") },
-                 if(v1 != SNO) { reg_of(f, v1) } else { String::from("%ft1") },
-                 if(v2 != SNO) { reg_of(f, v2) } else { String::from("%ft2") },
-                 if(v3 != SNO) { reg_of(f, v3) } else { String::from("%ft3") }),
-            None => (String::from("%ft0"), String::from("%ft1"), String::from("%ft2"), String::from("%ft3"))
-        };
+        let (r0, r1, r2, r3) = v4_regs(f, v4_outs, res, k != GM_MMA_M16N8K32_S8);
+        let mn = if(k == GM_MMA_M16N8K8_TF32) { "m16n8k8.row.col.f32.tf32.tf32.f32" }
+            else if(k == GM_MMA_M16N8K16_F16) { "m16n8k16.row.col.f32.f16.f16.f32" }
+            else if(k == GM_MMA_M16N8K16_BF16) { "m16n8k16.row.col.f32.bf16.bf16.f32" }
+            else { "m16n8k32.row.col.s32.s8.s8.s32" };
         ln(str_cat((
-            ("    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {", r0.as_str(), ", ", r1.as_str(), ", ", r2.as_str(), ", ", r3.as_str(), "}, "),
+            ("    mma.sync.aligned.", mn, " {", r0.as_str(), ", ", r1.as_str(), ", ", r2.as_str(), ", ", r3.as_str(), "}, "),
             (("{", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), "}, "),
              ("{", b0.as_str(), ", ", b1.as_str(), "}, {", c0.as_str(), ", ", c1.as_str(), ", ", c2.as_str(), ", ", c3.as_str(), "};"))
         )))
+    } else if(k == GM_MMA_M16N8K16_F16_F16) {
+        let (a0, a1, a2, a3, b0, b1, c0, c1) = (a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7));
+        let (r0, r1) = v2_regs(f, v4_outs, res);
+        ln(str_cat((
+            ("    mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {", r0.as_str(), ", ", r1.as_str(), "}, "),
+            (("{", a0.as_str(), ", ", a1.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), "}, "),
+             ("{", b0.as_str(), ", ", b1.as_str(), "}, {", c0.as_str(), ", ", c1.as_str(), "};"))
+        )))
+    } else if(k == GM_LDMATRIX_X2 or { k == GM_LDMATRIX_X2_TRANS }) {
+        let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
+        let (r0, r1) = v2_regs(f, v4_outs, res);
+        let tr = if(k == GM_LDMATRIX_X2_TRANS) { ".trans" } else { "" };
+        ln(str_cat(("    ldmatrix.sync.aligned.m8n8.x2", tr, ".shared.b16 {", r0.as_str(), ", ", r1.as_str(), "}, [%rt0];")))
+    } else if(k == GM_LDMATRIX_X4 or { k == GM_LDMATRIX_X4_TRANS }) {
+        let a0 = a(0); emit_smem_addr("%rt0", a0.as_str());
+        let (r0, r1, r2, r3) = v4_regs(f, v4_outs, res, false);
+        let tr = if(k == GM_LDMATRIX_X4_TRANS) { ".trans" } else { "" };
+        ln(str_cat((("    ldmatrix.sync.aligned.m8n8.x4", tr, ".shared.b16 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, [%rt0];"))))
     } else { fail_ptx(str_cat(("ptx: unsupported gpu.mem#", k))) }
+}
+
+fn emit_shift(f: &SFn, def_i: &Vec<usize>, r: &str, ty: STy, mn: &str, sty: &str, a: usize, b: usize) / {PtxOut} {
+    let sa = reg_of(f, a);
+    when(const_i64_fast(f, def_i, b)) { sh => when(sh >= 0i64 and { sh < 64i64 }) {
+        ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", ", sh, ";"))); return((), @emit_shift)
+    } };
+    let sb = reg_of(f, b);
+    if(ty is STy::I64) { ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", %rt0;"))) }
+    else { ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
 }
 
 fn comm_ops(f: &SFn, def_i: &Vec<usize>, a: usize, b: usize, signed_ok: Bool) -> (String, String) {
@@ -589,33 +646,9 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                     SBin::And => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    and", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::Or => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    or", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::Xor => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    xor", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
-                    SBin::Shl =>
-                        let sa = reg_of(f, a);
-                        match(const_i64_fast(f, def_i, b)) {
-                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shl", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
-                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shl.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shl.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
-                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shl.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shl.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
-                        },
-                    SBin::LShr =>
-                        let sa = reg_of(f, a);
-                        match(const_i64_fast(f, def_i, b)) {
-                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shr", ptx_bty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
-                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
-                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.b64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.b32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
-                        },
-                    SBin::AShr =>
-                        let sa = reg_of(f, a);
-                        match(const_i64_fast(f, def_i, b)) {
-                            Some(sh) => if(sh >= 0i64 and { sh < 64i64 }) { ln(str_cat(("    shr", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sh, ";"))) }
-                                else if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.s64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.s32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) },
-                            None => if(inst.ty is STy::I64) { let sb = reg_of(f, b); ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    shr.s64 ", r, ", ", sa.as_str(), ", %rt0;"))) }
-                                else { let sb = reg_of(f, b); ln(str_cat(("    shr.s32 ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
-                        },
+                    SBin::Shl => emit_shift(f, def_i, r, inst.ty, "shl", ptx_bty(inst.ty), a, b),
+                    SBin::LShr => emit_shift(f, def_i, r, inst.ty, "shr", ptx_bty(inst.ty), a, b),
+                    SBin::AShr => emit_shift(f, def_i, r, inst.ty, "shr", ptx_sty(inst.ty), a, b),
                     SBin::FAdd => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    add", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::FSub => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    sub", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::FMul => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    mul", ftz, ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
@@ -910,7 +943,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, mod_smem: Bo
     ln(str_cat(("    .reg .b64 %rdt<", nt, ">;", if(mrd > 0) { str_cat((" .reg .b64 %rd<", mrd, ">;")) } else { String::new() })));
     ln(str_cat(("    .reg .f32 %ft<", nt, ">;", if(mf > 0) { str_cat((" .reg .f32 %f<", mf, ">;")) } else { String::new() })));
     when(mfd > 0) { ln(str_cat(("    .reg .f64 %fd<", mfd, ">; .reg .f64 %fdt<", nt, ">;"))) };
-    when(mrh > 0) { ln(str_cat(("    .reg .b16 %rh<", mrh, ">; .reg .b16 %rht<", nt, ">;"))) };
+    ln(str_cat(("    .reg .b16 %rht<", nt, ">;", if(mrh > 0) { str_cat((" .reg .b16 %rh<", mrh, ">;")) } else { String::new() })));
 
     // Load `.entry` parameters from `.param` state space, or copy `.func` register args into SSA regs.
     if(is_entry) {
