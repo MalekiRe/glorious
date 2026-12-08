@@ -1,0 +1,92 @@
+// Segmented Sieve of Eratosthenes up to 60,000,000 using L1-sized 32 KiB
+// `Vec<u8>` segments and tight strided odd-multiple marking loops.
+
+const LIMIT: usize = 60000000;
+const SEG_SIZE: usize = 32768;
+
+fn isqrt(n: usize) -> usize {
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while({ y < x }) {
+        x = y;
+        y = (x + n / x) / 2
+    };
+    x
+}
+
+fn main() -> i64 {
+    let root = isqrt(LIMIT);
+    let mut small: Vec<u8> = Vec::new();
+    small.resize(root + 1, 0u8);
+
+    let mut i: usize = 2;
+    while({ i * i <= root }) {
+        if(small[i] == 0u8) {
+            let mut j = i * i;
+            while({ j <= root }) {
+                small[j] = 1u8;
+                j = j + i
+            }
+        };
+        i = i + 1
+    };
+
+    let mut primes: Vec<usize> = Vec::new();
+    let mut p: usize = 3;
+    while({ p <= root }) {
+        if(small[p] == 0u8) { primes.push(p) };
+        p = p + 2
+    };
+
+    let mut seg: Vec<u8> = Vec::new();
+    seg.resize(SEG_SIZE, 0u8);
+
+    let mut count: i64 = 1; // prime 2
+    let mut last_prime: i64 = 2;
+    let mut checksum: i64 = 2;
+
+    let mut low: usize = 3;
+    while({ low <= LIMIT }) {
+        let high = if(low + SEG_SIZE - 1 < LIMIT) { low + SEG_SIZE - 1 } else { LIMIT };
+        let seg_len = high - low + 1;
+
+        let mut k: usize = 0;
+        while({ k < seg_len }) { seg[k] = 0u8; k = k + 1 };
+
+        let mut idx: usize = 0;
+        while({ idx < primes.len() }) {
+            let pr = primes[idx];
+            let p2 = pr * pr;
+            if(p2 > high) {
+                idx = primes.len()
+            } else {
+                let mut start = if(p2 >= low) { p2 } else { ((low + pr - 1) / pr) * pr };
+                if(start % 2 == 0) { start = start + pr };
+                let step = pr * 2;
+                let mut j = start - low;
+                while({ j < seg_len }) {
+                    seg[j] = 1u8;
+                    j = j + step
+                };
+                idx = idx + 1
+            }
+        };
+
+        let mut off: usize = if(low % 2 == 0) { 1 } else { 0 };
+        while({ off < seg_len }) {
+            if(seg[off] == 0u8) {
+                let val = (low + off) as i64;
+                count = count + 1;
+                last_prime = val;
+                checksum = int_and(checksum * 31 + val, 1099511627775)
+            };
+            off = off + 2
+        };
+
+        low = low + SEG_SIZE
+    };
+
+    say(count);
+    say(last_prime);
+    checksum
+}
