@@ -30,8 +30,8 @@ pub mod lock;
 pub mod layout;
 
 use std::vec::{Vec};
-use std::host::{run_host, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs,
-    run_process, exit, env, current_dir, args, write_stdout, write_stderr};
+use std::host::{run_host, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
+    run_process, child_spawn, child_wait, exit, env, current_dir, args, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
 use manifest::{BuildProfile};
 use layout::{Layout, lay_out, map_errors};
@@ -338,9 +338,9 @@ fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> 
     }
 }
 
-// Built, and run with these arguments: what it writes written, its exit
-// code ours.
-fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+// Built, and run with these arguments: inheriting stdin/stdout/stderr so
+// interactive TTYs and live output stream directly, its exit code ours.
+fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let which = match(to_run(root, cwd, o)) { Ok(w) => w, Err(e) => @run(Err(e)) };
     let one = Options { manifest_path: o.manifest_path.clone(), target_dir: o.target_dir.clone(), bin: match(which) { Some(w) => Some(w), None => o.bin.clone() }, release: o.release, names: Vec::new() };
     let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
@@ -349,8 +349,12 @@ fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<
     let mut i = 0;
     while({ i < program_args.len() }) { shown.push_str(" "); shown.push_str(program_args[i].as_str()); i = i + 1 };
     status("Running", shown.as_str());
-    match(run_process(exe.clone(), program_args, Vec::new())) {
-        Ok(done) => write_stdout(done.stdout); write_stderr(done.stderr); Ok(done.code),
+    match(child_spawn(exe.clone(), program_args, 0i32)) {
+        Ok((pid, _, _, _)) => match(child_wait(pid, true)) {
+            Ok(Some(code)) => Ok(code),
+            Ok(None) => Ok(0i32),
+            Err(e) => Err(text("could not wait for ") + exe.as_str() + ": " + fsx::why(e).as_str())
+        },
         Err(e) => Err(text("could not run ") + exe.as_str() + ": " + fsx::why(e).as_str())
     }
 }
@@ -442,7 +446,7 @@ fn fail(e: String) -> i32 / {Console} { eprintln((text("error: ") + e.as_str()).
 
 fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Err(e) => fail(e) } }
 
-fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options { manifest_path: None, target_dir: None, bin: None, release: false, names: Vec::new() };
     // (Before the command: `--manifest-path PATH`, `--target-dir DIR`; after it, its own.)
