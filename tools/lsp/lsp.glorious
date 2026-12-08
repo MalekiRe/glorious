@@ -177,22 +177,27 @@ fn publish_said(s: &mut Server, k: usize, said: &Vec<diag::Said>) / {Console} {
 // stage 1's in their place.
 fn check(s: &mut Server, k: usize) / {Console, FileWrite, FileChange, Process, FileRead, FileList} {
     let syntax = diag::syntax(&Vec::index(&s.docs, k).src);
+    let (_, file_idx) = navigate::program_of(&mut s.names, &s.docs, k);
     let early = if(syntax.len() > 0) { syntax } else {
         let found = typed::found(&mut s.names, &s.docs, k);
         diag::compiled(&Vec::index(&s.docs, k).src, &found)
     };
-    if(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) } else { () };
-    if(STAGE1) {
-        let d = Vec::index(&s.docs, k);
-        let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
-        match(ran) {
-            Err(why) => log(why.as_str()),
-            Ok(found) =>
-                let src = &Vec::index(&s.docs, k).src;
-                let said = diag::merged(diag::compiled(src, &found), diag::syntax(src));
-                publish_said(s, k, &said)
-        }
-    } else { () }
+    if(file_idx > 0) {
+        publish_said(s, k, &early)
+    } else {
+        if(early.len() > 0 or { Vec::index(&s.docs, k).shown > 0 }) { publish_said(s, k, &early) } else { () };
+        if(STAGE1) {
+            let d = Vec::index(&s.docs, k);
+            let ran = compile(&*s, d.uri.as_str(), source::text(&d.src));
+            match(ran) {
+                Err(why) => log(why.as_str()),
+                Ok(found) =>
+                    let src = &Vec::index(&s.docs, k).src;
+                    let said = diag::merged(diag::compiled(src, &found), diag::syntax(src));
+                    publish_said(s, k, &said)
+            }
+        } else { () }
+    }
 }
 
 // A request or notification's parameters' `textDocument.uri`.
