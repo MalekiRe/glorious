@@ -110,7 +110,8 @@ pub struct BcMod {
     pub ty_ov_i32: usize, pub ty_ov_i64: usize, pub ty_cpair_ii: usize,
     pub attr_groups: Vec<BcAttrEntry>, attr_group_map: HashMap<String, usize>,
     pub attr_sets: Vec<Vec<usize>>, attr_set_map: HashMap<String, usize>,
-    pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>
+    pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>,
+    pub triple: String, pub datalayout: String
 }
 
 pub fn new_bc_mod() -> BcMod {
@@ -120,7 +121,8 @@ pub fn new_bc_mod() -> BcMod {
         ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0, ty_ret_pair_ii: 0,
         ty_ov_i32: 0, ty_ov_i64: 0, ty_cpair_ii: 0,
         attr_groups: Vec::new(), attr_group_map: HashMap::new(), attr_sets: Vec::new(), attr_set_map: HashMap::new(),
-        globals: Vec::new(), fns: Vec::new(), consts: Vec::new()
+        globals: Vec::new(), fns: Vec::new(), consts: Vec::new(),
+        triple: String::new(), datalayout: String::new()
     };
     let (tp, tv, t1, t8, t16, t32, t64, tf32, tf64) = (
         intern_ty(&mut m, BcTy::Ptr), intern_ty(&mut m, BcTy::Void), intern_ty(&mut m, BcTy::Int(1)),
@@ -502,7 +504,10 @@ pub fn encode_module_with_bodies(m: &BcMod, fn_bytes: &Vec<u8>) -> Vec<u8> {
     let mut w = new_writer(m.globals.len() * 64 + m.fns.len() * 64 + fn_bytes.len() + 16384);
     let (iob, iso) = w_enter(&mut w, 13, 5); w_rec_str(&mut w, 1, "LLVM22.1.6"); w_rec1(&mut w, 2, 0u64); w_exit(&mut w, iob, iso);
     let (mut strtab, (mob, mso)) = (Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096), w_enter(&mut w, 8, 3));
-    w_rec1(&mut w, 1, 2u64); encode_types(&mut w, &m.tys); encode_attrs(&mut w, m);
+    w_rec1(&mut w, 1, 2u64);
+    when(not(m.triple.is_empty())) { w_rec_str(&mut w, 2, m.triple.as_str()) };
+    when(not(m.datalayout.is_empty())) { w_rec_str(&mut w, 3, m.datalayout.as_str()) };
+    encode_types(&mut w, &m.tys); encode_attrs(&mut w, m);
     let n_gv_fn = m.globals.len() + m.fns.len();
     for_n(m.globals.len()) { i =>
         let g = &m.globals[i]; let (soff, slen) = push_strtab(&mut strtab, g.name.as_str());

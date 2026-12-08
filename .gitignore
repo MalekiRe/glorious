@@ -2,6 +2,7 @@
 /.idea/
 /vm/target/
 /runtime/libglorious_rt.a
+/runtime/libglorious_rt_android_*.a
 /runtime/*.o
 /runtime/*.ll
 /build/

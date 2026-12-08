@@ -10,6 +10,7 @@ use crate::mem::{
     tsan_sync, glo3_call_void1, glo3_call_adapt,
     glo3_addr_os_thread_entry, glo3_addr_pool_worker,
     glo3_addr_run_cold, glo3_addr_run_scoped, glo3_addr_run_join,
+    glo3_sys_futex, glo3_sc_nprocessors_onln, glo3_default_thread_stack,
     free, sysconf, sched_yield, syscall, __errno_location,
     pthread_mutex_lock, pthread_mutex_unlock,
     pthread_cond_wait, pthread_cond_signal, pthread_cond_broadcast,
@@ -18,8 +19,6 @@ use crate::mem::{
 };
 use crate::fiber::{note_stack};
 
-const THREAD_STACK: usize = 1073741824usize; // 1 GiB
-const SYS_FUTEX: i64 = 202i64;
 const FUTEX_WAIT_PRIVATE: i64 = 128i64;
 const FUTEX_WAKE_PRIVATE: i64 = 129i64;
 
@@ -43,7 +42,7 @@ pub extern "C" fn glo3_futex_wait_exp(p: *const u32, expected: u32, timeout: i64
             w_i64(p_ts + 8, timeout % 1000000000i64);
             p_ts
         };
-        let r = syscall(SYS_FUTEX, ptr_address(p), FUTEX_WAIT_PRIVATE, expected, tp, 0usize, 0u32);
+        let r = syscall(glo3_sys_futex(), ptr_address(p), FUTEX_WAIT_PRIVATE, expected, tp, 0usize, 0u32);
         if(r == 0) { 0 } else {
             let err = r_i32(__errno_location());
             if(err == 11i32) { 1 } else if(err == 110i32) { 2 } else { 0 }
@@ -55,13 +54,13 @@ pub extern "C" fn glo3_futex_wait_exp(p: *const u32, expected: u32, timeout: i64
 pub extern "C" fn glo3_futex_wake_exp(p: *const u32, n: i64) -> i64 {
     unsafe {
         let c = if(n <= 0) { 0u32 } else if(n > 2147483647) { 2147483647u32 } else { n as u32 };
-        let r = syscall(SYS_FUTEX, ptr_address(p), FUTEX_WAKE_PRIVATE, c, 0usize, 0usize, 0u32);
+        let r = syscall(glo3_sys_futex(), ptr_address(p), FUTEX_WAKE_PRIVATE, c, 0usize, 0usize, 0u32);
         if(r < 0) { 0 } else { r }
     }
 }
 
 pub unsafe fn available_par() -> i64 {
-    let n = sysconf(84i32); // _SC_NPROCESSORS_ONLN
+    let n = sysconf(glo3_sc_nprocessors_onln()); // _SC_NPROCESSORS_ONLN
     if(n < 1) { 1 } else { n }
 }
 
@@ -110,7 +109,7 @@ pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: 
         w_usize(arg, ptr_address(adapt));
         w_usize(arg + 8, ptr_address(code));
         w_usize(arg + 16, ptr_address(env));
-        let sz = if(stack > 0) { stack as usize } else { THREAD_STACK };
+        let sz = if(stack > 0) { stack as usize } else { glo3_default_thread_stack() };
         let attr = xcalloc(64);
         let _ = pthread_attr_init(attr);
         let _ = pthread_attr_setstacksize(attr, sz);
@@ -282,7 +281,7 @@ unsafe fn get_pool() -> usize {
             let n = available_par() as usize;
             let attr = xcalloc(64);
             let _ = pthread_attr_init(attr);
-            let _ = pthread_attr_setstacksize(attr, THREAD_STACK);
+            let _ = pthread_attr_setstacksize(attr, glo3_default_thread_stack());
             let mut i = 0;
             while({ i < n }) {
                 let wa = xmalloc(16);

@@ -12,7 +12,7 @@ use crate::mem::{
     a_load_u64, a_store_u64, a_cas_u64,
     raw_buf_reserve, raw_buf_push_byte, raw_buf_push_bytes, raw_buf_push_str, raw_buf_push_utf8,
     write_all, write_stderr_str, io_flush_locked, rt_flush, rt_wrong, cstr_ptr,
-    glo3_call_void0, glo3_addr_start_thread,
+    glo3_call_void0, glo3_addr_start_thread, glo3_default_thread_stack,
     malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield,
     pthread_mutex_lock, pthread_mutex_trylock, pthread_mutex_unlock,
     pthread_attr_init, pthread_attr_setstacksize, pthread_attr_destroy,
@@ -188,7 +188,7 @@ pub extern "C" fn glo3_start_exp(
         on_overflow();
         let attr = xcalloc(64);
         let _ = pthread_attr_init(attr);
-        let _ = pthread_attr_setstacksize(attr, 1073741824usize); // 1 GiB
+        let _ = pthread_attr_setstacksize(attr, glo3_default_thread_stack());
         let mut th: [usize; 1] = [0usize];
         let thp = ptr_mut_address(fixed_ptr(&th));
         let rc = pthread_create(thp, attr, glo3_addr_start_thread(), ptr_address(entry));

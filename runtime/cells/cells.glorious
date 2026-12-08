@@ -8,7 +8,7 @@ use crate::mem::{
     st_at, tls_get, xmalloc, xrealloc,
     r_u8, w_u8, r_u64, w_u64, r_usize, w_usize,
     raw_vec_push, tsan_sync,
-    glo3_call_adapt, glo3_addr_called_back,
+    glo3_call_adapt, glo3_addr_called_back, glo3_write_cb_trampoline,
     free, memcpy, mmap, mprotect, exit, pthread_self,
     pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_wait, pthread_cond_broadcast,
     rt_flush, rt_wrong, write_stderr_str
@@ -214,23 +214,9 @@ pub extern "C" fn glo3_callback_exp(adapt: *const u8, code: *const u8, env: *con
         let _ = pthread_mutex_lock(st_at(OFF_CB_MUTEX));
         raw_vec_push(st_at(OFF_CB_PTR), ctx);
         let _ = pthread_mutex_unlock(st_at(OFF_CB_MUTEX));
-        // x86-64 System V trampoline (39 bytes):
-        // mov r9, r8; mov r8, rcx; mov rcx, rdx; mov rdx, rsi; mov rsi, rdi;
-        // mov rdi, ctx; mov rax, glo3_called_back; jmp rax
         let page = mmap(0, 4096, 3i32, MAP_OWN, -1i32, 0i64);
         when(page == 18446744073709551615usize) { rt_wrong() };
-        let head: [u8; 17] = [
-            0x4Du8, 0x89u8, 0xC1u8, 0x49u8, 0x89u8, 0xC8u8, 0x48u8, 0x89u8, 0xD1u8,
-            0x48u8, 0x89u8, 0xF2u8, 0x48u8, 0x89u8, 0xFEu8, 0x48u8, 0xBFu8
-        ];
-        let mut i = 0;
-        while({ i < 17 }) { w_u8(page + i, head[i]); i = i + 1 };
-        w_u64(page + 17, ctx as u64);
-        w_u8(page + 25, 0x48u8);
-        w_u8(page + 26, 0xB8u8);
-        w_u64(page + 27, glo3_addr_called_back() as u64);
-        w_u8(page + 35, 0xFFu8);
-        w_u8(page + 36, 0xE0u8);
+        glo3_write_cb_trampoline(page, ctx, glo3_addr_called_back());
         when(mprotect(page, 4096, 5i32) != 0i32) { rt_wrong() };
         page as u64
     }
