@@ -2029,7 +2029,8 @@ fn collect_boxes(p: &mut Program, c: &Cache) {
 fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, params: &Vec<usize>, ret: usize, param_refs: Span, inline_hint: usize) -> Sig {
     let p_span = laids_of(p, t, c, params); let c_span = laids_of(p, t, c, caps);
     let r_laid = lay_of(p, t, c, ret); let rp = not(reaches(t, c, ret));
-    let attrs = if(param_refs.len == 0) { empty() } else {
+    let has_cap_refs = caps.len() > 0 and { caps.len() <= 12 } and { any_of(caps.len()) { i => t.tys[caps[i]] is Ty::Ref(_) } };
+    let attrs = if(param_refs.len == 0 and { not(has_cap_refs) }) { empty() } else {
         let start = p.texts.len();
         for_n(params.len()) { i =>
             let pr = if(i < param_refs.len) { t.lists[param_refs.start + i] } else { 2 };
@@ -2042,7 +2043,19 @@ fn build_sig(p: &mut Program, t: &mut Types, c: &mut Cache, caps: &Vec<usize>, p
             };
             Vec::push(&mut p.texts, a)
         };
-        Span { start: start, len: params.len() }
+        when(has_cap_refs) {
+            for_n(caps.len()) { i =>
+                let a = match(t.tys[caps[i]]) {
+                    Ty::Ref(inner) =>
+                        let base = if(freeze_ty(t, c, inner)) { "noalias" } else { "" };
+                        let sz = if(undecided(t, c, inner)) { 0 } else { lay_of(p, t, c, inner).size };
+                        if(sz > 0) { if(base.len() == 0) { str_cat(("dereferenceable(", sz, ")")) } else { str_cat((base, " dereferenceable(", sz, ")")) } } else { String::from(base) },
+                    _ => String::new()
+                };
+                Vec::push(&mut p.texts, a)
+            }
+        };
+        Span { start: start, len: params.len() + (if(has_cap_refs) { caps.len() } else { 0 }) }
     };
     Sig { known: true, params: p_span, caps: c_span, ret: r_laid, ret_plain: rp, attrs: attrs, inline_hint: inline_hint }
 }

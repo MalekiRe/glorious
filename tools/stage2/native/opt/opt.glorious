@@ -165,7 +165,8 @@ fn can_inline_core(p: &Program, st: &OptState, gf: usize) -> Bool {
     let sg = match(sig_of(p, gf)) { Some(s) => s, None => return(false, @can_inline_core) };
     let im = int_and(sg.inline_hint, 3usize);
     when(im == INLINE_NEVER) { return(false, @can_inline_core) };
-    when(any_of(sg.attrs.len) { i => not(p.texts[sg.attrs.start + i].is_empty()) }) { return(false, @can_inline_core) };
+    let p_attr_n = if(sg.attrs.len < sg.params.len) { sg.attrs.len } else { sg.params.len };
+    when(any_of(p_attr_n) { i => not(p.texts[sg.attrs.start + i].is_empty()) }) { return(false, @can_inline_core) };
     let cl = clause_at(p, p.fns[gf], 0);
     let lim = if(im == INLINE_ALWAYS) { 48 } else if(get_bool(&st.was_once, gf)) { 24 } else { 4 };
     all_of(cl.pats.len) { i => is_triv_pat(p, p.nums[cl.pats.start + i]) } and { fn_size_le(p, gf, lim) }
@@ -229,7 +230,7 @@ fn expand_spec_lays(p: &Program, sg: Sig, sp: Span, spec: &Vec<(usize, usize)>, 
         let kf = spec_lookup(spec, pos_off + j);
         if(kf == NO) {
             Vec::push(&mut omap, (out_off + out.len(), 1)); Vec::push(&mut out, p.laids[sp.start + j]);
-            when(with_attrs) { Vec::push(&mut attrs, if(j < sg.attrs.len) { clone(&p.texts[sg.attrs.start + j]) } else { String::new() }) }
+            when(with_attrs) { Vec::push(&mut attrs, if(pos_off + j < sg.attrs.len) { clone(&p.texts[sg.attrs.start + pos_off + j]) } else { String::new() }) }
         } else {
             let ksg = match(sig_of(p, kf)) { Some(s) => s, None => sg };
             Vec::push(&mut omap, (out_off + out.len(), ksg.caps.len));
@@ -248,10 +249,11 @@ fn specialize_fn(p: &mut Program, st: &mut OptState, fun: usize, spec: &Vec<(usi
         HashMap::insert(&mut st.spec_ix, h, st.specs.len());
         Vec::push(&mut st.specs, (fun, map_n(spec.len()) { i => spec[i] }, new_fi)); Vec::push(&mut st.spec_next, prev);
         let (nparams, pmap, nattrs) = expand_spec_lays(p, sg, sg.params, spec, 0, 0, true);
-        let (new_np, (ncaps, cmap, _)) = (nparams.len(), expand_spec_lays(p, sg, sg.caps, spec, np, nparams.len(), false));
+        let (new_np, (ncaps, cmap, ncattrs)) = (nparams.len(), expand_spec_lays(p, sg, sg.caps, spec, np, nparams.len(), true));
         let (new_nc, attr_start) = (ncaps.len(), p.texts.len());
         for_n(nattrs.len()) { i => Vec::push(&mut p.texts, clone(&nattrs[i])) };
-        let new_sig = Sig { known: true, params: push_span(&mut p.laids, &nparams), caps: push_span(&mut p.laids, &ncaps), ret: sg.ret, ret_plain: sg.ret_plain, attrs: Span { start: attr_start, len: nattrs.len() }, inline_hint: sg.inline_hint };
+        for_n(ncattrs.len()) { i => Vec::push(&mut p.texts, clone(&ncattrs[i])) };
+        let new_sig = Sig { known: true, params: push_span(&mut p.laids, &nparams), caps: push_span(&mut p.laids, &ncaps), ret: sg.ret, ret_plain: sg.ret_plain, attrs: Span { start: attr_start, len: nattrs.len() + ncattrs.len() }, inline_hint: sg.inline_hint };
         let (cs, mut new_cls, mut wild_pat) = (p.fns[fun], Vec::with_capacity(p.fns[fun].len), NO);
         for_n(cs.len) { ci =>
             let cl = clause_at(p, cs, ci);

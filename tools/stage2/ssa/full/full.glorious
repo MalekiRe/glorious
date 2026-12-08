@@ -1697,18 +1697,58 @@ fn ensure_slot(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, i: us
     t
 }
 
-fn resolve_callee(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fa: Atom, addr_taken: Bool) -> (usize, usize, usize) / {FullErr} {
+fn resolve_callee_raw(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fa: Atom, addr_taken: Bool) -> (usize, usize, usize) / {FullErr} {
     match(fa) {
         Atom::Var(i) => match(HashMap::get(&fr.known, &i)) {
             Some(kn) =>
                 let (gf, env0) = *kn;
-                let env = materialize_env(cx, fc, p, env0);
                 let sid = ensure_core_sfn(cx, p, gf, addr_taken);
                 let code = if(addr_taken) { sfn_emit(&mut fc.f, fc.cur_bb, STy::Ptr, SOp::FnAddr(sid)) } else { sid };
-                (gf, code, env),
+                (gf, code, env0),
             None => let (c, e) = ld_clo(fc, f_slot(fr, i)); (NO, c, e)
         },
         Atom::Int(_) => fail_full(String::from("ssa::full: call int"))
+    }
+}
+
+fn resolve_callee(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, fa: Atom, addr_taken: Bool) -> (usize, usize, usize) / {FullErr} {
+    let (gf, code, env0) = resolve_callee_raw(cx, fc, p, fr, fa, addr_taken);
+    let env = if(gf != NO) { materialize_env(cx, fc, p, env0) } else { env0 };
+    (gf, code, env)
+}
+
+fn is_flat_caps_fn(p: &Program, g: &FullProg, fi: usize, sg: Sig) -> Bool {
+    let nc = sg.caps.len;
+    nc > 0 and { nc <= 12 } and { get_bool(&g.reg_args, fi) } and { get_bool(&g.direct_abi, fi) }
+        and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) } and { not(get_bool(&g.rel.tagged, fi)) }
+        and { all_of(nc) { j => let cl = p.laids[sg.caps.start + j]; cl.size == 0 or { scalar_sty_of(p, cl).is_some() } } }
+}
+
+fn push_flat_caps(fc: &mut FnCtx, p: &Program, sg: Sig, env0: usize, cargs: &mut Vec<usize>) {
+    let caps = laids_vec(p, sg.caps);
+    if(is_def_env(env0)) {
+        let dslots = copy_vec(&fc.def_envs[env0 - DEF_ENV_BASE]);
+        for_n(caps.len()) { j =>
+            let cl = caps[j];
+            when(cl.size > 0) {
+                when(scalar_sty_of(p, cl)) { st =>
+                    let v = e_op(fc, st, SOp::Load(dslots[j].0, sty_bytes(st)));
+                    Vec::push(cargs, v)
+                }
+            }
+        }
+    } else {
+        let (cap_fields, _, _) = caps_of(&caps);
+        for_n(caps.len()) { j =>
+            let cl = caps[j];
+            when(cl.size > 0 and { j < cap_fields.len() }) {
+                when(scalar_sty_of(p, cl)) { st =>
+                    let cp = ptr_off(fc, env0, cap_fields[j].0);
+                    let v = e_op(fc, st, SOp::Load(cp, sty_bytes(st)));
+                    Vec::push(cargs, v)
+                }
+            }
+        }
     }
 }
 
@@ -1748,16 +1788,21 @@ fn emit_call_args_slots(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullP
 }
 
 fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> usize / {FullErr} {
-    let (fun, code, env0) = resolve_callee(cx, fc, p, fr, fa, false);
+    let (fun, code, env_raw) = resolve_callee_raw(cx, fc, p, fr, fa, false);
     when(fun != NO and { get_bool(&g.reg_args, fun) }) {
         when(sig_of(p, fun)) { sg =>
             let params = laids_vec(p, sg.params);
             let is_dir = get_bool(&g.direct_abi, fun);
+            let flat_c = is_flat_caps_fn(p, g, fun, sg);
             let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
             let has_out = not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() };
             let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-            let mut cargs: Vec<usize> = Vec::with_capacity(2 + params.len() * 2);
-            when(sg.caps.len > 0) { Vec::push(&mut cargs, tag_env_if(fc, g, env0, fun, cons)) };
+            let mut cargs: Vec<usize> = Vec::with_capacity(2 + sg.caps.len + params.len() * 2);
+            if(flat_c) { push_flat_caps(fc, p, sg, env_raw, &mut cargs) }
+            else when(sg.caps.len > 0) {
+                let env0 = materialize_env(cx, fc, p, env_raw);
+                Vec::push(&mut cargs, tag_env_if(fc, g, env0, fun, cons))
+            };
             when(has_out) { Vec::push(&mut cargs, out_ptr) };
             for_n(params.len()) { j =>
                 let pl = params[j];
@@ -1802,6 +1847,7 @@ fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, f
     };
     let expected = if(fun != NO) { match(sig_of(p, fun)) { Some(sg) => Some(laids_vec(p, sg.params)), None => None } } else { None };
     let aptrs = emit_call_args_slots(cx, fc, p, g, fr, av, expected);
+    let env0 = if(fun != NO) { materialize_env(cx, fc, p, env_raw) } else { env_raw };
     let env = tag_env_if(fc, g, env0, fun, cons);
     let mut cargs = Vec::with_capacity(2 + aptrs.len());
     Vec::push(&mut cargs, env); Vec::push(&mut cargs, out_ptr);
@@ -1905,15 +1951,20 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
     };
     if(inlined) { when(is_tail) { emit_ret_ok(fc) } }
     else {
-        let (fun, code, env) = resolve_callee(cx, fc, p, fr, th, false);
+        let (fun, code, env_raw) = resolve_callee_raw(cx, fc, p, fr, th, false);
         if(fun != NO and { get_bool(&g.reg_args, fun) }) {
             when(sig_of(p, fun)) { sg =>
                 let is_dir = get_bool(&g.direct_abi, fun);
+                let flat_c = is_flat_caps_fn(p, g, fun, sg);
                 let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
                 let has_out = not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() };
                 let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-                let mut cargs: Vec<usize> = Vec::with_capacity(3);
-                when(sg.caps.len > 0) { Vec::push(&mut cargs, env) };
+                let mut cargs: Vec<usize> = Vec::with_capacity(3 + sg.caps.len);
+                if(flat_c) { push_flat_caps(fc, p, sg, env_raw, &mut cargs) }
+                else when(sg.caps.len > 0) {
+                    let env = materialize_env(cx, fc, p, env_raw);
+                    Vec::push(&mut cargs, env)
+                };
                 when(has_out) { Vec::push(&mut cargs, dst) };
                 when(sg.params.len > 0) {
                     let p0 = p.laids[sg.params.start];
@@ -1929,6 +1980,7 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
                 }
             }; ()
         } else {
+            let env = if(fun != NO) { materialize_env(cx, fc, p, env_raw) } else { env_raw };
             let cargs = Vec::from_array([env, dst, rslot]);
             let st = if(fun != NO) { call_sfn(fc, code, STy::I32, &cargs) } else { call_ind(fc, code, STy::I32, &cargs) };
             let st_eff = if(fun != NO and { get_bool(&g.no_unwind, fun) }) { SNO } else { st };
@@ -3197,6 +3249,7 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
     let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
     let is_reg = get_bool(&g.reg_args, fi);
     let is_dir = get_bool(&g.direct_abi, fi);
+    let flat_c = is_flat_caps_fn(p, g, fi, sg);
     let is_cyc = get_bool(&g.cyclic, fi);
     let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
     let has_out = if(is_reg) { not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() } } else { true };
@@ -3205,8 +3258,28 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
     sf.is_unw_ret = not(is_dir);
     sf.inline_hint = if(get_bool(&g.cold, fi)) { int_or(sg.inline_hint, 4usize) } else { sg.inline_hint };
     let bb0 = sfn_block(&mut sf);
-    let alias_caps = nc > 0 and { not(is_cyc) } and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) };
-    let ep = if(not(is_reg) or { nc > 0 }) {
+    let alias_caps = not(flat_c) and { nc > 0 } and { not(is_cyc) } and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) };
+    let mut dir_c_vals: Vec<usize> = Vec::with_capacity(if(flat_c) { nc } else { 0 });
+    let ep = if(flat_c) {
+        for_n(nc) { j =>
+            let cl = caps[j];
+            if(cl.size == 0) { Vec::push(&mut dir_c_vals, SNO) }
+            else {
+                let st = match(scalar_sty_of(p, cl)) { Some(s) => s, None => STy::I64 };
+                let ap = sfn_block_param(&mut sf, bb0, st); Vec::push(&mut sf.params, ap);
+                let attr = if(st is STy::Ptr) {
+                    let ba = if(np + j < sg.attrs.len) { p.texts[sg.attrs.start + np + j].as_str() } else { "" };
+                    let ro = not(bm2_has(&g.written, fi, np + j));
+                    if(not(ba.is_empty())) {
+                        if(ro) { str_cat((ba, " readonly nonnull")) } else { str_cat((ba, " nonnull")) }
+                    } else if(ro) { String::from("readonly") } else { String::new() }
+                } else { String::new() };
+                Vec::push(&mut sf.param_attrs, attr);
+                Vec::push(&mut dir_c_vals, ap)
+            }
+        };
+        SNO
+    } else if(not(is_reg) or { nc > 0 }) {
         let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
         Vec::push(&mut sf.param_attrs, if(nc == 0) { String::from("readonly nocapture") } else if(alias_caps) { String::from("readonly nonnull") } else { String::new() });
         v
@@ -3318,7 +3391,15 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
         }
     };
     for_n(nc) { j =>
-        if(alias_caps and { j < cap_fields.len() }) {
+        if(flat_c) {
+            let l = caps[j];
+            if(l.size == 0 or { dir_c_vals[j] == SNO }) { let sl = alloc_buf(&mut fc, 1, 1); Vec::push(&mut fc.self_slots, sl) }
+            else {
+                let sl = alloc_buf(&mut fc, l.size, l.align);
+                e_void(&mut fc, SOp::Store(sl, dir_c_vals[j], l.size));
+                Vec::push(&mut fc.self_slots, sl)
+            }
+        } else if(alias_caps and { j < cap_fields.len() }) {
             let cp = ptr_off(&mut fc, env_var, cap_fields[j].0);
             Vec::push(&mut fc.self_slots, cp)
         } else {

@@ -88,13 +88,15 @@ pub fn ctor_fields_of(t: &Types, tag: usize, ty: usize) -> Option<Vec<usize>> {
 // ---------------------------------------------------------------- layout cache & interning
 
 pub struct Cache {
-    lays: HashMap<usize, Laid>, holds: HashMap<usize, Bool>, pub boxes: HashMap<usize, Laid>, reach: HashMap<usize, Bool>,
+    lays: HashMap<usize, Laid>, holds: HashMap<usize, Bool>, pub boxes: HashMap<usize, Laid>,
+    reach: HashMap<usize, Bool>, freeze: HashMap<usize, Bool>, undec: HashMap<usize, Bool>,
     made_addr: usize, made_ptr: usize, made_call: usize, made_held: usize, made_nothing: usize,
     made_ints: HashMap<i64, usize>, made_buckets: HashMap<i64, usize>, made_items: Vec<usize>, made_next: Vec<usize>
 }
 
 pub fn new_cache() -> Cache {
-    Cache { lays: HashMap::new(), holds: HashMap::new(), boxes: HashMap::new(), reach: HashMap::new(),
+    Cache { lays: HashMap::new(), holds: HashMap::new(), boxes: HashMap::new(),
+            reach: HashMap::new(), freeze: HashMap::new(), undec: HashMap::new(),
             made_addr: NO, made_ptr: NO, made_call: NO, made_held: NO, made_nothing: NO,
             made_ints: HashMap::new(), made_buckets: HashMap::new(), made_items: Vec::new(), made_next: Vec::new() }
 }
@@ -280,16 +282,21 @@ fn freeze_go(t: &Types, c: &mut Cache, seen: &mut Vec<usize>, ty: usize) -> Bool
         _ => true
     }
 }
-pub fn freeze_ty(t: &Types, c: &mut Cache, ty: usize) -> Bool { let mut seen: Vec<usize> = Vec::new(); freeze_go(t, c, &mut seen, ty) }
+pub fn freeze_ty(t: &Types, c: &mut Cache, ty: usize) -> Bool {
+    match(HashMap::get(&c.freeze, &ty)) { Some(r) => *r, None => let mut seen: Vec<usize> = Vec::new(); let r = freeze_go(t, c, &mut seen, ty); HashMap::insert(&mut c.freeze, ty, r); r }
+}
 pub fn undecided(t: &Types, c: &mut Cache, ty: usize) -> Bool {
-    match(t.tys[ty]) {
-        Ty::Tuple(fs) => any_of(fs.len) { k => undecided(t, c, t.lists[fs.start + k]) },
-        Ty::Data(name, args) =>
-            if(name == ANY_NAME) { true }
-            else if(name == FIXED_NAME) { match(fixed_raw_len(t, args)) { Some(len) => len != LEN_BASE and { undecided(t, c, t.lists[args.start]) }, None => args.len > 0 and { undecided(t, c, t.lists[args.start]) } } }
-            else if(holds(t, c, ty)) { false }
-            else { match(find_data(t, ty)) { None => false, Some(cs) => any_ctor_field(t, cs) { x => undecided(t, c, x) } } },
-        _ => false
+    match(HashMap::get(&c.undec, &ty)) { Some(r) => *r, None =>
+        let r = match(t.tys[ty]) {
+            Ty::Tuple(fs) => any_of(fs.len) { k => undecided(t, c, t.lists[fs.start + k]) },
+            Ty::Data(name, args) =>
+                if(name == ANY_NAME) { true }
+                else if(name == FIXED_NAME) { match(fixed_raw_len(t, args)) { Some(len) => len != LEN_BASE and { undecided(t, c, t.lists[args.start]) }, None => args.len > 0 and { undecided(t, c, t.lists[args.start]) } } }
+                else if(holds(t, c, ty)) { false }
+                else { match(find_data(t, ty)) { None => false, Some(cs) => any_ctor_field(t, cs) { x => undecided(t, c, x) } } },
+            _ => false
+        };
+        HashMap::insert(&mut c.undec, ty, r); r
     }
 }
 
