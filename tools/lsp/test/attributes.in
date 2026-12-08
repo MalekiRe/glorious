@@ -1,0 +1,37 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 723
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious","languageId":"glorious","version":1,"text":"#[repr(C)]\npub struct Pair {\n    pub x: i64,\n    pub y: i64\n}\n\n#[inline(always)]\nfn add_fast(a: i64, b: i64) -> i64 { a + b }\n\n#[gpu_kernel]\n#[launch_bounds(512, 2)]\n#[smem(2048)]\n#[fast_math]\npub fn kern(a: i64) -> i64 { a }\n\ntrait Showable {\n    #[lang(show_it)]\n    fn show(self: &Self) -> i64;\n}\n\n#[gpu_kernel] #[launch_bounds(512, 2)] #[smem(2048)] #[fast_math] #[ftz] #[uniform] #[uniform_switch] pub fn stacked_long(x: i64) -> i64 { x }\n\nfn main() -> i64 {\n    let always = 1;\n    add_fast(always, kern(2))\n}\n"}}}Content-Length: 154
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}Content-Length: 149
+
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}Content-Length: 147
+
+{"jsonrpc":"2.0","id":4,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}Content-Length: 176
+
+{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":0,"character":3}}}Content-Length: 176
+
+{"jsonrpc":"2.0","id":6,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":3}}}Content-Length: 176
+
+{"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":9,"character":3}}}Content-Length: 177
+
+{"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":10,"character":4}}}Content-Length: 178
+
+{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":16,"character":12}}}Content-Length: 182
+
+{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":9,"character":4}}}Content-Length: 183
+
+{"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":11}}}Content-Length: 182
+
+{"jsonrpc":"2.0","id":12,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":0,"character":7}}}Content-Length: 190
+
+{"jsonrpc":"2.0","id":13,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":10}}}Content-Length: 190
+
+{"jsonrpc":"2.0","id":14,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"options":{"tabSize":4,"insertSpaces":true}}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

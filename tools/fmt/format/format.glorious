@@ -161,6 +161,7 @@ fn spaced(t: &Tree, p: Kind, a: El, b: El) -> Bool {
                     false
                 }
                 else if(x == "!" and { p == Kind::Attr or { p == Kind::Impl } }) { false }
+                else if(p == Kind::Attr and { y == "(" }) { false }
                 else if(y == "{") { true }
                 else if(x == "{") { y != "}" and { not(tight(p)) } }
                 else if(y == "}") { not(tight(p)) }
@@ -463,17 +464,28 @@ fn bracketed(
 fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
     let t = o.t;
     let es = elems(t, n);
-    let open = find_tok(t, &es, 0, "{");
+    // (`#[lang(key)]` written on a trait's function: keep its newline if the source has one.)
+    let attr_end = if(Tree::kind(t, n) == Kind::TraitFn and { es.len() > 0 } and { is_tok(t, es[0], "#") }) {
+        let close_a = find_tok(t, &es, 0, "]");
+        if(close_a + 1 < es.len()) { close_a + 1 } else { 0 }
+    } else { 0 };
+    let (prefix, has_prefix) = if(attr_end > 0) {
+        let a = run(o, n, &es, 0, attr_end);
+        let g = gap(o);
+        let s = sep(o, &g, LINE, true, false);
+        (cat(o, a, s), true)
+    } else { (nil(o), false) };
+    let open = find_tok(t, &es, attr_end, "{");
     let body = if(open < es.len()) { open } else {
-        let b = find_node(t, &es, 0, Kind::Block);
-        if(b < es.len()) { b } else { find_node(t, &es, 0, Kind::RecordFields) }
+        let b = find_node(t, &es, attr_end, Kind::Block);
+        if(b < es.len()) { b } else { find_node(t, &es, attr_end, Kind::RecordFields) }
     };
-    let w = find_node(t, &es, 0, Kind::Where);
+    let w = find_node(t, &es, attr_end, Kind::Where);
     // (Where the head is on lines of its own already, `where` on its last
     // line if it fits.)
-    let has_where_body = w < body and { w > 0 } and { body < es.len() };
-    let head = if(w < body and { w > 0 }) {
-        let a = run(o, n, &es, 0, w);
+    let has_where_body = w < body and { w > attr_end } and { body < es.len() };
+    let head = if(w < body and { w > attr_end }) {
+        let a = run(o, n, &es, attr_end, w);
         let g = gap(o);
         let s = if(is_hard(o, a) and { not(has_newline(&g)) } and { not(has_comments(&g)) }) {
             let l = line(o);
@@ -492,8 +504,8 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
         };
         let all = cat3(o, a, s, b);
         group(o, all)
-    } else { run(o, n, &es, 0, body) };
-    if(body >= es.len()) { head } else {
+    } else { run(o, n, &es, attr_end, body) };
+    let full = if(body >= es.len()) { head } else {
         let s = if(has_where_body) { Docs::nil(&mut o.d) } else { let g = gap(o); sep(o, &g, SPACE, true, false) };
         let (b, after) = if(body == open) {
             let close = find_last_tok(t, &es, open, "}");
@@ -506,7 +518,8 @@ fn item(o: &mut Out, n: usize, comma: Bool) -> Doc {
             let rest = run(o, n, &es, after, es.len());
             cat3(o, start, s2, rest)
         } else { start }
-    }
+    };
+    if(has_prefix) { let d = cat(o, prefix, full); group(o, d) } else { full }
 }
 
 // `where` and what it asks: all on one line where it fits, else broken
@@ -540,19 +553,37 @@ fn where_clause(o: &mut Out, n: usize) -> Doc {
     }
 }
 
-// An attribute and the item it is written before, on its line or the next
-// as the source has it.
+// An attribute (or a chain of stacked attributes) and the item it is
+// written before: all on one line where they fit, else each attribute on
+// its own line above the item (preserving any newline the source has).
 fn attr(o: &mut Out, n: usize) -> Doc {
     let t = o.t;
-    let es = elems(t, n);
-    let m = es.len();
-    if(m > 0 and { es[m - 1].node }) {
-        let a = run(o, n, &es, 0, m - 1);
-        let g = gap(o);
-        let s = sep(o, &g, SPACE, true, false);
-        let i = lay(o, es[m - 1].at);
-        cat3(o, a, s, i)
-    } else { run(o, n, &es, 0, m) }
+    let mut parts = Vec::new();
+    let mut cur = n;
+    let mut going = true;
+    while({ going }) {
+        let es = elems(t, cur);
+        let m = es.len();
+        if(m > 0 and { es[m - 1].node }) {
+            let a = run(o, cur, &es, 0, m - 1);
+            let g = gap(o);
+            let s = sep(o, &g, LINE, true, false);
+            Vec::push(&mut parts, a);
+            Vec::push(&mut parts, s);
+            let next = es[m - 1].at;
+            if(Tree::kind(t, next) == Kind::Attr) { cur = next } else {
+                let i = lay(o, next);
+                Vec::push(&mut parts, i);
+                going = false
+            }
+        } else {
+            let a = run(o, cur, &es, 0, m);
+            Vec::push(&mut parts, a);
+            going = false
+        }
+    };
+    let d = cats(o, &parts);
+    group(o, d)
 }
 
 // ---------------------------------------------------------------- expressions

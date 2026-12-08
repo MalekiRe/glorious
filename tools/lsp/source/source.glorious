@@ -132,6 +132,18 @@ pub fn is_name(t: &Tree, i: usize) -> Bool {
 // implementation's or a trait's, or one in a block)?
 pub fn is_named_fn(k: Kind) -> Bool { k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::ExternFn } }
 
+// Whether token `i` is part of an attribute (`#[...]` / `#![...]`, or a
+// `#[lang(key)]` written on a trait's function).
+pub fn in_attr(t: &Tree, owner: &Vec<usize>, i: usize) -> Bool {
+    let n = owner[i];
+    let k = Tree::kind(t, n);
+    k == Kind::Attr or {
+        k == Kind::TraitFn
+            and { match(Tree::own_token(t, n, "#")) { Some(h) => i >= h, None => false } }
+            and { match(Tree::own_token(t, n, "]")) { Some(c) => i <= c, None => match(Tree::own_token(t, n, "fn")) { Some(f) => i < f, None => false } } }
+    }
+}
+
 // Is a node of this kind a declaration with a name (`Tree::name`)?
 pub fn is_declaration(k: Kind) -> Bool {
     is_named_fn(k) or { k == Kind::Struct } or { k == Kind::Enum } or { k == Kind::Variant } or { k == Kind::Trait }

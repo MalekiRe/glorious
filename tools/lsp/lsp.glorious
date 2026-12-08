@@ -37,8 +37,8 @@ const STAGE1: Bool = true;
 
 use std::vec::{Vec};
 use std::json::{Json};
-use std::host::{run_host, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, Entropy,
-    write_text, remove_file, run_process, env, random_bytes, exit};
+use std::host::{run_host, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs, Entropy,
+    write_text, remove_file, run_process, env, args, random_bytes, exit};
 use rpc::{Incoming, reader, read_message, respond, respond_error, notify, member, copy};
 use diag::{Found, parse_output};
 use source::{Source, Doc};
@@ -93,7 +93,7 @@ fn capabilities() -> Json {
         member("renameProvider", object(Vec::from_array([member("prepareProvider", Json::Bool(true))]))),
         member("workspaceSymbolProvider", Json::Bool(true)),
         member("hoverProvider", Json::Bool(true)),
-        member("completionProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("."), Json::from_str(":")])))]))),
+        member("completionProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("."), Json::from_str(":"), Json::from_str("["), Json::from_str("(")])))]))),
         member("inlayHintProvider", Json::Bool(true))
     ]))
 }
@@ -426,15 +426,24 @@ fn hex_of(bytes: &Vec<u8>) -> String {
     out
 }
 
-fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, Entropy} {
+fn serve() -> i64 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, ProcessArgs, Entropy} {
     let compiler = match(env(String::from("GLORIOUS"))) { Ok(Some(c)) => c, _ => String::from("glorious") };
     let tag = match(random_bytes(8)) { Ok(b) => hex_of(&b), Err(_) => String::from("0") };
     let scratch = String::from("/tmp/glorious-lsp-") + tag.as_str() + ".glorious";
     // (The library: named, else found for each program, else above the
-    // compiler.)
+    // compiler, else above the server binary, else in standard share dirs.)
     let library = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::new() };
     let search = match(env(String::from("PATH"))) { Ok(Some(p)) => p, _ => String::new() };
-    let compiler_library = navigate::library_of_compiler(compiler.as_str(), search.as_str());
+    let mut compiler_library = navigate::library_of_compiler(compiler.as_str(), search.as_str());
+    if(compiler_library.len() == 0) {
+        let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
+        if(argv.len() > 0) { compiler_library = navigate::library_of_compiler(argv[0].as_str(), search.as_str()) } else { () }
+    } else { () };
+    if(compiler_library.len() == 0) {
+        let xdg = match(env(String::from("XDG_DATA_HOME"))) { Ok(Some(d)) => d, _ => String::new() };
+        let home = match(env(String::from("HOME"))) { Ok(Some(h)) => h, _ => String::new() };
+        compiler_library = navigate::library_installed(xdg.as_str(), home.as_str())
+    } else { () };
     let mut s = Server { docs: Vec::new(), initialized: false, shut_down: false, compiler: compiler, scratch: scratch, names: navigate::names(library, compiler_library) };
     let mut r = reader();
     let mut going = true;

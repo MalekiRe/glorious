@@ -26,7 +26,7 @@ use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_re
 use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
 use crate::front::uses::{check_uses};
 use crate::navigate::{Names, Resolved, program_of, location};
-use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, owners, parents, range};
+use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, owners, parents, range, in_attr};
 use crate::diag::{Found, parse_output};
 use crate::text::{position};
 use crate::rpc::{member};
@@ -455,11 +455,159 @@ fn position_json(s: &Source, at: usize) -> Json {
     Json::Object(Vec::from_array([member("line", Json::from_i64(line as i64)), member("character", Json::from_i64(ch as i64))]))
 }
 
+// ---------------------------------------------------------------- attributes
+
+// Documentation `(syntax, description)` for a built-in attribute name.
+fn attr_doc(name: &str, inner: Bool) -> Option<(&'static str, &'static str)> {
+    if(inner) {
+        if(name == "no_std") { Some(("#![no_std]", "Do not implicitly import the `std` library.")) }
+        else if(name == "no_implicit_prelude") { Some(("#![no_implicit_prelude]", "Do not implicitly bring prelude items into scope.")) }
+        else { None }
+    } else {
+        if(name == "inline") { Some(("#[inline(always | never)]", "Hint whether the compiler should always or never inline this function.")) }
+        else if(name == "repr") { Some(("#[repr(C | transparent)]", "Control the memory layout of a struct or enum for C ABI or zero-cost newtypes.")) }
+        else if(name == "non_exhaustive") { Some(("#[non_exhaustive]", "Indicate that an enum or struct may gain more variants or fields.")) }
+        else if(name == "export_name") { Some(("#[export_name = \"symbol\"]", "Export an `extern \"C\" fn` under the given linker symbol name.")) }
+        else if(name == "link") { Some(("#[link(name = \"lib\")]", "Link the native library required by an `extern` block.")) }
+        else if(name == "lang") { Some(("#[lang(key)]", "Bind a declaration or trait method to a compiler language item.")) }
+        else if(name == "intrinsic") { Some(("#[intrinsic]", "Mark a bodyless function as a compiler built-in intrinsic.")) }
+        else if(name == "fallback") { Some(("#[fallback]", "Mark a trait implementation as a fallback.")) }
+        else if(name == "prelude") { Some(("#[prelude]", "Register an item in the implicit prelude.")) }
+        else if(name == "gpu_kernel") { Some(("#[gpu_kernel]", "Compile this function as a native CUDA PTX GPU kernel.")) }
+        else if(name == "spirv_compute") { Some(("#[spirv_compute]", "Compile this function as a SPIR-V / Vulkan / WGSL compute shader.")) }
+        else if(name == "spirv_vertex") { Some(("#[spirv_vertex]", "Compile this function as a SPIR-V vertex shader.")) }
+        else if(name == "spirv_fragment") { Some(("#[spirv_fragment]", "Compile this function as a SPIR-V fragment shader.")) }
+        else if(name == "launch_bounds") { Some(("#[launch_bounds(max_threads, min_blocks)]", "Set CUDA `.maxntid` and `.minnctapersm` launch bounds on a GPU kernel.")) }
+        else if(name == "smem") { Some(("#[smem(bytes)]", "Reserve static per-block shared memory (`__glo_smem`) in bytes for a GPU kernel.")) }
+        else if(name == "reqntid") { Some(("#[reqntid(x, y, z)]", "Set CUDA `.reqntid` required thread-block dimensions on a GPU kernel.")) }
+        else if(name == "maxnreg") { Some(("#[maxnreg(count)]", "Cap registers per thread (`.maxnreg`) for a GPU kernel.")) }
+        else if(name == "fast_math") { Some(("#[fast_math]", "Enable fast-math FP optimizations and flush-to-zero (`.ftz`) in this function.")) }
+        else if(name == "ftz") { Some(("#[ftz]", "Flush subnormal floats to zero (`.ftz`) on GPU.")) }
+        else if(name == "uniform") { Some(("#[uniform]", "Mark control flow / switch dispatch as warp-uniform (`brx.idx.uni`).")) }
+        else if(name == "uniform_switch") { Some(("#[uniform_switch]", "Mark switch dispatch as warp-uniform (`brx.idx.uni`).")) }
+        else if(name == "nounroll") { Some(("#[nounroll]", "Emit `.pragma \"nounroll\"` on loops in this GPU function.")) }
+        else if(name == "readonly") { Some(("#[readonly(param, ...)]", "Hint that GPU kernel pointer parameters are read-only (`ld.global.nc`).")) }
+        else { None }
+    }
+}
+
+// Markdown hover text when `tok` is inside an attribute (`#[...]` / `#![...]`).
+fn attr_hover(t: &Tree, tok: usize) -> Option<String> {
+    let owner = owners(t);
+    if(not(in_attr(t, &owner, tok))) { None } else {
+        let n = owner[tok];
+        let own = Tree::own_tokens(t, n);
+        let inner = Tree::kind(t, n) == Kind::Attr and { Tree::own_token(t, n, "!").is_some() };
+        let mut name_tok: Option<usize> = None;
+        let mut seen_open = false;
+        let mut j = 0;
+        while({ name_tok.is_none() and { j < own.len() } }) {
+            let ti = own[j];
+            if(not(seen_open)) {
+                if(Tree::token_text(t, ti) == "[") { seen_open = true } else { () }
+            } else if(t.tokens[ti].kind == TokenKind::Ident) {
+                name_tok = Some(ti)
+            } else { () };
+            j = j + 1
+        };
+        match(name_tok) {
+            None => None,
+            Some(ni) => match(attr_doc(Tree::token_text(t, ni), inner)) {
+                None => None,
+                Some((sig, desc)) => Some(String::from("```glorious\n") + sig + "\n```\n\n" + desc)
+            }
+        }
+    }
+}
+
+fn push_attr_item(out: &mut Vec<Json>, prefix: &str, name: &str, detail: &str) {
+    if(name.starts_with(prefix)) { Vec::push(out, item(name, 14, Some(String::from(detail)))) } else { () }
+}
+
+// Skip spaces and tabs backwards from `i`.
+fn skip_hspace_back(b: &[u8], i: usize) -> usize {
+    let mut k = i;
+    while({ k > 0 and { int(b[k - 1]) == 32 or { int(b[k - 1]) == 9 } } }) { k = k - 1 };
+    k
+}
+
+// Attribute completion inside `#[...`, `#![...`, `#[inline(...`, `#[repr(...`, `#[link(...`.
+fn attr_completion(text: &str, ws: usize, prefix: &str) -> Option<Vec<Json>> {
+    let b = text.as_bytes();
+    let p0 = skip_hspace_back(b, ws);
+    if(p0 > 0 and { int(b[p0 - 1]) == 91 }) {
+        // `[` before the word: check `#` or `#!`.
+        let p1 = skip_hspace_back(b, p0 - 1);
+        if(p1 > 0 and { int(b[p1 - 1]) == 35 }) {
+            let mut out = Vec::new();
+            push_attr_item(&mut out, prefix, "inline", "#[inline(always | never)]");
+            push_attr_item(&mut out, prefix, "repr", "#[repr(C | transparent)]");
+            push_attr_item(&mut out, prefix, "non_exhaustive", "#[non_exhaustive]");
+            push_attr_item(&mut out, prefix, "export_name", "#[export_name = \"symbol\"]");
+            push_attr_item(&mut out, prefix, "link", "#[link(name = \"lib\")]");
+            push_attr_item(&mut out, prefix, "lang", "#[lang(key)]");
+            push_attr_item(&mut out, prefix, "intrinsic", "#[intrinsic]");
+            push_attr_item(&mut out, prefix, "fallback", "#[fallback]");
+            push_attr_item(&mut out, prefix, "prelude", "#[prelude]");
+            push_attr_item(&mut out, prefix, "gpu_kernel", "#[gpu_kernel]");
+            push_attr_item(&mut out, prefix, "spirv_compute", "#[spirv_compute]");
+            push_attr_item(&mut out, prefix, "spirv_vertex", "#[spirv_vertex]");
+            push_attr_item(&mut out, prefix, "spirv_fragment", "#[spirv_fragment]");
+            push_attr_item(&mut out, prefix, "launch_bounds", "#[launch_bounds(max_threads, min_blocks)]");
+            push_attr_item(&mut out, prefix, "smem", "#[smem(bytes)]");
+            push_attr_item(&mut out, prefix, "reqntid", "#[reqntid(x, y, z)]");
+            push_attr_item(&mut out, prefix, "maxnreg", "#[maxnreg(count)]");
+            push_attr_item(&mut out, prefix, "fast_math", "#[fast_math]");
+            push_attr_item(&mut out, prefix, "ftz", "#[ftz]");
+            push_attr_item(&mut out, prefix, "uniform", "#[uniform]");
+            push_attr_item(&mut out, prefix, "uniform_switch", "#[uniform_switch]");
+            push_attr_item(&mut out, prefix, "nounroll", "#[nounroll]");
+            push_attr_item(&mut out, prefix, "readonly", "#[readonly(param, ...)]");
+            Some(out)
+        } else if(p1 > 0 and { int(b[p1 - 1]) == 33 }) {
+            let p2 = skip_hspace_back(b, p1 - 1);
+            if(p2 > 0 and { int(b[p2 - 1]) == 35 }) {
+                let mut out = Vec::new();
+                push_attr_item(&mut out, prefix, "no_std", "#![no_std]");
+                push_attr_item(&mut out, prefix, "no_implicit_prelude", "#![no_implicit_prelude]");
+                Some(out)
+            } else { None }
+        } else { None }
+    } else if(p0 > 0 and { int(b[p0 - 1]) == 40 }) {
+        // `(` before the word: check `#[attr_name(`.
+        let ne = skip_hspace_back(b, p0 - 1);
+        let mut ns = ne;
+        while({ ns > 0 and { is_word_byte(int(b[ns - 1])) } }) { ns = ns - 1 };
+        let p1 = skip_hspace_back(b, ns);
+        if(p1 > 0 and { int(b[p1 - 1]) == 91 }) {
+            let p2 = skip_hspace_back(b, p1 - 1);
+            if(p2 > 0 and { int(b[p2 - 1]) == 35 }) {
+                let aname = text.slice(ns, ne);
+                if(aname == "inline") {
+                    let mut out = Vec::new();
+                    push_attr_item(&mut out, prefix, "always", "#[inline(always)]");
+                    push_attr_item(&mut out, prefix, "never", "#[inline(never)]");
+                    Some(out)
+                } else if(aname == "repr") {
+                    let mut out = Vec::new();
+                    push_attr_item(&mut out, prefix, "C", "#[repr(C)]");
+                    push_attr_item(&mut out, prefix, "transparent", "#[repr(transparent)]");
+                    Some(out)
+                } else if(aname == "link") {
+                    let mut out = Vec::new();
+                    push_attr_item(&mut out, prefix, "name", "#[link(name = \"lib\")]");
+                    Some(out)
+                } else { None }
+            } else { None }
+        } else { None }
+    } else { None }
+}
+
 // ---------------------------------------------------------------- hover
 
 // `textDocument/hover`: of a name, what it means: a function's signature,
 // a declaration's header, a binding's type (after a dot, what the type
-// before it says); of a literal, its type.
+// before it says); of a literal, its type; of an attribute, its doc.
 pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
     match(Json::get(params, "position")) {
         None => Json::Null,
@@ -469,19 +617,29 @@ pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / 
             match(token_under(t, byte_at(src, position))) {
                 None => Json::Null,
                 Some(tok) =>
-                    let (i, f, taken) = with_types(n, docs, k);
-            let mut cxs = taken;
-                    let said = hover_text(&n.resolved[i].program, &mut cxs[0], t, f, tok);
-                    put_back(n, i, cxs);
-                    match(said) {
-                        None => Json::Null,
-                        Some(text) => Json::Object(Vec::from_array([
+                    match(attr_hover(t, tok)) {
+                        Some(md) => Json::Object(Vec::from_array([
                             member("contents", Json::Object(Vec::from_array([
                                 member("kind", Json::from_str("markdown")),
-                                member("value", Json::Text(String::from("```glorious\n") + text.as_str() + "\n```"))
+                                member("value", Json::Text(md))
                             ]))),
                             member("range", range(src, t.tokens[tok].start, t.tokens[tok].end))
-                        ]))
+                        ])),
+                        None =>
+                            let (i, f, taken) = with_types(n, docs, k);
+                            let mut cxs = taken;
+                            let said = hover_text(&n.resolved[i].program, &mut cxs[0], t, f, tok);
+                            put_back(n, i, cxs);
+                            match(said) {
+                                None => Json::Null,
+                                Some(text) => Json::Object(Vec::from_array([
+                                    member("contents", Json::Object(Vec::from_array([
+                                        member("kind", Json::from_str("markdown")),
+                                        member("value", Json::Text(String::from("```glorious\n") + text.as_str() + "\n```"))
+                                    ]))),
+                                    member("range", range(src, t.tokens[tok].start, t.tokens[tok].end))
+                                ]))
+                            }
                     }
             }
     }
@@ -573,19 +731,23 @@ pub fn completion(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Js
             let mut ws = at;
             while({ ws > 0 and { is_word_byte(int(b[ws - 1])) } }) { ws = ws - 1 };
             let prefix = text.slice(ws, at);
-            let dot = ws > 0 and { int(b[ws - 1]) == 46 } and { not(ws > 1 and { int(b[ws - 2]) == 46 }) };
-            let path = ws > 1 and { int(b[ws - 1]) == 58 } and { int(b[ws - 2]) == 58 };
-            let (i, f, taken) = with_types(n, docs, k);
-            let mut cxs = taken;
-            let items = if(dot) {
-                match(token_at(t, ws - 1)) { Some(d) => dot_items(&n.resolved[i].program, &mut cxs[0], t, f, d, prefix), None => Vec::new() }
-            } else { if(path) {
-                let mut ps = ws - 2;
-                while({ ps > 0 and { is_word_byte(int(b[ps - 1])) } }) { ps = ps - 1 };
-                path_items(&n.resolved[i].program, &mut cxs[0], f, text.slice(ps, ws - 2), prefix)
-            } else { scope_items(&n.resolved[i].program, &cxs[0], t, f, at, ws, prefix) } };
-            put_back(n, i, cxs);
-            Json::Array(items)
+            match(attr_completion(text, ws, prefix)) {
+                Some(items) => Json::Array(items),
+                None =>
+                    let dot = ws > 0 and { int(b[ws - 1]) == 46 } and { not(ws > 1 and { int(b[ws - 2]) == 46 }) };
+                    let path = ws > 1 and { int(b[ws - 1]) == 58 } and { int(b[ws - 2]) == 58 };
+                    let (i, f, taken) = with_types(n, docs, k);
+                    let mut cxs = taken;
+                    let items = if(dot) {
+                        match(token_at(t, ws - 1)) { Some(d) => dot_items(&n.resolved[i].program, &mut cxs[0], t, f, d, prefix), None => Vec::new() }
+                    } else { if(path) {
+                        let mut ps = ws - 2;
+                        while({ ps > 0 and { is_word_byte(int(b[ps - 1])) } }) { ps = ps - 1 };
+                        path_items(&n.resolved[i].program, &mut cxs[0], f, text.slice(ps, ws - 2), prefix)
+                    } else { scope_items(&n.resolved[i].program, &cxs[0], t, f, at, ws, prefix) } };
+                    put_back(n, i, cxs);
+                    Json::Array(items)
+            }
     }
 }
 

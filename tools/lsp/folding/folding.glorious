@@ -10,7 +10,7 @@ use std::vec::{Vec};
 use std::json::{Json};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree};
-use crate::source::{Source, line};
+use crate::source::{Source, line, parents};
 use crate::rpc::{member};
 
 const PLAIN: i64 = 0;
@@ -115,9 +115,56 @@ fn comments(s: &Source, out: &mut Vec<Fold>) {
     match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () }
 }
 
+// Stacked attributes over lines (outer `#[...]` chains and runs of `#![...]`).
+fn attrs(s: &Source, out: &mut Vec<Fold>) {
+    let t = &s.tree;
+    let up = parents(t);
+    let mut n = 1;
+    while({ n < t.nodes.len() }) {
+        if(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
+            let mut cur = n;
+            let mut last_close: Option<usize> = None;
+            let mut going = true;
+            while({ going and { Tree::kind(t, cur) == Kind::Attr } }) {
+                match(Tree::own_token(t, cur, "]")) { Some(c) => last_close = Some(c), None => () };
+                match(Tree::last_child(t, cur)) {
+                    Some(ch) => if(Tree::kind(t, ch) == Kind::Attr) { cur = ch } else { going = false },
+                    None => going = false
+                }
+            };
+            match(last_close) {
+                Some(c) =>
+                    let first = t.tokens[t.nodes[n].start];
+                    let last = t.tokens[c];
+                    push(out, line(s, first.start), line(s, last.start), PLAIN),
+                None => ()
+            }
+        } else { () };
+        n = n + 1
+    };
+    // Consecutive inner `#![...]` attributes at the top of a file or module.
+    let items = Tree::children(t, 0);
+    let mut k = 0;
+    while({ k < items.len() }) {
+        let mut j = k;
+        while({
+            j < items.len()
+                and { Tree::kind(t, items[j]) == Kind::Attr }
+                and { Tree::own_token(t, items[j], "!").is_some() }
+        }) { j = j + 1 };
+        if(j > k + 1) {
+            let (from, _) = Tree::span(t, items[k]);
+            let (_, to) = Tree::span(t, items[j - 1]);
+            push(out, line(s, from), line(s, to - 1), PLAIN);
+            k = j
+        } else { k = k + 1 }
+    }
+}
+
 pub fn folding_ranges(s: &Source) -> Json {
     let mut all = Vec::new();
     nodes(s, &mut all);
+    attrs(s, &mut all);
     uses(s, &mut all);
     comments(s, &mut all);
     Vec::sort_by(&mut all, fn(a, b) { a.from < b.from or { a.from == b.from and { a.to > b.to } } });

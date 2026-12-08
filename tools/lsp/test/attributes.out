@@ -1,0 +1,34 @@
+Content-Length: 872
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":[".",":","[","("]},"inlayHintProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 158
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious","version":1,"diagnostics":[]}}Content-Length: 826
+
+{"jsonrpc":"2.0","id":2,"result":{"data":[0,2,4,14,0,0,5,1,14,0,1,0,3,0,0,0,4,6,0,0,0,7,4,7,0,1,4,3,0,0,0,4,1,12,0,0,3,3,7,0,1,4,3,0,0,0,4,1,12,0,0,3,3,7,0,3,2,6,14,0,0,7,6,14,0,1,0,2,0,0,0,3,8,6,0,0,9,1,10,0,0,3,3,7,0,0,5,1,10,0,0,3,3,7,0,0,8,3,7,0,0,6,1,10,0,0,2,1,4,0,0,2,1,10,0,2,2,10,14,0,1,2,13,14,0,0,14,3,3,0,0,5,1,3,0,1,2,4,14,0,0,5,4,3,0,1,2,9,14,0,1,0,3,0,0,0,4,2,0,0,0,3,4,6,0,0,5,1,10,0,0,3,3,7,0,0,8,3,7,0,0,6,1,10,0,2,0,5,0,0,0,6,8,7,0,1,6,4,14,0,0,5,7,14,0,1,4,2,0,0,0,3,4,13,0,0,5,4,0,0,0,6,1,4,0,0,1,4,0,0,0,9,3,7,0,3,2,10,14,0,0,14,13,14,0,0,14,3,3,0,0,5,1,3,0,0,6,4,14,0,0,5,4,3,0,0,9,9,14,0,0,13,3,14,0,0,7,7,14,0,0,11,14,14,0,0,16,3,0,0,0,4,2,0,0,0,3,12,6,0,0,13,1,10,0,0,3,3,7,0,0,8,3,7,0,0,6,1,10,0,2,0,2,0,0,0,3,4,6,0,0,10,3,7,0,1,4,3,0,0,0,4,6,5,0,0,9,1,3,0,1,4,8,6,0,0,9,6,5,0,0,8,4,6,0,0,5,1,3,0]}}Content-Length: 1849
+
+{"jsonrpc":"2.0","id":3,"result":[{"name":"Pair","kind":23,"range":{"start":{"line":0,"character":0},"end":{"line":4,"character":1}},"selectionRange":{"start":{"line":1,"character":11},"end":{"line":1,"character":15}},"children":[{"name":"x","kind":8,"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":14}},"selectionRange":{"start":{"line":2,"character":8},"end":{"line":2,"character":9}},"children":[]},{"name":"y","kind":8,"range":{"start":{"line":3,"character":4},"end":{"line":3,"character":14}},"selectionRange":{"start":{"line":3,"character":8},"end":{"line":3,"character":9}},"children":[]}]},{"name":"add_fast","kind":12,"range":{"start":{"line":6,"character":0},"end":{"line":7,"character":44}},"selectionRange":{"start":{"line":7,"character":3},"end":{"line":7,"character":11}},"children":[]},{"name":"kern","kind":12,"range":{"start":{"line":9,"character":0},"end":{"line":13,"character":32}},"selectionRange":{"start":{"line":13,"character":7},"end":{"line":13,"character":11}},"children":[]},{"name":"Showable","kind":11,"range":{"start":{"line":15,"character":0},"end":{"line":18,"character":1}},"selectionRange":{"start":{"line":15,"character":6},"end":{"line":15,"character":14}},"children":[{"name":"show","kind":6,"range":{"start":{"line":16,"character":4},"end":{"line":17,"character":32}},"selectionRange":{"start":{"line":17,"character":7},"end":{"line":17,"character":11}},"children":[]}]},{"name":"stacked_long","kind":12,"range":{"start":{"line":20,"character":0},"end":{"line":20,"character":142}},"selectionRange":{"start":{"line":20,"character":109},"end":{"line":20,"character":121}},"children":[]},{"name":"main","kind":12,"range":{"start":{"line":22,"character":0},"end":{"line":25,"character":1}},"selectionRange":{"start":{"line":22,"character":3},"end":{"line":22,"character":7}},"children":[]}]}Content-Length: 182
+
+{"jsonrpc":"2.0","id":4,"result":[{"startLine":1,"endLine":3},{"startLine":9,"endLine":12},{"startLine":15,"endLine":17},{"startLine":16,"endLine":17},{"startLine":22,"endLine":24}]}Content-Length: 275
+
+{"jsonrpc":"2.0","id":5,"result":{"contents":{"kind":"markdown","value":"```glorious\n#[repr(C | transparent)]\n```\n\nControl the memory layout of a struct or enum for C ABI or zero-cost newtypes."},"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":6}}}}Content-Length: 268
+
+{"jsonrpc":"2.0","id":6,"result":{"contents":{"kind":"markdown","value":"```glorious\n#[inline(always | never)]\n```\n\nHint whether the compiler should always or never inline this function."},"range":{"start":{"line":6,"character":2},"end":{"line":6,"character":8}}}}Content-Length: 241
+
+{"jsonrpc":"2.0","id":7,"result":{"contents":{"kind":"markdown","value":"```glorious\n#[gpu_kernel]\n```\n\nCompile this function as a native CUDA PTX GPU kernel."},"range":{"start":{"line":9,"character":2},"end":{"line":9,"character":12}}}}Content-Length: 287
+
+{"jsonrpc":"2.0","id":8,"result":{"contents":{"kind":"markdown","value":"```glorious\n#[launch_bounds(max_threads, min_blocks)]\n```\n\nSet CUDA `.maxntid` and `.minnctapersm` launch bounds on a GPU kernel."},"range":{"start":{"line":10,"character":2},"end":{"line":10,"character":15}}}}Content-Length: 252
+
+{"jsonrpc":"2.0","id":9,"result":{"contents":{"kind":"markdown","value":"```glorious\n#[lang(key)]\n```\n\nBind a declaration or trait method to a compiler language item."},"range":{"start":{"line":16,"character":11},"end":{"line":16,"character":18}}}}Content-Length: 94
+
+{"jsonrpc":"2.0","id":10,"result":[{"label":"gpu_kernel","kind":14,"detail":"#[gpu_kernel]"}]}Content-Length: 94
+
+{"jsonrpc":"2.0","id":11,"result":[{"label":"always","kind":14,"detail":"#[inline(always)]"}]}Content-Length: 148
+
+{"jsonrpc":"2.0","id":12,"result":[{"label":"C","kind":14,"detail":"#[repr(C)]"},{"label":"transparent","kind":14,"detail":"#[repr(transparent)]"}]}Content-Length: 37
+
+{"jsonrpc":"2.0","id":13,"result":[]}Content-Length: 226
+
+{"jsonrpc":"2.0","id":14,"result":[{"range":{"start":{"line":20,"character":13},"end":{"line":20,"character":102}},"newText":"\n#[launch_bounds(512, 2)]\n#[smem(2048)]\n#[fast_math]\n#[ftz]\n#[uniform]\n#[uniform_switch]\n"}]}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

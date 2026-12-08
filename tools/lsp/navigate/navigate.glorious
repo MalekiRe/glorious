@@ -29,7 +29,7 @@ use crate::front::names::{Program, Target, Declared, Binding, refers_at, uses_of
 use crate::front::types::{Cx};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, H_DECLARED, H_MEMBER};
 use crate::text::{line_starts, position};
-use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_keyword, owners, parents, range};
+use crate::source::{Doc, byte_at, token_at, token_under, is_name, is_keyword, owners, parents, range, in_attr};
 use crate::highlight::{written};
 use crate::rpc::{member};
 
@@ -93,22 +93,25 @@ fn base_of(path: &str) -> &str {
 
 fn joined(dir: &str, rest: &str) -> String { String::from(dir) + "/" + rest }
 
-// The library above a directory (its own `library`, or one of a directory
-// above), if any.
+// The library above a directory (its own `library`, `share/glorious/library`,
+// or one of a directory above), if any.
+fn library_at(candidate: String) -> Option<String> / {FileList} {
+    match(file_kind(joined(candidate.as_str(), "prelude/core.glorious"))) { Ok(FileKind::File) => Some(candidate), _ => None }
+}
+
 fn library_above(dir: &str) -> Option<String> / {FileList} {
     let mut d = String::from(dir);
     let mut found = None;
     let mut going = true;
     while({ going and { found.is_none() } }) {
-        let candidate = joined(d.as_str(), "library");
-        match(file_kind(joined(candidate.as_str(), "prelude/core.glorious"))) { Ok(FileKind::File) => found = Some(candidate), _ => () };
+        found = library_at(joined(d.as_str(), "library"));
+        if(found.is_none()) { found = library_at(joined(d.as_str(), "share/glorious/library")) } else { () };
         if(d.len() == 0) { going = false } else { d = String::from(dir_of(d.as_str())) }
     };
     found
 }
 
-// The library above where the compiler is (`compiler`, a path, or a name
-// looked for on `PATH`, the value of `path`).
+// Resolve a binary name (path or on `PATH`) and look for `library` above it.
 pub fn library_of_compiler(compiler: &str, path: &str) -> String / {FileList} {
     let mut at = String::new();
     if(compiler.contains("/")) { at = String::from(compiler) } else {
@@ -127,6 +130,19 @@ pub fn library_of_compiler(compiler: &str, path: &str) -> String / {FileList} {
         }
     };
     if(at.len() == 0) { String::new() } else { match(library_above(dir_of(at.as_str()))) { Some(l) => l, None => String::new() } }
+}
+
+// Standard installed library locations (`$XDG_DATA_HOME/glorious/library`,
+// `$HOME/.local/share/glorious/library`, `$HOME/.glorious/library`,
+// `/usr/local/share/glorious/library`, `/usr/share/glorious/library`).
+pub fn library_installed(xdg_data: &str, home: &str) -> String / {FileList} {
+    let mut found: Option<String> = None;
+    if(xdg_data.len() > 0) { found = library_at(joined(xdg_data, "glorious/library")) } else { () };
+    if(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".local/share/glorious/library")) } else { () };
+    if(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".glorious/library")) } else { () };
+    if(found.is_none()) { found = library_at(String::from("/usr/local/share/glorious/library")) } else { () };
+    if(found.is_none()) { found = library_at(String::from("/usr/share/glorious/library")) } else { () };
+    match(found) { Some(l) => l, None => String::new() }
 }
 
 // An open document's text, by its path.
@@ -352,9 +368,12 @@ fn under(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, params: &Json) -> Op
                 None => None,
                 Some(i) =>
                     if(not(is_name(t, i))) { None } else {
-                        let tok = t.tokens[i];
-                        let target = match(refers_at(&r.program, f, tok.start)) { Some(x) => Some(x), None => declared_at(&r.program, f, tok.start, tok.end) };
-                        Some(Under { target: target, start: tok.start, end: tok.end })
+                        let owner = owners(t);
+                        if(in_attr(t, &owner, i)) { None } else {
+                            let tok = t.tokens[i];
+                            let target = match(refers_at(&r.program, f, tok.start)) { Some(x) => Some(x), None => declared_at(&r.program, f, tok.start, tok.end) };
+                            Some(Under { target: target, start: tok.start, end: tok.end })
+                        }
                     }
             }
     }

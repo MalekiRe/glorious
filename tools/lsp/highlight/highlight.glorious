@@ -9,7 +9,7 @@
 use std::vec::{Vec};
 use std::json::{Json};
 use crate::front::syntax::{Kind, Tree, is_pattern};
-use crate::source::{Source, range, byte_at, owners, parents, token_under, is_name, is_named_fn, is_declaration};
+use crate::source::{Source, range, byte_at, owners, parents, token_under, is_name, is_named_fn, is_declaration, in_attr};
 use crate::rpc::{member};
 
 const READ: i64 = 2;
@@ -35,21 +35,23 @@ pub fn highlights(s: &Source, position: &Json) -> Json {
         Some(i) =>
             if(is_name(t, i)) {
                 let owner = owners(t);
-                let up = parents(t);
-                // (The function it is in, named; or the file.)
-                let mut scope = owner[i];
-                while({ scope > 0 and { not(is_named_fn(Tree::kind(t, scope))) } }) { scope = up[scope] };
-                let word = Tree::token_text(t, i);
-                let kind = t.tokens[i].kind;
-                let mut j = t.nodes[scope].start;
-                while({ j < t.nodes[scope].end }) {
-                    let tok = t.tokens[j];
-                    if(tok.kind == kind and { Tree::token_text(t, j) == word }) {
-                        let how = if(written(t, &up, owner[j], j)) { WRITE } else { READ };
-                        Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(s, tok.start, tok.end)), member("kind", Json::from_i64(how))])))
-                    } else { () };
-                    j = j + 1
-                }
+                if(not(in_attr(t, &owner, i))) {
+                    let up = parents(t);
+                    // (The function it is in, named; or the file.)
+                    let mut scope = owner[i];
+                    while({ scope > 0 and { not(is_named_fn(Tree::kind(t, scope))) } }) { scope = up[scope] };
+                    let word = Tree::token_text(t, i);
+                    let kind = t.tokens[i].kind;
+                    let mut j = t.nodes[scope].start;
+                    while({ j < t.nodes[scope].end }) {
+                        let tok = t.tokens[j];
+                        if(tok.kind == kind and { not(in_attr(t, &owner, j)) } and { Tree::token_text(t, j) == word }) {
+                            let how = if(written(t, &up, owner[j], j)) { WRITE } else { READ };
+                            Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(s, tok.start, tok.end)), member("kind", Json::from_i64(how))])))
+                        } else { () };
+                        j = j + 1
+                    }
+                } else { () }
             } else { () }
     };
     Json::Array(out)

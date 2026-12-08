@@ -19,7 +19,7 @@ use std::json::{Json};
 use crate::front::lex::{Kind as TokenKind, Token, is_trivia};
 use crate::front::syntax::{Kind, Tree, is_pattern};
 use crate::text::{position, line_end};
-use crate::source::{Source, owners, parents, is_keyword, is_named_fn};
+use crate::source::{Source, owners, parents, is_keyword, is_named_fn, in_attr};
 
 const KEYWORD: i64 = 0;
 const COMMENT: i64 = 1;
@@ -258,7 +258,10 @@ fn types_of(t: &Tree) -> Vec<i64> {
             while({ j < count and { is_trivia(t.tokens[j].kind) } }) { j = j + 1 };
             let next = if(j < count) { Some(t.tokens[j]) } else { None };
             let base = by_tokens(text, tok, prev, next);
-            if(base == VARIABLE or { base == FUNCTION } or { base == TYPE } or { base == NAMESPACE }) {
+            if(tok.kind == TokenKind::Op and { Tree::token_text(t, i) == "!" } and { Tree::kind(t, owner[i]) == Kind::Attr }) {
+                NONE
+            } else if(base == VARIABLE or { base == FUNCTION } or { base == TYPE } or { base == NAMESPACE }
+                or { base == KEYWORD and { in_attr(t, &owner, i) } }) {
                 let refined = by_tree(t, &up, owner[i], i);
                 if(refined == NONE) { base } else { refined }
             } else { base }

@@ -1,0 +1,21 @@
+# Attributes: semantic tokens, document symbols, folding ranges for stacked
+# attributes, hover docs, attribute & argument completion, highlight isolation,
+# and formatting (stacked attributes and trait `#[lang(..)]`).
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious","languageId":"glorious","version":1,"text":"#[repr(C)]\npub struct Pair {\n    pub x: i64,\n    pub y: i64\n}\n\n#[inline(always)]\nfn add_fast(a: i64, b: i64) -> i64 { a + b }\n\n#[gpu_kernel]\n#[launch_bounds(512, 2)]\n#[smem(2048)]\n#[fast_math]\npub fn kern(a: i64) -> i64 { a }\n\ntrait Showable {\n    #[lang(show_it)]\n    fn show(self: &Self) -> i64;\n}\n\n#[gpu_kernel] #[launch_bounds(512, 2)] #[smem(2048)] #[fast_math] #[ftz] #[uniform] #[uniform_switch] pub fn stacked_long(x: i64) -> i64 { x }\n\nfn main() -> i64 {\n    let always = 1;\n    add_fast(always, kern(2))\n}\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}
+{"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}
+{"jsonrpc":"2.0","id":4,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"}}}
+{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":0,"character":3}}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":3}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":9,"character":3}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":10,"character":4}}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":16,"character":12}}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":9,"character":4}}}
+{"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":11}}}
+{"jsonrpc":"2.0","id":12,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":0,"character":7}}}
+{"jsonrpc":"2.0","id":13,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"position":{"line":6,"character":10}}}
+{"jsonrpc":"2.0","id":14,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/attributes.glorious"},"options":{"tabSize":4,"insertSpaces":true}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}
