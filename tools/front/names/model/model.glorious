@@ -35,7 +35,8 @@ impl Use<[0, *]> for Item {}
 
 pub struct Module {
     pub path: Vec<String>, pub file: usize, pub node: usize, pub parent: usize, pub decl: usize, pub hidden: Bool,
-    pub items: Vec<Item>, pub own: Vec<usize>, pub scope: Vec<Bound>, pub state: i64, pub named: HashMap<String, Vec<usize>>
+    pub items: Vec<Item>, pub own: Vec<usize>, pub scope: Vec<Bound>, pub state: i64, pub named: HashMap<String, Vec<usize>>,
+    pub has_prelude: Bool, pub has_lib_prelude: Bool
 }
 
 pub enum Target { Declared(usize), Binding(usize) }

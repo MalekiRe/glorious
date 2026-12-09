@@ -77,99 +77,49 @@ fn int_cmp_cc(cop: SCmp) -> u8 {
 
 fn emit_load_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8, loc: Loc) {
     match(loc) {
-        Loc::Reg(r) => mov_rr(c, dst, r),
-        Loc::Spill(disp) => load_rbp64(c, dst, disp),
-        Loc::Xmm(x) => movq_gpr_xmm(c, dst, x),
-        Loc::FrameAddr(disp) => lea_rbp(c, dst, disp),
-        Loc::Imm(n) => mov_ri64(c, dst, n),
-        Loc::FnAddr(fi) =>
-            if(fi < sp.fns.len()) { lea_rip_local(c, dst, fi) }
-            else { lea_rip_sym(c, dst, String::from("main"), 0i64) },
-        Loc::StaticAddr(idx) =>
-            let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
-            lea_rip_sym(c, dst, String::from(".rodata"), soff),
-        Loc::GlobalAddr(gi) =>
-            let nm = if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else { String::from("glo3_main_result") };
-            lea_rip_sym(c, dst, nm, 0i64)
+        Loc::Reg(r) => mov_rr(c, dst, r), Loc::Spill(disp) => load_rbp64(c, dst, disp),
+        Loc::Xmm(x) => movq_gpr_xmm(c, dst, x), Loc::FrameAddr(disp) => lea_rbp(c, dst, disp), Loc::Imm(n) => mov_ri64(c, dst, n),
+        Loc::FnAddr(fi) => if(fi < sp.fns.len()) { lea_rip_local(c, dst, fi) } else { lea_rip_sym(c, dst, String::from("main"), 0i64) },
+        Loc::StaticAddr(idx) => lea_rip_sym(c, dst, String::from(".rodata"), if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 }),
+        Loc::GlobalAddr(gi) => lea_rip_sym(c, dst, if(gi < sp.globals.len()) { clone(&sp.globals[gi].name) } else { String::from("glo3_main_result") }, 0i64)
     }
 }
-fn emit_store_gpr(c: &mut CodeBuf, loc: Loc, src: u8) {
-    match(loc) {
-        Loc::Reg(r) => mov_rr(c, r, src),
-        Loc::Spill(disp) => store_rbp64(c, disp, src),
-        Loc::Xmm(x) => movq_xmm_gpr(c, x, src),
-        _ => ()
-    }
-}
+fn emit_store_gpr(c: &mut CodeBuf, loc: Loc, src: u8) { match(loc) { Loc::Reg(r) => mov_rr(c, r, src), Loc::Spill(d) => store_rbp64(c, d, src), Loc::Xmm(x) => movq_xmm_gpr(c, x, src), _ => () } }
 fn emit_load_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: u8, loc: Loc) {
-    match(loc) {
-        Loc::Xmm(x) => mov_xx(c, dst, x),
-        Loc::Spill(disp) => load_rbp_xmm(c, dst, disp),
-        Loc::Reg(r) => movq_xmm_gpr(c, dst, r),
-        _ => emit_load_gpr(c, sp, static_offs, RAX, loc); movq_xmm_gpr(c, dst, RAX)
-    }
+    match(loc) { Loc::Xmm(x) => mov_xx(c, dst, x), Loc::Spill(d) => load_rbp_xmm(c, dst, d), Loc::Reg(r) => movq_xmm_gpr(c, dst, r), _ => emit_load_gpr(c, sp, static_offs, RAX, loc); movq_xmm_gpr(c, dst, RAX) }
 }
-fn emit_store_xmm(c: &mut CodeBuf, loc: Loc, src: u8) {
-    match(loc) {
-        Loc::Xmm(x) => mov_xx(c, x, src),
-        Loc::Spill(disp) => store_rbp_xmm(c, disp, src),
-        Loc::Reg(r) => movq_gpr_xmm(c, r, src),
-        _ => ()
-    }
-}
-fn get_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 {
-    match(loc) { Loc::Reg(r) => r, _ => emit_load_gpr(c, sp, static_offs, scratch, loc); scratch }
-}
-fn get_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 {
-    match(loc) { Loc::Xmm(x) => x, _ => emit_load_xmm(c, sp, static_offs, scratch, loc); scratch }
-}
+fn emit_store_xmm(c: &mut CodeBuf, loc: Loc, src: u8) { match(loc) { Loc::Xmm(x) => mov_xx(c, x, src), Loc::Spill(d) => store_rbp_xmm(c, d, src), Loc::Reg(r) => movq_gpr_xmm(c, r, src), _ => () } }
+fn get_gpr(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 { match(loc) { Loc::Reg(r) => r, _ => emit_load_gpr(c, sp, static_offs, scratch, loc); scratch } }
+fn get_xmm(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, loc: Loc, scratch: u8) -> u8 { match(loc) { Loc::Xmm(x) => x, _ => emit_load_xmm(c, sp, static_offs, scratch, loc); scratch } }
 
 fn emit_move_one(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dst: Loc, src: Loc, is_fp: Bool, mem_tmp: u8) {
     when(loc_eq(dst, src)) { return((), @emit_move_one) };
     if(is_fp) {
         match((dst, src)) {
-            (Loc::Xmm(dx), Loc::Xmm(sx)) => mov_xx(c, dx, sx),
-            (Loc::Xmm(dx), Loc::Spill(sp0)) => load_rbp_xmm(c, dx, sp0),
-            (Loc::Spill(dp), Loc::Xmm(sx)) => store_rbp_xmm(c, dp, sx),
-            (Loc::Spill(dp), Loc::Spill(sp0)) => load_rbp_xmm(c, mem_tmp, sp0); store_rbp_xmm(c, dp, mem_tmp),
+            (Loc::Xmm(dx), Loc::Xmm(sx)) => mov_xx(c, dx, sx), (Loc::Xmm(dx), Loc::Spill(s)) => load_rbp_xmm(c, dx, s),
+            (Loc::Spill(dp), Loc::Xmm(sx)) => store_rbp_xmm(c, dp, sx), (Loc::Spill(dp), Loc::Spill(s)) => load_rbp_xmm(c, mem_tmp, s); store_rbp_xmm(c, dp, mem_tmp),
             (Loc::Xmm(dx), _) => emit_load_gpr(c, sp, static_offs, RAX, src); movq_xmm_gpr(c, dx, RAX),
-            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, RAX, src); store_rbp64(c, dp, RAX),
-            _ => ()
+            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, RAX, src); store_rbp64(c, dp, RAX), _ => ()
         }
     } else {
         match((dst, src)) {
-            (Loc::Reg(dr), _) => emit_load_gpr(c, sp, static_offs, dr, src),
-            (Loc::Spill(dp), Loc::Reg(sr)) => store_rbp64(c, dp, sr),
-            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, mem_tmp, src); store_rbp64(c, dp, mem_tmp),
-            _ => ()
+            (Loc::Reg(dr), _) => emit_load_gpr(c, sp, static_offs, dr, src), (Loc::Spill(dp), Loc::Reg(sr)) => store_rbp64(c, dp, sr),
+            (Loc::Spill(dp), _) => emit_load_gpr(c, sp, static_offs, mem_tmp, src); store_rbp64(c, dp, mem_tmp), _ => ()
         }
     }
 }
 
-// Conflict-free parallel-move resolver for arbitrary cycles & chains of `(dst, src)`!
-// Uses `R11` (GPR) / `XMM15` (XMM) as dedicated cycle-breaker (never allocated, never a SysV arg!).
 fn emit_parallel_moves(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, dsts: &Vec<Loc>, srcs_in: &Vec<Loc>, is_fp: Bool, mem_tmp: u8) {
-    let n = dsts.len();
-    when(n == 0) { return((), @emit_parallel_moves) };
-    let mut srcs = map_n(n) { i => srcs_in[i] };
-    let mut done = map_n(n) { i => loc_eq(dsts[i], srcs[i]) };
+    let n = dsts.len(); when(n == 0) { return((), @emit_parallel_moves) };
+    let (mut srcs, mut done, cyc_loc) = (map_n(n) { i => srcs_in[i] }, map_n(n) { i => loc_eq(dsts[i], srcs_in[i]) }, if(is_fp) { Loc::Xmm(XMM15) } else { Loc::Reg(R11) });
     let mut rem = fold_n(n, 0usize) { acc, i => if(done[i]) { acc } else { acc + 1 } };
-    let cyc_loc = if(is_fp) { Loc::Xmm(XMM15) } else { Loc::Reg(R11) };
-
     while({ rem > 0 }) {
-        // Look for any unfinished move `i` whose `dsts[i]` is not read as `srcs[j]` by another unfinished move `j`
-        let ready = find_idx(n) { i =>
-            not(done[i]) and { not(any_of(n) { j => j != i and { not(done[j]) } and { loc_eq(srcs[j], dsts[i]) } }) }
-        };
-        match(ready) {
+        match(find_idx(n) { i => not(done[i]) and { not(any_of(n) { j => j != i and { not(done[j]) } and { loc_eq(srcs[j], dsts[i]) } }) } }) {
             Some(i) => emit_move_one(c, sp, static_offs, dsts[i], srcs[i], is_fp, mem_tmp); done[i] = true; rem = rem - 1,
-            None =>
-                // Pure cycle: save `srcs[k]` to dedicated cycle-breaker register and rewrite matching `srcs`
-                when(find_idx(n) { k => not(done[k]) }) { k =>
-                    let saved = srcs[k];
-                    emit_move_one(c, sp, static_offs, cyc_loc, saved, is_fp, mem_tmp);
-                    for_n(n) { j => when(not(done[j]) and { loc_eq(srcs[j], saved) }) { srcs[j] = cyc_loc } }
-                }
+            None => when(find_idx(n) { k => not(done[k]) }) { k =>
+                let saved = srcs[k]; emit_move_one(c, sp, static_offs, cyc_loc, saved, is_fp, mem_tmp);
+                for_n(n) { j => when(not(done[j]) and { loc_eq(srcs[j], saved) }) { srcs[j] = cyc_loc } }
+            }
         }
     }
 }
@@ -488,50 +438,26 @@ fn emit_x86_inst(
             emit_parallel_moves(c, sp, static_offs, &gd, &gs, false, R11);
             lock_cmpxchg_mem(c, sz, RCX, RDX); zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
         SOp::AtomicRmw(op_v, p, v, sz) =>
-            let (l_add, l_sub, l_and, l_or, l_xor, l_done) = (new_label(c), new_label(c), new_label(c), new_label(c), new_label(c), new_label(c));
+            let (ls, l_done) = (map_n(5) { _ => new_label(c) }, new_label(c));
             emit_load_gpr(c, sp, static_offs, RAX, plan.locs[op_v]);
-            mov_ri64(c, RCX, 0i64); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_NE, l_add);
-            emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); xchg_mem(c, sz, RCX, RAX); jmp_lbl(c, l_done);
-            bind_label(c, l_add);
-            mov_ri64(c, RCX, 1i64); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_NE, l_sub);
-            emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); lock_xadd_mem(c, sz, RCX, RAX); jmp_lbl(c, l_done);
-            bind_label(c, l_sub);
-            mov_ri64(c, RCX, 2i64); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_NE, l_and);
-            emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RDX, plan.locs[v]); xor_rr(c, false, RAX, RAX); sub_rr(c, true, RAX, RDX); lock_xadd_mem(c, sz, RCX, RAX); jmp_lbl(c, l_done);
-            bind_label(c, l_and);
-            mov_ri64(c, RCX, 3i64); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_NE, l_or);
-            emit_cas_rmw(c, sp, static_offs, plan.locs[p], plan.locs[v], sz, 0); jmp_lbl(c, l_done);
-            bind_label(c, l_or);
-            mov_ri64(c, RCX, 4i64); cmp_rr(c, true, RAX, RCX); jcc_lbl(c, CC_NE, l_xor);
-            emit_cas_rmw(c, sp, static_offs, plan.locs[p], plan.locs[v], sz, 1); jmp_lbl(c, l_done);
-            bind_label(c, l_xor);
-            emit_cas_rmw(c, sp, static_offs, plan.locs[p], plan.locs[v], sz, 2);
-            bind_label(c, l_done);
-            zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
-        SOp::Call(cid, asp) =>
-            emit_sysv_call(c, sp, static_offs, f, plan, asp, cid, None, false, SNO, inst.res, inst.ty),
-        SOp::CallExt(eid, asp) =>
-            let nm = if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") };
-            emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, Some(nm), true, SNO, inst.res, inst.ty),
+            for_n(6) { opk =>
+                when(opk < 5) { alu_ri(c, true, 7u8, RAX, opk as i32); jcc_lbl(c, CC_NE, ls[opk]) };
+                if(opk == 0) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); xchg_mem(c, sz, RCX, RAX) }
+                else if(opk == 1) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RAX, plan.locs[v]); lock_xadd_mem(c, sz, RCX, RAX) }
+                else if(opk == 2) { emit_load_gpr(c, sp, static_offs, RCX, plan.locs[p]); emit_load_gpr(c, sp, static_offs, RDX, plan.locs[v]); xor_rr(c, false, RAX, RAX); sub_rr(c, true, RAX, RDX); lock_xadd_mem(c, sz, RCX, RAX) }
+                else { emit_cas_rmw(c, sp, static_offs, plan.locs[p], plan.locs[v], sz, opk - 3) };
+                when(opk < 5) { jmp_lbl(c, l_done); bind_label(c, ls[opk]) }
+            };
+            bind_label(c, l_done); zext_rax_sz(c, sz); emit_store_gpr(c, dloc, RAX),
+        SOp::Call(cid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, cid, None, false, SNO, inst.res, inst.ty),
+        SOp::CallExt(eid, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, Some(if(eid < sp.ext_names.len()) { clone(&sp.ext_names[eid]) } else { String::from("abort") }), true, SNO, inst.res, inst.ty),
         SOp::CallInd(fp, asp) => emit_sysv_call(c, sp, static_offs, f, plan, asp, NO_FN_IDX, None, false, fp, inst.res, inst.ty),
         SOp::GpuMem(k, asp) =>
-            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) {
-                emit_load_gpr(c, sp, static_offs, RDX, plan.locs[f.args[asp.start]]);
-                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start + 1]]);
-                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 2]]);
-                simd_sse_f32x4_bin(c, k - 46)
-            } else if((k == 49 or { k == 51 }) and { asp.len == 4 }) {
-                emit_load_gpr(c, sp, static_offs, R11, plan.locs[f.args[asp.start]]);
-                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start + 1]]);
-                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 2]]);
-                emit_load_gpr(c, sp, static_offs, RDX, plan.locs[f.args[asp.start + 3]]);
-                if(k == 49) { simd_sse_f32x4_fma(c) } else { simd_avx2_f32x8_fma(c) }
-            } else if(k == 50 and { asp.len == 2 }) {
-                emit_load_gpr(c, sp, static_offs, RAX, plan.locs[f.args[asp.start]]);
-                emit_load_gpr(c, sp, static_offs, RCX, plan.locs[f.args[asp.start + 1]]);
-                simd_sse_f32x4_dot(c);
-                emit_store_xmm(c, dloc, XMM0)
-            } else { fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend")) },
+            let ld = fn(r: u8, i: usize) { emit_load_gpr(c, sp, static_offs, r, plan.locs[f.args[asp.start + i]]) };
+            if(k >= 46 and { k <= 48 } and { asp.len == 3 }) { ld(RDX, 0); ld(RAX, 1); ld(RCX, 2); simd_sse_f32x4_bin(c, k - 46) }
+            else if((k == 49 or { k == 51 }) and { asp.len == 4 }) { ld(R11, 0); ld(RAX, 1); ld(RCX, 2); ld(RDX, 3); if(k == 49) { simd_sse_f32x4_fma(c) } else { simd_avx2_f32x8_fma(c) } }
+            else if(k == 50 and { asp.len == 2 }) { ld(RAX, 0); ld(RCX, 1); simd_sse_f32x4_dot(c); emit_store_xmm(c, dloc, XMM0) }
+            else { fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend")) },
         _ => fail_x86(String::from("x86: unsupported GPU-only SSA op in CPU x86-64 backend"))
     }
 }
@@ -579,19 +505,12 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
 }
 
 fn emit_epilogue(c: &mut CodeBuf, plan: &RegPlan, no_frame: Bool) {
-    if(no_frame) {
-        ret_op(c)
-    } else {
+    when(not(no_frame)) {
         let k = plan.saved_gprs.len();
-        if(k == 0) {
-            when(plan.local_sz > 0) { mov_rr(c, RSP, RBP) };
-            pop_r(c, RBP); ret_op(c)
-        } else {
-            when(plan.local_sz > 0) { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) };
-            for_n(k) { i => pop_r(c, plan.saved_gprs[k - 1 - i]) };
-            pop_r(c, RBP); ret_op(c)
-        }
-    }
+        when(plan.local_sz > 0) { if(k == 0) { mov_rr(c, RSP, RBP) } else { lea_rbp(c, RSP, 0i32 - (k * 8) as i32) } };
+        for_n(k) { i => pop_r(c, plan.saved_gprs[k - 1 - i]) }; pop_r(c, RBP)
+    };
+    ret_op(c)
 }
 
 fn emit_cond_jcc(c: &mut CodeBuf, sp: &SProg, static_offs: &Vec<usize>, f: &SFn, plan: &RegPlan, fused_ii: usize, fused_cc: u8, cv: usize, invert: Bool, target: usize) {
@@ -757,12 +676,7 @@ fn emit_x86_range(lo: usize, hi: usize, par: Bool, sp: &SProg, static_offs: &Vec
     }
 }
 
-fn patch_i32_le(bytes: &mut Vec<u8>, off: usize, v: i32) {
-    bytes[off] = int_and(v, 255i32) as u8;
-    bytes[off + 1] = int_and(int_shr(v, 8i32), 255i32) as u8;
-    bytes[off + 2] = int_and(int_shr(v, 16i32), 255i32) as u8;
-    bytes[off + 3] = int_and(int_shr(v, 24i32), 255i32) as u8
-}
+fn patch_i32_le(bytes: &mut Vec<u8>, off: usize, v: i32) { for_n(4) { b => bytes[off + b] = int_and(int_shr(v, (b * 8) as i32), 255i32) as u8 } }
 
 // ---------------------------------------------------------------- Top-level ELF64 `.o` emitter
 

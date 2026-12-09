@@ -254,19 +254,25 @@ fn hash_shard(opt: &str, ir: &Vec<u8>) -> String {
     let mut h1 = 1469598103934665603i64;
     let mut h2 = 3735928559i64;
     let ob = opt.as_bytes();
-    let (on, mut i) = (ob.len(), 0usize);
-    while({ i < on }) {
+    for_n(ob.len()) { i =>
         let b = int(ob[i]);
         h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
-        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64);
-        i = i + 1
+        h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64)
     };
     h1 = int_wrapping_mul(int_xor(h1, 255i64), 1099511628211i64);
     h2 = int_wrapping_mul(int_xor(h2, 255i64), 6364136223846793005i64);
-    let in_ = ir.len();
-    i = 0;
-    while({ i < in_ }) {
-        let b = int(ir[i]);
+    let sl = ir.as_slice();
+    let n = sl.len();
+    let mut i = 0usize;
+    while({ i + 4 <= n }) {
+        let b0 = int(sl[i]); let b1 = int(sl[i + 1]); let b2 = int(sl[i + 2]); let b3 = int(sl[i + 3]);
+        let w = int_or(int_or(b0, int_shl(b1, 8i64)), int_or(int_shl(b2, 16i64), int_shl(b3, 24i64)));
+        h1 = int_wrapping_mul(int_xor(h1, w), 1099511628211i64);
+        h2 = int_wrapping_mul(int_xor(h2, w), 6364136223846793005i64);
+        i = i + 4
+    };
+    while({ i < n }) {
+        let b = int(sl[i]);
         h1 = int_wrapping_mul(int_xor(h1, b), 1099511628211i64);
         h2 = int_wrapping_mul(int_xor(h2, b), 6364136223846793005i64);
         i = i + 1
@@ -276,9 +282,9 @@ fn hash_shard(opt: &str, ir: &Vec<u8>) -> String {
 
 fn hash_shards_par(opt: &str, shards: &Vec<Vec<u8>>, lo: usize, hi: usize) -> Vec<String> {
     if(hi <= lo) { Vec::new() }
-    else if(hi - lo == 1) {
-        let mut v: Vec<String> = Vec::with_capacity(1);
-        Vec::push(&mut v, hash_shard(opt, &shards[lo]));
+    else if(hi - lo <= 2) {
+        let mut v: Vec<String> = Vec::with_capacity(hi - lo);
+        for_range(lo, hi) { i => Vec::push(&mut v, hash_shard(opt, &shards[i])) };
         v
     } else {
         let mid = lo + (hi - lo) / 2;
@@ -425,6 +431,22 @@ fn locate_runtime_for(target_triple: &str) -> String / {FileList, ProcessEnviron
 fn push_unique_flag(cc: &mut Vec<String>, flag: &str) {
     let f = String::from(flag);
     when(not(cc.contains(&f))) { Vec::push(cc, f) }
+}
+
+fn push_link_tail(cc: &mut Vec<String>, rt: &str, target: &str, links: &Vec<String>, is_android: Bool) {
+    Vec::push(cc, String::from(rt));
+    Vec::push(cc, String::from("-Wl,--gc-sections"));
+    Vec::push(cc, String::from("-o"));
+    Vec::push(cc, String::from(target));
+    for_n(links.len()) { li =>
+        let lf = links[li].as_str();
+        when(not(is_android and { lf == "-lpthread" })) { push_unique_flag(cc, lf) }
+    };
+    if(is_android) {
+        push_unique_flag(cc, "-llog"); push_unique_flag(cc, "-landroid"); push_unique_flag(cc, "-lm"); push_unique_flag(cc, "-ldl")
+    } else {
+        push_unique_flag(cc, "-lpthread"); push_unique_flag(cc, "-ldl"); push_unique_flag(cc, "-lm")
+    }
 }
 
 // Compile a lowered `Compiled` unit to a native executable or shared library at `target`.
@@ -603,24 +625,7 @@ pub fn link_compiled_target(
         when(not(cpu_flag.is_empty())) { Vec::push(&mut cc, clone(&cpu_flag)) };
         Vec::push(&mut cc, String::from("-Wno-override-module"));
         Vec::push(&mut cc, bc_path);
-        Vec::push(&mut cc, clone(&rt));
-        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
-        Vec::push(&mut cc, String::from("-o"));
-        Vec::push(&mut cc, String::from(target));
-        for_n(links.len()) { li =>
-            let lf = links[li].as_str();
-            when(not(is_android and { lf == "-lpthread" })) { push_unique_flag(&mut cc, lf) }
-        };
-        if(is_android) {
-            push_unique_flag(&mut cc, "-llog");
-            push_unique_flag(&mut cc, "-landroid");
-            push_unique_flag(&mut cc, "-lm");
-            push_unique_flag(&mut cc, "-ldl")
-        } else {
-            push_unique_flag(&mut cc, "-lpthread");
-            push_unique_flag(&mut cc, "-ldl");
-            push_unique_flag(&mut cc, "-lm")
-        };
+        push_link_tail(&mut cc, rt.as_str(), target, links, is_android);
         match(run_process(clone(&clang_bin), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang failed") };
@@ -639,21 +644,21 @@ pub fn link_compiled_target(
             }
         };
         let run_tag = hex_i64(t2);
-        let hashes = hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards);
-        let mut obj_files: Vec<String> = Vec::new();
+        let hashes = if(no_cache) { map_n(total_shards) { si => str_cat(("nc_", run_tag.as_str(), "_", si)) } } else { hash_shards_par(cache_tag.as_str(), &shards, 0, total_shards) };
+        let mut obj_files: Vec<String> = Vec::with_capacity(total_shards);
         let mut miss_seen: HashMap<String, Bool> = HashMap::new();
         let mut miss_list: Vec<(usize, String)> = Vec::new();
         for_n(total_shards) { si =>
             let bc = replace(&mut shards[si], Vec::new());
             let h = clone(&hashes[si]);
-            let obj_path = clone(&cache_dir) + "/" + h.as_str() + ".o";
+            let obj_path = str_cat((cache_dir.as_str(), "/", h.as_str(), ".o"));
             let hit = not(no_cache) and { match(file_kind(clone(&obj_path))) { Ok(_) => true, Err(_) => false } };
             if(hit) {
                 cache_hits = cache_hits + 1
-            } else when(not(HashMap::contains_key(&miss_seen, &h))) {
-                HashMap::insert(&mut miss_seen, clone(&h), true);
+            } else when(no_cache or { not(HashMap::contains_key(&miss_seen, &h)) }) {
+                when(not(no_cache)) { HashMap::insert(&mut miss_seen, clone(&h), true); () };
                 let sz = bc.len();
-                let bc_path = clone(&cache_dir) + "/" + h.as_str() + "." + run_tag.as_str() + ".bc";
+                let bc_path = str_cat((cache_dir.as_str(), "/", h.as_str(), ".", run_tag.as_str(), ".bc"));
                 match(write_file(bc_path, bc)) { Ok(_) => (), Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot write shard .bc"))) };
                 let mut at = miss_list.len();
                 while({ at > 0 and { miss_list[at - 1].0 < sz } }) { at = at - 1 };
@@ -662,30 +667,64 @@ pub fn link_compiled_target(
             Vec::push(&mut obj_files, obj_path)
         };
         let miss_count = miss_list.len();
-        let mut miss_input = String::new();
-        for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
         when(miss_count > 0) {
             let lto_c = if(lto_mode == 2) { " -flto=full" } else if(lto_mode == 1) { " -flto=thin" } else { "" };
             let pic_c = if(need_pic) { " -fPIC" } else { "" };
             let cpu_c = if(cpu_flag.is_empty()) { String::new() } else { String::from(" ") + cpu_flag.as_str() };
-            let sh_cmd = String::from("h=\"$1\"; d=\"") + cache_dir.as_str() + "\"; t=\"" + run_tag.as_str()
-                + "\"; \"" + clang_bin.as_str() + "\" -c " + opt_flag.as_str() + pic_c + cpu_c.as_str() + lto_c
-                + " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\"";
-            let mut x_args: Vec<String> = Vec::new();
-            Vec::push(&mut x_args, String::from("-P"));
-            Vec::push(&mut x_args, jobs.to_string());
-            Vec::push(&mut x_args, String::from("-n"));
-            Vec::push(&mut x_args, String::from("1"));
-            Vec::push(&mut x_args, String::from("sh"));
-            Vec::push(&mut x_args, String::from("-c"));
-            Vec::push(&mut x_args, sh_cmd);
-            Vec::push(&mut x_args, String::from("_"));
-            match(run_process(String::from("xargs"), x_args, String::into_bytes(miss_input))) {
-                Ok(r) => when(r.code != 0i32) {
-                    let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
-                    @link_compiled_target(Err(e))
-                },
-                Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot run xargs")))
+            if(miss_count == 1) {
+                let h = miss_list[0].1.as_str();
+                let bc_p = str_cat((cache_dir.as_str(), "/", h, ".", run_tag.as_str(), ".bc"));
+                let out_p = str_cat((cache_dir.as_str(), "/", h, ".o"));
+                let mut c1: Vec<String> = Vec::from_array([String::from("-c"), clone(&opt_flag), String::from("-Wno-override-module")]);
+                when(need_pic) { Vec::push(&mut c1, String::from("-fPIC")) };
+                when(not(cpu_flag.is_empty())) { Vec::push(&mut c1, clone(&cpu_flag)) };
+                when(lto_mode == 1) { Vec::push(&mut c1, String::from("-flto=thin")) };
+                when(lto_mode == 2) { Vec::push(&mut c1, String::from("-flto=full")) };
+                Vec::push(&mut c1, bc_p); Vec::push(&mut c1, String::from("-o")); Vec::push(&mut c1, out_p);
+                match(run_process(clone(&clang_bin), c1, Vec::new())) {
+                    Ok(r) => when(r.code != 0i32) {
+                        let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang -c failed") };
+                        @link_compiled_target(Err(e))
+                    },
+                    Err(_) => @link_compiled_target(Err(str_cat(("glorious-build: cannot run ", clang_bin.as_str()))))
+                }
+            } else if(miss_count <= jobs) {
+                let mut cmd = str_cat(("d=\"", cache_dir.as_str(), "\"; t=\"", run_tag.as_str(), "\"; pids=\"\"; "));
+                let cc_pfx = str_cat(("\"", clang_bin.as_str(), "\" -c ", opt_flag.as_str(), pic_c, cpu_c.as_str(), lto_c, " -Wno-override-module "));
+                for_n(miss_count) { mi =>
+                    let h = miss_list[mi].1.as_str();
+                    if(no_cache) {
+                        push_parts(&mut cmd, (cc_pfx.as_str(), "\"$d/", h, ".$t.bc\" -o \"$d/", h, ".o\" & pids=\"$pids $!\"; "))
+                    } else {
+                        push_parts(&mut cmd, ("(", cc_pfx.as_str(), "\"$d/", h, ".$t.bc\" -o \"$d/", h, ".o.tmp.$$\" && mv \"$d/", h, ".o.tmp.$$\" \"$d/", h, ".o\" && rm -f \"$d/", h, ".$t.bc\") & pids=\"$pids $!\"; "))
+                    }
+                };
+                cmd.push_str("rc=0; for p in $pids; do wait \"$p\" || rc=1; done; ");
+                when(no_cache) { cmd.push_str("rm -f \"$d\"/nc_\"$t\"_*.bc; ") };
+                cmd.push_str("exit $rc");
+                match(run_process(String::from("sh"), Vec::from_array([String::from("-c"), cmd]), Vec::new())) {
+                    Ok(r) => when(r.code != 0i32) {
+                        let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
+                        @link_compiled_target(Err(e))
+                    },
+                    Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot run sh")))
+                }
+            } else {
+                let mut miss_input = String::with_capacity(miss_count * 36);
+                for_n(miss_count) { mi => miss_input.push_str(miss_list[mi].1.as_str()); miss_input.push_str("\n") };
+                let sh_cmd = if(no_cache) {
+                    str_cat(("h=\"$1\"; d=\"", cache_dir.as_str(), "\"; t=\"", run_tag.as_str(), "\"; \"", clang_bin.as_str(), "\" -c ", opt_flag.as_str(), pic_c, cpu_c.as_str(), lto_c, " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\""))
+                } else {
+                    str_cat(("h=\"$1\"; d=\"", cache_dir.as_str(), "\"; t=\"", run_tag.as_str(), "\"; \"", clang_bin.as_str(), "\" -c ", opt_flag.as_str(), pic_c, cpu_c.as_str(), lto_c, " -Wno-override-module \"$d/$h.$t.bc\" -o \"$d/$h.o.tmp.$$\" && mv \"$d/$h.o.tmp.$$\" \"$d/$h.o\" && rm -f \"$d/$h.$t.bc\""))
+                };
+                let x_args = Vec::from_array([String::from("-P"), jobs.to_string(), String::from("-n"), String::from("1"), String::from("sh"), String::from("-c"), sh_cmd, String::from("_")]);
+                match(run_process(String::from("xargs"), x_args, String::into_bytes(miss_input))) {
+                    Ok(r) => when(r.code != 0i32) {
+                        let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("parallel clang failed") };
+                        @link_compiled_target(Err(e))
+                    },
+                    Err(_) => @link_compiled_target(Err(String::from("glorious-build: cannot run xargs")))
+                }
             }
         };
         let mut cc: Vec<String> = Vec::new();
@@ -705,24 +744,7 @@ pub fn link_compiled_target(
             Vec::push(&mut cc, String::from("-fuse-ld=lld"))
         };
         for_n(obj_files.len()) { oi => Vec::push(&mut cc, clone(&obj_files[oi])) };
-        Vec::push(&mut cc, clone(&rt));
-        Vec::push(&mut cc, String::from("-Wl,--gc-sections"));
-        Vec::push(&mut cc, String::from("-o"));
-        Vec::push(&mut cc, String::from(target));
-        for_n(links.len()) { li =>
-            let lf = links[li].as_str();
-            when(not(is_android and { lf == "-lpthread" })) { push_unique_flag(&mut cc, lf) }
-        };
-        if(is_android) {
-            push_unique_flag(&mut cc, "-llog");
-            push_unique_flag(&mut cc, "-landroid");
-            push_unique_flag(&mut cc, "-lm");
-            push_unique_flag(&mut cc, "-ldl")
-        } else {
-            push_unique_flag(&mut cc, "-lpthread");
-            push_unique_flag(&mut cc, "-ldl");
-            push_unique_flag(&mut cc, "-lm")
-        };
+        push_link_tail(&mut cc, rt.as_str(), target, links, is_android);
         match(run_process(clone(&clang_bin), replace(&mut cc, Vec::new()), Vec::new())) {
             Ok(r) => when(r.code != 0i32) {
                 let e = match(String::from_utf8(clone(&r.stderr))) { Ok(s) => s, Err(_) => String::from("clang link failed") };

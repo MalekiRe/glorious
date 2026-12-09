@@ -99,17 +99,71 @@ fn lex_one(text: &str, cbin: &Vec<u8>) -> Vec<Token> {
     } else { lex(text) }
 }
 
+fn lib_file_path(library: &str, path: &Vec<String>) -> String {
+    let mut rel = String::new();
+    for_n(path.len()) { k => when(k > 0) { rel.push_str("/") }; rel.push_str(path[k].as_str()) };
+    rel.push_str(".glorious"); joined(library, rel.as_str())
+}
+
+fn load_lazy_std(library: &str, cache_dir: &str, raw: &Vec<RawFile>, par: Bool) -> (Bool, Vec<LibText>) / {FileRead} {
+    let (mut many, mut todo): (Bool, Vec<Vec<String>>) = (false, Vec::new());
+    for_n(raw.len()) { k =>
+        let txt = raw[k].text.as_str();
+        let ms = prelude_modules(txt);
+        for_n(ms.len()) { j => let p = Vec::from_array([String::from("std"), clone(&ms[j])]); when(not(has_path(&todo, &p))) { Vec::push(&mut todo, p) } };
+        let (m, named) = library_names(txt);
+        when(m) { many = true };
+        for_n(named.len()) { j => Vec::push(&mut todo, copy_path(&named[j])) }
+    };
+    when(many) { return((true, Vec::new()), @load_lazy_std) };
+    let (mut seen, mut loaded): (HashMap<String, Bool>, Vec<LibText>) = (HashMap::new(), Vec::new());
+    let mut fuel = 4096;
+    while({ todo.len() > 0 and { fuel > 0 } }) {
+        let mut wave = replace(&mut todo, Vec::new());
+        let mut batch: Vec<(Vec<String>, String, String, String, Vec<u8>)> = Vec::with_capacity(wave.len());
+        Vec::reverse(&mut wave);
+        while({ wave.len() > 0 and { fuel > 0 } }) {
+            fuel = fuel - 1;
+            when(Vec::pop(&mut wave)) { path =>
+                let mut pk = String::new();
+                for_n(path.len()) { j => when(j > 0) { pk.push_str("::") }; pk.push_str(path[j].as_str()) };
+                when(path.len() >= 2 and { not(HashMap::contains_key(&seen, &pk)) }) {
+                    HashMap::insert(&mut seen, pk, true);
+                    let file = lib_file_path(library, &path);
+                    when(read_text(file.as_str())) { text =>
+                        let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
+                        Vec::push(&mut batch, (path, file, text, ckey, cbin))
+                    }
+                }
+            }
+        };
+        when(batch.len() > 0) {
+            let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
+            Vec::reverse(&mut lexed);
+            while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
+                let (_, named) = library_names(lb.text.as_str());
+                for_n(named.len()) { j => Vec::push(&mut todo, copy_path(&named[j])) };
+                let found = token_modules_of(lb.text.as_str(), &lb.toks);
+                for_n(found.len()) { j => when(Vec::len(&found[j]) == 1) { let mut child = copy_path(&lb.path); Vec::push(&mut child, clone(&found[j][0])); Vec::push(&mut todo, child) } };
+                Vec::push(&mut loaded, lb)
+            } }
+        }
+    };
+    (false, loaded)
+}
+
+fn lex_batch_seq(mut b: Vec<(Vec<String>, String, String, String, Vec<u8>)>) -> Vec<LibText> {
+    let mut o = Vec::with_capacity(b.len()); Vec::reverse(&mut b);
+    while({ b.len() > 0 }) { when(Vec::pop(&mut b)) { (path, file, text, ckey, cbin) =>
+        let toks = lex_one(text.as_str(), &cbin);
+        Vec::push(&mut o, LibText { path: path, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
+    } }; o
+}
+
 fn lex_batch_par(items: Vec<(Vec<String>, String, String, String, Vec<u8>)>) -> Vec<LibText> {
     let n = items.len();
-    if(n <= 1) {
-        let mut items = items; let mut out: Vec<LibText> = Vec::with_capacity(n);
-        Vec::reverse(&mut items);
-        while({ items.len() > 0 }) { when(Vec::pop(&mut items)) { (path, file, text, ckey, cbin) =>
-            let toks = lex_one(text.as_str(), &cbin);
-            Vec::push(&mut out, LibText { path: path, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
-        } };
-        out
-    } else {
+    if(n <= 1) { lex_batch_seq(items) }
+    else {
         let mid = n / 2;
         let mut l_in = items;
         let mut r_in = match(Vec::split_off(&mut l_in, mid)) { Ok(v) => v, Err(_) => Vec::new() };
@@ -153,13 +207,7 @@ fn library_texts(library: &str, cache_dir: &str) -> Vec<LibText> / {FileRead} {
                 Vec::push(&mut batch, (path, file, text, ckey, cbin))
             }
         } };
-        let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else {
-            let mut b = batch; let mut o = Vec::with_capacity(b.len()); Vec::reverse(&mut b);
-            while({ b.len() > 0 }) { when(Vec::pop(&mut b)) { (path, file, text, ckey, cbin) =>
-                let toks = lex_one(text.as_str(), &cbin);
-                Vec::push(&mut o, LibText { path: path, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
-            } }; o
-        };
+        let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
         Vec::reverse(&mut lexed);
         while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
             let found = token_modules_of(lb.text.as_str(), &lb.toks);
@@ -168,49 +216,6 @@ fn library_texts(library: &str, cache_dir: &str) -> Vec<LibText> / {FileRead} {
         } }
     };
     out
-}
-
-fn needed_std(raw: &Vec<RawFile>, libs: &Vec<LibText>) -> Option<Vec<Vec<String>>> {
-    let (mut many, mut start): (Bool, Vec<Vec<String>>) = (false, Vec::new());
-    for_n(raw.len()) { k =>
-        let ms = prelude_modules(raw[k].text.as_str());
-        for_n(ms.len()) { j => let p = Vec::from_array([String::from("std"), clone(&ms[j])]); when(not(has_path(&start, &p))) { Vec::push(&mut start, p) } };
-        let (m, named) = library_names(raw[k].text.as_str());
-        when(m) { many = true };
-        for_n(named.len()) { j => Vec::push(&mut start, copy_path(&named[j])) }
-    };
-    when(many) { return(None, @needed_std) };
-    let first = close(libs, Vec::new(), start);
-    let inside = inside_of(libs, &first);
-    let mut more = Vec::new();
-    for_n(inside.len()) { k =>
-        let li = &libs[inside[k]]; Vec::push(&mut more, copy_path(&li.path));
-        let (_, named) = library_names(li.text.as_str());
-        for_n(named.len()) { j => Vec::push(&mut more, copy_path(&named[j])) }
-    };
-    let mut needed = close(libs, first, more);
-    let inside2 = inside_of(libs, &needed);
-    for_n(inside2.len()) { k => let lp = &libs[inside2[k]].path; when(not(has_path(&needed, lp))) { Vec::push(&mut needed, copy_path(lp)) } };
-    Some(needed)
-}
-
-fn close(libs: &Vec<LibText>, mut have: Vec<Vec<String>>, mut todo: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    Vec::reverse(&mut todo); let mut fuel = 4096;
-    while({ todo.len() > 0 and { fuel > 0 } }) {
-        fuel = fuel - 1; let path = Vec::pop(&mut todo) else { Vec::new() };
-        when(not(has_path(&have, &path))) {
-            when(find_idx(libs.len()) { k => same_path(&libs[k].path, &path) }) { i =>
-                let (_, named) = library_names(libs[i].text.as_str()); let n = named.len();
-                for_n(n) { j => Vec::push(&mut todo, copy_path(&named[n - 1 - j])) };
-                Vec::push(&mut have, path)
-            }
-        }
-    };
-    have
-}
-
-fn inside_of(libs: &Vec<LibText>, have: &Vec<Vec<String>>) -> Vec<usize> {
-    filter_map_n(libs.len()) { k => let lp = &libs[k].path; some_if(any_of(have.len()) { j => Vec::len(&have[j]) < lp.len() and { is_prefix(&have[j], lp) } }, k) }
 }
 
 fn uses_std(raw: &Vec<RawFile>) -> Bool {
@@ -354,7 +359,7 @@ fn parse_prelude_par(items: Vec<(String, String, String, Vec<u8>)>, prelude: &Ve
     }
 }
 
-fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>, Vec<(String, Vec<u8>)>) / {FileRead} {
+fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<String>, pre2: Option<String>) -> (Vec<File>, Vec<(String, Vec<u8>)>) / {FileRead} {
     let (mut raw, root): (Vec<RawFile>, String) = (Vec::new(), read_text(path) else { String::new() });
     let (rck, rcb) = read_ast_bin(cache_dir, root.as_str());
     let rtoks = lex_one(root.as_str(), &rcb);
@@ -389,13 +394,7 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>,
             at = at + 1
         };
         when(batch.len() > 0) {
-            let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else {
-                let mut b = batch; let mut o = Vec::with_capacity(b.len()); Vec::reverse(&mut b);
-                while({ b.len() > 0 }) { when(Vec::pop(&mut b)) { (whole, file, text, ckey, cbin) =>
-                    let toks = lex_one(text.as_str(), &cbin);
-                    Vec::push(&mut o, LibText { path: whole, file: file, text: text, toks: toks, ckey: ckey, cbin: cbin })
-                } }; o
-            };
+            let mut lexed = if(par and { batch.len() >= 2 }) { lex_batch_par(batch) } else { lex_batch_seq(batch) };
             Vec::reverse(&mut lexed);
             while({ lexed.len() > 0 }) { when(Vec::pop(&mut lexed)) { lb =>
                 let LibText { path: whole, file, text, toks, ckey, cbin } = lb;
@@ -404,18 +403,34 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>,
         }
     };
     when(uses_std(&raw) and { not(raw[0].text.as_str().contains("#![no_std]")) }) {
-        let mut libs = library_texts(library, cache_dir); let want = needed_std(&raw, &libs); Vec::reverse(&mut libs);
-        let mut rest: Vec<RawFile> = Vec::new();
-        while({ libs.len() > 0 }) { when(Vec::pop(&mut libs)) { lb =>
-            let LibText { path, file, text, toks, ckey, cbin } = lb;
-            match(&want) {
-                None => push_raw(&mut raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin),
-                Some(needed) =>
-                    if(path.len() == 1) { let only = root_only(needed, &path); when(only.len() > 0) { push_raw(&mut raw, file, path, text, toks, true, only, true, ckey, cbin) } }
-                    else { when(has_path(needed, &path)) { push_raw(&mut rest, file, path, text, toks, true, Vec::new(), false, ckey, cbin) } }
-            }
-        } };
-        Vec::reverse(&mut rest); while({ rest.len() > 0 }) { when(Vec::pop(&mut rest)) { rf => Vec::push(&mut raw, rf) } }
+        let (is_many, mut loaded) = load_lazy_std(library, cache_dir, &raw, par);
+        if(is_many) {
+            let mut libs = library_texts(library, cache_dir); Vec::reverse(&mut libs);
+            while({ libs.len() > 0 }) { when(Vec::pop(&mut libs)) { lb =>
+                let LibText { path, file, text, toks, ckey, cbin } = lb;
+                push_raw(&mut raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
+            } }
+        } else {
+            let needed = map_n(loaded.len()) { k => copy_path(&loaded[k].path) };
+            let roots = ["std", "core", "alloc"];
+            for_n(3) { ri =>
+                let rpath = Vec::from_array([String::from(roots[ri])]);
+                let only = root_only(&needed, &rpath);
+                when(only.len() > 0) {
+                    let rfile = lib_file_path(library, &rpath);
+                    when(read_text(rfile.as_str())) { text =>
+                        let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
+                        let toks = lex_one(text.as_str(), &cbin);
+                        push_raw(&mut raw, rfile, rpath, text, toks, true, only, true, ckey, cbin)
+                    }
+                }
+            };
+            Vec::reverse(&mut loaded);
+            while({ loaded.len() > 0 }) { when(Vec::pop(&mut loaded)) { lb =>
+                let LibText { path, file, text, toks, ckey, cbin } = lb;
+                push_raw(&mut raw, file, path, text, toks, true, Vec::new(), false, ckey, cbin)
+            } }
+        }
     };
     let (mut seen, mut all): (HashMap<String, Bool>, Vec<String>) = (HashMap::new(), Vec::new());
     if(par and { raw.len() >= 8 }) {
@@ -429,12 +444,18 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>,
     };
     let (rh1, rh2) = if(cache_dir.is_empty()) { (0i64, 0i64) } else { ast_hash_recs(&all) };
     let raw_in = raw;
-    let (mut files, mut saves) = if(par and { raw_in.len() >= 8 }) { parse_raw_par(raw_in, &all, rh1, rh2) } else { parse_raw_seq(raw_in, &all, rh1, rh2) };
+    let (mut files, mut saves) = if(par and { raw_in.len() >= 2 }) { parse_raw_par(raw_in, &all, rh1, rh2) } else { parse_raw_seq(raw_in, &all, rh1, rh2) };
+    let mut pre1 = pre1; let mut pre2 = pre2;
     let (prelude, parts, mut written) = (Vec::from_array([String::from("%prelude")]), ["intrinsics", "", "core", "operators", "scalars", "integers", "floats", "", "world", "vec", "slices", "string", "console", "", "layouts"], 0);
     let mut pre_items: Vec<(String, String, String, Vec<u8>)> = Vec::with_capacity(15);
     for_n(15) { k =>
-        let (fpath, text_opt) = if(parts[k] == "") { let w = written; written = written + 1; (String::from("<the prelude, as the compiler writes it>"), Some(written_prelude(w))) }
-            else { let f = joined(library, str_cat(("prelude/", parts[k], ".glorious")).as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
+        let (fpath, text_opt) = if(parts[k] == "") {
+            let w = written; written = written + 1;
+            let tx = if(w == 1) { match(replace(&mut pre1, None)) { Some(s) => s, None => written_prelude(1) } }
+                else if(w == 2) { match(replace(&mut pre2, None)) { Some(s) => s, None => written_prelude(2) } }
+                else { written_prelude(w) };
+            (String::from("<the prelude, as the compiler writes it>"), Some(tx))
+        } else { let f = joined(library, str_cat(("prelude/", parts[k], ".glorious")).as_str()); let tx = match(read_text(f.as_str())) { Ok(s) => Some(s), Err(_) => None }; (f, tx) };
         when(text_opt) { text =>
             let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());
             Vec::push(&mut pre_items, (fpath, text, ckey, cbin))
@@ -448,11 +469,15 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str) -> (Vec<File>,
 }
 
 pub fn read_program(path: &str, library: &str) -> Vec<File> / {FileRead} {
-    let (files, _) = read_program_inner(path, library, ""); files
+    let (files, _) = read_program_inner(path, library, "", None, None); files
 }
 
 pub fn read_program_cached(path: &str, library: &str, cache_dir: &str) -> Vec<File> / {FileRead, FileWrite} {
-    let (files, mut saves) = read_program_inner(path, library, cache_dir);
+    read_program_ext(path, library, cache_dir, None, None)
+}
+
+pub fn read_program_ext(path: &str, library: &str, cache_dir: &str, pre1: Option<String>, pre2: Option<String>) -> Vec<File> / {FileRead, FileWrite} {
+    let (files, mut saves) = read_program_inner(path, library, cache_dir, pre1, pre2);
     when(not(cache_dir.is_empty())) {
         Vec::reverse(&mut saves);
         while({ saves.len() > 0 }) { when(Vec::pop(&mut saves)) { (ckey, bytes) =>
@@ -461,4 +486,8 @@ pub fn read_program_cached(path: &str, library: &str, cache_dir: &str) -> Vec<Fi
         } }
     };
     files
+}
+
+pub fn read_program_synth(path: &str, library: &str, pre1: String, pre2: String) -> Vec<File> / {FileRead} {
+    let (files, _) = read_program_inner(path, library, "", Some(pre1), Some(pre2)); files
 }
