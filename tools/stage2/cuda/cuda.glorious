@@ -619,6 +619,21 @@ fn comm_ops(f: &SFn, def_i: &Vec<usize>, a: usize, b: usize, signed_ok: Bool) ->
     }
 }
 
+fn u32_mulhi_op(f: &SFn, def_i: &Vec<usize>, mut v: usize) -> Option<(Bool, String)> {
+    let mut hops = 0usize;
+    while({ hops < 4 and { v < def_i.len() } and { def_i[v] != SNO } }) {
+        match(f.insts[def_i[v]].op) {
+            SOp::Copy(a) => v = a; hops = hops + 1,
+            SOp::Cast(SCast::ZExt, x) =>
+                return(if(f.val_tys[x] is STy::I32) { Some((false, reg_of(f, x))) } else { None }, @u32_mulhi_op),
+            SOp::ConstInt(k) =>
+                return(if(k >= 0i64 and { k <= 4294967295i64 }) { Some((true, k.to_string())) } else { None }, @u32_mulhi_op),
+            _ => return(None, @u32_mulhi_op)
+        }
+    };
+    None
+}
+
 fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, smem_sym: &str, ii: usize) / {PtxOut, PtxErr} {
     let inst = f.insts[ii];
     when(inst.dead) { return((), @emit_inst) };
@@ -706,7 +721,7 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                         if(ptx_ty(st) == ptx_ty(dt)) { ln(str_cat(("    mov", ptx_ty(dt), " ", r, ", ", a_s, ";"))) }
                         else { ln(str_cat(("    cvt", ptx_sty(dt), ptx_sty(st), " ", r, ", ", a_s, ";"))) },
                     SCast::Trunc =>
-                        // Recognize `((a as u64) * (b as u64) >> 32) as u32` -> single-cycle hardware `mul.hi.u32`!
+                        // Recognize `((a as u64) * (b as u64) >> 32) as u32` (including constant bounds!) -> 1-cycle `mul.hi.u32`!
                         let mut did_mulhi = false;
                         when(dt is STy::I32 and { st is STy::I64 } and { a < def_i.len() } and { def_i[a] != SNO }) {
                             match(f.insts[def_i[a]].op) {
@@ -715,16 +730,14 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                                          and { mv < def_i.len() } and { def_i[mv] != SNO }) {
                                         match(f.insts[def_i[mv]].op) {
                                             SOp::Bin(SBin::Mul, ma, mb) =>
-                                                when(ma < def_i.len() and { mb < def_i.len() } and { def_i[ma] != SNO } and { def_i[mb] != SNO }) {
-                                                    match((f.insts[def_i[ma]].op, f.insts[def_i[mb]].op)) {
-                                                        (SOp::Cast(SCast::ZExt, xa), SOp::Cast(SCast::ZExt, xb)) =>
-                                                            when(f.val_tys[xa] is STy::I32 and { f.val_tys[xb] is STy::I32 }) {
-                                                                let (rxa, rxb) = (reg_of(f, xa), reg_of(f, xb));
-                                                                ln(str_cat(("    mul.hi.u32 ", r, ", ", rxa.as_str(), ", ", rxb.as_str(), ";")));
-                                                                did_mulhi = true
-                                                            },
-                                                        _ => ()
-                                                    }
+                                                match((u32_mulhi_op(f, def_i, ma), u32_mulhi_op(f, def_i, mb))) {
+                                                    (Some((ia, sa_)), Some((ib, sb_))) =>
+                                                        when(not(ia and { ib })) {
+                                                            let (o1, o2) = if(ia) { (sb_.as_str(), sa_.as_str()) } else { (sa_.as_str(), sb_.as_str()) };
+                                                            ln(str_cat(("    mul.hi.u32 ", r, ", ", o1, ", ", o2, ";")));
+                                                            did_mulhi = true
+                                                        },
+                                                    _ => ()
                                                 },
                                             _ => ()
                                         }
@@ -1338,6 +1351,50 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
                         }
                     },
                 _ => ()
+            }
+        }
+    };
+    // Fuse single-use `FAdd(FMul(x, y), z)` -> `Fma(x, y, z)` under `#[fast_math]`.
+    when(f.fast_math) {
+        let mut ucnt = Vec::filled(f.val_tys.len(), 0usize);
+        let inc = fn(v: usize) { when(v < ucnt.len()) { ucnt[v] = ucnt[v] + 1 } };
+        for_n(f.args.len()) { i => inc(f.args[i]) };
+        for_n(f.blocks.len()) { bi => match(f.blocks[bi].term) {
+            STerm::Ret(v) => inc(v), STerm::CondBr(c, _, _, _, _) => inc(c), STerm::Switch(v, _, _, _) => inc(v), _ => ()
+        } };
+        for_n(f.insts.len()) { ii => when(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
+            SOp::Copy(a) => inc(a), SOp::Cast(_, a) => inc(a), SOp::Load(a, _) => inc(a),
+            SOp::Bin(_, a, b) => inc(a); inc(b), SOp::Cmp(_, a, b) => inc(a); inc(b),
+            SOp::PtrAdd(a, b) => inc(a); inc(b), SOp::Store(a, b, _) => inc(a); inc(b),
+            SOp::Select(a, b, c) => inc(a); inc(b); inc(c), SOp::Fma(a, b, c) => inc(a); inc(b); inc(c),
+            _ => ()
+        } } };
+        for_n(f.insts.len()) { ii =>
+            let inst = f.insts[ii];
+            when(not(inst.dead) and { inst.ty is STy::F32 or { inst.ty is STy::F64 } }) {
+                match(inst.op) {
+                    SOp::Bin(SBin::FAdd, a, b) =>
+                        let mut fused = false;
+                        when(a < def_i.len() and { def_i[a] != SNO } and { ucnt[a] == 1 }) {
+                            match(f.insts[def_i[a]].op) {
+                                SOp::Bin(SBin::FMul, x, y) =>
+                                    f.insts[ii].op = SOp::Fma(x, y, b);
+                                    f.insts[def_i[a]].dead = true;
+                                    fused = true; changed = true,
+                                _ => ()
+                            }
+                        };
+                        when(not(fused) and { b < def_i.len() } and { def_i[b] != SNO } and { ucnt[b] == 1 }) {
+                            match(f.insts[def_i[b]].op) {
+                                SOp::Bin(SBin::FMul, x, y) =>
+                                    f.insts[ii].op = SOp::Fma(x, y, a);
+                                    f.insts[def_i[b]].dead = true;
+                                    changed = true,
+                                _ => ()
+                            }
+                        },
+                    _ => ()
+                }
             }
         }
     };
