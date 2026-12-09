@@ -39,8 +39,8 @@ use crate::stage2::core::{
     GM_MMA_M16N8K8_TF32, GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16, GM_MMA_M16N8K32_S8,
     GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS
 };
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, build_ssa_gpu};
-use crate::stage2::ssa::opt::{fold_if_chains_to_switch};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, u64_bits, build_ssa_gpu};
+use crate::stage2::ssa::opt::{fold_if_chains_to_switch, pass_fp_promote_gpu};
 
 // ---------------------------------------------------------------- Effects & Linear Typestate
 
@@ -244,39 +244,60 @@ fn v2_regs(f: &SFn, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usi
 
 // ---------------------------------------------------------------- Parallel block-arg edge moves
 
+fn op_or_imm_for_ty(f: &SFn, def_i: &Vec<usize>, v: usize, dst_ty: STy, signed_ok: Bool) -> String {
+    when(v < def_i.len() and { def_i[v] != SNO }) {
+        match(f.insts[def_i[v]].op) {
+            SOp::ConstInt(k) =>
+                if(dst_ty is STy::F32) { return(ptx_f32_lit(int_and(u64_bits(k), 4294967295u64) as u32), @op_or_imm_for_ty) }
+                else when(dst_ty is STy::F64) { return(ptx_f64_lit(u64_bits(k)), @op_or_imm_for_ty) },
+            _ => ()
+        }
+    };
+    op_or_imm(f, def_i, v, signed_ok)
+}
+
 fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<usize>) / {PtxOut} {
     let params = &f.blocks[dst_bb].params;
     let n = if(args.len() < params.len()) { args.len() } else { params.len() };
     when(n == 0) { return((), @emit_edge_moves_vec) };
-    // First check if any move's source is another move's destination (cycle / clobber).
-    let mut has_conflict = false;
-    for_n(n) { i =>
-        let src = args[i];
-        when(any_of(n) { j => j != i and { params[j] == src } }) { has_conflict = true }
-    };
-    if(not(has_conflict)) {
-        for_n(n) { i =>
-            let (dst, src) = (params[i], args[i]);
-            when(dst != src) {
-                let dr = reg_of(f, dst);
-                let sr = if(f.val_tys[dst] is STy::I1) { reg_of(f, src) } else { op_or_imm(f, def_i, src, false) };
-                ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", dr.as_str(), ", ", sr.as_str(), ";")))
-            }
+    let emit_one = fn(i: usize) {
+        let (dst, src) = (params[i], args[i]);
+        when(dst != src) {
+            let dty = f.val_tys[dst];
+            let dr = reg_of(f, dst);
+            let sr = if(dty is STy::I1) { reg_of(f, src) } else { op_or_imm_for_ty(f, def_i, src, dty, false) };
+            let mty = if(ptx_ty(dty) != ptx_ty(f.val_tys[src]) and { not(const_i64_fast(f, def_i, src) is Some(_)) }) { ptx_bty(dty) } else { ptx_ty(dty) };
+            ln(str_cat(("    mov", mty, " ", dr.as_str(), ", ", sr.as_str(), ";")))
         }
+    };
+    // Check if forward (`0..n`) or reverse (`n-1..0`) order is clobber-free (avoids 2x staging on stack shifts!).
+    let fwd_ok = not(any_of(n) { i =>
+        params[i] != args[i] and { any_of(i) { j => params[j] != args[j] and { params[j] == args[i] } } }
+    });
+    if(fwd_ok) {
+        for_n(n) { i => emit_one(i) }
     } else {
-        // Stage through scratch/temp registers for conflict-free parallel copy.
-        for_n(n) { i =>
-            let (dst, src) = (params[i], args[i]);
-            when(dst != src) {
-                let (tr, sr) = (scratch_of(f.val_tys[dst], 4 + i), reg_of(f, src));
-                ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", tr.as_str(), ", ", sr.as_str(), ";")))
-            }
-        };
-        for_n(n) { i =>
-            let (dst, src) = (params[i], args[i]);
-            when(dst != src) {
-                let (dr, tr) = (reg_of(f, dst), scratch_of(f.val_tys[dst], 4 + i));
-                ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", dr.as_str(), ", ", tr.as_str(), ";")))
+        let rev_ok = not(any_of(n) { i =>
+            params[i] != args[i] and { any_of(n - i - 1) { d => let j = i + 1 + d; params[j] != args[j] and { params[j] == args[i] } } }
+        });
+        if(rev_ok) {
+            let mut k = n;
+            while({ k > 0 }) { k = k - 1; emit_one(k) }
+        } else {
+            // True cycle (e.g. `swap`): stage through scratch/temp registers for conflict-free parallel copy.
+            for_n(n) { i =>
+                let (dst, src) = (params[i], args[i]);
+                when(dst != src) {
+                    let (tr, sr) = (scratch_of(f.val_tys[dst], 4 + i), reg_of(f, src));
+                    ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", tr.as_str(), ", ", sr.as_str(), ";")))
+                }
+            };
+            for_n(n) { i =>
+                let (dst, src) = (params[i], args[i]);
+                when(dst != src) {
+                    let (dr, tr) = (reg_of(f, dst), scratch_of(f.val_tys[dst], 4 + i));
+                    ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", dr.as_str(), ", ", tr.as_str(), ";")))
+                }
             }
         }
     }
@@ -759,7 +780,7 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
             },
         SOp::Select(c, tv, fv) =>
             let sc = reg_of(f, c);
-            let (st, sf) = if(inst.ty is STy::I1) { (reg_of(f, tv), reg_of(f, fv)) } else { (op_or_imm(f, def_i, tv, false), op_or_imm(f, def_i, fv, false)) };
+            let (st, sf) = if(inst.ty is STy::I1) { (reg_of(f, tv), reg_of(f, fv)) } else { (op_or_imm_for_ty(f, def_i, tv, inst.ty, false), op_or_imm_for_ty(f, def_i, fv, inst.ty, false)) };
             ln(str_cat(("    selp", ptx_ty(inst.ty), " ", r, ", ", st.as_str(), ", ", sf.as_str(), ", ", sc.as_str(), ";"))),
         SOp::Fma(a, b, c) =>
             let ((sa, sb), sc) = (comm_ops(f, def_i, a, b, false), op_or_imm(f, def_i, c, false));
@@ -1025,8 +1046,79 @@ fn emit_ptx_fn_decl(f: &SFn, is_entry: Bool) -> String {
     hdr
 }
 
+// Pre-mark single-use 64-bit `ZExt`/`Mul`/`LShr`/`ConstInt` chains fused into 1-cycle `mul.hi.u32` so no dead 64-bit PTX is emitted.
+fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
+    let nv = f.val_tys.len();
+    let mut ucnt = Vec::filled(nv, 0usize);
+    let bump = fn(v: usize) { when(v < nv) { ucnt[v] = ucnt[v] + 1 } };
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) { match(inst.op) {
+                SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(a, _) => bump(a),
+                SOp::Bin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
+                SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
+                SOp::Select(a, b, c) => bump(a); bump(b); bump(c), SOp::Fma(a, b, c) => bump(a); bump(b); bump(c),
+                SOp::GpuPrim(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::GpuMem(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::Call(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+                SOp::CallExt(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+                _ => ()
+            } }
+        };
+        match(f.blocks[bi].term) {
+            STerm::Ret(v) => when(v != SNO) { bump(v) },
+            STerm::Br(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
+            STerm::CondBr(c, _, tsp, _, fsp) =>
+                bump(c);
+                for_n(tsp.len) { j => bump(f.args[tsp.start + j]) };
+                for_n(fsp.len) { j => bump(f.args[fsp.start + j]) },
+            STerm::Switch(v, _, dsp, _) => bump(v); for_n(dsp.len) { j => bump(f.args[dsp.start + j]) },
+            _ => ()
+        }
+    };
+    let mut skip = Vec::filled(f.insts.len(), false);
+    for_n(f.insts.len()) { ii =>
+        let inst = f.insts[ii];
+        when(not(inst.dead) and { inst.ty is STy::I32 }) { match(inst.op) {
+            SOp::Cast(SCast::Trunc, a) =>
+                when(a < def_i.len() and { f.val_tys[a] is STy::I64 } and { def_i[a] != SNO }) {
+                    let li = def_i[a];
+                    match(f.insts[li].op) {
+                        SOp::Bin(SBin::LShr, mv, shv) =>
+                            when(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
+                                 and { mv < def_i.len() } and { def_i[mv] != SNO }) {
+                                let mi = def_i[mv];
+                                match(f.insts[mi].op) {
+                                    SOp::Bin(SBin::Mul, ma, mb) =>
+                                        match((u32_mulhi_op(f, def_i, ma), u32_mulhi_op(f, def_i, mb))) {
+                                            (Some((ia, _)), Some((ib, _))) =>
+                                                when(not(ia and { ib }) and { ucnt[a] == 1 }) {
+                                                    skip[li] = true;
+                                                    when(shv < def_i.len() and { def_i[shv] != SNO } and { ucnt[shv] == 1 }) { skip[def_i[shv]] = true };
+                                                    when(ucnt[mv] == 1) {
+                                                        skip[mi] = true;
+                                                        when(ma < def_i.len() and { def_i[ma] != SNO } and { ucnt[ma] == 1 }) { skip[def_i[ma]] = true };
+                                                        when(mb < def_i.len() and { def_i[mb] != SNO } and { ucnt[mb] == 1 }) { skip[def_i[mb]] = true }
+                                                    }
+                                                },
+                                            _ => ()
+                                        },
+                                    _ => ()
+                                }
+                            },
+                        _ => ()
+                    }
+                },
+            _ => ()
+        } }
+    };
+    skip
+}
+
 fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool) / {PtxOut, PtxErr} {
     let def_i = build_def_i(f);
+    let skip_inst = build_skip_mulhi(f, &def_i);
     let ro_vals = build_ro_vals(f);
     let smem_sym = if(use_mod_smem) { "__glo_smem" } else { "__glo_smem_k" };
     let mut hdr = emit_ptx_fn_decl(f, is_entry);
@@ -1054,13 +1146,52 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
         ln(str_cat(("    .local .align ", al, " .b8 __glo_loc_", i, "[", fb.size, "];")))
     };
 
-    // Declare only needed virtual register classes + tight per-class bounds.
+    // Declare only virtual register classes actually referenced by live params/instructions (zero dead `.reg .f64`!).
     let (mut mp, mut mr, mut mrd, mut mf, mut mfd, mut mrh) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-    for_n(f.val_tys.len()) { v =>
-        match(f.val_tys[v]) {
-            STy::I1 => mp = v + 1, STy::F16 => mrh = v + 1, STy::F32 => mf = v + 1,
-            STy::F64 => mfd = v + 1, STy::I64 => mrd = v + 1, STy::Ptr => mrd = v + 1,
-            STy::Void => (), _ => mr = v + 1
+    let bump_reg = fn(v: usize) {
+        when(v != SNO and { v < f.val_tys.len() }) {
+            let hi = v + 1;
+            match(f.val_tys[v]) {
+                STy::I1 => when(hi > mp) { mp = hi },
+                STy::F16 => when(hi > mrh) { mrh = hi },
+                STy::F32 => when(hi > mf) { mf = hi },
+                STy::F64 => when(hi > mfd) { mfd = hi },
+                STy::I64 => when(hi > mrd) { mrd = hi },
+                STy::Ptr => when(hi > mrd) { mrd = hi },
+                STy::Void => (),
+                _ => when(hi > mr) { mr = hi }
+            }
+        }
+    };
+    for_n(f.params.len()) { i => bump_reg(f.params[i]) };
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].params.len()) { pi => bump_reg(f.blocks[bi].params[pi]) };
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let ii = f.blocks[bi].insts[ki];
+            let inst = f.insts[ii];
+            when(not(inst.dead) and { not(skip_inst[ii]) }) {
+                bump_reg(inst.res);
+                match(inst.op) {
+                    SOp::Copy(a) => bump_reg(a), SOp::Cast(_, a) => bump_reg(a), SOp::Load(a, _) => bump_reg(a),
+                    SOp::Bin(_, a, b) => bump_reg(a); bump_reg(b), SOp::Cmp(_, a, b) => bump_reg(a); bump_reg(b),
+                    SOp::PtrAdd(a, b) => bump_reg(a); bump_reg(b), SOp::Store(a, b, _) => bump_reg(a); bump_reg(b),
+                    SOp::Select(a, b, c) => bump_reg(a); bump_reg(b); bump_reg(c), SOp::Fma(a, b, c) => bump_reg(a); bump_reg(b); bump_reg(c),
+                    SOp::GpuPrim(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    SOp::GpuMem(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    SOp::Call(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+                    _ => ()
+                }
+            }
+        };
+        match(f.blocks[bi].term) {
+            STerm::Ret(v) => bump_reg(v),
+            STerm::Br(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
+            STerm::CondBr(c, _, tsp, _, fsp) =>
+                bump_reg(c);
+                for_n(tsp.len) { j => bump_reg(f.args[tsp.start + j]) };
+                for_n(fsp.len) { j => bump_reg(f.args[fsp.start + j]) },
+            STerm::Switch(v, _, dsp, _) => bump_reg(v); for_n(dsp.len) { j => bump_reg(f.args[dsp.start + j]) },
+            _ => ()
         }
     };
     let max_bp = fold_n(f.blocks.len(), 0) { mx, bi => if(f.blocks[bi].params.len() > mx) { f.blocks[bi].params.len() } else { mx } };
@@ -1138,7 +1269,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
     let max_hdr_insts = if(force_thr) { 24usize } else { 8usize };
     let max_hdr_cases = if(force_thr) { 128usize } else { 64usize };
     let max_thr_sites = if(force_thr) { 32usize } else { 16usize };
-    let max_arm_insts = if(force_thr) { 40usize } else { 28usize };
+    let max_arm_insts = if(force_thr) { 120usize } else { 28usize };
     let mut is_threaded_hdr = Vec::filled(nb, false);
     let mut hdr_lid = Vec::filled(nb, 0usize);
     let mut can_thread_arm = Vec::filled(nb, false);
@@ -1203,7 +1334,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
             let nl = next_live[bi];
             ln(str_cat(("BB_", bi, ":")));
             when(is_loop_hdr[bi]) { ln(String::from("    .pragma \"nounroll\";")) };
-            for_n(blk.insts.len()) { k => emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, blk.insts[k]) };
+            for_n(blk.insts.len()) { k => let ii = blk.insts[k]; when(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) } };
             match(blk.term) {
                 STerm::Unreachable => ln(String::from("    trap;")),
                 STerm::Ret(v) =>
@@ -1217,7 +1348,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
                     emit_edge_moves_vec(f, &def_i, ftb, &fargs);
                     if(is_threaded_hdr[ftb] and { can_thread_arm[bi] }) {
                         let hblk = &f.blocks[ftb];
-                        for_n(hblk.insts.len()) { k => emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, hblk.insts[k]) };
+                        for_n(hblk.insts.len()) { k => let ii = hblk.insts[k]; when(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) } };
                         match(hblk.term) {
                             STerm::Switch(sv, sdb, sdsp, scs) =>
                                 emit_ptx_switch_core(f, &def_i, sv, sdb, sdsp, scs, nl, hdr_lid[ftb], false, false),
@@ -1427,6 +1558,7 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
 
 pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<String, String> {
     let mut sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
+    pass_fp_promote_gpu(&mut sp);
     for_n(sp.fns.len()) { i =>
         fold_if_chains_to_switch(&mut sp.fns[i]);
         fuse_ptx_guard_switches(&mut sp.fns[i]);

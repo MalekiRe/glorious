@@ -2162,12 +2162,24 @@ fn pass_fp_promote(sp: &mut SProg) {
     for_n(n) { fi => let f = &sp.fns[fi]; for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
         let ins = f.insts[f.blocks[bi].insts[ki]]; when(not(ins.dead)) { match(ins.op) { SOp::FnAddr(id) => when(id < n) { fixed[id] = true }, _ => () } }
     } } };
-    let mut fp: Vec<Vec<u8>> = map_n(n) { fi => let f = &sp.fns[fi]; map_n(f.val_tys.len()) { v => if(f.val_tys[v] is STy::I64 or { f.val_tys[v] is STy::I32 }) { 0u8 } else { 3u8 } } };
+    // States: 0=undecided I32/I64, 1=promote F64, 2=promote F32, 3=must stay I32/I64 (disqualified), 4=native non-I32/I64
+    let mut fp: Vec<Vec<u8>> = map_n(n) { fi => let f = &sp.fns[fi]; map_n(f.val_tys.len()) { v => if(f.val_tys[v] is STy::I64 or { f.val_tys[v] is STy::I32 }) { 0u8 } else { 4u8 } } };
+    let mut is_cint: Vec<Vec<Bool>> = map_n(n) { fi =>
+        let f = &sp.fns[fi]; let nv = f.val_tys.len();
+        let mut c = Vec::filled(nv, false);
+        for_n(f.insts.len()) { ii =>
+            let ins = f.insts[ii];
+            when(not(ins.dead) and { ins.res != SNO } and { ins.res < nv }) {
+                match(ins.op) { SOp::ConstInt(_) => c[ins.res] = true, _ => () }
+            }
+        };
+        c
+    };
     let mut any_seed = false;
     for_n(n) { fi =>
         let (f, nv) = (&sp.fns[fi], sp.fns[fi].val_tys.len());
-        when(fixed[fi]) { for_n(f.params.len()) { pi => let v = f.params[pi]; when(v < nv) { fp[fi][v] = 3u8 } } };
-        let disq = fn(v: usize) { when(v < nv) { fp[fi][v] = 3u8 } };
+        let disq = fn(v: usize) { when(v < nv and { fp[fi][v] != 4u8 }) { fp[fi][v] = 3u8 } };
+        when(fixed[fi]) { for_n(f.params.len()) { pi => disq(f.params[pi]) } };
         for_n(f.blocks.len()) { bi =>
             for_n(f.blocks[bi].insts.len()) { ki =>
                 let ins = f.insts[f.blocks[bi].insts[ki]];
@@ -2185,39 +2197,55 @@ fn pass_fp_promote(sp: &mut SProg) {
                 } }
             };
             match(f.blocks[bi].term) {
-                STerm::Ret(v) => when(fixed[fi] and { v != SNO } and { v < nv }) { fp[fi][v] = 3u8 },
-                STerm::Switch(v, _, _, _) => when(v < nv) { fp[fi][v] = 3u8 }, _ => ()
+                STerm::Ret(v) => when(fixed[fi] and { v != SNO }) { disq(v) },
+                STerm::Switch(v, _, _, _) => disq(v),
+                _ => ()
             }
         }
     };
     when(not(any_seed)) { return((), @pass_fp_promote) };
     let (mut fn_ret_fp, mut iter, mut changed) = (Vec::filled(n, 0u8), 0usize, true);
-    while({ changed and { iter < 8 } }) {
+    for_n(n) { fi => when(fixed[fi]) { fn_ret_fp[fi] = 3u8 } };
+    while({ changed and { iter < 16 } }) {
         changed = false; iter = iter + 1;
         for_n(n) { fi =>
             let (f, nv) = (&sp.fns[fi], sp.fns[fi].val_tys.len());
-            let prop = fn(dst: usize, src_st: u8) {
-                when(dst < nv and { fp[fi][dst] == 0u8 }) { let w = if(f.val_tys[dst] is STy::I64) { 1u8 } else { 2u8 }; when(src_st == w) { fp[fi][dst] = w; changed = true } }
+            let prop = fn(dst: usize, src_st: u8, from_cint: Bool) {
+                when(dst < nv and { fp[fi][dst] != 4u8 }) {
+                    if(src_st == 3u8) {
+                        when(not(from_cint) and { fp[fi][dst] != 3u8 }) { fp[fi][dst] = 3u8; changed = true }
+                    } else when(fp[fi][dst] == 0u8) {
+                        let w = if(f.val_tys[dst] is STy::I64) { 1u8 } else { 2u8 };
+                        when(src_st == w) { fp[fi][dst] = w; changed = true }
+                    }
+                }
             };
             for_n(f.blocks.len()) { bi =>
                 for_n(f.blocks[bi].insts.len()) { ki =>
                     let ins = f.insts[f.blocks[bi].insts[ki]];
                     when(not(ins.dead)) { match(ins.op) {
-                        SOp::Copy(a) => when(ins.res != SNO and { a < nv }) { prop(ins.res, fp[fi][a]); prop(a, fp[fi][ins.res]) },
-                        SOp::Select(_, tv, fv) => when(ins.res != SNO and { tv < nv } and { fv < nv }) { prop(ins.res, fp[fi][tv]); prop(ins.res, fp[fi][fv]); prop(tv, fp[fi][ins.res]); prop(fv, fp[fi][ins.res]) },
+                        SOp::Copy(a) => when(ins.res != SNO and { a < nv }) { prop(ins.res, fp[fi][a], is_cint[fi][a]); prop(a, fp[fi][ins.res], false) },
+                        SOp::Select(_, tv, fv) => when(ins.res != SNO and { tv < nv } and { fv < nv }) {
+                            prop(ins.res, fp[fi][tv], is_cint[fi][tv]); prop(ins.res, fp[fi][fv], is_cint[fi][fv]);
+                            prop(tv, fp[fi][ins.res], false); prop(fv, fp[fi][ins.res], false)
+                        },
                         SOp::Call(cid, asp) => when(cid < n and { not(fixed[cid]) }) {
                             let cp_len = sp.fns[cid].params.len();
                             for_n(if(asp.len < cp_len) { asp.len } else { cp_len }) { pi =>
                                 let (av, pv) = (f.args[asp.start + pi], sp.fns[cid].params[pi]);
                                 when(av < nv and { pv < fp[cid].len() }) {
                                     let (as_, ps) = (fp[fi][av], fp[cid][pv]);
-                                    if((ps == 1u8 or { ps == 2u8 }) and { as_ == 0u8 }) { prop(av, ps) }
+                                    if(ps == 3u8) { prop(av, 3u8, false) }
+                                    else if(as_ == 3u8 and { not(is_cint[fi][av]) }) { when(fp[cid][pv] != 3u8 and { fp[cid][pv] != 4u8 }) { fp[cid][pv] = 3u8; changed = true } }
+                                    else if((ps == 1u8 or { ps == 2u8 }) and { as_ == 0u8 }) { prop(av, ps, false) }
                                     else when((as_ == 1u8 or { as_ == 2u8 }) and { ps == 0u8 }) { let pw = if(sp.fns[cid].val_tys[pv] is STy::I64) { 1u8 } else { 2u8 }; when(as_ == pw) { fp[cid][pv] = pw; changed = true } }
                                 }
                             };
                             when(ins.res != SNO) {
                                 let rs = fn_ret_fp[cid];
-                                if(rs == 1u8 or { rs == 2u8 }) { prop(ins.res, rs) }
+                                if(rs == 3u8) { prop(ins.res, 3u8, false) }
+                                else if(fp[fi][ins.res] == 3u8) { when(fn_ret_fp[cid] != 3u8) { fn_ret_fp[cid] = 3u8; changed = true } }
+                                else if(rs == 1u8 or { rs == 2u8 }) { prop(ins.res, rs, false) }
                                 else when(rs == 0u8 and { fp[fi][ins.res] == 1u8 or { fp[fi][ins.res] == 2u8 } }) {
                                     let w = if(sp.fns[cid].ret_ty is STy::I64) { 1u8 } else if(sp.fns[cid].ret_ty is STy::I32) { 2u8 } else { 3u8 };
                                     when(fp[fi][ins.res] == w) { fn_ret_fp[cid] = w; changed = true }
@@ -2230,7 +2258,13 @@ fn pass_fp_promote(sp: &mut SProg) {
                 let prop_edge = fn(tb: usize, tsp: Span) {
                     when(tb < f.blocks.len() and { tsp.len > 0 }) {
                         let np = f.blocks[tb].params.len();
-                        for_n(if(tsp.len < np) { tsp.len } else { np }) { pi => let (pv, av) = (f.blocks[tb].params[pi], f.args[tsp.start + pi]); when(pv < nv and { av < nv }) { prop(pv, fp[fi][av]); prop(av, fp[fi][pv]) } }
+                        for_n(if(tsp.len < np) { tsp.len } else { np }) { pi =>
+                            let (pv, av) = (f.blocks[tb].params[pi], f.args[tsp.start + pi]);
+                            when(pv < nv and { av < nv }) {
+                                prop(pv, fp[fi][av], is_cint[fi][av]);
+                                prop(av, fp[fi][pv], false)
+                            }
+                        }
                     }
                 };
                 match(f.blocks[bi].term) {
@@ -2239,8 +2273,10 @@ fn pass_fp_promote(sp: &mut SProg) {
                     STerm::Switch(_, db, dsp, _) => prop_edge(db, dsp),
                     STerm::Ret(v) => when(not(fixed[fi]) and { v != SNO } and { v < nv }) {
                         let (vs, rs) = (fp[fi][v], fn_ret_fp[fi]);
-                        if((vs == 1u8 or { vs == 2u8 }) and { rs == 0u8 }) { fn_ret_fp[fi] = vs; changed = true }
-                        else when((rs == 1u8 or { rs == 2u8 }) and { vs == 0u8 }) { prop(v, rs) }
+                        if(rs == 3u8) { prop(v, 3u8, false) }
+                        else if(vs == 3u8 and { not(is_cint[fi][v]) }) { when(fn_ret_fp[fi] != 3u8) { fn_ret_fp[fi] = 3u8; changed = true } }
+                        else if((vs == 1u8 or { vs == 2u8 }) and { rs == 0u8 }) { fn_ret_fp[fi] = vs; changed = true }
+                        else when((rs == 1u8 or { rs == 2u8 }) and { vs == 0u8 }) { prop(v, rs, false) }
                     },
                     _ => ()
                 }
@@ -2304,6 +2340,16 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
     };
     when(for_llvm) { pass_fp_promote(sp) };
     compute_fn_purity(sp)
+}
+
+pub fn pass_fp_promote_gpu(sp: &mut SProg) {
+    pass_fp_promote(sp);
+    for_n(sp.fns.len()) { fi =>
+        when(sp.fns[fi].blocks.len() > 0) {
+            let _ = pass_simplify(&mut sp.fns[fi]);
+            pass_dce(&mut sp.fns[fi])
+        }
+    }
 }
 
 pub fn opt_sprog(sp: &mut SProg) { run_opt_sprog(sp, false) }
