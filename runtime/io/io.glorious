@@ -13,7 +13,7 @@ use crate::mem::{
     raw_buf_reserve, raw_buf_push_byte, raw_buf_push_bytes, raw_buf_push_str, raw_buf_push_utf8,
     write_all, write_stderr_str, io_flush_locked, rt_flush, rt_wrong, cstr_ptr,
     glo3_switch, glo3_call_void0, glo3_addr_main_start, glo3_addr_start_thread, glo3_default_thread_stack,
-    malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield, mmap, munmap, mprotect,
+    malloc, free, memcpy, strlen, write, _exit, exit, getenv, sched_yield, mmap, munmap, mprotect, madvise,
     pthread_mutex_lock, pthread_mutex_trylock, pthread_mutex_unlock,
     strtod, snprintf, floor as c_floor, ceil as c_ceil, trunc as c_trunc, rint as c_rint
 };
@@ -201,6 +201,7 @@ pub extern "C" fn glo3_start_exp(
         let stack = mmap(0, stack_sz, 3i32, 34i32 + 16384i32, -1i32, 0i64);
         if(stack == 18446744073709551615usize) { 2i32 } else {
             let _ = mprotect(stack, 4096, 0i32);
+            let _ = madvise(stack, stack_sz, 16i32);
             setup_altstack_with_low(stack);
             let mut ctx: [usize; 2] = [ptr_address(entry), 0usize];
             let ctxp = ptr_mut_address(fixed_ptr(&ctx));

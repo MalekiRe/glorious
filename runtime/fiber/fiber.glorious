@@ -12,7 +12,7 @@ use crate::mem::{
     glo3_switch, glo3_call_void1, glo3_call_ptr0,
     glo3_addr_fiber_start, glo3_addr_overflowed,
     glo3_default_fiber_stack, glo3_sigaction_set,
-    free, mmap, mprotect, sigaction, sigaltstack, write, _exit,
+    free, mmap, mprotect, madvise, sigaction, sigaltstack, write, _exit,
     pthread_self, pthread_getattr_np, pthread_attr_getstack, pthread_attr_destroy,
     rt_wrong, rt_try_flush, cstr_ptr
 };
@@ -234,9 +234,11 @@ pub extern "C" fn glo3_fiber_main_exp(f: *mut u8) {
 }
 
 unsafe fn new_stack() -> usize {
-    let p = mmap(0, glo3_default_fiber_stack(), 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
+    let sz = glo3_default_fiber_stack();
+    let p = mmap(0, sz, 3i32, MAP_OWN + MAP_NORESERVE, -1i32, 0i64);
     when(p == 18446744073709551615usize) { rt_wrong() };
     let _ = mprotect(p, 4096, 0i32);
+    let _ = madvise(p, sz, 16i32);
     p
 }
 

@@ -46,6 +46,7 @@ pub extern "C" {
     fn mmap(addr: usize, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> usize;
     fn munmap(addr: usize, len: usize) -> i32;
     fn mprotect(addr: usize, len: usize, prot: i32) -> i32;
+    fn madvise(addr: usize, len: usize, advice: i32) -> i32;
     fn sigaction(sig: i32, act: usize, old: usize) -> i32;
     fn sigaltstack(ss: usize, old: usize) -> i32;
     fn dlsym(handle: usize, sym: usize) -> usize;
