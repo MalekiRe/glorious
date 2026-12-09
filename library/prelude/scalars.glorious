@@ -328,26 +328,28 @@ fn str_char_at(s: &StrRef, i: usize) -> char { char_of((StrRef::byte(*s, i) as i
 // Two texts are equal where their bytes are: compared at once (C's `bcmp`,
 // as Rust's are).
 // Fast byte equality with inline word loads for short strings (<= 16 bytes) and `memcmp` for longer ones.
+#[inline(always)]
 fn str_bytes_eq(a: usize, b: usize, n: usize) -> Bool {
     if(n == 0) { true }
     else if(n <= 8) {
         if(n >= 4) {
-            let off = n - 4;
+            let off = int_wrapping_add(n, 18446744073709551612usize);
             unsafe { ptr_read<u32>(a, -32) == ptr_read<u32>(b, -32) and { ptr_read<u32>(int_wrapping_add(a, off), -32) == ptr_read<u32>(int_wrapping_add(b, off), -32) } }
         } else if(n >= 2) {
-            let off = n - 1;
+            let off = int_wrapping_add(n, 18446744073709551615usize);
             unsafe { ptr_read<u16>(a, -16) == ptr_read<u16>(b, -16) and { ptr_read<u8>(int_wrapping_add(a, off), -8) == ptr_read<u8>(int_wrapping_add(b, off), -8) } }
         } else {
             unsafe { ptr_read<u8>(a, -8) == ptr_read<u8>(b, -8) }
         }
     } else if(n <= 16) {
-        let off = n - 8;
+        let off = int_wrapping_add(n, 18446744073709551608usize);
         unsafe { ptr_read<u64>(a, -64) == ptr_read<u64>(b, -64) and { ptr_read<u64>(int_wrapping_add(a, off), -64) == ptr_read<u64>(int_wrapping_add(b, off), -64) } }
     } else {
         unsafe { mem_differ(a, b, n) } == 0
     }
 }
 impl<'a> Eq for StrRef<'a> {
+    #[inline(always)]
     fn ==(a: StrRef<'a>, b: StrRef<'a>) -> Bool {
         match(int_eq(a.len, b.len)) {
             0 => false,

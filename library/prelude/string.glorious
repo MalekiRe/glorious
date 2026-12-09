@@ -1,52 +1,201 @@
 
-// An owned text that grows where it is, as Rust's `String`: its bytes, which
-// are UTF-8, in a `Vec` of them. (`std::text` names it again.)
-struct String { bytes: Vec<u8> }
+// An owned text that grows where it is, as Rust's `String`: inline up to 23
+// bytes (SSO: bit 63 of `buf[2]` set, byte 23 = `0x80 | len`), or heap
+// (`buf = [at, cap, len]`, bit 63 of `buf[2]` clear). (`std::text` names it again.)
+struct String { buf: [u64; 3] }
+
+#[inline(always)]
+fn str_len_raw(s: &String) -> usize {
+    let w = s.buf[2];
+    if(w >= 9223372036854775808u64) { int_and(int_shr(w, 56u64), 127u64) as usize } else { w as usize }
+}
+#[inline(always)]
+fn str_ptr_raw(s: &String) -> usize {
+    if(s.buf[2] >= 9223372036854775808u64) { unsafe { ptr_mut_address(fixed_ptr(&s.buf)) } } else { s.buf[0] as usize }
+}
+#[inline(never)]
+unsafe fn str_grow_heap(s: &mut String, want: usize) {
+    let w = s.buf[2];
+    if(w >= 9223372036854775808u64) {
+        let len = int_and(int_shr(w, 56u64), 127u64) as usize;
+        let mut cap = 64usize;
+        while({ cap < want }) { cap = cap * 2 };
+        let dst = mem_alloc_unset(cap, 1);
+        when(len > 0) { mem_copy(dst, ptr_mut_address(fixed_ptr(&s.buf)), len) };
+        s.buf[0] = dst as u64;
+        s.buf[1] = cap as u64;
+        s.buf[2] = len as u64
+    } else {
+        let cap = s.buf[1] as usize;
+        let mut ncap = if(cap == 0) { 64usize } else { cap };
+        while({ ncap < want }) { ncap = ncap * 2 };
+        let dst = if(cap == 0) { mem_alloc_unset(ncap, 1) } else { mem_realloc_unset(s.buf[0] as usize, ncap, 1) };
+        s.buf[0] = dst as u64;
+        s.buf[1] = ncap as u64
+    }
+}
+#[inline(always)]
+unsafe fn str_set_len_raw(s: &mut String, n: usize) {
+    if(s.buf[2] >= 9223372036854775808u64) {
+        ptr_write(int_wrapping_add(ptr_mut_address(fixed_ptr(&s.buf)), 23), 8, int_or(128usize, n) as u8)
+    } else { s.buf[2] = n as u64 }
+}
+#[inline(always)]
+unsafe fn str_ensure_cap(s: &mut String, want: usize) {
+    let cap = if(s.buf[2] >= 9223372036854775808u64) { 23usize } else { s.buf[1] as usize };
+    when(want > cap) { str_grow_heap(s, want) }
+}
+#[inline(always)]
+unsafe fn string_push_raw(s: &mut String, src: usize, add: usize) {
+    when(add > 0) {
+        let w = s.buf[2];
+        if(w < 9223372036854775808u64) {
+            let len = w as usize;
+            let want = int_wrapping_add(len, add);
+            when(want > s.buf[1] as usize) { str_grow_heap(s, want) };
+            mem_copy(int_wrapping_add(s.buf[0] as usize, len), src, add);
+            s.buf[2] = want as u64
+        } else {
+            let len = int_and(int_shr(w, 56u64), 127u64) as usize;
+            let want = int_wrapping_add(len, add);
+            if(want <= 23) {
+                let base = ptr_mut_address(fixed_ptr(&s.buf));
+                mem_copy(int_wrapping_add(base, len), src, add);
+                ptr_write(int_wrapping_add(base, 23), 8, int_or(128usize, want) as u8)
+            } else {
+                str_grow_heap(s, want);
+                mem_copy(int_wrapping_add(s.buf[0] as usize, len), src, add);
+                s.buf[2] = want as u64
+            }
+        }
+    }
+}
+#[inline(never)]
+unsafe fn string_push_byte_slow(s: &mut String, b: u8) {
+    let w = s.buf[2];
+    if(w >= 9223372036854775808u64) {
+        let len = int_and(int_shr(w, 56u64), 127u64) as usize;
+        if(len < 23) {
+            let base = ptr_mut_address(fixed_ptr(&s.buf));
+            ptr_write(int_wrapping_add(base, len), 8, b);
+            ptr_write(int_wrapping_add(base, 23), 8, int_or(128usize, int_wrapping_add(len, 1)) as u8)
+        } else {
+            str_grow_heap(s, 24);
+            ptr_write(int_wrapping_add(s.buf[0] as usize, 23), 8, b);
+            s.buf[2] = 24u64
+        }
+    } else {
+        let len = w as usize;
+        let want = int_wrapping_add(len, 1);
+        str_grow_heap(s, want);
+        ptr_write(int_wrapping_add(s.buf[0] as usize, len), 8, b);
+        s.buf[2] = want as u64
+    }
+}
+#[inline(always)]
+unsafe fn string_push_byte(s: &mut String, b: u8) {
+    let w = s.buf[2];
+    if(w < 9223372036854775808u64 and { w < s.buf[1] }) {
+        ptr_write(int_wrapping_add(s.buf[0] as usize, w as usize), 8, b);
+        s.buf[2] = int_wrapping_add(w, 1u64)
+    } else { string_push_byte_slow(s, b) }
+}
+#[inline(always)]
+fn string_push_code(code: i64, out: &mut String) {
+    if(code < 128) { unsafe { string_push_byte(out, code as u8) } } else { string_push_code_utf8(code, out) }
+}
+#[inline(never)]
+fn string_push_code_utf8(code: i64, out: &mut String) {
+    unsafe {
+        if(code < 2048) { string_push_byte(out, u8(192 + code / 64)); string_push_byte(out, u8(128 + code % 64)) } else {
+            if(code < 65536) {
+                string_push_byte(out, u8(224 + code / 4096)); string_push_byte(out, u8(128 + code / 64 % 64)); string_push_byte(out, u8(128 + code % 64))
+            } else {
+                string_push_byte(out, u8(240 + code / 262144)); string_push_byte(out, u8(128 + code / 4096 % 64));
+                string_push_byte(out, u8(128 + code / 64 % 64)); string_push_byte(out, u8(128 + code % 64))
+            }
+        }
+    }
+}
 
 impl String {
-    pub fn new() -> Self { Self { bytes: Vec::new() } }
-    pub fn with_capacity(capacity: usize) -> Self { Self { bytes: Vec::with_capacity(capacity) } }
+    #[inline(always)]
+    pub fn new() -> Self { Self { buf: [0u64, 0u64, 9223372036854775808u64] } }
+    pub fn with_capacity(capacity: usize) -> Self {
+        if(capacity <= 23) { String::new() } else {
+            let dst = unsafe { mem_alloc_unset(capacity, 1) };
+            Self { buf: [dst as u64, capacity as u64, 0u64] }
+        }
+    }
     // Of borrowed text, its bytes copied: `String::from("abc")`.
+    #[inline(always)]
     pub fn from(text: &str) -> Self {
         let n = text.len();
-        if(n == 0) { String::new() } else {
-            let mut bytes = Vec::with_capacity(n);
-            unsafe { mem_copy(ptr_mut_address(bytes.at), text.address(), n); vec_set_len(&mut bytes, n) };
-            Self { bytes: bytes }
+        if(n <= 23) {
+            let mut s = Self { buf: [0u64, 0u64, 9223372036854775808u64] };
+            unsafe {
+                let dst = ptr_mut_address(fixed_ptr(&s.buf));
+                when(n > 0) { mem_copy(dst, text.address(), n) };
+                ptr_write(int_wrapping_add(dst, 23), 8, int_or(128usize, n) as u8)
+            };
+            s
+        } else {
+            let dst = unsafe { mem_alloc_unset(n, 1) };
+            unsafe { mem_copy(dst, text.address(), n) };
+            Self { buf: [dst as u64, n as u64, n as u64] }
         }
     }
     pub fn from_str(text: &str) -> Self { String::from(text) }
     // Of bytes that are UTF-8; the bytes given back if they are not.
     pub fn from_utf8(bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
         let n = Vec::len(&bytes);
-        if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) { Ok(Self { bytes: bytes }) } else { Err(bytes) }
+        if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) {
+            if(bytes.cap == 0) { Ok(String::new()) } else {
+                Ok(Self { buf: [ptr_mut_address(bytes.at) as u64, bytes.cap as u64, bytes.len as u64] })
+            }
+        } else { Err(bytes) }
     }
-    pub fn into_bytes(value: Self) -> Vec<u8> { match(value) { String { bytes } => bytes } }
+    pub fn into_bytes(value: Self) -> Vec<u8> {
+        let w = value.buf[2];
+        if(w >= 9223372036854775808u64) {
+            let n = int_and(int_shr(w, 56u64), 127u64) as usize;
+            if(n == 0) { Vec::new() } else {
+                let mut v: Vec<u8> = Vec::with_capacity(n);
+                unsafe { mem_copy(ptr_mut_address(v.at), ptr_mut_address(fixed_ptr(&value.buf)), n); vec_set_len(&mut v, n) };
+                v
+            }
+        } else {
+            Vec { at: ptr_mut_at(value.buf[0] as usize), cap: value.buf[1] as usize, len: w as usize }
+        }
+    }
     #[inline(always)]
-    pub fn as_bytes<'a>(value: &'a Self) -> &'a [u8] { Vec::as_slice(&value.bytes) }
-    // Its characters, read from its bytes as the `Vec`'s elements.
-    fn chars_typed(value: &Self) -> Chars<'static> { Chars { text: unsafe { str_at(0usize, Vec::len(&value.bytes)) }, at: 0, end: Vec::len(&value.bytes) } }
+    pub fn as_bytes<'a>(value: &'a Self) -> &'a [u8] {
+        unsafe { slice_at(ptr_mut_at(str_ptr_raw(value)), str_len_raw(value)) }
+    }
     // Another's text put after this one's, copied as a block.
+    #[inline(always)]
     pub fn push_string(value: &mut Self, other: &String) {
-        unsafe { vec_append_raw(&mut value.bytes, ptr_mut_address(Vec::as_mut_ptr(&other.bytes)), Vec::len(&other.bytes)) }
+        unsafe { string_push_raw(value, str_ptr_raw(other), str_len_raw(other)) }
     }
     // How many bytes.
     #[inline(always)]
-    pub fn len(value: &Self) -> usize { Vec::len(&value.bytes) }
+    pub fn len(value: &Self) -> usize { str_len_raw(value) }
     #[inline(always)]
-    pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.bytes) == 0 }
+    pub fn is_empty(value: &Self) -> Bool { str_len_raw(value) == 0 }
     #[inline(always)]
-    pub fn capacity(value: &Self) -> usize { Vec::capacity(&value.bytes) }
+    pub fn capacity(value: &Self) -> usize { if(value.buf[2] >= 9223372036854775808u64) { 23usize } else { value.buf[1] as usize } }
     // Borrowed text's bytes put after these, copied as a block.
-    pub fn push_str(value: &mut Self, text: &str) { unsafe { vec_append_raw(&mut value.bytes, text.address(), text.len()) } }
+    #[inline(always)]
+    pub fn push_str(value: &mut Self, text: &str) { unsafe { string_push_raw(value, text.address(), text.len()) } }
     // A character, as UTF-8, put after these.
-    pub fn push(value: &mut Self, c: char) { string_encode(char_bits(c), &mut value.bytes) }
-    pub fn clear(value: &mut Self) { Vec::clear(&mut value.bytes) }
-    pub fn truncate(value: &mut Self, length: usize) { Vec::truncate(&mut value.bytes, length) }
+    #[inline(always)]
+    pub fn push(value: &mut Self, c: char) { string_push_code(char_bits(c), value) }
+    pub fn clear(value: &mut Self) { unsafe { str_set_len_raw(value, 0) } }
+    pub fn truncate(value: &mut Self, length: usize) { when(length < str_len_raw(value)) { unsafe { str_set_len_raw(value, length) } } }
     // The text, borrowed where it is.
     #[inline(always)]
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
-        unsafe { str_at(ptr_mut_address(Vec::as_mut_ptr(&value.bytes)), Vec::len(&value.bytes)) }
+        unsafe { str_at(str_ptr_raw(value), str_len_raw(value)) }
     }
 }
 
@@ -62,27 +211,31 @@ impl<'a> Add<&'a str> for String {
 }
 impl Drop for String {
     fn drop(s: &mut String) {
-        if(s.bytes.cap > 0) { unsafe { mem_free(ptr_mut_address(s.bytes.at)) } } else { () };
-        s.bytes.cap = 0;
-        s.bytes.len = 0
+        if(s.buf[2] < 9223372036854775808u64 and { s.buf[1] > 0u64 }) { unsafe { mem_free(s.buf[0] as usize) } } else { () };
+        s.buf[0] = 0u64;
+        s.buf[1] = 0u64;
+        s.buf[2] = 9223372036854775808u64
     }
 }
 impl Clone for String { fn clone(s: &String) -> String { String::from(String::as_str(s)) } }
 impl Eq for String {
-    fn ==(a: String, b: String) -> Bool { a.bytes == b.bytes }
+    fn ==(a: String, b: String) -> Bool { a.as_str() == b.as_str() }
     fn eq(a: &String, b: &String) -> Bool { a.as_str() == b.as_str() }
 }
 
 // A character's code as UTF-8, put after `out`.
+#[inline(always)]
 fn string_encode(code: i64, out: &mut Vec<u8>) {
-    if(code < 128) { Vec::push(out, u8(code)) } else {
-        if(code < 2048) { Vec::push(out, u8(192 + code / 64)); Vec::push(out, u8(128 + code % 64)) } else {
-            if(code < 65536) {
-                Vec::push(out, u8(224 + code / 4096)); Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
-            } else {
-                Vec::push(out, u8(240 + code / 262144)); Vec::push(out, u8(128 + code / 4096 % 64));
-                Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
-            }
+    if(code < 128) { Vec::push(out, code as u8) } else { string_encode_utf8(code, out) }
+}
+#[inline(never)]
+fn string_encode_utf8(code: i64, out: &mut Vec<u8>) {
+    if(code < 2048) { Vec::push(out, u8(192 + code / 64)); Vec::push(out, u8(128 + code % 64)) } else {
+        if(code < 65536) {
+            Vec::push(out, u8(224 + code / 4096)); Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
+        } else {
+            Vec::push(out, u8(240 + code / 262144)); Vec::push(out, u8(128 + code / 4096 % 64));
+            Vec::push(out, u8(128 + code / 64 % 64)); Vec::push(out, u8(128 + code % 64))
         }
     }
 }
@@ -163,35 +316,67 @@ impl<'a> StrRef<'a> {
         StrRef::slice(s, 0, n)
     }
     // The parts between each place another is.
-    pub fn split(s: Self, between: &str) -> Vec<&'a str> { str_parts(s, between, str_no_limit(), false) }
+    #[inline(always)]
+    pub fn split(s: Self, between: &str) -> Vec<&'a str> {
+        if(between.len == 1) { str_split_byte(s, between.byte(0)) } else { str_parts(s, between, str_no_limit(), false) }
+    }
     // The parts between white space, none of them empty.
     pub fn split_whitespace(s: Self) -> Vec<&'a str> {
-        let mut out = Vec::new();
         let n = s.len;
-        let mut i = 0;
+        let base = s.at;
+        let mut out = Vec::with_capacity(if(n > 64) { n / 8 } else { 4 });
+        let mut i = 0usize;
         while({ i < n }) {
-            while({ i < n and { str_space(s.byte(i)) } }) { i = int_wrapping_add(i, 1) };
+            while({ i < n and { str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) }) } }) { i = int_wrapping_add(i, 1) };
             let start = i;
-            while({ i < n and { not(str_space(s.byte(i))) } }) { i = int_wrapping_add(i, 1) };
-            if(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(s.at, start), i - start) }) } else { () }
+            while({ i < n and { not(str_space(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) })) } }) { i = int_wrapping_add(i, 1) };
+            when(i > start) { Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) }) }
         };
         out
     }
     // Each line, without what ends it: `\n` or `\r\n`; no empty last line
-    // for a text that ends with one.
+    // for a text that ends with one. Single-pass SWAR scan for `\n`.
     pub fn lines(s: Self) -> Vec<&'a str> {
-        let mut out = StrRef::split(s, "\n");
-        let n = Vec::len(&out);
-        if(n > 0 and { out[n - 1].is_empty() }) { discard(Vec::pop(&mut out)) } else { () };
-        let mut i = 0;
-        while({ i < Vec::len(&out) }) {
-            let line = out[i];
-            if(line.ends_with("\r")) { out[i] = StrRef::slice(line, 0, line.len() - 1) } else { () };
-            i = i + 1
+        let n = s.len;
+        let base = s.at;
+        let mut out = Vec::with_capacity(if(n > 128) { n / 32 } else { 4 });
+        let hi7 = 9187201950435737471u64; // 0x7f7f7f7f7f7f7f7f
+        let tops = 9259542123273814144u64;
+        let mask = 723401728380766730u64; // 0x0a0a0a0a0a0a0a0a
+        let mut start = 0usize;
+        let mut i = 0usize;
+        let lim8 = if(n >= 8) { n - 8 } else { 0 };
+        while({ n >= 8 and { i <= lim8 } }) {
+            let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(base, i), -64) }, mask);
+            let y = int_and(x, hi7);
+            let mut m = int_and(int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64), tops);
+            while({ m != 0u64 }) {
+                let lb = int_and(m, int_wrapping_add(int_xor(m, 18446744073709551615u64), 1u64));
+                let off = int_shr(int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64), 56u64) as usize;
+                let pos = int_wrapping_add(i, off);
+                let end = if(pos > start and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(pos, 18446744073709551615usize)), -8) } == 13u8 }) { int_wrapping_add(pos, 18446744073709551615usize) } else { pos };
+                Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+                start = int_wrapping_add(pos, 1);
+                m = int_xor(m, lb)
+            };
+            i = int_wrapping_add(i, 8)
         };
+        while({ i < n }) {
+            if(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } == 10u8) {
+                let end = if(i > start and { unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, 18446744073709551615usize)), -8) } == 13u8 }) { int_wrapping_add(i, 18446744073709551615usize) } else { i };
+                Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+                start = int_wrapping_add(i, 1)
+            } else { () };
+            i = int_wrapping_add(i, 1)
+        };
+        if(start < n) {
+            let end = if(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(n, 18446744073709551615usize)), -8) } == 13u8) { int_wrapping_add(n, 18446744073709551615usize) } else { n };
+            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(end, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) })
+        } else { () };
         out
     }
     // Its characters, one after another.
+    #[inline(always)]
     pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0, end: s.len } }
     pub fn to_uppercase(s: Self) -> String { str_mapped(&s, 97, 122, -32) }
     pub fn to_lowercase(s: Self) -> String { str_mapped(&s, 65, 90, 32) }
@@ -204,18 +389,37 @@ impl<'a> StrRef<'a> {
     pub fn to_owned(s: Self) -> String { String::from(s) }
     // The whole number it writes, if it is one: `-12`.
     pub fn parse_int(s: Self) -> Option<i64> {
-        let negative = s.len > 0 and { int(s.byte(0)) == 45 };
-        let first = if(negative) { 1 } else { 0 };
-        if(s.len <= first) { None } else {
-            let mut i = first;
-            let mut n = 0;
-            let mut ok = true;
-            while({ ok and { i < s.len } }) {
-                let d = int(s.byte(i)) - 48;
-                if(d < 0 or { d > 9 }) { ok = false } else { n = n * 10 + d };
-                i = i + 1
-            };
-            if(ok) { Some(if(negative) { 0 - n } else { n }) } else { None }
+        let len = s.len;
+        if(len == 0) { None } else {
+            let base = s.at;
+            let negative = unsafe { ptr_read<u8>(base, -8) } == 45u8;
+            let first = if(negative) { 1usize } else { 0usize };
+            if(len <= first) { None }
+            else if(len - first <= 18) {
+                let mut i = first;
+                let mut n = 0i64;
+                let mut ok = true;
+                while({ i < len and { ok } }) {
+                    let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
+                    if(b >= 48u8 and { b <= 57u8 }) {
+                        n = int_wrapping_add(int_wrapping_mul(n, 10i64), (b - 48u8) as i64);
+                        i = int_wrapping_add(i, 1)
+                    } else { ok = false }
+                };
+                if(ok) { Some(if(negative) { 0i64 - n } else { n }) } else { None }
+            } else {
+                let mut i = first;
+                let mut n = 0i64;
+                let mut ok = true;
+                while({ i < len and { ok } }) {
+                    let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
+                    if(b >= 48u8 and { b <= 57u8 }) {
+                        n = n * 10 + ((b - 48u8) as i64);
+                        i = int_wrapping_add(i, 1)
+                    } else { ok = false }
+                };
+                if(ok) { Some(if(negative) { 0 - n } else { n }) } else { None }
+            }
         }
     }
 }
@@ -226,15 +430,16 @@ fn str_same_at(s: &StrRef, part: &StrRef, at: usize) -> Bool {
     while({ same and { i < part.len() } }) { same = s.byte(at + i) == part.byte(i); i = i + 1 };
     same
 }
-fn str_space(b: u8) -> Bool { let c = int(b); c == 32 or { c == 10 } or { c == 9 } or { c == 13 } }
+#[inline(always)]
+fn str_space(b: u8) -> Bool { b <= 32u8 and { b == 32u8 or { b == 10u8 } or { b == 9u8 } or { b == 13u8 } } }
 #[inline(never)]
 fn str_slice_oob() { abort("a part of a text that is not there") }
 // Its bytes, each from `low` to `high` moved by `by`: ASCII letters' case.
 fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
     let n = s.len();
     if(n == 0) { String::new() } else {
-        let mut bytes = Vec::with_capacity(n);
-        let dst = ptr_mut_address(bytes.at);
+        let mut out_s = String::with_capacity(n);
+        let dst = str_ptr_raw(&out_s);
         let src = s.at;
         let mut i = 0;
         while({ i < n }) {
@@ -244,8 +449,8 @@ fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
             unsafe { ptr_write(int_wrapping_add(dst, i), 8, out) };
             i = int_wrapping_add(i, 1)
         };
-        unsafe { vec_set_len(&mut bytes, n) };
-        String { bytes: bytes }
+        unsafe { str_set_len_raw(&mut out_s, n) };
+        out_s
     }
 }
 
@@ -267,21 +472,26 @@ impl<'a> Chars<'a> {
         }
     }
 }
+#[inline(never)]
+fn chars_next_utf8(base: usize, i: usize, b0: i64) -> (usize, char) {
+    let n = if(b0 < 224) { 2usize } else { if(b0 < 240) { 3usize } else { 4usize } };
+    let mut code = if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } };
+    let mut k = 1usize;
+    while({ k < n }) { code = code * 64 + (int(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, k)), -8) }) - 128); k = int_wrapping_add(k, 1) };
+    (int_wrapping_add(i, n), char_of(code))
+}
 impl<'a> Iterator for Chars<'a> {
     type Item = char;
+    #[inline(always)]
     fn next(it: &mut Chars<'a>) -> Option<char> {
-        let s = it.text;
-        if(it.at >= it.end) { None } else {
-          let b = s.byte(it.at);
+        let i = it.at;
+        if(i >= it.end) { None } else {
+          let b = unsafe { ptr_read<u8>(int_wrapping_add(it.text.at, i), -8) };
           // (A byte below 128 is a character of its own: the most common.)
-          if(b < 128u8) { it.at = it.at + 1; Some(char_of(b as i64)) } else {
-            let b0 = int(b);
-            let n = if(b0 < 224) { 2 } else { if(b0 < 240) { 3 } else { 4 } };
-            let mut code = if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } };
-            let mut k = 1;
-            while({ k < n }) { code = code * 64 + (int(s.byte(it.at + k)) - 128); k = k + 1 };
-            it.at = it.at + n;
-            Some(char_of(code))
+          if(b < 128u8) { it.at = int_wrapping_add(i, 1); Some(char_of(b as i64)) } else {
+            let (ni, c) = chars_next_utf8(it.text.at, i, int(b));
+            it.at = ni;
+            Some(c)
           }
         }
     }
@@ -289,16 +499,18 @@ impl<'a> Iterator for Chars<'a> {
 
 impl String {
     // Its characters, one after another.
+    #[inline(always)]
     pub fn chars<'a>(value: &'a Self) -> Chars<'a> { StrRef::chars(String::as_str(value)) }
     // The last character taken off, if there is one.
     pub fn pop(value: &mut Self) -> Option<char> {
-        let n = Vec::len(&value.bytes);
+        let n = str_len_raw(value);
         if(n == 0) { None } else {
+            let base = str_ptr_raw(value);
             let mut start = n - 1;
-            while({ start > 0 and { int(*Vec::index(&value.bytes, start)) >= 128 and { int(*Vec::index(&value.bytes, start)) < 192 } } }) { start = start - 1 };
+            while({ start > 0 and { let b = unsafe { ptr_read<u8>(int_wrapping_add(base, start), -8) }; b >= 128u8 and { b < 192u8 } } }) { start = start - 1 };
             let mut last = StrRef::chars(StrRef::slice(String::as_str(value), start, n));
             let c = match(Iterator::next(&mut last)) { Some(c) => c, None => abort("a text that is not UTF-8") };
-            Vec::truncate(&mut value.bytes, start);
+            unsafe { str_set_len_raw(value, start) };
             Some(c)
         }
     }
@@ -388,7 +600,7 @@ impl Formatter {
 }
 impl String {
     // One byte put after these, as it is.
-    fn push_str_byte(value: &mut Self, b: u8) { Vec::push(&mut value.bytes, b) }
+    fn push_str_byte(value: &mut Self, b: u8) { unsafe { string_push_byte(value, b) } }
 }
 
 // Texts in order of their bytes, as Rust's.
@@ -440,12 +652,24 @@ fn write_small(out: &mut Formatter, n: i64) {
     let mut u = if(neg) { if(n == -9223372036854775807 - 1) { 9223372036854775808u64 } else { (0 - n) as u64 } } else { n as u64 };
     let mut p = 24usize;
     let tbl = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899".address();
-    while({ u >= 100u64 }) {
-        let rem = (u % 100u64) as usize;
-        u = u / 100u64;
-        p = int_wrapping_add(p, 18446744073709551614usize);
-        let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
-        unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
+    if(u <= 4294967295u64) {
+        let mut u32v = u as u32;
+        while({ u32v >= 100u32 }) {
+            let rem = (u32v % 100u32) as usize;
+            u32v = u32v / 100u32;
+            p = int_wrapping_add(p, 18446744073709551614usize);
+            let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+            unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
+        };
+        u = u32v as u64
+    } else {
+        while({ u >= 100u64 }) {
+            let rem = (u % 100u64) as usize;
+            u = u / 100u64;
+            p = int_wrapping_add(p, 18446744073709551614usize);
+            let pair = unsafe { ptr_read<u16>(int_wrapping_add(tbl, int_shl(rem, 1)), -16) };
+            unsafe { ptr_write(int_wrapping_add(bp, p), 16, pair) }
+        }
     };
     if(u >= 10u64) {
         let rem = u as usize;
@@ -458,14 +682,14 @@ fn write_small(out: &mut Formatter, n: i64) {
     };
     if(neg) { p = int_wrapping_add(p, 18446744073709551615usize); unsafe { ptr_write(int_wrapping_add(bp, p), 8, 45u8) } } else { () };
     let len = 24 - p;
-    if(out.text.bytes.cap == 0) {
-        let dst = unsafe { mem_alloc_unset(len, 1) };
-        unsafe { mem_copy(dst, int_wrapping_add(bp, p), len) };
-        out.text.bytes.at = ptr_mut_at(dst);
-        out.text.bytes.cap = len;
-        out.text.bytes.len = len
+    if(out.text.buf[2] == 9223372036854775808u64) {
+        unsafe {
+            let base = ptr_mut_address(fixed_ptr(&out.text.buf));
+            mem_copy(base, int_wrapping_add(bp, p), len);
+            ptr_write(int_wrapping_add(base, 23), 8, int_or(128usize, len) as u8)
+        }
     } else {
-        unsafe { vec_append_raw(&mut out.text.bytes, int_wrapping_add(bp, p), len) }
+        unsafe { string_push_raw(&mut out.text, int_wrapping_add(bp, p), len) }
     }
 }
 impl Display for char { fn fmt(c: &char, out: &mut Formatter) { Formatter::write_char(out, *c) } }
@@ -806,6 +1030,41 @@ fn str_matches(s: &str, part: &str, limit: usize, rev: Bool) -> Vec<usize> {
     };
     out
 }
+fn str_split_byte<'a>(s: &'a str, needle: u8) -> Vec<&'a str> {
+    let n = s.len;
+    let base = s.at;
+    let mut out = Vec::with_capacity(4);
+    let ones = 72340172838076673u64;
+    let hi7 = 9187201950435737471u64;
+    let tops = 9259542123273814144u64;
+    let mask = int_wrapping_mul(needle as u64, ones);
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let lim8 = if(n >= 8) { n - 8 } else { 0 };
+    while({ n >= 8 and { i <= lim8 } }) {
+        let x = int_xor(unsafe { ptr_read<u64>(int_wrapping_add(base, i), -64) }, mask);
+        let y = int_and(x, hi7);
+        let mut m = int_and(int_xor(int_or(int_wrapping_add(y, hi7), x), 18446744073709551615u64), tops);
+        while({ m != 0u64 }) {
+            let lb = int_and(m, int_wrapping_add(int_xor(m, 18446744073709551615u64), 1u64));
+            let off = int_shr(int_wrapping_mul(int_shr(lb, 7u64), 283686952306183u64), 56u64) as usize;
+            let pos = int_wrapping_add(i, off);
+            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(pos, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+            start = int_wrapping_add(pos, 1);
+            m = int_xor(m, lb)
+        };
+        i = int_wrapping_add(i, 8)
+    };
+    while({ i < n }) {
+        if(unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) } == needle) {
+            Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(i, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+            start = int_wrapping_add(i, 1)
+        } else { () };
+        i = int_wrapping_add(i, 1)
+    };
+    Vec::push(&mut out, unsafe { str_at(int_wrapping_add(base, start), int_wrapping_add(n, int_wrapping_add(int_xor(start, 18446744073709551615usize), 1))) });
+    out
+}
 // The parts of a text between where another is, at most `limit` places of
 // it (`str_matches`), each part made as its place is found: from the front;
 // or from the back, the last part first, where `rev`.
@@ -1058,18 +1317,25 @@ impl<'a> DoubleEndedIterator for Bytes<'a> {
 }
 
 impl String {
-    pub fn reserve(value: &mut Self, additional: usize) { Vec::reserve(&mut value.bytes, additional) }
+    pub fn reserve(value: &mut Self, additional: usize) {
+        let want = str_len_raw(value) + additional;
+        unsafe { str_ensure_cap(value, want) }
+    }
     // A character put at a place, what was there and after it moving up.
     pub fn insert(value: &mut Self, index: usize, c: char) -> Result<(), StringRangeError> {
         let code = int(c);
         let k = char_utf8_len(code);
         match(str_range_check(&String::as_str(value), 0, index)) {
             Ok(_) =>
-                let n = Vec::len(&value.bytes);
-                Vec::reserve(&mut value.bytes, k);
-                unsafe { vec_move_within(&mut value.bytes, index, index + k, n - index); vec_set_len(&mut value.bytes, n + k) };
-                let mut j = 0;
-                while({ j < k }) { value.bytes[index + j] = char_utf8_byte(code, j); j = j + 1 };
+                let n = str_len_raw(value);
+                unsafe {
+                    str_ensure_cap(value, n + k);
+                    let base = str_ptr_raw(value);
+                    when(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
+                    let mut j = 0;
+                    while({ j < k }) { ptr_write(int_wrapping_add(base, index + j), 8, char_utf8_byte(code, j)); j = j + 1 };
+                    str_set_len_raw(value, n + k)
+                };
                 Ok(()),
             Err(e) => Err(e)
         }
@@ -1078,10 +1344,15 @@ impl String {
     pub fn insert_str(value: &mut Self, index: usize, text: &str) -> Result<(), StringRangeError> {
         match(str_range_check(&String::as_str(value), 0, index)) {
             Ok(_) =>
-                let n = Vec::len(&value.bytes);
+                let n = str_len_raw(value);
                 let k = text.len();
-                Vec::reserve(&mut value.bytes, k);
-                unsafe { vec_move_within(&mut value.bytes, index, index + k, n - index); mem_copy(vec_slot(&value.bytes, index), text.address(), k); vec_set_len(&mut value.bytes, n + k) };
+                unsafe {
+                    str_ensure_cap(value, n + k);
+                    let base = str_ptr_raw(value);
+                    when(n > index) { mem_copy(int_wrapping_add(base, index + k), int_wrapping_add(base, index), n - index) };
+                    when(k > 0) { mem_copy(int_wrapping_add(base, index), text.address(), k) };
+                    str_set_len_raw(value, n + k)
+                };
                 Ok(()),
             Err(e) => Err(e)
         }
@@ -1090,9 +1361,13 @@ impl String {
     pub fn remove(value: &mut Self, index: usize) -> Result<char, StringRangeError> {
         match(StrRef::char_at(String::as_str(value), index)) {
             Ok(c) =>
-                let n = Vec::len(&value.bytes);
+                let n = str_len_raw(value);
                 let k = char_utf8_len(int(c));
-                unsafe { vec_move_within(&mut value.bytes, index + k, index, n - index - k); vec_set_len(&mut value.bytes, n - k) };
+                unsafe {
+                    let base = str_ptr_raw(value);
+                    when(n > index + k) { mem_copy(int_wrapping_add(base, index), int_wrapping_add(base, index + k), n - index - k) };
+                    str_set_len_raw(value, n - k)
+                };
                 Ok(c),
             Err(e) => Err(e)
         }
@@ -1101,7 +1376,7 @@ impl String {
     pub fn split_off(value: &mut Self, index: usize) -> Result<String, StringRangeError> {
         let n = String::len(value);
         match(str_range_check(&String::as_str(value), index, n)) {
-            Ok(_) => let rest = String::from(StrRef::slice(String::as_str(value), index, n)); Vec::truncate(&mut value.bytes, index); Ok(rest),
+            Ok(_) => let rest = String::from(StrRef::slice(String::as_str(value), index, n)); unsafe { str_set_len_raw(value, index) }; Ok(rest),
             Err(e) => Err(e)
         }
     }
@@ -1111,8 +1386,12 @@ impl String {
         match(str_range_check(&String::as_str(value), from, to)) {
             Ok(_) =>
                 let taken = String::from(StrRef::slice(String::as_str(value), from, to));
-                let n = Vec::len(&value.bytes);
-                unsafe { vec_move_within(&mut value.bytes, to, from, n - to); vec_set_len(&mut value.bytes, n - (to - from)) };
+                let n = str_len_raw(value);
+                unsafe {
+                    let base = str_ptr_raw(value);
+                    when(n > to) { mem_copy(int_wrapping_add(base, from), int_wrapping_add(base, to), n - to) };
+                    str_set_len_raw(value, n - (to - from))
+                };
                 Ok(taken),
             Err(e) => Err(e)
         }
@@ -1138,7 +1417,7 @@ impl String {
         let mut i = 0;
         while({ i < n }) {
             let (bad, width, _) = utf8_bad_from(bytes, i);
-            unsafe { vec_append_raw(&mut out.bytes, ptr_mut_address(bytes.as_ptr()) + i, bad - i) };
+            unsafe { string_push_raw(&mut out, ptr_mut_address(bytes.as_ptr()) + i, bad - i) };
             if(bad < n) { String::push(&mut out, '\u{FFFD}'); i = bad + (if(width == 0) { n - bad } else { width }) } else { i = n }
         };
         out
@@ -1152,11 +1431,13 @@ fn string_kept<e: EffectRow>(s: &String, keep: fn(char) -> Bool / {| e}) -> Stri
     out
 }
 fn string_map_bytes(s: &mut String, low: u8, high: u8, up: Bool) {
+    let n = str_len_raw(s);
+    let base = str_ptr_raw(s);
     let mut i = 0;
-    while({ i < Vec::len(&s.bytes) }) {
-        let b = s.bytes[i];
-        if(b >= low and { b <= high }) { s.bytes[i] = if(up) { b + 32u8 } else { b - 32u8 } } else { () };
-        i = i + 1
+    while({ i < n }) {
+        let b = unsafe { ptr_read<u8>(int_wrapping_add(base, i), -8) };
+        if(b >= low and { b <= high }) { unsafe { ptr_write(int_wrapping_add(base, i), 8, if(up) { b + 32u8 } else { b - 32u8 }) } } else { () };
+        i = int_wrapping_add(i, 1)
     }
 }
 
