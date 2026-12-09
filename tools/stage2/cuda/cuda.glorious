@@ -18,7 +18,7 @@ use crate::stage2::core::{
     GPU_SHFL_DOWN_U32, GPU_SHFL_UP_U32, GPU_SHFL_XOR_U32, GPU_SHFL_IDX_U32,
     GPU_VOTE_BALLOT, GPU_VOTE_ANY, GPU_VOTE_ALL,
     GPU_POPC_U32, GPU_CLZ_U32, GPU_BREV_U32, GPU_BFE_U32, GPU_PRMT_U32, GPU_DP4A_S32,
-    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
+    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS, GPU_F32_TANH,
     GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
     GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
     GPU_BF16_FROM_F32, GPU_BF16_TO_F32, GPU_PACK_F16X2, GPU_PACK_BF16X2,
@@ -389,6 +389,9 @@ fn emit_gpu_prim(f: &SFn, def_i: &Vec<usize>, arch: &PtxArch, res: usize, k: usi
     } else if(k == GPU_F32_SQRT) {
         let a0 = a(0); let is_f = f.fast_math or { inst_fast };
         ln(str_cat(("    sqrt.", if(is_f) { "approx" } else { "rn" }, if(is_f or { fn_ftz(f) }) { ".ftz" } else { "" }, ".f32 ", r, ", ", a0.as_str(), ";")))
+    } else if(k == GPU_F32_TANH) {
+        let a0 = a(0);
+        ln(str_cat(("    tanh.approx.f32 ", r, ", ", a0.as_str(), ";")))
     } else if(k == GPU_F32_RSQRT or { k == GPU_F32_RCP } or { k == GPU_F32_EXP2 } or { k == GPU_F32_LOG2 }
               or { k == GPU_F32_SIN } or { k == GPU_F32_COS } or { k == GPU_F32_ABS }) {
         let a0 = a(0);
@@ -645,7 +648,16 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                     SBin::Add => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    add", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::Sub => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    sub", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::Mul => let (sa, sb) = comm_ops(f, def_i, a, b, false); ln(str_cat(("    mul.lo", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
-                    SBin::UDiv => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    div", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
+                    SBin::UDiv =>
+                        let sa = reg_of(f, a);
+                        let fast3 = inst.ty is STy::I32 and { match(const_i64_fast(f, def_i, b)) { Some(k) => k == 3i64, None => false } };
+                        if(fast3) {
+                            ln(str_cat(("    mul.hi.u32 %rt0, ", sa.as_str(), ", 2863311531;")));
+                            ln(str_cat(("    shr.u32 ", r, ", %rt0, 1;")))
+                        } else {
+                            let sb = op_or_imm(f, def_i, b, false);
+                            ln(str_cat(("    div", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";")))
+                        },
                     SBin::SDiv => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, true)); ln(str_cat(("    div", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::URem => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, false)); ln(str_cat(("    rem", ptx_ty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
                     SBin::SRem => let (sa, sb) = (reg_of(f, a), op_or_imm(f, def_i, b, true)); ln(str_cat(("    rem", ptx_sty(inst.ty), " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))),
@@ -694,8 +706,36 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                         if(ptx_ty(st) == ptx_ty(dt)) { ln(str_cat(("    mov", ptx_ty(dt), " ", r, ", ", a_s, ";"))) }
                         else { ln(str_cat(("    cvt", ptx_sty(dt), ptx_sty(st), " ", r, ", ", a_s, ";"))) },
                     SCast::Trunc =>
-                        if(ptx_ty(st) == ptx_ty(dt)) { ln(str_cat(("    mov", ptx_ty(dt), " ", r, ", ", a_s, ";"))) }
-                        else { ln(str_cat(("    cvt", ptx_ty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))) },
+                        // Recognize `((a as u64) * (b as u64) >> 32) as u32` -> single-cycle hardware `mul.hi.u32`!
+                        let mut did_mulhi = false;
+                        when(dt is STy::I32 and { st is STy::I64 } and { a < def_i.len() } and { def_i[a] != SNO }) {
+                            match(f.insts[def_i[a]].op) {
+                                SOp::Bin(SBin::LShr, mv, shv) =>
+                                    when(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
+                                         and { mv < def_i.len() } and { def_i[mv] != SNO }) {
+                                        match(f.insts[def_i[mv]].op) {
+                                            SOp::Bin(SBin::Mul, ma, mb) =>
+                                                when(ma < def_i.len() and { mb < def_i.len() } and { def_i[ma] != SNO } and { def_i[mb] != SNO }) {
+                                                    match((f.insts[def_i[ma]].op, f.insts[def_i[mb]].op)) {
+                                                        (SOp::Cast(SCast::ZExt, xa), SOp::Cast(SCast::ZExt, xb)) =>
+                                                            when(f.val_tys[xa] is STy::I32 and { f.val_tys[xb] is STy::I32 }) {
+                                                                let (rxa, rxb) = (reg_of(f, xa), reg_of(f, xb));
+                                                                ln(str_cat(("    mul.hi.u32 ", r, ", ", rxa.as_str(), ", ", rxb.as_str(), ";")));
+                                                                did_mulhi = true
+                                                            },
+                                                        _ => ()
+                                                    }
+                                                },
+                                            _ => ()
+                                        }
+                                    },
+                                _ => ()
+                            }
+                        };
+                        when(not(did_mulhi)) {
+                            if(ptx_ty(st) == ptx_ty(dt)) { ln(str_cat(("    mov", ptx_ty(dt), " ", r, ", ", a_s, ";"))) }
+                            else { ln(str_cat(("    cvt", ptx_ty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))) }
+                        },
                     SCast::SIToFP => ln(str_cat(("    cvt.rn", ptx_ty(dt), ptx_sty(st), " ", r, ", ", a_s, ";"))),
                     SCast::UIToFP => ln(str_cat(("    cvt.rn", ptx_ty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))),
                     SCast::FPToSI => ln(str_cat(("    cvt.rzi", ptx_sty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))),
@@ -1078,18 +1118,17 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
         when(is_live_bb[k_rev]) { last_live = k_rev }
     };
 
-    // Detect compact `brx.idx` loop dispatch headers for direct-threaded dispatch
-    // (automatic: <= 16 compact arms <= 14 insts to stay below ptxas's ~20-site uniform-CFG cliff;
-    //  `#[threaded]` raises caps to 32/32; `#[nothreaded]` disables completely).
+    // Detect compact `brx.idx` loop dispatch headers and pick up to `max_thr_sites` top-level switch arms
+    // in source case order (direct arms + 1-branch guarded fast-paths), staying below ptxas's ~20-site cliff.
     let no_thr = int_and(f.gpu_flags, GPU_FLAG_NOTHREADED) != 0;
     let force_thr = int_and(f.gpu_flags, GPU_FLAG_THREADED) != 0;
     let max_hdr_insts = if(force_thr) { 24usize } else { 8usize };
     let max_hdr_cases = if(force_thr) { 128usize } else { 64usize };
     let max_thr_sites = if(force_thr) { 32usize } else { 16usize };
-    let max_arm_insts = if(force_thr) { 32usize } else { 14usize };
+    let max_arm_insts = if(force_thr) { 40usize } else { 28usize };
     let mut is_threaded_hdr = Vec::filled(nb, false);
     let mut hdr_lid = Vec::filled(nb, 0usize);
-    let mut hdr_used = Vec::filled(nb, 0usize);
+    let mut can_thread_arm = Vec::filled(nb, false);
     when(not(no_thr)) {
         let mut back_cnt = Vec::filled(nb, 0usize);
         for_n(nb) { bi => when(is_live_bb[bi]) { match(f.blocks[bi].term) {
@@ -1112,7 +1151,32 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
                     };
                     when(all_ok and { live_n <= max_hdr_insts }) {
                         is_threaded_hdr[bi] = true;
-                        hdr_lid[bi] = fresh_lbl()
+                        hdr_lid[bi] = fresh_lbl();
+                        // Prioritize direct switch-case arms & 1-branch fast-path arms in source case order.
+                        let mut chosen = 0usize;
+                        let mut try_pick = fn(cand: usize) {
+                            when(chosen < max_thr_sites and { cand < nb } and { cand >= bi } and { is_live_bb[cand] }
+                                 and { not(can_thread_arm[cand]) } and { f.blocks[cand].insts.len() <= max_arm_insts }) {
+                                match(f.blocks[cand].term) {
+                                    STerm::Br(tb, asp) =>
+                                        let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
+                                        when(ftb == bi) { can_thread_arm[cand] = true; chosen = chosen + 1 },
+                                    _ => ()
+                                }
+                            }
+                        };
+                        for_n(scs.len) { j =>
+                            let tb = f.sw_cases[scs.start + j].1;
+                            when(tb < nb and { tb >= bi } and { is_live_bb[tb] }) {
+                                match(f.blocks[tb].term) {
+                                    STerm::Br(_, _) => try_pick(tb),
+                                    STerm::CondBr(_, t1, _, f1, _) =>
+                                        // Guarded fast-path (e.g. `if(sp >= 8) { slow } else { fast }`): prefer the fast arm.
+                                        try_pick(f1); try_pick(t1),
+                                    _ => ()
+                                }
+                            }
+                        }
                     }
                 },
             _ => ()
@@ -1138,8 +1202,7 @@ fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem
                 STerm::Br(tb, asp) =>
                     let (ftb, fargs) = resolve_br_target(f, &is_loop_hdr, tb, asp);
                     emit_edge_moves_vec(f, &def_i, ftb, &fargs);
-                    if(is_threaded_hdr[ftb] and { bi >= ftb } and { hdr_used[ftb] < max_thr_sites } and { blk.insts.len() <= max_arm_insts }) {
-                        hdr_used[ftb] = hdr_used[ftb] + 1;
+                    if(is_threaded_hdr[ftb] and { can_thread_arm[bi] }) {
                         let hblk = &f.blocks[ftb];
                         for_n(hblk.insts.len()) { k => emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, hblk.insts[k]) };
                         match(hblk.term) {

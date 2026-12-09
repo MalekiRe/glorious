@@ -1204,7 +1204,7 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
         ("popc_u32", 62), ("clz_u32", 63), ("brev_u32", 64), ("bfe_u32", 65), ("prmt_u32", 66), ("f32_rcp", 67),
         ("bf16_from_f32", 68), ("bf16_to_f32", 69), ("pack_f16x2", 70), ("pack_bf16x2", 71),
         ("unpack_f16x2_lo", 72), ("unpack_f16x2_hi", 73),
-        ("f16x2_add", 74), ("f16x2_mul", 75), ("f16x2_fma", 76), ("dp4a_s32", 77)
+        ("f16x2_add", 74), ("f16x2_mul", 75), ("f16x2_fma", 76), ("dp4a_s32", 77), ("f32_tanh", 78)
     ];
     if(tbl_find(s, fixed_slice(&pt))) { k => Some(CallTarget::CPrim(Prim::Gpu(k))) } else {
         let mt = [

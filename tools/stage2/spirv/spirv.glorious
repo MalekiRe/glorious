@@ -21,7 +21,7 @@ use crate::stage2::core::{
     GPU_SHFL_DOWN_F32, GPU_SHFL_XOR_F32, GPU_SHFL_IDX_F32,
     GPU_SHFL_DOWN_U32, GPU_SHFL_XOR_U32, GPU_SHFL_IDX_U32,
     GPU_VOTE_BALLOT, GPU_VOTE_ANY, GPU_VOTE_ALL,
-    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
+    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS, GPU_F32_TANH,
     GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
     GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
     GPU_VERTEX_ID, GPU_INSTANCE_ID, GPU_FRAG_COORD_X, GPU_FRAG_COORD_Y,
@@ -621,6 +621,7 @@ fn emit_spv_gpu_prim(
     else if(k == GPU_F32_LOG2) { w5(out, 12u32, rty, rid, m.glsl_ext, 30u32, a(0)) }
     else if(k == GPU_F32_SIN) { w5(out, 12u32, rty, rid, m.glsl_ext, 13u32, a(0)) }
     else if(k == GPU_F32_COS) { w5(out, 12u32, rty, rid, m.glsl_ext, 14u32, a(0)) }
+    else if(k == GPU_F32_TANH) { w5(out, 12u32, rty, rid, m.glsl_ext, 21u32, a(0)) }
     else if(k == GPU_F32_MAX) { w6(out, 12u32, rty, rid, m.glsl_ext, 40u32, a(0), a(1)) }
     else if(k == GPU_F32_MIN) { w6(out, 12u32, rty, rid, m.glsl_ext, 37u32, a(0), a(1)) }
     else if(k == GPU_F32_ABS) { w5(out, 12u32, rty, rid, m.glsl_ext, 4u32, a(0)) }

@@ -65,6 +65,7 @@ pub const GPU_PACK_F16X2: usize = 70; pub const GPU_PACK_BF16X2: usize = 71;
 pub const GPU_UNPACK_F16X2_LO: usize = 72; pub const GPU_UNPACK_F16X2_HI: usize = 73;
 pub const GPU_F16X2_ADD: usize = 74; pub const GPU_F16X2_MUL: usize = 75; pub const GPU_F16X2_FMA: usize = 76;
 pub const GPU_DP4A_S32: usize = 77;
+pub const GPU_F32_TANH: usize = 78;
 
 // Neutral fast-math float opcodes (`Prim::FastFloat`): LLVM `fast` flags on CPU, PTX `.ftz`/`.approx` on GPU.
 pub const FF_F32_ADD: usize = 0; pub const FF_F32_SUB: usize = 1; pub const FF_F32_MUL: usize = 2;

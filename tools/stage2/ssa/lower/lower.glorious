@@ -266,14 +266,14 @@ fn atom_f32(p: &Program, f: &mut SFn, bb: usize, env: &Vec<ValRep>, args: Span, 
 
 fn gpu_prim_arg_ty(k: usize, i: usize) -> STy {
     if((k >= 17 and { k <= 19 }) or { k == 59 }) { if(i == 0) { STy::F32 } else { STy::I32 } }
-    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 } or { k == 67 } or { k == 68 } or { k == 70 } or { k == 71 }) { STy::F32 }
+    else if((k >= 31 and { k <= 39 }) or { k == 52 } or { k == 58 } or { k == 67 } or { k == 68 } or { k == 70 } or { k == 71 } or { k == 78 }) { STy::F32 }
     else if((k >= 48 and { k <= 51 }) or { k == 53 }) { STy::F16 }
     else { STy::I32 }
 }
 fn gpu_prim_ret_ty(k: usize) -> STy {
     if(k == 16) { STy::I64 }
     else if((k >= 17 and { k <= 19 }) or { k >= 31 and { k <= 39 } } or { k == 53 } or { k == 56 } or { k == 57 }
-            or { k == 59 } or { k == 67 } or { k == 69 } or { k == 72 } or { k == 73 }) { STy::F32 }
+            or { k == 59 } or { k == 67 } or { k == 69 } or { k == 72 } or { k == 73 } or { k == 78 }) { STy::F32 }
     else if(k >= 48 and { k <= 52 }) { STy::F16 }
     else { STy::I32 }
 }

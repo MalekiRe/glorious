@@ -59,6 +59,7 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_f32_log2(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_sin(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_cos(a: f32) -> f32;
+#[intrinsic] pub fn gpu_f32_tanh(a: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_max(a: f32, b: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_min(a: f32, b: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_abs(a: f32) -> f32;

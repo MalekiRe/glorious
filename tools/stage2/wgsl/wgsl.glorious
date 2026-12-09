@@ -12,7 +12,7 @@ use crate::stage2::core::{
     GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
     GPU_LANE_ID, GPU_WARP_ID, GPU_WARP_SIZE,
     GPU_SHFL_DOWN_F32, GPU_SHFL_XOR_F32, GPU_SHFL_IDX_F32,
-    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS,
+    GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_EXP2, GPU_F32_LOG2, GPU_F32_SIN, GPU_F32_COS, GPU_F32_TANH,
     GPU_F32_MAX, GPU_F32_MIN, GPU_F32_ABS,
     GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
     GM_SYNCTHREADS, GM_SYNCWARP, GM_MEMBAR_CTA, GM_MEMBAR_GL,
@@ -119,6 +119,7 @@ fn emit_wgsl_inst(out: &mut String, f: &SFn, buf_binding: &Vec<usize>, ii: usize
             else if(k == GPU_F32_LOG2) { push_parts(out, ("    ", r.as_str(), " = log2(", ga(0).as_str(), ");\n")) }
             else if(k == GPU_F32_SIN) { push_parts(out, ("    ", r.as_str(), " = sin(", ga(0).as_str(), ");\n")) }
             else if(k == GPU_F32_COS) { push_parts(out, ("    ", r.as_str(), " = cos(", ga(0).as_str(), ");\n")) }
+            else if(k == GPU_F32_TANH) { push_parts(out, ("    ", r.as_str(), " = tanh(", ga(0).as_str(), ");\n")) }
             else if(k == GPU_F32_MAX) { push_parts(out, ("    ", r.as_str(), " = max(", ga(0).as_str(), ", ", ga(1).as_str(), ");\n")) }
             else if(k == GPU_F32_MIN) { push_parts(out, ("    ", r.as_str(), " = min(", ga(0).as_str(), ", ", ga(1).as_str(), ");\n")) }
             else if(k == GPU_F32_ABS) { push_parts(out, ("    ", r.as_str(), " = abs(", ga(0).as_str(), ");\n")) }
