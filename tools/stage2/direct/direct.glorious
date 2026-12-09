@@ -2175,8 +2175,11 @@ fn collect_boxes(p: &mut Program, c: &Cache) {
 fn ref_attr_str(p: &mut Program, t: &mut Types, c: &mut Cache, ty: usize, base: &str) -> String {
     match(t.tys[ty]) {
         Ty::Ref(inner) =>
-            let sz = if(undecided(t, c, inner)) { 0 } else { lay_of(p, t, c, inner).size };
-            if(sz > 0) { if(base.len() == 0) { str_cat(("dereferenceable(", sz, ")")) } else { str_cat((base, " dereferenceable(", sz, ")")) } } else { String::from(base) },
+            let (sz, al) = if(undecided(t, c, inner)) { (0, 0) } else { let ly = lay_of(p, t, c, inner); (ly.size, ly.align) };
+            let mut s = String::from(base);
+            when(sz > 0) { if(s.len() == 0) { s = str_cat(("dereferenceable(", sz, ")")) } else { s = str_cat((s.as_str(), " dereferenceable(", sz, ")")) } };
+            when(al > 1) { if(s.len() == 0) { s = str_cat(("align(", al, ")")) } else { s = str_cat((s.as_str(), " align(", al, ")")) } };
+            s,
         _ => String::new()
     }
 }

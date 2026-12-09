@@ -86,7 +86,9 @@ struct FullCtx {
     fn_base: usize,
     stat_base: usize,
     local_desc: HashMap<usize, usize>,
-    miss_fn: usize
+    miss_fn: usize,
+    pure_specs: Vec<(usize, Vec<(usize, usize)>, usize)>,
+    pure_spec_sids: HashMap<usize, Bool>
 }
 
 const LABEL_BASE: usize = 500000000000;
@@ -1764,21 +1766,129 @@ fn emit_call_args_slots(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullP
     out
 }
 
+fn active_pure_handle(fc: &FnCtx, g: &FullProg) -> Option<(usize, Vec<(usize, usize)>)> {
+    let mut i = fc.statics.len();
+    while({ i > 0 }) {
+        i = i - 1;
+        match(&fc.statics[i]) {
+            StaticFrame::Barrier => return(None, @active_pure_handle),
+            StaticFrame::Handle(_, _, ev, ds) =>
+                when(ds.len() > 0 and { all_of(ds.len()) { k => get_bool(&g.no_eff, ds[k].1) and { get_bool(&g.no_unwind, ds[k].1) } } }) {
+                    return(Some((*ev, copy_vec(ds))), @active_pure_handle)
+                }
+        }
+    };
+    None
+}
+
+fn can_spec_pure_handle_rec(p: &Program, g: &FullProg, root: usize, fi: usize, h_ds: &Vec<(usize, usize)>, depth: usize, saw_perf: &mut Bool) -> Bool {
+    when(fi >= p.fns.len() or { depth == 0 }) { return(false, @can_spec_pure_handle_rec) };
+    let sg = match(sig_of(p, fi)) { Some(s) => s, None => return(false, @can_spec_pure_handle_rec) };
+    let (np, nc, cs) = (sg.params.len, sg.caps.len, p.fns[fi]);
+    let mut ok = true;
+    for_n(cs.len) { ci => when(ok) {
+        let cl = clause_at(p, cs, ci);
+        let (mut kn, mut n, mut t): (HashMap<usize, usize>, usize, usize) = (HashMap::new(), np + nc + binds_count(p, cl), cl.body);
+        while({ ok and { t != NO } }) {
+            let tm = p.tms[t];
+            let nxt = tm_next(p, t);
+            match(tm) {
+                Tm::Ret(_) => (),
+                Tm::Let(rhs, _) =>
+                    match(rhs) {
+                        Rhs::Closure(cf, _) => HashMap::insert(&mut kn, n, cf); (),
+                        Rhs::Atom(Atom::Var(v)) => when(HashMap::get(&kn, &v)) { cf => HashMap::insert(&mut kn, n, *cf); () },
+                        _ => ()
+                    },
+                Tm::Perform(op, _, _) =>
+                    if(any_of(h_ds.len()) { k => h_ds[k].0 == op }) { *saw_perf = true } else { ok = false },
+                Tm::Call(fa, _, _) =>
+                    match(fa) {
+                        Atom::Var(v) => match(HashMap::get(&kn, &v)) {
+                            Some(cf) =>
+                                let cfi = *cf;
+                                if(cfi == root or { get_bool(&g.no_eff, cfi) and { get_bool(&g.no_unwind, cfi) } }) { () }
+                                else if(can_spec_pure_handle_rec(p, g, root, cfi, h_ds, depth - 1, saw_perf)) { () }
+                                else { ok = false },
+                            None => ok = false
+                        },
+                        Atom::Int(_) => ok = false
+                    },
+                Tm::Tail(fa, _) =>
+                    match(fa) {
+                        Atom::Var(v) => match(HashMap::get(&kn, &v)) {
+                            Some(cf) =>
+                                let cfi = *cf;
+                                if(cfi == root or { get_bool(&g.no_eff, cfi) and { get_bool(&g.no_unwind, cfi) } }) { () }
+                                else if(can_spec_pure_handle_rec(p, g, root, cfi, h_ds, depth - 1, saw_perf)) { () }
+                                else { ok = false },
+                            None => ok = false
+                        },
+                        Atom::Int(_) => ok = false
+                    },
+                Tm::Mem(_, _, _) => (),
+                _ => ok = false
+            };
+            n = n + 1; t = nxt
+        }
+    } };
+    ok
+}
+
+fn can_spec_pure_handle(p: &Program, g: &FullProg, fun: usize, h_ds: &Vec<(usize, usize)>) -> Bool {
+    when(fun >= p.fns.len() or { h_ds.len() == 0 }) { return(false, @can_spec_pure_handle) };
+    when(get_bool(&g.no_eff, fun) or { not(get_bool(&g.reg_args, fun)) } or { get_bool(&g.labels, fun) } or { get_bool(&g.cold, fun) }) { return(false, @can_spec_pure_handle) };
+    let sg = match(sig_of(p, fun)) { Some(s) => s, None => return(false, @can_spec_pure_handle) };
+    when(sg.caps.len != 0) { return(false, @can_spec_pure_handle) };
+    let mut saw_perf = false;
+    can_spec_pure_handle_rec(p, g, fun, fun, h_ds, 4, &mut saw_perf) and { saw_perf }
+}
+
+fn ensure_pure_spec_sfn(cx: &mut FullCtx, p: &Program, g: &FullProg, fun: usize, sg: Sig, h_ds: &Vec<(usize, usize)>) -> usize / {FullErr} {
+    for_n(cx.pure_specs.len()) { i =>
+        let sp = &cx.pure_specs[i];
+        when(sp.0 == fun and { sp.1.len() == h_ds.len() } and { all_of(h_ds.len()) { k => sp.1[k].0 == h_ds[k].0 and { sp.1[k].1 == h_ds[k].1 } } }) {
+            return(sp.2, @ensure_pure_spec_sfn)
+        }
+    };
+    let s_idx = cx.sp.fns.len();
+    let spec_sid = cx.fn_base + s_idx;
+    Vec::push(&mut cx.sp.fns, new_sfn(spec_sid, NO, str_cat(("g_ps", spec_sid)), STy::Void));
+    Vec::push(&mut cx.pure_specs, (fun, copy_vec(h_ds), spec_sid));
+    HashMap::insert(&mut cx.pure_spec_sids, spec_sid, true);
+    let built = emit_core_fn_build_ex(cx, p, g, fun, spec_sid, sg, Some(copy_vec(h_ds)));
+    cx.sp.fns[s_idx] = built;
+    spec_sid
+}
+
 fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &FFrame, fa: Atom, av: &Vec<Atom>, out_ptr: usize, cons: &str) -> usize / {FullErr} {
     let (fun, code, env_raw) = resolve_callee_raw(cx, fc, p, fr, fa, false);
     when(fun != NO and { get_bool(&g.reg_args, fun) }) {
         when(sig_of(p, fun)) { sg =>
+            let spec_info = match(active_pure_handle(fc, g)) {
+                Some((h_env, h_ds)) =>
+                    if(can_spec_pure_handle(p, g, fun, &h_ds)) {
+                        let ssid = ensure_pure_spec_sfn(cx, p, g, fun, sg, &h_ds);
+                        Some((ssid, h_env))
+                    } else { None },
+                None => None
+            };
             let params = laids_vec(p, sg.params);
-            let is_dir = get_bool(&g.direct_abi, fun);
-            let flat_c = is_flat_caps_fn(p, g, fun, sg);
+            let is_dir = spec_info.is_some() or { get_bool(&g.direct_abi, fun) };
+            let flat_c = spec_info.is_none() and { is_flat_caps_fn(p, g, fun, sg) };
             let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
             let has_out = not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() };
             let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-            let mut cargs: Vec<usize> = Vec::with_capacity(2 + sg.caps.len + params.len() * 2);
-            if(flat_c) { push_flat_caps(fc, p, sg, env_raw, &mut cargs) }
-            else when(sg.caps.len > 0) {
-                let env0 = materialize_env(cx, fc, p, env_raw);
-                Vec::push(&mut cargs, tag_env_if(fc, g, env0, fun, cons))
+            let mut cargs: Vec<usize> = Vec::with_capacity(3 + sg.caps.len + params.len() * 2);
+            let target_code = match(spec_info) {
+                Some((ssid, h_env)) => Vec::push(&mut cargs, h_env); ssid,
+                None =>
+                    if(flat_c) { push_flat_caps(fc, p, sg, env_raw, &mut cargs) }
+                    else when(sg.caps.len > 0) {
+                        let env0 = materialize_env(cx, fc, p, env_raw);
+                        Vec::push(&mut cargs, tag_env_if(fc, g, env0, fun, cons))
+                    };
+                    code
             };
             when(has_out) { Vec::push(&mut cargs, out_ptr) };
             for_n(params.len()) { j =>
@@ -1813,7 +1923,7 @@ fn emit_call_expr(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, f
                     }
                 }
             };
-            let rv = call_sfn(fc, code, fn_ret_ty, &cargs);
+            let rv = call_sfn(fc, target_code, fn_ret_ty, &cargs);
             if(is_dir) {
                 when(ret_sty) { st => e_void(fc, SOp::Store(out_ptr, rv, sty_bytes(st))) };
                 return(SNO, @emit_call_expr)
@@ -2264,6 +2374,7 @@ fn emit_handle(
         let env = if(caps.len() == 0) { k_ptr0(fc) } else { let e = alloc_buf(fc, size, if(calign < 16) { 16 } else { calign }); fill_fields(cx, fc, p, fr, e, &fields, &caps); e };
         let unasked = all_of(resumptive.len()) { k => HashMap::contains_key(&g.top, &resumptive[k].0) };
         let (mut rec, mut rec_id) = (SNO, SNO);
+        let rec_inst_s = fc.f.insts.len();
         when(resumptive.len() > 0 and { not(unasked) }) {
             rec = alloc_buf(fc, 32 + 16 * resumptive.len(), 8);
             rec_id = tls_inc_scopes(cx, fc);
@@ -2281,6 +2392,7 @@ fn emit_handle(
             };
             tls_st_ptr(cx, fc, 0, rec)
         };
+        let rec_inst_e = fc.f.insts.len();
         let given = handler_given(p, hret, dl);
         let gv = alloc_buf(fc, given.size, given.align);
         let mut sarms: Vec<StaticArm> = Vec::with_capacity(ops2.len());
@@ -2299,8 +2411,36 @@ fn emit_handle(
         Vec::push(&mut fc.statics, StaticFrame::Handle(sarms, rec, env, ds));
         fc.unwind_bb = unw_bb;
         let all_u_pure = ops2.len() == 0 and { resumptive.len() > 0 } and { all_of(resumptive.len()) { k => let da = direct_of(&g.direct, resumptive[k].1); get_bool(&g.no_eff, da) and { get_bool(&g.no_unwind, da) } } };
+        let body_inst_s = fc.f.insts.len();
         let inlined_th = (rec == SNO or { all_u_pure }) and { emit_inline_call(cx, fc, p, g, fr, th, &Vec::new(), gv, cons) };
         let st = if(inlined_th) { SNO } else { emit_call_expr(cx, fc, p, g, fr, th, &Vec::new(), gv, cons) };
+        when(inlined_th and { all_u_pure } and { rec != SNO }) {
+            let mut tls_used = false;
+            for_range(body_inst_s, fc.f.insts.len()) { ii =>
+                let ins = fc.f.insts[ii];
+                when(not(ins.dead) and { not(tls_used) }) {
+                    match(ins.op) {
+                        SOp::TlsAddr(_) => tls_used = true,
+                        SOp::CallInd(_, _) => tls_used = true,
+                        SOp::Call(cid, _) =>
+                            let is_known_pure = HashMap::contains_key(&cx.pure_spec_sids, &cid)
+                                or { any_of(resumptive.len()) { k => let da = direct_of(&g.direct, resumptive[k].1); da < cx.core_to_sfn.len() and { cx.core_to_sfn[da] == cid } } }
+                                or { not(cx.par_mode) and { cid < cx.sp.fns.len() } and { cx.sp.fns[cid].core_id < g.no_eff.len() } and { get_bool(&g.no_eff, cx.sp.fns[cid].core_id) } };
+                            when(not(is_known_pure)) { tls_used = true },
+                        SOp::CallExt(eid, _) =>
+                            let nm = if(eid < cx.sp.ext_names.len()) { cx.sp.ext_names[eid].as_str() } else { "" };
+                            let safe_ext = nm == "glo3_wrong" or { nm == "glo3_alloc" } or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_free" }
+                                or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" } or { nm == "glo3_env_release" };
+                            when(not(safe_ext)) { tls_used = true },
+                        _ => ()
+                    }
+                }
+            };
+            when(not(tls_used)) {
+                for_range(rec_inst_s, rec_inst_e) { ii => fc.f.insts[ii].dead = true };
+                rec = SNO; rec_id = SNO
+            }
+        };
         fc.unwind_bb = sv_unw;
         let pop_arms = match(Vec::pop(&mut fc.statics)) {
             Some(StaticFrame::Handle(sa, _, _, _)) => sa,
@@ -3175,18 +3315,28 @@ fn param_escapes_ssa(esc: &Escapes, fi: usize, j: usize) -> Bool {
 }
 
 fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sid: usize, sg: Sig) -> SFn / {FullErr} {
+    emit_core_fn_build_ex(cx, p, g, fi, sid, sg, None)
+}
+
+fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, sid: usize, sg: Sig, pure_spec: Option<Vec<(usize, usize)>>) -> SFn / {FullErr} {
     let ((np, nc), params, caps) = ((sg.params.len, sg.caps.len), laids_vec(p, sg.params), laids_vec(p, sg.caps));
+    let is_ps = pure_spec.is_some();
     let is_reg = get_bool(&g.reg_args, fi);
-    let is_dir = get_bool(&g.direct_abi, fi);
-    let flat_c = is_flat_caps_fn(p, g, fi, sg);
+    let is_dir = is_ps or { get_bool(&g.direct_abi, fi) };
+    let flat_c = not(is_ps) and { is_flat_caps_fn(p, g, fi, sg) };
     let is_cyc = get_bool(&g.cyclic, fi);
     let ret_sty = if(is_dir) { scalar_sty_of(p, sg.ret) } else { None };
     let has_out = if(is_reg) { not(is_nothing(p, sg.ret)) and { sg.ret.size > 0 } and { ret_sty.is_none() } } else { true };
     let fn_ret_ty = if(is_dir) { match(ret_sty) { Some(st) => st, None => STy::Void } } else { STy::I32 };
-    let mut sf = new_sfn(sid, fi, str_cat(("f", fi)), fn_ret_ty);
+    let mut sf = new_sfn(sid, if(is_ps) { NO } else { fi }, if(is_ps) { str_cat(("g_ps", sid)) } else { str_cat(("f", fi)) }, fn_ret_ty);
     sf.is_unw_ret = not(is_dir);
     sf.inline_hint = if(get_bool(&g.cold, fi)) { int_or(sg.inline_hint, 4usize) } else { sg.inline_hint };
     let bb0 = sfn_block(&mut sf);
+    let ps_env = if(is_ps) {
+        let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
+        Vec::push(&mut sf.param_attrs, String::from("noalias readonly align(8)"));
+        v
+    } else { SNO };
     let alias_caps = not(flat_c) and { nc > 0 } and { not(is_cyc) } and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) };
     let mut dir_c_vals: Vec<usize> = Vec::with_capacity(if(flat_c) { nc } else { 0 });
     let ep = if(flat_c) {
@@ -3196,7 +3346,9 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
             else {
                 let st = match(scalar_sty_of(p, cl)) { Some(s) => s, None => STy::I64 };
                 let ap = sfn_block_param(&mut sf, bb0, st); Vec::push(&mut sf.params, ap);
-                let attr = if(st is STy::Ptr and { np + j < sg.attrs.len } and { not(p.texts[sg.attrs.start + np + j].is_empty()) }) { String::from("nonnull") } else { String::new() };
+                let attr = if(st is STy::Ptr and { np + j < sg.attrs.len } and { not(p.texts[sg.attrs.start + np + j].is_empty()) }) {
+                    str_cat((p.texts[sg.attrs.start + np + j].as_str(), " nonnull"))
+                } else { String::new() };
                 Vec::push(&mut sf.param_attrs, attr);
                 Vec::push(&mut dir_c_vals, ap)
             }
@@ -3209,7 +3361,10 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
     } else { SNO };
     let op_param = if(has_out) {
         let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
-        Vec::push(&mut sf.param_attrs, if(sg.ret.size > 0) { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ")")) } else { String::from("noalias nocapture") });
+        Vec::push(&mut sf.param_attrs, if(sg.ret.size > 0) {
+            if(sg.ret.align > 1) { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ") align(", sg.ret.align, ")")) }
+            else { str_cat(("noalias nonnull nocapture dereferenceable(", sg.ret.size, ")")) }
+        } else { String::from("noalias nocapture") });
         v
     } else { SNO };
     let mut dir_p_vals: Vec<(usize, usize, usize)> = Vec::with_capacity(np);
@@ -3240,8 +3395,9 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
                             None =>
                                 let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap);
                                 let nc_a = is_cyc or { not(param_escapes_ssa(&g.esc, fi, j)) };
-                                let attr = if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", pl.size, ")")) }
-                                    else { str_cat(("noalias readonly nonnull dereferenceable(", pl.size, ")")) };
+                                let al_s = if(pl.align > 1) { str_cat((" align(", pl.align, ")")) } else { String::new() };
+                                let attr = if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", pl.size, ")", al_s.as_str())) }
+                                    else { str_cat(("noalias readonly nonnull dereferenceable(", pl.size, ")", al_s.as_str())) };
                                 Vec::push(&mut sf.param_attrs, attr);
                                 Vec::push(&mut dir_p_vals, (ap, SNO, 2))
                         }
@@ -3253,9 +3409,10 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
             let ap = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, ap);
             let sz = params[j].size;
             let nc_a = is_cyc or { sz == 0 } or { not(param_escapes_ssa(&g.esc, fi, j)) };
+            let al_s = if(params[j].align > 1) { str_cat((" align(", params[j].align, ")")) } else { String::new() };
             Vec::push(&mut sf.param_attrs, if(sz > 0) {
-                if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", sz, ")")) }
-                else { str_cat(("noalias readonly nonnull dereferenceable(", sz, ")")) }
+                if(nc_a) { str_cat(("noalias readonly nonnull nocapture dereferenceable(", sz, ")", al_s.as_str())) }
+                else { str_cat(("noalias readonly nonnull dereferenceable(", sz, ")", al_s.as_str())) }
             } else { String::from("noalias readonly nocapture") })
         }
     };
@@ -3267,7 +3424,7 @@ fn emit_core_fn_build(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize, si
         self_param_lays: copy_vec(&params), self_cap_fields: copy_vec(&cap_fields),
         self_slots: Vec::with_capacity(np + nc), self_untag: untag,
         self_direct: is_dir, self_ret_sty: ret_sty,
-        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: Vec::new(), reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO
+        inline_stack: Vec::from_array([fi]), shared_depth: 0, local_labels: Vec::new(), cap_labels: HashMap::new(), cap_known: HashMap::new(), def_envs: Vec::new(), def_env_depth: Vec::new(), statics: match(pure_spec) { Some(h_ds) => Vec::from_array([StaticFrame::Handle(Vec::new(), SNO, ps_env, h_ds)]), None => Vec::new() }, reuse_slot: SNO, reuse_sz: 0, reuse_al: 0, reuse_lay: NO
     };
     when(is_reg and { not(has_out) }) {
         fc.out_p = if(ret_sty.is_some()) { alloc_buf(&mut fc, sg.ret.size, sg.ret.align) } else { k_ptr0(&mut fc) }
@@ -3572,7 +3729,9 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         fn_base: lbase,
         stat_base: lbase,
         local_desc: HashMap::new(),
-        miss_fn: NO
+        miss_fn: NO,
+        pure_specs: Vec::new(),
+        pure_spec_sids: HashMap::new()
     };
     let mut emitted: Vec<(usize, SFn)> = Vec::with_capacity((n_r + nc - 1) / nc);
     let mut err = String::new();
@@ -3705,7 +3864,7 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         box_by_text: copy_vec(&pm.box_by_text), names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false), raw_exports: raw_exports, inline_small: inline_small,
-        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO
+        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new()
     };
     cx.names_static = add_static_bytes(&mut cx, &pm.names); cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
     for_n(p.statics.len()) { k => let ssp = p.statics[k]; let bs = map_n(ssp.len) { j => p.nums[ssp.start + j] }; let sid = add_static_bytes(&mut cx, &bs); Vec::push(&mut cx.core_static, sid) };

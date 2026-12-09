@@ -82,6 +82,7 @@ fn emit_wasm_inst(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, buf_off: &Vec
             local_get(out, local_of[a]); local_get(out, local_of[b]); push_u8(out, if(inst.ty is STy::F64) { 162u8 } else { 148u8 });
             local_get(out, local_of[c]); push_u8(out, if(inst.ty is STy::F64) { 160u8 } else { 146u8 }); local_set(out, dst),
         SOp::F64Sqrt(a) => local_get(out, local_of[a]); push_u8(out, 159u8); local_set(out, dst),
+        SOp::Ctpop(a) => local_get(out, local_of[a]); push_u8(out, if(inst.ty is STy::I32) { 105u8 } else { 123u8 }); local_set(out, dst),
         SOp::Cmp(cop, a, b) =>
             local_get(out, local_of[a]); local_get(out, local_of[b]); let at = f.val_tys[a];
             let op_byte = if(at is STy::F64 or { at is STy::F32 }) {

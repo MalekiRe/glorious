@@ -419,6 +419,20 @@ fn emit_x86_inst(
             xor_rr(c, false, RCX, RCX); cmp_rr(c, false, RAX, RCX);
             with_gpr_dst(c, dloc) { c, r => setcc_r(c, CC_NE, r) },
         SOp::F64Sqrt(a) => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_xmm_dst(c, dloc) { c, dx => sqrtsd_xx(c, dx, rx) },
+        SOp::Ctpop(a) =>
+            let is64 = not(inst.ty is STy::I32);
+            let (l_lp, l_dn) = (new_label(c), new_label(c));
+            emit_load_gpr(c, sp, static_offs, RCX, plan.locs[a]);
+            when(not(is64)) { zext_rax_sz(c, 4); mov_rr(c, RAX, RCX); zext_rax_sz(c, 4); mov_rr(c, RCX, RAX) };
+            xor_rr(c, false, RAX, RAX);
+            test_rr(c, RCX, RCX); jcc_lbl(c, CC_E, l_dn);
+            bind_label(c, l_lp);
+            alu_ri(c, true, 0u8, RAX, 1i32);
+            mov_rr(c, RDX, RCX); alu_ri(c, true, 5u8, RDX, 1i32);
+            and_rr(c, true, RCX, RDX);
+            jcc_lbl(c, CC_NE, l_lp);
+            bind_label(c, l_dn);
+            emit_store_gpr(c, dloc, RAX),
         SOp::StaticAddr(idx) =>
             let soff = if(idx < static_offs.len()) { static_offs[idx] as i64 } else { 0i64 };
             with_gpr_dst(c, dloc) { c, r => lea_rip_sym(c, r, String::from(".rodata"), soff) },
@@ -474,7 +488,7 @@ fn count_val_uses(f: &SFn, rpo: &Vec<usize>) -> Vec<usize> {
             when(not(inst.dead)) {
                 match(inst.op) {
                     SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(p, _) => bump(p),
-                    SOp::Free(p) => bump(p), SOp::F64Sqrt(a) => bump(a),
+                    SOp::Free(p) => bump(p), SOp::F64Sqrt(a) => bump(a), SOp::Ctpop(a) => bump(a),
                     SOp::Bin(_, a, b) => bump(a); bump(b), SOp::CheckedBin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
                     SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
                     SOp::Alloc(a, b) => bump(a); bump(b), SOp::Select(a, b, cv) => bump(a); bump(b); bump(cv),
@@ -834,7 +848,7 @@ fn hash_sfn_body(sp: &SProg, f: &SFn, static_syms: &Vec<String>, fn_syms: &Vec<S
                 SOp::Load(p, sz) => sh_u2(&mut h, 15i64, p, sz), SOp::Store(p, v, sz) => sh_u3(&mut h, 16i64, p, v, sz),
                 SOp::Memcpy(d, s, n) => sh_u3(&mut h, 17i64, d, s, n), SOp::Alloc(n, al) => sh_u2(&mut h, 18i64, n, al),
                 SOp::Free(p) => sh_u1(&mut h, 19i64, p), SOp::Realloc(p, o, n) => sh_u3(&mut h, 20i64, p, o, n),
-                SOp::MemDiffer(a, b, n) => sh_u3(&mut h, 21i64, a, b, n), SOp::F64Sqrt(a) => sh_u1(&mut h, 22i64, a),
+                SOp::MemDiffer(a, b, n) => sh_u3(&mut h, 21i64, a, b, n), SOp::F64Sqrt(a) => sh_u1(&mut h, 22i64, a), SOp::Ctpop(a) => sh_u1(&mut h, 35i64, a),
                 SOp::StaticAddr(idx) => sh_m(&mut h, 23i64); sh_str(&mut h, if(idx < static_syms.len()) { static_syms[idx].as_str() } else { "" }),
                 SOp::FnAddr(callee) => sh_m(&mut h, 24i64); when(with_callees) { sh_callee(&mut h, callee, fn_syms, g2l) },
                 SOp::GlobalAddr(gi) => sh_m(&mut h, 25i64); sh_str(&mut h, if(gi < sp.globals.len()) { sp.globals[gi].name.as_str() } else { "glo3_main_result" }),

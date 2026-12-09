@@ -208,6 +208,10 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
             if(u) { push_parts(out, (",&v", d, ")) g_chk_fail();\n")) } else { push_parts(out, (",&_r)) g_chk_fail();v", d, "=(", dt, ")_r;}\n")) },
         SOp::Fma(a, b, c) => push_parts(out, (" v", d, "=", if(inst.ty is STy::F64) { "fma" } else { "fmaf" }, "(")); ve(out, a); out.push(','); ve(out, b); out.push(','); ve(out, c); out.push_str(");\n"),
         SOp::F64Sqrt(a) => push_parts(out, (" v", d, "=sqrt(")); ve(out, a); out.push_str(");\n"),
+        SOp::Ctpop(a) =>
+            let is64 = not(inst.ty is STy::I32);
+            push_parts(out, (" { uint", if(is64) { "64" } else { "32" }, "_t _y=(uint", if(is64) { "64" } else { "32" }, "_t)(")); ve(out, a);
+            push_parts(out, ("), _c=0; while(_y){ _y&=_y-1; _c++; } v", d, "=_c; }\n")),
         SOp::Cmp(cop, a, b) =>
             let (aty, sgn) = (f.val_tys[a], cop is SCmp::SLt or { cop is SCmp::SLe } or { cop is SCmp::SGt } or { cop is SCmp::SGe });
             let op_s = match(cop) {

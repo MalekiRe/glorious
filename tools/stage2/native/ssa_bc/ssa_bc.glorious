@@ -114,6 +114,21 @@ fn sty_align(t: STy) -> usize {
     if(b == 0) { 1 } else { b }
 }
 
+fn parse_param_align(s: &str) -> usize {
+    let mut al = 1usize;
+    when(s.find("align(")) { pos =>
+        let bs = s.as_bytes();
+        let mut i = pos + 6;
+        let mut v = 0usize;
+        while({ i < bs.len() and { int(bs[i]) >= 48 } and { int(bs[i]) <= 57 } }) {
+            v = v * 10 + ((int(bs[i]) - 48) as usize);
+            i = i + 1
+        };
+        when(v >= 1 and { v <= 64 } and { int_and(v as i64, (v - 1) as i64) == 0i64 }) { al = v }
+    };
+    al
+}
+
 fn parse_param_attr(s: &str) -> IrParamAttr {
     when(s.is_empty()) { return(pa_none(), @parse_param_attr) };
     let mut bits = 0usize;
@@ -173,7 +188,9 @@ const SRT_FREE: usize = 5;
 const SRT_REALLOC: usize = 6;
 const SRT_WRONG: usize = 7;
 const SRT_OV_BASE: usize = 8; // 6 ops (uadd, sadd, usub, ssub, umul, smul) x 2 widths (i32, i64) = 12 IDs (8..20)
-const SRT_COUNT: usize = 20;
+const SRT_CTPOP_I32: usize = 20;
+const SRT_CTPOP_I64: usize = 21;
+const SRT_COUNT: usize = 22;
 
 fn ov_rt_id(k: usize, ty: STy) -> usize { SRT_OV_BASE + k * 2 + (if(ty is STy::I32) { 0 } else { 1 }) }
 fn ov_ir_ty(ty: STy) -> IrTy { if(ty is STy::I32) { IrTy::OvI32 } else { IrTy::OvI64 } }
@@ -332,25 +349,54 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
             match(inst.op) { SOp::StackAddr(bid) => when(bid < buf_used.len()) { buf_used[bid] = true }, _ => () }
         }
     } };
-    for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+    for_n(f.params.len()) { pi =>
+        let pv = f.params[pi];
+        when(pv < nv) {
+            if(has_out_promo and { pi == rp.out_idx }) { val_al[pv] = if(rp.sz >= 8) { 8usize } else { rp.sz } }
+            else when(pi < f.param_attrs.len()) { val_al[pv] = parse_param_align(f.param_attrs[pi].as_str()) }
+        }
+    };
+    for_n(2) { _ => for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
         let inst = f.insts[f.blocks[bi].insts[ki]];
         when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
             let r = inst.res;
             match(inst.op) {
                 SOp::StackAddr(bid) => when(bid < f.frame_bufs.len()) { let a = f.frame_bufs[bid].align; val_al[r] = if(a > 0) { a } else { 8 }; val_stack[r] = true },
                 SOp::Copy(a) => when(a < nv) { val_al[r] = val_al[a]; val_stack[r] = val_stack[a] },
+                SOp::Select(_, tv, fv) => when(tv < nv and { fv < nv }) {
+                    let (a1, a2) = (val_al[tv], val_al[fv]);
+                    val_al[r] = if(a1 < a2) { a1 } else { a2 };
+                    val_stack[r] = val_stack[tv] and { val_stack[fv] }
+                },
                 SOp::PtrAdd(p, o) => when(p < nv and { val_al[p] > 1 }) {
                     val_stack[r] = val_stack[p];
-                    when(const_i64_of_sfn(f, &def_i, o)) { off => val_al[r] = pow2_align_of_off(val_al[p], off) }
+                    match(const_i64_of_sfn(f, &def_i, o)) {
+                        Some(off) => val_al[r] = pow2_align_of_off(val_al[p], off),
+                        None => when(o < nv and { def_i[o] != SNO }) {
+                            match(f.insts[def_i[o]].op) {
+                                SOp::Bin(SBin::Shl, _, sh) => when(const_i64_of_sfn(f, &def_i, sh)) { k =>
+                                    when(k >= 0i64 and { k <= 6i64 }) {
+                                        let sa = int_shl(1i64, k) as usize;
+                                        val_al[r] = if(val_al[p] < sa) { val_al[p] } else { sa }
+                                    }
+                                },
+                                SOp::Bin(SBin::Mul, x, y) =>
+                                    let mc = match(const_i64_of_sfn(f, &def_i, y)) { Some(c) => Some(c), None => const_i64_of_sfn(f, &def_i, x) };
+                                    when(mc) { c => val_al[r] = pow2_align_of_off(val_al[p], c) },
+                                _ => ()
+                            }
+                        }
+                    }
                 },
                 SOp::GlobalAddr(_) => val_al[r] = 8,
                 SOp::StaticAddr(_) => val_al[r] = 8,
                 SOp::TlsAddr(off) => val_al[r] = pow2_align_of_off(8, off as i64),
                 SOp::Alloc(_, av) => when(const_i64_of_sfn(f, &def_i, av)) { al => when(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize } },
+                SOp::Realloc(_, _, av) => when(const_i64_of_sfn(f, &def_i, av)) { al => when(al >= 1i64 and { al <= 64i64 }) { val_al[r] = al as usize } },
                 _ => ()
             }
         }
-    } };
+    } } };
 
     // Local entry-block alloca for promoted `out` parameter (SROA promotes it to registers!).
     let out_alloca = if(has_out_promo) {
@@ -442,7 +488,10 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                             SBin::Shl => (BIN_SHL, false), SBin::LShr => (BIN_LSHR, false), SBin::AShr => (BIN_ASHR, false),
                             SBin::FAdd => (BIN_ADD, true), SBin::FSub => (BIN_SUB, true), SBin::FMul => (BIN_MUL, true), SBin::FDiv => (BIN_SDIV, true)
                         };
-                        bb_emit(&mut b, IrInst::BinOp(bop, if(is_fp and { inst.fast }) { 254usize } else { 0usize }, va, vb)),
+                        let bfl = if(is_fp) { if(inst.fast) { 254usize } else { 0usize } }
+                            else if(inst.range_hi >= 1 and { inst.range_hi <= 3 } and { bop == BIN_ADD or { bop == BIN_SUB } or { bop == BIN_MUL } or { bop == BIN_SHL } }) { inst.range_hi }
+                            else { 0usize };
+                        bb_emit(&mut b, IrInst::BinOp(bop, bfl, va, vb)),
                     SOp::Cmp(cop, a, bv) =>
                         let (va, vb) = (gv(&mut b, &vmap, f, a), gva(&mut b, &vmap, f, bv, f.val_tys[a], false));
                         let pred = match(cop) {
@@ -503,7 +552,9 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         bb_void(&mut b, IrInst::Store(vv, vp, if(pal < tal) { pal } else { tal })); IrVal::Empty,
                     SOp::Memcpy(d, s, n) =>
                         let (vd, vs, vn) = (gva(&mut b, &vmap, f, d, STy::Ptr, false), gva(&mut b, &vmap, f, s, STy::Ptr, false), gva(&mut b, &vmap, f, n, STy::I64, false));
-                        bb_void(&mut b, IrInst::Memcpy(true, vd, vs, vn, 1)); IrVal::Empty,
+                        let (ad, as_) = (if(d < nv) { val_al[d] } else { 1 }, if(s < nv) { val_al[s] } else { 1 });
+                        let ma = if(ad < as_) { ad } else { as_ };
+                        bb_void(&mut b, IrInst::Memcpy(true, vd, vs, vn, ma)); IrVal::Empty,
                     SOp::Alloc(sz, al) =>
                         let (vsz, val) = (gva(&mut b, &vmap, f, sz, STy::I64, false), gva(&mut b, &vmap, f, al, STy::I64, false));
                         let rp = bb_rt_call(&mut b, IrTy::Ptr, SRT_ALLOC, Vec::from_array([IrTy::I64, IrTy::I64]), Vec::from_array([vsz, val]));
@@ -525,6 +576,12 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         let va = gva(&mut b, &vmap, f, a, STy::F64, false);
                         let r = bb_rt_call(&mut b, IrTy::F64, SRT_SQRT_F64, Vec::from_array([IrTy::F64]), Vec::from_array([va]));
                         bb_coerce(&mut b, r, STy::F64, inst.ty, false),
+                    SOp::Ctpop(a) =>
+                        let is32 = inst.ty is STy::I32;
+                        let (ity, st, rid) = if(is32) { (IrTy::I32, STy::I32, SRT_CTPOP_I32) } else { (IrTy::I64, STy::I64, SRT_CTPOP_I64) };
+                        let va = gva(&mut b, &vmap, f, a, st, false);
+                        let r = bb_rt_call(&mut b, ity, rid, Vec::from_array([ity]), Vec::from_array([va]));
+                        bb_coerce(&mut b, r, st, inst.ty, false),
                     SOp::StaticAddr(sid) => bb_coerce(&mut b, IrVal::Sym(IrSym::Stat(sid)), STy::Ptr, inst.ty, false),
                     SOp::FnAddr(fid) => bb_coerce(&mut b, IrVal::Sym(IrSym::Fn(fid)), STy::Ptr, inst.ty, false),
                     SOp::GlobalAddr(gid) => bb_coerce(&mut b, IrVal::Sym(IrSym::NamedGlobal(gid)), STy::Ptr, inst.ty, false),
@@ -824,6 +881,7 @@ fn scan_sfn_refs(
             SOp::GlobalAddr(gid) => when(gid < n_globs) { need_glob[gid] = true },
             SOp::TlsAddr(_) => *need_tls = true,
             SOp::F64Sqrt(_) => need_rt[SRT_SQRT_F64] = true,
+            SOp::Ctpop(_) => if(inst.ty is STy::I32) { need_rt[SRT_CTPOP_I32] = true } else { need_rt[SRT_CTPOP_I64] = true },
             SOp::MemDiffer(_, _, _) => need_rt[SRT_MEMCMP] = true,
             SOp::Alloc(_, _) => need_rt[SRT_ALLOC] = true,
             SOp::Free(_) => need_rt[SRT_FREE] = true,
@@ -933,6 +991,8 @@ fn emit_shard_bc(
     rt_vid[SRT_MEMCPY] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCPY, "llvm.memcpy.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
     rt_vid[SRT_MEMMOVE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMMOVE, "llvm.memmove.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
     when(need_rt[SRT_SQRT_F64]) { rt_vid[SRT_SQRT_F64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_SQRT_F64, "llvm.sqrt.f64", IrTy::F64, Vec::from_array([IrTy::F64]), 0, 4) };
+    when(need_rt[SRT_CTPOP_I32]) { rt_vid[SRT_CTPOP_I32] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_CTPOP_I32, "llvm.ctpop.i32", IrTy::I32, Vec::from_array([IrTy::I32]), 0, 4) };
+    when(need_rt[SRT_CTPOP_I64]) { rt_vid[SRT_CTPOP_I64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_CTPOP_I64, "llvm.ctpop.i64", IrTy::I64, Vec::from_array([IrTy::I64]), 0, 4) };
     when(need_rt[SRT_MEMCMP]) { rt_vid[SRT_MEMCMP] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCMP, "memcmp", IrTy::I32, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64]), 0, 5) };
     when(need_rt[SRT_ALLOC]) { rt_vid[SRT_ALLOC] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_ALLOC, "glo3_alloc", IrTy::Ptr, Vec::from_array([IrTy::I64, IrTy::I64]), 6, 0) };
     when(need_rt[SRT_FREE]) { rt_vid[SRT_FREE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FREE, "glo3_free", IrTy::Void, Vec::from_array([IrTy::Ptr]), 0, 0) };
