@@ -1251,6 +1251,8 @@ fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gp
                 when(int_and(sg.inline_hint, 8usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 1usize) };
                 when(int_and(sg.inline_hint, 16usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 2usize) };
                 when(int_and(sg.inline_hint, 32usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 4usize) };
+                when(int_and(sg.inline_hint, 64usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 8usize) };
+                when(int_and(sg.inline_hint, 128usize) != 0) { sf.gpu_flags = int_or(sf.gpu_flags, 16usize) };
                 // Automatically propagate Glorious `&T` (`readonly noalias`) / `&mut T` (`noalias`) borrow knowledge to GPU pointer masks!
                 let p_an = if(sg.attrs.len < sg.params.len) { sg.attrs.len } else { sg.params.len };
                 for_n(p_an) { pi =>

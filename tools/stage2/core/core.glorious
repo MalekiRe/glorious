@@ -169,10 +169,14 @@ pub const HINT_FAST_MATH: usize = 4;
 pub const HINT_FTZ: usize = 8;
 pub const HINT_UNIFORM: usize = 16;
 pub const HINT_NOUNROLL: usize = 32;
+pub const HINT_THREADED: usize = 64;
+pub const HINT_NOTHREADED: usize = 128;
 
 pub const GPU_FLAG_FTZ: usize = 1;
 pub const GPU_FLAG_UNIFORM: usize = 2;
 pub const GPU_FLAG_NOUNROLL: usize = 4;
+pub const GPU_FLAG_THREADED: usize = 8;
+pub const GPU_FLAG_NOTHREADED: usize = 16;
 
 pub struct Sig { pub known: Bool, pub params: Span, pub caps: Span, pub ret: Laid, pub ret_plain: Bool, pub attrs: Span, pub inline_hint: usize }
 impl Use<[0, *]> for Sig {}

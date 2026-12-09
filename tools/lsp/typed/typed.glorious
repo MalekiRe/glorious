@@ -486,6 +486,8 @@ fn attr_doc(name: &str, inner: Bool) -> Option<(&'static str, &'static str)> {
         else if(name == "uniform") { Some(("#[uniform]", "Mark control flow / switch dispatch as warp-uniform (`brx.idx.uni`).")) }
         else if(name == "uniform_switch") { Some(("#[uniform_switch]", "Mark switch dispatch as warp-uniform (`brx.idx.uni`).")) }
         else if(name == "nounroll") { Some(("#[nounroll]", "Emit `.pragma \"nounroll\"` on loops in this GPU function.")) }
+        else if(name == "threaded") { Some(("#[threaded]", "Force direct-threaded `brx.idx` loop dispatch in this GPU function.")) }
+        else if(name == "nothreaded") { Some(("#[nothreaded]", "Disable automatic direct-threaded `brx.idx` loop dispatch in this GPU function.")) }
         else if(name == "readonly") { Some(("#[readonly(param, ...)]", "Hint that GPU kernel pointer parameters are read-only (`ld.global.nc`).")) }
         else { None }
     }
@@ -562,6 +564,8 @@ fn attr_completion(text: &str, ws: usize, prefix: &str) -> Option<Vec<Json>> {
             push_attr_item(&mut out, prefix, "uniform", "#[uniform]");
             push_attr_item(&mut out, prefix, "uniform_switch", "#[uniform_switch]");
             push_attr_item(&mut out, prefix, "nounroll", "#[nounroll]");
+            push_attr_item(&mut out, prefix, "threaded", "#[threaded]");
+            push_attr_item(&mut out, prefix, "nothreaded", "#[nothreaded]");
             push_attr_item(&mut out, prefix, "readonly", "#[readonly(param, ...)]");
             Some(out)
         } else if(p1 > 0 and { int(b[p1 - 1]) == 33 }) {

@@ -31,8 +31,8 @@ use crate::front::types::infer::{lang_fn, const_type, check_const_val};
 use crate::stage2::core::{
     Span, empty, Atom, IntOp, Prim, Rhs, MemOp, Lay, Laid, Pat, Tm, Clause, Sig, CExport, Program, new_program,
     push_span, tm_next, set_tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT,
-    INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, HINT_FAST_MATH, HINT_FTZ, HINT_UNIFORM, HINT_NOUNROLL,
-    GPU_FLAG_FTZ, GPU_FLAG_UNIFORM, GPU_FLAG_NOUNROLL
+    INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, HINT_FAST_MATH, HINT_FTZ, HINT_UNIFORM, HINT_NOUNROLL, HINT_THREADED, HINT_NOTHREADED,
+    GPU_FLAG_FTZ, GPU_FLAG_UNIFORM, GPU_FLAG_NOUNROLL, GPU_FLAG_THREADED, GPU_FLAG_NOTHREADED
 };
 use crate::stage2::lower::{
     Types, Ty, Data, new_types, intern, list_of, add_data, ctor_fields_of,
@@ -2195,6 +2195,8 @@ fn parse_gpu_hints(t: &Tree, n: usize, h: &mut GpuHints) {
         else if(s == "ftz") { h.gflags = int_or(h.gflags, GPU_FLAG_FTZ) }
         else if(s == "uniform" or { s == "uniform_switch" }) { h.gflags = int_or(h.gflags, GPU_FLAG_UNIFORM) }
         else if(s == "nounroll") { h.gflags = int_or(h.gflags, GPU_FLAG_NOUNROLL) }
+        else if(s == "threaded") { h.gflags = int_or(h.gflags, GPU_FLAG_THREADED) }
+        else if(s == "nothreaded") { h.gflags = int_or(h.gflags, GPU_FLAG_NOTHREADED) }
         else when(t.tokens[i].kind == TokenKind::Int) {
             let v = parse_attr_usize(s);
             if(mode == 1) { if(not(got_first)) { h.max_t = v; got_first = true } else { h.min_b = v } }
@@ -2221,7 +2223,9 @@ fn inline_hint_of(t: &Tree, fn_node: usize) -> usize {
             else if(s == "fast_math") { flags = int_or(flags, int_or(HINT_FAST_MATH, HINT_FTZ)) }
             else if(s == "ftz") { flags = int_or(flags, HINT_FTZ) }
             else if(s == "uniform" or { s == "uniform_switch" }) { flags = int_or(flags, HINT_UNIFORM) }
-            else when(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
+            else if(s == "nounroll") { flags = int_or(flags, HINT_NOUNROLL) }
+            else if(s == "threaded") { flags = int_or(flags, HINT_THREADED) }
+            else when(s == "nothreaded") { flags = int_or(flags, HINT_NOTHREADED) }
         }
     };
     int_or(mode, flags)
