@@ -471,18 +471,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         } },
                     SOp::Select(c, tv, fv) =>
                         let (vc, vt, vf) = (gva(&mut b, &vmap, f, c, STy::I1, false), gva(&mut b, &vmap, f, tv, inst.ty, false), gva(&mut b, &vmap, f, fv, inst.ty, false));
-                        let want_fp = (inst.ty is STy::I64 or { inst.ty is STy::I32 }) and {
-                            let is_f = fn(t: STy) -> Bool { if(inst.ty is STy::I64) { t is STy::F64 } else { t is STy::F32 } };
-                            let fcmp = c < nv and { def_i[c] != SNO } and { match(f.insts[def_i[c]].op) { SOp::Cmp(_, ca, _) => ca < nv and { is_f(f.val_tys[ca]) }, _ => false } };
-                            let fbc = fn(v: usize) -> Bool { v < nv and { def_i[v] != SNO } and { match(f.insts[def_i[v]].op) { SOp::Cast(SCast::Bitcast, s) => s < nv and { is_f(f.val_tys[s]) }, _ => false } } };
-                            fcmp or { fbc(tv) } or { fbc(fv) }
-                        };
-                        if(want_fp) {
-                            let fty = if(inst.ty is STy::I64) { IrTy::F64 } else { IrTy::F32 };
-                            let (bt, bf) = (bb_emit(&mut b, IrInst::Cast(CAST_BITCAST, vt, fty)), bb_emit(&mut b, IrInst::Cast(CAST_BITCAST, vf, fty)));
-                            let fs = bb_emit(&mut b, IrInst::Select(vc, bt, bf));
-                            bb_emit(&mut b, IrInst::Cast(CAST_BITCAST, fs, rty))
-                        } else { bb_emit(&mut b, IrInst::Select(vc, vt, vf)) },
+                        bb_emit(&mut b, IrInst::Select(vc, vt, vf)),
                     SOp::CheckedBin(k, a, bv) =>
                         let (va, vb, ety) = (gva(&mut b, &vmap, f, a, inst.ty, false), gva(&mut b, &vmap, f, bv, inst.ty, false), sty_to_ir(inst.ty));
                         let ovp = bb_rt_call(&mut b, ov_ir_ty(inst.ty), ov_rt_id(k, inst.ty), Vec::from_array([ety, ety]), Vec::from_array([va, vb]));
@@ -1077,12 +1066,12 @@ pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) ->
             let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else { when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 }; cur_w = cur_w + g_cost[gi]; cur_s };
             let gfs = &groups[gi]; for_n(gfs.len()) { k => let fi = gfs[k]; shard_of[fi] = target; Vec::push(&mut shards[target], fi) }
         };
-        let avail_lim = if(eff <= 4) { 260usize } else { 48usize };
+        let avail_lim = if(eff <= 8) { 260usize } else { 48usize };
         for_n(n_live) { li =>
             let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
-            let inline_ok = int_and(f.inline_hint, 3usize) != INLINE_NEVER and { int_and(f.inline_hint, 4usize) == 0 };
-            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { inline_ok } and { f.insts.len() <= avail_lim }) {
+            let (ih, cold) = (int_and(f.inline_hint, 3usize), int_and(f.inline_hint, 4usize) != 0);
+            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { ih != INLINE_NEVER } and { not(cold) } and { f.insts.len() <= avail_lim or { ih == INLINE_ALWAYS and { f.insts.len() <= 1024 } } }) {
                 pure_leaf[fi] = true;
                 for_n(es.len()) { i => ext_ref[es[i]] = true }
             }

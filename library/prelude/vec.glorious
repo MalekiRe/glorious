@@ -80,9 +80,12 @@ pub struct Vec<T> { at: *mut T, cap: usize, len: usize }
 const VEC_SMALL: usize = 32;
 
 // Elements moved by their bytes, `count` of them, from one place to another.
+#[inline(always)]
 unsafe fn vec_copy_elems<T>(to: *mut T, from: *mut T, count: usize) { mem_copy(ptr_mut_address(to), ptr_mut_address(from), int_wrapping_mul(count, size_of_at(to))) }
 // The place `i` elements before one.
+#[inline(always)]
 fn vec_back<T>(p: *mut T, i: usize) -> *mut T { ptr_elem(p, int_wrapping_mul(i, 18446744073709551615usize)) }
+#[inline(always)]
 fn vec_one_if(c: Bool) -> usize { match(c) { Ok(_) => 1, Err(_) => 0 } }
 // How many of the 64 bits, from the top, are zero.
 fn vec_leading_zeros(x: usize) -> usize {
@@ -344,12 +347,14 @@ fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, bac
 // or to the back's (`f` bytes from `r`); how many bytes went to the front
 // after it. (One `match` gives both, a select of each: two on the one
 // order are made one branch around the write, which is not predicted.)
+#[inline(always)]
 fn vec_part_less<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
     let size = size_of_at(base);
     let (to, g) = match(before(unsafe { ptr_ref(x) }, pivot)) { Ok(_) => (base, int_wrapping_add(f, size)), Err(_) => (r, f) };
     unsafe { vec_copy_elems(ptr_offset_bytes(to, f), x, 1) };
     g
 }
+#[inline(always)]
 fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
     let size = size_of_at(base);
     let (to, g) = match(before(pivot, unsafe { ptr_ref(x) })) { Ok(_) => (r, f), Err(_) => (base, int_wrapping_add(f, size)) };
@@ -550,12 +555,14 @@ unsafe fn vec_move_within<T>(v: &mut Vec<T>, from: usize, to: usize, count: usiz
 }
 // So many elements put after the last, copied as their bytes from an
 // address.
+#[inline(always)]
 unsafe fn vec_append_raw<T>(v: &mut Vec<T>, from: usize, count: usize) {
     if(count > 0) {
-        let want = v.len + count;
+        let len = v.len;
+        let want = len + count;
         vec_reserve_total(v, want);
-        mem_copy(vec_slot(&*v, v.len), from, count * vec_elem_size(&*v));
-        v.len = v.len + count
+        mem_copy(vec_slot(&*v, len), from, count * vec_elem_size(&*v));
+        v.len = want
     } else { () }
 }
 // Cold grow path outlined so `Vec::push` / `String::push_str` stay compact in hot loops.

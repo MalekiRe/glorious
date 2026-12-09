@@ -107,9 +107,9 @@ fn run_main<T, e: EffectRow>(main: fn() -> T / {Console | e}) -> T / {| e} where
 // A text written as a line, character by character. (Read as the `String`'s
 // elements: so on every machine.)
 fn put_line(text: &String) {
-    let mut it = String::chars_typed(text);
+    let mut it = StrRef::chars(String::as_str(text));
     let mut more = true;
-    while({ more }) { match(Chars::next_typed(&mut it, &text.bytes)) { Some(c) => host_put(int(c)), None => more = false } };
+    while({ more }) { match(Iterator::next(&mut it)) { Some(c) => host_put(int(c)), None => more = false } };
     host_line()
 }
 
