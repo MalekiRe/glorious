@@ -482,7 +482,7 @@ impl TcpStream {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for TcpStream { fn drop(s: &mut TcpStream) { unsafe { discard(close(s.fd)) } } }
+impl Drop for TcpStream { fn drop(s: &mut TcpStream) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
 
 // What comes until the end, or `n` bytes at most where `n` is given (and
 // then the end before them is `UnexpectedEof`).
@@ -540,7 +540,7 @@ impl TcpListener {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for TcpListener { fn drop(s: &mut TcpListener) { unsafe { discard(close(s.fd)) } } }
+impl Drop for TcpListener { fn drop(s: &mut TcpListener) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
 
 // ---- UDP ----
 
@@ -580,326 +580,222 @@ impl UdpSocket {
     pub fn set_ttl(value: &Self, ttl: u32) -> Result<(), IoError> / {Net} { socket_set(value.fd, SocketOption::Ttl(ttl)) }
     pub fn as_raw_fd(value: &Self) -> i32 { value.fd }
 }
-impl Drop for UdpSocket { fn drop(s: &mut UdpSocket) { unsafe { discard(close(s.fd)) } } }
+impl Drop for UdpSocket { fn drop(s: &mut UdpSocket) { unsafe { discard(glo_abi_net_close(s.fd)) } } }
 
 // ---- The operating system's answers ----
 
 extern "C" {
-    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
-    fn bind(fd: i32, addr: usize, len: u32) -> i32;
-    fn listen(fd: i32, backlog: i32) -> i32;
-    fn accept4(fd: i32, addr: usize, len: usize, flags: i32) -> i32;
-    fn connect(fd: i32, addr: usize, len: u32) -> i32;
-    fn recv(fd: i32, buf: usize, n: usize, flags: i32) -> isize;
-    fn send(fd: i32, buf: usize, n: usize, flags: i32) -> isize;
-    fn recvfrom(fd: i32, buf: usize, n: usize, flags: i32, addr: usize, len: usize) -> isize;
-    fn sendto(fd: i32, buf: usize, n: usize, flags: i32, addr: usize, len: u32) -> isize;
-    fn shutdown(fd: i32, how: i32) -> i32;
-    fn setsockopt(fd: i32, level: i32, name: i32, value: usize, len: u32) -> i32;
-    fn getsockopt(fd: i32, level: i32, name: i32, value: usize, len: usize) -> i32;
-    fn getsockname(fd: i32, addr: usize, len: usize) -> i32;
-    fn getpeername(fd: i32, addr: usize, len: usize) -> i32;
-    fn getaddrinfo(node: usize, service: usize, hints: usize, res: usize) -> i32;
-    fn freeaddrinfo(res: usize);
-    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i32;
-    fn poll(fds: usize, n: u64, timeout: i32) -> i32;
-    fn close(fd: i32) -> i32;
-    fn memset(at: usize, byte: i32, n: usize) -> usize;
-    fn __errno_location() -> usize;
+    fn glo_abi_net_socket(family: i32, kind: i32, nonblock: i32) -> i32;
+    fn glo_abi_net_close(fd: i32) -> i32;
+    fn glo_abi_net_bind(fd: i32, addr20: usize, reuse_addr: i32) -> i32;
+    fn glo_abi_net_listen(fd: i32, backlog: i32) -> i32;
+    fn glo_abi_net_accept(fd: i32, out_addr20: usize, nonblock: i32) -> i32;
+    fn glo_abi_net_connect(fd: i32, addr20: usize) -> i32;
+    fn glo_abi_net_connect_timeout(fd: i32, addr20: usize, timeout_ms: i32) -> i32;
+    fn glo_abi_net_so_error(fd: i32) -> i32;
+    fn glo_abi_net_recv(fd: i32, buf: usize, n: usize, peek: i32, nonblock: i32) -> isize;
+    fn glo_abi_net_send(fd: i32, buf: usize, n: usize, nonblock: i32) -> isize;
+    fn glo_abi_net_recv_from(fd: i32, buf: usize, n: usize, peek: i32, nonblock: i32, out_addr20: usize) -> isize;
+    fn glo_abi_net_send_to(fd: i32, buf: usize, n: usize, nonblock: i32, addr20: usize) -> isize;
+    fn glo_abi_net_shutdown(fd: i32, how: i32) -> i32;
+    fn glo_abi_net_addr(fd: i32, peer: i32, out_addr20: usize) -> i32;
+    fn glo_abi_net_set_option(fd: i32, opt: i32, val1: i64, val2: i64) -> i32;
+    fn glo_abi_net_resolve(host: usize, port: u16, out_addrs: usize, out_count: usize) -> i32;
+    fn glo_abi_net_last_error() -> i32;
 }
 
-unsafe fn refused() -> IoError { IoError { code: ptr_read(__errno_location(), 32) } }
-// (Interrupted by a signal: asked again.)
-unsafe fn interrupted(r: i64) -> Bool { r < 0 and { ptr_read<i64>(__errno_location(), 32) == 4 } }
+unsafe fn refused() -> IoError { IoError { code: int(glo_abi_net_last_error()) } }
 
-// A `struct sockaddr_in` or `sockaddr_in6` written where there is room for
-// either (128 bytes), and how long it is.
-unsafe fn put_addr(at: usize, addr: SocketAddr) -> u32 {
-    memset(at, 0i32, 128usize);
+// Canonical 20-byte address layout (`addr20`) shared with `abi_shims.c`:
+// `[0]` = family (`4` IPv4, `6` IPv6), `[1]` = 0, `[2..3]` = big-endian port,
+// `[4..7]` = IPv4 octets or `[4..19]` = IPv6 octets.
+unsafe fn put_addr(at: usize, addr: SocketAddr) {
     let p = int(addr.port);
+    write_byte(at + 1usize, 0u8);
     write_byte(at + 2usize, to(p / 256));
     write_byte(at + 3usize, to(p % 256));
     match(addr.ip) {
         IpAddr::V4(v) =>
-            ptr_write(at, 16, 2);
-            write_byte(at + 4usize, v.a); write_byte(at + 5usize, v.b); write_byte(at + 6usize, v.c); write_byte(at + 7usize, v.d);
-            16u32,
+            write_byte(at, 4u8);
+            write_byte(at + 4usize, v.a);
+            write_byte(at + 5usize, v.b);
+            write_byte(at + 6usize, v.c);
+            write_byte(at + 7usize, v.d),
         IpAddr::V6(v) =>
-            ptr_write(at, 16, 10);
+            write_byte(at, 6u8);
             let mut rest = v.bits;
             let mut i = 16;
-            while({ i > 0 }) { i = i - 1; write_byte(at + 8usize + i, to(rest % 256u128)); rest = rest / 256u128 };
-            28u32
+            while({ i > 0 }) { i = i - 1; write_byte(at + 4usize + i, to(rest % 256u128)); rest = rest / 256u128 }
     }
 }
-// The address C has written; an address of another family is the
-// unspecified IPv4 one.
+
 unsafe fn addr_at(at: usize) -> SocketAddr {
-    let family = ptr_read<i64>(at, -16);
+    let family = int(read_byte(at));
     let port: u16 = to(int(read_byte(at + 2usize)) * 256 + int(read_byte(at + 3usize)));
-    if(family == 2) {
+    if(family == 4) {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(read_byte(at + 4usize), read_byte(at + 5usize), read_byte(at + 6usize), read_byte(at + 7usize))), port)
     } else {
-        if(family == 10) {
+        if(family == 6) {
             let mut bits = 0u128;
-            let mut i = 0;
-            while({ i < 16 }) { bits = bits * 256u128 + to(read_byte(at + 8usize + i)); i = i + 1 };
+            for_n(16usize) { i => bits = bits * 256u128 + to(read_byte(at + 4usize + i)) };
             SocketAddr::new(IpAddr::V6(Ipv6Addr { bits: bits }), port)
         } else { SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port) }
     }
 }
-fn domain_of(addr: SocketAddr) -> i32 { if(IpAddr::is_ipv4(addr.ip)) { 2i32 } else { 10i32 } }
 
-// A socket of a kind (`SOCK_STREAM` 1, `SOCK_DGRAM` 2) not handed to
-// programs this one starts (`SOCK_CLOEXEC`).
-unsafe fn open_socket(addr: SocketAddr, kind: i32) -> Result<i32, IoError> {
-    let fd = socket(domain_of(addr), kind + 524288i32, 0i32);
+fn family_of(addr: SocketAddr) -> i32 { if(IpAddr::is_ipv4(addr.ip)) { 4i32 } else { 6i32 } }
+
+unsafe fn open_socket(addr: SocketAddr, kind: i32, nonblock: i32) -> Result<i32, IoError> {
+    let fd = glo_abi_net_socket(family_of(addr), kind, nonblock);
     if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
 }
 
-// A socket at an address: made, told what it is to be, given the address,
-// and listening with room for so many connections where `backlog` says;
-// closed again where it cannot be.
-unsafe fn bound(addr: SocketAddr, kind: i32, backlog: Option<i32>) -> Result<i32, IoError> {
-    match(open_socket(addr, kind)) {
+unsafe fn bound_mode(addr: SocketAddr, kind: i32, backlog: Option<i32>, nonblock: i32) -> Result<i32, IoError> {
+    match(open_socket(addr, kind, nonblock)) {
         Err(e) => Err(e),
         Ok(fd) =>
-            let at = malloc(128usize);
-            let len = put_addr(at, addr);
-            // (An address a listener just let go is taken again at once:
-            // `SO_REUSEADDR`.)
-            if(backlog.is_some()) { discard(set_int(fd, 1i32, 2i32, 1)) } else { () };
-            let r = bind(fd, at, len);
+            let at = malloc(20usize);
+            put_addr(at, addr);
+            let reuse = if(backlog.is_some()) { 1i32 } else { 0i32 };
+            let r = glo_abi_net_bind(fd, at, reuse);
             let done = if(r < 0i32) { Err(refused()) } else { Ok(()) };
             free(at);
             let listened = match(done) {
-                Ok(_) => match(backlog) { Some(n) => if(listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) }, None => Ok(()) },
+                Ok(_) => match(backlog) { Some(n) => if(glo_abi_net_listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) }, None => Ok(()) },
                 Err(e) => Err(e)
             };
-            match(listened) { Ok(_) => Ok(fd), Err(e) => close(fd); Err(e) }
+            match(listened) { Ok(_) => Ok(fd), Err(e) => discard(glo_abi_net_close(fd)); Err(e) }
     }
 }
 
-unsafe fn set_int(fd: i32, level: i32, name: i32, value: i64) -> Result<(), IoError> {
-    let at = malloc(4usize);
-    ptr_write(at, 32, value);
-    let r = setsockopt(fd, level, name, at, 4u32);
-    let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
-    free(at);
-    got
+unsafe fn bound(addr: SocketAddr, kind: i32, backlog: Option<i32>) -> Result<i32, IoError> {
+    bound_mode(addr, kind, backlog, 0i32)
 }
-unsafe fn set_timeout(fd: i32, name: i32, timeout: Option<Duration>) -> Result<(), IoError> {
-    let at = malloc(16usize);
-    match(timeout) {
-        None => ptr_write(at, 64, 0); ptr_write(at + 8usize, 64, 0),
-        Some(d) =>
-            ptr_write(at, 64, Duration::as_secs(d) as i64);
-            // (Less than a microsecond is a microsecond: not none, which is
-            // for ever.)
-            let micros = int(Duration::subsec_micros(d));
-            ptr_write(at + 8usize, 64, if(micros == 0 and { Duration::as_secs(d) == 0u64 }) { 1 } else { micros })
-    };
-    let r = setsockopt(fd, 1i32, name, at, 16u32);
-    let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
-    free(at);
-    got
-}
+
 unsafe fn set_option(fd: i32, option: SocketOption) -> Result<(), IoError> {
-    match(option) {
-        SocketOption::NoDelay(on) => set_int(fd, 6i32, 1i32, if(on) { 1 } else { 0 }),
-        SocketOption::Broadcast(on) => set_int(fd, 1i32, 6i32, if(on) { 1 } else { 0 }),
-        SocketOption::Ttl(ttl) =>
-            match(socket_family(fd)) {
-                10 => set_int(fd, 41i32, 16i32, int(ttl)),
-                _ => set_int(fd, 0i32, 2i32, int(ttl))
-            },
-        SocketOption::ReadTimeout(t) => set_timeout(fd, 20i32, t),
-        SocketOption::WriteTimeout(t) => set_timeout(fd, 21i32, t)
-    }
-}
-// The family of a socket's own address (`AF_INET` 2, `AF_INET6` 10).
-unsafe fn socket_family(fd: i32) -> i64 {
-    let at = malloc(128usize);
-    let lenp = malloc(8usize);
-    ptr_write(lenp, 32, 128);
-    let r = getsockname(fd, at, lenp);
-    let family = if(r < 0i32) { 0 } else { ptr_read<i64>(at, -16) };
-    free(at);
-    free(lenp);
-    family
+    let r = match(option) {
+        SocketOption::NoDelay(on) => glo_abi_net_set_option(fd, 1i32, if(on) { 1 } else { 0 }, 0),
+        SocketOption::Broadcast(on) => glo_abi_net_set_option(fd, 2i32, if(on) { 1 } else { 0 }, 0),
+        SocketOption::Ttl(ttl) => glo_abi_net_set_option(fd, 3i32, int(ttl), 0),
+        SocketOption::ReadTimeout(t) => match(t) {
+            None => glo_abi_net_set_option(fd, 4i32, 0 - 1, 0),
+            Some(d) => glo_abi_net_set_option(fd, 4i32, Duration::as_secs(d) as i64, int(Duration::subsec_micros(d)))
+        },
+        SocketOption::WriteTimeout(t) => match(t) {
+            None => glo_abi_net_set_option(fd, 5i32, 0 - 1, 0),
+            Some(d) => glo_abi_net_set_option(fd, 5i32, Duration::as_secs(d) as i64, int(Duration::subsec_micros(d)))
+        }
+    };
+    if(r < 0i32) { Err(refused()) } else { Ok(()) }
 }
 
 unsafe fn connect_to(addr: SocketAddr, timeout: Option<Duration>) -> Result<i32, IoError> {
-    match(open_socket(addr, 1i32)) {
+    match(open_socket(addr, 1i32, 0i32)) {
         Err(e) => Err(e),
         Ok(fd) =>
-            let at = malloc(128usize);
-            let len = put_addr(at, addr);
+            let at = malloc(20usize);
+            put_addr(at, addr);
             let done = match(timeout) {
-                None => if(connect(fd, at, len) < 0i32) { Err(refused()) } else { Ok(()) },
-                Some(d) => connect_within(fd, at, len, d)
+                None => if(glo_abi_net_connect(fd, at) < 0i32) { Err(refused()) } else { Ok(()) },
+                Some(d) =>
+                    let ms = Duration::as_millis(d);
+                    let wait: i32 = if(ms > 2147483647u128) { 2147483647i32 } else { if(ms == 0u128) { 1i32 } else { to(ms) } };
+                    if(glo_abi_net_connect_timeout(fd, at, wait) < 0i32) { Err(refused()) } else { Ok(()) }
             };
             free(at);
-            match(done) { Ok(_) => Ok(fd), Err(e) => close(fd); Err(e) }
+            match(done) { Ok(_) => Ok(fd), Err(e) => discard(glo_abi_net_close(fd)); Err(e) }
     }
-}
-// Connecting without waiting (`O_NONBLOCK`), then waiting for the socket
-// to be writable (`poll`) so long at most, and asking how it went
-// (`SO_ERROR`).
-unsafe fn connect_within(fd: i32, at: usize, len: u32, d: Duration) -> Result<(), IoError> {
-    let flags = fcntl(fd, 3i32, 0);
-    fcntl(fd, 4i32, int_or(int(flags), 2048));
-    let r = connect(fd, at, len);
-    let outcome = if(r == 0i32) { Ok(()) } else {
-        let e = refused();
-        if(e.code != 115) { Err(e) } else {
-            let ms = Duration::as_millis(d);
-            let wait: i32 = if(ms > 2147483647u128) { 2147483647i32 } else { if(ms == 0u128) { 1i32 } else { to(ms) } };
-            let pfd = malloc(8usize);
-            ptr_write(pfd, 32, int(fd));
-            ptr_write(pfd + 4usize, 32, 4);
-            let n = poll(pfd, 1u64, wait);
-            let polled = if(n < 0i32) { Err(refused()) } else { if(n == 0i32) { Err(IoError { code: 110 }) } else { Ok(()) } };
-            free(pfd);
-            match(polled) {
-                Err(e) => Err(e),
-                Ok(_) =>
-                    let v = malloc(4usize);
-                    let lenp = malloc(8usize);
-                    ptr_write(v, 32, 0);
-                    ptr_write(lenp, 32, 4);
-                    let asked = getsockopt(fd, 1i32, 4i32, v, lenp);
-                    let got = if(asked < 0i32) { Err(refused()) } else {
-                        let code = ptr_read<i64>(v, 32);
-                        if(code == 0) { Ok(()) } else { Err(IoError { code: code }) }
-                    };
-                    free(v);
-                    free(lenp);
-                    got
-            }
-        }
-    };
-    fcntl(fd, 4i32, int(flags));
-    outcome
 }
 
 unsafe fn accept_on(fd: i32) -> Result<(i32, SocketAddr), IoError> {
-    let at = malloc(128usize);
-    let lenp = malloc(8usize);
-    let got = accept_into(fd, at, lenp);
+    let at = malloc(20usize);
+    let c = glo_abi_net_accept(fd, at, 0i32);
+    let got = if(c < 0i32) { Err(refused()) } else { Ok((c, addr_at(at))) };
     free(at);
-    free(lenp);
     got
 }
-unsafe fn accept_into(fd: i32, at: usize, lenp: usize) -> Result<(i32, SocketAddr), IoError> {
-    ptr_write(lenp, 32, 128);
-    let c = accept4(fd, at, lenp, 524288i32);
-    if(interrupted(int(c))) { tail accept_into(fd, at, lenp) } else {
-        if(c < 0i32) { Err(refused()) } else { Ok((c, addr_at(at))) }
-    }
-}
 
-// (`MSG_PEEK` 2.)
 unsafe fn receive_on(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> {
     let room = if(most < 1) { 1 } else { most };
     let buf = malloc(room);
-    let got = receive_into(fd, buf, most, if(peek) { 2i32 } else { 0i32 });
+    let k = int(glo_abi_net_recv(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 0i32));
+    let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok(out) };
     free(buf);
     got
 }
-unsafe fn receive_into(fd: i32, buf: usize, most: usize, flags: i32) -> Result<Vec<u8>, IoError> {
-    let k = int(recv(fd, buf, most, flags));
-    if(interrupted(k)) { tail receive_into(fd, buf, most, flags) } else {
-        if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok(out) }
-    }
-}
+
 unsafe fn receive_from_on(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError> {
     let room = if(most < 1) { 1 } else { most };
     let buf = malloc(room);
-    let at = malloc(128usize);
-    let lenp = malloc(8usize);
-    let got = receive_from_into(fd, buf, most, if(peek) { 2i32 } else { 0i32 }, at, lenp);
+    let at = malloc(20usize);
+    let k = int(glo_abi_net_recv_from(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 0i32, at));
+    let got = if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok((out, addr_at(at))) };
     free(buf);
     free(at);
-    free(lenp);
     got
 }
-unsafe fn receive_from_into(fd: i32, buf: usize, most: usize, flags: i32, at: usize, lenp: usize) -> Result<(Vec<u8>, SocketAddr), IoError> {
-    ptr_write(lenp, 32, 128);
-    let k = int(recvfrom(fd, buf, most, flags, at, lenp));
-    if(interrupted(k)) { tail receive_from_into(fd, buf, most, flags, at, lenp) } else {
-        if(k < 0) { Err(refused()) } else { let mut out = Vec::new(); vec_append_raw(&mut out, buf, k as usize); Ok((out, addr_at(at))) }
-    }
-}
-// (`MSG_NOSIGNAL`, 16384: a connection the other end has closed is an
-// error, `BrokenPipe`, not a signal that ends the program.)
+
 unsafe fn send_on(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> {
     let n = Vec::len(&bytes);
     let at = ptr_mut_address(Vec::as_mut_ptr(&bytes));
-    send_from(fd, at, n)
+    let k = int(glo_abi_net_send(fd, at, n, 0i32));
+    if(k < 0) { Err(refused()) } else { Ok(k as usize) }
 }
-unsafe fn send_from(fd: i32, at: usize, n: usize) -> Result<usize, IoError> {
-    let k = int(send(fd, at, n, 16384i32));
-    if(interrupted(k)) { tail send_from(fd, at, n) } else { if(k < 0) { Err(refused()) } else { Ok(k as usize) } }
-}
+
 unsafe fn send_to_on(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoError> {
     let n = Vec::len(&bytes);
     let from = ptr_mut_address(Vec::as_mut_ptr(&bytes));
-    let at = malloc(128usize);
-    let len = put_addr(at, addr);
-    let k = int(sendto(fd, from, n, 16384i32, at, len));
+    let at = malloc(20usize);
+    put_addr(at, addr);
+    let k = int(glo_abi_net_send_to(fd, from, n, 0i32, at));
     let got = if(k < 0) { Err(refused()) } else { Ok(k as usize) };
     free(at);
     got
 }
+
 unsafe fn connect_datagram_on(fd: i32, addr: SocketAddr) -> Result<(), IoError> {
-    let at = malloc(128usize);
-    let len = put_addr(at, addr);
-    let r = connect(fd, at, len);
+    let at = malloc(20usize);
+    put_addr(at, addr);
+    let r = glo_abi_net_connect(fd, at);
     let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
     free(at);
     got
 }
+
 unsafe fn shutdown_on(fd: i32, how: Shutdown) -> Result<(), IoError> {
-    let r = shutdown(fd, match(how) { Shutdown::Read => 0i32, Shutdown::Write => 1i32, Shutdown::Both => 2i32 });
+    let r = glo_abi_net_shutdown(fd, match(how) { Shutdown::Read => 0i32, Shutdown::Write => 1i32, Shutdown::Both => 2i32 });
     if(r < 0i32) { Err(refused()) } else { Ok(()) }
 }
+
 unsafe fn address_of(fd: i32, peer: Bool) -> Result<SocketAddr, IoError> {
-    let at = malloc(128usize);
-    let lenp = malloc(8usize);
-    ptr_write(lenp, 32, 128);
-    let r = if(peer) { getpeername(fd, at, lenp) } else { getsockname(fd, at, lenp) };
+    let at = malloc(20usize);
+    let r = glo_abi_net_addr(fd, if(peer) { 1i32 } else { 0i32 }, at);
     let got = if(r < 0i32) { Err(refused()) } else { Ok(addr_at(at)) };
     free(at);
-    free(lenp);
     got
 }
-// (`getaddrinfo`, asked for stream sockets so that each address comes
-// once. Its failures are its own negative numbers; `EAI_SYSTEM`, -11, is
-// the system's, `errno`.)
+
 unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> {
     let node = c_string(host);
-    let hints = malloc(48usize);
-    memset(hints, 0i32, 48usize);
-    ptr_write(hints + 8usize, 32, 1);
-    let res = malloc(8usize);
-    ptr_write(res, 64, 0);
-    let rc = int(getaddrinfo(node, 0usize, hints, res));
-    let failed = if(rc == 0 - 11) { refused() } else { IoError { code: rc } };
+    let out_p = malloc(8usize);
+    let count_p = malloc(8usize);
+    ptr_write(out_p, 64, 0);
+    ptr_write(count_p, 64, 0);
+    let rc = int(glo_abi_net_resolve(node, port, out_p, count_p));
     free(node);
-    free(hints);
-    let head = ptr_read<usize>(res, -64);
-    free(res);
-    if(rc != 0) { Err(failed) } else {
+    let buf = ptr_read<usize>(out_p, -64);
+    let count = ptr_read<usize>(count_p, -64);
+    free(out_p);
+    free(count_p);
+    if(rc != 0) {
+        when(buf != 0usize) { free(buf) };
+        Err(IoError { code: rc })
+    } else {
         let mut out = Vec::new();
-        let mut at = head;
-        while({ at != 0usize }) {
-            let mut addr = addr_at(ptr_read<usize>(at + 24usize, -64));
-            addr.port = port;
-            Vec::push(&mut out, addr);
-            at = ptr_read<usize>(at + 40usize, -64)
+        for_n(count) { i =>
+            Vec::push(&mut out, addr_at(buf + i * 20usize))
         };
-        freeaddrinfo(head);
+        when(buf != 0usize) { free(buf) };
         if(Vec::len(&out) == 0) { Err(IoError { code: 22 }) } else { Ok(out) }
     }
 }
@@ -936,38 +832,18 @@ pub effect NetWait {
     [1, 1] net_wait_fd(fd: i32, events: u32) -> u32
 }
 
-// (`SOCK_CLOEXEC` 524288 | `SOCK_NONBLOCK` 2048 = 526336.)
-unsafe fn open_socket_nb(addr: SocketAddr, kind: i32) -> Result<i32, IoError> {
-    let fd = socket(domain_of(addr), kind + 526336i32, 0i32);
-    if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
-}
-
 unsafe fn bound_nb(addr: SocketAddr, kind: i32, backlog: Option<i32>) -> Result<i32, IoError> {
-    match(open_socket_nb(addr, kind)) {
-        Err(e) => Err(e),
-        Ok(fd) =>
-            let at = malloc(128usize);
-            let len = put_addr(at, addr);
-            if(backlog.is_some()) { discard(set_int(fd, 1i32, 2i32, 1)) } else { () };
-            let r = bind(fd, at, len);
-            let done = if(r < 0i32) { Err(refused()) } else { Ok(()) };
-            free(at);
-            let listened = match(done) {
-                Ok(_) => match(backlog) { Some(n) => if(listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) }, None => Ok(()) },
-                Err(e) => Err(e)
-            };
-            match(listened) { Ok(_) => Ok(fd), Err(e) => close(fd); Err(e) }
-    }
+    bound_mode(addr, kind, backlog, 1i32)
 }
 
 fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoError> / {NetWait} {
-    match(unsafe { open_socket_nb(addr, 1i32) }) {
+    match(unsafe { open_socket(addr, 1i32, 1i32) }) {
         Err(e) => Err(e),
         Ok(fd) =>
             let init_res: Result<Bool, IoError> = unsafe {
-                let at = malloc(128usize);
-                let len = put_addr(at, addr);
-                let r = connect(fd, at, len);
+                let at = malloc(20usize);
+                put_addr(at, addr);
+                let r = glo_abi_net_connect(fd, at);
                 let out = if(r == 0i32) { Ok(false) } else {
                     let e = refused();
                     if(e.code == 115) { Ok(true) } else { Err(e) }
@@ -976,27 +852,17 @@ fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoErr
                 out
             };
             match(init_res) {
-                Err(e) => unsafe { discard(close(fd)) }; Err(e),
+                Err(e) => unsafe { discard(glo_abi_net_close(fd)) }; Err(e),
                 Ok(in_progress) =>
                     if(not(in_progress)) { Ok(fd) } else {
                         let _ = net_wait_fd(fd, 4u32);
                         let check: Result<(), IoError> = unsafe {
-                            let v = malloc(4usize);
-                            let lenp = malloc(8usize);
-                            ptr_write(v, 32, 0);
-                            ptr_write(lenp, 32, 4);
-                            let asked = getsockopt(fd, 1i32, 4i32, v, lenp);
-                            let got = if(asked < 0i32) { Err(refused()) } else {
-                                let code = ptr_read<i64>(v, 32);
-                                if(code == 0) { Ok(()) } else { Err(IoError { code: code }) }
-                            };
-                            free(v);
-                            free(lenp);
-                            got
+                            let code = int(glo_abi_net_so_error(fd));
+                            if(code < 0) { Err(refused()) } else { if(code == 0) { Ok(()) } else { Err(IoError { code: code }) } }
                         };
                         match(check) {
                             Ok(_) => Ok(fd),
-                            Err(e) => unsafe { discard(close(fd)) }; Err(e)
+                            Err(e) => unsafe { discard(glo_abi_net_close(fd)) }; Err(e)
                         }
                     }
             }
@@ -1008,16 +874,13 @@ fn accept_nb(fd: i32) -> Result<(i32, SocketAddr), IoError> / {NetWait} {
     let mut out: Result<(i32, SocketAddr), IoError> = Err(IoError { code: 11 });
     while({ not(done) }) {
         let step: Result<Option<(i32, SocketAddr)>, IoError> = unsafe {
-            let at = malloc(128usize);
-            let lenp = malloc(8usize);
-            ptr_write(lenp, 32, 128);
-            let c = accept4(fd, at, lenp, 526336i32);
+            let at = malloc(20usize);
+            let c = glo_abi_net_accept(fd, at, 1i32);
             let got = if(c >= 0i32) { Ok(Some((c, addr_at(at)))) } else {
                 let e = refused();
                 if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
             };
             free(at);
-            free(lenp);
             got
         };
         match(step) {
@@ -1030,15 +893,13 @@ fn accept_nb(fd: i32) -> Result<(i32, SocketAddr), IoError> / {NetWait} {
 }
 
 fn receive_nb(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> / {NetWait} {
-    // (`MSG_PEEK` 2, `MSG_DONTWAIT` 64.)
-    let flags = (if(peek) { 2i32 } else { 0i32 }) + 64i32;
     let mut done = false;
     let mut out: Result<Vec<u8>, IoError> = Err(IoError { code: 11 });
     while({ not(done) }) {
         let step: Result<Option<Vec<u8>>, IoError> = unsafe {
             let room = if(most < 1) { 1 } else { most };
             let buf = malloc(room);
-            let k = int(recv(fd, buf, most, flags));
+            let k = int(glo_abi_net_recv(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 1i32));
             let got = if(k >= 0) {
                 let mut v = Vec::new();
                 vec_append_raw(&mut v, buf, k as usize);
@@ -1060,14 +921,13 @@ fn receive_nb(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> / {N
 }
 
 fn send_nb(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> / {NetWait} {
-    // (`MSG_NOSIGNAL` 16384 | `MSG_DONTWAIT` 64 = 16448.)
     let mut done = false;
     let mut out: Result<usize, IoError> = Err(IoError { code: 11 });
     while({ not(done) }) {
         let step: Result<Option<usize>, IoError> = unsafe {
             let n = Vec::len(&bytes);
             let at = ptr_mut_address(Vec::as_mut_ptr(&bytes));
-            let k = int(send(fd, at, n, 16448i32));
+            let k = int(glo_abi_net_send(fd, at, n, 1i32));
             if(k >= 0) { Ok(Some(k as usize)) } else {
                 let e = refused();
                 if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
@@ -1083,17 +943,14 @@ fn send_nb(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> / {NetWait} {
 }
 
 fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError> / {NetWait} {
-    let flags = (if(peek) { 2i32 } else { 0i32 }) + 64i32;
     let mut done = false;
     let mut out: Result<(Vec<u8>, SocketAddr), IoError> = Err(IoError { code: 11 });
     while({ not(done) }) {
         let step: Result<Option<(Vec<u8>, SocketAddr)>, IoError> = unsafe {
             let room = if(most < 1) { 1 } else { most };
             let buf = malloc(room);
-            let at = malloc(128usize);
-            let lenp = malloc(8usize);
-            ptr_write(lenp, 32, 128);
-            let k = int(recvfrom(fd, buf, most, flags, at, lenp));
+            let at = malloc(20usize);
+            let k = int(glo_abi_net_recv_from(fd, buf, most, if(peek) { 1i32 } else { 0i32 }, 1i32, at));
             let got = if(k >= 0) {
                 let mut v = Vec::new();
                 vec_append_raw(&mut v, buf, k as usize);
@@ -1104,7 +961,6 @@ fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketA
             };
             free(buf);
             free(at);
-            free(lenp);
             got
         };
         match(step) {
@@ -1123,9 +979,9 @@ fn send_to_nb(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoErro
         let step: Result<Option<usize>, IoError> = unsafe {
             let n = Vec::len(&bytes);
             let from = ptr_mut_address(Vec::as_mut_ptr(&bytes));
-            let at = malloc(128usize);
-            let len = put_addr(at, addr);
-            let k = int(sendto(fd, from, n, 16448i32, at, len));
+            let at = malloc(20usize);
+            put_addr(at, addr);
+            let k = int(glo_abi_net_send_to(fd, from, n, 1i32, at));
             let got = if(k >= 0) { Ok(Some(k as usize)) } else {
                 let e = refused();
                 if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
