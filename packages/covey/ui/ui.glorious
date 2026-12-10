@@ -398,6 +398,47 @@ pub struct ModalState {
 }
 impl Use<[0, *]> for ModalState {}
 
+pub struct DropdownTheme {
+    pub trigger_bg: Color,
+    pub trigger_border: Color,
+    pub popup_bg: Color,
+    pub popup_border: Color,
+    pub item_bg: Color,
+    pub item_hover: Color,
+    pub item_selected: Color,
+    pub text_color: Color,
+    pub chevron_color: Color,
+    pub radius: f32
+}
+impl Use<[0, *]> for DropdownTheme {}
+impl DropdownTheme {
+    pub fn default_theme() -> DropdownTheme {
+        DropdownTheme {
+            trigger_bg: Color::rgb(245u8, 246u8, 250u8),
+            trigger_border: Color::rgb(170u8, 175u8, 190u8),
+            popup_bg: Color::rgb(252u8, 252u8, 255u8),
+            popup_border: Color::rgb(160u8, 166u8, 182u8),
+            item_bg: Color::rgb(252u8, 252u8, 255u8),
+            item_hover: Color::rgb(225u8, 232u8, 248u8),
+            item_selected: Color::rgb(210u8, 222u8, 248u8),
+            text_color: Color::rgb(25u8, 25u8, 32u8),
+            chevron_color: Color::rgb(90u8, 96u8, 112u8),
+            radius: 6.0f32
+        }
+    }
+}
+
+pub struct DropdownState {
+    pub trigger: Entity,
+    pub label: Entity,
+    pub popup: Entity,
+    pub items: Vec<Entity>,
+    pub options: Vec<String>,
+    pub selected: usize,
+    pub open: Bool,
+    pub change_count: u32
+}
+
 // ---------------------------------------------------------------- Clock & Transitions
 
 pub struct UiClock {
@@ -713,6 +754,7 @@ pub struct UiWorld {
     pub tabs: Column<TabsState>,
     pub tooltips: Column<TooltipState>,
     pub modals: Column<ModalState>,
+    pub dropdowns: Column<DropdownState>,
     pub transitions: Column<Transition>,
 
     // Per-entity event mailboxes + behavior listen masks (indexed by entity.index)
@@ -768,6 +810,7 @@ impl UiWorld {
             tabs: Column::new(),
             tooltips: Column::new(),
             modals: Column::new(),
+            dropdowns: Column::new(),
             transitions: Column::new(),
             mailboxes: Vec::new(),
             listen_masks: Vec::new(),
@@ -1460,9 +1503,9 @@ fn step_behaviors_parts(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>)
             let visible = UiWorld::is_alive(world, owner) and { not(UiWorld::is_hidden(world, owner)) };
             if(visible and { not(started) or { woken } }) {
                 if(not(started)) {
-                    let start_opt = replace(&mut Vec::index_mut(behaviors, bi).start_fn, None);
                     Vec::index_mut(behaviors, bi).started = true;
                     Vec::index_mut(behaviors, bi).woken = false;
+                    let start_opt = replace(&mut Vec::index_mut(behaviors, bi).start_fn, None);
                     match(start_opt) {
                         Some(start_fn) =>
                             world.output.behavior_polls = world.output.behavior_polls + 1u64;
@@ -2618,4 +2661,190 @@ pub fn spawn_modal(app: &mut UiApp, title: &str) -> (Entity, Entity) {
     UiWorld::close_subtree(&mut app.world, backdrop);
     UiApp::attach_behavior(app, backdrop, modal_behavior);
     (backdrop, dialog)
+}
+
+// 9. DROPDOWN (Select): Click trigger to open floating menu, click option to select & close, Escape to dismiss!
+pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+    let mask = int_or(EV_CLICK, EV_KEY);
+    while({ true }) {
+        let ev = on_any(&mut cx, mask);
+        match(ev) {
+            UiEvent::Click { source, .. } =>
+                with(&mut cx, fn(w: &mut UiWorld) {
+                    let tk = UiWorld::next_tick(w);
+                    let mut toggle_open = false;
+                    let mut picked: Option<usize> = None;
+                    let mut popup_e = Entity::none();
+                    let mut label_e = Entity::none();
+                    let mut next_label = String::new();
+                    let mut want_open = false;
+                    match(Column::get_mut(&mut w.dropdowns, me, tk)) {
+                        Some(dd) =>
+                            popup_e = dd.popup;
+                            label_e = dd.label;
+                            if(is_ancestor_or_same(w, dd.trigger, source)) {
+                                dd.open = not(dd.open);
+                                toggle_open = true;
+                                want_open = dd.open
+                            } else {
+                                let n = Vec::len(&dd.items);
+                                let mut i = 0usize;
+                                while({ i < n }) {
+                                    let it = *Vec::index(&dd.items, i);
+                                    if(is_ancestor_or_same(w, it, source)) {
+                                        picked = Some(i);
+                                        dd.selected = i;
+                                        dd.open = false;
+                                        dd.change_count = dd.change_count + 1u32;
+                                        if(i < Vec::len(&dd.options)) {
+                                            next_label = String::from(String::as_str(Vec::index(&dd.options, i)))
+                                        } else { () };
+                                        i = n
+                                    } else {
+                                        i = i + 1usize
+                                    }
+                                }
+                            },
+                        None => ()
+                    };
+                    if(toggle_open and { not(Entity::is_none(popup_e)) }) {
+                        if(want_open) { UiWorld::open_subtree(w, popup_e) } else { UiWorld::close_subtree(w, popup_e) }
+                    } else { () };
+                    match(picked) {
+                        Some(_) =>
+                            if(not(Entity::is_none(label_e))) {
+                                UiWorld::set_text_content(w, label_e, String::as_str(&next_label))
+                            } else { () };
+                            if(not(Entity::is_none(popup_e))) {
+                                UiWorld::close_subtree(w, popup_e)
+                            } else { () },
+                        None => ()
+                    }
+                }),
+            UiEvent::Key { key, .. } =>
+                if(key == KeyCode::Escape) {
+                    with(&mut cx, fn(w: &mut UiWorld) {
+                        let tk = UiWorld::next_tick(w);
+                        let popup_e = match(Column::get_mut(&mut w.dropdowns, me, tk)) {
+                            Some(dd) => dd.open = false; dd.popup,
+                            None => Entity::none()
+                        };
+                        if(not(Entity::is_none(popup_e))) { UiWorld::close_subtree(w, popup_e) } else { () }
+                    })
+                } else { () },
+            _ => ()
+        }
+    };
+    cx
+}
+
+pub fn spawn_dropdown_themed(
+    app: &mut UiApp,
+    parent: Entity,
+    width: SizingAxis,
+    options: &Vec<String>,
+    selected: usize,
+    theme: DropdownTheme
+) -> Entity {
+    let root = UiWorld::spawn_node(&mut app.world, parent,
+        UiStyle::with_width(UiStyle::column(), width));
+
+    // Trigger row
+    let trig_st = UiStyle::with_align(
+        UiStyle::with_padding(
+            UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()), SizingAxis::fixed(35.0f32)),
+            Padding::xy(10.0f32, 6.0f32)
+        ),
+        AlignX::Left, AlignY::Center
+    );
+    let trigger = UiWorld::spawn_node(&mut app.world, root, trig_st);
+    UiWorld::set_bg(&mut app.world, trigger, UiBg::rounded(theme.trigger_bg, theme.radius));
+    UiWorld::set_border(&mut app.world, trigger, UiBorder::all(theme.trigger_border, 1u16, theme.radius));
+    UiWorld::set_interactive(&mut app.world, trigger, UiInteractive::clickable());
+
+    let sel_idx = if(selected < Vec::len(options)) { selected } else { 0usize };
+    let sel_text = if(Vec::len(options) > 0usize) { String::as_str(Vec::index(options, sel_idx)) } else { "" };
+    let label = UiWorld::spawn_text(&mut app.world, trigger, sel_text, 13.0f32, theme.text_color);
+    discard(UiWorld::spawn_node(&mut app.world, trigger, UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto())));
+    discard(UiWorld::spawn_text(&mut app.world, trigger, "v", 11.0f32, theme.chevron_color));
+
+    // Floating popup menu attached below trigger
+    let pop_st = UiStyle::with_gap(
+        UiStyle::with_padding(
+            UiStyle::with_width(UiStyle::column(), SizingAxis::fit(160.0f32, 360.0f32)),
+            Padding::all(4.0f32)
+        ),
+        2.0f32
+    );
+    let popup = UiWorld::spawn_node(&mut app.world, root, pop_st);
+    UiWorld::set_bg(&mut app.world, popup, UiBg::rounded(theme.popup_bg, theme.radius));
+    UiWorld::set_border(&mut app.world, popup, UiBorder::all(theme.popup_border, 1u16, theme.radius));
+    let mut fl = UiFloating::on_parent(120i32);
+    fl.elem_anchor = AttachPoint::LeftTop;
+    fl.parent_anchor = AttachPoint::LeftBottom;
+    fl.offset_y = 4.0f32;
+    fl.pointer_capture = PointerCapture::Capture;
+    UiWorld::set_floating(&mut app.world, popup, fl);
+
+    let mut items: Vec<Entity> = Vec::with_capacity(Vec::len(options));
+    let mut opts_copy: Vec<String> = Vec::with_capacity(Vec::len(options));
+    let mut i = 0usize;
+    while({ i < Vec::len(options) }) {
+        let opt_s = String::as_str(Vec::index(options, i));
+        Vec::push(&mut opts_copy, String::from(opt_s));
+        let ist = UiStyle::with_align(
+            UiStyle::with_padding(
+                UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto()), SizingAxis::fixed(30.0f32)),
+                Padding::xy(10.0f32, 4.0f32)
+            ),
+            AlignX::Left, AlignY::Center
+        );
+        let item = UiWorld::spawn_node(&mut app.world, popup, ist);
+        let ibg = if(i == sel_idx) { theme.item_selected } else { theme.item_bg };
+        UiWorld::set_bg(&mut app.world, item, UiBg::rounded(ibg, 5.0f32));
+        UiWorld::set_interactive(&mut app.world, item, UiInteractive::clickable());
+        discard(UiWorld::spawn_text(&mut app.world, item, opt_s, 13.0f32, theme.text_color));
+        Vec::push(&mut items, item);
+        i = i + 1usize
+    };
+
+    UiWorld::close_subtree(&mut app.world, popup);
+    let tk = UiWorld::next_tick(&mut app.world);
+    Column::insert(&mut app.world.dropdowns, root, DropdownState {
+        trigger: trigger,
+        label: label,
+        popup: popup,
+        items: items,
+        options: opts_copy,
+        selected: sel_idx,
+        open: false,
+        change_count: 0u32
+    }, tk);
+    UiApp::attach_behavior(app, root, dropdown_behavior);
+    root
+}
+
+pub fn spawn_dropdown(app: &mut UiApp, parent: Entity, width: SizingAxis, options: &Vec<String>, selected: usize) -> Entity {
+    spawn_dropdown_themed(app, parent, width, options, selected, DropdownTheme::default_theme())
+}
+
+pub fn dropdown_selected(app: &UiApp, dd: Entity) -> usize {
+    match(Column::get(&app.world.dropdowns, dd)) {
+        Some(s) => s.selected,
+        None => 0usize
+    }
+}
+
+pub fn dropdown_is_open(app: &UiApp, dd: Entity) -> Bool {
+    match(Column::get(&app.world.dropdowns, dd)) {
+        Some(s) => s.open,
+        None => false
+    }
+}
+
+pub fn dropdown_change_count(app: &UiApp, dd: Entity) -> u32 {
+    match(Column::get(&app.world.dropdowns, dd)) {
+        Some(s) => s.change_count,
+        None => 0u32
+    }
 }
