@@ -1,0 +1,250 @@
+// WebAssembly (`wasm32`) & WASI (`wasi_snapshot_preview1`) Standard Library (`std::wasm`).
+//
+// Provides safe, zero-overhead primitives for:
+//   - Linear memory inspection & dynamic growth (`wasm_memory_pages`, `wasm_memory_grow`)
+//   - WASI stdout/stderr & formatted printing (`wasm_print`, `wasm_println`, `wasm_eprintln`,
+//     `wasm_print_i64`, `wasm_print_u64`, `wasm_print_f64`)
+//   - WASI process exit, clocks, CSPRNG, and CLI arguments (`wasm_exit`, `wasm_abort`,
+//     `wasm_monotonic_ns`, `wasm_realtime_ns`, `wasm_random_u64`, `wasm_args`)
+//   - Hardware WebAssembly IEEE-754 float instructions (`f64`/`f32` `abs`, `min`, `max`,
+//     `floor`, `ceil`, `trunc`, `nearest`, `sqrt`)
+//   - Browser / Node.js linear-memory string & byte marshaling helpers for `#[export_name = "..."]`
+//
+// Browser / Node.js export convention:
+//   #[export_name = "my_fn"]
+//   pub extern "C" fn my_fn(x: i64, y: i64) -> i64 { x + y }
+//
+// Compile with:
+//   glorious2 wasm --lib my_lib.glorious -o my_lib.wasm   # zero-WASI JS/browser library
+//   glorious2 wasm my_cli.glorious -o my_cli.wasm         # WASI `_start` executable
+
+use std::vec::{Vec};
+
+pub const WASM_PAGE_SIZE: usize = 65536;
+pub const FD_STDIN: i32 = 0i32;
+pub const FD_STDOUT: i32 = 1i32;
+pub const FD_STDERR: i32 = 2i32;
+pub const CLOCK_REALTIME: i32 = 0i32;
+pub const CLOCK_MONOTONIC: i32 = 1i32;
+
+mod raw {
+    pub extern "C" {
+        fn wasm_memory_size() -> i32;
+        fn wasm_memory_grow(delta: i32) -> i32;
+        fn wasm_trap();
+        fn wasm_exit(code: i32);
+        fn write(fd: i32, buf: usize, n: usize) -> isize;
+        fn read(fd: i32, buf: usize, n: usize) -> isize;
+        fn wasm_print_i64(x: i64);
+        fn wasm_print_u64(x: u64);
+        fn wasm_clock_time_ns(clock_id: i32) -> i64;
+        fn wasm_random_bytes(buf: usize, n: usize) -> i32;
+        fn wasm_args_count() -> i32;
+        fn wasm_args_buf_size() -> i32;
+        fn wasm_args_get(argv: usize, argv_buf: usize) -> i32;
+
+        fn wasm_f64_abs(x: f64) -> f64;
+        fn wasm_f64_min(a: f64, b: f64) -> f64;
+        fn wasm_f64_max(a: f64, b: f64) -> f64;
+        fn wasm_f64_floor(x: f64) -> f64;
+        fn wasm_f64_ceil(x: f64) -> f64;
+        fn wasm_f64_trunc(x: f64) -> f64;
+        fn wasm_f64_nearest(x: f64) -> f64;
+        fn wasm_f64_sqrt(x: f64) -> f64;
+
+        fn wasm_f32_abs(x: f32) -> f32;
+        fn wasm_f32_min(a: f32, b: f32) -> f32;
+        fn wasm_f32_max(a: f32, b: f32) -> f32;
+        fn wasm_f32_floor(x: f32) -> f32;
+        fn wasm_f32_ceil(x: f32) -> f32;
+        fn wasm_f32_trunc(x: f32) -> f32;
+        fn wasm_f32_nearest(x: f32) -> f32;
+        fn wasm_f32_sqrt(x: f32) -> f32;
+    }
+}
+
+// ---------------------------------------------------------------- Linear Memory & Traps
+
+// Current WebAssembly linear memory size in 64 KiB pages (`memory.size 0`).
+pub fn wasm_memory_pages() -> i32 {
+    unsafe { raw::wasm_memory_size() }
+}
+
+// Current WebAssembly linear memory size in bytes.
+pub fn wasm_memory_bytes() -> usize {
+    (wasm_memory_pages() as usize) * WASM_PAGE_SIZE
+}
+
+// Grow WebAssembly linear memory by `delta` 64 KiB pages (`memory.grow 0`).
+// Returns previous page count, or `-1` on failure.
+pub fn wasm_memory_grow(delta: i32) -> i32 {
+    unsafe { raw::wasm_memory_grow(delta) }
+}
+
+// Unconditionally trap via WebAssembly `unreachable`.
+pub fn wasm_abort() -> ! {
+    unsafe { raw::wasm_trap() };
+    loop { () }
+}
+
+// Terminate WASI process with exit code `code` via `wasi_snapshot_preview1::proc_exit`.
+pub fn wasm_exit(code: i32) -> ! {
+    unsafe { raw::wasm_exit(code) };
+    loop { () }
+}
+
+// ---------------------------------------------------------------- WASI Console & Printing
+
+pub fn wasm_write_fd(fd: i32, bytes: &[u8]) -> isize {
+    let n = bytes.len();
+    if(n == 0) { 0isize }
+    else { unsafe { raw::write(fd, ptr_address(bytes.as_ptr()), n) } }
+}
+
+pub fn wasm_print(s: &str) {
+    let _ = wasm_write_fd(FD_STDOUT, s.as_bytes());
+    ()
+}
+
+pub fn wasm_println(s: &str) {
+    let mut line = String::with_capacity(s.len() + 1);
+    line.push_str(s);
+    line.push('\n');
+    let _ = wasm_write_fd(FD_STDOUT, line.as_str().as_bytes());
+    ()
+}
+
+pub fn wasm_eprintln(s: &str) {
+    let mut line = String::with_capacity(s.len() + 1);
+    line.push_str(s);
+    line.push('\n');
+    let _ = wasm_write_fd(FD_STDERR, line.as_str().as_bytes());
+    ()
+}
+
+pub fn wasm_print_i64(x: i64) {
+    unsafe { raw::wasm_print_i64(x) }
+}
+
+pub fn wasm_print_u64(x: u64) {
+    unsafe { raw::wasm_print_u64(x) }
+}
+
+pub fn wasm_print_f64(x: f64) {
+    let s = format(&x);
+    wasm_println(s.as_str())
+}
+
+// ---------------------------------------------------------------- WASI Clocks, Random & CLI Args
+
+pub fn wasm_clock_time_ns(clock_id: i32) -> i64 {
+    unsafe { raw::wasm_clock_time_ns(clock_id) }
+}
+
+pub fn wasm_monotonic_ns() -> i64 {
+    wasm_clock_time_ns(CLOCK_MONOTONIC)
+}
+
+pub fn wasm_realtime_ns() -> i64 {
+    wasm_clock_time_ns(CLOCK_REALTIME)
+}
+
+pub fn wasm_random_fill(buf: &mut Vec<u8>) -> i32 {
+    let n = Vec::len(buf);
+    if(n == 0) { 0i32 }
+    else { unsafe { raw::wasm_random_bytes(ptr_mut_address(Vec::as_mut_ptr(buf)), n) } }
+}
+
+pub fn wasm_random_u64() -> u64 {
+    let mut bytes = Vec::filled(8, 0u8);
+    let _ = wasm_random_fill(&mut bytes);
+    let mut acc = 0u64;
+    for_n(8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
+    acc
+}
+
+pub fn wasm_args() -> Vec<String> {
+    let argc = unsafe { raw::wasm_args_count() };
+    let buf_sz = unsafe { raw::wasm_args_buf_size() };
+    let mut out: Vec<String> = Vec::new();
+    when(argc > 0i32 and { buf_sz > 0i32 }) {
+        let ac = argc as usize;
+        let bsz = buf_sz as usize;
+        let argv_p = unsafe { mem_alloc(ac * 4 + 4, 8) };
+        let buf_p = unsafe { mem_alloc(bsz + 4, 8) };
+        let rc = unsafe { raw::wasm_args_get(argv_p, buf_p) };
+        when(rc == 0i32) {
+            for_n(ac) { i =>
+                let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
+                let mut bs: Vec<u8> = Vec::new();
+                let mut k = 0usize;
+                let mut more = true;
+                while({ more }) {
+                    let b = unsafe { ptr_read<u8>(sp + k, -8) };
+                    if(b == 0u8) { more = false } else { Vec::push(&mut bs, b); k = k + 1 }
+                };
+                match(String::from_utf8(bs)) {
+                    Ok(s) => Vec::push(&mut out, s),
+                    Err(_) => Vec::push(&mut out, String::new())
+                }
+            }
+        };
+        unsafe { mem_free(argv_p); mem_free(buf_p) }
+    };
+    out
+}
+
+// ---------------------------------------------------------------- Hardware WASM Float Math Intrinsics
+
+pub fn f64_abs(x: f64) -> f64 { unsafe { raw::wasm_f64_abs(x) } }
+pub fn f64_min(a: f64, b: f64) -> f64 { unsafe { raw::wasm_f64_min(a, b) } }
+pub fn f64_max(a: f64, b: f64) -> f64 { unsafe { raw::wasm_f64_max(a, b) } }
+pub fn f64_floor(x: f64) -> f64 { unsafe { raw::wasm_f64_floor(x) } }
+pub fn f64_ceil(x: f64) -> f64 { unsafe { raw::wasm_f64_ceil(x) } }
+pub fn f64_trunc(x: f64) -> f64 { unsafe { raw::wasm_f64_trunc(x) } }
+pub fn f64_nearest(x: f64) -> f64 { unsafe { raw::wasm_f64_nearest(x) } }
+pub fn f64_sqrt(x: f64) -> f64 { unsafe { raw::wasm_f64_sqrt(x) } }
+
+pub fn f32_abs(x: f32) -> f32 { unsafe { raw::wasm_f32_abs(x) } }
+pub fn f32_min(a: f32, b: f32) -> f32 { unsafe { raw::wasm_f32_min(a, b) } }
+pub fn f32_max(a: f32, b: f32) -> f32 { unsafe { raw::wasm_f32_max(a, b) } }
+pub fn f32_floor(x: f32) -> f32 { unsafe { raw::wasm_f32_floor(x) } }
+pub fn f32_ceil(x: f32) -> f32 { unsafe { raw::wasm_f32_ceil(x) } }
+pub fn f32_trunc(x: f32) -> f32 { unsafe { raw::wasm_f32_trunc(x) } }
+pub fn f32_nearest(x: f32) -> f32 { unsafe { raw::wasm_f32_nearest(x) } }
+pub fn f32_sqrt(x: f32) -> f32 { unsafe { raw::wasm_f32_sqrt(x) } }
+
+// ---------------------------------------------------------------- Browser / Node.js Linear-Memory Interop
+
+pub fn wasm_alloc_bytes(n: usize) -> usize {
+    let sz = if(n == 0) { 1 } else { n };
+    unsafe { mem_alloc(sz, 16) }
+}
+
+pub fn wasm_free_bytes(ptr: usize) {
+    when(ptr != 0) { unsafe { mem_free(ptr) } }
+}
+
+pub unsafe fn wasm_read_bytes(ptr: usize, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    for_n(len) { i => Vec::push(&mut out, ptr_read<u8>(ptr + i, -8)) };
+    out
+}
+
+pub unsafe fn wasm_write_bytes(bytes: &[u8]) -> usize {
+    let n = bytes.len();
+    let ptr = wasm_alloc_bytes(n);
+    for_n(n) { i => ptr_write(ptr + i, 8, int(bytes[i])) };
+    ptr
+}
+
+pub unsafe fn wasm_read_str(ptr: usize, len: usize) -> String {
+    let bs = wasm_read_bytes(ptr, len);
+    match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() }
+}
+
+pub unsafe fn wasm_write_str(s: &str) -> (usize, usize) {
+    let bs = s.as_bytes();
+    let ptr = wasm_write_bytes(bs);
+    (ptr, bs.len())
+}

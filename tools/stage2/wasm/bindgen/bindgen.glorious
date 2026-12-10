@@ -1,0 +1,224 @@
+// WebAssembly JS/TS Bindings & Custom-Section ABI Metadata Generator (`stage2::wasm::bindgen`).
+//
+// Produces:
+//   1. `"glorious.bindgen"` WebAssembly custom section JSON metadata embedded in every `.wasm`
+//   2. Self-contained Node.js + Browser `.mjs` ES module loader with WASI polyfill & memory marshaling
+//   3. Typed `.d.ts` TypeScript declarations for all exported functions
+
+use std::vec::{Vec};
+use crate::stage2::core::{EXP_C};
+use crate::stage2::ssa::{STy, SFn, SProg};
+
+fn sty_abi_name(t: STy) -> &'static str {
+    match(t) {
+        STy::Void => "void", STy::I64 => "i64", STy::F32 => "f32", STy::F64 => "f64",
+        STy::Ptr => "ptr", _ => "i32"
+    }
+}
+
+fn sty_ts_name(t: STy) -> &'static str {
+    match(t) {
+        STy::Void => "void", STy::I64 => "bigint", _ => "number"
+    }
+}
+
+fn export_name_of(f: &SFn) -> String {
+    if(not(f.export_sym.is_empty())) { clone(&f.export_sym) } else { clone(&f.name) }
+}
+
+fn is_exported_fn(f: &SFn) -> Bool {
+    f.export_kind == EXP_C or { f.is_pub }
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    let bs = s.as_bytes();
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else { out.push(char_of(c as i64)) }
+    };
+    out.push('"')
+}
+
+pub fn encode_bindgen_metadata(sp: &SProg, has_wasi: Bool, has_alloc: Bool) -> Vec<u8> {
+    let mut j = String::with_capacity(512);
+    j.push_str("{\"abi\":\"glorious-wasm-v1\",\"wasi\":");
+    j.push_str(if(has_wasi) { "true" } else { "false" });
+    j.push_str(",\"alloc\":");
+    j.push_str(if(has_alloc) { "true" } else { "false" });
+    j.push_str(",\"exports\":[");
+    let mut first = true;
+    for_n(sp.fns.len()) { i =>
+        let f = &sp.fns[i];
+        when(is_exported_fn(f)) {
+            when(not(first)) { j.push(',') };
+            first = false;
+            let nm = export_name_of(f);
+            j.push_str("{\"name\":");
+            push_json_str(&mut j, nm.as_str());
+            j.push_str(",\"params\":[");
+            for_n(f.params.len()) { pi =>
+                when(pi > 0) { j.push(',') };
+                push_json_str(&mut j, sty_abi_name(f.val_tys[f.params[pi]]))
+            };
+            j.push_str("],\"ret\":");
+            push_json_str(&mut j, sty_abi_name(f.ret_ty));
+            j.push('}')
+        }
+    };
+    j.push_str("]}");
+    let bs = j.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bs.len());
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    out
+}
+
+pub fn emit_js_glue(sp: &SProg, wasm_file: &str) -> String {
+    let mut s = String::with_capacity(4096);
+    s.push_str("// Auto-generated Glorious WebAssembly JS/ESM loader (Node.js + Browser)\n");
+    s.push_str("const textDecoder = new TextDecoder('utf-8');\n");
+    s.push_str("const textEncoder = new TextEncoder();\n\n");
+    s.push_str("function makeWasiImports(getMem, opts = {}) {\n");
+    s.push_str("  const onStdout = opts.onStdout || ((chunk) => {\n");
+    s.push_str("    if (typeof process !== 'undefined' && process.stdout) process.stdout.write(chunk);\n");
+    s.push_str("    else console.log(chunk.replace(/\\n$/, ''));\n");
+    s.push_str("  });\n");
+    s.push_str("  const onStderr = opts.onStderr || ((chunk) => {\n");
+    s.push_str("    if (typeof process !== 'undefined' && process.stderr) process.stderr.write(chunk);\n");
+    s.push_str("    else console.error(chunk.replace(/\\n$/, ''));\n");
+    s.push_str("  });\n");
+    s.push_str("  const argv = opts.args || ['program'];\n");
+    s.push_str("  return {\n");
+    s.push_str("    wasi_snapshot_preview1: {\n");
+    s.push_str("      fd_write(fd, iovs, iovsLen, nwrittenPtr) {\n");
+    s.push_str("        const mem = getMem(); const dv = new DataView(mem.buffer); const u8 = new Uint8Array(mem.buffer);\n");
+    s.push_str("        let total = 0; let text = '';\n");
+    s.push_str("        for (let i = 0; i < iovsLen; i++) {\n");
+    s.push_str("          const ptr = dv.getUint32(iovs + i * 8, true); const len = dv.getUint32(iovs + i * 8 + 4, true);\n");
+    s.push_str("          text += textDecoder.decode(u8.subarray(ptr, ptr + len)); total += len;\n");
+    s.push_str("        }\n");
+    s.push_str("        if (fd === 1) onStdout(text); else if (fd === 2) onStderr(text);\n");
+    s.push_str("        dv.setUint32(nwrittenPtr, total, true); return 0;\n");
+    s.push_str("      },\n");
+    s.push_str("      fd_read(_fd, _iovs, _iovsLen, nreadPtr) {\n");
+    s.push_str("        new DataView(getMem().buffer).setUint32(nreadPtr, 0, true); return 0;\n");
+    s.push_str("      },\n");
+    s.push_str("      proc_exit(code) { const e = new Error('WASI exit ' + code); e.exitCode = code; throw e; },\n");
+    s.push_str("      clock_time_get(clk, _prec, outPtr) {\n");
+    s.push_str("        const ns = clk === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.round(performance.now() * 1e6));\n");
+    s.push_str("        new DataView(getMem().buffer).setBigUint64(outPtr, ns, true); return 0;\n");
+    s.push_str("      },\n");
+    s.push_str("      random_get(buf, len) {\n");
+    s.push_str("        const slice = new Uint8Array(getMem().buffer, buf, len);\n");
+    s.push_str("        globalThis.crypto.getRandomValues(slice); return 0;\n");
+    s.push_str("      },\n");
+    s.push_str("      args_sizes_get(argcPtr, bufSzPtr) {\n");
+    s.push_str("        const dv = new DataView(getMem().buffer);\n");
+    s.push_str("        let sz = 0; for (const a of argv) sz += textEncoder.encode(a).length + 1;\n");
+    s.push_str("        dv.setUint32(argcPtr, argv.length, true); dv.setUint32(bufSzPtr, sz, true); return 0;\n");
+    s.push_str("      },\n");
+    s.push_str("      args_get(argvPtr, bufPtr) {\n");
+    s.push_str("        const mem = getMem(); const dv = new DataView(mem.buffer); const u8 = new Uint8Array(mem.buffer);\n");
+    s.push_str("        let off = bufPtr;\n");
+    s.push_str("        for (let i = 0; i < argv.length; i++) {\n");
+    s.push_str("          dv.setUint32(argvPtr + i * 4, off, true);\n");
+    s.push_str("          const enc = textEncoder.encode(argv[i]); u8.set(enc, off); u8[off + enc.length] = 0; off += enc.length + 1;\n");
+    s.push_str("        }\n");
+    s.push_str("        return 0;\n");
+    s.push_str("      }\n");
+    s.push_str("    }\n");
+    s.push_str("  };\n");
+    s.push_str("}\n\n");
+    s.push_str("export async function load(source = ");
+    push_json_str(&mut s, wasm_file);
+    s.push_str(", opts = {}) {\n");
+    s.push_str("  let bytes;\n");
+    s.push_str("  if (source instanceof Uint8Array || source instanceof ArrayBuffer) {\n");
+    s.push_str("    bytes = source;\n");
+    s.push_str("  } else if (typeof process !== 'undefined' && process.versions && process.versions.node) {\n");
+    s.push_str("    const fs = await import('node:fs/promises');\n");
+    s.push_str("    const url = source instanceof URL ? source : new URL(source, import.meta.url);\n");
+    s.push_str("    bytes = await fs.readFile(url);\n");
+    s.push_str("  } else {\n");
+    s.push_str("    const res = await fetch(source);\n");
+    s.push_str("    bytes = await res.arrayBuffer();\n");
+    s.push_str("  }\n");
+    s.push_str("  let mem = null;\n");
+    s.push_str("  const imports = Object.assign(makeWasiImports(() => mem, opts), opts.imports || {});\n");
+    s.push_str("  const { instance } = await WebAssembly.instantiate(bytes, imports);\n");
+    s.push_str("  const raw = instance.exports;\n");
+    s.push_str("  mem = raw.memory;\n");
+    s.push_str("  const api = {\n");
+    s.push_str("    memory: mem,\n");
+    s.push_str("    exports: raw,\n");
+    s.push_str("    alloc(n, align = 16) { return raw.__wasm_alloc ? raw.__wasm_alloc(n >>> 0, align >>> 0) >>> 0 : 0; },\n");
+    s.push_str("    free(ptr) { if (raw.__wasm_free) raw.__wasm_free(ptr >>> 0); },\n");
+    s.push_str("    readBytes(ptr, len) { return new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0).slice(); },\n");
+    s.push_str("    writeBytes(u8) { const p = api.alloc(u8.length, 16); new Uint8Array(mem.buffer, p, u8.length).set(u8); return p; },\n");
+    s.push_str("    readString(ptr, len) { return textDecoder.decode(new Uint8Array(mem.buffer, ptr >>> 0, len >>> 0)); },\n");
+    s.push_str("    writeString(str) { const enc = textEncoder.encode(str); const ptr = api.writeBytes(enc); return { ptr, len: enc.length }; },\n");
+    for_n(sp.fns.len()) { i =>
+        let f = &sp.fns[i];
+        when(is_exported_fn(f)) {
+            let nm = export_name_of(f);
+            push_parts(&mut s, ("    ", nm.as_str(), "("));
+            for_n(f.params.len()) { pi =>
+                when(pi > 0) { s.push_str(", ") };
+                push_parts(&mut s, ("a", pi))
+            };
+            push_parts(&mut s, (") { return raw["));
+            push_json_str(&mut s, nm.as_str());
+            s.push_str("](");
+            for_n(f.params.len()) { pi =>
+                when(pi > 0) { s.push_str(", ") };
+                if(f.val_tys[f.params[pi]] is STy::I64) { push_parts(&mut s, ("BigInt(a", pi, ")")) }
+                else { push_parts(&mut s, ("a", pi)) }
+            };
+            s.push_str("); },\n")
+        }
+    };
+    s.push_str("  };\n");
+    s.push_str("  return api;\n");
+    s.push_str("}\n");
+    s
+}
+
+pub fn emit_ts_dts(sp: &SProg, module_name: &str) -> String {
+    let mut s = String::with_capacity(2048);
+    push_parts(&mut s, ("// Auto-generated TypeScript declarations for ", module_name, "\n"));
+    s.push_str("export interface WasmLoadOptions {\n");
+    s.push_str("  onStdout?: (chunk: string) => void;\n");
+    s.push_str("  onStderr?: (chunk: string) => void;\n");
+    s.push_str("  args?: string[];\n");
+    s.push_str("  imports?: WebAssembly.Imports;\n");
+    s.push_str("}\n\n");
+    s.push_str("export interface GloriousWasmModule {\n");
+    s.push_str("  readonly memory: WebAssembly.Memory;\n");
+    s.push_str("  readonly exports: WebAssembly.Exports;\n");
+    s.push_str("  alloc(bytes: number, align?: number): number;\n");
+    s.push_str("  free(ptr: number): void;\n");
+    s.push_str("  readBytes(ptr: number, len: number): Uint8Array;\n");
+    s.push_str("  writeBytes(bytes: Uint8Array): number;\n");
+    s.push_str("  readString(ptr: number, len: number): string;\n");
+    s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
+    for_n(sp.fns.len()) { i =>
+        let f = &sp.fns[i];
+        when(is_exported_fn(f)) {
+            let nm = export_name_of(f);
+            push_parts(&mut s, ("  ", nm.as_str(), "("));
+            for_n(f.params.len()) { pi =>
+                when(pi > 0) { s.push_str(", ") };
+                let pt = f.val_tys[f.params[pi]];
+                if(pt is STy::I64) { push_parts(&mut s, ("a", pi, ": bigint | number")) }
+                else { push_parts(&mut s, ("a", pi, ": ", sty_ts_name(pt))) }
+            };
+            push_parts(&mut s, ("): ", sty_ts_name(f.ret_ty), ";\n"))
+        }
+    };
+    s.push_str("}\n\n");
+    s.push_str("export function load(source?: string | URL | Uint8Array | ArrayBuffer, opts?: WasmLoadOptions): Promise<GloriousWasmModule>;\n");
+    s
+}

@@ -1,0 +1,355 @@
+// Binary WebAssembly 1.0 Encoder & Signature Pool (`stage2::wasm::enc`).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::stage2::ssa::{STy};
+
+// WebAssembly 1.0 value & block types.
+pub const VAL_VOID: u8 = 0u8;
+pub const VAL_I32: u8 = 127u8;   // 0x7F
+pub const VAL_I64: u8 = 126u8;   // 0x7E
+pub const VAL_F32: u8 = 125u8;   // 0x7D
+pub const VAL_F64: u8 = 124u8;   // 0x7C
+pub const BLOCK_VOID: u8 = 64u8; // 0x40
+
+// Control flow opcodes.
+pub const OP_UNREACHABLE: u8 = 0u8;
+pub const OP_NOP: u8 = 1u8;
+pub const OP_BLOCK: u8 = 2u8;
+pub const OP_LOOP: u8 = 3u8;
+pub const OP_IF: u8 = 4u8;
+pub const OP_ELSE: u8 = 5u8;
+pub const OP_END: u8 = 11u8;
+pub const OP_BR: u8 = 12u8;
+pub const OP_BR_IF: u8 = 13u8;
+pub const OP_BR_TABLE: u8 = 14u8;
+pub const OP_RETURN: u8 = 15u8;
+pub const OP_CALL: u8 = 16u8;
+pub const OP_CALL_INDIRECT: u8 = 17u8;
+
+// Parametric & variable opcodes.
+pub const OP_DROP: u8 = 26u8;
+pub const OP_SELECT: u8 = 27u8;
+pub const OP_LOCAL_GET: u8 = 32u8;
+pub const OP_LOCAL_SET: u8 = 33u8;
+pub const OP_LOCAL_TEE: u8 = 34u8;
+pub const OP_GLOBAL_GET: u8 = 35u8;
+pub const OP_GLOBAL_SET: u8 = 36u8;
+
+// Memory opcodes.
+pub const OP_I32_LOAD: u8 = 40u8;
+pub const OP_I64_LOAD: u8 = 41u8;
+pub const OP_F32_LOAD: u8 = 42u8;
+pub const OP_F64_LOAD: u8 = 43u8;
+pub const OP_I32_LOAD8_U: u8 = 45u8;
+pub const OP_I32_LOAD16_U: u8 = 47u8;
+pub const OP_I64_LOAD8_U: u8 = 49u8;
+pub const OP_I64_LOAD16_U: u8 = 51u8;
+pub const OP_I64_LOAD32_U: u8 = 53u8;
+pub const OP_I32_STORE: u8 = 54u8;
+pub const OP_I64_STORE: u8 = 55u8;
+pub const OP_F32_STORE: u8 = 56u8;
+pub const OP_F64_STORE: u8 = 57u8;
+pub const OP_I32_STORE8: u8 = 58u8;
+pub const OP_I32_STORE16: u8 = 59u8;
+pub const OP_I64_STORE8: u8 = 60u8;
+pub const OP_I64_STORE16: u8 = 61u8;
+pub const OP_I64_STORE32: u8 = 62u8;
+pub const OP_MEMORY_SIZE: u8 = 63u8;
+pub const OP_MEMORY_GROW: u8 = 64u8;
+
+// Constants & comparisons.
+pub const OP_I32_CONST: u8 = 65u8;
+pub const OP_I64_CONST: u8 = 66u8;
+pub const OP_F32_CONST: u8 = 67u8;
+pub const OP_F64_CONST: u8 = 68u8;
+pub const OP_I32_EQZ: u8 = 69u8;
+pub const OP_I32_EQ: u8 = 70u8;
+pub const OP_I32_NE: u8 = 71u8;
+pub const OP_I32_LT_S: u8 = 72u8;
+pub const OP_I32_LT_U: u8 = 73u8;
+pub const OP_I32_GT_S: u8 = 74u8;
+pub const OP_I32_GT_U: u8 = 75u8;
+pub const OP_I32_LE_S: u8 = 76u8;
+pub const OP_I32_LE_U: u8 = 77u8;
+pub const OP_I32_GE_S: u8 = 78u8;
+pub const OP_I32_GE_U: u8 = 79u8;
+pub const OP_I64_EQZ: u8 = 80u8;
+pub const OP_I64_EQ: u8 = 81u8;
+pub const OP_I64_NE: u8 = 82u8;
+pub const OP_I64_LT_S: u8 = 83u8;
+pub const OP_I64_LT_U: u8 = 84u8;
+pub const OP_I64_GT_S: u8 = 85u8;
+pub const OP_I64_GT_U: u8 = 86u8;
+pub const OP_I64_LE_S: u8 = 87u8;
+pub const OP_I64_LE_U: u8 = 88u8;
+pub const OP_I64_GE_S: u8 = 89u8;
+pub const OP_I64_GE_U: u8 = 90u8;
+pub const OP_F64_EQ: u8 = 97u8;
+pub const OP_F64_NE: u8 = 98u8;
+pub const OP_F64_LT: u8 = 99u8;
+pub const OP_F64_GT: u8 = 100u8;
+pub const OP_F64_LE: u8 = 101u8;
+pub const OP_F64_GE: u8 = 102u8;
+
+// Integer & float arithmetic opcodes.
+pub const OP_I32_POPCNT: u8 = 105u8;
+pub const OP_I32_ADD: u8 = 106u8;
+pub const OP_I32_SUB: u8 = 107u8;
+pub const OP_I32_MUL: u8 = 108u8;
+pub const OP_I32_DIV_S: u8 = 109u8;
+pub const OP_I32_DIV_U: u8 = 110u8;
+pub const OP_I32_REM_S: u8 = 111u8;
+pub const OP_I32_REM_U: u8 = 112u8;
+pub const OP_I32_AND: u8 = 113u8;
+pub const OP_I32_OR: u8 = 114u8;
+pub const OP_I32_XOR: u8 = 115u8;
+pub const OP_I32_SHL: u8 = 116u8;
+pub const OP_I32_SHR_S: u8 = 117u8;
+pub const OP_I32_SHR_U: u8 = 118u8;
+
+pub const OP_I64_POPCNT: u8 = 123u8;
+pub const OP_I64_ADD: u8 = 124u8;
+pub const OP_I64_SUB: u8 = 125u8;
+pub const OP_I64_MUL: u8 = 126u8;
+pub const OP_I64_DIV_S: u8 = 127u8;
+pub const OP_I64_DIV_U: u8 = 128u8;
+pub const OP_I64_REM_S: u8 = 129u8;
+pub const OP_I64_REM_U: u8 = 130u8;
+pub const OP_I64_AND: u8 = 131u8;
+pub const OP_I64_OR: u8 = 132u8;
+pub const OP_I64_XOR: u8 = 133u8;
+pub const OP_I64_SHL: u8 = 134u8;
+pub const OP_I64_SHR_S: u8 = 135u8;
+pub const OP_I64_SHR_U: u8 = 136u8;
+
+pub const OP_F32_ABS: u8 = 139u8;
+pub const OP_F32_NEG: u8 = 140u8;
+pub const OP_F32_CEIL: u8 = 141u8;
+pub const OP_F32_FLOOR: u8 = 142u8;
+pub const OP_F32_TRUNC: u8 = 143u8;
+pub const OP_F32_NEAREST: u8 = 144u8;
+pub const OP_F32_SQRT: u8 = 145u8;
+pub const OP_F32_ADD: u8 = 146u8;
+pub const OP_F32_SUB: u8 = 147u8;
+pub const OP_F32_MUL: u8 = 148u8;
+pub const OP_F32_DIV: u8 = 149u8;
+pub const OP_F32_MIN: u8 = 150u8;
+pub const OP_F32_MAX: u8 = 151u8;
+
+pub const OP_F64_ABS: u8 = 153u8;
+pub const OP_F64_NEG: u8 = 154u8;
+pub const OP_F64_CEIL: u8 = 155u8;
+pub const OP_F64_FLOOR: u8 = 156u8;
+pub const OP_F64_TRUNC: u8 = 157u8;
+pub const OP_F64_NEAREST: u8 = 158u8;
+pub const OP_F64_SQRT: u8 = 159u8;
+pub const OP_F64_ADD: u8 = 160u8;
+pub const OP_F64_SUB: u8 = 161u8;
+pub const OP_F64_MUL: u8 = 162u8;
+pub const OP_F64_DIV: u8 = 163u8;
+pub const OP_F64_MIN: u8 = 164u8;
+pub const OP_F64_MAX: u8 = 165u8;
+
+// Conversion & reinterpret opcodes.
+pub const OP_I32_WRAP_I64: u8 = 167u8;
+pub const OP_I32_TRUNC_F32_S: u8 = 168u8;
+pub const OP_I32_TRUNC_F32_U: u8 = 169u8;
+pub const OP_I32_TRUNC_F64_S: u8 = 170u8;
+pub const OP_I32_TRUNC_F64_U: u8 = 171u8;
+pub const OP_I64_EXTEND_I32_S: u8 = 172u8;
+pub const OP_I64_EXTEND_I32_U: u8 = 173u8;
+pub const OP_I64_TRUNC_F32_S: u8 = 174u8;
+pub const OP_I64_TRUNC_F32_U: u8 = 175u8;
+pub const OP_I64_TRUNC_F64_S: u8 = 176u8;
+pub const OP_I64_TRUNC_F64_U: u8 = 177u8;
+pub const OP_F32_CONVERT_I32_S: u8 = 178u8;
+pub const OP_F32_CONVERT_I32_U: u8 = 179u8;
+pub const OP_F32_CONVERT_I64_S: u8 = 180u8;
+pub const OP_F32_CONVERT_I64_U: u8 = 181u8;
+pub const OP_F32_DEMOTE_F64: u8 = 182u8;
+pub const OP_F64_CONVERT_I32_S: u8 = 183u8;
+pub const OP_F64_CONVERT_I32_U: u8 = 184u8;
+pub const OP_F64_CONVERT_I64_S: u8 = 185u8;
+pub const OP_F64_CONVERT_I64_U: u8 = 186u8;
+pub const OP_F64_PROMOTE_F32: u8 = 187u8;
+pub const OP_I32_REINTERPRET_F32: u8 = 188u8;
+pub const OP_I64_REINTERPRET_F64: u8 = 189u8;
+pub const OP_F32_REINTERPRET_I32: u8 = 190u8;
+pub const OP_F64_REINTERPRET_I64: u8 = 191u8;
+
+// ---------------------------------------------------------------- Binary LEB128 & instruction helpers
+
+pub fn push_u8(out: &mut Vec<u8>, b: u8) { Vec::push(out, b) }
+
+pub fn push_bytes(out: &mut Vec<u8>, bs: &Vec<u8>) {
+    for_n(bs.len()) { i => Vec::push(out, bs[i]) }
+}
+
+pub fn push_u32_leb(out: &mut Vec<u8>, mut v: u32) {
+    let mut more = true;
+    while({ more }) {
+        let mut byte = int_and(v, 127u32) as u8;
+        v = int_shr(v, 7u32);
+        if(v != 0u32) { byte = int_or(byte, 128u8) } else { more = false };
+        Vec::push(out, byte)
+    }
+}
+
+pub fn push_i64_leb(out: &mut Vec<u8>, mut v: i64) {
+    let mut more = true;
+    while({ more }) {
+        let mut byte = int_and(v, 127i64) as u8;
+        v = int_shr(v, 7i64);
+        let sign = int_and(byte, 64u8) != 0u8;
+        if((v == 0i64 and { not(sign) }) or { v == -1i64 and { sign } }) { more = false }
+        else { byte = int_or(byte, 128u8) };
+        Vec::push(out, byte)
+    }
+}
+
+pub fn push_le(out: &mut Vec<u8>, bits: u64, n: usize) {
+    for_n(n) { i => Vec::push(out, int_and(int_shr(bits, (i * 8) as u64), 255u64) as u8) }
+}
+
+pub fn push_str(out: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes();
+    push_u32_leb(out, bs.len() as u32);
+    for_n(bs.len()) { i => Vec::push(out, bs[i]) }
+}
+
+pub fn push_section(out: &mut Vec<u8>, id: u8, payload: &Vec<u8>) {
+    Vec::push(out, id);
+    push_u32_leb(out, payload.len() as u32);
+    push_bytes(out, payload)
+}
+
+pub fn push_custom_section(out: &mut Vec<u8>, name: &str, data: &Vec<u8>) {
+    let mut payload: Vec<u8> = Vec::with_capacity(name.len() + data.len() + 8);
+    push_str(&mut payload, name);
+    push_bytes(&mut payload, data);
+    push_section(out, 0u8, &payload)
+}
+
+pub fn push_op_u32(out: &mut Vec<u8>, op: u8, idx: u32) { push_u8(out, op); push_u32_leb(out, idx) }
+pub fn push_mem(out: &mut Vec<u8>, op: u8, align: u8) { push_u8(out, op); push_u8(out, align); push_u8(out, 0u8) }
+pub fn push_mem_off(out: &mut Vec<u8>, op: u8, align: u8, off: u32) { push_u8(out, op); push_u8(out, align); push_u32_leb(out, off) }
+
+pub fn local_get(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_GET, idx) }
+pub fn local_set(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_SET, idx) }
+pub fn local_tee(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_LOCAL_TEE, idx) }
+pub fn global_get(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_GLOBAL_GET, idx) }
+pub fn global_set(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_GLOBAL_SET, idx) }
+pub fn i32_const(out: &mut Vec<u8>, v: i32) { push_u8(out, OP_I32_CONST); push_i64_leb(out, v as i64) }
+pub fn i32_const_bits(out: &mut Vec<u8>, k: i64) {
+    let low = int_and(k, 4294967295i64);
+    let s = if(low >= 2147483648i64) { low - 4294967296i64 } else { low };
+    push_u8(out, OP_I32_CONST); push_i64_leb(out, s)
+}
+pub fn i64_const(out: &mut Vec<u8>, v: i64) { push_u8(out, OP_I64_CONST); push_i64_leb(out, v) }
+pub fn f32_const_bits(out: &mut Vec<u8>, bits: u32) { push_u8(out, OP_F32_CONST); push_le(out, bits as u64, 4) }
+pub fn f64_const_bits(out: &mut Vec<u8>, bits: u64) { push_u8(out, OP_F64_CONST); push_le(out, bits, 8) }
+pub fn call_fn(out: &mut Vec<u8>, idx: u32) { push_op_u32(out, OP_CALL, idx) }
+pub fn call_indirect(out: &mut Vec<u8>, type_idx: u32) { push_u8(out, OP_CALL_INDIRECT); push_u32_leb(out, type_idx); push_u8(out, 0u8) }
+pub fn block_void(out: &mut Vec<u8>) { push_u8(out, OP_BLOCK); push_u8(out, BLOCK_VOID) }
+pub fn loop_void(out: &mut Vec<u8>) { push_u8(out, OP_LOOP); push_u8(out, BLOCK_VOID) }
+pub fn if_void(out: &mut Vec<u8>) { push_u8(out, OP_IF); push_u8(out, BLOCK_VOID) }
+pub fn if_val(out: &mut Vec<u8>, vt: u8) { push_u8(out, OP_IF); push_u8(out, vt) }
+pub fn else_op(out: &mut Vec<u8>) { push_u8(out, OP_ELSE) }
+pub fn end_op(out: &mut Vec<u8>) { push_u8(out, OP_END) }
+pub fn br_op(out: &mut Vec<u8>, depth: u32) { push_op_u32(out, OP_BR, depth) }
+pub fn br_if_op(out: &mut Vec<u8>, depth: u32) { push_op_u32(out, OP_BR_IF, depth) }
+pub fn ret_op(out: &mut Vec<u8>) { push_u8(out, OP_RETURN) }
+pub fn drop_op(out: &mut Vec<u8>) { push_u8(out, OP_DROP) }
+pub fn unreachable_op(out: &mut Vec<u8>) { push_u8(out, OP_UNREACHABLE) }
+
+pub fn wasm_valtype(t: STy) -> u8 {
+    match(t) { STy::Void => VAL_VOID, STy::I64 => VAL_I64, STy::F32 => VAL_F32, STy::F64 => VAL_F64, _ => VAL_I32 }
+}
+
+pub fn emit_zero_val(out: &mut Vec<u8>, vt: u8) {
+    if(vt == VAL_I64) { i64_const(out, 0i64) }
+    else if(vt == VAL_F32) { f32_const_bits(out, 0u32) }
+    else if(vt == VAL_F64) { f64_const_bits(out, 0u64) }
+    else when(vt == VAL_I32) { i32_const(out, 0i32) }
+}
+
+pub fn emit_coerce_vt(out: &mut Vec<u8>, src_vt: u8, dst_vt: u8, signed: Bool) {
+    when(src_vt == dst_vt) { return((), @emit_coerce_vt) };
+    if(src_vt == VAL_I64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I32_WRAP_I64) }
+    else if(src_vt == VAL_I32 and { dst_vt == VAL_I64 }) { push_u8(out, if(signed) { OP_I64_EXTEND_I32_S } else { OP_I64_EXTEND_I32_U }) }
+    else if(src_vt == VAL_I64 and { dst_vt == VAL_F64 }) { push_u8(out, OP_F64_REINTERPRET_I64) }
+    else if(src_vt == VAL_F64 and { dst_vt == VAL_I64 }) { push_u8(out, OP_I64_REINTERPRET_F64) }
+    else if(src_vt == VAL_I32 and { dst_vt == VAL_F32 }) { push_u8(out, OP_F32_REINTERPRET_I32) }
+    else if(src_vt == VAL_F32 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I32_REINTERPRET_F32) }
+    else if(src_vt == VAL_F32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_F64_PROMOTE_F32) }
+    else if(src_vt == VAL_F64 and { dst_vt == VAL_F32 }) { push_u8(out, OP_F32_DEMOTE_F64) }
+    else if(src_vt == VAL_F32 and { dst_vt == VAL_I64 }) { push_u8(out, OP_I32_REINTERPRET_F32); push_u8(out, OP_I64_EXTEND_I32_U) }
+    else if(src_vt == VAL_I64 and { dst_vt == VAL_F32 }) { push_u8(out, OP_I32_WRAP_I64); push_u8(out, OP_F32_REINTERPRET_I32) }
+    else if(src_vt == VAL_F64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I64_REINTERPRET_F64); push_u8(out, OP_I32_WRAP_I64) }
+    else when(src_vt == VAL_I32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_I64_EXTEND_I32_U); push_u8(out, OP_F64_REINTERPRET_I64) }
+}
+
+// ---------------------------------------------------------------- Deduplicated Signature Pool
+
+pub struct TypePool {
+    pub sigs: Vec<(Vec<u8>, u8)>,
+    pub by_key: HashMap<String, u32>
+}
+
+pub fn new_type_pool() -> TypePool {
+    TypePool { sigs: Vec::new(), by_key: HashMap::new() }
+}
+
+fn vt_char(vt: u8) -> &'static str {
+    if(vt == VAL_I32) { "i" } else if(vt == VAL_I64) { "I" }
+    else if(vt == VAL_F32) { "f" } else if(vt == VAL_F64) { "F" } else { "v" }
+}
+
+pub fn intern_sig(pool: &mut TypePool, params: &Vec<u8>, ret: u8) -> u32 {
+    let mut key = String::with_capacity(params.len() + 3);
+    for_n(params.len()) { i => key.push_str(vt_char(params[i])) };
+    key.push(':');
+    key.push_str(vt_char(ret));
+    match(HashMap::get(&pool.by_key, &key)) {
+        Some(idx) => *idx,
+        None =>
+            let idx = pool.sigs.len() as u32;
+            let mut ps = Vec::with_capacity(params.len());
+            for_n(params.len()) { i => Vec::push(&mut ps, params[i]) };
+            Vec::push(&mut pool.sigs, (ps, ret));
+            HashMap::insert(&mut pool.by_key, key, idx);
+            idx
+    }
+}
+
+pub fn encode_type_section(pool: &TypePool) -> Vec<u8> {
+    let mut s: Vec<u8> = Vec::with_capacity(pool.sigs.len() * 8 + 4);
+    push_u32_leb(&mut s, pool.sigs.len() as u32);
+    for_n(pool.sigs.len()) { i =>
+        let ps = &pool.sigs[i].0;
+        let ret = pool.sigs[i].1;
+        push_op_u32(&mut s, 96u8, ps.len() as u32);
+        for_n(ps.len()) { pi => push_u8(&mut s, ps[pi]) };
+        if(ret == VAL_VOID) { push_u8(&mut s, 0u8) } else { push_u8(&mut s, 1u8); push_u8(&mut s, ret) }
+    };
+    s
+}
+
+pub fn finish_fn_body(extra_tys: &Vec<u8>, body: &Vec<u8>) -> Vec<u8> {
+    let mut groups: Vec<(u32, u8)> = Vec::new();
+    for_n(extra_tys.len()) { i =>
+        let t = extra_tys[i];
+        if(groups.len() > 0 and { groups[groups.len() - 1].1 == t }) {
+            let last = groups.len() - 1;
+            groups[last] = (groups[last].0 + 1u32, t)
+        } else {
+            Vec::push(&mut groups, (1u32, t))
+        }
+    };
+    let mut full: Vec<u8> = Vec::with_capacity(body.len() + groups.len() * 3 + 4);
+    push_u32_leb(&mut full, groups.len() as u32);
+    for_n(groups.len()) { i => push_u32_leb(&mut full, groups[i].0); push_u8(&mut full, groups[i].1) };
+    push_bytes(&mut full, body);
+    full
+}
