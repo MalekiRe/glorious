@@ -1,0 +1,249 @@
+#!/bin/sh
+# gloriousup — Glorious toolchain manager (rustup-style CLI)
+# Manages Glorious compiler toolchains under $GLORIOUS_HOME (default: ~/.glorious).
+set -eu
+
+GLORIOUS_HOME="${GLORIOUS_HOME:-$HOME/.glorious}"
+RELEASE_BASE="${GLORIOUS_RELEASE_URL:-https://github.com/MalekiRe/glorious/releases/download}"
+SITE_BASE="${GLORIOUS_SITE_URL:-https://malekire.github.io/glorious}"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'gloriousup: error: %s\n' "$*" >&2; exit 1; }
+
+detect_target() {
+  os=$(uname -s 2>/dev/null || echo unknown)
+  arch=$(uname -m 2>/dev/null || echo unknown)
+  case "$os:$arch" in
+    Linux:x86_64|Linux:amd64) printf 'linux-x86_64\n' ;;
+    Linux:aarch64|Linux:arm64) printf 'linux-aarch64\n' ;;
+    Darwin:arm64|Darwin:aarch64) printf 'macos-aarch64\n' ;;
+    Darwin:x86_64) printf 'macos-x86_64\n' ;;
+    *) printf '%s-%s\n' "$os" "$arch" ;;
+  esac
+}
+
+verify_sha256() {
+  file="$1"
+  shafile="$2"
+  expected=$(awk '{print $1}' "$shafile")
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$file" | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$file" | awk '{print $1}')
+  else
+    say "gloriousup: warning: no sha256sum/shasum found; skipping checksum check"
+    return 0
+  fi
+  if [ "$expected" != "$actual" ]; then
+    err "checksum mismatch for $file (expected $expected, got $actual)"
+  fi
+}
+
+download() {
+  url="$1"
+  out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$url" -o "$out"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$out" "$url"
+  else
+    err "curl or wget is required to download toolchains"
+  fi
+}
+
+active_toolchain() {
+  if [ -f "$GLORIOUS_HOME/default" ]; then
+    cat "$GLORIOUS_HOME/default"
+  else
+    printf 'nightly\n'
+  fi
+}
+
+link_toolchain() {
+  tc="$1"
+  tc_dir="$GLORIOUS_HOME/toolchains/$tc"
+  [ -d "$tc_dir" ] || err "toolchain '$tc' is not installed"
+  mkdir -p "$GLORIOUS_HOME/bin"
+  for bin in glorious2 gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
+    if [ -f "$tc_dir/bin/$bin" ]; then
+      ln -sf "$tc_dir/bin/$bin" "$GLORIOUS_HOME/bin/$bin"
+    fi
+  done
+  if [ -f "$tc_dir/bin/glorious2" ]; then
+    ln -sf "$tc_dir/bin/glorious2" "$GLORIOUS_HOME/bin/glorious"
+  fi
+  if [ -d "$tc_dir/library" ]; then
+    rm -rf "$GLORIOUS_HOME/library"
+    ln -sf "$tc_dir/library" "$GLORIOUS_HOME/library"
+  fi
+  printf '%s\n' "$tc" > "$GLORIOUS_HOME/default"
+}
+
+install_from_tarball() {
+  tc="$1"
+  tarball="$2"
+  [ -f "$tarball" ] || err "tarball not found: $tarball"
+  tc_dir="$GLORIOUS_HOME/toolchains/$tc"
+  tmp_dir="$GLORIOUS_HOME/tmp-install-$$"
+  rm -rf "$tmp_dir"
+  mkdir -p "$tmp_dir"
+  tar -xzf "$tarball" -C "$tmp_dir"
+  root="$tmp_dir"
+  # Unwrap single top-level directory if present
+  entries=$(find "$tmp_dir" -mindepth 1 -maxdepth 1 | wc -l)
+  if [ "$entries" -eq 1 ]; then
+    first=$(find "$tmp_dir" -mindepth 1 -maxdepth 1)
+    if [ -d "$first" ]; then
+      root="$first"
+    fi
+  fi
+  rm -rf "$tc_dir"
+  mkdir -p "$tc_dir"
+  cp -R "$root"/. "$tc_dir"/
+  rm -rf "$tmp_dir"
+  chmod +x "$tc_dir"/bin/* 2>/dev/null || true
+  link_toolchain "$tc"
+  say "installed Glorious toolchain '$tc' -> $tc_dir"
+}
+
+install_toolchain() {
+  tc="${1:-nightly}"
+  shift || true
+  if [ "${1:-}" = "--from-local" ]; then
+    [ -n "${2:-}" ] || err "--from-local requires a tarball path"
+    install_from_tarball "$tc" "$2"
+    return 0
+  fi
+  target=$(detect_target)
+  asset="glorious-${target}.tar.gz"
+  url="${RELEASE_BASE}/${tc}/${asset}"
+  sha_url="${url}.sha256"
+  tmp_dir="${TMPDIR:-/tmp}/gloriousup-$$"
+  mkdir -p "$tmp_dir"
+  trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+  say "downloading ${asset} (${tc})..."
+  if download "$url" "$tmp_dir/$asset"; then
+    if download "$sha_url" "$tmp_dir/$asset.sha256" 2>/dev/null; then
+      verify_sha256 "$tmp_dir/$asset" "$tmp_dir/$asset.sha256"
+      say "SHA-256 verified."
+    fi
+    install_from_tarball "$tc" "$tmp_dir/$asset"
+  else
+    err "no prebuilt binary found at $url (for $target, build from the C99 seed: git clone https://github.com/MalekiRe/glorious && sh compiler/bootstrap/bootstrap.sh)"
+  fi
+}
+
+cmd_show() {
+  tc=$(active_toolchain)
+  target=$(detect_target)
+  say "Default host: $target"
+  say "glorious home: $GLORIOUS_HOME"
+  say "active toolchain: $tc"
+  if [ -x "$GLORIOUS_HOME/bin/glorious2" ]; then
+    say "compiler: $GLORIOUS_HOME/bin/glorious2"
+  else
+    say "compiler: (not installed yet — run 'gloriousup update')"
+  fi
+  say ""
+  say "installed toolchains:"
+  if [ -d "$GLORIOUS_HOME/toolchains" ]; then
+    for d in "$GLORIOUS_HOME/toolchains"/*; do
+      [ -d "$d" ] || continue
+      name=$(basename "$d")
+      if [ "$name" = "$tc" ]; then
+        say "  $name (default)"
+      else
+        say "  $name"
+      fi
+    done
+  else
+    say "  (none)"
+  fi
+}
+
+cmd_target_list() {
+  say "Built-in zero-install targets (included in every glorious2 binary):"
+  say "  linux-x86_64    (LLVM native + direct x86-64 ELF)"
+  say "  windows-x86_64  (LLVM cross-compile PE32+ .exe)"
+  say "  wasm32-wasi     (Direct WebAssembly + Fiber VM fallback)"
+  say "  ptx-sm86        (NVIDIA Ampere/Ada PTX)"
+  say "  ptx-sm120a      (NVIDIA Blackwell PTX)"
+  say "  spirv           (Vulkan Compute SPIR-V)"
+  say "  wgsl            (WebGPU WGSL)"
+  say "  c99             (Portable ISO C99)"
+  say "  android-arm64   (Android NDK aarch64)"
+}
+
+cmd_help() {
+  say "gloriousup — The Glorious toolchain installer & manager"
+  say ""
+  say "USAGE:"
+  say "  gloriousup show"
+  say "  gloriousup update [nightly|vX.Y.Z]"
+  say "  gloriousup toolchain list"
+  say "  gloriousup toolchain install <name> [--from-local <tarball>]"
+  say "  gloriousup default <name>"
+  say "  gloriousup target list"
+  say "  gloriousup self update"
+  say "  gloriousup self uninstall [-y]"
+}
+
+cmd="${1:-help}"
+shift || true
+case "$cmd" in
+  show) cmd_show ;;
+  update) install_toolchain "${1:-$(active_toolchain)}" ;;
+  default)
+    [ -n "${1:-}" ] || err "usage: gloriousup default <toolchain>"
+    link_toolchain "$1"
+    say "default toolchain set to '$1'"
+    ;;
+  toolchain)
+    sub="${1:-list}"
+    shift || true
+    case "$sub" in
+      list)
+        tc=$(active_toolchain)
+        if [ -d "$GLORIOUS_HOME/toolchains" ]; then
+          for d in "$GLORIOUS_HOME/toolchains"/*; do
+            [ -d "$d" ] || continue
+            name=$(basename "$d")
+            if [ "$name" = "$tc" ]; then say "$name (default)"; else say "$name"; fi
+          done
+        fi
+        ;;
+      install)
+        [ -n "${1:-}" ] || err "usage: gloriousup toolchain install <name> [--from-local <tarball>]"
+        install_toolchain "$@"
+        ;;
+      *) err "unknown toolchain subcommand '$sub'" ;;
+    esac
+    ;;
+  target)
+    sub="${1:-list}"
+    case "$sub" in
+      list) cmd_target_list ;;
+      add) say "All Glorious targets (Linux, Windows, WASM, PTX, SPIR-V, WGSL, C99) are built in — nothing extra to download." ;;
+      *) err "unknown target subcommand '$sub'" ;;
+    esac
+    ;;
+  self)
+    sub="${1:-}"
+    case "$sub" in
+      update)
+        mkdir -p "$GLORIOUS_HOME/bin"
+        download "$SITE_BASE/gloriousup" "$GLORIOUS_HOME/bin/gloriousup.new"
+        chmod +x "$GLORIOUS_HOME/bin/gloriousup.new"
+        mv "$GLORIOUS_HOME/bin/gloriousup.new" "$GLORIOUS_HOME/bin/gloriousup"
+        say "updated gloriousup at $GLORIOUS_HOME/bin/gloriousup"
+        ;;
+      uninstall)
+        rm -rf "$GLORIOUS_HOME"
+        say "removed $GLORIOUS_HOME"
+        ;;
+      *) err "usage: gloriousup self <update|uninstall>" ;;
+    esac
+    ;;
+  -h|--help|help) cmd_help ;;
+  *) err "unknown command '$cmd' (run 'gloriousup help')" ;;
+esac

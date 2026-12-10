@@ -245,8 +245,8 @@ jobs:
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests/ci/windows-smoke.ps1
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [shellcheck, formal, vm, bootstrap]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    needs: [shellcheck, formal, vm, bootstrap, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -261,35 +261,63 @@ jobs:
           path: build/bootstrap
       - uses: actions/download-artifact@v4
         with:
+          name: glorious-win64
+          path: build/win64
+      - uses: actions/download-artifact@v4
+        with:
           name: glorious-vm
           path: compiler/vm/target/release
-      - name: Install clang-${{ env.LLVM }}, lld-${{ env.LLVM }}, mingw-w64, and Zig 0.14
+      - name: Package Linux x86-64 & Windows x86-64 release archives
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update -q
-          sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM" "llvm-$LLVM" gcc-mingw-w64-x86-64 mingw-w64-x86-64-dev
-          echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
-          ZIG_VER="0.14.0"
-          curl -fsSL "https://ziglang.org/download/${ZIG_VER}/zig-linux-x86_64-${ZIG_VER}.tar.xz" -o /tmp/zig.tar.xz
-          tar -xf /tmp/zig.tar.xz -C "$HOME"
-          rm -f /tmp/zig.tar.xz
-          echo "$HOME/zig-linux-x86_64-${ZIG_VER}" >> "$GITHUB_PATH"
-      - name: Package release (tests/release/package.sh)
-        run: |
-          chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm
+          chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm docs/site/gloriousup docs/site/install.sh
           mkdir -p dist
-          OUT=dist GLORIOUS_DIST_DIR="$PWD/build/bootstrap" \
-            GLORIOUS_RT="$PWD/build/bootstrap/libglorious_rt.a" \
-            GLORIOUS_VM_DIR="$PWD/compiler/vm/target/release" \
-            sh tests/release/package.sh "${GITHUB_REF_NAME#v}"
-      - name: Release notes (tests/release/notes.sh)
-        run: sh tests/release/notes.sh "$GITHUB_REF_NAME" > notes.md
-      - name: GitHub release
+
+          # Linux x86-64 self-contained toolchain tarball
+          LDIR="dist/stage-linux/glorious-linux-x86_64"
+          mkdir -p "$LDIR/bin" "$LDIR/compiler/runtime"
+          cp build/bootstrap/glorious2 build/bootstrap/gloriousc build/bootstrap/glorious-build \
+             build/bootstrap/glorious-lsp build/bootstrap/glorious-fmt \
+             compiler/vm/target/release/glorious-vm docs/site/gloriousup "$LDIR/bin/"
+          cp build/bootstrap/libglorious_rt.a "$LDIR/compiler/runtime/"
+          cp -R library "$LDIR/library"
+          cp README.md "$LDIR/"
+          tar -C dist/stage-linux -czf dist/glorious-linux-x86_64.tar.gz glorious-linux-x86_64
+          (cd dist && sha256sum glorious-linux-x86_64.tar.gz > glorious-linux-x86_64.tar.gz.sha256)
+
+          # Windows x86-64 self-contained toolchain zip
+          WDIR="dist/stage-win/glorious-windows-x86_64"
+          mkdir -p "$WDIR/bin" "$WDIR/compiler/runtime"
+          cp build/win64/glorious2.exe "$WDIR/bin/"
+          cp build/win64/libglorious_rt_win64.a "$WDIR/compiler/runtime/"
+          cp -R library "$WDIR/library"
+          cp README.md "$WDIR/"
+          (cd dist/stage-win/glorious-windows-x86_64 && zip -rq ../../glorious-windows-x86_64.zip .)
+          (cd dist && sha256sum glorious-windows-x86_64.zip > glorious-windows-x86_64.zip.sha256)
+
+          # Installer scripts
+          cp docs/site/install.sh docs/site/install.ps1 docs/site/gloriousup dist/
+          rm -rf dist/stage-linux dist/stage-win
+          ls -lh dist/
+      - name: Publish GitHub Release (nightly on master, versioned on v* tags)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          case $version in 0.* | *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --title "Glorious $version" \
-            --notes-file notes.md --verify-tag $pre
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            case "$VERSION" in 0.* | *-*) PRE=--prerelease ;; *) PRE= ;; esac
+            sh tests/release/notes.sh "$TAG" > notes.md || printf 'Glorious %s\n' "$VERSION" > notes.md
+            gh release create "$TAG" dist/* --title "Glorious $VERSION" --notes-file notes.md --verify-tag $PRE
+          else
+            NOTES="Rolling nightly prebuilt Glorious toolchains for Linux x86-64 and Windows x86-64 (commit \`${GITHUB_SHA::8}\`).
+
+Install with one command:
+- Linux / macOS: \`curl -sSf https://malekire.github.io/glorious/install.sh | sh\`
+- Windows (PowerShell): \`irm https://malekire.github.io/glorious/install.ps1 | iex\`"
+            if gh release view nightly >/dev/null 2>&1; then
+              gh release upload nightly dist/* --clobber
+              gh release edit nightly --title "Glorious Nightly (${GITHUB_SHA::8})" --notes "$NOTES" --target "$GITHUB_SHA"
+            else
+              gh release create nightly dist/* --prerelease --title "Glorious Nightly (${GITHUB_SHA::8})" --notes "$NOTES" --target "$GITHUB_SHA"
+            fi
+          fi

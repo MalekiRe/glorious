@@ -58,6 +58,29 @@
           <a class="btn btn-primary btn-lg" href="./examples/index.html">Explore Live Examples</a>
           <a class="btn btn-lg" href="./playground/index.html">Open Playground</a>
         </div>
+
+        <!-- Top Install & Direct Download Strip (gloriousup + CI Prebuilt Binaries) -->
+        <div class="hero-install" aria-label="Install or download Glorious">
+          <div class="install-bar-head">
+            <div class="install-tabs" role="tablist" aria-label="Operating system">
+              <button class="install-tab active" type="button" role="tab" aria-selected="true" data-install-os="unix">Linux / macOS</button>
+              <button class="install-tab" type="button" role="tab" aria-selected="false" data-install-os="win">Windows (PowerShell)</button>
+            </div>
+            <span class="install-hint">Installs <code>glorious2</code> + <code>gloriousup</code> toolchain manager</span>
+          </div>
+          <div class="install-cmd-row">
+            <code id="install-cmd-code" class="install-cmd">curl -sSf https://malekire.github.io/glorious/install.sh | sh</code>
+            <button id="install-copy-btn" class="btn btn-sm" type="button">Copy</button>
+          </div>
+          <div class="install-downloads">
+            <span class="install-dl-label">Direct downloads:</span>
+            <a class="install-dl-link" href="https://github.com/MalekiRe/glorious/releases/download/nightly/glorious-linux-x86_64.tar.gz">Linux x86-64 (.tar.gz)</a>
+            <a class="install-dl-link" href="https://github.com/MalekiRe/glorious/releases/download/nightly/glorious-windows-x86_64.zip">Windows x86-64 (.zip)</a>
+            <a class="install-dl-link" href="./install.sh">install.sh</a>
+            <a class="install-dl-link" href="./gloriousup">gloriousup</a>
+            <a class="install-dl-link" href="https://github.com/MalekiRe/glorious/releases" target="_blank" rel="noopener">All Releases ↗</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -79,7 +102,7 @@
           </div>
           <div class="feature-card">
             <h3>Fast to Build. Fast to Run.</h3>
-            <p>A compact self-hosted compiler with zero-cost abstractions, live binary hotpatching, 629 formal proofs — and running right inside this webpage.</p>
+            <p>A compact self-hosted compiler with zero-cost abstractions, live binary hotpatching, 631 formal proofs — and running right inside this webpage.</p>
           </div>
         </div>
       </div>

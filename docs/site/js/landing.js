@@ -887,4 +887,41 @@ async function initLanding() {
   }
 }
 
+function initInstallStrip() {
+  const cmdEl = document.getElementById('install-cmd-code');
+  const copyBtn = document.getElementById('install-copy-btn');
+  const tabs = Array.from(document.querySelectorAll('[data-install-os]'));
+  if (!cmdEl || !tabs.length) return;
+
+  const COMMANDS = {
+    unix: 'curl -sSf https://malekire.github.io/glorious/install.sh | sh',
+    win: 'irm https://malekire.github.io/glorious/install.ps1 | iex',
+  };
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      const os = tab.dataset.installOs || 'unix';
+      cmdEl.textContent = COMMANDS[os] || COMMANDS.unix;
+      for (const t of tabs) {
+        const active = t === tab;
+        t.classList.toggle('active', active);
+        t.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+    });
+  }
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      const text = cmdEl.textContent || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = orig; }, 1600);
+      } catch (_) {}
+    });
+  }
+}
+
+initInstallStrip();
 initLanding();

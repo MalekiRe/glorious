@@ -1151,3 +1151,106 @@ code, pre, kbd, samp {
 }
 .matrix-table { font-size: 1rem !important; }
 .matrix-table th, .matrix-table td { padding: 14px 18px !important; }
+
+/* ==========================================================================
+   Top Hero Install & Download Strip (gloriousup + CI Prebuilt Executables)
+   ========================================================================== */
+.hero-install {
+  margin: 2rem auto 0;
+  max-width: 48rem;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.15rem 1rem;
+}
+
+.install-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 0.65rem;
+}
+
+.install-tabs {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.install-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 0.3rem 0.7rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.install-tab:hover {
+  color: var(--text-0);
+}
+
+.install-tab.active {
+  color: var(--text-0);
+  background: var(--bg-code);
+  border-color: var(--border-default);
+}
+
+.install-hint {
+  font-size: 0.82rem;
+  color: var(--text-2);
+}
+
+.install-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.65rem 0.85rem;
+}
+
+.install-cmd {
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  color: var(--accent);
+  overflow-x: auto;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.install-downloads {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.95rem;
+  margin-top: 0.75rem;
+  font-size: 0.84rem;
+}
+
+.install-dl-label {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.install-dl-link {
+  color: var(--text-1);
+  text-decoration: none;
+  border-bottom: 1px solid var(--border-default);
+  padding-bottom: 1px;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.install-dl-link:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
