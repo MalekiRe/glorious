@@ -93,7 +93,7 @@ pub fn view_ex(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize) -> ExSha
         HExpr::Label(lid, _) => if(lid != HNONE) { ExShape::Label(lid) } else { ExShape::Lit },
         HExpr::Spread(x) => ExShape::Wrap(x, false), HExpr::Tail(x) => ExShape::Wrap(x, false),
         HExpr::As(x, _) => if(x != HNONE) { ExShape::Wrap(x, true) } else { ExShape::Lit },
-        HExpr::Is(x, _) => ExShape::Wrap(x, true), HExpr::Move(x) => ExShape::Wrap(x, true),
+        HExpr::Is(x, _) => ExShape::Refp(x, 0), HExpr::Move(x) => ExShape::Wrap(x, true),
         HExpr::Borrow(x, fl) =>
             if(borrow_stars(fl) > 0) { ExShape::Reborrow(x, borrow_mut(fl)) }
             else { match(h.ex[x]) { HExpr::Local(v) => ExShape::Ref(v, borrow_mut(fl)), HExpr::Decl(_, _, _) => ExShape::Lit, HExpr::Unresolved(_, _) => ExShape::Lit, HExpr::Deref(di, _) => ExShape::Reborrow(di, borrow_mut(fl)), _ => ExShape::Refp(x, if(borrow_mut(fl)) { 1 } else { 0 }) } },

@@ -26,7 +26,7 @@ pub struct AxConst {
 
 pub struct Ax {
     pub vals: Vec<AV>, pub vl: Vec<usize>, pub cells: Vec<Cell>, pub fuel: usize, pub failed: Bool, pub lower: Bool, pub handed: Bool,
-    pub sure: Vec<Bool>, pub copy_reads: Vec<Bool>, pub sure_body: usize, pub sure_ex0: usize
+    pub sure: Vec<Bool>, pub copy_reads: Vec<Bool>, pub sure_body: usize, pub sure_ex0: usize, pub field_hits: Vec<usize>
 }
 
 fn flag_has(v: &Vec<Bool>, i: usize) -> Bool { i < v.len() and { v[i] } }
@@ -394,11 +394,19 @@ fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run,
         ExShape::Global(d) => run_global_val(p, h, ui, ac, ax, r.depth, r.act, d),
         ExShape::Tuple(sp) => let (rows, ns, left) = run_list(p, h, ui, ac, ax, r, &slice_ids(h, sp), &Vec::new()); data_alts(ax, 0, &rows, &ns, left),
         ExShape::Field(base, _, tidx) =>
-            let (is_copy, alts) = (r.bi == ax.sure_body and { ex_flag(&ax.copy_reads, ax.sure_ex0, e) }, run_expr(p, h, ui, ac, ax, r, base));
-            map_n(alts.len()) { i => let (v, n) = alts[i]; let w = ax.vals[v]; match(w.k) {
-                ValKind::Data => (if(tidx != HNONE and { tidx < w.n }) { ax.vl[w.a + tidx] } else { 0 }, n),
-                ValKind::Tracked => (0, if(is_copy) { n } else { n + 1 }), ValKind::Gone => (v, n), _ => (0, n)
-            } },
+            if(ax.field_hits.len() > 0 and { r.bi == ax.sure_body }) {
+                if(ax.field_hits.contains(&e)) { one(1, 0) }
+                else {
+                    let alts = run_expr(p, h, ui, ac, ax, r, base);
+                    map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) }
+                }
+            } else {
+                let (is_copy, alts) = (r.bi == ax.sure_body and { ex_flag(&ax.copy_reads, ax.sure_ex0, e) }, run_expr(p, h, ui, ac, ax, r, base));
+                map_n(alts.len()) { i => let (v, n) = alts[i]; let w = ax.vals[v]; match(w.k) {
+                    ValKind::Data => (if(tidx != HNONE and { tidx < w.n }) { ax.vl[w.a + tidx] } else { 0 }, n),
+                    ValKind::Tracked => (0, if(is_copy) { n } else { n + 1 }), ValKind::Gone => (v, n), _ => (0, n)
+                } }
+            },
         ExShape::Reborrow(inner, _) => let alts = run_expr(p, h, ui, ac, ax, r, inner); map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) },
         ExShape::Refp(target, _) => let a = run_place(p, h, ui, ac, ax, r, target, true); settle_drop(p, h, ui, ac, ax, r.depth, &a),
         ExShape::Deref(inner) => let a = run_expr(p, h, ui, ac, ax, r, inner); settle_drop(p, h, ui, ac, ax, r.depth, &a),
@@ -642,4 +650,8 @@ pub fn path_uses(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, bi
 
 pub fn path_uses_handed(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, bi: usize, x: usize, start: usize, len: usize, lower: Bool) -> Option<usize> {
     ax.handed = true; let r = path_uses(p, h, ui, ac, ax, bi, x, start, len, lower); ax.handed = false; r
+}
+
+pub fn path_uses_field(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, bi: usize, x: usize, hits: Vec<usize>, start: usize, len: usize, lower: Bool) -> Option<usize> {
+    ax.field_hits = hits; let r = path_uses(p, h, ui, ac, ax, bi, x, start, len, lower); Vec::clear(&mut ax.field_hits); r
 }
