@@ -1,0 +1,1052 @@
+// RFC 8259 JSON parser, serializer, and zero-macro reflection codec.
+//
+// Any plain Glorious struct serializes via `to_json_struct(&val)` (`for_fields`)
+// and deserializes via `from_json_struct(&mut val, text)` (`for_fields_mut`)
+// with zero `#[derive]` macros. Nested structs, `Option<T>`, `Vec<T>`, and
+// arbitrary-arity tuples (via `Spread`) work automatically.
+
+use std::vec::{Vec};
+use std::comptime::{for_fields, for_fields_mut};
+use std::reflect::{Reflect, describe, Described};
+use std::value::{Default};
+
+// ================================================================
+// 1. JSON AST & ERROR TYPES
+// ================================================================
+
+pub enum JsonValue {
+    Null,
+    Bool(Bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>)
+}
+
+pub struct JsonError {
+    pub pos: usize,
+    pub msg: String
+}
+
+pub fn json_err(pos: usize, msg: &str) -> JsonError {
+    JsonError { pos: pos, msg: String::from(msg) }
+}
+
+pub fn json_err_owned(pos: usize, msg: String) -> JsonError {
+    JsonError { pos: pos, msg: msg }
+}
+
+impl JsonValue {
+    pub fn is_null(v: &JsonValue) -> Bool {
+        match(v) { JsonValue::Null => true, _ => false }
+    }
+
+    pub fn as_bool(v: &JsonValue) -> Option<Bool> {
+        match(v) { JsonValue::Bool(b) => Some(*b), _ => None }
+    }
+
+    pub fn as_i64(v: &JsonValue) -> Option<i64> {
+        match(v) { JsonValue::Int(n) => Some(*n), _ => None }
+    }
+
+    pub fn as_f64(v: &JsonValue) -> Option<f64> {
+        match(v) {
+            JsonValue::Float(f) => Some(*f),
+            JsonValue::Int(n) => Some(*n as f64),
+            _ => None
+        }
+    }
+
+    pub fn as_str<'a>(v: &'a JsonValue) -> Option<&'a str> {
+        match(v) { JsonValue::Str(s) => Some(s.as_str()), _ => None }
+    }
+
+    pub fn as_array<'a>(v: &'a JsonValue) -> Option<&'a Vec<JsonValue>> {
+        match(v) { JsonValue::Array(xs) => Some(xs), _ => None }
+    }
+
+    pub fn as_object<'a>(v: &'a JsonValue) -> Option<&'a Vec<(String, JsonValue)>> {
+        match(v) { JsonValue::Object(fs) => Some(fs), _ => None }
+    }
+
+    pub fn get<'a>(v: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+        match(v) {
+            JsonValue::Object(fs) => json_obj_find(fs, key, 0usize),
+            _ => None
+        }
+    }
+
+    pub fn index<'a>(v: &'a JsonValue, idx: usize) -> Option<&'a JsonValue> {
+        match(v) {
+            JsonValue::Array(xs) => if(idx < xs.len()) { Some(&xs[idx]) } else { None },
+            _ => None
+        }
+    }
+
+    pub fn len(v: &JsonValue) -> usize {
+        match(v) {
+            JsonValue::Array(xs) => xs.len(),
+            JsonValue::Object(fs) => fs.len(),
+            JsonValue::Str(s) => s.len(),
+            _ => 0usize
+        }
+    }
+}
+
+fn json_obj_find<'a>(fs: &'a Vec<(String, JsonValue)>, key: &str, i: usize) -> Option<&'a JsonValue> {
+    if(i >= fs.len()) { None } else {
+        let entry = &fs[i];
+        if(entry.0.as_str() == key) { Some(&entry.1) }
+        else { tail json_obj_find(fs, key, i + 1usize) }
+    }
+}
+
+pub fn json_clone(v: &JsonValue) -> JsonValue {
+    match(v) {
+        JsonValue::Null => JsonValue::Null,
+        JsonValue::Bool(b) => JsonValue::Bool(*b),
+        JsonValue::Int(n) => JsonValue::Int(*n),
+        JsonValue::Float(f) => JsonValue::Float(*f),
+        JsonValue::Str(s) => JsonValue::Str(clone(s)),
+        JsonValue::Array(xs) =>
+            let mut out = Vec::with_capacity(xs.len());
+            for_n(xs.len()) { i => Vec::push(&mut out, json_clone(&xs[i])) };
+            JsonValue::Array(out),
+        JsonValue::Object(fs) =>
+            let mut out = Vec::with_capacity(fs.len());
+            for_n(fs.len()) { i =>
+                let entry = &fs[i];
+                let k = clone(&entry.0);
+                let val = json_clone(&entry.1);
+                Vec::push(&mut out, (k, val))
+            };
+            JsonValue::Object(out)
+    }
+}
+
+pub fn json_eq(a: &JsonValue, b: &JsonValue) -> Bool {
+    match(a) {
+        JsonValue::Null => match(b) { JsonValue::Null => true, _ => false },
+        JsonValue::Bool(x) => match(b) { JsonValue::Bool(y) => *x == *y, _ => false },
+        JsonValue::Int(x) => match(b) { JsonValue::Int(y) => *x == *y, _ => false },
+        JsonValue::Float(x) => match(b) { JsonValue::Float(y) => *x == *y, _ => false },
+        JsonValue::Str(x) => match(b) { JsonValue::Str(y) => x.as_str() == y.as_str(), _ => false },
+        JsonValue::Array(xs) => match(b) {
+            JsonValue::Array(ys) =>
+                if(xs.len() != ys.len()) { false } else {
+                    let mut same = true;
+                    for_n(xs.len()) { i =>
+                        when(same and { not(json_eq(&xs[i], &ys[i])) }) { same = false }
+                    };
+                    same
+                },
+            _ => false
+        },
+        JsonValue::Object(xs) => match(b) {
+            JsonValue::Object(ys) =>
+                if(xs.len() != ys.len()) { false } else {
+                    let mut same = true;
+                    for_n(xs.len()) { i =>
+                        when(same) {
+                            let ex = &xs[i];
+                            let ey = &ys[i];
+                            when(not(ex.0.as_str() == ey.0.as_str() and { json_eq(&ex.1, &ey.1) })) {
+                                same = false
+                            }
+                        }
+                    };
+                    same
+                },
+            _ => false
+        }
+    }
+}
+
+// ================================================================
+// 2. RFC 8259 PARSER
+// ================================================================
+
+const MAX_JSON_DEPTH: usize = 128usize;
+
+fn skip_ws(bs: &[u8], i: usize) -> usize {
+    if(i < bs.len()) {
+        let c = bs[i];
+        if(c == 32u8 or { c == 9u8 } or { c == 10u8 } or { c == 13u8 }) {
+            tail skip_ws(bs, i + 1usize)
+        } else { i }
+    } else { i }
+}
+
+fn match_literal(bs: &[u8], pos: &mut usize, lit: &str) -> Bool {
+    let lb = lit.as_bytes();
+    let n = lb.len();
+    if(*pos + n > bs.len()) { false } else {
+        let mut ok = true;
+        for_n(n) { i => when(bs[*pos + i] != lb[i]) { ok = false } };
+        when(ok) { *pos = *pos + n };
+        ok
+    }
+}
+
+fn hex_val(b: u8) -> i64 {
+    let c = b as i64;
+    if(c >= 48 and { c <= 57 }) { c - 48 }
+    else if(c >= 97 and { c <= 102 }) { c - 87 }
+    else if(c >= 65 and { c <= 70 }) { c - 55 }
+    else { -1 }
+}
+
+fn parse_hex4(bs: &[u8], pos: usize) -> Option<u32> {
+    if(pos + 4usize > bs.len()) { None } else {
+        let d0 = hex_val(bs[pos]);
+        let d1 = hex_val(bs[pos + 1usize]);
+        let d2 = hex_val(bs[pos + 2usize]);
+        let d3 = hex_val(bs[pos + 3usize]);
+        if(d0 < 0 or { d1 < 0 } or { d2 < 0 } or { d3 < 0 }) { None }
+        else { Some(((d0 * 4096) + (d1 * 256) + (d2 * 16) + d3) as u32) }
+    }
+}
+
+fn push_utf8_cp(out: &mut Vec<u8>, cp: u32) {
+    if(cp <= 0x7Fu32) {
+        Vec::push(out, cp as u8)
+    } else if(cp <= 0x7FFu32) {
+        Vec::push(out, (0xC0u32 + int_shr(cp, 6u32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(cp, 0x3Fu32)) as u8)
+    } else if(cp <= 0xFFFFu32) {
+        Vec::push(out, (0xE0u32 + int_shr(cp, 12u32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(int_shr(cp, 6u32), 0x3Fu32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(cp, 0x3Fu32)) as u8)
+    } else {
+        Vec::push(out, (0xF0u32 + int_shr(cp, 18u32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(int_shr(cp, 12u32), 0x3Fu32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(int_shr(cp, 6u32), 0x3Fu32)) as u8);
+        Vec::push(out, (0x80u32 + int_and(cp, 0x3Fu32)) as u8)
+    }
+}
+
+fn parse_json_string(bs: &[u8], pos: &mut usize) -> Result<String, JsonError> {
+    let n = bs.len();
+    if(*pos >= n or { bs[*pos] != 34u8 }) {
+        Err(json_err(*pos, "expected '\"' to start string"))
+    } else {
+        let mut i = *pos + 1usize;
+        let mut out = Vec::new();
+        let mut going = true;
+        let mut fail: Option<JsonError> = None;
+        while({ going }) {
+            if(i >= n) {
+                fail = Some(json_err(n, "unterminated JSON string"));
+                going = false
+            } else {
+                let c = bs[i];
+                if(c == 34u8) {
+                    *pos = i + 1usize;
+                    going = false
+                } else if(c < 32u8) {
+                    fail = Some(json_err(i, "unescaped control character in JSON string"));
+                    going = false
+                } else if(c != 92u8) {
+                    Vec::push(&mut out, c);
+                    i = i + 1usize
+                } else if(i + 1usize >= n) {
+                    fail = Some(json_err(i, "unterminated escape sequence"));
+                    going = false
+                } else {
+                    let esc = bs[i + 1usize];
+                    if(esc == 34u8) { Vec::push(&mut out, 34u8); i = i + 2usize }
+                    else if(esc == 92u8) { Vec::push(&mut out, 92u8); i = i + 2usize }
+                    else if(esc == 47u8) { Vec::push(&mut out, 47u8); i = i + 2usize }
+                    else if(esc == 98u8) { Vec::push(&mut out, 8u8); i = i + 2usize }
+                    else if(esc == 102u8) { Vec::push(&mut out, 12u8); i = i + 2usize }
+                    else if(esc == 110u8) { Vec::push(&mut out, 10u8); i = i + 2usize }
+                    else if(esc == 114u8) { Vec::push(&mut out, 13u8); i = i + 2usize }
+                    else if(esc == 116u8) { Vec::push(&mut out, 9u8); i = i + 2usize }
+                    else if(esc == 117u8) {
+                        match(parse_hex4(bs, i + 2usize)) {
+                            None => fail = Some(json_err(i, "invalid \\uXXXX hex escape")); going = false,
+                            Some(u1) =>
+                                if(u1 >= 0xD800u32 and { u1 <= 0xDBFFu32 }) {
+                                    if(i + 12usize <= n and { bs[i + 6usize] == 92u8 } and { bs[i + 7usize] == 117u8 }) {
+                                        match(parse_hex4(bs, i + 8usize)) {
+                                            Some(u2) =>
+                                                if(u2 >= 0xDC00u32 and { u2 <= 0xDFFFu32 }) {
+                                                    let cp = 0x10000u32 + ((u1 - 0xD800u32) * 1024u32) + (u2 - 0xDC00u32);
+                                                    push_utf8_cp(&mut out, cp);
+                                                    i = i + 12usize
+                                                } else {
+                                                    fail = Some(json_err(i + 6usize, "expected low surrogate after high surrogate"));
+                                                    going = false
+                                                },
+                                            None => fail = Some(json_err(i + 6usize, "invalid low surrogate hex escape")); going = false
+                                        }
+                                    } else {
+                                        fail = Some(json_err(i, "unpaired high surrogate in JSON string"));
+                                        going = false
+                                    }
+                                } else if(u1 >= 0xDC00u32 and { u1 <= 0xDFFFu32 }) {
+                                    fail = Some(json_err(i, "unexpected lone low surrogate in JSON string"));
+                                    going = false
+                                } else {
+                                    push_utf8_cp(&mut out, u1);
+                                    i = i + 6usize
+                                }
+                        }
+                    } else {
+                        fail = Some(json_err(i, "unknown escape sequence in JSON string"));
+                        going = false
+                    }
+                }
+            }
+        };
+        match(fail) {
+            Some(e) => Err(e),
+            None => match(String::from_utf8(out)) {
+                Ok(s) => Ok(s),
+                Err(_) => Err(json_err(*pos, "invalid UTF-8 in JSON string"))
+            }
+        }
+    }
+}
+
+fn slice_to_string(bs: &[u8], start: usize, end: usize) -> String {
+    let mut out = Vec::with_capacity(end - start);
+    for_n(end - start) { k => Vec::push(&mut out, bs[start + k]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }
+}
+
+fn is_digit(b: u8) -> Bool { b >= 48u8 and { b <= 57u8 } }
+
+fn parse_json_number(bs: &[u8], pos: &mut usize) -> Result<JsonValue, JsonError> {
+    let start = *pos;
+    let n = bs.len();
+    let mut i = start;
+    when(i < n and { bs[i] == 45u8 }) { i = i + 1usize };
+    if(i >= n or { not(is_digit(bs[i])) }) {
+        Err(json_err(start, "invalid JSON number"))
+    } else {
+        let mut fail: Option<JsonError> = None;
+        if(bs[i] == 48u8) {
+            i = i + 1usize;
+            when(i < n and { is_digit(bs[i]) }) {
+                fail = Some(json_err(i, "leading zeros not allowed in JSON numbers"))
+            }
+        } else {
+            while({ i < n and { is_digit(bs[i]) } }) { i = i + 1usize }
+        };
+        let mut is_float = false;
+        when(fail.is_none() and { i < n } and { bs[i] == 46u8 }) {
+            is_float = true;
+            i = i + 1usize;
+            let frac_start = i;
+            while({ i < n and { is_digit(bs[i]) } }) { i = i + 1usize };
+            when(i == frac_start) {
+                fail = Some(json_err(i, "expected digit after decimal point"))
+            }
+        };
+        when(fail.is_none() and { i < n } and { bs[i] == 101u8 or { bs[i] == 69u8 } }) {
+            is_float = true;
+            i = i + 1usize;
+            when(i < n and { bs[i] == 43u8 or { bs[i] == 45u8 } }) { i = i + 1usize };
+            let exp_start = i;
+            while({ i < n and { is_digit(bs[i]) } }) { i = i + 1usize };
+            when(i == exp_start) {
+                fail = Some(json_err(i, "expected digit in exponent"))
+            }
+        };
+        match(fail) {
+            Some(e) => Err(e),
+            None =>
+                let num_str = slice_to_string(bs, start, i);
+                *pos = i;
+                if(not(is_float)) {
+                    match(<i64 as FromStr>::from_str(num_str.as_str())) {
+                        Ok(v) => Ok(JsonValue::Int(v)),
+                        Err(_) => match(<f64 as FromStr>::from_str(num_str.as_str())) {
+                            Ok(f) => Ok(JsonValue::Float(f)),
+                            Err(_) => Err(json_err(start, "number out of range"))
+                        }
+                    }
+                } else {
+                    match(<f64 as FromStr>::from_str(num_str.as_str())) {
+                        Ok(f) => Ok(JsonValue::Float(f)),
+                        Err(_) => Err(json_err(start, "invalid floating-point number"))
+                    }
+                }
+        }
+    }
+}
+
+fn parse_json_array(bs: &[u8], pos: &mut usize, depth: usize) -> Result<JsonValue, JsonError> {
+    if(depth >= MAX_JSON_DEPTH) {
+        Err(json_err(*pos, "maximum JSON nesting depth exceeded"))
+    } else {
+        *pos = skip_ws(bs, *pos + 1usize);
+        let mut items = Vec::new();
+        if(*pos < bs.len() and { bs[*pos] == 93u8 }) {
+            *pos = *pos + 1usize;
+            Ok(JsonValue::Array(items))
+        } else {
+            let mut going = true;
+            let mut fail: Option<JsonError> = None;
+            while({ going }) {
+                match(parse_json_value(bs, pos, depth + 1usize)) {
+                    Err(e) => fail = Some(e); going = false,
+                    Ok(v) =>
+                        Vec::push(&mut items, v);
+                        *pos = skip_ws(bs, *pos);
+                        if(*pos >= bs.len()) {
+                            fail = Some(json_err(*pos, "unterminated JSON array"));
+                            going = false
+                        } else {
+                            let sep = bs[*pos];
+                            if(sep == 93u8) {
+                                *pos = *pos + 1usize;
+                                going = false
+                            } else if(sep == 44u8) {
+                                *pos = skip_ws(bs, *pos + 1usize)
+                            } else {
+                                fail = Some(json_err(*pos, "expected ',' or ']' in JSON array"));
+                                going = false
+                            }
+                        }
+                }
+            };
+            match(fail) {
+                Some(e) => Err(e),
+                None => Ok(JsonValue::Array(items))
+            }
+        }
+    }
+}
+
+fn parse_json_object(bs: &[u8], pos: &mut usize, depth: usize) -> Result<JsonValue, JsonError> {
+    if(depth >= MAX_JSON_DEPTH) {
+        Err(json_err(*pos, "maximum JSON nesting depth exceeded"))
+    } else {
+        *pos = skip_ws(bs, *pos + 1usize);
+        let mut fields = Vec::new();
+        if(*pos < bs.len() and { bs[*pos] == 125u8 }) {
+            *pos = *pos + 1usize;
+            Ok(JsonValue::Object(fields))
+        } else {
+            let mut going = true;
+            let mut fail: Option<JsonError> = None;
+            while({ going }) {
+                match(parse_json_string(bs, pos)) {
+                    Err(e) => fail = Some(e); going = false,
+                    Ok(key) =>
+                        *pos = skip_ws(bs, *pos);
+                        if(*pos >= bs.len() or { bs[*pos] != 58u8 }) {
+                            fail = Some(json_err(*pos, "expected ':' after object key"));
+                            going = false
+                        } else {
+                            *pos = skip_ws(bs, *pos + 1usize);
+                            match(parse_json_value(bs, pos, depth + 1usize)) {
+                                Err(e) => fail = Some(e); going = false,
+                                Ok(val) =>
+                                    Vec::push(&mut fields, (key, val));
+                                    *pos = skip_ws(bs, *pos);
+                                    if(*pos >= bs.len()) {
+                                        fail = Some(json_err(*pos, "unterminated JSON object"));
+                                        going = false
+                                    } else {
+                                        let sep = bs[*pos];
+                                        if(sep == 125u8) {
+                                            *pos = *pos + 1usize;
+                                            going = false
+                                        } else if(sep == 44u8) {
+                                            *pos = skip_ws(bs, *pos + 1usize)
+                                        } else {
+                                            fail = Some(json_err(*pos, "expected ',' or '}' in JSON object"));
+                                            going = false
+                                        }
+                                    }
+                            }
+                        }
+                }
+            };
+            match(fail) {
+                Some(e) => Err(e),
+                None => Ok(JsonValue::Object(fields))
+            }
+        }
+    }
+}
+
+fn parse_json_value(bs: &[u8], pos: &mut usize, depth: usize) -> Result<JsonValue, JsonError> {
+    *pos = skip_ws(bs, *pos);
+    if(*pos >= bs.len()) {
+        Err(json_err(*pos, "unexpected end of JSON input"))
+    } else {
+        let c = bs[*pos];
+        if(c == 123u8) { parse_json_object(bs, pos, depth) }
+        else if(c == 91u8) { parse_json_array(bs, pos, depth) }
+        else if(c == 34u8) {
+            match(parse_json_string(bs, pos)) {
+                Ok(s) => Ok(JsonValue::Str(s)),
+                Err(e) => Err(e)
+            }
+        } else if(c == 116u8) {
+            if(match_literal(bs, pos, "true")) { Ok(JsonValue::Bool(true)) }
+            else { Err(json_err(*pos, "invalid literal, expected 'true'")) }
+        } else if(c == 102u8) {
+            if(match_literal(bs, pos, "false")) { Ok(JsonValue::Bool(false)) }
+            else { Err(json_err(*pos, "invalid literal, expected 'false'")) }
+        } else if(c == 110u8) {
+            if(match_literal(bs, pos, "null")) { Ok(JsonValue::Null) }
+            else { Err(json_err(*pos, "invalid literal, expected 'null'")) }
+        } else {
+            parse_json_number(bs, pos)
+        }
+    }
+}
+
+pub fn parse_json(text: &str) -> Result<JsonValue, JsonError> {
+    let bs = text.as_bytes();
+    let mut pos = 0usize;
+    match(parse_json_value(bs, &mut pos, 0usize)) {
+        Err(e) => Err(e),
+        Ok(val) =>
+            let end = skip_ws(bs, pos);
+            if(end < bs.len()) {
+                Err(json_err(end, "trailing characters after JSON value"))
+            } else {
+                Ok(val)
+            }
+    }
+}
+
+// ================================================================
+// 3. RFC 8259 SERIALIZER (COMPACT + PRETTY)
+// ================================================================
+
+fn hex_nibble(n: u8) -> &'static str {
+    if(n == 0u8) { "0" } else if(n == 1u8) { "1" } else if(n == 2u8) { "2" }
+    else if(n == 3u8) { "3" } else if(n == 4u8) { "4" } else if(n == 5u8) { "5" }
+    else if(n == 6u8) { "6" } else if(n == 7u8) { "7" } else if(n == 8u8) { "8" }
+    else if(n == 9u8) { "9" } else if(n == 10u8) { "a" } else if(n == 11u8) { "b" }
+    else if(n == 12u8) { "c" } else if(n == 13u8) { "d" } else if(n == 14u8) { "e" }
+    else { "f" }
+}
+
+pub fn write_json_escaped(s: &str, out: &mut String) {
+    out.push_str("\"");
+    let bs = s.as_bytes();
+    let n = bs.len();
+    let mut i = 0usize;
+    while({ i < n }) {
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\""); i = i + 1usize }
+        else if(c == 92u8) { out.push_str("\\\\"); i = i + 1usize }
+        else if(c == 8u8) { out.push_str("\\b"); i = i + 1usize }
+        else if(c == 12u8) { out.push_str("\\f"); i = i + 1usize }
+        else if(c == 10u8) { out.push_str("\\n"); i = i + 1usize }
+        else if(c == 13u8) { out.push_str("\\r"); i = i + 1usize }
+        else if(c == 9u8) { out.push_str("\\t"); i = i + 1usize }
+        else if(c < 32u8) {
+            push_parts(out, ("\\u00", hex_nibble(int_shr(c, 4u8)), hex_nibble(int_and(c, 15u8))));
+            i = i + 1usize
+        } else {
+            let start = i;
+            i = i + 1usize;
+            while({ i < n and { bs[i] >= 32u8 } and { bs[i] != 34u8 } and { bs[i] != 92u8 } }) {
+                i = i + 1usize
+            };
+            let mut chunk = Vec::with_capacity(i - start);
+            for_n(i - start) { k => Vec::push(&mut chunk, bs[start + k]) };
+            when(String::from_utf8(chunk)) { seg => out.push_str(seg.as_str()) }
+        }
+    };
+    out.push_str("\"")
+}
+
+fn write_indent(out: &mut String, spaces: usize) {
+    for_n(spaces) { _ => out.push_str(" ") }
+}
+
+fn write_json_f64(f: f64, out: &mut String) {
+    if(f != f or { f == f64::INFINITY } or { f == f64::NEG_INFINITY }) {
+        out.push_str("null")
+    } else {
+        out.push_str(to_string(&f).as_str())
+    }
+}
+
+pub fn write_json_value(v: &JsonValue, out: &mut String) {
+    match(v) {
+        JsonValue::Null => out.push_str("null"),
+        JsonValue::Bool(b) => out.push_str(if(*b) { "true" } else { "false" }),
+        JsonValue::Int(n) => out.push_str(to_string(n).as_str()),
+        JsonValue::Float(f) => write_json_f64(*f, out),
+        JsonValue::Str(s) => write_json_escaped(s.as_str(), out),
+        JsonValue::Array(xs) =>
+            out.push_str("[");
+            for_n(xs.len()) { i =>
+                when(i > 0usize) { out.push_str(",") };
+                write_json_value(&xs[i], out)
+            };
+            out.push_str("]"),
+        JsonValue::Object(fs) =>
+            out.push_str("{");
+            for_n(fs.len()) { i =>
+                when(i > 0usize) { out.push_str(",") };
+                let entry = &fs[i];
+                write_json_escaped(entry.0.as_str(), out);
+                out.push_str(":");
+                write_json_value(&entry.1, out)
+            };
+            out.push_str("}")
+    }
+}
+
+fn write_json_pretty_rec(v: &JsonValue, out: &mut String, indent: usize, level: usize) {
+    match(v) {
+        JsonValue::Null => out.push_str("null"),
+        JsonValue::Bool(b) => out.push_str(if(*b) { "true" } else { "false" }),
+        JsonValue::Int(n) => out.push_str(to_string(n).as_str()),
+        JsonValue::Float(f) => write_json_f64(*f, out),
+        JsonValue::Str(s) => write_json_escaped(s.as_str(), out),
+        JsonValue::Array(xs) =>
+            if(xs.len() == 0usize) {
+                out.push_str("[]")
+            } else {
+                out.push_str("[\n");
+                for_n(xs.len()) { i =>
+                    when(i > 0usize) { out.push_str(",\n") };
+                    write_indent(out, (level + 1usize) * indent);
+                    write_json_pretty_rec(&xs[i], out, indent, level + 1usize)
+                };
+                out.push_str("\n");
+                write_indent(out, level * indent);
+                out.push_str("]")
+            },
+        JsonValue::Object(fs) =>
+            if(fs.len() == 0usize) {
+                out.push_str("{}")
+            } else {
+                out.push_str("{\n");
+                for_n(fs.len()) { i =>
+                    when(i > 0usize) { out.push_str(",\n") };
+                    write_indent(out, (level + 1usize) * indent);
+                    let entry = &fs[i];
+                    write_json_escaped(entry.0.as_str(), out);
+                    out.push_str(": ");
+                    write_json_pretty_rec(&entry.1, out, indent, level + 1usize)
+                };
+                out.push_str("\n");
+                write_indent(out, level * indent);
+                out.push_str("}")
+            }
+    }
+}
+
+pub fn to_json_value(v: &JsonValue) -> String {
+    let mut out = String::new();
+    write_json_value(v, &mut out);
+    out
+}
+
+pub fn to_json_pretty(v: &JsonValue, indent: usize) -> String {
+    let mut out = String::new();
+    write_json_pretty_rec(v, &mut out, indent, 0usize);
+    out
+}
+
+// ================================================================
+// 4. ZERO-MACRO STRUCT SERIALIZATION (`for_fields` + `Reflect` + `Spread`)
+// ================================================================
+
+pub trait JsonEncode {
+    fn encode_json(&Self, out: &mut String)
+}
+
+impl JsonEncode for i8 { fn encode_json(v: &i8, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for i16 { fn encode_json(v: &i16, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for i32 { fn encode_json(v: &i32, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for i64 { fn encode_json(v: &i64, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for isize { fn encode_json(v: &isize, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for u8 { fn encode_json(v: &u8, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for u16 { fn encode_json(v: &u16, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for u32 { fn encode_json(v: &u32, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for u64 { fn encode_json(v: &u64, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for usize { fn encode_json(v: &usize, out: &mut String) { out.push_str(to_string(v).as_str()) } }
+impl JsonEncode for f32 { fn encode_json(v: &f32, out: &mut String) { write_json_f64(*v as f64, out) } }
+impl JsonEncode for f64 { fn encode_json(v: &f64, out: &mut String) { write_json_f64(*v, out) } }
+impl JsonEncode for char {
+    fn encode_json(v: &char, out: &mut String) {
+        let s = to_string(v);
+        write_json_escaped(s.as_str(), out)
+    }
+}
+impl JsonEncode for String { fn encode_json(v: &String, out: &mut String) { write_json_escaped(v.as_str(), out) } }
+impl<'a> JsonEncode for StrRef<'a> { fn encode_json(v: &StrRef<'a>, out: &mut String) { write_json_escaped(*v, out) } }
+impl JsonEncode for Result<(), ()> {
+    fn encode_json(v: &Result<(), ()>, out: &mut String) { out.push_str(if(*v) { "true" } else { "false" }) }
+}
+impl<T> JsonEncode for Result<T, ()> where T: JsonEncode {
+    fn encode_json(v: &Result<T, ()>, out: &mut String) {
+        match(v) {
+            Some(inner) => JsonEncode::encode_json(inner, out),
+            None => out.push_str("null")
+        }
+    }
+}
+impl<T> JsonEncode for Vec<T> where T: JsonEncode {
+    fn encode_json(v: &Vec<T>, out: &mut String) {
+        out.push_str("[");
+        for_n(v.len()) { i =>
+            when(i > 0usize) { out.push_str(",") };
+            JsonEncode::encode_json(&v[i], out)
+        };
+        out.push_str("]")
+    }
+}
+impl JsonEncode for JsonValue {
+    fn encode_json(v: &JsonValue, out: &mut String) { write_json_value(v, out) }
+}
+impl JsonEncode for () {
+    fn encode_json(_v: &(), out: &mut String) { out.push_str("null") }
+}
+
+// Arbitrary-arity tuple encoding via Glorious variadic `Spread` + `with_spread_ref`!
+pub trait JsonTupleElems {
+    fn encode_tuple_elems(&Self, first: Bool, out: &mut String)
+}
+impl JsonTupleElems for () {
+    fn encode_tuple_elems(_v: &(), _first: Bool, _out: &mut String) { () }
+}
+impl<H, ..R> JsonTupleElems for (H, ..R) where H: JsonEncode, (..R): JsonTupleElems, R: Spread {
+    fn encode_tuple_elems(v: &(H, ..R), first: Bool, out: &mut String) {
+        with_spread_ref(v, fn(h, r) {
+            when(not(first)) { out.push_str(",") };
+            JsonEncode::encode_json(h, out);
+            JsonTupleElems::encode_tuple_elems(r, false, out)
+        })
+    }
+}
+impl<H, ..R> JsonEncode for (H, ..R) where H: JsonEncode, (..R): JsonTupleElems, R: Spread {
+    fn encode_json(v: &(H, ..R), out: &mut String) {
+        out.push_str("[");
+        JsonTupleElems::encode_tuple_elems(v, true, out);
+        out.push_str("]")
+    }
+}
+
+// Blanket zero-macro fallback for ANY user struct/enum via `std::reflect::describe`.
+fn encode_described_json(d: &Described, out: &mut String) {
+    match(d) {
+        Described::NoValue => out.push_str("null"),
+        Described::FlagValue(b) => out.push_str(if(*b) { "true" } else { "false" }),
+        Described::WholeValue(n) => out.push_str(to_string(n).as_str()),
+        Described::FloatValue(f) => write_json_f64(*f, out),
+        Described::CharValue(c) =>
+            let s = to_string(c);
+            write_json_escaped(s.as_str(), out),
+        Described::TextValue(s) => write_json_escaped(s.as_str(), out),
+        Described::ListValue(xs) =>
+            out.push_str("[");
+            for_n(xs.len()) { i =>
+                when(i > 0usize) { out.push_str(",") };
+                encode_described_json(&xs[i], out)
+            };
+            out.push_str("]"),
+        Described::StructValue(_, fs) =>
+            out.push_str("{");
+            for_n(fs.len()) { i =>
+                when(i > 0usize) { out.push_str(",") };
+                let entry = &fs[i];
+                write_json_escaped(entry.0, out);
+                out.push_str(":");
+                encode_described_json(&entry.1, out)
+            };
+            out.push_str("}"),
+        Described::OpaqueValue(_) => out.push_str("null")
+    }
+}
+
+impl<T> JsonEncode for T where T: Reflect {
+    fn encode_json(v: &T, out: &mut String) {
+        encode_described_json(&describe(v), out)
+    }
+}
+
+// Primary zero-overhead compile-time unrolled struct serializer (`for_fields`).
+pub fn to_json_struct<T>(v: &T) -> String {
+    let mut out = String::new();
+    out.push_str("{");
+    let mut first = true;
+    for_fields(v) { name, field =>
+        when(not(first)) { out.push_str(",") };
+        first = false;
+        write_json_escaped(name, &mut out);
+        out.push_str(":");
+        JsonEncode::encode_json(field, &mut out)
+    };
+    out.push_str("}");
+    out
+}
+
+pub fn to_json_struct_pretty<T>(v: &T, indent: usize) -> String {
+    let compact = to_json_struct(v);
+    match(parse_json(compact.as_str())) {
+        Ok(jv) => to_json_pretty(&jv, indent),
+        Err(_) => compact
+    }
+}
+
+pub fn struct_to_json_value<T>(v: &T) -> Result<JsonValue, JsonError> {
+    let s = to_json_struct(v);
+    parse_json(s.as_str())
+}
+
+// ================================================================
+// 5. ZERO-MACRO STRUCT DESERIALIZATION (`for_fields_mut` + `Spread`)
+// ================================================================
+
+pub trait JsonDecode {
+    fn decode_json(&mut Self, val: &JsonValue) -> Result<(), JsonError>
+}
+
+fn check_i64_range(val: &JsonValue, lo: i64, hi: i64, ty: &str) -> Result<i64, JsonError> {
+    match(val) {
+        JsonValue::Int(n) =>
+            if(*n < lo or { *n > hi }) {
+                Err(json_err_owned(0usize, str_cat(("integer ", *n, " out of range for ", ty))))
+            } else { Ok(*n) },
+        _ => Err(json_err_owned(0usize, str_cat(("expected integer for ", ty))))
+    }
+}
+
+impl JsonDecode for i8 {
+    fn decode_json(dst: &mut i8, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, -128i64, 127i64, "i8")) { Ok(n) => *dst = n as i8; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for i16 {
+    fn decode_json(dst: &mut i16, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, -32768i64, 32767i64, "i16")) { Ok(n) => *dst = n as i16; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for i32 {
+    fn decode_json(dst: &mut i32, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, -2147483648i64, 2147483647i64, "i32")) { Ok(n) => *dst = n as i32; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for i64 {
+    fn decode_json(dst: &mut i64, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Int(n) => *dst = *n; Ok(()),
+            _ => Err(json_err(0usize, "expected integer for i64"))
+        }
+    }
+}
+impl JsonDecode for isize {
+    fn decode_json(dst: &mut isize, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Int(n) => *dst = *n as isize; Ok(()),
+            _ => Err(json_err(0usize, "expected integer for isize"))
+        }
+    }
+}
+impl JsonDecode for u8 {
+    fn decode_json(dst: &mut u8, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, 0i64, 255i64, "u8")) { Ok(n) => *dst = n as u8; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for u16 {
+    fn decode_json(dst: &mut u16, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, 0i64, 65535i64, "u16")) { Ok(n) => *dst = n as u16; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for u32 {
+    fn decode_json(dst: &mut u32, val: &JsonValue) -> Result<(), JsonError> {
+        match(check_i64_range(val, 0i64, 4294967295i64, "u32")) { Ok(n) => *dst = n as u32; Ok(()), Err(e) => Err(e) }
+    }
+}
+impl JsonDecode for u64 {
+    fn decode_json(dst: &mut u64, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Int(n) => if(*n < 0) { Err(json_err(0usize, "negative integer for u64")) } else { *dst = *n as u64; Ok(()) },
+            _ => Err(json_err(0usize, "expected non-negative integer for u64"))
+        }
+    }
+}
+impl JsonDecode for usize {
+    fn decode_json(dst: &mut usize, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Int(n) => if(*n < 0) { Err(json_err(0usize, "negative integer for usize")) } else { *dst = *n as usize; Ok(()) },
+            _ => Err(json_err(0usize, "expected non-negative integer for usize"))
+        }
+    }
+}
+impl JsonDecode for f64 {
+    fn decode_json(dst: &mut f64, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Float(f) => *dst = *f; Ok(()),
+            JsonValue::Int(n) => *dst = *n as f64; Ok(()),
+            _ => Err(json_err(0usize, "expected number for f64"))
+        }
+    }
+}
+impl JsonDecode for f32 {
+    fn decode_json(dst: &mut f32, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Float(f) => *dst = *f as f32; Ok(()),
+            JsonValue::Int(n) => *dst = *n as f32; Ok(()),
+            _ => Err(json_err(0usize, "expected number for f32"))
+        }
+    }
+}
+impl JsonDecode for String {
+    fn decode_json(dst: &mut String, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Str(s) => *dst = clone(s); Ok(()),
+            _ => Err(json_err(0usize, "expected string"))
+        }
+    }
+}
+impl JsonDecode for Result<(), ()> {
+    fn decode_json(dst: &mut Result<(), ()>, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Bool(b) => *dst = *b; Ok(()),
+            _ => Err(json_err(0usize, "expected boolean"))
+        }
+    }
+}
+impl<T> JsonDecode for Result<T, ()> where T: Default, T: JsonDecode {
+    fn decode_json(dst: &mut Result<T, ()>, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Null => *dst = None; Ok(()),
+            _ =>
+                let mut inner: T = Default::default();
+                match(JsonDecode::decode_json(&mut inner, val)) {
+                    Ok(_) => *dst = Some(inner); Ok(()),
+                    Err(e) => Err(e)
+                }
+        }
+    }
+}
+impl<T> JsonDecode for Vec<T> where T: Default, T: JsonDecode {
+    fn decode_json(dst: &mut Vec<T>, val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Array(xs) =>
+                let mut out = Vec::with_capacity(xs.len());
+                let mut fail: Option<JsonError> = None;
+                for_n(xs.len()) { i =>
+                    when(fail.is_none()) {
+                        let mut elem: T = Default::default();
+                        match(JsonDecode::decode_json(&mut elem, &xs[i])) {
+                            Ok(_) => Vec::push(&mut out, elem),
+                            Err(e) => fail = Some(e)
+                        }
+                    }
+                };
+                match(fail) {
+                    Some(e) => Err(e),
+                    None => *dst = out; Ok(())
+                },
+            _ => Err(json_err(0usize, "expected JSON array"))
+        }
+    }
+}
+impl JsonDecode for JsonValue {
+    fn decode_json(dst: &mut JsonValue, val: &JsonValue) -> Result<(), JsonError> {
+        *dst = json_clone(val);
+        Ok(())
+    }
+}
+impl JsonDecode for () {
+    fn decode_json(_dst: &mut (), val: &JsonValue) -> Result<(), JsonError> {
+        match(val) { JsonValue::Null => Ok(()), _ => Err(json_err(0usize, "expected null for ()")) }
+    }
+}
+
+// Arbitrary-arity tuple decoding via `Spread` + `for_fields_mut`!
+impl<H, ..R> JsonDecode for (H, ..R) where R: Spread {
+    fn decode_json(dst: &mut (H, ..R), val: &JsonValue) -> Result<(), JsonError> {
+        match(val) {
+            JsonValue::Array(xs) =>
+                let mut idx = 0usize;
+                let mut fail: Option<JsonError> = None;
+                for_fields_mut(dst) { _name, elem =>
+                    when(fail.is_none()) {
+                        if(idx >= xs.len()) {
+                            fail = Some(json_err(0usize, "JSON array too short for tuple"))
+                        } else {
+                            match(JsonDecode::decode_json(elem, &xs[idx])) {
+                                Ok(_) => idx = idx + 1usize,
+                                Err(e) => fail = Some(e)
+                            }
+                        }
+                    }
+                };
+                match(fail) {
+                    Some(e) => Err(e),
+                    None => if(idx == xs.len()) { Ok(()) } else { Err(json_err(0usize, "JSON array too long for tuple")) }
+                },
+            _ => Err(json_err(0usize, "expected JSON array for tuple"))
+        }
+    }
+}
+
+// Blanket zero-macro recursive struct decoder via `for_fields_mut`!
+impl<T> JsonDecode for T where T: Reflect {
+    fn decode_json(dst: &mut T, val: &JsonValue) -> Result<(), JsonError> {
+        from_json_value_into(dst, val)
+    }
+}
+
+pub fn from_json_value_into<T>(dst: &mut T, val: &JsonValue) -> Result<(), JsonError> {
+    match(val) {
+        JsonValue::Object(_) =>
+            let mut fail: Option<JsonError> = None;
+            for_fields_mut(dst) { name, field =>
+                when(fail.is_none()) {
+                    when(JsonValue::get(val, name)) { fv =>
+                        match(JsonDecode::decode_json(field, fv)) {
+                            Ok(_) => (),
+                            Err(e) => fail = Some(json_err_owned(e.pos, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                        }
+                    }
+                }
+            };
+            match(fail) { Some(e) => Err(e), None => Ok(()) },
+        _ => Err(json_err(0usize, "expected JSON object for struct"))
+    }
+}
+
+pub fn from_json_value_into_strict<T>(dst: &mut T, val: &JsonValue) -> Result<(), JsonError> {
+    match(val) {
+        JsonValue::Object(_) =>
+            let mut fail: Option<JsonError> = None;
+            for_fields_mut(dst) { name, field =>
+                when(fail.is_none()) {
+                    match(JsonValue::get(val, name)) {
+                        Some(fv) => match(JsonDecode::decode_json(field, fv)) {
+                            Ok(_) => (),
+                            Err(e) => fail = Some(json_err_owned(e.pos, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                        },
+                        None => fail = Some(json_err_owned(0usize, str_cat(("missing required field '", name, "'"))))
+                    }
+                }
+            };
+            match(fail) { Some(e) => Err(e), None => Ok(()) },
+        _ => Err(json_err(0usize, "expected JSON object for struct"))
+    }
+}
+
+pub fn from_json_struct<T>(dst: &mut T, text: &str) -> Result<(), JsonError> {
+    match(parse_json(text)) {
+        Ok(val) => from_json_value_into(dst, &val),
+        Err(e) => Err(e)
+    }
+}
+
+pub fn from_json_struct_strict<T>(dst: &mut T, text: &str) -> Result<(), JsonError> {
+    match(parse_json(text)) {
+        Ok(val) => from_json_value_into_strict(dst, &val),
+        Err(e) => Err(e)
+    }
+}

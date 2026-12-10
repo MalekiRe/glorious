@@ -1,0 +1,393 @@
+// Pure-Glorious Gregorian Civil-Date, Unix Epoch, Duration Arithmetic,
+// and RFC 3339 (`2026-12-10T01:35:00Z`) Parser & Formatter.
+//
+// Calendar math uses Howard Hinnant's exact branch-minimal civil-date
+// algorithms (`days_from_civil` / `civil_from_days`), supporting both
+// post-1970 and negative/pre-1970 dates, leap years, century rules,
+// timezone offsets, and nanosecond precision.
+
+use std::vec::{Vec};
+
+// ================================================================
+// 1. TYPES
+// ================================================================
+
+pub struct DateTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanos: u32,
+    pub offset_secs: i32
+}
+impl Use<[0, *]> for DateTime {}
+
+pub enum Weekday {
+    Sunday,
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday
+}
+impl Use<[0, *]> for Weekday {}
+
+pub struct DateTimeError {
+    pub msg: String
+}
+
+fn dt_err(msg: &str) -> DateTimeError {
+    DateTimeError { msg: String::from(msg) }
+}
+
+// ================================================================
+// 2. HOWARD HINNANT CIVIL-DATE ALGORITHMS & CALENDAR QUERIES
+// ================================================================
+
+pub fn is_leap_year(year: i32) -> Bool {
+    let y = year as i64;
+    (y % 4 == 0) and { (y % 100 != 0) or { y % 400 == 0 } }
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    if(month == 1u8 or { month == 3u8 } or { month == 5u8 } or { month == 7u8 }
+       or { month == 8u8 } or { month == 10u8 } or { month == 12u8 }) { 31u8 }
+    else if(month == 4u8 or { month == 6u8 } or { month == 9u8 } or { month == 11u8 }) { 30u8 }
+    else if(month == 2u8) { if(is_leap_year(year)) { 29u8 } else { 28u8 } }
+    else { 0u8 }
+}
+
+// Days since 1970-01-01 (can be negative for dates before 1970-01-01).
+pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let m = month as i64;
+    let d = day as i64;
+    let y = if(m <= 2) { (year as i64) - 1 } else { year as i64 };
+    let era = if(y >= 0) { y / 400 } else { (y - 399) / 400 };
+    let yoe = y - era * 400; // [0, 399]
+    let m_adj = if(m > 2) { m - 3 } else { m + 9 }; // [0, 11]
+    let doy = (153 * m_adj + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146097 + doe - 719468
+}
+
+// Inverse of `days_from_civil`: returns `(year, month, day)`.
+pub fn civil_from_days(z: i64) -> (i32, u8, u8) {
+    let z2 = z + 719468;
+    let era = if(z2 >= 0) { z2 / 146097 } else { (z2 - 146096) / 146097 };
+    let doe = z2 - era * 146097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if(mp < 10) { mp + 3 } else { mp - 9 }; // [1, 12]
+    let final_y = if(m <= 2) { y + 1 } else { y };
+    (final_y as i32, m as u8, d as u8)
+}
+
+pub fn weekday_from_days(z: i64) -> Weekday {
+    let w = if(z >= -4) { (z + 4) % 7 } else { ((z + 5) % 7) + 6 };
+    if(w == 0) { Weekday::Sunday }
+    else if(w == 1) { Weekday::Monday }
+    else if(w == 2) { Weekday::Tuesday }
+    else if(w == 3) { Weekday::Wednesday }
+    else if(w == 4) { Weekday::Thursday }
+    else if(w == 5) { Weekday::Friday }
+    else { Weekday::Saturday }
+}
+
+pub fn weekday_name(w: Weekday) -> &'static str {
+    match(w) {
+        Weekday::Sunday => "Sunday",
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday"
+    }
+}
+
+pub fn weekday_eq(a: Weekday, b: Weekday) -> Bool {
+    weekday_name(a) == weekday_name(b)
+}
+
+pub fn weekday(dt: DateTime) -> Weekday {
+    weekday_from_days(days_from_civil(dt.year, dt.month, dt.day))
+}
+
+// Euclidean floor division & non-negative remainder for signed timestamps.
+fn div_floor(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    let r = a % b;
+    if(r < 0) { q - 1 } else { q }
+}
+
+fn rem_euclid(a: i64, b: i64) -> i64 {
+    let r = a % b;
+    if(r < 0) { r + b } else { r }
+}
+
+// ================================================================
+// 3. UNIX EPOCH CONVERSION & DURATION ARITHMETIC
+// ================================================================
+
+pub fn from_unix_nanos(secs: i64, nanos: u32) -> DateTime {
+    let extra_secs = (nanos / 1000000000u32) as i64;
+    let norm_nanos = nanos % 1000000000u32;
+    let total = secs + extra_secs;
+    let days = div_floor(total, 86400);
+    let sod = rem_euclid(total, 86400);
+    let (y, mo, d) = civil_from_days(days);
+    let h = (sod / 3600) as u8;
+    let mi = ((sod % 3600) / 60) as u8;
+    let s = (sod % 60) as u8;
+    DateTime { year: y, month: mo, day: d, hour: h, minute: mi, second: s, nanos: norm_nanos, offset_secs: 0i32 }
+}
+
+pub fn from_unix_secs(secs: i64) -> DateTime {
+    from_unix_nanos(secs, 0u32)
+}
+
+pub fn to_unix_secs(dt: DateTime) -> i64 {
+    let days = days_from_civil(dt.year, dt.month, dt.day);
+    let local_secs = days * 86400 + (dt.hour as i64) * 3600 + (dt.minute as i64) * 60 + (dt.second as i64);
+    local_secs - (dt.offset_secs as i64)
+}
+
+pub fn to_utc(dt: DateTime) -> DateTime {
+    from_unix_nanos(to_unix_secs(dt), dt.nanos)
+}
+
+pub fn with_offset(dt: DateTime, offset_secs: i32) -> DateTime {
+    let utc_secs = to_unix_secs(dt);
+    let shifted = from_unix_nanos(utc_secs + (offset_secs as i64), dt.nanos);
+    DateTime {
+        year: shifted.year,
+        month: shifted.month,
+        day: shifted.day,
+        hour: shifted.hour,
+        minute: shifted.minute,
+        second: shifted.second,
+        nanos: shifted.nanos,
+        offset_secs: offset_secs
+    }
+}
+
+pub fn add_secs(dt: DateTime, delta_secs: i64) -> DateTime {
+    let shifted = from_unix_nanos(to_unix_secs(dt) + delta_secs, dt.nanos);
+    if(dt.offset_secs == 0i32) { shifted } else { with_offset(shifted, dt.offset_secs) }
+}
+
+pub fn add_days(dt: DateTime, delta_days: i64) -> DateTime {
+    add_secs(dt, delta_days * 86400)
+}
+
+pub fn add_millis(dt: DateTime, delta_ms: i64) -> DateTime {
+    let base_ns = (dt.nanos as i64) + (delta_ms % 1000) * 1000000;
+    let carry_s = div_floor(base_ns, 1000000000);
+    let rem_ns = rem_euclid(base_ns, 1000000000) as u32;
+    let new_secs = to_unix_secs(dt) + (delta_ms / 1000) + carry_s;
+    let shifted = from_unix_nanos(new_secs, rem_ns);
+    if(dt.offset_secs == 0i32) { shifted } else { with_offset(shifted, dt.offset_secs) }
+}
+
+pub fn diff_secs(a: DateTime, b: DateTime) -> i64 {
+    to_unix_secs(a) - to_unix_secs(b)
+}
+
+pub fn diff_nanos(a: DateTime, b: DateTime) -> i64 {
+    (to_unix_secs(a) - to_unix_secs(b)) * 1000000000 + ((a.nanos as i64) - (b.nanos as i64))
+}
+
+pub fn dt_eq_instant(a: DateTime, b: DateTime) -> Bool {
+    to_unix_secs(a) == to_unix_secs(b) and { a.nanos == b.nanos }
+}
+
+pub fn dt_before(a: DateTime, b: DateTime) -> Bool {
+    let sa = to_unix_secs(a);
+    let sb = to_unix_secs(b);
+    sa < sb or { sa == sb and { a.nanos < b.nanos } }
+}
+
+// ================================================================
+// 4. RFC 3339 PARSER & FORMATTER
+// ================================================================
+
+fn parse_fixed_digits(bs: &[u8], start: usize, count: usize) -> Option<i64> {
+    if(start + count > bs.len()) { None } else {
+        let mut acc = 0i64;
+        let mut ok = true;
+        for_n(count) { i =>
+            let c = bs[start + i];
+            if(c >= 48u8 and { c <= 57u8 }) {
+                acc = acc * 10 + ((c - 48u8) as i64)
+            } else {
+                ok = false
+            }
+        };
+        if(ok) { Some(acc) } else { None }
+    }
+}
+
+pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
+    let bs = text.as_bytes();
+    let n = bs.len();
+    // Minimum length: "YYYY-MM-DDTHH:MM:SSZ" = 20 bytes
+    if(n < 20usize) {
+        Err(dt_err("RFC 3339 timestamp too short"))
+    } else if(bs[4] != 45u8 or { bs[7] != 45u8 }
+              or { not(bs[10] == 84u8 or { bs[10] == 116u8 } or { bs[10] == 32u8 }) }
+              or { bs[13] != 58u8 } or { bs[16] != 58u8 }) {
+        Err(dt_err("invalid RFC 3339 separators"))
+    } else {
+        let y_opt = parse_fixed_digits(bs, 0usize, 4usize);
+        let mo_opt = parse_fixed_digits(bs, 5usize, 2usize);
+        let d_opt = parse_fixed_digits(bs, 8usize, 2usize);
+        let h_opt = parse_fixed_digits(bs, 11usize, 2usize);
+        let mi_opt = parse_fixed_digits(bs, 14usize, 2usize);
+        let s_opt = parse_fixed_digits(bs, 17usize, 2usize);
+        match((y_opt, mo_opt, d_opt, h_opt, mi_opt, s_opt)) {
+            (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) =>
+                if(mo < 1 or { mo > 12 }) {
+                    Err(dt_err("month out of range (1..12)"))
+                } else {
+                    let max_d = days_in_month(y as i32, mo as u8) as i64;
+                    if(d < 1 or { d > max_d }) {
+                        Err(dt_err("day out of range for month/year"))
+                    } else if(h < 0 or { h > 23 }) {
+                        Err(dt_err("hour out of range (0..23)"))
+                    } else if(mi < 0 or { mi > 59 }) {
+                        Err(dt_err("minute out of range (0..59)"))
+                    } else if(s < 0 or { s > 59 }) {
+                        Err(dt_err("second out of range (0..59)"))
+                    } else {
+                        let mut pos = 19usize;
+                        let mut nanos = 0u32;
+                        let mut frac_err: Option<DateTimeError> = None;
+                        when(pos < n and { bs[pos] == 46u8 }) {
+                            pos = pos + 1usize;
+                            let fstart = pos;
+                            let mut mul = 100000000u32;
+                            while({ pos < n and { bs[pos] >= 48u8 } and { bs[pos] <= 57u8 } }) {
+                                when(mul > 0u32) {
+                                    nanos = nanos + ((bs[pos] - 48u8) as u32) * mul;
+                                    mul = mul / 10u32
+                                };
+                                pos = pos + 1usize
+                            };
+                            when(pos == fstart) {
+                                frac_err = Some(dt_err("expected fractional digits after '.'"))
+                            }
+                        };
+                        match(frac_err) {
+                            Some(e) => Err(e),
+                            None =>
+                                if(pos >= n) {
+                                    Err(dt_err("missing timezone designator (Z or +/-HH:MM)"))
+                                } else {
+                                    let tz = bs[pos];
+                                    if(tz == 90u8 or { tz == 122u8 }) {
+                                        if(pos + 1usize != n) {
+                                            Err(dt_err("trailing characters after 'Z'"))
+                                        } else {
+                                            Ok(DateTime {
+                                                year: y as i32, month: mo as u8, day: d as u8,
+                                                hour: h as u8, minute: mi as u8, second: s as u8,
+                                                nanos: nanos, offset_secs: 0i32
+                                            })
+                                        }
+                                    } else if(tz == 43u8 or { tz == 45u8 }) {
+                                        if(pos + 6usize != n or { bs[pos + 3usize] != 58u8 }) {
+                                            Err(dt_err("invalid timezone offset format, expected +/-HH:MM"))
+                                        } else {
+                                            let oh = parse_fixed_digits(bs, pos + 1usize, 2usize);
+                                            let om = parse_fixed_digits(bs, pos + 4usize, 2usize);
+                                            match((oh, om)) {
+                                                (Some(hh), Some(mm)) =>
+                                                    if(hh > 23 or { mm > 59 }) {
+                                                        Err(dt_err("timezone offset out of range"))
+                                                    } else {
+                                                        let mag = (hh * 3600 + mm * 60) as i32;
+                                                        let signed = if(tz == 45u8) { -mag } else { mag };
+                                                        Ok(DateTime {
+                                                            year: y as i32, month: mo as u8, day: d as u8,
+                                                            hour: h as u8, minute: mi as u8, second: s as u8,
+                                                            nanos: nanos, offset_secs: signed
+                                                        })
+                                                    },
+                                                _ => Err(dt_err("non-digit in timezone offset"))
+                                            }
+                                        }
+                                    } else {
+                                        Err(dt_err("expected 'Z', '+', or '-' for timezone"))
+                                    }
+                                }
+                        }
+                    }
+                },
+            _ => Err(dt_err("non-digit character in RFC 3339 date/time fields"))
+        }
+    }
+}
+
+fn push_pad2(out: &mut String, v: i64) {
+    when(v < 10) { out.push_str("0") };
+    out.push_str(to_string(&v).as_str())
+}
+
+fn push_pad4(out: &mut String, v: i64) {
+    let av = if(v < 0) { out.push_str("-"); -v } else { v };
+    when(av < 1000) { out.push_str("0") };
+    when(av < 100) { out.push_str("0") };
+    when(av < 10) { out.push_str("0") };
+    out.push_str(to_string(&av).as_str())
+}
+
+pub fn format_rfc3339(dt: DateTime) -> String {
+    let mut out = String::new();
+    push_pad4(&mut out, dt.year as i64);
+    out.push_str("-");
+    push_pad2(&mut out, dt.month as i64);
+    out.push_str("-");
+    push_pad2(&mut out, dt.day as i64);
+    out.push_str("T");
+    push_pad2(&mut out, dt.hour as i64);
+    out.push_str(":");
+    push_pad2(&mut out, dt.minute as i64);
+    out.push_str(":");
+    push_pad2(&mut out, dt.second as i64);
+    when(dt.nanos > 0u32) {
+        out.push_str(".");
+        // Emit 9-digit fractional string trimmed of trailing zeros
+        let mut digits: Vec<u8> = Vec::with_capacity(9usize);
+        let mut rem = dt.nanos;
+        let mut div = 100000000u32;
+        for_n(9usize) { _ =>
+            Vec::push(&mut digits, ((rem / div) as u8) + 48u8);
+            rem = rem % div;
+            div = div / 10u32
+        };
+        let mut end = 9usize;
+        while({ end > 1usize and { digits[end - 1usize] == 48u8 } }) {
+            end = end - 1usize
+        };
+        let mut trimmed: Vec<u8> = Vec::with_capacity(end);
+        for_n(end) { i => Vec::push(&mut trimmed, digits[i]) };
+        when(String::from_utf8(trimmed)) { fstr => out.push_str(fstr.as_str()) }
+    };
+    if(dt.offset_secs == 0i32) {
+        out.push_str("Z")
+    } else {
+        let sign = if(dt.offset_secs < 0i32) { "-" } else { "+" };
+        let mag = if(dt.offset_secs < 0i32) { -(dt.offset_secs as i64) } else { dt.offset_secs as i64 };
+        out.push_str(sign);
+        push_pad2(&mut out, mag / 3600);
+        out.push_str(":");
+        push_pad2(&mut out, (mag % 3600) / 60)
+    };
+    out
+}

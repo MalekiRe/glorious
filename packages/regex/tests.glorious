@@ -1,0 +1,297 @@
+// Comprehensive Verification Suite for `packages/regex`
+// Tests:
+//   1. Linear-time O(n * m) Thompson NFA Regex engine (including pathological a?^25 a^25!)
+//   2. Howard Hinnant Gregorian civil-date, 400-year cycle roundtrip, & RFC 3339 datetime
+//   3. Effect-polymorphic structured `tracing` (`effect Trace`) across Capture, JSON, and Pretty handlers
+
+pub mod regex;
+pub mod datetime;
+pub mod tracing;
+
+use std::vec::{Vec};
+use std::host::{Console, Process, run_host, println, eprintln, exit};
+use std::time::{Clock, monotonic};
+use regex::{Regex, Match, is_match, find, find_all, replace_all};
+use datetime::{
+    DateTime, Weekday, is_leap_year, days_in_month, days_from_civil, civil_from_days,
+    weekday, weekday_eq, from_unix_secs, from_unix_nanos, to_unix_secs, to_utc, with_offset,
+    add_secs, add_days, add_millis, diff_secs, diff_nanos, dt_eq_instant, dt_before,
+    parse_rfc3339, format_rfc3339
+};
+use tracing::{
+    Level, Trace, TraceField, TraceEvent, FieldValue,
+    kv_str, kv_int, kv_float, kv_bool,
+    trace_debug, trace_info, trace_warn, trace_error, trace_msg, in_span,
+    with_capture_tracer, with_json_buffer_tracer, with_pretty_buffer_tracer,
+    with_json_tracer, with_pretty_tracer
+};
+
+fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
+    if(cond) {
+        *passed = *passed + 1usize;
+        println(str_cat(("  PASS  ", name)).as_str())
+    } else {
+        eprintln(str_cat(("  FAIL  ", name)).as_str());
+        exit(1i32)
+    }
+}
+
+fn str_contains(hay: &str, needle: &str) -> Bool {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    if(nb.len() == 0usize) { true }
+    else if(nb.len() > hb.len()) { false }
+    else {
+        let mut found = false;
+        let limit = hb.len() - nb.len() + 1usize;
+        for_n(limit) { i =>
+            when(not(found)) {
+                let mut ok = true;
+                for_n(nb.len()) { j => when(hb[i + j] != nb[j]) { ok = false } };
+                when(ok) { found = true }
+            }
+        };
+        found
+    }
+}
+
+fn must_compile(pat: &str) -> Regex {
+    match(Regex::compile(pat)) {
+        Ok(r) => r,
+        Err(e) => abort(e.msg.as_str())
+    }
+}
+
+fn test_regex(passed: &mut usize) / Console + Process + Clock {
+    // 1. Literals, wildcard, alternation, grouping, quantifiers
+    let r_lit = must_compile("hello");
+    check("regex_literal_match", is_match(&r_lit, "say hello world") and { not(is_match(&r_lit, "say halo")) }, passed);
+
+    let r_dot = must_compile("a.c");
+    check("regex_dot_wildcard_no_newline", is_match(&r_dot, "abc") and { is_match(&r_dot, "a9c") } and { not(is_match(&r_dot, "a\nc")) }, passed);
+
+    let r_alt = must_compile("(cat|dog|bird)+");
+    let m_alt = find(&r_alt, "xxcatdogbirdyy");
+    check("regex_group_alt_plus", match(m_alt) { Some(m) => m.start == 2usize and { m.end == 12usize }, None => false }, passed);
+
+    let r_opt = must_compile("colou?r");
+    check("regex_optional_quest", is_match(&r_opt, "color") and { is_match(&r_opt, "colour") } and { not(is_match(&r_opt, "colouur")) }, passed);
+
+    let r_star = must_compile("^ab*c$");
+    check("regex_anchors_and_star", is_match(&r_star, "ac") and { is_match(&r_star, "abbbbc") } and { not(is_match(&r_star, "xabbc")) } and { not(is_match(&r_star, "abbcy")) }, passed);
+
+    // 2. Character classes, negated classes, escapes (\d, \w, \s, \D, \W, \S, \.)
+    let r_cls = must_compile("^[a-zA-Z_][a-zA-Z0-9_]*$");
+    check("regex_char_class_ident", is_match(&r_cls, "_foo_42") and { not(is_match(&r_cls, "42foo")) }, passed);
+
+    let r_neg = must_compile("^[^0-9]+$");
+    check("regex_negated_class", is_match(&r_neg, "abcXYZ!") and { not(is_match(&r_neg, "ab3c")) }, passed);
+
+    let r_ip = must_compile("^\\d+\\.\\d+\\.\\d+\\.\\d+$");
+    check("regex_escapes_digits_dot", is_match(&r_ip, "192.168.1.42") and { not(is_match(&r_ip, "192x168.1.42")) }, passed);
+
+    let r_ws = must_compile("\\w+\\s+\\w+");
+    check("regex_word_and_space_classes", is_match(&r_ws, "foo \t bar") and { not(is_match(&r_ws, "foobar")) }, passed);
+
+    // 3. find_all and replace_all
+    let r_num = must_compile("\\d+");
+    let ms = find_all(&r_num, "port 80, tls 443, dev 8080!");
+    let fall_ok = ms.len() == 3usize
+        and { ms[0].start == 5usize and { ms[0].end == 7usize } }
+        and { ms[1].start == 13usize and { ms[1].end == 16usize } }
+        and { ms[2].start == 22usize and { ms[2].end == 26usize } };
+    check("regex_find_all_numbers", fall_ok, passed);
+
+    let replaced = replace_all(&r_num, "a=10, b=200, c=3", "#");
+    check("regex_replace_all", replaced.as_str() == "a=#, b=#, c=#", passed);
+
+    // 4. PATHOLOGICAL O(n*m) LINEAR-TIME PROOF: a?^25 a^25!
+    // Backtracking engines require O(2^25) = 33,554,432 steps on the mismatch case.
+    // Thompson NFA completes BOTH match and mismatch in < 10 ms!
+    let mut pat = String::new();
+    let mut text_match = String::new();
+    let mut text_miss = String::new();
+    for_n(25usize) { _ => pat.push_str("a?") };
+    for_n(25usize) { _ => pat.push_str("a") };
+    for_n(25usize) { _ => text_match.push_str("a") };
+    for_n(24usize) { _ => text_miss.push_str("a") };
+    text_miss.push_str("b");
+
+    let r_patho = must_compile(pat.as_str());
+    let t0 = monotonic();
+    let m_hit = find(&r_patho, text_match.as_str());
+    let m_miss = find(&r_patho, text_miss.as_str());
+    let elapsed_ms = (monotonic() - t0) / 1000000;
+    let patho_ok = match(m_hit) { Some(m) => m.start == 0usize and { m.end == 25usize }, None => false }
+        and { m_miss.is_none() }
+        and { elapsed_ms < 500 };
+    println(str_cat(("  INFO  pathological a?^25 a^25 completed in ", elapsed_ms, " ms (states=", Regex::state_count(&r_patho), ")")).as_str());
+    check("regex_pathological_a25_linear_time", patho_ok, passed);
+
+    // 5. Compile errors
+    check("regex_err_unclosed_group", Regex::compile("(abc").is_err(), passed);
+    check("regex_err_unexpected_rparen", Regex::compile("abc)").is_err(), passed);
+    check("regex_err_unclosed_class", Regex::compile("[a-z").is_err(), passed);
+    check("regex_err_inverted_range", Regex::compile("[z-a]").is_err(), passed);
+    check("regex_err_dangling_quantifier", Regex::compile("*abc").is_err(), passed);
+    check("regex_err_trailing_backslash", Regex::compile("abc\\").is_err(), passed)
+}
+
+fn test_datetime(passed: &mut usize) / Console + Process {
+    // 1. Leap years & days_in_month
+    check("dt_leap_years", is_leap_year(2000i32) and { is_leap_year(2024i32) } and { not(is_leap_year(1900i32)) } and { not(is_leap_year(2026i32)) } and { not(is_leap_year(2100i32)) }, passed);
+    check("dt_days_in_month", days_in_month(2024i32, 2u8) == 29u8 and { days_in_month(2026i32, 2u8) == 28u8 } and { days_in_month(2026i32, 4u8) == 30u8 } and { days_in_month(2026i32, 12u8) == 31u8 }, passed);
+
+    // 2. Unix epoch 0 -> 1970-01-01T00:00:00Z (Thursday)
+    let ep = from_unix_secs(0);
+    check("dt_unix_epoch_zero", format_rfc3339(ep).as_str() == "1970-01-01T00:00:00Z" and { weekday_eq(weekday(ep), Weekday::Thursday) }, passed);
+
+    // 3. Pre-1970 negative timestamps (1969-12-31T23:59:59Z == -1; Apollo 11 1969-07-20 = Sunday)
+    let neg1 = from_unix_secs(-1);
+    check("dt_pre_1970_minus_one", format_rfc3339(neg1).as_str() == "1969-12-31T23:59:59Z" and { to_unix_secs(neg1) == -1 }, passed);
+    let moon = match(parse_rfc3339("1969-07-20T20:17:40Z")) { Ok(d) => d, Err(_) => ep };
+    check("dt_apollo11_weekday_sunday", weekday_eq(weekday(moon), Weekday::Sunday) and { to_unix_secs(moon) == -14182940 }, passed);
+
+    // 4. Exhaustive 400-year Gregorian cycle roundtrip (146,097 consecutive days!)
+    let mut cycle_ok = true;
+    for_n(146097usize) { i =>
+        let z = i as i64;
+        let (y, m, d) = civil_from_days(z);
+        when(days_from_civil(y, m, d) != z) { cycle_ok = false }
+    };
+    check("dt_hinnant_400yr_146097_day_roundtrip", cycle_ok, passed);
+
+    // 5. RFC 3339 parse & format: 2026-12-10T01:35:00Z (Thursday!)
+    let sample_ok = match(parse_rfc3339("2026-12-10T01:35:00Z")) {
+        Ok(dt) =>
+            let s = to_unix_secs(dt);
+            let back = from_unix_secs(s);
+            format_rfc3339(back).as_str() == "2026-12-10T01:35:00Z"
+            and { weekday_eq(weekday(dt), Weekday::Thursday) },
+        Err(_) => false
+    };
+    check("dt_rfc3339_2026_12_10_roundtrip", sample_ok, passed);
+
+    // 6. Fractional seconds & timezone offsets
+    let tz_ok = match((parse_rfc3339("2026-12-10T03:35:00.250+02:00"), parse_rfc3339("2026-12-10T01:35:00.25Z"))) {
+        (Ok(a), Ok(b)) =>
+            dt_eq_instant(a, b)
+            and { format_rfc3339(a).as_str() == "2026-12-10T03:35:00.25+02:00" }
+            and { format_rfc3339(to_utc(a)).as_str() == "2026-12-10T01:35:00.25Z" }
+            and { format_rfc3339(with_offset(b, -19800i32)).as_str() == "2026-12-09T20:05:00.25-05:30" },
+        _ => false
+    };
+    check("dt_rfc3339_fractional_and_tz_offsets", tz_ok, passed);
+
+    // 7. Duration arithmetic crossing leap day 2024-02-29 & millisecond borrow/carry
+    let leap_start = match(parse_rfc3339("2024-02-28T12:00:00Z")) { Ok(d) => d, Err(_) => ep };
+    let plus1 = add_days(leap_start, 1);
+    let plus2 = add_days(leap_start, 2);
+    let ms_added = add_millis(add_millis(leap_start, 1500), -750);
+    let arith_ok = format_rfc3339(plus1).as_str() == "2024-02-29T12:00:00Z"
+        and { format_rfc3339(plus2).as_str() == "2024-03-01T12:00:00Z" }
+        and { diff_secs(plus2, leap_start) == 172800 }
+        and { format_rfc3339(ms_added).as_str() == "2024-02-28T12:00:00.75Z" }
+        and { diff_nanos(ms_added, leap_start) == 750000000 }
+        and { dt_before(leap_start, ms_added) };
+    check("dt_duration_arithmetic_leap_and_millis", arith_ok, passed);
+
+    // 8. RFC 3339 error rejections
+    check("dt_err_non_leap_feb29", parse_rfc3339("2026-02-29T00:00:00Z").is_err(), passed);
+    check("dt_err_bad_month", parse_rfc3339("2026-13-01T00:00:00Z").is_err(), passed);
+    check("dt_err_bad_hour", parse_rfc3339("2026-12-10T24:00:00Z").is_err(), passed);
+    check("dt_err_missing_tz", parse_rfc3339("2026-12-10T01:35:00").is_err(), passed);
+    check("dt_err_trailing_garbage", parse_rfc3339("2026-12-10T01:35:00Z!").is_err(), passed)
+}
+
+// Effect-polymorphic business function using ONLY `/ Trace` (zero coupling to output sink!)
+fn handle_request() -> i64 / Trace {
+    let mut rfields = Vec::new();
+    Vec::push(&mut rfields, kv_int("req_id", 42));
+    in_span("http_request", rfields, fn() -> i64 / Trace {
+        let mut dfields = Vec::new();
+        Vec::push(&mut dfields, kv_str("path", "/api/users"));
+        trace_debug("router", "matched route", dfields);
+
+        let mut sfields = Vec::new();
+        Vec::push(&mut sfields, kv_str("table", "users"));
+        let rows = in_span("db_query", sfields, fn() -> i64 / Trace {
+            let mut qfields = Vec::new();
+            Vec::push(&mut qfields, kv_int("rows", 7));
+            Vec::push(&mut qfields, kv_bool("cached", false));
+            trace_info("db", "query ok", qfields);
+            7
+        });
+
+        let mut wfields = Vec::new();
+        Vec::push(&mut wfields, kv_float("latency_ms", 12.5));
+        trace_warn("http", "slow response", wfields);
+        rows
+    })
+}
+
+fn test_tracing(passed: &mut usize) / Console + Process {
+    // 1. Pure in-memory capture handler (Info filter drops Debug, keeps Info & Warn)
+    let (res1, captured) = with_capture_tracer(Level::Info, handle_request);
+    let cap_ok = res1 == 7
+        and { captured.len() == 2usize }
+        and { captured[0].target.as_str() == "db" }
+        and { captured[0].message.as_str() == "query ok" }
+        and { captured[0].span_path.len() == 2usize }
+        and { captured[0].span_path[0].as_str() == "http_request" }
+        and { captured[0].span_path[1].as_str() == "db_query" }
+        and { captured[0].fields.len() == 4usize } // req_id + table + rows + cached
+        and { captured[1].target.as_str() == "http" }
+        and { captured[1].span_path.len() == 1usize } // db_query exited!
+        and { captured[1].span_path[0].as_str() == "http_request" };
+    check("tracing_capture_handler_spans_and_level_filter", cap_ok, passed);
+
+    // 2. JSON-lines handler (Debug level captures all 3 events!)
+    let (res2, jlines) = with_json_buffer_tracer(Level::Debug, handle_request);
+    let json_ok = res2 == 7
+        and { jlines.len() == 3usize }
+        and { str_contains(jlines[0].as_str(), "\"level\":\"DEBUG\"") }
+        and { str_contains(jlines[1].as_str(), "\"spans\":[\"http_request\",\"db_query\"]") }
+        and { str_contains(jlines[1].as_str(), "\"req_id\":42") }
+        and { str_contains(jlines[1].as_str(), "\"table\":\"users\"") }
+        and { str_contains(jlines[2].as_str(), "\"level\":\"WARN\"") };
+    check("tracing_json_handler_structured_lines", json_ok, passed);
+
+    // 3. Pretty console handler
+    let (res3, plines) = with_pretty_buffer_tracer(Level::Info, handle_request);
+    let pretty_ok = res3 == 7
+        and { plines.len() == 2usize }
+        and { str_contains(plines[0].as_str(), "[INFO] db {http_request > db_query}: query ok") }
+        and { str_contains(plines[0].as_str(), "req_id=42") }
+        and { str_contains(plines[0].as_str(), "table=\"users\"") }
+        and { str_contains(plines[1].as_str(), "[WARN] http {http_request}: slow response") };
+    check("tracing_pretty_handler_formatting", pretty_ok, passed);
+
+    // 4. Live Console handlers (`with_json_tracer` and `with_pretty_tracer`) run cleanly
+    let live_j = with_json_tracer(Level::Error, fn() -> i64 / Trace {
+        trace_msg(Level::Info, "test", "filtered out");
+        let mut ef = Vec::new();
+        Vec::push(&mut ef, kv_int("code", 503));
+        trace_error("live_json", "demo error", ef);
+        1
+    });
+    let live_p = with_pretty_tracer(Level::Error, fn() -> i64 / Trace {
+        let mut ef = Vec::new();
+        Vec::push(&mut ef, kv_str("env", "test"));
+        trace_error("live_pretty", "demo error", ef);
+        2
+    });
+    check("tracing_live_console_handlers", live_j == 1 and { live_p == 2 }, passed)
+}
+
+fn main() -> i64 {
+    run_host(fn() {
+        let mut passed = 0usize;
+        println("=== packages/regex (Regex + DateTime + Tracing) Verification Suite ===");
+        test_regex(&mut passed);
+        test_datetime(&mut passed);
+        test_tracing(&mut passed);
+        println(str_cat(("REGEX_DATETIME_TRACING_TESTS_PASSED: ", passed, " checks")).as_str())
+    });
+    0
+}
