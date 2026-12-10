@@ -15,9 +15,11 @@ use std::gpu::{
 pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
     when(i < n) {
-        let xv = gpu_ld_global_f32(x, i as u64);
-        let yv = gpu_ld_global_f32(y, i as u64);
-        gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+        unsafe {
+            let xv = gpu_ld_global_f32(x, i as u64);
+            let yv = gpu_ld_global_f32(y, i as u64);
+            gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+        }
     }
 }
 
@@ -26,13 +28,15 @@ pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
 pub fn saxpy_v4(a: f32, x: u64, y: u64, n4: u32) {
     let i = global_id_x();
     when(i < n4) {
-        let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x, i as u64);
-        let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y, i as u64);
-        gpu_st_global_f32x4(
-            y, i as u64,
-            gpu_f32_fma(a, x0, y0), gpu_f32_fma(a, x1, y1),
-            gpu_f32_fma(a, x2, y2), gpu_f32_fma(a, x3, y3)
-        )
+        unsafe {
+            let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x, i as u64);
+            let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y, i as u64);
+            gpu_st_global_f32x4(
+                y, i as u64,
+                gpu_f32_fma(a, x0, y0), gpu_f32_fma(a, x1, y1),
+                gpu_f32_fma(a, x2, y2), gpu_f32_fma(a, x3, y3)
+            )
+        }
     }
 }
 
@@ -40,11 +44,11 @@ pub fn saxpy_v4(a: f32, x: u64, y: u64, n4: u32) {
 #[gpu_kernel]
 pub fn warp_sum(inp: u64, out: u64) {
     let i = global_id_x();
-    let v = gpu_ld_global_f32(inp, i as u64);
+    let v = unsafe { gpu_ld_global_f32(inp, i as u64) };
     let s = warp_reduce_sum_f32(v);
     when(gpu_lane_id() == 0u32) {
         let w = i / 32u32;
-        gpu_st_global_f32(out, w as u64, s)
+        unsafe { gpu_st_global_f32(out, w as u64, s) }
     }
 }
 
@@ -57,15 +61,17 @@ pub fn warp_sum(inp: u64, out: u64) {
 pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
     let mut ch = SmemChannel::new(0u32, 2u32, 128u32);
     when(gpu_tid_x() == 0u32) { ch.init(32u32, 32u32) };
-    gpu_syncthreads();
+    unsafe { gpu_syncthreads() };
     let wid = gpu_warp_id();
     let lane = gpu_lane_id();
     if(wid == 0u32) {
         let mut t = 0u32;
         while({ t < ntiles }) {
             let slot = SmemChannel::acquire_produce(&mut ch, t >= 2u32);
-            let val = gpu_ld_global_f32(inp, (t * 32u32 + lane) as u64);
-            gpu_st_shared_f32(slot.data_off + lane * 4u32, val);
+            unsafe {
+                let val = gpu_ld_global_f32(inp, (t * 32u32 + lane) as u64);
+                gpu_st_shared_f32(slot.data_off + lane * 4u32, val)
+            };
             SmemChannel::commit_produce(slot);
             t = t + 1u32
         }
@@ -73,8 +79,10 @@ pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
         let mut t = 0u32;
         while({ t < ntiles }) {
             let slot = SmemChannel::acquire_consume(&mut ch);
-            let val = gpu_ld_shared_f32(slot.data_off + lane * 4u32);
-            gpu_st_global_f32(out, (t * 32u32 + lane) as u64, gpu_f32_fma(val, 3.0f32, 1.0f32));
+            unsafe {
+                let val = gpu_ld_shared_f32(slot.data_off + lane * 4u32);
+                gpu_st_global_f32(out, (t * 32u32 + lane) as u64, gpu_f32_fma(val, 3.0f32, 1.0f32))
+            };
             SmemChannel::release_consume(slot);
             t = t + 1u32
         }

@@ -35,22 +35,25 @@ pub fn sgemm_tiled(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
     while({ t < tiles }) {
         let a_col = t * 16u32 + tx;
         let b_row = t * 16u32 + ty;
-        let av = gpu_ld_global_f32(a_ptr, (row * n + a_col) as u64);
-        let bv = gpu_ld_global_f32(b_ptr, (b_row * n + col) as u64);
-        gpu_st_shared_f32((ty * 16u32 + tx) * 4u32, av);
-        gpu_st_shared_f32(1024u32 + (ty * 16u32 + tx) * 4u32, bv);
-        gpu_syncthreads();
+        unsafe {
+            let av = gpu_ld_global_f32(a_ptr, (row * n + a_col) as u64);
+            let bv = gpu_ld_global_f32(b_ptr, (b_row * n + col) as u64);
+            gpu_st_shared_f32((ty * 16u32 + tx) * 4u32, av);
+            gpu_st_shared_f32(1024u32 + (ty * 16u32 + tx) * 4u32, bv);
+            gpu_syncthreads()
+        };
         let mut k = 0u32;
         while({ k < 16u32 }) {
-            let sa = gpu_ld_shared_f32((ty * 16u32 + k) * 4u32);
-            let sb = gpu_ld_shared_f32(1024u32 + (k * 16u32 + tx) * 4u32);
+            let (sa, sb) = unsafe {
+                (gpu_ld_shared_f32((ty * 16u32 + k) * 4u32), gpu_ld_shared_f32(1024u32 + (k * 16u32 + tx) * 4u32))
+            };
             acc = gpu_f32_fma(sa, sb, acc);
             k = k + 1u32
         };
-        gpu_syncthreads();
+        unsafe { gpu_syncthreads() };
         t = t + 1u32
     };
-    gpu_st_global_f32(c_ptr, (row * n + col) as u64, acc)
+    unsafe { gpu_st_global_f32(c_ptr, (row * n + col) as u64, acc) }
 }
 
 // ---------------------------------------------------------------- Kernel 2: Ampere Tensor Core TF32 GEMM
@@ -81,8 +84,10 @@ pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
             let idx = tid + p * 128u32;
             let r = idx / 16u32;
             let c = idx % 16u32;
-            let av = gpu_ld_global_f32(a_ptr, ((cta_row + r) * n + (k_base + c)) as u64);
-            gpu_st_shared_f32(idx * 4u32, av);
+            unsafe {
+                let av = gpu_ld_global_f32(a_ptr, ((cta_row + r) * n + (k_base + c)) as u64);
+                gpu_st_shared_f32(idx * 4u32, av)
+            };
             p = p + 1u32
         };
         let mut q = 0u32;
@@ -90,11 +95,13 @@ pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
             let idx = tid + q * 128u32;
             let r = idx / 16u32;
             let c = idx % 16u32;
-            let bv = gpu_ld_global_f32(b_ptr, ((k_base + r) * n + (cta_col + c)) as u64);
-            gpu_st_shared_f32(2048u32 + idx * 4u32, bv);
+            unsafe {
+                let bv = gpu_ld_global_f32(b_ptr, ((k_base + r) * n + (cta_col + c)) as u64);
+                gpu_st_shared_f32(2048u32 + idx * 4u32, bv)
+            };
             q = q + 1u32
         };
-        gpu_syncthreads();
+        unsafe { gpu_syncthreads() };
 
         // 2 Tensor Core MMA steps (k = 0..7, then k = 8..15) per 16-wide K tile!
         let mut kk = 0u32;
@@ -103,20 +110,28 @@ pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
             let ar1 = ar0 + 8u32;
             let ac0 = kk + tig;
             let ac1 = ac0 + 4u32;
-            let a0 = gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac0) * 4u32));
-            let a1 = gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac0) * 4u32));
-            let a2 = gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac1) * 4u32));
-            let a3 = gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac1) * 4u32));
+            let (a0, a1, a2, a3) = unsafe {
+                (
+                    gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac0) * 4u32)),
+                    gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac0) * 4u32)),
+                    gpu_cvt_tf32(gpu_ld_shared_f32((ar0 * 16u32 + ac1) * 4u32)),
+                    gpu_cvt_tf32(gpu_ld_shared_f32((ar1 * 16u32 + ac1) * 4u32))
+                )
+            };
 
             let bc = wx * 8u32 + gid;
-            let b0 = gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig) * 16u32 + bc) * 4u32));
-            let b1 = gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig + 4u32) * 16u32 + bc) * 4u32));
+            let (b0, b1) = unsafe {
+                (
+                    gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig) * 16u32 + bc) * 4u32)),
+                    gpu_cvt_tf32(gpu_ld_shared_f32(2048u32 + ((kk + tig + 4u32) * 16u32 + bc) * 4u32))
+                )
+            };
 
             let (nd0, nd1, nd2, nd3) = gpu_mma_m16n8k8_tf32(a0, a1, a2, a3, b0, b1, d0, d1, d2, d3);
             d0 = nd0; d1 = nd1; d2 = nd2; d3 = nd3;
             kk = kk + 8u32
         };
-        gpu_syncthreads();
+        unsafe { gpu_syncthreads() };
         k_base = k_base + 16u32
     };
 
@@ -124,10 +139,12 @@ pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
     let cr1 = cr0 + 8u32;
     let cc0 = cta_col + wx * 8u32 + tig * 2u32;
     let cc1 = cc0 + 1u32;
-    gpu_st_global_f32(c_ptr, (cr0 * n + cc0) as u64, d0);
-    gpu_st_global_f32(c_ptr, (cr0 * n + cc1) as u64, d1);
-    gpu_st_global_f32(c_ptr, (cr1 * n + cc0) as u64, d2);
-    gpu_st_global_f32(c_ptr, (cr1 * n + cc1) as u64, d3)
+    unsafe {
+        gpu_st_global_f32(c_ptr, (cr0 * n + cc0) as u64, d0);
+        gpu_st_global_f32(c_ptr, (cr0 * n + cc1) as u64, d1);
+        gpu_st_global_f32(c_ptr, (cr1 * n + cc0) as u64, d2);
+        gpu_st_global_f32(c_ptr, (cr1 * n + cc1) as u64, d3)
+    }
 }
 
 // ---------------------------------------------------------------- Kernel 3: FlashAttention-style Online-Softmax Attention (D = 32)
@@ -137,7 +154,7 @@ pub fn gemm_tc_tf32(a_ptr: u64, b_ptr: u64, c_ptr: u64, n: u32) {
 pub fn flash_attn_d32(q_ptr: u64, k_ptr: u64, v_ptr: u64, o_ptr: u64, seq_len: u32, scale_log2e: f32) {
     let q_idx = gpu_bid_x();
     let d = gpu_lane_id();
-    let qv = gpu_ld_global_f32(q_ptr, (q_idx * 32u32 + d) as u64);
+    let qv = unsafe { gpu_ld_global_f32(q_ptr, (q_idx * 32u32 + d) as u64) };
 
     let mut m_max = -1.0e20f32;
     let mut l_sum = 0.0f32;
@@ -145,8 +162,9 @@ pub fn flash_attn_d32(q_ptr: u64, k_ptr: u64, v_ptr: u64, o_ptr: u64, seq_len: u
 
     let mut j = 0u32;
     while({ j < seq_len }) {
-        let kv = gpu_ld_global_f32(k_ptr, (j * 32u32 + d) as u64);
-        let vv = gpu_ld_global_f32(v_ptr, (j * 32u32 + d) as u64);
+        let (kv, vv) = unsafe {
+            (gpu_ld_global_f32(k_ptr, (j * 32u32 + d) as u64), gpu_ld_global_f32(v_ptr, (j * 32u32 + d) as u64))
+        };
         // Full warp butterfly reduction for dot(Q[q_idx], K[j]) broadcast to all 32 lanes!
         let mut dot = gpu_f32_mul(qv, kv);
         dot = gpu_f32_add(dot, gpu_shfl_xor_f32(dot, 16u32));
@@ -164,7 +182,7 @@ pub fn flash_attn_d32(q_ptr: u64, k_ptr: u64, v_ptr: u64, o_ptr: u64, seq_len: u
         m_max = m_new;
         j = j + 1u32
     };
-    gpu_st_global_f32(o_ptr, (q_idx * 32u32 + d) as u64, gpu_f32_div(acc, l_sum))
+    unsafe { gpu_st_global_f32(o_ptr, (q_idx * 32u32 + d) as u64, gpu_f32_div(acc, l_sum)) }
 }
 
 // ---------------------------------------------------------------- Kernel 4: Vectorized f32x4 + Warp/Block Sum Reduction
@@ -176,20 +194,20 @@ pub fn reduce_sum_v4(inp: u64, out: u64, n4: u32) {
     let mut i = global_id_x();
     let mut s = 0.0f32;
     while({ i < n4 }) {
-        let (a, b, c, d) = gpu_ld_global_f32x4(inp, i as u64);
+        let (a, b, c, d) = unsafe { gpu_ld_global_f32x4(inp, i as u64) };
         s = gpu_f32_add(s, gpu_f32_add(gpu_f32_add(a, b), gpu_f32_add(c, d)));
         i = i + stride
     };
     let ws = warp_reduce_sum_f32(s);
     let lane = gpu_lane_id();
     let wid = gpu_warp_id();
-    when(lane == 0u32) { gpu_st_shared_f32(wid * 4u32, ws) };
-    gpu_syncthreads();
+    when(lane == 0u32) { unsafe { gpu_st_shared_f32(wid * 4u32, ws) } };
+    unsafe { gpu_syncthreads() };
     when(wid == 0u32) {
         let nwarps = gpu_bdim_x() / 32u32;
-        let v = if(lane < nwarps) { gpu_ld_shared_f32(lane * 4u32) } else { 0.0f32 };
+        let v = if(lane < nwarps) { unsafe { gpu_ld_shared_f32(lane * 4u32) } } else { 0.0f32 };
         let bs = warp_reduce_sum_f32(v);
-        when(lane == 0u32) { let _ = gpu_atomic_add_f32(out, 0u64, bs); () }
+        when(lane == 0u32) { let _ = unsafe { gpu_atomic_add_f32(out, 0u64, bs) }; () }
     }
 }
 
@@ -272,7 +290,7 @@ pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
             let albedo = match(hit_id) { 1u32 => 0.55f32, 2u32 => 0.85f32, 3u32 => 0.70f32, _ => 0.90f32 };
             lum = gpu_f32_min(1.0f32, gpu_f32_fma(albedo, gpu_f32_fma(0.85f32, ndl, 0.15f32), gpu_f32_mul(0.5f32, spec)))
         };
-        gpu_st_global_f32(out_ptr, (py * w + px) as u64, lum)
+        unsafe { gpu_st_global_f32(out_ptr, (py * w + px) as u64, lum) }
     } }
 }
 
