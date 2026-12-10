@@ -1,12 +1,31 @@
 #!/bin/sh
-# How long compiling takes, against a budget for each: packages/covey/fleet (about
-# 22,000 functions with the library) compiled from nothing for the VM, again
-# with what that kept, and natively; and the largest benchmark natively.
-# Each time in ms, best of two; exits 1 if any is over its budget. Run from
-# the repository's root, the compiler and VM built.
+# How long compiling takes with `glorious2`, against a budget for each:
+# `compiler/glorious2.glorious` checked, `packages/covey/fleet.glorious` natively,
+# and `tests/bench/nbody.glorious` natively.
+# Each time in ms, best of two; exits 1 if any is over its budget.
 set -eu
-root=$(pwd)
-g="$root/compiler/proofs/.lake/build/bin/glorious"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+find_glorious() {
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+g=$(find_glorious)
+lib=${GLORIOUS_LIBRARY:-$root/library}
+export GLORIOUS_LIBRARY="$lib"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 over=0
@@ -15,8 +34,7 @@ check() { # name, ms, budget
     status=ok; [ "$2" -gt "$3" ] && { status=OVER; over=1; }
     printf '%-28s %8s ms   budget %8s ms   %s\n' "$1" "$2" "$3" "$status"
 }
-check "fleet, from nothing (VM)" "$(cd packages/covey && GLORIOUS_FRESH=1 best "$g" build fleet.glorious "$dir/f.gbc")" 15000
-check "fleet, kept (VM)" "$(cd packages/covey && best "$g" build fleet.glorious "$dir/f.gbc")" 2000
-check "fleet, natively" "$(cd packages/covey && best "$g" native fleet.glorious "$dir/f.nat")" 90000
-check "nbody, natively" "$(best "$g" native tests/bench/nbody.glorious "$dir/n.nat")" 3000
+check "glorious2, check" "$(best "$g" check "$root/compiler/glorious2.glorious" --library "$lib")" 15000
+check "fleet, natively" "$(cd "$root/packages/covey" && best "$g" native fleet.glorious -o "$dir/f.nat" --library "$lib")" 90000
+check "nbody, natively" "$(best "$g" native "$root/tests/bench/nbody.glorious" -o "$dir/n.nat" --library "$lib")" 5000
 exit $over

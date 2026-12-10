@@ -8,13 +8,33 @@
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GLORIOUS = os.path.join(ROOT, ".lake/build/bin/glorious")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _find_glorious():
+    for env_key in ("GLORIOUS_BIN", "GLORIOUS"):
+        val = os.environ.get(env_key)
+        if val and os.access(val, os.X_OK):
+            return val
+    for rel in ("build/bootstrap/glorious2", "build/glorious2"):
+        cand = os.path.join(ROOT, rel)
+        if os.access(cand, os.X_OK):
+            return cand
+    for name in ("glorious2", "glorious2-base"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return os.path.join(ROOT, "build/bootstrap/glorious2")
+
+
+GLORIOUS = _find_glorious()
+LIBRARY = os.environ.get("GLORIOUS_LIBRARY", os.path.join(ROOT, "library"))
 TOKEN = re.compile(r"\s+|[A-Za-z_][A-Za-z_0-9]*|\d+|\"(?:[^\"\\]|\\.)*\"|.")
 
 
@@ -26,7 +46,7 @@ def says(src, text):
         with open(path, "w") as f:
             f.write(src)
         try:
-            p = subprocess.run([GLORIOUS, "build", path, os.path.join(d, "p.gbc")], capture_output=True,
+            p = subprocess.run([GLORIOUS, "check", path, "--library", LIBRARY], capture_output=True,
                                text=True, timeout=20, env=dict(os.environ, XDG_CACHE_HOME=os.path.join(d, "cache")))
         except subprocess.TimeoutExpired:
             return text == "timeout"

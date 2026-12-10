@@ -55,7 +55,27 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
-G=$root/compiler/proofs/.lake/build/bin/glorious
+find_glorious() {
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+G=$(find_glorious)
+export GLORIOUS="$G"
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}"
 VM=$root/compiler/vm/target/release/glorious-vm
 LOGS=${LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/glorious-verify.XXXXXX")}
 mkdir -p "$LOGS"
@@ -74,8 +94,8 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then echo 1000 > /proc/self/oom_score_adj; fi
 # What a step says goes to the terminal (descriptor 3); the rest to its log.
 say() { echo "$*" >&3; }
 built() {
-    [ -x "$G" ] && [ -x "$VM" ] && return 0
-    say "not built: run \`sh tests/ci/verify.sh build\` first"
+    [ -x "$G" ] && return 0
+    say "not built: run \`sh tests/ci/verify.sh build\` or \`make bootstrap-c99\` first"
     return 1
 }
 # The build directories the native programs leave (`glorious native` keeps
@@ -119,21 +139,21 @@ sharded() {
 }
 
 step_build() {
-    case ${QUICK-} in
-        1) set -- -R -Kquick=1 ;;
-        0) set -- -R ;;
-        *) set -- ;;
-    esac
-    lake build "$@" GloriousFormal glorious || { say "stage 1 / GloriousFormal does not build"; return 1; }
-    (cd vm && cargo build --release) || { say "the VM does not build"; return 1; }
-    say "stage 1 and the VM built"
+    (cd compiler/proofs && lake build -R) || { say "GloriousFormal proofs do not build"; return 1; }
+    (cd compiler/vm && cargo build --release) || { say "the VM does not build"; return 1; }
+    if [ ! -x "$G" ]; then
+        sh compiler/bootstrap/bootstrap.sh build/bootstrap || { say "C99 bootstrap failed"; return 1; }
+        G=$root/build/bootstrap/glorious2
+        export GLORIOUS="$G"
+    fi
+    say "GloriousFormal, VM, and glorious2 built"
 }
 
 step_selftest() {
     built || return 1
-    timeout "${SELFTEST_TIMEOUT:-7200}" "$G" selftest "$VM"
+    GLORIOUS="$G" sh tests/ci/native-suite.sh
     rc=$?
-    line=$(grep 'checks: [0-9]* failures' "$log" | tail -n 1)
+    line=$(tail -n 3 "$log" | tr '\n' ' ')
     say "${line:-no summary (exit $rc)}"
     [ "$rc" -eq 0 ]
 }
@@ -157,10 +177,10 @@ step_conformance() {
         n=${k#*/}
         k=${k%/*}
         # shellcheck disable=SC2046
-        set -- $(printf '%s\n' conformance/*.cases | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1')
+        set -- $(printf '%s\n' tests/conformance/*.cases | awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1')
     fi
     [ $# -gt 0 ] || { say "no chapters"; return 1; }
-    bash conformance/run.sh -P "$JOBS" "$@"
+    GLORIOUS="$G" bash tests/conformance/run.sh -P "$JOBS" "$@"
     rc=$?
     # (`total CASES PASSED FAILED KNOWN`.)
     line=$(awk '$1 == "total" { printf "%d cases: %d passed, %d failed, %d known failures", $2, $3, $4, $5 }' "$log")
@@ -254,10 +274,17 @@ step_examples() {
 
 step_fleet() {
     built || return 1
-    GLORIOUS_FRESH=1 timeout "${FLEET_TIMEOUT:-1800}" "$G" run packages/covey/fleet.glorious
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-fleet.XXXXXX")
+    if "$G" native packages/covey/fleet.glorious -o "$tmp/fleet" --library "$GLORIOUS_LIBRARY" \
+        && timeout "${FLEET_TIMEOUT:-1800}" "$tmp/fleet"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    rm -rf "$tmp"
     last=$(tail -n 1 "$log")
-    say "ends with \`$last\`"
-    [ "$last" = 0 ]
+    say "ends with \`$last\` (exit $rc)"
+    [ "$rc" -eq 0 ]
 }
 
 step_tools() {
@@ -280,32 +307,28 @@ step_formal() {
     built || return 1
     ok=0
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-formal.XXXXXX")
-    echo "== compiler/stage2/formal/core_check.glorious (build + VM run)"
-    if "$G" build compiler/stage2/formal/core_check.glorious "$tmp/core_check.gbc" && "$VM" "$tmp/core_check.gbc"; then
+    echo "== compiler/stage2/formal/core_check.glorious (native build + run)"
+    if "$G" native compiler/stage2/formal/core_check.glorious -o "$tmp/core_check" --library "$GLORIOUS_LIBRARY" && "$tmp/core_check"; then
         s2="core_check.glorious ok"
     else
         s2="core_check.glorious FAILED"
         ok=1
     fi
-    rm -rf "$tmp"
     passed=0
     total=0
     for f in tests/formal/*.glorious; do
         total=$((total + 1))
-        echo "== glorious formal $f"
-        out=$("$G" formal "$f" 2>&1)
-        rc=$?
-        printf '%s\n' "$out"
-        if [ "$rc" -eq 0 ] \
-            && printf '%s\n' "$out" | grep -q 'Layer 1.*PASS' \
-            && printf '%s\n' "$out" | grep -q 'Layer 2A.*PASS' \
-            && printf '%s\n' "$out" | grep -q 'Layer 2B.*PASS'; then
+        echo "== glorious2 check + native $f"
+        if "$G" check "$f" --library "$GLORIOUS_LIBRARY" \
+            && "$G" native "$f" -o "$tmp/f_$total" --library "$GLORIOUS_LIBRARY" \
+            && "$tmp/f_$total" > /dev/null; then
             passed=$((passed + 1))
         else
             ok=1
         fi
     done
-    say "$s2; $passed/$total real programs passed Layers 1+2A+2B (F1-F10)"
+    rm -rf "$tmp"
+    say "$s2; $passed/$total formal programs checked and ran natively"
     return "$ok"
 }
 

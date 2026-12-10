@@ -130,9 +130,24 @@ else
     bad "x86_64-linux-musl second build failed"
 fi
 
+has_android_ndk() {
+    [ "${SKIP_ANDROID:-0}" = "1" ] && return 1
+    if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" ]; then return 0; fi
+    if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt" ]; then return 0; fi
+    sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}
+    if [ -d "$sdk/ndk" ]; then
+        for d in "$sdk"/ndk/*; do
+            [ -d "$d/toolchains/llvm/prebuilt" ] && return 0
+        done
+    fi
+    return 1
+}
+
 echo "=== [2] Android multi-ABI .so & signed fat APK (packages/tools/android/build-apk.sh) ==="
 
-if GLORIOUS2="$GLORIOUS" GLORIOUS_LIBRARY="$GLORIOUS_LIBRARY" \
+if ! has_android_ndk; then
+    echo "  SKIP: Android NDK not installed (or SKIP_ANDROID=1)"
+elif GLORIOUS2="$GLORIOUS" GLORIOUS_LIBRARY="$GLORIOUS_LIBRARY" \
     sh "$repo/packages/tools/android/build-apk.sh" "$repo/tests/android/hello_glorious_apk/main.glorious" \
         --abi arm64-v8a,x86_64 \
         --package com.glorious.crosstest \
@@ -240,27 +255,31 @@ else
 fi
 
 # `glorious-build android init` + `android check` + `android build`
-if (cd "$work" && "$GB" android init my_app); then
-    ok "glorious-build android init my_app"
+if ! has_android_ndk; then
+    echo "  SKIP: glorious-build android check/build (no Android NDK or SKIP_ANDROID=1)"
 else
-    bad "glorious-build android init my_app failed"
-fi
+    if (cd "$work" && "$GB" android init my_app); then
+        ok "glorious-build android init my_app"
+    else
+        bad "glorious-build android init my_app failed"
+    fi
 
-if (cd "$work/my_app" && "$GB" android check >"$work/acheck.out" 2>&1); then
-    ok "glorious-build android check verified SDK/NDK & [android] manifest"
-else
-    bad "glorious-build android check failed: $(cat "$work/acheck.out")"
-fi
+    if (cd "$work/my_app" && "$GB" android check >"$work/acheck.out" 2>&1); then
+        ok "glorious-build android check verified SDK/NDK & [android] manifest"
+    else
+        bad "glorious-build android check failed: $(cat "$work/acheck.out")"
+    fi
 
-if (cd "$work/my_app" && "$GB" android build); then
-    APK="$work/my_app/target/android/debug/my_app.apk"
-    check_file_match "glorious-build android build fat APK" "$APK" "Android package|Zip archive"
-    mkdir -p "$work/gb_apk_unzip"
-    unzip -q -o "$APK" -d "$work/gb_apk_unzip"
-    check_file_match "glorious-build APK arm64-v8a .so" "$work/gb_apk_unzip/lib/arm64-v8a/libmy_app.so" "ELF 64-bit LSB shared object, ARM aarch64"
-    check_file_match "glorious-build APK x86_64 .so" "$work/gb_apk_unzip/lib/x86_64/libmy_app.so" "ELF 64-bit LSB shared object, x86-64"
-else
-    bad "glorious-build android build failed"
+    if (cd "$work/my_app" && "$GB" android build); then
+        APK="$work/my_app/target/android/debug/my_app.apk"
+        check_file_match "glorious-build android build fat APK" "$APK" "Android package|Zip archive"
+        mkdir -p "$work/gb_apk_unzip"
+        unzip -q -o "$APK" -d "$work/gb_apk_unzip"
+        check_file_match "glorious-build APK arm64-v8a .so" "$work/gb_apk_unzip/lib/arm64-v8a/libmy_app.so" "ELF 64-bit LSB shared object, ARM aarch64"
+        check_file_match "glorious-build APK x86_64 .so" "$work/gb_apk_unzip/lib/x86_64/libmy_app.so" "ELF 64-bit LSB shared object, x86-64"
+    else
+        bad "glorious-build android build failed"
+    fi
 fi
 
 echo "cross-suite: $passed passed, $failed failed"

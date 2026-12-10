@@ -22,24 +22,16 @@ set -eu
 ulimit -c 0
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-/tmp/g2-browser}
-BASE_G=${BASE_GLORIOUS:-/home/malek/.local/bin/glorious2-base}
-WASM_OPT=${WASM_OPT:-/home/malek/.cargo/bin/wasm-opt}
-NODE=${NODE:-/usr/bin/node}
+G=${GLORIOUS:-$root/build/bootstrap/glorious2}
+if [ ! -x "$G" ] && command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+fi
+WASM_OPT=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || true)}
+NODE=${NODE:-$(command -v node)}
 
 if [ ! -x "$G" ]; then
-    if [ -x /tmp/g2-wasm ]; then
-        G=/tmp/g2-wasm
-    else
-        echo "test-browser.sh: compiler not found at $G (set GLORIOUS=/path/to/g2-browser)" >&2
-        exit 1
-    fi
-fi
-if [ ! -x "$WASM_OPT" ]; then
-    WASM_OPT=$(command -v wasm-opt)
-fi
-if [ ! -x "$NODE" ]; then
-    NODE=$(command -v node)
+    echo "test-browser.sh: compiler not found at $G (set GLORIOUS=/path/to/glorious2)" >&2
+    exit 1
 fi
 
 export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
@@ -69,6 +61,17 @@ bad() {
 
 run_cpu() {
     nice -n 19 ionice -c 3 timeout 30s "$@"
+}
+
+opt_wasm() {
+    in_w=$1
+    out_w=$2
+    if [ -n "$WASM_OPT" ] && [ -x "$WASM_OPT" ]; then
+        run_cpu "$WASM_OPT" -O2 "$in_w" -o "$out_w"
+    else
+        run_cpu "$NODE" -e 'const fs=require("fs"); if(!WebAssembly.validate(fs.readFileSync(process.argv[1]))) process.exit(1);' "$in_w" \
+            && cp "$in_w" "$out_w"
+    fi
 }
 
 echo "=== [1/5] Emit & Validate Browser Host JS/TS Glue from bindgen.glorious ==="
@@ -262,7 +265,7 @@ else
 fi
 
 if run_cpu "$G" wasm "$tmp/t1/main_browser.glorious" -o "$tmp/t1/app_browser.wasm" 2>"$tmp/t1/wasm.err" \
-   && run_cpu "$WASM_OPT" -O2 "$tmp/t1/app_browser.wasm" -o "$tmp/t1/app_browser.opt.wasm" 2>"$tmp/t1/opt.err"; then
+   && opt_wasm "$tmp/t1/app_browser.wasm" "$tmp/t1/app_browser.opt.wasm" 2>"$tmp/t1/opt.err"; then
     ok "t1c browser WASM compiled & validated with wasm-opt -O2"
     if run_cpu "$NODE" --input-type=module -e '
 import fs from "node:fs";
@@ -413,7 +416,7 @@ fn main() {
 EOF
 
 if run_cpu "$G" wasm "$tmp/t2/browser_effects.glorious" -o "$tmp/t2/browser_effects.wasm" 2>"$tmp/t2/wasm.err" \
-   && run_cpu "$WASM_OPT" -O2 "$tmp/t2/browser_effects.wasm" -o "$tmp/t2/browser_effects.opt.wasm" 2>"$tmp/t2/opt.err"; then
+   && opt_wasm "$tmp/t2/browser_effects.wasm" "$tmp/t2/browser_effects.opt.wasm" 2>"$tmp/t2/opt.err"; then
     ok "t2b browser_effects.wasm compiled & validated with wasm-opt -O2"
     if run_cpu "$NODE" --input-type=module -e '
 import fs from "node:fs";
@@ -560,7 +563,7 @@ pub extern "C" fn greet_and_store(ptr: i32, len: i32) -> i64 {
 EOF
 
 if run_cpu "$G" wasm --lib "$tmp/t2/browser_lib.glorious" -o "$tmp/t2/browser_lib.wasm" 2>"$tmp/t2/lib.err" \
-   && run_cpu "$WASM_OPT" -O2 "$tmp/t2/browser_lib.wasm" -o "$tmp/t2/browser_lib.opt.wasm" 2>"$tmp/t2/lib.opt.err"; then
+   && opt_wasm "$tmp/t2/browser_lib.wasm" "$tmp/t2/browser_lib.opt.wasm" 2>"$tmp/t2/lib.opt.err"; then
     if run_cpu "$NODE" --input-type=module -e '
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -594,8 +597,9 @@ else
     bad "t3a Browser --lib compile/opt" "$(cat "$tmp/t2/lib.err" "$tmp/t2/lib.opt.err" 2>/dev/null)"
 fi
 
-# Regression gate 1: `glorious2-base check --library library compiler/glorious2.glorious`
-if [ -x "$BASE_G" ]; then
+# Regression gate 1: `glorious2 check --library library compiler/glorious2.glorious`
+BASE_G=${BASE_GLORIOUS:-$G}
+if [ -n "$BASE_G" ] && [ -x "$BASE_G" ]; then
     if run_cpu "$BASE_G" check --library "$root/library" "$root/compiler/glorious2.glorious" 2>"$tmp/base_chk.err"; then
         ok "t3b glorious2-base check --library library compiler/glorious2.glorious"
     else

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fast local Stage-2 CI verification script.
 # Mirrors `.github/workflows/ci.yml` + direct x86-64, GPU, and C99 backend gates
-# using an existing Stage-2 compiler (`SEED`, default `/home/malek/Projects/agents/glorious2-good`).
+# using an existing Stage-2 compiler (`SEED` / `GLORIOUS`).
 #
 # Usage:
 #   sh tests/ci/stage2-ci.sh              # Gen1 -> Gen2 (LTO) -> Gen3 (warm) + all 7 parallel gates
@@ -12,7 +12,27 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
-seed=${SEED:-/home/malek/Projects/agents/glorious2-good}
+find_glorious() {
+    if [ -n "${SEED:-}" ] && [ -x "$SEED" ]; then
+        printf '%s\n' "$SEED"
+    elif [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+
+seed=$(find_glorious)
 out_dir=${OUT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/glorious-s2ci.XXXXXX")}
 keep_out=${KEEP_OUT:-0}
 gates_only=0
@@ -31,8 +51,8 @@ trap cleanup EXIT
 mkdir -p "$out_dir/cache"
 export XDG_CACHE_HOME="$out_dir/cache"
 export GLORIOUS_CACHE_DIR="$out_dir/cache"
-export GLORIOUS_LIBRARY="$root/library"
-export GLORIOUS_RT="$root/compiler/runtime/libglorious_rt.a"
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}"
 
 t_start=$(date +%s)
 

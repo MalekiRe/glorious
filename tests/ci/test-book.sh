@@ -17,7 +17,9 @@ export GLORIOUS_LIBRARY="$root/library"
 mkdir -p "$tmp/cache"
 
 # Build full libglorious_rt.a (including intrinsics.c + switch.S) in temp dir if needed
-if [ -f "$root/compiler/runtime/libglorious_rt.a" ]; then
+if [ -n "${GLORIOUS_RT:-}" ] && [ -f "$GLORIOUS_RT" ]; then
+    rt_lib="$GLORIOUS_RT"
+elif [ -f "$root/compiler/runtime/libglorious_rt.a" ]; then
     rt_lib="$root/compiler/runtime/libglorious_rt.a"
 else
     if [ ! -x "$base_g" ]; then

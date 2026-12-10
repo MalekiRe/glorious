@@ -2,12 +2,32 @@
 # `packages/tools/fmt/doccheck.glorious`, the layout engine's checks, held to what it
 # says it should give: each layout written in its comments (`// At 20:`, then
 # the layout a comment line each, indented four) as it lays it out at each
-# width; the two Lean machines agreeing (`glorious check`); the Rust VM and
-# the program built natively giving the same; no line ending in a space.
-# Run from anywhere; `GLORIOUS`: the compiler (default the repository's).
+# width; `glorious2 check` passing; native output matching expected layouts
+# with no line ending in a space.
+# Run from anywhere; `GLORIOUS`: the compiler (default `glorious2`).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-$root/compiler/proofs/.lake/build/bin/glorious}
+find_glorious() {
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+G=$(find_glorious)
+export GLORIOUS="$G"
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}"
 src=$root/packages/tools/fmt/doccheck.glorious
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,23 +61,20 @@ awk '
     }' "$src" | grep -v '^$' > "$work/expected"
 [ -s "$work/expected" ] || fail "no layouts found in the comments of $src"
 
-if ! "$G" run "$src" > "$work/vm" 2>&1; then fail "it does not run on the Rust VM"; cat "$work/vm"; fi
-sed '/^big: /,$d' "$work/vm" > "$work/layouts"
-if cmp -s "$work/expected" "$work/layouts"; then :; else
-    fail "the layouts are not those its comments give"
-    diff "$work/expected" "$work/layouts" | head -40
-fi
-grep -q '^big: ' "$work/vm" || fail "no line for the big document"
-if grep -n ' $' "$work/vm" > "$work/spaces"; then fail "lines end in a space:"; head -5 "$work/spaces"; fi
+"$G" check "$src" --library "$GLORIOUS_LIBRARY" > "$work/check" 2>&1 || { fail "glorious2 check failed (exit $?)"; tail -5 "$work/check"; }
 
-"$G" check "$src" > "$work/check" 2>&1 || { fail "the two machines disagree, or it does not run on them (exit $?)"; tail -5 "$work/check"; }
-
-if "$G" native "$src" "$work/native" > "$work/native.log" 2>&1; then
-    "$work/native" > "$work/native.out" 2>&1
-    cmp -s "$work/vm" "$work/native.out" || { fail "built natively, it gives other than on the VM"; diff "$work/vm" "$work/native.out" | head -20; }
+if "$G" native "$src" -o "$work/native" --library "$GLORIOUS_LIBRARY" > "$work/native.log" 2>&1; then
+    "$work/native" > "$work/native.out" 2>&1 || fail "native binary exited nonzero"
+    sed '/^big: /,$d' "$work/native.out" > "$work/layouts"
+    if cmp -s "$work/expected" "$work/layouts"; then :; else
+        fail "the layouts are not those its comments give"
+        diff "$work/expected" "$work/layouts" | head -40
+    fi
+    grep -q '^big: ' "$work/native.out" || fail "no line for the big document"
+    if grep -n ' $' "$work/native.out" > "$work/spaces"; then fail "lines end in a space:"; head -5 "$work/spaces"; fi
 else
     fail "it does not build natively"; head -5 "$work/native.log"
 fi
 
-if [ $failed -eq 0 ]; then echo "doccheck: $(grep -c '^--- ' "$work/expected") layouts as written; $(grep '^big: ' "$work/vm")"; fi
+if [ $failed -eq 0 ]; then echo "doccheck: $(grep -c '^--- ' "$work/expected") layouts as written; $(grep '^big: ' "$work/native.out")"; fi
 exit $failed

@@ -12,17 +12,32 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-/tmp/g2-wasm}
-WASM_OPT=${WASM_OPT:-/home/malek/.cargo/bin/wasm-opt}
-WASMER=${WASMER:-$(command -v wasmer)}
+find_glorious() {
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+G=$(find_glorious)
+WASM_OPT=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || true)}
+WASMER=${WASMER:-$(command -v wasmer 2>/dev/null || true)}
+WASI_RUNNER=${WASI_RUNNER:-node}
 NODE=${NODE:-$(command -v node)}
 
 if [ ! -x "$G" ]; then
     echo "test-wasm.sh: compiler not found at $G (set GLORIOUS=/path/to/glorious2)" >&2
     exit 1
-fi
-if [ ! -x "$WASM_OPT" ]; then
-    WASM_OPT=$(command -v wasm-opt)
 fi
 
 export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
@@ -36,6 +51,32 @@ fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/g2-wasm-suite.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+
+cat > "$tmp/wasi_run.mjs" << 'EOF'
+import fs from "node:fs";
+import { WASI } from "node:wasi";
+const wasmPath = process.argv[2];
+const args = [wasmPath, ...process.argv.slice(3)];
+const wasi = new WASI({ version: "preview1", args, env: process.env, returnOnExit: true });
+const mod = await WebAssembly.compile(fs.readFileSync(wasmPath));
+const inst = await WebAssembly.instantiate(mod, wasi.getImportObject());
+const code = wasi.start(inst);
+if (code) process.exit(code);
+EOF
+
+run_wasi() {
+    wasm_file=$1
+    shift
+    if [ "$WASI_RUNNER" = "wasmer" ] && [ -n "$WASMER" ] && [ -x "$WASMER" ]; then
+        if [ $# -gt 0 ]; then
+            "$WASMER" run "$wasm_file" -- "$@"
+        else
+            "$WASMER" run "$wasm_file"
+        fi
+    else
+        "$NODE" --no-warnings "$tmp/wasi_run.mjs" "$wasm_file" "$@"
+    fi
+}
 
 pass=0
 fail=0
@@ -61,11 +102,20 @@ compile_and_opt() {
         bad "$name (compile)" "$(cat "$tmp/$name.err")"
         return 1
     fi
-    if ! "$WASM_OPT" -O2 "$wasm" -o "$opt" 2>"$tmp/$name.opt.err"; then
-        bad "$name (wasm-opt validate -O2)" "$(cat "$tmp/$name.opt.err")"
-        return 1
+    if [ -n "$WASM_OPT" ] && [ -x "$WASM_OPT" ]; then
+        if ! "$WASM_OPT" -O2 "$wasm" -o "$opt" 2>"$tmp/$name.opt.err"; then
+            bad "$name (wasm-opt validate -O2)" "$(cat "$tmp/$name.opt.err")"
+            return 1
+        fi
+        ok "$name (wasm-opt validate + -O2)"
+    else
+        if ! "$NODE" -e 'const fs=require("fs"); if(!WebAssembly.validate(fs.readFileSync(process.argv[1]))) process.exit(1);' "$wasm" 2>"$tmp/$name.opt.err"; then
+            bad "$name (WebAssembly.validate)" "$(cat "$tmp/$name.opt.err")"
+            return 1
+        fi
+        cp "$wasm" "$opt"
+        ok "$name (WebAssembly.validate)"
     fi
-    ok "$name (wasm-opt validate + -O2)"
     return 0
 }
 
@@ -76,23 +126,23 @@ run_wasi_expect() {
     if ! compile_and_opt "$name" "$src"; then
         return 0
     fi
-    if ! out=$("$WASMER" run "$tmp/$name.wasm" 2>"$tmp/$name.run.err"); then
-        bad "$name (wasmer unopt)" "$(cat "$tmp/$name.run.err")"
+    if ! out=$(run_wasi "$tmp/$name.wasm" 2>"$tmp/$name.run.err"); then
+        bad "$name (wasi unopt)" "$(cat "$tmp/$name.run.err")"
         return 0
     fi
     if [ "$out" != "$expected" ]; then
-        bad "$name (wasmer unopt output)" "expected [$expected], got [$out]"
+        bad "$name (wasi unopt output)" "expected [$expected], got [$out]"
         return 0
     fi
-    if ! out_opt=$("$WASMER" run "$tmp/$name.opt.wasm" 2>"$tmp/$name.ropt.err"); then
-        bad "$name (wasmer -O2)" "$(cat "$tmp/$name.ropt.err")"
+    if ! out_opt=$(run_wasi "$tmp/$name.opt.wasm" 2>"$tmp/$name.ropt.err"); then
+        bad "$name (wasi -O2)" "$(cat "$tmp/$name.ropt.err")"
         return 0
     fi
     if [ "$out_opt" != "$expected" ]; then
-        bad "$name (wasmer -O2 output)" "expected [$expected], got [$out_opt]"
+        bad "$name (wasi -O2 output)" "expected [$expected], got [$out_opt]"
         return 0
     fi
-    ok "$name (wasmer unopt + -O2)"
+    ok "$name (wasi unopt + -O2)"
 }
 
 echo "=== [1/5] WASI Executables (wasm-opt + wasmer) ==="
@@ -144,7 +194,7 @@ fn main() / {Console} {
 }
 EOF
 if compile_and_opt "t02_overflow" "$tmp/t02_overflow.glorious"; then
-    if "$WASMER" run "$tmp/t02_overflow.wasm" >"$tmp/t02.out" 2>"$tmp/t02.err"; then
+    if run_wasi "$tmp/t02_overflow.wasm" >"$tmp/t02.out" 2>"$tmp/t02.err"; then
         bad "t02_overflow (trap check)" "expected WASM trap on i64 overflow, but exited 0"
     else
         ok "t02_overflow (clean WASM trap on signed overflow)"
@@ -351,7 +401,7 @@ fn main() {
 }
 EOF
 if compile_and_opt "t09_wasi_std" "$tmp/t09_wasi_std.glorious"; then
-    out=$("$WASMER" run "$tmp/t09_wasi_std.wasm" -- alpha beta gamma)
+    out=$(run_wasi "$tmp/t09_wasi_std.wasm" alpha beta gamma)
     exp="grow:ok
 -9876543210
 42
@@ -379,7 +429,7 @@ fn main() {
 EOF
 if compile_and_opt "t09b_exit" "$tmp/t09b_exit.glorious"; then
     rc=0
-    out=$("$WASMER" run "$tmp/t09b_exit.wasm") || rc=$?
+    out=$(run_wasi "$tmp/t09b_exit.wasm") || rc=$?
     if [ "$rc" = "42" ] && [ "$out" = "exiting-42" ]; then
         ok "t09b_exit (proc_exit returns exact code 42)"
     else
@@ -715,10 +765,10 @@ if compile_and_opt "t16_diff_bench" "$tmp/t16_diff_bench.glorious"; then
         bad "t16_diff_bench (native compile)" "$(cat "$tmp/t16.nat.err")"
     else
         "$tmp/t16_diff_native" > "$tmp/t16.native.out"
-        "$WASMER" run "$tmp/t16_diff_bench.wasm" > "$tmp/t16.wasm.out"
-        "$WASMER" run "$tmp/t16_diff_bench.opt.wasm" > "$tmp/t16.wasm_opt.out"
+        run_wasi "$tmp/t16_diff_bench.wasm" > "$tmp/t16.wasm.out"
+        run_wasi "$tmp/t16_diff_bench.opt.wasm" > "$tmp/t16.wasm_opt.out"
         if cmp -s "$tmp/t16.native.out" "$tmp/t16.wasm.out" && cmp -s "$tmp/t16.native.out" "$tmp/t16.wasm_opt.out"; then
-            ok "t16_diff_bench (byte-for-byte identical stdout: native x86-64 == wasmer unopt == wasmer -O2)"
+            ok "t16_diff_bench (byte-for-byte identical stdout: native x86-64 == wasi unopt == wasi -O2)"
         else
             bad "t16_diff_bench" "stdout mismatch between native x86-64 and WASM"
             diff -u "$tmp/t16.native.out" "$tmp/t16.wasm.out" || true

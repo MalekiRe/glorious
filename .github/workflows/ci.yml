@@ -148,11 +148,12 @@ jobs:
           GLORIOUS_LIBRARY="$PWD/library" \
           GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
             sh packages/tools/lsp/test/run.sh
-      - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, prelude-polish, doc, wasm, cross, iroh)
+      - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, prelude-polish, debug, audits, bindgen, hotpatch, doc)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
           export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          export SKIP_GPU=1
           sh tests/ci/test-diag.sh
           sh tests/ci/test-comptime.sh
           sh tests/ci/test-async.sh
@@ -160,13 +161,35 @@ jobs:
           sh tests/ci/test-simd.sh
           sh tests/ci/test-soa.sh
           sh tests/ci/test-prelude-polish.sh
+          sh tests/ci/test-debug.sh
+          sh tests/ci/test-audit-stdlib.sh
+          sh tests/ci/test-audit-compiler.sh
+          sh tests/ci/test-bindgen.sh
+          sh tests/ci/test-hotpatch.sh
+          sh tests/ci/doccheck.sh
           sh packages/tools/doc/test/run.sh
+      - name: WebAssembly, Browser, & Cross-Compilation suites (wasm, browser, cross, win-cross)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          export SKIP_GPU=1
+          sh tests/ci/test-wasm.sh
+          sh tests/ci/test-browser.sh
+          SKIP_ANDROID=1 sh tests/ci/test-cross.sh
           sh tests/ci/test-win-cross.sh
-          # Verify WebAssembly emission and Node.js WebAssembly.validate on pure programs
-          "$GLORIOUS" wasm tests/formal/coerce.glorious -o /tmp/ci-coerce.wasm --library library
-          node -e 'const fs=require("fs"); const b=fs.readFileSync("/tmp/ci-coerce.wasm"); if(!WebAssembly.validate(b)) process.exit(1); console.log("wasm validate OK:", b.length, "bytes");'
-          rm -f /tmp/ci-coerce.wasm
+      - name: Book, Iroh, & CPU-only GPU emission/diagnostics suites (SKIP_GPU=1)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          export SKIP_GPU=1
+          sh tests/ci/test-book.sh
           sh packages/iroh/test/run.sh
+          sh tests/ci/test-gpu-std.sh
+          sh tests/ci/test-gpu-diag.sh
+          sh tests/ci/test-gpu-os.sh
+          sh tests/ci/test-gpu-inspect.sh
       - name: Cross-compile Windows x86-64 toolchain (glorious2.exe + libglorious_rt_win64.a)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"

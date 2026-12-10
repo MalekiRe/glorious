@@ -6,23 +6,25 @@ LIB      ?= library
 RT       ?= compiler/runtime/libglorious_rt.a
 OUT      ?= /tmp/glorious-make
 
-.PHONY: help bootstrap bootstrap-c99 proofs check test test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu clean
+.PHONY: help bootstrap bootstrap-c99 proofs check test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
 
 help:
 	@echo "Glorious Makefile targets (CPU-safe):"
-	@echo "  make bootstrap     - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
-	@echo "  make bootstrap-c99 - Zero-Lean C99 bootstrap from pinned seed"
-	@echo "  make proofs        - Verify Lean 4 Core soundness proofs (compiler/proofs)"
-	@echo "  make check         - Typecheck the compiler itself (glorious2 + gloriousc)"
-	@echo "  make test-core     - Bootstrap + Gates 1-6 (formal, C99, LLVM, x86, build, LSP, doc)"
-	@echo "  make test-tools    - Diagnostics, hotpatch, comptime, async, intrinsics, SIMD, SoA, bindgen, gpu-inspect"
-	@echo "  make test-wasm     - WebAssembly 1.0 + WASI + cross-compilation suites"
-	@echo "  make test-browser  - Browser std & WebGPU WGSL host suite"
-	@echo "  make test-iroh     - Glorious Iroh & QUIC v1 RFC + live UDP + linear-safety suite"
-	@echo "  make test-book     - Build & verify all Glorious Book examples"
-	@echo "  make test-gpu-cpu  - CPU-only GPU suites (std::gpu, gpu-diag, gpu-os, gpu-inspect)"
-	@echo "  make test          - Run full CPU-only CI suite"
-	@echo "  make clean         - Remove temporary build outputs in $(OUT)"
+	@echo "  make bootstrap        - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
+	@echo "  make bootstrap-c99    - Zero-Lean C99 bootstrap from pinned seed"
+	@echo "  make proofs           - Verify Lean 4 Core soundness proofs (compiler/proofs)"
+	@echo "  make check            - Typecheck the compiler itself (glorious2 + gloriousc)"
+	@echo "  make test-core        - Bootstrap + Gates 1-6 (formal, C99, LLVM, x86, build, LSP, doc, doccheck)"
+	@echo "  make test-tools       - Diagnostics, hotpatch, comptime, async, intrinsics, SIMD, SoA, bindgen, debug, prelude, audits"
+	@echo "  make test-wasm        - WebAssembly 1.0 + WASI + cross-compilation + Windows cross suites"
+	@echo "  make test-browser     - Browser std & WebGPU WGSL host suite"
+	@echo "  make test-iroh        - Glorious Iroh & QUIC v1 RFC + live UDP + linear-safety suite"
+	@echo "  make test-book        - Build & verify all Glorious Book examples"
+	@echo "  make test-gpu-cpu     - CPU-only GPU suites (std::gpu, gpu-diag, gpu-os, gpu-inspect; SKIP_GPU=1)"
+	@echo "  make test-fmt         - Formatter idempotence & semantic-preservation check (fmtcheck.sh)"
+	@echo "  make test-conformance - Spec conformance suite (876 cases in tests/conformance/)"
+	@echo "  make test / make ci   - Run full CPU-only CI suite"
+	@echo "  make clean            - Remove temporary build outputs in $(OUT)"
 
 bootstrap:
 	@mkdir -p $(OUT)
@@ -49,6 +51,7 @@ check:
 test-core:
 	SEED=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/stage2-ci.sh
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh packages/tools/doc/test/run.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/doccheck.sh
 
 test-tools:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-diag.sh
@@ -59,11 +62,15 @@ test-tools:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-simd.sh
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-soa.sh
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-bindgen.sh
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-inspect.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-debug.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-prelude-polish.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-audit-stdlib.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-audit-compiler.sh
 
 test-wasm:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-wasm.sh
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-cross.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-win-cross.sh
 
 test-browser:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-browser.sh
@@ -72,15 +79,23 @@ test-iroh:
 	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh packages/iroh/test/run.sh
 
 test-book:
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-book.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/test-book.sh
 
 test-gpu-cpu:
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-std.sh
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-diag.sh
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-os.sh
-	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-inspect.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/test-gpu-std.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/test-gpu-diag.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/test-gpu-os.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/test-gpu-inspect.sh
+
+test-fmt:
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) SAMPLE=10 TESTS=/nonexistent sh packages/tools/fmt/fmtcheck.sh
+
+test-conformance:
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) bash tests/conformance/run.sh
 
 test: test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu
+
+ci: test
 
 clean:
 	rm -rf $(OUT)
