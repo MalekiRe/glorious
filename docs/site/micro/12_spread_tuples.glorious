@@ -1,0 +1,41 @@
+// Arbitrary-arity variadic tuples: `(H, ..R)` Spread generics + compile-time
+// unrolled tuple streaming — works on 6-tuples, 14-tuples, or 50-tuples with
+// ZERO `macro_rules!` hacks and zero intermediate String allocations.
+
+use std::comptime::{for_fields, field_count};
+
+trait SpreadCount { fn count(self: Self) -> i64 }
+impl SpreadCount for () { fn count(_: ()) -> i64 { 0 } }
+impl<H, ..R> SpreadCount for (H, ..R) where (..R): SpreadCount {
+    fn count(parts: (H, ..R)) -> i64 {
+        let (_, ..rest) = parts;
+        1 + <(..R) as SpreadCount>::count((..rest))
+    }
+}
+
+trait StreamPart { fn write_part(&Self, out: &mut String) }
+impl StreamPart for i64 {
+    fn write_part(n: &i64, out: &mut String) { out.push_str(format(n).as_str()) }
+}
+impl<'a> StreamPart for StrRef<'a> {
+    fn write_part(s: &StrRef<'a>, out: &mut String) { out.push_str(*s) }
+}
+impl StreamPart for Result<(), ()> {
+    fn write_part(b: &Result<(), ()>, out: &mut String) {
+        out.push_str(if(*b) { "true" } else { "false" })
+    }
+}
+
+fn stream_tuple<T>(parts: &T) -> String {
+    let mut out = String::new();
+    for_fields(parts) { _, part => StreamPart::write_part(part, &mut out) };
+    out
+}
+
+fn main() / {Console} {
+    let ir = ("%", 3i64, " = add i64 %", 1i64, ", %", 2i64);
+    // 14-element heterogeneous tuple — past Rust's 12-tuple macro ceiling!
+    let wide = ("ok=", true, " | a=", 1i64, " | b=", 2i64, " | c=", 3i64, " | d=", 4i64, " | e=", 5i64, " | f=", 6i64);
+    say(str_cat(("arity(", field_count::<(&str, i64, &str, i64, &str, i64)>(), "): ", stream_tuple(&ir).as_str())));
+    say(str_cat(("arity(14): ", stream_tuple(&wide).as_str())))
+}

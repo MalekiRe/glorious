@@ -1,0 +1,17 @@
+// Broken: `MaybeUninit<Packet>` is linear `Use<[1, 1]>` — dropping it without
+// `assume_init` or `discard_uninit` is a compile error (Error[E0302])!
+
+use std::mem::{MaybeUninit};
+
+struct Packet { seq: i64, payload: i64 }
+impl Use<[0, *]> for Packet {}
+
+fn leaked_slot() -> i64 {
+    let slot: MaybeUninit<Packet> = MaybeUninit::uninit();
+    // BUG: forgot `assume_init(slot)` or `discard_uninit(slot)`!
+    0
+}
+
+fn main() / {Console} {
+    say(leaked_slot())
+}

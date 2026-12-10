@@ -1,0 +1,35 @@
+// Zero-derive reflection & compile-time `for_fields` auto-JSON serializer!
+// Works on ANY struct with ZERO `#[derive(Serialize)]`, ZERO proc macros,
+// and ZERO runtime reflection overhead in emitted SSA.
+
+use std::comptime::{for_fields, type_name, field_count};
+
+pub struct User   { pub id: i64, pub name: &'static str, pub active: Bool }
+pub struct Metric { pub tag: &'static str, pub fps: i64, pub ok: Bool }
+
+trait ToJson { fn write_json(&Self, out: &mut String) }
+impl ToJson for i64 { fn write_json(n: &i64, out: &mut String) { out.push_str(format(n).as_str()) } }
+impl<'a> ToJson for StrRef<'a> { fn write_json(s: &StrRef<'a>, out: &mut String) { push_parts(out, ("\"", *s, "\"")) } }
+impl ToJson for Result<(), ()> {
+    fn write_json(b: &Result<(), ()>, out: &mut String) { out.push_str(if(*b) { "true" } else { "false" }) }
+}
+
+fn to_json<T>(val: &T) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    for_fields(val) { name, field =>
+        when(not(first)) { out.push_str(", ") };
+        first = false;
+        push_parts(&mut out, ("\"", name, "\": "));
+        ToJson::write_json(field, &mut out)
+    };
+    out.push_str("}");
+    out
+}
+
+fn main() / {Console} {
+    let ada = User { id: 1, name: "Ada Lovelace", active: true };
+    let gpu = Metric { tag: "render_pass", fps: 240, ok: true };
+    say(str_cat((type_name::<User>(), " (", field_count::<User>(), " fields): ", to_json(&ada).as_str())));
+    say(str_cat((type_name::<Metric>(), " (", field_count::<Metric>(), " fields): ", to_json(&gpu).as_str())))
+}

@@ -1,0 +1,32 @@
+// User-defined control flow with ZERO macros:
+// `unless` and `retry(n)` are ordinary effect-polymorphic functions using
+// trailing blocks and `@label` — no `macro_rules!`, no proc macros, zero heap overhead.
+
+fn unless<F, E: EffectRow>(cond: Bool, body: F) / E
+where F: Fn<(), Output = (), Effects = E> {
+    when(not(cond)) { body() }
+}
+
+fn retry<T, Err, F, E: EffectRow>(attempts: i64, body: F) -> Result<T, Err> / E
+where F: Fn<(i64,), Output = Result<T, Err>, Effects = E> {
+    let mut i = 1;
+    while({ i < attempts }) {
+        when(body(i)) { v => return(Ok(v), @retry) };
+        i = i + 1
+    };
+    body(attempts)
+}
+
+fn main() / {Console} {
+    unless(10 < 3) {
+        say("unless: condition was false, ran body")
+    };
+
+    let outcome = retry(3) { attempt =>
+        say(str_cat(("attempt #", attempt, "...")));
+        if(attempt == 3) { Ok("connected") }
+        else { Err("timeout") }
+    };
+    let status = outcome else { err => err };
+    say(str_cat(("result: ", status)))
+}

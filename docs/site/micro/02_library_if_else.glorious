@@ -1,0 +1,30 @@
+// `if`, `or`, and `else` are ordinary prelude functions!
+// `if(cond) { ... }` returns `Result<Out, Body>`, handing the unrun closure
+// (and its linear captures!) to `or` / `else` so mutually exclusive branches
+// safely share linear `Tx` — and `Bool` / `Option` / `Result` share one algebra.
+
+struct Tx { id: i64 }
+impl Use<[1, 1]> for Tx {}
+
+fn settle(tx: Tx, lane: &str) -> String {
+    let Tx { id } = tx;
+    str_cat(("tx#", id, " -> ", lane))
+}
+
+fn route(tx: Tx, is_vip: Bool, is_valid: Bool) -> String {
+    // All three branches capture linear `tx`; only one branch runs.
+    if(is_vip) { settle(tx, "vip-fastpath") }
+    or { if(is_valid) { settle(tx, "standard") } }
+    else { settle(tx, "rolled-back") }
+}
+
+fn parse_port(raw: Option<&str>, fallback: i64) -> i64 {
+    raw and { s => s.parse_int() } else { fallback }
+}
+
+fn main() / {Console} {
+    say(route(Tx { id: 1 }, true, true));
+    say(route(Tx { id: 2 }, false, true));
+    say(route(Tx { id: 3 }, false, false));
+    say(str_cat(("port=", parse_port(Some("8443"), 8080), ", default=", parse_port(None, 8080))))
+}

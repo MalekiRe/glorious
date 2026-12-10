@@ -1,0 +1,39 @@
+// Covey ECS compile-time query-alias safety:
+// Component column access is checked statically via traits — `(Read<A>, Read<A>)`
+// and `(Write<Pos>, Read<Vel>)` compile with zero runtime borrow checks, while
+// aliasing `(Write<Pos>, Read<Pos>)` is rejected at compile time!
+
+struct Pos { x: i64 }
+struct Vel { dx: i64 }
+impl Use<[0, *]> for Pos {}
+impl Use<[0, *]> for Vel {}
+
+struct Read<T> { _m: () }
+struct Write<T> { _m: () }
+
+trait DistinctComponents {}
+impl DistinctComponents for (Pos, Vel) {}
+impl DistinctComponents for (Vel, Pos) {}
+
+trait DisjointAccess {}
+impl<A, B> DisjointAccess for (Read<A>, Read<B>) {}
+impl<A, B> DisjointAccess for (Write<A>, Read<B>)  where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Read<A>, Write<B>)  where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Write<A>, Write<B>) where (A, B): DistinctComponents {}
+
+fn schedule_query<Q, F>(_: Q, p: &mut Pos, v: &Vel, step: F)
+where Q: DisjointAccess, F: Fn<(&mut Pos, &Vel), Output = ()> {
+    step(p, v)
+}
+
+fn main() / {Console} {
+    let mut pos = Pos { x: 10 };
+    let vel = Vel { dx: 5 };
+    let wp: Write<Pos> = Write { _m: () };
+    let rv: Read<Vel> = Read { _m: () };
+    // Statically proven disjoint: (Write<Pos>, Read<Vel>)
+    schedule_query((wp, rv), &mut pos, &vel) { p, v =>
+        p.x = p.x + v.dx
+    };
+    say(str_cat(("Covey static query passed! pos.x = ", pos.x)))
+}

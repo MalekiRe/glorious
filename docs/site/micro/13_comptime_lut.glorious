@@ -1,0 +1,43 @@
+// Pure effect-checked `comptime` lookup table + static layout verification:
+// The prime sieve runs strictly at compile time (zero loops in emitted SSA!)
+// and `comptime_assert(size_of::<T>() == ...)` verifies ABI layouts statically.
+
+use std::comptime::{comptime_assert, size_of, align_of};
+
+struct WireHeader {
+    magic: u32,
+    version: u16,
+    flags: u16,
+    payload_len: u64
+}
+
+fn build_primes() -> [i64; 8] {
+    let mut out = [0; 8];
+    let mut found = 0usize;
+    let mut cand = 2;
+    while({ found < 8usize }) {
+        let mut is_p = true;
+        let mut d = 2;
+        while({ d * d <= cand }) {
+            when(cand % d == 0) { is_p = false };
+            d = d + 1
+        };
+        when(is_p) { out[found] = cand; found = found + 1usize };
+        cand = cand + 1
+    };
+    out
+}
+
+fn main() / {Console} {
+    comptime_assert(size_of::<WireHeader>() == 16usize, "WireHeader must be 16 bytes");
+    comptime_assert(align_of::<WireHeader>() == 8usize, "WireHeader must be 8-byte aligned");
+
+    let primes = comptime { build_primes() };
+    let mut line = String::from("comptime primes: ");
+    for_n(8usize) { i =>
+        when(i > 0usize) { line.push_str(", ") };
+        line.push_str(format(&primes[i]).as_str())
+    };
+    say(str_cat(("WireHeader: size=", size_of::<WireHeader>(), "B align=", align_of::<WireHeader>(), "B")));
+    say(line.as_str())
+}

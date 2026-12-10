@@ -1,0 +1,40 @@
+// GPU OS primitives simulated purely on CPU:
+// 1. Warp-aggregated `GpuArena` (32 lanes coalesce into ONE atomic bump!)
+// 2. Bidirectional `HostcallServer` forwarding GPU `println!` into Glorious effects.
+
+use std::gpu_alloc::{GpuArena, GpuString};
+use std::gpu_hostcall::{HostcallServer};
+use std::host::{run_host};
+
+fn main() / {Console} {
+    // 1. Linear `GpuArena` (freed deterministically via `defer`)
+    let arena = GpuArena::new_cpu_backed(16384u32);
+    defer arena.free();
+    let adev = arena.dev_view();
+
+    // 32 lanes each request 16 bytes -> coalesced into a single 512B warp bump!
+    let mut reqs: Vec<u32> = Vec::with_capacity(32usize);
+    for_n(32usize) { _ => Vec::push(&mut reqs, 16u32) };
+    let allocs = adev.warp_alloc_bytes_cpu(Vec::as_slice(&reqs), 16u32);
+
+    // 2. Bidirectional `HostcallServer`: simulated GPU thread calls `println!`
+    let mut server = HostcallServer::new_cpu_backed(8u32);
+    defer server.free();
+    let ring = server.dev_ring();
+
+    let gpu_thread = unsafe {
+        os_thread_spawn(fn() -> i64 {
+            let mut msg = GpuString::new_in_arena_cpu(adev, 64u32);
+            GpuString::push_str_cpu(&mut msg, "[GPU warp 0] hello from HostcallServer!");
+            ring.println_str_cpu(&msg);
+            let echo = ring.nop_cpu(2026u64);
+            ring.exit_cpu(0u32);
+            echo as i64
+        }, 0usize)
+    };
+    let served = run_host(fn() { server.serve_until_stop() });
+    let echo = unsafe { os_thread_join(gpu_thread) };
+
+    say(str_cat(("warp lanes=", Vec::len(&allocs), " used=", arena.used_bytes() as i64, "B")));
+    say(str_cat(("hostcall RPCs served=", served as i64, " echo=", echo)))
+}

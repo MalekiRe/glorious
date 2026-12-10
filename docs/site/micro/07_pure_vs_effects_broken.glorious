@@ -1,0 +1,11 @@
+// Broken: a pure `/ {}` function tries to perform `Console` (`say`) -> compile error!
+
+fn pure_double(x: i64) -> i64 / {} {
+    // BUG: `say` requires `{Console}`, which is forbidden in pure `/ {}`!
+    say(str_cat(("doubling ", x)));
+    x * 2
+}
+
+fn main() / {Console} {
+    say(pure_double(21))
+}
