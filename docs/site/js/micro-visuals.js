@@ -543,7 +543,7 @@ function render02LibraryIfElse(ctx, w, h, t, state) {
   }
 
   // Normal: 3-stage handoff chain from left to right
-  const stageX = [w * 0.16, w * 0.43, w * 0.70];
+  const stageX = [w * 0.15, w * 0.49, w * 0.83];
   const topY = 44;
   const laneY = h - 38;
   const activeIdx = Math.floor(t * 0.7) % 3;
@@ -560,18 +560,18 @@ function render02LibraryIfElse(ctx, w, h, t, state) {
     const activePass = activeIdx > i;
     drawArrow(
       ctx,
-      stageX[i] + 42,
+      stageX[i] + 44,
       topY + 15,
-      stageX[i + 1] - 42,
+      stageX[i + 1] - 44,
       topY + 15,
       activePass ? C.gold : hexToRgba(C.muted, 0.5),
       activePass ? 1.8 : 1.2
     );
     ctx.save();
-    ctx.font = `500 8.5px ${MONO}`;
+    ctx.font = `500 9px ${MONO}`;
     ctx.fillStyle = activePass ? C.gold : C.muted;
     ctx.textAlign = 'center';
-    ctx.fillText('Err(Body)', (stageX[i] + stageX[i + 1]) / 2, topY + 8);
+    ctx.fillText('Err(Body)', (stageX[i] + stageX[i + 1]) / 2, topY + 6);
     ctx.restore();
   }
 
