@@ -378,8 +378,8 @@ impl<'a> StrRef<'a> {
     // Its characters, one after another.
     #[inline(always)]
     pub fn chars(s: Self) -> Chars<'a> { Chars { text: s, at: 0, end: s.len } }
-    pub fn to_uppercase(s: Self) -> String { str_mapped(&s, 97, 122, -32) }
-    pub fn to_lowercase(s: Self) -> String { str_mapped(&s, 65, 90, 32) }
+    pub fn to_uppercase(s: Self) -> String { if(StrRef::is_ascii(s)) { str_mapped(&s, 97, 122, -32) } else { str_unicode_case(&s, true) } }
+    pub fn to_lowercase(s: Self) -> String { if(StrRef::is_ascii(s)) { str_mapped(&s, 65, 90, 32) } else { str_unicode_case(&s, false) } }
     pub fn repeat(s: Self, n: usize) -> String {
         let mut out = String::new();
         let mut i = 0;
@@ -434,6 +434,96 @@ fn str_same_at(s: &StrRef, part: &StrRef, at: usize) -> Bool {
 fn str_space(b: u8) -> Bool { b <= 32u8 and { b == 32u8 or { b == 10u8 } or { b == 9u8 } or { b == 13u8 } } }
 #[inline(never)]
 fn str_slice_oob() { abort("a part of a text that is not there") }
+// Unicode case mapping (ASCII, Latin-1 Supplement incl. ß -> SS, Latin Extended-A/B,
+// Greek, Cyrillic, Armenian, Latin Extended Additional, Fullwidth Latin).
+fn unicode_push_upper(c: i64, out: &mut String) {
+    if(c >= 97 and { c <= 122 }) { string_push_code(c - 32, out) }
+    else if(c < 128) { string_push_code(c, out) }
+    else if(c == 223) { String::push_str(out, "SS") }
+    else if(c == 181) { string_push_code(924, out) }
+    else if((c >= 224 and { c <= 246 }) or { c >= 248 and { c <= 254 } }) { string_push_code(c - 32, out) }
+    else if(c == 255) { string_push_code(376, out) }
+    else if(c >= 256 and { c <= 303 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
+    else if(c == 305) { string_push_code(73, out) }
+    else if(c >= 306 and { c <= 311 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
+    else if(c >= 313 and { c <= 328 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if(c >= 330 and { c <= 375 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
+    else if(c >= 377 and { c <= 382 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if(c == 383) { string_push_code(83, out) }
+    else if(c >= 461 and { c <= 476 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } } or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c == 601) { string_push_code(399, out) }
+    else if(c == 940) { string_push_code(902, out) }
+    else if(c >= 941 and { c <= 943 }) { string_push_code(c - 37, out) }
+    else if((c >= 945 and { c <= 961 }) or { c >= 963 and { c <= 971 } }) { string_push_code(c - 32, out) }
+    else if(c == 962) { string_push_code(931, out) }
+    else if(c == 972) { string_push_code(908, out) }
+    else if(c >= 973 and { c <= 974 }) { string_push_code(c - 63, out) }
+    else if(c >= 984 and { c <= 1007 }) { string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out) }
+    else if(c >= 1072 and { c <= 1103 }) { string_push_code(c - 32, out) }
+    else if(c >= 1104 and { c <= 1119 }) { string_push_code(c - 80, out) }
+    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } } or { c >= 1232 and { c <= 1279 } }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c >= 1217 and { c <= 1230 }) { string_push_code(if(int_and(c, 1) == 0) { c - 1 } else { c }, out) }
+    else if(c >= 1377 and { c <= 1414 }) { string_push_code(c - 48, out) }
+    else if((c >= 7680 and { c <= 7829 }) or { c >= 7840 and { c <= 7935 } }) {
+        string_push_code(if(int_and(c, 1) == 1) { c - 1 } else { c }, out)
+    }
+    else if(c >= 65345 and { c <= 65370 }) { string_push_code(c - 32, out) }
+    else { string_push_code(c, out) }
+}
+fn unicode_push_lower(c: i64, out: &mut String) {
+    if(c >= 65 and { c <= 90 }) { string_push_code(c + 32, out) }
+    else if(c < 128) { string_push_code(c, out) }
+    else if((c >= 192 and { c <= 214 }) or { c >= 216 and { c <= 222 } }) { string_push_code(c + 32, out) }
+    else if(c >= 256 and { c <= 303 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if(c == 304) { string_push_code(105, out) }
+    else if(c >= 306 and { c <= 311 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if(c >= 313 and { c <= 328 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if(c >= 330 and { c <= 375 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if(c == 376) { string_push_code(255, out) }
+    else if(c >= 377 and { c <= 382 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if(c == 399) { string_push_code(601, out) }
+    else if(c >= 461 and { c <= 476 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if((c >= 478 and { c <= 495 }) or { c >= 504 and { c <= 543 } } or { c >= 546 and { c <= 563 } } or { c >= 582 and { c <= 591 } }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
+    else if(c == 902) { string_push_code(940, out) }
+    else if(c >= 904 and { c <= 906 }) { string_push_code(c + 37, out) }
+    else if(c == 908) { string_push_code(972, out) }
+    else if(c >= 910 and { c <= 911 }) { string_push_code(c + 63, out) }
+    else if((c >= 913 and { c <= 929 }) or { c >= 931 and { c <= 939 } }) { string_push_code(c + 32, out) }
+    else if(c >= 984 and { c <= 1007 }) { string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out) }
+    else if(c >= 1024 and { c <= 1039 }) { string_push_code(c + 80, out) }
+    else if(c >= 1040 and { c <= 1071 }) { string_push_code(c + 32, out) }
+    else if((c >= 1120 and { c <= 1153 }) or { c >= 1162 and { c <= 1215 } } or { c >= 1232 and { c <= 1279 } }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
+    else if(c >= 1217 and { c <= 1230 }) { string_push_code(if(int_and(c, 1) == 1) { c + 1 } else { c }, out) }
+    else if(c >= 1329 and { c <= 1366 }) { string_push_code(c + 48, out) }
+    else if(c == 7838) { string_push_code(223, out) }
+    else if((c >= 7680 and { c <= 7829 }) or { c >= 7840 and { c <= 7935 } }) {
+        string_push_code(if(int_and(c, 1) == 0) { c + 1 } else { c }, out)
+    }
+    else if(c >= 65313 and { c <= 65338 }) { string_push_code(c + 32, out) }
+    else { string_push_code(c, out) }
+}
+fn str_unicode_case(s: &StrRef, upper: Bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = StrRef::chars(*s);
+    let mut more = true;
+    while({ more }) {
+        match(Iterator::next(&mut it)) {
+            Some(ch) => if(upper) { unicode_push_upper(char_bits(ch), &mut out) } else { unicode_push_lower(char_bits(ch), &mut out) },
+            None => more = false
+        }
+    };
+    out
+}
+
 // Its bytes, each from `low` to `high` moved by `by`: ASCII letters' case.
 fn str_mapped(s: &StrRef, low: i64, high: i64, by: i64) -> String {
     let n = s.len();
@@ -794,15 +884,30 @@ impl<T, E> Debug for Result<T, E> where T: Debug, E: Debug {
         }
     }
 }
-impl<A, B> Debug for (A, B) where A: Debug, B: Debug {
-    fn fmt(p: &(A, B), out: &mut Formatter) {
-        Formatter::write_str(out, "("); Debug::fmt(&(*p).0, out); Formatter::write_str(out, ", "); Debug::fmt(&(*p).1, out); Formatter::write_str(out, ")")
+trait DebugTupleTail { fn fmt_tail(&Self, &mut Formatter) }
+impl DebugTupleTail for () { fn fmt_tail(_: &(), _: &mut Formatter) { () } }
+impl<H, ..R> DebugTupleTail for (H, ..R) where H: Debug, (..R): DebugTupleTail {
+    fn fmt_tail(p: &(H, ..R), out: &mut Formatter) {
+        with_spread_ref(p, fn(h, r) {
+            Formatter::write_str(out, ", ");
+            Debug::fmt(h, out);
+            DebugTupleTail::fmt_tail(r, out)
+        })
     }
 }
-impl<A, B, C> Debug for (A, B, C) where A: Debug, B: Debug, C: Debug {
-    fn fmt(p: &(A, B, C), out: &mut Formatter) {
-        Formatter::write_str(out, "("); Debug::fmt(&(*p).0, out); Formatter::write_str(out, ", "); Debug::fmt(&(*p).1, out);
-        Formatter::write_str(out, ", "); Debug::fmt(&(*p).2, out); Formatter::write_str(out, ")")
+impl<A> Debug for (A,) where A: Debug {
+    fn fmt(p: &(A,), out: &mut Formatter) {
+        Formatter::write_str(out, "("); Debug::fmt(&(*p).0, out); Formatter::write_str(out, ",)")
+    }
+}
+impl<H, ..R> Debug for (H, ..R) where H: Debug, (..R): DebugTupleTail {
+    fn fmt(p: &(H, ..R), out: &mut Formatter) {
+        with_spread_ref(p, fn(h, r) {
+            Formatter::write_str(out, "(");
+            Debug::fmt(h, out);
+            DebugTupleTail::fmt_tail(r, out);
+            Formatter::write_str(out, ")")
+        })
     }
 }
 impl<T, N> Debug for Fixed<T, N> where T: Debug, N: Known {
@@ -1321,6 +1426,29 @@ impl String {
         let want = str_len_raw(value) + additional;
         unsafe { str_ensure_cap(value, want) }
     }
+    pub fn shrink_to_fit(value: &mut Self) {
+        let w = value.buf[2];
+        when(w < 9223372036854775808u64) {
+            let len = w as usize;
+            let cap = value.buf[1] as usize;
+            if(len <= 23) {
+                let old_ptr = value.buf[0] as usize;
+                value.buf[0] = 0u64;
+                value.buf[1] = 0u64;
+                value.buf[2] = 9223372036854775808u64;
+                unsafe {
+                    let dst = ptr_mut_address(fixed_ptr(&value.buf));
+                    when(len > 0) { mem_copy(dst, old_ptr, len) };
+                    ptr_write(int_wrapping_add(dst, 23), 8, int_or(128usize, len) as u8);
+                    when(cap > 0) { mem_free(old_ptr) }
+                }
+            } else when(len < cap) {
+                let fresh = unsafe { mem_realloc_unset(value.buf[0] as usize, len, 1) };
+                value.buf[0] = fresh as u64;
+                value.buf[1] = len as u64
+            }
+        }
+    }
     // A character put at a place, what was there and after it moving up.
     pub fn insert(value: &mut Self, index: usize, c: char) -> Result<(), StringRangeError> {
         let code = int(c);
@@ -1554,40 +1682,289 @@ impl Display for FloatParseError {
         Formatter::write_str(out, match(e.kind) { FloatParseErrorKind::Empty => "cannot parse float from empty string", _ => "invalid float literal" })
     }
 }
+// Exact arbitrary-precision unsigned big integer (base 2^32, little-endian limbs)
+// for correctly rounded IEEE-754 decimal-to-binary conversion past 19 digits.
+fn bu_trim(a: &mut Vec<u32>) {
+    while({ Vec::len(a) > 0 and { *Vec::index(a, Vec::len(a) - 1) == 0u32 } }) { discard(Vec::pop(a)) }
+}
+fn bu_from_u64(v: u64) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    if(v > 0u64) {
+        Vec::push(&mut out, int_and(v, 4294967295u64) as u32);
+        let hi = int_shr(v, 32u64);
+        when(hi > 0u64) { Vec::push(&mut out, hi as u32) }
+    } else { () };
+    out
+}
+fn bu_mul_add_small(a: &mut Vec<u32>, mul: u32, add: u32) {
+    let m = mul as u64;
+    let mut carry = add as u64;
+    let n = Vec::len(a);
+    let mut i = 0usize;
+    while({ i < n }) {
+        let p = (*Vec::index(a, i) as u64) * m + carry;
+        *Vec::index_mut(a, i) = int_and(p, 4294967295u64) as u32;
+        carry = int_shr(p, 32u64);
+        i = i + 1
+    };
+    while({ carry > 0u64 }) {
+        Vec::push(a, int_and(carry, 4294967295u64) as u32);
+        carry = int_shr(carry, 32u64)
+    }
+}
+fn bu_mul_pow5(a: &mut Vec<u32>, p0: i64) {
+    let mut p = p0;
+    while({ p >= 13 }) { bu_mul_add_small(a, 1220703125u32, 0u32); p = p - 13 };
+    if(p > 0) {
+        let mut m = 1u32;
+        while({ p > 0 }) { m = m * 5u32; p = p - 1 };
+        bu_mul_add_small(a, m, 0u32)
+    } else { () }
+}
+fn bu_shl(a: &Vec<u32>, bits: usize) -> Vec<u32> {
+    let n = Vec::len(a);
+    if(n == 0) { Vec::new() }
+    else if(bits == 0) { clone(a) }
+    else {
+        let ws = bits / 32;
+        let bs = (bits % 32) as u64;
+        let mut out: Vec<u32> = Vec::with_capacity(ws + n + 1);
+        let mut k = 0usize;
+        while({ k < ws }) { Vec::push(&mut out, 0u32); k = k + 1 };
+        if(bs == 0u64) {
+            let mut i = 0usize;
+            while({ i < n }) { Vec::push(&mut out, *Vec::index(a, i)); i = i + 1 }
+        } else {
+            let mut carry = 0u64;
+            let mut i = 0usize;
+            while({ i < n }) {
+                let v = int_or(int_shl(*Vec::index(a, i) as u64, bs), carry);
+                Vec::push(&mut out, int_and(v, 4294967295u64) as u32);
+                carry = int_shr(v, 32u64);
+                i = i + 1
+            };
+            when(carry > 0u64) { Vec::push(&mut out, carry as u32) }
+        };
+        out
+    }
+}
+fn bu_u32_bits(x: u32) -> usize {
+    let mut v = x;
+    let mut b = 0usize;
+    when(v >= 65536u32) { b = b + 16; v = int_shr(v, 16u32) };
+    when(v >= 256u32) { b = b + 8; v = int_shr(v, 8u32) };
+    when(v >= 16u32) { b = b + 4; v = int_shr(v, 4u32) };
+    when(v >= 4u32) { b = b + 2; v = int_shr(v, 2u32) };
+    when(v >= 2u32) { b = b + 1; v = int_shr(v, 1u32) };
+    b + (v as usize)
+}
+fn bu_bit_len(a: &Vec<u32>) -> usize {
+    let n = Vec::len(a);
+    if(n == 0) { 0 } else { (n - 1) * 32 + bu_u32_bits(*Vec::index(a, n - 1)) }
+}
+fn bu_cmp(a: &Vec<u32>, b: &Vec<u32>) -> i64 {
+    let na = Vec::len(a);
+    let nb = Vec::len(b);
+    if(na < nb) { -1 } else if(na > nb) { 1 } else {
+        let mut i = na;
+        let mut res = 0i64;
+        while({ i > 0 and { res == 0 } }) {
+            i = i - 1;
+            let av = *Vec::index(a, i);
+            let bv = *Vec::index(b, i);
+            if(av < bv) { res = -1 } else if(av > bv) { res = 1 } else { () }
+        };
+        res
+    }
+}
+fn bu_sub_in_place(a: &mut Vec<u32>, b: &Vec<u32>) {
+    let na = Vec::len(a);
+    let nb = Vec::len(b);
+    let mut borrow = 0u64;
+    let mut i = 0usize;
+    while({ i < na }) {
+        let av = *Vec::index(a, i) as u64;
+        let bv = (if(i < nb) { *Vec::index(b, i) as u64 } else { 0u64 }) + borrow;
+        if(av >= bv) { *Vec::index_mut(a, i) = (av - bv) as u32; borrow = 0u64 }
+        else { *Vec::index_mut(a, i) = (av + 4294967296u64 - bv) as u32; borrow = 1u64 };
+        i = i + 1
+    };
+    bu_trim(a)
+}
+
+fn float_pow10_f64(k: i64) -> f64 {
+    let tbl = [
+        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    ];
+    tbl[k as usize]
+}
+
+// Exact decimal-to-IEEE-754 conversion using BigUint rational scaling and
+// round-to-nearest-even (handles arbitrary digit counts, exact midpoints,
+// subnormals, and extreme exponents for both f64 and f32 without double rounding).
+fn float_exact_bits(text: &str, int_s: usize, int_e: usize, frac_s: usize, frac_e: usize, exp_explicit: i64, negative: Bool, is_f32: Bool) -> i64 {
+    let mut d_big: Vec<u32> = Vec::new();
+    let mut sig_count = 0usize;
+    let mut exp10 = exp_explicit;
+    let mut sticky = false;
+    let mut chunk_val = 0u32;
+    let mut chunk_mul = 1u32;
+    let mut i = int_s;
+    while({ i < int_e }) {
+        let d = (int(text.byte(i)) - 48) as u32;
+        if(sig_count > 0 or { d > 0u32 }) {
+            if(sig_count < 768) {
+                chunk_val = chunk_val * 10u32 + d;
+                chunk_mul = chunk_mul * 10u32;
+                sig_count = sig_count + 1;
+                when(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 }
+            } else {
+                exp10 = exp10 + 1;
+                when(d > 0u32) { sticky = true }
+            }
+        } else { () };
+        i = i + 1
+    };
+    let mut j = frac_s;
+    while({ j < frac_e }) {
+        let d = (int(text.byte(j)) - 48) as u32;
+        if(sig_count == 0 and { d == 0u32 }) { exp10 = exp10 - 1 }
+        else if(sig_count < 768) {
+            chunk_val = chunk_val * 10u32 + d;
+            chunk_mul = chunk_mul * 10u32;
+            sig_count = sig_count + 1;
+            exp10 = exp10 - 1;
+            when(chunk_mul == 1000000000u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val); chunk_val = 0u32; chunk_mul = 1u32 }
+        } else {
+            when(d > 0u32) { sticky = true }
+        };
+        j = j + 1
+    };
+    when(chunk_mul > 1u32) { bu_mul_add_small(&mut d_big, chunk_mul, chunk_val) };
+    when(sticky) { bu_mul_add_small(&mut d_big, 10u32, 1u32); exp10 = exp10 - 1; sig_count = sig_count + 1 };
+
+    let sign_bits = if(is_f32) { if(negative) { 2147483648 } else { 0 } } else { if(negative) { -9223372036854775808 } else { 0 } };
+    let inf_bits = if(is_f32) { int_or(sign_bits, 2139095040) } else { int_or(sign_bits, 9218868437227405312) };
+    if(sig_count == 0 or { Vec::len(&d_big) == 0 }) { sign_bits } else {
+        let sci_exp = (sig_count as i64) - 1 + exp10;
+        let max_sci = if(is_f32) { 39 } else { 309 };
+        let min_sci = if(is_f32) { -46 } else { -325 };
+        if(sci_exp > max_sci) { inf_bits }
+        else if(sci_exp < min_sci) { sign_bits }
+        else {
+            let mut num = d_big;
+            let mut den = bu_from_u64(1u64);
+            if(exp10 >= 0) { bu_mul_pow5(&mut num, exp10) } else { bu_mul_pow5(&mut den, 0 - exp10) };
+            let k = exp10;
+            let nb = bu_bit_len(&num) as i64;
+            let mb = bu_bit_len(&den) as i64;
+            let mut diff = nb - mb;
+            let cmp0 = if(diff >= 0) { bu_cmp(&num, &bu_shl(&den, diff as usize)) } else { bu_cmp(&bu_shl(&num, (0 - diff) as usize), &den) };
+            when(cmp0 < 0) { diff = diff - 1 };
+            let exp2 = k + diff;
+            let prec = if(is_f32) { 24 } else { 53 };
+            let e_min = if(is_f32) { -126 } else { -1022 };
+            let e_max = if(is_f32) { 127 } else { 1023 };
+            let bias = if(is_f32) { 127 } else { 1023 };
+            if(exp2 > e_max) { inf_bits }
+            else if(exp2 < e_min - prec) { sign_bits }
+            else {
+                let lsb_exp = if(exp2 >= e_min) { exp2 - (prec - 1) } else { e_min - (prec - 1) };
+                let s = k - lsb_exp;
+                if(s >= 0) { num = bu_shl(&num, s as usize) } else { den = bu_shl(&den, (0 - s) as usize) };
+                let nb2 = bu_bit_len(&num);
+                let mb2 = bu_bit_len(&den);
+                let mut q = 0u64;
+                when(nb2 >= mb2) {
+                    let mut sh = nb2 - mb2;
+                    let mut going = true;
+                    while({ going }) {
+                        let dsh = bu_shl(&den, sh);
+                        when(bu_cmp(&num, &dsh) >= 0) {
+                            bu_sub_in_place(&mut num, &dsh);
+                            q = int_or(q, int_shl(1u64, sh as u64))
+                        };
+                        if(sh == 0) { going = false } else { sh = sh - 1 }
+                    }
+                };
+                let rem2 = bu_shl(&num, 1);
+                let cmp_r = bu_cmp(&rem2, &den);
+                let round_up = cmp_r > 0 or { cmp_r == 0 and { int_and(q, 1u64) == 1u64 } };
+                when(round_up) { q = q + 1u64 };
+                let hidden = int_shl(1u64, (prec - 1) as u64);
+                let mut biased = if(exp2 >= e_min) { exp2 + bias } else { 0 };
+                let mut overflowed = false;
+                if(biased == 0) {
+                    when(q >= hidden) { biased = 1; q = q - hidden }
+                } else {
+                    when(q >= int_shl(hidden, 1u64)) { q = hidden; biased = biased + 1 };
+                    if(biased > e_max + bias) { overflowed = true } else { q = q - hidden }
+                };
+                if(overflowed) { inf_bits }
+                else {
+                    let frac_shift = if(is_f32) { 23 } else { 52 };
+                    let mag = int_or(int_shl(biased, frac_shift), q as i64);
+                    int_or(sign_bits, mag)
+                }
+            }
+        }
+    }
+}
+
 // A float from text, as Rust's: a sign, digits with a point among them or
 // not (`1.`, `.5`), an exponent (`e-3`); or `inf`, `infinity`, `nan`, of
-// either case. The nearest float to the first 19 significant digits, the
-// rest counted for the exponent alone.
-fn float_parse(text: &str) -> Result<f64, FloatParseError> {
+// either case. Exact fast-path for short decimals with exact fallback past
+// 19 digits, extreme exponents, subnormals, and round-to-even midpoints.
+fn float_parse_bits(text: &str, is_f32: Bool) -> Result<i64, FloatParseError> {
     let n = text.len();
     if(n == 0) { Err(FloatParseError { offset: 0, kind: FloatParseErrorKind::Empty }) } else {
         let first = text.byte(0);
         let negative = first == 45u8;
         let mut i = if(negative or { first == 43u8 }) { 1 } else { 0 };
         let rest = StrRef::slice(text, i, n);
-        if(rest.eq_ignore_ascii_case("inf") or { rest.eq_ignore_ascii_case("infinity") }) { Ok(if(negative) { f64_of(-4503599627370496) } else { f64_of(9218868437227405312) }) } else {
-        if(rest.eq_ignore_ascii_case("nan")) { Ok(f64_of(9221120237041090560)) } else {
-            let mut digits: i64 = 0;
-            let mut kept = 0;
-            let mut exp10: i64 = 0;
+        if(rest.eq_ignore_ascii_case("inf") or { rest.eq_ignore_ascii_case("infinity") }) {
+            Ok(if(is_f32) { if(negative) { 4286578688 } else { 2139095040 } } else { if(negative) { -4503599627370496 } else { 9218868437227405312 } })
+        } else if(rest.eq_ignore_ascii_case("nan")) {
+            Ok(if(is_f32) { 2143289344 } else { 9221120237041090560 })
+        } else {
+            let int_s = i;
+            let mut sig_u64 = 0u64;
+            let mut kept = 0usize;
+            let mut truncated = false;
+            let mut frac_exp = 0i64;
             let mut seen = false;
             while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
-                let d = int(text.byte(i)) - 48;
+                let d = (int(text.byte(i)) - 48) as u64;
                 seen = true;
-                if(kept < 19) { if(digits > 0 or { d > 0 }) { digits = digits * 10 + d; kept = kept + 1 } else { () } } else { exp10 = exp10 + 1 };
+                if(kept < 19) {
+                    if(sig_u64 > 0u64 or { d > 0u64 }) { sig_u64 = sig_u64 * 10u64 + d; kept = kept + 1 } else { () }
+                } else {
+                    truncated = true;
+                    frac_exp = frac_exp + 1
+                };
                 i = i + 1
             };
+            let int_e = i;
+            let mut frac_s = i;
+            let mut frac_e = i;
             if(i < n and { text.byte(i) == 46u8 }) {
                 i = i + 1;
+                frac_s = i;
                 while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
-                    let d = int(text.byte(i)) - 48;
+                    let d = (int(text.byte(i)) - 48) as u64;
                     seen = true;
-                    if(kept < 19) { if(digits > 0 or { d > 0 }) { digits = digits * 10 + d; kept = kept + 1 } else { () }; exp10 = exp10 - 1 } else { () };
+                    if(kept < 19) {
+                        if(sig_u64 > 0u64 or { d > 0u64 }) { sig_u64 = sig_u64 * 10u64 + d; kept = kept + 1 } else { () };
+                        frac_exp = frac_exp - 1
+                    } else { truncated = true };
                     i = i + 1
-                }
+                };
+                frac_e = i
             } else { () };
             if(not(seen)) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidDigit }) } else {
                 let mut bad_exponent = false;
+                let mut exp_explicit = 0i64;
                 if(i < n and { text.byte(i) == 101u8 or { text.byte(i) == 69u8 } }) {
                     i = i + 1;
                     let minus = i < n and { text.byte(i) == 45u8 };
@@ -1595,26 +1972,42 @@ fn float_parse(text: &str) -> Result<f64, FloatParseError> {
                     let mut e: i64 = 0;
                     let digits_from = i;
                     while({ i < n and { text.byte(i) >= 48u8 } and { text.byte(i) <= 57u8 } }) {
-                        // (Held below a bound past which every float is 0
-                        // or infinite.)
                         if(e < 100000) { e = e * 10 + (int(text.byte(i)) - 48) } else { () };
                         i = i + 1
                     };
-                    if(i == digits_from) { bad_exponent = true } else { exp10 = exp10 + (if(minus) { 0 - e } else { e }) }
+                    if(i == digits_from) { bad_exponent = true } else { exp_explicit = if(minus) { 0 - e } else { e } }
                 } else { () };
-                if(bad_exponent) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidExponent }) } else {
-                if(i < n) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::TrailingInput }) } else {
-                    let x = if(digits == 0) { f64_of(0) } else { f64_of(f64_of_decimal(digits, exp10)) };
-                    Ok(if(negative) { negate(x) } else { x })
-                } }
+                if(bad_exponent) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::InvalidExponent }) }
+                else if(i < n) { Err(FloatParseError { offset: i, kind: FloatParseErrorKind::TrailingInput }) }
+                else if(sig_u64 == 0u64) {
+                    Ok(if(is_f32) { if(negative) { 2147483648 } else { 0 } } else { if(negative) { -9223372036854775808 } else { 0 } })
+                } else {
+                    let exp10 = frac_exp + exp_explicit;
+                    if(not(is_f32) and { not(truncated) } and { sig_u64 <= 9007199254740991u64 } and { exp10 >= -22 } and { exp10 <= 22 }) {
+                        let base = f64_of(f64_of_int(sig_u64 as i64, 0));
+                        let mag = if(exp10 == 0) { base } else if(exp10 > 0) { base * float_pow10_f64(exp10) } else { base / float_pow10_f64(0 - exp10) };
+                        let val = if(negative) { negate(mag) } else { mag };
+                        Ok(f64_bits(val))
+                    } else if(is_f32 and { not(truncated) } and { sig_u64 <= 16777215u64 } and { exp10 >= -10 } and { exp10 <= 10 }) {
+                        let base = f64_of(f64_of_int(sig_u64 as i64, 0));
+                        let mag = if(exp10 == 0) { base } else if(exp10 > 0) { base * float_pow10_f64(exp10) } else { base / float_pow10_f64(0 - exp10) };
+                        let val = narrow(if(negative) { negate(mag) } else { mag });
+                        Ok(f32_bits(val))
+                    } else {
+                        Ok(float_exact_bits(text, int_s, int_e, frac_s, frac_e, exp_explicit, negative, is_f32))
+                    }
+                }
             }
-        } }
+        }
     }
+}
+fn float_parse(text: &str) -> Result<f64, FloatParseError> {
+    match(float_parse_bits(text, false)) { Ok(b) => Ok(f64_of(b)), Err(e) => Err(e) }
 }
 impl FromStr for f64 { type Err = FloatParseError; fn from_str(text: &str) -> Result<f64, FloatParseError> { float_parse(text) } }
 impl FromStr for f32 {
     type Err = FloatParseError;
-    fn from_str(text: &str) -> Result<f32, FloatParseError> { match(float_parse(text)) { Ok(x) => Ok(narrow(x)), Err(e) => Err(e) } }
+    fn from_str(text: &str) -> Result<f32, FloatParseError> { match(float_parse_bits(text, true)) { Ok(b) => Ok(f32_of(b)), Err(e) => Err(e) } }
 }
 
 // Zero-allocation streaming text builder over heterogeneous tuples.
@@ -1624,23 +2017,21 @@ impl<'a> WritePart for &'a String { fn write_part(v: &'a String, out: &mut Strin
 impl WritePart for String { fn write_part(v: String, out: &mut String) { String::push_str(out, String::as_str(&v)) } }
 impl WritePart for char { fn write_part(v: char, out: &mut String) { String::push(out, v) } }
 impl WritePart for usize { fn write_part(v: usize, out: &mut String) { push_unsigned(out, v as u128) } }
+impl WritePart for isize { fn write_part(v: isize, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for i32 { fn write_part(v: i32, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for u32 { fn write_part(v: u32, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for i64 { fn write_part(v: i64, out: &mut String) { push_whole(out, v as i128) } }
+impl WritePart for u64 { fn write_part(v: u64, out: &mut String) { push_unsigned(out, v as u128) } }
 impl WritePart for i128 { fn write_part(v: i128, out: &mut String) { push_whole(out, v) } }
 impl WritePart for u128 { fn write_part(v: u128, out: &mut String) { push_unsigned(out, v) } }
 impl WritePart for () { fn write_part(_: (), _: &mut String) { () } }
-impl<A: WritePart, B: WritePart> WritePart for (A, B) { fn write_part(t: (A, B), o: &mut String) { let (a, b) = t; write_part(a, o); write_part(b, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart> WritePart for (A, B, C) { fn write_part(t: (A, B, C), o: &mut String) { let (a, b, c) = t; write_part(a, o); write_part(b, o); write_part(c, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart> WritePart for (A, B, C, D) { fn write_part(t: (A, B, C, D), o: &mut String) { let (a, b, c, d) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart> WritePart for (A, B, C, D, E) { fn write_part(t: (A, B, C, D, E), o: &mut String) { let (a, b, c, d, e) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart> WritePart for (A, B, C, D, E, F) { fn write_part(t: (A, B, C, D, E, F), o: &mut String) { let (a, b, c, d, e, f) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart> WritePart for (A, B, C, D, E, F, G) { fn write_part(t: (A, B, C, D, E, F, G), o: &mut String) { let (a, b, c, d, e, f, g) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart> WritePart for (A, B, C, D, E, F, G, H) { fn write_part(t: (A, B, C, D, E, F, G, H), o: &mut String) { let (a, b, c, d, e, f, g, h) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart> WritePart for (A, B, C, D, E, F, G, H, I) { fn write_part(t: (A, B, C, D, E, F, G, H, I), o: &mut String) { let (a, b, c, d, e, f, g, h, i) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart, J: WritePart> WritePart for (A, B, C, D, E, F, G, H, I, J) { fn write_part(t: (A, B, C, D, E, F, G, H, I, J), o: &mut String) { let (a, b, c, d, e, f, g, h, i, j) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o); write_part(j, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart, J: WritePart, K: WritePart> WritePart for (A, B, C, D, E, F, G, H, I, J, K) { fn write_part(t: (A, B, C, D, E, F, G, H, I, J, K), o: &mut String) { let (a, b, c, d, e, f, g, h, i, j, k) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o); write_part(j, o); write_part(k, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart, J: WritePart, K: WritePart, L: WritePart> WritePart for (A, B, C, D, E, F, G, H, I, J, K, L) { fn write_part(t: (A, B, C, D, E, F, G, H, I, J, K, L), o: &mut String) { let (a, b, c, d, e, f, g, h, i, j, k, l) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o); write_part(j, o); write_part(k, o); write_part(l, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart, J: WritePart, K: WritePart, L: WritePart, M: WritePart> WritePart for (A, B, C, D, E, F, G, H, I, J, K, L, M) { fn write_part(t: (A, B, C, D, E, F, G, H, I, J, K, L, M), o: &mut String) { let (a, b, c, d, e, f, g, h, i, j, k, l, m) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o); write_part(j, o); write_part(k, o); write_part(l, o); write_part(m, o) } }
-impl<A: WritePart, B: WritePart, C: WritePart, D: WritePart, E: WritePart, F: WritePart, G: WritePart, H: WritePart, I: WritePart, J: WritePart, K: WritePart, L: WritePart, M: WritePart, N: WritePart> WritePart for (A, B, C, D, E, F, G, H, I, J, K, L, M, N) { fn write_part(t: (A, B, C, D, E, F, G, H, I, J, K, L, M, N), o: &mut String) { let (a, b, c, d, e, f, g, h, i, j, k, l, m, n) = t; write_part(a, o); write_part(b, o); write_part(c, o); write_part(d, o); write_part(e, o); write_part(f, o); write_part(g, o); write_part(h, o); write_part(i, o); write_part(j, o); write_part(k, o); write_part(l, o); write_part(m, o); write_part(n, o) } }
+impl<H, ..R> WritePart for (H, ..R) where H: WritePart, (..R): WritePart {
+    fn write_part(t: (H, ..R), o: &mut String) {
+        let (h, ..r) = t;
+        write_part(h, o);
+        write_part((..r), o)
+    }
+}
 
 fn push_parts<P: WritePart>(out: &mut String, parts: P) { WritePart::write_part(parts, out) }
 fn fmt_cap<P: WritePart>(cap: usize, parts: P) -> String { let mut out = String::with_capacity(cap); WritePart::write_part(parts, &mut out); out }

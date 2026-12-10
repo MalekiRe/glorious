@@ -53,11 +53,11 @@ fn finish_load(mut files: Vec<File>, cache_dir: &str) -> (Program, Vec<(String, 
 }
 
 pub fn load(path: &str, library: &str) -> Program / {FileRead} {
-    let (prog, _) = finish_load(read_program_synth(path, library, whole_numbers(), fixed_elements()), ""); prog
+    let (prog, _) = finish_load(read_program_synth(path, library, String::new(), fixed_elements()), ""); prog
 }
 
 pub fn load_cached(path: &str, library: &str, cache_dir: &str) -> Program / {FileRead, FileWrite} {
-    let files = read_program_ext(path, library, cache_dir, Some(whole_numbers()), Some(fixed_elements()));
+    let files = read_program_ext(path, library, cache_dir, Some(String::new()), Some(fixed_elements()));
     let (prog, mut saves) = finish_load(files, cache_dir);
     when(not(cache_dir.is_empty())) {
         Vec::reverse(&mut saves);
@@ -115,32 +115,6 @@ fn reflect_scalars() -> String {
     let names = ["i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
     let mut out = String::from("\n// Synthesized `std::reflect` scalar impls.\n");
     for_n(11) { k => let t = names[k]; push_parts(&mut out, ("impl Reflect for ", t, " { const INFO: TypeInfo = TypeInfo { name: \"", t, "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &", t, ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut ", t, ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n")) };
-    out
-}
-
-fn whole_numbers() -> String {
-    let names = ["i64", "i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let ops = [("Add", "+", "int_add"), ("Sub", "-", "int_sub"), ("Mul", "*", "int_mul"), ("Div", "/", "int_div"), ("Rem", "%", "int_rem")];
-    let mut out = String::with_capacity(16384); out.push_str("// Synthesized prelude integer impls.\n");
-    for_n(12) { k =>
-        let t = names[k];
-        for_n(5) { oi => let (tr, op, intr) = ops[oi]; push_parts(&mut out, (("impl ", tr, " for ", t, " { ", if(oi == 0) { "type Output = " } else { "" }, if(oi == 0) { t } else { "" }, if(oi == 0) { "; " } else { "" }), ("fn ", op, "(a: ", t, ", b: ", t, ") -> ", t, " { ", intr, "(a, b) } }\n"))) };
-        when(k < 6) { push_parts(&mut out, ("impl Neg for ", t, " { fn negate(a: ", t, ") -> ", t, " { int_sub(0", t, ", a) } }\n")) };
-        let shown = if(t == "u128") { String::from("write_unsigned(out, *x)") }
-            else if(t == "u64" or { t == "usize" }) { str_cat(("let v = *x; if(v <= 9223372036854775807", t, ") { write_small(out, v as i64) } else { write_whole(out, v as i128) }")) }
-            else if(t == "i128") { String::from("write_whole(out, *x as i128)") } else { String::from("write_small(out, *x as i64)") };
-        push_parts(&mut out, (
-            ("impl Eq for ", t, " { fn ==(a: ", t, ", b: ", t, ") -> Bool { bool(int_eq(a, b)) } }\nimpl Ord for ", t, " { fn <(a: ", t, ", b: ", t, ") -> Bool { bool(int_lt(a, b)) } }\n"),
-            ("impl Bits for ", t, " { fn bit_and(a: ", t, ", b: ", t, ") -> ", t, " { int_and(a, b) } fn bit_or(a: ", t, ", b: ", t, ") -> ", t),
-            (" { int_or(a, b) } fn bit_xor(a: ", t, ", b: ", t, ") -> ", t, " { int_xor(a, b) } fn shl(a: ", t, ", n: i64) -> ", t),
-            (" { int_shl(a, n as ", t, ") } fn shr(a: ", t, ", n: i64) -> ", t, " { int_shr(a, n as ", t, ") } }\n"),
-            ("impl Step for ", t, " { fn step_up(a: ", t, ") -> ", t, " { int_add(a, 1", t, ") } }\nimpl ToInt for ", t, " { fn int(x: ", t, ") -> i64 { x as i64 } }\n"),
-            ("impl Whole for ", t, " { fn whole(x: ", t, ") -> i128 { x as i128 } fn of_whole(n: i128) -> ", t, " { n as ", t, " } }\n"),
-            ("impl Display for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown, " } }\nimpl Debug for ", t, " { fn fmt(x: &", t, ", out: &mut Formatter) { ", &shown),
-            (" } }\nimpl Clone for ", t, " { fn clone(v: &", t, ") -> ", t, " { *v } }\n")
-        ));
-        when(t != "i64") { push_parts(&mut out, ("fn ", t, "(n: i64) -> ", t, " { n as ", t, " }\n")) }
-    };
     out
 }
 

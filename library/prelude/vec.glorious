@@ -612,6 +612,8 @@ impl<T> Index for Vec<T> {
         vec_must_be_at(&v, i);
         match(Vec::remove(&mut v, i)) { Some(x) => x, None => abort("a place of a `Vec` that is not there") }
     }
+}
+impl<T> IndexMut for Vec<T> {
     fn index_set(v: Vec<T>, i: usize, x: T) -> Vec<T> {
         let mut v = v;
         vec_must_be_at(&v, i);
@@ -758,7 +760,21 @@ impl<T> Vec<T> {
     #[inline(always)]
     pub fn capacity(value: &Self) -> usize { value.cap }
     pub fn reserve(value: &mut Self, additional: usize) { let want = value.len + additional; vec_reserve_total(value, want) }
-    pub fn shrink_to_fit(value: &mut Self) { () }
+    pub fn shrink_to_fit(value: &mut Self) where T: Use<[1, 1]> {
+        let n = value.len;
+        if(n < value.cap) {
+            if(n == 0) {
+                unsafe { mem_free(ptr_mut_address(value.at)) };
+                value.at = ptr_mut_at(0usize);
+                value.cap = 0
+            } else {
+                let size = vec_elem_size(&*value);
+                let fresh = unsafe { mem_realloc_unset(ptr_mut_address(value.at), n * size, align_of_at(value.at)) };
+                value.at = ptr_mut_at(fresh);
+                value.cap = n
+            }
+        } else { () }
+    }
     // The element at a place, which must be there.
     pub fn index<'a>(value: &'a Self, index: usize) -> &'a T where T: Use<[1, 1]> { vec_must_be_at(value, index); vec_at_ref(value, index) }
     pub fn index_mut<'a>(value: &'a mut Self, index: usize) -> &'a mut T where T: Use<[1, 1]> { vec_must_be_at(&*value, index); vec_at_mut(value, index) }

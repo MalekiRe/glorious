@@ -227,13 +227,13 @@ fn uses_std(raw: &Vec<RawFile>) -> Bool {
 
 fn written_prelude(which: usize) -> String {
     let scalars = [("i8", true), ("i16", true), ("i32", true), ("isize", true), ("i128", true), ("u8", true), ("u16", true), ("u32", true), ("u64", true), ("usize", true), ("u128", true), ("f32", false), ("f64", false), ("char", false)];
-    let mut out = String::from("// What the compiler writes into the prelude (`Glorious/Prelude.lean`).\n");
+    let mut out = String::from("// Compiler-generated prelude intrinsics and scalar helpers.\n");
     if(which == 0) {
         for_n(14) { k => push_parts(&mut out, ("#[intrinsic] fn ", scalars[k].0, "_of(n: i64) -> ", scalars[k].0, ";\n")) };
         let bits = ["f64", "f32", "char"];
         for_n(3) { k => push_parts(&mut out, ("#[intrinsic] fn ", bits[k], "_bits(x: ", bits[k], ") -> i64;\n")) }
     } else if(which == 1) {
-        for_n(14) { k => let (t, whole) = scalars[k]; when(whole) { push_parts(&mut out, ("fn ", t, "(n: i64) -> ", t, " { n as ", t, " }\n")) } }
+        ()
     } else { out.push_str("trait Elements { type Each; fn elements(Self) -> Each }\n") };
     out
 }

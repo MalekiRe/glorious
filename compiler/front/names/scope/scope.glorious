@@ -3,7 +3,7 @@
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
-use crate::front::syntax::{Kind, Tree, each_kid, each_own_tok, own_has_text};
+use crate::front::syntax::{Kind, Tree, each_kid, each_own_tok, own_has_text, is_builtin_type};
 use crate::front::names::model::{Program, Module, Decl, Bound, Item, NameError, Ref, File, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT, S_MODULE, space_of};
@@ -585,7 +585,7 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                         None => out.how = R_ERROR; error(p, at, segs[0].start, segs[n - 2].end, str_cat(("`", written_of_n(segs, n - 1), "::", &name, "`: there is no module `", written_of_n(segs, n - 2), "`")), P_RESOLVE); NO
                     }
                 };
-                when(owner != NO) {
+                if(owner != NO) {
                     let ohome = p.decls[owner].home; note_edge(p, here, ohome); out.decls[n - 2] = owner;
                     let own_name = str_cat((&last, "::", &name)); let inherent = own_value(p, ohome, own_name.as_str());
                     if(inherent != NO) {
@@ -596,6 +596,10 @@ pub fn resolve_value(p: &mut Program, here: usize, segs: &Vec<Seg>, at: &At) -> 
                         let member = member_of(p, ohome, owner, last.as_str(), name.as_str()); out.qual = owner;
                         if(member != NO) { check_sealed(p, here, name.as_str(), member, at, ns, ne); out.decls[n - 1] = member; out.how = R_FOUND } else { out.how = R_MEMBER }
                     }
+                } else when(n == 2 and { is_builtin_type(last.as_str()) }) {
+                    let own_name = str_cat((&last, "::", &name));
+                    let inherent = own_value(p, 0, own_name.as_str());
+                    when(inherent != NO) { out.decls[n - 1] = inherent; out.how = R_FOUND }
                 }
         }
     }; out

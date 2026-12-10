@@ -23,7 +23,7 @@ use crate::front::hir::{
 };
 use crate::front::types::{Cx, check_library_item};
 use crate::front::types::model::{
-    find, strip_refs, kid, parts, fn_params, fn_ret, fn_row, callable, reference, push_node, subst, show,
+    find, strip_refs, kid, parts, fn_params, fn_ret, fn_row, callable, reference, tuple, push_node, subst, show,
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{BoundI, fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children, inherent_lookup};
@@ -291,12 +291,27 @@ fn resolve_store_ty(cx: &Cx, le: &LowerEnv, t0: usize) -> usize {
     x
 }
 
-fn match_targs(cx: &Cx, pat_t: usize, arg_t: usize, out: &mut Vec<usize>, depth: usize) {
+fn is_cons_ty(cx: &Cx, x: usize) -> Bool {
+    let n = cx.s.nodes[x]; n.k == T_CON and { n.h == cx.s.cons } and { n.n == 2 }
+}
+fn is_spread_ty(cx: &Cx, x: usize) -> Bool {
+    let n = cx.s.nodes[x]; n.k == T_CON and { n.h == cx.s.spread } and { n.n == 1 }
+}
+
+fn match_targs(cx: &mut Cx, pat_t: usize, arg_t: usize, out: &mut Vec<usize>, depth: usize) {
     when(pat_t == NONE or { arg_t == NONE } or { depth > 24 }) { return((), @match_targs) };
     let (px, ax) = (find(&cx.s, pat_t), find(&cx.s, arg_t));
     let (pn, an) = (cx.s.nodes[px], cx.s.nodes[ax]);
     if(pn.k == T_PARAM) { grow_none(out, pn.h); when(out[pn.h] == NONE) { out[pn.h] = ax } }
-    else if(pn.k == T_FN and { an.k == T_FN } and { pn.n == an.n }) {
+    else if(is_spread_ty(cx, px)) { match_targs(cx, cx.s.kids[pn.a], ax, out, depth + 1) }
+    else if(is_spread_ty(cx, ax)) { match_targs(cx, px, cx.s.kids[an.a], out, depth + 1) }
+    else if(is_cons_ty(cx, px) and { an.k == T_TUPLE } and { an.n >= 1 }) {
+        let (hp, rp, ha) = (cx.s.kids[pn.a], cx.s.kids[pn.a + 1], cx.s.kids[an.a]);
+        let rest_parts = map_n(an.n - 1) { i => cx.s.kids[an.a + 1 + i] };
+        let ra = tuple(&mut cx.s, &rest_parts);
+        match_targs(cx, hp, ha, out, depth + 1);
+        match_targs(cx, rp, ra, out, depth + 1)
+    } else if(pn.k == T_FN and { an.k == T_FN } and { pn.n == an.n }) {
         for_n(pn.n + 1) { i => match_targs(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i], out, depth + 1) };
         when(pn.row != NONE) {
             let pr = find(&cx.s, pn.row);
@@ -334,6 +349,10 @@ fn known_value_in_env(cx: &Cx, le: &LowerEnv, t: &Tree, n: usize) -> Option<i128
 fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {CoreEmit, LowerErr} {
     let x = if(t != NONE) { resolve_store_ty(cx, le, t) } else { NONE };
     when(x == NONE) { return(le.unit_ty, @lower_ty) };
+    if(is_cons_ty(cx, x) or { is_spread_ty(cx, x) }) {
+        let res = resolve_deep(cx, le, x, 0);
+        when(res != NONE and { res != x }) { return(lower_ty(p, cx, le, res), @lower_ty) }
+    };
     let n = cx.s.nodes[x];
     if(n.k == T_TUPLE) { let ps = parts(&cx.s, x); emit_ty(Ty::Tuple(emit_ty_list(lower_tys(p, cx, le, &ps)))) }
     else if(n.k == T_REF) { emit_ty(Ty::Ref(lower_ty(p, cx, le, kid(&cx.s, x, 0)))) }
@@ -381,15 +400,18 @@ fn lookup_impl_assoc_d(cx: &mut Cx, trait_decl: usize, assoc_name: usize, concre
     when(concrete_subj == NONE or { depth > 16 }) { return(NONE, @lookup_impl_assoc_d) };
     let sx = strip_refs(&cx.s, concrete_subj);
     when(cx.s.nodes[sx].k == T_FN and { assoc_name < cx.s.names.len() } and { cx.s.names[assoc_name].as_str() == "Output" }) { return(fn_ret(&cx.s, sx), @lookup_impl_assoc_d) };
-    let (mut found_i, mut found_bl) = (NONE, NONE);
+    let (mut found_i, mut found_cons, mut found_bl) = (NONE, NONE, NONE);
     each_impl_for(cx, trait_decl) { i =>
         let im = cx.impls[i];
         when((trait_decl == NONE or { im.trait_decl == trait_decl }) and { im.eq_len > 0 } and { self_matches(cx, im.self_ty, sx) } and { any_of(im.eq_len) { e => cx.eqs[im.eq_start + e].0 == assoc_name } }) {
-            if(cx.s.nodes[find(&cx.s, im.self_ty)].k == T_PARAM) { when(found_bl == NONE) { found_bl = i } } else { found_i = i }
+            let imx = find(&cx.s, im.self_ty);
+            if(cx.s.nodes[imx].k == T_PARAM) { when(found_bl == NONE) { found_bl = i } }
+            else if(is_cons_ty(cx, imx)) { when(found_cons == NONE) { found_cons = i } }
+            else { found_i = i }
         };
         found_i == NONE
     };
-    let pick = if(found_i != NONE) { found_i } else { found_bl };
+    let pick = if(found_i != NONE) { found_i } else if(found_cons != NONE) { found_cons } else { found_bl };
     when(pick == NONE) { return(NONE, @lookup_impl_assoc_d) };
     let (im, mut itargs) = (cx.impls[pick], Vec::new());
     match_targs(cx, im.self_ty, sx, &mut itargs, 0);
@@ -409,6 +431,21 @@ fn resolve_deep(cx: &mut Cx, le: &LowerEnv, t0: usize, depth: usize) -> usize {
         let subj = resolve_deep(cx, le, cx.s.kids[n.a], depth + 1);
         let found = lookup_impl_assoc_d(cx, n.m, n.h, subj, 0);
         return(if(found != NONE) { resolve_deep(cx, le, found, depth + 1) } else { x }, @resolve_deep)
+    };
+    when(is_spread_ty(cx, x)) { return(resolve_deep(cx, le, cx.s.kids[n.a], depth + 1), @resolve_deep) };
+    when(is_cons_ty(cx, x)) {
+        let nh = resolve_deep(cx, le, cx.s.kids[n.a], depth + 1);
+        let nr = resolve_deep(cx, le, cx.s.kids[n.a + 1], depth + 1);
+        let rnx = find(&cx.s, nr);
+        if(cx.s.nodes[rnx].k == T_TUPLE) {
+            let rps = parts(&cx.s, rnx);
+            let mut flat = Vec::with_capacity(1 + rps.len());
+            Vec::push(&mut flat, nh);
+            for_n(rps.len()) { i => Vec::push(&mut flat, rps[i]) };
+            return(tuple(&mut cx.s, &flat), @resolve_deep)
+        } else if(nh != cx.s.kids[n.a] or { nr != cx.s.kids[n.a + 1] }) {
+            return(push_node(&mut cx.s, n.k, n.h, &vec2(nh, nr), 2, 0, NONE), @resolve_deep)
+        } else { return(x, @resolve_deep) }
     };
     when(not(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF } or { n.k == T_EFF } or { n.k == T_FN } or { n.k == T_ROW })) { return(x, @resolve_deep) };
     let (total, mut changed) = (if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }, false);
@@ -494,13 +531,29 @@ fn ensure_impl_fn_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, impl_fn_idx: us
 }
 
 fn strip_refs_store(cx: &Cx, le: &LowerEnv, t0: usize) -> usize { let mut x = resolve_store_ty(cx, le, t0); while({ is_k(cx, x, T_REF) }) { x = resolve_store_ty(cx, le, kid(&cx.s, x, 0)) }; x }
+fn self_matches_tuple_from(cx: &Cx, pat: usize, tup: usize, off: usize) -> Bool {
+    when(pat == NONE) { return(false, @self_matches_tuple_from) };
+    let px = find(&cx.s, pat); let pn = cx.s.nodes[px]; let tn = cx.s.nodes[tup];
+    let rem = if(tn.n >= off) { tn.n - off } else { 0 };
+    if(pn.k == T_PARAM) { true }
+    else if(is_spread_ty(cx, px)) { self_matches_tuple_from(cx, cx.s.kids[pn.a], tup, off) }
+    else if(is_cons_ty(cx, px)) {
+        rem >= 1 and { self_matches(cx, cx.s.kids[pn.a], cx.s.kids[tn.a + off]) } and { self_matches_tuple_from(cx, cx.s.kids[pn.a + 1], tup, off + 1) }
+    } else if(pn.k == T_TUPLE) {
+        pn.n == rem and { all_of(rem) { i => self_matches(cx, cx.s.kids[pn.a + i], cx.s.kids[tn.a + off + i]) } }
+    } else { false }
+}
 fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     when(pat == NONE or { concrete == NONE }) { return(false, @self_matches) };
     let (px, ax) = (find(&cx.s, pat), find(&cx.s, concrete));
     let (pn, an) = (cx.s.nodes[px], cx.s.nodes[ax]);
     if(pn.k == T_PARAM) { true }
+    else if(is_spread_ty(cx, px)) { self_matches(cx, cx.s.kids[pn.a], ax) }
+    else if(is_spread_ty(cx, ax)) { self_matches(cx, px, cx.s.kids[an.a]) }
+    else if(is_cons_ty(cx, px)) { an.k == T_TUPLE and { an.n >= 1 } and { self_matches_tuple_from(cx, px, ax, 0) } }
     else if(pn.k == T_CON and { an.k == T_CON }) { let (ph, ah) = (&cx.s.heads[pn.h], &cx.s.heads[an.h]); (ph.decl != NONE and { ph.decl == ah.decl }) or { ph.name.as_str() == ah.name.as_str() } }
-    else if((pn.k == T_TUPLE or { pn.k == T_FN }) and { an.k == pn.k }) { pn.n == an.n }
+    else if(pn.k == T_TUPLE and { an.k == T_TUPLE }) { pn.n == an.n and { all_of(pn.n) { i => self_matches(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i]) } } }
+    else if(pn.k == T_FN and { an.k == T_FN }) { pn.n == an.n }
     else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } else { false }
 }
 fn abort_at(p: &Source, file: usize, byte: usize, msg: String) -> ! / {LowerErr} {
@@ -573,18 +626,21 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
             when(found_ref != NONE) { let sig = impl_fn_sig(p, cx, found_ref); return(method_res(cx, ensure_impl_fn_at(p, cx, le, found_ref, actual_self, call_ty_store), sig.ty), @resolve_method_call) }
         }
     };
-    let (mut found_j, mut found_blanket) = (NONE, NONE);
+    let (mut found_j, mut found_cons, mut found_blanket) = (NONE, NONE, NONE);
     when(HashMap::get(&le.impl_fns_by_name, &mh)) { idxs =>
         let mut k = 0;
         while({ found_j == NONE and { k < idxs.len() } }) {
             let j = idxs[k];
             when(impl_fn_matches(p, cx, le, j, mname, trait_hint, base, call_ty_store, false)) {
-                if(cx.s.nodes[find(&cx.s, cx.impls[cx.impl_fns[j].0].self_ty)].k == T_PARAM) { when(found_blanket == NONE) { found_blanket = j } } else { found_j = j }
+                let imx = find(&cx.s, cx.impls[cx.impl_fns[j].0].self_ty);
+                if(cx.s.nodes[imx].k == T_PARAM) { when(found_blanket == NONE) { found_blanket = j } }
+                else if(is_cons_ty(cx, imx)) { when(found_cons == NONE) { found_cons = j } }
+                else { found_j = j }
             };
             k = k + 1
         }
     };
-    let pick_j = if(found_j != NONE) { found_j } else { found_blanket };
+    let pick_j = if(found_j != NONE) { found_j } else if(found_cons != NONE) { found_cons } else { found_blanket };
     when(pick_j != NONE) { let sig = impl_fn_sig(p, cx, pick_j); return(method_res(cx, ensure_impl_fn_at(p, cx, le, pick_j, base, call_ty_store), sig.ty), @resolve_method_call) };
     let mut found_md = NONE;
     each_impl_for(cx, trait_hint) { ii => found_md = default_method_at(p, cx, le, ii, trait_hint, base, mname); found_md == NONE };
@@ -781,9 +837,20 @@ fn resolve_type_path(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, hea
             _ => ()
         } }
     };
-    when(td == NONE or { is_trait }) { return(None, @resolve_type_path) };
-    let ((cstart, _), inh_d) = (Tree::span(t, cst), HashMap::get_or(&cx.inherent, &str_cat((td, "#", fname)), NONE));
+    when(is_trait) { return(None, @resolve_type_path) };
+    let (cstart, _) = Tree::span(t, cst);
     let cta = call_targs_at(le, fc.file, cstart);
+    when(td == NONE) {
+        when(htok != NONE) {
+            let htxt = Tree::token_text(t, htok);
+            let found_b = find_idx(p.decls.len()) { d =>
+                p.decls[d].kind == K_FN and { p.decls[d].own_type.as_str() == htxt } and { p.decls[d].own_name.as_str() == fname }
+            };
+            when(found_b) { d => return(Some(ensure_fn_with_targs(p, cx, le, d, call_st, &cta)), @resolve_type_path) }
+        };
+        return(None, @resolve_type_path)
+    };
+    let inh_d = HashMap::get_or(&cx.inherent, &str_cat((td, "#", fname)), NONE);
     if(inh_d != NONE) { Some(ensure_fn_with_targs(p, cx, le, inh_d, call_st, &cta)) }
     else {
         find_idx(p.decls.len()) { d =>
@@ -826,8 +893,16 @@ fn lower_known_value(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, t: &Tree, c
     match(known_value_in_env(cx, le, t, cst)) { Some(v) => (Atom::Int(v), le.int_ty), None => abort_at(p, fc.file, pos, String::from("direct: unresolved Known::VALUE")) }
 }
 fn resolve_trait_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, mdecl: usize, callee: usize, args: &Vec<usize>, e: usize, pos: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
-    let sidx = method_self_arg_idx(cx, method_sig(p, cx, mdecl).ty);
-    let recv_st = if(sidx != NONE and { sidx < args.len() }) { expr_store_ty(cx, args[sidx]) } else { expr_store_ty(cx, e) };
+    let msig_ty = method_sig(p, cx, mdecl).ty;
+    let sidx = method_self_arg_idx(cx, msig_ty);
+    let recv_st = if(sidx != NONE and { sidx < args.len() }) {
+        expr_store_ty(cx, args[sidx])
+    } else {
+        let mut rtargs: Vec<usize> = Vec::new();
+        let ret_concrete = resolve_deep(cx, le, expr_store_ty(cx, e), 0);
+        match_targs(cx, fn_ret(&cx.s, msig_ty), ret_concrete, &mut rtargs, 0);
+        if(rtargs.len() > 0 and { rtargs[0] != NONE }) { rtargs[0] } else { expr_store_ty(cx, e) }
+    };
     let (call_st, mname) = (build_call_store_ty(cx, le, callee, NONE, args, e), p.decls[mdecl].name.as_str());
     match(resolve_method_call(p, cx, le, recv_st, mname, p.decls[mdecl].owner, call_st)) {
         Some((fid, fty, _)) => (fid, fty),
@@ -1150,9 +1225,33 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                 lower_fn_call(p, cx, le, fc, anf, fid, fty, &args, NONE, rty)
             } else { lower_decl_expr(p, cx, le, fc, anf, e, d, tok, cst) },
         HExpr::Tuple(sp) =>
-            let (mut atoms, mut tys) = (Vec::with_capacity(sp.len), Vec::with_capacity(sp.len));
-            for_n(sp.len) { i => let (a, ty) = lower_expr(p, cx, le, fc, anf, cx.hir.ids[sp.start + i]); Vec::push(&mut atoms, a); Vec::push(&mut tys, ty) };
-            let tty = emit_ty(Ty::Tuple(emit_ty_list(tys))); (anf_ctor(anf, 0, atoms, tty), tty),
+            if(sp.len == 1 and { match(cx.hir.ex[cx.hir.ids[sp.start]]) { HExpr::Spread(_) => true, _ => false } }) {
+                let inner = match(cx.hir.ex[cx.hir.ids[sp.start]]) { HExpr::Spread(x) => x, _ => HNONE };
+                lower_expr(p, cx, le, fc, anf, inner)
+            } else {
+                let (mut atoms, mut tys) = (Vec::with_capacity(sp.len), Vec::with_capacity(sp.len));
+                for_n(sp.len) { i =>
+                    let ei = cx.hir.ids[sp.start + i];
+                    match(cx.hir.ex[ei]) {
+                        HExpr::Spread(inner) =>
+                            let (ia, ity) = lower_expr(p, cx, le, fc, anf, inner);
+                            let ist = resolve_deep(cx, le, expr_store_ty(cx, inner), 0);
+                            if(ist != NONE and { is_k(cx, ist, T_TUPLE) }) {
+                                let rps = parts(&cx.s, ist);
+                                when(rps.len() > 0) {
+                                    let iv = match(ia) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ia), ity)) { Atom::Var(v) => v, _ => 0 } };
+                                    for_n(rps.len()) { k =>
+                                        let ety = lower_ty(p, cx, le, rps[k]);
+                                        Vec::push(&mut atoms, anf_let(anf, Rhs::Place(iv, emit_nums(vec1(k))), ety));
+                                        Vec::push(&mut tys, ety)
+                                    }
+                                }
+                            } else { Vec::push(&mut atoms, ia); Vec::push(&mut tys, ity) },
+                        _ => let (a, ty) = lower_expr(p, cx, le, fc, anf, ei); Vec::push(&mut atoms, a); Vec::push(&mut tys, ty)
+                    }
+                };
+                let tty = emit_ty(Ty::Tuple(emit_ty_list(tys))); (anf_ctor(anf, 0, atoms, tty), tty)
+            },
         HExpr::Array(sp) => let atoms = map_n(sp.len) { i => lower_expr(p, cx, le, fc, anf, cx.hir.ids[sp.start + i]).0 }; let rty = expr_ty(p, cx, le, e); (anf_ctor(anf, FIXED_BASE + sp.len, atoms, rty), rty),
         HExpr::Repeat(val_e, cnt_e) => if(val_e != HNONE and { cnt_e != HNONE }) { let ((va, _), (na, _), rty) = (lower_expr(p, cx, le, fc, anf, val_e), lower_expr(p, cx, le, fc, anf, cnt_e), expr_ty(p, cx, le, e)); (anf_prim(anf, Prim::Fixed(0), vec2(va, na), rty), rty) } else { lower_unit(le, anf) },
         HExpr::Record(head_decl, head_cst, fsp, _) => lower_record(p, cx, le, fc, anf, e, head_decl, head_cst, fsp, cst),
@@ -1628,6 +1727,85 @@ fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &
         let base_st = strip_refs_store(cx, le, resolve_deep(cx, le, expr_store_ty(cx, args[0]), 0));
         let n_opt = if(is_k(cx, base_st, T_CON) and { cx.s.nodes[base_st].n > 1 }) { type_nat_val(cx, le, cx.s.kids[cx.s.nodes[base_st].a + 1], 0) } else { None };
         match(n_opt) { Some(nv) => (anf_cast(anf, Atom::Int(nv), -64i128, rty), rty), None => lower_call_args(p, cx, le, fc, anf, CallTarget::CPrim(Prim::Fixed(4)), &args, NONE, rty) }
+    } else if((is_prelude_fn(p, cdecl, "spread_split") or { is_prelude_fn(p, cdecl, "spread_split_as") }) and { args.len() == 1 }) {
+        let (ta, tty) = lower_expr(p, cx, le, fc, anf, args[0]);
+        let tst = resolve_deep(cx, le, expr_store_ty(cx, args[0]), 0);
+        let tps = if(tst != NONE and { is_k(cx, tst, T_TUPLE) }) { parts(&cx.s, tst) } else { Vec::new() };
+        let tv = match(ta) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ta), tty)) { Atom::Var(v) => v, _ => 0 } };
+        let h_ty = if(tps.len() > 0) { lower_ty(p, cx, le, tps[0]) } else { le.unit_ty };
+        let h_a = anf_let(anf, Rhs::Place(tv, emit_nums(vec1(0))), h_ty);
+        let (rest_a, rest_ty) = if(tps.len() <= 1) { lower_unit(le, anf) } else {
+            let (mut ras, mut rtys) = (Vec::with_capacity(tps.len() - 1), Vec::with_capacity(tps.len() - 1));
+            for_range(1, tps.len()) { k =>
+                let ek_ty = lower_ty(p, cx, le, tps[k]);
+                Vec::push(&mut ras, anf_let(anf, Rhs::Place(tv, emit_nums(vec1(k))), ek_ty));
+                Vec::push(&mut rtys, ek_ty)
+            };
+            let rt = emit_ty(Ty::Tuple(emit_ty_list(rtys)));
+            (anf_ctor(anf, 0, ras, rt), rt)
+        };
+        let pair_ty = emit_ty(Ty::Tuple(emit_ty_list(vec2(h_ty, rest_ty))));
+        (anf_ctor(anf, 0, vec2(h_a, rest_a), pair_ty), pair_ty)
+    } else if((is_prelude_fn(p, cdecl, "spread_cons") or { is_prelude_fn(p, cdecl, "spread_cons_as") }) and { args.len() == 2 }) {
+        let (ha, hty) = lower_expr(p, cx, le, fc, anf, args[0]);
+        let (ra, rty_in) = lower_expr(p, cx, le, fc, anf, args[1]);
+        let rst = resolve_deep(cx, le, expr_store_ty(cx, args[1]), 0);
+        let rps = if(rst != NONE and { is_k(cx, rst, T_TUPLE) }) { parts(&cx.s, rst) } else { Vec::new() };
+        let (mut atoms, mut tys) = (Vec::with_capacity(1 + rps.len()), Vec::with_capacity(1 + rps.len()));
+        Vec::push(&mut atoms, ha); Vec::push(&mut tys, hty);
+        when(rps.len() > 0) {
+            let rv = match(ra) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ra), rty_in)) { Atom::Var(v) => v, _ => 0 } };
+            for_n(rps.len()) { k =>
+                let ek_ty = lower_ty(p, cx, le, rps[k]);
+                Vec::push(&mut atoms, anf_let(anf, Rhs::Place(rv, emit_nums(vec1(k))), ek_ty));
+                Vec::push(&mut tys, ek_ty)
+            }
+        };
+        let out_ty = emit_ty(Ty::Tuple(emit_ty_list(tys)));
+        (anf_ctor(anf, 0, atoms, out_ty), out_ty)
+    } else if((is_prelude_fn(p, cdecl, "spread_snoc") or { is_prelude_fn(p, cdecl, "spread_snoc_as") }) and { args.len() == 2 }) {
+        let (ra, rty_in) = lower_expr(p, cx, le, fc, anf, args[0]);
+        let (la, lty) = lower_expr(p, cx, le, fc, anf, args[1]);
+        let rst = resolve_deep(cx, le, expr_store_ty(cx, args[0]), 0);
+        let rps = if(rst != NONE and { is_k(cx, rst, T_TUPLE) }) { parts(&cx.s, rst) } else { Vec::new() };
+        let (mut atoms, mut tys) = (Vec::with_capacity(1 + rps.len()), Vec::with_capacity(1 + rps.len()));
+        when(rps.len() > 0) {
+            let rv = match(ra) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(ra), rty_in)) { Atom::Var(v) => v, _ => 0 } };
+            for_n(rps.len()) { k =>
+                let ek_ty = lower_ty(p, cx, le, rps[k]);
+                Vec::push(&mut atoms, anf_let(anf, Rhs::Place(rv, emit_nums(vec1(k))), ek_ty));
+                Vec::push(&mut tys, ek_ty)
+            }
+        };
+        Vec::push(&mut atoms, la); Vec::push(&mut tys, lty);
+        let out_ty = emit_ty(Ty::Tuple(emit_ty_list(tys)));
+        (anf_ctor(anf, 0, atoms, out_ty), out_ty)
+    } else if(is_prelude_fn(p, cdecl, "with_spread_ref") and { args.len() == 2 }) {
+        let (pa, pty) = lower_expr(p, cx, le, fc, anf, args[0]);
+        let (fa, fty) = lower_expr(p, cx, le, fc, anf, args[1]);
+        let p_st = resolve_deep(cx, le, expr_store_ty(cx, args[0]), 0);
+        let tup_st = if(p_st != NONE and { is_k(cx, p_st, T_REF) }) { resolve_deep(cx, le, kid(&cx.s, p_st, 0), 0) } else { NONE };
+        let tps = if(tup_st != NONE and { is_k(cx, tup_st, T_TUPLE) }) { parts(&cx.s, tup_st) } else { Vec::new() };
+        let h_ty = if(tps.len() > 0) { lower_ty(p, cx, le, tps[0]) } else { le.unit_ty };
+        let h_ref_ty = emit_ty(Ty::Ref(h_ty));
+        let h_ref = anf_mem(anf, MemOp::Focus, vec2(pa, Atom::Int(0i128)), pty, h_ref_ty);
+        let (tail_val, tail_ty) = if(tps.len() <= 1) { lower_unit(le, anf) } else {
+            let (mut vals, mut tys) = (Vec::with_capacity(tps.len() - 1), Vec::with_capacity(tps.len() - 1));
+            for_range(1, tps.len()) { k =>
+                let ek_ty = lower_ty(p, cx, le, tps[k]);
+                let ek_ptr = anf_mem(anf, MemOp::Focus, vec2(pa, Atom::Int(k as i128)), pty, emit_ty(Ty::Ref(ek_ty)));
+                Vec::push(&mut vals, anf_load(anf, ek_ptr, ek_ty));
+                Vec::push(&mut tys, ek_ty)
+            };
+            let tt = emit_ty(Ty::Tuple(emit_ty_list(tys)));
+            (anf_ctor(anf, 0, vals, tt), tt)
+        };
+        let tail_ref_ty = emit_ty(Ty::Ref(tail_ty));
+        let mut ofn = open_synth(fc, "%sref_");
+        let mut ai = open_anf(3);
+        let call_res = anf_call(&mut ai, Atom::Var(1), vec2(Atom::Var(2), Atom::Var(0)), fty, rty);
+        finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), finish_anf_ret(&mut ai, call_res));
+        close_cell_fn(anf, ofn, vec2(fa, h_ref), vec2(fty, h_ref_ty), tail_ref_ty, tail_val, rty)
     } else if(match(cx.hir.ex[callee]) { HExpr::TypePath(_, _, _, _) => true, _ => false }) {
         let (head, mtok) = match(cx.hir.ex[callee]) { HExpr::TypePath(h, m, _, _) => (h, m), _ => (HNONE, HNONE) };
         let call_st = build_call_store_ty(cx, le, callee, NONE, &args, e);
@@ -2363,15 +2541,59 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                                 match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, Binding { local_id: lid, slot: slot, ty: vty, is_cell: false }), _ => () };
                                 has_last = false,
                             None =>
-                                let (cap_atoms, cap_tys, base_binds) = capture_env(fc); let (nc, mut ofn) = (cap_atoms.len(), open_synth(fc, "%let_"));
-                                let (oc, bi, res_ty) = with_sub_ctx(fc, shift_binds(&base_binds, 1)) { fci =>
-                                    let (mut d, b_start, mut mut_lids) = (1 + nc, fci.binds.len(), Vec::new());
-                                    collect_mut_pat_lids(cx, pat_q, &mut mut_lids);
-                                    let (oc, mut ai) = (open_clause(vec1(lower_pat(p, cx, le, fci, pat_q, vty, &mut d))), open_anf(d));
-                                    let (res_v, res_ty) = lower_stmts_with_cells(p, cx, le, fci, &mut ai, stmts, i + 1, b_start, &mut_lids);
-                                    (oc, finish_anf_ret(&mut ai, res_v), res_ty)
+                                let rest_tup = match(cx.hir.pt[pat_q]) {
+                                    HPat::Tuple(sp, rest) => if(rest != HNONE and { rest + 1 == sp.len }) { Some((sp, rest)) } else { None },
+                                    _ => None
                                 };
-                                finish_clause(&mut ofn, oc, bi); early = Some(close_fn_call1(anf, ofn, cap_atoms, cap_tys, vty, va, res_ty))
+                                match(rest_tup) {
+                                    Some((sp, rest)) =>
+                                        let tv = match(va) { Atom::Var(v) => v, _ => match(anf_let(anf, Rhs::Atom(va), vty)) { Atom::Var(v) => v, _ => 0 } };
+                                        let vst_res = resolve_deep(cx, le, vst, 0);
+                                        let tps = if(vst_res != NONE and { is_k(cx, vst_res, T_TUPLE) }) { parts(&cx.s, vst_res) } else { Vec::new() };
+                                        let (b_start, mut mut_lids) = (fc.binds.len(), Vec::new());
+                                        collect_mut_pat_lids(cx, pat_q, &mut mut_lids);
+                                        for_n(rest) { k =>
+                                            let ek_ty = if(k < tps.len()) { lower_ty(p, cx, le, tps[k]) } else { le.unit_ty };
+                                            let ek_a = anf_let(anf, Rhs::Place(tv, emit_nums(vec1(k))), ek_ty);
+                                            match(cx.hir.pt[cx.hir.ids[sp.start + k]]) {
+                                                HPat::Bind(lid, _, _) => match(ek_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, Binding { local_id: lid, slot: slot, ty: ek_ty, is_cell: false }), _ => () },
+                                                _ => ()
+                                            }
+                                        };
+                                        match(cx.hir.pt[cx.hir.ids[sp.start + rest]]) {
+                                            HPat::Rest(inner, _, _) => when(inner != HNONE) {
+                                                let (ta, tty) = if(tps.len() <= rest) { lower_unit(le, anf) } else {
+                                                    let cnt = tps.len() - rest;
+                                                    let (mut ras, mut rtys) = (Vec::with_capacity(cnt), Vec::with_capacity(cnt));
+                                                    for_n(cnt) { j =>
+                                                        let ek_ty = lower_ty(p, cx, le, tps[rest + j]);
+                                                        Vec::push(&mut ras, anf_let(anf, Rhs::Place(tv, emit_nums(vec1(rest + j))), ek_ty));
+                                                        Vec::push(&mut rtys, ek_ty)
+                                                    };
+                                                    let rt = emit_ty(Ty::Tuple(emit_ty_list(rtys)));
+                                                    (anf_ctor(anf, 0, ras, rt), rt)
+                                                };
+                                                match(cx.hir.pt[inner]) {
+                                                    HPat::Bind(rlid, _, _) =>
+                                                        let slot_a = match(ta) { Atom::Var(_) => ta, _ => anf_let(anf, Rhs::Atom(ta), tty) };
+                                                        match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, Binding { local_id: rlid, slot: slot, ty: tty, is_cell: false }), _ => () },
+                                                    _ => ()
+                                                }
+                                            },
+                                            _ => ()
+                                        };
+                                        early = Some(lower_stmts_with_cells(p, cx, le, fc, anf, stmts, i + 1, b_start, &mut_lids)),
+                                    None =>
+                                        let (cap_atoms, cap_tys, base_binds) = capture_env(fc); let (nc, mut ofn) = (cap_atoms.len(), open_synth(fc, "%let_"));
+                                        let (oc, bi, res_ty) = with_sub_ctx(fc, shift_binds(&base_binds, 1)) { fci =>
+                                            let (mut d, b_start, mut mut_lids) = (1 + nc, fci.binds.len(), Vec::new());
+                                            collect_mut_pat_lids(cx, pat_q, &mut mut_lids);
+                                            let (oc, mut ai) = (open_clause(vec1(lower_pat(p, cx, le, fci, pat_q, vty, &mut d))), open_anf(d));
+                                            let (res_v, res_ty) = lower_stmts_with_cells(p, cx, le, fci, &mut ai, stmts, i + 1, b_start, &mut_lids);
+                                            (oc, finish_anf_ret(&mut ai, res_v), res_ty)
+                                        };
+                                        finish_clause(&mut ofn, oc, bi); early = Some(close_fn_call1(anf, ofn, cap_atoms, cap_tys, vty, va, res_ty))
+                                }
                         } }
                 }
             },

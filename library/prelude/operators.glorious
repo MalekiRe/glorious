@@ -69,9 +69,7 @@ trait Ord: Eq {
 impl<'a, T> Eq for &'a T where T: Eq { fn ==(a: &'a T, b: &'a T) -> Bool { eq(a, b) } }
 impl<'a, T> Ord for &'a T where T: Ord { fn <(a: &'a T, b: &'a T) -> Bool { lt(a, b) } }
 
-// The next whole number: what a range counts by. (`i64`'s operations, as
-// every other type of whole numbers', are written out for it in
-// `Prelude.wholeNumber`.)
+// The next whole number: what a range counts by.
 trait Step { fn step_up(Self) -> Self }
 
 // A tuple, by its length: the first of it and the rest, or none. What an
@@ -101,4 +99,12 @@ fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { sprea
 fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
 #[lang(spread_call_as)]
 fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
+// Scoped split of a reference to a non-empty tuple `&(H, ..R)` into `(&H, &R)`,
+// keeping the tail view strictly scoped so references cannot escape.
+#[lang(with_spread_ref)]
+fn with_spread_ref<'a, H, R, Out, F, e: EffectRow>(p: &'a (H, ..R), f: F) -> Out / e
+where
+    F: Fn<(&'a H, &'a R), Output = Out, Effects = e> + Use<[1, 1]>,
+    Out: Use<[1, 1]>
+{ with_spread_ref(p, f) }
 

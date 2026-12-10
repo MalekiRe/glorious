@@ -759,6 +759,26 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let prev = cx.index_write;
             cx.index_write = if(prev == e and { match(cx.hir.ex[base]) { HExpr::Index(_, _) => true, _ => false } }) { base } else { NONE };
             let t = infer(p, cx, base, NONE); cx.index_write = prev;
+            when(prev == e) {
+                let mut cur = find(&cx.s, t);
+                let mut checking = true;
+                while({ checking }) {
+                    let cn = cx.s.nodes[cur];
+                    if(cn.k == T_REF) {
+                        if(cn.h == 0) {
+                            let f = cx.file; let at = start_of(p, cx, cst);
+                            fail_rich(cx, f, at, 0, String::from("cannot mutate an element through an immutable reference"), String::from("E0205"), String::from("borrow mutably (`&mut`) to mutate elements in place"), String::new(), NONE, 0, 0, String::new());
+                            checking = false
+                        } else { cur = find(&cx.s, kid(&cx.s, cur, 0)) }
+                    } else {
+                        when(cn.k == T_CON and { cx.s.heads[cn.h].name.as_str() == "SliceRef" }) {
+                            let f = cx.file; let at = start_of(p, cx, cst);
+                            fail_rich(cx, f, at, 0, String::from("cannot mutate an element of an immutable slice `&[T]`"), String::from("E0205"), String::from("use a mutable slice `&mut [T]` to mutate elements in place"), String::new(), NONE, 0, 0, String::new())
+                        };
+                        checking = false
+                    }
+                }
+            };
             let b = strip_refs(&cx.s, t); let bn = cx.s.nodes[b];
             let el = if(bn.k == T_CON) {
                 let nm = cx.s.heads[bn.h].name.as_str();

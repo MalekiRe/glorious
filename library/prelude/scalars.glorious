@@ -287,19 +287,21 @@ impl<'a, T> IndexedMut for SliceMut<'a, T> {
         }
     }
 }
-// `s[i]` of a slice: the element, read where it is.
+// `s[i]` of a slice: the element, read where it is. Only `&mut [T]` implements `IndexMut`.
 impl<'a, T> Index for SliceRef<'a, T> {
     type Elem = T;
     fn index(s: SliceRef<'a, T>, i: usize) -> T { *element_at(&s, i) }
-    fn index_set(s: SliceRef<'a, T>, i: usize, v: T) -> SliceRef<'a, T> { abort("an element of a `&[T]` written: it is borrowed to read") }
 }
 impl<'a, T> Index for SliceMut<'a, T> {
     type Elem = T;
     fn index(s: SliceMut<'a, T>, i: usize) -> T { *element_at(&s, i) }
+}
+impl<'a, T> IndexMut for SliceMut<'a, T> {
     fn index_set(s: SliceMut<'a, T>, i: usize, v: T) -> SliceMut<'a, T> {
-        let mut s = s;
-        let _ = replace(place_at(i, &mut s), v);
-        s
+        match(int_lt(i, s.len)) {
+            0 => abort("a place of a slice that is not there"),
+            _ => let _ = replace(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }, v); s
+        }
     }
 }
 impl<'a, T> Len for SliceRef<'a, T> { fn len(s: SliceRef<'a, T>) -> usize { s.len } }
@@ -408,13 +410,16 @@ unsafe fn copy_of<T>(to: *mut T, from: *const T, count: usize) {
     mem_copy(to.0, from.0, int_mul(count, size_of<T>()))
 }
 
-// `a[i]` is `index(a, i)`, and `a[i] = v` makes `a` be `index_set(a, i, v)`.
+// `a[i]` is `index(a, i)`, and `a[i] = v` requires `IndexMut` (`index_set(a, i, v)`).
 // A place that is not there has no meaning: the program stops.
 #[lang(Index)]
 trait Index {
     type Elem;
     #[lang(index)] fn index(Self, usize) -> Elem
-    #[lang(index_set)] fn index_set(Self, usize, Elem) -> Self
+}
+#[lang(IndexMut)]
+trait IndexMut: Index {
+    #[lang(index_set)] fn index_set(Self, usize, Self::Elem) -> Self
 }
 trait Len { fn len(Self) -> usize }
 
@@ -449,6 +454,8 @@ struct Fixed<T, N>(T)
 impl<T, N> Index for Fixed<T, N> {
     type Elem = T;
     fn index(a: Fixed<T, N>, i: usize) -> T { fixed_get(a, i) }
+}
+impl<T, N> IndexMut for Fixed<T, N> {
     fn index_set(a: Fixed<T, N>, i: usize, v: T) -> Fixed<T, N> { fixed_set(a, i, v) }
 }
 impl<T, N> Len for Fixed<T, N> where N: Known { fn len(a: Fixed<T, N>) -> usize { N::VALUE as usize } }
@@ -554,17 +561,21 @@ impl<'a, A> Len for &'a A where A: Indexed { fn len(r: &'a A) -> usize { size_at
 impl<'a> Len for StrRef<'a> { fn len(s: StrRef<'a>) -> usize { s.len } }
 impl<'a, A> Len for &'a mut A where A: Indexed { fn len(r: &'a mut A) -> usize { size_at(&*r) } }
 
-// `a[i]` of a reference to an array: the element, read through it. (`a[i] =
-// v` writes through it where it is, as of a variable's array.)
+// `a[i]` of a reference to an array: the element, read through it.
+// Only `&mut A` where `A: IndexedMut` supports `IndexMut`.
 impl<'a, A> Index for &'a A where A: Indexed {
     type Elem = A::Element;
     fn index(r: &'a A, i: usize) -> A::Element { *element_at(r, i) }
-    fn index_set(r: &'a A, i: usize, v: A::Element) -> &'a A { r }
 }
 impl<'a, A> Index for &'a mut A where A: Indexed {
     type Elem = A::Element;
     fn index(r: &'a mut A, i: usize) -> A::Element { *element_at(&*r, i) }
-    fn index_set(r: &'a mut A, i: usize, v: A::Element) -> &'a mut A { r }
+}
+impl<'a, A> IndexMut for &'a mut A where A: IndexedMut {
+    fn index_set(r: &'a mut A, i: usize, v: A::Element) -> &'a mut A {
+        let _ = replace(<A as IndexedMut>::place_at(i, r), v);
+        r
+    }
 }
 
 // The same to write through.
@@ -607,9 +618,15 @@ impl Clone for char { fn clone(v: &char) -> char { *v } }
 impl Clone for f64 { fn clone(v: &f64) -> f64 { *v } }
 impl Clone for f32 { fn clone(v: &f32) -> f32 { *v } }
 impl Clone for () { fn clone(v: &()) { () } }
-impl<A, B> Clone for (A, B) where A: Clone, B: Clone { fn clone(p: &(A, B)) -> (A, B) { (clone(&p.0), clone(&p.1)) } }
-impl<A, B, C> Clone for (A, B, C) where A: Clone, B: Clone, C: Clone {
-    fn clone(p: &(A, B, C)) -> (A, B, C) { (clone(&p.0), clone(&p.1), clone(&p.2)) }
+impl<H, ..R> Clone for (H, ..R) where H: Clone, (..R): Clone {
+    fn clone(p: &(H, ..R)) -> (H, ..R) {
+        with_spread_ref(p, fn(h, r) {
+            let hc = clone(h);
+            let rc = clone(r);
+            let (..rr) = rc;
+            (hc, ..rr)
+        })
+    }
 }
 impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
     fn clone(r: &Result<T, E>) -> Result<T, E> { match(r) { &Ok(v) => Ok(clone(v)), &Err(e) => Err(clone(e)) } }
@@ -668,15 +685,21 @@ fn assert_ne<T>(left: &T, right: &T) where T: Eq, T: Debug {
 }
 
 
-// Values made of values that can be compared can be compared.
+// Values made of values that can be compared can be compared (arbitrary tuple arity via `Spread`).
 impl Eq for () { fn ==(a: (), b: ()) -> Bool { true } }
-impl<A, B> Eq for (A, B) where A: Eq, B: Eq {
-    fn ==(x: (A, B), y: (A, B)) -> Bool { match((x, y)) { ((a, b), (c, d)) => if(a == c) { b == d } else { discard(b); discard(d); false } } }
-    fn eq(x: &(A, B), y: &(A, B)) -> Bool { eq(&x.0, &y.0) and { eq(&x.1, &y.1) } }
-}
-impl<A, B, C> Eq for (A, B, C) where A: Eq, B: Eq, C: Eq {
-    fn ==(x: (A, B, C), y: (A, B, C)) -> Bool { match((x, y)) { ((a, b, c), (d, e, f)) => if(a == d) { if(b == e) { c == f } else { discard(c); discard(f); false } } else { discard(b); discard(e); discard(c); discard(f); false } } }
-    fn eq(x: &(A, B, C), y: &(A, B, C)) -> Bool { eq(&x.0, &y.0) and { eq(&x.1, &y.1) } and { eq(&x.2, &y.2) } }
+impl<H, ..R> Eq for (H, ..R) where H: Eq, (..R): Eq {
+    fn ==(x: (H, ..R), y: (H, ..R)) -> Bool {
+        let (xh, ..xr) = x;
+        let (yh, ..yr) = y;
+        if(xh == yh) { (..xr) == (..yr) } else { discard((..xr)); discard((..yr)); false }
+    }
+    fn eq(x: &(H, ..R), y: &(H, ..R)) -> Bool {
+        with_spread_ref(x, fn(xh, xr) {
+            with_spread_ref(y, fn(yh, yr) {
+                eq(xh, yh) and { eq(xr, yr) }
+            })
+        })
+    }
 }
 impl<T, E> Eq for Result<T, E> where T: Eq, E: Eq {
     fn ==(x: Result<T, E>, y: Result<T, E>) -> Bool {
