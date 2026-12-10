@@ -181,6 +181,15 @@ fn count_arm_g(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, guard: 
     count_stmts(p, h, ui, ops, file, sp, c);
     c.use_sub = prev_u; replace(&mut c.sub, prev_sub)
 }
+fn count_expr_sub(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, e: usize, c: &mut Cnt) -> Vec<(usize, usize)> {
+    let (prev_sub, prev_u) = (replace(&mut c.sub, Vec::new()), c.use_sub);
+    c.use_sub = true;
+    count_expr(p, h, ui, ops, file, e, c);
+    c.use_sub = prev_u; replace(&mut c.sub, prev_sub)
+}
+fn add_vec(dst: &mut Vec<(usize, usize)>, src: &Vec<(usize, usize)>) {
+    for_n(src.len()) { i => bump_vec(dst, src[i].0, src[i].1) }
+}
 
 fn count_place(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, e: usize, deref_pl: Bool, c: &mut Cnt) {
     match(h.ex[e]) {
@@ -210,7 +219,20 @@ fn count_expr(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, e: usize
         ExShape::CloBlock(st) => count_stmts(p, h, ui, ops, file, st, c), ExShape::Scope(st, _) => count_stmts(p, h, ui, ops, file, st, c),
         ExShape::Closure(cs) =>
             if(cs.len == 1) { let cl = h.cl[h.ids[cs.start]]; when(cl.guard != HNONE) { count_expr(p, h, ui, ops, file, cl.guard, c) }; count_stmts(p, h, ui, ops, file, cl.stmts, c) }
-            else { let mut best = Vec::new(); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; max_vec(&mut best, &count_arm_g(p, h, ui, ops, file, cl.guard, cl.stmts, c)) }; emit_vec(c, &best) },
+            else {
+                let (mut best, mut guard_acc): (Vec<(usize, usize)>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
+                for_n(cs.len) { i =>
+                    let cl = h.cl[h.ids[cs.start + i]];
+                    let g_uses = if(cl.guard != HNONE) { count_expr_sub(p, h, ui, ops, file, cl.guard, c) } else { Vec::new() };
+                    let b_uses = count_arm_g(p, h, ui, ops, file, HNONE, cl.stmts, c);
+                    let mut arm = clone(&guard_acc);
+                    add_vec(&mut arm, &g_uses);
+                    add_vec(&mut arm, &b_uses);
+                    max_vec(&mut best, &arm);
+                    when(g_uses.len() > 0) { add_vec(&mut guard_acc, &g_uses) }
+                };
+                emit_vec(c, &best)
+            },
         ExShape::Handle(subj, cs) =>
             count_expr(p, h, ui, ops, file, subj, c);
             let (mut once, mut many): (Vec<(usize, usize)>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());

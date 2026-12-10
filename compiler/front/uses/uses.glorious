@@ -385,7 +385,10 @@ fn has_jump(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize, depth: usiz
         ExShape::Tuple(sp) => any_of(sp.len) { i => has_jump(p, h, ui, file, h.ids[sp.start + i], depth + 1) },
         ExShape::Call(_, callee, _) => (callee != HNONE and { has_jump(p, h, ui, file, callee, depth + 1) }) or { let mut hit = false; for_u_args(p, h, ui, e) { (a, _) => when(not(hit) and { has_jump(p, h, ui, file, a, depth + 1) }) { hit = true } }; hit },
         ExShape::Closure(cs) => any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; (cl.guard != HNONE and { has_jump(p, h, ui, file, cl.guard, depth + 1) }) or { has_jump_stmts(p, h, ui, file, cl.stmts, depth + 1) } },
-        ExShape::CloBlock(st) => has_jump_stmts(p, h, ui, file, st, depth + 1), _ => false
+        ExShape::CloBlock(st) => has_jump_stmts(p, h, ui, file, st, depth + 1),
+        ExShape::Scope(st, _) => has_jump_stmts(p, h, ui, file, st, depth + 1),
+        ExShape::Handle(subj, cs) => has_jump(p, h, ui, file, subj, depth + 1) or { any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; (cl.guard != HNONE and { has_jump(p, h, ui, file, cl.guard, depth + 1) }) or { has_jump_stmts(p, h, ui, file, cl.stmts, depth + 1) } } },
+        _ => false
     } }
 }
 fn has_jump_stmts(p: &Program, h: &Hir, ui: &UInfo, file: usize, sp: HSpan, depth: usize) -> Bool {
@@ -496,7 +499,18 @@ fn flow_expr_in(p: &Program, ux: &Ux, h: &Hir, ui: &UInfo, file: usize, x: usize
                         } else { flow_expr_in(p, ux, h, ui, file, x, a, inside, in_defer, false, f) }
                     }
             },
-        ExShape::Closure(cs) => flow_clo(f) { sub, saved => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; sub.seen = saved; when(cl.guard != HNONE) { flow_expr_in(p, ux, h, ui, file, x, cl.guard, true, in_defer, false, sub) }; flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, sub) } },
+        ExShape::Closure(cs) => flow_clo(f) { sub, saved =>
+            let mut guard_seen = saved;
+            for_n(cs.len) { i =>
+                let cl = h.cl[h.ids[cs.start + i]];
+                sub.seen = guard_seen;
+                when(cl.guard != HNONE) {
+                    flow_expr_in(p, ux, h, ui, file, x, cl.guard, true, in_defer, false, sub);
+                    guard_seen = sub.seen
+                };
+                flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, sub)
+            }
+        },
         ExShape::CloBlock(st) => flow_clo(f) { sub, saved => sub.seen = saved; flow_stmts_in(p, ux, h, ui, file, x, st.start, st.len, true, in_defer, sub) },
         ExShape::Handle(subj, cs) =>
             flow_expr_in(p, ux, h, ui, file, x, subj, inside, in_defer, false, f);
@@ -602,21 +616,64 @@ fn check_wild_pat(p: &Program, cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: &Tree, 
     }
 }
 
+fn is_ref_or_slice_ty(cx: &Cx, ls: &LocalStore, open_lits: &Vec<usize>, t: usize) -> Bool {
+    when(t == NONE) { return(false, @is_ref_or_slice_ty) };
+    let (_, x) = chase(cx, ls, open_lits, t);
+    let n = ls_node(&cx.s, ls, x);
+    n.k == T_REF or { n.k == T_CON and {
+        let nm = cx.s.heads[n.h].name.as_str();
+        nm == "SliceRef" or { nm == "SliceMut" } or { nm == "StrRef" }
+    } }
+}
+
+fn has_mut_ref(cx: &Cx, ls: &mut LocalStore, open_lits: &Vec<usize>, ux: &Ux, t: usize, visiting: &mut Vec<usize>, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(false, @has_mut_ref) };
+    let (_, x) = chase(cx, ls, open_lits, t);
+    let n = ls_node(&cx.s, ls, x);
+    if(n.k == T_REF) { n.h == 1 }
+    else if(n.k == T_TUPLE) {
+        let ps = ls_parts(&cx.s, ls, x);
+        any_of(ps.len()) { i => has_mut_ref(cx, ls, open_lits, ux, ps[i], visiting, depth + 1) }
+    } else if(n.k == T_CON) {
+        let nm = cx.s.heads[n.h].name.as_str();
+        when(nm == "SliceMut") { return(true, @has_mut_ref) };
+        let args = ls_parts(&cx.s, ls, x);
+        when(any_of(args.len()) { i => has_mut_ref(cx, ls, open_lits, ux, args[i], visiting, depth + 1) }) { return(true, @has_mut_ref) };
+        let decl = cx.s.heads[n.h].decl;
+        if(decl == NONE or { visiting.contains(&decl) }) { false }
+        else { with_push(visiting, decl) { visiting => any_ctor_field(cx, ls, ux, decl, &args) { ls, ft => has_mut_ref(cx, ls, open_lits, ux, ft, visiting, depth + 1) } } }
+    } else { false }
+}
+
 fn check_at_pat_moves(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize, usize>, open_lits: &Vec<usize>, ux: &Ux, q: usize, stmt: usize) / {UseDiag} {
     match(cx.hir.pt_ext[q]) {
         HPatExt::At(l, _, _, sub) =>
             when(l != HNONE) {
                 let lt = local_ty(locals, l);
-                when(lt != NONE and { not(copied_plain(cx, ls, open_lits, ux, lt)) }) {
-                    let mut sbs = Vec::new();
-                    pat_binders(&cx.hir, sub, &mut sbs);
-                    for_n(sbs.len()) { i =>
-                        let b = sbs[i];
-                        let bt = local_ty(locals, b);
-                        when(bt != NONE and { not(copied_plain(cx, ls, open_lits, ux, bt)) }) {
-                            let lnm = local_name(p, &cx.hir, l);
-                            let bnm = local_name(p, &cx.hir, b);
-                            use_err(stmt, str_cat(("cannot bind both `", lnm.as_str(), "` and non-copy binding `", bnm.as_str(), "` in an `@` pattern")))
+                when(lt != NONE) {
+                    let mut vis = Vec::new();
+                    let lt_mut = has_mut_ref(cx, ls, open_lits, ux, lt, &mut vis, 0);
+                    let lt_noncopy = not(copied_plain(cx, ls, open_lits, ux, lt));
+                    when(lt_mut or { lt_noncopy }) {
+                        let mut sbs = Vec::new();
+                        pat_binders(&cx.hir, sub, &mut sbs);
+                        for_n(sbs.len()) { i =>
+                            let b = sbs[i];
+                            let bt = local_ty(locals, b);
+                            when(bt != NONE) {
+                                if(lt_mut) {
+                                    let mut bvis = Vec::new();
+                                    when(is_ref_or_slice_ty(cx, ls, open_lits, bt) or { has_mut_ref(cx, ls, open_lits, ux, bt, &mut bvis, 0) } or { not(copied_plain(cx, ls, open_lits, ux, bt)) }) {
+                                        let lnm = local_name(p, &cx.hir, l);
+                                        let bnm = local_name(p, &cx.hir, b);
+                                        use_err(stmt, str_cat(("cannot bind both `", lnm.as_str(), "` and aliasing binding `", bnm.as_str(), "` in an `@` pattern under `&mut`")))
+                                    }
+                                } else when(not(copied_plain(cx, ls, open_lits, ux, bt))) {
+                                    let lnm = local_name(p, &cx.hir, l);
+                                    let bnm = local_name(p, &cx.hir, b);
+                                    use_err(stmt, str_cat(("cannot bind both `", lnm.as_str(), "` and non-copy binding `", bnm.as_str(), "` in an `@` pattern")))
+                                }
+                            }
                         }
                     }
                 }
@@ -1119,6 +1176,7 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
         },
         HExpr::Is(scrut, pat) =>
             let at = HashMap::get_or(&stmt_at, &k, NONE);
+            check_at_pat_moves(p, cx, ls, locals, open_lits, ux, pat, at);
             let mut is_bs = Vec::new();
             pat_binders(&cx.hir, pat, &mut is_bs);
             for_n(is_bs.len()) { bi2 =>
