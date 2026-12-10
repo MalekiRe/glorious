@@ -321,7 +321,7 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
 
     // 4. NodeTicket encode/decode round-trip
     let mut addrs = Vec::new(); Vec::push(&mut addrs, String::from("203.0.113.42:51820"));
-    let ticket = encode_node_ticket(&NodeAddr { node_id: srv_nid, relay_url: String::from("https://use1-1.relay.iroh.network"), direct_addrs: addrs });
+    let ticket = encode_node_ticket(&NodeAddr { node_id: secret_node_id(&srv_sk), relay_url: String::from("https://use1-1.relay.iroh.network"), direct_addrs: addrs });
     let tick_ok = match(decode_node_ticket(ticket.as_str())) {
         Some(na) => ct_eq(&na.node_id.bytes, &secret_node_id(&srv_sk).bytes) and { na.relay_url.as_str() == "https://use1-1.relay.iroh.network" } and { na.direct_addrs.len() == 1 },
         None => false

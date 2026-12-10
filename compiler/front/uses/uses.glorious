@@ -225,7 +225,7 @@ fn walk_ty(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, what: TyProp, visiti
 fn walk_list(cx: &Cx, ls: &mut LocalStore, ux: &Ux, ts: &Vec<usize>, what: TyProp, visiting: &mut Vec<usize>) -> String {
     find_map_n(ts.len()) { i => let r = walk_ty(cx, ls, ux, ts[i], what, visiting); some_if(r.len() > 0, r) } else { String::new() }
 }
-fn holds_itself(cx: &Cx, ls: &mut LocalStore, ux: &Ux, decl: usize, x: usize) -> Bool { let (args, mut seen) = (ls_parts(&cx.s, ls, x), Vec::new()); any_ctor_field(cx, ls, ux, decl, &args) { ls, ft => within(cx, ls, ux, decl, ft, &mut seen) } }
+fn holds_itself(cx: &Cx, ls: &mut LocalStore, ux: &Ux, decl: usize, _x: usize) -> Bool { let (empty, mut seen) = (Vec::new(), Vec::new()); any_ctor_field(cx, ls, ux, decl, &empty) { ls, ft => within(cx, ls, ux, decl, ft, &mut seen) } }
 fn within(cx: &Cx, ls: &mut LocalStore, ux: &Ux, decl: usize, t: usize, seen: &mut Vec<usize>) -> Bool {
     let x = ls_find(&cx.s, ls, t); let n = ls_node(&cx.s, ls, x);
     if(n.k == T_TUPLE) { let ps = ls_parts(&cx.s, ls, x); any_of(ps.len()) { i => within(cx, ls, ux, decl, ps[i], seen) } }
@@ -614,7 +614,7 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
         _ => ()
     } } };
     let mut whole_by: HashMap<usize, Bool> = HashMap::new();
-    for_range(hb.ex_start, hb.ex_end) { k => when(live[k - ex0] and { not(base_flag[k - ex0]) }) { match(cx.hir.ex[k]) {
+    for_range(hb.ex_start, hb.ex_end) { k => when(live[k - ex0] and { not(pl[k - ex0]) } and { not(base_flag[k - ex0]) }) { match(cx.hir.ex[k]) {
         HExpr::Local(v) => HashMap::insert(&mut whole_by, v, true); (),
         _ => ()
     } } };
@@ -740,7 +740,7 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
                                         let st1 = HashMap::get_or(&stmt_at, &e1, NONE);
                                         for_range(ri + 1, reads.len()) { rj =>
                                             let (idx2, e2) = reads[rj];
-                                            when(idx2 == idx and { st1 != NONE } and { HashMap::get_or(&stmt_at, &e2, NONE) == st1 }) {
+                                            when(idx2 == idx and { parent_field[e1 - ex0] == NONE } and { parent_field[e2 - ex0] == NONE } and { st1 != NONE } and { HashMap::get_or(&stmt_at, &e2, NONE) == st1 }) {
                                                 let fnm = if(idx < names.len()) { clone(&names[idx]) } else { str_cat(("", idx)) };
                                                 use_err(st1, str_cat(("`", &shown, ".", &fnm, "` is used more than once, but ", &why)))
                                             }
@@ -1338,6 +1338,32 @@ fn new_ax_local() -> Ax {
     Ax { vals: Vec::new(), vl: Vec::new(), cells: Vec::new(), fuel: 0, failed: false, lower: false, handed: false, sure: Vec::new(), copy_reads: Vec::new(), sure_body: NONE, sure_ex0: 0 }
 }
 
+fn has_non_copy_rigid(cx: &Cx, ls: &mut LocalStore, ux: &Ux, said_u: &Vec<(String, i64)>, t: usize, visiting: &mut Vec<usize>, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(false, @has_non_copy_rigid) };
+    let x = ls_find(&cx.s, ls, t); let n = ls_node(&cx.s, ls, x);
+    if(n.k == T_RIGID) { said_of(said_u, cx.s.names[n.h].as_str()) != 2 }
+    else if(n.k == T_TUPLE) { let ps = ls_parts(&cx.s, ls, x); any_of(ps.len()) { i => has_non_copy_rigid(cx, ls, ux, said_u, ps[i], visiting, depth + 1) } }
+    else if(n.k == T_CON) {
+        let decl = cx.s.heads[n.h].decl;
+        if(decl != NONE and { has_flag(&ux.any_number, decl) }) { false }
+        else {
+            let has_cs = decl != NONE and { match(HashMap::get(&ux.ctors, &decl)) { Some(v) => v.len() > 0, None => false } };
+            if(not(has_cs)) { let args = ls_parts(&cx.s, ls, x); any_of(args.len()) { i => has_non_copy_rigid(cx, ls, ux, said_u, args[i], visiting, depth + 1) } }
+            else if(visiting.contains(&decl)) { false }
+            else { with_push(visiting, decl) { visiting => let args = ls_parts(&cx.s, ls, x); any_ctor_field(cx, ls, ux, decl, &args) { ls, ft => has_non_copy_rigid(cx, ls, ux, said_u, ft, visiting, depth + 1) } } }
+        }
+    } else { false }
+}
+
+fn is_move_ty(cx: &Cx, ls: &mut LocalStore, ux: &Ux, said_u: &Vec<(String, i64)>, t: usize) -> Bool {
+    t != NONE and {
+        first_of(cx, ls, ux, t, TyProp::HasDrop).len() > 0
+        or { first_of(cx, ls, ux, t, TyProp::Once).len() > 0 }
+        or { first_of(cx, ls, ux, t, TyProp::HoldsSelf).len() > 0 }
+        or { let mut vis = Vec::new(); has_non_copy_rigid(cx, ls, ux, said_u, t, &mut vis, 0) }
+    }
+}
+
 fn analyze_range(
     lo: usize, hi: usize, par: Bool,
     p: &Program, cx: &Cx, ux: &Ux, ui: &UInfo, ac: &AxConst,
@@ -1375,6 +1401,14 @@ fn analyze_range(
             Vec::append(&mut out, errs); Vec::append(&mut out, late); Vec::append(&mut out, unrun);
             let mut body_locs: Vec<usize> = Vec::new();
             let hb_b = cx.hir.bodies[bi];
+            let mut said_u = written_uses(ftree(p, hb_b.file), hb_b.node);
+            when(imp != NONE) {
+                let (ii, fnode) = cx.impl_fns[imp]; let im = cx.impls[ii];
+                when(im.trait_decl != NONE) {
+                    let mname = Tree::name_text(ftree(p, hb_b.file), fnode);
+                    for_n(p.decls.len()) { td => when(p.decls[td].kind == K_METHOD and { p.decls[td].owner == im.trait_decl } and { p.decls[td].name.as_str() == mname } and { p.decls[td].file != NO }) { uses_said_at(ftree(p, p.decls[td].file), p.decls[td].node, &mut said_u) } }
+                }
+            };
             for_range(hb_b.cl_start, hb_b.cl_end) { ci => let cl = cx.hir.cl[ci]; for_n(cl.pats.len) { pi => pat_binders(&cx.hir, cx.hir.ids[cl.pats.start + pi], &mut body_locs) } };
             for_range(hb_b.st_start, hb_b.st_end) { sid => match(cx.hir.st[sid]) { HStmt::Let(pat, _, _, is_mut) => if(is_mut) { let lv = let_mut_local(&cx.hir, pat); when(lv != NONE) { Vec::push(&mut body_locs, lv) } } else { pat_binders(&cx.hir, pat, &mut body_locs) }, _ => () } };
             let (mut move_locals, mut drop_locals) = (Vec::new(), Vec::new());
@@ -1382,18 +1416,28 @@ fn analyze_range(
                 let lv = body_locs[li]; let lt = local_ty(locals, lv);
                 when(lt != NONE) {
                     let has_dr = first_of(cx, &mut ls, ux, lt, TyProp::HasDrop).len() > 0;
-                    let is_mv = has_dr or { first_of(cx, &mut ls, ux, lt, TyProp::Once).len() > 0 } or { first_of(cx, &mut ls, ux, lt, TyProp::HoldsSelf).len() > 0 };
+                    let is_mv = has_dr or { is_move_ty(cx, &mut ls, ux, &said_u, lt) };
                     when(is_mv and { not(move_locals.contains(&lv)) }) { Vec::push(&mut move_locals, lv) };
                     when(has_dr and { holds_refs(cx, lt, 0) } and { not(drop_locals.contains(&lv)) }) { Vec::push(&mut drop_locals, lv) }
                 }
             };
-            let BorrowDiag { at: bd_at, message: bd_msg, sec_at: bd_sec, sec_label: bd_sl, help: bd_help } = check_borrows_rich(p, cx, locals, ui, bi, move_locals, drop_locals);
+            let n_ex_b = hb_b.ex_end - hb_b.ex_start;
+            let mut move_exprs = Vec::filled(n_ex_b, false);
+            for_range(hb_b.ex_start, hb_b.ex_end) { ei =>
+                match(cx.hir.ex[ei]) {
+                    HExpr::Field(_, _, _) => let et = hir_ty(&cx.hir, ei); when(is_move_ty(cx, &mut ls, ux, &said_u, et)) { move_exprs[ei - hb_b.ex_start] = true },
+                    HExpr::Local(lv) => when(move_locals.contains(&lv)) { move_exprs[ei - hb_b.ex_start] = true },
+                    _ => ()
+                }
+            };
+            let BorrowDiag { at: bd_at, message: bd_msg, sec_at: bd_sec, sec_label: bd_sl, help: bd_help } = check_borrows_rich(p, cx, locals, ui, bi, move_locals, drop_locals, move_exprs);
             when(bd_msg.len() > 0) {
                 let is_esc = bd_msg.as_str().contains("could be used after");
+                let is_uam = bd_msg.as_str().contains("was moved") or { bd_msg.as_str().contains("moved in a loop") };
                 let has_sec = bd_sec != NONE and { bd_sl.len() > 0 };
                 Vec::push(&mut out, UErr {
                     file: file, stmt: bd_at, within: within, message: bd_msg, order: k,
-                    start: 0, end: 0, code: String::from(if(is_esc) { "E0304" } else { "E0303" }),
+                    start: 0, end: 0, code: String::from(if(is_esc) { "E0304" } else if(is_uam) { "E0301" } else { "E0303" }),
                     help: bd_help, note: String::new(),
                     sec_file: if(has_sec) { file } else { NONE },
                     sec_start: if(bd_sec != NONE) { bd_sec } else { 0 }, sec_end: 0, sec_label: bd_sl
