@@ -128,10 +128,18 @@ body.playground-body {
 .pg-target-bar::-webkit-scrollbar { display: none; }
 
 .pg-editor-wrap {
-  flex: 1;
-  min-height: 260px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.pg-editor-wrap > .gl-editor {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
 }
 
 .pg-output-wrap {

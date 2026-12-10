@@ -296,8 +296,19 @@ body.examples-body {
 
 .source-editor-mount {
   display: flex;
-  min-height: 360px;
-  max-height: 540px;
+  flex-direction: column;
+  height: 36rem;
+  min-height: 24rem;
+  max-height: 70vh;
+  overflow: hidden;
+}
+
+.source-editor-mount > .gl-editor {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+  overflow: auto;
 }
 
 .source-output-box {
