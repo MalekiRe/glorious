@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use std::c::{malloc, free, c_string, text_at};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Metadata, IoError, Process, ProcessArgs, ProcessEnvironment, Clock,
     eprintln, read_file, write_file, write_file_atomic, list_dir, file_kind, make_dir, remove_file, remove_dir, file_metadata, rename_path, args, env, current_dir, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_cached_opts, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
+use crate::stage2::compile::{Compiled, compile_core_cached_opts, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_ssa_bc_shards_opt, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
 
 extern "C" {
     fn glo_abi_is_windows() -> i32;
@@ -91,6 +91,28 @@ pub fn cache_root() -> String / {ProcessEnvironment} {
         Ok(Some(v)) => if(v.is_empty()) { String::from(".glorious-cache") } else { v },
         _ => String::from(".glorious-cache")
     }
+}
+
+fn resolve_cache_root(cache_dir_override: &str) -> String / {ProcessEnvironment} {
+    if(not(cache_dir_override.is_empty())) { String::from(cache_dir_override) } else { cache_root() }
+}
+
+fn resolve_opt_level(opt_override: &str, debug: Bool) -> (usize, String) / {ProcessEnvironment} {
+    let raw = if(not(opt_override.is_empty())) {
+        String::from(opt_override)
+    } else {
+        match(env(String::from("GLORIOUS_OPT"))) {
+            Ok(Some(v)) => v,
+            _ => String::new()
+        }
+    };
+    let s = raw.as_str();
+    if(s == "0") { (0usize, String::from("-O0")) }
+    else if(s == "1") { (1usize, String::from("-O1")) }
+    else if(s == "2") { (2usize, String::from("-O2")) }
+    else if(s == "3") { (3usize, String::from("-O3")) }
+    else if(debug) { (0usize, String::from("-O0")) }
+    else { (3usize, String::from("-O3")) }
 }
 
 fn cache_disabled(no_cache: Bool) -> Bool / {ProcessEnvironment} {
@@ -214,12 +236,12 @@ fn debug_flag_active() -> Bool / {ProcessArgs, ProcessEnvironment} {
     any_of(a.len()) { i => let s = a[i].as_str(); s == "-g" or { s == "--debug" } }
 }
 
-fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, rt: &str, debug: Bool) -> String / {ProcessEnvironment} {
+fn build_config_key(path: &str, library: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, rt: &str, debug: Bool, opt_flag: &str) -> String / {ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => d, Err(_) => String::new() };
     let desc = str_cat((
-        ("v3\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
+        ("v4\n", cwd.as_str(), "\n", path, "\n", library, "\n", sm, "\n"),
         (target_triple, "\n", if(shared) { "shared" } else { "exe" }, "\n", if(lib_mode) { "lib" } else { "bin" }, "\n", if(debug) { "dbg" } else { "nodbg" }, "\n", rt, "\n"),
-        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", env_or("GLORIOUS_OPT", "").as_str(), "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
+        (env_or("GLORIOUS_BACKEND", "").as_str(), "\n", opt_flag, "\n", env_or("GLORIOUS_CPU", "").as_str(), "\n", env_or("GLORIOUS_LTO", "").as_str(), "\n", env_or("GLORIOUS_SHARDS", "").as_str())
     ));
     hash_str_hex(desc.as_str())
 }
@@ -1538,7 +1560,7 @@ pub fn link_compiled_target(
 }
 
 fn link_compiled_with_rt(
-    compiled: &mut Compiled, target: &str, spec: &TargetSpec, rt_path: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool
+    compiled: &mut Compiled, target: &str, spec: &TargetSpec, rt_path: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, opt_override: &str, cache_dir_override: &str
 ) -> Result<(), String>
     / {Console, FileWrite, FileList, FileChange, FileRename, Process, ProcessEnvironment, Clock}
 {
@@ -1560,7 +1582,7 @@ fn link_compiled_with_rt(
         return(Ok(()), @link_compiled_with_rt)
     };
     let no_cache = cache_disabled(no_cache_flag);
-    let obj_cache_root = cache_root() + "/objs";
+    let obj_cache_root = resolve_cache_root(cache_dir_override) + "/objs";
     let is_host = spec.is_host;
     let is_android = spec.is_android;
     let is_cross = not(is_host);
@@ -1687,21 +1709,18 @@ fn link_compiled_with_rt(
             }
         }
     };
+    let (opt_level, opt_flag) = resolve_opt_level(opt_override, debug);
     let par_jobs = default_jobs();
     let default_shards = if(par_jobs >= 20) { 48 } else if(par_jobs >= 10) { 32 } else { 16 };
     let n_shards = match(env(String::from("GLORIOUS_SHARDS"))) {
         Ok(Some(v)) => parse_pos_usize(v.as_str(), default_shards),
         _ => default_shards
     };
-    let mut shards = match(emit_ssa_bc_shards_debug(compiled, n_shards, eff_lib, false, spec.llvm_triple.as_str())) {
+    let mut shards = match(emit_ssa_bc_shards_opt(compiled, n_shards, eff_lib, false, spec.llvm_triple.as_str(), opt_level)) {
         Ok(v) => v,
         Err(why) => @link_compiled_with_rt(Err(why))
     };
     let t_ir = monotonic();
-    let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
-        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else if(v.as_str() == "2") { String::from("-O2") } else { String::from("-O3") },
-        _ => if(debug) { String::from("-O0") } else { String::from("-O3") }
-    };
     let cpu_flag = if(is_cross) { String::new() } else {
         match(env(String::from("GLORIOUS_CPU"))) {
             Ok(Some(v)) =>
@@ -1988,41 +2007,42 @@ pub fn link_compiled_target_debug(
         Err(e) => return(Err(e), @link_compiled_target_debug)
     };
     let rt = locate_runtime_for(spec.canonical.as_str());
-    link_compiled_with_rt(compiled, target, &spec, rt.as_str(), shared, lib_mode, stats, no_cache_flag, debug)
+    link_compiled_with_rt(compiled, target, &spec, rt.as_str(), shared, lib_mode, stats, no_cache_flag, debug, "", "")
 }
 
-// End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`, `-g`/`--debug`).
-pub fn build_native_target_full(
-    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool
+// End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`, `-g`/`--debug`, `--opt`, `--cache-dir`).
+pub fn build_native_target_opts(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool, opt_override: &str, cache_dir_override: &str
 ) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
     let t0 = monotonic();
     let spec = match(normalize_target(target_triple)) {
         Ok(s) => s,
-        Err(e) => return(Err((1i32, e)), @build_native_target_full)
+        Err(e) => return(Err((1i32, e)), @build_native_target_opts)
     };
     let no_cache = cache_disabled(no_cache_flag);
-    let root = cache_root();
+    let root = resolve_cache_root(cache_dir_override);
     let rt = match(ensure_runtime_for(&spec, library, root.as_str(), no_cache, stats)) {
         Ok(r) => r,
-        Err(e) => return(Err((1i32, e)), @build_native_target_full)
+        Err(e) => return(Err((1i32, e)), @build_native_target_opts)
     };
     let eff_lib = lib_mode or { shared };
-    let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug) };
+    let (_, opt_flag) = resolve_opt_level(opt_override, debug);
+    let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug, opt_flag.as_str()) };
     when(not(no_cache) and { not(spec.is_wasm) } and { try_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target) }) {
         when(stats) {
             eprintln(str_cat(("glorious2: cached build hit (", (monotonic() - t0) / 1000000, " ms)")).as_str())
         };
-        return(Ok(()), @build_native_target_full)
+        return(Ok(()), @build_native_target_opts)
     };
     let front_dir = if(no_cache) { String::new() } else { let d = clone(&root) + "/front"; ensure_dir(d.as_str()); d };
     let mut compiled = match(compile_core_cached_opts(path, library, eff_lib, sm, front_dir.as_str(), debug, verify_core)) {
         Ok(c) => c,
-        Err(e) => @build_native_target_full(Err(e))
+        Err(e) => @build_native_target_opts(Err(e))
     };
     let t2 = monotonic();
-    match(link_compiled_with_rt(&mut compiled, target, &spec, rt.as_str(), shared, eff_lib, stats, no_cache_flag, debug)) {
+    match(link_compiled_with_rt(&mut compiled, target, &spec, rt.as_str(), shared, eff_lib, stats, no_cache_flag, debug, opt_override, cache_dir_override)) {
         Ok(_) =>
             when(not(no_cache) and { not(spec.is_wasm) }) {
                 save_cached_build(root.as_str(), bkey.as_str(), rt.as_str(), target, &compiled.source_files, hex_i64(t2).as_str())
@@ -2035,6 +2055,14 @@ pub fn build_native_target_full(
             Ok(()),
         Err(e) => Err((1i32, e))
     }
+}
+
+pub fn build_native_target_full(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool
+) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
+{
+    build_native_target_opts(path, library, target, sm, target_triple, shared, lib_mode, stats, no_cache_flag, debug, verify_core, "", "")
 }
 
 pub fn build_native_target_debug(
