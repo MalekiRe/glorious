@@ -1,0 +1,46 @@
+[
+  {
+    "id": "covey_arena",
+    "title": "10k-Entity Covey ECS Bullet-Hell Arena",
+    "subtitle": "SoA typed Column<T> ECS handling 10,000 live entities at 60 FPS in Glorious WASM",
+    "category": "Covey ECS & UI",
+    "tags": ["Covey ECS", "SoA", "10k Entities", "WASM", "Software Rasterizer"],
+    "source": "covey/covey_arena/main.glorious",
+    "wasm": "covey/covey_arena/app.wasm",
+    "entryJs": "covey/covey_arena/view.js",
+    "description": "Playable 10,000-entity bullet-hell arena compiled from pure Glorious to WebAssembly. Uses contiguous SoA Column<T> storage, O(1) free-list spawning, spiral bullet curtains, homing seekers, and direct phosphor-trail RGBA8888 rendering with 1k/5k/10k stress tiers and live µs tick telemetry."
+  },
+  {
+    "id": "covey_timetravel",
+    "title": "Time-Travel & Speculative Timeline Forking Arena",
+    "subtitle": "300-frame deterministic snapshot rewind + side-by-side forked physics worlds in WASM",
+    "category": "Covey ECS & UI",
+    "tags": ["Covey ECS", "Time-Travel", "Speculative Fork", "Deterministic Physics", "WASM"],
+    "source": "covey/covey_timetravel/main.glorious",
+    "wasm": "covey/covey_timetravel/app.wasm",
+    "entryJs": "covey/covey_timetravel/view.js",
+    "description": "Showcases Covey's frame-history rewind and speculative world forking. Scrub across 300 deterministic physics snapshots, fork the world at any frame with a Rogue Comet, Radial Impulse Shock, or Gravity Surge, and watch Original (cyan) vs Forked (magenta) ghost trails and divergence vectors peel apart live."
+  },
+  {
+    "id": "covey_relations",
+    "title": "Typed OneToMany Relation Graph & Safety Gauntlet",
+    "subtitle": "Cascading Fleet → Flagship → Fighter → Target relations + 6 real Ariadne compile errors",
+    "category": "Covey ECS & UI",
+    "tags": ["Covey ECS", "OneToMany", "Cascading Relations", "Compile-Time Safety", "Ariadne"],
+    "source": "covey/covey_relations/main.glorious",
+    "wasm": "covey/covey_relations/app.wasm",
+    "entryJs": "covey/covey_relations/view.js",
+    "description": "Interactive orbital space battle backed by typed OneToMany relations (CommandedBy, DockedAt, Targeting). Click any entity to highlight live typed edges and trigger cascading relation cleanup with zero dangling IDs, plus explore 6 broken Covey ECS snippets rejected at compile time with real glorious2-base Ariadne diagnostics."
+  },
+  {
+    "id": "covey_ui",
+    "title": "Pure-Glorious Flexbox + SDF UI Rasterizer & MCP Console",
+    "subtitle": "Clay-style flexbox layout, anti-aliased SDF cards/shadows, bitmap font & live WASM JSON-RPC",
+    "category": "Covey ECS & UI",
+    "tags": ["Covey UI", "Flexbox", "SDF Rasterizer", "MCP JSON-RPC", "WASM"],
+    "source": "covey/covey_ui/main.glorious",
+    "wasm": "covey/covey_ui/app.wasm",
+    "entryJs": "covey/covey_ui/view.js",
+    "description": "Draws an entire responsive UI dashboard pixel-by-pixel from Glorious WASM into ImageData using a Clay-style flexbox layout solver, anti-aliased SDF rounded rectangles, drop shadows, progress bars, and crisp 8x8 bitmap font. Includes viewport reflow sliders, Dark/Light/Sunset themes, layout wireframe overlay, and a live WASM MCP JSON-RPC console."
+  }
+]

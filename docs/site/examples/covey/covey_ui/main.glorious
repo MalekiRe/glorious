@@ -1,0 +1,958 @@
+// Covey ECS Flagship 4: Pure-Glorious Clay Flexbox + SDF UI Rasterizer & Live MCP Console
+// (Pure Glorious -> WASM, inspired by `packages/covey/ui/` and `packages/covey/mcp/`)
+//
+// Draws an entire responsive dashboard pixel-by-pixel from Glorious WASM into RGBA8888 ImageData:
+//   - Clay-style Flexbox Layout Engine (Row/Column, padding, gap, Fixed/Grow sizing, responsive reflow)
+//   - Anti-aliased Signed Distance Field (SDF) rounded rectangles, borders, soft drop shadows, progress bars
+//   - Built-in crisp 8x8 ASCII bitmap font renderer (zero external fonts or Canvas 2D text calls!)
+//   - Dark / Light / Sunset theme engine + Layout-Box Wireframe overlay
+//   - Live JSON-RPC 2.0 MCP Server compiled directly into WASM (`inspect`, `step`, `set_theme`, `explain`, `list_widgets`)
+
+use std::vec::{Vec};
+use std::ptr::{from_addr, from_addr_mut, as_mut};
+use std::wasm::{f32_abs, f32_sqrt, f32_min, f32_max, f32_floor, f32_ceil, wasm_read_str};
+
+const MAX_W: usize = 640;
+const MAX_H: usize = 440;
+
+// ---------------------------------------------------------------- Color & RGBA Blending
+
+struct Color { r: u32, g: u32, b: u32, a: u32 }
+impl Use<[0, *]> for Color {}
+
+fn col_rgb(r: u32, g: u32, b: u32) -> Color { Color { r: r, g: g, b: b, a: 255u32 } }
+fn col_rgba(r: u32, g: u32, b: u32, a: u32) -> Color { Color { r: r, g: g, b: b, a: a } }
+
+fn pack_rgba(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    r + g * 256u32 + b * 65536u32 + a * 16777216u32
+}
+
+fn blend_rgba(dst: u32, c: Color, alpha: u32) -> u32 {
+    if(alpha == 0u32) {
+        dst
+    } else if(alpha >= 255u32) {
+        pack_rgba(c.r, c.g, c.b, 255u32)
+    } else {
+        let inv = 255u32 - alpha;
+        let dr = int_and(dst as i64, 255i64) as u32;
+        let dg = int_and(int_shr(dst as i64, 8i64), 255i64) as u32;
+        let db = int_and(int_shr(dst as i64, 16i64), 255i64) as u32;
+        let nr = (c.r * alpha + dr * inv + 127u32) / 255u32;
+        let ng = (c.g * alpha + dg * inv + 127u32) / 255u32;
+        let nb = (c.b * alpha + db * inv + 127u32) / 255u32;
+        pack_rgba(nr, ng, nb, 255u32)
+    }
+}
+
+// ---------------------------------------------------------------- SDF Rasterizer + Bitmap Font
+
+struct Rect { x: f32, y: f32, w: f32, h: f32 }
+impl Use<[0, *]> for Rect {}
+
+fn sdf_rounded_box(px: f32, py: f32, r: Rect, rad: f32) -> f32 {
+    let hw = r.w * 0.5f32;
+    let hh = r.h * 0.5f32;
+    let cx = r.x + hw;
+    let cy = r.y + hh;
+    let rr = f32_min(rad, f32_min(hw, hh));
+    let qx = f32_abs(px - cx) - (hw - rr);
+    let qy = f32_abs(py - cy) - (hh - rr);
+    let ox = f32_max(qx, 0.0f32);
+    let oy = f32_max(qy, 0.0f32);
+    let outside = f32_sqrt(ox * ox + oy * oy);
+    let inside = f32_min(f32_max(qx, qy), 0.0f32);
+    outside + inside - rr
+}
+
+fn fill_sdf_shadow(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32, blur: f32, col: Color) {
+    let sx0 = f32_max(0.0f32, f32_floor(r.x - blur)) as usize;
+    let sy0 = f32_max(0.0f32, f32_floor(r.y - blur)) as usize;
+    let sx1 = f32_min(stride as f32, f32_ceil(r.x + r.w + blur)) as usize;
+    let sy1 = f32_min(vh as f32, f32_ceil(r.y + r.h + blur)) as usize;
+    let mut y = sy0;
+    while({ y < sy1 }) {
+        let row = y * stride;
+        let fy = (y as f32) + 0.5f32;
+        let mut x = sx0;
+        while({ x < sx1 }) {
+            let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
+            when(d < blur) {
+                let t = if(d <= 0.0f32) { 1.0f32 } else { 1.0f32 - d / blur };
+                let a = (t * t * (col.a as f32)) as u32;
+                when(a > 0u32) {
+                    fb[row + x] = blend_rgba(fb[row + x], col, a)
+                }
+            };
+            x = x + 1
+        };
+        y = y + 1
+    }
+}
+
+fn fill_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32, col: Color, touched: &mut u64) {
+    when(r.w > 0.5f32 and { r.h > 0.5f32 } and { col.a > 0u32 }) {
+        let x0 = f32_max(0.0f32, f32_floor(r.x - 1.0f32)) as usize;
+        let y0 = f32_max(0.0f32, f32_floor(r.y - 1.0f32)) as usize;
+        let x1 = f32_min(stride as f32, f32_ceil(r.x + r.w + 1.0f32)) as usize;
+        let y1 = f32_min(vh as f32, f32_ceil(r.y + r.h + 1.0f32)) as usize;
+        let solid_x0 = f32_ceil(r.x + rad + 1.0f32) as usize;
+        let solid_x1_f = f32_max(0.0f32, f32_floor(r.x + r.w - rad - 1.0f32));
+        let solid_x1 = if((solid_x1_f as usize) < x1) { solid_x1_f as usize } else { x1 };
+        let solid_y0 = f32_ceil(r.y + rad + 1.0f32);
+        let solid_y1 = f32_floor(r.y + r.h - rad - 1.0f32);
+        let opaque = col.a >= 255u32;
+        let packed = pack_rgba(col.r, col.g, col.b, 255u32);
+
+        let mut y = y0;
+        while({ y < y1 }) {
+            let row = y * stride;
+            let fy = (y as f32) + 0.5f32;
+            let inner_row = fy >= solid_y0 and { fy <= solid_y1 };
+            let mut x = x0;
+            while({ x < x1 }) {
+                if(inner_row and { x >= solid_x0 } and { x < solid_x1 }) {
+                    if(opaque) {
+                        while({ x < solid_x1 }) {
+                            fb[row + x] = packed;
+                            x = x + 1
+                        }
+                    } else {
+                        while({ x < solid_x1 }) {
+                            fb[row + x] = blend_rgba(fb[row + x], col, col.a);
+                            x = x + 1
+                        }
+                    }
+                } else {
+                    let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
+                    if(d <= -0.5f32) {
+                        fb[row + x] = if(opaque) { packed } else { blend_rgba(fb[row + x], col, col.a) }
+                    } else if(d < 0.5f32) {
+                        let cov = 0.5f32 - d;
+                        let a = (cov * (col.a as f32) + 0.5f32) as u32;
+                        fb[row + x] = blend_rgba(fb[row + x], col, a)
+                    } else { () };
+                    x = x + 1
+                }
+            };
+            y = y + 1
+        };
+        when(x1 > x0 and { y1 > y0 }) {
+            *touched = *touched + ((x1 - x0) * (y1 - y0)) as u64
+        }
+    }
+}
+
+fn stroke_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32, bw: f32, col: Color) {
+    when(r.w > 1.0f32 and { r.h > 1.0f32 } and { col.a > 0u32 }) {
+        let x0 = f32_max(0.0f32, f32_floor(r.x - 1.0f32)) as usize;
+        let y0 = f32_max(0.0f32, f32_floor(r.y - 1.0f32)) as usize;
+        let x1 = f32_min(stride as f32, f32_ceil(r.x + r.w + 1.0f32)) as usize;
+        let y1 = f32_min(vh as f32, f32_ceil(r.y + r.h + 1.0f32)) as usize;
+        let mut y = y0;
+        while({ y < y1 }) {
+            let row = y * stride;
+            let fy = (y as f32) + 0.5f32;
+            let mut x = x0;
+            while({ x < x1 }) {
+                let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
+                when(d >= (0.0f32 - bw - 0.6f32) and { d <= 0.6f32 }) {
+                    let outer_cov = f32_min(1.0f32, f32_max(0.0f32, 0.5f32 - d));
+                    let inner_cov = f32_min(1.0f32, f32_max(0.0f32, 0.5f32 - (d + bw)));
+                    let ring = f32_max(0.0f32, outer_cov - inner_cov);
+                    let a = (ring * (col.a as f32) + 0.5f32) as u32;
+                    when(a > 0u32) {
+                        fb[row + x] = blend_rgba(fb[row + x], col, a)
+                    }
+                };
+                x = x + 1
+            };
+            y = y + 1
+        }
+    }
+}
+
+fn draw_wireframe_box(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, col: Color) {
+    let x0 = f32_max(0.0f32, f32_floor(r.x)) as usize;
+    let y0 = f32_max(0.0f32, f32_floor(r.y)) as usize;
+    let x1 = f32_min((stride - 1) as f32, f32_floor(r.x + r.w - 1.0f32)) as usize;
+    let y1 = f32_min((vh - 1) as f32, f32_floor(r.y + r.h - 1.0f32)) as usize;
+    when(x1 > x0 and { y1 > y0 }) {
+        let mut x = x0;
+        while({ x <= x1 }) {
+            when(((x - x0) / 3) % 2 == 0) {
+                fb[y0 * stride + x] = blend_rgba(fb[y0 * stride + x], col, col.a);
+                fb[y1 * stride + x] = blend_rgba(fb[y1 * stride + x], col, col.a)
+            };
+            x = x + 1
+        };
+        let mut y = y0;
+        while({ y <= y1 }) {
+            when(((y - y0) / 3) % 2 == 0) {
+                fb[y * stride + x0] = blend_rgba(fb[y * stride + x0], col, col.a);
+                fb[y * stride + x1] = blend_rgba(fb[y * stride + x1], col, col.a)
+            };
+            y = y + 1
+        }
+    }
+}
+
+// Built-in crisp 8x8 ASCII bitmap font (adapted from `packages/covey/ui/raster.glorious`)
+fn pack8(r0: u64, r1: u64, r2: u64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64) -> u64 {
+    (((((((r0 * 256u64 + r1) * 256u64 + r2) * 256u64 + r3) * 256u64 + r4) * 256u64 + r5) * 256u64 + r6) * 256u64 + r7)
+}
+
+fn glyph_bits(code: u32) -> u64 {
+    match(code) {
+        32u32 => 0u64,
+        33u32 => pack8(24u64, 24u64, 24u64, 24u64, 24u64, 0u64, 24u64, 0u64), // !
+        35u32 => pack8(36u64, 126u64, 36u64, 36u64, 126u64, 36u64, 0u64, 0u64), // #
+        37u32 => pack8(98u64, 100u64, 8u64, 16u64, 38u64, 70u64, 0u64, 0u64), // %
+        40u32 => pack8(12u64, 24u64, 48u64, 48u64, 48u64, 24u64, 12u64, 0u64), // (
+        41u32 => pack8(48u64, 24u64, 12u64, 12u64, 12u64, 24u64, 48u64, 0u64), // )
+        43u32 => pack8(0u64, 24u64, 24u64, 126u64, 24u64, 24u64, 0u64, 0u64), // +
+        44u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 24u64, 24u64, 48u64), // ,
+        45u32 => pack8(0u64, 0u64, 0u64, 126u64, 0u64, 0u64, 0u64, 0u64), // -
+        46u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 24u64, 24u64, 0u64), // .
+        47u32 => pack8(2u64, 4u64, 8u64, 16u64, 32u64, 64u64, 0u64, 0u64), // /
+        48u32 => pack8(60u64, 102u64, 110u64, 118u64, 102u64, 102u64, 60u64, 0u64), // 0
+        49u32 => pack8(24u64, 56u64, 24u64, 24u64, 24u64, 24u64, 126u64, 0u64), // 1
+        50u32 => pack8(60u64, 102u64, 6u64, 28u64, 48u64, 96u64, 126u64, 0u64), // 2
+        51u32 => pack8(60u64, 102u64, 6u64, 28u64, 6u64, 102u64, 60u64, 0u64), // 3
+        52u32 => pack8(12u64, 28u64, 60u64, 108u64, 126u64, 12u64, 12u64, 0u64), // 4
+        53u32 => pack8(126u64, 96u64, 124u64, 6u64, 6u64, 102u64, 60u64, 0u64), // 5
+        54u32 => pack8(60u64, 96u64, 124u64, 102u64, 102u64, 102u64, 60u64, 0u64), // 6
+        55u32 => pack8(126u64, 6u64, 12u64, 24u64, 48u64, 48u64, 48u64, 0u64), // 7
+        56u32 => pack8(60u64, 102u64, 102u64, 60u64, 102u64, 102u64, 60u64, 0u64), // 8
+        57u32 => pack8(60u64, 102u64, 102u64, 62u64, 6u64, 12u64, 56u64, 0u64), // 9
+        58u32 => pack8(0u64, 24u64, 24u64, 0u64, 24u64, 24u64, 0u64, 0u64), // :
+        65u32 => pack8(24u64, 60u64, 102u64, 102u64, 126u64, 102u64, 102u64, 0u64), // A
+        66u32 => pack8(124u64, 102u64, 102u64, 124u64, 102u64, 102u64, 124u64, 0u64), // B
+        67u32 => pack8(60u64, 102u64, 96u64, 96u64, 96u64, 102u64, 60u64, 0u64), // C
+        68u32 => pack8(120u64, 108u64, 102u64, 102u64, 102u64, 108u64, 120u64, 0u64), // D
+        69u32 => pack8(126u64, 96u64, 96u64, 120u64, 96u64, 96u64, 126u64, 0u64), // E
+        70u32 => pack8(126u64, 96u64, 96u64, 120u64, 96u64, 96u64, 96u64, 0u64), // F
+        71u32 => pack8(60u64, 102u64, 96u64, 110u64, 102u64, 102u64, 62u64, 0u64), // G
+        72u32 => pack8(102u64, 102u64, 102u64, 126u64, 102u64, 102u64, 102u64, 0u64), // H
+        73u32 => pack8(60u64, 24u64, 24u64, 24u64, 24u64, 24u64, 60u64, 0u64), // I
+        74u32 => pack8(30u64, 12u64, 12u64, 12u64, 108u64, 108u64, 56u64, 0u64), // J
+        75u32 => pack8(102u64, 108u64, 120u64, 112u64, 120u64, 108u64, 102u64, 0u64), // K
+        76u32 => pack8(96u64, 96u64, 96u64, 96u64, 96u64, 96u64, 126u64, 0u64), // L
+        77u32 => pack8(99u64, 119u64, 127u64, 107u64, 99u64, 99u64, 99u64, 0u64), // M
+        78u32 => pack8(102u64, 118u64, 126u64, 126u64, 110u64, 102u64, 102u64, 0u64), // N
+        79u32 => pack8(60u64, 102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 0u64), // O
+        80u32 => pack8(124u64, 102u64, 102u64, 124u64, 96u64, 96u64, 96u64, 0u64), // P
+        81u32 => pack8(60u64, 102u64, 102u64, 102u64, 106u64, 108u64, 54u64, 0u64), // Q
+        82u32 => pack8(124u64, 102u64, 102u64, 124u64, 108u64, 102u64, 102u64, 0u64), // R
+        83u32 => pack8(60u64, 102u64, 96u64, 60u64, 6u64, 102u64, 60u64, 0u64), // S
+        84u32 => pack8(126u64, 24u64, 24u64, 24u64, 24u64, 24u64, 24u64, 0u64), // T
+        85u32 => pack8(102u64, 102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 0u64), // U
+        86u32 => pack8(102u64, 102u64, 102u64, 102u64, 102u64, 60u64, 24u64, 0u64), // V
+        87u32 => pack8(99u64, 99u64, 99u64, 107u64, 127u64, 119u64, 99u64, 0u64), // W
+        88u32 => pack8(102u64, 102u64, 60u64, 24u64, 60u64, 102u64, 102u64, 0u64), // X
+        89u32 => pack8(102u64, 102u64, 102u64, 60u64, 24u64, 24u64, 24u64, 0u64), // Y
+        90u32 => pack8(126u64, 6u64, 12u64, 24u64, 48u64, 96u64, 126u64, 0u64), // Z
+        95u32 => pack8(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 126u64, 0u64), // _
+        97u32 => pack8(0u64, 0u64, 60u64, 6u64, 62u64, 102u64, 62u64, 0u64), // a
+        98u32 => pack8(96u64, 96u64, 124u64, 102u64, 102u64, 102u64, 124u64, 0u64), // b
+        99u32 => pack8(0u64, 0u64, 60u64, 96u64, 96u64, 96u64, 60u64, 0u64), // c
+        100u32 => pack8(6u64, 6u64, 62u64, 102u64, 102u64, 102u64, 62u64, 0u64), // d
+        101u32 => pack8(0u64, 0u64, 60u64, 102u64, 126u64, 96u64, 60u64, 0u64), // e
+        102u32 => pack8(28u64, 48u64, 124u64, 48u64, 48u64, 48u64, 48u64, 0u64), // f
+        103u32 => pack8(0u64, 0u64, 62u64, 102u64, 102u64, 62u64, 6u64, 60u64), // g
+        104u32 => pack8(96u64, 96u64, 124u64, 102u64, 102u64, 102u64, 102u64, 0u64), // h
+        105u32 => pack8(24u64, 0u64, 56u64, 24u64, 24u64, 24u64, 60u64, 0u64), // i
+        106u32 => pack8(12u64, 0u64, 28u64, 12u64, 12u64, 108u64, 56u64, 0u64), // j
+        107u32 => pack8(96u64, 96u64, 108u64, 120u64, 120u64, 108u64, 102u64, 0u64), // k
+        108u32 => pack8(56u64, 24u64, 24u64, 24u64, 24u64, 24u64, 60u64, 0u64), // l
+        109u32 => pack8(0u64, 0u64, 108u64, 127u64, 107u64, 107u64, 99u64, 0u64), // m
+        110u32 => pack8(0u64, 0u64, 124u64, 102u64, 102u64, 102u64, 102u64, 0u64), // n
+        111u32 => pack8(0u64, 0u64, 60u64, 102u64, 102u64, 102u64, 60u64, 0u64), // o
+        112u32 => pack8(0u64, 0u64, 124u64, 102u64, 102u64, 124u64, 96u64, 96u64), // p
+        113u32 => pack8(0u64, 0u64, 62u64, 102u64, 102u64, 62u64, 6u64, 6u64), // q
+        114u32 => pack8(0u64, 0u64, 108u64, 118u64, 96u64, 96u64, 96u64, 0u64), // r
+        115u32 => pack8(0u64, 0u64, 62u64, 96u64, 60u64, 6u64, 124u64, 0u64), // s
+        116u32 => pack8(48u64, 48u64, 124u64, 48u64, 48u64, 54u64, 28u64, 0u64), // t
+        117u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 102u64, 62u64, 0u64), // u
+        118u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 60u64, 24u64, 0u64), // v
+        119u32 => pack8(0u64, 0u64, 99u64, 107u64, 107u64, 127u64, 54u64, 0u64), // w
+        120u32 => pack8(0u64, 0u64, 102u64, 60u64, 24u64, 60u64, 102u64, 0u64), // x
+        121u32 => pack8(0u64, 0u64, 102u64, 102u64, 102u64, 62u64, 6u64, 60u64), // y
+        122u32 => pack8(0u64, 0u64, 126u64, 12u64, 24u64, 48u64, 126u64, 0u64), // z
+        _ => 0u64
+    }
+}
+
+fn draw_text(fb: &mut Vec<u32>, stride: usize, vh: usize, text: &str, x: f32, y: f32, scale: usize, max_w: f32, col: Color) {
+    let bs = text.as_bytes();
+    let n = bs.len();
+    let char_adv = (8 * scale) as f32;
+    let mut pen_x = x;
+    let gx0 = x as i32;
+    let max_x = (x + max_w) as i32;
+    let gy0 = y as i32;
+    let wi = stride as i32;
+    let hi = vh as i32;
+    let mut i = 0usize;
+    while({ i < n }) {
+        let px_start = pen_x as i32;
+        when(px_start + (char_adv as i32) <= max_x and { px_start >= gx0 }) {
+            let code = bs[i] as u32;
+            when(code > 32u32) {
+                let bits = glyph_bits(code);
+                let mut r = 0usize;
+                while({ r < 8 }) {
+                    let shift_r = (7 - r) * 8;
+                    let row_byte = int_and(int_shr(bits as i64, shift_r as i64), 255i64);
+                    when(row_byte != 0i64) {
+                        let mut c = 0usize;
+                        while({ c < 8 }) {
+                            when(int_and(int_shr(row_byte, (7 - c) as i64), 1i64) != 0i64) {
+                                let mut sy = 0usize;
+                                while({ sy < scale }) {
+                                    let py = gy0 + ((r * scale + sy) as i32);
+                                    when(py >= 0i32 and { py < hi }) {
+                                        let row_off = (py as usize) * stride;
+                                        let mut sx = 0usize;
+                                        while({ sx < scale }) {
+                                            let px = px_start + ((c * scale + sx) as i32);
+                                            when(px >= 0i32 and { px < wi }) {
+                                                fb[row_off + (px as usize)] = blend_rgba(fb[row_off + (px as usize)], col, col.a)
+                                            };
+                                            sx = sx + 1
+                                        }
+                                    };
+                                    sy = sy + 1
+                                }
+                            };
+                            c = c + 1
+                        }
+                    };
+                    r = r + 1
+                }
+            }
+        };
+        pen_x = pen_x + char_adv;
+        i = i + 1
+    }
+}
+
+// ---------------------------------------------------------------- Clay-Style Flexbox Layout Engine
+
+const DIR_ROW: u8 = 0u8;
+const DIR_COL: u8 = 1u8;
+
+const SIZE_FIXED: u8 = 0u8;
+const SIZE_GROW: u8 = 1u8;
+
+const WIDGET_BOX: u8 = 0u8;
+const WIDGET_CARD: u8 = 1u8;
+const WIDGET_BADGE: u8 = 2u8;
+const WIDGET_PROGRESS: u8 = 3u8;
+
+struct FlexNode {
+    name: String,
+    dir: u8,
+    w_mode: u8,
+    w_val: f32,
+    h_mode: u8,
+    h_val: f32,
+    pad: f32,
+    gap: f32,
+    radius: f32,
+    kind: u8,
+    bg: Color,
+    border: Color,
+    fg: Color,
+    accent: Color,
+    label: String,
+    value_text: String,
+    progress: f32,
+    children: Vec<usize>,
+    rect: Rect
+}
+
+struct Theme {
+    bg: Color,
+    surface: Color,
+    surface_alt: Color,
+    border: Color,
+    shadow: Color,
+    text: Color,
+    muted: Color,
+    accent1: Color,
+    accent2: Color,
+    accent3: Color,
+    wire: Color
+}
+impl Use<[0, *]> for Theme {}
+
+fn theme_name(idx: i32) -> &str {
+    if(idx == 1i32) { "light" } else if(idx == 2i32) { "sunset" } else { "dark" }
+}
+
+fn get_theme(idx: i32) -> Theme {
+    if(idx == 1i32) {
+        // Light Theme
+        Theme {
+            bg: col_rgb(241u32, 245u32, 249u32),
+            surface: col_rgb(255u32, 255u32, 255u32),
+            surface_alt: col_rgb(226u32, 232u32, 240u32),
+            border: col_rgb(203u32, 213u32, 225u32),
+            shadow: col_rgba(15u32, 23u32, 42u32, 34u32),
+            text: col_rgb(15u32, 23u32, 42u32),
+            muted: col_rgb(100u32, 116u32, 139u32),
+            accent1: col_rgb(2u32, 132u32, 199u32),
+            accent2: col_rgb(16u32, 185u32, 129u32),
+            accent3: col_rgb(124u32, 58u32, 237u32),
+            wire: col_rgba(225u32, 29u32, 72u32, 220u32)
+        }
+    } else if(idx == 2i32) {
+        // Sunset Theme
+        Theme {
+            bg: col_rgb(24u32, 13u32, 34u32),
+            surface: col_rgb(41u32, 21u32, 56u32),
+            surface_alt: col_rgb(59u32, 30u32, 78u32),
+            border: col_rgb(112u32, 56u32, 122u32),
+            shadow: col_rgba(8u32, 3u32, 14u32, 115u32),
+            text: col_rgb(255u32, 241u32, 232u32),
+            muted: col_rgb(214u32, 168u32, 196u32),
+            accent1: col_rgb(251u32, 113u32, 133u32),
+            accent2: col_rgb(251u32, 191u32, 36u32),
+            accent3: col_rgb(249u32, 115u32, 22u32),
+            wire: col_rgba(56u32, 232u32, 255u32, 220u32)
+        }
+    } else {
+        // Dark Theme (Default)
+        Theme {
+            bg: col_rgb(10u32, 15u32, 28u32),
+            surface: col_rgb(19u32, 27u32, 46u32),
+            surface_alt: col_rgb(29u32, 40u32, 66u32),
+            border: col_rgb(46u32, 62u32, 96u32),
+            shadow: col_rgba(2u32, 4u32, 12u32, 110u32),
+            text: col_rgb(236u32, 243u32, 255u32),
+            muted: col_rgb(138u32, 158u32, 194u32),
+            accent1: col_rgb(56u32, 189u32, 248u32),
+            accent2: col_rgb(52u32, 211u32, 153u32),
+            accent3: col_rgb(167u32, 139u32, 250u32),
+            wire: col_rgba(244u32, 63u32, 185u32, 225u32)
+        }
+    }
+}
+
+fn push_node(
+    nodes: &mut Vec<FlexNode>,
+    name: &str,
+    dir: u8,
+    w_mode: u8,
+    w_val: f32,
+    h_mode: u8,
+    h_val: f32,
+    pad: f32,
+    gap: f32,
+    radius: f32,
+    kind: u8,
+    bg: Color,
+    border: Color,
+    fg: Color,
+    accent: Color,
+    label: &str,
+    val_txt: &str,
+    prog: f32
+) -> usize {
+    let idx = nodes.len();
+    Vec::push(nodes, FlexNode {
+        name: String::from(name),
+        dir: dir,
+        w_mode: w_mode,
+        w_val: w_val,
+        h_mode: h_mode,
+        h_val: h_val,
+        pad: pad,
+        gap: gap,
+        radius: radius,
+        kind: kind,
+        bg: bg,
+        border: border,
+        fg: fg,
+        accent: accent,
+        label: String::from(label),
+        value_text: String::from(val_txt),
+        progress: prog,
+        children: Vec::new(),
+        rect: Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    });
+    idx
+}
+
+fn add_child(nodes: &mut Vec<FlexNode>, parent: usize, child: usize) {
+    Vec::push(&mut nodes[parent].children, child);
+}
+
+// Recursive Clay-style Flexbox Layout Solver (computes exact x,y,w,h for every node!)
+fn layout_node(nodes: &mut Vec<FlexNode>, id: usize, avail: Rect) {
+    nodes[id].rect = avail;
+    let n_ch = nodes[id].children.len();
+    when(n_ch > 0) {
+        let dir = nodes[id].dir;
+        let pad = nodes[id].pad;
+        let gap = nodes[id].gap;
+        let inner_x = avail.x + pad;
+        let inner_y = avail.y + pad;
+        let inner_w = f32_max(0.0f32, avail.w - pad * 2.0f32);
+        let inner_h = f32_max(0.0f32, avail.h - pad * 2.0f32);
+        let total_gap = gap * ((n_ch - 1) as f32);
+
+        // Copy child IDs locally so we can mutate nodes[child] freely
+        let mut kids: Vec<usize> = Vec::with_capacity(n_ch);
+        let mut ci = 0usize;
+        while({ ci < n_ch }) { Vec::push(&mut kids, nodes[id].children[ci]); ci = ci + 1 };
+
+        let mut fixed_sum = 0.0f32;
+        let mut grow_sum = 0.0f32;
+        let mut k = 0usize;
+        while({ k < n_ch }) {
+            let cid = kids[k];
+            if(dir == DIR_ROW) {
+                if(nodes[cid].w_mode == SIZE_FIXED) { fixed_sum = fixed_sum + nodes[cid].w_val }
+                else { grow_sum = grow_sum + nodes[cid].w_val }
+            } else {
+                if(nodes[cid].h_mode == SIZE_FIXED) { fixed_sum = fixed_sum + nodes[cid].h_val }
+                else { grow_sum = grow_sum + nodes[cid].h_val }
+            };
+            k = k + 1
+        };
+
+        let main_avail = if(dir == DIR_ROW) { inner_w } else { inner_h };
+        let free_main = f32_max(0.0f32, main_avail - fixed_sum - total_gap);
+
+        let mut cursor = if(dir == DIR_ROW) { inner_x } else { inner_y };
+        let mut j = 0usize;
+        while({ j < n_ch }) {
+            let cid = kids[j];
+            let child_rect = if(dir == DIR_ROW) {
+                let cw = if(nodes[cid].w_mode == SIZE_FIXED) {
+                    nodes[cid].w_val
+                } else if(grow_sum > 0.0f32) {
+                    free_main * (nodes[cid].w_val / grow_sum)
+                } else { 0.0f32 };
+                let ch = if(nodes[cid].h_mode == SIZE_FIXED) { f32_min(inner_h, nodes[cid].h_val) } else { inner_h };
+                let r = Rect { x: cursor, y: inner_y, w: cw, h: ch };
+                cursor = cursor + cw + gap;
+                r
+            } else {
+                let ch = if(nodes[cid].h_mode == SIZE_FIXED) {
+                    nodes[cid].h_val
+                } else if(grow_sum > 0.0f32) {
+                    free_main * (nodes[cid].h_val / grow_sum)
+                } else { 0.0f32 };
+                let cw = if(nodes[cid].w_mode == SIZE_FIXED) { f32_min(inner_w, nodes[cid].w_val) } else { inner_w };
+                let r = Rect { x: inner_x, y: cursor, w: cw, h: ch };
+                cursor = cursor + ch + gap;
+                r
+            };
+            layout_node(nodes, cid, child_rect);
+            j = j + 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------- UI App State
+
+struct UiApp {
+    vw: usize,
+    vh: usize,
+    fb: Vec<u32>,
+    theme_id: i32,
+    wireframe: i32,
+    step_count: i64,
+    metric_soa: f32,
+    metric_heap: f32,
+    metric_sdf: f32,
+    pixels_touched: u64,
+    nodes: Vec<FlexNode>,
+    rpc_reply: String
+}
+
+fn build_and_render(app: &mut UiApp) {
+    let vw = app.vw;
+    let vh = app.vh;
+    let th = get_theme(app.theme_id);
+    let mut nodes: Vec<FlexNode> = Vec::with_capacity(24);
+    let transparent = col_rgba(0u32, 0u32, 0u32, 0u32);
+
+    // 1. Root Column container
+    let root = push_node(&mut nodes, "root", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 12.0f32, 10.0f32, 0.0f32, WIDGET_BOX, th.bg, transparent, th.text, th.accent1, "", "", 0.0f32);
+
+    // 2. Top Header Bar (Row, Fixed height 38)
+    let hdr = push_node(&mut nodes, "header_bar", DIR_ROW, SIZE_GROW, 1.0f32, SIZE_FIXED, 38.0f32, 8.0f32, 8.0f32, 10.0f32, WIDGET_CARD, th.surface, th.border, th.text, th.accent1, "", "", 0.0f32);
+    let title_box = push_node(&mut nodes, "brand_title", DIR_ROW, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 2.0f32, 0.0f32, 6.0f32, WIDGET_BOX, transparent, transparent, th.text, th.accent1, "COVEY::UI FLEX+SDF", "", 0.0f32);
+    let mut tick_str = String::from("TICK #");
+    tick_str.push_str(app.step_count.to_string().as_str());
+    let badge = push_node(&mut nodes, "tick_badge", DIR_ROW, SIZE_FIXED, 88.0f32, SIZE_GROW, 1.0f32, 4.0f32, 0.0f32, 7.0f32, WIDGET_BADGE, th.accent1, th.accent1, col_rgb(255u32, 255u32, 255u32), th.accent1, tick_str.as_str(), "", 0.0f32);
+    add_child(&mut nodes, hdr, title_box);
+    add_child(&mut nodes, hdr, badge);
+    add_child(&mut nodes, root, hdr);
+
+    // 3. Responsive Body: Row when vw >= 450, automatically reflows to Column when vw < 450!
+    let wide = vw >= 450;
+    let body = push_node(&mut nodes, "responsive_body", if(wide) { DIR_ROW } else { DIR_COL }, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 0.0f32, 10.0f32, 0.0f32, WIDGET_BOX, transparent, transparent, th.text, th.accent1, "", "", 0.0f32);
+
+    // Sidebar / Top Nav Strip
+    let nav = push_node(
+        &mut nodes,
+        "nav_panel",
+        if(wide) { DIR_COL } else { DIR_ROW },
+        if(wide) { SIZE_FIXED } else { SIZE_GROW },
+        if(wide) { 126.0f32 } else { 1.0f32 },
+        if(wide) { SIZE_GROW } else { SIZE_FIXED },
+        if(wide) { 1.0f32 } else { 36.0f32 },
+        8.0f32,
+        6.0f32,
+        10.0f32,
+        WIDGET_CARD,
+        th.surface,
+        th.border,
+        th.text,
+        th.accent1,
+        "",
+        "",
+        0.0f32
+    );
+    let nav1 = push_node(&mut nodes, "nav_ecs", DIR_ROW, SIZE_GROW, 1.0f32, if(wide) { SIZE_FIXED } else { SIZE_GROW }, if(wide) { 26.0f32 } else { 1.0f32 }, 4.0f32, 0.0f32, 6.0f32, WIDGET_BADGE, th.accent1, th.accent1, col_rgb(255u32, 255u32, 255u32), th.accent1, "ECS CORE", "", 0.0f32);
+    let nav2 = push_node(&mut nodes, "nav_sdf", DIR_ROW, SIZE_GROW, 1.0f32, if(wide) { SIZE_FIXED } else { SIZE_GROW }, if(wide) { 26.0f32 } else { 1.0f32 }, 4.0f32, 0.0f32, 6.0f32, WIDGET_BADGE, th.surface_alt, th.border, th.text, th.accent2, "SDF RASTER", "", 0.0f32);
+    let nav3 = push_node(&mut nodes, "nav_mcp", DIR_ROW, SIZE_GROW, 1.0f32, if(wide) { SIZE_FIXED } else { SIZE_GROW }, if(wide) { 26.0f32 } else { 1.0f32 }, 4.0f32, 0.0f32, 6.0f32, WIDGET_BADGE, th.surface_alt, th.border, th.text, th.accent3, "MCP RPC", "", 0.0f32);
+    add_child(&mut nodes, nav, nav1);
+    add_child(&mut nodes, nav, nav2);
+    add_child(&mut nodes, nav, nav3);
+    add_child(&mut nodes, body, nav);
+
+    // Main Content Column
+    let main_col = push_node(&mut nodes, "main_column", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 0.0f32, 10.0f32, 0.0f32, WIDGET_BOX, transparent, transparent, th.text, th.accent1, "", "", 0.0f32);
+
+    // KPI Metrics Row (3 Grow cards)
+    let kpi_row = push_node(&mut nodes, "kpi_row", DIR_ROW, SIZE_GROW, 1.0f32, SIZE_FIXED, 66.0f32, 0.0f32, 8.0f32, 0.0f32, WIDGET_BOX, transparent, transparent, th.text, th.accent1, "", "", 0.0f32);
+    let mut vp_val = (vw as i64).to_string();
+    vp_val.push_str("x");
+    vp_val.push_str((vh as i64).to_string().as_str());
+    let k1 = push_node(&mut nodes, "kpi_viewport", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 8.0f32, 4.0f32, 10.0f32, WIDGET_CARD, th.surface, th.border, th.text, th.accent1, "VIEWPORT", vp_val.as_str(), 0.0f32);
+    let k2 = push_node(&mut nodes, "kpi_nodes", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 8.0f32, 4.0f32, 10.0f32, WIDGET_CARD, th.surface, th.border, th.text, th.accent2, "FLEX NODES", "19 LIVE", 0.0f32);
+    let mut mode_val = String::from(if(wide) { "ROW " } else { "COL " });
+    mode_val.push_str(theme_name(app.theme_id));
+    let k3 = push_node(&mut nodes, "kpi_layout", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 8.0f32, 4.0f32, 10.0f32, WIDGET_CARD, th.surface, th.border, th.text, th.accent3, "REFLOW", mode_val.as_str(), 0.0f32);
+    add_child(&mut nodes, kpi_row, k1);
+    add_child(&mut nodes, kpi_row, k2);
+    add_child(&mut nodes, kpi_row, k3);
+    add_child(&mut nodes, main_col, kpi_row);
+
+    // SDF Progress Bars Telemetry Card
+    let bars_card = push_node(&mut nodes, "telemetry_card", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 10.0f32, 8.0f32, 11.0f32, WIDGET_CARD, th.surface, th.border, th.text, th.accent1, "", "", 0.0f32);
+    let mut p1_s = ((app.metric_soa * 100.0f32) as i64).to_string(); p1_s.push_str("%");
+    let mut p2_s = ((app.metric_heap * 100.0f32) as i64).to_string(); p2_s.push_str("%");
+    let mut p3_s = ((app.metric_sdf * 100.0f32) as i64).to_string(); p3_s.push_str("%");
+    let b1 = push_node(&mut nodes, "bar_soa", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 2.0f32, 4.0f32, 6.0f32, WIDGET_PROGRESS, th.surface_alt, th.border, th.text, th.accent1, "SOA CACHE", p1_s.as_str(), app.metric_soa);
+    let b2 = push_node(&mut nodes, "bar_heap", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 2.0f32, 4.0f32, 6.0f32, WIDGET_PROGRESS, th.surface_alt, th.border, th.text, th.accent2, "WASM ARENA", p2_s.as_str(), app.metric_heap);
+    let b3 = push_node(&mut nodes, "bar_sdf", DIR_COL, SIZE_GROW, 1.0f32, SIZE_GROW, 1.0f32, 2.0f32, 4.0f32, 6.0f32, WIDGET_PROGRESS, th.surface_alt, th.border, th.text, th.accent3, "SDF BUDGET", p3_s.as_str(), app.metric_sdf);
+    add_child(&mut nodes, bars_card, b1);
+    add_child(&mut nodes, bars_card, b2);
+    add_child(&mut nodes, bars_card, b3);
+    add_child(&mut nodes, main_col, bars_card);
+
+    add_child(&mut nodes, body, main_col);
+    add_child(&mut nodes, root, body);
+
+    // 4. Footer Status Bar
+    let footer = push_node(&mut nodes, "footer_bar", DIR_ROW, SIZE_GROW, 1.0f32, SIZE_FIXED, 24.0f32, 6.0f32, 6.0f32, 7.0f32, WIDGET_CARD, th.surface, th.border, th.muted, th.accent2, "PURE GLORIOUS WASM SDF + MCP", "", 0.0f32);
+    add_child(&mut nodes, root, footer);
+
+    // Run Clay-style Flexbox Layout Pass
+    layout_node(&mut nodes, root, Rect { x: 0.0f32, y: 0.0f32, w: vw as f32, h: vh as f32 });
+
+    // Clear active viewport pixels in framebuffer
+    let bg_px = pack_rgba(th.bg.r, th.bg.g, th.bg.b, 255u32);
+    let total_px = vw * vh;
+    let mut p = 0usize;
+    while({ p < total_px }) {
+        app.fb[p] = bg_px;
+        p = p + 1
+    };
+
+    // Paint all Flexbox nodes using SDF shadows, AA rounded rects, progress bars & bitmap font
+    let mut touched = (total_px as u64);
+    let nn = nodes.len();
+    let mut i = 0usize;
+    while({ i < nn }) {
+        let r = nodes[i].rect;
+        let k = nodes[i].kind;
+        if(k == WIDGET_CARD) {
+            let sh_r = Rect { x: r.x + 1.5f32, y: r.y + 3.0f32, w: r.w, h: r.h };
+            fill_sdf_shadow(&mut app.fb, vw, vh, sh_r, nodes[i].radius, 5.0f32, th.shadow);
+            fill_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, nodes[i].bg, &mut touched);
+            stroke_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, 1.2f32, nodes[i].border);
+            when(nodes[i].label.len() > 0) {
+                let lbl = nodes[i].label.as_str();
+                if(nodes[i].value_text.len() > 0) {
+                    draw_text(&mut app.fb, vw, vh, lbl, r.x + 9.0f32, r.y + 9.0f32, 1, r.w - 14.0f32, th.muted);
+                    draw_text(&mut app.fb, vw, vh, nodes[i].value_text.as_str(), r.x + 9.0f32, r.y + 26.0f32, if(r.w >= 120.0f32) { 2 } else { 1 }, r.w - 14.0f32, nodes[i].accent)
+                } else {
+                    draw_text(&mut app.fb, vw, vh, lbl, r.x + 9.0f32, r.y + (r.h - 8.0f32) * 0.5f32, 1, r.w - 14.0f32, nodes[i].fg)
+                }
+            }
+        } else if(k == WIDGET_BADGE) {
+            fill_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, nodes[i].bg, &mut touched);
+            stroke_sdf_rect(&mut app.fb, vw, vh, r, nodes[i].radius, 1.0f32, nodes[i].border);
+            when(nodes[i].label.len() > 0) {
+                draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 8.0f32, r.y + (r.h - 8.0f32) * 0.5f32, 1, r.w - 10.0f32, nodes[i].fg)
+            }
+        } else if(k == WIDGET_PROGRESS) {
+            // Label + value header + anti-aliased SDF track + glowing filled pill
+            draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 2.0f32, r.y + 2.0f32, 1, r.w - 40.0f32, th.muted);
+            draw_text(&mut app.fb, vw, vh, nodes[i].value_text.as_str(), r.x + f32_max(4.0f32, r.w - 34.0f32), r.y + 2.0f32, 1, 36.0f32, nodes[i].accent);
+            let track_y = r.y + 14.0f32;
+            let track_h = f32_min(14.0f32, f32_max(7.0f32, r.h - 17.0f32));
+            let track_r = Rect { x: r.x + 2.0f32, y: track_y, w: f32_max(10.0f32, r.w - 4.0f32), h: track_h };
+            let rad = track_h * 0.5f32;
+            fill_sdf_rect(&mut app.fb, vw, vh, track_r, rad, nodes[i].bg, &mut touched);
+            let fill_w = f32_max(track_h, track_r.w * nodes[i].progress);
+            let fill_r = Rect { x: track_r.x, y: track_r.y, w: fill_w, h: track_h };
+            fill_sdf_rect(&mut app.fb, vw, vh, fill_r, rad, nodes[i].accent, &mut touched)
+        } else {
+            when(nodes[i].label.len() > 0) {
+                draw_text(&mut app.fb, vw, vh, nodes[i].label.as_str(), r.x + 4.0f32, r.y + (r.h - 8.0f32) * 0.5f32, if(r.w >= 260.0f32) { 2 } else { 1 }, r.w - 6.0f32, nodes[i].fg)
+            }
+        };
+        i = i + 1
+    };
+
+    // Optional Layout-Box Wireframe Overlay
+    when(app.wireframe != 0i32) {
+        let mut wi = 0usize;
+        while({ wi < nn }) {
+            draw_wireframe_box(&mut app.fb, vw, vh, nodes[wi].rect, th.wire);
+            wi = wi + 1
+        }
+    };
+
+    app.pixels_touched = touched;
+    app.nodes = nodes;
+}
+
+// ---------------------------------------------------------------- Pure-Glorious MCP JSON-RPC Server
+
+fn str_contains(hay: &str, needle: &str) -> Bool {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    let hn = hb.len();
+    let nn = nb.len();
+    if(nn == 0) {
+        true
+    } else if(nn > hn) {
+        false
+    } else {
+        let mut found = false;
+        let mut i = 0usize;
+        while({ i + nn <= hn and { not(found) } }) {
+            let mut ok = true;
+            let mut j = 0usize;
+            while({ j < nn and { ok } }) {
+                if(hb[i + j] != nb[j]) { ok = false };
+                j = j + 1
+            };
+            if(ok) { found = true };
+            i = i + 1
+        };
+        found
+    }
+}
+
+fn advance_step(app: &mut UiApp) {
+    app.step_count = app.step_count + 1i64;
+    let s = (app.step_count % 20i64) as f32;
+    let wave = if(s < 10.0f32) { s / 10.0f32 } else { (20.0f32 - s) / 10.0f32 };
+    app.metric_soa = 0.72f32 + wave * 0.25f32;
+    app.metric_heap = 0.28f32 + (1.0f32 - wave) * 0.44f32;
+    app.metric_sdf = 0.45f32 + wave * 0.42f32;
+    build_and_render(app);
+}
+
+fn handle_mcp_jsonrpc(app: &mut UiApp, req: &str) -> String {
+    if(str_contains(req, "set_theme")) {
+        let next_id = if(str_contains(req, "light")) { 1i32 }
+            else if(str_contains(req, "sunset")) { 2i32 }
+            else if(str_contains(req, "dark")) { 0i32 }
+            else { (app.theme_id + 1i32) % 3i32 };
+        app.theme_id = next_id;
+        build_and_render(app);
+        let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"theme\":\"");
+        out.push_str(theme_name(app.theme_id));
+        out.push_str("\",\"pixels_repainted\":");
+        out.push_str((app.pixels_touched as i64).to_string().as_str());
+        out.push_str("}}");
+        out
+    } else if(str_contains(req, "step")) {
+        advance_step(app);
+        let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tick\":");
+        out.push_str(app.step_count.to_string().as_str());
+        out.push_str(",\"soa_cache_pct\":");
+        out.push_str(((app.metric_soa * 100.0f32) as i64).to_string().as_str());
+        out.push_str(",\"wasm_arena_pct\":");
+        out.push_str(((app.metric_heap * 100.0f32) as i64).to_string().as_str());
+        out.push_str(",\"sdf_budget_pct\":");
+        out.push_str(((app.metric_sdf * 100.0f32) as i64).to_string().as_str());
+        out.push_str("}}");
+        out
+    } else if(str_contains(req, "list_widgets")) {
+        let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"count\":");
+        out.push_str((app.nodes.len() as i64).to_string().as_str());
+        out.push_str(",\"widgets\":[");
+        let nn = app.nodes.len();
+        let mut i = 0usize;
+        while({ i < nn }) {
+            if(i > 0) { out.push_str(",") };
+            let r = app.nodes[i].rect;
+            out.push_str("{\"name\":\"");
+            out.push_str(app.nodes[i].name.as_str());
+            out.push_str("\",\"x\":");
+            out.push_str((r.x as i64).to_string().as_str());
+            out.push_str(",\"y\":");
+            out.push_str((r.y as i64).to_string().as_str());
+            out.push_str(",\"w\":");
+            out.push_str((r.w as i64).to_string().as_str());
+            out.push_str(",\"h\":");
+            out.push_str((r.h as i64).to_string().as_str());
+            out.push_str("}");
+            i = i + 1
+        };
+        out.push_str("]}}");
+        out
+    } else if(str_contains(req, "explain")) {
+        String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"schedule\":\"Update\",\"systems\":[{\"name\":\"covey_ui::layout_flex\",\"reads\":[\"ViewportRes\",\"ThemeRes\"],\"writes\":[\"LayoutArena\"]},{\"name\":\"covey_ui::raster_sdf\",\"reads\":[\"LayoutArena\",\"ThemeRes\"],\"writes\":[\"RgbaFramebuffer\"]},{\"name\":\"covey_ui::wireframe_overlay\",\"reads\":[\"LayoutArena\",\"DebugFlags\"],\"writes\":[\"RgbaFramebuffer\"]},{\"name\":\"covey_mcp::pump_rpc\",\"reads\":[\"LayoutArena\"],\"writes\":[\"ThemeRes\",\"MetricsRes\"]}]}}")
+    } else if(str_contains(req, "inspect")) {
+        let mut out = String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"viewport\":[");
+        out.push_str((app.vw as i64).to_string().as_str());
+        out.push_str(",");
+        out.push_str((app.vh as i64).to_string().as_str());
+        out.push_str("],\"reflow_mode\":\"");
+        out.push_str(if(app.vw >= 450) { "row-sidebar" } else { "col-stacked" });
+        out.push_str("\",\"theme\":\"");
+        out.push_str(theme_name(app.theme_id));
+        out.push_str("\",\"wireframe\":");
+        out.push_str(if(app.wireframe != 0i32) { "true" } else { "false" });
+        out.push_str(",\"layout_nodes\":");
+        out.push_str((app.nodes.len() as i64).to_string().as_str());
+        out.push_str(",\"pixels_touched\":");
+        out.push_str((app.pixels_touched as i64).to_string().as_str());
+        out.push_str(",\"tick\":");
+        out.push_str(app.step_count.to_string().as_str());
+        out.push_str("}}");
+        out
+    } else {
+        String::from("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Unknown MCP method. Try: inspect, step, set_theme, explain, list_widgets\"}}")
+    }
+}
+
+// ---------------------------------------------------------------- WASM FFI Exports
+
+#[export_name = "init"]
+pub extern "C" fn init(w: i32, h: i32) -> i32 {
+    let mut vw = if(w < 280i32) { 280usize } else { w as usize };
+    let mut vh = if(h < 220i32) { 220usize } else { h as usize };
+    if(vw > MAX_W) { vw = MAX_W };
+    if(vh > MAX_H) { vh = MAX_H };
+    let mut app = UiApp {
+        vw: vw,
+        vh: vh,
+        fb: Vec::filled(MAX_W * MAX_H, pack_rgba(10u32, 15u32, 28u32, 255u32)),
+        theme_id: 0i32,
+        wireframe: 0i32,
+        step_count: 1i64,
+        metric_soa: 0.94f32,
+        metric_heap: 0.42f32,
+        metric_sdf: 0.78f32,
+        pixels_touched: 0u64,
+        nodes: Vec::new(),
+        rpc_reply: String::new()
+    };
+    build_and_render(&mut app);
+    let p = unsafe { mem_alloc(size_of<UiApp>(), align_of<UiApp>()) };
+    unsafe { std::ptr::write(from_addr_mut<UiApp>(p), app) };
+    p as i32
+}
+
+#[export_name = "set_viewport"]
+pub extern "C" fn set_viewport(ctx_ptr: i32, w: i32, h: i32) {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let mut vw = if(w < 280i32) { 280usize } else { w as usize };
+    let mut vh = if(h < 220i32) { 220usize } else { h as usize };
+    if(vw > MAX_W) { vw = MAX_W };
+    if(vh > MAX_H) { vh = MAX_H };
+    app.vw = vw;
+    app.vh = vh;
+    build_and_render(app);
+}
+
+#[export_name = "set_theme"]
+pub extern "C" fn set_theme(ctx_ptr: i32, theme_id: i32) {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    app.theme_id = theme_id % 3i32;
+    build_and_render(app);
+}
+
+#[export_name = "set_wireframe"]
+pub extern "C" fn set_wireframe(ctx_ptr: i32, on: i32) {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    app.wireframe = on;
+    build_and_render(app);
+}
+
+#[export_name = "step_tick"]
+pub extern "C" fn step_tick(ctx_ptr: i32) -> i64 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    advance_step(app);
+    app.step_count
+}
+
+#[export_name = "mcp_call"]
+pub extern "C" fn mcp_call(ctx_ptr: i32, req_ptr: i32, req_len: i32) -> i32 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let req = unsafe { wasm_read_str(req_ptr as usize, req_len as usize) };
+    app.rpc_reply = handle_mcp_jsonrpc(app, req.as_str());
+    app.rpc_reply.len() as i32
+}
+
+#[export_name = "mcp_reply_ptr"]
+pub extern "C" fn mcp_reply_ptr(ctx_ptr: i32) -> i32 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    ptr_mut_address(app.rpc_reply.as_str().as_bytes().as_ptr()) as i32
+}
+
+#[export_name = "fb_ptr"]
+pub extern "C" fn fb_ptr(ctx_ptr: i32) -> i32 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    ptr_mut_address(Vec::as_mut_ptr(&mut app.fb)) as i32
+}
+
+#[export_name = "get_theme_id"]
+pub extern "C" fn get_theme_id(ctx_ptr: i32) -> i32 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    app.theme_id
+}
+
+#[export_name = "get_node_count"]
+pub extern "C" fn get_node_count(ctx_ptr: i32) -> i32 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    app.nodes.len() as i32
+}
+
+#[export_name = "get_pixels_touched"]
+pub extern "C" fn get_pixels_touched(ctx_ptr: i32) -> i64 {
+    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    app.pixels_touched as i64
+}
+
+#[export_name = "destroy"]
+pub extern "C" fn destroy(ctx_ptr: i32) {
+    when(ctx_ptr != 0i32) {
+        let _old = unsafe { std::ptr::read(from_addr<UiApp>(ctx_ptr as usize)) };
+        unsafe { mem_free(ctx_ptr as usize) }
+    }
+}
