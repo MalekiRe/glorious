@@ -1,14 +1,65 @@
 // Work started and waited for, as the library specification has it (30.4),
-// and tasks that take turns. Nothing here runs two things at once.
+// tasks that take turns (`round_robin`), and a real OS-backed multi-threaded
+// work-stealing executor (`run_pool`, `run_async`).
 
 use std::generator::{Yield, yield, Coroutine, Generator, GeneratorStep, resume};
 use std::vec::{Vec, IntoIter, ToVec};
 use std::collections::{VecDeque};
 use std::iterator::{Iterator, next};
+use std::c::{malloc, free};
+use std::thread::{spawn_os, join_os, OsThread, AtomicInt, fetch_add};
+
+extern "C" {
+    fn eventfd(initval: u32, flags: i32) -> i32;
+    fn read(fd: i32, buf: usize, n: usize) -> isize;
+    fn write(fd: i32, buf: usize, n: usize) -> isize;
+    fn close(fd: i32) -> i32;
+    fn calloc(nmemb: usize, size: usize) -> usize;
+    fn pthread_mutex_init(m: usize, attr: usize) -> i32;
+    fn pthread_mutex_destroy(m: usize) -> i32;
+    fn pthread_mutex_lock(m: usize) -> i32;
+    fn pthread_mutex_unlock(m: usize) -> i32;
+    fn pthread_cond_init(c: usize, attr: usize) -> i32;
+    fn pthread_cond_destroy(c: usize) -> i32;
+    fn pthread_cond_wait(c: usize, m: usize) -> i32;
+    fn pthread_cond_signal(c: usize) -> i32;
+    fn pthread_cond_broadcast(c: usize) -> i32;
+    fn __errno_location() -> usize;
+}
+
+// ---- Internal linear cell for arbitrary `T: Use<[1, 1]>` across OS threads ----
+
+struct LinearCell<T> { cell: i64, of: [T; 0] }
+impl<T> Use<[0, *]> for LinearCell<T> {}
+
+fn new_lcell<T>(value: T) -> LinearCell<T> where T: Use<[1, 1]> {
+    let of: [T; 0] = no_elements();
+    LinearCell { cell: unsafe { heap_new(value, of) }, of: of }
+}
+fn take_lcell<T>(h: LinearCell<T>) -> T where T: Use<[1, 1]> {
+    unsafe { heap_take(h.cell, h.of) }
+}
+fn put_lcell<T>(h: LinearCell<T>, value: T) where T: Use<[1, 1]> {
+    unsafe { heap_put(h.cell, value, h.of) }
+}
+
+// ---- Task state & linear handle ----
+
+// state: 0 = Queued, 1 = Running, 2 = Completed, 3 = Cancelled.
+struct TaskSlot<T> {
+    state: i64,
+    result: Option<T>,
+    done_efd: i32
+}
+
+enum TaskInner<T> {
+    Inline(T),
+    Pooled { slot: LinearCell<TaskSlot<T>>, done_efd: i32 }
+}
 
 // Work that was started: its result is had by waiting for it. A handle has
 // to be given to `join` or `cancel_task`: there is no letting it go.
-pub struct Task<T> { result: T }
+pub struct Task<T> { inner: TaskInner<T> }
 impl Use<[1, 1]> for Task {}
 
 pub enum TaskError { Cancelled, Failed, ProviderClosed }
@@ -27,15 +78,360 @@ pub effect TaskControl<T> {
     [1, 1] cancel_task(task: Task<T>) -> CancelOutcome<T>
 }
 
+// ---- Blocking eventfd helpers for zero-spin task completion ----
+
+unsafe fn efd_create_blocking() -> i32 {
+    // `EFD_CLOEXEC` = 524288.
+    let fd = eventfd(0u32, 524288i32);
+    if(fd < 0i32) { abort("eventfd failed in task pool") } else { fd }
+}
+
+unsafe fn efd_signal(fd: i32) {
+    if(fd >= 0i32) {
+        let buf = malloc(8usize);
+        ptr_write(buf, 64, 1);
+        let _ = write(fd, buf, 8usize);
+        free(buf)
+    } else { () }
+}
+
+unsafe fn efd_wait_blocking(fd: i32) {
+    let buf = malloc(8usize);
+    let mut done = false;
+    while({ not(done) }) {
+        let k = int(read(fd, buf, 8usize));
+        if(k >= 0) { done = true } else {
+            let err = ptr_read<i64>(__errno_location(), 32);
+            if(err == 4) { () } else { done = true }
+        }
+    };
+    free(buf)
+}
+
+// ---- Pooled task join / cancel (race-free with worker completion) ----
+
+fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_efd: i32) -> Result<T, TaskError> where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        TaskSlot { state, result, done_efd: sfd } =>
+            if(state == 2) {
+                put_lcell(slot, TaskSlot { state: 2, result: None, done_efd: 0i32 - 1i32 });
+                unsafe { discard(close(done_efd)) };
+                match(result) {
+                    Some(v) => Ok(v),
+                    None => Err(TaskError::Failed)
+                }
+            } else if(state == 3) {
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
+                unsafe { discard(close(done_efd)) };
+                Err(TaskError::Cancelled)
+            } else {
+                put_lcell(slot, TaskSlot { state: state, result: result, done_efd: sfd });
+                unsafe { efd_wait_blocking(done_efd) };
+                tail join_pooled(slot, done_efd)
+            }
+    }
+}
+
+fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_efd: i32) -> CancelOutcome<T> where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        TaskSlot { state, result, done_efd: sfd } =>
+            if(state == 0) {
+                // Cancelled before any worker started it!
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
+                unsafe { discard(close(done_efd)) };
+                CancelOutcome::Cancelled
+            } else if(state == 2) {
+                put_lcell(slot, TaskSlot { state: 2, result: None, done_efd: 0i32 - 1i32 });
+                unsafe { discard(close(done_efd)) };
+                match(result) {
+                    Some(v) => CancelOutcome::Completed(v),
+                    None => CancelOutcome::Cancelled
+                }
+            } else if(state == 3) {
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
+                unsafe { discard(close(done_efd)) };
+                CancelOutcome::Cancelled
+            } else {
+                // Already running on a worker; wait cleanly until completion so no resources leak.
+                put_lcell(slot, TaskSlot { state: state, result: result, done_efd: sfd });
+                unsafe { efd_wait_blocking(done_efd) };
+                tail cancel_pooled(slot, done_efd)
+            }
+    }
+}
+
+fn finish_join<T>(task: Task<T>) -> Result<T, TaskError> where T: Use<[1, 1]> {
+    match(task) {
+        Task { inner: TaskInner::Inline(result) } => Ok(result),
+        Task { inner: TaskInner::Pooled { slot, done_efd } } => join_pooled(slot, done_efd)
+    }
+}
+
+fn finish_cancel<T>(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
+    match(task) {
+        Task { inner: TaskInner::Inline(result) } => CancelOutcome::Completed(result),
+        Task { inner: TaskInner::Pooled { slot, done_efd } } => cancel_pooled(slot, done_efd)
+    }
+}
+
 // The simplest provider: work runs where it is spawned, to its end, so
 // waiting for it finds it done and asking it to stop finds it finished.
 pub fn run_inline<T, R>(body: fn() -> R / {Spawn<T>, TaskControl<T>}) -> R where T: Use<[1, 1]>, R: Use<[1, 1]> {
     handle body() {
-        spawn(work, k) => k(Task { result: work() }),
-        join(task, k) => match(task) { Task { result } => k(Ok(result)) },
-        cancel_task(task, k) => match(task) { Task { result } => k(CancelOutcome::Completed(result)) }
+        spawn(work, k) => k(Task { inner: TaskInner::Inline(work()) }),
+        join(task, k) => k(finish_join(task)),
+        cancel_task(task, k) => k(finish_cancel(task))
     }
 }
+
+// ---- Multi-Threaded Work-Stealing Executor (`run_pool`, `run_async`) ----
+
+// PoolSync layout (112 bytes):
+//   0..40:  pthread_mutex_t
+//   48..96: pthread_cond_t
+//   96:     epoch (i64)
+//   104:    shutdown (i64)
+const SYNC_MUTEX: usize = 0;
+const SYNC_COND: usize = 48;
+const SYNC_EPOCH: usize = 96;
+const SYNC_SHUTDOWN: usize = 104;
+
+unsafe fn sync_new() -> usize {
+    let p = calloc(1usize, 112usize);
+    if(p == 0usize) { abort("calloc failed for task pool sync") } else { () };
+    discard(pthread_mutex_init(p + SYNC_MUTEX, 0usize));
+    discard(pthread_cond_init(p + SYNC_COND, 0usize));
+    ptr_write(p + SYNC_EPOCH, 64, 0);
+    ptr_write(p + SYNC_SHUTDOWN, 64, 0);
+    p
+}
+
+unsafe fn sync_destroy(p: usize) {
+    discard(pthread_cond_destroy(p + SYNC_COND));
+    discard(pthread_mutex_destroy(p + SYNC_MUTEX));
+    free(p)
+}
+
+unsafe fn sync_read_epoch(p: usize) -> i64 {
+    discard(pthread_mutex_lock(p + SYNC_MUTEX));
+    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
+    discard(pthread_mutex_unlock(p + SYNC_MUTEX));
+    ep
+}
+
+unsafe fn sync_notify_one(p: usize) {
+    discard(pthread_mutex_lock(p + SYNC_MUTEX));
+    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
+    ptr_write(p + SYNC_EPOCH, 64, ep + 1);
+    discard(pthread_cond_signal(p + SYNC_COND));
+    discard(pthread_mutex_unlock(p + SYNC_MUTEX))
+}
+
+unsafe fn sync_shutdown_all(p: usize) {
+    discard(pthread_mutex_lock(p + SYNC_MUTEX));
+    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
+    ptr_write(p + SYNC_EPOCH, 64, ep + 1);
+    ptr_write(p + SYNC_SHUTDOWN, 64, 1);
+    discard(pthread_cond_broadcast(p + SYNC_COND));
+    discard(pthread_mutex_unlock(p + SYNC_MUTEX))
+}
+
+// Sleep until `epoch` changes or `shutdown` is set; returns true if shutting down.
+unsafe fn sync_wait_if_unchanged(p: usize, seen_epoch: i64) -> Bool {
+    discard(pthread_mutex_lock(p + SYNC_MUTEX));
+    while({ ptr_read<i64>(p + SYNC_EPOCH, 64) == seen_epoch and { ptr_read<i64>(p + SYNC_SHUTDOWN, 64) == 0 } }) {
+        discard(pthread_cond_wait(p + SYNC_COND, p + SYNC_MUTEX))
+    };
+    let shutting_down = ptr_read<i64>(p + SYNC_SHUTDOWN, 64) != 0;
+    discard(pthread_mutex_unlock(p + SYNC_MUTEX));
+    shutting_down
+}
+
+struct PoolJob<T> {
+    work: fn() -> T / {},
+    slot: LinearCell<TaskSlot<T>>
+}
+
+fn try_pop_local<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+    let mut dq = take_lcell(dq_cell);
+    let item = VecDeque::pop_back(&mut dq);
+    put_lcell(dq_cell, dq);
+    item
+}
+
+fn try_steal_front<T>(dq_cell: LinearCell<VecDeque<PoolJob<T>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+    let mut dq = take_lcell(dq_cell);
+    let item = VecDeque::pop_front(&mut dq);
+    put_lcell(dq_cell, dq);
+    item
+}
+
+fn try_find_job<T>(my_id: usize, deques: &Vec<LinearCell<VecDeque<PoolJob<T>>>>) -> Option<PoolJob<T>> where T: Use<[1, 1]> {
+    let n = Vec::len(deques);
+    // 1. LIFO pop from own deque for cache locality.
+    match(try_pop_local(*Vec::index(deques, my_id))) {
+        Some(job) => Some(job),
+        None =>
+            // 2. FIFO work-stealing from peer worker deques.
+            let mut offset = 1usize;
+            let mut stolen: Option<PoolJob<T>> = None;
+            while({ stolen.is_none() and { offset < n } }) {
+                let victim = (my_id + offset) % n;
+                stolen = try_steal_front(*Vec::index(deques, victim));
+                offset = offset + 1usize
+            };
+            stolen
+    }
+}
+
+fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
+    match(job) {
+        PoolJob { work, slot } =>
+            let s = take_lcell(slot);
+            let should_run = match(s) {
+                TaskSlot { state, result, done_efd } =>
+                    if(state == 0) {
+                        put_lcell(slot, TaskSlot { state: 1, result: result, done_efd: done_efd });
+                        true
+                    } else {
+                        put_lcell(slot, TaskSlot { state: state, result: result, done_efd: done_efd });
+                        false
+                    }
+            };
+            if(should_run) {
+                let r = work();
+                let s2 = take_lcell(slot);
+                match(s2) {
+                    TaskSlot { state: _, result: old_res, done_efd } =>
+                        // Discard unused `old_res` (guaranteed `None` in state 1).
+                        match(old_res) {
+                            Some(_) => abort("task slot already populated"),
+                            None => ()
+                        };
+                        // Signal `done_efd` BEFORE releasing the slot lock so
+                        // `join`/`cancel_task` can never close `done_efd` early!
+                        unsafe { efd_signal(done_efd) };
+                        put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_efd: done_efd })
+                }
+            } else { () }
+    }
+}
+
+fn worker_loop<T>(
+    my_id: usize,
+    deques_cell: LinearCell<Vec<LinearCell<VecDeque<PoolJob<T>>>>>,
+    sync_ptr: usize
+) -> i64 where T: Use<[1, 1]> {
+    let deques = take_lcell(deques_cell);
+    let mut running = true;
+    let mut executed = 0;
+    while({ running }) {
+        let ep = unsafe { sync_read_epoch(sync_ptr) };
+        match(try_find_job(my_id, &deques)) {
+            Some(job) =>
+                execute_job(job);
+                executed = executed + 1,
+            None =>
+                let shutting_down = unsafe { sync_wait_if_unchanged(sync_ptr, ep) };
+                if(shutting_down) {
+                    // Drain any final queued job before exiting.
+                    match(try_find_job(my_id, &deques)) {
+                        Some(job) =>
+                            execute_job(job);
+                            executed = executed + 1,
+                        None => running = false
+                    }
+                } else { () }
+        }
+    };
+    executed
+}
+
+fn spawn_pool_worker<T>(
+    my_id: usize,
+    deques_cell: LinearCell<Vec<LinearCell<VecDeque<PoolJob<T>>>>>,
+    sync_ptr: usize
+) -> OsThread<i64> where T: Use<[1, 1]> {
+    spawn_os(fn() -> i64 / {Console} {
+        let id = my_id;
+        let dc = deques_cell;
+        let sp = sync_ptr;
+        worker_loop(id, dc, sp)
+    })
+}
+
+fn submit_pooled<T>(
+    deques: &Vec<LinearCell<VecDeque<PoolJob<T>>>>,
+    rr: &AtomicInt,
+    sync_ptr: usize,
+    work: fn() -> T / {}
+) -> Task<T> where T: Use<[1, 1]> {
+    let n = Vec::len(deques);
+    let done_efd = unsafe { efd_create_blocking() };
+    let slot = new_lcell(TaskSlot { state: 0, result: None, done_efd: done_efd });
+    let idx = (fetch_add(rr, 1) as usize) % n;
+    let dq_cell = *Vec::index(deques, idx);
+    let mut dq = take_lcell(dq_cell);
+    VecDeque::push_back(&mut dq, PoolJob { work: work, slot: slot });
+    put_lcell(dq_cell, dq);
+    unsafe { sync_notify_one(sync_ptr) };
+    Task { inner: TaskInner::Pooled { slot: slot, done_efd: done_efd } }
+}
+
+// Run a computation with a real OS-backed multi-threaded work-stealing thread
+// pool of `n_workers` threads handling `Spawn<T>` and `TaskControl<T>`.
+// Every spawned `Task<T>` is linear (`Use<[1, 1]>`) and statically forced to
+// be consumed via `join` or `cancel_task` before `body` returns; all worker
+// threads are cleanly shut down and joined before `run_pool` returns.
+pub fn run_pool<T, R, e: EffectRow>(
+    n_workers: usize,
+    body: fn() -> R / {Spawn<T>, TaskControl<T> | e}
+) -> R / {| e} where T: Use<[1, 1]>, R: Use<[1, 1]> {
+    let workers_n = if(n_workers < 1) { 1 } else { n_workers };
+    let sync_ptr = unsafe { sync_new() };
+    let mut deques: Vec<LinearCell<VecDeque<PoolJob<T>>>> = Vec::with_capacity(workers_n);
+    let mut i = 0usize;
+    while({ i < workers_n }) {
+        Vec::push(&mut deques, new_lcell<VecDeque<PoolJob<T>>>(VecDeque::new()));
+        i = i + 1usize
+    };
+    let mut threads: Vec<OsThread<i64>> = Vec::with_capacity(workers_n);
+    let mut w = 0usize;
+    while({ w < workers_n }) {
+        let mut copy = Vec::with_capacity(workers_n);
+        let mut k = 0usize;
+        while({ k < workers_n }) { Vec::push(&mut copy, *Vec::index(&deques, k)); k = k + 1usize };
+        Vec::push(&mut threads, spawn_pool_worker(w, new_lcell(copy), sync_ptr));
+        w = w + 1usize
+    };
+    let rr = AtomicInt::new(0);
+    let result = handle body() {
+        spawn(work, k) => k(submit_pooled(&deques, &rr, sync_ptr, work)),
+        join(task, k) => k(finish_join(task)),
+        cancel_task(task, k) => k(finish_cancel(task)),
+        x => x
+    };
+    unsafe { sync_shutdown_all(sync_ptr) };
+    while({ Vec::len(&threads) > 0 }) {
+        match(Vec::pop(&mut threads)) {
+            Some(t) => discard(join_os(t)),
+            None => ()
+        }
+    };
+    unsafe { sync_destroy(sync_ptr) };
+    result
+}
+
+// Convenience multi-threaded executor with a sensible default worker count (4).
+pub fn run_async<T, R, e: EffectRow>(
+    body: fn() -> R / {Spawn<T>, TaskControl<T> | e}
+) -> R / {| e} where T: Use<[1, 1]>, R: Use<[1, 1]> {
+    run_pool(4usize, body)
+}
+
+// ---- Cooperative round-robin coroutines (existing API, 100% preserved) ----
 
 // Giving way to the other tasks.
 pub fn yield_now() / {Yield<(), ()>} { yield(()) }
