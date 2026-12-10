@@ -10,6 +10,7 @@
 pub mod enc;
 pub mod elf;
 pub mod regalloc;
+pub mod meta;
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -22,7 +23,7 @@ use enc::{
     CC_E, CC_NE, CC_B, CC_AE, CC_BE, CC_A, CC_L, CC_GE, CC_LE, CC_G,
     R_X86_64_PC32, R_X86_64_PLT32, NO_FN_IDX, Reloc,
     CodeBuf, new_code_buf, new_code_buf_cap, new_label, bind_label, patch_labels,
-    push_r, pop_r, ret_op, ud2, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm,
+    push_r, pop_r, ret_op, ud2, nop5, mov_rr, mov_ri64, sub_rsp_imm, add_rsp_imm,
     load_rbp64, load_rbp32, load_rbp16, load_rbp8_zx,
     store_rbp64, store_rbp32, store_rbp16, store_rbp8, store_rsp64, lea_rbp, lea_disp,
     load_mem64, load_mem32, load_mem16, load_mem8_zx,
@@ -36,8 +37,9 @@ use enc::{
     mfence, xchg_mem, lock_cmpxchg_mem, lock_xadd_mem,
     simd_sse_f32x4_bin, simd_sse_f32x4_fma, simd_sse_f32x4_dot, simd_avx2_f32x8_fma
 };
-use elf::{ElfSym, write_elf64_o};
+use elf::{ElfSym, write_elf64_o, write_elf64_o_meta};
 use regalloc::{Loc, loc_eq, is_fp_ty, RegPlan, allocate_regs};
+use meta::{build_auto_meta_bytes};
 
 effect X86Err { [0, 0] fail_x86(msg: String) -> ! }
 
@@ -62,7 +64,7 @@ fn imm_i32(loc: Loc) -> Option<i32> {
 
 fn fn_sym_name(f: &SFn) -> String {
     if(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { clone(&f.export_sym) }
-    else { str_cat(("__glo_fn_", f.id)) }
+    else { str_cat(("__glo_x86_", f.id)) }
 }
 
 fn int_cmp_cc(cop: SCmp) -> u8 {
@@ -637,6 +639,9 @@ fn emit_x86_fn_code(sp: &SProg, f: &SFn, static_offs: &Vec<usize>) -> FnCode / {
     let use_cnt = count_val_uses(f, &plan.rpo);
     let no_frame = not(plan.has_calls) and { plan.local_sz == 0 } and { plan.saved_gprs.len() == 0 } and { f.params.len() <= 6 };
 
+    // 5-byte single-instruction NOP (`0F 1F 44 00 00`): 0-cycle live-patchable function entry!
+    nop5(&mut c);
+
     // Compact Prologue: frameless for zero-frame leaf fns, else push rbp; mov rbp, rsp; ...
     when(not(no_frame)) {
         push_r(&mut c, RBP);
@@ -742,19 +747,24 @@ fn layout_text_codes(fcodes: &Vec<FnCode>) -> (Vec<usize>, Vec<u8>) {
     (fn_off, text)
 }
 
-pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
+pub fn emit_x86_sprog_with_meta(sp: &SProg, lib_mode: Bool, meta_bytes: &Vec<u8>) -> Result<Vec<u8>, String> {
     let (rodata, static_offs) = build_rodata(sp);
     let mut syms: Vec<ElfSym> = Vec::new();
     let (bss_sz, tbss_sz) = add_bss_and_tls_syms(sp, &mut syms, false);
     let par = sp.fns.len() >= 128 and { os_available_parallelism() > 1i64 };
     let (mut fcodes, err) = emit_x86_range(0, sp.fns.len(), par, sp, &static_offs);
-    when(not(err.is_empty())) { return(Err(err), @emit_x86_sprog) };
+    when(not(err.is_empty())) { return(Err(err), @emit_x86_sprog_with_meta) };
     when(not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
         Vec::push(&mut fcodes, make_c_main_code(fn_sym_name(&sp.fns[sp.main_fn])))
     };
     let (fn_off, mut text) = layout_text_codes(&fcodes);
     let nf = fcodes.len();
-    for_n(nf) { i => let fc = &fcodes[i]; when(fc.is_global) { Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: fn_off[i] as u64, size: fc.bytes.len() as u64, is_global: true, is_hidden: false, is_func: true, is_tls: false }) } };
+    // Emit ELF symbols for ALL functions (global for pub/C-export, local for internal)
+    // so live hotpatching can resolve every function's linked runtime address via `.symtab`.
+    for_n(nf) { i =>
+        let fc = &fcodes[i];
+        Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: fn_off[i] as u64, size: fc.bytes.len() as u64, is_global: fc.is_global, is_hidden: false, is_func: true, is_tls: false })
+    };
     let mut relocs: Vec<Reloc> = Vec::new();
     for_n(nf) { i =>
         let base = fn_off[i];
@@ -768,7 +778,96 @@ pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
             } else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
         }
     };
-    Ok(write_elf64_o(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms))
+    Ok(write_elf64_o_meta(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms, meta_bytes))
+}
+
+pub fn emit_x86_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
+    let (rodata, static_offs) = build_rodata(sp);
+    let mut syms: Vec<ElfSym> = Vec::new();
+    let (bss_sz, tbss_sz) = add_bss_and_tls_syms(sp, &mut syms, false);
+    let par = sp.fns.len() >= 128 and { os_available_parallelism() > 1i64 };
+    let (mut fcodes, err) = emit_x86_range(0, sp.fns.len(), par, sp, &static_offs);
+    when(not(err.is_empty())) { return(Err(err), @emit_x86_sprog) };
+    let n_user = fcodes.len();
+    when(not(lib_mode) and { not(sp.raw_main) } and { sp.has_main } and { sp.main_fn != SNO }) {
+        Vec::push(&mut fcodes, make_c_main_code(fn_sym_name(&sp.fns[sp.main_fn])))
+    };
+    let (fn_off, mut text) = layout_text_codes(&fcodes);
+    let nf = fcodes.len();
+    for_n(nf) { i =>
+        let fc = &fcodes[i];
+        Vec::push(&mut syms, ElfSym { name: clone(&fc.name), sec: 1u16, off: fn_off[i] as u64, size: fc.bytes.len() as u64, is_global: fc.is_global, is_hidden: false, is_func: true, is_tls: false })
+    };
+    let fn_syms: Vec<String> = map_n(n_user) { i => clone(&fcodes[i].name) };
+    let fn_offs: Vec<usize> = map_n(n_user) { i => fn_off[i] };
+    let fn_sizes: Vec<usize> = map_n(n_user) { i => fcodes[i].bytes.len() };
+    let meta_bytes = build_auto_meta_bytes(sp, &fn_syms, &fn_offs, &fn_sizes, lib_mode);
+    let mut relocs: Vec<Reloc> = Vec::new();
+    for_n(nf) { i =>
+        let base = fn_off[i];
+        let rs = &fcodes[i].relocs;
+        for_n(rs.len()) { j =>
+            let (r, abs_off) = (&rs[j], base + rs[j].off);
+            if(r.fn_idx < nf) {
+                let disp = (fn_off[r.fn_idx] as i64) + r.addend - (abs_off as i64);
+                if(not(fcodes[r.fn_idx].is_global) and { fits_i32(disp) }) { patch_i32_le(&mut text, abs_off, disp as i32) }
+                else { let fcnm = &fcodes[r.fn_idx].name; Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(fcnm), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
+            } else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) }
+        }
+    };
+    Ok(write_elf64_o_meta(&text, &rodata, bss_sz, tbss_sz, &relocs, &syms, &meta_bytes))
+}
+
+// Compile a minimal patch closure (`patch_fn_ids`) into a relocatable ELF64 `.o`
+// whose symbols are exported under `patch_sym_names` and whose references to
+// unpatched functions resolve to their live binary symbol names via `live_sym_map`.
+pub fn emit_x86_patch_o(
+    sp: &SProg, patch_fn_ids: &Vec<usize>, patch_sym_names: &Vec<String>, live_sym_map: &HashMap<usize, String>
+) -> Result<Vec<u8>, String> {
+    let (rodata, static_offs) = build_rodata(sp);
+    let cnt = patch_fn_ids.len();
+    let mut id_to_local: HashMap<usize, usize> = HashMap::new();
+    for_n(cnt) { li => HashMap::insert(&mut id_to_local, patch_fn_ids[li], li); () };
+    let (mut fcodes, mut err): (Vec<FnCode>, String) = (Vec::with_capacity(cnt), String::new());
+    handle {
+        for_n(cnt) { li =>
+            let fi = patch_fn_ids[li];
+            Vec::push(&mut fcodes, emit_x86_fn_code(sp, &sp.fns[fi], &static_offs))
+        }
+    }() { _ => (), fail_x86(msg) => err = msg };
+    when(not(err.is_empty())) { return(Err(err), @emit_x86_patch_o) };
+    let (fn_off, mut text) = layout_text_codes(&fcodes);
+    let mut syms: Vec<ElfSym> = Vec::with_capacity(cnt);
+    for_n(cnt) { li =>
+        let nm = if(li < patch_sym_names.len()) { clone(&patch_sym_names[li]) } else { clone(&fcodes[li].name) };
+        Vec::push(&mut syms, ElfSym { name: nm, sec: 1u16, off: fn_off[li] as u64, size: fcodes[li].bytes.len() as u64, is_global: true, is_hidden: false, is_func: true, is_tls: false })
+    };
+    let mut relocs: Vec<Reloc> = Vec::new();
+    for_n(cnt) { li =>
+        let base = fn_off[li];
+        let rs = &fcodes[li].relocs;
+        for_n(rs.len()) { j =>
+            let (r, abs_off) = (&rs[j], base + rs[j].off);
+            if(r.fn_idx < sp.fns.len()) {
+                match(HashMap::get(&id_to_local, &r.fn_idx)) {
+                    Some(tli) =>
+                        let disp = (fn_off[*tli] as i64) + r.addend - (abs_off as i64);
+                        if(fits_i32(disp)) { patch_i32_le(&mut text, abs_off, disp as i32) }
+                        else { Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&patch_sym_names[*tli]), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend }) },
+                    None =>
+                        let target_sym = match(HashMap::get(live_sym_map, &r.fn_idx)) {
+                            Some(s) => clone(s),
+                            None => fn_sym_name(&sp.fns[r.fn_idx])
+                        };
+                        Vec::push(&mut relocs, Reloc { off: abs_off, sym: target_sym, fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
+                }
+            } else {
+                Vec::push(&mut relocs, Reloc { off: abs_off, sym: clone(&r.sym), fn_idx: NO_FN_IDX, rtype: r.rtype, addend: r.addend })
+            }
+        }
+    };
+    let empty_meta: Vec<u8> = Vec::new();
+    Ok(write_elf64_o_meta(&text, &rodata, 0, 0, &relocs, &syms, &empty_meta))
 }
 
 // ---------------------------------------------------------------- Sharded `.o` Caching & Parallel Per-Shard Compilation
@@ -987,7 +1086,9 @@ pub fn emit_x86_data_shard(plan: &X86ShardPlan) -> Vec<u8> {
         Vec::push(&mut syms, ElfSym { name: fc_name, sec: 1u16, off: 0u64, size: fc_bytes.len() as u64, is_global: true, is_hidden: false, is_func: true, is_tls: false });
         text = fc_bytes; relocs = fc_relocs
     };
-    write_elf64_o(&text, &plan.rodata, bss_sz, tbss_sz, &relocs, &syms)
+    let zero_offs: Vec<usize> = Vec::filled(sp.fns.len(), 0usize);
+    let meta_bytes = build_auto_meta_bytes(sp, &plan.fn_syms, &zero_offs, &zero_offs, plan.lib_mode);
+    write_elf64_o_meta(&text, &plan.rodata, bss_sz, tbss_sz, &relocs, &syms, &meta_bytes)
 }
 
 fn emit_one_code_shard(sp: &SProg, fn_syms: &Vec<String>, static_offs: &Vec<usize>, off_to_st: &HashMap<i64, String>, fn_ids: &Vec<usize>, large: Bool, mut fns: Vec<SFn>) -> Result<Vec<u8>, String> {

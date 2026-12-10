@@ -1,0 +1,76 @@
+// Live Process Patch Injector FFI Bridge (`patch::inject`).
+// Wraps `runtime/hotpatch.c` ELF64 metadata reading, ptrace multi-thread
+// safe-point patching, near-`.text` mmap injection, and multi-level rollback.
+
+use std::vec::{Vec};
+use std::c::{c_string, free};
+
+extern "C" {
+    fn glo_hp_read_meta(elf_path: usize, out_buf: usize, out_cap: i64) -> i64;
+    fn glo_hp_pid_exe_path(pid: i32, out_buf: usize, out_cap: i64) -> i64;
+    fn glo_hp_inject_patch(pid: i32, patch_obj: usize, patch_obj_len: i64, redirects_spec: usize, err_buf: usize, err_cap: i64) -> i32;
+    fn glo_hp_rollback(pid: i32, err_buf: usize, err_cap: i64) -> i32;
+}
+
+fn cbuf_to_string(buf: &Vec<u8>) -> String {
+    let mut n = 0usize;
+    while({ n < buf.len() and { buf[n] != 0u8 } }) { n = n + 1 };
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    for_n(n) { i => Vec::push(&mut out, buf[i]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from("hotpatch error") }
+}
+
+pub fn read_elf_meta_bytes(elf_path: &str) -> Result<Vec<u8>, String> {
+    unsafe {
+        let cp = c_string(elf_path);
+        let sz = glo_hp_read_meta(cp, 0usize, 0i64);
+        if(sz < 0i64) {
+            free(cp);
+            if(sz == -1i64) { return(Err(str_cat(("cannot open binary '", elf_path, "'"))), @read_elf_meta_bytes) }
+            else { return(Err(str_cat(("binary '", elf_path, "' has no .note.glorious.meta section (compile with GLORIOUS_BACKEND=x86)"))), @read_elf_meta_bytes) }
+        };
+        let mut buf: Vec<u8> = Vec::filled(sz as usize, 0u8);
+        let got = glo_hp_read_meta(cp, ptr_mut_address(Vec::as_mut_ptr(&buf)), sz);
+        free(cp);
+        if(got < 0i64) { Err(String::from("failed to read .note.glorious.meta payload")) }
+        else { Ok(buf) }
+    }
+}
+
+pub fn pid_exe_path(pid: i32) -> Result<String, String> {
+    unsafe {
+        let mut buf: Vec<u8> = Vec::filled(1024usize, 0u8);
+        let r = glo_hp_pid_exe_path(pid, ptr_mut_address(Vec::as_mut_ptr(&buf)), 1024i64);
+        if(r <= 0i64) { Err(str_cat(("cannot resolve /proc/", pid as i64, "/exe (is PID running?)"))) }
+        else { Ok(cbuf_to_string(&buf)) }
+    }
+}
+
+pub fn inject_patch_obj(pid: i32, patch_obj: &Vec<u8>, redirects: &Vec<(String, String)>) -> Result<(), String> {
+    let mut spec = String::with_capacity(redirects.len() * 64);
+    for_n(redirects.len()) { i =>
+        push_parts(&mut spec, (redirects[i].0.as_str(), "\t", redirects[i].1.as_str(), "\n"))
+    };
+    unsafe {
+        let cs = c_string(spec.as_str());
+        let mut err_buf: Vec<u8> = Vec::filled(1024usize, 0u8);
+        let rc = glo_hp_inject_patch(
+            pid,
+            ptr_mut_address(Vec::as_mut_ptr(patch_obj)),
+            patch_obj.len() as i64,
+            cs,
+            ptr_mut_address(Vec::as_mut_ptr(&err_buf)),
+            1024i64
+        );
+        free(cs);
+        if(rc == 0i32) { Ok(()) } else { Err(cbuf_to_string(&err_buf)) }
+    }
+}
+
+pub fn rollback_pid(pid: i32) -> Result<(), String> {
+    unsafe {
+        let mut err_buf: Vec<u8> = Vec::filled(1024usize, 0u8);
+        let rc = glo_hp_rollback(pid, ptr_mut_address(Vec::as_mut_ptr(&err_buf)), 1024i64);
+        if(rc == 0i32) { Ok(()) } else { Err(cbuf_to_string(&err_buf)) }
+    }
+}

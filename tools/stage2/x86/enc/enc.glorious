@@ -58,6 +58,8 @@ pub fn push_r(c: &mut CodeBuf, r: u8) { when(r >= 8u8) { b1(c, 65u8) }; b1(c, 80
 pub fn pop_r(c: &mut CodeBuf, r: u8) { when(r >= 8u8) { b1(c, 65u8) }; b1(c, 88u8 + int_and(r, 7u8)) }
 pub fn ret_op(c: &mut CodeBuf) { b1(c, 195u8) }
 pub fn ud2(c: &mut CodeBuf) { b2(c, 15u8, 11u8) }
+// 5-byte single-instruction NOP (`0F 1F 44 00 00`): 0-cycle patchable entry (Linux CONFIG_LIVEPATCH).
+pub fn nop5(c: &mut CodeBuf) { bs(c, fixed_slice(&[15u8, 31u8, 68u8, 0u8, 0u8])) }
 
 pub fn mov_rr(c: &mut CodeBuf, dst: u8, src: u8) { when(dst != src) { b3(c, rex(true, src, 0u8, dst), 137u8, modrm(3u8, src, dst)) } }
 pub fn mov_ri32(c: &mut CodeBuf, dst: u8, imm: i32) { when(dst >= 8u8) { b1(c, 65u8) }; b1(c, 184u8 + int_and(dst, 7u8)); i32_le(c, imm) }
