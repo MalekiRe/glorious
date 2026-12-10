@@ -6,10 +6,11 @@ LIB      ?= library
 RT       ?= compiler/runtime/libglorious_rt.a
 OUT      ?= /tmp/glorious-make
 
-.PHONY: help bootstrap bootstrap-c99 proofs check test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
+.PHONY: help hooks bootstrap bootstrap-c99 proofs check test ci test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu test-fmt test-conformance clean
 
 help:
 	@echo "Glorious Makefile targets (CPU-safe):"
+	@echo "  make hooks            - Install versioned git pre-push hook (glorious-lint + glorious-fmt + sh -n)"
 	@echo "  make bootstrap        - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
 	@echo "  make bootstrap-c99    - Zero-Lean C99 bootstrap from pinned seed"
 	@echo "  make proofs           - Verify Lean 4 Core soundness proofs (compiler/proofs)"
@@ -25,6 +26,10 @@ help:
 	@echo "  make test-conformance - Spec conformance suite (876 cases in tests/conformance/)"
 	@echo "  make test / make ci   - Run full CPU-only CI suite"
 	@echo "  make clean            - Remove temporary build outputs in $(OUT)"
+
+hooks:
+	git config core.hooksPath tests/ci/hooks
+	@echo "Installed git pre-push hook -> tests/ci/hooks/pre-push (bypass with: git push --no-verify)"
 
 bootstrap:
 	@mkdir -p $(OUT)

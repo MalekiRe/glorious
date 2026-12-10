@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
-        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh
+        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh tests/ci/pr-lint-fmt.sh tests/ci/hooks/pre-push
 
   formal:
     name: formal (Lean 4 Core soundness proofs)
@@ -102,6 +102,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install clang-${{ env.LLVM }}, lld-${{ env.LLVM }}, mingw-w64, and Zig 0.14
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
@@ -116,7 +118,7 @@ jobs:
           echo "$HOME/zig-linux-x86_64-${ZIG_VER}" >> "$GITHUB_PATH"
       - name: Zero-Lean C99 bootstrap + Core IR fixed-point verification
         run: sh compiler/bootstrap/bootstrap.sh build/bootstrap
-      - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt)
+      - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt, glorious-lint)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
@@ -126,8 +128,23 @@ jobs:
           cp build/lsp/bin/lsp build/bootstrap/glorious-lsp
           build/bootstrap/glorious-build --manifest-path packages/tools/fmt --target-dir build/fmt build --bin fmt
           cp build/fmt/bin/fmt build/bootstrap/glorious-fmt
+          build/bootstrap/glorious-build --manifest-path packages/tools/lint --target-dir build/lint build --bin lint
+          cp build/lint/bin/lint build/bootstrap/glorious-lint
           cp compiler/runtime/libglorious_rt.a build/bootstrap/libglorious_rt.a
           ls -lh build/bootstrap/
+      - name: Lint & format gate (glorious-lint + glorious-fmt --check)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_LINT="$PWD/build/bootstrap/glorious-lint"
+          export GLORIOUS_FMT="$PWD/build/bootstrap/glorious-fmt"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            bash tests/ci/pr-lint-fmt.sh --base "origin/${{ github.base_ref }}"
+          else
+            bash tests/ci/pr-lint-fmt.sh
+          fi
       - name: Native test suite (tests/formal, bench, examples)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \
@@ -222,6 +239,7 @@ jobs:
             build/bootstrap/glorious-build
             build/bootstrap/glorious-lsp
             build/bootstrap/glorious-fmt
+            build/bootstrap/glorious-lint
             build/bootstrap/libglorious_rt.a
           retention-days: 14
       - name: Upload Windows x86-64 toolchain artifact (glorious-win64)
@@ -286,7 +304,7 @@ jobs:
           LDIR="dist/stage-linux/glorious-linux-x86_64"
           mkdir -p "$LDIR/bin" "$LDIR/compiler/runtime"
           cp build/bootstrap/glorious2 build/bootstrap/gloriousc build/bootstrap/glorious-build \
-             build/bootstrap/glorious-lsp build/bootstrap/glorious-fmt \
+             build/bootstrap/glorious-lsp build/bootstrap/glorious-fmt build/bootstrap/glorious-lint \
              compiler/vm/target/release/glorious-vm docs/site/gloriousup "$LDIR/bin/"
           cp build/bootstrap/libglorious_rt.a "$LDIR/compiler/runtime/"
           cp -R library "$LDIR/library"
