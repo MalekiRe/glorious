@@ -853,8 +853,14 @@ fn try_generic_postfix(p: &mut P, m: Mark, path: Bool, no_block: Bool) -> Option
 fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
     let (m, mut shape, mut going) = (start(p), parse_primary(p, no_block), true);
     while({ going }) {
-        if(at_o(p, "<")) {
-            if(name_like(shape)) { if(try_generic_postfix(p, m, shape == S_NAME or { shape == S_QNAME }, no_block)) { sh => shape = sh } else { going = false } } else { going = false }
+        if(at_o(p, "<") or { at_p(p, "::") and { is_o(p, 1, "<") } }) {
+            if(name_like(shape)) {
+                let had_turbo = at_p(p, "::");
+                let t_s = if(had_turbo) { Some(txn_begin(p)) } else { None };
+                when(had_turbo) { bump(p) };
+                if(try_generic_postfix(p, m, shape == S_NAME or { shape == S_QNAME }, no_block)) { sh => when(t_s) { s => txn_commit(s) }; shape = sh }
+                else { when(t_s) { s => txn_rollback(p, s) }; going = false }
+            } else { going = false }
         } else if(at_p(p, "(")) { call_args(p, no_block); finish(p, m, Kind::CallExpr); shape = S_CALL }
         else if(at_p(p, "{")) {
             if((shape == S_NAME or { shape == S_QNAME }) and { looks_like_record_expr(p) }) {
@@ -887,10 +893,12 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         if(accept_p(p, "]")) { done(p, m, Kind::ArrayExpr, S_CALL) } else {
             expr(p);
             if(accept_p(p, ";")) {
+                let raw_c = p.raw.len();
                 let count = expr(p);
+                let is_const_blk = raw_c < p.raw.len() and { p.raw[raw_c].kind == Kind::ConstBlock };
                 when(expect_p(p, "]")) {
                     if(count == S_NEG) { fail(p, "an array's length is not below zero") }
-                    else when(count != S_INT and { count != S_NAME }) { fail(p, "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: i64`): a list of a length found as the program runs is a `Vec`, made with `push`") }
+                    else when(count != S_INT and { count != S_NAME } and { not(is_const_blk) }) { fail(p, "`[x; n]` is an array of so many, `n` a number or a length a type parameter stands for (`const N: i64`): a list of a length found as the program runs is a `Vec`, made with `push`") }
                 };
                 done(p, m, Kind::RepeatExpr, S_CALL)
             } else { when(accept_p(p, ",")) { comma_until_p(p, "]") { p => expr(p); () } }; close(p, "]"); done(p, m, Kind::ArrayExpr, S_CALL) }
@@ -915,13 +923,14 @@ fn parse_primary(p: &mut P, no_block: Bool) -> i64 {
         else { fail(p, "`handle` is a word of the language, `handle computation { arms }`: nothing else can be named `handle`") };
         done(p, m, Kind::HandleExpr, S_OTHER)
     } else if(at_w(p, "const")) { if(not(is_p(p, 1, "{"))) { fail(p, "expected an expression"); skip_one(p); S_OTHER } else { bump(p); parse_braces(p); done(p, m, Kind::ConstBlock, S_CALL) } }
+    else if(at_w(p, "comptime") and { is_p(p, 1, "{") }) { bump(p); parse_braces(p); done(p, m, Kind::ConstBlock, S_CALL) }
     else if(at_w(p, "fn")) { fn_expr(p, m) }
     else if(c == IDENT) {
         if(is_lifetime_text(tx(p, 0))) { fail(p, "a lifetime is not a value"); bump(p); done(p, m, Kind::Error, S_OTHER) }
         else if(at_w(p, "unsafe") and { is_p(p, 1, "{") }) { bump2(p); stmts(p); close(p, "}"); done(p, m, Kind::UnsafeBlock, S_CALL) }
         else {
             bump(p); path_rest(p); let qualified = p.at > m.at + 1; p.last_name = p.at - 1; finish(p, m, Kind::NameExpr);
-            if(qualified and { not(at_p(p, "(") or { at_p(p, "{") } or { at_o(p, "<") }) }) { S_CALL } else if(qualified) { S_QNAME } else { S_NAME }
+            if(qualified and { not(at_p(p, "(") or { at_p(p, "{") } or { at_o(p, "<") } or { at_p(p, "::") and { is_o(p, 1, "<") } }) }) { S_CALL } else if(qualified) { S_QNAME } else { S_NAME }
         }
     } else if(at_p(p, "@")) {
         bump(p); expect_ident(p);
@@ -1037,7 +1046,9 @@ fn parse_fn(p: &mut P, m: Mark) -> i64 {
     if(at_p(p, "(")) {
         let (mut count, mut plain_names): (i64, Bool) = (0, true);
         params_node(p) { p =>
-            let (before, raw_before) = (p.at, p.raw.len()); pattern(p);
+            let (before, raw_before) = (p.at, p.raw.len());
+            when(at_w(p, "comptime") and { not(is_p(p, 1, ":")) }) { bump(p) };
+            pattern(p);
             when(not(p.raw.len() == raw_before + 1 and { p.raw[raw_before].kind == Kind::NamePat } and { p.at == before + 1 })) { plain_names = false };
             count = count + 1;
             if(accept_p(p, ":")) { if(eat_w(p, "impl")) { bounds(p, "%impl"); sig.generic = true } else { let from = p.at; parse_type(p); Vec::push(&mut sig.params, (from, p.at)) } }

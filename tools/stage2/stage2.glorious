@@ -3,6 +3,7 @@
 // lowering (`lower`), native LLVM IR (`native`), and the pure compilation
 // pipeline (`compile`).
 pub mod core;
+pub mod comptime;
 pub mod direct;
 pub mod lower;
 pub mod native;

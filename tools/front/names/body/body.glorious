@@ -20,11 +20,12 @@ pub struct Cx {
     generics: Vec<(String, usize)>,
     self_segs: Vec<Seg>, self_decl: usize, self_trait: usize, bounds_of: String,
     locals: Vec<Scoped>, barrier: usize,
-    is_binds: Vec<(usize, String, usize)>
+    is_binds: Vec<(usize, String, usize)>,
+    comptime_params: Vec<usize>
 }
 
 fn new_cx(module: usize, file: usize) -> Cx {
-    Cx { module: module, file: file, at: no_at(file), generics: Vec::new(), self_segs: Vec::new(), self_decl: NO, self_trait: NO, bounds_of: String::new(), locals: Vec::new(), barrier: 0, is_binds: Vec::new() }
+    Cx { module: module, file: file, at: no_at(file), generics: Vec::new(), self_segs: Vec::new(), self_decl: NO, self_trait: NO, bounds_of: String::new(), locals: Vec::new(), barrier: 0, is_binds: Vec::new(), comptime_params: Vec::new() }
 }
 
 fn with_locals<F, e: EffectRow>(cx: &mut Cx, f: F) -> () / {| e} where F: for<'a> Fn<(&'a mut Cx,), Output = (), Effects = {| e}>, F: Use<[0, 1]> {
@@ -424,7 +425,23 @@ fn expr(p: &mut Program, cx: &mut Cx, n: usize) {
             let (ok, err) = (own_value(p, 0, "Ok"), own_value(p, 0, "Err"));
             when(ok != NO) { kept(p, cx, ok) }; when(err != NO) { kept(p, cx, err) },
         Kind::Block => block(p, cx, n), Kind::UnsafeBlock => block(p, cx, n),
-        Kind::ConstBlock => with_barrier(cx) { cx => cx.at.checked = String::from("in a `const { .. }` block (worked out at compile time, from constants and functions alone): "); cx.at.body = NO; block(p, cx, n) },
+        Kind::ConstBlock =>
+            let is_ct = own_has_text(ftree(p, cx.file), n, "comptime");
+            let blk = match(kid(p, cx, n, Kind::Block)) { Some(b) => b, None => n };
+            with_barrier(cx) { cx =>
+                cx.at.checked = String::from(if(is_ct) { "in a `comptime { .. }` block (worked out at compile time, from constants and pure functions alone): " } else { "in a `const { .. }` block (worked out at compile time, from constants and functions alone): " });
+                cx.at.body = NO;
+                if(is_ct and { cx.comptime_params.len() > 0 }) {
+                    with_locals(cx) { cx =>
+                        for_n(cx.comptime_params.len()) { ci =>
+                            let lid = cx.comptime_params[ci];
+                            let nm = clone(&p.locals[lid].name);
+                            Vec::push(&mut cx.locals, Scoped { name: nm, local: lid, decl: NO })
+                        };
+                        block(p, cx, blk)
+                    }
+                } else { block(p, cx, blk) }
+            },
         Kind::ArmBlock => each_f_kid(p, cx.file, n) { p, c => when(kind_of(p, cx, c) == Kind::Arm) { arm(p, cx, c) } },
         Kind::FnExpr => fn_expr(p, cx, n),
         Kind::LabelScope => with_locals(cx) { cx => when(own_after(p, cx, n, "@")) { s => bind(p, cx, str_cat(("@", &s.text)).as_str(), s.start, s.end); () }; statements(p, cx, n) },
@@ -593,13 +610,13 @@ fn block_fn_decl(p: &mut Program, cx: &Cx, n: usize) -> usize {
     }
 }
 fn block_fn(p: &mut Program, cx: &mut Cx, n: usize, d: usize) {
-    let g = cx.generics.len();
+    let (g, saved_cp) = (cx.generics.len(), replace(&mut cx.comptime_params, Vec::new()));
     with_barrier(cx) { cx => let shown = str_cat((dname(p, d), "%?")); function(p, cx, n, d, shown.as_str(), shown.as_str()) };
-    Vec::truncate(&mut cx.generics, g)
+    cx.comptime_params = saved_cp; Vec::truncate(&mut cx.generics, g)
 }
 
 fn function(p: &mut Program, cx: &mut Cx, n: usize, d: usize, written: &str, checked: &str) {
-    let g = cx.generics.len();
+    let (g, cp0) = (cx.generics.len(), cx.comptime_params.len());
     with_locals(cx) { cx =>
         cx.at.stmt = NO; cx.at.within = String::new(); cx.at.checked = str_cat(("in `", checked, "`: ")); cx.at.body = d;
         when(Tree::fn_generics(ftree(p, cx.file), n)) { gs => generics(p, cx, gs) };
@@ -608,9 +625,16 @@ fn function(p: &mut Program, cx: &mut Cx, n: usize, d: usize, written: &str, che
         when(Tree::fn_result(ftree(p, cx.file), n)) { r => types_in(p, cx, r, false) };
         when(Tree::fn_where(ftree(p, cx.file), n)) { w => where_clause(p, cx, w) };
         cx.at.within = str_cat(("in `", written, "`: "));
-        let mut binds = Vec::new();
-        when(params_node) { ps => each_f_kid(p, cx.file, ps) { p, prm => when(kind_of(p, cx, prm) == Kind::Param) { when(Tree::param_pattern(ftree(p, cx.file), prm)) { pat => pattern(p, cx, pat, &mut binds) } } } };
+        let (mut binds, mut ct_flags) = (Vec::new(), Vec::new());
+        when(params_node) { ps => each_f_kid(p, cx.file, ps) { p, prm => when(kind_of(p, cx, prm) == Kind::Param) {
+            let is_ct = own_has_text(ftree(p, cx.file), prm, "comptime");
+            let b0 = binds.len();
+            when(Tree::param_pattern(ftree(p, cx.file), prm)) { pat => pattern(p, cx, pat, &mut binds) };
+            for_range(b0, binds.len()) { _ => Vec::push(&mut ct_flags, is_ct) }
+        } } };
+        let l0 = cx.locals.len();
         bind_all(p, cx, &binds);
+        for_n(ct_flags.len()) { ci => when(ct_flags[ci] and { l0 + ci < cx.locals.len() }) { Vec::push(&mut cx.comptime_params, cx.locals[l0 + ci].local) } };
         when(name_seg(p, cx, n)) { s =>
             let label = str_cat(("@", &s.text)); let lid = p.locals.len();
             Vec::push(&mut p.locals, Local { file: cx.file, start: s.start, end: s.end, name: clone(&label) });
@@ -618,6 +642,7 @@ fn function(p: &mut Program, cx: &mut Cx, n: usize, d: usize, written: &str, che
         };
         when(Tree::fn_body(ftree(p, cx.file), n)) { b => block(p, cx, b) }
     };
+    Vec::truncate(&mut cx.comptime_params, cp0);
     Vec::truncate(&mut cx.generics, g);
     cx.at.stmt = NO; cx.at.within = String::new(); cx.at.checked = String::new(); cx.at.body = NO
 }
