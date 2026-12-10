@@ -2184,15 +2184,32 @@ fn pass_ctpop_idiom(f: &mut SFn, wrong_eid: usize) -> Bool {
     changed
 }
 
-fn guard_implies_safe_checked(f: &SFn, def_i: &Vec<usize>, k: usize, a: usize, b: usize, guards: &Vec<(SCmp, usize, usize)>) -> Bool {
+fn guard_implies_safe_checked(f: &SFn, def_i: &Vec<usize>, ty: STy, k: usize, a: usize, b: usize, guards: &Vec<(SCmp, usize, usize)>) -> Bool {
     let kb = const_of(f, def_i, b);
     let ka = const_of(f, def_i, a);
+    let is_32_64 = ty is STy::I32 or { ty is STy::I64 };
+    let smax = if(ty is STy::I32) { 2147483647i64 } else { 9223372036854775807i64 };
+    let smin = if(ty is STy::I32) { -2147483648i64 } else { -9223372036854775807i64 - 1i64 };
     if(k == 0) {
-        let one_lt = fn(x: usize) -> Bool {
-            any_of(guards.len()) { gi => let (op, gl, gr) = guards[gi]; (op is SCmp::ULt and { gl == x }) or { op is SCmp::UGt and { gr == x } } }
+        let uadd_k_ok = fn(x: usize, c: i64) -> Bool {
+            if(c == 0i64) { true }
+            else if(c == 1i64 and { any_of(guards.len()) { gi => let (op, gl, gr) = guards[gi]; (op is SCmp::ULt and { gl == x }) or { op is SCmp::UGt and { gr == x } } } }) { true }
+            else if(c > 0i64 and { is_32_64 } and { c <= smax }) {
+                let safe_hi = if(ty is STy::I32) { 4294967295i64 - c } else { smax - c };
+                any_of(guards.len()) { gi =>
+                    let (op, gl, gr) = guards[gi];
+                    if((op is SCmp::ULt and { gl == x }) or { op is SCmp::UGt and { gr == x } }) {
+                        let bv = if(gl == x) { gr } else { gl };
+                        match(const_of(f, def_i, bv)) { Some(hi) => hi > 0i64 and { hi - 1i64 <= safe_hi }, None => false }
+                    } else if((op is SCmp::ULe and { gl == x }) or { op is SCmp::UGe and { gr == x } }) {
+                        let bv = if(gl == x) { gr } else { gl };
+                        match(const_of(f, def_i, bv)) { Some(hi) => hi >= 0i64 and { hi <= safe_hi }, None => false }
+                    } else { false }
+                }
+            } else { false }
         };
-        when(kb is Some(1i64) and { one_lt(a) }) { return(true, @guard_implies_safe_checked) };
-        when(ka is Some(1i64) and { one_lt(b) }) { return(true, @guard_implies_safe_checked) };
+        when(match(kb) { Some(c) => uadd_k_ok(a, c), None => false }) { return(true, @guard_implies_safe_checked) };
+        when(match(ka) { Some(c) => uadd_k_ok(b, c), None => false }) { return(true, @guard_implies_safe_checked) };
         let sub_bound = fn(x: usize, y: usize) -> Bool {
             any_of(guards.len()) { gi =>
                 let (op, gl, gr) = guards[gi];
@@ -2209,30 +2226,84 @@ fn guard_implies_safe_checked(f: &SFn, def_i: &Vec<usize>, k: usize, a: usize, b
         };
         sub_bound(a, b) or { sub_bound(b, a) }
     } else if(k == 1) {
-        let one_slt = fn(x: usize) -> Bool {
-            any_of(guards.len()) { gi => let (op, gl, gr) = guards[gi]; (op is SCmp::SLt and { gl == x }) or { op is SCmp::SGt and { gr == x } } }
+        let sadd_k_ok = fn(x: usize, c: i64) -> Bool {
+            if(c == 0i64) { true }
+            else if(c == 1i64 and { any_of(guards.len()) { gi => let (op, gl, gr) = guards[gi]; (op is SCmp::SLt and { gl == x }) or { op is SCmp::SGt and { gr == x } } } }) { true }
+            else if(c > 0i64 and { is_32_64 } and { c <= smax }) {
+                let lim = smax - c;
+                any_of(guards.len()) { gi =>
+                    let (op, gl, gr) = guards[gi];
+                    if((op is SCmp::SLt and { gl == x }) or { op is SCmp::SGt and { gr == x } }) {
+                        let bv = if(gl == x) { gr } else { gl };
+                        match(const_of(f, def_i, bv)) { Some(hi) => hi <= lim + 1i64, None => false }
+                    } else if((op is SCmp::SLe and { gl == x }) or { op is SCmp::SGe and { gr == x } }) {
+                        let bv = if(gl == x) { gr } else { gl };
+                        match(const_of(f, def_i, bv)) { Some(hi) => hi <= lim, None => false }
+                    } else { false }
+                }
+            } else { false }
         };
-        (kb is Some(1i64) and { one_slt(a) }) or { ka is Some(1i64) and { one_slt(b) } }
+        match(kb) { Some(c) => sadd_k_ok(a, c), None => false } or { match(ka) { Some(c) => sadd_k_ok(b, c), None => false } }
     } else if(k == 2) {
         let direct = any_of(guards.len()) { gi =>
             let (op, gl, gr) = guards[gi];
             ((op is SCmp::ULt or { op is SCmp::ULe }) and { gl == b } and { gr == a })
                 or { (op is SCmp::UGt or { op is SCmp::UGe }) and { gl == a } and { gr == b } }
         };
-        if(direct) { true } else if(kb is Some(1i64)) {
+        if(direct) { true } else { match(kb) {
+            Some(c) =>
+                if(c == 0i64) { true }
+                else if(c == 1i64 and { any_of(guards.len()) { gi =>
+                    let (op, gl, gr) = guards[gi];
+                    (op is SCmp::UGt and { gl == a }) or { op is SCmp::ULt and { gr == a } }
+                        or { op is SCmp::Ne and { (gl == a and { const_of(f, def_i, gr) is Some(0i64) }) or { gr == a and { const_of(f, def_i, gl) is Some(0i64) } } } }
+                } }) { true }
+                else if(c > 0i64) {
+                    any_of(guards.len()) { gi =>
+                        let (op, gl, gr) = guards[gi];
+                        if((op is SCmp::UGe and { gl == a }) or { op is SCmp::ULe and { gr == a } }) {
+                            let bv = if(gl == a) { gr } else { gl };
+                            match(const_of(f, def_i, bv)) { Some(lo) => lo >= c, None => false }
+                        } else if((op is SCmp::UGt and { gl == a }) or { op is SCmp::ULt and { gr == a } }) {
+                            let bv = if(gl == a) { gr } else { gl };
+                            match(const_of(f, def_i, bv)) { Some(lo) => lo >= 0i64 and { lo >= c - 1i64 }, None => false }
+                        } else { false }
+                    }
+                } else { false },
+            None => false
+        } }
+    } else if(k == 3) {
+        let nonneg_g = fn(x: usize) -> Bool {
             any_of(guards.len()) { gi =>
                 let (op, gl, gr) = guards[gi];
-                (op is SCmp::UGt and { gl == a }) or { op is SCmp::ULt and { gr == a } }
-                    or { op is SCmp::Ne and { (gl == a and { const_of(f, def_i, gr) is Some(0i64) }) or { gr == a and { const_of(f, def_i, gl) is Some(0i64) } } } }
+                if((op is SCmp::SGe and { gl == x }) or { op is SCmp::SLe and { gr == x } }) {
+                    let bv = if(gl == x) { gr } else { gl };
+                    match(const_of(f, def_i, bv)) { Some(lo) => lo >= 0i64, None => false }
+                } else if((op is SCmp::SGt and { gl == x }) or { op is SCmp::SLt and { gr == x } }) {
+                    let bv = if(gl == x) { gr } else { gl };
+                    match(const_of(f, def_i, bv)) { Some(lo) => lo >= -1i64, None => false }
+                } else { false }
             }
-        } else { false }
-    } else if(k == 3) {
-        kb is Some(1i64) and { any_of(guards.len()) { gi =>
-            let (op, gl, gr) = guards[gi];
-            (op is SCmp::SGt and { gl == a }) or { op is SCmp::SLt and { gr == a } }
-                or { op is SCmp::SGe and { gl == a } and { match(const_of(f, def_i, gr)) { Some(c) => c >= 0i64, None => false } } }
-                or { op is SCmp::SLe and { gr == a } and { match(const_of(f, def_i, gl)) { Some(c) => c >= 0i64, None => false } } }
-        } }
+        };
+        match(kb) {
+            Some(c) =>
+                if(c == 0i64) { true }
+                else if(c == 1i64 and { any_of(guards.len()) { gi => let (op, gl, gr) = guards[gi]; (op is SCmp::SGt and { gl == a }) or { op is SCmp::SLt and { gr == a } } } }) { true }
+                else if(c > 0i64 and { is_32_64 } and { c <= smax }) {
+                    let min_a = smin + c;
+                    any_of(guards.len()) { gi =>
+                        let (op, gl, gr) = guards[gi];
+                        if((op is SCmp::SGe and { gl == a }) or { op is SCmp::SLe and { gr == a } }) {
+                            let bv = if(gl == a) { gr } else { gl };
+                            match(const_of(f, def_i, bv)) { Some(lo) => lo >= min_a, None => false }
+                        } else if((op is SCmp::SGt and { gl == a }) or { op is SCmp::SLt and { gr == a } }) {
+                            let bv = if(gl == a) { gr } else { gl };
+                            match(const_of(f, def_i, bv)) { Some(lo) => lo >= min_a - 1i64, None => false }
+                        } else { false }
+                    }
+                } else { false },
+            None => is_32_64 and { nonneg_g(a) } and { nonneg_g(b) }
+        }
     } else { false }
 }
 
@@ -2242,7 +2313,7 @@ fn checked_dfs(f: &mut SFn, kids: &Vec<Vec<usize>>, preds: &Vec<Vec<usize>>, def
         when(not(inst.dead)) {
             match(inst.op) {
                 SOp::CheckedBin(ck, a, b) =>
-                    when(ck <= 3 and { guard_implies_safe_checked(f, def_i, ck, a, b, guards) }) {
+                    when(ck <= 3 and { guard_implies_safe_checked(f, def_i, inst.ty, ck, a, b, guards) }) {
                         f.insts[ii].op = SOp::Bin(if(ck <= 1) { SBin::Add } else { SBin::Sub }, a, b);
                         f.insts[ii].range_hi = if(ck == 0 or { ck == 2 }) { 1usize } else { 2usize };
                         *changed = true
