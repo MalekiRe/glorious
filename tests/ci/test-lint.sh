@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # CI test suite for `glorious-lint` (packages/tools/lint/):
 #   - Builds `glorious-lint` natively via `packages/tools/build/tool.sh`
-#   - Tests every lint rule GLINT001..GLINT008 (positive triggers + clean false-positive-free files)
-#   - Tests CLI flags: --json, --deny-warnings, --max-line, --help
+#   - Tests every lint rule GLINT001..GLINT014 (positive triggers + clean false-positive-free files)
+#   - Tests CLI flags: --json, --deny-warnings, --max-line, --allow, --help
 #   - Self-lints `packages/tools/lint/lint.glorious` with --deny-warnings
 #   - Runs `glorious-lint` over all files in `docs/site/micro/`
 set -euo pipefail
@@ -73,7 +73,7 @@ run_lint() {
     timeout 30s "$bin" "$@"
 }
 
-echo "=== [2/5] Positive triggers for GLINT001..GLINT008 ==="
+echo "=== [2/5] Positive triggers for GLINT001..GLINT014 ==="
 
 # GLINT001: if(cond) { ... } else { () }
 cat > "$tmp/pos001.glorious" <<'EOF'
@@ -178,9 +178,134 @@ assert_contains "GLINT008 suggests / E" "$out" "use modern \`/ E\` effect row sy
 assert_contains "GLINT008 combined row" "$out" "$tmp/pos008.glorious:2:43: warning[GLINT008]:"
 assert_contains "GLINT008 suggests / Console + E" "$out" "use modern \`/ Console + E\` effect row syntax instead"
 
+# GLINT009: while({ true }) { ... } -> loop { ... }
+cat > "$tmp/pos009.glorious" <<'EOF'
+fn spin() {
+    while({ true }) {
+        break(())
+    }
+}
+EOF
+out=$(run_lint "$tmp/pos009.glorious")
+assert_contains "GLINT009 trigger" "$out" "$tmp/pos009.glorious:2:5: warning[GLINT009]:"
+assert_contains "GLINT009 suggestion" "$out" "use \`loop { ... }\` instead"
+
+# GLINT010: Flag-guarded search loop (bool false & int 0)
+cat > "$tmp/pos010.glorious" <<'EOF'
+fn search_bool(xs: &[i64], target: i64) -> Bool {
+    let mut found = false;
+    let mut i = 0usize;
+    while({ not(found) and { i < xs.len() } }) {
+        when(xs[i] == target) { found = true };
+        i = i + 1
+    };
+    found
+}
+
+fn search_int(xs: &[i64], target: i64) -> i64 {
+    let mut hit = 0;
+    let mut i = 0usize;
+    while({ hit == 0 and { i < xs.len() } }) {
+        when(xs[i] == target) { hit = 1 };
+        i = i + 1
+    };
+    hit
+}
+EOF
+out=$(run_lint "$tmp/pos010.glorious")
+assert_contains "GLINT010 bool flag trigger" "$out" "$tmp/pos010.glorious:4:5: warning[GLINT010]:"
+assert_contains "GLINT010 bool suggestion" "$out" "@search_bool"
+assert_contains "GLINT010 int flag trigger" "$out" "$tmp/pos010.glorious:14:5: warning[GLINT010]:"
+assert_contains "GLINT010 int suggestion" "$out" "@search_int"
+assert_contains "GLINT010 suggests find_idx/any_of" "$out" "find_idx"
+
+# GLINT011: Verbose unwrap match with identity arm
+cat > "$tmp/pos011.glorious" <<'EOF'
+fn unwrap_res(r: Result<i64, String>) -> Result<i64, String> {
+    let x = match(r) {
+        Ok(v) => v,
+        Err(e) => return(Err(e), @unwrap_res)
+    };
+    Ok(x + 1)
+}
+
+fn unwrap_opt(opt: Option<i64>) -> i64 {
+    match(opt) {
+        Some(v) => v,
+        None => 42
+    }
+}
+EOF
+out=$(run_lint "$tmp/pos011.glorious")
+assert_contains "GLINT011 Result trigger" "$out" "$tmp/pos011.glorious:2:13: warning[GLINT011]:"
+assert_contains "GLINT011 Result suggestion" "$out" "use \`r else { ... }\` instead"
+assert_contains "GLINT011 Option trigger" "$out" "$tmp/pos011.glorious:10:5: warning[GLINT011]:"
+assert_contains "GLINT011 Option suggestion" "$out" "use \`opt else { ... }\` instead"
+
+# GLINT012: Raw os_thread_spawn / os_thread_join outside library/std/
+cat > "$tmp/pos012.glorious" <<'EOF'
+fn raw_threads(entry: u64, arg: u64) {
+    let h = os_thread_spawn(entry, arg);
+    os_thread_join(h)
+}
+EOF
+out=$(run_lint "$tmp/pos012.glorious")
+assert_contains "GLINT012 spawn trigger" "$out" "$tmp/pos012.glorious:2:13: warning[GLINT012]: raw \`os_thread_spawn\`"
+assert_contains "GLINT012 join trigger" "$out" "$tmp/pos012.glorious:3:5: warning[GLINT012]: raw \`os_thread_join\`"
+assert_contains "GLINT012 suggestion" "$out" "std::thread::spawn"
+
+mkdir -p "$tmp/library/std"
+cp "$tmp/pos012.glorious" "$tmp/library/std/thread.glorious"
+out_std=$(run_lint "$tmp/library/std/thread.glorious")
+assert_not_contains "GLINT012 allows library/std/" "$out_std" "GLINT012"
+
+# GLINT013: Redundant format(&...) in str_cat and chained String::from(...) + ... + ...
+cat > "$tmp/pos013.glorious" <<'EOF'
+fn fmt_bad(n: i64, path: &str) -> String {
+    let a = str_cat(("n=", format(&n), " sum=", format(&(2 + 2))));
+    let b = String::from(path) + ": error " + "details";
+    str_cat((a, " / ", b))
+}
+EOF
+out=$(run_lint "$tmp/pos013.glorious")
+assert_contains "GLINT013 format(&n) trigger" "$out" "$tmp/pos013.glorious:2:28: warning[GLINT013]:"
+assert_contains "GLINT013 format(&(2 + 2)) trigger" "$out" "$tmp/pos013.glorious:2:49: warning[GLINT013]:"
+assert_contains "GLINT013 chained String::from + + trigger" "$out" "$tmp/pos013.glorious:3:13: warning[GLINT013]:"
+assert_contains "GLINT013 suggestion" "$out" "str_cat((...))"
+
+# GLINT014: unsafe { ... } missing // SAFETY: comment (skips unsafe fn)
+cat > "$tmp/pos014.glorious" <<'EOF'
+unsafe fn raw_decl() -> i64 {
+    42
+}
+
+fn bad_unsafe(ptr: *const u32) -> u32 {
+    unsafe { read_unaligned_u32(ptr) }
+}
+EOF
+out=$(run_lint "$tmp/pos014.glorious")
+assert_contains "GLINT014 unsafe block trigger" "$out" "$tmp/pos014.glorious:6:5: warning[GLINT014]:"
+assert_contains "GLINT014 suggestion" "$out" "// SAFETY:"
+assert_not_contains "GLINT014 skips unsafe fn" "$out" "$tmp/pos014.glorious:1:"
+
+cat > "$tmp/clean014.glorious" <<'EOF'
+unsafe fn raw_decl() -> i64 {
+    42
+}
+
+fn ok_unsafe(ptr: *const u32) -> u32 {
+    // SAFETY: caller guarantees ptr points to 4 readable bytes.
+    let a = unsafe { read_unaligned_u32(ptr) };
+    let b = unsafe { read_unaligned_u32(ptr) }; // SAFETY: same validated pointer
+    a + b
+}
+EOF
+out_clean14=$(run_lint --deny-warnings "$tmp/clean014.glorious")
+assert_not_contains "GLINT014 accepts preceding/same-line SAFETY and unsafe fn" "$out_clean14" "GLINT014"
+
 echo "=== [3/5] Clean false-positive-free file (0 warnings) ==="
 cat > "$tmp/clean.glorious" <<'EOF'
-// Comments mentioning legacy {| E} or {A | E} or gpu_ld_global_f32 must not trigger lints!
+// Comments mentioning legacy {| E}, {A | E}, gpu_ld_global_f32, os_thread_spawn, while({ true }) are ignored.
 #[gpu_kernel]
 pub fn clean_kernel(x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
@@ -189,8 +314,11 @@ pub fn clean_kernel(x_ptr: u64, y_ptr: u64, n: u32) {
     when(i < n) { y.set(i, x.get(i)) }
 }
 
+unsafe fn allowed_unsafe_fn_decl(x: i64) -> i64 { x + 1 }
+
 fn clean_logic<E: EffectRow>(
     opt: Option<i64>,
+    res: Result<i64, i64>,
     a: Bool,
     b: Bool,
     f: fn(i64) -> i64 / Console + E
@@ -199,9 +327,12 @@ fn clean_logic<E: EffectRow>(
     let mut total = if(a) { 10 } else { 20 };
     if(a) { say("a") } else if(b) { say("b") } else { () };
     when(opt) { v => total = total + f(v) };
-    // Non-unit match on Option is valid.
-    let extra = match(opt) { Some(x) => x, None => 0 };
-    // Conditional while loop is not a simple counter loop.
+    // Idiomatic else unwrap and non-identity match are valid.
+    let extra = opt else { 0 };
+    let mapped = match(opt) { Some(x) => x + 1, None => 0 };
+    let mapped_res = match(res) { Ok(v) => v * 2, Err(e) => e };
+    // Idiomatic loop and non-flag while loop are valid.
+    loop { break(()) };
     let mut found = 0;
     let mut step = 0;
     while({ found < 3 }) {
@@ -210,11 +341,14 @@ fn clean_logic<E: EffectRow>(
     };
     // Mutated via &mut borrow, method call, or ignored with leading `_`.
     let mut items: Vec<i64> = Vec::new();
-    items.push(extra);
+    items.push(extra + mapped + mapped_res);
     let mut _unused_ok = 0;
-    // Justified unsafe wrapping an intrinsic call and a pointer deref.
+    // SAFETY: pointer is aligned and valid for the read.
     let _raw = unsafe { read_unaligned_u32(ptr) };
-    let _d = unsafe { *raw_ptr };
+    let _d = unsafe { *raw_ptr }; // SAFETY: non-null pointer owned by caller
+    // Bool formatting in str_cat and single String::from + are not flagged by GLINT013.
+    let _bmsg = str_cat(("flag=", format(&a), " eq=", format(&(step == 0))));
+    let _single = String::from("a") + "b";
     // String mentioning legacy {| E} must not trigger GLINT008.
     let _note = "legacy syntax was {| E}";
     // Idiomatic for_n loop.
@@ -233,15 +367,38 @@ else
     bad "clean file produces 0 warnings" "unexpected warnings: $out_clean"
 fi
 
-echo "=== [4/5] CLI flags (--json, --deny-warnings, default exit code, self-lint) ==="
+echo "=== [4/5] CLI flags (--json, --deny-warnings, --allow, --help, default exit code, self-lint) ==="
+help_out=$(run_lint --help)
+assert_contains "--help mentions --allow" "$help_out" "--allow CODE"
+
 set +e
 run_lint "$tmp/pos001.glorious" >/dev/null
 rc_default=$?
 run_lint --deny-warnings "$tmp/pos001.glorious" >/dev/null
 rc_deny=$?
+run_lint --allow GLINT014 --deny-warnings "$tmp/pos014.glorious" >/dev/null
+rc_allow_sep=$?
+run_lint --allow=GLINT014 --deny-warnings "$tmp/pos014.glorious" >/dev/null
+rc_allow_eq=$?
+run_lint --allow GLINT009 --allow GLINT014 --deny-warnings "$tmp/pos009.glorious" "$tmp/pos014.glorious" >/dev/null
+rc_allow_rep=$?
+run_lint --allow GLINT009,GLINT014 --deny-warnings "$tmp/pos009.glorious" "$tmp/pos014.glorious" >/dev/null
+rc_allow_csv=$?
+partial_out=$(run_lint --allow GLINT009 --deny-warnings "$tmp/pos009.glorious" "$tmp/pos014.glorious")
+rc_allow_partial=$?
+run_lint --allow >/dev/null 2>&1
+rc_allow_missing=$?
 set -e
 assert_exit "warnings exit 0 by default" "$rc_default" 0
 assert_exit "warnings exit 1 with --deny-warnings" "$rc_deny" 1
+assert_exit "--allow GLINT014 suppresses GLINT014" "$rc_allow_sep" 0
+assert_exit "--allow=GLINT014 suppresses GLINT014" "$rc_allow_eq" 0
+assert_exit "repeatable --allow suppresses multiple rules" "$rc_allow_rep" 0
+assert_exit "comma-separated --allow suppresses multiple rules" "$rc_allow_csv" 0
+assert_exit "selective --allow still denies unallowed warnings" "$rc_allow_partial" 1
+assert_not_contains "selective --allow hides GLINT009" "$partial_out" "GLINT009"
+assert_contains "selective --allow keeps GLINT014" "$partial_out" "GLINT014"
+assert_exit "--allow without value exits 2" "$rc_allow_missing" 2
 
 json_out=$(run_lint --json "$tmp/pos001.glorious" "$tmp/pos006.glorious")
 assert_contains "--json includes GLINT001" "$json_out" '"code":"GLINT001"'
@@ -272,20 +429,25 @@ assert_not_contains "docs/site/micro zero GLINT004" "$micro_out" "GLINT004"
 assert_not_contains "docs/site/micro zero GLINT005" "$micro_out" "GLINT005"
 assert_not_contains "docs/site/micro zero GLINT006" "$micro_out" "GLINT006"
 assert_not_contains "docs/site/micro zero GLINT008" "$micro_out" "GLINT008"
+assert_not_contains "docs/site/micro zero GLINT009" "$micro_out" "GLINT009"
+assert_not_contains "docs/site/micro zero GLINT010" "$micro_out" "GLINT010"
+assert_not_contains "docs/site/micro zero GLINT011" "$micro_out" "GLINT011"
+assert_not_contains "docs/site/micro zero GLINT012" "$micro_out" "GLINT012"
+assert_not_contains "docs/site/micro zero GLINT013" "$micro_out" "GLINT013"
 assert_contains "docs/site/micro detects >120 line in 20_pure_crypto_sha256" "$micro_out" "20_pure_crypto_sha256.glorious:10:121: warning[GLINT007]:"
 
 set +e
-micro_wide=$(run_lint --max-line 240 --deny-warnings "$root/docs/site/micro")
+micro_wide=$(run_lint --max-line 240 --allow GLINT014 --deny-warnings "$root/docs/site/micro")
 rc_micro_wide=$?
 set -e
-assert_exit "docs/site/micro passes --max-line 240 --deny-warnings" "$rc_micro_wide" 0
+assert_exit "docs/site/micro passes --max-line 240 --allow GLINT014 --deny-warnings" "$rc_micro_wide" 0
 
-micro_json=$(run_lint --json "$root/docs/site/micro")
+micro_json=$(run_lint --allow GLINT014 --json "$root/docs/site/micro")
 if command -v python3 >/dev/null 2>&1; then
     if printf '%s\n' "$micro_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d,list) and len(d)>0 and all(x["code"]=="GLINT007" for x in d)'; then
-        ok "docs/site/micro --json output valid and only GLINT007"
+        ok "docs/site/micro --allow GLINT014 --json output valid and only GLINT007"
     else
-        bad "docs/site/micro --json output valid and only GLINT007" "unexpected json output"
+        bad "docs/site/micro --allow GLINT014 --json output valid and only GLINT007" "unexpected json output"
     fi
 fi
 
