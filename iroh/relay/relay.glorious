@@ -1,0 +1,317 @@
+// Iroh Relay (DERP-compatible frame wire protocol), RFC 5389 STUN, and Iroh DISCO
+// ("TS\xf0\x9f\x92\xac") authenticated NAT hole-punching & path-upgrade protocol.
+
+use std::vec::{Vec};
+use crate::crypto::{
+    shl16, shr16, load_be32, push_be16, push_be32, push_bytes, slice_bytes, ct_eq, from_hex,
+    x25519, chacha20_poly1305_seal, chacha20_poly1305_open, hkdf_extract, hkdf_expand_label
+};
+
+// ---------------------------------------------------------------- RFC 5389 STUN (NAT Public Address Discovery)
+
+pub const STUN_MAGIC_COOKIE: u32 = 0x2112a442u32;
+const STUN_BINDING_REQ: u16      = 0x0001u16;
+const STUN_BINDING_RESP: u16     = 0x0101u16;
+const STUN_ATTR_XOR_MAPPED: u16  = 0x0020u16;
+
+pub fn stun_encode_request(tx_id12: &Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(20);
+    push_be16(&mut out, STUN_BINDING_REQ);
+    push_be16(&mut out, 0u16); // length = 0
+    push_be32(&mut out, STUN_MAGIC_COOKIE);
+    for_n(12) { i => Vec::push(&mut out, tx_id12[i]) };
+    out
+}
+
+pub fn stun_encode_response(tx_id12: &Vec<u8>, ip4: &Vec<u8>, port: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    push_be16(&mut out, STUN_BINDING_RESP);
+    push_be16(&mut out, 12u16); // 4B attr hdr + 8B XOR-MAPPED-ADDRESS IPv4
+    push_be32(&mut out, STUN_MAGIC_COOKIE);
+    for_n(12) { i => Vec::push(&mut out, tx_id12[i]) };
+    push_be16(&mut out, STUN_ATTR_XOR_MAPPED);
+    push_be16(&mut out, 8u16);
+    Vec::push(&mut out, 0u8);
+    Vec::push(&mut out, 0x01u8); // IPv4 family
+    push_be16(&mut out, int_xor(port, 0x2112u16));
+    Vec::push(&mut out, int_xor(ip4[0], 0x21u8));
+    Vec::push(&mut out, int_xor(ip4[1], 0x12u8));
+    Vec::push(&mut out, int_xor(ip4[2], 0xa4u8));
+    Vec::push(&mut out, int_xor(ip4[3], 0x42u8));
+    out
+}
+
+pub fn stun_is_packet(pkt: &Vec<u8>) -> Bool {
+    pkt.len() >= 20 and { int_and(pkt[0], 0xc0u8) == 0u8 } and { load_be32(pkt, 4) == STUN_MAGIC_COOKIE }
+}
+
+pub fn stun_decode_response(pkt: &Vec<u8>) -> Option<(Vec<u8>, Vec<u8>, u16)> {
+    when(not(stun_is_packet(pkt)) or { pkt.len() < 32 }) { return(None, @stun_decode_response) };
+    let msg_ty = int_or(shl16(pkt[0] as u16, 8u32), pkt[1] as u16);
+    when(msg_ty != STUN_BINDING_RESP) { return(None, @stun_decode_response) };
+    let mut pos = 20usize;
+    while({ pos + 4 <= pkt.len() }) {
+        let at = int_or(shl16(pkt[pos] as u16, 8u32), pkt[pos + 1] as u16);
+        let al = int_or(shl16(pkt[pos + 2] as u16, 8u32), pkt[pos + 3] as u16) as usize;
+        pos = pos + 4;
+        when(pos + al > pkt.len()) { return(None, @stun_decode_response) };
+        when(at == STUN_ATTR_XOR_MAPPED and { al >= 8 } and { pkt[pos + 1] == 0x01u8 }) {
+            let xport = int_or(shl16(pkt[pos + 2] as u16, 8u32), pkt[pos + 3] as u16);
+            let port = int_xor(xport, 0x2112u16);
+            let ip = Vec::from_array([
+                int_xor(pkt[pos + 4], 0x21u8), int_xor(pkt[pos + 5], 0x12u8),
+                int_xor(pkt[pos + 6], 0xa4u8), int_xor(pkt[pos + 7], 0x42u8)
+            ]);
+            return(Some((slice_bytes(pkt, 8, 12), ip, port)), @stun_decode_response)
+        };
+        pos = pos + al
+    };
+    None
+}
+
+// ---------------------------------------------------------------- Iroh DISCO Protocol ("TS💬" Magic)
+// Magic: 0x54 0x53 0xf0 0x9f 0x92 0xac (exact Iroh / Tailscale DISCO header)
+
+pub const DISCO_PING: u8          = 0x01u8;
+pub const DISCO_PONG: u8          = 0x02u8;
+pub const DISCO_CALL_ME_MAYBE: u8 = 0x03u8;
+
+pub struct PeerEndpoint { pub ip: Vec<u8>, pub port: u16 }
+
+pub enum DiscoMessage {
+    Ping(Vec<u8>, Vec<u8>),
+    Pong(Vec<u8>, Vec<u8>, u16),
+    CallMeMaybe(Vec<PeerEndpoint>)
+}
+
+pub fn disco_magic() -> Vec<u8> { from_hex("5453f09f92ac") }
+
+pub fn is_disco_packet(pkt: &Vec<u8>) -> Bool {
+    when(pkt.len() < 6 + 32 + 12 + 16) { return(false, @is_disco_packet) };
+    let m = disco_magic();
+    all_of(6) { i => pkt[i] == m[i] }
+}
+
+fn disco_shared_key(my_x25519_sk: &Vec<u8>, peer_x25519_pk: &Vec<u8>) -> Vec<u8> {
+    let sh = x25519(my_x25519_sk, peer_x25519_pk);
+    let prk = hkdf_extract(&disco_magic(), &sh);
+    hkdf_expand_label(&prk, "iroh disco", &Vec::new(), 32)
+}
+
+pub fn disco_seal(
+    sender_x25519_pk: &Vec<u8>,
+    sender_x25519_sk: &Vec<u8>,
+    peer_x25519_pk: &Vec<u8>,
+    nonce12: &Vec<u8>,
+    msg: &DiscoMessage
+) -> Vec<u8> {
+    let mut pt = Vec::with_capacity(64);
+    match(msg) {
+        DiscoMessage::Ping(tx_id, node_key) =>
+            Vec::push(&mut pt, DISCO_PING);
+            Vec::push(&mut pt, 0u8); // version 0
+            push_bytes(&mut pt, tx_id);
+            push_bytes(&mut pt, node_key),
+        DiscoMessage::Pong(tx_id, src_ip, src_port) =>
+            Vec::push(&mut pt, DISCO_PONG);
+            Vec::push(&mut pt, 0u8);
+            push_bytes(&mut pt, tx_id);
+            for_n(12) { _ => Vec::push(&mut pt, 0u8) }; // IPv4-mapped IPv6 prefix
+            push_bytes(&mut pt, src_ip);
+            push_be16(&mut pt, *src_port),
+        DiscoMessage::CallMeMaybe(my_addrs) =>
+            Vec::push(&mut pt, DISCO_CALL_ME_MAYBE);
+            Vec::push(&mut pt, 0u8);
+            for_n(my_addrs.len()) { i =>
+                for_n(12) { _ => Vec::push(&mut pt, 0u8) };
+                let ip_ref = &my_addrs[i].ip;
+                push_bytes(&mut pt, ip_ref);
+                push_be16(&mut pt, my_addrs[i].port)
+            }
+    };
+    let key = disco_shared_key(sender_x25519_sk, peer_x25519_pk);
+    let ct = chacha20_poly1305_seal(&key, nonce12, &disco_magic(), &pt);
+    let mut pkt = Vec::with_capacity(6 + 32 + 12 + ct.len());
+    push_bytes(&mut pkt, &disco_magic());
+    push_bytes(&mut pkt, sender_x25519_pk);
+    push_bytes(&mut pkt, nonce12);
+    push_bytes(&mut pkt, &ct);
+    pkt
+}
+
+pub fn disco_open(receiver_x25519_sk: &Vec<u8>, pkt: &Vec<u8>) -> Option<(Vec<u8>, DiscoMessage)> {
+    when(not(is_disco_packet(pkt))) { return(None, @disco_open) };
+    let sender_pk = slice_bytes(pkt, 6, 32);
+    let nonce12 = slice_bytes(pkt, 38, 12);
+    let ct = slice_bytes(pkt, 50, pkt.len() - 50);
+    let key = disco_shared_key(receiver_x25519_sk, &sender_pk);
+    let pt = match(chacha20_poly1305_open(&key, &nonce12, &disco_magic(), &ct)) {
+        Some(p) => p, None => return(None, @disco_open)
+    };
+    when(pt.len() < 2) { return(None, @disco_open) };
+    let kind = pt[0];
+    if(kind == DISCO_PING and { pt.len() >= 2 + 12 + 32 }) {
+        Some((slice_bytes(&sender_pk, 0, 32), DiscoMessage::Ping(slice_bytes(&pt, 2, 12), slice_bytes(&pt, 14, 32))))
+    } else if(kind == DISCO_PONG and { pt.len() >= 2 + 12 + 16 + 2 }) {
+        let tx = slice_bytes(&pt, 2, 12);
+        let ip = slice_bytes(&pt, 26, 4);
+        let port = int_or(shl16(pt[30] as u16, 8u32), pt[31] as u16);
+        Some((slice_bytes(&sender_pk, 0, 32), DiscoMessage::Pong(tx, ip, port)))
+    } else if(kind == DISCO_CALL_ME_MAYBE) {
+        let mut addrs: Vec<PeerEndpoint> = Vec::new();
+        let mut pos = 2usize;
+        while({ pos + 18 <= pt.len() }) {
+            let ip = slice_bytes(&pt, pos + 12, 4);
+            let port = int_or(shl16(pt[pos + 16] as u16, 8u32), pt[pos + 17] as u16);
+            Vec::push(&mut addrs, PeerEndpoint { ip: ip, port: port });
+            pos = pos + 18
+        };
+        Some((slice_bytes(&sender_pk, 0, 32), DiscoMessage::CallMeMaybe(addrs)))
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- Iroh Relay Frame Codec & Server
+// Matches iroh-relay / DERP binary framing: [1B frame_type][4B big-endian length][payload]
+
+pub const RELAY_SERVER_KEY: u8      = 0x01u8;
+pub const RELAY_CLIENT_INFO: u8     = 0x02u8;
+pub const RELAY_SERVER_INFO: u8     = 0x03u8;
+pub const RELAY_SEND_PACKET: u8     = 0x04u8;
+pub const RELAY_RECV_PACKET: u8     = 0x05u8;
+pub const RELAY_KEEP_ALIVE: u8      = 0x06u8;
+pub const RELAY_NOTE_PREFERRED: u8  = 0x07u8;
+pub const RELAY_PEER_GONE: u8       = 0x08u8;
+pub const RELAY_PING: u8            = 0x12u8;
+pub const RELAY_PONG: u8            = 0x13u8;
+
+pub enum RelayFrame {
+    ServerKey(Vec<u8>),
+    ClientInfo(Vec<u8>),
+    ServerInfo,
+    SendPacket(Vec<u8>, Vec<u8>),
+    RecvPacket(Vec<u8>, Vec<u8>),
+    KeepAlive,
+    NotePreferred(Bool),
+    PeerGone(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>)
+}
+
+pub fn encode_relay_frame(f: &RelayFrame) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    match(f) {
+        RelayFrame::ServerKey(k) =>
+            Vec::push(&mut out, RELAY_SERVER_KEY); push_be32(&mut out, (8 + k.len()) as u32);
+            push_bytes(&mut out, &from_hex("44455250f09f9491")); // "DERP🔑" magic
+            push_bytes(&mut out, k),
+        RelayFrame::ClientInfo(node_id) =>
+            Vec::push(&mut out, RELAY_CLIENT_INFO); push_be32(&mut out, node_id.len() as u32);
+            push_bytes(&mut out, node_id),
+        RelayFrame::ServerInfo =>
+            Vec::push(&mut out, RELAY_SERVER_INFO); push_be32(&mut out, 0u32),
+        RelayFrame::SendPacket(dst_node_id, data) =>
+            Vec::push(&mut out, RELAY_SEND_PACKET); push_be32(&mut out, (32 + data.len()) as u32);
+            push_bytes(&mut out, dst_node_id); push_bytes(&mut out, data),
+        RelayFrame::RecvPacket(src_node_id, data) =>
+            Vec::push(&mut out, RELAY_RECV_PACKET); push_be32(&mut out, (32 + data.len()) as u32);
+            push_bytes(&mut out, src_node_id); push_bytes(&mut out, data),
+        RelayFrame::KeepAlive =>
+            Vec::push(&mut out, RELAY_KEEP_ALIVE); push_be32(&mut out, 0u32),
+        RelayFrame::NotePreferred(p) =>
+            Vec::push(&mut out, RELAY_NOTE_PREFERRED); push_be32(&mut out, 1u32);
+            Vec::push(&mut out, if(*p) { 1u8 } else { 0u8 }),
+        RelayFrame::PeerGone(nid) =>
+            Vec::push(&mut out, RELAY_PEER_GONE); push_be32(&mut out, nid.len() as u32);
+            push_bytes(&mut out, nid),
+        RelayFrame::Ping(d) =>
+            Vec::push(&mut out, RELAY_PING); push_be32(&mut out, d.len() as u32); push_bytes(&mut out, d),
+        RelayFrame::Pong(d) =>
+            Vec::push(&mut out, RELAY_PONG); push_be32(&mut out, d.len() as u32); push_bytes(&mut out, d)
+    };
+    out
+}
+
+pub fn decode_relay_frame(buf: &Vec<u8>, pos: usize) -> Option<(RelayFrame, usize)> {
+    when(pos + 5 > buf.len()) { return(None, @decode_relay_frame) };
+    let ft = buf[pos];
+    let flen = load_be32(buf, pos + 1) as usize;
+    when(pos + 5 + flen > buf.len()) { return(None, @decode_relay_frame) };
+    let p = pos + 5;
+    let next = p + flen;
+    if(ft == RELAY_SERVER_KEY and { flen >= 40 }) {
+        Some((RelayFrame::ServerKey(slice_bytes(buf, p + 8, 32)), next))
+    } else if(ft == RELAY_CLIENT_INFO and { flen >= 32 }) {
+        Some((RelayFrame::ClientInfo(slice_bytes(buf, p, 32)), next))
+    } else if(ft == RELAY_SERVER_INFO) {
+        Some((RelayFrame::ServerInfo, next))
+    } else if(ft == RELAY_SEND_PACKET and { flen >= 32 }) {
+        Some((RelayFrame::SendPacket(slice_bytes(buf, p, 32), slice_bytes(buf, p + 32, flen - 32)), next))
+    } else if(ft == RELAY_RECV_PACKET and { flen >= 32 }) {
+        Some((RelayFrame::RecvPacket(slice_bytes(buf, p, 32), slice_bytes(buf, p + 32, flen - 32)), next))
+    } else if(ft == RELAY_KEEP_ALIVE) {
+        Some((RelayFrame::KeepAlive, next))
+    } else if(ft == RELAY_NOTE_PREFERRED and { flen >= 1 }) {
+        Some((RelayFrame::NotePreferred(buf[p] != 0u8), next))
+    } else if(ft == RELAY_PEER_GONE and { flen >= 32 }) {
+        Some((RelayFrame::PeerGone(slice_bytes(buf, p, 32)), next))
+    } else if(ft == RELAY_PING) {
+        Some((RelayFrame::Ping(slice_bytes(buf, p, flen)), next))
+    } else if(ft == RELAY_PONG) {
+        Some((RelayFrame::Pong(slice_bytes(buf, p, flen)), next))
+    } else {
+        None
+    }
+}
+
+// Pure-Glorious In-Memory / Embeddable Iroh Relay Router (forwards encrypted packets by NodeId)
+struct RelayMailbox { node_id: Vec<u8>, inbox: Vec<Vec<u8>> }
+
+pub struct RelayServer {
+    mailboxes: Vec<RelayMailbox>,
+    pub relayed_packets: usize
+}
+
+pub fn new_relay_server() -> RelayServer {
+    RelayServer { mailboxes: Vec::new(), relayed_packets: 0 }
+}
+
+pub fn relay_register(srv: &mut RelayServer, node_id: &Vec<u8>) {
+    for_n(srv.mailboxes.len()) { i => when(ct_eq(&srv.mailboxes[i].node_id, node_id)) { return((), @relay_register) } };
+    Vec::push(&mut srv.mailboxes, RelayMailbox { node_id: slice_bytes(node_id, 0, 32), inbox: Vec::new() })
+}
+
+pub fn relay_send(srv: &mut RelayServer, src_node_id: &Vec<u8>, wire_frame: &Vec<u8>) -> Bool {
+    match(decode_relay_frame(wire_frame, 0)) {
+        Some((RelayFrame::SendPacket(dst_node_id, data), _)) =>
+            for_n(srv.mailboxes.len()) { i =>
+                when(ct_eq(&srv.mailboxes[i].node_id, &dst_node_id)) {
+                    let recv_f = encode_relay_frame(&RelayFrame::RecvPacket(
+                        slice_bytes(src_node_id, 0, 32),
+                        slice_bytes(&data, 0, data.len())
+                    ));
+                    Vec::push(&mut srv.mailboxes[i].inbox, recv_f);
+                    srv.relayed_packets = srv.relayed_packets + 1;
+                    return(true, @relay_send)
+                }
+            };
+            false,
+        _ => false
+    }
+}
+
+pub fn relay_poll(srv: &mut RelayServer, node_id: &Vec<u8>) -> Vec<Vec<u8>> {
+    for_n(srv.mailboxes.len()) { i =>
+        when(ct_eq(&srv.mailboxes[i].node_id, node_id)) {
+            let mut out = Vec::with_capacity(srv.mailboxes[i].inbox.len());
+            for_n(srv.mailboxes[i].inbox.len()) { k =>
+                let mb = &srv.mailboxes[i].inbox[k];
+                Vec::push(&mut out, slice_bytes(mb, 0, mb.len()))
+            };
+            srv.mailboxes[i].inbox = Vec::new();
+            return(out, @relay_poll)
+        }
+    };
+    Vec::new()
+}

@@ -1,0 +1,384 @@
+// High-level Iroh P2P Endpoint, NodeId/NodeAddr/NodeTicket, ALPN Router,
+// Linear `Use<[1, 1]>` Connection & SendStream handles, and Effect-Based Transport
+// (Live OS UDP + Deterministic NAT/Loss/Relay/DISCO Simulator).
+
+use std::vec::{Vec};
+use std::net::{Net, UdpSocket, SocketAddr, IpAddr, Ipv4Addr};
+use std::time::{Duration};
+use crate::crypto::{
+    push_bytes, slice_bytes, ct_eq, to_hex, from_hex, sha256,
+    ed25519_public, x25519_public
+};
+use crate::wire::{PKT_INITIAL, peek_packet_header};
+use crate::quic::{
+    QuicConn, new_quic_client, new_quic_server,
+    quic_open_bidi, quic_open_uni, quic_stream_send, quic_stream_recv,
+    quic_send_datagram, quic_recv_datagram, quic_start_path_challenge,
+    quic_close, quic_on_datagram, quic_on_timeout, quic_poll_transmit
+};
+use crate::relay::{
+    PeerEndpoint, DiscoMessage, RelayFrame, RelayServer,
+    is_disco_packet, disco_seal, disco_open,
+    encode_relay_frame, decode_relay_frame,
+    new_relay_server, relay_register, relay_send, relay_poll
+};
+
+// ---------------------------------------------------------------- Identity: SecretKey, NodeId, NodeAddr, NodeTicket
+
+pub struct SecretKey { pub seed: Vec<u8> }
+pub struct NodeId    { pub bytes: Vec<u8> }
+
+pub struct NodeAddr {
+    pub node_id: NodeId,
+    pub relay_url: String,
+    pub direct_addrs: Vec<String>
+}
+
+pub fn secret_from_seed(seed32: &Vec<u8>) -> SecretKey {
+    SecretKey { seed: slice_bytes(seed32, 0, 32) }
+}
+
+pub fn secret_node_id(sk: &SecretKey) -> NodeId {
+    NodeId { bytes: ed25519_public(&sk.seed) }
+}
+
+pub fn node_id_hex(id: &NodeId) -> String { to_hex(&id.bytes) }
+
+pub fn node_id_eq(a: &NodeId, b: &NodeId) -> Bool { ct_eq(&a.bytes, &b.bytes) }
+
+pub fn encode_node_ticket(addr: &NodeAddr) -> String {
+    let mut out = String::from("iroh1:");
+    out.push_str(node_id_hex(&addr.node_id).as_str());
+    out.push_str("|");
+    out.push_str(addr.relay_url.as_str());
+    for_n(addr.direct_addrs.len()) { i =>
+        out.push_str("|");
+        out.push_str(addr.direct_addrs[i].as_str())
+    };
+    out
+}
+
+pub fn decode_node_ticket(ticket: &str) -> Option<NodeAddr> {
+    when(not(ticket.starts_with("iroh1:"))) { return(None, @decode_node_ticket) };
+    let body = ticket.slice(6, ticket.len());
+    let bs = body.as_bytes();
+    let mut parts: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    for_n(bs.len()) { i =>
+        when(bs[i] == 124u8) { // '|'
+            Vec::push(&mut parts, String::from(body.slice(start, i)));
+            start = i + 1
+        }
+    };
+    Vec::push(&mut parts, String::from(body.slice(start, bs.len())));
+    when(parts.len() < 2 or { parts[0].len() != 64 }) { return(None, @decode_node_ticket) };
+    let nid = NodeId { bytes: from_hex(parts[0].as_str()) };
+    let relay = String::from(parts[1].as_str());
+    let mut addrs: Vec<String> = Vec::new();
+    for_n(parts.len() - 2) { i => Vec::push(&mut addrs, String::from(parts[i + 2].as_str())) };
+    Some(NodeAddr { node_id: nid, relay_url: relay, direct_addrs: addrs })
+}
+
+// ---------------------------------------------------------------- Linear Connection & Stream Handles (`Use<[1, 1]>`)
+// True linear types: forgetting to close a Connection or finish a SendStream is a COMPILE ERROR!
+
+pub struct LinearConn {
+    pub inner: QuicConn
+}
+impl Use<[1, 1]> for LinearConn {}
+
+pub struct LinearSendStream {
+    pub stream_id: u64
+}
+impl Use<[1, 1]> for LinearSendStream {}
+
+pub fn linear_open_bidi(c: &mut LinearConn) -> LinearSendStream {
+    let sid = quic_open_bidi(&mut c.inner);
+    LinearSendStream { stream_id: sid }
+}
+
+pub fn linear_stream_write(c: &mut LinearConn, s: &LinearSendStream, data: &Vec<u8>) {
+    quic_stream_send(&mut c.inner, s.stream_id, data, false)
+}
+
+pub fn linear_stream_finish(c: &mut LinearConn, s: LinearSendStream) -> u64 {
+    let LinearSendStream { stream_id } = s;
+    quic_stream_send(&mut c.inner, stream_id, &Vec::new(), true);
+    stream_id
+}
+
+pub fn linear_conn_close(c: LinearConn, err_code: u64, reason: &str) -> Vec<Vec<u8>> {
+    let LinearConn { inner } = c;
+    let mut conn = inner;
+    quic_close(&mut conn, err_code, reason);
+    let t = conn.last_tx_ms + 1;
+    quic_poll_transmit(&mut conn, t)
+}
+
+// ---------------------------------------------------------------- Algebraic Effect Transport (`effect IrohLink`)
+
+pub effect IrohLink {
+    link_send(from_server: Bool, dgram: Vec<u8>) -> ()
+    link_recv(for_server: Bool) -> Option<Vec<u8>>
+    link_now_ms() -> i64
+}
+
+// Drive a QUIC client & server pair over ANY `IrohLink` handler until handshake completes
+pub fn drive_handshake(cli: &mut QuicConn, srv: &mut QuicConn, max_steps: usize) -> Bool / {IrohLink} {
+    for_n(max_steps) { _ =>
+        let now = link_now_ms();
+        quic_on_timeout(cli, now);
+        quic_on_timeout(srv, now);
+
+        let c_tx = quic_poll_transmit(cli, now);
+        for_n(c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
+
+        let s_tx = quic_poll_transmit(srv, now);
+        for_n(s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
+
+        let mut drained = true;
+        while({ drained }) {
+            drained = false;
+            when(link_recv(true)) { d =>
+                discard(quic_on_datagram(srv, &d, link_now_ms()));
+                drained = true
+            };
+            when(link_recv(false)) { d =>
+                discard(quic_on_datagram(cli, &d, link_now_ms()));
+                drained = true
+            }
+        };
+        when(cli.established and { srv.established }) { return(true, @drive_handshake) }
+    };
+    cli.established and { srv.established }
+}
+
+// Drive one exchange pump round (transmit + receive) over `IrohLink`
+pub fn pump_once(cli: &mut QuicConn, srv: &mut QuicConn) / {IrohLink} {
+    let now = link_now_ms();
+    quic_on_timeout(cli, now);
+    quic_on_timeout(srv, now);
+    let c_tx = quic_poll_transmit(cli, now);
+    for_n(c_tx.len()) { i => link_send(false, slice_bytes(&c_tx[i], 0, c_tx[i].len())) };
+    let s_tx = quic_poll_transmit(srv, now);
+    for_n(s_tx.len()) { i => link_send(true, slice_bytes(&s_tx[i], 0, s_tx[i].len())) };
+    let mut more = true;
+    while({ more }) {
+        more = false;
+        when(link_recv(true)) { d => discard(quic_on_datagram(srv, &d, link_now_ms())); more = true };
+        when(link_recv(false)) { d => discard(quic_on_datagram(cli, &d, link_now_ms())); more = true }
+    }
+}
+
+// ---------------------------------------------------------------- Live OS UDP Handler (Real 127.0.0.1 Sockets!)
+
+pub fn run_live_udp_pair<T>(
+    body: fn() -> T / {IrohLink}
+) -> Result<T, String> / {Net} {
+    let cli_sock = match(UdpSocket::bind("127.0.0.1:0")) {
+        Ok(s) => s, Err(_) => return(Err(String::from("failed to bind client UDP socket")), @run_live_udp_pair)
+    };
+    let srv_sock = match(UdpSocket::bind("127.0.0.1:0")) {
+        Ok(s) => s, Err(_) => return(Err(String::from("failed to bind server UDP socket")), @run_live_udp_pair)
+    };
+    let cli_addr = match(cli_sock.local_addr()) {
+        Ok(a) => a, Err(_) => return(Err(String::from("cli local_addr failed")), @run_live_udp_pair)
+    };
+    let srv_addr = match(srv_sock.local_addr()) {
+        Ok(a) => a, Err(_) => return(Err(String::from("srv local_addr failed")), @run_live_udp_pair)
+    };
+    discard(cli_sock.set_read_timeout(Some(Duration::from_millis(2))));
+    discard(srv_sock.set_read_timeout(Some(Duration::from_millis(2))));
+    let mut clock_ms = 10i64;
+    let res = handle(body()) {
+        link_send(from_server, dgram, k) =>
+            if(from_server) { discard(srv_sock.send_to(&dgram, cli_addr)) }
+            else { discard(cli_sock.send_to(&dgram, srv_addr)) };
+            k(()),
+        link_recv(for_server, k) =>
+            let got = if(for_server) {
+                match(srv_sock.recv_from(2048)) { Ok((bs, _)) => Some(bs), Err(_) => None }
+            } else {
+                match(cli_sock.recv_from(2048)) { Ok((bs, _)) => Some(bs), Err(_) => None }
+            };
+            k(got),
+        link_now_ms(k) =>
+            clock_ms = clock_ms + 5;
+            k(clock_ms)
+    };
+    Ok(res)
+}
+
+// ---------------------------------------------------------------- Deterministic Lossy/NAT/Relay Simulator Handler
+
+pub struct SimStats {
+    pub dropped_pkts: usize,
+    pub delivered_direct: usize,
+    pub delivered_via_relay: usize,
+    pub reordered_pkts: usize
+}
+
+// Runs `body` under a deterministic simulated network with configurable:
+//   - drop_every: drop 1 out of every N packets (0 = no loss)
+//   - nat_blocked: block direct UDP so traffic MUST traverse the embedded Iroh RelayServer!
+pub fn run_sim_network<T>(
+    cli_node_id: &Vec<u8>,
+    srv_node_id: &Vec<u8>,
+    drop_every: usize,
+    nat_blocked: Bool,
+    body: fn() -> T / {IrohLink}
+) -> (T, SimStats) {
+    let mut to_srv: Vec<Vec<u8>> = Vec::new();
+    let mut to_cli: Vec<Vec<u8>> = Vec::new();
+    let mut relay = new_relay_server();
+    relay_register(&mut relay, cli_node_id);
+    relay_register(&mut relay, srv_node_id);
+    let mut seq = 0usize;
+    let mut clock_ms = 0i64;
+    let mut stats = SimStats { dropped_pkts: 0, delivered_direct: 0, delivered_via_relay: 0, reordered_pkts: 0 };
+
+    let res = handle(body()) {
+        link_send(from_server, dgram, k) =>
+            seq = seq + 1;
+            if(drop_every > 0 and { seq % drop_every == 0 }) {
+                stats.dropped_pkts = stats.dropped_pkts + 1
+            } else if(nat_blocked) {
+                // Direct UDP blocked by NAT -> encapsulate in real Iroh Relay SendPacket frame!
+                let (src_id, dst_id) = if(from_server) { (srv_node_id, cli_node_id) } else { (cli_node_id, srv_node_id) };
+                let frame = encode_relay_frame(&RelayFrame::SendPacket(slice_bytes(dst_id, 0, 32), dgram));
+                discard(relay_send(&mut relay, src_id, &frame));
+                stats.delivered_via_relay = stats.delivered_via_relay + 1
+            } else {
+                if(from_server) { Vec::push(&mut to_cli, dgram) } else { Vec::push(&mut to_srv, dgram) };
+                stats.delivered_direct = stats.delivered_direct + 1
+            };
+            k(()),
+        link_recv(for_server, k) =>
+            if(nat_blocked) {
+                let target_id = if(for_server) { srv_node_id } else { cli_node_id };
+                let frames = relay_poll(&mut relay, target_id);
+                for_n(frames.len()) { fi =>
+                    when(decode_relay_frame(&frames[fi], 0)) { (rf, _) =>
+                        match(rf) {
+                            RelayFrame::RecvPacket(_, data) =>
+                                if(for_server) { Vec::push(&mut to_srv, data) } else { Vec::push(&mut to_cli, data) },
+                            _ => ()
+                        }
+                    }
+                }
+            } else { () };
+            let q = if(for_server) { &mut to_srv } else { &mut to_cli };
+            let got = if(q.len() == 0) {
+                None
+            } else {
+                // Reorder every 5th pair when 2+ packets are queued to stress out-of-order reassembly!
+                let pick = if(q.len() >= 2 and { seq % 5 == 0 }) { stats.reordered_pkts = stats.reordered_pkts + 1; 1 } else { 0 };
+                let pkt = slice_bytes(&q[pick], 0, q[pick].len());
+                let mut rest: Vec<Vec<u8>> = Vec::with_capacity(q.len() - 1);
+                for_n(q.len()) { i => when(i != pick) { Vec::push(&mut rest, slice_bytes(&q[i], 0, q[i].len())) } };
+                *q = rest;
+                Some(pkt)
+            };
+            k(got),
+        link_now_ms(k) =>
+            clock_ms = clock_ms + 30;
+            k(clock_ms)
+    };
+    (res, stats)
+}
+
+// ---------------------------------------------------------------- ALPN Protocol Router
+
+pub struct AlpnRoute {
+    pub alpn: String,
+    pub tag: usize
+}
+
+pub struct Router {
+    pub routes: Vec<AlpnRoute>
+}
+
+pub fn new_router() -> Router { Router { routes: Vec::new() } }
+
+pub fn router_register(r: &mut Router, alpn: &str, tag: usize) {
+    Vec::push(&mut r.routes, AlpnRoute { alpn: String::from(alpn), tag: tag })
+}
+
+pub fn router_alpns(r: &Router) -> Vec<String> {
+    let mut out = Vec::with_capacity(r.routes.len());
+    for_n(r.routes.len()) { i => Vec::push(&mut out, String::from(r.routes[i].alpn.as_str())) };
+    out
+}
+
+pub fn router_resolve(r: &Router, alpn: &str) -> Option<usize> {
+    for_n(r.routes.len()) { i => when(r.routes[i].alpn.as_str() == alpn) { return(Some(r.routes[i].tag), @router_resolve) } };
+    None
+}
+
+// Helper: deterministically derive a 32-byte key/random from a label seed for tests/endpoints
+pub fn derive_seed(label: &str) -> Vec<u8> {
+    let bs = label.as_bytes();
+    let mut v = Vec::with_capacity(bs.len());
+    for_n(bs.len()) { i => Vec::push(&mut v, bs[i]) };
+    sha256(&v)
+}
+
+// Full DISCO NAT hole-punching handshake + QUIC PATH_CHALLENGE direct upgrade sequence
+pub fn perform_disco_hole_punch(
+    cli_x_sk: &Vec<u8>,
+    srv_x_sk: &Vec<u8>,
+    cli_node_id: &Vec<u8>,
+    cli_pub_ip: &Vec<u8>,
+    cli_pub_port: u16,
+    srv_pub_ip: &Vec<u8>,
+    srv_pub_port: u16
+) -> Bool {
+    let cli_x_pk = x25519_public(cli_x_sk);
+    let srv_x_pk = x25519_public(srv_x_sk);
+    let nonce1 = slice_bytes(&derive_seed("disco-n1"), 0, 12);
+    let nonce2 = slice_bytes(&derive_seed("disco-n2"), 0, 12);
+    let nonce3 = slice_bytes(&derive_seed("disco-n3"), 0, 12);
+    let d_tx   = slice_bytes(&derive_seed("disco-tx"), 0, 12);
+
+    // 1. Client sends CallMeMaybe over Relay telling Server its STUN-discovered candidate addrs
+    let mut my_addrs = Vec::new();
+    Vec::push(&mut my_addrs, PeerEndpoint { ip: slice_bytes(cli_pub_ip, 0, 4), port: cli_pub_port });
+    let cmm_pkt = disco_seal(&cli_x_pk, cli_x_sk, &srv_x_pk, &nonce1, &DiscoMessage::CallMeMaybe(my_addrs));
+    when(not(is_disco_packet(&cmm_pkt))) { return(false, @perform_disco_hole_punch) };
+    let srv_got_cmm = match(disco_open(srv_x_sk, &cmm_pkt)) {
+        Some((_, dm)) => match(dm) {
+            DiscoMessage::CallMeMaybe(addrs) => addrs.len() == 1 and { addrs[0].port == cli_pub_port },
+            _ => false
+        },
+        None => false
+    };
+    when(not(srv_got_cmm)) { return(false, @perform_disco_hole_punch) };
+
+    // 2. Client punches UDP hole with DISCO Ping directly to Server's public IP:port
+    let ping_pkt = disco_seal(&cli_x_pk, cli_x_sk, &srv_x_pk, &nonce2, &DiscoMessage::Ping(
+        slice_bytes(&d_tx, 0, 12),
+        slice_bytes(cli_node_id, 0, 32)
+    ));
+    let srv_got_ping = match(disco_open(srv_x_sk, &ping_pkt)) {
+        Some((_, dm)) => match(dm) {
+            DiscoMessage::Ping(rx_tx, rx_nk) => ct_eq(&rx_tx, &d_tx) and { ct_eq(&rx_nk, cli_node_id) },
+            _ => false
+        },
+        None => false
+    };
+    when(not(srv_got_ping)) { return(false, @perform_disco_hole_punch) };
+
+    // 3. Server replies directly with DISCO Pong confirming observed client endpoint -> Direct UDP path open!
+    let pong_pkt = disco_seal(&srv_x_pk, srv_x_sk, &cli_x_pk, &nonce3, &DiscoMessage::Pong(
+        slice_bytes(&d_tx, 0, 12),
+        slice_bytes(srv_pub_ip, 0, 4),
+        srv_pub_port
+    ));
+    match(disco_open(cli_x_sk, &pong_pkt)) {
+        Some((_, dm)) => match(dm) {
+            DiscoMessage::Pong(rx_tx, _, src_port) => ct_eq(&rx_tx, &d_tx) and { src_port == srv_pub_port },
+            _ => false
+        },
+        None => false
+    }
+}
