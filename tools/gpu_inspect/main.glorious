@@ -1,0 +1,579 @@
+// `glorious-gpu-inspect`: Self-Hosted CPU-Only GPU Kernel Profiler & Occupancy Inspector.
+//
+// Compiles Glorious `.glorious` GPU kernel modules in-memory through Glorious's real
+// front-end (`front::*`), Core IR (`stage2::direct`), SSA (`stage2::ssa`), and GPU
+// backends (`stage2::cuda`, `stage2::spirv`, `stage2::wgsl`) with ZERO GPU device calls.
+//
+// Usage:
+//   glorious-gpu-inspect FILE.glorious [OPTIONS]
+//
+// Options:
+//   --arch <sm_80|sm_86|sm_89|sm_90|sm_90a|sm_100|sm_100a|sm_120|sm_120a>  (default: sm_86)
+//   --block-size <N>             Threads per block for occupancy math (default: 256)
+//   --target <ptx|spirv|wgsl|all>  GPU target(s) to compile & inspect (default: ptx)
+//   --json                       Emit structured machine-readable JSON report
+//   --no-color                   Disable ANSI colors (also honors NO_COLOR)
+//   --ptxas <path>               Explicit path to CPU `ptxas` binary for SASS overlay
+//   --check-no-spills            Exit non-zero if any kernel has `.local`/register spills
+//   --min-occupancy <pct>        Exit non-zero if any kernel occupancy is below <pct>%
+//   --library <path>             Glorious standard library directory (default: library)
+//   -h, --help                   Show usage information
+
+pub mod front;
+pub mod stage2;
+pub mod arch;
+pub mod ptx;
+pub mod analyze;
+pub mod ptxas;
+pub mod report;
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::host::{
+    run_host, Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessArgs, ProcessEnvironment, Clock,
+    print, eprintln, args, env, exit
+};
+use front::names::{Program as Source, said as names_said};
+use front::types::{load as front_load, check_fast as check_types, said as types_said};
+use front::uses::{check_uses_with, said as uses_said};
+use front::render::{render_front_syntax, render_front_names, render_front_types, render_front_uses};
+use stage2::core::{EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_VERTEX, EXP_SPIRV_FRAGMENT};
+use stage2::direct::{lower_direct_opts};
+use stage2::ssa::{build_ssa_gpu};
+use stage2::cuda::{emit_ptx_module};
+use stage2::spirv::{emit_spirv_module};
+use stage2::wgsl::{emit_wgsl_module};
+use arch::{ArchSpec, arch_spec, compute_occupancy, fmt_pct_x10};
+use ptx::{PtxKernelStats, empty_ptx_stats, analyze_ptx_module};
+use analyze::{
+    KernelSource, Finding, discover_gpu_kernels, analyze_sfn, empty_ssa_analysis,
+    analyze_kernel_ast, make_spill_finding, make_kernel_finding
+};
+use ptxas::{PtxasEntry, PtxasReport, detect_ptxas, run_ptxas_overlay};
+use report::{
+    TargetSummary, KernelReport, inspect_spirv_bytes, inspect_wgsl_text,
+    render_text_report, render_json_report
+};
+
+const USAGE: &'static str = "glorious-gpu-inspect — CPU-only GPU Kernel Profiler & Occupancy Inspector\n\nusage: glorious-gpu-inspect FILE.glorious [OPTIONS]\n\nOptions:\n  --arch <sm_80|sm_86|sm_89|sm_90|sm_90a|sm_100|sm_100a|sm_120|sm_120a>  Target SM arch (default: sm_86)\n  --block-size <N>               Block size in threads (default: 256)\n  --target <ptx|spirv|wgsl|all>  GPU backend target(s) to inspect (default: ptx)\n  --json                         Emit structured JSON report\n  --no-color                     Disable ANSI color output\n  --ptxas <path>                 Path to ptxas binary for exact SASS overlay\n  --check-no-spills              Fail (exit non-zero) if any kernel spills to .local\n  --min-occupancy <pct>          Fail (exit non-zero) if any kernel occupancy < pct%\n  --library <path>               Glorious standard library directory (default: library)\n  -h, --help                     Print this help message";
+
+struct Opts {
+    paths: Vec<String>,
+    arch: String,
+    block_size: usize,
+    target: String,
+    json: Bool,
+    no_color: Bool,
+    ptxas_explicit: String,
+    check_no_spills: Bool,
+    has_min_occ: Bool,
+    min_occ_x10: usize,
+    library: String,
+    help: Bool
+}
+
+fn parse_uint_str(s: &str) -> Option<usize> {
+    let bs = s.as_bytes();
+    when(bs.len() == 0) { return(None, @parse_uint_str) };
+    let mut acc = 0usize;
+    for_n(bs.len()) { i =>
+        let c = int(bs[i]);
+        if(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) }
+        else { return(None, @parse_uint_str) }
+    };
+    Some(acc)
+}
+
+// Parse percentage like "50" -> 500 or "62.5" -> 625 (tenths of a percent).
+fn parse_pct_x10(s: &str) -> Option<usize> {
+    let bs = s.as_bytes();
+    when(bs.len() == 0) { return(None, @parse_pct_x10) };
+    let (mut whole, mut frac, mut seen_dot, mut got_digit) = (0usize, 0usize, false, false);
+    let mut frac_digits = 0usize;
+    for_n(bs.len()) { i =>
+        let c = int(bs[i]);
+        if(c >= 48 and { c <= 57 }) {
+            let d = (c - 48) as usize;
+            got_digit = true;
+            if(not(seen_dot)) { whole = whole * 10 + d }
+            else when(frac_digits == 0) { frac = d; frac_digits = 1 }
+        } else if(c == 46 and { not(seen_dot) }) {
+            seen_dot = true
+        } else {
+            return(None, @parse_pct_x10)
+        }
+    };
+    if(not(got_digit) or { whole > 100 }) { None } else { Some(whole * 10 + frac) }
+}
+
+fn parse_opts() -> Result<Opts, String> / {ProcessArgs, ProcessEnvironment} {
+    let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
+    let def_lib = match(env(String::from("GLORIOUS_LIBRARY"))) {
+        Ok(Some(v)) => if(v.is_empty()) { String::from("library") } else { v },
+        _ => String::from("library")
+    };
+    let no_col_env = match(env(String::from("NO_COLOR"))) {
+        Ok(Some(v)) => not(v.is_empty()),
+        _ => false
+    };
+    let mut o = Opts {
+        paths: Vec::new(),
+        arch: String::from("sm_86"),
+        block_size: 256,
+        target: String::from("ptx"),
+        json: false,
+        no_color: no_col_env,
+        ptxas_explicit: String::new(),
+        check_no_spills: false,
+        has_min_occ: false,
+        min_occ_x10: 0,
+        library: def_lib,
+        help: false
+    };
+    let mut k = 1usize;
+    while({ k < a.len() }) {
+        let arg = a[k].as_str();
+        let more = k + 1 < a.len();
+        if(arg == "-h" or { arg == "--help" }) { o.help = true; return(Ok(o), @parse_opts) }
+        else if(arg == "--arch" and { more }) { k = k + 1; o.arch = clone(&a[k]) }
+        else if(arg == "--block-size" and { more }) {
+            k = k + 1;
+            match(parse_uint_str(a[k].as_str())) {
+                Some(n) => if(n == 0 or { n > 1024 }) { return(Err(str_cat(("invalid `--block-size`: ", a[k].as_str(), " (must be 1..1024)"))), @parse_opts) } else { o.block_size = n },
+                None => return(Err(str_cat(("invalid `--block-size`: ", a[k].as_str()))), @parse_opts)
+            }
+        } else if(arg == "--target" and { more }) {
+            k = k + 1;
+            let t = a[k].as_str();
+            if(t == "ptx" or { t == "spirv" } or { t == "wgsl" } or { t == "all" }) { o.target = clone(&a[k]) }
+            else { return(Err(str_cat(("invalid `--target`: `", t, "` (expected ptx, spirv, wgsl, or all)"))), @parse_opts) }
+        } else if(arg == "--json") { o.json = true }
+        else if(arg == "--no-color") { o.no_color = true }
+        else if(arg == "--ptxas" and { more }) { k = k + 1; o.ptxas_explicit = clone(&a[k]) }
+        else if(arg == "--check-no-spills") { o.check_no_spills = true }
+        else if(arg == "--min-occupancy" and { more }) {
+            k = k + 1;
+            match(parse_pct_x10(a[k].as_str())) {
+                Some(v) => o.has_min_occ = true; o.min_occ_x10 = v,
+                None => return(Err(str_cat(("invalid `--min-occupancy`: ", a[k].as_str(), " (expected 0..100)"))), @parse_opts)
+            }
+        } else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
+        else if(not(arg.starts_with("-"))) { Vec::push(&mut o.paths, clone(&a[k])) }
+        else { return(Err(str_cat(("unknown or incomplete option: `", arg, "`"))), @parse_opts) };
+        k = k + 1
+    };
+    when(o.paths.len() == 0) { return(Err(String::from("missing input `.glorious` file")), @parse_opts) };
+    Ok(o)
+}
+
+fn has_syntax_errors(p: &Source) -> Bool {
+    any_of(p.files.len()) { f => not(p.files[f].library) and { p.files[f].tree.diags.len() > 0 } }
+}
+
+fn find_ptxas_entry(rep: &PtxasReport, kname: &str) -> Option<PtxasEntry> {
+    let key = String::from(kname);
+    match(HashMap::get(&rep.entries, &key)) {
+        Some(e) => Some(PtxasEntry {
+            name: clone(&e.name), registers: e.registers, smem_bytes: e.smem_bytes,
+            cmem_bytes: e.cmem_bytes, spill_stores_bytes: e.spill_stores_bytes,
+            spill_loads_bytes: e.spill_loads_bytes, lmem_bytes: e.lmem_bytes, has_data: e.has_data
+        }),
+        None => match(&rep.default_entry) {
+            Some(e) => Some(PtxasEntry {
+                name: clone(&e.name), registers: e.registers, smem_bytes: e.smem_bytes,
+                cmem_bytes: e.cmem_bytes, spill_stores_bytes: e.spill_stores_bytes,
+                spill_loads_bytes: e.spill_loads_bytes, lmem_bytes: e.lmem_bytes, has_data: e.has_data
+            }),
+            None => None
+        }
+    }
+}
+
+fn max3(a: usize, b: usize, c: usize) -> usize {
+    let ab = if(a > b) { a } else { b };
+    if(ab > c) { ab } else { c }
+}
+
+fn clone_ptx_stats(src_p: &PtxKernelStats) -> PtxKernelStats {
+    PtxKernelStats {
+        name: clone(&src_p.name), ptx_version: clone(&src_p.ptx_version), ptx_target: clone(&src_p.ptx_target),
+        declared_vregs: src_p.declared_vregs, vreg_b32: src_p.vreg_b32, vreg_b64: src_p.vreg_b64,
+        vreg_f32: src_p.vreg_f32, vreg_f64: src_p.vreg_f64, vreg_b16: src_p.vreg_b16, vreg_pred: src_p.vreg_pred,
+        unique_regs_used: src_p.unique_regs_used, peak_live_regs: src_p.peak_live_regs, peak_live_preds: src_p.peak_live_preds,
+        est_phys_regs: src_p.est_phys_regs, high_reg_pressure: src_p.high_reg_pressure,
+        smem_bytes: src_p.smem_bytes, local_bytes: src_p.local_bytes, local_allocs: Vec::new(),
+        has_spills: src_p.has_spills, req_threads: src_p.req_threads, max_threads: src_p.max_threads,
+        max_nreg: src_p.max_nreg, min_blocks: src_p.min_blocks, num_blocks: src_p.num_blocks,
+        mix: crate::ptx::InstMix {
+            fp32: src_p.mix.fp32, fp16_bf16: src_p.mix.fp16_bf16, fma: src_p.mix.fma, dp4a: src_p.mix.dp4a,
+            int_ops: src_p.mix.int_ops, ldg: src_p.mix.ldg, stg: src_p.mix.stg,
+            ldg_v4: src_p.mix.ldg_v4, stg_v4: src_p.mix.stg_v4, lds: src_p.mix.lds, sts: src_p.mix.sts,
+            atomics: src_p.mix.atomics, shuffles: src_p.mix.shuffles, barriers: src_p.mix.barriers,
+            branches: src_p.mix.branches, local_loads: src_p.mix.local_loads, local_stores: src_p.mix.local_stores,
+            local_cvta: src_p.mix.local_cvta, total_insts: src_p.mix.total_insts,
+            flops_est: src_p.mix.flops_est, gmem_bytes_est: src_p.mix.gmem_bytes_est,
+            arith_intensity_x100: src_p.mix.arith_intensity_x100, roofline_class: clone(&src_p.mix.roofline_class)
+        }
+    }
+}
+
+fn build_kernel_report(
+    src: &Source,
+    ks: &KernelSource,
+    fpath: String,
+    spec: &ArchSpec,
+    block_size: usize,
+    ptx_stats_list: &Vec<PtxKernelStats>,
+    ssa_res: &Result<crate::stage2::ssa::SProg, String>,
+    ptxas_rep: &Option<PtxasReport>
+) -> KernelReport {
+    let ptx_st = match(find_idx(ptx_stats_list.len()) { pi => ptx_stats_list[pi].name.as_str() == ks.name.as_str() }) {
+        Some(pi) => clone_ptx_stats(&ptx_stats_list[pi]),
+        None => empty_ptx_stats(clone(&ks.name))
+    };
+
+    let ssa_a = match(ssa_res) {
+        Ok(sp) =>
+            match(find_idx(sp.fns.len()) { si =>
+                let sf = &sp.fns[si];
+                let sn = if(not(sf.export_sym.is_empty())) { sf.export_sym.as_str() } else { sf.name.as_str() };
+                sn == ks.name.as_str()
+            }) {
+                Some(si) => analyze_sfn(&sp.fns[si]),
+                None => empty_ssa_analysis()
+            },
+        Err(_) => empty_ssa_analysis()
+    };
+
+    let ast_a = analyze_kernel_ast(src, ks);
+
+    let (mut p_used, mut p_regs, mut p_smem, mut p_cmem, mut p_sp_st, mut p_sp_ld, mut p_lmem) =
+        (false, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    match(ptxas_rep) {
+        Some(rep) =>
+            when(find_ptxas_entry(rep, ks.name.as_str())) { pe =>
+                p_used = true;
+                p_regs = pe.registers;
+                p_smem = pe.smem_bytes;
+                p_cmem = pe.cmem_bytes;
+                p_sp_st = pe.spill_stores_bytes;
+                p_sp_ld = pe.spill_loads_bytes;
+                p_lmem = pe.lmem_bytes
+            },
+        None => ()
+    };
+
+    // Extract scalar fields via `&ptx_st` before moving `ptx_st` into `KernelReport`.
+    let (ptx_est_regs, ptx_smem_b, ptx_loc_b, ptx_loc_st, ptx_loc_ld, ptx_has_sp) = {
+        let r = &ptx_st;
+        (r.est_phys_regs, r.smem_bytes, r.local_bytes, r.mix.local_stores, r.mix.local_loads, r.has_spills)
+    };
+    let eff_regs = if(p_used and { p_regs > 0 }) { p_regs } else { ptx_est_regs };
+    let eff_smem = if(p_used and { p_smem > 0 }) { p_smem }
+        else if(ptx_smem_b > 0) { ptx_smem_b }
+        else { ks.smem_attr };
+    let eff_local = max3(ptx_loc_b, ssa_a.frame_buf_bytes, p_lmem);
+    let eff_sp_st = if(p_used) { p_sp_st } else { ptx_loc_st * 4 };
+    let eff_sp_ld = if(p_used) { p_sp_ld } else { ptx_loc_ld * 4 };
+    let has_spill = eff_local > 0 or { eff_sp_st > 0 } or { eff_sp_ld > 0 } or { ptx_has_sp };
+
+    let occ = compute_occupancy(spec, block_size, eff_regs, eff_smem);
+    let occ_pct = occ.occupancy_pct_x10;
+
+    let mut findings: Vec<Finding> = Vec::new();
+    let has_cat = fn(fs: &Vec<Finding>, cat: &str) -> Bool {
+        any_of(fs.len()) { i => fs[i].category.as_str() == cat }
+    };
+
+    for_n(ast_a.findings.len()) { fi =>
+        let f = &ast_a.findings[fi];
+        Vec::push(&mut findings, Finding {
+            code: clone(&f.code), severity: clone(&f.severity), category: clone(&f.category),
+            message: clone(&f.message), file_idx: f.file_idx, start: f.start, end: f.end,
+            line: f.line, col: f.col, primary_label: clone(&f.primary_label),
+            has_sec: f.has_sec, sec_start: f.sec_start, sec_end: f.sec_end,
+            sec_label: clone(&f.sec_label), note: clone(&f.note), help: clone(&f.help)
+        })
+    };
+
+    when(has_spill) {
+        Vec::push(&mut findings, make_spill_finding(src, ks, &ast_a, eff_local, eff_sp_st, eff_sp_ld, p_used))
+    };
+
+    when(ssa_a.smem_bank_conflict_ops > 0 and { not(has_cat(&findings, "smem_bank_conflict")) }) {
+        let ways = ssa_a.max_smem_conflict_ways;
+        let sw = ssa_a.max_smem_stride_words;
+        Vec::push(&mut findings, make_kernel_finding(
+            src, ks, "GPU002", "warning", "smem_bank_conflict",
+            str_cat((ways, "-way shared memory bank conflict detected in SSA for kernel `", ks.name.as_str(), "` (stride ", sw, " words)")),
+            str_cat((ssa_a.smem_bank_conflict_ops, " strided SMEM access(es) with ", ways, "-way bank conflict")),
+            String::from("NVIDIA shared memory has 32 banks x 4 bytes; even word strides serialize warp memory transactions"),
+            str_cat(("add +1 element padding to the SMEM row stride (", sw, " -> ", sw + 1, ") or use `smem_padded_stride`"))
+        ))
+    };
+    when(ssa_a.uncoalesced_gmem_ops > 0 and { not(has_cat(&findings, "coalescing")) }) {
+        Vec::push(&mut findings, make_kernel_finding(
+            src, ks, "GPU003", "warning", "coalescing",
+            str_cat(("uncoalesced strided global memory access in kernel `", ks.name.as_str(), "` (max stride ", ssa_a.max_gmem_stride, " elements)")),
+            str_cat((ssa_a.uncoalesced_gmem_ops, " strided AoS global access(es) detected in SSA")),
+            String::from("strided per-thread global accesses waste DRAM cache-line bandwidth"),
+            String::from("convert data layout to SoA (unit stride) or vectorize with `F32x4` (`gpu_ld_global_f32x4` -> `ld.global.v4.f32`)")
+        ))
+    };
+    when(ssa_a.divergent_barriers > 0 and { not(has_cat(&findings, "divergent_barrier")) }) {
+        Vec::push(&mut findings, make_kernel_finding(
+            src, ks, "GPU004", "error", "divergent_barrier",
+            str_cat(("potential deadlock: barrier reachable inside divergent SSA control flow in kernel `", ks.name.as_str(), "`")),
+            str_cat((ssa_a.divergent_barriers, " barrier block(s) not post-dominating a thread-dependent branch")),
+            String::from("divergent `bar.sync` / `gpu_syncthreads` causes undefined behavior or GPU warp deadlock"),
+            String::from("hoist barriers to uniform control flow or enforce uniformity with linear `BlockToken<P>`")
+        ))
+    };
+
+    when(eff_smem > spec.std_smem_per_block) {
+        let sev = if(eff_smem > spec.max_smem_per_block) { "error" } else { "warning" };
+        Vec::push(&mut findings, make_kernel_finding(
+            src, ks, "GPU006", sev, "smem_budget",
+            str_cat(("shared memory usage (", eff_smem, " B) exceeds standard 48 KB static limit on ", spec.id.as_str(), " (max ", spec.max_smem_per_block, " B/block)")),
+            str_cat(("static SMEM = ", eff_smem, " B (limits SM concurrency)")),
+            str_cat(("on ", spec.id.as_str(), ", max SMEM/SM is ", spec.max_smem_per_sm, " B and max SMEM/block is ", spec.max_smem_per_block, " B")),
+            String::from("reduce tile footprint or use dynamic shared memory with opt-in `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES`")
+        ))
+    };
+
+    when(eff_regs > 64) {
+        let occ_s = fmt_pct_x10(occ_pct);
+        Vec::push(&mut findings, make_kernel_finding(
+            src, ks, "GPU007", "warning", "register_pressure",
+            str_cat(("high register pressure in kernel `", ks.name.as_str(), "`: ", eff_regs, " regs/thread (occupancy ", occ_s.as_str(), " on ", spec.id.as_str(), ")")),
+            str_cat((eff_regs, " registers/thread (", occ_s.as_str(), " occupancy)")),
+            String::from("exceeding 64 registers/thread caps occupancy below 50% on 64-warp SMs and risks register spilling"),
+            String::from("shorten live ranges, split fused loops, or add `#[maxnreg(64)]` / `#[launch_bounds(256, 2)]`")
+        ))
+    };
+
+    KernelReport {
+        name: clone(&ks.name), file_path: fpath, file_idx: ks.file_idx, line: ks.line, col: ks.col,
+        metric_source: if(p_used) { String::from("[ptxas]") } else { String::from("[static-ptx]") },
+        ptx: ptx_st, ssa: ssa_a,
+        ptxas_used: p_used, ptxas_regs: p_regs, ptxas_smem: p_smem, ptxas_cmem: p_cmem,
+        ptxas_spill_stores: p_sp_st, ptxas_spill_loads: p_sp_ld, ptxas_lmem: p_lmem,
+        eff_regs: eff_regs, eff_smem: eff_smem, eff_local_bytes: eff_local,
+        eff_spill_stores: eff_sp_st, eff_spill_loads: eff_sp_ld, has_any_spill: has_spill,
+        occ: occ, findings: findings
+    }
+}
+
+fn run_inspect(o: &Opts) -> Result<i32, String> / {FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock, Console} {
+    let spec = match(arch_spec(o.arch.as_str())) {
+        Some(s) => s,
+        None => return(Err(str_cat(("unsupported `--arch`: `", o.arch.as_str(), "` (supported: sm_80, sm_86, sm_89, sm_90, sm_90a, sm_100, sm_100a, sm_120, sm_120a)"))), @run_inspect)
+    };
+    if(o.paths.len() == 1) {
+        let (out, code) = match(run_inspect_one(o, o.paths[0].as_str(), &spec)) {
+            Ok(v) => v,
+            Err(e) => return(Err(e), @run_inspect)
+        };
+        print(out.as_str());
+        Ok(code)
+    } else {
+        let mut worst_code = 0i32;
+        when(o.json) { print("[\n") };
+        for_n(o.paths.len()) { pi =>
+            let (out, code) = match(run_inspect_one(o, o.paths[pi].as_str(), &spec)) {
+                Ok(v) => v,
+                Err(e) => return(Err(e), @run_inspect)
+            };
+            when(pi > 0) {
+                if(o.json) { print(",\n") } else { print("\n") }
+            };
+            print(out.as_str());
+            when(code != 0i32 and { worst_code == 0i32 }) { worst_code = code }
+        };
+        when(o.json) { print("]\n") };
+        Ok(worst_code)
+    }
+}
+
+fn run_inspect_one(o: &Opts, input_path: &str, spec: &ArchSpec) -> Result<(String, i32), String> / {FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock, Console} {
+    let use_color = not(o.no_color) and { not(o.json) };
+
+    // 1. Run Glorious front-end in exact compiler stage order (lex -> parse -> names -> types -> uses).
+    let mut src = front_load(input_path, o.library.as_str());
+    when(has_syntax_errors(&src)) {
+        return(Err(render_front_syntax(input_path, &src, use_color)), @run_inspect_one)
+    };
+    when(names_said(&src).len() > 0) {
+        return(Err(render_front_names(input_path, &src, use_color)), @run_inspect_one)
+    };
+    let mut cx = check_types(&src);
+    when(types_said(&src, &cx).len() > 0) {
+        return(Err(render_front_types(input_path, &src, &cx, use_color)), @run_inspect_one)
+    };
+    let ux = check_uses_with(&src, &mut cx);
+    when(uses_said(&src, &ux).len() > 0) {
+        return(Err(render_front_uses(input_path, &src, &ux, use_color)), @run_inspect_one)
+    };
+
+    // Build Ariadne source table `(display_path, text)`.
+    let sources: Vec<(String, String)> = map_n(src.files.len()) { f =>
+        let disp = if(f == 0) { String::from(input_path) } else { clone(&src.files[f].path) };
+        let txt = clone(&src.files[f].tree.text);
+        (disp, txt)
+    };
+
+    // 2. Discover GPU kernels in Glorious AST with exact source spans.
+    let ksources = discover_gpu_kernels(&src);
+    when(ksources.len() == 0) {
+        return(Err(str_cat(("glorious-gpu-inspect: no `#[gpu_kernel]` or `#[spirv_*]` kernels found in `", input_path, "`"))), @run_inspect_one)
+    };
+
+    // 3. Lower to Core IR + shared GPU SSA IR (lib_mode = true so no `main` is required).
+    let mut d = lower_direct_opts(&mut src, &mut cx, true);
+    when(not(d.error.is_empty())) {
+        return(Err(str_cat(("glorious-gpu-inspect: lowering failed: ", d.error.as_str()))), @run_inspect_one)
+    };
+    let ssa_res = build_ssa_gpu(&mut d.program, &d.ctors, true);
+
+    // 4. Emit requested GPU targets in-memory (strictly CPU-only!).
+    let want_ptx = o.target.as_str() == "ptx" or { o.target.as_str() == "all" };
+    let want_spirv = o.target.as_str() == "spirv" or { o.target.as_str() == "all" };
+    let want_wgsl = o.target.as_str() == "wgsl" or { o.target.as_str() == "all" };
+    let has_cuda_kernel = any_of(ksources.len()) { i => ksources[i].export_kind == EXP_GPU_KERNEL };
+
+    let mut targets = TargetSummary {
+        ptx_requested: want_ptx, ptx_ok: false, ptx_bytes: 0, ptx_kernels: 0, ptx_err: String::new(),
+        spirv_requested: want_spirv, spirv_ok: false, spirv_bytes: 0, spirv_words: 0, spirv_version: String::new(), spirv_bound: 0, spirv_err: String::new(),
+        wgsl_requested: want_wgsl, wgsl_ok: false, wgsl_bytes: 0, wgsl_lines: 0, wgsl_entries: 0, wgsl_err: String::new()
+    };
+
+    let mut ptx_text = String::new();
+    let mut ptx_stats_list: Vec<PtxKernelStats> = Vec::new();
+    when(want_ptx or { has_cuda_kernel }) {
+        match(emit_ptx_module(&mut d.program, &d.ctors, spec.ptx_sm.as_str())) {
+            Ok(txt) =>
+                targets.ptx_ok = true;
+                targets.ptx_bytes = txt.len();
+                ptx_stats_list = analyze_ptx_module(txt.as_str());
+                targets.ptx_kernels = ptx_stats_list.len();
+                ptx_text = txt,
+            Err(e) =>
+                targets.ptx_err = clone(&e);
+                when(want_ptx and { o.target.as_str() == "ptx" }) {
+                    return(Err(e), @run_inspect_one)
+                }
+        }
+    };
+
+    when(want_spirv) {
+        match(emit_spirv_module(&mut d.program, &d.ctors)) {
+            Ok(bs) =>
+                let (words, ver, bound) = inspect_spirv_bytes(&bs);
+                targets.spirv_ok = true;
+                targets.spirv_bytes = bs.len();
+                targets.spirv_words = words;
+                targets.spirv_version = ver;
+                targets.spirv_bound = bound,
+            Err(e) =>
+                targets.spirv_err = clone(&e);
+                when(o.target.as_str() == "spirv") { return(Err(e), @run_inspect_one) }
+        }
+    };
+
+    when(want_wgsl) {
+        match(emit_wgsl_module(&mut d.program, &d.ctors)) {
+            Ok(txt) =>
+                let (lines, entries) = inspect_wgsl_text(txt.as_str());
+                targets.wgsl_ok = true;
+                targets.wgsl_bytes = txt.len();
+                targets.wgsl_lines = lines;
+                targets.wgsl_entries = entries,
+            Err(e) =>
+                targets.wgsl_err = clone(&e);
+                when(o.target.as_str() == "wgsl") { return(Err(e), @run_inspect_one) }
+        }
+    };
+
+    // 5. Optional CPU-only `ptxas -v` overlay.
+    let mut ptxas_rep: Option<PtxasReport> = None;
+    let mut ptxas_used_path = String::new();
+    when(targets.ptx_ok and { not(ptx_text.is_empty()) }) {
+        if(not(o.ptxas_explicit.is_empty())) {
+            match(detect_ptxas(o.ptxas_explicit.as_str())) {
+                None => return(Err(str_cat(("glorious-gpu-inspect: `--ptxas` binary not found: `", o.ptxas_explicit.as_str(), "`"))), @run_inspect_one),
+                Some(bin) =>
+                    match(run_ptxas_overlay(bin.as_str(), ptx_text.as_str(), spec.ptx_sm.as_str())) {
+                        Ok(rep) => ptxas_used_path = clone(&rep.ptxas_path); ptxas_rep = Some(rep),
+                        Err(e) => return(Err(e), @run_inspect_one)
+                    }
+            }
+        } else {
+            when(detect_ptxas("")) { bin =>
+                when(run_ptxas_overlay(bin.as_str(), ptx_text.as_str(), spec.ptx_sm.as_str())) { rep =>
+                    ptxas_used_path = clone(&rep.ptxas_path);
+                    ptxas_rep = Some(rep)
+                }
+            }
+        }
+    };
+
+    // 6. Build per-kernel reports combining PTX, SSA, AST, ptxas overlay, occupancy & Ariadne findings.
+    let mut reports: Vec<KernelReport> = Vec::with_capacity(ksources.len());
+    let mut any_spill_global = false;
+    let mut min_occ_seen = 10000usize;
+    let mut min_occ_kernel = String::new();
+
+    for_n(ksources.len()) { ki =>
+        let ks = &ksources[ki];
+        let fpath = if(ks.file_idx < sources.len()) { clone(&sources[ks.file_idx].0) } else { String::from(input_path) };
+        let kr = build_kernel_report(&src, ks, fpath, spec, o.block_size, &ptx_stats_list, &ssa_res, &ptxas_rep);
+        let (has_sp, occ_p) = { let r = &kr; (r.has_any_spill, r.occ.occupancy_pct_x10) };
+        when(has_sp) { any_spill_global = true };
+        when(occ_p < min_occ_seen) {
+            min_occ_seen = occ_p;
+            min_occ_kernel = clone(&ks.name)
+        };
+        Vec::push(&mut reports, kr)
+    };
+
+    // 7. Render report (JSON or Ariadne text).
+    let output = if(o.json) {
+        render_json_report(input_path, spec, o.block_size, o.target.as_str(), ptxas_used_path.as_str(), &targets, &reports)
+    } else {
+        render_text_report(input_path, spec, o.block_size, o.target.as_str(), ptxas_used_path.as_str(), &targets, &reports, &sources, use_color)
+    };
+
+    // 8. Enforce CI gate flags.
+    let mut exit_code = 0i32;
+    when(o.check_no_spills and { any_spill_global }) {
+        eprintln("glorious-gpu-inspect: FAIL [--check-no-spills]: one or more kernels spill to `.local` memory");
+        exit_code = 2i32
+    };
+    when(o.has_min_occ and { reports.len() > 0 } and { min_occ_seen < o.min_occ_x10 }) {
+        let got_s = fmt_pct_x10(min_occ_seen);
+        let req_s = fmt_pct_x10(o.min_occ_x10);
+        eprintln(str_cat(("glorious-gpu-inspect: FAIL [--min-occupancy]: kernel `", min_occ_kernel.as_str(), "` occupancy ", got_s.as_str(), " is below required ", req_s.as_str())).as_str());
+        when(exit_code == 0i32) { exit_code = 3i32 }
+    };
+    Ok((output, exit_code))
+}
+
+fn main() {
+    run_host({
+        match(parse_opts()) {
+            Err(e) =>
+                eprintln(str_cat(("glorious-gpu-inspect: ", e.as_str())).as_str());
+                eprintln(USAGE);
+                exit(64i32),
+            Ok(o) =>
+                if(o.help) {
+                    print(str_cat((USAGE, "\n")).as_str())
+                } else {
+                    match(run_inspect(&o)) {
+                        Ok(code) => when(code != 0i32) { exit(code) },
+                        Err(e) => eprintln(e.as_str()); exit(1i32)
+                    }
+                }
+        }
+    })
+}

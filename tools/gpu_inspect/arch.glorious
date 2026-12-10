@@ -1,0 +1,304 @@
+// Multi-Architecture NVIDIA GPU Hardware Spec Table, Occupancy Calculator & Advisor.
+//
+// Strictly CPU-only analytical model matching NVIDIA's CUDA Occupancy Calculator
+// for Ampere (sm_80, sm_86), Ada Lovelace (sm_89), Hopper (sm_90/sm_90a),
+// and Blackwell (sm_100/sm_100a, sm_120/sm_120a).
+
+use std::vec::{Vec};
+
+pub struct ArchSpec {
+    pub id: String,
+    pub ptx_sm: String,
+    pub label: String,
+    pub warp_size: usize,
+    pub max_threads_per_block: usize,
+    pub max_threads_per_sm: usize,
+    pub max_warps_per_sm: usize,
+    pub max_blocks_per_sm: usize,
+    pub regs_per_sm: usize,
+    pub max_regs_per_block: usize,
+    pub max_regs_per_thread: usize,
+    pub reg_alloc_unit: usize,
+    pub warp_alloc_gran: usize,
+    pub max_smem_per_sm: usize,
+    pub max_smem_per_block: usize,
+    pub std_smem_per_block: usize,
+    pub smem_alloc_unit: usize,
+    pub smem_banks: usize
+}
+
+pub struct OccupancyResult {
+    pub block_size: usize,
+    pub warps_per_block: usize,
+    pub regs_per_thread: usize,
+    pub regs_per_warp: usize,
+    pub smem_bytes: usize,
+    pub smem_alloc_bytes: usize,
+    pub blocks_by_warps: usize,
+    pub blocks_by_max_blocks: usize,
+    pub blocks_by_regs: usize,
+    pub blocks_by_smem: usize,
+    pub active_blocks_per_sm: usize,
+    pub active_warps_per_sm: usize,
+    pub active_threads_per_sm: usize,
+    pub max_warps_per_sm: usize,
+    pub occupancy_pct_x10: usize, // tenths of a percent (e.g. 833 == 83.3%)
+    pub limiter: String,          // "none", "registers", "shared_memory", "block_size", "max_blocks_per_sm"
+    pub hints: Vec<String>
+}
+
+pub fn arch_spec(name: &str) -> Option<ArchSpec> {
+    if(name == "sm_80") {
+        Some(ArchSpec {
+            id: String::from("sm_80"), ptx_sm: String::from("sm_80"),
+            label: String::from("NVIDIA Ampere A100 (sm_80)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 2048, max_warps_per_sm: 64, max_blocks_per_sm: 32,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 167936, max_smem_per_block: 166912, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else if(name == "sm_86" or { name.is_empty() }) {
+        Some(ArchSpec {
+            id: String::from("sm_86"), ptx_sm: String::from("sm_86"),
+            label: String::from("NVIDIA Ampere RTX 3080/3090 (sm_86)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 1536, max_warps_per_sm: 48, max_blocks_per_sm: 16,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 102400, max_smem_per_block: 101376, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else if(name == "sm_89") {
+        Some(ArchSpec {
+            id: String::from("sm_89"), ptx_sm: String::from("sm_89"),
+            label: String::from("NVIDIA Ada Lovelace RTX 4090/L40 (sm_89)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 1536, max_warps_per_sm: 48, max_blocks_per_sm: 24,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 102400, max_smem_per_block: 101376, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else if(name == "sm_90" or { name == "sm_90a" }) {
+        Some(ArchSpec {
+            id: String::from(name), ptx_sm: String::from(name),
+            label: String::from("NVIDIA Hopper H100 (sm_90)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 2048, max_warps_per_sm: 64, max_blocks_per_sm: 32,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 233472, max_smem_per_block: 232448, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else if(name == "sm_100" or { name == "sm_100a" }) {
+        Some(ArchSpec {
+            id: String::from(name), ptx_sm: String::from("sm_100a"),
+            label: String::from("NVIDIA Blackwell B200 (sm_100)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 2048, max_warps_per_sm: 64, max_blocks_per_sm: 32,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 233472, max_smem_per_block: 232448, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else if(name == "sm_120" or { name == "sm_120a" }) {
+        Some(ArchSpec {
+            id: String::from(name), ptx_sm: String::from("sm_120a"),
+            label: String::from("NVIDIA Blackwell RTX 5090 / RTX 6000 (sm_120a)"),
+            warp_size: 32, max_threads_per_block: 1024,
+            max_threads_per_sm: 1536, max_warps_per_sm: 48, max_blocks_per_sm: 24,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 102400, max_smem_per_block: 101376, std_smem_per_block: 49152,
+            smem_alloc_unit: 128, smem_banks: 32
+        })
+    } else {
+        None
+    }
+}
+
+pub fn round_up(val: usize, unit: usize) -> usize {
+    if(unit <= 1) { val }
+    else if(val == 0) { 0 }
+    else { ((val + unit - 1) / unit) * unit }
+}
+
+pub fn round_down(val: usize, unit: usize) -> usize {
+    if(unit <= 1) { val } else { (val / unit) * unit }
+}
+
+pub fn min_usize(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
+
+pub fn fmt_pct_x10(x10: usize) -> String {
+    let whole = x10 / 10;
+    let frac = x10 % 10;
+    str_cat((whole, ".", frac, "%"))
+}
+
+pub fn fmt_pct_x10_num(x10: usize) -> String {
+    let whole = x10 / 10;
+    let frac = x10 % 10;
+    str_cat((whole, ".", frac))
+}
+
+// Compute core occupancy numbers without hints (fast, used for sweep & advisor).
+fn compute_raw_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> OccupancyResult {
+    let bs = if(block_size == 0) { 1usize }
+        else if(block_size > spec.max_threads_per_block) { spec.max_threads_per_block }
+        else { block_size };
+    let warps_per_block = (bs + spec.warp_size - 1) / spec.warp_size;
+    let blocks_by_warps = if(warps_per_block > 0) { spec.max_warps_per_sm / warps_per_block } else { 0 };
+    let blocks_by_max_blocks = spec.max_blocks_per_sm;
+
+    let regs_per_warp = if(regs_per_thread == 0) { 0 }
+        else { round_up(regs_per_thread * spec.warp_size, spec.reg_alloc_unit) };
+
+    // On sm_80+ (4 SMSPs per SM, warp allocation granularity = 4):
+    // Each SMSP has `regs_per_sm / 4` registers (16384), so SM-wide warp capacity from registers is:
+    //   `floor((regs_per_sm / warp_alloc_gran) / regs_per_warp) * warp_alloc_gran`
+    // and each block must also fit within `max_regs_per_block`.
+    let blocks_by_regs = if(regs_per_thread == 0) {
+        spec.max_blocks_per_sm
+    } else if(regs_per_thread > spec.max_regs_per_thread) {
+        0
+    } else {
+        let regs_per_smsp = spec.regs_per_sm / spec.warp_alloc_gran;
+        let warps_per_smsp = if(regs_per_warp > 0) { regs_per_smsp / regs_per_warp } else { spec.max_warps_per_sm };
+        let max_warps_regs = min_usize(warps_per_smsp * spec.warp_alloc_gran, spec.max_warps_per_sm);
+        let blk_regs = warps_per_block * regs_per_warp;
+        if(blk_regs > spec.max_regs_per_block or { warps_per_block == 0 }) { 0 }
+        else { max_warps_regs / warps_per_block }
+    };
+
+    let smem_alloc_bytes = if(smem_bytes == 0) { 0 } else { round_up(smem_bytes, spec.smem_alloc_unit) };
+    let blocks_by_smem = if(smem_bytes == 0) {
+        spec.max_blocks_per_sm
+    } else if(smem_bytes > spec.max_smem_per_block) {
+        0
+    } else {
+        spec.max_smem_per_sm / smem_alloc_bytes
+    };
+
+    let active_blocks = min_usize(
+        min_usize(blocks_by_warps, blocks_by_max_blocks),
+        min_usize(blocks_by_regs, blocks_by_smem)
+    );
+    let active_warps = active_blocks * warps_per_block;
+    let active_threads = active_blocks * bs;
+    let occ_x10 = if(spec.max_warps_per_sm > 0) { (active_warps * 1000) / spec.max_warps_per_sm } else { 0 };
+
+    let reg_limited = regs_per_thread > 0 and { blocks_by_regs == active_blocks }
+        and { blocks_by_regs < blocks_by_warps } and { blocks_by_regs < blocks_by_max_blocks or { blocks_by_regs == blocks_by_max_blocks and { blocks_by_regs < blocks_by_warps } and { regs_per_thread > 32 } } };
+    let smem_limited = smem_bytes > 0 and { blocks_by_smem == active_blocks }
+        and { blocks_by_smem < blocks_by_warps } and { blocks_by_smem <= blocks_by_max_blocks };
+
+    let limiter = if(active_warps >= spec.max_warps_per_sm) {
+        String::from("none")
+    } else if(reg_limited and { not(smem_limited) or { blocks_by_regs <= blocks_by_smem } }) {
+        String::from("registers")
+    } else if(smem_limited) {
+        String::from("shared_memory")
+    } else if(blocks_by_max_blocks == active_blocks and { blocks_by_max_blocks < blocks_by_warps }) {
+        String::from("max_blocks_per_sm")
+    } else {
+        String::from("block_size")
+    };
+
+    OccupancyResult {
+        block_size: bs,
+        warps_per_block: warps_per_block,
+        regs_per_thread: regs_per_thread,
+        regs_per_warp: regs_per_warp,
+        smem_bytes: smem_bytes,
+        smem_alloc_bytes: smem_alloc_bytes,
+        blocks_by_warps: blocks_by_warps,
+        blocks_by_max_blocks: blocks_by_max_blocks,
+        blocks_by_regs: blocks_by_regs,
+        blocks_by_smem: blocks_by_smem,
+        active_blocks_per_sm: active_blocks,
+        active_warps_per_sm: active_warps,
+        active_threads_per_sm: active_threads,
+        max_warps_per_sm: spec.max_warps_per_sm,
+        occupancy_pct_x10: occ_x10,
+        limiter: limiter,
+        hints: Vec::new()
+    }
+}
+
+fn raw_occ_pct_x10(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> usize {
+    let r = compute_raw_occ(spec, block_size, regs_per_thread, smem_bytes);
+    r.occupancy_pct_x10
+}
+
+pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> OccupancyResult {
+    let mut res = compute_raw_occ(spec, block_size, regs_per_thread, smem_bytes);
+
+    // 1. Register reduction advice if registers limit occupancy.
+    when(res.limiter.as_str() == "registers" and { regs_per_thread > 8 }) {
+        let mut r = regs_per_thread - 1;
+        let mut found = false;
+        while({ r >= 8 and { not(found) } }) {
+            let alt_pct = raw_occ_pct_x10(spec, block_size, r, smem_bytes);
+            if(alt_pct > res.occupancy_pct_x10) {
+                // Find the highest register count that achieves this same improved occupancy.
+                let mut best_r = r;
+                while({ best_r + 1 < regs_per_thread and { raw_occ_pct_x10(spec, block_size, best_r + 1, smem_bytes) == alt_pct } }) {
+                    best_r = best_r + 1
+                };
+                let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
+                let new_s = fmt_pct_x10(alt_pct);
+                Vec::push(&mut res.hints, str_cat((
+                    ("reducing registers from ", regs_per_thread, " -> ", best_r, " raises occupancy from ", cur_s.as_str(), " -> ", new_s.as_str()),
+                    (" (consider `#[maxnreg(", best_r, ")]` or shortening live ranges)")
+                )));
+                found = true
+            } else {
+                r = r - 1
+            }
+        }
+    };
+
+    // 2. Shared-memory reduction advice if shared memory limits occupancy.
+    when(res.limiter.as_str() == "shared_memory" and { smem_bytes > 0 }) {
+        let next_blocks = res.active_blocks_per_sm + 1;
+        when(next_blocks <= res.blocks_by_warps and { next_blocks <= res.blocks_by_max_blocks } and { next_blocks <= res.blocks_by_regs }) {
+            let target_smem = round_down(spec.max_smem_per_sm / next_blocks, spec.smem_alloc_unit);
+            when(target_smem > 0 and { target_smem < smem_bytes }) {
+                let alt_pct = raw_occ_pct_x10(spec, block_size, regs_per_thread, target_smem);
+                when(alt_pct > res.occupancy_pct_x10) {
+                    let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
+                    let new_s = fmt_pct_x10(alt_pct);
+                    Vec::push(&mut res.hints, str_cat((
+                        "reducing shared memory from ", smem_bytes, " B -> ", target_smem, " B raises occupancy from ", cur_s.as_str(), " -> ", new_s.as_str()
+                    )))
+                }
+            }
+        }
+    };
+
+    // 3. Block-size sweep advice across standard CUDA block sizes.
+    let cands = [64usize, 128usize, 192usize, 256usize, 384usize, 512usize, 768usize, 1024usize];
+    let mut best_bs = res.block_size;
+    let mut best_occ = res.occupancy_pct_x10;
+    for_n(8) { i =>
+        let c = cands[i];
+        when(c != res.block_size) {
+            let alt_pct = raw_occ_pct_x10(spec, c, regs_per_thread, smem_bytes);
+            when(alt_pct > best_occ) {
+                best_occ = alt_pct;
+                best_bs = c
+            }
+        }
+    };
+    when(best_bs != res.block_size and { best_occ > res.occupancy_pct_x10 }) {
+        let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
+        let new_s = fmt_pct_x10(best_occ);
+        Vec::push(&mut res.hints, str_cat((
+            "block size ", best_bs, " gives higher occupancy (", new_s.as_str(), ") than ", res.block_size, " (", cur_s.as_str(), ") on ", spec.id.as_str()
+        )))
+    };
+
+    res
+}

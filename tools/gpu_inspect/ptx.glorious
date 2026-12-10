@@ -1,0 +1,795 @@
+// Deep Static PTX Parser, Live-Range Register Estimator, `.local` Spill Detector,
+// SMEM Tracker, and Instruction Mix / Roofline Analyzer.
+//
+// 100% standalone & CPU-only: parses PTX emitted by `stage2::cuda` (or any standard
+// PTX 7.x/8.x module) without requiring `ptxas` or a GPU driver.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+
+pub struct LocalAlloc {
+    pub name: String,
+    pub bytes: usize
+}
+
+pub struct InstMix {
+    pub fp32: usize,
+    pub fp16_bf16: usize,
+    pub fma: usize,
+    pub dp4a: usize,
+    pub int_ops: usize,
+    pub ldg: usize,
+    pub stg: usize,
+    pub ldg_v4: usize,
+    pub stg_v4: usize,
+    pub lds: usize,
+    pub sts: usize,
+    pub atomics: usize,
+    pub shuffles: usize,
+    pub barriers: usize,
+    pub branches: usize,
+    pub local_loads: usize,
+    pub local_stores: usize,
+    pub local_cvta: usize,
+    pub total_insts: usize,
+    pub flops_est: usize,
+    pub gmem_bytes_est: usize,
+    pub arith_intensity_x100: usize,
+    pub roofline_class: String
+}
+
+pub struct PtxKernelStats {
+    pub name: String,
+    pub ptx_version: String,
+    pub ptx_target: String,
+    pub declared_vregs: usize,
+    pub vreg_b32: usize,
+    pub vreg_b64: usize,
+    pub vreg_f32: usize,
+    pub vreg_f64: usize,
+    pub vreg_b16: usize,
+    pub vreg_pred: usize,
+    pub unique_regs_used: usize,
+    pub peak_live_regs: usize,
+    pub peak_live_preds: usize,
+    pub est_phys_regs: usize,
+    pub high_reg_pressure: Bool,
+    pub smem_bytes: usize,
+    pub local_bytes: usize,
+    pub local_allocs: Vec<LocalAlloc>,
+    pub has_spills: Bool,
+    pub req_threads: usize,
+    pub max_threads: usize,
+    pub max_nreg: usize,
+    pub min_blocks: usize,
+    pub num_blocks: usize,
+    pub mix: InstMix
+}
+
+pub fn empty_inst_mix() -> InstMix {
+    InstMix {
+        fp32: 0, fp16_bf16: 0, fma: 0, dp4a: 0, int_ops: 0,
+        ldg: 0, stg: 0, ldg_v4: 0, stg_v4: 0, lds: 0, sts: 0,
+        atomics: 0, shuffles: 0, barriers: 0, branches: 0,
+        local_loads: 0, local_stores: 0, local_cvta: 0,
+        total_insts: 0, flops_est: 0, gmem_bytes_est: 0,
+        arith_intensity_x100: 0, roofline_class: String::from("memory-bound")
+    }
+}
+
+pub fn empty_ptx_stats(name: String) -> PtxKernelStats {
+    PtxKernelStats {
+        name: name, ptx_version: String::new(), ptx_target: String::new(),
+        declared_vregs: 0, vreg_b32: 0, vreg_b64: 0, vreg_f32: 0, vreg_f64: 0, vreg_b16: 0, vreg_pred: 0,
+        unique_regs_used: 0, peak_live_regs: 0, peak_live_preds: 0, est_phys_regs: 8,
+        high_reg_pressure: false, smem_bytes: 0, local_bytes: 0, local_allocs: Vec::new(),
+        has_spills: false, req_threads: 0, max_threads: 0, max_nreg: 0, min_blocks: 0,
+        num_blocks: 0, mix: empty_inst_mix()
+    }
+}
+
+// ---------------------------------------------------------------- String helpers
+
+fn is_ws(b: i64) -> Bool { b == 32 or { b == 9 } or { b == 13 } or { b == 10 } }
+fn is_digit(b: i64) -> Bool { b >= 48 and { b <= 57 } }
+fn is_ident_ch(b: i64) -> Bool {
+    (b >= 97 and { b <= 122 }) or { b >= 65 and { b <= 90 } } or { b >= 48 and { b <= 57 } } or { b == 95 } or { b == 36 }
+}
+fn is_reg_ch(b: i64) -> Bool { is_ident_ch(b) or { b == 46 } }
+
+fn trim_str(s: &str) -> &str {
+    let bs = s.as_bytes();
+    let (mut lo, mut hi) = (0usize, bs.len());
+    while({ lo < hi and { is_ws(int(bs[lo])) } }) { lo = lo + 1 };
+    while({ hi > lo and { is_ws(int(bs[hi - 1])) } }) { hi = hi - 1 };
+    s.slice(lo, hi)
+}
+
+fn strip_line_comment(s: &str) -> &str {
+    let bs = s.as_bytes();
+    let mut i = 0usize;
+    while({ i + 1 < bs.len() }) {
+        when(int(bs[i]) == 47 and { int(bs[i + 1]) == 47 }) {
+            return(s.slice(0, i), @strip_line_comment)
+        };
+        i = i + 1
+    };
+    s
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    let bs = text.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    for_n(bs.len()) { i =>
+        when(int(bs[i]) == 10) {
+            let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
+            Vec::push(&mut out, String::from(text.slice(start, end)));
+            start = i + 1
+        }
+    };
+    when(start <= bs.len()) {
+        Vec::push(&mut out, String::from(text.slice(start, bs.len())))
+    };
+    out
+}
+
+fn parse_uint_at(s: &str, pos: usize) -> Option<(usize, usize)> {
+    let bs = s.as_bytes();
+    let mut i = pos;
+    while({ i < bs.len() and { is_ws(int(bs[i])) } }) { i = i + 1 };
+    let start = i;
+    let mut acc = 0usize;
+    while({ i < bs.len() and { is_digit(int(bs[i])) } }) {
+        acc = acc * 10 + ((int(bs[i]) - 48) as usize);
+        i = i + 1
+    };
+    if(i > start) { Some((acc, i)) } else { None }
+}
+
+fn find_substr(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    when(nb.len() == 0) { return(Some(from), @find_substr) };
+    when(from + nb.len() > hb.len()) { return(None, @find_substr) };
+    let mut i = from;
+    let lim = hb.len() - nb.len();
+    while({ i <= lim }) {
+        let hit = all_of(nb.len()) { j => hb[i + j] == nb[j] };
+        when(hit) { return(Some(i), @find_substr) };
+        i = i + 1
+    };
+    None
+}
+
+fn parse_bracket_size(s: &str) -> Option<(String, usize)> {
+    let bs = s.as_bytes();
+    let lbr = match(find_substr(s, "[", 0)) { Some(p) => p, None => return(None, @parse_bracket_size) };
+    let rbr = match(find_substr(s, "]", lbr + 1)) { Some(p) => p, None => return(None, @parse_bracket_size) };
+    let sz = match(parse_uint_at(s.slice(lbr + 1, rbr), 0)) { Some((v, _)) => v, None => return(None, @parse_bracket_size) };
+    // Walk backward from `[` to get identifier name.
+    let mut end = lbr;
+    while({ end > 0 and { is_ws(int(bs[end - 1])) } }) { end = end - 1 };
+    let mut start = end;
+    while({ start > 0 and { is_ident_ch(int(bs[start - 1])) } }) { start = start - 1 };
+    let nm = String::from(s.slice(start, end));
+    Some((nm, sz))
+}
+
+fn first_word(s: &str) -> (&str, usize) {
+    let bs = s.as_bytes();
+    let mut i = 0usize;
+    while({ i < bs.len() and { is_ws(int(bs[i])) } }) { i = i + 1 };
+    let start = i;
+    while({ i < bs.len() and { not(is_ws(int(bs[i]))) } and { int(bs[i]) != 59 } and { int(bs[i]) != 44 } }) { i = i + 1 };
+    (s.slice(start, i), i)
+}
+
+// ---------------------------------------------------------------- Virtual register classification & extraction
+
+fn is_special_hw_reg(reg: &str) -> Bool {
+    reg.starts_with("%tid") or { reg.starts_with("%ntid") } or { reg.starts_with("%ctaid") }
+        or { reg.starts_with("%nctaid") } or { reg.starts_with("%laneid") } or { reg.starts_with("%warpid") }
+        or { reg.starts_with("%lanemask") } or { reg.starts_with("%clock") } or { reg.starts_with("%smid") }
+        or { reg.starts_with("%envreg") } or { reg.starts_with("%pm") } or { reg.starts_with("%globaltimer") }
+        or { reg.starts_with("%arg") } or { reg.starts_with("%fret") }
+}
+
+// Physical 32-bit register slots occupied by a virtual PTX register name.
+// Returns 0 for predicates (counted separately), 2 for 64-bit registers, 1 for 16/32-bit registers.
+fn reg_slot_width(reg: &str) -> usize {
+    if(reg.starts_with("%p") or { reg.starts_with("%pt") }) { 0 }
+    else if(reg.starts_with("%rd") or { reg.starts_with("%fd") }) { 2 }
+    else { 1 }
+}
+
+fn is_pred_reg(reg: &str) -> Bool {
+    reg.starts_with("%p") or { reg.starts_with("%pt") }
+}
+
+// Extract all non-special virtual register names (`%r12`, `%rd0`, `%f3`, ...) from `s`.
+fn extract_vregs(s: &str) -> Vec<String> {
+    let bs = s.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while({ i < bs.len() }) {
+        if(int(bs[i]) == 37) { // '%'
+            let start = i;
+            i = i + 1;
+            while({ i < bs.len() and { is_reg_ch(int(bs[i])) } }) { i = i + 1 };
+            when(i > start + 1) {
+                let r = s.slice(start, i);
+                when(not(is_special_hw_reg(r))) { Vec::push(&mut out, String::from(r)) }
+            }
+        } else {
+            i = i + 1
+        }
+    };
+    out
+}
+
+// Parse `.reg .<ty> %<name><N>;` statements on a single line (may have multiple separated by `;`).
+fn parse_reg_decls(line: &str, st: &mut PtxKernelStats) {
+    let mut pos = 0usize;
+    while({ pos < line.len() }) {
+        match(find_substr(line, ".reg", pos)) {
+            None => pos = line.len(),
+            Some(p) =>
+                let semi = match(find_substr(line, ";", p)) { Some(e) => e, None => line.len() };
+                let seg = trim_str(line.slice(p + 4, semi));
+                let (ty_tok, after_ty) = first_word(seg);
+                let rest = seg.slice(after_ty, seg.len());
+                let cnt = match(find_substr(rest, "<", 0)) {
+                    Some(lt) => match(parse_uint_at(rest, lt + 1)) { Some((n, _)) => n, None => 1 },
+                    None => 1
+                };
+                if(ty_tok == ".pred") { st.vreg_pred = st.vreg_pred + cnt }
+                else if(ty_tok == ".b64" or { ty_tok == ".u64" } or { ty_tok == ".s64" }) { st.vreg_b64 = st.vreg_b64 + cnt }
+                else if(ty_tok == ".f32") { st.vreg_f32 = st.vreg_f32 + cnt }
+                else if(ty_tok == ".f64") { st.vreg_f64 = st.vreg_f64 + cnt }
+                else if(ty_tok == ".b16" or { ty_tok == ".u16" } or { ty_tok == ".s16" } or { ty_tok == ".f16" }) { st.vreg_b16 = st.vreg_b16 + cnt }
+                else { st.vreg_b32 = st.vreg_b32 + cnt };
+                st.declared_vregs = st.declared_vregs + cnt;
+                pos = if(semi < line.len()) { semi + 1 } else { line.len() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Instruction classification & def/use split
+
+struct PtxInstRec {
+    defs: Vec<usize>,
+    uses: Vec<usize>
+}
+
+struct PtxBB {
+    label: String,
+    insts: Vec<PtxInstRec>,
+    succ_labels: Vec<String>,
+    falls_through: Bool
+}
+
+fn intern_reg(reg_map: &mut HashMap<String, usize>, reg_widths: &mut Vec<usize>, reg_is_pred: &mut Vec<Bool>, name: &str) -> usize {
+    let key = String::from(name);
+    match(HashMap::get(reg_map, &key)) {
+        Some(id) => *id,
+        None =>
+            let id = reg_widths.len();
+            Vec::push(reg_widths, reg_slot_width(name));
+            Vec::push(reg_is_pred, is_pred_reg(name));
+            HashMap::insert(reg_map, key, id);
+            id
+    }
+}
+
+fn push_unique_id(v: &mut Vec<usize>, x: usize) {
+    when(not(any_of(v.len()) { i => v[i] == x })) { Vec::push(v, x) }
+}
+
+// Find top-level comma separating destination operand from source operands (respecting `{...}` tuples).
+fn find_first_top_comma(s: &str) -> Option<usize> {
+    let bs = s.as_bytes();
+    let mut depth = 0usize;
+    for_n(bs.len()) { i =>
+        let c = int(bs[i]);
+        if(c == 123 or { c == 91 }) { depth = depth + 1 }
+        else if((c == 125 or { c == 93 }) and { depth > 0 }) { depth = depth - 1 }
+        else when(c == 44 and { depth == 0 }) { return(Some(i), @find_first_top_comma) }
+    };
+    None
+}
+
+fn op_bytes_from_mnemonic(mn: &str) -> usize {
+    if(mn.contains(".v4.")) { 16 }
+    else if(mn.contains(".v2.")) { 8 }
+    else if(mn.contains(".u64") or { mn.contains(".s64") } or { mn.contains(".b64") } or { mn.contains(".f64") }) { 8 }
+    else if(mn.contains(".u16") or { mn.contains(".s16") } or { mn.contains(".b16") } or { mn.contains(".f16") }) { 2 }
+    else if(mn.contains(".u8") or { mn.contains(".s8") } or { mn.contains(".b8") }) { 1 }
+    else { 4 }
+}
+
+fn classify_inst(
+    mn: &str,
+    predicated: Bool,
+    operands: &str,
+    mix: &mut InstMix,
+    local_ptr_regs: &mut HashMap<String, Bool>
+) {
+    mix.total_insts = mix.total_insts + 1;
+    when(predicated) { mix.branches = mix.branches + 1 };
+
+    if(mn.starts_with("bra")) {
+        mix.branches = mix.branches + 1
+    } else if(mn.starts_with("setp.")) {
+        mix.branches = mix.branches + 1
+    } else if(mn.starts_with("bar.") or { mn.starts_with("mbarrier.") } or { mn.starts_with("membar.") } or { mn.starts_with("fence.") }) {
+        mix.barriers = mix.barriers + 1
+    } else if(mn.starts_with("shfl.") or { mn.starts_with("vote.") }) {
+        mix.shuffles = mix.shuffles + 1
+    } else if(mn.starts_with("atom.") or { mn.starts_with("red.") }) {
+        mix.atomics = mix.atomics + 1;
+        when(mn.contains(".global")) { mix.gmem_bytes_est = mix.gmem_bytes_est + 4 }
+    } else if(mn.starts_with("ld.global")) {
+        mix.ldg = mix.ldg + 1;
+        when(mn.contains(".v4.")) { mix.ldg_v4 = mix.ldg_v4 + 1 };
+        mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn)
+    } else if(mn.starts_with("st.global")) {
+        mix.stg = mix.stg + 1;
+        when(mn.contains(".v4.")) { mix.stg_v4 = mix.stg_v4 + 1 };
+        mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn)
+    } else if(mn.starts_with("cp.async")) {
+        when(mn.contains(".global")) {
+            mix.ldg = mix.ldg + 1;
+            mix.gmem_bytes_est = mix.gmem_bytes_est + 16
+        }
+    } else if(mn.starts_with("ld.shared") or { mn.starts_with("ldmatrix.") }) {
+        mix.lds = mix.lds + 1
+    } else if(mn.starts_with("st.shared")) {
+        mix.sts = mix.sts + 1
+    } else if(mn.starts_with("ld.local")) {
+        mix.local_loads = mix.local_loads + 1
+    } else if(mn.starts_with("st.local")) {
+        mix.local_stores = mix.local_stores + 1
+    } else if(mn.starts_with("cvta.local")) {
+        mix.local_cvta = mix.local_cvta + 1;
+        // Track destination register as a `.local` pointer.
+        let regs = extract_vregs(operands);
+        when(regs.len() > 0) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () }
+    } else if(mn.starts_with("ld.") and { not(mn.starts_with("ld.param")) }) {
+        // Generic `ld.<ty>` may dereference a `cvta.local` pointer!
+        let regs = extract_vregs(operands);
+        let is_loc = any_of(regs.len()) { i => HashMap::contains_key(local_ptr_regs, &regs[i]) };
+        if(is_loc) { mix.local_loads = mix.local_loads + 1 }
+        else { mix.ldg = mix.ldg + 1; mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn) }
+    } else if(mn.starts_with("st.")) {
+        let regs = extract_vregs(operands);
+        let is_loc = any_of(regs.len()) { i => HashMap::contains_key(local_ptr_regs, &regs[i]) };
+        if(is_loc) { mix.local_stores = mix.local_stores + 1 }
+        else { mix.stg = mix.stg + 1; mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn) }
+    } else if(mn.starts_with("dp4a.")) {
+        mix.dp4a = mix.dp4a + 1
+    } else if(mn.starts_with("mma.") or { mn.starts_with("tcgen05.mma") }) {
+        mix.fp16_bf16 = mix.fp16_bf16 + 1
+    } else if(mn.starts_with("fma.")) {
+        if(mn.contains(".f16") or { mn.contains(".bf16") }) { mix.fp16_bf16 = mix.fp16_bf16 + 1 }
+        else { mix.fma = mix.fma + 1 }
+    } else if(mn.contains(".f16") or { mn.contains(".bf16") }) {
+        mix.fp16_bf16 = mix.fp16_bf16 + 1
+    } else if(mn.contains(".f32") or { mn.contains(".f64") }) {
+        when(not(mn.starts_with("mov.")) and { not(mn.starts_with("ld.")) } and { not(mn.starts_with("st.")) }) {
+            mix.fp32 = mix.fp32 + 1
+        }
+    } else if(mn.starts_with("add.") or { mn.starts_with("sub.") } or { mn.starts_with("mul.") }
+        or { mn.starts_with("mad.") } or { mn.starts_with("div.") } or { mn.starts_with("rem.") }
+        or { mn.starts_with("and.") } or { mn.starts_with("or.") } or { mn.starts_with("xor.") }
+        or { mn.starts_with("shl.") } or { mn.starts_with("shr.") } or { mn.starts_with("popc.") }
+        or { mn.starts_with("clz.") } or { mn.starts_with("brev.") } or { mn.starts_with("bfe.") }
+        or { mn.starts_with("prmt.") } or { mn.starts_with("selp.") } or { mn.starts_with("cvt.") }) {
+        mix.int_ops = mix.int_ops + 1;
+        // Propagate local pointer taint through `add.u64 %rd_out, %rd_loc, offset`.
+        when(mn.starts_with("add.u64") or { mn.starts_with("mov.u64") }) {
+            let regs = extract_vregs(operands);
+            when(regs.len() >= 2) {
+                let src_loc = any_of(regs.len() - 1) { j => HashMap::contains_key(local_ptr_regs, &regs[j + 1]) };
+                when(src_loc) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () }
+            }
+        }
+    } else {
+        ()
+    }
+}
+
+fn is_no_def_inst(mn: &str) -> Bool {
+    mn.starts_with("st.") or { mn.starts_with("bra") } or { mn.starts_with("ret") }
+        or { mn.starts_with("bar.") } or { mn.starts_with("membar.") } or { mn.starts_with("fence.") }
+        or { mn.starts_with("cp.async") } or { mn.starts_with("mbarrier.init") }
+        or { mn.starts_with("setmaxnreg") } or { mn.starts_with("tcgen05.") }
+}
+
+// ---------------------------------------------------------------- Live-range register pressure estimator
+
+fn bit_set(bits: &mut Vec<u64>, idx: usize) -> Bool {
+    let w = idx / 64;
+    let mask = int_shl(1u64, (idx % 64) as u64);
+    let prev = bits[w];
+    let next = int_or(prev, mask);
+    bits[w] = next;
+    next != prev
+}
+
+fn bit_clear(bits: &mut Vec<u64>, idx: usize) {
+    let w = idx / 64;
+    let mask = int_shl(1u64, (idx % 64) as u64);
+    bits[w] = int_and(bits[w], int_xor(18446744073709551615u64, mask))
+}
+
+fn bit_get(bits: &Vec<u64>, idx: usize) -> Bool {
+    let w = idx / 64;
+    let mask = int_shl(1u64, (idx % 64) as u64);
+    int_and(bits[w], mask) != 0u64
+}
+
+fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred: &Vec<Bool>) -> (usize, usize) {
+    let nb = bbs.len();
+    let nregs = reg_widths.len();
+    when(nb == 0 or { nregs == 0 }) { return((0, 0), @compute_peak_liveness) };
+    let nwords = (nregs + 63) / 64;
+
+    // Map block label -> block index.
+    let mut lbl_map: HashMap<String, usize> = HashMap::new();
+    for_n(nb) { bi =>
+        let lbl_ref = &bbs[bi].label;
+        when(not(lbl_ref.is_empty())) {
+            HashMap::insert(&mut lbl_map, clone(lbl_ref), bi); ()
+        }
+    };
+
+    // Build successor index lists.
+    let mut succs: Vec<Vec<usize>> = map_n(nb) { _ => Vec::new() };
+    for_n(nb) { bi =>
+        for_n(bbs[bi].succ_labels.len()) { si =>
+            let sl = &bbs[bi].succ_labels[si];
+            when(HashMap::get(&lbl_map, sl)) { dst_r =>
+                push_unique_id(&mut succs[bi], *dst_r)
+            }
+        };
+        when(bbs[bi].falls_through and { bi + 1 < nb }) {
+            push_unique_id(&mut succs[bi], bi + 1)
+        }
+    };
+
+    // Compute per-block `use` (upward-exposed) and `def` bitsets.
+    let mut blk_use: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
+    let mut blk_def: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
+    for_n(nb) { bi =>
+        for_n(bbs[bi].insts.len()) { ii =>
+            let inst = &bbs[bi].insts[ii];
+            for_n(inst.uses.len()) { ui =>
+                let r = inst.uses[ui];
+                when(not(bit_get(&blk_def[bi], r))) { bit_set(&mut blk_use[bi], r); () }
+            };
+            for_n(inst.defs.len()) { di =>
+                bit_set(&mut blk_def[bi], inst.defs[di]); ()
+            }
+        }
+    };
+
+    // Iterative backward dataflow liveness until fixed point.
+    let mut live_in: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
+    let mut live_out: Vec<Vec<u64>> = map_n(nb) { _ => Vec::filled(nwords, 0u64) };
+    let mut changed = true;
+    let mut iter = 0usize;
+    while({ changed and { iter < 32 } }) {
+        changed = false;
+        iter = iter + 1;
+        let mut bi = nb;
+        while({ bi > 0 }) {
+            bi = bi - 1;
+            // live_out[bi] = U live_in[s]
+            for_n(succs[bi].len()) { si =>
+                let s = succs[bi][si];
+                for_n(nwords) { w =>
+                    let nv = int_or(live_out[bi][w], live_in[s][w]);
+                    when(nv != live_out[bi][w]) { live_out[bi][w] = nv; changed = true }
+                }
+            };
+            // live_in[bi] = use[bi] U (live_out[bi] & ~def[bi])
+            for_n(nwords) { w =>
+                let inv_def = int_xor(18446744073709551615u64, blk_def[bi][w]);
+                let nv = int_or(blk_use[bi][w], int_and(live_out[bi][w], inv_def));
+                when(nv != live_in[bi][w]) { live_in[bi][w] = nv; changed = true }
+            }
+        }
+    };
+
+    // Measure peak simultaneously live 32-bit register slots and predicate regs across all instructions.
+    let mut peak_regs = 0usize;
+    let mut peak_preds = 0usize;
+    let count_live = fn(live: &Vec<u64>) -> (usize, usize) {
+        let (mut rs, mut ps) = (0usize, 0usize);
+        for_n(nregs) { r =>
+            when(bit_get(live, r)) {
+                if(reg_is_pred[r]) { ps = ps + 1 } else { rs = rs + reg_widths[r] }
+            }
+        };
+        (rs, ps)
+    };
+
+    for_n(nb) { bi =>
+        let mut cur = clone(&live_out[bi]);
+        let (r0, p0) = count_live(&cur);
+        when(r0 > peak_regs) { peak_regs = r0 };
+        when(p0 > peak_preds) { peak_preds = p0 };
+        let mut ii = bbs[bi].insts.len();
+        while({ ii > 0 }) {
+            ii = ii - 1;
+            let inst = &bbs[bi].insts[ii];
+            // At the instruction itself, both defs (written) and live-out overlap briefly; include defs before clearing.
+            for_n(inst.defs.len()) { di => bit_set(&mut cur, inst.defs[di]); () };
+            let (ra, pa) = count_live(&cur);
+            when(ra > peak_regs) { peak_regs = ra };
+            when(pa > peak_preds) { peak_preds = pa };
+            for_n(inst.defs.len()) { di => bit_clear(&mut cur, inst.defs[di]) };
+            for_n(inst.uses.len()) { ui => bit_set(&mut cur, inst.uses[ui]); () };
+            let (rb, pb) = count_live(&cur);
+            when(rb > peak_regs) { peak_regs = rb };
+            when(pb > peak_preds) { peak_preds = pb }
+        }
+    };
+    (peak_regs, peak_preds)
+}
+
+// ---------------------------------------------------------------- Kernel body parser
+
+fn analyze_kernel_lines(
+    name: String,
+    ptx_ver: &str,
+    ptx_tgt: &str,
+    header_lines: &Vec<String>,
+    body_lines: &Vec<String>,
+    mod_smem_bytes: usize
+) -> PtxKernelStats {
+    let mut st = empty_ptx_stats(name);
+    st.ptx_version = String::from(ptx_ver);
+    st.ptx_target = String::from(ptx_tgt);
+
+    // Parse kernel performance directives in header (`.reqntid`, `.maxntid`, `.maxnreg`, `.minnctapersm`).
+    for_n(header_lines.len()) { hi =>
+        let ln = trim_str(strip_line_comment(header_lines[hi].as_str()));
+        when(find_substr(ln, ".reqntid", 0)) { p =>
+            when(parse_uint_at(ln, p + 8)) { (n, _) => st.req_threads = n }
+        };
+        when(find_substr(ln, ".maxntid", 0)) { p =>
+            when(parse_uint_at(ln, p + 8)) { (n, _) => st.max_threads = n }
+        };
+        when(find_substr(ln, ".maxnreg", 0)) { p =>
+            when(parse_uint_at(ln, p + 8)) { (n, _) => st.max_nreg = n }
+        };
+        when(find_substr(ln, ".minnctapersm", 0)) { p =>
+            when(parse_uint_at(ln, p + 13)) { (n, _) => st.min_blocks = n }
+        }
+    };
+
+    let mut reg_map: HashMap<String, usize> = HashMap::new();
+    let mut reg_widths: Vec<usize> = Vec::new();
+    let mut reg_is_pred: Vec<Bool> = Vec::new();
+    let mut local_ptr_regs: HashMap<String, Bool> = HashMap::new();
+    let mut bbs: Vec<PtxBB> = Vec::new();
+    Vec::push(&mut bbs, PtxBB {
+        label: String::from("__entry"), insts: Vec::new(), succ_labels: Vec::new(), falls_through: true
+    });
+    let mut cur_bb = 0usize;
+    let mut refs_mod_smem = false;
+
+    for_n(body_lines.len()) { li =>
+        let raw = trim_str(strip_line_comment(body_lines[li].as_str()));
+        when(not(raw.is_empty()) and { raw != "{" } and { raw != "}" }) {
+            when(raw.contains("__glo_smem") and { not(raw.contains("__glo_smem_k")) }) { refs_mod_smem = true };
+            if(raw.starts_with(".reg ")) {
+                parse_reg_decls(raw, &mut st)
+            } else if(raw.starts_with(".shared")) {
+                when(parse_bracket_size(raw)) { (_, sz) => st.smem_bytes = st.smem_bytes + sz }
+            } else if(raw.starts_with(".local")) {
+                when(parse_bracket_size(raw)) { (nm, sz) =>
+                    st.local_bytes = st.local_bytes + sz;
+                    Vec::push(&mut st.local_allocs, LocalAlloc { name: nm, bytes: sz })
+                }
+            } else if(raw.starts_with(".pragma") or { raw.starts_with(".param") }) {
+                ()
+            } else if(raw.ends_with(":")) {
+                // Start a new basic block at label.
+                let lbl = String::from(trim_str(raw.slice(0, raw.len() - 1)));
+                Vec::push(&mut bbs, PtxBB {
+                    label: lbl, insts: Vec::new(), succ_labels: Vec::new(), falls_through: true
+                });
+                cur_bb = bbs.len() - 1
+            } else {
+                // Instruction line (possibly predicated `@%pN` or `@!%pN`).
+                let mut s = raw;
+                let mut predicated = false;
+                let mut pred_reg_name = String::new();
+                when(s.starts_with("@")) {
+                    predicated = true;
+                    let (ptok, pafter) = first_word(s);
+                    let pregs = extract_vregs(ptok);
+                    when(pregs.len() > 0) { pred_reg_name = clone(&pregs[0]) };
+                    s = trim_str(s.slice(pafter, s.len()))
+                };
+                let (mn, after_mn) = first_word(s);
+                let ops = trim_str(s.slice(after_mn, s.len()));
+                let ops_clean = if(ops.ends_with(";")) { trim_str(ops.slice(0, ops.len() - 1)) } else { ops };
+
+                classify_inst(mn, predicated, ops_clean, &mut st.mix, &mut local_ptr_regs);
+
+                // Record CFG edges for branches / returns.
+                if(mn == "bra" or { mn.starts_with("bra.") }) {
+                    let (tgt, _) = first_word(ops_clean);
+                    when(not(tgt.is_empty())) { Vec::push(&mut bbs[cur_bb].succ_labels, String::from(tgt)) };
+                    when(not(predicated)) { bbs[cur_bb].falls_through = false }
+                } else when(mn == "ret" or { mn.starts_with("ret.") }) {
+                    when(not(predicated)) { bbs[cur_bb].falls_through = false }
+                };
+
+                // Record defs & uses for liveness analysis.
+                let mut rec = PtxInstRec { defs: Vec::new(), uses: Vec::new() };
+                when(not(pred_reg_name.is_empty())) {
+                    let pid = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, pred_reg_name.as_str());
+                    push_unique_id(&mut rec.uses, pid)
+                };
+                if(is_no_def_inst(mn)) {
+                    let rs = extract_vregs(ops_clean);
+                    for_n(rs.len()) { ri =>
+                        let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, rs[ri].as_str());
+                        push_unique_id(&mut rec.uses, id)
+                    }
+                } else if(mn == "call") {
+                    // `call (%rOut), fn_name, (%rArg0, ...)`
+                    match(find_substr(ops_clean, "),", 0)) {
+                        Some(p) =>
+                            let drs = extract_vregs(ops_clean.slice(0, p));
+                            for_n(drs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, drs[ri].as_str());
+                                push_unique_id(&mut rec.defs, id)
+                            };
+                            let urs = extract_vregs(ops_clean.slice(p + 2, ops_clean.len()));
+                            for_n(urs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
+                                push_unique_id(&mut rec.uses, id)
+                            },
+                        None =>
+                            let urs = extract_vregs(ops_clean);
+                            for_n(urs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
+                                push_unique_id(&mut rec.uses, id)
+                            }
+                    }
+                } else {
+                    match(find_first_top_comma(ops_clean)) {
+                        Some(cpos) =>
+                            let lhs = ops_clean.slice(0, cpos);
+                            let rhs = ops_clean.slice(cpos + 1, ops_clean.len());
+                            let drs = extract_vregs(lhs);
+                            for_n(drs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, drs[ri].as_str());
+                                push_unique_id(&mut rec.defs, id)
+                            };
+                            let urs = extract_vregs(rhs);
+                            for_n(urs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
+                                push_unique_id(&mut rec.uses, id)
+                            },
+                        None =>
+                            let urs = extract_vregs(ops_clean);
+                            for_n(urs.len()) { ri =>
+                                let id = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, urs[ri].as_str());
+                                push_unique_id(&mut rec.uses, id)
+                            }
+                    }
+                };
+                Vec::push(&mut bbs[cur_bb].insts, rec)
+            }
+        }
+    };
+
+    when(st.smem_bytes == 0 and { refs_mod_smem } and { mod_smem_bytes > 0 }) {
+        st.smem_bytes = mod_smem_bytes
+    };
+
+    let (peak_regs, peak_preds) = compute_peak_liveness(&bbs, &reg_widths, &reg_is_pred);
+    st.num_blocks = bbs.len();
+    st.unique_regs_used = reg_widths.len();
+    st.peak_live_regs = peak_regs;
+    st.peak_live_preds = peak_preds;
+
+    // Physical SASS register estimate from static PTX liveness:
+    // Add modest ABI/address-lowering headroom (+4 regs), respect explicit `.maxnreg`,
+    // and ensure a realistic floor of 8 registers for non-empty kernels.
+    let raw_est = if(st.mix.total_insts == 0) { 8usize }
+        else {
+            let e = peak_regs + 4;
+            if(e < 8) { 8 } else if(e > 255) { 255 } else { e }
+        };
+    st.est_phys_regs = if(st.max_nreg > 0 and { st.max_nreg < raw_est }) { st.max_nreg } else { raw_est };
+    st.high_reg_pressure = st.est_phys_regs > 64;
+    st.has_spills = st.local_bytes > 0 or { st.mix.local_loads > 0 } or { st.mix.local_stores > 0 };
+
+    // Finalize roofline metrics.
+    let flops = st.mix.fp32 + st.mix.fma * 2 + st.mix.fp16_bf16 * 2 + st.mix.dp4a * 8;
+    st.mix.flops_est = flops;
+    if(st.mix.gmem_bytes_est > 0) {
+        let ai_x100 = (flops * 100) / st.mix.gmem_bytes_est;
+        st.mix.arith_intensity_x100 = ai_x100;
+        st.mix.roofline_class = if(ai_x100 >= 800) { String::from("compute-bound") }
+            else if(ai_x100 >= 200) { String::from("balanced") }
+            else { String::from("memory-bound") }
+    } else {
+        st.mix.arith_intensity_x100 = 0;
+        st.mix.roofline_class = if(flops > 0) { String::from("compute-only") } else { String::from("control/sync") }
+    };
+
+    st
+}
+
+// ---------------------------------------------------------------- Top-level PTX module analyzer
+
+fn extract_entry_name(line: &str) -> String {
+    match(find_substr(line, ".entry", 0)) {
+        None => String::new(),
+        Some(p) =>
+            let rest = trim_str(line.slice(p + 6, line.len()));
+            let bs = rest.as_bytes();
+            let mut end = 0usize;
+            while({ end < bs.len() and { is_ident_ch(int(bs[end])) } }) { end = end + 1 };
+            String::from(rest.slice(0, end))
+    }
+}
+
+pub fn analyze_ptx_module(ptx_text: &str) -> Vec<PtxKernelStats> {
+    let lines = split_lines(ptx_text);
+    let mut ptx_ver = String::new();
+    let mut ptx_tgt = String::new();
+    let mut mod_smem_bytes = 0usize;
+    let mut out: Vec<PtxKernelStats> = Vec::new();
+
+    let n = lines.len();
+    let mut i = 0usize;
+    while({ i < n }) {
+        let ln = trim_str(strip_line_comment(lines[i].as_str()));
+        if(ln.starts_with(".version ")) {
+            ptx_ver = String::from(trim_str(ln.slice(9, ln.len())));
+            i = i + 1
+        } else if(ln.starts_with(".target ")) {
+            ptx_tgt = String::from(trim_str(ln.slice(8, ln.len())));
+            i = i + 1
+        } else if(ln.starts_with(".shared")) {
+            when(parse_bracket_size(ln)) { (_, sz) => mod_smem_bytes = mod_smem_bytes + sz };
+            i = i + 1
+        } else if(ln.contains(".entry ")) {
+            let kname = extract_entry_name(ln);
+            let mut hdr_lines: Vec<String> = Vec::new();
+            let mut body_lines: Vec<String> = Vec::new();
+            let mut depth = 0usize;
+            let mut opened = false;
+            while({ i < n and { not(opened) or { depth > 0 } } }) {
+                let raw = lines[i].as_str();
+                let clean = strip_line_comment(raw);
+                let bs = clean.as_bytes();
+                let was_open = opened;
+                for_n(bs.len()) { bi =>
+                    if(int(bs[bi]) == 123) { depth = depth + 1; opened = true }
+                    else when(int(bs[bi]) == 125 and { depth > 0 }) { depth = depth - 1 }
+                };
+                if(not(was_open)) { Vec::push(&mut hdr_lines, clone(&lines[i])) }
+                else if(depth > 0) { Vec::push(&mut body_lines, clone(&lines[i])) }
+                else { () };
+                i = i + 1
+            };
+            when(not(kname.is_empty())) {
+                Vec::push(&mut out, analyze_kernel_lines(kname, ptx_ver.as_str(), ptx_tgt.as_str(), &hdr_lines, &body_lines, mod_smem_bytes))
+            }
+        } else {
+            i = i + 1
+        }
+    };
+    out
+}

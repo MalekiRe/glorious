@@ -1,0 +1,460 @@
+// Ariadne-Rendered Human Report & Structured JSON Formatter for `glorious-gpu-inspect`.
+//
+// Reuses `crate::front::render` directly for multi-line Ariadne source-span diagnostics
+// (respecting `--no-color` and `NO_COLOR`), and produces strictly valid JSON for `--json`.
+
+use std::vec::{Vec};
+use crate::front::render::{
+    Severity, RichDiag, rich_diag, add_label, add_note, add_help, render_ariadne
+};
+use crate::arch::{ArchSpec, OccupancyResult, fmt_pct_x10, fmt_pct_x10_num};
+use crate::ptx::{PtxKernelStats};
+use crate::analyze::{Finding, SsaAnalysis};
+
+pub struct TargetSummary {
+    pub ptx_requested: Bool,
+    pub ptx_ok: Bool,
+    pub ptx_bytes: usize,
+    pub ptx_kernels: usize,
+    pub ptx_err: String,
+    pub spirv_requested: Bool,
+    pub spirv_ok: Bool,
+    pub spirv_bytes: usize,
+    pub spirv_words: usize,
+    pub spirv_version: String,
+    pub spirv_bound: usize,
+    pub spirv_err: String,
+    pub wgsl_requested: Bool,
+    pub wgsl_ok: Bool,
+    pub wgsl_bytes: usize,
+    pub wgsl_lines: usize,
+    pub wgsl_entries: usize,
+    pub wgsl_err: String
+}
+
+pub struct KernelReport {
+    pub name: String,
+    pub file_path: String,
+    pub file_idx: usize,
+    pub line: usize,
+    pub col: usize,
+    pub metric_source: String, // "[ptxas]" or "[static-ptx]"
+    pub ptx: PtxKernelStats,
+    pub ssa: SsaAnalysis,
+    pub ptxas_used: Bool,
+    pub ptxas_regs: usize,
+    pub ptxas_smem: usize,
+    pub ptxas_cmem: usize,
+    pub ptxas_spill_stores: usize,
+    pub ptxas_spill_loads: usize,
+    pub ptxas_lmem: usize,
+    pub eff_regs: usize,
+    pub eff_smem: usize,
+    pub eff_local_bytes: usize,
+    pub eff_spill_stores: usize,
+    pub eff_spill_loads: usize,
+    pub has_any_spill: Bool,
+    pub occ: OccupancyResult,
+    pub findings: Vec<Finding>
+}
+
+// ---------------------------------------------------------------- Binary SPIR-V & WGSL inspection helpers
+
+fn le_u32(bs: &Vec<u8>, off: usize) -> usize {
+    if(off + 4 > bs.len()) { 0 }
+    else {
+        int_or(
+            int_or(bs[off] as usize, int_shl(bs[off + 1] as usize, 8usize)),
+            int_or(int_shl(bs[off + 2] as usize, 16usize), int_shl(bs[off + 3] as usize, 24usize))
+        )
+    }
+}
+
+pub fn inspect_spirv_bytes(bs: &Vec<u8>) -> (usize, String, usize) {
+    let words = bs.len() / 4;
+    if(bs.len() < 20) { (words, String::from("0.0"), 0) }
+    else {
+        let ver_word = le_u32(bs, 4);
+        let major = int_and(int_shr(ver_word, 16usize), 255usize);
+        let minor = int_and(int_shr(ver_word, 8usize), 255usize);
+        let bound = le_u32(bs, 12);
+        (words, str_cat((major, ".", minor)), bound)
+    }
+}
+
+pub fn inspect_wgsl_text(text: &str) -> (usize, usize) {
+    let bs = text.as_bytes();
+    let mut lines = if(bs.len() > 0) { 1usize } else { 0usize };
+    for_n(bs.len()) { i => when(int(bs[i]) == 10) { lines = lines + 1 } };
+    // Count `@compute` entries.
+    let needle = "@compute".as_bytes();
+    let mut entries = 0usize;
+    when(bs.len() >= needle.len()) {
+        let mut i = 0usize;
+        let lim = bs.len() - needle.len();
+        while({ i <= lim }) {
+            when(all_of(needle.len()) { j => bs[i + j] == needle[j] }) {
+                entries = entries + 1;
+                i = i + needle.len()
+            };
+            i = i + 1
+        }
+    };
+    (lines, entries)
+}
+
+// ---------------------------------------------------------------- ANSI & formatting helpers
+
+const C_RESET: &'static str = "\u{1b}[0m";
+const C_BOLD: &'static str = "\u{1b}[1m";
+const C_DIM: &'static str = "\u{1b}[90m";
+const C_CYAN: &'static str = "\u{1b}[1;96m";
+const C_GREEN: &'static str = "\u{1b}[1;92m";
+const C_YELLOW: &'static str = "\u{1b}[1;93m";
+const C_RED: &'static str = "\u{1b}[1;91m";
+
+fn push_c(out: &mut String, color: Bool, code: &str, text: &str) {
+    if(color and { code.len() > 0 }) {
+        out.push_str(code); out.push_str(text); out.push_str(C_RESET)
+    } else {
+        out.push_str(text)
+    }
+}
+
+fn fmt_x100(v: usize) -> String {
+    let whole = v / 100;
+    let frac = v % 100;
+    if(frac < 10) { str_cat((whole, ".0", frac)) } else { str_cat((whole, ".", frac)) }
+}
+
+fn finding_to_rich_diag(f: &Finding) -> RichDiag {
+    let sev = if(f.severity.as_str() == "error") { Severity::Error }
+        else if(f.severity.as_str() == "warning") { Severity::Warning }
+        else { Severity::Note };
+    let mut rd = rich_diag(sev, f.code.as_str(), clone(&f.message));
+    add_label(&mut rd, f.file_idx, f.start, f.end, clone(&f.primary_label), true);
+    when(f.has_sec) {
+        add_label(&mut rd, f.file_idx, f.sec_start, f.sec_end, clone(&f.sec_label), false)
+    };
+    add_note(&mut rd, clone(&f.note));
+    add_help(&mut rd, clone(&f.help));
+    rd
+}
+
+// ---------------------------------------------------------------- Human-readable Ariadne report
+
+pub fn render_text_report(
+    input_path: &str,
+    spec: &ArchSpec,
+    block_size: usize,
+    target_arg: &str,
+    ptxas_path: &str,
+    targets: &TargetSummary,
+    kernels: &Vec<KernelReport>,
+    sources: &Vec<(String, String)>,
+    use_color: Bool
+) -> String {
+    let mut out = String::with_capacity(4096);
+    push_c(&mut out, use_color, C_CYAN, "=== Glorious GPU Kernel Profiler & Occupancy Inspector ===");
+    out.push('\n');
+    push_parts(&mut out, ("Input      : ", input_path, "\n"));
+    push_parts(&mut out, ("Arch       : ", spec.label.as_str(), " [max ", spec.max_warps_per_sm, " warps/SM, ", spec.max_blocks_per_sm, " blocks/SM, ", spec.max_smem_per_sm, " B SMEM/SM]\n"));
+    push_parts(&mut out, ("Block Size : ", block_size, " threads (", (block_size + 31) / 32, " warps/block)\n"));
+    push_parts(&mut out, ("Target     : ", target_arg, "\n"));
+    if(not(ptxas_path.is_empty())) {
+        push_parts(&mut out, ("Metrics    : [ptxas] (", ptxas_path, ")\n"))
+    } else {
+        out.push_str("Metrics    : [static-ptx] (standalone CPU PTX/SSA analyzer)\n")
+    };
+
+    // Target backend summary
+    out.push('\n');
+    push_c(&mut out, use_color, C_BOLD, "Targets:");
+    out.push('\n');
+    when(targets.ptx_requested) {
+        if(targets.ptx_ok) {
+            push_parts(&mut out, ("  - PTX    : OK (", targets.ptx_bytes, " bytes, ", targets.ptx_kernels, " entry kernel(s))\n"))
+        } else {
+            push_parts(&mut out, ("  - PTX    : ERROR (", targets.ptx_err.as_str(), ")\n"))
+        }
+    };
+    when(targets.spirv_requested) {
+        if(targets.spirv_ok) {
+            push_parts(&mut out, ("  - SPIR-V : OK (", targets.spirv_bytes, " bytes, ", targets.spirv_words, " words, v", targets.spirv_version.as_str(), ", id_bound=", targets.spirv_bound, ")\n"))
+        } else {
+            push_parts(&mut out, ("  - SPIR-V : SKIPPED/ERR (", targets.spirv_err.as_str(), ")\n"))
+        }
+    };
+    when(targets.wgsl_requested) {
+        if(targets.wgsl_ok) {
+            push_parts(&mut out, ("  - WGSL   : OK (", targets.wgsl_bytes, " bytes, ", targets.wgsl_lines, " lines, ", targets.wgsl_entries, " @compute entry(s))\n"))
+        } else {
+            push_parts(&mut out, ("  - WGSL   : SKIPPED/ERR (", targets.wgsl_err.as_str(), ")\n"))
+        }
+    };
+
+    // Per-kernel detailed profiling cards
+    let mut all_diags: Vec<RichDiag> = Vec::new();
+    for_n(kernels.len()) { ki =>
+        let k = &kernels[ki];
+        out.push('\n');
+        push_c(&mut out, use_color, C_DIM, "----------------------------------------------------------------");
+        out.push('\n');
+        push_c(&mut out, use_color, C_BOLD, "Kernel: ");
+        push_c(&mut out, use_color, C_CYAN, k.name.as_str());
+        push_parts(&mut out, ("  (", k.file_path.as_str(), ":", k.line, ":", k.col, ")  ", k.metric_source.as_str(), "\n"));
+
+        // Occupancy line
+        let occ_s = fmt_pct_x10(k.occ.occupancy_pct_x10);
+        let occ_col = if(k.occ.occupancy_pct_x10 >= 750) { C_GREEN } else if(k.occ.occupancy_pct_x10 >= 500) { C_YELLOW } else { C_RED };
+        out.push_str("  Occupancy    : ");
+        push_c(&mut out, use_color, occ_col, occ_s.as_str());
+        push_parts(&mut out, (
+            (" (", k.occ.active_warps_per_sm, "/", k.occ.max_warps_per_sm, " warps/SM, ", k.occ.active_blocks_per_sm, " blocks/SM, "),
+            (k.occ.active_threads_per_sm, " threads/SM)  limiter=", k.occ.limiter.as_str(), "\n")
+        ));
+        push_parts(&mut out, (
+            ("  Limits/SM    : warps=", k.occ.blocks_by_warps, " blk, max_blocks=", k.occ.blocks_by_max_blocks, " blk, "),
+            ("regs=", k.occ.blocks_by_regs, " blk, smem=", k.occ.blocks_by_smem, " blk\n")
+        ));
+
+        // Registers, SMEM, Local/Spills
+        if(k.ptxas_used) {
+            push_parts(&mut out, (
+                ("  Registers    : ", k.eff_regs, " SASS regs/thread [ptxas] (static-ptx live est: ", k.ptx.est_phys_regs, ", peak live: ", k.ptx.peak_live_regs, ", declared vregs: ", k.ptx.declared_vregs, ")\n")
+            ))
+        } else {
+            push_parts(&mut out, (
+                ("  Registers    : ", k.eff_regs, " regs/thread [static-ptx] (peak live: ", k.ptx.peak_live_regs, ", preds: ", k.ptx.peak_live_preds, ", declared vregs: ", k.ptx.declared_vregs, ")\n")
+            ))
+        };
+        push_parts(&mut out, (
+            ("  Shared Mem   : ", k.eff_smem, " B / ", spec.max_smem_per_block, " B max/block (48 KB std=", spec.std_smem_per_block, " B, alloc=", k.occ.smem_alloc_bytes, " B)\n")
+        ));
+        let spill_col = if(k.has_any_spill) { C_RED } else { C_GREEN };
+        out.push_str("  Local/Spills : ");
+        let spill_txt = str_cat((
+            k.eff_local_bytes, " B local, ", k.eff_spill_stores, " B spill stores, ", k.eff_spill_loads, " B spill loads"
+        ));
+        push_c(&mut out, use_color, spill_col, spill_txt.as_str());
+        when(k.ptxas_used and { k.ptxas_cmem > 0 }) {
+            push_parts(&mut out, ("  |  cmem: ", k.ptxas_cmem, " B"))
+        };
+        out.push('\n');
+
+        // Instruction mix & roofline
+        let m = &k.ptx.mix;
+        let ai_s = fmt_x100(m.arith_intensity_x100);
+        push_parts(&mut out, (
+            ("  Inst Mix     : total=", m.total_insts, " | FP32=", m.fp32, " FMA=", m.fma, " FP16/BF16=", m.fp16_bf16),
+            (" DP4A=", m.dp4a, " INT=", m.int_ops, "\n")
+        ));
+        push_parts(&mut out, (
+            ("  Mem/Sync Mix : LDG=", m.ldg, " (v4=", m.ldg_v4, ") STG=", m.stg, " (v4=", m.stg_v4, ")"),
+            (" LDS=", m.lds, " STS=", m.sts, " ATOM=", m.atomics, " SHFL=", m.shuffles),
+            (" BAR=", m.barriers, " BR=", m.branches, "\n")
+        ));
+        push_parts(&mut out, (
+            ("  Roofline     : ", m.flops_est, " FLOPs / ", m.gmem_bytes_est, " B global => "),
+            (ai_s.as_str(), " FLOP/B [", m.roofline_class.as_str(), "]\n")
+        ));
+        push_parts(&mut out, (
+            ("  Static Checks: gmem_coalesced=", k.ssa.coalesced_gmem_ops, " gmem_strided=", k.ssa.uncoalesced_gmem_ops),
+            (" smem_conflicts=", k.ssa.smem_bank_conflict_ops, " div_branches=", k.ssa.divergent_branches, " div_barriers=", k.ssa.divergent_barriers, "\n")
+        ));
+
+        // Optimization hints
+        for_n(k.occ.hints.len()) { hi =>
+            out.push_str("  ");
+            push_c(&mut out, use_color, C_GREEN, "hint: ");
+            out.push_str(k.occ.hints[hi].as_str());
+            out.push('\n')
+        };
+
+        for_n(k.findings.len()) { fi =>
+            Vec::push(&mut all_diags, finding_to_rich_diag(&k.findings[fi]))
+        }
+    };
+
+    when(all_diags.len() > 0) {
+        out.push('\n');
+        push_c(&mut out, use_color, C_BOLD, "=== Diagnostics ===");
+        out.push('\n');
+        out.push_str(render_ariadne(sources, &all_diags, use_color).as_str())
+    };
+
+    out
+}
+
+// ---------------------------------------------------------------- JSON serializer
+
+fn json_escape(s: &str) -> String {
+    let bs = s.as_bytes();
+    let mut out = String::with_capacity(bs.len() + 8);
+    out.push('"');
+    for_n(bs.len()) { i =>
+        let c = int(bs[i]);
+        if(c == 34) { out.push_str("\\\"") }
+        else if(c == 92) { out.push_str("\\\\") }
+        else if(c == 10) { out.push_str("\\n") }
+        else if(c == 13) { out.push_str("\\r") }
+        else if(c == 9) { out.push_str("\\t") }
+        else if(c < 32) { out.push_str(" ") }
+        else { out.push(char(c) else { '?' }) }
+    };
+    out.push('"');
+    out
+}
+
+fn push_jstr(out: &mut String, s: &str) { out.push_str(json_escape(s).as_str()) }
+fn push_jbool(out: &mut String, b: Bool) { out.push_str(if(b) { "true" } else { "false" }) }
+
+pub fn render_json_report(
+    input_path: &str,
+    spec: &ArchSpec,
+    block_size: usize,
+    target_arg: &str,
+    ptxas_path: &str,
+    targets: &TargetSummary,
+    kernels: &Vec<KernelReport>
+) -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("{\n");
+    out.push_str("  \"file\": "); push_jstr(&mut out, input_path); out.push_str(",\n");
+    out.push_str("  \"arch\": "); push_jstr(&mut out, spec.id.as_str()); out.push_str(",\n");
+    out.push_str("  \"arch_label\": "); push_jstr(&mut out, spec.label.as_str()); out.push_str(",\n");
+    push_parts(&mut out, ("  \"block_size\": ", block_size, ",\n"));
+    out.push_str("  \"target\": "); push_jstr(&mut out, target_arg); out.push_str(",\n");
+    out.push_str("  \"ptxas_used\": "); push_jbool(&mut out, not(ptxas_path.is_empty())); out.push_str(",\n");
+    out.push_str("  \"ptxas_path\": "); push_jstr(&mut out, ptxas_path); out.push_str(",\n");
+
+    // Targets summary object
+    out.push_str("  \"targets\": {\n");
+    out.push_str("    \"ptx\": {\"requested\": "); push_jbool(&mut out, targets.ptx_requested);
+    out.push_str(", \"ok\": "); push_jbool(&mut out, targets.ptx_ok);
+    push_parts(&mut out, (", \"bytes\": ", targets.ptx_bytes, ", \"kernels\": ", targets.ptx_kernels, ", \"error\": "));
+    push_jstr(&mut out, targets.ptx_err.as_str()); out.push_str("},\n");
+
+    out.push_str("    \"spirv\": {\"requested\": "); push_jbool(&mut out, targets.spirv_requested);
+    out.push_str(", \"ok\": "); push_jbool(&mut out, targets.spirv_ok);
+    push_parts(&mut out, (", \"bytes\": ", targets.spirv_bytes, ", \"words\": ", targets.spirv_words, ", \"version\": "));
+    push_jstr(&mut out, targets.spirv_version.as_str());
+    push_parts(&mut out, (", \"id_bound\": ", targets.spirv_bound, ", \"error\": "));
+    push_jstr(&mut out, targets.spirv_err.as_str()); out.push_str("},\n");
+
+    out.push_str("    \"wgsl\": {\"requested\": "); push_jbool(&mut out, targets.wgsl_requested);
+    out.push_str(", \"ok\": "); push_jbool(&mut out, targets.wgsl_ok);
+    push_parts(&mut out, (", \"bytes\": ", targets.wgsl_bytes, ", \"lines\": ", targets.wgsl_lines, ", \"entries\": ", targets.wgsl_entries, ", \"error\": "));
+    push_jstr(&mut out, targets.wgsl_err.as_str()); out.push_str("}\n");
+    out.push_str("  },\n");
+
+    // Kernels array
+    out.push_str("  \"kernels\": [\n");
+    for_n(kernels.len()) { ki =>
+        let k = &kernels[ki];
+        let m = &k.ptx.mix;
+        out.push_str("    {\n");
+        out.push_str("      \"name\": "); push_jstr(&mut out, k.name.as_str()); out.push_str(",\n");
+        out.push_str("      \"file\": "); push_jstr(&mut out, k.file_path.as_str()); out.push_str(",\n");
+        push_parts(&mut out, ("      \"line\": ", k.line, ",\n"));
+        push_parts(&mut out, ("      \"col\": ", k.col, ",\n"));
+        out.push_str("      \"metric_source\": "); push_jstr(&mut out, k.metric_source.as_str()); out.push_str(",\n");
+        push_parts(&mut out, ("      \"registers\": ", k.eff_regs, ",\n"));
+        push_parts(&mut out, ("      \"static_live_regs_est\": ", k.ptx.est_phys_regs, ",\n"));
+        push_parts(&mut out, ("      \"peak_live_regs\": ", k.ptx.peak_live_regs, ",\n"));
+        push_parts(&mut out, ("      \"declared_vregs\": ", k.ptx.declared_vregs, ",\n"));
+        push_parts(&mut out, ("      \"smem_bytes\": ", k.eff_smem, ",\n"));
+        push_parts(&mut out, ("      \"cmem_bytes\": ", k.ptxas_cmem, ",\n"));
+        push_parts(&mut out, ("      \"local_bytes\": ", k.eff_local_bytes, ",\n"));
+        push_parts(&mut out, ("      \"spill_stores_bytes\": ", k.eff_spill_stores, ",\n"));
+        push_parts(&mut out, ("      \"spill_loads_bytes\": ", k.eff_spill_loads, ",\n"));
+        out.push_str("      \"has_spills\": "); push_jbool(&mut out, k.has_any_spill); out.push_str(",\n");
+
+        // Occupancy object
+        let occ_num = fmt_pct_x10_num(k.occ.occupancy_pct_x10);
+        out.push_str("      \"occupancy\": {\n");
+        push_parts(&mut out, ("        \"percent\": ", occ_num.as_str(), ",\n"));
+        push_parts(&mut out, ("        \"active_warps_per_sm\": ", k.occ.active_warps_per_sm, ",\n"));
+        push_parts(&mut out, ("        \"max_warps_per_sm\": ", k.occ.max_warps_per_sm, ",\n"));
+        push_parts(&mut out, ("        \"active_blocks_per_sm\": ", k.occ.active_blocks_per_sm, ",\n"));
+        push_parts(&mut out, ("        \"active_threads_per_sm\": ", k.occ.active_threads_per_sm, ",\n"));
+        push_parts(&mut out, ("        \"block_size\": ", k.occ.block_size, ",\n"));
+        out.push_str("        \"limiter\": "); push_jstr(&mut out, k.occ.limiter.as_str()); out.push_str(",\n");
+        push_parts(&mut out, ("        \"blocks_by_warps\": ", k.occ.blocks_by_warps, ",\n"));
+        push_parts(&mut out, ("        \"blocks_by_max_blocks\": ", k.occ.blocks_by_max_blocks, ",\n"));
+        push_parts(&mut out, ("        \"blocks_by_regs\": ", k.occ.blocks_by_regs, ",\n"));
+        push_parts(&mut out, ("        \"blocks_by_smem\": ", k.occ.blocks_by_smem, "\n"));
+        out.push_str("      },\n");
+
+        // Instruction mix
+        let ai_s = fmt_x100(m.arith_intensity_x100);
+        out.push_str("      \"instruction_mix\": {\n");
+        push_parts(&mut out, ("        \"total\": ", m.total_insts, ",\n"));
+        push_parts(&mut out, ("        \"fp32\": ", m.fp32, ",\n"));
+        push_parts(&mut out, ("        \"fp16_bf16\": ", m.fp16_bf16, ",\n"));
+        push_parts(&mut out, ("        \"fma\": ", m.fma, ",\n"));
+        push_parts(&mut out, ("        \"dp4a\": ", m.dp4a, ",\n"));
+        push_parts(&mut out, ("        \"int\": ", m.int_ops, ",\n"));
+        push_parts(&mut out, ("        \"ldg\": ", m.ldg, ",\n"));
+        push_parts(&mut out, ("        \"stg\": ", m.stg, ",\n"));
+        push_parts(&mut out, ("        \"ldg_v4\": ", m.ldg_v4, ",\n"));
+        push_parts(&mut out, ("        \"stg_v4\": ", m.stg_v4, ",\n"));
+        push_parts(&mut out, ("        \"lds\": ", m.lds, ",\n"));
+        push_parts(&mut out, ("        \"sts\": ", m.sts, ",\n"));
+        push_parts(&mut out, ("        \"atomics\": ", m.atomics, ",\n"));
+        push_parts(&mut out, ("        \"shuffles\": ", m.shuffles, ",\n"));
+        push_parts(&mut out, ("        \"barriers\": ", m.barriers, ",\n"));
+        push_parts(&mut out, ("        \"branches\": ", m.branches, "\n"));
+        out.push_str("      },\n");
+
+        // Roofline
+        out.push_str("      \"roofline\": {\n");
+        push_parts(&mut out, ("        \"flops\": ", m.flops_est, ",\n"));
+        push_parts(&mut out, ("        \"gmem_bytes\": ", m.gmem_bytes_est, ",\n"));
+        push_parts(&mut out, ("        \"arithmetic_intensity\": ", ai_s.as_str(), ",\n"));
+        out.push_str("        \"classification\": "); push_jstr(&mut out, m.roofline_class.as_str()); out.push_str("\n");
+        out.push_str("      },\n");
+
+        // Static analysis summary
+        out.push_str("      \"static_analysis\": {\n");
+        push_parts(&mut out, ("        \"coalesced_gmem_ops\": ", k.ssa.coalesced_gmem_ops, ",\n"));
+        push_parts(&mut out, ("        \"uncoalesced_gmem_ops\": ", k.ssa.uncoalesced_gmem_ops, ",\n"));
+        push_parts(&mut out, ("        \"max_gmem_stride\": ", k.ssa.max_gmem_stride, ",\n"));
+        push_parts(&mut out, ("        \"smem_bank_conflict_ops\": ", k.ssa.smem_bank_conflict_ops, ",\n"));
+        push_parts(&mut out, ("        \"max_smem_conflict_ways\": ", k.ssa.max_smem_conflict_ways, ",\n"));
+        push_parts(&mut out, ("        \"divergent_branches\": ", k.ssa.divergent_branches, ",\n"));
+        push_parts(&mut out, ("        \"divergent_barriers\": ", k.ssa.divergent_barriers, "\n"));
+        out.push_str("      },\n");
+
+        // Hints
+        out.push_str("      \"hints\": [");
+        for_n(k.occ.hints.len()) { hi =>
+            when(hi > 0) { out.push_str(", ") };
+            push_jstr(&mut out, k.occ.hints[hi].as_str())
+        };
+        out.push_str("],\n");
+
+        // Diagnostics
+        out.push_str("      \"diagnostics\": [\n");
+        for_n(k.findings.len()) { fi =>
+            let f = &k.findings[fi];
+            out.push_str("        {\"code\": "); push_jstr(&mut out, f.code.as_str());
+            out.push_str(", \"severity\": "); push_jstr(&mut out, f.severity.as_str());
+            out.push_str(", \"category\": "); push_jstr(&mut out, f.category.as_str());
+            push_parts(&mut out, (", \"line\": ", f.line, ", \"col\": ", f.col, ", \"message\": "));
+            push_jstr(&mut out, f.message.as_str());
+            out.push_str(", \"help\": "); push_jstr(&mut out, f.help.as_str());
+            out.push_str("}");
+            when(fi + 1 < k.findings.len()) { out.push(',') };
+            out.push('\n')
+        };
+        out.push_str("      ]\n");
+
+        out.push_str("    }");
+        when(ki + 1 < kernels.len()) { out.push(',') };
+        out.push('\n')
+    };
+    out.push_str("  ]\n");
+    out.push_str("}\n");
+    out
+}

@@ -1,0 +1,255 @@
+// Optional CPU-only `ptxas -v` Overlay.
+//
+// Auto-detects `ptxas` via `--ptxas <path>`, `PATH`, `/opt/cuda/bin/ptxas`,
+// or `/usr/local/cuda/bin/ptxas`. Runs `ptxas -v --gpu-name=<arch>` purely on
+// the CPU to overlay exact hardware SASS register count, spill stores/loads,
+// shared memory, local memory, and constant memory onto the static report.
+// NEVER invokes any CUDA driver or GPU device.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::host::{
+    FileWrite, FileList, FileChange, Process, ProcessEnvironment, Clock,
+    write_file, file_kind, remove_file, run_process, env, monotonic
+};
+
+pub struct PtxasEntry {
+    pub name: String,
+    pub registers: usize,
+    pub smem_bytes: usize,
+    pub cmem_bytes: usize,
+    pub spill_stores_bytes: usize,
+    pub spill_loads_bytes: usize,
+    pub lmem_bytes: usize,
+    pub has_data: Bool
+}
+
+pub struct PtxasReport {
+    pub ptxas_path: String,
+    pub entries: HashMap<String, PtxasEntry>,
+    pub default_entry: Option<PtxasEntry>,
+    pub raw_log: String
+}
+
+pub fn empty_ptxas_entry(name: String) -> PtxasEntry {
+    PtxasEntry {
+        name: name, registers: 0, smem_bytes: 0, cmem_bytes: 0,
+        spill_stores_bytes: 0, spill_loads_bytes: 0, lmem_bytes: 0, has_data: false
+    }
+}
+
+fn is_file_present(path: &str) -> Bool / {FileList} {
+    when(path.is_empty()) { return(false, @is_file_present) };
+    match(file_kind(String::from(path))) {
+        Ok(_) => true,
+        Err(_) => false
+    }
+}
+
+pub fn detect_ptxas(explicit: &str) -> Option<String> / {FileList, ProcessEnvironment} {
+    when(not(explicit.is_empty())) {
+        if(is_file_present(explicit)) { return(Some(String::from(explicit)), @detect_ptxas) }
+        else { return(None, @detect_ptxas) }
+    };
+    // Search PATH directories.
+    when(env(String::from("PATH"))) { opt_path =>
+        when(opt_path) { path_s =>
+            let bs = path_s.as_bytes();
+            let mut start = 0usize;
+            for_n(bs.len() + 1) { i =>
+                when(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
+                    when(i > start) {
+                        let dir = path_s.as_str().slice(start, i);
+                        let cand = str_cat((dir, "/ptxas"));
+                        when(is_file_present(cand.as_str())) {
+                            return(Some(cand), @detect_ptxas)
+                        }
+                    };
+                    start = i + 1
+                }
+            }
+        }
+    };
+    if(is_file_present("/opt/cuda/bin/ptxas")) { Some(String::from("/opt/cuda/bin/ptxas")) }
+    else if(is_file_present("/usr/local/cuda/bin/ptxas")) { Some(String::from("/usr/local/cuda/bin/ptxas")) }
+    else { None }
+}
+
+// ---------------------------------------------------------------- Output parser
+
+fn find_sub(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    when(nb.len() == 0) { return(Some(from), @find_sub) };
+    when(from + nb.len() > hb.len()) { return(None, @find_sub) };
+    let mut i = from;
+    let lim = hb.len() - nb.len();
+    while({ i <= lim }) {
+        when(all_of(nb.len()) { j => hb[i + j] == nb[j] }) { return(Some(i), @find_sub) };
+        i = i + 1
+    };
+    None
+}
+
+fn parse_uint_before(s: &str, before_pos: usize) -> Option<usize> {
+    let bs = s.as_bytes();
+    let mut end = if(before_pos <= bs.len()) { before_pos } else { bs.len() };
+    while({ end > 0 and { int(bs[end - 1]) == 32 or { int(bs[end - 1]) == 9 } } }) { end = end - 1 };
+    let mut start = end;
+    while({ start > 0 and { int(bs[start - 1]) >= 48 and { int(bs[start - 1]) <= 57 } } }) { start = start - 1 };
+    when(start == end) { return(None, @parse_uint_before) };
+    let mut acc = 0usize;
+    for_range(start, end) { i => acc = acc * 10 + ((int(bs[i]) - 48) as usize) };
+    Some(acc)
+}
+
+fn parse_uint_after(s: &str, from: usize) -> Option<usize> {
+    let bs = s.as_bytes();
+    let mut i = from;
+    while({ i < bs.len() and { int(bs[i]) == 32 or { int(bs[i]) == 9 } } }) { i = i + 1 };
+    let start = i;
+    let mut acc = 0usize;
+    while({ i < bs.len() and { int(bs[i]) >= 48 and { int(bs[i]) <= 57 } } }) {
+        acc = acc * 10 + ((int(bs[i]) - 48) as usize);
+        i = i + 1
+    };
+    if(i > start) { Some(acc) } else { None }
+}
+
+fn split_log_lines(s: &str) -> Vec<String> {
+    let bs = s.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    for_n(bs.len()) { i =>
+        when(int(bs[i]) == 10) {
+            let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
+            Vec::push(&mut out, String::from(s.slice(start, end)));
+            start = i + 1
+        }
+    };
+    when(start < bs.len()) { Vec::push(&mut out, String::from(s.slice(start, bs.len()))) };
+    out
+}
+
+fn parse_quoted_name(line: &str, marker: &str) -> Option<String> {
+    match(find_sub(line, marker, 0)) {
+        None => None,
+        Some(p) =>
+            let s = p + marker.len();
+            match(find_sub(line, "'", s)) {
+                Some(e) => Some(String::from(line.slice(s, e))),
+                None => None
+            }
+    }
+}
+
+pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
+    let lines = split_log_lines(log.as_str());
+    let mut entries: HashMap<String, PtxasEntry> = HashMap::new();
+    let mut cur_name = String::new();
+    let mut cur = empty_ptxas_entry(String::new());
+    let mut def_entry: Option<PtxasEntry> = None;
+
+    let flush_cur = fn(entries_m: &mut HashMap<String, PtxasEntry>, def_e: &mut Option<PtxasEntry>, c: &mut PtxasEntry) {
+        when(c.has_data) {
+            if(not(c.name.is_empty())) {
+                let k = clone(&c.name);
+                let val = PtxasEntry {
+                    name: clone(&c.name), registers: c.registers, smem_bytes: c.smem_bytes,
+                    cmem_bytes: c.cmem_bytes, spill_stores_bytes: c.spill_stores_bytes,
+                    spill_loads_bytes: c.spill_loads_bytes, lmem_bytes: c.lmem_bytes, has_data: true
+                };
+                HashMap::insert(entries_m, k, val); ()
+            } else {
+                *def_e = Some(PtxasEntry {
+                    name: String::new(), registers: c.registers, smem_bytes: c.smem_bytes,
+                    cmem_bytes: c.cmem_bytes, spill_stores_bytes: c.spill_stores_bytes,
+                    spill_loads_bytes: c.spill_loads_bytes, lmem_bytes: c.lmem_bytes, has_data: true
+                })
+            }
+        }
+    };
+
+    for_n(lines.len()) { li =>
+        let ln = lines[li].as_str();
+        // Check for new entry function header: `Compiling entry function '<name>' for '<sm>'`
+        match(parse_quoted_name(ln, "Compiling entry function '")) {
+            Some(nm) =>
+                flush_cur(&mut entries, &mut def_entry, &mut cur);
+                cur_name = clone(&nm);
+                cur = empty_ptxas_entry(nm),
+            None =>
+                // Parse metrics on this line
+                when(find_sub(ln, "Used ", 0)) { p =>
+                    when(find_sub(ln, " registers", p)) { rp =>
+                        when(parse_uint_after(ln, p + 5)) { n =>
+                            when(rp > p) { cur.registers = n; cur.has_data = true }
+                        }
+                    }
+                };
+                when(find_sub(ln, " bytes smem", 0)) { p =>
+                    when(parse_uint_before(ln, p)) { n => cur.smem_bytes = cur.smem_bytes + n; cur.has_data = true }
+                };
+                when(find_sub(ln, " bytes spill stores", 0)) { p =>
+                    when(parse_uint_before(ln, p)) { n => cur.spill_stores_bytes = cur.spill_stores_bytes + n; cur.has_data = true }
+                };
+                when(find_sub(ln, " bytes spill loads", 0)) { p =>
+                    when(parse_uint_before(ln, p)) { n => cur.spill_loads_bytes = cur.spill_loads_bytes + n; cur.has_data = true }
+                };
+                when(find_sub(ln, " bytes lmem", 0)) { p =>
+                    when(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true }
+                };
+                when(find_sub(ln, " bytes stack frame", 0)) { p =>
+                    when(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true }
+                };
+                // Sum all `N bytes cmem[k]` occurrences on the line.
+                let mut cpos = 0usize;
+                while({ cpos < ln.len() }) {
+                    match(find_sub(ln, " bytes cmem", cpos)) {
+                        None => cpos = ln.len(),
+                        Some(p) =>
+                            when(parse_uint_before(ln, p)) { n => cur.cmem_bytes = cur.cmem_bytes + n; cur.has_data = true };
+                            cpos = p + 11
+                    }
+                }
+        }
+    };
+    flush_cur(&mut entries, &mut def_entry, &mut cur);
+    let _ = cur_name;
+    PtxasReport { ptxas_path: ptxas_path, entries: entries, default_entry: def_entry, raw_log: log }
+}
+
+pub fn run_ptxas_overlay(ptxas_bin: &str, ptx_text: &str, ptx_sm: &str) -> Result<PtxasReport, String> / {FileWrite, FileChange, Process, Clock} {
+    let stamp = monotonic();
+    let ptx_path = str_cat(("/tmp/glorious_gpu_inspect_", stamp, ".ptx"));
+    let out_path = str_cat(("/tmp/glorious_gpu_inspect_", stamp, ".cubin"));
+    match(write_file(clone(&ptx_path), ptx_text.as_bytes().to_vec())) {
+        Ok(_) => (),
+        Err(_) => return(Err(str_cat(("ptxas: failed to write temporary PTX file ", ptx_path.as_str()))), @run_ptxas_overlay)
+    };
+    let mut argv: Vec<String> = Vec::new();
+    Vec::push(&mut argv, String::from("-v"));
+    Vec::push(&mut argv, str_cat(("--gpu-name=", ptx_sm)));
+    Vec::push(&mut argv, clone(&ptx_path));
+    Vec::push(&mut argv, String::from("-o"));
+    Vec::push(&mut argv, clone(&out_path));
+
+    let res = run_process(String::from(ptxas_bin), argv, Vec::new());
+    let _ = remove_file(ptx_path);
+    let _ = remove_file(out_path);
+
+    match(res) {
+        Err(_) => Err(str_cat(("ptxas: failed to execute `", ptxas_bin, "`"))),
+        Ok(fin) =>
+            let out_s = match(String::from_utf8(fin.stdout)) { Ok(s) => s, Err(_) => String::new() };
+            let err_s = match(String::from_utf8(fin.stderr)) { Ok(s) => s, Err(_) => String::new() };
+            let combined = if(out_s.is_empty()) { err_s }
+                else if(err_s.is_empty()) { out_s }
+                else { str_cat((out_s.as_str(), "\n", err_s.as_str())) };
+            if(fin.code != 0i32) {
+                Err(str_cat(("ptxas exited with code ", fin.code as i64, ":\n", combined.as_str())))
+            } else {
+                Ok(parse_ptxas_output(String::from(ptxas_bin), combined))
+            }
+    }
+}
