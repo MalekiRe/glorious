@@ -9,6 +9,7 @@
 //   - Block parameters instead of Phi nodes + structured `Selection`/`Loop` hints
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use crate::stage2::core::{Span, EXP_C};
 
 pub const SNO: usize = 1000000000000;
@@ -89,6 +90,42 @@ impl Use<[0, *]> for SFrameBuf {}
 pub struct OpenBlock { pub id: usize }
 impl Use<[0, 1]> for OpenBlock {}
 
+// Source debug metadata (populated only when `-g` / `--debug` is enabled).
+pub struct SCallLoc { pub callee: String, pub line: usize, pub col: usize }
+
+pub struct SFnDebug {
+    pub name: String,
+    pub file_idx: usize,
+    pub line: usize,
+    pub col: usize,
+    pub body_line: usize,
+    pub ret_line: usize,
+    pub ret_col: usize,
+    pub call_locs: Vec<SCallLoc>
+}
+
+pub struct SDebugInfo {
+    pub enabled: Bool,
+    pub main_file_idx: usize,
+    pub files: Vec<(String, String)>,
+    pub core_fns: Vec<SFnDebug>,
+    pub by_name: HashMap<String, usize>
+}
+
+pub fn empty_fn_debug() -> SFnDebug {
+    SFnDebug {
+        name: String::new(), file_idx: SNO, line: 0, col: 0,
+        body_line: 0, ret_line: 0, ret_col: 0, call_locs: Vec::new()
+    }
+}
+
+pub fn empty_debug_info() -> SDebugInfo {
+    SDebugInfo {
+        enabled: false, main_file_idx: 0, files: Vec::new(),
+        core_fns: Vec::new(), by_name: HashMap::new()
+    }
+}
+
 pub struct SFn {
     pub id: usize, pub core_id: usize, pub name: String,
     pub export_kind: usize, pub export_sym: String, pub is_pub: Bool, pub inline_hint: usize,
@@ -98,7 +135,9 @@ pub struct SFn {
     pub slots: Vec<SSlot>, pub frame_bufs: Vec<SFrameBuf>, pub smem_bytes: usize,
     pub max_threads: usize, pub min_blocks: usize, pub fast_math: Bool,
     pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize,
-    pub mem_kind: usize, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>
+    pub mem_kind: usize, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>,
+    pub dbg_name: String, pub dbg_file: usize, pub dbg_line: usize, pub dbg_col: usize,
+    pub dbg_body_line: usize, pub dbg_ret_line: usize, pub dbg_ret_col: usize, pub dbg_calls: Vec<SCallLoc>
 }
 
 pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
@@ -106,13 +145,15 @@ pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
 pub struct SProg {
     pub fns: Vec<SFn>, pub main_fn: usize, pub has_main: Bool,
     pub statics: Vec<Vec<u8>>, pub ext_names: Vec<String>,
-    pub globals: Vec<SGlobal>, pub has_tls: Bool, pub raw_main: Bool
+    pub globals: Vec<SGlobal>, pub has_tls: Bool, pub raw_main: Bool,
+    pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<(String, String)>
 }
 
 pub fn new_sprog() -> SProg {
     SProg {
         fns: Vec::new(), main_fn: SNO, has_main: false, statics: Vec::new(), ext_names: Vec::new(),
-        globals: Vec::new(), has_tls: false, raw_main: false
+        globals: Vec::new(), has_tls: false, raw_main: false,
+        dbg_enabled: false, dbg_main_file: 0, dbg_files: Vec::new()
     }
 }
 
@@ -124,7 +165,9 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
         slots: Vec::new(), frame_bufs: Vec::new(), smem_bytes: 0,
         max_threads: 0, min_blocks: 0, fast_math: false,
         req_threads: 0, max_nreg: 0, gpu_flags: 0, ro_mask: 0, ptr_mask: 0,
-        mem_kind: 0, is_acyclic: false, is_unw_ret: false, param_attrs: Vec::new()
+        mem_kind: 0, is_acyclic: false, is_unw_ret: false, param_attrs: Vec::new(),
+        dbg_name: String::new(), dbg_file: SNO, dbg_line: 0, dbg_col: 0,
+        dbg_body_line: 0, dbg_ret_line: 0, dbg_ret_col: 0, dbg_calls: Vec::new()
     }
 }
 

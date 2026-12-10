@@ -145,7 +145,7 @@ pub fn main_under(p: &Program, top: &HashMap<usize, usize>, e: usize) -> Option<
 struct OptState {
     was_once: Vec<Bool>, cyclic: Vec<Bool>, labels: Vec<Bool>, drops: Vec<usize>,
     specs: Vec<(usize, Vec<(usize, usize)>, usize)>, spec_ix: HashMap<i64, usize>, spec_next: Vec<usize>,
-    spec_depth: Vec<usize>, visited: Vec<Bool>, todo: Vec<usize>
+    spec_depth: Vec<usize>, visited: Vec<Bool>, todo: Vec<usize>, no_inline_user: Bool
 }
 
 fn opt_drop_of(st: &OptState, f: usize) -> usize { if(f < st.drops.len()) { st.drops[f] } else { NO } }
@@ -160,9 +160,20 @@ fn fn_size_le(p: &Program, f: usize, lim: usize) -> Bool {
 
 fn is_triv_pat(p: &Program, q: usize) -> Bool { match(p.pats[q]) { Pat::Wild => true, Pat::Bind => true, _ => false } }
 
+fn is_plain_user_fn(p: &Program, fi: usize, sg: Sig) -> Bool {
+    fi < p.names.len() and { not(p.names[fi].is_empty()) } and { not(p.names[fi].as_str().starts_with("%")) }
+    and { sg.caps.len == 0 }
+    and { int_and(sg.inline_hint, 3usize) != INLINE_ALWAYS }
+    and { not(any_of(sg.params.len) { i =>
+        let l = p.laids[sg.params.start + i].lay;
+        l < p.lays.len() and { match(p.lays[l]) { Lay::Callable => true, Lay::Held => true, _ => false } }
+    }) }
+}
+
 fn can_inline_core(p: &Program, st: &OptState, gf: usize) -> Bool {
     when(gf >= p.fns.len() or { p.fns[gf].len != 1 } or { get_bool(&st.cyclic, gf) } or { get_bool(&st.labels, gf) } or { opt_drop_of(st, gf) != NO }) { return(false, @can_inline_core) };
     let sg = match(sig_of(p, gf)) { Some(s) => s, None => return(false, @can_inline_core) };
+    when(st.no_inline_user and { is_plain_user_fn(p, gf, sg) }) { return(false, @can_inline_core) };
     let im = int_and(sg.inline_hint, 3usize);
     when(im == INLINE_NEVER) { return(false, @can_inline_core) };
     let p_attr_n = if(sg.attrs.len < sg.params.len) { sg.attrs.len } else { sg.params.len };
@@ -554,7 +565,7 @@ fn export_included(p: &Program, k: usize, gpu_only: Bool, has_gpu_exp: Bool) -> 
     }
 }
 
-pub fn optimize_core_opts(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed, gpu_only: Bool) -> Vec<Bool> {
+pub fn optimize_core_opts_debug(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed, gpu_only: Bool, no_inline_user: Bool) -> Vec<Bool> {
     let (nf, mut cyclic, mut named, mut labels) = (p.fns.len(), Vec::new(), Vec::new(), Vec::new());
     let pr: &Program = p;
     let has_gpu_exp = any_of(p.exports.len()) { k => p.exports[k].export_kind >= EXP_GPU_KERNEL };
@@ -565,7 +576,8 @@ pub fn optimize_core_opts(p: &mut Program, entry: usize, dr: &Direct, top: &TopS
     let mut st = OptState {
         was_once: was_once, cyclic: cyclic, labels: labels, drops: drops,
         specs: Vec::new(), spec_ix: HashMap::new(), spec_next: Vec::new(),
-        spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new()
+        spec_depth: Vec::filled(nf, 0), visited: Vec::filled(nf, false), todo: Vec::new(),
+        no_inline_user: no_inline_user
     };
     when(entry != NO) { seed_opt(p, &mut st, entry) };
     for_n(p.exports.len()) { k => when(export_included(p, k, gpu_only, has_gpu_exp)) { seed_opt(p, &mut st, p.exports[k].fn_id) } };
@@ -586,6 +598,10 @@ pub fn optimize_core_opts(p: &mut Program, entry: usize, dr: &Direct, top: &TopS
         }
     };
     st.was_once
+}
+
+pub fn optimize_core_opts(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed, gpu_only: Bool) -> Vec<Bool> {
+    optimize_core_opts_debug(p, entry, dr, top, gpu_only, false)
 }
 
 pub fn optimize_core(p: &mut Program, entry: usize, dr: &Direct, top: &TopServed) -> Vec<Bool> {
@@ -613,7 +629,7 @@ fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct, gpu
     reach
 }
 
-pub fn prepare_module_base_opts(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool) -> Result<PreparedBase, String> {
+pub fn prepare_module_base_debug(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool, no_inline_user: Bool) -> Result<PreparedBase, String> {
     let effects = effects_of(p);
     let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { not(gpu_only) } and { p.has_main });
     let entry = if(has_main) {
@@ -621,10 +637,10 @@ pub fn prepare_module_base_opts(p: &mut Program, ctor_names: &Vec<String>, lib_m
             Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },
             _ => NO
         };
-        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @prepare_module_base_opts) };
+        when(entry0 == NO) { return(Err(String::from("not built natively yet: a `main` that is not a call of its function")), @prepare_module_base_debug) };
         match(main_under(p, &top_s.map, entry0)) { Some(m) => m, None => entry0 }
     } else { NO };
-    let was_once = optimize_core_opts(p, entry, &dr, &top_s, gpu_only);
+    let was_once = optimize_core_opts_debug(p, entry, &dr, &top_s, gpu_only, no_inline_user);
     let (int8, unit, nothing, callable, addr) = (find_lay(p, Lay::Int(8, true)), find_lay(p, Lay::Fields(0, empty())), find_lay(p, Lay::Nothing), find_lay(p, Lay::Callable), find_lay(p, Lay::Addr));
     let pr: &Program = p; let mut bx: HashMap<String, usize> = HashMap::new();
     for_n(pr.boxes.len()) { k => HashMap::insert(&mut bx, clone(&pr.texts[pr.boxes[k].0]), k); () };
@@ -643,6 +659,10 @@ pub fn prepare_module_base_opts(p: &mut Program, ctor_names: &Vec<String>, lib_m
         labels: labels, reach: reach, int8: int8, unit: unit, nothing: nothing, callable: callable, addr: addr,
         names: names, boxes: boxes
     })
+}
+
+pub fn prepare_module_base_opts(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool) -> Result<PreparedBase, String> {
+    prepare_module_base_debug(p, ctor_names, lib_mode, gpu_only, false)
 }
 
 pub fn prepare_module_base(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool) -> Result<PreparedBase, String> {

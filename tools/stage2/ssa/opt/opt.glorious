@@ -3064,7 +3064,7 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
     };
     // Inline tiny 1-block & small single-Ret guard SSA helpers (e.g. f64::add/mul/sub, Vec bounds checks!)
     // so all backends eliminate bitcast roundtrips, fuse FMAs, CSE repeated loads, and fold duplicate checks!
-    when(not(large)) {
+    when(not(large) and { not(sp.dbg_enabled) }) {
         inline_tiny_sprog(sp, if(for_llvm) { 12 } else { 16 }, true, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, for_llvm);
         when(not(for_llvm)) { inline_tiny_sprog(sp, 16, true, large, &pa, &mk, &cold_fns, ae, aze, eae, fe, we, false) };
         when(for_llvm) {

@@ -8,19 +8,20 @@
 // no linker flags.
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, ProcessEnvironment, print, eprintln, write_file, args, env, monotonic};
-use crate::front::lex::{Kind as TokenKind};
-use crate::front::syntax::{Kind, Tree, each_own_tok, ast_hash_text, ast_hex};
+use crate::front::lex::{Kind as TokenKind, is_trivia};
+use crate::front::syntax::{Kind, Tree, TREE_NONE, each_own_tok, own_last_ident, ast_hash_text, ast_hex};
 use crate::front::names::{Program as Source, said as names_said};
-use crate::front::names::model::{K_FN};
+use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN};
 use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
-use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program};
+use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program, tm_next};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target};
+use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug};
 use crate::stage2::cgen::{emit_c_module};
-use crate::stage2::ssa::{build_ssa, build_ssa_full, format_ssa};
+use crate::stage2::ssa::{SNO, SCallLoc, SFnDebug, SDebugInfo, empty_fn_debug, empty_debug_info, build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::ssa::opt::{opt_sprog};
 use crate::stage2::cuda::{emit_ptx_module};
 use crate::stage2::spirv::{emit_spirv_module};
@@ -29,7 +30,7 @@ use crate::stage2::wasm::{emit_wasm_module};
 use crate::stage2::wgsl::{emit_wgsl_module};
 
 pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
-pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings }
+pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings, pub debug: SDebugInfo }
 
 fn used_externs_of(prog: &Program) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -188,7 +189,180 @@ fn embed_gpu_artifacts(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     Ok(())
 }
 
-fn lower_front_result(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {Clock} {
+fn split_path_file_dir(path: &str) -> (String, String) {
+    let bs = path.as_bytes();
+    let mut slash = SNO;
+    for_n(bs.len()) { i => when(bs[i] == 47u8) { slash = i } };
+    if(slash == SNO) { (String::from(path), String::from(".")) }
+    else {
+        let dir = if(slash == 0) { String::from("/") } else { String::from(path.slice(0, slash)) };
+        let fname = String::from(path.slice(slash + 1, bs.len()));
+        (fname, dir)
+    }
+}
+
+fn node_first_line_col(t: &Tree, n: usize) -> (usize, usize) {
+    when(n >= t.nodes.len()) { return((0, 0), @node_first_line_col) };
+    let nd = t.nodes[n];
+    let mut ti = nd.start;
+    while({ ti < nd.end and { ti < t.tokens.len() } and { is_trivia(t.tokens[ti].kind) } }) { ti = ti + 1 };
+    let byte = if(ti < nd.end and { ti < t.tokens.len() }) { t.tokens[ti].start }
+        else if(nd.start < t.tokens.len()) { t.tokens[nd.start].start } else { 0 };
+    Tree::line_col_at(t, byte)
+}
+
+fn parse_uint_slice(s: &str, start: usize, end: usize) -> Option<usize> {
+    let bs = s.as_bytes();
+    when(start >= end or { end > bs.len() }) { return(None, @parse_uint_slice) };
+    let (mut i, mut acc) = (start, 0usize);
+    while({ i < end }) {
+        let c = int(bs[i]);
+        when(c < 48 or { c > 57 }) { return(None, @parse_uint_slice) };
+        acc = acc * 10 + ((c - 48) as usize);
+        i = i + 1
+    };
+    Some(acc)
+}
+
+fn extract_fn_debug(t: &Tree, file_idx: usize, node: usize, disp_name: String) -> SFnDebug {
+    let (fn_line, fn_col) = match(Tree::name(t, node)) {
+        Some(tok) => if(tok < t.tokens.len()) { Tree::line_col_at(t, t.tokens[tok].start) } else { node_first_line_col(t, node) },
+        None => node_first_line_col(t, node)
+    };
+    let (mut body_line, mut ret_line, mut ret_col) = (fn_line, fn_line, fn_col);
+    let mut call_locs: Vec<SCallLoc> = Vec::new();
+    when(Tree::fn_body(t, node)) { blk =>
+        let stmts = Tree::statements(t, blk);
+        when(stmts.len() > 0) {
+            body_line = node_first_line_col(t, stmts[0]).0;
+            let rl = node_first_line_col(t, stmts[stmts.len() - 1]);
+            ret_line = rl.0; ret_col = rl.1
+        };
+        let last = blk + t.nodes[blk].size;
+        let mut ni = blk + 1;
+        while({ ni <= last and { ni < t.nodes.len() } }) {
+            when(t.nodes[ni].kind == Kind::CallExpr and { t.nodes[ni].size > 0 }) {
+                let (cln, ccol) = node_first_line_col(t, ni);
+                let callee_n = ni + 1;
+                let tok = own_last_ident(t, callee_n);
+                let cname = if(tok != TREE_NONE and { tok < t.tokens.len() }) { String::from(Tree::token_text(t, tok)) } else { String::new() };
+                when(not(cname.is_empty()) and { cln > 0 }) {
+                    Vec::push(&mut call_locs, SCallLoc { callee: cname, line: cln, col: ccol })
+                }
+            };
+            ni = ni + 1
+        }
+    };
+    SFnDebug {
+        name: disp_name, file_idx: file_idx, line: fn_line, col: fn_col,
+        body_line: body_line, ret_line: ret_line, ret_col: ret_col, call_locs: call_locs
+    }
+}
+
+fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
+    let mut files: Vec<(String, String)> = Vec::with_capacity(p.files.len());
+    let mut file_map: Vec<usize> = Vec::filled(p.files.len(), SNO);
+    let mut main_file_idx = 0usize;
+    for_n(p.files.len()) { fi =>
+        let fp = p.files[fi].path.as_str();
+        when(not(fp.is_empty()) and { not(fp.starts_with("<")) }) {
+            let idx = files.len();
+            when(fi == 0) { main_file_idx = idx };
+            Vec::push(&mut files, split_path_file_dir(fp));
+            file_map[fi] = idx
+        }
+    };
+    when(files.len() == 0) { return(empty_debug_info(), @collect_debug_info) };
+    let mut decl_by_global: HashMap<String, usize> = HashMap::new();
+    for_n(p.decls.len()) { di =>
+        let d = &p.decls[di];
+        when((d.kind == K_FN or { d.kind == K_METHOD } or { d.kind == K_CONST } or { d.kind == K_BLOCK_FN })
+             and { d.file < p.files.len() } and { file_map[d.file] != SNO } and { not(d.global.is_empty()) }) {
+            HashMap::insert(&mut decl_by_global, clone(&d.global), di); ()
+        }
+    };
+    let nf = prog.fns.len();
+    let mut core_fns: Vec<SFnDebug> = map_n(nf) { _ => empty_fn_debug() };
+    for_n(nf) { fi =>
+        when(fi < prog.names.len() and { not(prog.names[fi].is_empty()) }) {
+            let nm = prog.names[fi].as_str();
+            match(HashMap::get(&decl_by_global, &prog.names[fi])) {
+                Some(di_r) =>
+                    let d = &p.decls[*di_r];
+                    let fidx = file_map[d.file];
+                    let dname = if(not(d.global.is_empty())) { clone(&d.global) } else { clone(&d.name) };
+                    let dt = &p.files[d.file].tree;
+                    core_fns[fi] = extract_fn_debug(dt, fidx, d.node, dname),
+                None =>
+                    if(nm.starts_with("%impl_")) {
+                        let bs = nm.as_bytes();
+                        let mut us = 6usize;
+                        while({ us < bs.len() and { bs[us] != 95u8 } }) { us = us + 1 };
+                        when(parse_uint_slice(nm, 6, us)) { impl_idx =>
+                            when(impl_idx < cx.impl_fns.len()) {
+                                let (ii, fnode) = cx.impl_fns[impl_idx];
+                                when(ii < cx.impls.len()) {
+                                    let im_file = cx.impls[ii].file;
+                                    when(im_file < p.files.len() and { file_map[im_file] != SNO }) {
+                                        let t = &p.files[im_file].tree;
+                                        let dname = String::from(Tree::name_text(t, fnode));
+                                        core_fns[fi] = extract_fn_debug(t, file_map[im_file], fnode, dname)
+                                    }
+                                }
+                            }
+                        }
+                    } else when(nm.starts_with("%match_")) {
+                        when(nm.find("@")) { at_pos =>
+                            when(parse_uint_slice(nm, at_pos + 1, nm.len())) { ln =>
+                                core_fns[fi].line = ln; core_fns[fi].body_line = ln; core_fns[fi].ret_line = ln
+                            }
+                        }
+                    }
+            }
+        }
+    };
+    // Propagate parent function file/line into synthetic closures (`%lam_`, `%while_`, `%match_`, etc.).
+    for_n(3) { _ =>
+        for_n(nf) { fi =>
+            when(core_fns[fi].file_idx != SNO) {
+                let cs = prog.fns[fi];
+                for_n(cs.len) { ci =>
+                    let mut tm = prog.clauses[prog.nums[cs.start + ci]].body;
+                    while({ tm < prog.tms.len() }) {
+                        match(prog.tms[tm]) {
+                            Tm::Let(Rhs::Closure(child, _), _) =>
+                                when(child < nf and { core_fns[child].file_idx == SNO }) {
+                                    let ln = if(core_fns[child].line > 0) { core_fns[child].line } else { core_fns[fi].body_line };
+                                    core_fns[child].file_idx = core_fns[fi].file_idx;
+                                    core_fns[child].line = ln;
+                                    core_fns[child].col = core_fns[fi].col;
+                                    core_fns[child].body_line = ln;
+                                    core_fns[child].ret_line = ln;
+                                    core_fns[child].ret_col = core_fns[fi].col;
+                                    core_fns[child].name = if(child < prog.names.len() and { not(prog.names[child].is_empty()) }) {
+                                        str_cat((core_fns[fi].name.as_str(), "::", prog.names[child].as_str()))
+                                    } else { clone(&core_fns[fi].name) }
+                                },
+                            _ => ()
+                        };
+                        tm = tm_next(prog, tm)
+                    }
+                }
+            }
+        }
+    };
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    for_n(nf) { fi =>
+        when(core_fns[fi].file_idx != SNO and { core_fns[fi].line > 0 } and { fi < prog.names.len() } and { not(prog.names[fi].is_empty()) }) {
+            when(not(HashMap::contains_key(&by_name, &prog.names[fi]))) {
+                HashMap::insert(&mut by_name, clone(&prog.names[fi]), fi); ()
+            }
+        }
+    };
+    SDebugInfo { enabled: true, main_file_idx: main_file_idx, files: files, core_fns: core_fns, by_name: by_name }
+}
+
+fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {Clock} {
     match(res) {
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
@@ -208,25 +382,35 @@ fn lower_front_result(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm
                 let ctors = replace(&mut d.ctors, Vec::new());
                 let used_ext = used_externs_of(&prog);
                 let links = links_of(&p, &used_ext);
+                let dbg_info = if(debug) { collect_debug_info(&p, &cx, &prog) } else { empty_debug_info() };
                 match(embed_gpu_artifacts(&mut prog, &ctors, sm)) {
                     Err(e) => Err((1i32, e)),
                     Ok(_) =>
                         let t2 = monotonic();
                         Ok(Compiled {
                             program: prog, ctors: ctors, links: links, source_files: source_files,
-                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 }
+                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 },
+                            debug: dbg_info
                         })
                 }
             }
     }
 }
 
+pub fn compile_core_sm_debug(path: &str, library: &str, lib_mode: Bool, sm: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+    lower_front_result_opts(run_front(path, library), lib_mode, sm, debug)
+}
+
 pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
-    lower_front_result(run_front(path, library), lib_mode, sm)
+    lower_front_result_opts(run_front(path, library), lib_mode, sm, false)
+}
+
+pub fn compile_core_cached_debug(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
+    lower_front_result_opts(run_front_cached(path, library, front_cache), lib_mode, sm, debug)
 }
 
 pub fn compile_core_cached(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
-    lower_front_result(run_front_cached(path, library, front_cache), lib_mode, sm)
+    lower_front_result_opts(run_front_cached(path, library, front_cache), lib_mode, sm, false)
 }
 
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
@@ -236,6 +420,7 @@ pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compile
 pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); write_core(&c.program, &c.ctors, &none) }
 pub fn emit_ssa_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_ssa_bc_shards_target(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_target(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target) }
+pub fn emit_ssa_bc_shards_debug(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_debug(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, &c.debug) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
     match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) {
@@ -332,7 +517,7 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub target: String, pub shared: Bool,
-    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool
+    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool
 }
 
 pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessEnvironment} {
@@ -341,7 +526,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
         sm: String::from("sm_86"), target: String::new(), shared: false,
-        stats: false, lib_mode: false, raw_rt: false, no_cache: false
+        stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
@@ -355,6 +540,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--lib") { o.lib_mode = true }
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
         else if(arg == "--no-cache") { o.no_cache = true }
+        else if(arg == "-g" or { arg == "--debug" }) { o.debug = true }
         else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
             or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" } or { arg == "wasm" } or { arg == "wgsl" }
             or { allow_native and { arg == "build" or { arg == "native" } or { arg == "clean" } } } }) { o.cmd = String::from(arg) }
@@ -396,7 +582,12 @@ fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<V
     else if(command == "x86") { emit_x86(compiled, o.lib_mode) }
     else if(command == "wasm") { emit_wasm(compiled, o.lib_mode) }
     else {
-        match(emit_ssa_bc_shards_target(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())) {
+        let shards_res = if(o.debug) {
+            emit_ssa_bc_shards_debug(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())
+        } else {
+            emit_ssa_bc_shards_target(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())
+        };
+        match(shards_res) {
             Err(why) => Err(why),
             Ok(mut shards) => Ok(if(shards.len() > 0) { replace(&mut shards[0], Vec::new()) } else { Vec::new() })
         }
@@ -415,7 +606,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
         }
     } else {
         let eff_lib = o.lib_mode or { is_gpu_lib_cmd(command) };
-        match(compile_core(o.path.as_str(), o.library.as_str(), eff_lib)) {
+        match(compile_core_sm_debug(o.path.as_str(), o.library.as_str(), eff_lib, o.sm.as_str(), o.debug)) {
             Err(e) => Err(e),
             Ok(compiled) =>
                 let (mut compiled, t2) = (compiled, monotonic());
