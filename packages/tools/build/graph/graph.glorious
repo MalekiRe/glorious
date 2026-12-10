@@ -9,7 +9,7 @@ use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, list_dir};
 use std::fingerprint::{FingerprintWriter, Digest256};
 use manifest::{Manifest, BuildProfile, Dependency, Source, read_manifest, allows};
-use scan::{scan, joined};
+use scan::{scan, scan_attrs, joined};
 use fetch::{Fetch, locked_of, from_git, choose_all, registry_dir, registry_source};
 
 // A module of a package in a file of its own: its path below the package
@@ -37,6 +37,8 @@ pub struct Package {
     pub bins: Vec<Unit>,
     // Its `[[test]]` and `tests/*.glorious` integration tests; only the root's are found.
     pub tests: Vec<Unit>,
+    // Its `benches/*.glorious` benchmarks; only the root's are found.
+    pub benches: Vec<Unit>,
     // Build profiles from `Glorious.toml`.
     pub build: BuildProfile,
     pub profile_dev: BuildProfile,
@@ -151,6 +153,7 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
     let lib = match(unit(dir, name.as_str(), entry.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
     let mut bins: Vec<Unit> = Vec::new();
     let mut tests: Vec<Unit> = Vec::new();
+    let mut benches: Vec<Unit> = Vec::new();
     when(wanted == "") {
         let decls = &m.bins;
         for_n(decls.len()) { k =>
@@ -166,8 +169,9 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
         for_n(tdecls.len()) { ti =>
             let td = &tdecls[ti];
             let u = match(unit(dir, td.name.as_str(), paths::normalize(td.entry.as_str()).as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
-            when(not(u.has_main)) {
-                @visit(Err(shown.clone() + ": the test " + tick(td.name.as_str()).as_str() + " has no `main` in its entry " + paths::relative(paths::join(dir, u.entry.as_str()).as_str(), cwd).as_str()))
+            let has_attr = unit_has_attrs(dir, &u);
+            when(not(u.has_main) and { not(has_attr) }) {
+                @visit(Err(shown.clone() + ": the test " + tick(td.name.as_str()).as_str() + " has no `main` or `#[test]` in its entry " + paths::relative(paths::join(dir, u.entry.as_str()).as_str(), cwd).as_str()))
             };
             tests.push(u)
         };
@@ -189,8 +193,29 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
                                 };
                                 when(not(seen)) {
                                     let u = match(unit(dir, tname.as_str(), rel.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
-                                    when(u.has_main) { tests.push(u) }
+                                    when(u.has_main or { unit_has_attrs(dir, &u) }) { tests.push(u) }
                                 }
+                            }
+                        }
+                    },
+                Err(_) => ()
+            }
+        };
+        // Auto-discovered `benches/*.glorious` benchmark files.
+        let bdir = paths::join(dir, "benches");
+        when(fsx::is_dir(bdir.as_str())) {
+            match(list_dir(bdir.clone())) {
+                Ok(mut entries) =>
+                    entries.sort();
+                    for_n(entries.len()) { ei =>
+                        let f_name = entries[ei].as_str();
+                        when(f_name.ends_with(".glorious") and { f_name.len() > 9 }) {
+                            let rel = text("benches/") + f_name;
+                            let full = paths::join(dir, rel.as_str());
+                            when(fsx::is_file(full.as_str())) {
+                                let bname = text(f_name.slice(0, f_name.len() - 9));
+                                let u = match(unit(dir, bname.as_str(), rel.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
+                                when(unit_has_attrs(dir, &u)) { benches.push(u) }
                             }
                         }
                     },
@@ -210,8 +235,21 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
         }
     };
     let Manifest { name: _, version, entry: _, deps: _, bins: _, tests: _, build, profile_dev, profile_release } = m;
-    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, tests: tests, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
+    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, tests: tests, benches: benches, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
     Ok(())
+}
+
+fn unit_has_attrs(dir: &str, u: &Unit) -> Bool / {FileRead} {
+    for_n(u.modules.len()) { i =>
+        let full = paths::join(dir, u.modules[i].file.as_str());
+        match(fsx::read(full.as_str())) {
+            Ok(t) =>
+                let sc = scan_attrs(t.as_str());
+                when(sc.tests.len() > 0 or { sc.benches.len() > 0 }) { @unit_has_attrs(true) },
+            Err(_) => ()
+        }
+    };
+    false
 }
 
 // The entry `entry` of the package in `dir` and its modules, their texts

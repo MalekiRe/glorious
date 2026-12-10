@@ -3,15 +3,19 @@
 // 2. Add missing/unhandled effect to the enclosing function signature.
 // 3. Add explicit type annotation `: T` to an untyped `let` binding.
 // 4. Rewrite legacy braced-pipe effect rows to modern `/ E` / `/ A + E` syntax.
+// 5. Rewrite `while({ true }) { ... }` -> `loop { ... }`.
+// 6. Auto-import unresolved `std::*` and workspace symbols (`use ...::{Symbol};`).
 
 use std::vec::{Vec};
 use std::json::{Json};
 use std::host::{FileRead, FileList};
 use crate::front::syntax::{Kind, Tree, is_type, is_pattern};
+use crate::front::names::{Program, render, NO, K_FN, K_TYPE, K_EFFECT, K_TRAIT, K_CONST, K_CTOR};
 use crate::front::types::{Cx, NONE};
 use crate::navigate::{Names};
 use crate::source::{Doc, Source, byte_at, range, is_name};
-use crate::typed::{with_types, put_back, span_type, extract_unhandled_effect, find_substr};
+use crate::typed::{with_types, put_back, span_type, extract_unhandled_effect, find_substr,
+    known_std_module, already_imported, import_insert_byte};
 use crate::rpc::{member};
 
 fn overlaps(a: usize, b: usize, rfrom: usize, rto: usize) -> Bool {
@@ -281,6 +285,215 @@ fn collect_legacy_effect_row_fixes(src: &Source, uri: &str, rfrom: usize, rto: u
     }
 }
 
+// Quick fix 5: Rewrite `while({ true }) { ... }` -> `loop { ... }`.
+fn unwrap_single_expr(t: &Tree, node: usize) -> usize {
+    let mut cur = node;
+    let mut going = true;
+    while({ going }) {
+        let k = Tree::kind(t, cur);
+        if(k == Kind::ExprStmt or { k == Kind::ParenExpr }) {
+            let kids = Tree::children(t, cur);
+            if(kids.len() == 1) { cur = kids[0] } else { going = false }
+        } else if(k == Kind::Block) {
+            let stmts = Tree::statements(t, cur);
+            if(stmts.len() == 1) { cur = stmts[0] } else { going = false }
+        } else { going = false }
+    };
+    cur
+}
+
+fn collect_while_true_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
+    let t = &src.tree;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::CallExpr) {
+            let (cs, ce) = Tree::span(t, c);
+            when(overlaps(cs, ce, rfrom, rto)) {
+                let kids = Tree::children(t, c);
+                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                    and { Tree::text_of(t, kids[0]) == "while" }
+                    and { Tree::kind(t, kids[1]) == Kind::ArgList }
+                    and { Tree::kind(t, kids[2]) == Kind::Block }) {
+                    let akids = Tree::children(t, kids[1]);
+                    when(akids.len() == 1) {
+                        let cond = unwrap_single_expr(t, akids[0]);
+                        when(Tree::text_of(t, cond).trim() == "true") {
+                            let (_, arg_end) = Tree::span(t, kids[1]);
+                            let edit = make_edit(src, uri, cs, arg_end, "loop");
+                            Vec::push(out, make_action("Rewrite as `loop { ... }`", "quickfix", edit))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_backtick_after(msg: &str, needle: &str) -> Option<String> {
+    match(find_substr(msg, needle)) {
+        Some(pos) =>
+            let start = pos + needle.len();
+            let mut end = start;
+            while({ end < msg.len() and { int(msg.byte(end)) != 96 } }) { end = end + 1 };
+            if(end > start and { end < msg.len() }) {
+                let raw = msg.slice(start, end);
+                // For qualified paths like `AtomicI64::new`, the missing import is the leading segment `AtomicI64`.
+                let segs = raw.split("::");
+                let sym = segs[0].trim();
+                if(sym.len() > 0) { Some(String::from(sym)) } else { None }
+            } else { None },
+        None => None
+    }
+}
+
+fn extract_unknown_symbol(msg: &str) -> Option<String> {
+    let patterns = [
+        "unknown name `",
+        "unknown type `",
+        "unknown effect `",
+        "unknown trait `",
+        "unknown constructor `",
+        "unknown module `",
+        "unresolved name `",
+        "unresolved type `",
+        "unresolved symbol `",
+        "unresolved `"
+    ];
+    for_n(10usize) { i =>
+        match(extract_backtick_after(msg, patterns[i])) {
+            Some(s) => return(Some(s), @extract_unknown_symbol),
+            None => ()
+        }
+    };
+    None
+}
+
+fn workspace_modules_for_symbol(p: &Program, f: usize, sym: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for_n(p.decls.len()) { d =>
+        let x = &p.decls[d];
+        let ok_kind = x.kind == K_FN or { x.kind == K_TYPE } or { x.kind == K_EFFECT }
+            or { x.kind == K_TRAIT } or { x.kind == K_CONST } or { x.kind == K_CTOR };
+        when(ok_kind and { x.name.as_str() == sym } and { x.file != NO } and { x.file != f } and { x.file < p.files.len() }) {
+            let msegs = &p.files[x.file].module;
+            when(msegs.len() > 0 and { msegs[0].as_str() != "prelude" }) {
+                let mut mpath = String::new();
+                for_n(msegs.len()) { mi =>
+                    when(mi > 0) { mpath.push_str("::") };
+                    mpath.push_str(msegs[mi].as_str())
+                };
+                when(mpath.len() > 0 and { not(out.contains(&mpath)) }) {
+                    Vec::push(&mut out, mpath)
+                }
+            }
+        }
+    };
+    out
+}
+
+// Quick fix 6: Auto-import unresolved `std::*` and workspace symbols.
+fn collect_auto_import_fixes(
+    src: &Source,
+    uri: &str,
+    p: &Program,
+    f: usize,
+    rfrom: usize,
+    rto: usize,
+    params: &Json,
+    out: &mut Vec<Json>
+) {
+    let mut syms: Vec<String> = Vec::new();
+    // 1. Diagnostics passed in `context.diagnostics`.
+    match(Json::get(params, "context")) {
+        Some(ctx) => match(Json::get(ctx, "diagnostics")) {
+            Some(ds) => match(Json::as_array(ds)) {
+                Some(arr) =>
+                    for_n(arr.len()) { j =>
+                        match(Json::get(&arr[j], "message")) {
+                            Some(mv) => match(Json::as_str(mv)) {
+                                Some(msg) => match(extract_unknown_symbol(msg)) {
+                                    Some(sym) => when(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) },
+                                    None => ()
+                                },
+                                None => ()
+                            },
+                            None => ()
+                        }
+                    },
+                None => ()
+            },
+            None => ()
+        },
+        None => ()
+    };
+    // 2. Stage 2 name-resolution errors overlapping the requested range.
+    let text = src.tree.text.as_str();
+    for_n(p.errors.len()) { ei =>
+        let err = &p.errors[ei];
+        when(err.file == f and { overlaps(err.start, err.end, rfrom, rto) }) {
+            let rendered = render(p, err);
+            match(extract_unknown_symbol(rendered.as_str())) {
+                Some(sym) => when(not(syms.contains(&sym))) { Vec::push(&mut syms, sym) },
+                None => ()
+            };
+            when(err.start < err.end and { err.end <= text.len() }) {
+                let slice_txt = text.slice(err.start, err.end).trim();
+                let segs = slice_txt.split("::");
+                let head = segs[0].trim();
+                when(head.len() > 0) {
+                    let hs = String::from(head);
+                    when(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) }
+                }
+            }
+        }
+    };
+    // 3. Unresolved qualified paths like `AtomicI64::new` where the name error lands on the tail segment.
+    let t = &src.tree;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::NameExpr or { Tree::kind(t, c) == Kind::PathType }) {
+            let (ps, pe) = Tree::span(t, c);
+            when(overlaps(ps, pe, rfrom, rto)) {
+                let mut has_err = false;
+                for_n(p.errors.len()) { ei =>
+                    let err = &p.errors[ei];
+                    when(err.file == f and { overlaps(err.start, err.end, ps, pe) }) { has_err = true }
+                };
+                when(has_err and { ps < pe } and { pe <= text.len() }) {
+                    let segs = text.slice(ps, pe).trim().split("::");
+                    when(segs.len() >= 2) {
+                        let head = segs[0].trim();
+                        when(head.len() > 0) {
+                            let hs = String::from(head);
+                            when(not(syms.contains(&hs))) { Vec::push(&mut syms, hs) }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    when(syms.len() == 0) { return((), @collect_auto_import_fixes) };
+    let ins = import_insert_byte(src);
+    for_n(syms.len()) { si =>
+        let sym = syms[si].as_str();
+        let mut mods: Vec<String> = Vec::new();
+        match(known_std_module(sym)) {
+            Some(mp) => Vec::push(&mut mods, String::from(mp)),
+            None => ()
+        };
+        let ws_mods = workspace_modules_for_symbol(p, f, sym);
+        for_n(ws_mods.len()) { wi =>
+            when(not(mods.contains(&ws_mods[wi]))) { Vec::push(&mut mods, clone(&ws_mods[wi])) }
+        };
+        for_n(mods.len()) { mi =>
+            let mp = mods[mi].as_str();
+            when(not(already_imported(text, mp, sym))) {
+                let stmt = String::from("use ") + mp + "::{" + sym + "};\n";
+                let title = String::from("Import `") + sym + "` (`use " + mp + "::{" + sym + "};`)";
+                Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, ins, ins, stmt.as_str())))
+            }
+        }
+    }
+}
+
 // `textDocument/codeAction`: compute quick fixes for the requested range.
 pub fn code_actions(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
     let src = &docs[k].src;
@@ -299,6 +512,9 @@ pub fn code_actions(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> 
     collect_missing_effect_fixes(src, uri, &cxs[0], f, rfrom, rto, params, &mut out);
     collect_let_type_fixes(src, uri, &cxs[0], f, rfrom, rto, &mut out);
     collect_legacy_effect_row_fixes(src, uri, rfrom, rto, &mut out);
+    collect_while_true_fixes(src, uri, rfrom, rto, &mut out);
+    let prog = &n.resolved[i].program;
+    collect_auto_import_fixes(src, uri, prog, f, rfrom, rto, params, &mut out);
     put_back(n, i, cxs);
     Json::Array(out)
 }

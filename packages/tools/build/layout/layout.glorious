@@ -20,7 +20,7 @@
 use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, FileList, FileChange};
 use graph::{Package, Module, Unit};
-use scan::{joined};
+use scan::{joined, strip_test_bench_attrs, prepare_harness_source};
 
 pub struct Layout {
     // The file the compiler is given, from `/`.
@@ -45,7 +45,28 @@ fn module_file(top: &str, path: &str) -> String {
 
 fn copy(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
     let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy(Err(e)) };
-    match(fsx::write_if_changed(to, t.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
+    let clean = strip_test_bench_attrs(t.as_str());
+    match(fsx::write_if_changed(to, clean.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
+}
+
+fn copy_harness(from: &str, to: &str) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
+    let t = match(fsx::read(from)) { Ok(t) => t, Err(e) => @copy_harness(Err(e)) };
+    let prepped = prepare_harness_source(t.as_str(), false);
+    match(fsx::write_if_changed(to, prepped.as_str())) { Ok(_) => Ok(()), Err(e) => Err(e) }
+}
+
+fn place_harness(dir: &str, ms: &Vec<Module>, top: &str, prefix: &str, from_entry: usize, cwd: &str, map: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileWrite, FileList, FileChange} {
+    let mut i = from_entry;
+    while({ i < ms.len() }) {
+        let m = &ms[i];
+        let own = paths::join(dir, m.file.as_str());
+        let to = if(m.path.as_str() == "") { top_file(top) } else { module_file(top, m.path.as_str()) };
+        match(copy_harness(own.as_str(), to.as_str())) { Ok(_) => (), Err(e) => @place_harness(Err(e)) };
+        let whole = if(prefix == "") { m.path.clone() } else if(m.path.as_str() == "") { text(prefix) } else { text(prefix) + "::" + m.path.as_str() };
+        map.push((whole, paths::relative(own.as_str(), cwd)));
+        i = i + 1
+    };
+    Ok(())
 }
 
 // A package's modules (`ms`, of the package in `dir`) below `top`,
@@ -97,7 +118,7 @@ pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -
                 k = k + 1
             };
             let own = match(fsx::read(entry.as_str())) { Ok(t) => t, Err(e) => @lay_out(Err(e)) };
-            let mut t = own.clone();
+            let mut t = strip_test_bench_attrs(own.as_str());
             when(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") };
             when(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") };
             t.push_str(uses.as_str());
@@ -113,6 +134,58 @@ pub fn lay_out(pkgs: &Vec<Package>, unit: Option<&Unit>, src: &str, cwd: &str) -
     while({ j < needed }) {
         let p = &pkgs[j];
         match(place(p.dir.as_str(), &p.lib.modules, paths::join(src, p.name.as_str()).as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out(Err(e)) };
+        j = j + 1
+    };
+    Ok(Layout { main: main, map: map })
+}
+
+// Lay out a synthesized `#[test]` or `#[bench]` harness in `src` (from `/`).
+// When `unit` is `None`, the root package is a library placed under `pub mod <root>;`
+// with its `#[test]`/`#[bench]` functions and modules promoted to `pub`.
+// When `unit` is `Some(u)`, `u`'s entry becomes `main.glorious` with any user `fn main`
+// renamed to `__glorious_user_main`, and `harness_main` appended at the end.
+pub fn lay_out_harness(
+    pkgs: &Vec<Package>,
+    unit: Option<&Unit>,
+    harness_main: &str,
+    src: &str,
+    cwd: &str
+) -> Result<Layout, String> / {FileRead, FileWrite, FileList, FileChange} {
+    let main = paths::join(src, "main.glorious");
+    let n = pkgs.len();
+    let root = &pkgs[n - 1];
+    let needed = if(root.lib.has_main) { n - 1 } else { n };
+    let mut map: Vec<(String, String)> = Vec::new();
+    let mut uses = text("");
+    let mut i = 0;
+    while({ i < needed }) { uses.push_str("pub mod "); uses.push_str(pkgs[i].name.as_str()); uses.push_str(";\n"); i = i + 1 };
+    let main_text = match(unit) {
+        Some(u) =>
+            let entry = paths::join(root.dir.as_str(), u.entry.as_str());
+            let own = match(fsx::read(entry.as_str())) { Ok(t) => t, Err(e) => @lay_out_harness(Err(e)) };
+            let mut t = prepare_harness_source(own.as_str(), true);
+            when(t.len() > 0 and { not(t.as_str().ends_with("\n")) }) { t.push_str("\n") };
+            when(needed > 0) { t.push_str("// (The packages it needs, put here by glorious-build.)\n") };
+            t.push_str(uses.as_str());
+            t.push_str("\n");
+            t.push_str(harness_main);
+            match(place_harness(root.dir.as_str(), &u.modules, src, "", 1, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) };
+            map.push((String::new(), paths::relative(entry.as_str(), cwd)));
+            t,
+        None =>
+            map.push((String::new(), paths::relative(main.as_str(), cwd)));
+            text("// Synthesized harness for `") + root.name.as_str() + "`.\n" + uses.as_str() + "\n" + harness_main
+    };
+    match(fsx::write_if_changed(main.as_str(), main_text.as_str())) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) };
+    let mut j = 0;
+    while({ j < needed }) {
+        let p = &pkgs[j];
+        let dst = paths::join(src, p.name.as_str());
+        if(j == n - 1 and { unit.is_none() }) {
+            match(place_harness(p.dir.as_str(), &p.lib.modules, dst.as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
+        } else {
+            match(place(p.dir.as_str(), &p.lib.modules, dst.as_str(), p.name.as_str(), 0, cwd, &mut map)) { Ok(_) => (), Err(e) => @lay_out_harness(Err(e)) }
+        };
         j = j + 1
     };
     Ok(Layout { main: main, map: map })

@@ -1,0 +1,31 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 538
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious","languageId":"glorious","version":1,"text":"// Auto-import & lint quick-fix test.\nfn use_std() {\n    let m: HashMap<i64, i64> = HashMap::new();\n    let q: VecDeque<i64> = VecDeque::new();\n    let a = AtomicI64::new(0);\n    run_host({ println(\"hi\") });\n    while({ true }) { break(()) };\n    if(true) { () } else { () }\n}\nfn poly<E: EffectRow>(f: fn() -> () / {| E}) -> () / {| E} { f() }\n"}}}Content-Length: 251
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":2,"character":11},"end":{"line":2,"character":18}},"context":{"diagnostics":[]}}}Content-Length: 251
+
+{"jsonrpc":"2.0","id":3,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":3,"character":11},"end":{"line":3,"character":19}},"context":{"diagnostics":[]}}}Content-Length: 251
+
+{"jsonrpc":"2.0","id":4,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":4,"character":12},"end":{"line":4,"character":21}},"context":{"diagnostics":[]}}}Content-Length: 250
+
+{"jsonrpc":"2.0","id":5,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":5,"character":4},"end":{"line":5,"character":28}},"context":{"diagnostics":[]}}}Content-Length: 250
+
+{"jsonrpc":"2.0","id":6,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":6,"character":4},"end":{"line":6,"character":33}},"context":{"diagnostics":[]}}}Content-Length: 250
+
+{"jsonrpc":"2.0","id":7,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":7,"character":4},"end":{"line":7,"character":31}},"context":{"diagnostics":[]}}}Content-Length: 251
+
+{"jsonrpc":"2.0","id":8,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":9,"character":38},"end":{"line":9,"character":44}},"context":{"diagnostics":[]}}}Content-Length: 589
+
+{"jsonrpc":"2.0","id":9,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":14}},"context":{"diagnostics":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":10}},"message":"unknown type `TcpListener`"},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":10}},"message":"unknown type `SeededRng`"},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":10}},"message":"unknown type `Mutex`"}]}}}Content-Length: 248
+
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious","version":2},"contentChanges":[{"text":"// Auto-import completion test.\nfn main() {\n    let x = Hash\n}\n"}]}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/auto_import.glorious"},"position":{"line":2,"character":16}}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

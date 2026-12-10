@@ -4,6 +4,9 @@
 //   glorious-lint [OPTIONS] FILE_OR_DIR...
 //
 // Options:
+//   --fix             Automatically apply safe source rewrites in-place (GLINT001/006/008/009)
+//   --dry-run         With --fix, preview rewrites without writing files
+//   --diff            Print a unified diff preview of automatic fixes
 //   --json            Emit structured JSON diagnostics to stdout
 //   --deny-warnings   Exit with status 1 if any lint warning is reported
 //   --max-line N      Maximum allowed line length for GLINT007 (default: 120)
@@ -28,8 +31,8 @@
 
 use std::vec::{Vec};
 use std::json::{Json};
-use std::host::{run_host, print, eprintln, read_text, list_dir, file_kind, FileKind, args, exit,
-    Console, FileRead, FileList};
+use std::host::{run_host, print, eprintln, read_text, write_text, list_dir, file_kind, FileKind,
+    args, exit, Console, FileRead, FileWrite, FileList};
 use front::lex::{Kind as TokenKind, is_trivia};
 use front::syntax::{Kind, Tree, parse, is_pattern, is_expr, TREE_NONE};
 
@@ -42,15 +45,28 @@ struct Finding {
     suggestion: String
 }
 
+struct FixEdit {
+    code: String,
+    start: usize,
+    end: usize,
+    replacement: String
+}
+
 struct Config {
     json: Bool,
     deny_warnings: Bool,
+    fix: Bool,
+    dry_run: Bool,
+    diff: Bool,
     max_line: usize,
     allowed: Vec<String>
 }
 
-fn usage() -> &'static str {
-    "usage: glorious-lint [--json] [--deny-warnings] [--max-line N] [--allow CODE] FILE_OR_DIR..."
+fn usage() -> String {
+    str_cat((
+        "usage: glorious-lint [--fix] [--dry-run] [--diff] [--json] [--deny-warnings]\n",
+        "                     [--max-line N] [--allow CODE] FILE_OR_DIR..."
+    ))
 }
 
 fn is_allowed(cfg: &Config, code: &str) -> Bool {
@@ -1406,6 +1422,276 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     }
 }
 
+// ---------------------------------------------------------------- Autofix engine
+
+fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
+    for_n(t.nodes.len()) {
+        c =>
+            when(Tree::kind(t, c) == Kind::BinaryExpr
+                and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
+                let kids = Tree::children(t, c);
+                when(kids.len() == 2 and { is_if_call(t, kids[0]) }
+                    and { is_unit_block(t, kids[1]) }) {
+                    let (a, b) = Tree::span(t, c);
+                    let lhs_text = Tree::text_of(t, kids[0]);
+                    when(lhs_text.starts_with("if")) {
+                        let repl = str_cat(("when", lhs_text.slice(2, lhs_text.len())));
+                        Vec::push(out, FixEdit {
+                            code: String::from("GLINT001"),
+                            start: a,
+                            end: b,
+                            replacement: repl
+                        })
+                    }
+                }
+            }
+    }
+}
+
+fn mut_pat_delete_span(t: &Tree, pat: usize) -> Option<(String, usize, usize)> {
+    let mut_tok = Tree::own_token(t, pat, "mut") else { return(None, @mut_pat_delete_span) };
+    let (name, ident_start) = mut_pat_ident(t, pat) else { return(None, @mut_pat_delete_span) };
+    when(name.starts_with("_")) { return(None, @mut_pat_delete_span) };
+    let m_start = t.tokens[mut_tok].start;
+    let mut del_end = t.tokens[mut_tok].end;
+    let bs = t.text.as_bytes();
+    while({
+        del_end < ident_start and { del_end < bs.len() }
+            and { int(bs[del_end]) == 32 or { int(bs[del_end]) == 9 } }
+    }) { del_end = del_end + 1 };
+    Some((String::from(name), m_start, del_end))
+}
+
+fn collect_mut_pat_spans(t: &Tree, pat: usize, out: &mut Vec<(String, usize, usize)>) {
+    let last = pat + t.nodes[pat].size;
+    let mut q = pat;
+    while({ q <= last }) {
+        when(Tree::kind(t, q) == Kind::MutPat) {
+            when(mut_pat_delete_span(t, q)) { info => Vec::push(out, info) }
+        };
+        q = q + 1
+    }
+}
+
+fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
+    for_n(t.nodes.len()) {
+        blk =>
+            let bk = Tree::kind(t, blk);
+            when(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
+                let stmts = Tree::statements(t, blk);
+                for_n(stmts.len()) {
+                    idx =>
+                        let st = stmts[idx];
+                        when(Tree::kind(t, st) == Kind::LetStmt) {
+                            let kids = Tree::children(t, st);
+                            let mut pat = TREE_NONE;
+                            for_n(kids.len()) {
+                                j =>
+                                    when(pat == TREE_NONE
+                                        and { is_pattern(Tree::kind(t, kids[j])) }) {
+                                        pat = kids[j]
+                                    }
+                            };
+                            when(pat != TREE_NONE) {
+                                let mut mvars: Vec<(String, usize, usize)> = Vec::new();
+                                collect_mut_pat_spans(t, pat, &mut mvars);
+                                for_n(mvars.len()) {
+                                    mi =>
+                                        let var = mvars[mi].0.as_str();
+                                        let s = mvars[mi].1;
+                                        let e = mvars[mi].2;
+                                        when(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
+                                            Vec::push(out, FixEdit {
+                                                code: String::from("GLINT006"),
+                                                start: s,
+                                                end: e,
+                                                replacement: String::new()
+                                            })
+                                        }
+                                }
+                            }
+                        }
+                }
+            }
+    }
+}
+
+fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
+    let mut words: Vec<usize> = Vec::new();
+    for_n(t.tokens.len()) {
+        i =>
+            when(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) }
+    };
+    let mut i = 0usize;
+    while({ i + 2 < words.len() }) {
+        let t0 = Tree::token_text(t, words[i]);
+        let t1 = Tree::token_text(t, words[i + 1]);
+        let is_slash_brace = t0 == "/" and { t1 == "{" };
+        let is_assoc_brace = i + 3 < words.len() and { t0 == "Effects" } and { t1 == "=" }
+            and { Tree::token_text(t, words[i + 2]) == "{" };
+        when(is_slash_brace or { is_assoc_brace }) {
+            let open_w = if(is_slash_brace) { i + 1 } else { i + 2 };
+            let open_tok = words[open_w];
+            let mut j = open_w + 1;
+            let mut depth = 0i64;
+            let mut bar_tok = TREE_NONE;
+            let mut close_tok = TREE_NONE;
+            let mut going = true;
+            while({ going and { j < words.len() } }) {
+                let s = Tree::token_text(t, words[j]);
+                if(s == "{" or { s == "(" } or { s == "<" } or { s == "[" }) { depth = depth + 1 }
+                else if(s == "}" and { depth == 0 }) { close_tok = words[j]; going = false }
+                else if(s == "}" or { s == ")" } or { s == ">" } or { s == "]" }) {
+                    when(depth > 0) { depth = depth - 1 }
+                } else if(s == "|" and { depth == 0 }) { bar_tok = words[j] }
+                else if(s == ";" and { depth == 0 }) { going = false }
+                else { () };
+                j = j + 1
+            };
+            when(bar_tok != TREE_NONE and { close_tok != TREE_NONE }) {
+                let open_start = t.tokens[open_tok].start;
+                let open_end = t.tokens[open_tok].end;
+                let bar_start = t.tokens[bar_tok].start;
+                let bar_end = t.tokens[bar_tok].end;
+                let close_start = t.tokens[close_tok].start;
+                let close_end = t.tokens[close_tok].end;
+                let head = t.text.as_str().slice(open_end, bar_start).trim();
+                let rtail = t.text.as_str().slice(bar_end, close_start).trim();
+                let modern = modern_row_from_parts(head, rtail, false);
+                let needs_sp = is_slash_brace and { t.tokens[words[i]].end == open_start };
+                let repl = if(needs_sp) { str_cat((" ", modern.as_str())) } else { modern };
+                Vec::push(out, FixEdit {
+                    code: String::from("GLINT008"),
+                    start: open_start,
+                    end: close_end,
+                    replacement: repl
+                })
+            }
+        };
+        i = i + 1
+    }
+}
+
+fn collect_fix_glint009(t: &Tree, out: &mut Vec<FixEdit>) {
+    for_n(t.nodes.len()) {
+        c =>
+            when(Tree::kind(t, c) == Kind::CallExpr) {
+                let kids = Tree::children(t, c);
+                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                    and { Tree::text_of(t, kids[0]) == "while" }
+                    and { Tree::kind(t, kids[1]) == Kind::ArgList }
+                    and { Tree::kind(t, kids[2]) == Kind::Block }) {
+                    let akids = Tree::children(t, kids[1]);
+                    when(akids.len() == 1) {
+                        let cond = unwrap_single_expr(t, akids[0]);
+                        when(Tree::text_of(t, cond).trim() == "true") {
+                            let (s, _) = Tree::span(t, c);
+                            let (_, e) = Tree::span(t, kids[1]);
+                            Vec::push(out, FixEdit {
+                                code: String::from("GLINT009"),
+                                start: s,
+                                end: e,
+                                replacement: String::from("loop")
+                            })
+                        }
+                    }
+                }
+            }
+    }
+}
+
+fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
+    let mut order: Vec<usize> = Vec::with_capacity(edits.len());
+    for_n(edits.len()) { i => Vec::push(&mut order, i) };
+    // Sort by descending byte offset so earlier offsets never shift.
+    Vec::sort_by(&mut order, fn(a, b) {
+        let ea = &edits[*a];
+        let eb = &edits[*b];
+        ea.start > eb.start or { ea.start == eb.start and { ea.end > eb.end } }
+    });
+    let mut cur = String::from(text);
+    let mut min_start = text.len();
+    let mut applied = 0usize;
+    for_n(order.len()) {
+        k =>
+            let e = &edits[order[k]];
+            when(e.start <= e.end and { e.end <= min_start }) {
+                let s = cur.as_str();
+                let next = str_cat((
+                    s.slice(0, e.start),
+                    e.replacement.as_str(),
+                    s.slice(e.end, s.len())
+                ));
+                cur = next;
+                min_start = e.start;
+                applied = applied + 1
+            }
+    };
+    (cur, applied)
+}
+
+fn fix_source(text: String, cfg: &Config) -> (String, usize) {
+    let mut cur = text;
+    let mut total = 0usize;
+    for_n(4usize) {
+        _ =>
+            let tree = parse(clone(&cur));
+            let mut edits: Vec<FixEdit> = Vec::new();
+            when(not(is_allowed(cfg, "GLINT001"))) { collect_fix_glint001(&tree, &mut edits) };
+            when(not(is_allowed(cfg, "GLINT006"))) { collect_fix_glint006(&tree, &mut edits) };
+            when(not(is_allowed(cfg, "GLINT008"))) { collect_fix_glint008(&tree, &mut edits) };
+            when(not(is_allowed(cfg, "GLINT009"))) { collect_fix_glint009(&tree, &mut edits) };
+            when(edits.len() == 0) { return((cur, total), @fix_source) };
+            let (next, applied) = apply_fix_edits_rev(cur.as_str(), &edits);
+            when(applied == 0) { return((cur, total), @fix_source) };
+            cur = next;
+            total = total + applied
+    };
+    (cur, total)
+}
+
+fn print_diff(file: &str, before: &str, after: &str) / {Console} {
+    when(before == after) { return((), @print_diff) };
+    print(str_cat(("--- a/", file, "\n+++ b/", file, "\n")).as_str());
+    let old_l = before.split("\n");
+    let new_l = after.split("\n");
+    if(old_l.len() == new_l.len()) {
+        for_n(old_l.len()) {
+            i =>
+                when(old_l[i] != new_l[i]) {
+                    let ln = i + 1;
+                    print(str_cat((
+                        "@@ -", ln, ",1 +", ln, ",1 @@\n-", old_l[i], "\n+", new_l[i], "\n"
+                    )).as_str())
+                }
+        }
+    } else {
+        let mut p = 0usize;
+        while({ p < old_l.len() and { p < new_l.len() } and { old_l[p] == new_l[p] } }) {
+            p = p + 1
+        };
+        let mut oe = old_l.len();
+        let mut ne = new_l.len();
+        while({ oe > p and { ne > p } and { old_l[oe - 1] == new_l[ne - 1] } }) {
+            oe = oe - 1;
+            ne = ne - 1
+        };
+        print(str_cat((
+            "@@ -", p + 1, ",", oe - p, " +", p + 1, ",", ne - p, " @@\n"
+        )).as_str());
+        let mut oi = p;
+        while({ oi < oe }) {
+            print(str_cat(("-", old_l[oi], "\n")).as_str());
+            oi = oi + 1
+        };
+        let mut ni = p;
+        while({ ni < ne }) {
+            print(str_cat(("+", new_l[ni], "\n")).as_str());
+            ni = ni + 1
+        }
+    }
+}
+
 // ---------------------------------------------------------------- File linting & CLI
 
 fn lint_source(file: &str, text: String, cfg: &Config, out: &mut Vec<Finding>) {
@@ -1547,11 +1833,14 @@ fn push_allow_codes(out: &mut Vec<String>, spec: &str) -> Bool {
     added
 }
 
-fn run_cli() -> i64 / {Console, FileRead, FileList, std::host::ProcessArgs} {
+fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::ProcessArgs} {
     let argv = args() else { Vec::new() };
     let mut cfg = Config {
         json: false,
         deny_warnings: false,
+        fix: false,
+        dry_run: false,
+        diff: false,
         max_line: 120usize,
         allowed: Vec::new()
     };
@@ -1563,6 +1852,9 @@ fn run_cli() -> i64 / {Console, FileRead, FileList, std::host::ProcessArgs} {
         let s = argv[k].as_str();
         if(s == "--json") { cfg.json = true }
         else if(s == "--deny-warnings") { cfg.deny_warnings = true }
+        else if(s == "--fix") { cfg.fix = true }
+        else if(s == "--dry-run") { cfg.dry_run = true }
+        else if(s == "--diff") { cfg.diff = true }
         else if(s == "-h" or { s == "--help" }) { show_help = true }
         else if(s == "--max-line") {
             if(k + 1 < argv.len()) {
@@ -1599,14 +1891,14 @@ fn run_cli() -> i64 / {Console, FileRead, FileList, std::host::ProcessArgs} {
         k = k + 1
     };
     if(show_help) {
-        print(str_cat((usage(), "\n")).as_str());
+        print(str_cat((usage().as_str(), "\n")).as_str());
         0
     } else {
         match(bad_flag) {
             Some(why) => eprintln(str_cat(("glorious-lint: ", why.as_str())).as_str()); 2,
             None =>
                 if(inputs.len() == 0) {
-                    eprintln(usage());
+                    eprintln(usage().as_str());
                     2
                 } else {
                     let mut files: Vec<String> = Vec::new();
@@ -1634,7 +1926,50 @@ fn run_cli() -> i64 / {Console, FileRead, FileList, std::host::ProcessArgs} {
                                         ")"
                                     )).as_str());
                                     io_err = true,
-                                Ok(text) => lint_source(path, text, &cfg, &mut findings)
+                                Ok(text) =>
+                                    if(cfg.fix or { cfg.diff }) {
+                                        let (fixed, count) = fix_source(clone(&text), &cfg);
+                                        when(count > 0) {
+                                            when(cfg.diff or { cfg.dry_run }) {
+                                                when(not(cfg.json)) {
+                                                    print_diff(path, text.as_str(), fixed.as_str())
+                                                }
+                                            };
+                                            if(cfg.fix and { not(cfg.dry_run) }) {
+                                                match(write_text(path, fixed.as_str())) {
+                                                    Err(e) =>
+                                                        eprintln(str_cat((
+                                                            "glorious-lint: ",
+                                                            path,
+                                                            ": could not write (error ",
+                                                            e.code,
+                                                            ")"
+                                                        )).as_str());
+                                                        io_err = true,
+                                                    Ok(_) =>
+                                                        when(not(cfg.json)) {
+                                                            eprintln(str_cat((
+                                                                "fixed ",
+                                                                count,
+                                                                " issue(s) in ",
+                                                                path
+                                                            )).as_str())
+                                                        }
+                                                }
+                                            } else when(cfg.fix and { cfg.dry_run }
+                                                and { not(cfg.json) }) {
+                                                eprintln(str_cat((
+                                                    "would fix ",
+                                                    count,
+                                                    " issue(s) in ",
+                                                    path
+                                                )).as_str())
+                                            }
+                                        };
+                                        lint_source(path, fixed, &cfg, &mut findings)
+                                    } else {
+                                        lint_source(path, text, &cfg, &mut findings)
+                                    }
                             }
                     };
                     if(cfg.json) {
