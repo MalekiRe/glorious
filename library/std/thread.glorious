@@ -236,9 +236,8 @@ impl<T> Share for Mutex<T> { fn share(m: &Mutex<T>) -> Mutex<T> { Mutex { cell: 
 // (`f` is called once, as Rust's `FnOnce`: it may give away what it holds.)
 pub fn lock<T, R, F, e: EffectRow>(m: &Mutex<T>, f: F) -> R / e where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = e>, F: Returns, F: Use<[1, 1]> {
     let mut value = take_cell(m.cell);
-    let r = f(&mut value);
-    put_cell(m.cell, value);
-    r
+    defer put_cell(m.cell, value);
+    f(&mut value)
 }
 
 // A value many threads hold and read.
@@ -251,9 +250,8 @@ impl<T> Share for Shared<T> { fn share(s: &Shared<T>) -> Shared<T> { Shared { ce
 // Run `f` with the value.
 pub fn with_shared<T, R, F>(s: &Shared<T>, f: F) -> R where F: for<'a> Fn<(&'a T,), Output = R>, F: Returns {
     let value = take_cell(s.cell);
-    let r = f(&value);
-    put_cell(s.cell, value);
-    r
+    defer put_cell(s.cell, value);
+    f(&value)
 }
 pub fn share<T>(s: &T) -> T where T: Share { <T as Share>::share(s) }
 

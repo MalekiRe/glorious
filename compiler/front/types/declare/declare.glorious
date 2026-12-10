@@ -10,7 +10,7 @@ use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD, 
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
-use crate::front::types::model::{Store, new_store, NONE, T_CON, T_TUPLE, T_PARAM, T_LIFE, HRTB_LIFE};
+use crate::front::types::model::{Store, new_store, NONE, T_VAR, T_CON, T_TUPLE, T_PARAM, T_RIGID, T_LIFE, HRTB_LIFE};
 use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, row_node, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
 pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
@@ -73,6 +73,8 @@ pub struct Cx {
     pub type_ctors: HashMap<usize, Vec<usize>>,
     pub local_clo: HashMap<usize, usize>, pub scope_lives: Vec<(usize, usize, usize)>,
     pub life_pends: Vec<(usize, usize, usize)>, pub const_calls: Vec<(usize, usize, Vec<usize>, usize)>,
+    pub const_arg_checks: Vec<(usize, usize, usize)>,
+    pub assoc_of_var: HashMap<usize, usize>,
     pub trait_supers: HashMap<usize, Vec<(usize, usize)>>
 }
 
@@ -107,6 +109,8 @@ pub fn new_cx(p: &Program) -> Cx {
          type_ctors: HashMap::new(),
          local_clo: HashMap::new(), scope_lives: Vec::new(),
          life_pends: Vec::new(), const_calls: Vec::new(),
+         const_arg_checks: Vec::new(),
+         assoc_of_var: HashMap::new(),
          trait_supers: HashMap::new() }
 }
 
@@ -195,7 +199,16 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
 
 fn scope_name(g: &Gx, id: usize) -> usize { let n = g.names.len(); match(find_idx(n) { off => g.names[n - 1 - off] == id }) { Some(off) => g.tys[n - 1 - off], None => NONE } }
 pub fn number_type(cx: &mut Cx, n: i64) -> usize { if(n <= 0) { con0(&mut cx.s, "Z") } else { let inner = number_type(cx, n / 2); con1(&mut cx.s, if(n % 2 == 0) { "B0" } else { "B1" }, inner) } }
-fn parse_int(s: &str) -> i64 { let (b, mut n) = (s.as_bytes(), 0); for_n(b.len()) { i => let c = int(b[i]); when(c >= 48 and { c <= 57 }) { n = n * 10 + (c - 48) } }; n }
+pub fn is_nat_ty(s: &Store, t: usize, depth: usize) -> Bool {
+    when(depth > 64) { return(true, @is_nat_ty) };
+    let x = find(s, t); let n = s.nodes[x];
+    if(n.k != T_CON) { false }
+    else {
+        let nm = s.heads[n.h].name.as_str();
+        (nm == "Z" and { n.n == 0 }) or { (nm == "B0" or { nm == "B1" }) and { n.n == 1 } and { is_nat_ty(s, s.kids[n.a], depth + 1) } }
+    }
+}
+fn parse_int(s: &str) -> i64 { let (b, mut n) = (s.as_bytes(), 0); for_n(b.len()) { i => let c = int(b[i]); when(c >= 48 and { c <= 57 }) { when(n < 900000000000000000) { n = n * 10 + (c - 48) } } }; n }
 pub fn decl_head(p: &Program, cx: &mut Cx, d: usize) -> usize { head_id(&mut cx.s, p.decls[d].global.as_str(), d) }
 
 fn resolve_life_tok(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
@@ -245,7 +258,14 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
             if(ik == Kind::PathType and { Tree::text_of(t, inner) == "str" } and { not(uniq) }) { let l = if(rl != NONE) { rl } else { life(&mut cx.s) }; con1(&mut cx.s, "StrRef", l) }
             else if(ik == Kind::SliceType) { let (e, l) = (resolve_or_fresh(p, cx, g, first_type_kid(t, inner)), if(rl != NONE) { rl } else { life(&mut cx.s) }); con2(&mut cx.s, if(uniq) { "SliceMut" } else { "SliceRef" }, l, e) }
             else { let x = resolve_or_fresh(p, cx, g, inner); let r = reference_life(&mut cx.s, uniq, x, rl); if(own_has_text(t, n, "&&")) { reference(&mut cx.s, false, r) } else { r } },
-        Kind::ArrayType => let (e_n, l_n) = two_type_kids(t, n); let (e, l) = (resolve_or_fresh(p, cx, g, e_n), resolve_or_fresh(p, cx, g, l_n)); con2(&mut cx.s, "Fixed", e, l),
+        Kind::ArrayType =>
+            let (e_n, l_n) = two_type_kids(t, n);
+            when(l_n != NONE and { t.nodes[l_n].kind == Kind::NumberType }) {
+                let cnt = parse_int(Tree::text_of(t, l_n));
+                when(cnt > 1073741824) { let (s0, _) = Tree::span(t, n); fail(cx, file, s0, str_cat(("array length ", cnt, " exceeds maximum supported size (1073741824)"))) }
+            };
+            let (e, l) = (resolve_or_fresh(p, cx, g, e_n), resolve_or_fresh(p, cx, g, l_n));
+            con2(&mut cx.s, "Fixed", e, l),
         Kind::NumberType => number_type(cx, parse_int(Tree::text_of(t, n))),
         Kind::PtrType => let x = resolve_or_fresh(p, cx, g, first_type_kid(t, n)); con1(&mut cx.s, if(own_has_text(t, n, "mut")) { "PtrMut" } else { "Ptr" }, x),
         Kind::FnType => resolve_fn_type(p, cx, g, n),
@@ -359,7 +379,7 @@ fn resolve_path_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
         } else {
             let d = path_decl(p, file, g.module, n, S_TYPE);
             if(d == NONE) { let (s0, _) = Tree::span(ftree(p, file), n); fail(cx, file, s0, str_cat(("unknown type `", &text, "`"))); fresh(&mut cx.s) }
-            else { named_type(p, cx, d, &args) }
+            else { let (s0, _) = Tree::span(ftree(p, file), n); named_type_at(p, cx, d, &args, file, s0) }
         }
     }
 }
@@ -418,7 +438,9 @@ fn trait_assoc(p: &Program, cx: &mut Cx, g: &Gx, name: &str, subject: usize, ext
     assoc(&mut cx.s, tr, name, subject, &args)
 }
 
-pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usize {
+pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usize { named_type_at(p, cx, d, given, NONE, 0) }
+
+pub fn named_type_at(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>, file: usize, at: usize) -> usize {
     let ti = type_info(p, cx, d);
     let pack = find_idx(ti.glen) { k => cx.gparams[ti.gstart + k].kind == 4 } else { NONE };
     let take = if(pack < given.len()) { pack } else { given.len() };
@@ -433,7 +455,19 @@ pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usi
         let gp = cx.gparams[ti.gstart + k];
         let x = if(gp.kind == 1) { if(li < lives.len()) { li = li + 1; lives[li - 1] } else { life(&mut cx.s) } }
             else if(ty_at < tys.len()) { ty_at = ty_at + 1; tys[ty_at - 1] }
-            else if(gp.default != NONE) { subst(&mut cx.s, gp.default, &full) } else { fresh(&mut cx.s) };
+            else if(gp.default != NONE and { gp.kind != 3 or { is_nat_ty(&cx.s, gp.default, 0) } }) { subst(&mut cx.s, gp.default, &full) } else { fresh(&mut cx.s) };
+        when(gp.kind == 3 and { file != NONE }) {
+            if(cx.err_within.len() > 0) {
+                Vec::push(&mut cx.const_arg_checks, (x, gp.name, at))
+            } else {
+                let ax = find(&cx.s, x);
+                let ak = cx.s.nodes[ax].k;
+                when(ak != T_PARAM and { ak != T_VAR } and { ak != T_RIGID } and { not(is_nat_ty(&cx.s, ax, 0)) }) {
+                    let pname = clone(&cx.s.names[gp.name]);
+                    fail(cx, file, at, str_cat(("expected a const integer for const parameter `", &pname, "`")))
+                }
+            }
+        };
         Vec::push(&mut full, x)
     };
     if(ti.alias != NONE) { subst(&mut cx.s, ti.alias, &full) } else { con(&mut cx.s, ti.head, &full) }

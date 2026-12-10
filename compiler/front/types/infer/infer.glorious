@@ -172,7 +172,10 @@ fn assoc_pend(p: &Program, cx: &mut Cx, tr0: usize, name: usize, subject: usize,
             let gat = map_n(args.len() - ti.glen) { k => args[ti.glen + k] };
             HashMap::insert(&mut cx.peq_gat, peq_idx, gat); ()
         };
-        HashMap::insert(&mut cx.peq_pends, q, true); v
+        HashMap::insert(&mut cx.peq_pends, q, true);
+        let anode = assoc_node(cx, tr, name, subject, args);
+        HashMap::insert(&mut cx.assoc_of_var, v, anode);
+        v
     }
 }
 fn assoc_node(cx: &mut Cx, trait_decl: usize, name: usize, subject: usize, args: &Vec<usize>) -> usize {
@@ -183,10 +186,26 @@ fn trait_has(p: &Program, cx: &mut Cx, tr: usize, name: usize) -> Bool {
 }
 
 fn fill_gparams(cx: &mut Cx, gstart: usize, glen: usize, skip: usize, explicit: &Vec<usize>) -> Vec<usize> {
-    let mut e = 0;
+    let (mut lives, mut tys) = (Vec::new(), Vec::new());
+    for_n(explicit.len()) { i =>
+        if(cx.s.nodes[find(&cx.s, explicit[i])].k == T_LIFE) { Vec::push(&mut lives, explicit[i]) }
+        else { Vec::push(&mut tys, explicit[i]) }
+    };
+    let (mut li, mut e) = (0, 0);
     map_n(glen) { k =>
         let gp = cx.gparams[gstart + k];
-        if(gp.kind == 1) { life(&mut cx.s) } else if(gp.kind == 0 and { k >= skip } and { e < explicit.len() }) { e = e + 1; explicit[e - 1] } else { fresh(&mut cx.s) }
+        if(gp.kind == 1) {
+            if(k >= skip and { li < lives.len() }) { li = li + 1; lives[li - 1] } else { life(&mut cx.s) }
+        } else if((gp.kind == 0 or { gp.kind == 3 }) and { k >= skip } and { e < tys.len() }) {
+            e = e + 1; tys[e - 1]
+        } else { fresh(&mut cx.s) }
+    }
+}
+
+fn record_const_arg_checks(cx: &mut Cx, gstart: usize, glen: usize, args: &Vec<usize>, at: usize) {
+    for_n(min_u(glen, args.len())) { k =>
+        let gp = cx.gparams[gstart + k];
+        when(gp.kind == 3) { Vec::push(&mut cx.const_arg_checks, (args[k], gp.name, at)) }
     }
 }
 
@@ -1099,6 +1118,7 @@ fn decl_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usiz
     if(k == K_FN or { k == K_BLOCK_FN }) {
         check_unsafe_decl(p, cx, d, at);
         let sig = fn_sig(p, cx, d); let args = fill_gparams(cx, sig.gstart, sig.glen, 0, explicit);
+        record_const_arg_checks(cx, sig.gstart, sig.glen, &args, at);
         when(args.len() > 0 and { p.decls[d].file != NO } and { not(p.files[p.decls[d].file].library) } and { node_has_const_block(ftree(p, p.decls[d].file), p.decls[d].node) }) {
             Vec::push(&mut cx.const_calls, (d, cx.file, clone(&args), at))
         };
@@ -1119,6 +1139,7 @@ fn add_method_pend(p: &Program, cx: &mut Cx, tr0: usize, args: &Vec<usize>, writ
 fn method_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usize) -> usize {
     let (sig, tr0) = (method_sig(p, cx, d), p.decls[d].owner); let ti = trait_info(p, cx, tr0);
     let args = fill_gparams(cx, sig.gstart, sig.glen, ti.glen + 1, explicit);
+    record_const_arg_checks(cx, sig.gstart, sig.glen, &args, at);
     let t = instantiate_at(p, cx, sig, &args, at); add_method_pend(p, cx, tr0, &args, &Vec::new(), at); t
 }
 
@@ -1322,6 +1343,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
         HExpr::Repeat(val_e, cnt_e) =>
             let el = if(val_e != HNONE) { infer(p, cx, val_e, NONE) } else { fresh(&mut cx.s) };
             let count = if(cnt_e != HNONE) { literal_count(p, cx, cnt_e) } else { -1 };
+            when(count > MAX_STATIC_ARRAY_LEN) { fail_here(cx, start_of(p, cx, cst), str_cat(("array length ", count, " exceeds maximum supported size (1073741824)"))) };
             when(cnt_e != HNONE) { let u = con0(&mut cx.s, "usize"); infer(p, cx, cnt_e, u); () };
             if(count >= 0) { fixed(cx, el, count) } else { let l = fresh(&mut cx.s); con2(&mut cx.s, "Fixed", el, l) },
         HExpr::Call(callee, args, call_ta) => infer_call(p, cx, callee, args, call_ta, start_of(p, cx, cst), want),
@@ -1591,6 +1613,7 @@ fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usiz
                 let self_at = subst(&mut cx.s, sig.self_ty, &args);
                 when(could(&cx.s, self_at, written)) {
                     check_unsafe_decl(p, cx, d, at);
+                    record_const_arg_checks(cx, sig.gstart, sig.glen, &args, at);
                     unify_u(cx, self_at, written); push_call_targs(cx, at, &args); found = instantiate_at(p, cx, sig, &args, at)
                 }
             }
@@ -1719,12 +1742,14 @@ fn scan_param_var_variance(p: &Program, cx: &mut Cx, t: usize, variance: i64, ou
         scan_param_var_variance(p, cx, kr, variance, out, depth + 1)
     } else if(n.k == T_TUPLE) {
         for_n(n.n) { i => let ki = cx.s.kids[n.a + i]; scan_param_var_variance(p, cx, ki, variance, out, depth + 1) }
-    } else when(n.k == T_CON) {
+    } else if(n.k == T_CON) {
         for_n(n.n) { i =>
             let iv = variance * con_param_variance(p, cx, n.h, n.n, i);
             let ki = cx.s.kids[n.a + i];
             scan_param_var_variance(p, cx, ki, iv, out, depth + 1)
         }
+    } else when(n.k == T_ASSOC) {
+        for_n(n.n) { i => let ki = cx.s.kids[n.a + i]; scan_param_var_variance(p, cx, ki, 0, out, depth + 1) }
     }
 }
 
@@ -1767,7 +1792,7 @@ fn collect_fresh_lives(cx: &Cx, t: usize, out: &mut Vec<usize>, depth: usize) {
     } else if(n.k == T_REF) {
         when(n.row != NONE) { collect_fresh_lives(cx, n.row, out, depth + 1) };
         collect_fresh_lives(cx, cx.s.kids[n.a], out, depth + 1)
-    } else when(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN }) {
+    } else when(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN } or { n.k == T_ASSOC }) {
         let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
         for_n(count) { i => collect_fresh_lives(cx, cx.s.kids[n.a + i], out, depth + 1) }
     }
@@ -2135,6 +2160,7 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, callee_cst
             check_unsafe_decl(p, cx, d, at);
             let sig = fn_sig(p, cx, d);
             let targs = fill_gparams(cx, sig.gstart, sig.glen, impl_param_count(p, d), &ex);
+            record_const_arg_checks(cx, sig.gstart, sig.glen, &targs, at);
             push_call_targs(cx, at, &targs);
             instantiate_at(p, cx, sig, &targs, at)
         } else { decl_type(p, cx, d, &ex, at) };
@@ -2652,7 +2678,7 @@ fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
     cx.call_param_lives = HashMap::new(); cx.call_param_ts = HashMap::new(); cx.ts_arg_checks = Vec::new(); cx.resumption_locals = Vec::new(); cx.local_clo = HashMap::new();
     cx.ts_safe_locals = Vec::new(); cx.static_safe_locals = Vec::new(); cx.ts_checked_pends = Vec::new();
     cx.call_fresh_lives = Vec::new(); cx.call_pinned_lives = Vec::new(); cx.call_inst_lives = HashMap::new();
-    cx.scope_lives = Vec::new(); cx.life_pends = Vec::new()
+    cx.scope_lives = Vec::new(); cx.life_pends = Vec::new(); cx.const_arg_checks = Vec::new(); cx.assoc_of_var = HashMap::new()
 }
 
 fn solve_body_pends(p: &Program, cx: &mut Cx) {
@@ -2709,12 +2735,13 @@ pub fn check_const_val_keep(p: &Program, cx: &mut Cx, file: usize, module: usize
     check_const_val_opts(p, cx, file, module, decl, node, want, true)
 }
 fn check_const_val_opts(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize, keep_errs: Bool) -> usize {
-    let (bi, err_len, prev_hover) = (ensure_value_body(p, &mut cx.hir, file, module, decl, node, false), cx.errors.len(), cx.record_hover);
+    let (ex_start_idx, bi, err_len, prev_hover) = (cx.hir.ex_ty.len(), ensure_value_body(p, &mut cx.hir, file, module, decl, node, false), cx.errors.len(), cx.record_hover);
     let val_e = cx.hir.bodies[bi].val;
     when(val_e != HNONE and { cx.hir.ex_ty[val_e] == HNONE }) {
         reset_body_cx(cx, file, module); cx.record_hover = false; cx.self_ty = NONE; cx.ret_ty = want;
         cx.err_within = str_cat(("in constant `", p.decls[decl].global.as_str(), "`: "));
         let got = infer(p, cx, val_e, want); unify(&mut cx.s, want, got); solve_body_pends(p, cx);
+        check_const_args(p, cx, ex_start_idx);
         when(not(keep_errs)) { Vec::truncate(&mut cx.errors, err_len) }; cx.record_hover = prev_hover
     };
     val_e
@@ -2811,6 +2838,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         }
     };
     let fx = find(&cx.s, open(p, cx, ty, 0)); let params = fn_params(&cx.s, fx); cx.ret_ty = fn_ret(&cx.s, fx);
+    let ex_start_idx = cx.hir.ex_ty.len();
     let bi = ensure_body(p, &mut cx.hir, file, module, NONE, node, false);
     let fn_lbl = cx.hir.bodies[bi].fn_lbl;
     when(fn_lbl != HNONE) {
@@ -2871,6 +2899,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         }
     };
     solve_body_pends(p, cx);
+    check_const_args(p, cx, ex_start_idx);
     check_int_lit_ranges(p, cx);
     check_as_targets(p, cx);
     check_tail_stmts(p, cx, root_cl.stmts, true);
@@ -3184,6 +3213,87 @@ fn is_valid_as_cast(p: &Program, cx: &mut Cx, src: usize, dst: usize) -> Bool {
     } else { false }
 }
 
+const MAX_STATIC_ARRAY_LEN: i64 = 1073741824;
+
+fn decode_nat_ty(s: &Store, t: usize, depth: usize) -> i64 {
+    when(depth > 64) { return(-2, @decode_nat_ty) };
+    let x = find(s, t); let n = s.nodes[x];
+    if(n.k != T_CON) { -1 }
+    else {
+        let nm = s.heads[n.h].name.as_str();
+        if(nm == "Z" and { n.n == 0 }) { 0 }
+        else if((nm == "B0" or { nm == "B1" }) and { n.n == 1 }) {
+            let sub = decode_nat_ty(s, kid(s, x, 0), depth + 1);
+            if(sub == -1) { -1 }
+            else if(sub == -2 or { sub > MAX_STATIC_ARRAY_LEN }) { -2 }
+            else {
+                let v = sub * 2 + (if(nm == "B1") { 1 } else { 0 });
+                if(v > MAX_STATIC_ARRAY_LEN) { -2 } else { v }
+            }
+        } else { -1 }
+    }
+}
+
+fn check_fixed_ty_sizes(cx: &mut Cx, t: usize, f: usize, at: usize, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(false, @check_fixed_ty_sizes) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_CON) {
+        if(cx.s.heads[n.h].name.as_str() == "Fixed" and { n.n == 2 }) {
+            let cnt = decode_nat_ty(&cx.s, kid(&cx.s, x, 1), 0);
+            when(cnt == -2) {
+                fail(cx, f, at, String::from("array length exceeds maximum supported size (1073741824)"));
+                return(true, @check_fixed_ty_sizes)
+            }
+        };
+        let mut hit = false;
+        for_n(n.n) { i => when(not(hit)) { let ki = cx.s.kids[n.a + i]; hit = check_fixed_ty_sizes(cx, ki, f, at, depth + 1) } };
+        hit
+    } else if(n.k == T_REF) {
+        let k0 = cx.s.kids[n.a];
+        check_fixed_ty_sizes(cx, k0, f, at, depth + 1)
+    } else if(n.k == T_TUPLE or { n.k == T_FN }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        let mut hit = false;
+        for_n(count) { i => when(not(hit)) { let ki = cx.s.kids[n.a + i]; hit = check_fixed_ty_sizes(cx, ki, f, at, depth + 1) } };
+        hit
+    } else { false }
+}
+
+fn check_const_args(p: &Program, cx: &mut Cx, ex_start_idx: usize) {
+    let checks = replace(&mut cx.const_arg_checks, Vec::new());
+    let f = cx.file;
+    for_n(checks.len()) { i =>
+        let (arg_ty, gp_name, at) = checks[i];
+        let x = find(&cx.s, arg_ty);
+        let n = cx.s.nodes[x];
+        let pname = clone(&cx.s.names[gp_name]);
+        if(n.k == T_VAR) {
+            fail(cx, f, at, str_cat(("cannot infer value for const generic parameter `", &pname, "`: specify it explicitly with `::<...>`")))
+        } else if(n.k == T_RIGID) {
+            let is_const_param = any_of(cx.consts.len()) { ci => cx.consts[ci].0 == n.h };
+            when(not(is_const_param)) {
+                let ts = shown(cx, x);
+                fail(cx, f, at, str_cat(("expected a const integer for const parameter `", &pname, "`, found type parameter `", &ts, "`")))
+            }
+        } else {
+            let v = decode_nat_ty(&cx.s, x, 0);
+            if(v == -1) {
+                let ts = shown(cx, x);
+                fail(cx, f, at, str_cat(("expected a const integer for const parameter `", &pname, "`, found type `", &ts, "`")))
+            } else when(v == -2) {
+                fail(cx, f, at, str_cat(("const generic argument for `", &pname, "` exceeds maximum supported size (1073741824)")))
+            }
+        }
+    };
+    for_range(ex_start_idx, cx.hir.ex_ty.len()) { ei =>
+        let ety = cx.hir.ex_ty[ei];
+        when(ety != NONE and { ei < cx.hir.ex_cst.len() } and { cx.hir.ex_cst[ei] != HNONE }) {
+            let at = start_of(p, cx, cx.hir.ex_cst[ei]);
+            check_fixed_ty_sizes(cx, ety, f, at, 0); ()
+        }
+    }
+}
+
 fn check_as_targets(p: &Program, cx: &mut Cx) {
     let checks = replace(&mut cx.as_checks, Vec::new());
     let f = cx.file;
@@ -3337,11 +3447,27 @@ fn combine_var(a: i64, b: i64) -> i64 {
     if(a == 2) { b } else if(b == 2) { a } else if(a == b) { a } else { 0 }
 }
 
-fn is_builtin_invariant_con(nm: &str, glob: &str) -> Bool {
-    nm == "UnsafeCell" or { nm == "PtrMut" } or { nm == "OnceLock" } or { nm == "Cell" } or { nm == "RefCell" } or { nm == "Mutex" } or { nm == "RwLock" } or { nm == "Held" } or { nm == "LinearCell" } or { nm == "Sender" } or { nm == "Receiver" }
-    or { nm == "AtomicI32" } or { nm == "AtomicI64" } or { nm == "AtomicU32" } or { nm == "AtomicU64" } or { nm == "AtomicUsize" } or { nm == "AtomicBool" }
-    or { glob == "std::sync::OnceLock" } or { glob == "std::sync::Mutex" } or { glob == "std::sync::RwLock" }
-    or { glob == "std::cell::Cell" } or { glob == "std::cell::RefCell" } or { glob == "std::ptr::PtrMut" }
+fn short_con_name<'a>(s: &'a str) -> &'a str {
+    let b = s.as_bytes();
+    let mut i = b.len();
+    while({ i >= 2 }) {
+        if(b[i - 2] == 58u8 and { b[i - 1] == 58u8 }) { return(s.slice(i, b.len()), @short_con_name) };
+        i = i - 1
+    };
+    s
+}
+
+fn is_invariant_tail(t: &str) -> Bool {
+    t == "UnsafeCell" or { t == "PtrMut" } or { t == "OnceLock" } or { t == "Cell" } or { t == "RefCell" }
+    or { t == "Mutex" } or { t == "RwLock" } or { t == "Held" } or { t == "LinearCell" }
+    or { t == "Sender" } or { t == "Receiver" } or { t == "Channel" } or { t == "Shared" }
+    or { t == "AtomicI32" } or { t == "AtomicI64" } or { t == "AtomicU32" } or { t == "AtomicU64" }
+    or { t == "AtomicUsize" } or { t == "AtomicBool" }
+}
+
+fn is_builtin_invariant_con(p: &Program, hd: usize, nm: &str, glob: &str) -> Bool {
+    let is_lib = hd == NONE or { hd < p.decls.len() and { p.decls[hd].file == NO or { p.files[p.decls[hd].file].library } } };
+    is_lib and { is_invariant_tail(short_con_name(nm)) or { is_invariant_tail(short_con_name(glob)) } }
 }
 
 fn con_param_variance_vis(p: &Program, cx: &mut Cx, head_id: usize, arity: usize, arg_idx: usize, visiting: &mut Vec<usize>) -> i64 {
@@ -3349,16 +3475,16 @@ fn con_param_variance_vis(p: &Program, cx: &mut Cx, head_id: usize, arity: usize
     let nm_s = clone(&cx.s.heads[head_id].name);
     let nm = nm_s.as_str();
     let glob = if(hd != NONE and { hd < p.decls.len() }) { p.decls[hd].global.as_str() } else { "" };
-    when(nm == "SliceMut") {
+    when(short_con_name(nm) == "SliceMut") {
         return(if(arity == 0 or { arg_idx + 1 == arity }) { 0 } else { 1 }, @con_param_variance_vis)
     };
-    when(is_builtin_invariant_con(nm, glob)) { return(0, @con_param_variance_vis) };
+    when(is_builtin_invariant_con(p, hd, nm, glob)) { return(0, @con_param_variance_vis) };
     when(hd == NONE) { return(1, @con_param_variance_vis) };
     let key = (hd, arg_idx);
     when(HashMap::get(&cx.var_cache, &key)) { v => return(*v, @con_param_variance_vis) };
     when(visiting.contains(&hd)) { return(1, @con_param_variance_vis) };
     let ctors = match(HashMap::get(&cx.type_ctors, &hd)) { Some(v) => clone(v), None => Vec::new() };
-    when(ctors.len() == 0) { return(1, @con_param_variance_vis) };
+    when(ctors.len() == 0) { return(0, @con_param_variance_vis) };
     Vec::push(visiting, hd);
     let mut acc = 2i64;
     for_n(ctors.len()) { ci_idx =>
@@ -3411,17 +3537,33 @@ fn ty_param_var(p: &Program, cx: &mut Cx, t: usize, param_idx: usize, cur_var: i
             acc = combine_var(acc, ty_param_var(p, cx, ki, param_idx, cur_var * iv, visiting, depth + 1))
         };
         acc
+    } else if(n.k == T_ASSOC) {
+        let mut acc = 2i64;
+        for_n(n.n) { i =>
+            let ki = cx.s.kids[n.a + i];
+            acc = combine_var(acc, ty_param_var(p, cx, ki, param_idx, 0, visiting, depth + 1))
+        };
+        acc
     } else { 2 }
 }
 
 fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: usize, what: &str) {
-    when(exp_l == NONE or { fnd_l == NONE }) { return((), @check_life_pair) };
-    let (ex_node, fx_node) = (find(&cx.s, exp_l), find(&cx.s, fnd_l));
-    let (en, fn_) = (cx.s.nodes[ex_node], cx.s.nodes[fx_node]);
-    when(en.k != T_LIFE or { fn_.k != T_LIFE } or { en.m != 0 } or { fn_.m != 0 }) { return((), @check_life_pair) };
-    let (eh, fh) = (en.h, fn_.h);
+    when(fnd_l == NONE) { return((), @check_life_pair) };
+    let fx_node = find(&cx.s, fnd_l);
+    let fn_ = cx.s.nodes[fx_node];
+    when(fn_.k != T_LIFE or { fn_.m != 0 }) { return((), @check_life_pair) };
+    let fh = fn_.h;
     when(fh == 0) { return((), @check_life_pair) };
-    let is_fresh = cx.call_fresh_lives.contains(&ex_node);
+    let mut eh = 0usize;
+    let mut is_fresh = false;
+    let mut ex_node = NONE;
+    when(exp_l != NONE) {
+        ex_node = find(&cx.s, exp_l);
+        let en = cx.s.nodes[ex_node];
+        when(en.k != T_LIFE or { en.m != 0 }) { return((), @check_life_pair) };
+        eh = en.h;
+        is_fresh = cx.call_fresh_lives.contains(&ex_node)
+    };
     if(is_fresh and { eh == 0 }) {
         cx.s.nodes[ex_node].h = fh;
         when(variance <= 0 and { not(cx.call_pinned_lives.contains(&ex_node)) }) { Vec::push(&mut cx.call_pinned_lives, ex_node) };
@@ -3443,8 +3585,13 @@ fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: u
             }
         }
     };
-    when(eh == 0 or { eh == fh }) { return((), @check_life_pair) };
-    let ok = if(variance > 0) { life_outlives(cx, fh, eh) }
+    when(eh == fh) { return((), @check_life_pair) };
+    when(eh == 0 and { variance > 0 }) { return((), @check_life_pair) };
+    let ok = if(eh == 0) {
+        // variance <= 0 (contravariant or invariant) and fh != 0:
+        // an anonymous/elided short lifetime `'_` cannot satisfy `'static` (1) or a named lifetime (2..HRTB_LIFE-1).
+        fh == LOCAL_LIFE or { fh == HRTB_LIFE } or { fh >= 1000000 }
+    } else if(variance > 0) { life_outlives(cx, fh, eh) }
         else if(variance < 0) { life_outlives(cx, eh, fh) }
         else { life_outlives(cx, fh, eh) and { life_outlives(cx, eh, fh) } };
     when(not(ok)) {
@@ -3454,6 +3601,9 @@ fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: u
         } else if(fh == LOCAL_LIFE) {
             let enm = life_name_of(cx, eh);
             str_cat((what, ": a local variable does not live long enough for `", &enm, "`"))
+        } else if(eh == 0 and { variance < 0 }) {
+            let fnm = life_name_of(cx, fh);
+            str_cat((what, ": expected a function accepting any lifetime `'_`, found one requiring `", &fnm, "`"))
         } else if(variance == 0) {
             let (fnm, enm) = (life_name_of(cx, fh), life_name_of(cx, eh));
             str_cat((what, ": lifetime `", &fnm, "` is not `", &enm, "`: a reference that lasts for one is used where one that lasts for the other is wanted"))
@@ -3465,8 +3615,52 @@ fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: u
     }
 }
 
+fn find_assoc_var(cx: &Cx, mut x: usize) -> usize {
+    let mut steps = 0usize;
+    while({ x != NONE and { steps < 32 } }) {
+        when(HashMap::get(&cx.assoc_of_var, &x)) { a => return(*a, @find_assoc_var) };
+        let n = cx.s.nodes[x];
+        if(n.k == T_VAR and { cx.s.binds[n.h] != NONE }) { x = cx.s.binds[n.h]; steps = steps + 1 }
+        else { return(NONE, @find_assoc_var) }
+    };
+    NONE
+}
+
+fn collect_all_lives(cx: &Cx, t: usize, out: &mut Vec<usize>, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @collect_all_lives) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_LIFE) {
+        when(n.m == 0 and { not(out.contains(&x)) }) { Vec::push(out, x) }
+    } else if(n.k == T_REF) {
+        when(n.row != NONE) { collect_all_lives(cx, n.row, out, depth + 1) };
+        collect_all_lives(cx, cx.s.kids[n.a], out, depth + 1)
+    } else when(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN } or { n.k == T_ASSOC }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        for_n(count) { i => collect_all_lives(cx, cx.s.kids[n.a + i], out, depth + 1) }
+    }
+}
+
 fn check_life_sub(p: &Program, cx: &mut Cx, expected: usize, found: usize, variance: i64, at: usize, what: &str, depth: usize) {
     when(expected == NONE or { found == NONE } or { depth > 12 }) { return((), @check_life_sub) };
+    when(expected != found and { cx.assoc_of_var.len() > 0 }) {
+        let (ea, fa) = (find_assoc_var(cx, expected), find_assoc_var(cx, found));
+        if(ea != NONE and { fa != NONE }) {
+            when(ea != fa) { check_life_sub(p, cx, ea, fa, 0, at, what, depth + 1) };
+            return((), @check_life_sub)
+        } else when(ea != NONE or { fa != NONE }) {
+            let (mut elives, mut flives) = (Vec::new(), Vec::new());
+            collect_all_lives(cx, if(ea != NONE) { ea } else { expected }, &mut elives, 0);
+            collect_all_lives(cx, if(fa != NONE) { fa } else { found }, &mut flives, 0);
+            if(elives.len() == flives.len()) {
+                for_n(elives.len()) { i => check_life_pair(cx, elives[i], flives[i], 0, at, what) }
+            } else if(elives.len() == 1 and { flives.len() > 1 }) {
+                for_n(flives.len()) { i => check_life_pair(cx, elives[0], flives[i], 0, at, what) }
+            } else when(flives.len() == 1 and { elives.len() > 1 }) {
+                for_n(elives.len()) { i => check_life_pair(cx, elives[i], flives[0], 0, at, what) }
+            };
+            return((), @check_life_sub)
+        }
+    };
     let (ex, fx) = (find(&cx.s, expected), find(&cx.s, found));
     when(ex == fx) { return((), @check_life_sub) };
     let (en, fn_) = (cx.s.nodes[ex], cx.s.nodes[fx]);
@@ -3490,7 +3684,7 @@ fn check_life_sub(p: &Program, cx: &mut Cx, expected: usize, found: usize, varia
             check_life_sub(p, cx, ek, fk, iv, at, what, depth + 1)
         }
     } else when(en.k == T_ASSOC and { fn_.k == T_ASSOC } and { en.h == fn_.h } and { en.n == fn_.n }) {
-        for_n(en.n) { i => let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]); check_life_sub(p, cx, ek, fk, variance, at, what, depth + 1) }
+        for_n(en.n) { i => let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]); check_life_sub(p, cx, ek, fk, 0, at, what, depth + 1) }
     }
 }
 
