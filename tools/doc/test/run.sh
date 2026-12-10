@@ -17,7 +17,9 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
-G=${GLORIOUS:-$root/.lake/build/bin/glorious}
+G=${GLORIOUS:-$root/build/bootstrap/glorious2}
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/runtime/libglorious_rt.a}"
 update=false
 if [ "${1:-}" = "--update" ]; then update=true; fi
 
@@ -78,6 +80,36 @@ if ! $update; then
         else fail "examples/modules.glorious"; head -20 "$work/check"
         fi
     else fail "examples/modules.glorious: glorious-doc failed"
+    fi
+    # Modern syntax: `///` doc comments, attributes (`#[inline(always)]`,
+    # `#[gpu_kernel]`), and effect rows (`/ {Log}`).
+    cat > "$work/modern.glorious" << 'EOF'
+//! Module doc with slash-bang.
+
+/// A logging effect.
+pub effect Log {
+    /// Emit a numeric log value.
+    emit(v: i64) -> ()
+}
+
+/// Compute a value with attributes and an effect row.
+#[inline(always)]
+pub fn compute(x: i64) -> i64 / {Log} {
+    emit(x);
+    x + 1
+}
+EOF
+    out=$work/modern
+    if "$bin" --library "$root/library" "$work/modern.glorious" "$out" > /dev/null; then
+        if sh "$here/check.sh" "$out" > "$work/check" \
+            && grep -q "Module doc with slash-bang." "$out/crate.html" \
+            && grep -q "Compute a value with attributes and an effect row." "$out/crate.html" \
+            && ! grep -q "<p>/ Compute" "$out/crate.html" \
+            && grep -q "/ {.*Log.*}" "$out/crate.html"; then
+            pass "modern syntax (///, attrs, effects): $(tail -1 "$work/check")"
+        else fail "modern syntax (///, attrs, effects)"; cat "$work/check"
+        fi
+    else fail "modern syntax: glorious-doc failed"
     fi
     echo "$ok passed, $bad failed"
 fi

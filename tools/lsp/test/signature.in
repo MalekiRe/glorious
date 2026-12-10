@@ -1,0 +1,39 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 802
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","languageId":"glorious","version":1,"text":"// Signature help & typeDefinition test.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\n/// Effect for numeric logging.\neffect Log {\n    /// Emit a single number.\n    log(n: i64) -> ()\n}\n\n/// Apply `f` twice to `x`.\nfn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }\n\n// Log `p.x` and return the coordinate sum.\nfn logged(p: &Point) -> i64 / {Log} { log(p.x); p.sum() }\n\nfn main() -> i64 {\n    let p = Point::new(1, 2);\n    let q = p.moved(3);\n    let n = q.norm() + p.sum();\n    let t = handle(logged(&q)) { log(m, k) => k(()), x => x };\n    let a = twice(n, fn(v) { v + 1 });\n    n + t + a - q.x - 47\n}\n"}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":18,"character":23}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":18,"character":26}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":4,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":19,"character":20}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":5,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":20,"character":19}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":6,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":22,"character":18}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":7,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":22,"character":21}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":8,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":15,"character":42}}}Content-Length: 184
+
+{"jsonrpc":"2.0","id":9,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":12,"character":44}}}Content-Length: 185
+
+{"jsonrpc":"2.0","id":10,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":18,"character":8}}}Content-Length: 185
+
+{"jsonrpc":"2.0","id":11,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":19,"character":8}}}Content-Length: 177
+
+{"jsonrpc":"2.0","id":12,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":22,"character":14}}}Content-Length: 177
+
+{"jsonrpc":"2.0","id":13,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":21,"character":21}}}Content-Length: 610
+
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":2},"contentChanges":[{"text":"// Signature help & typeDefinition test.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\n/// Effect for numeric logging.\neffect Log {\n    /// Emit a single number.\n    log(n: i64) -> ()\n}\n\n/// Apply `f` twice to `x`.\nfn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }\n\n// Log `p.x` and return the coordinate sum.\nfn logged(p: &Point) -> i64 / {Log} { log(p.x); p.sum() }\n\nfn main() -> i64 {\n    let p = Point::new(1, \n}\n"}]}}Content-Length: 185
+
+{"jsonrpc":"2.0","id":14,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious"},"position":{"line":18,"character":26}}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

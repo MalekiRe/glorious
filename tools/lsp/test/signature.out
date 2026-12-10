@@ -1,0 +1,38 @@
+Content-Length: 958
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":[".",":","[","("]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"inlayHintProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 156
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":1,"diagnostics":[]}}Content-Length: 199
+
+{"jsonrpc":"2.0","id":2,"result":{"signatures":[{"label":"fn Point::new(x: i64, y: i64) -> geo::Point","parameters":[{"label":"x: i64"},{"label":"y: i64"}]}],"activeSignature":0,"activeParameter":0}}Content-Length: 199
+
+{"jsonrpc":"2.0","id":3,"result":{"signatures":[{"label":"fn Point::new(x: i64, y: i64) -> geo::Point","parameters":[{"label":"x: i64"},{"label":"y: i64"}]}],"activeSignature":0,"activeParameter":1}}Content-Length: 219
+
+{"jsonrpc":"2.0","id":4,"result":{"signatures":[{"label":"fn Point::moved(p: &geo::Point, dx: i64) -> geo::Point","parameters":[{"label":"p: &geo::Point"},{"label":"dx: i64"}]}],"activeSignature":0,"activeParameter":1}}Content-Length: 175
+
+{"jsonrpc":"2.0","id":5,"result":{"signatures":[{"label":"fn norm(v: &geo::Point) -> i64","parameters":[{"label":"v: &geo::Point"}]}],"activeSignature":0,"activeParameter":1}}Content-Length: 268
+
+{"jsonrpc":"2.0","id":6,"result":{"signatures":[{"label":"fn twice<T>(x: T, f: fn(T) -> T) -> T","parameters":[{"label":"x: T"},{"label":"f: fn(T) -> T"}],"documentation":{"kind":"markdown","value":"Apply `f` twice to `x`."}}],"activeSignature":0,"activeParameter":0}}Content-Length: 268
+
+{"jsonrpc":"2.0","id":7,"result":{"signatures":[{"label":"fn twice<T>(x: T, f: fn(T) -> T) -> T","parameters":[{"label":"x: T"},{"label":"f: fn(T) -> T"}],"documentation":{"kind":"markdown","value":"Apply `f` twice to `x`."}}],"activeSignature":0,"activeParameter":1}}Content-Length: 222
+
+{"jsonrpc":"2.0","id":8,"result":{"signatures":[{"label":"log(n: i64) -> ()","parameters":[{"label":"n: i64"}],"documentation":{"kind":"markdown","value":"Emit a single number."}}],"activeSignature":0,"activeParameter":0}}Content-Length: 145
+
+{"jsonrpc":"2.0","id":9,"result":{"signatures":[{"label":"f: fn(T) -> T","parameters":[{"label":"T"}]}],"activeSignature":0,"activeParameter":0}}Content-Length: 169
+
+{"jsonrpc":"2.0","id":10,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}}]}Content-Length: 169
+
+{"jsonrpc":"2.0","id":11,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}}]}Content-Length: 238
+
+{"jsonrpc":"2.0","id":12,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn twice<T>(x: T, f: fn(T) -> T) -> T\n```\n\nApply `f` twice to `x`."},"range":{"start":{"line":22,"character":12},"end":{"line":22,"character":17}}}}Content-Length: 258
+
+{"jsonrpc":"2.0","id":13,"result":{"contents":{"kind":"markdown","value":"```glorious\nfn logged(p: &geo::Point) -> i64 / {Log}\n```\n\nLog `p.x` and return the coordinate sum."},"range":{"start":{"line":21,"character":19},"end":{"line":21,"character":25}}}}Content-Length: 312
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":2,"diagnostics":[{"range":{"start":{"line":19,"character":0},"end":{"line":19,"character":1}},"severity":1,"source":"glorious","message":"expected an expression, found `}`"}]}}Content-Length: 312
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/sig_test.glorious","version":2,"diagnostics":[{"range":{"start":{"line":19,"character":0},"end":{"line":19,"character":1}},"severity":1,"source":"glorious","message":"expected an expression, found `}`"}]}}Content-Length: 200
+
+{"jsonrpc":"2.0","id":14,"result":{"signatures":[{"label":"fn Point::new(x: i64, y: i64) -> geo::Point","parameters":[{"label":"x: i64"},{"label":"y: i64"}]}],"activeSignature":0,"activeParameter":1}}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

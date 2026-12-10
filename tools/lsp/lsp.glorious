@@ -89,11 +89,13 @@ fn capabilities() -> Json {
         member("documentFormattingProvider", Json::Bool(true)),
         member("documentRangeFormattingProvider", Json::Bool(true)),
         member("definitionProvider", Json::Bool(true)),
+        member("typeDefinitionProvider", Json::Bool(true)),
         member("referencesProvider", Json::Bool(true)),
         member("renameProvider", object(Vec::from_array([member("prepareProvider", Json::Bool(true))]))),
         member("workspaceSymbolProvider", Json::Bool(true)),
         member("hoverProvider", Json::Bool(true)),
         member("completionProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("."), Json::from_str(":"), Json::from_str("["), Json::from_str("(")])))]))),
+        member("signatureHelpProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("("), Json::from_str(",")])))]))),
         member("inlayHintProvider", Json::Bool(true))
     ]))
 }
@@ -276,6 +278,8 @@ fn about_types(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
             Ok(k) =>
                 if(method == "textDocument/hover") { Reply::Answer(typed::hover(&mut s.names, &s.docs, k, p)) }
                 else if(method == "textDocument/completion") { Reply::Answer(typed::completion(&mut s.names, &s.docs, k, p)) }
+                else if(method == "textDocument/signatureHelp") { Reply::Answer(typed::signature_help(&mut s.names, &s.docs, k, p)) }
+                else if(method == "textDocument/typeDefinition") { Reply::Answer(typed::type_definition(&mut s.names, &s.docs, k, p)) }
                 else { Reply::Answer(typed::inlay_hints(&mut s.names, &s.docs, k, p)) }
         }
     }
@@ -283,6 +287,7 @@ fn about_types(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
 
 fn is_about_types(method: &str) -> Bool {
     method == "textDocument/hover" or { method == "textDocument/completion" } or { method == "textDocument/inlayHint" }
+        or { method == "textDocument/signatureHelp" } or { method == "textDocument/typeDefinition" }
 }
 
 // A formatting request: its edits; where the formatter refuses the
@@ -341,12 +346,15 @@ fn did_change(s: &mut Server, p: &Json) -> Reply / {Console, FileWrite, FileChan
                     None => fail(rpc::invalid_params(), "didChange with no text"),
                     Some(t) =>
                         let version = get_int(get2(p, "textDocument", "version"));
+                        let unchanged = source::text(&Vec::index(&s.docs, k).src) == t;
                         let d = Vec::index_mut(&mut s.docs, k);
-                        d.src = source::source(String::from(t));
                         d.version = version;
-                        let path = clone(&d.path);
-                        navigate::forget(&mut s.names, path.as_str());
-                        check(s, k);
+                        if(not(unchanged)) {
+                            d.src = source::source(String::from(t));
+                            let path = clone(&d.path);
+                            navigate::forget(&mut s.names, path.as_str());
+                            check(s, k)
+                        } else { () };
                         Reply::Nothing
                 }
         }

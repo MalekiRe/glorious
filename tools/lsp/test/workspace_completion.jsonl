@@ -1,0 +1,20 @@
+# Upgraded workspace/symbol (case-insensitive, substring, fuzzy), multi-segment
+# path & keyword completion, closure-parameter inlay hints, and unchanged
+# didChange fast-path caching.
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}
+{"jsonrpc":"2.0","method":"initialized","params":{}}
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious","languageId":"glorious","version":1,"text":"// Workspace symbol & completion upgrades.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\nfn apply2(a: i64, b: i64, f: fn(i64, i64) -> i64) -> i64 { f(a, b) }\n\nfn logged_value(p: &Point) -> i64 { p.sum() }\n\nfn main() -> i64 {\n    let p = geo::Point::new(1, 2);\n    let r = apply2(p.x, p.y, fn(u, v) { u + v });\n    let w = logged_value(&p);\n    r + w - 6\n}\n"}}}
+{"jsonrpc":"2.0","id":2,"method":"workspace/symbol","params":{"query":"point"}}
+{"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":"move"}}
+{"jsonrpc":"2.0","id":4,"method":"workspace/symbol","params":{"query":"pmv"}}
+{"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":"norm"}}
+{"jsonrpc":"2.0","id":6,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious"},"position":{"line":10,"character":24}}}
+{"jsonrpc":"2.0","id":7,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious"},"position":{"line":12,"character":14}}}
+{"jsonrpc":"2.0","id":8,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious"},"range":{"start":{"line":9,"character":0},"end":{"line":14,"character":0}}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious","version":2},"contentChanges":[{"text":"// Workspace symbol & completion upgrades.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\nfn apply2(a: i64, b: i64, f: fn(i64, i64) -> i64) -> i64 { f(a, b) }\n\nfn logged_value(p: &Point) -> i64 { p.sum() }\n\nfn main() -> i64 {\n    let p = geo::Point::new(1, 2);\n    let r = apply2(p.x, p.y, fn(u, v) { u + v });\n    let w = logged_value(&p);\n    r + w - 6\n}\n"}]}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious","version":3},"contentChanges":[{"text":"// Workspace symbol & completion upgrades.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\nfn apply2(a: i64, b: i64, f: fn(i64, i64) -> i64) -> i64 { f(a, b) }\n\nfn logged_value(p: &Point) -> i64 { p.sum() }\n\nfn main() -> i64 {\n    let p = geo::Point::new(1, 2);\n    let r = apply2(p.x, p.y, fn(u, v) { u + v });\n    let w = std::vec::so\n    r + w - 6\n}\n"}]}}
+{"jsonrpc":"2.0","id":9,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious"},"position":{"line":12,"character":24}}}
+{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious","version":4},"contentChanges":[{"text":"// Workspace symbol & completion upgrades.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\nfn apply2(a: i64, b: i64, f: fn(i64, i64) -> i64) -> i64 { f(a, b) }\n\nfn logged_value(p: &Point) -> i64 { p.sum() }\n\nfn main() -> i64 {\n    let p = geo::Point::new(1, 2);\n    let r = apply2(p.x, p.y, fn(u, v) { u + v });\n    wh\n}\n"}]}}
+{"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/ws_comp.glorious"},"position":{"line":12,"character":6}}}
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}
+{"jsonrpc":"2.0","method":"exit"}

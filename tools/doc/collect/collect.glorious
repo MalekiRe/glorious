@@ -205,9 +205,12 @@ fn newlines(s: &str) -> usize {
     n
 }
 
-// A comment line's text: `//` and one space after it taken off.
+// A comment line's text: `//` (or `///` / `//!`) and one space after it taken off.
 fn comment_text(s: &str) -> &str {
     let rest = s.slice(2, s.len());
+    let rest = if(rest == "/" or { rest.starts_with("/ ") } or { rest == "!" } or { rest.starts_with("! ") }) {
+        rest.slice(1, rest.len())
+    } else { rest };
     let rest = if(rest.starts_with(" ")) { rest.slice(1, rest.len()) } else { rest };
     rest.trim_end()
 }
@@ -501,10 +504,10 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
             let k = Tree::kind(t, n);
             let shown = all or { Tree::is_pub(t, n) };
             let name = Tree::name_text(t, n);
-            let doc = doc_before(t, t.nodes[it.node].start);
+            let doc_start = t.nodes[it.node].start;
             let top = out.len();
             if(k == Kind::Impl) {
-                Vec::push(impls, Impl { file: file, node: n, home: page, doc: doc, members: Vec::new(), page: NO, anchor: String::new(), owner: String::new() })
+                Vec::push(impls, Impl { file: file, node: n, home: page, doc: doc_before(t, doc_start), members: Vec::new(), page: NO, anchor: String::new(), owner: String::new() })
             } else if(k == Kind::Extern) {
                 let fs = Tree::children_of(t, n, Kind::ExternFn);
                 let mut j = 0;
@@ -526,19 +529,19 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
                     c = c + 1
                 };
                 if(sub != NO and { page_of[sub] != NO }) {
-                    let mut e = entry(reg, page, "mod", "", name, file, n, doc, top);
+                    let mut e = entry(reg, page, "mod", "", name, file, n, doc_before(t, doc_start), top);
                     e.sub = page_of[sub];
                     Vec::push(&mut out, e)
                 } else { () }
             } else if(k == Kind::Use) {
-                if(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(reg, page, "use", "", i.to_string().as_str(), file, n, doc, top)) } else { () }
+                if(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(reg, page, "use", "", i.to_string().as_str(), file, n, doc_before(t, doc_start), top)) } else { () }
             } else if(shown) {
                 let word = if(k == Kind::Fn) { "fn" } else if(k == Kind::Struct) { "struct" } else if(k == Kind::Enum) { "enum" }
                     else if(k == Kind::TypeAlias) { "type" } else if(k == Kind::Trait) { "trait" } else if(k == Kind::Effect) { "effect" }
                     else if(k == Kind::Const) { "const" } else if(k == Kind::Let) { "let" } else if(k == Kind::Coerce) { "coerce" }
                     else if(k == Kind::Fixity) { word_of_fixity(t, n) } else { "" };
                 if(word.len() > 0 and { name.len() > 0 }) {
-                    let mut e = entry(reg, page, word, "", name, file, n, doc, top);
+                    let mut e = entry(reg, page, word, "", name, file, n, doc_before(t, doc_start), top);
                     e.members = members_of(reg, page, t, file, n, all);
                     Vec::push(&mut out, e)
                 } else { () }

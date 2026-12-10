@@ -22,6 +22,7 @@
 // the definition of a name after a dot is left to types (`crate::typed`).
 
 use std::vec::{Vec};
+use std::hash::{HashMap};
 use std::json::{Json};
 use std::host::{read_file, read_text, list_dir, file_kind, FileKind, FileRead, FileList};
 use crate::front::syntax::{Kind, Tree};
@@ -45,29 +46,52 @@ struct RootOf { path: String, root: String }
 fn root_at(n: &Names, j: usize) -> &String { &n.roots[j].root }
 
 // The programs resolved, the first module found for each document's path,
-// and where the library is when it is neither named nor above the first
-// module.
-pub struct Names { pub resolved: Vec<Resolved>, roots: Vec<RootOf>, library: String, compiler_library: String }
+// where the library is when it is neither named nor above the first module,
+// and cached bytes of unopened library files so repeated edits avoid OS I/O.
+pub struct Names {
+    pub resolved: Vec<Resolved>,
+    roots: Vec<RootOf>,
+    library: String,
+    compiler_library: String,
+    lib_cache: HashMap<String, Vec<u8>>
+}
 
 pub fn names(library: String, compiler_library: String) -> Names {
-    Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library }
+    Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library, lib_cache: HashMap::new() }
 }
 
 // The open document at `path` changed (or was opened or closed): the
 // programs that read it are to be resolved again, and the first module of
-// each document found again (its `mod`s may have changed).
+// affected documents found again (its `mod`s may have changed).
 pub fn forget(n: &mut Names, path: &str) {
     let mut kept = Vec::new();
+    let mut evicted_roots: Vec<String> = Vec::new();
     let mut all = replace(&mut n.resolved, Vec::new());
     Vec::reverse(&mut all);
     while({ all.len() > 0 }) {
         match(Vec::pop(&mut all)) {
-            Some(r) => if(file_of(&r.program, path).is_none()) { Vec::push(&mut kept, r) } else { () },
+            Some(r) =>
+                if(file_of(&r.program, path).is_none()) { Vec::push(&mut kept, r) }
+                else { Vec::push(&mut evicted_roots, clone(&r.root)) },
             None => ()
         }
     };
     n.resolved = kept;
-    n.roots = Vec::new()
+    let changed_dir = dir_of(path);
+    let mut kept_roots = Vec::new();
+    let mut old_roots = replace(&mut n.roots, Vec::new());
+    Vec::reverse(&mut old_roots);
+    while({ old_roots.len() > 0 }) {
+        match(Vec::pop(&mut old_roots)) {
+            Some(ro) =>
+                let drop_it = ro.path.as_str() == path or { ro.root.as_str() == path }
+                    or { evicted_roots.contains(&ro.root) }
+                    or { dir_of(ro.path.as_str()) == changed_dir };
+                if(not(drop_it)) { Vec::push(&mut kept_roots, ro) } else { () },
+            None => ()
+        }
+    };
+    n.roots = kept_roots
 }
 
 // What a request is answered with: a result, or an error's code and why;
@@ -268,11 +292,25 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
 
 // The program whose first module is `root`, its names resolved, as the
 // checker of types reads it; its files that are open read as the client
-// has them.
-fn read_files(docs: &Vec<Doc>, root: &str, library: &str) -> Program / {FileRead} {
+// has them, and unopened library files served from `lib_cache`.
+fn read_files(docs: &Vec<Doc>, root: &str, library: &str, lib_cache: &mut HashMap<String, Vec<u8>>) -> Program / {FileRead} {
     handle(crate::front::types::load(root, library)) {
         read_file(path, k) =>
-            let got = match(open_text(docs, path.as_str())) { Some(t) => Ok(t.as_bytes().to_vec()), None => read_file(path) };
+            let got = match(open_text(docs, path.as_str())) {
+                Some(t) => Ok(t.as_bytes().to_vec()),
+                None =>
+                    if(library.len() > 0 and { path.as_str().starts_with(library) }) {
+                        match(HashMap::get(lib_cache, &path)) {
+                            Some(cached) => Ok(clone(cached)),
+                            None =>
+                                let key = clone(&path);
+                                match(read_file(path)) {
+                                    Ok(bytes) => HashMap::insert(lib_cache, key, clone(&bytes)); Ok(bytes),
+                                    Err(e) => Err(e)
+                                }
+                        }
+                    } else { read_file(path) }
+            };
             k(got),
         x => x
     }
@@ -289,7 +327,7 @@ fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, 
             let library = if(n.library.len() > 0) { clone(&n.library) } else {
                 match(library_above(dir_of(root))) { Some(l) => l, None => clone(&n.compiler_library) }
             };
-            let program = read_files(docs, root, library.as_str());
+            let program = read_files(docs, root, library.as_str(), &mut n.lib_cache);
             let (uris, starts) = places(docs, &program);
             Vec::push(&mut n.resolved, Resolved { root: String::from(root), program: program, uris: uris, starts: starts, cx: Vec::new() });
             n.resolved.len() - 1
@@ -691,10 +729,62 @@ fn last_segment(name: &str) -> &str {
     name.slice(at, b.len())
 }
 
-// The declarations of the programs of the open documents whose names (or
-// last names, `f` of `Type::f`) start with the query, each once.
+fn lower_byte(c: i64) -> i64 { if(c >= 65 and { c <= 90 }) { c + 32 } else { c } }
+
+// Match score of `query` against `name` (lower is better; 99 = no match):
+// 0: exact match, 1: case-sensitive prefix, 2: case-insensitive prefix,
+// 3: case-insensitive substring, 4: case-insensitive fuzzy subsequence (len >= 2).
+fn match_score(name: &str, query: &str) -> i64 {
+    if(query.len() == 0 or { name == query }) { 0 }
+    else if(name.starts_with(query)) { 1 }
+    else {
+        let nb = name.as_bytes();
+        let qb = query.as_bytes();
+        if(qb.len() > nb.len()) { 99 } else {
+            let mut ci_pre = true;
+            let mut i = 0;
+            while({ ci_pre and { i < qb.len() } }) {
+                if(lower_byte(int(nb[i])) != lower_byte(int(qb[i]))) { ci_pre = false } else { () };
+                i = i + 1
+            };
+            if(ci_pre) { 2 } else {
+                let mut sub = false;
+                let mut s = 1;
+                while({ not(sub) and { s + qb.len() <= nb.len() } }) {
+                    let mut ok = true;
+                    let mut j = 0;
+                    while({ ok and { j < qb.len() } }) {
+                        if(lower_byte(int(nb[s + j])) != lower_byte(int(qb[j]))) { ok = false } else { () };
+                        j = j + 1
+                    };
+                    if(ok) { sub = true } else { s = s + 1 }
+                };
+                if(sub) { 3 } else if(qb.len() < 2) { 99 } else {
+                    let mut qi = 0;
+                    let mut ni = 0;
+                    while({ qi < qb.len() and { ni < nb.len() } }) {
+                        if(lower_byte(int(nb[ni])) == lower_byte(int(qb[qi]))) { qi = qi + 1 } else { () };
+                        ni = ni + 1
+                    };
+                    if(qi == qb.len()) { 4 } else { 99 }
+                }
+            }
+        }
+    }
+}
+
+fn symbol_match_score(name: &str, query: &str) -> i64 {
+    let a = match_score(name, query);
+    let b = match_score(last_segment(name), query);
+    if(a < b) { a } else { b }
+}
+
+// The declarations of the programs of the open documents matching `query`
+// (exact, prefix, case-insensitive prefix, substring, or fuzzy subsequence),
+// ranked by match quality, each once.
 fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {FileRead, FileList} {
-    let mut out = Vec::new();
+    let mut scores: Vec<i64> = Vec::new();
+    let mut items: Vec<Json> = Vec::new();
     let mut seen_uri: Vec<String> = Vec::new();
     let mut seen_at: Vec<usize> = Vec::new();
     let mut k = 0;
@@ -705,32 +795,42 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
         let mut d = 0;
         while({ d < p.decls.len() }) {
             let x = &p.decls[d];
-            if(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }
-                and { x.name.as_str().starts_with(query) or { last_segment(x.name.as_str()).starts_with(query) } }) {
-                let uri = uri_at(r, x.file).as_str();
-                let mut again = false;
-                let mut j = 0;
-                while({ not(again) and { j < seen_at.len() } }) {
-                    if(seen_at[j] == x.start and { seen_uri[j].as_str() == uri }) { again = true } else { () };
-                    j = j + 1
-                };
-                if(not(again)) {
-                    Vec::push(&mut seen_uri, String::from(uri));
-                    Vec::push(&mut seen_at, x.start);
-                    let mut members = Vec::from_array([
-                        member("name", Json::from_str(x.name.as_str())),
-                        member("kind", Json::from_i64(symbol_kind(p, d))),
-                        member("location", Json::Object(Vec::from_array([member("uri", Json::from_str(uri)), member("range", range_in(r, x.file, x.start, x.end))])))
-                    ]);
-                    let home = &p.modules[x.home].path;
-                    if(home.len() > 0) { Vec::push(&mut members, member("containerName", Json::Text(key_of(home)))) } else { () };
-                    Vec::push(&mut out, Json::Object(members))
+            if(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }) {
+                let sc = symbol_match_score(x.name.as_str(), query);
+                if(sc < 99) {
+                    let uri = uri_at(r, x.file).as_str();
+                    let mut again = false;
+                    let mut j = 0;
+                    while({ not(again) and { j < seen_at.len() } }) {
+                        if(seen_at[j] == x.start and { seen_uri[j].as_str() == uri }) { again = true } else { () };
+                        j = j + 1
+                    };
+                    if(not(again)) {
+                        Vec::push(&mut seen_uri, String::from(uri));
+                        Vec::push(&mut seen_at, x.start);
+                        let mut members = Vec::from_array([
+                            member("name", Json::from_str(x.name.as_str())),
+                            member("kind", Json::from_i64(symbol_kind(p, d))),
+                            member("location", Json::Object(Vec::from_array([member("uri", Json::from_str(uri)), member("range", range_in(r, x.file, x.start, x.end))])))
+                        ]);
+                        let home = &p.modules[x.home].path;
+                        if(home.len() > 0) { Vec::push(&mut members, member("containerName", Json::Text(key_of(home)))) } else { () };
+                        Vec::push(&mut scores, sc);
+                        Vec::push(&mut items, Json::Object(members))
+                    } else { () }
                 } else { () }
             } else { () };
             d = d + 1
         };
         k = k + 1
     };
+    let mut order: Vec<usize> = Vec::new();
+    let mut idx = 0;
+    while({ idx < items.len() }) { Vec::push(&mut order, idx); idx = idx + 1 };
+    Vec::sort_by(&mut order, fn(a, b) { let ia = *a; let ib = *b; scores[ia] < scores[ib] or { scores[ia] == scores[ib] and { ia < ib } } });
+    let mut out = Vec::new();
+    idx = 0;
+    while({ idx < order.len() }) { Vec::push(&mut out, crate::rpc::copy(&items[order[idx]])); idx = idx + 1 };
     Json::Array(out)
 }
 

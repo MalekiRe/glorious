@@ -1,6 +1,6 @@
-Content-Length: 872
+Content-Length: 958
 
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":[".",":","[","("]},"inlayHintProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 153
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":[".",":","[","("]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"inlayHintProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 153
 
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","version":1,"diagnostics":[]}}Content-Length: 184
 
@@ -28,9 +28,9 @@ Content-Length: 872
 
 {"jsonrpc":"2.0","id":13,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":12,"character":7},"end":{"line":12,"character":11}}}]}Content-Length: 169
 
-{"jsonrpc":"2.0","id":14,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":23},"end":{"line":1,"character":24}}}]}Content-Length: 437
+{"jsonrpc":"2.0","id":14,"result":[{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":23},"end":{"line":1,"character":24}}}]}Content-Length: 502
 
-{"jsonrpc":"2.0","id":15,"result":[{"position":{"line":12,"character":9},"label":": geo::Point","kind":1},{"position":{"line":13,"character":9},"label":": geo::Point","kind":1},{"position":{"line":14,"character":9},"label":": i64","kind":1},{"position":{"line":15,"character":9},"label":": i64","kind":1},{"position":{"line":16,"character":10},"label":": i64","kind":1},{"position":{"line":16,"character":13},"label":": &str","kind":1}]}Content-Length: 346
+{"jsonrpc":"2.0","id":15,"result":[{"position":{"line":12,"character":9},"label":": geo::Point","kind":1},{"position":{"line":13,"character":9},"label":": geo::Point","kind":1},{"position":{"line":14,"character":9},"label":": i64","kind":1},{"position":{"line":15,"character":9},"label":": i64","kind":1},{"position":{"line":16,"character":10},"label":": i64","kind":1},{"position":{"line":16,"character":13},"label":": &str","kind":1},{"position":{"line":16,"character":31},"label":": i64","kind":1}]}Content-Length: 346
 
 {"jsonrpc":"2.0","id":16,"result":[{"label":"x","kind":5,"detail":"i64"},{"label":"y","kind":5,"detail":"i64"},{"label":"sum","kind":2,"detail":"fn Point::sum(p: &geo::Point) -> i64"},{"label":"moved","kind":2,"detail":"fn Point::moved(p: &geo::Point, dx: i64) -> geo::Point"},{"label":"norm","kind":2,"detail":"fn norm(v: &geo::Point) -> i64"}]}Content-Length: 282
 

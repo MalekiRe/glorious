@@ -291,26 +291,27 @@ fn sig_of_decl(p: &Program, cx: &mut Cx, d: usize) -> Option<Sig> {
     } }
 }
 
-// A function's signature as it is written: its type parameters by their
-// names, its parameters' patterns with their types, what it gives and
-// performs (`written_row`).
-fn fn_text(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: usize) -> String {
+// A function's signature as it is written, along with each parameter's
+// formatted label (for signature help): its type parameters by their names,
+// its parameters' patterns with their types, what it gives and performs
+// (`written_row`).
+fn fn_sig_parts(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: usize) -> (String, Vec<String>) {
     let mut args = Vec::new();
     let mut generics: Vec<String> = Vec::new();
     let mut k = 0;
     while({ k < sig.glen }) {
         let gp = cx.gparams[sig.gstart + k];
-        let name = clone(&cx.s.names[gp.name]);
+        let gname = clone(&cx.s.names[gp.name]);
         if(gp.kind == 1) { let l = life(&mut cx.s); Vec::push(&mut args, l) } else {
-            let x = rigid(&mut cx.s, name.as_str());
+            let x = rigid(&mut cx.s, gname.as_str());
             Vec::push(&mut args, x);
-            if(gp.kind == 0 and { name.as_str() != "Self" } and { not(name.as_str().starts_with("%")) } and { not(generics.contains(&name)) }) { Vec::push(&mut generics, name) } else { () }
+            if(gp.kind == 0 and { gname.as_str() != "Self" } and { not(gname.as_str().starts_with("%")) } and { not(generics.contains(&gname)) }) { Vec::push(&mut generics, gname) } else { () }
         };
         k = k + 1
     };
     let t = if(args.len() > 0) { subst(&mut cx.s, sig.ty, &args) } else { sig.ty };
     let fx = find(&cx.s, t);
-    if(cx.s.nodes[fx].k != T_FN) { String::from(name) + ": " + show(&cx.s, t, false).as_str() } else {
+    if(cx.s.nodes[fx].k != T_FN) { (String::from(name) + ": " + show(&cx.s, t, false).as_str(), Vec::new()) } else {
         let mut out = String::from("fn ");
         out.push_str(name);
         if(generics.len() > 0) {
@@ -323,17 +324,21 @@ fn fn_text(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: us
         let tree = &p.files[file].tree;
         let nk = Tree::kind(tree, node);
         let written = if(nk == Kind::Fn or { nk == Kind::TraitFn } or { nk == Kind::ExternFn }) { Tree::fn_params(tree, node) } else { Vec::new() };
+        let mut param_labels: Vec<String> = Vec::new();
         out.push_str("(");
         k = 0;
         while({ k < ps.len() }) {
             if(k > 0) { out.push_str(", ") } else { () };
+            let mut pl = String::new();
             if(written.len() == ps.len()) {
                 match(Tree::param_pattern(tree, written[k])) {
-                    Some(pat) => out.push_str(Tree::text_of(tree, pat)); out.push_str(": "),
+                    Some(pat) => pl.push_str(Tree::text_of(tree, pat)); pl.push_str(": "),
                     None => ()
                 }
             } else { () };
-            out.push_str(show(&cx.s, ps[k], false).as_str());
+            pl.push_str(show(&cx.s, ps[k], false).as_str());
+            out.push_str(pl.as_str());
+            Vec::push(&mut param_labels, pl);
             k = k + 1
         };
         out.push_str(")");
@@ -341,8 +346,88 @@ fn fn_text(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: us
         if(ret.as_str() != "()") { out.push_str(" -> "); out.push_str(ret.as_str()) } else { () };
         let row = written_row(p, &*cx, t);
         if(row.as_str() != "{}") { out.push_str(" / "); out.push_str(row.as_str()) } else { () };
+        (out, param_labels)
+    }
+}
+
+fn fn_text(p: &Program, cx: &mut Cx, sig: Sig, name: &str, file: usize, node: usize) -> String {
+    let (text, _) = fn_sig_parts(p, cx, sig, name, file, node);
+    text
+}
+
+// ---------------------------------------------------------------- doc comments
+
+fn count_newlines(s: &str) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while({ i < s.len() }) { if(int(s.byte(i)) == 10) { n = n + 1 } else { () }; i = i + 1 };
+    n
+}
+
+fn doc_comment_text(s: &str) -> &str {
+    let rest = s.slice(2, s.len());
+    let rest = if(rest == "/" or { rest.starts_with("/ ") } or { rest == "!" } or { rest.starts_with("! ") }) {
+        rest.slice(1, rest.len())
+    } else { rest };
+    let rest = if(rest.starts_with(" ")) { rest.slice(1, rest.len()) } else { rest };
+    rest.trim_end()
+}
+
+fn outer_attr_node(t: &Tree, n: usize) -> usize {
+    let mut at = n;
+    let mut going = true;
+    while({ going }) {
+        match(Tree::parent(t, at)) {
+            Some(q) => if(Tree::kind(t, q) == Kind::Attr) { at = q } else { going = false },
+            None => going = false
+        }
+    };
+    at
+}
+
+// Leading `//` or `///` doc comment directly above node `n` (or its attributes).
+// A plain `//` run starting at token 0 is treated as a file header, not an item doc;
+// `///` lines at token 0 are always treated as item docs.
+fn doc_before_node(t: &Tree, n: usize) -> String {
+    let first = t.nodes[outer_attr_node(t, n)].start;
+    let mut lines: Vec<String> = Vec::new();
+    let mut has_triple = false;
+    let mut i = first;
+    let mut going = true;
+    while({ going and { i > 0 } }) {
+        let j = i - 1;
+        let k = t.tokens[j].kind;
+        if(k == TokenKind::Space) {
+            if(count_newlines(Tree::token_text(t, j)) >= 2) { going = false } else { i = j }
+        } else if(k == TokenKind::Comment and { Tree::token_text(t, j).starts_with("//") }) {
+            let own_line = j == 0 or { t.tokens[j - 1].kind == TokenKind::Space and { j == 1 or { count_newlines(Tree::token_text(t, j - 1)) > 0 } } };
+            if(own_line) {
+                let raw = Tree::token_text(t, j);
+                if(raw == "///" or { raw.starts_with("/// ") }) { has_triple = true } else { () };
+                Vec::push(&mut lines, String::from(doc_comment_text(raw)));
+                i = j
+            } else { going = false }
+        } else { going = false }
+    };
+    if((going and { not(has_triple) }) or { lines.len() == 0 }) { String::new() } else {
+        Vec::reverse(&mut lines);
+        let mut out = String::new();
+        let mut k = 0;
+        while({ k < lines.len() }) { if(k > 0) { out.push_str("\n") } else { () }; out.push_str(lines[k].as_str()); k = k + 1 };
         out
     }
+}
+
+fn decl_doc(p: &Program, d: usize) -> String {
+    let x = &p.decls[d];
+    if(x.file == NO or { x.file >= p.files.len() }) { String::new() }
+    else { doc_before_node(&p.files[x.file].tree, x.node) }
+}
+
+fn impl_fn_doc(p: &Program, cx: &Cx, j: usize) -> String {
+    let (ii, node) = cx.impl_fns[j];
+    let file = cx.impls[ii].file;
+    if(file < p.files.len()) { doc_before_node(&p.files[file].tree, node) } else { String::new() }
 }
 
 // A declaration as its first line writes it (`{` and what is after it
@@ -632,35 +717,43 @@ pub fn hover(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / 
                         None =>
                             let (i, f, taken) = with_types(n, docs, k);
                             let mut cxs = taken;
-                            let said = hover_text(&n.resolved[i].program, &mut cxs[0], t, f, tok);
+                            let said = hover_info(&n.resolved[i].program, &mut cxs[0], t, f, tok);
                             put_back(n, i, cxs);
                             match(said) {
                                 None => Json::Null,
-                                Some(text) => Json::Object(Vec::from_array([
-                                    member("contents", Json::Object(Vec::from_array([
-                                        member("kind", Json::from_str("markdown")),
-                                        member("value", Json::Text(String::from("```glorious\n") + text.as_str() + "\n```"))
-                                    ]))),
-                                    member("range", range(src, t.tokens[tok].start, t.tokens[tok].end))
-                                ]))
+                                Some((text, doc)) =>
+                                    let mut md = String::from("```glorious\n") + text.as_str() + "\n```";
+                                    if(doc.len() > 0) { md.push_str("\n\n"); md.push_str(doc.as_str()) } else { () };
+                                    Json::Object(Vec::from_array([
+                                        member("contents", Json::Object(Vec::from_array([
+                                            member("kind", Json::from_str("markdown")),
+                                            member("value", Json::Text(md))
+                                        ]))),
+                                        member("range", range(src, t.tokens[tok].start, t.tokens[tok].end))
+                                    ]))
                             }
                     }
             }
     }
 }
 
-fn hover_text(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<String> {
+fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Option<(String, String)> {
     let tk = t.tokens[tok];
     if(is_word_token(t, tok)) {
         let target = match(refers_at(p, f, tk.start)) { Some(x) => Some(x), None => declared_at(p, f, tk.start, tk.end) };
         match(target) {
-            Some(Declared(d)) => Some(decl_text(p, cx, d)),
-            Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) { Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()), None => None },
+            Some(Declared(d)) => Some((decl_text(p, cx, d), decl_doc(p, d))),
+            Some(Binding(_)) => match(type_at(&*cx, f, tk.start)) { Some(ty) => Some((String::from(Tree::token_text(t, tok)) + ": " + ty.as_str(), String::new())), None => None },
             None => if(is_name(t, tok)) {
                 match(member_meant(p, &*cx, t, f, tok)) {
                     Some(m) => match(m.field_type) {
-                        Some(ty) => Some(String::from(Tree::token_text(t, tok)) + ": " + ty.as_str()),
-                        None => if(m.impl_fn != NONE) { Some(impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str())) } else { Some(decl_text(p, cx, m.decl)) }
+                        Some(ty) => Some((String::from(Tree::token_text(t, tok)) + ": " + ty.as_str(), decl_doc(p, m.decl))),
+                        None =>
+                            if(m.impl_fn != NONE) {
+                                let d = impl_fn_doc(p, &*cx, m.impl_fn);
+                                let doc = if(d.len() > 0) { d } else { decl_doc(p, m.decl) };
+                                Some((impl_text(p, cx, m.impl_fn, p.decls[m.decl].name.as_str()), doc))
+                            } else { Some((decl_text(p, cx, m.decl), decl_doc(p, m.decl))) }
                     },
                     None => None
                 }
@@ -669,7 +762,424 @@ fn hover_text(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Optio
     } else {
         let lit = tk.kind == TokenKind::Int or { tk.kind == TokenKind::Float } or { tk.kind == TokenKind::Text } or { tk.kind == TokenKind::Char }
             or { tk.kind == TokenKind::Byte } or { tk.kind == TokenKind::Bytes };
-        if(lit) { type_at(&*cx, f, tk.start) } else { None }
+        if(lit) { match(type_at(&*cx, f, tk.start)) { Some(ty) => Some((ty, String::new())), None => None } } else { None }
+    }
+}
+
+// ---------------------------------------------------------------- type definition
+
+// `textDocument/typeDefinition`: jump to the struct/enum/type declaration of
+// the inferred type of the expression, binding, field, or type name under the cursor.
+pub fn type_definition(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    match(Json::get(params, "position")) {
+        None => Json::Null,
+        Some(position) =>
+            let src = &docs[k].src;
+            let t = &src.tree;
+            match(token_under(t, byte_at(src, position))) {
+                None => Json::Null,
+                Some(tok) =>
+                    let (i, f, taken) = with_types(n, docs, k);
+                    let mut cxs = taken;
+                    let res = type_def_at(&n.resolved[i], &cxs[0], t, f, tok);
+                    put_back(n, i, cxs);
+                    res
+            }
+    }
+}
+
+fn type_def_at(r: &Resolved, cx: &Cx, t: &Tree, f: usize, tok: usize) -> Json {
+    let p = &r.program;
+    let tk = t.tokens[tok];
+    let mut ty = NONE;
+    if(is_word_token(t, tok)) {
+        match(refers_at(p, f, tk.start)) {
+            Some(Declared(d)) =>
+                if(p.decls[d].kind == K_TYPE) { ty = d }
+                else if(p.decls[d].kind == K_CTOR and { p.decls[d].owner != NO }) { ty = p.decls[d].owner } else { () },
+            _ => ()
+        }
+    } else { () };
+    if(ty == NONE) {
+        let mut shown = type_at(cx, f, tk.start);
+        if(shown.is_none() and { is_name(t, tok) }) {
+            match(member_meant(p, cx, t, f, tok)) {
+                Some(m) => shown = m.field_type,
+                None => ()
+            }
+        } else { () };
+        match(shown) { Some(s) => ty = type_decl(p, cx, s.as_str()), None => () }
+    } else { () };
+    if(ty != NONE and { ty < p.decls.len() } and { p.decls[ty].file != NO }) {
+        let x = &p.decls[ty];
+        match(location(r, x.file, x.start, x.end)) { Some(l) => Json::Array(Vec::from_array([l])), None => Json::Null }
+    } else { Json::Null }
+}
+
+// ---------------------------------------------------------------- signature help
+
+fn is_trivia_tok(k: TokenKind) -> Bool { k == TokenKind::Space or { k == TokenKind::Comment } }
+
+fn prev_non_trivia(t: &Tree, from: usize) -> Option<usize> {
+    let mut i = from;
+    let mut found = None;
+    while({ found.is_none() and { i > 0 } }) {
+        i = i - 1;
+        if(not(is_trivia_tok(t.tokens[i].kind))) { found = Some(i) } else { () }
+    };
+    found
+}
+
+// Find the enclosing unclosed `(` token and top-level comma count before byte `at`.
+fn find_call_open(t: &Tree, at: usize) -> Option<(usize, usize)> {
+    let n = t.tokens.len();
+    if(n == 0) { None } else {
+        let mut i = n;
+        let mut idx = 0;
+        let mut any = false;
+        while({ idx < n and { t.tokens[idx].start < at } }) { any = true; idx = idx + 1 };
+        if(not(any)) { None } else {
+            i = idx;
+            let mut paren: i64 = 0;
+            let mut bracket: i64 = 0;
+            let mut brace: i64 = 0;
+            let mut commas: usize = 0;
+            let mut found: Option<(usize, usize)> = None;
+            let mut going = true;
+            while({ going and { i > 0 } }) {
+                i = i - 1;
+                let tk = t.tokens[i];
+                if(not(is_trivia_tok(tk.kind))) {
+                    let s = Tree::token_text(t, i);
+                    if(s == ")") { paren = paren + 1 }
+                    else if(s == "(") {
+                        if(paren > 0) { paren = paren - 1 }
+                        else if(bracket == 0 and { brace == 0 }) { found = Some((i, commas)); going = false }
+                        else { going = false }
+                    } else if(s == "]") { bracket = bracket + 1 }
+                    else if(s == "[") { if(bracket > 0) { bracket = bracket - 1 } else { going = false } }
+                    else if(s == "}") { brace = brace + 1 }
+                    else if(s == "{") { if(brace > 0) { brace = brace - 1 } else { going = false } }
+                    else if(s == "," and { paren == 0 } and { bracket == 0 } and { brace == 0 }) { commas = commas + 1 }
+                    else if(s == ";" and { paren == 0 } and { bracket == 0 } and { brace == 0 }) { going = false }
+                    else { () }
+                } else { () }
+            };
+            found
+        }
+    }
+}
+
+// Skip an optional trailing `<...>` (and `::`) before `(` to reach the callee name token.
+fn callee_before_open(t: &Tree, open_tok: usize) -> Option<usize> {
+    match(prev_non_trivia(t, open_tok)) {
+        None => None,
+        Some(mut tok) =>
+            if(Tree::token_text(t, tok) == ">") {
+                let mut depth: i64 = 1;
+                let mut ok = true;
+                while({ ok and { depth > 0 } }) {
+                    match(prev_non_trivia(t, tok)) {
+                        None => ok = false,
+                        Some(p) =>
+                            tok = p;
+                            let s = Tree::token_text(t, tok);
+                            if(s == ">") { depth = depth + 1 }
+                            else if(s == "<") { depth = depth - 1 }
+                            else if(s == ";" or { s == "{" } or { s == "}" }) { ok = false } else { () }
+                    }
+                };
+                if(not(ok)) { None } else {
+                    match(prev_non_trivia(t, tok)) {
+                        None => None,
+                        Some(p) =>
+                            if(Tree::token_text(t, p) == "::") { prev_non_trivia(t, p) } else { Some(p) }
+                    }
+                }
+            } else { Some(tok) }
+    }
+}
+
+fn sig_json(label: String, params: &Vec<String>, doc: String, active: usize) -> Json {
+    let mut pjson = Vec::new();
+    let mut j = 0;
+    while({ j < params.len() }) {
+        Vec::push(&mut pjson, Json::Object(Vec::from_array([member("label", Json::from_str(params[j].as_str()))])));
+        j = j + 1
+    };
+    let mut sm = Vec::from_array([
+        member("label", Json::Text(label)),
+        member("parameters", Json::Array(pjson))
+    ]);
+    if(doc.len() > 0) {
+        Vec::push(&mut sm, member("documentation", Json::Object(Vec::from_array([
+            member("kind", Json::from_str("markdown")),
+            member("value", Json::Text(doc))
+        ]))))
+    } else { () };
+    Json::Object(Vec::from_array([
+        member("signatures", Json::Array(Vec::from_array([Json::Object(sm)]))),
+        member("activeSignature", Json::from_i64(0)),
+        member("activeParameter", Json::from_i64(active as i64))
+    ]))
+}
+
+// Extract parameter labels for a declaration (function, effect op, or tuple constructor).
+fn decl_sig_info(p: &Program, cx: &mut Cx, d: usize, impl_fn: usize) -> Option<(String, Vec<String>, String)> {
+    if(impl_fn != NONE) {
+        let sig = impl_fn_sig(p, cx, impl_fn);
+        let (ii, node) = cx.impl_fns[impl_fn];
+        let file = cx.impls[ii].file;
+        let (label, params) = fn_sig_parts(p, cx, sig, p.decls[d].name.as_str(), file, node);
+        let d1 = impl_fn_doc(p, &*cx, impl_fn);
+        let doc = if(d1.len() > 0) { d1 } else { decl_doc(p, d) };
+        Some((label, params, doc))
+    } else {
+        match(sig_of_decl(p, cx, d)) {
+            Some(sig) =>
+                let x = &p.decls[d];
+                let (label, params) = fn_sig_parts(p, cx, sig, x.name.as_str(), x.file, x.node);
+                Some((label, params, decl_doc(p, d))),
+            None =>
+                let x = &p.decls[d];
+                if(x.file == NO) { None }
+                else if(x.kind == K_OP) {
+                    let ft = &p.files[x.file].tree;
+                    let ps = Tree::fn_params(ft, x.node);
+                    let mut params = Vec::new();
+                    let mut j = 0;
+                    while({ j < ps.len() }) { Vec::push(&mut params, String::from(Tree::text_of(ft, ps[j]))); j = j + 1 };
+                    Some((header(p, d), params, decl_doc(p, d)))
+                } else if(x.kind == K_CTOR) {
+                    let ft = &p.files[x.file].tree;
+                    match(Tree::child(ft, x.node, Kind::TupleFields)) {
+                        Some(tf) =>
+                            let fs = Tree::children_of(ft, tf, Kind::Field);
+                            let mut params = Vec::new();
+                            let mut j = 0;
+                            while({ j < fs.len() }) { Vec::push(&mut params, String::from(Tree::text_of(ft, fs[j]))); j = j + 1 };
+                            Some((header(p, d), params, decl_doc(p, d))),
+                        None => None
+                    }
+                } else { None }
+        }
+    }
+}
+
+// Parse parameter labels from a shown function type string `fn(A, B) -> C`.
+fn fn_type_params(shown: &str) -> Option<Vec<String>> {
+    if(not(shown.starts_with("fn("))) { None } else {
+        let b = shown.as_bytes();
+        let mut depth: i64 = 0;
+        let mut i: usize = 3;
+        let mut start: usize = 3;
+        let mut out: Vec<String> = Vec::new();
+        let mut done = false;
+        while({ not(done) and { i < b.len() } }) {
+            let c = int(b[i]);
+            if(c == 40 or { c == 60 } or { c == 91 } or { c == 123 }) { depth = depth + 1 }
+            else if(c == 41) {
+                if(depth == 0) {
+                    let seg = shown.slice(start, i).trim();
+                    if(seg.len() > 0) { Vec::push(&mut out, String::from(seg)) } else { () };
+                    done = true
+                } else { depth = depth - 1 }
+            } else if(c == 62 or { c == 93 } or { c == 125 }) { if(depth > 0) { depth = depth - 1 } else { () } }
+            else if(c == 44 and { depth == 0 }) {
+                let seg = shown.slice(start, i).trim();
+                if(seg.len() > 0) { Vec::push(&mut out, String::from(seg)) } else { () };
+                start = i + 1
+            } else { () };
+            i = i + 1
+        };
+        if(done) { Some(out) } else { None }
+    }
+}
+
+// Collect a multi-segment `::`-separated path ending at byte `end`.
+fn path_before_colons(text: &str, end: usize) -> &str {
+    let b = text.as_bytes();
+    let mut ps = end;
+    let mut going = true;
+    while({ going and { ps > 0 } }) {
+        if(is_word_byte(int(b[ps - 1]))) { ps = ps - 1 }
+        else if(ps >= 2 and { int(b[ps - 1]) == 58 } and { int(b[ps - 2]) == 58 }) { ps = ps - 2 }
+        else { going = false }
+    };
+    text.slice(ps, end)
+}
+
+// Resolve a `::`-separated path string (`Point`, `geo::Point`, `std::vec`, `std::vec::Vec`)
+// to either a type declaration or a module index.
+enum PathTarget { PNone, PType(usize), PMod(usize) }
+
+fn lookup_in_mod_own(p: &Program, m: usize, space: i64, name: &str) -> usize {
+    let d = lookup(p, m, space, name);
+    if(d != NONE) { d } else {
+        let own = &p.modules[m].own;
+        let mut found = NONE;
+        let mut j = 0;
+        while({ found == NONE and { j < own.len() } }) {
+            let x = &p.decls[own[j]];
+            if(x.name.as_str() == name) {
+                let ok = (space == S_TYPE and { x.kind == K_TYPE })
+                    or { space == S_MODULE and { x.kind == K_MODULE } }
+                    or { space == S_VALUE and { x.kind != K_TYPE } and { x.kind != K_MODULE } };
+                if(ok) { found = own[j] } else { () }
+            } else { () };
+            j = j + 1
+        };
+        found
+    }
+}
+
+fn resolve_path(p: &Program, f: usize, path_str: &str) -> PathTarget {
+    let segs = path_str.split("::");
+    let mut clean: Vec<&str> = Vec::new();
+    let mut k = 0;
+    while({ k < segs.len() }) { if(segs[k].len() > 0) { Vec::push(&mut clean, segs[k]) } else { () }; k = k + 1 };
+    if(clean.len() == 0) { PathTarget::PNone } else {
+        let mut cur_mod = module_of(p, f);
+        let mut ok = true;
+        let mut idx = 0;
+        while({ ok and { idx + 1 < clean.len() } }) {
+            let s = clean[idx];
+            if(s == "crate" and { idx == 0 }) { cur_mod = p.root }
+            else if(s == "super") { if(p.modules[cur_mod].parent != NO) { cur_mod = p.modules[cur_mod].parent } else { ok = false } }
+            else {
+                let md = lookup_in_mod_own(p, cur_mod, S_MODULE, s);
+                if(md != NONE and { p.decls[md].kind == K_MODULE }) { cur_mod = p.decls[md].module } else { ok = false }
+            };
+            idx = idx + 1
+        };
+        if(not(ok)) { PathTarget::PNone } else {
+            let last = clean[clean.len() - 1];
+            if(last == "crate" and { clean.len() == 1 }) { PathTarget::PMod(p.root) }
+            else if(last == "super") { if(p.modules[cur_mod].parent != NO) { PathTarget::PMod(p.modules[cur_mod].parent) } else { PathTarget::PNone } }
+            else {
+                let ty = lookup_in_mod_own(p, cur_mod, S_TYPE, last);
+                if(ty != NONE and { p.decls[ty].kind == K_TYPE }) { PathTarget::PType(ty) } else {
+                    let md = lookup_in_mod_own(p, cur_mod, S_MODULE, last);
+                    if(md != NONE and { p.decls[md].kind == K_MODULE }) { PathTarget::PMod(p.decls[md].module) } else { PathTarget::PNone }
+                }
+            }
+        }
+    }
+}
+
+// Resolve `path_str::name` to a declaration index (`NONE` if not found).
+fn resolve_path_member(p: &Program, cx: &Cx, f: usize, path_str: &str, name: &str) -> usize {
+    match(resolve_path(p, f, path_str)) {
+        PathTarget::PNone => NONE,
+        PathTarget::PType(ty) =>
+            let key = ty.to_string() + "#" + name;
+            match(HashMap::get(&cx.inherent, &key)) {
+                Some(d) => *d,
+                None =>
+                    let mut found = NONE;
+                    let mut d = 0;
+                    while({ found == NONE and { d < p.decls.len() } }) {
+                        let x = &p.decls[d];
+                        if(x.kind == K_CTOR and { x.owner == ty } and { last_segment(x.name.as_str()) == name }) { found = d } else { () };
+                        d = d + 1
+                    };
+                    found
+            },
+        PathTarget::PMod(m) => lookup_in_mod_own(p, m, S_VALUE, name)
+    }
+}
+
+// `textDocument/signatureHelp`: active call signature and parameter index.
+pub fn signature_help(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    match(Json::get(params, "position")) {
+        None => Json::Null,
+        Some(position) =>
+            let src = &docs[k].src;
+            let t = &src.tree;
+            let at = byte_at(src, position);
+            match(find_call_open(t, at)) {
+                None => Json::Null,
+                Some((open_tok, commas)) => match(callee_before_open(t, open_tok)) {
+                    None => Json::Null,
+                    Some(ctok) =>
+                        if(not(is_name(t, ctok))) { Json::Null } else {
+                            let (i, f, taken) = with_types(n, docs, k);
+                            let mut cxs = taken;
+                            let res = sig_help_for(&n.resolved[i].program, &mut cxs[0], t, f, ctok, commas);
+                            put_back(n, i, cxs);
+                            res
+                        }
+                }
+            }
+    }
+}
+
+fn sig_help_for(p: &Program, cx: &mut Cx, t: &Tree, f: usize, ctok: usize, commas: usize) -> Json {
+    let name = Tree::token_text(t, ctok);
+    let prev = prev_non_trivia(t, ctok);
+    let is_dot = match(prev) { Some(pt) => Tree::token_text(t, pt) == ".", None => false };
+    let is_path = match(prev) { Some(pt) => Tree::token_text(t, pt) == "::", None => false };
+    if(is_dot) {
+        let dot = match(prev) { Some(pt) => pt, None => 0 };
+        let owner = owners(t);
+        let node = owner[dot];
+        let subject = if(Tree::kind(t, node) == Kind::FieldExpr) { first_expr(t, node) } else { NONE };
+        let shown = if(subject != NONE) { let (a, b) = Tree::span(t, subject); span_type(&*cx, f, a, b) } else { None };
+        let shown = match(shown) { Some(s) => Some(s), None => ending_type(&*cx, f, t.tokens[dot].start) };
+        match(shown) {
+            None => Json::Null,
+            Some(s) =>
+                let ty = type_decl(p, &*cx, s.as_str());
+                let d = method_decl(p, &*cx, ty, module_of(p, f), name);
+                if(d == NONE or { d == NO }) { Json::Null } else {
+                    let impl_fn = if(p.decls[d].kind == K_METHOD) { impl_fn_for(p, &*cx, p.decls[d].owner, ty, name) } else { NONE };
+                    let mut active = commas;
+                    let sig_opt = if(impl_fn != NONE) { Some(impl_fn_sig(p, cx, impl_fn)) } else { sig_of_decl(p, cx, d) };
+                    match(sig_opt) {
+                        Some(sig) =>
+                            let fx = find(&cx.s, sig.ty);
+                            if(cx.s.nodes[fx].k == T_FN and { cx.s.nodes[fx].n > 0 } and { ty != NONE } and { takes(&*cx, kid(&cx.s, fx, 0), ty) }) {
+                                active = commas + 1
+                            } else { () },
+                        None => ()
+                    };
+                    match(decl_sig_info(p, cx, d, impl_fn)) {
+                        Some((label, params, doc)) => sig_json(label, &params, doc, active),
+                        None => Json::Null
+                    }
+                }
+        }
+    } else {
+        let mut d = NONE;
+        let mut local_ty: Option<String> = None;
+        match(refers_at(p, f, t.tokens[ctok].start)) {
+            Some(Declared(decl)) => d = decl,
+            Some(Binding(_)) => local_ty = type_at(&*cx, f, t.tokens[ctok].start),
+            None => ()
+        };
+        if(d == NONE and { local_ty.is_none() }) {
+            if(is_path) {
+                let colons = match(prev) { Some(pt) => pt, None => 0 };
+                let path_str = path_before_colons(t.text.as_str(), t.tokens[colons].start);
+                d = resolve_path_member(p, &*cx, f, path_str, name)
+            } else {
+                d = lookup(p, module_of(p, f), S_VALUE, name)
+            }
+        } else { () };
+        if(d != NONE and { d != NO }) {
+            match(decl_sig_info(p, cx, d, NONE)) {
+                Some((label, params, doc)) => sig_json(label, &params, doc, commas),
+                None => Json::Null
+            }
+        } else {
+            match(local_ty) {
+                Some(ty_s) => match(fn_type_params(ty_s.as_str())) {
+                    Some(params) => sig_json(String::from(name) + ": " + ty_s.as_str(), &params, String::new(), commas),
+                    None => Json::Null
+                },
+                None => Json::Null
+            }
+        }
     }
 }
 
@@ -747,10 +1257,9 @@ pub fn completion(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Js
                     let items = if(dot) {
                         match(token_at(t, ws - 1)) { Some(d) => dot_items(&n.resolved[i].program, &mut cxs[0], t, f, d, prefix), None => Vec::new() }
                     } else { if(path) {
-                        let mut ps = ws - 2;
-                        while({ ps > 0 and { is_word_byte(int(b[ps - 1])) } }) { ps = ps - 1 };
-                        path_items(&n.resolved[i].program, &mut cxs[0], f, text.slice(ps, ws - 2), prefix)
-                    } else { scope_items(&n.resolved[i].program, &cxs[0], t, f, at, ws, prefix) } };
+                        let path_str = path_before_colons(text, ws - 2);
+                        path_items(&n.resolved[i].program, &mut cxs[0], f, path_str, prefix)
+                    } else { scope_items(&n.resolved[i].program, &mut cxs[0], t, f, at, ws, prefix) } };
                     put_back(n, i, cxs);
                     Json::Array(items)
             }
@@ -841,49 +1350,51 @@ fn dot_items(p: &Program, cx: &mut Cx, t: &Tree, f: usize, dot: usize, prefix: &
     out
 }
 
-// After `Name::`: of a type, its constructors and its own functions; of a
-// module, what it declares.
-fn path_items(p: &Program, cx: &mut Cx, f: usize, name: &str, prefix: &str) -> Vec<Json> {
-    let m = module_of(p, f);
+// After `Path::` (supports multi-segment paths like `std::vec::` or
+// `geo::Point::`): of a type, its constructors and its own functions; of a
+// module, what it declares (with signatures/headers as detail).
+fn path_items(p: &Program, cx: &mut Cx, f: usize, path_str: &str, prefix: &str) -> Vec<Json> {
     let mut out = Vec::new();
-    let ty = lookup(p, m, S_TYPE, name);
-    if(ty != NONE and { p.decls[ty].kind == K_TYPE }) {
-        let mut seen: Vec<String> = Vec::new();
-        let key = ty.to_string() + "#";
-        let mut d = 0;
-        while({ d < p.decls.len() }) {
-            let x = &p.decls[d];
-            if(x.kind == K_CTOR and { x.owner == ty } and { x.file != NO } and { Tree::kind(&p.files[x.file].tree, x.node) == Kind::Variant }) {
-                let last = last_segment(x.name.as_str());
-                if(last.starts_with(prefix) and { not(seen.contains(&String::from(last))) }) {
-                    Vec::push(&mut out, item(last, 20, Some(header(p, d))));
-                    Vec::push(&mut seen, String::from(last))
-                } else { () }
-            } else { if(x.own_type.len() > 0 and { x.own_name.as_str().starts_with(prefix) } and { not(seen.contains(&x.own_name)) }
-                and { match(HashMap::get(&cx.inherent, &(clone(&key) + x.own_name.as_str()))) { Some(y) => *y == d, None => false } }) {
-                let own = clone(&x.own_name);
-                let kind = item_kind(p, d);
-                let detail = decl_text(p, cx, d);
-                Vec::push(&mut out, item(own.as_str(), kind, Some(detail)));
-                Vec::push(&mut seen, own)
-            } else { () } };
-            d = d + 1
-        }
-    } else {
-        let md = lookup(p, m, S_MODULE, name);
-        if(md != NONE and { p.decls[md].kind == K_MODULE }) {
-            let own = &p.modules[p.decls[md].module].own;
+    match(resolve_path(p, f, path_str)) {
+        PathTarget::PNone => (),
+        PathTarget::PType(ty) =>
+            let mut seen: Vec<String> = Vec::new();
+            let key = ty.to_string() + "#";
+            let mut d = 0;
+            while({ d < p.decls.len() }) {
+                let x = &p.decls[d];
+                if(x.kind == K_CTOR and { x.owner == ty } and { x.file != NO } and { Tree::kind(&p.files[x.file].tree, x.node) == Kind::Variant }) {
+                    let last = last_segment(x.name.as_str());
+                    if(last.starts_with(prefix) and { not(seen.contains(&String::from(last))) }) {
+                        Vec::push(&mut out, item(last, 20, Some(header(p, d))));
+                        Vec::push(&mut seen, String::from(last))
+                    } else { () }
+                } else { if(x.own_type.len() > 0 and { x.own_name.as_str().starts_with(prefix) } and { not(seen.contains(&x.own_name)) }
+                    and { match(HashMap::get(&cx.inherent, &(clone(&key) + x.own_name.as_str()))) { Some(y) => *y == d, None => false } }) {
+                    let own = clone(&x.own_name);
+                    let kind = item_kind(p, d);
+                    let detail = decl_text(p, cx, d);
+                    Vec::push(&mut out, item(own.as_str(), kind, Some(detail)));
+                    Vec::push(&mut seen, own)
+                } else { () } };
+                d = d + 1
+            },
+        PathTarget::PMod(m) =>
+            let own = &p.modules[m].own;
             let mut seen: Vec<String> = Vec::new();
             let mut j = 0;
             while({ j < own.len() }) {
-                let x = &p.decls[own[j]];
+                let di = own[j];
+                let x = &p.decls[di];
                 if(x.name.as_str().starts_with(prefix) and { plain(x.name.as_str()) } and { not(seen.contains(&x.name)) }) {
-                    Vec::push(&mut out, item(x.name.as_str(), item_kind(p, own[j]), None));
-                    Vec::push(&mut seen, clone(&x.name))
+                    let name = clone(&x.name);
+                    let kind = item_kind(p, di);
+                    let detail = decl_text(p, cx, di);
+                    Vec::push(&mut out, item(name.as_str(), kind, Some(detail)));
+                    Vec::push(&mut seen, name)
                 } else { () };
                 j = j + 1
             }
-        } else { () }
     };
     out
 }
@@ -904,8 +1415,9 @@ fn is_scope(k: Kind) -> Bool {
 
 // The names in scope at byte `at` (the name written there starting at
 // `ws`): the bindings before it whose scope it is in, the last of a name
-// first, with their types; then what the module can name.
-fn scope_items(p: &Program, cx: &Cx, t: &Tree, f: usize, at: usize, ws: usize, prefix: &str) -> Vec<Json> {
+// first, with their types; then what the module can name (with signatures
+// as detail); then matching Glorious keywords when a prefix is typed.
+fn scope_items(p: &Program, cx: &mut Cx, t: &Tree, f: usize, at: usize, ws: usize, prefix: &str) -> Vec<Json> {
     let mut out = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let owner = owners(t);
@@ -921,7 +1433,7 @@ fn scope_items(p: &Program, cx: &Cx, t: &Tree, f: usize, at: usize, ws: usize, p
                     while({ s != 0 and { not(is_scope(Tree::kind(t, s))) } }) { s = up[s] };
                     let (_, end) = Tree::span(t, s);
                     if(s != 0 and { at <= end }) {
-                        Vec::push(&mut out, item(x.name.as_str(), 6, span_type(cx, f, x.start, x.end)));
+                        Vec::push(&mut out, item(x.name.as_str(), 6, span_type(&*cx, f, x.start, x.end)));
                         Vec::push(&mut seen, clone(&x.name))
                     } else { () },
                 None => ()
@@ -934,18 +1446,58 @@ fn scope_items(p: &Program, cx: &Cx, t: &Tree, f: usize, at: usize, ws: usize, p
     while({ k < scope.len() }) {
         let b = &scope[k];
         if(b.name.as_str().starts_with(prefix) and { plain(b.name.as_str()) } and { not(seen.contains(&b.name)) } and { b.decl < p.decls.len() }) {
-            Vec::push(&mut out, item(b.name.as_str(), item_kind(p, b.decl), None));
-            Vec::push(&mut seen, clone(&b.name))
+            let name = clone(&b.name);
+            let kind = item_kind(p, b.decl);
+            let detail = decl_text(p, cx, b.decl);
+            Vec::push(&mut out, item(name.as_str(), kind, Some(detail)));
+            Vec::push(&mut seen, name)
         } else { () };
         k = k + 1
     };
+    if(prefix.len() > 0) {
+        let kws = ["fn", "let", "mut", "if", "else", "while", "match", "handle", "effect", "struct", "enum", "impl", "trait",
+            "mod", "pub", "use", "const", "type", "where", "for", "in", "return", "true", "false", "and", "or", "not",
+            "unsafe", "extern", "loop", "break", "continue", "move", "defer"];
+        let mut kw = 0;
+        while({ kw < 34 }) {
+            let w = kws[kw];
+            if(w.starts_with(prefix) and { not(seen.contains(&String::from(w))) }) {
+                Vec::push(&mut out, item(w, 14, None));
+                Vec::push(&mut seen, String::from(w))
+            } else { () };
+            kw = kw + 1
+        }
+    } else { () };
     out
 }
 
 // ---------------------------------------------------------------- inlay hints
 
-// `textDocument/inlayHint`: after each name a `let` binds with no type
-// written, in the range asked, its type (where the checker knows it).
+fn collect_untyped_pat(p: &Program, t: &Tree, f: usize, pat: usize, from: usize, to: usize, at: &mut HashMap<usize, usize>, names: &mut Vec<(usize, usize)>) {
+    let mut q = pat;
+    while({ q <= pat + t.nodes[pat].size }) {
+        let qk = Tree::kind(t, q);
+        if(qk == Kind::NamePat or { qk == Kind::MutPat }) {
+            let own = Tree::own_tokens(t, q);
+            let mut j2 = own.len();
+            let mut tok = NONE;
+            while({ tok == NONE and { j2 > 0 } }) { j2 = j2 - 1; if(is_name(t, own[j2])) { tok = own[j2] } else { () } };
+            if(tok != NONE) {
+                let tk = t.tokens[tok];
+                let bound = match(refers_at(p, f, tk.start)) { Some(Binding(_)) => true, _ => false };
+                if(bound and { tk.start >= from } and { tk.end <= to } and { HashMap::get(at, &tk.start).is_none() }) {
+                    HashMap::insert(at, tk.start, names.len());
+                    Vec::push(names, (tk.start, tk.end))
+                } else { () }
+            } else { () }
+        } else { () };
+        q = q + 1
+    }
+}
+
+// `textDocument/inlayHint`: after each name a `let` or closure parameter
+// binds with no type written, in the range asked, its type (where the
+// checker knows it).
 pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
     let src = &docs[k].src;
     let t = &src.tree;
@@ -961,7 +1513,8 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
     let mut at: HashMap<usize, usize> = HashMap::new();
     let mut c = 0;
     while({ c < t.nodes.len() }) {
-        if(Tree::kind(t, c) == Kind::LetStmt) {
+        let ck = Tree::kind(t, c);
+        if(ck == Kind::LetStmt) {
             let kids = Tree::children(t, c);
             let mut typed = false;
             let mut pat = NONE;
@@ -973,26 +1526,20 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
                 j = j + 1
             };
             if(not(typed) and { pat != NONE }) {
-                let mut q = pat;
-                while({ q <= pat + t.nodes[pat].size }) {
-                    let qk = Tree::kind(t, q);
-                    if(qk == Kind::NamePat or { qk == Kind::MutPat }) {
-                        let own = Tree::own_tokens(t, q);
-                        let mut j2 = own.len();
-                        let mut tok = NONE;
-                        while({ tok == NONE and { j2 > 0 } }) { j2 = j2 - 1; if(is_name(t, own[j2])) { tok = own[j2] } else { () } };
-                        if(tok != NONE) {
-                            let tk = t.tokens[tok];
-                            let bound = match(refers_at(p, f, tk.start)) { Some(Binding(_)) => true, _ => false };
-                            if(bound and { tk.start >= from } and { tk.end <= to } and { HashMap::get(&at, &tk.start).is_none() }) {
-                                HashMap::insert(&mut at, tk.start, names.len());
-                                Vec::push(&mut names, (tk.start, tk.end))
-                            } else { () }
-                        } else { () }
-                    } else { () };
-                    q = q + 1
-                }
+                collect_untyped_pat(p, t, f, pat, from, to, &mut at, &mut names)
             } else { () }
+        } else if(ck == Kind::FnExpr) {
+            let ps = Tree::fn_params(t, c);
+            let mut j = 0;
+            while({ j < ps.len() }) {
+                if(Tree::param_type(t, ps[j]).is_none()) {
+                    match(Tree::param_pattern(t, ps[j])) {
+                        Some(pat) => collect_untyped_pat(p, t, f, pat, from, to, &mut at, &mut names),
+                        None => ()
+                    }
+                } else { () };
+                j = j + 1
+            }
         } else { () };
         c = c + 1
     };
