@@ -4,8 +4,9 @@
 // Produces:
 //   1. `"glorious.bindgen"` WebAssembly custom section JSON metadata embedded in every `.wasm`
 //   2. Zero-dependency Node.js + Browser `.mjs` ES module loader (`load`, `createBrowserHost`,
-//      `loadGloriousBrowser`) forwarding Console, Clock, Random, OPFS/Virtual FS, Storage,
-//      DOM/Canvas, HTTP Fetch, Timers, and WebGPU WGSL Compute Dispatch across linear memory
+//      `createAsyncWebGpuDispatch`, `loadGloriousBrowser`) forwarding Console, Clock, Random,
+//      OPFS/Virtual FS, Storage, DOM/Canvas, HTTP Fetch, Timers, and WebGPU WGSL Compute Dispatch
+//      across linear memory
 //   3. Full TypeScript `.d.ts` declarations (`WasmLoadOptions`, `GloriousWasmModule`,
 //      `BrowserHostOptions`, `GloriousBrowserHost`, `GloriousBrowserInstance`)
 
@@ -105,13 +106,90 @@ fn push_browser_host_js_core(s: &mut String) {
     s.push_str("  return out;\n");
     s.push_str("}\n\n");
 
+    s.push_str("export function createAsyncWebGpuDispatch(device) {\n");
+    s.push_str("  return async function dispatchWebGpu(req) {\n");
+    s.push_str("    const dev = (req && req.device) || device;\n");
+    s.push_str("    if (!dev || typeof dev.createShaderModule !== 'function') {\n");
+    s.push_str("      throw new Error('createAsyncWebGpuDispatch: valid WebGPU GPUDevice required');\n");
+    s.push_str("    }\n");
+    s.push_str("    const wgsl = String(req.wgsl || '');\n");
+    s.push_str("    const entry = String(req.entry || 'main');\n");
+    s.push_str("    const workgroupsX = Math.max(1, (req.workgroupsX >>> 0) || 1);\n");
+    s.push_str("    const workgroupsY = Math.max(1, (req.workgroupsY >>> 0) || 1);\n");
+    s.push_str("    const workgroupsZ = Math.max(1, (req.workgroupsZ >>> 0) || 1);\n");
+    s.push_str("    const input = toUint8(req.input || new Uint8Array(0));\n");
+    s.push_str("    const outLen = (typeof req.outLen === 'number' && req.outLen >= 0) ? (req.outLen >>> 0) : input.byteLength;\n");
+    s.push_str("    const BUF_MAP_READ = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.MAP_READ) || 0x0001;\n");
+    s.push_str("    const BUF_COPY_SRC = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.COPY_SRC) || 0x0004;\n");
+    s.push_str("    const BUF_COPY_DST = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.COPY_DST) || 0x0008;\n");
+    s.push_str("    const BUF_UNIFORM  = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.UNIFORM)  || 0x0040;\n");
+    s.push_str("    const BUF_STORAGE  = (typeof globalThis.GPUBufferUsage !== 'undefined' && globalThis.GPUBufferUsage.STORAGE)  || 0x0080;\n");
+    s.push_str("    const MAP_READ     = (typeof globalThis.GPUMapMode !== 'undefined' && globalThis.GPUMapMode.READ) || 0x0001;\n");
+    s.push_str("    const align4 = (n) => Math.max(4, (n + 3) & ~3);\n");
+    s.push_str("    const inSize = align4(input.byteLength);\n");
+    s.push_str("    const outSize = align4(outLen);\n");
+    s.push_str("    const module = dev.createShaderModule({ code: wgsl });\n");
+    s.push_str("    const pipelineDesc = { layout: 'auto', compute: { module, entryPoint: entry } };\n");
+    s.push_str("    const pipeline = typeof dev.createComputePipelineAsync === 'function'\n");
+    s.push_str("      ? await dev.createComputePipelineAsync(pipelineDesc)\n");
+    s.push_str("      : dev.createComputePipeline(pipelineDesc);\n");
+    s.push_str("    const inBuf = dev.createBuffer({ size: inSize, usage: BUF_STORAGE | BUF_COPY_DST });\n");
+    s.push_str("    const outBuf = dev.createBuffer({ size: outSize, usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST });\n");
+    s.push_str("    const readBuf = dev.createBuffer({ size: outSize, usage: BUF_MAP_READ | BUF_COPY_DST });\n");
+    s.push_str("    let uniBuf = null;\n");
+    s.push_str("    try {\n");
+    s.push_str("      if (input.byteLength > 0) {\n");
+    s.push_str("        const paddedIn = input.byteLength === inSize ? input : (() => { const p = new Uint8Array(inSize); p.set(input); return p; })();\n");
+    s.push_str("        dev.queue.writeBuffer(inBuf, 0, paddedIn);\n");
+    s.push_str("      }\n");
+    s.push_str("      const entries = [\n");
+    s.push_str("        { binding: 0, resource: { buffer: inBuf } },\n");
+    s.push_str("        { binding: 1, resource: { buffer: outBuf } }\n");
+    s.push_str("      ];\n");
+    s.push_str("      if (req.uniforms !== undefined || wgsl.includes('var<uniform>')) {\n");
+    s.push_str("        let uBytes;\n");
+    s.push_str("        if (req.uniforms !== undefined) {\n");
+    s.push_str("          uBytes = toUint8(req.uniforms);\n");
+    s.push_str("        } else {\n");
+    s.push_str("          uBytes = new Uint8Array(16);\n");
+    s.push_str("          new DataView(uBytes.buffer).setUint32(0, outLen >>> 2, true);\n");
+    s.push_str("        }\n");
+    s.push_str("        const uSize = Math.max(16, (uBytes.byteLength + 15) & ~15);\n");
+    s.push_str("        uniBuf = dev.createBuffer({ size: uSize, usage: BUF_UNIFORM | BUF_COPY_DST });\n");
+    s.push_str("        const paddedU = uBytes.byteLength === uSize ? uBytes : (() => { const p = new Uint8Array(uSize); p.set(uBytes); return p; })();\n");
+    s.push_str("        dev.queue.writeBuffer(uniBuf, 0, paddedU);\n");
+    s.push_str("        entries.push({ binding: 2, resource: { buffer: uniBuf } });\n");
+    s.push_str("      }\n");
+    s.push_str("      const bindGroup = dev.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries });\n");
+    s.push_str("      const encoder = dev.createCommandEncoder();\n");
+    s.push_str("      const pass = encoder.beginComputePass();\n");
+    s.push_str("      pass.setPipeline(pipeline);\n");
+    s.push_str("      pass.setBindGroup(0, bindGroup);\n");
+    s.push_str("      pass.dispatchWorkgroups(workgroupsX, workgroupsY, workgroupsZ);\n");
+    s.push_str("      pass.end();\n");
+    s.push_str("      encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, outSize);\n");
+    s.push_str("      dev.queue.submit([encoder.finish()]);\n");
+    s.push_str("      await readBuf.mapAsync(MAP_READ);\n");
+    s.push_str("      const mapped = new Uint8Array(readBuf.getMappedRange(0, outSize));\n");
+    s.push_str("      const result = mapped.slice(0, outLen);\n");
+    s.push_str("      readBuf.unmap();\n");
+    s.push_str("      return result;\n");
+    s.push_str("    } finally {\n");
+    s.push_str("      if (typeof inBuf.destroy === 'function') inBuf.destroy();\n");
+    s.push_str("      if (typeof outBuf.destroy === 'function') outBuf.destroy();\n");
+    s.push_str("      if (typeof readBuf.destroy === 'function') readBuf.destroy();\n");
+    s.push_str("      if (uniBuf && typeof uniBuf.destroy === 'function') uniBuf.destroy();\n");
+    s.push_str("    }\n");
+    s.push_str("  };\n");
+    s.push_str("}\n\n");
+
     s.push_str("export function createBrowserHost(options = {}) {\n");
     s.push_str("  let mem = null;\n");
     s.push_str("  let rawExports = null;\n");
     s.push_str("  let stdoutBuf = '';\n");
     s.push_str("  let stderrBuf = '';\n");
     s.push_str("  let sleptMs = 0;\n");
-    s.push_str("  let gpuDevice = null;\n");
+    s.push_str("  let gpuDevice = options.gpuDevice || null;\n");
     s.push_str("  const webgpuLog = [];\n\n");
 
     // Console sinks
@@ -473,11 +551,20 @@ fn push_browser_host_js_core(s: &mut String) {
     s.push_str("    webgpuLog,\n");
     s.push_str("    hasWebGpu: Boolean(typeof globalThis.navigator !== 'undefined' && globalThis.navigator && globalThis.navigator.gpu),\n");
     s.push_str("    async initWebGpu() {\n");
+    s.push_str("      if (gpuDevice) return gpuDevice;\n");
     s.push_str("      if (!host.hasWebGpu) return null;\n");
     s.push_str("      const adapter = await globalThis.navigator.gpu.requestAdapter();\n");
     s.push_str("      if (!adapter) return null;\n");
     s.push_str("      gpuDevice = await adapter.requestDevice();\n");
     s.push_str("      return gpuDevice;\n");
+    s.push_str("    },\n");
+    s.push_str("    async dispatchWebGpuAsync(req) {\n");
+    s.push_str("      const dev = (req && req.device) || gpuDevice || (await host.initWebGpu());\n");
+    s.push_str("      const dispatch = createAsyncWebGpuDispatch(dev);\n");
+    s.push_str("      const outBytes = await dispatch(req);\n");
+    s.push_str("      const inp = toUint8(req.input || new Uint8Array(0));\n");
+    s.push_str("      webgpuLog.push({ wgsl: String(req.wgsl || ''), entry: String(req.entry || 'main'), workgroupsX: Math.max(1, (req.workgroupsX >>> 0) || 1), inputLen: inp.length, outputLen: outBytes.length });\n");
+    s.push_str("      return outBytes;\n");
     s.push_str("    },\n");
     s.push_str("    get stdout() { return stdoutBuf; },\n");
     s.push_str("    get stderr() { return stderrBuf; },\n");
@@ -628,9 +715,12 @@ fn push_browser_host_dts_core(s: &mut String) {
     s.push_str("  wgsl: string;\n");
     s.push_str("  entry: string;\n");
     s.push_str("  workgroupsX: number;\n");
+    s.push_str("  workgroupsY?: number;\n");
+    s.push_str("  workgroupsZ?: number;\n");
     s.push_str("  input: Uint8Array;\n");
     s.push_str("  outLen: number;\n");
-    s.push_str("  device: unknown;\n");
+    s.push_str("  uniforms?: Uint8Array | ArrayBuffer | ArrayBufferView;\n");
+    s.push_str("  device?: unknown;\n");
     s.push_str("}\n\n");
 
     s.push_str("export interface BrowserWebGpuLogEntry {\n");
@@ -657,6 +747,7 @@ fn push_browser_host_dts_core(s: &mut String) {
     s.push_str("  dom?: BrowserDomMock;\n");
     s.push_str("  fetch?: (req: BrowserHttpRequest) => BrowserHttpResponse | string;\n");
     s.push_str("  webgpu?: (req: BrowserWebGpuDispatchRequest) => Uint8Array | ArrayBuffer | ArrayBufferView;\n");
+    s.push_str("  gpuDevice?: unknown;\n");
     s.push_str("  onSleep?: (ms: number) => void;\n");
     s.push_str("  onExit?: (code: number) => void;\n");
     s.push_str("  host?: GloriousBrowserHost;\n");
@@ -683,6 +774,7 @@ fn push_browser_host_dts_core(s: &mut String) {
     s.push_str("  readonly sleptMs: number;\n");
     s.push_str("  readonly memory: WebAssembly.Memory | null;\n");
     s.push_str("  initWebGpu(): Promise<unknown>;\n");
+    s.push_str("  dispatchWebGpuAsync(req: BrowserWebGpuDispatchRequest): Promise<Uint8Array>;\n");
     s.push_str("  attach(instance: WebAssembly.Instance): void;\n");
     s.push_str("  glorious_alloc(bytes: number, align?: number): number;\n");
     s.push_str("  glorious_free(ptr: number): void;\n");
@@ -710,6 +802,7 @@ fn push_browser_host_dts_core(s: &mut String) {
     s.push_str("  writeString(text: string): { ptr: number; len: number };\n");
     s.push_str("}\n\n");
 
+    s.push_str("export function createAsyncWebGpuDispatch(device: unknown): (req: BrowserWebGpuDispatchRequest) => Promise<Uint8Array>;\n");
     s.push_str("export function createBrowserHost(options?: BrowserHostOptions): GloriousBrowserHost;\n");
     s.push_str("export function loadGloriousBrowser(wasmBytesOrUrl: string | URL | Uint8Array | ArrayBuffer, options?: BrowserHostOptions): Promise<GloriousBrowserInstance>;\n")
 }

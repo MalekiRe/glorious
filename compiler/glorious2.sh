@@ -1,25 +1,19 @@
 #!/bin/sh
-# The compiler of stage 2 (`compiler/glorious2.glorious`), built by stage 1
-# (`glorious native`) where it is not built yet or its texts changed since,
-# to `GLORIOUS2` (else `glorious2` in `$TMPDIR`, else `/tmp`), and run:
+# Wrapper around the self-hosted Stage 2 Glorious compiler (`glorious2`).
+# Uses `GLORIOUS2` if set, otherwise `build/bootstrap/glorious2`.
 #
-#   glorious2.sh core|build|native FILE [OPTIONS]   as `glorious2` itself
-#   glorious2.sh run FILE [OPTIONS] [-- INPUT...]   its bytecode run on the
-#       VM as `glorious run` runs a program: what `main` gives shown, unless
-#       it is `()`, and its exit code
+# Usage:
+#   glorious2.sh check|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native FILE [OPTIONS]
+#   glorious2.sh run FILE [OPTIONS] [-- INPUT...]   compile natively and run
 #
-# OPTIONS are `glorious2`'s: `--library DIR` (else this repository's),
-# `--flat DIR`, `--env-from-oracle`, `--oracle DIR`, `--stats`. The files
-# the oracle writes for those (`NAME.flat`, `NAME.elab`, `NAME.elab.keys`,
-# `NAME.exports`) are those of `compiler/checks/oracle/core.sh` (`OUT=DIR`, in
-# `DIR/core/` a directory named after the programs' own).
+# OPTIONS are forwarded directly to `glorious2` (`--library DIR`, `--lib`,
+# `--raw-rt`, `--target TRIPLE`, `--shared`, `--sm ARCH`, `--stats`, `-g`).
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
-bin=${GLORIOUS2:-${TMPDIR:-/tmp}/glorious2}
-if [ ! -x "$bin" ] || [ -n "$(find "$root/compiler/glorious2.glorious" "$root/compiler/stage2" "$root/compiler/front" "$root/compiler/native" -name '*.glorious' -newer "$bin" | head -n 1)" ]; then
-  echo "building $bin" >&2
-  "$root/compiler/proofs/.lake/build/bin/glorious" native "$root/compiler/glorious2.glorious" "$bin" > /dev/null
-  rm -f "$bin.ll"
+bin=${GLORIOUS2:-$root/build/bootstrap/glorious2}
+if [ ! -x "$bin" ]; then
+  echo "glorious2 not found at $bin; run 'sh compiler/bootstrap/bootstrap.sh' or set GLORIOUS2" >&2
+  exit 1
 fi
 command=$1
 [ $# -gt 0 ] && shift
@@ -28,22 +22,21 @@ case $command in
     opts=""
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do opts="$opts $1"; shift; done
     [ "${1:-}" = "--" ] && shift
-    gbc=$(mktemp "${TMPDIR:-/tmp}/glorious2-run-XXXXXX.gbc")
-    trap 'rm -f "$gbc"' EXIT
+    exe=$(mktemp "${TMPDIR:-/tmp}/glorious2-run-XXXXXX")
+    trap 'rm -f "$exe"' EXIT
     # shellcheck disable=SC2086
-    "$bin" build $opts --library "${GLORIOUS_LIBRARY:-$root/library}" -o "$gbc"
-    vm=${GLORIOUS_VM_DIR:-$root/compiler/vm/target/release}/glorious-vm
+    "$bin" native $opts --library "${GLORIOUS_LIBRARY:-$root/library}" -o "$exe"
     set +e
-    GLORIOUS_RUN=1 "$vm" "$gbc" "$@"
+    "$exe" "$@"
     code=$?
-    rm -f "$gbc"
+    rm -f "$exe"
     exit $code
     ;;
-  core|build|native)
+  check|build|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native)
     exec "$bin" "$command" "$@" --library "${GLORIOUS_LIBRARY:-$root/library}"
     ;;
   *)
-    echo "usage: glorious2.sh core|build|native|run FILE [OPTIONS] [-- INPUT...]" >&2
+    echo "usage: glorious2.sh check|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native|run FILE [OPTIONS] [-- INPUT...]" >&2
     exit 64
     ;;
 esac

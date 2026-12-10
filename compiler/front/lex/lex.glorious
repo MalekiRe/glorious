@@ -1,6 +1,6 @@
-// The lexer of the tools written in Glorious: every byte of a source in one
+// The lexer of the Glorious compiler and tools: every byte of a source in one
 // token, including whitespace and comments (`Kind::Space`, `Kind::Comment`),
-// matching `Glorious/Syntax/Lexer.lean` with `Kind::Bad` recovery tokens.
+// with `Kind::Bad` recovery tokens for invalid input.
 
 use std::vec::{Vec};
 

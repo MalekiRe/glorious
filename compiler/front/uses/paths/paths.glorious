@@ -1,4 +1,4 @@
-// Path-sensitive use counting (`pathUses`, `Glorious/Check/Uses.lean`) directly on `front::hir`.
+// Path-sensitive use counting (`pathUses`) directly on `front::hir`.
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
