@@ -19,7 +19,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 G=${GLORIOUS:-$root/build/bootstrap/glorious2}
 lib=${GLORIOUS_LIBRARY:-$root/library}
 rt=${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}
-PATCH=${GLORIOUS_PATCH:-/tmp/glorious-patch}
+work=$(mktemp -d "${TMPDIR:-/tmp}/g2-hot-ci-XXXXXX")
+PATCH=${GLORIOUS_PATCH:-$work/glorious-patch}
 
 if [ ! -x "$G" ]; then
     echo "FAIL: compiler not found at $G" >&2
@@ -33,8 +34,6 @@ if [ ! -x "$PATCH" ]; then
     echo "Building glorious-patch at $PATCH..."
     GLORIOUS="$G" GLORIOUS_LIBRARY="$lib" GLORIOUS_RT="$rt" sh "$root/packages/tools/patch/build.sh" "$PATCH"
 fi
-
-work=$(mktemp -d "${TMPDIR:-/tmp}/g2-hot-ci-XXXXXX")
 PID1=""
 PID2=""
 cleanup() {

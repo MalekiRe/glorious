@@ -1,9 +1,17 @@
-# Design decisions on the `lean-kernel` branch
+# Design decisions (historical archive)
+
+> **Status note:** This log records design decisions originally taken on the
+> `lean-kernel` branch while building the Stage 1 Lean prototype (`Glorious/`).
+> The Stage 1 Lean compiler has since been retired and replaced by the
+> self-hosted Glorious compiler in `compiler/front/` + `compiler/stage2/` +
+> `compiler/runtime/` (with offline Lean 4 Core IR soundness proofs in
+> `compiler/proofs/Glorious/Formal/`). File paths such as `Glorious/*.lean` or
+> `vm/src/rt3.rs` below are historical references; see
+> [ARCHITECTURE.md](ARCHITECTURE.md) for the current layout.
 
 This file records decisions that settle a question the specifications leave
-open, or that deliberately depart from them. Read it before changing the
-kernel. Where it disagrees with a specification in the repository root, this
-file is the current intent for this branch.
+open, or that deliberately depart from them. Where it disagrees with an older
+specification draft, this file records the rationale behind the change.
 
 ## No certificate: Core's types are found, not proved
 

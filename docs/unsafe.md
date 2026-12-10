@@ -18,19 +18,20 @@ Status of the features themselves: `docs/stability.md` §10, §11.
 or an `unsafe fn`):
 
 - calling a function declared `unsafe fn`, or a function of an `unsafe trait`
-  marked so (`Glorious/Check/Borrows.lean` 639-665). In the library that is,
+  marked so (`compiler/front/types/`, `compiler/front/uses/`). In the library that is,
   among others: `ptr_read`, `ptr_write`, `mem_alloc`, `mem_free`, `mem_copy`,
   `mem_realloc`, `heap_new`, `heap_take`, `heap_put`, `heap_machine_coming`
-  (`library/prelude/intrinsics.glorious`, `scalars.glorious` 390-392);
+  (`library/prelude/intrinsics.glorious`, `scalars.glorious`);
   `ptr_ref_at`, `ptr_mut_ref_at`, `ptr_ref`, `ptr_mut_ref`, `fixed_ptr`,
   `slice_at`, `slice_mut_at`, `str_at`, `ptr_load`, `ptr_store`, `alloc_of`,
-  `free_of`, `copy_of` (`scalars.glorious` 132-363); `repr_store`,
-  `repr_load` (`layouts.glorious` 22-23); `std::ptr::as_ref`, `as_mut`,
-  `element`, `write` (`library/std/ptr.glorious`); most of `std::c`;
+  `free_of`, `copy_of` (`scalars.glorious`); `repr_store`,
+  `repr_load` (`layouts.glorious`); `std::ptr::as_ref`, `as_mut`,
+  `element`, `write` (`library/std/ptr.glorious`); `std::mem::forget`,
+  `std::mem::assume_init` (`library/std/mem.glorious`); most of `std::c`;
   `std::thread::spawn_unchecked` and its companions;
 - a function declared in `extern "C" { .. }`, and host operations
-  (`Check/Expr.lean` 1745-1756);
-- `transmute`, `read_out`, `overwrite` (`Check/Expr.lean` 1824-1857).
+  (`compiler/front/types/`);
+- `transmute`, `read_out`, `overwrite` (`compiler/front/types/`).
 
 **What is safe**: making a raw pointer from an address or another pointer
 (`ptr_at`, `ptr_mut_at`, `ptr_offset_bytes`, `ptr_elem`, `ptr_offset`,
@@ -41,10 +42,10 @@ or an `unsafe fn`):
 prelude's `Ptr<T>(usize)` is a struct of one `usize`).
 
 **Where permission reaches.** The statements of an `unsafe { .. }` block
-(`Check/Expr.lean` 2750-2757), and the whole body of an `unsafe fn`
-(`Borrows.lean` 639: `unsafeFns.contains s.owner.id`; the spec §15.1 wants
+(`compiler/front/types/`), and the whole body of an `unsafe fn`
+(`compiler/front/uses/`; the spec §15.1 wants
 explicit unsafe scopes there too). Not a callable written inside either: its
-body is checked with permission off (`Check/Expr.lean` 3066-3069). There is
+body is checked with permission off. There is
 no `unsafe Fn` bound (`docs/decisions.md` "What is unsafe").
 
 **What is still checked.** Types, borrows, uses and lifetimes, as anywhere
@@ -57,21 +58,20 @@ author promises that no safe caller can reach a fault through it
 (`docs/decisions.md` "What is unsafe", "Limits").
 
 **Where such a program runs.** Foreign calls and memory by address have no
-meaning on the Core machine and the Lean bytecode machine: a program that
-reaches one stops there. It runs on the Rust VM (`glorious run`) and natively
-(`glorious native`) (`docs/decisions.md` "What is unsafe", "Threads of the
-system's").
+meaning in the formal Core semantics (`compiler/proofs/Glorious/Formal/`).
+They run on the Rust VM (`compiler/vm/`) and natively (`glorious2 native`,
+`GLORIOUS_BACKEND=x86`, or `glorious2 c`).
 
-## 2. Three memories
+## 2. Memory models across engines
 
 The engines do not share one model of memory, and unsafe code meets the
 difference first.
 
 | engine | a value | a reference | memory by address |
 |---|---|---|---|
-| Core / Lean bytecode machine | a tree; in memory, bytes by `Lay`, and what is not bytes (a callable, a box) held by an id (`Glorious/Lay.lean` 62-67, 93-129) | an address, or an id with the top bit set (`Lay.lean` 99-100, 120-124) | blocks the machine checks |
-| Rust VM | a tree: `Value::Data(Rc<Data>)`, `Value::Clo`, `Value::Int(i128)` (`vm/src/lib.rs` 26-35) | `Value::Ref(cell, path)`: a cell number and the steps to the part, **not an address** (`lib.rs` 32-34) | process memory from `alloc_zeroed`; live blocks and freed blocks tracked; the last 4096 freed kept from reuse (`lib.rs` 1159-1194) |
-| native | bytes laid out by the type; locals are `alloca` slots (`Glorious/Native.lean` 15-27) | an address (`Lay.addr`, LLVM `ptr`) | C's `malloc` (`vm/src/rt3.rs` 165-184) |
+| Formal Core semantics (`compiler/proofs/Glorious/Formal/`) | structured Core value | abstract region/loan reference | outside safe Core soundness scope |
+| Rust VM (`compiler/vm/src/lib.rs`) | a tree: `Value::Data(Rc<Data>)`, `Value::Clo`, `Value::Int(i128)` | `Value::Ref(cell, path)`: a cell number and the steps to the part, **not an address** | process memory from `alloc_zeroed`; live blocks and freed blocks tracked; the last 4096 freed kept from reuse |
+| native (`compiler/stage2/native/`, `x86/`, `cgen/`, `compiler/runtime/`) | bytes laid out by the type; locals are stack/`alloca` slots | an address (LLVM `ptr` / native pointer) | C's `malloc` (`compiler/runtime/rt.glorious`, `intrinsics.c`) |
 
 So: an address computed from a reference is meaningful natively and a stop on
 the VM (U1); a value seen as another layout is bytes natively and a stop on
@@ -83,63 +83,59 @@ C.**
 
 ## 3. Layouts
 
-What a value is in bytes (`Glorious/Lower/Layout.lean` 73-123,
-`Glorious/Lay.lean`), the same on the native back end and in the cells of the
-machines (`Lay.write`, `Lay.read`). Little-endian (x86-64, the one target).
+What a value is in bytes (`compiler/stage2/lower/`, `compiler/stage2/direct/`),
+the same across native backends (LLVM, direct x86-64, C99) and layout queries.
+Little-endian on x86-64, aarch64, and wasm32 (pointer width is 8 bytes on
+64-bit targets, 4 bytes on `wasm32`).
 
 | type | size, alignment | bytes |
 |---|---|---|
-| `iN`, `uN`, `usize`, `isize` | N/8, N/8 (`i128` 16, 16) | two's complement (`Layout.lean` 76-77; widths in `Syntax/Ast.lean` 715-719) |
-| `f64` | 8, 8 | its IEEE bits (held as the `i64` of the same bits: `Ast.lean` 721-726) |
+| `iN`, `uN`, `usize`, `isize` | N/8, N/8 (`i128` 16, 16; `usize`/`isize` target pointer width) | two's complement |
+| `f64` | 8, 8 | its IEEE bits |
 | `f32`, `char` | 4, 4 | IEEE bits; the scalar value |
-| tuple, struct, one-constructor enum | fields in declaration order, each at the next multiple of its alignment; size rounded up to the largest alignment (`Lay.lean` 83-91; P48 in `docs/stability.md`: `(u8, i32, u8)` is 12) | no reordering, no niches |
-| enum of several constructors | **one** tag byte at offset 0: the constructor's index in declaration order; then that constructor's fields placed from offset 1 at their alignment; size the largest, rounded up (`Layout.lean` 118-122; `Lay.write` 112-116) | `Bool` = `Result<(), ()>`: `true` is byte **0**, `false` byte **1** (U8, U9). Not C's `_Bool`. |
-| `&T`, `&mut T`, `&[T]`/`&str` field `at` | 8, 8 | an address |
-| `&[T]`, `&mut [T]` | 16, 8 | `{ at: *mut T, len: usize }` (`scalars.glorious` 148-149) |
-| `&str` | 16, 8 | `{ at: usize, len: usize }`, bytes of UTF-8 (`scalars.glorious` 298) |
-| `*const T`, `*mut T` | 8, 8 | an address (`Lay.pointer`: an LLVM `ptr` natively, a `u64` to the machines: `Lay.lean` 32-36) |
-| `[T; N]` | N × stride | elements one after another (`Layout.lean` 83-89) |
-| a callable (function, closure, resumption, label) | 16, 8 | code pointer, captures pointer (`Layout.lean` 106; `Native.lean` 23-25) |
-| a type that holds itself | 8, 8 | an owned pointer to a heap block of its layout (`Layout.lean` 92-99) |
+| tuple, struct, one-constructor enum | fields in declaration order, each at the next multiple of its alignment; size rounded up to the largest alignment (e.g., `(u8, i32, u8)` is 12) | no reordering, no niches |
+| enum of several constructors | **one** tag byte at offset 0: the constructor's index in declaration order; then that constructor's fields placed from offset 1 at their alignment; size the largest, rounded up | `Bool` = `Result<(), ()>`: `true` is byte **0**, `false` byte **1** (U8, U9). Not C's `_Bool`. |
+| `&T`, `&mut T`, `&[T]`/`&str` field `at` | pointer width (8 on 64-bit) | an address |
+| `&[T]`, `&mut [T]` | 2 × pointer width (16, 8 on 64-bit) | `{ at: *mut T, len: usize }` (`scalars.glorious`) |
+| `&str` | 2 × pointer width (16, 8 on 64-bit) | `{ at: usize, len: usize }`, bytes of UTF-8 (`scalars.glorious`) |
+| `*const T`, `*mut T` | pointer width (8, 8 on 64-bit) | an address (LLVM `ptr` natively) |
+| `[T; N]` | N × stride | elements one after another |
+| a callable (function, closure, resumption, label) | 2 × pointer width (16, 8 on 64-bit) | code pointer, captures pointer |
+| a type that holds itself | pointer width (8, 8 on 64-bit) | an owned pointer to a heap block of its layout |
 | `!` | 0, 1 | nothing |
 
 Padding is not a value: nothing writes it, and copies may or may not carry it
-(`Native.lean` `copyBytes` copies whole layouts; `put` copies a local's
-size). **Do not read padding, and do not compare or hash a value's bytes.**
+(whole-layout copies copy padding bytes). **Do not read padding, and do not
+compare or hash a value's bytes.**
 
-**Open:** an enum of more than 256 constructors would need a tag wider than
-the one byte `Lay.write` writes (`Lay.lean` 115); not tried.
+**Open:** an enum of more than 256 constructors needs a tag wider than one byte.
 
 ## 4. What the native back end assumes
 
-From the IR the native writer emits (`Glorious/Native.lean`), compiled by
-`clang -O2` (`Main.lean` 889-894). These are the facts LLVM is given, and so
+From the LLVM bitcode emitted by `compiler/stage2/native/` and compiled by
+`clang -O2` (`compiler/native/`). These are the facts LLVM is given, and so
 what unsafe code must keep true or have its program miscompiled.
 
 1. **Loads and stores of a typed value are at its natural alignment.**
-   Integers are loaded with `align` their size (`Native.lean` 169-180,
-   190-210), pointers with `align 8`, aggregates copied with `memcpy` at the
-   layout's alignment (`Native.lean` 212-215). So **a reference made from a
-   raw pointer (`ptr_ref`, `ptr_mut_ref`, `ptr_ref_at`, `slice_at`, `str_at`,
-   `repr_load`, `ptr_load`, `std::ptr::as_ref`) must point at an address that
-   is a multiple of `align_of<T>()`.**
-2. **Fields and elements are reached with `getelementptr inbounds`**
-   (`Native.lean` 162-166, 1512-1521, 1713-1714). An `inbounds` address
-   outside the allocation the base points into is poison. So **the whole
-   `T` a reference points at lies inside one live allocation** (a frame
-   slot, a heap block, a static, C's memory).
+   Integers are loaded with `align` their size, pointers with pointer alignment,
+   and aggregates copied with `memcpy` at the layout's alignment. So **a
+   reference made from a raw pointer (`ptr_ref`, `ptr_mut_ref`, `ptr_ref_at`,
+   `slice_at`, `str_at`, `repr_load`, `ptr_load`, `std::ptr::as_ref`) must
+   point at an address that is a multiple of `align_of<T>()`.**
+2. **Fields and elements are reached with `getelementptr inbounds`.**
+   An `inbounds` address outside the allocation the base points into is poison.
+   So **the whole `T` a reference points at lies inside one live allocation** (a
+   frame slot, a heap block, a static, C's memory).
 3. **A raw pointer moved on (`ptr_offset_bytes`, `ptr_elem`) is a plain
-   `getelementptr i8`, wrapping** (`Native.lean` `memOp` `.offset`;
-   `intrinsics.glorious` 66-69): it keeps the provenance of the pointer it
-   came from (`docs/decisions.md` "Raw pointers are pointers natively"). An
-   address `mem_alloc`, `mem_realloc` or a static gives is written to its
-   `usize`
-   as the pointer it is and read back as one by `mem_free`, `mem_copy`,
-   `ptr_read`, `ptr_write` (`storeAddr`, `addrOf`). A pointer made from a
-   number that arithmetic made (`ptr_mut_at(a + n)`, `PtrMut(n)`) is an
-   `inttoptr` and has whatever provenance LLVM gives an `inttoptr`.
-   **Derive pointers from pointers**, not from addresses: an address made
-   by arithmetic on `usize` loses what LLVM knows of the object.
+   `getelementptr i8`, wrapping** (`intrinsics.glorious`): it keeps the
+   provenance of the pointer it came from (`docs/decisions.md` "Raw pointers are
+   pointers natively"). An address `mem_alloc`, `mem_realloc` or a static gives
+   is preserved as a pointer for `mem_free`, `mem_copy`, `ptr_read`, and
+   `ptr_write`. A pointer made from a number that arithmetic made
+   (`ptr_mut_at(a + n)`, `PtrMut(n)`) is an `inttoptr` and has whatever
+   provenance LLVM gives an `inttoptr`. **Derive pointers from pointers**, not
+   from addresses: an address made by arithmetic on `usize` loses what LLVM
+   knows of the object.
 4. **References are Rust's: `noalias`.** A parameter declared `&mut T`, and
    the address of a `&mut [T]` parameter, is `noalias`; one declared `&T`,
    and the address of a `&[T]`, is `noalias readonly`, unless `T` holds an
@@ -161,49 +157,43 @@ what unsafe code must keep true or have its program miscompiled.
    the pointer they hold, which a `&Vec` does not reach.
 5. **`mem_alloc` memory is uninitialized natively.** `glo3_alloc` is
    declared `noalias` with `allockind("alloc,uninitialized,aligned")` and
-   `"alloc-family"="glo3"` (`Native.lean` 3297) and is C's `malloc`
-   (`rt3.rs` 165-184). The intrinsic's comment says the block is zeroed
-   (`intrinsics.glorious` 57-60), and on the Rust VM it is
-   (`lib.rs` 1944-1948 `alloc_zeroed`), but natively reading it before
-   writing it is reading an undefined value (U7). **Write before you read.**
-   Recorded in `local://gaps.md`.
+   `"alloc-family"="glo3"` (`compiler/stage2/native/`) and calls C's `malloc`
+   (`compiler/runtime/rt.glorious`). On the Rust VM (`compiler/vm/src/lib.rs`)
+   it uses `alloc_zeroed`, but natively reading it before writing it is reading
+   an undefined value (U7). **Write before you read.**
 6. **Allocation pairs.** `glo3_free` is declared `allockind("free")` of the
-   same family (`Native.lean` 3290). **Free a `mem_alloc` block with
-   `mem_free` and nothing else; never give `mem_free` memory C made.** On the
-   VM `mem_free` of anything that is not a live `mem_alloc` block is a stop
-   (`lib.rs` 1965-1966); natively it is C's `free` and undefined.
-7. **Arithmetic is checked** (`llvm.*.with.overflow`, `Native.lean` 555,
-   3334): an overflow is a stop, not a wrap, unless written with
-   `int_wrapping_add`/`int_wrapping_mul` (`intrinsics.glorious` 16-18).
+   same family. **Free a `mem_alloc` block with `mem_free` and nothing else;
+   never give `mem_free` memory C made.** On the VM `mem_free` of anything that
+   is not a live `mem_alloc` block is a stop (`compiler/vm/src/lib.rs`);
+   natively it is C's `free` and undefined.
+7. **Arithmetic is checked** (`llvm.*.with.overflow`, `compiler/stage2/native/`):
+   an overflow is a stop, not a wrap, unless written with
+   `int_wrapping_add`/`int_wrapping_mul` (`library/prelude/intrinsics.glorious`).
 8. **A frame slot does not move while its frame is live**, and is gone when
-   the frame returns (`Native.lean` 15-18; `docs/abi-3.md` §3). A
-   **fiber's stack** (a handler's computation) is 256 MiB reserved, never
-   moved, and given to the next fiber once its own is done (`rt3.rs`
-   467-476, 641-650). **A pointer into a frame or a fiber's stack is valid
-   only while that frame is live or that fiber is not freed.**
+   the frame returns (`docs/abi-3.md` §3). A **fiber's stack** (a handler's
+   computation) is reserved, never moved, and reused once its own fiber is done
+   (`compiler/runtime/rt.glorious`). **A pointer into a frame or a fiber's
+   stack is valid only while that frame is live or that fiber is not freed.**
 9. **A closure's captures** are in a frame slot where the closure does not
    outlive the frame, otherwise in a block from `glo3_env_alloc` that is
-   freed when the callable is given up (`Native.lean` 65-70; `rt3.rs`
-   117-160). **Do not keep the address of a callable's captures, and do not
-   build a callable out of bytes.** The runtime tells a resumption from a
-   closure by the first word of the captures (`FIBER_MAGIC`, `rt3.rs`
-   464-466, 659-667); a forged callable could be taken for a fiber. (Open:
-   whether safe code can reach it. Two tries, a cancelled closure whose
-   first capture is that word, with and without a resumptive operation in
-   the program, did not.)
+   freed when the callable is given up (`compiler/runtime/rt.glorious`). **Do
+   not keep the address of a callable's captures, and do not build a callable
+   out of bytes.** The runtime tells a resumption from a closure by the first
+   word of the captures (`FIBER_MAGIC`); a forged callable could be taken for a
+   fiber.
 
 ## 5. The operations, one by one
 
 ### `transmute(v)`
 
 The checker asks nothing of the two types and does not carry a borrow
-through it (`Check/Expr.lean` 1848-1857; `Check/Types.lean` 2169).
+through it (`compiler/front/types/`).
 
 - Native: the source local's bytes are copied into the destination slot, as
-  many as the **source's** size (`Native.lean` 499-507 `moveInto`, `put`
-  2105); whole numbers of different widths are converted (truncated or
-  sign/zero-extended), not reinterpreted.
-- VM: the value as it is (`Glorious/Host.lean` 137, 181): an integer stays
+  many as the **source's** size (`compiler/stage2/native/`); whole numbers of
+  different widths are converted (truncated or sign/zero-extended), not
+  reinterpreted.
+- VM (`compiler/vm/src/lib.rs`): the value as it is: an integer stays
   that integer at the new type, a reference stays a reference, a tree stays
   that tree.
 
@@ -226,11 +216,10 @@ another type.
 ### `read_out(r)`, `overwrite(r, v)`, `ptr_load`, `ptr_store`, `repr_load`, `repr_store`
 
 `read_out` copies what a reference points to and leaves it there: the value
-is then in two places (`Check/Expr.lean` 1836-1847). `overwrite` puts a value
-where a reference points and neither returns nor destroys what was there
-(`Check/Expr.lean` 1824-1835). `ptr_load`/`repr_load` are `read_out` at an
-address; `ptr_store`/`repr_store` are `overwrite` there (`scalars.glorious`
-350-353; `layouts.glorious` 15-23).
+is then in two places (`compiler/front/types/`). `overwrite` puts a value
+where a reference points and neither returns nor destroys what was there.
+`ptr_load`/`repr_load` are `read_out` at an address; `ptr_store`/`repr_store`
+are `overwrite` there (`scalars.glorious`; `layouts.glorious`).
 
 **May:** move a value out of a place that is then treated as
 uninitialized (`Vec::pop`, `vec_take_at`: `vec.glorious` 359); write into a
@@ -246,10 +235,10 @@ obligation broken); store a value of `T` where the memory is not
 ### `ptr_read<T>(at, bits)`, `ptr_write(at, bits, v)`
 
 So many bits at an address, signed if `bits > 0`, unsigned if negative
-(`intrinsics.glorious` 50-54). Natively a `load`/`store iN ... align 1`,
-not atomic, not volatile (`Native.lean` 1738-1752). On the VM a read or
+(`intrinsics.glorious`). Natively a `load`/`store iN ... align 1`,
+not atomic, not volatile (`compiler/stage2/native/`). On the VM a read or
 write any byte of which is in a block the program freed is a stop
-(`lib.rs` 1982-1992, 1185-1194); C's memory is not checked.
+(`compiler/vm/src/lib.rs`); C's memory is not checked.
 
 **May:** read and write unaligned (align 1 natively; U6 on the VM); read and
 write memory from `mem_alloc` and from C.
@@ -261,12 +250,12 @@ than 8, 16, 32, 64, 128.
 
 ### `mem_alloc`, `mem_free`, `mem_copy`, `mem_realloc`
 
-| | native (`rt3.rs`) | VM (`lib.rs`) |
+| | native (`compiler/runtime/rt.glorious`) | VM (`compiler/vm/src/lib.rs`) |
 |---|---|---|
-| `mem_alloc(size, align)` | `malloc` (align ≤ 16) or `posix_memalign`; size 0 made 1; out of memory aborts (165-184); **uninitialized** | `alloc_zeroed` with `Layout::from_size_align`; a bad alignment is a stop (1944-1963); **zeroed** |
-| `mem_free(at)` | C's `free` (346-349) | the block must be a live `mem_alloc` one, else stop; kept from reuse for 4096 frees (1965-1981) |
-| `mem_copy(to, from, n)` | `llvm.memmove` (`Native.lean` 1753-1754): overlap allowed | `ptr::copy`, both ranges checked live (2009-2014) |
-| `mem_realloc(at, size, align)` | C's `realloc` (align ≤ 16), else allocate, copy `malloc_usable_size` bytes, free (322-341) | a new zeroed block, the old contents copied, the old freed (1999-2008) |
+| `mem_alloc(size, align)` | `malloc` (align ≤ 16) or `posix_memalign`; size 0 made 1; out of memory aborts; **uninitialized** | `alloc_zeroed` with `Layout::from_size_align`; a bad alignment is a stop; **zeroed** |
+| `mem_free(at)` | C's `free` | the block must be a live `mem_alloc` one, else stop; kept from reuse for 4096 frees |
+| `mem_copy(to, from, n)` | `llvm.memmove` (`compiler/stage2/native/`): overlap allowed | `ptr::copy`, both ranges checked live |
+| `mem_realloc(at, size, align)` | C's `realloc` (align ≤ 16), else allocate, copy, free | a new zeroed block, the old contents copied, the old freed |
 
 **May:** allocate with a power-of-two alignment; copy overlapping ranges with
 `mem_copy`. **May not:** read a fresh or grown block before writing it (the
@@ -296,28 +285,28 @@ allocation (§4.2).
 
 ### The shared cells: `heap_new`, `heap_take`, `heap_put`
 
-A cell is a number; its content is moved in and out whole (`rt3.rs`
-694-768; `lib.rs` 1375-1443). The type of what a cell holds is said only by
-the `[T; 0]` given beside it (`scalars.glorious` 385-392), which nothing
-checks against the cell. Natively `heap_take` copies `min(stored, wanted)`
-bytes (`rt3.rs` 738-740).
+A cell is a number; its content is moved in and out whole
+(`compiler/runtime/rt.glorious`; `compiler/vm/src/lib.rs`). The type of what a
+cell holds is said only by the `[T; 0]` given beside it (`scalars.glorious`),
+which nothing checks against the cell. Natively `heap_take` copies
+`min(stored, wanted)` bytes.
 
 **May not:** take a cell at a type other than the one it was filled with
 (`std::thread::held_at`, `spawn_unchecked`'s cell numbers:
-`library/std/thread.glorious` 37-38, 151-175); take from a cell and not put
+`library/std/thread.glorious`); take from a cell and not put
 back where another holder will take it (it then waits or stops:
 `docs/concurrency.md` §4). Values left in a cell are never destroyed, and a
-cell is never freed (`rt3.rs` 698-723: the table only grows).
+cell is never freed (the table only grows).
 
 ### Calls to C
 
 What goes across: whole numbers (passed as `i64`), `f32`, `f64`, and
-addresses (`*const T`, `*mut T`, `usize`) (`Native.lean` 1771-1820;
+addresses (`*const T`, `*mut T`, `usize`) (`compiler/stage2/native/`;
 `docs/decisions.md` "What C is given"). On the VM at most six integer and
 eight float arguments, the function found by `dlsym` in the process, then in
-`libm.so.6` (`lib.rs` 1212-1297); natively a direct call, linked with `-lm
--ldl -lpthread` (`Main.lean` 889-894). Output written so far is flushed
-before each call (`Native.lean` 1811; `lib.rs` 1289-1291).
+`libm.so.6` (`compiler/vm/src/lib.rs`); natively a direct call, linked with
+`-lm -ldl -lpthread` (`compiler/native/`). Output written so far is flushed
+before each call.
 
 **May:** pass scalars and addresses of memory that stays live and is not
 used by Glorious code while C uses it; pass a `c_callback` address.
@@ -337,13 +326,12 @@ natively: fibers, threads and C"; spec §16.4).
 ### Callbacks: `c_callback(f, n)`
 
 An address C can call with up to five whole numbers, which runs `f`
-(`rt3.rs` 777-862; `lib.rs` 1299-1373). `f` performs no effect and jumps to
-no label (`docs/decisions.md` "What C is given"). The code page and the
-callable are never freed (`rt3.rs` 788-789, 840-842). If `f` goes wrong or
-unwinds, C cannot be told: the program says so and exits with 2 (`rt3.rs`
-810-819). Called from a thread other than the one that made it, it runs on
-that thread (natively) or on a machine of its own (VM): see
-`docs/concurrency.md`.
+(`compiler/runtime/rt.glorious`; `compiler/vm/src/lib.rs`). `f` performs no
+effect and jumps to no label (`docs/decisions.md` "What C is given"). The code
+page and the callable are never freed. If `f` goes wrong or unwinds, C cannot be
+told: the program says so and exits with 2. Called from a thread other than the
+one that made it, it runs on that thread (natively) or on a machine of its own
+(VM): see `docs/concurrency.md`.
 
 **May not:** rely on it being freed; let C call it after what it captured by
 address (not by value) has gone.
@@ -376,8 +364,8 @@ address (not by value) has gone.
   as Rust's is; today natively it writes past the destination.
 - What provenance an address that went through C or through `usize`
   arithmetic has: LLVM's `inttoptr` rules decide today.
-- `Lay.held`, the layout of what no type decided (`Layout.lean` 43-45, 91),
-  is an id on the machines: what unsafe code may do with one is unspecified.
+- Opaque/polymorphic layouts with unresolved type parameters: what unsafe code
+  may do with them is unspecified.
 
 ## Probes
 

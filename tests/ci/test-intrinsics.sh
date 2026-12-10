@@ -574,7 +574,7 @@ else
     fail_count=$((fail_count + 1))
 fi
 
-# If Stage-1 Lean checker (which enforces `unsafe` call-site boundaries) is built, verify rejection there too.
+# Verify `glorious2` rejects calling `unsafe fn forget` outside an `unsafe` block.
 cat > "$work/reject_safe_forget.glorious" << 'EOF'
 use std::mem::{forget};
 fn main() {
@@ -582,15 +582,7 @@ fn main() {
     forget(x)
 }
 EOF
-if [ -x "$root/compiler/proofs/.lake/build/bin/glorious" ]; then
-    if "$root/compiler/proofs/.lake/build/bin/glorious" check "$work/reject_safe_forget.glorious" >"$work/reject_safe_forget.out" 2>"$work/reject_safe_forget.err"; then
-        echo "FAIL [expected Stage-1 unsafe rejection]: reject_safe_forget"
-        fail_count=$((fail_count + 1))
-    else
-        echo "PASS [rejected by Stage-1 unsafe checker]: reject_safe_forget"
-        pass_count=$((pass_count + 1))
-    fi
-fi
+run_reject_test "reject_safe_forget" "$work/reject_safe_forget.glorious"
 
 cat > "$work/reject_drop_maybe_uninit.glorious" << 'EOF'
 use std::mem::{MaybeUninit};

@@ -47,12 +47,25 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/conformance.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-# (Stage 1's prelude and library checked once, from nothing, for every case:
-# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
-if { [ "$command" = "$native" ] || [ "$command" = "$root/.lake/build/bin/glorious run" ]; } && [ -z "${GLORIOUS_SHARED:-}" ] \
-    && "$root/.lake/build/bin/glorious" library "$work/.library"; then
-    export GLORIOUS_SHARED="$work/.library"
+repo_root=$(cd "$root/.." && pwd)
+if [ -z "${GLORIOUS:-}" ]; then
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        GLORIOUS="$GLORIOUS_BIN"
+    elif [ -x "$repo_root/build/bootstrap/glorious2" ]; then
+        GLORIOUS="$repo_root/build/bootstrap/glorious2"
+    elif [ -x "$repo_root/build/glorious2" ]; then
+        GLORIOUS="$repo_root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        GLORIOUS=$(command -v glorious2)
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        GLORIOUS=$(command -v glorious2-base)
+    else
+        GLORIOUS="$repo_root/build/bootstrap/glorious2"
+    fi
+    export GLORIOUS
 fi
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$repo_root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$repo_root/compiler/runtime/libglorious_rt.a}"
 
 # Each case to a directory of its own, `CHAPTER/NAME/`: `main.glorious` (and
 # any `#### file` beside it), `expect`, and `meta` (outcome, position,

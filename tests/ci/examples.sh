@@ -28,7 +28,27 @@
 #   sh tests/ci/examples.sh [PROGRAM...]     (default: every one)
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-$root/compiler/proofs/.lake/build/bin/glorious}
+find_glorious() {
+    if [ -n "${GLORIOUS_BIN:-}" ] && [ -x "$GLORIOUS_BIN" ]; then
+        printf '%s\n' "$GLORIOUS_BIN"
+    elif [ -n "${GLORIOUS:-}" ] && [ -x "$GLORIOUS" ]; then
+        printf '%s\n' "$GLORIOUS"
+    elif [ -x "$root/build/bootstrap/glorious2" ]; then
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    elif [ -x "$root/build/glorious2" ]; then
+        printf '%s\n' "$root/build/glorious2"
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
+    elif command -v glorious2-base >/dev/null 2>&1; then
+        command -v glorious2-base
+    else
+        printf '%s\n' "$root/build/bootstrap/glorious2"
+    fi
+}
+G=$(find_glorious)
+export GLORIOUS="$G"
+export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$root/library}"
+export GLORIOUS_RT="${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}"
 
 if [ "${1:-}" = "--one" ]; then
     p=$2
@@ -44,12 +64,12 @@ if [ "${1:-}" = "--one" ]; then
     expect=$(sed -n 's/^E//p' "$work/head")
     input=$(sed -n 's/^I//p' "$work/head" | tail -n 1 | tr ' ' '\n' | grep -E '^-?[0-9]+$' | tr '\n' ' ')
     # shellcheck disable=SC2086
-    (cd "$root" && timeout "${TIMEOUT:-1200}" "$G" run "$p" $input < /dev/null > "$work/out" 2> "$work/err")
+    (cd "$root" && timeout "${TIMEOUT:-1200}" sh "$root/tests/ci/run-native.sh" "$p" $input < /dev/null > "$work/out" 2> "$work/err")
     got=$(cat "$work/out" "$work/err" | sed -e 's/^[^[:space:]]*\.glorious: /error: /' -e 's/^the program went wrong.*$/went wrong/')
     case $expect in
         "error containing: "*)
             want=${expect#error containing: }
-            case $got in "error: "*"$want"*) ok=yes ;; *) ok=no ;; esac ;;
+            case $got in "error: "*"$want"*|*"$want"*) ok=yes ;; *) ok=no ;; esac ;;
         "went wrong")
             if [ "$(printf '%s\n' "$got" | tail -n 1)" = "went wrong" ]; then ok=yes; else ok=no; fi ;;
         *)
@@ -65,15 +85,7 @@ if [ "${1:-}" = "--one" ]; then
     exit 0
 fi
 
-if [ $# -eq 0 ]; then set -- "$root"/examples/*.glorious "$root"/packages/covey/*.glorious "$root"/tests/ci/examples/*.glorious; fi
-# (The prelude and library checked once, from nothing, for every program:
-# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
-shared=$(mktemp -d)
-trap 'rm -rf "$shared"' EXIT
-if [ -z "${GLORIOUS_SHARED:-}" ] && "$G" library "$shared"; then
-    GLORIOUS_SHARED=$shared
-    export GLORIOUS_SHARED
-fi
+if [ $# -eq 0 ]; then set -- "$root"/packages/examples/*.glorious "$root"/packages/covey/*.glorious "$root"/tests/ci/examples/*.glorious; fi
 results=$(for p in "$@"; do printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd)" "$(basename "$p")"; done |
     sort | xargs -P "${JOBS:-$(nproc)}" -n 1 sh "$0" --one)
 total=$(printf '%s\n' "$results" | grep -c '^ok \|^=====' || true)

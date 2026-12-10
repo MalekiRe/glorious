@@ -20,15 +20,36 @@ the checker's or of the generator's.
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GLORIOUS = os.path.join(ROOT, ".lake/build/bin/glorious")
-VM = os.path.join(ROOT, "vm/target/release/glorious-vm")
-FOUND = os.path.join(ROOT, "fuzz/found")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _find_glorious():
+    for env_key in ("GLORIOUS_BIN", "GLORIOUS"):
+        val = os.environ.get(env_key)
+        if val and os.access(val, os.X_OK):
+            return val
+    for rel in ("build/bootstrap/glorious2", "build/glorious2"):
+        cand = os.path.join(ROOT, rel)
+        if os.access(cand, os.X_OK):
+            return cand
+    for name in ("glorious2", "glorious2-base"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return os.path.join(ROOT, "build/bootstrap/glorious2")
+
+
+GLORIOUS = _find_glorious()
+LIBRARY = os.environ.get("GLORIOUS_LIBRARY", os.path.join(ROOT, "library"))
+RT = os.environ.get("GLORIOUS_RT", os.path.join(ROOT, "compiler/runtime/libglorious_rt.a"))
+VM = os.path.join(ROOT, "compiler/vm/target/release/glorious-vm")
+FOUND = os.path.join(ROOT, "tests/fuzz/found")
 TIMEOUT = 120
 
 
@@ -187,7 +208,7 @@ class Gen:
         env = {"int": params, "opt": [], "vec": []}
         body, env = self.stmts(env, self.r.randint(0, 3), 2, performs)
         ret = self.int_expr(env, 2, performs)
-        eff = " / {Ask}" if performs else ""
+        eff = " / Ask" if performs else ""
         sig = ", ".join(f"{p}: i64" for p in params)
         text = f"fn {f}({sig}) -> i64{eff} {{ {' '.join(body)} {ret} }}"
         self.fns.append((f, arity, performs))
@@ -205,7 +226,7 @@ class Gen:
             "fn bump(p: &mut i64, k: i64) { *p = *p + k }",
             "fn tri(n: i64) -> i64 { if(n <= 0) { 0 } else { n + tri(n - 1) } }",
             "fn make_result(b: Bool, x: i64) -> Result<i64, i64> { if(b) { Ok(x) } else { Err(x) } }",
-            "fn told(x: i64) -> i64 / {Ask, Tell} { tell(x); ask(x + 1) * 2 }",
+            "fn told(x: i64) -> i64 / Ask + Tell { tell(x); ask(x + 1) * 2 }",
         ]
         for _ in range(self.r.randint(1, 4)):
             parts.append(self.function(self.r.random() < 0.3))
@@ -235,10 +256,13 @@ class Gen:
 # ---------------------------------------------------------------------------
 # Running.
 
-def run(cmd, cwd):
+def run(cmd, cwd, extra_env=None):
     # (What a compile keeps, in the program's own directory, gone with it:
     # the user's cache is not filled with thousands of programs'.)
-    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(cwd, "cache"))
+    env = dict(os.environ, XDG_CACHE_HOME=os.path.join(cwd, "cache"),
+               GLORIOUS_LIBRARY=LIBRARY, GLORIOUS_RT=RT)
+    if extra_env:
+        env.update(extra_env)
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT, env=env)
         return p.returncode, p.stdout, p.stderr
@@ -251,41 +275,34 @@ def norm(out):
 
 
 def engines(src):
-    """What each engine gives the program: compile refusal, or each output."""
+    """What each backend gives the program: compile refusal, or LLVM vs x86 outputs."""
     with tempfile.TemporaryDirectory(prefix="fuzz.") as d:
         path = os.path.join(d, "p.glorious")
         with open(path, "w") as f:
             f.write(src)
-        rc, out, err = run([GLORIOUS, "eval", path], d)
+        rc, _, err = run([GLORIOUS, "check", path, "--library", LIBRARY], d)
         if rc != 0:
             return {"refused": (rc, err.strip())}
-        got = {"lean": norm(out)}
-        rc, _, err = run([GLORIOUS, "build", path, os.path.join(d, "p.gbc")], d)
+        got = {}
+        rc, _, err = run([GLORIOUS, "native", path, "-o", os.path.join(d, "p.llvm"), "--library", LIBRARY], d)
         if rc == 0:
-            rc, out, err = run([VM, os.path.join(d, "p.gbc")], d)
-            got["vm"] = norm(out) if rc == 0 else f"exit {rc}: {norm(out)} {err.strip()}"
+            rc, out, err = run([os.path.join(d, "p.llvm")], d)
+            got["llvm"] = norm(out) if rc == 0 else f"exit {rc}: {norm(out)} {err.strip()}"
         else:
-            got["vm"] = f"not built: {err.strip()}"
-        rc, _, err = run([GLORIOUS, "native", path, os.path.join(d, "p.nat")], d)
+            got["llvm"] = f"not built: {err.strip()}"
+        rc, _, err = run([GLORIOUS, "native", path, "-o", os.path.join(d, "p.x86"), "--library", LIBRARY],
+                         d, extra_env={"GLORIOUS_BACKEND": "x86"})
         if rc == 0:
-            rc, out, err = run([os.path.join(d, "p.nat")], d)
-            got["native"] = norm(out) if rc == 0 else f"exit {rc}: {norm(out)} {err.strip()}"
+            rc, out, err = run([os.path.join(d, "p.x86")], d)
+            got["x86"] = norm(out) if rc == 0 else f"exit {rc}: {norm(out)} {err.strip()}"
         else:
-            got["native"] = f"not built: {err.strip()}"
+            got["x86"] = f"not built: {err.strip()}"
         return got
 
 
 def agree(got):
-    """Whether the engines agree: the Lean machines say `went wrong` where the
-    others exit 2 with what was written before."""
-    lean = got["lean"]
-    def same(o):
-        if o == lean:
-            return True
-        if lean.endswith("went wrong") and o.startswith("exit 2:"):
-            return o[len("exit 2:"):].strip().startswith(lean[: -len("went wrong")].strip())
-        return False
-    return same(got["vm"]) and same(got["native"])
+    """Whether LLVM and direct x86-64 backends agree."""
+    return got["llvm"] == got["x86"] and not got["llvm"].startswith("not built:")
 
 
 def keep(kind, i, src, got):
@@ -376,8 +393,8 @@ def mutate(n, seed):
             path = os.path.join(d, "p.glorious")
             with open(path, "w") as f:
                 f.write(src)
-            # (Compiled only: a program changed so may not end.)
-            rc, out, err = run([GLORIOUS, "build", path, os.path.join(d, "p.gbc")], d)
+            # (Compiled/checked only: a program changed so may not end.)
+            rc, out, err = run([GLORIOUS, "check", path, "--library", LIBRARY], d)
         text = out + err
         if rc == "timeout" or (rc not in (0, 1)) or any(m in text for m in DEFECT):
             return "defect", keep("defect", f"{seed}_{i}", src, {"rc": rc, "out": text})

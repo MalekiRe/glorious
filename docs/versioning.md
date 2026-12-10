@@ -14,15 +14,15 @@ differences from the specification (**Δn**).
 
 | what | where | version | checked |
 |---|---|---|---|
-| The toolchain | `lakefile.lean` (`package glorious`, `version := v!"0.1.0"`), `vm/Cargo.toml` (`0.1.0`), the language server's `serverInfo` (`tools/lsp/lsp.glorious`, `initialize_result`, `"0.1.0"`); a release's `VERSION` and `glorious --version` (`release/package.sh`, from the tag) | 0.1.0, three copies | nowhere: nothing reads them |
-| The language | `glorious-language-specification.md`, "consolidated draft 1.0"; "version 1" throughout (no `perform`, no method syntax, no specialization, ...) | draft 1.0 | nothing in a program or a manifest names it; `Glorious.toml`'s `[package]` keys are `name`, `version`, `entry`, `description`, `authors`, `license` (`tools/build/manifest/manifest.glorious` 57) |
-| The library | `library/`, read into the compiler (`include_str`, `Glorious/Prelude.lean`, `Glorious/Std.lean`) | the compiler's | it is the compiler's own: there is no other to mix with it |
-| Bytecode | `Glorious/Bytecode/Encode.lean` `file`: the bytes `GLBC`, then one byte, the format | 12 | `vm/src/lib.rs` `decode`: not `GLBC`, "not a Glorious bytecode file"; another byte, "unsupported bytecode version N". Formats 6, 9, 10 and 12 are recorded in `docs/decisions.md` ("Bytecode format 9: layouts in a table", "Bytecode format 12") |
-| A program the VM has loaded, written out (`--bundle`) | `vm/src/image.rs` `MAGIC` | none: the bytes `GLLOAD` | the magic only; it is read by the VM that wrote it, inside the executable it made |
-| The native ABI | `docs/abi-3.md`: generation 3; the runtime's entry points are named for it (`glo3_start`, `glo3_*`, `vm/src/rt3.rs`); `glorious native` links every program with `libglorious_vm.a` (`Main.lean` 889-894) | generation 3 | only by the names: a module of another generation does not link. The descriptor of `docs/abi-3.md` §1 (generation, target, layout hash, convention, runtime hash) is decided and not built (`docs/stability.md` §12, Δ31) |
-| What the compiler keeps between compiles | `Glorious/Store.lean` `identity`, `Glorious/Target.lean` `keyOf`: the compiler's file, by path, size and time | the compiler itself | every kept file names the compiler that wrote it; another compiler reads none of it |
-| glorious-build's lock file | `tools/build/lock/lock.glorious` `lock_text`: `version = 2` | 2 | read back by `read_lock`; a lock file of another version is not read, and written again |
-| A package's version, and what its dependents ask | `[package] version` (a string); a dependency's `version = "1.2"` | the package's | `allows` (`tools/build/manifest/manifest.glorious`): Cargo's requirements (`^`, `~`, `=`, comparisons, `*`; `1.2` allows from `1.2.0` below `2.0.0`), `tools/build/README.md` |
+| The toolchain | `compiler/glorious2.glorious` (self-hosted Stage 2 compiler), `compiler/vm/Cargo.toml` (`0.1.0`), the language server's `serverInfo` (`packages/tools/lsp/lsp.glorious`, `initialize_result`, `"0.1.0"`); a release's `VERSION` and `glorious --version` (`tests/release/package.sh`, from the tag) | 0.1.0 | release tag (`tests/release/package.sh`) |
+| The language | `docs/specs/glorious-language-specification.md`, "consolidated draft 1.0" | draft 1.0 | nothing in a program or a manifest names it; `Glorious.toml`'s `[package]` keys are `name`, `version`, `entry`, `description`, `authors`, `license` (`packages/tools/build/manifest/manifest.glorious`) |
+| The library | `library/`, loaded via `--library` / `GLORIOUS_LIBRARY` by `compiler/front/` | the compiler's | shipped alongside the compiler in `lib/glorious/` |
+| Bytecode | `GLBC` format header + format byte (validated by `compiler/vm/src/lib.rs`) | 12 | `compiler/vm/src/lib.rs` `decode`: not `GLBC`, "not a Glorious bytecode file"; another byte, "unsupported bytecode version N". Historical formats 6, 9, 10 and 12 are recorded in `docs/decisions.md` |
+| A program the VM has loaded, written out (`--bundle`) | `compiler/vm/src/image.rs` `MAGIC` | none: the bytes `GLLOAD` | the magic only; it is read by the VM that wrote it, inside the executable it made |
+| The native ABI | `docs/abi-3.md`: generation 3; the pure-Glorious runtime's entry points are named for it (`glo3_start`, `glo3_*`, `compiler/runtime/rt.glorious` + `intrinsics.c` + `switch.S`); `glorious2 native` links every program with `compiler/runtime/libglorious_rt.a` | generation 3 | only by the names: a module of another generation does not link. The descriptor of `docs/abi-3.md` §1 (generation, target, layout hash, convention, runtime hash) is decided and not yet built (`docs/stability.md` §12, Δ31) |
+| What the compiler keeps between compiles | `compiler/native/` incremental object/bitcode cache (`GLORIOUS_CACHE_DIR` / `XDG_CACHE_HOME`) | the compiler itself | cache keys include compiler binary identity, target triple, and source/module hashes |
+| glorious-build's lock file | `packages/tools/build/lock/lock.glorious` `lock_text`: `version = 2` | 2 | read back by `read_lock`; a lock file of another version is not read, and written again |
+| A package's version, and what its dependents ask | `[package] version` (a string); a dependency's `version = "1.2"` | the package's | `allows` (`packages/tools/build/manifest/manifest.glorious`): Cargo's requirements (`^`, `~`, `=`, comparisons, `*`; `1.2` allows from `1.2.0` below `2.0.0`), `packages/tools/build/README.md` |
 
 `docs/bytecode.md` describes another container (Generation 1: the magic
 `GRBC`, a 64-byte header, a major and a minor version, feature bits). It is
@@ -36,13 +36,14 @@ the runtime is linked into every native program, the library is inside the
 compiler. They should have one version, `MAJOR.MINOR.PATCH`:
 
 - It is the tag's: a release is made from a tag `vMAJOR.MINOR.PATCH`
-  (`.github/workflows/ci.yml`, job `release`), and `release/package.sh`
+  (`.github/workflows/ci.yml`, job `release`), and `tests/release/package.sh`
   writes it into the package (`VERSION`, `glorious --version`).
-- The three copies in the sources (`lakefile.lean`, `vm/Cargo.toml`,
-  `tools/lsp/lsp.glorious`) are set to it when a release is tagged, and the
-  release job should refuse a tag that differs from them. Better: stage 1
-  is given the version when built and says it (`glorious --version` from the
-  binary, not the wrapper), and the language server asks it.
+- The version strings in the sources (`compiler/vm/Cargo.toml`,
+  `packages/tools/lsp/lsp.glorious`, and the compiler binary) are set to it
+  when a release is tagged, and the release job should refuse a tag that
+  differs from them. Better: `glorious2` is given the version when built and
+  says it (`glorious2 --version` from the binary, not the wrapper), and the
+  language server queries it.
 - Before 1.0 (`0.MINOR.PATCH`) a new minor version may change anything, as
   the pre-alpha policy allows; a patch release only fixes. From 1.0, the
   promises of §3 to §6 hold within a major version.
@@ -58,7 +59,7 @@ change without breaking programs written before:
   every row `docs/stability.md` marks **stable** in it and nothing it marks
   **unstable**.
 - A package names its edition in its manifest, `[package] edition = "1"`
-  (a new key for `tools/build/manifest/manifest.glorious`); glorious-build
+  (a new key for `packages/tools/build/manifest/manifest.glorious`); glorious-build
   gives it to the compiler, and a file compiled alone is in the newest
   edition the compiler knows.
 - A compiler release compiles every edition from 1 to its newest, and
@@ -110,7 +111,7 @@ so its version is the toolchain's. From 1.0:
 Third-party packages version themselves the same way, and glorious-build
 reads requirements as Cargo does: `1.2` (and `^1.2`) allows any version
 from 1.2.0 below 2.0.0, `0.2` from 0.2.0 below 0.3.0, `=1.2.3` exactly that
-one; of the versions in its registry (a directory, `tools/build/README.md`)
+one; of the versions in its registry (a directory, `packages/tools/build/README.md`)
 it chooses the newest a requirement allows, or the one its lock file has
 (Δ32: packages are not in the compiler; glorious-build fetches them by
 path, from git, or from the registry).
@@ -143,7 +144,7 @@ writes for its own VM; so:
 ## 6. The native ABI: generations, checked at link time
 
 A native program is linked whole, with the runtime of the compiler that
-built it (`libglorious_vm.a`, static): it carries its runtime, and nothing
+built it (`compiler/runtime/libglorious_rt.a`, static): it carries its runtime, and nothing
 outside it depends on Glorious's ABI. So the ABI's version matters only
 where code built apart is linked together: IR of one build with another's
 runtime, separately compiled Glorious libraries, and C.
@@ -180,8 +181,8 @@ runtime, separately compiled Glorious libraries, and C.
 
 ## 8. To do, for this to hold
 
-1. One version, from the tag, in `lakefile.lean`, `vm/Cargo.toml` and the
-   language server, and said by stage 1 itself (§2).
+1. One version, from the tag, in `compiler/vm/Cargo.toml`,
+   `packages/tools/lsp/lsp.glorious`, and `glorious2` itself (§2).
 2. `edition` (and `unstable`) in `Glorious.toml`, given to the compiler;
    the compiler refusing unstable features without it (§3).
 3. Each Δ of `docs/stability.md` decided: written into the specification,

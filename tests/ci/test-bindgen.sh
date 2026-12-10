@@ -237,7 +237,7 @@ int32_t get_magic_number(void) {
 }
 EOF
 
-nice -n 19 ionice -c 3 /usr/bin/clang -std=c11 -O2 -c "$t1/custom_lib.c" -o "$t1/custom_lib.o"
+nice -n 19 ionice -c 3 clang -std=c11 -O2 -c "$t1/custom_lib.c" -o "$t1/custom_lib.o"
 ar rcs "$t1/libcustom_test.a" "$t1/custom_lib.o"
 
 if "$bindgen" "$t1/custom_lib.h" --verify-layout --link custom_test --module-doc "Test 1 custom C bindings" -o "$t1/bindings.glorious" > "$t1/bg.log" 2>&1; then

@@ -1,24 +1,19 @@
 # What is stable: the language as implemented, feature by feature
 
 The input for freezing a first stable version. For each feature of the
-language and its library it says what stage 1 (the Lean compiler in
-`Glorious/`, the library in `library/`, the Rust VM in `vm/src/lib.rs`, the
-native runtime in `vm/src/rt3.rs`) does today, and where that differs from
-the specification.
+language and its library it records what the implementation (the self-hosted
+compiler in `compiler/front/` + `compiler/stage2/`, the library in `library/`,
+the Rust VM in `compiler/vm/src/lib.rs`, and the pure-Glorious native runtime
+in `compiler/runtime/rt.glorious`) supports and where that differs from the
+specification.
 
-**Sources.** "The spec" is `glorious-language-specification.md` at the
-repository root (consolidated draft 1.0, 7 September 2026); "the library
-spec" is `glorious-standard-library-specification.md`. The copies under
-`~/Downloads/` are older: `glorious-language-specification(1)(1).md` is the
-same draft 1.0 without the pre-alpha policy paragraph and with an `i64`
-literal default (the root copy says `i32`, which is what the compiler does);
-the other four are revisions 0.10 to 0.15 of an earlier "Minimal Language"
-specification and are not compared here. "DEC *title*" is the section of
-`docs/decisions.md` with that title (a long title may be cut after its
-first words). "P*n*", "T*n*" and "U*n*" are the probe
-programs in the appendix, run with `glorious run` (the Rust VM, `Main.lean`
-`runOnVm`) and, where marked, `glorious native` (LLVM through clang `-O2`,
-`Main.lean` 889-894).
+**Sources.** "The spec" is `docs/specs/glorious-language-specification.md`
+(consolidated draft 1.0, 7 September 2026); "the library spec" is
+`docs/specs/glorious-standard-library-specification.md`. "DEC *title*" is the
+section of `docs/decisions.md` with that title (a long title may be cut after
+its first words). "P*n*", "T*n*" and "U*n*" are historical probe programs in
+the appendix originally collected during the Stage 1 spec-freeze audit and
+carried forward against `glorious2 native`.
 
 **Status.**
 
@@ -49,9 +44,9 @@ difference is at the end ("Differences from the specification").
 | `"..."` is `&'static str` | stable (decided) | DEC "`Str` gone", "`&[T]` is a slice, and every literal a `[T; N]`" | **Δ1** spec: `Str<'static>` |
 | `()`, `(x)`, `(x,)` | stable | P35 | §3.4 |
 | Words not reserved (`if`, `match`, `loop`, `true`, ...) are library names | stable | `library/prelude/core.glorious`, `world.glorious`; P (shadowing `if` as a local accepted) | §3.1 |
-| `defer e;` (a cleanup run when the block is left) | stable | `Glorious/Syntax/Parser/Expr.lean` (`"defer"`); `tests/cases.cases` 570; P (`defer`) | **Δ2** not in the spec |
-| `coerce f` (a declared coercion) | unstable | `Parser.lean` 433; `library/prelude/scalars.glorious` 159-165; DEC "Coercions are declared by the program" | **Δ3** spec §14: only structural coercions |
-| `else if(c) { .. }` without braces | unstable | `Parser/Expr.lean` 195-201 (by the spelling `else`); P25 (accepted, lazy) | **Δ4** spec §5.4 and D37 reject it; DEC "No syntax for library names" still says it is refused |
+| `defer e;` (a cleanup run when the block is left) | stable | `compiler/front/syntax/`; `tests/cases.cases`; P (`defer`) | **Δ2** not in the spec |
+| `coerce f` (a declared coercion) | unstable | `compiler/front/syntax/`; `library/prelude/scalars.glorious`; DEC "Coercions are declared by the program" | **Δ3** spec §14: only structural coercions |
+| `else if(c) { .. }` without braces | unstable | `compiler/front/syntax/`; P25 (accepted, lazy) | **Δ4** spec §5.4 and D37 reject it; DEC "No syntax for library names" still says it is refused |
 
 ## 2. Items and declarations
 
@@ -66,26 +61,26 @@ difference is at the end ("Differences from the specification").
 | `const { .. }` blocks in expressions | unstable | DEC "Constants are worked out at compile time" | **Δ6** not in the spec |
 | Top-level `let NAME: T = e;` (global) | stable | P19 | §20 |
 | Fixity declarations `infixl/infixr/infix/prefix N op [= path]`, 0..255, non-associative chains refused | stable | P26; DEC "What the specification's audit turned away" | §14 |
-| Attributes: `#[repr(C)]` | unstable | `Parser.lean` 700-760 | **Δ7** only adds `T::c_size/c_write/c_read` for flat structs; values are not laid out as C's and cannot be passed to C (P47) |
-| `#[repr(transparent)]`, `#[non_exhaustive]`, `#[export_name]` | unstable | `Parser.lean` 674-681 (accepted); nothing reads them (no other use in `Glorious/`) | **Δ8** spec §4.2, §16 give them meaning |
-| `#![no_std]`, `#![no_implicit_prelude]` | unstable | `Parser.lean` 658-661; `Driver.lean` 466, 790 (`hasText src "#![no_std]"`: a search of the text, so the words in a comment count too) | §2.5 |
-| `#[intrinsic]`, `#[fallback]` | unstable (internal) | `Parser.lean` 662-673 | **Δ9** not in the spec; library-only |
+| Attributes: `#[repr(C)]` | unstable | `compiler/front/syntax/`, `compiler/stage2/direct/` | **Δ7** C layout & FFI structs |
+| `#[repr(transparent)]`, `#[non_exhaustive]`, `#[export_name]` | unstable | `compiler/front/syntax/`, `compiler/stage2/` | **Δ8** spec §4.2, §16 give them meaning |
+| `#![no_std]`, `#![no_implicit_prelude]` | unstable | `compiler/front/syntax/`, `compiler/front/names/` | §2.5 |
+| `#[intrinsic]`, `#[fallback]` | unstable (internal) | `compiler/front/syntax/` | **Δ9** not in the spec; library-only |
 | Variadic tuples `(H, ..R)`, `f(..t)` | unstable | `library/prelude/operators.glorious` (Spread); DEC "Variadic implementations checked once" | **Δ10** not in the spec |
 
 ## 3. Types and data
 
 | feature | status | rests on | spec |
 |---|---|---|---|
-| `i8..i128`, `u8..u128`, `usize`, `isize`, `f32`, `f64`, `char`, `!`, tuples, `[T; N]` | stable | `Glorious/Syntax/Ast.lean` 322-326 (builtin names); P48 | §4.1 |
+| `i8..i128`, `u8..u128`, `usize`, `isize`, `f32`, `f64`, `char`, `!`, tuples, `[T; N]` | stable | `compiler/front/types/`; P48 | §4.1 |
 | No `Int`; integers are sized | stable | DEC "No `Int`: integers are sized" | §4.1 (`docs/abi-3.md` §2 and §10.3 still name `Int`) |
-| `usize`/`isize` are 8 bytes; x86-64 Linux is the only target | unstable | P14; `Lower/Layout.lean` 76-77; DEC "What C is given" | **Δ11** §4.4: target pointer width, with descriptors |
+| `usize`/`isize` target pointer width (8 bytes on 64-bit targets, 4 bytes on `wasm32`) | unstable | `compiler/stage2/lower/`, `compiler/stage2/wasm/`; DEC "What C is given" | **Δ11** §4.4: target pointer width, with descriptors |
 | `Bool = Result<(), ()>`, `Option<T> = Result<T, ()>`, `true`/`false`/`Some`/`None` as library constants | stable | `library/prelude/core.glorious` | §4.3 |
-| Integer arithmetic checked; `as` checked; division by zero a stop | stable | P13; `library/prelude/intrinsics.glorious` 5-25; `docs/soundness.md` (stops) | §14, §18 |
-| Floats: `f64` operations as intrinsics on its bits; decimal conversion and rounding by the runtime | stable | `intrinsics.glorious` 26-39; `rt3.rs` 300-316 (`glo3_float`) | §18 (NaN and signed-zero rules not checked here) |
+| Integer arithmetic checked; `as` checked; division by zero a stop | stable | P13; `library/prelude/intrinsics.glorious`; `docs/soundness.md` (stops) | §14, §18 |
+| Floats: `f64` operations as intrinsics on its bits; decimal conversion and rounding by the runtime | stable | `intrinsics.glorious`; `compiler/runtime/rt.glorious` (`glo3_float`) | §18 (NaN and signed-zero rules not checked here) |
 | `&T`, `&mut T` | stable | `docs/soundness.md` F5, F6 | §9 |
-| `&[T]`, `&mut [T]`, `&str` as two-word views (`SliceRef`, `SliceMut`, `StrRef`) | stable (decided) | `library/prelude/scalars.glorious` 148-154, 298-310 | **Δ1** spec: library `Slice`/`Str` |
-| Raw pointers `*const T`, `*mut T` (prelude `Ptr<T>(usize)`, `PtrMut<T>(usize)`) | unstable | `scalars.glorious` 132-140, 324-363; DEC "Raw pointers are pointers natively" | §15.2; **Δ12** no `*p` dereference (`ptr_ref`/`ptr_load` instead); `std::ptr` has a second, different `Ptr`/`PtrMut` (`library/std/ptr.glorious`) |
-| Layout: fields in order at their alignment; one tag byte then the variant's fields; no niches; self-holding types boxed | stable | `Glorious/Lower/Layout.lean`; `Glorious/Lay.lean`; P48 | §17.2 (spec: "an unsigned tag sufficient for the declared variants"; implemented as one byte, see `docs/unsafe.md`) |
+| `&[T]`, `&mut [T]`, `&str` as two-word views (`SliceRef`, `SliceMut`, `StrRef`) | stable (decided) | `library/prelude/scalars.glorious` | **Δ1** spec: library `Slice`/`Str` |
+| Raw pointers `*const T`, `*mut T` (prelude `Ptr<T>(usize)`, `PtrMut<T>(usize)`) | unstable | `scalars.glorious`; DEC "Raw pointers are pointers natively" | §15.2; **Δ12** no `*p` dereference (`ptr_ref`/`ptr_load` instead); `std::ptr` has a second, different `Ptr`/`PtrMut` (`library/std/ptr.glorious`) |
+| Layout: fields in order at their alignment; one tag byte then the variant's fields; no niches; self-holding types boxed | stable | `compiler/stage2/lower/`; P48 | §17.2 (spec: "an unsigned tag sufficient for the declared variants"; implemented as one byte, see `docs/unsafe.md`) |
 | `size_of<T>()`, `align_of<T>()` | stable | `library/prelude/layouts.glorious`; DEC "size_of, align_of and NilRepresented" | library spec §22.1 |
 | `dyn Trait` | not implemented (refused, as the spec wants) | P22 | §13.2 |
 | Unsized types | not implemented (as the spec wants) | — | §4.1 |
@@ -107,9 +102,9 @@ difference is at the end ("Differences from the specification").
 | Patterns: binders, `_`, constants, tuples, arrays by length, structs, enums, references, `..` | stable | P35; DEC "`..` in a pattern", "An array is taken apart by its length" | §6.2 |
 | Range, or-, guard, float patterns refused | stable | P35 | §6.2, §4.3 |
 | `_` on a value that has to be used refused | stable | P41 | §6.2, L11 |
-| `subject is Pattern`, its names given to `if`'s body | stable | P11; DEC "`is` gives what it found to the block that runs" | §9.3 (mechanism differs: **Δ15** no `Bindings`/`BindingContext`/`BranchResult`; nothing by those names in `Glorious/` or `library/`) |
+| `subject is Pattern`, its names given to `if`'s body | stable | P11; DEC "`is` gives what it found to the block that runs" | §9.3 (mechanism differs: **Δ15** no `Bindings`/`BindingContext`/`BranchResult`; nothing by those names in `compiler/` or `library/`) |
 | `if`, `else`, `and`, `or`, `not`, `match`, `while`, `loop`, `return`, `break_at` as library functions | stable | `library/prelude/core.glorious`, `world.glorious` | §1.1, §11 |
-| The compiler looks up some prelude names itself (`if`, `else`, `index`, `deref`, `replace`, `eq`, `lt`, ...) | unstable | `Glorious/Syntax/Ast.lean` 320-336 | **Δ16** §1.1, §19: no semantic path selected by a spelling |
+| The compiler looks up some prelude names itself (`if`, `else`, `index`, `deref`, `replace`, `eq`, `lt`, ...) | unstable | `compiler/front/names/`, `compiler/front/types/` | **Δ16** §1.1, §19: no semantic path selected by a spelling |
 | `continue_at` | not implemented | P5 | §11 |
 | `?`, `for x in`, Rust's closure bars, `&&`, double bar, `!` | not implemented (refused, as the spec wants) | P15; DEC "No syntax for library names, no Rust surface forms" | §14 |
 | Bitwise operators | named functions only (`Bits`) | P33; `operators.glorious` | §14 |
@@ -156,9 +151,9 @@ difference is at the end ("Differences from the specification").
 | feature | status | rests on | spec |
 |---|---|---|---|
 | `@name: T { .. }`, `@name(v)`, labels as values of `L: Label<T>`, cannot escape | stable | P23, P (label escape refused); `docs/soundness.md` F4 | §11 |
-| A label is reached by unwinding to its scope's identity at run time | unstable | DEC "Other standing decisions" ("a known gap"); `rt3.rs` `glo3_scope`, `glo3_unwind_to` | **Δ21** §11: label helpers must be fused into the destination's frame, no dynamic search |
+| A label is reached by unwinding to its scope's identity at run time | unstable | DEC "Other standing decisions" ("a known gap"); `compiler/runtime/rt.glorious` `glo3_scope`, `glo3_unwind_to` | **Δ21** §11: label helpers must be fused into the destination's frame, no dynamic search |
 | `tail f(..)` checked: refused with work after, or with a reference to a local | stable | P24; 26 cases | §12 |
-| Native `tail`: a jump for a self call, otherwise LLVM `tail call fastcc` (not `musttail`) | unstable | `Native.lean` 1394, 2620 (`selfCall`) | **Δ22** §12.1, §17.4: must not depend on optional LLVM optimization |
+| Native `tail`: a jump for a self call, otherwise LLVM `tail call fastcc` (not `musttail`) | unstable | `compiler/stage2/native/` | **Δ22** §12.1, §17.4: must not depend on optional LLVM optimization |
 | `loop`/`break`/`continue` by an unbranded `LoopControl<B>` | unstable | `library/prelude/world.glorious` 13-24 | **Δ23** spec §22.1: unbranded `LoopControl<B>` can misroute between nested loops; generative loop identity required |
 
 ## 8. Ownership, borrowing, use counts
@@ -166,7 +161,7 @@ difference is at the end ("Differences from the specification").
 | feature | status | rests on | spec |
 |---|---|---|---|
 | `Use<[0, *]>`, `Use<[0, 1]>`, `Use<[1, 1]>`, as bounds and as `impl` | stable | `docs/soundness.md` F7; 155 cases with `Use<[1, 1]>` | §7.1 |
-| A type that holds itself is at most affine and boxed | stable | DEC "A type that holds itself is used once"; `Lower/Layout.lean` 92-99 | §7.3, §17.2 |
+| A type that holds itself is at most affine and boxed | stable | DEC "A type that holds itself is used once"; `compiler/stage2/lower/` | §7.3, §17.2 |
 | Moves, copies, partial moves, drop flags, conditional initialization | stable | `docs/soundness.md` F8; DEC "Drop flags in place of reading a body again" | §7.4, §7.5 |
 | `Drop`: once, locals newest first, fields last declared first | stable | P31; DEC "Reading a part of a value with `drop`..." | §7.6 |
 | `Drop` on a type that has to be used refused | stable | P41 | §7.6 |
@@ -174,19 +169,19 @@ difference is at the end ("Differences from the specification").
 | Borrows: exclusive `&mut`, shared `&`, NLL-like, field borrows, lifetimes written and elided | stable | `docs/soundness.md` F5, F6; DEC "Lifetimes, finished", "Field borrows, finished" | §9.1, §9.2 |
 | Variance rules, drop check | not checked here | — | §9.2 |
 | Scoped brands for labels and mutable variables | stable | `docs/soundness.md` F4, F5 | §11, §9 |
-| Control combinators: callables of one environment (`E: Environment<'e>`, `RunsIn<E \| &E \| &mut E, ..>`, `After = E2`, `E: Use<[1, 1]>`), the unrun callable given back (`if`'s `Result<B, F>`, `F: Use<[1, 1]>`) and taken over by a parameterless `RunsIn<E, (X,)>` block; no control contracts, no `Available` | stable (spec-freeze §5 Q14); three departures: a written `Use` of a `RunsIn` callable unchecked against the callee's body, exclusion also taken from a selector's body, a callable holding an exact-linear value returnable as a written `fn(..)` type | `Glorious/Check/Group.lean` `checkGroupFn`, `Uses.lean` `runLowerChecks`, `Bounds.lean` `settleScheme`, `Expr.lean` `inferCallFn`/`checkArg`, `Program.lean` `finish`; `core.glorious` (`if`, `else`, `or`); KF `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` | **Δ25** §8.3–§8.5, resolved by Q14 |
+| Control combinators: callables of one environment (`E: Environment<'e>`, `RunsIn<E \| &E \| &mut E, ..>`, `After = E2`, `E: Use<[1, 1]>`), the unrun callable given back (`if`'s `Result<B, F>`, `F: Use<[1, 1]>`) and taken over by a parameterless `RunsIn<E, (X,)>` block; no control contracts, no `Available` | stable (spec-freeze §5 Q14); three departures: a written `Use` of a `RunsIn` callable unchecked against the callee's body, exclusion also taken from a selector's body, a callable holding an exact-linear value returnable as a written `fn(..)` type | `compiler/front/types/`, `compiler/front/uses/`; `core.glorious` (`if`, `else`, `or`); KF `chained-callee-drops-unrun`, `alternatives-need-one-environment`, `l18-unrun-returned-as-fn` | **Δ25** §8.3–§8.5, resolved by Q14 |
 
 ## 9. Modules and visibility
 
 | feature | status | rests on | spec |
 |---|---|---|---|
-| `mod child;` is `D/child/child.glorious`; inline `mod m { }` | stable | `Main.lean` 200-213 | §2.1 |
-| `use` paths with `crate`, `self`, `super`, groups, aliases, globs, `pub use` | stable | P44; `Parser.lean` 1264-1266 | §2.3 |
+| `mod child;` is `D/child/child.glorious`; inline `mod m { }` | stable | `compiler/front/names/` | §2.1 |
+| `use` paths with `crate`, `self`, `super`, groups, aliases, globs, `pub use` | stable | P44; `compiler/front/syntax/` | §2.3 |
 | Two explicit imports of one name: an error | stable | P44 | §2.3, L08 |
 | Items and fields private by default; `pub` | stable | P3 | §2.2 |
 | `pub(crate)`, `pub(super)` | unstable | P1, P2 (accepted; restriction not checked here) | §2.2 |
 | Modules may not use each other in a cycle, re-exports included | stable (decided) | P44; DEC "A module is a unit, and modules have no cycle" | **Δ26** §2.3: benign re-export cycles are legal |
-| Packages, dependencies, normalized package names | not implemented | no such notion in `Glorious/` | §2.1 |
+| Packages, dependencies, normalized package names | unstable (`glorious-build`) | `packages/tools/build/` (external to compiler core) | §2.1 |
 | Standard library optional (`#![no_std]`) | unstable | see §2 | §2.5 |
 
 ## 10. Unsafe
@@ -195,9 +190,9 @@ Details, and what each operation may do, are in `docs/unsafe.md`.
 
 | feature | status | rests on | spec |
 |---|---|---|---|
-| `unsafe { .. }`, `unsafe fn` | stable | `Glorious/Check/Expr.lean` 2745-2757; `Check/Borrows.lean` 639-665 | §15.1 |
-| The body of an `unsafe fn` may use unsafe operations without `unsafe { }` | unstable | P46; `Borrows.lean` 639 (`unsafeFns.contains s.owner.id`) | **Δ27** §15.1: an unsafe function's body still needs explicit unsafe scopes |
-| A closure written in `unsafe { }` is not unsafe inside | stable | P8; `Check/Expr.lean` 3068-3069 | §15.1, L39 |
+| `unsafe { .. }`, `unsafe fn` | stable | `compiler/front/types/`, `compiler/front/uses/` | §15.1 |
+| The body of an `unsafe fn` may use unsafe operations without `unsafe { }` | unstable | P46; `compiler/front/uses/` | **Δ27** §15.1: an unsafe function's body still needs explicit unsafe scopes |
+| A closure written in `unsafe { }` is not unsafe inside | stable | P8; `compiler/front/types/` | §15.1, L39 |
 | `unsafe Fn<..>` bounds | not implemented | P7; DEC "What is unsafe" ("There is no `unsafe Fn` bound") | §8.1 |
 | `transmute`, `read_out`, `overwrite`, `ptr_read`, `ptr_write`, `mem_*`, `heap_*`, foreign calls | unstable | `docs/unsafe.md` | §15.2-§15.4 |
 
@@ -207,23 +202,23 @@ Details, and what each operation may do, are in `docs/unsafe.md`.
 |---|---|---|---|
 | `extern "C" { fn ..; }` and `unsafe extern "C" { }`; calls unsafe | stable | P47; `tests/foreign.cases` | §16.1 |
 | C scalar names `c_int`, `c_long`, `c_double`, ... (x86-64 Linux) | stable | P47; `library/std/c.glorious` | §16.2 |
-| Arguments: whole numbers, `f32`, `f64`, addresses; VM: ≤ 6 integer and ≤ 8 float arguments | unstable | `vm/src/lib.rs` 1212-1297; `Native.lean` 1771- | §16.2 |
+| Arguments: whole numbers, `f32`, `f64`, addresses; VM: ≤ 6 integer and ≤ 8 float arguments | unstable | `compiler/vm/src/lib.rs`; `compiler/stage2/native/` | §16.2 |
 | `#[repr(C)]` structs by value and by pointer (x86-64 System V) | unstable | DEC "C interop: `#[repr(C)]` by value"; `tests/foreign.cases` | §16.2: C function pointer types are `usize` |
-| `c_callback(f, n)`: C may call a callable that performs nothing, ≤ 5 integer arguments, never freed | unstable | `rt3.rs` 777-862; `lib.rs` 1299-1373; DEC "What C is given" | §16.3: needs a registration owner |
-| Exporting functions (`pub extern "C" fn`, `#[export_name]`), `glorious native --lib`, `glorious headers` | unstable | DEC "C interop: `#[repr(C)]` by value"; `tests/c/run.sh` | §16.1 |
-| Unwinding into C: the program stops (exit 2) | stable | `rt3.rs` 810-819; DEC "Handlers natively: fibers, threads and C" | §16.4 |
-| Symbol resolution: VM `dlsym` in the process, then `libm.so.6`; native: linked with `-lpthread -ldl -lm` | unstable | `lib.rs` 1254-1267; `Main.lean` 889-894 | §16.1: an explicitly configured import table |
+| `c_callback(f, n)`: C may call a callable that performs nothing, ≤ 5 integer arguments, never freed | unstable | `compiler/runtime/rt.glorious`; `compiler/vm/src/lib.rs`; DEC "What C is given" | §16.3: needs a registration owner |
+| Exporting functions (`pub extern "C" fn`, `#[export_name]`), `glorious2 native --lib` | unstable | DEC "C interop: `#[repr(C)]` by value"; `tests/c/run.sh` | §16.1 |
+| Unwinding into C: the program stops (exit 2) | stable | `compiler/runtime/rt.glorious`; DEC "Handlers natively: fibers, threads and C" | §16.4 |
+| Symbol resolution: VM `dlsym` in the process, then `libm.so.6`; native: linked with `-lpthread -ldl -lm` | unstable | `compiler/vm/src/lib.rs`; `compiler/native/` | §16.1: an explicitly configured import table |
 
 ## 12. Engines, ABI, artifacts
 
 | feature | status | rests on | spec |
 |---|---|---|---|
-| Core machine and Lean bytecode machine (proved compilation Core → bytecode) | stable | DEC "Other standing decisions" | §19 |
-| Rust VM runs `glorious run` | stable | `Main.lean` 738-752 | §17 |
-| Native code from typed Core (`glorious native`) | unstable | `Glorious/Native.lean`; `docs/abi-3.md` ("decided, being built") | §17 |
-| Programs with `unsafe`/`extern` run only on the Rust VM and natively | stable | DEC "What is unsafe" | §15.4 |
-| ABI descriptor (generation, target, layout hash) checked at load | not implemented | `rt3.rs` `glo3_start` takes names and boxes only | §17.1, §17.5 |
-| One layout for every engine | unstable | `Lay.lean`; U1, U2, U7 (engines differ under `unsafe`) | §17.1 |
+| Offline Lean 4 Core IR soundness proofs (`compiler/proofs/Glorious/Formal/`) + in-compiler `core_check.glorious` | stable | `compiler/proofs/` (631 theorems, 0 `sorry`); `compiler/stage2/formal/core_check.glorious` | §19 |
+| Rust VM (`glorious-vm`) | stable | `compiler/vm/src/lib.rs` | §17 |
+| Self-hosted native backends (`glorious2 native`, `GLORIOUS_BACKEND=x86`, `c`, `wasm`, `ptx`, `spirv`, `wgsl`) | unstable | `compiler/stage2/`; `docs/abi-3.md` | §17 |
+| Programs with `unsafe`/`extern` run on the Rust VM and natively | stable | DEC "What is unsafe" | §15.4 |
+| ABI descriptor (generation, target, layout hash) checked at load | not implemented | `compiler/runtime/rt.glorious` `glo3_start` takes names and boxes only | §17.1, §17.5 |
+| One layout for every engine | unstable | `compiler/stage2/lower/`; U1, U2, U7 (engines differ under `unsafe`) | §17.1 |
 | `docs/bytecode.md` | stale | it describes Generation 1; DEC "Bytecode format 9: layouts in a table" | §17.5 |
 
 ## 13. Standard library modules
@@ -269,7 +264,7 @@ spec. The others are for a decision before freezing.
 3. **`coerce f`** declares a coercion; spec §14 admits only structural
    coercions.
 4. **`else if`** is parsed as sugar, recognised by the spelling `else`
-   (`Parser/Expr.lean` 195-201); spec §5.4, D37 and DEC "No syntax for library
+   (`compiler/front/syntax/`); spec §5.4, D37 and DEC "No syntax for library
    names" say it is refused.
 5. **A `const` initializer may write output**, which is lost (P49); spec §13.1:
    const normalization cannot perform I/O.
@@ -291,7 +286,7 @@ spec. The others are for a decision before freezing.
 15. **`is`** binds names without `Bindings`/`BindingContext`/`BranchResult`
     (spec §9.3, §9.4).
 16. **The compiler looks up prelude functions by name** (`if`, `else`,
-    `index`, `deref`, `eq`, ...: `Ast.lean` 320-336); spec §1.1, §19 forbid
+    `index`, `deref`, `eq`, ...: `compiler/front/names/`); spec §1.1, §19 forbid
     semantics chosen by a spelling.
 17. **Overlapping implementations are allowed and the narrower chosen**
     (spec §13.2: no specialization).
@@ -312,7 +307,7 @@ spec. The others are for a decision before freezing.
     and its `drop` then does not run (spec §6.3, §7.6, L23).
 25. **No control contracts or `Available`** (spec §8.4, §8.5). Decided:
     spec-freeze §5 Q14 replaces §8.4–§8.5 by `Environment`/`RunsIn` bounds
-    and the unrun callable given back, as stage 1 has them.
+    and the unrun callable given back.
 26. **Module cycles are refused**, re-exports included (spec §2.3 allows
     benign re-export cycles). Decided.
 27. **An `unsafe fn` body is an unsafe scope throughout** (spec §15.1).
@@ -329,20 +324,17 @@ spec. The others are for a decision before freezing.
 
 Stale documents found on the way: `docs/bytecode.md` (Generation 1);
 `docs/abi-3.md` (names `Int`, `glo_*` entry points where the runtime has
-`glo3_*`, fibers that grow by copying where they are a fixed 256 MiB reserve:
-`rt3.rs` 467-469); `Main.lean` 16 ("`run` runs on the bytecode machine",
-where it runs on the Rust VM when built, `Main.lean` 738-752); DEC "Threads of
-the system's" (says the VM counts values with `Arc`; `vm/src/lib.rs` 26-29
-uses `Rc`); `docs/soundness.md` ("Deadlock is a stop", T8).
+`glo3_*`); DEC "Threads of the system's" (says the VM counts values with `Arc`;
+`compiler/vm/src/lib.rs` uses `Rc`); `docs/soundness.md` ("Deadlock is a stop",
+T8).
 
 ## Open questions
 
 - Whether an expected `f32` should select an unsuffixed float literal's width.
 - Whether `pub(crate)`/`pub(super)` restrict anything when everything is one
   package.
-- Whether the layout of an enum with more than 256 constructors is handled:
-  the tag is one byte (`Lay.lean` 27-29, `Lay.write` writes `idxOf tag` in one
-  byte); not tried.
+- Whether the layout of an enum with more than 256 constructors is handled
+  (tags default to one byte in `compiler/stage2/lower/`).
 - Variance, drop check, GAT use, solver limits: not examined here.
 
 ## Appendix: probes
