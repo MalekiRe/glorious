@@ -7,7 +7,7 @@
   <meta name="description" content="A systems, GPU, and WebAssembly language where if, while, and return are ordinary functions under linear ownership and algebraic effects.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Mono:wght@400;500;700&family=Fira+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./css/site.css">
 </head>
 <body>
@@ -48,37 +48,37 @@
         <h1 class="hero-title">Glorious</h1>
 
         <p class="hero-lead">
-          A systems, GPU, and WebAssembly language with true linear ownership,
-          user-defined library control flow (<code>if</code>, <code>while</code>, <code>return</code>),
-          and zero-color algebraic effects.
+          A refreshingly fearless systems language that compiles straight to
+          <strong>CPU</strong>, <strong>GPU</strong>, and the <strong>Web</strong> —
+          with zero leaks, zero async coloring, and zero macros.
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="./examples/index.html">Explore Examples</a>
-          <a class="btn" href="./playground/index.html">Open Playground</a>
+          <a class="btn btn-primary btn-lg" href="./examples/index.html">Explore Live Examples</a>
+          <a class="btn btn-lg" href="./playground/index.html">Open Playground</a>
         </div>
       </div>
     </section>
 
-    <!-- Compact 4-Feature Overview Grid -->
+    <!-- 4 Big, Punchy Bevy-Style Highlights -->
     <section class="features-section" aria-label="Key features">
       <div class="container">
         <div class="features-grid">
           <div class="feature-card">
-            <h3>Linear Ownership &amp; Library Control Flow</h3>
-            <p>True <code>Use&lt;[1, 1]&gt;</code> linearity with mutually exclusive capture sharing lets ordinary functions define <code>if</code>, <code>while</code>, and <code>return</code> without leaks or macros.</p>
+            <h3>Impossible to Leak</h3>
+            <p>Open a file, start a database transaction, or allocate GPU memory — Glorious guarantees cleanup on every branch, even across early returns.</p>
           </div>
           <div class="feature-card">
-            <h3>Zero-Color Algebraic Effects</h3>
-            <p>Write effect-polymorphic code once with <code>/ E</code>. Swap handlers at the edge for unit tests, Linux async, GPU hostcalls, or browser WASM.</p>
+            <h3>One Language. Everywhere.</h3>
+            <p>Write normal code once. Ship fast native binaries, NVIDIA/Vulkan/WebGPU shaders, Android apps, or WebAssembly — no C++ or CUDA glue.</p>
           </div>
           <div class="feature-card">
-            <h3>Direct CPU, GPU &amp; WASM</h3>
-            <p>One ~38k LOC self-hosted compiler emits LLVM 22 native, x86-64, WebAssembly, NVIDIA PTX, Vulkan SPIR-V, and WebGPU WGSL directly from SSA.</p>
+            <h3>No Async Splits. No Macros.</h3>
+            <p><code>if</code>, <code>while</code>, <code>retry</code>, and concurrency are all plain functions. Swap real I/O for instant tests or the browser in one line.</p>
           </div>
           <div class="feature-card">
-            <h3>Verified Core &amp; Comptime</h3>
-            <p>Pure effect-checked <code>comptime</code>, variadic <code>Spread</code> tuples, built-in reflection, and 629 machine-checked Lean 4 soundness theorems.</p>
+            <h3>Blazing Fast &amp; Verified</h3>
+            <p>A self-hosted compiler faster than <code>rustc -O</code> on systems benchmarks, backed by 629 Lean 4 proofs — and running live inside this webpage.</p>
           </div>
         </div>
       </div>
@@ -88,9 +88,9 @@
     <section class="section" id="micro-tour">
       <div class="container">
         <div class="section-header">
-          <h2 class="section-title">Interactive Language Tour</h2>
+          <h2 class="section-title">See It Live — Edit Anything</h2>
           <p class="section-sub">
-            Every example below is live and editable right on the page. Run it in WebAssembly via <code>gloriousc.wasm</code>, break linear or effect guarantees to inspect Ariadne diagnostics, or view generated WGSL, PTX, SSA, and Core IR.
+            Every card below is a real Glorious program running in your browser. Tweak the code, hit <strong>Run</strong>, or click <strong>Break it</strong> to watch the compiler catch bugs before they happen.
           </p>
         </div>
 
@@ -205,12 +205,12 @@
                 <td class="col-glorious cell-yes">629 theorems</td>
               </tr>
               <tr>
-                <td>Self-hosted multi-backend compiler under 40k LOC</td>
+                <td>Compact self-hosted multi-backend compiler</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
                 <td class="cell-no">—</td>
-                <td class="col-glorious cell-yes">~38k LOC</td>
+                <td class="col-glorious cell-yes">~43.5k LOC</td>
               </tr>
             </tbody>
           </table>

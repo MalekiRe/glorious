@@ -54,14 +54,14 @@
   --tok-lifetime: #e06c75;
 
   /* Fonts */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: 'Fira Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Layout */
-  --nav-h: 56px;
+  --nav-h: 64px;
   --max-w: 1520px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
 }
 
 /* Reset & Base */
@@ -520,7 +520,7 @@ code, pre, kbd, samp {
 .micro-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+  gap: 28px;
   align-items: start;
 }
 @media (min-width: 2050px) {
@@ -618,7 +618,7 @@ code, pre, kbd, samp {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 460 / 190;
+  aspect-ratio: 16 / 8;
   background: #161619;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -1049,3 +1049,103 @@ code, pre, kbd, samp {
 }
 .footer-links a { color: var(--text-2); }
 .footer-links a:hover { color: var(--text-0); }
+
+
+/* ==========================================================================
+   Bevy-Authentic Typography Scale & Spacious Responsive Readability
+   ========================================================================== */
+.brand { font-size: 1.28rem !important; font-weight: 700 !important; }
+.nav-link { font-size: 1.02rem !important; font-weight: 500 !important; padding: 8px 14px !important; }
+
+.hero { padding: clamp(56px, 8vh, 96px) 0 clamp(44px, 6vh, 72px) !important; }
+.hero-title {
+  font-size: clamp(3.1rem, 6vw, 4.6rem) !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.03em !important;
+  margin-bottom: 16px !important;
+}
+.hero-lead {
+  font-size: clamp(1.25rem, 2.2vw, 1.55rem) !important;
+  line-height: 1.5 !important;
+  max-width: 780px !important;
+  color: var(--text-1) !important;
+  font-weight: 400 !important;
+}
+.hero-lead strong { color: var(--text-0); font-weight: 600; }
+.btn-lg {
+  font-size: 1.12rem !important;
+  padding: 13px 26px !important;
+  border-radius: 10px !important;
+  font-weight: 600 !important;
+}
+
+.features-section { padding: 12px 0 56px !important; }
+.features-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 24px !important;
+}
+@media (min-width: 1280px) {
+  .features-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 760px) {
+  .features-grid { grid-template-columns: 1fr !important; }
+}
+.feature-card {
+  padding: 26px 28px !important;
+  border-radius: 10px !important;
+  background: #2b2c2f !important;
+  border: 1px solid #38383f !important;
+}
+.feature-card h3 {
+  font-size: 1.38rem !important;
+  font-weight: 700 !important;
+  margin: 0 0 10px !important;
+  color: var(--text-0) !important;
+  letter-spacing: -0.015em !important;
+}
+.feature-card p {
+  font-size: 1.05rem !important;
+  line-height: 1.6 !important;
+  color: var(--text-1) !important;
+  margin: 0 !important;
+}
+
+.section-title {
+  font-size: clamp(1.85rem, 3vw, 2.35rem) !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em !important;
+}
+.section-sub {
+  font-size: 1.12rem !important;
+  line-height: 1.6 !important;
+  max-width: 780px !important;
+  color: var(--text-1) !important;
+}
+
+.micro-section-title { font-size: 1.55rem !important; font-weight: 700 !important; }
+.micro-section-blurb { font-size: 1.05rem !important; color: var(--text-1) !important; }
+
+.micro-card {
+  border-radius: 10px !important;
+  background: #2b2c2f !important;
+  border: 1px solid #3c3d44 !important;
+}
+.micro-card-header { padding: 16px 20px !important; background: #2b2c2f !important; }
+.micro-card-title { font-size: 1.15rem !important; font-weight: 700 !important; }
+.micro-card-subtitle { font-size: 0.96rem !important; color: var(--text-1) !important; margin-top: 2px !important; }
+.micro-card-actions .btn { font-size: 0.88rem !important; padding: 6px 13px !important; border-radius: 7px !important; }
+
+.micro-visual-wrap { padding: 14px 16px !important; }
+.micro-canvas { border-radius: 8px !important; }
+
+.gl-editor, .gl-editor-textarea, .gl-editor-pre, .gl-editor-gutter {
+  font-size: 14px !important;
+  line-height: 1.62 !important;
+}
+.micro-output-pre, .ariadne-pre {
+  font-size: 13.5px !important;
+  line-height: 1.55 !important;
+}
+.matrix-table { font-size: 1rem !important; }
+.matrix-table th, .matrix-table td { padding: 14px 18px !important; }
