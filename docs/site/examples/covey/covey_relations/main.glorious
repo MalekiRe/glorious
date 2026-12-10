@@ -1,0 +1,879 @@
+// Covey ECS Flagship 3: Typed `OneToMany` Relation Graph & Orbital Fleet Battle (Pure Glorious -> WASM)
+//
+// Models Covey's typed entity relation hierarchy in compiled WASM:
+//   - `CommandedBy` (OneToMany + Cascading): Flagship -> Fleet
+//   - `DockedAt`    (OneToMany + Cascading): Fighter  -> Flagship
+//   - `Targeting`   (OneToMany + Unlinks):   Fighter  -> Target
+//
+// Clicking any Fleet, Flagship, Fighter, or Target highlights its live typed relation edges.
+// Clicking "Destroy Selected" triggers cascading typed relation cleanup + automatic unlinking
+// (zero dangling entity IDs), with explosion sparks and an audit event emitted from WASM!
+
+use std::vec::{Vec};
+use std::ptr::{from_addr, from_addr_mut, as_mut};
+use std::wasm::{f32_abs, f32_sqrt};
+
+const PI: f32 = 3.14159265f32;
+const TAU: f32 = 6.28318530f32;
+
+const MAX_NODES: usize = 96;
+const MAX_SPARKS: usize = 256;
+
+const KIND_DEAD: u8 = 0u8;
+const KIND_FLEET: u8 = 1u8;
+const KIND_FLAGSHIP: u8 = 2u8;
+const KIND_FIGHTER: u8 = 3u8;
+const KIND_TARGET: u8 = 4u8;
+
+const NONE_ID: i32 = -1i32;
+
+fn wrap_pi(mut x: f32) -> f32 {
+    let k = ((x + PI) / TAU) as i32;
+    x = x - (k as f32) * TAU;
+    if(x > PI) { x = x - TAU };
+    if(x < 0.0f32 - PI) { x = x + TAU };
+    x
+}
+
+fn fast_sin(x: f32) -> f32 {
+    let a = wrap_pi(x);
+    let b = 4.0f32 / PI;
+    let c = (0.0f32 - 4.0f32) / (PI * PI);
+    let y = b * a + c * a * f32_abs(a);
+    0.225f32 * (y * f32_abs(y) - y) + y
+}
+
+fn fast_cos(x: f32) -> f32 {
+    fast_sin(x + 1.57079632f32)
+}
+
+fn next_rng(seed: &mut u32) -> u32 {
+    let mut x = int_and(*seed as i64, 2147483647i64);
+    if(x == 0i64) { x = 9001237i64 };
+    x = int_and(int_xor(x, int_shl(x, 13i64)), 2147483647i64);
+    x = int_and(int_xor(x, int_shr(x, 17i64)), 2147483647i64);
+    x = int_and(int_xor(x, int_shl(x, 5i64)), 2147483647i64);
+    *seed = x as u32;
+    x as u32
+}
+
+fn rng_unit(seed: &mut u32) -> f32 {
+    (int_and(next_rng(seed) as i64, 65535i64) as f32) / 65535.0f32
+}
+
+fn rgba(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    r + g * 256u32 + b * 65536u32 + a * 16777216u32
+}
+
+fn blend_px(fb: &mut Vec<u32>, idx: usize, sr: u32, sg: u32, sb: u32, alpha: u32) {
+    let dst = fb[idx];
+    let dr = int_and(dst as i64, 255i64) as u32;
+    let dg = int_and(int_shr(dst as i64, 8i64), 255i64) as u32;
+    let db = int_and(int_shr(dst as i64, 16i64), 255i64) as u32;
+    let inv = 255u32 - alpha;
+    let nr = (sr * alpha + dr * inv) / 255u32;
+    let ng = (sg * alpha + dg * inv) / 255u32;
+    let nb = (sb * alpha + db * inv) / 255u32;
+    fb[idx] = rgba(nr, ng, nb, 255u32);
+}
+
+fn add_px(fb: &mut Vec<u32>, idx: usize, ar: u32, ag: u32, ab: u32) {
+    let dst = fb[idx];
+    let mut nr = (int_and(dst as i64, 255i64) as u32) + ar;
+    let mut ng = (int_and(int_shr(dst as i64, 8i64), 255i64) as u32) + ag;
+    let mut nb = (int_and(int_shr(dst as i64, 16i64), 255i64) as u32) + ab;
+    if(nr > 255u32) { nr = 255u32 };
+    if(ng > 255u32) { ng = 255u32 };
+    if(nb > 255u32) { nb = 255u32 };
+    fb[idx] = rgba(nr, ng, nb, 255u32);
+}
+
+// ---------------------------------------------------------------- Covey Typed OneToMany Relation Storage
+
+struct OneToMany {
+    // target_of[source_entity] = target_entity (or NONE_ID)
+    target_of: Vec<i32>,
+    edge_count: i32
+}
+
+impl OneToMany {
+    fn new(cap: usize) -> OneToMany {
+        OneToMany { target_of: Vec::filled(cap, NONE_ID), edge_count: 0i32 }
+    }
+
+    fn link(rel: &mut OneToMany, src: usize, dst: i32) {
+        let prev = rel.target_of[src];
+        if(prev == NONE_ID and { dst != NONE_ID }) {
+            rel.edge_count = rel.edge_count + 1i32
+        } else if(prev != NONE_ID and { dst == NONE_ID }) {
+            rel.edge_count = rel.edge_count - 1i32
+        } else { () };
+        rel.target_of[src] = dst;
+    }
+
+    fn unlink_source(rel: &mut OneToMany, src: usize) -> i32 {
+        if(rel.target_of[src] != NONE_ID) {
+            rel.target_of[src] = NONE_ID;
+            rel.edge_count = rel.edge_count - 1i32;
+            1i32
+        } else {
+            0i32
+        }
+    }
+
+    fn count_sources(rel: &OneToMany, dst: i32, limit: usize) -> i32 {
+        let mut c = 0i32;
+        let mut i = 0usize;
+        while({ i < limit }) {
+            if(rel.target_of[i] == dst) { c = c + 1i32 };
+            i = i + 1
+        };
+        c
+    }
+}
+
+struct RelationWorld {
+    w: usize,
+    h: usize,
+    fb: Vec<u32>,
+
+    // Entity columns
+    kind: Vec<u8>,
+    faction: Vec<u8>, // 0 = Cyan Vanguard, 1 = Violet Armada, 2 = Neutral/Hostile Target
+    px: Vec<f32>,
+    py: Vec<f32>,
+    orbit_ang: Vec<f32>,
+    orbit_rad: Vec<f32>,
+    orbit_spd: Vec<f32>,
+    node_count: usize,
+
+    // Typed Covey `OneToMany` Relation Columns
+    commanded_by: OneToMany, // Flagship -> Fleet (Cascading)
+    docked_at: OneToMany,    // Fighter  -> Flagship (Cascading)
+    targeting: OneToMany,    // Fighter  -> Target (Auto-Unlinks)
+
+    // Visual explosion sparks
+    sp_x: Vec<f32>,
+    sp_y: Vec<f32>,
+    sp_vx: Vec<f32>,
+    sp_vy: Vec<f32>,
+    sp_life: Vec<f32>,
+    sp_col: Vec<u32>,
+    sp_cursor: usize,
+
+    selected: i32,
+    time: f32,
+    rng: u32,
+    total_cascades: i32,
+    total_unlinks: i32,
+    last_event: String
+}
+
+fn spawn_sparks(world: &mut RelationWorld, x: f32, y: f32, count: i32, col: u32) {
+    let mut i = 0i32;
+    while({ i < count }) {
+        let s = world.sp_cursor % MAX_SPARKS;
+        world.sp_cursor = world.sp_cursor + 1;
+        let ang = rng_unit(&mut world.rng) * TAU;
+        let spd = 25.0f32 + rng_unit(&mut world.rng) * 115.0f32;
+        world.sp_x[s] = x;
+        world.sp_y[s] = y;
+        world.sp_vx[s] = fast_cos(ang) * spd;
+        world.sp_vy[s] = fast_sin(ang) * spd;
+        world.sp_life[s] = 0.45f32 + rng_unit(&mut world.rng) * 0.55f32;
+        world.sp_col[s] = if(i % 3i32 == 0i32) { rgba(255u32, 240u32, 160u32, 255u32) } else { col };
+        i = i + 1i32
+    }
+}
+
+fn alloc_node(world: &mut RelationWorld, kind: u8, faction: u8, x: f32, y: f32, ang: f32, rad: f32, spd: f32) -> i32 {
+    let mut slot = MAX_NODES;
+    let mut i = 0usize;
+    while({ i < MAX_NODES and { slot == MAX_NODES } }) {
+        if(world.kind[i] == KIND_DEAD) { slot = i };
+        i = i + 1
+    };
+    if(slot >= MAX_NODES) {
+        NONE_ID
+    } else {
+        world.kind[slot] = kind;
+        world.faction[slot] = faction;
+        world.px[slot] = x;
+        world.py[slot] = y;
+        world.orbit_ang[slot] = ang;
+        world.orbit_rad[slot] = rad;
+        world.orbit_spd[slot] = spd;
+        if(slot + 1 > world.node_count) { world.node_count = slot + 1 };
+        slot as i32
+    }
+}
+
+fn find_live_target(world: &mut RelationWorld) -> i32 {
+    let mut live: Vec<i32> = Vec::with_capacity(16);
+    let mut i = 0usize;
+    while({ i < world.node_count }) {
+        if(world.kind[i] == KIND_TARGET) { Vec::push(&mut live, i as i32) };
+        i = i + 1
+    };
+    if(live.len() == 0) {
+        NONE_ID
+    } else {
+        let pick = (next_rng(&mut world.rng) as usize) % live.len();
+        live[pick]
+    }
+}
+
+fn populate_battle(world: &mut RelationWorld) {
+    let mut i = 0usize;
+    while({ i < MAX_NODES }) {
+        world.kind[i] = KIND_DEAD;
+        world.commanded_by.target_of[i] = NONE_ID;
+        world.docked_at.target_of[i] = NONE_ID;
+        world.targeting.target_of[i] = NONE_ID;
+        i = i + 1
+    };
+    world.commanded_by.edge_count = 0i32;
+    world.docked_at.edge_count = 0i32;
+    world.targeting.edge_count = 0i32;
+    world.node_count = 0;
+    world.selected = NONE_ID;
+
+    let wf = world.w as f32;
+    let hf = world.h as f32;
+    let cx = wf * 0.5f32;
+    let cy = hf * 0.5f32;
+
+    // 1. Spawn 7 Orbital Targets in the contested central ring
+    let mut targets: Vec<i32> = Vec::new();
+    let mut t = 0i32;
+    while({ t < 7i32 }) {
+        let ang = ((t as f32) / 7.0f32) * TAU;
+        let rad = if(t % 2i32 == 0i32) { 46.0f32 } else { 80.0f32 };
+        let tid = alloc_node(world, KIND_TARGET, 2u8, cx + fast_cos(ang) * rad, cy + fast_sin(ang) * rad, ang, rad, if(t % 2i32 == 0i32) { 0.42f32 } else { -0.31f32 });
+        Vec::push(&mut targets, tid);
+        t = t + 1i32
+    };
+
+    // 2. Spawn 2 Fleets (Cyan Vanguard & Violet Armada)
+    let f0 = alloc_node(world, KIND_FLEET, 0u8, wf * 0.22f32, cy, 0.0f32, 18.0f32, 0.35f32);
+    let f1 = alloc_node(world, KIND_FLEET, 1u8, wf * 0.78f32, cy, PI, 18.0f32, -0.35f32);
+
+    // 3. Spawn 3 Flagships per Fleet (`CommandedBy` -> Fleet) and 5 Fighters per Flagship (`DockedAt` -> Flagship, `Targeting` -> Target)
+    let mut fl_idx = 0i32;
+    while({ fl_idx < 2i32 }) {
+        let fleet_id = if(fl_idx == 0i32) { f0 } else { f1 };
+        let fac = fl_idx as u8;
+        let fx = world.px[fleet_id as usize];
+        let fy = world.py[fleet_id as usize];
+
+        let mut s = 0i32;
+        while({ s < 3i32 }) {
+            let sang = ((s as f32) / 3.0f32) * TAU + (fl_idx as f32) * 0.7f32;
+            let srad = 68.0f32 + ((s % 2i32) as f32) * 20.0f32;
+            let sx = fx + fast_cos(sang) * srad;
+            let sy = fy + fast_sin(sang) * srad;
+            let sid = alloc_node(world, KIND_FLAGSHIP, fac, sx, sy, sang, srad, if(fl_idx == 0i32) { 0.55f32 } else { -0.55f32 });
+            OneToMany::link(&mut world.commanded_by, sid as usize, fleet_id);
+
+            // Pre-select the first Flagship so users immediately see live highlighted typed relation edges!
+            if(fl_idx == 0i32 and { s == 0i32 }) { world.selected = sid };
+
+            let mut fi = 0i32;
+            while({ fi < 5i32 }) {
+                let fang = ((fi as f32) / 5.0f32) * TAU;
+                let frad = 25.0f32 + ((fi % 2i32) as f32) * 8.0f32;
+                let fid = alloc_node(world, KIND_FIGHTER, fac, sx + fast_cos(fang) * frad, sy + fast_sin(fang) * frad, fang, frad, 1.85f32 + (fi as f32) * 0.14f32);
+                OneToMany::link(&mut world.docked_at, fid as usize, sid);
+                let tid = targets[((fl_idx * 15i32 + s * 5i32 + fi) as usize) % targets.len()];
+                OneToMany::link(&mut world.targeting, fid as usize, tid);
+                fi = fi + 1i32
+            };
+            s = s + 1i32
+        };
+        fl_idx = fl_idx + 1i32
+    };
+
+    world.last_event = String::from("Fleet ready: click any Flagship/Target to inspect OneToMany edges, then Destroy Selected!");
+}
+
+// Covey Cascading + Automatic Unlink Despawn!
+fn despawn_cascading(world: &mut RelationWorld, entity_id: i32) -> (i32, i32) {
+    if(entity_id < 0i32 or { (entity_id as usize) >= MAX_NODES }) {
+        (0i32, 0i32)
+    } else {
+        let u = entity_id as usize;
+        let k = world.kind[u];
+        if(k == KIND_DEAD) {
+            (0i32, 0i32)
+        } else {
+            let ex = world.px[u];
+            let ey = world.py[u];
+            let spark_col = if(k == KIND_TARGET) { rgba(251u32, 191u32, 36u32, 255u32) }
+                else if(world.faction[u] == 0u8) { rgba(56u32, 232u32, 255u32, 255u32) }
+                else { rgba(192u32, 132u32, 252u32, 255u32) };
+            spawn_sparks(world, ex, ey, if(k == KIND_FIGHTER) { 10i32 } else { 26i32 }, spark_col);
+
+            world.kind[u] = KIND_DEAD;
+            let mut despawned = 1i32;
+            let mut unlinked = 0i32;
+
+            // Unlink all outgoing edges from this entity
+            unlinked = unlinked + OneToMany::unlink_source(&mut world.commanded_by, u);
+            unlinked = unlinked + OneToMany::unlink_source(&mut world.docked_at, u);
+            unlinked = unlinked + OneToMany::unlink_source(&mut world.targeting, u);
+
+            // 1. Cascading relation `CommandedBy` (Fleet -> Flagships)
+            if(k == KIND_FLEET) {
+                let mut i = 0usize;
+                while({ i < world.node_count }) {
+                    when(world.kind[i] != KIND_DEAD and { world.commanded_by.target_of[i] == entity_id }) {
+                        let (cd, cu) = despawn_cascading(world, i as i32);
+                        despawned = despawned + cd;
+                        unlinked = unlinked + cu
+                    };
+                    i = i + 1
+                }
+            };
+
+            // 2. Cascading relation `DockedAt` (Flagship -> Fighters)
+            if(k == KIND_FLAGSHIP) {
+                let mut i = 0usize;
+                while({ i < world.node_count }) {
+                    when(world.kind[i] != KIND_DEAD and { world.docked_at.target_of[i] == entity_id }) {
+                        let (cd, cu) = despawn_cascading(world, i as i32);
+                        despawned = despawned + cd;
+                        unlinked = unlinked + cu
+                    };
+                    i = i + 1
+                }
+            };
+
+            // 3. Non-cascading `Unlinks` relation `Targeting` (Target destroyed -> unlink incoming Fighters cleanly!)
+            if(k == KIND_TARGET) {
+                let mut i = 0usize;
+                while({ i < world.node_count }) {
+                    when(world.kind[i] != KIND_DEAD and { world.targeting.target_of[i] == entity_id }) {
+                        unlinked = unlinked + OneToMany::unlink_source(&mut world.targeting, i)
+                    };
+                    i = i + 1
+                }
+            };
+
+            (despawned, unlinked)
+        }
+    }
+}
+
+fn step_world(world: &mut RelationWorld, dt: f32) {
+    world.time = world.time + dt;
+    let wf = world.w as f32;
+    let hf = world.h as f32;
+    let cx = wf * 0.5f32;
+    let cy = hf * 0.5f32;
+
+    // 1. Update Fleet & Target orbits
+    let mut i = 0usize;
+    while({ i < world.node_count }) {
+        let k = world.kind[i];
+        if(k == KIND_FLEET) {
+            let ang = world.orbit_ang[i] + world.orbit_spd[i] * dt;
+            world.orbit_ang[i] = ang;
+            let anchor_x = if(world.faction[i] == 0u8) { wf * 0.21f32 } else { wf * 0.79f32 };
+            world.px[i] = anchor_x + fast_cos(ang) * world.orbit_rad[i];
+            world.py[i] = cy + fast_sin(ang) * (world.orbit_rad[i] * 1.4f32)
+        } else if(k == KIND_TARGET) {
+            let ang = world.orbit_ang[i] + world.orbit_spd[i] * dt;
+            world.orbit_ang[i] = ang;
+            world.px[i] = cx + fast_cos(ang) * world.orbit_rad[i];
+            world.py[i] = cy + fast_sin(ang) * (world.orbit_rad[i] * 0.85f32)
+        } else { () };
+        i = i + 1
+    };
+
+    // 2. Update Flagships orbiting their `CommandedBy` Fleet
+    let mut s = 0usize;
+    while({ s < world.node_count }) {
+        when(world.kind[s] == KIND_FLAGSHIP) {
+            let parent = world.commanded_by.target_of[s];
+            let ang = world.orbit_ang[s] + world.orbit_spd[s] * dt;
+            world.orbit_ang[s] = ang;
+            let px0 = if(parent != NONE_ID) { world.px[parent as usize] } else { cx };
+            let py0 = if(parent != NONE_ID) { world.py[parent as usize] } else { cy };
+            world.px[s] = px0 + fast_cos(ang) * world.orbit_rad[s];
+            world.py[s] = py0 + fast_sin(ang) * (world.orbit_rad[s] * 0.82f32)
+        };
+        s = s + 1
+    };
+
+    // 3. Update Fighters orbiting their `DockedAt` Flagship & re-acquiring unlinked Targets
+    let mut f = 0usize;
+    while({ f < world.node_count }) {
+        when(world.kind[f] == KIND_FIGHTER) {
+            let ship = world.docked_at.target_of[f];
+            let ang = world.orbit_ang[f] + world.orbit_spd[f] * dt;
+            world.orbit_ang[f] = ang;
+            let sx = if(ship != NONE_ID) { world.px[ship as usize] } else { cx };
+            let sy = if(ship != NONE_ID) { world.py[ship as usize] } else { cy };
+            let mut fx = sx + fast_cos(ang) * world.orbit_rad[f];
+            let mut fy = sy + fast_sin(ang) * world.orbit_rad[f];
+
+            // Auto-reacquire if previous Target was unlinked (and a Target exists)
+            let mut tgt = world.targeting.target_of[f];
+            if(tgt == NONE_ID) {
+                let nt = find_live_target(world);
+                when(nt != NONE_ID) {
+                    OneToMany::link(&mut world.targeting, f, nt);
+                    tgt = nt
+                }
+            };
+            when(tgt != NONE_ID and { world.kind[tgt as usize] == KIND_TARGET }) {
+                // Slight attack lean toward target
+                fx = fx + (world.px[tgt as usize] - fx) * 0.14f32;
+                fy = fy + (world.py[tgt as usize] - fy) * 0.14f32
+            };
+            world.px[f] = fx;
+            world.py[f] = fy
+        };
+        f = f + 1
+    };
+
+    // 4. Update explosion sparks
+    let mut sp = 0usize;
+    while({ sp < MAX_SPARKS }) {
+        when(world.sp_life[sp] > 0.0f32) {
+            world.sp_life[sp] = world.sp_life[sp] - dt;
+            world.sp_x[sp] = world.sp_x[sp] + world.sp_vx[sp] * dt;
+            world.sp_y[sp] = world.sp_y[sp] + world.sp_vy[sp] * dt;
+            world.sp_vx[sp] = world.sp_vx[sp] * (1.0f32 - dt * 2.1f32);
+            world.sp_vy[sp] = world.sp_vy[sp] * (1.0f32 - dt * 2.1f32)
+        };
+        sp = sp + 1
+    }
+}
+
+// ---------------------------------------------------------------- Renderer
+
+fn draw_line(fb: &mut Vec<u32>, w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, r: u32, g: u32, b: u32, alpha: u32, dashed: i32) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let adx = f32_abs(dx);
+    let ady = f32_abs(dy);
+    let steps_f = if(adx > ady) { adx } else { ady };
+    let mut steps = steps_f as i32;
+    if(steps < 1i32) { steps = 1i32 };
+    if(steps > 520i32) { steps = 520i32 };
+    let wi = w as i32;
+    let hi = h as i32;
+    let mut s = 0i32;
+    while({ s <= steps }) {
+        let draw_it = if(dashed != 0i32) { (s / 5i32) % 2i32 == 0i32 } else { true };
+        when(draw_it) {
+            let t = (s as f32) / (steps as f32);
+            let ix = (x0 + dx * t) as i32;
+            let iy = (y0 + dy * t) as i32;
+            when(ix >= 0i32 and { ix < wi } and { iy >= 0i32 } and { iy < hi }) {
+                blend_px(fb, (iy as usize) * w + (ix as usize), r, g, b, alpha)
+            }
+        };
+        s = s + 1i32
+    }
+}
+
+fn draw_ring(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, r: u32, g: u32, b: u32, alpha: u32) {
+    let ir = (rad + 2.0f32) as i32;
+    let icx = cx as i32;
+    let icy = cy as i32;
+    let wi = w as i32;
+    let hi = h as i32;
+    let mut dy = 0i32 - ir;
+    while({ dy <= ir }) {
+        let py = icy + dy;
+        when(py >= 0i32 and { py < hi }) {
+            let mut dx = 0i32 - ir;
+            while({ dx <= ir }) {
+                let px = icx + dx;
+                when(px >= 0i32 and { px < wi }) {
+                    let fx = (px as f32) - cx;
+                    let fy = (py as f32) - cy;
+                    let d = f32_abs(f32_sqrt(fx * fx + fy * fy) - rad);
+                    when(d < 1.35f32) {
+                        let a = (((1.35f32 - d) / 1.35f32) * (alpha as f32)) as u32;
+                        blend_px(fb, (py as usize) * w + (px as usize), r, g, b, a)
+                    }
+                };
+                dx = dx + 1i32
+            }
+        };
+        dy = dy + 1i32
+    }
+}
+
+fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, r: u32, g: u32, b: u32) {
+    let ir = (rad + 4.0f32) as i32;
+    let icx = cx as i32;
+    let icy = cy as i32;
+    let wi = w as i32;
+    let hi = h as i32;
+    let mut dy = 0i32 - ir;
+    while({ dy <= ir }) {
+        let py = icy + dy;
+        when(py >= 0i32 and { py < hi }) {
+            let mut dx = 0i32 - ir;
+            while({ dx <= ir }) {
+                let px = icx + dx;
+                when(px >= 0i32 and { px < wi }) {
+                    let fx = (px as f32) - cx;
+                    let fy = (py as f32) - cy;
+                    let dist = f32_sqrt(fx * fx + fy * fy);
+                    let idx = (py as usize) * w + (px as usize);
+                    if(dist <= rad - 0.5f32) {
+                        if(dist < rad * 0.45f32) {
+                            blend_px(fb, idx, (r + 255u32) / 2u32, (g + 255u32) / 2u32, (b + 255u32) / 2u32, 250u32)
+                        } else {
+                            blend_px(fb, idx, r, g, b, 240u32)
+                        }
+                    } else if(dist <= rad + 0.8f32) {
+                        let a = (((rad + 0.8f32 - dist) / 1.3f32) * 230.0f32) as u32;
+                        blend_px(fb, idx, r, g, b, a)
+                    } else if(dist < rad + 4.0f32) {
+                        let t = 1.0f32 - (dist - rad) / 4.0f32;
+                        let a = (t * t * 90.0f32) as u32;
+                        add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
+                    } else { () }
+                };
+                dx = dx + 1i32
+            }
+        };
+        dy = dy + 1i32
+    }
+}
+
+fn is_highlighted_edge(world: &RelationWorld, src: usize, dst: i32) -> Bool {
+    let sel = world.selected;
+    if(sel == NONE_ID) {
+        false
+    } else if((src as i32) == sel or { dst == sel }) {
+        true
+    } else if(world.kind[sel as usize] == KIND_FLEET) {
+        // Also highlight Flagship -> Fighter edges under the selected Fleet!
+        let ship_parent = world.commanded_by.target_of[dst as usize];
+        ship_parent == sel
+    } else if(world.kind[sel as usize] == KIND_FLAGSHIP) {
+        // Also highlight Targeting edges of Fighters docked at the selected Flagship!
+        world.docked_at.target_of[src] == sel
+    } else {
+        false
+    }
+}
+
+fn render_world(world: &mut RelationWorld) {
+    let w = world.w;
+    let h = world.h;
+    let bg = rgba(7u32, 11u32, 22u32, 255u32);
+    let star = rgba(26u32, 36u32, 62u32, 255u32);
+    let mut y = 0usize;
+    while({ y < h }) {
+        let row = y * w;
+        let mut x = 0usize;
+        while({ x < w }) {
+            let hash = int_and(((x * 73 + y * 151) as i64), 511i64);
+            world.fb[row + x] = if(hash == 17i64) { star } else { bg };
+            x = x + 1
+        };
+        y = y + 1
+    };
+
+    // 1. Draw all typed `OneToMany` Relation Edges (dim baseline + luminous highlight for selected entity!)
+    let mut i = 0usize;
+    while({ i < world.node_count }) {
+        when(world.kind[i] != KIND_DEAD) {
+            let x0 = world.px[i];
+            let y0 = world.py[i];
+
+            // CommandedBy (Flagship -> Fleet): Emerald/Cyan
+            let cmd = world.commanded_by.target_of[i];
+            when(cmd != NONE_ID and { world.kind[cmd as usize] != KIND_DEAD }) {
+                let hi = is_highlighted_edge(world, i, cmd);
+                draw_line(&mut world.fb, w, h, x0, y0, world.px[cmd as usize], world.py[cmd as usize],
+                    52u32, 211u32, 153u32, if(hi) { 235u32 } else { 55u32 }, 0i32)
+            };
+
+            // DockedAt (Fighter -> Flagship): Electric Violet/Cyan
+            let dock = world.docked_at.target_of[i];
+            when(dock != NONE_ID and { world.kind[dock as usize] != KIND_DEAD }) {
+                let hi = is_highlighted_edge(world, i, dock);
+                draw_line(&mut world.fb, w, h, x0, y0, world.px[dock as usize], world.py[dock as usize],
+                    167u32, 139u32, 250u32, if(hi) { 225u32 } else { 42u32 }, 0i32)
+            };
+
+            // Targeting (Fighter -> Target): Amber/Crimson laser lock
+            let tgt = world.targeting.target_of[i];
+            when(tgt != NONE_ID and { world.kind[tgt as usize] != KIND_DEAD }) {
+                let hi = is_highlighted_edge(world, i, tgt);
+                draw_line(&mut world.fb, w, h, x0, y0, world.px[tgt as usize], world.py[tgt as usize],
+                    251u32, 146u32, 60u32, if(hi) { 210u32 } else { 28u32 }, if(hi) { 0i32 } else { 1i32 })
+            }
+        };
+        i = i + 1
+    };
+
+    // 2. Draw entities (Fleets, Flagships, Fighters, Targets)
+    let mut n = 0usize;
+    while({ n < world.node_count }) {
+        let k = world.kind[n];
+        when(k != KIND_DEAD) {
+            let x = world.px[n];
+            let y = world.py[n];
+            let fac = world.faction[n];
+            if(k == KIND_FLEET) {
+                if(fac == 0u8) { draw_disc(&mut world.fb, w, h, x, y, 11.5f32, 34u32, 211u32, 238u32) }
+                else { draw_disc(&mut world.fb, w, h, x, y, 11.5f32, 192u32, 132u32, 252u32) };
+                draw_ring(&mut world.fb, w, h, x, y, 16.0f32, 52u32, 211u32, 153u32, 140u32)
+            } else if(k == KIND_FLAGSHIP) {
+                if(fac == 0u8) { draw_disc(&mut world.fb, w, h, x, y, 7.5f32, 56u32, 189u32, 248u32) }
+                else { draw_disc(&mut world.fb, w, h, x, y, 7.5f32, 232u32, 121u32, 249u32) }
+            } else if(k == KIND_FIGHTER) {
+                if(fac == 0u8) { draw_disc(&mut world.fb, w, h, x, y, 3.2f32, 125u32, 245u32, 255u32) }
+                else { draw_disc(&mut world.fb, w, h, x, y, 3.2f32, 240u32, 171u32, 252u32) }
+            } else {
+                // Orbital Target fortress
+                draw_disc(&mut world.fb, w, h, x, y, 7.0f32, 251u32, 146u32, 60u32);
+                draw_ring(&mut world.fb, w, h, x, y, 10.5f32, 248u32, 113u32, 113u32, 130u32)
+            };
+
+            // Selection reticle
+            when(world.selected == (n as i32)) {
+                let pulse = 13.0f32 + fast_sin(world.time * 6.0f32) * 2.2f32;
+                draw_ring(&mut world.fb, w, h, x, y, pulse, 255u32, 255u32, 255u32, 245u32);
+                draw_ring(&mut world.fb, w, h, x, y, pulse + 3.0f32, 56u32, 232u32, 255u32, 180u32)
+            }
+        };
+        n = n + 1
+    };
+
+    // 3. Draw explosion sparks
+    let wi = w as i32;
+    let hi = h as i32;
+    let mut sp = 0usize;
+    while({ sp < MAX_SPARKS }) {
+        when(world.sp_life[sp] > 0.0f32) {
+            let ix = world.sp_x[sp] as i32;
+            let iy = world.sp_y[sp] as i32;
+            when(ix >= 1i32 and { ix < wi - 1i32 } and { iy >= 1i32 } and { iy < hi - 1i32 }) {
+                let c = world.sp_col[sp];
+                let cr = int_and(c as i64, 255i64) as u32;
+                let cg = int_and(int_shr(c as i64, 8i64), 255i64) as u32;
+                let cb = int_and(int_shr(c as i64, 16i64), 255i64) as u32;
+                let base = (iy as usize) * w + (ix as usize);
+                add_px(&mut world.fb, base, cr, cg, cb);
+                add_px(&mut world.fb, base + 1, cr / 2u32, cg / 2u32, cb / 2u32);
+                add_px(&mut world.fb, base + w, cr / 2u32, cg / 2u32, cb / 2u32)
+            }
+        };
+        sp = sp + 1
+    }
+}
+
+// ---------------------------------------------------------------- WASM FFI Exports
+
+#[export_name = "init"]
+pub extern "C" fn init(w: i32, h: i32) -> i32 {
+    let wu = if(w < 64i32) { 64usize } else { w as usize };
+    let hu = if(h < 64i32) { 64usize } else { h as usize };
+    let mut world = RelationWorld {
+        w: wu,
+        h: hu,
+        fb: Vec::filled(wu * hu, rgba(7u32, 11u32, 22u32, 255u32)),
+        kind: Vec::filled(MAX_NODES, KIND_DEAD),
+        faction: Vec::filled(MAX_NODES, 0u8),
+        px: Vec::filled(MAX_NODES, 0.0f32),
+        py: Vec::filled(MAX_NODES, 0.0f32),
+        orbit_ang: Vec::filled(MAX_NODES, 0.0f32),
+        orbit_rad: Vec::filled(MAX_NODES, 0.0f32),
+        orbit_spd: Vec::filled(MAX_NODES, 0.0f32),
+        node_count: 0,
+        commanded_by: OneToMany::new(MAX_NODES),
+        docked_at: OneToMany::new(MAX_NODES),
+        targeting: OneToMany::new(MAX_NODES),
+        sp_x: Vec::filled(MAX_SPARKS, 0.0f32),
+        sp_y: Vec::filled(MAX_SPARKS, 0.0f32),
+        sp_vx: Vec::filled(MAX_SPARKS, 0.0f32),
+        sp_vy: Vec::filled(MAX_SPARKS, 0.0f32),
+        sp_life: Vec::filled(MAX_SPARKS, 0.0f32),
+        sp_col: Vec::filled(MAX_SPARKS, 0u32),
+        sp_cursor: 0,
+        selected: NONE_ID,
+        time: 0.0f32,
+        rng: 424299u32,
+        total_cascades: 0i32,
+        total_unlinks: 0i32,
+        last_event: String::new()
+    };
+    populate_battle(&mut world);
+    render_world(&mut world);
+    let p = unsafe { mem_alloc(size_of<RelationWorld>(), align_of<RelationWorld>()) };
+    unsafe { std::ptr::write(from_addr_mut<RelationWorld>(p), world) };
+    p as i32
+}
+
+#[export_name = "step"]
+pub extern "C" fn step(ctx_ptr: i32, dt: f32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let safe_dt = if(dt < 0.004f32) { 0.004f32 } else if(dt > 0.033f32) { 0.033f32 } else { dt };
+    step_world(world, safe_dt);
+    render_world(world);
+    world.commanded_by.edge_count + world.docked_at.edge_count + world.targeting.edge_count
+}
+
+#[export_name = "select_at"]
+pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let mut best = NONE_ID;
+    let mut best_d2 = 576.0f32; // 24 px click radius
+    let mut i = 0usize;
+    while({ i < world.node_count }) {
+        when(world.kind[i] != KIND_DEAD) {
+            let dx = world.px[i] - x;
+            let dy = world.py[i] - y;
+            let d2 = dx * dx + dy * dy;
+            // Prioritize larger ships/targets slightly when overlapping
+            let bias = if(world.kind[i] == KIND_FIGHTER) { 40.0f32 } else { 0.0f32 };
+            when(d2 + bias < best_d2) {
+                best_d2 = d2 + bias;
+                best = i as i32
+            }
+        };
+        i = i + 1
+    };
+    world.selected = best;
+    if(best != NONE_ID) {
+        let u = best as usize;
+        let k = world.kind[u];
+        let kname = if(k == KIND_FLEET) { "Fleet" }
+            else if(k == KIND_FLAGSHIP) { "Flagship" }
+            else if(k == KIND_FIGHTER) { "Fighter" }
+            else { "Target" };
+        let children = if(k == KIND_FLEET) { OneToMany::count_sources(&world.commanded_by, best, world.node_count) }
+            else if(k == KIND_FLAGSHIP) { OneToMany::count_sources(&world.docked_at, best, world.node_count) }
+            else if(k == KIND_TARGET) { OneToMany::count_sources(&world.targeting, best, world.node_count) }
+            else { 0i32 };
+        let mut msg = String::from("Selected ");
+        msg.push_str(kname);
+        msg.push_str(" #");
+        msg.push_str((best as i64).to_string().as_str());
+        msg.push_str(" (");
+        msg.push_str((children as i64).to_string().as_str());
+        msg.push_str(" incoming typed edges)");
+        world.last_event = msg
+    };
+    best
+}
+
+#[export_name = "destroy_selected"]
+pub extern "C" fn destroy_selected(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let sel = world.selected;
+    if(sel == NONE_ID or { world.kind[sel as usize] == KIND_DEAD }) {
+        0i32
+    } else {
+        let k = world.kind[sel as usize];
+        let kname = if(k == KIND_FLEET) { "Fleet" }
+            else if(k == KIND_FLAGSHIP) { "Flagship" }
+            else if(k == KIND_FIGHTER) { "Fighter" }
+            else { "Target" };
+        let (despawned, unlinked) = despawn_cascading(world, sel);
+        world.total_cascades = world.total_cascades + despawned;
+        world.total_unlinks = world.total_unlinks + unlinked;
+        world.selected = NONE_ID;
+
+        let mut msg = String::from("CASCADE ");
+        msg.push_str(kname);
+        msg.push_str(" #");
+        msg.push_str((sel as i64).to_string().as_str());
+        msg.push_str(" -> despawned ");
+        msg.push_str((despawned as i64).to_string().as_str());
+        msg.push_str(" entities, auto-unlinked ");
+        msg.push_str((unlinked as i64).to_string().as_str());
+        msg.push_str(" OneToMany edges (0 dangling)");
+        world.last_event = msg;
+
+        // Auto-select next live Flagship or Target so clicking repeatedly stays effortless
+        let mut next_sel = NONE_ID;
+        let mut i = 0usize;
+        while({ i < world.node_count and { next_sel == NONE_ID } }) {
+            if(world.kind[i] == KIND_FLAGSHIP or { world.kind[i] == KIND_TARGET }) { next_sel = i as i32 };
+            i = i + 1
+        };
+        world.selected = next_sel;
+        despawned
+    }
+}
+
+#[export_name = "reset"]
+pub extern "C" fn reset(ctx_ptr: i32) {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    world.total_cascades = 0i32;
+    world.total_unlinks = 0i32;
+    populate_battle(world);
+    render_world(world);
+}
+
+#[export_name = "fb_ptr"]
+pub extern "C" fn fb_ptr(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    ptr_mut_address(Vec::as_mut_ptr(&mut world.fb)) as i32
+}
+
+#[export_name = "get_edge_counts"]
+pub extern "C" fn get_edge_counts(ctx_ptr: i32, which: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    if(which == 0i32) { world.commanded_by.edge_count }
+    else if(which == 1i32) { world.docked_at.edge_count }
+    else if(which == 2i32) { world.targeting.edge_count }
+    else if(which == 3i32) { world.total_cascades }
+    else { world.total_unlinks }
+}
+
+#[export_name = "get_live_count"]
+pub extern "C" fn get_live_count(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let mut c = 0i32;
+    let mut i = 0usize;
+    while({ i < world.node_count }) {
+        if(world.kind[i] != KIND_DEAD) { c = c + 1i32 };
+        i = i + 1
+    };
+    c
+}
+
+#[export_name = "get_selected_id"]
+pub extern "C" fn get_selected_id(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    world.selected
+}
+
+#[export_name = "get_selected_kind"]
+pub extern "C" fn get_selected_kind(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    if(world.selected == NONE_ID) { 0i32 } else { world.kind[world.selected as usize] as i32 }
+}
+
+#[export_name = "get_last_event_ptr"]
+pub extern "C" fn get_last_event_ptr(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    ptr_mut_address(world.last_event.as_str().as_bytes().as_ptr()) as i32
+}
+
+#[export_name = "get_last_event_len"]
+pub extern "C" fn get_last_event_len(ctx_ptr: i32) -> i32 {
+    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    world.last_event.len() as i32
+}
+
+#[export_name = "destroy"]
+pub extern "C" fn destroy(ctx_ptr: i32) {
+    when(ctx_ptr != 0i32) {
+        let _old = unsafe { std::ptr::read(from_addr<RelationWorld>(ctx_ptr as usize)) };
+        unsafe { mem_free(ctx_ptr as usize) }
+    }
+}
