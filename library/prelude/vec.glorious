@@ -115,7 +115,7 @@ fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, 
 // longer one; where one of two is sorted, the other is quicksorted and they
 // are merged. (Random elements: one quicksort of all.)
 #[inline(never)]
-fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, cap: usize, eager: Bool, before: fn(&T, &T) -> Bool / e) / e {
     let scale = (4611686018427387904usize + n - 1) / n;
     let least = vec_sqrt(n);
     let mut runs: Vec<usize> = Vec::new();
@@ -133,7 +133,7 @@ fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, befo
         while({ runs.len > 1 and { *vec_at_ref(&depths, depths.len - 1) >= depth } }) {
             let left = *vec_at_ref(&runs, runs.len - 1);
             let both = left / 2 + prev / 2;
-            prev = vec_join_runs(ptr_elem(at, scan - both), both, left, prev, s, before);
+            prev = vec_join_runs(ptr_elem(at, scan - both), both, left, prev, s, cap, before);
             runs.len = runs.len - 1;
             depths.len = depths.len - 1
         };
@@ -141,7 +141,7 @@ fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, befo
         Vec::push(&mut depths, depth);
         if(scan >= n) { going = false } else { scan = scan + next / 2; prev = next }
     };
-    if(prev % 2 == 0) { vec_quicksort(at, n, s, 2 * vec_log2(n), false, before) } else { () }
+    if(prev % 2 == 0) { vec_quicksort(at, n, s, cap, 2 * vec_log2(n), false, before) } else { () }
 }
 // The run from `at` (`vec_drift`): one found in order (one strictly the
 // other way turned round), else one made, else one left for later.
@@ -167,39 +167,78 @@ fn vec_find_run<T, e: EffectRow>(at: *mut T, len: usize, before: fn(&T, &T) -> B
 }
 fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
     let mut i: usize = 0;
-    while({ i < len }) { unsafe { vec_copy_elems(ptr_elem(s, i), ptr_elem(at, len - 1 - i), 1) }; i = i + 1 };
-    unsafe { vec_copy_elems(at, s, len) }
+    let mut j: usize = len;
+    while({ i + 1 < j }) {
+        j = j - 1;
+        unsafe {
+            vec_copy_elems(s, ptr_elem(at, i), 1);
+            vec_copy_elems(ptr_elem(at, i), ptr_elem(at, j), 1);
+            vec_copy_elems(ptr_elem(at, j), s, 1)
+        };
+        i = i + 1
+    }
 }
 // Two runs one after the other (`vec_drift`) as one.
-fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, before: fn(&T, &T) -> Bool / e) -> usize / e {
+fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, cap: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
     if(left % 2 == 1 or { right % 2 == 1 }) {
-        if(left % 2 == 0) { vec_quicksort(at, left / 2, s, 2 * vec_log2(left / 2), false, before) } else { () };
-        if(right % 2 == 0) { vec_quicksort(ptr_elem(at, left / 2), right / 2, s, 2 * vec_log2(right / 2), false, before) } else { () };
-        vec_merge(unsafe { slice_mut_at(at, len) }, left / 2, unsafe { slice_mut_at(s, len) }, before);
+        if(left % 2 == 0) { vec_quicksort(at, left / 2, s, cap, 2 * vec_log2(left / 2), false, before) } else { () };
+        if(right % 2 == 0) { vec_quicksort(ptr_elem(at, left / 2), right / 2, s, cap, 2 * vec_log2(right / 2), false, before) } else { () };
+        vec_merge(unsafe { slice_mut_at(at, len) }, left / 2, unsafe { slice_mut_at(s, cap) }, before);
         len * 2 + 1
     } else { len * 2 }
 }
-// The sorted `mid` of `v` and its sorted rest merged into the scratch
-// memory `s`, then back. (Each a `&mut [T]`: what is read of one is not
-// written through the other, which native code is told, `noalias`.)
+// Restores any uncopied scratch elements back into the merge gap on exit (normal or effect unwind).
+struct VecMergeGuard<T> { dst: *mut T, src: *mut T, len: usize }
+impl<T> Drop for VecMergeGuard<T> {
+    fn drop(g: &mut VecMergeGuard<T>) {
+        if(g.len > 0) { unsafe { vec_copy_elems(g.dst, g.src, g.len) } } else { () }
+    }
+}
+// The sorted `mid` of `v` and its sorted rest merged using at most `min(mid, len - mid)`
+// elements of scratch memory `s` (matching Rust driftsort/timsort's `n / 2` merge buffer).
 fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&T, &T) -> Bool / e) / e {
     let at = v.at;
     let len = v.len;
     let sp = s.at;
-    let mut l: usize = 0;
-    let mut r = mid;
-    let mut o: usize = 0;
-    while({ l < mid and { r < len } }) {
-        let c = before(unsafe { ptr_ref(ptr_elem(at, r)) }, unsafe { ptr_ref(ptr_elem(at, l)) });
-        let su = vec_one_if(c);
-        unsafe { vec_copy_elems(ptr_elem(sp, o), match(c) { Ok(_) => ptr_elem(at, r), Err(_) => ptr_elem(at, l) }, 1) };
-        r = int_wrapping_add(r, su);
-        l = int_wrapping_add(l, int_xor(su, 1));
-        o = int_wrapping_add(o, 1)
-    };
-    unsafe { vec_copy_elems(ptr_elem(sp, o), ptr_elem(at, l), mid - l) };
-    unsafe { vec_copy_elems(ptr_elem(sp, o + mid - l), ptr_elem(at, r), len - r) };
-    unsafe { vec_copy_elems(at, sp, len) }
+    let rlen = len - mid;
+    if(mid == 0 or { rlen == 0 }) { () }
+    else if(mid <= rlen) {
+        unsafe { vec_copy_elems(sp, at, mid) };
+        let mut l: usize = 0;
+        let mut r: usize = mid;
+        let mut o: usize = 0;
+        let mut g = VecMergeGuard { dst: at, src: sp, len: mid };
+        while({ l < mid and { r < len } }) {
+            let c = before(unsafe { ptr_ref(ptr_elem(at, r)) }, unsafe { ptr_ref(ptr_elem(sp, l)) });
+            let su = vec_one_if(c);
+            unsafe { vec_copy_elems(ptr_elem(at, o), vec_pick(c, ptr_elem(at, r), ptr_elem(sp, l)), 1) };
+            r = int_wrapping_add(r, su);
+            l = int_wrapping_add(l, int_xor(su, 1));
+            o = int_wrapping_add(o, 1);
+            g.dst = ptr_elem(at, o);
+            g.src = ptr_elem(sp, l);
+            g.len = int_wrapping_add(mid, int_wrapping_mul(l, 18446744073709551615usize))
+        }
+    } else {
+        unsafe { vec_copy_elems(sp, ptr_elem(at, mid), rlen) };
+        let mut l: usize = mid;
+        let mut r: usize = rlen;
+        let mut o: usize = len;
+        let mut g = VecMergeGuard { dst: ptr_elem(at, mid), src: sp, len: rlen };
+        while({ l > 0 and { r > 0 } }) {
+            let l1 = int_wrapping_add(l, 18446744073709551615usize);
+            let r1 = int_wrapping_add(r, 18446744073709551615usize);
+            let o1 = int_wrapping_add(o, 18446744073709551615usize);
+            let c = before(unsafe { ptr_ref(ptr_elem(sp, r1)) }, unsafe { ptr_ref(ptr_elem(at, l1)) });
+            let su = vec_one_if(c);
+            unsafe { vec_copy_elems(ptr_elem(at, o1), vec_pick(c, ptr_elem(at, l1), ptr_elem(sp, r1)), 1) };
+            l = int_wrapping_add(l, int_wrapping_mul(su, 18446744073709551615usize));
+            r = int_wrapping_add(r, int_wrapping_mul(int_xor(su, 1), 18446744073709551615usize));
+            o = o1;
+            g.dst = ptr_elem(at, l);
+            g.len = r
+        }
+    }
 }
 
 // Partitioned stably by a pivot, those before it first, the rest recursed
@@ -210,7 +249,7 @@ fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&
 // pivots that keep splitting badly cost n log n at most). A part is in
 // memory first to last or, `turned`, last to first (`vec_partition`); one
 // sorted otherwise is turned round first.
-fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usize, turned: Bool, before: fn(&T, &T) -> Bool / e) / e {
+fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, cap: usize, limit: usize, turned: Bool, before: fn(&T, &T) -> Bool / e) / e {
     let mut a = at;
     let mut n = len;
     let mut lim = limit;
@@ -219,7 +258,14 @@ fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usiz
     while({ going }) {
         if(n <= VEC_SMALL or { lim == 0 }) {
             if(turn) { vec_turn_round(a, n, s) } else { () };
-            if(n <= VEC_SMALL) { vec_small_sort(a, n, s, before) } else { vec_drift(a, n, s, true, before) };
+            if(n <= VEC_SMALL) { vec_small_sort(a, n, s, before) } else { vec_drift(a, n, s, cap, true, before) };
+            going = false
+        } else if(n > cap) {
+            if(turn) { vec_turn_round(a, n, s) } else { () };
+            let mid = n / 2;
+            vec_quicksort(a, mid, s, cap, lim, false, before);
+            vec_quicksort(ptr_elem(a, mid), n - mid, s, cap, lim, false, before);
+            vec_merge(unsafe { slice_mut_at(a, n) }, mid, unsafe { slice_mut_at(s, cap) }, before);
             going = false
         } else {
             lim = lim - 1;
@@ -232,7 +278,7 @@ fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usiz
                 a = ptr_elem(a, same);
                 n = n - same
             } else {
-                vec_quicksort(ptr_elem(a, left), n - left, s, lim, true, before);
+                vec_quicksort(ptr_elem(a, left), n - left, s, cap, lim, true, before);
                 n = left
             };
             turn = left == 0
@@ -747,13 +793,14 @@ impl<T> Vec<T> {
         let n = value.len;
         if(n > 1 and { vec_elem_size(&*value) > 0 }) {
             let at = value.at;
-            let room = if(n <= VEC_SMALL) { n * 2 } else { n + VEC_SMALL };
+            let half = (n + 1) / 2;
+            let room = if(n <= VEC_SMALL) { n * 2 } else if(half < VEC_SMALL * 2) { VEC_SMALL * 2 } else { half };
             // (Each place written before it is read: not made zero.)
             let s = ptr_mut_beside(at, unsafe { mem_alloc_unset(room * vec_elem_size(&*value), align_of_at(at)) });
             // (Freed on every way out: a comparison that does not come back
             // leaves the sort here too, every element still in the `Vec`.)
             defer unsafe { mem_free(ptr_mut_address(s)) };
-            if(n <= VEC_SMALL) { vec_small_sort(at, n, s, before) } else { vec_drift(at, n, s, false, before) }
+            if(n <= VEC_SMALL) { vec_small_sort(at, n, s, before) } else { vec_drift(at, n, s, room, false, before) }
         } else { () }
     }
     // How many it holds room for without growing.

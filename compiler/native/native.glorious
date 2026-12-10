@@ -1699,8 +1699,8 @@ fn link_compiled_with_rt(
     };
     let t_ir = monotonic();
     let opt_flag = match(env(String::from("GLORIOUS_OPT"))) {
-        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else if(v.as_str() == "3") { String::from("-O3") } else { String::from("-O2") },
-        _ => if(debug) { String::from("-O0") } else { String::from("-O2") }
+        Ok(Some(v)) => if(v.as_str() == "0") { String::from("-O0") } else if(v.as_str() == "1") { String::from("-O1") } else if(v.as_str() == "2") { String::from("-O2") } else { String::from("-O3") },
+        _ => if(debug) { String::from("-O0") } else { String::from("-O3") }
     };
     let cpu_flag = if(is_cross) { String::new() } else {
         match(env(String::from("GLORIOUS_CPU"))) {

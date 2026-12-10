@@ -16,8 +16,8 @@ pub const ICMP_SGT: usize = 38; pub const ICMP_SGE: usize = 39; pub const ICMP_S
 pub fn rmw_code(i: usize) -> usize { if(i < 4) { i } else if(i < 10) { i + 1 } else { 10 } }
 pub const ATTR_ALIGN: usize = 1; pub const ATTR_ALWAYSINLINE: usize = 2; pub const ATTR_INLINEHINT: usize = 4; pub const ATTR_NOALIAS: usize = 9; pub const ATTR_NOINLINE: usize = 14; pub const ATTR_NORETURN: usize = 17;
 pub const ATTR_NOUNWIND: usize = 18; pub const ATTR_READONLY: usize = 21; pub const ATTR_COLD: usize = 36; pub const ATTR_NONNULL: usize = 39; pub const ATTR_DEREF: usize = 41;
-pub const ATTR_WILLRETURN: usize = 61; pub const ATTR_MEMORY: usize = 86; pub const ATTR_CAPTURES: usize = 102;
-pub const PA_READONLY: usize = 1; pub const PA_NONNULL: usize = 2; pub const PA_NOALIAS: usize = 4; pub const PA_NOCAPTURE: usize = 32;
+pub const ATTR_WILLRETURN: usize = 61; pub const ATTR_NOUNDEF: usize = 68; pub const ATTR_MEMORY: usize = 86; pub const ATTR_WRITABLE: usize = 89; pub const ATTR_CAPTURES: usize = 102;
+pub const PA_READONLY: usize = 1; pub const PA_NONNULL: usize = 2; pub const PA_NOALIAS: usize = 4; pub const PA_NOCAPTURE: usize = 32; pub const PA_NOUNDEF: usize = 64; pub const PA_WRITABLE: usize = 128;
 
 // ---------------------------------------------------------------- bitstream writer (32-bit batched)
 
@@ -260,10 +260,10 @@ fn const_ty(c: &BcConst) -> usize {
 pub enum IrTy { Void, I1, I8, I16, I32, I64, F32, F64, Ptr, RetI8, RetI16, RetI32, RetI64, RetPairII, RetPairFF, RetTripleIII, RetTripleFFF, OvI32, OvI64, CPairII, CPairFF, CTripleIII, CTripleFFF, Bytes(usize), V4F32, V8F32, V4F64, V4I32 }
 impl Use<[0, *]> for IrTy {}
 
-pub struct IrParamAttr { pub bits: usize, pub deref: usize }
+pub struct IrParamAttr { pub bits: usize, pub deref: usize, pub align: usize }
 impl Use<[0, *]> for IrParamAttr {}
-pub fn pa_none() -> IrParamAttr { IrParamAttr { bits: 0, deref: 0 } }
-pub fn pa_is_empty(a: IrParamAttr) -> Bool { a.bits == 0 and { a.deref == 0 } }
+pub fn pa_none() -> IrParamAttr { IrParamAttr { bits: 0, deref: 0, align: 0 } }
+pub fn pa_is_empty(a: IrParamAttr) -> Bool { a.bits == 0 and { a.deref == 0 } and { a.align <= 1 } }
 
 pub enum IrSym { Fn(usize), Stat(usize), Rt(usize), NamedFn(usize), NamedGlobal(usize) }
 impl Use<[0, *]> for IrSym {}
@@ -279,7 +279,7 @@ pub enum IrInst {
     Call(Bool, usize, IrTy, IrVal, Vec<IrTy>, Vec<IrVal>, Vec<(usize, IrParamAttr)>),
     Memcpy(Bool, IrVal, IrVal, IrVal, usize),
     RetVoid, Ret(IrVal), Br(usize), CondBr(IrVal, usize, usize), Switch(IrTy, IrVal, usize, Vec<(i64, usize)>),
-    Unreachable, AtomicRmw(usize, IrVal, IrVal, usize, usize), CmpXchg(IrVal, IrVal, IrVal, usize, usize, usize), Fence(usize)
+    Unreachable, AtomicRmw(usize, IrVal, IrVal, usize, usize), CmpXchg(IrVal, IrVal, IrVal, usize, usize, usize, Bool), Fence(usize)
 }
 
 pub fn intern_ir_ty(m: &mut BcMod, t: IrTy) -> usize {
@@ -294,13 +294,14 @@ pub fn intern_ir_ty(m: &mut BcMod, t: IrTy) -> usize {
     } }
 }
 pub fn pa_to_items(a: IrParamAttr) -> Vec<BcAttrItem> {
-    let (mut items, flags): (Vec<BcAttrItem>, [(usize, usize); 3]) = (Vec::new(), [(PA_NOALIAS, ATTR_NOALIAS), (PA_READONLY, ATTR_READONLY), (PA_NONNULL, ATTR_NONNULL)]);
-    for_n(3) { i => when(int_and(a.bits, flags[i].0) != 0) { Vec::push(&mut items, BcAttrItem::Enum(flags[i].1)) } };
+    let (mut items, flags): (Vec<BcAttrItem>, [(usize, usize); 5]) = (Vec::new(), [(PA_NOALIAS, ATTR_NOALIAS), (PA_READONLY, ATTR_READONLY), (PA_NONNULL, ATTR_NONNULL), (PA_NOUNDEF, ATTR_NOUNDEF), (PA_WRITABLE, ATTR_WRITABLE)]);
+    for_n(5) { i => when(int_and(a.bits, flags[i].0) != 0) { Vec::push(&mut items, BcAttrItem::Enum(flags[i].1)) } };
     when(int_and(a.bits, PA_NOCAPTURE) != 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_CAPTURES, 0u64)) };
     when(a.deref > 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_DEREF, a.deref as u64)) };
+    when(a.align > 1) { Vec::push(&mut items, BcAttrItem::Int(ATTR_ALIGN, a.align as u64)) };
     items
 }
-pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, params: &Vec<(IrTy, IrParamAttr)>) -> usize {
+pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, ret_noundef: Bool, params: &Vec<(IrTy, IrParamAttr)>) -> usize {
     let (mut groups, mut fi): (Vec<usize>, Vec<BcAttrItem>) = (Vec::new(), Vec::new());
     when(mem_kind != 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOUNWIND)) };
     when(mem_kind == 1 or { mem_kind == 4 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037927936u64)) };
@@ -312,7 +313,10 @@ pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, params: &
         when(fn_hint == 5) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NORETURN)) }
     } else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }
     else when(fn_hint == 4) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) };
-    when(fn_hint == 6) { Vec::push(&mut groups, intern_attr_group(m, 0u64, Vec::from_array([BcAttrItem::Enum(ATTR_NOALIAS), BcAttrItem::Enum(ATTR_NONNULL)]))) };
+    let mut ret_items: Vec<BcAttrItem> = Vec::new();
+    when(fn_hint == 6) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOALIAS)); Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NONNULL)) };
+    when(ret_noundef) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOUNDEF)) };
+    when(ret_items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 0u64, ret_items)) };
     when(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) };
     for_n(params.len()) { j => when(not(pa_is_empty(params[j].1))) {
         let items = pa_to_items(params[j].1); when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) }
@@ -501,7 +505,7 @@ where FR: Fn<(IrSym,), Output = usize>
                 for_n(cases.len()) { k => w_vbr6(w, sw_c_vids[p0 + k] as u64); w_vbr6(w, bb_map[cases[k].1] as u64) }; false,
             IrInst::Unreachable => w_rec0(w, 15); false,
             IrInst::AtomicRmw(op, ptr, val, ord, al) => w_rec7(w, 59, (c0 - rv(*ptr)) as u64, (c0 - rv(*val)) as u64, *op as u64, 0u64, *ord as u64, 1u64, enc_align(*al)); true,
-            IrInst::CmpXchg(ptr, cmp, nw, sord, ford, al) => w_rec9(w, 46, (c0 - rv(*ptr)) as u64, (c0 - rv(*cmp)) as u64, (c0 - rv(*nw)) as u64, 0u64, *sord as u64, 1u64, *ford as u64, 0u64, enc_align(*al)); true,
+            IrInst::CmpXchg(ptr, cmp, nw, sord, ford, al, is_weak) => w_rec9(w, 46, (c0 - rv(*ptr)) as u64, (c0 - rv(*cmp)) as u64, (c0 - rv(*nw)) as u64, 0u64, *sord as u64, 1u64, *ford as u64, if(*is_weak) { 1u64 } else { 0u64 }, enc_align(*al)); true,
             IrInst::Fence(ord) => w_rec2(w, 36, *ord as u64, 1u64); false
         };
         if(has_v) { *cur = c0 + 1 } else { () }
