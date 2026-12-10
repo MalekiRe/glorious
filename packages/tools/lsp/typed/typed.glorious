@@ -1293,7 +1293,7 @@ pub fn completion(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Js
                     } else { if(path) {
                         let path_str = path_before_colons(text, ws - 2);
                         path_items(&n.resolved[i].program, &mut cxs[0], f, path_str, prefix)
-                    } else { scope_items(&n.resolved[i].program, &mut cxs[0], t, f, at, ws, prefix) } };
+                    } else { scope_items(&n.resolved[i].program, &mut cxs[0], src, f, at, ws, prefix) } };
                     put_back(n, i, cxs);
                     Json::Array(items)
             }
@@ -1438,7 +1438,8 @@ fn is_scope(k: Kind) -> Bool {
 // `ws`): the bindings before it whose scope it is in, the last of a name
 // first, with their types; then what the module can name (with signatures
 // as detail); then matching Glorious keywords when a prefix is typed.
-fn scope_items(p: &Program, cx: &mut Cx, t: &Tree, f: usize, at: usize, ws: usize, prefix: &str) -> Vec<Json> {
+fn scope_items(p: &Program, cx: &mut Cx, src: &Source, f: usize, at: usize, ws: usize, prefix: &str) -> Vec<Json> {
+    let t = &src.tree;
     let mut out = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let owner = owners(t);
@@ -1487,7 +1488,191 @@ fn scope_items(p: &Program, cx: &mut Cx, t: &Tree, f: usize, at: usize, ws: usiz
             kw = kw + 1
         }
     };
+    // Auto-import completions for well-known `std::*` symbols when typing a 3+ char prefix.
+    when(prefix.len() >= 3) {
+        let entries = known_std_entries();
+        let ins = import_insert_byte(src);
+        let ins_range = range(src, ins, ins);
+        let doc_text = t.text.as_str();
+        for_n(entries.len()) { ei =>
+            let (sym, mp, ck) = entries[ei];
+            when(sym.starts_with(prefix) and { not(seen.contains(&String::from(sym))) }
+                and { not(already_imported(doc_text, mp, sym)) }) {
+                let stmt = String::from("use ") + mp + "::{" + sym + "};\n";
+                let detail = String::from("use ") + mp + "::{" + sym + "}; (auto-import)";
+                let text_edit = Json::Object(Vec::from_array([
+                    member("range", crate::rpc::copy(&ins_range)),
+                    member("newText", Json::from_str(stmt.as_str()))
+                ]));
+                let citem = Json::Object(Vec::from_array([
+                    member("label", Json::from_str(sym)),
+                    member("kind", Json::from_i64(ck)),
+                    member("detail", Json::from_str(detail.as_str())),
+                    member("additionalTextEdits", Json::Array(Vec::from_array([text_edit])))
+                ]));
+                Vec::push(&mut out, citem);
+                Vec::push(&mut seen, String::from(sym))
+            }
+        }
+    };
     out
+}
+
+// Known `std::*` symbol table for auto-import quick-fixes and completions:
+// `(symbol_name, module_path, lsp_completion_kind)` (7=Struct, 3=Function, 8=Interface/Effect, 22=Enum).
+pub fn known_std_entries() -> Vec<(&'static str, &'static str, i64)> {
+    Vec::from_array([
+        ("HashMap", "std::hash", 7),
+        ("HashSet", "std::hash", 7),
+        ("VecDeque", "std::collections", 7),
+        ("BTreeMap", "std::collections", 7),
+        ("BTreeSet", "std::collections", 7),
+        ("BinaryHeap", "std::collections", 7),
+        ("Mutex", "std::thread", 7),
+        ("Arc", "std::thread", 7),
+        ("RwLock", "std::thread", 7),
+        ("Sender", "std::thread", 7),
+        ("Receiver", "std::thread", 7),
+        ("JoinHandle", "std::thread", 7),
+        ("channel", "std::thread", 3),
+        ("spawn", "std::thread", 3),
+        ("TcpListener", "std::net", 7),
+        ("TcpStream", "std::net", 7),
+        ("UdpSocket", "std::net", 7),
+        ("SocketAddr", "std::net", 7),
+        ("IpAddr", "std::net", 22),
+        ("Ipv4Addr", "std::net", 7),
+        ("Net", "std::net", 8),
+        ("NetError", "std::net", 7),
+        ("SeededRng", "std::random", 7),
+        ("Entropy", "std::random", 8),
+        ("AtomicI64", "std::atomic", 7),
+        ("AtomicU64", "std::atomic", 7),
+        ("AtomicI32", "std::atomic", 7),
+        ("AtomicU32", "std::atomic", 7),
+        ("AtomicBool", "std::atomic", 7),
+        ("AtomicUsize", "std::atomic", 7),
+        ("Ordering", "std::atomic", 22),
+        ("run_host", "std::host", 3),
+        ("println", "std::host", 3),
+        ("eprintln", "std::host", 3),
+        ("print", "std::host", 3),
+        ("read_line", "std::host", 3),
+        ("read_text", "std::host", 3),
+        ("write_text", "std::host", 3),
+        ("read_bytes", "std::host", 3),
+        ("write_bytes", "std::host", 3),
+        ("list_dir", "std::host", 3),
+        ("file_kind", "std::host", 3),
+        ("FileKind", "std::host", 22),
+        ("run_process", "std::host", 3),
+        ("current_dir", "std::host", 3),
+        ("args", "std::host", 3),
+        ("env", "std::host", 3),
+        ("exit", "std::host", 3),
+        ("monotonic", "std::host", 3),
+        ("sleep", "std::host", 3),
+        ("Console", "std::host", 8),
+        ("Clock", "std::host", 8),
+        ("Sleep", "std::host", 8),
+        ("FileRead", "std::host", 8),
+        ("FileWrite", "std::host", 8),
+        ("FileList", "std::host", 8),
+        ("FileChange", "std::host", 8),
+        ("Process", "std::host", 8),
+        ("ProcessArgs", "std::host", 8),
+        ("ProcessEnvironment", "std::host", 8),
+        ("ChildProcess", "std::host", 8),
+        ("IoError", "std::host", 7),
+        ("Vec", "std::vec", 7),
+        ("Json", "std::json", 22),
+        ("Instant", "std::time", 7),
+        ("Duration", "std::time", 7),
+        ("SystemTime", "std::time", 7),
+        ("monotonic_now", "std::time", 3),
+        ("Path", "std::path", 7),
+        ("PathBuf", "std::path", 7),
+        ("Box", "std::boxed", 7),
+        ("SoaVec", "std::soa", 7),
+        ("FingerprintWriter", "std::fingerprint", 7),
+        ("Digest256", "std::fingerprint", 7),
+        ("MemoryCursor", "std::stream", 7),
+        ("BufferReader", "std::stream", 7),
+        ("BufferWriter", "std::stream", 7),
+        ("f32x4", "std::simd", 7),
+        ("f32x8", "std::simd", 7),
+        ("f64x4", "std::simd", 7),
+        ("i32x4", "std::simd", 7),
+        ("i32x8", "std::simd", 7)
+    ])
+}
+
+pub fn known_std_module(sym: &str) -> Option<&'static str> {
+    let entries = known_std_entries();
+    for_n(entries.len()) { i =>
+        when(entries[i].0 == sym) { return(Some(entries[i].1), @known_std_module) }
+    };
+    None
+}
+
+pub fn already_imported(text: &str, mod_path: &str, sym: &str) -> Bool {
+    let braced = String::from("use ") + mod_path + "::{" + sym + "};";
+    let direct = String::from("use ") + mod_path + "::" + sym + ";";
+    if(find_substr(text, braced.as_str()).is_some() or { find_substr(text, direct.as_str()).is_some() }) {
+        true
+    } else {
+        let prefix = String::from("use ") + mod_path + "::{";
+        let lines = text.split("\n");
+        for_n(lines.len()) { i =>
+            let ln = lines[i];
+            when(find_substr(ln, prefix.as_str()).is_some() and { find_substr(ln, sym).is_some() }) {
+                return(true, @already_imported)
+            }
+        };
+        false
+    }
+}
+
+// Compute the clean byte offset at the top of the file where a new `use ...;` line should be inserted.
+pub fn import_insert_byte(src: &Source) -> usize {
+    let t = &src.tree;
+    let text = t.text.as_str();
+    let bs = text.as_bytes();
+    let mut last_use_end = NONE;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::Use) {
+            let is_top = match(Tree::parent(t, c)) { Some(p) => p == 0, None => true };
+            when(is_top) {
+                let (_, ue) = Tree::span(t, c);
+                when(last_use_end == NONE or { ue > last_use_end }) { last_use_end = ue }
+            }
+        }
+    };
+    when(last_use_end != NONE) {
+        let mut p = last_use_end;
+        while({ p < bs.len() and { int(bs[p]) != 10 } }) { p = p + 1 };
+        when(p < bs.len() and { int(bs[p]) == 10 }) { p = p + 1 };
+        return(p, @import_insert_byte)
+    };
+    let mut p = 0usize;
+    let mut after_comments = 0usize;
+    let mut going = true;
+    while({ going and { p < bs.len() } }) {
+        let mut ls = p;
+        while({ ls < bs.len() and { int(bs[ls]) == 32 or { int(bs[ls]) == 9 } } }) { ls = ls + 1 };
+        if(ls + 1 < bs.len() and { int(bs[ls]) == 47 } and { int(bs[ls + 1]) == 47 }) {
+            while({ p < bs.len() and { int(bs[p]) != 10 } }) { p = p + 1 };
+            when(p < bs.len() and { int(bs[p]) == 10 }) { p = p + 1 };
+            after_comments = p
+        } else if(ls < bs.len() and { int(bs[ls]) == 10 or { int(bs[ls]) == 13 } }) {
+            while({ p < bs.len() and { int(bs[p]) != 10 } }) { p = p + 1 };
+            when(p < bs.len() and { int(bs[p]) == 10 }) { p = p + 1 };
+            after_comments = p
+        } else {
+            going = false
+        }
+    };
+    after_comments
 }
 
 // ---------------------------------------------------------------- inlay hints

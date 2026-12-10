@@ -451,6 +451,75 @@ if command -v python3 >/dev/null 2>&1; then
     fi
 fi
 
+echo "=== [6/6] Autofix (--fix, --fix --dry-run, --diff, --allow) ==="
+cat > "$tmp/fix_all.glorious" <<'EOF'
+fn poly<E: EffectRow>(f: fn() -> () / {| E}) -> () / {Console | E} {
+    let mut untouched = 42;
+    let mut mutated = 1;
+    mutated = mutated + untouched;
+    while({ true }) {
+        if(mutated > 0) {
+            if(mutated > 2) { f() } else { () }
+        } else { () };
+        break(())
+    }
+}
+EOF
+cp "$tmp/fix_all.glorious" "$tmp/fix_orig.glorious"
+
+dry_out=$(run_lint --fix --dry-run "$tmp/fix_all.glorious" 2>&1)
+assert_contains "--fix --dry-run shows unified diff header" "$dry_out" "--- a/"
+assert_contains "--fix --dry-run rewrites legacy effect row" "$dry_out" "+fn poly<E: EffectRow>(f: fn() -> () / E) -> () / Console + E {"
+assert_contains "--fix --dry-run removes unused mut" "$dry_out" "+    let untouched = 42;"
+assert_contains "--fix --dry-run rewrites while({ true })" "$dry_out" "+    loop {"
+assert_contains "--fix --dry-run rewrites if..else { () }" "$dry_out" "+        when(mutated > 0) {"
+if cmp -s "$tmp/fix_all.glorious" "$tmp/fix_orig.glorious"; then
+    ok "--fix --dry-run leaves file unmodified on disk"
+else
+    bad "--fix --dry-run leaves file unmodified on disk" "file was modified"
+fi
+
+diff_out=$(run_lint --diff "$tmp/fix_all.glorious")
+assert_contains "--diff previews GLINT008 rewrite" "$diff_out" "+fn poly<E: EffectRow>(f: fn() -> () / E) -> () / Console + E {"
+if cmp -s "$tmp/fix_all.glorious" "$tmp/fix_orig.glorious"; then
+    ok "--diff leaves file unmodified on disk"
+else
+    bad "--diff leaves file unmodified on disk" "file was modified"
+fi
+
+# Selective --allow during --fix preserves allowed rules untouched
+cp "$tmp/fix_orig.glorious" "$tmp/fix_allow.glorious"
+run_lint --fix --allow GLINT006 "$tmp/fix_allow.glorious" >/dev/null 2>&1
+allow_text=$(cat "$tmp/fix_allow.glorious")
+assert_contains "--fix --allow GLINT006 keeps let mut untouched" "$allow_text" "let mut untouched = 42;"
+assert_contains "--fix --allow GLINT006 still fixes GLINT009" "$allow_text" "loop {"
+
+# Full --fix applies all 4 rules (GLINT001/006/008/009) in reverse byte order and leaves 0 warnings
+set +e
+fix_err=$(run_lint --fix --deny-warnings "$tmp/fix_all.glorious" 2>&1)
+rc_fix=$?
+set -e
+assert_exit "--fix --deny-warnings exits 0" "$rc_fix" 0
+assert_contains "--fix reports fixed count" "$fix_err" "fixed 6 issue(s)"
+
+fixed_text=$(cat "$tmp/fix_all.glorious")
+assert_contains "--fix applied GLINT008" "$fixed_text" "fn poly<E: EffectRow>(f: fn() -> () / E) -> () / Console + E {"
+assert_contains "--fix applied GLINT006" "$fixed_text" "let untouched = 42;"
+assert_contains "--fix preserved used mut" "$fixed_text" "let mut mutated = 1;"
+assert_contains "--fix applied GLINT009" "$fixed_text" "loop {"
+assert_contains "--fix applied nested GLINT001" "$fixed_text" "when(mutated > 2) { f() }"
+
+set +e
+recheck_out=$(run_lint --deny-warnings "$tmp/fix_all.glorious")
+rc_recheck=$?
+set -e
+assert_exit "re-lint after --fix exits 0 with --deny-warnings" "$rc_recheck" 0
+if [ -z "$recheck_out" ]; then
+    ok "re-lint after --fix produces 0 warnings"
+else
+    bad "re-lint after --fix produces 0 warnings" "unexpected warnings: $recheck_out"
+fi
+
 echo ""
 echo "=== Summary: $pass passed, $fail failed ==="
 [ "$fail" -eq 0 ]

@@ -30,11 +30,12 @@ pub mod lock;
 pub mod layout;
 
 use std::vec::{Vec};
-use std::host::{run_host, println, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
+use std::host::{run_host, println, eprintln, Console, Clock, monotonic, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
     run_process, child_spawn, child_wait, exit, env, current_dir, args, list_dir, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
 use manifest::{BuildProfile, AndroidConfig};
-use layout::{Layout, lay_out, map_errors};
+use layout::{Layout, lay_out, lay_out_harness, map_errors};
+use scan::{scan_attrs};
 use fetch::{Fetch};
 use say::{status};
 
@@ -44,7 +45,7 @@ fn tick(s: &str) -> String { text("`") + s + "`" }
 fn version_text() -> &'static str { "glorious-build 0.2.0" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --workspace            operate on all workspace members in topological dependency order\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TARGET] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               type-check and compile without linking\n  test [-p PKG] [--workspace] [--release] [--filter PAT]\n                                               build and run tests/*.glorious and [[test]]\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nTargets (--target):\n  linux-x64 | x86_64-linux-gnu                 ELF64 x86-64 Linux\n  win64 | x86_64-windows-gnu                   PE32+ x86-64 Windows (.exe)\n  wasm | wasm32-wasi                           WebAssembly 1.0 / WASI (.wasm)\n  android-arm64 | aarch64-linux-android        Android arm64-v8a (.so)\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
+    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --workspace            operate on all workspace members in topological dependency order\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TARGET] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               type-check and compile without linking\n  test [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--color MODE]\n                                               discover & run #[test] functions, tests/*.glorious and [[test]]\n  bench [-p PKG] [--workspace] [--release] [--filter PAT] [--list] [--iters N] [--warmup N]\n                                               discover & run #[bench] functions with ns/iter and throughput\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nTargets (--target):\n  linux-x64 | x86_64-linux-gnu                 ELF64 x86-64 Linux\n  win64 | x86_64-windows-gnu                   PE32+ x86-64 Windows (.exe)\n  wasm | wasm32-wasi                           WebAssembly 1.0 / WASI (.wasm)\n  android-arm64 | aarch64-linux-android        Android arm64-v8a (.so)\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -80,8 +81,15 @@ struct Options {
     bin: Option<String>,
     // (`-p NAME` / `--package NAME`: select workspace member.)
     package: Option<String>,
-    // (`--filter PAT`: test.)
+    // (`--filter PAT`: test / bench.)
     filter: Option<String>,
+    // (`--list`: test / bench.)
+    list: Bool,
+    // (`--color MODE`: test.)
+    color: Option<String>,
+    // (`--iters N` / `--warmup N`: bench.)
+    bench_iters: i64,
+    bench_warmup: i64,
     // (`--out DIR`: doc / android.)
     doc_out: Option<String>,
     // (`--release`: use `[profile.release]`.)
@@ -108,6 +116,10 @@ fn clone_options(o: &Options) -> Options {
         bin: o.bin.clone(),
         package: o.package.clone(),
         filter: o.filter.clone(),
+        list: o.list,
+        color: o.color.clone(),
+        bench_iters: o.bench_iters,
+        bench_warmup: o.bench_warmup,
         doc_out: o.doc_out.clone(),
         release: o.release,
         workspace: o.workspace,
@@ -593,78 +605,558 @@ fn new_package(where_: &str, lib: Bool, cwd: &str) -> Result<(), String> / {Cons
     Ok(())
 }
 
-fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+struct HarnessGroup {
+    tag: String,
+    is_harness: Bool,
+    // -1 = root library (None), -2 = root binary (&r.lib), >=0 = &r.tests[k] (or &r.benches[k]), >=10000 = &r.tests[k - 10000] in bench mode
+    unit_kind: i64,
+    calls: Vec<String>
+}
+
+struct DiscoveredCase {
+    display: String,
+    group_idx: usize,
+    fn_idx: usize
+}
+
+fn join_path_seg(base: &str, seg: &str) -> String {
+    if(base.len() == 0) { text(seg) }
+    else if(seg.len() == 0) { text(base) }
+    else { text(base) + "::" + seg }
+}
+
+fn discover_unit_attr_fns(
+    dir: &str,
+    u: &Unit,
+    display_prefix: &str,
+    call_prefix: &str,
+    want_bench: Bool
+) -> Vec<(String, String)> / {FileRead} {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for_n(u.modules.len()) { mi =>
+        let m = &u.modules[mi];
+        let full = paths::join(dir, m.file.as_str());
+        match(fsx::read(full.as_str())) {
+            Ok(src) =>
+                let sc = scan_attrs(src.as_str());
+                let items = if(want_bench) { &sc.benches } else { &sc.tests };
+                for_n(items.len()) { ai =>
+                    let af = &items[ai];
+                    let mut d = join_path_seg(display_prefix, m.path.as_str());
+                    let mut c = join_path_seg(call_prefix, m.path.as_str());
+                    for_n(af.mods.len()) { k =>
+                        d = join_path_seg(d.as_str(), af.mods[k].as_str());
+                        c = join_path_seg(c.as_str(), af.mods[k].as_str())
+                    };
+                    d = join_path_seg(d.as_str(), af.name.as_str());
+                    c = join_path_seg(c.as_str(), af.name.as_str());
+                    out.push((d, c))
+                },
+            Err(_) => ()
+        }
+    };
+    out
+}
+
+fn synthesize_test_harness(calls: &Vec<String>) -> String {
+    let mut s = text("fn main() {\n    std::host::run_host({\n");
+    s.push_str("        let __args = match(std::host::args()) { Ok(a) => a, Err(_) => std::vec::Vec::new() };\n");
+    s.push_str("        if(__args.len() >= 3 and { __args[1].as_str() == \"--run\" }) {\n");
+    s.push_str("            let __w = __args[2].as_str();\n");
+    for_n(calls.len()) { i =>
+        let kw = if(i == 0) { "            if" } else { "            else if" };
+        s.push_str(kw);
+        s.push_str("(__w == \"");
+        s.push_str(i.to_string().as_str());
+        s.push_str("\") { let _ = ");
+        s.push_str(calls[i].as_str());
+        s.push_str("(); () }\n")
+    };
+    s.push_str("            else { std::host::exit(2i32) }\n");
+    s.push_str("        } else {\n");
+    for_n(calls.len()) { i =>
+        s.push_str("            let _ = ");
+        s.push_str(calls[i].as_str());
+        s.push_str("();\n")
+    };
+    s.push_str("            ()\n");
+    s.push_str("        };\n");
+    s.push_str("        std::host::exit(0i32)\n    })\n}\n");
+    s
+}
+
+fn synthesize_bench_harness(calls: &Vec<String>) -> String {
+    let mut s = text("fn __glorious_parse_i64(s: &str, fallback: i64) -> i64 {\n");
+    s.push_str("    match(s.parse_int()) { Some(n) => n, None => fallback }\n}\n\n");
+    s.push_str("fn __glorious_run_bench(idx: usize, warmup: i64, fixed_iters: i64) / {std::host::Clock, std::host::Console} {\n");
+    s.push_str("    let mut __wi = 0i64;\n");
+    s.push_str("    while({ __wi < warmup }) {\n");
+    for_n(calls.len()) { i =>
+        let kw = if(i == 0) { "        if" } else { "        else if" };
+        s.push_str(kw);
+        s.push_str("(idx == ");
+        s.push_str(i.to_string().as_str());
+        s.push_str("usize) { let _ = ");
+        s.push_str(calls[i].as_str());
+        s.push_str("(); () }\n")
+    };
+    s.push_str("        else { () };\n        __wi = __wi + 1i64\n    };\n");
+    s.push_str("    let mut __iters = if(fixed_iters > 0i64) { fixed_iters } else { 64i64 };\n");
+    s.push_str("    when(fixed_iters <= 0i64) {\n");
+    s.push_str("        let mut __cal = true;\n");
+    s.push_str("        while({ __cal }) {\n");
+    s.push_str("            let __c0 = std::host::monotonic();\n");
+    s.push_str("            let mut __ci = 0i64;\n");
+    s.push_str("            while({ __ci < __iters }) {\n");
+    for_n(calls.len()) { i =>
+        let kw = if(i == 0) { "                if" } else { "                else if" };
+        s.push_str(kw);
+        s.push_str("(idx == ");
+        s.push_str(i.to_string().as_str());
+        s.push_str("usize) { let _ = ");
+        s.push_str(calls[i].as_str());
+        s.push_str("(); () }\n")
+    };
+    s.push_str("                else { () };\n                __ci = __ci + 1i64\n            };\n");
+    s.push_str("            let __c1 = std::host::monotonic();\n");
+    s.push_str("            let __cdt = if(__c1 > __c0) { __c1 - __c0 } else { 1i64 };\n");
+    s.push_str("            if(__cdt >= 20000000i64 or { __iters >= 1000000i64 }) { __cal = false }\n");
+    s.push_str("            else { __iters = __iters * 2i64 }\n");
+    s.push_str("        }\n    };\n");
+    s.push_str("    let __t0 = std::host::monotonic();\n");
+    s.push_str("    let mut __ki = 0i64;\n");
+    s.push_str("    while({ __ki < __iters }) {\n");
+    for_n(calls.len()) { i =>
+        let kw = if(i == 0) { "        if" } else { "        else if" };
+        s.push_str(kw);
+        s.push_str("(idx == ");
+        s.push_str(i.to_string().as_str());
+        s.push_str("usize) { let _ = ");
+        s.push_str(calls[i].as_str());
+        s.push_str("(); () }\n")
+    };
+    s.push_str("        else { () };\n        __ki = __ki + 1i64\n    };\n");
+    s.push_str("    let __t1 = std::host::monotonic();\n");
+    s.push_str("    let __dt = if(__t1 > __t0) { __t1 - __t0 } else { 1i64 };\n");
+    s.push_str("    let __line = String::from(\"__GLORIOUS_BENCH__ \") + __iters.to_string().as_str() + \" \" + __dt.to_string().as_str();\n");
+    s.push_str("    std::host::println(__line.as_str())\n}\n\n");
+    s.push_str("fn main() {\n    std::host::run_host({\n");
+    s.push_str("        let __args = match(std::host::args()) { Ok(a) => a, Err(_) => std::vec::Vec::new() };\n");
+    s.push_str("        let __warmup = if(__args.len() >= 4) { __glorious_parse_i64(__args[3].as_str(), 10i64) } else { 10i64 };\n");
+    s.push_str("        let __fixed = if(__args.len() >= 5) { __glorious_parse_i64(__args[4].as_str(), 0i64) } else { 0i64 };\n");
+    s.push_str("        if(__args.len() >= 3 and { __args[1].as_str() == \"--run\" }) {\n");
+    s.push_str("            let __idx = __glorious_parse_i64(__args[2].as_str(), 0i64 - 1i64);\n");
+    s.push_str("            if(__idx >= 0i64 and { (__idx as usize) < ");
+    s.push_str(calls.len().to_string().as_str());
+    s.push_str("usize }) { __glorious_run_bench(__idx as usize, __warmup, __fixed) } else { std::host::exit(2i32) }\n");
+    s.push_str("        } else {\n");
+    s.push_str("            for_n(");
+    s.push_str(calls.len().to_string().as_str());
+    s.push_str("usize) { __i => __glorious_run_bench(__i, __warmup, __fixed) }\n");
+    s.push_str("        };\n");
+    s.push_str("        std::host::exit(0i32)\n    })\n}\n");
+    s
+}
+
+fn use_color(o: &Options) -> Bool / {ProcessEnvironment} {
+    match(&o.color) {
+        Some(m) => if(m.as_str() == "always") { true } else if(m.as_str() == "never") { false } else {
+            variable("NO_COLOR").is_none() and {
+                match(variable("CLICOLOR_FORCE")) { Some(v) => v.as_str() != "0" and { v.len() > 0 }, None => false }
+            }
+        },
+        None =>
+            variable("NO_COLOR").is_none() and {
+                match(variable("CLICOLOR_FORCE")) { Some(v) => v.as_str() != "0" and { v.len() > 0 }, None => false }
+            }
+    }
+}
+
+fn color_ok(colored: Bool) -> &'static str { if(colored) { "\x1b[32mok\x1b[0m" } else { "ok" } }
+fn color_failed(colored: Bool) -> &'static str { if(colored) { "\x1b[31mFAILED\x1b[0m" } else { "FAILED" } }
+
+fn format_two_digits(v: i64) -> String {
+    if(v < 10i64) { text("0") + v.to_string().as_str() } else { v.to_string() }
+}
+
+fn format_ms(dt_ns: i64) -> String {
+    let clamped = if(dt_ns < 0i64) { 0i64 } else { dt_ns };
+    let whole = clamped / 1000000i64;
+    let frac = (clamped % 1000000i64) / 10000i64;
+    whole.to_string() + "." + format_two_digits(frac).as_str() + " ms"
+}
+
+fn format_bench_stats(iters: i64, dt_ns: i64) -> String {
+    let n = if(iters > 0i64) { iters } else { 1i64 };
+    let dt = if(dt_ns > 0i64) { dt_ns } else { 1i64 };
+    let ns_whole = dt / n;
+    let ns_frac = ((dt % n) * 100i64) / n;
+    let ips = (n * 1000000000i64) / dt;
+    let tput = if(ips >= 1000000i64) {
+        let m_w = ips / 1000000i64;
+        let m_f = (ips % 1000000i64) / 10000i64;
+        m_w.to_string() + "." + format_two_digits(m_f).as_str() + " M iter/s"
+    } else if(ips >= 1000i64) {
+        let k_w = ips / 1000i64;
+        let k_f = (ips % 1000i64) / 10i64;
+        k_w.to_string() + "." + format_two_digits(k_f).as_str() + " K iter/s"
+    } else {
+        ips.to_string() + " iter/s"
+    };
+    ns_whole.to_string() + "." + format_two_digits(ns_frac).as_str() + " ns/iter (" + n.to_string().as_str() + " iters, " + tput.as_str() + ")"
+}
+
+fn parse_bench_marker(out_s: &str) -> Option<(i64, i64)> {
+    let lines = out_s.split("\n");
+    let mut found: Option<(i64, i64)> = None;
+    for_n(lines.len()) { i =>
+        let ln = lines[i].trim();
+        when(ln.starts_with("__GLORIOUS_BENCH__ ")) {
+            let rest = ln.slice(19, ln.len()).trim();
+            let parts = rest.split(" ");
+            when(parts.len() >= 2) {
+                match((parts[0].parse_int(), parts[1].parse_int())) {
+                    (Some(it), Some(dt)) => found = Some((it, dt)),
+                    _ => ()
+                }
+            }
+        }
+    };
+    found
+}
+
+fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @test_pkg(Err(e)) };
     let r = root_of(&p);
-    let mut selected: Vec<usize> = Vec::new();
+    let mut groups: Vec<HarnessGroup> = Vec::new();
+    let mut cases: Vec<DiscoveredCase> = Vec::new();
+    // 1. Discover `#[test]` functions in the root package's own source files (`src/lib.glorious` or `src/main.glorious` + submodules).
+    let root_call_prefix = if(r.lib.has_main) { "" } else { r.name.as_str() };
+    let root_tests = discover_unit_attr_fns(r.dir.as_str(), &r.lib, r.name.as_str(), root_call_prefix, false);
+    when(root_tests.len() > 0) {
+        let gi = groups.len();
+        let mut calls: Vec<String> = Vec::new();
+        for_n(root_tests.len()) { i =>
+            cases.push(DiscoveredCase { display: root_tests[i].0.clone(), group_idx: gi, fn_idx: i });
+            calls.push(root_tests[i].1.clone())
+        };
+        groups.push(HarnessGroup {
+            tag: text("unit"),
+            is_harness: true,
+            unit_kind: if(r.lib.has_main) { 0i64 - 2i64 } else { 0i64 - 1i64 },
+            calls: calls
+        })
+    };
+    // 2. Discover `#[test]` functions AND standalone `fn main()` tests in `tests/*.glorious` and `[[test]]`.
     for_n(r.tests.len()) { ti =>
+        let u = &r.tests[ti];
+        let pref = r.name.clone() + "::" + u.name.as_str();
+        let u_tests = discover_unit_attr_fns(r.dir.as_str(), u, pref.as_str(), "", false);
+        if(u_tests.len() > 0) {
+            let gi = groups.len();
+            let mut calls: Vec<String> = Vec::new();
+            for_n(u_tests.len()) { i =>
+                cases.push(DiscoveredCase { display: u_tests[i].0.clone(), group_idx: gi, fn_idx: i });
+                calls.push(u_tests[i].1.clone())
+            };
+            groups.push(HarnessGroup {
+                tag: text("ht_") + u.name.as_str(),
+                is_harness: true,
+                unit_kind: ti as i64,
+                calls: calls
+            })
+        } else if(u.has_main) {
+            let gi = groups.len();
+            cases.push(DiscoveredCase { display: pref, group_idx: gi, fn_idx: 0usize });
+            groups.push(HarnessGroup {
+                tag: u.name.clone(),
+                is_harness: false,
+                unit_kind: ti as i64,
+                calls: Vec::new()
+            })
+        } else { () }
+    };
+    let total = cases.len();
+    let mut selected: Vec<usize> = Vec::new();
+    for_n(total) { ci =>
         let keep = match(&o.filter) {
-            Some(pat) => r.tests[ti].name.as_str().find(pat.as_str()).is_some(),
+            Some(pat) => cases[ci].display.as_str().find(pat.as_str()).is_some(),
             None => true
         };
-        when(keep) { selected.push(ti) }
+        when(keep) { selected.push(ci) }
     };
-    if(r.tests.len() == 0) {
-        status("Running", (text("0 tests for ") + r.name.as_str() + " (no tests/*.glorious or [[test]] found)").as_str());
+    let filtered_out = total - selected.len();
+    when(o.list) {
+        for_n(selected.len()) { si =>
+            println((cases[selected[si]].display.clone() + ": test").as_str())
+        };
+        let tword = if(selected.len() == 1) { "test" } else { "tests" };
+        println((selected.len().to_string() + " " + tword + ", " + filtered_out.to_string().as_str() + " filtered out").as_str());
+        @test_pkg(Ok(()))
+    };
+    let colored = use_color(o);
+    if(total == 0) {
+        status("Running", (text("0 tests for ") + r.name.as_str() + " (no #[test] or tests/*.glorious found)").as_str());
         @test_pkg(Ok(()))
     } else if(selected.len() == 0) {
         status("Running", (text("0 tests for ") + r.name.as_str() + " (none matched filter)").as_str());
+        let summary = text("test result: ") + color_ok(colored) + ". 0 passed; 0 failed; " + filtered_out.to_string().as_str() + " filtered out";
+        println(summary.as_str());
         @test_pkg(Ok(()))
     } else { () };
     let prof = effective_profile(r, o.release);
     let stamp_text = build_stamp_text(&p, &prof, o.release, &None);
     let tbin = paths::join(p.target.as_str(), "test");
     match(fsx::make_dirs(tbin.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
-    let mut stale: Vec<usize> = Vec::new();
+    // Collect unique groups required by selected tests.
+    let mut needed_groups: Vec<usize> = Vec::new();
     for_n(selected.len()) { si =>
-        let u = &r.tests[selected[si]];
-        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
-        let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
-        when(not(fresh)) { stale.push(selected[si]) }
+        let gi = cases[selected[si]].group_idx;
+        when(not(needed_groups.contains(&gi))) { needed_groups.push(gi) }
+    };
+    let mut stale: Vec<usize> = Vec::new();
+    for_n(needed_groups.len()) { ni =>
+        let gi = needed_groups[ni];
+        let g = &groups[gi];
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let g_stamp = stamp_text.clone() + "group " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
+        let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == g_stamp.as_str(), Err(_) => false } };
+        when(not(fresh)) { stale.push(gi) }
     };
     if(stale.len() == 0) {
         status("Fresh", (describe(r, cwd) + " tests").as_str())
     } else {
         compiling(&p, "Compiling", cwd);
         for_n(stale.len()) { j =>
-            let u = &r.tests[stale[j]];
-            let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
-            let layout = match(lay_out(&p.pkgs, Some(u), paths::join(p.target.as_str(), (text("src/test_") + r.name.as_str() + "_" + u.name.as_str()).as_str()).as_str(), cwd)) {
-                Ok(l) => l, Err(e) => @test_pkg(Err(e))
+            let gi = stale[j];
+            let g = &groups[gi];
+            let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+            let g_stamp = stamp_text.clone() + "group " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
+            let src_dir = paths::join(p.target.as_str(), (text("src/test_") + r.name.as_str() + "_" + g.tag.as_str()).as_str());
+            let layout = if(g.is_harness) {
+                let hsrc = synthesize_test_harness(&g.calls);
+                let uopt: Option<&Unit> = if(g.unit_kind == 0i64 - 1i64) { None }
+                    else if(g.unit_kind == 0i64 - 2i64) { Some(&r.lib) }
+                    else { Some(&r.tests[g.unit_kind as usize]) };
+                match(lay_out_harness(&p.pkgs, uopt, hsrc.as_str(), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @test_pkg(Err(e)) }
+            } else {
+                let u = &r.tests[g.unit_kind as usize];
+                match(lay_out(&p.pkgs, Some(u), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @test_pkg(Err(e)) }
             };
             match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
-            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) }
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) }
         }
     };
     status("Running", (selected.len().to_string() + " test" + (if(selected.len() == 1) { "" } else { "s" }) + " for " + r.name.as_str()).as_str());
     let mut passed = 0usize;
     let mut failed = 0usize;
     for_n(selected.len()) { ri =>
-        let u = &r.tests[selected[ri]];
-        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
-        match(run_process(exe.clone(), Vec::new(), Vec::new())) {
+        let tc = &cases[selected[ri]];
+        let g = &groups[tc.group_idx];
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let mut run_args: Vec<String> = Vec::new();
+        when(g.is_harness) {
+            run_args.push(text("--run"));
+            run_args.push(tc.fn_idx.to_string())
+        };
+        let t0 = monotonic();
+        let res = run_process(exe.clone(), run_args, Vec::new());
+        let t1 = monotonic();
+        let elapsed = format_ms(t1 - t0);
+        match(res) {
             Err(e) =>
                 failed = failed + 1;
-                eprintln((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... FAILED (" + fsx::why(e).as_str() + ")").as_str()),
+                eprintln((text("test ") + tc.display.as_str() + " ... " + color_failed(colored) + " (" + fsx::why(e).as_str() + ") (" + elapsed.as_str() + ")").as_str()),
             Ok(done) =>
                 let code = done.code;
                 let out_s = bytes_text(done.stdout);
                 let err_s = bytes_text(done.stderr);
                 if(code == 0i32) {
                     passed = passed + 1;
-                    println((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... ok").as_str())
+                    println((text("test ") + tc.display.as_str() + " ... " + color_ok(colored) + " (" + elapsed.as_str() + ")").as_str())
                 } else {
                     failed = failed + 1;
-                    println((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... FAILED (exit " + code.to_string().as_str() + ")").as_str());
+                    println((text("test ") + tc.display.as_str() + " ... " + color_failed(colored) + " (exit " + code.to_string().as_str() + ") (" + elapsed.as_str() + ")").as_str());
                     when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
                     when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () }
                 }
         }
     };
-    let summary = text("test result: ") + (if(failed == 0) { "ok" } else { "FAILED" }) + ". " + passed.to_string().as_str() + " passed; " + failed.to_string().as_str() + " failed";
+    let status_word = if(failed == 0) { color_ok(colored) } else { color_failed(colored) };
+    let summary = text("test result: ") + status_word + ". " + passed.to_string().as_str() + " passed; " + failed.to_string().as_str() + " failed; " + filtered_out.to_string().as_str() + " filtered out";
     println(summary.as_str());
     if(failed == 0) { Ok(()) } else { Err(failed.to_string() + " of " + selected.len().to_string().as_str() + " tests failed in " + tick(r.name.as_str()).as_str()) }
+}
+
+fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @bench_pkg(Err(e)) };
+    let r = root_of(&p);
+    let mut groups: Vec<HarnessGroup> = Vec::new();
+    let mut cases: Vec<DiscoveredCase> = Vec::new();
+    // 1. Discover `#[bench]` in root package sources (`src/lib.glorious` or `src/main.glorious` + submodules).
+    let root_call_prefix = if(r.lib.has_main) { "" } else { r.name.as_str() };
+    let root_benches = discover_unit_attr_fns(r.dir.as_str(), &r.lib, r.name.as_str(), root_call_prefix, true);
+    when(root_benches.len() > 0) {
+        let gi = groups.len();
+        let mut calls: Vec<String> = Vec::new();
+        for_n(root_benches.len()) { i =>
+            cases.push(DiscoveredCase { display: root_benches[i].0.clone(), group_idx: gi, fn_idx: i });
+            calls.push(root_benches[i].1.clone())
+        };
+        groups.push(HarnessGroup {
+            tag: text("unit"),
+            is_harness: true,
+            unit_kind: if(r.lib.has_main) { 0i64 - 2i64 } else { 0i64 - 1i64 },
+            calls: calls
+        })
+    };
+    // 2. Discover `#[bench]` in `benches/*.glorious`.
+    for_n(r.benches.len()) { bi =>
+        let u = &r.benches[bi];
+        let pref = r.name.clone() + "::" + u.name.as_str();
+        let u_benches = discover_unit_attr_fns(r.dir.as_str(), u, pref.as_str(), "", true);
+        when(u_benches.len() > 0) {
+            let gi = groups.len();
+            let mut calls: Vec<String> = Vec::new();
+            for_n(u_benches.len()) { i =>
+                cases.push(DiscoveredCase { display: u_benches[i].0.clone(), group_idx: gi, fn_idx: i });
+                calls.push(u_benches[i].1.clone())
+            };
+            groups.push(HarnessGroup {
+                tag: text("b_") + u.name.as_str(),
+                is_harness: true,
+                unit_kind: bi as i64,
+                calls: calls
+            })
+        }
+    };
+    // 3. Also discover `#[bench]` placed inside `tests/*.glorious`.
+    for_n(r.tests.len()) { ti =>
+        let u = &r.tests[ti];
+        let pref = r.name.clone() + "::" + u.name.as_str();
+        let u_benches = discover_unit_attr_fns(r.dir.as_str(), u, pref.as_str(), "", true);
+        when(u_benches.len() > 0) {
+            let gi = groups.len();
+            let mut calls: Vec<String> = Vec::new();
+            for_n(u_benches.len()) { i =>
+                cases.push(DiscoveredCase { display: u_benches[i].0.clone(), group_idx: gi, fn_idx: i });
+                calls.push(u_benches[i].1.clone())
+            };
+            groups.push(HarnessGroup {
+                tag: text("tb_") + u.name.as_str(),
+                is_harness: true,
+                unit_kind: 10000i64 + (ti as i64),
+                calls: calls
+            })
+        }
+    };
+    let total = cases.len();
+    let mut selected: Vec<usize> = Vec::new();
+    for_n(total) { ci =>
+        let keep = match(&o.filter) {
+            Some(pat) => cases[ci].display.as_str().find(pat.as_str()).is_some(),
+            None => true
+        };
+        when(keep) { selected.push(ci) }
+    };
+    let filtered_out = total - selected.len();
+    when(o.list) {
+        for_n(selected.len()) { si =>
+            println((cases[selected[si]].display.clone() + ": bench").as_str())
+        };
+        let bword = if(selected.len() == 1) { "benchmark" } else { "benchmarks" };
+        println((selected.len().to_string() + " " + bword + ", " + filtered_out.to_string().as_str() + " filtered out").as_str());
+        @bench_pkg(Ok(()))
+    };
+    if(total == 0) {
+        status("Benchmarking", (text("0 benchmarks for ") + r.name.as_str() + " (no #[bench] functions found)").as_str());
+        @bench_pkg(Ok(()))
+    } else if(selected.len() == 0) {
+        status("Benchmarking", (text("0 benchmarks for ") + r.name.as_str() + " (none matched filter)").as_str());
+        println((text("bench result: ok. 0 benchmarked; ") + filtered_out.to_string().as_str() + " filtered out").as_str());
+        @bench_pkg(Ok(()))
+    } else { () };
+    let prof = effective_profile(r, o.release);
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &None);
+    let bbin = paths::join(p.target.as_str(), "bench");
+    match(fsx::make_dirs(bbin.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+    let mut needed_groups: Vec<usize> = Vec::new();
+    for_n(selected.len()) { si =>
+        let gi = cases[selected[si]].group_idx;
+        when(not(needed_groups.contains(&gi))) { needed_groups.push(gi) }
+    };
+    let mut stale: Vec<usize> = Vec::new();
+    for_n(needed_groups.len()) { ni =>
+        let gi = needed_groups[ni];
+        let g = &groups[gi];
+        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let g_stamp = stamp_text.clone() + "bench " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
+        let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == g_stamp.as_str(), Err(_) => false } };
+        when(not(fresh)) { stale.push(gi) }
+    };
+    if(stale.len() == 0) {
+        status("Fresh", (describe(r, cwd) + " benchmarks").as_str())
+    } else {
+        compiling(&p, "Compiling", cwd);
+        for_n(stale.len()) { j =>
+            let gi = stale[j];
+            let g = &groups[gi];
+            let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+            let g_stamp = stamp_text.clone() + "bench " + g.tag.as_str() + " " + g.calls.len().to_string().as_str() + "\n";
+            let src_dir = paths::join(p.target.as_str(), (text("src/bench_") + r.name.as_str() + "_" + g.tag.as_str()).as_str());
+            let hsrc = synthesize_bench_harness(&g.calls);
+            let uopt: Option<&Unit> = if(g.unit_kind == 0i64 - 1i64) { None }
+                else if(g.unit_kind == 0i64 - 2i64) { Some(&r.lib) }
+                else if(g.unit_kind >= 10000i64) { Some(&r.tests[(g.unit_kind - 10000i64) as usize]) }
+                else { Some(&r.benches[g.unit_kind as usize]) };
+            let layout = match(lay_out_harness(&p.pkgs, uopt, hsrc.as_str(), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @bench_pkg(Err(e)) };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+            match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) }
+        }
+    };
+    status("Running", (selected.len().to_string() + " benchmark" + (if(selected.len() == 1) { "" } else { "s" }) + " for " + r.name.as_str()).as_str());
+    let mut ran = 0usize;
+    let mut failed = 0usize;
+    let warmup = if(o.bench_warmup >= 0i64) { o.bench_warmup } else { 10i64 };
+    let fixed_iters = o.bench_iters;
+    for_n(selected.len()) { ri =>
+        let bc = &cases[selected[ri]];
+        let g = &groups[bc.group_idx];
+        let exe = paths::join(bbin.as_str(), (r.name.clone() + "__" + g.tag.as_str()).as_str());
+        let mut run_args: Vec<String> = Vec::new();
+        run_args.push(text("--run"));
+        run_args.push(bc.fn_idx.to_string());
+        run_args.push(warmup.to_string());
+        run_args.push(fixed_iters.to_string());
+        match(run_process(exe.clone(), run_args, Vec::new())) {
+            Err(e) =>
+                failed = failed + 1;
+                eprintln((text("bench ") + bc.display.as_str() + " ... FAILED (" + fsx::why(e).as_str() + ")").as_str()),
+            Ok(done) =>
+                let code = done.code;
+                let out_s = bytes_text(done.stdout);
+                let err_s = bytes_text(done.stderr);
+                if(code == 0i32) {
+                    match(parse_bench_marker(out_s.as_str())) {
+                        Some((it, dt)) =>
+                            ran = ran + 1;
+                            println((text("bench ") + bc.display.as_str() + " ... " + format_bench_stats(it, dt).as_str()).as_str()),
+                        None =>
+                            failed = failed + 1;
+                            eprintln((text("bench ") + bc.display.as_str() + " ... FAILED (missing timing output)").as_str())
+                    }
+                } else {
+                    failed = failed + 1;
+                    println((text("bench ") + bc.display.as_str() + " ... FAILED (exit " + code.to_string().as_str() + ")").as_str());
+                    when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
+                    when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () }
+                }
+        }
+    };
+    println((text("bench result: ") + (if(failed == 0) { "ok" } else { "FAILED" }) + ". " + ran.to_string().as_str() + " benchmarked; " + failed.to_string().as_str() + " failed; " + filtered_out.to_string().as_str() + " filtered out").as_str());
+    if(failed == 0) { Ok(()) } else { Err(failed.to_string() + " of " + selected.len().to_string().as_str() + " benchmarks failed in " + tick(r.name.as_str()).as_str()) }
 }
 
 fn tree_node(pkgs: &Vec<Package>, p: &Package, cwd: &str, prefix: &str, is_root: Bool, is_last: Bool, seen: &mut Vec<String>) / {Console} {
@@ -706,6 +1198,7 @@ fn collect_pkg_files(r: &Package) -> Vec<String> {
     add_unit(&mut out, r.dir.as_str(), &r.lib);
     for_n(r.bins.len()) { bi => add_unit(&mut out, r.dir.as_str(), &r.bins[bi]) };
     for_n(r.tests.len()) { ti => add_unit(&mut out, r.dir.as_str(), &r.tests[ti]) };
+    for_n(r.benches.len()) { bi => add_unit(&mut out, r.dir.as_str(), &r.benches[bi]) };
     out
 }
 
@@ -1466,7 +1959,7 @@ fn android_cmd(rest: &Vec<String>, cwd: &str, base_o: &Options) -> i32
 }
 
 fn suggest_command(bad: &str) -> Option<&'static str> {
-    let cmds = ["new", "build", "run", "check", "test", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
+    let cmds = ["new", "build", "run", "check", "test", "bench", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
     let mut best_d = 3usize;
     let mut best: Option<&'static str> = None;
     for_n(cmds.len()) { i =>
@@ -1607,10 +2100,11 @@ fn fail(e: String) -> i32 / {Console} { eprintln((text("error: ") + e.as_str()).
 
 fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Err(e) => fail(e) } }
 
-fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     if(c == "build") { done(match(build(root, here, o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
     else if(c == "check") { done(check(root, here, o)) }
     else if(c == "test") { done(test_pkg(root, here, o)) }
+    else if(c == "bench") { done(bench_pkg(root, here, o)) }
     else if(c == "clean") { done(clean(root, here, o)) }
     else if(c == "update") { done(update(root, here, o)) }
     else if(c == "publish") { done(publish(root, here, o)) }
@@ -1624,10 +2118,10 @@ fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<S
     }
 }
 
-fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn main_with(a: Vec<String>) -> i32 / {Console, Clock, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options {
-        manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, doc_out: None,
+        manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, list: false, color: None, bench_iters: 0i64, bench_warmup: 10i64, doc_out: None,
         release: false, workspace: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
     };
     // (Before the command: global flags; after it, its own.)
@@ -1674,7 +2168,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     when(c == "android") {
         @main_with(android_cmd(&rest, cwd.as_str(), &o))
     };
-    let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "clean" }
+    let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "bench" } or { c == "clean" }
         or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" };
     when(not(valid_cmd)) {
         eprintln(usage());
@@ -1688,7 +2182,8 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     while({ k < rest.len() }) {
         let w = rest[k].as_str();
         let takes_bin = c == "build" or { c == "run" } or { c == "check" };
-        let takes_release = takes_bin or { c == "test" };
+        let takes_release = takes_bin or { c == "test" } or { c == "bench" };
+        let is_tb = c == "test" or { c == "bench" };
         if(own and { c != "run" } and { w == "-h" or { w == "--help" } }) {
             eprintln(usage()); @main_with(0i32)
         } else if(own and { w == "--release" } and { takes_release }) {
@@ -1713,8 +2208,32 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                 };
                 k = k + 1
             } else { @main_with(fail(text("--target needs a target triple"))) }
-        } else if(own and { c == "test" } and { w == "--filter" }) {
+        } else if(own and { is_tb } and { w == "--filter" }) {
             if(k + 1 < rest.len()) { o.filter = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--filter needs a pattern"))) }
+        } else if(own and { is_tb } and { w.starts_with("--filter=") }) {
+            o.filter = Some(text(w.slice(9, w.len())))
+        } else if(own and { is_tb } and { w == "--list" }) {
+            o.list = true
+        } else if(own and { c == "test" } and { w == "--color" }) {
+            if(k + 1 < rest.len()) { o.color = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--color needs always, never, or auto"))) }
+        } else if(own and { c == "test" } and { w.starts_with("--color=") }) {
+            o.color = Some(text(w.slice(8, w.len())))
+        } else if(own and { c == "bench" } and { w == "--iters" }) {
+            if(k + 1 < rest.len()) {
+                match(rest[k + 1].as_str().parse_int()) {
+                    Some(n) => if(n > 0i64) { o.bench_iters = n } else { @main_with(fail(text("--iters needs a positive integer"))) },
+                    None => @main_with(fail(text("--iters needs a positive integer")))
+                };
+                k = k + 1
+            } else { @main_with(fail(text("--iters needs a positive integer"))) }
+        } else if(own and { c == "bench" } and { w == "--warmup" }) {
+            if(k + 1 < rest.len()) {
+                match(rest[k + 1].as_str().parse_int()) {
+                    Some(n) => if(n >= 0i64) { o.bench_warmup = n } else { @main_with(fail(text("--warmup needs a non-negative integer"))) },
+                    None => @main_with(fail(text("--warmup needs a non-negative integer")))
+                };
+                k = k + 1
+            } else { @main_with(fail(text("--warmup needs a non-negative integer"))) }
         } else if(own and { c == "fmt" } and { w == "--check" }) {
             o.fmt_check = true
         } else if(own and { c == "doc" } and { w == "--markdown" }) {
@@ -1729,7 +2248,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         } else if(c == "run") {
             if(own and { w == "--" }) { () } else { program_args.push(text(w)) };
             own = false
-        } else if(c == "test" and { not(w.starts_with("-")) } and { o.filter.is_none() }) {
+        } else if(is_tb and { not(w.starts_with("-")) } and { o.filter.is_none() }) {
             o.filter = Some(text(w))
         } else if(c == "update" and { not(w.starts_with("-")) }) { o.names.push(text(w)) }
         else { @main_with(fail(tick(c) + " takes no " + tick(w).as_str())) };
