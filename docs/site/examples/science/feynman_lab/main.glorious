@@ -1,0 +1,1019 @@
+// Feynman-100 Symbolic Regression Live Lab (Pure-Glorious WASM Engine)
+// Inspired by BEAGLE Feynman-100: zero-import evolutionary expression-tree
+// discovery with closed-form OLS linear scaling, constant hill-climbing,
+// parsimony pressure, and bottom-up algebraic simplification.
+
+use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_nearest, f64_sqrt};
+
+const STATE_SLOT: usize = 64usize;
+
+const N_PTS: usize = 64usize;
+const POP_SIZE: usize = 80usize;
+const MAX_NODES: usize = 15usize; // Complete binary tree of depth 3 (indices 0..14)
+const IND_STRIDE: usize = 320usize;
+
+// Expression tree opcodes
+const OP_X: i64 = 0i64;
+const OP_CONST: i64 = 1i64;
+const OP_SIN: i64 = 2i64;
+const OP_COS: i64 = 3i64;
+const OP_EXP: i64 = 4i64;
+const OP_SQ: i64 = 5i64;
+const OP_NEG: i64 = 6i64;
+const OP_ADD: i64 = 7i64;
+const OP_SUB: i64 = 8i64;
+const OP_MUL: i64 = 9i64;
+const OP_DIV: i64 = 10i64;
+
+// Arena memory layout
+const OFF_GEN: usize = 0usize;         // i64 generation counter
+const OFF_PRESET: usize = 8usize;      // i64 current preset id
+const OFF_RNG: usize = 16usize;        // u64 xorshift64* state
+const OFF_TARGET_VAR: usize = 24usize; // f64 variance of target y (for R^2)
+const OFF_TARGET_MEAN: usize = 32usize;// f64 mean of target y
+
+const OFF_XS: usize = 64usize;         // 64 * f64 (512 bytes -> 576)
+const OFF_YS: usize = 576usize;        // 64 * f64 (512 bytes -> 1088)
+const OFF_TMP_RAW: usize = 1088usize;  // 64 * f64 (512 bytes -> 1600)
+const OFF_OUT_PRED: usize = 1600usize; // 64 * f64 (512 bytes -> 2112)
+const OFF_FMT_BUF: usize = 2112usize;  // 512 bytes UTF-8 scratch (-> 2624)
+
+const OFF_CHAMP: usize = 2624usize;    // 320 bytes (-> 2944)
+const OFF_SIMP: usize = 2944usize;     // 320 bytes (-> 3264)
+const OFF_SCRATCH: usize = 3264usize;  // 320 bytes (-> 3584)
+const OFF_POP_A: usize = 3584usize;    // 80 * 320 = 25600 bytes (-> 29184)
+const OFF_POP_B: usize = 29184usize;   // 80 * 320 = 25600 bytes (-> 54784)
+const ARENA_BYTES: usize = 57344usize;
+
+// Per-individual field offsets
+const IND_OPS: usize = 0usize;         // 15 * i64 (120 bytes)
+const IND_VALS: usize = 120usize;      // 15 * f64 (120 bytes)
+const IND_SCALE: usize = 240usize;     // f64
+const IND_BIAS: usize = 248usize;      // f64
+const IND_MSE: usize = 256usize;       // f64
+const IND_FIT: usize = 264usize;       // f64
+const IND_COMP: usize = 272usize;      // i64
+
+const PI: f64 = 3.14159265358979323846;
+const TAU: f64 = 6.28318530717958647692;
+const INV_TAU: f64 = 0.15915494309189533577;
+const LN2: f64 = 0.69314718055994530942;
+const INV_LN2: f64 = 1.44269504088896340736;
+
+// ---------------------------------------------------------------- Linear Memory Accessors
+
+fn ld_i64(addr: usize) -> i64 { unsafe { ptr_read<i64>(addr, 64) } }
+fn st_i64(addr: usize, v: i64) { unsafe { ptr_write(addr, 64, v) } }
+fn ld_u64(addr: usize) -> u64 { unsafe { ptr_read<u64>(addr, -64) } }
+fn st_u64(addr: usize, v: u64) { unsafe { ptr_write(addr, 64, v) } }
+fn ld_f64(addr: usize) -> f64 { f64_of(unsafe { ptr_read<i64>(addr, 64) }) }
+fn st_f64(addr: usize, v: f64) { unsafe { ptr_write(addr, 64, f64_bits(v)) } }
+fn st_u8(addr: usize, b: u8) { unsafe { ptr_write(addr, 8, b) } }
+
+fn ind_op(ind: usize, node: usize) -> i64 { ld_i64(ind + IND_OPS + node * 8usize) }
+fn set_ind_op(ind: usize, node: usize, op: i64) { st_i64(ind + IND_OPS + node * 8usize, op) }
+fn ind_val(ind: usize, node: usize) -> f64 { ld_f64(ind + IND_VALS + node * 8usize) }
+fn set_ind_val(ind: usize, node: usize, v: f64) { st_f64(ind + IND_VALS + node * 8usize, v) }
+
+fn pop_a(st: usize, i: usize) -> usize { st + OFF_POP_A + i * IND_STRIDE }
+fn pop_b(st: usize, i: usize) -> usize { st + OFF_POP_B + i * IND_STRIDE }
+
+fn copy_ind(dst: usize, src: usize) {
+    unsafe { mem_copy(dst, src, IND_STRIDE) }
+}
+
+// ---------------------------------------------------------------- Pure-Glorious Math
+
+fn sin_rad(rad: f64) -> f64 {
+    let phase = rad * INV_TAU;
+    let u = phase - f64_floor(phase);
+    let x = if(u < 0.25) { u * TAU }
+        else if(u < 0.75) { (0.5 - u) * TAU }
+        else { (u - 1.0) * TAU };
+    let x2 = x * x;
+    x * (1.0 - x2 * (0.16666666666666666
+        - x2 * (0.008333333333333333
+        - x2 * (0.0001984126984126984
+        - x2 * (0.0000027557319223985893
+        - x2 * 0.00000002505210838544172)))))
+}
+
+fn cos_rad(rad: f64) -> f64 {
+    sin_rad(rad + 1.5707963267948966)
+}
+
+fn fast_exp(x: f64) -> f64 {
+    let xc = f64_max(-10.0, f64_min(10.0, x));
+    let kf = f64_nearest(xc * INV_LN2);
+    let mut k = kf as i64;
+    let r = xc - kf * LN2;
+    let mut poly = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666
+        + r * (0.041666666666666664
+        + r * (0.008333333333333333
+        + r * (0.001388888888888889
+        + r * 0.0001984126984126984))))));
+    while({ k > 0i64 }) { poly = poly * 2.0; k = k - 1i64 };
+    while({ k < 0i64 }) { poly = poly * 0.5; k = k + 1i64 };
+    poly
+}
+
+fn is_bad(v: f64) -> Bool {
+    // NaN fails self-equality; also reject huge explosions
+    if(v == v) { f64_abs(v) > 1e5 } else { true }
+}
+
+// ---------------------------------------------------------------- Deterministic PRNG (SplitMix64)
+
+fn rng_next(st: usize) -> u64 {
+    let s = int_wrapping_add(ld_u64(st + OFF_RNG), 11400714819323198485u64);
+    st_u64(st + OFF_RNG, s);
+    let mut z = s;
+    z = int_wrapping_mul(int_xor(z, int_shr(z, 30u64)), 13787848793156543929u64);
+    z = int_wrapping_mul(int_xor(z, int_shr(z, 27u64)), 10723151780598845931u64);
+    int_xor(z, int_shr(z, 31u64))
+}
+
+fn rng_usize(st: usize, bound: usize) -> usize {
+    if(bound <= 1usize) { 0usize }
+    else { (int_shr(rng_next(st), 11u64) % (bound as u64)) as usize }
+}
+
+// Uniform in [0, 1)
+fn rng_f64(st: usize) -> f64 {
+    let u = int_shr(rng_next(st), 11u64);
+    (u as f64) * 1.1102230246251565e-16
+}
+
+// Uniform in [-a, a]
+fn rng_sym(st: usize, a: f64) -> f64 {
+    (rng_f64(st) * 2.0 - 1.0) * a
+}
+
+// ---------------------------------------------------------------- Expression Tree Semantics
+
+fn op_arity(op: i64) -> i64 {
+    if(op <= OP_CONST) { 0i64 }
+    else if(op <= OP_NEG) { 1i64 }
+    else { 2i64 }
+}
+
+fn eval_node(ind: usize, node: usize, x: f64) -> f64 {
+    if(node >= MAX_NODES) {
+        x
+    } else {
+        let op = ind_op(ind, node);
+        if(op == OP_X) { x }
+        else if(op == OP_CONST) { ind_val(ind, node) }
+        else {
+            let l = eval_node(ind, node * 2usize + 1usize, x);
+            if(op == OP_SIN) { sin_rad(l) }
+            else if(op == OP_COS) { cos_rad(l) }
+            else if(op == OP_EXP) { fast_exp(l) }
+            else if(op == OP_SQ) { f64_min(1e5, l * l) }
+            else if(op == OP_NEG) { -l }
+            else {
+                let r = eval_node(ind, node * 2usize + 2usize, x);
+                if(op == OP_ADD) { l + r }
+                else if(op == OP_SUB) { l - r }
+                else if(op == OP_MUL) { l * r }
+                else {
+                    // Protected smooth division
+                    let d = if(f64_abs(r) < 0.05) {
+                        if(r >= 0.0) { 0.05 } else { -0.05 }
+                    } else { r };
+                    l / d
+                }
+            }
+        }
+    }
+}
+
+fn count_nodes(ind: usize, node: usize) -> i64 {
+    if(node >= MAX_NODES) {
+        0i64
+    } else {
+        let op = ind_op(ind, node);
+        let ar = op_arity(op);
+        if(ar == 0i64) { 1i64 }
+        else if(ar == 1i64) { 1i64 + count_nodes(ind, node * 2usize + 1usize) }
+        else { 1i64 + count_nodes(ind, node * 2usize + 1usize) + count_nodes(ind, node * 2usize + 2usize) }
+    }
+}
+
+// Evaluate individual with closed-form OLS linear scaling (y_hat = scale * f(x) + bias)
+fn evaluate_ind(st: usize, ind: usize) {
+    let xs = st + OFF_XS;
+    let ys = st + OFF_YS;
+    let raw = st + OFF_TMP_RAW;
+
+    let mut sum_f = 0.0;
+    let mut sum_f2 = 0.0;
+    let mut sum_fy = 0.0;
+    let mut sum_y = 0.0;
+    let mut bad = false;
+
+    for_n(N_PTS) { i =>
+        let x = ld_f64(xs + i * 8usize);
+        let y = ld_f64(ys + i * 8usize);
+        let f = eval_node(ind, 0usize, x);
+        if(is_bad(f)) {
+            bad = true;
+            st_f64(raw + i * 8usize, 0.0)
+        } else {
+            st_f64(raw + i * 8usize, f);
+            sum_f = sum_f + f;
+            sum_f2 = sum_f2 + f * f;
+            sum_fy = sum_fy + f * y;
+            sum_y = sum_y + y
+        }
+    };
+
+    let comp = count_nodes(ind, 0usize);
+    st_i64(ind + IND_COMP, comp);
+
+    if(bad) {
+        st_f64(ind + IND_SCALE, 0.0);
+        st_f64(ind + IND_BIAS, 0.0);
+        st_f64(ind + IND_MSE, 1e6);
+        st_f64(ind + IND_FIT, 1e6)
+    } else {
+        let nf = N_PTS as f64;
+        let var_f = sum_f2 - (sum_f * sum_f) / nf;
+        let cov_fy = sum_fy - (sum_f * sum_y) / nf;
+        let mut scale = if(var_f > 1e-10) {
+            f64_max(-20.0, f64_min(20.0, cov_fy / var_f))
+        } else { 0.0 };
+        let mut bias = (sum_y - scale * sum_f) / nf;
+
+        // Snap near-identity affine scaling to exact (1, 0) if MSE stays essentially unchanged
+        let mut mse = 0.0;
+        for_n(N_PTS) { i =>
+            let err = (scale * ld_f64(raw + i * 8usize) + bias) - ld_f64(ys + i * 8usize);
+            mse = mse + err * err
+        };
+        mse = mse / nf;
+
+        // Check if unscaled tree (scale=1, bias=0) is nearly identical
+        when(f64_abs(scale - 1.0) < 0.04 and { f64_abs(bias) < 0.04 }) {
+            let mut mse_raw = 0.0;
+            for_n(N_PTS) { i =>
+                let err = ld_f64(raw + i * 8usize) - ld_f64(ys + i * 8usize);
+                mse_raw = mse_raw + err * err
+            };
+            mse_raw = mse_raw / nf;
+            when(mse_raw <= mse * 1.02 + 1e-6) {
+                scale = 1.0;
+                bias = 0.0;
+                mse = mse_raw
+            }
+        };
+
+        // Add slight penalty if affine wrapper is non-trivial so exact trees outrank scaled approximations
+        let aff_pen = (if(f64_abs(scale - 1.0) > 0.005) { 0.00015 } else { 0.0 })
+            + (if(f64_abs(bias) > 0.005) { 0.00015 } else { 0.0 });
+        let fit = mse + 0.00022 * (comp as f64) + aff_pen;
+
+        st_f64(ind + IND_SCALE, scale);
+        st_f64(ind + IND_BIAS, bias);
+        st_f64(ind + IND_MSE, mse);
+        st_f64(ind + IND_FIT, fit)
+    }
+}
+
+// ---------------------------------------------------------------- Tree Generation & Variation
+
+fn pick_nice_const(st: usize) -> f64 {
+    let r = rng_usize(st, 12usize);
+    match(r) {
+        0usize => 1.0,
+        1usize => 2.0,
+        2usize => 3.0,
+        3usize => 0.5,
+        4usize => 0.3,
+        5usize => -0.3,
+        6usize => 2.5,
+        7usize => -1.0,
+        _ => rng_sym(st, 3.2)
+    }
+}
+
+fn fill_random_subtree(st: usize, ind: usize, node: usize, depth: usize, max_depth: usize) {
+    when(node >= MAX_NODES) { return((), @fill_random_subtree) };
+    let is_leaf = node >= 7usize or { depth >= max_depth };
+    let make_term = is_leaf or { depth > 0usize and { rng_usize(st, 100usize) < 28usize } };
+    if(make_term) {
+        if(rng_usize(st, 100usize) < 62usize) {
+            set_ind_op(ind, node, OP_X);
+            set_ind_val(ind, node, 0.0)
+        } else {
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, pick_nice_const(st))
+        }
+    } else {
+        // Choose unary (2..6) or binary (7..10)
+        let op = 2i64 + (rng_usize(st, 9usize) as i64);
+        set_ind_op(ind, node, op);
+        set_ind_val(ind, node, 0.0);
+        fill_random_subtree(st, ind, node * 2usize + 1usize, depth + 1usize, max_depth);
+        when(op >= OP_ADD) {
+            fill_random_subtree(st, ind, node * 2usize + 2usize, depth + 1usize, max_depth)
+        }
+    }
+}
+
+fn init_random_ind(st: usize, ind: usize) {
+    let max_d = 1usize + rng_usize(st, 3usize); // depth 1, 2, or 3
+    fill_random_subtree(st, ind, 0usize, 0usize, max_d)
+}
+
+fn copy_subtree(dst: usize, dst_node: usize, src: usize, src_node: usize) {
+    when(dst_node >= MAX_NODES or { src_node >= MAX_NODES }) { return((), @copy_subtree) };
+    let op = ind_op(src, src_node);
+    // Enforce leaf constraint if destination is at leaf layer (7..14)
+    if(dst_node >= 7usize and { op_arity(op) > 0i64 }) {
+        set_ind_op(dst, dst_node, OP_X);
+        set_ind_val(dst, dst_node, 0.0)
+    } else {
+        set_ind_op(dst, dst_node, op);
+        set_ind_val(dst, dst_node, ind_val(src, src_node));
+        let ar = op_arity(op);
+        when(ar >= 1i64) { copy_subtree(dst, dst_node * 2usize + 1usize, src, src_node * 2usize + 1usize) };
+        when(ar >= 2i64) { copy_subtree(dst, dst_node * 2usize + 2usize, src, src_node * 2usize + 2usize) }
+    }
+}
+
+// Pick a random active node inside the tree
+fn pick_active_node(st: usize, ind: usize) -> usize {
+    let mut cur = 0usize;
+    let steps = rng_usize(st, 4usize);
+    for_n(steps) { _ =>
+        let ar = op_arity(ind_op(ind, cur));
+        when(ar > 0i64 and { cur < 7usize }) {
+            let next = if(ar == 1i64) {
+                cur * 2usize + 1usize
+            } else {
+                cur * 2usize + 1usize + rng_usize(st, 2usize)
+            };
+            when(next < MAX_NODES) { cur = next }
+        }
+    };
+    cur
+}
+
+fn node_depth(node: usize) -> usize {
+    if(node == 0usize) { 0usize }
+    else if(node < 3usize) { 1usize }
+    else if(node < 7usize) { 2usize }
+    else { 3usize }
+}
+
+fn mutate_ind(st: usize, ind: usize) {
+    let kind = rng_usize(st, 100usize);
+    let target = pick_active_node(st, ind);
+    let op = ind_op(ind, target);
+
+    if(kind < 35usize) {
+        // Point mutation: swap operator within same arity or tweak constant
+        let ar = op_arity(op);
+        if(op == OP_CONST) {
+            let cur = ind_val(ind, target);
+            let delta = if(rng_usize(st, 2usize) == 0usize) { rng_sym(st, 0.35) } else { rng_sym(st, 1.5) };
+            set_ind_val(ind, target, f64_max(-8.0, f64_min(8.0, cur + delta)))
+        } else if(op == OP_X) {
+            set_ind_op(ind, target, OP_CONST);
+            set_ind_val(ind, target, pick_nice_const(st))
+        } else if(ar == 1i64) {
+            let new_op = 2i64 + (rng_usize(st, 5usize) as i64);
+            set_ind_op(ind, target, new_op)
+        } else {
+            let new_op = 7i64 + (rng_usize(st, 4usize) as i64);
+            set_ind_op(ind, target, new_op)
+        }
+    } else if(kind < 72usize) {
+        // Subtree replacement mutation
+        let d = node_depth(target);
+        fill_random_subtree(st, ind, target, d, 3usize)
+    } else if(kind < 86usize) {
+        // Wrap root: compose current tree with a new unary or binary outer operation
+        let tmp = st + OFF_SCRATCH;
+        copy_ind(tmp, ind);
+        let new_op = 2i64 + (rng_usize(st, 9usize) as i64);
+        set_ind_op(ind, 0usize, new_op);
+        set_ind_val(ind, 0usize, 0.0);
+        if(op_arity(new_op) == 1i64) {
+            copy_subtree(ind, 1usize, tmp, 0usize)
+        } else if(rng_usize(st, 2usize) == 0usize) {
+            copy_subtree(ind, 1usize, tmp, 0usize);
+            fill_random_subtree(st, ind, 2usize, 1usize, 3usize)
+        } else {
+            fill_random_subtree(st, ind, 1usize, 1usize, 3usize);
+            copy_subtree(ind, 2usize, tmp, 0usize)
+        }
+    } else if(kind < 94usize) {
+        // Hoist / simplify mutation: replace internal node with one of its children
+        when(target < 7usize and { op_arity(op) > 0i64 }) {
+            let child = if(op_arity(op) == 1i64) {
+                target * 2usize + 1usize
+            } else {
+                target * 2usize + 1usize + rng_usize(st, 2usize)
+            };
+            copy_subtree(ind, target, ind, child)
+        }
+    } else {
+        // Constant polish across all constant nodes
+        for_n(MAX_NODES) { i =>
+            when(ind_op(ind, i) == OP_CONST) {
+                let v = ind_val(ind, i) + rng_sym(st, 0.25);
+                set_ind_val(ind, i, f64_max(-8.0, f64_min(8.0, v)))
+            }
+        }
+    }
+}
+
+// Local constant hill-climbing on the champion (rapidly refines numeric parameters)
+fn polish_champion(st: usize) {
+    let champ = st + OFF_CHAMP;
+    let scratch = st + OFF_SCRATCH;
+
+    // Collect whether champion has any constant nodes
+    let mut has_const = false;
+    for_n(MAX_NODES) { i =>
+        when(ind_op(champ, i) == OP_CONST) { has_const = true }
+    };
+    when(not(has_const)) { return((), @polish_champion) };
+
+    for_n(12usize) { step =>
+        copy_ind(scratch, champ);
+        let mag = if(step < 4usize) { 0.4 } else if(step < 8usize) { 0.08 } else { 0.015 };
+        // Perturb one random constant node
+        let start = rng_usize(st, MAX_NODES);
+        let mut done = false;
+        for_n(MAX_NODES) { k =>
+            when(not(done)) {
+                let idx = (start + k) % MAX_NODES;
+                when(ind_op(scratch, idx) == OP_CONST) {
+                    let nv = ind_val(scratch, idx) + rng_sym(st, mag);
+                    set_ind_val(scratch, idx, f64_max(-8.0, f64_min(8.0, nv)));
+                    done = true
+                }
+            }
+        };
+        evaluate_ind(st, scratch);
+        when(ld_f64(scratch + IND_FIT) < ld_f64(champ + IND_FIT)) {
+            copy_ind(champ, scratch)
+        }
+    }
+}
+
+fn tournament_pick(st: usize) -> usize {
+    let mut best = rng_usize(st, POP_SIZE);
+    let mut best_fit = ld_f64(pop_a(st, best) + IND_FIT);
+    for_n(3usize) { _ =>
+        let cand = rng_usize(st, POP_SIZE);
+        let cf = ld_f64(pop_a(st, cand) + IND_FIT);
+        when(cf < best_fit) {
+            best = cand;
+            best_fit = cf
+        }
+    };
+    best
+}
+
+// ---------------------------------------------------------------- Target Curves & Stats
+
+fn recompute_target_stats(st: usize) {
+    let ys = st + OFF_YS;
+    let nf = N_PTS as f64;
+    let mut sum = 0.0;
+    for_n(N_PTS) { i => sum = sum + ld_f64(ys + i * 8usize) };
+    let mean = sum / nf;
+    let mut vsum = 0.0;
+    for_n(N_PTS) { i =>
+        let d = ld_f64(ys + i * 8usize) - mean;
+        vsum = vsum + d * d
+    };
+    st_f64(st + OFF_TARGET_MEAN, mean);
+    st_f64(st + OFF_TARGET_VAR, f64_max(1e-9, vsum / nf))
+}
+
+fn load_preset_curve(st: usize, preset: i32) {
+    let xs = st + OFF_XS;
+    let ys = st + OFF_YS;
+    let p = preset as i64;
+    st_i64(st + OFF_PRESET, p);
+    for_n(N_PTS) { i =>
+        let x = ld_f64(xs + i * 8usize);
+        let y = if(p == 0i64) {
+            // Chirp Wave: sin(x^2) + 0.3*x
+            sin_rad(x * x) + 0.3 * x
+        } else if(p == 1i64) {
+            // Gaussian Bell: exp(-x^2)
+            fast_exp(-(x * x))
+        } else if(p == 2i64) {
+            // Damped Harmonic Oscillator: exp(-0.3*x) * cos(2.5*x)
+            fast_exp(-0.3 * x) * cos_rad(2.5 * x)
+        } else if(p == 3i64) {
+            // Lorentzian Resonance Peak: 1 / (1 + x^2)
+            1.0 / (1.0 + x * x)
+        } else {
+            // Double-Well Potential: 0.15 * (x^2 - 3)^2 - 0.65
+            let u = x * x - 3.0;
+            0.15 * u * u - 0.65
+        };
+        st_f64(ys + i * 8usize, y)
+    };
+    recompute_target_stats(st)
+}
+
+fn reset_population(st: usize) {
+    st_i64(st + OFF_GEN, 0i64);
+    let mut best_idx = 0usize;
+    let mut best_fit = 1e18;
+    for_n(POP_SIZE) { i =>
+        let ind = pop_a(st, i);
+        init_random_ind(st, ind);
+        evaluate_ind(st, ind);
+        let fit = ld_f64(ind + IND_FIT);
+        when(fit < best_fit) {
+            best_fit = fit;
+            best_idx = i
+        }
+    };
+    copy_ind(st + OFF_CHAMP, pop_a(st, best_idx))
+}
+
+fn reevaluate_all(st: usize) {
+    let champ = st + OFF_CHAMP;
+    evaluate_ind(st, champ);
+    let mut best_fit = ld_f64(champ + IND_FIT);
+    for_n(POP_SIZE) { i =>
+        let ind = pop_a(st, i);
+        evaluate_ind(st, ind);
+        let fit = ld_f64(ind + IND_FIT);
+        when(fit < best_fit) {
+            best_fit = fit;
+            copy_ind(champ, ind)
+        }
+    }
+}
+
+fn ensure_state() -> usize {
+    let p = unsafe { ptr_read<u32>(STATE_SLOT, -32) } as usize;
+    if(p != 0usize) {
+        p
+    } else {
+        let m = unsafe { mem_alloc(ARENA_BYTES, 16) };
+        unsafe { ptr_write(STATE_SLOT, 32, m as u32) };
+        st_u64(m + OFF_RNG, 98765432101234567u64);
+        // Populate x grid in [-3.0, 3.0]
+        let step = 6.0 / ((N_PTS - 1usize) as f64);
+        for_n(N_PTS) { i =>
+            st_f64(m + OFF_XS + i * 8usize, -3.0 + (i as f64) * step)
+        };
+        load_preset_curve(m, 0i32);
+        reset_population(m);
+        m
+    }
+}
+
+// ---------------------------------------------------------------- Algebraic Simplification & Formatting
+
+fn simplify_node(ind: usize, node: usize) {
+    when(node >= MAX_NODES) { return((), @simplify_node) };
+    let op = ind_op(ind, node);
+    let ar = op_arity(op);
+    when(ar == 0i64) { return((), @simplify_node) };
+
+    let l = node * 2usize + 1usize;
+    let r = node * 2usize + 2usize;
+    simplify_node(ind, l);
+    when(ar == 2i64) { simplify_node(ind, r) };
+
+    let lop = ind_op(ind, l);
+    let lval = ind_val(ind, l);
+
+    if(ar == 1i64) {
+        if(lop == OP_CONST) {
+            let cv = if(op == OP_SIN) { sin_rad(lval) }
+                else if(op == OP_COS) { cos_rad(lval) }
+                else if(op == OP_EXP) { fast_exp(lval) }
+                else if(op == OP_SQ) { lval * lval }
+                else { -lval };
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, cv)
+        } else if(op == OP_NEG and { lop == OP_NEG }) {
+            // -(-a) -> a
+            copy_subtree(ind, node, ind, l * 2usize + 1usize)
+        } else if(op == OP_SQ and { lop == OP_NEG }) {
+            // (-a)^2 -> a^2
+            copy_subtree(ind, l, ind, l * 2usize + 1usize)
+        } else { () }
+    } else {
+        let rop = ind_op(ind, r);
+        let rval = ind_val(ind, r);
+        if(lop == OP_CONST and { rop == OP_CONST }) {
+            let cv = if(op == OP_ADD) { lval + rval }
+                else if(op == OP_SUB) { lval - rval }
+                else if(op == OP_MUL) { lval * rval }
+                else {
+                    let d = if(f64_abs(rval) < 0.05) { if(rval >= 0.0) { 0.05 } else { -0.05 } } else { rval };
+                    lval / d
+                };
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, cv)
+        } else if(op == OP_ADD and { rop == OP_CONST } and { f64_abs(rval) < 0.005 }) {
+            copy_subtree(ind, node, ind, l)
+        } else if(op == OP_ADD and { lop == OP_CONST } and { f64_abs(lval) < 0.005 }) {
+            copy_subtree(ind, node, ind, r)
+        } else if(op == OP_SUB and { rop == OP_CONST } and { f64_abs(rval) < 0.005 }) {
+            copy_subtree(ind, node, ind, l)
+        } else if(op == OP_SUB and { lop == OP_X } and { rop == OP_X }) {
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, 0.0)
+        } else if(op == OP_MUL and { (lop == OP_CONST and { f64_abs(lval) < 0.005 }) or { rop == OP_CONST and { f64_abs(rval) < 0.005 } } }) {
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, 0.0)
+        } else if(op == OP_MUL and { rop == OP_CONST } and { f64_abs(rval - 1.0) < 0.005 }) {
+            copy_subtree(ind, node, ind, l)
+        } else if(op == OP_MUL and { lop == OP_CONST } and { f64_abs(lval - 1.0) < 0.005 }) {
+            copy_subtree(ind, node, ind, r)
+        } else if(op == OP_MUL and { lop == OP_X } and { rop == OP_X }) {
+            set_ind_op(ind, node, OP_SQ);
+            set_ind_op(ind, l, OP_X)
+        } else if(op == OP_DIV and { rop == OP_CONST } and { f64_abs(rval - 1.0) < 0.005 }) {
+            copy_subtree(ind, node, ind, l)
+        } else if(op == OP_DIV and { lop == OP_CONST } and { f64_abs(lval) < 0.005 }) {
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, 0.0)
+        } else if(op == OP_DIV and { lop == OP_X } and { rop == OP_X }) {
+            set_ind_op(ind, node, OP_CONST);
+            set_ind_val(ind, node, 1.0)
+        } else { () }
+    }
+}
+
+fn push_byte(buf: usize, len: &mut usize, cap: usize, b: u8) {
+    when(*len < cap) {
+        st_u8(buf + *len, b);
+        *len = *len + 1usize
+    }
+}
+
+fn push_ascii(buf: usize, len: &mut usize, cap: usize, s: &str) {
+    let n = s.len();
+    let base = ptr_mut_address(s.as_bytes().as_ptr());
+    for_n(n) { i =>
+        let b = unsafe { ptr_read<u8>(base + i, -8) };
+        push_byte(buf, len, cap, b)
+    }
+}
+
+fn push_uint_rec(buf: usize, len: &mut usize, cap: usize, v: i64) {
+    when(v >= 10i64) {
+        push_uint_rec(buf, len, cap, v / 10i64)
+    };
+    push_byte(buf, len, cap, (48i64 + (v % 10i64)) as u8)
+}
+
+fn push_uint(buf: usize, len: &mut usize, cap: usize, v: i64) {
+    if(v <= 0i64) {
+        push_byte(buf, len, cap, 48u8)
+    } else {
+        push_uint_rec(buf, len, cap, v)
+    }
+}
+
+// Format float cleanly (up to 3 decimals for small values, stripping trailing zeros)
+fn push_f64_clean(buf: usize, len: &mut usize, cap: usize, x: f64) {
+    let mut v = x;
+    when(v < 0.0) {
+        when(v <= -0.0005) { push_byte(buf, len, cap, 45u8) }; // '-'
+        v = -v
+    };
+    if(v < 0.1 and { v >= 0.0005 }) {
+        let scaled = f64_nearest(v * 1000.0) as i64;
+        let whole = scaled / 1000i64;
+        let frac = scaled % 1000i64;
+        push_uint(buf, len, cap, whole);
+        when(frac != 0i64) {
+            push_byte(buf, len, cap, 46u8);
+            let d1 = frac / 100i64;
+            let d2 = (frac / 10i64) % 10i64;
+            let d3 = frac % 10i64;
+            push_byte(buf, len, cap, (48i64 + d1) as u8);
+            when(d2 != 0i64 or { d3 != 0i64 }) {
+                push_byte(buf, len, cap, (48i64 + d2) as u8);
+                when(d3 != 0i64) {
+                    push_byte(buf, len, cap, (48i64 + d3) as u8)
+                }
+            }
+        }
+    } else {
+        let scaled = f64_nearest(v * 100.0) as i64;
+        let whole = scaled / 100i64;
+        let frac = scaled % 100i64;
+        push_uint(buf, len, cap, whole);
+        when(frac != 0i64) {
+            push_byte(buf, len, cap, 46u8); // '.'
+            let d1 = frac / 10i64;
+            let d2 = frac % 10i64;
+            push_byte(buf, len, cap, (48i64 + d1) as u8);
+            when(d2 != 0i64) {
+                push_byte(buf, len, cap, (48i64 + d2) as u8)
+            }
+        }
+    }
+}
+
+fn op_prec(op: i64) -> i64 {
+    if(op <= OP_CONST) { 4i64 }
+    else if(op == OP_ADD or { op == OP_SUB }) { 1i64 }
+    else if(op == OP_MUL or { op == OP_DIV }) { 2i64 }
+    else { 3i64 }
+}
+
+fn fmt_node(ind: usize, node: usize, parent_prec: i64, buf: usize, len: &mut usize, cap: usize) {
+    when(node >= MAX_NODES) { push_ascii(buf, len, cap, "x"); return((), @fmt_node) };
+    let op = ind_op(ind, node);
+    let my_prec = op_prec(op);
+    let need_parens = my_prec < parent_prec;
+    when(need_parens) { push_ascii(buf, len, cap, "(") };
+
+    if(op == OP_X) {
+        push_ascii(buf, len, cap, "x")
+    } else if(op == OP_CONST) {
+        push_f64_clean(buf, len, cap, ind_val(ind, node))
+    } else if(op == OP_SIN) {
+        push_ascii(buf, len, cap, "sin(");
+        fmt_node(ind, node * 2usize + 1usize, 0i64, buf, len, cap);
+        push_ascii(buf, len, cap, ")")
+    } else if(op == OP_COS) {
+        push_ascii(buf, len, cap, "cos(");
+        fmt_node(ind, node * 2usize + 1usize, 0i64, buf, len, cap);
+        push_ascii(buf, len, cap, ")")
+    } else if(op == OP_EXP) {
+        push_ascii(buf, len, cap, "exp(");
+        fmt_node(ind, node * 2usize + 1usize, 0i64, buf, len, cap);
+        push_ascii(buf, len, cap, ")")
+    } else if(op == OP_SQ) {
+        let lop = ind_op(ind, node * 2usize + 1usize);
+        if(lop == OP_X) {
+            push_ascii(buf, len, cap, "x^2")
+        } else {
+            push_ascii(buf, len, cap, "(");
+            fmt_node(ind, node * 2usize + 1usize, 0i64, buf, len, cap);
+            push_ascii(buf, len, cap, ")^2")
+        }
+    } else if(op == OP_NEG) {
+        push_ascii(buf, len, cap, "-");
+        fmt_node(ind, node * 2usize + 1usize, 3i64, buf, len, cap)
+    } else if(op == OP_ADD) {
+        fmt_node(ind, node * 2usize + 1usize, 1i64, buf, len, cap);
+        push_ascii(buf, len, cap, " + ");
+        fmt_node(ind, node * 2usize + 2usize, 1i64, buf, len, cap)
+    } else if(op == OP_SUB) {
+        fmt_node(ind, node * 2usize + 1usize, 1i64, buf, len, cap);
+        push_ascii(buf, len, cap, " - ");
+        fmt_node(ind, node * 2usize + 2usize, 2i64, buf, len, cap)
+    } else if(op == OP_MUL) {
+        fmt_node(ind, node * 2usize + 1usize, 2i64, buf, len, cap);
+        push_ascii(buf, len, cap, "*");
+        fmt_node(ind, node * 2usize + 2usize, 2i64, buf, len, cap)
+    } else {
+        fmt_node(ind, node * 2usize + 1usize, 2i64, buf, len, cap);
+        push_ascii(buf, len, cap, " / ");
+        fmt_node(ind, node * 2usize + 2usize, 3i64, buf, len, cap)
+    };
+
+    when(need_parens) { push_ascii(buf, len, cap, ")") }
+}
+
+// ---------------------------------------------------------------- Exported WASM API
+
+#[export_name = "get_num_points"]
+pub extern "C" fn get_num_points() -> i32 { N_PTS as i32 }
+
+#[export_name = "get_generation"]
+pub extern "C" fn get_generation() -> i32 {
+    let st = ensure_state();
+    ld_i64(st + OFF_GEN) as i32
+}
+
+#[export_name = "best_complexity"]
+pub extern "C" fn best_complexity() -> i32 {
+    let st = ensure_state();
+    let simp = st + OFF_SIMP;
+    copy_ind(simp, st + OFF_CHAMP);
+    simplify_node(simp, 0usize);
+    count_nodes(simp, 0usize) as i32
+}
+
+#[export_name = "set_target"]
+pub extern "C" fn set_target(preset: i32) {
+    let st = ensure_state();
+    load_preset_curve(st, preset);
+    reset_population(st)
+}
+
+#[export_name = "reset_evolution"]
+pub extern "C" fn reset_evolution(seed: i32) {
+    let st = ensure_state();
+    let seed_u = ((seed as i64) + 2147483648i64) as u64;
+    let s = int_wrapping_add(int_wrapping_mul(seed_u, 6364136223846793005u64), 1442695040888963407u64);
+    st_u64(st + OFF_RNG, if(s == 0u64) { 123456789u64 } else { s });
+    reset_population(st)
+}
+
+#[export_name = "set_custom_point"]
+pub extern "C" fn set_custom_point(i: i32, y: f64) {
+    let st = ensure_state();
+    when(i >= 0i32 and { (i as usize) < N_PTS }) {
+        let clamped = f64_max(-4.0, f64_min(4.0, y));
+        st_f64(st + OFF_YS + (i as usize) * 8usize, clamped);
+        recompute_target_stats(st);
+        reevaluate_all(st)
+    }
+}
+
+#[export_name = "get_target"]
+pub extern "C" fn get_target(ptr: i32) {
+    let st = ensure_state();
+    unsafe { mem_copy(ptr as usize, st + OFF_YS, N_PTS * 8usize) }
+}
+
+#[export_name = "evolve_step"]
+pub extern "C" fn evolve_step(n_gens: i32) {
+    let st = ensure_state();
+    let gens = if(n_gens <= 0i32) { 1usize } else { n_gens as usize };
+    let champ = st + OFF_CHAMP;
+
+    for_n(gens) { _ =>
+        // Find top 4 distinct elites in pop_a
+        let mut e0 = 0usize;
+        let mut e1 = 1usize;
+        let mut e2 = 2usize;
+        let mut e3 = 3usize;
+        let mut f0 = 1e18;
+        let mut f1 = 1e18;
+        let mut f2 = 1e18;
+        let mut f3 = 1e18;
+
+        for_n(POP_SIZE) { i =>
+            let fit = ld_f64(pop_a(st, i) + IND_FIT);
+            if(fit < f0) {
+                f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = f0; e1 = e0; f0 = fit; e0 = i
+            } else if(fit < f1) {
+                f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = fit; e1 = i
+            } else if(fit < f2) {
+                f3 = f2; e3 = e2; f2 = fit; e2 = i
+            } else if(fit < f3) {
+                f3 = fit; e3 = i
+            } else { () }
+        };
+
+        // Update champion if e0 beats it
+        when(f0 < ld_f64(champ + IND_FIT)) {
+            copy_ind(champ, pop_a(st, e0))
+        };
+
+        // Polish champion's numerical constants
+        polish_champion(st);
+
+        // Elitism: copy champion + top 3 elites into pop_b[0..4]
+        copy_ind(pop_b(st, 0usize), champ);
+        copy_ind(pop_b(st, 1usize), pop_a(st, e1));
+        copy_ind(pop_b(st, 2usize), pop_a(st, e2));
+        copy_ind(pop_b(st, 3usize), pop_a(st, e3));
+
+        // Breed remaining individuals
+        let mut slot = 4usize;
+        while({ slot < POP_SIZE }) {
+            let dst = pop_b(st, slot);
+            let roll = rng_usize(st, 100usize);
+            if(roll < 12usize) {
+                // Fresh random individual for global exploration
+                init_random_ind(st, dst)
+            } else if(roll < 28usize) {
+                // Mutant of champion for fast local refinement
+                copy_ind(dst, champ);
+                mutate_ind(st, dst)
+            } else if(roll < 68usize) {
+                // Tournament subtree crossover + light mutation
+                let p1 = tournament_pick(st);
+                let p2 = tournament_pick(st);
+                copy_ind(dst, pop_a(st, p1));
+                let n1 = pick_active_node(st, dst);
+                let n2 = pick_active_node(st, pop_a(st, p2));
+                copy_subtree(dst, n1, pop_a(st, p2), n2);
+                when(rng_usize(st, 100usize) < 30usize) {
+                    mutate_ind(st, dst)
+                }
+            } else {
+                // Tournament mutation
+                let p1 = tournament_pick(st);
+                copy_ind(dst, pop_a(st, p1));
+                mutate_ind(st, dst)
+            };
+            evaluate_ind(st, dst);
+            when(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
+                copy_ind(champ, dst)
+            };
+            slot = slot + 1usize
+        };
+
+        // Copy next generation pop_b -> pop_a
+        unsafe { mem_copy(st + OFF_POP_A, st + OFF_POP_B, POP_SIZE * IND_STRIDE) };
+        st_i64(st + OFF_GEN, ld_i64(st + OFF_GEN) + 1i64)
+    }
+}
+
+#[export_name = "best_mse"]
+pub extern "C" fn best_mse() -> f64 {
+    let st = ensure_state();
+    ld_f64(st + OFF_CHAMP + IND_MSE)
+}
+
+#[export_name = "best_r2"]
+pub extern "C" fn best_r2() -> f64 {
+    let st = ensure_state();
+    let mse = ld_f64(st + OFF_CHAMP + IND_MSE);
+    let tvar = ld_f64(st + OFF_TARGET_VAR);
+    f64_max(-1.0, f64_min(1.0, 1.0 - mse / tvar))
+}
+
+#[export_name = "eval_best"]
+pub extern "C" fn eval_best(ptr: i32) {
+    let st = ensure_state();
+    let champ = st + OFF_CHAMP;
+    let scale = ld_f64(champ + IND_SCALE);
+    let bias = ld_f64(champ + IND_BIAS);
+    let xs = st + OFF_XS;
+    let dst = ptr as usize;
+    for_n(N_PTS) { i =>
+        let x = ld_f64(xs + i * 8usize);
+        let y = scale * eval_node(champ, 0usize, x) + bias;
+        st_f64(dst + i * 8usize, if(is_bad(y)) { 0.0 } else { y })
+    }
+}
+
+#[export_name = "format_best"]
+pub extern "C" fn format_best(ptr: i32) -> i32 {
+    let st = ensure_state();
+    let champ = st + OFF_CHAMP;
+    let simp = st + OFF_SIMP;
+    copy_ind(simp, champ);
+    simplify_node(simp, 0usize);
+
+    let scale = ld_f64(champ + IND_SCALE);
+    let bias = ld_f64(champ + IND_BIAS);
+    let cap = 250usize;
+    let mut len = 0usize;
+    let dst = ptr as usize;
+
+    let root_op = ind_op(simp, 0usize);
+    if(root_op == OP_CONST or { f64_abs(scale) < 1e-6 }) {
+        let c = scale * ind_val(simp, 0usize) + bias;
+        push_f64_clean(dst, &mut len, cap, c)
+    } else {
+        let show_scale = f64_abs(scale - 1.0) >= 0.015;
+        let show_neg = f64_abs(scale + 1.0) < 0.015;
+        if(show_neg) {
+            push_ascii(dst, &mut len, cap, "-");
+            fmt_node(simp, 0usize, 3i64, dst, &mut len, cap)
+        } else if(show_scale) {
+            push_f64_clean(dst, &mut len, cap, scale);
+            push_ascii(dst, &mut len, cap, "*");
+            fmt_node(simp, 0usize, 2i64, dst, &mut len, cap)
+        } else {
+            fmt_node(simp, 0usize, 0i64, dst, &mut len, cap)
+        };
+        when(f64_abs(bias) >= 0.015) {
+            if(bias > 0.0) {
+                push_ascii(dst, &mut len, cap, " + ");
+                push_f64_clean(dst, &mut len, cap, bias)
+            } else {
+                push_ascii(dst, &mut len, cap, " - ");
+                push_f64_clean(dst, &mut len, cap, -bias)
+            }
+        }
+    };
+    len as i32
+}
+
+#[export_name = "get_pred_buf"]
+pub extern "C" fn get_pred_buf() -> i32 {
+    let st = ensure_state();
+    (st + OFF_OUT_PRED) as i32
+}
+
+#[export_name = "get_target_buf"]
+pub extern "C" fn get_target_buf() -> i32 {
+    let st = ensure_state();
+    (st + OFF_YS) as i32
+}
+
+#[export_name = "get_fmt_buf"]
+pub extern "C" fn get_fmt_buf() -> i32 {
+    let st = ensure_state();
+    (st + OFF_FMT_BUF) as i32
+}

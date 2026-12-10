@@ -1,0 +1,35 @@
+[
+  {
+    "id": "fm_synth",
+    "title": "FM Synthesizer & Oscilloscope",
+    "subtitle": "Zero-Allocation WebAudio Polyphonic FM + Subtractive Filter DSP",
+    "category": "Audio & Science",
+    "description": "8-voice polyphonic FM + 2x oversampled Chamberlin state-variable filter and Cooley-Tukey FFT spectrum analyzer compiled to zero-import Glorious WASM. Play via on-screen piano or computer keyboard with 5 studio presets.",
+    "tags": ["WASM", "Audio DSP", "WebAudio", "Zero-Alloc", "FFT"],
+    "source": "science/fm_synth/main.glorious",
+    "wasm": "science/fm_synth/app.wasm",
+    "entryJs": "science/fm_synth/view.js"
+  },
+  {
+    "id": "feynman_lab",
+    "title": "Feynman-100 Symbolic Regression Lab",
+    "subtitle": "Evolutionary Expression-Tree Physics Discovery in Pure Glorious WASM",
+    "category": "Audio & Science",
+    "description": "Inspired by BEAGLE Feynman-100: pure-Glorious genetic programming with closed-form OLS scaling, constant hill-climbing, and algebraic simplification. Pick an iconic physics curve or draw your own target curve live on the canvas.",
+    "tags": ["WASM", "Symbolic Regression", "Evolutionary", "Physics", "BEAGLE"],
+    "source": "science/feynman_lab/main.glorious",
+    "wasm": "science/feynman_lab/app.wasm",
+    "entryJs": "science/feynman_lab/view.js"
+  },
+  {
+    "id": "procedural_terrain",
+    "title": "Procedural fBm Terrain & Hydraulic Erosion",
+    "subtitle": "Ridged fBm Noise, Particle Hydraulic Erosion & 3D Isometric Rasterizer",
+    "category": "Audio & Science",
+    "description": "128x128 ridged multifractal fBm terrain generator, particle-based hydraulic erosion simulator, and 3D isometric painter's-order software rasterizer with Biome, Topographic Contour, and Wireframe shading modes in pure Glorious WASM.",
+    "tags": ["WASM", "Procedural Terrain", "Hydraulic Erosion", "3D Software Rasterizer"],
+    "source": "science/procedural_terrain/main.glorious",
+    "wasm": "science/procedural_terrain/app.wasm",
+    "entryJs": "science/procedural_terrain/view.js"
+  }
+]
