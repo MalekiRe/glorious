@@ -22,15 +22,17 @@ pub fn blackwell_warp_spec_gemm(a_gmem: u64, b_desc: u64, out_tmem_dbg: u64, k_t
     let tmem_slot = 136u32;
     when(gpu_tid_x() == 0u32) {
         ch.init(1u32, 1u32);
-        gpu_mbar_init(mma_mbar, 1u32)
+        unsafe { gpu_mbar_init(mma_mbar, 1u32) }
     };
-    gpu_fence_proxy_async();
-    gpu_syncthreads();
+    unsafe {
+        gpu_fence_proxy_async();
+        gpu_syncthreads()
+    };
 
     let wid = gpu_warp_id();
     if(wid == 0u32) {
         // Producer warp: shed registers down to 40, drive TMA bulk copies via linear `ProducerSlot`!
-        gpu_setmaxnreg_dec(40u32);
+        unsafe { gpu_setmaxnreg_dec(40u32) };
         let mut k = 0u32;
         while({ k < k_tiles }) {
             let slot = SmemChannel::acquire_produce(&mut ch, k >= 3u32);
@@ -39,24 +41,28 @@ pub fn blackwell_warp_spec_gemm(a_gmem: u64, b_desc: u64, out_tmem_dbg: u64, k_t
         }
     } else when(wid == 1u32) {
         // Consumer / MMA warp: claim 232 registers, allocate Blackwell TMEM, issue `tcgen05.mma`!
-        gpu_setmaxnreg_inc(232u32);
-        gpu_tcgen05_alloc(tmem_slot, 128u32);
-        let d_tmem = gpu_ld_shared_u32(tmem_slot);
+        unsafe {
+            gpu_setmaxnreg_inc(232u32);
+            gpu_tcgen05_alloc(tmem_slot, 128u32)
+        };
+        let d_tmem = unsafe { gpu_ld_shared_u32(tmem_slot) };
         let mut k = 0u32;
         let mut par = 0u32;
         while({ k < k_tiles }) {
             let slot = SmemChannel::acquire_consume(&mut ch);
             when(gpu_elect_sync() != 0u32) {
                 let a_desc = slot.data_off as u64;
-                gpu_tcgen05_mma(d_tmem, a_desc, b_desc, 0u32, if(k == 0u32) { 0u32 } else { 1u32 });
-                gpu_tcgen05_commit(mma_mbar)
+                unsafe {
+                    gpu_tcgen05_mma(d_tmem, a_desc, b_desc, 0u32, if(k == 0u32) { 0u32 } else { 1u32 });
+                    gpu_tcgen05_commit(mma_mbar)
+                }
             };
-            gpu_mbar_wait_parity(mma_mbar, par);
+            unsafe { gpu_mbar_wait_parity(mma_mbar, par) };
             par = int_xor(par, 1u32);
             SmemChannel::release_consume(slot);
             k = k + 1u32
         };
-        when(gpu_elect_sync() != 0u32) { gpu_st_global_u32(out_tmem_dbg, 0u64, d_tmem) };
-        gpu_tcgen05_dealloc(d_tmem, 128u32)
+        when(gpu_elect_sync() != 0u32) { unsafe { gpu_st_global_u32(out_tmem_dbg, 0u64, d_tmem) } };
+        unsafe { gpu_tcgen05_dealloc(d_tmem, 128u32) }
     }
 }

@@ -34,50 +34,52 @@ pub fn mma_f16_tile(a_f32: u64, b_f32: u64, out_f32acc: u64, out_f16acc: u64) {
     let lane = gpu_lane_id();
     // Pack A (16x16 f32 -> 16x8 u32 f16x2, 512 B) into smem[0..512] via global staging + cp.async.
     // First stage packed A (512 B) and B (256 B) directly in smem[1024..1792], then copy via u32x4 + test cp.async.
-    let mut k = 0u32;
-    while({ k < 4u32 }) {
-        let p = lane + k * 32u32; // 0..127 (each covers 2 f32 -> 1 f16x2 = 4 B)
-        let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
-        let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
-        gpu_st_shared_u32(p * 4u32, gpu_pack_f16x2(lo, hi));
-        k = k + 1u32
-    };
-    let mut kb = 0u32;
-    while({ kb < 2u32 }) {
-        let p = lane + kb * 32u32; // 0..63 (each covers 2 f32 -> 1 f16x2 = 4 B)
-        let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
-        let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
-        gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_f16x2(lo, hi));
-        kb = kb + 1u32
-    };
-    // Also exercise cp.async.cg + cp.async.wait_group(0) into scratch smem[1024..1536].
-    gpu_cp_async_16(1024u32 + lane * 16u32, a_f32 + (lane * 16u32) as u64);
-    gpu_cp_async_commit();
-    gpu_cp_async_wait_group(0u32);
-    gpu_syncthreads();
+    unsafe {
+        let mut k = 0u32;
+        while({ k < 4u32 }) {
+            let p = lane + k * 32u32; // 0..127 (each covers 2 f32 -> 1 f16x2 = 4 B)
+            let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
+            let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
+            gpu_st_shared_u32(p * 4u32, gpu_pack_f16x2(lo, hi));
+            k = k + 1u32
+        };
+        let mut kb = 0u32;
+        while({ kb < 2u32 }) {
+            let p = lane + kb * 32u32; // 0..63 (each covers 2 f32 -> 1 f16x2 = 4 B)
+            let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
+            let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
+            gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_f16x2(lo, hi));
+            kb = kb + 1u32
+        };
+        // Also exercise cp.async.cg + cp.async.wait_group(0) into scratch smem[1024..1536].
+        gpu_cp_async_16(1024u32 + lane * 16u32, a_f32 + (lane * 16u32) as u64);
+        gpu_cp_async_commit();
+        gpu_cp_async_wait_group(0u32);
+        gpu_syncthreads();
 
-    // Load A (16x16 f16 row-major) with ldmatrix.x4 and B (16x8 f16 row-major) with ldmatrix.x2.trans.
-    let a_row = int_and(lane, 15u32);
-    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
-    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
-    let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
+        // Load A (16x16 f16 row-major) with ldmatrix.x4 and B (16x8 f16 row-major) with ldmatrix.x2.trans.
+        let a_row = int_and(lane, 15u32);
+        let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+        let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+        let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
 
-    // FP32 accumulate: D = A * B + 0
-    let (d0, d1, d2, d3) = gpu_mma_m16n8k16_f16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    // FP16 accumulate (2x throughput on Ampere): H = A * B + 0
-    let (h0, h1) = gpu_mma_m16n8k16_f16_f16(a0, a1, a2, a3, b0, b1, 0u32, 0u32);
+        // FP32 accumulate: D = A * B + 0
+        let (d0, d1, d2, d3) = gpu_mma_m16n8k16_f16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        // FP16 accumulate (2x throughput on Ampere): H = A * B + 0
+        let (h0, h1) = gpu_mma_m16n8k16_f16_f16(a0, a1, a2, a3, b0, b1, 0u32, 0u32);
 
-    let g = int_shr(lane, 2u32);
-    let c = int_and(lane, 3u32) * 2u32;
-    gpu_st_global_f32(out_f32acc, (g * 8u32 + c) as u64, d0);
-    gpu_st_global_f32(out_f32acc, (g * 8u32 + c + 1u32) as u64, d1);
-    gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c) as u64, d2);
-    gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3);
+        let g = int_shr(lane, 2u32);
+        let c = int_and(lane, 3u32) * 2u32;
+        gpu_st_global_f32(out_f32acc, (g * 8u32 + c) as u64, d0);
+        gpu_st_global_f32(out_f32acc, (g * 8u32 + c + 1u32) as u64, d1);
+        gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c) as u64, d2);
+        gpu_st_global_f32(out_f32acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3);
 
-    gpu_st_global_f32(out_f16acc, (g * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h0));
-    gpu_st_global_f32(out_f16acc, (g * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h0));
-    gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h1));
-    gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h1))
+        gpu_st_global_f32(out_f16acc, (g * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h0));
+        gpu_st_global_f32(out_f16acc, (g * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h0));
+        gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c) as u64, gpu_unpack_f16x2_lo(h1));
+        gpu_st_global_f32(out_f16acc, ((g + 8u32) * 8u32 + c + 1u32) as u64, gpu_unpack_f16x2_hi(h1))
+    }
 }
 
 // 2. BF16 Tensor Core 16x8x16 GEMM (`pack_bf16x2` + `ldmatrix` + `mma.m16n8k16.bf16`).
@@ -85,36 +87,38 @@ pub fn mma_f16_tile(a_f32: u64, b_f32: u64, out_f32acc: u64, out_f16acc: u64) {
 #[smem(1024)]
 pub fn mma_bf16_tile(a_f32: u64, b_f32: u64, out_f32: u64) {
     let lane = gpu_lane_id();
-    let mut k = 0u32;
-    while({ k < 4u32 }) {
-        let p = lane + k * 32u32;
-        let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
-        let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
-        gpu_st_shared_u32(p * 4u32, gpu_pack_bf16x2(lo, hi));
-        k = k + 1u32
-    };
-    let mut kb = 0u32;
-    while({ kb < 2u32 }) {
-        let p = lane + kb * 32u32;
-        let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
-        let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
-        gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_bf16x2(lo, hi));
-        kb = kb + 1u32
-    };
-    gpu_syncthreads();
+    unsafe {
+        let mut k = 0u32;
+        while({ k < 4u32 }) {
+            let p = lane + k * 32u32;
+            let lo = gpu_ld_global_f32(a_f32, (p * 2u32) as u64);
+            let hi = gpu_ld_global_f32(a_f32, (p * 2u32 + 1u32) as u64);
+            gpu_st_shared_u32(p * 4u32, gpu_pack_bf16x2(lo, hi));
+            k = k + 1u32
+        };
+        let mut kb = 0u32;
+        while({ kb < 2u32 }) {
+            let p = lane + kb * 32u32;
+            let lo = gpu_ld_global_f32(b_f32, (p * 2u32) as u64);
+            let hi = gpu_ld_global_f32(b_f32, (p * 2u32 + 1u32) as u64);
+            gpu_st_shared_u32(512u32 + p * 4u32, gpu_pack_bf16x2(lo, hi));
+            kb = kb + 1u32
+        };
+        gpu_syncthreads();
 
-    let a_row = int_and(lane, 15u32);
-    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
-    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
-    let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
-    let (d0, d1, d2, d3) = gpu_mma_m16n8k16_bf16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let a_row = int_and(lane, 15u32);
+        let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+        let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+        let (b0, b1) = gpu_ldmatrix_x2_trans(512u32 + int_and(lane, 15u32) * 16u32);
+        let (d0, d1, d2, d3) = gpu_mma_m16n8k16_bf16(a0, a1, a2, a3, b0, b1, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
 
-    let g = int_shr(lane, 2u32);
-    let c = int_and(lane, 3u32) * 2u32;
-    gpu_st_global_f32(out_f32, (g * 8u32 + c) as u64, d0);
-    gpu_st_global_f32(out_f32, (g * 8u32 + c + 1u32) as u64, d1);
-    gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c) as u64, d2);
-    gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3)
+        let g = int_shr(lane, 2u32);
+        let c = int_and(lane, 3u32) * 2u32;
+        gpu_st_global_f32(out_f32, (g * 8u32 + c) as u64, d0);
+        gpu_st_global_f32(out_f32, (g * 8u32 + c + 1u32) as u64, d1);
+        gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c) as u64, d2);
+        gpu_st_global_f32(out_f32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3)
+    }
 }
 
 // 3. INT8 Tensor Core 16x8x32 GEMM (`mma.m16n8k32.s8` + `ldmatrix.x4` + `ldmatrix.x2`).
@@ -124,29 +128,31 @@ pub fn mma_bf16_tile(a_f32: u64, b_f32: u64, out_f32: u64) {
 #[smem(1024)]
 pub fn mma_s8_tile(a_packed: u64, b_col_packed: u64, out_i32: u64) {
     let lane = gpu_lane_id();
-    // Load 512 B of A via u32x4 (32 threads * 16 B = 512 B in a single vector load!).
-    let (x0, x1, x2, x3) = gpu_ld_global_u32x4(a_packed, lane as u64);
-    gpu_st_shared_u32x4(lane * 16u32, x0, x1, x2, x3);
-    when(lane < 16u32) {
-        let (y0, y1, y2, y3) = gpu_ld_global_u32x4(b_col_packed, lane as u64);
-        gpu_st_shared_u32x4(512u32 + lane * 16u32, y0, y1, y2, y3)
-    };
-    gpu_syncthreads();
+    unsafe {
+        // Load 512 B of A via u32x4 (32 threads * 16 B = 512 B in a single vector load!).
+        let (x0, x1, x2, x3) = gpu_ld_global_u32x4(a_packed, lane as u64);
+        gpu_st_shared_u32x4(lane * 16u32, x0, x1, x2, x3);
+        when(lane < 16u32) {
+            let (y0, y1, y2, y3) = gpu_ld_global_u32x4(b_col_packed, lane as u64);
+            gpu_st_shared_u32x4(512u32 + lane * 16u32, y0, y1, y2, y3)
+        };
+        gpu_syncthreads();
 
-    let a_row = int_and(lane, 15u32);
-    let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
-    let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
-    let b_col = int_and(lane, 7u32);
-    let b_k_b = int_and(int_shr(lane, 3u32), 1u32) * 16u32;
-    let (b0, b1) = gpu_ldmatrix_x2(512u32 + b_col * 32u32 + b_k_b);
-    let (d0, d1, d2, d3) = gpu_mma_m16n8k32_s8(a0, a1, a2, a3, b0, b1, 0i32, 0i32, 0i32, 0i32);
+        let a_row = int_and(lane, 15u32);
+        let a_col_b = int_and(int_shr(lane, 4u32), 1u32) * 16u32;
+        let (a0, a1, a2, a3) = gpu_ldmatrix_x4(a_row * 32u32 + a_col_b);
+        let b_col = int_and(lane, 7u32);
+        let b_k_b = int_and(int_shr(lane, 3u32), 1u32) * 16u32;
+        let (b0, b1) = gpu_ldmatrix_x2(512u32 + b_col * 32u32 + b_k_b);
+        let (d0, d1, d2, d3) = gpu_mma_m16n8k32_s8(a0, a1, a2, a3, b0, b1, 0i32, 0i32, 0i32, 0i32);
 
-    let g = int_shr(lane, 2u32);
-    let c = int_and(lane, 3u32) * 2u32;
-    gpu_st_global_u32(out_i32, (g * 8u32 + c) as u64, d0 as u32);
-    gpu_st_global_u32(out_i32, (g * 8u32 + c + 1u32) as u64, d1 as u32);
-    gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c) as u64, d2 as u32);
-    gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3 as u32)
+        let g = int_shr(lane, 2u32);
+        let c = int_and(lane, 3u32) * 2u32;
+        gpu_st_global_u32(out_i32, (g * 8u32 + c) as u64, d0 as u32);
+        gpu_st_global_u32(out_i32, (g * 8u32 + c + 1u32) as u64, d1 as u32);
+        gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c) as u64, d2 as u32);
+        gpu_st_global_u32(out_i32, ((g + 8u32) * 8u32 + c + 1u32) as u64, d3 as u32)
+    }
 }
 
 // 4. 3DGS & LLM Warp Primitives, Bit-Ops, Packed f16x2, dp4a, u16/u32x4, ldmatrix.x4.trans, Atomics.
@@ -154,86 +160,87 @@ pub fn mma_s8_tile(a_packed: u64, b_col_packed: u64, out_i32: u64) {
 #[smem(1024)]
 pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
     let lane = gpu_lane_id();
+    unsafe {
+        // Warp prefix sum (inclusive & exclusive) using shfl_up_u32.
+        let inc = warp_scan_inc_u32(lane + 1u32);
+        let exc = warp_scan_exc_u32(lane + 1u32);
+        gpu_st_global_u32(u32_out, lane as u64, inc);
+        gpu_st_global_u32(u32_out, (32u32 + lane) as u64, exc);
 
-    // Warp prefix sum (inclusive & exclusive) using shfl_up_u32.
-    let inc = warp_scan_inc_u32(lane + 1u32);
-    let exc = warp_scan_exc_u32(lane + 1u32);
-    gpu_st_global_u32(u32_out, lane as u64, inc);
-    gpu_st_global_u32(u32_out, (32u32 + lane) as u64, exc);
+        // 1-cycle 3DGS stream compaction: keep even lanes (lane & 1 == 0).
+        let keep = if(int_and(lane, 1u32) == 0u32) { 1u32 } else { 0u32 };
+        let mask = gpu_vote_ballot(keep);
+        let dst_idx = gpu_popc_u32(int_and(mask, gpu_lanemask_lt()));
+        when(keep != 0u32) { gpu_st_global_u32(u32_out, (64u32 + dst_idx) as u64, lane) };
 
-    // 1-cycle 3DGS stream compaction: keep even lanes (lane & 1 == 0).
-    let keep = if(int_and(lane, 1u32) == 0u32) { 1u32 } else { 0u32 };
-    let mask = gpu_vote_ballot(keep);
-    let dst_idx = gpu_popc_u32(int_and(mask, gpu_lanemask_lt()));
-    when(keep != 0u32) { gpu_st_global_u32(u32_out, (64u32 + dst_idx) as u64, lane) };
+        // Warp max f32 (online softmax) + shfl_up_f32.
+        let vf = gpu_f32_from_u32(lane);
+        let wmax = warp_reduce_max_f32(vf);
+        let upf = gpu_shfl_up_f32(vf, 2u32);
+        gpu_st_global_f32(f32_out, lane as u64, upf);
+        when(lane == 0u32) { gpu_st_global_f32(f32_out, 32u64, wmax) };
 
-    // Warp max f32 (online softmax) + shfl_up_f32.
-    let vf = gpu_f32_from_u32(lane);
-    let wmax = warp_reduce_max_f32(vf);
-    let upf = gpu_shfl_up_f32(vf, 2u32);
-    gpu_st_global_f32(f32_out, lane as u64, upf);
-    when(lane == 0u32) { gpu_st_global_f32(f32_out, 32u64, wmax) };
+        // u16 global & shared round-trip + bf16_from_f32 / bf16_to_f32.
+        let bf = gpu_bf16_from_f32(gpu_f32_from_u32(lane + 1u32) + 0.5f32);
+        gpu_st_shared_u16(lane * 2u32, bf);
+        gpu_syncthreads();
+        let bf_s = gpu_ld_shared_u16(lane * 2u32);
+        gpu_st_global_u16(u16_buf, lane as u64, bf_s);
+        let bf_g = gpu_ld_global_u16(u16_buf, lane as u64);
+        gpu_st_global_f32(f32_out, (33u32 + lane) as u64, gpu_bf16_to_f32(bf_g));
 
-    // u16 global & shared round-trip + bf16_from_f32 / bf16_to_f32.
-    let bf = gpu_bf16_from_f32(gpu_f32_from_u32(lane + 1u32) + 0.5f32);
-    gpu_st_shared_u16(lane * 2u32, bf);
-    gpu_syncthreads();
-    let bf_s = gpu_ld_shared_u16(lane * 2u32);
-    gpu_st_global_u16(u16_buf, lane as u64, bf_s);
-    let bf_g = gpu_ld_global_u16(u16_buf, lane as u64);
-    gpu_st_global_f32(f32_out, (33u32 + lane) as u64, gpu_bf16_to_f32(bf_g));
+        // Shared memory atomics (u32 + f32) + global atomics (min/max/cas/exch).
+        when(lane == 0u32) {
+            gpu_st_shared_u32(256u32, 0u32);
+            gpu_st_shared_f32(260u32, 0.0f32)
+        };
+        gpu_syncthreads();
+        let _ = gpu_atomic_add_shared_u32(256u32, lane + 1u32);
+        let _ = gpu_atomic_add_shared_f32(260u32, 0.5f32);
+        let _ = gpu_atomic_min_u32(atom_buf, 0u64, lane + 10u32);
+        let _ = gpu_atomic_max_u32(atom_buf, 1u64, lane + 10u32);
+        gpu_syncthreads();
 
-    // Shared memory atomics (u32 + f32) + global atomics (min/max/cas/exch).
-    when(lane == 0u32) {
-        gpu_st_shared_u32(256u32, 0u32);
-        gpu_st_shared_f32(260u32, 0.0f32)
-    };
-    gpu_syncthreads();
-    let _ = gpu_atomic_add_shared_u32(256u32, lane + 1u32);
-    let _ = gpu_atomic_add_shared_f32(260u32, 0.5f32);
-    let _ = gpu_atomic_min_u32(atom_buf, 0u64, lane + 10u32);
-    let _ = gpu_atomic_max_u32(atom_buf, 1u64, lane + 10u32);
-    gpu_syncthreads();
+        // Shared u32x4 + ldmatrix.x4.trans smoke check (fill smem[512..1024] with 0x00010001).
+        gpu_st_shared_u32x4(512u32 + lane * 16u32, 0x00010001u32, 0x00010001u32, 0x00010001u32, 0x00010001u32);
+        gpu_syncthreads();
+        let (s0, s1, s2, s3) = gpu_ld_shared_u32x4(512u32 + lane * 16u32);
+        let (t0, _, _, _) = gpu_ldmatrix_x4_trans(512u32 + int_and(lane, 15u32) * 32u32 + int_and(int_shr(lane, 4u32), 1u32) * 16u32);
 
-    // Shared u32x4 + ldmatrix.x4.trans smoke check (fill smem[512..1024] with 0x00010001).
-    gpu_st_shared_u32x4(512u32 + lane * 16u32, 0x00010001u32, 0x00010001u32, 0x00010001u32, 0x00010001u32);
-    gpu_syncthreads();
-    let (s0, s1, s2, s3) = gpu_ld_shared_u32x4(512u32 + lane * 16u32);
-    let (t0, _, _, _) = gpu_ldmatrix_x4_trans(512u32 + int_and(lane, 15u32) * 32u32 + int_and(int_shr(lane, 4u32), 1u32) * 16u32);
+        when(lane == 0u32) {
+            // Scalar checks: clz, brev, bfe, prmt, dp4a, f16x2 add/mul/fma, f32_rcp, cas, exch.
+            gpu_st_global_u32(u32_out, 80u64, gpu_clz_u32(0x00080000u32)); // 12
+            gpu_st_global_u32(u32_out, 81u64, gpu_brev_u32(0x80000001u32)); // 0x80000001
+            gpu_st_global_u32(u32_out, 82u64, gpu_bfe_u32(0x12345678u32, 8u32, 8u32)); // 0x56
+            gpu_st_global_u32(u32_out, 83u64, gpu_prmt_u32(0x44332211u32, 0x88776655u32, 0x00007520u32)); // 0x88663311
+            // dp4a: [1, -2, 3, -4] . [5, 6, 7, 8] + 100 = (5 - 12 + 21 - 32) + 100 = 82
+            let va = 0xFC03FE01u32; // bytes: 1, -2(0xfe), 3, -4(0xfc)
+            let vb = 0x08070605u32; // bytes: 5, 6, 7, 8
+            gpu_st_global_u32(u32_out, 84u64, gpu_dp4a_s32(va, vb, 100i32) as u32);
+            gpu_st_global_u32(u32_out, 85u64, gpu_ld_shared_u32(256u32)); // 528
+            gpu_st_global_f32(f32_out, 65u64, gpu_ld_shared_f32(260u32)); // 16.0
+            gpu_st_global_f32(f32_out, 66u64, gpu_f32_rcp(4.0f32)); // 0.25
 
-    when(lane == 0u32) {
-        // Scalar checks: clz, brev, bfe, prmt, dp4a, f16x2 add/mul/fma, f32_rcp, cas, exch.
-        gpu_st_global_u32(u32_out, 80u64, gpu_clz_u32(0x00080000u32)); // 12
-        gpu_st_global_u32(u32_out, 81u64, gpu_brev_u32(0x80000001u32)); // 0x80000001
-        gpu_st_global_u32(u32_out, 82u64, gpu_bfe_u32(0x12345678u32, 8u32, 8u32)); // 0x56
-        gpu_st_global_u32(u32_out, 83u64, gpu_prmt_u32(0x44332211u32, 0x88776655u32, 0x00007520u32)); // 0x88663311
-        // dp4a: [1, -2, 3, -4] . [5, 6, 7, 8] + 100 = (5 - 12 + 21 - 32) + 100 = 82
-        let va = 0xFC03FE01u32; // bytes: 1, -2(0xfe), 3, -4(0xfc)
-        let vb = 0x08070605u32; // bytes: 5, 6, 7, 8
-        gpu_st_global_u32(u32_out, 84u64, gpu_dp4a_s32(va, vb, 100i32) as u32);
-        gpu_st_global_u32(u32_out, 85u64, gpu_ld_shared_u32(256u32)); // 528
-        gpu_st_global_f32(f32_out, 65u64, gpu_ld_shared_f32(260u32)); // 16.0
-        gpu_st_global_f32(f32_out, 66u64, gpu_f32_rcp(4.0f32)); // 0.25
+            // f16x2 add/mul/fma: (2, 3) * (4, 5) + (1, 2) = (9, 17); add (2,3)+(4,5) = (6,8)
+            let p0 = gpu_pack_f16x2(2.0f32, 3.0f32);
+            let p1 = gpu_pack_f16x2(4.0f32, 5.0f32);
+            let p2 = gpu_pack_f16x2(1.0f32, 2.0f32);
+            let padd = gpu_f16x2_add(p0, p1);
+            let pmul = gpu_f16x2_mul(p0, p1);
+            let pfma = gpu_f16x2_fma(p0, p1, p2);
+            gpu_st_global_f32(f32_out, 67u64, gpu_unpack_f16x2_lo(padd)); // 6.0
+            gpu_st_global_f32(f32_out, 68u64, gpu_unpack_f16x2_hi(pmul)); // 15.0
+            gpu_st_global_f32(f32_out, 69u64, gpu_unpack_f16x2_lo(pfma)); // 9.0
+            gpu_st_global_f32(f32_out, 70u64, gpu_unpack_f16x2_hi(pfma)); // 17.0
 
-        // f16x2 add/mul/fma: (2, 3) * (4, 5) + (1, 2) = (9, 17); add (2,3)+(4,5) = (6,8)
-        let p0 = gpu_pack_f16x2(2.0f32, 3.0f32);
-        let p1 = gpu_pack_f16x2(4.0f32, 5.0f32);
-        let p2 = gpu_pack_f16x2(1.0f32, 2.0f32);
-        let padd = gpu_f16x2_add(p0, p1);
-        let pmul = gpu_f16x2_mul(p0, p1);
-        let pfma = gpu_f16x2_fma(p0, p1, p2);
-        gpu_st_global_f32(f32_out, 67u64, gpu_unpack_f16x2_lo(padd)); // 6.0
-        gpu_st_global_f32(f32_out, 68u64, gpu_unpack_f16x2_hi(pmul)); // 15.0
-        gpu_st_global_f32(f32_out, 69u64, gpu_unpack_f16x2_lo(pfma)); // 9.0
-        gpu_st_global_f32(f32_out, 70u64, gpu_unpack_f16x2_hi(pfma)); // 17.0
-
-        // CAS (slot 2 starts at 77 -> swap to 99) and EXCH (slot 3 starts at 123 -> swap to 456).
-        let old_cas = gpu_atomic_cas_u32(atom_buf, 2u64, 77u32, 99u32);
-        let old_exch = gpu_atomic_exch_u32(atom_buf, 3u64, 456u32);
-        gpu_st_global_u32(u32_out, 86u64, old_cas);
-        gpu_st_global_u32(u32_out, 87u64, old_exch);
-        gpu_st_global_u32(u32_out, 88u64, s0 + s1 + s2 + s3);
-        gpu_st_global_u32(u32_out, 89u64, t0)
+            // CAS (slot 2 starts at 77 -> swap to 99) and EXCH (slot 3 starts at 123 -> swap to 456).
+            let old_cas = gpu_atomic_cas_u32(atom_buf, 2u64, 77u32, 99u32);
+            let old_exch = gpu_atomic_exch_u32(atom_buf, 3u64, 456u32);
+            gpu_st_global_u32(u32_out, 86u64, old_cas);
+            gpu_st_global_u32(u32_out, 87u64, old_exch);
+            gpu_st_global_u32(u32_out, 88u64, s0 + s1 + s2 + s3);
+            gpu_st_global_u32(u32_out, 89u64, t0)
+        }
     }
 }
 

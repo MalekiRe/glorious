@@ -49,16 +49,18 @@ pub fn rich_vec3_poly(inp: u64, out: u64, n: u32) {
     let i = global_id_x();
     when(i < n) {
         let base = (i * 3u32) as u64;
-        let v = Vec3 {
-            x: gpu_ld_global_f32(inp, base),
-            y: gpu_ld_global_f32(inp, base + 1u64),
-            z: gpu_ld_global_f32(inp, base + 2u64)
+        let v = unsafe {
+            Vec3 {
+                x: gpu_ld_global_f32(inp, base),
+                y: gpu_ld_global_f32(inp, base + 1u64),
+                z: gpu_ld_global_f32(inp, base + 2u64)
+            }
         };
         let dir = identity_generic(Vec3 { x: 1.0f32, y: 2.0f32, z: 3.0f32 });
         let w = v.scale(2.0f32).add(dir);
         let d = dot3_inline(w, dir);
         let r = eval_poly_noinline(d, 0.25f32, 1.5f32, -2.0f32);
-        gpu_st_global_f32(out, i as u64, r)
+        unsafe { gpu_st_global_f32(out, i as u64, r) }
     }
 }
 

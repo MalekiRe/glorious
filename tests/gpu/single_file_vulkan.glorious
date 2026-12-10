@@ -11,9 +11,11 @@ use std::vulkan::{VkCtx, VkBuf};
 pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
     when(i < n) {
-        let xv = gpu_ld_global_f32(x, i as u64);
-        let yv = gpu_ld_global_f32(y, i as u64);
-        gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+        unsafe {
+            let xv = gpu_ld_global_f32(x, i as u64);
+            let yv = gpu_ld_global_f32(y, i as u64);
+            gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
+        }
     }
 }
 

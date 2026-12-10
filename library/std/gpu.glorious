@@ -1,11 +1,27 @@
-// Standard GPU device primitives, linear independent-warp synchronization
-// (`SmemChannel`, `MBarrierTicket`, `SmemSlot`), and CPU warp simulator.
+// Standard GPU device primitives, safe-by-default compile-time verified abstractions
+// (`BlockToken<P>`, `WarpToken<P>`, `SmemView<T, Dirty/Ready>`, `SmemTile2D<T, Dirty/Ready>`,
+// `SmemArena`, `SmemSlice<T>`, `SmemTile<T>`, `GpuSlice<T>`, `GpuMutSlice<T>`),
+// linear independent-warp synchronization (`SmemChannel`), and CPU warp simulator.
+//
+// Safety model (pure stdlib, zero compiler hacks, zero runtime overhead):
+//   - Pure read-only thread/block/warp queries, hardware arithmetic, warp shuffles/votes,
+//     register-only Tensor Core MMA, graphics shader IO, and embedded binary queries are SAFE.
+//   - Raw unchecked memory loads/stores/atomics, raw barriers/fences, raw async copies,
+//     and raw hardware register/TMEM state intrinsics are `unsafe`.
+//   - Zero-cost phantom-typed linear tokens (`BlockToken<P>`, `WarpToken<P>`) statically
+//     reject divergent barriers and forgotten synchronizations at compile time.
+//   - Linear typestate SMEM views (`SmemView<T, Dirty/Ready>`, `SmemTile2D<T, Dirty/Ready>`)
+//     statically reject reading shared memory before publishing through a hardware barrier.
 //
 // All `gpu_*` intrinsics lower to neutral `Core::Prim::Gpu` / `Core::MemOp::Gpu`
-// opcodes consumed directly by the PTX (standard `sm_86` + Blackwell `sm_100a`/`sm_120a`)
-// and SPIR-V (Vulkan Compute & Graphics) backends.
+// opcodes consumed directly by the PTX (standard `sm_86` + Blackwell `sm_100a`/`sm_120a`),
+// SPIR-V (Vulkan Compute & Graphics), and WebGPU WGSL backends.
 
 use std::vec::{Vec};
+
+// ================================================================
+// 1. SAFE PURE GPU INTRINSICS (queries, math, shuffles, MMA, graphics IO)
+// ================================================================
 
 // ---------------------------------------------------------------- Thread, block, grid & warp queries
 #[intrinsic] pub fn gpu_tid_x() -> u32;
@@ -46,7 +62,7 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_prmt_u32(a: u32, b: u32, sel: u32) -> u32;
 #[intrinsic] pub fn gpu_dp4a_s32(a: u32, b: u32, c: i32) -> i32;
 
-// ---------------------------------------------------------------- Native hardware f32 & strict f16
+// ---------------------------------------------------------------- Native hardware f32 & strict f16/bf16/tf32
 #[intrinsic] pub fn gpu_f32_add(a: f32, b: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_sub(a: f32, b: f32) -> f32;
 #[intrinsic] pub fn gpu_f32_mul(a: f32, b: f32) -> f32;
@@ -72,7 +88,7 @@ use std::vec::{Vec};
 #[intrinsic] pub fn gpu_f32_bits(x: f32) -> u32;
 #[intrinsic] pub fn gpu_f32_from_bits(x: u32) -> f32;
 
-// Strict IEEE 754 binary16 / bfloat16, packed f16x2, ldmatrix & Ampere+ Tensor Core MMA.
+// Strict IEEE 754 binary16 / bfloat16, packed f16x2 & Ampere+ register-only Tensor Core MMA.
 #[intrinsic] pub fn gpu_f16_add(a: u16, b: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_sub(a: u16, b: u16) -> u16;
 #[intrinsic] pub fn gpu_f16_mul(a: u16, b: u16) -> u16;
@@ -114,83 +130,12 @@ use std::vec::{Vec};
     b0: u32, b1: u32,
     c0: i32, c1: i32, c2: i32, c3: i32
 ) -> (i32, i32, i32, i32);
-#[intrinsic] pub fn gpu_ldmatrix_x2(smem_off: u32) -> (u32, u32);
-#[intrinsic] pub fn gpu_ldmatrix_x2_trans(smem_off: u32) -> (u32, u32);
-#[intrinsic] pub fn gpu_ldmatrix_x4(smem_off: u32) -> (u32, u32, u32, u32);
-#[intrinsic] pub fn gpu_ldmatrix_x4_trans(smem_off: u32) -> (u32, u32, u32, u32);
 
-// Graphics shader builtins (SPIR-V Vertex / Fragment).
+// Graphics shader builtins & outputs (SPIR-V Vertex / Fragment).
 #[intrinsic] pub fn gpu_vertex_id() -> u32;
 #[intrinsic] pub fn gpu_instance_id() -> u32;
 #[intrinsic] pub fn gpu_frag_coord_x() -> f32;
 #[intrinsic] pub fn gpu_frag_coord_y() -> f32;
-
-// ---------------------------------------------------------------- Barriers & fences
-#[intrinsic] pub fn gpu_syncthreads();
-#[intrinsic] pub fn gpu_syncwarp(mask: u32);
-#[intrinsic] pub fn gpu_bar_named_sync(bar_id: u32, nthreads: u32);
-#[intrinsic] pub fn gpu_bar_named_arrive(bar_id: u32, nthreads: u32);
-#[intrinsic] pub fn gpu_membar_cta();
-#[intrinsic] pub fn gpu_membar_gl();
-
-// ---------------------------------------------------------------- Explicit global & shared memory
-#[intrinsic] pub fn gpu_ld_global_f32(ptr: u64, idx: u64) -> f32;
-#[intrinsic] pub fn gpu_st_global_f32(ptr: u64, idx: u64, val: f32);
-#[intrinsic] pub fn gpu_ld_global_u32(ptr: u64, idx: u64) -> u32;
-#[intrinsic] pub fn gpu_st_global_u32(ptr: u64, idx: u64, val: u32);
-#[intrinsic] pub fn gpu_ld_global_u64(ptr: u64, idx: u64) -> u64;
-#[intrinsic] pub fn gpu_st_global_u64(ptr: u64, idx: u64, val: u64);
-#[intrinsic] pub fn gpu_ld_global_u16(ptr: u64, idx: u64) -> u16;
-#[intrinsic] pub fn gpu_st_global_u16(ptr: u64, idx: u64, val: u16);
-#[intrinsic] pub fn gpu_ld_global_f32x4(ptr: u64, idx4: u64) -> (f32, f32, f32, f32);
-#[intrinsic] pub fn gpu_st_global_f32x4(ptr: u64, idx4: u64, a: f32, b: f32, c: f32, d: f32);
-#[intrinsic] pub fn gpu_ld_global_u32x4(ptr: u64, idx4: u64) -> (u32, u32, u32, u32);
-#[intrinsic] pub fn gpu_st_global_u32x4(ptr: u64, idx4: u64, a: u32, b: u32, c: u32, d: u32);
-#[intrinsic] pub fn gpu_atomic_add_u32(ptr: u64, idx: u64, val: u32) -> u32;
-#[intrinsic] pub fn gpu_atomic_add_f32(ptr: u64, idx: u64, val: f32) -> f32;
-#[intrinsic] pub fn gpu_atomic_min_u32(ptr: u64, idx: u64, val: u32) -> u32;
-#[intrinsic] pub fn gpu_atomic_max_u32(ptr: u64, idx: u64, val: u32) -> u32;
-#[intrinsic] pub fn gpu_atomic_cas_u32(ptr: u64, idx: u64, cmp: u32, val: u32) -> u32;
-#[intrinsic] pub fn gpu_atomic_exch_u32(ptr: u64, idx: u64, val: u32) -> u32;
-
-#[intrinsic] pub fn gpu_ld_shared_f32(byte_off: u32) -> f32;
-#[intrinsic] pub fn gpu_st_shared_f32(byte_off: u32, val: f32);
-#[intrinsic] pub fn gpu_ld_shared_u32(byte_off: u32) -> u32;
-#[intrinsic] pub fn gpu_st_shared_u32(byte_off: u32, val: u32);
-#[intrinsic] pub fn gpu_ld_shared_u64(byte_off: u32) -> u64;
-#[intrinsic] pub fn gpu_st_shared_u64(byte_off: u32, val: u64);
-#[intrinsic] pub fn gpu_ld_shared_u16(byte_off: u32) -> u16;
-#[intrinsic] pub fn gpu_st_shared_u16(byte_off: u32, val: u16);
-#[intrinsic] pub fn gpu_ld_shared_f32x4(byte_off: u32) -> (f32, f32, f32, f32);
-#[intrinsic] pub fn gpu_st_shared_f32x4(byte_off: u32, a: f32, b: f32, c: f32, d: f32);
-#[intrinsic] pub fn gpu_ld_shared_u32x4(byte_off: u32) -> (u32, u32, u32, u32);
-#[intrinsic] pub fn gpu_st_shared_u32x4(byte_off: u32, a: u32, b: u32, c: u32, d: u32);
-#[intrinsic] pub fn gpu_atomic_add_shared_u32(byte_off: u32, val: u32) -> u32;
-#[intrinsic] pub fn gpu_atomic_add_shared_f32(byte_off: u32, val: f32) -> f32;
-#[intrinsic] pub fn gpu_smem_ptr(byte_off: u32) -> u32;
-
-// ---------------------------------------------------------------- Async mbarrier & Ampere cp.async
-#[intrinsic] pub fn gpu_mbar_init(mbar_off: u32, count: u32);
-#[intrinsic] pub fn gpu_mbar_arrive(mbar_off: u32) -> u64;
-#[intrinsic] pub fn gpu_mbar_arrive_tx(mbar_off: u32, tx_bytes: u32);
-#[intrinsic] pub fn gpu_mbar_wait_parity(mbar_off: u32, parity: u32);
-#[intrinsic] pub fn gpu_cp_async_16(smem_off: u32, gmem_ptr: u64);
-#[intrinsic] pub fn gpu_cp_async_commit();
-#[intrinsic] pub fn gpu_cp_async_wait_all();
-#[intrinsic] pub fn gpu_cp_async_wait_group(n: u32);
-#[intrinsic] pub fn gpu_cp_async_mbar_arrive(mbar_off: u32);
-
-// ---------------------------------------------------------------- Blackwell sm_100a/sm_120a warp-specialization, TMA & tcgen05
-#[intrinsic] pub fn gpu_setmaxnreg_dec(nregs: u32);
-#[intrinsic] pub fn gpu_setmaxnreg_inc(nregs: u32);
-#[intrinsic] pub fn gpu_tma_load_1d(smem_off: u32, gmem_ptr: u64, nbytes: u32, mbar_off: u32);
-#[intrinsic] pub fn gpu_fence_proxy_async();
-#[intrinsic] pub fn gpu_tcgen05_alloc(smem_tmem_addr_off: u32, ncols: u32);
-#[intrinsic] pub fn gpu_tcgen05_dealloc(tmem_addr: u32, ncols: u32);
-#[intrinsic] pub fn gpu_tcgen05_mma(d_tmem: u32, a_desc: u64, b_desc: u64, idesc: u32, scale_d: u32);
-#[intrinsic] pub fn gpu_tcgen05_commit(mbar_off: u32);
-
-// ---------------------------------------------------------------- SPIR-V graphics shader outputs
 #[intrinsic] pub fn gpu_set_position(x: f32, y: f32, z: f32, w: f32);
 #[intrinsic] pub fn gpu_set_frag_color(r: f32, g: f32, b: f32, a: f32);
 #[intrinsic] pub fn gpu_set_varying(loc: u32, x: f32, y: f32, z: f32, w: f32);
@@ -203,7 +148,88 @@ use std::vec::{Vec};
 #[intrinsic] fn gpu_embedded_spirv_raw() -> &'static str;
 pub fn gpu_embedded_spirv() -> &'static [u8] { gpu_embedded_spirv_raw().as_bytes() }
 
-// ---------------------------------------------------------------- Helpers
+// ================================================================
+// 2. UNSAFE RAW GPU MEMORY, BARRIER & ASYNC HARDWARE INTRINSICS
+// ================================================================
+// Prefer the safe zero-cost abstractions below (`BlockToken`, `WarpToken`,
+// `SmemView`, `SmemTile2D`, `SmemArena`, `SmemSlice`, `SmemTile`, `GpuSlice`,
+// `GpuMutSlice`, `SmemChannel`) unless writing low-level hardware kernels.
+
+// ---------------------------------------------------------------- Raw unchecked barriers & fences
+#[intrinsic] pub unsafe fn gpu_syncthreads();
+#[intrinsic] pub unsafe fn gpu_syncwarp(mask: u32);
+#[intrinsic] pub unsafe fn gpu_bar_named_sync(bar_id: u32, nthreads: u32);
+#[intrinsic] pub unsafe fn gpu_bar_named_arrive(bar_id: u32, nthreads: u32);
+#[intrinsic] pub unsafe fn gpu_membar_cta();
+#[intrinsic] pub unsafe fn gpu_membar_gl();
+
+// ---------------------------------------------------------------- Raw unchecked global memory & atomics
+#[intrinsic] pub unsafe fn gpu_ld_global_f32(ptr: u64, idx: u64) -> f32;
+#[intrinsic] pub unsafe fn gpu_st_global_f32(ptr: u64, idx: u64, val: f32);
+#[intrinsic] pub unsafe fn gpu_ld_global_u32(ptr: u64, idx: u64) -> u32;
+#[intrinsic] pub unsafe fn gpu_st_global_u32(ptr: u64, idx: u64, val: u32);
+#[intrinsic] pub unsafe fn gpu_ld_global_u64(ptr: u64, idx: u64) -> u64;
+#[intrinsic] pub unsafe fn gpu_st_global_u64(ptr: u64, idx: u64, val: u64);
+#[intrinsic] pub unsafe fn gpu_ld_global_u16(ptr: u64, idx: u64) -> u16;
+#[intrinsic] pub unsafe fn gpu_st_global_u16(ptr: u64, idx: u64, val: u16);
+#[intrinsic] pub unsafe fn gpu_ld_global_f32x4(ptr: u64, idx4: u64) -> (f32, f32, f32, f32);
+#[intrinsic] pub unsafe fn gpu_st_global_f32x4(ptr: u64, idx4: u64, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub unsafe fn gpu_ld_global_u32x4(ptr: u64, idx4: u64) -> (u32, u32, u32, u32);
+#[intrinsic] pub unsafe fn gpu_st_global_u32x4(ptr: u64, idx4: u64, a: u32, b: u32, c: u32, d: u32);
+#[intrinsic] pub unsafe fn gpu_atomic_add_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_add_f32(ptr: u64, idx: u64, val: f32) -> f32;
+#[intrinsic] pub unsafe fn gpu_atomic_min_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_max_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_cas_u32(ptr: u64, idx: u64, cmp: u32, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_exch_u32(ptr: u64, idx: u64, val: u32) -> u32;
+
+// ---------------------------------------------------------------- Raw untyped shared memory, ldmatrix & atomics
+#[intrinsic] pub unsafe fn gpu_ld_shared_f32(byte_off: u32) -> f32;
+#[intrinsic] pub unsafe fn gpu_st_shared_f32(byte_off: u32, val: f32);
+#[intrinsic] pub unsafe fn gpu_ld_shared_u32(byte_off: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_st_shared_u32(byte_off: u32, val: u32);
+#[intrinsic] pub unsafe fn gpu_ld_shared_u64(byte_off: u32) -> u64;
+#[intrinsic] pub unsafe fn gpu_st_shared_u64(byte_off: u32, val: u64);
+#[intrinsic] pub unsafe fn gpu_ld_shared_u16(byte_off: u32) -> u16;
+#[intrinsic] pub unsafe fn gpu_st_shared_u16(byte_off: u32, val: u16);
+#[intrinsic] pub unsafe fn gpu_ld_shared_f32x4(byte_off: u32) -> (f32, f32, f32, f32);
+#[intrinsic] pub unsafe fn gpu_st_shared_f32x4(byte_off: u32, a: f32, b: f32, c: f32, d: f32);
+#[intrinsic] pub unsafe fn gpu_ld_shared_u32x4(byte_off: u32) -> (u32, u32, u32, u32);
+#[intrinsic] pub unsafe fn gpu_st_shared_u32x4(byte_off: u32, a: u32, b: u32, c: u32, d: u32);
+#[intrinsic] pub unsafe fn gpu_atomic_add_shared_u32(byte_off: u32, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_add_shared_f32(byte_off: u32, val: f32) -> f32;
+#[intrinsic] pub unsafe fn gpu_smem_ptr(byte_off: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_ldmatrix_x2(smem_off: u32) -> (u32, u32);
+#[intrinsic] pub unsafe fn gpu_ldmatrix_x2_trans(smem_off: u32) -> (u32, u32);
+#[intrinsic] pub unsafe fn gpu_ldmatrix_x4(smem_off: u32) -> (u32, u32, u32, u32);
+#[intrinsic] pub unsafe fn gpu_ldmatrix_x4_trans(smem_off: u32) -> (u32, u32, u32, u32);
+
+// ---------------------------------------------------------------- Raw async mbarrier & Ampere cp.async
+#[intrinsic] pub unsafe fn gpu_mbar_init(mbar_off: u32, count: u32);
+#[intrinsic] pub unsafe fn gpu_mbar_arrive(mbar_off: u32) -> u64;
+#[intrinsic] pub unsafe fn gpu_mbar_arrive_tx(mbar_off: u32, tx_bytes: u32);
+#[intrinsic] pub unsafe fn gpu_mbar_wait_parity(mbar_off: u32, parity: u32);
+#[intrinsic] pub unsafe fn gpu_cp_async_16(smem_off: u32, gmem_ptr: u64);
+#[intrinsic] pub unsafe fn gpu_cp_async_commit();
+#[intrinsic] pub unsafe fn gpu_cp_async_wait_all();
+#[intrinsic] pub unsafe fn gpu_cp_async_wait_group(n: u32);
+#[intrinsic] pub unsafe fn gpu_cp_async_mbar_arrive(mbar_off: u32);
+
+// ---------------------------------------------------------------- Raw Blackwell sm_100a/sm_120a warp-spec, TMA & tcgen05
+#[intrinsic] pub unsafe fn gpu_setmaxnreg_dec(nregs: u32);
+#[intrinsic] pub unsafe fn gpu_setmaxnreg_inc(nregs: u32);
+#[intrinsic] pub unsafe fn gpu_tma_load_1d(smem_off: u32, gmem_ptr: u64, nbytes: u32, mbar_off: u32);
+#[intrinsic] pub unsafe fn gpu_fence_proxy_async();
+#[intrinsic] pub unsafe fn gpu_tcgen05_alloc(smem_tmem_addr_off: u32, ncols: u32);
+#[intrinsic] pub unsafe fn gpu_tcgen05_dealloc(tmem_addr: u32, ncols: u32);
+#[intrinsic] pub unsafe fn gpu_tcgen05_mma(d_tmem: u32, a_desc: u64, b_desc: u64, idesc: u32, scale_d: u32);
+#[intrinsic] pub unsafe fn gpu_tcgen05_commit(mbar_off: u32);
+
+// ================================================================
+// 3. SAFE PURE WARP & THREAD HELPERS
+// ================================================================
+
+#[inline(always)]
 pub fn global_id_x() -> u32 { gpu_bid_x() * gpu_bdim_x() + gpu_tid_x() }
 
 pub fn warp_reduce_sum_f32(mut v: f32) -> f32 {
@@ -245,8 +271,765 @@ pub fn warp_scan_inc_u32(mut v: u32) -> u32 {
 
 pub fn warp_scan_exc_u32(v: u32) -> u32 { warp_scan_inc_u32(v) - v }
 
-// ---------------------------------------------------------------- Linear (`Use<[1, 1]>`) Independent-Warp `SmemChannel`
-//
+// ================================================================
+// 4. TYPED GPU ELEMENT TRAIT (`GpuElem`)
+// ================================================================
+// Enables zero-cost generic `GpuSlice<T>`, `GpuMutSlice<T>`, `SmemSlice<T>`,
+// `SmemView<T, S>`, `SmemTile<T>`, and `SmemTile2D<T, S>` across hardware scalar types.
+
+pub trait GpuElem {
+    fn elem_bytes(self: Self) -> u32;
+    fn elem_zero(_u: ()) -> Self;
+    unsafe fn ld_global(ptr: u64, idx: u64) -> Self;
+    unsafe fn st_global(ptr: u64, idx: u64, val: Self);
+    unsafe fn ld_shared(byte_off: u32) -> Self;
+    unsafe fn st_shared(byte_off: u32, val: Self);
+}
+
+#[inline(always)]
+pub fn gpu_elem_bytes<T>() -> u32 where T: GpuElem, T: Use<[0, *]> {
+    let z: T = <T as GpuElem>::elem_zero(());
+    <T as GpuElem>::elem_bytes(z)
+}
+
+impl GpuElem for f32 {
+    #[inline(always)] fn elem_bytes(self: f32) -> u32 { 4u32 }
+    #[inline(always)] fn elem_zero(_u: ()) -> f32 { 0.0f32 }
+    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> f32 { gpu_ld_global_f32(ptr, idx) }
+    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: f32) { gpu_st_global_f32(ptr, idx, val) }
+    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> f32 { gpu_ld_shared_f32(byte_off) }
+    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: f32) { gpu_st_shared_f32(byte_off, val) }
+}
+
+impl GpuElem for u32 {
+    #[inline(always)] fn elem_bytes(self: u32) -> u32 { 4u32 }
+    #[inline(always)] fn elem_zero(_u: ()) -> u32 { 0u32 }
+    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> u32 { gpu_ld_global_u32(ptr, idx) }
+    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: u32) { gpu_st_global_u32(ptr, idx, val) }
+    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> u32 { gpu_ld_shared_u32(byte_off) }
+    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: u32) { gpu_st_shared_u32(byte_off, val) }
+}
+
+impl GpuElem for i32 {
+    #[inline(always)] fn elem_bytes(self: i32) -> u32 { 4u32 }
+    #[inline(always)] fn elem_zero(_u: ()) -> i32 { 0i32 }
+    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> i32 { gpu_ld_global_u32(ptr, idx) as i32 }
+    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: i32) { gpu_st_global_u32(ptr, idx, val as u32) }
+    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> i32 { gpu_ld_shared_u32(byte_off) as i32 }
+    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: i32) { gpu_st_shared_u32(byte_off, val as u32) }
+}
+
+impl GpuElem for u64 {
+    #[inline(always)] fn elem_bytes(self: u64) -> u32 { 8u32 }
+    #[inline(always)] fn elem_zero(_u: ()) -> u64 { 0u64 }
+    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> u64 { gpu_ld_global_u64(ptr, idx) }
+    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: u64) { gpu_st_global_u64(ptr, idx, val) }
+    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> u64 { gpu_ld_shared_u64(byte_off) }
+    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: u64) { gpu_st_shared_u64(byte_off, val) }
+}
+
+impl GpuElem for u16 {
+    #[inline(always)] fn elem_bytes(self: u16) -> u32 { 2u32 }
+    #[inline(always)] fn elem_zero(_u: ()) -> u16 { 0u16 }
+    #[inline(always)] unsafe fn ld_global(ptr: u64, idx: u64) -> u16 { gpu_ld_global_u16(ptr, idx) }
+    #[inline(always)] unsafe fn st_global(ptr: u64, idx: u64, val: u16) { gpu_st_global_u16(ptr, idx, val) }
+    #[inline(always)] unsafe fn ld_shared(byte_off: u32) -> u16 { gpu_ld_shared_u16(byte_off) }
+    #[inline(always)] unsafe fn st_shared(byte_off: u32, val: u16) { gpu_st_shared_u16(byte_off, val) }
+}
+
+// ================================================================
+// 5. LINEAR BLOCK & WARP PHASE TOKENS (Divergent-Barrier-Free!)
+// ================================================================
+// Zero-sized, phase-indexed linear tokens (`Use<[1, 1]>`):
+//   - Calling `sync_block(blk)` advances `BlockToken<P>` -> `BlockToken<Next<P>>`.
+//   - Calling `sync_block(blk)` in only ONE arm of `if (tid < n)` fails with a
+//     compile-time type/linearity error at the join point!
+//   - Forgetting to consume `blk` fails linearity checking (`Use<[1, 1]>`).
+//   - Compiles to ZERO registers and ZERO `.local` memory — only `bar.sync 0`!
+
+pub struct Phase0 {}
+impl Use<[0, *]> for Phase0 {}
+
+pub struct Next<P> { _marker: () }
+impl<P> Use<[0, *]> for Next<P> {}
+
+pub type Phase1 = Next<Phase0>;
+pub type Phase2 = Next<Phase1>;
+pub type Phase3 = Next<Phase2>;
+pub type Phase4 = Next<Phase3>;
+
+pub struct BlockToken<P> { _phase: () }
+impl<P> Use<[1, 1]> for BlockToken<P> {}
+
+#[inline(always)]
+pub fn enter_block() -> BlockToken<Phase0> { BlockToken { _phase: () } }
+
+#[inline(always)]
+pub fn sync_block<P>(blk: BlockToken<P>) -> BlockToken<Next<P>> {
+    let BlockToken { _phase: _ } = blk;
+    unsafe { gpu_syncthreads() };
+    BlockToken { _phase: () }
+}
+
+#[inline(always)]
+pub fn finish_block<P>(blk: BlockToken<P>) {
+    let BlockToken { _phase: _ } = blk;
+}
+
+impl BlockToken<Phase0> {
+    #[inline(always)]
+    pub fn enter() -> BlockToken<Phase0> { BlockToken { _phase: () } }
+}
+
+impl<P> BlockToken<P> {
+    #[inline(always)]
+    pub fn sync(self: Self) -> BlockToken<Next<P>> { sync_block(self) }
+
+    #[inline(always)]
+    pub fn finish(self: Self) { finish_block(self) }
+}
+
+// Uniform block-level counted loop: every thread executes `count` iterations, and
+// every iteration must consume its linear `BlockToken<Phase0>` uniformly to phase `Q`.
+#[inline(always)]
+pub fn block_for<P, Q, F>(blk: BlockToken<P>, count: u32, f: F) -> BlockToken<Next<P>>
+where F: Fn<(u32, BlockToken<Phase0>), Output = BlockToken<Q>> {
+    let BlockToken { _phase: _ } = blk;
+    let mut i = 0u32;
+    while({ i < count }) {
+        let out = f(i, BlockToken { _phase: () });
+        let BlockToken { _phase: _ } = out;
+        i = i + 1u32
+    };
+    BlockToken { _phase: () }
+}
+
+// Warp-level linear phase token (`syncwarp` counterpart to `BlockToken<P>`).
+pub struct WarpToken<P> { _phase: () }
+impl<P> Use<[1, 1]> for WarpToken<P> {}
+
+#[inline(always)]
+pub fn enter_warp() -> WarpToken<Phase0> { WarpToken { _phase: () } }
+
+#[inline(always)]
+pub fn sync_warp<P>(w: WarpToken<P>) -> WarpToken<Next<P>> {
+    let WarpToken { _phase: _ } = w;
+    unsafe { gpu_syncwarp(4294967295u32) };
+    WarpToken { _phase: () }
+}
+
+#[inline(always)]
+pub fn sync_warp_mask<P>(w: WarpToken<P>, mask: u32) -> WarpToken<Next<P>> {
+    let WarpToken { _phase: _ } = w;
+    unsafe { gpu_syncwarp(mask) };
+    WarpToken { _phase: () }
+}
+
+#[inline(always)]
+pub fn finish_warp<P>(w: WarpToken<P>) {
+    let WarpToken { _phase: _ } = w;
+}
+
+impl WarpToken<Phase0> {
+    #[inline(always)]
+    pub fn enter() -> WarpToken<Phase0> { WarpToken { _phase: () } }
+}
+
+impl<P> WarpToken<P> {
+    #[inline(always)]
+    pub fn sync(self: Self) -> WarpToken<Next<P>> { sync_warp(self) }
+
+    #[inline(always)]
+    pub fn sync_mask(self: Self, mask: u32) -> WarpToken<Next<P>> { sync_warp_mask(self, mask) }
+
+    #[inline(always)]
+    pub fn finish(self: Self) { finish_warp(self) }
+}
+
+#[inline(always)]
+pub fn warp_for<P, Q, F>(w: WarpToken<P>, count: u32, f: F) -> WarpToken<Next<P>>
+where F: Fn<(u32, WarpToken<Phase0>), Output = WarpToken<Q>> {
+    let WarpToken { _phase: _ } = w;
+    let mut i = 0u32;
+    while({ i < count }) {
+        let out = f(i, WarpToken { _phase: () });
+        let WarpToken { _phase: _ } = out;
+        i = i + 1u32
+    };
+    WarpToken { _phase: () }
+}
+
+// ================================================================
+// 6. SMEM LAYOUT, ALIGNMENT & BANK-CONFLICT HELPERS
+// ================================================================
+// Pure arithmetic helpers (suitable for static budgeting and `comptime`).
+
+// Round `offset` up to the next multiple of `align` bytes.
+#[inline(always)]
+pub fn smem_align_up(offset: u32, align: u32) -> u32 {
+    if(align <= 1u32) { offset } else { ((offset + align - 1u32) / align) * align }
+}
+
+// Compute the 32-bank (4 B/bank = 128 B cycle) column-access bank conflict factor
+// for a 2D shared-memory row stride in bytes:
+//   - Returns `1` when conflict-free (stride in 4 B words is odd, e.g. 68 B or 132 B).
+//   - Returns `32` for worst-case 32-way conflict (e.g. 128 B = 32 x f32).
+//   - Returns `16` for 16-way conflict (e.g. 64 B = 16 x f32).
+#[inline(always)]
+pub fn smem_bank_conflict_factor(stride_bytes: u32) -> u32 {
+    let words = stride_bytes / 4u32;
+    if(words == 0u32) { 32u32 }
+    else if(words % 32u32 == 0u32) { 32u32 }
+    else if(words % 16u32 == 0u32) { 16u32 }
+    else if(words % 8u32 == 0u32) { 8u32 }
+    else if(words % 4u32 == 0u32) { 4u32 }
+    else if(words % 2u32 == 0u32) { 2u32 }
+    else { 1u32 }
+}
+
+// Compute a bank-conflict-free row stride (in elements) for a 2D tile of width `cols`
+// and element size `elem_bytes` (e.g. 16 f32s -> 17, 32 f32s -> 33, 16 u16s -> 18).
+#[inline(always)]
+pub fn smem_padded_stride(cols: u32, elem_bytes: u32) -> u32 {
+    if(cols == 0u32) { 0u32 }
+    else if(elem_bytes == 0u32) { cols }
+    else if(((cols * elem_bytes) / 4u32) % 2u32 == 1u32) { cols }
+    else {
+        let pad = if(elem_bytes >= 4u32) { 1u32 } else { (4u32 + elem_bytes - 1u32) / elem_bytes };
+        cols + pad
+    }
+}
+
+#[inline(always)]
+pub fn smem_slice_bytes(len: u32, elem_bytes: u32) -> u32 { len * elem_bytes }
+
+#[inline(always)]
+pub fn smem_tile_bytes(rows: u32, cols: u32, elem_bytes: u32, padded: Bool) -> u32 {
+    let stride = if(padded) { smem_padded_stride(cols, elem_bytes) } else { cols };
+    rows * stride * elem_bytes
+}
+
+#[inline(always)]
+pub fn smem_fits_budget(used_bytes: u32, budget_bytes: u32) -> Bool { used_bytes <= budget_bytes }
+
+// ================================================================
+// 7. LINEAR TYPESTATE SMEM RACE PREVENTION (`SmemView<T, Dirty/Ready>`)
+// ================================================================
+// Shared memory begins in `Dirty` state (writable via `.store`, NOT readable).
+// Calling `publish_block(blk, dirty)` executes `gpu_syncthreads()`, advances
+// `BlockToken<P>` -> `BlockToken<Next<P>>`, and yields `SmemView<T, Ready>`
+// (cross-thread readable via `.load`, NOT writable until `reclaim_block`!).
+
+pub struct Dirty {}
+impl Use<[0, *]> for Dirty {}
+
+pub struct Ready {}
+impl Use<[0, *]> for Ready {}
+
+pub struct SmemView<T, S> { base_off: u32, len: u32 }
+impl<T, S> Use<[1, 1]> for SmemView<T, S> {}
+
+pub type SmemWrite<T> = SmemView<T, Dirty>;
+pub type SmemRead<T> = SmemView<T, Ready>;
+
+#[inline(always)]
+pub fn smem_view<T>(base_off: u32, len: u32) -> SmemView<T, Dirty> {
+    SmemView { base_off: base_off, len: len }
+}
+
+#[inline(always)]
+pub fn finish_smem<T, S>(v: SmemView<T, S>) {
+    let SmemView { base_off: _, len: _ } = v;
+}
+
+impl<T, S> SmemView<T, S> {
+    #[inline(always)] pub fn base_off(self: &Self) -> u32 { self.base_off }
+    #[inline(always)] pub fn len(self: &Self) -> u32 { self.len }
+    #[inline(always)] pub fn finish(self: Self) { finish_smem(self) }
+}
+
+impl<T> SmemView<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn store(self: &Self, idx: u32, val: T) {
+        when(idx < self.len) {
+            unsafe { <T as GpuElem>::st_shared(self.base_off + idx * gpu_elem_bytes<T>(), val) }
+        }
+    }
+}
+
+impl<T> SmemView<T, Ready> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn load(self: &Self, idx: u32) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_shared(self.base_off + idx * gpu_elem_bytes<T>()) }
+        } else {
+            <T as GpuElem>::elem_zero(())
+        }
+    }
+}
+
+#[inline(always)]
+pub fn publish_block<P, T>(blk: BlockToken<P>, dirty: SmemView<T, Dirty>) -> (BlockToken<Next<P>>, SmemView<T, Ready>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemView { base_off, len } = dirty;
+    unsafe { gpu_syncthreads() };
+    (BlockToken { _phase: () }, SmemView { base_off: base_off, len: len })
+}
+
+#[inline(always)]
+pub fn publish_block2<P, A, B>(
+    blk: BlockToken<P>,
+    a: SmemView<A, Dirty>,
+    b: SmemView<B, Dirty>
+) -> (BlockToken<Next<P>>, SmemView<A, Ready>, SmemView<B, Ready>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemView { base_off: a_off, len: a_len } = a;
+    let SmemView { base_off: b_off, len: b_len } = b;
+    unsafe { gpu_syncthreads() };
+    (
+        BlockToken { _phase: () },
+        SmemView { base_off: a_off, len: a_len },
+        SmemView { base_off: b_off, len: b_len }
+    )
+}
+
+#[inline(always)]
+pub fn reclaim_block<P, T>(blk: BlockToken<P>, ready: SmemView<T, Ready>) -> (BlockToken<Next<P>>, SmemView<T, Dirty>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemView { base_off, len } = ready;
+    unsafe { gpu_syncthreads() };
+    (BlockToken { _phase: () }, SmemView { base_off: base_off, len: len })
+}
+
+#[inline(always)]
+pub fn reclaim_block2<P, A, B>(
+    blk: BlockToken<P>,
+    a: SmemView<A, Ready>,
+    b: SmemView<B, Ready>
+) -> (BlockToken<Next<P>>, SmemView<A, Dirty>, SmemView<B, Dirty>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemView { base_off: a_off, len: a_len } = a;
+    let SmemView { base_off: b_off, len: b_len } = b;
+    unsafe { gpu_syncthreads() };
+    (
+        BlockToken { _phase: () },
+        SmemView { base_off: a_off, len: a_len },
+        SmemView { base_off: b_off, len: b_len }
+    )
+}
+
+#[inline(always)]
+pub fn publish_warp<P, T>(w: WarpToken<P>, dirty: SmemView<T, Dirty>) -> (WarpToken<Next<P>>, SmemView<T, Ready>) {
+    let WarpToken { _phase: _ } = w;
+    let SmemView { base_off, len } = dirty;
+    unsafe { gpu_syncwarp(4294967295u32) };
+    (WarpToken { _phase: () }, SmemView { base_off: base_off, len: len })
+}
+
+#[inline(always)]
+pub fn reclaim_warp<P, T>(w: WarpToken<P>, ready: SmemView<T, Ready>) -> (WarpToken<Next<P>>, SmemView<T, Dirty>) {
+    let WarpToken { _phase: _ } = w;
+    let SmemView { base_off, len } = ready;
+    unsafe { gpu_syncwarp(4294967295u32) };
+    (WarpToken { _phase: () }, SmemView { base_off: base_off, len: len })
+}
+
+// ================================================================
+// 8. TYPED BOUNDS-CHECKED SMEM SLICES, 2D TILES & `SmemArena`
+// ================================================================
+
+// Copyable typed bounds-checked 1D SMEM slice (`SmemBuf<T>` alias).
+pub struct SmemSlice<T> { pub base_off: u32, pub len: u32 }
+impl<T> Use<[0, *]> for SmemSlice<T> {}
+pub type SmemBuf<T> = SmemSlice<T>;
+
+impl<T> SmemSlice<T> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn new(base_off: u32, len: u32) -> SmemSlice<T> {
+        SmemSlice { base_off: base_off, len: len }
+    }
+    #[inline(always)]
+    pub fn len(self: Self) -> u32 { self.len }
+    #[inline(always)]
+    pub fn byte_len(self: Self) -> u32 { self.len * gpu_elem_bytes<T>() }
+    #[inline(always)]
+    pub fn load(self: Self, idx: u32) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_shared(self.base_off + idx * gpu_elem_bytes<T>()) }
+        } else {
+            <T as GpuElem>::elem_zero(())
+        }
+    }
+    #[inline(always)]
+    pub fn store(self: Self, idx: u32, val: T) {
+        when(idx < self.len) {
+            unsafe { <T as GpuElem>::st_shared(self.base_off + idx * gpu_elem_bytes<T>(), val) }
+        }
+    }
+    #[inline(always)]
+    pub fn into_dirty(self: Self) -> SmemView<T, Dirty> {
+        SmemView { base_off: self.base_off, len: self.len }
+    }
+}
+
+// Copyable bank-conflict-aware 2D SMEM tile.
+pub struct SmemTile<T> { pub base_off: u32, pub rows: u32, pub cols: u32, pub stride: u32 }
+impl<T> Use<[0, *]> for SmemTile<T> {}
+
+impl<T> SmemTile<T> where T: GpuElem, T: Use<[0, *]> {
+    // Bank-conflict-free padded 2D tile (`stride = smem_padded_stride(cols, elem_bytes)`).
+    #[inline(always)]
+    pub fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
+        let stride = smem_padded_stride(cols, gpu_elem_bytes<T>());
+        SmemTile { base_off: base_off, rows: rows, cols: cols, stride: stride }
+    }
+    // Tightly packed (unpadded) 2D tile (`stride = cols`).
+    #[inline(always)]
+    pub fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile<T> {
+        SmemTile { base_off: base_off, rows: rows, cols: cols, stride: cols }
+    }
+    #[inline(always)]
+    pub fn byte_len(self: Self) -> u32 {
+        self.rows * self.stride * gpu_elem_bytes<T>()
+    }
+    #[inline(always)]
+    pub fn load(self: Self, r: u32, c: u32) -> T {
+        if(r < self.rows) {
+            if(c < self.cols) {
+                unsafe { <T as GpuElem>::ld_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>()) }
+            } else { <T as GpuElem>::elem_zero(()) }
+        } else { <T as GpuElem>::elem_zero(()) }
+    }
+    #[inline(always)]
+    pub fn store(self: Self, r: u32, c: u32, val: T) {
+        when(r < self.rows) {
+            when(c < self.cols) {
+                unsafe { <T as GpuElem>::st_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>(), val) }
+            }
+        }
+    }
+    #[inline(always)]
+    pub fn into_dirty(self: Self) -> SmemTile2D<T, Dirty> {
+        SmemTile2D { base_off: self.base_off, rows: self.rows, cols: self.cols, stride: self.stride }
+    }
+}
+
+// Linear typestate bank-conflict-aware 2D SMEM tile (`Dirty` -> `publish_tile_block` -> `Ready`).
+pub struct SmemTile2D<T, S> { base_off: u32, rows: u32, cols: u32, stride: u32 }
+impl<T, S> Use<[1, 1]> for SmemTile2D<T, S> {}
+
+#[inline(always)]
+pub fn finish_tile<T, S>(t: SmemTile2D<T, S>) {
+    let SmemTile2D { base_off: _, rows: _, cols: _, stride: _ } = t;
+}
+
+impl<T, S> SmemTile2D<T, S> {
+    #[inline(always)] pub fn base_off(self: &Self) -> u32 { self.base_off }
+    #[inline(always)] pub fn rows(self: &Self) -> u32 { self.rows }
+    #[inline(always)] pub fn cols(self: &Self) -> u32 { self.cols }
+    #[inline(always)] pub fn stride(self: &Self) -> u32 { self.stride }
+    #[inline(always)] pub fn finish(self: Self) { finish_tile(self) }
+}
+
+impl<T> SmemTile2D<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn new(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
+        let stride = smem_padded_stride(cols, gpu_elem_bytes<T>());
+        SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride }
+    }
+    #[inline(always)]
+    pub fn new_packed(base_off: u32, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> {
+        SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: cols }
+    }
+    #[inline(always)]
+    pub fn store(self: &Self, r: u32, c: u32, val: T) {
+        when(r < self.rows) {
+            when(c < self.cols) {
+                unsafe { <T as GpuElem>::st_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>(), val) }
+            }
+        }
+    }
+}
+
+impl<T> SmemTile2D<T, Ready> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn load(self: &Self, r: u32, c: u32) -> T {
+        if(r < self.rows) {
+            if(c < self.cols) {
+                unsafe { <T as GpuElem>::ld_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>()) }
+            } else { <T as GpuElem>::elem_zero(()) }
+        } else { <T as GpuElem>::elem_zero(()) }
+    }
+}
+
+#[inline(always)]
+pub fn publish_tile_block<P, T>(
+    blk: BlockToken<P>,
+    dirty: SmemTile2D<T, Dirty>
+) -> (BlockToken<Next<P>>, SmemTile2D<T, Ready>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemTile2D { base_off, rows, cols, stride } = dirty;
+    unsafe { gpu_syncthreads() };
+    (BlockToken { _phase: () }, SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride })
+}
+
+#[inline(always)]
+pub fn publish_tiles_block<P, A, B>(
+    blk: BlockToken<P>,
+    a: SmemTile2D<A, Dirty>,
+    b: SmemTile2D<B, Dirty>
+) -> (BlockToken<Next<P>>, SmemTile2D<A, Ready>, SmemTile2D<B, Ready>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemTile2D { base_off: ao, rows: ar, cols: ac, stride: as_ } = a;
+    let SmemTile2D { base_off: bo, rows: br, cols: bc, stride: bs_ } = b;
+    unsafe { gpu_syncthreads() };
+    (
+        BlockToken { _phase: () },
+        SmemTile2D { base_off: ao, rows: ar, cols: ac, stride: as_ },
+        SmemTile2D { base_off: bo, rows: br, cols: bc, stride: bs_ }
+    )
+}
+
+#[inline(always)]
+pub fn reclaim_tile_block<P, T>(
+    blk: BlockToken<P>,
+    ready: SmemTile2D<T, Ready>
+) -> (BlockToken<Next<P>>, SmemTile2D<T, Dirty>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemTile2D { base_off, rows, cols, stride } = ready;
+    unsafe { gpu_syncthreads() };
+    (BlockToken { _phase: () }, SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride })
+}
+
+#[inline(always)]
+pub fn reclaim_tiles_block<P, A, B>(
+    blk: BlockToken<P>,
+    a: SmemTile2D<A, Ready>,
+    b: SmemTile2D<B, Ready>
+) -> (BlockToken<Next<P>>, SmemTile2D<A, Dirty>, SmemTile2D<B, Dirty>) {
+    let BlockToken { _phase: _ } = blk;
+    let SmemTile2D { base_off: ao, rows: ar, cols: ac, stride: as_ } = a;
+    let SmemTile2D { base_off: bo, rows: br, cols: bc, stride: bs_ } = b;
+    unsafe { gpu_syncthreads() };
+    (
+        BlockToken { _phase: () },
+        SmemTile2D { base_off: ao, rows: ar, cols: ac, stride: as_ },
+        SmemTile2D { base_off: bo, rows: br, cols: bc, stride: bs_ }
+    )
+}
+
+#[inline(always)]
+pub fn publish_tile_warp<P, T>(
+    w: WarpToken<P>,
+    dirty: SmemTile2D<T, Dirty>
+) -> (WarpToken<Next<P>>, SmemTile2D<T, Ready>) {
+    let WarpToken { _phase: _ } = w;
+    let SmemTile2D { base_off, rows, cols, stride } = dirty;
+    unsafe { gpu_syncwarp(4294967295u32) };
+    (WarpToken { _phase: () }, SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride })
+}
+
+#[inline(always)]
+pub fn reclaim_tile_warp<P, T>(
+    w: WarpToken<P>,
+    ready: SmemTile2D<T, Ready>
+) -> (WarpToken<Next<P>>, SmemTile2D<T, Dirty>) {
+    let WarpToken { _phase: _ } = w;
+    let SmemTile2D { base_off, rows, cols, stride } = ready;
+    unsafe { gpu_syncwarp(4294967295u32) };
+    (WarpToken { _phase: () }, SmemTile2D { base_off: base_off, rows: rows, cols: cols, stride: stride })
+}
+
+// Bump-allocated shared memory arena with alignment and budget clamping.
+pub struct SmemArena { pub cursor: u32, pub capacity: u32 }
+impl Use<[0, *]> for SmemArena {}
+
+impl SmemArena {
+    #[inline(always)]
+    pub fn new(capacity_bytes: u32) -> SmemArena {
+        SmemArena { cursor: 0u32, capacity: capacity_bytes }
+    }
+    #[inline(always)]
+    pub fn from_offset(base_off: u32, capacity_bytes: u32) -> SmemArena {
+        SmemArena { cursor: base_off, capacity: capacity_bytes }
+    }
+    #[inline(always)]
+    pub fn used_bytes(self) -> u32 { self.cursor }
+    #[inline(always)]
+    pub fn remaining_bytes(self) -> u32 {
+        if(self.cursor < self.capacity) { self.capacity - self.cursor } else { 0u32 }
+    }
+    #[inline(always)]
+    pub fn align(arena: &mut SmemArena, align_bytes: u32) {
+        let next = smem_align_up(arena.cursor, align_bytes);
+        arena.cursor = if(next <= arena.capacity) { next } else { arena.capacity }
+    }
+    #[inline(always)]
+    pub fn alloc_slice<T>(arena: &mut SmemArena, len: u32) -> SmemSlice<T> where T: GpuElem, T: Use<[0, *]> {
+        let eb = gpu_elem_bytes<T>();
+        let off = smem_align_up(arena.cursor, eb);
+        let bytes = len * eb;
+        if(off <= arena.capacity) {
+            if(bytes <= arena.capacity - off) {
+                arena.cursor = off + bytes;
+                SmemSlice { base_off: off, len: len }
+            } else {
+                let fit = (arena.capacity - off) / eb;
+                arena.cursor = off + fit * eb;
+                SmemSlice { base_off: off, len: fit }
+            }
+        } else {
+            SmemSlice { base_off: arena.capacity, len: 0u32 }
+        }
+    }
+    #[inline(always)]
+    pub fn alloc_view<T>(arena: &mut SmemArena, len: u32) -> SmemView<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
+        let sl: SmemSlice<T> = SmemArena::alloc_slice(arena, len);
+        sl.into_dirty()
+    }
+    #[inline(always)]
+    pub fn alloc_tile<T>(arena: &mut SmemArena, rows: u32, cols: u32) -> SmemTile<T> where T: GpuElem, T: Use<[0, *]> {
+        let eb = gpu_elem_bytes<T>();
+        let stride = smem_padded_stride(cols, eb);
+        let off = smem_align_up(arena.cursor, eb);
+        let bytes = rows * stride * eb;
+        if(off <= arena.capacity) {
+            if(bytes <= arena.capacity - off) {
+                arena.cursor = off + bytes;
+                SmemTile { base_off: off, rows: rows, cols: cols, stride: stride }
+            } else {
+                SmemTile { base_off: off, rows: 0u32, cols: 0u32, stride: stride }
+            }
+        } else {
+            SmemTile { base_off: arena.capacity, rows: 0u32, cols: 0u32, stride: stride }
+        }
+    }
+    #[inline(always)]
+    pub fn alloc_tile_2d<T>(arena: &mut SmemArena, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
+        let t: SmemTile<T> = SmemArena::alloc_tile(arena, rows, cols);
+        t.into_dirty()
+    }
+    #[inline(always)]
+    pub fn alloc_tile_2d_packed<T>(arena: &mut SmemArena, rows: u32, cols: u32) -> SmemTile2D<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
+        let eb = gpu_elem_bytes<T>();
+        let off = smem_align_up(arena.cursor, eb);
+        let bytes = rows * cols * eb;
+        if(off <= arena.capacity) {
+            if(bytes <= arena.capacity - off) {
+                arena.cursor = off + bytes;
+                SmemTile2D { base_off: off, rows: rows, cols: cols, stride: cols }
+            } else {
+                SmemTile2D { base_off: off, rows: 0u32, cols: 0u32, stride: cols }
+            }
+        } else {
+            SmemTile2D { base_off: arena.capacity, rows: 0u32, cols: 0u32, stride: cols }
+        }
+    }
+}
+
+// ================================================================
+// 9. TYPED BOUNDS-CHECKED GLOBAL BUFFER VIEWS (`GpuSlice<T>`, `GpuMutSlice<T>`)
+// ================================================================
+
+pub struct GpuSlice<T> { pub ptr: u64, pub len: u32 }
+impl<T> Use<[0, *]> for GpuSlice<T> {}
+
+impl<T> GpuSlice<T> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn new(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn from_raw(ptr: u64, len: u32) -> GpuSlice<T> { GpuSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn len(self: Self) -> u32 { self.len }
+    #[inline(always)]
+    pub fn get(self: Self, idx: u32) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_global(self.ptr, idx as u64) }
+        } else {
+            <T as GpuElem>::elem_zero(())
+        }
+    }
+    #[inline(always)]
+    pub fn get_or(self: Self, idx: u32, default: T) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_global(self.ptr, idx as u64) }
+        } else {
+            default
+        }
+    }
+    #[inline(always)]
+    pub fn get_2d(self: Self, row: u32, col: u32, stride: u32) -> T {
+        self.get(row * stride + col)
+    }
+}
+
+pub struct GpuMutSlice<T> { pub ptr: u64, pub len: u32 }
+impl<T> Use<[0, *]> for GpuMutSlice<T> {}
+
+impl<T> GpuMutSlice<T> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn new(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn from_raw(ptr: u64, len: u32) -> GpuMutSlice<T> { GpuMutSlice { ptr: ptr, len: len } }
+    #[inline(always)]
+    pub fn len(self: Self) -> u32 { self.len }
+    #[inline(always)]
+    pub fn as_slice(self: Self) -> GpuSlice<T> { GpuSlice { ptr: self.ptr, len: self.len } }
+    #[inline(always)]
+    pub fn get(self: Self, idx: u32) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_global(self.ptr, idx as u64) }
+        } else {
+            <T as GpuElem>::elem_zero(())
+        }
+    }
+    #[inline(always)]
+    pub fn get_or(self: Self, idx: u32, default: T) -> T {
+        if(idx < self.len) {
+            unsafe { <T as GpuElem>::ld_global(self.ptr, idx as u64) }
+        } else {
+            default
+        }
+    }
+    #[inline(always)]
+    pub fn set(self: Self, idx: u32, val: T) {
+        when(idx < self.len) {
+            unsafe { <T as GpuElem>::st_global(self.ptr, idx as u64, val) }
+        }
+    }
+    #[inline(always)]
+    pub fn get_2d(self: Self, row: u32, col: u32, stride: u32) -> T {
+        self.get(row * stride + col)
+    }
+    #[inline(always)]
+    pub fn set_2d(self: Self, row: u32, col: u32, stride: u32, val: T) {
+        self.set(row * stride + col, val)
+    }
+}
+
+#[inline(always)]
+pub fn gpu_slice_atomic_add_f32(s: GpuMutSlice<f32>, idx: u32, val: f32) -> f32 {
+    if(idx < s.len) { unsafe { gpu_atomic_add_f32(s.ptr, idx as u64, val) } } else { 0.0f32 }
+}
+
+#[inline(always)]
+pub fn gpu_slice_atomic_add_u32(s: GpuMutSlice<u32>, idx: u32, val: u32) -> u32 {
+    if(idx < s.len) { unsafe { gpu_atomic_add_u32(s.ptr, idx as u64, val) } } else { 0u32 }
+}
+
+#[inline(always)]
+pub fn gpu_slice_atomic_min_u32(s: GpuMutSlice<u32>, idx: u32, val: u32) -> u32 {
+    if(idx < s.len) { unsafe { gpu_atomic_min_u32(s.ptr, idx as u64, val) } } else { 0u32 }
+}
+
+#[inline(always)]
+pub fn gpu_slice_atomic_max_u32(s: GpuMutSlice<u32>, idx: u32, val: u32) -> u32 {
+    if(idx < s.len) { unsafe { gpu_atomic_max_u32(s.ptr, idx as u64, val) } } else { 0u32 }
+}
+
+// ================================================================
+// 10. LINEAR (`Use<[1, 1]>`) INDEPENDENT-WARP `SmemChannel`
+// ================================================================
 // Compile-time deadlock-free producer/consumer warp-specialization protocol!
 // Every acquired `ProducerSlot` MUST be consumed by `commit_produce` (signaling
 // `full_mbar`), and every acquired `ConsumerSlot` MUST be consumed by
@@ -279,15 +1062,17 @@ impl SmemChannel {
     pub fn data_off(self, s: u32) -> u32 {
         let hdr = self.stages * 16u32;
         // 16-byte align data region
-        let aligned = ((hdr + 15u32) / 16u32) * 16u32;
+        let aligned = smem_align_up(hdr, 16u32);
         self.base_off + aligned + s * self.slot_bytes
     }
     // Initialize barriers from a single elected thread before warps diverge!
     pub fn init(self, producer_arrivals: u32, consumer_arrivals: u32) {
         let mut s = 0u32;
         while({ s < self.stages }) {
-            gpu_mbar_init(self.full_mbar_off(s), producer_arrivals);
-            gpu_mbar_init(self.empty_mbar_off(s), consumer_arrivals);
+            unsafe {
+                gpu_mbar_init(self.full_mbar_off(s), producer_arrivals);
+                gpu_mbar_init(self.empty_mbar_off(s), consumer_arrivals)
+            };
             s = s + 1u32
         }
     }
@@ -296,7 +1081,7 @@ impl SmemChannel {
     // while `empty_mbar` is completing its first phase (0), so the expected phase is `ch.parity ^ 1`!
     pub fn acquire_produce(ch: &mut SmemChannel, wait_empty: Bool) -> ProducerSlot {
         let s = ch.stage;
-        when(wait_empty) { gpu_mbar_wait_parity(ch.empty_mbar_off(s), int_xor(ch.parity, 1u32)) };
+        when(wait_empty) { unsafe { gpu_mbar_wait_parity(ch.empty_mbar_off(s), int_xor(ch.parity, 1u32)) } };
         let slot = ProducerSlot { data_off: ch.data_off(s), full_mbar: ch.full_mbar_off(s) };
         let next = s + 1u32;
         if(next == ch.stages) { ch.stage = 0u32; ch.parity = int_xor(ch.parity, 1u32) } else { ch.stage = next };
@@ -305,25 +1090,27 @@ impl SmemChannel {
     // Producer commits a filled `ProducerSlot` via `mbarrier.arrive` (consumes the linear token!).
     pub fn commit_produce(slot: ProducerSlot) {
         let ProducerSlot { data_off: _, full_mbar } = slot;
-        let _ = gpu_mbar_arrive(full_mbar); ()
+        let _ = unsafe { gpu_mbar_arrive(full_mbar) }; ()
     }
     // Producer commits via Ampere `cp.async.mbarrier.arrive` (ties pending `cp.async` copies to `full_mbar`).
     pub fn commit_produce_cp_async(slot: ProducerSlot) {
         let ProducerSlot { data_off: _, full_mbar } = slot;
-        gpu_cp_async_mbar_arrive(full_mbar)
+        unsafe { gpu_cp_async_mbar_arrive(full_mbar) }
     }
     // Blackwell/Hopper TMA producer: expects `nbytes` async transfer bytes on `full_mbar` and launches TMA load.
     pub fn commit_produce_tma(slot: ProducerSlot, gmem_ptr: u64, nbytes: u32) {
         let ProducerSlot { data_off, full_mbar } = slot;
         when(gpu_elect_sync() != 0u32) {
-            gpu_mbar_arrive_tx(full_mbar, nbytes);
-            gpu_tma_load_1d(data_off, gmem_ptr, nbytes, full_mbar)
+            unsafe {
+                gpu_mbar_arrive_tx(full_mbar, nbytes);
+                gpu_tma_load_1d(data_off, gmem_ptr, nbytes, full_mbar)
+            }
         }
     }
     // Consumer waits for `full_mbar` and receives a linear `ConsumerSlot`.
     pub fn acquire_consume(ch: &mut SmemChannel) -> ConsumerSlot {
         let s = ch.stage;
-        gpu_mbar_wait_parity(ch.full_mbar_off(s), ch.parity);
+        unsafe { gpu_mbar_wait_parity(ch.full_mbar_off(s), ch.parity) };
         let slot = ConsumerSlot { data_off: ch.data_off(s), empty_mbar: ch.empty_mbar_off(s) };
         let next = s + 1u32;
         if(next == ch.stages) { ch.stage = 0u32; ch.parity = int_xor(ch.parity, 1u32) } else { ch.stage = next };
@@ -332,11 +1119,14 @@ impl SmemChannel {
     // Consumer releases a `ConsumerSlot` by arriving on `empty_mbar` (consumes the linear token!).
     pub fn release_consume(slot: ConsumerSlot) {
         let ConsumerSlot { data_off: _, empty_mbar } = slot;
-        let _ = gpu_mbar_arrive(empty_mbar); ()
+        let _ = unsafe { gpu_mbar_arrive(empty_mbar) }; ()
     }
 }
 
-// ---------------------------------------------------------------- CPU Differential Simulator
+// ================================================================
+// 11. CPU DIFFERENTIAL SIMULATOR
+// ================================================================
+
 pub struct CpuSimGrid { pub grid_x: u32, pub block_x: u32 }
 impl Use<[0, *]> for CpuSimGrid {}
 
