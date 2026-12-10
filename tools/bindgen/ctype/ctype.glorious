@@ -1,0 +1,605 @@
+// C type string parsing, typedef resolution, Glorious ABI type lowering, and keyword escaping.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::model::{ParsedHeader};
+
+pub struct LoweredType {
+    pub gl: String,
+    pub is_void: Bool,
+    pub is_ptr: Bool,
+    pub is_const_ptr: Bool,
+    pub is_fn_ptr: Bool,
+    pub is_struct_val: Bool,
+    pub is_unsupported: Bool,
+    pub ref_records: Vec<String>
+}
+
+pub fn lowered_simple(gl: &str) -> LoweredType {
+    LoweredType {
+        gl: String::from(gl),
+        is_void: false,
+        is_ptr: false,
+        is_const_ptr: false,
+        is_fn_ptr: false,
+        is_struct_val: false,
+        is_unsupported: false,
+        ref_records: Vec::new()
+    }
+}
+
+pub fn lowered_void() -> LoweredType {
+    LoweredType {
+        gl: String::from("()"),
+        is_void: true,
+        is_ptr: false,
+        is_const_ptr: false,
+        is_fn_ptr: false,
+        is_struct_val: false,
+        is_unsupported: false,
+        ref_records: Vec::new()
+    }
+}
+
+pub fn lowered_fn_ptr() -> LoweredType {
+    LoweredType {
+        gl: String::from("usize"),
+        is_void: false,
+        is_ptr: false,
+        is_const_ptr: false,
+        is_fn_ptr: true,
+        is_struct_val: false,
+        is_unsupported: false,
+        ref_records: Vec::new()
+    }
+}
+
+pub fn lowered_unsupported(why: &str) -> LoweredType {
+    LoweredType {
+        gl: String::from(why),
+        is_void: false,
+        is_ptr: false,
+        is_const_ptr: false,
+        is_fn_ptr: false,
+        is_struct_val: false,
+        is_unsupported: true,
+        ref_records: Vec::new()
+    }
+}
+
+// ---------------------------------------------------------------- Keyword escaping
+
+pub fn is_glorious_keyword(name: &str) -> Bool {
+    let kws = [
+        "type", "match", "in", "fn", "let", "mut", "effect", "handle", "with", "use",
+        "mod", "pub", "struct", "enum", "if", "else", "while", "for", "return", "as",
+        "is", "ref", "unsafe", "comptime", "true", "false", "self", "Self", "trait",
+        "impl", "where", "const", "extern", "tail", "when", "defer", "and", "or", "not",
+        "crate", "super", "loop", "break", "continue", "static", "move", "dyn", "async",
+        "await", "yield", "do", "try", "catch", "finally", "throw", "prefix", "infix",
+        "infixl", "infixr", "Bool", "String", "Vec", "Option", "Result", "Some", "None",
+        "Ok", "Err", "char", "str", "i8", "i16", "i32", "i64", "i128", "isize",
+        "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64"
+    ];
+    let mut found = false;
+    for_n(kws.len()) { i =>
+        when(kws[i] == name) { found = true }
+    };
+    found
+}
+
+pub fn escape_ident(name: &str) -> String {
+    when(name.is_empty()) { return(String::from("_unnamed"), @escape_ident) };
+    if(is_glorious_keyword(name)) {
+        str_cat((name, "_"))
+    } else {
+        String::from(name)
+    }
+}
+
+pub fn is_valid_ident(s: &str) -> Bool {
+    let b = s.as_bytes();
+    when(b.len() == 0) { return(false, @is_valid_ident) };
+    let c0 = int(b[0]);
+    let ok0 = (c0 >= 65 and { c0 <= 90 }) or { c0 >= 97 and { c0 <= 122 } } or { c0 == 95 };
+    when(not(ok0)) { return(false, @is_valid_ident) };
+    let mut ok = true;
+    for_n(b.len()) { i =>
+        let c = int(b[i]);
+        let good = (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } } or { c >= 48 and { c <= 57 } } or { c == 95 };
+        when(not(good)) { ok = false }
+    };
+    ok
+}
+
+// ---------------------------------------------------------------- String helpers for C types
+
+fn strip_word_prefix(s: &str, word: &str) -> Option<&str> {
+    if(s.starts_with(word)) {
+        let rest = s.slice(word.len(), s.len());
+        if(rest.len() > 0) {
+            let b = int(rest.as_bytes()[0]);
+            if(b == 32 or { b == 9 }) { Some(rest.trim_start()) } else { None }
+        } else { None }
+    } else { None }
+}
+
+fn strip_word_suffix(s: &str, word: &str) -> Option<&str> {
+    if(s.ends_with(word) and { s.len() > word.len() }) {
+        let idx = s.len() - word.len();
+        let prev = int(s.as_bytes()[idx - 1]);
+        if(prev == 32 or { prev == 9 } or { prev == 42 }) {
+            Some(s.slice(0, idx).trim_end())
+        } else { None }
+    } else { None }
+}
+
+// Remove trailing __attribute__((...)) or C qualifiers like restrict/volatile/_Nullable.
+fn strip_trailing_quals(raw: &str) -> (String, Bool) {
+    let mut s = String::from(raw.trim());
+    let mut saw_const = false;
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        let next_attr: Option<String> = {
+            let t = s.as_str();
+            if(t.ends_with(")")) {
+                match(t.rfind("__attribute__")) {
+                    Some(at) => Some(String::from(t.slice(0, at).trim_end())),
+                    None => None
+                }
+            } else { None }
+        };
+        match(next_attr) {
+            Some(ns) => s = ns; changed = true,
+            None => ()
+        };
+        let next_word: Option<(String, Bool)> = {
+            let t2 = s.as_str();
+            let words = ["restrict", "__restrict", "__restrict__", "volatile", "_Nullable", "_Nonnull", "_Null_unspecified", "__unaligned"];
+            let mut found: Option<(String, Bool)> = None;
+            for_n(words.len()) { i =>
+                when(found.is_none()) {
+                    match(strip_word_suffix(t2, words[i])) {
+                        Some(r) => found = Some((String::from(r), false)),
+                        None => ()
+                    }
+                }
+            };
+            when(found.is_none()) {
+                match(strip_word_suffix(t2, "const")) {
+                    Some(r) => found = Some((String::from(r), true)),
+                    None => ()
+                }
+            };
+            found
+        };
+        match(next_word) {
+            Some((ns, is_c)) => s = ns; when(is_c) { saw_const = true }; changed = true,
+            None => ()
+        }
+    };
+    (s, saw_const)
+}
+
+fn strip_leading_quals(raw: &str) -> (String, Bool) {
+    let mut s = String::from(raw.trim());
+    let mut saw_const = false;
+    let mut changed = true;
+    while({ changed }) {
+        changed = false;
+        let next_word: Option<(String, Bool)> = {
+            let t = s.as_str();
+            let words = ["restrict", "__restrict", "__restrict__", "volatile", "_Nullable", "_Nonnull", "_Null_unspecified", "register", "__extension__"];
+            let mut found: Option<(String, Bool)> = None;
+            for_n(words.len()) { i =>
+                when(found.is_none()) {
+                    match(strip_word_prefix(t, words[i])) {
+                        Some(r) => found = Some((String::from(r), false)),
+                        None => ()
+                    }
+                }
+            };
+            when(found.is_none()) {
+                match(strip_word_prefix(t, "const")) {
+                    Some(r) => found = Some((String::from(r), true)),
+                    None => ()
+                }
+            };
+            found
+        };
+        match(next_word) {
+            Some((ns, is_c)) => s = ns; when(is_c) { saw_const = true }; changed = true,
+            None => ()
+        }
+    };
+    (s, saw_const)
+}
+
+fn strip_outer_parens(raw: &str) -> &str {
+    let mut s = raw.trim();
+    let mut going = true;
+    while({ going and { s.len() >= 2 } and { s.starts_with("(") } and { s.ends_with(")") } }) {
+        let bs = s.as_bytes();
+        let mut depth = 0i64;
+        let mut matches_end = true;
+        for_n(bs.len() - 1) { i =>
+            let c = int(bs[i]);
+            if(c == 40) { depth = depth + 1 }
+            else if(c == 41) { depth = depth - 1; when(depth == 0) { matches_end = false } }
+            else { () }
+        };
+        if(matches_end and { depth == 1 }) {
+            s = s.slice(1, s.len() - 1).trim()
+        } else {
+            going = false
+        }
+    };
+    s
+}
+
+// Check if `s` is a C function pointer type like `int (*)(int, void *)` or `void (*const)(void)`.
+pub fn is_c_fn_ptr(raw: &str) -> Bool {
+    let s = raw.trim();
+    let bs = s.as_bytes();
+    let mut i = 0usize;
+    let mut found = false;
+    while({ i + 1 < bs.len() and { not(found) } }) {
+        if(int(bs[i]) == 40) {
+            let mut j = i + 1;
+            while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
+            when(j < bs.len() and { int(bs[j]) == 42 }) {
+                // Find matching ')' for '(' at i
+                let mut depth = 1i64;
+                let mut k = j + 1;
+                while({ k < bs.len() and { depth > 0 } }) {
+                    let c = int(bs[k]);
+                    if(c == 40) { depth = depth + 1 }
+                    else if(c == 41) { depth = depth - 1 }
+                    else { () };
+                    k = k + 1
+                };
+                // Skip spaces after ')'
+                while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
+                when(k < bs.len() and { int(bs[k]) == 40 }) { found = true }
+            }
+        } else { () };
+        i = i + 1
+    };
+    found
+}
+
+// Check if a FunctionDecl's qualType returns a function pointer, e.g. `int (*(void))(int)` or `int (*)(int) (void)`.
+pub fn func_qual_returns_fn_ptr(raw: &str) -> Bool {
+    let s = raw.trim();
+    // Case 1: `ret (*(params))(ret_params)` -> has `(*(`
+    when(s.contains("(*(")) { return(true, @func_qual_returns_fn_ptr) };
+    // Case 2: extract return prefix and check `is_c_fn_ptr`
+    let ret = extract_fn_ret_type(s);
+    is_c_fn_ptr(ret.as_str())
+}
+
+// Given FunctionDecl's `type.qualType` like `void (const Vec3 *, Vec3 *)`, extract the return type `void`.
+pub fn extract_fn_ret_type(raw: &str) -> String {
+    let (cleaned, _) = strip_trailing_quals(raw);
+    let s = cleaned.as_str().trim();
+    when(s.contains("(*(")) { return(String::from("void (*)(void)"), @extract_fn_ret_type) };
+    let bs = s.as_bytes();
+    when(bs.len() == 0 or { int(bs[bs.len() - 1]) != 41 }) { return(String::from(s), @extract_fn_ret_type) };
+    // Scan backwards from the final ')' to find matching '('
+    let mut depth = 0i64;
+    let mut k = bs.len();
+    let mut open_pos = bs.len();
+    while({ k > 0 and { open_pos == bs.len() } }) {
+        k = k - 1;
+        let c = int(bs[k]);
+        if(c == 41) { depth = depth + 1 }
+        else if(c == 40) {
+            depth = depth - 1;
+            when(depth == 0) { open_pos = k }
+        } else { () }
+    };
+    if(open_pos < bs.len()) {
+        String::from(s.slice(0, open_pos).trim())
+    } else {
+        String::from(s)
+    }
+}
+
+// Split outermost `[N]` or `[]` array dimension (in C row-major order: `int[3][4]` -> elem `int[4]`, dim `3`).
+// Returns `Some((elem_type_str, dim_str))` where `dim_str` is "" for `[]`.
+fn split_trailing_array(s: &str) -> Option<(String, String)> {
+    let t = s.trim();
+    let bs = t.as_bytes();
+    when(bs.len() < 2 or { int(bs[bs.len() - 1]) != 93 }) { return(None, @split_trailing_array) };
+    // Find first `[` at paren depth 0
+    let mut depth = 0i64;
+    let mut open = bs.len();
+    for_n(bs.len()) { i =>
+        when(open == bs.len()) {
+            let c = int(bs[i]);
+            if(c == 40) { depth = depth + 1 }
+            else if(c == 41) { depth = depth - 1 }
+            else when(c == 91 and { depth == 0 }) { open = i }
+        }
+    };
+    when(open == bs.len()) { return(None, @split_trailing_array) };
+    // Find matching `]`
+    let mut close = open + 1;
+    while({ close < bs.len() and { int(bs[close]) != 93 } }) { close = close + 1 };
+    when(close >= bs.len()) { return(None, @split_trailing_array) };
+    let prefix = t.slice(0, open).trim();
+    let dim = t.slice(open + 1, close).trim();
+    let suffix = t.slice(close + 1, bs.len()).trim();
+    let elem = if(suffix.is_empty()) { String::from(prefix) } else { str_cat((prefix, suffix)) };
+    Some((elem, String::from(dim)))
+}
+
+// Check if `s` has a pointer `*` at top level (after stripping trailing qualifiers).
+fn split_trailing_ptr(s: &str) -> Option<String> {
+    let (cleaned, _) = strip_trailing_quals(s);
+    let t = cleaned.as_str().trim();
+    when(t.ends_with("*")) {
+        return(Some(String::from(t.slice(0, t.len() - 1).trim())), @split_trailing_ptr)
+    };
+    None
+}
+
+// Check if `s` is a primitive or well-known stdint/stddef C type.
+fn lower_builtin_c_type(raw: &str) -> Option<LoweredType> {
+    let (s1, _) = strip_leading_quals(raw);
+    let (s2, _) = strip_trailing_quals(s1.as_str());
+    let t = s2.as_str().trim();
+    if(t == "void") { Some(lowered_void()) }
+    else if(t == "_Bool" or { t == "bool" }) { Some(lowered_simple("u8")) }
+    else if(t == "char" or { t == "signed char" }) { Some(lowered_simple("i8")) }
+    else if(t == "unsigned char") { Some(lowered_simple("u8")) }
+    else if(t == "short" or { t == "signed short" } or { t == "short int" } or { t == "signed short int" }) { Some(lowered_simple("i16")) }
+    else if(t == "unsigned short" or { t == "unsigned short int" }) { Some(lowered_simple("u16")) }
+    else if(t == "int" or { t == "signed" } or { t == "signed int" }) { Some(lowered_simple("i32")) }
+    else if(t == "unsigned" or { t == "unsigned int" }) { Some(lowered_simple("u32")) }
+    else if(t == "long" or { t == "signed long" } or { t == "long int" } or { t == "signed long int" }) { Some(lowered_simple("i64")) }
+    else if(t == "unsigned long" or { t == "unsigned long int" }) { Some(lowered_simple("u64")) }
+    else if(t == "long long" or { t == "signed long long" } or { t == "long long int" } or { t == "signed long long int" }) { Some(lowered_simple("i64")) }
+    else if(t == "unsigned long long" or { t == "unsigned long long int" }) { Some(lowered_simple("u64")) }
+    else if(t == "__int128" or { t == "signed __int128" }) { Some(lowered_simple("i128")) }
+    else if(t == "unsigned __int128") { Some(lowered_simple("u128")) }
+    else if(t == "float") { Some(lowered_simple("f32")) }
+    else if(t == "double") { Some(lowered_simple("f64")) }
+    else if(t == "int8_t" or { t == "__int8_t" }) { Some(lowered_simple("i8")) }
+    else if(t == "uint8_t" or { t == "__uint8_t" }) { Some(lowered_simple("u8")) }
+    else if(t == "int16_t" or { t == "__int16_t" }) { Some(lowered_simple("i16")) }
+    else if(t == "uint16_t" or { t == "__uint16_t" }) { Some(lowered_simple("u16")) }
+    else if(t == "int32_t" or { t == "__int32_t" }) { Some(lowered_simple("i32")) }
+    else if(t == "uint32_t" or { t == "__uint32_t" }) { Some(lowered_simple("u32")) }
+    else if(t == "int64_t" or { t == "__int64_t" }) { Some(lowered_simple("i64")) }
+    else if(t == "uint64_t" or { t == "__uint64_t" }) { Some(lowered_simple("u64")) }
+    else if(t == "size_t" or { t == "__size_t" } or { t == "uintptr_t" } or { t == "__uintptr_t" }) { Some(lowered_simple("usize")) }
+    else if(t == "ssize_t" or { t == "__ssize_t" } or { t == "ptrdiff_t" } or { t == "__ptrdiff_t" } or { t == "intptr_t" } or { t == "__intptr_t" }) { Some(lowered_simple("isize")) }
+    else if(t == "long double" or { t.contains("_Complex") } or { t.contains("__float128") } or { t == "__builtin_va_list" } or { t == "va_list" }) {
+        Some(lowered_unsupported(t))
+    } else {
+        None
+    }
+}
+
+fn push_unique_str(out: &mut Vec<String>, s: &str) {
+    let mut found = false;
+    for_n(out.len()) { i => when(out[i].as_str() == s) { found = true } };
+    when(not(found)) { Vec::push(out, String::from(s)) }
+}
+
+fn merge_refs(dst: &mut Vec<String>, src: &Vec<String>) {
+    for_n(src.len()) { i => push_unique_str(dst, src[i].as_str()) }
+}
+
+// Lower a C type string to a Glorious ABI type.
+// `in_param`: true when lowering a function parameter (arrays decay to pointers).
+pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: Bool, depth: usize) -> LoweredType {
+    when(depth > 24) { return(lowered_unsupported("recursion limit in typedef chain"), @lower_c_type) };
+    let q = strip_outer_parens(qual);
+    when(q.is_empty()) {
+        if(not(desugared.is_empty())) { return(lower_c_type(hdr, desugared, "", in_param, depth + 1), @lower_c_type) }
+        else { return(lowered_unsupported("empty type"), @lower_c_type) }
+    };
+
+    // 1. Check built-in C / stdint types first (preserves `usize` for `size_t`, etc.)
+    match(lower_builtin_c_type(q)) {
+        Some(lt) => return(lt, @lower_c_type),
+        None => ()
+    };
+
+    // 2. Function pointers: `ret (*)(args)`
+    when(is_c_fn_ptr(q)) { return(lowered_fn_ptr(), @lower_c_type) };
+
+    // 3. Array types: `T[N]` or `T[]` (handle BEFORE trailing ptr so `char *[4]` is `[ *mut i8; 4 ]`, NOT pointer!)
+    match(split_trailing_array(q)) {
+        Some((elem_s, dim_s)) =>
+            if(in_param) {
+                // C array parameter decays to pointer!
+                let (e_clean, elem_is_const) = strip_leading_quals(elem_s.as_str());
+                let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, e_clean.as_str(), "", false, depth + 1);
+                when(inner_unsup) { return(lowered_unsupported(inner_gl.as_str()), @lower_c_type) };
+                let target = if(inner_void) { String::from("u8") } else { inner_gl };
+                let gl = if(elem_is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+                return(LoweredType {
+                    gl: gl,
+                    is_void: false,
+                    is_ptr: true,
+                    is_const_ptr: elem_is_const,
+                    is_fn_ptr: false,
+                    is_struct_val: false,
+                    is_unsupported: false,
+                    ref_records: inner_refs
+                }, @lower_c_type)
+            } else {
+                when(dim_s.is_empty()) { return(lowered_unsupported("flexible array member"), @lower_c_type) };
+                match(dim_s.as_str().parse_int()) {
+                    Some(n) =>
+                        when(n <= 0) { return(lowered_unsupported("non-positive array length"), @lower_c_type) };
+                        let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, elem_s.as_str(), "", false, depth + 1);
+                        when(inner_unsup or { inner_void }) { return(lowered_unsupported("unsupported array element"), @lower_c_type) };
+                        return(LoweredType {
+                            gl: str_cat(("[", inner_gl.as_str(), "; ", dim_s.as_str(), "]")),
+                            is_void: false,
+                            is_ptr: false,
+                            is_const_ptr: false,
+                            is_fn_ptr: false,
+                            is_struct_val: false,
+                            is_unsupported: false,
+                            ref_records: inner_refs
+                        }, @lower_c_type),
+                    None => return(lowered_unsupported("non-constant array dimension"), @lower_c_type)
+                }
+            },
+        None => ()
+    };
+
+    // 4. Pointer types: `T *`, `const T *`, `T **`, `const T *const *`
+    match(split_trailing_ptr(q)) {
+        Some(pointee_raw) =>
+            let (p_no_trail, trail_const) = strip_trailing_quals(pointee_raw.as_str());
+            let is_ptr_to_ptr = p_no_trail.as_str().ends_with("*");
+            let (p_clean, lead_const) = if(is_ptr_to_ptr) {
+                (p_no_trail, false)
+            } else {
+                strip_leading_quals(p_no_trail.as_str())
+            };
+            let is_const = trail_const or { lead_const };
+            let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, p_clean.as_str(), "", false, depth + 1);
+            when(inner_unsup) {
+                // Fallback for pointer to unsupported/opaque type: *const u8 / *mut u8
+                let gl = if(is_const) { String::from("*const u8") } else { String::from("*mut u8") };
+                return(LoweredType {
+                    gl: gl,
+                    is_void: false,
+                    is_ptr: true,
+                    is_const_ptr: is_const,
+                    is_fn_ptr: false,
+                    is_struct_val: false,
+                    is_unsupported: false,
+                    ref_records: Vec::new()
+                }, @lower_c_type)
+            };
+            let target = if(inner_void) { String::from("u8") } else { inner_gl };
+            let gl = if(is_const) { str_cat(("*const ", target.as_str())) } else { str_cat(("*mut ", target.as_str())) };
+            return(LoweredType {
+                gl: gl,
+                is_void: false,
+                is_ptr: true,
+                is_const_ptr: is_const,
+                is_fn_ptr: false,
+                is_struct_val: false,
+                is_unsupported: false,
+                ref_records: inner_refs
+            }, @lower_c_type),
+        None => ()
+    };
+
+    // 5. Strip qualifiers for named types (`struct Foo`, `union Bar`, `enum Baz`, typedefs)
+    let (s_lead, _) = strip_leading_quals(q);
+    let (s_clean, _) = strip_trailing_quals(s_lead.as_str());
+    let name = s_clean.as_str().trim();
+
+    // 5a. `struct X` / `union X`
+    if(name.starts_with("struct ") or { name.starts_with("union ") }) {
+        let key = String::from(name);
+        match(HashMap::get(&hdr.record_by_tag, &key)) {
+            Some(idx) =>
+                let rec = &hdr.records[*idx];
+                let mut refs = Vec::new();
+                push_unique_str(&mut refs, rec.emit_name.as_str());
+                return(LoweredType {
+                    gl: clone(&rec.emit_name),
+                    is_void: false,
+                    is_ptr: false,
+                    is_const_ptr: false,
+                    is_fn_ptr: false,
+                    is_struct_val: true,
+                    is_unsupported: false,
+                    ref_records: refs
+                }, @lower_c_type),
+            None =>
+                // Unknown/undeclared forward tag (e.g. `struct _IO_FILE`)
+                return(lowered_unsupported(name), @lower_c_type)
+        }
+    } else { () };
+
+    // 5b. `enum X` -> lower to i32 (or underlying integer type)
+    if(name.starts_with("enum ")) {
+        let key = String::from(name);
+        match(HashMap::get(&hdr.enum_by_tag, &key)) {
+            Some(idx) =>
+                let en = &hdr.enums[*idx];
+                if(not(en.underlying_type.is_empty())) {
+                    return(lower_c_type(hdr, en.underlying_type.as_str(), "", false, depth + 1), @lower_c_type)
+                } else {
+                    return(lowered_simple("i32"), @lower_c_type)
+                },
+            None => return(lowered_simple("i32"), @lower_c_type)
+        }
+    } else { () };
+
+    // 5c. Direct emitted record name (e.g. `Vec3`, `Counter`)
+    let name_s = String::from(name);
+    match(HashMap::get(&hdr.record_by_emit, &name_s)) {
+        Some(idx) =>
+            let rec = &hdr.records[*idx];
+            let mut refs = Vec::new();
+            push_unique_str(&mut refs, rec.emit_name.as_str());
+            return(LoweredType {
+                gl: clone(&rec.emit_name),
+                is_void: false,
+                is_ptr: false,
+                is_const_ptr: false,
+                is_fn_ptr: false,
+                is_struct_val: true,
+                is_unsupported: false,
+                ref_records: refs
+            }, @lower_c_type),
+        None => ()
+    };
+
+    // 5d. Known typedef in header / included headers -> resolve through typedef chain!
+    match(HashMap::get(&hdr.typedef_by_name, &name_s)) {
+        Some(idx) =>
+            let td = &hdr.typedefs[*idx];
+            // Check if this typedef directly names a record by target_decl_id
+            when(not(td.target_decl_id.is_empty())) {
+                match(HashMap::get(&hdr.record_by_id, &td.target_decl_id)) {
+                    Some(ridx) =>
+                        let rec = &hdr.records[*ridx];
+                        let mut refs = Vec::new();
+                        push_unique_str(&mut refs, rec.emit_name.as_str());
+                        return(LoweredType {
+                            gl: clone(&rec.emit_name),
+                            is_void: false,
+                            is_ptr: false,
+                            is_const_ptr: false,
+                            is_fn_ptr: false,
+                            is_struct_val: true,
+                            is_unsupported: false,
+                            ref_records: refs
+                        }, @lower_c_type),
+                    None => ()
+                }
+            };
+            let next_q = td.qual_type.as_str();
+            let next_d = td.desugared_type.as_str();
+            when(next_q != name) {
+                let res = lower_c_type(hdr, next_q, next_d, in_param, depth + 1);
+                when(not(res.is_unsupported)) { return(res, @lower_c_type) }
+            };
+            when(not(next_d.is_empty()) and { next_d != name }) {
+                return(lower_c_type(hdr, next_d, "", in_param, depth + 1), @lower_c_type)
+            },
+        None => ()
+    };
+
+    // 6. Fallback to Clang's `desugaredQualType` if provided and different
+    when(not(desugared.is_empty()) and { desugared != qual }) {
+        return(lower_c_type(hdr, desugared, "", in_param, depth + 1), @lower_c_type)
+    };
+
+    lowered_unsupported(name)
+}

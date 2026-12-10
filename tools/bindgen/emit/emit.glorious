@@ -1,0 +1,510 @@
+// Deterministic Glorious binding code emitter with transitive dependency closure,
+// keyword escaping, opaque/union/bitfield fallback, pointer-return ABI wrappers,
+// and `--verify-layout` comptime_assert generation.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use std::host::{Process, ProcessEnvironment};
+use crate::cli::{Config, name_allowed, name_blocked};
+use crate::model::{ParsedHeader, CRecord, CFunc};
+use crate::ctype::{LoweredType, lower_c_type, escape_ident, func_qual_returns_fn_ptr};
+use crate::clang::{probe_record_layouts};
+
+fn record_needs_opaque_storage(hdr: &ParsedHeader, rec: &CRecord) -> Bool {
+    when(not(rec.is_complete)) { return(false, @record_needs_opaque_storage) };
+    when(rec.is_union or { rec.has_bitfields } or { rec.has_anon_record } or { rec.has_flex_array }) {
+        return(true, @record_needs_opaque_storage)
+    };
+    let mut bad = false;
+    for_n(rec.fields.len()) { i =>
+        let f = &rec.fields[i];
+        let lt = lower_c_type(hdr, f.qual_type.as_str(), f.desugared_type.as_str(), false, 0);
+        when(lt.is_unsupported or { lt.is_void }) { bad = true }
+    };
+    bad
+}
+
+fn push_unique_idx(list: &mut Vec<usize>, seen: &mut HashMap<usize, Bool>, idx: usize) {
+    when(not(HashMap::contains_key(seen, &idx))) {
+        HashMap::insert(seen, idx, true);
+        Vec::push(list, idx)
+    }
+}
+
+fn enqueue_refs(hdr: &ParsedHeader, cfg: &Config, refs: &Vec<String>, list: &mut Vec<usize>, seen: &mut HashMap<usize, Bool>) {
+    for_n(refs.len()) { i =>
+        let nm = &refs[i];
+        match(HashMap::get(&hdr.record_by_emit, nm)) {
+            Some(ridx_ref) =>
+                let ridx = *ridx_ref;
+                let rname = hdr.records[ridx].emit_name.as_str();
+                when(not(rname.is_empty()) and { not(name_blocked(cfg, rname)) }) {
+                    push_unique_idx(list, seen, ridx)
+                },
+            None => ()
+        }
+    }
+}
+
+fn lower_func_ret(hdr: &ParsedHeader, f: &CFunc) -> LoweredType {
+    when(func_qual_returns_fn_ptr(f.raw_sig.as_str())) {
+        return(crate::ctype::lowered_fn_ptr(), @lower_func_ret)
+    };
+    lower_c_type(hdr, f.ret_qual.as_str(), f.ret_desugared.as_str(), false, 0)
+}
+
+fn format_enum_const_lit(val: i64, is_unsigned: Bool) -> (String, String) {
+    if(is_unsigned and { val >= 0i64 }) {
+        if(val <= 4294967295i64) {
+            (String::from("u32"), str_cat((val, "u32")))
+        } else {
+            (String::from("u64"), str_cat((val, "u64")))
+        }
+    } else if(val >= -2147483647i64 and { val <= 2147483647i64 }) {
+        (String::from("i32"), str_cat((val, "i32")))
+    } else {
+        (String::from("i64"), str_cat((val, "i64")))
+    }
+}
+
+fn opaque_storage_field(sz0: usize, al0: usize) -> String {
+    let sz = if(sz0 == 0usize) { 1usize } else { sz0 };
+    let al = if(al0 == 0usize) { 1usize } else { al0 };
+    if(al >= 8usize and { sz % 8usize == 0usize }) {
+        str_cat(("[u64; ", sz / 8usize, "]"))
+    } else if(al == 4usize and { sz % 4usize == 0usize }) {
+        str_cat(("[u32; ", sz / 4usize, "]"))
+    } else if(al == 2usize and { sz % 2usize == 0usize }) {
+        str_cat(("[u16; ", sz / 2usize, "]"))
+    } else {
+        str_cat(("[u8; ", sz, "]"))
+    }
+}
+
+fn unique_param_name(used: &mut HashMap<String, Bool>, raw: &str) -> String {
+    let base = escape_ident(raw);
+    when(not(HashMap::contains_key(used, &base))) {
+        discard(HashMap::insert(used, clone(&base), true));
+        return(clone(&base), @unique_param_name)
+    };
+    let mut k = 1usize;
+    while({ true }) {
+        let cand = str_cat((base.as_str(), "_", k));
+        when(not(HashMap::contains_key(used, &cand))) {
+            discard(HashMap::insert(used, clone(&cand), true));
+            return(cand, @unique_param_name)
+        };
+        k = k + 1
+    };
+    base
+}
+
+fn emit_link_attr(out: &mut String, indent: &str, cfg: &Config) {
+    when(cfg.link_libs.len() > 0) {
+        push_parts(out, (indent, "#[link(name = \"", cfg.link_libs[0].as_str(), "\")]\n"))
+    }
+}
+
+pub fn generate_bindings(cfg: &Config, hdr: &mut ParsedHeader) -> Result<String, String> / {Process, ProcessEnvironment} {
+    // 1. Select functions, initial records, enums, typedefs
+    let mut sel_funcs: Vec<usize> = Vec::new();
+    for_n(hdr.funcs.len()) { i =>
+        let f = &hdr.funcs[i];
+        when(f.from_target and { name_allowed(cfg, f.name.as_str()) }) {
+            Vec::push(&mut sel_funcs, i)
+        }
+    };
+
+    let mut sel_records: Vec<usize> = Vec::new();
+    let mut seen_records: HashMap<usize, Bool> = HashMap::new();
+    for_n(hdr.records.len()) { i =>
+        let rec = &hdr.records[i];
+        when(rec.from_target and { not(rec.emit_name.is_empty()) } and { name_allowed(cfg, rec.emit_name.as_str()) }) {
+            push_unique_idx(&mut sel_records, &mut seen_records, i)
+        }
+    };
+
+    let mut sel_enums: Vec<usize> = Vec::new();
+    for_n(hdr.enums.len()) { i =>
+        let en = &hdr.enums[i];
+        when(en.from_target) {
+            let mut keep = not(en.emit_name.is_empty()) and { name_allowed(cfg, en.emit_name.as_str()) };
+            when(not(keep)) {
+                for_n(en.consts.len()) { k =>
+                    when(name_allowed(cfg, en.consts[k].name.as_str())) { keep = true }
+                }
+            };
+            when(keep) { Vec::push(&mut sel_enums, i) }
+        }
+    };
+
+    let mut sel_typedefs: Vec<usize> = Vec::new();
+    for_n(hdr.typedefs.len()) { i =>
+        let td = &hdr.typedefs[i];
+        when(td.from_target and { name_allowed(cfg, td.name.as_str()) }) {
+            Vec::push(&mut sel_typedefs, i)
+        }
+    };
+
+    // 2. Transitive closure of records referenced by selected functions & typedefs
+    for_n(sel_funcs.len()) { i =>
+        let f = &hdr.funcs[sel_funcs[i]];
+        when(not(f.is_variadic)) {
+            let rlt = lower_func_ret(hdr, f);
+            enqueue_refs(hdr, cfg, &rlt.ref_records, &mut sel_records, &mut seen_records);
+            for_n(f.params.len()) { p =>
+                let plt = lower_c_type(hdr, f.params[p].qual_type.as_str(), f.params[p].desugared_type.as_str(), true, 0);
+                enqueue_refs(hdr, cfg, &plt.ref_records, &mut sel_records, &mut seen_records)
+            }
+        }
+    };
+    for_n(sel_typedefs.len()) { i =>
+        let td = &hdr.typedefs[sel_typedefs[i]];
+        let tlt = lower_c_type(hdr, td.qual_type.as_str(), td.desugared_type.as_str(), false, 0);
+        enqueue_refs(hdr, cfg, &tlt.ref_records, &mut sel_records, &mut seen_records)
+    };
+
+    // Expand record fields transitively
+    let mut cursor = 0usize;
+    while({ cursor < sel_records.len() }) {
+        let ridx = sel_records[cursor];
+        cursor = cursor + 1;
+        let is_complete = hdr.records[ridx].is_complete;
+        let opaque_fb = record_needs_opaque_storage(hdr, &hdr.records[ridx]);
+        when(is_complete and { not(opaque_fb) }) {
+            let nfields = hdr.records[ridx].fields.len();
+            let mut refs_all: Vec<String> = Vec::new();
+            for_n(nfields) { fi =>
+                let flt = lower_c_type(
+                    hdr,
+                    hdr.records[ridx].fields[fi].qual_type.as_str(),
+                    hdr.records[ridx].fields[fi].desugared_type.as_str(),
+                    false,
+                    0
+                );
+                for_n(flt.ref_records.len()) { r => Vec::push(&mut refs_all, clone(&flt.ref_records[r])) }
+            };
+            enqueue_refs(hdr, cfg, &refs_all, &mut sel_records, &mut seen_records)
+        }
+    };
+
+    // 3. Probe exact C sizeof / _Alignof from Clang when needed
+    let mut to_probe: Vec<usize> = Vec::new();
+    for_n(sel_records.len()) { i =>
+        let ridx = sel_records[i];
+        let rec = &hdr.records[ridx];
+        when(rec.is_complete) {
+            if(cfg.verify_layout or { record_needs_opaque_storage(hdr, rec) }) {
+                Vec::push(&mut to_probe, ridx)
+            } else { () }
+        }
+    };
+    when(to_probe.len() > 0) {
+        match(probe_record_layouts(cfg, hdr, &to_probe)) {
+            Ok(_) => (),
+            Err(e) => return(Err(e), @generate_bindings)
+        }
+    };
+
+    // Count verifiable complete records for `--verify-layout`
+    let mut verify_records: Vec<usize> = Vec::new();
+    when(cfg.verify_layout) {
+        for_n(sel_records.len()) { i =>
+            let ridx = sel_records[i];
+            let rec = &hdr.records[ridx];
+            when(rec.is_complete and { rec.c_size > 0usize } and { rec.c_align > 0usize }) {
+                Vec::push(&mut verify_records, ridx)
+            }
+        }
+    };
+
+    // 4. Begin deterministic emission
+    let mut out = String::with_capacity(4096);
+    out.push_str("// Automatically generated by `glorious-bindgen` — do not edit manually.\n");
+    push_parts(&mut out, ("// Source header: ", cfg.header.as_str(), "\n"));
+    push_parts(&mut out, ("// C standard: ", cfg.c_std.as_str(), "\n"));
+    when(not(cfg.module_doc.is_empty())) {
+        let doc_lines = cfg.module_doc.as_str().lines();
+        for_n(doc_lines.len()) { i =>
+            push_parts(&mut out, ("// ", doc_lines[i], "\n"))
+        }
+    };
+
+    when(verify_records.len() > 0) {
+        out.push_str("\nuse std::comptime::{comptime_assert};\n")
+    };
+
+    // Track emitted symbols to guarantee zero duplicate definitions
+    let mut emitted_consts: HashMap<String, Bool> = HashMap::new();
+    let mut emitted_types: HashMap<String, Bool> = HashMap::new();
+    for_n(sel_records.len()) { i =>
+        let ename = &hdr.records[sel_records[i]].emit_name;
+        when(not(ename.is_empty())) { discard(HashMap::insert(&mut emitted_types, clone(ename), true)) }
+    };
+
+    // Section 1: Preprocessor `#define` constants
+    when(hdr.macros.len() > 0) {
+        out.push_str("\n// Preprocessor constants (#define)\n");
+        for_n(hdr.macros.len()) { i =>
+            let m = &hdr.macros[i];
+            let cname = escape_ident(m.name.as_str());
+            when(not(HashMap::contains_key(&emitted_consts, &cname))) {
+                HashMap::insert(&mut emitted_consts, clone(&cname), true);
+                push_parts(&mut out, ("pub const ", cname.as_str(), ": ", m.gl_type.as_str(), " = ", m.gl_expr.as_str(), ";\n"))
+            }
+        }
+    };
+
+    // Section 2: C enums & enumerator constants
+    when(sel_enums.len() > 0) {
+        out.push_str("\n// C enums\n");
+        for_n(sel_enums.len()) { i =>
+            let en = &hdr.enums[sel_enums[i]];
+            let enum_name_ok = not(en.emit_name.is_empty()) and { name_allowed(cfg, en.emit_name.as_str()) };
+            when(not(en.emit_name.is_empty()) and { not(HashMap::contains_key(&emitted_types, &en.emit_name)) }) {
+                HashMap::insert(&mut emitted_types, clone(&en.emit_name), true);
+                let ul = lower_c_type(hdr, en.underlying_type.as_str(), "", false, 0);
+                let u_gl = if(ul.is_unsupported or { ul.is_void }) { "i32" } else { ul.gl.as_str() };
+                push_parts(&mut out, ("pub type ", en.emit_name.as_str(), " = ", u_gl, ";\n"))
+            };
+            for_n(en.consts.len()) { k =>
+                let c = &en.consts[k];
+                when(enum_name_ok or { name_allowed(cfg, c.name.as_str()) }) {
+                    let cname = escape_ident(c.name.as_str());
+                    when(not(HashMap::contains_key(&emitted_consts, &cname))) {
+                        HashMap::insert(&mut emitted_consts, clone(&cname), true);
+                        let (cty, clit) = format_enum_const_lit(c.value, c.is_unsigned);
+                        push_parts(&mut out, ("pub const ", cname.as_str(), ": ", cty.as_str(), " = ", clit.as_str(), ";\n"))
+                    }
+                }
+            }
+        }
+    };
+
+    // Section 3: Typedef aliases (non-struct-duplicate)
+    let mut typedef_buf = String::new();
+    for_n(sel_typedefs.len()) { i =>
+        let td = &hdr.typedefs[sel_typedefs[i]];
+        let tname = escape_ident(td.name.as_str());
+        when(not(HashMap::contains_key(&emitted_types, &tname))) {
+            let lt = lower_c_type(hdr, td.qual_type.as_str(), td.desugared_type.as_str(), false, 0);
+            when(not(lt.is_void) and { not(lt.is_unsupported) } and { lt.gl.as_str() != tname.as_str() }) {
+                HashMap::insert(&mut emitted_types, clone(&tname), true);
+                when(lt.is_fn_ptr) {
+                    push_parts(&mut typedef_buf, ("// C function pointer: ", td.qual_type.as_str(), "\n"))
+                };
+                push_parts(&mut typedef_buf, ("pub type ", tname.as_str(), " = ", lt.gl.as_str(), ";\n"))
+            }
+        }
+    };
+    when(not(typedef_buf.is_empty())) {
+        out.push_str("\n// C typedefs\n");
+        out.push_str(typedef_buf.as_str())
+    };
+
+    // Section 4: Structs, opaque types, unions & bitfield fallbacks
+    when(sel_records.len() > 0) {
+        out.push_str("\n// C structs and opaque types\n");
+        let mut emitted_rec_names: HashMap<String, Bool> = HashMap::new();
+        for_n(sel_records.len()) { i =>
+            let rec = &hdr.records[sel_records[i]];
+            let rname = rec.emit_name.as_str();
+            when(not(rname.is_empty()) and { not(HashMap::contains_key(&emitted_rec_names, &rec.emit_name)) }) {
+                HashMap::insert(&mut emitted_rec_names, clone(&rec.emit_name), true);
+                if(not(rec.is_complete)) {
+                    push_parts(&mut out, ("// Opaque C type `", if(rec.is_union) { "union " } else { "struct " }, rec.tag_name.as_str(), "`\n"));
+                    out.push_str("#[repr(C)]\n");
+                    push_parts(&mut out, ("pub struct ", rname, " {\n    _opaque: u8\n}\n\n"))
+                } else if(record_needs_opaque_storage(hdr, rec)) {
+                    let kind_label = if(rec.is_union) { "C union" }
+                        else if(rec.has_bitfields) { "C bitfield struct" }
+                        else if(rec.has_flex_array) { "C flexible-array struct" }
+                        else { "C struct with opaque/nested layout" };
+                    let storage_ty = opaque_storage_field(rec.c_size, rec.c_align);
+                    push_parts(&mut out, ("// ", kind_label, " `", rname, "` (opaque storage: sizeof=", rec.c_size, ", alignof=", rec.c_align, ")\n"));
+                    out.push_str("#[repr(C)]\n");
+                    push_parts(&mut out, ("pub struct ", rname, " {\n    pub _storage: ", storage_ty.as_str(), "\n}\n\n"))
+                } else if(rec.fields.len() == 0) {
+                    push_parts(&mut out, ("// Empty C struct `", rname, "`\n"));
+                    out.push_str("#[repr(C)]\n");
+                    push_parts(&mut out, ("pub struct ", rname, " {\n    _empty: u8\n}\n\n"))
+                } else {
+                    out.push_str("#[repr(C)]\n");
+                    push_parts(&mut out, ("pub struct ", rname, " {\n"));
+                    let mut used_fields: HashMap<String, Bool> = HashMap::new();
+                    let mut fnames: Vec<String> = Vec::new();
+                    let mut ftypes: Vec<String> = Vec::new();
+                    for_n(rec.fields.len()) { fi =>
+                        let f = &rec.fields[fi];
+                        let fname = unique_param_name(&mut used_fields, f.name.as_str());
+                        let flt = lower_c_type(hdr, f.qual_type.as_str(), f.desugared_type.as_str(), false, 0);
+                        push_parts(&mut out, ("    pub ", fname.as_str(), ": ", flt.gl.as_str()));
+                        when(fi + 1 < rec.fields.len()) { out.push_str(",") };
+                        out.push_str("\n");
+                        Vec::push(&mut fnames, fname);
+                        Vec::push(&mut ftypes, clone(&flt.gl))
+                    };
+                    out.push_str("}\n");
+                    // In Glorious, lowercase struct literals from external modules need a constructor;
+                    // emit `impl <name> { pub fn new(...) -> Self }` for lowercase-starting C structs.
+                    let c0 = int(rname.as_bytes()[0]);
+                    when(not(c0 >= 65 and { c0 <= 90 })) {
+                        push_parts(&mut out, ("impl ", rname, " {\n    pub fn new("));
+                        for_n(fnames.len()) { fi =>
+                            when(fi > 0) { out.push_str(", ") };
+                            push_parts(&mut out, (fnames[fi].as_str(), ": ", ftypes[fi].as_str()))
+                        };
+                        out.push_str(") -> Self {\n        Self { ");
+                        for_n(fnames.len()) { fi =>
+                            when(fi > 0) { out.push_str(", ") };
+                            push_parts(&mut out, (fnames[fi].as_str(), ": ", fnames[fi].as_str()))
+                        };
+                        out.push_str(" }\n    }\n}\n")
+                    };
+                    out.push_str("\n")
+                }
+            }
+        }
+    };
+
+    // Section 5: Compile-time ABI layout verification (`--verify-layout`)
+    when(verify_records.len() > 0) {
+        out.push_str("// Compile-time ABI layout verification against Clang sizeof / _Alignof\n");
+        out.push_str("pub fn verify_layouts() -> Bool {\n");
+        for_n(verify_records.len()) { i =>
+            let rec = &hdr.records[verify_records[i]];
+            let rn = rec.emit_name.as_str();
+            push_parts(&mut out, ("    comptime_assert(size_of<", rn, ">() == ", rec.c_size, "usize, \"C ABI size mismatch for ", rn, "\");\n"));
+            push_parts(&mut out, ("    comptime_assert(align_of<", rn, ">() == ", rec.c_align, "usize, \"C ABI align mismatch for ", rn, "\");\n"))
+        };
+        out.push_str("    ");
+        for_n(verify_records.len()) { i =>
+            let rec = &hdr.records[verify_records[i]];
+            let rn = rec.emit_name.as_str();
+            when(i > 0) { out.push_str(" and { ") };
+            push_parts(&mut out, ("size_of<", rn, ">() == ", rec.c_size, "usize and { align_of<", rn, ">() == ", rec.c_align, "usize }"));
+            when(i > 0) { out.push_str(" }") }
+        };
+        out.push_str("\n}\n\n")
+    };
+
+    // Section 6: Foreign C functions
+    let mut direct_buf = String::new();
+    let mut raw_ext_buf = String::new();
+    let mut wrap_buf = String::new();
+    let mut skipped_buf = String::new();
+
+    for_n(sel_funcs.len()) { i =>
+        let f = &hdr.funcs[sel_funcs[i]];
+        if(f.is_variadic) {
+            push_parts(&mut skipped_buf, ("// Skipped variadic C function: ", f.name.as_str(), " — ", f.raw_sig.as_str(), "\n"))
+        } else if(crate::ctype::is_glorious_keyword(f.name.as_str())) {
+            push_parts(&mut skipped_buf, ("// Skipped C function named after Glorious keyword: ", f.name.as_str(), " — ", f.raw_sig.as_str(), "\n"))
+        } else {
+            let ret_lt = lower_func_ret(hdr, f);
+            let mut params_lt: Vec<LoweredType> = Vec::new();
+            let mut param_names: Vec<String> = Vec::new();
+            let mut used_pnames: HashMap<String, Bool> = HashMap::new();
+            let mut any_unsupported = ret_lt.is_unsupported;
+            let mut any_struct_val_param = false;
+            for_n(f.params.len()) { p =>
+                let plt = lower_c_type(hdr, f.params[p].qual_type.as_str(), f.params[p].desugared_type.as_str(), true, 0);
+                when(plt.is_unsupported or { plt.is_void }) { any_unsupported = true };
+                when(plt.is_struct_val) { any_struct_val_param = true };
+                let pn = unique_param_name(&mut used_pnames, f.params[p].name.as_str());
+                Vec::push(&mut params_lt, plt);
+                Vec::push(&mut param_names, pn)
+            };
+
+            if(any_unsupported) {
+                push_parts(&mut skipped_buf, ("// Skipped C function with unsupported ABI type: ", f.name.as_str(), " — ", f.raw_sig.as_str(), "\n"))
+            } else if(ret_lt.is_ptr and { not(any_struct_val_param) }) {
+                // Pointer-returning C function: route raw symbol through `mod __raw_extern` (`-> usize`)
+                // and expose exact typed `pub unsafe fn` wrapper (`-> *mut T` / `*const T`).
+                push_parts(&mut raw_ext_buf, ("        fn ", f.name.as_str(), "("));
+                for_n(params_lt.len()) { p =>
+                    when(p > 0) { raw_ext_buf.push_str(", ") };
+                    let raw_ty = if(params_lt[p].is_ptr) { "usize" } else { params_lt[p].gl.as_str() };
+                    push_parts(&mut raw_ext_buf, (param_names[p].as_str(), ": ", raw_ty))
+                };
+                raw_ext_buf.push_str(") -> usize;\n");
+
+                let wrap_fn = escape_ident(f.name.as_str());
+                push_parts(&mut wrap_buf, ("pub unsafe fn ", wrap_fn.as_str(), "("));
+                for_n(params_lt.len()) { p =>
+                    when(p > 0) { wrap_buf.push_str(", ") };
+                    push_parts(&mut wrap_buf, (param_names[p].as_str(), ": ", params_lt[p].gl.as_str()))
+                };
+                push_parts(&mut wrap_buf, (") -> ", ret_lt.gl.as_str(), " {\n    "));
+                if(ret_lt.is_const_ptr) { wrap_buf.push_str("ptr_at(__raw_extern::") } else { wrap_buf.push_str("ptr_mut_at(__raw_extern::") };
+                push_parts(&mut wrap_buf, (f.name.as_str(), "("));
+                for_n(params_lt.len()) { p =>
+                    when(p > 0) { wrap_buf.push_str(", ") };
+                    if(params_lt[p].is_ptr) {
+                        if(params_lt[p].is_const_ptr) {
+                            push_parts(&mut wrap_buf, ("ptr_address(", param_names[p].as_str(), ")"))
+                        } else {
+                            push_parts(&mut wrap_buf, ("ptr_mut_address(", param_names[p].as_str(), ")"))
+                        }
+                    } else {
+                        wrap_buf.push_str(param_names[p].as_str())
+                    }
+                };
+                wrap_buf.push_str("))\n}\n")
+            } else {
+                // Direct `extern "C"` declaration
+                push_parts(&mut direct_buf, ("    fn ", f.name.as_str(), "("));
+                for_n(params_lt.len()) { p =>
+                    when(p > 0) { direct_buf.push_str(", ") };
+                    push_parts(&mut direct_buf, (param_names[p].as_str(), ": ", params_lt[p].gl.as_str()))
+                };
+                direct_buf.push_str(")");
+                if(ret_lt.is_void) {
+                    direct_buf.push_str(";\n")
+                } else if(ret_lt.is_ptr) {
+                    push_parts(&mut direct_buf, (" -> usize; // ", ret_lt.gl.as_str(), "\n"))
+                } else {
+                    push_parts(&mut direct_buf, (" -> ", ret_lt.gl.as_str(), ";\n"))
+                }
+            }
+        }
+    };
+
+    when(not(raw_ext_buf.is_empty())) {
+        when(not(out.as_str().ends_with("\n\n"))) { out.push_str("\n") };
+        out.push_str("mod __raw_extern {\n");
+        emit_link_attr(&mut out, "    ", cfg);
+        out.push_str("    pub extern \"C\" {\n");
+        out.push_str(raw_ext_buf.as_str());
+        out.push_str("    }\n");
+        out.push_str("}\n\n")
+    };
+
+    when(not(direct_buf.is_empty())) {
+        when(not(out.as_str().ends_with("\n\n"))) { out.push_str("\n") };
+        emit_link_attr(&mut out, "", cfg);
+        out.push_str("pub extern \"C\" {\n");
+        out.push_str(direct_buf.as_str());
+        out.push_str("}\n\n")
+    };
+
+    // Emit any additional `--link` libraries (`k >= 1`) as companion link blocks
+    when(cfg.link_libs.len() > 1 and { not(direct_buf.is_empty()) or { not(raw_ext_buf.is_empty()) } }) {
+        for_range(1usize, cfg.link_libs.len()) { li =>
+            push_parts(&mut out, ("#[link(name = \"", cfg.link_libs[li].as_str(), "\")]\nextern \"C\" {}\n"))
+        };
+        out.push_str("\n")
+    };
+
+    when(not(wrap_buf.is_empty())) {
+        out.push_str("// Typed pointer-returning C wrappers\n");
+        out.push_str(wrap_buf.as_str());
+        out.push_str("\n")
+    };
+
+    when(not(skipped_buf.is_empty())) {
+        out.push_str(skipped_buf.as_str())
+    };
+
+    Ok(out)
+}
