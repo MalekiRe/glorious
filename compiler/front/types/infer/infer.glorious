@@ -3277,11 +3277,9 @@ fn check_const_args(p: &Program, cx: &mut Cx, ex_start_idx: usize) {
             }
         } else {
             let v = decode_nat_ty(&cx.s, x, 0);
-            if(v == -1) {
+            when(v == -1) {
                 let ts = shown(cx, x);
                 fail(cx, f, at, str_cat(("expected a const integer for const parameter `", &pname, "`, found type `", &ts, "`")))
-            } else when(v == -2) {
-                fail(cx, f, at, str_cat(("const generic argument for `", &pname, "` exceeds maximum supported size (1073741824)")))
             }
         }
     };

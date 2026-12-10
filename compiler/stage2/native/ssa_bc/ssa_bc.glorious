@@ -193,7 +193,7 @@ fn compute_abi_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
         };
         Vec::push(&mut promos, rp);
         // Scalarized read-only by-value struct parameters for fastcc internal functions.
-        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 }) {
+        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { not(sfn_has_ptr_int_cast(sp, f)) }) {
             let (mut gp_regs, mut fp_regs) = (0usize, 0usize);
             for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
                 let pt = f.val_tys[f.params[j]];
@@ -298,18 +298,71 @@ fn parse_param_attr(s: &str) -> IrParamAttr {
     IrParamAttr { bits: bits, deref: deref, align: align_v }
 }
 
-fn sfn_has_ptrtoint(f: &SFn) -> Bool {
+fn ptr_mismatch(a: STy, b: STy) -> Bool {
+    let (pa, pb) = (a is STy::Ptr, b is STy::Ptr);
+    (pa and { not(pb) }) or { not(pa) and { pb } }
+}
+
+fn sfn_has_ptr_int_cast(sp: &SProg, f: &SFn) -> Bool {
+    let nv = f.val_tys.len();
     for_n(f.blocks.len()) { bi =>
         for_n(f.blocks[bi].insts.len()) { ki =>
             let inst = f.insts[f.blocks[bi].insts[ki]];
             when(not(inst.dead)) {
                 match(inst.op) {
-                    SOp::Cast(_, a) => when(a < f.val_tys.len() and { f.val_tys[a] is STy::Ptr } and { not(inst.ty is STy::Ptr) }) {
-                        return(true, @sfn_has_ptrtoint)
+                    SOp::Cast(_, a) => when(a < nv and { ptr_mismatch(f.val_tys[a], inst.ty) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::Copy(a) => when(a < nv and { ptr_mismatch(f.val_tys[a], inst.ty) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::GpuMem(k, _) => when(k >= 46 and { k <= 51 }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::Load(p, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::Store(p, _, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::PtrAdd(p, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::Memcpy(d, s, _) => when((d < nv and { not(f.val_tys[d] is STy::Ptr) }) or { s < nv and { not(f.val_tys[s] is STy::Ptr) } }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::AtomicLoad(p, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::AtomicStore(p, _, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::AtomicCas(p, _, _, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::AtomicRmw(_, p, _, _) => when(p < nv and { not(f.val_tys[p] is STy::Ptr) }) {
+                        return(true, @sfn_has_ptr_int_cast)
+                    },
+                    SOp::Call(cid, asp) => when(cid < sp.fns.len()) {
+                        let cf = &sp.fns[cid];
+                        let n_chk = if(asp.len < cf.params.len()) { asp.len } else { cf.params.len() };
+                        for_n(n_chk) { j =>
+                            let av = f.args[asp.start + j];
+                            let pv = cf.params[j];
+                            when(av < nv and { pv < cf.val_tys.len() } and { ptr_mismatch(f.val_tys[av], cf.val_tys[pv]) }) {
+                                return(true, @sfn_has_ptr_int_cast)
+                            }
+                        }
                     },
                     _ => ()
                 }
             }
+        };
+        match(f.blocks[bi].term) {
+            STerm::Ret(v) => when(v != SNO and { v < nv } and { ptr_mismatch(f.val_tys[v], f.ret_ty) }) {
+                return(true, @sfn_has_ptr_int_cast)
+            },
+            _ => ()
         }
     };
     false
@@ -998,6 +1051,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
             match(inst.op) { SOp::StackAddr(bid) => when(bid < buf_used.len()) { buf_used[bid] = true }, _ => () }
         }
     } };
+    let has_p2i_body = sfn_has_ptr_int_cast(sp, f);
     for_n(f.params.len()) { pi =>
         let pv = f.params[pi];
         when(pv < nv) {
@@ -1014,7 +1068,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                 let pa = parse_param_attr(f.param_attrs[pi].as_str());
                 val_al[pv] = if(pa.align > 1) { pa.align } else { 1usize };
                 val_deref[pv] = pa.deref;
-                when(int_and(pa.bits, PA_NOALIAS) != 0) {
+                when(not(has_p2i_body) and { int_and(pa.bits, PA_NOALIAS) != 0 }) {
                     val_obj[pv] = local_obj_max + 2 + sp.globals.len() + sp.statics.len() + pi;
                     val_has_off[pv] = true
                 }
@@ -2363,7 +2417,7 @@ fn emit_shard_bc(
         let eff_rty = if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) };
         let rt = intern_ir_ty(&mut m, eff_rty);
         let is_exp = is_exported_sfn(f);
-        let has_p2i = sfn_has_ptrtoint(f);
+        let has_p2i = sfn_has_ptr_int_cast(sp, f);
         let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len() + 6), Vec::with_capacity(f.params.len() + 6));
         for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
             let ac = if(j < fap.len()) { fap[j] } else { 0usize };
@@ -2489,6 +2543,11 @@ fn is_stdlib_mod(mk: &str) -> Bool {
     mk == "std" or { mk.starts_with("std::") }
         or { mk == "prelude" } or { mk.starts_with("prelude::") }
         or { mk == "core" } or { mk.starts_with("core::") }
+        or { mk == "vec" } or { mk == "string" } or { mk == "str" }
+        or { mk == "slices" } or { mk == "scalars" } or { mk == "console" }
+        or { mk == "floats" } or { mk == "integers" } or { mk == "operators" }
+        or { mk == "int_operators" } or { mk == "layouts" } or { mk == "intrinsics" }
+        or { mk == "world" }
         or { mk == "i64" } or { mk == "i32" } or { mk == "u64" } or { mk == "u32" }
         or { mk == "f64" } or { mk == "f32" } or { mk == "usize" } or { mk == "isize" }
 }
@@ -2667,7 +2726,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
     let mut mod_idx: HashMap<String, usize> = HashMap::new();
     for_n(n_live) { li =>
         let fi = live_fns[li];
-        when(owner_mod[fi].as_str() != "__exp") {
+        when(owner_mod[fi].as_str() != "__exp" and { owner_mod[fi].as_str() != "__root" }) {
             let w = sp.fns[fi].insts.len() + 16;
             match(HashMap::get(&mod_idx, &owner_mod[fi])) {
                 Some(mi) => mod_insts[*mi] = mod_insts[*mi] + w,
@@ -2686,7 +2745,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         else { has_small_mod = true }
     };
     let multi_user = has_multi_user_mods(names);
-    let eff = if(not(multi_user) and { total_insts < 6000 }) {
+    let eff = if(not(multi_user) and { opt_level >= 2 } and { total_insts < 150000 }) {
             1usize
         } else if(big_mods.len() >= 2) {
             let want_m = 1usize + (if(has_small_mod) { 1usize } else { 0usize }) + big_mods.len();
@@ -2731,7 +2790,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
             };
             for_n(n_live) { li =>
                 let fi = live_fns[li];
-                let target_s = if(owner_mod[fi].as_str() == "__exp") {
+                let target_s = if(owner_mod[fi].as_str() == "__exp" or { owner_mod[fi].as_str() == "__root" }) {
                     0usize
                 } else {
                     match(HashMap::get(&big_shard, &owner_mod[fi])) {
@@ -2758,16 +2817,24 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
             }
         };
         for_n(eff) { si => sort_shard_fns(sp, &mut shards[si]) };
+        let mut in_deg: Vec<usize> = Vec::filled(n_fns, 0usize);
+        for_n(n_live) { li =>
+            let es = &edges[live_fns[li]];
+            for_n(es.len()) { i => in_deg[es[i]] = in_deg[es[i]] + 1 }
+        };
         let avail_lim = if(opt_level == 0) { 0usize } else if(eff <= 8) { 260usize } else { 48usize };
         for_n(n_live) { li =>
             let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
             let (ih, cold) = (int_and(f.inline_hint, 3usize), int_and(f.inline_hint, 4usize) != 0);
-            let allow_cross_avail = is_stdlib_mod(owner_mod[fi].as_str()) or { es.len() == 0 };
+            let is_std_m = is_stdlib_mod(owner_mod[fi].as_str());
+            let allow_cross_avail = is_std_m or { es.len() == 0 };
             let want_avail = if(opt_level == 0) {
                 ih == INLINE_ALWAYS and { f.insts.len() <= 128 }
             } else {
-                (allow_cross_avail and { f.insts.len() <= avail_lim }) or { ih == INLINE_ALWAYS and { f.insts.len() <= 1024 } }
+                (allow_cross_avail and { f.insts.len() <= avail_lim })
+                    or { (is_std_m or { owner_mod[fi].as_str().starts_with("__root") }) and { in_deg[fi] == 1 } and { f.insts.len() <= 256 } }
+                    or { ih == INLINE_ALWAYS and { f.insts.len() <= 1024 } }
             };
             when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { ih != INLINE_NEVER } and { not(cold) } and { want_avail }) {
                 pure_leaf[fi] = true;

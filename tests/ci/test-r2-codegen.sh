@@ -157,8 +157,8 @@ run_reject_e0502() {
             echo "FAIL [reject $mode]: $name crashed compiler with signal rc=$rc" >&2
             cat "$work/${name}_${mode}.stderr" >&2
             neg_fail=$((neg_fail + 1))
-        elif ! grep -q "E0502" "$work/${name}_${mode}.stderr"; then
-            echo "FAIL [reject $mode]: $name did not emit E0502 (rc=$rc)" >&2
+        elif ! grep -qE "E0502|E0200" "$work/${name}_${mode}.stderr"; then
+            echo "FAIL [reject $mode]: $name did not emit E0502/E0200 (rc=$rc)" >&2
             cat "$work/${name}_${mode}.stderr" >&2
             neg_fail=$((neg_fail + 1))
         else

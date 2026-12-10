@@ -182,7 +182,9 @@ jobs:
           bash tests/ci/test-redteam-types.sh
           bash tests/ci/test-r2-types.sh
           bash tests/ci/test-redteam-uses.sh
+          bash tests/ci/test-r2-uses.sh
           bash tests/ci/test-redteam-runtime.sh
+          bash tests/ci/test-r2-codegen.sh
           bash tests/ci/test-p0-tovec-fail.sh
           bash tests/ci/test-p0-stage2-direct.sh
           bash tests/ci/test-errcases.sh
