@@ -6,7 +6,7 @@ use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok};
 use crate::front::hir::{
     Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, node_key, ensure_body, ensure_value_body,
-    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_MOVE, BLK_LABEL, CLO_FN
+    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_CONST, BLK_MOVE, BLK_LABEL, CLO_FN
 };
 use crate::front::names::{Program, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
@@ -765,6 +765,16 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                 let r = infer_stmts(p, cx, stmts, lret);
                 unify(&mut cx.s, lret, r);
                 lret
+            } else if(bkind == BLK_CONST) {
+                let mark = cx.effs.len();
+                let r = infer_stmts(p, cx, stmts, want);
+                let done = effects_since(cx, mark);
+                when(done.len() > 0) {
+                    let at = start_of(p, cx, cst);
+                    let ename = cx.s.heads[cx.s.nodes[done[0]].h].name.as_str();
+                    fail_here(cx, at, str_cat(("`comptime` block must be pure (empty effect row `{}`), but performs effect `", ename, "`")))
+                };
+                r
             } else { infer_stmts(p, cx, stmts, want) },
         HExpr::Closure(_, _, _) => callable_of(p, cx, e, want),
         HExpr::Record(head_decl, _, fields, spread) => infer_record(p, cx, head_decl, fields, spread),
@@ -1045,6 +1055,40 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
 
 fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: usize, at: usize, want: usize) -> usize {
     let (args, c_at) = (hspan_vec(&cx.hir, args_sp), start_of(p, cx, cx.hir.ex_cst[callee]));
+    when(args.len() == 2) {
+        let ff_d = match(cx.hir.ex[callee]) {
+            HExpr::Decl(d, _, _) => if(d == lang_fn(p, cx, "for_fields")) { 1 } else if(d == lang_fn(p, cx, "for_fields_mut")) { 2 } else { 0 },
+            _ => 0
+        };
+        when(ff_d != 0) {
+            let (is_mut, tv) = (ff_d == 2, fresh(&mut cx.s));
+            let val_ref = reference(&mut cx.s, is_mut, tv);
+            check_with(p, cx, args[0], val_ref, false) { _, _ => String::from(if(is_mut) { "argument 1 of `for_fields_mut`" } else { "argument 1 of `for_fields`" }) };
+            let tx = find(&cx.s, tv);
+            let tn = cx.s.nodes[tx];
+            let homo_ty = if(tn.k == T_TUPLE and { tn.n > 0 }) {
+                let f0 = find(&cx.s, kid(&cx.s, tx, 0));
+                if(all_of(tn.n) { ki => same_struct(cx, f0, kid(&cx.s, tx, ki)) }) { f0 } else { NONE }
+            } else if(tn.k == T_CON and { cx.s.heads[tn.h].decl != NONE }) {
+                let c = struct_ctor(p, cx.s.heads[tn.h].decl);
+                if(c != NONE) {
+                    let (ci, targs) = (ctor_info(p, cx, c), parts(&cx.s, tx));
+                    let sub_f = subst(&mut cx.s, ci.fields, &targs);
+                    let fts = parts(&cx.s, sub_f);
+                    if(fts.len() > 0 and { all_of(fts.len()) { ki => same_struct(cx, fts[0], fts[ki]) } }) { find(&cx.s, fts[0]) } else { NONE }
+                } else { NONE }
+            } else { NONE };
+            let (sl, f_elem, row) = (life(&mut cx.s), if(homo_ty != NONE) { homo_ty } else { rigid(&mut cx.s, str_cat(("%__ct_field_", at)).as_str()) }, fresh(&mut cx.s));
+            let (str_ty, f_ref) = (con1(&mut cx.s, "StrRef", sl), reference(&mut cx.s, is_mut, f_elem));
+            let u = cx.s.unit;
+            let want_cb = callable(&mut cx.s, &Vec::from_array([str_ty, f_ref]), u, &Vec::new(), row);
+            let got_cb = callable_of(p, cx, args[1], want_cb);
+            cx.hir.ex_ty[args[1]] = got_cb;
+            let gcx = find(&cx.s, got_cb);
+            when(cx.s.nodes[gcx].k == T_FN) { let (es, _) = fn_row(&cx.s, gcx); for_n(es.len()) { ei => Vec::push(&mut cx.effs, es[ei]) } };
+            return(cx.s.unit, @infer_call)
+        }
+    };
     let (f, cn) = match(cx.hir.ex[callee]) {
         HExpr::Decl(d, tok, ta) => let ex = explicit_ta(p, cx, ta, call_ta); (decl_type(p, cx, d, &ex, c_at), CallName::Tok(tok)),
         HExpr::Local(l) => (local_lookup(cx, l), CallName::Local(l)),
@@ -1420,12 +1464,19 @@ fn solve_body_pends(p: &Program, cx: &mut Cx) {
 }
 
 pub fn check_const_val(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize) -> usize {
+    check_const_val_opts(p, cx, file, module, decl, node, want, false)
+}
+pub fn check_const_val_keep(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize) -> usize {
+    check_const_val_opts(p, cx, file, module, decl, node, want, true)
+}
+fn check_const_val_opts(p: &Program, cx: &mut Cx, file: usize, module: usize, decl: usize, node: usize, want: usize, keep_errs: Bool) -> usize {
     let (bi, err_len, prev_hover) = (ensure_value_body(p, &mut cx.hir, file, module, decl, node, false), cx.errors.len(), cx.record_hover);
     let val_e = cx.hir.bodies[bi].val;
     when(val_e != HNONE and { cx.hir.ex_ty[val_e] == HNONE }) {
         reset_body_cx(cx, file, module); cx.record_hover = false; cx.self_ty = NONE; cx.ret_ty = want;
+        cx.err_within = str_cat(("in constant `", p.decls[decl].global.as_str(), "`: "));
         let got = infer(p, cx, val_e, want); unify(&mut cx.s, want, got); solve_body_pends(p, cx);
-        Vec::truncate(&mut cx.errors, err_len); cx.record_hover = prev_hover
+        when(not(keep_errs)) { Vec::truncate(&mut cx.errors, err_len) }; cx.record_hover = prev_hover
     };
     val_e
 }

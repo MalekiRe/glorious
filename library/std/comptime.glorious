@@ -1,0 +1,84 @@
+// Compile-time assertions, type and layout queries, and zero-overhead
+// compile-time unrolling (`for_fields`, `for_fields_mut`, `unroll`).
+//
+// Every query in this module folds directly to a compile-time constant in
+// Core IR, usable both inside pure `comptime { ... }` blocks and in regular
+// code, with zero runtime reflection overhead.
+
+// Assert that `cond` holds at compile time; otherwise abort compilation
+// with `msg`.
+#[lang(comptime_assert)]
+pub fn comptime_assert(cond: Bool, msg: &str) {
+    discard(cond);
+    discard(msg);
+    ()
+}
+
+// Byte size of `T`, evaluated at compile time using the target layout engine.
+#[lang(ct_size_of)]
+pub fn size_of<T>() -> usize { 0usize }
+
+// Alignment of `T` in bytes, evaluated at compile time.
+#[lang(ct_align_of)]
+pub fn align_of<T>() -> usize { 1usize }
+
+// Canonical Glorious type name of `T`, folded to a `&'static str` constant.
+#[lang(ct_type_name)]
+pub fn type_name<T>() -> &'static str { "" }
+
+// Number of fields of struct or tuple `T` (0 for scalars, unit, and enums),
+// folded to a compile-time `usize` constant.
+#[lang(ct_field_count)]
+pub fn field_count<T>() -> usize { 0usize }
+
+// Value-driven counterparts (convenient inside `for_fields` blocks).
+#[lang(ct_size_of_val)]
+pub fn size_of_val<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+#[lang(ct_align_of_val)]
+pub fn align_of_val<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 1usize }
+
+#[lang(ct_type_name_of)]
+pub fn type_name_of<T>(v: &T) -> &'static str where T: Use<[1, 1]> { discard(v); "" }
+
+#[lang(ct_field_count_of)]
+pub fn field_count_of<T>(v: &T) -> usize where T: Use<[1, 1]> { discard(v); 0usize }
+
+// Zero-overhead compile-time field iteration over any struct or tuple `&T`.
+// Unrolled inline per field at compile time: `name` is a `&'static str`
+// constant and `field` has that field's exact concrete `&FieldTy` static type.
+#[lang(for_fields)]
+pub fn for_fields<T, F, E: EffectRow>(val: &T, body: F) -> () / E
+where
+    T: Use<[1, 1]>,
+    F: Fn<(&'static str, &T), Output = (), Effects = E>
+{
+    discard(val);
+    discard(body);
+    ()
+}
+
+// Mutable zero-overhead compile-time field iteration over `&mut T`.
+// Unrolled inline per field at compile time: `name` is a `&'static str`
+// constant and `field` has that field's exact concrete `&mut FieldTy` type.
+#[lang(for_fields_mut)]
+pub fn for_fields_mut<T, F, E: EffectRow>(val: &mut T, body: F) -> () / E
+where
+    T: Use<[1, 1]>,
+    F: Fn<(&'static str, &mut T), Output = (), Effects = E>
+{
+    discard(val);
+    discard(body);
+    ()
+}
+
+// Compile-time loop unrolling: requires `count` to be compile-time known
+// and unrolls `body(0); body(1); ...; body(count - 1)` inline with `i`
+// bound as a compile-time `usize` constant on each iteration.
+#[lang(comptime_unroll)]
+pub fn unroll<F, E: EffectRow>(count: usize, body: F) -> () / E
+where
+    F: Fn<(usize,), Output = (), Effects = E>
+{
+    for_n(count, body)
+}

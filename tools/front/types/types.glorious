@@ -12,11 +12,11 @@ use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, read_file, write_file_atomic};
 use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree};
 use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
-use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN};
+use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST};
 use crate::front::names::model::{ftree};
 use crate::front::types::model::{param, tuple};
 use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, BoundI};
-use crate::front::types::infer::{check_fn};
+use crate::front::types::infer::{check_fn, const_type, check_const_val_keep};
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     let im = cx.impls[ii]; let head = show(&cx.s, im.self_ty, false);
@@ -184,9 +184,15 @@ fn check_fn_decl(p: &Program, cx: &mut Cx, d: usize, mangle_block: Bool) {
 pub fn check(p: &Program) -> Cx { check_inner(p, true) }
 pub fn check_fast(p: &Program) -> Cx { check_inner(p, false) }
 
+fn has_const_block_cst(t: &Tree, n: usize) -> Bool {
+    let last = n + t.nodes[n].size;
+    any_of(last - n + 1) { off => t.nodes[n + off].kind == Kind::ConstBlock }
+}
+
 fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     let mut cx = new_cx(p); cx.record_hover = record_hover; collect_impls(p, &mut cx);
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(f != NO and { not(p.files[f].library) }) { check_fn_decl(p, &mut cx, d, true) } };
+    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) } and { has_const_block_cst(ftree(p, f), p.decls[d].node) }) { let ct = const_type(p, &mut cx, d); check_const_val_keep(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () } };
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) { check_default_method(p, &mut cx, d) } };
     for_n(cx.impl_fns.len()) { j => when(not(p.files[cx.impls[cx.impl_fns[j].0].file].library)) { check_impl_fn(p, &mut cx, j) } };
     cx

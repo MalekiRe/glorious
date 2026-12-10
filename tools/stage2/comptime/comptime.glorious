@@ -1,0 +1,1787 @@
+// Pure compile-time HIR evaluator for Glorious `comptime { ... }` blocks,
+// `comptime` value-parameter arguments, compile-time assertions, and
+// zero-overhead type/layout queries.
+//
+// Built in Glorious's effect-native style:
+//   - aborting `effect CtErr` for crisp compile-time diagnostics (purity
+//     violations, step-limit exhaustion, `comptime_assert` failures, div-by-0)
+//   - exact target layout queries via `stage2::lower::lay_of` (bit-identical
+//     to `stage2::direct`, including struct packing, enums, and niches).
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::lex::{Kind as TokenKind, digit_of};
+use crate::front::syntax::{Kind, Tree, own_has_text};
+use crate::front::names::{
+    Program as Source, Target, refers_at,
+    K_FN, K_BLOCK_FN, K_TYPE, K_CTOR, K_OP, K_CONST, NO as NAMES_NO
+};
+use crate::front::names::model::{ftree};
+use crate::front::hir::{
+    HExpr, HStmt, HPat, HSpan, HNONE, ensure_body, borrow_stars, BLK_PLAIN, BLK_LABEL, BLK_CONST, BLK_MOVE
+};
+use crate::front::types::{Cx};
+use crate::front::types::model::{
+    find, strip_refs, kid, parts, fn_params, fn_ret, push_node, subst, show,
+    T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, NONE
+};
+use crate::front::types::declare::{fn_sig, ctor_info, inherent_lookup, last_name_token};
+use crate::front::types::infer::{const_type, check_const_val};
+use crate::stage2::core::{Program as CoreProg, Span, empty, new_program};
+use crate::stage2::lower::{
+    Types, Ty, Data, new_types, intern, list_of, add_data,
+    FIXED_NAME, LEN_BASE, new_cache, lay_of
+};
+
+pub const MAX_CT_STEPS: usize = 1000000;
+pub const MAX_CT_DEPTH: usize = 256;
+
+// ---------------------------------------------------------------- effect & value domain
+
+pub effect CtErr {
+    ct_fail(msg: String) -> !
+}
+
+pub enum CtVal {
+    Unit,
+    Int(i128, i128),               // (value, bits: +64 signed, -64 unsigned, etc.)
+    Float(i64, Bool),              // (IEEE 754 bits, is_f32)
+    Bool(Bool),
+    Char(i64),
+    Str(String),
+    Tuple(Vec<CtVal>),
+    Array(Vec<CtVal>),
+    Record(usize, Vec<CtVal>),     // (ctor_decl, fields in declaration order)
+    Ref(usize),                    // index into `CtEnv.cells`
+    Closure(usize),                // index into `CtEnv.closures`
+    Label(usize)                   // local_id of `@label`
+}
+
+pub fn clone_ct_val(v: &CtVal) -> CtVal {
+    match(v) {
+        CtVal::Unit => CtVal::Unit,
+        CtVal::Int(n, b) => CtVal::Int(*n, *b),
+        CtVal::Float(bits, is32) => CtVal::Float(*bits, *is32),
+        CtVal::Bool(b) => CtVal::Bool(*b),
+        CtVal::Char(c) => CtVal::Char(*c),
+        CtVal::Str(s) => CtVal::Str(clone(s)),
+        CtVal::Tuple(xs) => CtVal::Tuple(map_n(xs.len()) { i => clone_ct_val(&xs[i]) }),
+        CtVal::Array(xs) => CtVal::Array(map_n(xs.len()) { i => clone_ct_val(&xs[i]) }),
+        CtVal::Record(cd, fs) => CtVal::Record(*cd, map_n(fs.len()) { i => clone_ct_val(&fs[i]) }),
+        CtVal::Ref(cid) => CtVal::Ref(*cid),
+        CtVal::Closure(id) => CtVal::Closure(*id),
+        CtVal::Label(lid) => CtVal::Label(*lid)
+    }
+}
+
+pub fn clone_ct_binds(xs: &Vec<(usize, CtVal)>) -> Vec<(usize, CtVal)> {
+    map_n(xs.len()) { i => let p = &xs[i]; (p.0, clone_ct_val(&p.1)) }
+}
+
+// Deterministic canonical key for value-parameter monomorphization (`foo__ct_4_true`).
+pub fn ct_val_key(v: &CtVal) -> String {
+    match(v) {
+        CtVal::Unit => String::from("unit"),
+        CtVal::Int(n, _) => if(*n < 0i128) { str_cat(("m", (0i128 - *n) as i64)) } else { (*n as i64).to_string() },
+        CtVal::Float(bits, is32) => str_cat((if(*is32) { "f32_" } else { "f64_" }, *bits)),
+        CtVal::Bool(b) => String::from(if(*b) { "true" } else { "false" }),
+        CtVal::Char(c) => str_cat(("c", *c)),
+        CtVal::Str(s) =>
+            let bs = s.as_bytes();
+            let mut out = String::from("s");
+            out.push_str(bs.len().to_string().as_str());
+            out.push('_');
+            for_n(bs.len()) { i =>
+                let c = int(bs[i]);
+                if((c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }) { out.push(char(c) else { '_' }) }
+                else { out.push('_'); out.push_str(c.to_string().as_str()) }
+            };
+            out,
+        CtVal::Tuple(xs) =>
+            let mut out = String::from("t");
+            out.push_str(xs.len().to_string().as_str());
+            for_n(xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
+            out,
+        CtVal::Array(xs) =>
+            let mut out = String::from("a");
+            out.push_str(xs.len().to_string().as_str());
+            for_n(xs.len()) { i => out.push('_'); out.push_str(ct_val_key(&xs[i]).as_str()) };
+            out,
+        CtVal::Record(cd, fs) =>
+            let mut out = str_cat(("r", *cd, "_", fs.len()));
+            for_n(fs.len()) { i => out.push('_'); out.push_str(ct_val_key(&fs[i]).as_str()) };
+            out,
+        CtVal::Ref(c) => str_cat(("ref", *c)),
+        CtVal::Closure(c) => str_cat(("clo", *c)),
+        CtVal::Label(l) => str_cat(("lbl", *l))
+    }
+}
+
+// ---------------------------------------------------------------- type & layout helpers
+
+pub fn ct_resolve_ty(cx: &Cx, rigids: &Vec<(usize, usize)>, params: &Vec<usize>, self_ty: usize, t0: usize) -> usize {
+    when(t0 == NONE) { return(NONE, @ct_resolve_ty) };
+    let (mut x, mut fuel) = (find(&cx.s, t0), 16);
+    while({ fuel > 0 }) {
+        fuel = fuel - 1;
+        let n = cx.s.nodes[x];
+        if(n.k == T_RIGID) {
+            match(find_idx(rigids.len()) { i => rigids[i].0 == n.h }) {
+                Some(i) => x = find(&cx.s, rigids[i].1),
+                None => if(self_ty != NONE and { n.h < cx.s.names.len() } and { cx.s.names[n.h].as_str() == "Self" }) { x = find(&cx.s, self_ty) } else { fuel = 0 }
+            }
+        } else if(n.k == T_PARAM and { n.h < params.len() } and { params[n.h] != NONE }) { x = find(&cx.s, params[n.h]) }
+        else { fuel = 0 }
+    };
+    x
+}
+
+pub fn ct_resolve_deep(cx: &mut Cx, rigids: &Vec<(usize, usize)>, params: &Vec<usize>, self_ty: usize, t0: usize, depth: usize) -> usize {
+    when(t0 == NONE or { depth > 24 }) { return(t0, @ct_resolve_deep) };
+    let x = ct_resolve_ty(cx, rigids, params, self_ty, t0);
+    when(x == NONE) { return(NONE, @ct_resolve_deep) };
+    let n = cx.s.nodes[x];
+    when(not(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF } or { n.k == T_FN })) { return(x, @ct_resolve_deep) };
+    let (total, mut changed) = (if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }, false);
+    let kids_v = map_n(total) { i =>
+        let ok = cx.s.kids[n.a + i];
+        let nk = ct_resolve_deep(cx, rigids, params, self_ty, ok, depth + 1);
+        when(nk != ok) { changed = true }; nk
+    };
+    let nr = if(n.row != NONE) { ct_resolve_deep(cx, rigids, params, self_ty, n.row, depth + 1) } else { NONE };
+    when(nr != n.row) { changed = true };
+    if(changed) { push_node(&mut cx.s, n.k, n.h, &kids_v, n.n, n.m, nr) } else { x }
+}
+
+pub fn ct_is_bool_ty(cx: &Cx, st: usize) -> Bool {
+    when(st == NONE) { return(false, @ct_is_bool_ty) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    n.k == T_CON and { cx.s.heads[n.h].name.as_str() == "Result" } and { n.n == 2 } and {
+        let a = find(&cx.s, cx.s.kids[n.a]);
+        let b = find(&cx.s, cx.s.kids[n.a + 1]);
+        cx.s.nodes[a].k == T_TUPLE and { cx.s.nodes[a].n == 0 } and { cx.s.nodes[b].k == T_TUPLE } and { cx.s.nodes[b].n == 0 }
+    }
+}
+
+pub fn ct_type_name(cx: &Cx, st: usize) -> String {
+    when(st == NONE) { return(String::from("_"), @ct_type_name) };
+    let x = find(&cx.s, st);
+    if(ct_is_bool_ty(cx, x)) { String::from("Bool") }
+    else {
+        let n = cx.s.nodes[x];
+        if(n.k == T_TUPLE) {
+            let mut out = String::from("(");
+            for_n(n.n) { i => when(i > 0) { out.push_str(", ") }; out.push_str(ct_type_name(cx, cx.s.kids[n.a + i]).as_str()) };
+            when(n.n == 1) { out.push(',') };
+            out.push(')'); out
+        } else if(n.k == T_REF and { n.n > 0 }) {
+            str_cat((if(n.h == 1) { "&mut " } else { "&" }, ct_type_name(cx, cx.s.kids[n.a]).as_str()))
+        } else { show(&cx.s, x, false) }
+    }
+}
+
+pub fn ct_struct_fields(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> Option<Vec<(String, usize)>> {
+    when(st == NONE) { return(None, @ct_struct_fields) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) {
+        let ps = parts(&cx.s, x);
+        Some(map_n(ps.len()) { i => (i.to_string(), ps[i]) })
+    } else if(n.k == T_CON and { cx.s.heads[n.h].decl != NONE }) {
+        let decl = cx.s.heads[n.h].decl;
+        let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+        if(ctors.len() != 1) { None } else {
+            let cd = ctors[0];
+            let ci = ctor_info(p, cx, cd);
+            let targs = parts(&cx.s, x);
+            let f_ty = if(targs.len() > 0) { subst(&mut cx.s, ci.fields, &targs) } else { ci.fields };
+            let fts = parts(&cx.s, f_ty);
+            let fnames = &p.decls[cd].fields;
+            Some(map_n(fts.len()) { i =>
+                let nm = if(i < fnames.len() and { not(fnames[i].is_empty()) }) { clone(&fnames[i]) } else { i.to_string() };
+                (nm, fts[i])
+            })
+        }
+    } else { None }
+}
+
+pub fn ct_field_count_of(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> usize {
+    match(ct_struct_fields(p, cx, ctors_of, st)) { Some(fs) => fs.len(), None => 0 }
+}
+
+pub fn fn_comptime_mask(t: &Tree, fn_node: usize) -> Vec<Bool> {
+    let mut out = Vec::new();
+    when(Tree::child(t, fn_node, Kind::Params)) { ps =>
+        crate::front::syntax::each_kid(t, ps) { prm =>
+            when(t.nodes[prm].kind == Kind::Param) { Vec::push(&mut out, own_has_text(t, prm, "comptime")) }
+        }
+    };
+    out
+}
+
+pub fn fn_has_comptime_params(t: &Tree, fn_node: usize) -> Bool {
+    let m = fn_comptime_mask(t, fn_node);
+    any_of(m.len()) { i => m[i] }
+}
+
+// Exact target layout `(size, align)` via `stage2::lower::lay_of`.
+fn ct_nat_val(cx: &Cx, st: usize, depth: usize) -> Option<usize> {
+    when(st == NONE or { depth > 64 }) { return(None, @ct_nat_val) };
+    let x = find(&cx.s, st);
+    when(cx.s.nodes[x].k != T_CON) { return(None, @ct_nat_val) };
+    let n = cx.s.nodes[x];
+    let nm = cx.s.heads[n.h].name.as_str();
+    if(nm == "Z") { Some(0) }
+    else if(nm == "B0" and { n.n > 0 }) { ct_nat_val(cx, cx.s.kids[n.a], depth + 1) and { v => Some(v * 2) } }
+    else if(nm == "B1" and { n.n > 0 }) { ct_nat_val(cx, cx.s.kids[n.a], depth + 1) and { v => Some(v * 2 + 1) } }
+    else { let b = nm.as_bytes(); if(b.len() > 0 and { int(b[0]) >= 48 } and { int(b[0]) <= 57 }) { Some(ct_parse_int(nm) as usize) } else { None } }
+}
+
+fn ct_lower_ty_local(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>,
+    ts: &mut Types, done: &mut HashMap<usize, Bool>, tids: &mut HashMap<usize, usize>, next_tid: &mut usize,
+    st: usize, depth: usize
+) -> usize {
+    when(st == NONE or { depth > 32 }) { return(intern(ts, Ty::Tuple(empty())), @ct_lower_ty_local) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) {
+        let ps = parts(&cx.s, x);
+        let ls = map_n(ps.len()) { i => ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, ps[i], depth + 1) };
+        intern(ts, Ty::Tuple(list_of(ts, &ls)))
+    } else if(n.k == T_REF) {
+        let inner = ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, kid(&cx.s, x, 0), depth + 1);
+        intern(ts, Ty::Ref(inner))
+    } else if(n.k == T_FN) {
+        let ps0 = fn_params(&cx.s, x);
+        let ls = map_n(ps0.len()) { i => ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, ps0[i], depth + 1) };
+        let r = ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, fn_ret(&cx.s, x), depth + 1);
+        intern(ts, Ty::Fn(list_of(ts, &ls), r))
+    } else if(n.k == T_CON) {
+        let nm = cx.s.heads[n.h].name.as_str();
+        if(nm == "!" or { nm == "Never" }) { intern(ts, Ty::Never) }
+        else if(nm == "i64") { intern(ts, Ty::Int) }
+        else if(nm == "Fixed") {
+            let ps0 = parts(&cx.s, x);
+            let el = if(ps0.len() > 0) { ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, ps0[0], depth + 1) } else { intern(ts, Ty::Tuple(empty())) };
+            let nv = if(ps0.len() > 1) { ct_nat_val(cx, ps0[1], 0) else { 0 } } else { 0 };
+            let len_t = intern(ts, Ty::Data(LEN_BASE + nv, empty()));
+            intern(ts, Ty::Data(FIXED_NAME, list_of(ts, &Vec::from_array([el, len_t]))))
+        } else if(nm == "StrRef") {
+            let u64t = intern(ts, Ty::Scalar(-64i128));
+            let tid = match(HashMap::get(tids, &9999991usize)) { Some(id) => *id, None => let id = *next_tid; *next_tid = id + 1; HashMap::insert(tids, 9999991usize, id); id };
+            let dt = intern(ts, Ty::Data(tid, empty()));
+            when(not(HashMap::contains_key(done, &dt))) {
+                HashMap::insert(done, dt, true);
+                let fs_s = list_of(ts, &Vec::from_array([u64t, u64t]));
+                let cs_s = Span { start: ts.ctors.len(), len: 1 };
+                Vec::push(&mut ts.ctors, (1usize, fs_s));
+                add_data(ts, Data { name: tid, args: empty(), ctors: cs_s })
+            };
+            dt
+        } else if(nm == "Ptr" or { nm == "PtrMut" }) {
+            intern(ts, Ty::Scalar(-64i128))
+        } else {
+            match(ct_scalar_bits(nm)) {
+                Some((bits, _)) => intern(ts, Ty::Scalar(bits)),
+                None =>
+                    let decl = cx.s.heads[n.h].decl;
+                    if(decl == NONE or { p.decls[decl].kind != K_TYPE }) { intern(ts, Ty::Int) } else {
+                        let tid = match(HashMap::get(tids, &decl)) { Some(id) => *id, None => let id = *next_tid; *next_tid = id + 1; HashMap::insert(tids, decl, id); id };
+                        let ps0 = parts(&cx.s, x);
+                        let mut arg_ts = Vec::new();
+                        for_n(ps0.len()) { i =>
+                            let rp = find(&cx.s, ps0[i]);
+                            when(cx.s.nodes[rp].k != T_LIFE) { Vec::push(&mut arg_ts, ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, rp, depth + 1)) }
+                        };
+                        let args_s = list_of(ts, &arg_ts);
+                        let dt = intern(ts, Ty::Data(tid, args_s));
+                        when(not(HashMap::contains_key(done, &dt))) {
+                            HashMap::insert(done, dt, true);
+                            let cdecls = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+                            let mut cdata = Vec::with_capacity(cdecls.len());
+                            for_n(cdecls.len()) { ci_idx =>
+                                let cd = cdecls[ci_idx];
+                                let ci = ctor_info(p, cx, cd);
+                                let f_ty = if(ps0.len() > 0) { subst(&mut cx.s, ci.fields, &ps0) } else { ci.fields };
+                                let fts_s = parts(&cx.s, f_ty);
+                                let fts_c = map_n(fts_s.len()) { fi => ct_lower_ty_local(p, cx, ctors_of, ts, done, tids, next_tid, fts_s[fi], depth + 1) };
+                                Vec::push(&mut cdata, (ci_idx + 1, list_of(ts, &fts_c)))
+                            };
+                            let cs_start = ts.ctors.len();
+                            for_n(cdata.len()) { k => Vec::push(&mut ts.ctors, cdata[k]) };
+                            add_data(ts, Data { name: tid, args: args_s, ctors: Span { start: cs_start, len: cdata.len() } })
+                        };
+                        dt
+                    }
+            }
+        }
+    } else { intern(ts, Ty::Int) }
+}
+
+pub fn ct_layout_of(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> (usize, usize) {
+    let (mut prog, mut ts, mut cache): (CoreProg, Types, crate::stage2::lower::Cache) = (new_program(), new_types(), new_cache());
+    let (mut done, mut tids, mut next_tid): (HashMap<usize, Bool>, HashMap<usize, usize>, usize) = (HashMap::new(), HashMap::new(), 0);
+    let cty = ct_lower_ty_local(p, cx, ctors_of, &mut ts, &mut done, &mut tids, &mut next_tid, st, 0);
+    let ld = lay_of(&mut prog, &mut ts, &mut cache, cty);
+    (ld.size, ld.align)
+}
+
+// ---------------------------------------------------------------- evaluator state
+
+struct CtBind { lid: usize, val: CtVal, cell: Option<usize> }
+struct CtClosure {
+    file: usize, clauses: HSpan, is_block: Bool, block_stmts: HSpan,
+    binds: Vec<CtBind>, rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize
+}
+
+struct CtEnv {
+    file: usize,
+    binds: Vec<CtBind>,
+    cells: Vec<CtVal>,
+    closures: Vec<CtClosure>,
+    rigids: Vec<(usize, usize)>,
+    params: Vec<usize>,
+    self_ty: usize,
+    steps: usize,
+    depth: usize,
+    jump_lid: usize,
+    jump_val: Option<CtVal>,
+    const_cache: HashMap<usize, CtVal>,
+    ok_decl: usize,
+    err_decl: usize
+}
+
+fn ct_step(env: &mut CtEnv) / {CtErr} {
+    env.steps = env.steps + 1;
+    when(env.steps > MAX_CT_STEPS) {
+        ct_fail(str_cat(("comptime evaluation exceeded step limit (", MAX_CT_STEPS, " steps) — possible infinite loop")))
+    }
+}
+
+fn ct_push_cell(env: &mut CtEnv, v: CtVal) -> usize {
+    let id = env.cells.len();
+    Vec::push(&mut env.cells, v);
+    id
+}
+
+fn ct_bind_val(env: &mut CtEnv, lid: usize, v: CtVal, is_mut: Bool) {
+    if(is_mut) {
+        let cid = ct_push_cell(env, v);
+        Vec::push(&mut env.binds, CtBind { lid: lid, val: CtVal::Unit, cell: Some(cid) })
+    } else {
+        Vec::push(&mut env.binds, CtBind { lid: lid, val: v, cell: None })
+    }
+}
+
+fn ct_lookup_idx(binds: &Vec<CtBind>, lid: usize) -> Option<usize> {
+    let n = binds.len();
+    find_idx(n) { off => binds[n - 1 - off].lid == lid } and { off => Some(n - 1 - off) }
+}
+
+fn ct_read_local(env: &CtEnv, lid: usize) -> Option<CtVal> {
+    ct_lookup_idx(&env.binds, lid) and { idx =>
+        match(env.binds[idx].cell) {
+            Some(cid) => Some(clone_ct_val(&env.cells[cid])),
+            None => Some(clone_ct_val(&env.binds[idx].val))
+        }
+    }
+}
+
+fn ct_clone_binds(xs: &Vec<CtBind>) -> Vec<CtBind> {
+    map_n(xs.len()) { i => let b = &xs[i]; CtBind { lid: b.lid, val: clone_ct_val(&b.val), cell: b.cell } }
+}
+
+fn ct_scalar_bits(name: &str) -> Option<(i128, Bool)> {
+    let t = [
+        ("i8", (8i128, false)), ("i16", (16i128, false)), ("i32", (32i128, false)), ("i64", (64i128, false)),
+        ("isize", (64i128, false)), ("i128", (128i128, false)),
+        ("u8", (-8i128, false)), ("u16", (-16i128, false)), ("u32", (-32i128, false)), ("u64", (-64i128, false)),
+        ("usize", (-64i128, false)), ("u128", (-128i128, false)),
+        ("char", (-32i128, false)), ("f64", (64i128, true)), ("f32", (-32i128, true))
+    ];
+    let mut i = 0usize;
+    while({ i < 15 }) {
+        when(t[i].0 == name) { return(Some(t[i].1), @ct_scalar_bits) };
+        i = i + 1
+    };
+    None
+}
+
+fn ct_store_scalar(cx: &Cx, env: &CtEnv, st: usize) -> Option<(i128, Bool)> {
+    let x = ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, st);
+    when(x == NONE or { cx.s.nodes[x].k != T_CON }) { return(None, @ct_store_scalar) };
+    ct_scalar_bits(cx.s.heads[cx.s.nodes[x].h].name.as_str())
+}
+
+fn ct_expr_st(cx: &Cx, e: usize) -> usize {
+    if(e < cx.hir.ex_ty.len() and { cx.hir.ex_ty[e] != HNONE }) { cx.hir.ex_ty[e] } else { NONE }
+}
+
+fn ct_key(file: usize, byte_start: usize) -> usize { file * 10000000 + byte_start }
+
+// ---------------------------------------------------------------- literal parsing
+
+fn ct_parse_int(raw: &str) -> i128 {
+    let (b, mut i, mut base) = (raw.as_bytes(), 0usize, 10i128);
+    when(b.len() >= 2 and { int(b[0]) == 48 }) {
+        let c1 = int(b[1]);
+        if(c1 == 120 or { c1 == 88 }) { base = 16i128; i = 2 }
+        else if(c1 == 98 or { c1 == 66 }) { base = 2i128; i = 2 }
+        else when(c1 == 111 or { c1 == 79 }) { base = 8i128; i = 2 }
+    };
+    let (mut acc, mut going) = (0i128, true);
+    while({ going and { i < b.len() } }) {
+        let c = int(b[i]);
+        if(c == 95) { i = i + 1 }
+        else { let d = digit_of(c); if(d < (base as i64)) { acc = acc * base + (d as i128); i = i + 1 } else { going = false } }
+    };
+    acc
+}
+
+fn ct_parse_float(raw: &str, neg: Bool, is_f32: Bool) -> i64 {
+    let b = raw.as_bytes();
+    let end = if(raw.ends_with("f32") or { raw.ends_with("f64") }) { b.len() - 3 } else { b.len() };
+    let (mut digits, mut frac_digits, mut extra_exp, mut in_frac, mut i) = (0i64, 0i64, 0i64, false, 0usize);
+    while({ i < end and { int(b[i]) != 101 } and { int(b[i]) != 69 } }) {
+        let c = int(b[i]);
+        if(c >= 48 and { c <= 57 }) {
+            let d = c - 48;
+            if(digits < 922337203685477580) { when(digits != 0 or { d != 0 }) { digits = digits * 10 + d }; when(in_frac) { frac_digits = frac_digits + 1 } }
+            else when(not(in_frac)) { extra_exp = extra_exp + 1 }
+        } else when(c == 46) { in_frac = true };
+        i = i + 1
+    };
+    let mut exp_val = 0i64;
+    when(i < end and { int(b[i]) == 101 or { int(b[i]) == 69 } }) {
+        i = i + 1; let mut exp_neg = false;
+        if(i < end and { int(b[i]) == 45 }) { exp_neg = true; i = i + 1 } else when(i < end and { int(b[i]) == 43 }) { i = i + 1 };
+        for_range(i, end) { k => let c = int(b[k]); when(c >= 48 and { c <= 57 } and { exp_val < 100000 }) { exp_val = exp_val * 10 + (c - 48) } };
+        when(exp_neg) { exp_val = 0 - exp_val }
+    };
+    let mut bits = if(digits == 0) { 0i64 } else { f64_of_decimal(digits, exp_val + extra_exp - frac_digits) };
+    if(is_f32) { bits = f64_narrow(bits, 0); if(neg) { int_xor(bits, 2147483648) } else { bits } }
+    else { if(neg) { int_xor(bits, -9223372036854775808) } else { bits } }
+}
+
+fn ct_push_utf8(out: &mut Vec<u8>, cp: i64) {
+    if(cp < 128) { Vec::push(out, cp as u8) }
+    else if(cp < 2048) { Vec::push(out, (192 + cp / 64) as u8); Vec::push(out, (128 + cp % 64) as u8) }
+    else if(cp < 65536) { Vec::push(out, (224 + cp / 4096) as u8); Vec::push(out, (128 + (cp / 64) % 64) as u8); Vec::push(out, (128 + cp % 64) as u8) }
+    else { Vec::push(out, (240 + cp / 262144) as u8); Vec::push(out, (128 + (cp / 4096) % 64) as u8); Vec::push(out, (128 + (cp / 64) % 64) as u8); Vec::push(out, (128 + cp % 64) as u8) }
+}
+
+fn ct_decode_esc(b: &[u8], i: usize, end: usize) -> (i64, usize, Bool) {
+    let n = int(b[i + 1]);
+    if(n == 110) { (10, i + 2, false) } else if(n == 114) { (13, i + 2, false) } else if(n == 116) { (9, i + 2, false) } else if(n == 48) { (0, i + 2, false) }
+    else if(n == 120 and { i + 3 < end }) { let (h1, h2) = (digit_of(int(b[i + 2])), digit_of(int(b[i + 3]))); if(h1 < 16 and { h2 < 16 }) { (h1 * 16 + h2, i + 4, false) } else { (n, i + 2, false) } }
+    else if(n == 117 and { i + 2 < end } and { int(b[i + 2]) == 123 }) {
+        let (mut k, mut cp) = (i + 3, 0i64);
+        while({ k < end and { int(b[k]) != 125 } }) { let hv = digit_of(int(b[k])); when(hv < 16) { cp = cp * 16 + hv }; k = k + 1 };
+        (cp, if(k < end) { k + 1 } else { end }, true)
+    } else { (n, i + 2, false) }
+}
+
+fn ct_unescape_str(raw: &str) -> String {
+    let (b, mut out) = (raw.as_bytes(), Vec::new());
+    if(b.len() >= 3 and { int(b[0]) == 114 }) {
+        let (mut hashes, mut i) = (0usize, 1usize);
+        while({ i < b.len() and { int(b[i]) == 35 } }) { hashes = hashes + 1; i = i + 1 };
+        when(i < b.len() and { int(b[i]) == 34 }) { i = i + 1 };
+        let end = if(b.len() >= i + 1 + hashes) { b.len() - 1 - hashes } else { b.len() };
+        for_range(i, end) { k => Vec::push(&mut out, b[k]) }
+    } else {
+        let (mut i, end) = (if(b.len() >= 2 and { int(b[0]) == 34 }) { 1 } else { 0 }, if(b.len() >= 2 and { int(b[b.len() - 1]) == 34 }) { b.len() - 1 } else { b.len() });
+        while({ i < end }) {
+            if(int(b[i]) == 92 and { i + 1 < end }) {
+                let (cp, nxt, is_u) = ct_decode_esc(b, i, end);
+                if(is_u) { ct_push_utf8(&mut out, cp) } else { Vec::push(&mut out, cp as u8) };
+                i = nxt
+            } else { Vec::push(&mut out, b[i]); i = i + 1 }
+        }
+    };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }
+}
+
+fn ct_parse_char(raw: &str) -> i64 {
+    let (b, mut i) = (raw.as_bytes(), 0usize);
+    when(b.len() > 0 and { int(b[0]) == 98 }) { i = 1 };
+    when(i < b.len() and { int(b[i]) == 39 }) { i = i + 1 };
+    when(i >= b.len()) { return(0, @ct_parse_char) };
+    when(int(b[i]) == 92 and { i + 1 < b.len() }) { return(ct_decode_esc(b, i, b.len()).0, @ct_parse_char) };
+    let c0 = int(b[i]);
+    if(c0 < 128) { c0 }
+    else if(c0 < 224 and { i + 1 < b.len() }) { (c0 - 192) * 64 + (int(b[i + 1]) - 128) }
+    else if(c0 < 240 and { i + 2 < b.len() }) { (c0 - 224) * 4096 + (int(b[i + 1]) - 128) * 64 + (int(b[i + 2]) - 128) }
+    else if(i + 3 < b.len()) { (c0 - 240) * 262144 + (int(b[i + 1]) - 128) * 4096 + (int(b[i + 2]) - 128) * 64 + (int(b[i + 3]) - 128) }
+    else { c0 }
+}
+
+// ---------------------------------------------------------------- arithmetic & cast helpers
+
+fn ct_mask_int(v: i128, bits: i128) -> i128 {
+    if(bits == 8i128) { (v as i8) as i128 }
+    else if(bits == 16i128) { (v as i16) as i128 }
+    else if(bits == 32i128) { (v as i32) as i128 }
+    else if(bits == 64i128) { (v as i64) as i128 }
+    else if(bits == -8i128) { (v as u8) as i128 }
+    else if(bits == -16i128) { (v as u16) as i128 }
+    else if(bits == -32i128) { (v as u32) as i128 }
+    else if(bits == -64i128) { (v as u64) as i128 }
+    else { v }
+}
+
+fn ct_as_int(v: &CtVal) -> (i128, i128) / {CtErr} {
+    match(v) {
+        CtVal::Int(n, b) => (*n, *b),
+        CtVal::Char(c) => (*c as i128, -32i128),
+        _ => ct_fail(String::from("comptime: expected integer value"))
+    }
+}
+
+fn ct_as_usize(v: &CtVal) -> usize / {CtErr} {
+    let (n, _) = ct_as_int(v);
+    when(n < 0i128) { ct_fail(String::from("comptime: negative index or count")) };
+    n as usize
+}
+
+fn ct_as_bool(v: &CtVal) -> Bool / {CtErr} {
+    match(v) {
+        CtVal::Bool(b) => *b,
+        CtVal::Record(cd, _) => *cd != 0 and { *cd != NAMES_NO },
+        _ => ct_fail(String::from("comptime: expected `Bool`"))
+    }
+}
+
+fn ct_eval_int_bin(op: &str, a: i128, b: i128, bits: i128) -> CtVal / {CtErr} {
+    if(op == "+") { CtVal::Int(ct_mask_int(a + b, bits), bits) }
+    else if(op == "-") { CtVal::Int(ct_mask_int(a - b, bits), bits) }
+    else if(op == "*") { CtVal::Int(ct_mask_int(a * b, bits), bits) }
+    else if(op == "/") { when(b == 0i128) { ct_fail(String::from("comptime: division by zero")) }; CtVal::Int(ct_mask_int(a / b, bits), bits) }
+    else if(op == "%") { when(b == 0i128) { ct_fail(String::from("comptime: remainder by zero")) }; CtVal::Int(ct_mask_int(a % b, bits), bits) }
+    else if(op == "==") { CtVal::Bool(a == b) }
+    else if(op == "!=") { CtVal::Bool(a != b) }
+    else if(op == "<") { CtVal::Bool(a < b) }
+    else if(op == "<=") { CtVal::Bool(a <= b) }
+    else if(op == ">") { CtVal::Bool(a > b) }
+    else if(op == ">=") { CtVal::Bool(a >= b) }
+    else if(op == "&" or { op == "bit_and" }) { CtVal::Int(ct_mask_int(int_and(a as i64, b as i64) as i128, bits), bits) }
+    else if(op == "|" or { op == "bit_or" }) { CtVal::Int(ct_mask_int(int_or(a as i64, b as i64) as i128, bits), bits) }
+    else if(op == "^" or { op == "bit_xor" }) { CtVal::Int(ct_mask_int(int_xor(a as i64, b as i64) as i128, bits), bits) }
+    else if(op == "<<" or { op == "shl" }) { CtVal::Int(ct_mask_int(int_shl(a as i64, b as i64) as i128, bits), bits) }
+    else if(op == ">>" or { op == "shr" }) {
+        if(bits < 0i128) { CtVal::Int(ct_mask_int(int_shr(a as u64, b as u64) as i128, bits), bits) }
+        else { CtVal::Int(ct_mask_int(int_shr(a as i64, b as i64) as i128, bits), bits) }
+    } else { ct_fail(str_cat(("comptime: unsupported integer operator `", op, "`"))) }
+}
+
+fn ct_eval_float_bin(op: &str, a_bits: i64, b_bits: i64, is_f32: Bool) -> CtVal / {CtErr} {
+    let (da, db) = if(is_f32) { (f64_widen(a_bits, 0), f64_widen(b_bits, 0)) } else { (a_bits, b_bits) };
+    if(op == "+") { let r = f64_add(da, db); CtVal::Float(if(is_f32) { f64_narrow(r, 0) } else { r }, is_f32) }
+    else if(op == "-") { let r = f64_sub(da, db); CtVal::Float(if(is_f32) { f64_narrow(r, 0) } else { r }, is_f32) }
+    else if(op == "*") { let r = f64_mul(da, db); CtVal::Float(if(is_f32) { f64_narrow(r, 0) } else { r }, is_f32) }
+    else if(op == "/") { let r = f64_div(da, db); CtVal::Float(if(is_f32) { f64_narrow(r, 0) } else { r }, is_f32) }
+    else if(op == "<") { CtVal::Bool(f64_lt(da, db) != 0i32) }
+    else if(op == ">") { CtVal::Bool(f64_lt(db, da) != 0i32) }
+    else if(op == "==") { CtVal::Bool(f64_eq(da, db) != 0i32) }
+    else if(op == "!=") { CtVal::Bool(f64_eq(da, db) == 0i32) }
+    else if(op == "<=") { CtVal::Bool(f64_lt(da, db) != 0i32 or { f64_eq(da, db) != 0i32 }) }
+    else if(op == ">=") { CtVal::Bool(f64_lt(db, da) != 0i32 or { f64_eq(da, db) != 0i32 }) }
+    else { ct_fail(str_cat(("comptime: unsupported float operator `", op, "`"))) }
+}
+
+fn ct_cast(v: CtVal, dst_bits: i128, dst_is_float: Bool, dst_is_char: Bool) -> CtVal / {CtErr} {
+    match(v) {
+        CtVal::Int(n, _) =>
+            if(dst_is_float) {
+                let d = f64_of_int(n as i64, 0);
+                if(dst_bits == -32i128) { CtVal::Float(f64_narrow(d, 0), true) } else { CtVal::Float(d, false) }
+            } else if(dst_is_char) { CtVal::Char(n as i64) }
+            else { CtVal::Int(ct_mask_int(n, dst_bits), dst_bits) },
+        CtVal::Char(c) =>
+            if(dst_is_char) { CtVal::Char(c) }
+            else if(dst_is_float) { let d = f64_of_int(c, 0); if(dst_bits == -32i128) { CtVal::Float(f64_narrow(d, 0), true) } else { CtVal::Float(d, false) } }
+            else { CtVal::Int(ct_mask_int(c as i128, dst_bits), dst_bits) },
+        CtVal::Float(bits, is32) =>
+            let d = if(is32) { f64_widen(bits, 0) } else { bits };
+            if(dst_is_float) { if(dst_bits == -32i128) { CtVal::Float(f64_narrow(d, 0), true) } else { CtVal::Float(d, false) } }
+            else { CtVal::Int(ct_mask_int(f64_to_int(d, 0) as i128, dst_bits), dst_bits) },
+        CtVal::Bool(b) =>
+            let n = if(b) { 1i128 } else { 0i128 };
+            if(dst_is_float) { CtVal::Float(f64_of_int(n as i64, 0), dst_bits == -32i128) }
+            else { CtVal::Int(ct_mask_int(n, dst_bits), dst_bits) },
+        other => other
+    }
+}
+
+fn ct_val_eq(a: &CtVal, b: &CtVal) -> Bool {
+    match(a) {
+        CtVal::Unit => match(b) { CtVal::Unit => true, _ => false },
+        CtVal::Int(x, _) => match(b) { CtVal::Int(y, _) => *x == *y, _ => false },
+        CtVal::Float(x, f1) => match(b) {
+            CtVal::Float(y, f2) =>
+                let da = if(*f1) { f64_widen(*x, 0) } else { *x };
+                let db = if(*f2) { f64_widen(*y, 0) } else { *y };
+                f64_eq(da, db) != 0i32,
+            _ => false
+        },
+        CtVal::Bool(x) => match(b) { CtVal::Bool(y) => *x == *y, _ => false },
+        CtVal::Char(x) => match(b) { CtVal::Char(y) => *x == *y, _ => false },
+        CtVal::Str(x) => match(b) { CtVal::Str(y) => x.as_str() == y.as_str(), _ => false },
+        CtVal::Tuple(xs) => match(b) { CtVal::Tuple(ys) => xs.len() == ys.len() and { all_of(xs.len()) { i => ct_val_eq(&xs[i], &ys[i]) } }, _ => false },
+        CtVal::Array(xs) => match(b) { CtVal::Array(ys) => xs.len() == ys.len() and { all_of(xs.len()) { i => ct_val_eq(&xs[i], &ys[i]) } }, _ => false },
+        CtVal::Record(c1, f1) => match(b) { CtVal::Record(c2, f2) => *c1 == *c2 and { f1.len() == f2.len() } and { all_of(f1.len()) { i => ct_val_eq(&f1[i], &f2[i]) } }, _ => false },
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------- pattern matching
+
+fn ct_deref_val<'a>(env: &'a CtEnv, v: &'a CtVal) -> &'a CtVal {
+    match(v) { CtVal::Ref(cid) => ct_deref_val(env, &env.cells[*cid]), _ => v }
+}
+
+fn ct_match_pat(p: &Source, cx: &Cx, env: &mut CtEnv, q: usize, val: &CtVal, out: &mut Vec<(usize, CtVal, Bool)>) -> Bool / {CtErr} {
+    let t = ftree(p, env.file);
+    match(cx.hir.pt[q]) {
+        HPat::Wild => true,
+        HPat::Rest(_, _, _) => true,
+        HPat::Bind(lid, is_mut, _) => Vec::push(out, (lid, clone_ct_val(val), is_mut)); true,
+        HPat::Ref(inner, _) =>
+            let iv = ct_deref_val(env, val);
+            ct_match_pat(p, cx, env, inner, iv, out),
+        HPat::Lit(tok, neg, _) =>
+            when(tok == HNONE) { return(true, @ct_match_pat) };
+            let (ltk, ltxt) = (t.tokens[tok].kind, Tree::token_text(t, tok));
+            let dv = ct_deref_val(env, val);
+            if(ltk == TokenKind::Char or { ltk == TokenKind::Byte }) {
+                let c = ct_parse_char(ltxt);
+                match(dv) { CtVal::Char(v) => *v == c, CtVal::Int(v, _) => *v == (c as i128), _ => false }
+            } else if(ltk == TokenKind::Text) {
+                let s = ct_unescape_str(ltxt);
+                match(dv) { CtVal::Str(v) => v.as_str() == s.as_str(), _ => false }
+            } else {
+                let v0 = ct_parse_int(ltxt);
+                let want = if(neg) { 0i128 - v0 } else { v0 };
+                match(dv) { CtVal::Int(v, _) => *v == want, _ => false }
+            },
+        HPat::Const(d, tok) =>
+            let nm = if(d != HNONE) { p.decls[d].name.as_str() } else if(tok != HNONE) { Tree::token_text(t, tok) } else { "" };
+            let dv = ct_deref_val(env, val);
+            if(nm == "true") { match(dv) { CtVal::Bool(b) => *b, CtVal::Record(cd, _) => *cd == env.ok_decl, _ => false } }
+            else if(nm == "false") { match(dv) { CtVal::Bool(b) => not(*b), CtVal::Record(cd, _) => *cd == env.err_decl, _ => false } }
+            else if(nm == "None") { match(dv) { CtVal::Record(cd, _) => *cd == env.err_decl, _ => false } }
+            else if(d != HNONE and { p.decls[d].kind == K_CTOR }) { match(dv) { CtVal::Record(cd, _) => *cd == d, _ => false } }
+            else { false },
+        HPat::Tuple(subs, _) =>
+            match(ct_deref_val(env, val)) {
+                CtVal::Tuple(xs) =>
+                    if(xs.len() < subs.len) { false } else {
+                        let copy_xs = map_n(xs.len()) { i => clone_ct_val(&xs[i]) };
+                        all_of(subs.len) { i => ct_match_pat(p, cx, env, cx.hir.ids[subs.start + i], &copy_xs[i], out) }
+                    },
+                _ => false
+            },
+        HPat::Array(subs, _) =>
+            match(ct_deref_val(env, val)) {
+                CtVal::Array(xs) =>
+                    if(xs.len() != subs.len) { false } else {
+                        let copy_xs = map_n(xs.len()) { i => clone_ct_val(&xs[i]) };
+                        all_of(subs.len) { i => ct_match_pat(p, cx, env, cx.hir.ids[subs.start + i], &copy_xs[i], out) }
+                    },
+                _ => false
+            },
+        HPat::Ctor(d, _, subs, _) =>
+            let want_cd = if(d != HNONE and { p.decls[d].kind != K_CTOR } and { p.decls[d].name.as_str() == "Some" }) { env.ok_decl } else { d };
+            let dv = clone_ct_val(ct_deref_val(env, val));
+            match(dv) {
+                CtVal::Bool(b) =>
+                    if(b and { want_cd == env.ok_decl }) { subs.len == 0 or { ct_match_pat(p, cx, env, cx.hir.ids[subs.start], &CtVal::Unit, out) } }
+                    else if(not(b) and { want_cd == env.err_decl }) { subs.len == 0 or { ct_match_pat(p, cx, env, cx.hir.ids[subs.start], &CtVal::Unit, out) } }
+                    else { false },
+                CtVal::Record(cd, fs) =>
+                    if(cd != want_cd) { false } else {
+                        all_of(if(subs.len < fs.len()) { subs.len } else { fs.len() }) { i =>
+                            ct_match_pat(p, cx, env, cx.hir.ids[subs.start + i], &fs[i], out)
+                        }
+                    },
+                _ => false
+            },
+        HPat::Record(d, _, fsp, _) =>
+            let dv = clone_ct_val(ct_deref_val(env, val));
+            match(dv) {
+                CtVal::Record(cd, fs) =>
+                    let ok_d = d == HNONE or { cd == d } or { p.decls[cd].owner == d };
+                    if(not(ok_d)) { false } else {
+                        let fnames = &p.decls[cd].fields;
+                        all_of(fsp.len) { ki =>
+                            let rf = cx.hir.rf[fsp.start + ki];
+                            if(rf.name_tok == HNONE) { true } else {
+                                let fnm = Tree::token_text(t, rf.name_tok);
+                                match(find_idx(fnames.len()) { fi => fnames[fi].as_str() == fnm }) {
+                                    Some(fi) => fi < fs.len() and { ct_match_pat(p, cx, env, rf.val, &fs[fi], out) },
+                                    None => false
+                                }
+                            }
+                        }
+                    },
+                _ => false
+            }
+    }
+}
+
+fn ct_bind_pat_force(p: &Source, cx: &Cx, env: &mut CtEnv, q: usize, val: CtVal, force_mut: Bool) / {CtErr} {
+    let mut matched = Vec::new();
+    let ok = ct_match_pat(p, cx, env, q, &val, &mut matched);
+    when(not(ok)) { ct_fail(String::from("comptime: irrefutable pattern failed to match")) };
+    for_n(matched.len()) { i =>
+        let entry = &matched[i];
+        let (lid, v, m) = (entry.0, clone_ct_val(&entry.1), force_mut or { entry.2 });
+        ct_bind_val(env, lid, v, m)
+    }
+}
+
+// ---------------------------------------------------------------- place assignment
+
+enum PlaceStep { Field(usize), Index(usize) }
+impl Use<[0, *]> for PlaceStep {}
+
+fn ct_resolve_place(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, e: usize, steps: &mut Vec<PlaceStep>
+) -> usize / {CtErr} {
+    let t = ftree(p, env.file);
+    match(cx.hir.ex[e]) {
+        HExpr::Local(lid) =>
+            match(ct_lookup_idx(&env.binds, lid)) {
+                Some(idx) =>
+                    match(env.binds[idx].cell) {
+                        Some(cid) => cid,
+                        None => match(&env.binds[idx].val) {
+                            CtVal::Ref(cid) => *cid,
+                            _ => ct_fail(String::from("comptime: cannot assign to immutable local"))
+                        }
+                    },
+                None => ct_fail(String::from("comptime: unbound local in assignment"))
+            },
+        HExpr::Deref(inner, _) =>
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, inner);
+            match(rv) { CtVal::Ref(cid) => cid, _ => ct_fail(String::from("comptime: cannot deref non-reference in assignment")) },
+        HExpr::Field(base, ntok, tidx) =>
+            let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, base, steps);
+            let fi = ct_field_idx_for_expr(p, cx, ctors_of, env, base, t, ntok, tidx);
+            Vec::push(steps, PlaceStep::Field(fi));
+            cid,
+        HExpr::Index(base, idx_e) =>
+            let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, base, steps);
+            let iv = eval_expr(p, cx, ctors_of, call_targs, env, idx_e);
+            Vec::push(steps, PlaceStep::Index(ct_as_usize(&iv)));
+            cid,
+        _ => ct_fail(String::from("comptime: unsupported assignment target"))
+    }
+}
+
+fn ct_write_steps(cur: &mut CtVal, steps: &Vec<PlaceStep>, k: usize, new_v: CtVal) / {CtErr} {
+    if(k >= steps.len()) { *cur = new_v } else {
+        match(steps[k]) {
+            PlaceStep::Field(fi) => match(cur) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { ct_write_steps(&mut fs[fi], steps, k + 1, new_v) } else { ct_fail(String::from("comptime: field index out of bounds")) },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { ct_write_steps(&mut xs[fi], steps, k + 1, new_v) } else { ct_fail(String::from("comptime: tuple index out of bounds")) },
+                _ => ct_fail(String::from("comptime: field assignment on non-struct"))
+            },
+            PlaceStep::Index(idx) => match(cur) {
+                CtVal::Array(xs) => if(idx < xs.len()) { ct_write_steps(&mut xs[idx], steps, k + 1, new_v) } else { ct_fail(str_cat(("comptime: array index ", idx, " out of bounds (len ", xs.len(), ")"))) },
+                _ => ct_fail(String::from("comptime: index assignment on non-array"))
+            }
+        }
+    }
+}
+
+fn ct_field_idx_for_expr(
+    p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, env: &CtEnv,
+    base_e: usize, t: &Tree, ntok: usize, tidx: usize
+) -> usize / {CtErr} {
+    if(ntok == HNONE) { if(tidx != HNONE) { tidx } else { 0 } }
+    else {
+        let fname = Tree::token_text(t, ntok);
+        let bst = ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, base_e));
+        let mut x = bst;
+        while({ x != NONE and { cx.s.nodes[x].k == T_REF } }) { x = ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, x, 0)) };
+        when(x == NONE or { cx.s.nodes[x].k != T_CON }) { ct_fail(str_cat(("comptime: field `", fname, "` on non-struct"))) };
+        let decl = cx.s.heads[cx.s.nodes[x].h].decl;
+        let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+        when(ctors.len() == 0) { ct_fail(str_cat(("comptime: struct has no constructor for field `", fname, "`"))) };
+        let fnames = &p.decls[ctors[0]].fields;
+        match(find_idx(fnames.len()) { i => fnames[i].as_str() == fname }) {
+            Some(i) => i,
+            None => ct_fail(str_cat(("comptime: unknown field `", fname, "`")))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- pure HIR evaluation
+
+fn ct_is_impure_name(name: &str) -> Bool {
+    name.starts_with("host_") or { name.starts_with("mem_") } or { name.starts_with("os_") }
+        or { name.starts_with("par_") } or { name.starts_with("atomic_") } or { name.starts_with("futex_") }
+        or { name.starts_with("gpu_") } or { name.starts_with("simd_") } or { name.starts_with("heap_") }
+        or { name == "ptr_read" } or { name == "ptr_write" } or { name == "c_callback" }
+}
+
+fn ct_eval_stmts(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, stmts: HSpan
+) -> CtVal / {CtErr} {
+    let saved_binds = env.binds.len();
+    let (mut last, mut has_last, mut i) = (CtVal::Unit, false, 0usize);
+    while({ i < stmts.len and { env.jump_val.is_none() } }) {
+        ct_step(env);
+        match(cx.hir.st[cx.hir.ids[stmts.start + i]]) {
+            HStmt::Let(pat_q, _, init_e, is_mut) =>
+                when(init_e != HNONE) {
+                    let v = eval_expr(p, cx, ctors_of, call_targs, env, init_e);
+                    when(env.jump_val.is_none()) { ct_bind_pat_force(p, cx, env, pat_q, v, is_mut) }
+                };
+                has_last = false,
+            HStmt::Assign(lhs, rhs, _, _) =>
+                let v = eval_expr(p, cx, ctors_of, call_targs, env, rhs);
+                when(env.jump_val.is_none()) {
+                    let mut steps = Vec::new();
+                    let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, lhs, &mut steps);
+                    let mut root = replace(&mut env.cells[cid], CtVal::Unit);
+                    ct_write_steps(&mut root, &steps, 0, v);
+                    env.cells[cid] = root
+                };
+                has_last = false,
+            HStmt::Expr(e, semi) =>
+                let v = eval_expr(p, cx, ctors_of, call_targs, env, e);
+                if(semi) { has_last = false } else { last = v; has_last = true },
+            HStmt::Defer(_) => has_last = false,
+            HStmt::ItemFn(_) => has_last = false
+        };
+        i = i + 1
+    };
+    Vec::truncate(&mut env.binds, saved_binds);
+    if(has_last) { last } else { CtVal::Unit }
+}
+
+fn ct_eval_body_or_call(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, e: usize, arg: Option<CtVal>
+) -> CtVal / {CtErr} {
+    match(cx.hir.ex[e]) {
+        HExpr::Block(stmts, _, bk) =>
+            if(bk == BLK_PLAIN or { bk == BLK_MOVE } or { bk == BLK_CONST }) { ct_eval_stmts(p, cx, ctors_of, call_targs, env, stmts) }
+            else { eval_expr(p, cx, ctors_of, call_targs, env, e) },
+        HExpr::Closure(clauses, _, _) =>
+            if(clauses.len == 0) { CtVal::Unit } else {
+                let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+                let saved = env.binds.len();
+                when(arg) { av => when(cl.pats.len > 0) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], av, false) } };
+                let out = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+                Vec::truncate(&mut env.binds, saved);
+                out
+            },
+        _ =>
+            let fv = eval_expr(p, cx, ctors_of, call_targs, env, e);
+            match(fv) {
+                CtVal::Closure(cid) =>
+                    let args = match(arg) { Some(av) => Vec::from_array([av]), None => Vec::new() };
+                    ct_call_closure(p, cx, ctors_of, call_targs, env, cid, args),
+                other => other
+            }
+    }
+}
+
+fn ct_call_closure(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, cid: usize, args: Vec<CtVal>
+) -> CtVal / {CtErr} {
+    ct_step(env);
+    when(env.depth >= MAX_CT_DEPTH) { ct_fail(str_cat(("comptime evaluation exceeded recursion depth limit (", MAX_CT_DEPTH, ")"))) };
+    let (file, clauses, is_blk, blk_stmts, cap_binds, cap_rigids, cap_params, cap_self) = {
+        let c = &env.closures[cid];
+        (c.file, c.clauses, c.is_block, c.block_stmts, ct_clone_binds(&c.binds), clone(&c.rigids), clone(&c.params), c.self_ty)
+    };
+    let (pf, pb, pr, pp, ps) = (env.file, replace(&mut env.binds, cap_binds), replace(&mut env.rigids, cap_rigids), replace(&mut env.params, cap_params), env.self_ty);
+    env.file = file; env.self_ty = cap_self; env.depth = env.depth + 1;
+    let out = if(is_blk) {
+        ct_eval_stmts(p, cx, ctors_of, call_targs, env, blk_stmts)
+    } else {
+        let mut res = CtVal::Unit;
+        let mut matched_arm = false;
+        let mut ci = 0usize;
+        while({ ci < clauses.len and { not(matched_arm) } }) {
+            let cl = cx.hir.cl[cx.hir.ids[clauses.start + ci]];
+            let mut mbinds = Vec::new();
+            let ok = if(cl.pats.len == 1 and { args.len() > 1 }) {
+                let tv = CtVal::Tuple(map_n(args.len()) { k => clone_ct_val(&args[k]) });
+                ct_match_pat(p, cx, env, cx.hir.ids[cl.pats.start], &tv, &mut mbinds)
+            } else {
+                all_of(if(cl.pats.len < args.len()) { cl.pats.len } else { args.len() }) { k =>
+                    ct_match_pat(p, cx, env, cx.hir.ids[cl.pats.start + k], &args[k], &mut mbinds)
+                }
+            };
+            when(ok) {
+                matched_arm = true;
+                let saved = env.binds.len();
+                for_n(mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
+                res = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+                Vec::truncate(&mut env.binds, saved)
+            };
+            ci = ci + 1
+        };
+        res
+    };
+    env.depth = env.depth - 1; env.file = pf; env.binds = pb; env.rigids = pr; env.params = pp; env.self_ty = ps;
+    out
+}
+
+fn ct_is_result_ok(env: &CtEnv, v: &CtVal) -> Option<CtVal> {
+    match(v) {
+        CtVal::Bool(b) => if(*b) { Some(CtVal::Unit) } else { None },
+        CtVal::Record(cd, fs) =>
+            if(*cd == env.ok_decl) { Some(if(fs.len() > 0) { clone_ct_val(&fs[0]) } else { CtVal::Unit }) } else { None },
+        _ => None
+    }
+}
+
+fn ct_is_result_err(env: &CtEnv, v: &CtVal) -> Option<CtVal> {
+    match(v) {
+        CtVal::Bool(b) => if(not(*b)) { Some(CtVal::Unit) } else { None },
+        CtVal::Record(cd, fs) =>
+            if(*cd == env.err_decl) { Some(if(fs.len() > 0) { clone_ct_val(&fs[0]) } else { CtVal::Unit }) } else { None },
+        _ => None
+    }
+}
+
+fn ct_eval_const(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, cdecl: usize
+) -> CtVal / {CtErr} {
+    when(HashMap::get(&env.const_cache, &cdecl)) { v => return(clone_ct_val(v), @ct_eval_const) };
+    let (f, m, node) = (p.decls[cdecl].file, p.decls[cdecl].home, p.decls[cdecl].node);
+    when(f == NAMES_NO) { ct_fail(str_cat(("comptime: cannot evaluate external constant `", p.decls[cdecl].name.as_str(), "`"))) };
+    let cty_s = const_type(p, cx, cdecl);
+    let val_e = check_const_val(p, cx, f, m, cdecl, node, cty_s);
+    when(val_e == HNONE) { ct_fail(str_cat(("comptime: constant `", p.decls[cdecl].name.as_str(), "` has no value"))) };
+    let (pf, pb, pr, pp, ps) = (env.file, replace(&mut env.binds, Vec::new()), replace(&mut env.rigids, Vec::new()), replace(&mut env.params, Vec::new()), env.self_ty);
+    env.file = f; env.self_ty = NONE;
+    let v = eval_expr(p, cx, ctors_of, call_targs, env, val_e);
+    env.file = pf; env.binds = pb; env.rigids = pr; env.params = pp; env.self_ty = ps;
+    HashMap::insert(&mut env.const_cache, cdecl, clone_ct_val(&v));
+    v
+}
+
+fn ct_eval_fn_call(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, file: usize, module: usize, decl: usize, node: usize,
+    args: Vec<CtVal>, rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize
+) -> CtVal / {CtErr} {
+    ct_step(env);
+    when(env.depth >= MAX_CT_DEPTH) { ct_fail(str_cat(("comptime evaluation exceeded recursion depth limit (", MAX_CT_DEPTH, ")"))) };
+    when(file == NAMES_NO) { ct_fail(String::from("comptime: cannot call builtin without body")) };
+    let t = ftree(p, file);
+    when(Tree::kind(t, node) == Kind::ExternFn) { ct_fail(str_cat(("comptime: cannot call extern function `", Tree::name_text(t, node), "`"))) };
+    when(Tree::fn_body(t, node).is_none()) { ct_fail(str_cat(("comptime: function `", Tree::name_text(t, node), "` has no body"))) };
+    let bi = ensure_body(p, &mut cx.hir, file, module, decl, node, p.files[file].library);
+    let body = cx.hir.bodies[bi];
+    let root_cl = cx.hir.cl[body.root];
+    let (pf, pb, pr, pp, ps) = (env.file, replace(&mut env.binds, Vec::new()), replace(&mut env.rigids, rigids), replace(&mut env.params, params), env.self_ty);
+    env.file = file; env.self_ty = self_ty; env.depth = env.depth + 1;
+    when(body.fn_lbl != HNONE) { ct_bind_val(env, body.fn_lbl, CtVal::Label(body.fn_lbl), false) };
+    for_n(if(root_cl.pats.len < args.len()) { root_cl.pats.len } else { args.len() }) { i =>
+        ct_bind_pat_force(p, cx, env, cx.hir.ids[root_cl.pats.start + i], clone_ct_val(&args[i]), false)
+    };
+    let mut out = ct_eval_stmts(p, cx, ctors_of, call_targs, env, root_cl.stmts);
+    when(env.jump_val.is_some() and { env.jump_lid == body.fn_lbl }) {
+        out = replace(&mut env.jump_val, None) else { CtVal::Unit };
+        env.jump_lid = HNONE
+    };
+    env.depth = env.depth - 1; env.file = pf; env.binds = pb; env.rigids = pr; env.params = pp; env.self_ty = ps;
+    out
+}
+
+fn ct_eval_intrinsic(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, name: &str, callee: usize, args: &Vec<usize>, call_e: usize
+) -> Option<CtVal> / {CtErr} {
+    let t = ftree(p, env.file);
+    if(name == "comptime_assert" or { name == "assert_message" }) {
+        when(args.len() != 2) { ct_fail(String::from("comptime_assert expects 2 arguments (cond, msg)")) };
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let mv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+        when(not(ct_as_bool(&cv))) {
+            let msg = match(ct_deref_val(env, &mv)) { CtVal::Str(s) => clone(s), _ => String::from("comptime assertion failed") };
+            ct_fail(str_cat(("comptime_assert failed: ", msg.as_str())))
+        };
+        return(Some(CtVal::Unit), @ct_eval_intrinsic)
+    };
+    if(name == "assert" and { args.len() == 1 }) {
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        when(not(ct_as_bool(&cv))) { ct_fail(String::from("comptime assertion failed")) };
+        return(Some(CtVal::Unit), @ct_eval_intrinsic)
+    };
+    if((name == "size_of" or { name == "align_of" } or { name == "type_name" } or { name == "field_count" }) and { args.len() == 0 }) {
+        let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+        let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+        let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+        if(name == "size_of") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).0 as i128, -64i128)), @ct_eval_intrinsic) }
+        else if(name == "align_of") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).1 as i128, -64i128)), @ct_eval_intrinsic) }
+        else if(name == "type_name") { return(Some(CtVal::Str(ct_type_name(cx, st))), @ct_eval_intrinsic) }
+        else { return(Some(CtVal::Int(ct_field_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
+    };
+    if((name == "size_of_val" or { name == "align_of_val" } or { name == "type_name_of" } or { name == "field_count_of" }) and { args.len() == 1 }) {
+        let _ = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let st0 = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, args[0]), 0);
+        let st = if(st0 != NONE and { cx.s.nodes[st0].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, st0, 0), 0) } else { st0 };
+        if(name == "size_of_val") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).0 as i128, -64i128)), @ct_eval_intrinsic) }
+        else if(name == "align_of_val") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).1 as i128, -64i128)), @ct_eval_intrinsic) }
+        else if(name == "type_name_of") { return(Some(CtVal::Str(ct_type_name(cx, st))), @ct_eval_intrinsic) }
+        else { return(Some(CtVal::Int(ct_field_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
+    };
+    if(name == "fixed_len_at" and { args.len() == 1 }) {
+        let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let n = match(ct_deref_val(env, &v)) { CtVal::Array(xs) => xs.len(), _ => 0 };
+        return(Some(CtVal::Int(n as i128, -64i128)), @ct_eval_intrinsic)
+    };
+    if(name == "discard" and { args.len() == 1 }) { let _ = eval_expr(p, cx, ctors_of, call_targs, env, args[0]); return(Some(CtVal::Unit), @ct_eval_intrinsic) };
+    if(name == "bool" and { args.len() == 1 }) {
+        let (v, _) = ct_as_int(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+        return(Some(CtVal::Bool(v != 0i128)), @ct_eval_intrinsic)
+    };
+    if(name == "int" and { args.len() == 1 }) {
+        let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        return(Some(ct_cast(v, 64i128, false, false)), @ct_eval_intrinsic)
+    };
+    if(name == "clone" and { args.len() == 1 }) {
+        let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        return(Some(clone_ct_val(ct_deref_val(env, &v))), @ct_eval_intrinsic)
+    };
+    match(name.strip_prefix("int_")) {
+        Some(sub) =>
+            if(sub == "as" and { args.len() == 1 }) {
+                let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+                let (bits, is_fl) = ct_store_scalar(cx, env, ct_expr_st(cx, call_e)) else { (64i128, false) };
+                return(Some(ct_cast(v, bits, is_fl, false)), @ct_eval_intrinsic)
+            } else when(args.len() == 2) {
+                let (a, ab) = ct_as_int(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+                let (b, _) = ct_as_int(&eval_expr(p, cx, ctors_of, call_targs, env, args[1]));
+                if(sub == "add" or { sub == "wrapping_add" } or { sub == "wadd" }) { return(Some(ct_eval_int_bin("+", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "sub") { return(Some(ct_eval_int_bin("-", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "mul" or { sub == "wrapping_mul" } or { sub == "wmul" }) { return(Some(ct_eval_int_bin("*", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "div") { return(Some(ct_eval_int_bin("/", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "rem") { return(Some(ct_eval_int_bin("%", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "lt") { return(Some(CtVal::Int(if(a < b) { 1i128 } else { 0i128 }, 32i128)), @ct_eval_intrinsic) }
+                else if(sub == "eq") { return(Some(CtVal::Int(if(a == b) { 1i128 } else { 0i128 }, 32i128)), @ct_eval_intrinsic) }
+                else if(sub == "and") { return(Some(ct_eval_int_bin("&", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "or") { return(Some(ct_eval_int_bin("|", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "xor") { return(Some(ct_eval_int_bin("^", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "shl") { return(Some(ct_eval_int_bin("<<", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "shr") { return(Some(ct_eval_int_bin(">>", a, b, ab)), @ct_eval_intrinsic) }
+                else when(sub == "below") { when(a < 0i128 or { a >= b }) { ct_fail(String::from("comptime: index out of bounds")) }; return(Some(CtVal::Int(a, ab)), @ct_eval_intrinsic) }
+            },
+        None => ()
+    };
+    match(name.strip_prefix("f64_")) {
+        Some(sub) =>
+            when(args.len() >= 1) {
+                let a = match(eval_expr(p, cx, ctors_of, call_targs, env, args[0])) { CtVal::Float(bits, _) => bits, CtVal::Int(n, _) => n as i64, _ => 0i64 };
+                let b = if(args.len() >= 2) { match(eval_expr(p, cx, ctors_of, call_targs, env, args[1])) { CtVal::Float(bits, _) => bits, CtVal::Int(n, _) => n as i64, _ => 0i64 } } else { 0i64 };
+                if(sub == "add") { return(Some(CtVal::Int(f64_add(a, b) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "sub") { return(Some(CtVal::Int(f64_sub(a, b) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "mul") { return(Some(CtVal::Int(f64_mul(a, b) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "div") { return(Some(CtVal::Int(f64_div(a, b) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "lt") { return(Some(CtVal::Int(f64_lt(a, b) as i128, 32i128)), @ct_eval_intrinsic) }
+                else if(sub == "eq") { return(Some(CtVal::Int(f64_eq(a, b) as i128, 32i128)), @ct_eval_intrinsic) }
+                else if(sub == "of_int") { return(Some(CtVal::Int(f64_of_int(a, 0) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "to_int") { return(Some(CtVal::Int(f64_to_int(a, 0) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "narrow") { return(Some(CtVal::Int(f64_narrow(a, 0) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "widen") { return(Some(CtVal::Int(f64_widen(a, 0) as i128, 64i128)), @ct_eval_intrinsic) }
+                else if(sub == "sqrt") { return(Some(CtVal::Int(f64_sqrt(a, 0) as i128, 64i128)), @ct_eval_intrinsic) }
+                else when(sub == "round") { return(Some(CtVal::Int(f64_round(a, b) as i128, 64i128)), @ct_eval_intrinsic) }
+            },
+        None => ()
+    };
+    when(args.len() == 1) {
+        match(name.strip_suffix("_of")) {
+            Some(base) =>
+                when(ct_scalar_bits(base)) { (bits, is_fl) =>
+                    let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+                    return(Some(ct_cast(v, bits, is_fl, base == "char")), @ct_eval_intrinsic)
+                },
+            None => ()
+        }
+    };
+    if(ct_is_impure_name(name)) { ct_fail(str_cat(("comptime: cannot execute impure operation `", name, "`"))) };
+    None
+}
+
+fn ct_eval_for_fields(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, val_e: usize, body_e: usize, is_mut: Bool
+) -> CtVal / {CtErr} {
+    let val_v = eval_expr(p, cx, ctors_of, call_targs, env, val_e);
+    let val_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, val_e), 0);
+    let target_st = if(val_st != NONE and { cx.s.nodes[val_st].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, val_st, 0), 0) } else { val_st };
+    let fields = match(ct_struct_fields(p, cx, ctors_of, target_st)) {
+        Some(fs) => fs,
+        None => ct_fail(str_cat(("comptime `for_fields` requires a struct or tuple, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_fields` expects a trailing block `{ name, field => ... }`")) };
+    when(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_fields) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    let f_rigid_h = {
+        let cty = find(&cx.s, ct_expr_st(cx, body_e));
+        if(cty != NONE and { cx.s.nodes[cty].k == T_FN } and { cx.s.nodes[cty].n >= 2 }) {
+            let p1 = strip_refs(&cx.s, cx.s.kids[cx.s.nodes[cty].a + 1]);
+            if(cx.s.nodes[p1].k == T_RIGID) { cx.s.nodes[p1].h } else { NONE }
+        } else { NONE }
+    };
+    let cid = match(val_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    for_n(fields.len()) { fi =>
+        when(env.jump_val.is_none()) {
+            ct_step(env);
+            let fval = match(&env.cells[cid]) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { CtVal::Unit },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { clone_ct_val(&xs[fi]) } else { CtVal::Unit },
+                _ => CtVal::Unit
+            };
+            let fcid = ct_push_cell(env, fval);
+            let saved_b = env.binds.len();
+            let saved_r = env.rigids.len();
+            when(f_rigid_h != NONE) { Vec::push(&mut env.rigids, (f_rigid_h, fields[fi].1)) };
+            when(cl.pats.len >= 1) { let fnm = clone(&fields[fi].0); ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(fnm), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Ref(fcid), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b);
+            Vec::truncate(&mut env.rigids, saved_r);
+            when(is_mut) {
+                let updated = clone_ct_val(&env.cells[fcid]);
+                let mut root = replace(&mut env.cells[cid], CtVal::Unit);
+                let steps = Vec::from_array([PlaceStep::Field(fi)]);
+                ct_write_steps(&mut root, &steps, 0, updated);
+                env.cells[cid] = root
+            }
+        }
+    };
+    CtVal::Unit
+}
+
+fn ct_eval_builtin_assoc(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, htxt: &str, mtxt: &str, args: &Vec<usize>
+) -> Option<CtVal> / {CtErr} {
+    if(htxt == "String") {
+        if(mtxt == "new" and { args.len() == 0 }) { return(Some(CtVal::Str(String::new())), @ct_eval_builtin_assoc) }
+        else if(mtxt == "from" and { args.len() == 1 }) {
+            let av = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(ct_deref_val(env, &av)) { CtVal::Str(s) => CtVal::Str(clone(s)), _ => ct_fail(String::from("comptime: String::from expects &str")) }), @ct_eval_builtin_assoc)
+        } else if(mtxt == "push_str" and { args.len() == 2 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+            let add = match(ct_deref_val(env, &sv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("comptime: push_str expects &str")) };
+            match(rv) { CtVal::Ref(cid) => match(&mut env.cells[cid]) { CtVal::Str(dst) => dst.push_str(add.as_str()), _ => ct_fail(String::from("comptime: push_str on non-String")) }, _ => ct_fail(String::from("comptime: push_str expects &mut String")) };
+            return(Some(CtVal::Unit), @ct_eval_builtin_assoc)
+        } else if(mtxt == "push" and { args.len() == 2 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+            let ch = match(cv) { CtVal::Char(c) => char(c) else { '?' }, _ => ct_fail(String::from("comptime: String::push expects char")) };
+            match(rv) { CtVal::Ref(cid) => match(&mut env.cells[cid]) { CtVal::Str(dst) => dst.push(ch), _ => ct_fail(String::from("comptime: push on non-String")) }, _ => ct_fail(String::from("comptime: push expects &mut String")) };
+            return(Some(CtVal::Unit), @ct_eval_builtin_assoc)
+        } else if(mtxt == "len" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(ct_deref_val(env, &rv)) { CtVal::Str(s) => CtVal::Int(s.len() as i128, -64i128), _ => ct_fail(String::from("comptime: String::len on non-String")) }), @ct_eval_builtin_assoc)
+        } else when(mtxt == "as_str" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(ct_deref_val(env, &rv)) { CtVal::Str(s) => CtVal::Str(clone(s)), _ => ct_fail(String::from("comptime: String::as_str on non-String")) }), @ct_eval_builtin_assoc)
+        }
+    } else when(htxt == "Vec") {
+        if((mtxt == "new" or { mtxt == "with_capacity" }) and { args.len() <= 1 }) {
+            when(args.len() == 1) { let _ = eval_expr(p, cx, ctors_of, call_targs, env, args[0]); () };
+            return(Some(CtVal::Array(Vec::new())), @ct_eval_builtin_assoc)
+        } else if(mtxt == "from_array" and { args.len() == 1 }) {
+            return(Some(eval_expr(p, cx, ctors_of, call_targs, env, args[0])), @ct_eval_builtin_assoc)
+        } else if(mtxt == "push" and { args.len() == 2 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            let xv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+            match(rv) { CtVal::Ref(cid) => match(&mut env.cells[cid]) { CtVal::Array(dst) => Vec::push(dst, xv), _ => ct_fail(String::from("comptime: Vec::push on non-Vec")) }, _ => ct_fail(String::from("comptime: Vec::push expects &mut Vec")) };
+            return(Some(CtVal::Unit), @ct_eval_builtin_assoc)
+        } else if(mtxt == "pop" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(rv) {
+                CtVal::Ref(cid) => match(&mut env.cells[cid]) {
+                    CtVal::Array(dst) => match(Vec::pop(dst)) { Some(v) => CtVal::Record(env.ok_decl, Vec::from_array([v])), None => CtVal::Record(env.err_decl, Vec::from_array([CtVal::Unit])) },
+                    _ => ct_fail(String::from("comptime: Vec::pop on non-Vec"))
+                },
+                _ => ct_fail(String::from("comptime: Vec::pop expects &mut Vec"))
+            }), @ct_eval_builtin_assoc)
+        } else when(mtxt == "len" and { args.len() == 1 }) {
+            let rv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(Some(match(ct_deref_val(env, &rv)) { CtVal::Array(xs) => CtVal::Int(xs.len() as i128, -64i128), _ => ct_fail(String::from("comptime: Vec::len on non-Vec")) }), @ct_eval_builtin_assoc)
+        }
+    };
+    None
+}
+
+fn ct_eval_call(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, e: usize, callee: usize, args_sp: HSpan
+) -> CtVal / {CtErr} {
+    let t = ftree(p, env.file);
+    let args = map_n(args_sp.len) { i => cx.hir.ids[args_sp.start + i] };
+    let (cname, cdecl) = match(cx.hir.ex[callee]) {
+        HExpr::Decl(d, tk, _) => (if(tk != HNONE) { Tree::token_text(t, tk) } else { p.decls[d].name.as_str() }, d),
+        HExpr::Unresolved(tk, _) => (if(tk != HNONE) { Tree::token_text(t, tk) } else { "" }, HNONE),
+        HExpr::TypePath(_, tk, _, _) => (if(tk != HNONE) { Tree::token_text(t, tk) } else { "" }, HNONE),
+        HExpr::Qualified(_, _, d, _, tk) => (if(tk != HNONE) { Tree::token_text(t, tk) } else { "" }, d),
+        _ => ("", HNONE)
+    };
+    if(cname == "if" and { args.len() == 3 }) {
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        return(match(ct_is_result_ok(env, &cv)) {
+            Some(found) => ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(found)),
+            None => ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[2], None)
+        }, @ct_eval_call)
+    };
+    if(cname == "if" and { args.len() == 2 }) {
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        return(match(ct_is_result_ok(env, &cv)) {
+            Some(found) =>
+                let res = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(found));
+                CtVal::Record(env.ok_decl, Vec::from_array([res])),
+            None => CtVal::Record(env.err_decl, Vec::from_array([CtVal::Unit]))
+        }, @ct_eval_call)
+    };
+    if(cname == "when" and { args.len() == 2 }) {
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        when(ct_is_result_ok(env, &cv)) { found => let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(found)); () };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    if(cname == "not" and { args.len() == 1 }) {
+        let cv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        return(match(cv) {
+            CtVal::Bool(b) => CtVal::Bool(not(b)),
+            CtVal::Record(cd, fs) => CtVal::Record(if(cd == env.ok_decl) { env.err_decl } else { env.ok_decl }, fs),
+            _ => ct_fail(String::from("comptime: `not` expects Bool or Result"))
+        }, @ct_eval_call)
+    };
+    if(cname == "while" and { args.len() == 2 }) {
+        let mut going = true;
+        while({ going and { env.jump_val.is_none() } }) {
+            ct_step(env);
+            let cv = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[0], None);
+            if(env.jump_val.is_some() or { not(ct_as_bool(&cv)) }) { going = false }
+            else { let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], None); () }
+        };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    if((cname == "for_n" or { cname == "unroll" }) and { args.len() == 2 }) {
+        let n = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+        let mut i = 0usize;
+        while({ i < n and { env.jump_val.is_none() } }) {
+            ct_step(env);
+            let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(CtVal::Int(i as i128, -64i128))); ();
+            i = i + 1
+        };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    if(cname == "for_n_rev" and { args.len() == 2 }) {
+        let mut i = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+        while({ i > 0 and { env.jump_val.is_none() } }) {
+            ct_step(env);
+            i = i - 1;
+            let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(CtVal::Int(i as i128, -64i128))); ()
+        };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    if(cname == "for_range" and { args.len() == 3 }) {
+        let mut i = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
+        let hi = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[1]));
+        while({ i < hi and { env.jump_val.is_none() } }) {
+            ct_step(env);
+            let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[2], Some(CtVal::Int(i as i128, -64i128)));
+            i = i + 1
+        };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    if((cname == "for_fields" or { cname == "for_fields_mut" }) and { args.len() == 2 }) {
+        return(ct_eval_for_fields(p, cx, ctors_of, call_targs, env, args[0], args[1], cname == "for_fields_mut"), @ct_eval_call)
+    };
+    if(cname == "match" and { args.len() == 2 }) {
+        let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_call) };
+        let clauses = match(cx.hir.ex[args[1]]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime: match expects arm block")) };
+        for_n(clauses.len) { i =>
+            let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
+            let mut mbinds = Vec::new();
+            let ok = if(cl.pats.len == 0) { true } else { ct_match_pat(p, cx, env, cx.hir.ids[cl.pats.start], &sv, &mut mbinds) };
+            when(ok) {
+                let saved = env.binds.len();
+                for_n(mbinds.len()) { k => let mb = &mbinds[k]; ct_bind_val(env, mb.0, clone_ct_val(&mb.1), mb.2) };
+                let out = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+                Vec::truncate(&mut env.binds, saved);
+                return(out, @ct_eval_call)
+            }
+        };
+        ct_fail(String::from("comptime: non-exhaustive match"))
+    };
+    if((cname == "return" or { cname == "break_at" }) and { args.len() == 2 }) {
+        let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let lv = eval_expr(p, cx, ctors_of, call_targs, env, args[1]);
+        match(lv) { CtVal::Label(lid) => env.jump_lid = lid; env.jump_val = Some(v), _ => ct_fail(String::from("comptime: return target is not a label")) };
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    when(match(cx.hir.ex[callee]) { HExpr::Label(lid, _) => args.len() == 1 and { lid != HNONE }, _ => false }) {
+        let lid = match(cx.hir.ex[callee]) { HExpr::Label(l, _) => l, _ => HNONE };
+        let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        env.jump_lid = lid; env.jump_val = Some(v);
+        return(CtVal::Unit, @ct_eval_call)
+    };
+    when(ct_eval_intrinsic(p, cx, ctors_of, call_targs, env, cname, callee, &args, e)) { v => return(v, @ct_eval_call) };
+    when(match(cx.hir.ex[callee]) { HExpr::TypePath(_, _, _, _) => true, _ => false }) {
+        let (head, mtok) = match(cx.hir.ex[callee]) { HExpr::TypePath(h, m, _, _) => (h, m), _ => (HNONE, HNONE) };
+        let mtxt = if(mtok != HNONE) { Tree::token_text(t, mtok) } else { "" };
+        let htxt = if(head != HNONE) { let ht = last_name_token(t, head); if(ht != NONE) { Tree::token_text(t, ht) } else { "" } } else { "" };
+        when(ct_eval_builtin_assoc(p, cx, ctors_of, call_targs, env, htxt, mtxt, &args)) { v => return(v, @ct_eval_call) };
+        let mut td = NONE;
+        when(head != HNONE) {
+            let htok = last_name_token(t, head);
+            when(htok != NONE) {
+                when(refers_at(p, env.file, t.tokens[htok].start)) { tgt => match(tgt) {
+                    Target::Declared(d) => let dk = p.decls[d].kind; if(dk == K_CTOR) { td = p.decls[d].owner } else when(dk == K_TYPE) { td = d },
+                    _ => ()
+                } }
+            }
+        };
+        when(td != NONE) {
+            let inh_d = HashMap::get_or(&cx.inherent, &str_cat((td, "#", mtxt)), NONE);
+            when(inh_d != NONE) {
+                let arg_vs = map_n(args.len()) { i => eval_expr(p, cx, ctors_of, call_targs, env, args[i]) };
+                when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_call) };
+                return(ct_eval_fn_call(p, cx, ctors_of, call_targs, env, p.decls[inh_d].file, p.decls[inh_d].home, inh_d, p.decls[inh_d].node, arg_vs, Vec::new(), Vec::new(), NONE), @ct_eval_call)
+            }
+        };
+        ct_fail(str_cat(("comptime: unsupported associated function `", htxt, "::", mtxt, "`")))
+    };
+    when(cdecl != HNONE) {
+        let dk = p.decls[cdecl].kind;
+        when(p.decls[cdecl].own_type.len() > 0) {
+            when(ct_eval_builtin_assoc(p, cx, ctors_of, call_targs, env, p.decls[cdecl].own_type.as_str(), p.decls[cdecl].own_name.as_str(), &args)) { v => return(v, @ct_eval_call) }
+        };
+        if(dk == K_CTOR) {
+            let arg_vs = map_n(args.len()) { i => eval_expr(p, cx, ctors_of, call_targs, env, args[i]) };
+            return(CtVal::Record(cdecl, arg_vs), @ct_eval_call)
+        } else if(p.decls[cdecl].name.as_str() == "Some" and { args.len() == 1 }) {
+            let av = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+            return(CtVal::Record(env.ok_decl, Vec::from_array([av])), @ct_eval_call)
+        } else if(dk == K_OP) {
+            ct_fail(str_cat(("comptime: cannot perform effect operation `", p.decls[cdecl].name.as_str(), "` inside pure `comptime`")))
+        } else when(dk == K_FN or { dk == K_BLOCK_FN }) {
+            let arg_vs = map_n(args.len()) { i => eval_expr(p, cx, ctors_of, call_targs, env, args[i]) };
+            when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_call) };
+            let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+            let raw_targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+            let res_targs = map_n(raw_targs.len()) { i => ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, raw_targs[i], 0) };
+            let sig = fn_sig(p, cx, cdecl);
+            let mut sub_rigids = Vec::new();
+            for_n(sig.glen) { gi => when(gi < res_targs.len() and { res_targs[gi] != NONE }) { Vec::push(&mut sub_rigids, (cx.gparams[sig.gstart + gi].name, res_targs[gi])) } };
+            return(ct_eval_fn_call(p, cx, ctors_of, call_targs, env, p.decls[cdecl].file, p.decls[cdecl].home, cdecl, p.decls[cdecl].node, arg_vs, sub_rigids, res_targs, NONE), @ct_eval_call)
+        }
+    };
+    let fv = eval_expr(p, cx, ctors_of, call_targs, env, callee);
+    let arg_vs = map_n(args.len()) { i => eval_expr(p, cx, ctors_of, call_targs, env, args[i]) };
+    when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_call) };
+    match(fv) {
+        CtVal::Closure(cid) => ct_call_closure(p, cx, ctors_of, call_targs, env, cid, arg_vs),
+        _ => ct_fail(str_cat(("comptime: cannot call `", cname, "`")))
+    }
+}
+
+fn ct_eval_dot_call(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, recv_e: usize, mtok: usize, args_sp: HSpan
+) -> CtVal / {CtErr} {
+    let t = ftree(p, env.file);
+    let mname = if(mtok != HNONE) { Tree::token_text(t, mtok) } else { "" };
+    let args = map_n(args_sp.len) { i => cx.hir.ids[args_sp.start + i] };
+    if(mname == "len" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(match(ct_deref_val(env, &rv)) {
+            CtVal::Str(s) => CtVal::Int(s.len() as i128, -64i128),
+            CtVal::Array(xs) => CtVal::Int(xs.len() as i128, -64i128),
+            _ => ct_fail(String::from("comptime: `.len()` unsupported on this value"))
+        }, @ct_eval_dot_call)
+    };
+    if(mname == "is_empty" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(match(ct_deref_val(env, &rv)) {
+            CtVal::Str(s) => CtVal::Bool(s.len() == 0),
+            CtVal::Array(xs) => CtVal::Bool(xs.len() == 0),
+            _ => ct_fail(String::from("comptime: `.is_empty()` unsupported on this value"))
+        }, @ct_eval_dot_call)
+    };
+    if(mname == "as_str" and { args.len() == 0 }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        return(match(ct_deref_val(env, &rv)) { CtVal::Str(s) => CtVal::Str(clone(s)), _ => ct_fail(String::from("comptime: `.as_str()` on non-String")) }, @ct_eval_dot_call)
+    };
+    if(mname == "is_some" or { mname == "is_ok" } or { mname == "is_none" } or { mname == "is_err" }) {
+        let rv = eval_expr(p, cx, ctors_of, call_targs, env, recv_e);
+        let is_ok = ct_is_result_ok(env, ct_deref_val(env, &rv)).is_some();
+        return(CtVal::Bool(if(mname == "is_some" or { mname == "is_ok" }) { is_ok } else { not(is_ok) }), @ct_eval_dot_call)
+    };
+    if(mname == "push_str" and { args.len() == 1 }) {
+        let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let add = match(ct_deref_val(env, &sv)) { CtVal::Str(s) => clone(s), _ => ct_fail(String::from("comptime: push_str expects &str")) };
+        let mut steps = Vec::new();
+        let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, recv_e, &mut steps);
+        when(steps.len() == 0) {
+            match(&mut env.cells[cid]) { CtVal::Str(dst) => dst.push_str(add.as_str()), _ => ct_fail(String::from("comptime: push_str on non-String")) };
+            return(CtVal::Unit, @ct_eval_dot_call)
+        }
+    };
+    if(mname == "push" and { args.len() == 1 }) {
+        let xv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let mut steps = Vec::new();
+        let cid = ct_resolve_place(p, cx, ctors_of, call_targs, env, recv_e, &mut steps);
+        when(steps.len() == 0) {
+            match(&mut env.cells[cid]) {
+                CtVal::Array(dst) => Vec::push(dst, xv),
+                CtVal::Str(dst) => match(xv) { CtVal::Char(c) => dst.push(char(c) else { '?' }), _ => ct_fail(String::from("comptime: String::push expects char")) },
+                _ => ct_fail(String::from("comptime: `.push()` on unsupported type"))
+            };
+            return(CtVal::Unit, @ct_eval_dot_call)
+        }
+    };
+    let rst = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, recv_e), 0);
+    let mut base = rst;
+    while({ base != NONE and { cx.s.nodes[base].k == T_REF } }) { base = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, base, 0), 0) };
+    when(base != NONE and { cx.s.nodes[base].k == T_CON }) {
+        let inh = inherent_lookup(cx, cx.s.nodes[base].h, mname);
+        when(inh != NONE) {
+            let sig = fn_sig(p, cx, inh);
+            let ps0 = fn_params(&cx.s, find(&cx.s, sig.ty));
+            let wants_ref = ps0.len() > 0 and { cx.s.nodes[find(&cx.s, ps0[0])].k == T_REF };
+            let rval = if(wants_ref and { cx.s.nodes[rst].k != T_REF }) {
+                match(cx.hir.ex[recv_e]) {
+                    HExpr::Local(lid) => match(ct_lookup_idx(&env.binds, lid)) {
+                        Some(idx) => match(env.binds[idx].cell) { Some(cid) => CtVal::Ref(cid), None => let cv = clone_ct_val(&env.binds[idx].val); CtVal::Ref(ct_push_cell(env, cv)) },
+                        None => CtVal::Ref(ct_push_cell(env, eval_expr(p, cx, ctors_of, call_targs, env, recv_e)))
+                    },
+                    _ => CtVal::Ref(ct_push_cell(env, eval_expr(p, cx, ctors_of, call_targs, env, recv_e)))
+                }
+            } else { eval_expr(p, cx, ctors_of, call_targs, env, recv_e) };
+            let mut full = Vec::from_array([rval]);
+            for_n(args.len()) { i => Vec::push(&mut full, eval_expr(p, cx, ctors_of, call_targs, env, args[i])) };
+            when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_dot_call) };
+            return(ct_eval_fn_call(p, cx, ctors_of, call_targs, env, p.decls[inh].file, p.decls[inh].home, inh, p.decls[inh].node, full, Vec::new(), Vec::new(), base), @ct_eval_dot_call)
+        }
+    };
+    ct_fail(str_cat(("comptime: unsupported method call `.", mname, "()`")))
+}
+
+fn ct_eval_binary(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, op_tok: usize, lhs: usize, rhs: usize
+) -> CtVal / {CtErr} {
+    let op = Tree::token_text(ftree(p, env.file), op_tok);
+    if(op == "else") {
+        let lv = eval_expr(p, cx, ctors_of, call_targs, env, lhs);
+        return(match(ct_is_result_ok(env, &lv)) {
+            Some(v) => v,
+            None => ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, rhs, ct_is_result_err(env, &lv))
+        }, @ct_eval_binary)
+    };
+    if(op == "and") {
+        let lv = eval_expr(p, cx, ctors_of, call_targs, env, lhs);
+        return(match(ct_is_result_ok(env, &lv)) {
+            Some(found) => ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, rhs, Some(found)),
+            None => lv
+        }, @ct_eval_binary)
+    };
+    if(op == "or") {
+        let lv = eval_expr(p, cx, ctors_of, call_targs, env, lhs);
+        return(match(ct_is_result_ok(env, &lv)) {
+            Some(_) => lv,
+            None => ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, rhs, ct_is_result_err(env, &lv))
+        }, @ct_eval_binary)
+    };
+    let lv = eval_expr(p, cx, ctors_of, call_targs, env, lhs);
+    when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_binary) };
+    let rv = eval_expr(p, cx, ctors_of, call_targs, env, rhs);
+    when(env.jump_val.is_some()) { return(CtVal::Unit, @ct_eval_binary) };
+    let ldv = clone_ct_val(ct_deref_val(env, &lv));
+    let rdv = clone_ct_val(ct_deref_val(env, &rv));
+    let eq_fb = fn(op: &str, l: &CtVal, r: &CtVal) -> CtVal / {CtErr} {
+        if(op == "==") { CtVal::Bool(ct_val_eq(l, r)) }
+        else if(op == "!=") { CtVal::Bool(not(ct_val_eq(l, r))) }
+        else { ct_fail(str_cat(("comptime: unsupported binary operator `", op, "`"))) }
+    };
+    match(&ldv) {
+        CtVal::Int(a, ab) => match(&rdv) { CtVal::Int(b, _) => ct_eval_int_bin(op, *a, *b, *ab), _ => eq_fb(op, &ldv, &rdv) },
+        CtVal::Char(a) => match(&rdv) { CtVal::Char(b) => ct_eval_int_bin(op, *a as i128, *b as i128, -32i128), _ => eq_fb(op, &ldv, &rdv) },
+        CtVal::Float(a, f1) => match(&rdv) { CtVal::Float(b, _) => ct_eval_float_bin(op, *a, *b, *f1), _ => eq_fb(op, &ldv, &rdv) },
+        CtVal::Str(a) => match(&rdv) {
+            CtVal::Str(b) =>
+                if(op == "+") { CtVal::Str(str_cat((a.as_str(), b.as_str()))) }
+                else if(op == "==") { CtVal::Bool(a.as_str() == b.as_str()) }
+                else if(op == "!=") { CtVal::Bool(a.as_str() != b.as_str()) }
+                else { ct_fail(str_cat(("comptime: unsupported string operator `", op, "`"))) },
+            _ => eq_fb(op, &ldv, &rdv)
+        },
+        CtVal::Bool(a) => match(&rdv) {
+            CtVal::Bool(b) =>
+                if(op == "==") { CtVal::Bool(*a == *b) } else if(op == "!=") { CtVal::Bool(*a != *b) }
+                else { ct_fail(str_cat(("comptime: unsupported Bool operator `", op, "`"))) },
+            _ => eq_fb(op, &ldv, &rdv)
+        },
+        _ => eq_fb(op, &ldv, &rdv)
+    }
+}
+
+fn eval_expr(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, e: usize
+) -> CtVal / {CtErr} {
+    ct_step(env);
+    let t = ftree(p, env.file);
+    match(cx.hir.ex[e]) {
+        HExpr::Move(inner) => eval_expr(p, cx, ctors_of, call_targs, env, inner),
+        HExpr::Tail(inner) => eval_expr(p, cx, ctors_of, call_targs, env, inner),
+        HExpr::Spread(inner) => eval_expr(p, cx, ctors_of, call_targs, env, inner),
+        HExpr::Lit(tok, neg) =>
+            when(tok == HNONE) { return(CtVal::Unit, @eval_expr) };
+            let (txt, tk) = (Tree::token_text(t, tok), t.tokens[tok].kind);
+            if(tk == TokenKind::Int) {
+                let v0 = ct_parse_int(txt);
+                let v = if(neg) { 0i128 - v0 } else { v0 };
+                let bits = match(ct_store_scalar(cx, env, ct_expr_st(cx, e))) { Some((b, false)) => b, _ => 64i128 };
+                CtVal::Int(ct_mask_int(v, bits), bits)
+            } else if(tk == TokenKind::Float) {
+                let is_f32 = match(ct_store_scalar(cx, env, ct_expr_st(cx, e))) { Some((b, true)) => b == -32i128, _ => txt.ends_with("f32") };
+                CtVal::Float(ct_parse_float(txt, neg, is_f32), is_f32)
+            } else if(tk == TokenKind::Text) { CtVal::Str(ct_unescape_str(txt)) }
+            else if(tk == TokenKind::Char) { CtVal::Char(ct_parse_char(txt)) }
+            else if(tk == TokenKind::Byte) { CtVal::Int(ct_parse_char(txt) as i128, -8i128) }
+            else { ct_fail(str_cat(("comptime: unsupported literal `", txt, "`"))) },
+        HExpr::Local(lid) =>
+            match(ct_read_local(env, lid)) {
+                Some(v) => v,
+                None =>
+                    let nm = if(lid < p.locals.len()) { p.locals[lid].name.as_str() } else { "?" };
+                    ct_fail(str_cat(("comptime: runtime variable `", nm, "` is not known at compile time")))
+            },
+        HExpr::Decl(d, _, _) =>
+            let (dk, dnm) = (p.decls[d].kind, p.decls[d].name.as_str());
+            if(dnm == "true") { CtVal::Bool(true) }
+            else if(dnm == "false") { CtVal::Bool(false) }
+            else if(dnm == "None") { CtVal::Record(env.err_decl, Vec::from_array([CtVal::Unit])) }
+            else if(dk == K_CTOR) { CtVal::Record(d, Vec::new()) }
+            else if(dk == K_CONST) { ct_eval_const(p, cx, ctors_of, call_targs, env, d) }
+            else { ct_fail(str_cat(("comptime: unsupported declaration reference `", dnm, "`"))) },
+        HExpr::Unresolved(tok, _) =>
+            let txt = if(tok != HNONE) { Tree::token_text(t, tok) } else { "" };
+            if(txt == "true") { CtVal::Bool(true) }
+            else if(txt == "false") { CtVal::Bool(false) }
+            else if(txt == "None") { CtVal::Record(env.err_decl, Vec::from_array([CtVal::Unit])) }
+            else { ct_fail(str_cat(("comptime: unresolved name `", txt, "`"))) },
+        HExpr::Tuple(sp) =>
+            CtVal::Tuple(map_n(sp.len) { i => eval_expr(p, cx, ctors_of, call_targs, env, cx.hir.ids[sp.start + i]) }),
+        HExpr::Array(sp) =>
+            CtVal::Array(map_n(sp.len) { i => eval_expr(p, cx, ctors_of, call_targs, env, cx.hir.ids[sp.start + i]) }),
+        HExpr::Repeat(val_e, cnt_e) =>
+            let v = eval_expr(p, cx, ctors_of, call_targs, env, val_e);
+            let n = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, cnt_e));
+            when(n > 65536) { ct_fail(str_cat(("comptime: array repeat length ", n, " exceeds limit"))) };
+            CtVal::Array(map_n(n) { _ => clone_ct_val(&v) }),
+        HExpr::Record(head_decl, _, fsp, spread) =>
+            let mut cd = NONE;
+            when(head_decl != HNONE) {
+                if(p.decls[head_decl].kind == K_CTOR) { cd = head_decl }
+                else when(p.decls[head_decl].kind == K_TYPE) { when(HashMap::get(ctors_of, &head_decl)) { cs => when(cs.len() > 0) { cd = cs[0] } } }
+            };
+            when(cd == NONE) {
+                let rst = ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, e));
+                when(rst != NONE and { cx.s.nodes[rst].k == T_CON }) { let hdecl = cx.s.heads[cx.s.nodes[rst].h].decl; when(HashMap::get(ctors_of, &hdecl)) { cs => when(cs.len() > 0) { cd = cs[0] } } }
+            };
+            when(cd == NONE) { ct_fail(String::from("comptime: unresolved struct constructor")) };
+            let fnames = &p.decls[cd].fields;
+            let mut vals = if(spread != HNONE) {
+                match(eval_expr(p, cx, ctors_of, call_targs, env, spread)) { CtVal::Record(_, sfs) => sfs, _ => map_n(fnames.len()) { _ => CtVal::Unit } }
+            } else { map_n(fnames.len()) { _ => CtVal::Unit } };
+            for_n(fsp.len) { k =>
+                let rf = cx.hir.rf[fsp.start + k];
+                when(rf.name_tok != HNONE) {
+                    let fnm = Tree::token_text(t, rf.name_tok);
+                    let fv = eval_expr(p, cx, ctors_of, call_targs, env, rf.val);
+                    when(find_idx(fnames.len()) { fi => fnames[fi].as_str() == fnm }) { fi => vals[fi] = fv }
+                }
+            };
+            CtVal::Record(cd, vals),
+        HExpr::Field(base_e, ntok, tidx) =>
+            let bv = eval_expr(p, cx, ctors_of, call_targs, env, base_e);
+            let fi = ct_field_idx_for_expr(p, cx, ctors_of, env, base_e, t, ntok, tidx);
+            match(ct_deref_val(env, &bv)) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { ct_fail(String::from("comptime: field index out of bounds")) },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { clone_ct_val(&xs[fi]) } else { ct_fail(String::from("comptime: tuple index out of bounds")) },
+                _ => ct_fail(String::from("comptime: field access on non-struct"))
+            },
+        HExpr::Index(base_e, idx_e) =>
+            let bv = eval_expr(p, cx, ctors_of, call_targs, env, base_e);
+            let idx = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, idx_e));
+            match(ct_deref_val(env, &bv)) {
+                CtVal::Array(xs) =>
+                    if(idx < xs.len()) { clone_ct_val(&xs[idx]) }
+                    else { ct_fail(str_cat(("comptime: array index ", idx, " out of bounds (len ", xs.len(), ")"))) },
+                _ => ct_fail(String::from("comptime: indexing non-array"))
+            },
+        HExpr::Borrow(inner, flags) =>
+            let stars = borrow_stars(flags);
+            if(stars > 0) {
+                let mut v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
+                for_n(stars - 1) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
+                v
+            } else {
+                match(cx.hir.ex[inner]) {
+                    HExpr::Local(lid) =>
+                        match(ct_lookup_idx(&env.binds, lid)) {
+                            Some(idx) => match(env.binds[idx].cell) {
+                                Some(cid) => CtVal::Ref(cid),
+                                None => let cv = clone_ct_val(&env.binds[idx].val); CtVal::Ref(ct_push_cell(env, cv))
+                            },
+                            None => ct_fail(String::from("comptime: cannot borrow runtime local"))
+                        },
+                    _ => let v = eval_expr(p, cx, ctors_of, call_targs, env, inner); CtVal::Ref(ct_push_cell(env, v))
+                }
+            },
+        HExpr::Deref(inner, stars) =>
+            let mut v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
+            for_n(stars) { _ => v = clone_ct_val(ct_deref_val(env, &v)) };
+            v,
+        HExpr::Unary(op_tok, _, inner) =>
+            let op = if(op_tok != HNONE) { Tree::token_text(t, op_tok) } else { "" };
+            let v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
+            if(op == "-") {
+                match(ct_deref_val(env, &v)) {
+                    CtVal::Int(n, b) => CtVal::Int(ct_mask_int(0i128 - *n, *b), *b),
+                    CtVal::Float(bits, is32) => CtVal::Float(int_xor(*bits, if(*is32) { 2147483648 } else { -9223372036854775808 }), *is32),
+                    _ => ct_fail(String::from("comptime: unary `-` on non-number"))
+                }
+            } else if(op == "not") {
+                match(ct_deref_val(env, &v)) {
+                    CtVal::Bool(b) => CtVal::Bool(not(*b)),
+                    CtVal::Record(cd, fs) => CtVal::Record(if(*cd == env.ok_decl) { env.err_decl } else { env.ok_decl }, map_n(fs.len()) { i => clone_ct_val(&fs[i]) }),
+                    _ => ct_fail(String::from("comptime: unary `not` on non-Bool"))
+                }
+            } else { ct_fail(str_cat(("comptime: unsupported unary operator `", op, "`"))) },
+        HExpr::Binary(op_tok, _, lhs, rhs) => ct_eval_binary(p, cx, ctors_of, call_targs, env, op_tok, lhs, rhs),
+        HExpr::As(inner, _) =>
+            let v = eval_expr(p, cx, ctors_of, call_targs, env, inner);
+            let dst_st = ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, e));
+            let is_char = dst_st != NONE and { cx.s.nodes[dst_st].k == T_CON } and { cx.s.heads[cx.s.nodes[dst_st].h].name.as_str() == "char" };
+            let (bits, is_fl) = ct_store_scalar(cx, env, dst_st) else { (64i128, false) };
+            ct_cast(v, bits, is_fl, is_char),
+        HExpr::Call(callee, args_sp, _) => ct_eval_call(p, cx, ctors_of, call_targs, env, e, callee, args_sp),
+        HExpr::DotCall(recv, mtok, _, args_sp, _) => ct_eval_dot_call(p, cx, ctors_of, call_targs, env, recv, mtok, args_sp),
+        HExpr::Block(stmts, lbl, bk) =>
+            if(bk == BLK_LABEL) {
+                let saved = env.binds.len();
+                when(lbl != HNONE) { ct_bind_val(env, lbl, CtVal::Label(lbl), false) };
+                let mut out = ct_eval_stmts(p, cx, ctors_of, call_targs, env, stmts);
+                when(env.jump_val.is_some() and { env.jump_lid == lbl }) {
+                    out = replace(&mut env.jump_val, None) else { CtVal::Unit };
+                    env.jump_lid = HNONE
+                };
+                Vec::truncate(&mut env.binds, saved);
+                out
+            } else {
+                let bsty = if(bk == BLK_PLAIN or { bk == BLK_MOVE }) { ct_resolve_ty(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, e)) } else { NONE };
+                if(bsty != NONE and { cx.s.nodes[bsty].k == T_FN }) {
+                    let cid = env.closures.len();
+                    Vec::push(&mut env.closures, CtClosure { file: env.file, clauses: HSpan { start: 0, len: 0 }, is_block: true, block_stmts: stmts, binds: ct_clone_binds(&env.binds), rigids: clone(&env.rigids), params: clone(&env.params), self_ty: env.self_ty });
+                    CtVal::Closure(cid)
+                } else { ct_eval_stmts(p, cx, ctors_of, call_targs, env, stmts) }
+            },
+        HExpr::Closure(clauses, _, _) =>
+            let cid = env.closures.len();
+            Vec::push(&mut env.closures, CtClosure { file: env.file, clauses: clauses, is_block: false, block_stmts: HSpan { start: 0, len: 0 }, binds: ct_clone_binds(&env.binds), rigids: clone(&env.rigids), params: clone(&env.params), self_ty: env.self_ty });
+            CtVal::Closure(cid),
+        HExpr::Is(scrut, pat) =>
+            let sv = eval_expr(p, cx, ctors_of, call_targs, env, scrut);
+            let mut mbinds = Vec::new();
+            let ok = ct_match_pat(p, cx, env, pat, &sv, &mut mbinds);
+            if(ok) {
+                if(mbinds.len() == 0) { CtVal::Bool(true) }
+                else if(mbinds.len() == 1) { let mv0 = clone_ct_val(&mbinds[0].1); CtVal::Record(env.ok_decl, Vec::from_array([mv0])) }
+                else { CtVal::Record(env.ok_decl, Vec::from_array([CtVal::Tuple(map_n(mbinds.len()) { i => clone_ct_val(&mbinds[i].1) })])) }
+            } else { CtVal::Record(env.err_decl, Vec::from_array([CtVal::Unit])) },
+        HExpr::Label(lid, _) => CtVal::Label(lid),
+        HExpr::Handle(_, _) => ct_fail(String::from("comptime: `handle` expressions are not supported in `comptime` blocks")),
+        HExpr::TypePath(_, _, _, _) => ct_fail(String::from("comptime: unsupported bare type path expression")),
+        HExpr::Qualified(_, _, _, _, _) => ct_fail(String::from("comptime: unsupported qualified expression"))
+    }
+}
+
+// ---------------------------------------------------------------- public entrypoints
+
+fn make_ct_env(
+    p: &Source, ctors_of: &HashMap<usize, Vec<usize>>, file: usize,
+    rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize, ct_binds: &Vec<(usize, CtVal)>
+) -> CtEnv {
+    let (mut ok_d, mut err_d) = (NONE, NONE);
+    for_n(p.decls.len()) { d =>
+        when(p.decls[d].kind == K_TYPE and { p.decls[d].name.as_str() == "Result" }) {
+            when(HashMap::get(ctors_of, &d)) { cs =>
+                for_n(cs.len()) { i =>
+                    let nm = p.decls[cs[i]].name.as_str();
+                    if(nm == "Ok") { ok_d = cs[i] } else when(nm == "Err") { err_d = cs[i] }
+                }
+            }
+        }
+    };
+    let mut binds = Vec::with_capacity(ct_binds.len());
+    for_n(ct_binds.len()) { i => let cb = &ct_binds[i]; Vec::push(&mut binds, CtBind { lid: cb.0, val: clone_ct_val(&cb.1), cell: None }) };
+    CtEnv {
+        file: file, binds: binds, cells: Vec::new(), closures: Vec::new(),
+        rigids: rigids, params: params, self_ty: self_ty, steps: 0, depth: 0,
+        jump_lid: HNONE, jump_val: None, const_cache: HashMap::new(),
+        ok_decl: ok_d, err_decl: err_d
+    }
+}
+
+pub fn eval_comptime_stmts(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    file: usize, stmts: HSpan,
+    rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize, ct_binds: &Vec<(usize, CtVal)>
+) -> CtVal / {CtErr} {
+    let mut env = make_ct_env(p, ctors_of, file, rigids, params, self_ty, ct_binds);
+    ct_eval_stmts(p, cx, ctors_of, call_targs, &mut env, stmts)
+}
+
+pub fn eval_comptime_expr(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    file: usize, expr: usize,
+    rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize, ct_binds: &Vec<(usize, CtVal)>
+) -> CtVal / {CtErr} {
+    let mut env = make_ct_env(p, ctors_of, file, rigids, params, self_ty, ct_binds);
+    eval_expr(p, cx, ctors_of, call_targs, &mut env, expr)
+}
+
+pub fn try_eval_ct_bool(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    file: usize, expr: usize,
+    rigids: Vec<(usize, usize)>, params: Vec<usize>, self_ty: usize, ct_binds: &Vec<(usize, CtVal)>
+) -> Option<Bool> {
+    let mut res: Option<Bool> = None;
+    handle {
+        let v = eval_comptime_expr(p, cx, ctors_of, call_targs, file, expr, rigids, params, self_ty, ct_binds);
+        match(v) {
+            CtVal::Bool(b) => res = Some(b),
+            _ => ()
+        }
+    } {
+        CtErr::ct_fail(_) => ()
+    };
+    res
+}
