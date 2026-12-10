@@ -101,7 +101,7 @@ body.examples-body {
   border-left-color: var(--accent);
 }
 
-/* Main Scrollable Content Area (Centered max-width 1040px) */
+/* Main Scrollable Content Area (Fluid for 16:9 & ultrawide monitors) */
 .gallery-main {
   flex: 1;
   min-width: 0;
@@ -109,9 +109,9 @@ body.examples-body {
 }
 
 .stage-inner {
-  max-width: 1040px;
+  max-width: 1520px;
   margin: 0 auto;
-  padding: 28px 32px 64px;
+  padding: 24px clamp(18px, 3vw, 40px) 64px;
 }
 
 .stage-header {

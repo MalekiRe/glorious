@@ -59,7 +59,7 @@
 
   /* Layout */
   --nav-h: 56px;
-  --max-w: 1120px;
+  --max-w: 1520px;
   --radius-sm: 4px;
   --radius-md: 6px;
 }
@@ -518,9 +518,20 @@ code, pre, kbd, samp {
 }
 
 .micro-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+@media (min-width: 2050px) {
+  .micro-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1020px) {
+  .micro-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .micro-card {
@@ -573,34 +584,24 @@ code, pre, kbd, samp {
 }
 
 .micro-card-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
-}
-
-@media (max-width: 880px) {
-  .micro-card-body {
-    grid-template-columns: 1fr;
-  }
+  display: flex;
+  flex-direction: column;
 }
 
 .micro-editor-pane {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border-subtle);
+  order: 2;
   background: var(--bg-code);
   min-width: 0;
-}
-@media (max-width: 880px) {
-  .micro-editor-pane {
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-  }
 }
 
 .micro-output-pane {
   display: flex;
   flex-direction: column;
+  order: 1;
   background: var(--bg-output);
+  border-bottom: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
