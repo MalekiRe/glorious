@@ -176,6 +176,7 @@ jobs:
           bash tests/ci/test-libs-core.sh
           bash tests/ci/test-libs-net-db.sh
           bash tests/ci/test-fuzz-smoke.sh
+          bash tests/release/test-release.sh
       - name: WebAssembly, Browser, & Cross-Compilation suites (wasm, browser, cross, win-cross)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
@@ -317,15 +318,12 @@ jobs:
             sh tests/release/notes.sh "$TAG" > notes.md || printf 'Glorious %s\n' "$VERSION" > notes.md
             gh release create "$TAG" dist/* --title "Glorious $VERSION" --notes-file notes.md --verify-tag $PRE
           else
-            NOTES="Rolling nightly prebuilt Glorious toolchains for Linux x86-64 and Windows x86-64 (commit \`${GITHUB_SHA::8}\`).
-
-Install with one command:
-- Linux / macOS: \`curl -sSf https://malekire.github.io/glorious/install.sh | sh\`
-- Windows (PowerShell): \`irm https://malekire.github.io/glorious/install.ps1 | iex\`"
+            SHORT_SHA="${GITHUB_SHA::8}"
+            printf 'Rolling nightly prebuilt Glorious toolchains for Linux x86-64 and Windows x86-64 (commit `%s`).\n\nInstall with one command:\n- Linux / macOS: `curl -sSf https://malekire.github.io/glorious/install.sh | sh`\n- Windows (PowerShell): `irm https://malekire.github.io/glorious/install.ps1 | iex`\n' "$SHORT_SHA" > nightly-notes.md
             if gh release view nightly >/dev/null 2>&1; then
               gh release upload nightly dist/* --clobber
-              gh release edit nightly --title "Glorious Nightly (${GITHUB_SHA::8})" --notes "$NOTES" --target "$GITHUB_SHA"
+              gh release edit nightly --title "Glorious Nightly ($SHORT_SHA)" --notes-file nightly-notes.md --target "$GITHUB_SHA"
             else
-              gh release create nightly dist/* --prerelease --title "Glorious Nightly (${GITHUB_SHA::8})" --notes "$NOTES" --target "$GITHUB_SHA"
+              gh release create nightly dist/* --prerelease --title "Glorious Nightly ($SHORT_SHA)" --notes-file nightly-notes.md --target "$GITHUB_SHA"
             fi
           fi
