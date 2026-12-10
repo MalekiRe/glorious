@@ -337,6 +337,222 @@ has "manifest: a program named as the package" "$err" "two programs are named \`
 printf '[package]\nname = "wrong"\nversion = "1.0.0"\n[dependencies]\nmissing = { path = "../missing" }\n' >"$work/wrong/Glorious.toml"
 gb "$work/wrong" build
 has "manifest: a path with nothing there" "$err" "\`wrong\` needs \`missing\` from ../missing, where there is no Glorious.toml"
+printf '[package]\nname = "wrong"\nversion = "1.0.0"\n[build]\nsm = "sm_999"\n' >"$work/wrong/Glorious.toml"
+gb "$work/wrong" check
+same "manifest: invalid GPU sm rejected" 1 "$rc"
+has "manifest: invalid GPU sm message" "$err" "unsupported GPU architecture \`sm_999\`"
+
+# ---- UX polish: --version, --help, typo suggestions, missing flag path ----
+gb "$A" --version
+same "ux: --version exit" 0 "$rc"
+has "ux: --version text" "$out" "glorious-build 0.2.0"
+gb "$A" build --help
+same "ux: subcommand --help" 0 "$rc"
+has "ux: subcommand --help usage" "$err" "usage: glorious-build"
+gb "$A" biuld
+same "ux: typo exit" 1 "$rc"
+has "ux: typo suggestion" "$err" "did you mean \`build\`?"
+gb "$A" build --manifest-path
+same "ux: missing --manifest-path arg after command" 1 "$rc"
+has "ux: missing --manifest-path message" "$err" "--manifest-path needs a path"
+
+# ---- incremental check caching ----
+IC="$work/inc_check"
+cp -r "$here/alone" "$IC"
+gb "$IC" check
+same "check cache: first check" 0 "$rc"
+has "check cache: first compiles" "$err" "Checking alone v0.1.0"
+gb "$IC" check
+same "check cache: second check" 0 "$rc"
+has "check cache: second is fresh" "$err" "Fresh alone v0.1.0"
+lacks "check cache: second skips compiling" "$err" "Checking alone"
+printf '// invalidate check\n' >>"$IC/src/greet/greet.glorious"
+gb "$IC" check
+same "check cache: after edit" 0 "$rc"
+has "check cache: recompiles after edit" "$err" "Checking alone v0.1.0"
+
+# ---- --locked and --offline / --frozen ----
+LK="$work/locked_pkg"
+cp -r "$here/alone" "$LK"
+gb "$LK" check --locked
+same "locked: fails when Glorious.lock missing" 1 "$rc"
+has "locked: missing lock message" "$err" "Glorious.lock is missing"
+gb "$LK" check
+same "locked: generates lock" 0 "$rc"
+gb "$LK" check --locked
+same "locked: succeeds when lock is up to date" 0 "$rc"
+sed -i 's/version = "0.1.0"/version = "0.2.0"/' "$LK/Glorious.toml"
+cp "$LK/Glorious.lock" "$work/lk_before"
+gb "$LK" check --locked
+same "locked: fails when lock is stale" 1 "$rc"
+has "locked: stale lock message" "$err" "Glorious.lock is out of date"
+cmp -s "$work/lk_before" "$LK/Glorious.lock" && ok || bad "locked: modified Glorious.lock despite --locked"
+
+# Offline mode on uncached git dependency
+OFF="$work/offline_git"
+mkdir -p "$OFF/src"
+printf '[package]\nname = "offapp"\nversion = "0.1.0"\n[dependencies]\nshapes = { git = "file://%s/uncached_repo", tag = "v1" }\n' "$work" >"$OFF/Glorious.toml"
+printf 'fn main() { () }\n' >"$OFF/src/main.glorious"
+gb "$OFF" build --offline
+same "offline: rejects uncached git fetch" 1 "$rc"
+has "offline: message mentions --offline" "$err" "in \`--offline\` mode"
+
+# ---- tree ----
+DT="$work/diamond_tree"
+cp -r "$here/diamond" "$DT"
+gb "$DT/app" tree
+same "tree: exits 0" 0 "$rc"
+has "tree: root app" "$out" "app v1.0.0"
+has "tree: left dep" "$out" "|-- left v0.1.0"
+has "tree: right dep" "$out" "|-- right v0.2.3"
+has "tree: shared base marked (*)" "$out" "\`-- base v0.1.0 (../base) (*)"
+has "tree: diamond duplicate marker" "$out" "(*)"
+
+# ---- test command (auto-discovered tests/*.glorious + [[test]] + --filter + failure) ----
+TP="$work/testpkg"
+mkdir -p "$TP/src" "$TP/tests"
+cat >"$TP/Glorious.toml" <<'EOF'
+[package]
+name = "mathlib"
+version = "0.1.0"
+entry = "src/lib.glorious"
+
+[[test]]
+name = "explicit_mul"
+entry = "tests/mul_extra.glorious"
+EOF
+cat >"$TP/src/lib.glorious" <<'EOF'
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+pub fn mul(a: i64, b: i64) -> i64 { a * b }
+EOF
+cat >"$TP/tests/basic_add.glorious" <<'EOF'
+use std::host::{run_host, exit};
+fn main() {
+    run_host({
+        if(mathlib::add(20, 22) == 42) { exit(0i32) } else { exit(1i32) }
+    })
+}
+EOF
+cat >"$TP/tests/mul_extra.glorious" <<'EOF'
+use std::host::{run_host, exit};
+fn main() {
+    run_host({
+        if(mathlib::mul(6, 7) == 42) { exit(0i32) } else { exit(1i32) }
+    })
+}
+EOF
+gb "$TP" test
+same "test: runs all tests" 0 "$rc"
+has "test: basic_add ok" "$out" "test mathlib::basic_add ... ok"
+has "test: explicit_mul ok" "$out" "test mathlib::explicit_mul ... ok"
+has "test: summary 2 passed" "$out" "test result: ok. 2 passed; 0 failed"
+gb "$TP" test
+same "test: second run is fresh" 0 "$rc"
+has "test: fresh cache hit" "$err" "Fresh mathlib v0.1.0"
+gb "$TP" test --filter basic
+same "test: --filter exit" 0 "$rc"
+has "test: --filter ran basic_add" "$out" "test mathlib::basic_add ... ok"
+has "test: --filter summary 1 passed" "$out" "test result: ok. 1 passed; 0 failed"
+cat >"$TP/tests/failing.glorious" <<'EOF'
+use std::host::{run_host, eprintln, exit};
+fn main() {
+    run_host({ eprintln("assertion boom"); exit(2i32) })
+}
+EOF
+gb "$TP" test
+same "test: failing test exits 1" 1 "$rc"
+has "test: failing test reported" "$out" "test mathlib::failing ... FAILED (exit 2)"
+has "test: failing summary" "$out" "test result: FAILED. 2 passed; 1 failed"
+has "test: failing stderr shown" "$err" "assertion boom"
+gb "$A" test
+same "test: package with no tests exits 0" 0 "$rc"
+has "test: no tests message" "$err" "0 tests for alone"
+
+# ---- workspace ([workspace] members + shared target + -p PKG) ----
+WS="$work/ws"
+mkdir -p "$WS/mylib/src" "$WS/myapp/src" "$WS/myapp/tests"
+cat >"$WS/Glorious.toml" <<'EOF'
+[workspace]
+members = ["mylib", "myapp"]
+EOF
+cat >"$WS/mylib/Glorious.toml" <<'EOF'
+[package]
+name = "mylib"
+version = "0.1.0"
+entry = "src/lib.glorious"
+EOF
+cat >"$WS/mylib/src/lib.glorious" <<'EOF'
+pub fn magic() -> i64 { 1337 }
+EOF
+cat >"$WS/myapp/Glorious.toml" <<'EOF'
+[package]
+name = "myapp"
+version = "0.1.0"
+[dependencies]
+mylib = { path = "../mylib" }
+EOF
+cat >"$WS/myapp/src/main.glorious" <<'EOF'
+use std::host::{run_host, println};
+fn main() {
+    run_host({ println(mylib::magic().to_string().as_str()) })
+}
+EOF
+cat >"$WS/myapp/tests/smoke.glorious" <<'EOF'
+use std::host::{run_host, exit};
+fn main() {
+    run_host({ if(mylib::magic() == 1337) { exit(0i32) } else { exit(1i32) } })
+}
+EOF
+gb "$WS" check
+same "workspace: check all members" 0 "$rc"
+has "workspace: checked mylib" "$err" "Checking mylib v0.1.0"
+has "workspace: checked myapp" "$err" "Checking myapp v0.1.0"
+gb "$WS" build
+same "workspace: build skips library and builds binary" 0 "$rc"
+[ -x "$WS/target/bin/myapp" ] && ok || bad "workspace: binary not in shared target/bin/myapp"
+gb "$WS" run -p myapp
+same "workspace: run -p myapp" 0 "$rc"
+same "workspace: run -p myapp output" "1337" "$(cat "$out")"
+gb "$WS" run
+same "workspace: run without -p refused" 1 "$rc"
+has "workspace: run asks for -p" "$err" "select one with \`run -p NAME\`"
+gb "$WS" build -p ghost
+same "workspace: unknown -p refused" 1 "$rc"
+has "workspace: unknown -p lists members" "$err" "no package \`ghost\` in workspace (available: mylib, myapp)"
+gb "$WS" test
+same "workspace: test runs member tests" 0 "$rc"
+has "workspace: test smoke ok" "$out" "test myapp::smoke ... ok"
+gb "$WS" clean
+same "workspace: clean removes shared target" 0 "$rc"
+[ -e "$WS/target" ] && bad "workspace: target still exists after clean" || ok
+
+# ---- fmt & doc delegation ----
+cat >"$work/fake-fmt.sh" <<'EOF'
+#!/bin/sh
+echo "FMT_ARGS: $*"
+EOF
+chmod +x "$work/fake-fmt.sh"
+GLORIOUS_FMT="$work/fake-fmt.sh" gb "$A" fmt --check
+same "fmt: delegates --check with package files" 0 "$rc"
+has "fmt: passes --check" "$out" "--check"
+has "fmt: passes main.glorious" "$out" "src/main.glorious"
+GLORIOUS_FMT="$work/does-not-exist-fmt" gb "$A" fmt
+same "fmt: missing binary exits 1" 1 "$rc"
+has "fmt: missing binary helpful hint" "$err" "GLORIOUS_FMT"
+
+cat >"$work/fake-doc.sh" <<'EOF'
+#!/bin/sh
+echo "DOC_ARGS: $*"
+EOF
+chmod +x "$work/fake-doc.sh"
+GLORIOUS_DOC="$work/fake-doc.sh" gb "$A" doc --markdown --out docs_out
+same "doc: delegates --markdown --out" 0 "$rc"
+has "doc: passes --markdown" "$out" "--markdown"
+has "doc: passes docs_out" "$out" "docs_out"
+has "doc: status Documented" "$err" "Documented alone -> docs_out"
+GLORIOUS_DOC="$work/does-not-exist-doc" gb "$A" doc
+same "doc: missing binary exits 1" 1 "$rc"
+has "doc: missing binary helpful hint" "$err" "GLORIOUS_DOC"
 
 echo "glorious-build: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

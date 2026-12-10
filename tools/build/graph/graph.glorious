@@ -6,7 +6,7 @@
 // hash of its sources.
 
 use std::vec::{Vec};
-use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process};
+use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, list_dir};
 use std::fingerprint::{FingerprintWriter, Digest256};
 use manifest::{Manifest, BuildProfile, Dependency, Source, read_manifest, allows};
 use scan::{scan, joined};
@@ -35,6 +35,8 @@ pub struct Package {
     pub lib: Unit,
     // Its `[[bin]]` programs; only the root's are found.
     pub bins: Vec<Unit>,
+    // Its `[[test]]` and `tests/*.glorious` integration tests; only the root's are found.
+    pub tests: Vec<Unit>,
     // Build profiles from `Glorious.toml`.
     pub build: BuildProfile,
     pub profile_dev: BuildProfile,
@@ -112,6 +114,7 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
     sources.push((text(manifest_file()), manifest_text));
     let lib = match(unit(dir, name.as_str(), entry.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
     let mut bins: Vec<Unit> = Vec::new();
+    let mut tests: Vec<Unit> = Vec::new();
     if(wanted == "") {
         let decls = &m.bins;
         let mut k = 0;
@@ -123,7 +126,50 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
             } else { () };
             bins.push(u);
             k = k + 1
-        }
+        };
+        // Explicit `[[test]]` entries in `Glorious.toml`.
+        let tdecls = &m.tests;
+        let mut ti = 0;
+        while({ ti < tdecls.len() }) {
+            let td = &tdecls[ti];
+            let u = match(unit(dir, td.name.as_str(), paths::normalize(td.entry.as_str()).as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
+            if(not(u.has_main)) {
+                @visit(Err(shown.clone() + ": the test " + tick(td.name.as_str()).as_str() + " has no `main` in its entry " + paths::relative(paths::join(dir, u.entry.as_str()).as_str(), cwd).as_str()))
+            } else { () };
+            tests.push(u);
+            ti = ti + 1
+        };
+        // Auto-discovered `tests/*.glorious` integration tests (skipped if already declared via `[[test]]`).
+        let tdir = paths::join(dir, "tests");
+        if(fsx::is_dir(tdir.as_str())) {
+            match(list_dir(tdir.clone())) {
+                Ok(mut entries) =>
+                    entries.sort();
+                    let mut ei = 0;
+                    while({ ei < entries.len() }) {
+                        let f_name = entries[ei].as_str();
+                        if(f_name.ends_with(".glorious") and { f_name.len() > 9 }) {
+                            let rel = text("tests/") + f_name;
+                            let full = paths::join(dir, rel.as_str());
+                            if(fsx::is_file(full.as_str())) {
+                                let tname = text(f_name.slice(0, f_name.len() - 9));
+                                let mut seen = false;
+                                let mut si = 0;
+                                while({ si < tests.len() }) {
+                                    if(tests[si].name.as_str() == tname.as_str() or { tests[si].entry.as_str() == rel.as_str() }) { seen = true } else { () };
+                                    si = si + 1
+                                };
+                                if(not(seen)) {
+                                    let u = match(unit(dir, tname.as_str(), rel.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
+                                    if(u.has_main) { tests.push(u) } else { () }
+                                } else { () }
+                            } else { () }
+                        } else { () };
+                        ei = ei + 1
+                    },
+                Err(_) => ()
+            }
+        } else { () }
     } else { () };
     let hash = hash_of(&mut sources);
     // (What was fetched is what the lock file says was.)
@@ -136,8 +182,8 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
             None => ()
         }
     } else { () };
-    let Manifest { name: _, version, entry: _, deps: _, bins: _, build, profile_dev, profile_release } = m;
-    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
+    let Manifest { name: _, version, entry: _, deps: _, bins: _, tests: _, build, profile_dev, profile_release } = m;
+    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, tests: tests, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
     Ok(())
 }
 

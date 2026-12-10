@@ -9,7 +9,7 @@
 
 use std::vec::{Vec};
 use crate::stage2::core::{
-    Program, Span, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_FRAGMENT,
+    Program, Span, Tm, MemOp, tm_next, EXP_C, EXP_GPU_KERNEL, EXP_SPIRV_COMPUTE, EXP_SPIRV_FRAGMENT,
     INLINE_NEVER, GPU_FLAG_FTZ, GPU_FLAG_UNIFORM, GPU_FLAG_NOUNROLL, GPU_FLAG_THREADED, GPU_FLAG_NOTHREADED,
     GPU_TID_X, GPU_TID_Y, GPU_TID_Z, GPU_BID_X, GPU_BID_Y, GPU_BID_Z,
     GPU_BDIM_X, GPU_BDIM_Y, GPU_BDIM_Z, GPU_GDIM_X, GPU_GDIM_Y, GPU_GDIM_Z,
@@ -41,6 +41,7 @@ use crate::stage2::core::{
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, u64_bits, build_ssa_gpu};
 use crate::stage2::ssa::opt::{fold_if_chains_to_switch, pass_fp_promote_gpu};
+use crate::stage2::native::analysis::{reached_fns, clause_at};
 
 // ---------------------------------------------------------------- Effects & Linear Typestate
 
@@ -60,15 +61,132 @@ fn close_ptx_fn(h: OpenPtxFn) / {PtxOut} {
     ln(String::from("}\n"))
 }
 
-// ---------------------------------------------------------------- Target architecture config
+// ---------------------------------------------------------------- Target architecture config & diagnostics
 
-struct PtxArch { sm: String, ptx_ver: &'static str, has_hopper: Bool, has_blackwell: Bool }
+const PTX_STD_SMEM_LIMIT: usize = 49152;    // 48 KB standard static shared memory per block
+const PTX_MAX_THREADS_PER_BLOCK: usize = 1024;
 
-fn parse_arch(sm: &str) -> PtxArch {
-    if(sm == "sm_120a" or { sm == "sm_120" }) { PtxArch { sm: String::from("sm_120a"), ptx_ver: "8.8", has_hopper: true, has_blackwell: true } }
-    else if(sm == "sm_100a" or { sm == "sm_100" }) { PtxArch { sm: String::from("sm_100a"), ptx_ver: "8.7", has_hopper: true, has_blackwell: true } }
-    else if(sm == "sm_90a" or { sm == "sm_90" }) { PtxArch { sm: String::from("sm_90a"), ptx_ver: "8.5", has_hopper: true, has_blackwell: false } }
-    else { PtxArch { sm: String::from(if(sm.is_empty()) { "sm_86" } else { sm }), ptx_ver: "7.8", has_hopper: false, has_blackwell: false } }
+struct PtxArch { sm: String, ptx_ver: &'static str, has_hopper: Bool, has_blackwell: Bool, max_smem: usize }
+
+fn parse_arch(sm: &str) -> Result<PtxArch, String> {
+    if(sm.is_empty() or { sm == "sm_86" }) {
+        Ok(PtxArch { sm: String::from("sm_86"), ptx_ver: "7.8", has_hopper: false, has_blackwell: false, max_smem: 101376 })
+    } else if(sm == "sm_80") {
+        Ok(PtxArch { sm: String::from("sm_80"), ptx_ver: "7.8", has_hopper: false, has_blackwell: false, max_smem: 166912 })
+    } else if(sm == "sm_87") {
+        Ok(PtxArch { sm: String::from("sm_87"), ptx_ver: "7.8", has_hopper: false, has_blackwell: false, max_smem: 166912 })
+    } else if(sm == "sm_89") {
+        Ok(PtxArch { sm: String::from("sm_89"), ptx_ver: "7.8", has_hopper: false, has_blackwell: false, max_smem: 101376 })
+    } else if(sm == "sm_90") {
+        Ok(PtxArch { sm: String::from("sm_90"), ptx_ver: "8.5", has_hopper: true, has_blackwell: false, max_smem: 232448 })
+    } else if(sm == "sm_90a") {
+        Ok(PtxArch { sm: String::from("sm_90a"), ptx_ver: "8.5", has_hopper: true, has_blackwell: false, max_smem: 232448 })
+    } else if(sm == "sm_100a" or { sm == "sm_100" }) {
+        Ok(PtxArch { sm: String::from("sm_100a"), ptx_ver: "8.7", has_hopper: true, has_blackwell: true, max_smem: 232448 })
+    } else if(sm == "sm_120a" or { sm == "sm_120" }) {
+        Ok(PtxArch { sm: String::from("sm_120a"), ptx_ver: "8.8", has_hopper: true, has_blackwell: true, max_smem: 101376 })
+    } else {
+        Err(str_cat(("ptx: unsupported GPU architecture `", sm, "` for `--sm` — supported targets: sm_80, sm_86, sm_87, sm_89, sm_90, sm_90a, sm_100a, sm_120a")))
+    }
+}
+
+fn ptx_fn_label(f: &SFn) -> String {
+    let nm = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
+    let kind = if(f.export_kind == EXP_GPU_KERNEL or { f.export_kind == EXP_C }) { "kernel" } else { "device helper" };
+    str_cat(("in ", kind, " `", nm, "`"))
+}
+
+fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Result<(), String> {
+    when(fi >= p.fns.len()) { return(Ok(()), @check_core_fn_gpu) };
+    let loc = if(is_root) {
+        str_cat(("in kernel `", kname, "`"))
+    } else {
+        let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
+        str_cat(("in kernel `", kname, "` (via helper `", hnm, "`)"))
+    };
+    let csp = p.fns[fi];
+    for_n(csp.len) { ci =>
+        let mut t = clause_at(p, csp, ci).body;
+        while({ t != SNO and { t < p.tms.len() } }) {
+            let mut msg_s = String::new();
+            match(p.tms[t]) {
+                Tm::Label(_, _) => msg_s = String::from("unsupported early return (`return(..., @label)`) — GPU kernels require structured control flow (`if`/`else`/`while`) without non-local label jumps"),
+                Tm::LabelTail(_) => msg_s = String::from("unsupported early return (`return(..., @label)`) — GPU kernels require structured control flow (`if`/`else`/`while`) without non-local label jumps"),
+                Tm::Handle(_, _, _, _, _) => msg_s = String::from("unsupported algebraic effect handler (`handle`) — GPU kernels cannot install or resume effect handlers on device threads"),
+                Tm::HandleTail(_, _, _, _) => msg_s = String::from("unsupported algebraic effect handler (`handle`) — GPU kernels cannot install or resume effect handlers on device threads"),
+                Tm::Perform(_, _, _) => msg_s = String::from("unsupported algebraic effect operation (`perform`) — GPU kernels cannot suspend continuations on device threads"),
+                Tm::Raise(_, _) => msg_s = String::from("unsupported aborting effect (`raise`) — GPU kernels cannot unwind host continuations"),
+                Tm::Guard(_, _, _) => msg_s = String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime"),
+                Tm::GuardTail(_, _) => msg_s = String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime"),
+                Tm::Cancel(_, _) => msg_s = String::from("unsupported resource cancel — GPU kernels do not have a host unwind runtime"),
+                Tm::Host(hid, av, _) =>
+                    if(hid == 2 and { av.len > 0 }) {
+                        let sym = match(p.atoms[av.start]) {
+                            crate::stage2::core::Atom::Int(k) => let ki = k as usize; if(ki < p.texts.len()) { p.texts[ki].as_str() } else { "<extern>" },
+                            _ => "<extern>"
+                        };
+                        msg_s = str_cat(("unsupported host/C extern call `", sym, "` — GPU kernels cannot invoke host FFI functions"))
+                    } else if(hid == 6 or { hid == 7 }) {
+                        msg_s = String::from("unsupported host heap allocation — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers")
+                    } else {
+                        msg_s = String::from("unsupported host syscall / I/O operation (e.g. `println`, file/process I/O) — GPU kernels cannot perform host OS calls")
+                    },
+                Tm::Mem(MemOp::Alloc, _, _) => msg_s = String::from("unsupported heap allocation (`Vec`/`String`/`Box`) — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers"),
+                Tm::Mem(MemOp::AllocUnset, _, _) => msg_s = String::from("unsupported heap allocation (`Vec`/`String`/`Box`) — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers"),
+                Tm::Mem(MemOp::Realloc, _, _) => msg_s = String::from("unsupported heap reallocation (`Vec`/`String` growth) — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers"),
+                Tm::Mem(MemOp::ReallocUnset, _, _) => msg_s = String::from("unsupported heap reallocation (`Vec`/`String` growth) — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers"),
+                Tm::Mem(MemOp::Free, _, _) => msg_s = String::from("unsupported heap deallocation (`free`/`drop` of heap buffer) — GPU kernels cannot allocate or free host heap memory"),
+                _ => ()
+            };
+            when(not(msg_s.is_empty())) { return(Err(str_cat(("ptx: ", loc.as_str(), ": ", msg_s.as_str()))), @check_core_fn_gpu) };
+            t = tm_next(p, t)
+        }
+    };
+    Ok(())
+}
+
+fn validate_ptx_core(p: &Program) -> Result<(), String> {
+    let has_gpu_exp = any_of(p.exports.len()) { i => p.exports[i].export_kind == EXP_GPU_KERNEL };
+    let has_any_spv = any_of(p.exports.len()) { i => p.exports[i].export_kind >= EXP_SPIRV_COMPUTE and { p.exports[i].export_kind <= EXP_SPIRV_FRAGMENT } };
+    let mut found_kernel = false;
+    for_n(p.exports.len()) { ei =>
+        let e = &p.exports[ei];
+        let is_k = e.export_kind == EXP_GPU_KERNEL or { not(has_gpu_exp) and { not(has_any_spv) } and { e.export_kind == EXP_C } };
+        when(is_k) {
+            found_kernel = true;
+            let kname = if(not(e.sym.is_empty())) { e.sym.as_str() }
+                else if(e.fn_id < p.names.len() and { not(p.names[e.fn_id].is_empty()) }) { p.names[e.fn_id].as_str() }
+                else { "<kernel>" };
+            // Check the kernel body itself first so direct violations report the kernel cleanly.
+            match(check_core_fn_gpu(p, kname, e.fn_id, true)) { Err(er) => return(Err(er), @validate_ptx_core), Ok(_) => () };
+            let mut reach = Vec::filled(p.fns.len(), false);
+            reached_fns(p, e.fn_id, &mut reach);
+            for_n(p.fns.len()) { fi =>
+                when(fi != e.fn_id and { reach[fi] }) {
+                    match(check_core_fn_gpu(p, kname, fi, false)) { Err(er) => return(Err(er), @validate_ptx_core), Ok(_) => () }
+                }
+            }
+        }
+    };
+    when(not(found_kernel)) {
+        return(Err(String::from("ptx: no `#[gpu_kernel]` functions found in module — mark GPU entry points with `#[gpu_kernel]`")), @validate_ptx_core)
+    };
+    Ok(())
+}
+
+fn enrich_ssa_gpu_err(backend: &str, e: String) -> String {
+    let s = e.as_str();
+    if(s.starts_with("ssa: indirect closure")) {
+        str_cat((backend, ": unsupported closure or dynamic dispatch (", s, ") — GPU kernels require statically resolved direct calls"))
+    } else if(s.starts_with("ssa: lean inline budget")) {
+        str_cat((backend, ": GPU kernel exceeded inline lowering budget (", s, ") — mark large helpers `#[inline(never)]` or simplify control flow"))
+    } else if(s.starts_with("ssa: host op")) {
+        str_cat((backend, ": unsupported host syscall in GPU kernel (", s, ") — GPU kernels cannot perform host I/O"))
+    } else if(s.starts_with("ssa: unsupported Core control/effect")) {
+        str_cat((backend, ": unsupported control-flow or effect construct in GPU kernel (", s, ") — GPU kernels require structured control flow without effects or early-return labels"))
+    } else {
+        str_cat((backend, ": ", s))
+    }
 }
 
 // ---------------------------------------------------------------- Virtual register naming & types
@@ -461,7 +579,10 @@ fn emit_gpu_prim(f: &SFn, def_i: &Vec<usize>, arch: &PtxArch, res: usize, k: usi
         let a0 = a(0);
         ln(str_cat(("    mov.b32 {%rht0, %rht1}, ", a0.as_str(), ";")));
         ln(str_cat(("    cvt.f32.f16 ", r, ", ", if(k == GPU_UNPACK_F16X2_LO) { "%rht0" } else { "%rht1" }, ";")))
-    } else { fail_ptx(str_cat(("ptx: unsupported gpu.prim#", k))) }
+    } else {
+        let ctx = ptx_fn_label(f);
+        fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported GPU primitive `gpu.prim#", k, "` on `--sm ", arch.sm.as_str(), "`")))
+    }
 }
 
 fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, smem_sym: &str, res: usize, k: usize, sp: Span) / {PtxOut, PtxErr} {
@@ -557,12 +678,18 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         let a0 = a(0); emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         ln(String::from("    cp.async.mbarrier.arrive.shared.b64 [%rt0];"))
     } else if(k == GM_SETMAXNREG_DEC or { k == GM_SETMAXNREG_INC }) {
-        when(not(arch.has_hopper)) { fail_ptx(String::from("ptx: `gpu_setmaxnreg_*` requires `--sm sm_90a`, `sm_100a`, or `sm_120a`")) };
+        when(not(arch.has_hopper)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `gpu_setmaxnreg_*` is not supported on `--sm ", arch.sm.as_str(), "` — requires Hopper/Blackwell (`--sm sm_90`, `sm_90a`, `sm_100a`, or `sm_120a`)")))
+        };
         let imm = match(const_i64_fast(f, def_i, f.args[sp.start])) { Some(n) => n, None => 40i64 };
         let dir = if(k == GM_SETMAXNREG_DEC) { "dec" } else { "inc" };
         ln(str_cat(("    setmaxnreg.", dir, ".sync.aligned.u32 ", imm, ";")))
     } else if(k == GM_TMA_LOAD_1D) {
-        when(not(arch.has_hopper)) { fail_ptx(String::from("ptx: `gpu_tma_load_1d` requires `--sm sm_90a`, `sm_100a`, or `sm_120a`")) };
+        when(not(arch.has_hopper)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `gpu_tma_load_1d` is not supported on `--sm ", arch.sm.as_str(), "` — requires Hopper/Blackwell (`--sm sm_90`, `sm_90a`, `sm_100a`, or `sm_120a`)")))
+        };
         let (a0, a1, a2, a3) = (a(0), a(1), a(2), a(3));
         emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         emit_smem_addr(smem_sym, "%rt1", a3.as_str());
@@ -570,20 +697,32 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
     } else if(k == GM_FENCE_PROXY_ASYNC) {
         if(arch.has_hopper) { ln(String::from("    fence.proxy.async.shared::cta;")) } else { ln(String::from("    membar.cta;")) }
     } else if(k == GM_TCGEN05_ALLOC) {
-        when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
+        when(not(arch.has_blackwell)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
+        };
         let (a0, a1) = (a(0), a(1)); emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         ln(str_cat(("    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rt0], ", a1.as_str(), ";")))
     } else if(k == GM_TCGEN05_DEALLOC) {
-        when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
+        when(not(arch.has_blackwell)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
+        };
         let (a0, a1) = (a(0), a(1));
         ln(str_cat(("    tcgen05.dealloc.cta_group::1.sync.aligned.b32 ", a0.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_TCGEN05_MMA) {
-        when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
+        when(not(arch.has_blackwell)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
+        };
         let (a0, a1, a2, a3, a4) = (a(0), a(1), a(2), a(3), a(4));
         ln(str_cat(("    setp.ne.u32 %pt0, ", a4.as_str(), ", 0;")));
         ln(str_cat((("    tcgen05.mma.cta_group::1.kind::f16 [", a0.as_str(), "], ", a1.as_str(), ", "), (a2.as_str(), ", ", a3.as_str(), ", %pt0;"))))
     } else if(k == GM_TCGEN05_COMMIT) {
-        when(not(arch.has_blackwell)) { fail_ptx(String::from("ptx: `tcgen05` requires Blackwell `--sm sm_100a` or `sm_120a`")) };
+        when(not(arch.has_blackwell)) {
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
+        };
         let a0 = a(0); emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         ln(String::from("    tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%rt0];"))
     } else if(k == GM_MMA_M16N8K8_TF32 or { k == GM_MMA_M16N8K16_F16 } or { k == GM_MMA_M16N8K16_BF16 } or { k == GM_MMA_M16N8K32_S8 }) {
@@ -617,7 +756,10 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         let (r0, r1, r2, r3) = v4_regs(f, v4_outs, res, false);
         let tr = if(k == GM_LDMATRIX_X4_TRANS) { ".trans" } else { "" };
         ln(str_cat((("    ldmatrix.sync.aligned.m8n8.x4", tr, ".shared.b16 {", r0.as_str(), ", ", r1.as_str(), ", "), (r2.as_str(), ", ", r3.as_str(), "}, [%rt0];"))))
-    } else { fail_ptx(str_cat(("ptx: unsupported gpu.mem#", k))) }
+    } else {
+        let ctx = ptx_fn_label(f);
+        fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported GPU memory op `gpu.mem#", k, "` on `--sm ", arch.sm.as_str(), "`")))
+    }
 }
 
 fn emit_shift(f: &SFn, def_i: &Vec<usize>, r: &str, ty: STy, mn: &str, sty: &str, a: usize, b: usize) / {PtxOut} {
@@ -809,8 +951,59 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
             call_s.push_str(");"); ln(call_s),
         SOp::CallExt(eid, _) =>
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "host" };
-            fail_ptx(str_cat(("ptx: host/C call `", nm, "` is not allowed inside a GPU kernel"))),
-        _ => fail_ptx(String::from("ptx: unsupported SSA instruction in GPU kernel"))
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported host/C extern call `", nm, "` — GPU kernels cannot invoke host FFI functions"))),
+        SOp::CallInd(_, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported indirect call (closure / dynamic dispatch) — GPU kernels require statically resolved calls"))),
+        SOp::FnAddr(_) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported function pointer / closure capture — GPU kernels require direct static calls"))),
+        SOp::Alloc(_, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported heap allocation — GPU kernels require fixed-size local arrays, shared memory (`#[smem(N)]`), or pre-allocated global buffers"))),
+        SOp::Free(_) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported heap deallocation (`free`) — GPU kernels cannot manage host heap memory"))),
+        SOp::Realloc(_, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported heap reallocation — GPU kernels require fixed-size local arrays or pre-allocated global buffers"))),
+        SOp::StaticAddr(_) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported host static data reference (e.g. string literal) — pass data via kernel pointer parameters"))),
+        SOp::GlobalAddr(_) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported host global variable — pass buffers as kernel parameters or use `#[smem(N)]`"))),
+        SOp::TlsAddr(_) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported thread-local storage — GPU threads use registers or per-block shared memory (`#[smem(N)]`)"))),
+        SOp::Memcpy(_, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported host `memcpy` — use explicit loops or GPU global/shared load/store ops"))),
+        SOp::MemDiffer(_, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported host `memcmp` — compare elements explicitly in GPU kernels"))),
+        SOp::CheckedBin(_, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported checked overflow trap — use wrapping integer ops or explicit bounds checks in GPU kernels"))),
+        SOp::AtomicLoad(_, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported CPU atomic load — use `std::gpu` global/shared atomic intrinsics"))),
+        SOp::AtomicStore(_, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported CPU atomic store — use `std::gpu` global/shared atomic intrinsics"))),
+        SOp::AtomicCas(_, _, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported CPU atomic CAS — use `gpu_atomic_cas_u32`"))),
+        SOp::AtomicRmw(_, _, _, _) =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported CPU atomic RMW — use `gpu_atomic_*` intrinsics"))),
+        SOp::AtomicFence =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported CPU atomic fence — use `gpu_membar_cta` or `gpu_membar_gl`"))),
+        _ =>
+            let ctx = ptx_fn_label(f);
+            fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": unsupported SSA instruction in GPU kernel")))
     }
 }
 
@@ -1557,17 +1750,49 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
 }
 
 pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<String, String> {
-    let mut sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(s) => s };
+    let arch = match(parse_arch(sm)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(a) => a };
+    match(validate_ptx_core(p)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(_) => () };
+    let mut sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(enrich_ssa_gpu_err("ptx", e)), @emit_ptx_module), Ok(s) => s };
     pass_fp_promote_gpu(&mut sp);
     for_n(sp.fns.len()) { i =>
         fold_if_chains_to_switch(&mut sp.fns[i]);
         fuse_ptx_guard_switches(&mut sp.fns[i]);
         peephole_ptx_f32_cmp(&mut sp.fns[i])
     };
-    let arch = parse_arch(sm);
     let has_gpu_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind == EXP_GPU_KERNEL };
+    // Validate static SMEM budgets and thread-block limits per kernel before emitting PTX.
+    let arch_sm = arch.sm.as_str();
+    let arch_max_smem = arch.max_smem;
+    let mut smem_warnings: Vec<String> = Vec::new();
+    for_n(sp.fns.len()) { i =>
+        let kf = &sp.fns[i];
+        let ek = kf.export_kind;
+        let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
+        when(is_k) {
+            let knm = if(not(kf.export_sym.is_empty())) { kf.export_sym.as_str() } else { kf.name.as_str() };
+            when(kf.req_threads > PTX_MAX_THREADS_PER_BLOCK) {
+                return(Err(str_cat(("ptx: in kernel `", knm, "`: requested thread block size ", kf.req_threads, " exceeds CUDA maximum of 1024 threads per block"))), @emit_ptx_module)
+            };
+            when(kf.max_threads > PTX_MAX_THREADS_PER_BLOCK) {
+                return(Err(str_cat(("ptx: in kernel `", knm, "`: max thread block size ", kf.max_threads, " exceeds CUDA maximum of 1024 threads per block"))), @emit_ptx_module)
+            };
+            when(kf.smem_bytes > arch_max_smem) {
+                return(Err(str_cat((
+                    ("ptx: in kernel `", knm, "`: `#[smem(", kf.smem_bytes, ")]` (", kf.smem_bytes, " bytes) exceeds hardware maximum "),
+                    (arch_max_smem, " bytes on `--sm ", arch_sm, "` — reduce static shared memory or target an architecture with larger SMEM (e.g. `--sm sm_90a` / `sm_100a`)")
+                ))), @emit_ptx_module)
+            };
+            when(kf.smem_bytes > PTX_STD_SMEM_LIMIT) {
+                Vec::push(&mut smem_warnings, str_cat((
+                    ("// WARNING: ptx: in kernel `", knm, "`: `#[smem(", kf.smem_bytes, ")]` (", kf.smem_bytes, " bytes) exceeds standard 48 KB (49152 B) static shared memory limit on `", arch_sm, "`"),
+                    (" (arch max ", arch_max_smem, " B) — static `.shared` allocations > 48 KB may fail to launch without reducing SMEM or using dynamic shared memory\n")
+                )))
+            }
+        }
+    };
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);
     push_parts(&mut out, ("// Generated directly by Glorious Stage 2 PTX backend (zero LLVM)\n"));
+    for_n(smem_warnings.len()) { wi => out.push_str(smem_warnings[wi].as_str()) };
     push_parts(&mut out, (".version ", arch.ptx_ver, "\n.target ", arch.sm.as_str(), "\n.address_size 64\n\n"));
     // Determine which non-entry device helpers transitively use shared memory; only kernels that call
     // such a helper need the module-wide `__glo_smem`. Independent kernels get their own tight per-kernel

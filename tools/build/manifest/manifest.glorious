@@ -34,6 +34,9 @@ pub struct Dependency { pub name: String, pub source: Source, pub version: Optio
 // A program of the package besides its entry: its name and its entry file.
 pub struct BinDecl { pub name: String, pub entry: String }
 
+// A workspace manifest (`[workspace]`).
+pub struct WorkspaceManifest { pub members: Vec<String> }
+
 // Compiler optimization settings (`[build]`, `[profile.dev]`, `[profile.release]`).
 pub struct BuildProfile {
     pub lto: Option<String>,
@@ -53,6 +56,7 @@ pub struct Manifest {
     pub entry: Option<String>,
     pub deps: Vec<Dependency>,
     pub bins: Vec<BinDecl>,
+    pub tests: Vec<BinDecl>,
     pub build: BuildProfile,
     pub profile_dev: BuildProfile,
     pub profile_release: BuildProfile
@@ -67,6 +71,62 @@ fn check_entry(e: &str) -> Result<(), String> {
     } else { Ok(()) }
 }
 
+fn read_workspace_table(v: &Value) -> Result<WorkspaceManifest, String> {
+    let t = match(v.as_table()) { Some(t) => t, None => @read_workspace_table(Err(text("`workspace` is not a table"))) };
+    let mut i = 0;
+    while({ i < t.len() }) {
+        let k = t[i].0.as_str();
+        if(k != "members") { @read_workspace_table(Err(text("unknown key ") + tick(k).as_str() + " in [workspace]")) } else { () };
+        i = i + 1
+    };
+    let members = match(toml::member(t, "members")) {
+        None => @read_workspace_table(Err(text("[workspace] has no `members`"))),
+        Some(mv) => match(mv.as_array()) {
+            None => @read_workspace_table(Err(text("`members` in [workspace] is not an array"))),
+            Some(items) =>
+                let mut out: Vec<String> = Vec::new();
+                let mut k = 0;
+                while({ k < items.len() }) {
+                    match(items[k].as_str()) {
+                        Some(s) =>
+                            if(s.len() == 0 or { s.starts_with("/") }) {
+                                @read_workspace_table(Err(text("workspace member ") + tick(s).as_str() + " must be a non-empty relative path"))
+                            } else { out.push(text(s)) },
+                        None => @read_workspace_table(Err(text("`members` in [workspace] is not an array of strings")))
+                    };
+                    k = k + 1
+                };
+                out
+        }
+    };
+    Ok(WorkspaceManifest { members: members })
+}
+
+// Parse `[workspace]` if present in `Glorious.toml` (for virtual workspaces or root packages with members).
+pub fn read_workspace(source: &str) -> Result<Option<WorkspaceManifest>, String> {
+    let doc = match(toml::parse(source)) {
+        Ok(d) => d,
+        Err(e) => @read_workspace(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    };
+    let top = match(doc.as_table()) { Some(t) => t, None => @read_workspace(Err(text("not a table"))) };
+    let mut i = 0;
+    while({ i < top.len() }) {
+        let k = top[i].0.as_str();
+        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" }) {
+            @read_workspace(Err(text("unknown section ") + tick(k).as_str()))
+        } else { () };
+        i = i + 1
+    };
+    match(doc.get("workspace")) {
+        None => Ok(None),
+        Some(w) => match(read_workspace_table(w)) { Ok(ws) => Ok(Some(ws)), Err(e) => Err(e) }
+    }
+}
+
+pub fn has_package(source: &str) -> Bool {
+    match(toml::parse(source)) { Ok(doc) => doc.get("package").is_some(), Err(_) => false }
+}
+
 // The manifest a text is, or what is wrong with it (`line:col: why` where
 // it is not TOML).
 pub fn read_manifest(source: &str) -> Result<Manifest, String> {
@@ -78,8 +138,14 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let mut i = 0;
     while({ i < top.len() }) {
         let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "build" } and { k != "profile" }) { @read_manifest(Err(text("unknown section ") + tick(k).as_str())) } else { () };
+        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" }) {
+            @read_manifest(Err(text("unknown section ") + tick(k).as_str()))
+        } else { () };
         i = i + 1
+    };
+    match(doc.get("workspace")) {
+        None => (),
+        Some(w) => match(read_workspace_table(w)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
     };
     let package = match(doc.get("package")) {
         Some(p) => match(p.as_table()) { Some(t) => t, None => @read_manifest(Err(text("`package` is not a table"))) },
@@ -130,6 +196,10 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
         None => Vec::new(),
         Some(b) => match(read_bins(b, name.as_str())) { Ok(bs) => bs, Err(e) => @read_manifest(Err(e)) }
     };
+    let tests = match(doc.get("test")) {
+        None => Vec::new(),
+        Some(tv) => match(read_tests(tv)) { Ok(ts) => ts, Err(e) => @read_manifest(Err(e)) }
+    };
     let build_prof = match(doc.get("build")) {
         None => empty_profile(),
         Some(b) => match(read_profile(b, "[build]")) { Ok(p) => p, Err(e) => @read_manifest(Err(e)) }
@@ -156,7 +226,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
                 }
         }
     };
-    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins, build: build_prof, profile_dev: prof_dev, profile_release: prof_rel })
+    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins, tests: tests, build: build_prof, profile_dev: prof_dev, profile_release: prof_rel })
 }
 
 fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
@@ -206,8 +276,49 @@ fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
             else { @read_profile(Err(text("`backend` in ") + where_ + " must be `\"llvm\"` or `\"x86\"`")) },
         Err(e) => @read_profile(Err(e))
     };
-    let sm = match(string_in(t, "sm", where_)) { Ok(s) => s, Err(e) => @read_profile(Err(e)) };
+    let sm = match(string_in(t, "sm", where_)) {
+        Ok(None) => None,
+        Ok(Some(s)) =>
+            let v = s.as_str();
+            if(v == "sm_80" or { v == "sm_86" } or { v == "sm_87" } or { v == "sm_89" }
+               or { v == "sm_90" } or { v == "sm_90a" } or { v == "sm_100" } or { v == "sm_100a" }
+               or { v == "sm_120" } or { v == "sm_120a" }) { Some(s) }
+            else { @read_profile(Err(text("`sm` in ") + where_ + " has unsupported GPU architecture " + tick(v).as_str() + " (expected sm_80, sm_86, sm_87, sm_89, sm_90, sm_90a, sm_100a, or sm_120a)")) },
+        Err(e) => @read_profile(Err(e))
+    };
     Ok(BuildProfile { lto: lto, opt: opt, cpu: cpu, backend: backend, sm: sm })
+}
+
+// The `[[test]]` tables: each a `name` and an `entry`.
+fn read_tests(v: &Value) -> Result<Vec<BinDecl>, String> {
+    let not_tables = fn() -> String { text("`test` is not an array of tables: write [[test]]") };
+    let items = match(v.as_array()) { Some(a) => a, None => @read_tests(Err(not_tables())) };
+    let mut out: Vec<BinDecl> = Vec::new();
+    let mut i = 0;
+    while({ i < items.len() }) {
+        let t = match(items[i].as_table()) { Some(t) => t, None => @read_tests(Err(not_tables())) };
+        let mut k = 0;
+        while({ k < t.len() }) {
+            let key = t[k].0.as_str();
+            if(key != "name" and { key != "entry" }) { @read_tests(Err(text("unknown key ") + tick(key).as_str() + " in [[test]]")) } else { () };
+            k = k + 1
+        };
+        let name = match(string_in(t, "name", "[[test]]")) { Ok(Some(n)) => n, Ok(None) => @read_tests(Err(text("a [[test]] has no `name`"))), Err(e) => @read_tests(Err(e)) };
+        let entry = match(string_in(t, "entry", "[[test]]")) {
+            Ok(Some(e)) => e, Ok(None) => @read_tests(Err(text("the [[test]] ") + tick(name.as_str()).as_str() + " has no `entry`")), Err(e) => @read_tests(Err(e))
+        };
+        match(check_entry(entry.as_str())) { Ok(_) => (), Err(e) => @read_tests(Err(e)) };
+        if(not(is_bin_name(name.as_str()))) {
+            @read_tests(Err(text("the test name ") + tick(name.as_str()).as_str() + " is not one: lower-case letters, digits, `_` and `-`, a letter first"))
+        } else { () };
+        let mut taken = false;
+        let mut j = 0;
+        while({ j < out.len() }) { if(out[j].name.as_str() == name.as_str()) { taken = true } else { () }; j = j + 1 };
+        if(taken) { @read_tests(Err(text("two tests are named ") + tick(name.as_str()).as_str())) } else { () };
+        out.push(BinDecl { name: name, entry: entry });
+        i = i + 1
+    };
+    Ok(out)
 }
 
 // The `[[bin]]` tables: each a `name` (lower-case letters, digits, `_` and

@@ -30,7 +30,7 @@ pub mod lock;
 pub mod layout;
 
 use std::vec::{Vec};
-use std::host::{run_host, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
+use std::host::{run_host, println, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
     run_process, child_spawn, child_wait, exit, env, current_dir, args, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
 use manifest::{BuildProfile};
@@ -41,8 +41,10 @@ use say::{status};
 fn text(s: &str) -> String { String::from(s) }
 fn tick(s: &str) -> String { text("`") + s + "`" }
 
+fn version_text() -> &'static str { "glorious-build 0.2.0" }
+
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, made and published\n\nusage: glorious-build [--manifest-path PATH] [--target-dir DIR] COMMAND\n\n  new NAME [--lib]                        a package in the directory NAME\n  build [--release] [--bin NAME]          its programs, target/bin/NAME\n  run [--release] [--bin NAME] [--] ...   built, and run with these arguments\n  check [--release] [--bin NAME]          compiled, nothing made\n  clean                                   target taken away\n  update [NAME...]                        the packages fetched (git, registry) chosen again\n  publish                                 put in the registry\n\nThe compiler is the one the environment variable GLORIOUS names, else `glorious`;\ngit checkouts are kept in GLORIOUS_HOME (else ~/.glorious); the registry is the\ndirectory GLORIOUS_REGISTRY names, else GLORIOUS_HOME/registry."
+    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented and published\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--release] [--bin NAME]      build programs to target/bin/NAME\n  run [-p PKG] [--release] [--bin NAME] [-- ..] build and run with arguments\n  check [-p PKG] [--release] [--bin NAME]      type-check and compile without linking\n  test [-p PKG] [--release] [--filter PAT]     build and run tests/*.glorious and [[test]]\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)"
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -74,10 +76,41 @@ struct Options {
     target_dir: Option<String>,
     // (`--bin NAME`: build, run, check.)
     bin: Option<String>,
+    // (`-p NAME` / `--package NAME`: select workspace member.)
+    package: Option<String>,
+    // (`--filter PAT`: test.)
+    filter: Option<String>,
+    // (`--out DIR`: doc.)
+    doc_out: Option<String>,
     // (`--release`: use `[profile.release]`.)
     release: Bool,
+    // (`--locked` / `--frozen`: refuse to modify `Glorious.lock`.)
+    locked: Bool,
+    // (`--offline` / `--frozen`: disallow git network fetches.)
+    offline: Bool,
+    // (`--check`: fmt.)
+    fmt_check: Bool,
+    // (`--markdown`: doc.)
+    doc_markdown: Bool,
     // (`update NAME...`.)
     names: Vec<String>
+}
+
+fn clone_options(o: &Options) -> Options {
+    Options {
+        manifest_path: o.manifest_path.clone(),
+        target_dir: o.target_dir.clone(),
+        bin: o.bin.clone(),
+        package: o.package.clone(),
+        filter: o.filter.clone(),
+        doc_out: o.doc_out.clone(),
+        release: o.release,
+        locked: o.locked,
+        offline: o.offline,
+        fmt_check: o.fmt_check,
+        doc_markdown: o.doc_markdown,
+        names: o.names.clone()
+    }
 }
 
 // A variable of the environment, where it is set and not empty.
@@ -91,13 +124,13 @@ fn compiler() -> String / {ProcessEnvironment} {
 
 // Where git checkouts are kept, and the registry: `GLORIOUS_HOME` (else
 // `~/.glorious`) and `GLORIOUS_REGISTRY` (else `GLORIOUS_HOME/registry`).
-fn fetch_with(cwd: &str, locked: Vec<fetch::Locked>, update: Vec<String>, update_all: Bool) -> Fetch / {ProcessEnvironment} {
+fn fetch_with(cwd: &str, locked: Vec<fetch::Locked>, update: Vec<String>, update_all: Bool, offline: Bool) -> Fetch / {ProcessEnvironment} {
     let home = match(variable("GLORIOUS_HOME")) {
         Some(h) => paths::join(cwd, h.as_str()),
         None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".glorious"), None => paths::join(cwd, ".glorious") }
     };
     let registry = match(variable("GLORIOUS_REGISTRY")) { Some(r) => paths::join(cwd, r.as_str()), None => paths::join(home.as_str(), "registry") };
-    Fetch { home: home, registry: registry, locked: locked, update: update, update_all: update_all }
+    Fetch { home: home, registry: registry, locked: locked, update: update, update_all: update_all, offline: offline }
 }
 
 // What every command but `new` and `clean` starts with: the packages found
@@ -107,12 +140,27 @@ struct Prepared { pkgs: Vec<Package>, lock: String, target: String, fetch: Fetch
 
 fn prepare(root: &str, cwd: &str, o: &Options, update_all: Bool) -> Result<Prepared, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let lock_path = paths::join(root, lock::lock_file());
+    let had_lock = fsx::is_file(lock_path.as_str());
     let old_lock = match(fsx::read(lock_path.as_str())) { Ok(t) => t, Err(_) => String::new() };
-    let f = fetch_with(cwd, lock::read_lock(old_lock.as_str()), o.names.clone(), update_all);
+    let f = fetch_with(cwd, lock::read_lock(old_lock.as_str()), o.names.clone(), update_all, o.offline);
     let pkgs = match(resolve(root, cwd, &f)) { Ok(p) => p, Err(e) => @prepare(Err(e)) };
     let new_lock = lock::lock_text(&pkgs, root);
     if(old_lock.as_str() != new_lock.as_str()) {
         let changed = lock::changes(&f.locked, &pkgs, root);
+        if(o.locked) {
+            if(not(had_lock)) {
+                @prepare(Err(text("Glorious.lock is missing (required by `--locked`): run without `--locked` to generate it")))
+            } else { () };
+            let mut summary = String::new();
+            let mut ci = 0;
+            while({ ci < changed.len() }) {
+                if(ci > 0) { summary.push_str("; ") } else { () };
+                summary.push_str(changed[ci].as_str());
+                ci = ci + 1
+            };
+            let detail = if(summary.len() > 0) { text(" (") + summary.as_str() + ")" } else { String::new() };
+            @prepare(Err(text("Glorious.lock is out of date") + detail.as_str() + " — run without `--locked` or run `glorious-build update`"))
+        } else { () };
         let mut i = 0;
         while({ i < changed.len() }) {
             let line = changed[i].as_str();
@@ -181,12 +229,24 @@ fn profile_stamp(prof: &BuildProfile, release: Bool) -> String / {ProcessEnviron
     let pick = fn(env_k: &str, cfg: &Option<String>) -> String {
         match(variable(env_k)) { Some(v) => v, None => match(cfg) { Some(v) => v.clone(), None => String::new() } }
     };
+    let lib_s = match(variable("GLORIOUS_LIBRARY")) { Some(v) => v, None => String::new() };
+    let rt_s = match(variable("GLORIOUS_RT")) { Some(v) => v, None => String::new() };
     text("profile ") + (if(release) { "release" } else { "dev" })
         + " lto=" + pick("GLORIOUS_LTO", &prof.lto).as_str()
         + " opt=" + pick("GLORIOUS_OPT", &prof.opt).as_str()
         + " cpu=" + pick("GLORIOUS_CPU", &prof.cpu).as_str()
         + " backend=" + pick("GLORIOUS_BACKEND", &prof.backend).as_str()
-        + " sm=" + match(&prof.sm) { Some(s) => s.as_str(), None => "" } + "\n"
+        + " sm=" + match(&prof.sm) { Some(s) => s.as_str(), None => "" }
+        + " lib=" + lib_s.as_str()
+        + " rt=" + rt_s.as_str() + "\n"
+}
+
+fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool) -> String / {ProcessEnvironment} {
+    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release).as_str() + p.lock.as_str();
+    let pkgs = &p.pkgs;
+    let mut k = 0;
+    while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
+    stamp_text
 }
 
 // The compiler run on a program laid out: `Ok` where it says nothing is
@@ -255,17 +315,37 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
     if(o.bin.is_some() or { r.lib.has_main } or { r.bins.len() > 0 }) {
         units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @check(Err(e)) }
     } else { () };
-    compiling(&p, "Checking", cwd);
+    let prof = effective_profile(r, o.release);
+    let stamp_text = build_stamp_text(&p, &prof, o.release);
     let alone = not(r.lib.has_main) and { o.bin.is_none() };
-    let mut i = 0;
-    while({ i < units.len() + (if(alone) { 1 } else { 0 }) }) {
-        let unit = if(i < units.len()) { Some(unit_of(r, units[i])) } else { None };
+    let total = units.len() + (if(alone) { 1 } else { 0 });
+    let mut stale: Vec<usize> = Vec::new();
+    let mut si = 0;
+    while({ si < total }) {
+        let unit = if(si < units.len()) { Some(unit_of(r, units[si])) } else { None };
         let name = match(unit) { Some(u) => u.name.clone(), None => r.name.clone() };
-        let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
-        let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
-        match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-        match(compile(&layout, "build", out.as_str(), r.name.as_str(), &effective_profile(r, o.release))) { Ok(_) => (), Err(e) => @check(Err(e)) };
-        i = i + 1
+        let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
+        let fresh = match(fsx::read(st_file.as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false };
+        if(not(fresh)) { stale.push(si) } else { () };
+        si = si + 1
+    };
+    if(stale.len() == 0) {
+        status("Fresh", describe(r, cwd).as_str())
+    } else {
+        compiling(&p, "Checking", cwd);
+        let mut j = 0;
+        while({ j < stale.len() }) {
+            let idx = stale[j];
+            let unit = if(idx < units.len()) { Some(unit_of(r, units[idx])) } else { None };
+            let name = match(unit) { Some(u) => u.name.clone(), None => r.name.clone() };
+            let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
+            let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
+            match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
+            match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            j = j + 1
+        }
     };
     status("Finished", "checking, nothing wrong");
     Ok(())
@@ -279,11 +359,8 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
     let units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @build(Err(e)) };
     let bin = paths::join(p.target.as_str(), "bin");
     let prof = effective_profile(r, o.release);
-    // (What a program is built from: the compiler, active profile, and every package's sources.)
-    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(&prof, o.release).as_str() + p.lock.as_str();
-    let pkgs = &p.pkgs;
-    let mut k = 0;
-    while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
+    // (What a program is built from: the compiler, active profile, stdlib/rt, and every package's sources.)
+    let stamp_text = build_stamp_text(&p, &prof, o.release);
     let mut exes: Vec<String> = Vec::new();
     let mut stale: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -342,7 +419,9 @@ fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> 
 // interactive TTYs and live output stream directly, its exit code ours.
 fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<i32, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let which = match(to_run(root, cwd, o)) { Ok(w) => w, Err(e) => @run(Err(e)) };
-    let one = Options { manifest_path: o.manifest_path.clone(), target_dir: o.target_dir.clone(), bin: match(which) { Some(w) => Some(w), None => o.bin.clone() }, release: o.release, names: Vec::new() };
+    let mut one = clone_options(o);
+    one.bin = match(which) { Some(w) => Some(w), None => o.bin.clone() };
+    one.names = Vec::new();
     let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
     let exe = exes[0].clone();
     let mut shown = paths::relative(exe.as_str(), cwd);
@@ -442,14 +521,286 @@ fn new_package(where_: &str, lib: Bool, cwd: &str) -> Result<(), String> / {Cons
     Ok(())
 }
 
+fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @test_pkg(Err(e)) };
+    let r = root_of(&p);
+    let mut selected: Vec<usize> = Vec::new();
+    let mut ti = 0;
+    while({ ti < r.tests.len() }) {
+        let keep = match(&o.filter) {
+            Some(pat) => r.tests[ti].name.as_str().find(pat.as_str()).is_some(),
+            None => true
+        };
+        if(keep) { selected.push(ti) } else { () };
+        ti = ti + 1
+    };
+    if(r.tests.len() == 0) {
+        status("Running", (text("0 tests for ") + r.name.as_str() + " (no tests/*.glorious or [[test]] found)").as_str());
+        @test_pkg(Ok(()))
+    } else if(selected.len() == 0) {
+        status("Running", (text("0 tests for ") + r.name.as_str() + " (none matched filter)").as_str());
+        @test_pkg(Ok(()))
+    } else { () };
+    let prof = effective_profile(r, o.release);
+    let stamp_text = build_stamp_text(&p, &prof, o.release);
+    let tbin = paths::join(p.target.as_str(), "test");
+    match(fsx::make_dirs(tbin.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+    let mut stale: Vec<usize> = Vec::new();
+    let mut si = 0;
+    while({ si < selected.len() }) {
+        let u = &r.tests[selected[si]];
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
+        let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
+        if(not(fresh)) { stale.push(selected[si]) } else { () };
+        si = si + 1
+    };
+    if(stale.len() == 0) {
+        status("Fresh", (describe(r, cwd) + " tests").as_str())
+    } else {
+        compiling(&p, "Compiling", cwd);
+        let mut j = 0;
+        while({ j < stale.len() }) {
+            let u = &r.tests[stale[j]];
+            let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
+            let layout = match(lay_out(&p.pkgs, Some(u), paths::join(p.target.as_str(), (text("src/test_") + r.name.as_str() + "_" + u.name.as_str()).as_str()).as_str(), cwd)) {
+                Ok(l) => l, Err(e) => @test_pkg(Err(e))
+            };
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            j = j + 1
+        }
+    };
+    status("Running", (selected.len().to_string() + " test" + (if(selected.len() == 1) { "" } else { "s" }) + " for " + r.name.as_str()).as_str());
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut ri = 0;
+    while({ ri < selected.len() }) {
+        let u = &r.tests[selected[ri]];
+        let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
+        match(run_process(exe.clone(), Vec::new(), Vec::new())) {
+            Err(e) =>
+                failed = failed + 1;
+                eprintln((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... FAILED (" + fsx::why(e).as_str() + ")").as_str()),
+            Ok(done) =>
+                let code = done.code;
+                let out_s = bytes_text(done.stdout);
+                let err_s = bytes_text(done.stderr);
+                if(code == 0i32) {
+                    passed = passed + 1;
+                    println((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... ok").as_str())
+                } else {
+                    failed = failed + 1;
+                    println((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... FAILED (exit " + code.to_string().as_str() + ")").as_str());
+                    if(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () } else { () };
+                    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () }
+                }
+        };
+        ri = ri + 1
+    };
+    let summary = text("test result: ") + (if(failed == 0) { "ok" } else { "FAILED" }) + ". " + passed.to_string().as_str() + " passed; " + failed.to_string().as_str() + " failed";
+    println(summary.as_str());
+    if(failed == 0) { Ok(()) } else { Err(failed.to_string() + " of " + selected.len().to_string().as_str() + " tests failed in " + tick(r.name.as_str()).as_str()) }
+}
+
+fn tree_node(pkgs: &Vec<Package>, p: &Package, cwd: &str, prefix: &str, is_root: Bool, is_last: Bool, seen: &mut Vec<String>) / {Console} {
+    let dup = seen.contains(&p.name);
+    let mut line = String::new();
+    if(not(is_root)) {
+        line.push_str(prefix);
+        line.push_str(if(is_last) { "`-- " } else { "|-- " })
+    } else { () };
+    line.push_str(describe(p, cwd).as_str());
+    if(dup) { line.push_str(" (*)") } else { () };
+    println(line.as_str());
+    if(dup) { @tree_node(()) } else { () };
+    seen.push(p.name.clone());
+    let next_prefix = if(is_root) { String::new() } else { text(prefix) + (if(is_last) { "    " } else { "|   " }) };
+    let mut i = 0;
+    while({ i < p.deps.len() }) {
+        match(graph::find(pkgs, p.deps[i].as_str())) {
+            Some(dep) => tree_node(pkgs, dep, cwd, next_prefix.as_str(), false, i + 1 == p.deps.len(), seen),
+            None => ()
+        };
+        i = i + 1
+    }
+}
+
+fn tree_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @tree_pkg(Err(e)) };
+    let mut seen: Vec<String> = Vec::new();
+    tree_node(&p.pkgs, root_of(&p), cwd, "", true, true, &mut seen);
+    Ok(())
+}
+
+fn collect_pkg_files(r: &Package) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let add_unit = fn(dst: &mut Vec<String>, dir: &str, u: &Unit) {
+        let mut j = 0;
+        while({ j < u.modules.len() }) {
+            let full = paths::join(dir, u.modules[j].file.as_str());
+            if(not(dst.contains(&full))) { dst.push(full) } else { () };
+            j = j + 1
+        }
+    };
+    add_unit(&mut out, r.dir.as_str(), &r.lib);
+    let mut bi = 0;
+    while({ bi < r.bins.len() }) { add_unit(&mut out, r.dir.as_str(), &r.bins[bi]); bi = bi + 1 };
+    let mut ti = 0;
+    while({ ti < r.tests.len() }) { add_unit(&mut out, r.dir.as_str(), &r.tests[ti]); ti = ti + 1 };
+    out
+}
+
+fn fmt_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @fmt_pkg(Err(e)) };
+    let r = root_of(&p);
+    let files = collect_pkg_files(r);
+    let fmt_bin = match(variable("GLORIOUS_FMT")) { Some(b) => b, None => text("glorious-fmt") };
+    let mut a: Vec<String> = Vec::new();
+    if(o.fmt_check) { a.push(text("--check")) } else { () };
+    let mut i = 0;
+    while({ i < files.len() }) { a.push(files[i].clone()); i = i + 1 };
+    let done = match(run_process(fmt_bin.clone(), a, Vec::new())) {
+        Ok(d) => d,
+        Err(e) => @fmt_pkg(Err(text("could not run ") + tick(fmt_bin.as_str()).as_str() + " (" + fsx::why(e).as_str() + "): set GLORIOUS_FMT or build it with `sh tools/build/tool.sh tools/fmt fmt glorious-fmt`"))
+    };
+    let code = done.code;
+    let out_s = bytes_text(done.stdout);
+    let err_s = bytes_text(done.stderr);
+    if(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
+        @fmt_pkg(Err(text("could not find ") + tick(fmt_bin.as_str()).as_str() + ": set GLORIOUS_FMT or build it with `sh tools/build/tool.sh tools/fmt fmt glorious-fmt`"))
+    } else { () };
+    if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
+    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () };
+    if(code == 0i32) {
+        status(if(o.fmt_check) { "Checked" } else { "Formatted" }, (r.name.clone() + " (" + files.len().to_string().as_str() + " files)").as_str());
+        Ok(())
+    } else {
+        Err(if(o.fmt_check) { text("formatting check failed for ") + tick(r.name.as_str()).as_str() } else { text("could not format ") + tick(r.name.as_str()).as_str() })
+    }
+}
+
+fn doc_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @doc_pkg(Err(e)) };
+    let r = root_of(&p);
+    let out_dir = match(&o.doc_out) { Some(d) => paths::join(cwd, d.as_str()), None => paths::join(p.target.as_str(), "doc") };
+    match(fsx::make_dirs(out_dir.as_str())) { Ok(_) => (), Err(e) => @doc_pkg(Err(e)) };
+    let entry = paths::join(r.dir.as_str(), r.lib.entry.as_str());
+    let doc_bin = match(variable("GLORIOUS_DOC")) { Some(b) => b, None => text("glorious-doc") };
+    let mut a: Vec<String> = Vec::new();
+    if(o.doc_markdown) { a.push(text("--markdown")) } else { () };
+    a.push(entry);
+    a.push(out_dir.clone());
+    let done = match(run_process(doc_bin.clone(), a, Vec::new())) {
+        Ok(d) => d,
+        Err(e) => @doc_pkg(Err(text("could not run ") + tick(doc_bin.as_str()).as_str() + " (" + fsx::why(e).as_str() + "): set GLORIOUS_DOC or build it with `sh tools/build/tool.sh tools/doc doc glorious-doc`"))
+    };
+    let code = done.code;
+    let out_s = bytes_text(done.stdout);
+    let err_s = bytes_text(done.stderr);
+    if(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
+        @doc_pkg(Err(text("could not find ") + tick(doc_bin.as_str()).as_str() + ": set GLORIOUS_DOC or build it with `sh tools/build/tool.sh tools/doc doc glorious-doc`"))
+    } else { () };
+    if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
+    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () };
+    if(code == 0i32) {
+        status("Documented", (r.name.clone() + " -> " + paths::relative(out_dir.as_str(), cwd).as_str()).as_str());
+        Ok(())
+    } else {
+        Err(text("could not document ") + tick(r.name.as_str()).as_str())
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let (m, n) = (ab.len(), bb.len());
+    let mut prev: Vec<usize> = Vec::new();
+    let mut j = 0;
+    while({ j <= n }) { prev.push(j); j = j + 1 };
+    let mut i = 1;
+    while({ i <= m }) {
+        let mut cur: Vec<usize> = Vec::new();
+        cur.push(i);
+        let mut k = 1;
+        while({ k <= n }) {
+            let cost = if(ab[i - 1] == bb[k - 1]) { 0usize } else { 1usize };
+            let del = prev[k] + 1;
+            let ins = cur[k - 1] + 1;
+            let sub = prev[k - 1] + cost;
+            let best = if(del < ins) { if(del < sub) { del } else { sub } } else { if(ins < sub) { ins } else { sub } };
+            cur.push(best);
+            k = k + 1
+        };
+        prev = cur;
+        i = i + 1
+    };
+    prev[n]
+}
+
+fn suggest_command(bad: &str) -> Option<&'static str> {
+    let cmds = ["new", "build", "run", "check", "test", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
+    let mut best_d = 3usize;
+    let mut best: Option<&'static str> = None;
+    let mut i = 0;
+    while({ i < cmds.len() }) {
+        let d = edit_distance(bad, cmds[i]);
+        if(d < best_d) { best_d = d; best = Some(cmds[i]) } else { () };
+        i = i + 1
+    };
+    best
+}
+
+fn resolve_workspace_members(ws_root: &str, cwd: &str, member_paths: &Vec<String>) -> Result<Vec<(String, String)>, String> / {FileRead, FileList} {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+    while({ i < member_paths.len() }) {
+        let mdir = paths::join(ws_root, member_paths[i].as_str());
+        let mfile = paths::join(mdir.as_str(), graph::manifest_file());
+        if(not(fsx::is_file(mfile.as_str()))) {
+            @resolve_workspace_members(Err(text("workspace member ") + tick(member_paths[i].as_str()).as_str() + " has no " + graph::manifest_file() + " at " + paths::relative(mfile.as_str(), cwd).as_str()))
+        } else { () };
+        let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(e) => @resolve_workspace_members(Err(e)) };
+        let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(e) => @resolve_workspace_members(Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str())) };
+        out.push((m.name, mdir));
+        i = i + 1
+    };
+    Ok(out)
+}
+
+fn member_has_programs(dir: &str) -> Bool / {FileRead, FileList} {
+    let mfile = paths::join(dir, graph::manifest_file());
+    let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(_) => @member_has_programs(false) };
+    let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(_) => @member_has_programs(false) };
+    if(m.bins.len() > 0) { @member_has_programs(true) } else { () };
+    let entry = match(&m.entry) { Some(e) => paths::join(dir, e.as_str()), None => paths::join(dir, "src/main.glorious") };
+    match(fsx::read(entry.as_str())) { Ok(t) => let s = scan::scan(t.as_str()); s.has_main, Err(_) => false }
+}
+
 fn fail(e: String) -> i32 / {Console} { eprintln((text("error: ") + e.as_str()).as_str()); 1i32 }
 
 fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Err(e) => fail(e) } }
 
+fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+    if(c == "build") { done(match(build(root, here, o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
+    else if(c == "check") { done(check(root, here, o)) }
+    else if(c == "test") { done(test_pkg(root, here, o)) }
+    else if(c == "clean") { done(clean(root, here, o)) }
+    else if(c == "update") { done(update(root, here, o)) }
+    else if(c == "publish") { done(publish(root, here, o)) }
+    else if(c == "tree") { done(tree_pkg(root, here, o)) }
+    else if(c == "fmt") { done(fmt_pkg(root, here, o)) }
+    else if(c == "doc") { done(doc_pkg(root, here, o)) }
+    else { match(run(root, here, o, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
+}
+
 fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
-    let mut o = Options { manifest_path: None, target_dir: None, bin: None, release: false, names: Vec::new() };
-    // (Before the command: `--manifest-path PATH`, `--target-dir DIR`; after it, its own.)
+    let mut o = Options {
+        manifest_path: None, target_dir: None, bin: None, package: None, filter: None, doc_out: None,
+        release: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
+    };
+    // (Before the command: global flags; after it, its own.)
     let mut command = String::new();
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
@@ -461,7 +812,12 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     if(w == "--manifest-path") { o.manifest_path = Some(a[i + 1].clone()) } else { o.target_dir = Some(a[i + 1].clone()) };
                     i = i + 1
                 } else { @main_with(fail(text(w) + " needs a path")) }
-            } else if(w == "-h" or { w == "--help" }) { command = text("help") } else { command = text(w) }
+            } else if(w == "--locked") { o.locked = true }
+            else if(w == "--offline") { o.offline = true }
+            else if(w == "--frozen") { o.locked = true; o.offline = true }
+            else if(w == "-V" or { w == "--version" }) { println(version_text()); @main_with(0i32) }
+            else if(w == "-h" or { w == "--help" }) { command = text("help") }
+            else { command = text(w) }
         } else { rest.push(text(w)) };
         i = i + 1
     };
@@ -473,45 +829,150 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         let mut k = 0;
         while({ k < rest.len() }) {
             let w = rest[k].as_str();
-            if(w == "--lib") { lib = true } else if(w.starts_with("-")) { @main_with(fail(text("new: unknown option ") + tick(w).as_str())) } else {
-                if(name.is_some()) { @main_with(fail(text("new: one name only"))) } else { name = Some(text(w)) } };
+            if(w == "-h" or { w == "--help" }) { eprintln(usage()); @main_with(0i32) }
+            else if(w == "--lib") { lib = true }
+            else if(w.starts_with("-")) { @main_with(fail(text("new: unknown option ") + tick(w).as_str())) }
+            else {
+                if(name.is_some()) { @main_with(fail(text("new: one name only"))) } else { name = Some(text(w)) }
+            };
             k = k + 1
         };
         @main_with(match(name) { Some(n) => done(new_package(n.as_str(), lib, cwd.as_str())), None => fail(text("new: what is it to be named? `glorious-build new NAME`")) })
     } else { () };
-    if(c != "build" and { c != "run" } and { c != "check" } and { c != "clean" } and { c != "update" } and { c != "publish" }) {
+    let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "clean" }
+        or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" };
+    if(not(valid_cmd)) {
         eprintln(usage());
-        @main_with(fail(text("no command ") + tick(c).as_str()))
+        let hint = match(suggest_command(c)) { Some(s) => text(" (did you mean ") + tick(s).as_str() + "?)", None => String::new() };
+        @main_with(fail(text("no command ") + tick(c).as_str() + hint.as_str()))
     } else { () };
-    // (The program's arguments: all after `run` and its `--bin NAME`, but `--` first.)
+    // (The program's arguments: all after `run` and its own options, or after `--`.)
     let mut program_args: Vec<String> = Vec::new();
     let mut k = 0;
     let mut own = true;
     while({ k < rest.len() }) {
         let w = rest[k].as_str();
         let takes_bin = c == "build" or { c == "run" } or { c == "check" };
-        if(own and { w == "--release" } and { takes_bin }) {
+        let takes_release = takes_bin or { c == "test" };
+        if(own and { c != "run" } and { w == "-h" or { w == "--help" } }) {
+            eprintln(usage()); @main_with(0i32)
+        } else if(own and { w == "--release" } and { takes_release }) {
             o.release = true
+        } else if(own and { w == "--locked" }) {
+            o.locked = true
+        } else if(own and { w == "--offline" }) {
+            o.offline = true
+        } else if(own and { w == "--frozen" }) {
+            o.locked = true; o.offline = true
+        } else if(own and { w == "-p" or { w == "--package" } }) {
+            if(k + 1 < rest.len()) { o.package = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text(w) + " needs a package name")) }
         } else if(own and { w == "--bin" } and { takes_bin }) {
             if(k + 1 < rest.len()) { o.bin = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--bin needs a name"))) }
-        } else if(own and { c != "run" } and { w == "--manifest-path" or { w == "--target-dir" } } and { k + 1 < rest.len() }) {
-            if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
-            k = k + 1
+        } else if(own and { c == "test" } and { w == "--filter" }) {
+            if(k + 1 < rest.len()) { o.filter = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--filter needs a pattern"))) }
+        } else if(own and { c == "fmt" } and { w == "--check" }) {
+            o.fmt_check = true
+        } else if(own and { c == "doc" } and { w == "--markdown" }) {
+            o.doc_markdown = true
+        } else if(own and { c == "doc" } and { w == "--out" }) {
+            if(k + 1 < rest.len()) { o.doc_out = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--out needs a directory"))) }
+        } else if(own and { c != "run" } and { w == "--manifest-path" or { w == "--target-dir" } }) {
+            if(k + 1 < rest.len()) {
+                if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
+                k = k + 1
+            } else { @main_with(fail(text(w) + " needs a path")) }
         } else if(c == "run") {
             if(own and { w == "--" }) { () } else { program_args.push(text(w)) };
             own = false
+        } else if(c == "test" and { not(w.starts_with("-")) } and { o.filter.is_none() }) {
+            o.filter = Some(text(w))
         } else if(c == "update" and { not(w.starts_with("-")) }) { o.names.push(text(w)) }
         else { @main_with(fail(tick(c) + " takes no " + tick(w).as_str())) };
         k = k + 1
     };
     let root = match(find_root(&o.manifest_path, cwd.as_str())) { Ok(r) => r, Err(e) => @main_with(fail(e)) };
     let here = cwd.as_str();
-    if(c == "build") { done(match(build(root.as_str(), here, &o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
-    else if(c == "check") { done(check(root.as_str(), here, &o)) }
-    else if(c == "clean") { done(clean(root.as_str(), here, &o)) }
-    else if(c == "update") { done(update(root.as_str(), here, &o)) }
-    else if(c == "publish") { done(publish(root.as_str(), here, &o)) }
-    else { match(run(root.as_str(), here, &o, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
+    // Detect `[workspace]` in the found `Glorious.toml` (virtual workspace or root package + workspace).
+    let root_manifest_file = paths::join(root.as_str(), graph::manifest_file());
+    let root_src = match(fsx::read(root_manifest_file.as_str())) { Ok(t) => t, Err(_) => String::new() };
+    let ws_opt = match(manifest::read_workspace(root_src.as_str())) {
+        Ok(w) => w,
+        Err(e) => @main_with(fail(paths::relative(root_manifest_file.as_str(), here) + ": " + e.as_str()))
+    };
+    match(ws_opt) {
+        Some(ws) =>
+            let members = match(resolve_workspace_members(root.as_str(), here, &ws.members)) { Ok(ms) => ms, Err(e) => @main_with(fail(e)) };
+            if(o.target_dir.is_none()) { o.target_dir = Some(paths::join(root.as_str(), "target")) } else { () };
+            if(c == "clean" and { o.package.is_none() }) {
+                @main_with(done(clean(root.as_str(), here, &o)))
+            } else { () };
+            match(&o.package) {
+                Some(pname) =>
+                    let mut mi = 0;
+                    while({ mi < members.len() }) {
+                        if(members[mi].0.as_str() == pname.as_str()) {
+                            @main_with(run_single(c, members[mi].1.as_str(), here, &o, program_args))
+                        } else { () };
+                        mi = mi + 1
+                    };
+                    if(manifest::has_package(root_src.as_str())) {
+                        match(manifest::read_manifest(root_src.as_str())) {
+                            Ok(rm) => if(rm.name.as_str() == pname.as_str()) { @main_with(run_single(c, root.as_str(), here, &o, program_args)) } else { () },
+                            Err(_) => ()
+                        }
+                    } else { () };
+                    let mut avail = String::new();
+                    let mut ai = 0;
+                    while({ ai < members.len() }) { if(ai > 0) { avail.push_str(", ") } else { () }; avail.push_str(members[ai].0.as_str()); ai = ai + 1 };
+                    @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " in workspace (available: " + avail.as_str() + ")")),
+                None =>
+                    if(manifest::has_package(root_src.as_str())) {
+                        @main_with(run_single(c, root.as_str(), here, &o, program_args))
+                    } else {
+                        if(members.len() == 0) { @main_with(fail(text("workspace has no members"))) } else { () };
+                        if(c == "run" or { c == "publish" } or { c == "doc" }) {
+                            if(members.len() == 1) {
+                                @main_with(run_single(c, members[0].1.as_str(), here, &o, program_args))
+                            } else {
+                                let mut avail = String::new();
+                                let mut ai = 0;
+                                while({ ai < members.len() }) { if(ai > 0) { avail.push_str(", ") } else { () }; avail.push_str(members[ai].0.as_str()); ai = ai + 1 };
+                                @main_with(fail(text("workspace has several packages (") + avail.as_str() + "): select one with `" + c + " -p NAME`"))
+                            }
+                        } else {
+                            let mut mi = 0;
+                            let mut built_any = false;
+                            while({ mi < members.len() }) {
+                                let mdir = members[mi].1.as_str();
+                                if(c == "build" and { not(member_has_programs(mdir)) }) {
+                                    ()
+                                } else {
+                                    built_any = true;
+                                    let rc = run_single(c, mdir, here, &o, Vec::new());
+                                    if(rc != 0i32) { @main_with(rc) } else { () }
+                                };
+                                mi = mi + 1
+                            };
+                            if(c == "build" and { not(built_any) }) {
+                                @main_with(fail(text("workspace has no binary programs to build; `check` compiles all libraries")))
+                            } else { @main_with(0i32) }
+                        }
+                    }
+            },
+        None =>
+            match(&o.package) {
+                Some(pname) =>
+                    // Single package (non-workspace): allow `-p NAME` if it matches the package itself.
+                    match(manifest::read_manifest(root_src.as_str())) {
+                        Ok(rm) => if(rm.name.as_str() != pname.as_str()) {
+                            @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " here (this package is " + tick(rm.name.as_str()).as_str() + ")"))
+                        } else { () },
+                        Err(_) => ()
+                    },
+                None => ()
+            };
+            run_single(c, root.as_str(), here, &o, program_args)
+    }
 }
 
 fn main() {
