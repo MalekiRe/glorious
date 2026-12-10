@@ -1,0 +1,68 @@
+// Chapter 7: Effect-checked `comptime`, value specialization, `for_fields`, `for_fields_mut`,
+// `unroll`, and `std::comptime` layout queries.
+
+use std::comptime::{
+    comptime_assert, size_of, align_of, field_count, type_name,
+    for_fields, for_fields_mut, unroll
+};
+
+fn fact(n: i64) -> i64 {
+    if(n <= 1) { 1 } else { n * fact(n - 1) }
+}
+
+const FACT_6: i64 = comptime { fact(6) };
+
+fn pow_n(comptime N: usize, x: i64) -> i64 {
+    if(N == 0usize) { 1 } else { x * pow_n(N - 1usize, x) }
+}
+
+#[repr(C)]
+pub struct Packet {
+    pub magic: u32,
+    pub flags: u32,
+    pub length: u64,
+}
+impl Use<[0, *]> for Packet {}
+
+pub struct Settings {
+    pub port: i64,
+    pub workers: i64,
+    pub retries: i64,
+}
+
+fn sum_fields(s: &Settings) -> i64 {
+    let mut acc: i64 = 0;
+    for_fields(s) { name, field =>
+        let _ = name;
+        acc = acc + *field
+    };
+    acc
+}
+
+fn main() / {Console} {
+    comptime_assert(size_of<Packet>() == 16usize, "Packet size must be 16");
+    comptime_assert(align_of<Packet>() == 8usize, "Packet align must be 8");
+    comptime_assert(field_count<Packet>() == 3usize, "Packet has 3 fields");
+
+    let p3 = pow_n(4usize, 3); // 81
+
+    let mut unrolled: i64 = 0;
+    unroll(4usize) { i =>
+        unrolled = unrolled + ((i as i64) + 1) * 10
+    };
+
+    let mut cfg = Settings { port: 8080, workers: 4, retries: 3 };
+    for_fields_mut(&mut cfg) { name, field =>
+        when(name == "workers") { *field = *field * 2 }
+    };
+    let total = sum_fields(&cfg);
+    let tname = type_name<Settings>();
+
+    say(str_cat((
+        "fact6=", format(&FACT_6),
+        " pow=", format(&p3),
+        " unroll=", format(&unrolled),
+        " type=", tname,
+        " sum=", format(&total)
+    )))
+}

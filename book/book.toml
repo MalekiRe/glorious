@@ -1,0 +1,31 @@
+[book]
+title = "The Glorious Programming Language"
+authors = ["The Glorious Contributors"]
+description = "A systems, GPU, and WebAssembly language with linear ownership, algebraic effects, effect-checked comptime, and formal Lean 4 foundations."
+language = "en"
+src = "."
+
+[build]
+build-dir = "build"
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/glorious-lang/glorious"
+edit-url-template = "https://github.com/glorious-lang/glorious/edit/main/book/{path}"
+no-section-label = false
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.search]
+enable = true
+limit-results = 30
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 1
+boost-paragraph = 1
+expand = true
+heading-split-level = 3

@@ -1,0 +1,42 @@
+// Chapter 4: Traits, associated types, custom operators, effect-polymorphic generic Fn,
+// and zero-allocation heterogeneous tuple streaming (`push_parts` / `str_cat`).
+
+struct Vec2 { x: i64, y: i64 }
+impl Use<[0, *]> for Vec2 {}
+
+impl Add for Vec2 {
+    type Output = Vec2;
+    fn +(a: Vec2, b: Vec2) -> Vec2 {
+        Vec2 { x: a.x + b.x, y: a.y + b.y }
+    }
+}
+
+trait Render {
+    fn render(self: &Self, out: &mut String);
+}
+
+impl Render for Vec2 {
+    fn render(self: &Vec2, out: &mut String) {
+        push_parts(out, ("(", self.x, ",", self.y, ")"))
+    }
+}
+
+fn apply_twice<T, F, E: EffectRow>(x: T, f: F) -> T / E
+where
+    F: Fn<(T,), Output = T, Effects = E>,
+    T: Use<[1, 1]>
+{
+    f(f(x))
+}
+
+fn main() / {Console} {
+    let a = Vec2 { x: 1, y: 2 };
+    let b = Vec2 { x: 3, y: 4 };
+    let c = apply_twice(a, fn(v: Vec2) -> Vec2 { v + b });
+
+    let mut rendered = String::new();
+    Render::render(&c, &mut rendered);
+
+    let ir_line = str_cat(("%", 3i64, " = add i64 %", 1i64, ", %", 2i64));
+    say(str_cat((ir_line.as_str(), " | vec=", rendered.as_str())))
+}

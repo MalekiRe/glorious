@@ -1,0 +1,52 @@
+// Chapter 10: Unified `std::simd`, 64B-aligned CPU `SoaVec<T>`, and linear `GpuSoa<T>` CPU-sim DMA.
+
+use std::simd::{F32x4, F32x8, Mask4, I8x4};
+use std::soa::{SoaVec, GpuSoa, SimVramStats, with_cpu_sim_vram};
+
+struct Particle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+}
+impl Use<[0, *]> for Particle {}
+
+fn main() / {Console} {
+    // 1. Register-value SIMD: FMA, Mask4 select, reduction, packed I8x4 dot
+    let a = F32x4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32);
+    let b = F32x4::new(10.0f32, 20.0f32, 30.0f32, 40.0f32);
+    let fma = a.fma(F32x4::splat(2.0f32), b); // [12, 24, 36, 48]
+    let m: Mask4 = fma.gt(F32x4::splat(25.0f32));
+    let picked = F32x4::select(m, fma, F32x4::zero());
+    let simd_sum = picked.reduce_add() as i64; // 36 + 48 = 84
+
+    let q1 = I8x4::new(1i32, 2i32, 3i32, 4i32);
+    let q2 = I8x4::new(5i32, 6i32, 7i32, 8i32);
+    let dp = q1.dot_acc(q2, 100i32); // 170
+
+    // 2. CPU 64B-aligned SoaVec<Particle> + F32x8 column AXPY
+    let mut ps: SoaVec<Particle> = SoaVec::with_capacity(16usize);
+    for_n(8usize) { i =>
+        let fi = (i as i64) as f32;
+        ps.push(Particle { x: fi, y: fi * 2.0f32, vx: 2.0f32, vy: 1.0f32 })
+    };
+    ps.axpy_col_f32x8(0usize, 2usize, 0.5f32); // x[i] += vx[i] * 0.5 => x[i] + 1.0
+    let p3 = ps.index(3usize);
+    let p3_x = p3.x as i64; // 3 + 1 = 4
+
+    // 3. Linear GpuSoa<Particle> under CPU-sim VRAM backend (zero GPU required!)
+    let mut stats = SimVramStats::new();
+    with_cpu_sim_vram(&mut stats) {
+        let gpu = GpuSoa::from_cpu(&ps);
+        let gpu = gpu.download_col(0usize, &mut ps);
+        gpu.free()
+    };
+
+    say(str_cat((
+        "simd=", format(&simd_sum),
+        " dp4a=", format(&dp),
+        " p3x=", format(&p3_x),
+        " aligned256=", format(&stats.all_aligned_256),
+        " live_vram=", format(&stats.live_allocs)
+    )))
+}

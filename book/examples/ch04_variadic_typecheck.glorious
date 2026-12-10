@@ -1,0 +1,47 @@
+// Chapter 4: Variadic `Spread` tuple impl (`impl<H, ..R> EmitPart for (H, ..R)`),
+// verified by `glorious2 check`.
+
+trait EmitPart {
+    fn emit_into(self: Self, out: &mut String);
+}
+
+impl EmitPart for &str {
+    fn emit_into(self: &str, out: &mut String) {
+        String::push_str(out, self)
+    }
+}
+
+impl EmitPart for i64 {
+    fn emit_into(self: i64, out: &mut String) {
+        let s = format(&self);
+        String::push_str(out, s.as_str())
+    }
+}
+
+impl EmitPart for () {
+    fn emit_into(_: (), _: &mut String) {}
+}
+
+impl<H, ..R> EmitPart for (H, ..R)
+where H: EmitPart, (..R): EmitPart {
+    fn emit_into(parts: (H, ..R), out: &mut String) {
+        let (head, ..rest) = parts;
+        <H as EmitPart>::emit_into(head, out);
+        <(..R) as EmitPart>::emit_into((..rest), out)
+    }
+}
+
+fn render_ir<P>(parts: P) -> String
+where P: EmitPart {
+    let mut buf = String::new();
+    <P as EmitPart>::emit_into(parts, &mut buf);
+    buf
+}
+
+fn add3(a: i64, b: i64, c: i64) -> i64 { a + b + c }
+
+fn main() / {Console} {
+    let line = render_ir(("%", 3i64, " = add i64 %", 1i64, ", %", 2i64));
+    let total = spread_call(add3, (10i64, 20i64, 12i64));
+    say(str_cat((line.as_str(), " total=", format(&total))))
+}
