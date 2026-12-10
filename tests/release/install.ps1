@@ -150,6 +150,31 @@ if exist "%TC_DIR%\lib\glorious\glorious2.exe" (
     Set-Content -LiteralPath (Join-Path $binDir "glorious2.cmd") -Value $shimCmd -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $binDir "glorious.cmd") -Value $shimCmd -Encoding ASCII
 
+    foreach ($tool in @("glorious-build", "glorious-lsp", "glorious-fmt", "glorious-lint", "glorious-vm")) {
+        $hasLib = Test-Path -LiteralPath (Join-Path $tcDir "lib\glorious\$tool.exe")
+        $hasBin = Test-Path -LiteralPath (Join-Path $tcDir "bin\$tool.exe")
+        if ($hasLib -or $hasBin) {
+            $toolCmd = @"
+@echo off
+setlocal
+if "%GLORIOUS_HOME%"=="" set "GLORIOUS_HOME=%USERPROFILE%\.glorious"
+if "%GLORIOUS_TOOLCHAIN%"=="" (
+    if exist "%GLORIOUS_HOME%\default" set /p GLORIOUS_TOOLCHAIN=<"%GLORIOUS_HOME%\default"
+)
+set "TC_DIR=%GLORIOUS_HOME%\toolchains\%GLORIOUS_TOOLCHAIN%"
+if "%GLORIOUS_LIBRARY%"=="" set "GLORIOUS_LIBRARY=%TC_DIR%\library"
+if "%GLORIOUS_RT%"=="" set "GLORIOUS_RT=%TC_DIR%\compiler\runtime\libglorious_rt_win64.a"
+if "%GLORIOUS%"=="" set "GLORIOUS=%GLORIOUS_HOME%\bin\glorious2.cmd"
+if exist "%TC_DIR%\lib\glorious\$tool.exe" (
+    "%TC_DIR%\lib\glorious\$tool.exe" %*
+) else (
+    "%TC_DIR%\bin\$tool.exe" %*
+)
+"@
+            Set-Content -LiteralPath (Join-Path $binDir "$tool.cmd") -Value $toolCmd -Encoding ASCII
+        }
+    }
+
     Write-Info "Glorious ($tcName) installed into $GloriousHome"
     Write-Host "  Compiler: $binDir\glorious2.cmd"
     Write-Host "  Stdlib:   $tcDir\library"

@@ -39,6 +39,9 @@ try {
     $BinDir = Join-Path $GloriousHome "bin"
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     Copy-Item (Join-Path $TcDir "bin\*") $BinDir -Force
+    if (Test-Path (Join-Path $BinDir "glorious2.exe")) {
+        Set-Content -LiteralPath (Join-Path $BinDir "glorious.cmd") -Value "@echo off`r`n`"%~dp0glorious2.exe`" %*" -Encoding ASCII
+    }
 
     # Add to User PATH if missing
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -47,11 +50,19 @@ try {
         Write-Host "Added $BinDir to User PATH."
     }
     $LibDir = Join-Path $TcDir "library"
+    $RtFile = Join-Path $TcDir "compiler\runtime\libglorious_rt_win64.a"
     [Environment]::SetEnvironmentVariable("GLORIOUS_LIBRARY", $LibDir, "User")
+    if (Test-Path $RtFile) {
+        [Environment]::SetEnvironmentVariable("GLORIOUS_RT", $RtFile, "User")
+    }
+    if (Test-Path (Join-Path $BinDir "glorious2.exe")) {
+        [Environment]::SetEnvironmentVariable("GLORIOUS", (Join-Path $BinDir "glorious2.exe"), "User")
+    }
 
     Write-Host ""
     Write-Host "Glorious is installed! Restart your terminal and run:"
     Write-Host "  glorious2 --help"
+    Write-Host "  glorious-build --help"
 } finally {
     if (Test-Path $TmpDir) { Remove-Item -Recurse -Force $TmpDir }
 }

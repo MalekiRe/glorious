@@ -131,7 +131,8 @@ fi
 GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$tc_dir/library}"
 GLORIOUS_RT="${GLORIOUS_RT:-$tc_dir/compiler/runtime/libglorious_rt.a}"
 GLORIOUS_RT_SRC="${GLORIOUS_RT_SRC:-$tc_dir/compiler/runtime}"
-export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC
+GLORIOUS="${GLORIOUS:-$GLORIOUS_HOME/bin/glorious2}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
 bin="$tc_dir/lib/glorious/glorious2"
 if [ ! -x "$bin" ]; then
     bin="$tc_dir/bin/glorious2-bin"
@@ -142,6 +143,36 @@ fi
 exec "$bin" "$@"
 EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
+    done
+    cur_tc=$(active_toolchain)
+    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+        if [ -n "$cur_tc" ] && { [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/lib/glorious/$tool" ] || [ -x "$GLORIOUS_HOME/toolchains/$cur_tc/bin/$tool" ]; }; then
+            cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
+#!/bin/sh
+set -eu
+GLORIOUS_HOME="\${GLORIOUS_HOME:-\$HOME/.glorious}"
+tc="\${GLORIOUS_TOOLCHAIN:-}"
+if [ -z "\$tc" ] && [ -f "\$GLORIOUS_HOME/default" ]; then
+    tc=\$(head -n 1 "\$GLORIOUS_HOME/default")
+fi
+if [ -z "\$tc" ]; then
+    echo "${tool}: no active toolchain (run 'gloriousup default <name>' or 'gloriousup toolchain install nightly')" >&2
+    exit 1
+fi
+tc_dir="\$GLORIOUS_HOME/toolchains/\$tc"
+GLORIOUS_LIBRARY="\${GLORIOUS_LIBRARY:-\$tc_dir/library}"
+GLORIOUS_RT="\${GLORIOUS_RT:-\$tc_dir/compiler/runtime/libglorious_rt.a}"
+GLORIOUS_RT_SRC="\${GLORIOUS_RT_SRC:-\$tc_dir/compiler/runtime}"
+GLORIOUS="\${GLORIOUS:-\$GLORIOUS_HOME/bin/glorious2}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
+bin="\$tc_dir/lib/glorious/${tool}"
+if [ ! -x "\$bin" ]; then
+    bin="\$tc_dir/bin/${tool}"
+fi
+exec "\$bin" "\$@"
+EOF
+            chmod 755 "$GLORIOUS_HOME/bin/$tool"
+        fi
     done
 }
 
@@ -191,11 +222,11 @@ install_from_archive() {
         mv -f "$GLORIOUS_HOME/bin/gloriousup.new" "$GLORIOUS_HOME/bin/gloriousup"
     fi
 
-    install_shims
-
     if [ ! -f "$GLORIOUS_HOME/default" ]; then
         printf '%s\n' "$tc_name" > "$GLORIOUS_HOME/default"
     fi
+
+    install_shims
 
     ver=$(toolchain_version "$dest")
     info "installed toolchain '$tc_name' (version $ver) into $dest"

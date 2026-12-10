@@ -247,10 +247,11 @@ jobs:
           export GLORIOUS_CACHE_DIR="$PWD/build/win64-cache"
           mkdir -p "$GLORIOUS_CACHE_DIR"
           "$GLORIOUS" native --target x86_64-windows-gnu compiler/glorious2.glorious -o build/bootstrap/glorious2.exe --library library --stats
+          "$GLORIOUS" native --target x86_64-windows-gnu packages/tools/build/build.glorious -o build/bootstrap/glorious-build.exe --library library --stats
           win_rt=$(ls "$GLORIOUS_CACHE_DIR"/rt/libglorious_rt_x86_64-windows-gnu_*.a | head -n 1)
           cp "$win_rt" build/bootstrap/libglorious_rt_win64.a
-          file build/bootstrap/glorious2.exe
-          ls -lh build/bootstrap/glorious2.exe build/bootstrap/libglorious_rt_win64.a
+          file build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe
+          ls -lh build/bootstrap/glorious2.exe build/bootstrap/glorious-build.exe build/bootstrap/libglorious_rt_win64.a
       - name: Upload Stage 2 toolchain artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -270,6 +271,7 @@ jobs:
           name: glorious-win64
           path: |
             build/bootstrap/glorious2.exe
+            build/bootstrap/glorious-build.exe
             build/bootstrap/libglorious_rt_win64.a
           retention-days: 14
 
@@ -337,7 +339,7 @@ jobs:
           # Windows x86-64 self-contained toolchain zip
           WDIR="dist/stage-win/glorious-windows-x86_64"
           mkdir -p "$WDIR/bin" "$WDIR/compiler/runtime"
-          cp build/win64/glorious2.exe "$WDIR/bin/"
+          cp build/win64/glorious2.exe build/win64/glorious-build.exe "$WDIR/bin/"
           cp build/win64/libglorious_rt_win64.a "$WDIR/compiler/runtime/"
           cp -R library "$WDIR/library"
           cp README.md "$WDIR/"

@@ -145,7 +145,8 @@ fi
 GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$tc_dir/library}"
 GLORIOUS_RT="${GLORIOUS_RT:-$tc_dir/compiler/runtime/libglorious_rt.a}"
 GLORIOUS_RT_SRC="${GLORIOUS_RT_SRC:-$tc_dir/compiler/runtime}"
-export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC
+GLORIOUS="${GLORIOUS:-$GLORIOUS_HOME/bin/glorious2}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
 bin="$tc_dir/lib/glorious/glorious2"
 if [ ! -x "$bin" ]; then
     bin="$tc_dir/bin/glorious2-bin"
@@ -156,6 +157,35 @@ fi
 exec "$bin" "$@"
 EOF
         chmod 755 "$GLORIOUS_HOME/bin/$shim"
+    done
+    for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+        if [ -x "$TC_DIR/lib/glorious/$tool" ] || [ -x "$TC_DIR/bin/$tool" ]; then
+            cat > "$GLORIOUS_HOME/bin/$tool" <<EOF
+#!/bin/sh
+set -eu
+GLORIOUS_HOME="\${GLORIOUS_HOME:-\$HOME/.glorious}"
+tc="\${GLORIOUS_TOOLCHAIN:-}"
+if [ -z "\$tc" ] && [ -f "\$GLORIOUS_HOME/default" ]; then
+    tc=\$(head -n 1 "\$GLORIOUS_HOME/default")
+fi
+if [ -z "\$tc" ]; then
+    echo "${tool}: no active toolchain configured in \$GLORIOUS_HOME" >&2
+    exit 1
+fi
+tc_dir="\$GLORIOUS_HOME/toolchains/\$tc"
+GLORIOUS_LIBRARY="\${GLORIOUS_LIBRARY:-\$tc_dir/library}"
+GLORIOUS_RT="\${GLORIOUS_RT:-\$tc_dir/compiler/runtime/libglorious_rt.a}"
+GLORIOUS_RT_SRC="\${GLORIOUS_RT_SRC:-\$tc_dir/compiler/runtime}"
+GLORIOUS="\${GLORIOUS:-\$GLORIOUS_HOME/bin/glorious2}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
+bin="\$tc_dir/lib/glorious/${tool}"
+if [ ! -x "\$bin" ]; then
+    bin="\$tc_dir/bin/${tool}"
+fi
+exec "\$bin" "\$@"
+EOF
+            chmod 755 "$GLORIOUS_HOME/bin/$tool"
+        fi
     done
 }
 

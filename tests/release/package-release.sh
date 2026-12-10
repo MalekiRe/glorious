@@ -146,10 +146,32 @@ fi
 GLORIOUS_LIBRARY=\${GLORIOUS_LIBRARY:-\$root/library}
 GLORIOUS_RT=\${GLORIOUS_RT:-\$root/compiler/runtime/libglorious_rt.a}
 GLORIOUS_RT_SRC=\${GLORIOUS_RT_SRC:-\$root/compiler/runtime}
-export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC
+GLORIOUS=\${GLORIOUS:-\$here/glorious2}
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
 exec "\$root/lib/glorious/glorious2" "\$@"
 EOF
     chmod 755 "$STAGE/bin/$exe"
+done
+
+COMP_DIR=$(dirname "$COMPILER")
+for tool in glorious-build glorious-lsp glorious-fmt glorious-lint glorious-vm; do
+    if [[ -x "$COMP_DIR/$tool" ]]; then
+        cp "$COMP_DIR/$tool" "$STAGE/lib/glorious/$tool"
+        chmod 755 "$STAGE/lib/glorious/$tool"
+        cat > "$STAGE/bin/$tool" <<EOF
+#!/bin/sh
+set -eu
+here=\$(cd "\$(dirname "\$0")" && pwd)
+root=\$(cd "\$here/.." && pwd)
+GLORIOUS_LIBRARY=\${GLORIOUS_LIBRARY:-\$root/library}
+GLORIOUS_RT=\${GLORIOUS_RT:-\$root/compiler/runtime/libglorious_rt.a}
+GLORIOUS_RT_SRC=\${GLORIOUS_RT_SRC:-\$root/compiler/runtime}
+GLORIOUS=\${GLORIOUS:-\$here/glorious2}
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
+exec "\$root/lib/glorious/$tool" "\$@"
+EOF
+        chmod 755 "$STAGE/bin/$tool"
+    fi
 done
 
 cp "$ROOT/tests/release/gloriousup" "$STAGE/bin/gloriousup"

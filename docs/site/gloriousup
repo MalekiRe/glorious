@@ -59,18 +59,48 @@ active_toolchain() {
   fi
 }
 
+write_tool_shim() {
+  shim_name="$1"
+  target_name="$2"
+  cat > "$GLORIOUS_HOME/bin/$shim_name" <<EOF
+#!/bin/sh
+set -eu
+GLORIOUS_HOME="\${GLORIOUS_HOME:-\$HOME/.glorious}"
+tc="\${GLORIOUS_TOOLCHAIN:-}"
+if [ -z "\$tc" ] && [ -f "\$GLORIOUS_HOME/default" ]; then
+  tc=\$(head -n 1 "\$GLORIOUS_HOME/default")
+fi
+if [ -z "\$tc" ]; then
+  echo "${shim_name}: no active toolchain configured in \$GLORIOUS_HOME" >&2
+  exit 1
+fi
+tc_dir="\$GLORIOUS_HOME/toolchains/\$tc"
+GLORIOUS_LIBRARY="\${GLORIOUS_LIBRARY:-\$tc_dir/library}"
+GLORIOUS_RT="\${GLORIOUS_RT:-\$tc_dir/compiler/runtime/libglorious_rt.a}"
+GLORIOUS_RT_SRC="\${GLORIOUS_RT_SRC:-\$tc_dir/compiler/runtime}"
+GLORIOUS="\${GLORIOUS:-\$GLORIOUS_HOME/bin/glorious2}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC GLORIOUS
+bin="\$tc_dir/lib/glorious/${target_name}"
+if [ ! -x "\$bin" ]; then
+  bin="\$tc_dir/bin/${target_name}"
+fi
+exec "\$bin" "\$@"
+EOF
+  chmod +x "$GLORIOUS_HOME/bin/$shim_name"
+}
+
 link_toolchain() {
   tc="$1"
   tc_dir="$GLORIOUS_HOME/toolchains/$tc"
   [ -d "$tc_dir" ] || err "toolchain '$tc' is not installed"
   mkdir -p "$GLORIOUS_HOME/bin"
   for bin in glorious2 gloriousc glorious-build glorious-lsp glorious-fmt glorious-lint glorious-bindgen glorious-vm; do
-    if [ -f "$tc_dir/bin/$bin" ]; then
-      ln -sf "$tc_dir/bin/$bin" "$GLORIOUS_HOME/bin/$bin"
+    if [ -f "$tc_dir/bin/$bin" ] || [ -f "$tc_dir/lib/glorious/$bin" ]; then
+      write_tool_shim "$bin" "$bin"
     fi
   done
-  if [ -f "$tc_dir/bin/glorious2" ]; then
-    ln -sf "$tc_dir/bin/glorious2" "$GLORIOUS_HOME/bin/glorious"
+  if [ -f "$tc_dir/bin/glorious2" ] || [ -f "$tc_dir/lib/glorious/glorious2" ]; then
+    write_tool_shim "glorious" "glorious2"
   fi
   if [ -d "$tc_dir/library" ]; then
     rm -rf "$GLORIOUS_HOME/library"
@@ -143,6 +173,9 @@ cmd_show() {
     say "compiler: $GLORIOUS_HOME/bin/glorious2"
   else
     say "compiler: (not installed yet — run 'gloriousup update')"
+  fi
+  if [ -x "$GLORIOUS_HOME/bin/glorious-build" ]; then
+    say "build tool: $GLORIOUS_HOME/bin/glorious-build"
   fi
   say ""
   say "installed toolchains:"
