@@ -79,15 +79,20 @@ pub fn head_id(s: &mut Store, x: &str, decl: usize) -> usize {
     }
 }
 
+pub const LOCAL_LIFE: usize = 999999;
+
 pub fn fresh(s: &mut Store) -> usize { fresh_lit(s, LitKind::Plain) }
 pub fn fresh_lit(s: &mut Store, lit: LitKind) -> usize { let v = s.binds.len(); Vec::push(&mut s.binds, NONE); Vec::push(&mut s.lits, lit); push_leaf(s, T_VAR, v) }
 pub fn con(s: &mut Store, h: usize, args: &Vec<usize>) -> usize { push_node(s, T_CON, h, args, args.len(), 0, NONE) }
 pub fn con0(s: &mut Store, name: &str) -> usize { let h = head_id(s, name, NONE); push_leaf(s, T_CON, h) }
 pub fn tuple(s: &mut Store, args: &Vec<usize>) -> usize { push_node(s, T_TUPLE, 0, args, args.len(), 0, NONE) }
-fn make_ref(s: &mut Store, h: usize, t: usize) -> usize { let a = s.kids.len(); Vec::push(&mut s.kids, t); Vec::push(&mut s.nodes, TNode { k: T_REF, h: h, a: a, n: 1, m: 0, row: NONE }); s.nodes.len() - 1 }
-pub fn reference(s: &mut Store, uniq: Bool, t: usize) -> usize { make_ref(s, if(uniq) { 1 } else { 0 }, t) }
-pub fn reference_any(s: &mut Store, t: usize) -> usize { make_ref(s, 2, t) }
+fn make_ref(s: &mut Store, h: usize, t: usize, l: usize) -> usize { let a = s.kids.len(); Vec::push(&mut s.kids, t); Vec::push(&mut s.nodes, TNode { k: T_REF, h: h, a: a, n: 1, m: 0, row: l }); s.nodes.len() - 1 }
+pub fn reference(s: &mut Store, uniq: Bool, t: usize) -> usize { make_ref(s, if(uniq) { 1 } else { 0 }, t, NONE) }
+pub fn reference_life(s: &mut Store, uniq: Bool, t: usize, l: usize) -> usize { make_ref(s, if(uniq) { 1 } else { 0 }, t, l) }
+pub fn reference_any(s: &mut Store, t: usize) -> usize { make_ref(s, 2, t, NONE) }
 pub fn life(s: &mut Store) -> usize { push_leaf(s, T_LIFE, 0) }
+pub fn named_life(s: &mut Store, h: usize) -> usize { push_leaf(s, T_LIFE, h) }
+pub fn life_param(s: &mut Store, i: usize) -> usize { let a = s.kids.len(); Vec::push(&mut s.nodes, TNode { k: T_LIFE, h: i, a: a, n: 0, m: 1, row: NONE }); s.nodes.len() - 1 }
 pub fn rigid(s: &mut Store, name: &str) -> usize { let i = name_id(s, name); push_leaf(s, T_RIGID, i) }
 pub fn param(s: &mut Store, i: usize) -> usize { push_leaf(s, T_PARAM, i) }
 pub fn callable(s: &mut Store, params: &Vec<usize>, ret: usize, effs: &Vec<usize>, row: usize) -> usize {
@@ -395,11 +400,12 @@ fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool { all_of(count
 pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
     let x = find_mut(s, t); let n = s.nodes[x];
     if(n.k == T_PARAM) { if(n.h < args.len()) { args[n.h] } else { x } }
+    else if(n.k == T_LIFE and { n.m == 1 }) { if(n.h < args.len() and { args[n.h] != NONE } and { s.nodes[find(s, args[n.h])].k == T_LIFE }) { args[n.h] } else { x } }
     else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.n == 0 } }) { x }
     else {
         let (count, mut same) = (if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }, true);
         let out = map_n(count) { i => let c = s.kids[n.a + i]; let d = subst(s, c, args); when(d != c) { same = false }; d };
-        let row = if(n.k == T_FN and { n.row != NONE }) { subst(s, n.row, args) } else { n.row };
+        let row = if((n.k == T_FN or { n.k == T_REF }) and { n.row != NONE }) { subst(s, n.row, args) } else { n.row };
         if(same and { row == n.row }) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, row) }
     }
 }

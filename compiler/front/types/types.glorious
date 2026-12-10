@@ -10,13 +10,14 @@ pub use declare::{Cx, TErr};
 
 use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, read_file, write_file_atomic};
-use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree};
+use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree, each_own_tok};
+use crate::front::lex::{Kind as TokenKind};
 use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
-use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST};
-use crate::front::names::model::{ftree};
-use crate::front::types::model::{param, tuple};
-use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, BoundI};
-use crate::front::types::infer::{check_fn, const_type, check_const_val_keep};
+use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST, K_TYPE, K_CTOR, K_OP};
+use crate::front::names::model::{ftree, V_PUB};
+use crate::front::types::model::{param, tuple, find, parts, T_CON, T_TUPLE, T_FN, T_REF};
+use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, ctor_info, type_children, fail, BoundI};
+use crate::front::types::infer::{check_fn, const_type, check_const_val_keep, impl_subsumes, neg_matches_ty};
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     let im = cx.impls[ii]; let head = show(&cx.s, im.self_ty, false);
@@ -135,7 +136,7 @@ fn check_impl_fn(p: &Program, cx: &mut Cx, j: usize) {
     let (ii, node) = cx.impl_fns[j]; let im = cx.impls[ii];
     when(Tree::fn_body(ftree(p, im.file), node).is_some()) {
         let (sig, name) = (impl_fn_sig(p, cx, j), impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node)));
-        check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, false)
+        check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, true)
     }
 }
 
@@ -156,8 +157,168 @@ fn has_const_block_cst(t: &Tree, n: usize) -> Bool {
     any_of(last - n + 1) { off => t.nodes[n + off].kind == Kind::ConstBlock }
 }
 
+fn ty_requires_decl(p: &Program, cx: &mut Cx, target: usize, t: usize, visiting: &mut Vec<usize>, depth: usize) -> Bool {
+    when(depth > 16) { return(false, @ty_requires_decl) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) {
+        let ps = parts(&cx.s, x);
+        any_of(ps.len()) { i => ty_requires_decl(p, cx, target, ps[i], visiting, depth + 1) }
+    } else if(n.k == T_CON) {
+        let d = cx.s.heads[n.h].decl;
+        if(d == NONE) { false }
+        else if(d == target) { true }
+        else if(visiting.contains(&d)) { false }
+        else {
+            let mut ctors = Vec::new();
+            for_n(p.decls.len()) { k => when(p.decls[k].kind == K_CTOR and { p.decls[k].owner == d }) { Vec::push(&mut ctors, k) } };
+            if(ctors.len() == 0) { false }
+            else {
+                Vec::push(visiting, d);
+                let res = all_of(ctors.len()) { ci =>
+                    let fty = ctor_info(p, cx, ctors[ci]).fields;
+                    let fs = parts(&cx.s, find(&cx.s, fty));
+                    any_of(fs.len()) { fi => ty_requires_decl(p, cx, target, fs[fi], visiting, depth + 1) }
+                };
+                Vec::pop(visiting);
+                res
+            }
+        }
+    } else { false }
+}
+
+fn check_uninhabited_types(p: &Program, cx: &mut Cx) {
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_TYPE and { f != NO } and { not(p.files[f].library) }) {
+            let mut ctors = Vec::new();
+            for_n(p.decls.len()) { k => when(p.decls[k].kind == K_CTOR and { p.decls[k].owner == d }) { Vec::push(&mut ctors, k) } };
+            when(ctors.len() > 0) {
+                let mut vis = Vec::new();
+                let uninh = all_of(ctors.len()) { ci =>
+                    let fty = ctor_info(p, cx, ctors[ci]).fields;
+                    let fs = parts(&cx.s, find(&cx.s, fty));
+                    any_of(fs.len()) { fi => ty_requires_decl(p, cx, d, fs[fi], &mut vis, 0) }
+                };
+                when(uninh) {
+                    let (at, _) = Tree::span(ftree(p, f), p.decls[d].node);
+                    let nm = clone(&p.decls[d].name);
+                    cx.err_stmt = NONE;
+                    fail(cx, f, at, str_cat(("type `", &nm, "` holds a value of itself in every constructor, so no value of it can be built: give it a constructor that does not, or hold the value in an `Array` or behind a reference")))
+                }
+            }
+        }
+    }
+}
+
+fn check_impl_coherence(p: &Program, cx: &mut Cx) {
+    let n_impls = cx.impls.len();
+    for_n(n_impls) { a =>
+        let ima = cx.impls[a];
+        when(ima.trait_decl != NONE and { ima.node != NONE }) {
+            for_range(a + 1, n_impls) { b =>
+                let imb = cx.impls[b];
+                when(imb.trait_decl == ima.trait_decl and { imb.node != NONE } and { not(p.files[ima.file].library) or { not(p.files[imb.file].library) } }) {
+                    when(impl_subsumes(cx, a, b) and { impl_subsumes(cx, b, a) }) {
+                        let (err_f, err_n) = if(not(p.files[imb.file].library)) { (imb.file, imb.node) } else { (ima.file, ima.node) };
+                        let (at, _) = Tree::span(ftree(p, err_f), err_n);
+                        let tn = clone(&p.decls[ima.trait_decl].name);
+                        let sn = show(&cx.s, imb.self_ty, false);
+                        cx.err_stmt = NONE;
+                        fail(cx, err_f, at, str_cat(("`", &tn, "` is implemented twice for `", &sn, "`")))
+                    }
+                }
+            };
+            when(not(p.files[ima.file].library)) {
+                for_n(cx.neg_impls.len()) { ni =>
+                    let (ntr, nself, _, _) = cx.neg_impls[ni];
+                    when(ntr == ima.trait_decl and { ima.glen == 0 } and { neg_matches_ty(cx, nself, ima.self_ty) }) {
+                        let (at, _) = Tree::span(ftree(p, ima.file), ima.node);
+                        let tn = clone(&p.decls[ima.trait_decl].name);
+                        let sn = show(&cx.s, ima.self_ty, false);
+                        cx.err_stmt = NONE;
+                        fail(cx, ima.file, at, str_cat(("`", &sn, "` is said not to have `", &tn, "` (`impl !", &tn, " for ", &sn, "`), and an implementation says it does")))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_op_quantities(p: &Program, cx: &mut Cx) {
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_OP and { f != NO } and { not(p.files[f].library) }) {
+            let (t, node) = (ftree(p, f), p.decls[d].node);
+            when(Tree::child(t, node, Kind::Quantity)) { q =>
+                let (at, _) = Tree::span(t, q);
+                let is_never = match(Tree::child(t, node, Kind::RetType)) {
+                    Some(r) => let tys = type_children(t, r); tys.len() > 0 and { Tree::kind(t, tys[0]) == Kind::NeverType },
+                    None => false
+                };
+                let (mut bad_hi, mut hi_nonzero, mut idx) = (false, false, 0);
+                each_own_tok(t, q) { ti =>
+                    let txt = Tree::token_text(t, ti);
+                    let tk = t.tokens[ti].kind;
+                    when(tk == TokenKind::Int or { txt == "*" } or { txt == "infinity" }) {
+                        when(idx == 1) {
+                            when(txt != "0") { hi_nonzero = true };
+                            when(txt == "*" or { txt == "infinity" } or { txt != "0" and { txt != "1" } }) { bad_hi = true }
+                        };
+                        idx = idx + 1
+                    }
+                };
+                if(is_never and { hi_nonzero }) {
+                    let onm = clone(&p.decls[d].name);
+                    cx.err_stmt = NONE;
+                    fail(cx, f, at, str_cat(("operation `", &onm, "` does not return, so it has no resumption to say this of")))
+                } else when(bad_hi) {
+                    let onm = clone(&p.decls[d].name);
+                    cx.err_stmt = NONE;
+                    fail(cx, f, at, str_cat(("operation `", &onm, "`: a resumption is used at most once, so write `[0, 1]` or `[1, 1]`")))
+                }
+            }
+        }
+    }
+}
+
+fn find_priv_type(p: &Program, cx: &Cx, home: usize, t: usize, depth: usize) -> usize {
+    when(t == NONE or { depth > 12 }) { return(NONE, @find_priv_type) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_CON) {
+        let hd = cx.s.heads[n.h].decl;
+        if(hd != NONE and { p.decls[hd].kind == K_TYPE } and { p.decls[hd].home == home } and { p.decls[hd].vis != V_PUB }) { hd }
+        else { let ps = parts(&cx.s, x); find_map_n(ps.len()) { i => let r = find_priv_type(p, cx, home, ps[i], depth + 1); some_if(r != NONE, r) } else { NONE } }
+    } else if(n.k == T_TUPLE or { n.k == T_REF } or { n.k == T_FN }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        find_map_n(count) { i => let r = find_priv_type(p, cx, home, cx.s.kids[n.a + i], depth + 1); some_if(r != NONE, r) } else { NONE }
+    } else { NONE }
+}
+
+fn check_pub_privacy(p: &Program, cx: &mut Cx) {
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_FN and { f != NO } and { not(p.files[f].library) } and { p.decls[d].vis == V_PUB } and { p.decls[d].home != 0 } and { p.decls[d].own_type.len() == 0 }) {
+            let sig = fn_sig(p, cx, d);
+            when(sig.ok) {
+                let priv_d = find_priv_type(p, cx, p.decls[d].home, sig.ty, 0);
+                when(priv_d != NONE) {
+                    let (at, _) = Tree::span(ftree(p, f), p.decls[d].node);
+                    let fnm = clone(&p.decls[d].name);
+                    let pnm = clone(&p.decls[priv_d].name);
+                    cx.err_stmt = NONE;
+                    fail(cx, f, at, str_cat(("`", &fnm, "` is `pub`, but its type has `", &pnm, "` in it, which is private to its module")))
+                }
+            }
+        }
+    }
+}
+
 fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     let mut cx = new_cx(p); cx.record_hover = record_hover; collect_impls(p, &mut cx);
+    check_uninhabited_types(p, &mut cx);
+    check_impl_coherence(p, &mut cx);
+    check_op_quantities(p, &mut cx);
+    check_pub_privacy(p, &mut cx);
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(f != NO and { not(p.files[f].library) }) { check_fn_decl(p, &mut cx, d, true) } };
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) } and { has_const_block_cst(ftree(p, f), p.decls[d].node) }) { let ct = const_type(p, &mut cx, d); check_const_val_keep(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () } };
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) { check_default_method(p, &mut cx, d) } };
