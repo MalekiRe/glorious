@@ -22,7 +22,7 @@ use crate::front::hir::{
 };
 use crate::front::types::{Cx};
 use crate::front::types::model::{
-    find, strip_refs, kid, parts, fn_params, fn_ret, push_node, subst, show,
+    find, strip_refs, kid, parts, fn_params, fn_ret, push_node, subst, show, head_id, con,
     T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, NONE
 };
 use crate::front::types::declare::{fn_sig, ctor_info, inherent_lookup, last_name_token};
@@ -188,8 +188,82 @@ pub fn ct_type_name(cx: &Cx, st: usize) -> String {
             out.push(')'); out
         } else if(n.k == T_REF and { n.n > 0 }) {
             str_cat((if(n.h == 1) { "&mut " } else { "&" }, ct_type_name(cx, cx.s.kids[n.a]).as_str()))
+        } else if(n.k == T_CON and { cx.s.heads[n.h].name.as_str().starts_with("%variant#") }) {
+            let hn = cx.s.heads[n.h].name.as_str();
+            let bs = hn.as_bytes();
+            let mut cut = 9usize;
+            while({ cut < bs.len() and { int(bs[cut]) != 35 } }) { cut = cut + 1 };
+            let base = if(cut + 1 < hn.len()) { hn.slice(cut + 1, hn.len()) } else { hn };
+            let mut out = String::from(base);
+            let mut first = true;
+            for_n(n.n) { i =>
+                let ak = find(&cx.s, cx.s.kids[n.a + i]);
+                when(cx.s.nodes[ak].k != T_LIFE) {
+                    if(first) { out.push('<'); first = false } else { out.push_str(", ") };
+                    out.push_str(ct_type_name(cx, ak).as_str())
+                }
+            };
+            when(not(first)) { out.push('>') };
+            out
         } else { show(&cx.s, x, false) }
     }
+}
+
+pub fn ct_is_enum(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> Bool {
+    when(st == NONE) { return(false, @ct_is_enum) };
+    let x = find(&cx.s, st);
+    when(ct_is_bool_ty(cx, x)) { return(false, @ct_is_enum) };
+    let n = cx.s.nodes[x];
+    when(n.k != T_CON) { return(false, @ct_is_enum) };
+    let decl = cx.s.heads[n.h].decl;
+    when(decl == NONE or { p.decls[decl].kind != K_TYPE }) { return(false, @ct_is_enum) };
+    if(p.decls[decl].file != NAMES_NO) {
+        Tree::kind(ftree(p, p.decls[decl].file), p.decls[decl].node) == Kind::Enum
+    } else {
+        let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => v.len(), None => 0 };
+        ctors >= 2
+    }
+}
+
+pub fn ct_is_struct(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> Bool {
+    when(st == NONE) { return(false, @ct_is_struct) };
+    let x = find(&cx.s, st);
+    let n = cx.s.nodes[x];
+    if(n.k == T_TUPLE) { true }
+    else if(n.k == T_CON and { cx.s.heads[n.h].decl != NONE }) {
+        let decl = cx.s.heads[n.h].decl;
+        if(p.decls[decl].kind == K_CTOR) { true }
+        else if(p.decls[decl].kind != K_TYPE) { false }
+        else if(p.decls[decl].file != NAMES_NO) {
+            Tree::kind(ftree(p, p.decls[decl].file), p.decls[decl].node) == Kind::Struct
+        } else {
+            let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => v.len(), None => 0 };
+            ctors == 1
+        }
+    } else { false }
+}
+
+pub fn ct_enum_variants(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+    when(not(ct_is_enum(p, cx, ctors_of, st))) { return(None, @ct_enum_variants) };
+    let x = find(&cx.s, st);
+    let decl = cx.s.heads[cx.s.nodes[x].h].decl;
+    let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+    Some((decl, ctors, parts(&cx.s, x)))
+}
+
+pub fn ct_variant_count_of(p: &Source, cx: &Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> usize {
+    match(ct_enum_variants(p, cx, ctors_of, st)) { Some((_, cs, _)) => cs.len(), None => 0 }
+}
+
+pub fn ct_variant_payload_ty(p: &Source, cx: &mut Cx, cd: usize, targs: &Vec<usize>) -> usize {
+    let owner = p.decls[cd].owner;
+    let label = if(owner != NAMES_NO) {
+        str_cat(("%variant#", cd, "#", p.decls[owner].name.as_str(), "::", p.decls[cd].name.as_str()))
+    } else {
+        str_cat(("%variant#", cd, "#", p.decls[cd].name.as_str()))
+    };
+    let h = head_id(&mut cx.s, label.as_str(), cd);
+    con(&mut cx.s, h, targs)
 }
 
 pub fn ct_struct_fields(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, st: usize) -> Option<Vec<(String, usize)>> {
@@ -201,19 +275,23 @@ pub fn ct_struct_fields(p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<u
         Some(map_n(ps.len()) { i => (i.to_string(), ps[i]) })
     } else if(n.k == T_CON and { cx.s.heads[n.h].decl != NONE }) {
         let decl = cx.s.heads[n.h].decl;
-        let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
-        if(ctors.len() != 1) { None } else {
-            let cd = ctors[0];
-            let ci = ctor_info(p, cx, cd);
-            let targs = parts(&cx.s, x);
-            let f_ty = if(targs.len() > 0) { subst(&mut cx.s, ci.fields, &targs) } else { ci.fields };
-            let fts = parts(&cx.s, f_ty);
-            let fnames = &p.decls[cd].fields;
-            Some(map_n(fts.len()) { i =>
-                let nm = if(i < fnames.len() and { not(fnames[i].is_empty()) }) { clone(&fnames[i]) } else { i.to_string() };
-                (nm, fts[i])
-            })
-        }
+        let cd = if(p.decls[decl].kind == K_CTOR) {
+            decl
+        } else if(ct_is_enum(p, cx, ctors_of, x)) {
+            return(None, @ct_struct_fields)
+        } else {
+            let ctors = match(HashMap::get(ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() };
+            if(ctors.len() != 1) { return(None, @ct_struct_fields) } else { ctors[0] }
+        };
+        let ci = ctor_info(p, cx, cd);
+        let targs = parts(&cx.s, x);
+        let f_ty = if(targs.len() > 0) { subst(&mut cx.s, ci.fields, &targs) } else { ci.fields };
+        let fts = parts(&cx.s, f_ty);
+        let fnames = &p.decls[cd].fields;
+        Some(map_n(fts.len()) { i =>
+            let nm = if(i < fnames.len() and { not(fnames[i].is_empty()) }) { clone(&fnames[i]) } else { i.to_string() };
+            (nm, fts[i])
+        })
     } else { None }
 }
 
@@ -297,7 +375,8 @@ fn ct_lower_ty_local(
             match(ct_scalar_bits(nm)) {
                 Some((bits, _)) => intern(ts, Ty::Scalar(bits)),
                 None =>
-                    let decl = cx.s.heads[n.h].decl;
+                    let raw_decl = cx.s.heads[n.h].decl;
+                    let decl = if(raw_decl != NONE and { p.decls[raw_decl].kind == K_CTOR } and { p.decls[raw_decl].owner != NAMES_NO }) { p.decls[raw_decl].owner } else { raw_decl };
                     if(decl == NONE or { p.decls[decl].kind != K_TYPE }) { intern(ts, Ty::Int) } else {
                         let tid = match(HashMap::get(tids, &decl)) { Some(id) => *id, None => let id = *next_tid; *next_tid = id + 1; HashMap::insert(tids, decl, id); id };
                         let ps0 = parts(&cx.s, x);
@@ -1052,23 +1131,41 @@ fn ct_eval_intrinsic(
         let msg = match(ct_deref_val(env, &mv)) { CtVal::Str(s) => clone(s), _ => String::from("comptime abort") };
         ct_fail(str_cat(("comptime abort: ", msg.as_str())))
     };
-    if((name == "size_of" or { name == "align_of" } or { name == "type_name" } or { name == "field_count" }) and { args.len() == 0 }) {
+    if((name == "size_of" or { name == "align_of" } or { name == "type_name" } or { name == "field_count" } or { name == "is_enum" } or { name == "is_struct" } or { name == "variant_count" }) and { args.len() == 0 }) {
         let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
         let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
         let st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
         if(name == "size_of") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).0 as i128, -64i128)), @ct_eval_intrinsic) }
         else if(name == "align_of") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).1 as i128, -64i128)), @ct_eval_intrinsic) }
         else if(name == "type_name") { return(Some(CtVal::Str(ct_type_name(cx, st))), @ct_eval_intrinsic) }
+        else if(name == "is_enum") { return(Some(CtVal::Bool(ct_is_enum(p, cx, ctors_of, st))), @ct_eval_intrinsic) }
+        else if(name == "is_struct") { return(Some(CtVal::Bool(ct_is_struct(p, cx, ctors_of, st))), @ct_eval_intrinsic) }
+        else if(name == "variant_count") { return(Some(CtVal::Int(ct_variant_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
         else { return(Some(CtVal::Int(ct_field_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
     };
-    if((name == "size_of_val" or { name == "align_of_val" } or { name == "type_name_of" } or { name == "field_count_of" }) and { args.len() == 1 }) {
-        let _ = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+    if((name == "size_of_val" or { name == "align_of_val" } or { name == "type_name_of" } or { name == "field_count_of" } or { name == "is_enum_of" } or { name == "is_struct_of" } or { name == "variant_count_of" }) and { args.len() == 1 }) {
         let st0 = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, args[0]), 0);
         let st = if(st0 != NONE and { cx.s.nodes[st0].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, st0, 0), 0) } else { st0 };
         if(name == "size_of_val") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).0 as i128, -64i128)), @ct_eval_intrinsic) }
         else if(name == "align_of_val") { return(Some(CtVal::Int(ct_layout_of(p, cx, ctors_of, st).1 as i128, -64i128)), @ct_eval_intrinsic) }
         else if(name == "type_name_of") { return(Some(CtVal::Str(ct_type_name(cx, st))), @ct_eval_intrinsic) }
+        else if(name == "is_enum_of") { return(Some(CtVal::Bool(ct_is_enum(p, cx, ctors_of, st))), @ct_eval_intrinsic) }
+        else if(name == "is_struct_of") { return(Some(CtVal::Bool(ct_is_struct(p, cx, ctors_of, st))), @ct_eval_intrinsic) }
+        else if(name == "variant_count_of") { return(Some(CtVal::Int(ct_variant_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
         else { return(Some(CtVal::Int(ct_field_count_of(p, cx, ctors_of, st) as i128, -64i128)), @ct_eval_intrinsic) }
+    };
+    if(name == "variant_tag" and { args.len() == 1 }) {
+        let val_v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let st0 = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, args[0]), 0);
+        let st = if(st0 != NONE and { cx.s.nodes[st0].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, st0, 0), 0) } else { st0 };
+        let idx = match(ct_enum_variants(p, cx, ctors_of, st)) {
+            Some((_, ctors, _)) => match(ct_deref_val(env, &val_v)) {
+                CtVal::Record(cd, _) => find_idx(ctors.len()) { ci => ctors[ci] == *cd } else { 0usize },
+                _ => 0usize
+            },
+            None => 0usize
+        };
+        return(Some(CtVal::Int(idx as i128, -64i128)), @ct_eval_intrinsic)
     };
     if(name == "fixed_len_at" and { args.len() == 1 }) {
         let v = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
@@ -1234,6 +1331,179 @@ fn ct_eval_for_fields_of(
     CtVal::Unit
 }
 
+fn ct_eval_for_fields_pair(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, a_e: usize, b_e: usize, body_e: usize
+) -> CtVal / {CtErr} {
+    let a_v = eval_expr(p, cx, ctors_of, call_targs, env, a_e);
+    let b_v = eval_expr(p, cx, ctors_of, call_targs, env, b_e);
+    let val_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, a_e), 0);
+    let target_st = if(val_st != NONE and { cx.s.nodes[val_st].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, val_st, 0), 0) } else { val_st };
+    let fields = match(ct_struct_fields(p, cx, ctors_of, target_st)) {
+        Some(fs) => fs,
+        None => ct_fail(str_cat(("comptime `for_fields_pair` requires a struct or tuple, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_fields_pair` expects a trailing block `{ name, a, b => ... }`")) };
+    when(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_fields_pair) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    let f_rigid_h = {
+        let cty = find(&cx.s, ct_expr_st(cx, body_e));
+        if(cty != NONE and { cx.s.nodes[cty].k == T_FN } and { cx.s.nodes[cty].n >= 2 }) {
+            let p1 = strip_refs(&cx.s, cx.s.kids[cx.s.nodes[cty].a + 1]);
+            if(cx.s.nodes[p1].k == T_RIGID) { cx.s.nodes[p1].h } else { NONE }
+        } else { NONE }
+    };
+    let acid = match(a_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    let bcid = match(b_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    for_n(fields.len()) { fi =>
+        when(env.jump_val.is_none()) {
+            ct_step(env);
+            let fva = match(&env.cells[acid]) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { CtVal::Unit },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { clone_ct_val(&xs[fi]) } else { CtVal::Unit },
+                _ => CtVal::Unit
+            };
+            let fvb = match(&env.cells[bcid]) {
+                CtVal::Record(_, fs) => if(fi < fs.len()) { clone_ct_val(&fs[fi]) } else { CtVal::Unit },
+                CtVal::Tuple(xs) => if(fi < xs.len()) { clone_ct_val(&xs[fi]) } else { CtVal::Unit },
+                _ => CtVal::Unit
+            };
+            let fcida = ct_push_cell(env, fva);
+            let fcidb = ct_push_cell(env, fvb);
+            let saved_b = env.binds.len();
+            let saved_r = env.rigids.len();
+            when(f_rigid_h != NONE) { Vec::push(&mut env.rigids, (f_rigid_h, fields[fi].1)) };
+            when(cl.pats.len >= 1) { let fnm = clone(&fields[fi].0); ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(fnm), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Ref(fcida), false) };
+            when(cl.pats.len >= 3) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 2], CtVal::Ref(fcidb), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b);
+            Vec::truncate(&mut env.rigids, saved_r)
+        }
+    };
+    CtVal::Unit
+}
+
+fn ct_eval_for_variants(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, val_e: usize, body_e: usize
+) -> CtVal / {CtErr} {
+    let val_v = eval_expr(p, cx, ctors_of, call_targs, env, val_e);
+    let val_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, val_e), 0);
+    let target_st = if(val_st != NONE and { cx.s.nodes[val_st].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, val_st, 0), 0) } else { val_st };
+    let (_, ctors, targs) = match(ct_enum_variants(p, cx, ctors_of, target_st)) {
+        Some(v) => v,
+        None => ct_fail(str_cat(("comptime `for_variants` requires an enum, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_variants` expects a trailing block `{ name, payload => ... }`")) };
+    when(clauses.len == 0 or { ctors.len() == 0 }) { return(CtVal::Unit, @ct_eval_for_variants) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    let v_rigid_h = {
+        let cty = find(&cx.s, ct_expr_st(cx, body_e));
+        if(cty != NONE and { cx.s.nodes[cty].k == T_FN } and { cx.s.nodes[cty].n >= 2 }) {
+            let p1 = strip_refs(&cx.s, cx.s.kids[cx.s.nodes[cty].a + 1]);
+            if(cx.s.nodes[p1].k == T_RIGID) { cx.s.nodes[p1].h } else { NONE }
+        } else { NONE }
+    };
+    let cid = match(val_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    let active_cd = match(&env.cells[cid]) { CtVal::Record(cd, _) => *cd, _ => NONE };
+    when(active_cd != NONE) {
+        when(find_idx(ctors.len()) { ci => ctors[ci] == active_cd }) { ci =>
+            ct_step(env);
+            let cd = ctors[ci];
+            let vname = clone(&p.decls[cd].name);
+            let payload_st = ct_variant_payload_ty(p, cx, cd, &targs);
+            let saved_b = env.binds.len();
+            let saved_r = env.rigids.len();
+            when(v_rigid_h != NONE) { Vec::push(&mut env.rigids, (v_rigid_h, payload_st)) };
+            when(cl.pats.len >= 1) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(vname), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Ref(cid), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b);
+            Vec::truncate(&mut env.rigids, saved_r)
+        }
+    };
+    CtVal::Unit
+}
+
+fn ct_eval_for_variants_pair(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, a_e: usize, b_e: usize, body_e: usize
+) -> CtVal / {CtErr} {
+    let a_v = eval_expr(p, cx, ctors_of, call_targs, env, a_e);
+    let b_v = eval_expr(p, cx, ctors_of, call_targs, env, b_e);
+    let val_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, ct_expr_st(cx, a_e), 0);
+    let target_st = if(val_st != NONE and { cx.s.nodes[val_st].k == T_REF }) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, kid(&cx.s, val_st, 0), 0) } else { val_st };
+    let (_, ctors, targs) = match(ct_enum_variants(p, cx, ctors_of, target_st)) {
+        Some(v) => v,
+        None => ct_fail(str_cat(("comptime `for_variants_pair` requires an enum, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_variants_pair` expects a trailing block `{ name, a, b => ... }`")) };
+    when(clauses.len == 0 or { ctors.len() == 0 }) { return(CtVal::Unit, @ct_eval_for_variants_pair) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    let v_rigid_h = {
+        let cty = find(&cx.s, ct_expr_st(cx, body_e));
+        if(cty != NONE and { cx.s.nodes[cty].k == T_FN } and { cx.s.nodes[cty].n >= 2 }) {
+            let p1 = strip_refs(&cx.s, cx.s.kids[cx.s.nodes[cty].a + 1]);
+            if(cx.s.nodes[p1].k == T_RIGID) { cx.s.nodes[p1].h } else { NONE }
+        } else { NONE }
+    };
+    let acid = match(a_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    let bcid = match(b_v) { CtVal::Ref(c) => c, other => ct_push_cell(env, other) };
+    let cda = match(&env.cells[acid]) { CtVal::Record(cd, _) => *cd, _ => NONE };
+    let cdb = match(&env.cells[bcid]) { CtVal::Record(cd, _) => *cd, _ => NONE };
+    when(cda != NONE and { cda == cdb }) {
+        when(find_idx(ctors.len()) { ci => ctors[ci] == cda }) { ci =>
+            ct_step(env);
+            let cd = ctors[ci];
+            let vname = clone(&p.decls[cd].name);
+            let payload_st = ct_variant_payload_ty(p, cx, cd, &targs);
+            let saved_b = env.binds.len();
+            let saved_r = env.rigids.len();
+            when(v_rigid_h != NONE) { Vec::push(&mut env.rigids, (v_rigid_h, payload_st)) };
+            when(cl.pats.len >= 1) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(vname), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Ref(acid), false) };
+            when(cl.pats.len >= 3) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 2], CtVal::Ref(bcid), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b);
+            Vec::truncate(&mut env.rigids, saved_r)
+        }
+    };
+    CtVal::Unit
+}
+
+fn ct_eval_for_variants_of(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, callee: usize, body_e: usize
+) -> CtVal / {CtErr} {
+    let t = ftree(p, env.file);
+    let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+    let targs0 = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+    let target_st = if(targs0.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs0[0], 0) } else { NONE };
+    let (_, ctors, _) = match(ct_enum_variants(p, cx, ctors_of, target_st)) {
+        Some(v) => v,
+        None => ct_fail(str_cat(("comptime `for_variants_of` requires an enum, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_variants_of` expects a trailing block `{ name, tag, field_count => ... }`")) };
+    when(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_variants_of) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    for_n(ctors.len()) { ci =>
+        when(env.jump_val.is_none()) {
+            ct_step(env);
+            let cd = ctors[ci];
+            let vname = clone(&p.decls[cd].name);
+            let fcnt = parts(&cx.s, ctor_info(p, cx, cd).fields).len();
+            let saved_b = env.binds.len();
+            when(cl.pats.len >= 1) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(vname), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Int(ci as i128, -64i128), false) };
+            when(cl.pats.len >= 3) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 2], CtVal::Int(fcnt as i128, -64i128), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b)
+        }
+    };
+    CtVal::Unit
+}
+
 fn ct_eval_builtin_assoc(
     p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
     env: &mut CtEnv, htxt: &str, mtxt: &str, args: &Vec<usize>
@@ -1376,6 +1646,18 @@ fn ct_eval_call(
     };
     if(cname == "for_fields_of" and { args.len() == 1 }) {
         return(ct_eval_for_fields_of(p, cx, ctors_of, call_targs, env, callee, args[0]), @ct_eval_call)
+    };
+    if(cname == "for_fields_pair" and { args.len() == 3 }) {
+        return(ct_eval_for_fields_pair(p, cx, ctors_of, call_targs, env, args[0], args[1], args[2]), @ct_eval_call)
+    };
+    if((cname == "for_variants" or { cname == "for_variants_mut" }) and { args.len() == 2 }) {
+        return(ct_eval_for_variants(p, cx, ctors_of, call_targs, env, args[0], args[1]), @ct_eval_call)
+    };
+    if(cname == "for_variants_pair" and { args.len() == 3 }) {
+        return(ct_eval_for_variants_pair(p, cx, ctors_of, call_targs, env, args[0], args[1], args[2]), @ct_eval_call)
+    };
+    if(cname == "for_variants_of" and { args.len() == 1 }) {
+        return(ct_eval_for_variants_of(p, cx, ctors_of, call_targs, env, callee, args[0]), @ct_eval_call)
     };
     if(cname == "match" and { args.len() == 2 }) {
         let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
