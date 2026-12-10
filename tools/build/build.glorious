@@ -31,9 +31,9 @@ pub mod layout;
 
 use std::vec::{Vec};
 use std::host::{run_host, println, eprintln, Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment, ProcessArgs,
-    run_process, child_spawn, child_wait, exit, env, current_dir, args, write_stdout, write_stderr};
+    run_process, child_spawn, child_wait, exit, env, current_dir, args, list_dir, write_stdout, write_stderr};
 use graph::{Package, Unit, resolve};
-use manifest::{BuildProfile};
+use manifest::{BuildProfile, AndroidConfig};
 use layout::{Layout, lay_out, map_errors};
 use fetch::{Fetch};
 use say::{status};
@@ -44,7 +44,7 @@ fn tick(s: &str) -> String { text("`") + s + "`" }
 fn version_text() -> &'static str { "glorious-build 0.2.0" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented and published\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--release] [--bin NAME]      build programs to target/bin/NAME\n  run [-p PKG] [--release] [--bin NAME] [-- ..] build and run with arguments\n  check [-p PKG] [--release] [--bin NAME]      type-check and compile without linking\n  test [-p PKG] [--release] [--filter PAT]     build and run tests/*.glorious and [[test]]\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)"
+    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--release] [--bin NAME] [--target TRIPLE]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TRIPLE] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--release] [--bin NAME] [--target TRIPLE]\n                                               type-check and compile without linking\n  test [-p PKG] [--release] [--filter PAT]     build and run tests/*.glorious and [[test]]\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -74,13 +74,15 @@ fn find_root(named: &Option<String>, cwd: &str) -> Result<String, String> / {Fil
 struct Options {
     manifest_path: Option<String>,
     target_dir: Option<String>,
+    // (`--target TRIPLE`: build, run, check.)
+    target: Option<String>,
     // (`--bin NAME`: build, run, check.)
     bin: Option<String>,
     // (`-p NAME` / `--package NAME`: select workspace member.)
     package: Option<String>,
     // (`--filter PAT`: test.)
     filter: Option<String>,
-    // (`--out DIR`: doc.)
+    // (`--out DIR`: doc / android.)
     doc_out: Option<String>,
     // (`--release`: use `[profile.release]`.)
     release: Bool,
@@ -100,6 +102,7 @@ fn clone_options(o: &Options) -> Options {
     Options {
         manifest_path: o.manifest_path.clone(),
         target_dir: o.target_dir.clone(),
+        target: o.target.clone(),
         bin: o.bin.clone(),
         package: o.package.clone(),
         filter: o.filter.clone(),
@@ -110,6 +113,65 @@ fn clone_options(o: &Options) -> Options {
         fmt_check: o.fmt_check,
         doc_markdown: o.doc_markdown,
         names: o.names.clone()
+    }
+}
+
+fn normalize_target_triple(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if(t == "x86_64-linux-gnu" or { t == "x86_64-unknown-linux-gnu" } or { t == "x86_64-pc-linux-gnu" } or { t == "linux-x86_64" } or { t == "host" } or { t == "native" }) {
+        Ok(text("x86_64-linux-gnu"))
+    } else if(t == "x86_64-linux-musl" or { t == "x86_64-unknown-linux-musl" } or { t == "linux-x86_64-musl" } or { t == "musl" }) {
+        Ok(text("x86_64-linux-musl"))
+    } else if(t == "aarch64-linux-gnu" or { t == "aarch64-unknown-linux-gnu" } or { t == "arm64-linux-gnu" } or { t == "linux-arm64" } or { t == "linux-aarch64" }) {
+        Ok(text("aarch64-linux-gnu"))
+    } else if(t == "aarch64-linux-musl" or { t == "aarch64-unknown-linux-musl" } or { t == "arm64-linux-musl" } or { t == "linux-arm64-musl" }) {
+        Ok(text("aarch64-linux-musl"))
+    } else if(t == "x86_64-windows-gnu" or { t == "x86_64-pc-windows-gnu" } or { t == "x86_64-w64-windows-gnu" } or { t == "x86_64-w64-mingw32" } or { t == "windows" } or { t == "win64" } or { t == "windows-x86_64" }) {
+        Ok(text("x86_64-windows-gnu"))
+    } else if(t == "aarch64-windows-gnu" or { t == "aarch64-w64-windows-gnu" } or { t == "arm64-windows-gnu" } or { t == "windows-arm64" }) {
+        Ok(text("aarch64-windows-gnu"))
+    } else if(t == "aarch64-macos" or { t == "aarch64-apple-darwin" } or { t == "arm64-macos" } or { t == "arm64-apple-darwin" } or { t == "macos-arm64" } or { t == "macos" }) {
+        Ok(text("aarch64-macos"))
+    } else if(t == "x86_64-macos" or { t == "x86_64-apple-darwin" } or { t == "macos-x86_64" }) {
+        Ok(text("x86_64-macos"))
+    } else if(t == "wasm32-wasi" or { t == "wasm32-wasip1" } or { t == "wasm32" } or { t == "wasm" }) {
+        Ok(text("wasm32-wasi"))
+    } else if(t == "wasm32-unknown-unknown") {
+        Ok(text("wasm32-unknown-unknown"))
+    } else if(t == "android-arm64" or { t == "android-arm64-v8a" } or { t == "android-aarch64" }) {
+        Ok(text("aarch64-linux-android"))
+    } else if(t == "android-x86_64") {
+        Ok(text("x86_64-linux-android"))
+    } else if(t.starts_with("aarch64-linux-android") or { t.starts_with("aarch64-unknown-linux-android") }
+              or { t.starts_with("x86_64-linux-android") } or { t.starts_with("x86_64-unknown-linux-android") }) {
+        Ok(text(t))
+    } else if(t.starts_with("armv7a-linux-androideabi") or { t.starts_with("armv7-linux-androideabi") } or { t == "android-armeabi-v7a" }) {
+        Err(text("32-bit `armv7a-linux-androideabi` is not supported by the 64-bit Stage-2 IR; use `aarch64-linux-android` or `x86_64-linux-android`"))
+    } else {
+        Err(text("unsupported target ") + tick(t).as_str() + " (run `glorious-build targets` to list supported targets)")
+    }
+}
+
+fn target_is_wasm(t: &str) -> Bool { t.starts_with("wasm32") }
+fn target_is_windows(t: &str) -> Bool { t.find("-windows-").is_some() }
+fn target_is_android(t: &str) -> Bool { t.find("-android").is_some() }
+
+fn target_artifact_name(base: &str, tgt: &Option<String>) -> String {
+    match(tgt) {
+        None => text(base),
+        Some(t) =>
+            let ts = t.as_str();
+            if(target_is_windows(ts)) { text(base) + ".exe" }
+            else if(target_is_wasm(ts)) { text(base) + ".wasm" }
+            else if(target_is_android(ts)) { text("lib") + base + ".so" }
+            else { text(base) }
+    }
+}
+
+fn target_runnable_on_host(tgt: &Option<String>) -> Bool {
+    match(tgt) {
+        None => true,
+        Some(t) => let ts = t.as_str(); ts == "x86_64-linux-gnu" or { ts == "x86_64-linux-musl" }
     }
 }
 
@@ -225,13 +287,15 @@ fn effective_profile(r: &Package, release: Bool) -> BuildProfile {
     }
 }
 
-fn profile_stamp(prof: &BuildProfile, release: Bool) -> String / {ProcessEnvironment} {
+fn profile_stamp(prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> String / {ProcessEnvironment} {
     let pick = fn(env_k: &str, cfg: &Option<String>) -> String {
         match(variable(env_k)) { Some(v) => v, None => match(cfg) { Some(v) => v.clone(), None => String::new() } }
     };
     let lib_s = match(variable("GLORIOUS_LIBRARY")) { Some(v) => v, None => String::new() };
     let rt_s = match(variable("GLORIOUS_RT")) { Some(v) => v, None => String::new() };
+    let tgt_s = match(tgt) { Some(t) => t.as_str(), None => "host" };
     text("profile ") + (if(release) { "release" } else { "dev" })
+        + " target=" + tgt_s
         + " lto=" + pick("GLORIOUS_LTO", &prof.lto).as_str()
         + " opt=" + pick("GLORIOUS_OPT", &prof.opt).as_str()
         + " cpu=" + pick("GLORIOUS_CPU", &prof.cpu).as_str()
@@ -241,8 +305,8 @@ fn profile_stamp(prof: &BuildProfile, release: Bool) -> String / {ProcessEnviron
         + " rt=" + rt_s.as_str() + "\n"
 }
 
-fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool) -> String / {ProcessEnvironment} {
-    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release).as_str() + p.lock.as_str();
+fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> String / {ProcessEnvironment} {
+    let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release, tgt).as_str() + p.lock.as_str();
     let pkgs = &p.pkgs;
     let mut k = 0;
     while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
@@ -251,7 +315,7 @@ fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool) -> String 
 
 // The compiler run on a program laid out: `Ok` where it says nothing is
 // wrong; what it says, of the packages' own files, written either way.
-fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, tgt: &Option<String>, shared: Bool) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
     let c = compiler();
     let mut env_args: Vec<String> = Vec::new();
     let add_env = fn(out_v: &mut Vec<String>, k: &str, v: &Option<String>) / {ProcessEnvironment} {
@@ -266,7 +330,9 @@ fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildP
             }
         } else { () }
     };
-    if(how == "native") {
+    let is_wasm = match(tgt) { Some(t) => target_is_wasm(t.as_str()), None => false };
+    let is_android = match(tgt) { Some(t) => target_is_android(t.as_str()), None => false };
+    if(how == "native" and { not(is_wasm) }) {
         add_env(&mut env_args, "GLORIOUS_LTO", &prof.lto);
         add_env(&mut env_args, "GLORIOUS_OPT", &prof.opt);
         add_env(&mut env_args, "GLORIOUS_CPU", &prof.cpu);
@@ -277,22 +343,38 @@ fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildP
         v.push(c.clone());
         (text("env"), v)
     } else { (c.clone(), Vec::new()) };
-    a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
-    if(how == "native") {
-        match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () }
-    } else { () };
+    if(how == "native" and { is_wasm }) {
+        a.push(text("wasm"));
+        a.push(layout.main.clone());
+        a.push(text("-o"));
+        a.push(text(out))
+    } else {
+        a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
+        if(how == "native") {
+            match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () };
+            match(tgt) {
+                Some(t) => a.push(text("--target")); a.push(t.clone()),
+                None => ()
+            };
+            if(shared or { is_android }) { a.push(text("--shared")) } else { () }
+        } else { () }
+    };
     let done = match(run_process(prog, a, Vec::new())) {
         Ok(d) => d,
-        Err(e) => @compile(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": " + fsx::why(e).as_str()))
+        Err(e) => @compile_target(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": " + fsx::why(e).as_str()))
     };
     let err_text = bytes_text(done.stderr);
     let said = bytes_text(done.stdout) + err_text.as_str();
     if(done.code == 127i32 and { said.len() == 0 }) {
-        @compile(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": set GLORIOUS to its path"))
+        @compile_target(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": set GLORIOUS to its path"))
     } else { () };
     let mapped = map_errors(said.as_str(), layout);
     if(mapped.len() > 0) { write_stderr(String::into_bytes(if(mapped.as_str().ends_with("\n")) { mapped } else { mapped + "\n" })); () } else { () };
     if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(root_name).as_str()) }
+}
+
+fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+    compile_target(layout, how, out, root_name, prof, &None, false)
 }
 
 fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
@@ -316,7 +398,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
         units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @check(Err(e)) }
     } else { () };
     let prof = effective_profile(r, o.release);
-    let stamp_text = build_stamp_text(&p, &prof, o.release);
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
     let alone = not(r.lib.has_main) and { o.bin.is_none() };
     let total = units.len() + (if(alone) { 1 } else { 0 });
     let mut stale: Vec<usize> = Vec::new();
@@ -357,16 +439,22 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @build(Err(e)) };
     let r = root_of(&p);
     let units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @build(Err(e)) };
-    let bin = paths::join(p.target.as_str(), "bin");
+    let bin = match(&o.target) {
+        None => paths::join(p.target.as_str(), "bin"),
+        Some(t) =>
+            let prof_dir = if(o.release) { "release" } else { "debug" };
+            paths::join(p.target.as_str(), (t.clone() + "/" + prof_dir).as_str())
+    };
     let prof = effective_profile(r, o.release);
-    // (What a program is built from: the compiler, active profile, stdlib/rt, and every package's sources.)
-    let stamp_text = build_stamp_text(&p, &prof, o.release);
+    // (What a program is built from: the compiler, active profile, target, stdlib/rt, and every package's sources.)
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
     let mut exes: Vec<String> = Vec::new();
     let mut stale: Vec<usize> = Vec::new();
     let mut i = 0;
     while({ i < units.len() }) {
         let u = unit_of(r, units[i]);
-        let exe = paths::join(bin.as_str(), u.name.as_str());
+        let art_name = target_artifact_name(u.name.as_str(), &o.target);
+        let exe = paths::join(bin.as_str(), art_name.as_str());
         let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
         if(not(fresh)) { stale.push(units[i]) } else { () };
         exes.push(exe);
@@ -378,9 +466,10 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
         let mut j = 0;
         while({ j < stale.len() }) {
             let u = unit_of(r, stale[j]);
-            let exe = paths::join(bin.as_str(), u.name.as_str());
+            let art_name = target_artifact_name(u.name.as_str(), &o.target);
+            let exe = paths::join(bin.as_str(), art_name.as_str());
             let layout = match(layout_of(&p, Some(u), cwd)) { Ok(l) => l, Err(e) => @build(Err(e)) };
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false)) { Ok(_) => (), Err(e) => @build(Err(e)) };
             // (The LLVM IR `glorious native` leaves beside the program.)
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
@@ -424,6 +513,10 @@ fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<
     one.names = Vec::new();
     let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
     let exe = exes[0].clone();
+    if(not(target_runnable_on_host(&o.target))) {
+        let tn = match(&o.target) { Some(t) => t.as_str(), None => "cross" };
+        @run(Err(text("built cross-target artifact ") + paths::relative(exe.as_str(), cwd).as_str() + " for " + tick(tn).as_str() + " (cannot execute foreign target directly on host)"))
+    } else { () };
     let mut shown = paths::relative(exe.as_str(), cwd);
     let mut i = 0;
     while({ i < program_args.len() }) { shown.push_str(" "); shown.push_str(program_args[i].as_str()); i = i + 1 };
@@ -542,7 +635,7 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
         @test_pkg(Ok(()))
     } else { () };
     let prof = effective_profile(r, o.release);
-    let stamp_text = build_stamp_text(&p, &prof, o.release);
+    let stamp_text = build_stamp_text(&p, &prof, o.release, &None);
     let tbin = paths::join(p.target.as_str(), "test");
     match(fsx::make_dirs(tbin.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
     let mut stale: Vec<usize> = Vec::new();
@@ -738,8 +831,690 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[n]
 }
 
+// ---------------------------------------------------------------- Toolchain discovery, `targets`, and `android`
+
+fn str_gt(a: &str, b: &str) -> Bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let n = if(ab.len() < bb.len()) { ab.len() } else { bb.len() };
+    let mut i = 0usize;
+    while({ i < n and { ab[i] == bb[i] } }) { i = i + 1 };
+    if(i < n) { ab[i] > bb[i] } else { ab.len() > bb.len() }
+}
+
+fn find_in_path(prog: &str) -> Option<String> / {Process} {
+    let cmd = text("command -v ") + prog + " 2>/dev/null";
+    let mut a: Vec<String> = Vec::new();
+    a.push(text("-c")); a.push(cmd);
+    match(run_process(text("sh"), a, Vec::new())) {
+        Ok(r) =>
+            if(r.code == 0i32) {
+                let s = bytes_text(r.stdout);
+                let tr = s.as_str().trim();
+                if(tr.len() > 0) { Some(text(tr)) } else { None }
+            } else { None },
+        Err(_) => None
+    }
+}
+
+fn zig_has_lib(zig_bin: &str) -> Bool / {FileList} {
+    if(not(fsx::is_file(zig_bin))) { @zig_has_lib(false) } else { () };
+    let dir = paths::parent(zig_bin);
+    if(fsx::is_file(paths::join(dir.as_str(), "lib/std/std.zig").as_str())) { true }
+    else {
+        let up = paths::parent(dir.as_str());
+        fsx::is_file(paths::join(up.as_str(), "lib/zig/std/std.zig").as_str())
+    }
+}
+
+fn detect_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
+    match(variable("GLORIOUS_ZIG")) {
+        Some(z) => if(fsx::is_file(z.as_str())) { @detect_zig(Some(z)) } else { () },
+        None => ()
+    };
+    match(variable("HOME")) {
+        Some(home) =>
+            let mut best = String::new();
+            match(list_dir(home.clone())) {
+                Ok(entries) =>
+                    let mut i = 0;
+                    while({ i < entries.len() }) {
+                        let e = entries[i].as_str();
+                        if(e.starts_with("zig-")) {
+                            let cand = paths::join(home.as_str(), (text(e) + "/zig").as_str());
+                            if(zig_has_lib(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () }
+                        } else { () };
+                        i = i + 1
+                    },
+                Err(_) => ()
+            };
+            if(best.len() > 0) { @detect_zig(Some(best)) } else { () };
+            let h1 = paths::join(home.as_str(), "zig/zig");
+            if(zig_has_lib(h1.as_str())) { @detect_zig(Some(h1)) } else { () };
+            let h2 = paths::join(home.as_str(), ".local/zig/zig");
+            if(zig_has_lib(h2.as_str())) { @detect_zig(Some(h2)) } else { () },
+        None => ()
+    };
+    let sys = ["/usr/bin/zig", "/usr/local/bin/zig", "/opt/zig/zig", "/usr/local/zig/zig"];
+    let mut si = 0;
+    while({ si < sys.len() }) {
+        if(zig_has_lib(sys[si])) { @detect_zig(Some(text(sys[si]))) } else { () };
+        si = si + 1
+    };
+    match(find_in_path("zig")) {
+        Some(z) =>
+            let mut a: Vec<String> = Vec::new();
+            a.push(text("env"));
+            match(run_process(z.clone(), a, Vec::new())) {
+                Ok(r) => if(r.code == 0i32) { Some(z) } else { None },
+                Err(_) => None
+            },
+        None => None
+    }
+}
+
+fn android_sdk_candidates() -> Vec<String> / {ProcessEnvironment} {
+    let mut out: Vec<String> = Vec::new();
+    let add = fn(v: &mut Vec<String>, s: String) {
+        if(s.len() > 0 and { not(v.contains(&s)) }) { v.push(s) } else { () }
+    };
+    match(variable("ANDROID_HOME")) { Some(s) => add(&mut out, s), None => () };
+    match(variable("ANDROID_SDK_ROOT")) { Some(s) => add(&mut out, s), None => () };
+    match(variable("HOME")) { Some(h) => add(&mut out, paths::join(h.as_str(), "Android/Sdk")), None => () };
+    add(&mut out, text("/opt/android-sdk"));
+    out
+}
+
+fn detect_android_sdk() -> Option<String> / {FileList, ProcessEnvironment} {
+    let cands = android_sdk_candidates();
+    let mut i = 0;
+    while({ i < cands.len() }) {
+        let d = cands[i].as_str();
+        if(fsx::is_dir(paths::join(d, "build-tools").as_str()) or { fsx::is_dir(paths::join(d, "platforms").as_str()) }) {
+            @detect_android_sdk(Some(cands[i].clone()))
+        } else { () };
+        i = i + 1
+    };
+    None
+}
+
+fn detect_android_ndk() -> Option<String> / {FileList, ProcessEnvironment} {
+    let check_ndk = fn(d: &str) -> Bool / {FileList} {
+        d.len() > 0 and { fsx::is_dir(paths::join(d, "toolchains/llvm/prebuilt/linux-x86_64/bin").as_str()) }
+    };
+    match(variable("ANDROID_NDK_HOME")) { Some(d) => if(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) } else { () }, None => () };
+    match(variable("ANDROID_NDK_ROOT")) { Some(d) => if(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) } else { () }, None => () };
+    let sdks = android_sdk_candidates();
+    let mut best = String::new();
+    let mut si = 0;
+    while({ si < sdks.len() }) {
+        let parent = paths::join(sdks[si].as_str(), "ndk");
+        match(list_dir(parent.clone())) {
+            Ok(entries) =>
+                let mut ei = 0;
+                while({ ei < entries.len() }) {
+                    let cand = paths::join(parent.as_str(), entries[ei].as_str());
+                    if(check_ndk(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
+                    ei = ei + 1
+                },
+            Err(_) => ()
+        };
+        si = si + 1
+    };
+    if(best.len() > 0) { Some(best) } else { None }
+}
+
+fn detect_android_build_tools(sdk: &str) -> Option<String> / {FileList} {
+    let bt_parent = paths::join(sdk, "build-tools");
+    let mut best = String::new();
+    match(list_dir(bt_parent.clone())) {
+        Ok(entries) =>
+            let mut i = 0;
+            while({ i < entries.len() }) {
+                let cand = paths::join(bt_parent.as_str(), entries[i].as_str());
+                let ok = fsx::is_file(paths::join(cand.as_str(), "aapt2").as_str())
+                    and { fsx::is_file(paths::join(cand.as_str(), "zipalign").as_str()) }
+                    and { fsx::is_file(paths::join(cand.as_str(), "apksigner").as_str()) };
+                if(ok and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
+                i = i + 1
+            },
+        Err(_) => ()
+    };
+    if(best.len() > 0) { Some(best) } else { None }
+}
+
+fn detect_android_jar(sdk: &str, api: i64) -> Option<String> / {FileList} {
+    let exact = paths::join(sdk, (text("platforms/android-") + api.to_string().as_str() + "/android.jar").as_str());
+    if(fsx::is_file(exact.as_str())) { @detect_android_jar(Some(exact)) } else { () };
+    let plat_parent = paths::join(sdk, "platforms");
+    let mut best = String::new();
+    match(list_dir(plat_parent.clone())) {
+        Ok(entries) =>
+            let mut i = 0;
+            while({ i < entries.len() }) {
+                let cand = paths::join(plat_parent.as_str(), (entries[i].clone() + "/android.jar").as_str());
+                if(fsx::is_file(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
+                i = i + 1
+            },
+        Err(_) => ()
+    };
+    if(best.len() > 0) { Some(best) } else { None }
+}
+
+fn detect_adb() -> Option<String> / {FileList, Process, ProcessEnvironment} {
+    match(find_in_path("adb")) { Some(p) => @detect_adb(Some(p)), None => () };
+    let sdks = android_sdk_candidates();
+    let mut i = 0;
+    while({ i < sdks.len() }) {
+        let p = paths::join(sdks[i].as_str(), "platform-tools/adb");
+        if(fsx::is_file(p.as_str())) { @detect_adb(Some(p)) } else { () };
+        i = i + 1
+    };
+    None
+}
+
+fn targets_cmd() -> i32 / {Console, FileList, Process, ProcessEnvironment} {
+    let clang_p = find_in_path("clang");
+    let lld_p = find_in_path("ld.lld");
+    let zig_p = detect_zig();
+    let sdk_p = detect_android_sdk();
+    let ndk_p = detect_android_ndk();
+    let bt_p = match(&sdk_p) { Some(s) => detect_android_build_tools(s.as_str()), None => None };
+    let adb_p = detect_adb();
+    let has_clang = clang_p.is_some();
+    let has_zig = zig_p.is_some();
+    let has_ndk = ndk_p.is_some();
+    let ready = fn(ok: Bool, need: &str) -> String {
+        if(ok) { text("ready") } else { text("missing: ") + need }
+    };
+    println("Supported cross-compilation targets:");
+    println((text("  x86_64-linux-gnu           ELF64 x86-64 (dynamic)        [") + ready(has_clang, "clang").as_str() + "]").as_str());
+    println((text("  x86_64-linux-musl          ELF64 x86-64 (static)         [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  aarch64-linux-gnu          ELF64 ARM64 (dynamic)         [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  aarch64-linux-musl         ELF64 ARM64 (static)          [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  x86_64-windows-gnu         PE32+ x86-64 (.exe / .dll)    [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  aarch64-macos              Mach-O ARM64 (Apple Silicon)  [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  x86_64-macos               Mach-O x86-64 (Intel Mac)     [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
+    println((text("  aarch64-linux-android[API] Android arm64-v8a (.so / APK) [") + ready(has_clang and { has_ndk }, "clang + Android NDK").as_str() + "]").as_str());
+    println((text("  x86_64-linux-android[API]  Android x86_64 (.so / APK)    [") + ready(has_clang and { has_ndk }, "clang + Android NDK").as_str() + "]").as_str());
+    println("  wasm32-wasi                WebAssembly 1.0 (.wasm)       [ready (built-in)]");
+    println("  wasm32-unknown-unknown     WebAssembly 1.0 (.wasm)       [ready (built-in)]");
+    println("");
+    println("Detected toolchains:");
+    let show_tool = fn(label: &str, opt: &Option<String>) / {Console} {
+        match(opt) {
+            Some(p) => println((text("  ") + label + p.as_str()).as_str()),
+            None => println((text("  ") + label + "(not found)").as_str())
+        }
+    };
+    show_tool("clang:               ", &clang_p);
+    show_tool("ld.lld:              ", &lld_p);
+    show_tool("zig:                 ", &zig_p);
+    show_tool("Android SDK:         ", &sdk_p);
+    show_tool("Android NDK:         ", &ndk_p);
+    show_tool("Android build-tools: ", &bt_p);
+    show_tool("adb:                 ", &adb_p);
+    0i32
+}
+
+fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange} {
+    let where_ = match(name_opt) { Some(n) => n.as_str(), None => "hello_android" };
+    let dir = paths::join(cwd, where_);
+    let name = paths::file_name(dir.as_str());
+    match(manifest::check_name(name.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(text("cannot create Android app here: ") + e.as_str())) };
+    if(fsx::exists(dir.as_str())) { @android_init(Err(paths::relative(dir.as_str(), cwd) + " is already there")) } else { () };
+    let manifest_text = text("[package]\nname = ") + toml::quote(name.as_str()).as_str()
+        + "\nversion = \"0.1.0\"\nentry = \"src/main.glorious\"\n\n"
+        + "[android]\npackage = \"com.example." + name.as_str() + "\"\nlabel = " + toml::quote(name.as_str()).as_str()
+        + "\nlib_name = " + toml::quote(name.as_str()).as_str()
+        + "\nmin_sdk = 26\ntarget_sdk = 34\nabis = [\"arm64-v8a\", \"x86_64\"]\npermissions = [\"INTERNET\"]\nfullscreen = true\n";
+    let mut main_src = String::new();
+    main_src.push_str("// Pure-Glorious Android NativeActivity app.\n");
+    main_src.push_str("use std::android::{\n");
+    main_src.push_str("    NativeActivity, NativeWindow, LockedBuffer, WINDOW_FORMAT_RGBA_8888,\n");
+    main_src.push_str("    AndroidLog, log_info, log_warn, with_android_log,\n");
+    main_src.push_str("    window_lock, window_unlock_and_post, pack_rgba, clear_buffer, fill_rect, resolve_sym\n");
+    main_src.push_str("};\n\n");
+    main_src.push_str("const APP_TAG: &str = \""); main_src.push_str(name.as_str()); main_src.push_str("\";\n");
+    main_src.push_str("const APP_LIB: &str = \"lib"); main_src.push_str(name.as_str()); main_src.push_str(".so\";\n\n");
+    main_src.push_str("fn render(win: NativeWindow) / AndroidLog {\n");
+    main_src.push_str("    let _ = win.set_buffers_geometry(0i32, 0i32, WINDOW_FORMAT_RGBA_8888);\n");
+    main_src.push_str("    match(window_lock(win)) {\n");
+    main_src.push_str("        Err(rc) => log_warn(str_cat((\"ANativeWindow_lock failed: \", rc as i64))),\n");
+    main_src.push_str("        Ok(mut buf) =>\n");
+    main_src.push_str("            let (w, h) = (buf.width, buf.height);\n");
+    main_src.push_str("            clear_buffer(&mut buf, pack_rgba(24u8, 32u8, 64u8, 255u8));\n");
+    main_src.push_str("            fill_rect(&mut buf, w / 4i32, h / 4i32, w / 2i32, h / 2i32, pack_rgba(245u8, 165u8, 65u8, 255u8));\n");
+    main_src.push_str("            let _ = window_unlock_and_post(buf); ()\n");
+    main_src.push_str("    }\n}\n\n");
+    main_src.push_str("#[export_name = \"app_on_window_created\"]\n");
+    main_src.push_str("pub extern \"C\" fn app_on_window_created(_act: usize, win_raw: usize) {\n");
+    main_src.push_str("    with_android_log(APP_TAG) {\n");
+    main_src.push_str("        let win = NativeWindow::from_raw(win_raw);\n");
+    main_src.push_str("        when(win.is_valid()) { render(win) }\n");
+    main_src.push_str("    }\n}\n\n");
+    main_src.push_str("#[export_name = \"ANativeActivity_onCreate\"]\n");
+    main_src.push_str("pub extern \"C\" fn on_create(act_raw: usize, _saved: usize, _size: usize) {\n");
+    main_src.push_str("    with_android_log(APP_TAG) {\n");
+    main_src.push_str("        let act = NativeActivity::from_raw(act_raw);\n");
+    main_src.push_str("        log_info(str_cat((\"Starting Glorious Android app on SDK \", act.sdk_version() as i64)));\n");
+    main_src.push_str("        act.set_on_window_created(resolve_sym(APP_LIB, \"app_on_window_created\"))\n");
+    main_src.push_str("    }\n}\n");
+    match(fsx::write_if_changed(paths::join(dir.as_str(), "Glorious.toml").as_str(), manifest_text.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(e)) };
+    match(fsx::write_if_changed(paths::join(dir.as_str(), "src/main.glorious").as_str(), main_src.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(e)) };
+    match(fsx::write_if_changed(paths::join(dir.as_str(), ".gitignore").as_str(), "/target\n")) { Ok(_) => (), Err(e) => @android_init(Err(e)) };
+    status("Created", (text("Android NativeActivity app ") + tick(name.as_str()).as_str() + " in " + paths::relative(dir.as_str(), cwd).as_str()).as_str());
+    Ok(())
+}
+
+fn android_check(cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileList, Process, ProcessEnvironment} {
+    let sdk = detect_android_sdk();
+    let ndk = detect_android_ndk();
+    let bt = match(&sdk) { Some(s) => detect_android_build_tools(s.as_str()), None => None };
+    let jar = match(&sdk) { Some(s) => detect_android_jar(s.as_str(), 34), None => None };
+    let keytool = find_in_path("keytool");
+    let zip_bin = find_in_path("zip");
+    let adb = detect_adb();
+    println("Android toolchain check:");
+    let show = fn(name: &str, val: &Option<String>) -> Bool / {Console} {
+        match(val) {
+            Some(p) => println((text("  [ok] ") + name + ": " + p.as_str()).as_str()); true,
+            None => println((text("  [missing] ") + name).as_str()); false
+        }
+    };
+    let ok_sdk = show("Android SDK", &sdk);
+    let ok_ndk = show("Android NDK", &ndk);
+    let ok_bt = show("build-tools (aapt2/zipalign/apksigner)", &bt);
+    let ok_jar = show("platform android.jar", &jar);
+    let ok_kt = show("keytool", &keytool);
+    let ok_zip = show("zip", &zip_bin);
+    let _ = show("adb (optional for build, needed for install/run)", &adb);
+    match(find_root(&o.manifest_path, cwd)) {
+        Ok(root) =>
+            let mfile = paths::join(root.as_str(), graph::manifest_file());
+            match(fsx::read(mfile.as_str())) {
+                Ok(src) => match(manifest::read_android(src.as_str())) {
+                    Ok(Some(cfg)) =>
+                        let mut abi_s = String::new();
+                        let mut i = 0;
+                        while({ i < cfg.abis.len() }) { if(i > 0) { abi_s.push_str(", ") } else { () }; abi_s.push_str(cfg.abis[i].as_str()); i = i + 1 };
+                        println((text("  [ok] [android] manifest: ") + cfg.package.as_str() + " (min_sdk=" + cfg.min_sdk.to_string().as_str() + ", target_sdk=" + cfg.target_sdk.to_string().as_str() + ", abis=[" + abi_s.as_str() + "])").as_str()),
+                    Ok(None) => println("  [note] Glorious.toml has no [android] section (defaults will be used)"),
+                    Err(e) => @android_check(Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str()))
+                },
+                Err(_) => ()
+            },
+        Err(_) => ()
+    };
+    if(ok_sdk and { ok_ndk } and { ok_bt } and { ok_jar } and { ok_kt } and { ok_zip }) {
+        status("Ready", "Android SDK/NDK and APK packaging tools verified");
+        Ok(())
+    } else {
+        Err(text("Android SDK/NDK toolchain is incomplete (searched ANDROID_HOME, ANDROID_SDK_ROOT, ~/Android/Sdk, /opt/android-sdk — install platforms, build-tools, and ndk via `sdkmanager` or set ANDROID_HOME / ANDROID_NDK_HOME)"))
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let bs = s.as_bytes();
+    let mut out = String::with_capacity(bs.len() + 8);
+    let mut i = 0;
+    while({ i < bs.len() }) {
+        let c = bs[i];
+        if(c == 38u8) { out.push_str("&amp;") }
+        else if(c == 60u8) { out.push_str("&lt;") }
+        else if(c == 62u8) { out.push_str("&gt;") }
+        else if(c == 34u8) { out.push_str("&quot;") }
+        else { out.push_str(s.slice(i, i + 1)) };
+        i = i + 1
+    };
+    out
+}
+
+fn android_manifest_xml(cfg: &AndroidConfig, has_icon: Bool) -> String {
+    let mut xml = String::with_capacity(1024);
+    xml.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+    xml.push_str("<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n");
+    xml.push_str("    package=\""); xml.push_str(xml_escape(cfg.package.as_str()).as_str()); xml.push_str("\"\n");
+    xml.push_str("    android:versionCode=\""); xml.push_str(cfg.version_code.to_string().as_str()); xml.push_str("\"\n");
+    xml.push_str("    android:versionName=\""); xml.push_str(xml_escape(cfg.version_name.as_str()).as_str()); xml.push_str("\">\n");
+    xml.push_str("    <uses-sdk android:minSdkVersion=\""); xml.push_str(cfg.min_sdk.to_string().as_str());
+    xml.push_str("\" android:targetSdkVersion=\""); xml.push_str(cfg.target_sdk.to_string().as_str()); xml.push_str("\" />\n");
+    let mut pi = 0;
+    while({ pi < cfg.permissions.len() }) {
+        let p = cfg.permissions[pi].as_str();
+        let full = if(p.find(".").is_some()) { text(p) } else { text("android.permission.") + p };
+        xml.push_str("    <uses-permission android:name=\""); xml.push_str(xml_escape(full.as_str()).as_str()); xml.push_str("\" />\n");
+        pi = pi + 1
+    };
+    xml.push_str("    <application\n");
+    xml.push_str("        android:label=\""); xml.push_str(xml_escape(cfg.label.as_str()).as_str()); xml.push_str("\"\n");
+    if(has_icon) { xml.push_str("        android:icon=\"@mipmap/ic_launcher\"\n") } else { () };
+    xml.push_str("        android:hasCode=\"false\"\n");
+    xml.push_str("        android:extractNativeLibs=\"true\">\n");
+    xml.push_str("        <activity\n");
+    xml.push_str("            android:name=\"android.app.NativeActivity\"\n");
+    xml.push_str("            android:label=\""); xml.push_str(xml_escape(cfg.label.as_str()).as_str()); xml.push_str("\"\n");
+    if(cfg.fullscreen) { xml.push_str("            android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\"\n") } else { () };
+    match(&cfg.orientation) {
+        Some(o) => xml.push_str("            android:screenOrientation=\""); xml.push_str(o.as_str()); xml.push_str("\"\n"),
+        None => ()
+    };
+    xml.push_str("            android:exported=\"true\"\n");
+    xml.push_str("            android:configChanges=\"orientation|keyboardHidden|screenSize\">\n");
+    xml.push_str("            <meta-data\n");
+    xml.push_str("                android:name=\"android.app.lib_name\"\n");
+    xml.push_str("                android:value=\""); xml.push_str(xml_escape(cfg.lib_name.as_str()).as_str()); xml.push_str("\" />\n");
+    xml.push_str("            <intent-filter>\n");
+    xml.push_str("                <action android:name=\"android.intent.action.MAIN\" />\n");
+    xml.push_str("                <category android:name=\"android.intent.category.LAUNCHER\" />\n");
+    xml.push_str("            </intent-filter>\n");
+    xml.push_str("        </activity>\n");
+    xml.push_str("    </application>\n");
+    xml.push_str("</manifest>\n");
+    xml
+}
+
+fn load_android_config(root: &str, r: &Package, cwd: &str) -> Result<AndroidConfig, String> / {FileRead} {
+    let mfile = paths::join(root, graph::manifest_file());
+    let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(e) => @load_android_config(Err(e)) };
+    match(manifest::read_android(src.as_str())) {
+        Ok(Some(c)) => Ok(c),
+        Ok(None) => Ok(manifest::default_android_config(r.name.as_str(), r.version.as_str())),
+        Err(e) => Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str())
+    }
+}
+
+fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<String>, out_override: &Option<String>) -> Result<(String, AndroidConfig), String>
+    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+{
+    let sdk = match(detect_android_sdk()) {
+        Some(s) => s,
+        None => @android_build(Err(text("Android SDK not found (searched ANDROID_HOME, ANDROID_SDK_ROOT, ~/Android/Sdk, /opt/android-sdk — set ANDROID_HOME)")))
+    };
+    let bt_dir = match(detect_android_build_tools(sdk.as_str())) {
+        Some(b) => b,
+        None => @android_build(Err(text("Android build-tools (aapt2/zipalign/apksigner) not found under ") + sdk.as_str() + "/build-tools"))
+    };
+    let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @android_build(Err(e)) };
+    let r = root_of(&p);
+    let mut cfg = match(load_android_config(root, r, cwd)) { Ok(c) => c, Err(e) => @android_build(Err(e)) };
+    match(abi_override) {
+        Some(ab) =>
+            let s = ab.as_str();
+            let mut chosen: Vec<String> = Vec::new();
+            if(s == "all") {
+                chosen.push(text("arm64-v8a")); chosen.push(text("x86_64"))
+            } else {
+                let parts = s.split(",");
+                let mut pi = 0;
+                while({ pi < parts.len() }) {
+                    let pt = parts[pi].trim();
+                    if(pt == "arm64-v8a" or { pt == "x86_64" }) { chosen.push(text(pt)) }
+                    else { @android_build(Err(text("unsupported Android ABI ") + tick(pt).as_str() + " (expected arm64-v8a, x86_64, or all)")) };
+                    pi = pi + 1
+                }
+            };
+            cfg.abis = chosen,
+        None => ()
+    };
+    let android_jar = match(detect_android_jar(sdk.as_str(), cfg.target_sdk)) {
+        Some(j) => j,
+        None => @android_build(Err(text("android.jar not found under ") + sdk.as_str() + "/platforms"))
+    };
+    let prof = effective_profile(r, o.release);
+    let prof_dir = if(o.release) { "release" } else { "debug" };
+    let out_apk = match(out_override) {
+        Some(op) => paths::join(cwd, op.as_str()),
+        None => paths::join(p.target.as_str(), (text("android/") + prof_dir + "/" + r.name.as_str() + ".apk").as_str())
+    };
+    let work_dir = paths::join(p.target.as_str(), (text("android/work_") + r.name.as_str()).as_str());
+    let _ = fsx::remove_tree(work_dir.as_str());
+    match(fsx::make_dirs(work_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+    let layout = match(layout_of(&p, None, cwd)) { Ok(l) => l, Err(e) => @android_build(Err(e)) };
+    compiling(&p, "Compiling", cwd);
+    let mut ai = 0;
+    while({ ai < cfg.abis.len() }) {
+        let abi = cfg.abis[ai].as_str();
+        let arch = if(abi == "arm64-v8a") { "aarch64" } else { "x86_64" };
+        let triple = text(arch) + "-linux-android" + cfg.target_sdk.to_string().as_str();
+        let lib_dir = paths::join(work_dir.as_str(), (text("pkg/lib/") + abi).as_str());
+        match(fsx::make_dirs(lib_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+        let so_path = paths::join(lib_dir.as_str(), (text("lib") + cfg.lib_name.as_str() + ".so").as_str());
+        status("Linking", (text(abi) + " (" + triple.as_str() + ") -> lib" + cfg.lib_name.as_str() + ".so").as_str());
+        match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true)) {
+            Ok(_) => (),
+            Err(e) => @android_build(Err(e))
+        };
+        ai = ai + 1
+    };
+    // Optional PNG icon compilation via aapt2
+    let mut flat_icon = String::new();
+    match(&cfg.icon) {
+        Some(ic_rel) =>
+            let ic_path = paths::join(root, ic_rel.as_str());
+            if(not(fsx::is_file(ic_path.as_str()))) {
+                @android_build(Err(text("Android icon not found: ") + paths::relative(ic_path.as_str(), cwd).as_str()))
+            } else { () };
+            let res_dir = paths::join(work_dir.as_str(), "res/mipmap-xxxhdpi");
+            match(fsx::make_dirs(res_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+            let dst_ic = paths::join(res_dir.as_str(), "ic_launcher.png");
+            let mut cp_a: Vec<String> = Vec::new();
+            cp_a.push(ic_path); cp_a.push(dst_ic.clone());
+            match(run_process(text("cp"), cp_a, Vec::new())) { Ok(_) => (), Err(_) => @android_build(Err(text("failed to copy Android icon"))) };
+            let comp_dir = paths::join(work_dir.as_str(), "res_compiled");
+            match(fsx::make_dirs(comp_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+            let aapt2 = paths::join(bt_dir.as_str(), "aapt2");
+            let mut ca: Vec<String> = Vec::new();
+            ca.push(text("compile")); ca.push(dst_ic); ca.push(text("-o")); ca.push(comp_dir.clone());
+            match(run_process(aapt2, ca, Vec::new())) {
+                Ok(done) => if(done.code != 0i32) { @android_build(Err(text("aapt2 compile icon failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+                Err(_) => @android_build(Err(text("cannot run aapt2 compile")))
+            };
+            flat_icon = paths::join(comp_dir.as_str(), "mipmap-xxxhdpi_ic_launcher.png.flat"),
+        None => ()
+    };
+    let manifest_xml = android_manifest_xml(&cfg, flat_icon.len() > 0);
+    let man_path = paths::join(work_dir.as_str(), "AndroidManifest.xml");
+    match(fsx::write_if_changed(man_path.as_str(), manifest_xml.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+    let unaligned = paths::join(work_dir.as_str(), "unaligned.apk");
+    let aligned = paths::join(work_dir.as_str(), "aligned.apk");
+    let aapt2 = paths::join(bt_dir.as_str(), "aapt2");
+    let mut la: Vec<String> = Vec::new();
+    la.push(text("link"));
+    la.push(text("-I")); la.push(android_jar);
+    la.push(text("--manifest")); la.push(man_path);
+    la.push(text("--min-sdk-version")); la.push(cfg.min_sdk.to_string());
+    la.push(text("--target-sdk-version")); la.push(cfg.target_sdk.to_string());
+    if(flat_icon.len() > 0) { la.push(flat_icon) } else { () };
+    la.push(text("-o")); la.push(unaligned.clone());
+    match(run_process(aapt2, la, Vec::new())) {
+        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("aapt2 link failed:\n") + bytes_text(done.stderr).as_str())) } else { () },
+        Err(_) => @android_build(Err(text("cannot run aapt2 link")))
+    };
+    // Add uncompressed lib/<abi>/lib*.so into APK
+    let pkg_dir = paths::join(work_dir.as_str(), "pkg");
+    let zip_cmd = text("cd \"") + pkg_dir.as_str() + "\" && zip -0 -q -r \"" + unaligned.as_str() + "\" lib";
+    let mut za: Vec<String> = Vec::new();
+    za.push(text("-c")); za.push(zip_cmd);
+    match(run_process(text("sh"), za, Vec::new())) {
+        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("zip lib/ into APK failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Err(_) => @android_build(Err(text("cannot run zip to package native libs")))
+    };
+    // Align APK (page-aligned for Android 11+/15+)
+    let zipalign = paths::join(bt_dir.as_str(), "zipalign");
+    let mut al: Vec<String> = Vec::new();
+    al.push(text("-f")); al.push(text("-p")); al.push(text("4")); al.push(unaligned); al.push(aligned.clone());
+    match(run_process(zipalign, al, Vec::new())) {
+        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("zipalign failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Err(_) => @android_build(Err(text("cannot run zipalign")))
+    };
+    // Ensure keystore (release keystore if configured, else auto-generated debug.keystore)
+    let (ks_path, ks_alias, ks_pass, key_pass) = match(&cfg.keystore) {
+        Some(ks_rel) =>
+            let kp = paths::join(root, ks_rel.as_str());
+            let al_s = match(&cfg.key_alias) { Some(a) => a.clone(), None => text("release") };
+            let sp = match(variable("ANDROID_KEYSTORE_PASS")) { Some(v) => v, None => text("android") };
+            let kp_s = match(variable("ANDROID_KEY_PASS")) { Some(v) => v, None => sp.clone() };
+            (kp, al_s, sp, kp_s),
+        None =>
+            let def_ks = match(variable("ANDROID_DEBUG_KEYSTORE")) {
+                Some(k) => k,
+                None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".android/debug.keystore"), None => paths::join(work_dir.as_str(), "debug.keystore") }
+            };
+            if(not(fsx::is_file(def_ks.as_str()))) {
+                match(fsx::make_dirs(paths::parent(def_ks.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+                let mut ka: Vec<String> = Vec::new();
+                ka.push(text("-genkeypair")); ka.push(text("-keystore")); ka.push(def_ks.clone());
+                ka.push(text("-storepass")); ka.push(text("android"));
+                ka.push(text("-alias")); ka.push(text("androiddebugkey"));
+                ka.push(text("-keypass")); ka.push(text("android"));
+                ka.push(text("-keyalg")); ka.push(text("RSA"));
+                ka.push(text("-keysize")); ka.push(text("2048"));
+                ka.push(text("-validity")); ka.push(text("10000"));
+                ka.push(text("-dname")); ka.push(text("CN=Android Debug,O=Android,C=US"));
+                match(run_process(text("keytool"), ka, Vec::new())) {
+                    Ok(done) => if(done.code != 0i32) { @android_build(Err(text("keytool failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+                    Err(_) => @android_build(Err(text("cannot run keytool to generate debug keystore")))
+                }
+            } else { () };
+            (def_ks, text("androiddebugkey"), text("android"), text("android"))
+    };
+    match(fsx::make_dirs(paths::parent(out_apk.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+    let apksigner = paths::join(bt_dir.as_str(), "apksigner");
+    let mut sa: Vec<String> = Vec::new();
+    sa.push(text("sign"));
+    sa.push(text("--ks")); sa.push(ks_path);
+    sa.push(text("--ks-key-alias")); sa.push(ks_alias);
+    sa.push(text("--ks-pass")); sa.push(text("pass:") + ks_pass.as_str());
+    sa.push(text("--key-pass")); sa.push(text("pass:") + key_pass.as_str());
+    sa.push(text("--out")); sa.push(out_apk.clone());
+    sa.push(aligned);
+    match(run_process(apksigner.clone(), sa, Vec::new())) {
+        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("apksigner sign failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Err(_) => @android_build(Err(text("cannot run apksigner")))
+    };
+    let mut va: Vec<String> = Vec::new();
+    va.push(text("verify")); va.push(out_apk.clone());
+    match(run_process(apksigner, va, Vec::new())) {
+        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("apksigner verify failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Err(_) => @android_build(Err(text("cannot run apksigner verify")))
+    };
+    let _ = fsx::remove_tree(work_dir.as_str());
+    status("Packaged", (paths::relative(out_apk.as_str(), cwd) + " (" + cfg.package.as_str() + ")").as_str());
+    Ok((out_apk, cfg))
+}
+
+fn android_install(apk: &str, cwd: &str) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
+    if(not(fsx::is_file(apk))) {
+        @android_install(Err(text("APK not found at ") + paths::relative(apk, cwd).as_str() + " — run `glorious-build android build` first"))
+    } else { () };
+    let adb = match(detect_adb()) {
+        Some(p) => p,
+        None => @android_install(Err(text("`adb` not found (install Android platform-tools and add to PATH or set ANDROID_HOME)")))
+    };
+    status("Installing", paths::relative(apk, cwd).as_str());
+    let mut a: Vec<String> = Vec::new();
+    a.push(text("install")); a.push(text("-r")); a.push(text(apk));
+    match(run_process(adb, a, Vec::new())) {
+        Ok(done) =>
+            let out_s = bytes_text(done.stdout);
+            let err_s = bytes_text(done.stderr);
+            if(done.code == 0i32) {
+                if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
+                Ok(())
+            } else {
+                Err(text("adb install failed: ") + err_s.as_str() + out_s.as_str())
+            },
+        Err(_) => Err(text("could not run adb install"))
+    }
+}
+
+fn android_launch(pkg: &str) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
+    let adb = match(detect_adb()) {
+        Some(p) => p,
+        None => @android_launch(Err(text("`adb` not found (install Android platform-tools or set ANDROID_HOME)")))
+    };
+    let comp = text(pkg) + "/android.app.NativeActivity";
+    status("Launching", comp.as_str());
+    let mut a: Vec<String> = Vec::new();
+    a.push(text("shell")); a.push(text("am")); a.push(text("start")); a.push(text("-n")); a.push(comp);
+    match(run_process(adb, a, Vec::new())) {
+        Ok(done) =>
+            if(done.code == 0i32) { Ok(()) }
+            else { Err(text("adb launch failed: ") + bytes_text(done.stderr).as_str() + bytes_text(done.stdout).as_str()) },
+        Err(_) => Err(text("could not run adb shell am start"))
+    }
+}
+
+fn android_cmd(rest: &Vec<String>, cwd: &str, base_o: &Options) -> i32
+    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+{
+    if(rest.len() == 0) {
+        eprintln("usage: glorious-build android <init|check|build|install|run> [OPTS]");
+        @android_cmd(1i32)
+    } else { () };
+    let sub = rest[0].as_str();
+    if(sub == "-h" or { sub == "--help" } or { sub == "help" }) {
+        eprintln("usage: glorious-build android <init|check|build|install|run> [OPTS]\n\nSubcommands:\n  init [NAME]                         scaffold a pure-Glorious Android NativeActivity project\n  check                               verify Android SDK, NDK, build-tools, and [android] manifest\n  build [--release] [--abi ABI] [-o OUT.apk]  build multi-ABI .so libraries and signed .apk\n  install [--release] [--apk PATH]    install APK onto connected device via adb\n  run [--release] [--abi ABI]         build, install, and launch NativeActivity via adb");
+        @android_cmd(0i32)
+    } else { () };
+    let mut o = clone_options(base_o);
+    let mut abi_ov: Option<String> = None;
+    let mut out_ov: Option<String> = None;
+    let mut init_name: Option<String> = None;
+    let mut k = 1;
+    while({ k < rest.len() }) {
+        let w = rest[k].as_str();
+        if(w == "-h" or { w == "--help" }) { eprintln(usage()); @android_cmd(0i32) }
+        else if(w == "--release") { o.release = true }
+        else if(w == "--locked") { o.locked = true }
+        else if(w == "--offline") { o.offline = true }
+        else if(w == "--frozen") { o.locked = true; o.offline = true }
+        else if(w == "--abi") {
+            if(k + 1 < rest.len()) { abi_ov = Some(rest[k + 1].clone()); k = k + 1 } else { @android_cmd(fail(text("--abi needs a value (arm64-v8a, x86_64, or all)"))) }
+        } else if(w == "-o" or { w == "--out" } or { w == "--apk" }) {
+            if(k + 1 < rest.len()) { out_ov = Some(rest[k + 1].clone()); k = k + 1 } else { @android_cmd(fail(text(w) + " needs a path")) }
+        } else if(w == "--manifest-path" or { w == "--target-dir" }) {
+            if(k + 1 < rest.len()) {
+                if(w == "--manifest-path") { o.manifest_path = Some(rest[k + 1].clone()) } else { o.target_dir = Some(rest[k + 1].clone()) };
+                k = k + 1
+            } else { @android_cmd(fail(text(w) + " needs a path")) }
+        } else if(sub == "init" and { not(w.starts_with("-")) } and { init_name.is_none() }) {
+            init_name = Some(text(w))
+        } else {
+            @android_cmd(fail(text("android ") + sub + ": unknown option " + tick(w).as_str()))
+        };
+        k = k + 1
+    };
+    if(sub == "init") { @android_cmd(done(android_init(&init_name, cwd))) }
+    else if(sub == "check") { @android_cmd(done(android_check(cwd, &o))) }
+    else if(sub == "build") {
+        let root = match(find_root(&o.manifest_path, cwd)) { Ok(r) => r, Err(e) => @android_cmd(fail(e)) };
+        done(match(android_build(root.as_str(), cwd, &o, &abi_ov, &out_ov)) { Ok(_) => Ok(()), Err(e) => Err(e) })
+    } else if(sub == "install") {
+        let apk_path = match(&out_ov) {
+            Some(p) => paths::join(cwd, p.as_str()),
+            None =>
+                let root = match(find_root(&o.manifest_path, cwd)) { Ok(r) => r, Err(e) => @android_cmd(fail(e)) };
+                let mfile = paths::join(root.as_str(), graph::manifest_file());
+                let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(e) => @android_cmd(fail(e)) };
+                let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(e) => @android_cmd(fail(e)) };
+                let tgt = match(&o.target_dir) { Some(d) => paths::join(cwd, d.as_str()), None => paths::join(root.as_str(), "target") };
+                let prof_dir = if(o.release) { "release" } else { "debug" };
+                paths::join(tgt.as_str(), (text("android/") + prof_dir + "/" + m.name.as_str() + ".apk").as_str())
+        };
+        done(android_install(apk_path.as_str(), cwd))
+    } else if(sub == "run") {
+        let root = match(find_root(&o.manifest_path, cwd)) { Ok(r) => r, Err(e) => @android_cmd(fail(e)) };
+        let (apk_path, cfg) = match(android_build(root.as_str(), cwd, &o, &abi_ov, &out_ov)) { Ok(v) => v, Err(e) => @android_cmd(fail(e)) };
+        match(android_install(apk_path.as_str(), cwd)) { Ok(_) => (), Err(e) => @android_cmd(fail(e)) };
+        done(android_launch(cfg.package.as_str()))
+    } else {
+        fail(text("android: unknown subcommand ") + tick(sub).as_str() + " (expected init, check, build, install, or run)")
+    }
+}
+
 fn suggest_command(bad: &str) -> Option<&'static str> {
-    let cmds = ["new", "build", "run", "check", "test", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
+    let cmds = ["new", "build", "run", "check", "test", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
     let mut best_d = 3usize;
     let mut best: Option<&'static str> = None;
     let mut i = 0;
@@ -797,7 +1572,7 @@ fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: Vec<St
 fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options {
-        manifest_path: None, target_dir: None, bin: None, package: None, filter: None, doc_out: None,
+        manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, doc_out: None,
         release: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
     };
     // (Before the command: global flags; after it, its own.)
@@ -839,6 +1614,12 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         };
         @main_with(match(name) { Some(n) => done(new_package(n.as_str(), lib, cwd.as_str())), None => fail(text("new: what is it to be named? `glorious-build new NAME`")) })
     } else { () };
+    if(c == "targets") {
+        @main_with(targets_cmd())
+    } else { () };
+    if(c == "android") {
+        @main_with(android_cmd(&rest, cwd.as_str(), &o))
+    } else { () };
     let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "clean" }
         or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" };
     if(not(valid_cmd)) {
@@ -868,6 +1649,14 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
             if(k + 1 < rest.len()) { o.package = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text(w) + " needs a package name")) }
         } else if(own and { w == "--bin" } and { takes_bin }) {
             if(k + 1 < rest.len()) { o.bin = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--bin needs a name"))) }
+        } else if(own and { w == "--target" } and { takes_bin }) {
+            if(k + 1 < rest.len()) {
+                match(normalize_target_triple(rest[k + 1].as_str())) {
+                    Ok(nt) => o.target = Some(nt),
+                    Err(e) => @main_with(fail(e))
+                };
+                k = k + 1
+            } else { @main_with(fail(text("--target needs a target triple"))) }
         } else if(own and { c == "test" } and { w == "--filter" }) {
             if(k + 1 < rest.len()) { o.filter = Some(rest[k + 1].clone()); k = k + 1 } else { @main_with(fail(text("--filter needs a pattern"))) }
         } else if(own and { c == "fmt" } and { w == "--check" }) {

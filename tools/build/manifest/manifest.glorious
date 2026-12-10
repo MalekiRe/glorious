@@ -37,6 +37,48 @@ pub struct BinDecl { pub name: String, pub entry: String }
 // A workspace manifest (`[workspace]`).
 pub struct WorkspaceManifest { pub members: Vec<String> }
 
+// Android application packaging configuration (`[android]`).
+pub struct AndroidConfig {
+    pub package: String,
+    pub label: String,
+    pub lib_name: String,
+    pub min_sdk: i64,
+    pub target_sdk: i64,
+    pub version_code: i64,
+    pub version_name: String,
+    pub abis: Vec<String>,
+    pub permissions: Vec<String>,
+    pub fullscreen: Bool,
+    pub orientation: Option<String>,
+    pub icon: Option<String>,
+    pub keystore: Option<String>,
+    pub key_alias: Option<String>,
+    pub entry: Option<String>
+}
+
+pub fn default_android_config(pkg_name: &str, pkg_version: &str) -> AndroidConfig {
+    let mut abis: Vec<String> = Vec::new();
+    abis.push(text("arm64-v8a"));
+    abis.push(text("x86_64"));
+    AndroidConfig {
+        package: text("com.example.") + pkg_name,
+        label: text(pkg_name),
+        lib_name: text("glorious_app"),
+        min_sdk: 26,
+        target_sdk: 34,
+        version_code: 1,
+        version_name: if(pkg_version.len() > 0) { text(pkg_version) } else { text("1.0") },
+        abis: abis,
+        permissions: Vec::new(),
+        fullscreen: false,
+        orientation: None,
+        icon: None,
+        keystore: None,
+        key_alias: None,
+        entry: None
+    }
+}
+
 // Compiler optimization settings (`[build]`, `[profile.dev]`, `[profile.release]`).
 pub struct BuildProfile {
     pub lto: Option<String>,
@@ -102,6 +144,164 @@ fn read_workspace_table(v: &Value) -> Result<WorkspaceManifest, String> {
     Ok(WorkspaceManifest { members: members })
 }
 
+fn read_android_table(v: &Value, pkg_name: &str, pkg_version: &str) -> Result<AndroidConfig, String> {
+    let t = match(v.as_table()) { Some(t) => t, None => @read_android_table(Err(text("`android` is not a table"))) };
+    let keys = ["package", "label", "lib_name", "lib-name", "min_sdk", "min-sdk", "target_sdk", "target-sdk",
+        "version_code", "version-code", "version_name", "version-name", "abis", "permissions",
+        "fullscreen", "orientation", "icon", "keystore", "key_alias", "key-alias", "entry"];
+    let mut i = 0;
+    while({ i < t.len() }) {
+        let k = t[i].0.as_str();
+        let mut found = false;
+        let mut n = 0;
+        while({ n < keys.len() }) { if(keys[n] == k) { found = true } else { () }; n = n + 1 };
+        if(not(found)) { @read_android_table(Err(text("unknown key ") + tick(k).as_str() + " in [android]")) } else { () };
+        i = i + 1
+    };
+    let mut cfg = default_android_config(pkg_name, pkg_version);
+    match(string_in(t, "package", "[android]")) {
+        Ok(Some(p)) =>
+            if(p.len() == 0 or { p.as_str().find(".").is_none() }) {
+                @read_android_table(Err(text("`package` in [android] must be a reverse-domain identifier (e.g. `com.example.myapp`)")))
+            } else { cfg.package = p },
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(string_in(t, "label", "[android]")) { Ok(Some(l)) => cfg.label = l, Ok(None) => (), Err(e) => @read_android_table(Err(e)) };
+    let lib_s = match(string_in(t, "lib_name", "[android]")) {
+        Ok(Some(s)) => Some(s),
+        Ok(None) => match(string_in(t, "lib-name", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(lib_s) { Some(s) => cfg.lib_name = s, None => () };
+    let int_field = fn(k1: &str, k2: &str) -> Result<Option<i64>, String> {
+        let mv = match(toml::member(t, k1)) { Some(x) => Some(x), None => toml::member(t, k2) };
+        match(mv) {
+            None => Ok(None),
+            Some(iv) => match(iv.as_int()) {
+                Some(n) => Ok(Some(n)),
+                None => Err(tick(k1) + " in [android] is " + iv.kind() + ", not an integer")
+            }
+        }
+    };
+    match(int_field("min_sdk", "min-sdk")) {
+        Ok(Some(n)) => if(n < 21 or { n > 99 }) { @read_android_table(Err(text("`min_sdk` in [android] must be >= 21"))) } else { cfg.min_sdk = n },
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(int_field("target_sdk", "target-sdk")) {
+        Ok(Some(n)) => if(n < 21 or { n > 99 }) { @read_android_table(Err(text("`target_sdk` in [android] must be >= 21"))) } else { cfg.target_sdk = n },
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    if(cfg.target_sdk < cfg.min_sdk) {
+        @read_android_table(Err(text("`target_sdk` in [android] must be >= `min_sdk`")))
+    } else { () };
+    match(int_field("version_code", "version-code")) {
+        Ok(Some(n)) => if(n < 1) { @read_android_table(Err(text("`version_code` in [android] must be >= 1"))) } else { cfg.version_code = n },
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    let vname_s = match(string_in(t, "version_name", "[android]")) {
+        Ok(Some(s)) => Some(s),
+        Ok(None) => match(string_in(t, "version-name", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(vname_s) { Some(s) => cfg.version_name = s, None => () };
+    match(toml::member(t, "abis")) {
+        None => (),
+        Some(av) => match(av.as_array()) {
+            None => @read_android_table(Err(text("`abis` in [android] is not an array"))),
+            Some(items) =>
+                if(items.len() == 0) { @read_android_table(Err(text("`abis` in [android] must not be empty"))) } else { () };
+                let mut out: Vec<String> = Vec::new();
+                let mut k = 0;
+                while({ k < items.len() }) {
+                    match(items[k].as_str()) {
+                        Some(s) =>
+                            if(s == "arm64-v8a" or { s == "x86_64" }) { out.push(text(s)) }
+                            else { @read_android_table(Err(text("unsupported Android ABI ") + tick(s).as_str() + " in [android] (supported: `arm64-v8a`, `x86_64`)")) },
+                        None => @read_android_table(Err(text("`abis` in [android] is not an array of strings")))
+                    };
+                    k = k + 1
+                };
+                cfg.abis = out
+        }
+    };
+    match(toml::member(t, "permissions")) {
+        None => (),
+        Some(pv) => match(pv.as_array()) {
+            None => @read_android_table(Err(text("`permissions` in [android] is not an array"))),
+            Some(items) =>
+                let mut out: Vec<String> = Vec::new();
+                let mut k = 0;
+                while({ k < items.len() }) {
+                    match(items[k].as_str()) {
+                        Some(s) => if(s.len() > 0) { out.push(text(s)) } else { @read_android_table(Err(text("empty permission in [android]"))) },
+                        None => @read_android_table(Err(text("`permissions` in [android] is not an array of strings")))
+                    };
+                    k = k + 1
+                };
+                cfg.permissions = out
+        }
+    };
+    match(toml::member(t, "fullscreen")) {
+        None => (),
+        Some(fv) => match(fv.as_bool()) {
+            Some(b) => cfg.fullscreen = b,
+            None => @read_android_table(Err(text("`fullscreen` in [android] is ") + fv.kind() + ", not a boolean"))
+        }
+    };
+    match(string_in(t, "orientation", "[android]")) {
+        Ok(Some(o)) =>
+            let ov = o.as_str();
+            if(ov == "portrait" or { ov == "landscape" } or { ov == "sensor" } or { ov == "unspecified" }
+               or { ov == "sensorLandscape" } or { ov == "sensorPortrait" } or { ov == "fullSensor" }) { cfg.orientation = Some(o) }
+            else { @read_android_table(Err(text("invalid `orientation` ") + tick(ov).as_str() + " in [android] (expected portrait, landscape, sensor, or unspecified)")) },
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    match(string_in(t, "icon", "[android]")) { Ok(v) => cfg.icon = v, Err(e) => @read_android_table(Err(e)) };
+    match(string_in(t, "keystore", "[android]")) { Ok(v) => cfg.keystore = v, Err(e) => @read_android_table(Err(e)) };
+    let ka_s = match(string_in(t, "key_alias", "[android]")) {
+        Ok(Some(s)) => Some(s),
+        Ok(None) => match(string_in(t, "key-alias", "[android]")) { Ok(v) => v, Err(e) => @read_android_table(Err(e)) },
+        Err(e) => @read_android_table(Err(e))
+    };
+    cfg.key_alias = ka_s;
+    match(string_in(t, "entry", "[android]")) {
+        Ok(Some(e)) =>
+            match(check_entry(e.as_str())) { Ok(_) => (), Err(err) => @read_android_table(Err(err)) };
+            cfg.entry = Some(e),
+        Ok(None) => (),
+        Err(e) => @read_android_table(Err(e))
+    };
+    Ok(cfg)
+}
+
+// Parse `[android]` if present in `Glorious.toml`.
+pub fn read_android(source: &str) -> Result<Option<AndroidConfig>, String> {
+    let doc = match(toml::parse(source)) {
+        Ok(d) => d,
+        Err(e) => @read_android(Err(e.line.to_string() + ":" + e.col.to_string().as_str() + ": " + e.what.as_str()))
+    };
+    let mut pkg_name = text("app");
+    let mut pkg_ver = text("1.0");
+    match(doc.get("package")) {
+        Some(pv) => match(pv.as_table()) {
+            Some(pt) =>
+                match(string_in(pt, "name", "[package]")) { Ok(Some(n)) => pkg_name = n, _ => () };
+                match(string_in(pt, "version", "[package]")) { Ok(Some(v)) => pkg_ver = v, _ => () },
+            None => ()
+        },
+        None => ()
+    };
+    match(doc.get("android")) {
+        None => Ok(None),
+        Some(av) => match(read_android_table(av, pkg_name.as_str(), pkg_ver.as_str())) { Ok(c) => Ok(Some(c)), Err(e) => Err(e) }
+    }
+}
+
 // Parse `[workspace]` if present in `Glorious.toml` (for virtual workspaces or root packages with members).
 pub fn read_workspace(source: &str) -> Result<Option<WorkspaceManifest>, String> {
     let doc = match(toml::parse(source)) {
@@ -112,7 +312,7 @@ pub fn read_workspace(source: &str) -> Result<Option<WorkspaceManifest>, String>
     let mut i = 0;
     while({ i < top.len() }) {
         let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" }) {
+        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" }) {
             @read_workspace(Err(text("unknown section ") + tick(k).as_str()))
         } else { () };
         i = i + 1
@@ -138,7 +338,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let mut i = 0;
     while({ i < top.len() }) {
         let k = top[i].0.as_str();
-        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" }) {
+        if(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" }) {
             @read_manifest(Err(text("unknown section ") + tick(k).as_str()))
         } else { () };
         i = i + 1
@@ -225,6 +425,10 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
                     pi = pi + 1
                 }
         }
+    };
+    match(doc.get("android")) {
+        None => (),
+        Some(av) => match(read_android_table(av, name.as_str(), version.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
     };
     Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins, tests: tests, build: build_prof, profile_dev: prof_dev, profile_release: prof_rel })
 }

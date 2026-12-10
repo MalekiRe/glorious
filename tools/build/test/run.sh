@@ -554,5 +554,72 @@ GLORIOUS_DOC="$work/does-not-exist-doc" gb "$A" doc
 same "doc: missing binary exits 1" 1 "$rc"
 has "doc: missing binary helpful hint" "$err" "GLORIOUS_DOC"
 
+# ---- targets & --target cross-compilation ----
+gb "$work" targets
+same "targets: exits 0 without Glorious.toml" 0 "$rc"
+has "targets: lists x86_64-linux-musl" "$out" "x86_64-linux-musl"
+has "targets: lists aarch64-linux-gnu" "$out" "aarch64-linux-gnu"
+has "targets: lists x86_64-windows-gnu" "$out" "x86_64-windows-gnu"
+has "targets: lists aarch64-linux-android" "$out" "aarch64-linux-android"
+has "targets: lists wasm32-wasi" "$out" "wasm32-wasi"
+has "targets: shows detected toolchains" "$out" "Detected toolchains:"
+
+gb "$A" build --target bogus-target-triple
+same "target: invalid triple rejected" 1 "$rc"
+has "target: invalid triple hint" "$err" "unsupported target \`bogus-target-triple\`"
+
+gb "$A" build --target armv7a-linux-androideabi
+same "target: 32-bit armv7a rejected cleanly" 1 "$rc"
+has "target: 32-bit armv7a explanation" "$err" "aarch64-linux-android"
+
+# WASM target build (pure compute package -> target/wasm32-wasi/debug/<name>.wasm)
+WP="$work/wasmpkg"
+mkdir -p "$WP/src"
+cat >"$WP/Glorious.toml" <<'EOF'
+[package]
+name = "wasmpkg"
+version = "0.1.0"
+EOF
+cat >"$WP/src/main.glorious" <<'EOF'
+fn fib(n: i64) -> i64 { if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() { let _ = fib(10); () }
+EOF
+gb "$WP" build --target wasm32-wasi
+same "wasm32: build succeeds" 0 "$rc"
+[ -f "$WP/target/wasm32-wasi/debug/wasmpkg.wasm" ] && ok || bad "wasm32: target/wasm32-wasi/debug/wasmpkg.wasm missing"
+has "wasm32: Finished path shown" "$err" "target/wasm32-wasi/debug/wasmpkg.wasm"
+
+# ---- [android] manifest & `android init` / `android check` ----
+gb "$work" android init demo_android
+same "android init: succeeds" 0 "$rc"
+[ -f "$work/demo_android/Glorious.toml" ] && [ -f "$work/demo_android/src/main.glorious" ] && ok || bad "android init: scaffold files missing"
+has "android init: has [android] section" "$work/demo_android/Glorious.toml" "[android]"
+has "android init: has package id" "$work/demo_android/Glorious.toml" 'package = "com.example.demo_android"'
+has "android init: uses std::android" "$work/demo_android/src/main.glorious" "use std::android::"
+
+# Manifest validation for invalid [android] fields
+BAD_A="$work/bad_android"
+mkdir -p "$BAD_A/src"
+printf 'fn main() { () }\n' >"$BAD_A/src/main.glorious"
+printf '[package]\nname = "bad_a"\nversion = "0.1.0"\n[android]\npackage = "nodot"\n' >"$BAD_A/Glorious.toml"
+gb "$BAD_A" check
+same "android manifest: package without dot rejected" 1 "$rc"
+has "android manifest: package message" "$err" "reverse-domain identifier"
+
+printf '[package]\nname = "bad_a"\nversion = "0.1.0"\n[android]\nabis = ["mips64"]\n' >"$BAD_A/Glorious.toml"
+gb "$BAD_A" check
+same "android manifest: unsupported ABI rejected" 1 "$rc"
+has "android manifest: unsupported ABI message" "$err" "unsupported Android ABI \`mips64\`"
+
+printf '[package]\nname = "bad_a"\nversion = "0.1.0"\n[android]\nmin_sdk = 34\ntarget_sdk = 26\n' >"$BAD_A/Glorious.toml"
+gb "$BAD_A" check
+same "android manifest: target_sdk < min_sdk rejected" 1 "$rc"
+has "android manifest: sdk order message" "$err" "must be >= \`min_sdk\`"
+
+printf '[package]\nname = "bad_a"\nversion = "0.1.0"\n[android]\nunknown_key = true\n' >"$BAD_A/Glorious.toml"
+gb "$BAD_A" check
+same "android manifest: unknown key rejected" 1 "$rc"
+has "android manifest: unknown key message" "$err" "unknown key \`unknown_key\` in [android]"
+
 echo "glorious-build: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]
