@@ -410,7 +410,49 @@ fn pattern(p: &mut Program, cx: &mut Cx, n: usize, binds: &mut Vec<Seg>) {
             else { node_value_path(p, cx, n, true); () },
         Kind::LetPat => when(own_after(p, cx, n, "let")) { s => Vec::push(binds, s) },
         Kind::MutPat => when(own_after(p, cx, n, "mut")) { s => Vec::push(binds, s) },
-        Kind::RestPat => match(own_name(p, cx, n)) { Some(s) => Vec::push(binds, s), None => patterns_in(p, cx, n, binds) },
+        Kind::RestPat =>
+            let s = if(own_has_text(ftree(p, cx.file), n, "mut")) { own_after(p, cx, n, "mut") } else { own_name(p, cx, n) };
+            match(s) { Some(seg) => Vec::push(binds, seg), None => patterns_in(p, cx, n, binds) },
+        Kind::AtPat =>
+            let s = if(own_has_text(ftree(p, cx.file), n, "mut")) { own_after(p, cx, n, "mut") } else { own_name(p, cx, n) };
+            when(s) { seg => Vec::push(binds, seg) };
+            patterns_in(p, cx, n, binds),
+        Kind::OrPat =>
+            let mut alt_nodes: Vec<usize> = Vec::new();
+            let mut alt_binds: Vec<Vec<Seg>> = Vec::new();
+            each_f_kid(p, cx.file, n) { p, c =>
+                when(is_pattern(kind_of(p, cx, c))) {
+                    let mut ab: Vec<Seg> = Vec::new();
+                    pattern(p, cx, c, &mut ab);
+                    Vec::push(&mut alt_nodes, c);
+                    Vec::push(&mut alt_binds, ab)
+                }
+            };
+            when(alt_binds.len() >= 2) {
+                let first = &alt_binds[0];
+                for_range(1, alt_binds.len()) { ai =>
+                    let cur = &alt_binds[ai];
+                    let (as0, ae0) = Tree::span(ftree(p, cx.file), alt_nodes[ai]);
+                    for_n(first.len()) { bi =>
+                        let nm = first[bi].text.as_str();
+                        when(not(any_of(cur.len()) { ci => cur[ci].text.as_str() == nm })) {
+                            check_error(p, cx, as0, ae0, str_cat(("variable `", nm, "` is not bound in all patterns")))
+                        }
+                    };
+                    for_n(cur.len()) { ci =>
+                        let nm = cur[ci].text.as_str();
+                        when(not(any_of(first.len()) { bi => first[bi].text.as_str() == nm })) {
+                            check_error(p, cx, cur[ci].start, cur[ci].end, str_cat(("variable `", nm, "` is not bound in all patterns")))
+                        }
+                    }
+                }
+            };
+            for_n(alt_binds.len()) { ai =>
+                for_n(alt_binds[ai].len()) { bi =>
+                    let seg = &alt_binds[ai][bi];
+                    Vec::push(binds, Seg { text: clone(&seg.text), start: seg.start, end: seg.end })
+                }
+            },
         Kind::CtorPat =>
             let segs = segs_of(ftree(p, cx.file), n);
             let d = if(segs.len() > 0) { value_path(p, cx, &segs, true) } else { NO };
@@ -705,7 +747,9 @@ fn arm(p: &mut Program, cx: &mut Cx, a: usize) {
     with_locals(cx) { cx =>
         let (arrow, mut binds) = (Tree::own_token(ftree(p, cx.file), a, "=>") else { 0 }, Vec::new());
         each_f_kid(p, cx.file, a) { p, c => when(p.files[cx.file].tree.nodes[c].start <= arrow and { is_pattern(kind_of(p, cx, c)) }) { pattern(p, cx, c, &mut binds) } };
-        bind_all(p, cx, &binds); statements(p, cx, a)
+        bind_all(p, cx, &binds);
+        each_f_kid(p, cx.file, a) { p, c => when(p.files[cx.file].tree.nodes[c].start <= arrow and { is_expr(kind_of(p, cx, c)) }) { expr(p, cx, c) } };
+        statements(p, cx, a)
     }
 }
 

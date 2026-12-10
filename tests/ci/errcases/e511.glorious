@@ -1,2 +1,2 @@
-fn f(x: i64) -> i64 { match(x) { 1 | 2 => 10, _ => 0 } }
-fn main() -> i64 { f(2) }
+fn f(o: Option<i64>) -> i64 { match(o) { Some(x) | None => x } }
+fn main() -> i64 { f(Some(2)) }

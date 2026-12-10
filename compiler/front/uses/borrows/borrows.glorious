@@ -548,6 +548,7 @@ fn run_clo_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
                 for_n(cl.pats.len) { pi => pat_binders(h, h.ids[cl.pats.start + pi], &mut xs) };
                 for_n(xs.len()) { xi => unmark_moved(bx, xs[xi], &Vec::new()) };
                 bind_loans(cx, locals, bx, &xs, arg_loans);
+                when(cl.guard != HNONE) { expr(p, cx, locals, ui, bx, cl.guard); () };
                 let (r, d) = stmts_div(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len);
                 check_block_escapes(p, cx, bx, cl.stmts.start, cl.stmts.len, &r, HNONE, &xs);
                 (r, d)
@@ -773,6 +774,7 @@ fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &m
                             for_n(cl.pats.len) { pi => pat_binders(h, h.ids[cl.pats.start + pi], &mut xs) };
                             for_n(xs.len()) { xi => unmark_moved(bx, xs[xi], &Vec::new()) };
                             bind_loans(cx, locals, bx, &xs, &scrut);
+                            when(cl.guard != HNONE) { expr(p, cx, locals, ui, bx, cl.guard); () };
                             let (arm_r, arm_div) = stmts_div(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len);
                             check_block_escapes(p, cx, bx, cl.stmts.start, cl.stmts.len, &arm_r, HNONE, &xs);
                             bx.temps = prev_t;
@@ -794,6 +796,7 @@ fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &m
                 let (cl, mut xs) = (h.cl[h.ids[cs.start + i]], Vec::new());
                 for_n(cl.pats.len) { pi => pat_binders(h, h.ids[cl.pats.start + pi], &mut xs) };
                 for_n(xs.len()) { xi => unmark_moved(bx, xs[xi], &Vec::new()) };
+                when(cl.guard != HNONE) { expr(p, cx, locals, ui, bx, cl.guard); () };
                 let r = stmts(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len);
                 check_block_escapes(p, cx, bx, cl.stmts.start, cl.stmts.len, &r, HNONE, &xs);
                 add_all(&mut out, &r);
@@ -853,6 +856,7 @@ fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &m
             for_n(cs.len) { i =>
                 let cl = h.cl[h.ids[cs.start + i]];
                 let mut ams = Vec::new();
+                when(cl.guard != HNONE) { mentions(h, cl.guard, &mut ams) };
                 for_n(cl.stmts.len) { si => for_hstmt_ex(h.st[h.ids[cl.stmts.start + si]]) { ex => mentions(h, ex, &mut ams) } };
                 for_n(ams.len()) { mi =>
                     let v = ams[mi];
@@ -1023,8 +1027,8 @@ fn collect_labels(h: &Hir, e: usize, out: &mut Vec<usize>) {
     match(h.ex[e]) {
         HExpr::Label(lid, _) => when(lid != HNONE and { not(out.contains(&lid)) }) { Vec::push(out, lid) },
         HExpr::Block(sp, _, _) => for_n(sp.len) { i => for_hstmt_ex(h.st[h.ids[sp.start + i]]) { ex => collect_labels(h, ex, out) } },
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let sp = h.cl[h.ids[cs.start + i]].stmts; for_n(sp.len) { j => for_hstmt_ex(h.st[h.ids[sp.start + j]]) { ex => collect_labels(h, ex, out) } } },
-        HExpr::Handle(subj, cs) => collect_labels(h, subj, out); for_n(cs.len) { i => let sp = h.cl[h.ids[cs.start + i]].stmts; for_n(sp.len) { j => for_hstmt_ex(h.st[h.ids[sp.start + j]]) { ex => collect_labels(h, ex, out) } } },
+        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { collect_labels(h, cl.guard, out) }; let sp = cl.stmts; for_n(sp.len) { j => for_hstmt_ex(h.st[h.ids[sp.start + j]]) { ex => collect_labels(h, ex, out) } } },
+        HExpr::Handle(subj, cs) => collect_labels(h, subj, out); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { collect_labels(h, cl.guard, out) }; let sp = cl.stmts; for_n(sp.len) { j => for_hstmt_ex(h.st[h.ids[sp.start + j]]) { ex => collect_labels(h, ex, out) } } },
         _ => crate::front::hir::for_hex_sub(h, e) { sub => collect_labels(h, sub, out) }
     }
 }

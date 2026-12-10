@@ -1,1 +1,1 @@
-error: 1:36: a pattern has no alternatives: write a clause for each, or `_ =>` for the rest, found `|`
+error: 1:52: in `f`: variable `x` is not bound in all patterns

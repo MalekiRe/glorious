@@ -3,9 +3,9 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind, digit_of};
-use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok};
+use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok, own_has_text};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, node_key, ensure_body, ensure_value_body,
+    Hir, HExpr, HStmt, HPat, HPatExt, HSpan, HNONE, HEMPTY, node_key, ensure_body, ensure_value_body,
     borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_UNSAFE, BLK_CONST, BLK_MOVE, BLK_LABEL, CLO_FN,
     local_name, pat_binders, for_hex_sub, for_hstmt_ex
 };
@@ -1321,7 +1321,11 @@ fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize 
 }
 
 fn irrefutable(cx: &Cx, q: usize) -> Bool {
-    match(cx.hir.pt[q]) { HPat::Wild => true, HPat::Bind(_, _, _) => true, HPat::Tuple(subs, _) => all_of(subs.len) { i => irrefutable(cx, cx.hir.ids[subs.start + i]) }, _ => false }
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::At(_, _, _, sub) => irrefutable(cx, sub),
+        HPatExt::Plain => match(cx.hir.pt[q]) { HPat::Wild => true, HPat::Bind(_, _, _) => true, HPat::Tuple(subs, _) => all_of(subs.len) { i => irrefutable(cx, cx.hir.ids[subs.start + i]) }, _ => false },
+        _ => false
+    }
 }
 fn arm_op(p: &Program, cx: &Cx, ci: usize) -> usize {
     let pats = cx.hir.cl[ci].pats;
@@ -2035,7 +2039,16 @@ fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, wfn: Bool, wps: &Vec<
     for_n(clauses.len) { j =>
         let ci = cx.hir.ids[clauses.start + j]; let ps = arm_pats_span(cx, ci, spread);
         for_n(min_u(ps.len, params.len())) { i => bind_pat(p, cx, cx.hir.ids[ps.start + i], params[i]) };
-        let cl = cx.hir.cl[ci]; finish_clause(p, cx, cl.stmts, cl.cst, ret)
+        let cl = cx.hir.cl[ci];
+        when(cl.guard != HNONE) {
+            let u = cx.s.unit;
+            let gwant = match(cx.hir.ex[cl.guard]) {
+                HExpr::Is(_, _) => let a = fresh(&mut cx.s); con2(&mut cx.s, "Result", a, u),
+                _ => con2(&mut cx.s, "Result", u, u)
+            };
+            check(p, cx, cl.guard, gwant, "a match guard"); ()
+        };
+        finish_clause(p, cx, cl.stmts, cl.cst, ret)
     };
     if(pack_tuple) {
         let tup = tuple(&mut cx.s, &params);
@@ -2092,12 +2105,42 @@ fn bind_ctor_pat(p: &Program, cx: &mut Cx, d: usize, t: usize, at: usize, is_con
 
 fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
     let cst = cx.hir.pt_cst[q]; let at = start_of(p, cx, cst);
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::Or(alts) =>
+            for_n(alts.len) { i => bind_pat(p, cx, cx.hir.ids[alts.start + i], t) };
+            return((), @bind_pat_at),
+        HPatExt::Range(lo_tok, lo_neg, hi_tok, hi_neg) =>
+            let got = through_ref(cx, t);
+            let lo_ty = literal_tok_type(p, cx, lo_tok, got);
+            let hi_ty = literal_tok_type(p, cx, hi_tok, got);
+            when(lo_tok != HNONE and { tr(p, cx).tokens[lo_tok].kind == TokenKind::Int }) { Vec::push(&mut cx.int_lits, (lo_ty, lo_tok, at, lo_neg)) };
+            when(hi_tok != HNONE and { tr(p, cx).tokens[hi_tok].kind == TokenKind::Int }) { Vec::push(&mut cx.int_lits, (hi_ty, hi_tok, at, hi_neg)) };
+            fit(cx, at, "a range pattern", lo_ty, got);
+            fit(cx, at, "a range pattern", hi_ty, got);
+            when(pat_lit_i128(tr(p, cx), lo_tok, lo_neg)) { lv =>
+                when(pat_lit_i128(tr(p, cx), hi_tok, hi_neg)) { hv =>
+                    when(lv > hv) { fail_here(cx, at, String::from("lower bound of range pattern must be less than or equal to upper bound")) }
+                }
+            };
+            return((), @bind_pat_at),
+        HPatExt::At(l, is_mut, tok, sub) =>
+            when(l != HNONE) {
+                when(is_mut and { not(cx.mut_locals.contains(&l)) }) { Vec::push(&mut cx.mut_locals, l) };
+                let t2 = if(cx.ref_mode == NONE) { t } else { reference(&mut cx.s, cx.ref_mode == 1, t) };
+                when(index_of(&cx.locals, &l)) { o => fit(cx, at, "a pattern binding", t2, o) };
+                HashMap::insert(&mut cx.locals, l, t2); let f = cx.file;
+                when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t2)) }
+            };
+            bind_pat(p, cx, sub, t);
+            return((), @bind_pat_at),
+        HPatExt::Plain => ()
+    };
     match(cx.hir.pt[q]) {
         HPat::Wild => (),
         HPat::Bind(l, is_mut, tok) =>
             when(is_mut and { not(cx.mut_locals.contains(&l)) }) { Vec::push(&mut cx.mut_locals, l) };
             let t2 = if(cx.ref_mode == NONE) { t } else { reference(&mut cx.s, cx.ref_mode == 1, t) };
-            when(index_of(&cx.locals, &l)) { o => unify(&mut cx.s, o, t2); () };
+            when(index_of(&cx.locals, &l)) { o => fit(cx, at, "a pattern binding", t2, o) };
             HashMap::insert(&mut cx.locals, l, t2); let f = cx.file;
             when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t2)) },
         HPat::Const(d, _) =>
@@ -2124,10 +2167,44 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
             let it = if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) } else { let v = fresh(&mut cx.s); let r = reference(&mut cx.s, uniq, v); fit(cx, at, "a pattern", r, t); v };
             let prev = cx.ref_mode; cx.ref_mode = if(uniq) { 1 } else { 0 }; bind_pat(p, cx, inner, it); cx.ref_mode = prev,
         HPat::Array(subs, rest) =>
-            let (el, x) = (fresh(&mut cx.s), through_ref(cx, t));
-            when(rest == HNONE) { let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x) };
-            for_n(subs.len) { i => when(i != rest) { bind_pat(p, cx, cx.hir.ids[subs.start + i], el) } },
-        HPat::Rest(inner, _, _) => when(inner != HNONE) { bind_pat(p, cx, inner, t) }
+            let x = through_ref(cx, t);
+            let xn = cx.s.nodes[x];
+            let is_sref = xn.k == T_CON and { cx.s.heads[xn.h].name.as_str() == "SliceRef" } and { xn.n == 2 };
+            let is_smut = xn.k == T_CON and { cx.s.heads[xn.h].name.as_str() == "SliceMut" } and { xn.n == 2 };
+            if(is_sref or { is_smut }) {
+                let (life_t, elem_t) = (kid(&cx.s, x, 0), kid(&cx.s, x, 1));
+                let elem_ref = reference_life(&mut cx.s, is_smut, elem_t, life_t);
+                for_n(subs.len) { i =>
+                    let sub_q = cx.hir.ids[subs.start + i];
+                    if(i == rest) { bind_pat(p, cx, sub_q, x) } else { bind_pat(p, cx, sub_q, elem_ref) }
+                }
+            } else if(xn.k == T_CON and { cx.s.heads[xn.h].name.as_str() == "Fixed" } and { xn.n >= 1 }) {
+                let el = kid(&cx.s, x, 0);
+                when(rest == HNONE) { let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x) };
+                for_n(subs.len) { i => when(i != rest) { bind_pat(p, cx, cx.hir.ids[subs.start + i], el) } }
+            } else if(rest != HNONE) {
+                let (el, lt) = (fresh(&mut cx.s), life(&mut cx.s));
+                let sl = con2(&mut cx.s, "SliceRef", lt, el);
+                fit(cx, at, "a pattern", sl, x);
+                let elem_ref = reference_life(&mut cx.s, false, el, lt);
+                for_n(subs.len) { i =>
+                    let sub_q = cx.hir.ids[subs.start + i];
+                    if(i == rest) { bind_pat(p, cx, sub_q, sl) } else { bind_pat(p, cx, sub_q, elem_ref) }
+                }
+            } else {
+                let el = fresh(&mut cx.s);
+                let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x);
+                for_n(subs.len) { i => bind_pat(p, cx, cx.hir.ids[subs.start + i], el) }
+            },
+        HPat::Rest(inner, lid, tok) =>
+            if(inner != HNONE) { bind_pat(p, cx, inner, t) }
+            else when(lid != HNONE) {
+                let is_mut = own_has_text(tr(p, cx), cst, "mut");
+                when(is_mut and { not(cx.mut_locals.contains(&lid)) }) { Vec::push(&mut cx.mut_locals, lid) };
+                when(index_of(&cx.locals, &lid)) { o => fit(cx, at, "a pattern binding", t, o) };
+                HashMap::insert(&mut cx.locals, lid, t); let f = cx.file;
+                when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t)) }
+            }
     }
 }
 
@@ -2603,10 +2680,10 @@ fn check_tail_expr(p: &Program, cx: &mut Cx, e: usize, in_tail: Bool) {
             };
             check_tail_expr(p, cx, inner, false),
         HExpr::Block(sp, _, _) => check_tail_stmts(p, cx, sp, in_tail),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => check_tail_stmts(p, cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, true) },
+        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false) }; check_tail_stmts(p, cx, cl.stmts, true) },
         HExpr::Handle(subj, cs) =>
             check_tail_expr(p, cx, subj, false);
-            for_n(cs.len) { i => check_tail_stmts(p, cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, true) },
+            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { check_tail_expr(p, cx, cl.guard, false) }; check_tail_stmts(p, cx, cl.stmts, true) },
         HExpr::Binary(op_tok, _, lhs, rhs) =>
             let op = if(op_tok != HNONE) { Tree::token_text(tr(p, cx), op_tok) } else { "" };
             let pass_t = in_tail and { op == "else" or { op == "and" } or { op == "or" } };
@@ -2792,7 +2869,51 @@ fn check_life_sub(cx: &mut Cx, expected: usize, found: usize, variance: i64, at:
 
 // ---------------------------------------------------------------- pattern exhaustiveness (Maranget)
 
-enum MPat { Any, Ctor(usize, Vec<MPat>), Tuple(Vec<MPat>), Lit(String), SliceNonEmpty }
+fn pat_char_val(raw: &str) -> i128 {
+    let (b, mut i) = (raw.as_bytes(), 0usize);
+    when(b.len() > 0 and { int(b[0]) == 98 }) { i = 1 };
+    when(i < b.len() and { int(b[i]) == 39 }) { i = i + 1 };
+    when(i >= b.len()) { return(0i128, @pat_char_val) };
+    when(int(b[i]) == 92 and { i + 1 < b.len() }) {
+        let n = int(b[i + 1]);
+        if(n == 110) { return(10i128, @pat_char_val) }
+        else if(n == 116) { return(9i128, @pat_char_val) }
+        else if(n == 114) { return(13i128, @pat_char_val) }
+        else if(n == 48) { return(0i128, @pat_char_val) }
+        else if(n == 92) { return(92i128, @pat_char_val) }
+        else if(n == 39) { return(39i128, @pat_char_val) }
+        else if(n == 34) { return(34i128, @pat_char_val) }
+        else if(n == 120 and { i + 3 < b.len() }) {
+            let (d0, d1) = (digit_of(int(b[i + 2])), digit_of(int(b[i + 3])));
+            when(d0 >= 0 and { d1 >= 0 }) { return((d0 * 16 + d1) as i128, @pat_char_val) }
+        } else when(n == 117 and { i + 2 < b.len() } and { int(b[i + 2]) == 123 }) {
+            let (mut j, mut acc) = (i + 3, 0i128);
+            while({ j < b.len() and { int(b[j]) != 125 } }) {
+                let d = digit_of(int(b[j]));
+                when(d >= 0) { acc = acc * 16i128 + (d as i128) };
+                j = j + 1
+            };
+            return(acc, @pat_char_val)
+        };
+        return(n as i128, @pat_char_val)
+    };
+    let c0 = int(b[i]);
+    if(c0 < 128) { c0 as i128 }
+    else if(c0 < 224 and { i + 1 < b.len() }) { ((c0 - 192) * 64 + (int(b[i + 1]) - 128)) as i128 }
+    else if(c0 < 240 and { i + 2 < b.len() }) { ((c0 - 224) * 4096 + (int(b[i + 1]) - 128) * 64 + (int(b[i + 2]) - 128)) as i128 }
+    else if(i + 3 < b.len()) { ((c0 - 240) * 262144 + (int(b[i + 1]) - 128) * 4096 + (int(b[i + 2]) - 128) * 64 + (int(b[i + 3]) - 128)) as i128 }
+    else { c0 as i128 }
+}
+
+fn pat_lit_i128(t: &Tree, tok: usize, neg: Bool) -> Option<i128> {
+    when(tok == HNONE) { return(None, @pat_lit_i128) };
+    let (tk, txt) = (t.tokens[tok].kind, Tree::token_text(t, tok));
+    if(tk == TokenKind::Int) { ce_parse_int(txt, neg) }
+    else if(tk == TokenKind::Char or { tk == TokenKind::Byte }) { Some(pat_char_val(txt)) }
+    else { None }
+}
+
+enum MPat { Any, Ctor(usize, Vec<MPat>), Tuple(Vec<MPat>), Lit(String), Range(i128, i128), Or(Vec<MPat>), Slice(Vec<MPat>, Bool, Vec<MPat>) }
 impl Clone for MPat {
     fn clone(self: &MPat) -> MPat {
         match(self) {
@@ -2800,8 +2921,22 @@ impl Clone for MPat {
             MPat::Ctor(c, ps) => MPat::Ctor(*c, clone(ps)),
             MPat::Tuple(ps) => MPat::Tuple(clone(ps)),
             MPat::Lit(s) => MPat::Lit(clone(s)),
-            MPat::SliceNonEmpty => MPat::SliceNonEmpty
+            MPat::Range(lo, hi) => MPat::Range(*lo, *hi),
+            MPat::Or(ps) => MPat::Or(clone(ps)),
+            MPat::Slice(pre, hr, suf) => MPat::Slice(clone(pre), *hr, clone(suf))
         }
+    }
+}
+
+fn decode_num_ty(s: &Store, t: usize) -> i64 {
+    let x = find(s, t); let n = s.nodes[x];
+    if(n.k != T_CON) { -1 }
+    else {
+        let nm = s.heads[n.h].name.as_str();
+        if(nm == "Z") { 0 }
+        else if(nm == "B0" and { n.n == 1 }) { let sub = decode_num_ty(s, kid(s, x, 0)); if(sub < 0) { -1 } else { sub * 2 } }
+        else if(nm == "B1" and { n.n == 1 }) { let sub = decode_num_ty(s, kid(s, x, 0)); if(sub < 0) { -1 } else { sub * 2 + 1 } }
+        else { -1 }
     }
 }
 
@@ -2821,6 +2956,12 @@ fn tuple_elems(s: &Store, base: usize) -> Vec<usize> {
             for_n(trest.len()) { ti => Vec::push(&mut out, trest[ti]) }
         };
         out
+    } else if(bn.k == T_CON and { s.heads[bn.h].name.as_str() == "Fixed" } and { bn.n >= 2 }) {
+        let cnt = decode_num_ty(s, kid(s, base, 1));
+        if(cnt > 0 and { cnt <= 64 }) {
+            let el = kid(s, base, 0);
+            map_n(cnt as usize) { _ => el }
+        } else { Vec::new() }
     } else { Vec::new() }
 }
 
@@ -2828,6 +2969,17 @@ fn lower_mpat(p: &Program, cx: &mut Cx, q: usize, ty: usize) -> MPat {
     when(ty == NONE) { return(MPat::Any, @lower_mpat) };
     let t = tr(p, cx);
     let base = strip_refs(&cx.s, ty);
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::Or(alts) =>
+            let ps = map_n(alts.len) { i => lower_mpat(p, cx, cx.hir.ids[alts.start + i], ty) };
+            return(MPat::Or(ps), @lower_mpat),
+        HPatExt::Range(lo_tok, lo_neg, hi_tok, hi_neg) =>
+            let lo = pat_lit_i128(t, lo_tok, lo_neg) else { 0i128 };
+            let hi = pat_lit_i128(t, hi_tok, hi_neg) else { 0i128 };
+            return(MPat::Range(lo, hi), @lower_mpat),
+        HPatExt::At(_, _, _, sub) => return(lower_mpat(p, cx, sub, ty), @lower_mpat),
+        HPatExt::Plain => ()
+    };
     match(cx.hir.pt[q]) {
         HPat::Wild => MPat::Any,
         HPat::Bind(_, _, _) => MPat::Any,
@@ -2892,9 +3044,22 @@ fn lower_mpat(p: &Program, cx: &mut Cx, q: usize, ty: usize) -> MPat {
         HPat::Array(subs, rest) =>
             let bn = cx.s.nodes[base];
             let is_slice = bn.k == T_CON and { cx.s.heads[bn.h].name.as_str() == "SliceRef" or { cx.s.heads[bn.h].name.as_str() == "SliceMut" } };
+            let elem_ty = if(is_slice and { bn.n >= 2 }) { kid(&cx.s, base, 1) } else if(bn.k == T_CON and { cx.s.heads[bn.h].name.as_str() == "Fixed" } and { bn.n >= 1 }) { kid(&cx.s, base, 0) } else { NONE };
             if(is_slice) {
-                if(rest != HNONE and { subs.len <= 1 }) { MPat::Any } else { MPat::SliceNonEmpty }
-            } else { MPat::Any }
+                let (mut pre, mut suf): (Vec<MPat>, Vec<MPat>) = (Vec::new(), Vec::new());
+                for_n(subs.len) { i =>
+                    when(i != rest) {
+                        let m = lower_mpat(p, cx, cx.hir.ids[subs.start + i], elem_ty);
+                        if(rest == HNONE or { i < rest }) { Vec::push(&mut pre, m) } else { Vec::push(&mut suf, m) }
+                    }
+                };
+                if(rest != HNONE and { pre.len() == 0 } and { suf.len() == 0 }) { MPat::Any }
+                else { MPat::Slice(pre, rest != HNONE, suf) }
+            } else {
+                let ftps = tuple_elems(&cx.s, base);
+                if(rest != HNONE or { subs.len == 0 } or { ftps.len() != subs.len }) { MPat::Any }
+                else { MPat::Tuple(map_n(subs.len) { i => lower_mpat(p, cx, cx.hir.ids[subs.start + i], elem_ty) }) }
+            }
     }
 }
 
@@ -2936,6 +3101,80 @@ fn enum_ctors_of(p: &Program, cx: &Cx, t: usize) -> Vec<usize> {
 }
 
 fn mpat_is_any(m: &MPat) -> Bool { match(m) { MPat::Any => true, _ => false } }
+
+fn push_expanded_col0(out: &mut Vec<Vec<MPat>>, first: &MPat, row: &Vec<MPat>) {
+    match(first) {
+        MPat::Or(alts) => for_n(alts.len()) { i => push_expanded_col0(out, &alts[i], row) },
+        _ =>
+            let mut nr = Vec::with_capacity(row.len());
+            Vec::push(&mut nr, clone(first));
+            for_range(1, row.len()) { k => Vec::push(&mut nr, clone(&row[k])) };
+            Vec::push(out, nr)
+    }
+}
+
+fn expand_col0_or(mat: &Vec<Vec<MPat>>) -> Vec<Vec<MPat>> {
+    let mut out = Vec::with_capacity(mat.len());
+    for_n(mat.len()) { ri =>
+        let row = &mat[ri];
+        when(row.len() > 0) { push_expanded_col0(&mut out, &row[0], row) }
+    };
+    out
+}
+
+fn slice_elem_ty(cx: &Cx, base: usize) -> Option<usize> {
+    when(base == NONE) { return(None, @slice_elem_ty) };
+    let bn = cx.s.nodes[base];
+    if(bn.k == T_CON and { bn.n >= 2 } and { cx.s.heads[bn.h].name.as_str() == "SliceRef" or { cx.s.heads[bn.h].name.as_str() == "SliceMut" } }) {
+        Some(kid(&cx.s, base, 1))
+    } else { None }
+}
+
+fn mat_has_slice(mat: &Vec<Vec<MPat>>) -> Bool {
+    any_of(mat.len()) { ri => mat[ri].len() > 0 and { match(&mat[ri][0]) { MPat::Slice(_, _, _) => true, _ => false } } }
+}
+
+fn mat_max_slice_len(mat: &Vec<Vec<MPat>>) -> usize {
+    let mut m = 0usize;
+    for_n(mat.len()) { ri =>
+        when(mat[ri].len() > 0) {
+            match(&mat[ri][0]) {
+                MPat::Slice(pre, _, suf) => let l = pre.len() + suf.len(); when(l > m) { m = l },
+                _ => ()
+            }
+        }
+    };
+    if(m > 16) { 16 } else { m }
+}
+
+fn spec_slice(mat: &Vec<Vec<MPat>>, len: usize) -> Vec<Vec<MPat>> {
+    let mut out = Vec::new();
+    for_n(mat.len()) { ri =>
+        let row = &mat[ri];
+        when(row.len() > 0) {
+            match(&row[0]) {
+                MPat::Slice(pre, hr, suf) =>
+                    let min_l = pre.len() + suf.len();
+                    let ok = if(*hr) { min_l <= len } else { min_l == len };
+                    when(ok) {
+                        let mut nr = Vec::with_capacity(len + row.len() - 1);
+                        for_n(pre.len()) { k => Vec::push(&mut nr, clone(&pre[k])) };
+                        for_n(len - min_l) { _ => Vec::push(&mut nr, MPat::Any) };
+                        for_n(suf.len()) { k => Vec::push(&mut nr, clone(&suf[k])) };
+                        for_range(1, row.len()) { k => Vec::push(&mut nr, clone(&row[k])) };
+                        Vec::push(&mut out, nr)
+                    },
+                MPat::Any =>
+                    let mut nr = Vec::with_capacity(len + row.len() - 1);
+                    for_n(len) { _ => Vec::push(&mut nr, MPat::Any) };
+                    for_range(1, row.len()) { k => Vec::push(&mut nr, clone(&row[k])) };
+                    Vec::push(&mut out, nr),
+                _ => ()
+            }
+        }
+    };
+    out
+}
 
 fn spec_ctor(mat: &Vec<Vec<MPat>>, c: usize, arity: usize) -> Vec<Vec<MPat>> {
     let mut out = Vec::new();
@@ -2986,11 +3225,39 @@ fn spec_tuple(mat: &Vec<Vec<MPat>>, arity: usize) -> Vec<Vec<MPat>> {
 }
 
 fn spec_lit(mat: &Vec<Vec<MPat>>, s: &str) -> Vec<Vec<MPat>> {
+    let iv = if(s.starts_with("-")) { ce_parse_int(s.slice(1, s.len()), true) }
+        else if(s.starts_with("'") or { s.starts_with("b'") }) { Some(pat_char_val(s)) }
+        else { ce_parse_int(s, false) };
     let mut out = Vec::new();
     for_n(mat.len()) { ri =>
         let row = &mat[ri];
         when(row.len() > 0) {
-            let hit = match(&row[0]) { MPat::Lit(rs) => rs.as_str() == s, MPat::Any => true, _ => false };
+            let hit = match(&row[0]) {
+                MPat::Lit(rs) => rs.as_str() == s,
+                MPat::Range(lo, hi) => match(iv) { Some(v) => v >= *lo and { v <= *hi }, None => false },
+                MPat::Any => true,
+                _ => false
+            };
+            when(hit) {
+                let mut nr = Vec::with_capacity(row.len() - 1);
+                for_range(1, row.len()) { k => Vec::push(&mut nr, clone(&row[k])) };
+                Vec::push(&mut out, nr)
+            }
+        }
+    };
+    out
+}
+
+fn spec_range(mat: &Vec<Vec<MPat>>, lo: i128, hi: i128) -> Vec<Vec<MPat>> {
+    let mut out = Vec::new();
+    for_n(mat.len()) { ri =>
+        let row = &mat[ri];
+        when(row.len() > 0) {
+            let hit = match(&row[0]) {
+                MPat::Range(rlo, rhi) => *rlo <= lo and { *rhi >= hi },
+                MPat::Any => true,
+                _ => false
+            };
             when(hit) {
                 let mut nr = Vec::with_capacity(row.len() - 1);
                 for_range(1, row.len()) { k => Vec::push(&mut nr, clone(&row[k])) };
@@ -3018,13 +3285,23 @@ fn mat_has_ctor(mat: &Vec<Vec<MPat>>, c: usize) -> Bool {
     any_of(mat.len()) { ri => mat[ri].len() > 0 and { match(&mat[ri][0]) { MPat::Ctor(rc, _) => *rc == c, _ => false } } }
 }
 
-fn is_useful(p: &Program, cx: &mut Cx, mat: &Vec<Vec<MPat>>, row: &Vec<MPat>, tys: &Vec<usize>, depth: usize) -> Bool {
+fn is_useful(p: &Program, cx: &mut Cx, mat_in: &Vec<Vec<MPat>>, row: &Vec<MPat>, tys: &Vec<usize>, depth: usize) -> Bool {
     when(depth > 128) { return(false, @is_useful) };
-    when(row.len() == 0) { return(mat.len() == 0, @is_useful) };
-    when(mat.len() == 0) { return(true, @is_useful) };
+    when(row.len() == 0) { return(mat_in.len() == 0, @is_useful) };
+    when(mat_in.len() == 0) { return(true, @is_useful) };
+    let has_or0 = any_of(mat_in.len()) { ri => mat_in[ri].len() > 0 and { match(&mat_in[ri][0]) { MPat::Or(_) => true, _ => false } } };
+    let expanded = if(has_or0) { expand_col0_or(mat_in) } else { Vec::new() };
+    let mat = if(has_or0) { &expanded } else { mat_in };
     let t0 = if(tys.len() > 0) { tys[0] } else { NONE };
     let b0 = if(t0 != NONE) { strip_refs(&cx.s, t0) } else { NONE };
     match(&row[0]) {
+        MPat::Or(alts) =>
+            any_of(alts.len()) { ai =>
+                let mut nrow = Vec::with_capacity(row.len());
+                Vec::push(&mut nrow, clone(&alts[ai]));
+                for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])) };
+                is_useful(p, cx, mat, &nrow, tys, depth + 1)
+            },
         MPat::Ctor(c, args) =>
             let fts = ctor_sub_tys(p, cx, *c, b0);
             let ar = fts.len();
@@ -3050,19 +3327,38 @@ fn is_useful(p: &Program, cx: &mut Cx, mat: &Vec<Vec<MPat>>, row: &Vec<MPat>, ty
             let mut ntys = Vec::with_capacity(tys.len() - 1);
             for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
             is_useful(p, cx, &smat, &nrow, &ntys, depth + 1),
-        MPat::SliceNonEmpty =>
-            let mut smat = Vec::new();
-            for_n(mat.len()) { ri =>
-                when(mat[ri].len() > 0 and { mpat_is_any(&mat[ri][0]) }) {
-                    let mut nr = Vec::with_capacity(mat[ri].len() - 1);
-                    for_range(1, mat[ri].len()) { k => Vec::push(&mut nr, clone(&mat[ri][k])) };
-                    Vec::push(&mut smat, nr)
-                }
-            };
+        MPat::Range(lo, hi) =>
+            let smat = spec_range(mat, *lo, *hi);
             let mut nrow = Vec::with_capacity(row.len() - 1);
             let mut ntys = Vec::with_capacity(tys.len() - 1);
             for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
             is_useful(p, cx, &smat, &nrow, &ntys, depth + 1),
+        MPat::Slice(pre, hr, suf) =>
+            let elem_ty = slice_elem_ty(cx, b0) else { NONE };
+            let min_l = pre.len() + suf.len();
+            if(not(*hr)) {
+                let smat = spec_slice(mat, min_l);
+                let mut nrow = Vec::with_capacity(min_l + row.len() - 1);
+                let mut ntys = Vec::with_capacity(min_l + tys.len() - 1);
+                for_n(pre.len()) { k => Vec::push(&mut nrow, clone(&pre[k])); Vec::push(&mut ntys, elem_ty) };
+                for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
+                is_useful(p, cx, &smat, &nrow, &ntys, depth + 1)
+            } else {
+                let m0 = mat_max_slice_len(mat);
+                let top = if(m0 > min_l) { m0 + 1 } else { min_l + 1 };
+                let count = if(top >= min_l) { top - min_l + 1 } else { 1 };
+                any_of(count) { off =>
+                    let len = min_l + off;
+                    let smat = spec_slice(mat, len);
+                    let mut nrow = Vec::with_capacity(len + row.len() - 1);
+                    let mut ntys = Vec::with_capacity(len + tys.len() - 1);
+                    for_n(pre.len()) { k => Vec::push(&mut nrow, clone(&pre[k])); Vec::push(&mut ntys, elem_ty) };
+                    for_n(len - min_l) { _ => Vec::push(&mut nrow, MPat::Any); Vec::push(&mut ntys, elem_ty) };
+                    for_n(suf.len()) { k => Vec::push(&mut nrow, clone(&suf[k])); Vec::push(&mut ntys, elem_ty) };
+                    for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
+                    is_useful(p, cx, &smat, &nrow, &ntys, depth + 1)
+                }
+            },
         MPat::Any =>
             let tps = tuple_elems(&cx.s, b0);
             if(tps.len() > 0) {
@@ -3073,6 +3369,17 @@ fn is_useful(p: &Program, cx: &mut Cx, mat: &Vec<Vec<MPat>>, row: &Vec<MPat>, ty
                 for_n(ar) { k => Vec::push(&mut nrow, MPat::Any); Vec::push(&mut ntys, tps[k]) };
                 for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
                 is_useful(p, cx, &smat, &nrow, &ntys, depth + 1)
+            } else if(slice_elem_ty(cx, b0).is_some() and { mat_has_slice(mat) }) {
+                let elem_ty = slice_elem_ty(cx, b0) else { NONE };
+                let max_l = mat_max_slice_len(mat);
+                any_of(max_l + 2) { len =>
+                    let smat = spec_slice(mat, len);
+                    let mut nrow = Vec::with_capacity(len + row.len() - 1);
+                    let mut ntys = Vec::with_capacity(len + tys.len() - 1);
+                    for_n(len) { _ => Vec::push(&mut nrow, MPat::Any); Vec::push(&mut ntys, elem_ty) };
+                    for_range(1, row.len()) { k => Vec::push(&mut nrow, clone(&row[k])); Vec::push(&mut ntys, if(k < tys.len()) { tys[k] } else { NONE }) };
+                    is_useful(p, cx, &smat, &nrow, &ntys, depth + 1)
+                }
             } else {
                 let cs = enum_ctors_of(p, cx, t0);
                 let complete = cs.len() > 0 and { all_of(cs.len()) { ci => mat_has_ctor(mat, cs[ci]) } };
@@ -3120,14 +3427,15 @@ fn check_exhaustiveness(p: &Program, cx: &mut Cx, bi: usize) {
                                         let tys = Vec::from_array([st]);
                                         for_n(cs.len) { i =>
                                             let ci = cx.hir.ids[cs.start + i];
-                                            let pat_q = cx.hir.ids[cx.hir.cl[ci].pats.start];
+                                            let cl = cx.hir.cl[ci];
+                                            let pat_q = cx.hir.ids[cl.pats.start];
                                             let mp = lower_mpat(p, cx, pat_q, st);
                                             let row = Vec::from_array([mp]);
                                             when(i > 0 and { not(is_useful(p, cx, &mat, &row, &tys, 0)) }) {
-                                                let at = start_of(p, cx, cx.hir.cl[ci].cst);
+                                                let at = start_of(p, cx, cl.cst);
                                                 fail(cx, f, at, str_cat(("clause ", i + 1, " is never reached: the clauses before it take every case")))
                                             };
-                                            Vec::push(&mut mat, row)
+                                            when(cl.guard == HNONE) { Vec::push(&mut mat, row) }
                                         };
                                         let wild_row = Vec::from_array([MPat::Any]);
                                         when(is_useful(p, cx, &mat, &wild_row, &tys, 0)) {
@@ -3355,10 +3663,10 @@ fn scan_clo_expr(p: &Program, cx: &mut Cx, e: usize, s0: usize, s1: usize, req_h
             },
         HExpr::Block(stmts, _, _) => scan_clo_stmts(p, cx, stmts, s0, s1, req_h, at, reported, depth),
         HExpr::Closure(cs, _, _) =>
-            for_n(cs.len) { i => scan_clo_stmts(p, cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, req_h, at, reported, depth) },
+            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { scan_clo_expr(p, cx, cl.guard, s0, s1, req_h, at, reported, depth) }; scan_clo_stmts(p, cx, cl.stmts, s0, s1, req_h, at, reported, depth) },
         HExpr::Handle(subj, cs) =>
             scan_clo_expr(p, cx, subj, s0, s1, req_h, at, reported, depth);
-            for_n(cs.len) { i => scan_clo_stmts(p, cx, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, req_h, at, reported, depth) },
+            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { scan_clo_expr(p, cx, cl.guard, s0, s1, req_h, at, reported, depth) }; scan_clo_stmts(p, cx, cl.stmts, s0, s1, req_h, at, reported, depth) },
         _ =>
             let mut subs: Vec<usize> = Vec::new();
             for_hex_sub(&cx.hir, e) { sub => Vec::push(&mut subs, sub) };
@@ -3475,10 +3783,10 @@ fn scan_clo_ts_expr(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, s0: usize,
             },
         HExpr::Block(stmts, _, _) => scan_clo_ts_stmts(p, cx, ts_tr, stmts, s0, s1, moved, at, reported, depth),
         HExpr::Closure(cs, _, _) =>
-            for_n(cs.len) { i => scan_clo_ts_stmts(p, cx, ts_tr, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, moved, at, reported, depth) },
+            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { scan_clo_ts_expr(p, cx, ts_tr, cl.guard, s0, s1, moved, at, reported, depth) }; scan_clo_ts_stmts(p, cx, ts_tr, cl.stmts, s0, s1, moved, at, reported, depth) },
         HExpr::Handle(subj, cs) =>
             scan_clo_ts_expr(p, cx, ts_tr, subj, s0, s1, moved, at, reported, depth);
-            for_n(cs.len) { i => scan_clo_ts_stmts(p, cx, ts_tr, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, moved, at, reported, depth) },
+            for_n(cs.len) { i => let cl = cx.hir.cl[cx.hir.ids[cs.start + i]]; when(cl.guard != HNONE) { scan_clo_ts_expr(p, cx, ts_tr, cl.guard, s0, s1, moved, at, reported, depth) }; scan_clo_ts_stmts(p, cx, ts_tr, cl.stmts, s0, s1, moved, at, reported, depth) },
         _ =>
             let mut subs: Vec<usize> = Vec::new();
             for_hex_sub(&cx.hir, e) { sub => Vec::push(&mut subs, sub) };
@@ -3725,6 +4033,34 @@ fn ce_eval_int_bin(op: &str, a: i128, b: i128, bits: i128, checked: Bool) -> CRe
 
 fn ce_match_pat(p: &Program, cx: &Cx, env: &mut CEnv, q: usize, v: &CVal, binds: &mut Vec<(usize, CVal, Bool)>) -> Bool {
     let dv = ce_deref(env, v);
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::At(l, is_mut, _, sub) =>
+            when(l != HNONE) { Vec::push(binds, (l, clone_cval(dv), is_mut)) };
+            return(ce_match_pat(p, cx, env, sub, dv, binds), @ce_match_pat),
+        HPatExt::Or(alts) =>
+            let mark = binds.len();
+            let mut matched = false;
+            for_n(alts.len) { i =>
+                when(not(matched)) {
+                    Vec::truncate(binds, mark);
+                    when(ce_match_pat(p, cx, env, cx.hir.ids[alts.start + i], dv, binds)) { matched = true }
+                }
+            };
+            when(not(matched)) { Vec::truncate(binds, mark) };
+            return(matched, @ce_match_pat),
+        HPatExt::Range(lo_tok, lo_neg, hi_tok, hi_neg) =>
+            let t = ftree(p, env.file);
+            let ok = match(dv) {
+                CVal::Int(n, _) =>
+                    match(pat_lit_i128(t, lo_tok, lo_neg)) {
+                        Some(lo) => match(pat_lit_i128(t, hi_tok, hi_neg)) { Some(hi) => *n >= lo and { *n <= hi }, None => false },
+                        None => false
+                    },
+                _ => false
+            };
+            return(ok, @ce_match_pat),
+        HPatExt::Plain => ()
+    };
     match(cx.hir.pt[q]) {
         HPat::Wild => true,
         HPat::Bind(l, is_mut, _) => Vec::push(binds, (l, clone_cval(dv), is_mut)); true,
@@ -4098,9 +4434,19 @@ fn ce_eval_expr(p: &Program, cx: &mut Cx, env: &mut CEnv, e: usize) -> CRes {
                                             let fi = env.frames.len() - 1;
                                             let mark = env.frames[fi].len();
                                             for_n(bs.len()) { bi => let cv = clone_cval(&bs[bi].1); ce_bind(env, bs[bi].0, cv, bs[bi].2) };
-                                            let res = ce_eval_stmts(p, cx, env, cl.stmts);
-                                            Vec::truncate(&mut env.frames[fi], mark);
-                                            return(res, @ce_eval_expr)
+                                            let guard_ok = if(cl.guard == HNONE) { true } else {
+                                                match(ce_eval_expr(p, cx, env, cl.guard)) {
+                                                    CRes::Val(gv) => ce_as_bool(p, env, &gv) else { false },
+                                                    other => Vec::truncate(&mut env.frames[fi], mark); return(other, @ce_eval_expr)
+                                                }
+                                            };
+                                            if(guard_ok) {
+                                                let res = ce_eval_stmts(p, cx, env, cl.stmts);
+                                                Vec::truncate(&mut env.frames[fi], mark);
+                                                return(res, @ce_eval_expr)
+                                            } else {
+                                                Vec::truncate(&mut env.frames[fi], mark)
+                                            }
                                         }
                                     }
                                 };

@@ -174,9 +174,12 @@ fn emit_vec(c: &mut Cnt, src: &Vec<(usize, usize)>) { for_n(src.len()) { i => em
 fn max_vec(dst: &mut Vec<(usize, usize)>, src: &Vec<(usize, usize)>) {
     for_n(src.len()) { i => let (v, n) = src[i]; match(find_idx(dst.len()) { j => dst[j].0 == v }) { Some(j) => when(n > dst[j].1) { dst[j] = (v, n) }, None => Vec::push(dst, (v, n)) } }
 }
-fn count_arm(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, sp: HSpan, c: &mut Cnt) -> Vec<(usize, usize)> {
+fn count_arm_g(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, guard: usize, sp: HSpan, c: &mut Cnt) -> Vec<(usize, usize)> {
     let (prev_sub, prev_u) = (replace(&mut c.sub, Vec::new()), c.use_sub);
-    c.use_sub = true; count_stmts(p, h, ui, ops, file, sp, c); c.use_sub = prev_u; replace(&mut c.sub, prev_sub)
+    c.use_sub = true;
+    when(guard != HNONE) { count_expr(p, h, ui, ops, file, guard, c) };
+    count_stmts(p, h, ui, ops, file, sp, c);
+    c.use_sub = prev_u; replace(&mut c.sub, prev_sub)
 }
 
 fn count_place(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, e: usize, deref_pl: Bool, c: &mut Cnt) {
@@ -206,14 +209,14 @@ fn count_expr(p: &Program, h: &Hir, ui: &UInfo, ops: &Ops, file: usize, e: usize
             },
         ExShape::CloBlock(st) => count_stmts(p, h, ui, ops, file, st, c), ExShape::Scope(st, _) => count_stmts(p, h, ui, ops, file, st, c),
         ExShape::Closure(cs) =>
-            if(cs.len == 1) { count_stmts(p, h, ui, ops, file, h.cl[h.ids[cs.start]].stmts, c) }
-            else { let mut best = Vec::new(); for_n(cs.len) { i => max_vec(&mut best, &count_arm(p, h, ui, ops, file, h.cl[h.ids[cs.start + i]].stmts, c)) }; emit_vec(c, &best) },
+            if(cs.len == 1) { let cl = h.cl[h.ids[cs.start]]; when(cl.guard != HNONE) { count_expr(p, h, ui, ops, file, cl.guard, c) }; count_stmts(p, h, ui, ops, file, cl.stmts, c) }
+            else { let mut best = Vec::new(); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; max_vec(&mut best, &count_arm_g(p, h, ui, ops, file, cl.guard, cl.stmts, c)) }; emit_vec(c, &best) },
         ExShape::Handle(subj, cs) =>
             count_expr(p, h, ui, ops, file, subj, c);
             let (mut once, mut many): (Vec<(usize, usize)>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
             for_n(cs.len) { i =>
                 let ci = h.ids[cs.start + i]; let cl = h.cl[ci];
-                let arm = count_arm(p, h, ui, ops, file, cl.stmts, c);
+                let arm = count_arm_g(p, h, ui, ops, file, cl.guard, cl.stmts, c);
                 if(repeated(p, h, ops, ci)) {
                     let mut bound = Vec::new();
                     for_n(cl.pats.len) { pi => pat_binders(h, h.ids[cl.pats.start + pi], &mut bound) };

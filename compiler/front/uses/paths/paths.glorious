@@ -3,7 +3,7 @@
 use std::vec::{Vec};
 use std::hash::{HashMap};
 use crate::front::names::{Program};
-use crate::front::hir::{Hir, HExpr, HStmt, HPat, HSpan, HNONE, pat_binders, any_hex_sub, for_hex_sub};
+use crate::front::hir::{Hir, HExpr, HStmt, HPat, HPatExt, HSpan, HNONE, pat_binders, any_hex_sub, for_hex_sub};
 use crate::front::types::model::{NONE};
 use crate::front::uses::count::{
     UInfo, ExShape, view_ex, collect_u_args, let_mut_local, pat_subs, for_hstmt_ex
@@ -102,8 +102,8 @@ pub fn mentions(h: &Hir, e: usize, out: &mut Vec<usize>) {
     match(h.ex[e]) {
         HExpr::Local(v) => when(not(out.contains(&v))) { Vec::push(out, v) },
         HExpr::Block(stmts, _, _) => mentions_stmts(h, stmts, out),
-        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => mentions_stmts(h, h.cl[h.ids[cs.start + i]].stmts, out) },
-        HExpr::Handle(subj, cs) => mentions(h, subj, out); for_n(cs.len) { i => mentions_stmts(h, h.cl[h.ids[cs.start + i]].stmts, out) },
+        HExpr::Closure(cs, _, _) => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { mentions(h, cl.guard, out) }; mentions_stmts(h, cl.stmts, out) },
+        HExpr::Handle(subj, cs) => mentions(h, subj, out); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { mentions(h, cl.guard, out) }; mentions_stmts(h, cl.stmts, out) },
         _ => for_hex_sub(h, e) { sub => mentions(h, sub, out) }
     }
 }
@@ -145,6 +145,22 @@ fn fit_ctor(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, q: usiz
 }
 
 fn fit(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, q: usize, v: usize, binds: &mut Vec<(usize, usize)>) -> i64 {
+    match(h.pt_ext[q]) {
+        HPatExt::At(l, _, _, sub) => when(l != HNONE) { Vec::push(binds, (l, v)) }; return(fit(p, h, ui, ac, ax, sub, v, binds), @fit),
+        HPatExt::Or(sp) =>
+            let mut best = 0;
+            for_n(sp.len) { i =>
+                let mut ab = Vec::new();
+                let r = fit(p, h, ui, ac, ax, h.ids[sp.start + i], v, &mut ab);
+                when(r != 0) {
+                    when(best == 0) { for_n(ab.len()) { bi => Vec::push(binds, ab[bi]) } };
+                    best = if(best == 0) { r } else { 2 }
+                }
+            };
+            return(best, @fit),
+        HPatExt::Range(_, _, _, _) => return(2, @fit),
+        HPatExt::Plain => ()
+    };
     match(h.pt[q]) {
         HPat::Wild => 1, HPat::Bind(l, _, _) => Vec::push(binds, (l, v)); 1,
         HPat::Rest(inner, lid, _) => if(inner != HNONE) { fit(p, h, ui, ac, ax, inner, v, binds) } else { when(lid != HNONE) { Vec::push(binds, (lid, v)) }; 1 },
@@ -173,6 +189,12 @@ fn fit_data(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, tag: us
 
 fn taken_apart(ax: &Ax, h: &Hir, q: usize, v: usize) -> usize {
     let w = ax.vals[v];
+    match(h.pt_ext[q]) {
+        HPatExt::At(l, _, _, sub) => return(if(l != HNONE) { 0 } else { taken_apart(ax, h, sub, v) }, @taken_apart),
+        HPatExt::Or(sp) => return(if(sp.len > 0) { taken_apart(ax, h, h.ids[sp.start], v) } else { 0 }, @taken_apart),
+        HPatExt::Range(_, _, _, _) => return(match(w.k) { ValKind::Tracked => 1, _ => 0 }, @taken_apart),
+        HPatExt::Plain => ()
+    };
     match(h.pt[q]) {
         HPat::Wild => 0, HPat::Bind(_, _, _) => 0,
         HPat::Rest(inner, _, _) => if(inner != HNONE) { taken_apart(ax, h, inner, v) } else { 0 },
@@ -257,8 +279,19 @@ fn apply_clauses(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r:
             for_n(pats.len()) { j => fitness = merge_fit(fitness, fit(p, h, ui, ac, ax, pats[j], args[j], &mut binds)); taken = taken + taken_apart(ax, h, pats[j], args[j]) };
             when(fitness != 0) {
                 let env2 = bind_pairs(ax, r.env, &binds);
-                push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len), taken);
-                when(fitness == 1) { stop = true }
+                if(cl.guard != HNONE) {
+                    let gres = run_expr(p, h, ui, ac, ax, with_env(r, env2), cl.guard);
+                    for_n(gres.len()) { gi =>
+                        let (gv, gn) = gres[gi];
+                        when(not(is_gone(ax, gv))) {
+                            let body_out = run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len);
+                            push_shifted(&mut out, &body_out, taken + gn)
+                        }
+                    }
+                } else {
+                    push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len), taken);
+                    when(fitness == 1) { stop = true }
+                }
             }
         };
         i = i + 1

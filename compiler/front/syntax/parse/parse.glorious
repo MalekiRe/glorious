@@ -776,10 +776,45 @@ fn where_clause(p: &mut P) -> Vec<String> {
 
 // ---------------------------------------------------------------- patterns
 
+fn parse_range_bound(p: &mut P, already_neg: Bool) {
+    let m = start(p);
+    let c = cl(p, 0);
+    if(already_neg) {
+        if(c == INT or { c == TYPED }) { check_int_tok(p, c, true); bump(p); finish(p, m, Kind::LitPat) }
+        else { fail(p, "expected a numeric bound after `..=-`"); finish(p, m, Kind::Error) }
+    } else if(c == INT or { c == TYPED }) {
+        check_int_tok(p, c, false); bump(p); finish(p, m, Kind::LitPat)
+    } else if(at_o(p, "-")) {
+        let c1 = cl(p, 1);
+        if(c1 == INT or { c1 == TYPED }) { bump(p); check_int_tok(p, c1, true); bump(p); finish(p, m, Kind::LitPat) }
+        else { fail(p, "expected a numeric bound after `..=`"); skip_one(p); finish(p, m, Kind::Error) }
+    } else if(c == CHAR) {
+        bump(p); finish(p, m, Kind::LitPat)
+    } else {
+        fail(p, "expected a literal bound after `..=`"); finish(p, m, Kind::Error)
+    }
+}
+fn finish_lit_or_range(p: &mut P, m: Mark) -> Bool {
+    finish(p, m, Kind::LitPat);
+    if(at_dots(p)) {
+        if(is_p(p, 2, "=")) { bump2(p); bump(p); parse_range_bound(p, false); done(p, m, Kind::RangePat, true) }
+        else if(is_o(p, 2, "=-")) { bump2(p); bump(p); parse_range_bound(p, true); done(p, m, Kind::RangePat, true) }
+        else { fail(p, "range patterns are inclusive: write `lo..=hi`"); bump2(p); parse_range_bound(p, false); done(p, m, Kind::RangePat, true) }
+    } else { true }
+}
 fn pattern(p: &mut P) -> Bool {
+    let m = start(p);
+    let ok = pattern_single(p);
+    when(ok and { at_o(p, "|") }) {
+        while({ eat_o(p, "|") }) { pattern_single(p); () };
+        finish(p, m, Kind::OrPat)
+    };
+    ok
+}
+fn pattern_single(p: &mut P) -> Bool {
     when(at_w(p, "tail") or { at_w(p, "handle") } or { at_w(p, "move") } or { at_w(p, "fn") }) {
         let msg = str_cat(("`", tx(p, 0), "` is a word of the language: what is bound here is named otherwise"));
-        fail_string(p, msg); skip_one(p); return(true, @pattern)
+        fail_string(p, msg); skip_one(p); return(true, @pattern_single)
     };
     let (m, c) = (start(p), cl(p, 0));
     if(at_w(p, "_")) { bump(p); done(p, m, Kind::WildPat, true) }
@@ -787,29 +822,44 @@ fn pattern(p: &mut P) -> Bool {
         bump(p); let mut rest = false;
         comma_until_p(p, "]") { p =>
             if(at_dots(p)) { when(rest) { fail(p, "an array pattern has one `..`") }; rest = true; node(p, Kind::RestPat) { p => bump2(p); when(cl(p, 0) == IDENT) { bump(p) } } }
-            else { pattern(p); () }
+            else if(at_w(p, "mut") and { cl(p, 1) == IDENT } and { is_p(p, 2, "@") } and { is_p(p, 3, ".") } and { is_p(p, 4, ".") }) {
+                when(rest) { fail(p, "an array pattern has one `..`") }; rest = true;
+                node(p, Kind::RestPat) { p => bump(p); bump(p); bump(p); bump2(p) }
+            } else if(cl(p, 0) == IDENT and { not(at_w(p, "_")) } and { is_p(p, 1, "@") } and { is_p(p, 2, ".") } and { is_p(p, 3, ".") }) {
+                when(rest) { fail(p, "an array pattern has one `..`") }; rest = true;
+                node(p, Kind::RestPat) { p => bump(p); bump(p); bump2(p) }
+            } else { pattern(p); () }
         };
         close(p, "]"); p.array_rest = rest; done(p, m, Kind::ArrayPat, true)
-    } else if(at_w(p, "let") or { at_w(p, "mut") }) { let k = if(at_w(p, "let")) { Kind::LetPat } else { Kind::MutPat }; bump(p); expect_ident(p); done(p, m, k, true) }
-    else if(c == IDENT) {
-        bump(p); path_rest(p); let last = p.at - 1;
-        if(at_p(p, "(")) { paren_written(p); bump(p); pattern_list(p); done(p, m, Kind::CtorPat, true) }
-        else if(at_p(p, "{") and { looks_like_record_pat(p, last) }) {
-            bump(p);
-            sep_while(p, ",") { p =>
-                if(at_p(p, "}")) { false } else if(at_dots(p)) { node(p, Kind::RestPat) { p => bump2(p) }; false }
-                else { node(p, Kind::RecordField) { p => when(expect_ident(p) and { accept_p(p, ":") }) { pattern(p); () } }; true }
-            };
-            close(p, "}"); done(p, m, Kind::RecordPat, true)
-        } else { done(p, m, Kind::NamePat, true) }
-    } else if(c == INT or { c == TYPED }) { check_int_tok(p, c, false); bump(p); done(p, m, Kind::LitPat, true) }
+    } else if(at_w(p, "let")) { bump(p); expect_ident(p); done(p, m, Kind::LetPat, true) }
+    else if(at_w(p, "mut")) {
+        bump(p); expect_ident(p);
+        if(accept_p(p, "@")) { pattern_single(p); done(p, m, Kind::AtPat, true) }
+        else { done(p, m, Kind::MutPat, true) }
+    } else if(c == IDENT) {
+        if(is_p(p, 1, "@")) {
+            bump(p); bump(p); pattern_single(p); done(p, m, Kind::AtPat, true)
+        } else {
+            bump(p); path_rest(p); let last = p.at - 1;
+            if(at_p(p, "(")) { paren_written(p); bump(p); pattern_list(p); done(p, m, Kind::CtorPat, true) }
+            else if(at_p(p, "{") and { looks_like_record_pat(p, last) }) {
+                bump(p);
+                sep_while(p, ",") { p =>
+                    if(at_p(p, "}")) { false } else if(at_dots(p)) { node(p, Kind::RestPat) { p => bump2(p) }; false }
+                    else { node(p, Kind::RecordField) { p => when(expect_ident(p) and { accept_p(p, ":") }) { pattern(p); () } }; true }
+                };
+                close(p, "}"); done(p, m, Kind::RecordPat, true)
+            } else { done(p, m, Kind::NamePat, true) }
+        }
+    } else if(c == INT or { c == TYPED }) { check_int_tok(p, c, false); bump(p); finish_lit_or_range(p, m) }
     else if(at_o(p, "-")) {
         let c1 = cl(p, 1);
-        if(c1 == INT or { c1 == TYPED }) { bump(p); check_int_tok(p, c1, true); bump(p); done(p, m, Kind::LitPat, true) }
+        if(c1 == INT or { c1 == TYPED }) { bump(p); check_int_tok(p, c1, true); bump(p); finish_lit_or_range(p, m) }
         else { fail(p, "expected a pattern"); skip_one(p); done(p, m, Kind::Error, true) }
-    } else if(c == CHAR or { c == TEXT }) { when(c == TEXT) { p.texts = p.texts + 1 }; bump(p); done(p, m, Kind::LitPat, true) }
+    } else if(c == CHAR) { bump(p); finish_lit_or_range(p, m) }
+    else if(c == TEXT) { p.texts = p.texts + 1; bump(p); done(p, m, Kind::LitPat, true) }
     else if(c == FLOAT) { fail(p, "a floating point number is not a pattern: compare it instead"); bump(p); done(p, m, Kind::Error, true) }
-    else if(at_o(p, "&")) { bump(p); eat_w(p, "mut"); pattern(p); done(p, m, Kind::RefPat, true) }
+    else if(at_o(p, "&")) { bump(p); eat_w(p, "mut"); pattern_single(p); done(p, m, Kind::RefPat, true) }
     else if(at_p(p, "(")) { paren_written(p); bump(p); when(pattern_list(p) > 1) { fail(p, "a tuple pattern has one `..`") }; done(p, m, Kind::TuplePat, true) }
     else { fail(p, "expected a pattern"); false }
 }
@@ -1036,7 +1086,7 @@ fn clauses(p: &mut P, texts: Bool) {
     let (mut with_text, mut most, mut cover, mut cover_rest) = (false, 0, false, false);
     comma_until_p(p, "}") { p =>
         let c = clause(p);
-        when(c.patterns) { if(c.texts > 0) { with_text = true; when(c.texts > most) { most = c.texts } } else { cover = true; when(c.rest) { cover_rest = true } } }
+        when(c.patterns) { if(c.texts > 0) { with_text = true; when(c.texts > most) { most = c.texts } } else when(not(c.guarded)) { cover = true; when(c.rest) { cover_rest = true } } }
     };
     when(with_text) {
         if(not(texts)) { fail(p, "a handler's arm has no text pattern: compare in the arm") }
@@ -1045,7 +1095,7 @@ fn clauses(p: &mut P, texts: Bool) {
         else when(most > 50) { fail(p, "a pattern has at most 50 texts") }
     }
 }
-struct ClauseRead { patterns: Bool, texts: usize, rest: Bool }
+struct ClauseRead { patterns: Bool, texts: usize, rest: Bool, guarded: Bool }
 impl Use<[0, *]> for ClauseRead {}
 fn clause(p: &mut P) -> ClauseRead {
     let m0 = p.raw.len();
@@ -1057,11 +1107,10 @@ fn clause(p: &mut P) -> ClauseRead {
             while({ accept_p(p, ",") }) { pattern(p); rest = false }
         };
         let texts = p.texts - texts0;
-        if(at_w(p, "if")) { fail(p, "a pattern has no guard: test in the clause, `x => if(c) { .. } else { .. }`, or match again") }
-        else if(at_o(p, "|")) { fail(p, "a pattern has no alternatives: write a clause for each, or `_ =>` for the rest") }
-        else when(at_p(p, ".")) { fail(p, "a pattern has no ranges: test in the clause, `x => if(x <= 9) { .. } else { .. }`") };
+        let guarded = not(plain) and { eat_w(p, "if") };
+        when(guarded) { expr(p); () };
         if(expect_p(p, "=>")) { stmts(p) } else { skip_balanced(p) { p => let (_, closes, _) = bracket_at(p); closes or { at_p(p, ",") } } };
-        ClauseRead { patterns: not(plain), texts: texts, rest: rest }
+        ClauseRead { patterns: not(plain), texts: texts, rest: rest, guarded: guarded }
     }
 }
 
