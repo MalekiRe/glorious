@@ -63,14 +63,15 @@ fn std_c_proto(s: &str) -> &'static str {
 }
 
 struct ExtInfo {
-    used: Vec<Bool>, fp_cast: Vec<Bool>, ret_ty: Vec<STy>, arg_tys: Vec<Vec<STy>>,
+    used: Vec<Bool>, fp_cast: Vec<Bool>, def_fn: Vec<usize>, ret_ty: Vec<STy>, arg_tys: Vec<Vec<STy>>,
     uses_atomics: Bool, uses_alloc: Bool, uses_realloc: Bool, uses_free: Bool,
     uses_sqrt: Bool, uses_fma: Bool, uses_tls: Bool, uses_checked: Bool, used_static: Vec<Bool>
 }
 
-fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
+fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, usize>) -> ExtInfo {
     let ne = sp.ext_names.len();
-    let (mut used, mut fp_cast, mut ret_ty, mut arg_tys, mut used_static) = (Vec::filled(ne, false), Vec::filled(ne, false), Vec::filled(ne, STy::Void), map_n(ne) { _ => Vec::new() }, Vec::filled(sp.statics.len(), false));
+    let (mut used, mut fp_cast, mut def_fn, mut ret_ty, mut arg_tys, mut used_static) = (Vec::filled(ne, false), Vec::filled(ne, false), Vec::filled(ne, SNO), Vec::filled(ne, STy::Void), map_n(ne) { _ => Vec::new() }, Vec::filled(sp.statics.len(), false));
+    for_n(ne) { eid => match(HashMap::get(defined_syms, &sp.ext_names[eid])) { Some(fi) => def_fn[eid] = *fi, None => () } };
     let (mut uses_atomics, mut uses_alloc, mut uses_realloc, mut uses_free, mut uses_sqrt, mut uses_fma, mut uses_tls, mut uses_checked) = (false, false, false, false, false, false, false, false);
     for_n(sp.fns.len()) { fi => let f = &sp.fns[fi]; for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { k =>
         let inst = f.insts[f.blocks[bi].insts[k]];
@@ -78,8 +79,8 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
             SOp::CallExt(eid, asp) => when(eid < ne) {
                 if(not(used[eid])) {
                     used[eid] = true; ret_ty[eid] = inst.ty; arg_tys[eid] = map_n(asp.len) { i => f.val_tys[f.args[asp.start + i]] };
-                    when(HashMap::contains_key(defined_syms, &sp.ext_names[eid]) or { not(std_c_proto(sp.ext_names[eid].as_str()).is_empty()) }) { fp_cast[eid] = true }
-                } else when(not(sty_eq(ret_ty[eid], inst.ty) and { arg_tys[eid].len() == asp.len } and { all_of(asp.len) { i => sty_eq(arg_tys[eid][i], f.val_tys[f.args[asp.start + i]]) } })) { fp_cast[eid] = true }
+                    when(def_fn[eid] == SNO and { not(std_c_proto(sp.ext_names[eid].as_str()).is_empty()) }) { fp_cast[eid] = true }
+                } else when(def_fn[eid] == SNO and { not(sty_eq(ret_ty[eid], inst.ty) and { arg_tys[eid].len() == asp.len } and { all_of(asp.len) { i => sty_eq(arg_tys[eid][i], f.val_tys[f.args[asp.start + i]]) } }) }) { fp_cast[eid] = true }
             },
             SOp::AtomicLoad(_, _) => uses_atomics = true, SOp::AtomicStore(_, _, _) => uses_atomics = true,
             SOp::AtomicCas(_, _, _, _) => uses_atomics = true, SOp::AtomicRmw(_, _, _, _) => uses_atomics = true, SOp::AtomicFence => uses_atomics = true,
@@ -88,7 +89,7 @@ fn analyze_ext(sp: &SProg, defined_syms: &HashMap<String, Bool>) -> ExtInfo {
             SOp::CheckedBin(_, _, _) => uses_checked = true, SOp::StaticAddr(sid) => when(sid < used_static.len()) { used_static[sid] = true }, _ => ()
         } }
     } } };
-    ExtInfo { used: used, fp_cast: fp_cast, ret_ty: ret_ty, arg_tys: arg_tys, uses_atomics: uses_atomics, uses_alloc: uses_alloc, uses_realloc: uses_realloc, uses_free: uses_free, uses_sqrt: uses_sqrt, uses_fma: uses_fma, uses_tls: uses_tls, uses_checked: uses_checked, used_static: used_static }
+    ExtInfo { used: used, fp_cast: fp_cast, def_fn: def_fn, ret_ty: ret_ty, arg_tys: arg_tys, uses_atomics: uses_atomics, uses_alloc: uses_alloc, uses_realloc: uses_realloc, uses_free: uses_free, uses_sqrt: uses_sqrt, uses_fma: uses_fma, uses_tls: uses_tls, uses_checked: uses_checked, used_static: used_static }
 }
 
 fn compute_remat(f: &SFn) -> Vec<usize> {
@@ -185,7 +186,12 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
                 SBin::SDiv => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); ve(out, a); push_parts(out, ("/(", st, ")")); ve(out, b); out.push_str(");\n"),
                 SBin::SRem => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); ve(out, a); push_parts(out, ("%(", st, ")")); ve(out, b); out.push_str(");\n"),
                 SBin::AShr => push_parts(out, (" v", d, "=(", dt, ")((", st, ")")); ve(out, a); out.push_str(">>("); ve(out, b); push_parts(out, ("&", shm, "));\n")),
-                SBin::Shl => push_parts(out, (" v", d, "=(", dt, ")(")); ve(out, a); out.push_str("<<("); ve(out, b); push_parts(out, ("&", shm, "));\n")),
+                SBin::Shl =>
+                    if(inst.ty is STy::I8 or { inst.ty is STy::I16 }) { push_parts(out, (" v", d, "=(", dt, ")(((uint32_t)")) }
+                    else { push_parts(out, (" v", d, "=(", dt, ")(")) };
+                    ve(out, a);
+                    if(inst.ty is STy::I8 or { inst.ty is STy::I16 }) { out.push_str(")<<(") } else { out.push_str("<<(") };
+                    ve(out, b); push_parts(out, ("&", shm, "));\n")),
                 SBin::LShr => push_parts(out, (" v", d, "=(", dt, ")(")); ve(out, a); out.push_str(">>("); ve(out, b); push_parts(out, ("&", shm, "));\n")),
                 SBin::FAdd => push_parts(out, (" v", d, "=")); ve(out, a); out.push('+'); ve(out, b); out.push_str(";\n"),
                 SBin::FSub => push_parts(out, (" v", d, "=")); ve(out, a); out.push('-'); ve(out, b); out.push_str(";\n"),
@@ -297,7 +303,33 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
             out.push_str(");\n"),
         SOp::CallExt(eid, asp) =>
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "abort" };
-            if(eid < ext.fp_cast.len() and { ext.fp_cast[eid] }) { push_fn_ptr_call(out, sp, f, remat, buf_off, inst.ty, true, nm, 0, asp, d) }
+            if(eid < ext.def_fn.len() and { ext.def_fn[eid] != SNO }) {
+                let callee = &sp.fns[ext.def_fn[eid]]; let is_exp = callee.export_kind == EXP_C;
+                out.push(' ');
+                when(d != SNO and { not(inst.ty is STy::Void) }) {
+                    if(inst.ty is STy::Ptr and { not(callee.ret_ty is STy::Ptr) }) { push_parts(out, ("v", d, "=(void*)(uintptr_t)")) }
+                    else if(not(inst.ty is STy::Ptr) and { callee.ret_ty is STy::Ptr }) { push_parts(out, ("v", d, "=(", dt, ")(uintptr_t)")) }
+                    else { push_parts(out, ("v", d, "=(", dt, ")")) }
+                };
+                push_fn_name(out, callee); out.push('(');
+                for_n(asp.len) { i =>
+                    when(i > 0) { out.push(',') };
+                    let av = f.args[asp.start + i];
+                    if(i < callee.params.len()) {
+                        let pt = callee.val_tys[callee.params[i]];
+                        let at = if(av < f.val_tys.len()) { f.val_tys[av] } else { pt };
+                        if(pt is STy::Ptr and { not(at is STy::Ptr) }) {
+                            out.push_str("(void*)(uintptr_t)"); ve(out, av)
+                        } else if(not(pt is STy::Ptr) and { at is STy::Ptr }) {
+                            push_parts(out, ("(", if(is_exp) { c_abi_ty(pt) } else { c_ty(pt) }, ")(uintptr_t)")); ve(out, av)
+                        } else {
+                            when(is_exp) { push_parts(out, ("(", c_abi_ty(pt), ")")) };
+                            ve(out, av)
+                        }
+                    } else { ve(out, av) }
+                };
+                out.push_str(");\n")
+            } else if(eid < ext.fp_cast.len() and { ext.fp_cast[eid] }) { push_fn_ptr_call(out, sp, f, remat, buf_off, inst.ty, true, nm, 0, asp, d) }
             else {
                 out.push(' '); when(d != SNO and { not(inst.ty is STy::Void) }) { push_parts(out, ("v", d, "=(", dt, ")")) };
                 push_parts(out, (nm, "(")); for_n(asp.len) { i => when(i > 0) { out.push(',') }; ve(out, f.args[asp.start + i]) }; out.push_str(");\n")
@@ -401,8 +433,8 @@ fn push_atomic_helpers(out: &mut String) {
 }
 
 pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
-    let mut defined_syms: HashMap<String, Bool> = HashMap::new();
-    for_n(sp.fns.len()) { i => let f = &sp.fns[i]; when(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { HashMap::insert(&mut defined_syms, clone(&f.export_sym), true); () } };
+    let mut defined_syms: HashMap<String, usize> = HashMap::new();
+    for_n(sp.fns.len()) { i => let f = &sp.fns[i]; when(f.export_kind == EXP_C and { not(f.export_sym.is_empty()) }) { HashMap::insert(&mut defined_syms, clone(&f.export_sym), i); () } };
     let ext = analyze_ext(sp, &defined_syms);
     let is_lean = not(sp.has_tls) and { not(sp.raw_main) } and { sp.ext_names.len() == 0 } and { sp.globals.len() == 0 };
     let (mut out, mut err) = (String::with_capacity(if(is_lean) { 8192 } else { sp.fns.len() * 2048 + 65536 }), String::new());
@@ -412,7 +444,7 @@ pub fn emit_sprog_c99(sp: &SProg, lib_mode: Bool) -> Result<String, String> {
     } else {
         out.push_str("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n\n");
         let mut decld: HashMap<String, Bool> = HashMap::new();
-        let decl_std = fn(out: &mut String, def: &HashMap<String, Bool>, dd: &mut HashMap<String, Bool>, nm: &str, proto: &str) {
+        let decl_std = fn(out: &mut String, def: &HashMap<String, usize>, dd: &mut HashMap<String, Bool>, nm: &str, proto: &str) {
             let k = String::from(nm); when(not(HashMap::contains_key(def, &k)) and { not(HashMap::contains_key(dd, &k)) }) { HashMap::insert(dd, k, true); push_parts(out, (proto, "\n")) }
         };
         let base_decls = ["memcpy", "memmove", "memcmp", "abort"];
