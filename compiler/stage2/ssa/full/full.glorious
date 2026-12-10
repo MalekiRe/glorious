@@ -1133,6 +1133,50 @@ fn emit_fixed(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &
     } else { fail_full(str_cat(("ssa::full: unsupported Fixed prim ", k))) }
 }
 
+fn emit_sat_fp_to_int(fc: &mut FnCtx, f0: usize, s64: Bool, dw: usize, ds: Bool) -> usize {
+    let eff_dw = if(dw > 64) { 64 } else { dw };
+    let rty = int_sty_b(eff_dw / 8);
+    let fd = if(s64) { f0 } else { e_op(fc, STy::F64, SOp::Cast(SCast::FPExt, f0)) };
+    let (lo_bits, hi_bits) = if(ds) {
+        if(eff_dw == 8) { (13862079653046386688u64, 4638637247447433216u64) }
+        else if(eff_dw == 16) { (13898108450065350656u64, 4674736138332667904u64) }
+        else if(eff_dw == 32) { (13970166044103278592u64, 4746794007244308480u64) }
+        else { (14114281232179134464u64, 4890909195324358656u64) }
+    } else {
+        if(eff_dw == 8) { (0u64, 4643176031446892544u64) }
+        else if(eff_dw == 16) { (0u64, 4679239875398991872u64) }
+        else if(eff_dw == 32) { (0u64, 4751297606873776128u64) }
+        else { (0u64, 4895412794951729152u64) }
+    };
+    let lo_f = e_op(fc, STy::F64, SOp::ConstF64(lo_bits));
+    let hi_f = e_op(fc, STy::F64, SOp::ConstF64(hi_bits));
+    let max_i = k_int(fc, rty, if(ds) { smax_i64(eff_dw) } else if(eff_dw == 64) { -1i64 } else { umax_i64(eff_dw) });
+    let join_bb = sfn_block(&mut fc.f);
+    let res = sfn_block_param(&mut fc.f, join_bb, rty);
+    let gt_lo_bb = sfn_block(&mut fc.f);
+    let le_or_nan_bb = sfn_block(&mut fc.f);
+    let in_range_bb = sfn_block(&mut fc.f);
+    let hi_sat_bb = sfn_block(&mut fc.f);
+    b_cbr(fc, b_cmp(fc, SCmp::FOGt, fd, lo_f), gt_lo_bb, le_or_nan_bb);
+    fc.cur_bb = le_or_nan_bb;
+    let lo_val = if(ds) {
+        let is_le = b_cmp(fc, SCmp::FOGe, lo_f, fd);
+        b_sel(fc, rty, is_le, k_int(fc, rty, smin_i64(eff_dw)), k_int(fc, rty, 0i64))
+    } else {
+        k_int(fc, rty, 0i64)
+    };
+    b_br_args(fc, join_bb, &Vec::from_array([lo_val]));
+    fc.cur_bb = gt_lo_bb;
+    b_cbr(fc, b_cmp(fc, SCmp::FOGe, fd, hi_f), hi_sat_bb, in_range_bb);
+    fc.cur_bb = hi_sat_bb;
+    b_br_args(fc, join_bb, &Vec::from_array([max_i]));
+    fc.cur_bb = in_range_bb;
+    let iv = e_op(fc, rty, SOp::Cast(if(ds) { SCast::FPToSI } else { SCast::FPToUI }, fd));
+    b_br_args(fc, join_bb, &Vec::from_array([iv]));
+    fc.cur_bb = join_bb;
+    res
+}
+
 fn emit_f64_rt(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args: Span, dst: usize, dl: Laid, code: usize) / {FullErr} {
     let (buf, a, b, s63) = (alloc_buf(fc, 32, 16), int_atom(fc, p, fr, p.atoms[args.start], 64, true), int_atom(fc, p, fr, p.atoms[args.start + 1], 64, true), k_i64(fc, 63i64));
     st_i64(fc, buf, a); st_i64_off(fc, buf, 8, b64(fc, SBin::AShr, a, s63));
@@ -1355,7 +1399,7 @@ fn emit_prim(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &F
             } else if(kind == 1) {
                 let (dw, ds, s64) = (width_abs(dst_w), dst_w >= 0i128, src == 64i128);
                 let f0 = coerce(fc, int_atom(fc, p, fr, a, if(s64) { 64 } else { 32 }, false), if(s64) { STy::F64 } else { STy::F32 }, false);
-                let iv = e_op(fc, int_sty_b(if(dw > 64) { 8 } else { dw / 8 }), SOp::Cast(if(ds) { SCast::FPToSI } else { SCast::FPToUI }, f0));
+                let iv = emit_sat_fp_to_int(fc, f0, s64, dw, ds);
                 store_int(fc, p, dst, dl.lay, iv, ds)
             } else if(src == dst_w) { store_int(fc, p, dst, dl.lay, int_atom(fc, p, fr, a, width_abs(src), false), false) }
             else if(dst_w == 64i128) {

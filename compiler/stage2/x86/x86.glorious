@@ -325,19 +325,31 @@ fn emit_x86_inst(
             emit_store_xmm(c, dloc, XMM0),
         SOp::Cmp(cop, a, b) =>
             let aty = f.val_tys[a];
-            let cc = if(is_fp_ty(aty)) {
+            if(is_fp_ty(aty)) {
                 let (rxa, rxb) = (get_xmm(c, sp, static_offs, plan.locs[a], XMM0), get_xmm(c, sp, static_offs, plan.locs[b], XMM1));
-                ucomi(c, is_f64_ty(aty), rxa, rxb);
-                match(cop) { SCmp::FOEq => CC_E, SCmp::FONe => CC_NE, SCmp::FOLt => CC_B, SCmp::FOLe => CC_BE, SCmp::FOGt => CC_A, _ => CC_AE }
+                if(cop is SCmp::FOEq or { cop is SCmp::FONe }) {
+                    ucomi(c, is_f64_ty(aty), rxa, rxb);
+                    setcc_r(c, if(cop is SCmp::FOEq) { CC_E } else { CC_NE }, RAX);
+                    setcc_r(c, 11u8, RCX);
+                    and_rr(c, true, RAX, RCX);
+                    emit_store_gpr(c, dloc, RAX)
+                } else {
+                    let (xa, xb, cc) = match(cop) {
+                        SCmp::FOLt => (rxb, rxa, CC_A), SCmp::FOLe => (rxb, rxa, CC_AE),
+                        SCmp::FOGt => (rxa, rxb, CC_A), _ => (rxa, rxb, CC_AE)
+                    };
+                    ucomi(c, is_f64_ty(aty), xa, xb);
+                    with_gpr_dst(c, dloc) { c, r => setcc_r(c, cc, r) }
+                }
             } else {
                 let ra = get_gpr(c, sp, static_offs, plan.locs[a], RAX);
                 match(imm_i32(plan.locs[b])) {
                     Some(k) => alu_ri(c, is_64_ty(aty), 7u8, ra, k),
                     None => let rb = get_gpr(c, sp, static_offs, plan.locs[b], RCX); cmp_rr(c, is_64_ty(aty), ra, rb)
                 };
-                int_cmp_cc(cop)
-            };
-            with_gpr_dst(c, dloc) { c, r => setcc_r(c, cc, r) },
+                let cc = int_cmp_cc(cop);
+                with_gpr_dst(c, dloc) { c, r => setcc_r(c, cc, r) }
+            },
         SOp::Cast(cop, a) =>
             let (st, dt) = (f.val_tys[a], inst.ty);
             match(cop) {
@@ -353,7 +365,27 @@ fn emit_x86_inst(
                     emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); when(st is STy::I32) { zext32_rax(c) };
                     with_xmm_dst(c, dloc) { c, dx => cvtsi2fp(c, is_f64_ty(dt), dx, RAX) },
                 SCast::FPToSI => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) },
-                SCast::FPToUI => let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) },
+                SCast::FPToUI =>
+                    if(dt is STy::I64) {
+                        let is_d = is_f64_ty(st);
+                        emit_load_xmm(c, sp, static_offs, XMM0, plan.locs[a]);
+                        mov_ri64(c, RAX, if(is_d) { 4890909195324358656i64 } else { 1593835520i64 });
+                        movq_xmm_gpr(c, XMM1, RAX);
+                        ucomi(c, is_d, XMM0, XMM1);
+                        let (l_big, l_done) = (new_label(c), new_label(c));
+                        jcc_lbl(c, CC_AE, l_big);
+                        cvttfp2si(c, is_d, RAX, XMM0);
+                        jmp_lbl(c, l_done);
+                        bind_label(c, l_big);
+                        sse_bin(c, is_d, 92u8, XMM0, XMM1);
+                        cvttfp2si(c, is_d, RAX, XMM0);
+                        mov_ri64(c, RCX, -9223372036854775807i64 - 1i64);
+                        or_rr(c, true, RAX, RCX);
+                        bind_label(c, l_done);
+                        emit_store_gpr(c, dloc, RAX)
+                    } else {
+                        let rx = get_xmm(c, sp, static_offs, plan.locs[a], XMM0); with_gpr_dst(c, dloc) { c, dr => cvttfp2si(c, is_f64_ty(st), dr, rx) }
+                    },
                 SCast::ZExt => emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]); zext_rax_sz(c, sty_bytes(st)); emit_store_gpr(c, dloc, RAX),
                 SCast::SExt =>
                     emit_load_gpr(c, sp, static_offs, RAX, plan.locs[a]);
