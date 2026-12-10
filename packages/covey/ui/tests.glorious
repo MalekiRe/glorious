@@ -726,6 +726,18 @@ fn test_dropdown_widget() / Console {
     assert_true(dropdown_selected(&app, dd) == 1usize, "dropdown selected item 1");
     assert_true(dropdown_change_count(&app, dd) == 1u32, "dropdown change_count incremented");
     assert_true(not(dropdown_is_open(&app, dd)), "dropdown closes after selection");
+
+    // Re-open and click outside to dismiss
+    UiApp::send_input(&mut app, RawInput::PointerMove { x: tx, y: ty });
+    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
+    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
+    UiApp::update_frame_monospace(&mut app);
+    assert_true(dropdown_is_open(&app, dd), "dropdown re-opens on trigger click");
+    UiApp::send_input(&mut app, RawInput::PointerMove { x: 380.0f32, y: 280.0f32 });
+    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
+    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
+    UiApp::update_frame_monospace(&mut app);
+    assert_true(not(dropdown_is_open(&app, dd)), "dropdown closes on click outside");
     say("PASS: test_dropdown_widget");
 }
 
