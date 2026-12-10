@@ -1,9 +1,0 @@
-[package]
-name = "lsp"
-version = "0.1.0"
-entry = "lsp.glorious"
-description = "The language server of Glorious"
-
-[dependencies]
-front = { path = "../../compiler/front" }
-format = { path = "../fmt/format" }

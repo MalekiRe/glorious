@@ -1,7 +1,7 @@
 # Glorious CI:
-#   - shellcheck: verifies all POSIX sh scripts (`bootstrap/`, `ci/`, `release/`, `runtime/`).
-#   - formal:     checks all Lean 4 Core soundness proofs (`GloriousFormal`, zero sorry).
-#   - vm:         builds and tests the sandboxed bytecode VM (`vm/`).
+#   - shellcheck: verifies core POSIX sh scripts (`compiler/bootstrap/`, `compiler/runtime/`, `tests/release/`).
+#   - formal:     checks all Lean 4 Core soundness proofs (`compiler/proofs`, zero sorry).
+#   - vm:         builds and tests the sandboxed bytecode VM (`compiler/vm/`).
 #   - bootstrap:  zero-Lean C99 bootstrap -> native runtime + Stage 1 gloriousc (bit-for-bit
 #                 Core IR identity) -> Stage 1 glorious2 -> builds glorious-build, glorious-lsp,
 #                 glorious-fmt -> runs native suite, glorious-build tests, and LSP tests ->
@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
-        run: shellcheck bootstrap/*.sh ci/*.sh release/*.sh runtime/build.sh
+        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh
 
   formal:
     name: formal (Lean 4 Core soundness proofs)
@@ -54,15 +54,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.elan
-          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain') }}
       - name: Cache .lake
         uses: actions/cache@v4
         with:
-          path: .lake
-          key: lake-formal-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('Glorious/**') }}
+          path: compiler/proofs/.lake
+          key: lake-formal-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain', 'compiler/proofs/lakefile.lean', 'compiler/proofs/lake-manifest.json') }}-${{ hashFiles('compiler/proofs/Glorious/**') }}
           restore-keys: |
-            lake-formal-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+            lake-formal-${{ runner.os }}-${{ hashFiles('compiler/proofs/lean-toolchain', 'compiler/proofs/lakefile.lean', 'compiler/proofs/lake-manifest.json') }}-
       - name: Verify GloriousFormal proofs (zero sorry, warningAsError)
+        working-directory: compiler/proofs
         run: lake build -R
 
   vm:
@@ -73,26 +74,26 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Cache vm/target
+      - name: Cache compiler/vm/target
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            vm/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('vm/Cargo.lock') }}-${{ hashFiles('vm/Cargo.toml', 'vm/src/**') }}
+            compiler/vm/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('compiler/vm/Cargo.lock') }}-${{ hashFiles('compiler/vm/Cargo.toml', 'compiler/vm/src/**') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ hashFiles('vm/Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ hashFiles('compiler/vm/Cargo.lock') }}-
       - name: Build and test vm
+        working-directory: compiler/vm
         run: |
-          cd vm
           cargo build --release
           cargo test
       - name: Upload glorious-vm artifact
         uses: actions/upload-artifact@v4
         with:
           name: glorious-vm
-          path: vm/target/release/glorious-vm
+          path: compiler/vm/target/release/glorious-vm
           retention-days: 14
 
   bootstrap:
@@ -109,35 +110,51 @@ jobs:
           sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM"
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
       - name: Zero-Lean C99 bootstrap + Core IR fixed-point verification
-        run: sh bootstrap/bootstrap.sh build/bootstrap
+        run: sh compiler/bootstrap/bootstrap.sh build/bootstrap
       - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
-          export GLORIOUS_RT="$PWD/runtime/libglorious_rt.a"
-          "$GLORIOUS" native tools/build/build.glorious -o build/bootstrap/glorious-build --library library --stats
-          build/bootstrap/glorious-build --manifest-path tools/lsp --target-dir build/lsp build
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          "$GLORIOUS" native packages/tools/build/build.glorious -o build/bootstrap/glorious-build --library library --stats
+          build/bootstrap/glorious-build --manifest-path packages/tools/lsp --target-dir build/lsp build
           cp build/lsp/bin/lsp build/bootstrap/glorious-lsp
-          build/bootstrap/glorious-build --manifest-path tools/fmt --target-dir build/fmt build --bin fmt
+          build/bootstrap/glorious-build --manifest-path packages/tools/fmt --target-dir build/fmt build --bin fmt
           cp build/fmt/bin/fmt build/bootstrap/glorious-fmt
-          cp runtime/libglorious_rt.a build/bootstrap/libglorious_rt.a
+          cp compiler/runtime/libglorious_rt.a build/bootstrap/libglorious_rt.a
           ls -lh build/bootstrap/
       - name: Native test suite (tests/formal, bench, examples)
-        run: sh ci/native-suite.sh
-      - name: Package manager tests (tools/build/test/run.sh)
+        run: |
+          GLORIOUS="$PWD/build/bootstrap/glorious2" \
+          GLORIOUS_LIBRARY="$PWD/library" \
+          GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
+            sh tests/ci/native-suite.sh
+      - name: Package manager tests (packages/tools/build/test/run.sh)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \
           GLORIOUS_BUILD="$PWD/build/bootstrap/glorious-build" \
           GLORIOUS_LIBRARY="$PWD/library" \
-          GLORIOUS_RT="$PWD/runtime/libglorious_rt.a" \
-            sh tools/build/test/run.sh
-      - name: Language server tests (tools/lsp/test/run.sh)
+          GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
+            sh packages/tools/build/test/run.sh
+      - name: Language server tests (packages/tools/lsp/test/run.sh)
         run: |
           GLORIOUS="$PWD/build/bootstrap/glorious2" \
           LSP="$PWD/build/bootstrap/glorious-lsp" \
           GLORIOUS_LIBRARY="$PWD/library" \
-          GLORIOUS_RT="$PWD/runtime/libglorious_rt.a" \
-            sh tools/lsp/test/run.sh
+          GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
+            sh packages/tools/lsp/test/run.sh
+      - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, iroh)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          sh tests/ci/test-diag.sh
+          sh tests/ci/test-comptime.sh
+          sh tests/ci/test-async.sh
+          sh tests/ci/test-intrinsics.sh
+          sh tests/ci/test-simd.sh
+          sh tests/ci/test-soa.sh
+          sh packages/iroh/test/run.sh
       - name: Upload Stage 2 toolchain artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -169,7 +186,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: glorious-vm
-          path: vm/target/release
+          path: compiler/vm/target/release
       - name: Install clang-${{ env.LLVM }}
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
@@ -177,16 +194,16 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM"
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
-      - name: Package release (release/package.sh)
+      - name: Package release (tests/release/package.sh)
         run: |
-          chmod +x build/bootstrap/glorious* vm/target/release/glorious-vm
+          chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm
           mkdir -p dist
           OUT=dist GLORIOUS_DIST_DIR="$PWD/build/bootstrap" \
             GLORIOUS_RT="$PWD/build/bootstrap/libglorious_rt.a" \
-            GLORIOUS_VM_DIR="$PWD/vm/target/release" \
-            sh release/package.sh "${GITHUB_REF_NAME#v}"
-      - name: Release notes (release/notes.sh)
-        run: sh release/notes.sh "$GITHUB_REF_NAME" > notes.md
+            GLORIOUS_VM_DIR="$PWD/compiler/vm/target/release" \
+            sh tests/release/package.sh "${GITHUB_REF_NAME#v}"
+      - name: Release notes (tests/release/notes.sh)
+        run: sh tests/release/notes.sh "$GITHUB_REF_NAME" > notes.md
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

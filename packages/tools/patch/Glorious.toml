@@ -1,0 +1,9 @@
+[package]
+name = "patch"
+version = "0.1.0"
+entry = "patch.glorious"
+description = "Zero-overhead live binary hotpatcher for Glorious (glorious-patch)"
+
+[dependencies]
+front = { path = "../../../compiler/front" }
+stage2 = { path = "../../../compiler/stage2" }

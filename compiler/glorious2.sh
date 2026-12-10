@@ -18,7 +18,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 bin=${GLORIOUS2:-${TMPDIR:-/tmp}/glorious2}
 if [ ! -x "$bin" ] || [ -n "$(find "$root/compiler/glorious2.glorious" "$root/compiler/stage2" "$root/compiler/front" "$root/compiler/native" -name '*.glorious' -newer "$bin" | head -n 1)" ]; then
   echo "building $bin" >&2
-  "$root/.lake/build/bin/glorious" native "$root/compiler/glorious2.glorious" "$bin" > /dev/null
+  "$root/compiler/proofs/.lake/build/bin/glorious" native "$root/compiler/glorious2.glorious" "$bin" > /dev/null
   rm -f "$bin.ll"
 fi
 command=$1
@@ -32,7 +32,7 @@ case $command in
     trap 'rm -f "$gbc"' EXIT
     # shellcheck disable=SC2086
     "$bin" build $opts --library "${GLORIOUS_LIBRARY:-$root/library}" -o "$gbc"
-    vm=${GLORIOUS_VM_DIR:-$root/vm/target/release}/glorious-vm
+    vm=${GLORIOUS_VM_DIR:-$root/compiler/vm/target/release}/glorious-vm
     set +e
     GLORIOUS_RUN=1 "$vm" "$gbc" "$@"
     code=$?

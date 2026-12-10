@@ -1,0 +1,8 @@
+[package]
+name = "format"
+version = "0.1.0"
+entry = "format.glorious"
+description = "Glorious sources formatted, in the style of docs/style.md"
+
+[dependencies]
+front = { path = "../../../../compiler/front" }

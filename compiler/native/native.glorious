@@ -656,12 +656,15 @@ fn locate_ar() -> String / {FileList} {
 
 fn locate_runtime() -> String / {FileList, ProcessEnvironment} {
     match(env(String::from("GLORIOUS_RT"))) {
-        Ok(Some(v)) => if(not(v.is_empty())) { v } else { String::from("runtime/libglorious_rt.a") },
-        _ => match(file_kind(String::from("runtime/libglorious_rt.a"))) {
-            Ok(_) => String::from("runtime/libglorious_rt.a"),
-            Err(_) =>
-                let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("vm/target/release") };
-                vm_dir + "/libglorious_vm.a"
+        Ok(Some(v)) => if(not(v.is_empty())) { v } else { String::from("compiler/runtime/libglorious_rt.a") },
+        _ => match(file_kind(String::from("compiler/runtime/libglorious_rt.a"))) {
+            Ok(_) => String::from("compiler/runtime/libglorious_rt.a"),
+            Err(_) => match(file_kind(String::from("runtime/libglorious_rt.a"))) {
+                Ok(_) => String::from("runtime/libglorious_rt.a"),
+                Err(_) =>
+                    let vm_dir = match(env(String::from("GLORIOUS_VM_DIR"))) { Ok(Some(v)) => v, _ => String::from("compiler/vm/target/release") };
+                    vm_dir + "/libglorious_vm.a"
+            }
         }
     }
 }
@@ -677,9 +680,12 @@ fn locate_runtime_src_dir(library: &str) -> Option<String> / {FileList, ProcessE
         let rt_dir = path_parent(host_rt.as_str());
         when(check(rt_dir.as_str())) { return(Some(rt_dir), @locate_runtime_src_dir) }
     };
+    when(check("compiler/runtime")) { return(Some(String::from("compiler/runtime")), @locate_runtime_src_dir) };
     when(check("runtime")) { return(Some(String::from("runtime")), @locate_runtime_src_dir) };
     let lib_dir = if(library.is_empty()) { env_or("GLORIOUS_LIBRARY", "library") } else { String::from(library) };
     let repo_root = path_parent(lib_dir.as_str());
+    let from_lib_c = clone(&repo_root) + "/compiler/runtime";
+    when(check(from_lib_c.as_str())) { return(Some(from_lib_c), @locate_runtime_src_dir) };
     let from_lib = clone(&repo_root) + "/runtime";
     when(check(from_lib.as_str())) { return(Some(from_lib), @locate_runtime_src_dir) };
     None
@@ -865,6 +871,8 @@ fn ensure_runtime_for(spec: &TargetSpec, library: &str, root: &str, no_cache: Bo
             let sib = String::from(dir) + suffix.as_str();
             match(file_kind(clone(&sib))) { Ok(_) => return(Ok(sib), @ensure_runtime_for), Err(_) => () }
         };
+        let loc_art_c = String::from("compiler/runtime") + suffix.as_str();
+        match(file_kind(clone(&loc_art_c))) { Ok(_) => return(Ok(loc_art_c), @ensure_runtime_for), Err(_) => () };
         let loc_art = String::from("runtime") + suffix.as_str();
         match(file_kind(clone(&loc_art))) { Ok(_) => return(Ok(loc_art), @ensure_runtime_for), Err(_) => () }
     };

@@ -4,7 +4,7 @@
 
 The reason is simple: **two closures can't both own the same linear value, even when only one of them runs.** Solve that — combine true linear types (`Use<[1, 1]>`), mutually exclusive linear capture sharing, first-class zero-cost labels, and algebraic effects — and `async`/`await` coloring, `Pin`, `Drop`'s blind spots, 40 `Option`/`Result` combinators, proc macros, and `#![no_std]` splits all collapse into one small, unified systems, GPU, and WebAssembly language.
 
-> **New here?** Read **[The Glorious Programming Language Book](book/SUMMARY.md)** (20 chapters + verified runnable examples).
+> **New here?** Read **[The Glorious Programming Language Book](docs/book/SUMMARY.md)** (20 chapters + verified runnable examples).
 
 ---
 
@@ -334,9 +334,9 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
         └──► bytecode (.gbc) ◄── zero-overhead ──► Sandboxed VM (glorious-vm)
 ```
 
-- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~38k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full repository layout and compilation pipeline.
-- **Full DevTools suite (`tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~22k LOC** in pure Glorious.
-- **Zero-Lean C99 bootstrap (`bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile with any `-std=c99` compiler → build native `runtime/libglorious_rt.a` & three-stage self-hosted `gloriousc` → verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).
+- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~38k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
+- **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~22k LOC** in pure Glorious.
+- **Zero-Lean C99 bootstrap (`compiler/bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile with any `-std=c99` compiler → build native `compiler/runtime/libglorious_rt.a` & three-stage self-hosted `gloriousc` → verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).
 - **Performance:** Wave 45 LLVM 22 codegen (scalarized `fastcc` struct ABI, FMA, speculative checked-arith if-conversion, tagless 2-variant boxes, loop BCE) runs **4.25% faster than `rustc -O`** (**8.08% faster than `rustc -O` with overflow checks**) across our systems benchmark suite.
 
 ---
@@ -355,7 +355,7 @@ See [packages/covey/README.md](packages/covey/README.md) for a factual compariso
 
 ```bash
 # 1. Bootstrap the self-hosted compiler from pure C99 (no Lean or prebuilt binaries needed):
-sh bootstrap/bootstrap.sh
+sh compiler/bootstrap/bootstrap.sh
 
 # 2. Compile and run a native executable (with optional -g DWARF debug info):
 build/bootstrap/glorious2 native -g path/to/program.glorious -o /tmp/program --stats
@@ -376,7 +376,7 @@ glorious-bindgen /usr/include/zlib.h --link z --verify-layout -o zlib.glorious
 glorious-patch --pid <PID> --old v1.glorious --new v2.glorious
 
 # 7. (Optional) Verify the Lean 4 Core soundness proofs:
-lake build
+cd compiler/proofs && lake build
 ```
 
 ---

@@ -3,13 +3,16 @@
 
 GLORIOUS ?= $(shell command -v glorious2-base 2>/dev/null || echo ./build/bootstrap/glorious2)
 LIB      ?= library
+RT       ?= compiler/runtime/libglorious_rt.a
 OUT      ?= /tmp/glorious-make
 
-.PHONY: help bootstrap check test test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu clean
+.PHONY: help bootstrap bootstrap-c99 proofs check test test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu clean
 
 help:
 	@echo "Glorious Makefile targets (CPU-safe):"
 	@echo "  make bootstrap     - Gen1 -> Gen2 -> Gen3 self-hosting fixed-point bootstrap"
+	@echo "  make bootstrap-c99 - Zero-Lean C99 bootstrap from pinned seed"
+	@echo "  make proofs        - Verify Lean 4 Core soundness proofs (compiler/proofs)"
 	@echo "  make check         - Typecheck the compiler itself (glorious2 + gloriousc)"
 	@echo "  make test-core     - Bootstrap + Gates 1-6 (formal, C99, LLVM, x86, build, LSP, doc)"
 	@echo "  make test-tools    - Diagnostics, hotpatch, comptime, async, intrinsics, SIMD, SoA, bindgen, gpu-inspect"
@@ -23,9 +26,9 @@ help:
 
 bootstrap:
 	@mkdir -p $(OUT)
-	ulimit -c 0; nice -n 19 ionice -c 3 $(GLORIOUS) native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g1 --stats
-	ulimit -c 0; nice -n 19 ionice -c 3 $(OUT)/g1 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g2 --stats
-	ulimit -c 0; nice -n 19 ionice -c 3 $(OUT)/g2 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g3 --stats
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(GLORIOUS) native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g1 --stats
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g1 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g2 --stats
+	ulimit -c 0; GLORIOUS_RT=$(RT) nice -n 19 ionice -c 3 $(OUT)/g2 native --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g3 --stats
 	$(OUT)/g1 core --library $(LIB) compiler/glorious2.glorious > $(OUT)/g1.core
 	$(OUT)/g2 core --library $(LIB) compiler/glorious2.glorious > $(OUT)/g2.core
 	cmp $(OUT)/g1.core $(OUT)/g2.core && echo "CORE_IDENTICAL_OK"
@@ -33,43 +36,49 @@ bootstrap:
 	$(OUT)/g3 ir --library $(LIB) compiler/glorious2.glorious -o $(OUT)/g3.bc
 	cmp $(OUT)/g2.bc $(OUT)/g3.bc && echo "BC_IDENTICAL_OK"
 
+bootstrap-c99:
+	ulimit -c 0; nice -n 19 ionice -c 3 sh compiler/bootstrap/bootstrap.sh build/bootstrap
+
+proofs:
+	cd compiler/proofs && lake build -R
+
 check:
 	$(GLORIOUS) check --library $(LIB) compiler/gloriousc.glorious
 	$(GLORIOUS) check --library $(LIB) compiler/glorious2.glorious
 
 test-core:
-	SEED=$(GLORIOUS) SKIP_GPU=1 sh ci/stage2-ci.sh
-	GLORIOUS=$(GLORIOUS) sh tools/doc/test/run.sh
+	SEED=$(GLORIOUS) GLORIOUS_RT=$(RT) SKIP_GPU=1 sh tests/ci/stage2-ci.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh packages/tools/doc/test/run.sh
 
 test-tools:
-	GLORIOUS=$(GLORIOUS) sh ci/test-diag.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-hotpatch.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-comptime.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-async.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-intrinsics.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-simd.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-soa.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-bindgen.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-gpu-inspect.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-diag.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-hotpatch.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-comptime.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-async.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-intrinsics.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-simd.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-soa.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-bindgen.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-inspect.sh
 
 test-wasm:
-	GLORIOUS=$(GLORIOUS) sh ci/test-wasm.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-cross.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-wasm.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-cross.sh
 
 test-browser:
-	GLORIOUS=$(GLORIOUS) sh ci/test-browser.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-browser.sh
 
 test-iroh:
-	GLORIOUS=$(GLORIOUS) sh packages/iroh/test/run.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh packages/iroh/test/run.sh
 
 test-book:
-	GLORIOUS=$(GLORIOUS) sh ci/test-book.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-book.sh
 
 test-gpu-cpu:
-	GLORIOUS=$(GLORIOUS) sh ci/test-gpu-std.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-gpu-diag.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-gpu-os.sh
-	GLORIOUS=$(GLORIOUS) sh ci/test-gpu-inspect.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-std.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-diag.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-os.sh
+	GLORIOUS=$(GLORIOUS) GLORIOUS_RT=$(RT) sh tests/ci/test-gpu-inspect.sh
 
 test: test-core test-tools test-wasm test-browser test-iroh test-book test-gpu-cpu
 
