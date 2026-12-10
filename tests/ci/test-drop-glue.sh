@@ -392,8 +392,7 @@ fn main() {
     let eq = mk_long_str().as_str() == "hello-heap-allocated-string-12345";
     say(if(eq) { 1 } else { 0 });
     {
-        let r = &mk_spy(77);
-        say(r.id)
+        say((&mk_spy(77)).id)
     };
     say(3);
     let Holder { n: x, .. } = mk_holder(50, 500);
