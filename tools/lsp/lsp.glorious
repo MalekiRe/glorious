@@ -141,7 +141,7 @@ fn compile(s: &Server, uri: &str, source: &str) -> Result<Vec<Found>, String> / 
     match(path) {
         Err(e) => Err(String::from("could not write the document to compile it: error ") + e.code.to_string().as_str()),
         Ok(path) =>
-            let args = Vec::from_array([String::from("build"), path.clone(), String::from("/dev/null")]);
+            let args = Vec::from_array([String::from("build"), String::from("--diag-plain"), path.clone(), String::from("/dev/null")]);
             let ran = run_process(s.compiler.clone(), args, Vec::new());
             remove_file(path.clone());
             match(ran) {

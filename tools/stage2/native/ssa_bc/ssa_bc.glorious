@@ -1655,10 +1655,13 @@ fn emit_shard_bc(
             None => match(HashMap::get(&decl_by_name, &k)) {
                 Some(v) => ext_vid[eid] = *v,
                 None =>
-                    let (rt, pts, pa): (usize, Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid])), map_n(ext_sig_args[eid].len()) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) }, Vec::new());
+                    let vararg_fixed = if(nm == "snprintf") { 3usize } else if(nm == "sprintf" or { nm == "fprintf" } or { nm == "sscanf" }) { 2usize } else if(nm == "printf") { 1usize } else { SNO };
+                    let is_va = vararg_fixed != SNO and { ext_sig_args[eid].len() >= vararg_fixed };
+                    let n_decl_p = if(is_va) { vararg_fixed } else { ext_sig_args[eid].len() };
+                    let (rt, pts, pa): (usize, Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (intern_ir_ty(&mut m, sty_to_ir(ext_sig_rty[eid])), map_n(n_decl_p) { j => intern_ir_ty(&mut m, sty_to_ir(ext_sig_args[eid][j])) }, Vec::new());
                     let eh = if(nm == "glo3_wrong") { 5usize } else if(nm == "glo3_alloc" or { nm == "glo3_alloc_zeroed" } or { nm == "glo3_realloc" } or { nm == "glo3_realloc_unset" } or { nm == "glo3_env_alloc" }) { 6usize } else { 0usize };
-                    let (fty, aid) = (ty_fn(&mut m, false, rt, pts), intern_fn_attrs(&mut m, eh, 0, &pa));
-                    let vid = n_globals + add_fn(&mut m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: ext_sig_args[eid].len(), cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
+                    let (fty, aid) = (ty_fn(&mut m, is_va, rt, pts), intern_fn_attrs(&mut m, eh, 0, &pa));
+                    let vid = n_globals + add_fn(&mut m, BcFn { name: clone(&k), fn_ty: fty, ret_ty: rt, n_params: n_decl_p, cc: CC_C, is_proto: true, linkage: LINK_EXTERNAL, attr_id: aid });
                     HashMap::insert(&mut decl_by_name, k, vid); ext_vid[eid] = vid
             }
         }

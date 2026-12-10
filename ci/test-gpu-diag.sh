@@ -144,9 +144,11 @@ use std::gpu::{gpu_tid_x, gpu_st_shared_f32, gpu_ld_shared_f32, gpu_st_global_f3
 #[smem(65536)]
 pub fn big_smem_64k(out: u64) {
     let tid = gpu_tid_x();
-    gpu_st_shared_f32(tid * 4u32, 1.0f32);
-    let v = gpu_ld_shared_f32(tid * 4u32);
-    gpu_st_global_f32(out, tid as u64, v)
+    unsafe {
+        gpu_st_shared_f32(tid * 4u32, 1.0f32);
+        let v = gpu_ld_shared_f32(tid * 4u32);
+        gpu_st_global_f32(out, tid as u64, v)
+    }
 }
 EOF
 if "$G" ptx "$work/smem_64k.glorious" --sm sm_86 -o "$work/smem_64k.ptx" 2>"$work/smem64.err"; then
@@ -165,9 +167,11 @@ use std::gpu::{gpu_tid_x, gpu_st_shared_f32, gpu_ld_shared_f32, gpu_st_global_f3
 #[smem(122880)]
 pub fn huge_smem_120k(out: u64) {
     let tid = gpu_tid_x();
-    gpu_st_shared_f32(tid * 4u32, 1.0f32);
-    let v = gpu_ld_shared_f32(tid * 4u32);
-    gpu_st_global_f32(out, tid as u64, v)
+    unsafe {
+        gpu_st_shared_f32(tid * 4u32, 1.0f32);
+        let v = gpu_ld_shared_f32(tid * 4u32);
+        gpu_st_global_f32(out, tid as u64, v)
+    }
 }
 EOF
 if expect_fail "120k smem rejected on sm_86" "$G" ptx "$work/smem_120k.glorious" --sm sm_86 -o "$work/smem_120k.ptx"; then
@@ -196,7 +200,7 @@ use std::gpu::{global_id_x, gpu_st_global_u32};
 pub fn bad_early_ret(out: u64, n: u32) {
     let i = global_id_x();
     when(i >= n) { return((), @bad_early_ret) };
-    gpu_st_global_u32(out, i as u64, i)
+    unsafe { gpu_st_global_u32(out, i as u64, i) }
 }
 EOF
 if expect_fail "ptx early return rejected" "$G" ptx "$work/bad_early.glorious" --sm sm_86 -o "$work/bad_early.ptx"; then
@@ -217,7 +221,7 @@ use std::gpu::{global_id_x, gpu_st_global_u32};
 pub fn bad_heap_alloc(out: u64) {
     let mut v: Vec<u32> = Vec::new();
     Vec::push(&mut v, global_id_x());
-    gpu_st_global_u32(out, 0u64, v[0])
+    unsafe { gpu_st_global_u32(out, 0u64, v[0]) }
 }
 EOF
 if expect_fail "ptx heap alloc rejected" "$G" ptx "$work/bad_heap.glorious" --sm sm_86 -o "$work/bad_heap.ptx"; then
@@ -238,7 +242,7 @@ effect Tick { [1, 1] tick() -> u32 }
 #[gpu_kernel]
 pub fn bad_effect_kernel(out: u64) {
     let v = handle { tick() }() { x => x, tick() => 7u32 };
-    gpu_st_global_u32(out, global_id_x() as u64, v)
+    unsafe { gpu_st_global_u32(out, global_id_x() as u64, v) }
 }
 EOF
 if expect_fail "ptx effect rejected" "$G" ptx "$work/bad_effect.glorious" --sm sm_86 -o "$work/bad_effect.ptx"; then
@@ -260,7 +264,7 @@ fn apply_fn(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }
 pub fn bad_dyn_dispatch(out: u64, flag: u32) {
     let i = global_id_x();
     let f: fn(u32) -> u32 = if(flag != 0u32) { fn(x: u32) -> u32 { x + 1u32 } } else { fn(x: u32) -> u32 { x * 2u32 } };
-    gpu_st_global_u32(out, i as u64, apply_fn(f, i))
+    unsafe { gpu_st_global_u32(out, i as u64, apply_fn(f, i)) }
 }
 EOF
 if expect_fail "ptx indirect closure rejected" "$G" ptx "$work/bad_closure.glorious" --sm sm_86 -o "$work/bad_closure.ptx"; then
@@ -282,7 +286,7 @@ extern "C" {
 pub fn bad_c_extern(out: u64) {
     let i = global_id_x();
     let v = unsafe { abs(i as i32) } as u32;
-    gpu_st_global_u32(out, i as u64, v)
+    unsafe { gpu_st_global_u32(out, i as u64, v) }
 }
 EOF
 if expect_fail "ptx extern C call rejected" "$G" ptx "$work/bad_extern.glorious" --sm sm_86 -o "$work/bad_extern.ptx"; then

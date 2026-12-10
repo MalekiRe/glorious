@@ -1,8 +1,8 @@
 # Glorious
 
-**No prior language lets users define `if`, `while`, and `return` as ordinary functions under linear ownership.**
+**No prior language lets users define `if`, `while`, and `return` as ordinary functions under linear ownership.** Smalltalk, Lisp, Koka, and Kotlin have library control flow, all without ownership; Rust has ownership and can't express it.
 
-The reason nobody has done it is simple: **two closures can't both own the same linear value, even when only one of them runs.** Solve that — combine true linear types (`Use<[1, 1]>`), mutually exclusive linear capture sharing, first-class zero-cost labels, and algebraic effects — and `async`/`await` coloring, `Pin`, `Drop`'s blind spots, 40 `Option`/`Result` combinators, proc macros, and `#![no_std]` splits all collapse into one small, unified systems, GPU, and WebAssembly language.
+The reason is simple: **two closures can't both own the same linear value, even when only one of them runs.** Solve that — combine true linear types (`Use<[1, 1]>`), mutually exclusive linear capture sharing, first-class zero-cost labels, and algebraic effects — and `async`/`await` coloring, `Pin`, `Drop`'s blind spots, 40 `Option`/`Result` combinators, proc macros, and `#![no_std]` splits all collapse into one small, unified systems, GPU, and WebAssembly language.
 
 > **New here?** Read **[The Glorious Programming Language Book](book/SUMMARY.md)** (20 chapters + verified runnable examples).
 

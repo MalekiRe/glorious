@@ -67,3 +67,4 @@ pub mod atomic;
 pub mod mem;
 pub mod hint;
 pub mod bits;
+pub mod hot;

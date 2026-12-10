@@ -77,11 +77,16 @@ fn main() -> i64 {
 }
 EOF
 out=$(run_check_expect_fail "$tmp/syntax_multi.glorious")
-assert_contains "recovery: struct field type" "$out" "3:16: expected a type"
-assert_contains "recovery: impl bad member" "$out" "8:5: expected \`fn\` or \`const\`"
-assert_contains "recovery: stmt missing semi" "$out" "10:19: expected \`;\`"
-assert_contains "recovery: stmt missing expr" "$out" "11:18: expected an expression"
-assert_contains "recovery: main missing rhs" "$out" "17:16: expected an expression"
+assert_contains "recovery: struct field type (span)" "$out" ":3:16]"
+assert_contains "recovery: struct field type (msg)" "$out" "expected a type"
+assert_contains "recovery: impl bad member (span)" "$out" ":8:5]"
+assert_contains "recovery: impl bad member (msg)" "$out" "expected \`fn\` or \`const\`"
+assert_contains "recovery: stmt missing semi (span)" "$out" ":10:19]"
+assert_contains "recovery: stmt missing semi (msg)" "$out" "expected \`;\`"
+assert_contains "recovery: stmt missing expr (span)" "$out" ":11:18]"
+assert_contains "recovery: stmt missing expr (msg)" "$out" "expected an expression"
+assert_contains "recovery: main missing rhs (span)" "$out" ":17:16]"
+assert_contains "recovery: main missing rhs (msg)" "$out" "expected an expression"
 echo "ok   multi-error parser recovery (all 5 distinct errors recovered)"
 
 echo "=== [2/4] Fuzzy 'did you mean' suggestions ==="

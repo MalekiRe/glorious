@@ -444,7 +444,7 @@ pub fn simd_saxpy_relu_v4(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
         let relu = r.gt(vz).select(r, vz);
         let off = gpu_tid_x() * 16u32;
         F32x4::gpu_store_shared(off, relu);
-        gpu_syncthreads();
+        unsafe { gpu_syncthreads() };
         let sh = F32x4::gpu_load_shared(off);
         F32x4::gpu_store_global(out, i as u64, sh)
     }
@@ -455,16 +455,16 @@ pub fn simd_f16x2_bf16_dp4a(p_a: u64, p_b: u64, p_c: u64, p_out: u64, p_dot: u64
     let i = global_id_x();
     when(i < n) {
         let idx = i as u64;
-        let ha = F16x2::from_raw(gpu_ld_global_u32(p_a, idx));
-        let hb = F16x2::from_raw(gpu_ld_global_u32(p_b, idx));
-        let hc = F16x2::from_raw(gpu_ld_global_u32(p_c, idx));
+        let (ha, hb, hc) = unsafe { (F16x2::from_raw(gpu_ld_global_u32(p_a, idx)), F16x2::from_raw(gpu_ld_global_u32(p_b, idx)), F16x2::from_raw(gpu_ld_global_u32(p_c, idx))) };
         let hr = ha.gpu_fma(hb, hc);
         let hs = ha.gpu_add(hb).gpu_mul(hr);
         let bf = Bf16x2::pack_gpu(hs.unpack_lo_gpu(), hs.unpack_hi_gpu());
-        gpu_st_global_u32(p_out, idx, bf.raw);
-        let qa = I8x4::from_raw(gpu_ld_global_u32(p_a, idx));
-        let qb = I8x4::from_raw(gpu_ld_global_u32(p_b, idx));
-        gpu_st_global_u32(p_dot, idx, qa.gpu_dp4a(qb, 0i32) as u32)
+        unsafe {
+            gpu_st_global_u32(p_out, idx, bf.raw);
+            let qa = I8x4::from_raw(gpu_ld_global_u32(p_a, idx));
+            let qb = I8x4::from_raw(gpu_ld_global_u32(p_b, idx));
+            gpu_st_global_u32(p_dot, idx, qa.gpu_dp4a(qb, 0i32) as u32)
+        }
     }
 }
 
@@ -519,7 +519,7 @@ pub fn shader_f32x4_saxpy_relu(a: u64, b: u64, out: u64, n4: u32, alpha: f32) {
         let relu = r.gt(vz).select(r, vz);
         let off = gpu_tid_x() * 16u32;
         F32x4::gpu_store_shared(off, relu);
-        gpu_syncthreads();
+        unsafe { gpu_syncthreads() };
         let sh = F32x4::gpu_load_shared(off);
         F32x4::gpu_store_global(out, i as u64, sh)
     }

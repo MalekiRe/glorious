@@ -154,12 +154,14 @@ has "cycle: named from the other side" "$err" "b -> a -> b"
 # ---- broken: the dependency util does not compile ----
 gb "$work/broken/app" build
 same "broken: build fails" 1 "$rc"
-has "broken: error in util's file" "$err" "../util/src/text/text.glorious:3:5: in \`util::text::shout\`: unknown name \`loudness\`"
+has "broken: error in util's file" "$err" "../util/src/text/text.glorious:3:"
+has "broken: error message in util" "$err" "in \`util::text::shout\`: unknown name \`loudness\`"
 has "broken: says what could not compile" "$err" "error: could not compile \`app\`"
 lacks "broken: no laid out path" "$err" "target/src"
 [ -e "$work/broken/app/target/bin/app" ] && bad "broken: a program was made" || ok
 gb "$work/broken/util" check
-has "broken: util checked alone" "$err" "src/text/text.glorious:3:5: in \`util::text::shout\`"
+has "broken: util checked alone" "$err" "src/text/text.glorious:3:"
+has "broken: util message" "$err" "in \`util::text::shout\`"
 gb "$work/broken/app" run
 same "broken: run fails" 1 "$rc"
 same "broken: run runs nothing" "" "$(cat "$out")"

@@ -184,16 +184,68 @@ fn map_line(line: &str, prefix: &str, map: &Vec<(String, String)>) -> String {
     }
 }
 
+fn dir_prefix(path: &str) -> String {
+    let bs = path.as_bytes();
+    let mut slash = bs.len();
+    let mut i = 0;
+    while({ i < bs.len() }) { if(int(bs[i]) == 47) { slash = i } else { () }; i = i + 1 };
+    if(slash < bs.len()) { text(path.slice(0, slash + 1)) } else { String::new() }
+}
+
+fn mod_from_rel(rel: &str) -> String {
+    let segs = rel.split("/");
+    if(segs.len() <= 1) { return(String::new(), @mod_from_rel) } else { () };
+    // e.g. `greet/greet.glorious` -> `greet`, `a/b/b.glorious` -> `a::b`
+    let mut out = String::new();
+    let mut i = 0;
+    while({ i + 1 < segs.len() }) {
+        if(i > 0) { out.push_str("::") } else { () };
+        out.push_str(segs[i]);
+        i = i + 1
+    };
+    out
+}
+
+fn map_ariadne_hdr(line: &str, main_path: &str, root_dir: &str, map: &Vec<(String, String)>) -> Option<String> {
+    let marker = "╭─[";
+    let start = match(line.find(marker)) { Some(k) => k + marker.len(), None => return(None, @map_ariadne_hdr) };
+    let rest = line.slice(start, line.len());
+    let close = match(rest.find("]")) { Some(k) => k, None => return(None, @map_ariadne_hdr) };
+    let inside = rest.slice(0, close);
+    // Split `<file>:<line>:<col>` on the first `:` after `.glorious` (or last two `:`).
+    let ext = ".glorious:";
+    let split_at = match(inside.find(ext)) { Some(k) => k + 9, None => return(None, @map_ariadne_hdr) };
+    let fpath = inside.slice(0, split_at);
+    let loc = inside.slice(split_at, inside.len());
+    let mapped = if(fpath == main_path) {
+        file_of(map, "")
+    } else if(root_dir.len() > 0 and { fpath.starts_with(root_dir) }) {
+        let rel = fpath.slice(root_dir.len(), fpath.len());
+        let mp = mod_from_rel(rel);
+        let found = file_of(map, mp.as_str());
+        if(found.len() > 0) { found } else { text(fpath) }
+    } else {
+        text(fpath)
+    };
+    if(mapped.len() == 0) { return(None, @map_ariadne_hdr) } else { () };
+    Some(text(line.slice(0, start)) + mapped.as_str() + loc + rest.slice(close, rest.len()))
+}
+
 // What the compiler wrote, each line of a file laid out said of the
 // package's own file.
 pub fn map_errors(out: &str, layout: &Layout) -> String {
     let prefix = layout.main.clone() + ": ";
+    let root_dir = dir_prefix(layout.main.as_str());
     let lines = out.split("\n");
     let mut said = String::new();
     let mut i = 0;
     while({ i < lines.len() }) {
         if(i + 1 < lines.len() or { lines[i].len() > 0 }) {
-            said.push_str(map_line(lines[i], prefix.as_str(), &layout.map).as_str());
+            let line = match(map_ariadne_hdr(lines[i], layout.main.as_str(), root_dir.as_str(), &layout.map)) {
+                Some(m) => m,
+                None => map_line(lines[i], prefix.as_str(), &layout.map)
+            };
+            said.push_str(line.as_str());
             if(i + 1 < lines.len()) { said.push_str("\n") } else { () }
         } else { () };
         i = i + 1

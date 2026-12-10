@@ -452,22 +452,38 @@ fn neg_fp_const(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<SOp> {
 fn mask_ty(ty: STy, cv: i64) -> i64 {
     match(ty) { STy::I1 => int_and(cv, 1i64), STy::I8 => int_and(cv, 255i64), STy::I16 => int_and(cv, 65535i64), STy::I32 => int_and(cv, 4294967295i64), _ => cv }
 }
-fn fold_int_bin(bop: SBin, va: i64, vb: i64) -> Option<i64> {
-    match(bop) {
+fn sext_ty(ty: STy, cv: i64) -> i64 {
+    match(ty) {
+        STy::I1 => if(int_and(cv, 1i64) != 0i64) { -1i64 } else { 0i64 },
+        STy::I8 => let u = int_and(cv, 255i64); if(u >= 128i64) { u - 256i64 } else { u },
+        STy::I16 => let u = int_and(cv, 65535i64); if(u >= 32768i64) { u - 65536i64 } else { u },
+        STy::I32 => let u = int_and(cv, 4294967295i64); if(u >= 2147483648i64) { u - 4294967296i64 } else { u },
+        _ => cv
+    }
+}
+fn shift_mask_ty(ty: STy) -> i64 {
+    match(ty) { STy::I1 => 0i64, STy::I8 => 7i64, STy::I16 => 15i64, STy::I32 => 31i64, _ => 63i64 }
+}
+fn fold_int_bin(ty: STy, bop: SBin, va: i64, vb: i64) -> Option<i64> {
+    let sm = shift_mask_ty(ty);
+    let r = match(bop) {
         SBin::Add => Some(int_wrapping_add(va, vb)), SBin::Sub => Some(wrap_sub(va, vb)),
         SBin::Mul => Some(int_wrapping_mul(va, vb)), SBin::And => Some(int_and(va, vb)),
         SBin::Or => Some(int_or(va, vb)), SBin::Xor => Some(int_xor(va, vb)),
-        SBin::Shl => let sh = int_and(vb, 63i64) as usize; let mut r = va; for_n(sh) { _ => r = int_wrapping_add(r, r) }; Some(r),
-        SBin::LShr => Some(i64_bits(int_shr(u64_bits(va), int_and(vb, 63i64) as u64))),
-        SBin::AShr => Some(int_shr(va, int_and(vb, 63i64))), _ => None
-    }
+        SBin::Shl => let sh = int_and(vb, sm) as usize; let mut acc = va; for_n(sh) { _ => acc = int_wrapping_add(acc, acc) }; Some(acc),
+        SBin::LShr => Some(i64_bits(int_shr(u64_bits(mask_ty(ty, va)), int_and(vb, sm) as u64))),
+        SBin::AShr => Some(int_shr(sext_ty(ty, va), int_and(vb, sm))), _ => None
+    };
+    match(r) { Some(v) => Some(mask_ty(ty, v)), None => None }
 }
-fn fold_int_cmp(cop: SCmp, va: i64, vb: i64) -> Option<Bool> {
+fn fold_int_cmp(ty: STy, cop: SCmp, va: i64, vb: i64) -> Option<Bool> {
+    let (ua, ub) = (mask_ty(ty, va), mask_ty(ty, vb));
+    let (sa, sb) = (sext_ty(ty, va), sext_ty(ty, vb));
     match(cop) {
-        SCmp::Eq => Some(va == vb), SCmp::Ne => Some(va != vb),
-        SCmp::SLt => Some(va < vb), SCmp::SLe => Some(va <= vb), SCmp::SGt => Some(va > vb), SCmp::SGe => Some(va >= vb),
-        SCmp::ULt => Some(u64_bits(va) < u64_bits(vb)), SCmp::ULe => Some(u64_bits(va) <= u64_bits(vb)),
-        SCmp::UGt => Some(u64_bits(va) > u64_bits(vb)), SCmp::UGe => Some(u64_bits(va) >= u64_bits(vb)), _ => None
+        SCmp::Eq => Some(ua == ub), SCmp::Ne => Some(ua != ub),
+        SCmp::SLt => Some(sa < sb), SCmp::SLe => Some(sa <= sb), SCmp::SGt => Some(sa > sb), SCmp::SGe => Some(sa >= sb),
+        SCmp::ULt => Some(u64_bits(ua) < u64_bits(ub)), SCmp::ULe => Some(u64_bits(ua) <= u64_bits(ub)),
+        SCmp::UGt => Some(u64_bits(ua) > u64_bits(ub)), SCmp::UGe => Some(u64_bits(ua) >= u64_bits(ub)), _ => None
     }
 }
 
@@ -542,7 +558,7 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                         let (a, b) = (resolve(&alias, a0), resolve(&alias, b0)); f.insts[ii].op = SOp::Bin(bop, a, b);
                         let (ca, cb) = (const_of(f, &def_i, a), const_of(f, &def_i, b));
                         match((ca, cb)) {
-                            (Some(va), Some(vb)) => when(fold_int_bin(bop, va, vb)) { r => f.insts[ii].op = SOp::ConstInt(r); changed = true },
+                            (Some(va), Some(vb)) => when(fold_int_bin(inst.ty, bop, va, vb)) { r => f.insts[ii].op = SOp::ConstInt(r); changed = true },
                             _ => match(bop) {
                                 SBin::Add =>
                                     if(cb is Some(0i64)) { alias[inst.res] = a; f.insts[ii].dead = true; changed = true }
@@ -658,10 +674,10 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                     SOp::Cmp(cop, a0, b0) =>
                         let (a, b) = (resolve(&alias, a0), resolve(&alias, b0)); f.insts[ii].op = SOp::Cmp(cop, a, b);
                         if(a == b) {
-                            when(fold_int_cmp(cop, 0i64, 0i64)) { r => f.insts[ii].op = SOp::ConstInt(if(r) { 1i64 } else { 0i64 }); changed = true }
+                            when(fold_int_cmp(f.val_tys[a], cop, 0i64, 0i64)) { r => f.insts[ii].op = SOp::ConstInt(if(r) { 1i64 } else { 0i64 }); changed = true }
                         } else {
                             match((const_of(f, &def_i, a), const_of(f, &def_i, b))) {
-                                (Some(va), Some(vb)) => when(fold_int_cmp(cop, va, vb)) { r => f.insts[ii].op = SOp::ConstInt(if(r) { 1i64 } else { 0i64 }); changed = true },
+                                (Some(va), Some(vb)) => when(fold_int_cmp(f.val_tys[a], cop, va, vb)) { r => f.insts[ii].op = SOp::ConstInt(if(r) { 1i64 } else { 0i64 }); changed = true },
                                 (None, Some(kv)) => when((cop is SCmp::Eq or { cop is SCmp::Ne }) and { def_i[a] != SNO }) {
                                     let is_eq = cop is SCmp::Eq;
                                     match(f.insts[def_i[a]].op) {
@@ -679,8 +695,10 @@ fn pass_simplify(f: &mut SFn) -> Bool {
                                             let (sc, st, sf) = (resolve(&alias, sc0), resolve(&alias, st0), resolve(&alias, sf0));
                                             match((const_of(f, &def_i, st), const_of(f, &def_i, sf))) {
                                                 (Some(k1), Some(k2)) =>
-                                                    let t_hit = if(is_eq) { k1 == kv } else { k1 != kv };
-                                                    let f_hit = if(is_eq) { k2 == kv } else { k2 != kv };
+                                                    let cty = f.val_tys[a];
+                                                    let (m1, m2, mk) = (mask_ty(cty, k1), mask_ty(cty, k2), mask_ty(cty, kv));
+                                                    let t_hit = if(is_eq) { m1 == mk } else { m1 != mk };
+                                                    let f_hit = if(is_eq) { m2 == mk } else { m2 != mk };
                                                     if(t_hit and { f_hit }) { f.insts[ii].op = SOp::ConstInt(1i64); changed = true }
                                                     else if(not(t_hit) and { not(f_hit) }) { f.insts[ii].op = SOp::ConstInt(0i64); changed = true }
                                                     else if(t_hit) { alias[inst.res] = sc; f.insts[ii].dead = true; changed = true }

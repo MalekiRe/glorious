@@ -57,7 +57,7 @@ pub struct Cx {
     pub bind_log: Vec<(usize, usize, usize, usize)>, pub self_ty: usize, pub ret_ty: usize,
     pub gx_names: Vec<usize>, pub gx_tys: Vec<usize>, pub out_spans: Vec<(usize, usize, usize)>, pub out_texts: Vec<String>,
     pub trial_failed: Bool, pub effs: Vec<usize>, pub eff_spans: Vec<(usize, usize)>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
-    pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir
+    pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir, pub in_unsafe: Bool
 }
 
 pub struct Gx { pub module: usize, pub file: usize, pub names: Vec<usize>, pub tys: Vec<usize>, pub self_ty: usize, pub trait_decl: usize, pub holes: Bool, pub bstart: usize }
@@ -75,7 +75,7 @@ pub fn new_cx(p: &Program) -> Cx {
          fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(), bind_log: Vec::new(),
          self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(),
          trial_failed: false, effs: Vec::new(), eff_spans: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
-         projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir() }
+         projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir(), in_unsafe: false }
 }
 
 pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { str_cat((hd, "#", name)) } else { str_cat((&cx.s.heads[h].name, "#", name)) } }

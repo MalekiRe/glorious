@@ -6,7 +6,7 @@ use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_type, each_kid, each_own_tok};
 use crate::front::hir::{
     Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, node_key, ensure_body, ensure_value_body,
-    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_CONST, BLK_MOVE, BLK_LABEL, CLO_FN
+    borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_UNSAFE, BLK_CONST, BLK_MOVE, BLK_LABEL, CLO_FN
 };
 use crate::front::names::{Program, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
@@ -502,11 +502,48 @@ fn builtin_known_type(cx: &mut Cx, name: &str, explicit: &Vec<usize>) -> usize {
     else { fresh(&mut cx.s) }
 }
 
+fn fn_node_is_unsafe(t: &Tree, fn_node: usize) -> Bool {
+    let mut saw_unsafe = false;
+    let mut past_fn = false;
+    each_own_tok(t, fn_node) { ti =>
+        when(not(past_fn)) {
+            let txt = Tree::token_text(t, ti);
+            if(txt == "unsafe") { saw_unsafe = true }
+            else when(txt == "fn") { past_fn = true }
+        }
+    };
+    saw_unsafe
+}
+
+fn decl_is_unsafe(p: &Program, d: usize) -> Bool {
+    if(d == NONE or { d >= p.decls.len() }) { false }
+    else {
+        let dk = p.decls[d].kind;
+        let f = p.decls[d].file;
+        (dk == K_FN or { dk == K_METHOD }) and { f != NO } and { fn_node_is_unsafe(ftree(p, f), p.decls[d].node) }
+    }
+}
+
+fn check_unsafe_decl(p: &Program, cx: &mut Cx, d: usize, at: usize) {
+    when(not(cx.in_unsafe) and { decl_is_unsafe(p, d) }) {
+        fail_here(cx, at, str_cat(("calling unsafe function `", p.decls[d].name.as_str(), "` requires an `unsafe` block or `unsafe fn`")))
+    }
+}
+
+fn check_unsafe_builtin(cx: &mut Cx, name: &str, at: usize) {
+    when(not(cx.in_unsafe) and { name == "transmute" or { name == "overwrite" } or { name == "read_out" } }) {
+        fail_here(cx, at, str_cat(("calling unsafe function `", name, "` requires an `unsafe` block or `unsafe fn`")))
+    }
+}
+
 fn unresolved_name_type(p: &Program, cx: &mut Cx, tok: usize, explicit: &Vec<usize>) -> usize {
     if(tok == HNONE) { fresh(&mut cx.s) } else {
         let txt = String::from(Tree::token_text(tr(p, cx), tok));
         let id = name_id(&mut cx.s, txt.as_str());
-        match(find_idx(cx.consts.len()) { k => cx.consts[k].0 == id }) { Some(k) => cx.consts[k].1, None => builtin_known_type(cx, txt.as_str(), explicit) }
+        match(find_idx(cx.consts.len()) { k => cx.consts[k].0 == id }) {
+            Some(k) => cx.consts[k].1,
+            None => check_unsafe_builtin(cx, txt.as_str(), tr(p, cx).tokens[tok].start); builtin_known_type(cx, txt.as_str(), explicit)
+        }
     }
 }
 
@@ -517,11 +554,12 @@ fn local_lookup(cx: &mut Cx, l: usize) -> usize {
 fn decl_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: usize) -> usize {
     let k = p.decls[d].kind;
     if(k == K_FN or { k == K_BLOCK_FN }) {
+        check_unsafe_decl(p, cx, d, at);
         let sig = fn_sig(p, cx, d); let args = fill_gparams(cx, sig.gstart, sig.glen, 0, explicit);
         push_call_targs(cx, at, &args); instantiate_at(p, cx, sig, &args, at)
     } else if(k == K_CTOR) { ctor_value(p, cx, d) }
     else if(k == K_CONST) { const_type(p, cx, d) }
-    else if(k == K_METHOD) { method_type(p, cx, d, explicit, at) }
+    else if(k == K_METHOD) { check_unsafe_decl(p, cx, d, at); method_type(p, cx, d, explicit, at) }
     else if(k == K_OP) { op_type_at(p, cx, d, explicit) }
     else { fresh(&mut cx.s) }
 }
@@ -775,6 +813,12 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                     fail_here(cx, at, str_cat(("`comptime` block must be pure (empty effect row `{}`), but performs effect `", ename, "`")))
                 };
                 r
+            } else if(bkind == BLK_UNSAFE) {
+                let prev_u = cx.in_unsafe;
+                cx.in_unsafe = true;
+                let r = infer_stmts(p, cx, stmts, want);
+                cx.in_unsafe = prev_u;
+                r
             } else { infer_stmts(p, cx, stmts, want) },
         HExpr::Closure(_, _, _) => callable_of(p, cx, e, want),
         HExpr::Record(head_decl, _, fields, spread) => infer_record(p, cx, head_decl, fields, spread),
@@ -853,6 +897,7 @@ fn op_arm(p: &Program, cx: &mut Cx, ci: usize, d: usize, r: usize, eargs: &Vec<u
 
 fn infer_qualified(p: &Program, cx: &mut Cx, sty: usize, tty: usize, d: usize, args_sp: HSpan, at: usize) -> usize {
     if(d == HNONE or { p.decls[d].kind != K_METHOD }) { fresh(&mut cx.s) } else {
+        check_unsafe_decl(p, cx, d, at);
         let sig = method_sig(p, cx, d); let args = fill_gparams(cx, sig.gstart, sig.glen, 0, &Vec::new());
         when(sty != HNONE) { let st = body_type(p, cx, sty); unify(&mut cx.s, args[0], st); () };
         let t = instantiate_at(p, cx, sig, &args, at);
@@ -906,6 +951,7 @@ fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usiz
                 let args = fill_gparams(cx, sig.gstart, sig.glen, impl_param_count(p, d), &own);
                 let self_at = subst(&mut cx.s, sig.self_ty, &args);
                 when(could(&cx.s, self_at, written)) {
+                    check_unsafe_decl(p, cx, d, at);
                     unify_u(cx, self_at, written); push_call_targs(cx, at, &args); found = instantiate_at(p, cx, sig, &args, at)
                 }
             }
@@ -1483,6 +1529,7 @@ fn check_const_val_opts(p: &Program, cx: &mut Cx, file: usize, module: usize, de
 
 pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize, own_row: Bool) {
     reset_body_cx(cx, file, module); cx.err_within = str_cat(("in `", &name, "`: "));
+    cx.in_unsafe = fn_node_is_unsafe(ftree(p, file), node);
     let args = map_n(sig.glen) { k =>
         let gp = cx.gparams[sig.gstart + k]; let pname = clone(&cx.s.names[gp.name]);
         let x = if(gp.kind == 1) { life(&mut cx.s) } else { rigid(&mut cx.s, pname.as_str()) };

@@ -16,6 +16,7 @@ use crate::front::names::{Program as Source, said as names_said};
 use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN};
 use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
+use crate::front::render::{render_front_syntax, render_front_names, render_front_types, render_front_uses};
 use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program, tm_next};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
@@ -118,19 +119,42 @@ fn has_root_main(p: &Source) -> Bool {
     any_of(p.decls.len()) { k => p.decls[k].kind == K_FN and { p.decls[k].file == 0 } and { p.decls[k].global.as_str() == "main" } }
 }
 
-fn finish_front(path: &str, p: Source, t0: i64) -> Result<(Source, Cx, i64), String> {
-    let sx = syntax_errors(&p); when(sx.len() > 0) { return(Err(format_errors(path, &sx)), @finish_front) };
-    let ns = names_said(&p); when(ns.len() > 0) { return(Err(format_errors(path, &ns)), @finish_front) };
+fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<(Source, Cx, i64), String> {
+    let sx = syntax_errors(&p);
+    when(sx.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &sx)), @finish_front_fmt) }
+        else { let a = render_front_syntax(path, &p, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &sx) }), @finish_front_fmt) }
+    };
+    let ns = names_said(&p);
+    when(ns.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &ns)), @finish_front_fmt) }
+        else { let a = render_front_names(path, &p, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ns) }), @finish_front_fmt) }
+    };
     let mut cx = check_types(&p);
-    let ts = types_said(&p, &cx); when(ts.len() > 0) { return(Err(format_errors(path, &ts)), @finish_front) };
+    let ts = types_said(&p, &cx);
+    when(ts.len() > 0) {
+        if(plain) { return(Err(format_errors(path, &ts)), @finish_front_fmt) }
+        else { let a = render_front_types(path, &p, &cx, false); return(Err(if(a.len() > 0) { a } else { format_errors(path, &ts) }), @finish_front_fmt) }
+    };
     let ux = check_uses_with(&p, &mut cx);
     let us = uses_said(&p, &ux);
-    if(us.len() > 0) { Err(format_errors(path, &us)) } else { Ok((p, cx, t0)) }
+    if(us.len() > 0) {
+        if(plain) { Err(format_errors(path, &us)) }
+        else { let a = render_front_uses(path, &p, &ux, false); Err(if(a.len() > 0) { a } else { format_errors(path, &us) }) }
+    } else { Ok((p, cx, t0)) }
+}
+
+fn finish_front(path: &str, p: Source, t0: i64) -> Result<(Source, Cx, i64), String> {
+    finish_front_fmt(path, p, t0, false)
+}
+
+fn run_front_fmt(path: &str, library: &str, plain: Bool) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
+    let (t0, p) = (monotonic(), load(path, library));
+    finish_front_fmt(path, p, t0, plain)
 }
 
 fn run_front(path: &str, library: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileList, Clock} {
-    let (t0, p) = (monotonic(), load(path, library));
-    finish_front(path, p, t0)
+    run_front_fmt(path, library, false)
 }
 
 fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<(Source, Cx, i64), String> / {FileRead, FileWrite, FileList, Clock} {
@@ -138,11 +162,15 @@ fn run_front_cached(path: &str, library: &str, front_cache: &str) -> Result<(Sou
     finish_front(path, p, t0)
 }
 
-pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
-    match(run_front(path, library)) {
+pub fn check_only_fmt(path: &str, library: &str, lib_mode: Bool, plain: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
+    match(run_front_fmt(path, library, plain)) {
         Err(e) => Err(e),
         Ok((p, _, t0)) => if(not(lib_mode) and { not(has_root_main(&p)) }) { Err(str_cat((path, ": the program has no `main` function"))) } else { Ok((monotonic() - t0) / 1000000) }
     }
+}
+
+pub fn check_only(path: &str, library: &str, lib_mode: Bool) -> Result<i64, String> / {FileRead, FileList, Clock} {
+    check_only_fmt(path, library, lib_mode, false)
 }
 
 fn static_matches_marker(p: &Program, sid: usize, tag: &str) -> Bool {
@@ -517,16 +545,17 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub target: String, pub shared: Bool,
-    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool
+    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool, pub diag_plain: Bool
 }
 
 pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessEnvironment} {
     let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
+    let plain_env = match(env(String::from("GLORIOUS_DIAG_FORMAT"))) { Ok(Some(v)) => v.as_str() == "plain", _ => false };
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
         sm: String::from("sm_86"), target: String::new(), shared: false,
-        stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false
+        stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false, diag_plain: plain_env
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
@@ -541,6 +570,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--raw-rt") { o.lib_mode = true; o.raw_rt = true }
         else if(arg == "--no-cache") { o.no_cache = true }
         else if(arg == "-g" or { arg == "--debug" }) { o.debug = true }
+        else if(arg == "--diag-plain") { o.diag_plain = true }
         else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
             or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" } or { arg == "wasm" } or { arg == "wgsl" }
             or { allow_native and { arg == "build" or { arg == "native" } or { arg == "clean" } } } }) { o.cmd = String::from(arg) }
@@ -600,7 +630,7 @@ fn is_gpu_lib_cmd(c: &str) -> Bool { c == "ptx" or { c == "spirv" } or { c == "w
 pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {FileRead, FileList, FileWrite, Console, Clock} {
     let command = o.cmd.as_str();
     if(command == "check" or { command == "build" }) {
-        match(check_only(o.path.as_str(), o.library.as_str(), o.lib_mode)) {
+        match(check_only_fmt(o.path.as_str(), o.library.as_str(), o.lib_mode, o.diag_plain)) {
             Ok(ms) => when(o.stats) { eprintln(str_cat((tool, ": check ", ms, " ms")).as_str()) }; Ok(()),
             Err(msg) => Err((1i32, msg))
         }

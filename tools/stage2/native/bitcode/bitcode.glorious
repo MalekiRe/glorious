@@ -98,7 +98,7 @@ pub fn enc_align(al: usize) -> u64 { if(al == 0) { 0u64 } else { let (mut x, mut
 
 // ---------------------------------------------------------------- module tables (types, attrs, globals, fns, consts)
 
-pub enum BcTy { Void, Float, Double, Ptr, Int(usize), Array(usize, usize), Vec(usize, usize), Struct(Vec<usize>), Fn(usize, Vec<usize>) }
+pub enum BcTy { Void, Float, Double, Ptr, Int(usize), Array(usize, usize), Vec(usize, usize), Struct(Vec<usize>), Fn(Bool, usize, Vec<usize>) }
 pub enum BcAttrItem { Enum(usize), Int(usize, u64) }
 pub struct BcAttrEntry { pub slot: u64, pub attrs: Vec<BcAttrItem> }
 pub enum BcConst { Null(usize), Poison(usize), Int(usize, i64), Bytes(usize, Vec<u8>), Agg(usize, Vec<usize>), IntToPtr(usize, usize, usize) }
@@ -160,7 +160,7 @@ fn ty_hash(ty: &BcTy) -> i64 {
         BcTy::Array(n, e) => mix_h(mix_h(mix_h(h0, 8), *n), *e),
         BcTy::Vec(n, e) => mix_h(mix_h(mix_h(h0, 9), *n), *e),
         BcTy::Struct(fs) => fold_n(fs.len(), mix_h(mix_h(h0, 10), fs.len())) { h, i => mix_h(h, fs[i]) },
-        BcTy::Fn(r, ps) => fold_n(ps.len(), mix_h(mix_h(mix_h(h0, 12), *r), ps.len())) { h, i => mix_h(h, ps[i]) }
+        BcTy::Fn(va, r, ps) => fold_n(ps.len(), mix_h(mix_h(mix_h(h0, if(*va) { 13 } else { 12 }), *r), ps.len())) { h, i => mix_h(h, ps[i]) }
     }
 }
 fn vec_eq_u(a: &Vec<usize>, b: &Vec<usize>) -> Bool { a.len() == b.len() and { all_of(a.len()) { i => a[i] == b[i] } } }
@@ -172,7 +172,7 @@ fn bc_ty_eq(a: &BcTy, b: &BcTy) -> Bool {
         BcTy::Array(n1, e1) => match(b) { BcTy::Array(n2, e2) => *n1 == *n2 and { *e1 == *e2 }, _ => false },
         BcTy::Vec(n1, e1) => match(b) { BcTy::Vec(n2, e2) => *n1 == *n2 and { *e1 == *e2 }, _ => false },
         BcTy::Struct(f1) => match(b) { BcTy::Struct(f2) => vec_eq_u(f1, f2), _ => false },
-        BcTy::Fn(r1, p1) => match(b) { BcTy::Fn(r2, p2) => *r1 == *r2 and { vec_eq_u(p1, p2) }, _ => false }
+        BcTy::Fn(v1, r1, p1) => match(b) { BcTy::Fn(v2, r2, p2) => *v1 == *v2 and { *r1 == *r2 } and { vec_eq_u(p1, p2) }, _ => false }
     }
 }
 pub fn intern_ty(m: &mut BcMod, ty: BcTy) -> usize {
@@ -180,7 +180,7 @@ pub fn intern_ty(m: &mut BcMod, ty: BcTy) -> usize {
     when(HashMap::get(&m.ty_buckets, &h)) { bs => for_n(bs.len()) { i => when(hit == BC_NONE and { bc_ty_eq(&m.tys[bs[i]], &ty) }) { hit = bs[i] } } };
     if(hit != BC_NONE) { hit } else { let id = m.tys.len(); Vec::push(&mut m.tys, ty); HashMap::push_at(&mut m.ty_buckets, h, id); id }
 }
-pub fn ty_fn(m: &mut BcMod, _vararg: Bool, ret: usize, params: Vec<usize>) -> usize { intern_ty(m, BcTy::Fn(ret, params)) }
+pub fn ty_fn(m: &mut BcMod, vararg: Bool, ret: usize, params: Vec<usize>) -> usize { intern_ty(m, BcTy::Fn(vararg, ret, params)) }
 
 fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
     match(t) {
@@ -197,7 +197,7 @@ fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
 }
 fn fn_ty_matches(m: &BcMod, fty: usize, ret: usize, ptys: &Vec<IrTy>) -> Bool {
     match(&m.tys[fty]) {
-        BcTy::Fn(r, ps) => *r == ret and { ps.len() == ptys.len() } and { all_of(ptys.len()) { k => let pt = prim_ir_ty(m, ptys[k]); pt != BC_NONE and { ps[k] == pt } } },
+        BcTy::Fn(va, r, ps) => *r == ret and { if(*va) { ptys.len() >= ps.len() } else { ps.len() == ptys.len() } } and { all_of(ps.len()) { k => let pt = prim_ir_ty(m, ptys[k]); pt != BC_NONE and { ps[k] == pt } } },
         _ => false
     }
 }
@@ -549,7 +549,7 @@ fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
         BcTy::Int(bits) => w_rec1(w, 7, *bits as u64), BcTy::Array(len, el) => w_rec2(w, 11, *len as u64, *el as u64),
         BcTy::Vec(len, el) => w_rec2(w, 12, *len as u64, *el as u64),
         BcTy::Struct(fs) => w_rec_hdr(w, 18, 1 + fs.len()); w_vbr6(w, 0u64); for_n(fs.len()) { k => w_vbr6(w, fs[k] as u64) },
-        BcTy::Fn(r, ps) => w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, 0u64); w_vbr6(w, *r as u64); for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
+        BcTy::Fn(va, r, ps) => w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, if(*va) { 1u64 } else { 0u64 }); w_vbr6(w, *r as u64); for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
     } };
     w_exit(w, ob, so)
 }
