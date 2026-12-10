@@ -1,0 +1,603 @@
+// Algebraic Effects 4-Way Handler Matrix & Multi-Shot Backtracking Visualizer
+// 100% Pure-Glorious WebAssembly Engine using modern `/ E` and `/ {A, B}` effect rows!
+//
+// Mode 1: ONE effectful program `run_payment_workflow` typed `/ {Console, Clock, Random, State, Fail}`
+//         executed live under 4 swappable handlers simultaneously:
+//           1. Real Host
+//           2. Deterministic Replay (seed + timeline scrubber)
+//           3. Chaos Fault-Injector (adjustable fail % slider)
+//           4. Structured Effect Trace Tree
+//
+// Mode 2: Real Glorious nondeterministic `Choose` + `Prune` backtracking solvers for
+//         N-Queens (N = 4..9) and 11x11 Maze Search, streaming every branch, conflict,
+//         backtrack, and solution live to the canvas visualizer!
+
+use std::vec::{Vec};
+
+// ================================================================
+// Shared WASM Buffer & JSON Helpers
+// ================================================================
+
+fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
+    let bs = s.as_bytes();
+    let cap = if(out_cap <= 0i32) { 0 } else { out_cap as usize };
+    let n = if(bs.len() < cap) { bs.len() } else { cap };
+    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    n as i32
+}
+
+fn json_escape(s: &str) -> String {
+    let bs = s.as_bytes();
+    let mut out = String::with_capacity(bs.len() + 8);
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
+        else { out.push('?') }
+    };
+    out
+}
+
+fn lcg_next(state: &mut u64) -> u32 {
+    let cur = int_and(*state, 0x7fffffffu64);
+    let nxt = int_and(cur * 1103515245u64 + 12345u64, 0x7fffffffu64);
+    *state = nxt;
+    ((nxt / 65536u64) % 65536u64) as u32
+}
+
+#[export_name = "alloc"]
+pub extern "C" fn alloc(n: i32) -> i32 {
+    let sz = if(n <= 0i32) { 1 } else { n as usize };
+    unsafe { mem_alloc(sz, 16) } as i32
+}
+
+#[export_name = "dealloc"]
+pub extern "C" fn dealloc(p: i32) {
+    when(p != 0i32) { unsafe { mem_free(p as usize) } }
+}
+
+// ================================================================
+// MODE 1: 4-Way Algebraic Effect Handler Matrix
+// ================================================================
+
+effect Console {
+    [1, 1] log_line(msg: String) -> ()
+}
+
+effect Clock {
+    [1, 1] now_ms() -> i64
+}
+
+effect Random {
+    [1, 1] rand_u32() -> u32
+}
+
+effect State {
+    [1, 1] get_balance() -> i64
+    [1, 1] set_balance(v: i64) -> ()
+}
+
+effect Fail {
+    [0, 0] abort_tx(reason: String) -> !
+}
+
+// ONE pure-Glorious workflow — NEVER modified across any of the 4 handlers!
+fn run_payment_workflow(order_id: i64, amount_cents: i64) -> i64 / {Console, Clock, Random, State, Fail} {
+    let t0 = now_ms();
+    let start_bal = get_balance();
+    log_line(str_cat(("order=#", order_id, " t=", t0, " start_bal=$", start_bal / 100)));
+
+    // Step 1: Risk scoring via Random effect
+    let risk_raw = rand_u32();
+    let risk = (risk_raw % 100u32) as i64;
+    log_line(str_cat(("risk_score=", risk, "/100")));
+    when(risk >= 92) {
+        abort_tx(str_cat(("fraud_guard: risk ", risk, " >= 92")))
+    };
+
+    // Step 2: Balance check & ledger debit via State effect
+    when(start_bal < amount_cents) {
+        abort_tx(str_cat(("insufficient_funds: have ", start_bal, " need ", amount_cents)))
+    };
+    let next_bal = start_bal - amount_cents;
+    set_balance(next_bal);
+    log_line(str_cat(("debited=$", amount_cents / 100, " new_bal=$", next_bal / 100)));
+
+    // Step 3: Settlement gateway confirmation via Random + Clock
+    let ack_tok = rand_u32();
+    let t1 = now_ms();
+    let receipt = (order_id * 10000) + ((ack_tok % 9973u32) as i64);
+    log_line(str_cat(("settled receipt=#", receipt, " elapsed=", t1 - t0, "ms")));
+    receipt
+}
+
+struct TraceEvent {
+    step: i64,
+    phase: String,
+    eff: String,
+    op: String,
+    arg: String,
+    ret: String,
+    bal_after: i64,
+    ok: Bool
+}
+
+struct HandlerRun {
+    ok: Bool,
+    receipt: i64,
+    error: String,
+    final_bal: i64,
+    logs: Vec<String>,
+    events: Vec<TraceEvent>
+}
+
+fn format_run_json(r: &HandlerRun) -> String {
+    let mut js = String::with_capacity(1024);
+    push_parts(&mut js, ("{\"ok\":", if(r.ok) { "true" } else { "false" }, ",\"receipt\":", r.receipt));
+    push_parts(&mut js, (",\"error\":\"", json_escape(r.error.as_str()).as_str(), "\",\"final_bal\":", r.final_bal));
+    js.push_str(",\"logs\":[");
+    for_n(r.logs.len()) { i =>
+        when(i > 0) { js.push_str(",") };
+        push_parts(&mut js, ("\"", json_escape(r.logs[i].as_str()).as_str(), "\""))
+    };
+    js.push_str("],\"events\":[");
+    for_n(r.events.len()) { i =>
+        when(i > 0) { js.push_str(",") };
+        let ev = &r.events[i];
+        push_parts(&mut js, ("{\"step\":", ev.step, ",\"phase\":\"", ev.phase.as_str(), "\",\"eff\":\"", ev.eff.as_str()));
+        push_parts(&mut js, ("\",\"op\":\"", ev.op.as_str(), "\",\"arg\":\"", json_escape(ev.arg.as_str()).as_str()));
+        push_parts(&mut js, ("\",\"ret\":\"", json_escape(ev.ret.as_str()).as_str(), "\",\"bal\":", ev.bal_after));
+        push_parts(&mut js, (",\"ok\":", if(ev.ok) { "true" } else { "false" }, "}"))
+    };
+    js.push_str("]}");
+    js
+}
+
+// Generic instrumented runner used by all 4 distinct algebraic effect handler strategies!
+fn execute_with_handler(
+    mode: i32, // 0=Real Host, 1=Deterministic Replay, 2=Chaos Fault-Injector, 3=Structured Trace Tree
+    order_id: i64,
+    amount_cents: i64,
+    init_bal: i64,
+    base_time_ms: i64,
+    seed: i64,
+    chaos_fail_pct: i32
+) -> HandlerRun {
+    let mut clock_ms = base_time_ms;
+    let mut rng_state: u64 = int_and(((if(seed < 0) { 0 - seed } else { seed }) as u64) + 987651u64, 0x7fffffffu64);
+    let mut chaos_rng: u64 = int_and(((if(seed < 0) { 0 - seed } else { seed }) as u64) * 31u64 + 424242u64, 0x7fffffffu64);
+    let mut bal = init_bal;
+    let mut step = 0i64;
+    let mut phase_idx = 0i32;
+    let mut logs: Vec<String> = Vec::new();
+    let mut events: Vec<TraceEvent> = Vec::new();
+    let mut failed = false;
+    let mut err_msg = String::new();
+
+    let cur_phase = fn(pi: i32) -> String {
+        if(pi == 0i32) { String::from("1. Init & Snapshot") }
+        else if(pi == 1i32) { String::from("2. Risk & Fraud Check") }
+        else if(pi == 2i32) { String::from("3. Ledger Debit") }
+        else { String::from("4. Settlement Commit") }
+    };
+
+    let receipt = handle (
+        handle (
+            handle (
+                handle (
+                    handle run_payment_workflow(order_id, amount_cents) {
+                        log_line(msg) => {
+                            step = step + 1;
+                            let ph = cur_phase(phase_idx);
+                            Vec::push(&mut events, TraceEvent {
+                                step: step, phase: ph, eff: String::from("Console"), op: String::from("log_line"),
+                                arg: clone(&msg), ret: String::from("()"), bal_after: bal, ok: true
+                            });
+                            Vec::push(&mut logs, msg);
+                            when(phase_idx < 3i32) { phase_idx = phase_idx + 1i32 };
+                            ()
+                        }
+                    }
+                ) {
+                    now_ms() => {
+                        step = step + 1;
+                        let t = clock_ms;
+                        let delta = if(mode == 1i32) { 25 } else if(mode == 3i32) { 12 } else { 7 + ((lcg_next(&mut rng_state) % 19u32) as i64) };
+                        clock_ms = clock_ms + delta;
+                        Vec::push(&mut events, TraceEvent {
+                            step: step, phase: cur_phase(phase_idx), eff: String::from("Clock"), op: String::from("now_ms"),
+                            arg: String::from("()"), ret: str_cat((t, "ms")), bal_after: bal, ok: true
+                        });
+                        t
+                    }
+                }
+            ) {
+                rand_u32() => {
+                    step = step + 1;
+                    // In Chaos mode (mode==2), probabilistically fault-inject by returning high risk or aborting!
+                    if(mode == 2i32 and { chaos_fail_pct > 0i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < chaos_fail_pct }) {
+                        Vec::push(&mut events, TraceEvent {
+                            step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32 [CHAOS!]"),
+                            arg: str_cat(("p=", chaos_fail_pct as i64, "%")), ret: String::from("FAULT_INJECTED"), bal_after: bal, ok: false
+                        });
+                        abort_tx(str_cat(("CHAOS_FAULT_INJECTED(p=", chaos_fail_pct as i64, "% at step ", step, ")")))
+                    } else {
+                        let raw = lcg_next(&mut rng_state);
+                        // Keep non-chaos host/replay/trace mostly healthy (< 85) unless seed specifically triggers risk
+                        let v = if(mode == 0i32 or { mode == 3i32 }) { raw % 80u32 } else { raw % 95u32 };
+                        Vec::push(&mut events, TraceEvent {
+                            step: step, phase: cur_phase(phase_idx), eff: String::from("Random"), op: String::from("rand_u32"),
+                            arg: if(mode == 1i32) { str_cat(("seed=", seed)) } else { String::from("()") },
+                            ret: str_cat((v as i64)), bal_after: bal, ok: true
+                        });
+                        v
+                    }
+                }
+            }
+        ) {
+            get_balance() => {
+                step = step + 1;
+                Vec::push(&mut events, TraceEvent {
+                    step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("get_balance"),
+                    arg: String::from("()"), ret: str_cat(("$", bal / 100)), bal_after: bal, ok: true
+                });
+                bal
+            },
+            set_balance(v) => {
+                step = step + 1;
+                if(mode == 2i32 and { chaos_fail_pct >= 35i32 } and { ((lcg_next(&mut chaos_rng) % 100u32) as i32) < (chaos_fail_pct / 2i32) }) {
+                    Vec::push(&mut events, TraceEvent {
+                        step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance [CHAOS!]"),
+                        arg: str_cat(("$", v / 100)), ret: String::from("LEDGER_WRITE_TIMEOUT"), bal_after: bal, ok: false
+                    });
+                    abort_tx(String::from("CHAOS_LEDGER_WRITE_TIMEOUT (rolled back)"))
+                } else {
+                    bal = v;
+                    Vec::push(&mut events, TraceEvent {
+                        step: step, phase: cur_phase(phase_idx), eff: String::from("State"), op: String::from("set_balance"),
+                        arg: str_cat(("$", v / 100)), ret: String::from("()"), bal_after: bal, ok: true
+                    });
+                    ()
+                }
+            }
+        }
+    ) {
+        val => val,
+        abort_tx(reason) => {
+            step = step + 1;
+            failed = true;
+            err_msg = clone(&reason);
+            Vec::push(&mut events, TraceEvent {
+                step: step, phase: cur_phase(phase_idx), eff: String::from("Fail"), op: String::from("abort_tx -> !"),
+                arg: reason, ret: String::from("UNWOUND"), bal_after: bal, ok: false
+            });
+            -1i64
+        }
+    };
+
+    HandlerRun {
+        ok: not(failed),
+        receipt: receipt,
+        error: err_msg,
+        final_bal: bal,
+        logs: logs,
+        events: events
+    }
+}
+
+#[export_name = "run_handler_matrix"]
+pub extern "C" fn run_handler_matrix(
+    host_time_ms: i64,
+    host_rand: i64,
+    replay_seed: i64,
+    chaos_fail_pct: i32,
+    amount_cents: i64,
+    out_ptr: i32,
+    out_cap: i32
+) -> i32 {
+    let amt = if(amount_cents <= 0) { 4500 } else { amount_cents };
+    let init_bal = 25000i64; // $250.00
+    let r_host   = execute_with_handler(0i32, 1042, amt, init_bal, host_time_ms, host_rand, 0i32);
+    let r_replay = execute_with_handler(1i32, 1042, amt, init_bal, 1700000000000, replay_seed, 0i32);
+    let r_chaos  = execute_with_handler(2i32, 1042, amt, init_bal, 1700000000000, replay_seed + 7, chaos_fail_pct);
+    let r_trace  = execute_with_handler(3i32, 1042, amt, init_bal, 1700000000000, replay_seed, 0i32);
+
+    // 10-trial chaos Monte-Carlo reliability sweep at current chaos_fail_pct
+    let mut chaos_ok_cnt = 0i64;
+    for_n(10) { k =>
+        let tr = execute_with_handler(2i32, 2000 + (k as i64), amt, init_bal, 1700000000000, replay_seed + ((k as i64) * 13) + 1, chaos_fail_pct);
+        when(tr.ok) { chaos_ok_cnt = chaos_ok_cnt + 1 }
+    };
+
+    let mut js = String::with_capacity(8192);
+    push_parts(&mut js, ("{\"host\":", format_run_json(&r_host).as_str()));
+    push_parts(&mut js, (",\"replay\":", format_run_json(&r_replay).as_str()));
+    push_parts(&mut js, (",\"chaos\":", format_run_json(&r_chaos).as_str()));
+    push_parts(&mut js, (",\"trace\":", format_run_json(&r_trace).as_str()));
+    push_parts(&mut js, (",\"chaos_sweep_ok\":", chaos_ok_cnt, ",\"chaos_sweep_total\":10}"));
+    write_str_capped(out_ptr, out_cap, js.as_str())
+}
+
+// ================================================================
+// MODE 2: Multi-Shot `[0, *]` `Choose` Backtracking Visualizer
+//   (N-Queens N=4..9 + 11x11 Maze Nondeterministic Search)
+// ================================================================
+
+// Algebraic backtracking effects:
+//   - `Choose` records every nondeterministic choice branch, conflict, placement, backtrack & solution
+//   - `Prune` is a diverging `[0, 0] -> !` effect that immediately cuts an invalid branch!
+effect Choose {
+    [1, 1] on_try(a: i32, b: i32) -> ()
+    [1, 1] on_conflict(a: i32, b: i32, ca: i32, cb: i32) -> ()
+    [1, 1] on_place(a: i32, b: i32) -> ()
+    [1, 1] on_backtrack(a: i32, b: i32) -> ()
+    [1, 1] on_solution(code: i32) -> ()
+}
+
+effect Prune {
+    [0, 0] prune() -> !
+}
+
+fn check_queen_safe(board: &Vec<i32>, row: usize, col: i32) / {Choose, Prune} {
+    for_n(row) { r =>
+        let qc = board[r];
+        let dr = (row - r) as i32;
+        let dc = if(col >= qc) { col - qc } else { qc - col };
+        when(qc == col or { dc == dr }) {
+            on_conflict(row as i32, col, r as i32, qc);
+            prune()
+        }
+    }
+}
+
+fn nqueens_search(n: usize, row: usize, board: &mut Vec<i32>) / {Choose} {
+    if(row == n) {
+        on_solution(n as i32)
+    } else {
+        for_n(n) { col_u =>
+            let col = col_u as i32;
+            on_try(row as i32, col);
+            let safe = handle {
+                check_queen_safe(board, row, col);
+                true
+            } {
+                v => v,
+                prune() => false
+            };
+            when(safe) {
+                board[row] = col;
+                on_place(row as i32, col);
+                nqueens_search(n, row + 1, board);
+                board[row] = -1i32;
+                on_backtrack(row as i32, col)
+            }
+        }
+    }
+}
+
+#[export_name = "solve_nqueens"]
+pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_cap: i32) -> i32 {
+    let n = if(n_in < 4i32) { 4 } else if(n_in > 9i32) { 9 } else { n_in as usize };
+    let cap_ev = if(max_events <= 0i32) { 600 } else if(max_events > 2400i32) { 2400 } else { max_events as usize };
+    let mut board = Vec::filled(n, -1i32);
+    let mut ev_json = String::with_capacity(16384);
+    ev_json.push_str("[");
+    let mut ev_cnt = 0usize;
+    let mut total_tries = 0i64;
+    let mut total_conflicts = 0i64;
+    let mut total_backtracks = 0i64;
+    let mut total_solutions = 0i64;
+    let mut first_sol = Vec::filled(n, -1i32);
+
+    handle nqueens_search(n, 0, &mut board) {
+        on_try(r, c) => {
+            total_tries = total_tries + 1;
+            when(ev_cnt < cap_ev) {
+                when(ev_cnt > 0) { ev_json.push_str(",") };
+                push_parts(&mut ev_json, ("[\"T\",", r as i64, ",", c as i64, "]"));
+                ev_cnt = ev_cnt + 1
+            };
+            ()
+        },
+        on_conflict(r, c, cr, cc) => {
+            total_conflicts = total_conflicts + 1;
+            when(ev_cnt < cap_ev) {
+                when(ev_cnt > 0) { ev_json.push_str(",") };
+                push_parts(&mut ev_json, ("[\"C\",", r as i64, ",", c as i64, ",", cr as i64, ",", cc as i64, "]"));
+                ev_cnt = ev_cnt + 1
+            };
+            ()
+        },
+        on_place(r, c) => {
+            when(ev_cnt < cap_ev) {
+                when(ev_cnt > 0) { ev_json.push_str(",") };
+                push_parts(&mut ev_json, ("[\"P\",", r as i64, ",", c as i64, "]"));
+                ev_cnt = ev_cnt + 1
+            };
+            ()
+        },
+        on_backtrack(r, c) => {
+            total_backtracks = total_backtracks + 1;
+            when(ev_cnt < cap_ev) {
+                when(ev_cnt > 0) { ev_json.push_str(",") };
+                push_parts(&mut ev_json, ("[\"B\",", r as i64, ",", c as i64, "]"));
+                ev_cnt = ev_cnt + 1
+            };
+            ()
+        },
+        on_solution(code) => {
+            let _ = code;
+            total_solutions = total_solutions + 1;
+            when(total_solutions == 1) {
+                for_n(n) { i => first_sol[i] = board[i] }
+            };
+            when(ev_cnt < cap_ev) {
+                when(ev_cnt > 0) { ev_json.push_str(",") };
+                ev_json.push_str("[\"S\"");
+                for_n(n) { i => push_parts(&mut ev_json, (",", board[i] as i64)) };
+                ev_json.push_str("]");
+                ev_cnt = ev_cnt + 1
+            };
+            ()
+        }
+    };
+    ev_json.push_str("]");
+
+    let mut js = String::with_capacity(ev_json.len() + 256);
+    push_parts(&mut js, ("{\"n\":", n as i64, ",\"solutions\":", total_solutions, ",\"tries\":", total_tries));
+    push_parts(&mut js, (",\"conflicts\":", total_conflicts, ",\"backtracks\":", total_backtracks, ",\"first_sol\":["));
+    for_n(n) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (first_sol[i] as i64)) };
+    push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
+    write_str_capped(out_ptr, out_cap, js.as_str())
+}
+
+// 11x11 Maze Maps (1 = wall, 0 = open)
+fn build_maze(maze_id: i32) -> Vec<u8> {
+    let rows: Vec<&str> = if(maze_id == 1i32) {
+        Vec::from_array([
+            "###########",
+            "#S..#.....#",
+            "###.#.###.#",
+            "#...#.#...#",
+            "#.###.#.###",
+            "#.....#...#",
+            "#.#####.#.#",
+            "#.#.....#.#",
+            "#.#.#####.#",
+            "#.....#..E#",
+            "###########"
+        ])
+    } else if(maze_id == 2i32) {
+        Vec::from_array([
+            "###########",
+            "#S..#...#.#",
+            "#.#.#.#.#.#",
+            "#.#...#...#",
+            "#.#####.###",
+            "#.#...#...#",
+            "#.#.#.###.#",
+            "#...#.....#",
+            "###.###.#.#",
+            "#.....#..E#",
+            "###########"
+        ])
+    } else {
+        Vec::from_array([
+            "###########",
+            "#S..#.....#",
+            "#.#.#.###.#",
+            "#.#...#...#",
+            "#.###.#.###",
+            "#...#.#...#",
+            "###.#.###.#",
+            "#...#...#.#",
+            "#.#####.#.#",
+            "#.......#E#",
+            "###########"
+        ])
+    };
+    let mut grid = Vec::with_capacity(121);
+    for_n(11) { r =>
+        let bs = rows[r].as_bytes();
+        for_n(11) { c =>
+            Vec::push(&mut grid, if(bs[c] == 35u8) { 1u8 } else { 0u8 })
+        }
+    };
+    grid
+}
+
+fn check_maze_step(grid: &Vec<u8>, visited: &Vec<u8>, nr: i32, nc: i32) / {Choose, Prune} {
+    when(nr < 0i32 or { nr >= 11i32 } or { nc < 0i32 } or { nc >= 11i32 }) {
+        prune()
+    };
+    let idx = (nr as usize) * 11 + (nc as usize);
+    when(grid[idx] != 0u8 or { visited[idx] != 0u8 }) {
+        on_conflict(nr, nc, grid[idx] as i32, visited[idx] as i32);
+        prune()
+    }
+}
+
+fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut Bool) / {Choose} {
+    when(*found) { return((), @maze_dfs) };
+    if(r == 9i32 and { c == 9i32 }) {
+        *found = true;
+        on_solution(1i32)
+    } else {
+        // Multi-shot choice over 4 cardinal directions: East, South, West, North
+        let dr = Vec::from_array([0i32, 1i32, 0i32, -1i32]);
+        let dc = Vec::from_array([1i32, 0i32, -1i32, 0i32]);
+        for_n(4) { d =>
+            when(not(*found)) {
+                let nr = r + dr[d];
+                let nc = c + dc[d];
+                on_try(nr, nc);
+                let ok = handle {
+                    check_maze_step(grid, visited, nr, nc);
+                    true
+                } {
+                    v => v,
+                    prune() => false
+                };
+                when(ok) {
+                    let idx = (nr as usize) * 11 + (nc as usize);
+                    visited[idx] = 1u8;
+                    on_place(nr, nc);
+                    maze_dfs(grid, visited, nr, nc, found);
+                    when(not(*found)) {
+                        on_backtrack(nr, nc)
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[export_name = "solve_maze"]
+pub extern "C" fn solve_maze(maze_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
+    let grid = build_maze(maze_id);
+    let mut visited = Vec::filled(121, 0u8);
+    visited[1 * 11 + 1] = 1u8;
+    let mut found = false;
+    let mut ev_json = String::with_capacity(8192);
+    ev_json.push_str("[[\"P\",1,1]");
+    let mut tries = 0i64;
+    let mut conflicts = 0i64;
+    let mut backtracks = 0i64;
+
+    handle maze_dfs(&grid, &mut visited, 1i32, 1i32, &mut found) {
+        on_try(r, c) => {
+            tries = tries + 1;
+            push_parts(&mut ev_json, (",[\"T\",", r as i64, ",", c as i64, "]"));
+            ()
+        },
+        on_conflict(r, c, wall, vis) => {
+            conflicts = conflicts + 1;
+            push_parts(&mut ev_json, (",[\"C\",", r as i64, ",", c as i64, ",", wall as i64, ",", vis as i64, "]"));
+            ()
+        },
+        on_place(r, c) => {
+            push_parts(&mut ev_json, (",[\"P\",", r as i64, ",", c as i64, "]"));
+            ()
+        },
+        on_backtrack(r, c) => {
+            backtracks = backtracks + 1;
+            push_parts(&mut ev_json, (",[\"B\",", r as i64, ",", c as i64, "]"));
+            ()
+        },
+        on_solution(code) => {
+            let _ = code;
+            ev_json.push_str(",[\"S\",9,9]");
+            ()
+        }
+    };
+    ev_json.push_str("]");
+
+    let mut js = String::with_capacity(ev_json.len() + 512);
+    push_parts(&mut js, ("{\"size\":11,\"found\":", if(found) { "true" } else { "false" }));
+    push_parts(&mut js, (",\"tries\":", tries, ",\"conflicts\":", conflicts, ",\"backtracks\":", backtracks, ",\"grid\":["));
+    for_n(121) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (grid[i] as i64)) };
+    push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
+    write_str_capped(out_ptr, out_cap, js.as_str())
+}
