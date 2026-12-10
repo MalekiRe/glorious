@@ -2364,7 +2364,7 @@ fn emit_shard_bc(
         let (n_p_eff, fty, cc) = (pts.len(), ty_fn(&mut m, false, rt, pts), if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C });
         let link = if(is_avail) { LINK_AVAIL_EXT } else if(not(is_def) or { is_exp } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL } else { LINK_INTERNAL };
         let is_cold = int_and(f.inline_hint, 4usize) != 0;
-        let use_auto_ai = is_def and { auto_ai_atom[fi] or { auto_ai_loop[fi] and { link == LINK_INTERNAL } } };
+        let use_auto_ai = is_def and { auto_ai_atom[fi] or { auto_ai_loop[fi] and { link == LINK_INTERNAL or { link == LINK_AVAIL_EXT } or { pure_leaf[fi] } } } };
         let fn_h = if(is_cold) { if(not(f.is_unw_ret)) { 5usize } else { 2usize } }
             else if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { 4usize }
             else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS or { use_auto_ai }) { 3usize } else { 0usize };
@@ -2561,7 +2561,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         } else if(f.core_id < names.len() and { not(names[f.core_id].is_empty()) }) {
             let nm = names[f.core_id].as_str();
             if(nm.as_bytes()[0] == 37u8) {
-                if(nm.starts_with("%drop_")) {
+                if(nm.starts_with("%drop_glue_") or { nm.starts_with("%drop_fn_") } or { nm.starts_with("%drop_arr_") } or { nm.starts_with("%drop_resump_") }) {
                     owner_mod[fi] = String::from("__drop");
                     owner_fn[fi] = String::from(nm);
                     Vec::push(&mut bfs, fi)
@@ -2742,6 +2742,40 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
             when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { ih != INLINE_NEVER } and { not(cold) } and { want_avail }) {
                 pure_leaf[fi] = true;
                 for_n(es.len()) { i => ext_ref[es[i]] = true }
+            }
+        };
+        // Transitively allow synthetic helpers (`%while_*`, `%wstep_*`, `%fnlbl_*`, `%cell_*`, etc.)
+        // called by `#[inline(always)]` functions to be emitted `available_externally` at -O2/-O3,
+        // so cross-shard inlining of iterator combinators (`fold`, `Filter::next`, `Map::next`)
+        // never stops at an outlined loop boundary.
+        when(opt_level >= 2) {
+            let mut ai_q: Vec<usize> = Vec::new();
+            for_n(n_live) { li =>
+                let fi = live_fns[li];
+                when(pure_leaf[fi] and { int_and(sp.fns[fi].inline_hint, 3usize) == INLINE_ALWAYS }) {
+                    Vec::push(&mut ai_q, fi)
+                }
+            };
+            let mut aqi = 0usize;
+            while({ aqi < ai_q.len() }) {
+                let u = ai_q[aqi]; aqi = aqi + 1;
+                let es = &edges[u];
+                for_n(es.len()) { i =>
+                    let v = es[i];
+                    when(not(pure_leaf[v])) {
+                        let vf = &sp.fns[v];
+                        let (vih, vcold) = (int_and(vf.inline_hint, 3usize), int_and(vf.inline_hint, 4usize) != 0);
+                        let is_synth = vf.core_id < names.len() and { not(names[vf.core_id].is_empty()) } and { names[vf.core_id].as_bytes()[0] == 37u8 };
+                        let not_shared_meta = owner_mod[v].as_str() != "__drop" and { owner_mod[v].as_str() != "__reflect" };
+                        when(is_synth and { not_shared_meta } and { not(is_exported_sfn(vf)) } and { not(taken[v]) }
+                             and { vih != INLINE_NEVER } and { not(vcold) } and { vf.insts.len() <= 256 }) {
+                            pure_leaf[v] = true;
+                            let ves = &edges[v];
+                            for_n(ves.len()) { j => ext_ref[ves[j]] = true };
+                            Vec::push(&mut ai_q, v)
+                        }
+                    }
+                }
             }
         }
     };
