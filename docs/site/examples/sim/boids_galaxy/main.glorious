@@ -1,0 +1,829 @@
+// Glorious Flagship: Particle Boids & Twin-Galaxy Gravity Collision (WASM32)
+//
+// Column-oriented SoA (Struct-of-Arrays) simulation in pure Glorious compiled
+// directly to zero-import WebAssembly (`glorious2 wasm --lib`), featuring:
+//   - Twin-Galaxy Gravity Collision: two spiral galaxies with supermassive cores
+//     on a grazing collision trajectory producing luminous tidal tails & bridges
+//   - Spatial-Hash Boids Flocking: O(N) 3x3 grid-accelerated Reynolds steering
+//     (separation, alignment, cohesion) supporting up to 20,000 boids at 60 FPS
+//   - Additive HDR Trail Renderer: direct linear-memory RGBA8 framebuffer with
+//     exponential trail persistence and velocity-colored particle bloom
+
+use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max};
+
+// Fixed scratch slot in WASM linear memory (below WASI reserved area at 256)
+// holding the pointer to our heap-allocated SoA simulation arena.
+const STATE_SLOT: usize = 128usize;
+
+const MAX_PARTICLES: i32 = 20000i32;
+const GRID_W: i32 = 40i32;
+const GRID_H: i32 = 28i32;
+const GRID_CELLS: i32 = 1120i32; // 40 * 28
+
+// Header layout (offsets in bytes from arena base, all 4-byte aligned):
+//   0: width (i32)
+//   4: height (i32)
+//   8: count (i32)
+//  12: mode (i32)         0 = galaxy, 1 = boids
+//  16: rng (u32)
+//  20: ptr_x (f32)
+//  24: ptr_y (f32)
+//  28: ptr_strength (f32) + attract, - repulse, 0 off
+//  32: c0x (f32)          Galaxy core 0 position & velocity
+//  36: c0y (f32)
+//  40: c0vx (f32)
+//  44: c0vy (f32)
+//  48: c1x (f32)          Galaxy core 1 position & velocity
+//  52: c1y (f32)
+//  56: c1vx (f32)
+//  60: c1vy (f32)
+//  64: px_ptr (u32)       SoA column: x positions (f32[MAX_PARTICLES])
+//  68: py_ptr (u32)       SoA column: y positions (f32[MAX_PARTICLES])
+//  72: vx_ptr (u32)       SoA column: x velocities (f32[MAX_PARTICLES])
+//  76: vy_ptr (u32)       SoA column: y velocities (f32[MAX_PARTICLES])
+//  80: hue_ptr (u32)      SoA column: color tag / species (f32[MAX_PARTICLES])
+//  84: head_ptr (u32)     Spatial hash bucket heads (i32[GRID_CELLS])
+//  88: next_ptr (u32)     Spatial hash intrusive next links (i32[MAX_PARTICLES])
+//  92: rgba_ptr (u32)     RGBA8 framebuffer (u32[width * height])
+//  96: frame (u32)
+const HDR_SIZE: usize = 128usize;
+
+#[inline(always)]
+fn rd_i32(addr: usize) -> i32 {
+    unsafe { ptr_read<i32>(addr, 32) }
+}
+
+#[inline(always)]
+fn wr_i32(addr: usize, v: i32) {
+    unsafe { ptr_write(addr, 32, v) }
+}
+
+#[inline(always)]
+fn rd_u32(addr: usize) -> u32 {
+    unsafe { ptr_read<u32>(addr, -32) }
+}
+
+#[inline(always)]
+fn wr_u32(addr: usize, v: u32) {
+    unsafe { ptr_write(addr, 32, v) }
+}
+
+#[inline(always)]
+fn rd_f32(addr: usize) -> f32 {
+    unsafe { ptr_read<f32>(addr, -32) }
+}
+
+#[inline(always)]
+fn wr_f32(addr: usize, v: f32) {
+    unsafe { ptr_write(addr, 32, v) }
+}
+
+#[inline(always)]
+fn col_f32_get(base: usize, idx: i32) -> f32 {
+    rd_f32(int_wrapping_add(base, int_shl(idx as usize, 2usize)))
+}
+
+#[inline(always)]
+fn col_f32_set(base: usize, idx: i32, v: f32) {
+    wr_f32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+
+#[inline(always)]
+fn col_i32_get(base: usize, idx: i32) -> i32 {
+    rd_i32(int_wrapping_add(base, int_shl(idx as usize, 2usize)))
+}
+
+#[inline(always)]
+fn col_i32_set(base: usize, idx: i32, v: i32) {
+    wr_i32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+
+#[inline(always)]
+fn col_u32_get(base: usize, idx: i32) -> u32 {
+    rd_u32(int_wrapping_add(base, int_shl(idx as usize, 2usize)))
+}
+
+#[inline(always)]
+fn col_u32_set(base: usize, idx: i32, v: u32) {
+    wr_u32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+
+// Fast deterministic LCG+XSH PRNG (wrapping arithmetic, zero WASI imports).
+fn next_u32(st: usize) -> u32 {
+    let prev = rd_u32(st + 16usize);
+    let mut x = int_wrapping_add(int_wrapping_mul(prev, 1664525u32), 1013904223u32);
+    wr_u32(st + 16usize, x);
+    x = int_xor(x, int_shr(x, 16u32));
+    x = int_wrapping_mul(x, 2246822519u32);
+    int_xor(x, int_shr(x, 13u32))
+}
+
+fn rand_f32(st: usize) -> f32 {
+    let bits = int_and(next_u32(st), 16777215u32);
+    (bits as f32) * 0.000000059604645f32
+}
+
+// Fast polynomial sin/cos on [-pi, pi] for orbital initialization (zero libm calls).
+fn wrap_angle(mut a: f32) -> f32 {
+    let pi: f32 = 3.14159265f32;
+    let tau: f32 = 6.28318530f32;
+    while({ a > pi }) { a = a - tau };
+    while({ a < -pi }) { a = a + tau };
+    a
+}
+
+fn fast_sin(a: f32) -> f32 {
+    let x = wrap_angle(a);
+    let b: f32 = 1.27323954f32;
+    let c: f32 = -0.40528473f32;
+    let y = b * x + c * x * f32_abs(x);
+    0.225f32 * (y * f32_abs(y) - y) + y
+}
+
+fn fast_cos(a: f32) -> f32 {
+    fast_sin(a + 1.57079632f32)
+}
+
+fn clear_rgba(st: usize) {
+    let w = rd_i32(st);
+    let h = rd_i32(st + 4usize);
+    let rgba = rd_u32(st + 92usize) as usize;
+    let total = int_wrapping_mul(w, h);
+    // Deep cosmic navy: RGBA(4, 7, 15, 255) -> little-endian 0xFF0F0704
+    let bg: u32 = 4279174916u32;
+    let mut i = 0i32;
+    while({ i < total }) {
+        col_u32_set(rgba, i, bg);
+        i = int_wrapping_add(i, 1i32)
+    }
+}
+
+fn seed_galaxy(st: usize) {
+    let w = rd_i32(st) as f32;
+    let h = rd_i32(st + 4usize) as f32;
+    let n = rd_i32(st + 8usize);
+    let px = rd_u32(st + 64usize) as usize;
+    let py = rd_u32(st + 68usize) as usize;
+    let vx = rd_u32(st + 72usize) as usize;
+    let vy = rd_u32(st + 76usize) as usize;
+    let hue = rd_u32(st + 80usize) as usize;
+
+    // Two supermassive cores approaching on an offset grazing spiral collision
+    let c0x = w * 0.30f32;
+    let c0y = h * 0.44f32;
+    let c0vx: f32 = 18.0f32;
+    let c0vy: f32 = 11.5f32;
+
+    let c1x = w * 0.70f32;
+    let c1y = h * 0.56f32;
+    let c1vx: f32 = -18.0f32;
+    let c1vy: f32 = -11.5f32;
+
+    wr_f32(st + 32usize, c0x);
+    wr_f32(st + 36usize, c0y);
+    wr_f32(st + 40usize, c0vx);
+    wr_f32(st + 44usize, c0vy);
+
+    wr_f32(st + 48usize, c1x);
+    wr_f32(st + 52usize, c1y);
+    wr_f32(st + 56usize, c1vx);
+    wr_f32(st + 60usize, c1vy);
+
+    let max_r = f32_min(w, h) * 0.27f32;
+    let gm: f32 = 92000.0f32;
+    let soft2: f32 = 225.0f32;
+
+    let mut i = 0i32;
+    while({ i < MAX_PARTICLES }) {
+        let is_g1 = int_and(i, 1i32) != 0i32;
+        let cx = if(is_g1) { c1x } else { c0x };
+        let cy = if(is_g1) { c1y } else { c0y };
+        let cvx = if(is_g1) { c1vx } else { c0vx };
+        let cvy = if(is_g1) { c1vy } else { c0vy };
+        let spin: f32 = if(is_g1) { -1.0f32 } else { 1.0f32 };
+
+        // Exponentially concentrated disk with 2-arm logarithmic spiral structure
+        let u = rand_f32(st);
+        let r = 6.0f32 + u * u * max_r;
+        let arm = if(int_and(i, 2i32) != 0i32) { 3.14159265f32 } else { 0.0f32 };
+        let jitter = (rand_f32(st) - 0.5f32) * (0.48f32 + 0.55f32 * u);
+        let theta = arm + spin * (r * 0.038f32) + jitter;
+
+        let ct = fast_cos(theta);
+        let st_s = fast_sin(theta);
+        let x = cx + r * ct;
+        let y = cy + r * st_s;
+
+        // Circular Keplerian orbital velocity around host core
+        let inv_d = 1.0f32 / f32_sqrt(r * r + soft2);
+        let speed = f32_sqrt(gm * r * r * inv_d * inv_d * inv_d) * (0.94f32 + 0.12f32 * rand_f32(st));
+        let tx = -st_s * spin;
+        let ty = ct * spin;
+
+        col_f32_set(px, i, x);
+        col_f32_set(py, i, y);
+        col_f32_set(vx, i, cvx + tx * speed);
+        col_f32_set(vy, i, cvy + ty * speed);
+        // hue encodes galaxy membership + radial heat (0..0.48 = cyan-blue, 0.52..1.0 = gold-magenta)
+        let h_val = if(is_g1) { 0.55f32 + 0.45f32 * u } else { 0.45f32 * u };
+        col_f32_set(hue, i, h_val);
+
+        i = int_wrapping_add(i, 1i32)
+    };
+    let _ = n;
+    clear_rgba(st)
+}
+
+fn seed_boids(st: usize) {
+    let w = rd_i32(st) as f32;
+    let h = rd_i32(st + 4usize) as f32;
+    let px = rd_u32(st + 64usize) as usize;
+    let py = rd_u32(st + 68usize) as usize;
+    let vx = rd_u32(st + 72usize) as usize;
+    let vy = rd_u32(st + 76usize) as usize;
+    let hue = rd_u32(st + 80usize) as usize;
+
+    let mut i = 0i32;
+    while({ i < MAX_PARTICLES }) {
+        let x = 24.0f32 + rand_f32(st) * (w - 48.0f32);
+        let y = 24.0f32 + rand_f32(st) * (h - 48.0f32);
+        let ang = rand_f32(st) * 6.28318530f32;
+        let spd = 75.0f32 + rand_f32(st) * 75.0f32;
+        col_f32_set(px, i, x);
+        col_f32_set(py, i, y);
+        col_f32_set(vx, i, fast_cos(ang) * spd);
+        col_f32_set(vy, i, fast_sin(ang) * spd);
+        col_f32_set(hue, i, rand_f32(st));
+        i = int_wrapping_add(i, 1i32)
+    };
+    clear_rgba(st)
+}
+
+fn ensure_state() -> usize {
+    let cur = rd_u32(STATE_SLOT) as usize;
+    if(cur != 0usize) { cur } else { init(640i32, 440i32, 8000i32, 0i32) as usize }
+}
+
+#[export_name = "init"]
+pub extern "C" fn init(width: i32, height: i32, count: i32, mode: i32) -> i32 {
+    let w = if(width < 64i32) { 640i32 } else if(width > 1280i32) { 1280i32 } else { width };
+    let h = if(height < 64i32) { 440i32 } else if(height > 960i32) { 960i32 } else { height };
+    let n = if(count < 64i32) { 64i32 } else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
+    let m = if(mode == 1i32) { 1i32 } else { 0i32 };
+
+    let mut st = rd_u32(STATE_SLOT) as usize;
+    let prev_w = if(st != 0usize) { rd_i32(st) } else { 0i32 };
+    let prev_h = if(st != 0usize) { rd_i32(st + 4usize) } else { 0i32 };
+
+    when(st == 0usize or { prev_w != w } or { prev_h != h }) {
+        let max_n = MAX_PARTICLES as usize;
+        let col_bytes = max_n * 4usize;
+        let head_bytes = (GRID_CELLS as usize) * 4usize;
+        let rgba_bytes = (w as usize) * (h as usize) * 4usize;
+        // Single contiguous 16-byte-aligned SoA arena allocation
+        let total = HDR_SIZE + col_bytes * 6usize + head_bytes + rgba_bytes + 64usize;
+        st = unsafe { mem_alloc(total, 16usize) };
+        let px_ptr = st + HDR_SIZE;
+        let py_ptr = px_ptr + col_bytes;
+        let vx_ptr = py_ptr + col_bytes;
+        let vy_ptr = vx_ptr + col_bytes;
+        let hue_ptr = vy_ptr + col_bytes;
+        let next_ptr = hue_ptr + col_bytes;
+        let head_ptr = next_ptr + col_bytes;
+        let rgba_ptr = head_ptr + head_bytes;
+
+        wr_u32(st + 64usize, px_ptr as u32);
+        wr_u32(st + 68usize, py_ptr as u32);
+        wr_u32(st + 72usize, vx_ptr as u32);
+        wr_u32(st + 76usize, vy_ptr as u32);
+        wr_u32(st + 80usize, hue_ptr as u32);
+        wr_u32(st + 84usize, head_ptr as u32);
+        wr_u32(st + 88usize, next_ptr as u32);
+        wr_u32(st + 92usize, rgba_ptr as u32);
+        wr_u32(STATE_SLOT, st as u32)
+    };
+
+    wr_i32(st, w);
+    wr_i32(st + 4usize, h);
+    wr_i32(st + 8usize, n);
+    wr_i32(st + 12usize, m);
+    wr_u32(st + 16usize, 305419896u32);
+    wr_f32(st + 20usize, (w as f32) * 0.5f32);
+    wr_f32(st + 24usize, (h as f32) * 0.5f32);
+    wr_f32(st + 28usize, 0.0f32);
+    wr_u32(st + 96usize, 0u32);
+
+    if(m == 0i32) { seed_galaxy(st) } else { seed_boids(st) };
+    st as i32
+}
+
+#[export_name = "set_count"]
+pub extern "C" fn set_count(count: i32) {
+    let st = ensure_state();
+    let n = if(count < 64i32) { 64i32 } else if(count > MAX_PARTICLES) { MAX_PARTICLES } else { count };
+    wr_i32(st + 8usize, n)
+}
+
+#[export_name = "set_mode"]
+pub extern "C" fn set_mode(mode: i32) {
+    let st = ensure_state();
+    let m = if(mode == 1i32) { 1i32 } else { 0i32 };
+    wr_i32(st + 12usize, m);
+    if(m == 0i32) { seed_galaxy(st) } else { seed_boids(st) }
+}
+
+#[export_name = "reset"]
+pub extern "C" fn reset() {
+    let st = ensure_state();
+    let m = rd_i32(st + 12usize);
+    if(m == 0i32) { seed_galaxy(st) } else { seed_boids(st) }
+}
+
+#[export_name = "set_pointer"]
+pub extern "C" fn set_pointer(x: f32, y: f32, strength: f32) {
+    let st = ensure_state();
+    wr_f32(st + 20usize, x);
+    wr_f32(st + 24usize, y);
+    wr_f32(st + 28usize, strength)
+}
+
+// Twin-Galaxy Gravitational N-Body Integrator (Symplectic Leapfrog/Velocity-Verlet)
+#[export_name = "step_galaxy"]
+pub extern "C" fn step_galaxy(dt_in: f32, gravity_scale: f32) {
+    let st = ensure_state();
+    let w = rd_i32(st) as f32;
+    let h = rd_i32(st + 4usize) as f32;
+    let n = rd_i32(st + 8usize);
+    let px = rd_u32(st + 64usize) as usize;
+    let py = rd_u32(st + 68usize) as usize;
+    let vx = rd_u32(st + 72usize) as usize;
+    let vy = rd_u32(st + 76usize) as usize;
+
+    let dt = f32_min(f32_max(dt_in, 0.001f32), 0.033f32);
+    let g = f32_max(gravity_scale, 0.05f32);
+    let gm_star: f32 = 92000.0f32 * g;
+    let gm_core: f32 = 58000.0f32 * g;
+    let soft_star: f32 = 225.0f32;
+    let soft_core: f32 = 900.0f32;
+
+    // 1. Update mutual gravity between the two supermassive galactic cores
+    let mut c0x = rd_f32(st + 32usize);
+    let mut c0y = rd_f32(st + 36usize);
+    let mut c0vx = rd_f32(st + 40usize);
+    let mut c0vy = rd_f32(st + 44usize);
+
+    let mut c1x = rd_f32(st + 48usize);
+    let mut c1y = rd_f32(st + 52usize);
+    let mut c1vx = rd_f32(st + 56usize);
+    let mut c1vy = rd_f32(st + 60usize);
+
+    let cdx = c1x - c0x;
+    let cdy = c1y - c0y;
+    let cd2 = cdx * cdx + cdy * cdy + soft_core;
+    let inv_cd = 1.0f32 / f32_sqrt(cd2);
+    let cf = gm_core * inv_cd * inv_cd * inv_cd;
+
+    c0vx = c0vx + cdx * cf * dt;
+    c0vy = c0vy + cdy * cf * dt;
+    c1vx = c1vx - cdx * cf * dt;
+    c1vy = c1vy - cdy * cf * dt;
+
+    // Gentle centering tether keeps the merging galaxies framed in the viewport
+    let mid_x = w * 0.5f32;
+    let mid_y = h * 0.5f32;
+    c0vx = c0vx + (mid_x - c0x) * 0.06f32 * dt;
+    c0vy = c0vy + (mid_y - c0y) * 0.06f32 * dt;
+    c1vx = c1vx + (mid_x - c1x) * 0.06f32 * dt;
+    c1vy = c1vy + (mid_y - c1y) * 0.06f32 * dt;
+
+    c0x = c0x + c0vx * dt;
+    c0y = c0y + c0vy * dt;
+    c1x = c1x + c1vx * dt;
+    c1y = c1y + c1vy * dt;
+
+    wr_f32(st + 32usize, c0x);
+    wr_f32(st + 36usize, c0y);
+    wr_f32(st + 40usize, c0vx);
+    wr_f32(st + 44usize, c0vy);
+    wr_f32(st + 48usize, c1x);
+    wr_f32(st + 52usize, c1y);
+    wr_f32(st + 56usize, c1vx);
+    wr_f32(st + 60usize, c1vy);
+
+    let mx = rd_f32(st + 20usize);
+    let my = rd_f32(st + 24usize);
+    let mstr = rd_f32(st + 28usize);
+    let has_ptr = f32_abs(mstr) > 0.001f32;
+    let gm_ptr = 180000.0f32 * mstr;
+
+    // 2. Column-oriented SoA star integration
+    let mut i = 0i32;
+    while({ i < n }) {
+        let mut x = col_f32_get(px, i);
+        let mut y = col_f32_get(py, i);
+        let mut vx_i = col_f32_get(vx, i);
+        let mut vy_i = col_f32_get(vy, i);
+
+        // Gravity from Core 0
+        let dx0 = c0x - x;
+        let dy0 = c0y - y;
+        let inv0 = 1.0f32 / f32_sqrt(dx0 * dx0 + dy0 * dy0 + soft_star);
+        let f0 = gm_star * inv0 * inv0 * inv0;
+
+        // Gravity from Core 1
+        let dx1 = c1x - x;
+        let dy1 = c1y - y;
+        let inv1 = 1.0f32 / f32_sqrt(dx1 * dx1 + dy1 * dy1 + soft_star);
+        let f1 = gm_star * inv1 * inv1 * inv1;
+
+        let mut ax = dx0 * f0 + dx1 * f1;
+        let mut ay = dy0 * f0 + dy1 * f1;
+
+        when(has_ptr) {
+            let mdx = mx - x;
+            let mdy = my - y;
+            let inv_m = 1.0f32 / f32_sqrt(mdx * mdx + mdy * mdy + 400.0f32);
+            let fm = gm_ptr * inv_m * inv_m * inv_m;
+            ax = ax + mdx * fm;
+            ay = ay + mdy * fm
+        };
+
+        vx_i = (vx_i + ax * dt) * 0.9994f32;
+        vy_i = (vy_i + ay * dt) * 0.9994f32;
+        x = x + vx_i * dt;
+        y = y + vy_i * dt;
+
+        // Soft wrap far-flung tidal ejecta back across the universe border
+        when(x < -40.0f32) { x = w + 38.0f32 };
+        when(x > w + 40.0f32) { x = -38.0f32 };
+        when(y < -40.0f32) { y = h + 38.0f32 };
+        when(y > h + 40.0f32) { y = -38.0f32 };
+
+        col_f32_set(px, i, x);
+        col_f32_set(py, i, y);
+        col_f32_set(vx, i, vx_i);
+        col_f32_set(vy, i, vy_i);
+
+        i = int_wrapping_add(i, 1i32)
+    };
+    wr_u32(st + 96usize, int_wrapping_add(rd_u32(st + 96usize), 1u32))
+}
+
+// Spatial-Hash Accelerated Boids Flocking Engine (O(N) grid)
+#[export_name = "step_boids"]
+pub extern "C" fn step_boids(dt_in: f32, cohesion: f32, alignment: f32, separation: f32) {
+    let st = ensure_state();
+    let w_i = rd_i32(st);
+    let h_i = rd_i32(st + 4usize);
+    let w = w_i as f32;
+    let h = h_i as f32;
+    let n = rd_i32(st + 8usize);
+    let px = rd_u32(st + 64usize) as usize;
+    let py = rd_u32(st + 68usize) as usize;
+    let vx = rd_u32(st + 72usize) as usize;
+    let vy = rd_u32(st + 76usize) as usize;
+    let head = rd_u32(st + 84usize) as usize;
+    let next = rd_u32(st + 88usize) as usize;
+
+    let dt = f32_min(f32_max(dt_in, 0.001f32), 0.033f32);
+    let inv_cw = (GRID_W as f32) / w;
+    let inv_ch = (GRID_H as f32) / h;
+
+    // 1. Clear spatial hash bucket heads (-1 = empty)
+    let mut c = 0i32;
+    while({ c < GRID_CELLS }) {
+        col_i32_set(head, c, -1i32);
+        c = int_wrapping_add(c, 1i32)
+    };
+
+    // 2. Insert every boid into its grid cell in O(N)
+    let mut i = 0i32;
+    while({ i < n }) {
+        let x = col_f32_get(px, i);
+        let y = col_f32_get(py, i);
+        let mut gx = (x * inv_cw) as i32;
+        let mut gy = (y * inv_ch) as i32;
+        when(gx < 0i32) { gx = 0i32 };
+        when(gx >= GRID_W) { gx = GRID_W - 1i32 };
+        when(gy < 0i32) { gy = 0i32 };
+        when(gy >= GRID_H) { gy = GRID_H - 1i32 };
+        let cell = int_wrapping_add(int_wrapping_mul(gy, GRID_W), gx);
+        let prev = col_i32_get(head, cell);
+        col_i32_set(next, i, prev);
+        col_i32_set(head, cell, i);
+        i = int_wrapping_add(i, 1i32)
+    };
+
+    let mx = rd_f32(st + 20usize);
+    let my = rd_f32(st + 24usize);
+    let mstr = rd_f32(st + 28usize);
+    let has_ptr = f32_abs(mstr) > 0.001f32;
+
+    let percep2: f32 = 441.0f32; // radius = 21 px
+    let sep2: f32 = 100.0f32;    // radius = 10 px
+    let max_spd: f32 = 195.0f32;
+    let min_spd: f32 = 58.0f32;
+    let margin: f32 = 34.0f32;
+    let max_x = w - margin;
+    let max_y = h - margin;
+    let clamp_x = w - 2.0f32;
+    let clamp_y = h - 2.0f32;
+    let grid_wm1 = GRID_W - 1i32;
+    let grid_hm1 = GRID_H - 1i32;
+    let max_nbrs = if(n > 10000i32) { 10i32 } else { 16i32 };
+    let max_cell_steps = if(n > 10000i32) { 5i32 } else { 8i32 };
+
+    // 3. Evaluate Reynolds steering forces over 3x3 spatial neighborhood
+    i = 0i32;
+    while({ i < n }) {
+        let mut x = col_f32_get(px, i);
+        let mut y = col_f32_get(py, i);
+        let mut vx_i = col_f32_get(vx, i);
+        let mut vy_i = col_f32_get(vy, i);
+
+        let mut gx = (x * inv_cw) as i32;
+        let mut gy = (y * inv_ch) as i32;
+        when(gx < 0i32) { gx = 0i32 };
+        when(gx >= GRID_W) { gx = grid_wm1 };
+        when(gy < 0i32) { gy = 0i32 };
+        when(gy >= GRID_H) { gy = grid_hm1 };
+
+        let mut coh_x: f32 = 0.0f32;
+        let mut coh_y: f32 = 0.0f32;
+        let mut ali_x: f32 = 0.0f32;
+        let mut ali_y: f32 = 0.0f32;
+        let mut sep_x: f32 = 0.0f32;
+        let mut sep_y: f32 = 0.0f32;
+        let mut cnt = 0i32;
+
+        let mut dy = -1i32;
+        while({ dy <= 1i32 and { cnt < max_nbrs } }) {
+            let ny = int_wrapping_add(gy, dy);
+            when(ny >= 0i32 and { ny < GRID_H }) {
+                let row_base = int_wrapping_mul(ny, GRID_W);
+                let mut dx = -1i32;
+                while({ dx <= 1i32 and { cnt < max_nbrs } }) {
+                    let nx = int_wrapping_add(gx, dx);
+                    when(nx >= 0i32 and { nx < GRID_W }) {
+                        let mut j = col_i32_get(head, int_wrapping_add(row_base, nx));
+                        let mut steps = 0i32;
+                        while({ j >= 0i32 and { steps < max_cell_steps } and { cnt < max_nbrs } }) {
+                            when(j != i) {
+                                let ddx = col_f32_get(px, j) - x;
+                                let ddy = col_f32_get(py, j) - y;
+                                let d2 = ddx * ddx + ddy * ddy;
+                                when(d2 < percep2 and { d2 > 0.01f32 }) {
+                                    coh_x = coh_x + ddx;
+                                    coh_y = coh_y + ddy;
+                                    ali_x = ali_x + col_f32_get(vx, j);
+                                    ali_y = ali_y + col_f32_get(vy, j);
+                                    when(d2 < sep2) {
+                                        let inv = 1.0f32 / d2;
+                                        sep_x = sep_x - ddx * inv;
+                                        sep_y = sep_y - ddy * inv
+                                    };
+                                    cnt = int_wrapping_add(cnt, 1i32)
+                                }
+                            };
+                            j = col_i32_get(next, j);
+                            steps = int_wrapping_add(steps, 1i32)
+                        }
+                    };
+                    dx = int_wrapping_add(dx, 1i32)
+                }
+            };
+            dy = int_wrapping_add(dy, 1i32)
+        };
+
+        let mut fx: f32 = 0.0f32;
+        let mut fy: f32 = 0.0f32;
+
+        when(cnt > 0i32) {
+            let inv_c = 1.0f32 / (cnt as f32);
+            fx = fx + (coh_x * inv_c) * (cohesion * 3.8f32);
+            fy = fy + (coh_y * inv_c) * (cohesion * 3.8f32);
+            fx = fx + (ali_x * inv_c - vx_i) * (alignment * 2.4f32);
+            fy = fy + (ali_y * inv_c - vy_i) * (alignment * 2.4f32);
+            fx = fx + sep_x * (separation * 320.0f32);
+            fy = fy + sep_y * (separation * 320.0f32)
+        };
+
+        // Mouse attractor / predator repulsor
+        when(has_ptr) {
+            let mdx = mx - x;
+            let mdy = my - y;
+            let md2 = mdx * mdx + mdy * mdy + 120.0f32;
+            when(md2 < 32400.0f32) {
+                let inv_m = 1.0f32 / f32_sqrt(md2);
+                let mag = mstr * 420.0f32;
+                fx = fx + mdx * inv_m * mag;
+                fy = fy + mdy * inv_m * mag
+            }
+        };
+
+        // Smooth boundary turn-back forces
+        when(x < margin) { fx = fx + (margin - x) * 18.0f32 };
+        when(x > max_x) { fx = fx - (x - max_x) * 18.0f32 };
+        when(y < margin) { fy = fy + (margin - y) * 18.0f32 };
+        when(y > max_y) { fy = fy - (y - max_y) * 18.0f32 };
+
+        vx_i = vx_i + fx * dt;
+        vy_i = vy_i + fy * dt;
+
+        // Clamp speed to [min_spd, max_spd]
+        let sp2 = vx_i * vx_i + vy_i * vy_i;
+        when(sp2 > 0.0001f32) {
+            let sp = f32_sqrt(sp2);
+            if(sp > max_spd) {
+                let sc = max_spd / sp;
+                vx_i = vx_i * sc;
+                vy_i = vy_i * sc
+            } else when(sp < min_spd) {
+                let sc = min_spd / sp;
+                vx_i = vx_i * sc;
+                vy_i = vy_i * sc
+            }
+        };
+
+        x = f32_min(f32_max(x + vx_i * dt, 1.0f32), clamp_x);
+        y = f32_min(f32_max(y + vy_i * dt, 1.0f32), clamp_y);
+
+        col_f32_set(px, i, x);
+        col_f32_set(py, i, y);
+        col_f32_set(vx, i, vx_i);
+        col_f32_set(vy, i, vy_i);
+
+        i = int_wrapping_add(i, 1i32)
+    };
+    wr_u32(st + 96usize, int_wrapping_add(rd_u32(st + 96usize), 1u32))
+}
+
+#[inline(always)]
+fn add_pixel_rgb(rgba: usize, idx: i32, dr: u32, dg: u32, db: u32) {
+    let cur = col_u32_get(rgba, idx);
+    let r0 = int_and(cur, 255u32);
+    let g0 = int_and(int_shr(cur, 8u32), 255u32);
+    let b0 = int_and(int_shr(cur, 16u32), 255u32);
+    let r = int_wrapping_add(r0, dr);
+    let g = int_wrapping_add(g0, dg);
+    let b = int_wrapping_add(b0, db);
+    let rc = if(r > 255u32) { 255u32 } else { r };
+    let gc = if(g > 255u32) { 255u32 } else { g };
+    let bc = if(b > 255u32) { 255u32 } else { b };
+    let packed = int_or(
+        int_or(rc, int_shl(gc, 8u32)),
+        int_or(int_shl(bc, 16u32), 4278190080u32)
+    );
+    col_u32_set(rgba, idx, packed)
+}
+
+fn draw_core_flare(rgba: usize, w: i32, h: i32, cx_f: f32, cy_f: f32, cr: u32, cg: u32, cb: u32) {
+    let cx = cx_f as i32;
+    let cy = cy_f as i32;
+    let rad = 9i32;
+    let mut dy = -rad;
+    while({ dy <= rad }) {
+        let py = int_wrapping_add(cy, dy);
+        when(py >= 0i32 and { py < h }) {
+            let row = int_wrapping_mul(py, w);
+            let mut dx = -rad;
+            while({ dx <= rad }) {
+                let px = int_wrapping_add(cx, dx);
+                when(px >= 0i32 and { px < w }) {
+                    let d2 = int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy));
+                    when(d2 <= 81i32) {
+                        let wgt = (85i32 - d2) as u32;
+                        let dr = int_shr(int_wrapping_mul(cr, wgt), 7u32);
+                        let dg = int_shr(int_wrapping_mul(cg, wgt), 7u32);
+                        let db = int_shr(int_wrapping_mul(cb, wgt), 7u32);
+                        add_pixel_rgb(rgba, int_wrapping_add(row, px), dr, dg, db)
+                    }
+                };
+                dx = int_wrapping_add(dx, 1i32)
+            }
+        };
+        dy = int_wrapping_add(dy, 1i32)
+    }
+}
+
+// Glowing additive HDR trail renderer directly in WASM linear memory!
+#[export_name = "render_rgba"]
+pub extern "C" fn render_rgba() -> i32 {
+    let st = ensure_state();
+    let w = rd_i32(st);
+    let h = rd_i32(st + 4usize);
+    let n = rd_i32(st + 8usize);
+    let mode = rd_i32(st + 12usize);
+    let px = rd_u32(st + 64usize) as usize;
+    let py = rd_u32(st + 68usize) as usize;
+    let vx = rd_u32(st + 72usize) as usize;
+    let vy = rd_u32(st + 76usize) as usize;
+    let hue = rd_u32(st + 80usize) as usize;
+    let rgba = rd_u32(st + 92usize) as usize;
+
+    // 1. Exponential trail fade toward deep midnight (4, 7, 15, 255)
+    let total = int_wrapping_mul(w, h);
+    let decay: u32 = if(mode == 0i32) { 218u32 } else { 206u32 };
+    let mut k = 0i32;
+    while({ k < total }) {
+        let cur = col_u32_get(rgba, k);
+        let r = int_wrapping_add(int_shr(int_wrapping_mul(int_and(cur, 255u32), decay), 8u32), 1u32);
+        let g = int_wrapping_add(int_shr(int_wrapping_mul(int_and(int_shr(cur, 8u32), 255u32), decay), 8u32), 1u32);
+        let b = int_wrapping_add(int_shr(int_wrapping_mul(int_and(int_shr(cur, 16u32), 255u32), decay), 8u32), 2u32);
+        let rc = if(r < 4u32) { 4u32 } else { r };
+        let gc = if(g < 7u32) { 7u32 } else { g };
+        let bc = if(b < 15u32) { 15u32 } else { b };
+        col_u32_set(
+            rgba, k,
+            int_or(int_or(rc, int_shl(gc, 8u32)), int_or(int_shl(bc, 16u32), 4278190080u32))
+        );
+        k = int_wrapping_add(k, 1i32)
+    };
+
+    // Adaptive glow gain so 2k, 8k, and 20k particles all look rich without blowing out
+    let gain: f32 = if(n <= 3000i32) { 1.35f32 } else if(n <= 10000i32) { 0.92f32 } else { 0.62f32 };
+
+    // 2. Additive particle splatting with soft 4-neighbor bloom halo
+    let mut i = 0i32;
+    while({ i < n }) {
+        let ix = col_f32_get(px, i) as i32;
+        let iy = col_f32_get(py, i) as i32;
+        when(ix >= 1i32 and { ix < w - 1i32 } and { iy >= 1i32 } and { iy < h - 1i32 }) {
+            let vxi = col_f32_get(vx, i);
+            let vyi = col_f32_get(vy, i);
+            let sp = f32_min((vxi * vxi + vyi * vyi) * 0.000045f32, 1.0f32);
+            let hv = col_f32_get(hue, i);
+
+            let (fr, fg, fb) = if(mode == 0i32) {
+                if(hv < 0.5f32) {
+                    // Galaxy 0: ice-white core -> electric cyan -> deep sapphire arms
+                    let t = hv * 2.0f32;
+                    (
+                        (180.0f32 * (1.0f32 - t) + 38.0f32 + 70.0f32 * sp) * gain,
+                        (215.0f32 * (1.0f32 - t * 0.45f32) + 40.0f32 * sp) * gain,
+                        (255.0f32) * gain
+                    )
+                } else {
+                    // Galaxy 1: incandescent gold core -> amber -> neon magenta-violet arms
+                    let t = (hv - 0.5f32) * 2.0f32;
+                    (
+                        (255.0f32) * gain,
+                        (205.0f32 * (1.0f32 - t * 0.72f32) + 45.0f32 * sp) * gain,
+                        (90.0f32 + 145.0f32 * t + 30.0f32 * sp) * gain
+                    )
+                }
+            } else {
+                // Boids: heading/speed iridescent emerald -> cyan -> violet -> gold
+                let dir_t = 0.5f32 + 0.5f32 * f32_min(f32_max(vxi * 0.0055f32, -1.0f32), 1.0f32);
+                (
+                    (55.0f32 + 195.0f32 * dir_t + 35.0f32 * sp) * gain,
+                    (230.0f32 - 90.0f32 * f32_abs(dir_t - 0.5f32) + 25.0f32 * hv) * gain,
+                    (255.0f32 - 140.0f32 * dir_t + 40.0f32 * sp) * gain
+                )
+            };
+
+            let r = fr as u32;
+            let g = fg as u32;
+            let b = fb as u32;
+            let hr = int_shr(r, 2u32);
+            let hg = int_shr(g, 2u32);
+            let hb = int_shr(b, 2u32);
+
+            let idx = int_wrapping_add(int_wrapping_mul(iy, w), ix);
+            add_pixel_rgb(rgba, idx, r, g, b);
+            add_pixel_rgb(rgba, int_wrapping_add(idx, 1i32), hr, hg, hb);
+            add_pixel_rgb(rgba, int_wrapping_add(idx, -1i32), hr, hg, hb);
+            add_pixel_rgb(rgba, int_wrapping_add(idx, w), hr, hg, hb);
+            add_pixel_rgb(rgba, int_wrapping_add(idx, -w), hr, hg, hb)
+        };
+        i = int_wrapping_add(i, 1i32)
+    };
+
+    // 3. Supermassive galactic core flares in Galaxy mode
+    when(mode == 0i32) {
+        draw_core_flare(rgba, w, h, rd_f32(st + 32usize), rd_f32(st + 36usize), 140u32, 225u32, 255u32);
+        draw_core_flare(rgba, w, h, rd_f32(st + 48usize), rd_f32(st + 52usize), 255u32, 185u32, 120u32)
+    };
+
+    rgba as i32
+}
+
+#[export_name = "get_width"]
+pub extern "C" fn get_width() -> i32 {
+    rd_i32(ensure_state())
+}
+
+#[export_name = "get_height"]
+pub extern "C" fn get_height() -> i32 {
+    rd_i32(ensure_state() + 4usize)
+}
+
+#[export_name = "get_count"]
+pub extern "C" fn get_count() -> i32 {
+    rd_i32(ensure_state() + 8usize)
+}
+
+#[export_name = "get_mode"]
+pub extern "C" fn get_mode() -> i32 {
+    rd_i32(ensure_state() + 12usize)
+}

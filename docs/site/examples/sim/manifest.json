@@ -1,0 +1,48 @@
+{
+  "track": "sim",
+  "category": "Physics & Simulation",
+  "examples": [
+    {
+      "id": "boids_galaxy",
+      "title": "Particle Boids & Twin-Galaxy Collision",
+      "subtitle": "Column-oriented SoA particle physics with O(N) spatial-hash flocking, dual-core N-body tidal tails, additive HDR trails, and WebGPU/PTX kernels.",
+      "category": "Physics & Simulation",
+      "tags": ["WASM", "SoA", "Spatial Hash", "N-Body", "WGSL", "PTX"],
+      "description": "Switch live between a twin spiral galaxy gravitational collision and spatial-hash accelerated Reynolds boids flocking up to 20,000 particles at 60 FPS in zero-import Glorious WebAssembly, paired with real #[gpu_kernel] WGSL and CUDA PTX compute shaders.",
+      "source": "sim/boids_galaxy/main.glorious",
+      "kernelSource": "sim/boids_galaxy/kernel.glorious",
+      "wasm": "sim/boids_galaxy/app.wasm",
+      "wgsl": "sim/boids_galaxy/kernel.wgsl",
+      "ptx": "sim/boids_galaxy/kernel.ptx",
+      "entryJs": "sim/boids_galaxy/view.js"
+    },
+    {
+      "id": "falling_sand",
+      "title": "Falling Sand & Gray-Scott Reaction-Diffusion",
+      "subtitle": "8-material cellular automata alchemy sandbox plus live 9-point Laplacian Gray-Scott coral & mitosis PDE solver.",
+      "category": "Physics & Simulation",
+      "tags": ["WASM", "Cellular Automata", "Reaction-Diffusion", "PDE", "WGSL", "PTX"],
+      "description": "Paint Sand, Water, Stone, Fire, Wood, Acid, and Steam directly into WASM linear memory with thermal ignition, acid corrosion, and steam vaporization — or toggle into Gray-Scott Reaction-Diffusion for bioluminescent Coral, Mitosis, and Labyrinth growth backed by #[gpu_kernel] WGSL & PTX.",
+      "source": "sim/falling_sand/main.glorious",
+      "kernelSource": "sim/falling_sand/kernel.glorious",
+      "wasm": "sim/falling_sand/app.wasm",
+      "wgsl": "sim/falling_sand/kernel.wgsl",
+      "ptx": "sim/falling_sand/kernel.ptx",
+      "entryJs": "sim/falling_sand/view.js"
+    },
+    {
+      "id": "verlet_cloth",
+      "title": "Tearable Cloth & Soft-Body Verlet Physics",
+      "subtitle": "Position-based Verlet silk curtain with gusting wind, iterative distance constraints, tension tearing, and line-segment knife cutting.",
+      "category": "Physics & Simulation",
+      "tags": ["WASM", "Verlet", "Soft-Body", "Constraints", "Software Rasterizer", "WGSL", "PTX"],
+      "description": "Drag and stretch a 1,305-node, 2,536-link silk curtain rendered directly from Glorious WASM linear memory with fold shading and tension-colored threads. Slice through fabric with Shift-drag or Cut Mode using exact 2D segment intersection and watch ribbons rip and flutter in the wind.",
+      "source": "sim/verlet_cloth/main.glorious",
+      "kernelSource": "sim/verlet_cloth/kernel.glorious",
+      "wasm": "sim/verlet_cloth/app.wasm",
+      "wgsl": "sim/verlet_cloth/kernel.wgsl",
+      "ptx": "sim/verlet_cloth/kernel.ptx",
+      "entryJs": "sim/verlet_cloth/view.js"
+    }
+  ]
+}

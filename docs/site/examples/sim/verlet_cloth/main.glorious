@@ -1,0 +1,773 @@
+// Glorious Flagship: Tearable Cloth & Soft-Body Verlet Physics (WASM32)
+//
+// Zero-import pure Glorious WebAssembly (`glorious2 wasm --lib`) implementing:
+//   - Position-based Verlet integration with dynamic travelling wind gusts & gravity
+//   - Iterative Gauss-Seidel distance-constraint relaxation with configurable stiffness
+//   - Physical tension-based tearing + exact 2D line-segment knife cutting (`cut`)
+//   - Interactive soft-cluster dragging (`grab` / `release`)
+//   - Direct WASM linear-memory RGBA8 rasterizer with lit silk quads, tension-colored
+//     threads, metallic curtain rail, and glowing blade slash trail
+
+use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max};
+
+const STATE_SLOT: usize = 128usize;
+
+// 45 x 29 cloth mesh -> 1,305 nodes, 2,536 structural constraints
+const COLS: i32 = 45i32;
+const ROWS: i32 = 29i32;
+const NUM_NODES: i32 = 1305i32;
+const NUM_LINKS: i32 = 2536i32; // (44*29) + (45*28) = 1276 + 1260
+
+// Header layout (offsets in bytes):
+//   0: width (i32)
+//   4: height (i32)
+//   8: stiffness (i32)       constraint solver iterations (2..16)
+//  12: tear_ratio (f32)      link tears when dist > rest * tear_ratio
+//  16: sim_time (f32)
+//  20: grab_idx (i32)        -1 when not grabbing
+//  24: grab_x (f32)
+//  28: grab_y (f32)
+//  32: active_links (i32)
+//  36: torn_links (i32)
+//  40: slash_x0 (f32)        visual knife trail
+//  44: slash_y0 (f32)
+//  48: slash_x1 (f32)
+//  52: slash_y1 (f32)
+//  56: slash_ttl (f32)
+//  64: x_ptr (u32)           f32[NUM_NODES]
+//  68: y_ptr (u32)           f32[NUM_NODES]
+//  72: ox_ptr (u32)          f32[NUM_NODES]
+//  76: oy_ptr (u32)          f32[NUM_NODES]
+//  80: pin_ptr (u32)         u8[NUM_NODES]
+//  84: ca_ptr (u32)          i32[NUM_LINKS]
+//  88: cb_ptr (u32)          i32[NUM_LINKS]
+//  92: rest_ptr (u32)        f32[NUM_LINKS]
+//  96: alive_ptr (u32)       u8[NUM_LINKS]
+// 100: stress_ptr (u32)      f32[NUM_LINKS]
+// 104: rgba_ptr (u32)        u32[W*H]
+const HDR_SIZE: usize = 128usize;
+
+#[inline(always)]
+fn rd_i32(addr: usize) -> i32 { unsafe { ptr_read<i32>(addr, 32) } }
+#[inline(always)]
+fn wr_i32(addr: usize, v: i32) { unsafe { ptr_write(addr, 32, v) } }
+#[inline(always)]
+fn rd_u32(addr: usize) -> u32 { unsafe { ptr_read<u32>(addr, -32) } }
+#[inline(always)]
+fn wr_u32(addr: usize, v: u32) { unsafe { ptr_write(addr, 32, v) } }
+#[inline(always)]
+fn rd_f32(addr: usize) -> f32 { unsafe { ptr_read<f32>(addr, -32) } }
+#[inline(always)]
+fn wr_f32(addr: usize, v: f32) { unsafe { ptr_write(addr, 32, v) } }
+
+#[inline(always)]
+fn get_u8(base: usize, idx: i32) -> u8 {
+    unsafe { ptr_read<u8>(int_wrapping_add(base, idx as usize), -8) }
+}
+#[inline(always)]
+fn set_u8(base: usize, idx: i32, v: u8) {
+    unsafe { ptr_write(int_wrapping_add(base, idx as usize), 8, v) }
+}
+#[inline(always)]
+fn get_i32(base: usize, idx: i32) -> i32 {
+    rd_i32(int_wrapping_add(base, int_shl(idx as usize, 2usize)))
+}
+#[inline(always)]
+fn set_i32(base: usize, idx: i32, v: i32) {
+    wr_i32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+#[inline(always)]
+fn get_f32(base: usize, idx: i32) -> f32 {
+    rd_f32(int_wrapping_add(base, int_shl(idx as usize, 2usize)))
+}
+#[inline(always)]
+fn set_f32(base: usize, idx: i32, v: f32) {
+    wr_f32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+#[inline(always)]
+fn set_u32(base: usize, idx: i32, v: u32) {
+    wr_u32(int_wrapping_add(base, int_shl(idx as usize, 2usize)), v)
+}
+
+#[inline(always)]
+fn pack_rgba(r: u32, g: u32, b: u32) -> u32 {
+    let rc = if(r > 255u32) { 255u32 } else { r };
+    let gc = if(g > 255u32) { 255u32 } else { g };
+    let bc = if(b > 255u32) { 255u32 } else { b };
+    int_or(int_or(rc, int_shl(gc, 8u32)), int_or(int_shl(bc, 16u32), 4278190080u32))
+}
+
+fn fast_sin(mut a: f32) -> f32 {
+    let pi: f32 = 3.14159265f32;
+    let tau: f32 = 6.28318530f32;
+    while({ a > pi }) { a = a - tau };
+    while({ a < -pi }) { a = a + tau };
+    let y = 1.27323954f32 * a - 0.40528473f32 * a * f32_abs(a);
+    0.225f32 * (y * f32_abs(y) - y) + y
+}
+
+fn ensure_state() -> usize {
+    let cur = rd_u32(STATE_SLOT) as usize;
+    if(cur != 0usize) { cur } else { init(640i32, 440i32) as usize }
+}
+
+fn build_curtain(st: usize) {
+    let w = rd_i32(st) as f32;
+    let h = rd_i32(st + 4usize) as f32;
+    let xp = rd_u32(st + 64usize) as usize;
+    let yp = rd_u32(st + 68usize) as usize;
+    let oxp = rd_u32(st + 72usize) as usize;
+    let oyp = rd_u32(st + 76usize) as usize;
+    let pinp = rd_u32(st + 80usize) as usize;
+    let cap = rd_u32(st + 84usize) as usize;
+    let cbp = rd_u32(st + 88usize) as usize;
+    let restp = rd_u32(st + 92usize) as usize;
+    let alivep = rd_u32(st + 96usize) as usize;
+    let stressp = rd_u32(st + 100usize) as usize;
+
+    let spacing = f32_min((w * 0.72f32) / ((COLS - 1i32) as f32), (h * 0.68f32) / ((ROWS - 1i32) as f32));
+    let cloth_w = spacing * ((COLS - 1i32) as f32);
+    let start_x = (w - cloth_w) * 0.5f32;
+    let start_y: f32 = 42.0f32;
+
+    let mut r = 0i32;
+    while({ r < ROWS }) {
+        let mut c = 0i32;
+        while({ c < COLS }) {
+            let idx = int_wrapping_add(int_wrapping_mul(r, COLS), c);
+            let px = start_x + (c as f32) * spacing;
+            let py = start_y + (r as f32) * spacing;
+            // Subtle initial wave so the curtain comes alive immediately
+            let wave = fast_sin((c as f32) * 0.35f32) * ((r as f32) * 0.08f32);
+            set_f32(xp, idx, px + wave);
+            set_f32(yp, idx, py);
+            set_f32(oxp, idx, px);
+            set_f32(oyp, idx, py);
+            let is_pin = r == 0i32 and { (c == 0i32 or { c == COLS - 1i32 } or { (c % 4i32) == 0i32 }) };
+            set_u8(pinp, idx, if(is_pin) { 1u8 } else { 0u8 });
+            c = int_wrapping_add(c, 1i32)
+        };
+        r = int_wrapping_add(r, 1i32)
+    };
+
+    // Build horizontal (0..1276) and vertical (1276..2536) structural constraints
+    let mut li = 0i32;
+    r = 0i32;
+    while({ r < ROWS }) {
+        let mut c = 0i32;
+        while({ c < COLS - 1i32 }) {
+            let a = int_wrapping_add(int_wrapping_mul(r, COLS), c);
+            let b = int_wrapping_add(a, 1i32);
+            set_i32(cap, li, a);
+            set_i32(cbp, li, b);
+            set_f32(restp, li, spacing);
+            set_u8(alivep, li, 1u8);
+            set_f32(stressp, li, 0.0f32);
+            li = int_wrapping_add(li, 1i32);
+            c = int_wrapping_add(c, 1i32)
+        };
+        r = int_wrapping_add(r, 1i32)
+    };
+    r = 0i32;
+    while({ r < ROWS - 1i32 }) {
+        let mut c = 0i32;
+        while({ c < COLS }) {
+            let a = int_wrapping_add(int_wrapping_mul(r, COLS), c);
+            let b = int_wrapping_add(a, COLS);
+            set_i32(cap, li, a);
+            set_i32(cbp, li, b);
+            set_f32(restp, li, spacing);
+            set_u8(alivep, li, 1u8);
+            set_f32(stressp, li, 0.0f32);
+            li = int_wrapping_add(li, 1i32);
+            c = int_wrapping_add(c, 1i32)
+        };
+        r = int_wrapping_add(r, 1i32)
+    };
+
+    wr_f32(st + 16usize, 0.0f32);
+    wr_i32(st + 20usize, -1i32);
+    wr_i32(st + 32usize, NUM_LINKS);
+    wr_i32(st + 36usize, 0i32);
+    wr_f32(st + 56usize, 0.0f32)
+}
+
+#[export_name = "init"]
+pub extern "C" fn init(width: i32, height: i32) -> i32 {
+    let w = if(width < 128i32) { 640i32 } else if(width > 1280i32) { 1280i32 } else { width };
+    let h = if(height < 128i32) { 440i32 } else if(height > 960i32) { 960i32 } else { height };
+
+    let mut st = rd_u32(STATE_SLOT) as usize;
+    let prev_w = if(st != 0usize) { rd_i32(st) } else { 0i32 };
+    let prev_h = if(st != 0usize) { rd_i32(st + 4usize) } else { 0i32 };
+
+    when(st == 0usize or { prev_w != w } or { prev_h != h }) {
+        let nf = (NUM_NODES as usize) * 4usize;
+        let nu = (((NUM_NODES as usize) + 15usize) / 16usize) * 16usize;
+        let lf = (NUM_LINKS as usize) * 4usize;
+        let lu = (((NUM_LINKS as usize) + 15usize) / 16usize) * 16usize;
+        let rgba_sz = (w as usize) * (h as usize) * 4usize;
+        let total = HDR_SIZE + nf * 4usize + nu + lf * 4usize + lu + rgba_sz + 64usize;
+        st = unsafe { mem_alloc(total, 16usize) };
+
+        let x_ptr = st + HDR_SIZE;
+        let y_ptr = x_ptr + nf;
+        let ox_ptr = y_ptr + nf;
+        let oy_ptr = ox_ptr + nf;
+        let pin_ptr = oy_ptr + nf;
+        let ca_ptr = pin_ptr + nu;
+        let cb_ptr = ca_ptr + lf;
+        let rest_ptr = cb_ptr + lf;
+        let stress_ptr = rest_ptr + lf;
+        let alive_ptr = stress_ptr + lf;
+        let rgba_ptr = alive_ptr + lu;
+
+        wr_u32(st + 64usize, x_ptr as u32);
+        wr_u32(st + 68usize, y_ptr as u32);
+        wr_u32(st + 72usize, ox_ptr as u32);
+        wr_u32(st + 76usize, oy_ptr as u32);
+        wr_u32(st + 80usize, pin_ptr as u32);
+        wr_u32(st + 84usize, ca_ptr as u32);
+        wr_u32(st + 88usize, cb_ptr as u32);
+        wr_u32(st + 92usize, rest_ptr as u32);
+        wr_u32(st + 96usize, alive_ptr as u32);
+        wr_u32(st + 100usize, stress_ptr as u32);
+        wr_u32(st + 104usize, rgba_ptr as u32);
+        wr_u32(STATE_SLOT, st as u32)
+    };
+
+    wr_i32(st, w);
+    wr_i32(st + 4usize, h);
+    wr_i32(st + 8usize, 7i32);
+    wr_f32(st + 12usize, 3.1f32);
+    build_curtain(st);
+    st as i32
+}
+
+#[export_name = "reset"]
+pub extern "C" fn reset() {
+    build_curtain(ensure_state())
+}
+
+#[export_name = "set_stiffness"]
+pub extern "C" fn set_stiffness(iters: i32) {
+    let st = ensure_state();
+    let k = if(iters < 2i32) { 2i32 } else if(iters > 16i32) { 16i32 } else { iters };
+    wr_i32(st + 8usize, k)
+}
+
+#[export_name = "set_tear_threshold"]
+pub extern "C" fn set_tear_threshold(ratio: f32) {
+    let st = ensure_state();
+    wr_f32(st + 12usize, f32_max(1.6f32, f32_min(ratio, 8.0f32)))
+}
+
+#[export_name = "grab"]
+pub extern "C" fn grab(gx: f32, gy: f32) {
+    let st = ensure_state();
+    let cur = rd_i32(st + 20usize);
+    wr_f32(st + 24usize, gx);
+    wr_f32(st + 28usize, gy);
+
+    when(cur < 0i32) {
+        let xp = rd_u32(st + 64usize) as usize;
+        let yp = rd_u32(st + 68usize) as usize;
+        let pinp = rd_u32(st + 80usize) as usize;
+        let mut best = -1i32;
+        let mut best_d2: f32 = 1600.0f32; // 40 px grab radius
+        let mut i = 0i32;
+        while({ i < NUM_NODES }) {
+            when(get_u8(pinp, i) == 0u8) {
+                let dx = get_f32(xp, i) - gx;
+                let dy = get_f32(yp, i) - gy;
+                let d2 = dx * dx + dy * dy;
+                when(d2 < best_d2) {
+                    best_d2 = d2;
+                    best = i
+                }
+            };
+            i = int_wrapping_add(i, 1i32)
+        };
+        wr_i32(st + 20usize, best)
+    }
+}
+
+#[export_name = "release"]
+pub extern "C" fn release() {
+    let st = ensure_state();
+    wr_i32(st + 20usize, -1i32)
+}
+
+// 2D orientation cross product for exact segment-segment intersection
+#[inline(always)]
+fn cross2(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn segs_intersect(
+    ax: f32, ay: f32, bx: f32, by: f32,
+    cx: f32, cy: f32, dx: f32, dy: f32
+) -> Bool {
+    let o1 = cross2(ax, ay, bx, by, cx, cy);
+    let o2 = cross2(ax, ay, bx, by, dx, dy);
+    let o3 = cross2(cx, cy, dx, dy, ax, ay);
+    let o4 = cross2(cx, cy, dx, dy, bx, by);
+    let diff1 = (o1 > 0.0f32 and { o2 < 0.0f32 }) or { o1 < 0.0f32 and { o2 > 0.0f32 } };
+    let diff2 = (o3 > 0.0f32 and { o4 < 0.0f32 }) or { o3 < 0.0f32 and { o4 > 0.0f32 } };
+    if(diff1 and { diff2 }) {
+        true
+    } else {
+        // Also slice links whose midpoint passes within 5px of the blade segment
+        let mx = (cx + dx) * 0.5f32;
+        let my = (cy + dy) * 0.5f32;
+        let abx = bx - ax;
+        let aby = by - ay;
+        let ab2 = abx * abx + aby * aby;
+        let t = if(ab2 > 0.0001f32) {
+            f32_min(1.0f32, f32_max(0.0f32, ((mx - ax) * abx + (my - ay) * aby) / ab2))
+        } else { 0.0f32 };
+        let px = ax + abx * t;
+        let py = ay + aby * t;
+        let ex = mx - px;
+        let ey = my - py;
+        (ex * ex + ey * ey) <= 28.0f32
+    }
+}
+
+// Slice all cloth constraints crossed by the knife segment (x0, y0) -> (x1, y1).
+#[export_name = "cut"]
+pub extern "C" fn cut(x0: f32, y0: f32, x1: f32, y1: f32) -> i32 {
+    let st = ensure_state();
+    let xp = rd_u32(st + 64usize) as usize;
+    let yp = rd_u32(st + 68usize) as usize;
+    let cap = rd_u32(st + 84usize) as usize;
+    let cbp = rd_u32(st + 88usize) as usize;
+    let alivep = rd_u32(st + 96usize) as usize;
+
+    wr_f32(st + 40usize, x0);
+    wr_f32(st + 44usize, y0);
+    wr_f32(st + 48usize, x1);
+    wr_f32(st + 52usize, y1);
+    wr_f32(st + 56usize, 0.22f32);
+
+    let min_x = f32_min(x0, x1) - 10.0f32;
+    let max_x = f32_max(x0, x1) + 10.0f32;
+    let min_y = f32_min(y0, y1) - 10.0f32;
+    let max_y = f32_max(y0, y1) + 10.0f32;
+
+    let mut cut_now = 0i32;
+    let mut i = 0i32;
+    while({ i < NUM_LINKS }) {
+        when(get_u8(alivep, i) != 0u8) {
+            let a = get_i32(cap, i);
+            let b = get_i32(cbp, i);
+            let ax = get_f32(xp, a);
+            let ay = get_f32(yp, a);
+            let bx = get_f32(xp, b);
+            let by = get_f32(yp, b);
+
+            let in_box = f32_max(ax, bx) >= min_x and { f32_min(ax, bx) <= max_x }
+                and { f32_max(ay, by) >= min_y } and { f32_min(ay, by) <= max_y };
+            when(in_box and { segs_intersect(x0, y0, x1, y1, ax, ay, bx, by) }) {
+                set_u8(alivep, i, 0u8);
+                cut_now = int_wrapping_add(cut_now, 1i32)
+            }
+        };
+        i = int_wrapping_add(i, 1i32)
+    };
+
+    when(cut_now > 0i32) {
+        wr_i32(st + 32usize, rd_i32(st + 32usize) - cut_now);
+        wr_i32(st + 36usize, int_wrapping_add(rd_i32(st + 36usize), cut_now))
+    };
+    cut_now
+}
+
+// Verlet Integration + Iterative Distance Constraint Solver + Tension Tearing
+#[export_name = "step"]
+pub extern "C" fn step(dt_in: f32, wind: f32, gravity: f32) {
+    let st = ensure_state();
+    let w = rd_i32(st) as f32;
+    let h = rd_i32(st + 4usize) as f32;
+    let stiffness = rd_i32(st + 8usize);
+    let tear_ratio = rd_f32(st + 12usize);
+    let xp = rd_u32(st + 64usize) as usize;
+    let yp = rd_u32(st + 68usize) as usize;
+    let oxp = rd_u32(st + 72usize) as usize;
+    let oyp = rd_u32(st + 76usize) as usize;
+    let pinp = rd_u32(st + 80usize) as usize;
+    let cap = rd_u32(st + 84usize) as usize;
+    let cbp = rd_u32(st + 88usize) as usize;
+    let restp = rd_u32(st + 92usize) as usize;
+    let alivep = rd_u32(st + 96usize) as usize;
+    let stressp = rd_u32(st + 100usize) as usize;
+
+    let dt = f32_min(f32_max(dt_in, 0.002f32), 0.020f32);
+    let dt2 = dt * dt;
+    let t = rd_f32(st + 16usize) + dt;
+    wr_f32(st + 16usize, t);
+
+    let ttl = rd_f32(st + 56usize);
+    when(ttl > 0.0f32) {
+        wr_f32(st + 56usize, f32_max(0.0f32, ttl - dt))
+    };
+
+    let grav_acc = gravity * 540.0f32;
+    let damp: f32 = 0.992f32;
+
+    // 1. Position-based Verlet integration with travelling aerodynamic wind gusts
+    let mut i = 0i32;
+    while({ i < NUM_NODES }) {
+        when(get_u8(pinp, i) == 0u8) {
+            let x = get_f32(xp, i);
+            let y = get_f32(yp, i);
+            let ox = get_f32(oxp, i);
+            let oy = get_f32(oyp, i);
+
+            let vx = (x - ox) * damp;
+            let vy = (y - oy) * damp;
+
+            // Spatio-temporal gusting wind wave creates silky billowing ripples
+            let gust = 0.65f32 + 0.55f32 * fast_sin(t * 2.4f32 + y * 0.018f32 - x * 0.011f32)
+                     + 0.28f32 * fast_sin(t * 5.3f32 + x * 0.025f32);
+            let ax = wind * 420.0f32 * gust;
+            let ay = grav_acc + wind * 55.0f32 * fast_sin(t * 3.1f32 + x * 0.022f32);
+
+            let mut nx = x + vx + ax * dt2;
+            let mut ny = y + vy + ay * dt2;
+
+            // Keep fabric cleanly inside viewport walls & floor
+            when(nx < 4.0f32) { nx = 4.0f32 };
+            when(nx > w - 5.0f32) { nx = w - 5.0f32 };
+            when(ny < 4.0f32) { ny = 4.0f32 };
+            when(ny > h - 6.0f32) { ny = h - 6.0f32 };
+
+            set_f32(oxp, i, x);
+            set_f32(oyp, i, y);
+            set_f32(xp, i, nx);
+            set_f32(yp, i, ny)
+        };
+        i = int_wrapping_add(i, 1i32)
+    };
+
+    // 2. Apply interactive soft-cluster drag when grabbing
+    let grab_idx = rd_i32(st + 20usize);
+    let gx = rd_f32(st + 24usize);
+    let gy = rd_f32(st + 28usize);
+
+    // 3. Iterative distance-constraint relaxation + tension-based tearing
+    let mut torn_now = 0i32;
+    let mut iter = 0i32;
+    while({ iter < stiffness }) {
+        when(grab_idx >= 0i32 and { grab_idx < NUM_NODES } and { get_u8(pinp, grab_idx) == 0u8 }) {
+            let cur_x = get_f32(xp, grab_idx);
+            let cur_y = get_f32(yp, grab_idx);
+            set_f32(xp, grab_idx, cur_x + (gx - cur_x) * 0.72f32);
+            set_f32(yp, grab_idx, cur_y + (gy - cur_y) * 0.72f32)
+        };
+
+        let is_last = iter + 1i32 == stiffness;
+        let mut li = 0i32;
+        while({ li < NUM_LINKS }) {
+            when(get_u8(alivep, li) != 0u8) {
+                let a = get_i32(cap, li);
+                let b = get_i32(cbp, li);
+                let ax = get_f32(xp, a);
+                let ay = get_f32(yp, a);
+                let bx = get_f32(xp, b);
+                let by = get_f32(yp, b);
+
+                let dx = bx - ax;
+                let dy = by - ay;
+                let dist = f32_sqrt(dx * dx + dy * dy + 0.00001f32);
+                let rest = get_f32(restp, li);
+
+                if(dist > rest * tear_ratio) {
+                    set_u8(alivep, li, 0u8);
+                    torn_now = int_wrapping_add(torn_now, 1i32)
+                } else {
+                    let diff = (rest - dist) / dist;
+                    let pa = get_u8(pinp, a) != 0u8;
+                    let pb = get_u8(pinp, b) != 0u8;
+
+                    if(not(pa) and { not(pb) }) {
+                        let ox = dx * diff * 0.5f32;
+                        let oy = dy * diff * 0.5f32;
+                        set_f32(xp, a, ax - ox);
+                        set_f32(yp, a, ay - oy);
+                        set_f32(xp, b, bx + ox);
+                        set_f32(yp, b, by + oy)
+                    } else if(not(pa)) {
+                        set_f32(xp, a, ax - dx * diff);
+                        set_f32(yp, a, ay - dy * diff)
+                    } else when(not(pb)) {
+                        set_f32(xp, b, bx + dx * diff);
+                        set_f32(yp, b, by + dy * diff)
+                    };
+
+                    when(is_last) {
+                        let stretch = f32_max(0.0f32, (dist - rest) / rest);
+                        set_f32(stressp, li, stretch)
+                    }
+                }
+            };
+            li = int_wrapping_add(li, 1i32)
+        };
+        iter = int_wrapping_add(iter, 1i32)
+    };
+
+    when(torn_now > 0i32) {
+        wr_i32(st + 32usize, rd_i32(st + 32usize) - torn_now);
+        wr_i32(st + 36usize, int_wrapping_add(rd_i32(st + 36usize), torn_now))
+    }
+}
+
+#[inline(always)]
+fn plot(rgba: usize, w: i32, h: i32, x: i32, y: i32, col: u32) {
+    when(x >= 0i32 and { x < w } and { y >= 0i32 } and { y < h }) {
+        set_u32(rgba, int_wrapping_add(int_wrapping_mul(y, w), x), col)
+    }
+}
+
+// Fast integer Bresenham line drawer directly into linear-memory RGBA8 buffer
+fn draw_line(rgba: usize, w: i32, h: i32, x0_f: f32, y0_f: f32, x1_f: f32, y1_f: f32, col: u32, thick: Bool) {
+    let mut x0 = x0_f as i32;
+    let mut y0 = y0_f as i32;
+    let x1 = x1_f as i32;
+    let y1 = y1_f as i32;
+
+    let dx = if(x1 >= x0) { x1 - x0 } else { x0 - x1 };
+    let dy = if(y1 >= y0) { y1 - y0 } else { y0 - y1 };
+    let sx = if(x0 < x1) { 1i32 } else { -1i32 };
+    let sy = if(y0 < y1) { 1i32 } else { -1i32 };
+    let mut err = dx - dy;
+
+    let mut guard = 0i32;
+    while({ guard < 900i32 }) {
+        plot(rgba, w, h, x0, y0, col);
+        when(thick) {
+            plot(rgba, w, h, x0 + 1i32, y0, col);
+            plot(rgba, w, h, x0, y0 + 1i32, col)
+        };
+        if(x0 == x1 and { y0 == y1 }) {
+            guard = 900i32
+        } else {
+            let e2 = int_shl(err, 1i32);
+            when(e2 > -dy) { err = err - dy; x0 = int_wrapping_add(x0, sx) };
+            when(e2 < dx) { err = err + dx; y0 = int_wrapping_add(y0, sy) };
+            guard = int_wrapping_add(guard, 1i32)
+        }
+    }
+}
+
+// Fast triangle rasterizer for shaded silk cloth panels
+fn fill_tri(
+    rgba: usize, w: i32, h: i32,
+    ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32,
+    col: u32
+) {
+    let mut min_x = f32_min(ax, f32_min(bx, cx)) as i32;
+    let mut max_x = (f32_max(ax, f32_max(bx, cx)) as i32) + 1i32;
+    let mut min_y = f32_min(ay, f32_min(by, cy)) as i32;
+    let mut max_y = (f32_max(ay, f32_max(by, cy)) as i32) + 1i32;
+
+    when(min_x < 0i32) { min_x = 0i32 };
+    when(max_x >= w) { max_x = w - 1i32 };
+    when(min_y < 0i32) { min_y = 0i32 };
+    when(max_y >= h) { max_y = h - 1i32 };
+
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    when(f32_abs(area) > 0.5f32) {
+        let sign: f32 = if(area > 0.0f32) { 1.0f32 } else { -1.0f32 };
+        let mut py = min_y;
+        while({ py <= max_y }) {
+            let fy = (py as f32) + 0.5f32;
+            let row = int_wrapping_mul(py, w);
+            let mut px = min_x;
+            while({ px <= max_x }) {
+                let fx = (px as f32) + 0.5f32;
+                let e0 = ((bx - ax) * (fy - ay) - (by - ay) * (fx - ax)) * sign;
+                let e1 = ((cx - bx) * (fy - by) - (cy - by) * (fx - bx)) * sign;
+                let e2 = ((ax - cx) * (fy - cy) - (ay - cy) * (fx - cx)) * sign;
+                when(e0 >= -0.2f32 and { e1 >= -0.2f32 } and { e2 >= -0.2f32 }) {
+                    set_u32(rgba, int_wrapping_add(row, px), col)
+                };
+                px = int_wrapping_add(px, 1i32)
+            };
+            py = int_wrapping_add(py, 1i32)
+        }
+    }
+}
+
+fn draw_disc(rgba: usize, w: i32, h: i32, cx: i32, cy: i32, r: i32, col: u32) {
+    let r2 = int_wrapping_mul(r, r);
+    let mut dy = -r;
+    while({ dy <= r }) {
+        let py = int_wrapping_add(cy, dy);
+        when(py >= 0i32 and { py < h }) {
+            let mut dx = -r;
+            while({ dx <= r }) {
+                when(int_wrapping_add(int_wrapping_mul(dx, dx), int_wrapping_mul(dy, dy)) <= r2) {
+                    plot(rgba, w, h, int_wrapping_add(cx, dx), py, col)
+                };
+                dx = int_wrapping_add(dx, 1i32)
+            }
+        };
+        dy = int_wrapping_add(dy, 1i32)
+    }
+}
+
+// Render shaded silk fabric, tension-colored threads, curtain rail & slash flash
+#[export_name = "render_rgba"]
+pub extern "C" fn render_rgba() -> i32 {
+    let st = ensure_state();
+    let w = rd_i32(st);
+    let h = rd_i32(st + 4usize);
+    let xp = rd_u32(st + 64usize) as usize;
+    let yp = rd_u32(st + 68usize) as usize;
+    let pinp = rd_u32(st + 80usize) as usize;
+    let cap = rd_u32(st + 84usize) as usize;
+    let cbp = rd_u32(st + 88usize) as usize;
+    let restp = rd_u32(st + 92usize) as usize;
+    let alivep = rd_u32(st + 96usize) as usize;
+    let stressp = rd_u32(st + 100usize) as usize;
+    let rgba = rd_u32(st + 104usize) as usize;
+
+    // 1. Dark studio backdrop with subtle architectural grid
+    let mut y = 0i32;
+    while({ y < h }) {
+        let row = int_wrapping_mul(y, w);
+        let grad = ((y as u32) * 14u32) / (h as u32);
+        let bg = pack_rgba(int_wrapping_add(7u32, grad / 2u32), int_wrapping_add(11u32, grad), int_wrapping_add(22u32, grad * 2u32));
+        let grid_col = pack_rgba(18u32, 26u32, 46u32);
+        let y_line = (y % 32i32) == 0i32;
+        let mut x = 0i32;
+        while({ x < w }) {
+            let is_g = y_line or { (x % 32i32) == 0i32 };
+            set_u32(rgba, int_wrapping_add(row, x), if(is_g) { grid_col } else { bg });
+            x = int_wrapping_add(x, 1i32)
+        };
+        y = int_wrapping_add(y, 1i32)
+    };
+
+    // 2. Metallic top curtain rail
+    let rail_y = 38i32;
+    let mut rx = 74i32;
+    while({ rx < w - 74i32 }) {
+        plot(rgba, w, h, rx, rail_y, pack_rgba(95u32, 114u32, 145u32));
+        plot(rgba, w, h, rx, rail_y + 1i32, pack_rgba(148u32, 172u32, 206u32));
+        plot(rgba, w, h, rx, rail_y + 2i32, pack_rgba(58u32, 72u32, 98u32));
+        rx = int_wrapping_add(rx, 1i32)
+    };
+
+    // 3. Shaded silk cloth panels (each intact quad is lit by its 2D fold area!)
+    let h_links_per_row = COLS - 1i32;
+    let v_base = int_wrapping_mul(ROWS, h_links_per_row);
+    let base_spacing = get_f32(restp, 0i32);
+    let rest_area = base_spacing * base_spacing;
+    let inv_rest_area = if(rest_area > 0.1f32) { 1.0f32 / rest_area } else { 0.01f32 };
+
+    let mut r = 0i32;
+    while({ r < ROWS - 1i32 }) {
+        let mut c = 0i32;
+        while({ c < COLS - 1i32 }) {
+            let top_l = int_wrapping_add(int_wrapping_mul(r, h_links_per_row), c);
+            let bot_l = int_wrapping_add(top_l, h_links_per_row);
+            let left_l = int_wrapping_add(v_base, int_wrapping_add(int_wrapping_mul(r, COLS), c));
+            let right_l = int_wrapping_add(left_l, 1i32);
+
+            when(get_u8(alivep, top_l) != 0u8 and { get_u8(alivep, bot_l) != 0u8 }
+                and { get_u8(alivep, left_l) != 0u8 } and { get_u8(alivep, right_l) != 0u8 }) {
+                let n00 = int_wrapping_add(int_wrapping_mul(r, COLS), c);
+                let n10 = int_wrapping_add(n00, 1i32);
+                let n01 = int_wrapping_add(n00, COLS);
+                let n11 = int_wrapping_add(n01, 1i32);
+
+                let x00 = get_f32(xp, n00); let y00 = get_f32(yp, n00);
+                let x10 = get_f32(xp, n10); let y10 = get_f32(yp, n10);
+                let x01 = get_f32(xp, n01); let y01 = get_f32(yp, n01);
+                let x11 = get_f32(xp, n11); let y11 = get_f32(yp, n11);
+
+                // Approximate fold normal illumination from quad projected area + tilt
+                let q_area = f32_abs((x10 - x00) * (y01 - y00) - (y10 - y00) * (x01 - x00));
+                let light = f32_min(1.25f32, f32_max(0.28f32, q_area * inv_rest_area));
+                let sheen = f32_max(0.0f32, (x10 - x00) * 0.045f32);
+                let u_t = (c as f32) / ((COLS - 1i32) as f32);
+                let v_t = (r as f32) / ((ROWS - 1i32) as f32);
+
+                // Rich iridescent indigo -> sapphire -> cyan-violet silk gradient
+                let cr = ((34.0f32 + 78.0f32 * v_t + 38.0f32 * sheen) * light) as u32;
+                let cg = ((76.0f32 + 95.0f32 * (1.0f32 - u_t * 0.5f32) + 42.0f32 * sheen) * light) as u32;
+                let cb = ((165.0f32 + 75.0f32 * u_t + 30.0f32 * sheen) * light) as u32;
+                let qcol = pack_rgba(cr, cg, cb);
+
+                fill_tri(rgba, w, h, x00, y00, x10, y10, x11, y11, qcol);
+                fill_tri(rgba, w, h, x00, y00, x11, y11, x01, y01, qcol)
+            };
+            c = int_wrapping_add(c, 1i32)
+        };
+        r = int_wrapping_add(r, 1i32)
+    };
+
+    // 4. Tension-colored structural threads (glow bright coral-red right before tearing!)
+    let mut li = 0i32;
+    while({ li < NUM_LINKS }) {
+        when(get_u8(alivep, li) != 0u8) {
+            let a = get_i32(cap, li);
+            let b = get_i32(cbp, li);
+            let st_v = f32_min(1.0f32, get_f32(stressp, li) * 1.4f32);
+            let tr = (85.0f32 + 170.0f32 * st_v) as u32;
+            let tg = (165.0f32 - 80.0f32 * st_v) as u32;
+            let tb = (242.0f32 - 175.0f32 * st_v) as u32;
+            draw_line(
+                rgba, w, h,
+                get_f32(xp, a), get_f32(yp, a),
+                get_f32(xp, b), get_f32(yp, b),
+                pack_rgba(tr, tg, tb),
+                false
+            )
+        };
+        li = int_wrapping_add(li, 1i32)
+    };
+
+    // 5. Pinned curtain rings along the top rail
+    let mut c = 0i32;
+    while({ c < COLS }) {
+        when(get_u8(pinp, c) != 0u8) {
+            draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 4i32, pack_rgba(250u32, 204u32, 21u32));
+            draw_disc(rgba, w, h, get_f32(xp, c) as i32, get_f32(yp, c) as i32, 2i32, pack_rgba(255u32, 248u32, 210u32))
+        };
+        c = int_wrapping_add(c, 1i32)
+    };
+
+    // 6. Active grab handle indicator
+    let gi = rd_i32(st + 20usize);
+    when(gi >= 0i32 and { gi < NUM_NODES }) {
+        draw_disc(rgba, w, h, get_f32(xp, gi) as i32, get_f32(yp, gi) as i32, 5i32, pack_rgba(56u32, 189u32, 248u32))
+    };
+
+    // 7. Glowing crimson-white knife slash trail
+    when(rd_f32(st + 56usize) > 0.0f32) {
+        draw_line(
+            rgba, w, h,
+            rd_f32(st + 40usize), rd_f32(st + 44usize),
+            rd_f32(st + 48usize), rd_f32(st + 52usize),
+            pack_rgba(255u32, 92u32, 118u32),
+            true
+        )
+    };
+
+    rgba as i32
+}
+
+#[export_name = "get_width"]
+pub extern "C" fn get_width() -> i32 { rd_i32(ensure_state()) }
+
+#[export_name = "get_height"]
+pub extern "C" fn get_height() -> i32 { rd_i32(ensure_state() + 4usize) }
+
+#[export_name = "get_active_links"]
+pub extern "C" fn get_active_links() -> i32 { rd_i32(ensure_state() + 32usize) }
+
+#[export_name = "get_torn_links"]
+pub extern "C" fn get_torn_links() -> i32 { rd_i32(ensure_state() + 36usize) }

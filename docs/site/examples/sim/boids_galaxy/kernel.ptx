@@ -1,0 +1,194 @@
+// Generated directly by Glorious Stage 2 PTX backend (zero LLVM)
+.version 7.8
+.target sm_86
+.address_size 64
+
+.visible .entry step_galaxy_gpu(
+    .param .u64 __p0,
+    .param .u64 __p1,
+    .param .u64 __p2,
+    .param .u64 __p3,
+    .param .u32 __p4,
+    .param .u32 __p5,
+    .param .u32 __p6,
+    .param .u32 __p7,
+    .param .u32 __p8,
+    .param .u32 __p9,
+    .param .u32 __p10,
+    .param .u32 __p11,
+    .param .u32 __p12
+) {
+    .reg .pred %pt<19>; .reg .pred %p<46>;
+    .reg .b32 %rt<19>; .reg .b32 %r<31>;
+    .reg .b64 %rdt<19>; .reg .b64 %rd<51>;
+    .reg .f32 %ft<19>; .reg .f32 %f<170>;
+    .reg .b16 %rht<19>;
+    ld.param.u64 %rd0, [__p0];
+    ld.param.u64 %rd1, [__p1];
+    ld.param.u64 %rd2, [__p2];
+    ld.param.u64 %rd3, [__p3];
+    ld.param.u32 %r4, [__p4];
+    ld.param.u32 %r5, [__p5];
+    ld.param.u32 %r6, [__p6];
+    ld.param.u32 %r7, [__p7];
+    ld.param.u32 %r8, [__p8];
+    ld.param.u32 %r9, [__p9];
+    ld.param.u32 %r10, [__p10];
+    ld.param.u32 %r11, [__p11];
+    ld.param.u32 %r12, [__p12];
+BB_0:
+    mov.u32 %r26, %ctaid.x;
+    mov.u32 %r27, %ntid.x;
+    mul.lo.u32 %r28, %r26, %r27;
+    mov.u32 %r29, %tid.x;
+    add.u32 %r30, %r28, %r29;
+    setp.lt.u32 %p45, %r30, %r12;
+    @!%p45 bra BB_2;
+BB_1:
+    cvt.u64.u32 %rd50, %r30;
+    mad.wide.u32 %rdt0, %r30, 4, %rd0;
+    ld.global.f32 %f51, [%rdt0];
+    mad.wide.u32 %rdt0, %r30, 4, %rd1;
+    ld.global.f32 %f53, [%rdt0];
+    mad.wide.u32 %rdt0, %r30, 4, %rd2;
+    ld.global.f32 %f55, [%rdt0];
+    mad.wide.u32 %rdt0, %r30, 4, %rd3;
+    ld.global.f32 %f57, [%rdt0];
+    mov.b32 %f59, %r4;
+    sub.f32 %f61, %f59, %f51;
+    mov.b32 %f63, %r5;
+    sub.f32 %f65, %f63, %f53;
+    mov.b32 %f69, %r9;
+    fma.rn.f32 %f70, %f65, %f65, %f69;
+    fma.rn.f32 %f75, %f61, %f61, %f70;
+    rsqrt.approx.f32 %f78, %f75;
+    mul.f32 %f82, %f78, %f78;
+    mul.f32 %f86, %f78, %f82;
+    mov.b32 %f88, %r8;
+    mul.f32 %f90, %f88, %f86;
+    mov.b32 %f92, %r6;
+    sub.f32 %f94, %f92, %f51;
+    mov.b32 %f96, %r7;
+    sub.f32 %f98, %f96, %f53;
+    fma.rn.f32 %f103, %f98, %f98, %f69;
+    fma.rn.f32 %f108, %f94, %f94, %f103;
+    rsqrt.approx.f32 %f111, %f108;
+    mul.f32 %f115, %f111, %f111;
+    mul.f32 %f119, %f111, %f115;
+    mul.f32 %f123, %f88, %f119;
+    mul.f32 %f127, %f94, %f123;
+    fma.rn.f32 %f132, %f61, %f90, %f127;
+    mul.f32 %f136, %f98, %f123;
+    fma.rn.f32 %f141, %f65, %f90, %f136;
+    mov.b32 %f144, %r10;
+    fma.rn.f32 %f146, %f132, %f144, %f55;
+    mov.b32 %f149, %r11;
+    mul.f32 %f150, %f146, %f149;
+    fma.rn.f32 %f155, %f141, %f144, %f57;
+    mul.f32 %f159, %f155, %f149;
+    fma.rn.f32 %f164, %f150, %f144, %f51;
+    fma.rn.f32 %f169, %f159, %f144, %f53;
+    mad.wide.u32 %rdt0, %r30, 4, %rd0;
+    st.global.f32 [%rdt0], %f164;
+    mad.wide.u32 %rdt0, %r30, 4, %rd1;
+    st.global.f32 [%rdt0], %f169;
+    mad.wide.u32 %rdt0, %r30, 4, %rd2;
+    st.global.f32 [%rdt0], %f150;
+    mad.wide.u32 %rdt0, %r30, 4, %rd3;
+    st.global.f32 [%rdt0], %f159;
+BB_2:
+    ret;
+}
+
+.visible .entry step_boids_attractor_gpu(
+    .param .u64 __p0,
+    .param .u64 __p1,
+    .param .u64 __p2,
+    .param .u64 __p3,
+    .param .u32 __p4,
+    .param .u32 __p5,
+    .param .u32 __p6,
+    .param .u32 __p7,
+    .param .u32 __p8,
+    .param .u32 __p9
+) {
+    .reg .pred %pt<16>; .reg .pred %p<130>;
+    .reg .b32 %rt<16>; .reg .b32 %r<25>;
+    .reg .b64 %rdt<16>; .reg .b64 %rd<44>;
+    .reg .f32 %ft<16>; .reg .f32 %f<195>;
+    .reg .b16 %rht<16>;
+    ld.param.u64 %rd0, [__p0];
+    ld.param.u64 %rd1, [__p1];
+    ld.param.u64 %rd2, [__p2];
+    ld.param.u64 %rd3, [__p3];
+    ld.param.u32 %r4, [__p4];
+    ld.param.u32 %r5, [__p5];
+    ld.param.u32 %r6, [__p6];
+    ld.param.u32 %r7, [__p7];
+    ld.param.u32 %r8, [__p8];
+    ld.param.u32 %r9, [__p9];
+BB_0:
+    mov.u32 %r20, %ctaid.x;
+    mov.u32 %r21, %ntid.x;
+    mul.lo.u32 %r22, %r20, %r21;
+    mov.u32 %r23, %tid.x;
+    add.u32 %r24, %r22, %r23;
+    setp.lt.u32 %p39, %r24, %r9;
+    @!%p39 bra BB_4;
+BB_1:
+    cvt.u64.u32 %rd43, %r24;
+    mad.wide.u32 %rdt0, %r24, 4, %rd0;
+    ld.global.f32 %f44, [%rdt0];
+    mad.wide.u32 %rdt0, %r24, 4, %rd1;
+    ld.global.f32 %f46, [%rdt0];
+    mad.wide.u32 %rdt0, %r24, 4, %rd2;
+    ld.global.f32 %f48, [%rdt0];
+    mad.wide.u32 %rdt0, %r24, 4, %rd3;
+    ld.global.f32 %f50, [%rdt0];
+    mov.b32 %f52, %r4;
+    sub.f32 %f54, %f52, %f44;
+    mov.b32 %f56, %r5;
+    sub.f32 %f58, %f56, %f46;
+    mov.f32 %f63, 0f43100000;
+    fma.rn.f32 %f64, %f58, %f58, 0f43100000;
+    fma.rn.f32 %f69, %f54, %f54, %f64;
+    rsqrt.approx.f32 %f72, %f69;
+    mov.b32 %f75, %r8;
+    mul.f32 %f76, %f72, %f75;
+    mov.b32 %f78, %r6;
+    mul.f32 %f80, %f78, %f76;
+    fma.rn.f32 %f85, %f54, %f80, %f48;
+    fma.rn.f32 %f91, %f58, %f80, %f50;
+    mov.f32 %f101, 0f38d1b717;
+    fma.rn.f32 %f102, %f91, %f91, 0f38d1b717;
+    fma.rn.f32 %f107, %f85, %f85, %f102;
+    rsqrt.approx.f32 %f110, %f107;
+    mov.b32 %f112, %r7;
+    mul.f32 %f114, %f112, %f110;
+    mov.f32 %f124, 0f3f800000;
+    setp.lt.f32 %p129, %f114, 0f3f800000;
+    @%p129 bra L_t_0;
+    mov.f32 %f193, %f85;
+    mov.f32 %f194, %f91;
+    bra BB_3;
+L_t_0:
+BB_2:
+    mul.f32 %f150, %f85, %f114;
+    mul.f32 %f155, %f91, %f114;
+    mov.f32 %f193, %f150;
+    mov.f32 %f194, %f155;
+BB_3:
+    fma.rn.f32 %f165, %f193, %f75, %f44;
+    mad.wide.u32 %rdt0, %r24, 4, %rd0;
+    st.global.f32 [%rdt0], %f165;
+    fma.rn.f32 %f172, %f194, %f75, %f46;
+    mad.wide.u32 %rdt0, %r24, 4, %rd1;
+    st.global.f32 [%rdt0], %f172;
+    mad.wide.u32 %rdt0, %r24, 4, %rd2;
+    st.global.f32 [%rdt0], %f193;
+    mad.wide.u32 %rdt0, %r24, 4, %rd3;
+    st.global.f32 [%rdt0], %f194;
+BB_4:
+    ret;
+}
+
