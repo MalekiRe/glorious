@@ -275,7 +275,7 @@ fn pass_stack2reg(f: &mut SFn, large: Bool) {
                         let sty = f.slots[sl].ty;
                         let sv = if(sty_eq(f.val_tys[v], sty)) { v } else {
                             let cv = f.val_tys.len(); Vec::push(&mut f.val_tys, sty);
-                            let ci = f.insts.len(); Vec::push(&mut f.insts, SInst { res: cv, ty: sty, op: SOp::Cast(SCast::Bitcast, v), dead: false, fast: false, range_hi: 0 });
+                            let ci = f.insts.len(); Vec::push(&mut f.insts, SInst { res: cv, ty: sty, op: SOp::Cast(SCast::Bitcast, v), dead: false, fast: false, range_hi: 0, align_hint: 0 });
                             Vec::push(&mut f.blocks[bi].insts, ci); cv
                         };
                         f.insts[ii].op = SOp::SlotStore(sl, sv)
@@ -307,7 +307,7 @@ fn pass_mem2reg(f: &mut SFn) {
         let ty = f.slots[sl].ty;
         let z = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
         let zop = match(ty) { STy::F32 => SOp::ConstF32(0u32), STy::F64 => SOp::ConstF64(0u64), _ => SOp::ConstInt(0i64) };
-        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false, range_hi: 0 });
+        let ii = f.insts.len(); Vec::push(&mut f.insts, SInst { res: z, ty: ty, op: zop, dead: false, fast: false, range_hi: 0, align_hint: 0 });
         Vec::push(&mut zeros, z); Vec::push(&mut z_insts, ii)
     };
     let old0 = replace(&mut f.blocks[0].insts, z_insts);
@@ -437,7 +437,7 @@ fn i64_bits(x: u64) -> i64 {
 fn wrap_sub(a: i64, b: i64) -> i64 { int_wrapping_add(a, int_wrapping_add(int_xor(b, -1i64), 1i64)) }
 fn emit_entry_op(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, op: SOp) -> usize {
     let kv = f.val_tys.len(); Vec::push(&mut f.val_tys, ty);
-    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false, range_hi: 0 });
+    let ki = f.insts.len(); Vec::push(&mut f.insts, SInst { res: kv, ty: ty, op: op, dead: false, fast: false, range_hi: 0, align_hint: 0 });
     Vec::push(ec, ki); kv
 }
 fn emit_entry_const(f: &mut SFn, ec: &mut Vec<usize>, ty: STy, v: i64) -> usize { emit_entry_op(f, ec, ty, SOp::ConstInt(v)) }
@@ -972,7 +972,7 @@ fn pass_cfg_cleanup(f: &mut SFn) -> Bool {
                             for_n(f.blocks[b].params.len()) { pi => when(pi < asp.len) {
                                 let (pv, av) = (f.blocks[b].params[pi], f.args[asp.start + pi]);
                                 let ci = f.insts.len();
-                                Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false, range_hi: 0 });
+                                Vec::push(&mut f.insts, SInst { res: pv, ty: f.val_tys[pv], op: SOp::Copy(av), dead: false, fast: false, range_hi: 0, align_hint: 0 });
                                 Vec::push(&mut f.blocks[a].insts, ci)
                             } };
                             for_n(f.blocks[b].insts.len()) { k => Vec::push(&mut f.blocks[a].insts, f.blocks[b].insts[k]) };
@@ -1844,7 +1844,7 @@ fn clone_block_insts(f: &mut SFn, dst_bb: usize, c: &TinyFn, src_bb: usize, vm: 
             } else { SNO };
             let nop = remap_op_from(f, &c.args, cinst.op, vm);
             let nii = f.insts.len();
-            Vec::push(&mut f.insts, SInst { res: new_res, ty: cinst.ty, op: nop, dead: false, fast: cinst.fast, range_hi: cinst.range_hi });
+            Vec::push(&mut f.insts, SInst { res: new_res, ty: cinst.ty, op: nop, dead: false, fast: cinst.fast, range_hi: cinst.range_hi, align_hint: cinst.align_hint });
             Vec::push(&mut f.blocks[dst_bb].insts, nii)
         }
     }
@@ -2628,7 +2628,7 @@ fn pass_hoist_checked_iv(f: &mut SFn, cold_fns: &Vec<Bool>, wrong_eid: usize) ->
                                         let nres = if(ins.res != SNO) { vm[ins.res] } else { SNO };
                                         let nrhi = if(ii == hit_ii) { 1usize } else { ins.range_hi };
                                         let nii = f.insts.len();
-                                        Vec::push(&mut f.insts, SInst { res: nres, ty: ins.ty, op: op0, dead: false, fast: ins.fast, range_hi: nrhi });
+                                        Vec::push(&mut f.insts, SInst { res: nres, ty: ins.ty, op: op0, dead: false, fast: ins.fast, range_hi: nrhi, align_hint: ins.align_hint });
                                         Vec::push(&mut f.blocks[nb_id].insts, nii)
                                     }
                                 };

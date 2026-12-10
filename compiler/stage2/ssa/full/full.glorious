@@ -27,7 +27,7 @@ use crate::stage2::native::opt::{PreparedBase, join2};
 use crate::stage2::ssa::ir::{
     SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg, SDbgVar,
     sty_eq, sty_bytes, new_sprog, new_sfn, sfn_block, sfn_block_param, sfn_push_args,
-    sfn_emit, sfn_emit_ranged, sfn_emit_void, sfn_frame_buf
+    sfn_emit, sfn_emit_ranged, sfn_emit_aligned, sfn_emit_void, sfn_emit_void_aligned, sfn_frame_buf
 };
 
 effect FullErr { [0, 0] fail_full(msg: String) -> ! }
@@ -375,22 +375,31 @@ fn call_ind(fc: &mut FnCtx, fp: usize, ty: STy, args: &Vec<usize>) -> usize {
     sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::CallInd(fp, sp))
 }
 
-fn copy_mem(fc: &mut FnCtx, dst: usize, src: usize, sz: usize) {
-    when(sz == 0 or { dst == src }) { return((), @copy_mem) };
+fn clamp_pow2_align(al: usize, max_w: usize) -> usize {
+    let a = if(al >= 8) { 8usize } else if(al >= 4) { 4usize } else if(al >= 2) { 2usize } else { 1usize };
+    if(a < max_w) { a } else { max_w }
+}
+fn copy_mem_al(fc: &mut FnCtx, dst: usize, src: usize, sz: usize, al: usize) {
+    when(sz == 0 or { dst == src }) { return((), @copy_mem_al) };
     if(sz == 1 or { sz == 2 } or { sz == 4 } or { sz == 8 }) {
         let ty = int_sty_b(sz);
-        let v = sfn_emit(&mut fc.f, fc.cur_bb, ty, SOp::Load(src, sz));
-        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, v, sz)); ()
+        let ea = clamp_pow2_align(al, sz);
+        let v = sfn_emit_aligned(&mut fc.f, fc.cur_bb, ty, SOp::Load(src, sz), ea);
+        let _ = sfn_emit_void_aligned(&mut fc.f, fc.cur_bb, SOp::Store(dst, v, sz), ea); ()
     } else if(sz == 16) {
-        let v0 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(src, 8));
-        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(dst, v0, 8));
+        let ea = clamp_pow2_align(al, 8);
+        let v0 = sfn_emit_aligned(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(src, 8), ea);
+        let _ = sfn_emit_void_aligned(&mut fc.f, fc.cur_bb, SOp::Store(dst, v0, 8), ea);
         let s8 = ptr_off(fc, src, 8); let d8 = ptr_off(fc, dst, 8);
-        let v1 = sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(s8, 8));
-        let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(d8, v1, 8)); ()
+        let v1 = sfn_emit_aligned(&mut fc.f, fc.cur_bb, STy::I64, SOp::Load(s8, 8), ea);
+        let _ = sfn_emit_void_aligned(&mut fc.f, fc.cur_bb, SOp::Store(d8, v1, 8), ea); ()
     } else {
         let n = k_i64(fc, sz as i64);
         let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Memcpy(dst, src, n)); ()
     }
+}
+fn copy_mem(fc: &mut FnCtx, dst: usize, src: usize, sz: usize) {
+    copy_mem_al(fc, dst, src, sz, 1usize)
 }
 fn zero_mem(cx: &mut FullCtx, fc: &mut FnCtx, dst: usize, sz: usize) {
     when(sz == 0) { return((), @zero_mem) };
@@ -684,13 +693,26 @@ fn compute_box_shifts(p: &Program, box_by_text: &Vec<usize>, lib_mode: Bool, has
     shifts
 }
 
+fn lay_align(p: &Program, l: usize) -> usize {
+    if(l >= p.lays.len()) { 1usize }
+    else { match(p.lays[l]) {
+        Lay::Int(n, _) => clamp_pow2_align(n, 8),
+        Lay::Addr => 8usize,
+        Lay::Pointer => 8usize,
+        Lay::Boxed(_) => 8usize,
+        Lay::Callable => 8usize,
+        Lay::Held => 8usize,
+        _ => 1usize
+    } }
+}
 fn load_int(fc: &mut FnCtx, p: &Program, q: usize, l: usize, want_bits: usize, want_signed: Bool) -> usize {
     let wty = int_sty_b(want_bits / 8);
     if(is_pointer(p, l)) { coerce(fc, ld_ptr(fc, q), wty, false) }
     else {
         match(lay_int(p, l)) {
             Some((nb, sg)) =>
-                let raw = sfn_emit(&mut fc.f, fc.cur_bb, int_sty_b(nb), SOp::Load(q, if(nb > 8) { 8 } else { nb }));
+                let sz = if(nb > 8) { 8 } else { nb };
+                let raw = sfn_emit_aligned(&mut fc.f, fc.cur_bb, int_sty_b(nb), SOp::Load(q, sz), clamp_pow2_align(sz, 8));
                 coerce(fc, raw, wty, sg),
             None => coerce(fc, ld_i64(fc, q), wty, want_signed)
         }
@@ -702,7 +724,7 @@ fn store_int(fc: &mut FnCtx, p: &Program, q: usize, l: usize, val: usize, src_si
         when(lay_int(p, l)) { (nb, sg) =>
             let sz = if(nb > 8) { 8 } else { nb };
             let cv = coerce(fc, val, int_sty_b(sz), src_signed);
-            let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::Store(q, cv, sz));
+            let _ = sfn_emit_void_aligned(&mut fc.f, fc.cur_bb, SOp::Store(q, cv, sz), clamp_pow2_align(sz, 8));
             when(nb == 16) {
                 let q8 = ptr_off(fc, q, 8);
                 let hi = if(sg) { let s63 = k_i64(fc, 63i64); sfn_emit(&mut fc.f, fc.cur_bb, STy::I64, SOp::Bin(SBin::AShr, cv, s63)) } else { k_i64(fc, 0i64) };
@@ -764,13 +786,15 @@ fn put_lay(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, dst: usiz
                 when(materialize_clo_at(cx, fc, p, fr, dst, i)) { return((), @put_lay) }
             };
             let (src, sl) = (f_slot(fr, i), f_lay(fr, i));
+            let dal = lay_align(p, lay);
+            let cal = if(sl.align < dal) { sl.align } else { dal };
             match((lay_int(p, sl.lay), lay_int(p, lay))) {
                 (Some((sn, ssg)), Some((dn, dsg))) =>
-                    if(sn == dn) { copy_mem(fc, dst, src, if(dl_sz == NO) { dn } else { dl_sz }) }
+                    if(sn == dn) { copy_mem_al(fc, dst, src, if(dl_sz == NO) { dn } else { dl_sz }, cal) }
                     else { let v = load_int(fc, p, src, sl.lay, dn * 8, ssg); store_int(fc, p, dst, lay, v, dsg) },
                 _ =>
-                    if(dl_sz == NO or { sl.size == dl_sz }) { copy_mem(fc, dst, src, sl.size) }
-                    else when(dl_sz > 0) { when(sl.size < dl_sz) { zero_mem(cx, fc, dst, dl_sz) }; copy_mem(fc, dst, src, min_u(sl.size, dl_sz)) }
+                    if(dl_sz == NO or { sl.size == dl_sz }) { copy_mem_al(fc, dst, src, sl.size, cal) }
+                    else when(dl_sz > 0) { when(sl.size < dl_sz) { zero_mem(cx, fc, dst, dl_sz) }; copy_mem_al(fc, dst, src, min_u(sl.size, dl_sz), cal) }
             }
     }
 }
@@ -1409,9 +1433,9 @@ fn emit_atomic(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, k: us
 fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemOp, args: Span, dst: usize, dl: Laid) / {FullErr} {
     let a0 = args.start;
     match((op, args.len)) {
-        (MemOp::LoadL(_), 1) => copy_mem(fc, dst, ref_of(fc, fr, p.atoms[a0]), dl.size),
+        (MemOp::LoadL(_), 1) => copy_mem_al(fc, dst, ref_of(fc, fr, p.atoms[a0]), dl.size, dl.align),
         (MemOp::StoreL(fl), 2) => let r = ref_of(fc, fr, p.atoms[a0]); put_field(cx, fc, p, fr, r, fl, p.atoms[a0 + 1]),
-        (MemOp::SwapL(fl), 2) => let r = ref_of(fc, fr, p.atoms[a0]); copy_mem(fc, dst, r, dl.size); put_field(cx, fc, p, fr, r, fl, p.atoms[a0 + 1]),
+        (MemOp::SwapL(fl), 2) => let r = ref_of(fc, fr, p.atoms[a0]); copy_mem_al(fc, dst, r, dl.size, dl.align); put_field(cx, fc, p, fr, r, fl, p.atoms[a0 + 1]),
         (MemOp::TagL(fl), n) =>
             let mut path = Vec::new();
             for_range(1, n) { k => match(p.atoms[a0 + k]) { Atom::Int(i) => Vec::push(&mut path, (NO, if(i < 0i128) { 0 } else { i as usize })), _ => fail_full(String::from("ssa::full: dynamic tag path")) } };
@@ -1551,7 +1575,14 @@ fn emit_foreign(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args
             Vec::push(&mut vals, if(extra) { sfn_emit(&mut fc.f, fc.cur_bb, STy::F64, SOp::Cast(SCast::FPExt, fl)) } else { fl })
         }
     };
-    when(not(cx.raw_exports)) { call_ext_v(cx, fc, "glo3_flush", &Vec::new()) };
+    let do_flush = not(cx.raw_exports) and {
+        not(name.as_str().starts_with("glo_intr_"))
+        and { not(name.as_str().starts_with("glo_abi_futex_")) }
+        and { name.as_str() != "glo_abi_clock_ns" }
+        and { not(name.as_str().starts_with("glo_abi_pool_sync_")) }
+        and { not(name.as_str().starts_with("glo_abi_task_event_")) }
+    };
+    when(do_flush) { call_ext_v(cx, fc, "glo3_flush", &Vec::new()) };
     let rty = if(ret_sh != NO) {
         match(c_pieces(ret_sh)) {
             Some(ps) => if(ps.len() == 1) { if(ps[0]) { STy::F64 } else { STy::I64 } } else { fail_full(String::from("ssa::full: 2-piece C struct return")) },
@@ -1574,7 +1605,7 @@ fn emit_foreign(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, args
             store_int(fc, p, dst, dl.lay, v, width > 0i128)
         }
     };
-    when(not(cx.raw_exports)) { let np = k_ptr0(fc); call_ext_v(cx, fc, "fflush", &Vec::from_array([np])) }
+    when(do_flush) { let np = k_ptr0(fc); call_ext_v(cx, fc, "fflush", &Vec::from_array([np])) }
 }
 
 fn held_at(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, a: Atom) -> (usize, usize) / {FullErr} {
