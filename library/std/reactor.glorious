@@ -1,0 +1,960 @@
+// Production zero-color async I/O & timer reactor for Linux (`epoll` + `timerfd`
+// + `eventfd`), built in pure idiomatic Glorious on algebraic effects and
+// one-shot continuations.
+//
+// User functions write clean, linear, blocking-looking code using standard
+// `std::net::{TcpListener, TcpStream, UdpSocket}`, `std::time::{Sleep, Clock}`,
+// `AsyncSleep`, or `AsyncIo` — with NO `async`/`await` coloring. Running them
+// under `run_reactor` multiplexes concurrent fibers on a real OS `epoll` +
+// `timerfd` + `eventfd` event loop with zero busy-waiting.
+
+use std::c::{malloc, free};
+use std::error::{IoError};
+use std::vec::{Vec};
+use std::collections::{VecDeque};
+use std::time::{Clock, Sleep, Duration, now, monotonic, sleep};
+use std::net::{
+    Net, NetWait, SocketAddr, run_net_nonblocking,
+    socket_connect, socket_listen, socket_accept, socket_receive,
+    socket_send, socket_address
+};
+use std::thread::{spawn_os, join_os, OsThread};
+
+// ---- Linux x86-64 epoll / timerfd / eventfd / fcntl constants ----
+
+pub const EPOLLIN: u32 = 1u32;
+pub const EPOLLOUT: u32 = 4u32;
+pub const EPOLLERR: u32 = 8u32;
+pub const EPOLLHUP: u32 = 16u32;
+pub const EPOLLRDHUP: u32 = 8192u32;
+pub const EPOLLONESHOT: u32 = 1073741824u32;
+
+pub const EPOLL_CTL_ADD: i32 = 1i32;
+pub const EPOLL_CTL_DEL: i32 = 2i32;
+pub const EPOLL_CTL_MOD: i32 = 3i32;
+pub const EPOLL_CLOEXEC: i32 = 524288i32;
+
+pub const EFD_CLOEXEC: i32 = 524288i32;
+pub const EFD_NONBLOCK: i32 = 2048i32;
+
+pub const TFD_CLOEXEC: i32 = 524288i32;
+pub const TFD_NONBLOCK: i32 = 2048i32;
+pub const TFD_TIMER_ABSTIME: i32 = 1i32;
+
+pub const CLOCK_REALTIME: i32 = 0i32;
+pub const CLOCK_MONOTONIC: i32 = 1i32;
+
+pub const F_GETFL: i32 = 3i32;
+pub const F_SETFL: i32 = 4i32;
+pub const O_NONBLOCK: i64 = 2048;
+
+pub const EAGAIN: i64 = 11;
+pub const EINPROGRESS: i64 = 115;
+pub const EINTR: i64 = 4;
+pub const ENOENT: i64 = 2;
+pub const EEXIST: i64 = 17;
+
+const TIMER_TOKEN: u64 = 4611686018427387902u64;
+const WAKE_TOKEN: u64 = 4611686018427387901u64;
+const MAX_EPOLL_EVENTS: usize = 64;
+
+extern "C" {
+    fn epoll_create1(flags: i32) -> i32;
+    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: usize) -> i32;
+    fn epoll_wait(epfd: i32, events: usize, maxevents: i32, timeout: i32) -> i32;
+    fn eventfd(initval: u32, flags: i32) -> i32;
+    fn timerfd_create(clockid: i32, flags: i32) -> i32;
+    fn timerfd_settime(fd: i32, flags: i32, new_value: usize, old_value: usize) -> i32;
+    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i32;
+    fn clock_gettime(clock: i32, tp: usize) -> i32;
+    fn read(fd: i32, buf: usize, n: usize) -> isize;
+    fn write(fd: i32, buf: usize, n: usize) -> isize;
+    fn close(fd: i32) -> i32;
+    fn __errno_location() -> usize;
+}
+
+unsafe fn last_error() -> IoError {
+    IoError { code: ptr_read<i64>(__errno_location(), 32) }
+}
+
+// ---- Clocks & non-blocking FD helper ----
+
+// Monotonic clock reading in nanoseconds (`CLOCK_MONOTONIC`).
+pub fn monotonic_now_ns() -> i64 {
+    unsafe {
+        let ts = malloc(16usize);
+        let _ = clock_gettime(CLOCK_MONOTONIC, ts);
+        let ns = ptr_read<i64>(ts, 64) * 1000000000 + ptr_read<i64>(ts + 8usize, 64);
+        free(ts);
+        ns
+    }
+}
+
+// Calendar clock reading in nanoseconds since Unix epoch (`CLOCK_REALTIME`).
+pub fn realtime_now_ns() -> i64 {
+    unsafe {
+        let ts = malloc(16usize);
+        let _ = clock_gettime(CLOCK_REALTIME, ts);
+        let ns = ptr_read<i64>(ts, 64) * 1000000000 + ptr_read<i64>(ts + 8usize, 64);
+        free(ts);
+        ns
+    }
+}
+
+// Enable or disable `O_NONBLOCK` on a file descriptor via `fcntl`.
+pub fn set_nonblocking(fd: i32, on: Bool) -> Result<(), IoError> {
+    unsafe {
+        let flags = fcntl(fd, F_GETFL, 0);
+        if(flags < 0i32) { Err(last_error()) } else {
+            let cur = int(flags);
+            let next = if(on) { int_or(cur, O_NONBLOCK) } else {
+                if(int_and(cur, O_NONBLOCK) != 0) { cur - O_NONBLOCK } else { cur }
+            };
+            if(fcntl(fd, F_SETFL, next) < 0i32) { Err(last_error()) } else { Ok(()) }
+        }
+    }
+}
+
+// ---- Safe Epoll wrapper ----
+
+// One readiness event reported by `epoll_wait`.
+pub struct EpollEvent { pub events: u32, pub token: u64 }
+impl Use<[0, *]> for EpollEvent {}
+
+// Owned Linux `epoll` instance; closed automatically on drop.
+pub struct Epoll { fd: i32 }
+
+impl Epoll {
+    pub fn new() -> Result<Self, IoError> {
+        unsafe {
+            let fd = epoll_create1(EPOLL_CLOEXEC);
+            if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
+        }
+    }
+
+    pub fn as_raw_fd(ep: &Self) -> i32 { ep.fd }
+
+    pub fn add(ep: &Self, fd: i32, events: u32, token: u64) -> Result<(), IoError> {
+        epoll_ctl_raw(ep.fd, EPOLL_CTL_ADD, fd, events, token)
+    }
+
+    pub fn modify(ep: &Self, fd: i32, events: u32, token: u64) -> Result<(), IoError> {
+        epoll_ctl_raw(ep.fd, EPOLL_CTL_MOD, fd, events, token)
+    }
+
+    pub fn delete(ep: &Self, fd: i32) -> Result<(), IoError> {
+        unsafe {
+            let r = epoll_ctl(ep.fd, EPOLL_CTL_DEL, fd, 0usize);
+            if(r < 0i32) { Err(last_error()) } else { Ok(()) }
+        }
+    }
+
+    // Wait up to `timeout_ms` (-1 = indefinitely, 0 = poll) for up to
+    // `max_events` readiness events, transparently retrying on `EINTR`.
+    pub fn wait(ep: &Self, max_events: usize, timeout_ms: i32) -> Result<Vec<EpollEvent>, IoError> {
+        let cap = if(max_events < 1) { 1 } else { max_events };
+        unsafe {
+            // x86-64 `struct epoll_event` is packed: 12 bytes (u32 events @ 0, u64 data @ 4).
+            let buf = malloc(cap * 12usize);
+            let mut n = 0i32 - 1i32;
+            let mut failed: Option<IoError> = None;
+            let mut waiting = true;
+            while({ waiting }) {
+                let r = epoll_wait(ep.fd, buf, cap as i32, timeout_ms);
+                if(r < 0i32) {
+                    let e = last_error();
+                    if(e.code == EINTR) { () } else { failed = Some(e); waiting = false }
+                } else {
+                    n = r;
+                    waiting = false
+                }
+            };
+            let out = match(failed) {
+                Some(e) => Err(e),
+                None =>
+                    let mut events = Vec::with_capacity(n as usize);
+                    let mut i = 0usize;
+                    let count = n as usize;
+                    while({ i < count }) {
+                        let at = buf + i * 12usize;
+                        let ev: u32 = to(ptr_read<i64>(at, -32));
+                        let tok: u64 = ptr_read<usize>(at + 4usize, -64) as u64;
+                        Vec::push(&mut events, EpollEvent { events: ev, token: tok });
+                        i = i + 1usize
+                    };
+                    Ok(events)
+            };
+            free(buf);
+            out
+        }
+    }
+}
+
+impl Drop for Epoll {
+    fn drop(ep: &mut Epoll) {
+        if(ep.fd >= 0i32) { unsafe { discard(close(ep.fd)) } } else { () }
+    }
+}
+
+fn epoll_ctl_raw(epfd: i32, op: i32, fd: i32, events: u32, token: u64) -> Result<(), IoError> {
+    unsafe {
+        let ev = malloc(12usize);
+        ptr_write(ev, 32, int(events));
+        ptr_write(ev + 4usize, 32, (token % 4294967296u64) as i64);
+        ptr_write(ev + 8usize, 32, (token / 4294967296u64) as i64);
+        let r = epoll_ctl(epfd, op, fd, ev);
+        let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
+        free(ev);
+        got
+    }
+}
+
+// ---- Safe EventFd wrapper ----
+
+// Owned Linux `eventfd` for zero-spin cross-thread / reactor wakeups.
+pub struct EventFd { fd: i32 }
+
+impl EventFd {
+    pub fn new(initial: u32, nonblocking: Bool) -> Result<Self, IoError> {
+        let flags = if(nonblocking) { EFD_CLOEXEC + EFD_NONBLOCK } else { EFD_CLOEXEC };
+        unsafe {
+            let fd = eventfd(initial, flags);
+            if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
+        }
+    }
+
+    pub fn as_raw_fd(ev: &Self) -> i32 { ev.fd }
+
+    pub fn notify(ev: &Self, inc: u64) -> Result<(), IoError> {
+        unsafe {
+            let buf = malloc(8usize);
+            ptr_write(buf, 32, (inc % 4294967296u64) as i64);
+            ptr_write(buf + 4usize, 32, (inc / 4294967296u64) as i64);
+            let k = int(write(ev.fd, buf, 8usize));
+            let got = if(k < 0) { Err(last_error()) } else { Ok(()) };
+            free(buf);
+            got
+        }
+    }
+
+    // Drain the counter. On a non-blocking `EventFd` with counter 0, returns `Ok(0)`.
+    pub fn drain(ev: &Self) -> Result<u64, IoError> {
+        unsafe {
+            let buf = malloc(8usize);
+            let mut done = false;
+            let mut out: Result<u64, IoError> = Ok(0u64);
+            while({ not(done) }) {
+                let k = int(read(ev.fd, buf, 8usize));
+                if(k >= 0) {
+                    out = Ok(ptr_read<usize>(buf, -64) as u64);
+                    done = true
+                } else {
+                    let e = last_error();
+                    if(e.code == EINTR) { () }
+                    else if(e.code == EAGAIN) { out = Ok(0u64); done = true }
+                    else { out = Err(e); done = true }
+                }
+            };
+            free(buf);
+            out
+        }
+    }
+}
+
+impl Drop for EventFd {
+    fn drop(ev: &mut EventFd) {
+        if(ev.fd >= 0i32) { unsafe { discard(close(ev.fd)) } } else { () }
+    }
+}
+
+// ---- Safe TimerFd wrapper ----
+
+// Owned Linux monotonic `timerfd` (`CLOCK_MONOTONIC | TFD_CLOEXEC | TFD_NONBLOCK`).
+pub struct TimerFd { fd: i32 }
+
+impl TimerFd {
+    pub fn new() -> Result<Self, IoError> {
+        unsafe {
+            let fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC + TFD_NONBLOCK);
+            if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
+        }
+    }
+
+    pub fn as_raw_fd(t: &Self) -> i32 { t.fd }
+
+    // Arm one-shot wakeup at absolute `CLOCK_MONOTONIC` timestamp `deadline_ns`.
+    pub fn arm_abs_ns(t: &Self, deadline_ns: i64) -> Result<(), IoError> {
+        let clamped = if(deadline_ns <= 0) { 1 } else { deadline_ns };
+        let secs = clamped / 1000000000;
+        let nanos = clamped % 1000000000;
+        unsafe {
+            // `struct itimerspec`: it_interval (16B @ 0), it_value (16B @ 16).
+            let spec = malloc(32usize);
+            ptr_write(spec, 64, 0);
+            ptr_write(spec + 8usize, 64, 0);
+            ptr_write(spec + 16usize, 64, secs);
+            ptr_write(spec + 24usize, 64, nanos);
+            let r = timerfd_settime(t.fd, TFD_TIMER_ABSTIME, spec, 0usize);
+            let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
+            free(spec);
+            got
+        }
+    }
+
+    // Disarm the timer.
+    pub fn disarm(t: &Self) -> Result<(), IoError> {
+        unsafe {
+            let spec = malloc(32usize);
+            ptr_write(spec, 64, 0);
+            ptr_write(spec + 8usize, 64, 0);
+            ptr_write(spec + 16usize, 64, 0);
+            ptr_write(spec + 24usize, 64, 0);
+            let r = timerfd_settime(t.fd, 0i32, spec, 0usize);
+            let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
+            free(spec);
+            got
+        }
+    }
+
+    // Drain expiration count (`Ok(0)` if not yet expired).
+    pub fn drain(t: &Self) -> Result<u64, IoError> {
+        unsafe {
+            let buf = malloc(8usize);
+            let mut done = false;
+            let mut out: Result<u64, IoError> = Ok(0u64);
+            while({ not(done) }) {
+                let k = int(read(t.fd, buf, 8usize));
+                if(k >= 0) {
+                    out = Ok(ptr_read<usize>(buf, -64) as u64);
+                    done = true
+                } else {
+                    let e = last_error();
+                    if(e.code == EINTR) { () }
+                    else if(e.code == EAGAIN) { out = Ok(0u64); done = true }
+                    else { out = Err(e); done = true }
+                }
+            };
+            free(buf);
+            out
+        }
+    }
+}
+
+impl Drop for TimerFd {
+    fn drop(t: &mut TimerFd) {
+        if(t.fd >= 0i32) { unsafe { discard(close(t.fd)) } } else { () }
+    }
+}
+
+// ---- Zero-Color Async Effects ----
+
+// Non-blocking millisecond timer sleep.
+pub effect AsyncSleep {
+    [1, 1] sleep_ms(ms: u64) -> ()
+}
+
+// High-level non-blocking TCP & FD readiness operations.
+pub effect AsyncIo {
+    [1, 1] async_wait_readable(fd: i32) -> Result<u32, IoError>
+    [1, 1] async_wait_writable(fd: i32) -> Result<u32, IoError>
+    [1, 1] tcp_listen(addr: SocketAddr, backlog: i32) -> Result<i32, IoError>
+    [1, 1] tcp_accept(fd: i32) -> Result<(i32, SocketAddr), IoError>
+    [1, 1] tcp_connect(addr: SocketAddr) -> Result<i32, IoError>
+    [1, 1] tcp_read(fd: i32, most: usize) -> Result<Vec<u8>, IoError>
+    [1, 1] tcp_write(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError>
+    [1, 1] tcp_write_all(fd: i32, bytes: Vec<u8>) -> Result<(), IoError>
+    [1, 1] tcp_close(fd: i32) -> Result<(), IoError>
+    [1, 1] tcp_local_addr(fd: i32) -> Result<SocketAddr, IoError>
+}
+
+// Core reactor scheduling effect: FD readiness, monotonic deadlines, cooperative
+// yielding, and spawning concurrent fibers on the same `epoll` event loop.
+pub effect Reactor {
+    [1, 1] wait_fd(fd: i32, events: u32) -> u32
+    [1, 1] sleep_until_ns(deadline_ns: i64) -> ()
+    [1, 1] reactor_yield() -> ()
+    [1, 1] spawn_fiber(work: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}) -> ()
+}
+
+// ---- Internal linear cell for returning arbitrary `Use<[1, 1]>` values ----
+
+struct LinearCell<T> { cell: i64, of: [T; 0] }
+impl<T> Use<[0, *]> for LinearCell<T> {}
+
+fn new_lcell<T>(value: T) -> LinearCell<T> where T: Use<[1, 1]> {
+    let of: [T; 0] = no_elements();
+    LinearCell { cell: unsafe { heap_new(value, of) }, of: of }
+}
+fn take_lcell<T>(h: LinearCell<T>) -> T where T: Use<[1, 1]> {
+    unsafe { heap_take(h.cell, h.of) }
+}
+fn put_lcell<T>(h: LinearCell<T>, value: T) where T: Use<[1, 1]> {
+    unsafe { heap_put(h.cell, value, h.of) }
+}
+
+// ---- Direct handlers layering AsyncIo, Net, AsyncSleep, Sleep, Clock over Reactor ----
+
+fn write_all_loop(fd: i32, bytes: Vec<u8>) -> Result<(), IoError> / {Net} {
+    let mut rest = bytes;
+    let mut failed: Option<IoError> = None;
+    while({ failed.is_none() and { Vec::len(&rest) > 0 } }) {
+        match(socket_send(fd, clone(&rest))) {
+            Err(e) => failed = Some(e),
+            Ok(sent) =>
+                if(sent == 0) { failed = Some(IoError { code: 0 }) } else {
+                    rest = match(Vec::split_off(&mut rest, sent)) { Ok(after) => after, Err(_) => Vec::new() }
+                }
+        }
+    };
+    match(failed) { Some(e) => Err(e), None => Ok(()) }
+}
+
+fn close_fd_result(fd: i32) -> Result<(), IoError> {
+    unsafe {
+        if(close(fd) < 0i32) { Err(last_error()) } else { Ok(()) }
+    }
+}
+
+fn run_async_io_layer<T, e: EffectRow>(
+    body: fn() -> T / {AsyncIo | e}
+) -> T / {Net, Reactor | e} where T: Use<[1, 1]> {
+    handle body() {
+        async_wait_readable(fd, k) => k(Ok(wait_fd(fd, EPOLLIN))),
+        async_wait_writable(fd, k) => k(Ok(wait_fd(fd, EPOLLOUT))),
+        tcp_listen(addr, backlog, k) => k(socket_listen(addr, backlog)),
+        tcp_accept(fd, k) => k(socket_accept(fd)),
+        tcp_connect(addr, k) => k(socket_connect(addr, None)),
+        tcp_read(fd, most, k) => k(socket_receive(fd, most, false)),
+        tcp_write(fd, bytes, k) => k(socket_send(fd, bytes)),
+        tcp_write_all(fd, bytes, k) => k(write_all_loop(fd, bytes)),
+        tcp_close(fd, k) => k(close_fd_result(fd)),
+        tcp_local_addr(fd, k) => k(socket_address(fd, false)),
+        x => x
+    }
+}
+
+fn run_net_wait_layer<T, e: EffectRow>(
+    body: fn() -> T / {NetWait | e}
+) -> T / {Reactor | e} where T: Use<[1, 1]> {
+    handle body() {
+        net_wait_fd(fd, events, k) => k(wait_fd(fd, events)),
+        x => x
+    }
+}
+
+fn sleep_duration_on_reactor(d: Duration) / {Reactor} {
+    let nanos = Duration::as_nanos(d);
+    if(nanos == 0u128) { reactor_yield() } else {
+        let delta: i64 = if(nanos > 9223372036854775807u128) { 9223372036854775807 } else { to(nanos) };
+        sleep_until_ns(monotonic_now_ns() + delta)
+    }
+}
+
+fn sleep_ms_on_reactor(ms: u64) / {Reactor} {
+    if(ms == 0u64) { reactor_yield() } else {
+        let delta = (ms as i64) * 1000000;
+        sleep_until_ns(monotonic_now_ns() + delta)
+    }
+}
+
+fn run_time_layer<T, e: EffectRow>(
+    body: fn() -> T / {AsyncSleep, Sleep, Clock | e}
+) -> T / {Reactor | e} where T: Use<[1, 1]> {
+    handle body() {
+        sleep_ms(ms, k) => sleep_ms_on_reactor(ms); k(()),
+        sleep(d, k) => sleep_duration_on_reactor(d); k(()),
+        now(k) => k(realtime_now_ns()),
+        monotonic(k) => k(monotonic_now_ns()),
+        x => x
+    }
+}
+
+// ---- Flat Trampoline `epoll` + `timerfd` + `eventfd` Reactor Loop ----
+
+struct ReadyCont(fn() -> ReactorStep / {Console})
+impl Use<[0, 1]> for ReadyCont {}
+
+struct FdCont(fn(u32) -> ReactorStep / {Console})
+impl Use<[0, 1]> for FdCont {}
+
+struct UnitCont(fn(()) -> ReactorStep / {Console})
+impl Use<[0, 1]> for UnitCont {}
+
+enum ReactorStep {
+    Done,
+    WaitFd { fd: i32, events: u32, cont: FdCont },
+    WaitTimer { deadline_ns: i64, cont: UnitCont },
+    Yielded { cont: UnitCont },
+    Spawned { child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}, cont: UnitCont }
+}
+impl Use<[0, 1]> for ReactorStep {}
+
+struct FdWaiter {
+    fd: i32,
+    interest: u32,
+    cont: FdCont
+}
+impl Use<[0, 1]> for FdWaiter {}
+
+struct TimerWaiter {
+    deadline_ns: i64,
+    cont: UnitCont
+}
+impl Use<[0, 1]> for TimerWaiter {}
+
+fn start_fiber(
+    work: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> ReactorStep / {Console} {
+    handle run_net_wait_layer(fn() / {NetWait, Reactor, Console} {
+        run_net_nonblocking(fn() / {Net, NetWait, Reactor, Console} {
+            run_async_io_layer(fn() / {AsyncIo, Net, Reactor, Console} {
+                run_time_layer(fn() / {AsyncSleep, Sleep, Clock, AsyncIo, Net, Reactor, Console} {
+                    work()
+                })
+            })
+        })
+    }) {
+        _ => ReactorStep::Done,
+        wait_fd(fd, events, k) => ReactorStep::WaitFd { fd: fd, events: events, cont: FdCont(k) },
+        sleep_until_ns(deadline_ns, k) => ReactorStep::WaitTimer { deadline_ns: deadline_ns, cont: UnitCont(k) },
+        reactor_yield(k) => ReactorStep::Yielded { cont: UnitCont(k) },
+        spawn_fiber(child, k) => ReactorStep::Spawned { child: child, cont: UnitCont(k) }
+    }
+}
+
+fn find_registered(reg: &Vec<(i32, u32)>, fd: i32) -> Option<usize> {
+    let mut i = 0usize;
+    let n = Vec::len(reg);
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < n } }) {
+        if((*Vec::index(reg, i)).0 == fd) { found = Some(i) } else { () };
+        i = i + 1usize
+    };
+    found
+}
+
+fn register_fd_interest(ep: &Epoll, reg: &mut Vec<(i32, u32)>, fd: i32, interest: u32) {
+    let mask_base = int_or(int(interest), int_or(int(EPOLLERR), int(EPOLLHUP)));
+    match(find_registered(&*reg, fd)) {
+        None =>
+            let ev_bits: u32 = to(mask_base);
+            match(Epoll::add(ep, fd, ev_bits, fd as u64)) {
+                Ok(_) => Vec::push(reg, (fd, interest)),
+                Err(e) =>
+                    if(e.code == EEXIST) {
+                        discard(Epoll::modify(ep, fd, ev_bits, fd as u64));
+                        Vec::push(reg, (fd, interest))
+                    } else { () }
+            },
+        Some(idx) =>
+            let old = (*Vec::index(&*reg, idx)).1;
+            let combined: u32 = to(int_or(int(old), int(interest)));
+            if(combined != old) {
+                let ev_bits: u32 = to(int_or(int(combined), int_or(int(EPOLLERR), int(EPOLLHUP))));
+                match(Epoll::modify(ep, fd, ev_bits, fd as u64)) {
+                    Ok(_) => (),
+                    Err(e) =>
+                        if(e.code == ENOENT) { discard(Epoll::add(ep, fd, ev_bits, fd as u64)) } else { () }
+                };
+                (*Vec::index_mut(reg, idx)).1 = combined
+            } else { () }
+    }
+}
+
+fn make_fd_ready(cont: FdCont, rev: u32) -> ReadyCont {
+    match(cont) { FdCont(kf) => ReadyCont({ kf(rev) }) }
+}
+
+fn make_unit_ready(cont: UnitCont) -> ReadyCont {
+    match(cont) { UnitCont(kf) => ReadyCont({ kf(()) }) }
+}
+
+fn make_child_ready(
+    child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> ReadyCont {
+    ReadyCont({ start_fiber(child) })
+}
+
+fn wake_fd_waiters(
+    ep: &Epoll,
+    reg: &mut Vec<(i32, u32)>,
+    fd_waiters: &mut Vec<FdWaiter>,
+    ready: &mut VecDeque<ReadyCont>,
+    fd: i32,
+    revents: u32
+) {
+    let err_hup = int_or(int(EPOLLERR), int(EPOLLHUP));
+    let is_err = int_and(int(revents), err_hup) != 0;
+    let mut remaining: Vec<FdWaiter> = Vec::new();
+    let mut rem_mask = 0;
+    while({ Vec::len(fd_waiters) > 0 }) {
+        match(Vec::pop(fd_waiters)) {
+            Some(FdWaiter { fd: wfd, interest, cont }) =>
+                if(wfd == fd and { is_err or { int_and(int(interest), int(revents)) != 0 } }) {
+                    VecDeque::push_back(ready, make_fd_ready(cont, revents))
+                } else {
+                    if(wfd == fd) { rem_mask = int_or(rem_mask, int(interest)) } else { () };
+                    Vec::push(&mut remaining, FdWaiter { fd: wfd, interest: interest, cont: cont })
+                },
+            None => ()
+        }
+    };
+    while({ Vec::len(&remaining) > 0 }) {
+        match(Vec::pop(&mut remaining)) {
+            Some(w) => Vec::push(fd_waiters, w),
+            None => ()
+        }
+    };
+    match(find_registered(&*reg, fd)) {
+        None => (),
+        Some(idx) =>
+            if(rem_mask == 0) {
+                discard(Epoll::delete(ep, fd));
+                discard(Vec::swap_remove(reg, idx))
+            } else {
+                let new_interest: u32 = to(rem_mask);
+                if(new_interest != (*Vec::index(&*reg, idx)).1) {
+                    let ev_bits: u32 = to(int_or(rem_mask, err_hup));
+                    discard(Epoll::modify(ep, fd, ev_bits, fd as u64));
+                    (*Vec::index_mut(reg, idx)).1 = new_interest
+                } else { () }
+            }
+    }
+}
+
+fn wake_expired_timers(
+    timers: &mut Vec<TimerWaiter>,
+    ready: &mut VecDeque<ReadyCont>,
+    now_ns: i64
+) -> Option<i64> {
+    let mut remaining: Vec<TimerWaiter> = Vec::new();
+    let mut earliest: Option<i64> = None;
+    while({ Vec::len(timers) > 0 }) {
+        match(Vec::pop(timers)) {
+            Some(TimerWaiter { deadline_ns, cont }) =>
+                if(deadline_ns <= now_ns) {
+                    VecDeque::push_back(ready, make_unit_ready(cont))
+                } else {
+                    earliest = match(earliest) {
+                        None => Some(deadline_ns),
+                        Some(cur) => if(deadline_ns < cur) { Some(deadline_ns) } else { Some(cur) }
+                    };
+                    Vec::push(&mut remaining, TimerWaiter { deadline_ns: deadline_ns, cont: cont })
+                },
+            None => ()
+        }
+    };
+    while({ Vec::len(&remaining) > 0 }) {
+        match(Vec::pop(&mut remaining)) {
+            Some(t) => Vec::push(timers, t),
+            None => ()
+        }
+    };
+    earliest
+}
+
+fn compute_timeout_ms(earliest_ns: i64, now_ns: i64) -> i32 {
+    let diff = earliest_ns - now_ns;
+    if(diff <= 0) { 0i32 } else {
+        // Round up to avoid waking 1ms early and spinning.
+        let ms = (diff + 999999) / 1000000;
+        if(ms > 2147483647) { 2147483647i32 } else { ms as i32 }
+    }
+}
+
+fn drive_reactor(
+    root: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) / {Console} {
+    let ep = match(Epoll::new()) { Ok(e) => e, Err(_) => abort("epoll_create1 failed") };
+    let tfd = match(TimerFd::new()) { Ok(t) => t, Err(_) => abort("timerfd_create failed") };
+    let efd = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => abort("eventfd failed") };
+    match(Epoll::add(&ep, TimerFd::as_raw_fd(&tfd), EPOLLIN, TIMER_TOKEN)) {
+        Ok(_) => (),
+        Err(_) => abort("failed to register timerfd with epoll")
+    };
+    match(Epoll::add(&ep, EventFd::as_raw_fd(&efd), EPOLLIN, WAKE_TOKEN)) {
+        Ok(_) => (),
+        Err(_) => abort("failed to register eventfd with epoll")
+    };
+
+    let mut ready: VecDeque<ReadyCont> = VecDeque::new();
+    let mut fd_waiters: Vec<FdWaiter> = Vec::new();
+    let mut registered: Vec<(i32, u32)> = Vec::new();
+    let mut timers: Vec<TimerWaiter> = Vec::new();
+    let mut timer_armed = false;
+
+    VecDeque::push_back(&mut ready, ReadyCont({ start_fiber(root) }));
+
+    while({ VecDeque::len(&ready) > 0 or { Vec::len(&fd_waiters) > 0 } or { Vec::len(&timers) > 0 } }) {
+        // Run one batch of ready fibers (bounded so I/O & timers never starve).
+        let mut budget = VecDeque::len(&ready);
+        while({ budget > 0 }) {
+            budget = budget - 1;
+            match(VecDeque::pop_front(&mut ready)) {
+                Some(ReadyCont(step_fn)) =>
+                    match(step_fn()) {
+                        ReactorStep::Done => (),
+                        ReactorStep::WaitFd { fd, events, cont } =>
+                            register_fd_interest(&ep, &mut registered, fd, events);
+                            Vec::push(&mut fd_waiters, FdWaiter { fd: fd, interest: events, cont: cont }),
+                        ReactorStep::WaitTimer { deadline_ns, cont } =>
+                            let now_ns = monotonic_now_ns();
+                            if(deadline_ns <= now_ns) {
+                                VecDeque::push_back(&mut ready, make_unit_ready(cont))
+                            } else {
+                                Vec::push(&mut timers, TimerWaiter { deadline_ns: deadline_ns, cont: cont })
+                            },
+                        ReactorStep::Yielded { cont } =>
+                            VecDeque::push_back(&mut ready, make_unit_ready(cont)),
+                        ReactorStep::Spawned { child, cont } =>
+                            VecDeque::push_back(&mut ready, make_child_ready(child));
+                            VecDeque::push_back(&mut ready, make_unit_ready(cont))
+                    },
+                None => budget = 0
+            }
+        };
+
+        // Wake any timers that expired while fibers ran.
+        let now_ns = monotonic_now_ns();
+        let earliest = wake_expired_timers(&mut timers, &mut ready, now_ns);
+
+        let has_waiters = Vec::len(&fd_waiters) > 0 or { earliest.is_some() };
+        if(has_waiters) {
+            let timeout_ms = if(VecDeque::len(&ready) > 0) {
+                // Non-blocking poll so I/O stays responsive while fibers remain ready.
+                0i32
+            } else {
+                match(earliest) {
+                    Some(deadline) =>
+                        discard(TimerFd::arm_abs_ns(&tfd, deadline));
+                        timer_armed = true;
+                        compute_timeout_ms(deadline, now_ns),
+                    None =>
+                        if(timer_armed) {
+                            discard(TimerFd::disarm(&tfd));
+                            timer_armed = false
+                        } else { () };
+                        0i32 - 1i32
+                }
+            };
+            match(Epoll::wait(&ep, MAX_EPOLL_EVENTS, timeout_ms)) {
+                Ok(events) =>
+                    let mut i = 0usize;
+                    let n = Vec::len(&events);
+                    let mut timer_fired = false;
+                    while({ i < n }) {
+                        let ev = *Vec::index(&events, i);
+                        if(ev.token == TIMER_TOKEN) {
+                            discard(TimerFd::drain(&tfd));
+                            timer_fired = true
+                        } else if(ev.token == WAKE_TOKEN) {
+                            discard(EventFd::drain(&efd))
+                        } else {
+                            wake_fd_waiters(&ep, &mut registered, &mut fd_waiters, &mut ready, ev.token as i32, ev.events)
+                        };
+                        i = i + 1usize
+                    };
+                    if(timer_fired or { earliest.is_some() }) {
+                        discard(wake_expired_timers(&mut timers, &mut ready, monotonic_now_ns()))
+                    } else { () },
+                Err(_) => ()
+            }
+        } else { () }
+    }
+}
+
+// Run a zero-color async computation on a Linux `epoll` + `timerfd` + `eventfd`
+// reactor. Waits for the root fiber AND all fibers spawned via `spawn_fiber`
+// before returning the root result (structured scoped concurrency).
+pub fn run_reactor<R>(
+    body: fn() -> R / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> R / {Console} where R: Use<[1, 1]> {
+    let out = new_lcell<Option<R>>(None);
+    drive_reactor(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let r = body();
+        match(take_lcell(out)) {
+            Some(_) => abort("reactor root completed twice"),
+            None => put_lcell(out, Some(r))
+        }
+    });
+    match(take_lcell(out)) {
+        Some(r) => r,
+        None => abort("reactor root fiber did not finish")
+    }
+}
+
+// ---- Structured Concurrent Fiber Batch Runners ----
+
+fn spawn_slot_task<T>(
+    work: fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console},
+    slot: LinearCell<Option<T>>
+) / {Reactor} where T: Use<[1, 1]> {
+    spawn_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let r = work();
+        match(take_lcell(slot)) {
+            Some(_) => abort("async task slot filled twice"),
+            None => put_lcell(slot, Some(r))
+        }
+    })
+}
+
+fn spawn_all_slots<T>(
+    tasks: &mut Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}>,
+    slots: &mut Vec<LinearCell<Option<T>>>
+) / {Reactor} where T: Use<[1, 1]> {
+    let mut rev: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::new();
+    while({ Vec::len(tasks) > 0 }) {
+        match(Vec::pop(tasks)) { Some(f) => Vec::push(&mut rev, f), None => () }
+    };
+    while({ Vec::len(&rev) > 0 }) {
+        match(Vec::pop(&mut rev)) {
+            Some(f) =>
+                let slot = new_lcell<Option<T>>(None);
+                Vec::push(slots, slot);
+                spawn_slot_task(f, slot),
+            None => ()
+        }
+    }
+}
+
+// Run a batch of concurrent async tasks inside a single `epoll` + `timerfd`
+// reactor loop, returning all results in exact submission order.
+pub fn run_async_tasks<T>(
+    tasks: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}>
+) -> Vec<T> / {Console} where T: Use<[1, 1]> {
+    let slots_cell = new_lcell<Vec<LinearCell<Option<T>>>>(Vec::new());
+    let tasks_cell = new_lcell(tasks);
+    run_reactor(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let mut ts = take_lcell(tasks_cell);
+        let mut ss = take_lcell(slots_cell);
+        spawn_all_slots(&mut ts, &mut ss);
+        put_lcell(tasks_cell, ts);
+        put_lcell(slots_cell, ss)
+    });
+    let slots = take_lcell(slots_cell);
+    let mut out = Vec::with_capacity(Vec::len(&slots));
+    let mut i = 0usize;
+    let n = Vec::len(&slots);
+    while({ i < n }) {
+        let slot = *Vec::index(&slots, i);
+        match(take_lcell(slot)) {
+            Some(v) => Vec::push(&mut out, v),
+            None => abort("async task did not finish")
+        };
+        i = i + 1usize
+    };
+    out
+}
+
+// Run a batch of concurrent async tasks sharded across `n_workers` independent
+// OS reactor threads (thread-per-core `epoll` + `timerfd`), returning results
+// in exact submission order.
+fn run_shard_thread<T>(
+    shard_cell: LinearCell<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>>,
+    out_slots: LinearCell<Vec<LinearCell<Option<T>>>>
+) -> i64 / {Console} where T: Use<[1, 1]> {
+    let pairs = take_lcell(shard_cell);
+    let slots = take_lcell(out_slots);
+    let mut rev: Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})> = Vec::new();
+    let mut ps = pairs;
+    while({ Vec::len(&ps) > 0 }) {
+        match(Vec::pop(&mut ps)) { Some(p) => Vec::push(&mut rev, p), None => () }
+    };
+    let rev_cell = new_lcell(rev);
+    let slots_ref = new_lcell(slots);
+    run_reactor(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let mut items = take_lcell(rev_cell);
+        let ss = take_lcell(slots_ref);
+        while({ Vec::len(&items) > 0 }) {
+            match(Vec::pop(&mut items)) {
+                Some((idx, work)) =>
+                    let slot = *Vec::index(&ss, idx);
+                    spawn_slot_task(work, slot),
+                None => ()
+            }
+        };
+        put_lcell(rev_cell, items);
+        put_lcell(slots_ref, ss)
+    });
+    0
+}
+
+fn spawn_shard_os<T>(
+    sc: LinearCell<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>>,
+    slc: LinearCell<Vec<LinearCell<Option<T>>>>
+) -> OsThread<i64> where T: Use<[1, 1]> {
+    spawn_os(fn() -> i64 / {Console} {
+        let a = sc;
+        let b = slc;
+        run_shard_thread(a, b)
+    })
+}
+
+pub fn run_reactor_pool<T>(
+    n_workers: usize,
+    tasks: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}>
+) -> Vec<T> / {Console} where T: Use<[1, 1]> {
+    let total = Vec::len(&tasks);
+    if(total == 0) { Vec::new() } else {
+        let wcount = if(n_workers < 1) { 1 } else if(n_workers > total) { total } else { n_workers };
+        if(wcount == 1) { run_async_tasks(tasks) } else {
+            let mut all_slots: Vec<LinearCell<Option<T>>> = Vec::with_capacity(total);
+            let mut s_i = 0usize;
+            while({ s_i < total }) {
+                Vec::push(&mut all_slots, new_lcell<Option<T>>(None));
+                s_i = s_i + 1usize
+            };
+            let mut shards: Vec<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>> = Vec::with_capacity(wcount);
+            let mut w = 0usize;
+            while({ w < wcount }) { Vec::push(&mut shards, Vec::new()); w = w + 1usize };
+
+            // Preserve original indices while popping from `tasks` into `rev`.
+            let mut rev: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::new();
+            let mut ts = tasks;
+            while({ Vec::len(&ts) > 0 }) {
+                match(Vec::pop(&mut ts)) { Some(f) => Vec::push(&mut rev, f), None => () }
+            };
+            let mut idx = 0usize;
+            while({ Vec::len(&rev) > 0 }) {
+                match(Vec::pop(&mut rev)) {
+                    Some(f) =>
+                        let target = idx % wcount;
+                        Vec::push(Vec::index_mut(&mut shards, target), (idx, f));
+                        idx = idx + 1usize,
+                    None => ()
+                }
+            };
+
+            let mut threads = Vec::new();
+            while({ Vec::len(&shards) > 0 }) {
+                match(Vec::pop(&mut shards)) {
+                    Some(shard) =>
+                        let sc = new_lcell(shard);
+                        let mut slots_copy = Vec::with_capacity(total);
+                        let mut k = 0usize;
+                        while({ k < total }) { Vec::push(&mut slots_copy, *Vec::index(&all_slots, k)); k = k + 1usize };
+                        let slc = new_lcell(slots_copy);
+                        Vec::push(&mut threads, spawn_shard_os(sc, slc)),
+                    None => ()
+                }
+            };
+            while({ Vec::len(&threads) > 0 }) {
+                match(Vec::pop(&mut threads)) {
+                    Some(t) => discard(join_os(t)),
+                    None => ()
+                }
+            };
+            let mut out = Vec::with_capacity(total);
+            let mut j = 0usize;
+            while({ j < total }) {
+                let slot = *Vec::index(&all_slots, j);
+                match(take_lcell(slot)) {
+                    Some(v) => Vec::push(&mut out, v),
+                    None => abort("reactor pool task did not finish")
+                };
+                j = j + 1usize
+            };
+            out
+        }
+    }
+}

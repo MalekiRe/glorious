@@ -926,3 +926,240 @@ pub fn run_net<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {| e} where 
         x => x
     }
 }
+
+// ---- Non-blocking / async reactor integration ----
+
+// Readiness wait performed by `run_net_nonblocking` whenever a non-blocking
+// socket operation returns `EAGAIN` / `EWOULDBLOCK` / `EINPROGRESS`.
+// `events`: bitmask of `EPOLLIN` (1) / `EPOLLOUT` (4).
+pub effect NetWait {
+    [1, 1] net_wait_fd(fd: i32, events: u32) -> u32
+}
+
+// (`SOCK_CLOEXEC` 524288 | `SOCK_NONBLOCK` 2048 = 526336.)
+unsafe fn open_socket_nb(addr: SocketAddr, kind: i32) -> Result<i32, IoError> {
+    let fd = socket(domain_of(addr), kind + 526336i32, 0i32);
+    if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
+}
+
+unsafe fn bound_nb(addr: SocketAddr, kind: i32, backlog: Option<i32>) -> Result<i32, IoError> {
+    match(open_socket_nb(addr, kind)) {
+        Err(e) => Err(e),
+        Ok(fd) =>
+            let at = malloc(128usize);
+            let len = put_addr(at, addr);
+            if(backlog.is_some()) { discard(set_int(fd, 1i32, 2i32, 1)) } else { () };
+            let r = bind(fd, at, len);
+            let done = if(r < 0i32) { Err(refused()) } else { Ok(()) };
+            free(at);
+            let listened = match(done) {
+                Ok(_) => match(backlog) { Some(n) => if(listen(fd, n) < 0i32) { Err(refused()) } else { Ok(()) }, None => Ok(()) },
+                Err(e) => Err(e)
+            };
+            match(listened) { Ok(_) => Ok(fd), Err(e) => close(fd); Err(e) }
+    }
+}
+
+fn connect_nb(addr: SocketAddr, _timeout: Option<Duration>) -> Result<i32, IoError> / {NetWait} {
+    match(unsafe { open_socket_nb(addr, 1i32) }) {
+        Err(e) => Err(e),
+        Ok(fd) =>
+            let init_res: Result<Bool, IoError> = unsafe {
+                let at = malloc(128usize);
+                let len = put_addr(at, addr);
+                let r = connect(fd, at, len);
+                let out = if(r == 0i32) { Ok(false) } else {
+                    let e = refused();
+                    if(e.code == 115) { Ok(true) } else { Err(e) }
+                };
+                free(at);
+                out
+            };
+            match(init_res) {
+                Err(e) => unsafe { discard(close(fd)) }; Err(e),
+                Ok(in_progress) =>
+                    if(not(in_progress)) { Ok(fd) } else {
+                        let _ = net_wait_fd(fd, 4u32);
+                        let check: Result<(), IoError> = unsafe {
+                            let v = malloc(4usize);
+                            let lenp = malloc(8usize);
+                            ptr_write(v, 32, 0);
+                            ptr_write(lenp, 32, 4);
+                            let asked = getsockopt(fd, 1i32, 4i32, v, lenp);
+                            let got = if(asked < 0i32) { Err(refused()) } else {
+                                let code = ptr_read<i64>(v, 32);
+                                if(code == 0) { Ok(()) } else { Err(IoError { code: code }) }
+                            };
+                            free(v);
+                            free(lenp);
+                            got
+                        };
+                        match(check) {
+                            Ok(_) => Ok(fd),
+                            Err(e) => unsafe { discard(close(fd)) }; Err(e)
+                        }
+                    }
+            }
+    }
+}
+
+fn accept_nb(fd: i32) -> Result<(i32, SocketAddr), IoError> / {NetWait} {
+    let mut done = false;
+    let mut out: Result<(i32, SocketAddr), IoError> = Err(IoError { code: 11 });
+    while({ not(done) }) {
+        let step: Result<Option<(i32, SocketAddr)>, IoError> = unsafe {
+            let at = malloc(128usize);
+            let lenp = malloc(8usize);
+            ptr_write(lenp, 32, 128);
+            let c = accept4(fd, at, lenp, 526336i32);
+            let got = if(c >= 0i32) { Ok(Some((c, addr_at(at)))) } else {
+                let e = refused();
+                if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
+            };
+            free(at);
+            free(lenp);
+            got
+        };
+        match(step) {
+            Ok(Some(pair)) => out = Ok(pair); done = true,
+            Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
+            Err(e) => out = Err(e); done = true
+        }
+    };
+    out
+}
+
+fn receive_nb(fd: i32, most: usize, peek: Bool) -> Result<Vec<u8>, IoError> / {NetWait} {
+    // (`MSG_PEEK` 2, `MSG_DONTWAIT` 64.)
+    let flags = (if(peek) { 2i32 } else { 0i32 }) + 64i32;
+    let mut done = false;
+    let mut out: Result<Vec<u8>, IoError> = Err(IoError { code: 11 });
+    while({ not(done) }) {
+        let step: Result<Option<Vec<u8>>, IoError> = unsafe {
+            let room = if(most < 1) { 1 } else { most };
+            let buf = malloc(room);
+            let k = int(recv(fd, buf, most, flags));
+            let got = if(k >= 0) {
+                let mut v = Vec::new();
+                vec_append_raw(&mut v, buf, k as usize);
+                Ok(Some(v))
+            } else {
+                let e = refused();
+                if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
+            };
+            free(buf);
+            got
+        };
+        match(step) {
+            Ok(Some(bytes)) => out = Ok(bytes); done = true,
+            Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
+            Err(e) => out = Err(e); done = true
+        }
+    };
+    out
+}
+
+fn send_nb(fd: i32, bytes: Vec<u8>) -> Result<usize, IoError> / {NetWait} {
+    // (`MSG_NOSIGNAL` 16384 | `MSG_DONTWAIT` 64 = 16448.)
+    let mut done = false;
+    let mut out: Result<usize, IoError> = Err(IoError { code: 11 });
+    while({ not(done) }) {
+        let step: Result<Option<usize>, IoError> = unsafe {
+            let n = Vec::len(&bytes);
+            let at = ptr_mut_address(Vec::as_mut_ptr(&bytes));
+            let k = int(send(fd, at, n, 16448i32));
+            if(k >= 0) { Ok(Some(k as usize)) } else {
+                let e = refused();
+                if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
+            }
+        };
+        match(step) {
+            Ok(Some(sent)) => out = Ok(sent); done = true,
+            Ok(None) => let _ = net_wait_fd(fd, 4u32); (),
+            Err(e) => out = Err(e); done = true
+        }
+    };
+    out
+}
+
+fn receive_from_nb(fd: i32, most: usize, peek: Bool) -> Result<(Vec<u8>, SocketAddr), IoError> / {NetWait} {
+    let flags = (if(peek) { 2i32 } else { 0i32 }) + 64i32;
+    let mut done = false;
+    let mut out: Result<(Vec<u8>, SocketAddr), IoError> = Err(IoError { code: 11 });
+    while({ not(done) }) {
+        let step: Result<Option<(Vec<u8>, SocketAddr)>, IoError> = unsafe {
+            let room = if(most < 1) { 1 } else { most };
+            let buf = malloc(room);
+            let at = malloc(128usize);
+            let lenp = malloc(8usize);
+            ptr_write(lenp, 32, 128);
+            let k = int(recvfrom(fd, buf, most, flags, at, lenp));
+            let got = if(k >= 0) {
+                let mut v = Vec::new();
+                vec_append_raw(&mut v, buf, k as usize);
+                Ok(Some((v, addr_at(at))))
+            } else {
+                let e = refused();
+                if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
+            };
+            free(buf);
+            free(at);
+            free(lenp);
+            got
+        };
+        match(step) {
+            Ok(Some(pair)) => out = Ok(pair); done = true,
+            Ok(None) => let _ = net_wait_fd(fd, 1u32); (),
+            Err(e) => out = Err(e); done = true
+        }
+    };
+    out
+}
+
+fn send_to_nb(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoError> / {NetWait} {
+    let mut done = false;
+    let mut out: Result<usize, IoError> = Err(IoError { code: 11 });
+    while({ not(done) }) {
+        let step: Result<Option<usize>, IoError> = unsafe {
+            let n = Vec::len(&bytes);
+            let from = ptr_mut_address(Vec::as_mut_ptr(&bytes));
+            let at = malloc(128usize);
+            let len = put_addr(at, addr);
+            let k = int(sendto(fd, from, n, 16448i32, at, len));
+            let got = if(k >= 0) { Ok(Some(k as usize)) } else {
+                let e = refused();
+                if(e.code == 4 or { e.code == 11 }) { Ok(None) } else { Err(e) }
+            };
+            free(at);
+            got
+        };
+        match(step) {
+            Ok(Some(sent)) => out = Ok(sent); done = true,
+            Ok(None) => let _ = net_wait_fd(fd, 4u32); (),
+            Err(e) => out = Err(e); done = true
+        }
+    };
+    out
+}
+
+// Run a `Net` computation in non-blocking mode, yielding via `NetWait` whenever
+// the kernel reports `EAGAIN` / `EINPROGRESS` so an `epoll` reactor can
+// multiplex many concurrent sockets on the same thread without blocking.
+pub fn run_net_nonblocking<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {NetWait | e} where T: Use<[1, 1]> {
+    handle(main()) {
+        socket_connect(addr, timeout, k) => k(connect_nb(addr, timeout)),
+        socket_listen(addr, backlog, k) => k(unsafe { bound_nb(addr, 1i32, Some(backlog)) }),
+        socket_accept(fd, k) => k(accept_nb(fd)),
+        socket_bind_datagram(addr, k) => k(unsafe { bound_nb(addr, 2i32, None) }),
+        socket_connect_datagram(fd, addr, k) => k(unsafe { connect_datagram_on(fd, addr) }),
+        socket_receive(fd, most, peek, k) => k(receive_nb(fd, most, peek)),
+        socket_send(fd, bytes, k) => k(send_nb(fd, bytes)),
+        socket_receive_from(fd, most, peek, k) => k(receive_from_nb(fd, most, peek)),
+        socket_send_to(fd, bytes, addr, k) => k(send_to_nb(fd, bytes, addr)),
+        socket_shutdown(fd, how, k) => k(unsafe { shutdown_on(fd, how) }),
+        socket_address(fd, peer, k) => k(unsafe { address_of(fd, peer) }),
+        socket_set(fd, option, k) => k(unsafe { set_option(fd, option) }),
+        resolve_host(host, port, k) => k(unsafe { resolve_on_s(host, port) }),
+        x => x
+    }
+}
