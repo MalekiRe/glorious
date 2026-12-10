@@ -89,7 +89,7 @@ fi
 
 # 4. x86_64-windows-gnu (Windows PE32+ .exe)
 if "$GLORIOUS" native "$work/hello.glorious" --target x86_64-windows-gnu -o "$work/hello_win64.exe" --stats; then
-    check_file_match "x86_64-windows-gnu PE32+ .exe" "$work/hello_win64.exe" "PE32\+ executable.*MS Windows.*x86-64"
+    check_file_match "x86_64-windows-gnu PE32+ .exe" "$work/hello_win64.exe" "PE32\+ executable.*(MS Windows.*x86-64|x86-64.*MS Windows)"
 else
     bad "x86_64-windows-gnu compile failed"
 fi
@@ -243,7 +243,7 @@ else
 fi
 
 if (cd "$WS" && "$GB" build --release --target x86_64-windows-gnu); then
-    check_file_match "workspace build --release --target x86_64-windows-gnu" "$WS/target/x86_64-windows-gnu/release/cli.exe" "PE32\+ executable.*MS Windows.*x86-64"
+    check_file_match "workspace build --release --target x86_64-windows-gnu" "$WS/target/x86_64-windows-gnu/release/cli.exe" "PE32\+ executable.*(MS Windows.*x86-64|x86-64.*MS Windows)"
 else
     bad "workspace build --release --target x86_64-windows-gnu failed"
 fi

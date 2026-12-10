@@ -31,7 +31,7 @@ check_pe64() {
         return 1
     fi
     desc=$(file "$path")
-    if printf '%s\n' "$desc" | grep -qE "PE32\+ executable.*MS Windows.*x86-64"; then
+    if printf '%s\n' "$desc" | grep -qE "PE32\+ executable.*(MS Windows.*x86-64|x86-64.*MS Windows)"; then
         ok "$label -> $desc"
     else
         bad "$label (unexpected file type: $desc)"
