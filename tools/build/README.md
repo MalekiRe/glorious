@@ -8,17 +8,36 @@ they need found: by path, from git, or from a registry. Written in Glorious
 
 ## Commands
 
-    glorious-build [--manifest-path PATH] [--target-dir DIR] COMMAND
+    glorious-build [--manifest-path PATH] [--target-dir DIR] [--locked] [--offline] [--frozen] COMMAND
 
 | command | what it does |
 |---|---|
 | `new NAME [--lib]` | a package to start from, in the directory `NAME` |
-| `build [--bin NAME]` | the package's programs (or the one named), `target/bin/NAME` |
-| `run [--bin NAME] [--] [ARGS...]` | built, and run with these arguments; its exit code is glorious-build's |
-| `check [--bin NAME]` | compiled, nothing made; a library is checked alone, and each of its programs |
+| `build [-p PKG] [--release] [--bin NAME]` | the package's programs (or the one named), `target/bin/NAME` |
+| `run [-p PKG] [--release] [--bin NAME] [--] [ARGS...]` | built, and run with these arguments; its exit code is glorious-build's |
+| `check [-p PKG] [--release] [--bin NAME]` | compiled, nothing made (incrementally cached via `.stamp`) |
+| `test [-p PKG] [--release] [--filter PAT]` | builds and runs `tests/*.glorious` and `[[test]]` suites |
 | `clean` | `target` taken away |
-| `update [NAME...]` | the packages fetched (git, registry) chosen again, not as locked; all of them, or those named |
-| `publish` | the package put in the registry |
+| `update [-p PKG] [NAME...]` | the packages fetched (git, registry) chosen again, not as locked; all of them, or those named |
+| `publish [-p PKG]` | the package put in the registry |
+| `tree [-p PKG]` | prints the resolved dependency graph as an ASCII tree |
+| `fmt [-p PKG] [--check]` | formats package sources via `GLORIOUS_FMT` / `glorious-fmt` |
+| `doc [-p PKG] [--markdown] [--out DIR]` | generates documentation via `GLORIOUS_DOC` / `glorious-doc` |
+
+Global flags:
+- `--locked`: require `Glorious.lock` to exist and match resolved dependencies without modifying it.
+- `--offline`: disallow network `git clone`/`git fetch` (use locally cached checkouts only).
+- `--frozen`: equivalent to `--locked --offline`.
+- `-V` / `--version`: print `glorious-build` version.
+
+Multi-package workspaces are supported via `[workspace]` in a root `Glorious.toml`:
+
+```toml
+[workspace]
+members = ["mylib", "myapp"]
+```
+
+Workspace commands share `<workspace>/target` by default and accept `-p NAME` / `--package NAME` to target an individual member.
 
 The package is the one whose `Glorious.toml` is in the directory the
 command runs in or the nearest above it, or the one `--manifest-path`

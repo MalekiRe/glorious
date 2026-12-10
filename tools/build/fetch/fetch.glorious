@@ -29,7 +29,9 @@ pub struct Fetch {
     // The packages to find again rather than as locked; all of them where
     // `update_all`.
     pub update: Vec<String>,
-    pub update_all: Bool
+    pub update_all: Bool,
+    // Disallow network / git clone & fetch when true.
+    pub offline: Bool
 }
 
 fn text(s: &str) -> String { String::from(s) }
@@ -131,10 +133,16 @@ pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str) -> Result<(String
     } else { () };
     let failed = fn(e: String) -> String { text("could not fetch ") + tick(name).as_str() + " from " + url + ": " + e.as_str() };
     if(not(fsx::is_dir(db.as_str()))) {
+        if(f.offline) {
+            @from_git(Err(text("cannot fetch ") + tick(name).as_str() + " from " + url + " in `--offline` mode (not cached in " + f.home.as_str() + "): re-run without `--offline`"))
+        } else { () };
         say::status("Fetching", url);
         match(fsx::make_dirs(paths::parent(db.as_str()).as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
         match(git(args("clone --bare --quiet @a @b", url, db.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) }
     } else if(commit.len() == 0 or { not(has_commit(db.as_str(), commit.as_str())) }) {
+        if(f.offline) {
+            @from_git(Err(text("cannot fetch ") + tick(name).as_str() + " from " + url + " in `--offline` mode (commit not cached in " + f.home.as_str() + "): re-run without `--offline`"))
+        } else { () };
         say::status("Fetching", url);
         match(git(args("-C @a fetch --quiet --force --tags @b +refs/heads/*:refs/heads/*", db.as_str(), url, ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) }
     } else { () };
