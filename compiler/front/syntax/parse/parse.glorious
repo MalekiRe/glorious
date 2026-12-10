@@ -917,7 +917,12 @@ fn parse_postfix(p: &mut P, no_block: Bool) -> i64 {
         } else if(at_p(p, "[")) { bump(p); expr(p); close(p, "]"); finish(p, m, Kind::IndexExpr); shape = S_CALL }
         else if(at_p(p, ".")) {
             let c1 = cl(p, 1);
-            if(c1 == INT or { c1 == IDENT }) { bump2(p); finish(p, m, Kind::FieldExpr); shape = if(c1 == IDENT or { shape == S_NAME } or { shape == S_CALL }) { S_FIELD } else { S_OTHER } }
+            if(c1 == INT or { c1 == IDENT }) {
+                let is_await = c1 == IDENT and { tx(p, 1) == "await" } and { not(is_p(p, 2, "(")) };
+                bump2(p); finish(p, m, Kind::FieldExpr);
+                if(is_await) { finish(p, m, Kind::CallExpr); shape = S_CALL }
+                else { shape = if(c1 == IDENT or { shape == S_NAME } or { shape == S_CALL }) { S_FIELD } else { S_OTHER } }
+            }
             else { fail(p, "expected a field after `.`"); bump(p); finish(p, m, Kind::FieldExpr); going = false }
         } else { going = false }
     };

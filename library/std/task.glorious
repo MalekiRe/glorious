@@ -7,7 +7,15 @@ use std::vec::{Vec, IntoIter, ToVec};
 use std::collections::{VecDeque};
 use std::iterator::{Iterator, next};
 use std::c::{malloc, free};
-use std::thread::{spawn_os, join_os, OsThread, AtomicInt, fetch_add};
+use std::thread::{spawn_os, join_os, OsThread, Detached, Handle, join as thread_join, Threads, AtomicInt, fetch_add};
+use std::reactor::{
+    Reactor, AsyncSleep, AsyncIo, EPOLLIN,
+    wait_fd, sleep_until_ns, reactor_yield, spawn_fiber,
+    sleep_ms
+};
+use std::time::{Clock, Sleep, Duration, now, monotonic, sleep};
+use std::net::{Net, run_net};
+use std::error::{IoError};
 
 extern "C" {
     fn glo_abi_pool_sync_new() -> usize;
@@ -47,9 +55,16 @@ struct TaskSlot<T> {
     done_ev: usize
 }
 
+struct FiberSlot<T> {
+    done: Bool,
+    cancelled: Bool,
+    result: Option<T>
+}
+
 enum TaskInner<T> {
     Inline(T),
-    Pooled { slot: LinearCell<TaskSlot<T>>, done_ev: usize }
+    Pooled { slot: LinearCell<TaskSlot<T>>, done_ev: usize },
+    Fiber { slot: LinearCell<FiberSlot<T>> }
 }
 
 // Work that was started: its result is had by waiting for it. A handle has
@@ -146,17 +161,45 @@ fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> CancelOutc
     }
 }
 
+fn cancel_fiber<T>(slot: LinearCell<FiberSlot<T>>) -> CancelOutcome<T> where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        FiberSlot { done, cancelled: _, result } =>
+            if(done) {
+                put_lcell(slot, FiberSlot { done: true, cancelled: true, result: None });
+                match(result) {
+                    Some(v) => CancelOutcome::Completed(v),
+                    None => CancelOutcome::Cancelled
+                }
+            } else {
+                put_lcell(slot, FiberSlot { done: false, cancelled: true, result: result });
+                CancelOutcome::Cancelled
+            }
+    }
+}
+
 fn finish_join<T>(task: Task<T>) -> Result<T, TaskError> where T: Use<[1, 1]> {
     match(task) {
         Task { inner: TaskInner::Inline(result) } => Ok(result),
-        Task { inner: TaskInner::Pooled { slot, done_ev } } => join_pooled(slot, done_ev)
+        Task { inner: TaskInner::Pooled { slot, done_ev } } => join_pooled(slot, done_ev),
+        Task { inner: TaskInner::Fiber { slot } } =>
+            let s = take_lcell(slot);
+            match(s) {
+                FiberSlot { done, cancelled, result } =>
+                    put_lcell(slot, FiberSlot { done: done, cancelled: cancelled, result: None });
+                    match(result) {
+                        Some(v) => Ok(v),
+                        None => if(cancelled) { Err(TaskError::Cancelled) } else { Err(TaskError::Failed) }
+                    }
+            }
     }
 }
 
 fn finish_cancel<T>(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
     match(task) {
         Task { inner: TaskInner::Inline(result) } => CancelOutcome::Completed(result),
-        Task { inner: TaskInner::Pooled { slot, done_ev } } => cancel_pooled(slot, done_ev)
+        Task { inner: TaskInner::Pooled { slot, done_ev } } => cancel_pooled(slot, done_ev),
+        Task { inner: TaskInner::Fiber { slot } } => cancel_fiber(slot)
     }
 }
 
@@ -436,4 +479,326 @@ pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / e where A: ToVec<El
     let mut out = Vec::new();
     made(&mut done, 0, n, &mut out);
     out
+}
+
+// ---- Rust-Ergonomic Postfix `.await` & Reactor-Backed Linear `Task<T>` ----
+
+fn await_fiber_loop<T>(slot: LinearCell<FiberSlot<T>>) -> T / {Reactor} where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        FiberSlot { done, cancelled, result } =>
+            match(result) {
+                Some(v) =>
+                    put_lcell(slot, FiberSlot { done: true, cancelled: cancelled, result: None });
+                    v,
+                None =>
+                    put_lcell(slot, FiberSlot { done: done, cancelled: cancelled, result: None });
+                    reactor_yield();
+                    tail await_fiber_loop(slot)
+            }
+    }
+}
+
+fn await_pooled_loop<T>(slot: LinearCell<TaskSlot<T>>) -> T where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        TaskSlot { state, result, done_ev } =>
+            match(result) {
+                Some(v) =>
+                    put_lcell(slot, TaskSlot { state: state, result: None, done_ev: done_ev });
+                    v,
+                None =>
+                    put_lcell(slot, TaskSlot { state: state, result: None, done_ev: done_ev });
+                    os_yield_now();
+                    tail await_pooled_loop(slot)
+            }
+    }
+}
+
+fn await_task_inner<T>(task: Task<T>) -> T / {Reactor} where T: Use<[1, 1]> {
+    match(task) {
+        Task { inner: TaskInner::Inline(v) } => v,
+        Task { inner: TaskInner::Pooled { slot, done_ev: _ } } => await_pooled_loop(slot),
+        Task { inner: TaskInner::Fiber { slot } } => await_fiber_loop(slot)
+    }
+}
+
+// Spawn a concurrent async fiber on the active `Reactor`, returning a linear
+// `Use<[1, 1]>` `Task<T>` handle that MUST be consumed via `.await` or `.cancel()`.
+// Supports Rust-ergonomic trailing blocks: `spawn_task { sleep_ms(10u64); 42 }.await`.
+pub fn spawn_task<T, F>(work: F) -> Task<T> / {Reactor}
+where
+    F: Fn<(), Output = T, Effects = {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> + 'static + Use<[0, 1]>,
+    T: Use<[1, 1]>
+{
+    let slot = new_lcell(FiberSlot { done: false, cancelled: false, result: None });
+    let work_cell = new_lcell<Option<F>>(Some(work));
+    spawn_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        let s0 = take_lcell(slot);
+        let run_it = match(s0) {
+            FiberSlot { done, cancelled, result } =>
+                if(cancelled) {
+                    put_lcell(slot, FiberSlot { done: true, cancelled: true, result: result });
+                    false
+                } else {
+                    put_lcell(slot, FiberSlot { done: done, cancelled: false, result: result });
+                    true
+                }
+        };
+        if(run_it) {
+            match(take_lcell(work_cell)) {
+                Some(f) =>
+                    let r = f();
+                    let s1 = take_lcell(slot);
+                    match(s1) {
+                        FiberSlot { done: _, cancelled, result: old_res } =>
+                            match(old_res) {
+                                Some(_) => abort("fiber task slot already populated"),
+                                None => ()
+                            };
+                            put_lcell(slot, FiberSlot { done: true, cancelled: cancelled, result: Some(r) })
+                    },
+                None => ()
+            }
+        } else {
+            discard(take_lcell(work_cell))
+        }
+    });
+    Task { inner: TaskInner::Fiber { slot: slot } }
+}
+
+impl<T> Task<T> {
+    // Wrap an already-computed value as a linear `Task<T>` (zero allocations, zero syscalls).
+    pub fn ready(value: T) -> Task<T> where T: Use<[1, 1]> {
+        Task { inner: TaskInner::Inline(value) }
+    }
+
+    // Wait for the task to complete on the active reactor and return its value.
+    pub fn join(task: Task<T>) -> T / {Reactor} where T: Use<[1, 1]> {
+        await_task_inner(task)
+    }
+
+    // Inherent `.await` method (guaranteed-resuming `{Reactor}` effect, so multiple
+    // live linear `Task<T>` handles can be awaited in sequence: `let a = ...; let b = ...; (a.await, b.await)`).
+    pub fn await(task: Task<T>) -> T / {Reactor} where T: Use<[1, 1]> {
+        await_task_inner(task)
+    }
+
+    // Cancel the task, consuming its linear handle without leaking resources.
+    pub fn cancel(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
+        finish_cancel(task)
+    }
+}
+
+impl<T> Await for Task<T> where T: Use<[1, 1]> {
+    type Output = T;
+    type Effects = {Reactor};
+    fn await(task: Task<T>) -> T / {Reactor} {
+        await_task_inner(task)
+    }
+}
+
+// An immediately-ready awaitable value that requires ZERO effects to `.await`.
+pub struct Ready<T> { value: T }
+
+impl<T> Ready<T> {
+    pub fn new(value: T) -> Ready<T> where T: Use<[1, 1]> { Ready { value: value } }
+    pub fn await(r: Ready<T>) -> T where T: Use<[1, 1]> { match(r) { Ready { value } => value } }
+}
+
+pub fn ready<T>(value: T) -> Ready<T> where T: Use<[1, 1]> { Ready { value: value } }
+
+impl<T> Await for Ready<T> where T: Use<[1, 1]> {
+    type Output = T;
+    type Effects = {};
+    fn await(r: Ready<T>) -> T { match(r) { Ready { value } => value } }
+}
+
+// Postfix `.await` support for OS threads and scoped threads.
+impl<T> Await for OsThread<T> where T: Use<[1, 1]> {
+    type Output = T;
+    type Effects = {};
+    fn await(t: OsThread<T>) -> T { join_os(t) }
+}
+
+impl<T> Await for Detached<T> where T: Use<[1, 1]> {
+    type Output = T;
+    type Effects = {};
+    fn await(d: Detached<T>) -> T { Detached::wait(d) }
+}
+
+impl<'h, T> Await for Handle<'h, T> where T: Use<[1, 1]> {
+    type Output = T;
+    type Effects = {Threads};
+    fn await(h: Handle<'h, T>) -> T / {Threads} { thread_join(h) }
+}
+
+// Await two computations and return both results as a tuple.
+// Zero-color: propagates the combined effect rows of both awaitables.
+pub fn join2<A, B, OA, OB>(a: A, b: B) -> (OA, OB) / <A as Await>::Effects + <B as Await>::Effects
+where
+    A: Await<Output = OA> + Use<[1, 1]>,
+    B: Await<Output = OB> + Use<[1, 1]>,
+    OA: Use<[1, 1]>,
+    OB: Use<[1, 1]>
+{
+    let ra = <A as Await>::await(a);
+    let rb = <B as Await>::await(b);
+    (ra, rb)
+}
+
+fn try_take_fiber<T>(slot: LinearCell<FiberSlot<T>>) -> Option<T> where T: Use<[1, 1]> {
+    let s = take_lcell(slot);
+    match(s) {
+        FiberSlot { done, cancelled, result } =>
+            if(done) {
+                put_lcell(slot, FiberSlot { done: true, cancelled: cancelled, result: None });
+                result
+            } else {
+                put_lcell(slot, FiberSlot { done: false, cancelled: cancelled, result: result });
+                None
+            }
+    }
+}
+
+fn select_fibers_yield<T>(
+    sa: LinearCell<FiberSlot<T>>,
+    sb: LinearCell<FiberSlot<T>>
+) -> T / {Reactor} {
+    match(try_take_fiber(sa)) {
+        Some(va) => discard(cancel_fiber(sb)); va,
+        None =>
+            match(try_take_fiber(sb)) {
+                Some(vb) => discard(cancel_fiber(sa)); vb,
+                None => reactor_yield(); tail select_fibers_yield(sa, sb)
+            }
+    }
+}
+
+// Race two concurrent `Task<T>`s on the reactor: returns whichever completes
+// first and cleanly cancels the other linear handle.
+pub fn select_first<T>(a: Task<T>, b: Task<T>) -> T / {Reactor} {
+    match(a) {
+        Task { inner: TaskInner::Inline(va) } => discard(finish_cancel(b)); va,
+        Task { inner: TaskInner::Pooled { slot, done_ev: _ } } =>
+            discard(finish_cancel(b));
+            await_pooled_loop(slot),
+        Task { inner: TaskInner::Fiber { slot: sa } } =>
+            match(b) {
+                Task { inner: TaskInner::Inline(vb) } => discard(cancel_fiber(sa)); vb,
+                Task { inner: TaskInner::Pooled { slot, done_ev: _ } } =>
+                    discard(cancel_fiber(sa));
+                    await_pooled_loop(slot),
+                Task { inner: TaskInner::Fiber { slot: sb } } => select_fibers_yield(sa, sb)
+            }
+    }
+}
+
+// ---- Deterministic 0ms In-Memory Reactor Handler (Unit Testing `.await`) ----
+
+struct InlineReady(fn() -> InlineStep / {Console})
+impl Use<[0, 1]> for InlineReady {}
+
+struct InlineUnit(fn(()) -> InlineStep / {Console})
+impl Use<[0, 1]> for InlineUnit {}
+
+struct InlineFd(fn(u32) -> InlineStep / {Console})
+impl Use<[0, 1]> for InlineFd {}
+
+enum InlineStep {
+    Done,
+    YieldUnit(InlineUnit),
+    YieldFd(InlineFd),
+    Spawned { child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}, cont: InlineUnit }
+}
+impl Use<[0, 1]> for InlineStep {}
+
+fn inline_unsupported_io() -> IoError { IoError { code: 38 } }
+
+fn start_inline_fiber(
+    work: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> InlineStep / {Console} {
+    handle run_net(fn() / {Net, Reactor, Console} {
+        handle {
+            handle {
+                work()
+            } {
+                sleep_ms(_ms, k) => reactor_yield(); k(()),
+                sleep(_d, k) => reactor_yield(); k(()),
+                now(k) => k(0),
+                monotonic(k) => k(0),
+                x => x
+            }
+        } {
+            async_wait_readable(_fd, k) => k(Ok(EPOLLIN)),
+            async_wait_writable(_fd, k) => k(Ok(4u32)),
+            tcp_listen(_a, _b, k) => k(Err(inline_unsupported_io())),
+            tcp_accept(_fd, k) => k(Err(inline_unsupported_io())),
+            tcp_connect(_a, k) => k(Err(inline_unsupported_io())),
+            tcp_read(_fd, _m, k) => k(Err(inline_unsupported_io())),
+            tcp_write(_fd, _bs, k) => k(Err(inline_unsupported_io())),
+            tcp_write_all(_fd, _bs, k) => k(Err(inline_unsupported_io())),
+            tcp_close(_fd, k) => k(Ok(())),
+            tcp_local_addr(_fd, k) => k(Err(inline_unsupported_io())),
+            x => x
+        }
+    }) {
+        _ => InlineStep::Done,
+        wait_fd(_fd, _events, k) => InlineStep::YieldFd(InlineFd(k)),
+        sleep_until_ns(_deadline, k) => InlineStep::YieldUnit(InlineUnit(k)),
+        reactor_yield(k) => InlineStep::YieldUnit(InlineUnit(k)),
+        spawn_fiber(child, k) => InlineStep::Spawned { child: child, cont: InlineUnit(k) }
+    }
+}
+
+fn inline_unit_ready(cont: InlineUnit) -> InlineReady {
+    match(cont) { InlineUnit(kf) => InlineReady({ kf(()) }) }
+}
+
+fn inline_fd_ready(cont: InlineFd) -> InlineReady {
+    match(cont) { InlineFd(kf) => InlineReady({ kf(EPOLLIN) }) }
+}
+
+fn inline_child_ready(
+    child: fn() -> () / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> InlineReady {
+    InlineReady({ start_inline_fiber(child) })
+}
+
+// Deterministic in-memory runner for `Reactor` + `spawn_task` + `.await`:
+// runs all fibers cooperatively in 0ms with virtual zero-wait timers, so the
+// exact same `.await` code that runs on Linux `epoll` under `run_reactor` can
+// be unit-tested deterministically in 0ms.
+pub fn run_tasks_inline<R>(
+    body: fn() -> R / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}
+) -> R / {Console} where R: Use<[1, 1]> {
+    let out = new_lcell<Option<R>>(None);
+    let mut ready_q: VecDeque<InlineReady> = VecDeque::new();
+    VecDeque::push_back(&mut ready_q, InlineReady({
+        start_inline_fiber(fn() / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+            let r = body();
+            match(take_lcell(out)) {
+                Some(_) => abort("inline reactor root completed twice"),
+                None => put_lcell(out, Some(r))
+            }
+        })
+    }));
+    while({ VecDeque::len(&ready_q) > 0 }) {
+        match(VecDeque::pop_front(&mut ready_q)) {
+            Some(InlineReady(step_fn)) =>
+                match(step_fn()) {
+                    InlineStep::Done => (),
+                    InlineStep::YieldUnit(cont) => VecDeque::push_back(&mut ready_q, inline_unit_ready(cont)),
+                    InlineStep::YieldFd(cont) => VecDeque::push_back(&mut ready_q, inline_fd_ready(cont)),
+                    InlineStep::Spawned { child, cont } =>
+                        VecDeque::push_back(&mut ready_q, inline_child_ready(child));
+                        VecDeque::push_back(&mut ready_q, inline_unit_ready(cont))
+                },
+            None => ()
+        }
+    };
+    match(take_lcell(out)) {
+        Some(r) => r,
+        None => abort("inline reactor root did not finish")
+    }
 }

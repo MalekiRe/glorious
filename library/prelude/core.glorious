@@ -175,3 +175,12 @@ fn opt_both<A, B>(a: Option<A>, b: Option<B>) -> Option<(A, B)> {
         None => discard(b); None
     }
 }
+
+// A computation that can be awaited with postfix `.await`.
+// `Effects` is the effect row performed when awaiting — zero `async fn` coloring.
+#[lang(Await)]
+pub trait Await {
+    type Output;
+    type Effects: EffectRow = {};
+    fn await(Self) -> Self::Output / Self::Effects;
+}
