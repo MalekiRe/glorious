@@ -1,0 +1,8 @@
+[package]
+name = "lint"
+version = "0.1.0"
+entry = "lint.glorious"
+description = "glorious-lint: idiomatic linter for Glorious sources"
+
+[dependencies]
+front = { path = "../../../compiler/front" }

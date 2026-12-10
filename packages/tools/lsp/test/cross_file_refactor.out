@@ -1,0 +1,22 @@
+Content-Length: 984
+
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"semanticTokensProvider":{"legend":{"tokenTypes":["keyword","comment","string","number","operator","variable","function","type","namespace","typeParameter","parameter","enumMember","property","method","decorator"],"tokenModifiers":[]},"full":true,"range":false},"documentSymbolProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentHighlightProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"workspaceSymbolProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":[".",":","[","("]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"inlayHintProvider":true,"codeActionProvider":true},"serverInfo":{"name":"glorious-lsp","version":"0.1.0"}}}Content-Length: 153
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","version":1,"diagnostics":[]}}Content-Length: 301
+
+{"jsonrpc":"2.0","id":2,"result":[{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","range":{"start":{"line":13,"character":14},"end":{"line":13,"character":19}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":6,"character":11},"end":{"line":6,"character":16}}}]}Content-Length: 1234
+
+{"jsonrpc":"2.0","id":3,"result":[{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","range":{"start":{"line":9,"character":44},"end":{"line":9,"character":45}}},{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","range":{"start":{"line":17,"character":18},"end":{"line":17,"character":19}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":1,"character":23},"end":{"line":1,"character":24}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":4,"character":50},"end":{"line":4,"character":51}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":5,"character":37},"end":{"line":5,"character":38}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":6,"character":56},"end":{"line":6,"character":57}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":6,"character":61},"end":{"line":6,"character":62}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":12,"character":34},"end":{"line":12,"character":35}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":12,"character":40},"end":{"line":12,"character":41}}}]}Content-Length: 155
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","version":1,"diagnostics":[]}}Content-Length: 301
+
+{"jsonrpc":"2.0","id":4,"result":[{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","range":{"start":{"line":13,"character":14},"end":{"line":13,"character":19}}},{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","range":{"start":{"line":6,"character":11},"end":{"line":6,"character":16}}}]}Content-Length: 161
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","version":1,"diagnostics":[]}}Content-Length: 151
+
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","version":1,"diagnostics":[]}}Content-Length: 546
+
+{"jsonrpc":"2.0","id":5,"result":{"changes":{"file:///tmp/glorious-lsp-test/nav.glorious":[{"range":{"start":{"line":4,"character":20},"end":{"line":4,"character":24}},"newText":"measure"},{"range":{"start":{"line":10,"character":16},"end":{"line":10,"character":20}},"newText":"measure"}],"file:///tmp/glorious-lsp-test/shapes/shapes.glorious":[{"range":{"start":{"line":5,"character":7},"end":{"line":5,"character":11}},"newText":"measure"},{"range":{"start":{"line":12,"character":41},"end":{"line":12,"character":45}},"newText":"measure"}]}}}Content-Length: 39
+
+{"jsonrpc":"2.0","id":99,"result":null}
+-- exit 0

@@ -1,0 +1,304 @@
+// Quick-fix code actions (`textDocument/codeAction`):
+// 1. Rewrite `if(c) { ... } else { () }` -> `when(c) { ... }`.
+// 2. Add missing/unhandled effect to the enclosing function signature.
+// 3. Add explicit type annotation `: T` to an untyped `let` binding.
+// 4. Rewrite legacy braced-pipe effect rows to modern `/ E` / `/ A + E` syntax.
+
+use std::vec::{Vec};
+use std::json::{Json};
+use std::host::{FileRead, FileList};
+use crate::front::syntax::{Kind, Tree, is_type, is_pattern};
+use crate::front::types::{Cx, NONE};
+use crate::navigate::{Names};
+use crate::source::{Doc, Source, byte_at, range, is_name};
+use crate::typed::{with_types, put_back, span_type, extract_unhandled_effect, find_substr};
+use crate::rpc::{member};
+
+fn overlaps(a: usize, b: usize, rfrom: usize, rto: usize) -> Bool {
+    a <= rto and { rfrom <= b }
+}
+
+fn make_edit(src: &Source, uri: &str, from: usize, to: usize, new_text: &str) -> Json {
+    let text_edit = Json::Object(Vec::from_array([
+        member("range", range(src, from, to)),
+        member("newText", Json::from_str(new_text))
+    ]));
+    let changes = Json::Object(Vec::from_array([
+        member(uri, Json::Array(Vec::from_array([text_edit])))
+    ]));
+    Json::Object(Vec::from_array([member("changes", changes)]))
+}
+
+fn make_action(title: &str, kind: &str, edit: Json) -> Json {
+    Json::Object(Vec::from_array([
+        member("title", Json::from_str(title)),
+        member("kind", Json::from_str(kind)),
+        member("edit", edit)
+    ]))
+}
+
+// Is `blk` an empty `{}` or `{ () }` block?
+fn is_unit_block(t: &Tree, blk: usize) -> Bool {
+    if(Tree::kind(t, blk) != Kind::Block) { false } else {
+        let stmts = Tree::statements(t, blk);
+        if(stmts.len() == 0) { true }
+        else if(stmts.len() == 1) {
+            let s0 = stmts[0];
+            let k0 = Tree::kind(t, s0);
+            let txt = Tree::text_of(t, s0).trim();
+            (k0 == Kind::ExprStmt or { k0 == Kind::TupleExpr }) and { txt == "()" }
+        } else { false }
+    }
+}
+
+// Is `node` a `CallExpr` of the form `if(cond) { ... }`?
+fn is_if_call(t: &Tree, node: usize) -> Bool {
+    if(Tree::kind(t, node) != Kind::CallExpr) { false } else {
+        let kids = Tree::children(t, node);
+        if(kids.len() < 3) { false } else {
+            let k0 = Tree::kind(t, kids[0]);
+            let k1 = Tree::kind(t, kids[1]);
+            let k2 = Tree::kind(t, kids[2]);
+            k0 == Kind::NameExpr and { Tree::text_of(t, kids[0]) == "if" }
+                and { k1 == Kind::ArgList }
+                and { k2 == Kind::Block or { k2 == Kind::ArmBlock } }
+        }
+    }
+}
+
+// Is `node`'s parent an `else` binary expression (e.g. `else if(...)`)?
+fn parent_is_else(t: &Tree, node: usize) -> Bool {
+    match(Tree::parent(t, node)) {
+        Some(p) => Tree::kind(t, p) == Kind::BinaryExpr and { Tree::own_token(t, p, "else").is_some() },
+        None => false
+    }
+}
+
+// Quick fix 1: `if(c) { ... } else { () }` -> `when(c) { ... }`.
+fn collect_if_else_unit_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
+    let t = &src.tree;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::BinaryExpr and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
+            let (a, b) = Tree::span(t, c);
+            when(overlaps(a, b, rfrom, rto)) {
+                let kids = Tree::children(t, c);
+                when(kids.len() == 2 and { is_if_call(t, kids[0]) } and { is_unit_block(t, kids[1]) }) {
+                    let lhs_text = Tree::text_of(t, kids[0]);
+                    when(lhs_text.starts_with("if")) {
+                        let new_text = String::from("when") + lhs_text.slice(2, lhs_text.len());
+                        let edit = make_edit(src, uri, a, b, new_text.as_str());
+                        Vec::push(out, make_action("Rewrite as `when(...) { ... }`", "quickfix", edit))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Collect missing effect names for `fn_node` from both LSP context diagnostics
+// and stage 2 `cx.errors`.
+fn missing_effects_for_fn(t: &Tree, cx: &Cx, f: usize, fn_node: usize, params: &Json) -> Vec<String> {
+    let (fn_s, fn_e) = Tree::span(t, fn_node);
+    let mut effs: Vec<String> = Vec::new();
+    match(Json::get(params, "context")) {
+        Some(ctx) => match(Json::get(ctx, "diagnostics")) {
+            Some(ds) => match(Json::as_array(ds)) {
+                Some(arr) =>
+                    for_n(arr.len()) { j =>
+                        match(Json::get(&arr[j], "message")) {
+                            Some(mv) => match(Json::as_str(mv)) {
+                                Some(msg) => match(extract_unhandled_effect(msg)) {
+                                    Some(en) => when(not(effs.contains(&en))) { Vec::push(&mut effs, en) },
+                                    None => ()
+                                },
+                                None => ()
+                            },
+                            None => ()
+                        }
+                    },
+                None => ()
+            },
+            None => ()
+        },
+        None => ()
+    };
+    for_n(cx.errors.len()) { ei =>
+        let err = &cx.errors[ei];
+        let in_fn = (err.file == f and { err.at >= fn_s } and { err.at <= fn_e })
+            or { err.sec_file == f and { err.sec_start >= fn_s } and { err.sec_end <= fn_e } };
+        when(in_fn and { err.code.as_str() == "E0202" }) {
+            match(extract_unhandled_effect(err.message.as_str())) {
+                Some(en) => when(not(effs.contains(&en))) { Vec::push(&mut effs, en) },
+                None => ()
+            }
+        }
+    };
+    effs
+}
+
+// Quick fix 2: Add missing/unhandled effect to enclosing `fn` signature.
+fn collect_missing_effect_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfrom: usize, rto: usize, params: &Json, out: &mut Vec<Json>) {
+    let t = &src.tree;
+    // Find innermost `Kind::Fn` overlapping the requested range.
+    let mut best_fn = NONE;
+    let mut best_w = NONE;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::Fn and { Tree::fn_body(t, c).is_some() }) {
+            let (fs, fe) = Tree::span(t, c);
+            when(overlaps(fs, fe, rfrom, rto) and { fe - fs <= best_w }) {
+                best_fn = c;
+                best_w = fe - fs
+            }
+        }
+    };
+    when(best_fn != NONE) {
+        let effs = missing_effects_for_fn(t, cx, f, best_fn, params);
+        let fname = Tree::name_text(t, best_fn);
+        for_n(effs.len()) { ei =>
+            let ename = effs[ei].as_str();
+            let existing_er = match(Tree::fn_result(t, best_fn)) {
+                Some(r) => Tree::result_effects(t, r),
+                None => None
+            };
+            match(existing_er) {
+                Some(er) =>
+                    let (es, ee) = Tree::span(t, er);
+                    let raw = Tree::text_of(t, er).trim();
+                    if(raw.starts_with("{") and { raw.ends_with("}") }) {
+                        let inner = raw.slice(1, raw.len() - 1).trim();
+                        let (from, to, new_text) = if(inner.len() == 0) {
+                            (es, ee, String::from("{") + ename + "}")
+                        } else {
+                            (ee - 1, ee - 1, String::from(", ") + ename)
+                        };
+                        let title = String::from("Add effect `") + ename + "` to `" + fname + "`";
+                        Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, from, to, new_text.as_str())))
+                    } else {
+                        let new_text = String::from(ename) + " + ";
+                        let title = String::from("Add effect `") + ename + "` to `" + fname + "`";
+                        Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, es, es, new_text.as_str())))
+                    },
+                None =>
+                    let ins = match(Tree::fn_result(t, best_fn)) {
+                        Some(r) => Tree::span(t, r).1,
+                        None => match(Tree::child(t, best_fn, Kind::Params)) { Some(pn) => Tree::span(t, pn).1, None => NONE }
+                    };
+                    when(ins != NONE) {
+                        let new_text = String::from(" / {") + ename + "}";
+                        let title = String::from("Add `/ {") + ename + "}` to `" + fname + "`";
+                        Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, ins, ins, new_text.as_str())))
+                    }
+            }
+        }
+    }
+}
+
+// Name token of a simple `NamePat` or `MutPat`.
+fn simple_pat_name_span(t: &Tree, pat: usize) -> Option<(usize, usize)> {
+    let pk = Tree::kind(t, pat);
+    if(pk == Kind::NamePat or { pk == Kind::MutPat }) {
+        let own = Tree::own_tokens(t, pat);
+        let mut j = own.len();
+        let mut tok = NONE;
+        while({ tok == NONE and { j > 0 } }) {
+            j = j - 1;
+            when(is_name(t, own[j])) { tok = own[j] }
+        };
+        if(tok != NONE) { Some((t.tokens[tok].start, t.tokens[tok].end)) } else { None }
+    } else { None }
+}
+
+// Quick fix 3: Add explicit `: Type` annotation to an untyped `let` binding.
+fn collect_let_type_fixes(src: &Source, uri: &str, cx: &Cx, f: usize, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
+    let t = &src.tree;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::LetStmt) {
+            let (ls, le) = Tree::span(t, c);
+            when(overlaps(ls, le, rfrom, rto)) {
+                let kids = Tree::children(t, c);
+                let mut typed = false;
+                let mut pat = NONE;
+                for_n(kids.len()) { j =>
+                    let kk = Tree::kind(t, kids[j]);
+                    when(is_type(kk)) { typed = true };
+                    when(pat == NONE and { is_pattern(kk) }) { pat = kids[j] }
+                };
+                when(not(typed) and { pat != NONE }) {
+                    match(simple_pat_name_span(t, pat)) {
+                        Some((ns, ne)) => match(span_type(cx, f, ns, ne)) {
+                            Some(ty) =>
+                                when(ty.len() > 0 and { ty.as_str() != "_" } and { not(ty.as_str().contains("?")) }) {
+                                    let (_, pe) = Tree::span(t, pat);
+                                    let new_text = String::from(": ") + ty.as_str();
+                                    let title = String::from("Add explicit type `: ") + ty.as_str() + "`";
+                                    Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, pe, pe, new_text.as_str())))
+                                },
+                            None => ()
+                        },
+                        None => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Quick fix 4: Rewrite legacy braced-pipe effect row `{| E}` / `{A | E}` -> `E` / `A + E`.
+fn collect_legacy_effect_row_fixes(src: &Source, uri: &str, rfrom: usize, rto: usize, out: &mut Vec<Json>) {
+    let t = &src.tree;
+    for_n(t.nodes.len()) { c =>
+        when(Tree::kind(t, c) == Kind::EffectRow) {
+            let (es, ee) = Tree::span(t, c);
+            when(overlaps(es, ee, rfrom, rto)) {
+                let raw = Tree::text_of(t, c).trim();
+                when(raw.starts_with("{") and { raw.ends_with("}") }) {
+                    match(find_substr(raw, "|")) {
+                        Some(bar) =>
+                            let head = raw.slice(1, bar).trim();
+                            let rtail = raw.slice(bar + 1, raw.len() - 1).trim();
+                            when(rtail.len() > 0) {
+                                let mut modern = String::new();
+                                when(head.len() > 0) {
+                                    let parts = head.split(",");
+                                    for_n(parts.len()) { pi =>
+                                        let p = parts[pi].trim();
+                                        when(p.len() > 0) {
+                                            when(modern.len() > 0) { modern.push_str(" + ") };
+                                            modern.push_str(p)
+                                        }
+                                    };
+                                    when(modern.len() > 0) { modern.push_str(" + ") }
+                                };
+                                modern.push_str(rtail);
+                                let title = String::from("Rewrite legacy effect row as `") + modern.as_str() + "`";
+                                Vec::push(out, make_action(title.as_str(), "quickfix", make_edit(src, uri, es, ee, modern.as_str())))
+                            },
+                        None => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// `textDocument/codeAction`: compute quick fixes for the requested range.
+pub fn code_actions(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
+    let src = &docs[k].src;
+    let uri = docs[k].uri.as_str();
+    let t = &src.tree;
+    let (rfrom, rto) = match(Json::get(params, "range")) {
+        Some(r) => match((Json::get(r, "start"), Json::get(r, "end"))) {
+            (Some(a), Some(b)) => (byte_at(src, a), byte_at(src, b)),
+            _ => (0, t.text.len())
+        },
+        None => (0, t.text.len())
+    };
+    let (i, f, cxs) = with_types(n, docs, k);
+    let mut out: Vec<Json> = Vec::new();
+    collect_if_else_unit_fixes(src, uri, rfrom, rto, &mut out);
+    collect_missing_effect_fixes(src, uri, &cxs[0], f, rfrom, rto, params, &mut out);
+    collect_let_type_fixes(src, uri, &cxs[0], f, rfrom, rto, &mut out);
+    collect_legacy_effect_row_fixes(src, uri, rfrom, rto, &mut out);
+    put_back(n, i, cxs);
+    Json::Array(out)
+}

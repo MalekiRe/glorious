@@ -30,6 +30,7 @@ pub mod highlight;
 pub mod formatting;
 pub mod navigate;
 pub mod typed;
+pub mod actions;
 
 // Whether stage 1 is run on each change, its diagnostics replacing stage
 // 2's.
@@ -90,7 +91,8 @@ fn capabilities() -> Json {
         member("hoverProvider", Json::Bool(true)),
         member("completionProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("."), Json::from_str(":"), Json::from_str("["), Json::from_str("(")])))]))),
         member("signatureHelpProvider", object(Vec::from_array([member("triggerCharacters", Json::Array(Vec::from_array([Json::from_str("("), Json::from_str(",")])))]))),
-        member("inlayHintProvider", Json::Bool(true))
+        member("inlayHintProvider", Json::Bool(true)),
+        member("codeActionProvider", Json::Bool(true))
     ]))
 }
 
@@ -254,7 +256,9 @@ fn about_names(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
                         match(navigate::navigate(&mut s.names, &s.docs, k, method, p)) {
                             Answer::Done(v) => Reply::Answer(v),
                             Answer::Refused(code, why) => Reply::Fail(code, why),
-                            Answer::Member(i, f, at) => Reply::Answer(typed::member_definition(&mut s.names.resolved[i], &s.docs, k, f, at))
+                            Answer::Member(i, f, at) => Reply::Answer(typed::member_definition(&mut s.names.resolved[i], &s.docs, k, f, at)),
+                            Answer::MemberRefs(i, f, at, wd) => Reply::Answer(typed::member_references(&mut s.names.resolved[i], &s.docs, k, f, at, wd)),
+                            Answer::DeclMemberRefs(i, d, wd) => Reply::Answer(typed::decl_member_references(&mut s.names.resolved[i], d, wd))
                         }
                     }
             }
@@ -273,6 +277,7 @@ fn about_types(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
                 else if(method == "textDocument/completion") { Reply::Answer(typed::completion(&mut s.names, &s.docs, k, p)) }
                 else if(method == "textDocument/signatureHelp") { Reply::Answer(typed::signature_help(&mut s.names, &s.docs, k, p)) }
                 else if(method == "textDocument/typeDefinition") { Reply::Answer(typed::type_definition(&mut s.names, &s.docs, k, p)) }
+                else if(method == "textDocument/codeAction") { Reply::Answer(actions::code_actions(&mut s.names, &s.docs, k, p)) }
                 else { Reply::Answer(typed::inlay_hints(&mut s.names, &s.docs, k, p)) }
         }
     }
@@ -281,6 +286,7 @@ fn about_types(s: &mut Server, method: &str, params: Option<&Json>) -> Reply / {
 fn is_about_types(method: &str) -> Bool {
     method == "textDocument/hover" or { method == "textDocument/completion" } or { method == "textDocument/inlayHint" }
         or { method == "textDocument/signatureHelp" } or { method == "textDocument/typeDefinition" }
+        or { method == "textDocument/codeAction" }
 }
 
 // A formatting request: its edits; where the formatter refuses the
