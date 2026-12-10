@@ -47,6 +47,16 @@ Glorious ships as a cohesive, self-hosted compiler and toolchain (**~38k LOC** f
 - **Ariadne-Style Diagnostics & Parser Recovery** — multi-error recovery, Damerau-Levenshtein "did you mean" suggestions, secondary spans for types/effects/linear moves, and Unicode/ANSI rendering.
 - **Complete Toolchain** — `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp` (hover docs, completion, signature help, inlay hints, type definition, fuzzy workspace symbols), `glorious-fmt`, and `glorious-doc`.
 
+### Standard Library & Libraries Written in Glorious
+- **Pure-Glorious Standard Library ([`library/std/`](library/std/), ~70 modules):**
+  - *Core & Data:* `vec`, `slice`, `map`, `set`, `hash`, `collections`, `boxed`, `bytes`, `text`, `fmt`, `parse`, `json`, `graph`, `iter`, `stream`, `generator`, `diagnostic`, `fingerprint`.
+  - *OS & Concurrency:* `reactor` (`epoll`/`timerfd`/`eventfd`), `task` (`run_pool`, linear `Task<T>`), `thread`, `net`, `io`, `fs`, `path`, `env`, `process`, `time`, `random`, `host`, `budget`.
+  - *GPU, SIMD & Systems:* `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `cuda`, `vulkan`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `ffi`, `comptime`, `reflect`, `wasm`, `browser`, `android`, `hot`.
+- **Ecosystem & Showcase Libraries Written in Glorious:**
+  - **[Covey ECS](covey/):** Statically typed Entity Component System where unregistered components, query aliasing, parallel read/write conflicts, and invalid `OneToMany`/`OneToOne`/`ManyToMany` relation joins are compile errors — with time-travel debugging and a live MCP server.
+  - **Self-Hosted Compiler & Full Toolchain ([`tools/`](tools/), [`runtime/`](runtime/), [`vm/`](vm/)):** The compiler, native runtime (`libglorious_rt.a`), build system, LSP, formatter, doc generator, live hotpatcher, GPU profiler, C bindgen, and sandboxed bytecode VM — all written in Glorious itself.
+  - **Real-World GPU & Runtime Workloads:** GPU-accelerated symbolic regression (BEAGLE / Feynman-100 using Glorious PTX + AVX2 SIMD) and parallel interaction-net / UI apps built directly in Glorious.
+
 ---
 
 ## 1. Finish Ownership: Values That *Must* Be Used
