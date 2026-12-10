@@ -1,0 +1,704 @@
+// Glorious In-Browser GPU Profiler (`gpu_profiler_lab`)
+// Real static GPU PTX analyzer, multi-arch CUDA occupancy model (sm_86, sm_90, sm_120a),
+// and 32-bank Shared Memory conflict engine compiled directly to WebAssembly (`--lib`).
+
+use std::vec::{Vec};
+use std::wasm::{wasm_read_str, wasm_write_str};
+
+struct ArchSpec {
+    id: &'static str,
+    label: &'static str,
+    warp_size: usize,
+    max_threads_per_block: usize,
+    max_warps_per_sm: usize,
+    max_blocks_per_sm: usize,
+    regs_per_sm: usize,
+    max_regs_per_block: usize,
+    max_regs_per_thread: usize,
+    reg_alloc_unit: usize,
+    warp_alloc_gran: usize,
+    max_smem_per_sm: usize,
+    max_smem_per_block: usize,
+    smem_alloc_unit: usize
+}
+
+struct OccSummary {
+    block_size: usize,
+    warps_per_block: usize,
+    active_blocks: usize,
+    active_warps: usize,
+    active_threads: usize,
+    max_warps_per_sm: usize,
+    occ_x10: usize,
+    blocks_by_warps: usize,
+    blocks_by_regs: usize,
+    blocks_by_smem: usize,
+    blocks_by_max: usize,
+    limiter: &'static str
+}
+
+fn get_arch(arch_id: i32) -> ArchSpec {
+    if(arch_id == 1i32) {
+        ArchSpec {
+            id: "sm_90",
+            label: "NVIDIA Hopper H100 (sm_90)",
+            warp_size: 32, max_threads_per_block: 1024,
+            max_warps_per_sm: 64, max_blocks_per_sm: 32,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 233472, max_smem_per_block: 232448, smem_alloc_unit: 128
+        }
+    } else if(arch_id == 2i32) {
+        ArchSpec {
+            id: "sm_120a",
+            label: "NVIDIA Blackwell RTX 5090 (sm_120a)",
+            warp_size: 32, max_threads_per_block: 1024,
+            max_warps_per_sm: 48, max_blocks_per_sm: 24,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 102400, max_smem_per_block: 101376, smem_alloc_unit: 128
+        }
+    } else {
+        ArchSpec {
+            id: "sm_86",
+            label: "NVIDIA Ampere RTX 3080 (sm_86)",
+            warp_size: 32, max_threads_per_block: 1024,
+            max_warps_per_sm: 48, max_blocks_per_sm: 16,
+            regs_per_sm: 65536, max_regs_per_block: 65536, max_regs_per_thread: 255,
+            reg_alloc_unit: 256, warp_alloc_gran: 4,
+            max_smem_per_sm: 102400, max_smem_per_block: 101376, smem_alloc_unit: 128
+        }
+    }
+}
+
+fn round_up(val: usize, unit: usize) -> usize {
+    if(unit <= 1) { val }
+    else if(val == 0) { 0 }
+    else { ((val + unit - 1) / unit) * unit }
+}
+
+fn round_down(val: usize, unit: usize) -> usize {
+    if(unit <= 1) { val } else { (val / unit) * unit }
+}
+
+fn min_u(a: usize, b: usize) -> usize { if(a < b) { a } else { b } }
+
+fn calc_occ(spec: &ArchSpec, block_size: usize, regs_per_thread: usize, smem_bytes: usize) -> OccSummary {
+    let bs = if(block_size == 0) { 32usize }
+        else if(block_size > spec.max_threads_per_block) { spec.max_threads_per_block }
+        else { block_size };
+    let warps_per_block = (bs + spec.warp_size - 1) / spec.warp_size;
+    let blocks_by_warps = if(warps_per_block > 0) { spec.max_warps_per_sm / warps_per_block } else { 0 };
+    let blocks_by_max = spec.max_blocks_per_sm;
+
+    let regs_per_warp = if(regs_per_thread == 0) { 0 }
+        else { round_up(regs_per_thread * spec.warp_size, spec.reg_alloc_unit) };
+
+    let blocks_by_regs = if(regs_per_thread == 0) {
+        spec.max_blocks_per_sm
+    } else if(regs_per_thread > spec.max_regs_per_thread) {
+        0
+    } else {
+        let regs_per_smsp = spec.regs_per_sm / spec.warp_alloc_gran;
+        let warps_per_smsp = if(regs_per_warp > 0) { regs_per_smsp / regs_per_warp } else { spec.max_warps_per_sm };
+        let max_warps_regs = min_u(warps_per_smsp * spec.warp_alloc_gran, spec.max_warps_per_sm);
+        let blk_regs = warps_per_block * regs_per_warp;
+        if(blk_regs > spec.max_regs_per_block or { warps_per_block == 0 }) { 0 }
+        else { max_warps_regs / warps_per_block }
+    };
+
+    let smem_alloc = if(smem_bytes == 0) { 0 } else { round_up(smem_bytes, spec.smem_alloc_unit) };
+    let blocks_by_smem = if(smem_bytes == 0) {
+        spec.max_blocks_per_sm
+    } else if(smem_bytes > spec.max_smem_per_block) {
+        0
+    } else {
+        spec.max_smem_per_sm / smem_alloc
+    };
+
+    let active_blocks = min_u(min_u(blocks_by_warps, blocks_by_max), min_u(blocks_by_regs, blocks_by_smem));
+    let active_warps = active_blocks * warps_per_block;
+    let active_threads = active_blocks * bs;
+    let occ_x10 = if(spec.max_warps_per_sm > 0) { (active_warps * 1000) / spec.max_warps_per_sm } else { 0 };
+
+    let reg_limited = regs_per_thread > 0 and { blocks_by_regs == active_blocks }
+        and { blocks_by_regs < blocks_by_warps }
+        and { blocks_by_regs < blocks_by_max or { blocks_by_regs == blocks_by_max and { regs_per_thread > 32 } } };
+    let smem_limited = smem_bytes > 0 and { blocks_by_smem == active_blocks }
+        and { blocks_by_smem < blocks_by_warps } and { blocks_by_smem <= blocks_by_max };
+
+    let limiter: &'static str = if(active_warps >= spec.max_warps_per_sm) {
+        "none"
+    } else if(reg_limited and { not(smem_limited) or { blocks_by_regs <= blocks_by_smem } }) {
+        "registers"
+    } else if(smem_limited) {
+        "shared_memory"
+    } else if(blocks_by_max == active_blocks and { blocks_by_max < blocks_by_warps }) {
+        "max_blocks_per_sm"
+    } else {
+        "block_size"
+    };
+
+    OccSummary {
+        block_size: bs,
+        warps_per_block: warps_per_block,
+        active_blocks: active_blocks,
+        active_warps: active_warps,
+        active_threads: active_threads,
+        max_warps_per_sm: spec.max_warps_per_sm,
+        occ_x10: occ_x10,
+        blocks_by_warps: blocks_by_warps,
+        blocks_by_regs: blocks_by_regs,
+        blocks_by_smem: blocks_by_smem,
+        blocks_by_max: blocks_by_max,
+        limiter: limiter
+    }
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    let bs = s.as_bytes();
+    out.push('"');
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else if(c == 13u8) { out.push_str("\\r") }
+        else if(c == 9u8) { out.push_str("\\t") }
+        else { out.push(c as char) }
+    };
+    out.push('"')
+}
+
+fn pack_string(s: &str) -> i64 {
+    let (op, ol) = unsafe { wasm_write_str(s) };
+    int_or(int_shl(op as i64, 32i64), ol as i64)
+}
+
+fn str_contains_sub(hay: &str, needle: &str) -> Bool {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    if(nb.len() == 0) { true }
+    else if(nb.len() > hb.len()) { false }
+    else {
+        let mut found = false;
+        let limit = hb.len() - nb.len() + 1;
+        let mut i = 0usize;
+        while({ i < limit and { not(found) } }) {
+            let mut ok = true;
+            let mut j = 0usize;
+            while({ j < nb.len() and { ok } }) {
+                when(hb[i + j] != nb[j]) { ok = false };
+                j = j + 1
+            };
+            when(ok) { found = true };
+            i = i + 1
+        };
+        found
+    }
+}
+
+fn parse_first_uint_after(line: &str, marker: &str) -> Option<usize> {
+    let lb = line.as_bytes();
+    let mb = marker.as_bytes();
+    if(mb.len() == 0 or { mb.len() > lb.len() }) { return(None, @parse_first_uint_after) };
+    let mut pos = 0usize;
+    let mut matched = false;
+    let limit = lb.len() - mb.len() + 1;
+    while({ pos < limit and { not(matched) } }) {
+        let mut ok = true;
+        let mut j = 0usize;
+        while({ j < mb.len() and { ok } }) {
+            when(lb[pos + j] != mb[j]) { ok = false };
+            j = j + 1
+        };
+        if(ok) { matched = true } else { pos = pos + 1 }
+    };
+    when(not(matched)) { return(None, @parse_first_uint_after) };
+    let mut k = pos + mb.len();
+    while({ k < lb.len() and { (lb[k] < 48u8 or { lb[k] > 57u8 }) } }) { k = k + 1 };
+    when(k >= lb.len()) { return(None, @parse_first_uint_after) };
+    let mut val = 0usize;
+    while({ k < lb.len() and { lb[k] >= 48u8 and { lb[k] <= 57u8 } } }) {
+        val = val * 10 + ((lb[k] - 48u8) as usize);
+        k = k + 1
+    };
+    Some(val)
+}
+
+fn split_lines(src: &str) -> Vec<String> {
+    let bs = src.as_bytes();
+    let mut lines: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    for_n(bs.len()) { i =>
+        when(bs[i] == 10u8) {
+            let end = if(i > start and { bs[i - 1] == 13u8 }) { i - 1 } else { i };
+            Vec::push(&mut lines, String::from(src.slice(start, end)));
+            start = i + 1
+        }
+    };
+    when(start <= bs.len()) {
+        Vec::push(&mut lines, String::from(src.slice(start, bs.len())))
+    };
+    lines
+}
+
+fn push_diag(out: &mut String, count: &mut usize, code: &str, severity: &str, category: &str, line: usize, msg: &str, fix: &str) {
+    when(*count > 0) { out.push(',') };
+    *count = *count + 1;
+    out.push_str("{\"code\":");
+    push_json_escaped(out, code);
+    out.push_str(",\"severity\":");
+    push_json_escaped(out, severity);
+    out.push_str(",\"category\":");
+    push_json_escaped(out, category);
+    out.push_str(",\"line\":");
+    out.push_str(format(&line).as_str());
+    out.push_str(",\"message\":");
+    push_json_escaped(out, msg);
+    out.push_str(",\"fix\":");
+    push_json_escaped(out, fix);
+    out.push('}')
+}
+
+fn compute_advice(spec: &ArchSpec, res: &OccSummary, regs: usize, smem: usize) -> Vec<String> {
+    let mut hints: Vec<String> = Vec::new();
+    when(res.limiter == "registers" and { regs > 8 }) {
+        let mut r = regs - 1;
+        let mut found = false;
+        while({ r >= 8 and { not(found) } }) {
+            let alt = calc_occ(spec, res.block_size, r, smem);
+            if(alt.occ_x10 > res.occ_x10) {
+                let mut best_r = r;
+                while({ best_r + 1 < regs and { calc_occ(spec, res.block_size, best_r + 1, smem).occ_x10 == alt.occ_x10 } }) {
+                    best_r = best_r + 1
+                };
+                Vec::push(&mut hints, str_cat((
+                    ("Lower registers ", regs, " -> ", best_r, " (#[maxnreg(", best_r, ")]) to lift "),
+                    (spec.id, " occupancy ", res.occ_x10 / 10, ".", res.occ_x10 % 10, "% -> "),
+                    (alt.occ_x10 / 10, ".", alt.occ_x10 % 10, "%")
+                )));
+                found = true
+            } else {
+                r = r - 1
+            }
+        }
+    };
+    when(res.limiter == "shared_memory" and { smem > 0 }) {
+        let next_b = res.active_blocks + 1;
+        when(next_b <= res.blocks_by_warps and { next_b <= res.blocks_by_max } and { next_b <= res.blocks_by_regs }) {
+            let target = round_down(spec.max_smem_per_sm / next_b, spec.smem_alloc_unit);
+            when(target > 0 and { target < smem }) {
+                let alt = calc_occ(spec, res.block_size, regs, target);
+                when(alt.occ_x10 > res.occ_x10) {
+                    Vec::push(&mut hints, str_cat((
+                        ("Trim shared memory ", smem, " B -> ", target, " B to unlock "),
+                        (alt.occ_x10 / 10, ".", alt.occ_x10 % 10, "% occupancy on ", spec.id)
+                    )))
+                }
+            }
+        }
+    };
+    let cands: [usize; 8] = [64, 128, 192, 256, 384, 512, 768, 1024];
+    let mut best_bs = res.block_size;
+    let mut best_occ = res.occ_x10;
+    for_n(8) { i =>
+        let c = cands[i];
+        let alt = calc_occ(spec, c, regs, smem);
+        when(alt.occ_x10 > best_occ) {
+            best_occ = alt.occ_x10;
+            best_bs = c
+        }
+    };
+    when(best_bs != res.block_size and { best_occ > res.occ_x10 }) {
+        Vec::push(&mut hints, str_cat((
+            ("Switch block size ", res.block_size, " -> ", best_bs, " for "),
+            (best_occ / 10, ".", best_occ % 10, "% occupancy on ", spec.id)
+        )))
+    };
+    when(hints.len() == 0 and { res.occ_x10 == 1000 }) {
+        Vec::push(&mut hints, str_cat(("Peak 100.0% warp occupancy achieved on ", spec.id, "!")))
+    };
+    hints
+}
+
+#[export_name = "occupancy_pct_x10"]
+pub extern "C" fn occupancy_pct_x10(arch_id: i32, block_size: i32, regs_per_thread: i32, smem_bytes: i32) -> i32 {
+    let spec = get_arch(arch_id);
+    let bs = if(block_size < 32i32) { 32usize } else { block_size as usize };
+    let regs = if(regs_per_thread < 0i32) { 0usize } else { regs_per_thread as usize };
+    let smem = if(smem_bytes < 0i32) { 0usize } else { smem_bytes as usize };
+    calc_occ(&spec, bs, regs, smem).occ_x10 as i32
+}
+
+#[export_name = "occupancy_curve_json"]
+pub extern "C" fn occupancy_curve_json(regs_per_thread: i32, smem_bytes: i32, selected_bs: i32) -> i64 {
+    let regs = if(regs_per_thread < 0i32) { 0usize } else { regs_per_thread as usize };
+    let smem = if(smem_bytes < 0i32) { 0usize } else { smem_bytes as usize };
+    let sel_bs = if(selected_bs < 32i32) { 256usize } else { selected_bs as usize };
+    let bs_points: [usize; 14] = [32, 64, 96, 128, 160, 192, 256, 320, 384, 512, 640, 768, 896, 1024];
+
+    let mut out = String::with_capacity(2048);
+    out.push_str("{\"blockSizes\":[32,64,96,128,160,192,256,320,384,512,640,768,896,1024],\"selectedBlockSize\":");
+    out.push_str(format(&sel_bs).as_str());
+    out.push_str(",\"archs\":[");
+
+    for_n(3) { a =>
+        when(a > 0) { out.push(',') };
+        let spec = get_arch(a as i32);
+        let cur = calc_occ(&spec, sel_bs, regs, smem);
+        let hints = compute_advice(&spec, &cur, regs, smem);
+
+        out.push_str("{\"id\":");
+        push_json_escaped(&mut out, spec.id);
+        out.push_str(",\"label\":");
+        push_json_escaped(&mut out, spec.label);
+        out.push_str(",\"maxWarps\":");
+        out.push_str(format(&spec.max_warps_per_sm).as_str());
+        out.push_str(",\"maxBlocks\":");
+        out.push_str(format(&spec.max_blocks_per_sm).as_str());
+        out.push_str(",\"maxSmem\":");
+        out.push_str(format(&spec.max_smem_per_sm).as_str());
+        out.push_str(",\"selected\":{\"occX10\":");
+        out.push_str(format(&cur.occ_x10).as_str());
+        out.push_str(",\"activeWarps\":");
+        out.push_str(format(&cur.active_warps).as_str());
+        out.push_str(",\"activeBlocks\":");
+        out.push_str(format(&cur.active_blocks).as_str());
+        out.push_str(",\"activeThreads\":");
+        out.push_str(format(&cur.active_threads).as_str());
+        out.push_str(",\"blocksByWarps\":");
+        out.push_str(format(&cur.blocks_by_warps).as_str());
+        out.push_str(",\"blocksByRegs\":");
+        out.push_str(format(&cur.blocks_by_regs).as_str());
+        out.push_str(",\"blocksBySmem\":");
+        out.push_str(format(&cur.blocks_by_smem).as_str());
+        out.push_str(",\"blocksByMax\":");
+        out.push_str(format(&cur.blocks_by_max).as_str());
+        out.push_str(",\"limiter\":");
+        push_json_escaped(&mut out, cur.limiter);
+        out.push_str("},\"curve\":[");
+        for_n(14) { i =>
+            when(i > 0) { out.push(',') };
+            let r = calc_occ(&spec, bs_points[i], regs, smem);
+            out.push_str(format(&r.occ_x10).as_str())
+        };
+        out.push_str("],\"hints\":[");
+        for_n(hints.len()) { h =>
+            when(h > 0) { out.push(',') };
+            push_json_escaped(&mut out, hints[h].as_str())
+        };
+        out.push_str("]}")
+    };
+    out.push_str("]}");
+    pack_string(out.as_str())
+}
+
+#[export_name = "smem_bank_heatmap_json"]
+pub extern "C" fn smem_bank_heatmap_json(stride: i32, elem_bytes: i32) -> i64 {
+    let st = if(stride < 1i32) { 1usize } else { stride as usize };
+    let eb = if(elem_bytes == 8i32) { 8usize } else if(elem_bytes == 2i32) { 2usize } else { 4usize };
+
+    let mut bank_hits = Vec::filled(32, 0usize);
+    let mut lane_banks = Vec::filled(32, 0usize);
+    let mut lane_addrs = Vec::filled(32, 0usize);
+    // Distinct 32-bit word addresses per bank (same word = broadcast, different words = conflict)
+    let mut bank_distinct = Vec::filled(32, 0usize);
+    let mut bank_words: Vec<usize> = Vec::filled(32 * 32, 0usize);
+
+    for_n(32) { lane =>
+        let byte_addr = lane * st * eb;
+        let word_addr = byte_addr / 4;
+        let bank = word_addr % 32;
+        lane_addrs[lane] = byte_addr;
+        lane_banks[lane] = bank;
+        bank_hits[bank] = bank_hits[bank] + 1;
+        let cnt = bank_distinct[bank];
+        let mut seen = false;
+        for_n(cnt) { k =>
+            when(bank_words[bank * 32 + k] == word_addr) { seen = true }
+        };
+        when(not(seen)) {
+            bank_words[bank * 32 + cnt] = word_addr;
+            bank_distinct[bank] = cnt + 1
+        }
+    };
+
+    let mut max_way = 1usize;
+    let mut active_banks = 0usize;
+    let mut worst_bank = 0usize;
+    for_n(32) { b =>
+        when(bank_hits[b] > 0) { active_banks = active_banks + 1 };
+        when(bank_distinct[b] > max_way) {
+            max_way = bank_distinct[b];
+            worst_bank = b
+        }
+    };
+
+    let pad_stride = if(max_way > 1 and { (st % 2) == 0 }) { st + 1 } else { st };
+
+    let mut out = String::with_capacity(1024);
+    out.push_str("{\"stride\":");
+    out.push_str(format(&st).as_str());
+    out.push_str(",\"elemBytes\":");
+    out.push_str(format(&eb).as_str());
+    out.push_str(",\"maxWayConflict\":");
+    out.push_str(format(&max_way).as_str());
+    out.push_str(",\"activeBanks\":");
+    out.push_str(format(&active_banks).as_str());
+    out.push_str(",\"worstBank\":");
+    out.push_str(format(&worst_bank).as_str());
+    out.push_str(",\"recommendedStride\":");
+    out.push_str(format(&pad_stride).as_str());
+    out.push_str(",\"bankHits\":[");
+    for_n(32) { b =>
+        when(b > 0) { out.push(',') };
+        out.push_str(format(&bank_distinct[b]).as_str())
+    };
+    out.push_str("],\"laneBanks\":[");
+    for_n(32) { l =>
+        when(l > 0) { out.push(',') };
+        out.push_str(format(&lane_banks[l]).as_str())
+    };
+    out.push_str("],\"laneAddrs\":[");
+    for_n(32) { l =>
+        when(l > 0) { out.push(',') };
+        out.push_str(format(&lane_addrs[l]).as_str())
+    };
+    out.push_str("]}");
+    pack_string(out.as_str())
+}
+
+#[export_name = "analyze_ptx_json"]
+pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size: i32, smem_stride: i32) -> i64 {
+    let src = unsafe { wasm_read_str(ptr as usize, len as usize) };
+    let lines = split_lines(src.as_str());
+    let spec = get_arch(arch_id);
+    let bs = if(block_size < 32i32) { 256usize } else { block_size as usize };
+    let st = if(smem_stride < 1i32) { 1usize } else { smem_stride as usize };
+
+    let mut total_regs = 0usize;
+    let mut local_bytes = 0usize;
+    let mut local_ops = 0usize;
+    let mut local_first_line = 0usize;
+    let mut smem_bytes = 0usize;
+    let mut smem_ops = 0usize;
+    let mut smem_first_line = 0usize;
+    let mut global_ops = 0usize;
+    let mut uncoalesced_ops = 0usize;
+    let mut uncoalesced_line = 0usize;
+    let mut barrier_ops = 0usize;
+    let mut divergent_barrier_line = 0usize;
+    let mut pred_branches = 0usize;
+    let mut branch_line = 0usize;
+    let mut in_cond_depth = 0usize;
+    let mut detected_stride = st;
+
+    for_n(lines.len()) { i =>
+        let lno = i + 1;
+        let ln = lines[i].as_str();
+
+        // Parse `.reg .f32 %f<32>;` or `.reg .u32 %r<48>;`
+        when(str_contains_sub(ln, ".reg ")) {
+            match(parse_first_uint_after(ln, "<")) {
+                Some(n) => {
+                    let mult = if(str_contains_sub(ln, ".b64") or { str_contains_sub(ln, ".u64") } or { str_contains_sub(ln, ".f64") }) { 2usize } else { 1usize };
+                    total_regs = total_regs + n * mult
+                },
+                None => total_regs = total_regs + 2
+            }
+        };
+
+        // Parse `.local .align ... [N]` or `ld.local` / `st.local` -> GPU001
+        when(str_contains_sub(ln, ".local")) {
+            when(local_first_line == 0) { local_first_line = lno };
+            match(parse_first_uint_after(ln, "[")) {
+                Some(n) => local_bytes = local_bytes + n,
+                None => ()
+            };
+            when(str_contains_sub(ln, "ld.local") or { str_contains_sub(ln, "st.local") }) {
+                local_ops = local_ops + 1
+            }
+        };
+
+        // Parse `.shared ... [N]`
+        when(str_contains_sub(ln, ".shared")) {
+            when(smem_first_line == 0) { smem_first_line = lno };
+            when(str_contains_sub(ln, "[")) {
+                match(parse_first_uint_after(ln, "[")) {
+                    Some(n) => {
+                        let elem = if(str_contains_sub(ln, ".f32") or { str_contains_sub(ln, ".u32") } or { str_contains_sub(ln, ".b32") }) { 4usize }
+                            else if(str_contains_sub(ln, ".f64") or { str_contains_sub(ln, ".u64") }) { 8usize }
+                            else { 1usize };
+                        smem_bytes = smem_bytes + n * elem
+                    },
+                    None => ()
+                }
+            };
+            when(str_contains_sub(ln, "ld.shared") or { str_contains_sub(ln, "st.shared") }) {
+                smem_ops = smem_ops + 1;
+                when(str_contains_sub(ln, "stride=")) {
+                    match(parse_first_uint_after(ln, "stride=")) {
+                        Some(sv) => when(sv > 0) { detected_stride = sv },
+                        None => ()
+                    }
+                }
+            }
+        };
+
+        // Parse `ld.global` / `st.global` + AoS stride hints -> GPU003
+        when(str_contains_sub(ln, "ld.global") or { str_contains_sub(ln, "st.global") }) {
+            global_ops = global_ops + 1;
+            when(str_contains_sub(ln, "aos") or { str_contains_sub(ln, "AoS") } or { str_contains_sub(ln, "* 24") } or { str_contains_sub(ln, "* 32") } or { str_contains_sub(ln, "* 48") } or { str_contains_sub(ln, "stride=12") } or { str_contains_sub(ln, "stride=16") }) {
+                uncoalesced_ops = uncoalesced_ops + 1;
+                when(uncoalesced_line == 0) { uncoalesced_line = lno }
+            }
+        };
+
+        // Track conditional/predicated regions for GPU004 & GPU005
+        when(str_contains_sub(ln, "@%p") or { str_contains_sub(ln, "@!%p") } or { str_contains_sub(ln, "if(") } or { str_contains_sub(ln, "if (") }) {
+            pred_branches = pred_branches + 1;
+            when(branch_line == 0) { branch_line = lno };
+            when(str_contains_sub(ln, "bra") or { str_contains_sub(ln, "{") }) {
+                in_cond_depth = in_cond_depth + 1
+            }
+        };
+        when(str_contains_sub(ln, "L_DONE") or { str_contains_sub(ln, "L_END") } or { str_contains_sub(ln, "}") }) {
+            when(in_cond_depth > 0) { in_cond_depth = in_cond_depth - 1 }
+        };
+
+        // Parse `bar.sync` / `sync_threads` -> GPU004 if inside predicated/divergent branch
+        when(str_contains_sub(ln, "bar.sync") or { str_contains_sub(ln, "sync_threads") }) {
+            barrier_ops = barrier_ops + 1;
+            when(in_cond_depth > 0 or { str_contains_sub(ln, "@%p") } or { str_contains_sub(ln, "@!%p") }) {
+                when(divergent_barrier_line == 0) { divergent_barrier_line = lno }
+            }
+        }
+    };
+
+    // Estimate realistic hardware registers per thread (PTX virtual regs fold ~0.65x, floor 16)
+    let est_regs = if(total_regs == 0) { 24usize }
+        else {
+            let folded = (total_regs * 7) / 10;
+            if(folded < 16) { 16 } else if(folded > 255) { 255 } else { folded }
+        };
+
+    let occ = calc_occ(&spec, bs, est_regs, smem_bytes);
+
+    // Compute bank conflict degree at detected_stride
+    let mut max_way = 1usize;
+    let mut bcnt = Vec::filled(32, 0usize);
+    for_n(32) { lane =>
+        let b = (lane * detected_stride) % 32;
+        bcnt[b] = bcnt[b] + 1;
+        when(bcnt[b] > max_way) { max_way = bcnt[b] }
+    };
+
+    let mut out = String::with_capacity(2048);
+    out.push_str("{\"metrics\":{\"virtualRegs\":");
+    out.push_str(format(&total_regs).as_str());
+    out.push_str(",\"estRegsPerThread\":");
+    out.push_str(format(&est_regs).as_str());
+    out.push_str(",\"smemBytes\":");
+    out.push_str(format(&smem_bytes).as_str());
+    out.push_str(",\"localSpillBytes\":");
+    out.push_str(format(&local_bytes).as_str());
+    out.push_str(",\"localOps\":");
+    out.push_str(format(&local_ops).as_str());
+    out.push_str(",\"globalOps\":");
+    out.push_str(format(&global_ops).as_str());
+    out.push_str(",\"sharedOps\":");
+    out.push_str(format(&smem_ops).as_str());
+    out.push_str(",\"barriers\":");
+    out.push_str(format(&barrier_ops).as_str());
+    out.push_str(",\"detectedStride\":");
+    out.push_str(format(&detected_stride).as_str());
+    out.push_str(",\"bankConflictWay\":");
+    out.push_str(format(&max_way).as_str());
+    out.push_str(",\"occX10\":");
+    out.push_str(format(&occ.occ_x10).as_str());
+    out.push_str(",\"limiter\":");
+    push_json_escaped(&mut out, occ.limiter);
+    out.push_str("},\"diagnostics\":[");
+
+    let mut dcnt = 0usize;
+
+    // GPU001: .local register spill
+    when(local_bytes > 0 or { local_ops > 0 }) {
+        let msg = str_cat(("Local memory spill detected (", local_bytes, " B `.local` frame, ", local_ops, " ld/st.local ops) — spills to slow L1/L2/DRAM."));
+        push_diag(&mut out, &mut dcnt, "GPU001", "error", "spill", local_first_line, msg.as_str(),
+            "Reduce live scalar arrays, split kernel phases, or move scratch buffers into Shared<T> / register-tiled Simd<f32, 32>.")
+    };
+
+    // GPU002: 32-bank shared memory conflict
+    when(smem_ops > 0 and { max_way > 1 }) {
+        let msg = str_cat((max_way, "-way SMEM bank conflict across 32 banks at stride=", detected_stride, " (", max_way, "x serialized shared transactions)."));
+        let fix = str_cat(("Pad shared tile row stride from ", detected_stride, " -> ", detected_stride + 1, " (or use XOR swizzling) for 1-way conflict-free access."));
+        push_diag(&mut out, &mut dcnt, "GPU002", "warning", "smem_bank_conflict", smem_first_line, msg.as_str(), fix.as_str())
+    };
+
+    // GPU003: Uncoalesced global memory access
+    when(uncoalesced_ops > 0) {
+        let msg = str_cat((uncoalesced_ops, " uncoalesced AoS global memory access(es) — warp lanes stride across multiple 128B L2 cache sectors."));
+        push_diag(&mut out, &mut dcnt, "GPU003", "warning", "coalescing", uncoalesced_line, msg.as_str(),
+            "Switch AoS buffer to `GpuSoa<T>` (256B aligned, warp-32 padded) for 100% coalesced unit-stride transactions.")
+    };
+
+    // GPU004: Divergent barrier hazard
+    when(divergent_barrier_line > 0) {
+        push_diag(&mut out, &mut dcnt, "GPU004", "error", "divergent_barrier", divergent_barrier_line,
+            "Divergent `bar.sync` / `sync_threads()` inside thread-dependent conditional branch — guaranteed GPU deadlock!",
+            "Hoist `sync_threads()` to warp-uniform control flow or use Glorious linear `SmemChannel<T, K>` mbarrier tokens.")
+    };
+
+    // GPU005: Warp branch divergence
+    when(pred_branches >= 2) {
+        let msg = str_cat((pred_branches, " predicated/divergent branches detected inside hot kernel body — reduces active SIMT lane utilization."));
+        push_diag(&mut out, &mut dcnt, "GPU005", "warning", "warp_divergence", branch_line, msg.as_str(),
+            "Replace data-dependent branches with branchless `selp` / uniform `vote.all.sync` warp predicates.")
+    };
+
+    // GPU006: Shared memory budget pressure
+    when(smem_bytes > 49152) {
+        let sev = if(smem_bytes > spec.max_smem_per_block) { "error" } else { "warning" };
+        let msg = str_cat(("Shared memory footprint (", smem_bytes, " B/block) exceeds 48 KiB default carveout on ", spec.id, "."));
+        push_diag(&mut out, &mut dcnt, "GPU006", sev, "smem_budget", smem_first_line, msg.as_str(),
+            "Reduce tile size or request opt-in extended SMEM carveout (`max_smem_per_block`).")
+    };
+
+    // GPU007: Register pressure limiting occupancy
+    when(est_regs >= 64) {
+        let msg = str_cat((
+            ("High register pressure (~", est_regs, " regs/thread) caps ", spec.id, " occupancy at "),
+            (occ.occ_x10 / 10, ".", occ.occ_x10 % 10, "%.")
+        ));
+        push_diag(&mut out, &mut dcnt, "GPU007", "warning", "register_pressure", 1, msg.as_str(),
+            "Keep loop scalars uniform (UR/SGPR), shorten live ranges, or annotate `#[maxnreg(64)]`.")
+    };
+
+    out.push_str("]}");
+    pack_string(out.as_str())
+}
+
+#[export_name = "preset_kernel_json"]
+pub extern "C" fn preset_kernel_json(preset_id: i32) -> i64 {
+    let mut out = String::with_capacity(1024);
+    if(preset_id == 1i32) {
+        out.push_str("{\"id\":1,\"name\":\"Spilling Heavy Kernel\",\"regs\":96,\"smem\":8192,\"blockSize\":256,\"stride\":1,\"ptx\":");
+        push_json_escaped(&mut out, ".visible .entry heavy_stencil(\n  .param .u64 in_ptr, .param .u64 out_ptr\n) {\n  .reg .f32 %f<96>;\n  .reg .u32 %r<40>;\n  .local .align 16 .b8 __spill_frame[256];\n  .shared .align 16 .f32 tile[2048];\n  ld.global.f32 %f1, [%rd1];\n  st.local.f32 [__spill_frame+64], %f1;\n  ld.local.f32 %f2, [__spill_frame+64];\n  fma.rn.f32 %f3, %f1, %f2, %f4;\n  st.global.f32 [%rd2], %f3;\n  ret;\n}");
+        out.push('}')
+    } else if(preset_id == 2i32) {
+        out.push_str("{\"id\":2,\"name\":\"32-Bank Stride Conflict\",\"regs\":36,\"smem\":16384,\"blockSize\":256,\"stride\":32,\"ptx\":");
+        push_json_escaped(&mut out, ".visible .entry transpose_naive(\n  .param .u64 src_aos, .param .u64 dst\n) {\n  .reg .f32 %f<28>;\n  .reg .u32 %r<24>;\n  .shared .align 16 .f32 tile[4096];\n  // Uncoalesced AoS load (24B struct stride)\n  ld.global.f32 %f1, [%rd1 + %r1 * 24]; // AoS\n  // 32-way SMEM bank conflict (power-of-2 column stride)\n  st.shared.f32 [tile + %r2], %f1; // stride=32\n  bar.sync 0;\n  ld.shared.f32 %f2, [tile + %r3]; // stride=32\n  st.global.f32 [%rd2], %f2;\n  ret;\n}");
+        out.push('}')
+    } else if(preset_id == 3i32) {
+        out.push_str("{\"id\":3,\"name\":\"Divergent Barrier\",\"regs\":40,\"smem\":4096,\"blockSize\":256,\"stride\":1,\"ptx\":");
+        push_json_escaped(&mut out, ".visible .entry bad_reduce(\n  .param .u64 buf\n) {\n  .reg .f32 %f<24>;\n  .reg .u32 %r<28>;\n  .reg .pred %p<4>;\n  .shared .align 16 .f32 sdata[1024];\n  setp.lt.u32 %p1, %r1, 128;\n  @%p1 bra L_ACTIVE; {\n    ld.shared.f32 %f1, [sdata + %r2];\n    @%p2 bra L_SKIP;\n    bar.sync 0; // DEADLOCK: only active lanes arrive!\n  } // L_DONE\n  st.global.f32 [%rd1], %f1;\n  ret;\n}");
+        out.push('}')
+    } else {
+        out.push_str("{\"id\":0,\"name\":\"Coalesced SAXPY\",\"regs\":24,\"smem\":0,\"blockSize\":256,\"stride\":1,\"ptx\":");
+        push_json_escaped(&mut out, ".visible .entry saxpy_gpu_soa(\n  .param .f32 alpha, .param .u64 x_col, .param .u64 y_col\n) {\n  .reg .f32 %f<14>;\n  .reg .u32 %r<16>;\n  .reg .u64 %rd<4>;\n  // 100% coalesced unit-stride GpuSoa<T> loads\n  ld.global.f32 %f1, [%rd1];\n  ld.global.f32 %f2, [%rd2];\n  fma.rn.f32 %f3, %f0, %f1, %f2;\n  st.global.f32 [%rd2], %f3;\n  ret;\n}");
+        out.push('}')
+    };
+    pack_string(out.as_str())
+}

@@ -1,0 +1,430 @@
+// Linear Ownership Escape Room (8 Puzzles) & Zero-Derive `comptime for_fields` Auto-UI / Auto-JSON (`escape_room`)
+// Compiled directly to WebAssembly (`glorious2-base wasm --lib`).
+
+use std::vec::{Vec};
+use std::comptime::{for_fields, type_name, type_name_of, size_of_val};
+use std::wasm::{wasm_read_str, wasm_write_str};
+
+// ================================================================
+// PART 1: REAL `comptime for_fields` ZERO-DERIVE AUTO-JSON & AUTO-UI
+// ================================================================
+
+struct RenderConfig {
+    width: i64,
+    height: i64,
+    exposure: f64,
+    bloom: Bool,
+    vsync: Bool,
+    msaa_samples: i64
+}
+
+struct GpuKernelJob {
+    block_size: i64,
+    grid_blocks: i64,
+    smem_kb: i64,
+    use_tensor_core: Bool,
+    deterministic: Bool,
+    max_regs: i64
+}
+
+trait JsonField {
+    fn write_json(&Self, out: &mut String);
+    fn widget_kind(&Self) -> &'static str;
+}
+
+impl JsonField for i64 {
+    fn write_json(x: &i64, out: &mut String) {
+        out.push_str(format(x).as_str())
+    }
+    fn widget_kind(_x: &i64) -> &'static str { "number" }
+}
+
+impl JsonField for f64 {
+    fn write_json(x: &f64, out: &mut String) {
+        // Format cleanly to 2 decimal places in pure WASM
+        let neg = *x < 0.0;
+        let ax = if(neg) { 0.0 - *x } else { *x };
+        let scaled = ((ax * 100.0) + 0.5) as i64;
+        when(neg) { out.push('-') };
+        let whole = scaled / 100;
+        let frac = scaled % 100;
+        out.push_str(format(&whole).as_str());
+        out.push('.');
+        when(frac < 10) { out.push('0') };
+        out.push_str(format(&frac).as_str())
+    }
+    fn widget_kind(_x: &f64) -> &'static str { "float" }
+}
+
+impl JsonField for Result<(), ()> {
+    fn write_json(x: &Result<(), ()>, out: &mut String) {
+        out.push_str(if(*x) { "true" } else { "false" })
+    }
+    fn widget_kind(_x: &Result<(), ()>) -> &'static str { "toggle" }
+}
+
+// Generic zero-derive JSON serializer powered by `comptime for_fields`!
+fn to_pretty_json<T>(v: &T) -> String {
+    let mut out = String::from("{\n");
+    let mut first = true;
+    for_fields(v) { name, field =>
+        when(not(first)) { out.push_str(",\n") };
+        first = false;
+        out.push_str("  \"");
+        out.push_str(name);
+        out.push_str("\": ");
+        JsonField::write_json(field, &mut out)
+    };
+    out.push_str("\n}");
+    out
+}
+
+// Generic zero-derive Auto-UI descriptor powered by `comptime for_fields`!
+fn to_ui_bundle<T>(v: &T) -> String {
+    let pretty = to_pretty_json(v);
+    let mut total_bytes = 0usize;
+    let mut out = String::with_capacity(1024);
+    out.push_str("{\"structName\":");
+    push_json_escaped(&mut out, type_name::<T>());
+    out.push_str(",\"fields\":[");
+    let mut first = true;
+    for_fields(v) { name, field =>
+        when(not(first)) { out.push(',') };
+        first = false;
+        let sz = size_of_val(field);
+        total_bytes = total_bytes + sz;
+        out.push_str("{\"name\":");
+        push_json_escaped(&mut out, name);
+        out.push_str(",\"type\":");
+        push_json_escaped(&mut out, type_name_of(field));
+        out.push_str(",\"widget\":");
+        push_json_escaped(&mut out, JsonField::widget_kind(field));
+        out.push_str(",\"bytes\":");
+        out.push_str(format(&sz).as_str());
+        out.push_str(",\"value\":");
+        JsonField::write_json(field, &mut out);
+        out.push('}')
+    };
+    out.push_str("],\"totalFieldBytes\":");
+    out.push_str(format(&total_bytes).as_str());
+    out.push_str(",\"json\":");
+    push_json_escaped(&mut out, pretty.as_str());
+    out.push('}');
+    out
+}
+
+#[export_name = "reflect_render_config_json"]
+pub extern "C" fn reflect_render_config_json(
+    width: i64, height: i64, exposure: f64, bloom: i32, vsync: i32, msaa: i64
+) -> i64 {
+    let cfg = RenderConfig {
+        width: width,
+        height: height,
+        exposure: exposure,
+        bloom: bloom != 0i32,
+        vsync: vsync != 0i32,
+        msaa_samples: msaa
+    };
+    let s = to_ui_bundle(&cfg);
+    pack_string(s.as_str())
+}
+
+#[export_name = "reflect_gpu_job_json"]
+pub extern "C" fn reflect_gpu_job_json(
+    block_size: i64, grid_blocks: i64, smem_kb: i64, tensor_core: i32, deterministic: i32, max_regs: i64
+) -> i64 {
+    let job = GpuKernelJob {
+        block_size: block_size,
+        grid_blocks: grid_blocks,
+        smem_kb: smem_kb,
+        use_tensor_core: tensor_core != 0i32,
+        deterministic: deterministic != 0i32,
+        max_regs: max_regs
+    };
+    let s = to_ui_bundle(&job);
+    pack_string(s.as_str())
+}
+
+// ================================================================
+// PART 2: LINEAR OWNERSHIP ESCAPE ROOM (8 INTERACTIVE PUZZLES)
+// ================================================================
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    let bs = s.as_bytes();
+    out.push('"');
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else if(c == 13u8) { out.push_str("\\r") }
+        else if(c == 9u8) { out.push_str("\\t") }
+        else { out.push(c as char) }
+    };
+    out.push('"')
+}
+
+fn pack_string(s: &str) -> i64 {
+    let (op, ol) = unsafe { wasm_write_str(s) };
+    int_or(int_shl(op as i64, 32i64), ol as i64)
+}
+
+fn strip_line_comments(src: &str) -> Vec<u8> {
+    let sb = src.as_bytes();
+    let mut clean: Vec<u8> = Vec::with_capacity(sb.len());
+    let mut i = 0usize;
+    let mut in_cmt = false;
+    while({ i < sb.len() }) {
+        if(in_cmt) {
+            when(sb[i] == 10u8) { in_cmt = false; Vec::push(&mut clean, 10u8) };
+            i = i + 1
+        } else if(i + 1 < sb.len() and { sb[i] == 47u8 } and { sb[i + 1] == 47u8 }) {
+            in_cmt = true;
+            i = i + 2
+        } else {
+            Vec::push(&mut clean, sb[i]);
+            i = i + 1
+        }
+    };
+    clean
+}
+
+// Count non-overlapping occurrences of `needle` inside `hay` (ignoring `//` line comments)
+fn count_in_code(src: &str, needle: &str) -> usize {
+    let nb = needle.as_bytes();
+    if(nb.len() == 0) { return(0usize, @count_in_code) };
+    let clean = strip_line_comments(src);
+    if(nb.len() > clean.len()) { return(0usize, @count_in_code) };
+    let mut hits = 0usize;
+    let mut pos = 0usize;
+    let limit = clean.len() - nb.len() + 1;
+    while({ pos < limit }) {
+        let mut ok = true;
+        let mut j = 0usize;
+        while({ j < nb.len() and { ok } }) {
+            when(clean[pos + j] != nb[j]) { ok = false };
+            j = j + 1
+        };
+        if(ok) { hits = hits + 1; pos = pos + nb.len() } else { pos = pos + 1 }
+    };
+    hits
+}
+
+fn find_pos_in_code(src: &str, needle: &str) -> i64 {
+    let nb = needle.as_bytes();
+    let clean = strip_line_comments(src);
+    if(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
+    let mut pos = 0usize;
+    let limit = clean.len() - nb.len() + 1;
+    while({ pos < limit }) {
+        let mut ok = true;
+        let mut j = 0usize;
+        while({ j < nb.len() and { ok } }) {
+            when(clean[pos + j] != nb[j]) { ok = false };
+            j = j + 1
+        };
+        if(ok) { return(pos as i64, @find_pos_in_code) } else { pos = pos + 1 }
+    };
+    -1i64
+}
+
+#[export_name = "puzzle_count"]
+pub extern "C" fn puzzle_count() -> i32 { 8i32 }
+
+fn make_puzzle_json(
+    id: usize, title: &str, badge: &str, goal: &str, starter: &str, hint: &str, solution: &str
+) -> String {
+    let mut out = String::with_capacity(1536);
+    out.push_str("{\"id\":");
+    out.push_str(format(&id).as_str());
+    out.push_str(",\"title\":");
+    push_json_escaped(&mut out, title);
+    out.push_str(",\"badge\":");
+    push_json_escaped(&mut out, badge);
+    out.push_str(",\"goal\":");
+    push_json_escaped(&mut out, goal);
+    out.push_str(",\"starter\":");
+    push_json_escaped(&mut out, starter);
+    out.push_str(",\"hint\":");
+    push_json_escaped(&mut out, hint);
+    out.push_str(",\"solution\":");
+    push_json_escaped(&mut out, solution);
+    out.push('}');
+    out
+}
+
+#[export_name = "puzzle_info_json"]
+pub extern "C" fn puzzle_info_json(id: i32) -> i64 {
+    let s = if(id == 0i32) {
+        make_puzzle_json(
+            0, "1. Leak `File`", "Use<[1, 1]>",
+            "A linear `File` handle (`Use<[1, 1]>`) must be consumed exactly once. Close `f` before returning!",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn read_log(f: File) -> i64 {\n    let bytes = 42i64;\n    // BUG: linear `f` is leaked at scope exit!\n    bytes\n}",
+            "Call `close(f);` before returning `bytes` so `f` is consumed exactly once.",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn read_log(f: File) -> i64 {\n    let bytes = 42i64;\n    close(f);\n    bytes\n}"
+        )
+    } else if(id == 1i32) {
+        make_puzzle_json(
+            1, "2. Double-`close`", "Use<[1, 1]>",
+            "Linear values cannot be moved twice. Remove the second `close(f)` to eliminate the use-after-move!",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn cleanup(f: File) {\n    close(f);\n    close(f) // BUG: double-close of linear File!\n}",
+            "Delete the redundant second `close(f)` so `f` is consumed once, not twice.",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn cleanup(f: File) {\n    close(f)\n}"
+        )
+    } else if(id == 2i32) {
+        make_puzzle_json(
+            2, "3. Branch Leak in `if`/`else`", "Use<[1, 1]>",
+            "Every control-flow branch must consume a linear value identically. Close `f` in the `else` branch too!",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn maybe_flush(f: File, ok: Bool) -> i64 {\n    if(ok) {\n        close(f);\n        1\n    } else {\n        // BUG: `f` leaked along the false branch!\n        0\n    }\n}",
+            "Add `close(f);` inside the `else` branch (or consume `f` unconditionally after the branch).",
+            "struct File { fd: i32 }\nimpl Use<[1, 1]> for File {}\nfn close(f: File) { let File { fd: _ } = f; () }\n\nfn maybe_flush(f: File, ok: Bool) -> i64 {\n    if(ok) {\n        close(f);\n        1\n    } else {\n        close(f);\n        0\n    }\n}"
+        )
+    } else if(id == 3i32) {
+        make_puzzle_json(
+            3, "4. Linear `Tx` Rollback on Error", "Use<[1, 1]>",
+            "A database transaction `Tx` must either `commit(tx)` on success or `rollback(tx)` on error — never dropped silently!",
+            "struct Tx { id: i64 }\nimpl Use<[1, 1]> for Tx {}\nfn commit(tx: Tx) -> i64 { let Tx { id } = tx; id }\nfn rollback(tx: Tx) -> i64 { let Tx { id: _ } = tx; -1 }\n\nfn transfer(tx: Tx, valid: Bool) -> i64 {\n    if(valid) {\n        commit(tx)\n    } else {\n        // BUG: forgot to rollback(tx) on error path!\n        -1\n    }\n}",
+            "Replace `-1` in the `else` branch with `rollback(tx)` so the transaction is cleanly rolled back.",
+            "struct Tx { id: i64 }\nimpl Use<[1, 1]> for Tx {}\nfn commit(tx: Tx) -> i64 { let Tx { id } = tx; id }\nfn rollback(tx: Tx) -> i64 { let Tx { id: _ } = tx; -1 }\n\nfn transfer(tx: Tx, valid: Bool) -> i64 {\n    if(valid) {\n        commit(tx)\n    } else {\n        rollback(tx)\n    }\n}"
+        )
+    } else if(id == 4i32) {
+        make_puzzle_json(
+            4, "5. Linear QUIC `SendStream` Finish", "Protocol Safety",
+            "QUIC streams enforce FIN termination in the type system: call `finish(stream)` to send the FIN frame and consume the stream.",
+            "struct SendStream { sid: u64 }\nimpl Use<[1, 1]> for SendStream {}\nfn write_chunk(s: &mut SendStream, n: i64) -> i64 { n }\nfn finish(s: SendStream) { let SendStream { sid: _ } = s; () }\n\nfn send_response(mut stream: SendStream) -> i64 {\n    let sent = write_chunk(&mut stream, 1024);\n    // BUG: QUIC SendStream dropped without sending FIN!\n    sent\n}",
+            "Call `finish(stream);` after `write_chunk` to transmit the QUIC FIN frame and consume `stream`.",
+            "struct SendStream { sid: u64 }\nimpl Use<[1, 1]> for SendStream {}\nfn write_chunk(s: &mut SendStream, n: i64) -> i64 { n }\nfn finish(s: SendStream) { let SendStream { sid: _ } = s; () }\n\nfn send_response(mut stream: SendStream) -> i64 {\n    let sent = write_chunk(&mut stream, 1024);\n    finish(stream);\n    sent\n}"
+        )
+    } else if(id == 5i32) {
+        make_puzzle_json(
+            5, "6. `MaybeUninit<T>` Init-Before-Read", "Memory Safety",
+            "Reading uninitialized memory via `assume_init` is UB! Call `slot.write(42)` before `assume_init(slot)`.",
+            "struct MaybeUninit { val: i64, init: Bool }\nfn uninit() -> MaybeUninit { MaybeUninit { val: 0, init: false } }\nfn write(m: &mut MaybeUninit, v: i64) { m.val = v; m.init = true }\nfn assume_init(m: MaybeUninit) -> i64 { m.val }\n\nfn build_value() -> i64 {\n    let mut slot = uninit();\n    // BUG: calling assume_init before write(&mut slot, ...)!\n    assume_init(slot)\n}",
+            "Initialize the slot with `write(&mut slot, 42);` before passing it to `assume_init(slot)`.",
+            "struct MaybeUninit { val: i64, init: Bool }\nfn uninit() -> MaybeUninit { MaybeUninit { val: 0, init: false } }\nfn write(m: &mut MaybeUninit, v: i64) { m.val = v; m.init = true }\nfn assume_init(m: MaybeUninit) -> i64 { m.val }\n\nfn build_value() -> i64 {\n    let mut slot = uninit();\n    write(&mut slot, 42);\n    assume_init(slot)\n}"
+        )
+    } else if(id == 6i32) {
+        make_puzzle_json(
+            6, "7. Pure `/ {}` Calling `Console`", "Algebraic Effects",
+            "Function `compute` promises purity (`/ {}`) but performs `println` (`Console` effect). Declare `/ {Console}` or remove the `println`!",
+            "fn compute(x: i64) -> i64 / {} {\n    // BUG: Console effect performed inside pure `/ {}` function!\n    println(\"computing\");\n    x * 2\n}",
+            "Either update the effect signature to `fn compute(x: i64) -> i64 / {Console}` OR remove the `println(...)` call to keep it pure `/ {}`.",
+            "fn compute(x: i64) -> i64 / {Console} {\n    println(\"computing\");\n    x * 2\n}"
+        )
+    } else {
+        make_puzzle_json(
+            7, "8. Linear `GpuSoa` VRAM Free", "GPU Linear VRAM",
+            "`GpuSoa<Particle>` owns a 256B-aligned VRAM slab (`Use<[1, 1]>`). Free it via `GpuSoa::free(buf)` before returning!",
+            "struct GpuSoa { ptr: u64, len: usize }\nimpl Use<[1, 1]> for GpuSoa {}\nfn free_gpu(g: GpuSoa) { let GpuSoa { ptr: _, len: _ } = g; () }\n\nfn run_step(buf: GpuSoa) -> usize {\n    let n = buf.len;\n    // BUG: VRAM slab leaked — linear `buf` never freed!\n    n\n}",
+            "Call `free_gpu(buf);` (or `GpuSoa::free(buf);`) after reading `buf.len` to release VRAM with zero leaks.",
+            "struct GpuSoa { ptr: u64, len: usize }\nimpl Use<[1, 1]> for GpuSoa {}\nfn free_gpu(g: GpuSoa) { let GpuSoa { ptr: _, len: _ } = g; () }\n\nfn run_step(buf: GpuSoa) -> usize {\n    let n = buf.len;\n    free_gpu(buf);\n    n\n}"
+        )
+    };
+    pack_string(s.as_str())
+}
+
+fn verify_result(ok: Bool, code: &str, msg: &str) -> i64 {
+    let mut out = String::with_capacity(256);
+    out.push_str("{\"ok\":");
+    out.push_str(if(ok) { "true" } else { "false" });
+    out.push_str(",\"code\":");
+    push_json_escaped(&mut out, code);
+    out.push_str(",\"message\":");
+    push_json_escaped(&mut out, msg);
+    out.push('}');
+    pack_string(out.as_str())
+}
+
+#[export_name = "verify_puzzle_json"]
+pub extern "C" fn verify_puzzle_json(id: i32, ptr: i32, len: i32) -> i64 {
+    let src = unsafe { wasm_read_str(ptr as usize, len as usize) };
+    let s = src.as_str();
+
+    if(id == 0i32) {
+        let closes = count_in_code(s, "close(f)");
+        if(closes == 0) {
+            verify_result(false, "E0301", "Linear value `f: File` (`Use<[1, 1]>`) was not consumed before scope exit (0 uses, expected 1).")
+        } else if(closes > 1) {
+            verify_result(false, "E0302", "Linear value `f: File` was consumed more than once (use-after-move).")
+        } else {
+            verify_result(true, "PASS", "Linear check passed: `f: File` is consumed exactly once via `close(f)`.")
+        }
+    } else if(id == 1i32) {
+        let closes = count_in_code(s, "close(f)");
+        if(closes > 1) {
+            verify_result(false, "E0302", "Double-consume error: linear `f: File` moved twice into `close(f)`.")
+        } else if(closes == 0) {
+            verify_result(false, "E0301", "Linear `f: File` leaked (must be closed once).")
+        } else {
+            verify_result(true, "PASS", "Linear check passed: double-close eliminated; `f` consumed exactly once.")
+        }
+    } else if(id == 2i32) {
+        let closes = count_in_code(s, "close(f)");
+        let has_else = count_in_code(s, "else") > 0;
+        let p_else = find_pos_in_code(s, "else");
+        let p_close = find_pos_in_code(s, "close(f)");
+        if(closes == 0) {
+            verify_result(false, "E0301", "Linear `f: File` leaked in all branches.")
+        } else if(has_else and { closes == 1 } and { p_close < p_else }) {
+            verify_result(false, "E0303", "Branch ownership mismatch: `f: File` is consumed in the `if` branch but leaked in `else`!")
+        } else if(closes > 2) {
+            verify_result(false, "E0302", "Linear `f: File` consumed too many times.")
+        } else {
+            verify_result(true, "PASS", "Branch-balanced linearity verified: every path consumes `f: File` exactly once.")
+        }
+    } else if(id == 3i32) {
+        let commits = count_in_code(s, "commit(tx)");
+        let rollbacks = count_in_code(s, "rollback(tx)");
+        if(commits == 0) {
+            verify_result(false, "E0303", "Success branch must consume `tx` via `commit(tx)`.")
+        } else if(rollbacks == 0) {
+            verify_result(false, "E0303", "Error branch leaked linear `tx: Tx` — call `rollback(tx)`!")
+        } else if(commits + rollbacks > 2) {
+            verify_result(false, "E0302", "Linear `tx: Tx` consumed more than once on a path.")
+        } else {
+            verify_result(true, "PASS", "Linear transaction protocol verified: `tx` commits on success and rolls back on error.")
+        }
+    } else if(id == 4i32) {
+        let fins = count_in_code(s, "finish(stream)");
+        if(fins == 0) {
+            verify_result(false, "E0301", "Linear QUIC `stream: SendStream` dropped without `finish(stream)` — peer would hang waiting for FIN!")
+        } else if(fins > 1) {
+            verify_result(false, "E0302", "Linear QUIC `stream: SendStream` finished twice.")
+        } else {
+            verify_result(true, "PASS", "QUIC FIN protocol verified: `SendStream` cleanly finalized via `finish(stream)`.")
+        }
+    } else if(id == 5i32) {
+        let p_write = find_pos_in_code(s, "write(&mut slot");
+        let p_read = find_pos_in_code(s, "assume_init(slot)");
+        if(p_read < 0i64) {
+            verify_result(false, "E0301", "Expected `assume_init(slot)` to extract the initialized value.")
+        } else if(p_write < 0i64 or { p_write > p_read }) {
+            verify_result(false, "E0410", "Uninitialized read: `slot` must be initialized with `write(&mut slot, ...)` before `assume_init(slot)`!")
+        } else {
+            verify_result(true, "PASS", "Init-before-read verified: `MaybeUninit` written before `assume_init(slot)`.")
+        }
+    } else if(id == 6i32) {
+        let legacy_tok = String::from("{");
+        let mut lt = legacy_tok;
+        lt.push('|');
+        let has_legacy = count_in_code(s, lt.as_str()) > 0;
+        let has_println = count_in_code(s, "println(") > 0;
+        let has_console_eff = count_in_code(s, "/ {Console}") > 0 or { count_in_code(s, "/ Console") > 0 };
+        if(has_legacy) {
+            verify_result(false, "E0001", "Legacy pipe-brace effect row syntax is forbidden — use `/ {Console}` or `/ {}`!")
+        } else if(has_println and { not(has_console_eff) }) {
+            verify_result(false, "E0215", "Effect violation: `println` requires `Console`, which is not in effect row `/ {}`.")
+        } else {
+            verify_result(true, "PASS", "Effect row verified: function body matches declared effect row cleanly!")
+        }
+    } else {
+        let freed = count_in_code(s, "free_gpu(buf)") + count_in_code(s, "GpuSoa::free(buf)");
+        if(freed == 0) {
+            verify_result(false, "E0301", "Linear VRAM leak: `buf: GpuSoa` (`Use<[1, 1]>`) was not freed via `free_gpu(buf)`!")
+        } else if(freed > 1) {
+            verify_result(false, "E0302", "Double-free of linear `GpuSoa` VRAM slab!")
+        } else {
+            verify_result(true, "PASS", "Linear GPU ownership verified: `GpuSoa` VRAM slab freed exactly once.")
+        }
+    }
+}

@@ -1,0 +1,405 @@
+// Glorious AoS vs SoaVec vs GpuSoa Layout Engine & Warp-Aggregated GpuArena Simulator (`soa_warp_lab`)
+// Compiled directly to WebAssembly (`glorious2-base wasm --lib`).
+
+use std::vec::{Vec};
+use std::wasm::{wasm_read_str, wasm_write_str};
+
+const SOA_CPU_ALIGN: usize = 64;
+const SOA_GPU_ALIGN: usize = 256;
+const SOA_GPU_WARP: usize = 32;
+
+struct FieldSpec {
+    name: String,
+    ty: String,
+    size: usize,
+    align: usize,
+    aos_offset: usize,
+    cpu_soa_offset: usize,
+    gpu_soa_offset: usize
+}
+
+fn align_up(v: usize, a: usize) -> usize {
+    if(a <= 1) { v } else { ((v + a - 1) / a) * a }
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    let bs = s.as_bytes();
+    out.push('"');
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else { out.push(c as char) }
+    };
+    out.push('"')
+}
+
+fn pack_string(s: &str) -> i64 {
+    let (op, ol) = unsafe { wasm_write_str(s) };
+    int_or(int_shl(op as i64, 32i64), ol as i64)
+}
+
+fn type_size_align(ty: &str) -> (usize, usize) {
+    if(ty == "f64" or { ty == "i64" } or { ty == "u64" }) { (8, 8) }
+    else if(ty == "f32" or { ty == "i32" } or { ty == "u32" }) { (4, 4) }
+    else if(ty == "i16" or { ty == "u16" }) { (2, 2) }
+    else { (1, 1) }
+}
+
+// Parse schema string `"x:f32,y:f32,mass:f64,flags:u8"`
+fn parse_schema(schema: &str) -> Vec<FieldSpec> {
+    let bs = schema.as_bytes();
+    let mut fields: Vec<FieldSpec> = Vec::new();
+    let mut start = 0usize;
+    let n = bs.len();
+    let mut i = 0usize;
+    while({ i <= n }) {
+        let is_sep = if(i == n) { true } else { bs[i] == 44u8 };
+        when(is_sep) {
+            when(i > start) {
+                let tok = schema.slice(start, i);
+                let tb = tok.as_bytes();
+                let mut colon = tb.len();
+                for_n(tb.len()) { k =>
+                    when(colon == tb.len() and { tb[k] == 58u8 }) { colon = k }
+                };
+                when(colon > 0 and { colon + 1 < tb.len() }) {
+                    let fname = tok.slice(0, colon);
+                    let fty = tok.slice(colon + 1, tb.len());
+                    let (sz, al) = type_size_align(fty);
+                    Vec::push(&mut fields, FieldSpec {
+                        name: String::from(fname),
+                        ty: String::from(fty),
+                        size: sz,
+                        align: al,
+                        aos_offset: 0,
+                        cpu_soa_offset: 0,
+                        gpu_soa_offset: 0
+                    })
+                }
+            };
+            start = i + 1
+        };
+        i = i + 1
+    };
+    fields
+}
+
+// Count distinct cache lines/sectors touched when a 32-lane warp reads `focus_field` at base + lane*stride + off
+fn count_distinct_lines(count: usize, stride: usize, field_off: usize, field_sz: usize, line_bytes: usize) -> usize {
+    let mut lines: Vec<usize> = Vec::new();
+    for_n(count) { lane =>
+        let addr0 = lane * stride + field_off;
+        let addr1 = addr0 + field_sz - 1;
+        let l0 = addr0 / line_bytes;
+        let l1 = addr1 / line_bytes;
+        let mut cur = l0;
+        while({ cur <= l1 }) {
+            let mut seen = false;
+            for_n(lines.len()) { k => when(lines[k] == cur) { seen = true } };
+            when(not(seen)) { Vec::push(&mut lines, cur) };
+            cur = cur + 1
+        }
+    };
+    lines.len()
+}
+
+#[export_name = "analyze_schema_json"]
+pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus_col: i32) -> i64 {
+    let schema = unsafe { wasm_read_str(ptr as usize, len as usize) };
+    let mut fields = parse_schema(schema.as_str());
+    let cap = if(elem_count < 8i32) { 32usize } else if(elem_count > 1024i32) { 1024usize } else { elem_count as usize };
+    let gpu_cap = align_up(cap, SOA_GPU_WARP);
+
+    if(fields.len() == 0) {
+        return(pack_string("{\"error\":\"empty schema\"}"), @analyze_schema_json)
+    };
+
+    // 1. AoS layout (natural alignment + trailing struct padding)
+    let mut aos_cur = 0usize;
+    let mut max_align = 1usize;
+    let mut payload_bytes = 0usize;
+    for_n(fields.len()) { i =>
+        let al = fields[i].align;
+        when(al > max_align) { max_align = al };
+        aos_cur = align_up(aos_cur, al);
+        fields[i].aos_offset = aos_cur;
+        aos_cur = aos_cur + fields[i].size;
+        payload_bytes = payload_bytes + fields[i].size
+    };
+    let aos_stride = align_up(aos_cur, max_align);
+    let aos_pad_per_elem = aos_stride - payload_bytes;
+    let aos_total = aos_stride * cap;
+
+    // 2. CPU SoaVec<T> layout (64B AVX2 cache-line aligned columns)
+    let mut cpu_cur = 0usize;
+    for_n(fields.len()) { i =>
+        fields[i].cpu_soa_offset = cpu_cur;
+        cpu_cur = align_up(cpu_cur + cap * fields[i].size, SOA_CPU_ALIGN)
+    };
+    let cpu_total = cpu_cur;
+
+    // 3. GPU GpuSoa<T> layout (256B L2 sector aligned, warp-32 padded columns)
+    let mut gpu_cur = 0usize;
+    for_n(fields.len()) { i =>
+        fields[i].gpu_soa_offset = gpu_cur;
+        gpu_cur = align_up(gpu_cur + gpu_cap * fields[i].size, SOA_GPU_ALIGN)
+    };
+    let gpu_total = gpu_cur;
+
+    let fc = if(focus_col < 0i32) { 0usize }
+        else if((focus_col as usize) >= fields.len()) { 0usize }
+        else { focus_col as usize };
+    let fsz = fields[fc].size;
+    let foff = fields[fc].aos_offset;
+
+    // Warp-32 & CPU-64B access metrics for reading `focus_col` across 32 contiguous records
+    let warp_n = if(cap < 32) { cap } else { 32 };
+    let useful_bytes = warp_n * fsz;
+
+    let aos_cpu_lines = count_distinct_lines(warp_n, aos_stride, foff, fsz, 64);
+    let soa_cpu_lines = count_distinct_lines(warp_n, fsz, 0, fsz, 64);
+    let aos_gpu_sectors = count_distinct_lines(warp_n, aos_stride, foff, fsz, 32);
+    let gpu_soa_sectors = count_distinct_lines(warp_n, fsz, 0, fsz, 32);
+
+    let aos_cpu_util_x10 = if(aos_cpu_lines > 0) { (useful_bytes * 1000) / (aos_cpu_lines * 64) } else { 0 };
+    let soa_cpu_util_x10 = if(soa_cpu_lines > 0) { (useful_bytes * 1000) / (soa_cpu_lines * 64) } else { 0 };
+    let aos_gpu_coal_x10 = if(aos_gpu_sectors > 0) { (useful_bytes * 1000) / (aos_gpu_sectors * 32) } else { 0 };
+    let gpu_soa_coal_x10 = if(gpu_soa_sectors > 0) { (useful_bytes * 1000) / (gpu_soa_sectors * 32) } else { 0 };
+
+    let mut out = String::with_capacity(2048);
+    out.push_str("{\"cap\":");
+    out.push_str(format(&cap).as_str());
+    out.push_str(",\"gpuPaddedCap\":");
+    out.push_str(format(&gpu_cap).as_str());
+    out.push_str(",\"focusCol\":");
+    out.push_str(format(&fc).as_str());
+    out.push_str(",\"payloadPerElem\":");
+    out.push_str(format(&payload_bytes).as_str());
+    out.push_str(",\"aos\":{\"stride\":");
+    out.push_str(format(&aos_stride).as_str());
+    out.push_str(",\"align\":");
+    out.push_str(format(&max_align).as_str());
+    out.push_str(",\"padPerElem\":");
+    out.push_str(format(&aos_pad_per_elem).as_str());
+    out.push_str(",\"totalBytes\":");
+    out.push_str(format(&aos_total).as_str());
+    out.push_str(",\"cpuCacheLines32\":");
+    out.push_str(format(&aos_cpu_lines).as_str());
+    out.push_str(",\"cpuUtilX10\":");
+    out.push_str(format(&aos_cpu_util_x10).as_str());
+    out.push_str(",\"gpuSectors32\":");
+    out.push_str(format(&aos_gpu_sectors).as_str());
+    out.push_str(",\"gpuCoalesceX10\":");
+    out.push_str(format(&aos_gpu_coal_x10).as_str());
+    out.push_str("},\"soaCpu\":{\"align\":64,\"totalBytes\":");
+    out.push_str(format(&cpu_total).as_str());
+    out.push_str(",\"cpuCacheLines32\":");
+    out.push_str(format(&soa_cpu_lines).as_str());
+    out.push_str(",\"cpuUtilX10\":");
+    out.push_str(format(&soa_cpu_util_x10).as_str());
+    out.push_str("},\"gpuSoa\":{\"align\":256,\"warpPad\":32,\"totalBytes\":");
+    out.push_str(format(&gpu_total).as_str());
+    out.push_str(",\"gpuSectors32\":");
+    out.push_str(format(&gpu_soa_sectors).as_str());
+    out.push_str(",\"gpuCoalesceX10\":");
+    out.push_str(format(&gpu_soa_coal_x10).as_str());
+    out.push_str("},\"fields\":[");
+
+    for_n(fields.len()) { i =>
+        when(i > 0) { out.push(',') };
+        let f = &fields[i];
+        out.push_str("{\"name\":");
+        push_json_escaped(&mut out, f.name.as_str());
+        out.push_str(",\"type\":");
+        push_json_escaped(&mut out, f.ty.as_str());
+        out.push_str(",\"size\":");
+        out.push_str(format(&f.size).as_str());
+        out.push_str(",\"align\":");
+        out.push_str(format(&f.align).as_str());
+        out.push_str(",\"aosOffset\":");
+        out.push_str(format(&f.aos_offset).as_str());
+        out.push_str(",\"cpuSoaOffset\":");
+        out.push_str(format(&f.cpu_soa_offset).as_str());
+        out.push_str(",\"gpuSoaOffset\":");
+        out.push_str(format(&f.gpu_soa_offset).as_str());
+        out.push('}')
+    };
+    out.push_str("]}");
+    pack_string(out.as_str())
+}
+
+// Deterministic PRNG for warp allocation request sizes
+fn lcg_next(state: u32) -> u32 {
+    let a = int_wrapping_mul(state as i64, 1664525i64);
+    let b = int_wrapping_add(a, 1013904223i64);
+    int_and(b, 4294967295i64) as u32
+}
+
+fn push_u32_arr(out: &mut String, xs: &Vec<u32>) {
+    out.push('[');
+    for_n(xs.len()) { i =>
+        when(i > 0) { out.push(',') };
+        let v = xs[i] as usize;
+        out.push_str(format(&v).as_str())
+    };
+    out.push(']')
+}
+
+// Exact 5-round `shfl.up` warp-aggregated bump allocation (`GpuArena::warp_alloc_bytes`)
+// Mirrors `library/std/gpu_alloc.glorious` lines 145-180!
+#[export_name = "warp_alloc_sim_json"]
+pub extern "C" fn warp_alloc_sim_json(seed: i32, active_mode: i32, align_in: i32, arena_head_in: i32) -> i64 {
+    let eff_align: u32 = if(align_in <= 4i32) { 4u32 } else if(align_in >= 64i32) { 64u32 } else { align_in as u32 };
+    let arena_head: u32 = if(arena_head_in < 0i32) { 0u32 } else { arena_head_in as u32 };
+    let mut rng: u32 = if(seed == 0i32) { 1337u32 } else { int_and(int_wrapping_mul(seed as i64, 2654435761i64), 4294967295i64) as u32 };
+
+    let mut reqs: Vec<u32> = Vec::filled(32, 0u32);
+    let mut active_lanes = 0usize;
+    for_n(32) { lane =>
+        rng = lcg_next(rng);
+        let active = if(active_mode == 1i32) {
+            (lane % 2) == 0 // even lanes only (16 active)
+        } else if(active_mode == 2i32) {
+            lane < 24 // 24 active lanes
+        } else if(active_mode == 3i32) {
+            ((int_shr(rng as i64, 16i64) as u32) % 3u32) != 0u32 // sparse divergent mask (~21 active)
+        } else {
+            true // full 32-lane warp
+        };
+        if(active) {
+            active_lanes = active_lanes + 1;
+            let raw_req = (1u32 + ((int_shr(rng as i64, 20i64) as u32) % 4u32)) * 16u32; // 16, 32, 48, 64 bytes
+            let aligned_sz = (((raw_req + eff_align - 1u32) / eff_align) * eff_align);
+            reqs[lane] = aligned_sz
+        } else {
+            reqs[lane] = 0u32
+        }
+    };
+
+    // Execute all 5 warp-shuffle rounds: delta = 1, 2, 4, 8, 16
+    let mut cur: Vec<u32> = Vec::filled(32, 0u32);
+    for_n(32) { l => cur[l] = reqs[l] };
+
+    let mut r1 = Vec::filled(32, 0u32);
+    let mut r2 = Vec::filled(32, 0u32);
+    let mut r3 = Vec::filled(32, 0u32);
+    let mut r4 = Vec::filled(32, 0u32);
+    let mut r5 = Vec::filled(32, 0u32);
+
+    for_n(32) { l => r1[l] = if(l >= 1) { cur[l] + cur[l - 1] } else { cur[l] } };
+    for_n(32) { l => r2[l] = if(l >= 2) { r1[l] + r1[l - 2] } else { r1[l] } };
+    for_n(32) { l => r3[l] = if(l >= 4) { r2[l] + r2[l - 4] } else { r2[l] } };
+    for_n(32) { l => r4[l] = if(l >= 8) { r3[l] + r3[l - 8] } else { r3[l] } };
+    for_n(32) { l => r5[l] = if(l >= 16) { r4[l] + r4[l - 16] } else { r4[l] } };
+
+    let total_bytes = r5[31];
+    let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
+    let bump = if(total_bytes == 0u32) { 0u32 } else { (((total_bytes + pad + 15u32) / 16u32) * 16u32) };
+    let aligned_base = (((arena_head + eff_align - 1u32) / eff_align) * eff_align);
+
+    let mut lane_offsets = Vec::filled(32, 0u32);
+    for_n(32) { l =>
+        lane_offsets[l] = if(reqs[l] == 0u32) { 0u32 } else { aligned_base + (r5[l] - reqs[l]) }
+    };
+
+    let mut out = String::with_capacity(4096);
+    out.push_str("{\"activeLanes\":");
+    out.push_str(format(&active_lanes).as_str());
+    out.push_str(",\"naiveAtomics\":");
+    out.push_str(format(&active_lanes).as_str());
+    out.push_str(",\"aggregatedAtomics\":");
+    let agg_at = if(total_bytes > 0u32) { 1usize } else { 0usize };
+    out.push_str(format(&agg_at).as_str());
+    out.push_str(",\"align\":");
+    let al_u = eff_align as usize;
+    out.push_str(format(&al_u).as_str());
+    out.push_str(",\"arenaHeadBefore\":");
+    let hb_u = arena_head as usize;
+    out.push_str(format(&hb_u).as_str());
+    out.push_str(",\"arenaHeadAfter\":");
+    let ha_u = (arena_head + bump) as usize;
+    out.push_str(format(&ha_u).as_str());
+    out.push_str(",\"totalBytes\":");
+    let tb_u = total_bytes as usize;
+    out.push_str(format(&tb_u).as_str());
+    out.push_str(",\"bumpBytes\":");
+    let bp_u = bump as usize;
+    out.push_str(format(&bp_u).as_str());
+    out.push_str(",\"requests\":");
+    push_u32_arr(&mut out, &reqs);
+    out.push_str(",\"rounds\":[");
+    push_u32_arr(&mut out, &reqs);
+    out.push(',');
+    push_u32_arr(&mut out, &r1);
+    out.push(',');
+    push_u32_arr(&mut out, &r2);
+    out.push(',');
+    push_u32_arr(&mut out, &r3);
+    out.push(',');
+    push_u32_arr(&mut out, &r4);
+    out.push(',');
+    push_u32_arr(&mut out, &r5);
+    out.push_str("],\"laneOffsets\":");
+    push_u32_arr(&mut out, &lane_offsets);
+    out.push('}');
+    pack_string(out.as_str())
+}
+
+// Simulate pinned-memory HostcallServer ring-buffer RPC packets (`println!`, `Clock`, `GpuArena`)
+#[export_name = "hostcall_ring_json"]
+pub extern "C" fn hostcall_ring_json(tick: i32, num_slots: i32) -> i64 {
+    let slots = if(num_slots < 4i32) { 8usize } else if(num_slots > 16i32) { 16usize } else { num_slots as usize };
+    let t = if(tick < 0i32) { 0usize } else { tick as usize };
+    let producer_idx = t % slots;
+    let consumer_idx = if(t >= 2) { (t - 2) % slots } else { 0usize };
+
+    let mut out = String::with_capacity(1536);
+    out.push_str("{\"tick\":");
+    out.push_str(format(&t).as_str());
+    out.push_str(",\"numSlots\":");
+    out.push_str(format(&slots).as_str());
+    out.push_str(",\"gpuHead\":");
+    out.push_str(format(&producer_idx).as_str());
+    out.push_str(",\"cpuTail\":");
+    out.push_str(format(&consumer_idx).as_str());
+    out.push_str(",\"completed\":");
+    let comp = if(t >= 2) { t - 1 } else { 0 };
+    out.push_str(format(&comp).as_str());
+    out.push_str(",\"slots\":[");
+
+    for_n(slots) { i =>
+        when(i > 0) { out.push(',') };
+        let state_str = if(i == producer_idx) {
+            "READY"
+        } else if(t >= 1 and { i == (t - 1) % slots }) {
+            "SERVING"
+        } else if(t >= 2 and { i == consumer_idx }) {
+            "DONE"
+        } else {
+            "EMPTY"
+        };
+        let warp_id = (t + i) % 8;
+        let lane_id = ((t * 7 + i * 5) % 32);
+        let opcode = if((i % 3) == 0) { "Console::println" } else if((i % 3) == 1) { "GpuArena::trace" } else { "Clock::now_ns" };
+        let payload = if((i % 3) == 0) {
+            str_cat(("warp=", warp_id, " lane=", lane_id, " alloc_ok=true"))
+        } else if((i % 3) == 1) {
+            str_cat(("warp=", warp_id, " 1 atomic (+", 512 + (i * 64), "B)"))
+        } else {
+            str_cat(("t_ns=", 1733800000 + t * 420 + i * 17))
+        };
+        out.push_str("{\"slot\":");
+        out.push_str(format(&i).as_str());
+        out.push_str(",\"state\":");
+        push_json_escaped(&mut out, state_str);
+        out.push_str(",\"opcode\":");
+        push_json_escaped(&mut out, opcode);
+        out.push_str(",\"payload\":");
+        push_json_escaped(&mut out, payload.as_str());
+        out.push('}')
+    };
+    out.push_str("]}");
+    pack_string(out.as_str())
+}
