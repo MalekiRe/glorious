@@ -270,7 +270,7 @@ fn unfollowed(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, depth
 }
 
 fn apply_clauses(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run, clauses: &Vec<usize>, args: &Vec<usize>) -> Vec<(usize, usize)> {
-    let (mut out, mut stop, mut i) = (Vec::new(), false, 0);
+    let (mut out, mut stop, mut i, mut prefix_n) = (Vec::new(), false, 0, 0);
     while({ not(stop) and { i < clauses.len() } and { not(ax.failed) } }) {
         let cl = h.cl[clauses[i]]; let mut pats = slice_ids(h, cl.pats);
         when(pats.len() == 1 and { args.len() >= 2 }) { match(h.pt[pats[0]]) { HPat::Tuple(sp, _) => let subs = pat_subs(h, sp); when(subs.len() == args.len()) { pats = subs }, _ => () } };
@@ -281,15 +281,24 @@ fn apply_clauses(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r:
                 let env2 = bind_pairs(ax, r.env, &binds);
                 if(cl.guard != HNONE) {
                     let gres = run_expr(p, h, ui, ac, ax, with_env(r, env2), cl.guard);
+                    let (mut any_cont, mut best_gn) = (false, 0);
                     for_n(gres.len()) { gi =>
                         let (gv, gn) = gres[gi];
-                        when(not(is_gone(ax, gv))) {
+                        if(is_gone(ax, gv)) {
+                            Vec::push(&mut out, (gv, prefix_n + gn))
+                        } else {
                             let body_out = run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len);
-                            push_shifted(&mut out, &body_out, taken + gn)
+                            push_shifted(&mut out, &body_out, prefix_n + taken + gn);
+                            if(not(any_cont)) { any_cont = true; best_gn = gn } else { best_gn = better_n(ax, best_gn, gn) }
                         }
+                    };
+                    if(fitness == 1) {
+                        if(not(any_cont)) { stop = true } else { prefix_n = prefix_n + best_gn }
+                    } else when(any_cont) {
+                        prefix_n = better_n(ax, prefix_n, prefix_n + best_gn)
                     }
                 } else {
-                    push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len), taken);
+                    push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, with_env(r, env2), cl.stmts.start, cl.stmts.len), prefix_n + taken);
                     when(fitness == 1) { stop = true }
                 }
             }
