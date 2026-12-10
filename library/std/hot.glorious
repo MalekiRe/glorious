@@ -1,0 +1,90 @@
+// Live binary hotpatching runtime helpers & zero-move side-table extension
+// fields (`std::hot`).
+//
+// Normal Glorious binaries require ZERO `--hot` flag and ZERO runtime overhead:
+// `stage2::x86` emits 5-byte NOP entries (`0F 1F 44 00 00`) and a non-allocated
+// `.note.glorious.meta` section (`sh_flags = 0`, 0 bytes RAM at runtime).
+//
+// When `glorious-patch` evolves a live struct with newly added fields without
+// moving existing objects or invalidating pointers, added-field accesses are
+// transparently routed through the object-address-keyed side-table (`ext_get` /
+// `ext_set`). Programs may also call `std::hot` directly.
+
+use std::hash::{HashMap};
+
+extern "C" {
+    fn __glo_ext_get(obj_addr: usize, field_key: u64) -> i64;
+    fn __glo_ext_set(obj_addr: usize, field_key: u64, value: i64);
+    fn __glo_ext_has(obj_addr: usize, field_key: u64) -> i64;
+    fn __glo_ext_remove(obj_addr: usize, field_key: u64);
+    fn __glo_hot_allow_attach() -> i32;
+}
+
+// Deterministic 64-bit FNV-1a field key for `(type_name, field_name)`.
+pub fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
+    let mut h = 1469598103934665603i64;
+    let tb = type_name.as_bytes();
+    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
+    h = int_wrapping_mul(int_xor(h, 46i64), 1099511628211i64);
+    let fb = field_name.as_bytes();
+    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
+    if(h >= 0i64) { h as u64 } else { int_or(int_and(h, 9223372036854775807i64) as u64, 9223372036854775808u64) }
+}
+
+// Side-table extension getters/setters keyed by live object memory address.
+pub fn ext_get<T>(obj: &T, field_key: u64) -> i64 {
+    unsafe { __glo_ext_get(transmute(obj), field_key) }
+}
+
+pub fn ext_set<T>(obj: &mut T, field_key: u64, value: i64) {
+    unsafe { __glo_ext_set(transmute(obj), field_key, value) }
+}
+
+pub fn ext_get_addr(obj_addr: usize, field_key: u64) -> i64 {
+    unsafe { __glo_ext_get(obj_addr, field_key) }
+}
+
+pub fn ext_set_addr(obj_addr: usize, field_key: u64, value: i64) {
+    unsafe { __glo_ext_set(obj_addr, field_key, value) }
+}
+
+pub fn ext_has_addr(obj_addr: usize, field_key: u64) -> Bool {
+    unsafe { __glo_ext_has(obj_addr, field_key) != 0i64 }
+}
+
+pub fn ext_remove_addr(obj_addr: usize, field_key: u64) {
+    unsafe { __glo_ext_remove(obj_addr, field_key) }
+}
+
+// Opt-in helper under Linux Yama `ptrace_scope = 1` allowing any same-UID
+// `glorious-patch` process (not just direct ancestors) to attach live.
+pub fn allow_live_patch() -> Bool {
+    unsafe { __glo_hot_allow_attach() == 0i32 }
+}
+
+// Pure-Glorious local side-table for self-contained programs/tests.
+pub struct ExtTable {
+    entries: HashMap<u64, i64>
+}
+
+fn mix_obj_key(obj_addr: usize, field_key: u64) -> u64 {
+    let a = obj_addr as u64;
+    let x = int_xor(a, int_wrapping_mul(field_key, 11400714819323198485u64));
+    int_wrapping_mul(int_xor(x, int_shr(x, 30u64)), 13787848793156543929u64)
+}
+
+impl ExtTable {
+    pub fn new() -> ExtTable { ExtTable { entries: HashMap::new() } }
+    pub fn get(t: &ExtTable, obj_addr: usize, field_key: u64) -> i64 {
+        let k = mix_obj_key(obj_addr, field_key);
+        match(HashMap::get(&t.entries, &k)) { Some(v) => *v, None => 0i64 }
+    }
+    pub fn set(t: &mut ExtTable, obj_addr: usize, field_key: u64, value: i64) {
+        let k = mix_obj_key(obj_addr, field_key);
+        HashMap::insert(&mut t.entries, k, value); ()
+    }
+    pub fn has(t: &ExtTable, obj_addr: usize, field_key: u64) -> Bool {
+        let k = mix_obj_key(obj_addr, field_key);
+        HashMap::contains_key(&t.entries, &k)
+    }
+}
