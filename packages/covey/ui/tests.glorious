@@ -957,54 +957,54 @@ fn test_utf8_decoding() / Console {
 }
 
 fn test_dropdown_widget() / Console {
-    let mut app = UiApp::new(400.0f32, 300.0f32);
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-        UiStyle::with_padding(UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(400.0f32)), SizingAxis::fixed(300.0f32)), Padding::all(16.0f32)));
-    let mut opts: Vec<String> = Vec::new();
-    Vec::push(&mut opts, String::from("720p"));
-    Vec::push(&mut opts, String::from("1080p"));
-    Vec::push(&mut opts, String::from("1440p"));
-    let dd = spawn_dropdown(&mut app, root, SizingAxis::fixed(180.0f32), &opts, 0usize);
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(not(dropdown_is_open(&app, dd)), "dropdown starts closed");
-    assert_true(dropdown_selected(&app, dd) == 0usize, "dropdown initial index 0");
+    UiApp::scope(400.0f32, 300.0f32) { app =>
+        let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
+            UiStyle::with_padding(UiStyle::with_height(UiStyle::with_width(UiStyle::column(), SizingAxis::fixed(400.0f32)), SizingAxis::fixed(300.0f32)), Padding::all(16.0f32)));
+        let mut opts: Vec<String> = Vec::new();
+        Vec::push(&mut opts, String::from("720p"));
+        Vec::push(&mut opts, String::from("1080p"));
+        Vec::push(&mut opts, String::from("1440p"));
+        let dd = spawn_dropdown(app, root, SizingAxis::fixed(180.0f32), &opts, 0usize);
+        UiApp::update_frame_monospace(app);
+        assert_true(not(dropdown_is_open(app, dd)), "dropdown starts closed");
+        assert_true(dropdown_selected(app, dd) == 0usize, "dropdown initial index 0");
 
-    // Click trigger to open popup
-    let trig = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => s.trigger, None => Entity::none() };
-    let tr = UiWorld::box_of(&app.world, trig);
-    let tx = tr.x + tr.width * 0.5f32;
-    let ty = tr.y + tr.height * 0.5f32;
-    UiApp::send_input(&mut app, RawInput::PointerMove { x: tx, y: ty });
-    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
-    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(dropdown_is_open(&app, dd), "dropdown opens on trigger click");
+        // Click trigger to open popup
+        let trig = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => s.trigger, None => Entity::none() };
+        let tr = UiWorld::box_of(&app.world, trig);
+        let tx = tr.x + tr.width * 0.5f32;
+        let ty = tr.y + tr.height * 0.5f32;
+        UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
+        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+        UiApp::update_frame_monospace(app);
+        assert_true(dropdown_is_open(app, dd), "dropdown opens on trigger click");
 
-    // Click 2nd item ("1080p")
-    let item1 = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => *Vec::index(&s.items, 1usize), None => Entity::none() };
-    let ir = UiWorld::box_of(&app.world, item1);
-    let ix = ir.x + ir.width * 0.5f32;
-    let iy = ir.y + ir.height * 0.5f32;
-    UiApp::send_input(&mut app, RawInput::PointerMove { x: ix, y: iy });
-    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
-    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(dropdown_selected(&app, dd) == 1usize, "dropdown selected item 1");
-    assert_true(dropdown_change_count(&app, dd) == 1u32, "dropdown change_count incremented");
-    assert_true(not(dropdown_is_open(&app, dd)), "dropdown closes after selection");
+        // Click 2nd item ("1080p")
+        let item1 = match(Column::get(&app.world.dropdowns, dd)) { Some(s) => *Vec::index(&s.items, 1usize), None => Entity::none() };
+        let ir = UiWorld::box_of(&app.world, item1);
+        let ix = ir.x + ir.width * 0.5f32;
+        let iy = ir.y + ir.height * 0.5f32;
+        UiApp::send_input(app, RawInput::PointerMove { x: ix, y: iy });
+        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+        UiApp::update_frame_monospace(app);
+        assert_true(dropdown_selected(app, dd) == 1usize, "dropdown selected item 1");
+        assert_true(dropdown_change_count(app, dd) == 1u32, "dropdown change_count incremented");
+        assert_true(not(dropdown_is_open(app, dd)), "dropdown closes after selection");
 
-    // Re-open and click outside to dismiss
-    UiApp::send_input(&mut app, RawInput::PointerMove { x: tx, y: ty });
-    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
-    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(dropdown_is_open(&app, dd), "dropdown re-opens on trigger click");
-    UiApp::send_input(&mut app, RawInput::PointerMove { x: 380.0f32, y: 280.0f32 });
-    UiApp::send_input(&mut app, RawInput::MouseDown { button: 0u8 });
-    UiApp::send_input(&mut app, RawInput::MouseUp { button: 0u8 });
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(not(dropdown_is_open(&app, dd)), "dropdown closes on click outside");
-    UiApp::close(app);
+        // Re-open and click outside to dismiss
+        UiApp::send_input(app, RawInput::PointerMove { x: tx, y: ty });
+        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+        UiApp::update_frame_monospace(app);
+        assert_true(dropdown_is_open(app, dd), "dropdown re-opens on trigger click");
+        UiApp::send_input(app, RawInput::PointerMove { x: 380.0f32, y: 280.0f32 });
+        UiApp::send_input(app, RawInput::MouseDown { button: 0u8 });
+        UiApp::send_input(app, RawInput::MouseUp { button: 0u8 });
+        UiApp::update_frame_monospace(app);
+        assert_true(not(dropdown_is_open(app, dd)), "dropdown closes on click outside");
+    };
     say("PASS: test_dropdown_widget");
 }
 
