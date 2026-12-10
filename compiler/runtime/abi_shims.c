@@ -65,6 +65,8 @@
 #  include <netdb.h>
 #  if defined(__linux__)
 #    include <elf.h>
+#    include <linux/futex.h>
+#    include <sys/syscall.h>
 #    include <sys/epoll.h>
 #    include <sys/eventfd.h>
 #    include <sys/timerfd.h>
@@ -4621,6 +4623,161 @@ static void glo_print_backtrace_impl(void *fallback_pc) {
 }
 
 #endif /* _WIN32 vs POSIX */
+
+/* ============================================================================
+ * Cross-platform futex shims (Linux SYS_futex, Windows lazy WaitOnAddress,
+ * macOS/POSIX striped pthread_cond fallback) — zero extra link flags or DLLs.
+ * ============================================================================ */
+
+#if defined(__linux__)
+
+int32_t glo_abi_futex_wait(uint32_t *addr, uint32_t expected, int64_t timeout_ns) {
+    struct timespec ts;
+    const struct timespec *tsp = NULL;
+    if (timeout_ns >= 0) {
+        ts.tv_sec = (time_t)(timeout_ns / 1000000000LL);
+        ts.tv_nsec = (long)(timeout_ns % 1000000000LL);
+        tsp = &ts;
+    }
+    long r = syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, expected, tsp, NULL, 0);
+    if (r == 0) return 0;
+    if (errno == EAGAIN) return 1;
+    if (errno == ETIMEDOUT) return 2;
+    return -1;
+}
+
+void glo_abi_futex_wake_one(uint32_t *addr) {
+    (void)syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+}
+
+void glo_abi_futex_wake_all(uint32_t *addr) {
+    (void)syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 0x7fffffff, NULL, NULL, 0);
+}
+
+#elif defined(_WIN32)
+
+typedef BOOL (WINAPI *GloWaitOnAddressFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID (WINAPI *GloWakeByAddressSingleFn)(PVOID);
+typedef VOID (WINAPI *GloWakeByAddressAllFn)(PVOID);
+
+static volatile LONG glo_win_futex_init_state = 0;
+static GloWaitOnAddressFn glo_win_wait_on_address = NULL;
+static GloWakeByAddressSingleFn glo_win_wake_single = NULL;
+static GloWakeByAddressAllFn glo_win_wake_all = NULL;
+
+static void glo_win_futex_ensure_init(void) {
+    LONG st = InterlockedCompareExchange(&glo_win_futex_init_state, 0, 0);
+    if (st == 2) return;
+    if (InterlockedCompareExchange(&glo_win_futex_init_state, 1, 0) == 0) {
+        HMODULE mod = LoadLibraryA("API-MS-Win-Core-Synch-l1-2-0.dll");
+        if (!mod) mod = LoadLibraryA("kernelbase.dll");
+        if (mod) {
+            glo_win_wait_on_address = (GloWaitOnAddressFn)(void *)GetProcAddress(mod, "WaitOnAddress");
+            glo_win_wake_single = (GloWakeByAddressSingleFn)(void *)GetProcAddress(mod, "WakeByAddressSingle");
+            glo_win_wake_all = (GloWakeByAddressAllFn)(void *)GetProcAddress(mod, "WakeByAddressAll");
+        }
+        InterlockedExchange(&glo_win_futex_init_state, 2);
+    } else {
+        while (InterlockedCompareExchange(&glo_win_futex_init_state, 0, 0) != 2) {
+            Sleep(0);
+        }
+    }
+}
+
+int32_t glo_abi_futex_wait(uint32_t *addr, uint32_t expected, int64_t timeout_ns) {
+    glo_win_futex_ensure_init();
+    if (glo_win_wait_on_address) {
+        DWORD ms = INFINITE;
+        if (timeout_ns >= 0) {
+            int64_t m = timeout_ns / 1000000LL;
+            if (m == 0 && timeout_ns > 0) m = 1;
+            if (m > 0x7fffffffLL) m = 0x7fffffffLL;
+            ms = (DWORD)m;
+        }
+        uint32_t cmp = expected;
+        if (glo_win_wait_on_address((volatile VOID *)addr, &cmp, sizeof(uint32_t), ms)) {
+            return 0;
+        }
+        if (GetLastError() == ERROR_TIMEOUT) return 2;
+        return 1;
+    }
+    Sleep(0);
+    return 0;
+}
+
+void glo_abi_futex_wake_one(uint32_t *addr) {
+    glo_win_futex_ensure_init();
+    if (glo_win_wake_single) {
+        glo_win_wake_single((PVOID)addr);
+    }
+}
+
+void glo_abi_futex_wake_all(uint32_t *addr) {
+    glo_win_futex_ensure_init();
+    if (glo_win_wake_all) {
+        glo_win_wake_all((PVOID)addr);
+    }
+}
+
+#else /* macOS / other POSIX */
+
+#define GLO_FUTEX_BUCKETS 64
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+} GloFutexBucket;
+
+#define GLO_FB_INIT { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER }
+#define GLO_FB_INIT4 GLO_FB_INIT, GLO_FB_INIT, GLO_FB_INIT, GLO_FB_INIT
+#define GLO_FB_INIT16 GLO_FB_INIT4, GLO_FB_INIT4, GLO_FB_INIT4, GLO_FB_INIT4
+static GloFutexBucket glo_futex_buckets[GLO_FUTEX_BUCKETS] = {
+    GLO_FB_INIT16, GLO_FB_INIT16, GLO_FB_INIT16, GLO_FB_INIT16
+};
+
+static GloFutexBucket *glo_futex_bucket(uint32_t *addr) {
+    uintptr_t h = ((uintptr_t)addr >> 2) ^ ((uintptr_t)addr >> 8);
+    return &glo_futex_buckets[h & (GLO_FUTEX_BUCKETS - 1)];
+}
+
+int32_t glo_abi_futex_wait(uint32_t *addr, uint32_t expected, int64_t timeout_ns) {
+    GloFutexBucket *b = glo_futex_bucket(addr);
+    pthread_mutex_lock(&b->mu);
+    if (__atomic_load_n(addr, __ATOMIC_SEQ_CST) != expected) {
+        pthread_mutex_unlock(&b->mu);
+        return 1;
+    }
+    int rc = 0;
+    if (timeout_ns < 0) {
+        (void)pthread_cond_wait(&b->cv, &b->mu);
+    } else {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        int64_t ns = (int64_t)ts.tv_nsec + (timeout_ns % 1000000000LL);
+        ts.tv_sec += (time_t)(timeout_ns / 1000000000LL) + (time_t)(ns / 1000000000LL);
+        ts.tv_nsec = (long)(ns % 1000000000LL);
+        int tr = pthread_cond_timedwait(&b->cv, &b->mu, &ts);
+        if (tr == ETIMEDOUT) rc = 2;
+    }
+    pthread_mutex_unlock(&b->mu);
+    return rc;
+}
+
+void glo_abi_futex_wake_one(uint32_t *addr) {
+    GloFutexBucket *b = glo_futex_bucket(addr);
+    pthread_mutex_lock(&b->mu);
+    pthread_cond_broadcast(&b->cv);
+    pthread_mutex_unlock(&b->mu);
+}
+
+void glo_abi_futex_wake_all(uint32_t *addr) {
+    GloFutexBucket *b = glo_futex_bucket(addr);
+    pthread_mutex_lock(&b->mu);
+    pthread_cond_broadcast(&b->cv);
+    pthread_mutex_unlock(&b->mu);
+}
+
+#endif
 
 void glo_abi_print_backtrace(void) {
 #if defined(__GNUC__) || defined(__clang__)
