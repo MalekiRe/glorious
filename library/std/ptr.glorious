@@ -76,9 +76,15 @@ pub fn ptr_mut<T>(r: &mut T) -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: un
 pub fn as_const<T>(p: PtrMut<T>) -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: p.at } }
 // The same place, as a mutable pointer (safe to create; unsafe to write through).
 pub fn as_mut_ptr<T>(p: Ptr<T>) -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: p.at } }
-// A pointer to no place, which nothing is to go through.
-pub fn dangling<T>() -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: 0 } }
-pub fn dangling_mut<T>() -> PtrMut<T> where T: Use<[1, 1]> { PtrMut { at: 0 } }
+// A pointer to no place, non-null and well-aligned for `T`, which nothing is to go through.
+pub fn dangling<T>() -> Ptr<T> where T: Use<[1, 1]> {
+    let al = align_of<T>();
+    from_addr(if(al == 0usize) { 1usize } else { al })
+}
+pub fn dangling_mut<T>() -> PtrMut<T> where T: Use<[1, 1]> {
+    let al = align_of<T>();
+    from_addr_mut(if(al == 0usize) { 1usize } else { al })
+}
 
 // Null pointers and provenance-explicit address conversions.
 pub fn null<T>() -> Ptr<T> where T: Use<[1, 1]> { Ptr { at: 0 } }

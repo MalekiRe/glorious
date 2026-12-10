@@ -105,7 +105,7 @@ impl Use<[0, *]> for HostcallRingDev {}
 
 impl HostcallRingDev {
     #[inline(always)]
-    pub fn new(ring_ptr: u64, num_slots: u32) -> HostcallRingDev {
+    pub unsafe fn new(ring_ptr: u64, num_slots: u32) -> HostcallRingDev {
         HostcallRingDev { ring_ptr: ring_ptr, slot_mask: num_slots - 1u32, num_slots: num_slots }
     }
 }
@@ -119,17 +119,12 @@ fn gpu_read_byte_gmem(ptr: u64, byte_idx: u32) -> u32 {
 #[inline(always)]
 fn gpu_write_byte_gmem(ptr: u64, byte_idx: u32, bv: u32) {
     let widx = (byte_idx / 4u32) as u64;
-    let lane = byte_idx % 4u32;
+    let shift = (byte_idx % 4u32) * 8u32;
     let b = int_and(bv, 255u32);
-    if(lane == 0u32) {
-        unsafe { gpu_st_global_u32(ptr, widx, b) }
-    } else {
-        let shift = lane * 8u32;
-        let cur = unsafe { gpu_ld_global_u32(ptr, widx) };
-        let clear = int_xor(4294967295u32, int_shl(255u32, shift));
-        let next = int_or(int_and(cur, clear), int_shl(b, shift));
-        unsafe { gpu_st_global_u32(ptr, widx, next) }
-    }
+    let cur = unsafe { gpu_ld_global_u32(ptr, widx) };
+    let clear = int_xor(4294967295u32, int_shl(255u32, shift));
+    let next = int_or(int_and(cur, clear), int_shl(b, shift));
+    unsafe { gpu_st_global_u32(ptr, widx, next) }
 }
 
 // Core device-side lock-free hostcall protocol with optional 2-segment input payload
@@ -171,13 +166,19 @@ pub fn gpu_hostcall_call_ex(
     let total_len = c0 + c1;
 
     when(c0 > 0u32) {
-        // Fast 4-byte-word copy for segment 0 (4-byte aligned `GpuString` / path buffer).
-        let full_words = (c0 + 3u32) / 4u32;
+        // Fast 4-byte-word copy for full words + exact byte-by-byte tail (never reads/writes past `c0`).
+        let full_words = c0 / 4u32;
         let mut wi = 0u32;
         while({ wi < full_words }) {
             let w = unsafe { gpu_ld_global_u32(src0, wi as u64) };
             unsafe { gpu_st_global_u32(payload_ptr, wi as u64, w) };
             wi = wi + 1u32
+        };
+        let mut bi = full_words * 4u32;
+        while({ bi < c0 }) {
+            let b = gpu_read_byte_gmem(src0, bi);
+            gpu_write_byte_gmem(payload_ptr, bi, b);
+            bi = bi + 1u32
         }
     };
     when(c1 > 0u32) {
@@ -212,12 +213,18 @@ pub fn gpu_hostcall_call_ex(
         let out_len = unsafe { gpu_ld_global_u32(slot, 2u64) };
         let lim0 = if(out_len < dst_cap) { out_len } else { dst_cap };
         let lim = if(lim0 < HC_MAX_PAYLOAD) { lim0 } else { HC_MAX_PAYLOAD };
-        let words = (lim + 3u32) / 4u32;
+        let full_words = lim / 4u32;
         let mut wi = 0u32;
-        while({ wi < words }) {
+        while({ wi < full_words }) {
             let w = unsafe { gpu_ld_global_u32(payload_ptr, wi as u64) };
             unsafe { gpu_st_global_u32(dst, wi as u64, w) };
             wi = wi + 1u32
+        };
+        let mut bi = full_words * 4u32;
+        while({ bi < lim }) {
+            let b = gpu_read_byte_gmem(payload_ptr, bi);
+            gpu_write_byte_gmem(dst, bi, b);
+            bi = bi + 1u32
         }
     };
 

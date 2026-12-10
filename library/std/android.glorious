@@ -399,7 +399,8 @@ pub struct NativeWindow { pub raw: usize }
 impl Use<[0, *]> for NativeWindow {}
 
 impl NativeWindow {
-    pub fn from_raw(raw: usize) -> NativeWindow { NativeWindow { raw: raw } }
+    #[inline(always)]
+    pub unsafe fn from_raw(raw: usize) -> NativeWindow { NativeWindow { raw: raw } }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
     pub fn width(self: Self) -> i32 { unsafe { ANativeWindow_getWidth(self.raw) } }
     pub fn height(self: Self) -> i32 { unsafe { ANativeWindow_getHeight(self.raw) } }
@@ -415,13 +416,20 @@ impl NativeWindow {
 // `window_unlock_and_post(buf)` — compile-time proof an `ANativeWindow` is never left locked!
 pub struct LockedBuffer {
     window: usize,
-    pub width: i32,
-    pub height: i32,
-    pub stride: i32,
-    pub format: i32,
-    pub bits: usize
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: usize
 }
 impl Use<[1, 1]> for LockedBuffer {}
+
+impl LockedBuffer {
+    pub fn width(self: &Self) -> i32 { self.width }
+    pub fn height(self: &Self) -> i32 { self.height }
+    pub fn stride(self: &Self) -> i32 { self.stride }
+    pub fn format(self: &Self) -> i32 { self.format }
+}
 
 pub fn window_lock(win: NativeWindow) -> Result<LockedBuffer, i32> {
     if(win.raw == 0) { Err(-22i32) } else {
@@ -458,7 +466,16 @@ pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
 }
 
 pub fn put_pixel_rgba(buf: &mut LockedBuffer, x: i32, y: i32, rgba: u32) {
-    when(x >= 0i32 and { x < buf.width } and { y >= 0i32 } and { y < buf.height } and { buf.bits != 0 }) {
+    let is_4bpp = buf.format == WINDOW_FORMAT_RGBA_8888 or { buf.format == WINDOW_FORMAT_RGBX_8888 };
+    when(
+        is_4bpp
+        and { buf.stride >= buf.width }
+        and { x >= 0i32 }
+        and { x < buf.width }
+        and { y >= 0i32 }
+        and { y < buf.height }
+        and { buf.bits != 0 }
+    ) {
         let off = ((y as usize) * (buf.stride as usize) + (x as usize)) * 4usize;
         unsafe { ptr_write(buf.bits + off, 32, rgba) }
     }
@@ -526,7 +543,8 @@ pub struct InputQueue { pub raw: usize }
 impl Use<[0, *]> for InputQueue {}
 
 impl InputQueue {
-    pub fn from_raw(raw: usize) -> InputQueue { InputQueue { raw: raw } }
+    #[inline(always)]
+    pub unsafe fn from_raw(raw: usize) -> InputQueue { InputQueue { raw: raw } }
     pub fn is_valid(self: Self) -> Bool { self.raw != 0 }
     pub fn attach_looper(self: Self, looper: Looper, ident: i32) {
         unsafe { AInputQueue_attachLooper(self.raw, looper.raw, ident, 0usize, 0usize) }

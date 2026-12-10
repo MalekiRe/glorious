@@ -10,7 +10,7 @@
 //     (scalar & 128-bit `v4.f32`/`v4.u32`) across PTX, SPIR-V, and WebGPU WGSL.
 
 use std::vec::{Vec};
-use std::comptime::{for_fields, for_fields_mut, field_count, size_of_val, align_of_val};
+use std::comptime::{for_fields, for_fields_mut, field_count, size_of_val, align_of_val, type_name, type_name_of};
 use std::simd::{F32x4, F32x8, F64x4, I32x4, U32x4};
 use std::gpu::{
     GpuElem, GpuSlice, GpuMutSlice, gpu_elem_bytes,
@@ -105,6 +105,19 @@ pub fn soa_column_name<T>(col_idx: usize) -> &'static str {
     let mut k = 0usize;
     for_fields(dummy) { name, _field =>
         when(k == col_idx) { out = name };
+        k = k + 1usize
+    };
+    out
+}
+
+// Canonical type name of one element in column `col_idx` of `T` (`""` if out of range).
+#[inline(always)]
+pub fn soa_column_type_name<T>(col_idx: usize) -> &'static str {
+    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
+    let mut out: &'static str = "";
+    let mut k = 0usize;
+    for_fields(dummy) { _name, field =>
+        when(k == col_idx) { out = type_name_of(field) };
         k = k + 1usize
     };
     out
@@ -220,7 +233,7 @@ fn soa_oob_row() { abort("std::soa: row index out of bounds") }
 fn soa_oob_col() { abort("std::soa: column index out of bounds") }
 
 #[inline(never)]
-fn soa_bad_col_type() { abort("std::soa: column element size mismatch") }
+fn soa_bad_col_type() { abort("std::soa: column element type mismatch") }
 
 #[inline(never)]
 fn soa_oob_simd() { abort("std::soa: SIMD lane slice out of bounds") }
@@ -233,7 +246,9 @@ fn soa_check_row(idx: usize, len: usize) {
 #[inline(always)]
 fn soa_check_col<T, F>(col_idx: usize) {
     when(col_idx >= soa_column_count<T>()) { soa_oob_col() };
-    when(size_of<F>() != soa_column_elem_size<T>(col_idx)) { soa_bad_col_type() }
+    when(size_of<F>() != soa_column_elem_size<T>(col_idx)) { soa_bad_col_type() };
+    when(align_of<F>() != soa_column_elem_align<T>(col_idx)) { soa_bad_col_type() };
+    when(type_name<F>() != soa_column_type_name<T>(col_idx)) { soa_bad_col_type() }
 }
 
 #[inline(always)]
@@ -495,7 +510,7 @@ fn soa_vec_grow<T>(v: &mut SoaVec<T>, want: usize) {
     v.slab_bytes = new_bytes
 }
 
-impl<T> SoaVec<T> {
+impl<T> SoaVec<T> where T: Use<[0, *]> {
     // ---- Constructors & capacity management
 
     #[inline(always)]
@@ -938,14 +953,14 @@ impl<T> SoaVec<T> {
 
 // Idiomatic free-standing iteration helper matching `for_each_soa(&soa) { i, item => ... }`.
 pub fn for_each_soa<T, F, e: EffectRow>(v: &SoaVec<T>, body: F) / e
-where F: Fn<(usize, T), Output = (), Effects = e>
+where T: Use<[0, *]>, F: Fn<(usize, T), Output = (), Effects = e>
 {
     SoaVec::for_each(v, body)
 }
 
 // Free-standing AVX2 `F32x8` map helper for ergonomic functional style.
 pub fn map_col_f32x8<T, F>(v: &mut SoaVec<T>, col_idx: usize, f: F)
-where F: Fn<(F32x8,), Output = F32x8>
+where T: Use<[0, *]>, F: Fn<(F32x8,), Output = F32x8>
 {
     SoaVec::map_col_f32x8(v, col_idx, f)
 }
@@ -1267,7 +1282,7 @@ pub fn gpu_soa_free<T>(g: GpuSoa<T>) / {GpuMemoryBackend} {
 }
 
 // Direct per-column HtoD upload of all columns (zero AoS transpose!).
-pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBackend} {
+pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
     let n = cpu.len();
     when(n > g.cap) { gpu_soa_cap_exceeded() };
     when(n > 0usize) {
@@ -1290,7 +1305,7 @@ pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBac
 }
 
 // Direct per-column DtoH download of all columns into `cpu` (zero AoS transpose!).
-pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} {
+pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
     let n = g.len;
     when(n > cpu.capacity()) {
         let need = n - cpu.len();
@@ -1316,7 +1331,7 @@ pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryB
 }
 
 // Upload ONLY column `col_idx` from `cpu` to VRAM — untouched columns transfer 0 bytes!
-pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>) / {GpuMemoryBackend} {
+pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
     when(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     let n = cpu.len();
     when(n > g.cap) { gpu_soa_cap_exceeded() };
@@ -1331,7 +1346,7 @@ pub fn gpu_soa_upload_col<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>)
 }
 
 // Download ONLY column `col_idx` from VRAM into `cpu` — untouched columns in `cpu` stay intact!
-pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} {
+pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>) / {GpuMemoryBackend} where T: Use<[0, *]> {
     when(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     let n = g.len;
     when(n > cpu.capacity()) {
@@ -1349,7 +1364,7 @@ pub fn gpu_soa_download_col<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T
 }
 
 // Upload a contiguous element sub-range `[start, start + count)` of column `col_idx`.
-pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} {
+pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
     when(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     when(start + count > cpu.len() or { start + count > g.cap }) { gpu_soa_cap_exceeded() };
     let sz = soa_column_elem_size<T>(col_idx);
@@ -1362,7 +1377,7 @@ pub fn gpu_soa_upload_col_range<T>(g: &mut GpuSoa<T>, col_idx: usize, cpu: &SoaV
 }
 
 // Download a contiguous element sub-range `[start, start + count)` of column `col_idx`.
-pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} {
+pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut SoaVec<T>, start: usize, count: usize) / {GpuMemoryBackend} where T: Use<[0, *]> {
     when(col_idx >= soa_column_count<T>()) { soa_oob_col() };
     when(start + count > g.len) { gpu_soa_cap_exceeded() };
     when(start + count > cpu.capacity()) {
@@ -1378,7 +1393,7 @@ pub fn gpu_soa_download_col_range<T>(g: &GpuSoa<T>, col_idx: usize, cpu: &mut So
     when(cpu.len < start + count) { cpu.len = start + count }
 }
 
-impl<T> GpuSoa<T> {
+impl<T> GpuSoa<T> where T: Use<[0, *]> {
     // Allocate a linear VRAM SoA slab with capacity rounded up to a multiple of `SOA_GPU_WARP` (32)
     // and every column aligned to `SOA_GPU_ALIGN` (256 bytes).
     pub fn alloc(min_cap: usize) -> GpuSoa<T> / {GpuMemoryBackend} {

@@ -34,8 +34,25 @@ impl<T, N> IntoIterator for [T; N] where T: Use<[1, 1]> {
         }
     }
 }
-fn array_slot<T>(at: *mut T, i: usize) -> usize { ptr_mut_address(at) + i * size_of_at(at) }
-impl<T> Iterator for ArrayIntoIter<T> {
+fn array_slot<T>(at: *mut T, i: usize) -> usize where T: Use<[1, 1]> { ptr_mut_address(at) + i * size_of_at(at) }
+struct ArrayIntoIterParts<T> { at: *mut T, len: usize, next: usize }
+unsafe fn array_into_iter_forget<T>(value: ArrayIntoIter<T>) where T: Use<[1, 1]> {
+    let _: ArrayIntoIterParts<()> = transmute(value); ()
+}
+impl<T> ArrayIntoIter<T> {
+    // Its memory let go, if nothing is left; else itself, given back.
+    pub fn finish_empty(value: Self) -> Result<(), Self> where T: Use<[1, 1]> {
+        let parts = ArrayIntoIterParts { at: value.at, len: value.len, next: value.next };
+        unsafe { array_into_iter_forget(value) };
+        if(parts.next >= parts.len) {
+            if(parts.len > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () };
+            Ok(())
+        } else {
+            Err(ArrayIntoIter { at: parts.at, len: parts.len, next: parts.next })
+        }
+    }
+}
+impl<T> Iterator for ArrayIntoIter<T> where T: Use<[1, 1]> {
     type Item = T;
     fn next(it: &mut ArrayIntoIter<T>) -> Option<T> {
         if(it.next < it.len) { let i = it.next; it.next = i + 1; Some(unsafe { read_out(ptr_ref_at(it.at, array_slot(it.at, i))) }) } else { None }

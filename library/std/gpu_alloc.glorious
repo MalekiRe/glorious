@@ -132,7 +132,7 @@ impl Use<[0, *]> for GpuArenaDev {}
 
 impl GpuArenaDev {
     #[inline(always)]
-    pub fn new(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArenaDev {
+    pub unsafe fn new(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArenaDev {
         GpuArenaDev { base_ptr: base_ptr, head_ptr: head_ptr, cap_bytes: cap_bytes }
     }
 
@@ -359,7 +359,7 @@ impl Use<[0, *]> for GpuSlabDev {}
 
 impl GpuSlabDev {
     #[inline(always)]
-    pub fn new(meta_ptr: u64, data_ptr: u64, n_shards: u32, words_per_bucket: u32) -> GpuSlabDev {
+    pub unsafe fn new(meta_ptr: u64, data_ptr: u64, n_shards: u32, words_per_bucket: u32) -> GpuSlabDev {
         GpuSlabDev {
             meta_ptr: meta_ptr,
             data_ptr: data_ptr,

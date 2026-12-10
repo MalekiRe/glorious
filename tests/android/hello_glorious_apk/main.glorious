@@ -35,8 +35,8 @@ fn in_rounded_rect(x: i32, y: i32, cx: i32, cy: i32, hx: i32, hy: i32, r: i32) -
 }
 
 fn draw_pattern(buf: &mut LockedBuffer) {
-    let w = buf.width;
-    let h = buf.height;
+    let w = buf.width();
+    let h = buf.height();
     when(w <= 0i32 or { h <= 0i32 }) { return((), @draw_pattern) };
     let cx = w / 2i32;
     let cy = h / 2i32;
@@ -109,7 +109,7 @@ pub extern "C" fn glorious_on_resume(_activity: usize) {
 pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
-        let win = NativeWindow::from_raw(window_raw);
+        let win = unsafe { NativeWindow::from_raw(window_raw) };
         when(win.is_valid()) { render_window(win) }
     }
 }
@@ -118,7 +118,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
 pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
-        let win = NativeWindow::from_raw(window_raw);
+        let win = unsafe { NativeWindow::from_raw(window_raw) };
         when(win.is_valid()) { render_window(win) }
     }
 }

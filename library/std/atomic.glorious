@@ -245,6 +245,7 @@ pub unsafe fn atomic_fetch_min_usize(at: usize, val: usize, ord: Ordering) -> us
 // ============================================================================
 
 pub struct AtomicI32 { cell: UnsafeCell<i32> }
+impl Use<[0, 1]> for AtomicI32 {}
 impl AtomicI32 {
     pub fn new(v: i32) -> AtomicI32 { AtomicI32 { cell: unsafe_cell_new(v) } }
     pub fn as_ptr(self: &AtomicI32) -> PtrMut<i32> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
@@ -288,6 +289,7 @@ impl AtomicI32 {
 }
 
 pub struct AtomicI64 { cell: UnsafeCell<i64> }
+impl Use<[0, 1]> for AtomicI64 {}
 impl AtomicI64 {
     pub fn new(v: i64) -> AtomicI64 { AtomicI64 { cell: unsafe_cell_new(v) } }
     pub fn as_ptr(self: &AtomicI64) -> PtrMut<i64> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
@@ -331,6 +333,7 @@ impl AtomicI64 {
 }
 
 pub struct AtomicU32 { cell: UnsafeCell<u32> }
+impl Use<[0, 1]> for AtomicU32 {}
 impl AtomicU32 {
     pub fn new(v: u32) -> AtomicU32 { AtomicU32 { cell: unsafe_cell_new(v) } }
     pub fn as_ptr(self: &AtomicU32) -> PtrMut<u32> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
@@ -374,6 +377,7 @@ impl AtomicU32 {
 }
 
 pub struct AtomicU64 { cell: UnsafeCell<u64> }
+impl Use<[0, 1]> for AtomicU64 {}
 impl AtomicU64 {
     pub fn new(v: u64) -> AtomicU64 { AtomicU64 { cell: unsafe_cell_new(v) } }
     pub fn as_ptr(self: &AtomicU64) -> PtrMut<u64> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
@@ -417,6 +421,7 @@ impl AtomicU64 {
 }
 
 pub struct AtomicUsize { cell: UnsafeCell<usize> }
+impl Use<[0, 1]> for AtomicUsize {}
 impl AtomicUsize {
     pub fn new(v: usize) -> AtomicUsize { AtomicUsize { cell: unsafe_cell_new(v) } }
     pub fn as_ptr(self: &AtomicUsize) -> PtrMut<usize> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
@@ -463,6 +468,7 @@ fn bool_to_u8(b: Bool) -> u8 { if(b) { 1u8 } else { 0u8 } }
 fn u8_to_bool(v: u8) -> Bool { v != 0u8 }
 
 pub struct AtomicBool { cell: UnsafeCell<u8> }
+impl Use<[0, 1]> for AtomicBool {}
 impl AtomicBool {
     pub fn new(v: Bool) -> AtomicBool { AtomicBool { cell: unsafe_cell_new(bool_to_u8(v)) } }
     pub fn as_ptr(self: &AtomicBool) -> PtrMut<u8> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }

@@ -16,20 +16,20 @@ pub fn comptime_assert(cond: Bool, msg: &str) {
 
 // Byte size of `T`, evaluated at compile time using the target layout engine.
 #[lang(ct_size_of)]
-pub fn size_of<T>() -> usize { 0usize }
+pub fn size_of<T>() -> usize where T: Use<[1, 1]> { 0usize }
 
 // Alignment of `T` in bytes, evaluated at compile time.
 #[lang(ct_align_of)]
-pub fn align_of<T>() -> usize { 1usize }
+pub fn align_of<T>() -> usize where T: Use<[1, 1]> { 1usize }
 
 // Canonical Glorious type name of `T`, folded to a `&'static str` constant.
 #[lang(ct_type_name)]
-pub fn type_name<T>() -> &'static str { "" }
+pub fn type_name<T>() -> &'static str where T: Use<[1, 1]> { "" }
 
 // Number of fields of struct or tuple `T` (0 for scalars, unit, and enums),
 // folded to a compile-time `usize` constant.
 #[lang(ct_field_count)]
-pub fn field_count<T>() -> usize { 0usize }
+pub fn field_count<T>() -> usize where T: Use<[1, 1]> { 0usize }
 
 // Value-driven counterparts (convenient inside `for_fields` blocks).
 #[lang(ct_size_of_val)]

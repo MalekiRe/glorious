@@ -155,12 +155,23 @@ pub fn wasm_random_fill(buf: &mut Vec<u8>) -> i32 {
     else { unsafe { raw::wasm_random_bytes(ptr_mut_address(Vec::as_mut_ptr(buf)), n) } }
 }
 
-pub fn wasm_random_u64() -> u64 {
+pub fn wasm_try_random_u64() -> Result<u64, i32> {
     let mut bytes = Vec::filled(8, 0u8);
-    let _ = wasm_random_fill(&mut bytes);
-    let mut acc = 0u64;
-    for_n(8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
-    acc
+    let rc = wasm_random_fill(&mut bytes);
+    if(rc != 0i32) {
+        Err(rc)
+    } else {
+        let mut acc = 0u64;
+        for_n(8) { i => acc = int_or(acc, int_shl(bytes[i] as u64, (i * 8) as u64)) };
+        Ok(acc)
+    }
+}
+
+pub fn wasm_random_u64() -> u64 {
+    match(wasm_try_random_u64()) {
+        Ok(v) => v,
+        Err(_) => abort("std::wasm: wasm_random_fill failed")
+    }
 }
 
 pub fn wasm_args() -> Vec<String> {
@@ -221,8 +232,8 @@ pub fn wasm_alloc_bytes(n: usize) -> usize {
     unsafe { mem_alloc(sz, 16) }
 }
 
-pub fn wasm_free_bytes(ptr: usize) {
-    when(ptr != 0) { unsafe { mem_free(ptr) } }
+pub unsafe fn wasm_free_bytes(ptr: usize) {
+    when(ptr != 0) { mem_free(ptr) }
 }
 
 pub unsafe fn wasm_read_bytes(ptr: usize, len: usize) -> Vec<u8> {

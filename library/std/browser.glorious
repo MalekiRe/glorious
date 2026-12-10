@@ -656,12 +656,10 @@ fn write_diag_stderr(text: String) -> Result<(), IoError> {
 // ================================================================
 
 pub fn run_browser_host<T, e: EffectRow>(
-    body: fn() -> T / {
-        Console, Clock, Entropy,
-        FileRead, FileWrite, FileList, FileChange, FileAppend, FileRename,
-        Sleep, Diagnostic,
-        BrowserHttp, BrowserStorage, BrowserDom, BrowserWebGpu, BrowserTimer | e
-    }
+    body: fn() -> T / Console + Clock + Entropy
+        + FileRead + FileWrite + FileList + FileChange + FileAppend + FileRename
+        + Sleep + Diagnostic
+        + BrowserHttp + BrowserStorage + BrowserDom + BrowserWebGpu + BrowserTimer + e
 ) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(browser_write_fd(FD_STDOUT, bytes)),
@@ -987,12 +985,10 @@ fn mock_fs_list(st: &mut BrowserMockState, dir: String) -> Result<Vec<String>, I
 
 pub fn run_browser_mock<T, e: EffectRow>(
     state: &mut BrowserMockState,
-    body: fn() -> T / {
-        Console, Clock, Entropy,
-        FileRead, FileWrite, FileList, FileChange, FileAppend, FileRename,
-        Sleep, Diagnostic,
-        BrowserHttp, BrowserStorage, BrowserDom, BrowserWebGpu, BrowserTimer | e
-    }
+    body: fn() -> T / Console + Clock + Entropy
+        + FileRead + FileWrite + FileList + FileChange + FileAppend + FileRename
+        + Sleep + Diagnostic
+        + BrowserHttp + BrowserStorage + BrowserDom + BrowserWebGpu + BrowserTimer + e
 ) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(mock_write_out(state, false, bytes)),

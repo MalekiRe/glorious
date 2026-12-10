@@ -146,6 +146,7 @@ fn ptr_at<T>(address: usize) -> *const T { Ptr(address) }
 // is live, unless it is in one of these (`docs/unsafe.md`): a type that
 // changes what it holds through `&self` holds it in one.
 struct UnsafeCell<T> { value: [T; 1] }
+impl<T> Use<[0, 1]> for UnsafeCell<T> {}
 fn unsafe_cell_new<T>(value: T) -> UnsafeCell<T> { UnsafeCell { value: [value] } }
 fn unsafe_cell_get<T>(cell: &UnsafeCell<T>) -> *mut T { unsafe { fixed_ptr(&cell.value) } }
 // How many bytes a value of what a pointer is to takes, and at what

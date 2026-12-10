@@ -177,11 +177,10 @@ pub unsafe fn join_cell<T>(cell: i64) -> T / {Threads} {
     match(take_cell(held_at<Option<T>>(cell))) { Some(r) => r, None => abort("join") }
 }
 
-// A computation of its own, done now, that waits for nothing: what it gave,
-// by `wait`.
-pub struct Detached<T> { value: T }
-pub fn spawn_detached<T>(f: fn() -> T / {Console}) -> Detached<T> { Detached { value: run_main(f) } }
-impl<T> Detached<T> { pub fn wait(d: Self) -> T { d.value } }
+// A computation running on its own OS thread: what it gave, by `wait`.
+pub struct Detached<T> { inner: OsThread<T> }
+pub fn spawn_detached<T>(f: fn() -> T / {Console}) -> Detached<T> { Detached { inner: spawn_os(f) } }
+impl<T> Detached<T> { pub fn wait(d: Self) -> T { join_os(d.inner) } }
 
 // Threads of the system's, which run at the same moment on more than one
 // core: each runs a computation on a machine of its own, and what they
@@ -311,5 +310,5 @@ pub fn try_recv<T>(r: &Receiver<T>) -> Option<T> {
     got
 }
 
-// How many threads can run at the same moment: one, here.
-pub fn available_parallelism() -> i64 { 1 }
+// How many threads can run at the same moment.
+pub fn available_parallelism() -> i64 { os_available_parallelism() }
