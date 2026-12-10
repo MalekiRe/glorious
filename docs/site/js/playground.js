@@ -1,6 +1,6 @@
-// Full-Screen Glorious Godbolt & Playground Controller
-// Split-pane editor + 10-target explorer + Compare with Rust/Zig/CUDA switcher
-// + compressed shareable URLs + Download .wasm / .wgsl / .ptx / .glorious
+// Glorious Playground Controller
+// Clean Rust-Playground-style toolbar + 50/50 split pane + 10-target explorer
+// + Compare with Rust/Zig/CUDA switcher + compressed share URLs + downloads.
 
 import { runWasmBytes } from './browser-host.js';
 import {
@@ -176,7 +176,6 @@ fn main() {
   },
 ];
 
-// 5 Honest, Punchy Side-by-Side Comparisons (Compare with Rust / Zig / CUDA)
 const COMPARISONS = [
   {
     id: 'linear-if',
@@ -373,7 +372,7 @@ async fn ping_peer(ep: &iroh::Endpoint, addr: NodeAddr) -> anyhow::Result<Vec<u8
 
 const TARGET_INFO = {
   wasm: { label: 'Run (WASM)', lang: 'plain' },
-  diagnostics: { label: 'Ariadne Diagnostics', lang: 'plain' },
+  diagnostics: { label: 'Check', lang: 'plain' },
   wgsl: { label: 'WGSL', lang: 'wgsl', apiTarget: 'wgsl' },
   'ptx-sm86': { label: 'PTX (sm_86)', lang: 'ptx', apiTarget: 'ptx:sm_86', fallbackTarget: 'ptx' },
   'ptx-sm120a': { label: 'PTX (sm_120a)', lang: 'ptx', apiTarget: 'ptx:sm_120a', fallbackTarget: 'ptx' },
@@ -388,8 +387,8 @@ async function initPlayground() {
   const compilerPromise = loadGloriousCompiler('..');
 
   const presetSelect = document.getElementById('preset-select');
+  const targetSelect = document.getElementById('pg-target-select');
   const runBtn = document.getElementById('pg-run-btn');
-  const checkBtn = document.getElementById('pg-check-btn');
   const compareToggleBtn = document.getElementById('pg-compare-btn');
   const shareBtn = document.getElementById('pg-share-btn');
   const downloadDrop = document.getElementById('pg-download-dropdown');
@@ -412,7 +411,6 @@ async function initPlayground() {
   const compareTakeaway = document.getElementById('compare-takeaway');
   const compareLoadBtn = document.getElementById('compare-load-btn');
 
-  // Populate presets
   for (const p of PRESETS) {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -451,9 +449,14 @@ async function initPlayground() {
   function selectTarget(targetId, autoRun = true) {
     if (!TARGET_INFO[targetId]) targetId = 'wasm';
     activeTarget = targetId;
+    if (targetSelect) targetSelect.value = targetId;
     targetBtns.forEach((b) => b.classList.toggle('active', b.dataset.pgTarget === targetId));
     if (autoRun) runActiveTarget();
   }
+
+  targetSelect?.addEventListener('change', () => {
+    selectTarget(targetSelect.value, true);
+  });
 
   targetBtns.forEach((btn) => {
     btn.addEventListener('click', () => selectTarget(btn.dataset.pgTarget, true));
@@ -480,17 +483,17 @@ async function initPlayground() {
     if (!compiler.available) {
       lastRawOutput = '';
       outputWrap.innerHTML = renderAriadneHtml(
-        `Note: In-browser compiler (gloriousc.wasm) is not loaded in this environment yet.\n` +
-        `Target "${info.label}" requires docs/site/compiler/compiler-api.js (Track S1).\n\n` +
-        `Tip: You can still edit Glorious code, explore the 5 Rust/Zig/CUDA side-by-side comparisons, share compressed #code= URLs, and download .glorious source.`,
-        { title: `${info.label} — Waiting for gloriousc.wasm` }
+        `Note: In-browser compiler (gloriousc.wasm) is not loaded yet.\n` +
+        `Target "${info.label}" requires docs/site/compiler/compiler-api.js.\n\n` +
+        `You can still edit Glorious code, compare with Rust/Zig/CUDA, share URLs, and download .glorious source.`,
+        { title: `${info.label} — Compiler Offline` }
       );
-      setStatus('Precompiled / offline mode', '');
-      setStats(`<span>Source: <strong>${src.length} B</strong> · ${src.split('\n').length} lines</span>`);
+      setStatus('Offline mode', '');
+      setStats(`<span class="pg-stat-item">Source: <strong>${src.length} B</strong></span>`);
       return;
     }
 
-    setStatus(`Running ${info.label}…`, 'busy');
+    setStatus(`Running…`, 'busy');
     const t0 = performance.now();
 
     try {
@@ -503,8 +506,8 @@ async function initPlayground() {
         if (!wasmBytes || !isCompileOk(res)) {
           lastRawOutput = diag || 'WASM compilation failed.';
           outputWrap.innerHTML = renderAriadneHtml(lastRawOutput);
-          setStatus(`Compile error · ${compileMs.toFixed(0)}ms`, 'err');
-          setStats(`<span>Compile: <strong>${compileMs.toFixed(1)} ms</strong></span>`);
+          setStatus(`Error · ${compileMs.toFixed(0)}ms`, 'err');
+          setStats(`<span class="pg-stat-item">Compile: <strong>${compileMs.toFixed(1)} ms</strong></span>`);
           return;
         }
 
@@ -515,12 +518,11 @@ async function initPlayground() {
         outputWrap.innerHTML = combined
           ? `<pre class="output-pre">${escapeHtml(combined)}</pre>`
           : `<div class="output-empty">(Program exited with code ${runRes.exitCode}, no stdout)</div>`;
-        setStatus(runRes.exitCode === 0 ? 'Executed cleanly' : `Exit code ${runRes.exitCode}`, runRes.exitCode === 0 ? 'ok' : 'err');
+        setStatus(runRes.exitCode === 0 ? 'OK' : `Exit ${runRes.exitCode}`, runRes.exitCode === 0 ? 'ok' : 'err');
         setStats(
           `<span class="pg-stat-item">Compile: <strong>${compileMs.toFixed(1)} ms</strong></span>` +
           `<span class="pg-stat-item">Run: <strong>${runRes.elapsedMs.toFixed(1)} ms</strong></span>` +
-          `<span class="pg-stat-item">WASM: <strong>${(wasmBytes.length / 1024).toFixed(1)} KB</strong></span>` +
-          `<span class="pg-stat-item">Exit: <strong>${runRes.exitCode}</strong></span>`
+          `<span class="pg-stat-item">WASM: <strong>${(wasmBytes.length / 1024).toFixed(1)} KB</strong></span>`
         );
         return;
       }
@@ -532,7 +534,7 @@ async function initPlayground() {
         lastRawOutput = diag;
         const ok = isCompileOk(res) && !diag.trim();
         outputWrap.innerHTML = renderAriadneHtml(diag);
-        setStatus(ok ? `0 errors · ${ms.toFixed(1)}ms` : `Diagnostics · ${ms.toFixed(1)}ms`, ok ? 'ok' : 'err');
+        setStatus(ok ? `0 errors · ${ms.toFixed(1)}ms` : `Error · ${ms.toFixed(1)}ms`, ok ? 'ok' : 'err');
         setStats(`<span class="pg-stat-item">Check: <strong>${ms.toFixed(1)} ms</strong></span>`);
         return;
       }
@@ -544,9 +546,9 @@ async function initPlayground() {
         lastRawOutput = text;
         outputWrap.innerHTML = `
           <div class="gpu-inspect-bar">
-            <span><strong>glorious-gpu-inspect</strong> — static .local spills, 32-bank SMEM conflicts, uncoalesced loads &amp; occupancy</span>
+            <span><strong>glorious-gpu-inspect</strong> — spills, 32-bank SMEM conflicts &amp; occupancy</span>
             <label style="display:inline-flex;align-items:center;gap:6px;">
-              Target Arch:
+              Arch:
               <select id="gpu-arch-select" class="pg-select" style="padding:3px 7px;font-size:0.75rem;">
                 ${['sm_80', 'sm_86', 'sm_89', 'sm_90', 'sm_120a']
                   .map((a) => `<option value="${a}"${a === gpuInspectArch ? ' selected' : ''}>${a}</option>`)
@@ -560,12 +562,11 @@ async function initPlayground() {
           gpuInspectArch = e.target.value;
           runActiveTarget();
         });
-        setStatus(`Inspected (${gpuInspectArch}) · ${ms.toFixed(0)}ms`, 'ok');
+        setStatus(`${gpuInspectArch} · ${ms.toFixed(0)}ms`, 'ok');
         setStats(`<span class="pg-stat-item">Arch: <strong>${gpuInspectArch}</strong></span><span class="pg-stat-item">Time: <strong>${ms.toFixed(1)} ms</strong></span>`);
         return;
       }
 
-      // Multi-backend IR / GPU codegen targets (WGSL, PTX sm_86, PTX sm_120a, SPIR-V, SSA, Core, C99)
       const res = await compileTargetWithFallback(compiler, src, info);
       const ms = performance.now() - t0;
       const diag = extractDiagnostics(res);
@@ -585,11 +586,10 @@ async function initPlayground() {
       if (activeTarget === 'ptx-sm86' || activeTarget === 'ptx-sm120a') lastPtxText = finalText;
 
       outputWrap.innerHTML = `<pre class="output-code">${highlightCode(finalText, info.lang)}</pre>`;
-      setStatus(`${info.label} · ${ms.toFixed(1)}ms`, 'ok');
+      setStatus(`${ms.toFixed(1)}ms`, 'ok');
       setStats(
         `<span class="pg-stat-item">Target: <strong>${info.label}</strong></span>` +
-        `<span class="pg-stat-item">Time: <strong>${ms.toFixed(1)} ms</strong></span>` +
-        `<span class="pg-stat-item">Output: <strong>${finalText.split('\n').length} lines</strong> (${(finalText.length / 1024).toFixed(1)} KB)</span>`
+        `<span class="pg-stat-item">Lines: <strong>${finalText.split('\n').length}</strong></span>`
       );
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
@@ -599,7 +599,6 @@ async function initPlayground() {
     }
   }
 
-  // Preset switching
   presetSelect.addEventListener('change', () => {
     const found = PRESETS.find((p) => p.id === presetSelect.value);
     if (!found) return;
@@ -608,12 +607,7 @@ async function initPlayground() {
     selectTarget(found.defaultTarget || 'wasm', true);
   });
 
-  runBtn.addEventListener('click', () => {
-    if (activeTarget === 'diagnostics') selectTarget('wasm', true);
-    else runActiveTarget();
-  });
-
-  checkBtn.addEventListener('click', () => selectTarget('diagnostics', true));
+  runBtn.addEventListener('click', () => runActiveTarget());
 
   resetBtn.addEventListener('click', () => {
     editor.setValue(activePreset.code);
@@ -622,17 +616,15 @@ async function initPlayground() {
 
   copyOutBtn?.addEventListener('click', () => {
     if (!lastRawOutput) { showToast('Nothing to copy yet'); return; }
-    copyToClipboard(lastRawOutput, 'Output copied!');
+    copyToClipboard(lastRawOutput, 'Output copied');
   });
 
-  // Share compressed URL (`#code=...&target=...`)
   shareBtn.addEventListener('click', async () => {
     const encoded = await encodeCodeToHash(editor.getValue());
     setHashParams({ code: encoded, target: activeTarget }, true);
-    copyToClipboard(window.location.href, 'Compressed share URL copied!');
+    copyToClipboard(window.location.href, 'Share URL copied');
   });
 
-  // Download dropdown (`.wasm`, `.wgsl`, `.ptx`, `.glorious`)
   downloadBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     downloadDrop.classList.toggle('open');
@@ -655,7 +647,7 @@ async function initPlayground() {
         const res = await compiler.compileWasm(src);
         bytes = extractWasmBytes(res);
       }
-      if (!bytes) { showToast('Compile to WASM first (requires gloriousc.wasm)'); return; }
+      if (!bytes) { showToast('Compile to WASM first'); return; }
       downloadBlob(bytes, 'glorious_app.wasm', 'application/wasm');
       showToast(`Downloaded glorious_app.wasm (${bytes.length} B)`);
       return;
@@ -666,7 +658,7 @@ async function initPlayground() {
         const res = await compiler.compileTarget(src, 'wgsl');
         if (isCompileOk(res)) text = extractTextOutput(res);
       }
-      if (!text) { showToast('No WGSL output available yet'); return; }
+      if (!text) { showToast('No WGSL output available'); return; }
       downloadBlob(text, 'kernel.wgsl', 'text/plain;charset=utf-8');
       showToast('Downloaded kernel.wgsl');
       return;
@@ -677,7 +669,7 @@ async function initPlayground() {
         const res = await compileTargetWithFallback(compiler, src, TARGET_INFO['ptx-sm86']);
         if (isCompileOk(res)) text = extractTextOutput(res);
       }
-      if (!text) { showToast('No PTX output available yet'); return; }
+      if (!text) { showToast('No PTX output available'); return; }
       downloadBlob(text, 'kernel_sm86.ptx', 'text/plain;charset=utf-8');
       showToast('Downloaded kernel_sm86.ptx');
     }
@@ -713,7 +705,7 @@ async function initPlayground() {
 
   function setCompareOpen(open) {
     comparePanel.classList.toggle('open', open);
-    compareToggleBtn.classList.toggle('btn-cyan', open);
+    compareToggleBtn.classList.toggle('btn-active', open);
   }
   compareToggleBtn.addEventListener('click', () => setCompareOpen(!comparePanel.classList.contains('open')));
   compareCloseBtn.addEventListener('click', () => setCompareOpen(false));
@@ -723,7 +715,7 @@ async function initPlayground() {
     setCompareOpen(false);
     const nextTarget = activeCompare.id === 'gpu-kernel-soa' ? 'wgsl' : 'diagnostics';
     selectTarget(nextTarget, true);
-    showToast(`Loaded "${activeCompare.title}" into editor`);
+    showToast(`Loaded "${activeCompare.title}"`);
   });
 
   // Draggable split-pane resizer
@@ -740,7 +732,7 @@ async function initPlayground() {
       if (!dragging) return;
       const rect = workspaceEl.getBoundingClientRect();
       const pct = Math.min(78, Math.max(22, ((e.clientX - rect.left) / rect.width) * 100));
-      workspaceEl.style.gridTemplateColumns = `minmax(0, ${pct}fr) 6px minmax(0, ${100 - pct}fr)`;
+      workspaceEl.style.gridTemplateColumns = `minmax(0, ${pct}fr) 5px minmax(0, ${100 - pct}fr)`;
     });
     window.addEventListener('mouseup', () => {
       if (!dragging) return;

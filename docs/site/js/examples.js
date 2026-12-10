@@ -1,6 +1,7 @@
-// Glorious Heavy Flagships Gallery Controller (`docs/site/examples/index.html`)
-// Discovers all 6 flagship manifests in parallel, mounts each demo's `mount(stageContainer, ctx)`
-// with `{ destroy, onRecompile }`, and provides a collapsible live Godbolt & Hot-Swap drawer.
+// Glorious Examples Gallery Controller (`docs/site/examples/index.html`)
+// Bevy-style clean left sidebar + centered scrollable canvas stage + source/IR panel below.
+// Maintains 100% compatibility with all 20 flagship `view.js` modules:
+//   mount(stageContainer, ctx) -> { destroy, onRecompile }
 
 import { createBrowserHost } from './browser-host.js';
 import {
@@ -22,12 +23,12 @@ import {
 } from './share.js';
 
 const MANIFEST_SOURCES = [
-  { dir: 'shaders', label: 'Shaders & GPU', url: './shaders/manifest.json' },
-  { dir: 'sim', label: 'Simulation', url: './sim/manifest.json' },
-  { dir: 'science', label: 'Science & ML', url: './science/manifest.json' },
-  { dir: 'covey', label: 'Covey ECS', url: './covey/manifest.json' },
-  { dir: 'net', label: 'Networking', url: './net/manifest.json' },
-  { dir: 'lab', label: 'Compiler Lab', url: './lab/manifest.json' },
+  { dir: 'shaders', label: 'Graphics & WebGPU', url: './shaders/manifest.json' },
+  { dir: 'sim', label: 'Physics & Simulation', url: './sim/manifest.json' },
+  { dir: 'covey', label: 'Covey ECS & UI', url: './covey/manifest.json' },
+  { dir: 'science', label: 'Audio & Science', url: './science/manifest.json' },
+  { dir: 'net', label: 'Networking & Systems', url: './net/manifest.json' },
+  { dir: 'lab', label: 'GPU & Compiler Lab', url: './lab/manifest.json' },
 ];
 
 const DRAWER_LANGS = {
@@ -44,8 +45,6 @@ function resolveAssetUrl(rawPath, manifestDir) {
   if (!trimmed) return null;
   if (/^(https?:|data:|blob:|\/)/.test(trimmed)) return trimmed;
   const noDot = trimmed.replace(/^\.\//, '');
-  // If path already includes the subdir or another folder, resolve from examples/ root;
-  // otherwise resolve relative to the manifest's subdirectory.
   const rel = noDot.includes('/') ? `./${noDot}` : `./${manifestDir}/${noDot}`;
   return new URL(rel, window.location.href).href;
 }
@@ -76,26 +75,19 @@ async function fetchText(url) {
   return await res.text();
 }
 
-function badgeClass(label) {
-  const s = String(label || '').toLowerCase();
-  if (s.includes('webgpu') || s.includes('wgsl') || s.includes('gpu') || s.includes('ptx')) return 'badge badge-cyan';
-  if (s.includes('linear') || s.includes('ecs') || s.includes('covey')) return 'badge badge-gold';
-  if (s.includes('wasm') || s.includes('effect') || s.includes('quic') || s.includes('iroh')) return 'badge badge-emerald';
-  if (s.includes('simd') || s.includes('soa') || s.includes('comptime')) return 'badge badge-violet';
-  return 'badge';
-}
-
 async function loadAllManifests() {
   const settled = await Promise.allSettled(
     MANIFEST_SOURCES.map(async (src) => {
       const res = await fetch(src.url);
       if (!res.ok) return [];
-      const arr = await res.json();
-      if (!Array.isArray(arr)) return [];
+      const raw = await res.json();
+      const arr = Array.isArray(raw) ? raw : (Array.isArray(raw?.examples) ? raw.examples : []);
       return arr.map((item) => ({
         ...item,
         _dir: src.dir,
-        category: item.category || src.label,
+        category: item.category || raw?.category || src.label,
+        tagline: item.tagline || item.subtitle || item.summary || item.description || '',
+        badges: Array.isArray(item.badges) ? item.badges : (Array.isArray(item.tags) ? item.tags : []),
       }));
     })
   );
@@ -115,20 +107,20 @@ async function initGallery() {
   const shellEl = document.getElementById('gallery-shell');
   const sidebarToggleBtn = document.getElementById('toggle-sidebar-btn');
   const searchInput = document.getElementById('demo-search');
-  const catPillsEl = document.getElementById('category-pills');
   const sidebarListEl = document.getElementById('sidebar-list');
 
   const stageTitleEl = document.getElementById('stage-demo-title');
   const stageTaglineEl = document.getElementById('stage-demo-tagline');
-  const stageBadgesEl = document.getElementById('stage-demo-badges');
+  const stageMetaEl = document.getElementById('stage-demo-meta');
   const stageContainerEl = document.getElementById('stage-container');
   const controlsEl = document.getElementById('stage-controls');
   const consoleEl = document.getElementById('stage-console');
   const gpuPillEl = document.getElementById('hud-gpu-pill');
   const fpsPillEl = document.getElementById('hud-fps-pill');
 
-  const drawerEl = document.getElementById('code-drawer');
-  const drawerToggleBtn = document.getElementById('toggle-drawer-btn');
+  const paneSourceEl = document.getElementById('pane-source');
+  const paneOutputEl = document.getElementById('pane-output');
+  const paneConsoleEl = document.getElementById('pane-console');
   const drawerEditorMount = document.getElementById('drawer-editor-mount');
   const drawerOutputEl = document.getElementById('drawer-output');
   const drawerStatusEl = document.getElementById('drawer-status');
@@ -137,11 +129,11 @@ async function initGallery() {
   const openPlaygroundBtn = document.getElementById('open-playground-btn');
   const drawerTabBtns = Array.from(document.querySelectorAll('[data-drawer-tab]'));
 
-  // Detect WebGPU availability
+  // WebGPU availability readout
   const hasWebGpu = Boolean(navigator.gpu);
   if (gpuPillEl) {
-    gpuPillEl.textContent = hasWebGpu ? 'WebGPU Ready' : 'Canvas 2D / WASM';
-    gpuPillEl.className = 'hud-pill ' + (hasWebGpu ? 'gpu-on' : 'gpu-off');
+    gpuPillEl.textContent = hasWebGpu ? 'WebGPU' : 'Canvas / WASM';
+    gpuPillEl.className = 'hud-item ' + (hasWebGpu ? 'gpu-on' : 'gpu-off');
   }
 
   // Lightweight FPS indicator
@@ -161,19 +153,18 @@ async function initGallery() {
 
   // State
   let allDemos = [];
-  let activeCategory = 'All';
   let searchQuery = '';
   let activeDemo = null;
   let activeHandle = null;
-  let activeDrawerTab = 'wgsl';
+  let activeTab = 'source';
   let cachedPreArtifacts = { wgsl: '', ptx: '' };
   let mountSeq = 0;
 
   const editor = createCodeEditor(drawerEditorMount, {
-    value: '// Select a flagship demo to inspect & live-edit its Glorious source.\n',
+    value: '// Select an example to inspect and edit its Glorious source.\n',
     lang: 'glorious',
     fill: true,
-    ariaLabel: 'Flagship demo Glorious source code',
+    ariaLabel: 'Example Glorious source code',
     onRunShortcut() {
       handleRecompile();
     },
@@ -196,60 +187,66 @@ async function initGallery() {
     if (consoleEl) consoleEl.textContent = '';
   }
 
+  function selectPanelTab(tab) {
+    activeTab = tab;
+    drawerTabBtns.forEach((b) => b.classList.toggle('active', b.dataset.drawerTab === tab));
+    paneSourceEl?.classList.toggle('active', tab === 'source');
+    paneConsoleEl?.classList.toggle('active', tab === 'console');
+    paneOutputEl?.classList.toggle('active', tab !== 'source' && tab !== 'console');
+
+    if (tab !== 'source' && tab !== 'console') {
+      refreshDrawerTarget();
+    } else if (tab === 'source') {
+      setDrawerStatus('', '');
+    }
+  }
+
   sidebarToggleBtn?.addEventListener('click', () => {
     shellEl?.classList.toggle('sidebar-collapsed');
   });
 
-  drawerToggleBtn?.addEventListener('click', () => {
-    const collapsed = drawerEl?.classList.toggle('collapsed');
-    drawerToggleBtn.textContent = collapsed ? '▲ Code & Godbolt' : '▼ Code & Godbolt';
-  });
-
   for (const btn of drawerTabBtns) {
     btn.addEventListener('click', () => {
-      activeDrawerTab = btn.dataset.drawerTab || 'wgsl';
-      drawerTabBtns.forEach((b) => b.classList.toggle('active', b === btn));
-      refreshDrawerTarget();
+      selectPanelTab(btn.dataset.drawerTab || 'source');
     });
   }
 
   async function refreshDrawerTarget() {
-    if (!drawerOutputEl) return;
+    if (!drawerOutputEl || activeTab === 'source' || activeTab === 'console') return;
     const src = editor.getValue();
 
-    // Instant precompiled WGSL/PTX if available and user hasn't requested live compile yet
-    if (activeDrawerTab === 'wgsl' && cachedPreArtifacts.wgsl) {
+    if (activeTab === 'wgsl' && cachedPreArtifacts.wgsl) {
       drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.wgsl, 'wgsl')}</pre>`;
       setDrawerStatus('WGSL', 'ok');
-    } else if (activeDrawerTab === 'ptx' && cachedPreArtifacts.ptx) {
+    } else if (activeTab === 'ptx' && cachedPreArtifacts.ptx) {
       drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.ptx, 'ptx')}</pre>`;
       setDrawerStatus('PTX', 'ok');
     }
 
     const compiler = await compilerPromise;
     if (!compiler.available) {
-      if ((activeDrawerTab === 'wgsl' && cachedPreArtifacts.wgsl) || (activeDrawerTab === 'ptx' && cachedPreArtifacts.ptx)) {
+      if ((activeTab === 'wgsl' && cachedPreArtifacts.wgsl) || (activeTab === 'ptx' && cachedPreArtifacts.ptx)) {
         return;
       }
       drawerOutputEl.innerHTML = renderAriadneHtml(
-        `Note: In-browser gloriousc.wasm is not loaded yet.\nTarget "${activeDrawerTab.toUpperCase()}" compiles live once docs/site/compiler/ is built.`,
-        { title: 'Godbolt Drawer' }
+        `Note: In-browser gloriousc.wasm is not loaded yet.\nTarget "${activeTab.toUpperCase()}" compiles live once gloriousc.wasm is available.`,
+        { title: 'Compiler Output' }
       );
-      setDrawerStatus('Precompiled mode', '');
+      setDrawerStatus('Precompiled', '');
       return;
     }
 
-    setDrawerStatus(`Compiling ${activeDrawerTab.toUpperCase()}…`, 'busy');
+    setDrawerStatus(`Compiling…`, 'busy');
     const t0 = performance.now();
     try {
-      if (activeDrawerTab === 'diagnostics') {
+      if (activeTab === 'diagnostics') {
         const res = await compiler.check(src);
         const ms = (performance.now() - t0).toFixed(1);
         const diag = extractDiagnostics(res);
         drawerOutputEl.innerHTML = renderAriadneHtml(diag);
-        setDrawerStatus(diag.trim() ? `Diagnostics · ${ms}ms` : `0 errors · ${ms}ms`, diag.trim() ? 'err' : 'ok');
+        setDrawerStatus(diag.trim() ? `Error · ${ms}ms` : `0 errors · ${ms}ms`, diag.trim() ? 'err' : 'ok');
       } else {
-        const res = await compiler.compileTarget(src, activeDrawerTab);
+        const res = await compiler.compileTarget(src, activeTab);
         const ms = (performance.now() - t0).toFixed(1);
         const diag = extractDiagnostics(res);
         const out = extractTextOutput(res);
@@ -257,13 +254,13 @@ async function initGallery() {
           drawerOutputEl.innerHTML = renderAriadneHtml(diag);
           setDrawerStatus(`Error · ${ms}ms`, 'err');
         } else {
-          drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(out || diag, DRAWER_LANGS[activeDrawerTab] || 'plain')}</pre>`;
-          setDrawerStatus(`${activeDrawerTab.toUpperCase()} · ${ms}ms`, 'ok');
+          drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(out || diag, DRAWER_LANGS[activeTab] || 'plain')}</pre>`;
+          setDrawerStatus(`${ms}ms`, 'ok');
         }
       }
     } catch (err) {
       drawerOutputEl.innerHTML = renderAriadneHtml(String(err));
-      setDrawerStatus('Compile error', 'err');
+      setDrawerStatus('Error', 'err');
     }
   }
 
@@ -271,12 +268,12 @@ async function initGallery() {
     if (!activeDemo) return;
     const compiler = await compilerPromise;
     if (!compiler.available) {
-      showToast('In-browser gloriousc.wasm not available yet');
+      showToast('In-browser gloriousc.wasm is not available yet');
       return;
     }
     const src = editor.getValue();
     recompileBtn.disabled = true;
-    setDrawerStatus('Recompiling & hot-swapping…', 'busy');
+    setDrawerStatus('Recompiling…', 'busy');
     const t0 = performance.now();
 
     try {
@@ -285,14 +282,9 @@ async function initGallery() {
       const diag = extractDiagnostics(wasmRes);
 
       if (!wasmBytes || !isCompileOk(wasmRes)) {
-        activeDrawerTab = 'diagnostics';
-        drawerTabBtns.forEach((b) => b.classList.toggle('active', b.dataset.drawerTab === 'diagnostics'));
+        selectPanelTab('diagnostics');
         drawerOutputEl.innerHTML = renderAriadneHtml(diag || 'Recompile failed.');
         setDrawerStatus('Compile error', 'err');
-        if (drawerEl?.classList.contains('collapsed')) {
-          drawerEl.classList.remove('collapsed');
-          drawerToggleBtn.textContent = '▼ Code & Godbolt';
-        }
         return;
       }
 
@@ -310,16 +302,19 @@ async function initGallery() {
       const ms = (performance.now() - t0).toFixed(0);
       if (activeHandle && typeof activeHandle.onRecompile === 'function') {
         await activeHandle.onRecompile(wasmBytes, wgslText);
-        setDrawerStatus(`Hot-swapped in ${ms}ms`, 'ok');
-        showToast(`Hot-swapped ${activeDemo.title} in ${ms}ms`);
+        setDrawerStatus(`Hot-swapped · ${ms}ms`, 'ok');
+        showToast(`Recompiled ${activeDemo.title} (${ms}ms)`);
       } else {
-        setDrawerStatus(`Compiled (${wasmBytes.length} B) in ${ms}ms`, 'ok');
-        showToast(`Compiled (${wasmBytes.length} B) — demo has no onRecompile hook`);
+        setDrawerStatus(`Compiled · ${ms}ms`, 'ok');
+        showToast(`Compiled (${wasmBytes.length} B)`);
       }
-      refreshDrawerTarget();
+      if (activeTab !== 'source' && activeTab !== 'console') {
+        refreshDrawerTarget();
+      }
     } catch (err) {
+      selectPanelTab('diagnostics');
       drawerOutputEl.innerHTML = renderAriadneHtml(String(err));
-      setDrawerStatus('Hot-swap failed', 'err');
+      setDrawerStatus('Error', 'err');
     } finally {
       recompileBtn.disabled = false;
     }
@@ -333,7 +328,7 @@ async function initGallery() {
     const hash = `#id=${encodeURIComponent(activeDemo.id)}&code=${encodeURIComponent(encoded)}`;
     const url = window.location.origin + window.location.pathname + hash;
     setHashParams({ id: activeDemo.id, code: encoded }, true);
-    copyToClipboard(url, 'Shareable demo URL copied!');
+    copyToClipboard(url, 'Shareable URL copied');
   });
 
   openPlaygroundBtn?.addEventListener('click', async (e) => {
@@ -345,7 +340,6 @@ async function initGallery() {
   async function mountDemo(demo, overrideCode = null) {
     const seq = ++mountSeq;
 
-    // Destroy previous demo cleanly
     if (activeHandle && typeof activeHandle.destroy === 'function') {
       try { await activeHandle.destroy(); } catch (err) { console.warn('destroy error:', err); }
     }
@@ -353,23 +347,18 @@ async function initGallery() {
     activeDemo = demo;
     cachedPreArtifacts = { wgsl: '', ptx: '' };
 
-    // Highlight active item in sidebar
     sidebarListEl.querySelectorAll('.demo-item').forEach((el) => {
       el.classList.toggle('active', el.dataset.demoId === demo.id);
     });
 
-    // Update header
     stageTitleEl.textContent = demo.title || demo.id;
     stageTaglineEl.textContent = demo.tagline || '';
-    stageBadgesEl.innerHTML = '';
-    for (const b of (demo.badges || [])) {
-      const span = document.createElement('span');
-      span.className = badgeClass(b);
-      span.textContent = b;
-      stageBadgesEl.appendChild(span);
+    if (stageMetaEl) {
+      stageMetaEl.textContent = (demo.badges && demo.badges.length)
+        ? demo.badges.join(' · ')
+        : '';
     }
 
-    // Reset stage, controls, console
     clearLog();
     controlsEl.innerHTML = '';
     stageContainerEl.innerHTML = '';
@@ -379,18 +368,15 @@ async function initGallery() {
     canvas.height = 540;
     stageContainerEl.appendChild(canvas);
 
-    // Resolve URLs
     const wasmUrl = resolveAssetUrl(demo.wasm, demo._dir);
     const wgslUrl = resolveAssetUrl(demo.wgsl, demo._dir);
     const ptxUrl = resolveAssetUrl(demo.ptx, demo._dir);
     const sourceUrl = resolveAssetUrl(demo.source, demo._dir);
 
-    // Update hash (preserve code if overridden)
     if (!overrideCode) {
       setHashParams({ id: demo.id }, true);
     }
 
-    // Load source + precompiled WGSL/PTX in parallel
     const loadAssetsPromise = Promise.all([
       overrideCode !== null
         ? Promise.resolve(overrideCode)
@@ -404,10 +390,11 @@ async function initGallery() {
       editor.setValue(srcText);
       cachedPreArtifacts.wgsl = wgslText;
       cachedPreArtifacts.ptx = ptxText;
-      refreshDrawerTarget();
+      if (activeTab !== 'source' && activeTab !== 'console') {
+        refreshDrawerTarget();
+      }
     });
 
-    // Mount demo entry module
     const compiler = await compilerPromise;
     if (seq !== mountSeq) return;
 
@@ -449,7 +436,7 @@ async function initGallery() {
       log(`Mount error for ${demo.id}: ${err && err.message ? err.message : err}`);
       stageContainerEl.innerHTML = `
         <div class="stage-empty">
-          <h2>Could not mount "${escapeHtml(demo.title || demo.id)}"</h2>
+          <h2>Could not load "${escapeHtml(demo.title || demo.id)}"</h2>
           <p>${escapeHtml(err && err.message ? err.message : String(err))}</p>
         </div>
       `;
@@ -459,7 +446,6 @@ async function initGallery() {
   function renderSidebar() {
     const q = searchQuery.trim().toLowerCase();
     const filtered = allDemos.filter((d) => {
-      if (activeCategory !== 'All' && d.category !== activeCategory) return false;
       if (!q) return true;
       const hay = [d.id, d.title, d.tagline, d.category, ...(d.badges || [])].join(' ').toLowerCase();
       return hay.includes(q);
@@ -467,11 +453,10 @@ async function initGallery() {
 
     sidebarListEl.innerHTML = '';
     if (filtered.length === 0) {
-      sidebarListEl.innerHTML = `<div style="padding:18px 10px;color:var(--text-3);font-size:0.82rem;text-align:center;">No flagship demos match your filter.</div>`;
+      sidebarListEl.innerHTML = `<div style="padding:16px 14px;color:var(--text-3);font-size:0.82rem;">No matching examples.</div>`;
       return;
     }
 
-    // Group by category
     const groups = new Map();
     for (const d of filtered) {
       const cat = d.category || 'Other';
@@ -482,20 +467,19 @@ async function initGallery() {
     for (const [cat, items] of groups.entries()) {
       const group = document.createElement('div');
       group.className = 'sidebar-group';
-      group.innerHTML = `<div class="sidebar-group-title"><span>${escapeHtml(cat)}</span><span>${items.length}</span></div>`;
+
+      const heading = document.createElement('div');
+      heading.className = 'sidebar-group-title';
+      heading.textContent = cat;
+      group.appendChild(heading);
 
       for (const demo of items) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'demo-item' + (activeDemo && activeDemo.id === demo.id ? ' active' : '');
         btn.dataset.demoId = demo.id;
-        btn.innerHTML = `
-          <div class="demo-item-title">${escapeHtml(demo.title || demo.id)}</div>
-          ${demo.tagline ? `<div class="demo-item-tagline">${escapeHtml(demo.tagline)}</div>` : ''}
-          ${(demo.badges && demo.badges.length)
-            ? `<div class="demo-item-badges">${demo.badges.map((b) => `<span class="${badgeClass(b)}">${escapeHtml(b)}</span>`).join('')}</div>`
-            : ''}
-        `;
+        btn.textContent = demo.title || demo.id;
+        btn.title = demo.title || demo.id;
         btn.addEventListener('click', () => mountDemo(demo));
         group.appendChild(btn);
       }
@@ -504,49 +488,26 @@ async function initGallery() {
     }
   }
 
-  function renderCategories() {
-    const cats = ['All', ...Array.from(new Set(allDemos.map((d) => d.category)))];
-    catPillsEl.innerHTML = '';
-    for (const c of cats) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cat-pill' + (c === activeCategory ? ' active' : '');
-      btn.textContent = c;
-      btn.addEventListener('click', () => {
-        activeCategory = c;
-        renderCategories();
-        renderSidebar();
-      });
-      catPillsEl.appendChild(btn);
-    }
-  }
-
   searchInput?.addEventListener('input', () => {
     searchQuery = searchInput.value;
     renderSidebar();
   });
 
-  // Load manifests
   allDemos = await loadAllManifests();
-  renderCategories();
   renderSidebar();
 
   if (allDemos.length === 0) {
-    stageTitleEl.textContent = 'Flagship Examples Gallery';
-    stageTaglineEl.textContent = 'Waiting for flagship demo manifests to be built or merged.';
+    stageTitleEl.textContent = 'Examples';
+    stageTaglineEl.textContent = 'No example manifests found.';
     stageContainerEl.innerHTML = `
       <div class="stage-empty">
-        <h2>Ready for 60 FPS WebGPU &amp; WASM Flagships</h2>
-        <p>This gallery dynamically discovers all flagship demo packs from the 6 category manifests below. Run <code>docs/site/build-site.sh</code> or merge Tracks S4–S9 to populate live demos.</p>
-        <div class="stage-empty-paths">
-          ${MANIFEST_SOURCES.map((m) => `<span class="badge badge-cyan">${escapeHtml(m.url)}</span>`).join('')}
-        </div>
+        <h2>No examples loaded</h2>
+        <p>Build the site example manifests with <code>docs/site/build-site.sh</code>.</p>
       </div>
     `;
     return;
   }
 
-  // Deep-link via `#id=...&code=...`
   const params = parseHashParams();
   const initialDemo = (params.id && allDemos.find((d) => d.id === params.id)) || allDemos[0];
   const sharedCode = params.code ? await decodeCodeFromHash(params.code) : null;

@@ -3,112 +3,108 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Flagship Examples — Glorious</title>
-  <meta name="description" content="Interactive 60 FPS WebGPU, WebAssembly, Covey ECS, QUIC/Iroh networking, and compiler lab demos written in pure Glorious with live Recompile & Hot-Swap.">
+  <title>Examples — Glorious</title>
+  <meta name="description" content="Interactive WebGPU, WebAssembly, physics, Covey ECS, networking, and compiler lab examples written in Glorious.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../css/site.css">
   <link rel="stylesheet" href="../css/examples.css">
 </head>
 <body class="examples-body">
-  <!-- Sticky Top Navigation -->
+  <!-- Clean 56px Bevy-Style Header -->
   <header class="site-nav">
     <div class="nav-inner nav-wide">
-      <div style="display:flex;align-items:center;gap:12px;">
-        <button id="toggle-sidebar-btn" class="btn btn-ghost btn-sm" type="button" title="Toggle examples sidebar">☰</button>
+      <div class="nav-left">
+        <button id="toggle-sidebar-btn" class="btn btn-ghost btn-sm" type="button" title="Toggle examples sidebar" aria-label="Toggle sidebar">☰</button>
         <a class="brand" href="../index.html">
-          <span class="brand-mark">G</span>
+          <span class="brand-emblem" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <rect x="2" y="2" width="16" height="16" rx="3" stroke="#e8b04b" stroke-width="1.8"/>
+              <path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="7" cy="13" r="1.4" fill="#e8b04b"/>
+            </svg>
+          </span>
           <span>Glorious</span>
-          <span class="brand-version">Flagships</span>
         </a>
       </div>
       <nav class="nav-links" aria-label="Main navigation">
-        <a class="nav-link" href="../index.html">Home</a>
         <a class="nav-link active" href="./index.html">Examples</a>
         <a class="nav-link" href="../playground/index.html">Playground</a>
         <a class="nav-link" href="../book/index.html">Book</a>
-        <a class="nav-link" href="../api/index.html">API Docs</a>
-        <a class="nav-link" href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub ↗</a>
+        <a class="nav-link" href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub</a>
       </nav>
-      <div class="nav-right">
-        <span class="compiler-pill" data-compiler-pill data-state="loading">
-          <span class="dot"></span>
-          <span data-compiler-pill-text>Loading gloriousc.wasm…</span>
-        </span>
-      </div>
     </div>
   </header>
 
-  <!-- Full-Viewport Bevy-Style Gallery Shell -->
+  <!-- Bevy-Style Examples Shell: 240px Sidebar + Centered Scrollable Stage -->
   <div id="gallery-shell" class="gallery-shell">
-    <!-- Left Categorized Sidebar -->
-    <aside class="gallery-sidebar" aria-label="Flagship examples list">
+    <aside class="gallery-sidebar" aria-label="Examples list">
       <div class="sidebar-top">
-        <div class="search-box">
-          <span class="search-icon">⌕</span>
-          <input id="demo-search" class="search-input" type="search" placeholder="Search demos, tags, targets…" autocomplete="off">
-        </div>
-        <div id="category-pills" class="category-pills"></div>
+        <input id="demo-search" class="search-input" type="search" placeholder="Filter examples…" autocomplete="off" aria-label="Filter examples">
       </div>
       <div id="sidebar-list" class="sidebar-list"></div>
     </aside>
 
-    <!-- Main Interactive Stage + Collapsible Live Code & Godbolt Drawer -->
     <main class="gallery-main">
-      <div class="stage-header">
-        <div class="stage-title-group">
-          <div style="min-width:0;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h1 id="stage-demo-title" class="stage-demo-title">Loading demos…</h1>
-              <div id="stage-demo-badges" style="display:flex;gap:5px;flex-wrap:wrap;"></div>
-            </div>
-            <div id="stage-demo-tagline" class="stage-demo-tagline"></div>
+      <div class="stage-inner">
+        <div class="stage-header">
+          <div class="stage-title-group">
+            <h1 id="stage-demo-title" class="stage-demo-title">Loading examples…</h1>
+            <p id="stage-demo-tagline" class="stage-demo-tagline"></p>
+            <div id="stage-demo-meta" class="stage-demo-meta"></div>
+          </div>
+          <div class="stage-toolbar">
+            <button id="share-demo-btn" class="btn btn-sm" type="button">Share</button>
+            <a id="open-playground-btn" class="btn btn-sm" href="../playground/index.html">Playground ↗</a>
           </div>
         </div>
-        <div class="stage-toolbar">
-          <button id="recompile-btn" class="btn btn-primary btn-sm" type="button" title="Recompile Glorious source and hot-swap live demo (Ctrl+Enter)">⚡ Recompile &amp; Hot-Swap</button>
-          <button id="share-demo-btn" class="btn btn-sm" type="button">Share URL</button>
-          <a id="open-playground-btn" class="btn btn-ghost btn-sm" href="../playground/index.html">Playground ↗</a>
-        </div>
-      </div>
 
-      <div class="stage-workspace">
-        <!-- 60 FPS WebGPU / Canvas Stage -->
-        <div class="stage-viewport-wrap">
-          <div class="stage-hud">
-            <span id="hud-gpu-pill" class="hud-pill">Checking WebGPU…</span>
-            <span id="hud-fps-pill" class="hud-pill">-- FPS</span>
-          </div>
-          <div id="stage-container" class="stage-container"></div>
-          <div id="stage-controls" class="stage-controls-bar" aria-label="Demo controls"></div>
-          <pre id="stage-console" class="stage-console-panel" aria-live="polite"></pre>
-        </div>
-
-        <!-- Collapsible Live Source & Multi-Backend Godbolt Drawer -->
-        <section id="code-drawer" class="code-drawer collapsed" aria-label="Live code editor and multi-backend explorer">
-          <div class="code-drawer-header">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <button id="toggle-drawer-btn" class="btn btn-ghost btn-xs" type="button">▲ Code &amp; Godbolt</button>
-              <span style="font-family:var(--font-mono);font-size:0.74rem;color:var(--text-3);">Edit Glorious source → Ctrl+Enter to Hot-Swap</span>
+        <!-- Centerpiece Canvas Stage -->
+        <div class="stage-frame">
+          <div class="stage-viewport-wrap">
+            <div class="stage-hud">
+              <span id="hud-gpu-pill" class="hud-item">Checking WebGPU…</span>
+              <span id="hud-fps-pill" class="hud-item">-- FPS</span>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;height:100%;">
-              <div class="tab-list">
-                <button class="tab-btn active" type="button" data-drawer-tab="wgsl">WGSL</button>
-                <button class="tab-btn" type="button" data-drawer-tab="ptx">PTX</button>
-                <button class="tab-btn" type="button" data-drawer-tab="ssa">SSA</button>
-                <button class="tab-btn" type="button" data-drawer-tab="core">Core</button>
-                <button class="tab-btn" type="button" data-drawer-tab="diagnostics">Diagnostics</button>
-              </div>
+            <div id="stage-container" class="stage-container"></div>
+          </div>
+          <div id="stage-controls" class="stage-controls-bar" aria-label="Example controls"></div>
+        </div>
+
+        <!-- Source & Compiler Output Panel Below Canvas -->
+        <section id="source-panel" class="source-panel" aria-label="Source code and compiler output">
+          <div class="source-panel-header">
+            <div class="tab-list" role="tablist">
+              <button class="tab-btn active" type="button" data-drawer-tab="source">main.glorious</button>
+              <button class="tab-btn" type="button" data-drawer-tab="wgsl">WGSL</button>
+              <button class="tab-btn" type="button" data-drawer-tab="ptx">PTX</button>
+              <button class="tab-btn" type="button" data-drawer-tab="ssa">SSA</button>
+              <button class="tab-btn" type="button" data-drawer-tab="core">Core</button>
+              <button class="tab-btn" type="button" data-drawer-tab="console">Console</button>
+              <button class="tab-btn" type="button" data-drawer-tab="diagnostics">Diagnostics</button>
+            </div>
+            <div class="source-panel-actions">
+              <span class="compiler-status" data-compiler-pill data-state="loading">
+                <span class="dot"></span>
+                <span data-compiler-pill-text>Loading…</span>
+              </span>
               <span id="drawer-status" class="pane-status"></span>
+              <button id="recompile-btn" class="btn btn-primary btn-xs" type="button" title="Recompile and hot-swap demo (Ctrl+Enter)">Run / Recompile</button>
             </div>
           </div>
-          <div class="code-drawer-body">
-            <div class="drawer-left">
-              <div id="drawer-editor-mount" style="display:flex;flex:1;min-height:0;"></div>
+
+          <div class="source-panel-body">
+            <div id="pane-source" class="source-pane active">
+              <div id="drawer-editor-mount" class="source-editor-mount"></div>
             </div>
-            <div id="drawer-output" class="drawer-right">
-              <div class="output-empty">Select a target tab to inspect generated GPU/IR code or Ariadne diagnostics.</div>
+            <div id="pane-output" class="source-pane">
+              <div id="drawer-output" class="source-output-box">
+                <div class="output-empty">Select a target tab to inspect generated output.</div>
+              </div>
+            </div>
+            <div id="pane-console" class="source-pane">
+              <pre id="stage-console" class="stage-console-panel" aria-live="polite"></pre>
             </div>
           </div>
         </section>
