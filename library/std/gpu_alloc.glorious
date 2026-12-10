@@ -1,0 +1,1251 @@
+// GPU-Native Dynamic Allocators & Device Containers (`std::gpu_alloc`).
+//
+// Three production-grade layers sharing exact binary layouts across GPU (PTX)
+// and CPU (multi-threaded simulation & host verification):
+//   1. Warp-Aggregated VRAM Bump Arena (`GpuArenaDev` on device + linear `GpuArena` on host)
+//      - 5-shuffle `gpu_shfl_up_u32` warp prefix sum -> single `gpu_atomic_add_u32` per warp
+//        (32x fewer L2 atomics than per-thread atomic bump allocation!).
+//   2. SM-Sharded Lock-Free Size-Class Slab Allocator (`GpuSlabDev` + linear `GpuSlab`)
+//      - 7 power-of-2 classes (`32B, 64B, 128B, 256B, 512B, 1024B, 4096B`), sharded by block ID
+//        with work-stealing fallback, lock-free `gpu_clz_u32` + `gpu_atomic_cas_u32` bitmaps,
+//        supporting both `alloc(size)` and O(1) `free(ptr)` directly in VRAM.
+//   3. Device-Side Dynamic Containers (`GpuString`, `GpuVec<T>`, `GpuVecU32`/`GpuBufU32`,
+//      `GpuVecF32`/`GpuBufF32`)
+//      - Zero `.local` stack spills in emitted PTX; usable directly inside `#[gpu_kernel]`.
+
+use std::vec::{Vec};
+use std::gpu::{
+    GpuElem, gpu_elem_bytes,
+    gpu_bid_x, gpu_lane_id, gpu_clz_u32,
+    gpu_shfl_up_u32, gpu_shfl_idx_u32,
+    gpu_ld_global_u32, gpu_st_global_u32,
+    gpu_ld_global_f32, gpu_st_global_f32,
+    gpu_atomic_add_u32, gpu_atomic_cas_u32,
+    gpu_f32_bits, gpu_f32_abs, gpu_f32_sub, gpu_f32_mul, gpu_f32_add,
+    gpu_f32_to_u32, gpu_f32_from_u32
+};
+
+#[link(name = "cuda")]
+extern "C" {
+    fn cuMemAlloc_v2(dptr: usize, bytesize: usize) -> i32;
+    fn cuMemFree_v2(dptr: u64) -> i32;
+    fn cuMemsetD32_v2(dst: u64, ui: u32, n: usize) -> i32;
+    fn cuMemcpyDtoH_v2(dst: usize, src: u64, bytesize: usize) -> i32;
+}
+
+// ================================================================
+// 0. PURE LAYOUT & BIT-OPERATION HELPERS (GPU + CPU)
+// ================================================================
+
+pub const SLAB_NUM_CLASSES: u32 = 7u32;
+pub const SLAB_MAX_ALLOC_BYTES: u32 = 4096u32;
+// Sum of all 7 block sizes: 32 + 64 + 128 + 256 + 512 + 1024 + 4096 = 6112 bytes.
+pub const SLAB_SHARD_MULT: u32 = 6112u32;
+
+#[inline(always)]
+pub fn gpu_align_up_u32(val: u32, align: u32) -> u32 {
+    if(align <= 1u32) { val }
+    else if(int_and(align, align - 1u32) == 0u32) {
+        let m = align - 1u32;
+        int_and(int_wrapping_add(val, m), int_xor(4294967295u32, m))
+    } else {
+        ((val + align - 1u32) / align) * align
+    }
+}
+
+#[inline(always)]
+pub fn slab_class_for_size(size_bytes: u32) -> u32 {
+    if(size_bytes <= 32u32) { 0u32 }
+    else if(size_bytes <= 64u32) { 1u32 }
+    else if(size_bytes <= 128u32) { 2u32 }
+    else if(size_bytes <= 256u32) { 3u32 }
+    else if(size_bytes <= 512u32) { 4u32 }
+    else if(size_bytes <= 1024u32) { 5u32 }
+    else if(size_bytes <= 4096u32) { 6u32 }
+    else { 7u32 }
+}
+
+#[inline(always)]
+pub fn slab_class_block_bytes(cls: u32) -> u32 {
+    if(cls == 0u32) { 32u32 }
+    else if(cls == 1u32) { 64u32 }
+    else if(cls == 2u32) { 128u32 }
+    else if(cls == 3u32) { 256u32 }
+    else if(cls == 4u32) { 512u32 }
+    else if(cls == 5u32) { 1024u32 }
+    else { 4096u32 }
+}
+
+// Per-class starting offset multiplier within a shard (multiply by `blocks_per_bucket`).
+#[inline(always)]
+pub fn slab_class_base_mult(cls: u32) -> u32 {
+    if(cls == 0u32) { 0u32 }
+    else if(cls == 1u32) { 32u32 }
+    else if(cls == 2u32) { 96u32 }
+    else if(cls == 3u32) { 224u32 }
+    else if(cls == 4u32) { 480u32 }
+    else if(cls == 5u32) { 992u32 }
+    else { 2016u32 }
+}
+
+// Pure software count-leading-zeros for CPU simulation.
+fn clz_u32_cpu(mut x: u32) -> u32 {
+    if(x == 0u32) { 32u32 } else {
+        let mut n = 0u32;
+        when(int_and(x, 4294901760u32) == 0u32) { n = n + 16u32; x = int_shl(x, 16u32) };
+        when(int_and(x, 4278190080u32) == 0u32) { n = n + 8u32; x = int_shl(x, 8u32) };
+        when(int_and(x, 4026531840u32) == 0u32) { n = n + 4u32; x = int_shl(x, 4u32) };
+        when(int_and(x, 3221225472u32) == 0u32) { n = n + 2u32; x = int_shl(x, 2u32) };
+        when(int_and(x, 2147483648u32) == 0u32) { n = n + 1u32 };
+        n
+    }
+}
+
+fn popc_u32_cpu(mut x: u32) -> u32 {
+    let mut c = 0u32;
+    while({ x != 0u32 }) {
+        c = c + int_and(x, 1u32);
+        x = int_shr(x, 1u32)
+    };
+    c
+}
+
+fn next_pow2_u32(v: u32) -> u32 {
+    if(v <= 1u32) { 1u32 } else {
+        let mut p = 1u32;
+        while({ p < v and { p < 2147483648u32 } }) { p = p * 2u32 };
+        p
+    }
+}
+
+// ================================================================
+// 1. LAYER 1: WARP-AGGREGATED VRAM BUMP ARENA (`GpuArenaDev` + `GpuArena`)
+// ================================================================
+
+// Copyable device descriptor (20 bytes -> 3 scalar PTX params, ZERO `.local`).
+pub struct GpuArenaDev {
+    pub base_ptr: u64,
+    pub head_ptr: u64,
+    pub cap_bytes: u32
+}
+impl Use<[0, *]> for GpuArenaDev {}
+
+impl GpuArenaDev {
+    #[inline(always)]
+    pub fn new(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArenaDev {
+        GpuArenaDev { base_ptr: base_ptr, head_ptr: head_ptr, cap_bytes: cap_bytes }
+    }
+
+    // Warp-aggregated bump allocation:
+    //   1. 5-shuffle `gpu_shfl_up_u32` inclusive prefix sum across all 32 lanes.
+    //   2. ONLY `lane == 0` performs ONE `gpu_atomic_add_u32(head_ptr, 0, total)` (32x fewer L2 atomics!).
+    //   3. Broadcast warp base offset via `gpu_shfl_idx_u32` and bounds-check each lane.
+    // Returns `(ok, byte_off, device_ptr)`.
+    #[inline(always)]
+    pub fn warp_alloc_bytes(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
+        let eff_align = if(align < 4u32) { 4u32 } else { align };
+        let my_sz = if(n_bytes == 0u32) { 0u32 } else { gpu_align_up_u32(n_bytes, eff_align) };
+        let lane = gpu_lane_id();
+
+        let mut inc = my_sz;
+        let s1 = gpu_shfl_up_u32(inc, 1u32); when(lane >= 1u32) { inc = inc + s1 };
+        let s2 = gpu_shfl_up_u32(inc, 2u32); when(lane >= 2u32) { inc = inc + s2 };
+        let s4 = gpu_shfl_up_u32(inc, 4u32); when(lane >= 4u32) { inc = inc + s4 };
+        let s8 = gpu_shfl_up_u32(inc, 8u32); when(lane >= 8u32) { inc = inc + s8 };
+        let s16 = gpu_shfl_up_u32(inc, 16u32); when(lane >= 16u32) { inc = inc + s16 };
+
+        let lane_off = inc - my_sz;
+        let total = gpu_shfl_idx_u32(inc, 31u32);
+        let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
+        let bump = if(total == 0u32) { 0u32 } else { gpu_align_up_u32(total + pad, 16u32) };
+
+        let mut warp_base = 0u32;
+        when(lane == 0u32 and { bump > 0u32 }) {
+            warp_base = unsafe { gpu_atomic_add_u32(self.head_ptr, 0u64, bump) }
+        };
+        let raw_base = gpu_shfl_idx_u32(warp_base, 0u32);
+        let aligned_base = gpu_align_up_u32(raw_base, eff_align);
+        let byte_off = int_wrapping_add(aligned_base, lane_off);
+
+        let ok = if(my_sz == 0u32) { true } else {
+            raw_base <= self.cap_bytes
+                and { aligned_base >= raw_base }
+                and { aligned_base <= self.cap_bytes }
+                and { byte_off >= aligned_base }
+                and { byte_off <= self.cap_bytes }
+                and { my_sz <= self.cap_bytes - byte_off }
+        };
+        let ptr = if(ok and { my_sz > 0u32 }) { self.base_ptr + (byte_off as u64) } else { 0u64 };
+        (ok, byte_off, ptr)
+    }
+
+    // Single-thread / divergent bump allocation using one `gpu_atomic_add_u32`.
+    #[inline(always)]
+    pub fn alloc_bytes_scalar(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
+        if(n_bytes == 0u32) { (true, 0u32, 0u64) } else {
+            let eff_align = if(align < 4u32) { 4u32 } else { align };
+            let sz = gpu_align_up_u32(n_bytes, eff_align);
+            let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
+            let bump = gpu_align_up_u32(sz + pad, 16u32);
+            let raw_off = unsafe { gpu_atomic_add_u32(self.head_ptr, 0u64, bump) };
+            let aligned_off = gpu_align_up_u32(raw_off, eff_align);
+            let ok = raw_off <= self.cap_bytes
+                and { aligned_off >= raw_off }
+                and { aligned_off <= self.cap_bytes }
+                and { sz <= self.cap_bytes - aligned_off };
+            let ptr = if(ok) { self.base_ptr + (aligned_off as u64) } else { 0u64 };
+            (ok, aligned_off, ptr)
+        }
+    }
+
+    // CPU lock-free scalar bump allocation over the exact same layout (multi-thread safe).
+    pub fn alloc_bytes_cpu(self: Self, n_bytes: u32, align: u32) -> (Bool, u32, u64) {
+        if(n_bytes == 0u32) { (true, 0u32, 0u64) } else {
+            let eff_align = if(align < 4u32) { 4u32 } else { align };
+            let sz = gpu_align_up_u32(n_bytes, eff_align);
+            let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
+            let bump = gpu_align_up_u32(sz + pad, 16u32);
+            let raw_off = unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(self.head_ptr as usize), bump, 3) };
+            let aligned_off = gpu_align_up_u32(raw_off, eff_align);
+            let ok = raw_off <= self.cap_bytes
+                and { aligned_off >= raw_off }
+                and { aligned_off <= self.cap_bytes }
+                and { sz <= self.cap_bytes - aligned_off };
+            let ptr = if(ok) { self.base_ptr + (aligned_off as u64) } else { 0u64 };
+            (ok, aligned_off, ptr)
+        }
+    }
+
+    // CPU simulated 32-lane warp-aggregated allocation: performs prefix sum over `lane_sizes`
+    // and executes ONLY ONE atomic RMW on `head_ptr` for the entire warp!
+    pub fn warp_alloc_bytes_cpu(self: Self, lane_sizes: &[u32], align: u32) -> Vec<(Bool, u32, u64)> {
+        let n = lane_sizes.len();
+        let eff_align = if(align < 4u32) { 4u32 } else { align };
+        let mut sizes: Vec<u32> = Vec::with_capacity(n);
+        let mut offs: Vec<u32> = Vec::with_capacity(n);
+        let mut total = 0u32;
+        for_n(n) { i =>
+            let req = lane_sizes[i];
+            let sz = if(req == 0u32) { 0u32 } else { gpu_align_up_u32(req, eff_align) };
+            Vec::push(&mut sizes, sz);
+            Vec::push(&mut offs, total);
+            total = total + sz
+        };
+        let pad = if(eff_align > 16u32) { eff_align - 16u32 } else { 0u32 };
+        let bump = if(total == 0u32) { 0u32 } else { gpu_align_up_u32(total + pad, 16u32) };
+        let raw_base = if(bump > 0u32) {
+            unsafe { atomic_rmw<u32>(1, ptr_mut_at<u32>(self.head_ptr as usize), bump, 3) }
+        } else { 0u32 };
+        let aligned_base = gpu_align_up_u32(raw_base, eff_align);
+        let mut out: Vec<(Bool, u32, u64)> = Vec::with_capacity(n);
+        for_n(n) { i =>
+            let sz = sizes[i];
+            let byte_off = int_wrapping_add(aligned_base, offs[i]);
+            let ok = if(sz == 0u32) { true } else {
+                raw_base <= self.cap_bytes
+                    and { aligned_base >= raw_base }
+                    and { aligned_base <= self.cap_bytes }
+                    and { byte_off >= aligned_base }
+                    and { byte_off <= self.cap_bytes }
+                    and { sz <= self.cap_bytes - byte_off }
+            };
+            let ptr = if(ok and { sz > 0u32 }) { self.base_ptr + (byte_off as u64) } else { 0u64 };
+            Vec::push(&mut out, (ok, byte_off, ptr))
+        };
+        out
+    }
+}
+
+// Linear host handle (`Use<[1, 1]>`): statically guarantees `.free()` is called!
+pub struct GpuArena {
+    base_ptr: u64,
+    head_ptr: u64,
+    cap_bytes: u32,
+    is_cuda: Bool,
+    owns_backing: Bool
+}
+impl Use<[1, 1]> for GpuArena {}
+
+impl GpuArena {
+    // Allocate a CUDA VRAM bump arena of `cap_bytes` (plus a 64-byte-aligned head counter).
+    pub fn new(cap_bytes: u32) -> Result<GpuArena, i32> {
+        let cap = gpu_align_up_u32(if(cap_bytes < 64u32) { 64u32 } else { cap_bytes }, 64u32);
+        let total = (cap as usize) + 64usize;
+        let dptr = [0u64; 1];
+        let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), total) };
+        if(rc != 0i32) { Err(rc) } else {
+            let base = dptr[0];
+            let head = base + (cap as u64);
+            let rc2 = unsafe { cuMemsetD32_v2(head, 0u32, 1usize) };
+            if(rc2 != 0i32) {
+                let _ = unsafe { cuMemFree_v2(base) };
+                Err(rc2)
+            } else {
+                Ok(GpuArena { base_ptr: base, head_ptr: head, cap_bytes: cap, is_cuda: true, owns_backing: true })
+            }
+        }
+    }
+
+    // Allocate a CPU-backed arena for deterministic host/multi-threaded simulation (zero GPU calls!).
+    pub fn new_cpu_backed(cap_bytes: u32) -> GpuArena {
+        let cap = gpu_align_up_u32(if(cap_bytes < 64u32) { 64u32 } else { cap_bytes }, 64u32);
+        let total = (cap as usize) + 64usize;
+        let base = unsafe { mem_alloc(total, 64usize) } as u64;
+        let head = base + (cap as u64);
+        unsafe { atomic_store<u32>(ptr_mut_at<u32>(head as usize), 0u32, 2) };
+        GpuArena { base_ptr: base, head_ptr: head, cap_bytes: cap, is_cuda: false, owns_backing: true }
+    }
+
+    // Wrap caller-managed host memory (`owns_backing = false`, `free` will not deallocate it).
+    pub fn from_host_backing(base_ptr: u64, head_ptr: u64, cap_bytes: u32) -> GpuArena {
+        unsafe { atomic_store<u32>(ptr_mut_at<u32>(head_ptr as usize), 0u32, 2) };
+        GpuArena { base_ptr: base_ptr, head_ptr: head_ptr, cap_bytes: cap_bytes, is_cuda: false, owns_backing: false }
+    }
+
+    // O(1) reset: zeroes the bump head counter.
+    pub fn reset(self: &mut GpuArena) {
+        if(self.is_cuda) {
+            let _ = unsafe { cuMemsetD32_v2(self.head_ptr, 0u32, 1usize) }; ()
+        } else {
+            unsafe { atomic_store<u32>(ptr_mut_at<u32>(self.head_ptr as usize), 0u32, 2) }
+        }
+    }
+
+    // Raw bump head counter (may exceed `cap_bytes` if OOM requests bumped past capacity).
+    pub fn raw_head_bytes(self: &GpuArena) -> u32 {
+        if(self.is_cuda) {
+            let out = [0u32; 1];
+            let _ = unsafe { cuMemcpyDtoH_v2(ptr_address(ptr_const(fixed_ptr(&out))), self.head_ptr, 4usize) };
+            out[0]
+        } else {
+            unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(self.head_ptr as usize)), 1) }
+        }
+    }
+
+    // Clamped bytes currently used (`<= cap_bytes`).
+    pub fn used_bytes(self: &GpuArena) -> u32 {
+        let h = self.raw_head_bytes();
+        if(h > self.cap_bytes) { self.cap_bytes } else { h }
+    }
+
+    pub fn cap_bytes(self: &GpuArena) -> u32 { self.cap_bytes }
+
+    pub fn dev_view(self: &GpuArena) -> GpuArenaDev {
+        GpuArenaDev { base_ptr: self.base_ptr, head_ptr: self.head_ptr, cap_bytes: self.cap_bytes }
+    }
+
+    // Consume the linear handle and release backing memory.
+    pub fn free(self: GpuArena) {
+        let GpuArena { base_ptr, head_ptr: _, cap_bytes: _, is_cuda, owns_backing } = self;
+        when(owns_backing and { base_ptr != 0u64 }) {
+            if(is_cuda) { let _ = unsafe { cuMemFree_v2(base_ptr) }; () }
+            else { unsafe { mem_free(base_ptr as usize) } }
+        }
+    }
+}
+
+// ================================================================
+// 2. LAYER 2: SM-SHARDED LOCK-FREE SLAB ALLOCATOR (`GpuSlabDev` + `GpuSlab`)
+// ================================================================
+
+// Copyable device descriptor (24 bytes -> 4 scalar PTX params, ZERO `.local`).
+pub struct GpuSlabDev {
+    pub meta_ptr: u64,
+    pub data_ptr: u64,
+    pub n_shards: u32,
+    pub words_per_bucket: u32
+}
+impl Use<[0, *]> for GpuSlabDev {}
+
+impl GpuSlabDev {
+    #[inline(always)]
+    pub fn new(meta_ptr: u64, data_ptr: u64, n_shards: u32, words_per_bucket: u32) -> GpuSlabDev {
+        GpuSlabDev {
+            meta_ptr: meta_ptr,
+            data_ptr: data_ptr,
+            n_shards: n_shards,
+            words_per_bucket: words_per_bucket
+        }
+    }
+
+    #[inline(always)]
+    pub fn blocks_per_bucket(self: Self) -> u32 { self.words_per_bucket * 32u32 }
+
+    #[inline(always)]
+    pub fn shard_stride_bytes(self: Self) -> u64 {
+        (self.blocks_per_bucket() as u64) * (SLAB_SHARD_MULT as u64)
+    }
+
+    #[inline(always)]
+    pub fn slot_addr(self: Self, shard: u32, cls: u32, block_idx: u32) -> u64 {
+        let bpb = self.blocks_per_bucket();
+        let shard_off = (shard as u64) * self.shard_stride_bytes();
+        let cls_off = (slab_class_base_mult(cls) as u64) * (bpb as u64);
+        let blk_off = (block_idx as u64) * (slab_class_block_bytes(cls) as u64);
+        self.data_ptr + shard_off + cls_off + blk_off
+    }
+
+    #[inline(always)]
+    pub fn bitmap_word_idx(self: Self, shard: u32, cls: u32, word: u32) -> u64 {
+        (((shard * SLAB_NUM_CLASSES + cls) * self.words_per_bucket) + word) as u64
+    }
+
+    // Lock-free device allocation directly inside `#[gpu_kernel]`:
+    //   - Selects size class `32B..4096B`
+    //   - Starts at SM/block shard `gpu_bid_x() & (n_shards - 1)` with work-stealing across shards
+    //   - Uses `gpu_clz_u32` + `gpu_atomic_cas_u32` to claim a free bit in O(1)
+    //   - Returns `0u64` on OOM or if `size_bytes > 4096`
+    #[inline(never)]
+    pub fn alloc(self: Self, size_bytes: u32) -> u64 {
+        let cls = slab_class_for_size(size_bytes);
+        if(cls >= SLAB_NUM_CLASSES or { self.n_shards == 0u32 } or { self.words_per_bucket == 0u32 }) {
+            0u64
+        } else {
+            let shard_mask = self.n_shards - 1u32;
+            let start_shard = int_and(gpu_bid_x(), shard_mask);
+            let mut found = 0u64;
+            let mut si = 0u32;
+            while({ si < self.n_shards and { found == 0u64 } }) {
+                let shard = int_and(start_shard + si, shard_mask);
+                let mut w = 0u32;
+                while({ w < self.words_per_bucket and { found == 0u64 } }) {
+                    let widx = self.bitmap_word_idx(shard, cls, w);
+                    let mut cur = unsafe { gpu_ld_global_u32(self.meta_ptr, widx) };
+                    while({ cur != 4294967295u32 and { found == 0u64 } }) {
+                        let free_mask = int_xor(cur, 4294967295u32);
+                        let bit = 31u32 - gpu_clz_u32(free_mask);
+                        let desired = int_or(cur, int_shl(1u32, bit));
+                        let prev = unsafe { gpu_atomic_cas_u32(self.meta_ptr, widx, cur, desired) };
+                        if(prev == cur) {
+                            found = self.slot_addr(shard, cls, w * 32u32 + bit)
+                        } else {
+                            cur = prev
+                        }
+                    };
+                    w = w + 1u32
+                };
+                si = si + 1u32
+            };
+            found
+        }
+    }
+
+    // Lock-free O(1) device deallocation directly inside `#[gpu_kernel]` (zero host round-trips!).
+    #[inline(never)]
+    pub fn free(self: Self, ptr: u64) {
+        when(ptr >= self.data_ptr and { self.n_shards > 0u32 } and { self.words_per_bucket > 0u32 }) {
+            let stride = self.shard_stride_bytes();
+            let total = stride * (self.n_shards as u64);
+            let rel = ptr - self.data_ptr;
+            when(rel < total) {
+                let shard = (rel / stride) as u32;
+                let in_shard = (rel - (shard as u64) * stride) as u32;
+                let bpb = self.blocks_per_bucket();
+                let c1 = 32u32 * bpb;
+                let c2 = 96u32 * bpb;
+                let c3 = 224u32 * bpb;
+                let c4 = 480u32 * bpb;
+                let c5 = 992u32 * bpb;
+                let c6 = 2016u32 * bpb;
+                let (cls, cls_base, bsz) = if(in_shard < c1) { (0u32, 0u32, 32u32) }
+                    else if(in_shard < c2) { (1u32, c1, 64u32) }
+                    else if(in_shard < c3) { (2u32, c2, 128u32) }
+                    else if(in_shard < c4) { (3u32, c3, 256u32) }
+                    else if(in_shard < c5) { (4u32, c4, 512u32) }
+                    else if(in_shard < c6) { (5u32, c5, 1024u32) }
+                    else { (6u32, c6, 4096u32) };
+                let blk_idx = (in_shard - cls_base) / bsz;
+                let w = blk_idx / 32u32;
+                let bit = blk_idx % 32u32;
+                let clear_mask = int_xor(4294967295u32, int_shl(1u32, bit));
+                let widx = self.bitmap_word_idx(shard, cls, w);
+                let mut cur = unsafe { gpu_ld_global_u32(self.meta_ptr, widx) };
+                let mut done = false;
+                while({ not(done) }) {
+                    let desired = int_and(cur, clear_mask);
+                    if(desired == cur) {
+                        done = true
+                    } else {
+                        let prev = unsafe { gpu_atomic_cas_u32(self.meta_ptr, widx, cur, desired) };
+                        if(prev == cur) { done = true } else { cur = prev }
+                    }
+                }
+            }
+        }
+    }
+
+    // CPU lock-free slab allocation over the exact same layout (multi-thread safe).
+    pub fn alloc_cpu(self: Self, size_bytes: u32, shard_hint: u32) -> u64 {
+        let cls = slab_class_for_size(size_bytes);
+        if(cls >= SLAB_NUM_CLASSES or { self.n_shards == 0u32 } or { self.words_per_bucket == 0u32 }) {
+            0u64
+        } else {
+            let shard_mask = self.n_shards - 1u32;
+            let start_shard = int_and(shard_hint, shard_mask);
+            let mut found = 0u64;
+            let mut si = 0u32;
+            while({ si < self.n_shards and { found == 0u64 } }) {
+                let shard = int_and(start_shard + si, shard_mask);
+                let mut w = 0u32;
+                while({ w < self.words_per_bucket and { found == 0u64 } }) {
+                    let widx = self.bitmap_word_idx(shard, cls, w);
+                    let waddr = (self.meta_ptr + widx * 4u64) as usize;
+                    let mut cur = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(waddr)), 1) };
+                    while({ cur != 4294967295u32 and { found == 0u64 } }) {
+                        let free_mask = int_xor(cur, 4294967295u32);
+                        let bit = 31u32 - clz_u32_cpu(free_mask);
+                        let desired = int_or(cur, int_shl(1u32, bit));
+                        let prev = unsafe { atomic_cmpxchg<u32>(ptr_mut_at<u32>(waddr), cur, desired, 3, 1) };
+                        if(prev == cur) {
+                            found = self.slot_addr(shard, cls, w * 32u32 + bit)
+                        } else {
+                            cur = prev
+                        }
+                    };
+                    w = w + 1u32
+                };
+                si = si + 1u32
+            };
+            found
+        }
+    }
+
+    // CPU lock-free O(1) slab free over the exact same layout (multi-thread safe).
+    pub fn free_cpu(self: Self, ptr: u64) {
+        when(ptr >= self.data_ptr and { self.n_shards > 0u32 } and { self.words_per_bucket > 0u32 }) {
+            let stride = self.shard_stride_bytes();
+            let total = stride * (self.n_shards as u64);
+            let rel = ptr - self.data_ptr;
+            when(rel < total) {
+                let shard = (rel / stride) as u32;
+                let in_shard = (rel - (shard as u64) * stride) as u32;
+                let bpb = self.blocks_per_bucket();
+                let c1 = 32u32 * bpb;
+                let c2 = 96u32 * bpb;
+                let c3 = 224u32 * bpb;
+                let c4 = 480u32 * bpb;
+                let c5 = 992u32 * bpb;
+                let c6 = 2016u32 * bpb;
+                let (cls, cls_base, bsz) = if(in_shard < c1) { (0u32, 0u32, 32u32) }
+                    else if(in_shard < c2) { (1u32, c1, 64u32) }
+                    else if(in_shard < c3) { (2u32, c2, 128u32) }
+                    else if(in_shard < c4) { (3u32, c3, 256u32) }
+                    else if(in_shard < c5) { (4u32, c4, 512u32) }
+                    else if(in_shard < c6) { (5u32, c5, 1024u32) }
+                    else { (6u32, c6, 4096u32) };
+                let blk_idx = (in_shard - cls_base) / bsz;
+                let w = blk_idx / 32u32;
+                let bit = blk_idx % 32u32;
+                let clear_mask = int_xor(4294967295u32, int_shl(1u32, bit));
+                let widx = self.bitmap_word_idx(shard, cls, w);
+                let waddr = (self.meta_ptr + widx * 4u64) as usize;
+                let mut cur = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(waddr)), 1) };
+                let mut done = false;
+                while({ not(done) }) {
+                    let desired = int_and(cur, clear_mask);
+                    if(desired == cur) {
+                        done = true
+                    } else {
+                        let prev = unsafe { atomic_cmpxchg<u32>(ptr_mut_at<u32>(waddr), cur, desired, 3, 1) };
+                        if(prev == cur) { done = true } else { cur = prev }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Linear host handle (`Use<[1, 1]>`) for the SM-sharded slab allocator.
+pub struct GpuSlab {
+    meta_ptr: u64,
+    data_ptr: u64,
+    n_shards: u32,
+    words_per_bucket: u32,
+    meta_words: usize,
+    data_bytes: usize,
+    is_cuda: Bool
+}
+impl Use<[1, 1]> for GpuSlab {}
+
+impl GpuSlab {
+    pub fn new(n_shards: u32, blocks_per_bucket: u32) -> Result<GpuSlab, i32> {
+        let shards = next_pow2_u32(if(n_shards == 0u32) { 1u32 } else { n_shards });
+        let wpb = if(blocks_per_bucket == 0u32) { 1u32 } else { (blocks_per_bucket + 31u32) / 32u32 };
+        let meta_words = (shards as usize) * (SLAB_NUM_CLASSES as usize) * (wpb as usize);
+        let meta_bytes = ((meta_words * 4usize + 4095usize) / 4096usize) * 4096usize;
+        let data_bytes = (shards as usize) * ((wpb * 32u32) as usize) * (SLAB_SHARD_MULT as usize);
+        let dptr = [0u64; 1];
+        let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), meta_bytes + data_bytes) };
+        if(rc != 0i32) { Err(rc) } else {
+            let meta_ptr = dptr[0];
+            let data_ptr = meta_ptr + (meta_bytes as u64);
+            let rc2 = unsafe { cuMemsetD32_v2(meta_ptr, 0u32, meta_words) };
+            if(rc2 != 0i32) {
+                let _ = unsafe { cuMemFree_v2(meta_ptr) };
+                Err(rc2)
+            } else {
+                Ok(GpuSlab {
+                    meta_ptr: meta_ptr,
+                    data_ptr: data_ptr,
+                    n_shards: shards,
+                    words_per_bucket: wpb,
+                    meta_words: meta_words,
+                    data_bytes: data_bytes,
+                    is_cuda: true
+                })
+            }
+        }
+    }
+
+    pub fn new_cpu_backed(n_shards: u32, blocks_per_bucket: u32) -> GpuSlab {
+        let shards = next_pow2_u32(if(n_shards == 0u32) { 1u32 } else { n_shards });
+        let wpb = if(blocks_per_bucket == 0u32) { 1u32 } else { (blocks_per_bucket + 31u32) / 32u32 };
+        let meta_words = (shards as usize) * (SLAB_NUM_CLASSES as usize) * (wpb as usize);
+        let meta_bytes = ((meta_words * 4usize + 4095usize) / 4096usize) * 4096usize;
+        let data_bytes = (shards as usize) * ((wpb * 32u32) as usize) * (SLAB_SHARD_MULT as usize);
+        let base = unsafe { mem_alloc(meta_bytes + data_bytes, 64usize) } as u64;
+        GpuSlab {
+            meta_ptr: base,
+            data_ptr: base + (meta_bytes as u64),
+            n_shards: shards,
+            words_per_bucket: wpb,
+            meta_words: meta_words,
+            data_bytes: data_bytes,
+            is_cuda: false
+        }
+    }
+
+    pub fn reset(self: &mut GpuSlab) {
+        if(self.is_cuda) {
+            let _ = unsafe { cuMemsetD32_v2(self.meta_ptr, 0u32, self.meta_words) }; ()
+        } else {
+            for_n(self.meta_words) { i =>
+                unsafe { atomic_store<u32>(ptr_mut_at<u32>((self.meta_ptr as usize) + i * 4usize), 0u32, 2) }
+            }
+        }
+    }
+
+    pub fn allocated_blocks_cpu(self: &GpuSlab) -> u32 {
+        let mut total = 0u32;
+        for_n(self.meta_words) { i =>
+            let w = unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>((self.meta_ptr as usize) + i * 4usize)), 1) };
+            total = total + popc_u32_cpu(w)
+        };
+        total
+    }
+
+    pub fn total_capacity_bytes(self: &GpuSlab) -> usize { self.data_bytes }
+
+    pub fn dev_view(self: &GpuSlab) -> GpuSlabDev {
+        GpuSlabDev {
+            meta_ptr: self.meta_ptr,
+            data_ptr: self.data_ptr,
+            n_shards: self.n_shards,
+            words_per_bucket: self.words_per_bucket
+        }
+    }
+
+    pub fn free(self: GpuSlab) {
+        let GpuSlab { meta_ptr, data_ptr: _, n_shards: _, words_per_bucket: _, meta_words: _, data_bytes: _, is_cuda } = self;
+        when(meta_ptr != 0u64) {
+            if(is_cuda) { let _ = unsafe { cuMemFree_v2(meta_ptr) }; () }
+            else { unsafe { mem_free(meta_ptr as usize) } }
+        }
+    }
+}
+
+// ================================================================
+// 3. LAYER 3: DEVICE-SIDE DYNAMIC CONTAINERS (`GpuString`, `GpuVec<T>`,
+//    `GpuVecU32` / `GpuBufU32`, `GpuVecF32` / `GpuBufF32`)
+// ================================================================
+
+// Device-side mutable ASCII/UTF-8 string backed by `GpuArenaDev` or `GpuSlabDev`.
+// 16 bytes (3 scalar fields) -> 100% register-resident, ZERO `.local` spills in PTX!
+pub struct GpuString {
+    pub data_ptr: u64,
+    pub len: u32,
+    pub cap: u32
+}
+impl Use<[0, *]> for GpuString {}
+
+impl GpuString {
+    #[inline(always)]
+    pub fn from_raw(data_ptr: u64, cap: u32) -> GpuString {
+        GpuString { data_ptr: data_ptr, len: 0u32, cap: cap }
+    }
+
+    #[inline(always)]
+    pub fn new(arena: GpuArenaDev, cap: u32) -> GpuString {
+        GpuString::new_in_arena(arena, cap)
+    }
+
+    #[inline(always)]
+    pub fn new_in_arena(arena: GpuArenaDev, cap: u32) -> GpuString {
+        let aligned_cap = gpu_align_up_u32(cap, 4u32);
+        let (ok, _, ptr) = arena.alloc_bytes_scalar(aligned_cap, 4u32);
+        if(ok and { ptr != 0u64 }) { GpuString { data_ptr: ptr, len: 0u32, cap: aligned_cap } }
+        else { GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+    }
+
+    #[inline(always)]
+    pub fn new_in_arena_warp(arena: GpuArenaDev, cap: u32) -> GpuString {
+        let aligned_cap = gpu_align_up_u32(cap, 4u32);
+        let (ok, _, ptr) = arena.warp_alloc_bytes(aligned_cap, 4u32);
+        if(ok and { ptr != 0u64 }) { GpuString { data_ptr: ptr, len: 0u32, cap: aligned_cap } }
+        else { GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+    }
+
+    #[inline(always)]
+    pub fn new_in_slab(slab: GpuSlabDev, cap: u32) -> GpuString {
+        let cls = slab_class_for_size(cap);
+        let ptr = slab.alloc(cap);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuString { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) }
+        } else {
+            GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    #[inline(always)] pub fn len(self: &GpuString) -> u32 { self.len }
+    #[inline(always)] pub fn cap(self: &GpuString) -> u32 { self.cap }
+    #[inline(always)] pub fn data_ptr(self: &GpuString) -> u64 { self.data_ptr }
+    #[inline(always)] pub fn is_valid(self: &GpuString) -> Bool { self.data_ptr != 0u64 and { self.cap > 0u32 } }
+    #[inline(always)] pub fn clear(s: &mut GpuString) { s.len = 0u32 }
+
+    // Append one byte using 4-byte-word global stores (zero `.local` spills!).
+    #[inline(always)]
+    pub fn push_byte(s: &mut GpuString, b: u8) {
+        when(s.data_ptr != 0u64 and { s.len < s.cap }) {
+            let pos = s.len;
+            let widx = (pos / 4u32) as u64;
+            let lane = pos % 4u32;
+            let bv = int_and(b as u32, 255u32);
+            if(lane == 0u32) {
+                unsafe { gpu_st_global_u32(s.data_ptr, widx, bv) }
+            } else {
+                let shift = lane * 8u32;
+                let cur = unsafe { gpu_ld_global_u32(s.data_ptr, widx) };
+                let clear = int_xor(4294967295u32, int_shl(255u32, shift));
+                let next = int_or(int_and(cur, clear), int_shl(bv, shift));
+                unsafe { gpu_st_global_u32(s.data_ptr, widx, next) }
+            };
+            s.len = pos + 1u32
+        }
+    }
+
+    // Push `count` (1..4) ASCII bytes packed little-endian into a `u32` (zero static literals in PTX!).
+    #[inline(always)]
+    pub fn push_ascii_u32(s: &mut GpuString, mut packed: u32, count: u32) {
+        let mut i = 0u32;
+        while({ i < count and { i < 4u32 } }) {
+            GpuString::push_byte(s, int_and(packed, 255u32) as u8);
+            packed = int_shr(packed, 8u32);
+            i = i + 1u32
+        }
+    }
+
+    // Format an unsigned 32-bit decimal integer directly into VRAM (top-down, ZERO `.local`!).
+    pub fn push_u32_dec(s: &mut GpuString, mut val: u32) {
+        if(val == 0u32) {
+            GpuString::push_byte(s, 48u8)
+        } else {
+            let mut div = 1000000000u32;
+            while({ div > val }) { div = div / 10u32 };
+            while({ div > 0u32 }) {
+                let d = val / div;
+                GpuString::push_byte(s, (48u32 + d) as u8);
+                val = val - d * div;
+                div = div / 10u32
+            }
+        }
+    }
+
+    // Format a signed 32-bit decimal integer (handles `i32::MIN` safely, ZERO `.local`!).
+    pub fn push_i32_dec(s: &mut GpuString, val: i32) {
+        if(val < 0i32) {
+            GpuString::push_byte(s, 45u8); // '-'
+            let mag = if(val == 0i32 - 2147483647i32 - 1i32) { 2147483648u32 } else { (0i32 - val) as u32 };
+            GpuString::push_u32_dec(s, mag)
+        } else {
+            GpuString::push_u32_dec(s, val as u32)
+        }
+    }
+
+    // Format an `f32` with `decimals` (0..6) fixed decimal places (ZERO `.local`!).
+    pub fn push_f32_fixed(s: &mut GpuString, mut val: f32, decimals: u32) {
+        let bits = gpu_f32_bits(val);
+        when(int_and(bits, 2147483648u32) != 0u32) {
+            GpuString::push_byte(s, 45u8);
+            val = gpu_f32_abs(val)
+        };
+        let d = if(decimals > 6u32) { 6u32 } else { decimals };
+        let mut scale_u = 1u32;
+        let mut k = 0u32;
+        while({ k < d }) { scale_u = scale_u * 10u32; k = k + 1u32 };
+        let ipart = gpu_f32_to_u32(val);
+        GpuString::push_u32_dec(s, ipart);
+        when(d > 0u32) {
+            GpuString::push_byte(s, 46u8); // '.'
+            let frac_f = gpu_f32_sub(val, gpu_f32_from_u32(ipart));
+            let scaled = gpu_f32_add(gpu_f32_mul(frac_f, gpu_f32_from_u32(scale_u)), 0.5f32);
+            let mut frac_u = gpu_f32_to_u32(scaled);
+            when(frac_u >= scale_u) { frac_u = scale_u - 1u32 };
+            let mut div = scale_u / 10u32;
+            while({ div > 0u32 }) {
+                let dig = frac_u / div;
+                GpuString::push_byte(s, (48u32 + dig) as u8);
+                frac_u = frac_u - dig * div;
+                div = div / 10u32
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn free_in_slab(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free(self.data_ptr) }
+    }
+
+    // ---- CPU-side counterparts operating on the exact same `GpuString` memory layout ----
+
+    pub fn new_in_arena_cpu(arena: GpuArenaDev, cap: u32) -> GpuString {
+        let aligned_cap = gpu_align_up_u32(cap, 4u32);
+        let (ok, _, ptr) = arena.alloc_bytes_cpu(aligned_cap, 4u32);
+        if(ok and { ptr != 0u64 }) { GpuString { data_ptr: ptr, len: 0u32, cap: aligned_cap } }
+        else { GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+    }
+
+    pub fn new_in_slab_cpu(slab: GpuSlabDev, cap: u32, shard_hint: u32) -> GpuString {
+        let cls = slab_class_for_size(cap);
+        let ptr = slab.alloc_cpu(cap, shard_hint);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuString { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) }
+        } else {
+            GpuString { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    pub fn push_byte_cpu(s: &mut GpuString, b: u8) {
+        when(s.data_ptr != 0u64 and { s.len < s.cap }) {
+            unsafe { ptr_write((s.data_ptr as usize) + (s.len as usize), 8, b as i64) };
+            s.len = s.len + 1u32
+        }
+    }
+
+    pub fn push_ascii_u32_cpu(s: &mut GpuString, mut packed: u32, count: u32) {
+        let mut i = 0u32;
+        while({ i < count and { i < 4u32 } }) {
+            GpuString::push_byte_cpu(s, int_and(packed, 255u32) as u8);
+            packed = int_shr(packed, 8u32);
+            i = i + 1u32
+        }
+    }
+
+    pub fn push_str_cpu(s: &mut GpuString, text: &str) {
+        let bs = text.as_bytes();
+        for_n(bs.len()) { i => GpuString::push_byte_cpu(s, bs[i]) }
+    }
+
+    pub fn push_u32_dec_cpu(s: &mut GpuString, mut val: u32) {
+        if(val == 0u32) {
+            GpuString::push_byte_cpu(s, 48u8)
+        } else {
+            let mut div = 1000000000u32;
+            while({ div > val }) { div = div / 10u32 };
+            while({ div > 0u32 }) {
+                let d = val / div;
+                GpuString::push_byte_cpu(s, (48u32 + d) as u8);
+                val = val - d * div;
+                div = div / 10u32
+            }
+        }
+    }
+
+    pub fn push_i32_dec_cpu(s: &mut GpuString, val: i32) {
+        if(val < 0i32) {
+            GpuString::push_byte_cpu(s, 45u8);
+            let mag = if(val == 0i32 - 2147483647i32 - 1i32) { 2147483648u32 } else { (0i32 - val) as u32 };
+            GpuString::push_u32_dec_cpu(s, mag)
+        } else {
+            GpuString::push_u32_dec_cpu(s, val as u32)
+        }
+    }
+
+    pub fn push_f32_fixed_cpu(s: &mut GpuString, mut val: f32, decimals: u32) {
+        let bits = int_and(f32_bits(val), 4294967295i64) as u32;
+        when(int_and(bits, 2147483648u32) != 0u32) {
+            GpuString::push_byte_cpu(s, 45u8);
+            val = 0.0f32 - val
+        };
+        let d = if(decimals > 6u32) { 6u32 } else { decimals };
+        let mut scale_u = 1u32;
+        let mut k = 0u32;
+        while({ k < d }) { scale_u = scale_u * 10u32; k = k + 1u32 };
+        let ipart = (val as u32);
+        GpuString::push_u32_dec_cpu(s, ipart);
+        when(d > 0u32) {
+            GpuString::push_byte_cpu(s, 46u8);
+            let frac_f = val - (ipart as f32);
+            let scaled = frac_f * (scale_u as f32) + 0.5f32;
+            let mut frac_u = scaled as u32;
+            when(frac_u >= scale_u) { frac_u = scale_u - 1u32 };
+            let mut div = scale_u / 10u32;
+            while({ div > 0u32 }) {
+                let dig = frac_u / div;
+                GpuString::push_byte_cpu(s, (48u32 + dig) as u8);
+                frac_u = frac_u - dig * div;
+                div = div / 10u32
+            }
+        }
+    }
+
+    pub fn to_string_cpu(self: &GpuString) -> String {
+        let n = self.len as usize;
+        if(self.data_ptr == 0u64 or { n == 0 }) { String::new() } else {
+            let mut bs: Vec<u8> = Vec::with_capacity(n);
+            for_n(n) { i =>
+                let b = unsafe { ptr_read<u8>((self.data_ptr as usize) + i, -8) };
+                Vec::push(&mut bs, b)
+            };
+            match(String::from_utf8(bs)) { Ok(s) => s, Err(_) => String::new() }
+        }
+    }
+
+    pub fn free_in_slab_cpu(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) }
+    }
+}
+
+// Generic device-side growable vector backed by `GpuSlabDev`.
+pub struct GpuVec<T> {
+    pub data_ptr: u64,
+    pub len: u32,
+    pub cap: u32
+}
+impl<T> Use<[0, *]> for GpuVec<T> {}
+
+impl<T> GpuVec<T> where T: GpuElem, T: Use<[0, *]> {
+    #[inline(always)]
+    pub fn new() -> GpuVec<T> { GpuVec { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+
+    #[inline(always)]
+    pub fn with_capacity(slab: GpuSlabDev, min_cap: u32) -> GpuVec<T> {
+        let eb = gpu_elem_bytes<T>();
+        let need = min_cap * eb;
+        let cls = slab_class_for_size(need);
+        let ptr = slab.alloc(need);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuVec { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) / eb }
+        } else {
+            GpuVec { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    #[inline(always)] pub fn len(self: &Self) -> u32 { self.len }
+    #[inline(always)] pub fn cap(self: &Self) -> u32 { self.cap }
+    #[inline(always)] pub fn data_ptr(self: &Self) -> u64 { self.data_ptr }
+
+    #[inline(always)]
+    pub fn get(self: &Self, idx: u32) -> T {
+        if(self.data_ptr != 0u64 and { idx < self.len }) {
+            unsafe { <T as GpuElem>::ld_global(self.data_ptr, idx as u64) }
+        } else {
+            <T as GpuElem>::elem_zero(())
+        }
+    }
+
+    #[inline(always)]
+    pub fn set(v: &mut Self, idx: u32, val: T) {
+        when(v.data_ptr != 0u64 and { idx < v.len }) {
+            unsafe { <T as GpuElem>::st_global(v.data_ptr, idx as u64, val) }
+        }
+    }
+
+    pub fn push(v: &mut Self, slab: GpuSlabDev, val: T) -> Bool {
+        let eb = gpu_elem_bytes<T>();
+        let mut ok = true;
+        when(v.len >= v.cap) {
+            let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * eb * 2u32 };
+            let cls = slab_class_for_size(next_bytes);
+            if(cls >= SLAB_NUM_CLASSES) {
+                ok = false
+            } else {
+                let new_ptr = slab.alloc(next_bytes);
+                if(new_ptr == 0u64) {
+                    ok = false
+                } else {
+                    let mut i = 0u32;
+                    while({ i < v.len }) {
+                        let x = unsafe { <T as GpuElem>::ld_global(v.data_ptr, i as u64) };
+                        unsafe { <T as GpuElem>::st_global(new_ptr, i as u64, x) };
+                        i = i + 1u32
+                    };
+                    when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
+                    v.data_ptr = new_ptr;
+                    v.cap = slab_class_block_bytes(cls) / eb
+                }
+            }
+        };
+        if(ok) {
+            unsafe { <T as GpuElem>::st_global(v.data_ptr, v.len as u64, val) };
+            v.len = v.len + 1u32;
+            true
+        } else { false }
+    }
+
+    #[inline(always)]
+    pub fn free(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free(self.data_ptr) }
+    }
+}
+
+// Concrete VRAM dynamic `u32` vector with both GPU PTX and CPU-simulated methods.
+pub struct GpuVecU32 {
+    pub data_ptr: u64,
+    pub len: u32,
+    pub cap: u32
+}
+impl Use<[0, *]> for GpuVecU32 {}
+pub type GpuBufU32 = GpuVecU32;
+
+impl GpuVecU32 {
+    #[inline(always)] pub fn new() -> GpuVecU32 { GpuVecU32 { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+    #[inline(always)] pub fn len(self: &GpuVecU32) -> u32 { self.len }
+    #[inline(always)] pub fn cap(self: &GpuVecU32) -> u32 { self.cap }
+    #[inline(always)] pub fn data_ptr(self: &GpuVecU32) -> u64 { self.data_ptr }
+
+    #[inline(always)]
+    pub fn with_capacity(slab: GpuSlabDev, min_cap: u32) -> GpuVecU32 {
+        let need = min_cap * 4u32;
+        let cls = slab_class_for_size(need);
+        let ptr = slab.alloc(need);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuVecU32 { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) / 4u32 }
+        } else {
+            GpuVecU32 { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(self: &GpuVecU32, idx: u32) -> u32 {
+        if(self.data_ptr != 0u64 and { idx < self.len }) {
+            unsafe { gpu_ld_global_u32(self.data_ptr, idx as u64) }
+        } else { 0u32 }
+    }
+
+    #[inline(always)]
+    pub fn set(v: &mut GpuVecU32, idx: u32, val: u32) {
+        when(v.data_ptr != 0u64 and { idx < v.len }) {
+            unsafe { gpu_st_global_u32(v.data_ptr, idx as u64, val) }
+        }
+    }
+
+    pub fn push(v: &mut GpuVecU32, slab: GpuSlabDev, val: u32) -> Bool {
+        let mut ok = true;
+        when(v.len >= v.cap) {
+            let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
+            let cls = slab_class_for_size(next_bytes);
+            if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
+                let new_ptr = slab.alloc(next_bytes);
+                if(new_ptr == 0u64) { ok = false } else {
+                    let mut i = 0u32;
+                    while({ i < v.len }) {
+                        let x = unsafe { gpu_ld_global_u32(v.data_ptr, i as u64) };
+                        unsafe { gpu_st_global_u32(new_ptr, i as u64, x) };
+                        i = i + 1u32
+                    };
+                    when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
+                    v.data_ptr = new_ptr;
+                    v.cap = slab_class_block_bytes(cls) / 4u32
+                }
+            }
+        };
+        if(ok) {
+            unsafe { gpu_st_global_u32(v.data_ptr, v.len as u64, val) };
+            v.len = v.len + 1u32;
+            true
+        } else { false }
+    }
+
+    #[inline(always)]
+    pub fn free(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free(self.data_ptr) }
+    }
+
+    // ---- CPU-simulated counterparts ----
+
+    pub fn with_capacity_cpu(slab: GpuSlabDev, min_cap: u32, shard_hint: u32) -> GpuVecU32 {
+        let need = min_cap * 4u32;
+        let cls = slab_class_for_size(need);
+        let ptr = slab.alloc_cpu(need, shard_hint);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuVecU32 { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) / 4u32 }
+        } else {
+            GpuVecU32 { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    pub fn get_cpu(self: &GpuVecU32, idx: u32) -> u32 {
+        if(self.data_ptr != 0u64 and { idx < self.len }) {
+            unsafe { ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32) }
+        } else { 0u32 }
+    }
+
+    pub fn set_cpu(v: &mut GpuVecU32, idx: u32, val: u32) {
+        when(v.data_ptr != 0u64 and { idx < v.len }) {
+            unsafe { ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, val as i64) }
+        }
+    }
+
+    pub fn push_cpu(v: &mut GpuVecU32, slab: GpuSlabDev, val: u32, shard_hint: u32) -> Bool {
+        let mut ok = true;
+        when(v.len >= v.cap) {
+            let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
+            let cls = slab_class_for_size(next_bytes);
+            if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
+                let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
+                if(new_ptr == 0u64) { ok = false } else {
+                    let mut i = 0u32;
+                    while({ i < v.len }) {
+                        let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
+                        unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
+                        i = i + 1u32
+                    };
+                    when(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
+                    v.data_ptr = new_ptr;
+                    v.cap = slab_class_block_bytes(cls) / 4u32
+                }
+            }
+        };
+        if(ok) {
+            unsafe { ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, val as i64) };
+            v.len = v.len + 1u32;
+            true
+        } else { false }
+    }
+
+    pub fn free_cpu(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) }
+    }
+}
+
+// Concrete VRAM dynamic `f32` vector with both GPU PTX and CPU-simulated methods.
+pub struct GpuVecF32 {
+    pub data_ptr: u64,
+    pub len: u32,
+    pub cap: u32
+}
+impl Use<[0, *]> for GpuVecF32 {}
+pub type GpuBufF32 = GpuVecF32;
+
+impl GpuVecF32 {
+    #[inline(always)] pub fn new() -> GpuVecF32 { GpuVecF32 { data_ptr: 0u64, len: 0u32, cap: 0u32 } }
+    #[inline(always)] pub fn len(self: &GpuVecF32) -> u32 { self.len }
+    #[inline(always)] pub fn cap(self: &GpuVecF32) -> u32 { self.cap }
+    #[inline(always)] pub fn data_ptr(self: &GpuVecF32) -> u64 { self.data_ptr }
+
+    #[inline(always)]
+    pub fn with_capacity(slab: GpuSlabDev, min_cap: u32) -> GpuVecF32 {
+        let need = min_cap * 4u32;
+        let cls = slab_class_for_size(need);
+        let ptr = slab.alloc(need);
+        if(ptr != 0u64 and { cls < SLAB_NUM_CLASSES }) {
+            GpuVecF32 { data_ptr: ptr, len: 0u32, cap: slab_class_block_bytes(cls) / 4u32 }
+        } else {
+            GpuVecF32 { data_ptr: 0u64, len: 0u32, cap: 0u32 }
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(self: &GpuVecF32, idx: u32) -> f32 {
+        if(self.data_ptr != 0u64 and { idx < self.len }) {
+            unsafe { gpu_ld_global_f32(self.data_ptr, idx as u64) }
+        } else { 0.0f32 }
+    }
+
+    #[inline(always)]
+    pub fn set(v: &mut GpuVecF32, idx: u32, val: f32) {
+        when(v.data_ptr != 0u64 and { idx < v.len }) {
+            unsafe { gpu_st_global_f32(v.data_ptr, idx as u64, val) }
+        }
+    }
+
+    pub fn push(v: &mut GpuVecF32, slab: GpuSlabDev, val: f32) -> Bool {
+        let mut ok = true;
+        when(v.len >= v.cap) {
+            let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
+            let cls = slab_class_for_size(next_bytes);
+            if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
+                let new_ptr = slab.alloc(next_bytes);
+                if(new_ptr == 0u64) { ok = false } else {
+                    let mut i = 0u32;
+                    while({ i < v.len }) {
+                        let x = unsafe { gpu_ld_global_f32(v.data_ptr, i as u64) };
+                        unsafe { gpu_st_global_f32(new_ptr, i as u64, x) };
+                        i = i + 1u32
+                    };
+                    when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
+                    v.data_ptr = new_ptr;
+                    v.cap = slab_class_block_bytes(cls) / 4u32
+                }
+            }
+        };
+        if(ok) {
+            unsafe { gpu_st_global_f32(v.data_ptr, v.len as u64, val) };
+            v.len = v.len + 1u32;
+            true
+        } else { false }
+    }
+
+    #[inline(always)]
+    pub fn free(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free(self.data_ptr) }
+    }
+
+    // ---- CPU-simulated counterparts ----
+
+    pub fn get_cpu(self: &GpuVecF32, idx: u32) -> f32 {
+        if(self.data_ptr != 0u64 and { idx < self.len }) {
+            let bits = unsafe { ptr_read<u32>((self.data_ptr as usize) + (idx as usize) * 4usize, -32) };
+            unsafe { transmute(bits) }
+        } else { 0.0f32 }
+    }
+
+    pub fn set_cpu(v: &mut GpuVecF32, idx: u32, val: f32) {
+        when(v.data_ptr != 0u64 and { idx < v.len }) {
+            let bits = int_and(f32_bits(val), 4294967295i64) as u32;
+            unsafe { ptr_write((v.data_ptr as usize) + (idx as usize) * 4usize, 32, bits) }
+        }
+    }
+
+    pub fn push_cpu(v: &mut GpuVecF32, slab: GpuSlabDev, val: f32, shard_hint: u32) -> Bool {
+        let mut ok = true;
+        when(v.len >= v.cap) {
+            let next_bytes = if(v.cap == 0u32) { 32u32 } else { v.cap * 8u32 };
+            let cls = slab_class_for_size(next_bytes);
+            if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
+                let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
+                if(new_ptr == 0u64) { ok = false } else {
+                    let mut i = 0u32;
+                    while({ i < v.len }) {
+                        let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
+                        unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
+                        i = i + 1u32
+                    };
+                    when(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
+                    v.data_ptr = new_ptr;
+                    v.cap = slab_class_block_bytes(cls) / 4u32
+                }
+            }
+        };
+        if(ok) {
+            let bits = int_and(f32_bits(val), 4294967295i64) as u32;
+            unsafe { ptr_write((v.data_ptr as usize) + (v.len as usize) * 4usize, 32, bits) };
+            v.len = v.len + 1u32;
+            true
+        } else { false }
+    }
+
+    pub fn free_cpu(self: Self, slab: GpuSlabDev) {
+        when(self.data_ptr != 0u64) { slab.free_cpu(self.data_ptr) }
+    }
+}

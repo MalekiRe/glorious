@@ -1502,7 +1502,9 @@ fn gpu_intrinsic_target(s: &str) -> Option<CallTarget> {
             ("ld_global_u16", 60), ("st_global_u16", 61), ("ld_shared_u16", 62), ("st_shared_u16", 63),
             ("ld_global_u32x4", 64), ("st_global_u32x4", 65), ("ld_shared_u32x4", 66), ("st_shared_u32x4", 67),
             ("atomic_min_u32", 68), ("atomic_max_u32", 69), ("atomic_cas_u32", 70), ("atomic_exch_u32", 71),
-            ("atomic_add_shared_u32", 72), ("atomic_add_shared_f32", 73), ("cp_async_wait_group", 74)
+            ("atomic_add_shared_u32", 72), ("atomic_add_shared_f32", 73), ("cp_async_wait_group", 74),
+            ("membar_sys", 75), ("atomic_add_sys_u32", 76), ("atomic_cas_sys_u32", 77),
+            ("atomic_exch_sys_u32", 78), ("ld_acquire_sys_u32", 79), ("st_release_sys_u32", 80)
         ];
         tbl_find(s, fixed_slice(&mt)) and { k => Some(CallTarget::CMem(MemOp::Gpu(k))) }
     }

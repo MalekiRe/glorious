@@ -113,6 +113,10 @@ pub const GM_ATOMIC_MIN_U32: usize = 68; pub const GM_ATOMIC_MAX_U32: usize = 69
 pub const GM_ATOMIC_CAS_U32: usize = 70; pub const GM_ATOMIC_EXCH_U32: usize = 71;
 pub const GM_ATOMIC_ADD_SHARED_U32: usize = 72; pub const GM_ATOMIC_ADD_SHARED_F32: usize = 73;
 pub const GM_CP_ASYNC_WAIT_GROUP: usize = 74;
+pub const GM_MEMBAR_SYS: usize = 75;
+pub const GM_ATOMIC_ADD_SYS_U32: usize = 76; pub const GM_ATOMIC_CAS_SYS_U32: usize = 77;
+pub const GM_ATOMIC_EXCH_SYS_U32: usize = 78;
+pub const GM_LD_ACQUIRE_SYS_U32: usize = 79; pub const GM_ST_RELEASE_SYS_U32: usize = 80;
 
 // `CExport.export_kind` tags.
 pub const EXP_C: usize = 0;

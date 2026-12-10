@@ -23,11 +23,12 @@ use crate::stage2::core::{
     GPU_F16_ADD, GPU_F16_SUB, GPU_F16_MUL, GPU_F16_FMA, GPU_F16_FROM_F32, GPU_F16_TO_F32,
     GPU_BF16_FROM_F32, GPU_BF16_TO_F32, GPU_PACK_F16X2, GPU_PACK_BF16X2,
     GPU_UNPACK_F16X2_LO, GPU_UNPACK_F16X2_HI, GPU_F16X2_ADD, GPU_F16X2_MUL, GPU_F16X2_FMA, GPU_CVT_TF32,
-    GM_SYNCTHREADS, GM_SYNCWARP, GM_BAR_NAMED_SYNC, GM_BAR_NAMED_ARRIVE, GM_MEMBAR_CTA, GM_MEMBAR_GL,
+    GM_SYNCTHREADS, GM_SYNCWARP, GM_BAR_NAMED_SYNC, GM_BAR_NAMED_ARRIVE, GM_MEMBAR_CTA, GM_MEMBAR_GL, GM_MEMBAR_SYS,
     GM_LD_GLOBAL_F32, GM_ST_GLOBAL_F32, GM_LD_GLOBAL_U32, GM_ST_GLOBAL_U32,
     GM_LD_GLOBAL_U64, GM_ST_GLOBAL_U64, GM_LD_GLOBAL_U16, GM_ST_GLOBAL_U16,
     GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4, GM_LD_GLOBAL_U32X4, GM_ST_GLOBAL_U32X4,
     GM_ATOMIC_ADD_U32, GM_ATOMIC_ADD_F32, GM_ATOMIC_MIN_U32, GM_ATOMIC_MAX_U32, GM_ATOMIC_CAS_U32, GM_ATOMIC_EXCH_U32,
+    GM_ATOMIC_ADD_SYS_U32, GM_ATOMIC_CAS_SYS_U32, GM_ATOMIC_EXCH_SYS_U32, GM_LD_ACQUIRE_SYS_U32, GM_ST_RELEASE_SYS_U32,
     GM_LD_SHARED_F32, GM_ST_SHARED_F32, GM_LD_SHARED_U32, GM_ST_SHARED_U32,
     GM_LD_SHARED_U64, GM_ST_SHARED_U64, GM_LD_SHARED_U16, GM_ST_SHARED_U16,
     GM_LD_SHARED_F32X4, GM_ST_SHARED_F32X4, GM_LD_SHARED_U32X4, GM_ST_SHARED_U32X4,
@@ -255,7 +256,8 @@ fn build_ro_vals(f: &SFn) -> Vec<Bool> {
                     when((k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 }
                           or { k == GM_ST_GLOBAL_U16 } or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_ST_GLOBAL_U32X4 }
                           or { k == GM_ATOMIC_ADD_U32 } or { k == GM_ATOMIC_ADD_F32 }
-                          or { k >= GM_ATOMIC_MIN_U32 and { k <= GM_ATOMIC_EXCH_U32 } })
+                          or { k >= GM_ATOMIC_MIN_U32 and { k <= GM_ATOMIC_EXCH_U32 } }
+                          or { k >= GM_ATOMIC_ADD_SYS_U32 and { k <= GM_ST_RELEASE_SYS_U32 } })
                          and { sp.len > 0 }) {
                         let p = f.args[sp.start]; when(p < nv) { ro[p] = false }
                     },
@@ -596,6 +598,7 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
     else if(k == GM_BAR_NAMED_ARRIVE) { let (a0, a1) = (a(0), a(1)); ln(str_cat(("    bar.arrive ", a0.as_str(), ", ", a1.as_str(), ";"))) }
     else if(k == GM_MEMBAR_CTA) { ln(String::from("    membar.cta;")) }
     else if(k == GM_MEMBAR_GL) { ln(String::from("    membar.gl;")) }
+    else if(k == GM_MEMBAR_SYS) { ln(String::from("    membar.sys;")) }
     else if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 } or { k == GM_LD_GLOBAL_U64 } or { k == GM_LD_GLOBAL_U16 }) {
         let (sh, ty) = if(k == GM_LD_GLOBAL_F32) { (2, ".f32 ") } else if(k == GM_LD_GLOBAL_U32) { (2, ".u32 ") }
             else if(k == GM_LD_GLOBAL_U64) { (3, ".u64 ") } else { (1, ".u16 ") };
@@ -623,6 +626,19 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
     } else if(k == GM_ATOMIC_CAS_U32) {
         let (addr, a2, a3, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), a(3), reg_of(f, res));
         ln(str_cat(("    atom.global.cas.b32 ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), ";")))
+    } else if(k == GM_ATOMIC_ADD_SYS_U32 or { k == GM_ATOMIC_EXCH_SYS_U32 }) {
+        let (addr, a2, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), reg_of(f, res));
+        let op = if(k == GM_ATOMIC_ADD_SYS_U32) { "add.u32" } else { "exch.b32" };
+        ln(str_cat(("    atom.global.sys.", op, " ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ";")))
+    } else if(k == GM_ATOMIC_CAS_SYS_U32) {
+        let (addr, a2, a3, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2), a(3), reg_of(f, res));
+        ln(str_cat(("    atom.global.sys.cas.b32 ", rd.as_str(), ", ", addr.as_str(), ", ", a2.as_str(), ", ", a3.as_str(), ";")))
+    } else if(k == GM_LD_ACQUIRE_SYS_U32) {
+        let (addr, rd) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), reg_of(f, res));
+        ln(str_cat(("    ld.acquire.sys.global.u32 ", rd.as_str(), ", ", addr.as_str(), ";")))
+    } else if(k == GM_ST_RELEASE_SYS_U32) {
+        let (addr, a2) = (gmem_addr_expr(f, def_i, av(0), av(1), 2), a(2));
+        ln(str_cat(("    st.release.sys.global.u32 ", addr.as_str(), ", ", a2.as_str(), ";")))
     } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 } or { k == GM_LD_SHARED_U64 } or { k == GM_LD_SHARED_U16 }) {
         let ty = if(k == GM_LD_SHARED_F32) { ".f32 " } else if(k == GM_LD_SHARED_U32) { ".u32 " }
             else if(k == GM_LD_SHARED_U64) { ".u64 " } else { ".u16 " };
