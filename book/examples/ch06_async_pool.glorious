@@ -1,0 +1,43 @@
+// Chapter 6: Zero-color parallelism with linear `Task<T>`, `run_inline`, and `run_pool`.
+
+use std::task::{
+    Spawn, TaskControl, CancelOutcome,
+    spawn, join, cancel_task, run_inline, run_pool
+};
+
+fn fib(n: i64) -> i64 {
+    if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn compute_batch() -> i64 / {Spawn<i64>, TaskControl<i64>} {
+    let t1 = spawn(fn() { fib(18) });
+    let t2 = spawn(fn() { fib(19) });
+    let t3 = spawn(fn() { fib(17) });
+    let t4 = spawn(fn() { fib(16) });
+
+    let r1 = join(t1) else { _ => 0 };
+    let r2 = join(t2) else { _ => 0 };
+    let r3 = join(t3) else { _ => 0 };
+    let r4 = join(t4) else { _ => 0 };
+    r1 + r2 + r3 + r4
+}
+
+fn cancel_demo() -> i64 / {Spawn<i64>, TaskControl<i64>} {
+    let t = spawn(fn() { fib(15) });
+    match(cancel_task(t)) {
+        CancelOutcome::Cancelled => 1,
+        CancelOutcome::Completed(_) => 1,
+    }
+}
+
+fn main() / {Console} {
+    let seq = run_inline(fn() { compute_batch() });
+    let par = run_pool(2usize, fn() { compute_batch() });
+    let cancelled = run_inline(fn() { cancel_demo() });
+    say(str_cat((
+        "seq=", format(&seq),
+        " par=", format(&par),
+        " match=", format(&(seq == par)),
+        " cancel_ok=", format(&cancelled)
+    )))
+}

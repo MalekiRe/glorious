@@ -1,0 +1,77 @@
+// Chapter 5: Tail-resumptive `[1, 1]` effects, early-cancelling generators, and testable handlers.
+
+effect Emit {
+    [1, 1] emit_line(text: String) -> ()
+}
+
+effect Yield {
+    yield(i64)
+}
+
+effect AppClock {
+    [1, 1] now_ms() -> i64
+}
+
+fn emit_stub(name: &str) / {Emit} {
+    emit_line(str_cat(("fn ", name, "()")));
+    emit_line(String::from("end"))
+}
+
+fn collect_lines<T, e: EffectRow>(body: fn() -> T / {Emit | e}) -> (T, Vec<String>) / {| e}
+where T: Use<[1, 1]> {
+    let mut out = Vec::new();
+    let res = handle body() {
+        emit_line(text) => {
+            Vec::push(&mut out, text);
+            ()
+        }
+    };
+    (res, out)
+}
+
+fn count_up(i: i64, to: i64) / {Yield} {
+    if(i < to) {
+        yield(i);
+        tail count_up(i + 1, to)
+    } else { () }
+}
+
+fn find_first<T, F, e: EffectRow>(generator: fn() -> T / {Yield | e}, wanted: F) -> Option<i64> / {| e}
+where
+    F: Fn<(i64,), Output = Bool, Effects = {}>,
+    F: Returns
+{
+    handle generator() {
+        _ => None,
+        yield(v, k) => if(wanted(v)) { cancel(k); Some(v) } else { k(()) }
+    }
+}
+
+fn stamp_event(tag: &str) -> i64 / {AppClock, Emit} {
+    let t = now_ms();
+    emit_line(str_cat((tag, "@", format(&t))));
+    t
+}
+
+fn main() / {Console} {
+    let (_, lines) = collect_lines(fn() { emit_stub("demo") });
+    let first_sq = find_first(fn() { count_up(1, 100000) }, { x => x * x > 200 }) else { -1 };
+
+    let mut fake_clock: i64 = 1000;
+    let (ts, logs) = collect_lines(fn() {
+        handle stamp_event("boot") {
+            now_ms() => {
+                let t = fake_clock;
+                fake_clock = fake_clock + 50;
+                t
+            }
+        }
+    });
+
+    say(str_cat((
+        "lines=", format(&Vec::len(&lines)),
+        " first=", format(&first_sq),
+        " ts=", format(&ts),
+        " log=", logs[0].as_str()
+    )))
+}

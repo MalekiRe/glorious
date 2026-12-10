@@ -1,0 +1,65 @@
+// Chapter 3: Strictly linear `Use<[1, 1]>` transaction tokens, mutually exclusive
+// `if`/`or`/`else` linear capture sharing, and linear-polymorphic generics.
+
+mod ledger {
+    pub struct TxToken { id: usize }
+    impl Use<[1, 1]> for TxToken {}
+
+    pub fn begin(id: usize) -> TxToken {
+        TxToken { id: id }
+    }
+
+    pub fn tx_id(tx: &TxToken) -> usize {
+        tx.id
+    }
+
+    pub fn commit(tx: TxToken) -> Result<usize, &str> {
+        let TxToken { id } = tx;
+        Ok(id)
+    }
+
+    pub fn rollback(tx: TxToken) -> usize {
+        let TxToken { id } = tx;
+        id
+    }
+}
+
+fn swap_pair<A, B>(pair: (A, B)) -> (B, A)
+where A: Use<[1, 1]>, B: Use<[1, 1]> {
+    let (a, b) = pair;
+    (b, a)
+}
+
+fn transfer(id: usize, amount: i64) -> String {
+    let tx = ledger::begin(id);
+    let tid = ledger::tx_id(&tx); // borrow does not consume linear `tx`
+
+    // All three mutually exclusive branches share the linear `tx` cleanly via `if`/`or`/`else`:
+    if(amount <= 0) {
+        let _ = ledger::rollback(tx);
+        str_cat(("rollback#", format(&tid), ":nonpos"))
+    } or {
+        if(amount > 10000) {
+            let _ = ledger::rollback(tx);
+            str_cat(("rollback#", format(&tid), ":limit"))
+        }
+    } else {
+        match(ledger::commit(tx)) {
+            Ok(done_id) => str_cat(("commit#", format(&done_id))),
+            Err(e) => String::from(e),
+        }
+    }
+}
+
+fn main() / {Console} {
+    let r1 = transfer(1usize, 500);
+    let r2 = transfer(2usize, 25000);
+    let r3 = transfer(3usize, 0);
+
+    // Linear tokens also pass cleanly through `where T: Use<[1, 1]>` generics:
+    let (tx_b, tx_a) = swap_pair((ledger::begin(10usize), ledger::begin(20usize)));
+    let id_b = ledger::rollback(tx_b);
+    let id_a = ledger::rollback(tx_a);
+
+    say(str_cat((r1.as_str(), " ", r2.as_str(), " ", r3.as_str(), " swapped=", format(&id_b), ",", format(&id_a))))
+}

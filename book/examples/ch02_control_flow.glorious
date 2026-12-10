@@ -1,0 +1,52 @@
+// Chapter 2: Unified Bool/Option/Result algebra, first-class labels, and prelude loops.
+
+fn ret_if<T, L>(cond: Bool, val: T, target: L)
+where L: Label<T> {
+    when(cond) { return(val, target) }
+}
+
+fn lookup_port(name: &str) -> Option<i64> {
+    if(name == "http") { Some(80) }
+    else { if(name == "https") { Some(443) } else { None } }
+}
+
+fn validate_port(p: i64) -> Result<i64, &str> {
+    ret_if(p <= 0, Err("non-positive"), @validate_port);
+    if(p > 65535) { Err("too large") } else { Ok(p) }
+}
+
+fn resolve_port(primary: &str, fallback: &str) -> i64 {
+    lookup_port(primary)
+        and { p => validate_port(p) }
+        or { lookup_port(fallback) }
+        else { 8080 }
+}
+
+fn find_pair(limit: usize, target: usize) -> Option<(usize, usize)> {
+    @search {
+        for_n(limit) { a =>
+            for_n(limit) { b =>
+                when(a < b and { a + b == target }) {
+                    break_at(Some((a, b)), @search)
+                }
+            }
+        };
+        None
+    }
+}
+
+fn main() / {Console} {
+    let p1 = resolve_port("https", "http");
+    let p2 = resolve_port("missing", "http");
+    let p3 = resolve_port("missing", "also_missing");
+    let sum = fold_n(6usize, 0i64) { acc, i => acc + (i as i64) };
+    let pair_sum = match(find_pair(10usize, 9usize)) {
+        Some((a, b)) => (a * 10usize + b) as i64,
+        None => -1,
+    };
+    say(str_cat((
+        "ports=", format(&p1), ",", format(&p2), ",", format(&p3),
+        " sum=", format(&sum),
+        " pair=", format(&pair_sum)
+    )))
+}

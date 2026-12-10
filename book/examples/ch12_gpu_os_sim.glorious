@@ -1,0 +1,62 @@
+// Chapter 12: CPU-only simulation of GPU-native allocators (`GpuArena`, `GpuSlab`, `GpuString`,
+// `GpuVecU32`) and bidirectional `HostcallServer` forwarding GPU `println` + `NOP` + `EXIT` into
+// Glorious host algebraic effect handlers.
+
+use std::gpu_alloc::{GpuArena, GpuSlab, GpuString, GpuVecU32};
+use std::gpu_hostcall::HostcallServer;
+use std::host::run_host;
+
+fn main() / {Console} {
+    // 1. Warp-aggregated bump GpuArena (linear Use<[1, 1]>, consumed via `defer`)
+    let arena = GpuArena::new_cpu_backed(16384u32);
+    defer arena.free();
+    let adev = arena.dev_view();
+    let mut sizes: Vec<u32> = Vec::new();
+    for_n(32usize) { _ => Vec::push(&mut sizes, 16u32) };
+    let warp_allocs = adev.warp_alloc_bytes_cpu(Vec::as_slice(&sizes), 16u32);
+    let warp_ok = Vec::len(&warp_allocs);
+
+    // 2. SM-sharded lock-free GpuSlab + register-only GpuString & GpuVecU32
+    let slab = GpuSlab::new_cpu_backed(2u32, 16u32);
+    defer slab.free();
+    let sdev = slab.dev_view();
+
+    let mut gstr = GpuString::new_in_arena_cpu(adev, 64u32);
+    GpuString::push_str_cpu(&mut gstr, "gpu-tid=");
+    GpuString::push_u32_dec_cpu(&mut gstr, 7u32);
+    let msg_text = gstr.to_string_cpu();
+
+    let mut gvec = GpuVecU32::new();
+    let _ = GpuVecU32::push_cpu(&mut gvec, sdev, 11u32, 0u32);
+    let _ = GpuVecU32::push_cpu(&mut gvec, sdev, 22u32, 0u32);
+    let _ = GpuVecU32::push_cpu(&mut gvec, sdev, 33u32, 0u32);
+    let v_sum = gvec.get_cpu(0u32) + gvec.get_cpu(1u32) + gvec.get_cpu(2u32);
+    gvec.free_cpu(sdev);
+    let slab_leaked = slab.allocated_blocks_cpu();
+
+    // 3. Bidirectional HostcallServer forwarding simulated GPU RPCs into Glorious effects:
+    let mut server = HostcallServer::new_cpu_backed(16u32);
+    defer server.free();
+    let ring = server.dev_ring();
+    let worker = unsafe {
+        os_thread_spawn(fn() -> i64 {
+            let echo = ring.nop_cpu(4242u64);
+            let mut m = GpuString::new_in_arena_cpu(adev, 64u32);
+            GpuString::push_str_cpu(&mut m, "hello-from-gpu-hostcall");
+            ring.println_str_cpu(&m);
+            ring.exit_cpu(0u32);
+            echo as i64
+        }, 0usize)
+    };
+    let handled = run_host(fn() { server.serve_until_stop() });
+    let echo_val = unsafe { os_thread_join(worker) };
+
+    say(str_cat((
+        "warp_lanes=", format(&warp_ok),
+        " msg=", msg_text.as_str(),
+        " gvec_sum=", format(&v_sum),
+        " slab_live=", format(&slab_leaked),
+        " hc_handled=", format(&handled),
+        " echo=", format(&echo_val)
+    )))
+}

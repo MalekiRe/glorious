@@ -1,0 +1,53 @@
+// Chapter 8: Hardware atomics, linear `MaybeUninit<T>`, unaligned `Ptr`, `black_box`, and 128-bit `std::bits`.
+
+use std::atomic::{AtomicU64, Ordering};
+use std::mem::{MaybeUninit, assume_init, discard_uninit};
+use std::ptr::{read_unaligned_u32, from_addr};
+use std::hint::{black_box, spin_loop};
+use std::bits::{widening_mul_u64, carrying_add_u64, ctz_u64, popcnt_u64};
+
+fn atomic_bump(counter: &AtomicU64) -> u64 {
+    loop {
+        let cur = counter.load(Ordering::Acquire);
+        match(counter.compare_exchange_weak(cur, cur + 1u64, Ordering::AcqRel, Ordering::Acquire)) {
+            Ok(_) => break(cur),
+            Err(_) => spin_loop(),
+        }
+    }
+}
+
+fn init_slot(fill: Bool) -> i64 {
+    let mut slot: MaybeUninit<i64> = MaybeUninit::uninit();
+    if(fill) {
+        let _ = MaybeUninit::write(&mut slot, 77i64);
+        unsafe { assume_init(slot) }
+    } else {
+        unsafe { discard_uninit(slot) };
+        -1i64
+    }
+}
+
+fn main() / {Console} {
+    let ctr = AtomicU64::new(10u64);
+    let prev = atomic_bump(&ctr);
+    let now = ctr.load(Ordering::SeqCst);
+
+    let v_ok = init_slot(true);
+    let v_no = init_slot(false);
+
+    let bytes: [u8; 6] = [0u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8, 0u8];
+    let unaligned_val = unsafe {
+        let base = ptr_mut_address(fixed_ptr(&bytes));
+        read_unaligned_u32(from_addr<u32>(base + 1usize))
+    };
+
+    let (lo, hi) = widening_mul_u64(0xffff_ffff_ffff_ffffu64, 2u64);
+    let (sum_c, carry_out) = carrying_add_u64(0xffff_ffff_ffff_ffffu64, 1u64, false);
+    let z = ctz_u64(0u64);
+    let pop = popcnt_u64(black_box(0xffu64));
+
+    let p1 = str_cat(("atomic=", format(&prev), "->", format(&now), " mu=", format(&v_ok), ",", format(&v_no)));
+    let p2 = str_cat((" unal=", format(&unaligned_val), " mul_hi=", format(&hi), " lo_even=", format(&(lo == 0xffff_ffff_ffff_fffeu64))));
+    let p3 = str_cat((" carry=", format(&carry_out), ",", format(&sum_c), " ctz0=", format(&z), " pop=", format(&pop)));
+    say(str_cat((p1.as_str(), p2.as_str(), p3.as_str())))
+}
