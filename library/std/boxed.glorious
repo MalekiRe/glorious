@@ -1,17 +1,91 @@
-// One value kept as its owner's alone, as the library specification has it
-// (22.3). Every value here is kept somewhere of its own already, so a `Box`
-// is the value under another name: it is for programs written to be read
-// where that is not so.
+// One value kept on the heap as its owner's alone, as the library specification
+// has it (22.3): a single-allocation owning heap pointer with deterministic
+// `Drop` that destroys the inner `T` and frees the heap block.
 
 use std::value::{Rejected};
 use std::c::{AllocError};
+use std::mem::{forget};
 
-pub struct Box<T> { held: T }
+pub struct Box<T> {
+    ptr: *mut T
+}
+
+impl<T> Use<[0, 1]> for Box<T> {}
+unsafe impl<T> ThreadSafe for Box<T> where T: ThreadSafe {}
 
 impl<T> Box<T> {
-    pub fn new(value: T) -> Self where T: Use<[1, 1]> { Self { held: value } }
-    pub fn try_new(value: T) -> Result<Self, Rejected<T, AllocError>> where T: Use<[1, 1]> { Ok(Self { held: value }) }
-    pub fn as_ref<'a>(value: &'a Self) -> &'a T where T: Use<[1, 1]> { &value.held }
-    pub fn as_mut<'a>(value: &'a mut Self) -> &'a mut T where T: Use<[1, 1]> { &mut value.held }
-    pub fn into_inner(value: Self) -> T where T: Use<[1, 1]> { match(value) { Box { held } => held } }
+    #[inline(always)]
+    pub fn new(value: T) -> Self where T: Use<[1, 1]> {
+        unsafe {
+            let sz = size_of<T>();
+            let al = align_of<T>();
+            if(sz == 0usize) {
+                let p: *mut T = ptr_mut_at(al);
+                overwrite(ptr_mut_ref(p), value);
+                Self { ptr: p }
+            } else {
+                let raw = mem_alloc_unset(sz, al);
+                let p: *mut T = ptr_mut_at(raw);
+                overwrite(ptr_mut_ref(p), value);
+                Self { ptr: p }
+            }
+        }
+    }
+
+    pub fn try_new(value: T) -> Result<Self, Rejected<T, AllocError>> where T: Use<[1, 1]> {
+        Ok(Box::new(value))
+    }
+
+    #[inline(always)]
+    pub fn as_ref<'a>(value: &'a Self) -> &'a T where T: Use<[1, 1]> {
+        unsafe { ptr_ref(value.ptr) }
+    }
+
+    #[inline(always)]
+    pub fn as_mut<'a>(value: &'a mut Self) -> &'a mut T where T: Use<[1, 1]> {
+        unsafe { ptr_mut_ref(value.ptr) }
+    }
+
+    #[inline(always)]
+    pub fn into_inner(value: Self) -> T where T: Use<[1, 1]> {
+        unsafe {
+            let p = value.ptr;
+            let addr = ptr_mut_address(p);
+            let val: T = read_out(ptr_ref(p));
+            forget(value);
+            when(size_of<T>() != 0usize) { mem_free(addr) };
+            val
+        }
+    }
+}
+
+impl<T> Deref for Box<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(self: &Box<T>) -> &T { Box::as_ref(self) }
+}
+
+impl<T> DerefMut for Box<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref_mut(self: &mut Box<T>) -> &mut T { Box::as_mut(self) }
+}
+
+impl<T> Clone for Box<T> where T: Clone {
+    fn clone(self: &Box<T>) -> Box<T> { Box::new(clone(Box::as_ref(self))) }
+}
+
+impl<T> Drop for Box<T> {
+    fn drop(self: &mut Box<T>) {
+        let addr = ptr_mut_address(self.ptr);
+        when(addr != 0usize) {
+            unsafe {
+                let p = self.ptr;
+                self.ptr = ptr_mut_at(0usize);
+                let val: T = read_out(ptr_ref(p));
+                discard(val);
+                when(size_of<T>() != 0usize) { mem_free(addr) }
+            }
+        }
+    }
 }
