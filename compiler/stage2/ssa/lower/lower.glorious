@@ -1177,32 +1177,74 @@ fn c_kind_sty(k: i128, fallback: STy) -> STy {
     if(k == 1000i128) { STy::F64 } else if(k == 1001i128) { STy::F32 } else { fallback }
 }
 
-fn program_needs_full_ssa(p: &Program, pm: &PreparedBase) -> Bool {
+fn lay_needs_full_ssa(p: &Program, l: Laid, depth: usize) -> Bool {
+    if(l.lay >= p.lays.len() or { depth >= 16 }) { false }
+    else {
+        match(p.lays[l.lay]) {
+            Lay::Boxed(_) => true,
+            Lay::Held => true,
+            Lay::Fields(_, fs) => any_of(fs.len) { i =>
+                let fl = p.lay_fields[fs.start + i].1;
+                lay_needs_full_ssa(p, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }, depth + 1)
+            },
+            Lay::Tagged(cs) =>
+                (depth == 0 and { flatten_lay(p, l) is None })
+                or { any_of(cs.len) { ci =>
+                    let fs = p.lay_ctors[cs.start + ci].1;
+                    any_of(fs.len) { j =>
+                        let fl = p.lay_fields[fs.start + j].1;
+                        lay_needs_full_ssa(p, Laid { lay: fl, size: lay_size_approx(p, fl), align: 1 }, depth + 1)
+                    }
+                } },
+            _ => false
+        }
+    }
+}
+
+fn program_needs_full_ssa(p: &Program, pm: &PreparedBase, gpu_only: Bool) -> Bool {
+    when(not(gpu_only) and { p.boxes.len() > 0 or { p.drops.len() > 0 } }) { return(true, @program_needs_full_ssa) };
     any_of(p.fns.len()) { fi =>
         fi < pm.reach.len() and { pm.reach[fi] } and {
-            let sp = p.fns[fi];
-            any_of(sp.len) { ci =>
-                let mut t = clause_at(p, sp, ci).body;
-                let mut hit = false;
-                while({ t != NO and { not(hit) } }) {
-                    hit = match(p.tms[t]) {
-                        Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
-                        Tm::Perform(_, _, _) => true, Tm::Raise(_, _) => true, Tm::Cancel(_, _) => true,
-                        Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _, _) => true,
-                        Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
-                        Tm::Host(_, _, _) => true,
-                        _ => false
-                    };
-                    t = tm_next(p, t)
-                };
-                hit
+            let sig_hit = match(sig_of(p, fi)) {
+                Some(sg) => lay_needs_full_ssa(p, sg.ret, 0) or { any_of(sg.params.len) { pi => lay_needs_full_ssa(p, p.laids[sg.params.start + pi], 0) } },
+                None => false
+            };
+            sig_hit or {
+                let sp = p.fns[fi];
+                any_of(sp.len) { ci =>
+                    let cl = clause_at(p, sp, ci);
+                    let loc_hit = any_of(cl.lays.len) { li => lay_needs_full_ssa(p, p.laids[cl.lays.start + li], 0) };
+                    loc_hit or {
+                        let mut t = cl.body;
+                        let mut hit = false;
+                        while({ t != NO and { not(hit) } }) {
+                            hit = match(p.tms[t]) {
+                                Tm::Handle(_, _, _, _, _) => true, Tm::HandleTail(_, _, _, _) => true,
+                                Tm::Perform(_, _, _) => true, Tm::Raise(_, _) => true, Tm::Cancel(_, _) => true,
+                                Tm::Guard(_, _, _) => true, Tm::GuardTail(_, _, _) => true,
+                                Tm::Label(_, _) => true, Tm::LabelTail(_) => true,
+                                Tm::Host(_, _, _) => true,
+                                Tm::Mem(op, _, _) => match(op) {
+                                    MemOp::TagL(_) => not(gpu_only),
+                                    MemOp::FocusL(l) => not(gpu_only) and { l < p.lays.len() and { p.lays[l] is Lay::Boxed(_) or { p.lays[l] is Lay::Tagged(_) } } },
+                                    MemOp::Atomic(_) => not(gpu_only),
+                                    MemOp::AtomicL(_, _) => not(gpu_only),
+                                    _ => false
+                                },
+                                _ => false
+                            };
+                            t = tm_next(p, t)
+                        };
+                        hit
+                    }
+                }
             }
         }
     }
 }
 
 fn lower_to_ssa_prepared_opts(p: &Program, pm: &PreparedBase, lib_mode: Bool, gpu_only: Bool) -> Result<SProg, String> {
-    when(program_needs_full_ssa(p, pm)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared_opts) };
+    when(program_needs_full_ssa(p, pm, gpu_only)) { return(Err(String::from("ssa: program requires full runtime SSA lowerer")), @lower_to_ssa_prepared_opts) };
     let (mut sp, mut map, mut ext_map, mut todo, mut caps, mut act_stack): (SProg, HashMap<usize, usize>, HashMap<String, usize>, Vec<(usize, usize)>, Vec<ValRep>, Vec<usize>) =
         (new_sprog(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), Vec::new());
     for_n(p.statics.len()) { i =>

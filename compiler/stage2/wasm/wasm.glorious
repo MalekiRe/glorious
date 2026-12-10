@@ -286,9 +286,8 @@ fn emit_call_ext(
         push_mem(out, OP_I32_STORE, 2u8);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
     } else if(nm == "glo3_read") {
-        // Store None (tag=0, val=0) into 16-byte out slot.
-        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); i64_const(out, 0i64); push_mem(out, OP_I64_STORE, 3u8);
-        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); i64_const(out, 0i64); push_mem_off(out, OP_I64_STORE, 3u8, 8u32);
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        call_fn(out, rt.fn_glo3_read);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
     } else if(nm == "glo3_wrong" or { nm == "glo3_export_unwound" } or { nm == "abort" } or { nm == "wasm_trap" }
         or { nm == "glo3_switch" } or { nm == "glo3_fiber_new" } or { nm == "glo3_fiber_finish" }) {
@@ -459,6 +458,22 @@ fn emit_call_ext(
     } else if(nm == "wasm_f32_min" or { nm == "fminf" }) {
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F32, false);
         emit_call_ext_arg(out, f, local_of, asp, 1, VAL_F32, false); push_u8(out, OP_F32_MIN);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_F32, false)
+    } else if(nm == "sin") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F64, false);
+        call_fn(out, rt.fn_sin);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_F64, false)
+    } else if(nm == "cos") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F64, false);
+        call_fn(out, rt.fn_cos);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_F64, false)
+    } else if(nm == "sinf") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F32, false);
+        push_u8(out, OP_F64_PROMOTE_F32); call_fn(out, rt.fn_sin); push_u8(out, OP_F32_DEMOTE_F64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_F32, false)
+    } else if(nm == "cosf") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F32, false);
+        push_u8(out, OP_F64_PROMOTE_F32); call_fn(out, rt.fn_cos); push_u8(out, OP_F32_DEMOTE_F64);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_F32, false)
     } else {
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_F32, false);
