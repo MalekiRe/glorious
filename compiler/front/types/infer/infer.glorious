@@ -1734,7 +1734,7 @@ fn record_row_tail(cx: &mut Cx, t: usize, at: usize, depth: usize) {
         for_n(n.n) { i => record_row_tail(cx, cx.s.kids[n.a + i], at, depth + 1) }
     } else if(n.k == T_RIGID) {
         when(cx.s.names[n.h].as_str() != "%any") { Vec::push(&mut cx.eff_rows, (n.h, at)) }
-    } else when(n.k == T_ASSOC or { n.k == T_VAR }) {
+    } else when(n.k == T_ASSOC or { n.k == T_VAR and { any_of(cx.projs.len()) { pi => find(&cx.s, cx.projs[pi].result) == x } } }) {
         Vec::push(&mut cx.eff_assoc_rows, (x, at))
     }
 }
