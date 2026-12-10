@@ -181,6 +181,7 @@ jobs:
           bash tests/ci/test-stage2-hardening.sh
           sh tests/ci/test-intrinsics.sh
           sh tests/ci/test-simd.sh
+          sh tests/ci/test-codegen-perf.sh
           sh tests/ci/test-soa.sh
           sh tests/ci/test-prelude-polish.sh
           sh tests/ci/test-debug.sh
