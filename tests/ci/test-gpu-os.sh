@@ -609,8 +609,8 @@ fn test_hostcall_custom_handler() / {Console, std::host::Process} {
     let served = handle {
         server.serve_until_stop()
     }() {
-        write_stdout(bytes, k) => k(capture_stdout_arm(bytes, &mut captured_stdout)),
-        write_stderr(bytes, k) => k(consume_stderr_arm(bytes)),
+        write_stdout(bytes, k) => let r = capture_stdout_arm(bytes, &mut captured_stdout); k(r),
+        write_stderr(bytes, k) => let r = consume_stderr_arm(bytes); k(r),
         read_stdin(_most, k) => k(Ok(Vec::new())),
         write_line(text, k) => capture_line_arm(text, &mut captured_stdout); k(()),
         write_value(_w, k) => k(()),
@@ -619,9 +619,9 @@ fn test_hostcall_custom_handler() / {Console, std::host::Process} {
             let t = 1000000000i64 + clock_ticks * 1000i64;
             clock_ticks = clock_ticks + 1i64;
             k(t),
-        write_file(path, bytes, k) => k(vfs_write_arm(path, bytes, &mut vfs_path, &mut vfs_data)),
-        write_file_atomic(path, bytes, k) => k(vfs_write_arm(path, bytes, &mut vfs_path, &mut vfs_data)),
-        read_file(path, k) => k(vfs_read_arm(path, &vfs_path, &vfs_data)),
+        write_file(path, bytes, k) => let r = vfs_write_arm(path, bytes, &mut vfs_path, &mut vfs_data); k(r),
+        write_file_atomic(path, bytes, k) => let r = vfs_write_arm(path, bytes, &mut vfs_path, &mut vfs_data); k(r),
+        read_file(path, k) => let r = vfs_read_arm(path, &vfs_path, &vfs_data); k(r),
         x => x
     };
 

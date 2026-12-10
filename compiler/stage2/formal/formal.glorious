@@ -121,7 +121,7 @@ fn mem_op_ok(p: &Program, op: MemOp, args: Span) -> Bool {
         MemOp::AlignOf => n == 1,
         MemOp::Deref => n == 3,
         MemOp::AddressOf => n == 1 or { n == 2 },
-        MemOp::Gpu(_) => n <= 8
+        MemOp::Gpu(_) => n <= 16
     }
 }
 

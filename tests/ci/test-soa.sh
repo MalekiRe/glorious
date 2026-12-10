@@ -134,9 +134,9 @@ struct MixedParticle {
     active: Bool
 }
 
-fn die(msg: &str) / {Console, Process} {
+fn die(msg: &str) / {Console} {
     eprintln(msg);
-    exit(1i32)
+    abort(msg)
 }
 
 fn eq_f32(a: f32, b: f32) -> Bool {
@@ -160,7 +160,7 @@ fn eq_particle(a: MixedParticle, b: MixedParticle) -> Bool {
         and { a.active == b.active }
 }
 
-fn main() / {Console, Process} {
+fn main() / {Console} {
     // Comptime schema invariants
     comptime_assert(field_count<MixedParticle>() == 6usize, "MixedParticle must have 6 columns");
     comptime_assert(SOA_CPU_ALIGN == 64usize, "CPU alignment must be 64B");
@@ -319,9 +319,9 @@ struct PhysParticle {
     vz: f32
 }
 
-fn die(msg: &str) / {Console, Process} {
+fn die(msg: &str) / {Console} {
     eprintln(msg);
-    exit(1i32)
+    abort(msg)
 }
 
 fn close32(a: f32, b: f32, eps: f32) -> Bool {
@@ -344,7 +344,7 @@ extern "C" fn soa_physics_step_avx2(px: usize, vx: usize, n8: usize, dt: f32) {
     }
 }
 
-fn main() / {Console, Process} {
+fn main() / {Console} {
     let n = 100usize; // 12 * 8 + 4 tail -> tests both AVX2 8-wide loop & non-multiple-of-8 tail!
     let mut ps: SoaVec<PhysParticle> = SoaVec::with_capacity(n);
     let mut i = 0usize;
@@ -466,9 +466,9 @@ struct Particle {
     id: u32
 }
 
-fn die(msg: &str) / {Console, Process} {
+fn die(msg: &str) / {Console} {
     eprintln(msg);
-    exit(1i32)
+    abort(msg)
 }
 
 fn close32(a: f32, b: f32) -> Bool {
@@ -477,7 +477,7 @@ fn close32(a: f32, b: f32) -> Bool {
     ad <= 1.0e-6f32
 }
 
-fn main() / {Console, Process} {
+fn main() / {Console} {
     let n = 50usize; // non-multiple of 32 -> must warp-pad to 64!
     let mut cpu: SoaVec<Particle> = SoaVec::with_capacity(n);
     let mut i = 0usize;

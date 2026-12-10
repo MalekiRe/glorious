@@ -365,7 +365,7 @@ fn drain_deque(q: VecDeque<LinearTicket>, acc: i64) -> i64 {
     match(q.pop_front()) {
         Some(t) => drain_deque(q, acc + consume_ticket(t)),
         None => match(q.finish_empty()) {
-            Ok(()) => acc,
+            Ok(_) => acc,
             Err(rest) => drain_deque(rest, acc)
         }
     }
@@ -375,7 +375,7 @@ fn drain_array_iter(it: ArrayIntoIter<LinearTicket>, acc: i64) -> i64 {
     match(next(&mut it)) {
         Some(t) => drain_array_iter(it, acc + consume_ticket(t)),
         None => match(it.finish_empty()) {
-            Ok(()) => acc,
+            Ok(_) => acc,
             Err(rest) => drain_array_iter(rest, acc)
         }
     }
@@ -455,7 +455,7 @@ fn main() {
     // Non-empty finish_empty must return Err(dq) without dropping linear tickets!
     let mut dq_nonempty_was_err = false;
     let sum_dq = match(dq.finish_empty()) {
-        Ok(()) => 0i64,
+        Ok(_) => 0i64,
         Err(back) => dq_nonempty_was_err = true; drain_deque(back, 0i64)
     };
     check(dq_nonempty_was_err, "non-empty VecDeque::finish_empty must return Err");
@@ -468,7 +468,7 @@ fn main() {
     ]);
     let mut ait_nonempty_was_err = false;
     let sum_ai = match(ait.finish_empty()) {
-        Ok(()) => 0i64,
+        Ok(_) => 0i64,
         Err(back) => ait_nonempty_was_err = true; drain_array_iter(back, 0i64)
     };
     check(ait_nonempty_was_err, "non-empty ArrayIntoIter::finish_empty must return Err");

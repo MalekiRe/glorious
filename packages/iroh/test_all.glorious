@@ -274,7 +274,7 @@ fn test_nat_relay_stun_disco_ticket_linear() / {std::host::Console, std::host::P
 
     // 1. NAT blocks direct UDP -> full QUIC v1 + TLS 1.3 handshake + stream over Iroh RelayServer!
     let mut cli_l = LinearConn { inner: new_quic_client(&cli_sk.seed, &derive_seed("nx1"), &derive_seed("nr1"), &from_hex("4444444444444444"), &from_hex("5555555555555555"), "iroh/chat/0") };
-    let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("nx2"), &derive_seed("nr2"), &from_hex("6666666666666666"), &from_hex("5555555555555555"), &from_hex("4444444444444444"), alpns);
+    let mut srv = new_quic_server(&srv_sk.seed, &derive_seed("nx2"), &derive_seed("nr2"), &from_hex("6666666666666666"), &from_hex("5555555555555555"), &from_hex("4444444444444444"), clone(&alpns));
     let msg = str_bytes("encrypted-quic-through-iroh-relay-zero-trust");
 
     let (relay_ok, sim) = run_sim_network(&cli_nid.bytes, &srv_nid.bytes, 0, true, fn() -> Bool / {endpoint::IrohLink} {

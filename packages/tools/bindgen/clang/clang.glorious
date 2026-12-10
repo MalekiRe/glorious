@@ -337,19 +337,10 @@ fn find_typedef_decl_id(node: &Json) -> String {
 
 // ---------------------------------------------------------------- AST Decl ingestion
 
-fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool, synth_name: &str) {
-    let tag_used = j_str(node, "tagUsed");
-    when(tag_used != "struct" and { tag_used != "union" }) { return((), @handle_record_decl_named) };
-    let is_union = tag_used == "union";
-    let id = j_str(node, "id");
-    let tag_name = j_str(node, "name");
-    let is_complete = j_bool(node, "completeDefinition");
-    let mut fields: Vec<CField> = Vec::new();
-    let mut has_bitfields = false;
-    let mut has_anon_record = false;
-    let mut has_flex_array = false;
-    let parent_prefix = if(not(tag_name.is_empty())) { tag_name } else if(not(synth_name.is_empty())) { synth_name } else { "" };
-
+fn collect_record_fields(
+    hdr: &mut ParsedHeader, node: &Json, in_target: Bool, parent_prefix: &str,
+    fields: &mut Vec<CField>, has_bitfields: &mut Bool, has_anon_record: &mut Bool, has_flex_array: &mut Bool
+) {
     match(Json::get(node, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
@@ -361,8 +352,8 @@ fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool
                         let fname = j_str(ch, "name");
                         let (qt, dt) = j_type_qual(ch);
                         let bf = j_bool(ch, "isBitfield");
-                        when(bf) { has_bitfields = true };
-                        when(qt.ends_with("[]") or { dt.ends_with("[]") }) { has_flex_array = true };
+                        when(bf) { *has_bitfields = true };
+                        when(qt.ends_with("[]") or { dt.ends_with("[]") }) { *has_flex_array = true };
                         let is_unnamed_ty = qt.contains("(unnamed ") or { qt.contains("(anonymous ") };
                         let mut resolved_qt = String::from(qt);
                         let mut resolved_dt = String::from(dt);
@@ -389,21 +380,21 @@ fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool
                                             resolved_qt = clone(em);
                                             resolved_dt = String::new()
                                         } else {
-                                            has_anon_record = true
+                                            *has_anon_record = true
                                         }
                                     } else {
-                                        has_anon_record = true
+                                        *has_anon_record = true
                                     };
                                     last_anon_idx = None,
-                                None => has_anon_record = true
+                                None => *has_anon_record = true
                             }
                         } else if(fname.is_empty() or { is_unnamed_ty }) {
-                            has_anon_record = true;
+                            *has_anon_record = true;
                             last_anon_idx = None
                         } else {
                             last_anon_idx = None
                         };
-                        Vec::push(&mut fields, CField {
+                        Vec::push(fields, CField {
                             name: String::from(fname),
                             qual_type: resolved_qt,
                             desugared_type: resolved_dt,
@@ -412,22 +403,36 @@ fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool
                     } else if(ck == "RecordDecl") {
                         let sub_name = j_str(ch, "name");
                         if(not(sub_name.is_empty())) {
-                            // Named nested struct/union: register it as a first-class record!
                             handle_record_decl_named(hdr, ch, in_target, "");
                             last_anon_idx = None
                         } else {
-                            // Remember anonymous inline RecordDecl in case the next FieldDecl names it
                             last_anon_idx = Some(i)
                         }
                     } else if(ck == "IndirectFieldDecl") {
-                        has_anon_record = true;
+                        *has_anon_record = true;
                         last_anon_idx = None
                     } else { () }
                 },
             None => ()
         },
         None => ()
-    };
+    }
+}
+
+fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool, synth_name: &str) {
+    let tag_used = j_str(node, "tagUsed");
+    when(tag_used != "struct" and { tag_used != "union" }) { return((), @handle_record_decl_named) };
+    let is_union = tag_used == "union";
+    let id = j_str(node, "id");
+    let tag_name = j_str(node, "name");
+    let is_complete = j_bool(node, "completeDefinition");
+    let mut fields: Vec<CField> = Vec::new();
+    let mut has_bitfields = false;
+    let mut has_anon_record = false;
+    let mut has_flex_array = false;
+    let parent_prefix = if(not(tag_name.is_empty())) { tag_name } else if(not(synth_name.is_empty())) { synth_name } else { "" };
+
+    collect_record_fields(hdr, node, in_target, parent_prefix, &mut fields, &mut has_bitfields, &mut has_anon_record, &mut has_flex_array);
 
     let tag_key = if(tag_name.is_empty()) { String::new() } else { str_cat((tag_used, " ", tag_name)) };
     // Check if we already saw a forward declaration of this tagged struct/union
@@ -741,7 +746,7 @@ fn parse_c_string_lit(raw: &str) -> Option<String> {
     let mut any = false;
     while({ i < bs.len() }) {
         while({ i < bs.len() and { int(bs[i]) == 32 or { int(bs[i]) == 9 } } }) { i = i + 1 };
-        when(i >= bs.len()) { return(if(any) { out.push('"'); Some(out) } else { None }, @parse_c_string_lit) };
+        when(i >= bs.len()) { break(()) };
         when(int(bs[i]) != 34) { return(None, @parse_c_string_lit) };
         any = true;
         i = i + 1;
