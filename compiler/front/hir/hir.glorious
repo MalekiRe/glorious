@@ -345,7 +345,11 @@ fn lower_call(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
     let first = if(is_dot) { let sn = first_expr_kid(t, callee_n); if(sn != HNONE) { lower_expr(p, h, b, sn) } else { push_lit_none(h, callee_n) } } else { lower_expr(p, h, b, callee_n) };
     let args = map_n(arg_nodes.len()) { i => lower_expr(p, h, b, arg_nodes[i]) }; let sp = push_ids(h, &args);
     if(is_dot) {
-        let mtok = own_last_ident(t, callee_n);
+        let mtok0 = own_last_ident(t, callee_n);
+        let mtok = if(mtok0 != HNONE) { mtok0 } else {
+            let aft = own_token_after(t, callee_n, ".");
+            if(aft != HNONE and { t.tokens[aft].kind == TokenKind::Op }) { aft } else { HNONE }
+        };
         let d = if(mtok != HNONE) { resolve_decl_at(p, b, t, mtok, Tree::token_text(t, mtok)) } else { HNONE };
         push_ex(h, HExpr::DotCall(first, mtok, d, sp, callee_n), n)
     } else { push_ex(h, HExpr::Call(first, sp, ta_cst), n) }
