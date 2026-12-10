@@ -2960,6 +2960,9 @@ export function mountMicroVisual(id, canvas, initialState = {}) {
   let lastUpdateTime = startTime;
   let cssW = 420;
   let cssH = 176;
+  let drawW = 420;
+  let drawH = 176;
+  let uiScale = 1;
 
   const pointer = { x: 0, y: 0, nx: 0.5, ny: 0.5, active: false };
 
@@ -2969,6 +2972,9 @@ export function mountMicroVisual(id, canvas, initialState = {}) {
     const rectH = canvas.clientHeight || (typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect().height : 0);
     cssW = Math.max(180, Math.round(rectW || canvas.width || 420));
     cssH = Math.max(120, Math.round(rectH || canvas.height || 176));
+    uiScale = clamp(cssW / 460, 0.9, 1.85);
+    drawW = cssW / uiScale;
+    drawH = cssH / uiScale;
 
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
@@ -2977,7 +2983,7 @@ export function mountMicroVisual(id, canvas, initialState = {}) {
       canvas.height = targetH;
     }
     if (typeof ctx.setTransform === 'function') {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr * uiScale, 0, 0, dpr * uiScale, 0, 0);
     }
   }
 
@@ -2988,8 +2994,8 @@ export function mountMicroVisual(id, canvas, initialState = {}) {
     const pulse = clamp(1 - (nowMs - lastUpdateTime) / 650, 0, 1);
 
     ctx.save();
-    renderer(ctx, cssW, cssH, t, state, pointer);
-    drawPulseOverlay(ctx, cssW, cssH, pulse, state.isBroken);
+    renderer(ctx, drawW, drawH, t, state, pointer);
+    drawPulseOverlay(ctx, drawW, drawH, pulse, state.isBroken);
     ctx.restore();
   }
 

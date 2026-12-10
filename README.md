@@ -21,7 +21,7 @@ The reason is simple: **two closures can't both own the same linear value, even 
 | Unified CPU+GPU SIMD (`F32x8`/`F16x2`), `FastF32`, & `SoaVec`/`GpuSoa` | **Yes** | CPU only | CPU only | No | No |
 | Live binary hotpatching on `x86` binaries (`GLORIOUS_BACKEND=x86`, no `--hot` mode) | **Yes** | No | No | No | No |
 | Same effectful `std` on Linux, Android, GPU (`Hostcall`), & Browser (`wasm32`) | **Yes** | No | No | No | No |
-| Machine-checked Core soundness proofs (Lean 4: 629 theorems, 0 `sorry`) | **Yes** | No | No | Partial | No |
+| Machine-checked Core soundness proofs (Lean 4: 629 theorems, 0 `sorry`) | **~Yes** | No | No | ~Yes | No |
 | Self-hosted multi-backend compiler (`~43k` LOC; beats `rustc -O`) | **Yes (~43.5k)** | No (>600k) | No (~350k) | No | No |
 
 ---
