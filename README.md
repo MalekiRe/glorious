@@ -4,7 +4,7 @@
 
 The reason is simple: **two closures can't both own the same linear value, even when only one of them runs.** Solve that — combine true linear types (`Use<[1, 1]>`), mutually exclusive linear capture sharing, first-class zero-cost labels, and algebraic effects — and `async`/`await` coloring, `Pin`, `Drop`'s blind spots, 40 `Option`/`Result` combinators, proc macros, and `#![no_std]` splits all collapse into one small, unified systems, GPU, and WebAssembly language.
 
-> **New here?** Read **[The Glorious Programming Language Book](docs/book/SUMMARY.md)** (20 chapters + verified runnable examples).
+> **New here?** Read **[The Glorious Programming Language Book](docs/book/SUMMARY.md)** (20 chapters + verified runnable examples), or try the **[Interactive Website & In-Browser Playground](docs/site/)** ([Playground](docs/site/playground/index.html)) powered by `gloriousc.wasm` — the real self-hosted Glorious compiler running client-side in WebAssembly.
 
 ---
 
@@ -19,10 +19,10 @@ The reason is simple: **two closures can't both own the same linear value, even 
 | Variadic `Spread` tuples `(H, ..R)` & unified `Bool`/`Option`/`Result` | **Yes** | No | Partial | No | No |
 | Direct GPU (`PTX`/`SPIR-V`/`WGSL`), linear barriers, GPU `alloc` & `std` | **Yes** | External | Partial | No | No |
 | Unified CPU+GPU SIMD (`F32x8`/`F16x2`), `FastF32`, & `SoaVec`/`GpuSoa` | **Yes** | CPU only | CPU only | No | No |
-| Live binary hotpatching on normal binaries (no `--hot` dev mode) | **Yes** | No | No | No | No |
+| Live binary hotpatching on `x86` binaries (`GLORIOUS_BACKEND=x86`, no `--hot` mode) | **Yes** | No | No | No | No |
 | Same effectful `std` on Linux, Android, GPU (`Hostcall`), & Browser (`wasm32`) | **Yes** | No | No | No | No |
 | Machine-checked Core soundness proofs (Lean 4: 629 theorems, 0 `sorry`) | **Yes** | No | No | Partial | No |
-| Self-hosted multi-backend compiler under 40k LOC (beats `rustc -O`) | **Yes (~38k)** | No (>600k) | No (~350k) | No | No |
+| Self-hosted multi-backend compiler (`~43k` LOC; beats `rustc -O`) | **Yes (~43.5k)** | No (>600k) | No (~350k) | No | No |
 
 ---
 
@@ -30,21 +30,21 @@ The reason is simple: **two closures can't both own the same linear value, even 
 
 - **User-Defined Control Flow (`if`, `while`, `for_n`, `break`, `continue`, `return`) Under True Linear Ownership:** Glorious has a tiny 5-trait compiler kernel (`Use`, `Label`, `EffectRow`, `Environment`, `RunsIn` — analogous to Rust's `Sized`/`Copy`/`Fn`). On top of those 5 primitives, `if`, `else`, `match`, `when`, `and`, `or`, `not`, `while`, `for_n`, `loop`, `break`, `continue`, `return`, and `break_at` are all ordinary library functions in [`library/prelude/`](library/prelude/) — not compiler keywords. Powered by zero-cost trailing blocks, mutually exclusive linear capture sharing, first-class labels (`@fn`, `@lbl`, `L: Label<T>`), and `LoopControl` effects, you can write custom early-exit guards, scoped builders, and `?`-style helpers that are statically leak-proof — with zero proc macros.
 - **One Algebra for `Bool`, `Option`, and `Result` That Shares Linear Values:** `Bool` is `Result<(), ()>` and `Option<T>` is `Result<T, ()>`, collapsing Rust's 40-method combinator zoo (`if let`, `let else`, `and_then`, `or_else`, `unwrap_or_else`, `.ok()`) into five prelude operators (`if`, `else`, `and`, `or`, `not`) where mutually exclusive branches safely share linear values (`tx`).
-- **One Effect-Swappable `std` Across CPU, GPU, and Browser:** The exact same effectful Glorious code (`Console`, `Clock`, `Random`, `FS`, `Net`, `Spawn`) runs natively on Linux/Android (`std::host`, Linux `epoll` `std::reactor`, work-stealing `run_pool`), **live inside running GPU kernels** (bidirectional pinned-memory `HostcallServer` over PTX `.sys` coherence + warp-aggregated `GpuArena` / SM-sharded `GpuSlab`), and **in the browser** (`std::browser::run_browser_host` over `wasm32` + WebGPU WGSL dispatch) — just by swapping the handler at the edge.
-- **Zero-Overhead Live Binary Hotpatching on Normal Binaries + Native↔VM Interop:** Normal x86-64 binaries carry 0-cycle 5-byte NOP prologues and 0-RAM `SHT_NOTE` semantic metadata so `glorious-patch` hot-patches live processes (`v1 → v2 → v3`, inlined-callee expansion, rollback, live struct reorder/field addition, in-place enum growth, static effect/ABI safety gates) with **no `--hot` dev mode** — alongside `glorious-vm`, a capability-sandboxed modding VM sharing the exact native memory layout and effect ABI.
+- **One Effect-Swappable `std` Across CPU, GPU, and Browser:** Effectful Glorious code runs natively on Linux/Android (`Console`, `Clock`, `Random`, `FS`, `Net`, `Spawn` via `std::host`, Linux `epoll` `std::reactor`, and work-stealing `run_pool`), **live inside running GPU kernels** (bidirectional pinned-memory `HostcallServer` over PTX `.sys` coherence + warp-aggregated `GpuArena` / SM-sharded `GpuSlab`), and **in the browser** (`std::browser::run_browser_host` + JS `createBrowserHost` over `wasm32`, supporting `Console`, `Clock`, `Random`, `DOM`/`Canvas`, in-memory `FS`/`Storage`, `Fetch`, `Timer`, and WebGPU WGSL dispatch via the browser host bridge) — just by swapping the handler at the edge.
+- **Zero-Overhead Live Binary Hotpatching (`GLORIOUS_BACKEND=x86`) + Sandboxed Reference VM:** Binaries compiled with the direct x86-64 backend (`GLORIOUS_BACKEND=x86`) carry 0-cycle 5-byte NOP prologues and 0-RAM `SHT_NOTE` (`.note.glorious.meta`) semantic metadata so `glorious-patch` hot-patches live processes (`v1 → v2 → v3`, inlined-callee expansion, rollback, live struct reorder/field addition, in-place enum growth, static effect/ABI safety gates) with **no `--hot` dev mode** — alongside `glorious-vm` ([`compiler/vm/`](compiler/vm/)), a sandboxed Rust bytecode VM and reference interpreter with capability-sandboxed algebraic effects.
 
 ## Tier 2 — Built Together for the First Time
 
 - **True Linear Ownership (`Use<[1, 1]>`) Everywhere:** Leak-proof DB transactions, async `Task<T>` handles, linear `MaybeUninit<T>` (with strictly `unsafe` `std::mem::forget`), linear GPU barriers (`BlockToken<P>`/`WarpToken<P>`), typestate shared memory (`SmemView<T, Dirty/Ready>`), and linear VRAM owners (`GpuArena`, `GpuSlab`, `GpuSoa<T>`).
 - **Direct Multi-Target GPU + Type-Level Fast Math + Unified SIMD/SoA:** Direct SSA → NVIDIA PTX (`sm_80..sm_120a` Blackwell incl. `tcgen05`/TMA), Vulkan SPIR-V 1.5, and WebGPU WGSL; zero-cost type-level `FastF32`/`FastF64` (`std::num`) plus `#[fast_math]`, `#[ftz]`, `.maxntid`/`.minnctapersm`, and `#[inline(always|never)]` without global `-ffast-math`; flat register-value CPU+GPU SIMD (`F32x4`/`F32x8`/`F64x4`/`I32x4`/`F16x2`/`Bf16x2`/`I8x4`); and `comptime`-generated `SoaVec<T>` (64B AVX2) & `GpuSoa<T>` (256B coalesced VRAM with per-column zero-transpose DMA).
 - **Effect-Checked `comptime`, Privacy-Respecting Reflection, & Variadic `Spread` Tuples:** Pure `comptime { ... }` specialization & `for_fields`/`unroll`, built-in `std::reflect` with zero derives, and first-class `(H, ..R)` variadic generics.
-- **Lean 4 Machine-Checked Core Proofs in a ~38k-LOC Self-Hosted Compiler:** 629 theorems (0 `sorry`) over Glorious Core IR semantics in [`Glorious/Formal/`](Glorious/Formal/), while Wave 45 LLVM 22 codegen runs **4.25% faster than `rustc -O`** (**8.08% faster** with overflow checks).
+- **Lean 4 Machine-Checked Core Proofs in a ~43k-LOC Self-Hosted Compiler:** 629 theorems (0 `sorry`) over Glorious Core IR semantics in [`compiler/proofs/Glorious/Formal/`](compiler/proofs/Glorious/Formal/), while Wave 45 LLVM 22 codegen runs **4.25% faster than `rustc -O`** (**8.08% faster** with overflow checks).
 
 ## Tier 3 — The Production Toolchain You'd Expect
 
 - **Targets & Backends:** LLVM 22 bitcode with `gdb`-verified DWARF `-g` debug info, millisecond native x86-64 ELF, direct WebAssembly 1.0 + on-demand `wasi_snapshot_preview1` (zero-import `{}` `--lib` + `"glorious.bindgen"` `.mjs`/`.d.ts`), zero-config cross-compilation (`aarch64`, static `musl`, Windows PE32+, macOS Mach-O), signed multi-ABI fat Android APKs (`glorious-build android`), C99 seed, and 3-way differential fuzzer (`LLVM` vs `x86` vs `C99`).
 - **Diagnostics, Profiling & Interop:** Ariadne Unicode/ANSI diagnostics with multi-error parser recovery & Damerau-Levenshtein suggestions; **`glorious-gpu-inspect`** (static PTX/SSA `.local` spill, 32-bank SMEM conflict, uncoalesced load, and divergent barrier Ariadne diagnostics + multi-arch occupancy `sm_80..sm_120a` + optional `ptxas -v` + CI gates); and **`glorious-bindgen`** (pure-Glorious Clang AST C header importer emitting `comptime_assert`-verified `extern "C"` bindings).
-- **Everyday DevTools & Libraries:** `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp`, `glorious-fmt`, `glorious-doc`; ~70 pure-Glorious stdlib modules ([`library/std/`](library/std/): `reactor`, `task`, `net`, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](packages/covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](packages/iroh/)** (3.9k-LOC zero-dependency wire-compatible RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
+- **Everyday DevTools & Libraries:** `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp`, `glorious-fmt`, `glorious-doc`; **[Interactive Website & In-Browser Playground](docs/site/)** (`gloriousc.wasm` client-side compiler + multi-target explorer); 67 pure-Glorious stdlib modules ([`library/std/`](library/std/): `reactor`, `task`, `net`, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](packages/covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](packages/iroh/)** (~4.3k-LOC zero-dependency wire-compatible RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
 
 ---
 
@@ -139,7 +139,7 @@ fn collect<T, E: EffectRow>(body: fn() -> T / Emit + E) -> (T, Vec<String>) / E 
 }
 ```
 
-Want deterministic unit tests for filesystem, network, or clock code? Wrap `main()` in a 10-line in-memory `handle`. Want the exact same code running concurrently on `epoll` + a work-stealing thread pool, inside a GPU kernel via `HostcallServer`, or in a web browser via `run_browser_host`? **Swap the handler at the edge.**
+Want deterministic unit tests for filesystem, network, or clock code? Wrap `main()` in a 10-line in-memory `handle` (or `std::browser::run_browser_mock`). Want portable effectful code running concurrently on `epoll` + a work-stealing thread pool, inside a GPU kernel via `HostcallServer`, or in a web browser via `run_browser_host` & `createBrowserHost` (`Console`, `Clock`, `Random`, `DOM`/`Canvas`, in-memory `FS`/`Storage`, `Fetch`, `Timer`, and WebGPU WGSL dispatch via the browser host bridge)? **Swap the handler at the edge.**
 
 ---
 
@@ -286,13 +286,13 @@ Glorious combines built-in reflection (`std::reflect`) with effect-checked **`co
 
 ---
 
-## 7. Zero-Overhead Modding & Live Binary Hotpatching
+## 7. Live Binary Hotpatching & Sandboxed Reference VM
 
-In Rust, adding user modding or live hot-reload means either bolting on a second scripting language (Lua, Rhai, WebAssembly) or compiling special dev-mode wrapper shims.
+In Rust, adding live hot-reload or capability-sandboxed execution means bolting on external scripting engines or compiling special dev-mode wrapper shims.
 
-Glorious gives you **both** natively:
-- **Zero-Overhead Live Binary Hotpatching (`glorious-patch`):** Normal native x86-64 binaries carry 0-cycle 5-byte NOP prologues and 0-RAM `SHT_NOTE` semantic metadata — so you can hot-patch a running process (`v1 → v2 → v3`), expand inlined callees, roll back live, reorder/extend structs, and add enum variants **without a `--hot` flag**, guarded by static ABI/effect/FFI safety checks.
-- **Zero-Overhead Native ↔ Sandboxed VM Interop (`glorious-vm`):** Native LLVM code and sandboxed `.gbc` bytecode share the exact same types, memory layouts, and capability-sandboxed algebraic effect ABI — mods can't touch any OS resource the host doesn't explicitly handle, and can be ahead-of-time compiled to native code without changing a line.
+Glorious includes **both** in-tree:
+- **Zero-Overhead Live Binary Hotpatching (`glorious-patch`):** Binaries compiled with the direct x86-64 backend (`GLORIOUS_BACKEND=x86`) carry 0-cycle 5-byte NOP prologues and 0-RAM `SHT_NOTE` (`.note.glorious.meta`) semantic metadata — so you can hot-patch a running process (`v1 → v2 → v3`), expand inlined callees, roll back live, reorder/extend structs, and add enum variants **without a `--hot` flag**, guarded by static ABI/effect/FFI safety checks.
+- **Sandboxed Rust Bytecode VM & Reference Interpreter (`glorious-vm`):** [`compiler/vm/`](compiler/vm/) provides a boxed Rust bytecode VM and reference interpreter with capability-sandboxed algebraic effects — guest bytecode can only invoke effects that the host explicitly handles, serving as both a sandboxed execution engine and a reference interpreter aligned with the formal semantics.
 
 ---
 
@@ -300,12 +300,12 @@ Glorious gives you **both** natively:
 
 Rust shipped 1.0 in 2015 and is still working out Stacked/Tree Borrows and MiniRust a decade later.
 
-Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/Formal/`](Glorious/Formal/) proving specific properties directly over **Glorious Core's operational semantics** (the verified IR boundary):
-- [`Soundness.lean`](Glorious/Formal/Soundness.lean) & [`Typing.lean`](Glorious/Formal/Typing.lean) — Core progress & preservation
-- [`Ownership.lean`](Glorious/Formal/Ownership.lean) — quantitative linearity (linear values are never duplicated or discarded) and one-shot continuation safety
-- [`Borrows.lean`](Glorious/Formal/Borrows.lean) — Core borrow & loan safety
-- [`Concurrency.lean`](Glorious/Formal/Concurrency.lean) — structured concurrency & cancellation
-- [`Layout.lean`](Glorious/Formal/Layout.lean) — memory layout soundness
+Glorious ships with a machine-checked **Lean 4 formalization** in [`compiler/proofs/Glorious/Formal/`](compiler/proofs/Glorious/Formal/) proving specific properties directly over **Glorious Core's operational semantics** (the verified IR boundary):
+- [`Soundness.lean`](compiler/proofs/Glorious/Formal/Soundness.lean) & [`Typing.lean`](compiler/proofs/Glorious/Formal/Typing.lean) — Core progress & preservation
+- [`Ownership.lean`](compiler/proofs/Glorious/Formal/Ownership.lean) — quantitative linearity (linear values are never duplicated or discarded) and one-shot continuation safety
+- [`Borrows.lean`](compiler/proofs/Glorious/Formal/Borrows.lean) — Core borrow & loan safety
+- [`Concurrency.lean`](compiler/proofs/Glorious/Formal/Concurrency.lean) — structured concurrency & cancellation
+- [`Layout.lean`](compiler/proofs/Glorious/Formal/Layout.lean) — memory layout soundness
 
 *(Trusted boundary: these proofs cover Glorious Core IR semantics and its static checkers; extending formal verification into the surface elaborator and backend passes is ongoing work.)*
 
@@ -322,7 +322,7 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
     Checked HIR  ──►  Ariadne diagnostics (compiler/front/render/)
         │
         ▼  compiler/stage2/direct/ (monomorphizing lowering & layout)
-  Glorious Core IR   ◄── formally verified in Lean 4 (Glorious/Formal/)
+  Glorious Core IR   ◄── formally verified in Lean 4 (compiler/proofs/Glorious/Formal/)
         │
         ▼  compiler/stage2/ssa/ (SSA IR + optimizer + SIMD/BCE/scalarization)
         ├──► stage2/native/ (LLVM 22 bitcode + DWARF -g, cross-compile, Android APKs)
@@ -330,12 +330,12 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
         ├──► stage2/cuda/   (NVIDIA PTX sm_80..sm_120a + .sys coherence + GPU alloc/hostcall)
         ├──► stage2/spirv/  (Vulkan SPIR-V 1.5)  &  stage2/wgsl/ (WebGPU WGSL)
         ├──► stage2/wasm/   (WebAssembly 1.0 + WASI preview1 + Browser std JS/TS glue)
-        ├──► stage2/cgen/   (deterministic C99 bootstrap seed)
-        └──► bytecode (.gbc) ◄── zero-overhead ──► Sandboxed VM (glorious-vm)
+        └──► stage2/cgen/   (deterministic C99 bootstrap seed)
 ```
 
-- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~38k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
-- **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~22k LOC** in pure Glorious.
+- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~43.5k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
+- **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~20k LOC** in pure Glorious.
+- **Sandboxed reference VM ([`compiler/vm/`](compiler/vm/)):** standalone Rust bytecode VM & reference interpreter with capability-sandboxed algebraic effects.
 - **Zero-Lean C99 bootstrap (`compiler/bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile with any `-std=c99` compiler → build native `compiler/runtime/libglorious_rt.a` & three-stage self-hosted `gloriousc` → verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).
 - **Performance:** Wave 45 LLVM 22 codegen (scalarized `fastcc` struct ABI, FMA, speculative checked-arith if-conversion, tagless 2-variant boxes, loop BCE) runs **4.25% faster than `rustc -O`** (**8.08% faster than `rustc -O` with overflow checks**) across our systems benchmark suite.
 
@@ -372,8 +372,8 @@ glorious-gpu-inspect path/to/kernels.glorious --arch sm_86 --check-no-spills
 # 5. Generate layout-verified Glorious bindings from any C header:
 glorious-bindgen /usr/include/zlib.h --link z --verify-layout -o zlib.glorious
 
-# 6. Hot-patch a live running binary (no --hot build flag needed):
-glorious-patch --pid <PID> --old v1.glorious --new v2.glorious
+# 6. Hot-patch a live running x86-64 binary (no --hot build flag needed):
+GLORIOUS_BACKEND=x86 glorious2 native v1.glorious -o /tmp/app && glorious-patch <PID> v2.glorious
 
 # 7. (Optional) Verify the Lean 4 Core soundness proofs:
 cd compiler/proofs && lake build

@@ -1,6 +1,6 @@
-// Core type interning and memory layout computation (`Glorious/Lower/Layout.lean`,
-// `Lay.lean`): Rust-style field packing, recursive box detection, callable
-// reachability, `Freeze` checks, and `Program::lays` interning.
+// Core type interning and memory layout computation: Rust-style field packing,
+// recursive box detection, callable reachability, `Freeze` checks, and
+// `Program::lays` interning.
 
 use std::vec::{Vec};
 use std::hash::{HashMap, combine};
