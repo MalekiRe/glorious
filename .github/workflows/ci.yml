@@ -185,6 +185,7 @@ jobs:
           sh tests/ci/test-codegen-perf.sh
           sh tests/ci/test-soa.sh
           sh tests/ci/test-prelude-polish.sh
+          bash tests/ci/test-stdlib-rust-parity.sh
           sh tests/ci/test-debug.sh
           sh tests/ci/test-panics.sh
           sh tests/ci/test-audit-stdlib.sh
