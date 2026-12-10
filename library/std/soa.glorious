@@ -10,7 +10,7 @@
 //     (scalar & 128-bit `v4.f32`/`v4.u32`) across PTX, SPIR-V, and WebGPU WGSL.
 
 use std::vec::{Vec};
-use std::comptime::{for_fields, for_fields_mut, field_count, size_of_val, align_of_val, type_name, type_name_of};
+use std::comptime::{for_fields, for_fields_mut, for_fields_of, field_count, size_of_val, type_name};
 use std::simd::{F32x4, F32x8, F64x4, I32x4, U32x4};
 use std::gpu::{
     GpuElem, GpuSlice, GpuMutSlice, gpu_elem_bytes,
@@ -71,14 +71,13 @@ pub fn soa_column_count<T>() -> usize {
     field_count<T>()
 }
 
-// Byte size of one element in column `col_idx` of `T`, derived via `for_fields`.
+// Byte size of one element in column `col_idx` of `T`, derived via `for_fields_of`.
 #[inline(always)]
 pub fn soa_column_elem_size<T>(col_idx: usize) -> usize {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut out = 0usize;
     let mut k = 0usize;
-    for_fields(dummy) { _name, field =>
-        when(k == col_idx) { out = size_of_val(field) };
+    for_fields_of<T>() { _name, sz, _al, _tname =>
+        when(k == col_idx) { out = sz };
         k = k + 1usize
     };
     out
@@ -87,11 +86,10 @@ pub fn soa_column_elem_size<T>(col_idx: usize) -> usize {
 // Natural alignment (in bytes) of one element in column `col_idx` of `T`.
 #[inline(always)]
 pub fn soa_column_elem_align<T>(col_idx: usize) -> usize {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut out = 1usize;
     let mut k = 0usize;
-    for_fields(dummy) { _name, field =>
-        when(k == col_idx) { out = align_of_val(field) };
+    for_fields_of<T>() { _name, _sz, al, _tname =>
+        when(k == col_idx) { out = al };
         k = k + 1usize
     };
     out
@@ -100,10 +98,9 @@ pub fn soa_column_elem_align<T>(col_idx: usize) -> usize {
 // Field name of column `col_idx` of `T` (`""` if out of range).
 #[inline(always)]
 pub fn soa_column_name<T>(col_idx: usize) -> &'static str {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut out: &'static str = "";
     let mut k = 0usize;
-    for_fields(dummy) { name, _field =>
+    for_fields_of<T>() { name, _sz, _al, _tname =>
         when(k == col_idx) { out = name };
         k = k + 1usize
     };
@@ -113,11 +110,10 @@ pub fn soa_column_name<T>(col_idx: usize) -> &'static str {
 // Canonical type name of one element in column `col_idx` of `T` (`""` if out of range).
 #[inline(always)]
 pub fn soa_column_type_name<T>(col_idx: usize) -> &'static str {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut out: &'static str = "";
     let mut k = 0usize;
-    for_fields(dummy) { _name, field =>
-        when(k == col_idx) { out = type_name_of(field) };
+    for_fields_of<T>() { _name, _sz, _al, tname =>
+        when(k == col_idx) { out = tname };
         k = k + 1usize
     };
     out
@@ -126,11 +122,10 @@ pub fn soa_column_type_name<T>(col_idx: usize) -> &'static str {
 // Look up column index by struct field name.
 #[inline(always)]
 pub fn soa_column_index<T>(target: &str) -> Option<usize> {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut found = false;
     let mut idx = 0usize;
     let mut k = 0usize;
-    for_fields(dummy) { name, _field =>
+    for_fields_of<T>() { name, _sz, _al, _tname =>
         when(not(found) and { name == target }) {
             found = true;
             idx = k
@@ -156,13 +151,11 @@ pub fn soa_column_aligned_bytes<T>(col_idx: usize, cap: usize, align: usize) -> 
 // Each column begins at an exact multiple of `align`.
 #[inline(always)]
 pub fn soa_column_offset<T>(col_idx: usize, cap: usize, align: usize) -> usize {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut cur = 0usize;
     let mut off = 0usize;
     let mut k = 0usize;
-    for_fields(dummy) { _name, field =>
+    for_fields_of<T>() { _name, sz, _al, _tname =>
         when(k == col_idx) { off = cur };
-        let sz = size_of_val(field);
         cur = soa_align_up(cur + cap * sz, align);
         k = k + 1usize
     };
@@ -172,13 +165,12 @@ pub fn soa_column_offset<T>(col_idx: usize, cap: usize, align: usize) -> usize {
 // 32-bit GPU-friendly byte offset of column `col_idx` inside a slab of capacity `cap`.
 #[inline(always)]
 pub fn soa_column_offset_u32<T>(col_idx: u32, cap: u32, align: u32) -> u32 {
-    let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
     let mut cur = 0u32;
     let mut off = 0u32;
     let mut k = 0u32;
-    for_fields(dummy) { _name, field =>
+    for_fields_of<T>() { _name, sz_u, _al, _tname =>
         when(k == col_idx) { off = cur };
-        let sz = size_of_val(field) as u32;
+        let sz = sz_u as u32;
         cur = soa_align_up_u32(cur + cap * sz, align);
         k = k + 1u32
     };
@@ -190,10 +182,8 @@ pub fn soa_column_offset_u32<T>(col_idx: u32, cap: u32, align: u32) -> u32 {
 #[inline(always)]
 pub fn soa_column_stride<T>(cap: usize) -> usize {
     if(cap == 0usize) { 0usize } else {
-        let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
         let mut min_sz = SOA_CPU_ALIGN;
-        for_fields(dummy) { _name, field =>
-            let sz = size_of_val(field);
+        for_fields_of<T>() { _name, sz, _al, _tname =>
             when(sz > 0usize and { sz < min_sz }) { min_sz = sz }
         };
         let elem_align = if(min_sz >= SOA_CPU_ALIGN) { 1usize } else { SOA_CPU_ALIGN / min_sz };
@@ -206,10 +196,8 @@ pub fn soa_column_stride<T>(cap: usize) -> usize {
 #[inline(always)]
 pub fn soa_slab_bytes<T>(cap: usize, align: usize) -> usize {
     if(cap == 0usize) { 0usize } else {
-        let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
         let mut cur = 0usize;
-        for_fields(dummy) { _name, field =>
-            let sz = size_of_val(field);
+        for_fields_of<T>() { _name, sz, _al, _tname =>
             cur = soa_align_up(cur + cap * sz, align)
         };
         cur
@@ -307,10 +295,8 @@ unsafe fn soa_read_row<T>(slab: usize, cap: usize, align: usize, idx: usize) -> 
 
 #[inline(always)]
 unsafe fn soa_copy_row<T>(slab: usize, cap: usize, align: usize, dst_idx: usize, src_idx: usize) {
-    let dummy: &T = ptr_ref(ptr_mut_at<T>(0usize));
     let mut cur = 0usize;
-    for_fields(dummy) { _name, field =>
-        let sz = size_of_val(field);
+    for_fields_of<T>() { _name, sz, _al, _tname =>
         when(sz > 0usize) {
             let dst = slab + cur + dst_idx * sz;
             let src = slab + cur + src_idx * sz;
@@ -327,11 +313,9 @@ unsafe fn soa_migrate_slab<T>(
     len: usize, align: usize
 ) {
     when(len > 0usize) {
-        let dummy: &T = ptr_ref(ptr_mut_at<T>(0usize));
         let mut old_cur = 0usize;
         let mut new_cur = 0usize;
-        for_fields(dummy) { _name, field =>
-            let sz = size_of_val(field);
+        for_fields_of<T>() { _name, sz, _al, _tname =>
             when(sz > 0usize) {
                 mem_copy(new_slab + new_cur, old_slab + old_cur, len * sz)
             };
@@ -1286,13 +1270,11 @@ pub fn gpu_soa_upload_all<T>(g: &mut GpuSoa<T>, cpu: &SoaVec<T>) / {GpuMemoryBac
     let n = cpu.len();
     when(n > g.cap) { gpu_soa_cap_exceeded() };
     when(n > 0usize) {
-        let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
         let cpu_slab = cpu.slab_addr();
         let cpu_cap = cpu.capacity();
         let mut cpu_cur = 0usize;
         let mut gpu_cur = 0usize;
-        for_fields(dummy) { _name, field =>
-            let sz = size_of_val(field);
+        for_fields_of<T>() { _name, sz, _al, _tname =>
             let nbytes = n * sz;
             when(nbytes > 0usize) {
                 gpu_mem_htod(g.dptr + (gpu_cur as u64), cpu_slab + cpu_cur, nbytes)
@@ -1312,13 +1294,11 @@ pub fn gpu_soa_download_all<T>(g: &GpuSoa<T>, cpu: &mut SoaVec<T>) / {GpuMemoryB
         cpu.reserve(need)
     };
     when(n > 0usize) {
-        let dummy: &T = unsafe { ptr_ref(ptr_mut_at<T>(0usize)) };
         let cpu_slab = cpu.slab_addr();
         let cpu_cap = cpu.capacity();
         let mut cpu_cur = 0usize;
         let mut gpu_cur = 0usize;
-        for_fields(dummy) { _name, field =>
-            let sz = size_of_val(field);
+        for_fields_of<T>() { _name, sz, _al, _tname =>
             let nbytes = n * sz;
             when(nbytes > 0usize) {
                 gpu_mem_dtoh(cpu_slab + cpu_cur, g.dptr + (gpu_cur as u64), nbytes)

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use std::c::{malloc, free, c_string, text_at};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Metadata, IoError, Process, ProcessArgs, ProcessEnvironment, Clock,
     eprintln, read_file, write_file, write_file_atomic, list_dir, file_kind, make_dir, remove_file, remove_dir, file_metadata, rename_path, args, env, current_dir, run_process, monotonic};
-use crate::stage2::compile::{Compiled, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
+use crate::stage2::compile::{Compiled, compile_core_cached_opts, compile_core_cached_debug, emit_ssa_bc_shards_debug, emit_wasm, emit_x86_native_timed, program_fingerprint, plan_x86_native, build_x86_data_obj, build_x86_code_objs};
 
 extern "C" {
     fn glo_abi_is_windows() -> i32;
@@ -1992,21 +1992,21 @@ pub fn link_compiled_target_debug(
 }
 
 // End-to-end in-process compile + native link for a single entry file (with GPU `--sm`, cross `--target`, `--shared`, `-g`/`--debug`).
-pub fn build_native_target_debug(
-    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool
+pub fn build_native_target_full(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool, verify_core: Bool
 ) -> Result<(), (i32, String)>
     / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
 {
     let t0 = monotonic();
     let spec = match(normalize_target(target_triple)) {
         Ok(s) => s,
-        Err(e) => return(Err((1i32, e)), @build_native_target_debug)
+        Err(e) => return(Err((1i32, e)), @build_native_target_full)
     };
     let no_cache = cache_disabled(no_cache_flag);
     let root = cache_root();
     let rt = match(ensure_runtime_for(&spec, library, root.as_str(), no_cache, stats)) {
         Ok(r) => r,
-        Err(e) => return(Err((1i32, e)), @build_native_target_debug)
+        Err(e) => return(Err((1i32, e)), @build_native_target_full)
     };
     let eff_lib = lib_mode or { shared };
     let bkey = if(no_cache or { spec.is_wasm }) { String::new() } else { build_config_key(path, library, sm, spec.canonical.as_str(), shared, eff_lib, rt.as_str(), debug) };
@@ -2014,12 +2014,12 @@ pub fn build_native_target_debug(
         when(stats) {
             eprintln(str_cat(("glorious2: cached build hit (", (monotonic() - t0) / 1000000, " ms)")).as_str())
         };
-        return(Ok(()), @build_native_target_debug)
+        return(Ok(()), @build_native_target_full)
     };
     let front_dir = if(no_cache) { String::new() } else { let d = clone(&root) + "/front"; ensure_dir(d.as_str()); d };
-    let mut compiled = match(compile_core_cached_debug(path, library, eff_lib, sm, front_dir.as_str(), debug)) {
+    let mut compiled = match(compile_core_cached_opts(path, library, eff_lib, sm, front_dir.as_str(), debug, verify_core)) {
         Ok(c) => c,
-        Err(e) => @build_native_target_debug(Err(e))
+        Err(e) => @build_native_target_full(Err(e))
     };
     let t2 = monotonic();
     match(link_compiled_with_rt(&mut compiled, target, &spec, rt.as_str(), shared, eff_lib, stats, no_cache_flag, debug)) {
@@ -2030,11 +2030,19 @@ pub fn build_native_target_debug(
             when(stats) {
                 let nat_ms = (monotonic() - t2) / 1000000;
                 let tot = compiled.timings.front_ms + compiled.timings.lower_ms + nat_ms;
-                eprintln(str_cat(("glorious2: front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, native ", nat_ms, " ms; total ", tot, " ms")).as_str())
+                eprintln(str_cat(("glorious2: front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), native ", nat_ms, " ms; total ", tot, " ms")).as_str())
             };
             Ok(()),
         Err(e) => Err((1i32, e))
     }
+}
+
+pub fn build_native_target_debug(
+    path: &str, library: &str, target: &str, sm: &str, target_triple: &str, shared: Bool, lib_mode: Bool, stats: Bool, no_cache_flag: Bool, debug: Bool
+) -> Result<(), (i32, String)>
+    / {Console, FileRead, FileWrite, FileList, FileChange, FileMetadata, FileRename, Process, ProcessEnvironment, Clock}
+{
+    build_native_target_full(path, library, target, sm, target_triple, shared, lib_mode, stats, no_cache_flag, debug, true)
 }
 
 pub fn build_native_target(

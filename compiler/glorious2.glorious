@@ -12,9 +12,9 @@ pub mod native;
 
 use std::host::{run_host, eprintln, exit};
 use stage2::compile::{parse_cli, run_cli_cmd};
-use native::{stem_of, build_native_target};
+use native::{stem_of, build_native_target_full};
 
-const USAGE: &str = "usage: glorious2 check|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native FILE.glorious [-o OUT] [--target TRIPLE] [--shared] [--sm ARCH] [--library DIR] [--lib] [--raw-rt] [--stats]";
+const USAGE: &str = "usage: glorious2 check|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native FILE.glorious [-o OUT] [--target TRIPLE] [--shared] [--sm ARCH] [--library DIR] [--lib] [--raw-rt] [--verify-core|--no-verify-core] [--stats]";
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprintln(msg); exit(code) }
 
@@ -28,7 +28,7 @@ fn main() {
                         let st = stem_of(o.path.as_str());
                         if(o.shared) { st + ".so" } else { st }
                     } else { replace(&mut o.out, String::new()) };
-                    build_native_target(o.path.as_str(), o.library.as_str(), out_path.as_str(), o.sm.as_str(), o.target.as_str(), o.shared, o.lib_mode, o.stats, o.no_cache)
+                    build_native_target_full(o.path.as_str(), o.library.as_str(), out_path.as_str(), o.sm.as_str(), o.target.as_str(), o.shared, o.lib_mode, o.stats, o.no_cache, o.debug, o.verify_core)
                 } else { run_cli_cmd("glorious2", &mut o) };
                 match(res) { Ok(_) => (), Err((code, msg)) => fail(code, msg.as_str()) }
         }
