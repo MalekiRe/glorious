@@ -37,15 +37,15 @@ fn transfer(id: usize, amount: i64) -> String {
     // All three mutually exclusive branches share the linear `tx` cleanly via `if`/`or`/`else`:
     if(amount <= 0) {
         let _ = ledger::rollback(tx);
-        str_cat(("rollback#", format(&tid), ":nonpos"))
+        str_cat(("rollback#", tid, ":nonpos"))
     } or {
         if(amount > 10000) {
             let _ = ledger::rollback(tx);
-            str_cat(("rollback#", format(&tid), ":limit"))
+            str_cat(("rollback#", tid, ":limit"))
         }
     } else {
         match(ledger::commit(tx)) {
-            Ok(done_id) => str_cat(("commit#", format(&done_id))),
+            Ok(done_id) => str_cat(("commit#", done_id)),
             Err(e) => String::from(e),
         }
     }
@@ -61,5 +61,5 @@ fn main() / {Console} {
     let id_b = ledger::rollback(tx_b);
     let id_a = ledger::rollback(tx_a);
 
-    say(str_cat((r1.as_str(), " ", r2.as_str(), " ", r3.as_str(), " swapped=", format(&id_b), ",", format(&id_a))))
+    say(str_cat((r1.as_str(), " ", r2.as_str(), " ", r3.as_str(), " swapped=", id_b, ",", id_a)))
 }

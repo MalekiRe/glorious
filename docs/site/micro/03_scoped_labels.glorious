@@ -7,21 +7,17 @@ where L: Label<T> {
     when(cond) { return(val, out) }
 }
 
-fn find_pair(limit: i64, target: i64) -> String / {Console} {
+fn find_pair(limit: usize, target: usize) -> String / {Console} {
     @search {
         defer say("cleanup: released search cursor");
-        let mut a = 1;
-        while({ a <= limit }) {
-            let mut b = a + 1;
-            while({ b <= limit }) {
+        for_range(1, limit + 1) { a =>
+            for_range(a + 1, limit + 1) { b =>
                 guard_if(
                     a * b == target,
                     str_cat(("hit: ", a, " * ", b, " = ", target)),
                     @search
-                );
-                b = b + 1
-            };
-            a = a + 1
+                )
+            }
         };
         String::from("miss")
     }

@@ -64,12 +64,10 @@ fn run<F>(main_task: F) / Console where F: Fn<(), Output = (), Effects = {Consol
     run_task(&mut queue, main_task)
 }
 
-fn worker<T>(name: T, steps: i64) -> () / {Console, Task} {
-    let mut i = 0;
-    while({ i < steps }) {
-        print((name, i));
-        yield_now();
-        i = i + 1
+fn worker<T>(name: T, steps: usize) -> () / {Console, Task} {
+    for_n(steps) { i =>
+        print((name, i as i64));
+        yield_now()
     }
 }
 

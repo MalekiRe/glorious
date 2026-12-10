@@ -6,19 +6,13 @@ effect Search {
     [1, 1] found(a: i64, b: i64, c: i64) -> ()
 }
 
-fn search_triples(max_c: i64) / {Search} {
-    let mut c = 5;
-    while({ c <= max_c }) {
-        let mut a = 1;
-        while({ a < c }) {
-            let mut b = a;
-            while({ b < c }) {
-                when(a * a + b * b == c * c) { found(a, b, c) };
-                b = b + 1
-            };
-            a = a + 1
-        };
-        c = c + 1
+fn search_triples(max_c: usize) / {Search} {
+    for_range(5, max_c + 1) { c =>
+        for_range(1, c) { a =>
+            for_range(a, c) { b =>
+                when(a * a + b * b == c * c) { found(a as i64, b as i64, c as i64) }
+            }
+        }
     }
 }
 

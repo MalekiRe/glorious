@@ -618,10 +618,12 @@ fn simplify_node(ind: usize, node: usize) {
         } else if(op == OP_NEG and { lop == OP_NEG }) {
             // -(-a) -> a
             copy_subtree(ind, node, ind, l * 2usize + 1usize)
-        } else if(op == OP_SQ and { lop == OP_NEG }) {
-            // (-a)^2 -> a^2
-            copy_subtree(ind, l, ind, l * 2usize + 1usize)
-        } else { () }
+        } else {
+            when(op == OP_SQ and { lop == OP_NEG }) {
+                // (-a)^2 -> a^2
+                copy_subtree(ind, l, ind, l * 2usize + 1usize)
+            }
+        }
     } else {
         let rop = ind_op(ind, r);
         let rval = ind_val(ind, r);
@@ -659,10 +661,12 @@ fn simplify_node(ind: usize, node: usize) {
         } else if(op == OP_DIV and { lop == OP_CONST } and { f64_abs(lval) < 0.005 }) {
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, 0.0)
-        } else if(op == OP_DIV and { lop == OP_X } and { rop == OP_X }) {
-            set_ind_op(ind, node, OP_CONST);
-            set_ind_val(ind, node, 1.0)
-        } else { () }
+        } else {
+            when(op == OP_DIV and { lop == OP_X } and { rop == OP_X }) {
+                set_ind_op(ind, node, OP_CONST);
+                set_ind_val(ind, node, 1.0)
+            }
+        }
     }
 }
 
@@ -881,9 +885,9 @@ pub extern "C" fn evolve_step(n_gens: i32) {
                 f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = fit; e1 = i
             } else if(fit < f2) {
                 f3 = f2; e3 = e2; f2 = fit; e2 = i
-            } else if(fit < f3) {
-                f3 = fit; e3 = i
-            } else { () }
+            } else {
+                when(fit < f3) { f3 = fit; e3 = i }
+            }
         };
 
         // Update champion if e0 beats it
@@ -901,8 +905,7 @@ pub extern "C" fn evolve_step(n_gens: i32) {
         copy_ind(pop_b(st, 3usize), pop_a(st, e3));
 
         // Breed remaining individuals
-        let mut slot = 4usize;
-        while({ slot < pop }) {
+        for_range(4usize, pop) { slot =>
             let dst = pop_b(st, slot);
             let roll = rng_usize(st, 100usize);
             if(roll < 12usize) {
@@ -932,8 +935,7 @@ pub extern "C" fn evolve_step(n_gens: i32) {
             evaluate_ind(st, dst);
             when(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
                 copy_ind(champ, dst)
-            };
-            slot = slot + 1usize
+            }
         };
 
         // Copy next generation pop_b -> pop_a

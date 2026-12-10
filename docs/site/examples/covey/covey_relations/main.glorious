@@ -105,9 +105,11 @@ impl OneToMany {
         let prev = rel.target_of[src];
         if(prev == NONE_ID and { dst != NONE_ID }) {
             rel.edge_count = rel.edge_count + 1i32
-        } else if(prev != NONE_ID and { dst == NONE_ID }) {
-            rel.edge_count = rel.edge_count - 1i32
-        } else { () };
+        } else {
+            when(prev != NONE_ID and { dst == NONE_ID }) {
+                rel.edge_count = rel.edge_count - 1i32
+            }
+        };
         rel.target_of[src] = dst;
     }
 
@@ -381,12 +383,14 @@ fn step_world(world: &mut RelationWorld, dt: f32) {
             let anchor_x = if(world.faction[i] == 0u8) { wf * 0.21f32 } else { wf * 0.79f32 };
             world.px[i] = anchor_x + fast_cos(ang) * world.orbit_rad[i];
             world.py[i] = cy + fast_sin(ang) * (world.orbit_rad[i] * 1.4f32)
-        } else if(k == KIND_TARGET) {
-            let ang = world.orbit_ang[i] + world.orbit_spd[i] * dt;
-            world.orbit_ang[i] = ang;
-            world.px[i] = cx + fast_cos(ang) * world.orbit_rad[i];
-            world.py[i] = cy + fast_sin(ang) * (world.orbit_rad[i] * 0.85f32)
-        } else { () };
+        } else {
+            when(k == KIND_TARGET) {
+                let ang = world.orbit_ang[i] + world.orbit_spd[i] * dt;
+                world.orbit_ang[i] = ang;
+                world.px[i] = cx + fast_cos(ang) * world.orbit_rad[i];
+                world.py[i] = cy + fast_sin(ang) * (world.orbit_rad[i] * 0.85f32)
+            }
+        };
         i = i + 1
     };
 
@@ -535,11 +539,13 @@ fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, 
                     } else if(dist <= rad + 0.8f32) {
                         let a = (((rad + 0.8f32 - dist) / 1.3f32) * 230.0f32) as u32;
                         blend_px(fb, idx, r, g, b, a)
-                    } else if(dist < rad + 4.0f32) {
-                        let t = 1.0f32 - (dist - rad) / 4.0f32;
-                        let a = (t * t * 90.0f32) as u32;
-                        add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
-                    } else { () }
+                    } else {
+                        when(dist < rad + 4.0f32) {
+                            let t = 1.0f32 - (dist - rad) / 4.0f32;
+                            let a = (t * t * 90.0f32) as u32;
+                            add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
+                        }
+                    }
                 };
                 dx = dx + 1i32
             }
@@ -716,9 +722,14 @@ pub extern "C" fn init(w: i32, h: i32) -> i32 {
     p as i32
 }
 
+#[inline(always)]
+fn world_mut<'a>(ctx_ptr: i32) -> &'a mut RelationWorld {
+    unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) }
+}
+
 #[export_name = "step"]
 pub extern "C" fn step(ctx_ptr: i32, dt: f32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     let safe_dt = if(dt < 0.004f32) { 0.004f32 } else if(dt > 0.033f32) { 0.033f32 } else { dt };
     step_world(world, safe_dt);
     render_world(world);
@@ -727,11 +738,10 @@ pub extern "C" fn step(ctx_ptr: i32, dt: f32) -> i32 {
 
 #[export_name = "select_at"]
 pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     let mut best = NONE_ID;
     let mut best_d2 = 576.0f32; // 24 px click radius
-    let mut i = 0usize;
-    while({ i < world.node_count }) {
+    for_n(world.node_count) { i =>
         when(world.kind[i] != KIND_DEAD) {
             let dx = world.px[i] - x;
             let dy = world.py[i] - y;
@@ -742,11 +752,10 @@ pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
                 best_d2 = d2 + bias;
                 best = i as i32
             }
-        };
-        i = i + 1
+        }
     };
     world.selected = best;
-    if(best != NONE_ID) {
+    when(best != NONE_ID) {
         let u = best as usize;
         let k = world.kind[u];
         let kname = if(k == KIND_FLEET) { "Fleet" }
@@ -757,21 +766,14 @@ pub extern "C" fn select_at(ctx_ptr: i32, x: f32, y: f32) -> i32 {
             else if(k == KIND_FLAGSHIP) { OneToMany::count_sources(&world.docked_at, best, world.node_count) }
             else if(k == KIND_TARGET) { OneToMany::count_sources(&world.targeting, best, world.node_count) }
             else { 0i32 };
-        let mut msg = String::from("Selected ");
-        msg.push_str(kname);
-        msg.push_str(" #");
-        msg.push_str((best as i64).to_string().as_str());
-        msg.push_str(" (");
-        msg.push_str((children as i64).to_string().as_str());
-        msg.push_str(" incoming typed edges)");
-        world.last_event = msg
+        world.last_event = str_cat(("Selected ", kname, " #", best, " (", children, " incoming typed edges)"))
     };
     best
 }
 
 #[export_name = "destroy_selected"]
 pub extern "C" fn destroy_selected(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     let sel = world.selected;
     if(sel == NONE_ID or { world.kind[sel as usize] == KIND_DEAD }) {
         0i32
@@ -786,32 +788,25 @@ pub extern "C" fn destroy_selected(ctx_ptr: i32) -> i32 {
         world.total_unlinks = world.total_unlinks + unlinked;
         world.selected = NONE_ID;
 
-        let mut msg = String::from("CASCADE ");
-        msg.push_str(kname);
-        msg.push_str(" #");
-        msg.push_str((sel as i64).to_string().as_str());
-        msg.push_str(" -> despawned ");
-        msg.push_str((despawned as i64).to_string().as_str());
-        msg.push_str(" entities, auto-unlinked ");
-        msg.push_str((unlinked as i64).to_string().as_str());
-        msg.push_str(" OneToMany edges (0 dangling)");
-        world.last_event = msg;
+        world.last_event = str_cat((
+            "CASCADE ", kname, " #", sel,
+            " -> despawned ", despawned,
+            " entities, auto-unlinked ", unlinked,
+            " OneToMany edges (0 dangling)"
+        ));
 
         // Auto-select next live Flagship or Target so clicking repeatedly stays effortless
-        let mut next_sel = NONE_ID;
-        let mut i = 0usize;
-        while({ i < world.node_count and { next_sel == NONE_ID } }) {
-            if(world.kind[i] == KIND_FLAGSHIP or { world.kind[i] == KIND_TARGET }) { next_sel = i as i32 };
-            i = i + 1
+        world.selected = match(find_idx(world.node_count) { i => world.kind[i] == KIND_FLAGSHIP or { world.kind[i] == KIND_TARGET } }) {
+            Some(i) => i as i32,
+            None => NONE_ID
         };
-        world.selected = next_sel;
         despawned
     }
 }
 
 #[export_name = "reset"]
 pub extern "C" fn reset(ctx_ptr: i32) {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     world.total_cascades = 0i32;
     world.total_unlinks = 0i32;
     populate_battle(world);
@@ -820,13 +815,13 @@ pub extern "C" fn reset(ctx_ptr: i32) {
 
 #[export_name = "fb_ptr"]
 pub extern "C" fn fb_ptr(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     ptr_mut_address(Vec::as_mut_ptr(&mut world.fb)) as i32
 }
 
 #[export_name = "get_edge_counts"]
 pub extern "C" fn get_edge_counts(ctx_ptr: i32, which: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     if(which == 0i32) { world.commanded_by.edge_count }
     else if(which == 1i32) { world.docked_at.edge_count }
     else if(which == 2i32) { world.targeting.edge_count }
@@ -836,38 +831,34 @@ pub extern "C" fn get_edge_counts(ctx_ptr: i32, which: i32) -> i32 {
 
 #[export_name = "get_live_count"]
 pub extern "C" fn get_live_count(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     let mut c = 0i32;
-    let mut i = 0usize;
-    while({ i < world.node_count }) {
-        if(world.kind[i] != KIND_DEAD) { c = c + 1i32 };
-        i = i + 1
+    for_n(world.node_count) { i =>
+        when(world.kind[i] != KIND_DEAD) { c = c + 1i32 }
     };
     c
 }
 
 #[export_name = "get_selected_id"]
 pub extern "C" fn get_selected_id(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
-    world.selected
+    world_mut(ctx_ptr).selected
 }
 
 #[export_name = "get_selected_kind"]
 pub extern "C" fn get_selected_kind(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     if(world.selected == NONE_ID) { 0i32 } else { world.kind[world.selected as usize] as i32 }
 }
 
 #[export_name = "get_last_event_ptr"]
 pub extern "C" fn get_last_event_ptr(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
+    let world = world_mut(ctx_ptr);
     ptr_mut_address(world.last_event.as_str().as_bytes().as_ptr()) as i32
 }
 
 #[export_name = "get_last_event_len"]
 pub extern "C" fn get_last_event_len(ctx_ptr: i32) -> i32 {
-    let world: &mut RelationWorld = unsafe { as_mut(from_addr_mut<RelationWorld>(ctx_ptr as usize)) };
-    world.last_event.len() as i32
+    world_mut(ctx_ptr).last_event.len() as i32
 }
 
 #[export_name = "destroy"]

@@ -15,7 +15,7 @@ impl<H, ..R> SpreadCount for (H, ..R) where (..R): SpreadCount {
 
 trait StreamPart { fn write_part(&Self, out: &mut String) }
 impl StreamPart for i64 {
-    fn write_part(n: &i64, out: &mut String) { out.push_str(format(n).as_str()) }
+    fn write_part(n: &i64, out: &mut String) { push_parts(out, (*n,)) }
 }
 impl<'a> StreamPart for StrRef<'a> {
     fn write_part(s: &StrRef<'a>, out: &mut String) { out.push_str(*s) }

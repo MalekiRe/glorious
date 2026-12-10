@@ -9,9 +9,8 @@
 //   dV/dt = Dv * laplacian(V) + U * V^2 - (F + k) * V
 
 use std::gpu::{
-    global_id_x,
-    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_min, gpu_f32_max,
-    gpu_ld_global_f32, gpu_st_global_f32
+    global_id_x, GpuSlice, GpuMutSlice,
+    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_min, gpu_f32_max
 };
 
 #[gpu_kernel]
@@ -21,6 +20,10 @@ pub fn gray_scott_step_gpu(
 ) {
     let idx = global_id_x();
     let total = width * height;
+    let ui: GpuSlice<f32> = GpuSlice::new(u_in, total);
+    let vi: GpuSlice<f32> = GpuSlice::new(v_in, total);
+    let uo: GpuMutSlice<f32> = GpuMutSlice::new(u_out, total);
+    let vo: GpuMutSlice<f32> = GpuMutSlice::new(v_out, total);
     when(idx < total) {
         let y = idx / width;
         let x = idx - y * width;
@@ -33,40 +36,38 @@ pub fn gray_scott_step_gpu(
         let r1 = y * width;
         let r2 = yp * width;
 
-        unsafe {
-            let uc = gpu_ld_global_f32(u_in, idx as u64);
-            let vc = gpu_ld_global_f32(v_in, idx as u64);
+        let uc = ui.get(idx);
+        let vc = vi.get(idx);
 
-            // 9-point isotropic Laplacian for chemical U
-            let u_card = gpu_f32_add(
-                gpu_f32_add(gpu_ld_global_f32(u_in, (r1 + xm) as u64), gpu_ld_global_f32(u_in, (r1 + xp) as u64)),
-                gpu_f32_add(gpu_ld_global_f32(u_in, (r0 + x) as u64),  gpu_ld_global_f32(u_in, (r2 + x) as u64))
-            );
-            let u_diag = gpu_f32_add(
-                gpu_f32_add(gpu_ld_global_f32(u_in, (r0 + xm) as u64), gpu_ld_global_f32(u_in, (r0 + xp) as u64)),
-                gpu_f32_add(gpu_ld_global_f32(u_in, (r2 + xm) as u64), gpu_ld_global_f32(u_in, (r2 + xp) as u64))
-            );
-            let lap_u = gpu_f32_sub(gpu_f32_fma(0.20f32, u_card, gpu_f32_mul(0.05f32, u_diag)), uc);
+        // 9-point isotropic Laplacian for chemical U
+        let u_card = gpu_f32_add(
+            gpu_f32_add(ui.get(r1 + xm), ui.get(r1 + xp)),
+            gpu_f32_add(ui.get(r0 + x),  ui.get(r2 + x))
+        );
+        let u_diag = gpu_f32_add(
+            gpu_f32_add(ui.get(r0 + xm), ui.get(r0 + xp)),
+            gpu_f32_add(ui.get(r2 + xm), ui.get(r2 + xp))
+        );
+        let lap_u = gpu_f32_sub(gpu_f32_fma(0.20f32, u_card, gpu_f32_mul(0.05f32, u_diag)), uc);
 
-            // 9-point isotropic Laplacian for chemical V
-            let v_card = gpu_f32_add(
-                gpu_f32_add(gpu_ld_global_f32(v_in, (r1 + xm) as u64), gpu_ld_global_f32(v_in, (r1 + xp) as u64)),
-                gpu_f32_add(gpu_ld_global_f32(v_in, (r0 + x) as u64),  gpu_ld_global_f32(v_in, (r2 + x) as u64))
-            );
-            let v_diag = gpu_f32_add(
-                gpu_f32_add(gpu_ld_global_f32(v_in, (r0 + xm) as u64), gpu_ld_global_f32(v_in, (r0 + xp) as u64)),
-                gpu_f32_add(gpu_ld_global_f32(v_in, (r2 + xm) as u64), gpu_ld_global_f32(v_in, (r2 + xp) as u64))
-            );
-            let lap_v = gpu_f32_sub(gpu_f32_fma(0.20f32, v_card, gpu_f32_mul(0.05f32, v_diag)), vc);
+        // 9-point isotropic Laplacian for chemical V
+        let v_card = gpu_f32_add(
+            gpu_f32_add(vi.get(r1 + xm), vi.get(r1 + xp)),
+            gpu_f32_add(vi.get(r0 + x),  vi.get(r2 + x))
+        );
+        let v_diag = gpu_f32_add(
+            gpu_f32_add(vi.get(r0 + xm), vi.get(r0 + xp)),
+            gpu_f32_add(vi.get(r2 + xm), vi.get(r2 + xp))
+        );
+        let lap_v = gpu_f32_sub(gpu_f32_fma(0.20f32, v_card, gpu_f32_mul(0.05f32, v_diag)), vc);
 
-            // Nonlinear reaction term U * V^2
-            let uvv = gpu_f32_mul(uc, gpu_f32_mul(vc, vc));
-            let fk = gpu_f32_add(feed, kill);
-            let nu = gpu_f32_add(uc, gpu_f32_sub(gpu_f32_fma(du, lap_u, gpu_f32_mul(feed, gpu_f32_sub(1.0f32, uc))), uvv));
-            let nv = gpu_f32_add(vc, gpu_f32_sub(gpu_f32_fma(dv, lap_v, uvv), gpu_f32_mul(fk, vc)));
+        // Nonlinear reaction term U * V^2
+        let uvv = gpu_f32_mul(uc, gpu_f32_mul(vc, vc));
+        let fk = gpu_f32_add(feed, kill);
+        let nu = gpu_f32_add(uc, gpu_f32_sub(gpu_f32_fma(du, lap_u, gpu_f32_mul(feed, gpu_f32_sub(1.0f32, uc))), uvv));
+        let nv = gpu_f32_add(vc, gpu_f32_sub(gpu_f32_fma(dv, lap_v, uvv), gpu_f32_mul(fk, vc)));
 
-            gpu_st_global_f32(u_out, idx as u64, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nu)));
-            gpu_st_global_f32(v_out, idx as u64, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nv)))
-        }
+        uo.set(idx, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nu)));
+        vo.set(idx, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nv)))
     }
 }

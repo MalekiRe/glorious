@@ -14,8 +14,7 @@
 // Fresnel rim glow, Blinn-Phong specular, volumetric aura, ACES filmic tonemapping.
 
 use std::gpu::{
-    global_id_x,
-    gpu_ld_global_f32, gpu_st_global_u32,
+    global_id_x, GpuSlice, GpuMutSlice,
     gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_sin, gpu_f32_cos,
     gpu_f32_abs, gpu_f32_max, gpu_f32_min, gpu_f32_exp2
 };
@@ -170,13 +169,15 @@ fn g_eval_sdf(px: f32, py: f32, pz: f32, ct: f32, st: f32, bob: f32, preset: u32
 pub fn raymarch_sdf_kernel(out_rgba: u64, params: u64, width: u32, height: u32) {
     let idx = global_id_x();
     let total = width * height;
+    let out: GpuMutSlice<u32> = GpuMutSlice::new(out_rgba, total);
+    let p: GpuSlice<f32> = GpuSlice::new(params, 6u32);
     when(idx < total) {
-        let time = unsafe { gpu_ld_global_f32(params, 0u64) };
-        let yaw = unsafe { gpu_ld_global_f32(params, 1u64) };
-        let pitch = unsafe { gpu_ld_global_f32(params, 2u64) };
-        let cam_dist = unsafe { gpu_ld_global_f32(params, 3u64) };
-        let glow_amt = unsafe { gpu_ld_global_f32(params, 4u64) };
-        let preset = (unsafe { gpu_ld_global_f32(params, 5u64) }) as u32;
+        let time = p.get(0u32);
+        let yaw = p.get(1u32);
+        let pitch = p.get(2u32);
+        let cam_dist = p.get(3u32);
+        let glow_amt = p.get(4u32);
+        let preset = p.get(5u32) as u32;
 
         let px_i = idx % width;
         let py_i = idx / width;
@@ -380,7 +381,7 @@ pub fn raymarch_sdf_kernel(out_rgba: u64, params: u64, width: u32, height: u32) 
         cg = aces_channel(cg + gc * gg);
         cb = aces_channel(cb + gc * gb);
 
-        unsafe { gpu_st_global_u32(out_rgba, idx as u64, pack_rgba8(gpu_f32_sqrt(cr), gpu_f32_sqrt(cg), gpu_f32_sqrt(cb))) }
+        out.set(idx, pack_rgba8(gpu_f32_sqrt(cr), gpu_f32_sqrt(cg), gpu_f32_sqrt(cb)))
     }
 }
 
@@ -509,8 +510,7 @@ fn w_d_crystal(px: f32, py: f32, pz: f32, ct: f32, st: f32, pulse: f32) -> f32 {
         let mut y = py;
         let mut z = px * st + pz * ct;
         let mut scale = 1.0f32;
-        let mut k = 0i32;
-        while({ k < 3i32 }) {
+        for_n(3usize) { _ =>
             x = f32_abs(x);
             y = f32_abs(y);
             z = f32_abs(z);
@@ -520,8 +520,7 @@ fn w_d_crystal(px: f32, py: f32, pz: f32, ct: f32, st: f32, pulse: f32) -> f32 {
             x = x * 2.2f32 - 1.25f32;
             y = y * 2.2f32 - 0.95f32;
             z = z * 2.2f32 - 0.55f32;
-            scale = scale * 2.2f32;
-            k = k + 1i32
+            scale = scale * 2.2f32
         };
         let d_cage = (f32_sqrt(x * x + y * y + z * z) - 0.65f32) / scale;
         let d_core = (f32_abs(px) + f32_abs(py) + f32_abs(pz) - 0.72f32 - pulse) * 0.57735f32;
@@ -674,6 +673,11 @@ fn w_shade_pixel(
     pack_rgba8(f32_sqrt(cr), f32_sqrt(cg), f32_sqrt(cb))
 }
 
+#[inline(always)]
+fn fb_write_u32(base: usize, idx: usize, len: usize, val: u32) {
+    when(idx < len) { unsafe { ptr_write(base + idx * 4usize, 32, val as i64) } }
+}
+
 #[export_name = "alloc_buf"]
 pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
     let sz = if(bytes <= 0i32) { 16usize } else { bytes as usize };
@@ -725,13 +729,14 @@ pub extern "C" fn render_frame(
     let bob = 0.18f32 * w_sin(time * 1.4f32);
     let pulse = 0.08f32 * w_sin(time * 2.4f32);
 
+    let w_u = width as usize;
+    let h_u = height as usize;
+    let total = w_u * h_u;
     let base = buf_ptr as usize;
-    let mut py_i = 0i32;
-    while({ py_i < height }) {
+    for_n(h_u) { py_i =>
         let uvy = (0.5f32 * hf - ((py_i as f32) + 0.5f32)) * inv_hf;
-        let row_off = (py_i * width) as usize;
-        let mut px_i = 0i32;
-        while({ px_i < width }) {
+        let row_off = py_i * w_u;
+        for_n(w_u) { px_i =>
             let uvx = ((px_i as f32) + 0.5f32 - 0.5f32 * wf) * inv_hf;
             let rdx0 = rx * uvx + ux * uvy + fx * 1.15f32;
             let rdy0 = uy * uvy + fy * 1.15f32;
@@ -742,10 +747,8 @@ pub extern "C" fn render_frame(
                 rdx0 * rd_inv, rdy0 * rd_inv, rdz0 * rd_inv,
                 glow_amt, preset, ct, st, bob, pulse
             );
-            unsafe { ptr_write(base + (row_off + (px_i as usize)) * 4usize, 32, rgba as i64) };
-            px_i = px_i + 1i32
-        };
-        py_i = py_i + 1i32
+            fb_write_u32(base, row_off + px_i, total, rgba)
+        }
     };
     width * height
 }

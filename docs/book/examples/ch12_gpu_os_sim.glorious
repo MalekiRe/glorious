@@ -5,6 +5,7 @@
 use std::gpu_alloc::{GpuArena, GpuSlab, GpuString, GpuVecU32};
 use std::gpu_hostcall::HostcallServer;
 use std::host::run_host;
+use std::thread::{spawn_os, join_os};
 
 fn main() / {Console} {
     // 1. Warp-aggregated bump GpuArena (linear Use<[1, 1]>, consumed via `defer`)
@@ -38,25 +39,23 @@ fn main() / {Console} {
     let mut server = HostcallServer::new_cpu_backed(16u32);
     defer server.free();
     let ring = server.dev_ring();
-    let worker = unsafe {
-        os_thread_spawn(fn() -> i64 {
-            let echo = ring.nop_cpu(4242u64);
-            let mut m = GpuString::new_in_arena_cpu(adev, 64u32);
-            GpuString::push_str_cpu(&mut m, "hello-from-gpu-hostcall");
-            ring.println_str_cpu(&m);
-            ring.exit_cpu(0u32);
-            echo as i64
-        }, 0usize)
-    };
+    let worker = spawn_os(fn() -> i64 / {Console} {
+        let echo = ring.nop_cpu(4242u64);
+        let mut m = GpuString::new_in_arena_cpu(adev, 64u32);
+        GpuString::push_str_cpu(&mut m, "hello-from-gpu-hostcall");
+        ring.println_str_cpu(&m);
+        ring.exit_cpu(0u32);
+        echo as i64
+    });
     let handled = run_host(fn() { server.serve_until_stop() });
-    let echo_val = unsafe { os_thread_join(worker) };
+    let echo_val = join_os(worker);
 
     say(str_cat((
-        "warp_lanes=", format(&warp_ok),
+        "warp_lanes=", warp_ok,
         " msg=", msg_text.as_str(),
-        " gvec_sum=", format(&v_sum),
-        " slab_live=", format(&slab_leaked),
-        " hc_handled=", format(&handled),
-        " echo=", format(&echo_val)
+        " gvec_sum=", v_sum,
+        " slab_live=", slab_leaked,
+        " hc_handled=", handled,
+        " echo=", echo_val
     )))
 }

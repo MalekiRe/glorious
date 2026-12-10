@@ -16,8 +16,7 @@
 //   - PCG/Wang hash uncorrelated RNG, ACES Filmic tonemapping + sRGB gamma
 
 use std::gpu::{
-    global_id_x,
-    gpu_ld_global_f32, gpu_st_global_f32, gpu_st_global_u32,
+    global_id_x, GpuSlice, GpuMutSlice,
     gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_sin, gpu_f32_cos,
     gpu_f32_abs, gpu_f32_max, gpu_f32_min
 };
@@ -69,13 +68,14 @@ fn rng_f32(state: u32) -> f32 {
 pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32, height: u32) {
     let idx = global_id_x();
     let total = width * height;
+    let p: GpuSlice<f32> = GpuSlice::new(params, 6u32);
     when(idx < total) {
-        let spp_f = unsafe { gpu_ld_global_f32(params, 0u64) };
-        let rough = unsafe { gpu_ld_global_f32(params, 1u64) };
-        let metal = unsafe { gpu_ld_global_f32(params, 2u64) };
-        let max_b = (unsafe { gpu_ld_global_f32(params, 3u64) }) as u32;
-        let cam_yaw = unsafe { gpu_ld_global_f32(params, 4u64) };
-        let cam_pitch = unsafe { gpu_ld_global_f32(params, 5u64) };
+        let spp_f = p.get(0u32);
+        let rough = p.get(1u32);
+        let metal = p.get(2u32);
+        let max_b = p.get(3u32) as u32;
+        let cam_yaw = p.get(4u32);
+        let cam_pitch = p.get(5u32);
 
         let spp = if(spp_f < 1.0f32) { 1u32 } else { spp_f as u32 };
         let mut rng = rng_next(int_wrapping_add(idx, int_wrapping_mul(spp, 1664525u32)));
@@ -310,24 +310,24 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
         let cg = clamp_f(rad_g, 0.0f32, 16.0f32);
         let cb = clamp_f(rad_b, 0.0f32, 16.0f32);
 
-        let aoff = (idx as u64) * 3u64;
-        let prev_r = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 0u64) } };
-        let prev_g = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 1u64) } };
-        let prev_b = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 2u64) } };
+        let accum: GpuMutSlice<f32> = GpuMutSlice::new(accum_rgb, total * 3u32);
+        let out: GpuMutSlice<u32> = GpuMutSlice::new(out_rgba, total);
+        let aoff = idx * 3u32;
+        let prev_r = if(spp <= 1u32) { 0.0f32 } else { accum.get(aoff + 0u32) };
+        let prev_g = if(spp <= 1u32) { 0.0f32 } else { accum.get(aoff + 1u32) };
+        let prev_b = if(spp <= 1u32) { 0.0f32 } else { accum.get(aoff + 2u32) };
         let acc_r = prev_r + cr;
         let acc_g = prev_g + cg;
         let acc_b = prev_b + cb;
-        unsafe {
-            gpu_st_global_f32(accum_rgb, aoff + 0u64, acc_r);
-            gpu_st_global_f32(accum_rgb, aoff + 1u64, acc_g);
-            gpu_st_global_f32(accum_rgb, aoff + 2u64, acc_b)
-        };
+        accum.set(aoff + 0u32, acc_r);
+        accum.set(aoff + 1u32, acc_g);
+        accum.set(aoff + 2u32, acc_b);
 
         let inv_spp = 1.0f32 / (spp as f32);
         let tr = aces_ch(acc_r * inv_spp);
         let tg = aces_ch(acc_g * inv_spp);
         let tb = aces_ch(acc_b * inv_spp);
-        unsafe { gpu_st_global_u32(out_rgba, idx as u64, pack_rgba8(gpu_f32_sqrt(tr), gpu_f32_sqrt(tg), gpu_f32_sqrt(tb))) }
+        out.set(idx, pack_rgba8(gpu_f32_sqrt(tr), gpu_f32_sqrt(tg), gpu_f32_sqrt(tb)))
     }
 }
 
@@ -335,14 +335,20 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
 // 3. FAST WASM PROGRESSIVE CORNELL BOX PATH TRACER (WITH NEE!)
 // ================================================================
 
+// Zero-import WASM FFI buffer helpers (isolated `unsafe` at the C-ABI boundary)
 #[inline(always)]
-unsafe fn load_f32(base: usize, idx: usize) -> f32 {
-    f32_of(ptr_read<u32>(base + idx * 4usize, -32) as i64)
+fn buf_load_f32(base: usize, idx: usize) -> f32 {
+    unsafe { f32_of(ptr_read<u32>(base + idx * 4usize, -32) as i64) }
 }
 
 #[inline(always)]
-unsafe fn store_f32(base: usize, idx: usize, v: f32) {
-    ptr_write(base + idx * 4usize, 32, f32_bits(v))
+fn buf_store_f32(base: usize, idx: usize, v: f32) {
+    unsafe { ptr_write(base + idx * 4usize, 32, f32_bits(v)) }
+}
+
+#[inline(always)]
+fn buf_store_u32(base: usize, idx: usize, v: u32) {
+    unsafe { ptr_write(base + idx * 4usize, 32, v as i64) }
 }
 
 #[inline(always)]
@@ -402,21 +408,16 @@ pub extern "C" fn free_buf(ptr: i32) {
 pub extern "C" fn reset_accum(accum_ptr: i32, width: i32, height: i32) {
     let n = (width as usize) * (height as usize) * 3usize;
     let base = accum_ptr as usize;
-    let mut i = 0usize;
-    while({ i < n }) {
-        unsafe { store_f32(base, i, 0.0f32) };
-        i = i + 1usize
-    }
+    for_n(n) { i => buf_store_f32(base, i, 0.0f32) }
 }
 
 // Trace 1 progressive Monte Carlo path per pixel with Next-Event Estimation (NEE),
-// accumulate linear RGB into `accum_ptr`, and write ACES-tonemapped RGBA8 into `out_ptr`.
+// returning clamped linear RGB radiance for progressive accumulation.
 fn trace_pixel_sample(
     rox0: f32, roy0: f32, roz0: f32,
     rdx0: f32, rdy0: f32, rdz0: f32,
-    rng0: u32, rough: f32, metal: f32, max_b: i32,
-    acc_base: usize, pix_idx: usize, spp: i32
-) -> u32 {
+    rng0: u32, rough: f32, metal: f32, max_b: i32
+) -> (f32, f32, f32) {
     let mut rox = rox0; let mut roy = roy0; let mut roz = roz0;
     let mut rdx = rdx0; let mut rdy = rdy0; let mut rdz = rdz0;
     let mut rng = rng0;
@@ -477,8 +478,8 @@ fn trace_pixel_sample(
             }
         };
         // 3 Hero Spheres
-        let mut si = 0i32;
-        while({ si < 3i32 }) {
+        for_n(3usize) { si_u =>
+            let si = si_u as i32;
             let scx = if(si == 0i32) { 0.0f32 - 0.60f32 } else if(si == 1i32) { 0.56f32 } else { 0.0f32 - 0.42f32 };
             let scy = if(si == 0i32) { 0.58f32 } else if(si == 1i32) { 0.54f32 } else { 0.36f32 };
             let scz = if(si == 0i32) { 0.0f32 - 0.45f32 } else if(si == 1i32) { 0.20f32 } else { 0.66f32 };
@@ -499,8 +500,7 @@ fn trace_pixel_sample(
                     ny = (roy + rdy * ts - scy) * inv_r;
                     nz = (roz + rdz * ts - scz) * inv_r
                 }
-            };
-            si = si + 1i32
+            }
         };
 
         if(hit_mat == 0i32) {
@@ -631,23 +631,7 @@ fn trace_pixel_sample(
         }
     };
 
-    let cr = clamp_f(rad_r, 0.0f32, 16.0f32);
-    let cg = clamp_f(rad_g, 0.0f32, 16.0f32);
-    let cb = clamp_f(rad_b, 0.0f32, 16.0f32);
-    let aoff = pix_idx * 3usize;
-    let ar = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 0usize) } }) + cr;
-    let ag = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 1usize) } }) + cg;
-    let ab = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 2usize) } }) + cb;
-    unsafe {
-        store_f32(acc_base, aoff + 0usize, ar);
-        store_f32(acc_base, aoff + 1usize, ag);
-        store_f32(acc_base, aoff + 2usize, ab)
-    };
-    let inv_spp = 1.0f32 / (spp as f32);
-    let tr = aces_ch(ar * inv_spp);
-    let tg = aces_ch(ag * inv_spp);
-    let tb = aces_ch(ab * inv_spp);
-    pack_rgba8(f32_sqrt(tr), f32_sqrt(tg), f32_sqrt(tb))
+    (clamp_f(rad_r, 0.0f32, 16.0f32), clamp_f(rad_g, 0.0f32, 16.0f32), clamp_f(rad_b, 0.0f32, 16.0f32))
 }
 
 #[export_name = "trace_sample"]
@@ -681,16 +665,17 @@ pub extern "C" fn trace_sample(
     let rx = (0.0f32 - fz) * rlen; let rz = fx * rlen;
     let ux = 0.0f32 - rz * fy; let uy = rz * fx - rx * fz; let uz = rx * fy;
 
+    let w_u = width as usize;
+    let h_u = height as usize;
     let out_base = out_ptr as usize;
     let acc_base = accum_ptr as usize;
     let spp_salt = int_wrapping_mul(cur_spp as u32, 1664525u32);
+    let inv_spp = 1.0f32 / (cur_spp as f32);
 
-    let mut py_i = 0i32;
-    while({ py_i < height }) {
-        let row_off = (py_i * width) as usize;
-        let mut px_i = 0i32;
-        while({ px_i < width }) {
-            let pix_idx = row_off + (px_i as usize);
+    for_n(h_u) { py_i =>
+        let row_off = py_i * w_u;
+        for_n(w_u) { px_i =>
+            let pix_idx = row_off + px_i;
             let mut rng = rng_next(int_wrapping_add(pix_idx as u32, spp_salt));
             rng = rng_next(rng); let jx = rng_f32(rng);
             rng = rng_next(rng); let jy = rng_f32(rng);
@@ -703,15 +688,23 @@ pub extern "C" fn trace_sample(
             let rdz0 = rz * uvx + uz * uvy + fz * 1.18f32;
             let rd_inv = 1.0f32 / f32_sqrt(rdx0 * rdx0 + rdy0 * rdy0 + rdz0 * rdz0 + 0.00001f32);
 
-            let rgba = trace_pixel_sample(
+            let (cr, cg, cb) = trace_pixel_sample(
                 rox, roy, roz,
                 rdx0 * rd_inv, rdy0 * rd_inv, rdz0 * rd_inv,
-                rng, rough, metal, mb, acc_base, pix_idx, cur_spp
+                rng, rough, metal, mb
             );
-            unsafe { ptr_write(out_base + pix_idx * 4usize, 32, rgba as i64) };
-            px_i = px_i + 1i32
-        };
-        py_i = py_i + 1i32
+            let aoff = pix_idx * 3usize;
+            let ar = (if(cur_spp <= 1i32) { 0.0f32 } else { buf_load_f32(acc_base, aoff + 0usize) }) + cr;
+            let ag = (if(cur_spp <= 1i32) { 0.0f32 } else { buf_load_f32(acc_base, aoff + 1usize) }) + cg;
+            let ab = (if(cur_spp <= 1i32) { 0.0f32 } else { buf_load_f32(acc_base, aoff + 2usize) }) + cb;
+            buf_store_f32(acc_base, aoff + 0usize, ar);
+            buf_store_f32(acc_base, aoff + 1usize, ag);
+            buf_store_f32(acc_base, aoff + 2usize, ab);
+            let tr = aces_ch(ar * inv_spp);
+            let tg = aces_ch(ag * inv_spp);
+            let tb = aces_ch(ab * inv_spp);
+            buf_store_u32(out_base, pix_idx, pack_rgba8(f32_sqrt(tr), f32_sqrt(tg), f32_sqrt(tb)))
+        }
     };
     cur_spp
 }

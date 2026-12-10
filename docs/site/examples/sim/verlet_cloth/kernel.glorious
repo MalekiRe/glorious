@@ -8,9 +8,8 @@
 // wind waves and floor/wall clamping over Struct-of-Arrays cloth buffers.
 
 use std::gpu::{
-    global_id_x,
-    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_sin, gpu_f32_min, gpu_f32_max,
-    gpu_ld_global_f32, gpu_st_global_f32, gpu_ld_global_u32
+    global_id_x, GpuSlice, GpuMutSlice,
+    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_sin, gpu_f32_min, gpu_f32_max
 };
 
 #[gpu_kernel]
@@ -20,32 +19,34 @@ pub fn verlet_integrate_gpu(
     max_x: f32, max_y: f32, n: u32
 ) {
     let i = global_id_x();
+    let px: GpuMutSlice<f32> = GpuMutSlice::new(pos_x, n);
+    let py: GpuMutSlice<f32> = GpuMutSlice::new(pos_y, n);
+    let ox_s: GpuMutSlice<f32> = GpuMutSlice::new(old_x, n);
+    let oy_s: GpuMutSlice<f32> = GpuMutSlice::new(old_y, n);
+    let pin: GpuSlice<u32> = GpuSlice::new(pinned, n);
     when(i < n) {
-        let idx = i as u64;
-        unsafe {
-            let is_pin = gpu_ld_global_u32(pinned, idx);
-            when(is_pin == 0u32) {
-                let x = gpu_ld_global_f32(pos_x, idx);
-                let y = gpu_ld_global_f32(pos_y, idx);
-                let ox = gpu_ld_global_f32(old_x, idx);
-                let oy = gpu_ld_global_f32(old_y, idx);
+        let is_pin = pin.get(i);
+        when(is_pin == 0u32) {
+            let x = px.get(i);
+            let y = py.get(i);
+            let ox = ox_s.get(i);
+            let oy = oy_s.get(i);
 
-                let vx = gpu_f32_mul(gpu_f32_sub(x, ox), damping);
-                let vy = gpu_f32_mul(gpu_f32_sub(y, oy), damping);
+            let vx = gpu_f32_mul(gpu_f32_sub(x, ox), damping);
+            let vy = gpu_f32_mul(gpu_f32_sub(y, oy), damping);
 
-                let phase = gpu_f32_sub(gpu_f32_fma(y, 0.018f32, gpu_f32_mul(time, 2.4f32)), gpu_f32_mul(x, 0.011f32));
-                let gust = gpu_f32_fma(gpu_f32_sin(phase), 0.55f32, 0.65f32);
-                let ax = gpu_f32_mul(wind, gpu_f32_mul(420.0f32, gust));
-                let ay = gpu_f32_mul(gravity, 540.0f32);
+            let phase = gpu_f32_sub(gpu_f32_fma(y, 0.018f32, gpu_f32_mul(time, 2.4f32)), gpu_f32_mul(x, 0.011f32));
+            let gust = gpu_f32_fma(gpu_f32_sin(phase), 0.55f32, 0.65f32);
+            let ax = gpu_f32_mul(wind, gpu_f32_mul(420.0f32, gust));
+            let ay = gpu_f32_mul(gravity, 540.0f32);
 
-                let nx = gpu_f32_min(max_x, gpu_f32_max(4.0f32, gpu_f32_add(x, gpu_f32_fma(ax, dt2, vx))));
-                let ny = gpu_f32_min(max_y, gpu_f32_max(4.0f32, gpu_f32_add(y, gpu_f32_fma(ay, dt2, vy))));
+            let nx = gpu_f32_min(max_x, gpu_f32_max(4.0f32, gpu_f32_add(x, gpu_f32_fma(ax, dt2, vx))));
+            let ny = gpu_f32_min(max_y, gpu_f32_max(4.0f32, gpu_f32_add(y, gpu_f32_fma(ay, dt2, vy))));
 
-                gpu_st_global_f32(old_x, idx, x);
-                gpu_st_global_f32(old_y, idx, y);
-                gpu_st_global_f32(pos_x, idx, nx);
-                gpu_st_global_f32(pos_y, idx, ny)
-            }
+            ox_s.set(i, x);
+            oy_s.set(i, y);
+            px.set(i, nx);
+            py.set(i, ny)
         }
     }
 }

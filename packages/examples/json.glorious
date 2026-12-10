@@ -128,9 +128,9 @@ fn written(j: &Json) -> String {
         &Json::Null => String::from("null"),
         &Json::Bool(b) => String::from(if(*b) { "true" } else { "false" }),
         &Json::Num(n) => n.to_string(),
-        &Json::Text(s) => String::from("\"") + s.as_str() + "\"",
-        &Json::List(items) => String::from("[") + join(each(items, 0, Vec::new()), ", ").as_str() + "]",
-        &Json::Object(pairs) => String::from("{") + join(each_field(pairs, 0, Vec::new()), ", ").as_str() + "}"
+        &Json::Text(s) => str_cat(("\"", s.as_str(), "\"")),
+        &Json::List(items) => str_cat(("[", join(each(items, 0, Vec::new()), ", ").as_str(), "]")),
+        &Json::Object(pairs) => str_cat(("{", join(each_field(pairs, 0, Vec::new()), ", ").as_str(), "}"))
     }
 }
 fn each(items: &Vec<Json>, i: usize, out: Vec<String>) -> Vec<String> {
@@ -138,7 +138,7 @@ fn each(items: &Vec<Json>, i: usize, out: Vec<String>) -> Vec<String> {
 }
 fn each_field(pairs: &Vec<(String, Json)>, i: usize, out: Vec<String>) -> Vec<String> {
     match(element(pairs, i)) {
-        Some(pair) => each_field(pairs, i + 1, pushed(out, String::from("\"") + pair.0.as_str() + "\": " + written(&pair.1).as_str())),
+        Some(pair) => each_field(pairs, i + 1, pushed(out, str_cat(("\"", pair.0.as_str(), "\": ", written(&pair.1).as_str())))),
         None => out
     }
 }
@@ -155,7 +155,7 @@ fn find<'a>(pairs: &'a Vec<(String, Json)>, name: &str, i: usize) -> Option<&'a 
 }
 
 fn report(text: &str) -> String {
-    match(parse(text)) { Ok(_) => String::from("fine"), Err(e) => String::from("1:") + (e.at + 1).to_string().as_str() + ": " + e.wanted }
+    match(parse(text)) { Ok(_) => String::from("fine"), Err(e) => str_cat(("1:", e.at + 1, ": ", e.wanted)) }
 }
 
 fn main() -> i64 {

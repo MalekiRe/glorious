@@ -53,8 +53,7 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
     let mut fields: Vec<FieldSpec> = Vec::new();
     let mut start = 0usize;
     let n = bs.len();
-    let mut i = 0usize;
-    while({ i <= n }) {
+    for_n(n + 1) { i =>
         let is_sep = if(i == n) { true } else { bs[i] == 44u8 };
         when(is_sep) {
             when(i > start) {
@@ -80,8 +79,7 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
                 }
             };
             start = i + 1
-        };
-        i = i + 1
+        }
     };
     fields
 }
@@ -94,12 +92,9 @@ fn count_distinct_lines(count: usize, stride: usize, field_off: usize, field_sz:
         let addr1 = addr0 + field_sz - 1;
         let l0 = addr0 / line_bytes;
         let l1 = addr1 / line_bytes;
-        let mut cur = l0;
-        while({ cur <= l1 }) {
-            let mut seen = false;
-            for_n(lines.len()) { k => when(lines[k] == cur) { seen = true } };
-            when(not(seen)) { Vec::push(&mut lines, cur) };
-            cur = cur + 1
+        for_range(l0, l1 + 1) { cur =>
+            let seen = any_of(lines.len()) { k => lines[k] == cur };
+            when(not(seen)) { Vec::push(&mut lines, cur) }
         }
     };
     lines.len()

@@ -363,11 +363,11 @@ pub extern "C" fn fill_audio(out_ptr: i32, frames: i32, sample_rate: f64) {
                 } else if(stage == 2i64) {
                     env = sus_level + (env - sus_level) * dec_rate;
                     when(env <= sus_level + 0.001) { env = sus_level; stage = 3i64 }
-                } else if(stage == 4i64) {
-                    env = env * rel_rate;
-                    when(env < 0.00025) { env = 0.0; stage = 0i64 }
                 } else {
-                    ()
+                    when(stage == 4i64) {
+                        env = env * rel_rate;
+                        when(env < 0.00025) { env = 0.0; stage = 0i64 }
+                    }
                 };
 
                 // Modulator brightness decays subtly toward 0.35 for organic FM timbre

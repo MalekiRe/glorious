@@ -40,7 +40,7 @@ fn main() -> List<List<i64>> {
     handle subsets(Cons(3, Cons(5, Cons(8, Cons(2, Nil)))), Nil) {
         // (What `solutions` held is taken out, to be put in the new list.)
         found(picked) =>
-            if(sum(&picked) == 10) { solutions = Cons(picked, replace(&mut solutions, Nil)) };
+            when(sum(&picked) == 10) { solutions = Cons(picked, replace(&mut solutions, Nil)) };
             ()
     };
     replace(&mut solutions, Nil)

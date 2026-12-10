@@ -8,7 +8,7 @@ pub struct User   { pub id: i64, pub name: &'static str, pub active: Bool }
 pub struct Metric { pub tag: &'static str, pub fps: i64, pub ok: Bool }
 
 trait ToJson { fn write_json(&Self, out: &mut String) }
-impl ToJson for i64 { fn write_json(n: &i64, out: &mut String) { out.push_str(format(n).as_str()) } }
+impl ToJson for i64 { fn write_json(n: &i64, out: &mut String) { push_parts(out, (*n,)) } }
 impl<'a> ToJson for StrRef<'a> { fn write_json(s: &StrRef<'a>, out: &mut String) { push_parts(out, ("\"", *s, "\"")) } }
 impl ToJson for Result<(), ()> {
     fn write_json(b: &Result<(), ()>, out: &mut String) { out.push_str(if(*b) { "true" } else { "false" }) }
