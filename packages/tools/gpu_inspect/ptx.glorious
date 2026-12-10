@@ -541,19 +541,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
 
 // ---------------------------------------------------------------- Kernel body parser
 
-fn analyze_kernel_lines(
-    name: String,
-    ptx_ver: &str,
-    ptx_tgt: &str,
-    header_lines: &Vec<String>,
-    body_lines: &Vec<String>,
-    mod_smem_bytes: usize
-) -> PtxKernelStats {
-    let mut st = empty_ptx_stats(name);
-    st.ptx_version = String::from(ptx_ver);
-    st.ptx_target = String::from(ptx_tgt);
-
-    // Parse kernel performance directives in header (`.reqntid`, `.maxntid`, `.maxnreg`, `.minnctapersm`).
+fn parse_kernel_header_directives(header_lines: &Vec<String>, st: &mut PtxKernelStats) {
     for_n(header_lines.len()) { hi =>
         let ln = trim_str(strip_line_comment(header_lines[hi].as_str()));
         when(find_substr(ln, ".reqntid", 0)) { p =>
@@ -568,8 +556,14 @@ fn analyze_kernel_lines(
         when(find_substr(ln, ".minnctapersm", 0)) { p =>
             when(parse_uint_at(ln, p + 13)) { (n, _) => st.min_blocks = n }
         }
-    };
+    }
+}
 
+fn analyze_kernel_body_into(
+    st: &mut PtxKernelStats,
+    body_lines: &Vec<String>,
+    mod_smem_bytes: usize
+) {
     let mut reg_map: HashMap<String, usize> = HashMap::new();
     let mut reg_widths: Vec<usize> = Vec::new();
     let mut reg_is_pred: Vec<Bool> = Vec::new();
@@ -586,7 +580,7 @@ fn analyze_kernel_lines(
         when(not(raw.is_empty()) and { raw != "{" } and { raw != "}" }) {
             when(raw.contains("__glo_smem") and { not(raw.contains("__glo_smem_k")) }) { refs_mod_smem = true };
             if(raw.starts_with(".reg ")) {
-                parse_reg_decls(raw, &mut st)
+                parse_reg_decls(raw, st)
             } else if(raw.starts_with(".shared")) {
                 when(parse_bracket_size(raw)) { (_, sz) => st.smem_bytes = st.smem_bytes + sz }
             } else if(raw.starts_with(".local")) {
@@ -597,14 +591,12 @@ fn analyze_kernel_lines(
             } else if(raw.starts_with(".pragma") or { raw.starts_with(".param") }) {
                 ()
             } else if(raw.ends_with(":")) {
-                // Start a new basic block at label.
                 let lbl = String::from(trim_str(raw.slice(0, raw.len() - 1)));
                 Vec::push(&mut bbs, PtxBB {
                     label: lbl, insts: Vec::new(), succ_labels: Vec::new(), falls_through: true
                 });
                 cur_bb = bbs.len() - 1
             } else {
-                // Instruction line (possibly predicated `@%pN` or `@!%pN`).
                 let mut s = raw;
                 let mut predicated = false;
                 let mut pred_reg_name = String::new();
@@ -621,7 +613,6 @@ fn analyze_kernel_lines(
 
                 classify_inst(mn, predicated, ops_clean, &mut st.mix, &mut local_ptr_regs);
 
-                // Record CFG edges for branches / returns.
                 if(mn == "bra" or { mn.starts_with("bra.") }) {
                     let (tgt, _) = first_word(ops_clean);
                     when(not(tgt.is_empty())) { Vec::push(&mut bbs[cur_bb].succ_labels, String::from(tgt)) };
@@ -630,7 +621,6 @@ fn analyze_kernel_lines(
                     when(not(predicated)) { bbs[cur_bb].falls_through = false }
                 };
 
-                // Record defs & uses for liveness analysis.
                 let mut rec = PtxInstRec { defs: Vec::new(), uses: Vec::new() };
                 when(not(pred_reg_name.is_empty())) {
                     let pid = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, pred_reg_name.as_str());
@@ -643,7 +633,6 @@ fn analyze_kernel_lines(
                         push_unique_id(&mut rec.uses, id)
                     }
                 } else if(mn == "call") {
-                    // `call (%rOut), fn_name, (%rArg0, ...)`
                     match(find_substr(ops_clean, "),", 0)) {
                         Some(p) =>
                             let drs = extract_vregs(ops_clean.slice(0, p));
@@ -701,9 +690,6 @@ fn analyze_kernel_lines(
     st.peak_live_regs = peak_regs;
     st.peak_live_preds = peak_preds;
 
-    // Physical SASS register estimate from static PTX liveness:
-    // Add modest ABI/address-lowering headroom (+4 regs), respect explicit `.maxnreg`,
-    // and ensure a realistic floor of 8 registers for non-empty kernels.
     let raw_est = if(st.mix.total_insts == 0) { 8usize }
         else {
             let e = peak_regs + 4;
@@ -713,7 +699,6 @@ fn analyze_kernel_lines(
     st.high_reg_pressure = st.est_phys_regs > 64;
     st.has_spills = st.local_bytes > 0 or { st.mix.local_loads > 0 } or { st.mix.local_stores > 0 };
 
-    // Finalize roofline metrics.
     let flops = st.mix.fp32 + st.mix.fma * 2 + st.mix.fp16_bf16 * 2 + st.mix.dp4a * 8;
     st.mix.flops_est = flops;
     if(st.mix.gmem_bytes_est > 0) {
@@ -725,8 +710,22 @@ fn analyze_kernel_lines(
     } else {
         st.mix.arith_intensity_x100 = 0;
         st.mix.roofline_class = if(flops > 0) { String::from("compute-only") } else { String::from("control/sync") }
-    };
+    }
+}
 
+fn analyze_kernel_lines(
+    name: String,
+    ptx_ver: &str,
+    ptx_tgt: &str,
+    header_lines: &Vec<String>,
+    body_lines: &Vec<String>,
+    mod_smem_bytes: usize
+) -> PtxKernelStats {
+    let mut st = empty_ptx_stats(name);
+    st.ptx_version = String::from(ptx_ver);
+    st.ptx_target = String::from(ptx_tgt);
+    parse_kernel_header_directives(header_lines, &mut st);
+    analyze_kernel_body_into(&mut st, body_lines, mod_smem_bytes);
     st
 }
 
