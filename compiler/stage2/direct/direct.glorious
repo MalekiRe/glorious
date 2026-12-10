@@ -330,6 +330,33 @@ fn shift_binds(xs: &Vec<Binding>, offset: usize) -> Vec<Binding> {
 fn ctors_of_type(le: &LowerEnv, decl: usize) -> Vec<usize> { match(HashMap::get(&le.ctors_of, &decl)) { Some(v) => clone(v), None => Vec::new() } }
 fn is_never_name(s: &str) -> Bool { s == "!" or { s == "Never" } }
 fn is_never_ty(cx: &Cx, st: usize) -> Bool { is_k(cx, st, T_CON) and { is_never_name(cx.s.heads[cx.s.nodes[st].h].name.as_str()) } }
+fn is_never_expr(cx: &Cx, le: &LowerEnv, e: usize) -> Bool { is_never_ty(cx, resolve_store_ty(cx, le, expr_store_ty(cx, e))) }
+fn never_val(anf: &mut OpenAnf, va: Atom, rty: usize) -> (Atom, usize) / {CoreEmit} {
+    if(anf.done.is_some()) { (Atom::Int(0i128), rty) } else { (anf_let(anf, Rhs::Atom(va), rty), rty) }
+}
+fn check_fixed_array_bounds(cx: &Cx, le: &LowerEnv, el_st: usize, n_val: i128) / {LowerErr} {
+    when(n_val < 0i128 or { n_val > 1048576i128 }) {
+        abort_lower(str_cat(("fixed array length ", n_val, " exceeds maximum supported length 1048576")))
+    };
+    let mut total = n_val;
+    let mut cur = resolve_store_ty(cx, le, el_st);
+    let mut depth = 0usize;
+    while({ depth < 16 and { total > 0i128 } and { is_k(cx, cur, T_CON) } and { cx.s.heads[cx.s.nodes[cur].h].name.as_str() == "Fixed" } and { cx.s.nodes[cur].n >= 2 } }) {
+        match(type_nat_val(cx, le, cx.s.kids[cx.s.nodes[cur].a + 1], 0)) {
+            Some(m) =>
+                when(m < 0i128 or { m > 1048576i128 }) {
+                    abort_lower(str_cat(("fixed array length ", m, " exceeds maximum supported length 1048576")))
+                };
+                when(m > 0i128 and { total > 33554432i128 / m }) {
+                    abort_lower(str_cat(("fixed array total element count exceeds maximum supported size 33554432")))
+                };
+                total = total * m,
+            None => ()
+        };
+        cur = resolve_store_ty(cx, le, cx.s.kids[cx.s.nodes[cur].a]);
+        depth = depth + 1
+    }
+}
 fn expr_key(file: usize, node: usize) -> usize { file * 10000000 + node }
 
 fn scalar_bits(name: &str) -> Option<i128> {
@@ -458,15 +485,16 @@ fn lower_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, t: usize) -> usize / {Co
             Some(2i128) => emit_ty(Ty::Never), Some(0i128) => le.int_ty,
             Some(1i128) =>
                 let ps0 = parts(&cx.s, x);
-                let el_ty = if(ps0.len() > 0) { lower_ty(p, cx, le, ps0[0]) } else { le.unit_ty };
-                let n_val = if(ps0.len() > 1) { match(type_nat_val(cx, le, ps0[1], 0)) { Some(v) => v as usize, None => 0 } } else { 0 };
+                let el_st = if(ps0.len() > 0) { ps0[0] } else { NONE };
+                let n_val = if(ps0.len() > 1) { match(type_nat_val(cx, le, ps0[1], 0)) { Some(v) => check_fixed_array_bounds(cx, le, el_st, v); v as usize, None => 0 } } else { 0 };
+                let el_ty = if(el_st != NONE) { lower_ty(p, cx, le, el_st) } else { le.unit_ty };
                 emit_ty(Ty::Data(FIXED_NAME, emit_ty_list(vec2(el_ty, emit_ty(Ty::Data(LEN_BASE + n_val, empty())))))),
             Some(b) => emit_ty(Ty::Scalar(b)),
             None =>
                 let tdecl = if(decl != NONE and { p.decls[decl].kind == K_CTOR } and { p.decls[decl].owner != NAMES_NO }) { p.decls[decl].owner } else { decl };
                 if(tdecl == NONE or { p.decls[tdecl].kind != K_TYPE }) {
                     match(type_nat_val(cx, le, x, 0)) {
-                        Some(nv) => if(nv >= 0i128) { emit_ty(Ty::Data(LEN_BASE + (nv as usize), empty())) } else { le.int_ty },
+                        Some(nv) => if(nv >= 0i128 and { nv <= 4611686018427387900i128 }) { emit_ty(Ty::Data(LEN_BASE + (nv as usize), empty())) } else { le.int_ty },
                         None => le.int_ty
                     }
                 } else {
@@ -750,8 +778,8 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
 fn classify_lower_diag(msg: &str) -> (&'static str, &'static str) {
     if(msg.starts_with("comptime_assert") or { msg.starts_with("comptime:") } or { msg.contains("comptime ") }) {
         ("E0501", "ensure the compile-time assertion holds and all operands are compile-time constants")
-    } else if(msg.contains("for_fields") or { msg.contains("for_variants") } or { msg.contains("unroll") }) {
-        ("E0502", "pass a concrete struct or tuple type to `for_fields`/`for_fields_of`, a concrete enum type to `for_variants`/`for_variants_of`, or a non-negative compile-time integer <= 1024 to `unroll`")
+    } else if(msg.contains("for_fields") or { msg.contains("for_variants") } or { msg.contains("unroll") } or { msg.contains("fixed array ") }) {
+        ("E0502", "pass a concrete struct or tuple type to `for_fields`/`for_fields_of`, a concrete enum type to `for_variants`/`for_variants_of`, a compile-time integer <= 1024 to `unroll`, or a fixed array within the supported length/size limits")
     } else if(msg.contains("unresolved ")) {
         ("E0503", "verify that the target type implements the required trait or method and that all generic parameters resolve concretely")
     } else if(msg.contains("borrow") or { msg.contains("field ") } or { msg.contains("record ") } or { msg.contains("pattern") } or { msg.contains("label") }) {
@@ -2344,11 +2372,32 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                 let tty = emit_ty(Ty::Tuple(emit_ty_list(tys))); (anf_ctor(anf, 0, atoms, tty), tty)
             },
         HExpr::Array(sp) => let atoms = map_n(sp.len) { i => lower_expr(p, cx, le, fc, anf, cx.hir.ids[sp.start + i]).0 }; let rty = expr_ty(p, cx, le, e); (anf_ctor(anf, FIXED_BASE + sp.len, atoms, rty), rty),
-        HExpr::Repeat(val_e, cnt_e) => if(val_e != HNONE and { cnt_e != HNONE }) { let ((va, _), (na, _), rty) = (lower_expr(p, cx, le, fc, anf, val_e), lower_expr(p, cx, le, fc, anf, cnt_e), expr_ty(p, cx, le, e)); (anf_prim(anf, Prim::Fixed(0), vec2(va, na), rty), rty) } else { lower_unit(le, anf) },
+        HExpr::Repeat(val_e, cnt_e) => if(val_e != HNONE and { cnt_e != HNONE }) {
+            let rty = expr_ty(p, cx, le, e);
+            let (va, vty) = lower_expr(p, cx, le, fc, anf, val_e);
+            when(is_never_expr(cx, le, val_e)) { return(never_val(anf, va, rty), @lower_expr_raw) };
+            let (na, _) = lower_expr(p, cx, le, fc, anf, cnt_e);
+            let arr_st = resolve_store_ty(cx, le, expr_store_ty(cx, e));
+            when(is_k(cx, arr_st, T_CON) and { cx.s.nodes[arr_st].n >= 2 }) {
+                when(type_nat_val(cx, le, cx.s.kids[cx.s.nodes[arr_st].a + 1], 0)) { nv =>
+                    when(nv < 0i128 or { nv > 1048576i128 }) {
+                        abort_at(p, fc.file, Tree::span(t, cst).0, str_cat(("fixed array length ", nv, " exceeds maximum supported length 1048576")))
+                    };
+                    let n_u = nv as usize;
+                    let el_sz = lay_of_ty(vty).size;
+                    when(n_u > 0 and { el_sz > 0 } and { n_u > 268435456 / el_sz }) {
+                        abort_at(p, fc.file, Tree::span(t, cst).0, str_cat(("fixed array byte size exceeds maximum supported size 268435456 (length ", n_u, ", element size ", el_sz, ")")))
+                    }
+                }
+            };
+            (anf_prim(anf, Prim::Fixed(0), vec2(va, na), rty), rty)
+        } else { lower_unit(le, anf) },
         HExpr::Record(head_decl, head_cst, fsp, _) => lower_record(p, cx, le, fc, anf, e, head_decl, head_cst, fsp, cst),
         HExpr::Field(base_e, ntok, tidx) =>
             let (base_st, f_st) = (expr_store_ty(cx, base_e), expr_store_ty(cx, e));
-            let (idx, rty, x0) = (field_expr_index(p, cx, le, t, ntok, tidx, base_st), expr_ty(p, cx, le, e), resolve_store_ty(cx, le, base_st));
+            let (rty, x0) = (expr_ty(p, cx, le, e), resolve_store_ty(cx, le, base_st));
+            when(is_never_ty(cx, x0)) { let (ba, _) = lower_expr(p, cx, le, fc, anf, base_e); return(never_val(anf, ba, rty), @lower_expr_raw) };
+            let idx = field_expr_index(p, cx, le, t, ntok, tidx, base_st);
             if(is_k(cx, x0, T_REF)) {
                 let (ba, bty) = lower_expr(p, cx, le, fc, anf, base_e);
                 let fp = anf_mem(anf, MemOp::Focus, vec2(ba, Atom::Int(idx as i128)), bty, emit_ty(Ty::Ref(rty)));
@@ -2414,10 +2463,16 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
         HExpr::Borrow(inner, flags) =>
             let (uniq, stars) = (borrow_mut(flags), hir_borrow_stars(flags));
             if(stars > 0) { let (ra0, rcur0) = lower_expr(p, cx, le, fc, anf, inner); (anf_deref_n(anf, ra0, rcur0, stars - 1).0, expr_ty(p, cx, le, e)) } else { lower_borrow(p, cx, le, fc, anf, inner, uniq) },
-        HExpr::Deref(inner, stars) => let (ra0, rcur0) = lower_expr(p, cx, le, fc, anf, inner); (anf_deref_n(anf, ra0, rcur0, stars).0, expr_ty(p, cx, le, e)),
+        HExpr::Deref(inner, stars) =>
+            when(is_never_expr(cx, le, inner)) { let (ra0, _) = lower_expr(p, cx, le, fc, anf, inner); return(never_val(anf, ra0, expr_ty(p, cx, le, e)), @lower_expr_raw) };
+            let (ra0, rcur0) = lower_expr(p, cx, le, fc, anf, inner); (anf_deref_n(anf, ra0, rcur0, stars).0, expr_ty(p, cx, le, e)),
         HExpr::Binary(op_tok, op_decl, lhs, rhs) => lower_binary(p, cx, le, fc, anf, e, op_tok, op_decl, lhs, rhs),
         HExpr::Unary(op_tok, op_decl, inner) =>
-            if(op_tok == HNONE) { abort_lower(String::from("empty unary")) } else {
+            if(op_tok == HNONE) { abort_lower(String::from("empty unary")) }
+            else if(is_never_expr(cx, le, inner)) {
+                let (ea, _) = lower_expr(p, cx, le, fc, anf, inner);
+                never_val(anf, ea, expr_ty(p, cx, le, e))
+            } else {
                 let op = Tree::token_text(t, op_tok);
                 if(op == "-") {
                     let est = expr_store_ty(cx, inner);
@@ -2440,7 +2495,11 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                 } else { abort_lower(String::from("unsupported unary op ") + op) }
             },
         HExpr::As(inner, _) =>
-            if(inner == HNONE) { abort_lower(String::from("empty as expr")) } else {
+            if(inner == HNONE) { abort_lower(String::from("empty as expr")) }
+            else if(is_never_expr(cx, le, inner)) {
+                let (va, _) = lower_expr(p, cx, le, fc, anf, inner);
+                never_val(anf, va, expr_ty(p, cx, le, e))
+            } else {
                 let ((va, vty), rty) = (lower_expr(p, cx, le, fc, anf, inner), expr_ty(p, cx, le, e));
                 let (src_fl, dst_fl, sw, dw) = (is_float_store(cx, le, expr_store_ty(cx, inner)), is_float_store(cx, le, expr_store_ty(cx, e)), atom_int_width(va, vty), int_width_of(rty));
                 let prim = if(not(src_fl) and { not(dst_fl) }) { Prim::Conv(sw, dw) } else { Prim::FloatAs(if(not(src_fl)) { 0 } else if(not(dst_fl)) { 1 } else { 2 }, sw, dw) };
@@ -2506,6 +2565,8 @@ fn lower_index_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, 
 }
 fn lower_index_val(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, base_e: usize, idx_e: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (base_st, elem_ty) = (expr_store_ty(cx, base_e), expr_ty(p, cx, le, e));
+    when(is_never_expr(cx, le, base_e)) { let (ba, _) = lower_expr(p, cx, le, fc, anf, base_e); return(never_val(anf, ba, elem_ty), @lower_index_val) };
+    when(is_never_expr(cx, le, idx_e)) { let _ = lower_expr(p, cx, le, fc, anf, base_e); let (ia, _) = lower_expr(p, cx, le, fc, anf, idx_e); return(never_val(anf, ia, elem_ty), @lower_index_val) };
     if(ref_depth(cx, le, base_st) > 0 or { is_direct_place(cx, le, fc, base_e) }) { let (ep, _) = lower_borrow(p, cx, le, fc, anf, e, false); (anf_load(anf, ep, elem_ty), elem_ty) }
     else {
         let ((ba, bty), (cap_atoms, cap_tys, base_binds)) = (lower_expr(p, cx, le, fc, anf, base_e), capture_env(fc));
@@ -2602,12 +2663,21 @@ fn is_if2_call(p: &Source, t: &Tree, cx: &Cx, le: &LowerEnv, e: usize) -> Option
 
 fn lower_binary(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, op_tok: usize, op_decl: usize, lhs: usize, rhs: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (t, rty) = (ftree(p, fc.file), expr_ty(p, cx, le, e));
+    when(is_never_expr(cx, le, lhs)) {
+        let (la, _) = lower_expr(p, cx, le, fc, anf, lhs);
+        return(never_val(anf, la, rty), @lower_binary)
+    };
     let op = Tree::token_text(t, op_tok);
     if(op == "else" and { is_prelude_fn(p, op_decl, "else") } and { is_if2_call(p, t, cx, le, lhs).is_some() or { is_result_ty(cx, le, lhs) } }) {
         match(is_if2_call(p, t, cx, le, lhs)) { Some((c_e, th_e)) => lower_if(p, cx, le, fc, anf, c_e, th_e, rhs, rty), None => lower_result_else(p, cx, le, fc, anf, lhs, rhs, rty) }
     } else if(op == "and" and { is_prelude_fn(p, op_decl, "and") } and { is_result_expr(cx, le, lhs) } and { is_block_result_ty(cx, le, rhs) }) {
         match(cx.hir.ex[lhs]) { HExpr::Is(scrut, pat) => lower_is_expr(p, cx, le, fc, anf, scrut, pat, rhs, HNONE, rty, false), _ => lower_short_circuit(p, cx, le, fc, anf, lhs, rhs, rty, true) }
     } else if(op == "or" and { is_prelude_fn(p, op_decl, "or") } and { is_result_ty(cx, le, lhs) } and { is_block_result_ty(cx, le, rhs) }) { lower_short_circuit(p, cx, le, fc, anf, lhs, rhs, rty, false) }
+    else if(is_never_expr(cx, le, rhs)) {
+        let _ = lower_expr(p, cx, le, fc, anf, lhs);
+        let (ra, _) = lower_expr(p, cx, le, fc, anf, rhs);
+        never_val(anf, ra, rty)
+    }
     else if(op_decl != HNONE and { p.decls[op_decl].kind == K_FN or { p.decls[op_decl].kind == K_BLOCK_FN } }) { lower_op_fn_call(p, cx, le, fc, anf, op_decl, &vec2(lhs, rhs), e, rty) }
     else {
         let lhs_st = coerced_store_ty(cx, lhs);
@@ -2866,6 +2936,10 @@ fn build_call_store_ty(cx: &mut Cx, le: &LowerEnv, callee: usize, recv_st: usize
 fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, recv_e: usize, mtok: usize, args_sp: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
     when(mtok == HNONE) { abort_lower(String::from("malformed dot-method call")) };
     let (t, args, rty, recv_st) = (ftree(p, fc.file), hir_ids(cx, args_sp), expr_ty(p, cx, le, e), expr_store_ty(cx, recv_e));
+    when(is_never_ty(cx, resolve_store_ty(cx, le, recv_st))) {
+        let (ra, _) = lower_expr(p, cx, le, fc, anf, recv_e);
+        return(never_val(anf, ra, rty), @lower_dot_call)
+    };
     let (mname, call_st) = (Tree::token_text(t, mtok), build_call_store_ty(cx, le, HNONE, recv_st, &args, e));
     match(resolve_method_call(p, cx, le, recv_st, mname, NONE, call_st)) {
         Some((fid, fty, want_refs)) => let mut full = vec1(recv_e); append_vec(&mut full, &args); lower_fn_call(p, cx, le, fc, anf, fid, fty, &full, want_refs, rty),
@@ -4763,12 +4837,12 @@ fn lower_op_arm(
         };
         let (has_k, k_param_slot, k_ty) = (sub_ps.len > ops_ps.len(), ops_ps.len(), if(op_res != NO) { emit_ty(Ty::Fn(emit_ty_list(vec1(op_res)), rty)) } else { le.unit_ty });
         let mut is_dir_arm = false;
-        if(has_k) {
-            let kq = cx.hir.ids[sub_ps.start + k_param_slot];
-            collect_mut_pat_lids(cx, kq, &mut mut_lids);
-            Vec::push(&mut arm_ptys, k_ty);
-            Vec::push(&mut arm_pats, lower_param_pat(p, cx, le, fci, kq, k_ty, NONE, k_param_slot, &mut d, &mut wds));
-            when(op_res != NO) {
+        if(op_res != NO) {
+            if(has_k) {
+                let kq = cx.hir.ids[sub_ps.start + k_param_slot];
+                collect_mut_pat_lids(cx, kq, &mut mut_lids);
+                Vec::push(&mut arm_ptys, k_ty);
+                Vec::push(&mut arm_pats, lower_param_pat(p, cx, le, fci, kq, k_ty, NONE, k_param_slot, &mut d, &mut wds));
                 match(cx.hir.pt[kq]) {
                     HPat::Wild =>
                         Vec::push(&mut fci.binds, Binding { local_id: WILD_PARAM_BASE + k_param_slot, slot: k_param_slot, ty: k_ty, is_cell: false, st: NONE, flag_slot: NONE, flag_info: FLAG_RESUMPTION }),
@@ -4780,12 +4854,30 @@ fn lower_op_arm(
                         fci.binds[bi_last] = Binding { local_id: kb.local_id, slot: kb.slot, ty: kb.ty, is_cell: kb.is_cell, st: kb.st, flag_slot: kb.flag_slot, flag_info: k_flag },
                     _ => ()
                 }
+            } else {
+                Vec::push(&mut arm_ptys, k_ty); Vec::push(&mut arm_pats, emit_pat(Pat::Wild))
             }
-        }
-        else when(op_res != NO) { Vec::push(&mut arm_ptys, k_ty); Vec::push(&mut arm_pats, emit_pat(Pat::Wild)) };
+        };
         let mut ofn = open_synth(fci, "%hop_");
         let mut ai0 = open_anf(d);
         emit_wild_drops(le, fci, &mut ai0, &wds);
+        when(op_res == NO and { has_k }) {
+            let kq = cx.hir.ids[sub_ps.start + k_param_slot];
+            match(cx.hir.pt[kq]) {
+                HPat::Bind(k_lid, _, _) =>
+                    when(stmts_use_lid(cx, stmts, 0, stmts.len, k_lid)) {
+                        collect_mut_pat_lids(cx, kq, &mut mut_lids);
+                        let nk_fn_ty = emit_ty(Ty::Fn(emit_ty_list(vec1(le.unit_ty)), rty));
+                        let mut nk_ofn = open_synth(fci, "%never_k_");
+                        with_clause(&mut nk_ofn, vec1(emit_pat(Pat::Wild)), 1) { na => anf_let(na, Rhs::Atom(Atom::Int(0i128)), rty) };
+                        let nk_fid = close_fn(nk_ofn, Vec::new(), vec1(le.unit_ty), rty);
+                        let kv = anf_closure(&mut ai0, nk_fid, Vec::new(), nk_fn_ty);
+                        let kslot = match(kv) { Atom::Var(s) => s, _ => 0 };
+                        Vec::push(&mut fci.binds, Binding { local_id: k_lid, slot: kslot, ty: nk_fn_ty, is_cell: false, st: NONE, flag_slot: NONE, flag_info: FLAG_NO_DROP })
+                    },
+                _ => ()
+            }
+        };
         let bi = if(not(has_k) and { op_res != NO }) {
             let (vi, _) = lower_stmts_with_cells(p, cx, le, fci, &mut ai0, stmts, 0, bind_start, &mut_lids);
             finish_anf_tail(&mut ai0, Atom::Var(k_param_slot), vec1(vi))

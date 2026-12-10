@@ -768,7 +768,7 @@ fn can_spec_arm_bb(f: &SFn, def_i: &Vec<usize>, bb: usize) -> (Bool, Bool) {
             when(live > 6) { return((false, false), @can_spec_arm_bb) };
             let ok = match(inst.op) {
                 SOp::Nop => true, SOp::ConstInt(_) => true, SOp::Copy(_) => true,
-                SOp::Cast(_, _) => true, SOp::Cmp(_, _, _) => true, SOp::Select(_, _, _) => true,
+                SOp::Cast(cop, _) => not(cop is SCast::FPToSI or { cop is SCast::FPToUI }), SOp::Cmp(_, _, _) => true, SOp::Select(_, _, _) => true,
                 SOp::CheckedBin(k, _, _) => has_chk = true; k <= 5 and { inst.ty is STy::I32 or { inst.ty is STy::I64 } },
                 SOp::Bin(op, _, bv) => match(op) {
                     SBin::Add => true, SBin::Sub => true, SBin::Mul => true,
