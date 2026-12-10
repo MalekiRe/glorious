@@ -1,0 +1,343 @@
+// Glorious Live Binary Hotpatching (`glorious-patch`) Safety Simulator (`hotpatch_sim`)
+// Real Glorious WASM live process state-machine, FNV-1a side-table adapter,
+// and static effect/FFI safety gate compiled with `glorious2-base wasm --lib`.
+
+use std::vec::{Vec};
+use std::wasm::{wasm_write_str};
+
+const S_FRAME: usize = 0;
+const S_COUNT: usize = 1;
+const S_MULT: usize = 2;
+const S_EXT_BONUS: usize = 3;
+const S_VERSION: usize = 4;
+const S_FORMULA: usize = 5;
+const S_REORDERED: usize = 6;
+const S_HAS_EXT: usize = 7;
+const S_PATCH_CNT: usize = 8;
+const S_REJECT_CNT: usize = 9;
+const S_HIST_LEN: usize = 10;
+const S_SPARK_LEN: usize = 11;
+const S_LAST_OUT: usize = 12;
+const S_HIST_BASE: usize = 16;   // up to 12 entries * 4 i64s = 48 slots (16..63)
+const S_SPARK_BASE: usize = 64;  // 48 sparkline i64 samples (64..111)
+const TOTAL_SLOTS: usize = 120;
+
+fn rd(h: usize, slot: usize) -> i64 {
+    unsafe { ptr_read<i64>(h + slot * 8, 64) }
+}
+
+fn wr(h: usize, slot: usize, v: i64) {
+    unsafe { ptr_write(h + slot * 8, 64, v) }
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    let bs = s.as_bytes();
+    out.push('"');
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else { out.push(c as char) }
+    };
+    out.push('"')
+}
+
+fn pack_string(s: &str) -> i64 {
+    let (op, ol) = unsafe { wasm_write_str(s) };
+    int_or(int_shl(op as i64, 32i64), ol as i64)
+}
+
+// Exact FNV-1a 64-bit extension key matching `packages/tools/patch/diff/diff.glorious`
+fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
+    let mut h = 1469598103934665603i64;
+    let tb = type_name.as_bytes();
+    for_n(tb.len()) { i => h = int_wrapping_mul(int_xor(h, int(tb[i])), 1099511628211i64) };
+    h = int_wrapping_mul(int_xor(h, 46i64), 1099511628211i64);
+    let fb = field_name.as_bytes();
+    for_n(fb.len()) { i => h = int_wrapping_mul(int_xor(h, int(fb[i])), 1099511628211i64) };
+    if(h >= 0i64) { h as u64 } else { int_or(int_and(h, 9223372036854775807i64) as u64, 9223372036854775808u64) }
+}
+
+// Semantic effect subset checker matching `glorious-patch` safety gate
+fn effects_subset(new_eff_mask: i64, old_eff_mask: i64) -> Bool {
+    int_and(new_eff_mask, old_eff_mask) == new_eff_mask
+}
+
+fn eval_output(count: i64, mult: i64, bonus: i64, formula: i64) -> i64 {
+    let wave = ((count % 12) - 6) * 2;
+    if(formula == 1i64) {
+        // v2 hotfix: boosted gain + 100 offset
+        (count % 24) * mult + 100 + wave
+    } else if(formula == 2i64) {
+        // side-table bonus field added
+        (count % 24) * mult + bonus + wave
+    } else {
+        // v1 baseline
+        (count % 24) * mult + wave
+    }
+}
+
+fn push_history(h: usize) {
+    let len = rd(h, S_HIST_LEN) as usize;
+    let idx = if(len < 12) { len } else {
+        // shift left
+        for_n(11) { i =>
+            let dst = S_HIST_BASE + i * 4;
+            let src = S_HIST_BASE + (i + 1) * 4;
+            wr(h, dst, rd(h, src));
+            wr(h, dst + 1, rd(h, src + 1));
+            wr(h, dst + 2, rd(h, src + 2));
+            wr(h, dst + 3, rd(h, src + 3))
+        };
+        11
+    };
+    let base = S_HIST_BASE + idx * 4;
+    wr(h, base, rd(h, S_VERSION));
+    wr(h, base + 1, rd(h, S_FORMULA));
+    wr(h, base + 2, rd(h, S_REORDERED));
+    wr(h, base + 3, rd(h, S_HAS_EXT));
+    when(len < 12) { wr(h, S_HIST_LEN, (len + 1) as i64) }
+}
+
+fn push_spark(h: usize, val: i64) {
+    let len = rd(h, S_SPARK_LEN) as usize;
+    if(len < 48) {
+        wr(h, S_SPARK_BASE + len, val);
+        wr(h, S_SPARK_LEN, (len + 1) as i64)
+    } else {
+        for_n(47) { i =>
+            wr(h, S_SPARK_BASE + i, rd(h, S_SPARK_BASE + i + 1))
+        };
+        wr(h, S_SPARK_BASE + 47, val)
+    }
+}
+
+fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym: &str) -> String {
+    let frame = rd(h, S_FRAME);
+    let count = rd(h, S_COUNT);
+    let mult = rd(h, S_MULT);
+    let bonus = rd(h, S_EXT_BONUS);
+    let ver = rd(h, S_VERSION);
+    let formula = rd(h, S_FORMULA);
+    let reordered = rd(h, S_REORDERED);
+    let has_ext = rd(h, S_HAS_EXT);
+    let patches = rd(h, S_PATCH_CNT);
+    let rejects = rd(h, S_REJECT_CNT);
+    let hist_len = rd(h, S_HIST_LEN);
+    let spark_len = rd(h, S_SPARK_LEN) as usize;
+    let last_out = rd(h, S_LAST_OUT);
+    let ext_key = ext_field_key("State", "bonus");
+
+    let mut out = String::with_capacity(2048);
+    out.push_str("{\"frame\":");
+    out.push_str(format(&frame).as_str());
+    out.push_str(",\"version\":");
+    out.push_str(format(&ver).as_str());
+    out.push_str(",\"count\":");
+    out.push_str(format(&count).as_str());
+    out.push_str(",\"mult\":");
+    out.push_str(format(&mult).as_str());
+    out.push_str(",\"bonus\":");
+    out.push_str(format(&bonus).as_str());
+    out.push_str(",\"output\":");
+    out.push_str(format(&last_out).as_str());
+    out.push_str(",\"formula\":");
+    out.push_str(format(&formula).as_str());
+    out.push_str(",\"reordered\":");
+    out.push_str(if(reordered != 0i64) { "true" } else { "false" });
+    out.push_str(",\"hasSideTable\":");
+    out.push_str(if(has_ext != 0i64) { "true" } else { "false" });
+    out.push_str(",\"extFieldKey\":");
+    out.push_str(format(&ext_key).as_str());
+    out.push_str(",\"appliedPatches\":");
+    out.push_str(format(&patches).as_str());
+    out.push_str(",\"blockedPatches\":");
+    out.push_str(format(&rejects).as_str());
+    out.push_str(",\"canRollback\":");
+    out.push_str(if(hist_len > 0i64) { "true" } else { "false" });
+    out.push_str(",\"historyDepth\":");
+    out.push_str(format(&hist_len).as_str());
+    out.push_str(",\"status\":");
+    push_json_escaped(&mut out, status);
+    out.push_str(",\"verdict\":");
+    push_json_escaped(&mut out, verdict);
+    out.push_str(",\"detail\":");
+    push_json_escaped(&mut out, detail);
+    out.push_str(",\"trampoline\":");
+    push_json_escaped(&mut out, tramp_sym);
+
+    // Physical memory layout of live `State`
+    out.push_str(",\"layout\":{\"byteSize\":16,\"align\":8,\"fields\":[");
+    out.push_str("{\"name\":\"count\",\"type\":\"i64\",\"offset\":0,\"size\":8,\"storage\":\"inline\"}");
+    out.push_str(",{\"name\":\"mult\",\"type\":\"i64\",\"offset\":8,\"size\":8,\"storage\":\"inline\"}");
+    when(has_ext != 0i64) {
+        out.push_str(",{\"name\":\"bonus\",\"type\":\"i64\",\"offset\":-1,\"size\":8,\"storage\":\"side-table (__glo_ext_get)\"}")
+    };
+    out.push_str("]},\"sparkline\":[");
+    for_n(spark_len) { i =>
+        when(i > 0) { out.push(',') };
+        let sv = rd(h, S_SPARK_BASE + i);
+        out.push_str(format(&sv).as_str())
+    };
+    out.push_str("]}");
+    out
+}
+
+#[export_name = "sim_init"]
+pub extern "C" fn sim_init() -> i32 {
+    let h = unsafe { mem_alloc(TOTAL_SLOTS * 8, 8) };
+    for_n(TOTAL_SLOTS) { i => wr(h, i, 0i64) };
+    wr(h, S_FRAME, 1i64);
+    wr(h, S_COUNT, 1i64);
+    wr(h, S_MULT, 3i64);
+    wr(h, S_EXT_BONUS, 40i64);
+    wr(h, S_VERSION, 1i64);
+    wr(h, S_FORMULA, 0i64);
+    let y0 = eval_output(1i64, 3i64, 40i64, 0i64);
+    wr(h, S_LAST_OUT, y0);
+    push_spark(h, y0);
+    h as i32
+}
+
+#[export_name = "sim_free"]
+pub extern "C" fn sim_free(sim_ptr: i32) {
+    when(sim_ptr != 0i32) { unsafe { mem_free(sim_ptr as usize) } }
+}
+
+#[export_name = "sim_tick"]
+pub extern "C" fn sim_tick(sim_ptr: i32) -> i64 {
+    let h = sim_ptr as usize;
+    let frame = rd(h, S_FRAME) + 1;
+    let count = rd(h, S_COUNT) + 1;
+    let mult = rd(h, S_MULT);
+    let has_ext = rd(h, S_HAS_EXT);
+    let mut bonus = rd(h, S_EXT_BONUS);
+    // When side-table field `bonus` is active, `__glo_ext_set` updates it live every tick!
+    when(has_ext != 0i64) {
+        bonus = 40 + ((count * 5) % 80);
+        wr(h, S_EXT_BONUS, bonus)
+    };
+    let formula = rd(h, S_FORMULA);
+    let y = eval_output(count, mult, bonus, formula);
+    wr(h, S_FRAME, frame);
+    wr(h, S_COUNT, count);
+    wr(h, S_LAST_OUT, y);
+    push_spark(h, y);
+
+    let sym = if(formula == 1i64) { "__glo_patch_body_v2" }
+        else if(formula == 2i64) { "__glo_patch_ext_v3" }
+        else { "__glo_x86_step_v1" };
+    let s = build_snapshot(h, "RUNNING", "LIVE", "Process ticking continuously (0 restarts)", sym);
+    pack_string(s.as_str())
+}
+
+#[export_name = "sim_snapshot"]
+pub extern "C" fn sim_snapshot(sim_ptr: i32) -> i64 {
+    let h = sim_ptr as usize;
+    let formula = rd(h, S_FORMULA);
+    let sym = if(formula == 1i64) { "__glo_patch_body_v2" }
+        else if(formula == 2i64) { "__glo_patch_ext_v3" }
+        else { "__glo_x86_step_v1" };
+    let s = build_snapshot(h, "RUNNING", "LIVE", "Live snapshot ready", sym);
+    pack_string(s.as_str())
+}
+
+#[export_name = "sim_apply_patch"]
+pub extern "C" fn sim_apply_patch(sim_ptr: i32, patch_id: i32) -> i64 {
+    let h = sim_ptr as usize;
+    if(patch_id == 0i32) {
+        // 0: Body-only hotfix -> SAFE [patch]
+        push_history(h);
+        let next_v = rd(h, S_VERSION) + 1;
+        wr(h, S_VERSION, next_v);
+        wr(h, S_FORMULA, 1i64);
+        wr(h, S_PATCH_CNT, rd(h, S_PATCH_CNT) + 1);
+        let y = eval_output(rd(h, S_COUNT), rd(h, S_MULT), rd(h, S_EXT_BONUS), 1i64);
+        wr(h, S_LAST_OUT, y);
+        let s = build_snapshot(
+            h, "PATCHED", "SAFE [patch]",
+            "Atomically patched 14-byte JMP trampoline for `step_output` (+100 boost). ZERO restart, live State { count, mult } preserved!",
+            "__glo_patch_body_v2"
+        );
+        pack_string(s.as_str())
+    } else if(patch_id == 1i32) {
+        // 1: Reorder struct fields -> LAYOUT [zero-move]
+        push_history(h);
+        let next_v = rd(h, S_VERSION) + 1;
+        wr(h, S_VERSION, next_v);
+        wr(h, S_REORDERED, if(rd(h, S_REORDERED) == 0i64) { 1i64 } else { 0i64 });
+        wr(h, S_PATCH_CNT, rd(h, S_PATCH_CNT) + 1);
+        let s = build_snapshot(
+            h, "PATCHED", "LAYOUT [zero-move]",
+            "Source declared `struct State { mult: i64, count: i64 }`. Zero-move layout adapter kept physical offsets `count @+0, mult @+8` intact!",
+            "__glo_patch_zero_move"
+        );
+        pack_string(s.as_str())
+    } else if(patch_id == 2i32) {
+        // 2: Add field `bonus: i64` -> LAYOUT [side-table]
+        push_history(h);
+        let next_v = rd(h, S_VERSION) + 1;
+        wr(h, S_VERSION, next_v);
+        wr(h, S_HAS_EXT, 1i64);
+        wr(h, S_FORMULA, 2i64);
+        wr(h, S_PATCH_CNT, rd(h, S_PATCH_CNT) + 1);
+        let y = eval_output(rd(h, S_COUNT), rd(h, S_MULT), rd(h, S_EXT_BONUS), 2i64);
+        wr(h, S_LAST_OUT, y);
+        let s = build_snapshot(
+            h, "PATCHED", "LAYOUT [side-table]",
+            "Added `bonus: i64` without moving live 16B `State`! Routed reads/writes via `__glo_ext_get` / `__glo_ext_set` side-table; state persists across v2->v3!",
+            "__glo_patch_ext_v3"
+        );
+        pack_string(s.as_str())
+    } else if(patch_id == 3i32) {
+        // 3: Widen effect / {} -> / {Console} -> REJECT [effect-widening]
+        // Pure old_mask = 0, new_mask = 1 (Console) => subset check fails!
+        let ok = effects_subset(1i64, 0i64);
+        when(not(ok)) { wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1) };
+        let s = build_snapshot(
+            h, "BLOCKED", "REJECT [effect-widening]",
+            "Static safety gate blocked patch: `step_output` widened effect row `/ {}` -> `/ {Console}`. Live process untouched!",
+            "__glo_x86_step_unchanged"
+        );
+        pack_string(s.as_str())
+    } else {
+        // 4: Grow #[repr(C)] struct -> REJECT [ffi-layout]
+        wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1);
+        let s = build_snapshot(
+            h, "BLOCKED", "REJECT [ffi-layout]",
+            "Static safety gate blocked patch: `#[repr(C)] struct CHeader` grew incompatibly (16B -> 24B). FFI ABI protected; live process untouched!",
+            "__glo_x86_step_unchanged"
+        );
+        pack_string(s.as_str())
+    }
+}
+
+#[export_name = "sim_rollback"]
+pub extern "C" fn sim_rollback(sim_ptr: i32) -> i64 {
+    let h = sim_ptr as usize;
+    let len = rd(h, S_HIST_LEN) as usize;
+    if(len == 0) {
+        let s = build_snapshot(h, "NOOP", "AT v1", "Already at baseline v1 (nothing to roll back).", "__glo_x86_step_v1");
+        return(pack_string(s.as_str()), @sim_rollback)
+    };
+    let top = len - 1;
+    let base = S_HIST_BASE + top * 4;
+    let prev_ver = rd(h, base);
+    let prev_formula = rd(h, base + 1);
+    let prev_reordered = rd(h, base + 2);
+    let prev_ext = rd(h, base + 3);
+    wr(h, S_VERSION, prev_ver);
+    wr(h, S_FORMULA, prev_formula);
+    wr(h, S_REORDERED, prev_reordered);
+    wr(h, S_HAS_EXT, prev_ext);
+    wr(h, S_HIST_LEN, top as i64);
+    let y = eval_output(rd(h, S_COUNT), rd(h, S_MULT), rd(h, S_EXT_BONUS), prev_formula);
+    wr(h, S_LAST_OUT, y);
+    let msg = str_cat(("Rolled back live trampolines to v", prev_ver, " with ZERO restart — frame & State.count preserved!"));
+    let sym = if(prev_formula == 1i64) { "__glo_patch_body_v2" }
+        else if(prev_formula == 2i64) { "__glo_patch_ext_v3" }
+        else { "__glo_x86_step_v1" };
+    let s = build_snapshot(h, "ROLLED_BACK", "ROLLBACK OK", msg.as_str(), sym);
+    pack_string(s.as_str())
+}

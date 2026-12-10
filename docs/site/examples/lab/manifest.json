@@ -1,0 +1,50 @@
+[
+  {
+    "id": "gpu_profiler_lab",
+    "title": "GPU Occupancy & SMEM Profiler",
+    "subtitle": "In-browser glorious-gpu-inspect PTX analyzer, multi-arch occupancy curves & 32-bank SMEM heatmap",
+    "category": "GPU & Compiler Lab",
+    "tags": ["gpu", "occupancy", "smem", "ptx", "cuda", "wasm"],
+    "featured": true,
+    "source": "lab/gpu_profiler_lab/main.glorious",
+    "wasm": "lab/gpu_profiler_lab/app.wasm",
+    "entryJs": "lab/gpu_profiler_lab/view.js",
+    "description": "Real Glorious static GPU PTX & occupancy analyzer compiled to WebAssembly: compares RTX 3080 (sm_86), H100 (sm_90), and RTX 5090 (sm_120a) occupancy curves, visualizes 32-bank Shared Memory conflicts across strides 1..36, and detects GPU001..GPU007 hazards."
+  },
+  {
+    "id": "soa_warp_lab",
+    "title": "AoS vs SoaVec vs GpuSoa & Warp-Alloc Lab",
+    "subtitle": "Byte-level cache-line/warp-32 layout visualizer + 5-round warp-aggregated GpuArena & HostcallServer animator",
+    "category": "GPU & Compiler Lab",
+    "tags": ["soa", "avx2", "gpu", "warp", "arena", "hostcall", "wasm"],
+    "featured": true,
+    "source": "lab/soa_warp_lab/main.glorious",
+    "wasm": "lab/soa_warp_lab/app.wasm",
+    "entryJs": "lab/soa_warp_lab/view.js",
+    "description": "Compare AoS, 64B AVX2 SoaVec<T>, and 256B Warp-32 GpuSoa<T> memory layouts with live cache-line utilization & coalescing meters, then animate 32-lane shfl.up warp-aggregated GpuArena allocation collapsing 32 L2 atomics into 1 plus pinned-memory HostcallServer RPC packets."
+  },
+  {
+    "id": "hotpatch_sim",
+    "title": "Live Binary Hotpatching Safety Simulator",
+    "subtitle": "Interactive glorious-patch state machine with zero-move struct adapters, side-tables, effect safety gate & rollback",
+    "category": "GPU & Compiler Lab",
+    "tags": ["hotpatch", "live-reload", "effects", "ffi", "layout", "wasm"],
+    "featured": true,
+    "source": "lab/hotpatch_sim/main.glorious",
+    "wasm": "lab/hotpatch_sim/app.wasm",
+    "entryJs": "lab/hotpatch_sim/view.js",
+    "description": "Watch a live Glorious process tick continuously in WASM while applying 1-click hotpatches: body-only hotfixes, zero-move struct field reorders, FNV-1a side-table field additions, static rejections for effect widening and #[repr(C)] growth, and zero-restart v3->v2->v1 rollbacks."
+  },
+  {
+    "id": "escape_room",
+    "title": "Linear Ownership Escape Room & for_fields Auto-UI",
+    "subtitle": "8 interactive Use<[1, 1]> & effect-row puzzles + live zero-derive comptime for_fields reflection",
+    "category": "Language & Effects",
+    "tags": ["linear-types", "effects", "comptime", "for_fields", "reflection", "wasm"],
+    "featured": true,
+    "source": "lab/escape_room/main.glorious",
+    "wasm": "lab/escape_room/app.wasm",
+    "entryJs": "lab/escape_room/view.js",
+    "description": "Solve 8 interactive linear ownership and algebraic effect challenges (File leaks, double-close, branch balance, Tx rollback, QUIC SendStream FIN, MaybeUninit, pure effects, GpuSoa VRAM free), then explore live zero-derive comptime for_fields Auto-UI and Auto-JSON compiled in Glorious WASM."
+  }
+]
