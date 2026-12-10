@@ -293,7 +293,7 @@ impl<K, V> HashMap<K, V> {
     }
     // Put a new key directly at its already-probed empty slot `at` (hash `h`), regrowing only if load exceeds 7/8.
     #[inline(always)]
-    fn insert_at<'a>(value: &'a mut Self, key: K, item: V, at: usize, h: i64) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+    fn insert_at_slot(value: &mut Self, key: K, item: V, at: usize, h: i64) -> usize where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
         let n = HashMap::slots(&*value);
         let nc = int_wrapping_add(value.count, 1);
         let slot = if(int_wrapping_mul(nc, 8) > int_wrapping_mul(n, 7)) {
@@ -303,6 +303,11 @@ impl<K, V> HashMap<K, V> {
         HashMap::set_tag(value, slot, tag_of(h));
         unsafe { vec_put_at(&mut value.pairs, slot, (key, item)) };
         value.count = nc;
+        slot
+    }
+    #[inline(always)]
+    fn insert_at<'a>(value: &'a mut Self, key: K, item: V, at: usize, h: i64) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        let slot = HashMap::insert_at_slot(value, key, item, at, h);
         &mut vec_at_mut(&mut value.pairs, slot).1
     }
     // What the key stood for before, if anything.
@@ -379,6 +384,19 @@ impl<K, V> HashMap<K, V> {
             Ok(i) => discard(key); Occupied(OccupiedEntry { map: value, at: i }),
             Err(at) => Vacant(VacantEntry { map: value, key: key, at: at, h: h })
         }
+    }
+    // Convenience entry helpers: look up or insert default / value / lazy value in one call.
+    #[inline(always)]
+    pub fn entry_or_default<'a>(value: &'a mut Self, key: K) -> &'a mut V where K: Eq, K: Hash, K: Use<[0, 1]>, V: std::value::Default, V: Use<[1, 1]> {
+        Entry::or_default(HashMap::entry(value, key))
+    }
+    #[inline(always)]
+    pub fn entry_or_insert<'a>(value: &'a mut Self, key: K, item: V) -> &'a mut V where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[0, 1]> {
+        Entry::or_insert(HashMap::entry(value, key), item)
+    }
+    #[inline(always)]
+    pub fn entry_or_insert_with<'a, e: EffectRow>(value: &'a mut Self, key: K, make: fn() -> V / e) -> &'a mut V / e where K: Eq, K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
+        Entry::or_insert_with(HashMap::entry(value, key), make)
     }
     // A key known not to be there, standing for the item from now on: where
     // the item now is.
@@ -651,6 +669,13 @@ impl<'a, K, V> Entry<'a, K, V> {
     pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / e) -> Self / e {
         match(e) { Occupied(o) => let mut o = o; f(OccupiedEntry::get_mut(&mut o)); Occupied(o), Vacant(v) => Vacant(v) }
     }
+    // Sets the value of the entry and returns an `OccupiedEntry`.
+    pub fn insert_entry(e: Self, item: V) -> OccupiedEntry<'a, K, V> where K: Hash, K: Use<[1, 1]>, V: Use<[0, 1]> {
+        match(e) {
+            Occupied(o) => let mut o = o; discard(OccupiedEntry::insert(&mut o, item)); o,
+            Vacant(v) => VacantEntry::insert_entry(v, item)
+        }
+    }
     // The key: the one there, or the one given.
     pub fn key(e: &Self) -> &K { match(e) { &Occupied(o) => OccupiedEntry::key(o), &Vacant(v) => &v.key } }
 }
@@ -673,6 +698,13 @@ impl<'a, K, V> VacantEntry<'a, K, V> {
     #[inline(always)]
     pub fn insert(v: Self, item: V) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
         match(v) { VacantEntry { map, key, at, h } => HashMap::insert_at(map, key, item, at, h) }
+    }
+    #[inline(always)]
+    pub fn insert_entry(v: Self, item: V) -> OccupiedEntry<'a, K, V> where K: Hash, K: Use<[1, 1]>, V: Use<[1, 1]> {
+        match(v) { VacantEntry { map, key, at, h } =>
+            let slot = HashMap::insert_at_slot(map, key, item, at, h);
+            OccupiedEntry { map: map, at: slot }
+        }
     }
 }
 

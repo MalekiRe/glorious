@@ -3,8 +3,8 @@
 // specification gives them (16) and Rust's.
 
 use std::vec::{Vec, IntoIter, ToVec, to_vec};
-// (Where Rust keeps its maps and sets.)
-pub use std::hash::{HashMap, HashSet};
+// (Where Rust keeps its maps, sets, and entry API.)
+pub use std::hash::{HashMap, HashSet, Entry, OccupiedEntry, VacantEntry};
 
 // A queue with two ends: a ring of slots in memory of its own, `len` of
 // them full from `head` on, wrapping round past the last to the first.
@@ -343,54 +343,25 @@ impl<T> Debug for VecDeque<T> where T: Debug {
 // where they are (`lt`), never copied.
 pub struct BinaryHeap<T> { items: Vec<T> }
 
-// The heap's moves are Rust's: the element being placed is held out of the
-// `Vec`, and each it passes is moved into the hole it leaves (one move, not
-// a swap).
-
-// An element held out put where the hole at `i` rises to: up past those
-// above it that are smaller, but not above `top`.
-fn heap_place<T>(a: &mut Vec<T>, top: usize, i: usize, item: T) where T: Ord, T: Use<[1, 1]> {
-    let mut hole = i;
-    while({ hole > top and { lt(vec_at_ref(&*a, (hole - 1) / 2), &item) } }) {
-        let parent = (hole - 1) / 2;
-        unsafe { vec_move_within(a, parent, hole, 1) };
-        hole = parent
-    };
-    unsafe { vec_put_at(a, hole, item) }
-}
-// The element at `i` moved up to where nothing above it is smaller.
+// The element at `i` moved up to where nothing above it is smaller (zero-unsafe).
 fn heap_rise<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[1, 1]> {
-    let item = unsafe { vec_take_at(&*a, i) };
-    heap_place(a, 0, i, item)
-}
-// The element at `i` taken out of the way down to the bottom, the greater
-// child moved up into its hole at each step (one comparison a step), then
-// put where it rises to from there: Rust's `sift_down_to_bottom`, for an
-// element that came from the bottom and mostly goes back near it.
-fn heap_sink_to_bottom<T>(a: &mut Vec<T>, i: usize) where T: Ord, T: Use<[1, 1]> {
-    let end = Vec::len(&*a);
-    let item = unsafe { vec_take_at(&*a, i) };
-    let mut hole = i;
-    let mut child = 2 * hole + 1;
-    while({ child + 1 < end }) {
-        if(not(lt(vec_at_ref(&*a, child + 1), vec_at_ref(&*a, child)))) { child = child + 1 } else { () };
-        unsafe { vec_move_within(a, child, hole, 1) };
-        hole = child;
-        child = 2 * hole + 1
-    };
-    if(child + 1 == end) { unsafe { vec_move_within(a, child, hole, 1) }; hole = child } else { () };
-    heap_place(a, i, hole, item)
+    let mut at = i;
+    while({ at > 0 and { lt(Vec::index(&*a, (at - 1) / 2), Vec::index(&*a, at)) } }) {
+        let parent = (at - 1) / 2;
+        std::value::discard(Vec::swap(a, parent, at));
+        at = parent
+    }
 }
 // The element at `i` moved down to where nothing below it, of the first
-// `n`, is greater.
-fn heap_sink<T>(a: &mut Vec<T>, i: usize, n: usize) where T: Ord {
+// `n`, is greater (zero-unsafe).
+fn heap_sink<T>(a: &mut Vec<T>, i: usize, n: usize) where T: Ord, T: Use<[1, 1]> {
     let mut at = i;
     let mut going = true;
     while({ going }) {
         let left = 2 * at + 1;
         let right = left + 1;
-        let over_left = if(left < n and { lt(vec_at_ref(&*a, at), vec_at_ref(&*a, left)) }) { left } else { at };
-        let most = if(right < n and { lt(vec_at_ref(&*a, over_left), vec_at_ref(&*a, right)) }) { right } else { over_left };
+        let over_left = if(left < n and { lt(Vec::index(&*a, at), Vec::index(&*a, left)) }) { left } else { at };
+        let most = if(right < n and { lt(Vec::index(&*a, over_left), Vec::index(&*a, right)) }) { right } else { over_left };
         if(most == at) { going = false } else { std::value::discard(Vec::swap(a, at, most)); at = most }
     }
 }
@@ -434,8 +405,9 @@ impl<T> BinaryHeap<T> {
     pub fn pop(value: &mut Self) -> Option<T> where T: Ord, T: Use<[1, 1]> {
         match(Vec::pop(&mut value.items)) {
             Some(last) => if(Vec::len(&value.items) == 0) { Some(last) } else {
-                let top = replace(vec_at_mut(&mut value.items, 0), last);
-                heap_sink_to_bottom(&mut value.items, 0);
+                let top = replace(Vec::index_mut(&mut value.items, 0), last);
+                let n = Vec::len(&value.items);
+                heap_sink(&mut value.items, 0, n);
                 Some(top)
             },
             None => None
@@ -446,7 +418,7 @@ impl<T> BinaryHeap<T> {
     pub fn replace_top(value: &mut Self, item: T) -> Option<T> where T: Ord, T: Use<[1, 1]> {
         let n = Vec::len(&value.items);
         if(n == 0) { Vec::push(&mut value.items, item); None } else {
-            let old = replace(vec_at_mut(&mut value.items, 0), item);
+            let old = replace(Vec::index_mut(&mut value.items, 0), item);
             heap_sink(&mut value.items, 0, n);
             Some(old)
         }
@@ -464,15 +436,30 @@ impl<T> BinaryHeap<T> {
 }
 impl<T> Clone for BinaryHeap<T> where T: Clone, T: Use<[1, 1]> { fn clone(h: &BinaryHeap<T>) -> BinaryHeap<T> { BinaryHeap { items: clone(&h.items) } } }
 impl<T> Debug for BinaryHeap<T> where T: Debug, T: Use<[1, 1]> { fn fmt(h: &BinaryHeap<T>, out: &mut Formatter) { Debug::fmt(&h.items, out) } }
+impl<T> std::value::Default for BinaryHeap<T> { fn default() -> BinaryHeap<T> { BinaryHeap::new() } }
 
-// A map whose keys are kept in order, changed where it is (Rust's
-// `BTreeMap`): a tree kept balanced (each side of a node at most one deeper
-// than the other), its nodes in one `Vec`, joined by their places in it, so
-// that finding, adding and taking away go through as many nodes as the
-// number of keys has bits. A node taken away has the last node moved into
-// its place: the `Vec` has no holes.
-pub struct BTreeMap<K, V> { nodes: Vec<TreeNode<K, V>>, root: usize }
-struct TreeNode<K, V> { key: K, value: V, left: usize, right: usize, height: i64 }
+// Cache-friendly multi-key B-Tree (order B = 6, matching Rust's std::collections::BTreeMap):
+// Each node stores up to 2*B - 1 = 11 contiguous keys, 11 contiguous values, and (for
+// internal nodes) up to 2*B = 12 child indices in an arena `Vec<BTreeNode<K, V>>` with a
+// slot free-list. Every non-root node holds at least B - 1 = 5 keys, guaranteeing shallow
+// O(log_6 N) depth, binary search within contiguous key arrays, split-on-insert, and
+// borrow/merge rebalancing on remove.
+const BTREE_B: usize = 6;
+const BTREE_MIN_KEYS: usize = 5;
+const BTREE_MAX_KEYS: usize = 11;
+const BTREE_MAX_CHILDREN: usize = 12;
+
+pub struct BTreeMap<K, V> {
+    nodes: Vec<BTreeNode<K, V>>,
+    free: Vec<usize>,
+    root: usize,
+    len: usize,
+}
+struct BTreeNode<K, V> {
+    keys: Vec<K>,
+    vals: Vec<V>,
+    children: Vec<usize>,
+}
 
 // The place of no node.
 fn no_node() -> usize { 18446744073709551615usize }
@@ -490,336 +477,650 @@ impl<'a> OrdQuery<String> for StrRef<'a> {
     fn key_lt(k: &String, q: &StrRef<'a>) -> Bool { String::as_str(k) < *q }
 }
 
-fn tree_node<'a, K, V>(m: &'a BTreeMap<K, V>, i: usize) -> &'a TreeNode<K, V> { vec_at_ref(&m.nodes, i) }
-fn tree_node_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, i: usize) -> &'a mut TreeNode<K, V> { vec_at_mut(&mut m.nodes, i) }
-// Where a key is from the node at `t`: below (-1), there (0), above (1).
-fn tree_side<K, V, Q>(m: &BTreeMap<K, V>, t: usize, key: &Q) -> i64 where Q: OrdQuery<K> {
-    let n = tree_node(m, t);
-    if(query_lt(key, &n.key)) { -1 } else { if(key_lt(&n.key, key)) { 1 } else { 0 } }
-}
-// Is the key of the node at `i` below that at `j`?
-fn tree_below<K, V>(m: &BTreeMap<K, V>, i: usize, j: usize) -> Bool where K: Ord {
-    let a = tree_node(m, i);
-    let b = tree_node(m, j);
-    lt(&a.key, &b.key)
-}
-fn tree_height<K, V>(m: &BTreeMap<K, V>, i: usize) -> i64 { if(i == no_node()) { 0 } else { tree_node(m, i).height } }
-fn tree_left<K, V>(m: &BTreeMap<K, V>, i: usize) -> usize { tree_node(m, i).left }
-fn tree_right<K, V>(m: &BTreeMap<K, V>, i: usize) -> usize { tree_node(m, i).right }
-fn tree_set_left<K, V>(m: &mut BTreeMap<K, V>, i: usize, to: usize) { tree_node_mut(m, i).left = to }
-fn tree_set_right<K, V>(m: &mut BTreeMap<K, V>, i: usize, to: usize) { tree_node_mut(m, i).right = to }
-// A node's height from its sides'.
-fn tree_fix<K, V>(m: &mut BTreeMap<K, V>, i: usize) {
-    let hl = tree_height(&*m, tree_left(&*m, i));
-    let hr = tree_height(&*m, tree_right(&*m, i));
-    tree_node_mut(m, i).height = 1 + (if(hl < hr) { hr } else { hl })
-}
-// The left side made the root, and the right side.
-fn tree_turn_right<K, V>(m: &mut BTreeMap<K, V>, i: usize) -> usize {
-    let l = tree_left(&*m, i);
-    let lr = tree_right(&*m, l);
-    tree_set_left(m, i, lr);
-    tree_set_right(m, l, i);
-    tree_fix(m, i);
-    tree_fix(m, l);
-    l
-}
-fn tree_turn_left<K, V>(m: &mut BTreeMap<K, V>, i: usize) -> usize {
-    let r = tree_right(&*m, i);
-    let rl = tree_left(&*m, r);
-    tree_set_right(m, i, rl);
-    tree_set_left(m, r, i);
-    tree_fix(m, i);
-    tree_fix(m, r);
-    r
-}
-// A node whose sides changed, turned where one is two deeper: the root of
-// what it was the root of.
-fn tree_balance<K, V>(m: &mut BTreeMap<K, V>, i: usize) -> usize {
-    tree_fix(m, i);
-    let l = tree_left(&*m, i);
-    let r = tree_right(&*m, i);
-    let hl = tree_height(&*m, l);
-    let hr = tree_height(&*m, r);
-    if(hl > hr + 1) {
-        if(tree_height(&*m, tree_left(&*m, l)) < tree_height(&*m, tree_right(&*m, l))) { let t = tree_turn_left(m, l); tree_set_left(m, i, t) } else { () };
-        tree_turn_right(m, i)
-    } else { if(hr > hl + 1) {
-        if(tree_height(&*m, tree_right(&*m, r)) < tree_height(&*m, tree_left(&*m, r))) { let t = tree_turn_right(m, r); tree_set_right(m, i, t) } else { () };
-        tree_turn_left(m, i)
-    } else { i } }
-}
-// The key put under `t`: the root of what `t` was the root of; `at` where
-// the key is, `old` what it stood for before.
-fn tree_insert<K, V>(m: &mut BTreeMap<K, V>, t: usize, key: K, value: V, at: &mut usize, old: &mut Option<V>) -> usize where K: Ord {
-    if(t == no_node()) {
-        let i = Vec::len(&m.nodes);
-        Vec::push(&mut m.nodes, TreeNode { key: key, value: value, left: no_node(), right: no_node(), height: 1 });
-        *at = i;
-        i
-    } else { match(tree_side(&*m, t, &key)) {
-        -1 =>
-            let down = tree_left(&*m, t);
-            let l = tree_insert(m, down, key, value, at, old);
-            tree_set_left(m, t, l);
-            tree_balance(m, t),
-        1 =>
-            let down = tree_right(&*m, t);
-            let r = tree_insert(m, down, key, value, at, old);
-            tree_set_right(m, t, r);
-            tree_balance(m, t),
-        _ =>
-            // (The key given let go: the one there stays, as Rust's.)
-            discard(key);
-            let n = tree_node_mut(m, t);
-            *old = Some(replace(&mut n.value, value));
-            *at = t;
-            t
-    } }
-}
-// The least node under `t` taken out of the tree (`gone`): the root of
-// what is left.
-fn tree_cut_least<K, V>(m: &mut BTreeMap<K, V>, t: usize, gone: &mut usize) -> usize {
-    let l = tree_left(&*m, t);
-    if(l == no_node()) { *gone = t; tree_right(&*m, t) } else {
-        let nl = tree_cut_least(m, l, gone);
-        tree_set_left(m, t, nl);
-        tree_balance(m, t)
+fn btree_node<'a, K, V>(m: &'a BTreeMap<K, V>, i: usize) -> &'a BTreeNode<K, V> { Vec::index(&m.nodes, i) }
+fn btree_node_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, i: usize) -> &'a mut BTreeNode<K, V> { Vec::index_mut(&mut m.nodes, i) }
+
+fn btree_alloc_node<K, V>(m: &mut BTreeMap<K, V>, node: BTreeNode<K, V>) -> usize {
+    match(Vec::pop(&mut m.free)) {
+        Some(idx) =>
+            discard(replace(Vec::index_mut(&mut m.nodes, idx), node));
+            idx,
+        None =>
+            let idx = Vec::len(&m.nodes);
+            Vec::push(&mut m.nodes, node);
+            idx
     }
 }
-fn tree_cut_greatest<K, V>(m: &mut BTreeMap<K, V>, t: usize, gone: &mut usize) -> usize {
-    let r = tree_right(&*m, t);
-    if(r == no_node()) { *gone = t; tree_left(&*m, t) } else {
-        let nr = tree_cut_greatest(m, r, gone);
-        tree_set_right(m, t, nr);
-        tree_balance(m, t)
-    }
+fn btree_free_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize) {
+    let n = btree_node_mut(m, idx);
+    Vec::clear(&mut n.keys);
+    Vec::clear(&mut n.vals);
+    Vec::clear(&mut n.children);
+    Vec::push(&mut m.free, idx)
 }
-// The node with the key under `t` taken out of the tree (`gone`), its
-// place taken by the least after it.
-fn tree_cut<K, V, Q>(m: &mut BTreeMap<K, V>, t: usize, key: &Q, gone: &mut usize) -> usize where Q: OrdQuery<K> {
-    if(t == no_node()) { t } else { let side = tree_side(&*m, t, key); if(side < 0) {
-        let down = tree_left(&*m, t);
-        let l = tree_cut(m, down, key, gone);
-        tree_set_left(m, t, l);
-        tree_balance(m, t)
-    } else { if(side > 0) {
-        let down = tree_right(&*m, t);
-        let r = tree_cut(m, down, key, gone);
-        tree_set_right(m, t, r);
-        tree_balance(m, t)
+
+// Binary search within a single B-Tree node's contiguous key vector.
+// Returns Ok(slot) on exact match, or Err(slot) for the insertion / child descent position.
+fn bnode_search<K, V, Q>(n: &BTreeNode<K, V>, key: &Q) -> Result<usize, usize> where Q: OrdQuery<K> {
+    let mut lo: usize = 0;
+    let mut hi: usize = Vec::len(&n.keys);
+    let mut found: usize = no_node();
+    while({ lo < hi and { found == no_node() } }) {
+        let mid = lo + (hi - lo) / 2;
+        let k = Vec::index(&n.keys, mid);
+        if(key_lt(k, key)) {
+            lo = mid + 1
+        } else if(query_lt(key, k)) {
+            hi = mid
+        } else {
+            found = mid
+        }
+    };
+    if(found != no_node()) { Ok(found) } else { Err(lo) }
+}
+
+// Find a key in the B-Tree: returns (node_idx, slot_idx) or (no_node(), 0).
+fn btree_find<K, V, Q>(m: &BTreeMap<K, V>, key: &Q) -> (usize, usize) where Q: OrdQuery<K> {
+    let mut cur = m.root;
+    let mut res_node = no_node();
+    let mut res_slot: usize = 0;
+    while({ cur != no_node() and { res_node == no_node() } }) {
+        let n = btree_node(m, cur);
+        match(bnode_search(n, key)) {
+            Ok(i) => res_node = cur; res_slot = i,
+            Err(i) =>
+                if(Vec::is_empty(&n.children)) { cur = no_node() }
+                else { cur = *Vec::index(&n.children, i) }
+        }
+    };
+    (res_node, res_slot)
+}
+
+// Split an overflowing node (`keys.len() == BTREE_MAX_KEYS + 1 == 12`) at `mid == 5`:
+// left keeps keys[0..5] (5 keys, 6 children if internal), median is keys[5],
+// right receives keys[6..12] (6 keys, 7 children if internal).
+fn btree_split_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, mid: usize) -> (K, V, usize) {
+    let n = btree_node_mut(m, idx);
+    let right_keys = match(Vec::split_off(&mut n.keys, mid + 1)) { Ok(v) => v, Err(_) => abort("BTreeMap split keys") };
+    let right_vals = match(Vec::split_off(&mut n.vals, mid + 1)) { Ok(v) => v, Err(_) => abort("BTreeMap split vals") };
+    let med_k = match(Vec::pop(&mut n.keys)) { Some(k) => k, None => abort("BTreeMap split med key") };
+    let med_v = match(Vec::pop(&mut n.vals)) { Some(v) => v, None => abort("BTreeMap split med val") };
+    let right_children = if(Vec::is_empty(&n.children)) { Vec::new() } else {
+        match(Vec::split_off(&mut n.children, mid + 1)) { Ok(v) => v, Err(_) => abort("BTreeMap split children") }
+    };
+    let right_idx = btree_alloc_node(m, BTreeNode { keys: right_keys, vals: right_vals, children: right_children });
+    (med_k, med_v, right_idx)
+}
+
+// Insert (key, item) into the B-Tree, splitting overflowing nodes bottom-up.
+// Returns (node_idx, slot_idx, old_value_if_replaced).
+fn btree_insert_with_loc<K, V>(m: &mut BTreeMap<K, V>, key: K, item: V) -> (usize, usize, Option<V>) where K: Ord {
+    if(m.root == no_node()) {
+        let mut keys = Vec::with_capacity(4);
+        let mut vals = Vec::with_capacity(4);
+        Vec::push(&mut keys, key);
+        Vec::push(&mut vals, item);
+        let r = btree_alloc_node(m, BTreeNode { keys: keys, vals: vals, children: Vec::new() });
+        m.root = r;
+        m.len = 1;
+        (r, 0, None)
     } else {
-        *gone = t;
-        let l = tree_left(&*m, t);
-        let r = tree_right(&*m, t);
-        if(l == no_node()) { r } else { if(r == no_node()) { l } else {
-            let mut next = no_node();
-            let nr = tree_cut_least(m, r, &mut next);
-            tree_set_left(m, next, l);
-            tree_set_right(m, next, nr);
-            tree_balance(m, next)
-        } }
-    } } }
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut cur = m.root;
+        let mut found_existing = false;
+        let mut target_slot: usize = 0;
+        let mut descending = true;
+        while({ descending }) {
+            let n = btree_node(&*m, cur);
+            match(bnode_search(n, &key)) {
+                Ok(slot) =>
+                    found_existing = true;
+                    target_slot = slot;
+                    descending = false,
+                Err(pos) =>
+                    if(Vec::is_empty(&n.children)) {
+                        target_slot = pos;
+                        descending = false
+                    } else {
+                        let next = *Vec::index(&n.children, pos);
+                        Vec::push(&mut path, (cur, pos));
+                        cur = next
+                    }
+            }
+        };
+        if(found_existing) {
+            // Existing key stays (matching Rust's BTreeMap::insert).
+            discard(key);
+            let old = replace(Vec::index_mut(&mut btree_node_mut(m, cur).vals, target_slot), item);
+            (cur, target_slot, Some(old))
+        } else {
+            let ln = btree_node_mut(m, cur);
+            discard(Vec::insert(&mut ln.keys, target_slot, key));
+            discard(Vec::insert(&mut ln.vals, target_slot, item));
+            m.len = m.len + 1;
+            let mut target_node = cur;
+            let mut split_node = cur;
+            let sn0 = btree_node(&*m, split_node);
+            let mut splitting = Vec::len(&sn0.keys) > BTREE_MAX_KEYS;
+            while({ splitting }) {
+                let mid = BTREE_MIN_KEYS;
+                let (med_k, med_v, right_idx) = btree_split_node(m, split_node, mid);
+                match(Vec::pop(&mut path)) {
+                    Some((parent_idx, child_pos)) =>
+                        if(target_node == split_node) {
+                            if(target_slot == mid) {
+                                target_node = parent_idx;
+                                target_slot = child_pos
+                            } else if(target_slot > mid) {
+                                target_node = right_idx;
+                                target_slot = target_slot - mid - 1
+                            } else { () }
+                        } else { () };
+                        let pn = btree_node_mut(m, parent_idx);
+                        discard(Vec::insert(&mut pn.keys, child_pos, med_k));
+                        discard(Vec::insert(&mut pn.vals, child_pos, med_v));
+                        discard(Vec::insert(&mut pn.children, child_pos + 1, right_idx));
+                        split_node = parent_idx;
+                        let sn = btree_node(&*m, split_node);
+                        splitting = Vec::len(&sn.keys) > BTREE_MAX_KEYS,
+                    None =>
+                        let mut rkeys = Vec::with_capacity(BTREE_MAX_KEYS);
+                        let mut rvals = Vec::with_capacity(BTREE_MAX_KEYS);
+                        let mut rchildren = Vec::with_capacity(BTREE_MAX_CHILDREN);
+                        Vec::push(&mut rkeys, med_k);
+                        Vec::push(&mut rvals, med_v);
+                        Vec::push(&mut rchildren, split_node);
+                        Vec::push(&mut rchildren, right_idx);
+                        let new_root = btree_alloc_node(m, BTreeNode { keys: rkeys, vals: rvals, children: rchildren });
+                        if(target_node == split_node) {
+                            if(target_slot == mid) {
+                                target_node = new_root;
+                                target_slot = 0
+                            } else if(target_slot > mid) {
+                                target_node = right_idx;
+                                target_slot = target_slot - mid - 1
+                            } else { () }
+                        } else { () };
+                        m.root = new_root;
+                        splitting = false
+                }
+            };
+            (target_node, target_slot, None)
+        }
+    }
 }
-// The node at `i`, out of the tree, taken out of the `Vec`: the last node
-// moved to its place, and what led to the last now leading there.
-fn tree_take<K, V>(m: &mut BTreeMap<K, V>, i: usize) -> (K, V) where K: Ord {
-    let last = Vec::len(&m.nodes) - 1;
-    let node = match(Vec::swap_remove(&mut m.nodes, i)) { Some(n) => n, None => abort("a node of a `BTreeMap` that is not there") };
-    if(i != last) {
-        if(m.root == last) { m.root = i } else {
-            // (Found by its key, from the root: what leads to it is on the
-            // way.)
-            let mut p = m.root;
-            let mut going = true;
-            while({ going }) {
-                if(tree_left(&*m, p) == last) { tree_set_left(m, p, i); going = false } else {
-                if(tree_right(&*m, p) == last) { tree_set_right(m, p, i); going = false } else {
-                    p = if(tree_below(&*m, i, p)) { tree_left(&*m, p) } else { tree_right(&*m, p) }
-                } }
+
+// Rebalance underflowing nodes bottom-up after removing a key from leaf `start`,
+// borrowing from an adjacent sibling when possible or merging siblings otherwise,
+// and collapsing the root when its last key is pulled down.
+fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path: &mut Vec<(usize, usize)>) {
+    let mut cur = start;
+    let mut going = cur != m.root and { Vec::len(&btree_node(&*m, cur).keys) < BTREE_MIN_KEYS };
+    while({ going }) {
+        match(Vec::pop(path)) {
+            None => going = false,
+            Some((parent_idx, child_pos)) =>
+                let num_children = Vec::len(&btree_node(&*m, parent_idx).children);
+                let can_borrow_left = child_pos > 0 and {
+                    let ls = *Vec::index(&btree_node(&*m, parent_idx).children, child_pos - 1);
+                    Vec::len(&btree_node(&*m, ls).keys) > BTREE_MIN_KEYS
+                };
+                let can_borrow_right = not(can_borrow_left) and { child_pos + 1 < num_children and {
+                    let rs = *Vec::index(&btree_node(&*m, parent_idx).children, child_pos + 1);
+                    Vec::len(&btree_node(&*m, rs).keys) > BTREE_MIN_KEYS
+                } };
+                if(can_borrow_left) {
+                    let ls = *Vec::index(&btree_node(&*m, parent_idx).children, child_pos - 1);
+                    let lsn = btree_node_mut(m, ls);
+                    let lk = match(Vec::pop(&mut lsn.keys)) { Some(k) => k, None => abort("BTreeMap borrow left key") };
+                    let lv = match(Vec::pop(&mut lsn.vals)) { Some(v) => v, None => abort("BTreeMap borrow left val") };
+                    let lc = Vec::pop(&mut lsn.children);
+                    let pn = btree_node_mut(m, parent_idx);
+                    let pk = replace(Vec::index_mut(&mut pn.keys, child_pos - 1), lk);
+                    let pv = replace(Vec::index_mut(&mut pn.vals, child_pos - 1), lv);
+                    let cn = btree_node_mut(m, cur);
+                    discard(Vec::insert(&mut cn.keys, 0, pk));
+                    discard(Vec::insert(&mut cn.vals, 0, pv));
+                    match(lc) { Some(c) => discard(Vec::insert(&mut cn.children, 0, c)), None => () };
+                    going = false
+                } else if(can_borrow_right) {
+                    let rs = *Vec::index(&btree_node(&*m, parent_idx).children, child_pos + 1);
+                    let rsn = btree_node_mut(m, rs);
+                    let rk = match(Vec::remove(&mut rsn.keys, 0)) { Some(k) => k, None => abort("BTreeMap borrow right key") };
+                    let rv = match(Vec::remove(&mut rsn.vals, 0)) { Some(v) => v, None => abort("BTreeMap borrow right val") };
+                    let rc = Vec::remove(&mut rsn.children, 0);
+                    let pn = btree_node_mut(m, parent_idx);
+                    let pk = replace(Vec::index_mut(&mut pn.keys, child_pos), rk);
+                    let pv = replace(Vec::index_mut(&mut pn.vals, child_pos), rv);
+                    let cn = btree_node_mut(m, cur);
+                    Vec::push(&mut cn.keys, pk);
+                    Vec::push(&mut cn.vals, pv);
+                    match(rc) { Some(c) => Vec::push(&mut cn.children, c), None => () };
+                    going = false
+                } else {
+                    let (left_idx, right_idx, sep_pos) = if(child_pos > 0) {
+                        let ls = *Vec::index(&btree_node(&*m, parent_idx).children, child_pos - 1);
+                        (ls, cur, child_pos - 1)
+                    } else {
+                        let rs = *Vec::index(&btree_node(&*m, parent_idx).children, 1);
+                        (cur, rs, 0usize)
+                    };
+                    let pn = btree_node_mut(m, parent_idx);
+                    let sep_k = match(Vec::remove(&mut pn.keys, sep_pos)) { Some(k) => k, None => abort("BTreeMap merge sep key") };
+                    let sep_v = match(Vec::remove(&mut pn.vals, sep_pos)) { Some(v) => v, None => abort("BTreeMap merge sep val") };
+                    discard(Vec::remove(&mut pn.children, sep_pos + 1));
+                    let rn = btree_node_mut(m, right_idx);
+                    let rkeys = replace(&mut rn.keys, Vec::new());
+                    let rvals = replace(&mut rn.vals, Vec::new());
+                    let rchildren = replace(&mut rn.children, Vec::new());
+                    btree_free_node(m, right_idx);
+                    let ln = btree_node_mut(m, left_idx);
+                    Vec::push(&mut ln.keys, sep_k);
+                    Vec::push(&mut ln.vals, sep_v);
+                    Vec::append(&mut ln.keys, rkeys);
+                    Vec::append(&mut ln.vals, rvals);
+                    Vec::append(&mut ln.children, rchildren);
+                    cur = parent_idx;
+                    let cn = btree_node(&*m, cur);
+                    going = cur != m.root and { Vec::len(&cn.keys) < BTREE_MIN_KEYS }
+                }
+        }
+    };
+    if(m.root != no_node() and { Vec::is_empty(&btree_node(&*m, m.root).keys) }) {
+        let old_root = m.root;
+        let new_root = match(Vec::pop(&mut btree_node_mut(m, old_root).children)) {
+            Some(c) => c,
+            None => no_node()
+        };
+        m.root = new_root;
+        btree_free_node(m, old_root)
+    } else { () }
+}
+
+// Clear all keys and values in ascending key order (matching Rust's BTreeMap drop order).
+fn btree_clear_node<K, V>(nodes: &mut Vec<BTreeNode<K, V>>, idx: usize) {
+    let keys = replace(&mut Vec::index_mut(nodes, idx).keys, Vec::new());
+    let vals = replace(&mut Vec::index_mut(nodes, idx).vals, Vec::new());
+    let children = replace(&mut Vec::index_mut(nodes, idx).children, Vec::new());
+    let klen = Vec::len(&keys);
+    let is_internal = not(Vec::is_empty(&children));
+    let mut ki = Vec::into_iter(keys);
+    let mut vi = Vec::into_iter(vals);
+    let mut ci = Vec::into_iter(children);
+    let mut i: usize = 0;
+    while({ i < klen }) {
+        if(is_internal) {
+            match(Iterator::next(&mut ci)) { Some(c) => btree_clear_node(nodes, c), None => () }
+        } else { () };
+        discard(Iterator::next(&mut ki));
+        discard(Iterator::next(&mut vi));
+        i = i + 1
+    };
+    if(is_internal) {
+        match(Iterator::next(&mut ci)) { Some(c) => btree_clear_node(nodes, c), None => () }
+    } else { () }
+}
+
+// Drain all (K, V) pairs in ascending key order.
+fn btree_drain_node<K, V>(nodes: &mut Vec<BTreeNode<K, V>>, idx: usize, out: &mut Vec<(K, V)>) {
+    let keys = replace(&mut Vec::index_mut(nodes, idx).keys, Vec::new());
+    let vals = replace(&mut Vec::index_mut(nodes, idx).vals, Vec::new());
+    let children = replace(&mut Vec::index_mut(nodes, idx).children, Vec::new());
+    let klen = Vec::len(&keys);
+    let is_internal = not(Vec::is_empty(&children));
+    let mut ki = Vec::into_iter(keys);
+    let mut vi = Vec::into_iter(vals);
+    let mut ci = Vec::into_iter(children);
+    let mut i: usize = 0;
+    while({ i < klen }) {
+        if(is_internal) {
+            match(Iterator::next(&mut ci)) { Some(c) => btree_drain_node(nodes, c, out), None => () }
+        } else { () };
+        match((Iterator::next(&mut ki), Iterator::next(&mut vi))) {
+            (Some(k), Some(v)) => Vec::push(out, (k, v)),
+            _ => ()
+        };
+        i = i + 1
+    };
+    if(is_internal) {
+        match(Iterator::next(&mut ci)) { Some(c) => btree_drain_node(nodes, c, out), None => () }
+    } else { () }
+}
+
+impl<K, V> Drop for BTreeMap<K, V> {
+    fn drop(m: &mut BTreeMap<K, V>) {
+        if(m.root != no_node()) {
+            let r = m.root;
+            m.root = no_node();
+            m.len = 0;
+            btree_clear_node(&mut m.nodes, r)
+        } else { () }
+    }
+}
+
+// Iterator traversal helpers over multi-key B-Tree nodes.
+fn btree_push_leftmost<K, V>(m: &BTreeMap<K, V>, t: usize, stack: &mut Vec<(usize, usize)>) {
+    let mut cur = t;
+    while({ cur != no_node() }) {
+        let n = btree_node(m, cur);
+        Vec::push(stack, (cur, 0usize));
+        if(Vec::is_empty(&n.children)) { cur = no_node() }
+        else { cur = *Vec::index(&n.children, 0) }
+    }
+}
+fn btree_push_rightmost<K, V>(m: &BTreeMap<K, V>, t: usize, stack: &mut Vec<(usize, usize)>) {
+    let mut cur = t;
+    while({ cur != no_node() }) {
+        let n = btree_node(m, cur);
+        let klen = Vec::len(&n.keys);
+        Vec::push(stack, (cur, klen - 1));
+        if(Vec::is_empty(&n.children)) { cur = no_node() }
+        else { cur = *Vec::index(&n.children, klen) }
+    }
+}
+fn btree_step_front<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(usize, usize)> {
+    match(Vec::pop(stack)) {
+        Some((ni, ki)) =>
+            let n = btree_node(m, ni);
+            if(ki + 1 < Vec::len(&n.keys)) { Vec::push(stack, (ni, ki + 1)) } else { () };
+            if(not(Vec::is_empty(&n.children))) {
+                btree_push_leftmost(m, *Vec::index(&n.children, ki + 1), stack)
+            } else { () };
+            Some((ni, ki)),
+        None => None
+    }
+}
+fn btree_step_back<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<(usize, usize)>) -> Option<(usize, usize)> {
+    match(Vec::pop(stack)) {
+        Some((ni, ki)) =>
+            let n = btree_node(m, ni);
+            if(ki > 0) { Vec::push(stack, (ni, ki - 1)) } else { () };
+            if(not(Vec::is_empty(&n.children))) {
+                btree_push_rightmost(m, *Vec::index(&n.children, ki), stack)
+            } else { () };
+            Some((ni, ki)),
+        None => None
+    }
+}
+// Seek to the first entry with key >= `key` (or > `key` when `after` is true).
+fn btree_seek_from<K, V, Q>(m: &BTreeMap<K, V>, key: &Q, after: Bool, stack: &mut Vec<(usize, usize)>) where Q: OrdQuery<K> {
+    let mut cur = m.root;
+    while({ cur != no_node() }) {
+        let n = btree_node(m, cur);
+        let klen = Vec::len(&n.keys);
+        let sr = bnode_search(n, key);
+        let idx = match(sr) {
+            Ok(i) => if(after) { i + 1 } else { i },
+            Err(i) => i
+        };
+        if(idx < klen) { Vec::push(stack, (cur, idx)) } else { () };
+        if(Vec::is_empty(&n.children)) {
+            cur = no_node()
+        } else {
+            match(sr) {
+                Ok(i) =>
+                    if(after) { cur = *Vec::index(&n.children, i + 1) }
+                    else { cur = no_node() },
+                Err(i) => cur = *Vec::index(&n.children, i)
             }
         }
-    } else { () };
-    match(node) { TreeNode { key, value, left, right, height } => (key, value) }
-}
-// Where the key is, or `no_node()`.
-fn tree_find<K, V, Q>(m: &BTreeMap<K, V>, key: &Q) -> usize where Q: OrdQuery<K> {
-    let mut t = m.root;
-    let mut found = no_node();
-    while({ t != no_node() }) {
-        let n = tree_node(m, t);
-        if(query_lt(key, &n.key)) { t = n.left } else { if(key_lt(&n.key, key)) { t = n.right } else { found = t; t = no_node() } }
-    };
-    found
-}
-// The nodes from the root down the left sides from `t`, onto `stack`.
-fn tree_lefts<K, V>(m: &BTreeMap<K, V>, t: usize, stack: &mut Vec<usize>) {
-    let mut at = t;
-    while({ at != no_node() }) { Vec::push(stack, at); at = tree_left(m, at) }
-}
-fn tree_rights<K, V>(m: &BTreeMap<K, V>, t: usize, stack: &mut Vec<usize>) {
-    let mut at = t;
-    while({ at != no_node() }) { Vec::push(stack, at); at = tree_right(m, at) }
-}
-// The first node whose key is not below (`after`: is above) the key, or
-// `no_node()`; and the nodes on the way to it whose keys are not below it,
-// the order in which those after it come.
-fn tree_from<K, V, Q>(m: &BTreeMap<K, V>, key: &Q, after: Bool, stack: &mut Vec<usize>) where Q: OrdQuery<K> {
-    let mut t = m.root;
-    while({ t != no_node() }) {
-        let n = tree_node(m, t);
-        let below = if(after) { not(query_lt(key, &n.key)) } else { key_lt(&n.key, key) };
-        if(below) { t = n.right } else { Vec::push(stack, t); t = n.left }
     }
 }
-// The node after the one on the top of `stack`, taken off it.
-fn tree_step<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<usize>) -> usize {
-    match(Vec::pop(stack)) { Some(i) => tree_lefts(m, tree_right(m, i), stack); i, None => no_node() }
-}
-fn tree_step_back<K, V>(m: &BTreeMap<K, V>, stack: &mut Vec<usize>) -> usize {
-    match(Vec::pop(stack)) { Some(i) => tree_rights(m, tree_left(m, i), stack); i, None => no_node() }
-}
-// The places of the nodes, in the order of their keys.
-fn tree_order<K, V>(m: &BTreeMap<K, V>) -> Vec<usize> {
-    let mut out = Vec::with_capacity(Vec::len(&m.nodes));
+// All (node_idx, slot_idx) positions in ascending key order.
+fn btree_order<K, V>(m: &BTreeMap<K, V>) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(m.len);
     let mut stack = Vec::new();
-    tree_lefts(m, m.root, &mut stack);
-    let mut i = tree_step(m, &mut stack);
-    while({ i != no_node() }) { Vec::push(&mut out, i); i = tree_step(m, &mut stack) };
+    btree_push_leftmost(m, m.root, &mut stack);
+    let mut going = true;
+    while({ going }) {
+        match(btree_step_front(m, &mut stack)) {
+            Some(pos) => Vec::push(&mut out, pos),
+            None => going = false
+        }
+    };
     out
 }
 
 impl<K, V> BTreeMap<K, V> {
-    pub fn new() -> Self { Self { nodes: Vec::new(), root: no_node() } }
-    pub fn len(value: &Self) -> usize { Vec::len(&value.nodes) }
-    pub fn is_empty(value: &Self) -> Bool { Vec::len(&value.nodes) == 0 }
-    pub fn clear(value: &mut Self) { Vec::clear(&mut value.nodes); value.root = no_node() }
+    pub fn new() -> Self { Self { nodes: Vec::new(), free: Vec::new(), root: no_node(), len: 0 } }
+    pub fn len(value: &Self) -> usize { value.len }
+    pub fn is_empty(value: &Self) -> Bool { value.len == 0 }
+    // Tree height (0 when empty, 1 for single leaf root, >= 2 for multi-level B-Tree).
+    pub fn height(value: &Self) -> usize {
+        let mut h: usize = 0;
+        let mut cur = value.root;
+        while({ cur != no_node() }) {
+            h = h + 1;
+            let n = btree_node(value, cur);
+            if(Vec::is_empty(&n.children)) { cur = no_node() }
+            else { cur = *Vec::index(&n.children, 0) }
+        };
+        h
+    }
+    // Number of live B-Tree nodes currently allocated.
+    pub fn node_count(value: &Self) -> usize { Vec::len(&value.nodes) - Vec::len(&value.free) }
+    // B-Tree order B (minimum keys per non-root node = B - 1 = 5, max keys = 2*B - 1 = 11).
+    pub fn order(_value: &Self) -> usize { BTREE_B }
+    pub fn clear(value: &mut Self) {
+        if(value.root != no_node()) {
+            let r = value.root;
+            value.root = no_node();
+            value.len = 0;
+            btree_clear_node(&mut value.nodes, r)
+        } else { () };
+        Vec::clear(&mut value.nodes);
+        Vec::clear(&mut value.free)
+    }
     // What the key stood for before, if anything.
     pub fn insert(value: &mut Self, key: K, item: V) -> Option<V> where K: Ord {
-        let mut old = None;
-        let mut at = 0;
-        let root = value.root;
-        value.root = tree_insert(value, root, key, item, &mut at, &mut old);
-        old
+        match(btree_insert_with_loc(value, key, item)) { (_, _, old) => old }
     }
-    pub fn contains_key<Q>(value: &Self, key: &Q) -> Bool where Q: OrdQuery<K> { tree_find(value, key) != no_node() }
+    pub fn contains_key<Q>(value: &Self, key: &Q) -> Bool where Q: OrdQuery<K> {
+        match(btree_find(value, key)) { (ni, _) => ni != no_node() }
+    }
     pub fn get<'a, Q>(value: &'a Self, key: &Q) -> Option<&'a V> where Q: OrdQuery<K> {
-        let i = tree_find(value, key);
-        if(i == no_node()) { None } else { Some(&tree_node(value, i).value) }
+        match(btree_find(value, key)) {
+            (ni, ki) => if(ni == no_node()) { None } else { Some(Vec::index(&btree_node(value, ni).vals, ki)) }
+        }
     }
     pub fn get_key_value<'a, Q>(value: &'a Self, key: &Q) -> Option<(&'a K, &'a V)> where Q: OrdQuery<K> {
-        let i = tree_find(value, key);
-        if(i == no_node()) { None } else { let n = tree_node(value, i); Some((&n.key, &n.value)) }
+        match(btree_find(value, key)) {
+            (ni, ki) => if(ni == no_node()) { None } else {
+                let n = btree_node(value, ni);
+                Some((Vec::index(&n.keys, ki), Vec::index(&n.vals, ki)))
+            }
+        }
     }
     pub fn get_mut<'a, Q>(value: &'a mut Self, key: &Q) -> Option<&'a mut V> where Q: OrdQuery<K> {
-        let i = tree_find(&*value, key);
-        if(i == no_node()) { None } else { Some(&mut tree_node_mut(value, i).value) }
+        match(btree_find(&*value, key)) {
+            (ni, ki) => if(ni == no_node()) { None } else { Some(Vec::index_mut(&mut btree_node_mut(value, ni).vals, ki)) }
+        }
     }
     // What the key stood for, taken out with it.
     pub fn remove_entry<Q>(value: &mut Self, key: &Q) -> Option<(K, V)> where Q: OrdQuery<K>, K: Ord {
-        let mut gone = no_node();
-        let root = value.root;
-        value.root = tree_cut(value, root, key, &mut gone);
-        if(gone == no_node()) { None } else { Some(tree_take(value, gone)) }
+        if(value.root == no_node()) { None } else {
+            let mut path: Vec<(usize, usize)> = Vec::new();
+            let mut cur = value.root;
+            let mut found_node = no_node();
+            let mut found_slot: usize = 0;
+            while({ cur != no_node() and { found_node == no_node() } }) {
+                let n = btree_node(&*value, cur);
+                match(bnode_search(n, key)) {
+                    Ok(i) => found_node = cur; found_slot = i,
+                    Err(i) =>
+                        if(Vec::is_empty(&n.children)) { cur = no_node() }
+                        else {
+                            let next = *Vec::index(&n.children, i);
+                            Vec::push(&mut path, (cur, i));
+                            cur = next
+                        }
+                }
+            };
+            if(found_node == no_node()) { None } else {
+                let is_leaf = Vec::is_empty(&btree_node(&*value, found_node).children);
+                let (rk, rv, leaf_idx) = if(is_leaf) {
+                    let n = btree_node_mut(value, found_node);
+                    let k = match(Vec::remove(&mut n.keys, found_slot)) { Some(x) => x, None => abort("BTreeMap remove leaf key") };
+                    let v = match(Vec::remove(&mut n.vals, found_slot)) { Some(x) => x, None => abort("BTreeMap remove leaf val") };
+                    (k, v, found_node)
+                } else {
+                    let mut succ = *Vec::index(&btree_node(&*value, found_node).children, found_slot + 1);
+                    Vec::push(&mut path, (found_node, found_slot + 1));
+                    while({ not(Vec::is_empty(&btree_node(&*value, succ).children)) }) {
+                        let next = *Vec::index(&btree_node(&*value, succ).children, 0);
+                        Vec::push(&mut path, (succ, 0));
+                        succ = next
+                    };
+                    let sn = btree_node_mut(value, succ);
+                    let sk = match(Vec::remove(&mut sn.keys, 0)) { Some(x) => x, None => abort("BTreeMap succ key") };
+                    let sv = match(Vec::remove(&mut sn.vals, 0)) { Some(x) => x, None => abort("BTreeMap succ val") };
+                    let fn_node = btree_node_mut(value, found_node);
+                    let k = replace(Vec::index_mut(&mut fn_node.keys, found_slot), sk);
+                    let v = replace(Vec::index_mut(&mut fn_node.vals, found_slot), sv);
+                    (k, v, succ)
+                };
+                value.len = value.len - 1;
+                btree_rebalance_after_remove(value, leaf_idx, &mut path);
+                Some((rk, rv))
+            }
+        }
     }
     pub fn remove<Q>(value: &mut Self, key: &Q) -> Option<V> where Q: OrdQuery<K>, K: Use<[0, 1]>, K: Ord {
         match(BTreeMap::remove_entry(value, key)) { Some((k, v)) => discard(k); Some(v), None => None }
     }
     // The least key and what it stands for; the greatest.
     pub fn first_key_value<'a>(value: &'a Self) -> Option<(&'a K, &'a V)> {
-        let mut t = value.root;
-        if(t == no_node()) { None } else {
-            while({ tree_left(value, t) != no_node() }) { t = tree_left(value, t) };
-            let n = tree_node(value, t);
-            Some((&n.key, &n.value))
+        let mut cur = value.root;
+        if(cur == no_node()) { None } else {
+            while({ let cn = btree_node(value, cur); not(Vec::is_empty(&cn.children)) }) {
+                let cn = btree_node(value, cur);
+                cur = *Vec::index(&cn.children, 0)
+            };
+            let n = btree_node(value, cur);
+            Some((Vec::index(&n.keys, 0), Vec::index(&n.vals, 0)))
         }
     }
     pub fn last_key_value<'a>(value: &'a Self) -> Option<(&'a K, &'a V)> {
-        let mut t = value.root;
-        if(t == no_node()) { None } else {
-            while({ tree_right(value, t) != no_node() }) { t = tree_right(value, t) };
-            let n = tree_node(value, t);
-            Some((&n.key, &n.value))
+        let mut cur = value.root;
+        if(cur == no_node()) { None } else {
+            while({ let cn = btree_node(value, cur); not(Vec::is_empty(&cn.children)) }) {
+                let cn = btree_node(value, cur);
+                let c = &cn.children;
+                cur = *Vec::index(c, Vec::len(c) - 1)
+            };
+            let n = btree_node(value, cur);
+            let last = Vec::len(&n.keys) - 1;
+            Some((Vec::index(&n.keys, last), Vec::index(&n.vals, last)))
         }
     }
     pub fn pop_first(value: &mut Self) -> Option<(K, V)> where K: Ord {
-        let root = value.root;
-        if(root == no_node()) { None } else {
-            let mut gone = no_node();
-            value.root = tree_cut_least(value, root, &mut gone);
-            Some(tree_take(value, gone))
+        if(value.root == no_node()) { None } else {
+            let mut path: Vec<(usize, usize)> = Vec::new();
+            let mut cur = value.root;
+            while({ not(Vec::is_empty(&btree_node(&*value, cur).children)) }) {
+                let next = *Vec::index(&btree_node(&*value, cur).children, 0);
+                Vec::push(&mut path, (cur, 0usize));
+                cur = next
+            };
+            let n = btree_node_mut(value, cur);
+            let k = match(Vec::remove(&mut n.keys, 0)) { Some(x) => x, None => abort("BTreeMap pop_first key") };
+            let v = match(Vec::remove(&mut n.vals, 0)) { Some(x) => x, None => abort("BTreeMap pop_first val") };
+            value.len = value.len - 1;
+            btree_rebalance_after_remove(value, cur, &mut path);
+            Some((k, v))
         }
     }
     pub fn pop_last(value: &mut Self) -> Option<(K, V)> where K: Ord {
-        let root = value.root;
-        if(root == no_node()) { None } else {
-            let mut gone = no_node();
-            value.root = tree_cut_greatest(value, root, &mut gone);
-            Some(tree_take(value, gone))
+        if(value.root == no_node()) { None } else {
+            let mut path: Vec<(usize, usize)> = Vec::new();
+            let mut cur = value.root;
+            while({ not(Vec::is_empty(&btree_node(&*value, cur).children)) }) {
+                let last_c = Vec::len(&btree_node(&*value, cur).children) - 1;
+                let next = *Vec::index(&btree_node(&*value, cur).children, last_c);
+                Vec::push(&mut path, (cur, last_c));
+                cur = next
+            };
+            let n = btree_node_mut(value, cur);
+            let k = match(Vec::pop(&mut n.keys)) { Some(x) => x, None => abort("BTreeMap pop_last key") };
+            let v = match(Vec::pop(&mut n.vals)) { Some(x) => x, None => abort("BTreeMap pop_last val") };
+            value.len = value.len - 1;
+            btree_rebalance_after_remove(value, cur, &mut path);
+            Some((k, v))
         }
     }
     // The place of a key: what it stands for, or where it would.
     pub fn entry<'a>(value: &'a mut Self, key: K) -> BTreeEntry<'a, K, V> { BTreeEntry { map: value, key: key } }
+    pub fn entry_or_default<'a>(value: &'a mut Self, key: K) -> &'a mut V where K: Ord, V: std::value::Default, V: Use<[0, 1]> {
+        BTreeEntry::or_default(BTreeMap::entry(value, key))
+    }
     // Its keys and what they stand for, in order, by reference.
     pub fn iter<'a>(value: &'a Self) -> BTreeIter<'a, K, V> {
         let mut front = Vec::new();
         let mut back = Vec::new();
-        tree_lefts(value, value.root, &mut front);
-        tree_rights(value, value.root, &mut back);
-        BTreeIter { map: value, front: front, back: back, left: Vec::len(&value.nodes) }
+        btree_push_leftmost(value, value.root, &mut front);
+        btree_push_rightmost(value, value.root, &mut back);
+        BTreeIter { map: value, front: front, back: back, left: value.len }
     }
     pub fn keys<'a>(value: &'a Self) -> BTreeKeys<'a, K, V> { BTreeKeys { inner: BTreeMap::iter(value) } }
     pub fn values<'a>(value: &'a Self) -> BTreeValues<'a, K, V> { BTreeValues { inner: BTreeMap::iter(value) } }
     // What the keys stand for, in the order of the keys, to change.
     pub fn values_mut<'a>(value: &'a mut Self) -> BTreeValuesMut<'a, K, V> {
-        let order = tree_order(&*value);
+        let order = btree_order(&*value);
         BTreeValuesMut { map: value, order: Vec::into_iter(order) }
     }
     // Those with keys from `from` up to, not including, `to`, in order.
     pub fn range<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
         let mut stack = Vec::new();
         let mut ends = Vec::new();
-        tree_from(value, from, false, &mut stack);
-        tree_from(value, to, false, &mut ends);
+        btree_seek_from(value, from, false, &mut stack);
+        btree_seek_from(value, to, false, &mut ends);
         BTreeMap::range_between(value, stack, ends)
     }
     // From `from` up to `to`, both included.
     pub fn range_inclusive<'a, Q>(value: &'a Self, from: &Q, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
         let mut stack = Vec::new();
         let mut ends = Vec::new();
-        tree_from(value, from, false, &mut stack);
-        tree_from(value, to, true, &mut ends);
+        btree_seek_from(value, from, false, &mut stack);
+        btree_seek_from(value, to, true, &mut ends);
         BTreeMap::range_between(value, stack, ends)
     }
     // From `from` on.
     pub fn range_from<'a, Q>(value: &'a Self, from: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K> {
         let mut stack = Vec::new();
-        tree_from(value, from, false, &mut stack);
-        BTreeRange { map: value, stack: stack, end: no_node() }
+        btree_seek_from(value, from, false, &mut stack);
+        BTreeRange { map: value, stack: stack, end_node: no_node(), end_slot: 0 }
     }
-    // (Where the range ends: the first node not in it, the top of `ends`;
-    // nothing where that does not come after where it starts.)
-    fn range_between<'a>(value: &'a Self, stack: Vec<usize>, ends: Vec<usize>) -> BTreeRange<'a, K, V> where K: Ord {
-        let end = match(Vec::last(&ends)) { Some(e) => *e, None => no_node() };
-        let start = match(Vec::last(&stack)) { Some(s) => *s, None => no_node() };
-        // (Empty where the end is not after the start: the start's key is
-        // not below the end's.)
-        let empty = start == no_node() or { end != no_node() and { not(tree_below(value, start, end)) } };
-        if(empty) { BTreeRange { map: value, stack: Vec::new(), end: no_node() } } else { BTreeRange { map: value, stack: stack, end: end } }
+    // Up to, not including, `to`.
+    pub fn range_to<'a, Q>(value: &'a Self, to: &Q) -> BTreeRange<'a, K, V> where Q: OrdQuery<K>, K: Ord {
+        let mut stack = Vec::new();
+        let mut ends = Vec::new();
+        btree_push_leftmost(value, value.root, &mut stack);
+        btree_seek_from(value, to, false, &mut ends);
+        BTreeMap::range_between(value, stack, ends)
+    }
+    fn range_between<'a>(value: &'a Self, stack: Vec<(usize, usize)>, ends: Vec<(usize, usize)>) -> BTreeRange<'a, K, V> where K: Ord {
+        let (end_node, end_slot) = match(Vec::last(&ends)) { Some(e) => *e, None => (no_node(), 0usize) };
+        let (start_node, start_slot) = match(Vec::last(&stack)) { Some(s) => *s, None => (no_node(), 0usize) };
+        let empty = start_node == no_node() or {
+            end_node != no_node() and {
+                let sn = btree_node(value, start_node);
+                let en = btree_node(value, end_node);
+                not(lt(Vec::index(&sn.keys, start_slot), Vec::index(&en.keys, end_slot)))
+            }
+        };
+        if(empty) { BTreeRange { map: value, stack: Vec::new(), end_node: no_node(), end_slot: 0 } }
+        else { BTreeRange { map: value, stack: stack, end_node: end_node, end_slot: end_slot } }
     }
     // Its keys and what they stand for, taken out, in order.
     pub fn into_entries(value: Self) -> Vec<(K, V)> {
-        let order = tree_order(&value);
         let mut m = value;
-        let n = Vec::len(&order);
-        let mut out = Vec::with_capacity(n);
-        let mut i = 0;
-        // (Each node moved out once; then none counted as there.)
-        while({ i < n }) {
-            match(unsafe { vec_take_at(&m.nodes, *Vec::index(&order, i)) }) { TreeNode { key, value, left, right, height } => Vec::push(&mut out, (key, value)) };
-            i = i + 1
-        };
-        unsafe { vec_set_len(&mut m.nodes, 0) };
+        let mut out = Vec::with_capacity(m.len);
+        if(m.root != no_node()) {
+            let r = m.root;
+            m.root = no_node();
+            m.len = 0;
+            btree_drain_node(&mut m.nodes, r, &mut out)
+        } else { () };
         out
     }
     pub fn into_keys(value: Self) -> Vec<K> where V: Use<[0, 1]> {
@@ -833,22 +1134,17 @@ impl<K, V> BTreeMap<K, V> {
     pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a K, &'a mut V) -> Bool / e) / e where K: Ord {
         let all = BTreeMap::into_entries(replace(value, BTreeMap::new()));
         let mut it = Vec::into_iter(all);
-        let mut kept = Vec::new();
+        let mut next = BTreeMap::new();
         let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => let mut v = v; if(keep(&k, &mut v)) { Vec::push(&mut kept, (k, v)) } else { discard(k); discard(v) }, None => going = false } };
-        *value = BTreeMap::from_sorted(kept)
-    }
-    // A map of pairs already in order of their keys, none twice: balanced
-    // as it is built, in time that grows as their number.
-    fn from_sorted(pairs: Vec<(K, V)>) -> Self {
-        let n = Vec::len(&pairs);
-        let mut m = BTreeMap::new();
-        Vec::reserve(&mut m.nodes, n);
-        let mut it = Vec::into_iter(pairs);
-        let mut going = true;
-        while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => Vec::push(&mut m.nodes, TreeNode { key: k, value: v, left: no_node(), right: no_node(), height: 1 }), None => going = false } };
-        m.root = tree_build(&mut m, 0, n);
-        m
+        while({ going }) {
+            match(Iterator::next(&mut it)) {
+                Some((k, v)) =>
+                    let mut v = v;
+                    if(keep(&k, &mut v)) { discard(BTreeMap::insert(&mut next, k, v)) } else { discard(k); discard(v) },
+                None => going = false
+            }
+        };
+        *value = next
     }
     // A map of the pairs (an array, a `[(K, V); N]`, a `Vec`); a key given
     // twice stands for the later.
@@ -866,19 +1162,6 @@ impl<K, V> BTreeMap<K, V> {
         while({ going }) { match(Iterator::next(&mut it)) { Some((k, v)) => discard(BTreeMap::insert(value, k, v)), None => going = false } }
     }
 }
-// The nodes from `lo` up to `hi` of a `Vec` in order made a balanced tree:
-// its root.
-fn tree_build<K, V>(m: &mut BTreeMap<K, V>, lo: usize, hi: usize) -> usize {
-    if(lo >= hi) { no_node() } else {
-        let mid = lo + (hi - lo) / 2;
-        let l = tree_build(m, lo, mid);
-        let r = tree_build(m, mid + 1, hi);
-        tree_set_left(m, mid, l);
-        tree_set_right(m, mid, r);
-        tree_fix(m, mid);
-        mid
-    }
-}
 
 // The place of a key in a map: what it stands for, or where it would.
 pub struct BTreeEntry<'a, K, V> { map: &'a mut BTreeMap<K, V>, key: K }
@@ -886,44 +1169,58 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
     // What it stands for; or, if nothing, the item, put there.
     pub fn or_insert(e: Self, item: V) -> &'a mut V where K: Ord, V: Use<[0, 1]> {
         match(e) { BTreeEntry { map, key } =>
-            let i = tree_find(&*map, &key);
-            if(i != no_node()) { discard(key); discard(item); &mut tree_node_mut(map, i).value } else {
-                let mut at = 0;
-                let mut old = None;
-                let root = map.root;
-                map.root = tree_insert(map, root, key, item, &mut at, &mut old);
+            let (ni, ki) = btree_find(&*map, &key);
+            if(ni != no_node()) { discard(key); discard(item); Vec::index_mut(&mut btree_node_mut(map, ni).vals, ki) } else {
+                let (ins_n, ins_k, old) = btree_insert_with_loc(map, key, item);
                 discard(old);
-                &mut tree_node_mut(map, at).value
+                Vec::index_mut(&mut btree_node_mut(map, ins_n).vals, ins_k)
             } }
     }
     pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / e) -> &'a mut V / e where K: Ord, V: Use<[0, 1]> {
         match(e) { BTreeEntry { map, key } =>
-            let i = tree_find(&*map, &key);
-            if(i != no_node()) { discard(key); &mut tree_node_mut(map, i).value } else {
-                let mut at = 0;
-                let mut old = None;
-                let root = map.root;
-                map.root = tree_insert(map, root, key, make(), &mut at, &mut old);
+            let (ni, ki) = btree_find(&*map, &key);
+            if(ni != no_node()) { discard(key); Vec::index_mut(&mut btree_node_mut(map, ni).vals, ki) } else {
+                let item = make();
+                let (ins_n, ins_k, old) = btree_insert_with_loc(map, key, item);
                 discard(old);
-                &mut tree_node_mut(map, at).value
+                Vec::index_mut(&mut btree_node_mut(map, ins_n).vals, ins_k)
+            } }
+    }
+    pub fn or_insert_with_key<e: EffectRow>(e: Self, make: for<'b> fn(&'b K) -> V / e) -> &'a mut V / e where K: Ord, V: Use<[0, 1]> {
+        match(e) { BTreeEntry { map, key } =>
+            let (ni, ki) = btree_find(&*map, &key);
+            if(ni != no_node()) { discard(key); Vec::index_mut(&mut btree_node_mut(map, ni).vals, ki) } else {
+                let item = make(&key);
+                let (ins_n, ins_k, old) = btree_insert_with_loc(map, key, item);
+                discard(old);
+                Vec::index_mut(&mut btree_node_mut(map, ins_n).vals, ins_k)
             } }
     }
     pub fn or_default(e: Self) -> &'a mut V where K: Ord, V: std::value::Default, V: Use<[0, 1]> { BTreeEntry::or_insert_with(e, { std::value::default() }) }
+    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / e) -> Self / e where K: Ord {
+        match(e) { BTreeEntry { map, key } =>
+            let (ni, ki) = btree_find(&*map, &key);
+            if(ni != no_node()) { f(Vec::index_mut(&mut btree_node_mut(map, ni).vals, ki)) } else { () };
+            BTreeEntry { map: map, key: key } }
+    }
     pub fn key(e: &Self) -> &K { &e.key }
 }
 
 // A map's keys and what they stand for, by reference, in order from the
 // front and from the back.
-pub struct BTreeIter<'a, K, V> { map: &'a BTreeMap<K, V>, front: Vec<usize>, back: Vec<usize>, left: usize }
+pub struct BTreeIter<'a, K, V> { map: &'a BTreeMap<K, V>, front: Vec<(usize, usize)>, back: Vec<(usize, usize)>, left: usize }
 impl<'a, K, V> Iterator for BTreeIter<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(it: &mut BTreeIter<'a, K, V>) -> Option<(&'a K, &'a V)> {
         if(it.left == 0) { None } else {
             let m = it.map;
-            let i = tree_step(m, &mut it.front);
-            it.left = it.left - 1;
-            let n = tree_node(m, i);
-            Some((&n.key, &n.value))
+            match(btree_step_front(m, &mut it.front)) {
+                Some((ni, ki)) =>
+                    it.left = it.left - 1;
+                    let n = btree_node(m, ni);
+                    Some((Vec::index(&n.keys, ki), Vec::index(&n.vals, ki))),
+                None => None
+            }
         }
     }
 }
@@ -931,10 +1228,13 @@ impl<'a, K, V> DoubleEndedIterator for BTreeIter<'a, K, V> {
     fn next_back(it: &mut BTreeIter<'a, K, V>) -> Option<(&'a K, &'a V)> {
         if(it.left == 0) { None } else {
             let m = it.map;
-            let i = tree_step_back(m, &mut it.back);
-            it.left = it.left - 1;
-            let n = tree_node(m, i);
-            Some((&n.key, &n.value))
+            match(btree_step_back(m, &mut it.back)) {
+                Some((ni, ki)) =>
+                    it.left = it.left - 1;
+                    let n = btree_node(m, ni);
+                    Some((Vec::index(&n.keys, ki), Vec::index(&n.vals, ki))),
+                None => None
+            }
         }
     }
 }
@@ -957,25 +1257,36 @@ impl<'a, K, V> Iterator for BTreeValues<'a, K, V> {
 impl<'a, K, V> DoubleEndedIterator for BTreeValues<'a, K, V> {
     fn next_back(it: &mut BTreeValues<'a, K, V>) -> Option<&'a V> { match(DoubleEndedIterator::next_back(&mut it.inner)) { Some((_, v)) => Some(v), None => None } }
 }
-pub struct BTreeValuesMut<'a, K, V> { map: &'a mut BTreeMap<K, V>, order: IntoIter<usize> }
+pub struct BTreeValuesMut<'a, K, V> { map: &'a mut BTreeMap<K, V>, order: IntoIter<(usize, usize)> }
 impl<'a, K, V> Iterator for BTreeValuesMut<'a, K, V> {
     type Item = &'a mut V;
-    // (Each node's once: the references never alias.)
+    // (Each (node, slot) visited once: the references never alias.)
     fn next(it: &mut BTreeValuesMut<'a, K, V>) -> Option<&'a mut V> {
         match(Iterator::next(&mut it.order)) {
-            Some(i) => Some(unsafe { &mut ptr_mut_ref(ptr_elem(Vec::as_mut_ptr(&it.map.nodes), i)).value }),
+            Some((ni, ki)) =>
+                let vp = Vec::as_mut_ptr(&Vec::index(&it.map.nodes, ni).vals);
+                Some(unsafe { ptr_mut_ref(ptr_elem(vp, ki)) }),
             None => None
         }
     }
 }
 // Those with keys in a range, in order.
-pub struct BTreeRange<'a, K, V> { map: &'a BTreeMap<K, V>, stack: Vec<usize>, end: usize }
+pub struct BTreeRange<'a, K, V> { map: &'a BTreeMap<K, V>, stack: Vec<(usize, usize)>, end_node: usize, end_slot: usize }
 impl<'a, K, V> Iterator for BTreeRange<'a, K, V> {
     type Item = (&'a K, &'a V);
     fn next(it: &mut BTreeRange<'a, K, V>) -> Option<(&'a K, &'a V)> {
         let m = it.map;
-        let i = tree_step(m, &mut it.stack);
-        if(i == no_node() or { i == it.end }) { Vec::clear(&mut it.stack); None } else { let n = tree_node(m, i); Some((&n.key, &n.value)) }
+        match(btree_step_front(m, &mut it.stack)) {
+            Some((ni, ki)) =>
+                if(ni == it.end_node and { ki == it.end_slot }) {
+                    Vec::clear(&mut it.stack);
+                    None
+                } else {
+                    let n = btree_node(m, ni);
+                    Some((Vec::index(&n.keys, ki), Vec::index(&n.vals, ki)))
+                },
+            None => None
+        }
     }
 }
 // What gives its pairs away, in order.
@@ -984,11 +1295,18 @@ impl<K, V> IntoIterator for BTreeMap<K, V> {
     fn into_iter(m: BTreeMap<K, V>) -> IntoIter<(K, V)> { Vec::into_iter(BTreeMap::into_entries(m)) }
 }
 
-impl<K, V> Clone for TreeNode<K, V> where K: Clone, V: Clone {
-    fn clone(n: &TreeNode<K, V>) -> TreeNode<K, V> { TreeNode { key: clone(&n.key), value: clone(&n.value), left: n.left, right: n.right, height: n.height } }
+impl<K, V> Clone for BTreeNode<K, V> where K: Clone, V: Clone {
+    fn clone(n: &BTreeNode<K, V>) -> BTreeNode<K, V> {
+        BTreeNode { keys: clone(&n.keys), vals: clone(&n.vals), children: clone(&n.children) }
+    }
 }
 impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
-    fn clone(m: &BTreeMap<K, V>) -> BTreeMap<K, V> { BTreeMap { nodes: clone(&m.nodes), root: m.root } }
+    fn clone(m: &BTreeMap<K, V>) -> BTreeMap<K, V> {
+        BTreeMap { nodes: clone(&m.nodes), free: clone(&m.free), root: m.root, len: m.len }
+    }
+}
+impl<K, V> std::value::Default for BTreeMap<K, V> {
+    fn default() -> BTreeMap<K, V> { BTreeMap::new() }
 }
 // Equal where they have the same keys, standing for equal values.
 impl<K, V> Eq for BTreeMap<K, V> where K: Eq, V: Eq {
@@ -1110,6 +1428,7 @@ impl<T> IntoIterator for BTreeSet<T> {
     fn into_iter(s: BTreeSet<T>) -> IntoIter<T> { Vec::into_iter(BTreeSet::into_vec(s)) }
 }
 impl<T> Clone for BTreeSet<T> where T: Clone { fn clone(s: &BTreeSet<T>) -> BTreeSet<T> { BTreeSet { map: clone(&s.map) } } }
+impl<T> std::value::Default for BTreeSet<T> { fn default() -> BTreeSet<T> { BTreeSet::new() } }
 impl<T> Eq for BTreeSet<T> where T: Eq {
     fn ==(a: BTreeSet<T>, b: BTreeSet<T>) -> Bool { eq(&a.map, &b.map) }
     fn eq(a: &BTreeSet<T>, b: &BTreeSet<T>) -> Bool { eq(&a.map, &b.map) }
