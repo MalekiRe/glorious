@@ -91,6 +91,11 @@ fn own_after(p: &Program, cx: &Cx, n: usize, word: &str) -> Option<Seg> {
     each_own_tok(t, n) { i => when(found == TREE_NONE) { if(prev and { t.tokens[i].kind == TokenKind::Ident }) { found = i } else { prev = Tree::token_text(t, i) == word } } };
     if(found == TREE_NONE) { None } else { Some(token_seg(t, found)) }
 }
+fn own_dot_member(p: &Program, cx: &Cx, n: usize) -> Option<Seg> {
+    let (t, mut prev, mut found) = (ftree(p, cx.file), false, TREE_NONE);
+    each_own_tok(t, n) { i => when(found == TREE_NONE) { if(prev and { t.tokens[i].kind == TokenKind::Ident or { t.tokens[i].kind == TokenKind::Op } }) { found = i } else { prev = Tree::token_text(t, i) == "." } } };
+    if(found == TREE_NONE) { None } else { Some(token_seg(t, found)) }
+}
 fn own_name(p: &Program, cx: &Cx, n: usize) -> Option<Seg> { let (t, i) = (ftree(p, cx.file), own_first_ident(ftree(p, cx.file), n)); if(i == TREE_NONE) { None } else { Some(token_seg(t, i)) } }
 fn name_seg(p: &Program, cx: &Cx, n: usize) -> Option<Seg> { let t = ftree(p, cx.file); Tree::name(t, n) and { i => Some(token_seg(t, i)) } }
 fn by_global(p: &Program, name: &str, space: i64) -> usize { match(HashMap::get(&p.by_global, &str_cat((name, "#", space)))) { Some(d) => *d, None => NO } }
@@ -583,7 +588,7 @@ fn expr(p: &mut Program, cx: &mut Cx, n: usize) {
             };
             arguments(p, cx, &args),
         Kind::BinaryExpr => expr_op(p, cx, n), Kind::PrefixExpr => expr_op(p, cx, n),
-        Kind::FieldExpr => when(Tree::nth_child(ftree(p, cx.file), n, 0)) { c => expr(p, cx, c) }; when(own_after(p, cx, n, ".")) { s => member(p, cx, s.start, s.end) },
+        Kind::FieldExpr => when(Tree::nth_child(ftree(p, cx.file), n, 0)) { c => expr(p, cx, c) }; when(own_dot_member(p, cx, n)) { s => member(p, cx, s.start, s.end) },
         Kind::IsExpr =>
             let mut binds = Vec::new();
             each_f_kid(p, cx.file, n) { p, c => let pk = kind_of(p, cx, c); if(is_pattern(pk)) { pattern(p, cx, c, &mut binds) } else when(is_expr(pk)) { expr(p, cx, c) } };
@@ -639,7 +644,7 @@ fn expr_op(p: &mut Program, cx: &mut Cx, n: usize) { operator(p, cx, n); let arg
 fn callee(p: &mut Program, cx: &mut Cx, c: usize) {
     if(kind_of(p, cx, c) == Kind::FieldExpr) {
         when(Tree::nth_child(ftree(p, cx.file), c, 0)) { recv => expr(p, cx, recv) };
-        when(own_after(p, cx, c, ".")) { s => member(p, cx, s.start, s.end); when(local_named(cx, s.text.as_str()).0 == NO) { let d = lookup_in(p, cx.module, S_VALUE, s.text.as_str()); when(d != NO) { calls(p, cx, d) } } }
+        when(own_dot_member(p, cx, c)) { s => member(p, cx, s.start, s.end); when(local_named(cx, s.text.as_str()).0 == NO) { let d = lookup_in(p, cx.module, S_VALUE, s.text.as_str()); when(d != NO) { calls(p, cx, d) } } }
     } else { expr(p, cx, c) }
 }
 fn operator(p: &mut Program, cx: &mut Cx, n: usize) {

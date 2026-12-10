@@ -8,7 +8,7 @@ use crate::front::names::{Program, NO as NAMES_NO, K_OP, K_CTOR};
 use crate::front::names::model::{ftree};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{Hir, HExpr, HStmt, HPat, HNONE, BLK_PLAIN, pat_binders, local_name, borrow_stars, borrow_mut, each_own_tok, each_kid};
-use crate::front::types::model::{NONE, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, T_ASSOC, T_PARAM, HRTB_LIFE, find, strip_refs, parts, fn_params, fn_ret};
+use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, T_ASSOC, T_PARAM, HRTB_LIFE, find, strip_refs, parts, fn_params, fn_ret};
 use crate::front::types::declare::{Cx, type_child, inherent_lookup};
 use crate::front::uses::count::{UInfo, ExShape, view_ex, collect_u_args, is_clo_block, cmp_info, dot_info, let_mut_local, pat_subs, for_hstmt_ex};
 use crate::front::uses::paths::{mentions};
@@ -544,6 +544,37 @@ fn record_label_return(bx: &mut Bx, lid: usize, loans: &Vec<usize>) {
     for_n(loans.len()) { i => when((not(bx.loans[loans[i]].cap_only) or { bx.loans[loans[i]].is_label }) and { not(cur.contains(&loans[i])) }) { Vec::push(&mut cur, loans[i]) } };
     when(cur.len() > 0) { HashMap::insert(&mut bx.label_returns, lid, cur); () }
 }
+fn ty_has_open_param(cx: &Cx, t: usize, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(true, @ty_has_open_param) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_PARAM or { n.k == T_VAR } or { n.k == T_ASSOC }) { true }
+    else if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_REF }) {
+        any_of(n.n) { i => ty_has_open_param(cx, cx.s.kids[n.a + i], depth + 1) }
+    } else { false }
+}
+fn ty_is_concrete_no_borrow(cx: &Cx, t: usize) -> Bool {
+    when(t == NONE or { ty_has_open_param(cx, t, 0) }) { return(false, @ty_is_concrete_no_borrow) };
+    let mut vis: Vec<usize> = Vec::new();
+    not(holds_refs_in(cx, find(&cx.s, t), &mut vis, 0, true, true))
+}
+fn try_err_cannot_borrow(p: &Program, cx: &Cx, h: &Hir, callee_decl: usize, arg_e: usize, lbl_e: usize) -> Bool {
+    when(callee_decl == NONE or { callee_decl == HNONE } or { callee_decl >= p.decls.len() }) { return(false, @try_err_cannot_borrow) };
+    let d = &p.decls[callee_decl];
+    let is_try_fn = d.file != NAMES_NO and { p.files[d.file].library } and { d.name.as_str() == "?" or { d.name.as_str() == "try" } };
+    when(not(is_try_fn)) { return(false, @try_err_cannot_borrow) };
+    let rt = hir_ty(h, arg_e);
+    when(rt == NONE) { return(false, @try_err_cannot_borrow) };
+    let rx = find(&cx.s, rt); let rn = cx.s.nodes[rx];
+    when(rn.k != T_CON or { cx.s.heads[rn.h].name.as_str() != "Result" } or { rn.n < 2 }) { return(false, @try_err_cannot_borrow) };
+    let err_ty = cx.s.kids[rn.a + 1];
+    when(not(ty_is_concrete_no_borrow(cx, err_ty))) { return(false, @try_err_cannot_borrow) };
+    let lt = hir_ty(h, lbl_e);
+    when(lt == NONE) { return(false, @try_err_cannot_borrow) };
+    let lx = find(&cx.s, lt);
+    when(cx.s.nodes[lx].k != T_FN or { cx.s.nodes[lx].n < 1 }) { return(false, @try_err_cannot_borrow) };
+    let lp0 = find(&cx.s, cx.s.kids[cx.s.nodes[lx].a]); let lpn = cx.s.nodes[lp0];
+    lpn.k == T_CON and { cx.s.heads[lpn.h].name.as_str() == "Result" } and { lpn.n >= 2 } and { ty_is_concrete_no_borrow(cx, cx.s.kids[lpn.a + 1]) }
+}
 
 fn is_loop_decl(p: &Program, d: usize) -> Bool {
     d != NONE and { d != HNONE } and { d < p.decls.len() } and {
@@ -882,7 +913,7 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
     };
     for_n(lbl_args.len()) { li =>
         let (lidx, lid) = lbl_args[li];
-        for_n(args.len()) { j => when(j != lidx) { record_label_return(bx, lid, &arg_loans[j]) } }
+        for_n(args.len()) { j => when(j != lidx and { not(j == 0 and { lidx == 1 } and { try_err_cannot_borrow(p, cx, h, callee_decl, args[0], args[1]) }) }) { record_label_return(bx, lid, &arg_loans[j]) } }
     };
     for_n(reserved_refs.len()) { ri =>
         let (rv, my_loan, is_uniq) = reserved_refs[ri];

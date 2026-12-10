@@ -757,15 +757,22 @@ fn sig_param0_ref_depth(cx: &Cx, sig_ty: usize) -> usize {
     let (mut x, mut d) = (find(&cx.s, ps0[0]), 0);
     while({ d < 8 and { is_k(cx, x, T_REF) } }) { d = d + 1; x = find(&cx.s, kid(&cx.s, x, 0)) }; d
 }
-fn impl_sig_matches(cx: &Cx, le: &LowerEnv, sig_ty: usize, call_ty_store: usize) -> Bool {
+fn impl_sig_matches(cx: &mut Cx, le: &LowerEnv, im_self_ty: usize, target_self: usize, sig_ty: usize, call_ty_store: usize) -> Bool {
     when(call_ty_store == NONE) { return(true, @impl_sig_matches) };
     let ct = find(&cx.s, call_ty_store);
     when(cx.s.nodes[ct].k != T_FN) { return(true, @impl_sig_matches) };
     let (ps_s, ps_c) = (fn_params(&cx.s, sig_ty), fn_params(&cx.s, ct));
-    ps_s.len() == ps_c.len() and { ps_s.len() <= 1 or { all_of(ps_s.len() - 1) { i =>
-        let (sx, ax) = (strip_refs(&cx.s, ps_s[i + 1]), strip_refs_store(cx, le, ps_c[i + 1]));
+    when(ps_s.len() != ps_c.len()) { return(false, @impl_sig_matches) };
+    let mut self_binds: Vec<usize> = Vec::new();
+    match_targs(cx, im_self_ty, target_self, &mut self_binds, 0);
+    all_of(ps_s.len()) { i =>
+        let sx0 = strip_refs(&cx.s, ps_s[i]);
+        let sx = if(sx0 != NONE and { cx.s.nodes[sx0].k == T_PARAM } and { cx.s.nodes[sx0].h < self_binds.len() } and { self_binds[cx.s.nodes[sx0].h] != NONE }) {
+            strip_refs_store(cx, le, self_binds[cx.s.nodes[sx0].h])
+        } else { sx0 };
+        let ax = strip_refs_store(cx, le, ps_c[i]);
         sx == NONE or { ax == NONE } or { let (sk, ak) = (cx.s.nodes[sx].k, cx.s.nodes[ax].k); not((sk == T_CON or { sk == T_TUPLE }) and { ak == T_CON or { ak == T_TUPLE } }) or { self_matches(cx, sx, ax) } }
-    } } }
+    }
 }
 fn contains_param0(cx: &Cx, st: usize, depth: usize) -> Bool {
     when(st == NONE or { depth > 16 }) { return(false, @contains_param0) };
@@ -781,7 +788,7 @@ fn find_trait_method(p: &Source, le: &LowerEnv, trait_decl: usize, mname: &str) 
 fn impl_fn_matches(p: &Source, cx: &mut Cx, le: &LowerEnv, j: usize, mname: &str, trait_hint: usize, target_self: usize, call_ty_store: usize, ref_only: Bool) -> Bool {
     let ((ii, fnode), im) = (cx.impl_fns[j], cx.impls[cx.impl_fns[j].0]);
     (trait_hint == NONE or { im.trait_decl == trait_hint }) and { not(ref_only) or { cx.s.nodes[find(&cx.s, im.self_ty)].k == T_REF } }
-        and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, target_self) } and { impl_sig_matches(cx, le, impl_fn_sig(p, cx, j).ty, call_ty_store) }
+        and { Tree::name_text(ftree(p, im.file), fnode) == mname } and { self_matches(cx, im.self_ty, target_self) } and { impl_sig_matches(cx, le, im.self_ty, target_self, impl_fn_sig(p, cx, j).ty, call_ty_store) }
 }
 fn default_method_at(p: &Source, cx: &Cx, le: &LowerEnv, ii: usize, trait_hint: usize, base: usize, mname: &str) -> usize {
     let im = cx.impls[ii];

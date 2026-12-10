@@ -26,6 +26,9 @@ fn to<T, U>(x: T) -> U where T: Whole, U: Whole, T: Use<[1, 1]>, U: Use<[1, 1]> 
 // reciprocal `Into<T>`, fallible `TryFrom<T>` / `TryInto<T>`, and cheap
 // reference conversions `AsRef<T>` / `AsMut<T>`.
 trait From<T> { fn from(T) -> Self }
+impl<T> From<T> for T where T: Use<[1, 1]> {
+    fn from(value: T) -> T { value }
+}
 trait Into<T> { fn into(Self) -> T }
 impl<T, U> Into<U> for T where U: From<T>, T: Use<[1, 1]>, U: Use<[1, 1]> {
     fn into(value: T) -> U { <U as From<T>>::from(value) }
@@ -673,6 +676,21 @@ impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
 // gives. (The library specification's §6. There is no `?`.)
 fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / e where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(e)) }
+}
+#[inline(always)]
+pub fn ? <T, E, U, F, L, Eff: EffectRow>(r: Result<T, E>, out: L) -> T / Eff
+where
+    F: From<E>,
+    L: Fn<(Result<U, F>,), Output = !, Effects = Eff> + Use<[0, 1]>,
+    T: Use<[1, 1]>,
+    E: Use<[1, 1]>,
+    U: Use<[1, 1]>,
+    F: Use<[1, 1]>
+{
+    match(r) {
+        Ok(v) => v,
+        Err(e) => out(Err(<F as From<E>>::from(e)))
+    }
 }
 fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / e) -> T / e where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(map_error(e))) }
