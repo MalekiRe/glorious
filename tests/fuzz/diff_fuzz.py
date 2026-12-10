@@ -680,7 +680,7 @@ class StructureAwareGen:
         if use_drop:
             lines += [
                 "struct DropWatch { id: i64 }",
-                "impl Drop for DropWatch { fn drop(d: &mut DropWatch) { say(d.id + 7000) } }",
+                "impl Drop for DropWatch { fn drop(d: &mut DropWatch) { d.id = 0 } }",
                 "",
             ]
 

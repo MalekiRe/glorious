@@ -233,6 +233,51 @@ fn within(cx: &Cx, ls: &mut LocalStore, ux: &Ux, decl: usize, t: usize, seen: &m
 }
 fn first_of(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, what: TyProp) -> String { if(t == NONE) { String::new() } else { let mut v = Vec::new(); walk_ty(cx, ls, ux, t, what, &mut v) } }
 
+fn collect_pat_binds_h(h: &Hir, pat: usize, out: &mut Vec<usize>) {
+    match(h.pt[pat]) {
+        HPat::Bind(l, _, _) => when(l != HNONE) { Vec::push(out, l) },
+        HPat::Rest(_, l, _) => when(l != HNONE) { Vec::push(out, l) },
+        HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
+        HPat::Tuple(sp) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
+        _ => ()
+    }
+}
+
+fn mentions_free_res_stmts(h: &Hir, sp: HSpan, res: &Vec<usize>, bound: &mut Vec<usize>) -> Bool {
+    any_of(sp.len) { i =>
+        let mut hit = false;
+        for_hstmt_ex(h.st[h.ids[sp.start + i]]) { ex => when(not(hit) and { mentions_free_res(h, ex, res, bound) }) { hit = true } };
+        hit
+    }
+}
+
+fn mentions_free_res(h: &Hir, e: usize, res: &Vec<usize>, bound: &mut Vec<usize>) -> Bool {
+    match(h.ex[e]) {
+        HExpr::Local(v) => res.contains(&v) and { not(bound.contains(&v)) },
+        HExpr::Block(stmts, _, _) => mentions_free_res_stmts(h, stmts, res, bound),
+        HExpr::Closure(cs, _, _) => any_of(cs.len) { i =>
+            let cl = h.cl[h.ids[cs.start + i]];
+            let mark = bound.len();
+            for_n(cl.pats.len) { pi => collect_pat_binds_h(h, h.ids[cl.pats.start + pi], bound) };
+            let r = mentions_free_res_stmts(h, cl.stmts, res, bound);
+            while({ bound.len() > mark }) { let _ = Vec::pop(bound); () };
+            r
+        },
+        HExpr::Handle(subj, cs) => mentions_free_res(h, subj, res, bound) or { any_of(cs.len) { i =>
+            let cl = h.cl[h.ids[cs.start + i]];
+            let mark = bound.len();
+            for_n(cl.pats.len) { pi => collect_pat_binds_h(h, h.ids[cl.pats.start + pi], bound) };
+            let r = mentions_free_res_stmts(h, cl.stmts, res, bound);
+            while({ bound.len() > mark }) { let _ = Vec::pop(bound); () };
+            r
+        } },
+        _ =>
+            let mut hit = false;
+            for_hex_sub(h, e) { sub => when(not(hit) and { mentions_free_res(h, sub, res, bound) }) { hit = true } };
+            hit
+    }
+}
+
 fn once_said(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, held: Bool) -> (String, Bool) {
     let once = first_of(cx, ls, ux, t, TyProp::Once);
     if(once.len() > 0) { (str_cat(("a `", &once, "` can be used only once")), true) }
@@ -720,7 +765,7 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
                 let held = res.contains(&x) or {
                     let me = HashMap::get_or(&made, &x, NONE);
                     let check_e = if(me != NONE) { me } else { ie_x };
-                    check_e != NONE and { let mut ms = Vec::new(); mentions(&cx.hir, check_e, &mut ms); any_of(ms.len()) { q => res.contains(&ms[q]) } }
+                    check_e != NONE and { let mut bound: Vec<usize> = Vec::new(); mentions_free_res(&cx.hir, check_e, &res, &mut bound) }
                 };
                 when(n >= 2 and { not(bd.kept) }) {
                     let (mut why, mut dropped) = once_said(cx, ls, ux, xt, held);

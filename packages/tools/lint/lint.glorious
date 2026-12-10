@@ -773,8 +773,7 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
                         }
                     };
                     match(err) { Some(why) => Err(why), None => Ok(()) }
-            },
-        _ => Ok(())
+            }
     }
 }
 

@@ -313,9 +313,16 @@ pub fn solve(p: &Program, cx: &mut Cx, last: Bool) {
     }
 }
 
+fn has_ct_field(cx: &Cx, t: usize) -> Bool {
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    (n.k == T_RIGID and { cx.s.names[n.h].as_str().starts_with("%__ct_field_") })
+        or { any_of(if(n.k == T_FN) { n.n + 1 } else if(n.k == T_VAR) { 0 } else { n.n }) { i => has_ct_field(cx, kid(&cx.s, x, i)) } }
+}
+
 fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     let sx = find(&cx.s, cx.pends[q].subject); let sk = cx.s.nodes[sx].k;
-    if(has_rigid(cx, sx) and { meet_assumed(cx, q) }) { true }
+    if(has_ct_field(cx, sx)) { cx.pends[q].done = true; true }
+    else if(has_rigid(cx, sx) and { meet_assumed(cx, q) }) { true }
     else if(sk == T_VAR and { match(lit_of(&cx.s, sx)) { LitKind::Plain => true, _ => false } }) { false }
     else {
         let cands = candidates(cx, q);

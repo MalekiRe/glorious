@@ -1197,9 +1197,22 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
             cfg.abis = chosen,
         None => ()
     };
-    let android_jar = match(detect_android_jar(sdk.as_str(), cfg.target_sdk)) {
+    let out_apk = match(android_build_with_cfg(root, cwd, o, &p, r, sdk.as_str(), bt_dir.as_str(), out_override, &cfg)) {
+        Ok(a) => a,
+        Err(e) => @android_build(Err(e))
+    };
+    Ok((out_apk, cfg))
+}
+
+fn android_build_with_cfg(
+    root: &str, cwd: &str, o: &Options, p: &Prepared, r: &Package,
+    sdk: &str, bt_dir: &str, out_override: &Option<String>, cfg: &AndroidConfig
+) -> Result<String, String>
+    / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
+{
+    let android_jar = match(detect_android_jar(sdk, cfg.target_sdk)) {
         Some(j) => j,
-        None => @android_build(Err(text("android.jar not found under ") + sdk.as_str() + "/platforms"))
+        None => @android_build_with_cfg(Err(text("android.jar not found under ") + sdk + "/platforms"))
     };
     let prof = effective_profile(r, o.release);
     let prof_dir = if(o.release) { "release" } else { "debug" };
@@ -1209,20 +1222,20 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     };
     let work_dir = paths::join(p.target.as_str(), (text("android/work_") + r.name.as_str()).as_str());
     let _ = fsx::remove_tree(work_dir.as_str());
-    match(fsx::make_dirs(work_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
-    let layout = match(layout_of(&p, None, cwd)) { Ok(l) => l, Err(e) => @android_build(Err(e)) };
-    compiling(&p, "Compiling", cwd);
+    match(fsx::make_dirs(work_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
+    let layout = match(layout_of(p, None, cwd)) { Ok(l) => l, Err(e) => @android_build_with_cfg(Err(e)) };
+    compiling(p, "Compiling", cwd);
     for_n(cfg.abis.len()) { ai =>
         let abi = cfg.abis[ai].as_str();
         let arch = if(abi == "arm64-v8a") { "aarch64" } else { "x86_64" };
         let triple = text(arch) + "-linux-android" + cfg.target_sdk.to_string().as_str();
         let lib_dir = paths::join(work_dir.as_str(), (text("pkg/lib/") + abi).as_str());
-        match(fsx::make_dirs(lib_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+        match(fsx::make_dirs(lib_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
         let so_path = paths::join(lib_dir.as_str(), (text("lib") + cfg.lib_name.as_str() + ".so").as_str());
         status("Linking", (text(abi) + " (" + triple.as_str() + ") -> lib" + cfg.lib_name.as_str() + ".so").as_str());
         match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true)) {
             Ok(_) => (),
-            Err(e) => @android_build(Err(e))
+            Err(e) => @android_build_with_cfg(Err(e))
         }
     };
     // Optional PNG icon compilation via aapt2
@@ -1231,32 +1244,32 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
         Some(ic_rel) =>
             let ic_path = paths::join(root, ic_rel.as_str());
             when(not(fsx::is_file(ic_path.as_str()))) {
-                @android_build(Err(text("Android icon not found: ") + paths::relative(ic_path.as_str(), cwd).as_str()))
+                @android_build_with_cfg(Err(text("Android icon not found: ") + paths::relative(ic_path.as_str(), cwd).as_str()))
             };
             let res_dir = paths::join(work_dir.as_str(), "res/mipmap-xxxhdpi");
-            match(fsx::make_dirs(res_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+            match(fsx::make_dirs(res_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
             let dst_ic = paths::join(res_dir.as_str(), "ic_launcher.png");
             let mut cp_a: Vec<String> = Vec::new();
             cp_a.push(ic_path); cp_a.push(dst_ic.clone());
-            match(run_process(text("cp"), cp_a, Vec::new())) { Ok(_) => (), Err(_) => @android_build(Err(text("failed to copy Android icon"))) };
+            match(run_process(text("cp"), cp_a, Vec::new())) { Ok(_) => (), Err(_) => @android_build_with_cfg(Err(text("failed to copy Android icon"))) };
             let comp_dir = paths::join(work_dir.as_str(), "res_compiled");
-            match(fsx::make_dirs(comp_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
-            let aapt2 = paths::join(bt_dir.as_str(), "aapt2");
+            match(fsx::make_dirs(comp_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
+            let aapt2 = paths::join(bt_dir, "aapt2");
             let mut ca: Vec<String> = Vec::new();
             ca.push(text("compile")); ca.push(dst_ic); ca.push(text("-o")); ca.push(comp_dir.clone());
             match(run_process(aapt2, ca, Vec::new())) {
-                Ok(done) => when(done.code != 0i32) { @android_build(Err(text("aapt2 compile icon failed: ") + bytes_text(done.stderr).as_str())) },
-                Err(_) => @android_build(Err(text("cannot run aapt2 compile")))
+                Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("aapt2 compile icon failed: ") + bytes_text(done.stderr).as_str())) },
+                Err(_) => @android_build_with_cfg(Err(text("cannot run aapt2 compile")))
             };
             flat_icon = paths::join(comp_dir.as_str(), "mipmap-xxxhdpi_ic_launcher.png.flat"),
         None => ()
     };
-    let manifest_xml = android_manifest_xml(&cfg, flat_icon.len() > 0);
+    let manifest_xml = android_manifest_xml(cfg, flat_icon.len() > 0);
     let man_path = paths::join(work_dir.as_str(), "AndroidManifest.xml");
-    match(fsx::write_if_changed(man_path.as_str(), manifest_xml.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+    match(fsx::write_if_changed(man_path.as_str(), manifest_xml.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
     let unaligned = paths::join(work_dir.as_str(), "unaligned.apk");
     let aligned = paths::join(work_dir.as_str(), "aligned.apk");
-    let aapt2 = paths::join(bt_dir.as_str(), "aapt2");
+    let aapt2 = paths::join(bt_dir, "aapt2");
     let mut la: Vec<String> = Vec::new();
     la.push(text("link"));
     la.push(text("-I")); la.push(android_jar);
@@ -1266,8 +1279,8 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     when(flat_icon.len() > 0) { la.push(flat_icon) };
     la.push(text("-o")); la.push(unaligned.clone());
     match(run_process(aapt2, la, Vec::new())) {
-        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("aapt2 link failed:\n") + bytes_text(done.stderr).as_str())) },
-        Err(_) => @android_build(Err(text("cannot run aapt2 link")))
+        Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("aapt2 link failed:\n") + bytes_text(done.stderr).as_str())) },
+        Err(_) => @android_build_with_cfg(Err(text("cannot run aapt2 link")))
     };
     // Add uncompressed lib/<abi>/lib*.so into APK
     let pkg_dir = paths::join(work_dir.as_str(), "pkg");
@@ -1275,16 +1288,16 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     let mut za: Vec<String> = Vec::new();
     za.push(text("-c")); za.push(zip_cmd);
     match(run_process(text("sh"), za, Vec::new())) {
-        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("zip lib/ into APK failed: ") + bytes_text(done.stderr).as_str())) },
-        Err(_) => @android_build(Err(text("cannot run zip to package native libs")))
+        Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("zip lib/ into APK failed: ") + bytes_text(done.stderr).as_str())) },
+        Err(_) => @android_build_with_cfg(Err(text("cannot run zip to package native libs")))
     };
     // Align APK (page-aligned for Android 11+/15+)
-    let zipalign = paths::join(bt_dir.as_str(), "zipalign");
+    let zipalign = paths::join(bt_dir, "zipalign");
     let mut al: Vec<String> = Vec::new();
     al.push(text("-f")); al.push(text("-p")); al.push(text("4")); al.push(unaligned); al.push(aligned.clone());
     match(run_process(zipalign, al, Vec::new())) {
-        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("zipalign failed: ") + bytes_text(done.stderr).as_str())) },
-        Err(_) => @android_build(Err(text("cannot run zipalign")))
+        Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("zipalign failed: ") + bytes_text(done.stderr).as_str())) },
+        Err(_) => @android_build_with_cfg(Err(text("cannot run zipalign")))
     };
     // Ensure keystore (release keystore if configured, else auto-generated debug.keystore)
     let (ks_path, ks_alias, ks_pass, key_pass) = match(&cfg.keystore) {
@@ -1300,7 +1313,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
                 None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".android/debug.keystore"), None => paths::join(work_dir.as_str(), "debug.keystore") }
             };
             when(not(fsx::is_file(def_ks.as_str()))) {
-                match(fsx::make_dirs(paths::parent(def_ks.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
+                match(fsx::make_dirs(paths::parent(def_ks.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
                 let mut ka: Vec<String> = Vec::new();
                 ka.push(text("-genkeypair")); ka.push(text("-keystore")); ka.push(def_ks.clone());
                 ka.push(text("-storepass")); ka.push(text("android"));
@@ -1311,14 +1324,14 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
                 ka.push(text("-validity")); ka.push(text("10000"));
                 ka.push(text("-dname")); ka.push(text("CN=Android Debug,O=Android,C=US"));
                 match(run_process(text("keytool"), ka, Vec::new())) {
-                    Ok(done) => when(done.code != 0i32) { @android_build(Err(text("keytool failed: ") + bytes_text(done.stderr).as_str())) },
-                    Err(_) => @android_build(Err(text("cannot run keytool to generate debug keystore")))
+                    Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("keytool failed: ") + bytes_text(done.stderr).as_str())) },
+                    Err(_) => @android_build_with_cfg(Err(text("cannot run keytool to generate debug keystore")))
                 }
             };
             (def_ks, text("androiddebugkey"), text("android"), text("android"))
     };
-    match(fsx::make_dirs(paths::parent(out_apk.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
-    let apksigner = paths::join(bt_dir.as_str(), "apksigner");
+    match(fsx::make_dirs(paths::parent(out_apk.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
+    let apksigner = paths::join(bt_dir, "apksigner");
     let mut sa: Vec<String> = Vec::new();
     sa.push(text("sign"));
     sa.push(text("--ks")); sa.push(ks_path);
@@ -1328,18 +1341,18 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     sa.push(text("--out")); sa.push(out_apk.clone());
     sa.push(aligned);
     match(run_process(apksigner.clone(), sa, Vec::new())) {
-        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("apksigner sign failed: ") + bytes_text(done.stderr).as_str())) },
-        Err(_) => @android_build(Err(text("cannot run apksigner")))
+        Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("apksigner sign failed: ") + bytes_text(done.stderr).as_str())) },
+        Err(_) => @android_build_with_cfg(Err(text("cannot run apksigner")))
     };
     let mut va: Vec<String> = Vec::new();
     va.push(text("verify")); va.push(out_apk.clone());
     match(run_process(apksigner, va, Vec::new())) {
-        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("apksigner verify failed: ") + bytes_text(done.stderr).as_str())) },
-        Err(_) => @android_build(Err(text("cannot run apksigner verify")))
+        Ok(done) => when(done.code != 0i32) { @android_build_with_cfg(Err(text("apksigner verify failed: ") + bytes_text(done.stderr).as_str())) },
+        Err(_) => @android_build_with_cfg(Err(text("cannot run apksigner verify")))
     };
     let _ = fsx::remove_tree(work_dir.as_str());
     status("Packaged", (paths::relative(out_apk.as_str(), cwd) + " (" + cfg.package.as_str() + ")").as_str());
-    Ok((out_apk, cfg))
+    Ok(out_apk)
 }
 
 fn android_install(apk: &str, cwd: &str) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
@@ -1594,7 +1607,7 @@ fn fail(e: String) -> i32 / {Console} { eprintln((text("error: ") + e.as_str()).
 
 fn done(r: Result<(), String>) -> i32 / {Console} { match(r) { Ok(_) => 0i32, Err(e) => fail(e) } }
 
-fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
+fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: &Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
     if(c == "build") { done(match(build(root, here, o)) { Ok(_) => Ok(()), Err(e) => Err(e) }) }
     else if(c == "check") { done(check(root, here, o)) }
     else if(c == "test") { done(test_pkg(root, here, o)) }
@@ -1604,7 +1617,11 @@ fn run_single(c: &str, root: &str, here: &str, o: &Options, program_args: Vec<St
     else if(c == "tree") { done(tree_pkg(root, here, o)) }
     else if(c == "fmt") { done(fmt_pkg(root, here, o)) }
     else if(c == "doc") { done(doc_pkg(root, here, o)) }
-    else { match(run(root, here, o, program_args)) { Ok(code) => code, Err(e) => fail(e) } }
+    else {
+        let mut owned_args: Vec<String> = Vec::new();
+        for_n(program_args.len()) { ai => owned_args.push(program_args[ai].clone()) };
+        match(run(root, here, o, owned_args)) { Ok(code) => code, Err(e) => fail(e) }
+    }
 }
 
 fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, FileChange, Process, ChildProcess, ProcessEnvironment} {
@@ -1738,12 +1755,12 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                 Some(pname) =>
                     for_n(members.len()) { mi =>
                         when(members[mi].0.as_str() == pname.as_str()) {
-                            @main_with(run_single(c, members[mi].1.as_str(), here, &o, program_args))
+                            @main_with(run_single(c, members[mi].1.as_str(), here, &o, &program_args))
                         }
                     };
                     when(manifest::has_package(root_src.as_str())) {
                         match(manifest::read_manifest(root_src.as_str())) {
-                            Ok(rm) => when(rm.name.as_str() == pname.as_str()) { @main_with(run_single(c, root.as_str(), here, &o, program_args)) },
+                            Ok(rm) => when(rm.name.as_str() == pname.as_str()) { @main_with(run_single(c, root.as_str(), here, &o, &program_args)) },
                             Err(_) => ()
                         }
                     };
@@ -1752,12 +1769,12 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " in workspace (available: " + avail.as_str() + ")")),
                 None =>
                     if(manifest::has_package(root_src.as_str()) and { not(o.workspace) }) {
-                        @main_with(run_single(c, root.as_str(), here, &o, program_args))
+                        @main_with(run_single(c, root.as_str(), here, &o, &program_args))
                     } else {
                         when(members.len() == 0) { @main_with(fail(text("workspace has no members"))) };
                         if(c == "run" or { c == "publish" } or { c == "doc" }) {
                             if(members.len() == 1) {
-                                @main_with(run_single(c, members[0].1.as_str(), here, &o, program_args))
+                                @main_with(run_single(c, members[0].1.as_str(), here, &o, &program_args))
                             } else {
                                 let mut avail = String::new();
                                 for_n(members.len()) { ai => when(ai > 0) { avail.push_str(", ") }; avail.push_str(members[ai].0.as_str()) };
@@ -1766,13 +1783,14 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                         } else {
                             let mut mi = 0;
                             let mut built_any = false;
+                            let empty_args: Vec<String> = Vec::new();
                             while({ mi < members.len() }) {
                                 let mdir = members[mi].1.as_str();
                                 if(c == "build" and { not(member_has_programs(mdir)) }) {
                                     ()
                                 } else {
                                     built_any = true;
-                                    let rc = run_single(c, mdir, here, &o, Vec::new());
+                                    let rc = run_single(c, mdir, here, &o, &empty_args);
                                     when(rc != 0i32) { @main_with(rc) }
                                 };
                                 mi = mi + 1
@@ -1802,7 +1820,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     },
                 None => ()
             };
-            run_single(c, root.as_str(), here, &o, program_args)
+            run_single(c, root.as_str(), here, &o, &program_args)
     }
 }
 

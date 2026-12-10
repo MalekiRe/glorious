@@ -84,11 +84,11 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('compiler/vm/Cargo.lock') }}-${{ hashFiles('compiler/vm/Cargo.toml', 'compiler/vm/src/**') }}
           restore-keys: |
             cargo-${{ runner.os }}-${{ hashFiles('compiler/vm/Cargo.lock') }}-
-      - name: Build and test vm
-        working-directory: compiler/vm
+      - name: Build and test vm (including --miri strict UB checker)
         run: |
-          cargo build --release
-          cargo test
+          cargo build --release --manifest-path compiler/vm/Cargo.toml
+          cargo test --manifest-path compiler/vm/Cargo.toml
+          bash tests/ci/test-miri.sh
       - name: Upload glorious-vm artifact
         uses: actions/upload-artifact@v4
         with:
@@ -157,6 +157,9 @@ jobs:
           sh tests/ci/test-diag.sh
           sh tests/ci/test-comptime.sh
           sh tests/ci/test-async.sh
+          bash tests/ci/test-await.sh
+          bash tests/ci/test-soundness-holes.sh
+          bash tests/ci/test-stage2-hardening.sh
           sh tests/ci/test-intrinsics.sh
           sh tests/ci/test-simd.sh
           sh tests/ci/test-soa.sh
@@ -168,6 +171,11 @@ jobs:
           sh tests/ci/test-hotpatch.sh
           sh tests/ci/doccheck.sh
           sh packages/tools/doc/test/run.sh
+          bash tests/ci/test-lint.sh
+          bash tests/ci/test-pkg-v2.sh
+          bash tests/ci/test-libs-core.sh
+          bash tests/ci/test-libs-net-db.sh
+          bash tests/ci/test-fuzz-smoke.sh
       - name: WebAssembly, Browser, & Cross-Compilation suites (wasm, browser, cross, win-cross)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
