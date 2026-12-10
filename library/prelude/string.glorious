@@ -151,7 +151,8 @@ impl String {
         let n = Vec::len(&bytes);
         if(utf8_bad_from(Vec::as_slice(&bytes), 0).0 == n) {
             if(bytes.cap == 0) { Ok(String::new()) } else {
-                Ok(Self { buf: [ptr_mut_address(bytes.at) as u64, bytes.cap as u64, bytes.len as u64] })
+                let parts = vec_parts_of(bytes);
+                Ok(Self { buf: [ptr_mut_address(parts.at) as u64, parts.cap as u64, parts.len as u64] })
             }
         } else { Err(bytes) }
     }
@@ -165,7 +166,9 @@ impl String {
                 v
             }
         } else {
-            Vec { at: ptr_mut_at(value.buf[0] as usize), cap: value.buf[1] as usize, len: w as usize }
+            let v = Vec { at: ptr_mut_at(value.buf[0] as usize), cap: value.buf[1] as usize, len: w as usize };
+            unsafe { vec_forget(value) };
+            v
         }
     }
     #[inline(always)]
