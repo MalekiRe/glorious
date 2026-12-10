@@ -35,7 +35,7 @@ use ui::{
     spawn_tabs, attach_tooltip, spawn_modal, hit_test
 };
 use raster::{
-    Canvas, ClipGuard, TtfFont, GlyphCache, PaintStats,
+    Canvas, ClipGuard, TtfFont, GlyphCache, PaintStats, decode_utf8_at,
     pack_argb, paint_cmds_full, paint_cmds_damaged, write_ppm
 };
 
@@ -933,12 +933,35 @@ fn test_issue20_scoped_uiapp() / Console {
     say("PASS: test_issue20_scoped_uiapp");
 }
 
+fn test_utf8_decoding() / Console {
+    // "A·—😀" = 0x41, 0xC2 0xB7 (U+00B7), 0xE2 0x80 0x94 (U+2014), 0xF0 0x9F 0x98 0x80 (U+1F600)
+    let mut b: Vec<u8> = Vec::new();
+    Vec::push(&mut b, 65u8);
+    Vec::push(&mut b, 194u8); Vec::push(&mut b, 183u8);
+    Vec::push(&mut b, 226u8); Vec::push(&mut b, 128u8); Vec::push(&mut b, 148u8);
+    Vec::push(&mut b, 240u8); Vec::push(&mut b, 159u8); Vec::push(&mut b, 152u8); Vec::push(&mut b, 128u8);
+    Vec::push(&mut b, 255u8); // invalid byte -> U+FFFD
+    let n = Vec::len(&b);
+    let (c0, s0) = decode_utf8_at(&b, 0usize, n);
+    assert_true(c0 == 65u32 and { s0 == 1usize }, "utf8 ASCII 'A'");
+    let (c1, s1) = decode_utf8_at(&b, 1usize, n);
+    assert_true(c1 == 183u32 and { s1 == 2usize }, "utf8 2-byte middle dot U+00B7");
+    let (c2, s2) = decode_utf8_at(&b, 3usize, n);
+    assert_true(c2 == 8212u32 and { s2 == 3usize }, "utf8 3-byte em-dash U+2014");
+    let (c3, s3) = decode_utf8_at(&b, 6usize, n);
+    assert_true(c3 == 128512u32 and { s3 == 4usize }, "utf8 4-byte emoji U+1F600");
+    let (c4, s4) = decode_utf8_at(&b, 10usize, n);
+    assert_true(c4 == 65533u32 and { s4 == 1usize }, "utf8 invalid byte -> U+FFFD");
+    say("PASS: test_utf8_decoding");
+}
+
 fn main() -> i64 / Console {
     test_clay_sizing_and_direction();
     test_clay_align_fit_and_overflow_shrink();
     test_clay_floating_clip_aspect_and_text_wrap();
     test_ecs_hiding_pruning_transitions_and_damage();
     test_widget_behaviors();
+    test_utf8_decoding();
     test_rasterizer_full_scene_and_damage();
     test_issue20_uiapp_rebuild_no_fiber_leak();
     test_issue20_defer_runs_on_cancel();

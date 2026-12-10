@@ -446,14 +446,55 @@ fn builtin_glyph_bits(code: u32) -> u64 {
     }
 }
 
+// Decode one UTF-8 scalar value at `buf[pos..end]`, returning `(codepoint, bytes_consumed)`.
+// Invalid or truncated sequences consume 1 byte and return U+FFFD.
+pub fn decode_utf8_at(buf: &Vec<u8>, pos: usize, end: usize) -> (u32, usize) {
+    when(pos >= end) { return((0u32, 0usize), @decode_utf8_at) };
+    let b0 = *Vec::index(buf, pos);
+    if(b0 < 128u8) {
+        (b0 as u32, 1usize)
+    } else if(b0 >= 194u8 and { b0 <= 223u8 } and { pos + 2usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        if(bit_and(b1, 192u8) == 128u8) {
+            let cp = bit_or(shl((bit_and(b0, 31u8)) as u32, 6), (bit_and(b1, 63u8)) as u32);
+            (cp, 2usize)
+        } else { (65533u32, 1usize) }
+    } else if(b0 >= 224u8 and { b0 <= 239u8 } and { pos + 3usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        let b2 = *Vec::index(buf, pos + 2usize);
+        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 }) {
+            let cp = bit_or(
+                bit_or(shl((bit_and(b0, 15u8)) as u32, 12), shl((bit_and(b1, 63u8)) as u32, 6)),
+                (bit_and(b2, 63u8)) as u32
+            );
+            (cp, 3usize)
+        } else { (65533u32, 1usize) }
+    } else if(b0 >= 240u8 and { b0 <= 244u8 } and { pos + 4usize <= end }) {
+        let b1 = *Vec::index(buf, pos + 1usize);
+        let b2 = *Vec::index(buf, pos + 2usize);
+        let b3 = *Vec::index(buf, pos + 3usize);
+        if(bit_and(b1, 192u8) == 128u8 and { bit_and(b2, 192u8) == 128u8 } and { bit_and(b3, 192u8) == 128u8 }) {
+            let cp = bit_or(
+                bit_or(shl((bit_and(b0, 7u8)) as u32, 18), shl((bit_and(b1, 63u8)) as u32, 12)),
+                bit_or(shl((bit_and(b2, 63u8)) as u32, 6), (bit_and(b3, 63u8)) as u32)
+            );
+            (cp, 4usize)
+        } else { (65533u32, 1usize) }
+    } else {
+        (65533u32, 1usize)
+    }
+}
+
 pub fn draw_builtin_text(c: &mut Canvas, buf: &Vec<u8>, start: usize, len: usize, x: f32, y: f32, font_size: f32, color: Color, clip: Rect) {
     let cell_w = fmax(4.0f32, font_size * 0.5f32);
     let cell_h = fmax(8.0f32, font_size);
     let y_pad = (font_size * 1.25f32 - cell_h) * 0.5f32;
     let mut pen_x = x;
-    let mut i = 0;
-    while({ i < len }) {
-        let code = (*Vec::index(buf, start + i)) as u32;
+    let end = start + len;
+    let mut pos = start;
+    while({ pos < end }) {
+        let (code, adv_bytes) = decode_utf8_at(buf, pos, end);
+        let step = if(adv_bytes > 0usize) { adv_bytes } else { 1usize };
         if(code > 32u32) {
             let bits = builtin_glyph_bits(code);
             let gw = fmax(1.0f32, fround(cell_w)) as usize;
@@ -487,7 +528,7 @@ pub fn draw_builtin_text(c: &mut Canvas, buf: &Vec<u8>, start: usize, len: usize
             };
         };
         pen_x = pen_x + cell_w;
-        i = i + 1
+        pos = pos + step
     }
 }
 
@@ -673,12 +714,14 @@ impl TtfFont {
 
     pub fn measure_slice(font: &TtfFont, buf: &Vec<u8>, start: usize, len: usize, size_px: f32) -> (f32, f32) {
         let mut w = 0.0f32;
-        let mut i = 0;
-        while({ i < len }) {
-            let b = (*Vec::index(buf, start + i)) as u32;
-            let gid = TtfFont::glyph_id(font, b);
+        let end = start + len;
+        let mut pos = start;
+        while({ pos < end }) {
+            let (cp, adv_bytes) = decode_utf8_at(buf, pos, end);
+            let step = if(adv_bytes > 0usize) { adv_bytes } else { 1usize };
+            let gid = TtfFont::glyph_id(font, cp);
             w = w + TtfFont::advance(font, gid, size_px);
-            i = i + 1
+            pos = pos + step
         };
         (w, TtfFont::line_height(font, size_px))
     }
@@ -1100,9 +1143,11 @@ pub fn draw_ttf_text(c: &mut Canvas, font: &TtfFont, cache: &mut GlyphCache, buf
     let nat = TtfFont::line_height(font, font_size);
     let baseline = fround(y + (line_h - nat) * 0.5f32 + asc) as i32;
     let mut pen = x;
-    let mut i = 0;
-    while({ i < len }) {
-        let code = (*Vec::index(buf, start + i)) as u32;
+    let end = start + len;
+    let mut pos = start;
+    while({ pos < end }) {
+        let (code, adv_bytes) = decode_utf8_at(buf, pos, end);
+        let step = if(adv_bytes > 0usize) { adv_bytes } else { 1usize };
         let gid = TtfFont::glyph_id(font, code);
         let adv = TtfFont::advance(font, gid, font_size);
         let px = ffloor(pen);
@@ -1113,7 +1158,7 @@ pub fn draw_ttf_text(c: &mut Canvas, font: &TtfFont, cache: &mut GlyphCache, buf
             Canvas::blit_glyph(c, &cache.pixels, g.start, g.width, g.height, (px as i32) + g.left, baseline + g.top, color, clip);
         };
         pen = pen + adv + letter_spacing;
-        i = i + 1
+        pos = pos + step
     }
 }
 
