@@ -173,6 +173,7 @@ jobs:
           export SKIP_GPU=1
           sh tests/ci/test-diag.sh
           sh tests/ci/test-comptime.sh
+          bash tests/ci/test-comptime-variants.sh
           sh tests/ci/test-async.sh
           bash tests/ci/test-await.sh
           bash tests/ci/test-dot-try.sh

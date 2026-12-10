@@ -289,7 +289,9 @@ fn parse_param_attr(s: &str) -> IrParamAttr {
         }
     };
     let al = parse_param_align(s);
-    let align_v = if(al > 1) { al } else { 0usize };
+    // Cap param align attribute at 8 bytes: stack arg_allocas / out_allocas / heap structs
+    // with i128 fields may sit at 8-byte alignment, so emitting `align 16` risks movaps SIGSEGV.
+    let align_v = if(al > 8) { 8usize } else if(al > 1) { al } else { 0usize };
     when(deref > 0 and { int_and(bits, PA_NOALIAS) != 0 } and { int_and(bits, PA_NONNULL) != 0 } and { int_and(bits, PA_NOCAPTURE) != 0 } and { int_and(bits, PA_READONLY) == 0 }) {
         bits = int_or(bits, PA_WRITABLE)
     };
@@ -1177,7 +1179,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     // Local entry-block alloca for promoted `out` parameter (SROA promotes it to registers!).
     let out_alloca = if(out_p) {
         let ei = b.body.entry_insts.len();
-        let al = if(rp.sz >= 8) { 8usize } else { rp.sz };
+        let al = if(rp.sz >= 16) { 16usize } else if(rp.sz >= 8) { 8usize } else { rp.sz };
         Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(rp.sz), al));
         IrVal::EntryInst(ei)
     } else { IrVal::Empty };
@@ -1195,7 +1197,8 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
             if(ac > 0) {
                 let nw = if(ac >= 16) { ac - 16 } else { ac };
                 let ei = b.body.entry_insts.len();
-                Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(nw * 8), 8));
+                let aal = if(nw >= 2) { 16usize } else { 8usize };
+                Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(nw * 8), aal));
                 let av = IrVal::EntryInst(ei);
                 when(pv < nv) { vmap[pv] = av };
                 Vec::push(&mut arg_allocas, (av, cur_lp, nw));
