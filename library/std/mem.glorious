@@ -1,0 +1,182 @@
+// Uninitialized memory, layout queries, and linear-sound ownership primitives.
+//
+// SOUNDNESS & LINEARITY IN GLORIOUS:
+// Unlike Rust's affine-only type system, Glorious enforces true linear types
+// (`Use<[1, 1]>` — e.g. `Task<T>`, `Allocation`, `BlockToken<P>`).
+// Therefore:
+//   1. `forget<T>` is strictly `unsafe` because skipping a destructor or
+//      leaking a value can violate a `Use<[1, 1]>` linear obligation.
+//   2. `MaybeUninit<T>` is itself linear (`impl<T> Use<[1, 1]> for MaybeUninit<T>`):
+//      it cannot be silently dropped! Callers must explicitly consume every
+//      `MaybeUninit<T>` via `unsafe { assume_init(m) }`,
+//      `unsafe { assume_init_drop(m) }`, or `unsafe { discard_uninit(m) }`.
+
+use std::ptr::{Ptr, PtrMut, from_addr, from_addr_mut};
+
+extern "C" {
+    fn glo_intr_memset(dst: usize, val: u8, bytes: usize);
+    fn glo_intr_memcpy(dst: usize, src: usize, bytes: usize);
+}
+
+// A wrapper for a potentially uninitialized `T` with identical size and
+// alignment as `T`. Strictly linear (`Use<[1, 1]>`) so it can never be
+// silently dropped without explicitly choosing `assume_init`, `assume_init_drop`,
+// or `discard_uninit`.
+pub struct MaybeUninit<T> { raw: [T; 1] }
+impl<T> Use<[1, 1]> for MaybeUninit<T> {}
+
+impl<T> MaybeUninit<T> {
+    // Creates a `MaybeUninit<T>` holding an initialized value.
+    pub fn new(val: T) -> MaybeUninit<T> where T: Use<[1, 1]> {
+        MaybeUninit { raw: [val] }
+    }
+
+    // Creates a `MaybeUninit<T>` whose underlying bytes are all zero.
+    pub fn zeroed() -> MaybeUninit<T> where T: Use<[1, 1]> {
+        unsafe {
+            let sz = size_of<T>();
+            let al = align_of<T>();
+            if(sz == 0) {
+                let p: *mut T = ptr_mut_at(al);
+                MaybeUninit { raw: [read_out(ptr_ref(p))] }
+            } else if(sz <= 64 and { al <= 16 }) {
+                let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];
+                let p: *mut T = ptr_mut_at(ptr_mut_address(fixed_ptr(&buf)));
+                MaybeUninit { raw: [read_out(ptr_ref(p))] }
+            } else {
+                let mem = mem_alloc(sz, al);
+                glo_intr_memset(mem, 0u8, sz);
+                let p: *mut T = ptr_mut_at(mem);
+                let val: T = read_out(ptr_ref(p));
+                mem_free(mem);
+                MaybeUninit { raw: [val] }
+            }
+        }
+    }
+
+    // Creates an uninitialized `MaybeUninit<T>`.
+    pub fn uninit() -> MaybeUninit<T> where T: Use<[1, 1]> {
+        MaybeUninit::zeroed()
+    }
+
+    // Gets a raw pointer to the contained storage without creating a `&T`.
+    pub fn as_ptr(self: &MaybeUninit<T>) -> Ptr<T> where T: Use<[1, 1]> {
+        from_addr(unsafe { ptr_mut_address(fixed_ptr(&self.raw)) })
+    }
+
+    // Gets a mutable raw pointer to the contained storage without creating a `&mut T`.
+    pub fn as_mut_ptr(self: &mut MaybeUninit<T>) -> PtrMut<T> where T: Use<[1, 1]> {
+        from_addr_mut(unsafe { ptr_mut_address(fixed_ptr(&self.raw)) })
+    }
+
+    // Overwrites the storage with `val` and returns a mutable reference to it.
+    // Restricted to droppable/affine `T` (`Use<[0, 1]>`, the default bound) so
+    // safe code cannot silently overwrite and leak a strictly linear `Use<[1, 1]>`
+    // value already stored in `self`; for linear `T`, use `unsafe { write_linear(...) }`.
+    pub fn write<'a>(self: &'a mut MaybeUninit<T>, val: T) -> &'a mut T {
+        unsafe {
+            let p = fixed_ptr(&self.raw);
+            overwrite(ptr_mut_ref(p), val);
+            ptr_mut_ref(p)
+        }
+    }
+}
+
+// Writes `val` into an uninitialized `MaybeUninit<T>` for any `T` (including
+// strictly linear `Use<[1, 1]>` types). Unsafe because the caller guarantees
+// `m` does not currently hold a live initialized linear value.
+pub unsafe fn write_linear<'a, T>(m: &'a mut MaybeUninit<T>, val: T) -> &'a mut T where T: Use<[1, 1]> {
+    let p = fixed_ptr(&m.raw);
+    overwrite(ptr_mut_ref(p), val);
+    ptr_mut_ref(p)
+}
+
+// Extracts the initialized value from `MaybeUninit<T>`, consuming `m`.
+// Unsafe: caller guarantees `m` holds a valid initialized `T`.
+pub unsafe fn assume_init<T>(m: MaybeUninit<T>) -> T where T: Use<[1, 1]> {
+    let val = read_out(ptr_ref(fixed_ptr(&m.raw)));
+    let _: () = transmute(m);
+    val
+}
+
+// Borrows the initialized value inside `MaybeUninit<T>`.
+// Unsafe: caller guarantees `m` holds a valid initialized `T`.
+pub unsafe fn assume_init_ref<'a, T>(m: &'a MaybeUninit<T>) -> &'a T where T: Use<[1, 1]> {
+    ptr_ref(fixed_ptr(&m.raw))
+}
+
+// Mutably borrows the initialized value inside `MaybeUninit<T>`.
+// Unsafe: caller guarantees `m` holds a valid initialized `T`.
+pub unsafe fn assume_init_mut<'a, T>(m: &'a mut MaybeUninit<T>) -> &'a mut T where T: Use<[1, 1]> {
+    ptr_mut_ref(fixed_ptr(&m.raw))
+}
+
+// Drops the initialized `T` contained in `m` and consumes `m`.
+// Unsafe: caller guarantees `m` holds a valid initialized `T`.
+pub unsafe fn assume_init_drop<T>(m: MaybeUninit<T>) {
+    let val = read_out(ptr_ref(fixed_ptr(&m.raw)));
+    let _: () = transmute(m);
+    discard(val)
+}
+
+// Discards an uninitialized `MaybeUninit<T>` without running `T`'s destructor.
+// Unsafe: caller guarantees `m` does NOT hold a live initialized `Use<[1, 1]>`
+// linear obligation (and accepts leaking any initialized `Drop` resources).
+pub unsafe fn discard_uninit<T>(m: MaybeUninit<T>) where T: Use<[1, 1]> {
+    let _: () = transmute(m);
+    ()
+}
+
+// Takes ownership of `val` and suppresses its destructor without dropping it.
+//
+// SAFETY (WHY THIS IS UNSAFE IN GLORIOUS):
+// Glorious has true linear types (`Use<[1, 1]>` — e.g. `Task<T>`, `Allocation`,
+// `BlockToken<P>`). Silently discarding a value without running its destructor
+// or fulfilling its linear protocol would break linearity soundness if exposed
+// to safe code. Callers must justify destructor suppression inside `unsafe`.
+pub unsafe fn forget<T>(val: T) where T: Use<[1, 1]> {
+    let _: () = transmute(val);
+    ()
+}
+
+// Layout queries: size and alignment in bytes.
+pub fn size_of<T>() -> usize where T: Use<[1, 1]> { prelude::size_of<T>() }
+pub fn align_of<T>() -> usize where T: Use<[1, 1]> { prelude::align_of<T>() }
+pub fn size_of_val<T>(_val: &T) -> usize where T: Use<[1, 1]> { prelude::size_of<T>() }
+pub fn align_of_val<T>(_val: &T) -> usize where T: Use<[1, 1]> { prelude::align_of<T>() }
+
+// Swaps the values at two mutable locations without cloning or dropping.
+pub fn swap<T>(a: &mut T, b: &mut T) where T: Use<[1, 1]> {
+    unsafe {
+        let tmp: T = read_out(a);
+        overwrite(a, read_out(b));
+        overwrite(b, tmp)
+    }
+}
+
+// Interprets `size_of<Dst>()` bytes copied from `src` as a value of type `Dst`
+// without requiring `Src` and `Dst` to share alignment (UB-free via `memcpy`).
+// Unsafe: caller guarantees `size_of<Src>() >= size_of<Dst>()` and that the
+// copied bytes form a valid bit pattern for `Dst` (and avoids double-drops).
+pub unsafe fn transmute_copy<Src, Dst>(src: &Src) -> Dst where Src: Use<[1, 1]>, Dst: Use<[1, 1]> {
+    let sz = prelude::size_of<Dst>();
+    let al = prelude::align_of<Dst>();
+    let src_addr: usize = transmute(src);
+    if(sz == 0) {
+        let q: *mut Dst = ptr_mut_at(al);
+        read_out(ptr_ref(q))
+    } else if(sz <= 64 and { al <= 16 }) {
+        let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];
+        let bp = ptr_mut_address(fixed_ptr(&buf));
+        glo_intr_memcpy(bp, src_addr, sz);
+        let q: *mut Dst = ptr_mut_at(bp);
+        read_out(ptr_ref(q))
+    } else {
+        let mem = mem_alloc(sz, al);
+        glo_intr_memcpy(mem, src_addr, sz);
+        let q: *mut Dst = ptr_mut_at(mem);
+        let val: Dst = read_out(ptr_ref(q));
+        mem_free(mem);
+        val
+    }
+}

@@ -1,0 +1,500 @@
+// Hardware atomic types, memory fences, and raw-address atomic operations.
+//
+// Each `Atomic*` type wraps its storage in `UnsafeCell<T>` so that interior
+// mutation through `&Atomic*` is sound under LLVM `noalias`/`readonly` rules
+// (`docs/unsafe.md` §4.4). All operations are backed by `__atomic_*` builtins
+// in `runtime/intrinsics.c` so they work identically across LLVM, direct x86-64,
+// and C99 backends and inline down to single hardware instructions under LTO.
+
+use std::ptr::{PtrMut, from_addr_mut};
+
+extern "C" {
+    fn glo_intr_atomic_load_u8(at: usize, ord: i32) -> u8;
+    fn glo_intr_atomic_store_u8(at: usize, val: u8, ord: i32);
+    fn glo_intr_atomic_swap_u8(at: usize, val: u8, ord: i32) -> u8;
+    fn glo_intr_atomic_cas_u8(at: usize, expected_ptr: usize, desired: u8, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_and_u8(at: usize, val: u8, ord: i32) -> u8;
+    fn glo_intr_atomic_fetch_or_u8(at: usize, val: u8, ord: i32) -> u8;
+    fn glo_intr_atomic_fetch_xor_u8(at: usize, val: u8, ord: i32) -> u8;
+
+    fn glo_intr_atomic_load_i32(at: usize, ord: i32) -> i32;
+    fn glo_intr_atomic_store_i32(at: usize, val: i32, ord: i32);
+    fn glo_intr_atomic_swap_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_cas_i32(at: usize, expected_ptr: usize, desired: i32, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_add_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_sub_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_and_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_or_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_xor_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_max_i32(at: usize, val: i32, ord: i32) -> i32;
+    fn glo_intr_atomic_fetch_min_i32(at: usize, val: i32, ord: i32) -> i32;
+
+    fn glo_intr_atomic_load_i64(at: usize, ord: i32) -> i64;
+    fn glo_intr_atomic_store_i64(at: usize, val: i64, ord: i32);
+    fn glo_intr_atomic_swap_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_cas_i64(at: usize, expected_ptr: usize, desired: i64, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_add_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_sub_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_and_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_or_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_xor_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_max_i64(at: usize, val: i64, ord: i32) -> i64;
+    fn glo_intr_atomic_fetch_min_i64(at: usize, val: i64, ord: i32) -> i64;
+
+    fn glo_intr_atomic_load_u32(at: usize, ord: i32) -> u32;
+    fn glo_intr_atomic_store_u32(at: usize, val: u32, ord: i32);
+    fn glo_intr_atomic_swap_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_cas_u32(at: usize, expected_ptr: usize, desired: u32, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_add_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_sub_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_and_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_or_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_xor_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_max_u32(at: usize, val: u32, ord: i32) -> u32;
+    fn glo_intr_atomic_fetch_min_u32(at: usize, val: u32, ord: i32) -> u32;
+
+    fn glo_intr_atomic_load_u64(at: usize, ord: i32) -> u64;
+    fn glo_intr_atomic_store_u64(at: usize, val: u64, ord: i32);
+    fn glo_intr_atomic_swap_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_cas_u64(at: usize, expected_ptr: usize, desired: u64, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_add_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_sub_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_and_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_or_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_xor_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_max_u64(at: usize, val: u64, ord: i32) -> u64;
+    fn glo_intr_atomic_fetch_min_u64(at: usize, val: u64, ord: i32) -> u64;
+
+    fn glo_intr_atomic_load_usize(at: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_store_usize(at: usize, val: usize, ord: i32);
+    fn glo_intr_atomic_swap_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_cas_usize(at: usize, expected_ptr: usize, desired: usize, weak: i32, succ: i32, fail: i32) -> i32;
+    fn glo_intr_atomic_fetch_add_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_sub_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_and_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_or_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_xor_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_max_usize(at: usize, val: usize, ord: i32) -> usize;
+    fn glo_intr_atomic_fetch_min_usize(at: usize, val: usize, ord: i32) -> usize;
+
+    fn glo_intr_atomic_fence(ord: i32);
+    fn glo_intr_compiler_fence(ord: i32);
+}
+
+// C++20 / Rust memory orderings.
+pub enum Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
+impl Use<[0, *]> for Ordering {}
+
+fn ord_code(ord: Ordering) -> i32 {
+    match(ord) {
+        Ordering::Relaxed => 0i32,
+        Ordering::Acquire => 1i32,
+        Ordering::Release => 2i32,
+        Ordering::AcqRel => 3i32,
+        Ordering::SeqCst => 4i32,
+    }
+}
+
+impl Eq for Ordering {
+    fn ==(a: Ordering, b: Ordering) -> Bool { ord_code(a) == ord_code(b) }
+}
+
+// ============================================================================
+// Memory Fences
+// ============================================================================
+
+// Hardware memory fence across threads.
+pub fn fence(ord: Ordering) {
+    unsafe { glo_intr_atomic_fence(ord_code(ord)) }
+}
+
+// Compiler-only memory fence (prevents compiler reordering without emitting a
+// CPU fence instruction; corresponds to C++ `atomic_signal_fence`).
+pub fn compiler_fence(ord: Ordering) {
+    unsafe { glo_intr_compiler_fence(ord_code(ord)) }
+}
+
+// ============================================================================
+// Raw Address Atomic Helpers (for lock-free structures on raw addresses)
+// ============================================================================
+
+pub unsafe fn atomic_load_u8(at: usize, ord: Ordering) -> u8 { glo_intr_atomic_load_u8(at, ord_code(ord)) }
+pub unsafe fn atomic_store_u8(at: usize, val: u8, ord: Ordering) { glo_intr_atomic_store_u8(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_u8(at: usize, val: u8, ord: Ordering) -> u8 { glo_intr_atomic_swap_u8(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_u8(at: usize, current: u8, new: u8, success: Ordering, failure: Ordering) -> Result<u8, u8> {
+    let mut exp: [u8; 1] = [current];
+    let ok = glo_intr_atomic_cas_u8(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_u8(at: usize, current: u8, new: u8, success: Ordering, failure: Ordering) -> Result<u8, u8> {
+    let mut exp: [u8; 1] = [current];
+    let ok = glo_intr_atomic_cas_u8(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_and_u8(at: usize, val: u8, ord: Ordering) -> u8 { glo_intr_atomic_fetch_and_u8(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_u8(at: usize, val: u8, ord: Ordering) -> u8 { glo_intr_atomic_fetch_or_u8(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_u8(at: usize, val: u8, ord: Ordering) -> u8 { glo_intr_atomic_fetch_xor_u8(at, val, ord_code(ord)) }
+
+pub unsafe fn atomic_load_i32(at: usize, ord: Ordering) -> i32 { glo_intr_atomic_load_i32(at, ord_code(ord)) }
+pub unsafe fn atomic_store_i32(at: usize, val: i32, ord: Ordering) { glo_intr_atomic_store_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_swap_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_i32(at: usize, current: i32, new: i32, success: Ordering, failure: Ordering) -> Result<i32, i32> {
+    let mut exp: [i32; 1] = [current];
+    let ok = glo_intr_atomic_cas_i32(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_i32(at: usize, current: i32, new: i32, success: Ordering, failure: Ordering) -> Result<i32, i32> {
+    let mut exp: [i32; 1] = [current];
+    let ok = glo_intr_atomic_cas_i32(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_add_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_add_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_sub_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_sub_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_and_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_and_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_or_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_xor_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_max_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_max_i32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_min_i32(at: usize, val: i32, ord: Ordering) -> i32 { glo_intr_atomic_fetch_min_i32(at, val, ord_code(ord)) }
+
+pub unsafe fn atomic_load_i64(at: usize, ord: Ordering) -> i64 { glo_intr_atomic_load_i64(at, ord_code(ord)) }
+pub unsafe fn atomic_store_i64(at: usize, val: i64, ord: Ordering) { glo_intr_atomic_store_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_swap_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_i64(at: usize, current: i64, new: i64, success: Ordering, failure: Ordering) -> Result<i64, i64> {
+    let mut exp: [i64; 1] = [current];
+    let ok = glo_intr_atomic_cas_i64(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_i64(at: usize, current: i64, new: i64, success: Ordering, failure: Ordering) -> Result<i64, i64> {
+    let mut exp: [i64; 1] = [current];
+    let ok = glo_intr_atomic_cas_i64(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_add_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_add_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_sub_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_sub_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_and_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_and_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_or_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_xor_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_max_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_max_i64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_min_i64(at: usize, val: i64, ord: Ordering) -> i64 { glo_intr_atomic_fetch_min_i64(at, val, ord_code(ord)) }
+
+pub unsafe fn atomic_load_u32(at: usize, ord: Ordering) -> u32 { glo_intr_atomic_load_u32(at, ord_code(ord)) }
+pub unsafe fn atomic_store_u32(at: usize, val: u32, ord: Ordering) { glo_intr_atomic_store_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_swap_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_u32(at: usize, current: u32, new: u32, success: Ordering, failure: Ordering) -> Result<u32, u32> {
+    let mut exp: [u32; 1] = [current];
+    let ok = glo_intr_atomic_cas_u32(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_u32(at: usize, current: u32, new: u32, success: Ordering, failure: Ordering) -> Result<u32, u32> {
+    let mut exp: [u32; 1] = [current];
+    let ok = glo_intr_atomic_cas_u32(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_add_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_add_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_sub_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_sub_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_and_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_and_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_or_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_xor_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_max_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_max_u32(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_min_u32(at: usize, val: u32, ord: Ordering) -> u32 { glo_intr_atomic_fetch_min_u32(at, val, ord_code(ord)) }
+
+pub unsafe fn atomic_load_u64(at: usize, ord: Ordering) -> u64 { glo_intr_atomic_load_u64(at, ord_code(ord)) }
+pub unsafe fn atomic_store_u64(at: usize, val: u64, ord: Ordering) { glo_intr_atomic_store_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_swap_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_u64(at: usize, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
+    let mut exp: [u64; 1] = [current];
+    let ok = glo_intr_atomic_cas_u64(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_u64(at: usize, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
+    let mut exp: [u64; 1] = [current];
+    let ok = glo_intr_atomic_cas_u64(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_add_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_add_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_sub_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_sub_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_and_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_and_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_or_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_xor_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_max_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_max_u64(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_min_u64(at: usize, val: u64, ord: Ordering) -> u64 { glo_intr_atomic_fetch_min_u64(at, val, ord_code(ord)) }
+
+pub unsafe fn atomic_load_usize(at: usize, ord: Ordering) -> usize { glo_intr_atomic_load_usize(at, ord_code(ord)) }
+pub unsafe fn atomic_store_usize(at: usize, val: usize, ord: Ordering) { glo_intr_atomic_store_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_swap_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_swap_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_cas_usize(at: usize, current: usize, new: usize, success: Ordering, failure: Ordering) -> Result<usize, usize> {
+    let mut exp: [usize; 1] = [current];
+    let ok = glo_intr_atomic_cas_usize(at, ptr_mut_address(fixed_ptr(&exp)), new, 0i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_cas_weak_usize(at: usize, current: usize, new: usize, success: Ordering, failure: Ordering) -> Result<usize, usize> {
+    let mut exp: [usize; 1] = [current];
+    let ok = glo_intr_atomic_cas_usize(at, ptr_mut_address(fixed_ptr(&exp)), new, 1i32, ord_code(success), ord_code(failure));
+    if(ok != 0i32) { Ok(exp[0]) } else { Err(exp[0]) }
+}
+pub unsafe fn atomic_fetch_add_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_add_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_sub_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_sub_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_and_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_and_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_or_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_or_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_xor_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_xor_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_max_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_max_usize(at, val, ord_code(ord)) }
+pub unsafe fn atomic_fetch_min_usize(at: usize, val: usize, ord: Ordering) -> usize { glo_intr_atomic_fetch_min_usize(at, val, ord_code(ord)) }
+
+// ============================================================================
+// Safe Interior-Mutable Atomic Types (`Use<[0, 1]>`, non-copyable)
+// ============================================================================
+
+pub struct AtomicI32 { cell: UnsafeCell<i32> }
+impl AtomicI32 {
+    pub fn new(v: i32) -> AtomicI32 { AtomicI32 { cell: unsafe_cell_new(v) } }
+    pub fn as_ptr(self: &AtomicI32) -> PtrMut<i32> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicI32) -> i32 { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicI32, ord: Ordering) -> i32 {
+        unsafe { atomic_load_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) }
+    }
+    pub fn store(self: &AtomicI32, v: i32, ord: Ordering) {
+        unsafe { atomic_store_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn swap(self: &AtomicI32, v: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_swap_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn compare_exchange(self: &AtomicI32, current: i32, new: i32, success: Ordering, failure: Ordering) -> Result<i32, i32> {
+        unsafe { atomic_cas_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn compare_exchange_weak(self: &AtomicI32, current: i32, new: i32, success: Ordering, failure: Ordering) -> Result<i32, i32> {
+        unsafe { atomic_cas_weak_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn fetch_add(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_add_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_sub(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_sub_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_and(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_and_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_or(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_or_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_xor(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_xor_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_max(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_max_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_min(self: &AtomicI32, val: i32, ord: Ordering) -> i32 {
+        unsafe { atomic_fetch_min_i32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+}
+
+pub struct AtomicI64 { cell: UnsafeCell<i64> }
+impl AtomicI64 {
+    pub fn new(v: i64) -> AtomicI64 { AtomicI64 { cell: unsafe_cell_new(v) } }
+    pub fn as_ptr(self: &AtomicI64) -> PtrMut<i64> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicI64) -> i64 { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicI64, ord: Ordering) -> i64 {
+        unsafe { atomic_load_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) }
+    }
+    pub fn store(self: &AtomicI64, v: i64, ord: Ordering) {
+        unsafe { atomic_store_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn swap(self: &AtomicI64, v: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_swap_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn compare_exchange(self: &AtomicI64, current: i64, new: i64, success: Ordering, failure: Ordering) -> Result<i64, i64> {
+        unsafe { atomic_cas_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn compare_exchange_weak(self: &AtomicI64, current: i64, new: i64, success: Ordering, failure: Ordering) -> Result<i64, i64> {
+        unsafe { atomic_cas_weak_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn fetch_add(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_add_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_sub(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_sub_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_and(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_and_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_or(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_or_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_xor(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_xor_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_max(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_max_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_min(self: &AtomicI64, val: i64, ord: Ordering) -> i64 {
+        unsafe { atomic_fetch_min_i64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+}
+
+pub struct AtomicU32 { cell: UnsafeCell<u32> }
+impl AtomicU32 {
+    pub fn new(v: u32) -> AtomicU32 { AtomicU32 { cell: unsafe_cell_new(v) } }
+    pub fn as_ptr(self: &AtomicU32) -> PtrMut<u32> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicU32) -> u32 { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicU32, ord: Ordering) -> u32 {
+        unsafe { atomic_load_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) }
+    }
+    pub fn store(self: &AtomicU32, v: u32, ord: Ordering) {
+        unsafe { atomic_store_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn swap(self: &AtomicU32, v: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_swap_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn compare_exchange(self: &AtomicU32, current: u32, new: u32, success: Ordering, failure: Ordering) -> Result<u32, u32> {
+        unsafe { atomic_cas_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn compare_exchange_weak(self: &AtomicU32, current: u32, new: u32, success: Ordering, failure: Ordering) -> Result<u32, u32> {
+        unsafe { atomic_cas_weak_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn fetch_add(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_add_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_sub(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_sub_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_and(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_and_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_or(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_or_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_xor(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_xor_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_max(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_max_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_min(self: &AtomicU32, val: u32, ord: Ordering) -> u32 {
+        unsafe { atomic_fetch_min_u32(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+}
+
+pub struct AtomicU64 { cell: UnsafeCell<u64> }
+impl AtomicU64 {
+    pub fn new(v: u64) -> AtomicU64 { AtomicU64 { cell: unsafe_cell_new(v) } }
+    pub fn as_ptr(self: &AtomicU64) -> PtrMut<u64> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicU64) -> u64 { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicU64, ord: Ordering) -> u64 {
+        unsafe { atomic_load_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) }
+    }
+    pub fn store(self: &AtomicU64, v: u64, ord: Ordering) {
+        unsafe { atomic_store_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn swap(self: &AtomicU64, v: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_swap_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn compare_exchange(self: &AtomicU64, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
+        unsafe { atomic_cas_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn compare_exchange_weak(self: &AtomicU64, current: u64, new: u64, success: Ordering, failure: Ordering) -> Result<u64, u64> {
+        unsafe { atomic_cas_weak_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn fetch_add(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_add_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_sub(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_sub_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_and(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_and_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_or(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_or_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_xor(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_xor_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_max(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_max_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_min(self: &AtomicU64, val: u64, ord: Ordering) -> u64 {
+        unsafe { atomic_fetch_min_u64(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+}
+
+pub struct AtomicUsize { cell: UnsafeCell<usize> }
+impl AtomicUsize {
+    pub fn new(v: usize) -> AtomicUsize { AtomicUsize { cell: unsafe_cell_new(v) } }
+    pub fn as_ptr(self: &AtomicUsize) -> PtrMut<usize> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicUsize) -> usize { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicUsize, ord: Ordering) -> usize {
+        unsafe { atomic_load_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) }
+    }
+    pub fn store(self: &AtomicUsize, v: usize, ord: Ordering) {
+        unsafe { atomic_store_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn swap(self: &AtomicUsize, v: usize, ord: Ordering) -> usize {
+        unsafe { atomic_swap_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), v, ord) }
+    }
+    pub fn compare_exchange(self: &AtomicUsize, current: usize, new: usize, success: Ordering, failure: Ordering) -> Result<usize, usize> {
+        unsafe { atomic_cas_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn compare_exchange_weak(self: &AtomicUsize, current: usize, new: usize, success: Ordering, failure: Ordering) -> Result<usize, usize> {
+        unsafe { atomic_cas_weak_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), current, new, success, failure) }
+    }
+    pub fn fetch_add(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_add_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_sub(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_sub_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_and(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_and_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_or(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_or_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_xor(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_xor_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_max(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_max_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+    pub fn fetch_min(self: &AtomicUsize, val: usize, ord: Ordering) -> usize {
+        unsafe { atomic_fetch_min_usize(ptr_mut_address(unsafe_cell_get(&self.cell)), val, ord) }
+    }
+}
+
+fn bool_to_u8(b: Bool) -> u8 { if(b) { 1u8 } else { 0u8 } }
+fn u8_to_bool(v: u8) -> Bool { v != 0u8 }
+
+pub struct AtomicBool { cell: UnsafeCell<u8> }
+impl AtomicBool {
+    pub fn new(v: Bool) -> AtomicBool { AtomicBool { cell: unsafe_cell_new(bool_to_u8(v)) } }
+    pub fn as_ptr(self: &AtomicBool) -> PtrMut<u8> { from_addr_mut(ptr_mut_address(unsafe_cell_get(&self.cell))) }
+    pub fn into_inner(self: AtomicBool) -> Bool { self.load(Ordering::Relaxed) }
+    pub fn load(self: &AtomicBool, ord: Ordering) -> Bool {
+        u8_to_bool(unsafe { atomic_load_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), ord) })
+    }
+    pub fn store(self: &AtomicBool, v: Bool, ord: Ordering) {
+        unsafe { atomic_store_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(v), ord) }
+    }
+    pub fn swap(self: &AtomicBool, v: Bool, ord: Ordering) -> Bool {
+        u8_to_bool(unsafe { atomic_swap_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(v), ord) })
+    }
+    pub fn compare_exchange(self: &AtomicBool, current: Bool, new: Bool, success: Ordering, failure: Ordering) -> Result<Bool, Bool> {
+        match(unsafe { atomic_cas_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(current), bool_to_u8(new), success, failure) }) {
+            Ok(v) => Ok(u8_to_bool(v)),
+            Err(v) => Err(u8_to_bool(v)),
+        }
+    }
+    pub fn compare_exchange_weak(self: &AtomicBool, current: Bool, new: Bool, success: Ordering, failure: Ordering) -> Result<Bool, Bool> {
+        match(unsafe { atomic_cas_weak_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(current), bool_to_u8(new), success, failure) }) {
+            Ok(v) => Ok(u8_to_bool(v)),
+            Err(v) => Err(u8_to_bool(v)),
+        }
+    }
+    pub fn fetch_and(self: &AtomicBool, val: Bool, ord: Ordering) -> Bool {
+        u8_to_bool(unsafe { atomic_fetch_and_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(val), ord) })
+    }
+    pub fn fetch_or(self: &AtomicBool, val: Bool, ord: Ordering) -> Bool {
+        u8_to_bool(unsafe { atomic_fetch_or_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(val), ord) })
+    }
+    pub fn fetch_xor(self: &AtomicBool, val: Bool, ord: Ordering) -> Bool {
+        u8_to_bool(unsafe { atomic_fetch_xor_u8(ptr_mut_address(unsafe_cell_get(&self.cell)), bool_to_u8(val), ord) })
+    }
+}
