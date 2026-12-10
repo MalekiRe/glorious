@@ -72,7 +72,8 @@ effect CoreEmit {
     [1, 1] lower_mem_step(op: MemOp, args: Vec<Atom>, arg0_ty: usize, fallback_rty: usize) -> (Tm, usize)
     [1, 1] patch_handles(ops_by_handle: Vec<Vec<(usize, usize)>>) -> ()
 }
-effect LowerErr { abort_lower(msg: String) -> ! }
+pub struct LowerDiag { pub file: usize, pub start: usize, pub end: usize, pub code: String, pub msg: String, pub help: String }
+effect LowerErr { abort_lower_diag(diag: LowerDiag) -> ! }
 
 struct OpenAnf { steps: Vec<Tm>, step_tys: Vec<usize>, depth: usize, done: Option<usize> }
 impl Use<[0, 1]> for OpenAnf {}
@@ -205,7 +206,7 @@ struct LowerEnv {
     cur_ct_binds: Vec<(usize, CtVal)>, ct_fn_specs: HashMap<String, (usize, usize)>,
     ct_assert_d: usize, ct_size_of_d: usize, ct_align_of_d: usize, ct_type_name_d: usize, ct_field_count_d: usize,
     ct_size_of_val_d: usize, ct_align_of_val_d: usize, ct_type_name_of_d: usize, ct_field_count_of_d: usize,
-    ct_for_fields_d: usize, ct_for_fields_mut_d: usize, ct_unroll_d: usize, string_decl: usize,
+    ct_for_fields_d: usize, ct_for_fields_mut_d: usize, ct_for_fields_of_d: usize, ct_unroll_d: usize, string_decl: usize,
     bind_tys: HashMap<usize, usize>, call_targs: HashMap<usize, Vec<usize>>, ctors_of: HashMap<usize, Vec<usize>>,
     unit_ty: usize, int_ty: usize, bool_ty: usize, bool_decl: usize, true_tag: usize, false_tag: usize,
     strref_decl: usize, strref_ty: usize, strref_tag: usize, ptr_mut_tag: usize,
@@ -567,9 +568,31 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     else if(pn.k == T_FN and { an.k == T_FN }) { pn.n == an.n }
     else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } else { false }
 }
+fn classify_lower_diag(msg: &str) -> (&'static str, &'static str) {
+    if(msg.starts_with("comptime_assert") or { msg.starts_with("comptime:") } or { msg.contains("comptime ") }) {
+        ("E0501", "ensure the compile-time assertion holds and all operands are compile-time constants")
+    } else if(msg.contains("for_fields") or { msg.contains("unroll") }) {
+        ("E0502", "pass a concrete struct or tuple type to `for_fields`/`for_fields_of`, or a non-negative compile-time integer <= 1024 to `unroll`")
+    } else if(msg.contains("unresolved ")) {
+        ("E0503", "verify that the target type implements the required trait or method and that all generic parameters resolve concretely")
+    } else if(msg.contains("borrow") or { msg.contains("field ") } or { msg.contains("record ") } or { msg.contains("pattern") } or { msg.contains("label") }) {
+        ("E0504", "bind intermediate values to a `let` variable or check the struct, pattern, or label at this location")
+    } else if(msg.contains("no `main` function") or { msg.contains("fn without body") } or { msg.contains("std::reflect") }) {
+        ("E0505", "define a top-level `fn main()`, or pass `--lib` when compiling a library module")
+    } else {
+        ("E0500", "")
+    }
+}
+fn abort_span(file: usize, start: usize, end: usize, msg: String) -> ! / {LowerErr} {
+    let (code, help) = classify_lower_diag(msg.as_str());
+    abort_lower_diag(LowerDiag { file: file, start: start, end: end, code: String::from(code), msg: msg, help: String::from(help) })
+}
+fn abort_lower(msg: String) -> ! / {LowerErr} {
+    abort_span(NAMES_NO, 0, 0, msg)
+}
 fn abort_at(p: &Source, file: usize, byte: usize, msg: String) -> ! / {LowerErr} {
-    let (fpath, (ln, col)) = if(file < p.files.len()) { (p.files[file].path.as_str(), Tree::line_col_at(ftree(p, file), byte)) } else { ("?", (0, 0)) };
-    abort_lower(str_cat((fpath, ":", ln, ":", col, ": ", msg.as_str())))
+    let f = if(file < p.files.len()) { file } else { NAMES_NO };
+    abort_span(f, byte, byte, msg)
 }
 fn ref_depth(cx: &Cx, le: &LowerEnv, st: usize) -> usize {
     let (mut x, mut d) = (resolve_store_ty(cx, le, st), 0);
@@ -1517,6 +1540,52 @@ fn lower_for_fields(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, 
     }
 }
 
+fn lower_for_fields_of(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf,
+    callee: usize, body_e: usize, pos: usize
+) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let t = ftree(p, fc.file);
+    let cta = call_targs_at(le, fc.file, Tree::span(t, cx.hir.ex_cst[callee]).0);
+    let target_st = if(cta.len() > 0) { resolve_deep(cx, le, cta[0], 0) } else { NONE };
+    let fields = match(ct_struct_fields(p, cx, &le.ctors_of, target_st)) {
+        Some(fs) => fs,
+        None => abort_at(p, fc.file, pos, str_cat(("`for_fields_of` requires a struct or tuple type, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => abort_at(p, fc.file, pos, String::from("`for_fields_of` expects a trailing block `{ name, size, align, type_name => ... }`")) };
+    when(clauses.len == 0) { return(lower_unit(le, anf), @lower_for_fields_of) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    let name_lid = if(cl.pats.len >= 1) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
+    let size_lid = if(cl.pats.len >= 2) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 1]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
+    let align_lid = if(cl.pats.len >= 3) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 2]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
+    let tname_lid = if(cl.pats.len >= 4) { match(cx.hir.pt[cx.hir.ids[cl.pats.start + 3]]) { HPat::Bind(l, _, _) => l, _ => HNONE } } else { HNONE };
+    let usize_ty = emit_ty(Ty::Scalar(-64i128));
+    for_n(fields.len()) { fi =>
+        let fname = clone(&fields[fi].0);
+        let f_st = resolve_deep(cx, le, fields[fi].1, 0);
+        let f_core_ty = lower_ty(p, cx, le, f_st);
+        let ld = lay_of_ty(f_core_ty);
+        let ftname = ct_type_name(cx, f_st);
+        let saved_ct = le.cur_ct_binds.len();
+        let name_a = if(name_lid != HNONE) { lower_static_bytes(le, anf, String::into_bytes(clone(&fname))).0 } else { Atom::Int(0i128) };
+        let sz_a = if(size_lid != HNONE) { anf_cast(anf, Atom::Int(ld.size as i128), -64i128, usize_ty) } else { Atom::Int(0i128) };
+        let al_a = if(align_lid != HNONE) { anf_cast(anf, Atom::Int(ld.align as i128), -64i128, usize_ty) } else { Atom::Int(0i128) };
+        let tname_a = if(tname_lid != HNONE) { lower_static_bytes(le, anf, String::into_bytes(clone(&ftname))).0 } else { Atom::Int(0i128) };
+        when(name_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (name_lid, CtVal::Str(fname))) };
+        when(size_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (size_lid, CtVal::Int(ld.size as i128, -64i128))) };
+        when(align_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (align_lid, CtVal::Int(ld.align as i128, -64i128))) };
+        when(tname_lid != HNONE) { Vec::push(&mut le.cur_ct_binds, (tname_lid, CtVal::Str(ftname))) };
+        with_scope(fc) { fc =>
+            when(name_lid != HNONE) { match(name_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, Binding { local_id: name_lid, slot: sl, ty: le.strref_ty, is_cell: false }), _ => () } };
+            when(size_lid != HNONE) { match(sz_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, Binding { local_id: size_lid, slot: sl, ty: usize_ty, is_cell: false }), _ => () } };
+            when(align_lid != HNONE) { match(al_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, Binding { local_id: align_lid, slot: sl, ty: usize_ty, is_cell: false }), _ => () } };
+            when(tname_lid != HNONE) { match(tname_a) { Atom::Var(sl) => Vec::push(&mut fc.binds, Binding { local_id: tname_lid, slot: sl, ty: le.strref_ty, is_cell: false }), _ => () } };
+            let _ = lower_stmts_val(p, cx, le, fc, anf, cl.stmts); ()
+        };
+        Vec::truncate(&mut le.cur_ct_binds, saved_ct)
+    };
+    lower_unit(le, anf)
+}
+
 fn lower_unroll(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, cnt_e: usize, body_e: usize, pos: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let cv = eval_ct_expr_here(p, cx, le, fc, cnt_e, pos);
     let n = match(cv) { CtVal::Int(k, _) => if(k < 0i128) { abort_at(p, fc.file, pos, String::from("`unroll` count cannot be negative")) } else { k as usize }, _ => abort_at(p, fc.file, pos, String::from("`unroll` requires a compile-time integer count")) };
@@ -2097,18 +2166,20 @@ fn lower_dot_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
 fn lower_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, callee: usize, args_sp: HSpan) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (t, args, rty) = (ftree(p, fc.file), hir_ids(cx, args_sp), expr_ty(p, cx, le, e));
     let (cname, tok, cdecl) = callee_tok_name(t, cx, callee);
-    let call_pos = Tree::span(t, cx.hir.ex_cst[e]).0;
+    let (call_pos, call_end) = Tree::span(t, cx.hir.ex_cst[e]);
     if(cdecl != HNONE and { cdecl == le.ct_assert_d } and { args.len() == 2 }) {
         let cv = eval_ct_expr_here(p, cx, le, fc, args[0], call_pos);
         let mv = eval_ct_expr_here(p, cx, le, fc, args[1], call_pos);
-        let ok = match(cv) { CtVal::Bool(b) => b, _ => abort_at(p, fc.file, call_pos, String::from("comptime_assert condition must evaluate to `Bool`")) };
+        let ok = match(cv) { CtVal::Bool(b) => b, _ => abort_span(fc.file, call_pos, call_end, String::from("comptime_assert condition must evaluate to `Bool`")) };
         when(not(ok)) {
             let msg = match(mv) { CtVal::Str(s) => s, _ => String::from("comptime assertion failed") };
-            abort_at(p, fc.file, call_pos, str_cat(("comptime_assert failed: ", msg.as_str())))
+            abort_span(fc.file, call_pos, call_end, str_cat(("comptime_assert failed: ", msg.as_str())))
         };
         lower_unit(le, anf)
     } else if(cdecl != HNONE and { cdecl == le.ct_for_fields_d or { cdecl == le.ct_for_fields_mut_d } } and { args.len() == 2 }) {
         lower_for_fields(p, cx, le, fc, anf, args[0], args[1], call_pos)
+    } else if(cdecl != HNONE and { cdecl == le.ct_for_fields_of_d } and { args.len() == 1 }) {
+        lower_for_fields_of(p, cx, le, fc, anf, callee, args[0], call_pos)
     } else if(cdecl != HNONE and { cdecl == le.ct_unroll_d } and { args.len() == 2 }) {
         lower_unroll(p, cx, le, fc, anf, args[0], args[1], call_pos)
     } else if(cdecl != HNONE and { args.len() == 0 } and { cdecl == le.ct_size_of_d or { cdecl == le.ct_align_of_d } or { cdecl == le.ct_type_name_d } or { cdecl == le.ct_field_count_d } }) {
@@ -3214,7 +3285,10 @@ fn lower_mem_op(p: &mut Program, t: &mut Types, c: &mut Cache, op: MemOp, args: 
     (Tm::Mem(op2, as_, 0), rty)
 }
 
-pub struct DirectOut { pub program: Program, pub ctors: Vec<String>, pub error: String }
+pub struct DirectOut {
+    pub program: Program, pub ctors: Vec<String>, pub error: String,
+    pub err_file: usize, pub err_start: usize, pub err_end: usize, pub err_code: String, pub err_help: String
+}
 
 fn parse_attr_usize(s: &str) -> usize {
     let (bs, mut acc) = (s.as_bytes(), 0usize);
@@ -3304,6 +3378,7 @@ fn c_kind_of_store(p: &Source, cx: &mut Cx, le: &mut LowerEnv, st: usize) -> i12
 pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectOut {
     let (mut prog, mut types, mut cache, mut ctors): (Program, Types, Cache, Vec<String>) = (new_program(), new_types(), new_cache(), Vec::new());
     let (mut static_buckets, mut static_next, mut err, export_names): (HashMap<i64, usize>, Vec<usize>, String, HashMap<usize, GpuHints>) = (HashMap::new(), Vec::new(), String::new(), collect_c_export_names(p));
+    let (mut err_file, mut err_start, mut err_end, mut err_code, mut err_help) = (NAMES_NO, 0usize, 0usize, String::new(), String::new());
     handle {
         let mut le = LowerEnv {
             type_ids: HashMap::new(), next_type_id: 0, ctor_tags: HashMap::new(), next_ctor_tag: 1, op_ids: HashMap::new(), next_op_id: 0, datas_done: HashMap::new(),
@@ -3314,7 +3389,7 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             ct_type_name_d: lang_fn(p, cx, "ct_type_name"), ct_field_count_d: lang_fn(p, cx, "ct_field_count"),
             ct_size_of_val_d: lang_fn(p, cx, "ct_size_of_val"), ct_align_of_val_d: lang_fn(p, cx, "ct_align_of_val"),
             ct_type_name_of_d: lang_fn(p, cx, "ct_type_name_of"), ct_field_count_of_d: lang_fn(p, cx, "ct_field_count_of"),
-            ct_for_fields_d: lang_fn(p, cx, "for_fields"), ct_for_fields_mut_d: lang_fn(p, cx, "for_fields_mut"), ct_unroll_d: lang_fn(p, cx, "comptime_unroll"),
+            ct_for_fields_d: lang_fn(p, cx, "for_fields"), ct_for_fields_mut_d: lang_fn(p, cx, "for_fields_mut"), ct_for_fields_of_d: lang_fn(p, cx, "for_fields_of"), ct_unroll_d: lang_fn(p, cx, "comptime_unroll"),
             string_decl: NONE, bind_tys: HashMap::new(), call_targs: HashMap::new(), ctors_of: HashMap::new(),
             unit_ty: emit_ty(Ty::Tuple(empty())), int_ty: emit_ty(Ty::Int), bool_ty: 0, bool_decl: NONE, true_tag: 1, false_tag: 0,
             strref_decl: NONE, strref_ty: 0, strref_tag: 0, ptr_mut_tag: 0, lib_files_resolved: HashMap::new(), lib_items_checked: HashMap::new(),
@@ -3444,7 +3519,9 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
         } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new())) }
     }() {
         (hm, (m_tm, m_tys)) => prog.has_main = hm; prog.main = m_tm; prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys); collect_boxes(&mut prog, &cache),
-        abort_lower(msg) => err = msg,
+        abort_lower_diag(diag) =>
+            err = diag.msg; err_file = diag.file; err_start = diag.start; err_end = diag.end;
+            err_code = diag.code; err_help = diag.help,
         emit_tm(tm) => Vec::push(&mut prog.tms, tm); prog.tms.len() - 1,
         emit_pat(pat) => Vec::push(&mut prog.pats, pat); prog.pats.len() - 1,
         emit_clause(pats, body) => Vec::push(&mut prog.clauses, Clause { pats: pats, body: body, lays: empty(), plain: empty() }); prog.clauses.len() - 1,
@@ -3494,5 +3571,9 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
                 _ => ()
             } }; ()
     };
-    DirectOut { program: replace(&mut prog, new_program()), ctors: replace(&mut ctors, Vec::new()), error: replace(&mut err, String::new()) }
+    DirectOut {
+        program: replace(&mut prog, new_program()), ctors: replace(&mut ctors, Vec::new()), error: replace(&mut err, String::new()),
+        err_file: err_file, err_start: err_start, err_end: err_end,
+        err_code: replace(&mut err_code, String::new()), err_help: replace(&mut err_help, String::new())
+    }
 }

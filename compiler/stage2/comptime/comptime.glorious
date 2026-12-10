@@ -1179,6 +1179,40 @@ fn ct_eval_for_fields(
     CtVal::Unit
 }
 
+fn ct_eval_for_fields_of(
+    p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
+    env: &mut CtEnv, callee: usize, body_e: usize
+) -> CtVal / {CtErr} {
+    let t = ftree(p, env.file);
+    let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
+    let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
+    let target_st = if(targs.len() > 0) { ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, targs[0], 0) } else { NONE };
+    let fields = match(ct_struct_fields(p, cx, ctors_of, target_st)) {
+        Some(fs) => fs,
+        None => ct_fail(str_cat(("comptime `for_fields_of` requires a struct or tuple, found `", ct_type_name(cx, target_st), "`")))
+    };
+    let clauses = match(cx.hir.ex[body_e]) { HExpr::Closure(cs, _, _) => cs, _ => ct_fail(String::from("comptime `for_fields_of` expects a trailing block `{ name, size, align, type_name => ... }`")) };
+    when(clauses.len == 0) { return(CtVal::Unit, @ct_eval_for_fields_of) };
+    let cl = cx.hir.cl[cx.hir.ids[clauses.start]];
+    for_n(fields.len()) { fi =>
+        when(env.jump_val.is_none()) {
+            ct_step(env);
+            let fnm = clone(&fields[fi].0);
+            let f_st = ct_resolve_deep(cx, &env.rigids, &env.params, env.self_ty, fields[fi].1, 0);
+            let (fsz, fal) = ct_layout_of(p, cx, ctors_of, f_st);
+            let ftname = ct_type_name(cx, f_st);
+            let saved_b = env.binds.len();
+            when(cl.pats.len >= 1) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start], CtVal::Str(fnm), false) };
+            when(cl.pats.len >= 2) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 1], CtVal::Int(fsz as i128, -64i128), false) };
+            when(cl.pats.len >= 3) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 2], CtVal::Int(fal as i128, -64i128), false) };
+            when(cl.pats.len >= 4) { ct_bind_pat_force(p, cx, env, cx.hir.ids[cl.pats.start + 3], CtVal::Str(ftname), false) };
+            let _ = ct_eval_stmts(p, cx, ctors_of, call_targs, env, cl.stmts);
+            Vec::truncate(&mut env.binds, saved_b)
+        }
+    };
+    CtVal::Unit
+}
+
 fn ct_eval_builtin_assoc(
     p: &Source, cx: &mut Cx, ctors_of: &HashMap<usize, Vec<usize>>, call_targs: &HashMap<usize, Vec<usize>>,
     env: &mut CtEnv, htxt: &str, mtxt: &str, args: &Vec<usize>
@@ -1318,6 +1352,9 @@ fn ct_eval_call(
     };
     if((cname == "for_fields" or { cname == "for_fields_mut" }) and { args.len() == 2 }) {
         return(ct_eval_for_fields(p, cx, ctors_of, call_targs, env, args[0], args[1], cname == "for_fields_mut"), @ct_eval_call)
+    };
+    if(cname == "for_fields_of" and { args.len() == 1 }) {
+        return(ct_eval_for_fields_of(p, cx, ctors_of, call_targs, env, callee, args[0]), @ct_eval_call)
     };
     if(cname == "match" and { args.len() == 2 }) {
         let sv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);

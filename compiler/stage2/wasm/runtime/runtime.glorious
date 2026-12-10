@@ -242,7 +242,8 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                 nd.float_rt = true
                             } else if(nm == "glo3_save" or { nm == "glo3_restore" } or { nm == "glo3_discard" }
                                 or { nm == "glo3_arm_left" } or { nm == "glo3_handler_left" } or { nm == "glo3_far" } or { nm == "glo3_far_back" }
-                                or { nm == "glo3_give_up" }) {
+                                or { nm == "glo3_give_up" } or { nm == "glo3_cancel_callable" }
+                                or { nm == "glo3_fiber_new" } or { nm == "glo3_fiber_finish" } or { nm == "glo3_fiber_free" } or { nm == "glo3_switch" }) {
                                 nd.effects = true; nd.alloc = true; nd.mem = true; nd.env = true
                             } else if(nm == "exit" or { nm == "_exit" } or { nm == "wasm_exit" }) {
                                 nd.wasi_proc_exit = true
@@ -1377,9 +1378,15 @@ fn emit_eff_handler_left_body() -> Vec<u8> {
 }
 
 fn emit_eff_far_body() -> Vec<u8> {
-    // params: 0=op(i64), 1=save(i32); locals: 2=d(i32), 3=n(i32), 4=i(i32), 5=code(i32) -> i32
+    // params: 0=op(i64), 1=save(i32)
+    // locals: 2=d(i32), 3=n(i32), 4=i(i32), 5=code(i32), 6=cur(i32), 7=f(i32), 8=list(i32), 9=kept(i32), 10=ops(i32) -> i32
     let mut b: Vec<u8> = Vec::new();
-    i32_const(&mut b, ADDR_TLS_BASE); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 2u32);
+    i32_const(&mut b, ADDR_TLS_BASE + 8i32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 6u32); local_set(&mut b, 7u32);
+    i32_const(&mut b, ADDR_TLS_BASE); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 8u32);
+    // Outer loop across fiber chain `f -> f.parent -> ... -> 0`
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 8u32); local_set(&mut b, 2u32);
+    // Inner loop over Direct handler list `d`
     block_void(&mut b); loop_void(&mut b);
     local_get(&mut b, 2u32); push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 1u32);
     local_get(&mut b, 2u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); push_u8(&mut b, OP_I32_WRAP_I64); local_set(&mut b, 3u32);
@@ -1393,13 +1400,19 @@ fn emit_eff_far_body() -> Vec<u8> {
         local_get(&mut b, 2u32); i32_const(&mut b, 40i32); push_u8(&mut b, OP_I32_ADD);
         local_get(&mut b, 4u32); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
         push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 5u32);
-        // save[0..32]: cur(0), old_h, f(0), old_root, code
-        local_get(&mut b, 1u32); i64_const(&mut b, 0i64); push_mem(&mut b, OP_I64_STORE, 3u8);
+        // kept = (f == 0) ? (ADDR_TLS_BASE + 16) : (f + 88)
+        local_get(&mut b, 7u32); push_u8(&mut b, OP_I32_EQZ);
+        if_void(&mut b); i32_const(&mut b, ADDR_TLS_BASE + 16i32); local_set(&mut b, 9u32);
+        else_op(&mut b); local_get(&mut b, 7u32); i32_const(&mut b, 88i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 9u32);
+        end_op(&mut b);
+        // save[0..32]: cur, old_h, f, old_kept, code
+        local_get(&mut b, 1u32); local_get(&mut b, 6u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); push_mem(&mut b, OP_I64_STORE, 3u8);
         local_get(&mut b, 1u32); i32_const(&mut b, ADDR_TLS_BASE); push_mem(&mut b, OP_I64_LOAD, 3u8); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
-        local_get(&mut b, 1u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 16u32);
-        local_get(&mut b, 1u32); i32_const(&mut b, ADDR_TLS_BASE + 16i32); push_mem(&mut b, OP_I64_LOAD, 3u8); push_mem_off(&mut b, OP_I64_STORE, 3u8, 24u32);
+        local_get(&mut b, 1u32); local_get(&mut b, 7u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); push_mem_off(&mut b, OP_I64_STORE, 3u8, 16u32);
+        local_get(&mut b, 1u32); local_get(&mut b, 9u32); push_mem(&mut b, OP_I64_LOAD, 3u8); push_mem_off(&mut b, OP_I64_STORE, 3u8, 24u32);
         local_get(&mut b, 1u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); push_mem_off(&mut b, OP_I64_STORE, 3u8, 32u32);
-        // h = d.prev
+        // run.current = f; run.handlers = d.prev
+        i32_const(&mut b, ADDR_TLS_BASE + 8i32); local_get(&mut b, 7u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); push_mem(&mut b, OP_I64_STORE, 3u8);
         i32_const(&mut b, ADDR_TLS_BASE); local_get(&mut b, 2u32); push_mem(&mut b, OP_I64_LOAD, 3u8); push_mem(&mut b, OP_I64_STORE, 3u8);
         local_get(&mut b, 2u32); ret_op(&mut b);
     end_op(&mut b);
@@ -1409,18 +1422,46 @@ fn emit_eff_far_body() -> Vec<u8> {
     local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 2u32);
     br_op(&mut b, 0u32);
     end_op(&mut b); end_op(&mut b);
+    // Not in `list`: if `f == 0`, stop
+    local_get(&mut b, 7u32); push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 1u32);
+    // Check if fiber `f` itself serves `op` (`f.ops[0..f.nops]`); if so, stop so caller suspends to `f`
+    local_get(&mut b, 7u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 104u32); push_u8(&mut b, OP_I32_WRAP_I64); local_set(&mut b, 3u32);
+    local_get(&mut b, 7u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 96u32); local_set(&mut b, 10u32);
+    i32_const(&mut b, 0i32); local_set(&mut b, 4u32);
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_GE_U); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 10u32); local_get(&mut b, 4u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+    push_mem(&mut b, OP_I64_LOAD, 3u8); local_get(&mut b, 0u32); push_u8(&mut b, OP_I64_EQ);
+    if_void(&mut b); i32_const(&mut b, 0i32); ret_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 4u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 4u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    // Step to parent fiber: f = f.parent; list = *kept_handlers(run, f)
+    local_get(&mut b, 7u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 80u32); local_tee(&mut b, 7u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); i32_const(&mut b, ADDR_TLS_BASE + 16i32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 8u32);
+    else_op(&mut b); local_get(&mut b, 7u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 88u32); local_set(&mut b, 8u32);
+    end_op(&mut b);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
     i32_const(&mut b, 0i32); end_op(&mut b);
-    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), &b)
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), &b)
 }
 
 fn emit_eff_far_back_body() -> Vec<u8> {
-    // param 0 = save(i32) -> ()
+    // param 0 = save(i32); local 1 = f(i32) -> ()
     let mut b: Vec<u8> = Vec::new();
-    i32_const(&mut b, ADDR_TLS_BASE + 16i32); local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 24u32); push_mem(&mut b, OP_I64_STORE, 3u8);
+    local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 16u32); local_tee(&mut b, 1u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+        i32_const(&mut b, ADDR_TLS_BASE + 16i32); local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 24u32); push_mem(&mut b, OP_I64_STORE, 3u8);
+    else_op(&mut b);
+        local_get(&mut b, 1u32); local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 24u32); push_mem_off(&mut b, OP_I64_STORE, 3u8, 88u32);
+    end_op(&mut b);
     i32_const(&mut b, ADDR_TLS_BASE); local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); push_mem(&mut b, OP_I64_STORE, 3u8);
     i32_const(&mut b, ADDR_TLS_BASE + 8i32); local_get(&mut b, 0u32); push_mem(&mut b, OP_I64_LOAD, 3u8); push_mem(&mut b, OP_I64_STORE, 3u8);
     end_op(&mut b);
-    finish_fn_body(&Vec::new(), &b)
+    finish_fn_body(&Vec::from_array([VAL_I32]), &b)
 }
 
 fn emit_wasi_start_body(main_wasm_idx: u32, main_nparams: usize, main_ret_void: Bool, imp_proc_exit: u32) -> Vec<u8> {

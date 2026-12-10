@@ -72,6 +72,21 @@ where
     ()
 }
 
+// Type-level zero-overhead compile-time field iteration over any struct or tuple `T`,
+// requiring no runtime value or `&T` reference.
+// Unrolled inline per field at compile time: invokes `body(name, size, align, type_name)`
+// where `name: &'static str`, `size: usize` (bytes), `align: usize` (bytes),
+// and `type_name: &'static str`.
+#[lang(for_fields_of)]
+pub fn for_fields_of<T, F, E: EffectRow>(body: F) -> () / E
+where
+    T: Use<[1, 1]>,
+    F: Fn<(&'static str, usize, usize, &'static str), Output = (), Effects = E>
+{
+    discard(body);
+    ()
+}
+
 // Compile-time loop unrolling: requires `count` to be compile-time known
 // and unrolls `body(0); body(1); ...; body(count - 1)` inline with `i`
 // bound as a compile-time `usize` constant on each iteration.

@@ -16,9 +16,10 @@ use crate::front::names::{Program as Source, said as names_said};
 use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN, W_DECL};
 use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
-use crate::front::render::{render_front_syntax, render_front_names, render_front_types, render_front_uses};
+use crate::front::render::{Severity, rich_diag, add_label, add_help, render_front_ariadne, render_front_syntax, render_front_names, render_front_types, render_front_uses};
 use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, new_program, tm_next};
 use crate::stage2::core::exchange::{write as write_core};
+use crate::stage2::formal::{verify_stage2_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug};
 use crate::stage2::cgen::{emit_c_module};
@@ -30,7 +31,7 @@ use crate::stage2::x86::{X86ShardPlan, emit_x86_elf, emit_x86_native_elf, emit_x
 use crate::stage2::wasm::{emit_wasm_module};
 use crate::stage2::wgsl::{emit_wgsl_module};
 
-pub struct Timings { pub front_ms: i64, pub lower_ms: i64 }
+pub struct Timings { pub front_ms: i64, pub lower_ms: i64, pub verify_us: i64 }
 pub struct Compiled { pub program: Program, pub ctors: Vec<String>, pub links: Vec<String>, pub source_files: Vec<(String, String)>, pub timings: Timings, pub debug: SDebugInfo }
 
 fn used_externs_of(prog: &Program) -> Vec<String> {
@@ -418,7 +419,7 @@ fn collect_debug_info(p: &Source, cx: &Cx, prog: &Program) -> SDebugInfo {
     SDebugInfo { enabled: true, main_file_idx: main_file_idx, files: files, core_fns: core_fns, by_name: by_name }
 }
 
-fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {Clock} {
+fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Bool, sm: &str, debug: Bool, verify_core: Bool) -> Result<Compiled, (i32, String)> / {Clock} {
     match(res) {
         Err(e) => Err((1i32, e)),
         Ok((p, cx, t0)) =>
@@ -432,10 +433,30 @@ fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Boo
                 }
             };
             let mut d = lower_direct_opts(&mut p, &mut cx, lib_mode);
-            if(not(d.error.is_empty())) { Err((3i32, String::from("gloriousc: ") + d.error.as_str())) }
+            if(not(d.error.is_empty())) {
+                let code = if(d.err_code.is_empty()) { "E0500" } else { d.err_code.as_str() };
+                let mut rd = rich_diag(Severity::Error, code, clone(&d.error));
+                when(d.err_file < p.files.len()) {
+                    add_label(&mut rd, d.err_file, d.err_start, d.err_end, clone(&d.error), true)
+                };
+                when(not(d.err_help.is_empty())) {
+                    add_help(&mut rd, clone(&d.err_help))
+                };
+                let rendered = render_front_ariadne(&p, &Vec::from_array([rd]), false);
+                let out_msg = if(not(rendered.is_empty())) { rendered } else { str_cat(("Error[", code, "]: ", d.error.as_str())) };
+                Err((3i32, out_msg))
+            }
             else {
                 let mut prog = replace(&mut d.program, new_program());
                 let ctors = replace(&mut d.ctors, Vec::new());
+                let tv0 = monotonic();
+                when(verify_core) {
+                    match(verify_stage2_core(&prog, &ctors)) {
+                        Err(ve) => return(Err((3i32, str_cat(("Error[E0590]: Core IR verification failed: ", ve.as_str())))), @lower_front_result_opts),
+                        Ok(_) => ()
+                    }
+                };
+                let verify_us = (monotonic() - tv0) / 1000;
                 let used_ext = used_externs_of(&prog);
                 let links = links_of(&p, &used_ext);
                 let dbg_info = if(debug) { collect_debug_info(&p, &cx, &prog) } else { empty_debug_info() };
@@ -445,7 +466,7 @@ fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Boo
                         let t2 = monotonic();
                         Ok(Compiled {
                             program: prog, ctors: ctors, links: links, source_files: source_files,
-                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000 },
+                            timings: Timings { front_ms: (t1 - t0) / 1000000, lower_ms: (t2 - t1) / 1000000, verify_us: verify_us },
                             debug: dbg_info
                         })
                 }
@@ -453,20 +474,28 @@ fn lower_front_result_opts(res: Result<(Source, Cx, i64), String>, lib_mode: Boo
     }
 }
 
+pub fn compile_core_sm_opts(path: &str, library: &str, lib_mode: Bool, sm: &str, debug: Bool, verify_core: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
+    lower_front_result_opts(run_front(path, library), lib_mode, sm, debug, verify_core)
+}
+
 pub fn compile_core_sm_debug(path: &str, library: &str, lib_mode: Bool, sm: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
-    lower_front_result_opts(run_front(path, library), lib_mode, sm, debug)
+    compile_core_sm_opts(path, library, lib_mode, sm, debug, true)
 }
 
 pub fn compile_core_sm(path: &str, library: &str, lib_mode: Bool, sm: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
-    lower_front_result_opts(run_front(path, library), lib_mode, sm, false)
+    compile_core_sm_opts(path, library, lib_mode, sm, false, true)
+}
+
+pub fn compile_core_cached_opts(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str, debug: Bool, verify_core: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
+    lower_front_result_opts(run_front_cached(path, library, front_cache), lib_mode, sm, debug, verify_core)
 }
 
 pub fn compile_core_cached_debug(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str, debug: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
-    lower_front_result_opts(run_front_cached(path, library, front_cache), lib_mode, sm, debug)
+    compile_core_cached_opts(path, library, lib_mode, sm, front_cache, debug, true)
 }
 
 pub fn compile_core_cached(path: &str, library: &str, lib_mode: Bool, sm: &str, front_cache: &str) -> Result<Compiled, (i32, String)> / {FileRead, FileWrite, FileList, Clock} {
-    lower_front_result_opts(run_front_cached(path, library, front_cache), lib_mode, sm, false)
+    compile_core_cached_opts(path, library, lib_mode, sm, front_cache, false, true)
 }
 
 pub fn compile_core(path: &str, library: &str, lib_mode: Bool) -> Result<Compiled, (i32, String)> / {FileRead, FileList, Clock} {
@@ -760,17 +789,18 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
     pub target: String, pub shared: Bool,
-    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool, pub diag_plain: Bool
+    pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool, pub diag_plain: Bool, pub verify_core: Bool
 }
 
 pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessEnvironment} {
     let a = match(args()) { Ok(v) => v, Err(_) => Vec::new() };
     let plain_env = match(env(String::from("GLORIOUS_DIAG_FORMAT"))) { Ok(Some(v)) => v.as_str() == "plain", _ => false };
+    let verify_env = match(env(String::from("GLORIOUS_VERIFY_CORE"))) { Ok(Some(v)) => v.as_str() != "0", _ => true };
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
         sm: String::from("sm_86"), target: String::new(), shared: false,
-        stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false, diag_plain: plain_env
+        stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false, diag_plain: plain_env, verify_core: verify_env
     };
     let (mut ok, mut k) = (true, 1);
     while({ k < a.len() }) {
@@ -786,6 +816,8 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--no-cache") { o.no_cache = true }
         else if(arg == "-g" or { arg == "--debug" }) { o.debug = true }
         else if(arg == "--diag-plain") { o.diag_plain = true }
+        else if(arg == "--verify-core") { o.verify_core = true }
+        else if(arg == "--no-verify-core") { o.verify_core = false }
         else if(o.cmd.is_empty() and { arg == "check" or { arg == "core" } or { arg == "ssa" } or { arg == "ir" } or { arg == "c" }
             or { arg == "ptx" } or { arg == "spirv" } or { arg == "x86" } or { arg == "wasm" } or { arg == "wgsl" }
             or { allow_native and { arg == "build" or { arg == "native" } or { arg == "clean" } } } }) { o.cmd = String::from(arg) }
@@ -851,7 +883,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
         }
     } else {
         let eff_lib = o.lib_mode or { is_gpu_lib_cmd(command) };
-        match(compile_core_sm_debug(o.path.as_str(), o.library.as_str(), eff_lib, o.sm.as_str(), o.debug)) {
+        match(compile_core_sm_opts(o.path.as_str(), o.library.as_str(), eff_lib, o.sm.as_str(), o.debug, o.verify_core)) {
             Err(e) => Err(e),
             Ok(compiled) =>
                 let (mut compiled, t2) = (compiled, monotonic());
@@ -864,7 +896,7 @@ pub fn run_cli_cmd(tool: &str, o: &mut CliOpts) -> Result<(), (i32, String)> / {
                 when(wr.is_ok() and { o.stats }) {
                     let emit_ms = (monotonic() - t2) / 1000000;
                     let tot = compiled.timings.front_ms + compiled.timings.lower_ms + emit_ms;
-                    eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms, "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
+                    eprintln(str_cat(((tool, ": front ", compiled.timings.front_ms, " ms, direct+lower ", compiled.timings.lower_ms, " ms (core_check ", compiled.timings.verify_us, " us), "), (command, " ", emit_ms, " ms; total ", tot, " ms"))).as_str())
                 };
                 wr
         }
