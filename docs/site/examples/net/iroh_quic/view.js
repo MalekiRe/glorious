@@ -1,7 +1,73 @@
-// Live Iroh / QUIC v1 + TLS 1.3 Network Simulator — Interactive Browser View
-// 100% real pure-Glorious RFC 9000/9001/9002 + TLS 1.3 + Iroh Relay compiled to WASM.
+// Live Iroh P2P Node — Interactive Browser View
+// Real `iroh-relay-v2` / `v1` WebSocket + W3C WebTransport (HTTP/3 QUIC) + Cross-Tab BroadcastChannel + Local Loopback.
+// 100% of BLAKE3, Ed25519, X25519, TLS 1.3, QUIC v1, AES-128-GCM / ChaCha20-Poly1305 AEAD, and wire framing runs in `app.wasm` (pure Glorious).
 
+const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+const RELAY_PRESETS = [
+  { id: 'use1', label: 'NA East (use1-1.relay.n0.iroh.link)', url: 'https://use1-1.relay.n0.iroh.link/relay' },
+  { id: 'usw1', label: 'NA West (usw1-1.relay.n0.iroh.link)', url: 'https://usw1-1.relay.n0.iroh.link/relay' },
+  { id: 'euc1', label: 'EU Central (euc1-1.relay.n0.iroh.link)', url: 'https://euc1-1.relay.n0.iroh.link/relay' },
+  { id: 'aps1', label: 'Asia Pacific (aps1-1.relay.n0.iroh.link)', url: 'https://aps1-1.relay.n0.iroh.link/relay' },
+  { id: 'canary', label: 'Canary NA East (use1-1.relay.n0.iroh-canary.iroh.link)', url: 'https://use1-1.relay.n0.iroh-canary.iroh.link/relay' },
+  { id: 'custom', label: 'Custom WebTransport / Iroh Relay URL…', url: '' },
+];
+
+function randomBytes(n) {
+  const arr = new Uint8Array(n);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(arr);
+  else for (let i = 0; i < n; i++) arr[i] = (Math.random() * 256) | 0;
+  return arr;
+}
+
+function toHex(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, '0');
+  return s;
+}
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function toWsUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return 'wss://use1-1.relay.n0.iroh.link/relay';
+  if (u.startsWith('wss://') || u.startsWith('ws://')) return u;
+  if (u.startsWith('https://')) return 'wss://' + u.slice('https://'.length);
+  if (u.startsWith('http://')) return 'ws://' + u.slice('http://'.length);
+  return 'wss://' + u + (u.includes('/') ? '' : '/relay');
+}
+
+function toHttpsUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return 'https://use1-1.relay.n0.iroh.link/relay';
+  if (u.startsWith('https://') || u.startsWith('http://')) return u;
+  if (u.startsWith('wss://')) return 'https://' + u.slice('wss://'.length);
+  if (u.startsWith('ws://')) return 'http://' + u.slice('ws://'.length);
+  return 'https://' + u + (u.includes('/') ? '' : '/relay');
+}
+
+function parsePeerInput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { peerId: '', relayUrl: '' };
+  // Supports raw 64-hex NodeID OR `iroh://<64hex>@<relayUrl>` ticket
+  const ticketMatch = text.match(/^iroh:\/\/([0-9a-fA-F]{64})(?:@(.+))?$/);
+  if (ticketMatch) {
+    return {
+      peerId: ticketMatch[1].toLowerCase(),
+      relayUrl: ticketMatch[2] ? decodeURIComponent(ticketMatch[2]) : '',
+    };
+  }
+  const hexOnly = text.replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+  if (hexOnly.length === 64) return { peerId: hexOnly, relayUrl: '' };
+  return { peerId: '', relayUrl: '' };
+}
 
 function createWasiShim(getMem) {
   return {
@@ -22,7 +88,7 @@ function createWasiShim(getMem) {
       random_get(buf, len) {
         const arr = new Uint8Array(getMem().buffer, buf, len);
         if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(arr);
-        else arr.fill(0x33);
+        else arr.fill(0x42);
         return 0;
       },
       args_sizes_get(c, s) {
@@ -31,12 +97,12 @@ function createWasiShim(getMem) {
         dv.setUint32(s, 0, true);
         return 0;
       },
-      args_get() { return 0; }
-    }
+      args_get() { return 0; },
+    },
   };
 }
 
-async function loadQuicWasm(wasmBytesOrUrl) {
+async function loadIrohWasm(wasmBytesOrUrl) {
   let bytes;
   if (wasmBytesOrUrl instanceof Uint8Array) bytes = wasmBytesOrUrl;
   else if (wasmBytesOrUrl instanceof ArrayBuffer) bytes = new Uint8Array(wasmBytesOrUrl);
@@ -52,88 +118,388 @@ async function loadQuicWasm(wasmBytesOrUrl) {
   const BUF_CAP = 65536;
   const outBuf = ex.alloc(BUF_CAP);
 
+  function withIn(u8, fn) {
+    const p = ex.alloc(Math.max(1, u8.length));
+    if (u8.length > 0) new Uint8Array(mem.buffer, p, u8.length).set(u8);
+    try { return fn(p, u8.length); }
+    finally { ex.dealloc(p); }
+  }
+
   return {
     raw: ex,
-    create(seed) { return ex.sim_create(BigInt(seed)); },
-    destroy(h) { if (h) ex.sim_destroy(h); },
-    setConfig(h, loss, lat, nat) { ex.sim_set_config(h, loss | 0, lat | 0, nat ? 1 : 0); },
-    step(h, dtMs) { return ex.sim_step(h, dtMs | 0); },
-    send4kb(h) { return ex.sim_send_4kb(h); },
-    tamper(h) { return ex.sim_tamper_inflight(h); },
+    createNode(seed32, echoMode = false) {
+      return withIn(seed32, (p, l) => ex.iroh_node_create(p, l, echoMode ? 1 : 0));
+    },
+    destroyNode(h) { if (h) ex.iroh_node_destroy(h); },
+    setEchoMode(h, enabled) { if (h) ex.iroh_set_echo_mode(h, enabled ? 1 : 0); },
+    getNodeId(h) {
+      const n = ex.iroh_get_node_id(h, outBuf, 256);
+      return n > 0 ? dec.decode(new Uint8Array(mem.buffer, outBuf, n)) : '';
+    },
+    onRelayFrame(h, frameU8, nowMs = Date.now()) {
+      return withIn(frameU8, (p, l) => ex.iroh_on_relay_frame(h, p, l, BigInt(Math.floor(nowMs))));
+    },
+    sendPing(h, nowMs = Date.now()) {
+      return ex.iroh_send_ping(h, BigInt(Math.floor(nowMs)));
+    },
+    connectPeer(h, peerHex, nowMs = Date.now()) {
+      return withIn(enc.encode(peerHex), (p, l) => ex.iroh_connect_peer(h, p, l, BigInt(Math.floor(nowMs))));
+    },
+    sendMessage(h, text, nowMs = Date.now()) {
+      return withIn(enc.encode(text), (p, l) => ex.iroh_send_message(h, p, l, BigInt(Math.floor(nowMs))));
+    },
+    send4kbBurst(h, nowMs = Date.now()) {
+      return ex.iroh_send_4kb_burst(h, BigInt(Math.floor(nowMs)));
+    },
+    sendTamperedProbe(h, nowMs = Date.now()) {
+      return ex.iroh_send_tampered_probe(h, BigInt(Math.floor(nowMs)));
+    },
+    tick(h, nowMs = Date.now()) {
+      return ex.iroh_tick(h, BigInt(Math.floor(nowMs)));
+    },
+    popTxFrames(h) {
+      const out = [];
+      for (;;) {
+        const n = ex.iroh_pop_tx_frame(h, outBuf, BUF_CAP);
+        if (n <= 0) break;
+        out.push(new Uint8Array(mem.buffer, outBuf, n).slice());
+      }
+      return out;
+    },
+    popEvents(h) {
+      const out = [];
+      for (;;) {
+        const n = ex.iroh_pop_event(h, outBuf, BUF_CAP);
+        if (n <= 0) break;
+        try { out.push(JSON.parse(dec.decode(new Uint8Array(mem.buffer, outBuf, n)))); }
+        catch (_) {}
+      }
+      return out;
+    },
     snapshot(h) {
-      const n = ex.sim_get_snapshot(h, outBuf, BUF_CAP);
+      const n = ex.iroh_get_snapshot(h, outBuf, BUF_CAP);
       if (n <= 0) return null;
       return JSON.parse(dec.decode(new Uint8Array(mem.buffer, outBuf, n)));
     },
-    inspect(h, pktId) {
-      const n = ex.sim_inspect_packet(h, pktId | 0, outBuf, BUF_CAP);
+    inspectCapture(h, capId) {
+      const n = ex.iroh_inspect_capture(h, capId | 0, outBuf, BUF_CAP);
       if (n <= 0) return null;
       return JSON.parse(dec.decode(new Uint8Array(mem.buffer, outBuf, n)));
     },
-    dispose() { ex.dealloc(outBuf); }
+    selfCheck(h) {
+      const n = ex.iroh_protocol_self_check(h, outBuf, 4096);
+      if (n <= 0) return null;
+      return JSON.parse(dec.decode(new Uint8Array(mem.buffer, outBuf, n)));
+    },
+    dispose() { ex.dealloc(outBuf); },
   };
 }
 
-const STYLE = `
-.iq-root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:#0a0f1e;color:#e6edf7;border:1px solid #1e2a45;border-radius:14px;overflow:hidden;box-shadow:0 16px 40px rgba(0,0,0,.45)}
-.iq-hdr{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:linear-gradient(135deg,#101a34,#0c1326);border-bottom:1px solid #1e2a45}
-.iq-title{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
-.iq-badge{font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;background:#162544;color:#7dd3fc;border:1px solid #264373}
-.iq-badge.ok{background:#0f2e22;color:#34d399;border-color:#1c5e42}
-.iq-badge.warn{background:#3b260b;color:#fbbf24;border-color:#78440c}
-.iq-badge.bad{background:#3a141c;color:#fb7185;border-color:#7f1d1d}
-.iq-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 16px;background:#0d1428;border-bottom:1px solid #1e2a45}
-.iq-ctrl{display:flex;align-items:center;gap:7px;font-size:12px;color:#cbd5e1}
-.iq-ctrl input[type="range"]{width:105px;accent-color:#38bdf8}
-.iq-btn{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:7px 11px;font-size:12px;font-weight:600;cursor:pointer;transition:.15s}
-.iq-btn:hover{background:#3b82f6}
-.iq-btn:disabled{opacity:.45;cursor:not-allowed}
-.iq-btn.danger{background:#be123c}
-.iq-btn.danger:hover{background:#e11d48}
-.iq-btn.sec{background:#182442;color:#cbd5e1;border:1px solid #2b3d68}
-.iq-btn.sec:hover{background:#22335c;color:#fff}
-.iq-btn.toggle-on{background:#b45309;color:#fef3c7;border:1px solid #f59e0b}
-.iq-stage{padding:12px 16px;display:flex;flex-direction:column;gap:12px}
-.iq-canvas{width:100%;height:260px;display:block;border-radius:10px;background:#060a14;border:1px solid #1d2b4a;cursor:pointer}
-.iq-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
-.iq-stat{background:#0f172d;border:1px solid #1d2b4a;border-radius:9px;padding:8px 10px}
-.iq-stat-k{font-size:10px;text-transform:uppercase;letter-spacing:.6px;color:#94a3b8}
-.iq-stat-v{font-size:14px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:2px;color:#f1f5f9}
-.iq-lower{display:grid;grid-template-columns:1.2fr 1fr;gap:12px}
-@media(max-width:860px){.iq-lower{grid-template-columns:1fr}}
-.iq-panel{background:#0d1428;border:1px solid #1d2b4a;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-.iq-panel-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center}
-.iq-graph{width:100%;height:145px;display:block;border-radius:8px;background:#060a14;border:1px solid #18233d}
-.iq-pktlist{max-height:175px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
-.iq-pktrow{display:flex;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:#0a1122;border:1px solid #17233f;cursor:pointer}
-.iq-pktrow:hover{border-color:#38bdf8}
-.iq-pktrow.sel{background:#172554;border-color:#60a5fa}
-.iq-pktrow.rej{background:#2d0d16;border-color:#f43f5e;color:#fda4af}
-.iq-pktrow.drop{background:#24140d;border-color:#ea580c;color:#fdba74}
-.iq-insp{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.5;color:#cbd5e1;background:#060a14;border:1px solid #18233d;border-radius:8px;padding:9px;word-break:break-all}
-`;
+// ---------------------------------------------------------------- Live Transport Backends
+// Every backend implements { send(Uint8Array), close(), kind, label } and delivers raw binary `iroh-relay-v2` frames.
 
-const KIND_COLOR = {
-  Initial: '#f59e0b',
-  Handshake: '#a78bfa',
-  '1-RTT': '#38bdf8'
-};
+function createLocalWireSwitch() {
+  // Pure wire-level relay switch for offline Loopback & BroadcastChannel modes (speaks exact `iroh-relay-v2` framing!)
+  const clients = new Map(); // hexNodeId -> deliverFn(Uint8Array)
+  return {
+    attach(deliverFn) {
+      let registeredId = null;
+      let closed = false;
+      const challenge = new Uint8Array(17);
+      challenge[0] = 0x00;
+      challenge.set(randomBytes(16), 1);
+      setTimeout(() => { if (!closed) deliverFn(challenge); }, 6);
+      return {
+        kind: 'loopback',
+        label: 'Local Wire Loopback',
+        send(frame) {
+          if (closed || !frame || frame.length === 0) return;
+          const tag = frame[0];
+          if (tag === 0x01 && frame.length >= 98) {
+            registeredId = toHex(frame.subarray(1, 33));
+            clients.set(registeredId, deliverFn);
+            setTimeout(() => { if (!closed) deliverFn(new Uint8Array([0x02])); }, 4);
+          } else if (tag === 0x09 && frame.length >= 9) {
+            const pong = new Uint8Array(9);
+            pong[0] = 0x0a;
+            pong.set(frame.subarray(1, 9), 1);
+            setTimeout(() => { if (!closed) deliverFn(pong); }, 4);
+          } else if (tag === 0x04 && frame.length > 34 && registeredId) {
+            const dstHex = toHex(frame.subarray(1, 33));
+            const target = clients.get(dstHex);
+            if (target) {
+              const recv = new Uint8Array(frame.length);
+              recv[0] = 0x06;
+              // src_endpoint_id = registeredId bytes
+              for (let i = 0; i < 32; i++) recv[1 + i] = parseInt(registeredId.slice(i * 2, i * 2 + 2), 16);
+              recv[33] = frame[33];
+              recv.set(frame.subarray(34), 34);
+              setTimeout(() => target(recv), 5);
+            }
+          }
+        },
+        close() {
+          closed = true;
+          if (registeredId) clients.delete(registeredId);
+        },
+      };
+    },
+  };
+}
+
+function createBroadcastTransport(channelName, { onFrame, onStatus, onLog }) {
+  if (typeof BroadcastChannel === 'undefined') {
+    throw new Error('BroadcastChannel API is not available in this browser');
+  }
+  const bc = new BroadcastChannel(channelName);
+  let myIdHex = '';
+  let myIdBytes = null;
+  let closed = false;
+
+  bc.onmessage = (ev) => {
+    if (closed || !ev.data) return;
+    const msg = ev.data;
+    if (msg.type === 'dgram' && myIdHex && msg.dst === myIdHex && msg.payload) {
+      const payload = new Uint8Array(msg.payload);
+      const srcBytes = new Uint8Array(msg.srcBytes);
+      const frame = new Uint8Array(34 + payload.length);
+      frame[0] = 0x06; // RelayToClientDatagram
+      frame.set(srcBytes, 1);
+      frame[33] = 0x00;
+      frame.set(payload, 34);
+      onFrame(frame);
+    }
+  };
+
+  // Issue real 17B ServerChallenge so `app.wasm` performs its full BLAKE3 + Ed25519 ClientAuth!
+  const challenge = new Uint8Array(17);
+  challenge[0] = 0x00;
+  challenge.set(randomBytes(16), 1);
+  onStatus('BroadcastChannel P2P', 'ok');
+  onLog('Opened BroadcastChannel wire bus — issuing ServerChallenge to WASM node.');
+  setTimeout(() => { if (!closed) onFrame(challenge); }, 8);
+
+  return {
+    kind: 'broadcast',
+    label: 'Two-Tab P2P (BroadcastChannel)',
+    send(frame) {
+      if (closed || !frame || frame.length === 0) return;
+      const tag = frame[0];
+      if (tag === 0x01 && frame.length >= 98) {
+        myIdBytes = frame.subarray(1, 33).slice();
+        myIdHex = toHex(myIdBytes);
+        setTimeout(() => { if (!closed) onFrame(new Uint8Array([0x02])); }, 5);
+      } else if (tag === 0x09 && frame.length >= 9) {
+        const pong = new Uint8Array(9);
+        pong[0] = 0x0a;
+        pong.set(frame.subarray(1, 9), 1);
+        setTimeout(() => { if (!closed) onFrame(pong); }, 3);
+      } else if (tag === 0x04 && frame.length > 34 && myIdBytes) {
+        const dstHex = toHex(frame.subarray(1, 33));
+        const payload = frame.subarray(34).slice();
+        bc.postMessage({ type: 'dgram', dst: dstHex, srcBytes: myIdBytes, payload });
+      }
+    },
+    close() {
+      closed = true;
+      try { bc.close(); } catch (_) {}
+    },
+  };
+}
+
+async function openWebTransportSession(httpsUrl, { onFrame, onClose, onLog }) {
+  if (typeof WebTransport === 'undefined') {
+    throw new Error('WebTransport API not available in this browser');
+  }
+  onLog(`Probing W3C WebTransport (HTTP/3 QUIC) at ${httpsUrl}…`);
+  const wt = new WebTransport(httpsUrl);
+  const timeoutPromise = new Promise((_, rej) => setTimeout(() => rej(new Error('WebTransport handshake timed out (3s)')), 3000));
+  await Promise.race([wt.ready, timeoutPromise]);
+
+  let closed = false;
+  let writer = null;
+  let useDatagrams = false;
+
+  // Prefer HTTP/3 WebTransport datagrams; fall back to a bidirectional stream with 4B length prefix.
+  if (wt.datagrams && wt.datagrams.writable && wt.datagrams.readable) {
+    useDatagrams = true;
+    writer = wt.datagrams.writable.getWriter();
+    const reader = wt.datagrams.readable.getReader();
+    (async () => {
+      try {
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) onFrame(new Uint8Array(value));
+        }
+      } catch (_) {}
+    })();
+  } else {
+    const bidi = await wt.createBidirectionalStream();
+    writer = bidi.writable.getWriter();
+    const reader = bidi.readable.getReader();
+    (async () => {
+      try {
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) onFrame(new Uint8Array(value));
+        }
+      } catch (_) {}
+    })();
+  }
+
+  wt.closed.then(() => { if (!closed) { closed = true; onClose?.('WebTransport closed'); } }).catch(() => {
+    if (!closed) { closed = true; onClose?.('WebTransport closed'); }
+  });
+
+  return {
+    kind: 'webtransport',
+    label: `WebTransport HTTP/3 (${useDatagrams ? 'Datagrams' : 'Stream'})`,
+    send(frame) {
+      if (closed || !writer) return;
+      writer.write(frame).catch(() => {});
+    },
+    close() {
+      closed = true;
+      try { writer?.releaseLock(); } catch (_) {}
+      try { wt.close(); } catch (_) {}
+    },
+  };
+}
+
+function openRelayWebSocket(wsUrl, { onOpen, onFrame, onClose, onError, onLog }) {
+  onLog(`Dialing Live Iroh Relay WebSocket ${wsUrl} (subprotocols: iroh-relay-v2, iroh-relay-v1)…`);
+  const ws = new WebSocket(wsUrl, ['iroh-relay-v2', 'iroh-relay-v1']);
+  ws.binaryType = 'arraybuffer';
+  let closed = false;
+  const pending = [];
+
+  ws.onopen = () => {
+    if (closed) return;
+    onOpen?.(ws.protocol || 'iroh-relay-v2');
+    while (pending.length > 0) ws.send(pending.shift());
+  };
+  ws.onmessage = (ev) => {
+    if (closed) return;
+    if (ev.data instanceof ArrayBuffer) {
+      onFrame(new Uint8Array(ev.data));
+    } else if (ev.data instanceof Blob) {
+      ev.data.arrayBuffer().then((ab) => { if (!closed) onFrame(new Uint8Array(ab)); });
+    }
+  };
+  ws.onerror = () => {
+    if (!closed) onError?.(`WebSocket error connecting to ${wsUrl}`);
+  };
+  ws.onclose = (ev) => {
+    if (!closed) {
+      closed = true;
+      onClose?.(`WebSocket closed (code ${ev.code}${ev.reason ? ': ' + ev.reason : ''})`);
+    }
+  };
+
+  return {
+    kind: 'websocket',
+    label: `Live Iroh Relay (WSS · iroh-relay-v2)`,
+    send(frame) {
+      if (closed) return;
+      if (ws.readyState === WebSocket.OPEN) ws.send(frame);
+      else if (ws.readyState === WebSocket.CONNECTING) pending.push(frame);
+    },
+    close() {
+      closed = true;
+      try { ws.close(); } catch (_) {}
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Styles
+
+const STYLE = `
+.ir-root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:#0a0f1e;color:#e6edf7;border:1px solid #1e2a45;border-radius:14px;overflow:hidden;box-shadow:0 16px 40px rgba(0,0,0,.45)}
+.ir-hdr{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:linear-gradient(135deg,#101a34,#0c1326);border-bottom:1px solid #1e2a45}
+.ir-title{font-size:15px;font-weight:700;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ir-badge{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:#162544;color:#7dd3fc;border:1px solid #264373;display:inline-flex;align-items:center;gap:5px}
+.ir-badge.ok{background:#0f2e22;color:#34d399;border-color:#1c5e42}
+.ir-badge.wt{background:#1b1a42;color:#c4b5fd;border-color:#5b21b6}
+.ir-badge.warn{background:#3b260b;color:#fbbf24;border-color:#78440c}
+.ir-badge.bad{background:#3a141c;color:#fb7185;border-color:#7f1d1d}
+.ir-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.ir-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;background:#0d1428;border-bottom:1px solid #1e2a45}
+.ir-bar-lbl{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#94a3b8}
+.ir-sel,.ir-in{background:#070c18;color:#e2e8f0;border:1px solid #25365a;border-radius:8px;padding:6px 10px;font-size:12px;font-family:inherit;outline:none}
+.ir-sel:focus,.ir-in:focus{border-color:#38bdf8}
+.ir-in.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.ir-in.grow{flex:1 1 220px;min-width:170px}
+.ir-btn{background:#2563eb;color:#fff;border:none;border-radius:8px;padding:7px 11px;font-size:12px;font-weight:600;cursor:pointer;transition:.15s;white-space:nowrap}
+.ir-btn:hover{background:#3b82f6}
+.ir-btn:disabled{opacity:.45;cursor:not-allowed}
+.ir-btn.ok{background:#059669}
+.ir-btn.ok:hover{background:#10b981}
+.ir-btn.danger{background:#be123c}
+.ir-btn.danger:hover{background:#e11d48}
+.ir-btn.sec{background:#182442;color:#cbd5e1;border:1px solid #2b3d68}
+.ir-btn.sec:hover{background:#22335c;color:#fff}
+.ir-stage{padding:12px 16px;display:flex;flex-direction:column;gap:12px}
+.ir-idcard{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:860px){.ir-idcard{grid-template-columns:1fr}}
+.ir-card{background:#0d152b;border:1px solid #1d2b4a;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:7px}
+.ir-card-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ir-idval{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#7dd3fc;background:#060a14;border:1px solid #18233d;border-radius:7px;padding:7px 9px;word-break:break-all;user-select:all}
+.ir-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ir-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:8px}
+.ir-stat{background:#0f172d;border:1px solid #1d2b4a;border-radius:9px;padding:8px 10px}
+.ir-stat-k{font-size:10px;text-transform:uppercase;letter-spacing:.6px;color:#94a3b8}
+.ir-stat-v{font-size:13.5px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:2px;color:#f1f5f9}
+.ir-lower{display:grid;grid-template-columns:1.1fr 1fr;gap:12px}
+@media(max-width:860px){.ir-lower{grid-template-columns:1fr}}
+.ir-panel{background:#0d1428;border:1px solid #1d2b4a;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.ir-panel-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ir-feed{height:230px;overflow-y:auto;background:#060a14;border:1px solid #18233d;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px}
+.ir-msg{padding:6px 9px;border-radius:7px;background:#0c162d;border:1px solid #1a2949;line-height:1.4;word-break:break-word}
+.ir-msg.tx{background:#122546;border-color:#2563eb;align-self:flex-end;max-width:92%}
+.ir-msg.rx{background:#0d2922;border-color:#059669;align-self:flex-start;max-width:92%}
+.ir-msg.sys{background:#0a1020;border-color:#1e293b;color:#94a3b8;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ir-msg.err{background:#2d0d16;border-color:#f43f5e;color:#fda4af;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ir-meta{font-size:10px;color:#94a3b8;margin-bottom:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.ir-caplist{height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
+.ir-caprow{display:flex;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:#0a1122;border:1px solid #17233f;cursor:pointer}
+.ir-caprow:hover{border-color:#38bdf8}
+.ir-caprow.sel{background:#172554;border-color:#60a5fa}
+.ir-caprow.rej{background:#2d0d16;border-color:#f43f5e;color:#fda4af}
+.ir-insp{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;color:#cbd5e1;background:#060a14;border:1px solid #18233d;border-radius:8px;padding:8px 9px;word-break:break-all;min-height:84px}
+`;
 
 export async function mount(container, ctx = {}) {
   let destroyed = false;
   const wasmSrc = ctx.wasmBytes || ctx.wasmUrl || new URL('./app.wasm', import.meta.url).href;
-  let api = await loadQuicWasm(wasmSrc);
-  let seedCounter = 42;
-  let simHandle = api.create(seedCounter);
-  let lossPct = 0;
-  let latencyMs = 55;
-  let natBlocked = false;
-  let paused = false;
-  let selectedPktId = null;
-  let lastSnap = api.snapshot(simHandle);
-  let pktScreenPos = [];
-  let rafId = 0;
-  let lastFrameTs = performance.now();
+  let api = await loadIrohWasm(wasmSrc);
+
+  // Real cryptographic entropy from browser Web Crypto for our Ed25519 NodeID!
+  let localSeed = randomBytes(32);
+  let localHandle = api.createNode(localSeed, false);
+  let localNodeId = api.getNodeId(localHandle);
+
+  // Optional built-in live Echo Peer node (its own Ed25519 keypair + its own live relay socket!)
+  let echoHandle = 0;
+  let echoNodeId = '';
+  let echoTransport = null;
+  let localTransport = null;
+  let localSwitch = null;
+
+  const hasWebTransport = typeof WebTransport !== 'undefined';
+  const queryParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const initialPeerParam = queryParams.get('iroh_peer') || '';
+  const initialRelayParam = queryParams.get('iroh_relay') || '';
+
+  let transportMode = 'live_auto'; // live_auto | live_wt | broadcast | loopback
+  let relayUrl = initialRelayParam || RELAY_PRESETS[0].url;
+  let activeTransportLabel = 'Connecting…';
+  let activeTransportClass = 'warn';
+  let selectedCapId = null;
+  let lastSnap = api.snapshot(localHandle);
+  let tickTimer = null;
+  let connSeq = 0;
 
   container.innerHTML = '';
   const styleEl = document.createElement('style');
@@ -141,462 +507,583 @@ export async function mount(container, ctx = {}) {
   container.appendChild(styleEl);
 
   const root = document.createElement('div');
-  root.className = 'iq-root';
+  root.className = 'ir-root';
   root.innerHTML = `
-    <div class="iq-hdr">
-      <div class="iq-title">
-        <span>Iroh QUIC v1 + TLS 1.3 Live Simulator</span>
-        <span class="iq-badge" data-el="tls-badge">Handshaking...</span>
-        <span class="iq-badge" data-el="route-badge">Direct UDP</span>
+    <div class="ir-hdr">
+      <div class="ir-title">
+        <span>Live Iroh P2P Node · QUIC v1 + TLS 1.3</span>
+        <span class="ir-badge warn" data-el="conn-badge"><span class="ir-dot"></span><span>Connecting…</span></span>
+        <span class="ir-badge" data-el="quic-badge">QUIC Idle</span>
+        <span class="ir-badge ${hasWebTransport ? 'wt' : ''}" data-el="wt-cap">${hasWebTransport ? 'WebTransport API Ready' : 'WebTransport API N/A'}</span>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="iq-btn sec" data-act="pause">Pause</button>
-        <button class="iq-btn sec" data-act="reset">Reset &amp; Replay Handshake</button>
+      <div class="ir-row">
+        <button class="ir-btn sec" data-act="ping">Ping Relay</button>
+        <button class="ir-btn sec" data-act="reconnect">Reconnect</button>
       </div>
     </div>
-    <div class="iq-controls">
-      <label class="iq-ctrl">Packet Loss <input type="range" min="0" max="50" step="1" value="0" data-in="loss"><strong data-val="loss">0%</strong></label>
-      <label class="iq-ctrl">Latency <input type="range" min="15" max="220" step="5" value="55" data-in="lat"><strong data-val="lat">55ms</strong></label>
-      <button class="iq-btn sec" data-act="nat">NAT Blocked (Relay Mode): OFF</button>
-      <button class="iq-btn" data-act="send4k">Send 4KB Stream</button>
-      <button class="iq-btn danger" data-act="tamper">Tamper In-Flight Byte</button>
+
+    <div class="ir-bar">
+      <span class="ir-bar-lbl">Transport</span>
+      <select class="ir-sel" data-in="transport">
+        <option value="live_auto">Live Iroh Relay (WebSocket · iroh-relay-v2)</option>
+        <option value="live_wt">Live WebTransport (HTTP/3 QUIC → WSS Fallback)</option>
+        <option value="broadcast">Two-Tab P2P (BroadcastChannel)</option>
+        <option value="loopback">Local Wire Loopback (Offline)</option>
+      </select>
+      <select class="ir-sel" data-in="preset">
+        ${RELAY_PRESETS.map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`).join('')}
+      </select>
+      <input class="ir-in mono grow" data-in="relay-url" value="${escapeHtml(relayUrl)}" placeholder="https://use1-1.relay.n0.iroh.link/relay or wss://…">
+      <button class="ir-btn" data-act="apply-relay">Connect</button>
     </div>
-    <div class="iq-stage">
-      <canvas class="iq-canvas" data-el="net-canvas"></canvas>
-      <div class="iq-stats" data-el="stats"></div>
-      <div class="iq-lower">
-        <div class="iq-panel">
-          <div class="iq-panel-h"><span>Packet Capture (Click Any Packet to Decrypt &amp; Inspect)</span><span data-el="pkt-count">0 pkts</span></div>
-          <div class="iq-pktlist" data-el="pkt-list"></div>
-          <div class="iq-insp" data-el="inspector">Click any packet in flight or in the capture log above to inspect its decrypted QUIC frames and RFC 9001 AEAD status.</div>
+
+    <div class="ir-stage">
+      <div class="ir-idcard">
+        <div class="ir-card">
+          <div class="ir-card-h">
+            <span>Your Live Ed25519 EndpointId (NodeID)</span>
+            <label style="display:inline-flex;align-items:center;gap:5px;text-transform:none;font-weight:500;cursor:pointer">
+              <input type="checkbox" data-in="echo-self"> Auto-Echo Incoming
+            </label>
+          </div>
+          <div class="ir-idval" data-el="my-id">${escapeHtml(localNodeId)}</div>
+          <div class="ir-row">
+            <button class="ir-btn sec" data-act="copy-id">Copy NodeID</button>
+            <button class="ir-btn sec" data-act="copy-ticket">Copy Ticket</button>
+            <button class="ir-btn sec" data-act="open-tab">Open 2nd Tab &amp; Auto-Pair ↗</button>
+          </div>
         </div>
-        <div class="iq-panel">
-          <div class="iq-panel-h"><span>RFC 9002 Congestion Window (cwnd) &amp; sRTT</span><span data-el="cwnd-lbl"></span></div>
-          <canvas class="iq-graph" data-el="cwnd-canvas"></canvas>
-          <div class="iq-insp" data-el="stream-box">Stream Integrity: Ready — click <strong>Send 4KB Stream</strong> to stream 4,096 bytes over QUIC 1-RTT &amp; verify SHA-256 on arrival.</div>
+
+        <div class="ir-card">
+          <div class="ir-card-h">
+            <span>Connect to Remote Iroh Peer (Over Live Relay)</span>
+            <span data-el="peer-mode-lbl" style="color:#7dd3fc"></span>
+          </div>
+          <div class="ir-row">
+            <input class="ir-in mono grow" data-in="peer-id" value="${escapeHtml(initialPeerParam)}" placeholder="Paste 64-hex Peer NodeID or iroh://ticket…">
+            <button class="ir-btn ok" data-act="dial-peer">Dial Peer</button>
+          </div>
+          <div class="ir-row">
+            <button class="ir-btn" data-act="echo-peer">Echo Self via Live Relay</button>
+            <button class="ir-btn sec" data-act="self-check">Verify DERP/DISCO/BLAKE3</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ir-stats" data-el="stats"></div>
+
+      <div class="ir-lower">
+        <div class="ir-panel">
+          <div class="ir-panel-h">
+            <span>Live End-to-End Encrypted QUIC v1 1-RTT Messages</span>
+            <span data-el="alpn-lbl">ALPN: iroh/glorious-echo/1</span>
+          </div>
+          <div class="ir-feed" data-el="feed"></div>
+          <form class="ir-row" data-el="msg-form">
+            <input class="ir-in grow" data-in="msg-text" placeholder="Type message to encrypt in app.wasm &amp; send over live Iroh…">
+            <button class="ir-btn" type="submit" data-act="send-msg" disabled>Send Encrypted</button>
+          </form>
+          <div class="ir-row">
+            <button class="ir-btn sec" data-act="send-4kb" disabled>Send 4KB SHA-256 Burst</button>
+            <button class="ir-btn danger" data-act="send-tamper" disabled>Send Tampered AEAD Probe</button>
+          </div>
+        </div>
+
+        <div class="ir-panel">
+          <div class="ir-panel-h">
+            <span>Live Wire Capture (Click Any Frame for Hex &amp; QUIC Frames)</span>
+            <span data-el="cap-count">0 frames</span>
+          </div>
+          <div class="ir-caplist" data-el="cap-list"></div>
+          <div class="ir-insp" data-el="inspector">Click any live wire frame above to inspect raw bytes produced/verified by pure-Glorious <code>app.wasm</code>.</div>
         </div>
       </div>
     </div>
   `;
   container.appendChild(root);
 
-  const netCanvas = root.querySelector('[data-el="net-canvas"]');
-  const cwndCanvas = root.querySelector('[data-el="cwnd-canvas"]');
-  const tlsBadge = root.querySelector('[data-el="tls-badge"]');
-  const routeBadge = root.querySelector('[data-el="route-badge"]');
+  const connBadge = root.querySelector('[data-el="conn-badge"]');
+  const quicBadge = root.querySelector('[data-el="quic-badge"]');
+  const myIdEl = root.querySelector('[data-el="my-id"]');
+  const peerModeLbl = root.querySelector('[data-el="peer-mode-lbl"]');
   const statsEl = root.querySelector('[data-el="stats"]');
-  const pktListEl = root.querySelector('[data-el="pkt-list"]');
-  const pktCountEl = root.querySelector('[data-el="pkt-count"]');
+  const feedEl = root.querySelector('[data-el="feed"]');
+  const capListEl = root.querySelector('[data-el="cap-list"]');
+  const capCountEl = root.querySelector('[data-el="cap-count"]');
   const inspEl = root.querySelector('[data-el="inspector"]');
-  const streamBox = root.querySelector('[data-el="stream-box"]');
-  const cwndLbl = root.querySelector('[data-el="cwnd-lbl"]');
-  const lossInput = root.querySelector('[data-in="loss"]');
-  const latInput = root.querySelector('[data-in="lat"]');
-  const lossVal = root.querySelector('[data-val="loss"]');
-  const latVal = root.querySelector('[data-val="lat"]');
-  const natBtn = root.querySelector('[data-act="nat"]');
-  const sendBtn = root.querySelector('[data-act="send4k"]');
-  const tamperBtn = root.querySelector('[data-act="tamper"]');
-  const pauseBtn = root.querySelector('[data-act="pause"]');
-  const resetBtn = root.querySelector('[data-act="reset"]');
+  const transportSel = root.querySelector('[data-in="transport"]');
+  const presetSel = root.querySelector('[data-in="preset"]');
+  const relayUrlIn = root.querySelector('[data-in="relay-url"]');
+  const peerIdIn = root.querySelector('[data-in="peer-id"]');
+  const echoSelfCb = root.querySelector('[data-in="echo-self"]');
+  const msgForm = root.querySelector('[data-el="msg-form"]');
+  const msgTextIn = root.querySelector('[data-in="msg-text"]');
+  const sendMsgBtn = root.querySelector('[data-act="send-msg"]');
+  const send4kbBtn = root.querySelector('[data-act="send-4kb"]');
+  const sendTamperBtn = root.querySelector('[data-act="send-tamper"]');
 
-  function syncConfig() {
-    api.setConfig(simHandle, lossPct, latencyMs, natBlocked);
-    natBtn.textContent = `NAT Blocked (Relay Mode): ${natBlocked ? 'ON' : 'OFF'}`;
-    natBtn.className = `iq-btn ${natBlocked ? 'toggle-on' : 'sec'}`;
-    routeBadge.textContent = natBlocked ? 'Iroh Relay (DERP Frames)' : 'Direct UDP';
-    routeBadge.className = `iq-badge ${natBlocked ? 'warn' : ''}`;
+  if (initialRelayParam) {
+    const match = RELAY_PRESETS.find((p) => p.url === initialRelayParam);
+    presetSel.value = match ? match.id : 'custom';
   }
-  syncConfig();
 
-  lossInput.oninput = () => { lossPct = parseInt(lossInput.value, 10); lossVal.textContent = `${lossPct}%`; syncConfig(); };
-  latInput.oninput = () => { latencyMs = parseInt(latInput.value, 10); latVal.textContent = `${latencyMs}ms`; syncConfig(); };
-  natBtn.onclick = () => { natBlocked = !natBlocked; syncConfig(); };
-  sendBtn.onclick = () => {
-    const sid = api.send4kb(simHandle);
-    if (sid >= 0) {
-      lastSnap = api.snapshot(simHandle);
-      renderDom();
-    }
-  };
-  tamperBtn.onclick = () => {
-    const pid = api.tamper(simHandle);
-    if (pid > 0) selectedPktId = pid;
-    lastSnap = api.snapshot(simHandle);
-    renderInspector();
-    renderDom();
-  };
-  pauseBtn.onclick = () => { paused = !paused; pauseBtn.textContent = paused ? 'Resume' : 'Pause'; };
-  resetBtn.onclick = () => {
-    api.destroy(simHandle);
-    seedCounter += 1;
-    simHandle = api.create(seedCounter);
-    selectedPktId = null;
-    syncConfig();
-    lastSnap = api.snapshot(simHandle);
-    renderDom();
-    renderInspector();
-  };
+  function appendFeed(kind, meta, text) {
+    const div = document.createElement('div');
+    div.className = `ir-msg ${kind}`;
+    div.innerHTML = (meta ? `<div class="ir-meta">${escapeHtml(meta)}</div>` : '') + `<div>${escapeHtml(text)}</div>`;
+    feedEl.appendChild(div);
+    while (feedEl.children.length > 80) feedEl.removeChild(feedEl.firstChild);
+    feedEl.scrollTop = feedEl.scrollHeight;
+    if (ctx.log && (kind === 'sys' || kind === 'err')) ctx.log(`[iroh] ${text}`);
+  }
 
-  netCanvas.onclick = (ev) => {
-    const rect = netCanvas.getBoundingClientRect();
-    const mx = ev.clientX - rect.left;
-    const my = ev.clientY - rect.top;
-    let best = null;
-    let bestD = 26;
-    for (const p of pktScreenPos) {
-      const d = Math.hypot(p.x - mx, p.y - my);
-      if (d < bestD) { bestD = d; best = p.id; }
+  function setConnBadge(label, cls) {
+    activeTransportLabel = label;
+    activeTransportClass = cls;
+    connBadge.className = `ir-badge ${cls}`;
+    connBadge.innerHTML = `<span class="ir-dot"></span><span>${escapeHtml(label)}</span>`;
+  }
+
+  function flushNode(handle, transport, isLocal) {
+    if (!handle || !transport) return;
+    const frames = api.popTxFrames(handle);
+    for (const f of frames) transport.send(f);
+
+    const events = api.popEvents(handle);
+    for (const ev of events) {
+      if (!isLocal) {
+        // Show peer-side AEAD tamper rejection or burst verification clearly in the feed!
+        if (ev.type === 'aead_rejected') {
+          appendFeed('err', 'Echo Peer · RFC 9001 AEAD', `Tampered 1-RTT packet (${ev.bytes}B) REJECTED by peer AEAD tag check! (total rejected: ${ev.total_rejected})`);
+        } else if (ev.type === 'burst_verified') {
+          appendFeed('sys', 'Echo Peer · SHA-256', `Peer verified ${ev.bytes}B QUIC stream: ${ev.verified ? 'BYTE-FOR-BYTE MATCH ✓' : 'MISMATCH ✗'} (${ev.sha256.slice(0, 16)}…)`);
+        }
+        continue;
+      }
+      if (ev.type === 'relay_authed') {
+        setConnBadge(transport.label, transport.kind === 'webtransport' ? 'wt' : 'ok');
+        appendFeed('sys', 'iroh-relay-v2 Auth ✓', `Authenticated Ed25519 EndpointId ${ev.node_id.slice(0, 16)}… via pure-Glorious BLAKE3 + Ed25519 signature.`);
+        api.sendPing(localHandle, Date.now());
+        flushNode(localHandle, localTransport, true);
+      } else if (ev.type === 'relay_denied') {
+        setConnBadge('Auth Denied', 'bad');
+        appendFeed('err', 'Relay Auth Denied', ev.reason || 'ServerDeniesAuth');
+      } else if (ev.type === 'pong') {
+        appendFeed('sys', 'Live Relay Pong', `Measured real relay RTT: ${ev.rtt_ms} ms (token ${ev.token})`);
+      } else if (ev.type === 'peer_accepting') {
+        appendFeed('sys', 'QUIC v1 Incoming', `Accepting TLS 1.3 + QUIC v1 Initial from peer ${ev.peer_id.slice(0, 16)}…`);
+      } else if (ev.type === 'quic_established') {
+        appendFeed('sys', 'QUIC v1 + TLS 1.3 Established ✓', `Peer ${ev.peer_id.slice(0, 16)}… · ALPN ${ev.alpn} · Ed25519 Mutual Auth ${ev.ed25519_verified ? 'VERIFIED ✓' : 'UNVERIFIED'} · sRTT ${ev.srtt_ms}ms`);
+      } else if (ev.type === 'message') {
+        appendFeed('rx', `${ev.is_echo ? 'Echo Reply' : 'Peer'} (${ev.from.slice(0, 12)}…) · stream #${ev.stream_id} · ${ev.bytes}B AEAD ✓`, ev.text);
+      } else if (ev.type === 'burst_verified') {
+        appendFeed('rx', `Incoming 4KB Stream · stream #${ev.stream_id}`, `Received ${ev.bytes}B · SHA-256 ${ev.verified ? 'VERIFIED ✓' : 'MISMATCH ✗'} (${ev.sha256.slice(0, 20)}…)`);
+      } else if (ev.type === 'aead_rejected') {
+        appendFeed('err', 'RFC 9001 AEAD Reject', `Dropped corrupted/tampered incoming QUIC packet (${ev.bytes}B) — AEAD tag mismatch!`);
+      } else if (ev.type === 'endpoint_gone') {
+        appendFeed('sys', 'Relay EndpointGone', `Peer ${ev.peer_id.slice(0, 16)}… disconnected from relay.`);
+      } else if (ev.type === 'relay_status') {
+        appendFeed('sys', 'Relay Status', `Server status: ${ev.status}`);
+      }
     }
-    if (best !== null) {
-      selectedPktId = best;
-      renderInspector();
-      renderPacketList();
-    }
-  };
+
+    if (isLocal) renderAll();
+  }
 
   function renderInspector() {
-    if (selectedPktId === null) return;
-    const info = api.inspect(simHandle, selectedPktId);
+    if (selectedCapId === null || !localHandle) return;
+    const info = api.inspectCapture(localHandle, selectedCapId);
     if (!info || info.error) return;
-    const stText = info.status === 0 ? 'IN FLIGHT'
-      : info.status === 1 ? 'DELIVERED & AEAD VERIFIED ✓'
-      : info.status === 2 ? 'DROPPED BY PACKET LOSS ✕'
-      : 'AEAD TAG VERIFICATION REJECTED ✗ (RFC 9001)';
-    const stColor = info.status === 1 ? '#34d399' : info.status === 3 ? '#fb7185' : info.status === 2 ? '#fb923c' : '#7dd3fc';
-    const framesHtml = (info.frames || []).map((f) =>
-      `<div>• <span style="color:#93c5fd">[${f.space} PN=${f.pn}]</span> ${f.frame}</div>`
-    ).join('') || '<div>• PADDING</div>';
+    const aeadCol = info.aead === 'verified' ? '#34d399'
+      : info.aead === 'sealed' ? '#7dd3fc'
+      : (info.aead === 'rejected' || info.aead === 'tampered') ? '#fb7185'
+      : '#94a3b8';
+    const framesHtml = (info.frames || []).length > 0
+      ? info.frames.map((f) => `<div>• <span style="color:#93c5fd">[${escapeHtml(f.space)} PN=${f.pn}]</span> ${escapeHtml(f.frame)}</div>`).join('')
+      : '<div>• (Relay control frame / outer envelope)</div>';
     inspEl.innerHTML = `
-      <div><strong>Packet #${info.id}</strong> · ${info.from} → ${info.to} · <span style="color:${KIND_COLOR[info.kind] || '#38bdf8'}">${info.kind}</span> · ${info.size}B · ${info.relay ? 'via Iroh Relay' : 'Direct UDP'}</div>
-      <div style="color:${stColor};font-weight:700;margin:3px 0">${stText}${info.tampered ? ` (Byte @${info.tamper_offset} XOR 0xFF)` : ''}</div>
-      <div style="margin:4px 0"><strong>Decrypted QUIC Frames:</strong>${framesHtml}</div>
-      <div style="color:#64748b">Wire Hex (first 48B): <span style="color:#94a3b8">${info.wire_hex}</span></div>
+      <div><strong>Frame #${info.id}</strong> · ${info.dir === 'tx' ? 'TX ↑' : 'RX ↓'} · <span style="color:#fbbf24">${escapeHtml(info.ft)}</span> · ${info.size}B${info.kind !== '-' ? ` · QUIC ${escapeHtml(info.kind)}` : ''}</div>
+      <div style="color:${aeadCol};font-weight:700;margin:3px 0">AEAD / Auth: ${escapeHtml(info.aead.toUpperCase())} — ${escapeHtml(info.summary)}</div>
+      <div style="margin:3px 0"><strong>Decoded Frames:</strong>${framesHtml}</div>
+      <div style="color:#64748b">Wire Hex (first 64B): <span style="color:#94a3b8">${escapeHtml(info.wire_hex)}</span></div>
     `;
   }
 
-  function renderPacketList() {
-    if (!lastSnap) return;
-    const pkts = lastSnap.packets || [];
-    pktCountEl.textContent = `${pkts.length} recent pkts`;
-    const recent = pkts.slice(-14).reverse();
-    pktListEl.innerHTML = '';
-    for (const p of recent) {
-      const row = document.createElement('div');
-      const cls = p.status === 3 ? ' rej' : p.status === 2 ? ' drop' : '';
-      row.className = `iq-pktrow${cls}${selectedPktId === p.id ? ' sel' : ''}`;
-      const badge = p.status === 3 ? 'AEAD REJECT' : p.status === 2 ? 'LOST' : p.status === 0 ? 'IN-FLIGHT' : 'OK';
-      row.innerHTML = `
-        <span>#${p.id} ${p.from === 'cli' ? 'C→S' : 'S→C'}${p.relay ? ' [RLY]' : ''} <strong style="color:${KIND_COLOR[p.kind] || '#38bdf8'}">${p.kind}</strong> ${p.summary}</span>
-        <span>${p.size}B · ${badge}</span>
-      `;
-      row.onclick = () => { selectedPktId = p.id; renderInspector(); renderPacketList(); };
-      pktListEl.appendChild(row);
-    }
-  }
-
-  function renderDom() {
+  function renderAll() {
+    if (destroyed || !localHandle) return;
+    lastSnap = api.snapshot(localHandle);
     if (!lastSnap) return;
     const s = lastSnap;
-    tlsBadge.textContent = s.established ? `TLS 1.3 Established · ALPN ${s.alpn}` : 'TLS 1.3 Handshaking...';
-    tlsBadge.className = `iq-badge ${s.established ? 'ok' : 'warn'}`;
-    sendBtn.disabled = !s.established;
-    tamperBtn.textContent = s.tamper_armed ? 'Tamper ARMED (Next Pkt!)' : 'Tamper In-Flight Byte';
 
+    myIdEl.textContent = s.node_id;
+    const qOk = s.quic_established;
+    quicBadge.textContent = qOk
+      ? `QUIC v1 + TLS 1.3 · Ed25519 ${s.ed25519_verified ? 'Verified ✓' : 'OK'}`
+      : (s.has_peer ? 'QUIC Handshaking…' : 'QUIC Idle');
+    quicBadge.className = `ir-badge ${qOk ? 'ok' : (s.has_peer ? 'warn' : '')}`;
+
+    sendMsgBtn.disabled = !qOk;
+    send4kbBtn.disabled = !qOk;
+    sendTamperBtn.disabled = !qOk;
+
+    const rttText = s.relay_rtt_ms >= 0 ? `${s.relay_rtt_ms} ms` : '—';
+    const srttText = s.quic_established ? `${s.srtt_ms} ms` : '—';
     statsEl.innerHTML = [
+      ['Relay RTT', rttText],
+      ['QUIC sRTT', srttText],
       ['cwnd', `${s.cwnd} B`],
-      ['sRTT', `${s.srtt_ms} ms`],
-      ['In-Flight', `${s.inflight} B`],
-      ['TX / RX Pkts', `${s.tx_pkts} / ${s.rx_pkts}`],
-      ['Retransmits', `${s.retransmits}`],
-      ['AEAD Rejected', `${s.tamper_rejected}`],
-      ['Dropped / Relayed', `${s.dropped} / ${s.relayed}`],
-      ['Stream Bytes', `${s.stream_recv} / ${s.stream_sent}`]
-    ].map(([k, v]) => `<div class="iq-stat"><div class="iq-stat-k">${k}</div><div class="iq-stat-v">${v}</div></div>`).join('');
+      ['Wire TX / RX', `${s.tx_bytes}B / ${s.rx_bytes}B`],
+      ['Relay Frames', `${s.tx_frames}↑ / ${s.rx_frames}↓`],
+      ['AEAD OK / Rej', `${s.aead_ok} / ${s.aead_rejected}`],
+      ['Messages', `${s.msgs_sent}↑ / ${s.msgs_recv}↓`],
+    ].map(([k, v]) => `<div class="ir-stat"><div class="ir-stat-k">${k}</div><div class="ir-stat-v">${escapeHtml(v)}</div></div>`).join('');
 
-    cwndLbl.textContent = `cwnd ${s.cwnd}B · ssthresh ${s.ssthresh > 500000 ? '∞' : s.ssthresh + 'B'} · sRTT ${s.srtt_ms}ms`;
-
-    if (s.streams_done > 0) {
-      streamBox.innerHTML = `
-        <div style="color:${s.stream_verified ? '#34d399' : '#fb7185'};font-weight:700">
-          ${s.streams_done} Stream(s) Delivered (${s.stream_recv}B) · SHA-256 ${s.stream_verified ? 'VERIFIED BYTE-FOR-BYTE ✓' : 'MISMATCH ✗'}
-        </div>
-        <div style="color:#94a3b8;margin-top:3px">Digest: ${s.stream_sha256}</div>
+    const caps = s.captures || [];
+    capCountEl.textContent = `${caps.length} recent frames`;
+    capListEl.innerHTML = '';
+    for (const c of caps.slice(-18).reverse()) {
+      const row = document.createElement('div');
+      const isBad = c.aead === 'rejected' || c.aead === 'tampered';
+      row.className = `ir-caprow${isBad ? ' rej' : ''}${selectedCapId === c.id ? ' sel' : ''}`;
+      const dirBadge = c.dir === 'tx' ? '↑ TX' : '↓ RX';
+      const label = c.layer === 'quic' ? `QUIC ${c.kind}` : c.ft;
+      row.innerHTML = `
+        <span>#${c.id} <strong>${dirBadge}</strong> <span style="color:${c.layer === 'quic' ? '#38bdf8' : '#fbbf24'}">${escapeHtml(label)}</span> ${escapeHtml(c.summary).slice(0, 42)}</span>
+        <span>${c.size}B</span>
       `;
+      row.onclick = () => { selectedCapId = c.id; renderInspector(); renderAll(); };
+      capListEl.appendChild(row);
     }
-    renderPacketList();
-    if (selectedPktId !== null) renderInspector();
+    if (selectedCapId !== null) renderInspector();
   }
 
-  function drawNetworkCanvas() {
-    const s = lastSnap;
-    if (!s) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = netCanvas.clientWidth || 720;
-    const h = netCanvas.clientHeight || 260;
-    if (netCanvas.width !== Math.round(w * dpr) || netCanvas.height !== Math.round(h * dpr)) {
-      netCanvas.width = Math.round(w * dpr);
-      netCanvas.height = Math.round(h * dpr);
-    }
-    const g = netCanvas.getContext('2d');
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, h);
+  function teardownEchoPeer() {
+    if (echoTransport) { echoTransport.close(); echoTransport = null; }
+    if (echoHandle) { api.destroyNode(echoHandle); echoHandle = 0; echoNodeId = ''; }
+  }
 
-    // Subtle grid
-    g.strokeStyle = 'rgba(30,48,84,0.35)';
-    g.lineWidth = 1;
-    for (let x = 24; x < w; x += 36) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
-    for (let y = 24; y < h; y += 36) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  function teardownAllTransports() {
+    teardownEchoPeer();
+    if (localTransport) { localTransport.close(); localTransport = null; }
+    localSwitch = null;
+  }
 
-    const cx = 86, cy = h * 0.62;
-    const sx = w - 86, sy = h * 0.62;
-    const rx = w * 0.5, ry = h * 0.22;
+  async function openTransportFor(handle, isLocal, mode, url, seq) {
+    const onFrame = (u8) => {
+      if (destroyed || seq !== connSeq || !handle) return;
+      api.onRelayFrame(handle, u8, Date.now());
+      flushNode(handle, isLocal ? localTransport : echoTransport, isLocal);
+    };
 
-    // Direct UDP lane
-    g.save();
-    g.setLineDash(natBlocked ? [6, 6] : []);
-    g.strokeStyle = natBlocked ? 'rgba(244,63,94,0.4)' : 'rgba(56,189,248,0.45)';
-    g.lineWidth = natBlocked ? 2 : 3;
-    g.beginPath(); g.moveTo(cx + 42, cy); g.lineTo(sx - 42, sy); g.stroke();
-    g.restore();
-
-    // NAT firewall wall when blocked
-    if (natBlocked) {
-      g.fillStyle = 'rgba(225,29,72,0.18)';
-      g.strokeStyle = '#fb7185';
-      g.lineWidth = 2;
-      g.fillRect(rx - 28, cy - 28, 56, 56);
-      g.strokeRect(rx - 28, cy - 28, 56, 56);
-      g.fillStyle = '#fda4af';
-      g.font = '700 10px ui-monospace,monospace';
-      g.textAlign = 'center';
-      g.fillText('NAT', rx, cy - 4);
-      g.fillText('BLOCKED', rx, cy + 10);
+    if (mode === 'loopback') {
+      if (!localSwitch) localSwitch = createLocalWireSwitch();
+      const tr = localSwitch.attach(onFrame);
+      if (isLocal) {
+        setConnBadge('Local Wire Loopback', 'warn');
+        appendFeed('sys', 'Loopback Mode', 'Using in-page wire loopback (same pure-Glorious iroh-relay-v2 + QUIC v1 binary frames).');
+      }
+      return tr;
     }
 
-    // Relay lanes
-    g.save();
-    g.strokeStyle = natBlocked ? 'rgba(251,191,36,0.75)' : 'rgba(148,163,184,0.22)';
-    g.lineWidth = natBlocked ? 2.5 : 1.5;
-    g.beginPath();
-    g.moveTo(cx + 30, cy - 24); g.quadraticCurveTo(cx + (rx - cx) * 0.45, ry, rx - 46, ry + 6);
-    g.moveTo(rx + 46, ry + 6); g.quadraticCurveTo(sx - (sx - rx) * 0.45, ry, sx - 30, sy - 24);
-    g.stroke();
-    g.restore();
-
-    // Draw nodes
-    function drawNode(x, y, title, sub, stroke, fill) {
-      g.fillStyle = fill;
-      g.strokeStyle = stroke;
-      g.lineWidth = 2;
-      g.beginPath();
-      g.roundRect(x - 56, y - 30, 112, 60, 12);
-      g.fill(); g.stroke();
-      g.fillStyle = '#f8fafc';
-      g.font = '700 12px Inter,sans-serif';
-      g.textAlign = 'center';
-      g.fillText(title, x, y - 6);
-      g.fillStyle = '#94a3b8';
-      g.font = '10px ui-monospace,monospace';
-      g.fillText(sub, x, y + 12);
+    if (mode === 'broadcast') {
+      return createBroadcastTransport('glorious-iroh-live-v2', {
+        onFrame,
+        onStatus: (lbl, cls) => { if (isLocal) setConnBadge(lbl, cls); },
+        onLog: (m) => { if (isLocal) appendFeed('sys', 'BroadcastChannel', m); },
+      });
     }
-    drawNode(cx, cy, 'Iroh Client', `id:${s.cli_nid.slice(0, 8)}`, '#38bdf8', '#0d1b36');
-    drawNode(sx, sy, 'Iroh Server', `id:${s.srv_nid.slice(0, 8)}`, s.established ? '#34d399' : '#a78bfa', '#0d1b36');
-    drawNode(rx, ry, 'Iroh Relay', `relayed: ${s.relayed}`, natBlocked ? '#fbbf24' : '#475569', natBlocked ? '#2b1e0a' : '#0f172a');
 
-    // Animate packets
-    pktScreenPos = [];
-    const now = s.now_ms;
-    for (const p of (s.packets || [])) {
-      const span = Math.max(1, p.arrive - p.depart);
-      const rawT = (now - p.depart) / span;
-      // Show active in-flight packets + recently rejected/dropped bursts for 450ms!
-      const isActive = p.status === 0;
-      const burstAge = now - p.arrive;
-      const isBurst = (p.status === 2 || p.status === 3) && burstAge >= 0 && burstAge < 650;
-      if (!isActive && !isBurst) continue;
+    const wsUrl = toWsUrl(url);
+    const httpsUrl = toHttpsUrl(url);
 
-      const u = Math.max(0, Math.min(1, isActive ? rawT : (p.status === 2 ? 0.55 : 0.96)));
-      const dirT = p.from === 'cli' ? u : 1 - u;
-      let px, py;
-      if (p.relay) {
-        if (dirT < 0.5) {
-          const k = dirT * 2;
-          px = cx + (rx - cx) * k;
-          py = cy - 18 + (ry + 8 - (cy - 18)) * k - Math.sin(k * Math.PI) * 18;
-        } else {
-          const k = (dirT - 0.5) * 2;
-          px = rx + (sx - rx) * k;
-          py = ry + 8 + (sy - 18 - (ry + 8)) * k - Math.sin(k * Math.PI) * 18;
+    // Real W3C WebTransport attempt when WebTransport mode is chosen!
+    if (mode === 'live_wt') {
+      try {
+        const wt = await openWebTransportSession(httpsUrl, {
+          onFrame,
+          onClose: (reason) => { if (isLocal && seq === connSeq) setConnBadge(reason, 'bad'); },
+          onLog: (m) => { if (isLocal) appendFeed('sys', 'WebTransport', m); },
+        });
+        if (destroyed || seq !== connSeq) { wt.close(); return null; }
+        if (isLocal) {
+          setConnBadge(wt.label, 'wt');
+          appendFeed('sys', 'WebTransport Active ✓', `Connected via HTTP/3 QUIC WebTransport to ${httpsUrl}`);
         }
+        return wt;
+      } catch (err) {
+        if (isLocal) {
+          appendFeed('sys', 'WebTransport → WSS Fallback', `${err.message || err}. Falling back to Live Iroh Relay WebSocket (${wsUrl})…`);
+        }
+      }
+    }
+
+    return openRelayWebSocket(wsUrl, {
+      onOpen: (proto) => {
+        if (isLocal && seq === connSeq) {
+          setConnBadge(`Live Relay (${proto})`, 'warn');
+          appendFeed('sys', 'WebSocket Connected', `Opened ${wsUrl} (negotiated ${proto}). Waiting for ServerChallenge…`);
+        }
+      },
+      onFrame,
+      onError: (msg) => {
+        if (isLocal && seq === connSeq) {
+          setConnBadge('Relay Unreachable', 'bad');
+          appendFeed('err', 'Transport Error', `${msg}. Tip: switch Transport to BroadcastChannel or Local Wire Loopback if offline.`);
+        }
+      },
+      onClose: (msg) => {
+        if (isLocal && seq === connSeq) {
+          setConnBadge('Disconnected', 'warn');
+          appendFeed('sys', 'Relay Closed', msg);
+        }
+      },
+      onLog: (m) => { if (isLocal) appendFeed('sys', 'Iroh Relay', m); },
+    });
+  }
+
+  function waitForRelayAuth(handle, seq, timeoutMs = 7000) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        if (destroyed || seq !== connSeq || !handle) { clearInterval(iv); reject(new Error('cancelled')); return; }
+        const s = api.snapshot(handle);
+        if (s && s.relay_authed) { clearInterval(iv); resolve(s); }
+        else if (Date.now() - t0 > timeoutMs) { clearInterval(iv); reject(new Error('Relay authentication timed out')); }
+      }, 35);
+    });
+  }
+
+  async function startEchoPeerAndDial(seq) {
+    teardownEchoPeer();
+    echoHandle = api.createNode(randomBytes(32), true);
+    echoNodeId = api.getNodeId(echoHandle);
+    peerModeLbl.textContent = `Live Echo Peer (${echoNodeId.slice(0, 10)}…)`;
+    peerIdIn.value = echoNodeId;
+
+    if (transportMode === 'broadcast') {
+      appendFeed('sys', 'Two-Tab Mode', 'Echo peer disabled in BroadcastChannel mode — click "Open 2nd Tab & Auto-Pair" or paste another tab\'s NodeID!');
+      return;
+    }
+
+    appendFeed('sys', 'Live Echo Peer', `Spawning 2nd independent WASM Iroh node (${echoNodeId.slice(0, 16)}…) on ${transportMode === 'loopback' ? 'Loopback' : toWsUrl(relayUrl)}…`);
+    echoTransport = await openTransportFor(echoHandle, false, transportMode, relayUrl, seq);
+    if (!echoTransport) return;
+    if (destroyed || seq !== connSeq) { echoTransport.close(); echoTransport = null; return; }
+
+    try {
+      await Promise.all([
+        waitForRelayAuth(localHandle, seq),
+        waitForRelayAuth(echoHandle, seq),
+      ]);
+      if (destroyed || seq !== connSeq) return;
+      appendFeed('sys', 'Dialing QUIC v1', `Initiating real RFC 9000/9001 QUIC v1 + TLS 1.3 handshake to Echo Peer ${echoNodeId.slice(0, 16)}… over live relay!`);
+      api.connectPeer(localHandle, echoNodeId, Date.now());
+      flushNode(localHandle, localTransport, true);
+    } catch (err) {
+      if (!destroyed && seq === connSeq) {
+        appendFeed('err', 'Echo Peer Timeout', err.message || String(err));
+      }
+    }
+  }
+
+  async function connectAll({ autoEcho = true, dialPeerHex = '' } = {}) {
+    const seq = ++connSeq;
+    teardownAllTransports();
+    // Recreate local handle cleanly on transport switch so relay auth state resets cleanly while keeping identity!
+    api.destroyNode(localHandle);
+    localHandle = api.createNode(localSeed, echoSelfCb.checked);
+    localNodeId = api.getNodeId(localHandle);
+    selectedCapId = null;
+    setConnBadge('Connecting…', 'warn');
+    renderAll();
+
+    try {
+      localTransport = await openTransportFor(localHandle, true, transportMode, relayUrl, seq);
+      if (!localTransport) return;
+      if (destroyed || seq !== connSeq) { localTransport.close(); localTransport = null; return; }
+
+      if (dialPeerHex) {
+        peerModeLbl.textContent = `Remote Peer (${dialPeerHex.slice(0, 10)}…)`;
+        await waitForRelayAuth(localHandle, seq);
+        if (destroyed || seq !== connSeq) return;
+        appendFeed('sys', 'Dialing Remote Peer', `Sending real QUIC v1 Initial to ${dialPeerHex.slice(0, 16)}… over live relay!`);
+        api.connectPeer(localHandle, dialPeerHex, Date.now());
+        flushNode(localHandle, localTransport, true);
+      } else if (autoEcho && transportMode !== 'broadcast') {
+        await startEchoPeerAndDial(seq);
       } else {
-        px = (cx + 42) + ((sx - 42) - (cx + 42)) * dirT;
-        py = cy + (p.from === 'cli' ? -12 : 12);
+        peerModeLbl.textContent = 'Listening for incoming peers';
       }
-
-      pktScreenPos.push({ id: p.id, x: px, y: py });
-      const alpha = isBurst ? Math.max(0, 1 - burstAge / 650) : 1;
-      g.save();
-      g.globalAlpha = alpha;
-      const col = (p.tampered || p.status === 3) ? '#fb7185'
-        : p.status === 2 ? '#fb923c'
-        : (KIND_COLOR[p.kind] || '#38bdf8');
-
-      // Glow ring on tamper/reject or selection
-      if (p.tampered || p.status === 3 || selectedPktId === p.id) {
-        g.strokeStyle = col;
-        g.lineWidth = 2;
-        g.beginPath();
-        g.arc(px, py, isBurst ? 16 + (burstAge / 40) : 14, 0, Math.PI * 2);
-        g.stroke();
+    } catch (err) {
+      if (!destroyed && seq === connSeq) {
+        setConnBadge('Error', 'bad');
+        appendFeed('err', 'Connect Error', err.message || String(err));
       }
-      g.fillStyle = col;
-      g.beginPath();
-      g.roundRect(px - 18, py - 9, 36, 18, 6);
-      g.fill();
-      g.fillStyle = '#060a14';
-      g.font = '700 9px ui-monospace,monospace';
-      g.textAlign = 'center';
-      g.fillText(p.status === 3 ? 'BAD' : p.status === 2 ? 'DROP' : `#${p.id}`, px, py + 3);
-
-      if (p.status === 3) {
-        g.fillStyle = '#fda4af';
-        g.font = '700 11px Inter,sans-serif';
-        g.fillText('✗ AEAD TAG REJECTED', px, py - 18);
-      } else if (p.status === 2) {
-        g.fillStyle = '#fdba74';
-        g.font = '700 10px Inter,sans-serif';
-        g.fillText('✕ LOST', px, py - 16);
-      } else if (p.tampered) {
-        g.fillStyle = '#fda4af';
-        g.font = '700 9px ui-monospace,monospace';
-        g.fillText('TAMPERED!', px, py - 14);
-      }
-      g.restore();
     }
   }
 
-  function drawCwndGraph() {
-    const s = lastSnap;
-    if (!s) return;
-    const hist = s.history || [];
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = cwndCanvas.clientWidth || 320;
-    const h = cwndCanvas.clientHeight || 145;
-    if (cwndCanvas.width !== Math.round(w * dpr) || cwndCanvas.height !== Math.round(h * dpr)) {
-      cwndCanvas.width = Math.round(w * dpr);
-      cwndCanvas.height = Math.round(h * dpr);
-    }
-    const g = cwndCanvas.getContext('2d');
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.clearRect(0, 0, w, h);
-    if (hist.length < 2) return;
-
-    const padL = 44, padR = 12, padT = 14, padB = 22;
-    const gw = w - padL - padR;
-    const gh = h - padT - padB;
-    let maxCwnd = 18000;
-    let maxRtt = 150;
-    for (const pt of hist) {
-      if (pt[1] > maxCwnd) maxCwnd = pt[1] * 1.15;
-      if (pt[2] > maxRtt) maxRtt = pt[2] * 1.2;
-    }
-
-    // Gridlines
-    g.strokeStyle = '#18243f';
-    g.lineWidth = 1;
-    for (let i = 0; i <= 3; i++) {
-      const y = padT + (gh * i) / 3;
-      g.beginPath(); g.moveTo(padL, y); g.lineTo(w - padR, y); g.stroke();
-      g.fillStyle = '#64748b';
-      g.font = '9px ui-monospace,monospace';
-      g.textAlign = 'right';
-      g.fillText(`${Math.round((maxCwnd * (3 - i)) / 3000)}KB`, padL - 5, y + 3);
-    }
-
-    // In-flight area
-    g.fillStyle = 'rgba(56,189,248,0.18)';
-    g.beginPath();
-    hist.forEach((pt, idx) => {
-      const x = padL + (gw * idx) / (hist.length - 1);
-      const y = padT + gh - (Math.min(pt[3], maxCwnd) / maxCwnd) * gh;
-      if (idx === 0) g.moveTo(x, padT + gh);
-      g.lineTo(x, y);
-    });
-    g.lineTo(padL + gw, padT + gh);
-    g.closePath();
-    g.fill();
-
-    // cwnd line
-    g.strokeStyle = '#34d399';
-    g.lineWidth = 2;
-    g.beginPath();
-    hist.forEach((pt, idx) => {
-      const x = padL + (gw * idx) / (hist.length - 1);
-      const y = padT + gh - (pt[1] / maxCwnd) * gh;
-      if (idx === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    });
-    g.stroke();
-
-    // sRTT dashed line
-    g.save();
-    g.setLineDash([4, 3]);
-    g.strokeStyle = '#fbbf24';
-    g.lineWidth = 1.6;
-    g.beginPath();
-    hist.forEach((pt, idx) => {
-      const x = padL + (gw * idx) / (hist.length - 1);
-      const y = padT + gh - (pt[2] / maxRtt) * gh;
-      if (idx === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    });
-    g.stroke();
-    g.restore();
-
-    // Legend
-    g.font = '10px ui-monospace,monospace';
-    g.textAlign = 'left';
-    g.fillStyle = '#34d399'; g.fillText('— cwnd', padL, h - 6);
-    g.fillStyle = '#38bdf8'; g.fillText('■ in-flight', padL + 58, h - 6);
-    g.fillStyle = '#fbbf24'; g.fillText('-- sRTT', padL + 136, h - 6);
-  }
-
-  let domTick = 0;
-  function frame(ts) {
+  // RFC 9002 PTO timeout pump (250ms cadence)
+  tickTimer = setInterval(() => {
     if (destroyed) return;
-    const dt = Math.min(40, Math.max(8, ts - lastFrameTs));
-    lastFrameTs = ts;
-    if (!paused) {
-      // Run simulation at ~0.35x wall time so individual packets are readable & clickable in flight!
-      api.step(simHandle, Math.max(4, Math.round(dt * 0.35)));
-      lastSnap = api.snapshot(simHandle);
-      domTick++;
-      if (domTick % 6 === 0) renderDom();
+    const now = Date.now();
+    if (localHandle && localTransport) {
+      if (api.tick(localHandle, now) > 0) flushNode(localHandle, localTransport, true);
     }
-    drawNetworkCanvas();
-    drawCwndGraph();
-    rafId = requestAnimationFrame(frame);
-  }
+    if (echoHandle && echoTransport) {
+      if (api.tick(echoHandle, now) > 0) flushNode(echoHandle, echoTransport, false);
+    }
+  }, 250);
 
-  renderDom();
-  rafId = requestAnimationFrame(frame);
+  // UI Wire-up
+  transportSel.onchange = () => {
+    transportMode = transportSel.value;
+    const isRemote = transportMode === 'live_auto' || transportMode === 'live_wt';
+    presetSel.disabled = !isRemote;
+    relayUrlIn.disabled = !isRemote;
+    connectAll({ autoEcho: transportMode !== 'broadcast' });
+  };
+
+  presetSel.onchange = () => {
+    const found = RELAY_PRESETS.find((p) => p.id === presetSel.value);
+    if (found && found.url) {
+      relayUrl = found.url;
+      relayUrlIn.value = relayUrl;
+      connectAll({ autoEcho: true });
+    } else {
+      relayUrlIn.focus();
+    }
+  };
+
+  root.querySelector('[data-act="apply-relay"]').onclick = () => {
+    relayUrl = relayUrlIn.value.trim() || RELAY_PRESETS[0].url;
+    connectAll({ autoEcho: true });
+  };
+
+  root.querySelector('[data-act="reconnect"]').onclick = () => {
+    const parsed = parsePeerInput(peerIdIn.value);
+    connectAll({ autoEcho: !parsed.peerId || parsed.peerId === echoNodeId, dialPeerHex: parsed.peerId && parsed.peerId !== echoNodeId ? parsed.peerId : '' });
+  };
+
+  root.querySelector('[data-act="ping"]').onclick = () => {
+    if (!localHandle || !localTransport) return;
+    api.sendPing(localHandle, Date.now());
+    flushNode(localHandle, localTransport, true);
+  };
+
+  echoSelfCb.onchange = () => {
+    api.setEchoMode(localHandle, echoSelfCb.checked);
+    appendFeed('sys', 'Auto-Echo', echoSelfCb.checked ? 'Enabled: incoming peer messages will be echoed back automatically.' : 'Disabled.');
+  };
+
+  root.querySelector('[data-act="copy-id"]').onclick = async () => {
+    try { await navigator.clipboard.writeText(localNodeId); appendFeed('sys', 'Copied', `Copied NodeID ${localNodeId.slice(0, 20)}… to clipboard.`); }
+    catch (_) { appendFeed('sys', 'NodeID', localNodeId); }
+  };
+
+  root.querySelector('[data-act="copy-ticket"]').onclick = async () => {
+    const ticket = `iroh://${localNodeId}@${encodeURIComponent(relayUrl)}`;
+    try { await navigator.clipboard.writeText(ticket); appendFeed('sys', 'Copied Ticket', ticket); }
+    catch (_) { appendFeed('sys', 'Ticket', ticket); }
+  };
+
+  root.querySelector('[data-act="open-tab"]').onclick = () => {
+    // Enable auto-echo on this tab or leave ready for live two-tab chat!
+    teardownEchoPeer();
+    peerModeLbl.textContent = 'Waiting for Tab 2…';
+    const u = new URL(window.location.href);
+    u.searchParams.set('iroh_peer', localNodeId);
+    u.searchParams.set('iroh_relay', relayUrl);
+    if (!u.hash) u.hash = '#id=iroh_quic';
+    window.open(u.toString(), '_blank', 'noopener');
+    appendFeed('sys', 'Two-Tab Auto-Pair', `Opened Tab 2 pre-configured to dial your NodeID (${localNodeId.slice(0, 16)}…) over the live Iroh Relay!`);
+  };
+
+  root.querySelector('[data-act="dial-peer"]').onclick = () => {
+    const parsed = parsePeerInput(peerIdIn.value);
+    if (!parsed.peerId) {
+      appendFeed('err', 'Invalid NodeID', 'Enter a 64-character hex Ed25519 EndpointId or iroh://<nodeId>@<relay> ticket.');
+      return;
+    }
+    if (parsed.relayUrl && parsed.relayUrl !== relayUrl) {
+      relayUrl = parsed.relayUrl;
+      relayUrlIn.value = relayUrl;
+      connectAll({ autoEcho: false, dialPeerHex: parsed.peerId });
+      return;
+    }
+    teardownEchoPeer();
+    peerModeLbl.textContent = `Remote Peer (${parsed.peerId.slice(0, 10)}…)`;
+    appendFeed('sys', 'Dialing Peer', `Initiating QUIC v1 + TLS 1.3 handshake to ${parsed.peerId.slice(0, 16)}…`);
+    api.connectPeer(localHandle, parsed.peerId, Date.now());
+    flushNode(localHandle, localTransport, true);
+  };
+
+  root.querySelector('[data-act="echo-peer"]').onclick = () => {
+    startEchoPeerAndDial(connSeq);
+  };
+
+  root.querySelector('[data-act="self-check"]').onclick = () => {
+    const res = api.selfCheck(localHandle);
+    if (res) {
+      appendFeed('sys', 'packages/iroh/ Self-Check ✓', `DERP RelayFrame codec: ${res.derp_codec ? 'OK ✓' : 'FAIL'} · DISCO ChaCha20-Poly1305: ${res.disco_aead ? 'OK ✓' : 'FAIL'} · BLAKE3: ${res.blake3_hex.slice(0, 16)}…`);
+    }
+  };
+
+  msgForm.onsubmit = (ev) => {
+    ev.preventDefault();
+    const txt = msgTextIn.value.trim();
+    if (!txt) return;
+    const sid = api.sendMessage(localHandle, txt, Date.now());
+    if (sid >= 0) {
+      appendFeed('tx', `You · QUIC 1-RTT stream #${sid} · AEAD Sealed`, txt);
+      msgTextIn.value = '';
+      flushNode(localHandle, localTransport, true);
+    }
+  };
+
+  send4kbBtn.onclick = () => {
+    const sid = api.send4kbBurst(localHandle, Date.now());
+    if (sid >= 0) {
+      appendFeed('tx', `You · 4KB Burst (stream #${sid})`, 'Sent 4,096B payload + SHA-256 digest encrypted in QUIC v1 1-RTT frames over live relay.');
+      flushNode(localHandle, localTransport, true);
+    }
+  };
+
+  sendTamperBtn.onclick = () => {
+    const n = api.sendTamperedProbe(localHandle, Date.now());
+    if (n > 0) {
+      appendFeed('err', 'AEAD Tamper Probe Sent', 'Flipped 1 byte inside live encrypted QUIC 1-RTT ciphertext (XOR 0xFF) — watch peer reject it!');
+      flushNode(localHandle, localTransport, true);
+    }
+  };
+
+  // Initial live connection!
+  const initialParsed = parsePeerInput(initialPeerParam);
+  connectAll({ autoEcho: !initialParsed.peerId, dialPeerHex: initialParsed.peerId });
+
+  function teardown() {
+    destroyed = true;
+    connSeq += 1;
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    teardownAllTransports();
+    api.destroyNode(localHandle);
+    localHandle = 0;
+    api.dispose();
+    container.innerHTML = '';
+  }
 
   return {
-    destroy() {
-      destroyed = true;
-      cancelAnimationFrame(rafId);
-      api.destroy(simHandle);
-      api.dispose();
-      container.innerHTML = '';
-    },
+    destroy: teardown,
+    unmount: teardown,
     async onRecompile(wasmBytes) {
-      if (!wasmBytes) return;
-      api.destroy(simHandle);
+      if (!wasmBytes || destroyed) return;
+      teardownAllTransports();
+      api.destroyNode(localHandle);
       api.dispose();
-      api = await loadQuicWasm(wasmBytes);
-      simHandle = api.create(seedCounter);
-      syncConfig();
-      lastSnap = api.snapshot(simHandle);
-      renderDom();
-    }
+      api = await loadIrohWasm(wasmBytes);
+      localHandle = api.createNode(localSeed, echoSelfCb.checked);
+      localNodeId = api.getNodeId(localHandle);
+      appendFeed('sys', 'Hot-Reloaded app.wasm', `Recompiled pure-Glorious WASM engine live (${wasmBytes.length} bytes).`);
+      connectAll({ autoEcho: transportMode !== 'broadcast' });
+    },
   };
 }
