@@ -5,6 +5,10 @@
 
 pub use std::host::{Console, IoError, ErrorKind, print, println, eprintln, read_line};
 pub use std::stream::{Read, Write, Seek, SeekFrom, Stdout, Stderr, BufferReader, BufferWriter, MemoryCursor, WriteAllError, ReadExactError, read, write, flush, seek, write_all, write_str, read_to_end, read_exact, copy_stream};
+pub type BufReader<R> = BufferReader<R>;
+pub type BufWriter<W> = BufferWriter<W>;
+pub fn buf_reader<R>(reader: R) -> BufReader<R> where R: Use<[1, 1]> { BufferReader::new(reader, 8192) }
+pub fn buf_writer<W>(writer: W) -> BufWriter<W> where W: Use<[1, 1]> { BufferWriter::new(writer, 8192) }
 use std::host::{read_stdin};
 use std::vec::{Vec};
 

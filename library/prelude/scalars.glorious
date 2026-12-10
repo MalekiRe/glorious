@@ -22,8 +22,28 @@ impl Whole for char {
 }
 fn to<T, U>(x: T) -> U where T: Whole, U: Whole, T: Use<[1, 1]>, U: Use<[1, 1]> { of_whole(whole(x)) }
 
-// One type made from another: `impl From<Meters> for Feet`.
+// One type made from another: `impl From<Meters> for Feet`, plus the
+// reciprocal `Into<T>`, fallible `TryFrom<T>` / `TryInto<T>`, and cheap
+// reference conversions `AsRef<T>` / `AsMut<T>`.
 trait From<T> { fn from(T) -> Self }
+trait Into<T> { fn into(Self) -> T }
+impl<T, U> Into<U> for T where U: From<T>, T: Use<[1, 1]>, U: Use<[1, 1]> {
+    fn into(value: T) -> U { <U as From<T>>::from(value) }
+}
+trait TryFrom<T> {
+    type Error;
+    fn try_from(T) -> Result<Self, Error>
+}
+trait TryInto<T> {
+    type Error;
+    fn try_into(Self) -> Result<T, Error>
+}
+impl<T, U> TryInto<U> for T where U: TryFrom<T>, T: Use<[1, 1]>, U: Use<[1, 1]> {
+    type Error = <U as TryFrom<T>>::Error;
+    fn try_into(value: T) -> Result<U, <U as TryFrom<T>>::Error> { <U as TryFrom<T>>::try_from(value) }
+}
+trait AsRef<T> { fn as_ref(&Self) -> &T }
+trait AsMut<T> { fn as_mut(&mut Self) -> &mut T }
 
 // How numbers are written as text: their characters put after a `String`'s.
 mod number_text {
@@ -214,6 +234,7 @@ impl<'a, T> SliceRef<'a, T> {
         }
     }
     // The first element and the rest, if there is one.
+    #[inline(always)]
     fn split_first(s: Self) -> Option<(&'a T, &'a [T])> {
         match(int_lt(0, s.len)) {
             0 => None,
@@ -249,14 +270,26 @@ impl<'a, T> SliceMut<'a, T> {
 struct SliceIter<'a, T> { rest: &'a [T] }
 impl<'a, T> SliceIter<'a, T> {
     // The next element, if there is one.
+    #[inline(always)]
     fn next_ref(it: &mut Self) -> Option<&'a T> {
-        match(it.rest.split_first()) {
-            Some((first, rest)) => it.rest = rest; Some(first),
-            None => None
+        let n = it.rest.len;
+        if(n == 0) { None } else {
+            let p = it.rest.at;
+            it.rest = unsafe { slice_at(ptr_elem(p, 1), int_sub(n, 1)) };
+            Some(unsafe { ptr_ref(p) })
         }
     }
     // What is left.
     fn as_slice(it: &Self) -> &'a [T] { it.rest }
+    // Every element left, folded into one.
+    #[inline(always)]
+    fn fold<A, F, e: EffectRow>(it: &mut Self, acc: A, f: F) -> A / e
+    where F: Fn<(A, &'a T), Output = A, Effects = e>, A: Use<[1, 1]> {
+        match(SliceIter::next_ref(it)) {
+            Some(x) => tail SliceIter::fold(it, f(acc, x), f),
+            None => acc
+        }
+    }
 }
 // The address of the element at a place, from the first's.
 fn slice_place<T>(at: *mut T, i: usize) -> usize { ptr_mut_address(ptr_elem(at, i)) }
@@ -744,8 +777,9 @@ fn abort<T>(message: &str) -> T {
 }
 fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
 // What an `Option` or a `Result` has beyond the built-in `if`, `else`, `and`,
-// `or`, `not`, and `option` coercion: borrowing predicates, reference views,
-// and aborting unwraps. (An `Option<T>` is a `Result<T, ()>`, so each is both's.)
+// `or`, `not`, and `option` coercion: predicates, reference views, aborting
+// unwraps, and Rust-parity combinators. (`Option<T>` is `Result<T, ()>`, so
+// every method here works seamlessly on both.)
 impl<T, E> Result<T, E> {
     fn is_some(value: &Self) -> Bool { match(value) { &Ok(_) => true, &Err(_) => false } }
     fn is_none(value: &Self) -> Bool { match(value) { &Ok(_) => false, &Err(_) => true } }
@@ -755,6 +789,89 @@ impl<T, E> Result<T, E> {
     fn as_mut<'a>(value: &'a mut Self) -> Result<&'a mut T, &'a mut E> where T: Use<[1, 1]>, E: Use<[1, 1]> { match(value) { &mut Ok(x) => Ok(x), &mut Err(e) => Err(e) } }
     fn unwrap(value: Self) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort("unwrap of nothing") } }
     fn expect(value: Self, message: &str) -> T where T: Use<[1, 1]> { match(value) { Ok(x) => x, Err(_) => abort(message) } }
+    fn unwrap_err(value: Self) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort("unwrap_err of Ok"), Err(e) => e } }
+    fn expect_err(value: Self, message: &str) -> E where E: Use<[1, 1]> { match(value) { Ok(_) => abort(message), Err(e) => e } }
+    fn unwrap_or(value: Self, default: T) -> T {
+        match(value) { Ok(x) => discard(default); x, Err(_) => default }
+    }
+    fn unwrap_or_else<F, ef: EffectRow>(value: Self, f: F) -> T / ef
+    where F: Fn<(E,), Output = T, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(value) { Ok(x) => x, Err(e) => f(e) }
+    }
+    fn map<U, F, ef: EffectRow>(value: Self, f: F) -> Result<U, E> / ef
+    where F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
+        match(value) { Ok(x) => Ok(f(x)), Err(e) => Err(e) }
+    }
+    fn map_err<D, F, ef: EffectRow>(value: Self, f: F) -> Result<T, D> / ef
+    where F: Fn<(E,), Output = D, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
+        match(value) { Ok(x) => Ok(x), Err(e) => Err(f(e)) }
+    }
+    fn map_or<U, F, ef: EffectRow>(value: Self, default: U, f: F) -> U / ef
+    where F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]> {
+        match(value) { Ok(x) => discard(default); f(x), Err(_) => default }
+    }
+    fn map_or_else<U, D, F, ed: EffectRow, ef: EffectRow>(value: Self, default: D, f: F) -> U / ed + ef
+    where D: Fn<(E,), Output = U, Effects = ed> + Use<[0, 1]>, F: Fn<(T,), Output = U, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
+        match(value) { Ok(x) => f(x), Err(e) => default(e) }
+    }
+    fn and_then<U, F, ef: EffectRow>(value: Self, f: F) -> Result<U, E> / ef
+    where F: Fn<(T,), Output = Result<U, E>, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, U: Use<[1, 1]> {
+        match(value) { Ok(x) => f(x), Err(e) => Err(e) }
+    }
+    fn or_else<D, F, ef: EffectRow>(value: Self, f: F) -> Result<T, D> / ef
+    where F: Fn<(E,), Output = Result<T, D>, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
+        match(value) { Ok(x) => Ok(x), Err(e) => f(e) }
+    }
+    fn ok(value: Self) -> Option<T> where T: Use<[1, 1]> {
+        match(value) { Ok(x) => Some(x), Err(_) => None }
+    }
+    fn err(value: Self) -> Option<E> where E: Use<[1, 1]> {
+        match(value) { Ok(_) => None, Err(e) => Some(e) }
+    }
+    fn ok_or<D>(value: Self, err: D) -> Result<T, D> where T: Use<[1, 1]> {
+        match(value) { Ok(x) => discard(err); Ok(x), Err(_) => Err(err) }
+    }
+    fn ok_or_else<D, F, ef: EffectRow>(value: Self, make_err: F) -> Result<T, D> / ef
+    where F: Fn<(E,), Output = D, Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]> {
+        match(value) { Ok(x) => Ok(x), Err(e) => Err(make_err(e)) }
+    }
+    fn filter<F, ef: EffectRow>(value: Self, pred: F) -> Option<T> / ef
+    where F: for<'a> Fn<(&'a T,), Output = Bool, Effects = ef> + Use<[0, 1]> {
+        match(value) { Ok(x) => if(pred(&x)) { Some(x) } else { discard(x); None }, Err(_) => None }
+    }
+    fn inspect<F, ef: EffectRow>(value: Self, f: F) -> Self / ef
+    where F: for<'a> Fn<(&'a T,), Output = (), Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(&value) { &Ok(x) => f(x), &Err(_) => () };
+        value
+    }
+    fn inspect_err<F, ef: EffectRow>(value: Self, f: F) -> Self / ef
+    where F: for<'a> Fn<(&'a E,), Output = (), Effects = ef> + Use<[0, 1]>, T: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(&value) { &Ok(_) => (), &Err(e) => f(e) };
+        value
+    }
+}
+impl<'a, T, E> Result<&'a T, E> {
+    fn copied(value: Self) -> Result<T, E> where T: Use<[0, *]>, E: Use<[1, 1]> {
+        match(value) { Ok(r) => Ok(*r), Err(e) => Err(e) }
+    }
+    fn cloned(value: Self) -> Result<T, E> where T: Clone, T: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(value) { Ok(r) => Ok(clone(r)), Err(e) => Err(e) }
+    }
+}
+impl<T, E> Result<Result<T, E>, E> {
+    fn flatten(value: Self) -> Result<T, E> where T: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(value) { Ok(inner) => inner, Err(e) => Err(e) }
+    }
+}
+impl<T, D, E> Result<Result<T, D>, E> {
+    // Swaps `Option<Result<T, D>>` <-> `Result<Option<T>, D>` (and generalizes to nested `Result`).
+    fn transpose(value: Self) -> Result<Result<T, E>, D> where T: Use<[1, 1]>, D: Use<[1, 1]>, E: Use<[1, 1]> {
+        match(value) {
+            Ok(Ok(x)) => Ok(Ok(x)),
+            Ok(Err(d)) => Err(d),
+            Err(e) => Ok(Err(e))
+        }
+    }
 }
 fn assert(condition: Result<(), ()>) { match(condition) { Ok(_) => (), Err(_) => abort("assertion failed") } }
 fn assert_message(condition: Result<(), ()>, message: &str) { match(condition) { Ok(_) => (), Err(_) => abort(message) } }
