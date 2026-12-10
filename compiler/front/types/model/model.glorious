@@ -55,7 +55,7 @@ pub fn new_store() -> Store {
         head_of: HashMap::new(), names: Vec::new(), name_of: HashMap::new(), unit: 0, cons: 0, never: 0, spread: 0, unhandled: NONE,
         trail_binds: Vec::new(), trail_lits: Vec::new(), trail_depth: 0
     };
-    s.unit = tuple(&mut s, &Vec::new()); s.cons = head_id(&mut s, "%Cons", NONE); s.never = head_id(&mut s, "Never", NONE); s.spread = head_id(&mut s, "%Spread", NONE); s
+    s.unit = tuple(&mut s, &Vec::new()); s.cons = head_id(&mut s, "%Cons", NONE); s.never = head_id(&mut s, "!", NONE); s.spread = head_id(&mut s, "%Spread", NONE); s
 }
 
 pub fn node(s: &Store, t: usize) -> TNode { s.nodes[t] }
@@ -80,6 +80,7 @@ pub fn head_id(s: &mut Store, x: &str, decl: usize) -> usize {
 }
 
 pub const LOCAL_LIFE: usize = 999999;
+pub const HRTB_LIFE: usize = 999998;
 
 pub fn fresh(s: &mut Store) -> usize { fresh_lit(s, LitKind::Plain) }
 pub fn fresh_lit(s: &mut Store, lit: LitKind) -> usize { let v = s.binds.len(); Vec::push(&mut s.binds, NONE); Vec::push(&mut s.lits, lit); push_leaf(s, T_VAR, v) }
@@ -191,7 +192,7 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
     } else if(n.k == T_CON) {
         let (name, num) = (bare(s.heads[n.h].name.as_str()), number_of(s, x)); let nm = name.as_str();
         if(num >= 0) { out.push_str(num.to_string().as_str()) }
-        else if(n.n == 0) { out.push_str(if(nm == "Never") { "!" } else { nm }) }
+        else if(n.n == 0) { out.push_str(if(n.h == s.never) { "!" } else { nm }) }
         else if(nm == "Fixed" and { n.n == 2 }) { out.push_str("["); show_into(s, s.kids[n.a], lits, out); out.push_str("; "); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
         else if(nm == "StrRef" and { n.n == 1 }) { out.push_str("&str") }
         else if((nm == "SliceRef" or { nm == "SliceMut" }) and { n.n == 2 }) { out.push_str(if(nm == "SliceMut") { "&mut [" } else { "&[" }); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
@@ -399,7 +400,7 @@ fn could_run(s: &Store, a: usize, b: usize, count: usize) -> Bool { all_of(count
 
 pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
     let x = find_mut(s, t); let n = s.nodes[x];
-    if(n.k == T_PARAM) { if(n.h < args.len()) { args[n.h] } else { x } }
+    if(n.k == T_PARAM) { if(n.h == NONE) { fresh(s) } else if(n.h < args.len()) { args[n.h] } else { x } }
     else if(n.k == T_LIFE and { n.m == 1 }) { if(n.h < args.len() and { args[n.h] != NONE } and { s.nodes[find(s, args[n.h])].k == T_LIFE }) { args[n.h] } else { x } }
     else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.n == 0 } }) { x }
     else {

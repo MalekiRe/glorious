@@ -565,11 +565,25 @@ fn ct_as_bool(v: &CtVal) -> Bool / {CtErr} {
     }
 }
 
+fn ct_in_range(v: i128, bits: i128) -> Bool {
+    if(bits == -8i128) { v >= 0i128 and { v <= 255i128 } }
+    else if(bits == -16i128) { v >= 0i128 and { v <= 65535i128 } }
+    else if(bits == -32i128) { v >= 0i128 and { v <= 4294967295i128 } }
+    else if(bits == -64i128) { v >= 0i128 and { v <= 18446744073709551615i128 } }
+    else if(bits == 8i128) { v >= -128i128 and { v <= 127i128 } }
+    else if(bits == 16i128) { v >= -32768i128 and { v <= 32767i128 } }
+    else if(bits == 32i128) { v >= -2147483648i128 and { v <= 2147483647i128 } }
+    else if(bits == 64i128) { v >= -9223372036854775808i128 and { v <= 9223372036854775807i128 } }
+    else { true }
+}
+
 fn ct_eval_int_bin(op: &str, a: i128, b: i128, bits: i128) -> CtVal / {CtErr} {
-    if(op == "+") { CtVal::Int(ct_mask_int(a + b, bits), bits) }
-    else if(op == "-") { CtVal::Int(ct_mask_int(a - b, bits), bits) }
-    else if(op == "*") { CtVal::Int(ct_mask_int(a * b, bits), bits) }
-    else if(op == "/") { when(b == 0i128) { ct_fail(String::from("comptime: division by zero")) }; CtVal::Int(ct_mask_int(a / b, bits), bits) }
+    if(op == "+") { let r = a + b; when(not(ct_in_range(r, bits))) { ct_fail(String::from("comptime: integer overflow")) }; CtVal::Int(r, bits) }
+    else if(op == "-") { let r = a - b; when(not(ct_in_range(r, bits))) { ct_fail(String::from("comptime: integer overflow")) }; CtVal::Int(r, bits) }
+    else if(op == "*") { let r = a * b; when(not(ct_in_range(r, bits))) { ct_fail(String::from("comptime: integer overflow")) }; CtVal::Int(r, bits) }
+    else if(op == "w+") { CtVal::Int(ct_mask_int(a + b, bits), bits) }
+    else if(op == "w*") { CtVal::Int(ct_mask_int(a * b, bits), bits) }
+    else if(op == "/") { when(b == 0i128) { ct_fail(String::from("comptime: division by zero")) }; let r = a / b; when(not(ct_in_range(r, bits))) { ct_fail(String::from("comptime: integer overflow")) }; CtVal::Int(r, bits) }
     else if(op == "%") { when(b == 0i128) { ct_fail(String::from("comptime: remainder by zero")) }; CtVal::Int(ct_mask_int(a % b, bits), bits) }
     else if(op == "==") { CtVal::Bool(a == b) }
     else if(op == "!=") { CtVal::Bool(a != b) }
@@ -1033,6 +1047,11 @@ fn ct_eval_intrinsic(
         when(not(ct_as_bool(&cv))) { ct_fail(String::from("comptime assertion failed")) };
         return(Some(CtVal::Unit), @ct_eval_intrinsic)
     };
+    if((name == "abort" or { name == "panic" }) and { args.len() == 1 }) {
+        let mv = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        let msg = match(ct_deref_val(env, &mv)) { CtVal::Str(s) => clone(s), _ => String::from("comptime abort") };
+        ct_fail(str_cat(("comptime abort: ", msg.as_str())))
+    };
     if((name == "size_of" or { name == "align_of" } or { name == "type_name" } or { name == "field_count" }) and { args.len() == 0 }) {
         let cstart = Tree::span(t, cx.hir.ex_cst[callee]).0;
         let targs = match(HashMap::get(call_targs, &ct_key(env.file, cstart))) { Some(v) => clone(v), None => Vec::new() };
@@ -1078,9 +1097,11 @@ fn ct_eval_intrinsic(
             } else when(args.len() == 2) {
                 let (a, ab) = ct_as_int(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
                 let (b, _) = ct_as_int(&eval_expr(p, cx, ctors_of, call_targs, env, args[1]));
-                if(sub == "add" or { sub == "wrapping_add" } or { sub == "wadd" }) { return(Some(ct_eval_int_bin("+", a, b, ab)), @ct_eval_intrinsic) }
+                if(sub == "add") { return(Some(ct_eval_int_bin("+", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "wrapping_add" or { sub == "wadd" }) { return(Some(ct_eval_int_bin("w+", a, b, ab)), @ct_eval_intrinsic) }
                 else if(sub == "sub") { return(Some(ct_eval_int_bin("-", a, b, ab)), @ct_eval_intrinsic) }
-                else if(sub == "mul" or { sub == "wrapping_mul" } or { sub == "wmul" }) { return(Some(ct_eval_int_bin("*", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "mul") { return(Some(ct_eval_int_bin("*", a, b, ab)), @ct_eval_intrinsic) }
+                else if(sub == "wrapping_mul" or { sub == "wmul" }) { return(Some(ct_eval_int_bin("w*", a, b, ab)), @ct_eval_intrinsic) }
                 else if(sub == "div") { return(Some(ct_eval_int_bin("/", a, b, ab)), @ct_eval_intrinsic) }
                 else if(sub == "rem") { return(Some(ct_eval_int_bin("%", a, b, ab)), @ct_eval_intrinsic) }
                 else if(sub == "lt") { return(Some(CtVal::Int(if(a < b) { 1i128 } else { 0i128 }, 32i128)), @ct_eval_intrinsic) }
