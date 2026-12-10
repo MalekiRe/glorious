@@ -278,7 +278,22 @@ fn emit_c_inst(out: &mut String, sp: &SProg, ext: &ExtInfo, f: &SFn, remat: &Vec
             let callee = &sp.fns[cid]; let is_exp = callee.export_kind == EXP_C;
             out.push(' '); when(d != SNO and { not(inst.ty is STy::Void) }) { push_parts(out, ("v", d, "=(", dt, ")")) };
             push_fn_name(out, callee); out.push('(');
-            for_n(asp.len) { i => when(i > 0) { out.push(',') }; when(is_exp and { i < callee.params.len() }) { push_parts(out, ("(", c_abi_ty(callee.val_tys[callee.params[i]]), ")")) }; ve(out, f.args[asp.start + i]) };
+            for_n(asp.len) { i =>
+                when(i > 0) { out.push(',') };
+                let av = f.args[asp.start + i];
+                if(i < callee.params.len()) {
+                    let pt = callee.val_tys[callee.params[i]];
+                    let at = if(av < f.val_tys.len()) { f.val_tys[av] } else { pt };
+                    if(pt is STy::Ptr and { not(at is STy::Ptr) }) {
+                        out.push_str("(void*)(uintptr_t)"); ve(out, av)
+                    } else if(not(pt is STy::Ptr) and { at is STy::Ptr }) {
+                        push_parts(out, ("(", if(is_exp) { c_abi_ty(pt) } else { c_ty(pt) }, ")(uintptr_t)")); ve(out, av)
+                    } else {
+                        when(is_exp) { push_parts(out, ("(", c_abi_ty(pt), ")")) };
+                        ve(out, av)
+                    }
+                } else { ve(out, av) }
+            };
             out.push_str(");\n"),
         SOp::CallExt(eid, asp) =>
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "abort" };

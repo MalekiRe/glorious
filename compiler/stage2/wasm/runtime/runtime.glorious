@@ -20,7 +20,7 @@ use crate::stage2::wasm::enc::{
     OP_F64_LT, OP_F64_GT, OP_F64_LE, OP_F64_GE, OP_F64_EQ,
     OP_I32_ADD, OP_I32_SUB, OP_I32_MUL, OP_I32_DIV_S, OP_I32_DIV_U, OP_I32_REM_U, OP_I32_AND, OP_I32_OR, OP_I32_XOR, OP_I32_SHL, OP_I32_SHR_U,
     OP_I64_ADD, OP_I64_SUB, OP_I64_MUL, OP_I64_DIV_S, OP_I64_DIV_U, OP_I64_REM_S, OP_I64_REM_U, OP_I64_AND, OP_I64_OR, OP_I64_XOR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U,
-    OP_F64_CEIL, OP_F64_FLOOR, OP_F64_TRUNC, OP_F64_NEAREST, OP_F64_ADD, OP_F64_SUB, OP_F64_MUL, OP_F64_DIV,
+    OP_F64_ABS, OP_F64_NEG, OP_F64_CEIL, OP_F64_FLOOR, OP_F64_TRUNC, OP_F64_NEAREST, OP_F64_ADD, OP_F64_SUB, OP_F64_MUL, OP_F64_DIV,
     OP_I32_WRAP_I64, OP_I64_EXTEND_I32_S, OP_I64_EXTEND_I32_U, OP_I64_TRUNC_F64_S,
     OP_F64_CONVERT_I64_S, OP_I64_REINTERPRET_F64, OP_F64_REINTERPRET_I64,
     TypePool, intern_sig, finish_fn_body,
@@ -49,6 +49,10 @@ pub const ADDR_BOXES_PTR: i32 = 600i32;
 pub const ADDR_BOXES_LEN: i32 = 604i32;
 pub const ADDR_TABLES_INIT: i32 = 608i32;
 pub const ADDR_HANDLERS_FN: i32 = 612i32;
+pub const ADDR_READ_INIT: i32 = 616i32;
+pub const ADDR_READ_HEAD: i32 = 620i32;
+pub const ADDR_READ_ARGC: i32 = 624i32;
+pub const ADDR_READ_ARGV: i32 = 628i32;
 pub const ADDR_NUM_BUF: i32 = 640i32;
 pub const ADDR_DATA_BASE: u32 = 1024u32;
 pub const STACK_SIZE: u32 = 2097152u32;
@@ -123,6 +127,9 @@ pub struct WasmRt {
     pub fn_glo3_write: u32,
     pub fn_glo3_start: u32,
     pub fn_glo3_float: u32,
+    pub fn_glo3_read: u32,
+    pub fn_sin: u32,
+    pub fn_cos: u32,
     pub fn_clock_gettime: u32,
     pub fn_clock_time_ns: u32,
     pub fn_getrandom: u32,
@@ -156,6 +163,8 @@ struct RtNeeds {
     console: Bool,
     value_io: Bool,
     float_rt: Bool,
+    glo3_read: Bool,
+    math_trig: Bool,
     effects: Bool,
     par: Bool,
     start_entry: Bool
@@ -166,7 +175,7 @@ fn empty_needs() -> RtNeeds {
         wasi_fd_write: false, wasi_fd_read: false, wasi_proc_exit: false,
         wasi_clock: false, wasi_random: false, wasi_args: false,
         alloc: false, env: false, mem: false, checked: false,
-        console: false, value_io: false, float_rt: false, effects: false, par: false, start_entry: false
+        console: false, value_io: false, float_rt: false, glo3_read: false, math_trig: false, effects: false, par: false, start_entry: false
     }
 }
 
@@ -202,6 +211,7 @@ pub fn is_supported_ext(nm: &str) -> Bool {
     or { nm == "fabs" } or { nm == "sqrt" } or { nm == "fmin" } or { nm == "fmax" }
     or { nm == "floorf" } or { nm == "ceilf" } or { nm == "truncf" } or { nm == "rintf" }
     or { nm == "fabsf" } or { nm == "sqrtf" } or { nm == "fminf" } or { nm == "fmaxf" }
+    or { nm == "sin" } or { nm == "cos" } or { nm == "sinf" } or { nm == "cosf" }
 }
 
 fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
@@ -240,6 +250,10 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                 when(nm == "glo3_write" or { nm == "glo3_result" }) { nd.wasi_fd_write = true; nd.console = true }
                             } else if(nm == "glo3_float") {
                                 nd.float_rt = true
+                            } else if(nm == "glo3_read") {
+                                nd.glo3_read = true; nd.wasi_args = true; nd.wasi_proc_exit = true; nd.alloc = true; nd.mem = true
+                            } else if(nm == "sin" or { nm == "cos" } or { nm == "sinf" } or { nm == "cosf" }) {
+                                nd.math_trig = true
                             } else if(nm == "glo3_save" or { nm == "glo3_restore" } or { nm == "glo3_discard" }
                                 or { nm == "glo3_arm_left" } or { nm == "glo3_handler_left" } or { nm == "glo3_far" } or { nm == "glo3_far_back" }
                                 or { nm == "glo3_give_up" } or { nm == "glo3_cancel_callable" }
@@ -1307,6 +1321,150 @@ fn emit_args_get_body(imp_args_get: u32) -> Vec<u8> {
     finish_fn_body(&Vec::new(), &b)
 }
 
+fn emit_glo3_read_body(imp_as: u32, imp_ag: u32, f_alloc: u32, imp_pe: u32) -> Vec<u8> {
+    // param 0 = out(i32) -> ()
+    // locals: 1=argc(i32), 2=bufsz(i32), 3=argv(i32), 4=buf(i32), 5=head(i32),
+    //         6=p(i32), 7=c(i32), 8=neg(i32), 9=has_digit(i32),
+    //         10=acc(i64), 11=limit(i64), 12=d(i64)
+    let mut b: Vec<u8> = Vec::new();
+    // Lazy WASI argv initialization (skipping argv[0], matching native runtime glo3_read)
+    i32_const(&mut b, ADDR_READ_INIT); push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+    i32_const(&mut b, ADDR_WASI_SCRATCH); i32_const(&mut b, ADDR_WASI_SCRATCH + 4i32); call_fn(&mut b, imp_as); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+    i32_const(&mut b, ADDR_WASI_SCRATCH); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 1u32);
+    i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_GT_U);
+    if_void(&mut b);
+    i32_const(&mut b, ADDR_WASI_SCRATCH + 4i32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 2u32);
+    local_get(&mut b, 1u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_SHL); i32_const(&mut b, 4i32); call_fn(&mut b, f_alloc); local_set(&mut b, 3u32);
+    local_get(&mut b, 2u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); i32_const(&mut b, 1i32); call_fn(&mut b, f_alloc); local_set(&mut b, 4u32);
+    local_get(&mut b, 3u32); local_get(&mut b, 4u32); call_fn(&mut b, imp_ag); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+    i32_const(&mut b, ADDR_READ_ARGC); local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i32_const(&mut b, ADDR_READ_ARGV); local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i32_const(&mut b, ADDR_READ_HEAD); i32_const(&mut b, 1i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    end_op(&mut b);
+    end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, ADDR_READ_INIT); i32_const(&mut b, 1i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    end_op(&mut b);
+
+    // If head >= argc, store None (0, 0) and return
+    i32_const(&mut b, ADDR_READ_HEAD); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 5u32);
+    i32_const(&mut b, ADDR_READ_ARGC); push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I32_GE_U);
+    if_void(&mut b);
+    local_get(&mut b, 0u32); i64_const(&mut b, 0i64); push_mem(&mut b, OP_I64_STORE, 3u8);
+    local_get(&mut b, 0u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+    ret_op(&mut b);
+    end_op(&mut b);
+
+    // head += 1; p = argv[head]
+    i32_const(&mut b, ADDR_READ_HEAD); local_get(&mut b, 5u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i32_const(&mut b, ADDR_READ_ARGV); push_mem(&mut b, OP_I32_LOAD, 2u8);
+    local_get(&mut b, 5u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+    push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 6u32);
+
+    // Optional leading '-' or '+'
+    local_get(&mut b, 6u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8); local_tee(&mut b, 7u32);
+    i32_const(&mut b, 45i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b);
+    i32_const(&mut b, 1i32); local_set(&mut b, 8u32);
+    local_get(&mut b, 6u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 6u32);
+    else_op(&mut b);
+    local_get(&mut b, 7u32); i32_const(&mut b, 43i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b);
+    local_get(&mut b, 6u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 6u32);
+    end_op(&mut b);
+    end_op(&mut b);
+
+    // limit = neg ? 0x8000000000000000 : 0x7fffffffffffffff
+    local_get(&mut b, 8u32);
+    if_void(&mut b);
+    i64_const(&mut b, -9223372036854775807i64 - 1i64); local_set(&mut b, 11u32);
+    else_op(&mut b);
+    i64_const(&mut b, 9223372036854775807i64); local_set(&mut b, 11u32);
+    end_op(&mut b);
+
+    // Parse decimal digits until NUL
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 6u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8); local_tee(&mut b, 7u32);
+    push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 7u32); i32_const(&mut b, 48i32); push_u8(&mut b, OP_I32_LT_U);
+    local_get(&mut b, 7u32); i32_const(&mut b, 57i32); push_u8(&mut b, OP_I32_GT_U);
+    push_u8(&mut b, OP_I32_OR);
+    if_void(&mut b); i32_const(&mut b, 64i32); call_fn(&mut b, imp_pe); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 7u32); i32_const(&mut b, 48i32); push_u8(&mut b, OP_I32_SUB); push_u8(&mut b, OP_I64_EXTEND_I32_U); local_set(&mut b, 12u32);
+    local_get(&mut b, 10u32);
+    local_get(&mut b, 11u32); local_get(&mut b, 12u32); push_u8(&mut b, OP_I64_SUB);
+    i64_const(&mut b, 10i64); push_u8(&mut b, OP_I64_DIV_U); push_u8(&mut b, OP_I64_GT_U);
+    if_void(&mut b); i32_const(&mut b, 64i32); call_fn(&mut b, imp_pe); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 10u32); i64_const(&mut b, 10i64); push_u8(&mut b, OP_I64_MUL);
+    local_get(&mut b, 12u32); push_u8(&mut b, OP_I64_ADD); local_set(&mut b, 10u32);
+    i32_const(&mut b, 1i32); local_set(&mut b, 9u32);
+    local_get(&mut b, 6u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 6u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+
+    // Reject empty string / bare sign
+    local_get(&mut b, 9u32); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); i32_const(&mut b, 64i32); call_fn(&mut b, imp_pe); unreachable_op(&mut b); end_op(&mut b);
+
+    // Apply sign
+    local_get(&mut b, 8u32);
+    if_void(&mut b); i64_const(&mut b, 0i64); local_get(&mut b, 10u32); push_u8(&mut b, OP_I64_SUB); local_set(&mut b, 10u32); end_op(&mut b);
+
+    // Store Some(acc): tag=1, val=acc
+    local_get(&mut b, 0u32); i64_const(&mut b, 1i64); push_mem(&mut b, OP_I64_STORE, 3u8);
+    local_get(&mut b, 0u32); local_get(&mut b, 10u32); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I64, VAL_I64, VAL_I64]), &b)
+}
+
+fn emit_trig_body(is_cos: Bool) -> Vec<u8> {
+    // param 0 = x(f64) -> f64; locals: 1=kf(f64), 2=r(f64), 3=r2(f64), 4=res(f64), 5=q(i32)
+    let mut b: Vec<u8> = Vec::new();
+    // Non-finite or huge |x| >= 1e14 -> NaN
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_F64_ABS);
+    f64_const_bits(&mut b, 4816244402031689728u64); push_u8(&mut b, OP_F64_LT); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); f64_const_bits(&mut b, 9221120237041090560u64); ret_op(&mut b); end_op(&mut b);
+
+    // kf = nearest(x * (2/pi)); q = i32(trunc(kf)) + (is_cos ? 1 : 0)
+    local_get(&mut b, 0u32); f64_const_bits(&mut b, 4603909380684499075u64); push_u8(&mut b, OP_F64_MUL);
+    push_u8(&mut b, OP_F64_NEAREST); local_tee(&mut b, 1u32);
+    push_u8(&mut b, OP_I64_TRUNC_F64_S); push_u8(&mut b, OP_I32_WRAP_I64);
+    when(is_cos) { i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD) };
+    local_set(&mut b, 5u32);
+
+    // Cody-Waite 3-part range reduction: r = ((x - kf*HI) - kf*MID) - kf*LO; r2 = r*r
+    local_get(&mut b, 0u32);
+    local_get(&mut b, 1u32); f64_const_bits(&mut b, 4609753056924401664u64); push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_SUB);
+    local_get(&mut b, 1u32); f64_const_bits(&mut b, 4454258360616747008u64); push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_SUB);
+    local_get(&mut b, 1u32); f64_const_bits(&mut b, 4297306550709743731u64); push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_SUB);
+    local_tee(&mut b, 2u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_F64_MUL); local_set(&mut b, 3u32);
+
+    // Quadrant parity: (q & 1) == 0 -> sin(r), else cos(r)
+    local_get(&mut b, 5u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_AND); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+    local_get(&mut b, 2u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL);
+    f64_const_bits(&mut b, 13648976655441704991u64);
+    let sc = Vec::from_array([4460272573143870729u64, 13716528800881525988u64, 4523617214285662004u64, 13774824197408792602u64, 4575957461383581969u64, 13818544856648471893u64]);
+    for_n(sc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, sc[i]); push_u8(&mut b, OP_F64_ADD) };
+    push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_ADD); local_set(&mut b, 4u32);
+    else_op(&mut b);
+    f64_const_bits(&mut b, 4607182418800017408u64); local_get(&mut b, 3u32);
+    f64_const_bits(&mut b, 4407590220077447199u64);
+    let cc = Vec::from_array([13666517717442657437u64, 4477122120089393304u64, 13732177094651715420u64, 4537941361671905306u64, 13787419979223755799u64, 4586165620538955093u64, 13826050856027422720u64]);
+    for_n(cc.len()) { i => local_get(&mut b, 3u32); push_u8(&mut b, OP_F64_MUL); f64_const_bits(&mut b, cc[i]); push_u8(&mut b, OP_F64_ADD) };
+    push_u8(&mut b, OP_F64_MUL); push_u8(&mut b, OP_F64_ADD); local_set(&mut b, 4u32);
+    end_op(&mut b);
+
+    // Quadrant sign: (q & 2) != 0 -> negate
+    local_get(&mut b, 5u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_AND);
+    if_void(&mut b); local_get(&mut b, 4u32); push_u8(&mut b, OP_F64_NEG); local_set(&mut b, 4u32); end_op(&mut b);
+    local_get(&mut b, 4u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_F64, VAL_F64, VAL_F64, VAL_F64, VAL_I32]), &b)
+}
+
 // ---------------------------------------------------------------- Algebraic Effect & Unwind Helpers (TLS-based)
 
 fn emit_eff_save_body(fn_alloc: u32) -> Vec<u8> {
@@ -1567,7 +1725,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         fn_fd_write_all: NO_IDX, fn_write: NO_IDX, fn_read: NO_IDX,
         fn_buf_push: NO_IDX, fn_glo3_char: NO_IDX, fn_glo3_line: NO_IDX, fn_push_u64: NO_IDX, fn_push_i64: NO_IDX,
         fn_dec_nat: NO_IDX, fn_skip_lay: NO_IDX, fn_init_tables: NO_IDX, fn_show_val: NO_IDX, fn_glo3_write: NO_IDX, fn_glo3_start: NO_IDX,
-        fn_glo3_float: NO_IDX, fn_clock_gettime: NO_IDX, fn_clock_time_ns: NO_IDX, fn_getrandom: NO_IDX,
+        fn_glo3_float: NO_IDX, fn_glo3_read: NO_IDX, fn_sin: NO_IDX, fn_cos: NO_IDX, fn_clock_gettime: NO_IDX, fn_clock_time_ns: NO_IDX, fn_getrandom: NO_IDX,
         fn_args_count: NO_IDX, fn_args_buf_size: NO_IDX, fn_args_get: NO_IDX,
         fn_eff_save: NO_IDX, fn_eff_restore: NO_IDX, fn_eff_discard: NO_IDX,
         fn_eff_arm_left: NO_IDX, fn_eff_handler_left: NO_IDX, fn_eff_far: NO_IDX, fn_eff_far_back: NO_IDX,
@@ -1726,6 +1884,19 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_ac, emit_args_sizes_body(imp_as, false));
         set_rt_body(&mut rt, f_ab, emit_args_sizes_body(imp_as, true));
         set_rt_body(&mut rt, f_ag, emit_args_get_body(imp_ag))
+    };
+    when(nd.glo3_read) {
+        let (imp_as, imp_ag, f_al, imp_pe) = (rt.imp_args_sizes_get, rt.imp_args_get, rt.fn_alloc, rt.imp_proc_exit);
+        let f_gr = reserve_rt(&mut rt, pool, "__wasm_glo3_read", Vec::from_array([VAL_I32]), VAL_VOID);
+        rt.fn_glo3_read = f_gr;
+        set_rt_body(&mut rt, f_gr, emit_glo3_read_body(imp_as, imp_ag, f_al, imp_pe))
+    };
+    when(nd.math_trig) {
+        let f_sn = reserve_rt(&mut rt, pool, "__wasm_sin", Vec::from_array([VAL_F64]), VAL_F64);
+        let f_cs = reserve_rt(&mut rt, pool, "__wasm_cos", Vec::from_array([VAL_F64]), VAL_F64);
+        rt.fn_sin = f_sn; rt.fn_cos = f_cs;
+        set_rt_body(&mut rt, f_sn, emit_trig_body(false));
+        set_rt_body(&mut rt, f_cs, emit_trig_body(true))
     };
     when(nd.effects) {
         let (f_al, f_fr) = (rt.fn_alloc, rt.fn_free);
