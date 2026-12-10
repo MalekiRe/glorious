@@ -1,0 +1,106 @@
+// Intermediate representation (IR) for parsed C declarations extracted from Clang.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+
+pub struct CField {
+    pub name: String,
+    pub qual_type: String,
+    pub desugared_type: String,
+    pub is_bitfield: Bool
+}
+
+pub struct CRecord {
+    pub id: String,
+    pub tag_name: String,       // C struct/union tag (empty if anonymous)
+    pub emit_name: String,      // Final Glorious type name
+    pub is_union: Bool,
+    pub is_complete: Bool,
+    pub has_bitfields: Bool,
+    pub has_anon_record: Bool,
+    pub has_flex_array: Bool,
+    pub fields: Vec<CField>,
+    pub from_target: Bool,
+    pub c_size: usize,          // 0 if unknown/opaque
+    pub c_align: usize,         // 0 if unknown/opaque
+    pub probe_expr: String      // C type expression for sizeof/alignof probe (e.g. "struct Foo" or "Bar")
+}
+
+pub struct CEnumConst {
+    pub name: String,
+    pub value: i64,
+    pub is_unsigned: Bool,
+    pub raw_value: String
+}
+
+pub struct CEnum {
+    pub id: String,
+    pub tag_name: String,
+    pub emit_name: String,
+    pub underlying_type: String,
+    pub consts: Vec<CEnumConst>,
+    pub from_target: Bool
+}
+
+pub struct CTypedef {
+    pub id: String,
+    pub name: String,
+    pub qual_type: String,
+    pub desugared_type: String,
+    pub target_decl_id: String, // AST node id of RecordDecl / EnumDecl if typedef of tag
+    pub from_target: Bool
+}
+
+pub struct CParam {
+    pub name: String,
+    pub qual_type: String,
+    pub desugared_type: String
+}
+
+pub struct CFunc {
+    pub name: String,
+    pub ret_qual: String,
+    pub ret_desugared: String,
+    pub params: Vec<CParam>,
+    pub is_variadic: Bool,
+    pub raw_sig: String,
+    pub from_target: Bool
+}
+
+pub struct CMacroConst {
+    pub name: String,
+    pub gl_type: String,        // "i32", "u32", "i64", "u64", "f32", "f64", "u8", "&'static str"
+    pub gl_expr: String,        // Glorious literal expression
+    pub raw_value: String
+}
+
+pub struct ParsedHeader {
+    pub records: Vec<CRecord>,
+    pub enums: Vec<CEnum>,
+    pub typedefs: Vec<CTypedef>,
+    pub funcs: Vec<CFunc>,
+    pub macros: Vec<CMacroConst>,
+    // Lookup tables (index into vectors above)
+    pub record_by_id: HashMap<String, usize>,
+    pub record_by_tag: HashMap<String, usize>,     // "struct Foo" / "union Bar" -> idx
+    pub record_by_emit: HashMap<String, usize>,    // "Foo" -> idx
+    pub enum_by_id: HashMap<String, usize>,
+    pub enum_by_tag: HashMap<String, usize>,       // "enum Status" -> idx
+    pub typedef_by_name: HashMap<String, usize>    // "Flags" -> idx
+}
+
+pub fn empty_parsed_header() -> ParsedHeader {
+    ParsedHeader {
+        records: Vec::new(),
+        enums: Vec::new(),
+        typedefs: Vec::new(),
+        funcs: Vec::new(),
+        macros: Vec::new(),
+        record_by_id: HashMap::new(),
+        record_by_tag: HashMap::new(),
+        record_by_emit: HashMap::new(),
+        enum_by_id: HashMap::new(),
+        enum_by_tag: HashMap::new(),
+        typedef_by_name: HashMap::new()
+    }
+}

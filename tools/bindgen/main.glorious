@@ -1,0 +1,61 @@
+// glorious-bindgen: Zero-boilerplate, self-hosted C header importer for Glorious.
+//
+// Invokes Clang's native JSON AST dumper (`-Xclang -ast-dump=json`), macro dumper
+// (`-dM -E` / `-dD -E`), and exact layout probe (`sizeof` / `_Alignof`) directly
+// from pure Glorious — zero Python or external runtime dependencies.
+
+pub mod cli;
+pub mod model;
+pub mod ctype;
+pub mod clang;
+pub mod emit;
+
+use std::vec::{Vec};
+use std::host::{run_host, args, print, println, eprintln, read_text, write_text, exit};
+use cli::{parse_args, usage_text};
+use clang::{parse_c_header};
+use emit::{generate_bindings};
+
+fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
+    eprintln(str_cat(("glorious-bindgen: error: ", msg)).as_str());
+    exit(code)
+}
+
+fn main() -> i64 {
+    run_host({
+        let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
+        let cfg = match(parse_args(&argv)) {
+            Err(why) => fail(2i32, why.as_str()); cli::default_config(),
+            Ok(c) => c
+        };
+        when(cfg.show_help) {
+            println(usage_text());
+            exit(0i32)
+        };
+        // Fast, clear diagnostic when the input header file does not exist or cannot be read
+        match(read_text(cfg.header.as_str())) {
+            Err(e) => fail(1i32, str_cat(("cannot read header `", cfg.header.as_str(), "` (errno ", e.code, ")")).as_str()),
+            Ok(_) => ()
+        };
+
+        let mut parsed = match(parse_c_header(&cfg)) {
+            Ok(h) => h,
+            Err(why) => fail(1i32, why.as_str()); model::empty_parsed_header()
+        };
+
+        let code_out = match(generate_bindings(&cfg, &mut parsed)) {
+            Ok(s) => s,
+            Err(why) => fail(1i32, why.as_str()); String::new()
+        };
+
+        if(cfg.output.is_empty()) {
+            print(code_out.as_str())
+        } else {
+            match(write_text(cfg.output.as_str(), code_out.as_str())) {
+                Ok(_) => (),
+                Err(e) => fail(1i32, str_cat(("cannot write output `", cfg.output.as_str(), "` (errno ", e.code, ")")).as_str())
+            }
+        };
+        exit(0i32)
+    })
+}
