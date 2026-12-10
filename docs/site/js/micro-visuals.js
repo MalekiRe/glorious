@@ -2972,7 +2972,7 @@ export function mountMicroVisual(id, canvas, initialState = {}) {
     const rectH = canvas.clientHeight || (typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect().height : 0);
     cssW = Math.max(180, Math.round(rectW || canvas.width || 420));
     cssH = Math.max(120, Math.round(rectH || canvas.height || 176));
-    uiScale = clamp(cssW / 460, 0.9, 1.85);
+    uiScale = clamp(cssW / 440, 0.9, 3.5);
     drawW = cssW / uiScale;
     drawH = cssH / uiScale;
 

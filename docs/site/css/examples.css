@@ -371,12 +371,13 @@ body.examples-body {
 }
 
 
-/* Bevy-Scale Readability on /examples/ */
-.gallery-sidebar { width: 268px !important; }
-.sidebar-group-title { font-size: 0.78rem !important; padding: 10px 16px 5px !important; }
-.demo-item { font-size: 0.95rem !important; padding: 8px 16px !important; }
-.stage-demo-title { font-size: clamp(1.6rem, 2.5vw, 2.05rem) !important; }
+/* Bevy-Scale Readability on /examples/ (rem-proportional across 1080p/1440p/4K) */
+.gallery-sidebar { width: 17rem !important; }
+.stage-inner { max-width: min(94vw, 94rem) !important; padding: 1.75rem clamp(1.2rem, 3vw, 2.5rem) 4rem !important; }
+.sidebar-group-title { font-size: 0.78rem !important; padding: 0.65rem 1rem 0.35rem !important; }
+.demo-item { font-size: 0.95rem !important; padding: 0.5rem 1rem !important; }
+.stage-demo-title { font-size: clamp(1.6rem, 2.5vw, 2.15rem) !important; }
 .stage-demo-tagline { font-size: 1.06rem !important; color: var(--text-1) !important; }
-.stage-frame { border-radius: 10px !important; }
-.stage-viewport-wrap, .stage-container { min-height: 520px !important; }
-.stage-canvas { max-height: 700px !important; }
+.stage-frame { border-radius: 0.625rem !important; }
+.stage-viewport-wrap, .stage-container { min-height: 32rem !important; }
+.stage-canvas { max-height: 44rem !important; }
