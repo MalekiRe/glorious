@@ -2951,3 +2951,22 @@ pub fn dropdown_change_count(app: &UiApp, dd: Entity) -> u32 {
         None => 0u32
     }
 }
+
+pub fn close_all_dropdowns(w: &mut UiWorld) {
+    let mut to_close: Vec<Entity> = Vec::new();
+    let n = Vec::len(&w.dropdowns.dense);
+    let mut i = 0usize;
+    while({ i < n }) {
+        let dd = Vec::index(&w.dropdowns.dense, i);
+        if(dd.open) {
+            Vec::push(&mut to_close, dd.popup);
+            Vec::index_mut(&mut w.dropdowns.dense, i).open = false
+        } else { () };
+        i = i + 1usize
+    };
+    let mut ci = 0usize;
+    while({ ci < Vec::len(&to_close) }) {
+        UiWorld::close_subtree(w, *Vec::index(&to_close, ci));
+        ci = ci + 1usize
+    }
+}
