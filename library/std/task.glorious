@@ -10,21 +10,16 @@ use std::c::{malloc, free};
 use std::thread::{spawn_os, join_os, OsThread, AtomicInt, fetch_add};
 
 extern "C" {
-    fn eventfd(initval: u32, flags: i32) -> i32;
-    fn read(fd: i32, buf: usize, n: usize) -> isize;
-    fn write(fd: i32, buf: usize, n: usize) -> isize;
-    fn close(fd: i32) -> i32;
-    fn calloc(nmemb: usize, size: usize) -> usize;
-    fn pthread_mutex_init(m: usize, attr: usize) -> i32;
-    fn pthread_mutex_destroy(m: usize) -> i32;
-    fn pthread_mutex_lock(m: usize) -> i32;
-    fn pthread_mutex_unlock(m: usize) -> i32;
-    fn pthread_cond_init(c: usize, attr: usize) -> i32;
-    fn pthread_cond_destroy(c: usize) -> i32;
-    fn pthread_cond_wait(c: usize, m: usize) -> i32;
-    fn pthread_cond_signal(c: usize) -> i32;
-    fn pthread_cond_broadcast(c: usize) -> i32;
-    fn __errno_location() -> usize;
+    fn glo_abi_pool_sync_new() -> usize;
+    fn glo_abi_pool_sync_destroy(p: usize);
+    fn glo_abi_pool_sync_read_epoch(p: usize) -> i64;
+    fn glo_abi_pool_sync_notify_one(p: usize);
+    fn glo_abi_pool_sync_shutdown_all(p: usize);
+    fn glo_abi_pool_sync_wait_if_unchanged(p: usize, seen_epoch: i64) -> i32;
+    fn glo_abi_task_event_new() -> usize;
+    fn glo_abi_task_event_signal(ev: usize);
+    fn glo_abi_task_event_wait(ev: usize);
+    fn glo_abi_task_event_destroy(ev: usize);
 }
 
 // ---- Internal linear cell for arbitrary `T: Use<[1, 1]>` across OS threads ----
@@ -49,12 +44,12 @@ fn put_lcell<T>(h: LinearCell<T>, value: T) where T: Use<[1, 1]> {
 struct TaskSlot<T> {
     state: i64,
     result: Option<T>,
-    done_efd: i32
+    done_ev: usize
 }
 
 enum TaskInner<T> {
     Inline(T),
-    Pooled { slot: LinearCell<TaskSlot<T>>, done_efd: i32 }
+    Pooled { slot: LinearCell<TaskSlot<T>>, done_ev: usize }
 }
 
 // Work that was started: its result is had by waiting for it. A handle has
@@ -78,86 +73,75 @@ pub effect TaskControl<T> {
     [1, 1] cancel_task(task: Task<T>) -> CancelOutcome<T>
 }
 
-// ---- Blocking eventfd helpers for zero-spin task completion ----
+// ---- Blocking portable completion event helpers (zero-spin across Linux/macOS/Windows) ----
 
-unsafe fn efd_create_blocking() -> i32 {
-    // `EFD_CLOEXEC` = 524288.
-    let fd = eventfd(0u32, 524288i32);
-    if(fd < 0i32) { abort("eventfd failed in task pool") } else { fd }
+unsafe fn task_ev_create() -> usize {
+    let ev = glo_abi_task_event_new();
+    if(ev == 0usize) { abort("task completion event creation failed") } else { ev }
 }
 
-unsafe fn efd_signal(fd: i32) {
-    if(fd >= 0i32) {
-        let buf = malloc(8usize);
-        ptr_write(buf, 64, 1);
-        let _ = write(fd, buf, 8usize);
-        free(buf)
-    } else { () }
+unsafe fn task_ev_signal(ev: usize) {
+    if(ev != 0usize) { glo_abi_task_event_signal(ev) } else { () }
 }
 
-unsafe fn efd_wait_blocking(fd: i32) {
-    let buf = malloc(8usize);
-    let mut done = false;
-    while({ not(done) }) {
-        let k = int(read(fd, buf, 8usize));
-        if(k >= 0) { done = true } else {
-            let err = ptr_read<i64>(__errno_location(), 32);
-            if(err == 4) { () } else { done = true }
-        }
-    };
-    free(buf)
+unsafe fn task_ev_wait(ev: usize) {
+    if(ev != 0usize) { glo_abi_task_event_wait(ev) } else { () }
+}
+
+unsafe fn task_ev_destroy(ev: usize) {
+    if(ev != 0usize) { glo_abi_task_event_destroy(ev) } else { () }
 }
 
 // ---- Pooled task join / cancel (race-free with worker completion) ----
 
-fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_efd: i32) -> Result<T, TaskError> where T: Use<[1, 1]> {
+fn join_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> Result<T, TaskError> where T: Use<[1, 1]> {
     let s = take_lcell(slot);
     match(s) {
-        TaskSlot { state, result, done_efd: sfd } =>
+        TaskSlot { state, result, done_ev: sev } =>
             if(state == 2) {
-                put_lcell(slot, TaskSlot { state: 2, result: None, done_efd: 0i32 - 1i32 });
-                unsafe { discard(close(done_efd)) };
+                put_lcell(slot, TaskSlot { state: 2, result: None, done_ev: 0usize });
+                unsafe { task_ev_destroy(done_ev) };
                 match(result) {
                     Some(v) => Ok(v),
                     None => Err(TaskError::Failed)
                 }
             } else if(state == 3) {
-                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
-                unsafe { discard(close(done_efd)) };
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                unsafe { task_ev_destroy(done_ev) };
                 Err(TaskError::Cancelled)
             } else {
-                put_lcell(slot, TaskSlot { state: state, result: result, done_efd: sfd });
-                unsafe { efd_wait_blocking(done_efd) };
-                tail join_pooled(slot, done_efd)
+                put_lcell(slot, TaskSlot { state: state, result: result, done_ev: sev });
+                unsafe { task_ev_wait(done_ev) };
+                tail join_pooled(slot, done_ev)
             }
     }
 }
 
-fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_efd: i32) -> CancelOutcome<T> where T: Use<[1, 1]> {
+fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_ev: usize) -> CancelOutcome<T> where T: Use<[1, 1]> {
     let s = take_lcell(slot);
     match(s) {
-        TaskSlot { state, result, done_efd: sfd } =>
+        TaskSlot { state, result, done_ev: sev } =>
             if(state == 0) {
                 // Cancelled before any worker started it!
-                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
-                unsafe { discard(close(done_efd)) };
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                unsafe { task_ev_destroy(done_ev) };
                 CancelOutcome::Cancelled
             } else if(state == 2) {
-                put_lcell(slot, TaskSlot { state: 2, result: None, done_efd: 0i32 - 1i32 });
-                unsafe { discard(close(done_efd)) };
+                put_lcell(slot, TaskSlot { state: 2, result: None, done_ev: 0usize });
+                unsafe { task_ev_destroy(done_ev) };
                 match(result) {
                     Some(v) => CancelOutcome::Completed(v),
                     None => CancelOutcome::Cancelled
                 }
             } else if(state == 3) {
-                put_lcell(slot, TaskSlot { state: 3, result: result, done_efd: 0i32 - 1i32 });
-                unsafe { discard(close(done_efd)) };
+                put_lcell(slot, TaskSlot { state: 3, result: result, done_ev: 0usize });
+                unsafe { task_ev_destroy(done_ev) };
                 CancelOutcome::Cancelled
             } else {
                 // Already running on a worker; wait cleanly until completion so no resources leak.
-                put_lcell(slot, TaskSlot { state: state, result: result, done_efd: sfd });
-                unsafe { efd_wait_blocking(done_efd) };
-                tail cancel_pooled(slot, done_efd)
+                put_lcell(slot, TaskSlot { state: state, result: result, done_ev: sev });
+                unsafe { task_ev_wait(done_ev) };
+                tail cancel_pooled(slot, done_ev)
             }
     }
 }
@@ -165,88 +149,56 @@ fn cancel_pooled<T>(slot: LinearCell<TaskSlot<T>>, done_efd: i32) -> CancelOutco
 fn finish_join<T>(task: Task<T>) -> Result<T, TaskError> where T: Use<[1, 1]> {
     match(task) {
         Task { inner: TaskInner::Inline(result) } => Ok(result),
-        Task { inner: TaskInner::Pooled { slot, done_efd } } => join_pooled(slot, done_efd)
+        Task { inner: TaskInner::Pooled { slot, done_ev } } => join_pooled(slot, done_ev)
     }
 }
 
 fn finish_cancel<T>(task: Task<T>) -> CancelOutcome<T> where T: Use<[1, 1]> {
     match(task) {
         Task { inner: TaskInner::Inline(result) } => CancelOutcome::Completed(result),
-        Task { inner: TaskInner::Pooled { slot, done_efd } } => cancel_pooled(slot, done_efd)
+        Task { inner: TaskInner::Pooled { slot, done_ev } } => cancel_pooled(slot, done_ev)
     }
 }
 
 // The simplest provider: work runs where it is spawned, to its end, so
 // waiting for it finds it done and asking it to stop finds it finished.
-pub fn run_inline<T, R>(body: fn() -> R / {Spawn<T>, TaskControl<T>}) -> R where T: Use<[1, 1]>, R: Use<[1, 1]> {
+pub fn run_inline<T, R, e: EffectRow>(body: fn() -> R / Spawn<T> + TaskControl<T> + e) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
     handle body() {
         spawn(work, k) => k(Task { inner: TaskInner::Inline(work()) }),
         join(task, k) => k(finish_join(task)),
-        cancel_task(task, k) => k(finish_cancel(task))
+        cancel_task(task, k) => k(finish_cancel(task)),
+        x => x
     }
 }
 
 // ---- Multi-Threaded Work-Stealing Executor (`run_pool`, `run_async`) ----
-
-// PoolSync layout (112 bytes):
-//   0..40:  pthread_mutex_t
-//   48..96: pthread_cond_t
-//   96:     epoch (i64)
-//   104:    shutdown (i64)
-const SYNC_MUTEX: usize = 0;
-const SYNC_COND: usize = 48;
-const SYNC_EPOCH: usize = 96;
-const SYNC_SHUTDOWN: usize = 104;
+// Uses target-compiled ABI shims for `pthread_mutex_t` / `pthread_cond_t` (or Win32
+// SRWLOCK / CONDITION_VARIABLE on Windows) with zero hardcoded struct offsets.
 
 unsafe fn sync_new() -> usize {
-    let p = calloc(1usize, 112usize);
-    if(p == 0usize) { abort("calloc failed for task pool sync") } else { () };
-    discard(pthread_mutex_init(p + SYNC_MUTEX, 0usize));
-    discard(pthread_cond_init(p + SYNC_COND, 0usize));
-    ptr_write(p + SYNC_EPOCH, 64, 0);
-    ptr_write(p + SYNC_SHUTDOWN, 64, 0);
-    p
+    let p = glo_abi_pool_sync_new();
+    if(p == 0usize) { abort("calloc failed for task pool sync") } else { p }
 }
 
 unsafe fn sync_destroy(p: usize) {
-    discard(pthread_cond_destroy(p + SYNC_COND));
-    discard(pthread_mutex_destroy(p + SYNC_MUTEX));
-    free(p)
+    glo_abi_pool_sync_destroy(p)
 }
 
 unsafe fn sync_read_epoch(p: usize) -> i64 {
-    discard(pthread_mutex_lock(p + SYNC_MUTEX));
-    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
-    discard(pthread_mutex_unlock(p + SYNC_MUTEX));
-    ep
+    glo_abi_pool_sync_read_epoch(p)
 }
 
 unsafe fn sync_notify_one(p: usize) {
-    discard(pthread_mutex_lock(p + SYNC_MUTEX));
-    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
-    ptr_write(p + SYNC_EPOCH, 64, ep + 1);
-    discard(pthread_cond_signal(p + SYNC_COND));
-    discard(pthread_mutex_unlock(p + SYNC_MUTEX))
+    glo_abi_pool_sync_notify_one(p)
 }
 
 unsafe fn sync_shutdown_all(p: usize) {
-    discard(pthread_mutex_lock(p + SYNC_MUTEX));
-    let ep = ptr_read<i64>(p + SYNC_EPOCH, 64);
-    ptr_write(p + SYNC_EPOCH, 64, ep + 1);
-    ptr_write(p + SYNC_SHUTDOWN, 64, 1);
-    discard(pthread_cond_broadcast(p + SYNC_COND));
-    discard(pthread_mutex_unlock(p + SYNC_MUTEX))
+    glo_abi_pool_sync_shutdown_all(p)
 }
 
 // Sleep until `epoch` changes or `shutdown` is set; returns true if shutting down.
 unsafe fn sync_wait_if_unchanged(p: usize, seen_epoch: i64) -> Bool {
-    discard(pthread_mutex_lock(p + SYNC_MUTEX));
-    while({ ptr_read<i64>(p + SYNC_EPOCH, 64) == seen_epoch and { ptr_read<i64>(p + SYNC_SHUTDOWN, 64) == 0 } }) {
-        discard(pthread_cond_wait(p + SYNC_COND, p + SYNC_MUTEX))
-    };
-    let shutting_down = ptr_read<i64>(p + SYNC_SHUTDOWN, 64) != 0;
-    discard(pthread_mutex_unlock(p + SYNC_MUTEX));
-    shutting_down
+    glo_abi_pool_sync_wait_if_unchanged(p, seen_epoch) != 0i32
 }
 
 struct PoolJob<T> {
@@ -291,12 +243,12 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
         PoolJob { work, slot } =>
             let s = take_lcell(slot);
             let should_run = match(s) {
-                TaskSlot { state, result, done_efd } =>
+                TaskSlot { state, result, done_ev } =>
                     if(state == 0) {
-                        put_lcell(slot, TaskSlot { state: 1, result: result, done_efd: done_efd });
+                        put_lcell(slot, TaskSlot { state: 1, result: result, done_ev: done_ev });
                         true
                     } else {
-                        put_lcell(slot, TaskSlot { state: state, result: result, done_efd: done_efd });
+                        put_lcell(slot, TaskSlot { state: state, result: result, done_ev: done_ev });
                         false
                     }
             };
@@ -304,16 +256,16 @@ fn execute_job<T>(job: PoolJob<T>) where T: Use<[1, 1]> {
                 let r = work();
                 let s2 = take_lcell(slot);
                 match(s2) {
-                    TaskSlot { state: _, result: old_res, done_efd } =>
+                    TaskSlot { state: _, result: old_res, done_ev } =>
                         // Discard unused `old_res` (guaranteed `None` in state 1).
                         match(old_res) {
                             Some(_) => abort("task slot already populated"),
                             None => ()
                         };
-                        // Signal `done_efd` BEFORE releasing the slot lock so
-                        // `join`/`cancel_task` can never close `done_efd` early!
-                        unsafe { efd_signal(done_efd) };
-                        put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_efd: done_efd })
+                        // Signal `done_ev` BEFORE releasing the slot lock so
+                        // `join`/`cancel_task` can never destroy `done_ev` early!
+                        unsafe { task_ev_signal(done_ev) };
+                        put_lcell(slot, TaskSlot { state: 2, result: Some(r), done_ev: done_ev })
                 }
             } else { () }
     }
@@ -369,15 +321,15 @@ fn submit_pooled<T>(
     work: fn() -> T / {}
 ) -> Task<T> where T: Use<[1, 1]> {
     let n = Vec::len(deques);
-    let done_efd = unsafe { efd_create_blocking() };
-    let slot = new_lcell(TaskSlot { state: 0, result: None, done_efd: done_efd });
+    let done_ev = unsafe { task_ev_create() };
+    let slot = new_lcell(TaskSlot { state: 0, result: None, done_ev: done_ev });
     let idx = (fetch_add(rr, 1) as usize) % n;
     let dq_cell = *Vec::index(deques, idx);
     let mut dq = take_lcell(dq_cell);
     VecDeque::push_back(&mut dq, PoolJob { work: work, slot: slot });
     put_lcell(dq_cell, dq);
     unsafe { sync_notify_one(sync_ptr) };
-    Task { inner: TaskInner::Pooled { slot: slot, done_efd: done_efd } }
+    Task { inner: TaskInner::Pooled { slot: slot, done_ev: done_ev } }
 }
 
 // Run a computation with a real OS-backed multi-threaded work-stealing thread

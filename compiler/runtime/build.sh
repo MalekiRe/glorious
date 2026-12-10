@@ -89,5 +89,7 @@ trap 'rm -rf "$tmp"' EXIT
 "$cc" -O2 $extra_cflags -c "$root/compiler/runtime/switch.S" -o "$tmp/switch.o"
 # shellcheck disable=SC2086
 "$cc" -O2 $extra_cflags -ffunction-sections -fdata-sections -c "$root/compiler/runtime/intrinsics.c" -o "$tmp/intrinsics.o"
-"$ar_bin" rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o" "$tmp/intrinsics.o"
+# shellcheck disable=SC2086
+"$cc" -O2 $extra_cflags -ffunction-sections -fdata-sections -c "$root/compiler/runtime/abi_shims.c" -o "$tmp/abi_shims.o"
+"$ar_bin" rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o" "$tmp/intrinsics.o" "$tmp/abi_shims.o"
 mv -f "$tmp/libglorious_rt.a" "$out"

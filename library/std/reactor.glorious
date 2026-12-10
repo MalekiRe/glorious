@@ -59,17 +59,17 @@ const WAKE_TOKEN: u64 = 4611686018427387901u64;
 const MAX_EPOLL_EVENTS: usize = 64;
 
 extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: usize) -> i32;
-    fn epoll_wait(epfd: i32, events: usize, maxevents: i32, timeout: i32) -> i32;
-    fn eventfd(initval: u32, flags: i32) -> i32;
-    fn timerfd_create(clockid: i32, flags: i32) -> i32;
-    fn timerfd_settime(fd: i32, flags: i32, new_value: usize, old_value: usize) -> i32;
-    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i32;
-    fn clock_gettime(clock: i32, tp: usize) -> i32;
+    fn glo_abi_epoll_create() -> i32;
+    fn glo_abi_epoll_ctl(epfd: i32, op: i32, fd: i32, events: u32, token: u64) -> i32;
+    fn glo_abi_epoll_wait(epfd: i32, out_events: usize, out_tokens: usize, maxevents: i32, timeout_ms: i32) -> i32;
+    fn glo_abi_eventfd_create(initval: u32, nonblocking: i32) -> i32;
+    fn glo_abi_timerfd_create() -> i32;
+    fn glo_abi_timerfd_settime(fd: i32, abstime: i32, secs: i64, nanos: i64) -> i32;
+    fn glo_abi_set_nonblocking(fd: i32, on: i32) -> i32;
+    fn glo_abi_clock_ns(which: i32) -> i64;
+    fn glo_abi_close(fd: i32) -> i32;
     fn read(fd: i32, buf: usize, n: usize) -> isize;
     fn write(fd: i32, buf: usize, n: usize) -> isize;
-    fn close(fd: i32) -> i32;
     fn __errno_location() -> usize;
 }
 
@@ -81,37 +81,18 @@ unsafe fn last_error() -> IoError {
 
 // Monotonic clock reading in nanoseconds (`CLOCK_MONOTONIC`).
 pub fn monotonic_now_ns() -> i64 {
-    unsafe {
-        let ts = malloc(16usize);
-        let _ = clock_gettime(CLOCK_MONOTONIC, ts);
-        let ns = ptr_read<i64>(ts, 64) * 1000000000 + ptr_read<i64>(ts + 8usize, 64);
-        free(ts);
-        ns
-    }
+    unsafe { glo_abi_clock_ns(1i32) }
 }
 
 // Calendar clock reading in nanoseconds since Unix epoch (`CLOCK_REALTIME`).
 pub fn realtime_now_ns() -> i64 {
-    unsafe {
-        let ts = malloc(16usize);
-        let _ = clock_gettime(CLOCK_REALTIME, ts);
-        let ns = ptr_read<i64>(ts, 64) * 1000000000 + ptr_read<i64>(ts + 8usize, 64);
-        free(ts);
-        ns
-    }
+    unsafe { glo_abi_clock_ns(0i32) }
 }
 
-// Enable or disable `O_NONBLOCK` on a file descriptor via `fcntl`.
+// Enable or disable `O_NONBLOCK` on a file descriptor via target ABI shim.
 pub fn set_nonblocking(fd: i32, on: Bool) -> Result<(), IoError> {
     unsafe {
-        let flags = fcntl(fd, F_GETFL, 0);
-        if(flags < 0i32) { Err(last_error()) } else {
-            let cur = int(flags);
-            let next = if(on) { int_or(cur, O_NONBLOCK) } else {
-                if(int_and(cur, O_NONBLOCK) != 0) { cur - O_NONBLOCK } else { cur }
-            };
-            if(fcntl(fd, F_SETFL, next) < 0i32) { Err(last_error()) } else { Ok(()) }
-        }
+        if(glo_abi_set_nonblocking(fd, if(on) { 1i32 } else { 0i32 }) < 0i32) { Err(last_error()) } else { Ok(()) }
     }
 }
 
@@ -127,7 +108,7 @@ pub struct Epoll { fd: i32 }
 impl Epoll {
     pub fn new() -> Result<Self, IoError> {
         unsafe {
-            let fd = epoll_create1(EPOLL_CLOEXEC);
+            let fd = glo_abi_epoll_create();
             if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
         }
     }
@@ -144,47 +125,37 @@ impl Epoll {
 
     pub fn delete(ep: &Self, fd: i32) -> Result<(), IoError> {
         unsafe {
-            let r = epoll_ctl(ep.fd, EPOLL_CTL_DEL, fd, 0usize);
+            let r = glo_abi_epoll_ctl(ep.fd, EPOLL_CTL_DEL, fd, 0u32, 0u64);
             if(r < 0i32) { Err(last_error()) } else { Ok(()) }
         }
     }
 
     // Wait up to `timeout_ms` (-1 = indefinitely, 0 = poll) for up to
     // `max_events` readiness events, transparently retrying on `EINTR`.
+    // Uses target-compiled C ABI shim so x86-64 (12B packed) and aarch64 (16B)
+    // `struct epoll_event` layouts are both exact.
     pub fn wait(ep: &Self, max_events: usize, timeout_ms: i32) -> Result<Vec<EpollEvent>, IoError> {
         let cap = if(max_events < 1) { 1 } else { max_events };
         unsafe {
-            // x86-64 `struct epoll_event` is packed: 12 bytes (u32 events @ 0, u64 data @ 4).
-            let buf = malloc(cap * 12usize);
-            let mut n = 0i32 - 1i32;
-            let mut failed: Option<IoError> = None;
-            let mut waiting = true;
-            while({ waiting }) {
-                let r = epoll_wait(ep.fd, buf, cap as i32, timeout_ms);
-                if(r < 0i32) {
-                    let e = last_error();
-                    if(e.code == EINTR) { () } else { failed = Some(e); waiting = false }
-                } else {
-                    n = r;
-                    waiting = false
-                }
+            let ev_buf = malloc(cap * 4usize);
+            let tok_buf = malloc(cap * 8usize);
+            let n = glo_abi_epoll_wait(ep.fd, ev_buf, tok_buf, cap as i32, timeout_ms);
+            let out = if(n < 0i32) {
+                Err(last_error())
+            } else {
+                let count = n as usize;
+                let mut events = Vec::with_capacity(count);
+                let mut i = 0usize;
+                while({ i < count }) {
+                    let ev: u32 = to(ptr_read<i64>(ev_buf + i * 4usize, -32));
+                    let tok: u64 = ptr_read<usize>(tok_buf + i * 8usize, -64) as u64;
+                    Vec::push(&mut events, EpollEvent { events: ev, token: tok });
+                    i = i + 1usize
+                };
+                Ok(events)
             };
-            let out = match(failed) {
-                Some(e) => Err(e),
-                None =>
-                    let mut events = Vec::with_capacity(n as usize);
-                    let mut i = 0usize;
-                    let count = n as usize;
-                    while({ i < count }) {
-                        let at = buf + i * 12usize;
-                        let ev: u32 = to(ptr_read<i64>(at, -32));
-                        let tok: u64 = ptr_read<usize>(at + 4usize, -64) as u64;
-                        Vec::push(&mut events, EpollEvent { events: ev, token: tok });
-                        i = i + 1usize
-                    };
-                    Ok(events)
-            };
-            free(buf);
+            free(ev_buf);
+            free(tok_buf);
             out
         }
     }
@@ -192,20 +163,14 @@ impl Epoll {
 
 impl Drop for Epoll {
     fn drop(ep: &mut Epoll) {
-        if(ep.fd >= 0i32) { unsafe { discard(close(ep.fd)) } } else { () }
+        if(ep.fd >= 0i32) { unsafe { discard(glo_abi_close(ep.fd)) } } else { () }
     }
 }
 
 fn epoll_ctl_raw(epfd: i32, op: i32, fd: i32, events: u32, token: u64) -> Result<(), IoError> {
     unsafe {
-        let ev = malloc(12usize);
-        ptr_write(ev, 32, int(events));
-        ptr_write(ev + 4usize, 32, (token % 4294967296u64) as i64);
-        ptr_write(ev + 8usize, 32, (token / 4294967296u64) as i64);
-        let r = epoll_ctl(epfd, op, fd, ev);
-        let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
-        free(ev);
-        got
+        let r = glo_abi_epoll_ctl(epfd, op, fd, events, token);
+        if(r < 0i32) { Err(last_error()) } else { Ok(()) }
     }
 }
 
@@ -216,9 +181,8 @@ pub struct EventFd { fd: i32 }
 
 impl EventFd {
     pub fn new(initial: u32, nonblocking: Bool) -> Result<Self, IoError> {
-        let flags = if(nonblocking) { EFD_CLOEXEC + EFD_NONBLOCK } else { EFD_CLOEXEC };
         unsafe {
-            let fd = eventfd(initial, flags);
+            let fd = glo_abi_eventfd_create(initial, if(nonblocking) { 1i32 } else { 0i32 });
             if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
         }
     }
@@ -263,7 +227,7 @@ impl EventFd {
 
 impl Drop for EventFd {
     fn drop(ev: &mut EventFd) {
-        if(ev.fd >= 0i32) { unsafe { discard(close(ev.fd)) } } else { () }
+        if(ev.fd >= 0i32) { unsafe { discard(glo_abi_close(ev.fd)) } } else { () }
     }
 }
 
@@ -275,7 +239,7 @@ pub struct TimerFd { fd: i32 }
 impl TimerFd {
     pub fn new() -> Result<Self, IoError> {
         unsafe {
-            let fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC + TFD_NONBLOCK);
+            let fd = glo_abi_timerfd_create();
             if(fd < 0i32) { Err(last_error()) } else { Ok(Self { fd: fd }) }
         }
     }
@@ -288,31 +252,16 @@ impl TimerFd {
         let secs = clamped / 1000000000;
         let nanos = clamped % 1000000000;
         unsafe {
-            // `struct itimerspec`: it_interval (16B @ 0), it_value (16B @ 16).
-            let spec = malloc(32usize);
-            ptr_write(spec, 64, 0);
-            ptr_write(spec + 8usize, 64, 0);
-            ptr_write(spec + 16usize, 64, secs);
-            ptr_write(spec + 24usize, 64, nanos);
-            let r = timerfd_settime(t.fd, TFD_TIMER_ABSTIME, spec, 0usize);
-            let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
-            free(spec);
-            got
+            let r = glo_abi_timerfd_settime(t.fd, 1i32, secs, nanos);
+            if(r < 0i32) { Err(last_error()) } else { Ok(()) }
         }
     }
 
     // Disarm the timer.
     pub fn disarm(t: &Self) -> Result<(), IoError> {
         unsafe {
-            let spec = malloc(32usize);
-            ptr_write(spec, 64, 0);
-            ptr_write(spec + 8usize, 64, 0);
-            ptr_write(spec + 16usize, 64, 0);
-            ptr_write(spec + 24usize, 64, 0);
-            let r = timerfd_settime(t.fd, 0i32, spec, 0usize);
-            let got = if(r < 0i32) { Err(last_error()) } else { Ok(()) };
-            free(spec);
-            got
+            let r = glo_abi_timerfd_settime(t.fd, 0i32, 0, 0);
+            if(r < 0i32) { Err(last_error()) } else { Ok(()) }
         }
     }
 
@@ -342,7 +291,7 @@ impl TimerFd {
 
 impl Drop for TimerFd {
     fn drop(t: &mut TimerFd) {
-        if(t.fd >= 0i32) { unsafe { discard(close(t.fd)) } } else { () }
+        if(t.fd >= 0i32) { unsafe { discard(glo_abi_close(t.fd)) } } else { () }
     }
 }
 
@@ -411,7 +360,7 @@ fn write_all_loop(fd: i32, bytes: Vec<u8>) -> Result<(), IoError> / {Net} {
 
 fn close_fd_result(fd: i32) -> Result<(), IoError> {
     unsafe {
-        if(close(fd) < 0i32) { Err(last_error()) } else { Ok(()) }
+        if(glo_abi_close(fd) < 0i32) { Err(last_error()) } else { Ok(()) }
     }
 }
 

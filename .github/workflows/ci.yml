@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check POSIX shell scripts
-        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh
+        run: shellcheck compiler/bootstrap/*.sh compiler/runtime/build.sh tests/release/*.sh tests/ci/stage2-ci.sh tests/ci/native-suite.sh tests/ci/test-win-cross.sh
 
   formal:
     name: formal (Lean 4 Core soundness proofs)
@@ -102,13 +102,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Install clang-${{ env.LLVM }}
+      - name: Install clang-${{ env.LLVM }}, lld-${{ env.LLVM }}, mingw-w64, and Zig 0.14
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q
-          sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM"
+          sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM" "llvm-$LLVM" gcc-mingw-w64-x86-64 mingw-w64-x86-64-dev
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+          ZIG_VER="0.14.0"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VER}/zig-linux-x86_64-${ZIG_VER}.tar.xz" -o /tmp/zig.tar.xz
+          tar -xf /tmp/zig.tar.xz -C "$HOME"
+          rm -f /tmp/zig.tar.xz
+          echo "$HOME/zig-linux-x86_64-${ZIG_VER}" >> "$GITHUB_PATH"
       - name: Zero-Lean C99 bootstrap + Core IR fixed-point verification
         run: sh compiler/bootstrap/bootstrap.sh build/bootstrap
       - name: Build Stage 2 tools (glorious-build, glorious-lsp, glorious-fmt)
@@ -143,7 +148,7 @@ jobs:
           GLORIOUS_LIBRARY="$PWD/library" \
           GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a" \
             sh packages/tools/lsp/test/run.sh
-      - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, iroh)
+      - name: Core language & tooling suites (diag, comptime, async, intrinsics, simd, soa, prelude-polish, doc, wasm, cross, iroh)
         run: |
           export GLORIOUS="$PWD/build/bootstrap/glorious2"
           export GLORIOUS_LIBRARY="$PWD/library"
@@ -154,7 +159,26 @@ jobs:
           sh tests/ci/test-intrinsics.sh
           sh tests/ci/test-simd.sh
           sh tests/ci/test-soa.sh
+          sh tests/ci/test-prelude-polish.sh
+          sh packages/tools/doc/test/run.sh
+          sh tests/ci/test-win-cross.sh
+          # Verify WebAssembly emission and Node.js WebAssembly.validate on pure programs
+          "$GLORIOUS" wasm tests/formal/coerce.glorious -o /tmp/ci-coerce.wasm --library library
+          node -e 'const fs=require("fs"); const b=fs.readFileSync("/tmp/ci-coerce.wasm"); if(!WebAssembly.validate(b)) process.exit(1); console.log("wasm validate OK:", b.length, "bytes");'
+          rm -f /tmp/ci-coerce.wasm
           sh packages/iroh/test/run.sh
+      - name: Cross-compile Windows x86-64 toolchain (glorious2.exe + libglorious_rt_win64.a)
+        run: |
+          export GLORIOUS="$PWD/build/bootstrap/glorious2"
+          export GLORIOUS_LIBRARY="$PWD/library"
+          export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
+          export GLORIOUS_CACHE_DIR="$PWD/build/win64-cache"
+          mkdir -p "$GLORIOUS_CACHE_DIR"
+          "$GLORIOUS" native --target x86_64-windows-gnu compiler/glorious2.glorious -o build/bootstrap/glorious2.exe --library library --stats
+          win_rt=$(ls "$GLORIOUS_CACHE_DIR"/rt/libglorious_rt_x86_64-windows-gnu_*.a | head -n 1)
+          cp "$win_rt" build/bootstrap/libglorious_rt_win64.a
+          file build/bootstrap/glorious2.exe
+          ls -lh build/bootstrap/glorious2.exe build/bootstrap/libglorious_rt_win64.a
       - name: Upload Stage 2 toolchain artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -167,6 +191,35 @@ jobs:
             build/bootstrap/glorious-fmt
             build/bootstrap/libglorious_rt.a
           retention-days: 14
+      - name: Upload Windows x86-64 toolchain artifact (glorious-win64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: glorious-win64
+          path: |
+            build/bootstrap/glorious2.exe
+            build/bootstrap/libglorious_rt_win64.a
+          retention-days: 14
+
+  windows:
+    name: windows (native Windows x86-64 smoke suite)
+    needs: [bootstrap]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download glorious-win64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: glorious-win64
+          path: build/bootstrap
+      - name: Install MSYS2 UCRT64 clang + lld
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld"
+          "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run native Windows smoke suite (tests/ci/windows-smoke.ps1)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests/ci/windows-smoke.ps1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -187,13 +240,18 @@ jobs:
         with:
           name: glorious-vm
           path: compiler/vm/target/release
-      - name: Install clang-${{ env.LLVM }}
+      - name: Install clang-${{ env.LLVM }}, lld-${{ env.LLVM }}, mingw-w64, and Zig 0.14
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q
-          sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM"
+          sudo apt-get install -yq "clang-$LLVM" "lld-$LLVM" "llvm-$LLVM" gcc-mingw-w64-x86-64 mingw-w64-x86-64-dev
           echo "/usr/lib/llvm-$LLVM/bin" >> "$GITHUB_PATH"
+          ZIG_VER="0.14.0"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VER}/zig-linux-x86_64-${ZIG_VER}.tar.xz" -o /tmp/zig.tar.xz
+          tar -xf /tmp/zig.tar.xz -C "$HOME"
+          rm -f /tmp/zig.tar.xz
+          echo "$HOME/zig-linux-x86_64-${ZIG_VER}" >> "$GITHUB_PATH"
       - name: Package release (tests/release/package.sh)
         run: |
           chmod +x build/bootstrap/glorious* compiler/vm/target/release/glorious-vm

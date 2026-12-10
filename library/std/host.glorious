@@ -173,45 +173,46 @@ pub effect ChildProcess {
 }
 
 extern "C" {
-    fn open(path: usize, flags: i32, mode: i32) -> i32;
-    fn close(fd: i32) -> i32;
     fn read(fd: i32, buf: usize, n: usize) -> isize;
-    fn write(fd: i32, buf: usize, n: usize) -> isize;
-    fn rename(from: usize, to: usize) -> i32;
     fn getenv(name: usize) -> usize;
-    fn getcwd(buf: usize, n: usize) -> usize;
-    fn clock_gettime(clock: i32, at: usize) -> i32;
-    fn getrandom(buf: usize, n: usize, flags: u32) -> isize;
     fn __errno_location() -> usize;
-    fn opendir(path: usize) -> usize;
-    fn readdir(dir: usize) -> usize;
-    fn closedir(dir: usize) -> i32;
-    fn access(path: usize, mode: i32) -> i32;
-    fn mkdir(path: usize, mode: u32) -> i32;
-    fn unlink(path: usize) -> i32;
-    fn rmdir(path: usize) -> i32;
-    fn fork() -> i32;
-    fn execvp(file: usize, argv: usize) -> i32;
     fn _exit(code: i32);
-    fn waitpid(pid: i32, status: usize, options: i32) -> i32;
-    fn dup2(from: i32, to: i32) -> i32;
-    fn memfd_create(name: usize, flags: u32) -> i32;
-    fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
-    fn stat(path: usize, buf: usize) -> i32;
-    fn lstat(path: usize, buf: usize) -> i32;
-    fn nanosleep(asked: usize, left: usize) -> i32;
-    fn setenv(name: usize, value: usize, replace: i32) -> i32;
-    fn unsetenv(name: usize) -> i32;
-    fn chdir(path: usize) -> i32;
-    fn dlsym(handle: usize, name: usize) -> usize;
-    fn getuid() -> u32;
-    fn getpwuid(uid: u32) -> usize;
-    fn fsync(fd: i32) -> i32;
-    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i32;
-    fn pipe2(fds: usize, flags: i32) -> i32;
-    fn kill(pid: i32, signal: i32) -> i32;
-    fn poll(fds: usize, n: u64, timeout: i32) -> i32;
-    fn signal(number: i32, handler: usize) -> usize;
+
+    fn glo_abi_open(path: usize, mode: i32) -> i32;
+    fn glo_abi_close(fd: i32) -> i32;
+    fn glo_abi_lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn glo_abi_fsync(fd: i32) -> i32;
+    fn glo_abi_mkdir(path: usize) -> i32;
+    fn glo_abi_unlink(path: usize) -> i32;
+    fn glo_abi_rmdir(path: usize) -> i32;
+    fn glo_abi_rename(from: usize, to: usize) -> i32;
+    fn glo_abi_stat(path: usize, follow: i32, out6: usize) -> i32;
+    fn glo_abi_file_kind(path: usize) -> i32;
+    fn glo_abi_opendir(path: usize) -> usize;
+    fn glo_abi_readdir_name(dir: usize) -> usize;
+    fn glo_abi_closedir(dir: usize) -> i32;
+    fn glo_abi_getcwd(buf: usize, cap: usize) -> i32;
+    fn glo_abi_chdir(path: usize) -> i32;
+    fn glo_abi_clock_ns(which: i32) -> i64;
+    fn glo_abi_sleep_ns(secs: i64, nanos: i64);
+    fn glo_abi_getrandom_once(buf: usize, n: usize) -> i64;
+    fn glo_abi_get_args(out_buf: usize, out_len: usize) -> i32;
+    fn glo_abi_env_vars(out_buf: usize, out_len: usize) -> i32;
+    fn glo_abi_home_dir(out_buf: usize, out_len: usize) -> i32;
+    fn glo_abi_set_env(name: usize, value: usize) -> i32;
+    fn glo_abi_run_process(
+        program: usize, argv: usize, argc: usize,
+        in_buf: usize, in_len: usize,
+        out_code: usize,
+        out_stdout: usize, out_stdout_len: usize,
+        out_stderr: usize, out_stderr_len: usize
+    ) -> i32;
+    fn glo_abi_child_spawn(program: usize, argv: usize, argc: usize, modes: i32, out4: usize) -> i32;
+    fn glo_abi_child_wait(pid: i32, block: i32, out_has: usize, out_code: usize) -> i32;
+    fn glo_abi_child_kill(pid: i32, sig: i32) -> i32;
+    fn glo_abi_child_collect(out_fd: i32, err_fd: i32, out_a: usize, out_a_len: usize, out_b: usize, out_b_len: usize) -> i32;
+    fn glo_abi_stdin_buf_take(dst: usize, cap: usize) -> usize;
+    fn glo_abi_stdin_buf_put(src: usize, len: usize);
 }
 
 use prelude::console_io::{refused, write_all, read_some};
@@ -221,14 +222,16 @@ unsafe fn bytes_at(out: &mut Vec<u8>, at: usize, n: usize) { vec_append_raw(out,
 // Everything there is to read.
 unsafe fn read_all(fd: i32, buf: usize, out: &mut Vec<u8>) -> Bool {
     let k = int(read(fd, buf, 65536usize));
-    if(k < 0) { false } else {
+    if(k < 0) {
+        if(ptr_read<i64>(__errno_location(), 32) == 4) { tail read_all(fd, buf, out) } else { false }
+    } else {
         if(k == 0) { true } else { bytes_at(out, buf, k as usize); tail read_all(fd, buf, out) }
     }
 }
 
 unsafe fn read_path(path: &str) -> Result<Vec<u8>, IoError> {
     let p = c_string(path);
-    let fd = open(p, 0i32, 0i32);
+    let fd = glo_abi_open(p, 0i32);
     free(p);
     if(fd < 0i32) { Err(refused()) } else {
         let buf = malloc(65536usize);
@@ -236,7 +239,7 @@ unsafe fn read_path(path: &str) -> Result<Vec<u8>, IoError> {
         let read_through = read_all(fd, buf, &mut out);
         let got = if(read_through) { Ok(out) } else { Err(refused()) };
         free(buf);
-        close(fd);
+        glo_abi_close(fd);
         got
     }
 }
@@ -245,11 +248,11 @@ unsafe fn read_path(path: &str) -> Result<Vec<u8>, IoError> {
 // by its owner.
 unsafe fn write_path(path: &str, bytes: Vec<u8>) -> Result<(), IoError> {
     let p = c_string(path);
-    let fd = open(p, 577i32, 420i32);
+    let fd = glo_abi_open(p, 1i32);
     free(p);
     if(fd < 0i32) { Err(refused()) } else {
         let done = write_all(fd, bytes);
-        close(fd);
+        glo_abi_close(fd);
         match(done) { Ok(_) => Ok(()), Err(e) => Err(e) }
     }
 }
@@ -263,7 +266,7 @@ unsafe fn write_path_atomic(path: &str, bytes: Vec<u8>) -> Result<(), IoError> {
         Ok(_) =>
             let from = c_string(String::as_str(&beside));
             let to = c_string(path);
-            let moved = rename(from, to);
+            let moved = glo_abi_rename(from, to);
             free(from);
             free(to);
             if(moved < 0i32) { Err(refused()) } else { Ok(()) }
@@ -281,8 +284,8 @@ unsafe fn look_up(name: &str) -> Result<Option<String>, IoError> {
 
 unsafe fn where_now() -> Result<String, IoError> {
     let buf = malloc(4096usize);
-    let at = getcwd(buf, 4096usize);
-    let got = if(at == 0usize) { Err(refused()) } else {
+    let rc = glo_abi_getcwd(buf, 4096usize);
+    let got = if(rc < 0i32) { Err(refused()) } else {
         match(text_at(buf)) { Some(text) => Ok(text), None => Err(IoError { code: 84 }) }
     };
     free(buf);
@@ -293,7 +296,7 @@ unsafe fn where_now() -> Result<String, IoError> {
 // made (0), a file taken away (1), a directory taken away (2).
 unsafe fn on_path(path: &str, which: i64) -> Result<(), IoError> {
     let p = c_string(path);
-    let r = match(which) { 0 => mkdir(p, 493u32), 1 => unlink(p), _ => rmdir(p) };
+    let r = match(which) { 0 => glo_abi_mkdir(p), 1 => glo_abi_unlink(p), _ => glo_abi_rmdir(p) };
     free(p);
     if(r < 0i32) { Err(refused()) } else { Ok(()) }
 }
@@ -301,20 +304,19 @@ unsafe fn on_path(path: &str, which: i64) -> Result<(), IoError> {
 // The names in a directory, but `.` and `..`, in the order the system gives.
 unsafe fn names_in(path: &str) -> Result<Vec<String>, IoError> {
     let p = c_string(path);
-    let dir = opendir(p);
+    let dir = glo_abi_opendir(p);
     free(p);
     if(dir == 0usize) { Err(refused()) } else {
         let mut out = Vec::new();
         names_from(dir, &mut out);
-        closedir(dir);
+        glo_abi_closedir(dir);
         Ok(out)
     }
 }
-// (A `struct dirent`'s name is 19 bytes in, as glibc lays it out.)
 unsafe fn names_from(dir: usize, out: &mut Vec<String>) {
-    let entry = readdir(dir);
-    if(entry == 0usize) { () } else {
-        match(text_at(entry + 19usize)) {
+    let entry_name = glo_abi_readdir_name(dir);
+    if(entry_name == 0usize) { () } else {
+        match(text_at(entry_name)) {
             Some(name) => if(name.as_str() != "." and { name.as_str() != ".." }) { Vec::push(out, name) } else { () },
             None => ()
         };
@@ -325,65 +327,62 @@ unsafe fn names_from(dir: usize, out: &mut Vec<String>) {
 // A directory where it opens as one; else a file where it is there at all.
 unsafe fn kind_of(path: &str) -> Result<FileKind, IoError> {
     let p = c_string(path);
-    let dir = opendir(p);
-    let got = if(dir != 0usize) { closedir(dir); Ok(FileKind::Dir) }
-        else { if(access(p, 0i32) == 0i32) { Ok(FileKind::File) } else { Err(refused()) } };
+    let k = glo_abi_file_kind(p);
     free(p);
-    got
+    if(k < 0i32) { Err(refused()) } else if(k == 1i32) { Ok(FileKind::Dir) } else { Ok(FileKind::File) }
 }
 
-// A program run to its end: found on `PATH` where its name has no `/`, given
-// `input` as its standard input, what it writes to its standard output and
-// error kept. (Through files in memory, `memfd_create`: nothing waits on a
-// pipe another has not read.)
+// A program run to its end: found on `PATH` where its name has no path separator,
+// given `input` as its standard input, capturing standard output and error.
 unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Result<Finished, IoError> {
-    let name = c_string("glorious");
-    let fin = memfd_create(name, 0u32);
-    let fout = memfd_create(name, 0u32);
-    let ferr = memfd_create(name, 0u32);
-    free(name);
-    if(fin < 0i32 or { fout < 0i32 } or { ferr < 0i32 }) { Err(refused()) } else {
-        let wrote = write_all(fin, input);
-        lseek(fin, 0, 0i32);
-        // (Its arguments as C has them, made before the fork: the child only
-        // puts the files in place and becomes the program.)
-        let n = Vec::len(args);
-        let argv = malloc((n + 2) * 8);
-        let file = c_string(program);
-        ptr_write(argv, 64, file as i64);
-        let mut i = 0;
-        while({ i < n }) { ptr_write(argv + (i + 1) * 8, 64, c_string(String::as_str(Vec::index(args, i))) as i64); i = i + 1 };
-        ptr_write(argv + (n + 1) * 8, 64, 0);
-        let pid = fork();
-        if(pid == 0i32) {
-            dup2(fin, 0i32); dup2(fout, 1i32); dup2(ferr, 2i32);
-            execvp(file, argv);
-            _exit(127i32)
-        } else { () };
-        let mut j = 0;
-        while({ j <= n }) { free(ptr_read<usize>(argv + j * 8, -64)); j = j + 1 };
-        free(argv);
-        let got = if(pid < 0i32) { Err(refused()) } else {
-            let status = malloc(8usize);
-            let waited = waitpid(pid, status, 0i32);
-            let s = ptr_read<i64>(status, 32);
-            free(status);
-            if(waited < 0i32) { Err(refused()) } else {
-                let code = if(int_and(s, 127) == 0) { int_and(int_shr(s, 8), 255) } else { 128 + int_and(s, 127) };
-                let buf = malloc(65536usize);
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                lseek(fout, 0, 0i32);
-                lseek(ferr, 0, 0i32);
-                let read_out = read_all(fout, buf, &mut out);
-                let read_err = read_all(ferr, buf, &mut err);
-                free(buf);
-                if(read_out and { read_err }) { Ok(Finished { code: code as i32, stdout: out, stderr: err }) } else { Err(refused()) }
-            }
-        };
-        close(fin); close(fout); close(ferr);
-        match(wrote) { Err(e) => Err(e), Ok(_) => got }
-    }
+    let n = Vec::len(args);
+    let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
+    let mut i = 0usize;
+    while({ i < n }) {
+        ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
+        i = i + 1usize
+    };
+    let in_len = Vec::len(&input);
+    let in_buf = if(in_len > 0) {
+        let b = malloc(in_len);
+        write_bytes(b, &input);
+        b
+    } else { 0usize };
+    let prog_c = c_string(program);
+    let out_slots = malloc(48usize);
+    ptr_write(out_slots, 32, 0);
+    ptr_write(out_slots + 8usize, 64, 0);
+    ptr_write(out_slots + 16usize, 64, 0);
+    ptr_write(out_slots + 24usize, 64, 0);
+    ptr_write(out_slots + 32usize, 64, 0);
+    let rc = glo_abi_run_process(
+        prog_c, argv, n,
+        in_buf, in_len,
+        out_slots,
+        out_slots + 8usize, out_slots + 16usize,
+        out_slots + 24usize, out_slots + 32usize
+    );
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        let code = ptr_read<i64>(out_slots, 32) as i32;
+        let out_p = ptr_read<usize>(out_slots + 8usize, -64);
+        let out_n = ptr_read<usize>(out_slots + 16usize, -64);
+        let err_p = ptr_read<usize>(out_slots + 24usize, -64);
+        let err_n = ptr_read<usize>(out_slots + 32usize, -64);
+        let mut out_v = Vec::new();
+        let mut err_v = Vec::new();
+        when(out_p != 0usize and { out_n > 0 }) { bytes_at(&mut out_v, out_p, out_n) };
+        when(err_p != 0usize and { err_n > 0 }) { bytes_at(&mut err_v, err_p, err_n) };
+        when(out_p != 0usize) { free(out_p) };
+        when(err_p != 0usize) { free(err_p) };
+        Ok(Finished { code: code, stdout: out_v, stderr: err_v })
+    };
+    free(out_slots);
+    free(prog_c);
+    when(in_buf != 0usize) { free(in_buf) };
+    let mut j = 0usize;
+    while({ j < n }) { free(ptr_read<usize>(argv + j * 8usize, -64)); j = j + 1usize };
+    free(argv);
+    got
 }
 
 // Bytes with one more after them.
@@ -403,56 +402,88 @@ fn between_zeros(bytes: &Vec<u8>, i: usize, word: Vec<u8>, out: &mut Vec<String>
 
 // What the process was started with, as the operating system has it.
 unsafe fn arguments() -> Result<Vec<String>, IoError> {
-    match(read_path("/proc/self/cmdline")) {
-        Ok(bytes) => let mut out = Vec::new(); between_zeros(&bytes, 0, Vec::new(), &mut out); Ok(out),
-        Err(e) => Err(e)
-    }
+    let slots = malloc(16usize);
+    ptr_write(slots, 64, 0);
+    ptr_write(slots + 8usize, 64, 0);
+    let rc = glo_abi_get_args(slots, slots + 8usize);
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        let ptr = ptr_read<usize>(slots, -64);
+        let len = ptr_read<usize>(slots + 8usize, -64);
+        let mut bytes = Vec::new();
+        when(ptr != 0usize and { len > 0 }) { bytes_at(&mut bytes, ptr, len) };
+        when(ptr != 0usize) { free(ptr) };
+        let mut out = Vec::new();
+        between_zeros(&bytes, 0, Vec::new(), &mut out);
+        Ok(out)
+    };
+    free(slots);
+    got
 }
 
 // Nanoseconds on one of the operating system's clocks.
 unsafe fn clock(which: i32) -> i64 {
-    let at = malloc(16usize);
-    clock_gettime(which, at);
-    let nanos = ptr_read<i64>(at, 64) * 1000000000 + ptr_read<i64>(at + 8usize, 64);
-    free(at);
-    nanos
+    glo_abi_clock_ns(which)
 }
 
 unsafe fn chance(n: usize) -> Result<Vec<u8>, IoError> {
-    let room = if(n < 1) { 1 } else { n };
-    let buf = malloc(room);
-    let k = int(getrandom(buf, n, 0u32));
-    let got = if(k < (n as i64)) { Err(refused()) } else { let mut out = Vec::new(); bytes_at(&mut out, buf, n); Ok(out) };
-    free(buf);
-    got
-}
-
-// What `stat` (or, not following a link, `lstat`) says, as glibc lays out
-// a `struct stat` on x86-64 Linux: the mode 24 bytes in, the size 48, the
-// times (seconds and nanoseconds) of reading 72, writing 88, changing 104.
-unsafe fn status_of(path: &str, follow: Bool) -> Result<Metadata, IoError> {
-    let p = c_string(path);
-    let buf = malloc(144usize);
-    let r = if(follow) { stat(p, buf) } else { lstat(p, buf) };
-    let got = if(r < 0i32) { Err(refused()) } else {
-        let mode = ptr_read<i64>(buf + 24usize, -32);
-        let kind = match(int_and(mode, 61440)) { 32768 => FileType::File, 16384 => FileType::Dir, 40960 => FileType::Symlink, _ => FileType::Other };
-        Ok(Metadata::new(kind, to(ptr_read<i64>(buf + 48usize, 64)), to(mode), nanos_at(buf + 88usize), nanos_at(buf + 72usize), nanos_at(buf + 104usize)))
+    when(n == 0) { return(Ok(Vec::new()), @chance) };
+    let buf = malloc(n);
+    let mut got = 0usize;
+    let mut failed: Option<IoError> = None;
+    while({ failed.is_none() and { got < n } }) {
+        let k = glo_abi_getrandom_once(buf + got, n - got);
+        if(k > 0) {
+            got = got + (k as usize)
+        } else if(k < 0 and { ptr_read<i64>(__errno_location(), 32) == 4 }) {
+            ()
+        } else {
+            failed = Some(refused())
+        }
+    };
+    let res = match(failed) {
+        Some(e) => Err(e),
+        None =>
+            let mut out = Vec::with_capacity(n);
+            bytes_at(&mut out, buf, n);
+            Ok(out)
     };
     free(buf);
+    res
+}
+
+// Portable `stat` / `lstat` metadata via target-compiled ABI shim (no hardcoded x86-64 offsets).
+unsafe fn status_of(path: &str, follow: Bool) -> Result<Metadata, IoError> {
+    let p = c_string(path);
+    let out6 = malloc(48usize);
+    let r = glo_abi_stat(p, if(follow) { 1i32 } else { 0i32 }, out6);
+    let got = if(r < 0i32) { Err(refused()) } else {
+        let kind_id = ptr_read<i64>(out6, 64);
+        let kind = match(kind_id) {
+            0 => FileType::File,
+            1 => FileType::Dir,
+            2 => FileType::Symlink,
+            _ => FileType::Other
+        };
+        let sz = ptr_read<i64>(out6 + 8usize, 64);
+        let mode = ptr_read<i64>(out6 + 16usize, 64);
+        let mtime = ptr_read<i64>(out6 + 24usize, 64);
+        let atime = ptr_read<i64>(out6 + 32usize, 64);
+        let ctime = ptr_read<i64>(out6 + 40usize, 64);
+        Ok(Metadata::new(kind, to(sz), to(mode), mtime, atime, ctime))
+    };
+    free(out6);
     free(p);
     got
 }
-unsafe fn nanos_at(at: usize) -> i64 { ptr_read<i64>(at, 64) * 1000000000 + ptr_read<i64>(at + 8usize, 64) }
 
 // Written after what the file has (`O_WRONLY | O_CREAT | O_APPEND`).
 unsafe fn append_path(path: &str, bytes: Vec<u8>) -> Result<(), IoError> {
     let p = c_string(path);
-    let fd = open(p, 1089i32, 420i32);
+    let fd = glo_abi_open(p, 3i32);
     free(p);
     if(fd < 0i32) { Err(refused()) } else {
         let done = write_all(fd, bytes);
-        close(fd);
+        glo_abi_close(fd);
         match(done) { Ok(_) => Ok(()), Err(e) => Err(e) }
     }
 }
@@ -460,64 +491,65 @@ unsafe fn append_path(path: &str, bytes: Vec<u8>) -> Result<(), IoError> {
 unsafe fn renamed(from: &str, to_: &str) -> Result<(), IoError> {
     let f = c_string(from);
     let t = c_string(to_);
-    let r = rename(f, t);
+    let r = glo_abi_rename(f, t);
     let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
     free(f);
     free(t);
     got
 }
 
-// The environment as C keeps it (`environ`, found by its name): texts
-// `NAME=value` one after another, and then nothing.
+// The environment as C keeps it: NUL-separated `NAME=value` entries via ABI shim.
 unsafe fn variables() -> Result<Vec<(String, String)>, IoError> {
-    let name = c_string("environ");
-    let place = dlsym(0usize, name);
-    free(name);
-    let mut out = Vec::new();
-    if(place == 0usize) { Ok(out) } else {
-        let at = ptr_read<usize>(place, -64);
+    let slots = malloc(16usize);
+    ptr_write(slots, 64, 0);
+    ptr_write(slots + 8usize, 64, 0);
+    let rc = glo_abi_env_vars(slots, slots + 8usize);
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        let ptr = ptr_read<usize>(slots, -64);
+        let len = ptr_read<usize>(slots + 8usize, -64);
+        let mut raw = Vec::new();
+        when(ptr != 0usize and { len > 0 }) { bytes_at(&mut raw, ptr, len) };
+        when(ptr != 0usize) { free(ptr) };
+        let mut entries = Vec::new();
+        between_zeros(&raw, 0, Vec::new(), &mut entries);
+        let mut out = Vec::new();
         let mut i = 0usize;
-        let mut entry = if(at == 0usize) { 0usize } else { ptr_read<usize>(at, -64) };
-        while({ entry != 0usize }) {
-            match(text_at(entry)) {
-                Some(owned) =>
-                    let text = String::as_str(&owned);
-                    match(text.find("=")) {
-                        Some(eq) => Vec::push(&mut out, (String::from(text.slice(0, eq)), String::from(text.slice(eq + 1, text.len())))),
-                        None => ()
-                    },
-                // (One that is not UTF-8 is left out.)
+        while({ i < Vec::len(&entries) }) {
+            let text = String::as_str(Vec::index(&entries, i));
+            match(text.find("=")) {
+                Some(eq) => Vec::push(&mut out, (String::from(text.slice(0, eq)), String::from(text.slice(eq + 1, text.len())))),
                 None => ()
             };
-            i = i + 1usize;
-            entry = ptr_read<usize>(at + i * 8usize, -64)
+            i = i + 1usize
         };
         Ok(out)
-    }
+    };
+    free(slots);
+    got
 }
 
-// `HOME` where it is set and not empty; else the home of the user this
-// process runs as (`getpwuid`: a `struct passwd` has it 32 bytes in).
+// `HOME` / `USERPROFILE` / user's passwd home via portable ABI shim.
 unsafe fn home() -> Option<String> {
-    match(look_up("HOME")) {
-        Ok(Some(h)) => if(h.len() > 0) { Some(h) } else { home_of_user() },
-        _ => home_of_user()
-    }
-}
-unsafe fn home_of_user() -> Option<String> {
-    let entry = getpwuid(getuid());
-    if(entry == 0usize) { None } else {
-        let dir = ptr_read<usize>(entry + 32usize, -64);
-        if(dir == 0usize) { None } else { text_at(dir) }
-    }
+    let slots = malloc(16usize);
+    ptr_write(slots, 64, 0);
+    ptr_write(slots + 8usize, 64, 0);
+    let rc = glo_abi_home_dir(slots, slots + 8usize);
+    let got = if(rc != 0i32) { None } else {
+        let ptr = ptr_read<usize>(slots, -64);
+        let res = if(ptr == 0usize) { None } else { text_at(ptr) };
+        when(ptr != 0usize) { free(ptr) };
+        res
+    };
+    free(slots);
+    got
 }
 
-// (`setenv` refuses a name that is empty or has `=` in it: `InvalidInput`.)
+// (`setenv` / `_putenv_s` refuses a name that is empty or has `=` in it: `InvalidInput`.)
 unsafe fn set_variable(name: &str, value: Option<&str>) -> Result<(), IoError> {
     let n = c_string(name);
     let r = match(value) {
-        Some(v) => let t = c_string(v); let r = setenv(n, t, 1i32); free(t); r,
-        None => unsetenv(n)
+        Some(v) => let t = c_string(v); let r = glo_abi_set_env(n, t); free(t); r,
+        None => glo_abi_set_env(n, 0usize)
     };
     let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
     free(n);
@@ -526,7 +558,7 @@ unsafe fn set_variable(name: &str, value: Option<&str>) -> Result<(), IoError> {
 
 unsafe fn change_dir(path: &str) -> Result<(), IoError> {
     let p = c_string(path);
-    let r = chdir(p);
+    let r = glo_abi_chdir(p);
     let got = if(r < 0i32) { Err(refused()) } else { Ok(()) };
     free(p);
     got
@@ -537,190 +569,83 @@ unsafe fn change_dir(path: &str) -> Result<(), IoError> {
 // writing, made, refused if it is there (4). Readable by all and writable
 // by its owner where it is made.
 unsafe fn opened(path: &str, mode: i32) -> Result<i32, IoError> {
-    let flags = match(mode) { 0i32 => 0i32, 1i32 => 577i32, 2i32 => 2i32, 3i32 => 1089i32, _ => 193i32 };
     let p = c_string(path);
-    let fd = open(p, flags, 420i32);
+    let fd = glo_abi_open(p, mode);
     free(p);
     if(fd < 0i32) { Err(refused()) } else { Ok(fd) }
 }
 unsafe fn sought(fd: i32, offset: i64, whence: i32) -> Result<u64, IoError> {
-    let at = lseek(fd, offset, whence);
+    let at = glo_abi_lseek(fd, offset, whence);
     if(at < 0) { Err(refused()) } else { Ok(at as u64) }
 }
 unsafe fn answered(r: i32) -> Result<(), IoError> { if(r < 0i32) { Err(refused()) } else { Ok(()) } }
 
-// A child's stream: the end it is given (-1: this process's own, which it
-// has already) and the end kept here (-1: none), of a mode of
-// `ChildProcess`'s; the input's ends the other way round. Each is closed
-// by an `exec` (`O_CLOEXEC`), so that only the one put in its place stays
-// open in the child, and no other child holds a pipe open.
-unsafe fn child_ends(mode: i64, input: Bool, two: usize) -> Result<(i32, i32), IoError> {
-    if(mode == 1) {
-        if(pipe2(two, 524288i32) < 0i32) { Err(refused()) } else {
-            let r = ptr_read<i64>(two, 32) as i32;
-            let w = ptr_read<i64>(two + 4usize, 32) as i32;
-            if(input) { Ok((r, w)) } else { Ok((w, r)) }
-        }
-    } else {
-        if(mode == 2) {
-            let p = c_string("/dev/null");
-            let fd = open(p, 524290i32, 0i32);
-            if(fd < 0i32) { let e = refused(); free(p); Err(e) } else { free(p); Ok((fd, 0i32 - 1i32)) }
-        } else { Ok((0i32 - 1i32, 0i32 - 1i32)) }
-    }
-}
-unsafe fn close_if(fd: i32) { if(fd >= 0i32) { discard(close(fd)) } else { () } }
-unsafe fn close_ends(e: (i32, i32)) { close_if(e.0); close_if(e.1) }
-unsafe fn dup_to(fd: i32, target: i32) {
-    if(fd >= 0i32) {
-        if(fd == target) { discard(fcntl(fd, 2i32, 0)) } else { discard(dup2(fd, target)) }
-    } else { () }
-}
-unsafe fn read_errno_pipe(fd: i32, at: usize) -> i64 {
-    let mut got = 0usize;
-    let mut going = true;
-    while({ going and { got < 4usize } }) {
-        let k = int(read(fd, at + got, 4usize - got));
-        if(k > 0) { got = got + (k as usize) }
-        else { if(k < 0 and { ptr_read<i64>(__errno_location(), 32) == 4 }) { () } else { going = false } }
-    };
-    got as i64
-}
-unsafe fn wait_once(pid: i32, status: usize, options: i32) -> i32 {
-    let w = waitpid(pid, status, options);
-    if(w < 0i32 and { ptr_read<i64>(__errno_location(), 32) == 4 }) { tail wait_once(pid, status, options) } else { w }
-}
 // A program started with its streams as `modes` says (`ChildProcess`).
 unsafe fn spawned(program: &str, args: &Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> {
-    let m = modes as i64;
-    let two = malloc(8usize);
-    let got = match(child_ends(int_and(m, 3), true, two)) {
-        Err(e) => Err(e),
-        Ok(i) => match(child_ends(int_and(int_shr(m, 2), 3), false, two)) {
-            Err(e) => close_ends(i); Err(e),
-            Ok(o) => match(child_ends(int_and(int_shr(m, 4), 3), false, two)) {
-                Err(e) => close_ends(i); close_ends(o); Err(e),
-                Ok(r) => child_started(program, args, i, o, r, two)
-            }
-        }
+    let n = Vec::len(args);
+    let argv = malloc(if(n == 0) { 8usize } else { n * 8usize });
+    let mut i = 0usize;
+    while({ i < n }) {
+        ptr_write(argv + i * 8usize, 64, c_string(String::as_str(Vec::index(args, i))) as i64);
+        i = i + 1usize
     };
-    free(two);
+    let prog_c = c_string(program);
+    let out4 = malloc(16usize);
+    let rc = glo_abi_child_spawn(prog_c, argv, n, modes, out4);
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        Ok((
+            ptr_read<i64>(out4, 32) as i32,
+            ptr_read<i64>(out4 + 4usize, 32) as i32,
+            ptr_read<i64>(out4 + 8usize, 32) as i32,
+            ptr_read<i64>(out4 + 12usize, 32) as i32
+        ))
+    };
+    free(out4);
+    free(prog_c);
+    let mut j = 0usize;
+    while({ j < n }) { free(ptr_read<usize>(argv + j * 8usize, -64)); j = j + 1usize };
+    free(argv);
     got
-}
-// (A write to a pipe whose reader is gone is an error here, `EPIPE`, not
-// the end of this process, as in Rust; the child has `SIGPIPE` as it was.
-// Where `exec` fails, the child writes why on a pipe of its own, which an
-// `exec` that does not fail closes.)
-unsafe fn child_started(program: &str, args: &Vec<String>, i: (i32, i32), o: (i32, i32), r: (i32, i32), two: usize) -> Result<(i32, i32, i32, i32), IoError> {
-    if(pipe2(two, 524288i32) < 0i32) { let e = refused(); close_ends(i); close_ends(o); close_ends(r); Err(e) } else {
-        let er = ptr_read<i64>(two, 32) as i32;
-        let ew = ptr_read<i64>(two + 4usize, 32) as i32;
-        discard(signal(13i32, 1usize));
-        let n = Vec::len(args);
-        let argv = malloc((n + 2) * 8);
-        let file = c_string(program);
-        ptr_write(argv, 64, file as i64);
-        let mut j = 0;
-        while({ j < n }) { ptr_write(argv + (j + 1) * 8, 64, c_string(String::as_str(Vec::index(args, j))) as i64); j = j + 1 };
-        ptr_write(argv + (n + 1) * 8, 64, 0);
-        let pid = fork();
-        if(pid == 0i32) {
-            dup_to(i.0, 0i32);
-            dup_to(o.0, 1i32);
-            dup_to(r.0, 2i32);
-            discard(signal(13i32, 0usize));
-            execvp(file, argv);
-            write(ew, __errno_location(), 4usize);
-            _exit(127i32)
-        } else { () };
-        let forked = if(pid < 0i32) { Some(refused()) } else { None };
-        j = 0;
-        while({ j <= n }) { free(ptr_read<usize>(argv + j * 8, -64)); j = j + 1 };
-        free(argv);
-        close_if(i.0); close_if(o.0); close_if(r.0); close(ew);
-        let k = if(pid < 0i32) { 0 } else { read_errno_pipe(er, two) };
-        close(er);
-        match(forked) {
-            Some(e) => close_if(i.1); close_if(o.1); close_if(r.1); Err(e),
-            None =>
-                if(k == 4) {
-                    let code = ptr_read<i64>(two, 32);
-                    discard(wait_once(pid, two, 0i32));
-                    close_if(i.1); close_if(o.1); close_if(r.1);
-                    Err(IoError { code: code })
-                } else { Ok((pid, i.1, o.1, r.1)) }
-        }
-    }
 }
 // A child waited for (`ChildProcess`).
 unsafe fn waited(pid: i32, block: Bool) -> Result<Option<i32>, IoError> {
-    let status = malloc(8usize);
-    let w = wait_once(pid, status, if(block) { 0i32 } else { 1i32 });
-    let got = if(w < 0i32) { Err(refused()) } else {
-        if(w == 0i32) { Ok(None) } else {
-            let s = ptr_read<i64>(status, 32);
-            Ok(Some((if(int_and(s, 127) == 0) { int_and(int_shr(s, 8), 255) } else { 128 + int_and(s, 127) }) as i32))
-        }
+    let slots = malloc(8usize);
+    let rc = glo_abi_child_wait(pid, if(block) { 1i32 } else { 0i32 }, slots, slots + 4usize);
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        let has = ptr_read<i64>(slots, 32);
+        if(has == 0) { Ok(None) } else { Ok(Some(ptr_read<i64>(slots + 4usize, 32) as i32)) }
     };
-    free(status);
+    free(slots);
     got
 }
-// Everything two pipes give (either may be -1, none), read as it comes:
-// `poll` says which has something, or has ended. Each closed at its end.
+// Everything two pipes give (either may be -1, none), read as it comes.
 unsafe fn collected(out: i32, err: i32) -> Result<(Vec<u8>, Vec<u8>), IoError> {
-    // (Two `struct pollfd`s: the number, what is asked (`POLLIN`) and what
-    // came, 4, 2 and 2 bytes.)
-    let fds = malloc(16usize);
-    let buf = malloc(65536usize);
-    ptr_write(fds, 32, out as i64); ptr_write(fds + 4usize, 32, 1);
-    ptr_write(fds + 8usize, 32, err as i64); ptr_write(fds + 12usize, 32, 1);
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    let mut failed = None;
-    while({ failed.is_none() and { ptr_read<i64>(fds, 32) >= 0 or { ptr_read<i64>(fds + 8usize, 32) >= 0 } } }) {
-        if(poll(fds, 2u64, 0i32 - 1i32) < 0i32) {
-            // (Woken by a signal: asked again.)
-            let e = refused();
-            if(e.code != 4) { failed = Some(e) } else { () }
-        } else {
-            let mut j = 0usize;
-            while({ j < 2usize }) {
-                let at = fds + j * 8usize;
-                let fd = ptr_read<i64>(at, 32) as i32;
-                if(fd >= 0i32 and { ptr_read<i64>(at + 6usize, 16) != 0 }) {
-                    let k = int(read(fd, buf, 65536usize));
-                    if(k > 0) { if(j == 0usize) { bytes_at(&mut a, buf, k as usize) } else { bytes_at(&mut b, buf, k as usize) } } else {
-                        if(k < 0) { let e = refused(); if(e.code != 4) { failed = Some(e) } else { () } } else { () };
-                        if(k == 0 or { failed.is_some() }) { close(fd); ptr_write(at, 32, 0 - 1) } else { () }
-                    }
-                } else { () };
-                j = j + 1usize
-            }
-        }
+    let slots = malloc(32usize);
+    ptr_write(slots, 64, 0);
+    ptr_write(slots + 8usize, 64, 0);
+    ptr_write(slots + 16usize, 64, 0);
+    ptr_write(slots + 24usize, 64, 0);
+    let rc = glo_abi_child_collect(out, err, slots, slots + 8usize, slots + 16usize, slots + 24usize);
+    let got = if(rc < 0i32) { Err(refused()) } else {
+        let ap = ptr_read<usize>(slots, -64);
+        let an = ptr_read<usize>(slots + 8usize, -64);
+        let bp = ptr_read<usize>(slots + 16usize, -64);
+        let bn = ptr_read<usize>(slots + 24usize, -64);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        when(ap != 0usize and { an > 0 }) { bytes_at(&mut a, ap, an) };
+        when(bp != 0usize and { bn > 0 }) { bytes_at(&mut b, bp, bn) };
+        when(ap != 0usize) { free(ap) };
+        when(bp != 0usize) { free(bp) };
+        Ok((a, b))
     };
-    close_if(ptr_read<i64>(fds, 32) as i32);
-    close_if(ptr_read<i64>(fds + 8usize, 32) as i32);
-    free(fds);
-    free(buf);
-    match(failed) { Some(e) => Err(e), None => Ok((a, b)) }
+    free(slots);
+    got
 }
 
 // So long asleep: woken by a signal, asleep again for what is left.
 unsafe fn asleep(d: Duration) {
-    let asked = malloc(16usize);
-    let left = malloc(16usize);
-    ptr_write(asked, 64, Duration::as_secs(d) as i64);
-    ptr_write(asked + 8usize, 64, int(Duration::subsec_nanos(d)));
-    asleep_for(asked, left);
-    free(asked);
-    free(left)
-}
-unsafe fn asleep_for(asked: usize, left: usize) {
-    if(nanosleep(asked, left) < 0i32 and { ptr_read<i64>(__errno_location(), 32) == 4 }) {
-        ptr_write(asked, 64, ptr_read<i64>(left, 64));
-        ptr_write(asked + 8usize, 64, ptr_read<i64>(left + 8usize, 64));
-        tail asleep_for(asked, left)
-    } else { () }
+    glo_abi_sleep_ns(Duration::as_secs(d) as i64, int(Duration::subsec_nanos(d)))
 }
 
 // Run a computation with the operating system answering what it asks for.
@@ -778,12 +703,12 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / FileRead + FileWrite + FileLi
         file_read(fd, most, k) => k(unsafe { read_some(fd, most) }),
         file_write(fd, bytes, k) => k(unsafe { write_all(fd, bytes) }),
         file_seek(fd, offset, whence, k) => k(unsafe { sought(fd, offset, whence) }),
-        file_sync(fd, k) => k(unsafe { answered(fsync(fd)) }),
-        file_close(fd, k) => k(unsafe { answered(close(fd)) }),
+        file_sync(fd, k) => k(unsafe { answered(glo_abi_fsync(fd)) }),
+        file_close(fd, k) => k(unsafe { answered(glo_abi_close(fd)) }),
         child_spawn(program, args, modes, k) => k(unsafe { spawned_s(program, args, modes) }),
         child_wait(pid, block, k) => k(unsafe { waited(pid, block) }),
-        child_kill(pid, k) => k(unsafe { answered(kill(pid, 9i32)) }),
-        child_terminate(pid, k) => k(unsafe { answered(kill(pid, 15i32)) }),
+        child_kill(pid, k) => k(unsafe { answered(glo_abi_child_kill(pid, 9i32)) }),
+        child_terminate(pid, k) => k(unsafe { answered(glo_abi_child_kill(pid, 15i32)) }),
         child_collect(out, err, k) => k(unsafe { collected(out, err) }),
         x => x
     }
@@ -813,18 +738,74 @@ pub fn read_text(path: &str) -> Result<String, IoError> / {FileRead} {
 }
 pub fn write_text(path: &str, text: &str) -> Result<(), IoError> / {FileWrite} { write_file(String::from(path), text.as_bytes().to_vec()) }
 
-// The next line of standard input without its end, or nothing at the end.
-pub fn read_line() -> Option<String> / {Console} { line_from(Vec::new(), false) }
-fn text_of(bytes: Vec<u8>) -> Option<String> { match(String::from_utf8(bytes)) { Ok(text) => Some(text), Err(_) => None } }
-fn line_from(line: Vec<u8>, any: Bool) -> Option<String> / {Console} {
-    match(read_stdin(1)) {
-        Err(_) => None,
-        Ok(bytes) =>
-            if(Vec::len(&bytes) == 0) {
-                if(any) { text_of(line) } else { None }
-            } else {
-                let b = *Vec::index(&bytes, 0);
-                if(int(b) == 10) { text_of(line) } else { tail line_from(pushed(line, b), true) }
+// The next line of standard input without its end (`\n` or `\r\n`), or nothing at the end.
+// Reads in 4 KiB buffered chunks instead of 1-byte syscalls, preserving leftover bytes across calls.
+pub fn read_line() -> Option<String> / {Console} {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut any = false;
+    unsafe {
+        let tmp = malloc(4096usize);
+        let carried = glo_abi_stdin_buf_take(tmp, 4096usize);
+        when(carried > 0) {
+            bytes_at(&mut buf, tmp, carried);
+            any = true
+        };
+        free(tmp)
+    };
+    let mut scan = 0usize;
+    let mut done = false;
+    let mut failed = false;
+    let mut nl_pos: Option<usize> = None;
+    while({ not(done) }) {
+        let n = Vec::len(&buf);
+        while({ nl_pos.is_none() and { scan < n } }) {
+            if(int(*Vec::index(&buf, scan)) == 10) { nl_pos = Some(scan) } else { scan = scan + 1usize }
+        };
+        if(nl_pos.is_some()) {
+            done = true
+        } else {
+            match(read_stdin(4096usize)) {
+                Err(_) => failed = true; done = true,
+                Ok(chunk) =>
+                    if(Vec::len(&chunk) == 0) { done = true }
+                    else { any = true; Vec::extend_from_slice(&mut buf, &chunk) }
             }
+        }
+    };
+    if(failed) { None }
+    else {
+        match(nl_pos) {
+            Some(pos) =>
+                let total = Vec::len(&buf);
+                when(pos + 1usize < total) {
+                    let rem_len = total - (pos + 1usize);
+                    let mut rem = Vec::with_capacity(rem_len);
+                    let mut j = pos + 1usize;
+                    while({ j < total }) { Vec::push(&mut rem, *Vec::index(&buf, j)); j = j + 1usize };
+                    unsafe {
+                        let cb = malloc(rem_len);
+                        write_bytes(cb, &rem);
+                        glo_abi_stdin_buf_put(cb, rem_len);
+                        free(cb)
+                    }
+                };
+                let end = if(pos > 0 and { int(*Vec::index(&buf, pos - 1usize)) == 13 }) { pos - 1usize } else { pos };
+                let mut line = Vec::with_capacity(end);
+                let mut i = 0usize;
+                while({ i < end }) { Vec::push(&mut line, *Vec::index(&buf, i)); i = i + 1usize };
+                text_of(line),
+            None =>
+                if(any) {
+                    let total = Vec::len(&buf);
+                    let end = if(total > 0 and { int(*Vec::index(&buf, total - 1usize)) == 13 }) { total - 1usize } else { total };
+                    if(end < total) {
+                        let mut line = Vec::with_capacity(end);
+                        let mut i = 0usize;
+                        while({ i < end }) { Vec::push(&mut line, *Vec::index(&buf, i)); i = i + 1usize };
+                        text_of(line)
+                    } else { text_of(buf) }
+                } else { None }
+        }
     }
 }
+fn text_of(bytes: Vec<u8>) -> Option<String> { match(String::from_utf8(bytes)) { Ok(text) => Some(text), Err(_) => None } }
