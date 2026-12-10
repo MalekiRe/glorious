@@ -177,6 +177,7 @@ jobs:
           bash tests/ci/test-await.sh
           bash tests/ci/test-patterns.sh
           bash tests/ci/test-soundness-holes.sh
+          bash tests/ci/test-redteam-types.sh
           bash tests/ci/test-errcases.sh
           bash tests/ci/test-drop-glue.sh
           bash tests/ci/test-threadsafe-sync.sh

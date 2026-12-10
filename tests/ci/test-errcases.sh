@@ -7,7 +7,7 @@
 #   1. `'static` closure capture enforcement (`spawn_os` / `F: 'static`)
 #   2. Associated-type defaults + Covey ECS type-checking (68/68 ECS programs)
 #   3. Compile-time evaluation failure diagnostics (`e521`, `e522`, `e523`, `e525`, `e582`, `comptime`)
-#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=32`, down from 47)
+#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=30`, down from 47)
 #
 # Respects GLORIOUS_BIN, GLORIOUS, GLORIOUS_LIBRARY, and GLORIOUS_RT.
 set -euo pipefail
@@ -317,14 +317,14 @@ expect_accept "comptime_valid_const_block" "$work/ct_valid.glorious"
 echo "=== [4] Full tests/ci/errcases/ sweep ==="
 
 # Individually assert every newly closed types/comptime errcase stays rejected.
-for ec in e3 e124 e195 e255 e384 e402 e417 e418 e517 e518 e521 e522 e523 e525 e545 e547 e573 e574 e575 e576 e582; do
+for ec in e3 e124 e195 e255 e384 e402 e417 e418 e449 e517 e518 e521 e522 e523 e525 e545 e546 e547 e573 e574 e575 e576 e582; do
     expect_reject "errcase_${ec}_closed" "$root/tests/ci/errcases/${ec}.glorious" ""
 done
 
 # Full sweep ceiling (baseline before soundness work: 47 accepted out of 583;
 # 3 of the remaining 33 are valid non-error programs e498/e499/e530, 23 are
 # uses-checker cases, 2 are syntax/names, and 5 are intentional/out-of-scope).
-MAX_ACCEPTED=32
+MAX_ACCEPTED=30
 err_total=0
 err_accepted=0
 accepted_list="$work/accepted.txt"
