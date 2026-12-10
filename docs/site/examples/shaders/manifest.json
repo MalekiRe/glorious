@@ -1,0 +1,38 @@
+[
+  {
+    "id": "raymarch_sdf",
+    "category": "Graphics & WebGPU",
+    "title": "Raymarched SDF Fractal Cathedral",
+    "tagline": "Infinite Gothic fractal arches, Power-8 Mandelbulb, and Hyperbolic Crystal Sanctuary with soft shadows, AO, Fresnel rim lighting, volumetric glow, and ACES tonemapping.",
+    "badges": ["WebGPU", "WGSL", "PTX sm_86", "WASM", "SDF Raymarching"],
+    "source": "shaders/raymarch_sdf/main.glorious",
+    "wasm": "shaders/raymarch_sdf/app.wasm",
+    "wgsl": "shaders/raymarch_sdf/kernel.wgsl",
+    "ptx": "shaders/raymarch_sdf/kernel.ptx",
+    "entryJs": "shaders/raymarch_sdf/view.js"
+  },
+  {
+    "id": "gaussian_splat",
+    "category": "Graphics & WebGPU",
+    "title": "3D Gaussian Splatting Mini-Viewer",
+    "tagline": "Real-time GpuSoa-aligned anisotropic 3D Gaussian projector, O(N) depth sorter, and front-to-back alpha-blended splat rasterizer for 2,400 oriented 3D Gaussians.",
+    "badges": ["3DGS", "GpuSoa", "WGSL", "PTX sm_86", "WASM"],
+    "source": "shaders/gaussian_splat/main.glorious",
+    "wasm": "shaders/gaussian_splat/app.wasm",
+    "wgsl": "shaders/gaussian_splat/kernel.wgsl",
+    "ptx": "shaders/gaussian_splat/kernel.ptx",
+    "entryJs": "shaders/gaussian_splat/view.js"
+  },
+  {
+    "id": "path_tracer",
+    "category": "Graphics & WebGPU",
+    "title": "Progressive Cornell Box Path Tracer",
+    "tagline": "Monte Carlo path tracer with progressive linear-RGB accumulation, Next-Event Estimation soft shadows, mirror chrome, adjustable gold metal, and refractive glass.",
+    "badges": ["Path Tracing", "Monte Carlo", "WGSL", "PTX sm_86", "WASM"],
+    "source": "shaders/path_tracer/main.glorious",
+    "wasm": "shaders/path_tracer/app.wasm",
+    "wgsl": "shaders/path_tracer/kernel.wgsl",
+    "ptx": "shaders/path_tracer/kernel.ptx",
+    "entryJs": "shaders/path_tracer/view.js"
+  }
+]

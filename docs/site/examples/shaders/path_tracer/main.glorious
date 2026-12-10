@@ -1,0 +1,717 @@
+// Glorious Flagship Shader 3: Progressive Monte Carlo Cornell Box Path Tracer
+// Single-source Glorious compiled directly to:
+//   - WebGPU WGSL Compute (`glorious2-base wgsl`)
+//   - NVIDIA Ampere PTX    (`glorious2-base ptx --sm sm_86`)
+//   - WebAssembly 1.0      (`glorious2-base wasm --lib`)
+//
+// Features:
+//   - Progressive linear-RGB radiance accumulation buffer in WASM / GPU memory
+//   - Cornell Box with crimson left wall, emerald right wall, ivory back/floor/ceiling
+//   - Emissive ceiling area light with Next-Event Estimation (NEE) soft shadows
+//   - 3 Hero PBR Spheres:
+//       1. Mirror Chrome sphere (sharp reflections of walls & spheres)
+//       2. Rough Gold / Metallic sphere (live Roughness & Metallic sliders)
+//       3. Dielectric Glass orb (Schlick Fresnel + Snell refraction, IOR 1.5)
+//   - Cosine-weighted hemisphere indirect GI (color bleeding), 1-6 bounces
+//   - PCG/Wang hash uncorrelated RNG, ACES Filmic tonemapping + sRGB gamma
+
+use std::gpu::{
+    global_id_x,
+    gpu_ld_global_f32, gpu_st_global_f32, gpu_st_global_u32,
+    gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_sin, gpu_f32_cos,
+    gpu_f32_abs, gpu_f32_max, gpu_f32_min
+};
+use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max, f32_floor};
+
+// ================================================================
+// 1. SHARED PURE MATH, PRNG & ACES TONEMAPPING
+// ================================================================
+
+#[inline(always)]
+fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if(x < lo) { lo } else if(x > hi) { hi } else { x }
+}
+
+#[inline(always)]
+fn aces_ch(x: f32) -> f32 {
+    let num = x * (2.51f32 * x + 0.03f32);
+    let den = x * (2.43f32 * x + 0.59f32) + 0.14f32;
+    clamp_f(num / den, 0.0f32, 1.0f32)
+}
+
+#[inline(always)]
+fn pack_rgba8(r: f32, g: f32, b: f32) -> u32 {
+    let ri = (clamp_f(r, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    let gi = (clamp_f(g, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    let bi = (clamp_f(b, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    int_or(int_or(ri, int_shl(gi, 8u32)), int_or(int_shl(bi, 16u32), 4278190080u32))
+}
+
+#[inline(always)]
+fn rng_next(state: u32) -> u32 {
+    let mut s = int_wrapping_add(int_wrapping_mul(state, 747796405u32), 2891336453u32);
+    let sh = int_wrapping_add(int_shr(s, 28u32), 4u32);
+    let word = int_wrapping_mul(int_xor(int_shr(s, sh), s), 277803737u32);
+    int_xor(int_shr(word, 22u32), word)
+}
+
+#[inline(always)]
+fn rng_f32(state: u32) -> f32 {
+    let m = int_and(state, 16777215u32);
+    (m as f32) * 0.000000059604645f32
+}
+
+// ================================================================
+// 2. WEBGPU WGSL + CUDA PTX GPU KERNEL (`#[gpu_kernel]`)
+// ================================================================
+
+#[gpu_kernel]
+pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32, height: u32) {
+    let idx = global_id_x();
+    let total = width * height;
+    when(idx < total) {
+        let spp_f = unsafe { gpu_ld_global_f32(params, 0u64) };
+        let rough = unsafe { gpu_ld_global_f32(params, 1u64) };
+        let metal = unsafe { gpu_ld_global_f32(params, 2u64) };
+        let max_b = (unsafe { gpu_ld_global_f32(params, 3u64) }) as u32;
+        let cam_yaw = unsafe { gpu_ld_global_f32(params, 4u64) };
+        let cam_pitch = unsafe { gpu_ld_global_f32(params, 5u64) };
+
+        let spp = if(spp_f < 1.0f32) { 1u32 } else { spp_f as u32 };
+        let mut rng = rng_next(int_wrapping_add(idx, int_wrapping_mul(spp, 1664525u32)));
+
+        let px_i = idx % width;
+        let py_i = idx / width;
+        let wf = width as f32;
+        let hf = height as f32;
+
+        rng = rng_next(rng); let jx = rng_f32(rng);
+        rng = rng_next(rng); let jy = rng_f32(rng);
+        let uvx = ((px_i as f32) + jx - 0.5f32 * wf) / hf;
+        let uvy = (0.5f32 * hf - ((py_i as f32) + jy)) / hf;
+
+        // Orbit camera around Cornell Box center (0, 1.45, 0)
+        let cy = gpu_f32_cos(cam_yaw);
+        let sy = gpu_f32_sin(cam_yaw);
+        let cp = gpu_f32_cos(cam_pitch);
+        let sp = gpu_f32_sin(cam_pitch);
+        let mut rox = 3.55f32 * cp * sy;
+        let mut roy = 1.48f32 + 3.55f32 * sp;
+        let mut roz = 3.55f32 * cp * cy;
+
+        let fx0 = 0.0f32 - rox;
+        let fy0 = 1.42f32 - roy;
+        let fz0 = 0.0f32 - roz;
+        let flen = gpu_f32_rsqrt(fx0 * fx0 + fy0 * fy0 + fz0 * fz0 + 0.00001f32);
+        let fx = fx0 * flen; let fy = fy0 * flen; let fz = fz0 * flen;
+        let rlen = gpu_f32_rsqrt(fz * fz + fx * fx + 0.00001f32);
+        let rx = (0.0f32 - fz) * rlen; let rz = fx * rlen;
+        let ux = 0.0f32 - rz * fy; let uy = rz * fx - rx * fz; let uz = rx * fy;
+
+        let rdx0 = rx * uvx + ux * uvy + fx * 1.18f32;
+        let rdy0 = uy * uvy + fy * 1.18f32;
+        let rdz0 = rz * uvx + uz * uvy + fz * 1.18f32;
+        let rd_inv = gpu_f32_rsqrt(rdx0 * rdx0 + rdy0 * rdy0 + rdz0 * rdz0 + 0.00001f32);
+        let mut rdx = rdx0 * rd_inv;
+        let mut rdy = rdy0 * rd_inv;
+        let mut rdz = rdz0 * rd_inv;
+
+        let mut rad_r = 0.0f32; let mut rad_g = 0.0f32; let mut rad_b = 0.0f32;
+        let mut thr_r = 1.0f32; let mut thr_g = 1.0f32; let mut thr_b = 1.0f32;
+
+        let mut b = 0u32;
+        while({ b < max_b }) {
+            let mut best_t = 1000.0f32;
+            let mut hit_mat = 0u32; // 0=miss, 1=ivory, 2=red, 3=green, 4=light, 5=chrome, 6=gold, 7=glass
+            let mut nx = 0.0f32; let mut ny = 1.0f32; let mut nz = 0.0f32;
+
+            // Floor y=0
+            when(gpu_f32_abs(rdy) > 0.0001f32) {
+                let tf = (0.0f32 - roy) / rdy;
+                when(tf > 0.001f32 and { tf < best_t }) {
+                    let hx = rox + rdx * tf; let hz = roz + rdz * tf;
+                    when(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                        best_t = tf; hit_mat = 1u32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
+                    }
+                };
+                // Ceiling y=3.0 + ceiling area light
+                let tc = (3.0f32 - roy) / rdy;
+                when(tc > 0.001f32 and { tc < best_t }) {
+                    let hx = rox + rdx * tc; let hz = roz + rdz * tc;
+                    when(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                        best_t = tc;
+                        hit_mat = if(gpu_f32_abs(hx) <= 0.56f32 and { gpu_f32_abs(hz) <= 0.56f32 }) { 4u32 } else { 1u32 };
+                        nx = 0.0f32; ny = 0.0f32 - 1.0f32; nz = 0.0f32
+                    }
+                }
+            };
+            // Back wall z=-1.5
+            when(gpu_f32_abs(rdz) > 0.0001f32) {
+                let tb = (0.0f32 - 1.5f32 - roz) / rdz;
+                when(tb > 0.001f32 and { tb < best_t }) {
+                    let hx = rox + rdx * tb; let hy = roy + rdy * tb;
+                    when(gpu_f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
+                        best_t = tb; hit_mat = 1u32; nx = 0.0f32; ny = 0.0f32; nz = 1.0f32
+                    }
+                }
+            };
+            // Left (red) & Right (green) walls
+            when(gpu_f32_abs(rdx) > 0.0001f32) {
+                let tl = (0.0f32 - 1.5f32 - rox) / rdx;
+                when(tl > 0.001f32 and { tl < best_t }) {
+                    let hy = roy + rdy * tl; let hz = roz + rdz * tl;
+                    when(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                        best_t = tl; hit_mat = 2u32; nx = 1.0f32; ny = 0.0f32; nz = 0.0f32
+                    }
+                };
+                let tr = (1.5f32 - rox) / rdx;
+                when(tr > 0.001f32 and { tr < best_t }) {
+                    let hy = roy + rdy * tr; let hz = roz + rdz * tr;
+                    when(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                        best_t = tr; hit_mat = 3u32; nx = 0.0f32 - 1.0f32; ny = 0.0f32; nz = 0.0f32
+                    }
+                }
+            };
+
+            // Sphere 1: Chrome Mirror (-0.60, 0.58, -0.45), r=0.58
+            let mut si = 0u32;
+            while({ si < 3u32 }) {
+                let scx = if(si == 0u32) { 0.0f32 - 0.60f32 } else if(si == 1u32) { 0.56f32 } else { 0.0f32 - 0.42f32 };
+                let scy = if(si == 0u32) { 0.58f32 } else if(si == 1u32) { 0.54f32 } else { 0.36f32 };
+                let scz = if(si == 0u32) { 0.0f32 - 0.45f32 } else if(si == 1u32) { 0.20f32 } else { 0.66f32 };
+                let sr = if(si == 0u32) { 0.58f32 } else if(si == 1u32) { 0.54f32 } else { 0.36f32 };
+                let ocx = rox - scx; let ocy = roy - scy; let ocz = roz - scz;
+                let hb = ocx * rdx + ocy * rdy + ocz * rdz;
+                let cc = ocx * ocx + ocy * ocy + ocz * ocz - sr * sr;
+                let disc = hb * hb - cc;
+                when(disc > 0.0f32) {
+                    let sdisc = gpu_f32_sqrt(disc);
+                    let t0 = (0.0f32 - hb) - sdisc;
+                    let t1 = (0.0f32 - hb) + sdisc;
+                    let ts = if(t0 > 0.001f32) { t0 } else { t1 };
+                    when(ts > 0.001f32 and { ts < best_t }) {
+                        best_t = ts;
+                        hit_mat = 5u32 + si;
+                        let inv_r = 1.0f32 / sr;
+                        nx = (rox + rdx * ts - scx) * inv_r;
+                        ny = (roy + rdy * ts - scy) * inv_r;
+                        nz = (roz + rdz * ts - scz) * inv_r
+                    }
+                };
+                si = si + 1u32
+            };
+
+            if(hit_mat == 0u32) {
+                b = max_b
+            } else if(hit_mat == 4u32) {
+                rad_r = rad_r + thr_r * 15.0f32;
+                rad_g = rad_g + thr_g * 13.4f32;
+                rad_b = rad_b + thr_b * 11.0f32;
+                b = max_b
+            } else {
+                let hx = rox + rdx * best_t;
+                let hy = roy + rdy * best_t;
+                let hz = roz + rdz * best_t;
+
+                // Ensure normal faces ray for non-glass
+                let ndotd = nx * rdx + ny * rdy + nz * rdz;
+                let front = ndotd < 0.0f32;
+                let fnx = if(front) { nx } else { 0.0f32 - nx };
+                let fny = if(front) { ny } else { 0.0f32 - ny };
+                let fnz = if(front) { nz } else { 0.0f32 - nz };
+
+                // Orthonormal tangent frame around face normal
+                let tx0 = if(gpu_f32_abs(fny) < 0.9f32) { 0.0f32 - fnz } else { 0.0f32 };
+                let ty0 = if(gpu_f32_abs(fny) < 0.9f32) { 0.0f32 } else { 0.0f32 - fnz };
+                let tz0 = if(gpu_f32_abs(fny) < 0.9f32) { fnx } else { fny };
+                let tinv = gpu_f32_rsqrt(tx0 * tx0 + ty0 * ty0 + tz0 * tz0 + 0.00001f32);
+                let tx = tx0 * tinv; let ty = ty0 * tinv; let tz = tz0 * tinv;
+                let bx = fny * tz - fnz * ty;
+                let by = fnz * tx - fnx * tz;
+                let bz = fnx * ty - fny * tx;
+
+                rng = rng_next(rng); let u1 = rng_f32(rng);
+                rng = rng_next(rng); let u2 = rng_f32(rng);
+                rng = rng_next(rng); let u3 = rng_f32(rng);
+
+                // Cosine-weighted hemisphere direction
+                let r_hemi = gpu_f32_sqrt(u1);
+                let phi = u2 * 6.2831853f32;
+                let lx_h = r_hemi * gpu_f32_cos(phi);
+                let ly_h = r_hemi * gpu_f32_sin(phi);
+                let lz_h = gpu_f32_sqrt(gpu_f32_max(0.0f32, 1.0f32 - u1));
+                let diff_x = tx * lx_h + bx * ly_h + fnx * lz_h;
+                let diff_y = ty * lx_h + by * ly_h + fny * lz_h;
+                let diff_z = tz * lx_h + bz * ly_h + fnz * lz_h;
+
+                // Mirror reflection direction
+                let two_nd = 2.0f32 * (rdx * fnx + rdy * fny + rdz * fnz);
+                let refl_x = rdx - two_nd * fnx;
+                let refl_y = rdy - two_nd * fny;
+                let refl_z = rdz - two_nd * fnz;
+
+                if(hit_mat == 7u32) {
+                    // Dielectric Glass (IOR = 1.50, Schlick Fresnel + Snell refraction)
+                    let eta = if(front) { 0.6666667f32 } else { 1.5f32 };
+                    let cos_t = gpu_f32_min(1.0f32, 0.0f32 - (rdx * fnx + rdy * fny + rdz * fnz));
+                    let sin2_t = gpu_f32_max(0.0f32, 1.0f32 - cos_t * cos_t);
+                    let f0 = 0.04f32;
+                    let om = 1.0f32 - cos_t;
+                    let schlick = f0 + (1.0f32 - f0) * om * om * om * om * om;
+                    let k_ref = 1.0f32 - eta * eta * sin2_t;
+                    if(k_ref < 0.0f32 or { u3 < schlick }) {
+                        rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                        rdx = refl_x; rdy = refl_y; rdz = refl_z
+                    } else {
+                        let c2 = gpu_f32_sqrt(k_ref);
+                        let dx_r = eta * rdx + (eta * cos_t - c2) * fnx;
+                        let dy_r = eta * rdy + (eta * cos_t - c2) * fny;
+                        let dz_r = eta * rdz + (eta * cos_t - c2) * fnz;
+                        let rinv = gpu_f32_rsqrt(dx_r * dx_r + dy_r * dy_r + dz_r * dz_r + 0.00001f32);
+                        rox = hx - fnx * 0.002f32; roy = hy - fny * 0.002f32; roz = hz - fnz * 0.002f32;
+                        rdx = dx_r * rinv; rdy = dy_r * rinv; rdz = dz_r * rinv
+                    };
+                    thr_r = thr_r * 0.96f32; thr_g = thr_g * 0.98f32; thr_b = thr_b * 1.0f32
+                } else if(hit_mat == 5u32) {
+                    // Chrome Mirror sphere
+                    rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                    rdx = refl_x; rdy = refl_y; rdz = refl_z;
+                    thr_r = thr_r * 0.94f32; thr_g = thr_g * 0.95f32; thr_b = thr_b * 0.98f32
+                } else if(hit_mat == 6u32) {
+                    // Gold / Adjustable Metallic + Roughness sphere
+                    rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                    if(u3 < metal) {
+                        let r2 = rough * rough;
+                        let mx = refl_x + diff_x * r2;
+                        let my = refl_y + diff_y * r2;
+                        let mz = refl_z + diff_z * r2;
+                        let minv = gpu_f32_rsqrt(mx * mx + my * my + mz * mz + 0.00001f32);
+                        rdx = mx * minv; rdy = my * minv; rdz = mz * minv;
+                        thr_r = thr_r * 0.96f32; thr_g = thr_g * 0.74f32; thr_b = thr_b * 0.30f32
+                    } else {
+                        rdx = diff_x; rdy = diff_y; rdz = diff_z;
+                        thr_r = thr_r * 0.92f32; thr_g = thr_g * 0.70f32; thr_b = thr_b * 0.32f32
+                    }
+                } else {
+                    // Diffuse Cornell Box walls
+                    let ar = if(hit_mat == 2u32) { 0.80f32 } else if(hit_mat == 3u32) { 0.14f32 } else { 0.76f32 };
+                    let ag = if(hit_mat == 2u32) { 0.14f32 } else if(hit_mat == 3u32) { 0.68f32 } else { 0.74f32 };
+                    let ab = if(hit_mat == 2u32) { 0.12f32 } else if(hit_mat == 3u32) { 0.22f32 } else { 0.70f32 };
+                    thr_r = thr_r * ar; thr_g = thr_g * ag; thr_b = thr_b * ab;
+                    rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                    rdx = diff_x; rdy = diff_y; rdz = diff_z
+                };
+                b = b + 1u32
+            }
+        };
+
+        // Clamp fireflies & accumulate progressive linear radiance
+        let cr = clamp_f(rad_r, 0.0f32, 16.0f32);
+        let cg = clamp_f(rad_g, 0.0f32, 16.0f32);
+        let cb = clamp_f(rad_b, 0.0f32, 16.0f32);
+
+        let aoff = (idx as u64) * 3u64;
+        let prev_r = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 0u64) } };
+        let prev_g = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 1u64) } };
+        let prev_b = if(spp <= 1u32) { 0.0f32 } else { unsafe { gpu_ld_global_f32(accum_rgb, aoff + 2u64) } };
+        let acc_r = prev_r + cr;
+        let acc_g = prev_g + cg;
+        let acc_b = prev_b + cb;
+        unsafe {
+            gpu_st_global_f32(accum_rgb, aoff + 0u64, acc_r);
+            gpu_st_global_f32(accum_rgb, aoff + 1u64, acc_g);
+            gpu_st_global_f32(accum_rgb, aoff + 2u64, acc_b)
+        };
+
+        let inv_spp = 1.0f32 / (spp as f32);
+        let tr = aces_ch(acc_r * inv_spp);
+        let tg = aces_ch(acc_g * inv_spp);
+        let tb = aces_ch(acc_b * inv_spp);
+        unsafe { gpu_st_global_u32(out_rgba, idx as u64, pack_rgba8(gpu_f32_sqrt(tr), gpu_f32_sqrt(tg), gpu_f32_sqrt(tb))) }
+    }
+}
+
+// ================================================================
+// 3. FAST WASM PROGRESSIVE CORNELL BOX PATH TRACER (WITH NEE!)
+// ================================================================
+
+#[inline(always)]
+unsafe fn load_f32(base: usize, idx: usize) -> f32 {
+    f32_of(ptr_read<u32>(base + idx * 4usize, -32) as i64)
+}
+
+#[inline(always)]
+unsafe fn store_f32(base: usize, idx: usize, v: f32) {
+    ptr_write(base + idx * 4usize, 32, f32_bits(v))
+}
+
+#[inline(always)]
+fn w_sin(x: f32) -> f32 {
+    let k = f32_floor(x * 0.15915494f32 + 0.5f32);
+    let r = x - k * 6.2831853f32;
+    let y = 1.2732395f32 * r - 0.40528473f32 * r * f32_abs(r);
+    0.225f32 * (y * f32_abs(y) - y) + y
+}
+
+#[inline(always)]
+fn w_cos(x: f32) -> f32 {
+    w_sin(x + 1.5707963f32)
+}
+
+// Fast shadow occlusion test against the 3 hero spheres for Next-Event Estimation (NEE)
+fn sphere_occluded(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max_t: f32) -> Bool {
+    // Sphere 0: Chrome (-0.60, 0.58, -0.45), r=0.58
+    let mut ocx = ox + 0.60f32; let mut ocy = oy - 0.58f32; let mut ocz = oz + 0.45f32;
+    let mut hb = ocx * dx + ocy * dy + ocz * dz;
+    let mut disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.3364f32);
+    when(disc > 0.0f32) {
+        let t0 = (0.0f32 - hb) - f32_sqrt(disc);
+        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+    };
+    // Sphere 1: Gold (0.56, 0.54, 0.20), r=0.54
+    ocx = ox - 0.56f32; ocy = oy - 0.54f32; ocz = oz - 0.20f32;
+    hb = ocx * dx + ocy * dy + ocz * dz;
+    disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.2916f32);
+    when(disc > 0.0f32) {
+        let t0 = (0.0f32 - hb) - f32_sqrt(disc);
+        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+    };
+    // Sphere 2: Glass (-0.42, 0.36, 0.66), r=0.36 (casts gentle shadow/caustic core)
+    ocx = ox + 0.42f32; ocy = oy - 0.36f32; ocz = oz - 0.66f32;
+    hb = ocx * dx + ocy * dy + ocz * dz;
+    disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.1296f32);
+    when(disc > 0.0f32) {
+        let t0 = (0.0f32 - hb) - f32_sqrt(disc);
+        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+    };
+    false
+}
+
+#[export_name = "alloc_buf"]
+pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
+    let sz = if(bytes <= 0i32) { 16usize } else { bytes as usize };
+    unsafe { mem_alloc(sz, 16usize) as i32 }
+}
+
+#[export_name = "free_buf"]
+pub extern "C" fn free_buf(ptr: i32) {
+    when(ptr != 0i32) { unsafe { mem_free(ptr as usize) } }
+}
+
+#[export_name = "reset_accum"]
+pub extern "C" fn reset_accum(accum_ptr: i32, width: i32, height: i32) {
+    let n = (width as usize) * (height as usize) * 3usize;
+    let base = accum_ptr as usize;
+    let mut i = 0usize;
+    while({ i < n }) {
+        unsafe { store_f32(base, i, 0.0f32) };
+        i = i + 1usize
+    }
+}
+
+// Trace 1 progressive Monte Carlo path per pixel with Next-Event Estimation (NEE),
+// accumulate linear RGB into `accum_ptr`, and write ACES-tonemapped RGBA8 into `out_ptr`.
+fn trace_pixel_sample(
+    rox0: f32, roy0: f32, roz0: f32,
+    rdx0: f32, rdy0: f32, rdz0: f32,
+    rng0: u32, rough: f32, metal: f32, max_b: i32,
+    acc_base: usize, pix_idx: usize, spp: i32
+) -> u32 {
+    let mut rox = rox0; let mut roy = roy0; let mut roz = roz0;
+    let mut rdx = rdx0; let mut rdy = rdy0; let mut rdz = rdz0;
+    let mut rng = rng0;
+    let mut rad_r = 0.0f32; let mut rad_g = 0.0f32; let mut rad_b = 0.0f32;
+    let mut thr_r = 1.0f32; let mut thr_g = 1.0f32; let mut thr_b = 1.0f32;
+    let mut last_specular = true;
+
+    let mut b = 0i32;
+    while({ b < max_b }) {
+        let mut best_t = 1000.0f32;
+        let mut hit_mat = 0i32; // 1=ivory, 2=red, 3=green, 4=light, 5=chrome, 6=gold, 7=glass
+        let mut nx = 0.0f32; let mut ny = 1.0f32; let mut nz = 0.0f32;
+
+        // Floor & Ceiling (+ Area Light)
+        when(f32_abs(rdy) > 0.0001f32) {
+            let tf = (0.0f32 - roy) / rdy;
+            when(tf > 0.001f32 and { tf < best_t }) {
+                let hx = rox + rdx * tf; let hz = roz + rdz * tf;
+                when(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
+                    best_t = tf; hit_mat = 1i32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
+                }
+            };
+            let tc = (3.0f32 - roy) / rdy;
+            when(tc > 0.001f32 and { tc < best_t }) {
+                let hx = rox + rdx * tc; let hz = roz + rdz * tc;
+                when(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
+                    best_t = tc;
+                    hit_mat = if(f32_abs(hx) <= 0.56f32 and { f32_abs(hz) <= 0.56f32 }) { 4i32 } else { 1i32 };
+                    nx = 0.0f32; ny = 0.0f32 - 1.0f32; nz = 0.0f32
+                }
+            }
+        };
+        // Back wall z=-1.5
+        when(f32_abs(rdz) > 0.0001f32) {
+            let tb = (0.0f32 - 1.5f32 - roz) / rdz;
+            when(tb > 0.001f32 and { tb < best_t }) {
+                let hx = rox + rdx * tb; let hy = roy + rdy * tb;
+                when(f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
+                    best_t = tb; hit_mat = 1i32; nx = 0.0f32; ny = 0.0f32; nz = 1.0f32
+                }
+            }
+        };
+        // Left (red) & Right (green) walls
+        when(f32_abs(rdx) > 0.0001f32) {
+            let tl = (0.0f32 - 1.5f32 - rox) / rdx;
+            when(tl > 0.001f32 and { tl < best_t }) {
+                let hy = roy + rdy * tl; let hz = roz + rdz * tl;
+                when(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
+                    best_t = tl; hit_mat = 2i32; nx = 1.0f32; ny = 0.0f32; nz = 0.0f32
+                }
+            };
+            let tr = (1.5f32 - rox) / rdx;
+            when(tr > 0.001f32 and { tr < best_t }) {
+                let hy = roy + rdy * tr; let hz = roz + rdz * tr;
+                when(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
+                    best_t = tr; hit_mat = 3i32; nx = 0.0f32 - 1.0f32; ny = 0.0f32; nz = 0.0f32
+                }
+            }
+        };
+        // 3 Hero Spheres
+        let mut si = 0i32;
+        while({ si < 3i32 }) {
+            let scx = if(si == 0i32) { 0.0f32 - 0.60f32 } else if(si == 1i32) { 0.56f32 } else { 0.0f32 - 0.42f32 };
+            let scy = if(si == 0i32) { 0.58f32 } else if(si == 1i32) { 0.54f32 } else { 0.36f32 };
+            let scz = if(si == 0i32) { 0.0f32 - 0.45f32 } else if(si == 1i32) { 0.20f32 } else { 0.66f32 };
+            let sr = if(si == 0i32) { 0.58f32 } else if(si == 1i32) { 0.54f32 } else { 0.36f32 };
+            let ocx = rox - scx; let ocy = roy - scy; let ocz = roz - scz;
+            let hb = ocx * rdx + ocy * rdy + ocz * rdz;
+            let disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - sr * sr);
+            when(disc > 0.0f32) {
+                let sdisc = f32_sqrt(disc);
+                let t0 = (0.0f32 - hb) - sdisc;
+                let t1 = (0.0f32 - hb) + sdisc;
+                let ts = if(t0 > 0.001f32) { t0 } else { t1 };
+                when(ts > 0.001f32 and { ts < best_t }) {
+                    best_t = ts;
+                    hit_mat = 5i32 + si;
+                    let inv_r = 1.0f32 / sr;
+                    nx = (rox + rdx * ts - scx) * inv_r;
+                    ny = (roy + rdy * ts - scy) * inv_r;
+                    nz = (roz + rdz * ts - scz) * inv_r
+                }
+            };
+            si = si + 1i32
+        };
+
+        if(hit_mat == 0i32) {
+            b = max_b
+        } else if(hit_mat == 4i32) {
+            // Only count direct emission on primary/specular rays (diffuse already sampled via NEE!)
+            when(last_specular) {
+                rad_r = rad_r + thr_r * 13.5f32;
+                rad_g = rad_g + thr_g * 12.1f32;
+                rad_b = rad_b + thr_b * 10.0f32
+            };
+            b = max_b
+        } else {
+            let hx = rox + rdx * best_t;
+            let hy = roy + rdy * best_t;
+            let hz = roz + rdz * best_t;
+
+            let ndotd = nx * rdx + ny * rdy + nz * rdz;
+            let front = ndotd < 0.0f32;
+            let fnx = if(front) { nx } else { 0.0f32 - nx };
+            let fny = if(front) { ny } else { 0.0f32 - ny };
+            let fnz = if(front) { nz } else { 0.0f32 - nz };
+
+            let tx0 = if(f32_abs(fny) < 0.9f32) { 0.0f32 - fnz } else { 0.0f32 };
+            let ty0 = if(f32_abs(fny) < 0.9f32) { 0.0f32 } else { 0.0f32 - fnz };
+            let tz0 = if(f32_abs(fny) < 0.9f32) { fnx } else { fny };
+            let tinv = 1.0f32 / f32_sqrt(tx0 * tx0 + ty0 * ty0 + tz0 * tz0 + 0.00001f32);
+            let tx = tx0 * tinv; let ty = ty0 * tinv; let tz = tz0 * tinv;
+            let bx = fny * tz - fnz * ty;
+            let by = fnz * tx - fnx * tz;
+            let bz = fnx * ty - fny * tx;
+
+            rng = rng_next(rng); let u1 = rng_f32(rng);
+            rng = rng_next(rng); let u2 = rng_f32(rng);
+            rng = rng_next(rng); let u3 = rng_f32(rng);
+
+            let r_hemi = f32_sqrt(u1);
+            let phi = u2 * 6.2831853f32;
+            let lx_h = r_hemi * w_cos(phi);
+            let ly_h = r_hemi * w_sin(phi);
+            let lz_h = f32_sqrt(f32_max(0.0f32, 1.0f32 - u1));
+            let diff_x = tx * lx_h + bx * ly_h + fnx * lz_h;
+            let diff_y = ty * lx_h + by * ly_h + fny * lz_h;
+            let diff_z = tz * lx_h + bz * ly_h + fnz * lz_h;
+
+            let two_nd = 2.0f32 * (rdx * fnx + rdy * fny + rdz * fnz);
+            let refl_x = rdx - two_nd * fnx;
+            let refl_y = rdy - two_nd * fny;
+            let refl_z = rdz - two_nd * fnz;
+
+            if(hit_mat == 7i32) {
+                // Dielectric Glass (IOR = 1.50)
+                let eta = if(front) { 0.6666667f32 } else { 1.5f32 };
+                let cos_t = f32_min(1.0f32, 0.0f32 - (rdx * fnx + rdy * fny + rdz * fnz));
+                let sin2_t = f32_max(0.0f32, 1.0f32 - cos_t * cos_t);
+                let om = 1.0f32 - cos_t;
+                let schlick = 0.04f32 + 0.96f32 * om * om * om * om * om;
+                let k_ref = 1.0f32 - eta * eta * sin2_t;
+                if(k_ref < 0.0f32 or { u3 < schlick }) {
+                    rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                    rdx = refl_x; rdy = refl_y; rdz = refl_z
+                } else {
+                    let c2 = f32_sqrt(k_ref);
+                    let dx_r = eta * rdx + (eta * cos_t - c2) * fnx;
+                    let dy_r = eta * rdy + (eta * cos_t - c2) * fny;
+                    let dz_r = eta * rdz + (eta * cos_t - c2) * fnz;
+                    let rinv = 1.0f32 / f32_sqrt(dx_r * dx_r + dy_r * dy_r + dz_r * dz_r + 0.00001f32);
+                    rox = hx - fnx * 0.002f32; roy = hy - fny * 0.002f32; roz = hz - fnz * 0.002f32;
+                    rdx = dx_r * rinv; rdy = dy_r * rinv; rdz = dz_r * rinv
+                };
+                thr_r = thr_r * 0.97f32; thr_g = thr_g * 0.99f32; thr_b = thr_b * 1.0f32;
+                last_specular = true
+            } else if(hit_mat == 5i32) {
+                // Mirror Chrome sphere
+                rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                rdx = refl_x; rdy = refl_y; rdz = refl_z;
+                thr_r = thr_r * 0.94f32; thr_g = thr_g * 0.96f32; thr_b = thr_b * 0.99f32;
+                last_specular = true
+            } else if(hit_mat == 6i32 and { u3 < metal }) {
+                // Glossy Metallic Gold sphere (controlled by Roughness & Metallic sliders)
+                let r2 = rough * rough;
+                let mx = refl_x + diff_x * r2;
+                let my = refl_y + diff_y * r2;
+                let mz = refl_z + diff_z * r2;
+                let minv = 1.0f32 / f32_sqrt(mx * mx + my * my + mz * mz + 0.00001f32);
+                rox = hx + fnx * 0.002f32; roy = hy + fny * 0.002f32; roz = hz + fnz * 0.002f32;
+                rdx = mx * minv; rdy = my * minv; rdz = mz * minv;
+                thr_r = thr_r * 0.96f32; thr_g = thr_g * 0.74f32; thr_b = thr_b * 0.30f32;
+                last_specular = true
+            } else {
+                // Diffuse surface (Cornell Box walls OR diffuse lobe of Gold sphere)
+                let ar = if(hit_mat == 2i32) { 0.80f32 } else if(hit_mat == 3i32) { 0.14f32 } else if(hit_mat == 6i32) { 0.92f32 } else { 0.76f32 };
+                let ag = if(hit_mat == 2i32) { 0.14f32 } else if(hit_mat == 3i32) { 0.68f32 } else if(hit_mat == 6i32) { 0.70f32 } else { 0.74f32 };
+                let ab = if(hit_mat == 2i32) { 0.12f32 } else if(hit_mat == 3i32) { 0.22f32 } else if(hit_mat == 6i32) { 0.32f32 } else { 0.70f32 };
+                thr_r = thr_r * ar; thr_g = thr_g * ag; thr_b = thr_b * ab;
+
+                let ox = hx + fnx * 0.002f32;
+                let oy = hy + fny * 0.002f32;
+                let oz = hz + fnz * 0.002f32;
+
+                // Next-Event Estimation (Direct Ceiling Area Light Sample!)
+                rng = rng_next(rng); let lx_s = (rng_f32(rng) - 0.5f32) * 1.12f32;
+                rng = rng_next(rng); let lz_s = (rng_f32(rng) - 0.5f32) * 1.12f32;
+                let to_x = lx_s - ox;
+                let to_y = 2.996f32 - oy;
+                let to_z = lz_s - oz;
+                let dist2 = to_x * to_x + to_y * to_y + to_z * to_z;
+                let dist = f32_sqrt(dist2 + 0.00001f32);
+                let inv_d = 1.0f32 / dist;
+                let ldx = to_x * inv_d; let ldy = to_y * inv_d; let ldz = to_z * inv_d;
+                let cos_s = fnx * ldx + fny * ldy + fnz * ldz;
+                let cos_l = ldy;
+                when(cos_s > 0.0f32 and { cos_l > 0.0f32 }) {
+                    when(not(sphere_occluded(ox, oy, oz, ldx, ldy, ldz, dist - 0.01f32))) {
+                        // Area = 1.12 * 1.12 = 1.2544, 1/pi = 0.31831 => area/pi = 0.3993
+                        let g_term = clamp_f(0.3993f32 * cos_s * cos_l / f32_max(dist2, 0.22f32), 0.0f32, 3.0f32);
+                        rad_r = rad_r + thr_r * 13.5f32 * g_term;
+                        rad_g = rad_g + thr_g * 12.1f32 * g_term;
+                        rad_b = rad_b + thr_b * 10.0f32 * g_term
+                    }
+                };
+
+                rox = ox; roy = oy; roz = oz;
+                rdx = diff_x; rdy = diff_y; rdz = diff_z;
+                last_specular = false
+            };
+            b = b + 1i32
+        }
+    };
+
+    let cr = clamp_f(rad_r, 0.0f32, 16.0f32);
+    let cg = clamp_f(rad_g, 0.0f32, 16.0f32);
+    let cb = clamp_f(rad_b, 0.0f32, 16.0f32);
+    let aoff = pix_idx * 3usize;
+    let ar = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 0usize) } }) + cr;
+    let ag = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 1usize) } }) + cg;
+    let ab = (if(spp <= 1i32) { 0.0f32 } else { unsafe { load_f32(acc_base, aoff + 2usize) } }) + cb;
+    unsafe {
+        store_f32(acc_base, aoff + 0usize, ar);
+        store_f32(acc_base, aoff + 1usize, ag);
+        store_f32(acc_base, aoff + 2usize, ab)
+    };
+    let inv_spp = 1.0f32 / (spp as f32);
+    let tr = aces_ch(ar * inv_spp);
+    let tg = aces_ch(ag * inv_spp);
+    let tb = aces_ch(ab * inv_spp);
+    pack_rgba8(f32_sqrt(tr), f32_sqrt(tg), f32_sqrt(tb))
+}
+
+#[export_name = "trace_sample"]
+pub extern "C" fn trace_sample(
+    out_ptr: i32, accum_ptr: i32,
+    width: i32, height: i32, spp: i32,
+    rough: f32, metal: f32, max_bounces: i32,
+    cam_yaw: f32, cam_pitch: f32
+) -> i32 {
+    let wf = width as f32;
+    let hf = height as f32;
+    let inv_hf = 1.0f32 / hf;
+    let mb = if(max_bounces < 1i32) { 1i32 } else if(max_bounces > 6i32) { 6i32 } else { max_bounces };
+    let cur_spp = if(spp < 1i32) { 1i32 } else { spp };
+
+    let cy = w_cos(cam_yaw);
+    let sy = w_sin(cam_yaw);
+    let cp = w_cos(cam_pitch);
+    let sp = w_sin(cam_pitch);
+    let rox = 3.55f32 * cp * sy;
+    let roy = 1.48f32 + 3.55f32 * sp;
+    let roz = 3.55f32 * cp * cy;
+
+    let fx0 = 0.0f32 - rox;
+    let fy0 = 1.42f32 - roy;
+    let fz0 = 0.0f32 - roz;
+    let flen = 1.0f32 / f32_sqrt(fx0 * fx0 + fy0 * fy0 + fz0 * fz0 + 0.00001f32);
+    let fx = fx0 * flen; let fy = fy0 * flen; let fz = fz0 * flen;
+
+    let rlen = 1.0f32 / f32_sqrt(fz * fz + fx * fx + 0.00001f32);
+    let rx = (0.0f32 - fz) * rlen; let rz = fx * rlen;
+    let ux = 0.0f32 - rz * fy; let uy = rz * fx - rx * fz; let uz = rx * fy;
+
+    let out_base = out_ptr as usize;
+    let acc_base = accum_ptr as usize;
+    let spp_salt = int_wrapping_mul(cur_spp as u32, 1664525u32);
+
+    let mut py_i = 0i32;
+    while({ py_i < height }) {
+        let row_off = (py_i * width) as usize;
+        let mut px_i = 0i32;
+        while({ px_i < width }) {
+            let pix_idx = row_off + (px_i as usize);
+            let mut rng = rng_next(int_wrapping_add(pix_idx as u32, spp_salt));
+            rng = rng_next(rng); let jx = rng_f32(rng);
+            rng = rng_next(rng); let jy = rng_f32(rng);
+
+            let uvx = ((px_i as f32) + jx - 0.5f32 * wf) * inv_hf;
+            let uvy = (0.5f32 * hf - ((py_i as f32) + jy)) * inv_hf;
+
+            let rdx0 = rx * uvx + ux * uvy + fx * 1.18f32;
+            let rdy0 = uy * uvy + fy * 1.18f32;
+            let rdz0 = rz * uvx + uz * uvy + fz * 1.18f32;
+            let rd_inv = 1.0f32 / f32_sqrt(rdx0 * rdx0 + rdy0 * rdy0 + rdz0 * rdz0 + 0.00001f32);
+
+            let rgba = trace_pixel_sample(
+                rox, roy, roz,
+                rdx0 * rd_inv, rdy0 * rd_inv, rdz0 * rd_inv,
+                rng, rough, metal, mb, acc_base, pix_idx, cur_spp
+            );
+            unsafe { ptr_write(out_base + pix_idx * 4usize, 32, rgba as i64) };
+            px_i = px_i + 1i32
+        };
+        py_i = py_i + 1i32
+    };
+    cur_spp
+}

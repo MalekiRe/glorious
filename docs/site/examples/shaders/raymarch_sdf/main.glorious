@@ -1,0 +1,751 @@
+// Glorious Flagship Shader 1: Raymarched SDF Fractal Cathedral
+// Single-source Glorious compiled directly to:
+//   - WebGPU WGSL Compute (`glorious2-base wgsl`)
+//   - NVIDIA Ampere PTX    (`glorious2-base ptx --sm sm_86`)
+//   - WebAssembly 1.0      (`glorious2-base wasm --lib`)
+//
+// Features 3 interactive 3D SDF worlds:
+//   0: Gothic Fractal Cathedral — infinite domain-repeated pointed arches,
+//      fluted columns, vaulted oculus ceiling, levitating crystal altar & halo ring
+//   1: Power-8 Mandelbulb — algebraic 3D fractal distance estimator + orbit-trap palette
+//   2: Hyperbolic Crystal Sanctuary — recursive octahedral cage + pulsing crystal core
+//
+// Lighting: tetrahedron SDF normals, soft penumbra shadows, ambient occlusion,
+// Fresnel rim glow, Blinn-Phong specular, volumetric aura, ACES filmic tonemapping.
+
+use std::gpu::{
+    global_id_x,
+    gpu_ld_global_f32, gpu_st_global_u32,
+    gpu_f32_sqrt, gpu_f32_rsqrt, gpu_f32_sin, gpu_f32_cos,
+    gpu_f32_abs, gpu_f32_max, gpu_f32_min, gpu_f32_exp2
+};
+use std::wasm::{f32_sqrt, f32_abs, f32_min, f32_max, f32_floor};
+
+// ================================================================
+// 1. SHARED PURE MATH & ACES FILMIC TONEMAPPING
+// ================================================================
+
+#[inline(always)]
+fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if(x < lo) { lo } else if(x > hi) { hi } else { x }
+}
+
+#[inline(always)]
+fn mix_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[inline(always)]
+fn aces_channel(x: f32) -> f32 {
+    let num = x * (2.51f32 * x + 0.03f32);
+    let den = x * (2.43f32 * x + 0.59f32) + 0.14f32;
+    clamp_f(num / den, 0.0f32, 1.0f32)
+}
+
+#[inline(always)]
+fn pack_rgba8(r: f32, g: f32, b: f32) -> u32 {
+    let ri = (clamp_f(r, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    let gi = (clamp_f(g, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    let bi = (clamp_f(b, 0.0f32, 1.0f32) * 255.0f32) as u32;
+    int_or(int_or(ri, int_shl(gi, 8u32)), int_or(int_shl(bi, 16u32), 4278190080u32))
+}
+
+// ================================================================
+// 2. WEBGPU WGSL + CUDA PTX GPU KERNEL (`#[gpu_kernel]`)
+// ================================================================
+// Uses a single inlined SDF evaluator shared across raymarching,
+// tetrahedron normal estimation, soft shadow marching, and AO.
+
+#[inline(always)]
+fn g_repeat(x: f32, period: f32) -> f32 {
+    let q = (x + period * 0.5f32) / period;
+    let qi = if(q >= 0.0f32) { (q as i32) as f32 } else { ((q as i32) - 1i32) as f32 };
+    x - qi * period
+}
+
+#[inline(always)]
+fn g_eval_sdf(px: f32, py: f32, pz: f32, ct: f32, st: f32, bob: f32, preset: u32) -> (f32, f32, f32) {
+    if(preset == 0u32) {
+        // Gothic Fractal Cathedral
+        let d_floor = py + 1.55f32;
+        let rx = g_repeat(px, 4.4f32);
+        let rz = g_repeat(pz, 4.4f32);
+        let cx = gpu_f32_abs(rx) - 1.55f32;
+        let cz = gpu_f32_abs(rz) - 1.55f32;
+        let col_r = gpu_f32_sqrt(cx * cx + cz * cz) - 0.24f32;
+        let ay = py - 1.05f32;
+        let rib_z = gpu_f32_max(gpu_f32_abs(gpu_f32_sqrt(cx * cx + ay * ay) - 1.55f32) - 0.14f32, gpu_f32_abs(cz) - 0.16f32);
+        let rib_x = gpu_f32_max(gpu_f32_abs(gpu_f32_sqrt(cz * cz + ay * ay) - 1.55f32) - 0.14f32, gpu_f32_abs(cx) - 0.16f32);
+        let d_ceil = gpu_f32_max(2.65f32 - py, 0.85f32 - gpu_f32_sqrt(rx * rx + rz * rz));
+        let d_arch = gpu_f32_min(gpu_f32_min(col_r, d_ceil), gpu_f32_min(rib_z, rib_x));
+
+        let fy = py - 0.15f32 - bob;
+        let qx = px * ct - pz * st;
+        let qz = px * st + pz * ct;
+        let d_oct = (gpu_f32_abs(qx) + gpu_f32_abs(fy) * 0.78f32 + gpu_f32_abs(qz) - 0.78f32) * 0.57735f32;
+        let r_xz = gpu_f32_sqrt(px * px + pz * pz) - 1.15f32;
+        let d_ring = gpu_f32_sqrt(r_xz * r_xz + fy * fy) - 0.055f32;
+        let d_glow = gpu_f32_min(d_oct, d_ring);
+
+        if(d_glow < d_arch and { d_glow < d_floor }) { (d_glow, 2.0f32, d_glow) }
+        else if(d_floor < d_arch) { (d_floor, 0.0f32, d_glow) }
+        else { (d_arch, 1.0f32, d_glow) }
+    } else if(preset == 1u32) {
+        // Power-8 Mandelbulb 3D Fractal (algebraic double-angle power step)
+        let rx = px * ct - pz * st;
+        let rz = px * st + pz * ct;
+        let mut zx = rx;
+        let mut zy = py;
+        let mut zz = rz;
+        let mut dr = 1.0f32;
+        let mut r = 0.0f32;
+        let mut trap = 10.0f32;
+        let mut i = 0u32;
+        while({ i < 5u32 }) {
+            r = gpu_f32_sqrt(zx * zx + zy * zy + zz * zz);
+            when(r > 2.2f32) { i = 5u32 };
+            when(i < 5u32) {
+                let inv_r = 1.0f32 / gpu_f32_max(r, 0.0001f32);
+                let r2 = r * r;
+                let r4 = r2 * r2;
+                let r8 = r4 * r4;
+                dr = r4 * r2 * r * 8.0f32 * dr + 1.0f32;
+                let c_th = clamp_f(zz * inv_r, 0.0f32 - 0.9999f32, 0.9999f32);
+                let xy = gpu_f32_sqrt(gpu_f32_max(zx * zx + zy * zy, 0.000001f32));
+                let s_th = xy * inv_r;
+                let c_ph = zx / xy;
+                let s_ph = zy / xy;
+                let c2t = c_th * c_th - s_th * s_th;
+                let s2t = 2.0f32 * s_th * c_th;
+                let c4t = c2t * c2t - s2t * s2t;
+                let s4t = 2.0f32 * s2t * c2t;
+                let c8t = c4t * c4t - s4t * s4t;
+                let s8t = 2.0f32 * s4t * c4t;
+                let c2p = c_ph * c_ph - s_ph * s_ph;
+                let s2p = 2.0f32 * s_ph * c_ph;
+                let c4p = c2p * c2p - s2p * s2p;
+                let s4p = 2.0f32 * s2p * c2p;
+                let c8p = c4p * c4p - s4p * s4p;
+                let s8p = 2.0f32 * s4p * c4p;
+                zx = r8 * s8t * c8p + rx;
+                zy = r8 * s8t * s8p + py;
+                zz = r8 * c8t + rz;
+                let d0 = gpu_f32_abs(zy) + 0.35f32 * r;
+                when(d0 < trap) { trap = d0 };
+                i = i + 1u32
+            }
+        };
+        let sr = gpu_f32_max(r, 0.001f32);
+        let u = (sr - 1.0f32) / (sr + 1.0f32);
+        let lnr = if(sr > 1.0f32) { 2.0f32 * u * (1.0f32 + u * u * 0.3333f32) } else { 0.0f32 };
+        let dist = 0.5f32 * lnr * sr / gpu_f32_max(dr, 0.001f32);
+        (dist, clamp_f(trap, 0.0f32, 2.0f32), dist)
+    } else {
+        // Hyperbolic Crystal Sanctuary
+        let mut x = px * ct - pz * st;
+        let mut y = py;
+        let mut z = px * st + pz * ct;
+        let mut scale = 1.0f32;
+        let mut k = 0u32;
+        while({ k < 3u32 }) {
+            x = gpu_f32_abs(x);
+            y = gpu_f32_abs(y);
+            z = gpu_f32_abs(z);
+            when(x < y) { let tmp = x; x = y; y = tmp };
+            when(x < z) { let tmp = x; x = z; z = tmp };
+            when(y < z) { let tmp = y; y = z; z = tmp };
+            x = x * 2.2f32 - 1.25f32;
+            y = y * 2.2f32 - 0.95f32;
+            z = z * 2.2f32 - 0.55f32;
+            scale = scale * 2.2f32;
+            k = k + 1u32
+        };
+        let d_cage = (gpu_f32_sqrt(x * x + y * y + z * z) - 0.65f32) / scale;
+        let d_core = (gpu_f32_abs(px) + gpu_f32_abs(py) + gpu_f32_abs(pz) - 0.72f32 - bob * 0.45f32) * 0.57735f32;
+        if(d_core < d_cage) { (d_core, 2.0f32, d_core) } else { (d_cage, 1.0f32, d_core) }
+    }
+}
+
+#[gpu_kernel]
+pub fn raymarch_sdf_kernel(out_rgba: u64, params: u64, width: u32, height: u32) {
+    let idx = global_id_x();
+    let total = width * height;
+    when(idx < total) {
+        let time = unsafe { gpu_ld_global_f32(params, 0u64) };
+        let yaw = unsafe { gpu_ld_global_f32(params, 1u64) };
+        let pitch = unsafe { gpu_ld_global_f32(params, 2u64) };
+        let cam_dist = unsafe { gpu_ld_global_f32(params, 3u64) };
+        let glow_amt = unsafe { gpu_ld_global_f32(params, 4u64) };
+        let preset = (unsafe { gpu_ld_global_f32(params, 5u64) }) as u32;
+
+        let px_i = idx % width;
+        let py_i = idx / width;
+        let wf = width as f32;
+        let hf = height as f32;
+        let uvx = ((px_i as f32) + 0.5f32 - 0.5f32 * wf) / hf;
+        let uvy = (0.5f32 * hf - ((py_i as f32) + 0.5f32)) / hf;
+
+        let cy = gpu_f32_cos(yaw);
+        let sy = gpu_f32_sin(yaw);
+        let cp = gpu_f32_cos(pitch);
+        let sp = gpu_f32_sin(pitch);
+
+        let rox = cam_dist * cp * sy;
+        let roy = cam_dist * sp + 0.15f32;
+        let roz = cam_dist * cp * cy;
+
+        let fx0 = 0.0f32 - rox;
+        let fy0 = 0.05f32 - roy;
+        let fz0 = 0.0f32 - roz;
+        let flen = gpu_f32_rsqrt(fx0 * fx0 + fy0 * fy0 + fz0 * fz0 + 0.00001f32);
+        let fx = fx0 * flen;
+        let fy = fy0 * flen;
+        let fz = fz0 * flen;
+
+        let rlen = gpu_f32_rsqrt(fz * fz + fx * fx + 0.00001f32);
+        let rx = (0.0f32 - fz) * rlen;
+        let rz = fx * rlen;
+        let ux = 0.0f32 - rz * fy;
+        let uy = rz * fx - rx * fz;
+        let uz = rx * fy;
+
+        let rdx0 = rx * uvx + ux * uvy + fx * 1.15f32;
+        let rdy0 = uy * uvy + fy * 1.15f32;
+        let rdz0 = rz * uvx + uz * uvy + fz * 1.15f32;
+        let rd_inv = gpu_f32_rsqrt(rdx0 * rdx0 + rdy0 * rdy0 + rdz0 * rdz0 + 0.00001f32);
+        let rdx = rdx0 * rd_inv;
+        let rdy = rdy0 * rd_inv;
+        let rdz = rdz0 * rd_inv;
+
+        let rot_spd = if(preset == 0u32) { 0.85f32 } else if(preset == 1u32) { 0.25f32 } else { 0.45f32 };
+        let ct = gpu_f32_cos(time * rot_spd);
+        let st = gpu_f32_sin(time * rot_spd);
+        let bob = 0.18f32 * gpu_f32_sin(time * 1.4f32);
+
+        // Unified state-machine loop shares ONE inlined SDF evaluator across:
+        //   phase 0: raymarch (60 steps)
+        //   phase 1: tetrahedron normal (4 taps)
+        //   phase 2: soft penumbra shadow (14 steps)
+        //   phase 3: ambient occlusion (3 taps)
+        let mut t_ray = 0.05f32;
+        let mut hit = 0u32;
+        let mut mat = 0.0f32;
+        let mut glow = 0.0f32;
+        let mut hx = 0.0f32;
+        let mut hy = 0.0f32;
+        let mut hz = 0.0f32;
+        let mut nx0 = 0.0f32;
+        let mut ny0 = 0.0f32;
+        let mut nz0 = 0.0f32;
+        let mut nx = 0.0f32;
+        let mut ny = 1.0f32;
+        let mut nz = 0.0f32;
+        let mut sh = 1.0f32;
+        let mut st_ray = 0.06f32;
+        let mut ao_acc = 0.0f32;
+
+        let lx = 0.56f32;
+        let ly = 0.72f32;
+        let lz = 0.41f32;
+
+        let mut phase = 0u32;
+        let mut step = 0u32;
+        while({ phase < 4u32 }) {
+            let mut qx = rox + rdx * t_ray;
+            let mut qy = roy + rdy * t_ray;
+            let mut qz = roz + rdz * t_ray;
+            let eps = 0.0028f32;
+            when(phase == 1u32) {
+                let sx = if(step == 0u32 or { step == 3u32 }) { eps } else { 0.0f32 - eps };
+                let sy = if(step >= 2u32) { eps } else { 0.0f32 - eps };
+                let sz = if(step == 1u32 or { step == 3u32 }) { eps } else { 0.0f32 - eps };
+                qx = hx + sx; qy = hy + sy; qz = hz + sz
+            };
+            when(phase == 2u32) {
+                qx = hx + lx * st_ray; qy = hy + ly * st_ray; qz = hz + lz * st_ray
+            };
+            when(phase == 3u32) {
+                let h_ao = if(step == 0u32) { 0.08f32 } else if(step == 1u32) { 0.22f32 } else { 0.44f32 };
+                qx = hx + nx * h_ao; qy = hy + ny * h_ao; qz = hz + nz * h_ao
+            };
+
+            let (d, m, dg) = g_eval_sdf(qx, qy, qz, ct, st, bob, preset);
+
+            if(phase == 0u32) {
+                glow = glow + glow_amt * 0.009f32 / (0.045f32 + dg * dg * 28.0f32);
+                if(d < 0.0028f32 + t_ray * 0.0008f32) {
+                    hit = 1u32;
+                    mat = m;
+                    hx = qx; hy = qy; hz = qz;
+                    phase = 1u32;
+                    step = 0u32
+                } else {
+                    t_ray = t_ray + d * 0.88f32;
+                    step = step + 1u32;
+                    when(t_ray > 24.0f32 or { step >= 56u32 }) { phase = 4u32 }
+                }
+            } else if(phase == 1u32) {
+                let sx = if(step == 0u32 or { step == 3u32 }) { 1.0f32 } else { 0.0f32 - 1.0f32 };
+                let sy = if(step >= 2u32) { 1.0f32 } else { 0.0f32 - 1.0f32 };
+                let sz = if(step == 1u32 or { step == 3u32 }) { 1.0f32 } else { 0.0f32 - 1.0f32 };
+                nx0 = nx0 + sx * d;
+                ny0 = ny0 + sy * d;
+                nz0 = nz0 + sz * d;
+                step = step + 1u32;
+                when(step >= 4u32) {
+                    let ninv = gpu_f32_rsqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0 + 0.000001f32);
+                    nx = nx0 * ninv; ny = ny0 * ninv; nz = nz0 * ninv;
+                    phase = 2u32;
+                    step = 0u32
+                }
+            } else if(phase == 2u32) {
+                let cand = 8.0f32 * d / st_ray;
+                when(cand < sh) { sh = cand };
+                st_ray = st_ray + clamp_f(d, 0.045f32, 0.38f32);
+                step = step + 1u32;
+                when(sh < 0.06f32 or { st_ray > 4.8f32 } or { step >= 14u32 }) {
+                    sh = clamp_f(sh, 0.12f32, 1.0f32);
+                    phase = 3u32;
+                    step = 0u32
+                }
+            } else {
+                let h_ao = if(step == 0u32) { 0.08f32 } else if(step == 1u32) { 0.22f32 } else { 0.44f32 };
+                let w_ao = if(step == 0u32) { 1.0f32 } else if(step == 1u32) { 0.5f32 } else { 0.25f32 };
+                ao_acc = ao_acc + w_ao * (h_ao - d);
+                step = step + 1u32;
+                when(step >= 3u32) { phase = 4u32 }
+            }
+        };
+
+        let bg_t = clamp_f(0.5f32 * (rdy + 1.0f32), 0.0f32, 1.0f32);
+        let mut cr = mix_f(0.025f32, 0.06f32, bg_t);
+        let mut cg = mix_f(0.035f32, 0.11f32, bg_t);
+        let mut cb = mix_f(0.075f32, 0.22f32, bg_t);
+
+        when(hit == 1u32) {
+            let ao = clamp_f(1.0f32 - 1.8f32 * ao_acc, 0.15f32, 1.0f32);
+            let ndotl = gpu_f32_max(nx * lx + ny * ly + nz * lz, 0.0f32);
+            let ndotv = gpu_f32_max(0.0f32 - (nx * rdx + ny * rdy + nz * rdz), 0.0f32);
+            let f1 = 1.0f32 - ndotv;
+            let fresnel = f1 * f1 * f1;
+
+            let hvx = lx - rdx;
+            let hvy = ly - rdy;
+            let hvz = lz - rdz;
+            let hinv = gpu_f32_rsqrt(hvx * hvx + hvy * hvy + hvz * hvz + 0.00001f32);
+            let ndoth = gpu_f32_max((nx * hvx + ny * hvy + nz * hvz) * hinv, 0.0f32);
+            let s2 = ndoth * ndoth;
+            let s8 = s2 * s2 * s2 * s2;
+            let spec = s8 * s8;
+
+            let mut ar = 0.65f32;
+            let mut ag = 0.68f32;
+            let mut ab = 0.78f32;
+            let mut emit = 0.0f32;
+            if(preset == 0u32) {
+                if(mat < 0.5f32) {
+                    let chk = gpu_f32_sin(hx * 3.14f32) * gpu_f32_sin(hz * 3.14f32);
+                    let tint = if(chk > 0.0f32) { 0.17f32 } else { 0.08f32 };
+                    ar = tint * 0.85f32; ag = tint * 1.05f32; ab = tint * 1.48f32
+                } else if(mat < 1.5f32) {
+                    ar = 0.72f32; ag = 0.62f32; ab = 0.56f32
+                } else {
+                    ar = 0.28f32; ag = 0.94f32; ab = 1.0f32; emit = 1.45f32
+                }
+            } else if(preset == 1u32) {
+                ar = 0.52f32 + 0.48f32 * gpu_f32_cos(mat * 3.6f32 + 0.2f32);
+                ag = 0.50f32 + 0.48f32 * gpu_f32_cos(mat * 3.6f32 + 2.1f32);
+                ab = 0.56f32 + 0.44f32 * gpu_f32_cos(mat * 3.6f32 + 4.0f32)
+            } else {
+                if(mat > 1.5f32) { ar = 1.0f32; ag = 0.28f32; ab = 0.76f32; emit = 1.38f32 }
+                else { ar = 0.25f32; ag = 0.76f32; ab = 0.96f32 }
+            };
+
+            let diff = ndotl * sh;
+            let lit_r = ar * (diff * 1.25f32 + 0.18f32 * ao + emit) + spec * sh * 0.95f32 + fresnel * 0.16f32;
+            let lit_g = ag * (diff * 1.12f32 + 0.22f32 * ao + emit) + spec * sh * 0.90f32 + fresnel * 0.36f32;
+            let lit_b = ab * (diff * 0.98f32 + 0.34f32 * ao + emit) + spec * sh * 1.05f32 + fresnel * 0.47f32;
+
+            let fog = clamp_f(gpu_f32_exp2(0.0f32 - t_ray * t_ray * 0.012f32), 0.0f32, 1.0f32);
+            cr = mix_f(cr, lit_r, fog);
+            cg = mix_f(cg, lit_g, fog);
+            cb = mix_f(cb, lit_b, fog)
+        };
+
+        let gr = if(preset == 2u32) { 1.0f32 } else if(preset == 1u32) { 0.45f32 } else { 0.35f32 };
+        let gg = if(preset == 2u32) { 0.32f32 } else if(preset == 1u32) { 0.75f32 } else { 0.85f32 };
+        let gb = if(preset == 2u32) { 0.85f32 } else { 1.0f32 };
+        let gc = clamp_f(glow, 0.0f32, 2.2f32);
+        cr = aces_channel(cr + gc * gr);
+        cg = aces_channel(cg + gc * gg);
+        cb = aces_channel(cb + gc * gb);
+
+        unsafe { gpu_st_global_u32(out_rgba, idx as u64, pack_rgba8(gpu_f32_sqrt(cr), gpu_f32_sqrt(cg), gpu_f32_sqrt(cb))) }
+    }
+}
+
+// ================================================================
+// 3. FAST WASM MATH + 60 FPS CPU/WASM FRAMEBUFFER RENDERER
+// ================================================================
+
+#[inline(always)]
+fn w_sin(x: f32) -> f32 {
+    let k = f32_floor(x * 0.15915494f32 + 0.5f32);
+    let r = x - k * 6.2831853f32;
+    let y = 1.2732395f32 * r - 0.40528473f32 * r * f32_abs(r);
+    0.225f32 * (y * f32_abs(y) - y) + y
+}
+
+#[inline(always)]
+fn w_cos(x: f32) -> f32 {
+    w_sin(x + 1.5707963f32)
+}
+
+#[inline(always)]
+fn w_exp_neg(x: f32) -> f32 {
+    let a = 1.0f32 + x * 0.25f32;
+    let a2 = a * a;
+    1.0f32 / (a2 * a2)
+}
+
+#[inline(always)]
+fn w_repeat(x: f32, period: f32) -> f32 {
+    x - f32_floor((x + period * 0.5f32) / period) * period
+}
+
+// Scalar-returning SDF evaluators keep WASM registers clean (zero stack tuples!)
+fn w_d_cathedral(px: f32, py: f32, pz: f32, ct: f32, st: f32, bob: f32) -> f32 {
+    let d_floor = py + 1.55f32;
+    let rx = w_repeat(px, 4.4f32);
+    let rz = w_repeat(pz, 4.4f32);
+    let cx = f32_abs(rx) - 1.55f32;
+    let cz = f32_abs(rz) - 1.55f32;
+    let col_r = f32_sqrt(cx * cx + cz * cz) - 0.24f32;
+
+    let ay = py - 1.05f32;
+    let rib_z = f32_max(f32_abs(f32_sqrt(cx * cx + ay * ay) - 1.55f32) - 0.14f32, f32_abs(cz) - 0.16f32);
+    let rib_x = f32_max(f32_abs(f32_sqrt(cz * cz + ay * ay) - 1.55f32) - 0.14f32, f32_abs(cx) - 0.16f32);
+    let d_ceil = f32_max(2.65f32 - py, 0.85f32 - f32_sqrt(rx * rx + rz * rz));
+    let d_arch = f32_min(f32_min(col_r, d_ceil), f32_min(rib_z, rib_x));
+
+    let fy = py - 0.15f32 - bob;
+    let qx = px * ct - pz * st;
+    let qz = px * st + pz * ct;
+    let d_oct = (f32_abs(qx) + f32_abs(fy) * 0.78f32 + f32_abs(qz) - 0.78f32) * 0.57735f32;
+    let r_xz = f32_sqrt(px * px + pz * pz) - 1.15f32;
+    let d_ring = f32_sqrt(r_xz * r_xz + fy * fy) - 0.055f32;
+    f32_min(f32_min(d_floor, d_arch), f32_min(d_oct, d_ring))
+}
+
+fn w_glow_cathedral(px: f32, py: f32, pz: f32, ct: f32, st: f32, bob: f32) -> f32 {
+    let fy = py - 0.15f32 - bob;
+    let qx = px * ct - pz * st;
+    let qz = px * st + pz * ct;
+    let d_oct = (f32_abs(qx) + f32_abs(fy) * 0.78f32 + f32_abs(qz) - 0.78f32) * 0.57735f32;
+    let r_xz = f32_sqrt(px * px + pz * pz) - 1.15f32;
+    let d_ring = f32_sqrt(r_xz * r_xz + fy * fy) - 0.055f32;
+    f32_min(d_oct, d_ring)
+}
+
+fn w_d_mandelbulb(px: f32, py: f32, pz: f32, ct: f32, st: f32) -> f32 {
+    let r2_0 = px * px + py * py + pz * pz;
+    if(r2_0 > 2.4f32) {
+        f32_sqrt(r2_0) - 1.25f32
+    } else {
+        let rx = px * ct - pz * st;
+        let rz = px * st + pz * ct;
+        let mut zx = rx;
+        let mut zy = py;
+        let mut zz = rz;
+        let mut dr = 1.0f32;
+        let mut r = f32_sqrt(r2_0);
+        let mut i = 0i32;
+        while({ i < 4i32 }) {
+            r = f32_sqrt(zx * zx + zy * zy + zz * zz);
+            if(r > 2.0f32) {
+                i = 4i32
+            } else {
+                let inv_r = 1.0f32 / f32_max(r, 0.0001f32);
+                let r2 = r * r;
+                let r4 = r2 * r2;
+                dr = r4 * r2 * r * 8.0f32 * dr + 1.0f32;
+                let r8 = r4 * r4;
+                let c_th = clamp_f(zz * inv_r, 0.0f32 - 0.9999f32, 0.9999f32);
+                let xy = f32_sqrt(f32_max(zx * zx + zy * zy, 0.000001f32));
+                let s_th = xy * inv_r;
+                let c_ph = zx / xy;
+                let s_ph = zy / xy;
+                let c2t = c_th * c_th - s_th * s_th;
+                let s2t = 2.0f32 * s_th * c_th;
+                let c4t = c2t * c2t - s2t * s2t;
+                let s4t = 2.0f32 * s2t * c2t;
+                let c8t = c4t * c4t - s4t * s4t;
+                let s8t = 2.0f32 * s4t * c4t;
+                let c2p = c_ph * c_ph - s_ph * s_ph;
+                let s2p = 2.0f32 * s_ph * c_ph;
+                let c4p = c2p * c2p - s2p * s2p;
+                let s4p = 2.0f32 * s2p * c2p;
+                let c8p = c4p * c4p - s4p * s4p;
+                let s8p = 2.0f32 * s4p * c4p;
+                zx = r8 * s8t * c8p + rx;
+                zy = r8 * s8t * s8p + py;
+                zz = r8 * c8t + rz;
+                i = i + 1i32
+            }
+        };
+        let sr = f32_max(r, 0.001f32);
+        let u = (sr - 1.0f32) / (sr + 1.0f32);
+        let lnr = if(sr > 1.0f32) { 2.0f32 * u * (1.0f32 + u * u * 0.3333f32) } else { 0.0f32 };
+        0.5f32 * lnr * sr / f32_max(dr, 0.001f32)
+    }
+}
+
+fn w_d_crystal(px: f32, py: f32, pz: f32, ct: f32, st: f32, pulse: f32) -> f32 {
+    let r2_0 = px * px + py * py + pz * pz;
+    if(r2_0 > 3.6f32) {
+        f32_sqrt(r2_0) - 1.45f32
+    } else {
+        let mut x = px * ct - pz * st;
+        let mut y = py;
+        let mut z = px * st + pz * ct;
+        let mut scale = 1.0f32;
+        let mut k = 0i32;
+        while({ k < 3i32 }) {
+            x = f32_abs(x);
+            y = f32_abs(y);
+            z = f32_abs(z);
+            when(x < y) { let tmp = x; x = y; y = tmp };
+            when(x < z) { let tmp = x; x = z; z = tmp };
+            when(y < z) { let tmp = y; y = z; z = tmp };
+            x = x * 2.2f32 - 1.25f32;
+            y = y * 2.2f32 - 0.95f32;
+            z = z * 2.2f32 - 0.55f32;
+            scale = scale * 2.2f32;
+            k = k + 1i32
+        };
+        let d_cage = (f32_sqrt(x * x + y * y + z * z) - 0.65f32) / scale;
+        let d_core = (f32_abs(px) + f32_abs(py) + f32_abs(pz) - 0.72f32 - pulse) * 0.57735f32;
+        f32_min(d_core, d_cage)
+    }
+}
+
+fn w_dist(px: f32, py: f32, pz: f32, preset: i32, ct: f32, st: f32, bob: f32, pulse: f32) -> f32 {
+    if(preset == 0i32) { w_d_cathedral(px, py, pz, ct, st, bob) }
+    else if(preset == 1i32) { w_d_mandelbulb(px, py, pz, ct, st) }
+    else { w_d_crystal(px, py, pz, ct, st, pulse) }
+}
+
+fn w_shade_pixel(
+    rox: f32, roy: f32, roz: f32,
+    rdx: f32, rdy: f32, rdz: f32,
+    glow_amt: f32, preset: i32,
+    ct: f32, st: f32, bob: f32, pulse: f32
+) -> u32 {
+    let max_steps = if(preset == 1i32) { 30i32 } else { 34i32 };
+    let mut t_ray = 0.06f32;
+    let mut hit = 0i32;
+    let mut glow = 0.0f32;
+    let mut step = 0i32;
+    while({ step < max_steps }) {
+        let p_x = rox + rdx * t_ray;
+        let p_y = roy + rdy * t_ray;
+        let p_z = roz + rdz * t_ray;
+        let d = w_dist(p_x, p_y, p_z, preset, ct, st, bob, pulse);
+        let dg = if(preset == 0i32) { w_glow_cathedral(p_x, p_y, p_z, ct, st, bob) }
+            else if(preset == 2i32) { (f32_abs(p_x) + f32_abs(p_y) + f32_abs(p_z) - 0.72f32 - pulse) * 0.57735f32 }
+            else { d };
+        glow = glow + glow_amt * 0.009f32 / (0.045f32 + dg * dg * 28.0f32);
+        if(d < 0.005f32 + t_ray * 0.0018f32) {
+            hit = 1i32;
+            step = max_steps
+        } else {
+            t_ray = t_ray + d * 0.95f32;
+            when(t_ray > 18.0f32) { step = max_steps };
+            step = step + 1i32
+        }
+    };
+
+    let bg_t = clamp_f(0.5f32 * (rdy + 1.0f32), 0.0f32, 1.0f32);
+    let mut cr = mix_f(0.025f32, 0.06f32, bg_t);
+    let mut cg = mix_f(0.035f32, 0.11f32, bg_t);
+    let mut cb = mix_f(0.075f32, 0.22f32, bg_t);
+
+    when(hit == 1i32) {
+        let hx = rox + rdx * t_ray;
+        let hy = roy + rdy * t_ray;
+        let hz = roz + rdz * t_ray;
+
+        let eps = 0.0045f32;
+        let d1 = w_dist(hx + eps, hy - eps, hz - eps, preset, ct, st, bob, pulse);
+        let d2 = w_dist(hx - eps, hy - eps, hz + eps, preset, ct, st, bob, pulse);
+        let d3 = w_dist(hx - eps, hy + eps, hz - eps, preset, ct, st, bob, pulse);
+        let d4 = w_dist(hx + eps, hy + eps, hz + eps, preset, ct, st, bob, pulse);
+        let nx0 = d1 - d2 - d3 + d4;
+        let ny0 = 0.0f32 - d1 - d2 + d3 + d4;
+        let nz0 = 0.0f32 - d1 + d2 - d3 + d4;
+        let ninv = 1.0f32 / f32_sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0 + 0.000001f32);
+        let nx = nx0 * ninv;
+        let ny = ny0 * ninv;
+        let nz = nz0 * ninv;
+
+        let lx = 0.56f32;
+        let ly = 0.72f32;
+        let lz = 0.41f32;
+        let ndotl = f32_max(nx * lx + ny * ly + nz * lz, 0.0f32);
+
+        let mut sh = 1.0f32;
+        when(ndotl > 0.02f32) {
+            let mut st_ray = 0.09f32;
+            let mut si = 0i32;
+            while({ si < 7i32 }) {
+                let sd = w_dist(hx + lx * st_ray, hy + ly * st_ray, hz + lz * st_ray, preset, ct, st, bob, pulse);
+                let cand = 7.5f32 * sd / st_ray;
+                when(cand < sh) { sh = cand };
+                st_ray = st_ray + clamp_f(sd, 0.07f32, 0.55f32);
+                when(sh < 0.12f32 or { st_ray > 4.0f32 }) { si = 7i32 };
+                si = si + 1i32
+            };
+            sh = clamp_f(sh, 0.15f32, 1.0f32)
+        };
+
+        let ao1 = w_dist(hx + nx * 0.12f32, hy + ny * 0.12f32, hz + nz * 0.12f32, preset, ct, st, bob, pulse);
+        let ao2 = w_dist(hx + nx * 0.30f32, hy + ny * 0.30f32, hz + nz * 0.30f32, preset, ct, st, bob, pulse);
+        let ao = clamp_f(1.0f32 - 2.0f32 * ((0.12f32 - ao1) + 0.45f32 * (0.30f32 - ao2)), 0.18f32, 1.0f32);
+
+        let ndotv = f32_max(0.0f32 - (nx * rdx + ny * rdy + nz * rdz), 0.0f32);
+        let f1 = 1.0f32 - ndotv;
+        let fresnel = f1 * f1 * f1;
+
+        let hvx = lx - rdx;
+        let hvy = ly - rdy;
+        let hvz = lz - rdz;
+        let hinv = 1.0f32 / f32_sqrt(hvx * hvx + hvy * hvy + hvz * hvz + 0.00001f32);
+        let ndoth = f32_max((nx * hvx + ny * hvy + nz * hvz) * hinv, 0.0f32);
+        let s2 = ndoth * ndoth;
+        let s8 = s2 * s2 * s2 * s2;
+        let spec = s8 * s8;
+
+        let mut ar = 0.65f32;
+        let mut ag = 0.68f32;
+        let mut ab = 0.78f32;
+        let mut emit = 0.0f32;
+        if(preset == 0i32) {
+            let dg = w_glow_cathedral(hx, hy, hz, ct, st, bob);
+            if(dg < 0.04f32) {
+                ar = 0.28f32; ag = 0.94f32; ab = 1.0f32; emit = 1.45f32
+            } else if(hy < 0.0f32 - 1.50f32) {
+                let tx = f32_floor(hx);
+                let tz = f32_floor(hz);
+                let chk = ((tx as i32) + (tz as i32)) % 2i32;
+                let tint = if(chk == 0i32) { 0.17f32 } else { 0.08f32 };
+                ar = tint * 0.85f32; ag = tint * 1.05f32; ab = tint * 1.48f32
+            } else {
+                ar = 0.72f32; ag = 0.62f32; ab = 0.56f32
+            }
+        } else if(preset == 1i32) {
+            let trap = f32_sqrt(hx * hx + hy * hy + hz * hz) * 1.4f32 + f32_abs(hy) * 0.8f32;
+            ar = 0.52f32 + 0.48f32 * w_cos(trap * 3.6f32 + 0.2f32);
+            ag = 0.50f32 + 0.48f32 * w_cos(trap * 3.6f32 + 2.1f32);
+            ab = 0.56f32 + 0.44f32 * w_cos(trap * 3.6f32 + 4.0f32)
+        } else {
+            let d_core = (f32_abs(hx) + f32_abs(hy) + f32_abs(hz) - 0.72f32 - pulse) * 0.57735f32;
+            if(d_core < 0.04f32) { ar = 1.0f32; ag = 0.28f32; ab = 0.76f32; emit = 1.38f32 }
+            else { ar = 0.25f32; ag = 0.76f32; ab = 0.96f32 }
+        };
+
+        let diff = ndotl * sh;
+        let lit_r = ar * (diff * 1.25f32 + 0.18f32 * ao + emit) + spec * sh * 0.95f32 + fresnel * 0.16f32;
+        let lit_g = ag * (diff * 1.12f32 + 0.22f32 * ao + emit) + spec * sh * 0.90f32 + fresnel * 0.36f32;
+        let lit_b = ab * (diff * 0.98f32 + 0.34f32 * ao + emit) + spec * sh * 1.05f32 + fresnel * 0.47f32;
+
+        let fog = clamp_f(w_exp_neg(t_ray * t_ray * 0.009f32), 0.0f32, 1.0f32);
+        cr = mix_f(cr, lit_r, fog);
+        cg = mix_f(cg, lit_g, fog);
+        cb = mix_f(cb, lit_b, fog)
+    };
+
+    let gr = if(preset == 2i32) { 1.0f32 } else if(preset == 1i32) { 0.45f32 } else { 0.35f32 };
+    let gg = if(preset == 2i32) { 0.32f32 } else if(preset == 1i32) { 0.75f32 } else { 0.85f32 };
+    let gb = if(preset == 2i32) { 0.85f32 } else { 1.0f32 };
+    let gc = clamp_f(glow, 0.0f32, 2.2f32);
+    cr = aces_channel(cr + gc * gr);
+    cg = aces_channel(cg + gc * gg);
+    cb = aces_channel(cb + gc * gb);
+    pack_rgba8(f32_sqrt(cr), f32_sqrt(cg), f32_sqrt(cb))
+}
+
+#[export_name = "alloc_buf"]
+pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
+    let sz = if(bytes <= 0i32) { 16usize } else { bytes as usize };
+    unsafe { mem_alloc(sz, 16usize) as i32 }
+}
+
+#[export_name = "free_buf"]
+pub extern "C" fn free_buf(ptr: i32) {
+    when(ptr != 0i32) { unsafe { mem_free(ptr as usize) } }
+}
+
+#[export_name = "render_frame"]
+pub extern "C" fn render_frame(
+    buf_ptr: i32, width: i32, height: i32,
+    time: f32, yaw: f32, pitch: f32, cam_dist: f32,
+    glow_amt: f32, preset: i32
+) -> i32 {
+    let wf = width as f32;
+    let hf = height as f32;
+    let inv_hf = 1.0f32 / hf;
+
+    let cy = w_cos(yaw);
+    let sy = w_sin(yaw);
+    let cp = w_cos(pitch);
+    let sp = w_sin(pitch);
+
+    let rox = cam_dist * cp * sy;
+    let roy = cam_dist * sp + 0.15f32;
+    let roz = cam_dist * cp * cy;
+
+    let fx0 = 0.0f32 - rox;
+    let fy0 = 0.05f32 - roy;
+    let fz0 = 0.0f32 - roz;
+    let flen = 1.0f32 / f32_sqrt(fx0 * fx0 + fy0 * fy0 + fz0 * fz0 + 0.00001f32);
+    let fx = fx0 * flen;
+    let fy = fy0 * flen;
+    let fz = fz0 * flen;
+
+    let rlen = 1.0f32 / f32_sqrt(fz * fz + fx * fx + 0.00001f32);
+    let rx = (0.0f32 - fz) * rlen;
+    let rz = fx * rlen;
+    let ux = 0.0f32 - rz * fy;
+    let uy = rz * fx - rx * fz;
+    let uz = rx * fy;
+
+    let rot_spd = if(preset == 0i32) { 0.85f32 } else if(preset == 1i32) { 0.25f32 } else { 0.45f32 };
+    let ct = w_cos(time * rot_spd);
+    let st = w_sin(time * rot_spd);
+    let bob = 0.18f32 * w_sin(time * 1.4f32);
+    let pulse = 0.08f32 * w_sin(time * 2.4f32);
+
+    let base = buf_ptr as usize;
+    let mut py_i = 0i32;
+    while({ py_i < height }) {
+        let uvy = (0.5f32 * hf - ((py_i as f32) + 0.5f32)) * inv_hf;
+        let row_off = (py_i * width) as usize;
+        let mut px_i = 0i32;
+        while({ px_i < width }) {
+            let uvx = ((px_i as f32) + 0.5f32 - 0.5f32 * wf) * inv_hf;
+            let rdx0 = rx * uvx + ux * uvy + fx * 1.15f32;
+            let rdy0 = uy * uvy + fy * 1.15f32;
+            let rdz0 = rz * uvx + uz * uvy + fz * 1.15f32;
+            let rd_inv = 1.0f32 / f32_sqrt(rdx0 * rdx0 + rdy0 * rdy0 + rdz0 * rdz0 + 0.00001f32);
+            let rgba = w_shade_pixel(
+                rox, roy, roz,
+                rdx0 * rd_inv, rdy0 * rd_inv, rdz0 * rd_inv,
+                glow_amt, preset, ct, st, bob, pulse
+            );
+            unsafe { ptr_write(base + (row_off + (px_i as usize)) * 4usize, 32, rgba as i64) };
+            px_i = px_i + 1i32
+        };
+        py_i = py_i + 1i32
+    };
+    width * height
+}
