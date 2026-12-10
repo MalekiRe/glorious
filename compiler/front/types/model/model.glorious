@@ -179,6 +179,8 @@ fn show_list(s: &Store, n: TNode, from: usize, count: usize, lits: Bool, out: &m
     for_n(count) { i => when(i > 0) { out.push_str(", ") }; show_into(s, s.kids[n.a + from + i], lits, out) }
 }
 
+fn is_unit_ty(s: &Store, t: usize) -> Bool { let m = s.nodes[find(s, t)]; m.k == T_TUPLE and { m.n == 0 } }
+
 pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
     let x = find(s, t); let n = s.nodes[x];
     if(n.k == T_VAR) { out.push_str(match(s.lits[n.h]) { LitKind::Int => if(lits) { "{integer}" } else { "_" }, LitKind::Float => if(lits) { "{float}" } else { "_" }, LitKind::Plain => "_" }) }
@@ -196,6 +198,10 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
         else if(nm == "Fixed" and { n.n == 2 }) { out.push_str("["); show_into(s, s.kids[n.a], lits, out); out.push_str("; "); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
         else if(nm == "StrRef" and { n.n == 1 }) { out.push_str("&str") }
         else if((nm == "SliceRef" or { nm == "SliceMut" }) and { n.n == 2 }) { out.push_str(if(nm == "SliceMut") { "&mut [" } else { "&[" }); show_into(s, s.kids[n.a + 1], lits, out); out.push_str("]") }
+        else if(nm == "Result" and { n.n == 2 } and { is_unit_ty(s, s.kids[n.a + 1]) }) {
+            if(is_unit_ty(s, s.kids[n.a])) { out.push_str("Bool") }
+            else { out.push_str("Option<"); show_into(s, s.kids[n.a], lits, out); out.push_str(">") }
+        }
         else { push_parts(out, (nm, "<")); show_list(s, n, 0, n.n, lits, out); out.push_str(">") }
     } else if(n.k == T_TUPLE) { out.push_str("("); show_list(s, n, 0, n.n, lits, out); when(n.n == 1) { out.push_str(",") }; out.push_str(")") }
     else if(n.k == T_FN) {
@@ -210,6 +216,7 @@ pub fn show_into(s: &Store, t: usize, lits: Bool, out: &mut String) {
             out.push_str("}")
         }
     } else if(n.k == T_REF) { out.push_str(if(n.h == 1) { "&mut " } else { "&" }); show_into(s, s.kids[n.a], lits, out) }
+    else if(n.k == T_ASSOC and { n.n >= 1 }) { show_into(s, s.kids[n.a], lits, out); out.push_str("::"); out.push_str(s.names[n.h].as_str()) }
     else { out.push_str(if(n.k == T_LIFE) { "'_" } else if(n.k == T_ASSOC) { "_" } else { "?" }) }
 }
 

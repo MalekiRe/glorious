@@ -6,7 +6,7 @@ use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_type, each_kid, each_own_tok, own_last_ident, own_has_text, first_type_kid};
 use crate::front::names::{Program, Target, refers_at, NO};
-use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD};
+use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD, K_OP};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
@@ -726,6 +726,13 @@ pub fn fn_sig(p: &Program, cx: &mut Cx, d: usize) -> Sig {
         let (mut g, mut outer, mut impl_node) = (new_gx(module, file), Vec::new(), NONE);
         when(p.decls[d].own_type.len() > 0) {
             let t = ftree(p, file); when(Tree::enclosing_parent(t, node)) { im => when(Tree::kind(t, im) == Kind::Impl) { outer = impl_scope(p, cx, file, im, &mut g); impl_node = im } }
+        };
+        when(p.decls[d].kind == K_OP and { p.decls[d].owner != NO }) {
+            let e = p.decls[d].owner;
+            when(p.decls[e].file != NO) {
+                let (gs, gl) = read_generics(p, cx, p.decls[e].file, p.decls[e].node, 0, &mut g);
+                outer = gparams_of(cx, gs, gl)
+            }
         };
         read_sig_in(p, cx, file, node, impl_node, &g, &outer)
     };

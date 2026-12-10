@@ -342,42 +342,90 @@ fn neg_impl_matches(cx: &mut Cx, ni: usize, subj: usize) -> Bool {
 }
 fn blanket(cx: &Cx, i: usize) -> Bool { cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].k == T_PARAM }
 fn cons_impl(cx: &Cx, i: usize) -> Bool { is_cons(&cx.s, cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)]) }
-fn unify_inst(p: &Program, cx: &mut Cx, raw: usize, args: &Vec<usize>, at: usize, want: usize) {
-    let t = subst(&mut cx.s, raw, args); let o = open(p, cx, t, at); when(not(unify(&mut cx.s, o, want))) { cx.trial_failed = true }
+fn unify_inst(p: &Program, cx: &mut Cx, raw: usize, args: &Vec<usize>, at: usize, want: usize) -> Bool {
+    let t = subst(&mut cx.s, raw, args); let o = open(p, cx, t, at);
+    if(unify(&mut cx.s, o, want)) { true } else { cx.trial_failed = true; false }
+}
+
+fn report_assoc_mismatch(p: &Program, cx: &mut Cx, pq: Pend, name: usize, expected: usize, found: usize) {
+    let aname = clone(&cx.s.names[name]);
+    let tn = trait_shown(p, cx, pq.trait_decl, pq.args);
+    let sn = shown(cx, pq.subject);
+    let what = str_cat(("associated type `", &aname, "` of `", &tn, "` for `", &sn, "`"));
+    let (prev_st, prev_f) = (cx.err_stmt, cx.file);
+    cx.err_stmt = pq.stmt; cx.file = pq.file;
+    mismatch(cx, pq.at, what.as_str(), expected, found);
+    cx.err_stmt = prev_st; cx.file = prev_f
 }
 
 fn apply_impl(p: &Program, cx: &mut Cx, i: usize, q: usize) {
     let (im, pq) = (cx.impls[i], cx.pends[q]);
     let args = fill_gparams(cx, im.gstart, im.glen, 0, &Vec::new());
     cx.pends[q].done = true;
-    unify_inst(p, cx, im.self_ty, &args, pq.at, pq.subject);
-    unify_inst(p, cx, im.args, &args, pq.at, pq.args);
+    let ok_self = unify_inst(p, cx, im.self_ty, &args, pq.at, pq.subject);
+    let ok_args = unify_inst(p, cx, im.args, &args, pq.at, pq.args);
+    when(not(ok_self and { ok_args }) and { cx.s.trail_depth == 0 }) {
+        let msg = str_cat(("`", shown(cx, pq.subject), "` does not implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"));
+        let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+    };
     when(im.eq_len > 0 and { HashMap::get(&cx.peq_pends, &q).is_some() }) {
         let mut k = 0;
         while({ k < cx.peqs.len() }) {
             let (qq, name, ty) = cx.peqs[k];
-            when(qq == q) { for_n(im.eq_len) { j => let (en, et) = cx.eqs[im.eq_start + j]; when(en == name) { unify_inst(p, cx, et, &args, pq.at, ty) } } };
+            when(qq == q) {
+                for_n(im.eq_len) { j =>
+                    let (en, et) = cx.eqs[im.eq_start + j];
+                    when(en == name) {
+                        let t_et = subst(&mut cx.s, et, &args);
+                        let o = open(p, cx, t_et, pq.at);
+                        when(not(unify(&mut cx.s, o, ty))) {
+                            cx.trial_failed = true;
+                            when(cx.s.trail_depth == 0) { report_assoc_mismatch(p, cx, pq, name, ty, o) }
+                        }
+                    }
+                }
+            };
             k = k + 1
         }
     };
     instantiate_bounds(p, cx, im.bstart, im.blen, &args, pq.at, true)
 }
 
-fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
+fn meet_assumed(p: &Program, cx: &mut Cx, q: usize) -> Bool {
     let pq = cx.pends[q]; let sx = find(&cx.s, pq.subject);
     match(find_idx(cx.assumed.len()) { k => let b = cx.assumed[k]; not(b.callable) and { b.trait_decl == pq.trait_decl } and { same_struct(cx, b.subject, sx) } and { could(&cx.s, b.args, pq.args) } }) {
         None => false,
         Some(idx) =>
-            let b = cx.assumed[idx]; unify(&mut cx.s, b.args, pq.args); cx.pends[q].done = true;
+            let b = cx.assumed[idx];
+            when(not(unify(&mut cx.s, b.args, pq.args))) {
+                cx.trial_failed = true;
+                when(cx.s.trail_depth == 0) {
+                    let msg = str_cat(("`", shown(cx, pq.subject), "` is not known to implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"));
+                    let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                }
+            };
+            cx.pends[q].done = true;
             for_n(cx.peqs.len()) { k =>
                 let (qq, name, ty) = cx.peqs[k];
                 when(qq == q) {
                     let mut said = false;
-                    for_n(b.eq_len) { j => let (en, et) = cx.eqs[b.eq_start + j]; when(en == name) { unify(&mut cx.s, et, ty); said = true } };
+                    for_n(b.eq_len) { j =>
+                        let (en, et) = cx.eqs[b.eq_start + j];
+                        when(en == name) {
+                            said = true;
+                            when(not(unify(&mut cx.s, et, ty))) {
+                                cx.trial_failed = true;
+                                when(cx.s.trail_depth == 0) { report_assoc_mismatch(p, cx, pq, name, ty, et) }
+                            }
+                        }
+                    };
                     when(not(said)) {
                         let gat = match(HashMap::get(&cx.peq_gat, &k)) { Some(gv) => clone(gv), None => Vec::new() };
                         let a = assoc_node(cx, pq.trait_decl, name, pq.subject, &gat);
-                        unify(&mut cx.s, a, ty); ()
+                        when(not(unify(&mut cx.s, a, ty))) {
+                            cx.trial_failed = true;
+                            when(cx.s.trail_depth == 0) { report_assoc_mismatch(p, cx, pq, name, ty, a) }
+                        }
                     }
                 }
             };
@@ -586,7 +634,7 @@ fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     let memo_key = (cx.pends[q].trait_decl, (sx, ax));
     if(cx.s.trail_depth == 0 and { no_peq } and { HashMap::get(&cx.solved_pends, &memo_key).is_some() }) { cx.pends[q].done = true; true }
     else if(has_ct_field(cx, sx)) { cx.pends[q].done = true; true }
-    else if(has_rigid(cx, sx) and { meet_assumed(cx, q) }) { true }
+    else if(has_rigid(cx, sx) and { meet_assumed(p, cx, q) }) { true }
     else if(sk == T_VAR and { match(lit_of(&cx.s, sx)) { LitKind::Plain => true, _ => false } }) { false }
     else {
         let ts_tr = lang_trait(p, cx, "ThreadSafe");
@@ -1324,8 +1372,9 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             let inner_want = if(w != NONE and { cx.s.nodes[w].k == T_REF }) { kid(&cx.s, w, 0) } else { NONE };
             let prev = cx.index_write; when(uniq) { cx.index_write = write_index_target(cx, inner) };
             let mut iv = infer(p, cx, inner, inner_want); cx.index_write = prev;
-            when(uniq) { check_place_mutable(p, cx, inner, start_of(p, cx, cst), if(stars > 0) { 2 } else { 1 }) };
-            for_n(stars) { _ => iv = deref_once(cx, iv) };
+            let at_br = start_of(p, cx, cst);
+            when(uniq) { check_place_mutable(p, cx, inner, at_br, if(stars > 0) { 2 } else { 1 }) };
+            for_n(stars) { _ => iv = deref_once(p, cx, iv, at_br) };
             let is_loc_br = stars == 0 and { is_local_borrow_place(cx, inner) };
             let slice_life = if(stars == 0) {
                 match(cx.hir.ex[inner]) {
@@ -1341,7 +1390,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                 else if(is_loc_br) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, iv, ll) }
                 else { reference(&mut cx.s, uniq, iv) };
             if(double) { reference(&mut cx.s, false, r) } else { r },
-        HExpr::Deref(inner, stars) => let mut out = infer(p, cx, inner, NONE); for_n(stars) { _ => out = deref_once(cx, out) }; out,
+        HExpr::Deref(inner, stars) => let at_dr = start_of(p, cx, cst); let mut out = infer(p, cx, inner, NONE); for_n(stars) { _ => out = deref_once(p, cx, out, at_dr) }; out,
         HExpr::As(inner, ty) =>
             let (xt, out, d) = (if(inner != HNONE) { infer(p, cx, inner, NONE) } else { NONE }, if(ty == HNONE) { fresh(&mut cx.s) } else { body_type(p, cx, ty) }, intrinsic_decl(p, cx, "int_as"));
             when(d != NONE and { xt != NONE }) {
@@ -1514,11 +1563,14 @@ fn literal_count(p: &Program, cx: &Cx, e: usize) -> i64 {
     match(cx.hir.ex[e]) { HExpr::Lit(tok, neg) => if(tok == HNONE or { neg }) { -1 } else { parse_dec(Tree::token_text(tr(p, cx), tok), true) }, _ => -1 }
 }
 
-fn deref_once(cx: &mut Cx, t: usize) -> usize {
+fn deref_once(p: &Program, cx: &mut Cx, t: usize, at: usize) -> usize {
     let x = find(&cx.s, t);
     if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) }
     else if(cx.s.nodes[x].k == T_VAR) { let v = fresh(&mut cx.s); let r = reference_any(&mut cx.s, v); unify(&mut cx.s, x, r); v }
-    else { fresh(&mut cx.s) }
+    else {
+        let dt = deref_target_ty(p, cx, x);
+        if(dt != NONE) { open(p, cx, dt, at) } else { fresh(&mut cx.s) }
+    }
 }
 
 fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usize, ta1: usize, at: usize) -> usize {
@@ -2048,6 +2100,18 @@ fn deref_target_ty(p: &Program, cx: &mut Cx, base: usize) -> usize {
     let deref_tr = find_idx(p.decls.len()) { k => p.decls[k].kind == K_TRAIT and { p.decls[k].name.as_str() == "Deref" } } else { NONE };
     when(deref_tr == NONE) { return(NONE, @deref_target_ty) };
     let target_id = name_id(&mut cx.s, "Target");
+    when(has_rigid(cx, base)) {
+        for_n(cx.assumed.len()) { k =>
+            let b = cx.assumed[k];
+            when(not(b.callable) and { b.trait_decl == deref_tr } and { same_struct(cx, b.subject, base) }) {
+                for_n(b.eq_len) { ei =>
+                    let (en, et) = cx.eqs[b.eq_start + ei];
+                    when(en == target_id) { return(find(&cx.s, et), @deref_target_ty) }
+                };
+                return(assoc_node(cx, deref_tr, target_id, base, &Vec::new()), @deref_target_ty)
+            }
+        }
+    };
     let im_list = match(HashMap::get(&cx.impls_of, &deref_tr)) { Some(v) => clone(v), None => Vec::new() };
     for_n(im_list.len()) { k =>
         let im = cx.impls[im_list[k]];
@@ -2728,6 +2792,23 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             }
         }
     };
+    when(own_row and { cx.effs.len() > 0 }) {
+        let (said0, _) = fn_row(&cx.s, fx);
+        let (said_c0, done_c0) = (collapse(&cx.s, &said0), collapse(&cx.s, &cx.effs));
+        for_n(done_c0.len()) { k =>
+            let dn = cx.s.nodes[done_c0[k]];
+            when(dn.n > 0) {
+                let (mut hit, mut count) = (NONE, 0usize);
+                for_n(said_c0.len()) { i =>
+                    when(could(&cx.s, said_c0[i], done_c0[k])) { hit = i; count = count + 1 }
+                };
+                when(count == 1) {
+                    let (a, b) = (done_c0[k], said_c0[hit]);
+                    unify(&mut cx.s, a, b); ()
+                }
+            }
+        }
+    };
     solve_body_pends(p, cx);
     check_int_lit_ranges(p, cx);
     check_as_targets(p, cx);
@@ -2779,7 +2860,7 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
                 if(i == NONE) { wrong = done[k] } else { let (a, b) = (done[k], said[i]); unify(&mut cx.s, a, b); () }; k = k + 1
             };
             when(wrong != NONE) {
-                let eff_name = String::from(cx.s.heads[cx.s.nodes[wrong].h].name.as_str());
+                let eff_name = effect_shown(cx, wrong);
                 let said_text = if(said.len() == 0) { String::from("nothing") } else { effects_shown(cx, &said) };
                 let help = if(said.len() == 0) {
                     str_cat(("add `/ {", &eff_name, "}` to the signature of `", &name, "`, or handle it with `handle ... { ... }`"))
@@ -3963,6 +4044,11 @@ fn check_exhaustiveness(p: &Program, cx: &mut Cx, bi: usize) {
 
 // ---------------------------------------------------------------- row formatting (LSP)
 
+fn effect_shown(cx: &Cx, eff: usize) -> String {
+    let x = find(&cx.s, eff); let e = cx.s.nodes[x];
+    let mut out = String::from(cx.s.heads[e.h].name.as_str());
+    push_ty_args(cx, &mut out, x, e.n, false); out
+}
 fn effects_shown(cx: &Cx, effs: &Vec<usize>) -> String {
     let mut out = String::from("{");
     for_n(effs.len()) { i => when(i > 0) { out.push_str(", ") }; let e = cx.s.nodes[effs[i]]; out.push_str(cx.s.heads[e.h].name.as_str()); push_ty_args(cx, &mut out, effs[i], e.n, false) };
