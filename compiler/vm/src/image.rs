@@ -312,9 +312,9 @@ fn instr(out: &mut Vec<u8>, i: &Instr) {
             atom(out, init);
             atom(out, thunk);
         }
-        Instr::Lend { r, thunk, pre, post } => {
+        Instr::Lend { uniq, r, thunk, pre, post } => {
             out.push(19);
-            out.push(0);
+            out.push(*uniq);
             atom(out, r);
             atom(out, thunk);
             atoms(out, pre);
