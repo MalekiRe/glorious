@@ -1,0 +1,548 @@
+// glorious_render — Hybrid CPU SIMD (`F32x4` + 64B-Aligned `SoaVec`) Multi-Threaded Path Tracer
+//
+// Features:
+//   - Scene spheres stored in 64-byte cache-line & SIMD aligned `std::soa::SoaVec<Sphere>`
+//   - 4-wide SIMD ray-sphere intersection via `std::simd::F32x4` (`sub`, `mul`, `fma`, `sqrt`)
+//     loading contiguous SoA columns (`SoaCol::load_f32x4`)
+//   - Multi-threaded scanline rendering across OS worker threads (`std::thread::{spawn_os, join_os}`)
+//   - Shadows, metallic reflections (multi-bounce), sky gradient, 2x2 AA, and gamma 2.0 correction
+//   - Outputs valid PPM (`P6` binary default, or `P3` ASCII with `--ascii`)
+//   - Companion zero-`unsafe` GPU kernel in `gpu_kernel.glorious` compiles to PTX (sm_86) & WGSL
+//   - 100% safe Glorious (zero `unsafe` blocks)
+
+use std::env::{args};
+use std::fs::{write};
+use std::host::{run_host, println, eprintln, exit};
+use std::mem::{swap};
+use std::num::{fast_f32_sqrt};
+use std::simd::{F32x4};
+use std::soa::{SoaVec, SoaCol, soa_is_aligned};
+use std::thread::{spawn_os, join_os, OsThread, Mutex, lock};
+use std::vec::{Vec};
+
+// ================================================================
+// 1. Scene Geometry (`SoaVec<Sphere>` — 8 f32 columns, 64B aligned)
+// ================================================================
+
+pub struct Sphere {
+    pub cx: f32,
+    pub cy: f32,
+    pub cz: f32,
+    pub radius: f32,
+    pub ar: f32,
+    pub ag: f32,
+    pub ab: f32,
+    pub metal: f32
+}
+impl Use<[0, *]> for Sphere {}
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+impl Use<[0, *]> for Vec3 {}
+
+impl Vec3 {
+    #[inline(always)] fn new(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x: x, y: y, z: z } }
+    #[inline(always)] fn add(self: Vec3, o: Vec3) -> Vec3 { Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z } }
+    #[inline(always)] fn sub(self: Vec3, o: Vec3) -> Vec3 { Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z } }
+    #[inline(always)] fn scale(self: Vec3, s: f32) -> Vec3 { Vec3 { x: self.x * s, y: self.y * s, z: self.z * s } }
+    #[inline(always)] fn mul_c(self: Vec3, o: Vec3) -> Vec3 { Vec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z } }
+    #[inline(always)] fn dot(self: Vec3, o: Vec3) -> f32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    #[inline(always)] fn len(self: Vec3) -> f32 { fast_f32_sqrt(self.dot(self)) }
+    #[inline(always)] fn norm(self: Vec3) -> Vec3 {
+        let l = self.len();
+        if(l > 0.000001f32) { self.scale(1.0f32 / l) } else { Vec3::new(0.0f32, 1.0f32, 0.0f32) }
+    }
+    #[inline(always)] fn reflect(self: Vec3, n: Vec3) -> Vec3 {
+        self.sub(n.scale(2.0f32 * self.dot(n)))
+    }
+}
+
+fn build_scene() -> SoaVec<Sphere> {
+    // 8 spheres (exact multiple of 4 for full-width F32x4 SIMD traversal!)
+    let mut s: SoaVec<Sphere> = SoaVec::with_capacity(8usize);
+    // 0: Ground sphere (warm matte stone)
+    SoaVec::push(&mut s, Sphere { cx: 0.0f32, cy: -100.5f32, cz: -3.0f32, radius: 100.0f32, ar: 0.72f32, ag: 0.74f32, ab: 0.68f32, metal: 0.08f32 });
+    // 1: Center hero mirror gold sphere
+    SoaVec::push(&mut s, Sphere { cx: 0.0f32, cy: 0.35f32, cz: -3.2f32, radius: 0.85f32, ar: 0.95f32, ag: 0.78f32, ab: 0.32f32, metal: 0.85f32 });
+    // 2: Left crimson matte sphere
+    SoaVec::push(&mut s, Sphere { cx: -1.55f32, cy: 0.10f32, cz: -2.8f32, radius: 0.60f32, ar: 0.88f32, ag: 0.22f32, ab: 0.24f32, metal: 0.15f32 });
+    // 3: Right cobalt chrome sphere
+    SoaVec::push(&mut s, Sphere { cx: 1.50f32, cy: 0.15f32, cz: -2.9f32, radius: 0.65f32, ar: 0.25f32, ag: 0.58f32, ab: 0.96f32, metal: 0.78f32 });
+    // 4: Front-left small emerald glossy sphere
+    SoaVec::push(&mut s, Sphere { cx: -0.75f32, cy: -0.22f32, cz: -2.05f32, radius: 0.28f32, ar: 0.18f32, ag: 0.82f32, ab: 0.48f32, metal: 0.35f32 });
+    // 5: Front-right small pearl sphere
+    SoaVec::push(&mut s, Sphere { cx: 0.72f32, cy: -0.25f32, cz: -1.95f32, radius: 0.25f32, ar: 0.95f32, ag: 0.93f32, ab: 0.90f32, metal: 0.55f32 });
+    // 6: Back-left violet floating orb
+    SoaVec::push(&mut s, Sphere { cx: -1.20f32, cy: 1.25f32, cz: -4.4f32, radius: 0.48f32, ar: 0.68f32, ag: 0.38f32, ab: 0.92f32, metal: 0.62f32 });
+    // 7: Back-right copper sphere
+    SoaVec::push(&mut s, Sphere { cx: 1.35f32, cy: 1.05f32, cz: -4.6f32, radius: 0.52f32, ar: 0.92f32, ag: 0.52f32, ab: 0.30f32, metal: 0.70f32 });
+    s
+}
+
+// ================================================================
+// 2. 4-Wide `F32x4` SIMD Ray-Sphere Intersection over `SoaVec<Sphere>`
+// ================================================================
+
+struct Hit {
+    hit: Bool,
+    t: f32,
+    idx: usize
+}
+impl Use<[0, *]> for Hit {}
+
+fn intersect_scene_simd(
+    scene: &SoaVec<Sphere>,
+    ro: Vec3,
+    rd: Vec3,
+    t_min: f32,
+    t_max: f32
+) -> Hit {
+    let n = SoaVec::len(scene);
+    let col_cx: SoaCol<f32> = SoaVec::col(scene, 0usize);
+    let col_cy: SoaCol<f32> = SoaVec::col(scene, 1usize);
+    let col_cz: SoaCol<f32> = SoaVec::col(scene, 2usize);
+    let col_r: SoaCol<f32>  = SoaVec::col(scene, 3usize);
+
+    let rox = F32x4::splat(ro.x);
+    let roy = F32x4::splat(ro.y);
+    let roz = F32x4::splat(ro.z);
+    let rdx = F32x4::splat(rd.x);
+    let rdy = F32x4::splat(rd.y);
+    let rdz = F32x4::splat(rd.z);
+    let zero4 = F32x4::zero();
+
+    let mut best_t = t_max;
+    let mut best_idx = 0usize;
+    let mut found = false;
+
+    let mut base = 0usize;
+    while({ base + 4usize <= n }) {
+        let cx4 = col_cx.load_f32x4(base);
+        let cy4 = col_cy.load_f32x4(base);
+        let cz4 = col_cz.load_f32x4(base);
+        let r4  = col_r.load_f32x4(base);
+
+        // oc = ro - center (4 spheres simultaneously in F32x4!)
+        let ocx = rox.sub(cx4);
+        let ocy = roy.sub(cy4);
+        let ocz = roz.sub(cz4);
+
+        // half_b = dot(oc, rd) via FMA
+        let half_b = ocx.fma(rdx, ocy.fma(rdy, ocz.mul(rdz)));
+        // c = dot(oc, oc) - r^2 via FMA
+        let oc_sq = ocx.fma(ocx, ocy.fma(ocy, ocz.mul(ocz)));
+        let c4 = oc_sq.sub(r4.mul(r4));
+        // disc = half_b^2 - c
+        let disc = half_b.fma(half_b, c4.neg());
+        let disc_clamped = disc.max(zero4);
+        let root = disc_clamped.sqrt();
+        let t_near = half_b.neg().sub(root);
+
+        // Extract lanes where disc >= 0 and t_near in (t_min, best_t)
+        let d0 = disc.x; let t0 = t_near.x;
+        when(d0 >= 0.0f32 and { t0 > t_min } and { t0 < best_t }) { best_t = t0; best_idx = base; found = true };
+        let d1 = disc.y; let t1 = t_near.y;
+        when(d1 >= 0.0f32 and { t1 > t_min } and { t1 < best_t }) { best_t = t1; best_idx = base + 1usize; found = true };
+        let d2 = disc.z; let t2 = t_near.z;
+        when(d2 >= 0.0f32 and { t2 > t_min } and { t2 < best_t }) { best_t = t2; best_idx = base + 2usize; found = true };
+        let d3 = disc.w; let t3 = t_near.w;
+        when(d3 >= 0.0f32 and { t3 > t_min } and { t3 < best_t }) { best_t = t3; best_idx = base + 3usize; found = true };
+
+        base = base + 4usize
+    };
+
+    // Scalar tail if n is not a multiple of 4
+    while({ base < n }) {
+        let sp = SoaVec::index(scene, base);
+        let oc = Vec3::new(ro.x - sp.cx, ro.y - sp.cy, ro.z - sp.cz);
+        let hb = oc.dot(rd);
+        let c = oc.dot(oc) - sp.radius * sp.radius;
+        let d = hb * hb - c;
+        when(d >= 0.0f32) {
+            let t = 0.0f32 - hb - fast_f32_sqrt(d);
+            when(t > t_min and { t < best_t }) {
+                best_t = t;
+                best_idx = base;
+                found = true
+            }
+        };
+        base = base + 1usize
+    };
+
+    Hit { hit: found, t: best_t, idx: best_idx }
+}
+
+// ================================================================
+// 3. Path Tracing Kernel (Sky, Checker Floor, Shadows, Reflections)
+// ================================================================
+
+#[inline(always)]
+fn sky_color(rd: Vec3, sun_dir: Vec3) -> Vec3 {
+    let t = 0.5f32 * (rd.y + 1.0f32);
+    let tc = if(t < 0.0f32) { 0.0f32 } else if(t > 1.0f32) { 1.0f32 } else { t };
+    let one_m = 1.0f32 - tc;
+    // Warm horizon -> crisp deep zenith sky
+    let base = Vec3::new(
+        one_m * 0.96f32 + tc * 0.22f32,
+        one_m * 0.92f32 + tc * 0.48f32,
+        one_m * 0.88f32 + tc * 0.92f32
+    );
+    // Subtle sun disk glow
+    let sdot = rd.dot(sun_dir);
+    if(sdot > 0.92f32) {
+        let g = (sdot - 0.92f32) * 12.5f32;
+        let g2 = g * g;
+        base.add(Vec3::new(g2 * 0.9f32, g2 * 0.78f32, g2 * 0.45f32))
+    } else {
+        base
+    }
+}
+
+fn floor_checker(x: f32, z: f32, base: Vec3) -> Vec3 {
+    let xi = (x * 1.4f32 + 500.0f32) as i32;
+    let zi = (z * 1.4f32 + 500.0f32) as i32;
+    let parity = (xi + zi) % 2i32;
+    if(parity == 0i32) {
+        base
+    } else {
+        base.scale(0.42f32)
+    }
+}
+
+fn trace_ray(scene: &SoaVec<Sphere>, ro_in: Vec3, rd_in: Vec3, sun_dir: Vec3) -> Vec3 {
+    let mut ro = ro_in;
+    let mut rd = rd_in;
+    let mut atten = Vec3::new(1.0f32, 1.0f32, 1.0f32);
+    let mut accum = Vec3::new(0.0f32, 0.0f32, 0.0f32);
+    let mut bounce = 0usize;
+    let mut alive = true;
+
+    while({ bounce < 4usize and { alive } }) {
+        let h = intersect_scene_simd(scene, ro, rd, 0.001f32, 1000.0f32);
+        if(not(h.hit)) {
+            let sky = sky_color(rd, sun_dir);
+            accum = accum.add(atten.mul_c(sky));
+            alive = false
+        } else {
+            let sp = SoaVec::index(scene, h.idx);
+            let p = ro.add(rd.scale(h.t));
+            let n = Vec3::new(p.x - sp.cx, p.y - sp.cy, p.z - sp.cz).scale(1.0f32 / sp.radius);
+            let mut albedo = Vec3::new(sp.ar, sp.ag, sp.ab);
+            when(h.idx == 0usize) {
+                albedo = floor_checker(p.x, p.z, albedo)
+            };
+
+            // Shadow ray toward directional sun
+            let shadow_ro = p.add(n.scale(0.002f32));
+            let sh = intersect_scene_simd(scene, shadow_ro, sun_dir, 0.001f32, 100.0f32);
+            let ndotl = n.dot(sun_dir);
+            let diff = if(sh.hit or { ndotl <= 0.0f32 }) { 0.0f32 } else { ndotl };
+
+            // Specular highlight (Blinn-Phong)
+            let half_v = sun_dir.sub(rd).norm();
+            let nh = n.dot(half_v);
+            let spec = if(sh.hit or { nh <= 0.0f32 }) {
+                0.0f32
+            } else {
+                let p2 = nh * nh;
+                let p4 = p2 * p2;
+                let p8 = p4 * p4;
+                let p16 = p8 * p8;
+                p16 * p16 * (0.25f32 + 0.75f32 * sp.metal)
+            };
+
+            // Hemisphere ambient from sky/ground
+            let amb_t = 0.5f32 * (n.y + 1.0f32);
+            let amb = Vec3::new(
+                0.14f32 + 0.14f32 * amb_t,
+                0.16f32 + 0.18f32 * amb_t,
+                0.20f32 + 0.26f32 * amb_t
+            );
+
+            let sun_col = Vec3::new(1.15f32, 1.06f32, 0.92f32);
+            let direct = albedo.mul_c(amb.add(sun_col.scale(diff))).add(sun_col.scale(spec));
+            let diffuse_w = 1.0f32 - sp.metal * 0.72f32;
+            accum = accum.add(atten.mul_c(direct.scale(diffuse_w)));
+
+            if(sp.metal > 0.05f32) {
+                // Continue reflection bounce!
+                let refl_tint = Vec3::new(
+                    0.35f32 + 0.65f32 * sp.ar,
+                    0.35f32 + 0.65f32 * sp.ag,
+                    0.35f32 + 0.65f32 * sp.ab
+                );
+                atten = atten.mul_c(refl_tint.scale(sp.metal * 0.78f32));
+                ro = p.add(n.scale(0.002f32));
+                rd = rd.reflect(n).norm()
+            } else {
+                alive = false
+            }
+        };
+        bounce = bounce + 1usize
+    };
+    accum
+}
+
+#[inline(always)]
+fn to_u8_gamma(v: f32) -> u8 {
+    // Reinhard tone mapping + gamma 2.0 (sqrt)
+    let clamped = if(v < 0.0f32) { 0.0f32 } else { v };
+    let mapped = clamped / (1.0f32 + clamped * 0.55f32);
+    let c2 = if(mapped > 1.0f32) { 1.0f32 } else { mapped };
+    let g = fast_f32_sqrt(c2);
+    let scaled = g * 255.0f32 + 0.5f32;
+    let iv = scaled as i32;
+    if(iv < 0i32) { 0u8 } else if(iv > 255i32) { 255u8 } else { iv as u8 }
+}
+
+// ================================================================
+// 4. Multi-Threaded Stripe Renderer (`std::thread::spawn_os`)
+// ================================================================
+
+struct StripeJob {
+    width: usize,
+    height: usize,
+    y_start: usize,
+    y_end: usize,
+    spp_side: usize
+}
+impl Use<[0, *]> for StripeJob {}
+
+fn render_stripe(job: StripeJob) -> Vec<u8> {
+    let scene = build_scene();
+    let w = job.width;
+    let h = job.height;
+    let aspect = (w as f32) / (h as f32);
+    let cam_origin = Vec3::new(0.0f32, 0.75f32, 1.35f32);
+    let sun_dir = Vec3::new(0.58f32, 0.72f32, 0.38f32).norm();
+    let spp_n = job.spp_side;
+    let inv_spp = 1.0f32 / ((spp_n * spp_n) as f32);
+    let inv_w = 1.0f32 / (w as f32);
+    let inv_h = 1.0f32 / (h as f32);
+    let inv_sub = 1.0f32 / (spp_n as f32);
+
+    let rows = job.y_end - job.y_start;
+    let mut rgb: Vec<u8> = Vec::with_capacity(rows * w * 3usize);
+
+    let mut y = job.y_start;
+    while({ y < job.y_end }) {
+        let mut x = 0usize;
+        while({ x < w }) {
+            let mut col = Vec3::new(0.0f32, 0.0f32, 0.0f32);
+            let mut sy = 0usize;
+            while({ sy < spp_n }) {
+                let mut sx = 0usize;
+                while({ sx < spp_n }) {
+                    let u = (((x as f32) + ((sx as f32) + 0.5f32) * inv_sub) * inv_w) * 2.0f32 - 1.0f32;
+                    let v = 1.0f32 - (((y as f32) + ((sy as f32) + 0.5f32) * inv_sub) * inv_h) * 2.0f32;
+                    let rd = Vec3::new(u * aspect * 0.72f32, v * 0.72f32 - 0.12f32, -1.0f32).norm();
+                    let sample = trace_ray(&scene, cam_origin, rd, sun_dir);
+                    col = col.add(sample);
+                    sx = sx + 1usize
+                };
+                sy = sy + 1usize
+            };
+            let avg = col.scale(inv_spp);
+            Vec::push(&mut rgb, to_u8_gamma(avg.x));
+            Vec::push(&mut rgb, to_u8_gamma(avg.y));
+            Vec::push(&mut rgb, to_u8_gamma(avg.z));
+            x = x + 1usize
+        };
+        y = y + 1usize
+    };
+    rgb
+}
+
+fn render_parallel(width: usize, height: usize, threads: usize, spp_side: usize) -> Vec<u8> {
+    let nw = if(threads < 1usize) { 1usize } else if(threads > height) { height } else { threads };
+    if(nw == 1usize) {
+        render_stripe(StripeJob { width: width, height: height, y_start: 0usize, y_end: height, spp_side: spp_side })
+    } else {
+        let base_rows = height / nw;
+        let rem = height % nw;
+        let mut handles: Vec<OsThread<Vec<u8>>> = Vec::with_capacity(nw);
+        let mut y_cur = 0usize;
+        for_n(nw) { w =>
+            let sz = base_rows + (if(w < rem) { 1usize } else { 0usize });
+            let job = StripeJob { width: width, height: height, y_start: y_cur, y_end: y_cur + sz, spp_side: spp_side };
+            y_cur = y_cur + sz;
+            let slot = Mutex::new(job);
+            let t = spawn_os(fn() -> Vec<u8> {
+                let s = slot;
+                let j = lock(&s, fn(v: &mut StripeJob) -> StripeJob { *v });
+                render_stripe(j)
+            });
+            Vec::push(&mut handles, t)
+        };
+        let mut img: Vec<u8> = Vec::with_capacity(width * height * 3usize);
+        while({ handles.len() > 0usize }) {
+            match(Vec::remove(&mut handles, 0usize)) {
+                Some(h) =>
+                    let part = join_os(h);
+                    Vec::append(&mut img, part),
+                None => ()
+            }
+        };
+        img
+    }
+}
+
+// ================================================================
+// 5. PPM Writer (`P6` binary / `P3` ASCII) & Telemetry
+// ================================================================
+
+fn push_str_bytes(dst: &mut Vec<u8>, s: &str) {
+    let bs = s.as_bytes();
+    let mut i = 0usize;
+    while({ i < bs.len() }) {
+        Vec::push(dst, bs[i]);
+        i = i + 1usize
+    }
+}
+
+fn encode_ppm_p6(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
+    let hdr = str_cat(("P6\n", width, " ", height, "\n255\n"));
+    let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len());
+    push_str_bytes(&mut out, hdr.as_str());
+    let mut i = 0usize;
+    while({ i < rgb.len() }) {
+        Vec::push(&mut out, rgb[i]);
+        i = i + 1usize
+    };
+    out
+}
+
+fn encode_ppm_p3(width: usize, height: usize, rgb: &Vec<u8>) -> Vec<u8> {
+    let hdr = str_cat(("P3\n", width, " ", height, "\n255\n"));
+    let mut out: Vec<u8> = Vec::with_capacity(hdr.len() + rgb.len() * 4usize);
+    push_str_bytes(&mut out, hdr.as_str());
+    let pixels = width * height;
+    let mut p = 0usize;
+    while({ p < pixels }) {
+        let base = p * 3usize;
+        let line = str_cat((rgb[base] as i64, " ", rgb[base + 1usize] as i64, " ", rgb[base + 2usize] as i64, "\n"));
+        push_str_bytes(&mut out, line.as_str());
+        p = p + 1usize
+    };
+    out
+}
+
+fn print_usage() / {std::host::Console} {
+    println("glorious_render — Hybrid CPU SIMD (F32x4 + SoaVec) multi-threaded PPM path tracer");
+    println("");
+    println("Usage:");
+    println("  glorious_render [-w WIDTH] [-h HEIGHT] [-t THREADS] [--spp 1|2] [--ascii] [-o OUT.ppm]")
+}
+
+fn main() {
+    run_host({
+        let argv = match(args()) {
+            Ok(a) => a,
+            Err(_) => eprintln("glorious_render: failed to read args"); exit(2i32)
+        };
+        let mut width = 320usize;
+        let mut height = 180usize;
+        let mut threads = 4usize;
+        let mut spp_side = 2usize;
+        let mut ascii = false;
+        let mut out_path = String::from("/tmp/glorious_render.ppm");
+
+        let mut i = 1usize;
+        while({ i < argv.len() }) {
+            let a = argv[i].as_str();
+            if(a == "--help") {
+                print_usage(); exit(0i32)
+            } else if(a == "--ascii") {
+                ascii = true
+            } else if(a == "-w" or { a == "--width" }) {
+                when(i + 1usize >= argv.len()) { eprintln("-w requires integer"); exit(2i32) };
+                i = i + 1usize;
+                match(argv[i].as_str().parse_int()) {
+                    Some(v) => when(v > 0 and { v <= 4096 }) { width = v as usize },
+                    None => eprintln("invalid width"); exit(2i32)
+                }
+            } else if(a == "-h" or { a == "--height" }) {
+                when(i + 1usize >= argv.len()) { eprintln("-h requires integer"); exit(2i32) };
+                i = i + 1usize;
+                match(argv[i].as_str().parse_int()) {
+                    Some(v) => when(v > 0 and { v <= 4096 }) { height = v as usize },
+                    None => eprintln("invalid height"); exit(2i32)
+                }
+            } else if(a == "-t" or { a == "--threads" }) {
+                when(i + 1usize >= argv.len()) { eprintln("-t requires integer"); exit(2i32) };
+                i = i + 1usize;
+                match(argv[i].as_str().parse_int()) {
+                    Some(v) => when(v > 0 and { v <= 64 }) { threads = v as usize },
+                    None => eprintln("invalid threads"); exit(2i32)
+                }
+            } else if(a == "--spp") {
+                when(i + 1usize >= argv.len()) { eprintln("--spp requires 1 or 2"); exit(2i32) };
+                i = i + 1usize;
+                match(argv[i].as_str().parse_int()) {
+                    Some(v) => when(v >= 1 and { v <= 4 }) { spp_side = v as usize },
+                    None => eprintln("invalid spp"); exit(2i32)
+                }
+            } else if(a == "-o" or { a == "--output" }) {
+                when(i + 1usize >= argv.len()) { eprintln("-o requires output path"); exit(2i32) };
+                i = i + 1usize;
+                out_path = clone(&argv[i])
+            } else {
+                eprintln(str_cat(("glorious_render: unknown option: ", a)).as_str());
+                exit(2i32)
+            };
+            i = i + 1usize
+        };
+
+        // Verify 64-byte SoA alignment of every Sphere column!
+        let check_scene = build_scene();
+        let mut all_aligned = soa_is_aligned(SoaVec::slab_addr(&check_scene), 64usize);
+        for_n(SoaVec::column_count<Sphere>()) { col =>
+            when(not(soa_is_aligned(SoaVec::col_addr(&check_scene, col), 64usize))) {
+                all_aligned = false
+            }
+        };
+        when(not(all_aligned)) {
+            eprintln("FAIL: SoaVec<Sphere> columns are not 64B-aligned!");
+            exit(3i32)
+        };
+
+        let rgb = render_parallel(width, height, threads, spp_side);
+        let ppm = if(ascii) { encode_ppm_p3(width, height, &rgb) } else { encode_ppm_p6(width, height, &rgb) };
+        match(write(out_path.as_str(), ppm.as_slice())) {
+            Ok(_) => (),
+            Err(e) => eprintln(str_cat(("FAIL: could not write PPM (errno ", e.code as i64, ")")).as_str()); exit(4i32)
+        };
+
+        // Compute image telemetry (min/max luma & non-blank verification)
+        let mut min_lum = 255usize;
+        let mut max_lum = 0usize;
+        let mut sum_r = 0u64;
+        let mut sum_g = 0u64;
+        let mut sum_b = 0u64;
+        let pixels = width * height;
+        for_n(pixels) { p =>
+            let r = rgb[p * 3usize] as usize;
+            let g = rgb[p * 3usize + 1usize] as usize;
+            let b = rgb[p * 3usize + 2usize] as usize;
+            let lum = (r * 3usize + g * 6usize + b) / 10usize;
+            when(lum < min_lum) { min_lum = lum };
+            when(lum > max_lum) { max_lum = lum };
+            sum_r = sum_r + (r as u64);
+            sum_g = sum_g + (g as u64);
+            sum_b = sum_b + (b as u64)
+        };
+        let fmt_tag = if(ascii) { "P3" } else { "P6" };
+        println(str_cat((
+            "glorious_render: wrote ", out_path.as_str(),
+            " (", fmt_tag, " ", width, "x", height, ", ", spp_side * spp_side, " spp, ",
+            threads, " threads, ", ppm.len(), " bytes)"
+        )).as_str());
+        println(str_cat((
+            "  SoaVec<Sphere>: ", SoaVec::len(&check_scene), " spheres, ",
+            SoaVec::column_count<Sphere>(), " columns, 64B-aligned=true, F32x4 SIMD=active"
+        )).as_str());
+        println(str_cat((
+            "  Image stats: luma=[", min_lum, "..", max_lum, "], avg_rgb=(",
+            sum_r / (pixels as u64), ",", sum_g / (pixels as u64), ",", sum_b / (pixels as u64), ")"
+        )).as_str())
+    })
+}

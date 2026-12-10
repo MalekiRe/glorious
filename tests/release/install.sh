@@ -1,47 +1,316 @@
 #!/bin/sh
-# Glorious installed under a prefix (default ~/.local):
+# Glorious installer (`gloriousup` style, POSIX `curl | sh` compatible).
 #
-#   ./install.sh [PREFIX]
+# Online install:
+#   curl -fsSL https://github.com/MalekiRe/glorious/releases/download/nightly/install.sh | sh
 #
-# PREFIX/bin gets glorious, glorious-vm, glorious-build and glorious-lsp;
-# PREFIX/lib/glorious what they run (anything there before is replaced);
-# PREFIX/share/doc/glorious the documents and the examples. Run from the
-# unpacked release, or from anywhere naming it: `sh DIR/install.sh PREFIX`.
+# Offline local tarball install:
+#   sh tests/release/install.sh --from-local path/to/glorious-VERSION-TARGET.tar.gz
+#
+# Options:
+#   --from-local <tarball>  Install offline from a local .tar.gz release archive
+#   --sha256 <file>         Explicit SHA-256 checksum file (auto-detected at <tarball>.sha256)
+#   --toolchain <name>      Toolchain name under $GLORIOUS_HOME/toolchains/ (default: nightly or version)
+#   --version <ver>         Release tag/version to fetch (default: nightly)
+#   --home <dir>            Install root (default: $GLORIOUS_HOME or ~/.glorious)
+#   --no-modify-path        Do not print shell rc suggestions (always non-destructive)
+#   -h, --help              Show this help
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
-prefix=${1:-${PREFIX:-$HOME/.local}}
-case $prefix in /*) ;; *) prefix=$(pwd)/$prefix ;; esac
-for f in bin/glorious bin/glorious-vm bin/glorious-build bin/glorious-lsp lib/glorious/glorious; do
-    [ -e "$here/$f" ] || { echo "$here is not an unpacked Glorious release: no $f" >&2; exit 1; }
-done
 
-mkdir -p "$prefix/bin" "$prefix/lib" "$prefix/share/doc"
-rm -rf "$prefix/lib/glorious" "$prefix/share/doc/glorious"
-cp -R "$here/lib/glorious" "$prefix/lib/glorious"
-cp -R "$here/share/doc/glorious" "$prefix/share/doc/glorious"
-cp -R "$here/examples" "$prefix/share/doc/glorious/examples"
-cp "$here/README" "$here/VERSION" "$prefix/share/doc/glorious/"
-for f in glorious glorious-vm glorious-build glorious-lsp; do
-    cp "$here/bin/$f" "$prefix/bin/$f"
-    chmod 755 "$prefix/bin/$f"
-done
-echo "Glorious $(head -n 1 "$here/VERSION") installed in $prefix"
+GLORIOUS_HOME="${GLORIOUS_HOME:-$HOME/.glorious}"
+GLORIOUS_REPO="${GLORIOUS_REPO:-MalekiRe/glorious}"
+DEFAULT_BASE_URL="https://github.com/${GLORIOUS_REPO}/releases/download/nightly"
+GLORIOUS_RELEASE_URL="${GLORIOUS_RELEASE_URL:-}"
 
-case ":$PATH:" in
-    *":$prefix/bin:"*) ;;
-    *)
-        echo
-        echo "$prefix/bin is not on your PATH. Add it, in ~/.profile (or your shell's"
-        echo "own file: ~/.bashrc, ~/.zshrc, ~/.config/fish/config.fish):"
-        echo
-        echo "    export PATH=\"$prefix/bin:\$PATH\""
-        ;;
-esac
-if ! command -v clang > /dev/null; then
-    echo
-    echo "clang is not installed: \`glorious native\` and glorious-build need it (LLVM 15"
-    echo "or later), e.g. \`sudo apt install clang\`. \`glorious run\` does not."
+FROM_LOCAL=""
+SHA256_FILE=""
+TOOLCHAIN_NAME=""
+VERSION="nightly"
+NO_MODIFY_PATH=0
+
+die() {
+    printf 'install.sh: error: %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '==> %s\n' "$*"
+}
+
+print_help() {
+    cat <<EOF
+Glorious Toolchain Installer (gloriousup)
+
+USAGE:
+    curl -fsSL ${DEFAULT_BASE_URL}/install.sh | sh
+    sh install.sh [OPTIONS]
+
+OPTIONS:
+    --from-local <TARBALL>   Install offline from a local release archive
+    --sha256 <FILE>          SHA-256 checksum file (defaults to <TARBALL>.sha256)
+    --toolchain <NAME>       Toolchain slot name (default: nightly or version)
+    --version <VER>          Release tag to download (default: nightly)
+    --home <DIR>             Installation directory (default: ~/.glorious)
+    --no-modify-path         Suppress PATH export banner
+    -h, --help               Show this help
+
+ENVIRONMENT:
+    GLORIOUS_HOME            Installation directory (default: ~/.glorious)
+    GLORIOUS_RELEASE_URL     Override release download base URL
+EOF
+}
+
+detect_target() {
+    os=$(uname -s 2>/dev/null || printf 'unknown')
+    arch=$(uname -m 2>/dev/null || printf 'unknown')
+    case "$os" in
+        Linux)  os_tag="linux" ;;
+        Darwin) os_tag="macos" ;;
+        *)      die "unsupported OS '$os' (Linux x86_64/aarch64 and macOS arm64 are supported)" ;;
+    esac
+    case "$arch" in
+        x86_64|amd64)   arch_tag="x86_64" ;;
+        aarch64|arm64)  arch_tag="aarch64" ;;
+        *)              die "unsupported architecture '$arch' (x86_64 and aarch64/arm64 are supported)" ;;
+    esac
+    if [ "$os_tag" = "macos" ] && [ "$arch_tag" = "aarch64" ]; then
+        printf 'arm64-macos\n'
+    else
+        printf '%s-%s\n' "$arch_tag" "$os_tag"
+    fi
+}
+
+sha256_file() {
+    f=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$f" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$f" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$f" | awk '{print $NF}'
+    else
+        die "no SHA-256 utility available (install sha256sum, shasum, or openssl)"
+    fi
+}
+
+verify_checksum() {
+    archive=$1
+    csum=$2
+    [ -f "$csum" ] || die "checksum file not found: $csum"
+    expected=$(awk 'NF {print $1; exit}' "$csum")
+    [ -n "$expected" ] || die "invalid empty checksum file: $csum"
+    actual=$(sha256_file "$archive")
+    if [ "$actual" != "$expected" ]; then
+        die "SHA-256 verification failed for $archive!
+  expected: $expected
+  actual:   $actual"
+    fi
+    info "SHA-256 verified: $actual"
+}
+
+download() {
+    url=$1
+    dest=$2
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 3 -o "$dest" "$url" || die "failed to download $url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$dest" "$url" || die "failed to download $url"
+    else
+        die "neither curl nor wget was found on PATH"
+    fi
+}
+
+write_shims() {
+    mkdir -p "$GLORIOUS_HOME/bin"
+    for shim in glorious2 glorious; do
+        cat > "$GLORIOUS_HOME/bin/$shim" <<'EOF'
+#!/bin/sh
+set -eu
+GLORIOUS_HOME="${GLORIOUS_HOME:-$HOME/.glorious}"
+tc="${GLORIOUS_TOOLCHAIN:-}"
+if [ -z "$tc" ] && [ -f "$GLORIOUS_HOME/default" ]; then
+    tc=$(head -n 1 "$GLORIOUS_HOME/default")
 fi
-echo
-echo "To uninstall: rm -r $prefix/lib/glorious $prefix/share/doc/glorious; and in"
-echo "$prefix/bin: rm glorious glorious-vm glorious-build glorious-lsp"
+if [ -z "$tc" ]; then
+    echo "glorious2: no active toolchain configured in $GLORIOUS_HOME" >&2
+    exit 1
+fi
+tc_dir="$GLORIOUS_HOME/toolchains/$tc"
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+    ver="unknown"
+    [ -f "$tc_dir/VERSION" ] && ver=$(head -n 1 "$tc_dir/VERSION")
+    printf 'glorious2 %s (toolchain: %s)\n' "$ver" "$tc"
+    exit 0
+fi
+GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$tc_dir/library}"
+GLORIOUS_RT="${GLORIOUS_RT:-$tc_dir/compiler/runtime/libglorious_rt.a}"
+GLORIOUS_RT_SRC="${GLORIOUS_RT_SRC:-$tc_dir/compiler/runtime}"
+export GLORIOUS_LIBRARY GLORIOUS_RT GLORIOUS_RT_SRC
+bin="$tc_dir/lib/glorious/glorious2"
+if [ ! -x "$bin" ]; then
+    bin="$tc_dir/bin/glorious2-bin"
+fi
+if [ ! -x "$bin" ]; then
+    bin="$tc_dir/bin/glorious2"
+fi
+exec "$bin" "$@"
+EOF
+        chmod 755 "$GLORIOUS_HOME/bin/$shim"
+    done
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from-local)
+            [ $# -ge 2 ] || die "--from-local requires a tarball path"
+            FROM_LOCAL=$2
+            shift 2
+            ;;
+        --sha256|--checksum)
+            [ $# -ge 2 ] || die "$1 requires a checksum file path"
+            SHA256_FILE=$2
+            shift 2
+            ;;
+        --toolchain)
+            [ $# -ge 2 ] || die "--toolchain requires a name"
+            TOOLCHAIN_NAME=$2
+            shift 2
+            ;;
+        --version)
+            [ $# -ge 2 ] || die "--version requires a version/tag"
+            VERSION=$2
+            shift 2
+            ;;
+        --home)
+            [ $# -ge 2 ] || die "--home requires a directory"
+            GLORIOUS_HOME=$2
+            shift 2
+            ;;
+        --no-modify-path)
+            NO_MODIFY_PATH=1
+            shift
+            ;;
+        -h|--help)
+            print_help
+            exit 0
+            ;;
+        *)
+            die "unknown option: $1 (try --help)"
+            ;;
+    esac
+done
+
+case "$GLORIOUS_HOME" in
+    /*) ;;
+    *)  GLORIOUS_HOME="$(pwd)/$GLORIOUS_HOME" ;;
+esac
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/glorious-install.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+ARCHIVE=""
+CSUM=""
+
+if [ -n "$FROM_LOCAL" ]; then
+    [ -f "$FROM_LOCAL" ] || die "local archive not found: $FROM_LOCAL"
+    ARCHIVE=$FROM_LOCAL
+    if [ -n "$SHA256_FILE" ]; then
+        CSUM=$SHA256_FILE
+    elif [ -f "${FROM_LOCAL}.sha256" ]; then
+        CSUM="${FROM_LOCAL}.sha256"
+    fi
+    if [ -n "$CSUM" ]; then
+        verify_checksum "$ARCHIVE" "$CSUM"
+    else
+        info "warning: no checksum file found alongside $ARCHIVE; proceeding without SHA-256 check"
+    fi
+else
+    TARGET=$(detect_target)
+    if [ -n "$GLORIOUS_RELEASE_URL" ]; then
+        BASE_URL="${GLORIOUS_RELEASE_URL%/}"
+    elif [ "$VERSION" = "nightly" ]; then
+        BASE_URL="$DEFAULT_BASE_URL"
+    else
+        BASE_URL="https://github.com/${GLORIOUS_REPO}/releases/download/${VERSION}"
+    fi
+    VER_CLEAN=${VERSION#v}
+    TAR_NAME="glorious-${VER_CLEAN}-${TARGET}.tar.gz"
+    ARCHIVE="$WORK/$TAR_NAME"
+    CSUM="$WORK/${TAR_NAME}.sha256"
+    info "downloading Glorious ($VERSION) for $TARGET from $BASE_URL"
+    download "${BASE_URL}/${TAR_NAME}" "$ARCHIVE"
+    download "${BASE_URL}/${TAR_NAME}.sha256" "$CSUM"
+    verify_checksum "$ARCHIVE" "$CSUM"
+fi
+
+info "extracting archive..."
+mkdir -p "$WORK/unpack"
+tar -xzf "$ARCHIVE" -C "$WORK/unpack" || die "failed to extract $ARCHIVE"
+
+SRC_DIR=""
+for entry in "$WORK/unpack"/*; do
+    if [ -d "$entry" ]; then
+        SRC_DIR=$entry
+        break
+    fi
+done
+[ -n "$SRC_DIR" ] || SRC_DIR="$WORK/unpack"
+
+if [ ! -d "$SRC_DIR/library" ]; then
+    die "invalid Glorious release archive: missing library/"
+fi
+if [ ! -x "$SRC_DIR/lib/glorious/glorious2" ] && [ ! -x "$SRC_DIR/bin/glorious2" ]; then
+    die "invalid Glorious release archive: missing glorious2 binary"
+fi
+
+if [ -z "$TOOLCHAIN_NAME" ]; then
+    if [ -f "$SRC_DIR/VERSION" ]; then
+        TOOLCHAIN_NAME=$(head -n 1 "$SRC_DIR/VERSION")
+    else
+        TOOLCHAIN_NAME="$VERSION"
+    fi
+fi
+
+TC_DIR="$GLORIOUS_HOME/toolchains/$TOOLCHAIN_NAME"
+mkdir -p "$GLORIOUS_HOME/toolchains" "$GLORIOUS_HOME/bin"
+rm -rf "$TC_DIR"
+mkdir -p "$TC_DIR"
+cp -R "$SRC_DIR"/. "$TC_DIR/"
+
+# Install gloriousup binary (from archive or sibling script if running from repo)
+if [ -f "$SRC_DIR/bin/gloriousup" ]; then
+    cp "$SRC_DIR/bin/gloriousup" "$GLORIOUS_HOME/bin/gloriousup"
+    chmod 755 "$GLORIOUS_HOME/bin/gloriousup"
+else
+    script_dir=$(cd "$(dirname "$0")" 2>/dev/null && pwd || printf '')
+    if [ -n "$script_dir" ] && [ -f "$script_dir/gloriousup" ]; then
+        cp "$script_dir/gloriousup" "$GLORIOUS_HOME/bin/gloriousup"
+        chmod 755 "$GLORIOUS_HOME/bin/gloriousup"
+    fi
+fi
+
+printf '%s\n' "$TOOLCHAIN_NAME" > "$GLORIOUS_HOME/default"
+write_shims
+
+VER_STR=$([ -f "$TC_DIR/VERSION" ] && head -n 1 "$TC_DIR/VERSION" || printf '%s' "$TOOLCHAIN_NAME")
+info "Glorious $VER_STR installed successfully into $GLORIOUS_HOME"
+printf '  Active toolchain: %s\n' "$TOOLCHAIN_NAME"
+printf '  Compiler:         %s/bin/glorious2\n' "$GLORIOUS_HOME"
+if [ -x "$GLORIOUS_HOME/bin/gloriousup" ]; then
+    printf '  Toolchain mgr:    %s/bin/gloriousup\n' "$GLORIOUS_HOME"
+fi
+printf '  Stdlib:           %s/library\n' "$TC_DIR"
+
+if [ "$NO_MODIFY_PATH" -eq 0 ]; then
+    case ":${PATH:-}:" in
+        *":$GLORIOUS_HOME/bin:"*) ;;
+        *)
+            printf '\nAdd Glorious to your PATH by appending this to ~/.profile, ~/.bashrc, or ~/.zshrc:\n\n'
+            printf '    export PATH="%s/bin:$PATH"\n\n' "$GLORIOUS_HOME"
+            ;;
+    esac
+fi
+
+if ! command -v clang >/dev/null 2>&1; then
+    printf 'Note: `clang` was not found on PATH; native LLVM linking requires clang (LLVM 15+).\n'
+fi
