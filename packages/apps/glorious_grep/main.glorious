@@ -1,0 +1,778 @@
+// glorious_grep — Multi-Threaded `ripgrep`-Style Fast Search CLI in Idiomatic Glorious
+//
+// Usage:
+//   glorious_grep [-i] [-n] [-c] [-r] [-F] [-j WORKERS] [--color=always|never] <pattern> <path...>
+//
+// Features:
+//   - Literal fast-path byte scanner (zero-allocation &[u8] inner loop, ASCII case-folding for -i)
+//   - Built-in regex-subset / glob matcher (^, $, ., *, +, ?, [abc]/[a-z]/[^...], | alternation, \ escapes)
+//   - Recursive sorted directory walking (-r) skipping binary files & .git
+//   - Multi-threaded OS-parallel file scanning via `std::thread::{spawn_os, join_os}`
+//   - Clean ANSI colored output (magenta path, green line number, bold red match highlight)
+//   - Standard grep exit codes: 0 = matched, 1 = no match, 2 = error
+//   - 100% safe Glorious (zero `unsafe` blocks)
+
+use std::env::{args, var};
+use std::fs::{read, metadata, read_dir_recursive, Metadata, FileType, DirEntry};
+use std::host::{run_host, print, println, eprintln, exit};
+use std::mem::{swap};
+use std::thread::{spawn_os, join_os, OsThread, Mutex, lock};
+use std::vec::{Vec};
+
+struct Config {
+    pattern: String,
+    paths: Vec<String>,
+    ignore_case: Bool,
+    line_numbers: Bool,
+    count_only: Bool,
+    recursive: Bool,
+    fixed_strings: Bool,
+    color: Bool,
+    workers: usize,
+    show_filename: Bool
+}
+
+struct MatchLine {
+    line_no: usize,
+    text: String,
+    match_start: usize,
+    match_end: usize
+}
+
+struct FileResult {
+    path: String,
+    matches: Vec<MatchLine>,
+    count: usize,
+    err_msg: String
+}
+
+// ================================================================
+// Fast Byte / ASCII Helpers
+// ================================================================
+
+#[inline(always)]
+fn ascii_lower(b: u8) -> u8 {
+    if(b >= 65u8 and { b <= 90u8 }) { b + 32u8 } else { b }
+}
+
+#[inline(always)]
+fn byte_eq(a: u8, b: u8, ignore_case: Bool) -> Bool {
+    if(ignore_case) { ascii_lower(a) == ascii_lower(b) } else { a == b }
+}
+
+fn is_binary_buffer(data: &[u8]) -> Bool {
+    let limit = if(data.len() < 512usize) { data.len() } else { 512usize };
+    let mut i = 0usize;
+    let mut found_nul = false;
+    while({ i < limit and { not(found_nul) } }) {
+        when(data[i] == 0u8) { found_nul = true };
+        i = i + 1usize
+    };
+    found_nul
+}
+
+fn has_regex_meta(pat: &[u8]) -> Bool {
+    let mut i = 0usize;
+    let mut meta = false;
+    while({ i < pat.len() and { not(meta) } }) {
+        let b = pat[i];
+        when(
+            b == 94u8 or { b == 36u8 } or { b == 46u8 } or { b == 42u8 }
+            or { b == 43u8 } or { b == 63u8 } or { b == 91u8 }
+            or { b == 124u8 } or { b == 92u8 }
+        ) {
+            meta = true
+        };
+        i = i + 1usize
+    };
+    meta
+}
+
+// ================================================================
+// Fast-Path Literal Byte Scanner (Zero-Allocation Inner Loop)
+// ================================================================
+
+fn find_literal_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_case: Bool) -> Option<(usize, usize)> {
+    let n = lend - lstart;
+    let m = pat.len();
+    if(m == 0usize) {
+        Some((0usize, 0usize))
+    } else if(m > n) {
+        None
+    } else {
+        let first = if(ignore_case) { ascii_lower(pat[0usize]) } else { pat[0usize] };
+        let last = if(ignore_case) { ascii_lower(pat[m - 1usize]) } else { pat[m - 1usize] };
+        let max_i = n - m;
+        let mut i = 0usize;
+        let mut found: Option<(usize, usize)> = None;
+        while({ i <= max_i and { found.is_none() } }) {
+            let b0 = if(ignore_case) { ascii_lower(buf[lstart + i]) } else { buf[lstart + i] };
+            when(b0 == first) {
+                let bend = if(ignore_case) { ascii_lower(buf[lstart + i + m - 1usize]) } else { buf[lstart + i + m - 1usize] };
+                when(bend == last) {
+                    let mut j = 1usize;
+                    let mut ok = true;
+                    while({ j + 1usize < m and { ok } }) {
+                        when(not(byte_eq(buf[lstart + i + j], pat[j], ignore_case))) { ok = false };
+                        j = j + 1usize
+                    };
+                    when(ok) { found = Some((i, i + m)) }
+                }
+            };
+            i = i + 1usize
+        };
+        found
+    }
+}
+
+// ================================================================
+// Regex-Subset & Glob Matcher (^, $, ., *, +, ?, [...], |, \)
+// ================================================================
+
+// Match a character class starting after `[` at `pi`.
+// Returns `(matched, next_pi_after_closing_bracket)`.
+fn match_char_class(pat: &[u8], pi: usize, ch: u8, ignore_case: Bool) -> (Bool, usize) {
+    let plen = pat.len();
+    let mut k = pi;
+    let mut negated = false;
+    when(k < plen and { pat[k] == 94u8 }) {
+        negated = true;
+        k = k + 1usize
+    };
+    let c = if(ignore_case) { ascii_lower(ch) } else { ch };
+    let mut hit = false;
+    let mut first = true;
+    while({ k < plen and { first or { pat[k] != 93u8 } } }) {
+        first = false;
+        let mut lo = pat[k];
+        if(lo == 92u8 and { k + 1usize < plen }) {
+            lo = pat[k + 1usize];
+            k = k + 2usize
+        } else {
+            k = k + 1usize
+        };
+        if(k + 1usize < plen and { pat[k] == 45u8 } and { pat[k + 1usize] != 93u8 }) {
+            let mut hi = pat[k + 1usize];
+            if(hi == 92u8 and { k + 2usize < plen }) {
+                hi = pat[k + 2usize];
+                k = k + 3usize
+            } else {
+                k = k + 2usize
+            };
+            let lo_c = if(ignore_case) { ascii_lower(lo) } else { lo };
+            let hi_c = if(ignore_case) { ascii_lower(hi) } else { hi };
+            when(c >= lo_c and { c <= hi_c }) { hit = true }
+        } else {
+            let lo_c = if(ignore_case) { ascii_lower(lo) } else { lo };
+            when(c == lo_c) { hit = true }
+        }
+    };
+    let next_pi = if(k < plen and { pat[k] == 93u8 }) { k + 1usize } else { k };
+    let matched = if(negated) { not(hit) } else { hit };
+    (matched, next_pi)
+}
+
+// Compute the next pattern index after a single atom at `pi` (without quantifier).
+fn atom_end(pat: &[u8], pi: usize) -> usize {
+    let plen = pat.len();
+    if(pi >= plen) {
+        plen
+    } else if(pat[pi] == 92u8 and { pi + 1usize < plen }) {
+        pi + 2usize
+    } else if(pat[pi] == 91u8) {
+        let mut k = pi + 1usize;
+        when(k < plen and { pat[k] == 94u8 }) { k = k + 1usize };
+        let mut first = true;
+        while({ k < plen and { first or { pat[k] != 93u8 } } }) {
+            first = false;
+            if(pat[k] == 92u8 and { k + 1usize < plen }) { k = k + 2usize } else { k = k + 1usize }
+        };
+        if(k < plen and { pat[k] == 93u8 }) { k + 1usize } else { k }
+    } else {
+        pi + 1usize
+    }
+}
+
+fn match_single_atom(pat: &[u8], pi: usize, ch: u8, ignore_case: Bool) -> Bool {
+    let b = pat[pi];
+    if(b == 46u8) {
+        true
+    } else if(b == 92u8 and { pi + 1usize < pat.len() }) {
+        let esc = pat[pi + 1usize];
+        if(esc == 100u8) {
+            // \d
+            ch >= 48u8 and { ch <= 57u8 }
+        } else if(esc == 119u8) {
+            // \w
+            (ch >= 48u8 and { ch <= 57u8 })
+            or { ch >= 65u8 and { ch <= 90u8 } }
+            or { ch >= 97u8 and { ch <= 122u8 } }
+            or { ch == 95u8 }
+        } else if(esc == 115u8) {
+            // \s
+            ch == 32u8 or { ch == 9u8 } or { ch == 13u8 }
+        } else {
+            byte_eq(ch, esc, ignore_case)
+        }
+    } else if(b == 91u8) {
+        let (ok, _) = match_char_class(pat, pi + 1usize, ch, ignore_case);
+        ok
+    } else {
+        byte_eq(ch, b, ignore_case)
+    }
+}
+
+// Anchored match of `pat[pi..pend]` starting at `buf[lstart + li .. lend]`.
+// Returns `Some(end_li)` (relative to `lstart`) on match.
+fn match_branch_here(buf: &[u8], lstart: usize, llen: usize, li: usize, pat: &[u8], pi: usize, pend: usize, ignore_case: Bool) -> Option<usize> {
+    if(pi >= pend) {
+        Some(li)
+    } else if(pat[pi] == 36u8 and { pi + 1usize == pend }) {
+        if(li == llen) { Some(li) } else { None }
+    } else {
+        let a_end = atom_end(pat, pi);
+        let a_clamped = if(a_end > pend) { pend } else { a_end };
+        let quant = if(a_clamped < pend) { pat[a_clamped] } else { 0u8 };
+        if(quant == 42u8 or { quant == 43u8 }) {
+            // * (min 0) or + (min 1): greedy with backtracking
+            let min_rep = if(quant == 43u8) { 1usize } else { 0usize };
+            let mut max_li = li;
+            while({ max_li < llen and { match_single_atom(pat, pi, buf[lstart + max_li], ignore_case) } }) {
+                max_li = max_li + 1usize
+            };
+            let next_pi = a_clamped + 1usize;
+            if(max_li < li + min_rep) {
+                None
+            } else {
+                let mut cur = max_li;
+                let mut res: Option<usize> = None;
+                let mut done = false;
+                while({ not(done) }) {
+                    match(match_branch_here(buf, lstart, llen, cur, pat, next_pi, pend, ignore_case)) {
+                        Some(e) => res = Some(e); done = true,
+                        None =>
+                            if(cur <= li + min_rep) { done = true } else { cur = cur - 1usize }
+                    }
+                };
+                res
+            }
+        } else if(quant == 63u8) {
+            // ? (0 or 1): greedy
+            let next_pi = a_clamped + 1usize;
+            let try_one = if(li < llen and { match_single_atom(pat, pi, buf[lstart + li], ignore_case) }) {
+                match_branch_here(buf, lstart, llen, li + 1usize, pat, next_pi, pend, ignore_case)
+            } else {
+                None
+            };
+            match(try_one) {
+                Some(e) => Some(e),
+                None => match_branch_here(buf, lstart, llen, li, pat, next_pi, pend, ignore_case)
+            }
+        } else {
+            if(li < llen and { match_single_atom(pat, pi, buf[lstart + li], ignore_case) }) {
+                match_branch_here(buf, lstart, llen, li + 1usize, pat, a_clamped, pend, ignore_case)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn find_branch_span(buf: &[u8], lstart: usize, llen: usize, pat: &[u8], pstart: usize, pend: usize, ignore_case: Bool) -> Option<(usize, usize)> {
+    if(pstart < pend and { pat[pstart] == 94u8 }) {
+        // Anchored at start of line
+        match(match_branch_here(buf, lstart, llen, 0usize, pat, pstart + 1usize, pend, ignore_case)) {
+            Some(e) => Some((0usize, e)),
+            None => None
+        }
+    } else {
+        let mut i = 0usize;
+        let mut found: Option<(usize, usize)> = None;
+        while({ i <= llen and { found.is_none() } }) {
+            match(match_branch_here(buf, lstart, llen, i, pat, pstart, pend, ignore_case)) {
+                Some(e) => found = Some((i, e)),
+                None => i = i + 1usize
+            }
+        };
+        found
+    }
+}
+
+// Top-level alternation (`a|b|c`) dispatcher, ignoring `|` inside `[...]` or escaped `\|`.
+fn find_regex_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_case: Bool) -> Option<(usize, usize)> {
+    let llen = lend - lstart;
+    let plen = pat.len();
+    let mut bstart = 0usize;
+    let mut i = 0usize;
+    let mut in_class = false;
+    let mut best: Option<(usize, usize)> = None;
+    while({ i <= plen and { best.is_none() } }) {
+        let is_sep = if(i == plen) { true } else { not(in_class) and { pat[i] == 124u8 } };
+        if(is_sep) {
+            best = find_branch_span(buf, lstart, llen, pat, bstart, i, ignore_case);
+            bstart = i + 1usize;
+            i = i + 1usize
+        } else if(pat[i] == 92u8 and { i + 1usize < plen }) {
+            i = i + 2usize
+        } else {
+            when(pat[i] == 91u8 and { not(in_class) }) { in_class = true };
+            when(pat[i] == 93u8 and { in_class }) { in_class = false };
+            i = i + 1usize
+        }
+    };
+    best
+}
+
+fn find_line_match(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_case: Bool, use_regex: Bool) -> Option<(usize, usize)> {
+    if(use_regex) {
+        find_regex_span(buf, lstart, lend, pat, ignore_case)
+    } else {
+        find_literal_span(buf, lstart, lend, pat, ignore_case)
+    }
+}
+
+// ================================================================
+// File Scanning (Fast Byte Line Splitter)
+// ================================================================
+
+fn slice_to_string(data: &[u8], start: usize, end: usize) -> String {
+    let mut buf: Vec<u8> = Vec::with_capacity(end - start);
+    let mut i = start;
+    while({ i < end }) {
+        Vec::push(&mut buf, data[i]);
+        i = i + 1usize
+    };
+    match(String::from_utf8(buf)) {
+        Ok(s) => s,
+        Err(raw) =>
+            // Fallback: replace non-UTF8 bytes with '?'
+            let mut safe = String::with_capacity(raw.len());
+            let mut k = 0usize;
+            while({ k < raw.len() }) {
+                let b = raw[k];
+                if(b >= 32u8 and { b < 127u8 }) {
+                    let mut single: Vec<u8> = Vec::with_capacity(1usize);
+                    Vec::push(&mut single, b);
+                    match(String::from_utf8(single)) {
+                        Ok(ch) => String::push_string(&mut safe, &ch),
+                        Err(_) => String::push_str(&mut safe, "?")
+                    }
+                } else if(b == 9u8) {
+                    String::push_str(&mut safe, "\t")
+                } else {
+                    String::push_str(&mut safe, "?")
+                };
+                k = k + 1usize
+            };
+            safe
+    }
+}
+
+fn scan_bytes(
+    path: String,
+    data: &Vec<u8>,
+    pat: &str,
+    ignore_case: Bool,
+    use_regex: Bool,
+    count_only: Bool
+) -> FileResult {
+    let bytes = data.as_slice();
+    if(is_binary_buffer(bytes)) {
+        FileResult { path: path, matches: Vec::new(), count: 0usize, err_msg: String::new() }
+    } else {
+        let pat_bytes = pat.as_bytes();
+        let mut matches: Vec<MatchLine> = Vec::new();
+        let mut count = 0usize;
+        let total = bytes.len();
+        let mut pos = 0usize;
+        let mut line_no = 1usize;
+
+        while({ pos < total }) {
+            let mut end = pos;
+            while({ end < total and { bytes[end] != 10u8 } }) {
+                end = end + 1usize
+            };
+            let line_end = if(end > pos and { bytes[end - 1usize] == 13u8 }) { end - 1usize } else { end };
+            match(find_line_match(bytes, pos, line_end, pat_bytes, ignore_case, use_regex)) {
+                Some((ms, me)) =>
+                    count = count + 1usize;
+                    when(not(count_only)) {
+                        Vec::push(&mut matches, MatchLine {
+                            line_no: line_no,
+                            text: slice_to_string(bytes, pos, line_end),
+                            match_start: ms,
+                            match_end: me
+                        })
+                    },
+                None => ()
+            };
+            pos = if(end < total) { end + 1usize } else { total };
+            line_no = line_no + 1usize
+        };
+        FileResult { path: path, matches: matches, count: count, err_msg: String::new() }
+    }
+}
+
+fn scan_file_list(
+    files: Vec<String>,
+    pattern: String,
+    ignore_case: Bool,
+    use_regex: Bool,
+    count_only: Bool
+) -> Vec<FileResult> {
+    run_host({
+        let mut results: Vec<FileResult> = Vec::with_capacity(files.len());
+        let mut i = 0usize;
+        while({ i < files.len() }) {
+            let p = clone(&files[i]);
+            let r = match(read(p.as_str())) {
+                Ok(data) => scan_bytes(p, &data, pattern.as_str(), ignore_case, use_regex, count_only),
+                Err(e) => FileResult {
+                    path: p,
+                    matches: Vec::new(),
+                    count: 0usize,
+                    err_msg: str_cat(("io error code ", e.code as i64))
+                }
+            };
+            Vec::push(&mut results, r);
+            i = i + 1usize
+        };
+        results
+    })
+}
+
+// ================================================================
+// Path Collection & Filtering
+// ================================================================
+
+fn is_git_path(path: &str) -> Bool {
+    path.contains("/.git/") or { path.ends_with("/.git") } or { path == ".git" }
+}
+
+fn collect_files(paths: &Vec<String>, recursive: Bool) -> (Vec<String>, Bool) / {std::host::FileMetadata, std::host::FileList, std::host::Console} {
+    let mut files: Vec<String> = Vec::new();
+    let mut had_error = false;
+    let mut i = 0usize;
+    while({ i < paths.len() }) {
+        let p = paths[i].as_str();
+        match(metadata(p)) {
+            Err(e) =>
+                eprintln(str_cat(("glorious_grep: ", p, ": cannot stat (errno ", e.code as i64, ")")).as_str());
+                had_error = true,
+            Ok(m) =>
+                if(Metadata::is_dir(m)) {
+                    if(recursive) {
+                        match(read_dir_recursive(p)) {
+                            Ok(entries) =>
+                                let mut j = 0usize;
+                                while({ j < entries.len() }) {
+                                    let ft = DirEntry::file_type(&entries[j]);
+                                    when(FileType::is_file(ft)) {
+                                        let ep = DirEntry::path(&entries[j]);
+                                        when(not(is_git_path(ep.as_str()))) {
+                                            Vec::push(&mut files, ep)
+                                        }
+                                    };
+                                    j = j + 1usize
+                                },
+                            Err(e) =>
+                                eprintln(str_cat(("glorious_grep: ", p, ": read_dir failed (errno ", e.code as i64, ")")).as_str());
+                                had_error = true
+                        }
+                    } else {
+                        eprintln(str_cat(("glorious_grep: ", p, ": is a directory (use -r to search recursively)")).as_str());
+                        had_error = true
+                    }
+                } else {
+                    Vec::push(&mut files, String::from(p))
+                }
+        };
+        i = i + 1usize
+    };
+    (files, had_error)
+}
+
+// ================================================================
+// Output Formatting (Plain & ANSI Colored)
+// ================================================================
+
+fn format_line_with_color(text: &str, ms: usize, me: usize, color: Bool) -> String {
+    if(not(color) or { ms >= me } or { me > text.len() }) {
+        String::from(text)
+    } else {
+        let mut out = String::with_capacity(text.len() + 16usize);
+        String::push_str(&mut out, text.slice(0usize, ms));
+        String::push_str(&mut out, "\u{1b}[1;31m");
+        String::push_str(&mut out, text.slice(ms, me));
+        String::push_str(&mut out, "\u{1b}[0m");
+        String::push_str(&mut out, text.slice(me, text.len()));
+        out
+    }
+}
+
+fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std::host::Console} {
+    let mut total_matches = 0usize;
+    let mut had_err = false;
+    let mut i = 0usize;
+    while({ i < results.len() }) {
+        let r = &results[i];
+        if(r.err_msg.len() > 0usize) {
+            eprintln(str_cat(("glorious_grep: ", r.path.as_str(), ": ", r.err_msg.as_str())).as_str());
+            had_err = true
+        } else if(cfg.count_only) {
+            total_matches = total_matches + r.count;
+            let mut line = String::new();
+            when(cfg.show_filename) {
+                if(cfg.color) {
+                    String::push_str(&mut line, "\u{1b}[35m");
+                    String::push_string(&mut line, &r.path);
+                    String::push_str(&mut line, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
+                } else {
+                    String::push_string(&mut line, &r.path);
+                    String::push_str(&mut line, ":")
+                }
+            };
+            String::push_string(&mut line, &str_cat((r.count,)));
+            println(line.as_str())
+        } else {
+            total_matches = total_matches + r.count;
+            let mut j = 0usize;
+            while({ j < r.matches.len() }) {
+                let m = &r.matches[j];
+                let mut out = String::with_capacity(m.text.len() + 48usize);
+                when(cfg.show_filename) {
+                    if(cfg.color) {
+                        String::push_str(&mut out, "\u{1b}[35m");
+                        String::push_string(&mut out, &r.path);
+                        String::push_str(&mut out, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
+                    } else {
+                        String::push_string(&mut out, &r.path);
+                        String::push_str(&mut out, ":")
+                    }
+                };
+                when(cfg.line_numbers) {
+                    if(cfg.color) {
+                        String::push_str(&mut out, "\u{1b}[32m");
+                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_str(&mut out, "\u{1b}[0m\u{1b}[36m:\u{1b}[0m")
+                    } else {
+                        String::push_string(&mut out, &str_cat((m.line_no,)));
+                        String::push_str(&mut out, ":")
+                    }
+                };
+                let body = format_line_with_color(m.text.as_str(), m.match_start, m.match_end, cfg.color);
+                String::push_string(&mut out, &body);
+                println(out.as_str());
+                j = j + 1usize
+            }
+        };
+        i = i + 1usize
+    };
+    (total_matches, had_err)
+}
+
+// ================================================================
+// CLI Argument Parsing
+// ================================================================
+
+fn print_usage() / {std::host::Console} {
+    println("glorious_grep — Multi-threaded fast search CLI in pure Glorious");
+    println("");
+    println("Usage:");
+    println("  glorious_grep [-i] [-n] [-c] [-r] [-F] [-j N] [--color=always|never] <pattern> <path...>");
+    println("");
+    println("Options:");
+    println("  -i, --ignore-case      Case-insensitive matching");
+    println("  -n, --line-number      Print 1-based line numbers");
+    println("  -c, --count            Print only a count of matching lines per file");
+    println("  -r, --recursive        Recursively search directories");
+    println("  -F, --fixed-strings    Interpret pattern as a literal string");
+    println("  -j N                   Number of OS worker threads (default: 4)");
+    println("  --color=always|never   Force ANSI colors on or off");
+    println("  -h, --help             Show this help message")
+}
+
+fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::ProcessEnvironment, std::host::Console, std::host::Process} {
+    let mut ignore_case = false;
+    let mut line_numbers = false;
+    let mut count_only = false;
+    let mut recursive = false;
+    let mut fixed_strings = false;
+    let mut color = match(var("CLICOLOR_FORCE")) {
+        Ok(v) => v.len() > 0usize and { v.as_str() != "0" },
+        Err(_) => false
+    };
+    when(var("NO_COLOR").is_ok()) { color = false };
+    let mut workers = 4usize;
+    let mut positional: Vec<String> = Vec::new();
+    let mut end_of_flags = false;
+
+    let mut i = 1usize;
+    while({ i < argv.len() }) {
+        let a = argv[i].as_str();
+        if(end_of_flags) {
+            Vec::push(&mut positional, String::from(a))
+        } else if(a == "--") {
+            end_of_flags = true
+        } else if(a == "-h" or { a == "--help" }) {
+            print_usage();
+            exit(0i32)
+        } else if(a == "--ignore-case") {
+            ignore_case = true
+        } else if(a == "--line-number") {
+            line_numbers = true
+        } else if(a == "--count") {
+            count_only = true
+        } else if(a == "--recursive") {
+            recursive = true
+        } else if(a == "--fixed-strings") {
+            fixed_strings = true
+        } else if(a == "--color" or { a == "--color=always" }) {
+            color = true
+        } else if(a == "--color=never" or { a == "--no-color" }) {
+            color = false
+        } else if(a == "--color=auto") {
+            color = false
+        } else if(a == "-j") {
+            if(i + 1usize >= argv.len()) {
+                return(Err(String::from("-j requires a worker count")), @parse_args)
+            };
+            i = i + 1usize;
+            match(argv[i].as_str().parse_int()) {
+                Some(n) =>
+                    if(n >= 1 and { n <= 64 }) { workers = n as usize }
+                    else { return(Err(String::from("-j must be between 1 and 64")), @parse_args) },
+                None => return(Err(String::from("invalid integer for -j")), @parse_args)
+            }
+        } else if(a.len() > 1usize and { a.starts_with("-") } and { not(a.starts_with("--")) }) {
+            let bs = a.as_bytes();
+            let mut k = 1usize;
+            while({ k < bs.len() }) {
+                let b = bs[k];
+                if(b == 105u8) { ignore_case = true }
+                else if(b == 110u8) { line_numbers = true }
+                else if(b == 99u8) { count_only = true }
+                else if(b == 114u8) { recursive = true }
+                else if(b == 70u8) { fixed_strings = true }
+                else {
+                    return(Err(str_cat(("unknown flag in ", a))), @parse_args)
+                };
+                k = k + 1usize
+            }
+        } else if(a.starts_with("--")) {
+            return(Err(str_cat(("unknown option: ", a))), @parse_args)
+        } else {
+            Vec::push(&mut positional, String::from(a))
+        };
+        i = i + 1usize
+    };
+
+    if(positional.len() < 2usize) {
+        Err(String::from("usage: glorious_grep [-i] [-n] [-c] [-r] [-F] [-j N] [--color=always|never] <pattern> <path...>"))
+    } else {
+        let pattern = clone(&positional[0usize]);
+        let mut paths: Vec<String> = Vec::with_capacity(positional.len() - 1usize);
+        let mut p = 1usize;
+        while({ p < positional.len() }) {
+            Vec::push(&mut paths, clone(&positional[p]));
+            p = p + 1usize
+        };
+        let show_filename = recursive or { paths.len() > 1usize };
+        Ok(Config {
+            pattern: pattern,
+            paths: paths,
+            ignore_case: ignore_case,
+            line_numbers: line_numbers,
+            count_only: count_only,
+            recursive: recursive,
+            fixed_strings: fixed_strings,
+            color: color,
+            workers: workers,
+            show_filename: show_filename
+        })
+    }
+}
+
+// ================================================================
+// Multi-Threaded Shard Executor (`std::thread::spawn_os`)
+// ================================================================
+
+fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
+    let use_regex = not(cfg.fixed_strings) and { has_regex_meta(cfg.pattern.as_bytes()) };
+    let nfiles = files.len();
+    if(nfiles == 0usize) {
+        Vec::new()
+    } else if(nfiles == 1usize or { cfg.workers <= 1usize }) {
+        let mut all_copy: Vec<String> = Vec::with_capacity(nfiles);
+        for_n(nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
+        scan_file_list(all_copy, clone(&cfg.pattern), cfg.ignore_case, use_regex, cfg.count_only)
+    } else {
+        let nw = if(cfg.workers < nfiles) { cfg.workers } else { nfiles };
+        let base_chunk = nfiles / nw;
+        let rem = nfiles % nw;
+        let mut handles: Vec<OsThread<Vec<FileResult>>> = Vec::with_capacity(nw);
+        let mut offset = 0usize;
+        for_n(nw) { w =>
+            let sz = base_chunk + (if(w < rem) { 1usize } else { 0usize });
+            let mut shard: Vec<String> = Vec::with_capacity(sz);
+            for_n(sz) { k => Vec::push(&mut shard, clone(&files[offset + k])) };
+            offset = offset + sz;
+            let pat = clone(&cfg.pattern);
+            let ic = cfg.ignore_case;
+            let rx = use_regex;
+            let co = cfg.count_only;
+            let job = Mutex::new(Some((shard, pat)));
+            let t = spawn_os(fn() -> Vec<FileResult> {
+                let j = job;
+                let payload = lock(&j, fn(slot: &mut Option<(Vec<String>, String)>) -> Option<(Vec<String>, String)> {
+                    let mut out: Option<(Vec<String>, String)> = None;
+                    swap(slot, &mut out);
+                    out
+                });
+                match(payload) {
+                    Some((s_files, s_pat)) => scan_file_list(s_files, s_pat, ic, rx, co),
+                    None => Vec::new()
+                }
+            });
+            Vec::push(&mut handles, t)
+        };
+        let mut combined: Vec<FileResult> = Vec::with_capacity(nfiles);
+        while({ handles.len() > 0usize }) {
+            // Drain in order via remove(0) so output matches sorted file order deterministically.
+            match(Vec::remove(&mut handles, 0usize)) {
+                Some(h) =>
+                    let part = join_os(h);
+                    Vec::append(&mut combined, part),
+                None => ()
+            }
+        };
+        combined
+    }
+}
+
+fn main() {
+    run_host({
+        let argv = match(args()) {
+            Ok(a) => a,
+            Err(_) =>
+                eprintln("glorious_grep: failed to read process arguments");
+                exit(2i32)
+        };
+        let cfg = match(parse_args(&argv)) {
+            Ok(c) => c,
+            Err(msg) =>
+                eprintln(str_cat(("glorious_grep: ", msg.as_str())).as_str());
+                exit(2i32)
+        };
+        let (files, collect_err) = collect_files(&cfg.paths, cfg.recursive);
+        let results = run_parallel_search(&files, &cfg);
+        let (total_matches, scan_err) = emit_results(&results, &cfg);
+        if(collect_err or { scan_err }) {
+            exit(2i32)
+        } else if(total_matches > 0usize) {
+            exit(0i32)
+        } else {
+            exit(1i32)
+        }
+    })
+}
