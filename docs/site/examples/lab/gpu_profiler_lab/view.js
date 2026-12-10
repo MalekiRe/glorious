@@ -407,17 +407,22 @@ export async function mount(container, ctx = {}) {
       c.restore();
     });
 
-    // Legend
-    let lx = pad.l + 4;
+    // Legend (compact spacing so all 3 archs fit cleanly without right-edge clipping)
+    c.save();
+    c.font = "10px ui-monospace, monospace";
+    let lx = pad.l;
     ARCH_COLORS.forEach((col, idx) => {
       const a = latestCurve.archs[idx];
-      const label = `${col.id} ${(a.selected.occX10 / 10).toFixed(1)}%`;
+      const pct = Math.round(a.selected.occX10 / 10);
+      const label = `${col.id} ${pct}%`;
+      const itemW = Math.ceil(c.measureText(label).width) + 18;
       c.fillStyle = col.stroke;
-      c.fillRect(lx, 7, 8, 8);
+      c.fillRect(lx, 7, 7, 7);
       c.fillStyle = idx === state.archId ? "#f8fafc" : "#94a3b8";
-      c.fillText(label, lx + 12, 15);
-      lx += 116;
+      c.fillText(label, lx + 10, 14);
+      lx += itemW;
     });
+    c.restore();
   }
 
   function drawSmemCanvas() {

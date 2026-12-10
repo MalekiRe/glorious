@@ -287,6 +287,7 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
   let activeTab = example.defaultTab && targets.includes(example.defaultTab) ? example.defaultTab : targets[0];
   let isBroken = false;
   let isDirty = false;
+  let runSeq = 0;
   const liveCache = new Map();
 
   let currentOutput = pre?.output ?? '';
@@ -560,12 +561,14 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
     updateVisual();
   }
 
-  async function checkLiveDiagnostics(src, compilerArg) {
-    const compiler = compilerArg || (await compilerPromise);
+  async function checkLiveDiagnostics(src, compilerArg, seq = runSeq) {
     setStatus('Checking…', 'busy');
+    const compiler = compilerArg || (await compilerPromise);
+    if (seq !== runSeq) return;
     const t0 = performance.now();
     try {
       const res = await compiler.check(src);
+      if (seq !== runSeq) return;
       const ms = (performance.now() - t0).toFixed(1);
       const diag = extractDiagnostics(res);
       currentDiagnostics = diag;
@@ -577,18 +580,21 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
       setStatus(statusText, cls);
       liveCache.set(`diagnostics:${src}`, { html, status: statusText, cls });
     } catch (err) {
+      if (seq !== runSeq) return;
       currentDiagnostics = String(err);
       outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
       setStatus('Error', 'err');
     }
   }
 
-  async function compileAndRenderTarget(target, src, compilerArg) {
-    const compiler = compilerArg || (await compilerPromise);
+  async function compileAndRenderTarget(target, src, compilerArg, seq = runSeq) {
     setStatus(`Compiling…`, 'busy');
+    const compiler = compilerArg || (await compilerPromise);
+    if (seq !== runSeq) return;
     const t0 = performance.now();
     try {
       const res = await compiler.compileTarget(src, target);
+      if (seq !== runSeq) return;
       const ms = (performance.now() - t0).toFixed(1);
       const diag = extractDiagnostics(res);
       const text = extractTextOutput(res);
@@ -608,20 +614,23 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
       setStatus(statusText, 'ok');
       liveCache.set(`${target}:${src}`, { html, status: statusText, cls: 'ok' });
     } catch (err) {
+      if (seq !== runSeq) return;
       currentDiagnostics = String(err);
       outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
       setStatus('Error', 'err');
     }
   }
 
-  async function executeLiveWasm(src, compilerArg) {
-    const compiler = compilerArg || (await compilerPromise);
+  async function executeLiveWasm(src, compilerArg, seq = runSeq) {
     setStatus('Running…', 'busy');
+    const compiler = compilerArg || (await compilerPromise);
+    if (seq !== runSeq) return;
     const t0 = performance.now();
 
     if (compiler.available) {
       try {
         const res = await compiler.compileWasm(src);
+        if (seq !== runSeq) return;
         const compileMs = performance.now() - t0;
         const wasmBytes = extractWasmBytes(res);
         const diag = extractDiagnostics(res);
@@ -635,6 +644,7 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
         }
         currentDiagnostics = '';
         const runRes = await runWasmBytes(wasmBytes);
+        if (seq !== runSeq) return;
         const combined = runRes.stdout + (runRes.stderr ? `\n[stderr]\n${runRes.stderr}` : '');
         currentOutput = combined;
         const html = combined
@@ -646,6 +656,7 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
         liveCache.set(`output:${src}`, { html, status: statusText, cls: runRes.exitCode === 0 ? 'ok' : 'err' });
         return;
       } catch (err) {
+        if (seq !== runSeq) return;
         currentDiagnostics = String(err);
         outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
         setStatus('Runtime error', 'err');
@@ -674,27 +685,35 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
   }
 
   async function handleRun() {
-    if (activeTab === 'output' || activeTab === 'diagnostics') {
-      if (isBroken && !isDirty) {
-        ensureTabButton('diagnostics');
-        activeTab = 'diagnostics';
-        syncTabButtons();
-        const compiler = await compilerPromise;
-        if (compiler.available) await checkLiveDiagnostics(editor.getValue(), compiler);
-        else renderPrecompiledTab('diagnostics');
-        updateVisual();
-        return;
-      }
-      if (targets.includes('output')) {
-        activeTab = 'output';
-        syncTabButtons();
-        await executeLiveWasm(editor.getValue());
-        updateVisual();
+    const seq = ++runSeq;
+    runBtn.disabled = true;
+    setStatus('Running…', 'busy');
+    try {
+      if (activeTab === 'output' || activeTab === 'diagnostics') {
+        if (isBroken && !isDirty) {
+          ensureTabButton('diagnostics');
+          activeTab = 'diagnostics';
+          syncTabButtons();
+          const compiler = await compilerPromise;
+          if (seq !== runSeq) return;
+          if (compiler.available) await checkLiveDiagnostics(editor.getValue(), compiler, seq);
+          else renderPrecompiledTab('diagnostics');
+          if (seq === runSeq) updateVisual();
+          return;
+        }
+        if (targets.includes('output')) {
+          activeTab = 'output';
+          syncTabButtons();
+          await executeLiveWasm(editor.getValue(), null, seq);
+          if (seq === runSeq) updateVisual();
+        } else {
+          await renderCurrentTab(true);
+        }
       } else {
         await renderCurrentTab(true);
       }
-    } else {
-      await renderCurrentTab(true);
+    } finally {
+      if (seq === runSeq) runBtn.disabled = false;
     }
   }
 
@@ -702,6 +721,8 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
 
   if (breakBtn) {
     breakBtn.addEventListener('click', async () => {
+      const seq = ++runSeq;
+      runBtn.disabled = false;
       if (!isBroken) {
         let badSrc = brokenSource;
         if (!badSrc && example.brokenFile) {
@@ -746,6 +767,8 @@ function createMicroCard(example, pre, compilerPromise, microVisuals) {
   }
 
   resetBtn.addEventListener('click', () => {
+    runSeq++;
+    runBtn.disabled = false;
     isBroken = false;
     isDirty = false;
     liveCache.clear();
