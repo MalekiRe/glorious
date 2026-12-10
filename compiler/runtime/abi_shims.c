@@ -30,10 +30,14 @@
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
+#  define SECURITY_WIN32
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <windows.h>
 #  include <bcrypt.h>
+#  include <sspi.h>
+#  include <schannel.h>
+#  include <wincrypt.h>
 #  include <io.h>
 #  include <fcntl.h>
 #  include <direct.h>
@@ -47,6 +51,7 @@
 #  include <pwd.h>
 #  include <poll.h>
 #  include <pthread.h>
+#  include <dlfcn.h>
 #  include <sys/types.h>
 #  include <sys/stat.h>
 #  include <sys/time.h>
@@ -2686,3 +2691,836 @@ int32_t glo_abi_net_resolve(const char *host, uint16_t port, uint8_t **out_addrs
     *out_count = count;
     return 0;
 }
+
+/* ============================================================================
+ * RFC 7301 ALPN wire-format protocol selector callback (OpenSSL-compatible
+ * signature, zero OpenSSL header/library dependency in `libglorious_rt.a`).
+ * Prefers `"h2"`, falling back to `"http/1.1"`.
+ * ============================================================================ */
+
+static int glo_alpn_find(const uint8_t *in, unsigned int inlen, const char *proto, uint8_t plen) {
+    unsigned int i = 0;
+    while (i < inlen) {
+        uint8_t n = in[i];
+        if (n == 0 || i + 1U + (unsigned int)n > inlen) return 0;
+        if (n == plen && memcmp(in + i + 1U, proto, plen) == 0) return 1;
+        i += 1U + (unsigned int)n;
+    }
+    return 0;
+}
+
+static int glo_abi_alpn_select_h2(
+    void *ssl,
+    const uint8_t **out,
+    uint8_t *outlen,
+    const uint8_t *in,
+    unsigned int inlen,
+    void *arg
+) {
+    (void)ssl;
+    (void)arg;
+    static const uint8_t H2[2] = { 'h', '2' };
+    static const uint8_t H11[8] = { 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    if (glo_alpn_find(in, inlen, "h2", 2)) {
+        *out = H2;
+        *outlen = 2;
+        return 0; /* SSL_TLSEXT_ERR_OK */
+    }
+    if (glo_alpn_find(in, inlen, "http/1.1", 8)) {
+        *out = H11;
+        *outlen = 8;
+        return 0; /* SSL_TLSEXT_ERR_OK */
+    }
+    return 3; /* SSL_TLSEXT_ERR_NOACK */
+}
+
+void *glo_abi_alpn_select_h2_ptr(void) {
+    return (void *)(uintptr_t)&glo_abi_alpn_select_h2;
+}
+
+/* ============================================================================
+ * Cross-platform TLS 1.2/1.3 + ALPN (`h2` / `http/1.1`) shim (`packages/http/tls`)
+ *
+ * - Windows (`_WIN32`): Native OS SChannel (`secur32.dll` + `crypt32.dll`) loaded
+ *   dynamically via `LoadLibraryA` — zero OpenSSL or extra linker flags required.
+ * - Linux / macOS: System OpenSSL (`libssl.so.3` / `libssl.so.1.1` / `libssl.so`
+ *   / `libssl.dylib`) loaded lazily via `dlopen` — zero link-time `-lssl` needed
+ *   in `libglorious_rt.a`.
+ * ============================================================================ */
+
+#if defined(_WIN32)
+
+typedef PSecurityFunctionTableA (SEC_ENTRY *GloInitSecIfFn)(void);
+typedef HCERTSTORE (WINAPI *GloPfxImportFn)(CRYPT_DATA_BLOB *, LPCWSTR, DWORD);
+typedef PCCERT_CONTEXT (WINAPI *GloCertEnumFn)(HCERTSTORE, PCCERT_CONTEXT);
+typedef BOOL (WINAPI *GloCertFreeCtxFn)(PCCERT_CONTEXT);
+typedef BOOL (WINAPI *GloCertCloseStoreFn)(HCERTSTORE, DWORD);
+
+static INIT_ONCE glo_sspi_once = INIT_ONCE_STATIC_INIT;
+static PSecurityFunctionTableA glo_sspi = NULL;
+static GloPfxImportFn glo_pfx_import = NULL;
+static GloCertEnumFn glo_cert_enum = NULL;
+static GloCertFreeCtxFn glo_cert_free_ctx = NULL;
+static GloCertCloseStoreFn glo_cert_close_store = NULL;
+
+static BOOL CALLBACK glo_sspi_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    HMODULE sec = LoadLibraryA("secur32.dll");
+    if (sec) {
+        GloInitSecIfFn init_fn = (GloInitSecIfFn)(uintptr_t)GetProcAddress(sec, "InitSecurityInterfaceA");
+        if (init_fn) glo_sspi = init_fn();
+    }
+    HMODULE crypt = LoadLibraryA("crypt32.dll");
+    if (crypt) {
+        glo_pfx_import = (GloPfxImportFn)(uintptr_t)GetProcAddress(crypt, "PFXImportCertStore");
+        glo_cert_enum = (GloCertEnumFn)(uintptr_t)GetProcAddress(crypt, "CertEnumCertificatesInStore");
+        glo_cert_free_ctx = (GloCertFreeCtxFn)(uintptr_t)GetProcAddress(crypt, "CertFreeCertificateContext");
+        glo_cert_close_store = (GloCertCloseStoreFn)(uintptr_t)GetProcAddress(crypt, "CertCloseStore");
+    }
+    return TRUE;
+}
+
+static int glo_sspi_ensure(void) {
+    InitOnceExecuteOnce(&glo_sspi_once, glo_sspi_init_cb, NULL, NULL);
+    return glo_sspi ? 0 : -1;
+}
+
+typedef struct {
+    int is_server;
+    int verify_peer;
+    CredHandle cred;
+    int has_cred;
+    HCERTSTORE store;
+    PCCERT_CONTEXT cert;
+} GloWinTlsCtx;
+
+typedef struct {
+    SOCKET sock;
+    CredHandle cred;
+    CtxtHandle ctxt;
+    int has_ctxt;
+    int is_server;
+    SecPkgContext_StreamSizes sizes;
+    uint8_t *enc_buf;
+    size_t enc_len;
+    size_t enc_cap;
+    uint8_t *dec_buf;
+    size_t dec_off;
+    size_t dec_len;
+    size_t dec_cap;
+    char alpn[32];
+    size_t alpn_len;
+} GloWinTlsStream;
+
+static int glo_win_send_all(SOCKET s, const uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        int chunk = (len - off > (size_t)INT32_MAX) ? INT32_MAX : (int)(len - off);
+        int k = send(s, (const char *)(buf + off), chunk, 0);
+        if (k <= 0) return -1;
+        off += (size_t)k;
+    }
+    return 0;
+}
+
+static int glo_win_buf_grow(uint8_t **ptr, size_t *cap, size_t need) {
+    if (need <= *cap) return 1;
+    size_t ncap = (*cap) ? (*cap) * 2 : 16384;
+    while (ncap < need) ncap *= 2;
+    uint8_t *np = (uint8_t *)realloc(*ptr, ncap);
+    if (!np) return 0;
+    *ptr = np;
+    *cap = ncap;
+    return 1;
+}
+
+static void glo_win_query_alpn(GloWinTlsStream *st) {
+    st->alpn[0] = '\0';
+    st->alpn_len = 0;
+    typedef struct {
+        DWORD ProtoNegoStatus;
+        DWORD ProtoNegoExt;
+        BYTE ProtocolIdSize;
+        BYTE ProtocolId[255];
+    } GloSecAp;
+    GloSecAp ap;
+    memset(&ap, 0, sizeof(ap));
+    if (glo_sspi->QueryContextAttributesA(&st->ctxt, SECPKG_ATTR_APPLICATION_PROTOCOL, &ap) == SEC_E_OK) {
+        if (ap.ProtoNegoStatus == 1 && ap.ProtocolIdSize > 0 && ap.ProtocolIdSize < sizeof(st->alpn)) {
+            memcpy(st->alpn, ap.ProtocolId, ap.ProtocolIdSize);
+            st->alpn[ap.ProtocolIdSize] = '\0';
+            st->alpn_len = (size_t)ap.ProtocolIdSize;
+        }
+    }
+}
+
+void *glo_abi_tls_client_ctx(int32_t verify_peer) {
+    if (glo_sspi_ensure() < 0) return NULL;
+    GloWinTlsCtx *c = (GloWinTlsCtx *)calloc(1, sizeof(GloWinTlsCtx));
+    if (!c) return NULL;
+    c->is_server = 0;
+    c->verify_peer = verify_peer ? 1 : 0;
+
+    SCHANNEL_CRED sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.dwVersion = SCHANNEL_CRED_VERSION;
+    sc.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS;
+    if (!verify_peer) {
+        sc.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_CRED_IGNORE_REVOCATION_OFFLINE;
+    } else {
+        sc.dwFlags |= SCH_CRED_AUTO_CRED_VALIDATION;
+    }
+
+    TimeStamp ts;
+    SECURITY_STATUS ss = glo_sspi->AcquireCredentialsHandleA(
+        NULL,
+        (SEC_CHAR *)UNISP_NAME_A,
+        SECPKG_CRED_OUTBOUND,
+        NULL,
+        &sc,
+        NULL,
+        NULL,
+        &c->cred,
+        &ts
+    );
+    if (ss != SEC_E_OK) {
+        free(c);
+        return NULL;
+    }
+    c->has_cred = 1;
+    return (void *)c;
+}
+
+void *glo_abi_tls_server_ctx(const char *cert_path, const char *key_path) {
+    (void)key_path;
+    if (glo_sspi_ensure() < 0 || !cert_path || !glo_pfx_import || !glo_cert_enum) return NULL;
+    /* On Windows SChannel, `cert_path` may be a PKCS#12 (.pfx/.p12) file (empty password). */
+    FILE *fp = fopen(cert_path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    long fsz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (fsz <= 0 || fsz > 10 * 1024 * 1024) { fclose(fp); return NULL; }
+    uint8_t *raw = (uint8_t *)malloc((size_t)fsz);
+    if (!raw) { fclose(fp); return NULL; }
+    if (fread(raw, 1, (size_t)fsz, fp) != (size_t)fsz) { free(raw); fclose(fp); return NULL; }
+    fclose(fp);
+
+    CRYPT_DATA_BLOB blob;
+    blob.cbData = (DWORD)fsz;
+    blob.pbData = raw;
+    HCERTSTORE store = glo_pfx_import(&blob, L"", 0);
+    free(raw);
+    if (!store) return NULL;
+
+    PCCERT_CONTEXT cert = glo_cert_enum(store, NULL);
+    if (!cert) {
+        if (glo_cert_close_store) glo_cert_close_store(store, 0);
+        return NULL;
+    }
+
+    GloWinTlsCtx *c = (GloWinTlsCtx *)calloc(1, sizeof(GloWinTlsCtx));
+    if (!c) {
+        if (glo_cert_free_ctx) glo_cert_free_ctx(cert);
+        if (glo_cert_close_store) glo_cert_close_store(store, 0);
+        return NULL;
+    }
+    c->is_server = 1;
+    c->store = store;
+    c->cert = cert;
+
+    SCHANNEL_CRED sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.dwVersion = SCHANNEL_CRED_VERSION;
+    sc.cCreds = 1;
+    sc.paCred = &c->cert;
+    sc.dwFlags = SCH_USE_STRONG_CRYPTO;
+
+    TimeStamp ts;
+    SECURITY_STATUS ss = glo_sspi->AcquireCredentialsHandleA(
+        NULL,
+        (SEC_CHAR *)UNISP_NAME_A,
+        SECPKG_CRED_INBOUND,
+        NULL,
+        &sc,
+        NULL,
+        NULL,
+        &c->cred,
+        &ts
+    );
+    if (ss != SEC_E_OK) {
+        if (glo_cert_free_ctx) glo_cert_free_ctx(c->cert);
+        if (glo_cert_close_store) glo_cert_close_store(c->store, 0);
+        free(c);
+        return NULL;
+    }
+    c->has_cred = 1;
+    return (void *)c;
+}
+
+void glo_abi_tls_ctx_free(void *ctx) {
+    GloWinTlsCtx *c = (GloWinTlsCtx *)ctx;
+    if (!c) return;
+    if (c->has_cred && glo_sspi) glo_sspi->FreeCredentialsHandle(&c->cred);
+    if (c->cert && glo_cert_free_ctx) glo_cert_free_ctx(c->cert);
+    if (c->store && glo_cert_close_store) glo_cert_close_store(c->store, 0);
+    free(c);
+}
+
+static void glo_win_build_alpn_ext(uint8_t out[22]) {
+    /* ProtocolListsSize = 18 (4 + 2 + 12) */
+    uint32_t total = 18;
+    uint32_t ext_type = 2; /* SecApplicationProtocolNegotiationExt_ALPN */
+    uint16_t list_len = 12;
+    static const uint8_t protos[12] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    memcpy(out, &total, 4);
+    memcpy(out + 4, &ext_type, 4);
+    memcpy(out + 8, &list_len, 2);
+    memcpy(out + 10, protos, 12);
+}
+
+void *glo_abi_tls_connect_fd(void *ctx, int32_t fd, const char *host, int32_t verify_host) {
+    GloWinTlsCtx *c = (GloWinTlsCtx *)ctx;
+    if (!c || !glo_sspi || fd < 0) return NULL;
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    GloWinTlsStream *st = (GloWinTlsStream *)calloc(1, sizeof(GloWinTlsStream));
+    if (!st) { closesocket(s); return NULL; }
+    st->sock = s;
+    st->cred = c->cred;
+    st->is_server = 0;
+
+    DWORD flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                  ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+    if (!verify_host || !c->verify_peer) {
+        flags |= ISC_REQ_MANUAL_CRED_VALIDATION;
+    }
+
+    uint8_t alpn_buf[22];
+    glo_win_build_alpn_ext(alpn_buf);
+    SecBuffer in_init_buf;
+    in_init_buf.BufferType = SECBUFFER_APPLICATION_PROTOCOLS;
+    in_init_buf.cbBuffer = (unsigned long)sizeof(alpn_buf);
+    in_init_buf.pvBuffer = alpn_buf;
+    SecBufferDesc in_init_desc = { SECBUFFER_VERSION, 1, &in_init_buf };
+
+    SecBuffer out_buf = { 0, SECBUFFER_TOKEN, NULL };
+    SecBufferDesc out_desc = { SECBUFFER_VERSION, 1, &out_buf };
+    DWORD out_flags = 0;
+    TimeStamp ts;
+
+    SECURITY_STATUS ss = glo_sspi->InitializeSecurityContextA(
+        &st->cred,
+        NULL,
+        (SEC_CHAR *)(host ? host : ""),
+        flags,
+        0,
+        0,
+        &in_init_desc,
+        0,
+        &st->ctxt,
+        &out_desc,
+        &out_flags,
+        &ts
+    );
+    if (ss != SEC_I_CONTINUE_NEEDED && ss != SEC_E_OK) {
+        if (out_buf.pvBuffer) glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+        closesocket(s);
+        free(st);
+        return NULL;
+    }
+    st->has_ctxt = 1;
+    if (out_buf.cbBuffer > 0 && out_buf.pvBuffer) {
+        int sr = glo_win_send_all(s, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+        glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+        if (sr < 0) goto fail;
+    }
+
+    while (ss == SEC_I_CONTINUE_NEEDED || ss == SEC_E_INCOMPLETE_MESSAGE || ss == SEC_I_INCOMPLETE_CREDENTIALS) {
+        if (st->enc_len == 0 || ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (!glo_win_buf_grow(&st->enc_buf, &st->enc_cap, st->enc_len + 16384)) goto fail;
+            int k = recv(s, (char *)(st->enc_buf + st->enc_len), (int)(st->enc_cap - st->enc_len), 0);
+            if (k <= 0) goto fail;
+            st->enc_len += (size_t)k;
+        }
+        SecBuffer in_bufs[2];
+        in_bufs[0].pvBuffer = st->enc_buf;
+        in_bufs[0].cbBuffer = (unsigned long)st->enc_len;
+        in_bufs[0].BufferType = SECBUFFER_TOKEN;
+        in_bufs[1].pvBuffer = NULL;
+        in_bufs[1].cbBuffer = 0;
+        in_bufs[1].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc in_desc = { SECBUFFER_VERSION, 2, in_bufs };
+
+        out_buf.pvBuffer = NULL;
+        out_buf.cbBuffer = 0;
+        out_buf.BufferType = SECBUFFER_TOKEN;
+        out_desc.cBuffers = 1;
+        out_desc.pBuffers = &out_buf;
+
+        ss = glo_sspi->InitializeSecurityContextA(
+            &st->cred,
+            &st->ctxt,
+            (SEC_CHAR *)(host ? host : ""),
+            flags,
+            0,
+            0,
+            &in_desc,
+            0,
+            NULL,
+            &out_desc,
+            &out_flags,
+            &ts
+        );
+        if (ss == SEC_E_OK || ss == SEC_I_CONTINUE_NEEDED || ss == SEC_I_INCOMPLETE_CREDENTIALS) {
+            if (out_buf.cbBuffer > 0 && out_buf.pvBuffer) {
+                int sr = glo_win_send_all(s, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+                glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+                if (sr < 0) goto fail;
+            }
+            if (in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0) {
+                size_t extra = (size_t)in_bufs[1].cbBuffer;
+                memmove(st->enc_buf, st->enc_buf + (st->enc_len - extra), extra);
+                st->enc_len = extra;
+            } else {
+                st->enc_len = 0;
+            }
+        } else if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (out_buf.pvBuffer) glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+            continue;
+        } else {
+            if (out_buf.pvBuffer) glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+            goto fail;
+        }
+    }
+
+    if (ss != SEC_E_OK) goto fail;
+    if (glo_sspi->QueryContextAttributesA(&st->ctxt, SECPKG_ATTR_STREAM_SIZES, &st->sizes) != SEC_E_OK) goto fail;
+    glo_win_query_alpn(st);
+    return (void *)st;
+
+fail:
+    if (st->has_ctxt) glo_sspi->DeleteSecurityContext(&st->ctxt);
+    closesocket(s);
+    free(st->enc_buf);
+    free(st->dec_buf);
+    free(st);
+    return NULL;
+}
+
+void *glo_abi_tls_accept_fd(void *ctx, int32_t fd) {
+    GloWinTlsCtx *c = (GloWinTlsCtx *)ctx;
+    if (!c || !glo_sspi || fd < 0) return NULL;
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    GloWinTlsStream *st = (GloWinTlsStream *)calloc(1, sizeof(GloWinTlsStream));
+    if (!st) { closesocket(s); return NULL; }
+    st->sock = s;
+    st->cred = c->cred;
+    st->is_server = 1;
+
+    DWORD flags = ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY |
+                  ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM;
+    SECURITY_STATUS ss = SEC_I_CONTINUE_NEEDED;
+    int first = 1;
+
+    while (ss == SEC_I_CONTINUE_NEEDED || ss == SEC_E_INCOMPLETE_MESSAGE) {
+        if (st->enc_len == 0 || ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (!glo_win_buf_grow(&st->enc_buf, &st->enc_cap, st->enc_len + 16384)) goto fail;
+            int k = recv(s, (char *)(st->enc_buf + st->enc_len), (int)(st->enc_cap - st->enc_len), 0);
+            if (k <= 0) goto fail;
+            st->enc_len += (size_t)k;
+        }
+        SecBuffer in_bufs[2];
+        in_bufs[0].pvBuffer = st->enc_buf;
+        in_bufs[0].cbBuffer = (unsigned long)st->enc_len;
+        in_bufs[0].BufferType = SECBUFFER_TOKEN;
+        in_bufs[1].pvBuffer = NULL;
+        in_bufs[1].cbBuffer = 0;
+        in_bufs[1].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc in_desc = { SECBUFFER_VERSION, 2, in_bufs };
+
+        SecBuffer out_buf = { 0, SECBUFFER_TOKEN, NULL };
+        SecBufferDesc out_desc = { SECBUFFER_VERSION, 1, &out_buf };
+        DWORD out_flags = 0;
+        TimeStamp ts;
+
+        ss = glo_sspi->AcceptSecurityContext(
+            &st->cred,
+            first ? NULL : &st->ctxt,
+            &in_desc,
+            flags,
+            0,
+            &st->ctxt,
+            &out_desc,
+            &out_flags,
+            &ts
+        );
+        if (first && (ss == SEC_E_OK || ss == SEC_I_CONTINUE_NEEDED)) {
+            st->has_ctxt = 1;
+            first = 0;
+        }
+        if (ss == SEC_E_OK || ss == SEC_I_CONTINUE_NEEDED) {
+            if (out_buf.cbBuffer > 0 && out_buf.pvBuffer) {
+                int sr = glo_win_send_all(s, (const uint8_t *)out_buf.pvBuffer, out_buf.cbBuffer);
+                glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+                if (sr < 0) goto fail;
+            }
+            if (in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0) {
+                size_t extra = (size_t)in_bufs[1].cbBuffer;
+                memmove(st->enc_buf, st->enc_buf + (st->enc_len - extra), extra);
+                st->enc_len = extra;
+            } else {
+                st->enc_len = 0;
+            }
+        } else if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (out_buf.pvBuffer) glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+            continue;
+        } else {
+            if (out_buf.pvBuffer) glo_sspi->FreeContextBuffer(out_buf.pvBuffer);
+            goto fail;
+        }
+    }
+
+    if (ss != SEC_E_OK) goto fail;
+    if (glo_sspi->QueryContextAttributesA(&st->ctxt, SECPKG_ATTR_STREAM_SIZES, &st->sizes) != SEC_E_OK) goto fail;
+    glo_win_query_alpn(st);
+    return (void *)st;
+
+fail:
+    if (st->has_ctxt) glo_sspi->DeleteSecurityContext(&st->ctxt);
+    closesocket(s);
+    free(st->enc_buf);
+    free(st->dec_buf);
+    free(st);
+    return NULL;
+}
+
+int32_t glo_abi_tls_alpn(void *stream, char *out_buf, size_t out_cap) {
+    GloWinTlsStream *st = (GloWinTlsStream *)stream;
+    if (!st || !out_buf || out_cap == 0) return 0;
+    size_t n = st->alpn_len;
+    if (n >= out_cap) n = out_cap - 1;
+    if (n > 0) memcpy(out_buf, st->alpn, n);
+    out_buf[n] = '\0';
+    return (int32_t)n;
+}
+
+int32_t glo_abi_tls_read(void *stream, uint8_t *buf, size_t max_bytes) {
+    GloWinTlsStream *st = (GloWinTlsStream *)stream;
+    if (!st || !buf || max_bytes == 0) return -1;
+
+    while (st->dec_off == st->dec_len) {
+        st->dec_off = 0;
+        st->dec_len = 0;
+
+        if (st->enc_len == 0) {
+            if (!glo_win_buf_grow(&st->enc_buf, &st->enc_cap, 16384)) return -1;
+            int k = recv(st->sock, (char *)st->enc_buf, (int)st->enc_cap, 0);
+            if (k == 0) return 0;
+            if (k < 0) return -1;
+            st->enc_len = (size_t)k;
+        }
+
+        SecBuffer bufs[4];
+        memset(bufs, 0, sizeof(bufs));
+        bufs[0].pvBuffer = st->enc_buf;
+        bufs[0].cbBuffer = (unsigned long)st->enc_len;
+        bufs[0].BufferType = SECBUFFER_DATA;
+        bufs[1].BufferType = SECBUFFER_EMPTY;
+        bufs[2].BufferType = SECBUFFER_EMPTY;
+        bufs[3].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc desc = { SECBUFFER_VERSION, 4, bufs };
+
+        SECURITY_STATUS ss = glo_sspi->DecryptMessage(&st->ctxt, &desc, 0, NULL);
+        if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (!glo_win_buf_grow(&st->enc_buf, &st->enc_cap, st->enc_len + 16384)) return -1;
+            int k = recv(st->sock, (char *)(st->enc_buf + st->enc_len), (int)(st->enc_cap - st->enc_len), 0);
+            if (k <= 0) return (k == 0) ? 0 : -1;
+            st->enc_len += (size_t)k;
+            continue;
+        }
+        if (ss == SEC_I_CONTEXT_EXPIRED) {
+            return 0;
+        }
+        if (ss != SEC_E_OK && ss != SEC_I_RENEGOTIATE) {
+            return -1;
+        }
+
+        SecBuffer *data_b = NULL;
+        SecBuffer *extra_b = NULL;
+        for (int i = 0; i < 4; i++) {
+            if (bufs[i].BufferType == SECBUFFER_DATA && !data_b) data_b = &bufs[i];
+            if (bufs[i].BufferType == SECBUFFER_EXTRA && !extra_b) extra_b = &bufs[i];
+        }
+        if (data_b && data_b->cbBuffer > 0) {
+            if (!glo_win_buf_grow(&st->dec_buf, &st->dec_cap, data_b->cbBuffer)) return -1;
+            memcpy(st->dec_buf, data_b->pvBuffer, data_b->cbBuffer);
+            st->dec_len = (size_t)data_b->cbBuffer;
+            st->dec_off = 0;
+        }
+        if (extra_b && extra_b->cbBuffer > 0) {
+            memmove(st->enc_buf, extra_b->pvBuffer, extra_b->cbBuffer);
+            st->enc_len = (size_t)extra_b->cbBuffer;
+        } else {
+            st->enc_len = 0;
+        }
+    }
+
+    size_t avail = st->dec_len - st->dec_off;
+    size_t take = (avail < max_bytes) ? avail : max_bytes;
+    memcpy(buf, st->dec_buf + st->dec_off, take);
+    st->dec_off += take;
+    return (int32_t)take;
+}
+
+int32_t glo_abi_tls_write(void *stream, const uint8_t *buf, size_t len) {
+    GloWinTlsStream *st = (GloWinTlsStream *)stream;
+    if (!st || !buf) return -1;
+    if (len == 0) return 0;
+
+    size_t max_msg = st->sizes.cbMaximumMessage ? (size_t)st->sizes.cbMaximumMessage : 16384;
+    size_t take = (len < max_msg) ? len : max_msg;
+    size_t total = (size_t)st->sizes.cbHeader + take + (size_t)st->sizes.cbTrailer;
+    uint8_t *pkt = (uint8_t *)malloc(total);
+    if (!pkt) return -1;
+
+    memcpy(pkt + st->sizes.cbHeader, buf, take);
+    SecBuffer bufs[4];
+    memset(bufs, 0, sizeof(bufs));
+    bufs[0].pvBuffer = pkt;
+    bufs[0].cbBuffer = st->sizes.cbHeader;
+    bufs[0].BufferType = SECBUFFER_STREAM_HEADER;
+    bufs[1].pvBuffer = pkt + st->sizes.cbHeader;
+    bufs[1].cbBuffer = (unsigned long)take;
+    bufs[1].BufferType = SECBUFFER_DATA;
+    bufs[2].pvBuffer = pkt + st->sizes.cbHeader + take;
+    bufs[2].cbBuffer = st->sizes.cbTrailer;
+    bufs[2].BufferType = SECBUFFER_STREAM_TRAILER;
+    bufs[3].BufferType = SECBUFFER_EMPTY;
+    SecBufferDesc desc = { SECBUFFER_VERSION, 4, bufs };
+
+    SECURITY_STATUS ss = glo_sspi->EncryptMessage(&st->ctxt, 0, &desc, 0);
+    if (ss != SEC_E_OK) {
+        free(pkt);
+        return -1;
+    }
+    size_t wire_len = (size_t)bufs[0].cbBuffer + (size_t)bufs[1].cbBuffer + (size_t)bufs[2].cbBuffer;
+    int sr = glo_win_send_all(st->sock, pkt, wire_len);
+    free(pkt);
+    return (sr < 0) ? -1 : (int32_t)take;
+}
+
+void glo_abi_tls_close(void *stream) {
+    GloWinTlsStream *st = (GloWinTlsStream *)stream;
+    if (!st) return;
+    if (st->has_ctxt && glo_sspi) {
+        DWORD shutdown_tok = SCHANNEL_SHUTDOWN;
+        SecBuffer sb = { sizeof(shutdown_tok), SECBUFFER_TOKEN, &shutdown_tok };
+        SecBufferDesc sbd = { SECBUFFER_VERSION, 1, &sb };
+        (void)glo_sspi->ApplyControlToken(&st->ctxt, &sbd);
+        glo_sspi->DeleteSecurityContext(&st->ctxt);
+    }
+    if (st->sock != INVALID_SOCKET) closesocket(st->sock);
+    free(st->enc_buf);
+    free(st->dec_buf);
+    free(st);
+}
+
+#else
+
+/* POSIX (Linux / macOS): dynamically load system OpenSSL via `dlopen`. */
+
+typedef struct {
+    void *lib;
+    void *(*TLS_client_method)(void);
+    void *(*TLS_server_method)(void);
+    void *(*SSL_CTX_new)(void *);
+    void (*SSL_CTX_free)(void *);
+    int (*SSL_CTX_set_default_verify_paths)(void *);
+    void (*SSL_CTX_set_verify)(void *, int, void *);
+    int (*SSL_CTX_set_alpn_protos)(void *, const uint8_t *, unsigned int);
+    void (*SSL_CTX_set_alpn_select_cb)(void *, void *, void *);
+    int (*SSL_CTX_use_certificate_file)(void *, const char *, int);
+    int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int);
+    void *(*SSL_new)(void *);
+    void (*SSL_free)(void *);
+    int (*SSL_set_fd)(void *, int);
+    long (*SSL_ctrl)(void *, int, long, void *);
+    int (*SSL_set1_host)(void *, const char *);
+    int (*SSL_connect)(void *);
+    int (*SSL_accept)(void *);
+    int (*SSL_read)(void *, void *, int);
+    int (*SSL_write)(void *, const void *, int);
+    int (*SSL_shutdown)(void *);
+    void (*SSL_get0_alpn_selected)(void *, const uint8_t **, unsigned int *);
+} GloOpenSslApi;
+
+static pthread_once_t glo_ossl_once = PTHREAD_ONCE_INIT;
+static GloOpenSslApi glo_ossl;
+static int glo_ossl_ok = 0;
+
+static void glo_ossl_init(void) {
+    memset(&glo_ossl, 0, sizeof(glo_ossl));
+    static const char *const NAMES[] = {
+#if defined(__APPLE__)
+        "libssl.3.dylib", "libssl.1.1.dylib", "libssl.dylib",
+#else
+        "libssl.so.3", "libssl.so.1.1", "libssl.so",
+#endif
+        NULL
+    };
+    void *h = NULL;
+    for (int i = 0; NAMES[i] != NULL; i++) {
+        h = dlopen(NAMES[i], RTLD_NOW | RTLD_LOCAL);
+        if (h) break;
+    }
+    if (!h) return;
+    glo_ossl.lib = h;
+    *(void **)(&glo_ossl.TLS_client_method) = dlsym(h, "TLS_client_method");
+    *(void **)(&glo_ossl.TLS_server_method) = dlsym(h, "TLS_server_method");
+    *(void **)(&glo_ossl.SSL_CTX_new) = dlsym(h, "SSL_CTX_new");
+    *(void **)(&glo_ossl.SSL_CTX_free) = dlsym(h, "SSL_CTX_free");
+    *(void **)(&glo_ossl.SSL_CTX_set_default_verify_paths) = dlsym(h, "SSL_CTX_set_default_verify_paths");
+    *(void **)(&glo_ossl.SSL_CTX_set_verify) = dlsym(h, "SSL_CTX_set_verify");
+    *(void **)(&glo_ossl.SSL_CTX_set_alpn_protos) = dlsym(h, "SSL_CTX_set_alpn_protos");
+    *(void **)(&glo_ossl.SSL_CTX_set_alpn_select_cb) = dlsym(h, "SSL_CTX_set_alpn_select_cb");
+    *(void **)(&glo_ossl.SSL_CTX_use_certificate_file) = dlsym(h, "SSL_CTX_use_certificate_file");
+    *(void **)(&glo_ossl.SSL_CTX_use_PrivateKey_file) = dlsym(h, "SSL_CTX_use_PrivateKey_file");
+    *(void **)(&glo_ossl.SSL_new) = dlsym(h, "SSL_new");
+    *(void **)(&glo_ossl.SSL_free) = dlsym(h, "SSL_free");
+    *(void **)(&glo_ossl.SSL_set_fd) = dlsym(h, "SSL_set_fd");
+    *(void **)(&glo_ossl.SSL_ctrl) = dlsym(h, "SSL_ctrl");
+    *(void **)(&glo_ossl.SSL_set1_host) = dlsym(h, "SSL_set1_host");
+    *(void **)(&glo_ossl.SSL_connect) = dlsym(h, "SSL_connect");
+    *(void **)(&glo_ossl.SSL_accept) = dlsym(h, "SSL_accept");
+    *(void **)(&glo_ossl.SSL_read) = dlsym(h, "SSL_read");
+    *(void **)(&glo_ossl.SSL_write) = dlsym(h, "SSL_write");
+    *(void **)(&glo_ossl.SSL_shutdown) = dlsym(h, "SSL_shutdown");
+    *(void **)(&glo_ossl.SSL_get0_alpn_selected) = dlsym(h, "SSL_get0_alpn_selected");
+    if (glo_ossl.TLS_client_method && glo_ossl.SSL_CTX_new && glo_ossl.SSL_new &&
+        glo_ossl.SSL_connect && glo_ossl.SSL_accept && glo_ossl.SSL_read && glo_ossl.SSL_write) {
+        glo_ossl_ok = 1;
+    }
+}
+
+static int glo_ossl_ensure(void) {
+    (void)pthread_once(&glo_ossl_once, glo_ossl_init);
+    return glo_ossl_ok ? 0 : -1;
+}
+
+typedef struct {
+    void *ssl;
+    int32_t fd;
+} GloPosixTlsStream;
+
+void *glo_abi_tls_client_ctx(int32_t verify_peer) {
+    if (glo_ossl_ensure() < 0) return NULL;
+    void *ctx = glo_ossl.SSL_CTX_new(glo_ossl.TLS_client_method());
+    if (!ctx) return NULL;
+    if (glo_ossl.SSL_CTX_set_default_verify_paths) (void)glo_ossl.SSL_CTX_set_default_verify_paths(ctx);
+    if (glo_ossl.SSL_CTX_set_verify) glo_ossl.SSL_CTX_set_verify(ctx, verify_peer ? 1 : 0, NULL);
+    static const uint8_t ALPN[12] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    if (glo_ossl.SSL_CTX_set_alpn_protos) (void)glo_ossl.SSL_CTX_set_alpn_protos(ctx, ALPN, 12);
+    return ctx;
+}
+
+void *glo_abi_tls_server_ctx(const char *cert_pem_path, const char *key_pem_path) {
+    if (glo_ossl_ensure() < 0 || !cert_pem_path || !key_pem_path) return NULL;
+    void *ctx = glo_ossl.SSL_CTX_new(glo_ossl.TLS_server_method());
+    if (!ctx) return NULL;
+    if (glo_ossl.SSL_CTX_use_certificate_file(ctx, cert_pem_path, 1) != 1 ||
+        glo_ossl.SSL_CTX_use_PrivateKey_file(ctx, key_pem_path, 1) != 1) {
+        glo_ossl.SSL_CTX_free(ctx);
+        return NULL;
+    }
+    if (glo_ossl.SSL_CTX_set_alpn_select_cb) {
+        glo_ossl.SSL_CTX_set_alpn_select_cb(ctx, glo_abi_alpn_select_h2_ptr(), NULL);
+    }
+    return ctx;
+}
+
+void glo_abi_tls_ctx_free(void *ctx) {
+    if (ctx && glo_ossl_ok && glo_ossl.SSL_CTX_free) glo_ossl.SSL_CTX_free(ctx);
+}
+
+void *glo_abi_tls_connect_fd(void *ctx, int32_t fd, const char *host, int32_t verify_host) {
+    if (!ctx || !glo_ossl_ok || fd < 0) return NULL;
+    void *ssl = glo_ossl.SSL_new(ctx);
+    if (!ssl) { close(fd); return NULL; }
+    (void)glo_ossl.SSL_set_fd(ssl, fd);
+    if (host && host[0] != '\0') {
+        if (glo_ossl.SSL_ctrl) (void)glo_ossl.SSL_ctrl(ssl, 55, 0, (void *)host); /* SNI */
+        if (verify_host && glo_ossl.SSL_set1_host) (void)glo_ossl.SSL_set1_host(ssl, host);
+    }
+    if (glo_ossl.SSL_connect(ssl) != 1) {
+        glo_ossl.SSL_free(ssl);
+        close(fd);
+        return NULL;
+    }
+    GloPosixTlsStream *st = (GloPosixTlsStream *)malloc(sizeof(GloPosixTlsStream));
+    if (!st) { glo_ossl.SSL_free(ssl); close(fd); return NULL; }
+    st->ssl = ssl;
+    st->fd = fd;
+    return (void *)st;
+}
+
+void *glo_abi_tls_accept_fd(void *ctx, int32_t fd) {
+    if (!ctx || !glo_ossl_ok || fd < 0) return NULL;
+    void *ssl = glo_ossl.SSL_new(ctx);
+    if (!ssl) { close(fd); return NULL; }
+    (void)glo_ossl.SSL_set_fd(ssl, fd);
+    if (glo_ossl.SSL_accept(ssl) != 1) {
+        glo_ossl.SSL_free(ssl);
+        close(fd);
+        return NULL;
+    }
+    GloPosixTlsStream *st = (GloPosixTlsStream *)malloc(sizeof(GloPosixTlsStream));
+    if (!st) { glo_ossl.SSL_free(ssl); close(fd); return NULL; }
+    st->ssl = ssl;
+    st->fd = fd;
+    return (void *)st;
+}
+
+int32_t glo_abi_tls_alpn(void *stream, char *out_buf, size_t out_cap) {
+    GloPosixTlsStream *st = (GloPosixTlsStream *)stream;
+    if (!st || !out_buf || out_cap == 0 || !glo_ossl.SSL_get0_alpn_selected) return 0;
+    const uint8_t *p = NULL;
+    unsigned int n = 0;
+    glo_ossl.SSL_get0_alpn_selected(st->ssl, &p, &n);
+    if (!p || n == 0) { out_buf[0] = '\0'; return 0; }
+    size_t take = (n >= out_cap) ? (out_cap - 1) : (size_t)n;
+    memcpy(out_buf, p, take);
+    out_buf[take] = '\0';
+    return (int32_t)take;
+}
+
+int32_t glo_abi_tls_read(void *stream, uint8_t *buf, size_t max_bytes) {
+    GloPosixTlsStream *st = (GloPosixTlsStream *)stream;
+    if (!st || !buf || max_bytes == 0) return -1;
+    int cap = (max_bytes > 65536) ? 65536 : (int)max_bytes;
+    int n = glo_ossl.SSL_read(st->ssl, buf, cap);
+    if (n > 0) return (int32_t)n;
+    if (n == 0) return 0;
+    return -1;
+}
+
+int32_t glo_abi_tls_write(void *stream, const uint8_t *buf, size_t len) {
+    GloPosixTlsStream *st = (GloPosixTlsStream *)stream;
+    if (!st || !buf) return -1;
+    if (len == 0) return 0;
+    int chunk = (len > 65536) ? 65536 : (int)len;
+    int n = glo_ossl.SSL_write(st->ssl, buf, chunk);
+    return (n > 0) ? (int32_t)n : -1;
+}
+
+void glo_abi_tls_close(void *stream) {
+    GloPosixTlsStream *st = (GloPosixTlsStream *)stream;
+    if (!st) return;
+    if (st->ssl) {
+        if (glo_ossl.SSL_shutdown) (void)glo_ossl.SSL_shutdown(st->ssl);
+        glo_ossl.SSL_free(st->ssl);
+    }
+    if (st->fd >= 0) close(st->fd);
+    free(st);
+}
+
+#endif

@@ -1,0 +1,239 @@
+// End-to-End Native Test Suite for `packages/http` HTTP/2 (`h2.glorious`) and
+// OpenSSL TLS + ALPN HTTPS/2 (`tls.glorious`):
+//   1. RFC 7541 Appendix B Huffman decoding (`www.example.com` official vector)
+//   2. HPACK static + dynamic table encode/decode round-trip
+//   3. HTTP/2 frame wire codec
+//   4. Live loopback `h2c` (TCP HTTP/2) GET + POST JSON client/server round-trip
+//   5. Live loopback HTTPS + ALPN `h2` TLS 1.2/1.3 client/server round-trip
+
+pub mod http;
+pub mod router;
+pub mod ws;
+pub mod h2;
+pub mod tls;
+
+use std::host::{Console, Process, run_host, println};
+use std::net::{Net, TcpListener, TcpStream, socket_accept, run_net};
+use std::process::{Command};
+use std::thread::{spawn_os, join_os};
+use std::vec::{Vec};
+
+use http::{
+    Method, Headers, Request, Response, HttpNet, run_http_net_tcp,
+    http_listen, http_local_port, http_accept, http_connect, http_close
+};
+use h2::{
+    H2Frame, HpackTable, h2_encode_frame, h2_frame_data, h2_flag_end_stream,
+    hpack_huffman_decode, hpack_encode_headers, hpack_decode_block,
+    h2_client_handshake, h2_client_request, h2_serve_connection
+};
+use tls::{
+    tls_server_context, tls_context_free, https_request, https_serve_connection
+};
+
+fn check(name: &str, ok: Bool) -> Bool / {Console} {
+    if(ok) {
+        println(String::as_str(&str_cat(("  PASS  ", name))));
+        true
+    } else {
+        println(String::as_str(&str_cat(("  FAIL  ", name))));
+        false
+    }
+}
+
+fn test_hpack_huffman_rfc7541_vector() -> Bool / {Console} {
+    // RFC 7541 C.4.1: "www.example.com" -> f1e3 c2e5 f23a 6ba0 ab90 f4ff
+    let enc: [u8; 12] = [
+        241u8, 227u8, 194u8, 229u8, 242u8, 58u8,
+        107u8, 160u8, 171u8, 144u8, 244u8, 255u8
+    ];
+    let ok = match(hpack_huffman_decode(&enc)) {
+        Ok(bytes) => match(String::from_utf8(bytes)) {
+            Ok(s) => String::as_str(&s) == "www.example.com",
+            Err(_) => false
+        },
+        Err(_) => false
+    };
+    check("hpack_huffman_rfc7541_www_example_com", ok)
+}
+
+fn test_hpack_encode_decode_roundtrip() -> Bool / {Console} {
+    let mut hdrs: Vec<(String, String)> = Vec::new();
+    Vec::push(&mut hdrs, (String::from(":method"), String::from("POST")));
+    Vec::push(&mut hdrs, (String::from(":scheme"), String::from("https")));
+    Vec::push(&mut hdrs, (String::from(":path"), String::from("/api/v2/echo")));
+    Vec::push(&mut hdrs, (String::from("content-type"), String::from("application/json")));
+    Vec::push(&mut hdrs, (String::from("x-custom"), String::from("glorious-h2")));
+
+    let wire = hpack_encode_headers(&hdrs);
+    let mut dec = HpackTable::new(4096usize);
+    let ok = match(hpack_decode_block(&mut dec, Vec::as_slice(&wire))) {
+        Ok(out) =>
+            Vec::len(&out) == 5usize
+            and { String::as_str(&Vec::index(&out, 0usize).1) == "POST" }
+            and { String::as_str(&Vec::index(&out, 2usize).1) == "/api/v2/echo" }
+            and { String::as_str(&Vec::index(&out, 4usize).0) == "x-custom" }
+            and { String::as_str(&Vec::index(&out, 4usize).1) == "glorious-h2" },
+        Err(_) => false
+    };
+    check("hpack_static_and_literal_roundtrip", ok)
+}
+
+fn test_h2_frame_codec() -> Bool / {Console} {
+    let f = H2Frame {
+        frame_type: h2_frame_data(),
+        flags: h2_flag_end_stream(),
+        stream_id: 7u32,
+        payload: "hello".as_bytes().to_vec()
+    };
+    let wire = h2_encode_frame(&f);
+    let ok = Vec::len(&wire) == 14usize
+        and { *Vec::index(&wire, 2usize) == 5u8 }
+        and { *Vec::index(&wire, 3usize) == 0u8 }
+        and { *Vec::index(&wire, 4usize) == 1u8 }
+        and { *Vec::index(&wire, 8usize) == 7u8 };
+    check("h2_frame_9byte_header_encoding", ok)
+}
+
+fn echo_handler(req: &Request) -> Response {
+    if(String::as_str(&req.path) == "/ping") {
+        let mut r = Response::text(200u16, "pong-h2");
+        Headers::set(&mut r.headers, "x-proto", String::as_str(&req.version));
+        r
+    } else if(String::as_str(&req.path) == "/echo") {
+        let body_s = match(String::from_utf8(clone(&req.body))) { Ok(s) => s, Err(_) => String::new() };
+        Response::json(201u16, String::as_str(&str_cat(("{\"echo\":\"", String::as_str(&body_s), "\"}"))))
+    } else {
+        Response::text(404u16, "not found")
+    }
+}
+
+fn test_h2c_loopback_get_and_post() -> Bool / {Console, Net} {
+    let (lhandle, port) = run_http_net_tcp(fn() -> (i64, u16) / {HttpNet, Net} {
+        match(http_listen(String::from("127.0.0.1:0"))) {
+            Ok(l) => match(http_local_port(l)) { Ok(p) => (l, p), Err(_) => (l, 0u16) },
+            Err(_) => (0 - 1, 0u16)
+        }
+    });
+    if(lhandle < 0 or { port == 0u16 }) {
+        return(check("h2c_loopback_get_and_post_multistream", false), @test_h2c_loopback_get_and_post)
+    } else { () };
+
+    let srv = spawn_os(fn() -> Bool / {Console} {
+        run_net(fn() -> Bool / {Net} {
+            run_http_net_tcp(fn() -> Bool / {HttpNet, Net} {
+                match(http_accept(lhandle)) {
+                    Err(_) => false,
+                    Ok(c) =>
+                        let res = h2_serve_connection(c, echo_handler).is_ok();
+                        discard(http_close(c));
+                        discard(http_close(lhandle));
+                        res
+                }
+            })
+        })
+    });
+
+    let ok = run_http_net_tcp(fn() -> Bool / {HttpNet, Net} {
+        let addr = str_cat(("127.0.0.1:", format(&int(port))));
+        match(http_connect(addr)) {
+            Err(_) => false,
+            Ok(c) =>
+                let res = match(h2_client_handshake(c)) {
+                    Err(_) => false,
+                    Ok(_) =>
+                        let r1 = Request::get("/ping");
+                        let ok1 = match(h2_client_request(c, 1u32, "http", "localhost", &r1)) {
+                            Ok(Response { version, status, reason: _, headers: _, body }) =>
+                                status == 200u16
+                                and { String::as_str(&version) == "HTTP/2" }
+                                and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "pong-h2", Err(_) => false } },
+                            Err(_) => false
+                        };
+                        let r2 = Request::post("/echo", "glorious".as_bytes().to_vec());
+                        let ok2 = match(h2_client_request(c, 3u32, "http", "localhost", &r2)) {
+                            Ok(Response { version: _, status, reason: _, headers: _, body }) =>
+                                status == 201u16
+                                and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "{\"echo\":\"glorious\"}", Err(_) => false } },
+                            Err(_) => false
+                        };
+                        ok1 and { ok2 }
+                };
+                discard(http_close(c));
+                res
+        }
+    });
+    discard(join_os(srv));
+    check("h2c_loopback_get_and_post_multistream", ok)
+}
+
+fn test_https_h2_loopback_tls() -> Bool / {Console, Process, Net} {
+    // Generate an ephemeral self-signed test certificate via `openssl` CLI.
+    let cert_path = "/tmp/glo_http2_test_cert.pem";
+    let key_path = "/tmp/glo_http2_test_key.pem";
+    let gen = Command::output(
+        Command::args(
+            Command::new("openssl"),
+            &[
+                "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-keyout", key_path, "-out", cert_path,
+                "-days", "1", "-nodes", "-subj", "/CN=localhost"
+            ]
+        )
+    );
+    match(gen) {
+        Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls),
+        Ok(f) => if(f.code != 0i32) { return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) } else { () }
+    };
+
+    let listener = match(TcpListener::bind("127.0.0.1:0")) { Ok(l) => l, Err(_) => return(check("https_h2_loopback_tls_alpn", false), @test_https_h2_loopback_tls) };
+    let port = match(TcpListener::local_addr(&listener)) { Ok(a) => a.port, Err(_) => 0u16 };
+    let listen_fd = TcpListener::as_raw_fd(&listener);
+
+    let srv = spawn_os(fn() -> Bool / {Console} {
+        run_net(fn() -> Bool / {Net} {
+            match(socket_accept(listen_fd)) {
+                Err(_) => false,
+                Ok((cfd, _)) =>
+                    match(tls_server_context("/tmp/glo_http2_test_cert.pem", "/tmp/glo_http2_test_key.pem")) {
+                        Err(_) => false,
+                        Ok(ctx) =>
+                            let served = https_serve_connection(&ctx, cfd, echo_handler).is_ok();
+                            tls_context_free(ctx);
+                            served
+                    }
+            }
+        })
+    });
+
+    let req = Request::post("/echo", "tls-h2-ok".as_bytes().to_vec());
+    let ok = match(https_request("127.0.0.1", port, &req, false)) {
+        Ok(Response { version, status, reason: _, headers: _, body }) =>
+            status == 201u16
+            and { String::as_str(&version) == "HTTP/2" }
+            and { match(String::from_utf8(body)) { Ok(s) => String::as_str(&s) == "{\"echo\":\"tls-h2-ok\"}", Err(_) => false } },
+        Err(_) => false
+    };
+    discard(join_os(srv));
+    check("https_h2_loopback_tls_alpn_post_json", ok)
+}
+
+fn run_all() -> i64 / {Console, Process, Net} {
+    println("=== packages/http HTTPS + HTTP/2 native test suite ===");
+    let a = test_hpack_huffman_rfc7541_vector();
+    let b = test_hpack_encode_decode_roundtrip();
+    let c = test_h2_frame_codec();
+    let d = test_h2c_loopback_get_and_post();
+    let e = test_https_h2_loopback_tls();
+    if(a and { b } and { c } and { d } and { e }) {
+        println("HTTPS/H2 SUITE: 5 passed, 0 failed");
+        0
+    } else {
+        println("HTTPS/H2 SUITE: FAILED");
+        1
+    }
+}
+
+fn main() -> i64 {
+    run_host({ run_all() })
+}
