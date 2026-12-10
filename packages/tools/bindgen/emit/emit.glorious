@@ -194,9 +194,9 @@ pub fn generate_bindings(cfg: &Config, hdr: &mut ParsedHeader) -> Result<String,
         let ridx = sel_records[i];
         let rec = &hdr.records[ridx];
         when(rec.is_complete) {
-            if(cfg.verify_layout or { record_needs_opaque_storage(hdr, rec) }) {
+            when(cfg.verify_layout or { record_needs_opaque_storage(hdr, rec) }) {
                 Vec::push(&mut to_probe, ridx)
-            } else { () }
+            }
         }
     };
     when(to_probe.len() > 0) {

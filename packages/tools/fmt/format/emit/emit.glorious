@@ -39,14 +39,12 @@ pub fn unmark(s: String) -> String {
         let mut out = String::with_capacity(s.len());
         let bytes = s.as_bytes();
         let mut from = 0;
-        let mut k = 0;
-        while({ k < bytes.len() }) {
-            if(int(bytes[k]) == 1) {
+        for_n(bytes.len()) { k =>
+            when(int(bytes[k]) == 1) {
                 out.push_str(s.as_str().slice(from, k));
                 out.push('\n');
                 from = k + 1
-            } else { () };
-            k = k + 1
+            }
         };
         out.push_str(s.as_str().slice(from, s.len()));
         out
@@ -87,11 +85,9 @@ fn sum(a: i64, b: i64) -> i64 { if(a < 0 or { b < 0 }) { -1 } else { a + b } }
 fn chars(s: &str) -> i64 {
     let bytes = s.as_bytes();
     let mut n = 0;
-    let mut i = 0;
-    while({ i < bytes.len() }) {
+    for_n(bytes.len()) { i =>
         let b = int(bytes[i]);
-        if(b < 128 or { b >= 192 }) { n = n + 1 } else { () };
-        i = i + 1
+        when(b < 128 or { b >= 192 }) { n = n + 1 }
     };
     n
 }
@@ -135,11 +131,11 @@ fn marked(o: &mut Out, s: &str) -> Doc {
         let mut k = 0;
         let mut from = 0;
         while({ k < bytes.len() }) {
-            if(int(bytes[k]) == 10) {
+            when(int(bytes[k]) == 10) {
                 out.push_str(s.slice(from, k));
                 out.push(mark());
                 from = k + 1
-            } else { () };
+            };
             k = k + 1
         };
         out.push_str(s.slice(from, s.len()));
@@ -152,8 +148,7 @@ fn comment(o: &mut Out, i: usize) -> Doc { let t = o.t; marked(o, Tree::token_te
 fn newlines(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut n = 0;
-    let mut i = 0;
-    while({ i < bytes.len() }) { if(int(bytes[i]) == 10) { n = n + 1 } else { () }; i = i + 1 };
+    for_n(bytes.len()) { i => when(int(bytes[i]) == 10) { n = n + 1 } };
     n
 }
 
@@ -188,10 +183,7 @@ pub fn has_comments(g: &Gap) -> Bool { g.comments.len() > 0 }
 pub fn newlines_after(g: &Gap) -> usize { g.nls[g.nls.len() - 1] }
 // Whether the source has a newline anywhere in the gap.
 pub fn has_newline(g: &Gap) -> Bool {
-    let mut k = 0;
-    let mut found = false;
-    while({ k < g.nls.len() }) { if(g.nls[k] > 0) { found = true } else { () }; k = k + 1 };
-    found
+    any_of(g.nls.len()) { k => g.nls[k] > 0 }
 }
 
 // Whether two tokens written with nothing between them would be read as
@@ -225,17 +217,16 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
     let mut broken = false;
     let mut need = false;
     let mut inline = false;
-    let mut k = 0;
-    while({ k < g.comments.len() }) {
+    for_n(g.comments.len()) { k =>
         let c = g.comments[k];
         if(g.prev == 0 and { k == 0 }) { broken = true }
         else if(g.nls[k] > 0 or { need }) {
             let h = hard(o);
             Vec::push(&mut parts, h);
-            if(g.nls[k] > 1 and { blank or { k > 0 } }) {
+            when(g.nls[k] > 1 and { blank or { k > 0 } }) {
                 let h2 = hard(o);
                 Vec::push(&mut parts, h2)
-            } else { () };
+            };
             broken = true
         } else {
             let sp = text(o, " ");
@@ -244,8 +235,7 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
         };
         let cd = comment(o, c);
         Vec::push(&mut parts, cd);
-        need = Tree::token_text(t, c).starts_with("//");
-        k = k + 1
+        need = Tree::token_text(t, c).starts_with("//")
     };
     let comments = cats(o, &parts);
     let after = newlines_after(g);

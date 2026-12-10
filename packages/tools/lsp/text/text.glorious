@@ -9,10 +9,8 @@ use std::vec::{Vec};
 pub fn line_starts(src: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     Vec::push(&mut out, 0);
-    let mut i = 0;
-    while({ i < src.len() }) {
-        if(int(src[i]) == 10) { Vec::push(&mut out, i + 1) } else { () };
-        i = i + 1
+    for_n(src.len()) { i =>
+        when(int(src[i]) == 10) { Vec::push(&mut out, i + 1) }
     };
     out
 }
@@ -54,7 +52,7 @@ pub fn position(src: &[u8], starts: &Vec<usize>, at: usize) -> (usize, usize) {
 // that).
 pub fn line_end(src: &[u8], starts: &Vec<usize>, line: usize) -> usize {
     let mut end = if(line + 1 < Vec::len(starts)) { *Vec::index(starts, line + 1) - 1 } else { src.len() };
-    if(end > *Vec::index(starts, line) and { int(src[end - 1]) == 13 }) { end = end - 1 } else { () };
+    when(end > *Vec::index(starts, line) and { int(src[end - 1]) == 13 }) { end = end - 1 };
     end
 }
 

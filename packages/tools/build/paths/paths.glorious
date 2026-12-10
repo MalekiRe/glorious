@@ -7,15 +7,13 @@ use std::vec::{Vec};
 fn parts(p: &str) -> Vec<String> {
     let pieces = p.split("/");
     let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while({ i < pieces.len() }) {
+    for_n(pieces.len()) { i =>
         let piece = pieces[i];
         if(piece == "" or { piece == "." }) { () }
         else if(piece == "..") {
             let up = match(out.last()) { Some(last) => last.as_str() != "..", None => false };
             if(up) { out.pop(); () } else if(p.starts_with("/")) { () } else { out.push(String::from("..")) }
-        } else { out.push(String::from(piece)) };
-        i = i + 1
+        } else { out.push(String::from(piece)) }
     };
     out
 }
@@ -24,7 +22,7 @@ fn joined(absolute: Bool, ps: &Vec<String>, from: usize) -> String {
     let mut out = if(absolute) { String::from("/") } else { String::new() };
     let mut i = from;
     while({ i < ps.len() }) {
-        if(i > from) { out.push_str("/") } else { () };
+        when(i > from) { out.push_str("/") };
         out.push_str(ps[i].as_str());
         i = i + 1
     };

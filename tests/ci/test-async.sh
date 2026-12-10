@@ -618,6 +618,106 @@ fn main() -> i64 {
 EOF
 run_compile_fail_test "t7_linear_task_fail" "$work/t7_linear_task_fail.glorious" "Task"
 
+# -----------------------------------------------------------------------------
+# Test 8: Fallible ReactorDriver + Error Handling (no aborts on syscall error)
+# -----------------------------------------------------------------------------
+cat << 'EOF' > "$work/t8_reactor_error_handling.glorious"
+use std::reactor::{
+    ReactorDriver, Epoll, EventFd, EPOLLIN, EPOLLERR, EBADF,
+    Reactor, AsyncSleep, AsyncIo, wait_fd, sleep_ms,
+    try_run_reactor, try_run_async_tasks, try_run_reactor_pool
+};
+use std::time::{Sleep, Clock};
+use std::net::{Net};
+use std::vec::{Vec};
+
+fn main() -> i64 {
+    // 1. Fallible creation of ReactorDriver succeeds.
+    let mut driver = match(ReactorDriver::try_new()) {
+        Ok(d) => d,
+        Err(_) => return(1, @main)
+    };
+
+    // 2. Registering an invalid FD (-1 and closed/unopened 999999) returns Err(EBADF) instead of aborting.
+    let bad_reg_neg = match(ReactorDriver::try_register_fd(&mut driver, 0i32 - 1i32, EPOLLIN)) {
+        Ok(_) => false,
+        Err(e) => e.code == EBADF
+    };
+    let bad_reg_closed = match(ReactorDriver::try_register_fd(&mut driver, 999999i32, EPOLLIN)) {
+        Ok(_) => false,
+        Err(e) => e.code == EBADF
+    };
+    let bad_reg_ok = bad_reg_neg and { bad_reg_closed };
+
+    // 3. Unregistering an invalid FD (-1) returns Err(EBADF) instead of aborting.
+    let bad_unreg_ok = match(ReactorDriver::try_unregister_fd(&mut driver, 0i32 - 1i32)) {
+        Ok(_) => false,
+        Err(e) => e.code == EBADF
+    };
+
+    // 4. Registering and unregistering a valid EventFd works and propagates wakeups.
+    let efd = match(EventFd::new(0u32, true)) { Ok(e) => e, Err(_) => return(2, @main) };
+    let fd = EventFd::as_raw_fd(&efd);
+    let reg_ok = match(ReactorDriver::try_register_fd(&mut driver, fd, EPOLLIN)) {
+        Ok(_) => true,
+        Err(_) => false
+    };
+    let wake_ok = match(EventFd::notify(&efd, 1u64)) { Ok(_) => true, Err(_) => false };
+    let poll_ok = match(ReactorDriver::try_poll(&driver, 8usize, 100i32)) {
+        Ok(evs) => Vec::len(&evs) >= 1usize,
+        Err(_) => false
+    };
+    discard(EventFd::drain(&efd));
+    let unreg_ok = match(ReactorDriver::try_unregister_fd(&mut driver, fd)) {
+        Ok(_) => true,
+        Err(_) => false
+    };
+
+    // 5. Waiting on an invalid FD inside `try_run_reactor` wakes with EPOLLERR instead of aborting.
+    let bad_wait_revents = match(try_run_reactor(fn() -> u32 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        wait_fd(0i32 - 1i32, EPOLLIN)
+    })) {
+        Ok(rev) => rev,
+        Err(_) => 0u32
+    };
+
+    // 6. `try_run_reactor`, `try_run_async_tasks`, `try_run_reactor_pool` return Ok on valid work.
+    let r_ok = match(try_run_reactor(fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} {
+        sleep_ms(5u64);
+        42
+    })) {
+        Ok(v) => v == 42,
+        Err(_) => false
+    };
+
+    let mut tasks = Vec::new();
+    Vec::push(&mut tasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 10 });
+    Vec::push(&mut tasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 20 });
+    let batch_ok = match(try_run_async_tasks(tasks)) {
+        Ok(vs) => Vec::len(&vs) == 2usize and { *Vec::index(&vs, 0usize) == 10 } and { *Vec::index(&vs, 1usize) == 20 },
+        Err(_) => false
+    };
+
+    let mut ptasks = Vec::new();
+    Vec::push(&mut ptasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 3 });
+    Vec::push(&mut ptasks, fn() -> i64 / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console} { sleep_ms(5u64); 4 });
+    let pool_ok = match(try_run_reactor_pool(2usize, ptasks)) {
+        Ok(vs) => Vec::len(&vs) == 2usize and { *Vec::index(&vs, 0usize) + *Vec::index(&vs, 1usize) == 7 },
+        Err(_) => false
+    };
+
+    say(String::from("reactor_err: bad_reg=") + (if(bad_reg_ok) { "ok" } else { "fail" })
+        + " bad_unreg=" + (if(bad_unreg_ok) { "ok" } else { "fail" })
+        + " reg_poll=" + (if(reg_ok and { wake_ok } and { poll_ok } and { unreg_ok }) { "ok" } else { "fail" })
+        + " bad_wait_err=" + (if(bad_wait_revents == EPOLLERR) { "ok" } else { "fail" })
+        + " try_apis=" + (if(r_ok and { batch_ok } and { pool_ok }) { "ok" } else { "fail" }));
+
+    if(bad_reg_ok and { bad_unreg_ok } and { reg_ok } and { wake_ok } and { poll_ok } and { unreg_ok }
+       and { bad_wait_revents == EPOLLERR } and { r_ok } and { batch_ok } and { pool_ok }) { 0 } else { 1 }
+}
+EOF
+run_test "t8_reactor_error_handling" "$work/t8_reactor_error_handling.glorious"
+
 echo ""
 echo "ASYNC SUITE: $passed/$total passed ($failed failed)"
 [ "$failed" -eq 0 ]

@@ -24,9 +24,9 @@ pub fn read(path: &str) -> Result<String, String> / {FileRead} {
 
 // A directory and those above it that are not there.
 pub fn make_dirs(path: &str) -> Result<(), String> / {FileList, FileChange} {
-    if(is_dir(path)) { @make_dirs(Ok(())) } else { () };
+    when(is_dir(path)) { @make_dirs(Ok(())) };
     let up = paths::parent(path);
-    if(up.as_str() != path) { match(make_dirs(up.as_str())) { Ok(_) => (), Err(e) => @make_dirs(Err(e)) } } else { () };
+    when(up.as_str() != path) { match(make_dirs(up.as_str())) { Ok(_) => (), Err(e) => @make_dirs(Err(e)) } };
     match(make_dir(String::from(path))) {
         Ok(_) => Ok(()),
         Err(e) => if(is_dir(path)) { Ok(()) } else { Err(String::from(path) + ": " + why(e).as_str()) }
@@ -37,7 +37,7 @@ pub fn make_dirs(path: &str) -> Result<(), String> / {FileList, FileChange} {
 // made if need be; whether it was written.
 pub fn write_if_changed(path: &str, text: &str) -> Result<Bool, String> / {FileRead, FileWrite, FileList, FileChange} {
     let same = match(read_text(path)) { Ok(old) => old.as_str() == text, Err(_) => false };
-    if(same) { @write_if_changed(Ok(false)) } else { () };
+    when(same) { @write_if_changed(Ok(false)) };
     match(make_dirs(paths::parent(path).as_str())) { Ok(_) => (), Err(e) => @write_if_changed(Err(e)) };
     match(write_file(String::from(path), text.as_bytes().to_vec())) {
         Ok(_) => Ok(true),
@@ -53,11 +53,9 @@ pub fn remove_tree(path: &str) -> Result<i64, String> / {FileList, FileChange} {
         Ok(FileKind::Dir) =>
             let names = match(list_dir(String::from(path))) { Ok(n) => n, Err(e) => @remove_tree(Err(String::from(path) + ": " + why(e).as_str())) };
             let mut count = 0;
-            let mut i = 0;
-            while({ i < names.len() }) {
+            for_n(names.len()) { i =>
                 let inner = String::from(path) + "/" + names[i].as_str();
-                match(remove_tree(inner.as_str())) { Ok(n) => count = count + n, Err(e) => @remove_tree(Err(e)) };
-                i = i + 1
+                match(remove_tree(inner.as_str())) { Ok(n) => count = count + n, Err(e) => @remove_tree(Err(e)) }
             };
             match(remove_dir(String::from(path))) { Ok(_) => Ok(count), Err(e) => Err(String::from(path) + ": " + why(e).as_str()) }
     }
