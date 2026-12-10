@@ -1,0 +1,538 @@
+// RFC 6455 WebSocket Client & Server:
+// - Pure-Glorious FIPS 180-4 SHA-1 + Base64 `Sec-WebSocket-Accept` handshake
+// - Full RFC 6455 frame encoder & decoder: Continuation, Text, Binary, Close,
+//   Ping, Pong; FIN/RSV bits; XOR masking/unmasking; 7-bit, 16-bit, and 64-bit
+//   payload length encoding
+// - Effect-polymorphic `ws_send_frame` / `ws_recv_frame` over `HttpNet`
+
+use std::vec::{Vec};
+use std::bytes::{base64_encode, Base64Options, Base64Alphabet, Padding};
+use super::http::{
+    Method, Request, Response, Headers, HttpError, HttpNet,
+    ascii_eq_ignore_case, ascii_contains_ignore_case, trim_ascii_ows,
+    http_write_all, http_read_exact
+};
+
+// ---- Pure-Glorious FIPS 180-4 SHA-1 ----
+
+fn shl32(x: u32, s: u32) -> u32 { int_wrapping_mul(x, int_shl(1u32, s)) }
+fn shr32(x: u32, s: u32) -> u32 { int_shr(x, s) }
+fn rotl32(x: u32, s: u32) -> u32 { int_or(shl32(x, s), shr32(x, 32u32 - s)) }
+fn add32(a: u32, b: u32) -> u32 { int_wrapping_add(a, b) }
+fn not32(x: u32) -> u32 { int_xor(x, 4294967295u32) }
+
+fn load_be32_vec(b: &Vec<u8>, o: usize) -> u32 {
+    int_or(
+        int_or(shl32(b[o] as u32, 24u32), shl32(b[o + 1usize] as u32, 16u32)),
+        int_or(shl32(b[o + 2usize] as u32, 8u32), b[o + 3usize] as u32)
+    )
+}
+
+fn push_be32(out: &mut Vec<u8>, v: u32) {
+    Vec::push(out, shr32(v, 24u32) as u8);
+    Vec::push(out, int_and(shr32(v, 16u32), 255u32) as u8);
+    Vec::push(out, int_and(shr32(v, 8u32), 255u32) as u8);
+    Vec::push(out, int_and(v, 255u32) as u8)
+}
+
+pub fn sha1(input: &[u8]) -> Vec<u8> {
+    let bit_len: u64 = (input.len() as u64) * 8u64;
+    let mut msg: Vec<u8> = Vec::with_capacity(input.len() + 72usize);
+    let mut i = 0usize;
+    while({ i < input.len() }) {
+        Vec::push(&mut msg, input[i]);
+        i = i + 1usize
+    };
+    Vec::push(&mut msg, 128u8);
+    while({ Vec::len(&msg) % 64usize != 56usize }) {
+        Vec::push(&mut msg, 0u8)
+    };
+    // 64-bit big-endian bit length
+    let hi: u32 = int_shr(bit_len, 32u64) as u32;
+    let lo: u32 = int_and(bit_len, 4294967295u64) as u32;
+    push_be32(&mut msg, hi);
+    push_be32(&mut msg, lo);
+
+    let mut h0: u32 = 0x67452301u32;
+    let mut h1: u32 = 0xefcdab89u32;
+    let mut h2: u32 = 0x98badcfeu32;
+    let mut h3: u32 = 0x10325476u32;
+    let mut h4: u32 = 0xc3d2e1f0u32;
+
+    let mut w: Vec<u32> = Vec::with_capacity(80usize);
+    let mut wi = 0usize;
+    while({ wi < 80usize }) { Vec::push(&mut w, 0u32); wi = wi + 1usize };
+
+    let nblocks = Vec::len(&msg) / 64usize;
+    let mut blk = 0usize;
+    while({ blk < nblocks }) {
+        let base = blk * 64usize;
+        let mut t = 0usize;
+        while({ t < 16usize }) {
+            w[t] = load_be32_vec(&msg, base + t * 4usize);
+            t = t + 1usize
+        };
+        while({ t < 80usize }) {
+            let x = int_xor(int_xor(w[t - 3usize], w[t - 8usize]), int_xor(w[t - 14usize], w[t - 16usize]));
+            w[t] = rotl32(x, 1u32);
+            t = t + 1usize
+        };
+
+        let mut a = h0;
+        let mut b = h1;
+        let mut c = h2;
+        let mut d = h3;
+        let mut e = h4;
+
+        let mut r = 0usize;
+        while({ r < 80usize }) {
+            let f = if(r < 20usize) {
+                int_or(int_and(b, c), int_and(not32(b), d))
+            } else if(r < 40usize) {
+                int_xor(int_xor(b, c), d)
+            } else if(r < 60usize) {
+                int_or(int_or(int_and(b, c), int_and(b, d)), int_and(c, d))
+            } else {
+                int_xor(int_xor(b, c), d)
+            };
+            let k = if(r < 20usize) { 0x5a827999u32 }
+                else if(r < 40usize) { 0x6ed9eba1u32 }
+                else if(r < 60usize) { 0x8f1bbcdcu32 }
+                else { 0xca62c1d6u32 };
+
+            let tmp = add32(add32(add32(rotl32(a, 5u32), f), add32(e, k)), w[r]);
+            e = d;
+            d = c;
+            c = rotl32(b, 30u32);
+            b = a;
+            a = tmp;
+            r = r + 1usize
+        };
+
+        h0 = add32(h0, a);
+        h1 = add32(h1, b);
+        h2 = add32(h2, c);
+        h3 = add32(h3, d);
+        h4 = add32(h4, e);
+        blk = blk + 1usize
+    };
+
+    let mut digest = Vec::with_capacity(20usize);
+    push_be32(&mut digest, h0);
+    push_be32(&mut digest, h1);
+    push_be32(&mut digest, h2);
+    push_be32(&mut digest, h3);
+    push_be32(&mut digest, h4);
+    digest
+}
+
+// ---- RFC 6455 Handshake ----
+
+pub const WS_GUID: &'static str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+pub enum WsError {
+    InvalidHandshake(String),
+    InvalidOpcode(u8),
+    Incomplete,
+    FrameTooLarge,
+    Io(HttpError)
+}
+
+pub fn ws_accept_key(client_key: &str) -> String {
+    let mut combined = String::from(trim_ascii_ows(client_key));
+    String::push_str(&mut combined, WS_GUID);
+    let digest = sha1(String::as_bytes(&combined));
+    base64_encode(Vec::as_slice(&digest), Base64Options {
+        alphabet: Base64Alphabet::Standard,
+        padding: Padding::Required
+    })
+}
+
+pub fn ws_client_upgrade_request(path: &str, host: &str, client_key: &str) -> Request {
+    let mut req = Request::get(path);
+    Headers::set(&mut req.headers, "Host", host);
+    Headers::set(&mut req.headers, "Upgrade", "websocket");
+    Headers::set(&mut req.headers, "Connection", "Upgrade");
+    Headers::set(&mut req.headers, "Sec-WebSocket-Key", client_key);
+    Headers::set(&mut req.headers, "Sec-WebSocket-Version", "13");
+    req
+}
+
+pub fn ws_server_handshake(req: &Request) -> Result<Response, WsError> {
+    if(not(Method::equals(&req.method, &Method::Get))) {
+        Err(WsError::InvalidHandshake(String::from("WebSocket upgrade requires GET")))
+    } else {
+        let upg_ok = match(Request::header(req, "Upgrade")) {
+            Some(v) => ascii_eq_ignore_case(trim_ascii_ows(v), "websocket"),
+            None => false
+        };
+        let conn_ok = match(Request::header(req, "Connection")) {
+            Some(v) => ascii_contains_ignore_case(v, "upgrade"),
+            None => false
+        };
+        let ver_ok = match(Request::header(req, "Sec-WebSocket-Version")) {
+            Some(v) => trim_ascii_ows(v) == "13",
+            None => false
+        };
+        if(not(upg_ok)) {
+            Err(WsError::InvalidHandshake(String::from("missing or invalid Upgrade: websocket")))
+        } else if(not(conn_ok)) {
+            Err(WsError::InvalidHandshake(String::from("missing or invalid Connection: Upgrade")))
+        } else if(not(ver_ok)) {
+            Err(WsError::InvalidHandshake(String::from("unsupported Sec-WebSocket-Version (expected 13)")))
+        } else {
+            match(Request::header(req, "Sec-WebSocket-Key")) {
+                None => Err(WsError::InvalidHandshake(String::from("missing Sec-WebSocket-Key"))),
+                Some(key) =>
+                    let trimmed = trim_ascii_ows(key);
+                    if(trimmed.len() == 0) {
+                        Err(WsError::InvalidHandshake(String::from("empty Sec-WebSocket-Key")))
+                    } else {
+                        let accept = ws_accept_key(trimmed);
+                        let mut resp = Response::new(101u16);
+                        Headers::set(&mut resp.headers, "Upgrade", "websocket");
+                        Headers::set(&mut resp.headers, "Connection", "Upgrade");
+                        Headers::set(&mut resp.headers, "Sec-WebSocket-Accept", String::as_str(&accept));
+                        Ok(resp)
+                    }
+            }
+        }
+    }
+}
+
+pub fn ws_verify_server_response(resp: &Response, client_key: &str) -> Result<(), WsError> {
+    if(resp.status != 101u16) {
+        Err(WsError::InvalidHandshake(str_cat(("expected status 101, got ", int(resp.status)))))
+    } else {
+        let expected = ws_accept_key(client_key);
+        match(Response::header(resp, "Sec-WebSocket-Accept")) {
+            None => Err(WsError::InvalidHandshake(String::from("missing Sec-WebSocket-Accept"))),
+            Some(got) =>
+                if(trim_ascii_ows(got) == String::as_str(&expected)) { Ok(()) }
+                else { Err(WsError::InvalidHandshake(String::from("Sec-WebSocket-Accept mismatch"))) }
+        }
+    }
+}
+
+// ---- RFC 6455 Frame Codec ----
+
+pub enum WsOpcode {
+    Continuation,
+    Text,
+    Binary,
+    Close,
+    Ping,
+    Pong
+}
+impl Use<[0, *]> for WsOpcode {}
+
+impl WsOpcode {
+    pub fn to_u8(op: WsOpcode) -> u8 {
+        match(op) {
+            WsOpcode::Continuation => 0u8,
+            WsOpcode::Text => 1u8,
+            WsOpcode::Binary => 2u8,
+            WsOpcode::Close => 8u8,
+            WsOpcode::Ping => 9u8,
+            WsOpcode::Pong => 10u8
+        }
+    }
+
+    pub fn from_u8(b: u8) -> Result<WsOpcode, WsError> {
+        let v = int(b);
+        if(v == 0) { Ok(WsOpcode::Continuation) }
+        else if(v == 1) { Ok(WsOpcode::Text) }
+        else if(v == 2) { Ok(WsOpcode::Binary) }
+        else if(v == 8) { Ok(WsOpcode::Close) }
+        else if(v == 9) { Ok(WsOpcode::Ping) }
+        else if(v == 10) { Ok(WsOpcode::Pong) }
+        else { Err(WsError::InvalidOpcode(b)) }
+    }
+
+    pub fn equals(a: WsOpcode, b: WsOpcode) -> Bool {
+        WsOpcode::to_u8(a) == WsOpcode::to_u8(b)
+    }
+}
+
+pub struct WsFrame {
+    pub fin: Bool,
+    pub rsv: u8,
+    pub opcode: WsOpcode,
+    pub masked: Bool,
+    pub mask_key: [u8; 4],
+    pub payload: Vec<u8>
+}
+
+impl WsFrame {
+    pub fn text(text: &str, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: true,
+            rsv: 0u8,
+            opcode: WsOpcode::Text,
+            masked: masked,
+            mask_key: mask_key,
+            payload: text.as_bytes().to_vec()
+        }
+    }
+
+    pub fn binary(data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: true,
+            rsv: 0u8,
+            opcode: WsOpcode::Binary,
+            masked: masked,
+            mask_key: mask_key,
+            payload: data
+        }
+    }
+
+    pub fn ping(data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: true,
+            rsv: 0u8,
+            opcode: WsOpcode::Ping,
+            masked: masked,
+            mask_key: mask_key,
+            payload: data
+        }
+    }
+
+    pub fn pong(data: Vec<u8>, masked: Bool, mask_key: [u8; 4]) -> Self {
+        WsFrame {
+            fin: true,
+            rsv: 0u8,
+            opcode: WsOpcode::Pong,
+            masked: masked,
+            mask_key: mask_key,
+            payload: data
+        }
+    }
+
+    pub fn close(code: u16, reason: &str, masked: Bool, mask_key: [u8; 4]) -> Self {
+        let rbs = reason.as_bytes();
+        let mut payload = Vec::with_capacity(2usize + rbs.len());
+        Vec::push(&mut payload, int_shr(code, 8u16) as u8);
+        Vec::push(&mut payload, int_and(code, 255u16) as u8);
+        let mut i = 0usize;
+        while({ i < rbs.len() }) { Vec::push(&mut payload, rbs[i]); i = i + 1usize };
+        WsFrame {
+            fin: true,
+            rsv: 0u8,
+            opcode: WsOpcode::Close,
+            masked: masked,
+            mask_key: mask_key,
+            payload: payload
+        }
+    }
+
+    pub fn payload_str(f: &Self) -> Option<String> {
+        match(String::from_utf8(clone(&f.payload))) {
+            Ok(s) => Some(s),
+            Err(_) => None
+        }
+    }
+
+    pub fn close_code(f: &Self) -> Option<u16> {
+        if(Vec::len(&f.payload) < 2usize) { None } else {
+            let hi = (f.payload[0] as u16) * 256u16;
+            let lo = f.payload[1] as u16;
+            Some(hi + lo)
+        }
+    }
+
+    pub fn close_reason(f: &Self) -> Option<String> {
+        if(Vec::len(&f.payload) < 2usize) { None } else {
+            let n = Vec::len(&f.payload) - 2usize;
+            let mut v = Vec::with_capacity(n);
+            let mut i = 0usize;
+            while({ i < n }) { Vec::push(&mut v, f.payload[2usize + i]); i = i + 1usize };
+            match(String::from_utf8(v)) { Ok(s) => Some(s), Err(_) => None }
+        }
+    }
+
+    pub fn encode(f: &Self) -> Vec<u8> {
+        let plen = Vec::len(&f.payload);
+        let mut out: Vec<u8> = Vec::with_capacity(plen + 14usize);
+
+        // Byte 0: FIN (bit 7) | RSV1-3 (bits 6..4) | OPCODE (bits 3..0)
+        let fin_bit: u8 = if(f.fin) { 128u8 } else { 0u8 };
+        let rsv_bits: u8 = int_and(f.rsv, 7u8) * 16u8;
+        let op_bits: u8 = WsOpcode::to_u8(f.opcode);
+        Vec::push(&mut out, int_or(int_or(fin_bit, rsv_bits), op_bits));
+
+        // Byte 1 (+ extended payload length): MASK (bit 7) | payload len
+        let mask_bit: u8 = if(f.masked) { 128u8 } else { 0u8 };
+        if(plen <= 125usize) {
+            Vec::push(&mut out, int_or(mask_bit, plen as u8))
+        } else if(plen <= 65535usize) {
+            Vec::push(&mut out, int_or(mask_bit, 126u8));
+            Vec::push(&mut out, (plen / 256usize) as u8);
+            Vec::push(&mut out, (plen % 256usize) as u8)
+        } else {
+            Vec::push(&mut out, int_or(mask_bit, 127u8));
+            let len64: u64 = plen as u64;
+            let hi: u32 = int_shr(len64, 32u64) as u32;
+            let lo: u32 = int_and(len64, 4294967295u64) as u32;
+            push_be32(&mut out, hi);
+            push_be32(&mut out, lo)
+        };
+
+        if(f.masked) {
+            Vec::push(&mut out, f.mask_key[0]);
+            Vec::push(&mut out, f.mask_key[1]);
+            Vec::push(&mut out, f.mask_key[2]);
+            Vec::push(&mut out, f.mask_key[3]);
+            let mut i = 0usize;
+            while({ i < plen }) {
+                let kb = f.mask_key[i % 4usize];
+                Vec::push(&mut out, int_xor(f.payload[i], kb));
+                i = i + 1usize
+            }
+        } else {
+            let mut i = 0usize;
+            while({ i < plen }) {
+                Vec::push(&mut out, f.payload[i]);
+                i = i + 1usize
+            }
+        };
+        out
+    }
+
+    // Decode a single RFC 6455 frame; returns `(WsFrame, bytes_consumed)`.
+    // Automatically unmasks the payload when MASK bit is set.
+    pub fn decode(bytes: &[u8]) -> Result<(WsFrame, usize), WsError> {
+        if(bytes.len() < 2usize) {
+            Err(WsError::Incomplete)
+        } else {
+            let b0 = bytes[0];
+            let b1 = bytes[1];
+            let fin = int_and(b0, 128u8) != 0u8;
+            let rsv = int_shr(int_and(b0, 112u8), 4u8);
+            match(WsOpcode::from_u8(int_and(b0, 15u8))) {
+                Err(e) => Err(e),
+                Ok(opcode) =>
+                    let masked = int_and(b1, 128u8) != 0u8;
+                    let len7 = int_and(b1, 127u8) as usize;
+                    let mut pos = 2usize;
+                    let len_res: Result<usize, WsError> =
+                        if(len7 <= 125usize) {
+                            Ok(len7)
+                        } else if(len7 == 126usize) {
+                            if(bytes.len() < 4usize) { Err(WsError::Incomplete) } else {
+                                pos = 4usize;
+                                Ok(((bytes[2] as usize) * 256usize) + (bytes[3] as usize))
+                            }
+                        } else {
+                            if(bytes.len() < 10usize) { Err(WsError::Incomplete) } else {
+                                pos = 10usize;
+                                let mut acc: u64 = 0u64;
+                                let mut k = 0usize;
+                                while({ k < 8usize }) {
+                                    acc = acc * 256u64 + (bytes[2usize + k] as u64);
+                                    k = k + 1usize
+                                };
+                                // RFC 6455 §5.2: MSB of 64-bit length MUST be 0
+                                if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
+                                else { Ok(acc as usize) }
+                            }
+                        };
+                    match(len_res) {
+                        Err(e) => Err(e),
+                        Ok(plen) =>
+                            let mask_need = if(masked) { 4usize } else { 0usize };
+                            if(bytes.len() < pos + mask_need + plen) {
+                                Err(WsError::Incomplete)
+                            } else {
+                                let mask_key = if(masked) {
+                                    let mk = [bytes[pos], bytes[pos + 1usize], bytes[pos + 2usize], bytes[pos + 3usize]];
+                                    pos = pos + 4usize;
+                                    mk
+                                } else {
+                                    [0u8, 0u8, 0u8, 0u8]
+                                };
+                                let mut payload = Vec::with_capacity(plen);
+                                let mut i = 0usize;
+                                while({ i < plen }) {
+                                    let raw = bytes[pos + i];
+                                    let b = if(masked) { int_xor(raw, mask_key[i % 4usize]) } else { raw };
+                                    Vec::push(&mut payload, b);
+                                    i = i + 1usize
+                                };
+                                Ok((WsFrame {
+                                    fin: fin,
+                                    rsv: rsv,
+                                    opcode: opcode,
+                                    masked: masked,
+                                    mask_key: mask_key,
+                                    payload: payload
+                                }, pos + plen))
+                            }
+                    }
+            }
+        }
+    }
+}
+
+// ---- Wire Helpers Over `HttpNet` ----
+
+pub fn ws_send_frame(conn: i64, frame: &WsFrame) -> Result<(), WsError> / {HttpNet} {
+    let raw = WsFrame::encode(frame);
+    match(http_write_all(conn, Vec::as_slice(&raw))) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(WsError::Io(e))
+    }
+}
+
+pub fn ws_recv_frame(conn: i64) -> Result<WsFrame, WsError> / {HttpNet} {
+    match(http_read_exact(conn, 2usize)) {
+        Err(e) => Err(WsError::Io(e)),
+        Ok(hdr2) =>
+            let mut raw = hdr2;
+            let b1 = raw[1];
+            let masked = int_and(b1, 128u8) != 0u8;
+            let len7 = int_and(b1, 127u8) as usize;
+            let ext_len_res: Result<usize, WsError> =
+                if(len7 <= 125usize) {
+                    Ok(len7)
+                } else if(len7 == 126usize) {
+                    match(http_read_exact(conn, 2usize)) {
+                        Err(e) => Err(WsError::Io(e)),
+                        Ok(ext2) =>
+                            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext2));
+                            Ok(((ext2[0] as usize) * 256usize) + (ext2[1] as usize))
+                    }
+                } else {
+                    match(http_read_exact(conn, 8usize)) {
+                        Err(e) => Err(WsError::Io(e)),
+                        Ok(ext8) =>
+                            Vec::extend_from_slice(&mut raw, Vec::as_slice(&ext8));
+                            let mut acc: u64 = 0u64;
+                            let mut k = 0usize;
+                            while({ k < 8usize }) {
+                                acc = acc * 256u64 + (ext8[k] as u64);
+                                k = k + 1usize
+                            };
+                            if(acc >= 9223372036854775808u64) { Err(WsError::FrameTooLarge) }
+                            else { Ok(acc as usize) }
+                    }
+                };
+            match(ext_len_res) {
+                Err(e) => Err(e),
+                Ok(plen) =>
+                    let need = (if(masked) { 4usize } else { 0usize }) + plen;
+                    let tail_res: Result<(), WsError> = if(need > 0usize) {
+                        match(http_read_exact(conn, need)) {
+                            Err(e) => Err(WsError::Io(e)),
+                            Ok(rest) => Vec::extend_from_slice(&mut raw, Vec::as_slice(&rest)); Ok(())
+                        }
+                    } else { Ok(()) };
+                    match(tail_res) {
+                        Err(e) => Err(e),
+                        Ok(_) => match(WsFrame::decode(Vec::as_slice(&raw))) {
+                            Ok((frame, _)) => Ok(frame),
+                            Err(e) => Err(e)
+                        }
+                    }
+            }
+    }
+}

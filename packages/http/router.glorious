@@ -1,0 +1,361 @@
+// Ergonomic Typed HTTP Router with path parameters (`/users/:id/posts/:pid`),
+// wildcard segments, before/after middleware hooks, JSON/text/bytes helpers,
+// 404/405 handling with `Allow` header, and effect-polymorphic `serve_once`
+// built on `HttpNet + Clock`.
+
+use std::vec::{Vec};
+use std::time::{Clock, monotonic};
+use std::json::{Json, JsonError};
+use super::http::{
+    Method, Request, Response, Headers, HttpError, HttpNet,
+    http_accept, http_read_request, http_send_response, http_close
+};
+
+// ---- Route Parameters & Request Context ----
+
+pub struct PathParam {
+    pub name: String,
+    pub value: String
+}
+
+impl Clone for PathParam {
+    fn clone(p: &PathParam) -> PathParam {
+        PathParam { name: clone(&p.name), value: clone(&p.value) }
+    }
+}
+
+pub struct Context {
+    pub req: Request,
+    pub params: Vec<PathParam>,
+    pub started_ns: i64
+}
+
+impl Context {
+    pub fn param<'a>(ctx: &'a Self, name: &str) -> Option<&'a str> {
+        let mut i = 0usize;
+        let mut found: Option<&'a str> = None;
+        while({ found.is_none() and { i < Vec::len(&ctx.params) } }) {
+            let p = Vec::index(&ctx.params, i);
+            if(String::as_str(&p.name) == name) {
+                found = Some(String::as_str(&p.value))
+            } else {
+                i = i + 1usize
+            }
+        };
+        found
+    }
+
+    pub fn param_i64(ctx: &Self, name: &str) -> Option<i64> {
+        match(Context::param(ctx, name)) {
+            Some(s) => s.parse_int(),
+            None => None
+        }
+    }
+
+    pub fn query<'a>(ctx: &'a Self, key: &str) -> Option<&'a str> {
+        Request::query_param(&ctx.req, key)
+    }
+
+    pub fn header<'a>(ctx: &'a Self, name: &str) -> Option<&'a str> {
+        Request::header(&ctx.req, name)
+    }
+
+    pub fn body_str(ctx: &Self) -> Option<String> {
+        Request::body_str(&ctx.req)
+    }
+
+    pub fn json_body(ctx: &Self) -> Result<Json, JsonError> {
+        match(Request::body_str(&ctx.req)) {
+            Some(s) => Json::parse(String::as_str(&s)),
+            None => Err(JsonError { at: 0usize, what: "invalid UTF-8 in JSON body" })
+        }
+    }
+}
+
+// ---- Path Segment Splitting & Matching ----
+
+fn split_path_segments(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bs = path.as_bytes();
+    let n = bs.len();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while({ i <= n }) {
+        if(i == n or { bs[i] == 47u8 }) {
+            if(i > start) {
+                Vec::push(&mut out, String::from(path.slice(start, i)))
+            } else { () };
+            start = i + 1usize
+        } else { () };
+        i = i + 1usize
+    };
+    out
+}
+
+fn match_segments(pattern_segs: &Vec<String>, path_segs: &Vec<String>) -> Option<Vec<PathParam>> {
+    let pn = Vec::len(pattern_segs);
+    let sn = Vec::len(path_segs);
+    let mut params: Vec<PathParam> = Vec::new();
+    let mut pi = 0usize;
+    let mut si = 0usize;
+    let mut ok = true;
+    let mut wildcard_done = false;
+
+    while({ ok and { not(wildcard_done) } and { pi < pn } }) {
+        let pseg = String::as_str(Vec::index(pattern_segs, pi));
+        let pbs = pseg.as_bytes();
+        if(pbs.len() >= 1usize and { pbs[0] == 42u8 }) {
+            // Wildcard `*name` captures the remainder of the path.
+            let name = if(pbs.len() > 1usize) { pseg.slice(1usize, pbs.len()) } else { "wildcard" };
+            let mut rest = String::new();
+            let mut k = si;
+            while({ k < sn }) {
+                if(k > si) { String::push_str(&mut rest, "/") } else { () };
+                String::push_string(&mut rest, Vec::index(path_segs, k));
+                k = k + 1usize
+            };
+            Vec::push(&mut params, PathParam { name: String::from(name), value: rest });
+            wildcard_done = true
+        } else if(si >= sn) {
+            ok = false
+        } else if(pbs.len() >= 2usize and { pbs[0] == 58u8 }) {
+            // Typed/named parameter `:id`
+            let name = pseg.slice(1usize, pbs.len());
+            Vec::push(&mut params, PathParam {
+                name: String::from(name),
+                value: clone(Vec::index(path_segs, si))
+            });
+            pi = pi + 1usize;
+            si = si + 1usize
+        } else {
+            if(pseg == String::as_str(Vec::index(path_segs, si))) {
+                pi = pi + 1usize;
+                si = si + 1usize
+            } else {
+                ok = false
+            }
+        }
+    };
+
+    if(ok and { wildcard_done or { si == sn } }) {
+        Some(params)
+    } else {
+        None
+    }
+}
+
+// ---- Router & Middleware ----
+
+struct Route {
+    method: Method,
+    pattern: String,
+    segments: Vec<String>,
+    handler: fn(&Context) -> Response
+}
+
+pub struct Router {
+    routes: Vec<Route>,
+    before_mw: Vec<fn(&mut Request) -> Option<Response>>,
+    after_mw: Vec<fn(&Request, &mut Response, i64)>
+}
+
+impl Router {
+    pub fn new() -> Self {
+        Router {
+            routes: Vec::new(),
+            before_mw: Vec::new(),
+            after_mw: Vec::new()
+        }
+    }
+
+    pub fn route(r: &mut Self, method: Method, pattern: &str, handler: fn(&Context) -> Response) {
+        Vec::push(&mut r.routes, Route {
+            method: method,
+            pattern: String::from(pattern),
+            segments: split_path_segments(pattern),
+            handler: handler
+        })
+    }
+
+    pub fn get(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Get, pattern, handler)
+    }
+
+    pub fn post(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Post, pattern, handler)
+    }
+
+    pub fn put(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Put, pattern, handler)
+    }
+
+    pub fn delete(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Delete, pattern, handler)
+    }
+
+    pub fn patch(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Patch, pattern, handler)
+    }
+
+    pub fn options(r: &mut Self, pattern: &str, handler: fn(&Context) -> Response) {
+        Router::route(r, Method::Options, pattern, handler)
+    }
+
+    // Runs before route dispatch; returning `Some(Response)` short-circuits the route.
+    pub fn use_before(r: &mut Self, mw: fn(&mut Request) -> Option<Response>) {
+        Vec::push(&mut r.before_mw, mw)
+    }
+
+    // Runs after route dispatch with `(request, &mut response, elapsed_ns)`.
+    pub fn use_after(r: &mut Self, mw: fn(&Request, &mut Response, i64)) {
+        Vec::push(&mut r.after_mw, mw)
+    }
+
+    // Dispatch a request through before-middleware, route table (404 / 405), and after-middleware.
+    pub fn dispatch(r: &Self, req: Request) -> Response / {Clock} {
+        let t0 = monotonic();
+        let mut req_mut = req;
+
+        // 1. Before-middleware hooks
+        let mut short_circuit: Option<Response> = None;
+        let mut bi = 0usize;
+        while({ short_circuit.is_none() and { bi < Vec::len(&r.before_mw) } }) {
+            let mw = *Vec::index(&r.before_mw, bi);
+            short_circuit = mw(&mut req_mut);
+            bi = bi + 1usize
+        };
+
+        let mut resp = match(short_circuit) {
+            Some(early) => early,
+            None =>
+                let path_segs = split_path_segments(String::as_str(&req_mut.path));
+                let mut matched_idx: Option<usize> = None;
+                let mut matched_params: Vec<PathParam> = Vec::new();
+                let mut allowed_methods: Vec<String> = Vec::new();
+
+                let mut i = 0usize;
+                while({ matched_idx.is_none() and { i < Vec::len(&r.routes) } }) {
+                    let rt = Vec::index(&r.routes, i);
+                    match(match_segments(&rt.segments, &path_segs)) {
+                        None => (),
+                        Some(params) =>
+                            if(Method::equals(&rt.method, &req_mut.method)) {
+                                matched_idx = Some(i);
+                                matched_params = params
+                            } else {
+                                let ms = String::from(Method::as_str(&rt.method));
+                                // Avoid duplicate entries in Allow header
+                                let mut seen = false;
+                                let mut k = 0usize;
+                                while({ not(seen) and { k < Vec::len(&allowed_methods) } }) {
+                                    if(String::as_str(Vec::index(&allowed_methods, k)) == String::as_str(&ms)) {
+                                        seen = true
+                                    } else { k = k + 1usize }
+                                };
+                                if(not(seen)) { Vec::push(&mut allowed_methods, ms) } else { () }
+                            }
+                    };
+                    i = i + 1usize
+                };
+
+                match(matched_idx) {
+                    Some(idx) =>
+                        let handler = Vec::index(&r.routes, idx).handler;
+                        let ctx = Context {
+                            req: req_mut,
+                            params: matched_params,
+                            started_ns: t0
+                        };
+                        let res = handler(&ctx);
+                        // Rebind req_mut from ctx so after_mw can inspect it
+                        match(ctx) { Context { req: r_back, params: _, started_ns: _ } => req_mut = r_back };
+                        res,
+                    None =>
+                        if(Vec::len(&allowed_methods) > 0) {
+                            let mut allow = String::new();
+                            let mut j = 0usize;
+                            while({ j < Vec::len(&allowed_methods) }) {
+                                if(j > 0) { String::push_str(&mut allow, ", ") } else { () };
+                                String::push_string(&mut allow, Vec::index(&allowed_methods, j));
+                                j = j + 1usize
+                            };
+                            Response::method_not_allowed(String::as_str(&allow))
+                        } else {
+                            Response::not_found()
+                        }
+                }
+        };
+
+        // 2. After-middleware hooks with Clock latency measurement
+        let elapsed = monotonic() - t0;
+        let mut ai = 0usize;
+        while({ ai < Vec::len(&r.after_mw) }) {
+            let mw = *Vec::index(&r.after_mw, ai);
+            mw(&req_mut, &mut resp, elapsed);
+            ai = ai + 1usize
+        };
+        resp
+    }
+}
+
+// ---- Response Helpers (re-exported ergonomics) ----
+
+pub fn ok_text(body: &str) -> Response { Response::text(200u16, body) }
+pub fn ok_json(json_val: &Json) -> Response { Response::json(200u16, String::as_str(&Json::write(json_val))) }
+pub fn ok_json_str(raw: &str) -> Response { Response::json(200u16, raw) }
+pub fn ok_bytes(content_type: &str, data: Vec<u8>) -> Response { Response::bytes(200u16, content_type, data) }
+
+// ---- Effect-Polymorphic Server Loop ----
+
+// Accept and handle exactly one HTTP/1.1 connection using `HttpNet + Clock`.
+// Runs identically in-memory (`run_http_net_memory`) and over real TCP (`run_http_net_tcp`).
+pub fn serve_once(listener: i64, router: &Router) -> Result<(), HttpError> / {HttpNet, Clock} {
+    match(http_accept(listener)) {
+        Err(e) => Err(e),
+        Ok(conn) =>
+            let out = match(http_read_request(conn)) {
+                Err(e) =>
+                    let err_resp = Response::bad_request(String::as_str(&HttpError::describe(&e)));
+                    discard(http_send_response(conn, &err_resp));
+                    Err(e),
+                Ok(req) =>
+                    let resp = Router::dispatch(router, req);
+                    http_send_response(conn, &resp)
+            };
+            discard(http_close(conn));
+            out
+    }
+}
+
+pub fn serve_n(listener: i64, router: &Router, count: usize) -> Result<(), HttpError> / {HttpNet, Clock} {
+    let mut i = 0usize;
+    let mut err: Option<HttpError> = None;
+    while({ i < count and { err.is_none() } }) {
+        match(serve_once(listener, router)) {
+            Ok(_) => i = i + 1usize,
+            Err(e) => err = Some(e)
+        }
+    };
+    match(err) { Some(e) => Err(e), None => Ok(()) }
+}
+
+// ---- Deterministic Test Clock Handler ----
+
+pub fn run_deterministic_clock<T, e: EffectRow>(
+    start_ns: i64,
+    step_ns: i64,
+    main: fn() -> T / Clock + e
+) -> T / e where T: Use<[1, 1]> {
+    let mut cur = start_ns;
+    handle(main()) {
+        now(k) =>
+            let v = cur;
+            cur = cur + step_ns;
+            k(v),
+        monotonic(k) =>
+            let v = cur;
+            cur = cur + step_ns;
+            k(v),
+        x => x
+    }
+}

@@ -1,0 +1,647 @@
+// Crash-Safe Write-Ahead Log (WAL) Key-Value Engine in Pure Glorious:
+// - True linear `Use<[1, 1]>` transactions (`struct Tx`): forgetting to call
+//   `Tx::commit` or `Tx::rollback` on any path is statically rejected at
+//   compile time (`Error[E0302]`).
+// - CRC32-checksummed binary WAL records (PUT, DEL, COMMIT).
+// - Effect-polymorphic `Storage` effect (`[1, 1]` tail-resumptive):
+//     1. `run_fs_storage`: real on-disk persistence & `fsync` via `std::fs`.
+//     2. `with_mem_storage`: deterministic in-memory storage with fault
+//        injection for torn-write, power-loss, and bit-flip crash tests.
+// - Full crash recovery (replays committed transactions, discards partial,
+//   uncommitted, and corrupted tail frames) and atomic WAL compaction.
+
+use std::vec::{Vec};
+use std::fs::{File, OpenMode, FileHandle, FileRead, FileWrite, read, write_file_atomic};
+
+// ---- Errors & Recovery Diagnostics ----
+
+pub enum DbError {
+    Io(i64),
+    CorruptRecord(usize),
+    InvalidUtf8
+}
+
+impl DbError {
+    pub fn describe(e: &Self) -> String {
+        match(e) {
+            DbError::Io(code) => str_cat(("storage I/O error ", *code)),
+            DbError::CorruptRecord(off) => str_cat(("corrupt WAL record at offset ", *off)),
+            DbError::InvalidUtf8 => String::from("invalid UTF-8 in WAL record")
+        }
+    }
+}
+
+pub struct RecoveryReport {
+    pub committed_txs: u64,
+    pub replayed_ops: u64,
+    pub discarded_uncommitted_ops: u64,
+    pub truncated_tail_bytes: usize
+}
+impl Use<[0, *]> for RecoveryReport {}
+
+// ---- Pure-Glorious IEEE 802.3 CRC32 ----
+
+fn shr32(x: u32, s: u32) -> u32 { int_shr(x, s) }
+fn shl32(x: u32, s: u32) -> u32 { int_wrapping_mul(x, int_shl(1u32, s)) }
+fn shl64(x: u64, s: u32) -> u64 { int_wrapping_mul(x, int_shl(1u64, s as u64)) }
+fn shr64(x: u64, s: u32) -> u64 { int_shr(x, s as u64) }
+
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffffffffu32;
+    let mut i = 0usize;
+    while({ i < data.len() }) {
+        crc = int_xor(crc, data[i] as u32);
+        let mut bit = 0usize;
+        while({ bit < 8usize }) {
+            let lsb = int_and(crc, 1u32);
+            crc = shr32(crc, 1u32);
+            if(lsb != 0u32) {
+                crc = int_xor(crc, 0xedb88320u32)
+            } else { () };
+            bit = bit + 1usize
+        };
+        i = i + 1usize
+    };
+    int_xor(crc, 0xffffffffu32)
+}
+
+// ---- Little-Endian Binary Helpers ----
+
+fn push_le32(out: &mut Vec<u8>, v: u32) {
+    Vec::push(out, int_and(v, 255u32) as u8);
+    Vec::push(out, int_and(shr32(v, 8u32), 255u32) as u8);
+    Vec::push(out, int_and(shr32(v, 16u32), 255u32) as u8);
+    Vec::push(out, shr32(v, 24u32) as u8)
+}
+
+fn push_le64(out: &mut Vec<u8>, v: u64) {
+    push_le32(out, int_and(v, 4294967295u64) as u32);
+    push_le32(out, shr64(v, 32u32) as u32)
+}
+
+fn read_le32(b: &[u8], o: usize) -> u32 {
+    int_or(
+        int_or(b[o] as u32, shl32(b[o + 1usize] as u32, 8u32)),
+        int_or(shl32(b[o + 2usize] as u32, 16u32), shl32(b[o + 3usize] as u32, 24u32))
+    )
+}
+
+fn read_le64(b: &[u8], o: usize) -> u64 {
+    int_or(read_le32(b, o) as u64, shl64(read_le32(b, o + 4usize) as u64, 32u32))
+}
+
+// ---- Binary WAL Record Framing ----
+//
+// Layout (little-endian):
+//   [0..4]   magic:   0x4757414C ("GWAL")
+//   [4]      version: 1
+//   [5]      kind:    1 = PUT, 2 = DEL, 3 = COMMIT
+//   [6..14]  tx_id:   u64
+//   [14..18] key_len: u32
+//   [18..22] val_len: u32
+//   [22 .. 22+k]          key bytes (UTF-8)
+//   [22+k .. 22+k+v]      value bytes
+//   [22+k+v .. 26+k+v]    crc32 over [0 .. 22+k+v]
+
+pub const WAL_MAGIC: u32 = 0x4757414cu32;
+pub const WAL_VERSION: u8 = 1u8;
+pub const REC_PUT: u8 = 1u8;
+pub const REC_DEL: u8 = 2u8;
+pub const REC_COMMIT: u8 = 3u8;
+const REC_HEADER_LEN: usize = 22usize;
+const REC_CRC_LEN: usize = 4usize;
+
+pub fn encode_wal_record(kind: u8, tx_id: u64, key: &[u8], val: &[u8]) -> Vec<u8> {
+    let total = REC_HEADER_LEN + key.len() + val.len() + REC_CRC_LEN;
+    let mut out = Vec::with_capacity(total);
+    push_le32(&mut out, WAL_MAGIC);
+    Vec::push(&mut out, WAL_VERSION);
+    Vec::push(&mut out, kind);
+    push_le64(&mut out, tx_id);
+    push_le32(&mut out, key.len() as u32);
+    push_le32(&mut out, val.len() as u32);
+    let mut i = 0usize;
+    while({ i < key.len() }) { Vec::push(&mut out, key[i]); i = i + 1usize };
+    let mut j = 0usize;
+    while({ j < val.len() }) { Vec::push(&mut out, val[j]); j = j + 1usize };
+    let sum = crc32(Vec::as_slice(&out));
+    push_le32(&mut out, sum);
+    out
+}
+
+pub fn encode_put_record(tx_id: u64, key: &str, val: &[u8]) -> Vec<u8> {
+    encode_wal_record(REC_PUT, tx_id, key.as_bytes(), val)
+}
+
+pub fn encode_del_record(tx_id: u64, key: &str) -> Vec<u8> {
+    encode_wal_record(REC_DEL, tx_id, key.as_bytes(), "".as_bytes())
+}
+
+pub fn encode_commit_record(tx_id: u64) -> Vec<u8> {
+    encode_wal_record(REC_COMMIT, tx_id, "".as_bytes(), "".as_bytes())
+}
+
+// ---- Storage Algebraic Effect (`[1, 1]` Tail-Resumptive) ----
+
+pub effect Storage {
+    [1, 1] storage_read(path: String) -> Result<Vec<u8>, DbError>
+    [1, 1] storage_append(path: String, bytes: Vec<u8>) -> Result<(), DbError>
+    [1, 1] storage_write_atomic(path: String, bytes: Vec<u8>) -> Result<(), DbError>
+}
+
+// ---- Storage Handler 1: Real On-Disk Filesystem via `std::fs` ----
+
+fn append_sync_and_close_file(opened: File, bytes: &[u8]) -> Result<(), DbError> / {FileHandle} {
+    let mut f = opened;
+    let wr = File::write_all(&mut f, bytes);
+    let sy = match(wr) {
+        Ok(_) => File::sync_all(&mut f),
+        Err(e2) => Err(e2)
+    };
+    let cl = File::close(f);
+    match(sy) {
+        Err(e3) => Err(DbError::Io(e3.code)),
+        Ok(_) => match(cl) {
+            Err(e4) => Err(DbError::Io(e4.code)),
+            Ok(_) => Ok(())
+        }
+    }
+}
+
+fn fs_read_all(path: &str) -> Result<Vec<u8>, DbError> / {FileRead} {
+    match(read(path)) {
+        Ok(buf) => Ok(buf),
+        Err(io_err) =>
+            // ENOENT (2): fresh database with empty WAL
+            if(io_err.code == 2) { Ok(Vec::new()) }
+            else { Err(DbError::Io(io_err.code)) }
+    }
+}
+
+fn fs_append_sync(path: &str, bytes: &[u8]) -> Result<(), DbError> / {FileHandle} {
+    match(File::open_with(path, OpenMode::Append)) {
+        Err(io_err) => Err(DbError::Io(io_err.code)),
+        Ok(opened) => append_sync_and_close_file(opened, bytes)
+    }
+}
+
+pub fn run_fs_storage<T, e: EffectRow>(main: fn() -> T / Storage + e) -> T / FileHandle + FileRead + FileWrite + e where T: Use<[1, 1]> {
+    handle(main()) {
+        storage_read(path) => fs_read_all(String::as_str(&path)),
+        storage_append(path, bytes) => fs_append_sync(String::as_str(&path), Vec::as_slice(&bytes)),
+        storage_write_atomic(path, bytes) =>
+            match(write_file_atomic(path, bytes)) {
+                Ok(_) => Ok(()),
+                Err(io_err) => Err(DbError::Io(io_err.code))
+            },
+        x => x
+    }
+}
+
+// ---- Storage Handler 2: Deterministic In-Memory Storage with Fault Injection ----
+
+struct MemFile {
+    path: String,
+    data: Vec<u8>
+}
+
+pub struct MemStorage {
+    files: Vec<MemFile>,
+    pub append_calls: u64,
+    pub atomic_write_calls: u64
+}
+
+impl MemStorage {
+    pub fn new() -> Self {
+        MemStorage { files: Vec::new(), append_calls: 0u64, atomic_write_calls: 0u64 }
+    }
+
+    fn find_idx(s: &MemStorage, path: &str) -> Option<usize> {
+        let mut i = 0usize;
+        let mut found: Option<usize> = None;
+        while({ found.is_none() and { i < Vec::len(&s.files) } }) {
+            if(String::as_str(&Vec::index(&s.files, i).path) == path) {
+                found = Some(i)
+            } else { i = i + 1usize }
+        };
+        found
+    }
+
+    pub fn raw_bytes(s: &MemStorage, path: &str) -> Vec<u8> {
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) => clone(&Vec::index(&s.files, idx).data),
+            None => Vec::new()
+        }
+    }
+
+    pub fn file_len(s: &MemStorage, path: &str) -> usize {
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) => Vec::len(&Vec::index(&s.files, idx).data),
+            None => 0usize
+        }
+    }
+
+    // Fault injection: append arbitrary bytes (e.g., partial/uncommitted WAL tail).
+    pub fn append_raw(s: &mut MemStorage, path: &str, bytes: &[u8]) {
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) => Vec::extend_from_slice(&mut Vec::index_mut(&mut s.files, idx).data, bytes),
+            None =>
+                let mut v = Vec::with_capacity(bytes.len());
+                Vec::extend_from_slice(&mut v, bytes);
+                Vec::push(&mut s.files, MemFile { path: String::from(path), data: v })
+        }
+    }
+
+    // Fault injection: simulate torn write by truncating WAL file to `new_len`.
+    pub fn truncate_to(s: &mut MemStorage, path: &str, new_len: usize) {
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) => Vec::truncate(&mut Vec::index_mut(&mut s.files, idx).data, new_len),
+            None => ()
+        }
+    }
+
+    // Fault injection: flip bits in byte `offset` to simulate disk corruption.
+    pub fn corrupt_byte(s: &mut MemStorage, path: &str, offset: usize, xor_mask: u8) {
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) =>
+                let d = &mut Vec::index_mut(&mut s.files, idx).data;
+                if(offset < Vec::len(d)) {
+                    let cur = *Vec::index(d, offset);
+                    *Vec::index_mut(d, offset) = int_xor(cur, xor_mask)
+                } else { () },
+            None => ()
+        }
+    }
+
+    fn handle_read(s: &MemStorage, path: &str) -> Result<Vec<u8>, DbError> {
+        Ok(MemStorage::raw_bytes(s, path))
+    }
+
+    fn handle_append(s: &mut MemStorage, path: &str, bytes: Vec<u8>) -> Result<(), DbError> {
+        s.append_calls = s.append_calls + 1u64;
+        MemStorage::append_raw(s, path, Vec::as_slice(&bytes));
+        Ok(())
+    }
+
+    fn handle_write_atomic(s: &mut MemStorage, path: &str, bytes: Vec<u8>) -> Result<(), DbError> {
+        s.atomic_write_calls = s.atomic_write_calls + 1u64;
+        match(MemStorage::find_idx(s, path)) {
+            Some(idx) => Vec::index_mut(&mut s.files, idx).data = bytes,
+            None => Vec::push(&mut s.files, MemFile { path: String::from(path), data: bytes })
+        };
+        Ok(())
+    }
+}
+
+pub fn with_mem_storage<R, F, E: EffectRow>(store: &mut MemStorage, body: F) -> R / E
+where
+    F: Fn<(), Output = R, Effects = Storage + E> + Use<[0, 1]>,
+    R: Use<[1, 1]>
+{
+    handle body() {
+        v => v,
+        storage_read(path) => MemStorage::handle_read(store, String::as_str(&path)),
+        storage_append(path, bytes) => MemStorage::handle_append(store, String::as_str(&path), bytes),
+        storage_write_atomic(path, bytes) => MemStorage::handle_write_atomic(store, String::as_str(&path), bytes)
+    }
+}
+
+// ---- WAL Operations & KV Store ----
+
+pub enum WalOp {
+    Put(String, Vec<u8>),
+    Del(String)
+}
+
+impl Clone for WalOp {
+    fn clone(op: &WalOp) -> WalOp {
+        match(op) {
+            WalOp::Put(k, v) => WalOp::Put(clone(k), clone(v)),
+            WalOp::Del(k) => WalOp::Del(clone(k))
+        }
+    }
+}
+
+struct KvEntry {
+    key: String,
+    value: Vec<u8>
+}
+
+fn kv_find_idx(entries: &Vec<KvEntry>, key: &str) -> Option<usize> {
+    let mut i = 0usize;
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < Vec::len(entries) } }) {
+        if(String::as_str(&Vec::index(entries, i).key) == key) {
+            found = Some(i)
+        } else { i = i + 1usize }
+    };
+    found
+}
+
+fn kv_apply_op(entries: &mut Vec<KvEntry>, op: &WalOp) {
+    match(op) {
+        WalOp::Put(k, v) =>
+            match(kv_find_idx(entries, String::as_str(k))) {
+                Some(idx) => Vec::index_mut(entries, idx).value = clone(v),
+                None => Vec::push(entries, KvEntry { key: clone(k), value: clone(v) })
+            },
+        WalOp::Del(k) =>
+            match(kv_find_idx(entries, String::as_str(k))) {
+                Some(idx) => discard(Vec::remove(entries, idx)),
+                None => ()
+            }
+    }
+}
+
+struct PendingTx {
+    tx_id: u64,
+    ops: Vec<WalOp>
+}
+
+fn find_pending_idx(pending: &Vec<PendingTx>, tx_id: u64) -> Option<usize> {
+    let mut i = 0usize;
+    let mut found: Option<usize> = None;
+    while({ found.is_none() and { i < Vec::len(pending) } }) {
+        if(Vec::index(pending, i).tx_id == tx_id) { found = Some(i) } else { i = i + 1usize }
+    };
+    found
+}
+
+pub struct WalKv {
+    path: String,
+    entries: Vec<KvEntry>,
+    next_tx_id: u64,
+    recovery: RecoveryReport
+}
+
+// ---- True Linear Transaction (`Use<[1, 1]>`) ----
+//
+// `Tx` MUST be consumed exactly once by `Tx::commit(tx, &mut db)` or
+// `Tx::rollback(tx)`. Dropping or leaking an active `Tx` on any control-flow
+// path is a static compile-time error (`Error[E0302]`).
+
+pub struct Tx {
+    tx_id: u64,
+    ops: Vec<WalOp>
+}
+impl Use<[1, 1]> for Tx {}
+
+impl Tx {
+    pub fn id(tx: &Self) -> u64 { tx.tx_id }
+
+    pub fn op_count(tx: &Self) -> usize { Vec::len(&tx.ops) }
+
+    pub fn put(tx: &mut Self, key: &str, value: &[u8]) {
+        Vec::push(&mut tx.ops, WalOp::Put(String::from(key), value.to_vec()))
+    }
+
+    pub fn put_str(tx: &mut Self, key: &str, value: &str) {
+        Tx::put(tx, key, value.as_bytes())
+    }
+
+    pub fn delete(tx: &mut Self, key: &str) {
+        Vec::push(&mut tx.ops, WalOp::Del(String::from(key)))
+    }
+
+    // Read-your-own-writes inside the transaction before commit.
+    pub fn get(tx: &Self, db: &WalKv, key: &str) -> Option<Vec<u8>> {
+        let mut i = Vec::len(&tx.ops);
+        let mut decided = false;
+        let mut out: Option<Vec<u8>> = None;
+        while({ not(decided) and { i > 0usize } }) {
+            i = i - 1usize;
+            match(Vec::index(&tx.ops, i)) {
+                WalOp::Put(k, v) =>
+                    if(String::as_str(k) == key) { out = Some(clone(v)); decided = true } else { () },
+                WalOp::Del(k) =>
+                    if(String::as_str(k) == key) { out = None; decided = true } else { () }
+            }
+        };
+        if(decided) { out } else { WalKv::get(db, key) }
+    }
+
+    // Atomically append all buffered ops + COMMIT record with CRC32 to WAL,
+    // sync, and apply to live KV state. Consumes the linear `Tx`.
+    pub fn commit(tx: Self, db: &mut WalKv) -> Result<u64, DbError> / {Storage} {
+        match(tx) {
+            Tx { tx_id, ops } =>
+                if(Vec::len(&ops) == 0usize) {
+                    Ok(tx_id)
+                } else {
+                    let mut batch: Vec<u8> = Vec::new();
+                    let mut i = 0usize;
+                    while({ i < Vec::len(&ops) }) {
+                        let rec = match(Vec::index(&ops, i)) {
+                            WalOp::Put(k, v) => encode_put_record(tx_id, String::as_str(k), Vec::as_slice(v)),
+                            WalOp::Del(k) => encode_del_record(tx_id, String::as_str(k))
+                        };
+                        Vec::extend_from_slice(&mut batch, Vec::as_slice(&rec));
+                        i = i + 1usize
+                    };
+                    let commit_rec = encode_commit_record(tx_id);
+                    Vec::extend_from_slice(&mut batch, Vec::as_slice(&commit_rec));
+
+                    match(storage_append(clone(&db.path), batch)) {
+                        Err(e) => Err(e),
+                        Ok(_) =>
+                            let mut j = 0usize;
+                            while({ j < Vec::len(&ops) }) {
+                                kv_apply_op(&mut db.entries, Vec::index(&ops, j));
+                                j = j + 1usize
+                            };
+                            Ok(tx_id)
+                    }
+                }
+        }
+    }
+
+    // Abort and discard all buffered writes without touching WAL or KV state.
+    // Consumes the linear `Tx`.
+    pub fn rollback(tx: Self) {
+        match(tx) { Tx { tx_id: _, ops } => discard(ops) }
+    }
+}
+
+// ---- Crash Recovery & Compaction ----
+
+impl WalKv {
+    // Open (or recover) a WAL KV database from `path` using the active `Storage` handler.
+    // Replays all CRC32-valid committed transactions and discards any partial,
+    // uncommitted, or corrupted tail records.
+    pub fn open(path: &str) -> Result<Self, DbError> / {Storage} {
+        match(storage_read(String::from(path))) {
+            Err(e) => Err(e),
+            Ok(raw) =>
+                let bytes = Vec::as_slice(&raw);
+                let n = bytes.len();
+                let mut pos = 0usize;
+                let mut max_tx_id = 0u64;
+                let mut entries: Vec<KvEntry> = Vec::new();
+                let mut pending: Vec<PendingTx> = Vec::new();
+                let mut committed_txs = 0u64;
+                let mut replayed_ops = 0u64;
+                let mut stop = false;
+
+                while({ not(stop) and { pos < n } }) {
+                    if(pos + REC_HEADER_LEN + REC_CRC_LEN > n) {
+                        stop = true
+                    } else {
+                        let magic = read_le32(bytes, pos);
+                        let ver = bytes[pos + 4usize];
+                        let kind = bytes[pos + 5usize];
+                        let tx_id = read_le64(bytes, pos + 6usize);
+                        let klen = read_le32(bytes, pos + 14usize) as usize;
+                        let vlen = read_le32(bytes, pos + 18usize) as usize;
+                        let body_end = pos + REC_HEADER_LEN + klen + vlen;
+                        let rec_end = body_end + REC_CRC_LEN;
+                        if(magic != WAL_MAGIC or { ver != WAL_VERSION } or { rec_end > n }) {
+                            stop = true
+                        } else {
+                            let stored_crc = read_le32(bytes, body_end);
+                            let slice_for_crc = match(bytes.sub(pos, body_end)) {
+                                Some(s) => s,
+                                None => "".as_bytes()
+                            };
+                            let calc_crc = crc32(slice_for_crc);
+                            if(stored_crc != calc_crc) {
+                                stop = true
+                            } else {
+                                if(tx_id > max_tx_id) { max_tx_id = tx_id } else { () };
+                                if(kind == REC_PUT) {
+                                    let mut kb = Vec::with_capacity(klen);
+                                    let mut ki = 0usize;
+                                    while({ ki < klen }) { Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]); ki = ki + 1usize };
+                                    let mut vb = Vec::with_capacity(vlen);
+                                    let mut vi = 0usize;
+                                    while({ vi < vlen }) { Vec::push(&mut vb, bytes[pos + REC_HEADER_LEN + klen + vi]); vi = vi + 1usize };
+                                    match(String::from_utf8(kb)) {
+                                        Err(_) => stop = true,
+                                        Ok(ks) =>
+                                            let op = WalOp::Put(ks, vb);
+                                            match(find_pending_idx(&pending, tx_id)) {
+                                                Some(pidx) => Vec::push(&mut Vec::index_mut(&mut pending, pidx).ops, op),
+                                                None =>
+                                                    let mut ops = Vec::new();
+                                                    Vec::push(&mut ops, op);
+                                                    Vec::push(&mut pending, PendingTx { tx_id: tx_id, ops: ops })
+                                            };
+                                            pos = rec_end
+                                    }
+                                } else if(kind == REC_DEL) {
+                                    let mut kb = Vec::with_capacity(klen);
+                                    let mut ki = 0usize;
+                                    while({ ki < klen }) { Vec::push(&mut kb, bytes[pos + REC_HEADER_LEN + ki]); ki = ki + 1usize };
+                                    match(String::from_utf8(kb)) {
+                                        Err(_) => stop = true,
+                                        Ok(ks) =>
+                                            let op = WalOp::Del(ks);
+                                            match(find_pending_idx(&pending, tx_id)) {
+                                                Some(pidx) => Vec::push(&mut Vec::index_mut(&mut pending, pidx).ops, op),
+                                                None =>
+                                                    let mut ops = Vec::new();
+                                                    Vec::push(&mut ops, op);
+                                                    Vec::push(&mut pending, PendingTx { tx_id: tx_id, ops: ops })
+                                            };
+                                            pos = rec_end
+                                    }
+                                } else if(kind == REC_COMMIT) {
+                                    match(find_pending_idx(&pending, tx_id)) {
+                                        Some(pidx) =>
+                                            match(Vec::remove(&mut pending, pidx)) {
+                                                Some(ptx) =>
+                                                    let mut oi = 0usize;
+                                                    while({ oi < Vec::len(&ptx.ops) }) {
+                                                        kv_apply_op(&mut entries, Vec::index(&ptx.ops, oi));
+                                                        replayed_ops = replayed_ops + 1u64;
+                                                        oi = oi + 1usize
+                                                    };
+                                                    committed_txs = committed_txs + 1u64,
+                                                None => ()
+                                            },
+                                        None => committed_txs = committed_txs + 1u64
+                                    };
+                                    pos = rec_end
+                                } else {
+                                    stop = true
+                                }
+                            }
+                        }
+                    }
+                };
+
+                let mut discarded_ops = 0u64;
+                let mut pi = 0usize;
+                while({ pi < Vec::len(&pending) }) {
+                    let ptx = Vec::index(&pending, pi);
+                    discarded_ops = discarded_ops + (Vec::len(&ptx.ops) as u64);
+                    pi = pi + 1usize
+                };
+                let truncated_tail = n - pos;
+
+                Ok(WalKv {
+                    path: String::from(path),
+                    entries: entries,
+                    next_tx_id: max_tx_id + 1u64,
+                    recovery: RecoveryReport {
+                        committed_txs: committed_txs,
+                        replayed_ops: replayed_ops,
+                        discarded_uncommitted_ops: discarded_ops,
+                        truncated_tail_bytes: truncated_tail
+                    }
+                })
+        }
+    }
+
+    // Begin a new linear transaction (`Use<[1, 1]>`).
+    pub fn begin(db: &mut Self) -> Tx {
+        let id = db.next_tx_id;
+        db.next_tx_id = db.next_tx_id + 1u64;
+        Tx { tx_id: id, ops: Vec::new() }
+    }
+
+    pub fn get(db: &Self, key: &str) -> Option<Vec<u8>> {
+        match(kv_find_idx(&db.entries, key)) {
+            Some(idx) => Some(clone(&Vec::index(&db.entries, idx).value)),
+            None => None
+        }
+    }
+
+    pub fn get_str(db: &Self, key: &str) -> Option<String> {
+        match(WalKv::get(db, key)) {
+            Some(bs) => match(String::from_utf8(bs)) { Ok(s) => Some(s), Err(_) => None },
+            None => None
+        }
+    }
+
+    pub fn contains(db: &Self, key: &str) -> Bool {
+        kv_find_idx(&db.entries, key).is_some()
+    }
+
+    pub fn len(db: &Self) -> usize { Vec::len(&db.entries) }
+
+    pub fn recovery_report(db: &Self) -> RecoveryReport { db.recovery }
+
+    // Checkpoint & compact the WAL atomically to contain only current live keys.
+    // Returns the new compacted WAL size in bytes.
+    pub fn compact(db: &mut Self) -> Result<usize, DbError> / {Storage} {
+        let tx_id = db.next_tx_id;
+        db.next_tx_id = db.next_tx_id + 1u64;
+        let mut compacted: Vec<u8> = Vec::new();
+        let mut i = 0usize;
+        while({ i < Vec::len(&db.entries) }) {
+            let e = Vec::index(&db.entries, i);
+            let rec = encode_put_record(tx_id, String::as_str(&e.key), Vec::as_slice(&e.value));
+            Vec::extend_from_slice(&mut compacted, Vec::as_slice(&rec));
+            i = i + 1usize
+        };
+        if(Vec::len(&db.entries) > 0usize) {
+            let commit_rec = encode_commit_record(tx_id);
+            Vec::extend_from_slice(&mut compacted, Vec::as_slice(&commit_rec))
+        } else { () };
+        let new_len = Vec::len(&compacted);
+        match(storage_write_atomic(clone(&db.path), compacted)) {
+            Ok(_) => Ok(new_len),
+            Err(e) => Err(e)
+        }
+    }
+}
