@@ -298,6 +298,23 @@ fn parse_param_attr(s: &str) -> IrParamAttr {
     IrParamAttr { bits: bits, deref: deref, align: align_v }
 }
 
+fn sfn_has_ptrtoint(f: &SFn) -> Bool {
+    for_n(f.blocks.len()) { bi =>
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::Cast(_, a) => when(a < f.val_tys.len() and { f.val_tys[a] is STy::Ptr } and { not(inst.ty is STy::Ptr) }) {
+                        return(true, @sfn_has_ptrtoint)
+                    },
+                    _ => ()
+                }
+            }
+        }
+    };
+    false
+}
+
 fn is_scalar_or_ptr_ir(t: IrTy) -> Bool {
     match(t) {
         IrTy::I1 => true, IrTy::I8 => true, IrTy::I16 => true, IrTy::I32 => true,
@@ -2346,6 +2363,7 @@ fn emit_shard_bc(
         let eff_rty = if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) };
         let rt = intern_ir_ty(&mut m, eff_rty);
         let is_exp = is_exported_sfn(f);
+        let has_p2i = sfn_has_ptrtoint(f);
         let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len() + 6), Vec::with_capacity(f.params.len() + 6));
         for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
             let ac = if(j < fap.len()) { fap[j] } else { 0usize };
@@ -2358,6 +2376,11 @@ fn emit_shard_bc(
                 let ir_t = sty_to_ir(f.val_tys[f.params[j]]); Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
                 let mut pattr = if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() };
                 when(not(ir_t is IrTy::Ptr)) { pattr = pa_none() };
+                when(has_p2i and { ir_t is IrTy::Ptr }) {
+                    // ptrtoint + inttoptr inside the body violates LLVM noalias/nocapture provenance
+                    let mask = int_or(PA_NOCAPTURE, int_or(PA_NOALIAS, PA_WRITABLE));
+                    pattr.bits = int_and(pattr.bits, int_xor(mask, 65535usize))
+                };
                 when((not(is_exp) and { is_scalar_or_ptr_ir(ir_t) }) or { int_and(pattr.bits, PA_NONNULL) != 0 }) {
                     pattr.bits = int_or(pattr.bits, PA_NOUNDEF)
                 };
@@ -2560,7 +2583,8 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         let f = &sp.fns[fi];
         if(is_exported_sfn(f)) {
             owner_mod[fi] = String::from("__exp");
-            owner_fn[fi] = clone(&f.export_sym)
+            owner_fn[fi] = clone(&f.export_sym);
+            Vec::push(&mut bfs, fi)
         } else if(f.core_id < names.len() and { not(names[f.core_id].is_empty()) }) {
             let nm = names[f.core_id].as_str();
             if(nm.as_bytes()[0] == 37u8) {
@@ -2661,7 +2685,10 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         if(mod_insts[mi] >= 120) { Vec::push(&mut big_mods, clone(&mod_list[mi])) }
         else { has_small_mod = true }
     };
-    let eff = if(big_mods.len() >= 2) {
+    let multi_user = has_multi_user_mods(names);
+    let eff = if(not(multi_user) and { total_insts < 6000 }) {
+            1usize
+        } else if(big_mods.len() >= 2) {
             let want_m = 1usize + (if(has_small_mod) { 1usize } else { 0usize }) + big_mods.len();
             let cap = if(want_m < n_shards) { want_m } else { n_shards };
             if(cap > n_live) { n_live } else { cap }
