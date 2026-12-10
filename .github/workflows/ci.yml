@@ -202,6 +202,7 @@ jobs:
           bash tests/ci/test-lint.sh
           bash tests/ci/test-pkg-v2.sh
           bash tests/ci/test-tooling-v3.sh
+          bash tests/ci/test-compile-speed.sh
           bash tests/ci/test-libs-core.sh
           bash tests/ci/test-libs-net-db.sh
           bash tests/ci/test-covey-ui.sh
