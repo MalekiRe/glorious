@@ -70,6 +70,12 @@ else
     bad "check_lib_packages_http" "$(cat "$TMPDIR_WORK/check_http.log")"
 fi
 
+if nice -n 19 ionice -c 3 "$GLORIOUS" check --library "$LIB" "$ROOT/packages/http/https_tests.glorious" > "$TMPDIR_WORK/check_http_tls.log" 2>&1; then
+    ok "check_packages_http_https_h2"
+else
+    bad "check_packages_http_https_h2" "$(cat "$TMPDIR_WORK/check_http_tls.log")"
+fi
+
 if nice -n 19 ionice -c 3 "$GLORIOUS" check --lib --library "$LIB" "$ROOT/packages/db/lib.glorious" > "$TMPDIR_WORK/check_db.log" 2>&1; then
     ok "check_lib_packages_db"
 else
@@ -91,6 +97,23 @@ if nice -n 19 ionice -c 3 "$GLORIOUS" native --library "$LIB" "$ROOT/packages/ht
     fi
 else
     bad "native_run_packages_http_tests" "compile failure: $(cat "$TMPDIR_WORK/http_comp.log")"
+fi
+
+HAS_OPENSSL=0
+if (ldconfig -p 2>/dev/null | grep -q 'libssl\.so') && command -v openssl >/dev/null 2>&1; then
+    HAS_OPENSSL=1
+fi
+if [ "$HAS_OPENSSL" -eq 1 ]; then
+    echo "  (libssl + openssl detected — running HTTPS + HTTP/2 native suite)"
+    if nice -n 19 ionice -c 3 "$GLORIOUS" native --library "$LIB" "$ROOT/packages/http/https_tests.glorious" -o "$TMPDIR_WORK/test_https" > "$TMPDIR_WORK/https_comp.log" 2>&1; then
+        if timeout 30s "$TMPDIR_WORK/test_https"; then
+            ok "native_run_packages_http_https_h2_tests"
+        else
+            bad "native_run_packages_http_https_h2_tests" "runtime failure"
+        fi
+    else
+        bad "native_run_packages_http_https_h2_tests" "compile failure: $(cat "$TMPDIR_WORK/https_comp.log")"
+    fi
 fi
 
 echo "=== [4] Native Compile & Run: packages/db/tests.glorious ==="
