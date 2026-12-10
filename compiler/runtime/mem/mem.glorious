@@ -24,6 +24,8 @@ pub extern "C" {
     fn glo3_default_fiber_stack() -> usize;
     fn glo3_sigaction_set(act: usize, handler: usize, flags: i64);
     fn glo3_write_cb_trampoline(page: usize, ctx: usize, target: usize);
+    fn glo_abi_print_backtrace();
+    fn glo_abi_panic(msg: usize, len: usize);
 
     fn malloc(size: usize) -> usize;
     fn calloc(nmemb: usize, size: usize) -> usize;
@@ -489,10 +491,22 @@ pub unsafe fn rt_try_flush() {
     }
 }
 
+pub unsafe fn rt_wrong_msg(msg: usize, len: usize) {
+    rt_try_flush();
+    glo_abi_panic(msg, len)
+}
+
+#[export_name = "glo3_wrong_msg"]
+pub extern "C" fn glo3_wrong_msg_exp(msg: *const u8, len: usize) {
+    unsafe { rt_wrong_msg(ptr_address(msg), len) }
+}
+
 pub unsafe fn rt_wrong() {
-    rt_flush();
-    when(getenv(cstr_ptr("GLORIOUS_RUN\0")) == 0) {
-        write_stderr_str("the program went wrong\n")
-    };
-    exit(2i32)
+    rt_try_flush();
+    if(getenv(cstr_ptr("GLORIOUS_RUN\0")) == 0) {
+        let msg = "runtime check failed (index out of bounds, division by zero, or arithmetic overflow)";
+        glo_abi_panic(msg.address(), msg.len())
+    } else {
+        exit(2i32)
+    }
 }
