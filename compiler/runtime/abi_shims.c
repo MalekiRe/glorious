@@ -3524,3 +3524,86 @@ void glo_abi_tls_close(void *stream) {
 }
 
 #endif
+
+/* ============================================================================
+ * Lazy-loaded CUDA host-pinned memory shims (`std::gpu_hostcall`).
+ *
+ * Avoids hard link-time `-lcuda` dependencies so CPU-backed `HostcallServer`
+ * binaries compile and run cleanly on machines without an NVIDIA driver
+ * installed, while transparently forwarding to the real CUDA driver when
+ * `libcuda.so.1` / `nvcuda.dll` is present at runtime.
+ * ============================================================================ */
+
+typedef int32_t (*GloCuMemHostAllocFn)(void **, size_t, uint32_t);
+typedef int32_t (*GloCuMemFreeHostFn)(void *);
+typedef int32_t (*GloCuMemHostGetDevicePtrFn)(uint64_t *, void *, uint32_t);
+
+typedef struct {
+    GloCuMemHostAllocFn mem_host_alloc;
+    GloCuMemFreeHostFn mem_free_host;
+    GloCuMemHostGetDevicePtrFn mem_host_get_device_ptr;
+} GloCudaHostApi;
+
+static GloCudaHostApi glo_cuda_host;
+static int glo_cuda_host_ok = 0;
+
+#if defined(_WIN32)
+static INIT_ONCE glo_cuda_host_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK glo_cuda_host_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    HMODULE mod = LoadLibraryA("nvcuda.dll");
+    if (!mod) return TRUE;
+    glo_cuda_host.mem_host_alloc = (GloCuMemHostAllocFn)(void *)GetProcAddress(mod, "cuMemHostAlloc");
+    glo_cuda_host.mem_free_host = (GloCuMemFreeHostFn)(void *)GetProcAddress(mod, "cuMemFreeHost");
+    glo_cuda_host.mem_host_get_device_ptr = (GloCuMemHostGetDevicePtrFn)(void *)GetProcAddress(mod, "cuMemHostGetDevicePointer_v2");
+    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr) {
+        glo_cuda_host_ok = 1;
+    }
+    return TRUE;
+}
+
+static int glo_cuda_host_ensure(void) {
+    InitOnceExecuteOnce(&glo_cuda_host_once, glo_cuda_host_init_cb, NULL, NULL);
+    return glo_cuda_host_ok;
+}
+#else
+static pthread_once_t glo_cuda_host_once = PTHREAD_ONCE_INIT;
+
+static void glo_cuda_host_init(void) {
+    static const char *const NAMES[] = {
+        "libcuda.so.1", "libcuda.so", NULL
+    };
+    void *h = NULL;
+    for (int i = 0; NAMES[i] && !h; i++) {
+        h = dlopen(NAMES[i], RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (!h) return;
+    glo_cuda_host.mem_host_alloc = (GloCuMemHostAllocFn)dlsym(h, "cuMemHostAlloc");
+    glo_cuda_host.mem_free_host = (GloCuMemFreeHostFn)dlsym(h, "cuMemFreeHost");
+    glo_cuda_host.mem_host_get_device_ptr = (GloCuMemHostGetDevicePtrFn)dlsym(h, "cuMemHostGetDevicePointer_v2");
+    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr) {
+        glo_cuda_host_ok = 1;
+    }
+}
+
+static int glo_cuda_host_ensure(void) {
+    pthread_once(&glo_cuda_host_once, glo_cuda_host_init);
+    return glo_cuda_host_ok;
+}
+#endif
+
+int32_t glo_abi_cu_mem_host_alloc(void **pp, size_t bytesize, uint32_t flags) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.mem_host_alloc(pp, bytesize, flags);
+}
+
+int32_t glo_abi_cu_mem_free_host(void *p) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.mem_free_host(p);
+}
+
+int32_t glo_abi_cu_mem_host_get_device_ptr(uint64_t *pdptr, void *p, uint32_t flags) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.mem_host_get_device_ptr(pdptr, p, flags);
+}

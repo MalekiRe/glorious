@@ -28,11 +28,10 @@ use std::gpu::{
 };
 use std::gpu_alloc::{GpuString};
 
-#[link(name = "cuda")]
 extern "C" {
-    fn cuMemHostAlloc(pp: usize, bytesize: usize, flags: u32) -> i32;
-    fn cuMemFreeHost(p: usize) -> i32;
-    fn cuMemHostGetDevicePointer_v2(pdptr: usize, p: usize, flags: u32) -> i32;
+    fn glo_abi_cu_mem_host_alloc(pp: usize, bytesize: usize, flags: u32) -> i32;
+    fn glo_abi_cu_mem_free_host(p: usize) -> i32;
+    fn glo_abi_cu_mem_host_get_device_ptr(pdptr: usize, p: usize, flags: u32) -> i32;
 }
 
 // ================================================================
@@ -536,13 +535,13 @@ impl HostcallServer {
         let n = next_pow2_slots(num_slots);
         let total = (HC_HEADER_BYTES as usize) + (n as usize) * (HC_SLOT_BYTES as usize);
         let hp = [0usize; 1];
-        let rc = unsafe { cuMemHostAlloc(ptr_address(ptr_const(fixed_ptr(&hp))), total, CU_MEMHOSTALLOC_DEVICEMAP) };
+        let rc = unsafe { glo_abi_cu_mem_host_alloc(ptr_address(ptr_const(fixed_ptr(&hp))), total, CU_MEMHOSTALLOC_DEVICEMAP) };
         if(rc != 0i32) { Err(rc) } else {
             let host_addr = hp[0];
             let dp = [0u64; 1];
-            let rc2 = unsafe { cuMemHostGetDevicePointer_v2(ptr_address(ptr_const(fixed_ptr(&dp))), host_addr, 0u32) };
+            let rc2 = unsafe { glo_abi_cu_mem_host_get_device_ptr(ptr_address(ptr_const(fixed_ptr(&dp))), host_addr, 0u32) };
             if(rc2 != 0i32) {
-                let _ = unsafe { cuMemFreeHost(host_addr) };
+                let _ = unsafe { glo_abi_cu_mem_free_host(host_addr) };
                 Err(rc2)
             } else {
                 // Zero-initialize header and all slot states to `HC_STATE_FREE`.
@@ -717,7 +716,7 @@ impl HostcallServer {
     pub fn free(self: HostcallServer) {
         let HostcallServer { host_ptr, dev_ptr: _, num_slots: _, slot_mask: _, total_bytes: _, is_cuda_pinned, rng_state: _ } = self;
         when(host_ptr != 0u64) {
-            if(is_cuda_pinned) { let _ = unsafe { cuMemFreeHost(host_ptr as usize) }; () }
+            if(is_cuda_pinned) { let _ = unsafe { glo_abi_cu_mem_free_host(host_ptr as usize) }; () }
             else { unsafe { mem_free(host_ptr as usize) } }
         }
     }
