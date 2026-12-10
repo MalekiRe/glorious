@@ -487,6 +487,91 @@ fn bb_void(b: &mut BcBuilder, inst: IrInst) {
     when(b.dbg_on) { Vec::push(&mut b.body.block_locs[b.cur_bb], (b.cur_line, b.cur_col)) }
 }
 
+fn emit_cas_one(b: &mut BcBuilder, vp: IrVal, vexp: IrVal, vdes: IrVal, sord: usize, ford: usize, aal: usize, is_weak: Bool) -> (IrVal, IrVal) {
+    let pair = bb_emit(b, IrInst::CmpXchg(vp, vexp, vdes, sord, ford, aal, is_weak));
+    (bb_emit(b, IrInst::ExtractVal(pair, 0)), bb_emit(b, IrInst::ExtractVal(pair, 1)))
+}
+
+fn emit_cas_ord_dispatch(
+    b: &mut BcBuilder, vp: IrVal, vexp: IrVal, vdes: IrVal, ity: IrTy, aal: usize, is_weak: Bool,
+    c_succ: Option<i64>, v_succ: IrVal, c_fail: Option<i64>, v_fail: IrVal
+) -> (IrVal, IrVal) {
+    match((c_succ, c_fail)) {
+        (Some(sc), Some(fc)) =>
+            let sord = llvm_rmw_ord(sc);
+            emit_cas_one(b, vp, vexp, vdes, sord, llvm_cas_fail_ord(fc, sord), aal, is_weak),
+        (Some(sc), None) =>
+            let sord = llvm_rmw_ord(sc);
+            if(sord == 2 or { sord == 4 }) {
+                emit_cas_one(b, vp, vexp, vdes, sord, 2usize, aal, is_weak)
+            } else if(sord == 3 or { sord == 5 }) {
+                let z = bb_const(b, IrConst::Int(IrTy::I32, 0i64));
+                let is_m = bb_emit(b, IrInst::Cmp(ICMP_EQ, v_fail, z));
+                let (b_m, b_a, join_bb) = (bb_new(b), bb_new(b), bb_new(b));
+                Vec::push(&mut b.body.emit_order, b_m); Vec::push(&mut b.body.emit_order, b_a); Vec::push(&mut b.body.emit_order, join_bb);
+                bb_void(b, IrInst::CondBr(is_m, b_m, b_a));
+                b.cur_bb = b_m; let (o0, k0) = emit_cas_one(b, vp, vexp, vdes, sord, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+                b.cur_bb = b_a; let (o1, k1) = emit_cas_one(b, vp, vexp, vdes, sord, 3usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+                b.cur_bb = join_bb;
+                (bb_emit(b, IrInst::Phi(ity, Vec::from_array([(o0, b_m), (o1, b_a)]))),
+                 bb_emit(b, IrInst::Phi(IrTy::I1, Vec::from_array([(k0, b_m), (k1, b_a)]))))
+            } else {
+                let (b_m, b_a, b_s, join_bb) = (bb_new(b), bb_new(b), bb_new(b), bb_new(b));
+                Vec::push(&mut b.body.emit_order, b_m); Vec::push(&mut b.body.emit_order, b_a);
+                Vec::push(&mut b.body.emit_order, b_s); Vec::push(&mut b.body.emit_order, join_bb);
+                bb_void(b, IrInst::Switch(IrTy::I32, v_fail, b_s, Vec::from_array([(0i64, b_m), (1i64, b_a), (2i64, b_a), (3i64, b_a)])));
+                b.cur_bb = b_m; let (o0, k0) = emit_cas_one(b, vp, vexp, vdes, 6usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+                b.cur_bb = b_a; let (o1, k1) = emit_cas_one(b, vp, vexp, vdes, 6usize, 3usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+                b.cur_bb = b_s; let (o2, k2) = emit_cas_one(b, vp, vexp, vdes, 6usize, 6usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+                b.cur_bb = join_bb;
+                (bb_emit(b, IrInst::Phi(ity, Vec::from_array([(o0, b_m), (o1, b_a), (o2, b_s)]))),
+                 bb_emit(b, IrInst::Phi(IrTy::I1, Vec::from_array([(k0, b_m), (k1, b_a), (k2, b_s)]))))
+            },
+        (None, Some(fc)) =>
+            let (b0, b1, b2, b3, b4, join_bb) = (bb_new(b), bb_new(b), bb_new(b), bb_new(b), bb_new(b), bb_new(b));
+            Vec::push(&mut b.body.emit_order, b0); Vec::push(&mut b.body.emit_order, b1); Vec::push(&mut b.body.emit_order, b2);
+            Vec::push(&mut b.body.emit_order, b3); Vec::push(&mut b.body.emit_order, b4); Vec::push(&mut b.body.emit_order, join_bb);
+            bb_void(b, IrInst::Switch(IrTy::I32, v_succ, b4, Vec::from_array([(0i64, b0), (1i64, b1), (2i64, b2), (3i64, b3)])));
+            b.cur_bb = b0; let (o0, k0) = emit_cas_one(b, vp, vexp, vdes, 2usize, llvm_cas_fail_ord(fc, 2usize), aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b1; let (o1, k1) = emit_cas_one(b, vp, vexp, vdes, 3usize, llvm_cas_fail_ord(fc, 3usize), aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b2; let (o2, k2) = emit_cas_one(b, vp, vexp, vdes, 4usize, llvm_cas_fail_ord(fc, 4usize), aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b3; let (o3, k3) = emit_cas_one(b, vp, vexp, vdes, 5usize, llvm_cas_fail_ord(fc, 5usize), aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b4; let (o4, k4) = emit_cas_one(b, vp, vexp, vdes, 6usize, llvm_cas_fail_ord(fc, 6usize), aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = join_bb;
+            (bb_emit(b, IrInst::Phi(ity, Vec::from_array([(o0, b0), (o1, b1), (o2, b2), (o3, b3), (o4, b4)]))),
+             bb_emit(b, IrInst::Phi(IrTy::I1, Vec::from_array([(k0, b0), (k1, b1), (k2, b2), (k3, b3), (k4, b4)])))),
+        (None, None) =>
+            let z = bb_const(b, IrConst::Int(IrTy::I32, 0i64));
+            let f_is_m = bb_emit(b, IrInst::Cmp(ICMP_EQ, v_fail, z));
+            let (b_mon, b_rel) = (bb_new(b), bb_new(b));
+            let (b_acq_d, b_acq_m, b_acq_a) = (bb_new(b), bb_new(b), bb_new(b));
+            let (b_ar_d, b_ar_m, b_ar_a) = (bb_new(b), bb_new(b), bb_new(b));
+            let (b_sc_d, b_sc_m, b_sc_a, b_sc_s) = (bb_new(b), bb_new(b), bb_new(b), bb_new(b));
+            let join_bb = bb_new(b);
+            Vec::push(&mut b.body.emit_order, b_mon); Vec::push(&mut b.body.emit_order, b_rel);
+            Vec::push(&mut b.body.emit_order, b_acq_d); Vec::push(&mut b.body.emit_order, b_acq_m); Vec::push(&mut b.body.emit_order, b_acq_a);
+            Vec::push(&mut b.body.emit_order, b_ar_d); Vec::push(&mut b.body.emit_order, b_ar_m); Vec::push(&mut b.body.emit_order, b_ar_a);
+            Vec::push(&mut b.body.emit_order, b_sc_d); Vec::push(&mut b.body.emit_order, b_sc_m); Vec::push(&mut b.body.emit_order, b_sc_a); Vec::push(&mut b.body.emit_order, b_sc_s);
+            Vec::push(&mut b.body.emit_order, join_bb);
+            bb_void(b, IrInst::Switch(IrTy::I32, v_succ, b_sc_d, Vec::from_array([(0i64, b_mon), (1i64, b_acq_d), (2i64, b_rel), (3i64, b_ar_d)])));
+            b.cur_bb = b_mon; let (o0, k0) = emit_cas_one(b, vp, vexp, vdes, 2usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_rel; let (o1, k1) = emit_cas_one(b, vp, vexp, vdes, 4usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_acq_d; bb_void(b, IrInst::CondBr(f_is_m, b_acq_m, b_acq_a));
+            b.cur_bb = b_acq_m; let (o2, k2) = emit_cas_one(b, vp, vexp, vdes, 3usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_acq_a; let (o3, k3) = emit_cas_one(b, vp, vexp, vdes, 3usize, 3usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_ar_d; bb_void(b, IrInst::CondBr(f_is_m, b_ar_m, b_ar_a));
+            b.cur_bb = b_ar_m; let (o4, k4) = emit_cas_one(b, vp, vexp, vdes, 5usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_ar_a; let (o5, k5) = emit_cas_one(b, vp, vexp, vdes, 5usize, 3usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_sc_d; bb_void(b, IrInst::Switch(IrTy::I32, v_fail, b_sc_s, Vec::from_array([(0i64, b_sc_m), (1i64, b_sc_a), (2i64, b_sc_a), (3i64, b_sc_a)])));
+            b.cur_bb = b_sc_m; let (o6, k6) = emit_cas_one(b, vp, vexp, vdes, 6usize, 2usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_sc_a; let (o7, k7) = emit_cas_one(b, vp, vexp, vdes, 6usize, 3usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = b_sc_s; let (o8, k8) = emit_cas_one(b, vp, vexp, vdes, 6usize, 6usize, aal, is_weak); bb_void(b, IrInst::Br(join_bb));
+            b.cur_bb = join_bb;
+            (bb_emit(b, IrInst::Phi(ity, Vec::from_array([(o0, b_mon), (o1, b_rel), (o2, b_acq_m), (o3, b_acq_a), (o4, b_ar_m), (o5, b_ar_a), (o6, b_sc_m), (o7, b_sc_a), (o8, b_sc_s)]))),
+             bb_emit(b, IrInst::Phi(IrTy::I1, Vec::from_array([(k0, b_mon), (k1, b_rel), (k2, b_acq_m), (k3, b_acq_a), (k4, b_ar_m), (k5, b_ar_a), (k6, b_sc_m), (k7, b_sc_a), (k8, b_sc_s)]))))
+    }
+}
+
 fn short_sym_tail<'a>(s: &'a str) -> &'a str {
     let bs = s.as_bytes();
     let mut last = 0usize;
@@ -1384,11 +1469,13 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                     SOp::Load(p, _) =>
                         let rhi = if(inst.ty is STy::I8 and { inst.range_hi >= 2 } and { inst.range_hi <= 127 }) { inst.range_hi } else { 0 };
                         let (vp, pal, tal) = (gva(&mut b, &vmap, f, p, STy::Ptr, false), if(p < nv) { val_al[p] } else { 1 }, sty_align(inst.ty));
-                        bb_emit(&mut b, IrInst::Load(rty, vp, if(pal < tal) { pal } else { tal }, rhi)),
+                        let eff_pal = if(inst.align_hint > pal) { inst.align_hint } else { pal };
+                        bb_emit(&mut b, IrInst::Load(rty, vp, if(eff_pal < tal) { eff_pal } else { tal }, rhi)),
                     SOp::Store(p, v, _) =>
                         let (vv, vp) = (gv(&mut b, &vmap, f, v), gva(&mut b, &vmap, f, p, STy::Ptr, false));
                         let (pal, tal) = (if(p < nv) { val_al[p] } else { 1 }, sty_align(f.val_tys[v]));
-                        bb_void(&mut b, IrInst::Store(vv, vp, if(pal < tal) { pal } else { tal })); IrVal::Empty,
+                        let eff_pal = if(inst.align_hint > pal) { inst.align_hint } else { pal };
+                        bb_void(&mut b, IrInst::Store(vv, vp, if(eff_pal < tal) { eff_pal } else { tal })); IrVal::Empty,
                     SOp::Memcpy(d, s, n) =>
                         let (vd, vs, vn) = (gva(&mut b, &vmap, f, d, STy::Ptr, false), gva(&mut b, &vmap, f, s, STy::Ptr, false), gva(&mut b, &vmap, f, n, STy::I64, false));
                         let (ad, as_) = (if(d < nv) { val_al[d] } else { 1 }, if(s < nv) { val_al[s] } else { 1 });
@@ -1642,20 +1729,41 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                                     b.cur_bb = join_bb
                             };
                             IrVal::Empty
-                        } else if(akind == 4 and { asp.len == 6 } and { const_i64_of_sfn(f, &def_i, f.args[asp.start + 3]).is_some() } and { const_i64_of_sfn(f, &def_i, f.args[asp.start + 4]).is_some() } and { const_i64_of_sfn(f, &def_i, f.args[asp.start + 5]).is_some() }) {
-                            let wk = match(const_i64_of_sfn(f, &def_i, f.args[asp.start + 3])) { Some(x) => x, None => 0i64 };
-                            let sc = match(const_i64_of_sfn(f, &def_i, f.args[asp.start + 4])) { Some(x) => x, None => 4i64 };
-                            let fc = match(const_i64_of_sfn(f, &def_i, f.args[asp.start + 5])) { Some(x) => x, None => 4i64 };
-                            let sord = llvm_rmw_ord(sc);
-                            let ford = llvm_cas_fail_ord(fc, sord);
+                        } else if(akind == 4 and { asp.len == 6 }) {
+                            let c_wk = const_i64_of_sfn(f, &def_i, f.args[asp.start + 3]);
+                            let c_sc = const_i64_of_sfn(f, &def_i, f.args[asp.start + 4]);
+                            let c_fc = const_i64_of_sfn(f, &def_i, f.args[asp.start + 5]);
                             let vp = gva(&mut b, &vmap, f, f.args[asp.start], STy::Ptr, false);
                             let vep = gva(&mut b, &vmap, f, f.args[asp.start + 1], STy::Ptr, false);
                             let vdes = gva(&mut b, &vmap, f, f.args[asp.start + 2], asty, false);
+                            let v_sc = if(c_sc.is_some()) { IrVal::Empty } else { gva(&mut b, &vmap, f, f.args[asp.start + 4], STy::I32, false) };
+                            let v_fc = if(c_fc.is_some()) { IrVal::Empty } else { gva(&mut b, &vmap, f, f.args[asp.start + 5], STy::I32, false) };
                             let ity = sty_to_ir(asty);
                             let vexp = bb_emit(&mut b, IrInst::Load(ity, vep, aal, 0));
-                            let pair = bb_emit(&mut b, IrInst::CmpXchg(vp, vexp, vdes, sord, ford, aal, wk != 0i64));
-                            let old = bb_emit(&mut b, IrInst::ExtractVal(pair, 0));
-                            let ok1 = bb_emit(&mut b, IrInst::ExtractVal(pair, 1));
+                            let (old, ok1) = match(c_wk) {
+                                Some(wk) => emit_cas_ord_dispatch(&mut b, vp, vexp, vdes, ity, aal, wk != 0i64, c_sc, v_sc, c_fc, v_fc),
+                                None =>
+                                    let v_wk = gva(&mut b, &vmap, f, f.args[asp.start + 3], STy::I32, false);
+                                    let z = bb_const(&mut b, IrConst::Int(IrTy::I32, 0i64));
+                                    let is_w = bb_emit(&mut b, IrInst::Cmp(ICMP_NE, v_wk, z));
+                                    let (b_wk, b_st) = (bb_new(&mut b), bb_new(&mut b));
+                                    Vec::push(&mut b.body.emit_order, b_wk);
+                                    bb_void(&mut b, IrInst::CondBr(is_w, b_wk, b_st));
+                                    b.cur_bb = b_wk;
+                                    let (ow, kw) = emit_cas_ord_dispatch(&mut b, vp, vexp, vdes, ity, aal, true, c_sc, v_sc, c_fc, v_fc);
+                                    let wk_end = b.cur_bb;
+                                    Vec::push(&mut b.body.emit_order, b_st);
+                                    b.cur_bb = b_st;
+                                    let (os, ks) = emit_cas_ord_dispatch(&mut b, vp, vexp, vdes, ity, aal, false, c_sc, v_sc, c_fc, v_fc);
+                                    let st_end = b.cur_bb;
+                                    let w_join = bb_new(&mut b);
+                                    Vec::push(&mut b.body.emit_order, w_join);
+                                    b.cur_bb = wk_end; bb_void(&mut b, IrInst::Br(w_join));
+                                    b.cur_bb = st_end; bb_void(&mut b, IrInst::Br(w_join));
+                                    b.cur_bb = w_join;
+                                    (bb_emit(&mut b, IrInst::Phi(ity, Vec::from_array([(ow, wk_end), (os, st_end)]))),
+                                     bb_emit(&mut b, IrInst::Phi(IrTy::I1, Vec::from_array([(kw, wk_end), (ks, st_end)]))))
+                            };
                             bb_void(&mut b, IrInst::Store(old, vep, aal));
                             if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, ok1, STy::I1, inst.ty, false) }
                         } else {
@@ -1980,6 +2088,7 @@ fn scan_sfn_refs(
                     let (akind, _, _, _) = classify_atomic_ext(nm);
                     let lowered_inline = (akind == 1 and { asp.len == 2 })
                         or { (akind == 2 or { akind == 3 }) and { asp.len == 3 } }
+                        or { akind == 4 and { asp.len == 6 } }
                         or { akind == 5 and { asp.len == 1 } };
                     when(not(lowered_inline)) {
                         need_ext[eid] = true;
@@ -2156,6 +2265,73 @@ fn emit_shard_bc(
             }
         }
     } };
+    // Compute auto-alwaysinline hints (strictly inside `emit_shard_bc`):
+    //   1. Small non-recursive wrappers around `glo_intr_atomic_*` (and 1-hop callers) so
+    //      dynamic ordering switches fold to single hardware instructions at every call site.
+    //   2. Single-caller internal non-recursive loop helpers (`while` bodies) so LLVM's
+    //      AlwaysInliner merges them into their sole caller BEFORE LoopRotate, enabling
+    //      ConstraintElimination + LoopVectorize to delete redundant slice bounds checks.
+    let (mut call_cnt, mut sole_caller, mut fn_addr_taken, mut calls_self, mut has_loop, mut has_atomic) = (
+        Vec::filled(n_fns, 0usize), Vec::filled(n_fns, SNO), Vec::filled(n_fns, false),
+        Vec::filled(n_fns, false), Vec::filled(n_fns, false), Vec::filled(n_fns, false)
+    );
+    for_n(n_fns) { fi =>
+        let f = &sp.fns[fi];
+        let nb = f.blocks.len();
+        when(nb > 0) {
+            for_n(nb) { bi =>
+                for_n(f.blocks[bi].insts.len()) { ki =>
+                    let inst = f.insts[f.blocks[bi].insts[ki]];
+                    when(not(inst.dead)) { match(inst.op) {
+                        SOp::Call(cid, _) => when(cid < n_fns) {
+                            call_cnt[cid] = call_cnt[cid] + 1;
+                            sole_caller[cid] = if(call_cnt[cid] == 1) { fi } else { SNO };
+                            when(cid == fi) { calls_self[fi] = true }
+                        },
+                        SOp::FnAddr(cid) => when(cid < n_fns) { fn_addr_taken[cid] = true },
+                        SOp::CallExt(eid, _) => when(eid < n_exts) {
+                            let (ak, _, _, _) = classify_atomic_ext(sp.ext_names[eid].as_str());
+                            when(ak != 0) { has_atomic[fi] = true }
+                        },
+                        _ => ()
+                    } }
+                };
+                match(f.blocks[bi].term) {
+                    STerm::Br(tb, _) => when(tb <= bi) { has_loop[fi] = true },
+                    STerm::CondBr(_, tb, _, fb, _) => when(tb <= bi or { fb <= bi }) { has_loop[fi] = true },
+                    STerm::Switch(_, db, _, cs) =>
+                        when(db <= bi) { has_loop[fi] = true };
+                        for_n(cs.len) { j => when(f.sw_cases[cs.start + j].1 <= bi) { has_loop[fi] = true } },
+                    _ => ()
+                }
+            }
+        }
+    };
+    let (mut auto_ai_atom, mut auto_ai_loop) = (Vec::filled(n_fns, false), Vec::filled(n_fns, false));
+    for_n(n_fns) { fi =>
+        let f = &sp.fns[fi];
+        when(f.blocks.len() > 0 and { not(is_exported_sfn(f)) } and { not(calls_self[fi]) }
+             and { int_and(f.inline_hint, 4usize) == 0 } and { int_and(f.inline_hint, 3usize) != INLINE_NEVER }) {
+            let mut calls_atomic_helper = false;
+            let mut calls_own_caller = false;
+            let sc = sole_caller[fi];
+            when(f.insts.len() <= 256) {
+                for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+                    let inst = f.insts[f.blocks[bi].insts[ki]];
+                    when(not(inst.dead)) { match(inst.op) {
+                        SOp::Call(cid, _) => when(cid < n_fns) {
+                            when(has_atomic[cid] and { sp.fns[cid].insts.len() <= 96 }) { calls_atomic_helper = true };
+                            when(sc != SNO and { cid == sc }) { calls_own_caller = true }
+                        },
+                        _ => ()
+                    } }
+                } }
+            };
+            when((has_atomic[fi] or { calls_atomic_helper }) and { f.insts.len() <= 96 }) { auto_ai_atom[fi] = true };
+            when(call_cnt[fi] == 1 and { not(fn_addr_taken[fi]) } and { has_loop[fi] }
+                 and { not(calls_own_caller) } and { f.insts.len() <= 256 }) { auto_ai_loop[fi] = true }
+        }
+    };
     let (mut fn_vid, mut def_order): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, 0usize), Vec::with_capacity(shard_fns.len()));
     let empty_ap_s: Vec<usize> = Vec::new();
     for_n(n_fns) { fi => when(need_fn[fi]) {
@@ -2188,9 +2364,10 @@ fn emit_shard_bc(
         let (n_p_eff, fty, cc) = (pts.len(), ty_fn(&mut m, false, rt, pts), if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C });
         let link = if(is_avail) { LINK_AVAIL_EXT } else if(not(is_def) or { is_exp } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL } else { LINK_INTERNAL };
         let is_cold = int_and(f.inline_hint, 4usize) != 0;
+        let use_auto_ai = is_def and { auto_ai_atom[fi] or { auto_ai_loop[fi] and { link == LINK_INTERNAL } } };
         let fn_h = if(is_cold) { if(not(f.is_unw_ret)) { 5usize } else { 2usize } }
             else if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { 4usize }
-            else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS) { 3usize } else { 0usize };
+            else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS or { use_auto_ai }) { 3usize } else { 0usize };
         let mk = if(f.mem_kind == 1) { if(f.is_acyclic) { 4usize } else { 1usize } } else if(f.mem_kind == 2) { if(f.is_acyclic) { 5usize } else { 2usize } } else { 0usize };
         let ret_noundef = not(is_exp) and { is_scalar_or_ptr_ir(eff_rty) };
         let aid = intern_fn_attrs(&mut m, if(is_def or { is_cold }) { fn_h } else { 0 }, mk, ret_noundef, &pa);
