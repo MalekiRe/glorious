@@ -1,16 +1,89 @@
 // Failures several modules share, as the library specification lists them
-// (32).
-
-// A mark used on what it was not taken from, or after that was cut back.
-pub enum MarkError { WrongOwner, Stale, OutOfRange, NotTop }
-// A stretch that is not within what it is a stretch of.
-pub struct RangeError { pub offset: usize, pub length: usize }
-// Room that could not be made.
-pub enum ReserveError { CapacityOverflow }
-// More things than a place can number.
-pub struct IndexOverflow;
+// (32), together with the core `Error` trait.
 
 // Why the operating system refused, and what kind of failure that is: the
 // prelude's, as `Console` is (`console.glorious`).
 pub use prelude::{IoError};
 pub use prelude::error_kind::{ErrorKind};
+
+// Common interface for error types (Rust's `std::error::Error`): every error
+// formats for display and may report a human-readable description or underlying
+// cause text.
+pub trait Error: Display {
+    fn description(e: &Self) -> String { to_string(e) }
+    fn source_message(_e: &Self) -> Option<String> { None }
+}
+
+// A mark used on what it was not taken from, or after that was cut back.
+pub enum MarkError { WrongOwner, Stale, OutOfRange, NotTop }
+impl Display for MarkError {
+    fn fmt(e: &MarkError, out: &mut Formatter) {
+        match(e) {
+            &MarkError::WrongOwner => Formatter::write_str(out, "mark belongs to a different owner"),
+            &MarkError::Stale => Formatter::write_str(out, "mark is stale"),
+            &MarkError::OutOfRange => Formatter::write_str(out, "mark is out of range"),
+            &MarkError::NotTop => Formatter::write_str(out, "mark is not the top mark")
+        }
+    }
+}
+impl Debug for MarkError {
+    fn fmt(e: &MarkError, out: &mut Formatter) {
+        match(e) {
+            &MarkError::WrongOwner => Formatter::write_str(out, "MarkError::WrongOwner"),
+            &MarkError::Stale => Formatter::write_str(out, "MarkError::Stale"),
+            &MarkError::OutOfRange => Formatter::write_str(out, "MarkError::OutOfRange"),
+            &MarkError::NotTop => Formatter::write_str(out, "MarkError::NotTop")
+        }
+    }
+}
+impl Error for MarkError {}
+
+// A stretch that is not within what it is a stretch of.
+pub struct RangeError { pub offset: usize, pub length: usize }
+impl Display for RangeError {
+    fn fmt(e: &RangeError, out: &mut Formatter) {
+        Formatter::write_str(out, "range error (offset=");
+        Display::fmt(&e.offset, out);
+        Formatter::write_str(out, ", length=");
+        Display::fmt(&e.length, out);
+        Formatter::write_str(out, ")")
+    }
+}
+impl Debug for RangeError {
+    fn fmt(e: &RangeError, out: &mut Formatter) {
+        Formatter::write_str(out, "RangeError { offset: ");
+        Debug::fmt(&e.offset, out);
+        Formatter::write_str(out, ", length: ");
+        Debug::fmt(&e.length, out);
+        Formatter::write_str(out, " }")
+    }
+}
+impl Error for RangeError {}
+
+// Room that could not be made.
+pub enum ReserveError { CapacityOverflow }
+impl Display for ReserveError {
+    fn fmt(_e: &ReserveError, out: &mut Formatter) { Formatter::write_str(out, "capacity overflow") }
+}
+impl Debug for ReserveError {
+    fn fmt(_e: &ReserveError, out: &mut Formatter) { Formatter::write_str(out, "ReserveError::CapacityOverflow") }
+}
+impl Error for ReserveError {}
+
+// More things than a place can number.
+pub struct IndexOverflow;
+impl Display for IndexOverflow {
+    fn fmt(_e: &IndexOverflow, out: &mut Formatter) { Formatter::write_str(out, "index overflow") }
+}
+impl Debug for IndexOverflow {
+    fn fmt(_e: &IndexOverflow, out: &mut Formatter) { Formatter::write_str(out, "IndexOverflow") }
+}
+impl Error for IndexOverflow {}
+
+impl Display for IoError {
+    fn fmt(e: &IoError, out: &mut Formatter) {
+        Formatter::write_str(out, "os error ");
+        Display::fmt(&e.code, out)
+    }
+}
+impl Error for IoError {}
