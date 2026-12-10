@@ -23,7 +23,7 @@
 # of building one. `GLORIOUS_HOME` and `GLORIOUS_REGISTRY` are the test's own.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../../../../.." && pwd)
+repo=$(cd "$here/../../../.." && pwd)
 GLORIOUS=${GLORIOUS:-$repo/build/bootstrap/glorious2}
 GLORIOUS_LIBRARY=${GLORIOUS_LIBRARY:-$repo/library}
 GLORIOUS_RT=${GLORIOUS_RT:-$repo/compiler/runtime/libglorious_rt.a}

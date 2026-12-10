@@ -8,6 +8,9 @@ pub struct Config {
     pub include_dirs: Vec<String>,
     pub defines: Vec<String>,
     pub link_libs: Vec<String>,
+    pub link_search_dirs: Vec<String>,
+    pub pkg_configs: Vec<String>,
+    pub pkg_config_path: String,
     pub allowlist: Vec<String>,
     pub blocklist: Vec<String>,
     pub include_headers: Vec<String>,
@@ -20,7 +23,7 @@ pub struct Config {
 }
 
 pub fn usage_text() -> &'static str {
-    "usage: glorious-bindgen <header.h> [OPTIONS]\n\nOptions:\n  -o, --output <file>         Write generated bindings to <file> (default: stdout)\n  -I <dir>                    Add include search directory (repeatable)\n  -D <MACRO[=VAL]>            Define preprocessor macro (repeatable)\n  --link <lib>                Emit #[link(name = \"<lib>\")] on extern \"C\" blocks (repeatable)\n  --allowlist <prefix>        Only emit symbols starting with <prefix> (repeatable)\n  --blocklist <prefix>        Exclude symbols starting with <prefix> (repeatable)\n  --include-header <substr>   Also include declarations from headers matching <substr> (repeatable)\n  --verify-layout             Query Clang sizeof/alignof and emit comptime_assert layout checks\n  --c-std <std>               C language standard (default: c11; e.g. c11, c17, gnu11)\n  --clang <path>              Path to clang executable (default: /usr/bin/clang)\n  --clang-arg <arg>           Pass an extra argument verbatim to clang (repeatable)\n  --module-doc <text>         Add a module documentation comment to the banner\n  -h, --help                  Show this help message"
+    "usage: glorious-bindgen <header.h> [OPTIONS]\n\nOptions:\n  -o, --output <file>         Write generated bindings to <file> (default: stdout)\n  -I <dir>                    Add include search directory (repeatable)\n  -D <MACRO[=VAL]>            Define preprocessor macro (repeatable)\n  --link <lib>, --link-lib <lib>\n                              Emit // link: -l<lib> & #[link(name = \"<lib>\")] metadata (repeatable)\n  --pkg-config <lib>          Query `pkg-config --cflags --libs <lib>` for includes & linkage (repeatable)\n  --pkg-config-bin <path>     Path to pkg-config executable (default: pkg-config)\n  --allowlist <prefix>        Only emit symbols starting with <prefix> (repeatable)\n  --blocklist <prefix>        Exclude symbols starting with <prefix> (repeatable)\n  --include-header <substr>   Also include declarations from headers matching <substr> (repeatable)\n  --verify-layout             Query Clang sizeof/alignof and emit comptime_assert layout checks\n  --c-std <std>               C language standard (default: c11; e.g. c99, c11, c17, gnu11)\n  --clang <path>              Path to clang executable (default: /usr/bin/clang)\n  --clang-arg <arg>           Pass an extra argument verbatim to clang (repeatable)\n  --module-doc <text>         Add a module documentation comment to the banner\n  -h, --help                  Show this help message"
 }
 
 pub fn default_config() -> Config {
@@ -30,6 +33,9 @@ pub fn default_config() -> Config {
         include_dirs: Vec::new(),
         defines: Vec::new(),
         link_libs: Vec::new(),
+        link_search_dirs: Vec::new(),
+        pkg_configs: Vec::new(),
+        pkg_config_path: String::from("pkg-config"),
         allowlist: Vec::new(),
         blocklist: Vec::new(),
         include_headers: Vec::new(),
@@ -68,10 +74,18 @@ pub fn parse_args(argv: &Vec<String>) -> Result<Config, String> {
             Vec::push(&mut cfg.defines, clone(&argv[i]))
         } else if(arg.starts_with("-D") and { arg.len() > 2 }) {
             Vec::push(&mut cfg.defines, String::from(arg.slice(2, arg.len())))
-        } else if(arg == "--link") {
-            when(not(has_next)) { return(Err(String::from("missing library name after `--link`")), @parse_args) };
+        } else if(arg == "--link" or { arg == "--link-lib" }) {
+            when(not(has_next)) { return(Err(str_cat(("missing library name after `", arg, "`"))), @parse_args) };
             i = i + 1;
             Vec::push(&mut cfg.link_libs, clone(&argv[i]))
+        } else if(arg == "--pkg-config") {
+            when(not(has_next)) { return(Err(String::from("missing package name after `--pkg-config`")), @parse_args) };
+            i = i + 1;
+            Vec::push(&mut cfg.pkg_configs, clone(&argv[i]))
+        } else if(arg == "--pkg-config-bin") {
+            when(not(has_next)) { return(Err(String::from("missing path after `--pkg-config-bin`")), @parse_args) };
+            i = i + 1;
+            cfg.pkg_config_path = clone(&argv[i])
         } else if(arg == "--allowlist") {
             when(not(has_next)) { return(Err(String::from("missing prefix after `--allowlist`")), @parse_args) };
             i = i + 1;
