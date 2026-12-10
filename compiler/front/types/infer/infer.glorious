@@ -1935,16 +1935,23 @@ fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: 
     let (args, c_at) = (hspan_vec(&cx.hir, args_sp), start_of(p, cx, cx.hir.ex_cst[callee]));
     when(args.len() == 2) {
         let ff_d = match(cx.hir.ex[callee]) {
-            HExpr::Decl(d, _, _) => if(d == lang_fn(p, cx, "for_fields")) { 1 } else if(d == lang_fn(p, cx, "for_fields_mut")) { 2 } else { 0 },
+            HExpr::Decl(d, _, _) =>
+                if(d == lang_fn(p, cx, "for_fields")) { 1 }
+                else if(d == lang_fn(p, cx, "for_fields_mut")) { 2 }
+                else if(d == lang_fn(p, cx, "for_variants")) { 3 }
+                else if(d == lang_fn(p, cx, "for_variants_mut")) { 4 }
+                else { 0 },
             _ => 0
         };
         when(ff_d != 0) {
-            let (is_mut, tv) = (ff_d == 2, fresh(&mut cx.s));
+            let (is_mut, is_var, tv) = (ff_d == 2 or { ff_d == 4 }, ff_d >= 3, fresh(&mut cx.s));
             let val_ref = reference(&mut cx.s, is_mut, tv);
-            check_with(p, cx, args[0], val_ref, false) { _, _ => String::from(if(is_mut) { "argument 1 of `for_fields_mut`" } else { "argument 1 of `for_fields`" }) };
+            check_with(p, cx, args[0], val_ref, false) { _, _ =>
+                String::from(if(ff_d == 1) { "argument 1 of `for_fields`" } else if(ff_d == 2) { "argument 1 of `for_fields_mut`" } else if(ff_d == 3) { "argument 1 of `for_variants`" } else { "argument 1 of `for_variants_mut`" })
+            };
             let tx = find(&cx.s, tv);
             let tn = cx.s.nodes[tx];
-            let homo_ty = if(tn.k == T_TUPLE and { tn.n > 0 }) {
+            let homo_ty = if(is_var) { NONE } else if(tn.k == T_TUPLE and { tn.n > 0 }) {
                 let f0 = find(&cx.s, kid(&cx.s, tx, 0));
                 if(all_of(tn.n) { ki => same_struct(cx, f0, kid(&cx.s, tx, ki)) }) { f0 } else { NONE }
             } else if(tn.k == T_CON and { cx.s.heads[tn.h].decl != NONE }) {
@@ -1956,14 +1963,68 @@ fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: 
                     if(fts.len() > 0 and { all_of(fts.len()) { ki => same_struct(cx, fts[0], fts[ki]) } }) { find(&cx.s, fts[0]) } else { NONE }
                 } else { NONE }
             } else { NONE };
-            let (sl, f_elem, row) = (life(&mut cx.s), if(homo_ty != NONE) { homo_ty } else { rigid(&mut cx.s, str_cat(("%__ct_field_", at)).as_str()) }, fresh(&mut cx.s));
+            let (sl, f_elem, row) = (
+                life(&mut cx.s),
+                if(homo_ty != NONE) { homo_ty } else { rigid(&mut cx.s, str_cat((if(is_var) { "%__ct_field_var_" } else { "%__ct_field_" }, at)).as_str()) },
+                fresh(&mut cx.s)
+            );
             let (str_ty, f_ref) = (con1(&mut cx.s, "StrRef", sl), reference(&mut cx.s, is_mut, f_elem));
             let u = cx.s.unit;
             let want_cb = callable(&mut cx.s, &Vec::from_array([str_ty, f_ref]), u, &Vec::new(), row);
             let got_cb = callable_of(p, cx, args[1], want_cb);
             cx.hir.ex_ty[args[1]] = got_cb;
             let gcx = find(&cx.s, got_cb);
-            when(cx.s.nodes[gcx].k == T_FN) { let (es, _) = fn_row(&cx.s, gcx); for_n(es.len()) { ei => Vec::push(&mut cx.effs, es[ei]) } };
+            when(cx.s.nodes[gcx].k == T_FN) {
+                let (es, rtail) = fn_row(&cx.s, gcx);
+                for_n(es.len()) { ei => Vec::push(&mut cx.effs, es[ei]); Vec::push(&mut cx.eff_spans, (at, at)) };
+                when(rtail != NONE) { record_row_tail(cx, rtail, at, 0) }
+            };
+            return(cx.s.unit, @infer_call)
+        }
+    };
+    when(args.len() == 3) {
+        let fp_d = match(cx.hir.ex[callee]) {
+            HExpr::Decl(d, _, _) =>
+                if(d == lang_fn(p, cx, "for_fields_pair")) { 1 }
+                else if(d == lang_fn(p, cx, "for_variants_pair")) { 2 }
+                else { 0 },
+            _ => 0
+        };
+        when(fp_d != 0) {
+            let (is_var, tv) = (fp_d == 2, fresh(&mut cx.s));
+            let val_ref = reference(&mut cx.s, false, tv);
+            check_with(p, cx, args[0], val_ref, false) { _, _ => String::from(if(is_var) { "argument 1 of `for_variants_pair`" } else { "argument 1 of `for_fields_pair`" }) };
+            check_with(p, cx, args[1], val_ref, false) { _, _ => String::from(if(is_var) { "argument 2 of `for_variants_pair`" } else { "argument 2 of `for_fields_pair`" }) };
+            let tx = find(&cx.s, tv);
+            let tn = cx.s.nodes[tx];
+            let homo_ty = if(is_var) { NONE } else if(tn.k == T_TUPLE and { tn.n > 0 }) {
+                let f0 = find(&cx.s, kid(&cx.s, tx, 0));
+                if(all_of(tn.n) { ki => same_struct(cx, f0, kid(&cx.s, tx, ki)) }) { f0 } else { NONE }
+            } else if(tn.k == T_CON and { cx.s.heads[tn.h].decl != NONE }) {
+                let c = struct_ctor(p, cx.s.heads[tn.h].decl);
+                if(c != NONE) {
+                    let (ci, targs) = (ctor_info(p, cx, c), parts(&cx.s, tx));
+                    let sub_f = subst(&mut cx.s, ci.fields, &targs);
+                    let fts = parts(&cx.s, sub_f);
+                    if(fts.len() > 0 and { all_of(fts.len()) { ki => same_struct(cx, fts[0], fts[ki]) } }) { find(&cx.s, fts[0]) } else { NONE }
+                } else { NONE }
+            } else { NONE };
+            let (sl, f_elem, row) = (
+                life(&mut cx.s),
+                if(homo_ty != NONE) { homo_ty } else { rigid(&mut cx.s, str_cat((if(is_var) { "%__ct_field_var_" } else { "%__ct_field_" }, at)).as_str()) },
+                fresh(&mut cx.s)
+            );
+            let (str_ty, f_ref) = (con1(&mut cx.s, "StrRef", sl), reference(&mut cx.s, false, f_elem));
+            let u = cx.s.unit;
+            let want_cb = callable(&mut cx.s, &Vec::from_array([str_ty, f_ref, f_ref]), u, &Vec::new(), row);
+            let got_cb = callable_of(p, cx, args[2], want_cb);
+            cx.hir.ex_ty[args[2]] = got_cb;
+            let gcx = find(&cx.s, got_cb);
+            when(cx.s.nodes[gcx].k == T_FN) {
+                let (es, rtail) = fn_row(&cx.s, gcx);
+                for_n(es.len()) { ei => Vec::push(&mut cx.effs, es[ei]); Vec::push(&mut cx.eff_spans, (at, at)) };
+                when(rtail != NONE) { record_row_tail(cx, rtail, at, 0) }
+            };
             return(cx.s.unit, @infer_call)
         }
     };
