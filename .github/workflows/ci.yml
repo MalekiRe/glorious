@@ -202,6 +202,7 @@ jobs:
           export GLORIOUS_RT="$PWD/compiler/runtime/libglorious_rt.a"
           export SKIP_GPU=1
           sh tests/ci/test-wasm.sh
+          sh tests/ci/test-backend-parity.sh
           sh tests/ci/test-browser.sh
           SKIP_ANDROID=1 sh tests/ci/test-cross.sh
           sh tests/ci/test-win-cross.sh
