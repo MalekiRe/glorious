@@ -93,6 +93,14 @@ impl Use<[0, 1]> for OpenBlock {}
 // Source debug metadata (populated only when `-g` / `--debug` is enabled).
 pub struct SCallLoc { pub callee: String, pub line: usize, pub col: usize }
 
+pub struct SDbgVar {
+    pub name: String,
+    pub arg_idx: usize,
+    pub line: usize,
+    pub ty_code: usize,
+    pub is_cell: Bool
+}
+
 pub struct SFnDebug {
     pub name: String,
     pub file_idx: usize,
@@ -137,7 +145,8 @@ pub struct SFn {
     pub req_threads: usize, pub max_nreg: usize, pub gpu_flags: usize, pub ro_mask: usize, pub ptr_mask: usize,
     pub mem_kind: usize, pub is_acyclic: Bool, pub is_unw_ret: Bool, pub param_attrs: Vec<String>,
     pub dbg_name: String, pub dbg_file: usize, pub dbg_line: usize, pub dbg_col: usize,
-    pub dbg_body_line: usize, pub dbg_ret_line: usize, pub dbg_ret_col: usize, pub dbg_calls: Vec<SCallLoc>
+    pub dbg_body_line: usize, pub dbg_ret_line: usize, pub dbg_ret_col: usize, pub dbg_calls: Vec<SCallLoc>,
+    pub dbg_vars: Vec<SDbgVar>
 }
 
 pub struct SGlobal { pub name: String, pub size: usize, pub is_global: Bool }
@@ -167,7 +176,8 @@ pub fn new_sfn(id: usize, core_id: usize, name: String, ret_ty: STy) -> SFn {
         req_threads: 0, max_nreg: 0, gpu_flags: 0, ro_mask: 0, ptr_mask: 0,
         mem_kind: 0, is_acyclic: false, is_unw_ret: false, param_attrs: Vec::new(),
         dbg_name: String::new(), dbg_file: SNO, dbg_line: 0, dbg_col: 0,
-        dbg_body_line: 0, dbg_ret_line: 0, dbg_ret_col: 0, dbg_calls: Vec::new()
+        dbg_body_line: 0, dbg_ret_line: 0, dbg_ret_col: 0, dbg_calls: Vec::new(),
+        dbg_vars: Vec::new()
     }
 }
 

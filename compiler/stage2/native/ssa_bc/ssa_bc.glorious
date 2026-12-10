@@ -15,6 +15,7 @@ use crate::stage2::core::{
     GPU_F32_SQRT, GPU_F32_RSQRT, GPU_F32_RCP, GPU_F32_ABS, GPU_F32_MIN, GPU_F32_MAX, GPU_POPC_U32
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, SCallLoc, SFnDebug, SDebugInfo, sty_eq, sty_bytes, i64_bits, build_ssa_full, build_ssa_full_prepared};
+use crate::stage2::ssa::full::{lower_full_to_ssa_debug};
 use crate::stage2::ssa::opt::{opt_sprog_for_llvm};
 use crate::stage2::native::opt::{prepare_module_base_debug};
 use crate::stage2::native::bitcode::{
@@ -26,7 +27,7 @@ use crate::stage2::native::bitcode::{
     ICMP_EQ, ICMP_NE, ICMP_UGT, ICMP_UGE, ICMP_ULT, ICMP_ULE, ICMP_SGT, ICMP_SGE, ICMP_SLT, ICMP_SLE,
     rmw_code, PA_READONLY, PA_NONNULL, PA_NOALIAS, PA_NOCAPTURE, PA_NOUNDEF, PA_WRITABLE,
     BcWriter, new_body_writer, BcConst, BcGlobal, BcFn, BcMod, new_bc_mod, ty_fn, add_global, add_fn, add_mod_const,
-    BcDbgFile, BcDbgSubprogram, finalize_bc_debug,
+    BcDbgFile, BcDbgSubprogram, IrDbgDeclare, finalize_bc_debug,
     IrTy, IrParamAttr, pa_none, IrSym, IrVal, IrConst, IrInst, IrFnBody, new_ir_fn_body,
     intern_ir_ty, intern_fn_attrs, stream_fn_body, encode_module_with_bodies
 };
@@ -831,6 +832,23 @@ fn emit_spec_arm(
     ovf_acc
 }
 
+fn dbg_ty_code_fallback(st: STy) -> usize {
+    match(st) {
+        STy::I1 => 13, STy::I8 => 1, STy::I16 => 2, STy::I32 => 3, STy::I64 => 4,
+        STy::F32 => 11, STy::F64 => 12, STy::Ptr => 15, _ => 4
+    }
+}
+
+fn dbg_ty_storage(tc: usize) -> (IrTy, STy, usize) {
+    if(tc == 1 or { tc == 5 } or { tc == 13 }) { (IrTy::I8, STy::I8, 1) }
+    else if(tc == 2 or { tc == 6 }) { (IrTy::I16, STy::I16, 2) }
+    else if(tc == 3 or { tc == 7 } or { tc == 14 }) { (IrTy::I32, STy::I32, 4) }
+    else if(tc == 11) { (IrTy::F32, STy::F32, 4) }
+    else if(tc == 12) { (IrTy::F64, STy::F64, 8) }
+    else if(tc == 15 or { tc >= 17 and { tc <= 30 } }) { (IrTy::Ptr, STy::Ptr, 8) }
+    else { (IrTy::I64, STy::I64, 8) }
+}
+
 fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>, ext_sig_rty: &Vec<STy>, ext_sig_args: &Vec<Vec<STy>>, sp_md_slot: usize) -> IrFnBody {
     let nb = f.blocks.len();
     let nv = f.val_tys.len();
@@ -839,10 +857,14 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     let empty_ap: Vec<usize> = Vec::new();
     let my_ap = if(f.id < arg_promos.len()) { &arg_promos[f.id] } else { &empty_ap };
     let dbg_on = sp_md_slot != BC_NONE;
+    let dbg_var_eid = if(sp.dbg_enabled) {
+        match(find_idx(sp.ext_names.len()) { i => sp.ext_names[i].as_str() == "__glo_dbg_var" }) { Some(i) => i, None => SNO }
+    } else { SNO };
     let init_line = if(f.dbg_body_line > 0) { f.dbg_body_line } else { f.dbg_line };
     let mut b = BcBuilder { body: new_ir_fn_body(), cur_bb: 0, dbg_on: dbg_on, cur_line: init_line, cur_col: f.dbg_col };
     when(dbg_on) {
         b.body.dbg_sp_md = sp_md_slot;
+        b.body.dbg_file_idx = f.dbg_file;
         b.body.dbg_default_line = init_line
     };
     let mut call_cursor = 0usize;
@@ -1001,7 +1023,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                             }
                         }
                     },
-                SOp::CallExt(_, asp) => for_n(asp.len) { i => mark_esc(f.args[asp.start + i], nv, local_obj_max, &may_stack, &val_obj, &mut obj_escaped, &mut any_alloca_escapes) },
+                SOp::CallExt(eid, asp) => when(eid != dbg_var_eid) { for_n(asp.len) { i => mark_esc(f.args[asp.start + i], nv, local_obj_max, &may_stack, &val_obj, &mut obj_escaped, &mut any_alloca_escapes) } },
                 SOp::CallInd(fp, asp) =>
                     mark_esc(fp, nv, local_obj_max, &may_stack, &val_obj, &mut obj_escaped, &mut any_alloca_escapes);
                     for_n(asp.len) { i => mark_esc(f.args[asp.start + i], nv, local_obj_max, &may_stack, &val_obj, &mut obj_escaped, &mut any_alloca_escapes) },
@@ -1111,6 +1133,48 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
             Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(sz), al));
             Vec::push(&mut buf_val, IrVal::EntryInst(ei))
         } else { Vec::push(&mut buf_val, IrVal::Empty) }
+    };
+
+    // Entry-block debug allocas for live local variables & parameters (ONLY when `-g` is enabled!).
+    let n_dvars = if(dbg_on and { dbg_var_eid != SNO }) { f.dbg_vars.len() } else { 0usize };
+    let mut dvar_live = Vec::filled(n_dvars, false);
+    let mut dvar_sty = Vec::filled(n_dvars, STy::I64);
+    let mut dvar_alloca = Vec::filled(n_dvars, IrVal::Empty);
+    let mut dvar_tc = Vec::filled(n_dvars, 0usize);
+    let mut dvar_ir_sty = Vec::filled(n_dvars, STy::I64);
+    let mut dvar_al = Vec::filled(n_dvars, 8usize);
+    let mut dvar_cell_decl = Vec::filled(n_dvars, false);
+    when(n_dvars > 0) {
+        for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) {
+                match(inst.op) {
+                    SOp::CallExt(eid, asp) => when(eid == dbg_var_eid and { asp.len == 2 }) {
+                        when(const_i64_of_sfn(f, &def_i, f.args[asp.start])) { k =>
+                            when(k >= 0i64 and { (k as usize) < n_dvars }) {
+                                let vi = k as usize;
+                                let vv = f.args[asp.start + 1];
+                                dvar_live[vi] = true;
+                                when(vv < nv) { dvar_sty[vi] = f.val_tys[vv] }
+                            }
+                        }
+                    },
+                    _ => ()
+                }
+            }
+        } };
+        for_n(n_dvars) { vi => when(dvar_live[vi]) {
+            let dv = &f.dbg_vars[vi];
+            let tc = if(dv.ty_code > 0) { dv.ty_code } else { dbg_ty_code_fallback(dvar_sty[vi]) };
+            let (ity, ist, al) = dbg_ty_storage(tc);
+            dvar_tc[vi] = tc; dvar_ir_sty[vi] = ist; dvar_al[vi] = al;
+            when(not(dv.is_cell)) {
+                let ei = b.body.entry_insts.len();
+                Vec::push(&mut b.body.entry_insts, IrInst::Alloca(ity, al));
+                dvar_alloca[vi] = IrVal::EntryInst(ei);
+                Vec::push(&mut b.body.dbg_declares, IrDbgDeclare { name: clone(&dv.name), arg_idx: dv.arg_idx, line: dv.line, ty_code: tc, alloca_ei: ei })
+            }
+        } }
     };
 
     // Pre-create one LLVM block per `SFn` block.
@@ -1461,6 +1525,42 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                             }
                         },
                     SOp::CallExt(eid, asp) =>
+                        if(eid == dbg_var_eid) {
+                            when(dbg_on and { asp.len == 2 }) {
+                                when(const_i64_of_sfn(f, &def_i, f.args[asp.start])) { k =>
+                                    when(k >= 0i64 and { (k as usize) < n_dvars }) {
+                                        let vi = k as usize;
+                                        let val_v = f.args[asp.start + 1];
+                                        when(dvar_live[vi] and { val_v < nv }) {
+                                            if(f.dbg_vars[vi].is_cell) {
+                                                when(not(dvar_cell_decl[vi])) {
+                                                    match(gv(&mut b, &vmap, f, val_v)) {
+                                                        IrVal::EntryInst(ei) =>
+                                                            let dv = &f.dbg_vars[vi];
+                                                            Vec::push(&mut b.body.dbg_declares, IrDbgDeclare { name: clone(&dv.name), arg_idx: dv.arg_idx, line: dv.line, ty_code: dvar_tc[vi], alloca_ei: ei });
+                                                            dvar_cell_decl[vi] = true,
+                                                        _ => ()
+                                                    }
+                                                }
+                                            } else {
+                                                let is_param = f.dbg_vars[vi].arg_idx > 0;
+                                                let (sv_ln, sv_col) = (b.cur_line, b.cur_col);
+                                                if(is_param) { b.cur_line = BC_NONE; b.cur_col = 0 }
+                                                else when(f.dbg_vars[vi].line > 0) { b.cur_line = f.dbg_vars[vi].line; b.cur_col = 0 };
+                                                let mut vv = gva(&mut b, &vmap, f, val_v, dvar_ir_sty[vi], false);
+                                                when(dvar_tc[vi] == 13) {
+                                                    let c1 = bb_const(&mut b, IrConst::Int(IrTy::I8, 1i64));
+                                                    vv = bb_emit(&mut b, IrInst::BinOp(BIN_XOR, 0, vv, c1))
+                                                };
+                                                bb_void(&mut b, IrInst::Store(vv, dvar_alloca[vi], dvar_al[vi]));
+                                                when(is_param) { b.cur_line = sv_ln; b.cur_col = sv_col }
+                                            }
+                                        }
+                                    }
+                                }
+                            };
+                            IrVal::Empty
+                        } else {
                         let ext_nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "" };
                         when(b.dbg_on and { not(ext_nm.is_empty()) }) { advance_call_loc(f, ext_nm, &mut call_cursor, &mut b) };
                         let rot_rid = rot_ext_rt_id(ext_nm);
@@ -1573,7 +1673,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                                 let rv = bb_emit(&mut b, IrInst::Call(false, CC_C, sty_to_ir(exp_rty), IrVal::Sym(IrSym::NamedFn(eid)), ptys, cargs, Vec::new()));
                                 if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, rv, exp_rty, inst.ty, false) }
                             }
-                        },
+                        } },
                     SOp::CallInd(fp, asp) =>
                         let vfp = gva(&mut b, &vmap, f, fp, STy::Ptr, false);
                         let ptys = map_n(asp.len) { i => sty_to_ir(f.val_tys[f.args[asp.start + i]]) };
@@ -1872,6 +1972,7 @@ fn scan_sfn_refs(
             SOp::FnAddr(cid) => when(cid < n_fns) { need_fn[cid] = true },
             SOp::CallExt(eid, asp) => when(eid < n_exts) {
                 let nm = ext_names[eid].as_str();
+                when(nm != "__glo_dbg_var") {
                 let rrid = rot_ext_rt_id(nm);
                 if(rrid != SNO and { asp.len == 2 }) {
                     need_rt[rrid] = true
@@ -1888,6 +1989,7 @@ fn scan_sfn_refs(
                             ext_sig_args[eid] = map_n(asp.len) { j => f.val_tys[f.args[asp.start + j]] }
                         }
                     }
+                }
                 }
             },
             SOp::StaticAddr(sid) => when(sid < n_stats) { need_stat[sid] = true },
@@ -2307,7 +2409,7 @@ pub fn module_ssa_bc_shards_debug(p: &mut Program, ctors: &Vec<String>, n_shards
         Ok(m) => m,
         Err(e) => return(Err(e), @module_ssa_bc_shards_debug)
     };
-    match(build_ssa_full_prepared(p, &mut pm, lib_mode, raw_exports, false, false)) {
+    match(lower_full_to_ssa_debug(p, &mut pm, lib_mode, raw_exports, false)) {
         Err(e) => Err(e),
         Ok(mut sp) =>
             attach_debug_info_to_sprog(p, &mut sp, dbg);
