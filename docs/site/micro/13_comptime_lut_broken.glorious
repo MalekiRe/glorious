@@ -1,0 +1,19 @@
+// Broken: `comptime_assert` catches an ABI layout size mismatch at compile time!
+
+use std::comptime::{comptime_assert, size_of};
+
+struct WireHeader {
+    magic: u32,
+    version: u16,
+    flags: u16,
+    payload_len: u64
+}
+
+fn main() / {Console} {
+    // BUG: WireHeader is 16 bytes, not 12 — rejected at compile time!
+    comptime_assert(
+        size_of::<WireHeader>() == 12usize,
+        "ABI layout mismatch: WireHeader must be exactly 12 bytes (actual is 16 bytes)"
+    );
+    say(size_of::<WireHeader>())
+}

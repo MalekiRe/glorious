@@ -1,0 +1,445 @@
+[
+  {
+    "sectionId": "ownership",
+    "sectionTitle": "Ownership & Library Control Flow",
+    "sectionBlurb": "True linear types (Use<[1, 1]>) meet user-defined library control flow \u2014 zero macros, leak-proof early returns, and unified Bool/Option/Result.",
+    "examples": [
+      {
+        "id": "01_linear_resource",
+        "title": "Linear Transactions (Use<[1, 1]>)",
+        "subtitle": "Every path must commit or roll back a linear Tx \u2014 even early returns.",
+        "badges": [
+          "Use<[1, 1]>",
+          "Early Return",
+          "E0302"
+        ],
+        "file": "01_linear_resource.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "01_linear_resource_broken.glorious",
+        "brokenLabel": "Break it: leak tx on early return"
+      },
+      {
+        "id": "02_library_if_else",
+        "title": "Library if / else Ownership Handoff",
+        "subtitle": "if returns Result<Out, Body> so mutually exclusive branches safely share linear tx.",
+        "badges": [
+          "Library Control Flow",
+          "Unified Result",
+          "E0301"
+        ],
+        "file": "02_library_if_else.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "02_library_if_else_broken.glorious",
+        "brokenLabel": "Break it: double-use linear tx"
+      },
+      {
+        "id": "03_scoped_labels",
+        "title": "First-Class @label & Guaranteed Cleanup",
+        "subtitle": "Zero-cost scoped jumps via @search and generic L: Label<T> with deterministic defer.",
+        "badges": [
+          "@label",
+          "defer",
+          "Zero-Cost Jump"
+        ],
+        "file": "03_scoped_labels.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "04_custom_control_flow",
+        "title": "Custom retry(3) & unless (Zero Macros)",
+        "subtitle": "Author effect-polymorphic control flow with trailing blocks \u2014 no proc macros.",
+        "badges": [
+          "Trailing Blocks",
+          "Zero Macros",
+          "/ E"
+        ],
+        "file": "04_custom_control_flow.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "05_custom_operators",
+        "title": "First-Class infixl & prefix Operators",
+        "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~ with explicit precedence.",
+        "badges": [
+          "infixl",
+          "prefix",
+          "Zero Overhead"
+        ],
+        "file": "05_custom_operators.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "06_maybe_uninit",
+        "title": "Linear-Sound MaybeUninit<T>",
+        "subtitle": "Cannot silently drop an uninitialized slot \u2014 must call assume_init or discard_uninit.",
+        "badges": [
+          "std::mem",
+          "Use<[1, 1]>",
+          "E0302"
+        ],
+        "file": "06_maybe_uninit.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "06_maybe_uninit_broken.glorious",
+        "brokenLabel": "Break it: drop without init"
+      }
+    ]
+  },
+  {
+    "sectionId": "effects",
+    "sectionTitle": "Algebraic Effects (Zero-Color Everywhere)",
+    "sectionBlurb": "Pure / {}, concrete / {Console}, and polymorphic / E rows replace async coloring, Pin, and mock trait objects with one zero-overhead mechanism.",
+    "examples": [
+      {
+        "id": "07_pure_vs_effects",
+        "title": "Pure / {} vs. / {Console} vs. / E",
+        "subtitle": "Write higher-order functions once \u2014 works identically for pure and effectful closures.",
+        "badges": [
+          "Effect Rows",
+          "/ E Polymorphism",
+          "E0202"
+        ],
+        "file": "07_pure_vs_effects.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "07_pure_vs_effects_broken.glorious",
+        "brokenLabel": "Break it: call Console from pure / {}"
+      },
+      {
+        "id": "08_swap_handler",
+        "title": "Swap Handler: Production vs. 10-Line Mock",
+        "subtitle": "Test the exact same Clock + Audit business logic deterministically \u2014 zero mock traits.",
+        "badges": [
+          "Handler Swap",
+          "Deterministic Test",
+          "Zero Alloc"
+        ],
+        "file": "08_swap_handler.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "09_yield_generator",
+        "title": "Resumptive [1, 1] Yield Generator",
+        "subtitle": "Stateful Fibonacci streaming compiled straight to direct calls with zero heap allocation.",
+        "badges": [
+          "[1, 1] Tail-Resumptive",
+          "Generators",
+          "Zero Alloc"
+        ],
+        "file": "09_yield_generator.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "10_multishot_choose",
+        "title": "Backtracking Search & One-Shot Soundness",
+        "subtitle": "25-line Pythagorean-triple search via Search effect \u2014 while multi-shot k reuse is refused.",
+        "badges": [
+          "Backtracking",
+          "One-Shot Soundness",
+          "E0301"
+        ],
+        "file": "10_multishot_choose.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "10_multishot_choose_broken.glorious",
+        "brokenLabel": "Break it: resume k twice (multi-shot)"
+      },
+      {
+        "id": "11_zero_color_async",
+        "title": "Zero-Color Spawn & AsyncSleep",
+        "subtitle": "Linux epoll/timerfd fibers + work-stealing linear Task<T> pool with zero async/await.",
+        "badges": [
+          "std::reactor",
+          "std::task",
+          "Zero Coloring"
+        ],
+        "file": "11_zero_color_async.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "native",
+          "ssa",
+          "core"
+        ]
+      }
+    ]
+  },
+  {
+    "sectionId": "meta",
+    "sectionTitle": "Variadics, Comptime & Reflection",
+    "sectionBlurb": "Arbitrary-arity (H, ..R) tuples, pure effect-checked comptime evaluation, and zero-derive compile-time reflection eliminate proc-macro boilerplate.",
+    "examples": [
+      {
+        "id": "12_spread_tuples",
+        "title": "Arbitrary-Arity Spread Tuples (H, ..R)",
+        "subtitle": "Stream 6-tuples and 14-tuples (past Rust's 12-tuple limit) with zero macro_rules!.",
+        "badges": [
+          "Spread (H, ..R)",
+          "Variadic Generics",
+          "Zero Alloc"
+        ],
+        "file": "12_spread_tuples.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "13_comptime_lut",
+        "title": "Pure comptime LUT & Layout Assertions",
+        "subtitle": "Prime sieve folds at compile time (zero loops in SSA) + static ABI size_of checks.",
+        "badges": [
+          "comptime",
+          "comptime_assert",
+          "Zero Runtime Cost"
+        ],
+        "file": "13_comptime_lut.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "13_comptime_lut_broken.glorious",
+        "brokenLabel": "Break it: fail ABI size_of assertion"
+      },
+      {
+        "id": "14_reflect_for_fields",
+        "title": "Zero-Derive for_fields Auto-JSON",
+        "subtitle": "Serialize any struct to JSON with zero #[derive] and zero runtime reflection in SSA.",
+        "badges": [
+          "for_fields",
+          "Zero Derives",
+          "Zero Reflection Overhead"
+        ],
+        "file": "14_reflect_for_fields.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      }
+    ]
+  },
+  {
+    "sectionId": "systems",
+    "sectionTitle": "GPU, SIMD, SoA & Systems",
+    "sectionBlurb": "Direct PTX & WebGPU WGSL kernels, unified CPU+GPU SIMD, linear VRAM SoA containers, GPU hostcalls, zero-dep crypto, and compile-time ECS safety.",
+    "examples": [
+      {
+        "id": "15_gpu_kernel_saxpy",
+        "title": "Direct #[gpu_kernel] SAXPY -> PTX & WGSL",
+        "subtitle": "One Glorious kernel emits real NVIDIA PTX (fma.rn.f32) and WebGPU WGSL \u2014 zero LLVM.",
+        "badges": [
+          "#[gpu_kernel]",
+          "PTX",
+          "WGSL"
+        ],
+        "file": "15_gpu_kernel_saxpy.glorious",
+        "defaultTab": "wgsl",
+        "targets": [
+          "wasm",
+          "native",
+          "wgsl",
+          "ptx",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "16_unified_simd",
+        "title": "Unified CPU + GPU F32x4 SIMD",
+        "subtitle": "Same F32x4 FMA + Mask4 select runs on CPU/WASM and compiles to PTX & WGSL shaders.",
+        "badges": [
+          "std::simd",
+          "F32x4",
+          "PTX + WGSL"
+        ],
+        "file": "16_unified_simd.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "wgsl",
+          "ptx",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "17_soavec_columns",
+        "title": "SoaVec<T> Zero-Transpose Columns",
+        "subtitle": "64-byte aligned Struct-of-Arrays generated at comptime with AVX2 F32x8 column AXPY.",
+        "badges": [
+          "std::soa",
+          "64B Aligned",
+          "AVX2"
+        ],
+        "file": "17_soavec_columns.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "18_gpusoa_vram",
+        "title": "Linear GpuSoa<T> Warp-32 VRAM",
+        "subtitle": "256B-aligned warp-padded columns + per-column DMA \u2014 linear Use<[1, 1]> forbids leaks.",
+        "badges": [
+          "GpuSoa<T>",
+          "Use<[1, 1]>",
+          "E0302"
+        ],
+        "file": "18_gpusoa_vram.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "18_gpusoa_vram_broken.glorious",
+        "brokenLabel": "Break it: leak VRAM allocation"
+      },
+      {
+        "id": "19_gpu_arena_warp",
+        "title": "Warp GpuArena & GPU HostcallServer",
+        "subtitle": "32-lane warp-coalesced allocator + GPU println! RPCs forwarded into host effects (CPU sim).",
+        "badges": [
+          "std::gpu_alloc",
+          "HostcallServer",
+          "CPU-Simulated"
+        ],
+        "file": "19_gpu_arena_warp.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "20_pure_crypto_sha256",
+        "title": "Pure-Glorious FIPS 180-4 SHA-256",
+        "subtitle": "Zero C or OpenSSL dependencies \u2014 bit-exact NIST digests on x86-64 and WebAssembly.",
+        "badges": [
+          "Pure Glorious",
+          "Zero C Deps",
+          "WASM"
+        ],
+        "file": "20_pure_crypto_sha256.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ]
+      },
+      {
+        "id": "21_covey_static_safety",
+        "title": "Covey Compile-Time ECS Alias Safety",
+        "subtitle": "Query component conflicts (Write<Pos>, Read<Pos>) fail at compile time, not runtime.",
+        "badges": [
+          "Covey ECS",
+          "Static Aliasing",
+          "E0200"
+        ],
+        "file": "21_covey_static_safety.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "wasm",
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "21_covey_static_safety_broken.glorious",
+        "brokenLabel": "Break it: alias Write<Pos> & Read<Pos>"
+      },
+      {
+        "id": "22_unsafe_intrinsics",
+        "title": "Safe Atomics vs. unsafe Raw Intrinsics",
+        "subtitle": "Hardware AtomicU64 CAS and widening_mul are safe; unaligned pointer reads require unsafe.",
+        "badges": [
+          "std::atomic",
+          "std::ptr",
+          "E0200"
+        ],
+        "file": "22_unsafe_intrinsics.glorious",
+        "defaultTab": "output",
+        "targets": [
+          "native",
+          "ssa",
+          "core"
+        ],
+        "brokenFile": "22_unsafe_intrinsics_broken.glorious",
+        "brokenLabel": "Break it: call unsafe fn in safe code"
+      }
+    ]
+  }
+]

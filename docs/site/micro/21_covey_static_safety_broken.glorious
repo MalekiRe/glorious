@@ -1,0 +1,36 @@
+// Broken: Covey ECS rejects aliasing `(Write<Pos>, Read<Pos>)` at compile time!
+
+struct Pos { x: i64 }
+struct Vel { dx: i64 }
+impl Use<[0, *]> for Pos {}
+impl Use<[0, *]> for Vel {}
+
+struct Read<T> { _m: () }
+struct Write<T> { _m: () }
+
+trait DistinctComponents {}
+impl DistinctComponents for (Pos, Vel) {}
+impl DistinctComponents for (Vel, Pos) {}
+
+trait DisjointAccess {}
+impl<A, B> DisjointAccess for (Read<A>, Read<B>) {}
+impl<A, B> DisjointAccess for (Write<A>, Read<B>)  where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Read<A>, Write<B>)  where (A, B): DistinctComponents {}
+impl<A, B> DisjointAccess for (Write<A>, Write<B>) where (A, B): DistinctComponents {}
+
+fn schedule_query<Q, F>(_: Q, p: &mut Pos, v: &Vel, step: F)
+where Q: DisjointAccess, F: Fn<(&mut Pos, &Vel), Output = ()> {
+    step(p, v)
+}
+
+fn main() / {Console} {
+    let mut pos = Pos { x: 10 };
+    let vel = Vel { dx: 5 };
+    let wp: Write<Pos> = Write { _m: () };
+    let rp: Read<Pos> = Read { _m: () };
+    // BUG: (Write<Pos>, Read<Pos>) aliases the same component column!
+    schedule_query((wp, rp), &mut pos, &vel) { p, v =>
+        p.x = p.x + v.dx
+    };
+    say(pos.x)
+}

@@ -1,0 +1,12 @@
+// Broken: calling `unsafe fn read_unaligned_u32` outside an `unsafe` block
+// is statically rejected by Glorious (Error[E0200])!
+
+use std::ptr::{read_unaligned_u32, from_addr};
+
+fn main() / {Console} {
+    let bytes: [u8; 6] = [0u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8, 0u8];
+    let addr = unsafe { ptr_mut_address(fixed_ptr(&bytes)) };
+    // BUG: `read_unaligned_u32` is `unsafe fn` — cannot be called in safe code!
+    let val = read_unaligned_u32(from_addr<u32>(addr + 1usize));
+    say(format(&val))
+}

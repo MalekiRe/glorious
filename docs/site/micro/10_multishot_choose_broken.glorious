@@ -1,0 +1,18 @@
+// Broken: attempting multi-shot resumption `k(true); k(false)` is statically
+// rejected (Error[E0301]) — Glorious continuations are linear one-shot so
+// linear resources held across an effect can never be duplicated!
+
+effect Choose {
+    flip() -> Bool
+}
+
+fn pick_branch() / {Choose, Console} {
+    if(flip()) { say("branch A") } else { say("branch B") }
+}
+
+fn main() / {Console} {
+    handle pick_branch() {
+        // BUG: resuming continuation `k` twice violates one-shot linearity!
+        flip(k) => { k(true); k(false) }
+    }
+}

@@ -1,0 +1,34 @@
+// Unified CPU + GPU register-value SIMD (`F32x4`, `Mask4`):
+// Write vector math ONCE — compiles to AVX2/SSE on CPU, `fma.rn.f32` on PTX,
+// and `vec4<f32>` + `fma()` in WebGPU WGSL.
+
+use std::simd::{F32x4, Mask4};
+use std::gpu::{global_id_x, gpu_ld_global_f32x4, gpu_st_global_f32x4};
+
+fn saxpy_relu4(a: F32x4, x: F32x4, y: F32x4) -> F32x4 {
+    let fma = x.fma(a, y);
+    let pos: Mask4 = fma.gt(F32x4::zero());
+    F32x4::select(pos, fma, F32x4::zero())
+}
+
+#[gpu_kernel]
+pub fn gpu_simd_relu(a: f32, x_ptr: u64, y_ptr: u64, n4: u32) {
+    let i = global_id_x();
+    when(i < n4) {
+        unsafe {
+            let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x_ptr, i as u64);
+            let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y_ptr, i as u64);
+            let r = saxpy_relu4(F32x4::splat(a), F32x4::new(x0, x1, x2, x3), F32x4::new(y0, y1, y2, y3));
+            gpu_st_global_f32x4(y_ptr, i as u64, r.x, r.y, r.z, r.w)
+        }
+    }
+}
+
+fn main() / {Console} {
+    let a = F32x4::splat(2.0f32);
+    let x = F32x4::new(-5.0f32, 3.0f32, -1.0f32, 4.0f32);
+    let y = F32x4::new(4.0f32, 10.0f32, 5.0f32, -2.0f32);
+    let out = saxpy_relu4(a, x, y); // [0, 16, 3, 6]
+    say(str_cat(("F32x4 ReLU(2*x+y) = [", out.x as i64, ", ", out.y as i64, ", ", out.z as i64, ", ", out.w as i64, "]")));
+    say(str_cat(("reduce_add = ", out.reduce_add() as i64, ", dot(x, y) = ", x.dot(y) as i64)))
+}

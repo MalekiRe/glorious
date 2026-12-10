@@ -1,0 +1,28 @@
+// Algebraic effect rows: pure `/ {}`, concrete `/ {Console}`, and
+// effect-polymorphic `/ E` — write higher-order helpers ONCE, zero coloring.
+
+fn square(x: i64) -> i64 / {} {
+    x * x
+}
+
+fn log_value(label: &str, v: i64) / {Console} {
+    say(str_cat((label, " = ", v)))
+}
+
+// Works with pure closures `/ {}`, Console closures `/ {Console}`, or ANY `/ E`!
+fn apply_twice<T, F, E: EffectRow>(x: T, f: F) -> T / E
+where F: Fn<(T,), Output = T, Effects = E> {
+    f(f(x))
+}
+
+fn main() / {Console} {
+    let pure_res = apply_twice(3i64) { n => square(n) };
+    log_value("pure square^2(3)", pure_res);
+
+    let logged_res = apply_twice(10i64) { n =>
+        let next = n + 5;
+        log_value("step", next);
+        next
+    };
+    log_value("effectful result", logged_res)
+}

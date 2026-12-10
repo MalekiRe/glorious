@@ -1,0 +1,34 @@
+// `SoaVec<T>`: comptime-generated, 64-byte aligned Struct-of-Arrays storage!
+// Push normal `Particle` structs, get zero-transpose contiguous columns ready
+// for AVX2 `F32x8` vectorization — with zero runtime reflection in SSA.
+
+use std::soa::{SoaVec, SOA_CPU_ALIGN, soa_is_aligned};
+
+struct Particle {
+    px: f32,
+    py: f32,
+    vx: f32,
+    vy: f32
+}
+impl Use<[0, *]> for Particle {}
+
+fn main() / {Console} {
+    let mut ps: SoaVec<Particle> = SoaVec::with_capacity(16usize);
+    for_n(8usize) { i =>
+        let fi = (i as i64) as f32;
+        ps.push(Particle { px: fi * 10.0f32, py: fi, vx: 4.0f32, vy: -2.0f32 })
+    };
+
+    // Every column is 64-byte aligned for AVX2 loads/stores:
+    let aligned = soa_is_aligned(ps.col_addr(0usize), SOA_CPU_ALIGN);
+
+    // Column-wise AVX2 FMA step: px[i] += vx[i] * 0.5 (zero gather!)
+    ps.axpy_col_f32x8(0usize, 2usize, 0.5f32);
+
+    let p0 = ps.index(0usize);
+    let p7 = ps.index(7usize);
+    ps.free();
+
+    say(str_cat(("64B-aligned columns: ", format(&aligned))));
+    say(str_cat(("p[0].px=", p0.px as i64, " p[7].px=", p7.px as i64, " (shifted by vx*0.5 = +2)")))
+}

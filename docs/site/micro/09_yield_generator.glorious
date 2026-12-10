@@ -1,0 +1,39 @@
+// Stateful `Yield` generator with tail-resumptive `[1, 1]` continuations:
+// Zero heap allocation, zero coroutine state machines — compiles to direct calls.
+
+effect Yield {
+    [1, 1] yield_val(n: i64) -> ()
+}
+
+fn fibonacci(limit: i64) / {Yield} {
+    let mut a = 0i64;
+    let mut b = 1i64;
+    while({ a <= limit }) {
+        yield_val(a);
+        let next = a + b;
+        a = b;
+        b = next
+    }
+}
+
+fn fold_gen<U, E: EffectRow>(
+    gen: fn() -> () / Yield + E,
+    init: U,
+    step: fn(U, i64) -> U / E
+) -> U / E where U: Use<[0, *]> {
+    let mut acc = init;
+    handle gen() {
+        yield_val(v) => { acc = step(acc, v); () }
+    };
+    acc
+}
+
+fn main() / {Console} {
+    let mut count = 0i64;
+    let sum = fold_gen(fn() { fibonacci(100) }, 0i64, fn(acc, x) {
+        count = count + 1;
+        say(str_cat(("fib #", count, " = ", x)));
+        acc + x
+    });
+    say(str_cat(("sum of ", count, " terms = ", sum)))
+}

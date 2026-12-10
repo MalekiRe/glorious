@@ -1,0 +1,34 @@
+// Backtracking Pythagorean-triple search in 25 lines using algebraic effects:
+// Glorious enforces one-shot continuations (`[1, 1]`) so linear resources can
+// never be duplicated, while recursive search streams solutions to a handler.
+
+effect Search {
+    [1, 1] found(a: i64, b: i64, c: i64) -> ()
+}
+
+fn search_triples(max_c: i64) / {Search} {
+    let mut c = 5;
+    while({ c <= max_c }) {
+        let mut a = 1;
+        while({ a < c }) {
+            let mut b = a;
+            while({ b < c }) {
+                when(a * a + b * b == c * c) { found(a, b, c) };
+                b = b + 1
+            };
+            a = a + 1
+        };
+        c = c + 1
+    }
+}
+
+fn main() / {Console} {
+    let mut n = 0i64;
+    handle search_triples(20) {
+        found(a, b, c) => {
+            n = n + 1;
+            say(str_cat((a, "^2 + ", b, "^2 = ", c, "^2")))
+        }
+    };
+    say(str_cat(("found ", n, " Pythagorean triples <= 20")))
+}

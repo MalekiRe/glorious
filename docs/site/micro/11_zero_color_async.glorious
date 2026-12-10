@@ -1,0 +1,36 @@
+// Zero-color concurrency: NO `async` keyword, NO `.await`, NO `Pin`!
+// `AsyncSleep` + `spawn_fiber` run on Linux `epoll` + `timerfd`, while linear
+// `Task<T>` (`Spawn`) runs identically on `run_inline` or a work-stealing pool.
+
+use std::reactor::{run_reactor, spawn_fiber, sleep_ms};
+use std::task::{Spawn, TaskControl, spawn, join, run_inline, run_pool};
+
+fn fib(n: i64) -> i64 {
+    if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn compute_parallel() -> i64 / {Spawn<i64>, TaskControl<i64>} {
+    let t1 = spawn(fn() { fib(22) });
+    let t2 = spawn(fn() { fib(23) });
+    let a = join(t1) else { _ => 0 };
+    let b = join(t2) else { _ => 0 };
+    a + b
+}
+
+fn main() / {Console} {
+    run_reactor(fn() {
+        spawn_fiber(fn() {
+            sleep_ms(25u64);
+            say("fiber A woke after 25ms")
+        });
+        spawn_fiber(fn() {
+            sleep_ms(10u64);
+            say("fiber B woke after 10ms")
+        });
+        say("reactor root spawned 2 fibers")
+    });
+
+    let seq = run_inline(fn() { compute_parallel() });
+    let par = run_pool(2usize, fn() { compute_parallel() });
+    say(str_cat(("Spawn linear tasks: inline=", seq, " pool=", par)))
+}

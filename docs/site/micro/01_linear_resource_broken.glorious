@@ -1,0 +1,35 @@
+// Broken: early return forgets to roll back linear `tx` -> Error[E0302]!
+
+struct Tx { id: i64, balance: i64 }
+impl Use<[1, 1]> for Tx {}
+
+fn begin(id: i64, balance: i64) -> Tx {
+    Tx { id: id, balance: balance }
+}
+
+fn debit(tx: Tx, amount: i64) -> Tx {
+    let Tx { id, balance } = tx;
+    Tx { id: id, balance: balance - amount }
+}
+
+fn commit(tx: Tx) -> i64 / {Console} {
+    let Tx { id, balance } = tx;
+    say(str_cat(("tx#", id, " committed (balance=", balance, ")")));
+    balance
+}
+
+fn transfer(id: i64, balance: i64, amount: i64) -> Result<i64, &'static str> / {Console} {
+    let tx = begin(id, balance);
+    if(amount > 1000) {
+        // BUG: `tx` is linear Use<[1, 1]> and abandoned on this early return!
+        return(Err("limit"), @transfer)
+    } else {
+        let tx = debit(tx, amount);
+        Ok(commit(tx))
+    }
+}
+
+fn main() / {Console} {
+    let _ = transfer(2, 5000, 2500);
+    ()
+}

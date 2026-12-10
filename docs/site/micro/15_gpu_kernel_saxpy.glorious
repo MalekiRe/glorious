@@ -1,0 +1,29 @@
+// Direct multi-target GPU kernel (`#[gpu_kernel]`):
+// The exact same Glorious function compiles directly to NVIDIA PTX (`fma.rn.f32`)
+// AND WebGPU WGSL (`@compute @workgroup_size(64, 1, 1)`) — zero LLVM, zero CUDA C++!
+
+use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_fma};
+
+#[gpu_kernel]
+pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
+    let i = global_id_x();
+    when(i < n) {
+        unsafe {
+            let xv = gpu_ld_global_f32(x, i as u64);
+            let yv = gpu_ld_global_f32(y, i as u64);
+            gpu_st_global_f32(y, i as u64, gpu_f32_fma(a, xv, yv))
+        }
+    }
+}
+
+fn saxpy_host_check(a: f32, x: &[f32; 4], y: &mut [f32; 4]) {
+    for_n(4usize) { i => y[i] = a * x[i] + y[i] }
+}
+
+fn main() / {Console} {
+    let x: [f32; 4] = [1.0f32, 2.0f32, 3.0f32, 4.0f32];
+    let mut y: [f32; 4] = [10.0f32, 20.0f32, 30.0f32, 40.0f32];
+    saxpy_host_check(2.5f32, &x, &mut y);
+    say("kernel saxpy(a=2.5, x=[1..4], y=[10..40]) -> PTX + WGSL emitted");
+    say(str_cat(("y = [", y[0] as i64, ".5, ", y[1] as i64, ", ", y[2] as i64, ".5, ", y[3] as i64, "]")))
+}

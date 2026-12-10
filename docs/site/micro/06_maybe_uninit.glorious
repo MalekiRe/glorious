@@ -1,0 +1,29 @@
+// Linear-sound `MaybeUninit<T>` (`Use<[1, 1]>`):
+// Unlike Rust's affine `MaybeUninit`, you CANNOT silently drop an uninitialized
+// or initialized slot — you must explicitly `assume_init` or `discard_uninit`.
+
+use std::mem::{MaybeUninit, assume_init, discard_uninit};
+
+struct Packet { seq: i64, payload: i64 }
+impl Use<[0, *]> for Packet {}
+
+fn build_packet(ready: Bool) -> Option<Packet> {
+    let mut slot: MaybeUninit<Packet> = MaybeUninit::uninit();
+    if(ready) {
+        slot.write(Packet { seq: 7, payload: 4096 });
+        let pkt = unsafe { assume_init(slot) };
+        Some(pkt)
+    } else {
+        // Must explicitly dispose of the uninitialized slot on this path:
+        unsafe { discard_uninit(slot) };
+        None
+    }
+}
+
+fn main() / {Console} {
+    when(build_packet(true)) { p =>
+        say(str_cat(("initialized: seq=", p.seq, " payload=", p.payload)))
+    };
+    let skipped = build_packet(false) and { _ => Some("ready") } else { "discarded cleanly" };
+    say(str_cat(("uninit path: ", skipped)))
+}
