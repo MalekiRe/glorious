@@ -70,7 +70,7 @@ verify_sha256 "$tmp/glorious_rt.c.gz" "$GLORIOUS_RT_SHA256"
 gzip -dc "$tmp/gloriousc.c.gz" > "$tmp/gloriousc.c"
 gzip -dc "$tmp/glorious_rt.c.gz" > "$tmp/glorious_rt.c"
 "$cc_bin" -std=c99 -O1 -w \
-    "$tmp/gloriousc.c" "$tmp/glorious_rt.c" "$root/compiler/runtime/switch.S" "$root/compiler/runtime/intrinsics.c" \
+    "$tmp/gloriousc.c" "$tmp/glorious_rt.c" "$root/compiler/runtime/switch.S" "$root/compiler/runtime/intrinsics.c" "$root/compiler/runtime/abi_shims.c" \
     -lm -lpthread -o "$tmp/gloriousc-stage0"
 
 echo "[bootstrap 2/5] building native compiler/runtime/libglorious_rt.a via Stage 0..."
@@ -80,7 +80,8 @@ echo "[bootstrap 2/5] building native compiler/runtime/libglorious_rt.a via Stag
     "$tmp/rt.bc" -o "$tmp/rt.o"
 "$clang_bin" -O2 -c "$root/compiler/runtime/switch.S" -o "$tmp/switch.o"
 "$clang_bin" -O2 -ffunction-sections -fdata-sections -c "$root/compiler/runtime/intrinsics.c" -o "$tmp/intrinsics.o"
-ar rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o" "$tmp/intrinsics.o"
+"$clang_bin" -O2 -ffunction-sections -fdata-sections -c "$root/compiler/runtime/abi_shims.c" -o "$tmp/abi_shims.o"
+ar rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o" "$tmp/intrinsics.o" "$tmp/abi_shims.o"
 mv -f "$tmp/libglorious_rt.a" "$rt_out"
 
 echo "[bootstrap 3/5] building Stage 1 native gloriousc (LLVM) via Stage 0..."
