@@ -158,13 +158,18 @@ async function initGallery() {
   let activeHandle = null;
   let activeTab = 'source';
   let cachedPreArtifacts = { wgsl: '', ptx: '' };
+  let isEditorDirty = false;
   let mountSeq = 0;
+  let drawerSeq = 0;
 
   const editor = createCodeEditor(drawerEditorMount, {
     value: '// Select an example to inspect and edit its Glorious source.\n',
     lang: 'glorious',
     fill: true,
     ariaLabel: 'Example Glorious source code',
+    onChange() {
+      isEditorDirty = true;
+    },
     onRunShortcut() {
       handleRecompile();
     },
@@ -213,23 +218,40 @@ async function initGallery() {
 
   async function refreshDrawerTarget() {
     if (!drawerOutputEl || activeTab === 'source' || activeTab === 'console') return;
+    const seq = ++drawerSeq;
+    const tab = activeTab;
     const src = editor.getValue();
 
-    if (activeTab === 'wgsl' && cachedPreArtifacts.wgsl) {
+    // Use precompiled WGSL / PTX artifacts directly when source has not been edited.
+    if (!isEditorDirty) {
+      if (tab === 'wgsl' && cachedPreArtifacts.wgsl) {
+        drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.wgsl, 'wgsl')}</pre>`;
+        setDrawerStatus('WGSL', 'ok');
+        return;
+      }
+      if (tab === 'ptx' && cachedPreArtifacts.ptx) {
+        drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.ptx, 'ptx')}</pre>`;
+        setDrawerStatus('PTX', 'ok');
+        return;
+      }
+    }
+
+    if (tab === 'wgsl' && cachedPreArtifacts.wgsl) {
       drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.wgsl, 'wgsl')}</pre>`;
       setDrawerStatus('WGSL', 'ok');
-    } else if (activeTab === 'ptx' && cachedPreArtifacts.ptx) {
+    } else if (tab === 'ptx' && cachedPreArtifacts.ptx) {
       drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(cachedPreArtifacts.ptx, 'ptx')}</pre>`;
       setDrawerStatus('PTX', 'ok');
     }
 
     const compiler = await compilerPromise;
+    if (seq !== drawerSeq) return;
     if (!compiler.available) {
-      if ((activeTab === 'wgsl' && cachedPreArtifacts.wgsl) || (activeTab === 'ptx' && cachedPreArtifacts.ptx)) {
+      if ((tab === 'wgsl' && cachedPreArtifacts.wgsl) || (tab === 'ptx' && cachedPreArtifacts.ptx)) {
         return;
       }
       drawerOutputEl.innerHTML = renderAriadneHtml(
-        `Note: In-browser gloriousc.wasm is not loaded yet.\nTarget "${activeTab.toUpperCase()}" compiles live once gloriousc.wasm is available.`,
+        `Note: In-browser gloriousc.wasm is not loaded yet.\nTarget "${tab.toUpperCase()}" compiles live once gloriousc.wasm is available.`,
         { title: 'Compiler Output' }
       );
       setDrawerStatus('Precompiled', '');
@@ -239,14 +261,16 @@ async function initGallery() {
     setDrawerStatus(`Compiling…`, 'busy');
     const t0 = performance.now();
     try {
-      if (activeTab === 'diagnostics') {
+      if (tab === 'diagnostics') {
         const res = await compiler.check(src);
+        if (seq !== drawerSeq) return;
         const ms = (performance.now() - t0).toFixed(1);
         const diag = extractDiagnostics(res);
         drawerOutputEl.innerHTML = renderAriadneHtml(diag);
         setDrawerStatus(diag.trim() ? `Error · ${ms}ms` : `0 errors · ${ms}ms`, diag.trim() ? 'err' : 'ok');
       } else {
-        const res = await compiler.compileTarget(src, activeTab);
+        const res = await compiler.compileTarget(src, tab);
+        if (seq !== drawerSeq) return;
         const ms = (performance.now() - t0).toFixed(1);
         const diag = extractDiagnostics(res);
         const out = extractTextOutput(res);
@@ -254,11 +278,12 @@ async function initGallery() {
           drawerOutputEl.innerHTML = renderAriadneHtml(diag);
           setDrawerStatus(`Error · ${ms}ms`, 'err');
         } else {
-          drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(out || diag, DRAWER_LANGS[activeTab] || 'plain')}</pre>`;
+          drawerOutputEl.innerHTML = `<pre class="output-code">${highlightCode(out || diag, DRAWER_LANGS[tab] || 'plain')}</pre>`;
           setDrawerStatus(`${ms}ms`, 'ok');
         }
       }
     } catch (err) {
+      if (seq !== drawerSeq) return;
       drawerOutputEl.innerHTML = renderAriadneHtml(String(err));
       setDrawerStatus('Error', 'err');
     }
@@ -339,6 +364,9 @@ async function initGallery() {
 
   async function mountDemo(demo, overrideCode = null) {
     const seq = ++mountSeq;
+    drawerSeq++;
+    isEditorDirty = Boolean(overrideCode);
+    window.scrollTo({ top: 0, behavior: 'instant' });
 
     if (activeHandle && typeof activeHandle.destroy === 'function') {
       try { await activeHandle.destroy(); } catch (err) { console.warn('destroy error:', err); }
@@ -388,6 +416,7 @@ async function initGallery() {
     loadAssetsPromise.then(([srcText, wgslText, ptxText]) => {
       if (seq !== mountSeq) return;
       editor.setValue(srcText);
+      isEditorDirty = Boolean(overrideCode);
       cachedPreArtifacts.wgsl = wgslText;
       cachedPreArtifacts.ptx = ptxText;
       if (activeTab !== 'source' && activeTab !== 'console') {

@@ -391,4 +391,13 @@ body.examples-body {
 .stage-demo-tagline { font-size: 1.06rem !important; color: var(--text-1) !important; }
 .stage-frame { border-radius: 0.625rem !important; }
 .stage-viewport-wrap, .stage-container { min-height: 32rem !important; }
-.stage-canvas { max-height: 44rem !important; }
+.stage-canvas { width: 100%; height: auto; max-width: 100%; max-height: 44rem !important; object-fit: contain; }
+.stage-controls-bar { gap: 0.75rem !important; padding: 0.75rem 1rem !important; font-size: 0.85rem !important; }
+.stage-controls-bar button,
+.stage-controls-bar select,
+.stage-controls-bar label,
+.stage-controls-bar span { font-size: 0.82rem !important; }
+.stage-controls-bar button { padding: 0.35rem 0.72rem !important; border-radius: 0.4rem !important; }
+.stage-controls-bar select { padding: 0.3rem 0.6rem !important; border-radius: 0.4rem !important; }
+.source-output-box { max-height: 36rem !important; }
+.stage-console-panel { max-height: 28rem !important; }

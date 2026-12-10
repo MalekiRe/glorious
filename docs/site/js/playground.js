@@ -448,6 +448,7 @@ async function initPlayground() {
   let lastWgslText = '';
   let lastPtxText = '';
   let activeCompare = COMPARISONS[0];
+  let runSeq = 0;
 
   const editor = createCodeEditor(editorMount, {
     value: activePreset.code,
@@ -498,29 +499,36 @@ async function initPlayground() {
   }
 
   async function runActiveTarget() {
+    const seq = ++runSeq;
+    const target = activeTarget;
+    const info = TARGET_INFO[target];
     const src = editor.getValue();
-    const compiler = await compilerPromise;
-    const info = TARGET_INFO[activeTarget];
-
-    if (!compiler.available) {
-      lastRawOutput = '';
-      outputWrap.innerHTML = renderAriadneHtml(
-        `Note: In-browser compiler (gloriousc.wasm) is not loaded yet.\n` +
-        `Target "${info.label}" requires docs/site/compiler/compiler-api.js.\n\n` +
-        `You can still edit Glorious code, compare with Rust/Zig/CUDA, share URLs, and download .glorious source.`,
-        { title: `${info.label} — Compiler Offline` }
-      );
-      setStatus('Offline mode', '');
-      setStats(`<span class="pg-stat-item">Source: <strong>${src.length} B</strong></span>`);
-      return;
-    }
 
     setStatus(`Running…`, 'busy');
-    const t0 = performance.now();
+    if (runBtn) runBtn.disabled = true;
 
     try {
-      if (activeTarget === 'wasm') {
+      const compiler = await compilerPromise;
+      if (seq !== runSeq) return;
+
+      if (!compiler.available) {
+        lastRawOutput = '';
+        outputWrap.innerHTML = renderAriadneHtml(
+          `Note: In-browser compiler (gloriousc.wasm) is not loaded yet.\n` +
+          `Target "${info.label}" requires docs/site/compiler/compiler-api.js.\n\n` +
+          `You can still edit Glorious code, compare with Rust/Zig/CUDA, share URLs, and download .glorious source.`,
+          { title: `${info.label} — Compiler Offline` }
+        );
+        setStatus('Offline mode', '');
+        setStats(`<span class="pg-stat-item">Source: <strong>${src.length} B</strong></span>`);
+        return;
+      }
+
+      const t0 = performance.now();
+
+      if (target === 'wasm') {
         const res = await compiler.compileWasm(src);
+        if (seq !== runSeq) return;
         const compileMs = performance.now() - t0;
         const wasmBytes = extractWasmBytes(res);
         const diag = extractDiagnostics(res);
@@ -535,6 +543,7 @@ async function initPlayground() {
 
         lastWasmBytes = wasmBytes;
         const runRes = await runWasmBytes(wasmBytes);
+        if (seq !== runSeq) return;
         const combined = runRes.stdout + (runRes.stderr ? `\n[stderr]\n${runRes.stderr}` : '');
         lastRawOutput = combined;
         outputWrap.innerHTML = combined
@@ -549,8 +558,9 @@ async function initPlayground() {
         return;
       }
 
-      if (activeTarget === 'diagnostics') {
+      if (target === 'diagnostics') {
         const res = await compiler.check(src);
+        if (seq !== runSeq) return;
         const ms = performance.now() - t0;
         const diag = extractDiagnostics(res);
         lastRawOutput = diag;
@@ -561,8 +571,10 @@ async function initPlayground() {
         return;
       }
 
-      if (activeTarget === 'gpu-inspect') {
-        const res = await compiler.gpuInspect(src, gpuInspectArch);
+      if (target === 'gpu-inspect') {
+        const arch = gpuInspectArch;
+        const res = await compiler.gpuInspect(src, arch);
+        if (seq !== runSeq) return;
         const ms = performance.now() - t0;
         const text = extractTextOutput(res) || extractDiagnostics(res);
         lastRawOutput = text;
@@ -573,23 +585,24 @@ async function initPlayground() {
               Arch:
               <select id="gpu-arch-select" class="pg-select" style="padding:3px 7px;font-size:0.75rem;">
                 ${['sm_80', 'sm_86', 'sm_89', 'sm_90', 'sm_120a']
-                  .map((a) => `<option value="${a}"${a === gpuInspectArch ? ' selected' : ''}>${a}</option>`)
+                  .map((a) => `<option value="${a}"${a === arch ? ' selected' : ''}>${a}</option>`)
                   .join('')}
               </select>
             </label>
           </div>
-          ${renderAriadneHtml(text, { title: `GPU Inspect (${gpuInspectArch})`, emptyMessage: `✓ No spills, bank conflicts, or divergent barriers detected on ${gpuInspectArch}.` })}
+          ${renderAriadneHtml(text, { title: `GPU Inspect (${arch})`, emptyMessage: `✓ No spills, bank conflicts, or divergent barriers detected on ${arch}.` })}
         `;
         document.getElementById('gpu-arch-select')?.addEventListener('change', (e) => {
           gpuInspectArch = e.target.value;
           runActiveTarget();
         });
-        setStatus(`${gpuInspectArch} · ${ms.toFixed(0)}ms`, 'ok');
-        setStats(`<span class="pg-stat-item">Arch: <strong>${gpuInspectArch}</strong></span><span class="pg-stat-item">Time: <strong>${ms.toFixed(1)} ms</strong></span>`);
+        setStatus(`${arch} · ${ms.toFixed(0)}ms`, 'ok');
+        setStats(`<span class="pg-stat-item">Arch: <strong>${arch}</strong></span><span class="pg-stat-item">Time: <strong>${ms.toFixed(1)} ms</strong></span>`);
         return;
       }
 
       const res = await compileTargetWithFallback(compiler, src, info);
+      if (seq !== runSeq) return;
       const ms = performance.now() - t0;
       const diag = extractDiagnostics(res);
       const code = extractTextOutput(res);
@@ -604,8 +617,8 @@ async function initPlayground() {
 
       const finalText = code || diag || `// Empty output for ${info.label}`;
       lastRawOutput = finalText;
-      if (activeTarget === 'wgsl') lastWgslText = finalText;
-      if (activeTarget === 'ptx-sm86' || activeTarget === 'ptx-sm120a') lastPtxText = finalText;
+      if (target === 'wgsl') lastWgslText = finalText;
+      if (target === 'ptx-sm86' || target === 'ptx-sm120a') lastPtxText = finalText;
 
       outputWrap.innerHTML = `<pre class="output-code">${highlightCode(finalText, info.lang)}</pre>`;
       setStatus(`${ms.toFixed(1)}ms`, 'ok');
@@ -614,10 +627,13 @@ async function initPlayground() {
         `<span class="pg-stat-item">Lines: <strong>${finalText.split('\n').length}</strong></span>`
       );
     } catch (err) {
+      if (seq !== runSeq) return;
       const msg = err && err.message ? err.message : String(err);
       lastRawOutput = msg;
       outputWrap.innerHTML = renderAriadneHtml(msg, { title: `${info.label} Exception` });
       setStatus('Error', 'err');
+    } finally {
+      if (seq === runSeq && runBtn) runBtn.disabled = false;
     }
   }
 

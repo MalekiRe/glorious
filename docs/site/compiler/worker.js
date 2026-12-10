@@ -201,18 +201,29 @@ export async function createCompilerCore(wasmBytes, vfsMap) {
 
 // Worker runtime (only activates inside a DedicatedWorkerGlobalScope).
 if (typeof self !== "undefined" && typeof self.postMessage === "function" && typeof window === "undefined") {
+  let assetsPromise = null;
   let corePromise = null;
 
-  function ensureCore() {
-    if (!corePromise) {
-      corePromise = (async () => {
+  function ensureAssets() {
+    if (!assetsPromise) {
+      assetsPromise = (async () => {
         const wasmUrl = new URL("./gloriousc.wasm", import.meta.url);
         const vfsUrl = new URL("./library-vfs.json", import.meta.url);
         const [wasmRes, vfsRes] = await Promise.all([fetch(wasmUrl), fetch(vfsUrl)]);
         if (!wasmRes.ok) throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${wasmRes.status}`);
         if (!vfsRes.ok) throw new Error(`Failed to fetch ${vfsUrl}: HTTP ${vfsRes.status}`);
         const [wasmBuf, vfsMap] = await Promise.all([wasmRes.arrayBuffer(), vfsRes.json()]);
-        return createCompilerCore(new Uint8Array(wasmBuf), vfsMap);
+        return { wasmBytes: new Uint8Array(wasmBuf), vfsMap };
+      })();
+    }
+    return assetsPromise;
+  }
+
+  function ensureCore() {
+    if (!corePromise) {
+      corePromise = (async () => {
+        const { wasmBytes, vfsMap } = await ensureAssets();
+        return createCompilerCore(wasmBytes, vfsMap);
       })();
     }
     return corePromise;
@@ -248,6 +259,10 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function" && typ
       }
       self.postMessage({ id, result }, transfer);
     } catch (err) {
+      // A WASM trap (e.g. stack overflow or OOB on huge inputs) can leave
+      // linear memory / stack pointers corrupted; drop the instance so the next
+      // request cleanly re-instantiates from cached bytes.
+      corePromise = null;
       self.postMessage({ id, error: err instanceof Error ? err.message : String(err) });
     }
   });

@@ -616,8 +616,8 @@ function render02LibraryIfElse(ctx, w, h, t, state) {
   }
   drawGlowDot(ctx, dx, dy, 4.2, stages[activeIdx].col, 0.35);
 
-  // Port badge on right edge
-  drawPill(ctx, w - 82, topY + 6, portStr, C.muted, 0.12, 9);
+  // Port badge cleanly centered in open space between branches (no overlap with boxes)
+  drawPill(ctx, (stageX[1] + stageX[2]) / 2 - 30, (topY + 30 + laneY - 14) / 2 - 8, portStr, C.muted, 0.12, 9);
 }
 
 // ---------------------------------------------------------------------------
