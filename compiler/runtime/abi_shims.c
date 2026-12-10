@@ -30,13 +30,14 @@
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
 #  include <windows.h>
 #  include <bcrypt.h>
 #  include <io.h>
 #  include <fcntl.h>
 #  include <direct.h>
 #  include <sys/stat.h>
-#  include <winsock2.h>
 #else
 #  include <unistd.h>
 #  include <fcntl.h>
@@ -48,7 +49,12 @@
 #  include <pthread.h>
 #  include <sys/types.h>
 #  include <sys/stat.h>
+#  include <sys/time.h>
 #  include <sys/wait.h>
+#  include <sys/socket.h>
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
+#  include <netdb.h>
 #  if defined(__linux__)
 #    include <sys/epoll.h>
 #    include <sys/eventfd.h>
@@ -946,28 +952,340 @@ int32_t glo_abi_run_process(
     return 0;
 }
 
+typedef struct {
+    int32_t pid;
+    HANDLE h;
+} GloWinChildEntry;
+
+static SRWLOCK glo_win_child_lock = SRWLOCK_INIT;
+static GloWinChildEntry *glo_win_children = NULL;
+static size_t glo_win_children_len = 0;
+static size_t glo_win_children_cap = 0;
+
+static int glo_win_child_register(int32_t pid, HANDLE h) {
+    AcquireSRWLockExclusive(&glo_win_child_lock);
+    if (glo_win_children_len == glo_win_children_cap) {
+        size_t ncap = glo_win_children_cap ? glo_win_children_cap * 2 : 16;
+        GloWinChildEntry *np = (GloWinChildEntry *)realloc(glo_win_children, ncap * sizeof(GloWinChildEntry));
+        if (!np) {
+            ReleaseSRWLockExclusive(&glo_win_child_lock);
+            return 0;
+        }
+        glo_win_children = np;
+        glo_win_children_cap = ncap;
+    }
+    glo_win_children[glo_win_children_len].pid = pid;
+    glo_win_children[glo_win_children_len].h = h;
+    glo_win_children_len++;
+    ReleaseSRWLockExclusive(&glo_win_child_lock);
+    return 1;
+}
+
+static HANDLE glo_win_child_find(int32_t pid, int remove_entry) {
+    AcquireSRWLockExclusive(&glo_win_child_lock);
+    HANDLE found = NULL;
+    for (size_t i = 0; i < glo_win_children_len; i++) {
+        if (glo_win_children[i].pid == pid) {
+            found = glo_win_children[i].h;
+            if (remove_entry) {
+                glo_win_children[i] = glo_win_children[glo_win_children_len - 1];
+                glo_win_children_len--;
+            }
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&glo_win_child_lock);
+    return found;
+}
+
+static int glo_win_child_make_stream(
+    int mode,
+    int is_input,
+    DWORD std_id,
+    HANDLE *child_h,
+    int *child_owned,
+    int *parent_fd
+) {
+    *child_h = NULL;
+    *child_owned = 0;
+    *parent_fd = -1;
+
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+
+    if (mode == 1) {
+        HANDLE r = NULL, w = NULL;
+        if (!CreatePipe(&r, &w, &sa, 0)) {
+            glo_win_set_errno(GetLastError());
+            return -1;
+        }
+        HANDLE ch = is_input ? r : w;
+        HANDLE ph = is_input ? w : r;
+        SetHandleInformation(ph, HANDLE_FLAG_INHERIT, 0);
+        int fd = _open_osfhandle((intptr_t)ph, is_input ? (_O_WRONLY | _O_BINARY) : (_O_RDONLY | _O_BINARY));
+        if (fd < 0) {
+            CloseHandle(ch);
+            CloseHandle(ph);
+            errno = EMFILE;
+            return -1;
+        }
+        *child_h = ch;
+        *child_owned = 1;
+        *parent_fd = fd;
+        return 0;
+    }
+    if (mode == 2) {
+        HANDLE nul = CreateFileA(
+            "NUL",
+            is_input ? GENERIC_READ : GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            NULL
+        );
+        if (nul == INVALID_HANDLE_VALUE) {
+            glo_win_set_errno(GetLastError());
+            return -1;
+        }
+        *child_h = nul;
+        *child_owned = 1;
+        return 0;
+    }
+    HANDLE h = GetStdHandle(std_id);
+    if (h != NULL && h != INVALID_HANDLE_VALUE) {
+        *child_h = h;
+    }
+    return 0;
+}
+
 int32_t glo_abi_child_spawn(const char *program, const char *const *argv, size_t argc, int32_t modes, int32_t *out4) {
-    (void)program; (void)argv; (void)argc; (void)modes; (void)out4;
-    errno = ENOSYS;
-    return -1;
+    if (!program || !out4) { errno = EINVAL; return -1; }
+
+    HANDLE ci = NULL, co = NULL, ce = NULL;
+    int ci_own = 0, co_own = 0, ce_own = 0;
+    int pi_fd = -1, po_fd = -1, pe_fd = -1;
+
+    if (glo_win_child_make_stream(modes & 3, 1, STD_INPUT_HANDLE, &ci, &ci_own, &pi_fd) < 0 ||
+        glo_win_child_make_stream((modes >> 2) & 3, 0, STD_OUTPUT_HANDLE, &co, &co_own, &po_fd) < 0 ||
+        glo_win_child_make_stream((modes >> 4) & 3, 0, STD_ERROR_HANDLE, &ce, &ce_own, &pe_fd) < 0) {
+        int saved = errno;
+        if (ci_own && ci) CloseHandle(ci);
+        if (co_own && co) CloseHandle(co);
+        if (ce_own && ce) CloseHandle(ce);
+        if (pi_fd >= 0) _close(pi_fd);
+        if (po_fd >= 0) _close(po_fd);
+        if (pe_fd >= 0) _close(pe_fd);
+        errno = saved;
+        return -1;
+    }
+
+    GloBuf cmd = {NULL, 0, 0};
+    if (!glo_win_append_arg(&cmd, program, 1)) {
+        free(cmd.ptr);
+        if (ci_own && ci) CloseHandle(ci);
+        if (co_own && co) CloseHandle(co);
+        if (ce_own && ce) CloseHandle(ce);
+        if (pi_fd >= 0) _close(pi_fd);
+        if (po_fd >= 0) _close(po_fd);
+        if (pe_fd >= 0) _close(pe_fd);
+        errno = ENOMEM;
+        return -1;
+    }
+    for (size_t i = 0; i < argc; i++) {
+        if (!glo_win_append_arg(&cmd, argv[i] ? argv[i] : "", 0)) {
+            free(cmd.ptr);
+            if (ci_own && ci) CloseHandle(ci);
+            if (co_own && co) CloseHandle(co);
+            if (ce_own && ce) CloseHandle(ce);
+            if (pi_fd >= 0) _close(pi_fd);
+            if (po_fd >= 0) _close(po_fd);
+            if (pe_fd >= 0) _close(pe_fd);
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    if (!glo_buf_push_byte(&cmd, 0)) {
+        free(cmd.ptr);
+        if (ci_own && ci) CloseHandle(ci);
+        if (co_own && co) CloseHandle(co);
+        if (ce_own && ce) CloseHandle(ce);
+        if (pi_fd >= 0) _close(pi_fd);
+        if (po_fd >= 0) _close(po_fd);
+        if (pe_fd >= 0) _close(pe_fd);
+        errno = ENOMEM;
+        return -1;
+    }
+
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = ci;
+    si.hStdOutput = co;
+    si.hStdError = ce;
+
+    BOOL started = CreateProcessA(
+        NULL,
+        (LPSTR)cmd.ptr,
+        NULL,
+        NULL,
+        TRUE,
+        0,
+        NULL,
+        NULL,
+        &si,
+        &pi
+    );
+    DWORD start_err = started ? 0 : GetLastError();
+    free(cmd.ptr);
+    if (ci_own && ci) CloseHandle(ci);
+    if (co_own && co) CloseHandle(co);
+    if (ce_own && ce) CloseHandle(ce);
+
+    if (!started) {
+        if (pi_fd >= 0) _close(pi_fd);
+        if (po_fd >= 0) _close(po_fd);
+        if (pe_fd >= 0) _close(pe_fd);
+        glo_win_set_errno(start_err);
+        return -1;
+    }
+
+    CloseHandle(pi.hThread);
+    int32_t pid = (int32_t)pi.dwProcessId;
+    if (!glo_win_child_register(pid, pi.hProcess)) {
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+        if (pi_fd >= 0) _close(pi_fd);
+        if (po_fd >= 0) _close(po_fd);
+        if (pe_fd >= 0) _close(pe_fd);
+        errno = ENOMEM;
+        return -1;
+    }
+
+    out4[0] = pid;
+    out4[1] = (int32_t)pi_fd;
+    out4[2] = (int32_t)po_fd;
+    out4[3] = (int32_t)pe_fd;
+    return 0;
 }
 
 int32_t glo_abi_child_wait(int32_t pid, int32_t block, int32_t *out_has, int32_t *out_code) {
-    (void)pid; (void)block; (void)out_has; (void)out_code;
-    errno = ENOSYS;
-    return -1;
+    if (!out_has || !out_code) { errno = EINVAL; return -1; }
+    HANDLE h = glo_win_child_find(pid, 0);
+    if (!h) {
+        errno = ECHILD;
+        return -1;
+    }
+    DWORD w = WaitForSingleObject(h, block ? INFINITE : 0);
+    if (w == WAIT_TIMEOUT) {
+        *out_has = 0;
+        *out_code = 0;
+        return 0;
+    }
+    if (w != WAIT_OBJECT_0) {
+        glo_win_set_errno(GetLastError());
+        return -1;
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(h, &code);
+    HANDLE removed = glo_win_child_find(pid, 1);
+    if (removed) CloseHandle(removed);
+    *out_has = 1;
+    *out_code = (int32_t)code;
+    return 0;
 }
 
 int32_t glo_abi_child_kill(int32_t pid, int32_t sig) {
-    (void)pid; (void)sig;
-    errno = ENOSYS;
-    return -1;
+    HANDLE h = glo_win_child_find(pid, 0);
+    if (!h) {
+        errno = ESRCH;
+        return -1;
+    }
+    UINT code = (sig == 9) ? 137U : 143U;
+    if (!TerminateProcess(h, code)) {
+        DWORD e = GetLastError();
+        DWORD exit_code = 0;
+        if (GetExitCodeProcess(h, &exit_code) && exit_code != STILL_ACTIVE) {
+            return 0;
+        }
+        glo_win_set_errno(e);
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int fd;
+    GloBuf buf;
+    int ok;
+    int saved_errno;
+} GloWinFdReader;
+
+static DWORD WINAPI glo_win_read_fd_thread(LPVOID param) {
+    GloWinFdReader *r = (GloWinFdReader *)param;
+    uint8_t tmp[65536];
+    r->ok = 1;
+    r->saved_errno = 0;
+    if (r->fd < 0) return 0;
+    for (;;) {
+        int n = _read(r->fd, tmp, (unsigned int)sizeof(tmp));
+        if (n > 0) {
+            if (!glo_buf_push(&r->buf, tmp, (size_t)n)) {
+                r->ok = 0;
+                r->saved_errno = ENOMEM;
+                break;
+            }
+        } else if (n == 0) {
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            r->ok = 0;
+            r->saved_errno = errno;
+            break;
+        }
+    }
+    _close(r->fd);
+    r->fd = -1;
+    return 0;
 }
 
 int32_t glo_abi_child_collect(int32_t out_fd, int32_t err_fd, uint8_t **out_a, size_t *out_a_len, uint8_t **out_b, size_t *out_b_len) {
-    (void)out_fd; (void)err_fd; (void)out_a; (void)out_a_len; (void)out_b; (void)out_b_len;
-    errno = ENOSYS;
-    return -1;
+    if (!out_a || !out_a_len || !out_b || !out_b_len) { errno = EINVAL; return -1; }
+    *out_a = NULL; *out_a_len = 0;
+    *out_b = NULL; *out_b_len = 0;
+
+    GloWinFdReader ra = { out_fd, {NULL, 0, 0}, 1, 0 };
+    GloWinFdReader rb = { err_fd, {NULL, 0, 0}, 1, 0 };
+    HANDLE tb = NULL;
+    if (err_fd >= 0) {
+        tb = CreateThread(NULL, 0, glo_win_read_fd_thread, &rb, 0, NULL);
+    }
+    if (out_fd >= 0) {
+        glo_win_read_fd_thread(&ra);
+    }
+    if (tb) {
+        WaitForSingleObject(tb, INFINITE);
+        CloseHandle(tb);
+    } else if (err_fd >= 0) {
+        glo_win_read_fd_thread(&rb);
+    }
+
+    if (!ra.ok || !rb.ok) {
+        free(ra.buf.ptr);
+        free(rb.buf.ptr);
+        errno = !ra.ok ? ra.saved_errno : rb.saved_errno;
+        return -1;
+    }
+    *out_a = ra.buf.ptr;
+    *out_a_len = ra.buf.len;
+    *out_b = rb.buf.ptr;
+    *out_b_len = rb.buf.len;
+    return 0;
 }
 
 #else
@@ -1672,4 +1990,699 @@ void glo_abi_task_event_destroy(void *ev) {
     (void)pthread_mutex_destroy(&e->mu);
 #endif
     free(e);
+}
+
+/* ============================================================================
+ * Portable networking ABI shims (`std::net`)
+ *
+ * Canonical 20-byte address layout (`addr20`):
+ *   [0]      family: 4 (IPv4) or 6 (IPv6)
+ *   [1]      reserved (0)
+ *   [2..3]   port (big-endian u16)
+ *   [4..7]   IPv4 octets (when family == 4)
+ *   [4..19]  IPv6 octets (when family == 6)
+ *
+ * Eliminates Linux-only `AF_INET6=10`, `SOL_SOCKET=1`, `SOCK_CLOEXEC`,
+ * `accept4`, `MSG_NOSIGNAL`, `struct sockaddr_in6`, `struct timeval`, and
+ * `struct addrinfo` offsets across Linux, macOS, and Windows (Winsock2).
+ * ============================================================================ */
+
+#if defined(_WIN32)
+static INIT_ONCE glo_wsa_once = INIT_ONCE_STATIC_INIT;
+static int glo_wsa_status = 0;
+
+static BOOL CALLBACK glo_wsa_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    WSADATA wsa;
+    glo_wsa_status = WSAStartup(MAKEWORD(2, 2), &wsa);
+    return TRUE;
+}
+
+static int glo_net_ensure_init(void) {
+    InitOnceExecuteOnce(&glo_wsa_once, glo_wsa_init_cb, NULL, NULL);
+    return glo_wsa_status == 0 ? 0 : -1;
+}
+
+static int32_t glo_wsa_to_errno(int wsa) {
+    switch (wsa) {
+        case 0:                return 0;
+        case WSAEINTR:         return 4;   /* EINTR */
+        case WSAEBADF:         return 9;   /* EBADF */
+        case WSAEACCES:        return 13;  /* EACCES */
+        case WSAEFAULT:        return 14;  /* EFAULT */
+        case WSAEINVAL:        return 22;  /* EINVAL */
+        case WSAEMFILE:        return 24;  /* EMFILE */
+        case WSAEWOULDBLOCK:   return 11;  /* EAGAIN */
+        case WSAEINPROGRESS:
+        case WSAEALREADY:      return 115; /* EINPROGRESS */
+        case WSAEMSGSIZE:      return 90;  /* EMSGSIZE */
+        case WSAEADDRINUSE:    return 98;  /* EADDRINUSE */
+        case WSAEADDRNOTAVAIL: return 99;  /* EADDRNOTAVAIL */
+        case WSAENETDOWN:      return 100; /* ENETDOWN */
+        case WSAENETUNREACH:   return 101; /* ENETUNREACH */
+        case WSAECONNABORTED:  return 103; /* ECONNABORTED */
+        case WSAECONNRESET:
+        case WSAESHUTDOWN:     return 104; /* ECONNRESET */
+        case WSAENOBUFS:       return 105; /* ENOBUFS */
+        case WSAEISCONN:       return 106; /* EISCONN */
+        case WSAENOTCONN:      return 107; /* ENOTCONN */
+        case WSAETIMEDOUT:     return 110; /* ETIMEDOUT */
+        case WSAECONNREFUSED:  return 111; /* ECONNREFUSED */
+        case WSAEHOSTUNREACH:  return 113; /* EHOSTUNREACH */
+        default:               return 5;   /* EIO */
+    }
+}
+
+static int32_t glo_net_set_last_err(int wsa) {
+    int32_t code = glo_wsa_to_errno(wsa);
+    errno = code;
+    return code;
+}
+#else
+static int glo_net_ensure_init(void) { return 0; }
+
+static int32_t glo_posix_norm_errno(int e) {
+    if (e == EAGAIN || e == EWOULDBLOCK) return 11;
+    if (e == EINPROGRESS) return 115;
+    if (e == ETIMEDOUT) return 110;
+    if (e == EINTR) return 4;
+    return (int32_t)e;
+}
+#endif
+
+int32_t glo_abi_net_last_error(void) {
+#if defined(_WIN32)
+    return (int32_t)errno;
+#else
+    return glo_posix_norm_errno(errno);
+#endif
+}
+
+static socklen_t glo_net_pack_addr(const uint8_t *addr20, struct sockaddr_storage *ss) {
+    memset(ss, 0, sizeof(*ss));
+    uint16_t port = (uint16_t)(((uint16_t)addr20[2] << 8) | (uint16_t)addr20[3]);
+    if (addr20[0] == 6) {
+        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons(port);
+        memcpy(&s6->sin6_addr, addr20 + 4, 16);
+        return (socklen_t)sizeof(struct sockaddr_in6);
+    } else {
+        struct sockaddr_in *s4 = (struct sockaddr_in *)ss;
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons(port);
+        memcpy(&s4->sin_addr, addr20 + 4, 4);
+        return (socklen_t)sizeof(struct sockaddr_in);
+    }
+}
+
+static void glo_net_unpack_addr(const struct sockaddr *sa, uint8_t *addr20) {
+    memset(addr20, 0, 20);
+    if (!sa) {
+        addr20[0] = 4;
+        return;
+    }
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)sa;
+        uint16_t port = ntohs(s4->sin_port);
+        addr20[0] = 4;
+        addr20[2] = (uint8_t)(port >> 8);
+        addr20[3] = (uint8_t)(port & 0xFF);
+        memcpy(addr20 + 4, &s4->sin_addr, 4);
+    } else if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)sa;
+        uint16_t port = ntohs(s6->sin6_port);
+        addr20[0] = 6;
+        addr20[2] = (uint8_t)(port >> 8);
+        addr20[3] = (uint8_t)(port & 0xFF);
+        memcpy(addr20 + 4, &s6->sin6_addr, 16);
+    } else {
+        addr20[0] = 4;
+    }
+}
+
+int32_t glo_abi_net_socket(int32_t family, int32_t kind, int32_t nonblock) {
+    if (glo_net_ensure_init() < 0) { errno = EIO; return -1; }
+    int af = (family == 6) ? AF_INET6 : AF_INET;
+    int stype = (kind == 2) ? SOCK_DGRAM : SOCK_STREAM;
+#if defined(_WIN32)
+    SOCKET s = WSASocketA(af, stype, 0, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (s == INVALID_SOCKET) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    if (stype == SOCK_DGRAM) {
+        /* Disable Windows-specific WSAECONNRESET on unconnected UDP sockets
+         * (RFC 1122 / POSIX parity; re-enabled on connect()). */
+        BOOL connreset = FALSE;
+        DWORD br = 0;
+        (void)WSAIoctl(s, (DWORD)0x9800000C /* SIO_UDP_CONNRESET */,
+                       &connreset, (DWORD)sizeof(connreset), NULL, 0, &br, NULL, NULL);
+    }
+    if (nonblock) {
+        u_long mode = 1UL;
+        if (ioctlsocket(s, FIONBIO, &mode) != 0) {
+            int wsa = WSAGetLastError();
+            closesocket(s);
+            glo_net_set_last_err(wsa);
+            return -1;
+        }
+    }
+    return (int32_t)(intptr_t)s;
+#else
+    int flags = stype;
+#  if defined(SOCK_CLOEXEC)
+    flags |= SOCK_CLOEXEC;
+#  endif
+#  if defined(SOCK_NONBLOCK)
+    if (nonblock) flags |= SOCK_NONBLOCK;
+#  endif
+    int fd = socket(af, flags, 0);
+    if (fd < 0) return -1;
+#  if !defined(SOCK_CLOEXEC)
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#  endif
+#  if !defined(SOCK_NONBLOCK)
+    if (nonblock) {
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
+#  endif
+#  if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#  endif
+    return (int32_t)fd;
+#endif
+}
+
+int32_t glo_abi_net_close(int32_t fd) {
+    if (fd < 0) return 0;
+#if defined(_WIN32)
+    if (closesocket((SOCKET)(intptr_t)fd) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return 0;
+#else
+    return (int32_t)close(fd);
+#endif
+}
+
+int32_t glo_abi_net_bind(int32_t fd, const uint8_t *addr20, int32_t reuse_addr) {
+    struct sockaddr_storage ss;
+    socklen_t slen = glo_net_pack_addr(addr20, &ss);
+#if defined(_WIN32)
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    if (reuse_addr) {
+        int one = 1;
+        (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, (int)sizeof(one));
+    }
+    if (bind(s, (const struct sockaddr *)&ss, (int)slen) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return 0;
+#else
+    if (reuse_addr) {
+        int one = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    }
+    return (bind(fd, (const struct sockaddr *)&ss, slen) < 0) ? -1 : 0;
+#endif
+}
+
+int32_t glo_abi_net_listen(int32_t fd, int32_t backlog) {
+#if defined(_WIN32)
+    if (listen((SOCKET)(intptr_t)fd, backlog) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return 0;
+#else
+    return (listen(fd, backlog) < 0) ? -1 : 0;
+#endif
+}
+
+int32_t glo_abi_net_accept(int32_t fd, uint8_t *out_addr20, int32_t nonblock) {
+    struct sockaddr_storage ss;
+    socklen_t slen = (socklen_t)sizeof(ss);
+#if defined(_WIN32)
+    int wlen = (int)slen;
+    SOCKET c = accept((SOCKET)(intptr_t)fd, (struct sockaddr *)&ss, &wlen);
+    if (c == INVALID_SOCKET) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    SetHandleInformation((HANDLE)c, HANDLE_FLAG_INHERIT, 0);
+    if (nonblock) {
+        u_long mode = 1UL;
+        if (ioctlsocket(c, FIONBIO, &mode) != 0) {
+            int wsa = WSAGetLastError();
+            closesocket(c);
+            glo_net_set_last_err(wsa);
+            return -1;
+        }
+    }
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return (int32_t)(intptr_t)c;
+#else
+    int c;
+#  if defined(__linux__)
+    int aflags = SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0);
+    do {
+        slen = (socklen_t)sizeof(ss);
+        c = accept4(fd, (struct sockaddr *)&ss, &slen, aflags);
+    } while (c < 0 && errno == EINTR);
+#  else
+    do {
+        slen = (socklen_t)sizeof(ss);
+        c = accept(fd, (struct sockaddr *)&ss, &slen);
+    } while (c < 0 && errno == EINTR);
+    if (c >= 0) {
+        (void)fcntl(c, F_SETFD, FD_CLOEXEC);
+        if (nonblock) {
+            int fl = fcntl(c, F_GETFL, 0);
+            if (fl >= 0) (void)fcntl(c, F_SETFL, fl | O_NONBLOCK);
+        }
+#    if defined(SO_NOSIGPIPE)
+        int one = 1;
+        (void)setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#    endif
+    }
+#  endif
+    if (c < 0) return -1;
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return (int32_t)c;
+#endif
+}
+
+int32_t glo_abi_net_connect(int32_t fd, const uint8_t *addr20) {
+    struct sockaddr_storage ss;
+    socklen_t slen = glo_net_pack_addr(addr20, &ss);
+#if defined(_WIN32)
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    if (connect(s, (const struct sockaddr *)&ss, (int)slen) != 0) {
+        int wsa = WSAGetLastError();
+        if (wsa == WSAEWOULDBLOCK || wsa == WSAEINPROGRESS) {
+            errno = 115; /* EINPROGRESS */
+        } else {
+            glo_net_set_last_err(wsa);
+        }
+        return -1;
+    }
+    int stype = 0;
+    int stlen = (int)sizeof(stype);
+    if (getsockopt(s, SOL_SOCKET, SO_TYPE, (char *)&stype, &stlen) == 0 && stype == SOCK_DGRAM) {
+        BOOL connreset = TRUE;
+        DWORD br = 0;
+        (void)WSAIoctl(s, (DWORD)0x9800000C /* SIO_UDP_CONNRESET */,
+                       &connreset, (DWORD)sizeof(connreset), NULL, 0, &br, NULL, NULL);
+    }
+    return 0;
+#else
+    if (connect(fd, (const struct sockaddr *)&ss, slen) < 0) return -1;
+    return 0;
+#endif
+}
+
+int32_t glo_abi_net_so_error(int32_t fd) {
+    int err = 0;
+#if defined(_WIN32)
+    int len = (int)sizeof(err);
+    if (getsockopt((SOCKET)(intptr_t)fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return glo_wsa_to_errno(err);
+#else
+    socklen_t len = (socklen_t)sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0) return -1;
+    return glo_posix_norm_errno(err);
+#endif
+}
+
+int32_t glo_abi_net_connect_timeout(int32_t fd, const uint8_t *addr20, int32_t timeout_ms) {
+    struct sockaddr_storage ss;
+    socklen_t slen = glo_net_pack_addr(addr20, &ss);
+    if (timeout_ms <= 0) timeout_ms = 1;
+#if defined(_WIN32)
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    u_long nb = 1UL;
+    if (ioctlsocket(s, FIONBIO, &nb) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    int r = connect(s, (const struct sockaddr *)&ss, (int)slen);
+    int out_rc = 0;
+    int saved_err = 0;
+    if (r != 0) {
+        int wsa = WSAGetLastError();
+        if (wsa != WSAEWOULDBLOCK && wsa != WSAEINPROGRESS) {
+            out_rc = -1;
+            saved_err = glo_wsa_to_errno(wsa);
+        } else {
+            WSAPOLLFD pfd;
+            pfd.fd = s;
+            pfd.events = POLLWRNORM;
+            pfd.revents = 0;
+            int pn = WSAPoll(&pfd, 1, timeout_ms);
+            if (pn < 0) {
+                out_rc = -1;
+                saved_err = glo_wsa_to_errno(WSAGetLastError());
+            } else if (pn == 0) {
+                out_rc = -1;
+                saved_err = 110; /* ETIMEDOUT */
+            } else {
+                int soe = glo_abi_net_so_error(fd);
+                if (soe < 0) {
+                    out_rc = -1;
+                    saved_err = errno;
+                } else if (soe != 0) {
+                    out_rc = -1;
+                    saved_err = soe;
+                }
+            }
+        }
+    }
+    nb = 0UL;
+    (void)ioctlsocket(s, FIONBIO, &nb);
+    if (out_rc < 0) errno = saved_err;
+    return out_rc;
+#else
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int r = connect(fd, (const struct sockaddr *)&ss, slen);
+    int out_rc = 0;
+    int saved_err = 0;
+    if (r < 0) {
+        if (errno != EINPROGRESS) {
+            out_rc = -1;
+            saved_err = errno;
+        } else {
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pn;
+            do {
+                pn = poll(&pfd, 1, timeout_ms);
+            } while (pn < 0 && errno == EINTR);
+            if (pn < 0) {
+                out_rc = -1;
+                saved_err = errno;
+            } else if (pn == 0) {
+                out_rc = -1;
+                saved_err = ETIMEDOUT;
+            } else {
+                int soe = 0;
+                socklen_t sl = sizeof(soe);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soe, &sl) < 0) {
+                    out_rc = -1;
+                    saved_err = errno;
+                } else if (soe != 0) {
+                    out_rc = -1;
+                    saved_err = soe;
+                }
+            }
+        }
+    }
+    (void)fcntl(fd, F_SETFL, flags);
+    if (out_rc < 0) errno = saved_err;
+    return out_rc;
+#endif
+}
+
+intptr_t glo_abi_net_recv(int32_t fd, uint8_t *buf, size_t len, int32_t peek, int32_t nonblock) {
+#if defined(_WIN32)
+    (void)nonblock;
+    int flags = peek ? MSG_PEEK : 0;
+    int n = (len > (size_t)INT32_MAX) ? INT32_MAX : (int)len;
+    int k = recv((SOCKET)(intptr_t)fd, (char *)buf, n, flags);
+    if (k < 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return (intptr_t)k;
+#else
+    int flags = (peek ? MSG_PEEK : 0);
+#  if defined(MSG_DONTWAIT)
+    if (nonblock) flags |= MSG_DONTWAIT;
+#  else
+    (void)nonblock;
+#  endif
+    ssize_t k;
+    do {
+        k = recv(fd, buf, len, flags);
+    } while (k < 0 && errno == EINTR);
+    return (intptr_t)k;
+#endif
+}
+
+intptr_t glo_abi_net_send(int32_t fd, const uint8_t *buf, size_t len, int32_t nonblock) {
+#if defined(_WIN32)
+    (void)nonblock;
+    int n = (len > (size_t)INT32_MAX) ? INT32_MAX : (int)len;
+    int k = send((SOCKET)(intptr_t)fd, (const char *)buf, n, 0);
+    if (k < 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return (intptr_t)k;
+#else
+    int flags = 0;
+#  if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#  endif
+#  if defined(MSG_DONTWAIT)
+    if (nonblock) flags |= MSG_DONTWAIT;
+#  else
+    (void)nonblock;
+#  endif
+    ssize_t k;
+    do {
+        k = send(fd, buf, len, flags);
+    } while (k < 0 && errno == EINTR);
+    return (intptr_t)k;
+#endif
+}
+
+intptr_t glo_abi_net_recv_from(int32_t fd, uint8_t *buf, size_t len, int32_t peek, int32_t nonblock, uint8_t *out_addr20) {
+    struct sockaddr_storage ss;
+#if defined(_WIN32)
+    (void)nonblock;
+    int flags = peek ? MSG_PEEK : 0;
+    int n = (len > (size_t)INT32_MAX) ? INT32_MAX : (int)len;
+    int slen = (int)sizeof(ss);
+    int k = recvfrom((SOCKET)(intptr_t)fd, (char *)buf, n, flags, (struct sockaddr *)&ss, &slen);
+    if (k < 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return (intptr_t)k;
+#else
+    int flags = (peek ? MSG_PEEK : 0);
+#  if defined(MSG_DONTWAIT)
+    if (nonblock) flags |= MSG_DONTWAIT;
+#  else
+    (void)nonblock;
+#  endif
+    socklen_t slen = (socklen_t)sizeof(ss);
+    ssize_t k;
+    do {
+        slen = (socklen_t)sizeof(ss);
+        k = recvfrom(fd, buf, len, flags, (struct sockaddr *)&ss, &slen);
+    } while (k < 0 && errno == EINTR);
+    if (k < 0) return -1;
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return (intptr_t)k;
+#endif
+}
+
+intptr_t glo_abi_net_send_to(int32_t fd, const uint8_t *buf, size_t len, int32_t nonblock, const uint8_t *addr20) {
+    struct sockaddr_storage ss;
+    socklen_t slen = glo_net_pack_addr(addr20, &ss);
+#if defined(_WIN32)
+    (void)nonblock;
+    int n = (len > (size_t)INT32_MAX) ? INT32_MAX : (int)len;
+    int k = sendto((SOCKET)(intptr_t)fd, (const char *)buf, n, 0, (const struct sockaddr *)&ss, (int)slen);
+    if (k < 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return (intptr_t)k;
+#else
+    int flags = 0;
+#  if defined(MSG_NOSIGNAL)
+    flags |= MSG_NOSIGNAL;
+#  endif
+#  if defined(MSG_DONTWAIT)
+    if (nonblock) flags |= MSG_DONTWAIT;
+#  else
+    (void)nonblock;
+#  endif
+    ssize_t k;
+    do {
+        k = sendto(fd, buf, len, flags, (const struct sockaddr *)&ss, slen);
+    } while (k < 0 && errno == EINTR);
+    return (intptr_t)k;
+#endif
+}
+
+int32_t glo_abi_net_shutdown(int32_t fd, int32_t how) {
+#if defined(_WIN32)
+    int h = (how == 0) ? SD_RECEIVE : ((how == 1) ? SD_SEND : SD_BOTH);
+    if (shutdown((SOCKET)(intptr_t)fd, h) != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return 0;
+#else
+    int h = (how == 0) ? SHUT_RD : ((how == 1) ? SHUT_WR : SHUT_RDWR);
+    return (shutdown(fd, h) < 0) ? -1 : 0;
+#endif
+}
+
+int32_t glo_abi_net_addr(int32_t fd, int32_t peer, uint8_t *out_addr20) {
+    struct sockaddr_storage ss;
+#if defined(_WIN32)
+    int slen = (int)sizeof(ss);
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    int r = peer ? getpeername(s, (struct sockaddr *)&ss, &slen)
+                 : getsockname(s, (struct sockaddr *)&ss, &slen);
+    if (r != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return 0;
+#else
+    socklen_t slen = (socklen_t)sizeof(ss);
+    int r = peer ? getpeername(fd, (struct sockaddr *)&ss, &slen)
+                 : getsockname(fd, (struct sockaddr *)&ss, &slen);
+    if (r < 0) return -1;
+    if (out_addr20) glo_net_unpack_addr((const struct sockaddr *)&ss, out_addr20);
+    return 0;
+#endif
+}
+
+int32_t glo_abi_net_set_option(int32_t fd, int32_t opt, int64_t val1, int64_t val2) {
+#if defined(_WIN32)
+    SOCKET s = (SOCKET)(intptr_t)fd;
+    int r = 0;
+    if (opt == 1) { /* NoDelay */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&v, (int)sizeof(v));
+    } else if (opt == 2) { /* Broadcast */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&v, (int)sizeof(v));
+    } else if (opt == 3) { /* Ttl */
+        struct sockaddr_storage ss;
+        int slen = (int)sizeof(ss);
+        int v = (int)val1;
+        if (getsockname(s, (struct sockaddr *)&ss, &slen) == 0 && ss.ss_family == AF_INET6) {
+            r = setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, (const char *)&v, (int)sizeof(v));
+        } else {
+            r = setsockopt(s, IPPROTO_IP, IP_TTL, (const char *)&v, (int)sizeof(v));
+        }
+    } else if (opt == 4 || opt == 5) { /* ReadTimeout / WriteTimeout */
+        DWORD ms = 0;
+        if (val1 >= 0) {
+            int64_t total = val1 * 1000 + (val2 + 999) / 1000;
+            if (total <= 0) total = 1;
+            if (total > (int64_t)UINT32_MAX) total = (int64_t)UINT32_MAX;
+            ms = (DWORD)total;
+        }
+        r = setsockopt(s, SOL_SOCKET, (opt == 4) ? SO_RCVTIMEO : SO_SNDTIMEO, (const char *)&ms, (int)sizeof(ms));
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+    if (r != 0) {
+        glo_net_set_last_err(WSAGetLastError());
+        return -1;
+    }
+    return 0;
+#else
+    int r = 0;
+    if (opt == 1) { /* NoDelay */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof(v));
+    } else if (opt == 2) { /* Broadcast */
+        int v = val1 ? 1 : 0;
+        r = setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &v, sizeof(v));
+    } else if (opt == 3) { /* Ttl */
+        struct sockaddr_storage ss;
+        socklen_t slen = (socklen_t)sizeof(ss);
+        int v = (int)val1;
+        if (getsockname(fd, (struct sockaddr *)&ss, &slen) == 0 && ss.ss_family == AF_INET6) {
+            r = setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &v, sizeof(v));
+        } else {
+            r = setsockopt(fd, IPPROTO_IP, IP_TTL, &v, sizeof(v));
+        }
+    } else if (opt == 4 || opt == 5) { /* ReadTimeout / WriteTimeout */
+        struct timeval tv;
+        if (val1 < 0) {
+            tv.tv_sec = 0;
+            tv.tv_usec = 0;
+        } else {
+            tv.tv_sec = (time_t)val1;
+            tv.tv_usec = (suseconds_t)((val1 == 0 && val2 == 0) ? 1 : val2);
+        }
+        r = setsockopt(fd, SOL_SOCKET, (opt == 4) ? SO_RCVTIMEO : SO_SNDTIMEO, &tv, sizeof(tv));
+    } else {
+        errno = EINVAL;
+        return -1;
+    }
+    return (r < 0) ? -1 : 0;
+#endif
+}
+
+int32_t glo_abi_net_resolve(const char *host, uint16_t port, uint8_t **out_addrs, size_t *out_count) {
+    if (!host || !out_addrs || !out_count) { errno = EINVAL; return -1; }
+    *out_addrs = NULL;
+    *out_count = 0;
+    if (glo_net_ensure_init() < 0) { errno = EIO; return -1; }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    int rc = getaddrinfo(host, NULL, &hints, &res);
+    if (rc != 0) {
+#if defined(_WIN32)
+        return glo_net_set_last_err(rc);
+#else
+        if (rc == EAI_SYSTEM) return glo_posix_norm_errno(errno);
+        return (int32_t)rc;
+#endif
+    }
+
+    GloBuf b = {NULL, 0, 0};
+    size_t count = 0;
+    for (struct addrinfo *p = res; p != NULL; p = p->ai_next) {
+        if (p->ai_family != AF_INET && p->ai_family != AF_INET6) continue;
+        uint8_t a20[20];
+        glo_net_unpack_addr(p->ai_addr, a20);
+        a20[2] = (uint8_t)(port >> 8);
+        a20[3] = (uint8_t)(port & 0xFF);
+        if (!glo_buf_push(&b, a20, 20)) {
+            free(b.ptr);
+            freeaddrinfo(res);
+            errno = ENOMEM;
+            return ENOMEM;
+        }
+        count++;
+    }
+    freeaddrinfo(res);
+    if (count == 0) {
+        free(b.ptr);
+        errno = EINVAL;
+        return EINVAL;
+    }
+    *out_addrs = b.ptr;
+    *out_count = count;
+    return 0;
 }
