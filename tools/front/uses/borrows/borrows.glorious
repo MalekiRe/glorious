@@ -15,12 +15,15 @@ use crate::front::uses::paths::{mentions};
 pub enum UseOp { Read, Write, Move, Share, Lend }
 impl Use<[0, *]> for UseOp {}
 
-pub struct Loan { pub cell: usize, pub parent: usize, pub uniq: Bool, pub field: usize }
+pub struct Loan { pub cell: usize, pub parent: usize, pub uniq: Bool, pub field: usize, pub at: usize }
 impl Use<[0, *]> for Loan {}
+
+pub struct BorrowDiag { pub at: usize, pub message: String, pub sec_at: usize, pub sec_label: String, pub help: String }
 
 pub struct Bx {
     pub loans: Vec<Loan>, pub held: HashMap<usize, Vec<usize>>, pub cells: Vec<usize>, pub refs: Vec<usize>,
-    pub temps: Vec<usize>, pub fields: Vec<String>, pub at: usize, pub said: String, pub stmt: usize, pub file: usize
+    pub temps: Vec<usize>, pub fields: Vec<String>, pub at: usize, pub said: String, pub stmt: usize, pub file: usize,
+    pub sec_at: usize, pub sec_label: String, pub help: String
 }
 
 fn ty_of_local(locals: &HashMap<usize, usize>, l: usize) -> usize { HashMap::get_or(locals, &l, NONE) }
@@ -34,8 +37,11 @@ fn is_uniq_ref(cx: &Cx, t: usize) -> Bool { t != NONE and { let x = find(&cx.s, 
 fn keep_refs(cx: &Cx, e: usize, v: Vec<usize>) -> Vec<usize> { if(holds_refs(cx, hir_ty(&cx.hir, e), 0)) { v } else { Vec::new() } }
 fn add_all(to: &mut Vec<usize>, from: &Vec<usize>) { for_n(from.len()) { i => when(not(to.contains(&from[i]))) { Vec::push(to, from[i]) } } }
 fn held_by(bx: &Bx, l: usize) -> Vec<usize> { match(HashMap::get(&bx.held, &l)) { Some(v) => clone(v), None => Vec::new() } }
-fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field }); i }
+fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); let at = bx.stmt; Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field, at: at }); i }
 fn refuse(bx: &mut Bx, said: String) { when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said } }
+fn refuse_rich(bx: &mut Bx, said: String, sec_at: usize, sec_label: String, help: String) {
+    when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said; bx.sec_at = sec_at; bx.sec_label = sec_label; bx.help = help }
+}
 fn with_temps<R, F, e: EffectRow>(bx: &mut Bx, body: F) -> R / {| e} where F: for<'a> Fn<(&'a mut Bx,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     let saved = bx.temps.len(); let r = body(bx); Vec::truncate(&mut bx.temps, saved); r
 }
@@ -58,12 +64,15 @@ fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: 
         when(hit and { field == NONE or { l.field == NONE } or { l.field == field } } and { bx.said.len() == 0 }) {
             let who = holder(p, cx, bx, i, later);
             when(who.len() > 0) {
-                let msg = if(through) { str_cat(("`", local_name(p, &cx.hir, x), "` is used while ", &who, ", which borrows from it, is still in use")) }
+                let xname = local_name(p, &cx.hir, x);
+                let msg = if(through) { str_cat(("`", &xname, "` is used while ", &who, ", which borrows from it, is still in use")) }
                     else {
                         let verb = match(how) { UseOp::Read => " is read while ", UseOp::Move => " is given away while ", UseOp::Write => " is assigned while ", UseOp::Share => " is borrowed while ", UseOp::Lend => " is borrowed with `&mut` while " };
-                        str_cat(("`", local_name(p, &cx.hir, x), "`", verb, &who, " holds a ", if(l.uniq) { "`&mut` reference" } else { "reference" }, " to it"))
+                        str_cat(("`", &xname, "`", verb, &who, " holds a ", if(l.uniq) { "`&mut` reference" } else { "reference" }, " to it"))
                     };
-                refuse(bx, msg)
+                let sl = if(l.uniq) { str_cat(("mutable borrow of `", &xname, "` created here")) } else { str_cat(("borrow of `", &xname, "` created here")) };
+                let hp = str_cat(("finish using ", &who, " before accessing `", &xname, "` here"));
+                refuse_rich(bx, msg, l.at, sl, hp)
             }
         }
     }
@@ -255,8 +264,13 @@ fn add_cell(cells: &mut Vec<usize>, v: usize) { when(not(cells.contains(&v))) { 
 fn add_local_cell(h: &Hir, cells: &mut Vec<usize>, e: usize) { match(h.ex[e]) { HExpr::Local(v) => add_cell(cells, v), _ => () } }
 
 pub fn check_borrows(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bi: usize) -> (usize, String) {
+    let d = check_borrows_rich(p, cx, locals, ui, bi);
+    (d.at, d.message)
+}
+
+pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bi: usize) -> BorrowDiag {
     let (h, hb) = (&cx.hir, cx.hir.bodies[bi]);
-    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), cells: Vec::new(), refs: Vec::new(), temps: Vec::new(), fields: Vec::new(), at: NONE, said: String::new(), stmt: NONE, file: hb.file };
+    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), cells: Vec::new(), refs: Vec::new(), temps: Vec::new(), fields: Vec::new(), at: NONE, said: String::new(), stmt: NONE, file: hb.file, sec_at: NONE, sec_label: String::new(), help: String::new() };
     for_range(hb.ex_start, hb.ex_end) { e => match(h.ex[e]) {
         HExpr::Borrow(inner, fl) => when(borrow_stars(fl) == 0) { add_local_cell(h, &mut bx.cells, inner) },
         HExpr::Binary(_, _, lhs, rhs) => let (bl, br) = cmp_info(ui, e); when(bl) { add_local_cell(h, &mut bx.cells, lhs) }; when(br) { add_local_cell(h, &mut bx.cells, rhs) },
@@ -266,5 +280,11 @@ pub fn check_borrows(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &
     for_n(root.pats.len) { j => pat_binders(h, h.ids[root.pats.start + j], &mut ps) };
     for_n(ps.len()) { j => when(is_uniq_ref(cx, ty_of_local(locals, ps[j]))) { Vec::push(&mut bx.refs, ps[j]) } };
     let result = stmts(p, cx, locals, ui, &mut bx, root.stmts.start, root.stmts.len, &Vec::new());
-    if(bx.said.len() > 0) { (bx.at, clone(&bx.said)) } else { escapes(p, cx, &bx, root.stmts.start, root.stmts.len, &result) }
+    if(bx.said.len() > 0) {
+        BorrowDiag { at: bx.at, message: clone(&bx.said), sec_at: bx.sec_at, sec_label: clone(&bx.sec_label), help: clone(&bx.help) }
+    } else {
+        let (ea, em) = escapes(p, cx, &bx, root.stmts.start, root.stmts.len, &result);
+        let hp = if(em.len() > 0) { String::from("return an owned value instead of a reference to a local variable") } else { String::new() };
+        BorrowDiag { at: ea, message: em, sec_at: NONE, sec_label: String::new(), help: hp }
+    }
 }

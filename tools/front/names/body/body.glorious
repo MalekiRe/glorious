@@ -9,8 +9,8 @@ use crate::front::names::model::{Program, Local, NO, each_f_kid};
 use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT};
 use crate::front::names::model::{V_PRIV, P_RESOLVE, P_CHECK, H_NAME, H_DECLARED, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
-use crate::front::names::model::{ftree, mpath, mown, dname, dglobal, item_at, show_path};
-use crate::front::names::scope::{At, Seg, no_at, new_decl, written_of, error, note_ref, note_edge, resolve_value, resolve_named, lookup_in, check_sealed, field_decl};
+use crate::front::names::model::{ftree, mpath, mown, mscope, dname, dglobal, item_at, show_path, space_of, best_suggestion, best_suggestion_limit, best_field_suggestion, max_edit_dist};
+use crate::front::names::scope::{At, Seg, no_at, new_decl, written_of, error, error_rich, note_ref, note_edge, resolve_value, resolve_named, lookup_in, check_sealed, field_decl};
 use crate::front::names::scope::{own_value, name_span, is_inherent, R_FOUND, R_MEMBER, R_ERROR};
 
 struct Scoped { name: String, local: usize, decl: usize }
@@ -45,7 +45,9 @@ fn use_val(p: &mut Program, cx: &Cx, s: usize, e: usize, d: usize) { use_kept(p,
 fn member(p: &mut Program, cx: &Cx, s: usize, e: usize) { note_ref(p, cx.file, s, e, W_NONE, NO, H_MEMBER) }
 fn unknown(p: &mut Program, cx: &Cx, s: usize, e: usize) { note_ref(p, cx.file, s, e, W_NONE, NO, H_UNKNOWN) }
 fn check_error(p: &mut Program, cx: &Cx, s: usize, e: usize, msg: String) { error(p, &cx.at, s, e, msg, P_CHECK) }
+fn check_error_rich(p: &mut Program, cx: &Cx, s: usize, e: usize, msg: String, code: &str, help: String) { error_rich(p, &cx.at, s, e, msg, P_CHECK, String::from(code), help, String::new()) }
 fn resolve_error(p: &mut Program, cx: &Cx, s: usize, e: usize, msg: String) { error(p, &cx.at, s, e, msg, P_RESOLVE) }
+fn resolve_error_rich(p: &mut Program, cx: &Cx, s: usize, e: usize, msg: String, code: &str, help: String) { error_rich(p, &cx.at, s, e, msg, P_RESOLVE, String::from(code), help, String::new()) }
 fn kept(p: &mut Program, cx: &Cx, d: usize) { let k = p.decls[d].kind; when(k != K_MODULE and { k != K_FIELD } and { k != K_BLOCK_FN }) { Vec::push(&mut p.oracle, (cx.module, d)) } }
 fn dglobal_or(p: &Program, d: usize, fb: &str) -> String { if(d != NO) { clone(dglobal(p, d)) } else { String::from(fb) } }
 fn node_value_path(p: &mut Program, cx: &mut Cx, n: usize, pat: Bool) -> usize { let segs = segs_of(ftree(p, cx.file), n); if(segs.len() > 0) { value_path(p, cx, &segs, pat) } else { NO } }
@@ -145,13 +147,123 @@ fn resolved_path(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, pattern: Bool, p
             use_val(p, cx, ls, le, g);
             if(m.qual != NO) { let q = clone(dglobal(p, m.qual)); qualified(p, cx, g, q.as_str(), ls, le) }
             else when(n >= 2) { let mut q = String::new(); for_n(n - 1) { k => when(k > 0) { q.push_str("::") }; q.push_str(segs[k].text.as_str()) }; qualified(p, cx, g, q.as_str(), ls, le) }; g
-        } else { when(m.how == R_MEMBER and { m.qual != NO }) { kept(p, cx, m.qual) }; not_found(p, cx, name.as_str(), ls, le, pattern); NO }
+        } else {
+            let qual_owner = if(m.how == R_MEMBER) { m.qual } else { NO };
+            when(qual_owner != NO) { kept(p, cx, qual_owner) };
+            not_found_in(p, cx, name.as_str(), ls, le, pattern, qual_owner); NO
+        }
     }
 }
 
-fn not_found(p: &mut Program, cx: &Cx, name: &str, s: usize, e: usize, pattern: Bool) {
+fn push_unique_cand(cands: &mut Vec<String>, s: &str) {
+    when(s.len() > 0 and { not(s.starts_with("@")) } and { not(s.contains("::")) } and { not(any_of(cands.len()) { i => cands[i].as_str() == s }) }) {
+        Vec::push(cands, String::from(s))
+    }
+}
+
+fn suggest_value_name(p: &Program, cx: &Cx, name: &str, pattern: Bool, qual_owner: usize) -> Option<String> {
+    if(qual_owner != NO) {
+        let mut cands: Vec<String> = Vec::new();
+        let oname = p.decls[qual_owner].name.as_str();
+        for_n(p.decls.len()) { d =>
+            let dk = p.decls[d].kind;
+            when(space_of(dk) == S_VALUE) {
+                if(p.decls[d].owner == qual_owner) {
+                    let cname = if(p.decls[d].own_name.len() > 0) { p.decls[d].own_name.as_str() } else { p.decls[d].name.as_str() };
+                    push_unique_cand(&mut cands, cname)
+                } else when(p.decls[d].own_type.as_str() == oname and { p.decls[d].own_name.len() > 0 }) {
+                    push_unique_cand(&mut cands, p.decls[d].own_name.as_str())
+                }
+            }
+        };
+        best_field_suggestion(name, &cands)
+    } else {
+        let mut local_mod: Vec<String> = Vec::new();
+        when(not(pattern)) {
+            let n = cx.locals.len();
+            for_n(n) { off =>
+                let k = n - 1 - off;
+                let s = &cx.locals[k];
+                when(k >= cx.barrier or { s.decl != NO }) { push_unique_cand(&mut local_mod, s.name.as_str()) }
+            }
+        };
+        let sc = mscope(p, cx.module);
+        for_n(sc.len()) { k =>
+            let d = sc[k].decl;
+            let dk = p.decls[d].kind;
+            when(space_of(dk) == S_VALUE and { not(pattern) or { dk == K_CTOR } or { dk == K_CONST } }) {
+                push_unique_cand(&mut local_mod, sc[k].name.as_str())
+            }
+        };
+        match(best_suggestion(name, &local_mod)) {
+            Some(hit) => Some(hit),
+            None =>
+                // Only check prelude for close typos (edit distance <= 1) to avoid noisy suggestions.
+                let lim = if(max_edit_dist(name.len()) >= 1) { 1usize } else { 0usize };
+                let mut prel: Vec<String> = Vec::new();
+                when(lim > 0 and { p.modules[cx.module].has_prelude }) {
+                    let psc = mscope(p, 0);
+                    for_n(psc.len()) { k =>
+                        let d = psc[k].decl;
+                        let dk = p.decls[d].kind;
+                        when(psc[k].rank == 0 and { space_of(dk) == S_VALUE } and { not(pattern) or { dk == K_CTOR } or { dk == K_CONST } }) {
+                            push_unique_cand(&mut prel, psc[k].name.as_str())
+                        }
+                    }
+                };
+                when(lim > 0 and { p.modules[cx.module].has_lib_prelude }) {
+                    for_n(p.prelude_bounds.len()) { k =>
+                        let pb = &p.prelude_bounds[k];
+                        let dk = p.decls[pb.1].kind;
+                        when(space_of(dk) == S_VALUE and { not(pattern) or { dk == K_CTOR } or { dk == K_CONST } }) {
+                            push_unique_cand(&mut prel, pb.0.as_str())
+                        }
+                    }
+                };
+                best_suggestion_limit(name, &prel, lim, false)
+        }
+    }
+}
+
+fn suggest_named_space(p: &Program, cx: &Cx, name: &str, space: i64) -> Option<String> {
+    let mut cands: Vec<String> = Vec::new();
+    when(space == S_TYPE) {
+        for_n(cx.generics.len()) { k => push_unique_cand(&mut cands, cx.generics[k].0.as_str()) };
+        let builtins = ["i8", "i16", "i32", "i64", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128", "f32", "f64", "char", "str"];
+        for_n(16) { k => push_unique_cand(&mut cands, builtins[k]) }
+    };
+    let sc = mscope(p, cx.module);
+    for_n(sc.len()) { k =>
+        let d = sc[k].decl;
+        when(space_of(p.decls[d].kind) == space) { push_unique_cand(&mut cands, sc[k].name.as_str()) }
+    };
+    when(p.modules[cx.module].has_prelude) {
+        let psc = mscope(p, 0);
+        for_n(psc.len()) { k =>
+            let d = psc[k].decl;
+            when(psc[k].rank == 0 and { space_of(p.decls[d].kind) == space }) { push_unique_cand(&mut cands, psc[k].name.as_str()) }
+        }
+    };
+    when(p.modules[cx.module].has_lib_prelude) {
+        for_n(p.prelude_bounds.len()) { k =>
+            let pb = &p.prelude_bounds[k];
+            when(space_of(p.decls[pb.1].kind) == space) { push_unique_cand(&mut cands, pb.0.as_str()) }
+        }
+    };
+    best_suggestion_limit(name, &cands, max_edit_dist(name.len()), space == S_TYPE)
+}
+
+fn not_found(p: &mut Program, cx: &Cx, name: &str, s: usize, e: usize, pattern: Bool) { not_found_in(p, cx, name, s, e, pattern, NO) }
+fn not_found_in(p: &mut Program, cx: &Cx, name: &str, s: usize, e: usize, pattern: Bool, qual_owner: usize) {
     if(checker_known(name)) { member(p, cx, s, e) }
-    else { unknown(p, cx, s, e); check_error(p, cx, s, e, if(pattern) { str_cat(("unknown constructor `", name, "` in a pattern")) } else { str_cat(("unknown name `", name, "`")) }) }
+    else {
+        unknown(p, cx, s, e);
+        let base = if(pattern) { str_cat(("unknown constructor `", name, "` in a pattern")) } else { str_cat(("unknown name `", name, "`")) };
+        match(suggest_value_name(p, cx, name, pattern, qual_owner)) {
+            Some(cand) => check_error_rich(p, cx, s, e, str_cat((&base, "; did you mean `", &cand, "`?")), "E0101", str_cat(("did you mean `", &cand, "`?"))),
+            None => check_error_rich(p, cx, s, e, base, "E0101", String::new())
+        }
+    }
 }
 
 fn qualified(p: &mut Program, cx: &Cx, d: usize, q: &str, s: usize, e: usize) {
@@ -224,12 +336,17 @@ fn named_resolve(p: &mut Program, cx: &mut Cx, segs: &Vec<Seg>, space: i64, decl
         let g = if(segs.len() == 1) { by_global(p, name, space) } else { NO };
         if(g != NO) { use_kept(p, cx, ls, le, g) } else {
             unknown(p, cx, ls, le);
-            let msg = if(space == S_TYPE) {
+            let sugg = suggest_named_space(p, cx, name, space);
+            let base = if(space == S_TYPE) {
                 let upper = name.len() > 0 and { let b = int(name.as_bytes()[0]); b >= 65 and { b <= 90 } };
                 if(decl and { not(args) } and { not(upper) }) { str_cat(("unknown type `", name, "`: a declaration writes the type of each of its fields and operations' arguments, as a function's signature does (`i64`, or a type parameter it declares, `<T>`); nothing that uses it decides it")) }
                 else if(name == "Never") { String::from("unknown type `Never`: what does not return is written `!`") } else { str_cat(("unknown type `", name, "`")) }
             } else { str_cat(("unknown ", if(space == S_EFFECT) { "effect" } else { "trait" }, " `", name, "`")) };
-            check_error(p, cx, ls, le, msg)
+            let code = if(space == S_TYPE) { "E0102" } else if(space == S_EFFECT) { "E0103" } else { "E0104" };
+            match(sugg) {
+                Some(cand) => check_error_rich(p, cx, ls, le, str_cat((&base, "; did you mean `", &cand, "`?")), code, str_cat(("did you mean `", &cand, "`?"))),
+                None => check_error_rich(p, cx, ls, le, base, code, String::new())
+            }
         }
     }
 }
@@ -371,7 +488,14 @@ fn order_fields(p: &mut Program, cx: &Cx, s: usize, e: usize, written: &str, d: 
             let f = &gave[j];
             let known = any_of(names.len()) { q => names[q].as_str() == f.text.as_str() };
             let mut twice = 0; for_n(gave.len()) { q => when(gave[q].text.as_str() == f.text.as_str()) { twice = twice + 1 } };
-            if(not(known)) { said = true; resolve_error(p, cx, f.start, f.end, str_cat(("`", written, "` has no field `", &f.text, "`"))) }
+            if(not(known)) {
+                said = true;
+                let base = str_cat(("`", written, "` has no field `", &f.text, "`"));
+                match(best_field_suggestion(f.text.as_str(), &names)) {
+                    Some(cand) => resolve_error_rich(p, cx, f.start, f.end, str_cat((&base, "; did you mean `", &cand, "`?")), "E0105", str_cat(("did you mean `", &cand, "`?"))),
+                    None => resolve_error_rich(p, cx, f.start, f.end, base, "E0105", String::new())
+                }
+            }
             else when(twice > 1) { said = true; resolve_error(p, cx, f.start, f.end, str_cat(("field `", &f.text, "` is written twice"))) }
         } };
         when(not(said) and { not(rest) }) {

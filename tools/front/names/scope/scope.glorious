@@ -9,7 +9,7 @@ use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, 
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT, S_MODULE, space_of};
 use crate::front::names::model::{V_PRIV, V_PARENT, V_PUB, NO, P_LOAD, P_RESOLVE, P_CHECK, P_ELAB, H_USE, H_NAME, H_DECLARED, W_DECL};
 use crate::front::names::model::{mpath, mown, mscope, dname, dglobal, ftree, bound_at, bound_name, item_at};
-use crate::front::names::model::{key_of, show_path, same_path, is_prefix, copy_path, is_prelude_path, is_library_path};
+use crate::front::names::model::{key_of, show_path, same_path, is_prefix, copy_path, is_prelude_path, is_library_path, best_suggestion};
 use crate::front::names::load::{library_prelude};
 
 pub struct Seg { pub text: String, pub start: usize, pub end: usize }
@@ -17,8 +17,16 @@ pub struct At { pub file: usize, pub stmt: usize, pub stmt_file: usize, pub with
 
 pub fn no_at(file: usize) -> At { At { file: file, stmt: NO, stmt_file: file, within: String::new(), checked: String::new(), body: NO } }
 pub fn error(p: &mut Program, at: &At, start: usize, end: usize, message: String, phase: i64) {
+    error_rich(p, at, start, end, message, phase, String::new(), String::new(), String::new())
+}
+pub fn error_rich(p: &mut Program, at: &At, start: usize, end: usize, message: String, phase: i64, code: String, help: String, note: String) {
     let within = if(phase == P_CHECK or { phase == P_ELAB }) { clone(&at.checked) } else { clone(&at.within) };
-    Vec::push(&mut p.errors, NameError { file: at.file, start: start, end: end, stmt: at.stmt, stmt_file: at.stmt_file, within: within, message: message, phase: phase, body: at.body })
+    Vec::push(&mut p.errors, NameError {
+        file: at.file, start: start, end: end, stmt: at.stmt, stmt_file: at.stmt_file,
+        within: within, message: message, phase: phase, body: at.body,
+        code: code, help: help, note: note,
+        sec_file: NO, sec_start: 0, sec_end: 0, sec_label: String::new()
+    })
 }
 pub fn note_ref(p: &mut Program, file: usize, start: usize, end: usize, what: i64, index: usize, how: i64) {
     Vec::push(&mut p.refs, Ref { file: file, start: start, end: end, what: what, index: index, how: how })
@@ -338,7 +346,19 @@ fn use_tree(t: &Tree, u: usize, before: Vec<Seg>, out: &mut Vec<Import>) {
 fn written_of_n(segs: &Vec<Seg>, n: usize) -> String { let mut out = String::new(); for_n(n) { k => when(k > 0) { out.push_str("::") }; out.push_str(segs[k].text.as_str()) }; out }
 pub fn written_of(segs: &Vec<Seg>) -> String { written_of_n(segs, segs.len()) }
 fn use_err(p: &mut Program, at: &At, s: usize, e: usize, head: &str, msg: String) { error(p, at, s, e, str_cat(("`use ", head, "`: ", &msg)), P_RESOLVE) }
-fn no_member_msg(p: &Program, m: usize, name: &str) -> String { str_cat((show_path(mpath(p, m)), " has no `", name, "`")) }
+fn suggest_in_module(p: &Program, m: usize, name: &str) -> Option<String> {
+    let mut cands: Vec<String> = Vec::new();
+    let scope = mscope(p, m);
+    for_n(scope.len()) { k =>
+        let b = &scope[k];
+        when(b.rank <= 1 and { b.shown == V_PUB or { b.rank == 0 } }) { Vec::push(&mut cands, clone(&b.name)) }
+    };
+    best_suggestion(name, &cands)
+}
+fn no_member_msg(p: &Program, m: usize, name: &str) -> String {
+    let base = str_cat((show_path(mpath(p, m)), " has no `", name, "`"));
+    match(suggest_in_module(p, m, name)) { Some(s) => str_cat((&base, "; did you mean `", &s, "`?")), None => base }
+}
 fn priv_err(p: &mut Program, at: &At, s: usize, e: usize, name: &str, home: usize) {
     let msg = str_cat(("`", name, "` is private to ", show_path(mpath(p, home)), ": only what is `pub` can be named from outside")); error(p, at, s, e, msg, P_RESOLVE)
 }

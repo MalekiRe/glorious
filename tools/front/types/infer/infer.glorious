@@ -10,11 +10,11 @@ use crate::front::hir::{
 };
 use crate::front::names::{Program, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
-use crate::front::names::model::{ftree, S_TYPE, S_VALUE};
+use crate::front::names::model::{ftree, S_TYPE, S_VALUE, best_field_suggestion, best_suggestion};
 use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LitKind, store_mark, store_commit, store_rollback, try_store};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_any, life, rigid, param, effect, callable, assoc, name_id, find, strip_refs, subst, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, fn_row, parts, is_var, lit_of, head_of, whole_name, float_name, scalar_name, has_var, lit_vars, is_cons, tuple_from, push_node, collapse, find_instance};
-use crate::front::types::declare::{Cx, Sig, BoundI, Pend, Proj, Ctor, new_gx, fail, path_decl, lookup, resolve_type, type_child, inherent_lookup, con1, con2, read_fn_params};
+use crate::front::types::declare::{Cx, Sig, BoundI, Pend, Proj, Ctor, new_gx, fail, fail_rich, path_decl, lookup, resolve_type, type_child, inherent_lookup, con1, con2, read_fn_params};
 use crate::front::types::declare::{fn_sig, method_sig, ctor_info, type_info, trait_info, decl_head, named_type, number_type, result_of, read_generics};
 
 fn impl_param_count(p: &Program, d: usize) -> usize {
@@ -76,9 +76,19 @@ fn has_rigid(cx: &Cx, t: usize) -> Bool {
 
 fn mismatch(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     let u = cx.s.unhandled;
-    let mut msg = str_cat((what, ": expected `", shown(cx, expected), "`, found `", shown(cx, found), "`"));
-    when(u != NONE) { push_parts(&mut msg, (" (effect `", cx.s.heads[u].name.as_str(), "` is not handled here)")) };
-    cx.s.unhandled = NONE; fail_here(cx, at, msg)
+    let exp_s = shown(cx, expected);
+    let fnd_s = shown(cx, found);
+    let mut msg = str_cat((what, ": expected `", &exp_s, "`, found `", &fnd_s, "`"));
+    let (code, help) = if(u != NONE) {
+        let ename = cx.s.heads[u].name.as_str();
+        push_parts(&mut msg, (" (effect `", ename, "` is not handled here)"));
+        (String::from("E0202"), str_cat(("add `/ {", ename, "}` to the enclosing function signature, or handle `", ename, "` with `handle ... { ... }`")))
+    } else {
+        (String::from("E0201"), String::new())
+    };
+    cx.s.unhandled = NONE;
+    let f = cx.file;
+    fail_rich(cx, f, at, 0, msg, code, help, String::new(), NONE, 0, 0, String::new())
 }
 fn fit(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     cx.s.unhandled = NONE; when(not(unify(&mut cx.s, expected, found))) { mismatch(cx, at, what, expected, found) }
@@ -705,7 +715,8 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
         HExpr::Field(base, ntok, tidx) =>
             let st = infer(p, cx, base, NONE);
             let field = if(ntok != HNONE) { String::from(Tree::token_text(tr(p, cx), ntok)) } else if(tidx != HNONE) { tidx.to_string() } else { String::new() };
-            field_of(p, cx, st, field.as_str(), start_of(p, cx, cst)),
+            let at_f = if(ntok != HNONE) { tr(p, cx).tokens[ntok].start } else { start_of(p, cx, cst) };
+            field_of(p, cx, st, field.as_str(), at_f),
         HExpr::Index(base, idx) =>
             let prev = cx.index_write;
             cx.index_write = if(prev == e and { match(cx.hir.ex[base]) { HExpr::Index(_, _) => true, _ => false } }) { base } else { NONE };
@@ -777,7 +788,8 @@ fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize 
         }
     };
     let mark = cx.effs.len(); let st = infer(p, cx, subj, NONE);
-    let (performed, none_taken) = (effects_since(cx, mark), Vec::filled(insts.len(), false));
+    let (performed, perf_spans) = effects_since_spanned(cx, mark);
+    let none_taken = Vec::filled(insts.len(), false);
     let which = map_n(performed.len()) { j => let k = find_instance(&cx.s, &insts, &none_taken, performed[j]); when(k != NONE) { let (a, b) = (performed[j], insts[k]); unify(&mut cx.s, a, b); () }; k };
     let (r, mut completions) = (fresh(&mut cx.s), 0);
     for_n(clauses.len) { j =>
@@ -797,7 +809,7 @@ fn infer_handle(p: &Program, cx: &mut Cx, subj: usize, clauses: HSpan) -> usize 
     };
     for_n(performed.len()) { j =>
         let k = which[j];
-        when(k == NONE or { not(all_of(p.decls.len()) { d => not(p.decls[d].kind == K_OP and { p.decls[d].owner == handled[k] } and { not(covered.contains(&d)) }) }) }) { Vec::push(&mut cx.effs, performed[j]) }
+        when(k == NONE or { not(all_of(p.decls.len()) { d => not(p.decls[d].kind == K_OP and { p.decls[d].owner == handled[k] } and { not(covered.contains(&d)) }) }) }) { Vec::push(&mut cx.effs, performed[j]); Vec::push(&mut cx.eff_spans, perf_spans[j]) }
     };
     r
 }
@@ -892,9 +904,28 @@ fn infer_type_path(p: &Program, cx: &mut Cx, head: usize, ntok: usize, ta0: usiz
     };
     if(found != NONE) { found } else {
         let sw = shown(cx, written);
-        let msg = if(first == NONE) { str_cat(("unknown name `", &fname, "`")) }
-            else { let sig = fn_sig(p, cx, first); str_cat(("`", &sw, "::", &fname, "`: `", &fname, "` is a function of `", show(&cx.s, sig.self_ty, false), "`, which `", &sw, "` is not")) };
-        fail_here(cx, at, msg); fresh(&mut cx.s)
+        let (msg, help) = if(first == NONE) {
+            let mut cands: Vec<String> = Vec::new();
+            for_n(p.decls.len()) { di =>
+                when(p.decls[di].kind == K_FN and { p.decls[di].own_type.len() > 0 } and { p.decls[di].own_name.len() > 0 }) {
+                    let s2 = fn_sig(p, cx, di);
+                    let st2 = if(s2.self_ty == NONE) { NONE } else { find(&cx.s, s2.self_ty) };
+                    when(st2 != NONE and { cx.s.nodes[st2].k == T_CON } and { cx.s.heads[cx.s.nodes[st2].h].decl == td }) {
+                        let on = clone(&p.decls[di].own_name); Vec::push(&mut cands, on)
+                    }
+                }
+            };
+            match(best_field_suggestion(fname.as_str(), &cands)) {
+                Some(cand) => (str_cat(("unknown name `", &fname, "`; did you mean `", &cand, "`?")), str_cat(("did you mean `", &sw, "::", &cand, "`?"))),
+                None => (str_cat(("unknown name `", &fname, "`")), String::new())
+            }
+        } else {
+            let sig = fn_sig(p, cx, first);
+            (str_cat(("`", &sw, "::", &fname, "`: `", &fname, "` is a function of `", show(&cx.s, sig.self_ty, false), "`, which `", &sw, "` is not")), String::new())
+        };
+        let (f, ms, me) = (cx.file, tr(p, cx).tokens[ntok].start, tr(p, cx).tokens[ntok].end);
+        fail_rich(cx, f, ms, me, msg, String::from("E0204"), help, String::new(), NONE, 0, 0, String::new());
+        fresh(&mut cx.s)
     }
 }
 
@@ -1007,7 +1038,7 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
                 when(is_callable_expr(cx, args[i]) and { cx.s.nodes[pf].k == T_FN } and { has_var(&cx.s, pf) }) { solve(p, cx, false); run_projs(p, cx); () };
                 check_with(p, cx, args[i], ps[i + off], args[i] == lazy) { p, cx => str_cat(("argument ", i + off + 1, " of ", show_call_name(p, cx, cn))) }; ()
             };
-            let (es, _) = fn_row(&cx.s, fx); for_n(es.len()) { i => Vec::push(&mut cx.effs, es[i]) }; r
+            let (es, _) = fn_row(&cx.s, fx); for_n(es.len()) { i => Vec::push(&mut cx.effs, es[i]); Vec::push(&mut cx.eff_spans, (at, at)) }; r
         }
     }
 }
@@ -1025,13 +1056,82 @@ fn infer_call(p: &Program, cx: &mut Cx, callee: usize, args_sp: HSpan, call_ta: 
     cx.hir.ex_ty[callee] = f; apply(p, cx, f, &args, NONE, cn, at, want)
 }
 
+fn dot_method_exists(p: &Program, cx: &Cx, h: usize, name: &str) -> Bool {
+    let hd = cx.s.heads[h].decl;
+    let mut hit = any_of(p.decls.len()) { d =>
+        let dk = p.decls[d].kind;
+        (dk == K_METHOD or { dk == K_FN }) and { p.decls[d].name.as_str() == name }
+    };
+    when(not(hit)) {
+        hit = any_of(cx.impl_fns.len()) { j =>
+            let (ii, fnode) = cx.impl_fns[j];
+            let im = cx.impls[ii];
+            Tree::name_text(ftree(p, im.file), fnode) == name
+        }
+    };
+    when(not(hit) and { hd != NONE }) {
+        let c = struct_ctor(p, hd);
+        when(c != NONE and { p.decls[c].fields.len() > 0 }) {
+            hit = any_of(p.decls[c].fields.len()) { fi => p.decls[c].fields[fi].as_str() == name }
+        }
+    };
+    when(not(hit)) {
+        let tn = cx.s.heads[h].name.as_str();
+        when(tn == "String" or { tn == "StrRef" } or { tn == "Vec" }) {
+            hit = any_of(p.decls.len()) { d => p.decls[d].kind == K_FN and { p.decls[d].own_name.as_str() == name } }
+        }
+    };
+    hit
+}
+
+fn suggest_method_for(p: &Program, cx: &Cx, h: usize, name: &str) -> Option<String> {
+    let mut cands: Vec<String> = Vec::new();
+    let hd = cx.s.heads[h].decl;
+    let hname = cx.s.heads[h].name.as_str();
+    let bare_h = match(find_map_rev(hname.len()) { k => some_if(int(hname.as_bytes()[k]) == 58, k + 1) }) { Some(i) => hname.slice(i, hname.len()), None => hname };
+    for_n(p.decls.len()) { d =>
+        when(p.decls[d].kind == K_FN and { p.decls[d].own_name.len() > 0 }) {
+            let match_type = p.decls[d].own_type.as_str() == hname or { p.decls[d].own_type.as_str() == bare_h };
+            when(match_type) {
+                let on = p.decls[d].own_name.as_str();
+                when(not(any_of(cands.len()) { i => cands[i].as_str() == on })) { Vec::push(&mut cands, String::from(on)) }
+            }
+        }
+    };
+    for_n(cx.impl_fns.len()) { j =>
+        let (ii, fnode) = cx.impl_fns[j];
+        let im = cx.impls[ii];
+        let st = find(&cx.s, im.self_ty);
+        let sn = cx.s.nodes[st];
+        when(sn.k == T_CON and { (hd != NONE and { cx.s.heads[sn.h].decl == hd }) or { sn.h == h } }) {
+            let mn = Tree::name_text(ftree(p, im.file), fnode);
+            when(mn.len() > 0 and { not(any_of(cands.len()) { i => cands[i].as_str() == mn }) }) { Vec::push(&mut cands, String::from(mn)) }
+        }
+    };
+    best_field_suggestion(name, &cands)
+}
+
 fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, args_sp: HSpan, at: usize) -> usize {
     when(mtok == HNONE) { return(fresh(&mut cx.s), @infer_dot_call) };
     let (args, st) = (hspan_vec(&cx.hir, args_sp), infer(p, cx, recv, NONE));
-    let (bn, name) = (cx.s.nodes[strip_refs(&cx.s, st)], Tree::token_text(tr(p, cx), mtok));
+    let base = strip_refs(&cx.s, st);
+    let (bn, name) = (cx.s.nodes[base], Tree::token_text(tr(p, cx), mtok));
     let mut d = if(bn.k == T_CON) { inherent_lookup(cx, bn.h, name) } else { NONE };
     when(d == NONE) { d = lookup(p, cx.module, S_VALUE, name) };
-    if(d == NONE) { for_n(args.len()) { i => infer(p, cx, args[i], NONE); () }; fresh(&mut cx.s) } else {
+    if(d == NONE) {
+        for_n(args.len()) { i => infer(p, cx, args[i], NONE); () };
+        when(bn.k == T_CON and { not(dot_method_exists(p, cx, bn.h, name)) }) {
+            let (f, ms, me) = (cx.file, tr(p, cx).tokens[mtok].start, tr(p, cx).tokens[mtok].end);
+            let bshown = shown(cx, base);
+            let mname = String::from(name);
+            let (msg, help) = match(suggest_method_for(p, cx, bn.h, mname.as_str())) {
+                Some(cand) => (str_cat(("`", &bshown, "` has no method `", &mname, "`; did you mean `", &cand, "`?")), str_cat(("did you mean `", &cand, "`?"))),
+                None => (str_cat(("`", &bshown, "` has no method `", &mname, "`")), String::new())
+            };
+            fail_rich(cx, f, ms, me, msg, String::from("E0204"), help, String::new(), NONE, 0, 0, String::new())
+        };
+        fresh(&mut cx.s)
+    } else {
         let fx = find(&cx.s, decl_type(p, cx, d, &Vec::new(), at));
         if(cx.s.nodes[fx].k == T_FN and { cx.s.nodes[fx].n > 0 }) {
             let (p0, sx) = (find(&cx.s, kid(&cx.s, fx, 0)), find(&cx.s, st));
@@ -1061,7 +1161,17 @@ fn field_of(p: &Program, cx: &mut Cx, st: usize, field: &str, at: usize) -> usiz
             let fs = subst(&mut cx.s, ci.fields, &args); let (ps, mut found) = (parts(&cx.s, fs), NONE);
             if(index >= 0) { when((index as usize) < ps.len()) { found = ps[index as usize] } }
             else { let id = name_id(&mut cx.s, field); for_n(ci.nlen) { k => when(cx.fnames[ci.nstart + k] == id and { k < ps.len() }) { found = ps[k] } } };
-            if(found == NONE) { fail_here(cx, at, str_cat(("`", shown(cx, base), "` has no field `", field, "`"))); fresh(&mut cx.s) }
+            if(found == NONE) {
+                let fnames = map_n(ci.nlen) { k => clone(&cx.s.names[cx.fnames[ci.nstart + k]]) };
+                let bshown = shown(cx, base);
+                let (msg, help) = match(best_field_suggestion(field, &fnames)) {
+                    Some(cand) => (str_cat(("`", &bshown, "` has no field `", field, "`; did you mean `", &cand, "`?")), str_cat(("did you mean `", &cand, "`?"))),
+                    None => (str_cat(("`", &bshown, "` has no field `", field, "`")), String::new())
+                };
+                let f = cx.file;
+                fail_rich(cx, f, at, 0, msg, String::from("E0203"), help, String::new(), NONE, 0, 0, String::new());
+                fresh(&mut cx.s)
+            }
             else { open(p, cx, found, at) }
         }
     } else { fresh(&mut cx.s) }
@@ -1112,8 +1222,20 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
         match(cx.hir.st[sid]) {
             HStmt::Let(pat, ty, val, _) =>
                 let declared = if(ty == HNONE) { NONE } else { body_type(p, cx, ty) };
+                let err0 = cx.errors.len();
                 let vt = if(val == HNONE) { if(declared == NONE) { fresh(&mut cx.s) } else { declared } }
                     else if(declared == NONE) { infer(p, cx, val, NONE) } else { check(p, cx, val, declared, "the value of a `let` with a type") };
+                when(ty != HNONE and { val != HNONE } and { cx.errors.len() > err0 }) {
+                    let ei = cx.errors.len() - 1;
+                    when(cx.errors[ei].sec_file == NONE) {
+                        let (vs, ve) = Tree::span(tr(p, cx), cx.hir.ex_cst[val]);
+                        let (ts, te) = Tree::span(tr(p, cx), ty);
+                        cx.errors[ei].at = vs; cx.errors[ei].end = ve;
+                        cx.errors[ei].sec_file = cx.file; cx.errors[ei].sec_start = ts; cx.errors[ei].sec_end = te;
+                        cx.errors[ei].sec_label = String::from("expected due to this type annotation");
+                        when(cx.errors[ei].help.is_empty()) { cx.errors[ei].help = String::from("change the type annotation or convert the expression to match") }
+                    }
+                };
                 bind_pat(p, cx, pat, if(declared == NONE) { vt } else { declared }); result = cx.s.unit,
             HStmt::Expr(e, semi) =>
                 if(last and { not(semi) }) {
@@ -1131,13 +1253,18 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
     cx.err_stmt = saved; result
 }
 
-fn effects_since(cx: &mut Cx, mark: usize) -> Vec<usize> {
-    let mut out: Vec<usize> = Vec::new();
+fn effects_since(cx: &mut Cx, mark: usize) -> Vec<usize> { let (out, _) = effects_since_spanned(cx, mark); out }
+
+fn effects_since_spanned(cx: &mut Cx, mark: usize) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let (mut out, mut spans): (Vec<usize>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
     for_range(mark, cx.effs.len()) { k =>
         let e = cx.effs[k];
-        when(not(any_of(out.len()) { j => let o = out[j]; cx.s.nodes[o].h == cx.s.nodes[e].h and { could(&cx.s, o, e) } and { unify(&mut cx.s, o, e); true } })) { Vec::push(&mut out, e) }
+        let sp = if(k < cx.eff_spans.len()) { cx.eff_spans[k] } else { (0, 0) };
+        when(not(any_of(out.len()) { j => let o = out[j]; cx.s.nodes[o].h == cx.s.nodes[e].h and { could(&cx.s, o, e) } and { unify(&mut cx.s, o, e); true } })) { Vec::push(&mut out, e); Vec::push(&mut spans, sp) }
     };
-    Vec::truncate(&mut cx.effs, mark); out
+    Vec::truncate(&mut cx.effs, mark);
+    when(cx.eff_spans.len() > mark) { Vec::truncate(&mut cx.eff_spans, mark) };
+    (out, spans)
 }
 
 fn block_callable(p: &Program, cx: &mut Cx, stmts: HSpan, cst: usize, want: usize) -> usize {
@@ -1274,7 +1401,7 @@ fn through_ref(cx: &Cx, t: usize) -> usize { let x = find(&cx.s, t); if(cx.s.nod
 
 fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
     cx.file = file; cx.module = module; cx.locals = HashMap::new(); cx.pends = Vec::new(); cx.peqs = Vec::new();
-    cx.assumed = Vec::new(); cx.litvars = Vec::new(); cx.bind_log = Vec::new(); cx.effs = Vec::new(); cx.ref_mode = NONE;
+    cx.assumed = Vec::new(); cx.litvars = Vec::new(); cx.bind_log = Vec::new(); cx.effs = Vec::new(); cx.eff_spans = Vec::new(); cx.ref_mode = NONE;
     cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new()
 }
 
@@ -1336,7 +1463,20 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         let (at, want) = (start_of(p, cx, b), cx.ret_ty); cx.err_stmt = at;
         let r = infer_stmts(p, cx, root_cl.stmts, want);
         when(root_cl.stmts.len > 0) { cx.err_stmt = start_of(p, cx, cx.hir.st_cst[cx.hir.ids[root_cl.stmts.start + root_cl.stmts.len - 1]]) };
-        fit_expr(p, cx, tail_stmt_expr(&cx.hir, root_cl.stmts), at, "the result of a clause", want, r)
+        let err0 = cx.errors.len();
+        let te = tail_stmt_expr(&cx.hir, root_cl.stmts);
+        fit_expr(p, cx, te, at, "the result of a clause", want, r);
+        when(cx.errors.len() > err0) {
+            let ei = cx.errors.len() - 1;
+            when(cx.errors[ei].sec_file == NONE) {
+                when(te != HNONE) { let (es, ee) = Tree::span(ftree(p, file), cx.hir.ex_cst[te]); cx.errors[ei].at = es; cx.errors[ei].end = ee };
+                when(Tree::fn_result(ftree(p, file), node)) { rnode =>
+                    let (rs, re) = Tree::span(ftree(p, file), rnode);
+                    cx.errors[ei].sec_file = file; cx.errors[ei].sec_start = rs; cx.errors[ei].sec_end = re;
+                    cx.errors[ei].sec_label = String::from("expected because of this return type")
+                }
+            }
+        }
     };
     solve_body_pends(p, cx);
     when(own_row) {
@@ -1357,9 +1497,29 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
                 if(i == NONE) { wrong = done[k] } else { let (a, b) = (done[k], said[i]); unify(&mut cx.s, a, b); () }; k = k + 1
             };
             when(wrong != NONE) {
+                let eff_name = String::from(cx.s.heads[cx.s.nodes[wrong].h].name.as_str());
                 let said_text = if(said.len() == 0) { String::from("nothing") } else { effects_shown(cx, &said) };
-                let msg = str_cat(("`", &name, "` says it performs ", &said_text, ", and that is not what it performs: effect `", cx.s.heads[cx.s.nodes[wrong].h].name.as_str(), "` is not handled here"));
-                cx.err_stmt = NONE; fail(cx, file, NONE, msg)
+                let help = if(said.len() == 0) {
+                    str_cat(("add `/ {", &eff_name, "}` to the signature of `", &name, "`, or handle it with `handle ... { ... }`"))
+                } else {
+                    str_cat(("add `", &eff_name, "` to the effect row of `", &name, "`, or handle it with `handle ... { ... }`"))
+                };
+                let msg = str_cat(("`", &name, "` says it performs ", &said_text, ", and that is not what it performs: effect `", &eff_name, "` is not handled here (", &help, ")"));
+                let mut call_sp = (0usize, 0usize);
+                for_n(cx.effs.len()) { ei =>
+                    when(call_sp.0 == 0 and { ei < cx.eff_spans.len() } and { cx.s.nodes[cx.effs[ei]].h == cx.s.nodes[wrong].h }) { call_sp = cx.eff_spans[ei] }
+                };
+                let (fn_s, fn_e) = match(Tree::fn_result(ftree(p, file), node)) {
+                    Some(rn) => Tree::span(ftree(p, file), rn),
+                    None => match(Tree::name(ftree(p, file), node)) { Some(ti) => (ftree(p, file).tokens[ti].start, ftree(p, file).tokens[ti].end), None => Tree::span(ftree(p, file), node) }
+                };
+                let (pri_s, pri_e, sec_f, sec_s, sec_e, sec_l) = if(call_sp.0 > 0) {
+                    (call_sp.0, call_sp.1, file, fn_s, fn_e, str_cat(("`", &name, "` declares ", &said_text, " here")))
+                } else {
+                    (fn_s, fn_e, NONE, 0, 0, String::new())
+                };
+                cx.err_stmt = NONE;
+                fail_rich(cx, file, pri_s, pri_e, msg, String::from("E0202"), help, String::new(), sec_f, sec_s, sec_e, sec_l)
             }
         }
     };
