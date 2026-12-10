@@ -94,13 +94,11 @@ fn segment(t: &Tree, n: usize, i: usize) -> (Vec<usize>, usize) {
     let own = Tree::own_tokens(t, n);
     let mut segs = Vec::new();
     let mut at = 0;
-    let mut k = 0;
-    while({ k < own.len() }) {
-        if(t.tokens[own[k]].kind == TokenKind::Ident) {
-            if(own[k] == i) { at = segs.len() } else { () };
+    for_n(own.len()) { k =>
+        when(t.tokens[own[k]].kind == TokenKind::Ident) {
+            when(own[k] == i) { at = segs.len() };
             Vec::push(&mut segs, own[k])
-        } else { () };
-        k = k + 1
+        }
     };
     (segs, at)
 }
@@ -214,30 +212,27 @@ fn record_path(t: &Tree, n: usize, i: usize) -> i64 {
 // In each function's body, the names its parameters are named: its
 // parameters.
 fn parameters(t: &Tree, owner: &Vec<usize>, types: &mut Vec<i64>) {
-    let mut f = 0;
-    while({ f < t.nodes.len() }) {
+    for_n(t.nodes.len()) { f =>
         let k = Tree::kind(t, f);
-        if(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
+        when(k == Kind::Fn or { k == Kind::TraitFn } or { k == Kind::FnExpr }) {
             match((Tree::child(t, f, Kind::Params), Tree::fn_body(t, f))) {
                 (Some(ps), Some(body)) =>
                     let mut names = Vec::new();
                     let mut i = t.nodes[ps].start;
-                    while({ i < t.nodes[ps].end }) { if(types[i] == PARAMETER) { Vec::push(&mut names, i) } else { () }; i = i + 1 };
-                    if(names.len() > 0) {
+                    while({ i < t.nodes[ps].end }) { when(types[i] == PARAMETER) { Vec::push(&mut names, i) }; i = i + 1 };
+                    when(names.len() > 0) {
                         let mut j = t.nodes[body].start;
                         while({ j < t.nodes[body].end }) {
-                            if(types[j] == VARIABLE and { Tree::kind(t, owner[j]) == Kind::NameExpr } and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
+                            when(types[j] == VARIABLE and { Tree::kind(t, owner[j]) == Kind::NameExpr } and { Tree::own_tokens(t, owner[j]).len() == 1 }) {
                                 let word = Tree::token_text(t, j);
-                                let mut m = 0;
-                                while({ m < names.len() }) { if(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER } else { () }; m = m + 1 }
-                            } else { () };
+                                for_n(names.len()) { m => when(Tree::token_text(t, names[m]) == word) { types[j] = PARAMETER } }
+                            };
                             j = j + 1
                         }
-                    } else { () },
+                    },
                 _ => ()
             }
-        } else { () };
-        f = f + 1
+        }
     }
 }
 
@@ -267,7 +262,7 @@ fn types_of(t: &Tree) -> Vec<i64> {
             } else { base }
         };
         Vec::push(&mut types, kind);
-        if(not(is_trivia(tok.kind))) { prev = Some(tok) } else { () };
+        when(not(is_trivia(tok.kind))) { prev = Some(tok) };
         i = i + 1
     };
     parameters(t, &owner, &mut types);
@@ -283,11 +278,10 @@ pub fn semantic_tokens(s: &Source) -> Json {
     let mut data = Vec::new();
     let mut last_line = 0;
     let mut last_col = 0;
-    let mut i = 0;
-    while({ i < t.tokens.len() }) {
+    for_n(t.tokens.len()) { i =>
         let tok = t.tokens[i];
         let kind = types[i];
-        if(kind >= 0) {
+        when(kind >= 0) {
             // (A piece for each line it is on.)
             let mut from = tok.start;
             while({ from < tok.end }) {
@@ -295,7 +289,7 @@ pub fn semantic_tokens(s: &Source) -> Json {
                 let le = line_end(src, starts, line);
                 let to = if(tok.end < le) { tok.end } else { le };
                 let (_, end_col) = position(src, starts, to);
-                if(end_col > col) {
+                when(end_col > col) {
                     Vec::push(&mut data, Json::from_i64((line - last_line) as i64));
                     Vec::push(&mut data, Json::from_i64(if(line == last_line) { (col - last_col) as i64 } else { col as i64 }));
                     Vec::push(&mut data, Json::from_i64((end_col - col) as i64));
@@ -303,11 +297,10 @@ pub fn semantic_tokens(s: &Source) -> Json {
                     Vec::push(&mut data, Json::from_i64(0));
                     last_line = line;
                     last_col = col
-                } else { () };
+                };
                 from = if(line + 1 < starts.len()) { starts[line + 1] } else { tok.end }
             }
-        } else { () };
-        i = i + 1
+        }
     };
     Json::Object(Vec::from_array([(String::from("data"), Json::Array(data))]))
 }

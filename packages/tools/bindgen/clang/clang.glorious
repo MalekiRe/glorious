@@ -395,14 +395,14 @@ fn handle_typedef_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
             Some(ridx_ref) =>
                 let ridx = *ridx_ref;
                 when(in_target) { hdr.records[ridx].from_target = true };
-                if(hdr.records[ridx].emit_name.is_empty()) {
+                when(hdr.records[ridx].emit_name.is_empty()) {
                     let ename = escape_ident(name);
                     hdr.records[ridx].emit_name = clone(&ename);
                     when(hdr.records[ridx].probe_expr.is_empty()) {
                         hdr.records[ridx].probe_expr = String::from(name)
                     };
                     discard(HashMap::insert(&mut hdr.record_by_emit, ename, ridx))
-                } else { () },
+                },
             None => ()
         };
         match(HashMap::get(&hdr.enum_by_id, &target_id)) {

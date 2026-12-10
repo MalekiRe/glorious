@@ -22,12 +22,9 @@ use front::lex::{lex, Kind};
 fn significant(text: &str) -> Vec<String> {
     let toks = lex(text);
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < toks.len() }) {
+    for_n(toks.len()) { i =>
         let t = toks[i];
-        if(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) }
-        else { () };
-        i = i + 1
+        when(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) }
     };
     out
 }
@@ -41,16 +38,13 @@ fn same_tokens(a: &str, b: &str) -> Bool {
     // (The closing brace of each opening one of `x`.)
     let mut closing = Vec::new();
     let mut open = Vec::new();
-    let mut i = 0;
-    while({ i < x.len() }) {
+    for_n(x.len()) { i =>
         Vec::push(&mut closing, x.len());
         if(x[i].as_str() == "{") { Vec::push(&mut open, i) }
-        else if(x[i].as_str() == "}") { match(Vec::pop(&mut open)) { Some(o) => closing[o] = i, None => () } } else { () };
-        i = i + 1
+        else if(x[i].as_str() == "}") { match(Vec::pop(&mut open)) { Some(o) => closing[o] = i, None => () } } else { () }
     };
     let mut left_out = Vec::new();
-    let mut k = 0;
-    while({ k < x.len() }) { Vec::push(&mut left_out, false); k = k + 1 };
+    for_n(x.len()) { k => Vec::push(&mut left_out, false) };
     let mut same = true;
     let mut i = 0;
     let mut j = 0;
@@ -73,38 +67,30 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
     let mut quoted = 0;
     let mut other = 0;
     let lines = text.split("\n");
-    let mut k = 0;
-    while({ k < lines.len() }) {
+    for_n(lines.len()) { k =>
         let line = lines[k];
         let bytes = line.as_bytes();
         // (The byte of the 101st character.)
         let mut chars = 0;
         let mut at = bytes.len();
-        let mut i = 0;
-        while({ i < bytes.len() }) {
+        for_n(bytes.len()) { i =>
             let b = int(bytes[i]);
-            if(b < 128 or { b >= 192 }) {
-                if(chars == 100 and { at == bytes.len() }) { at = i } else { () };
+            when(b < 128 or { b >= 192 }) {
+                when(chars == 100 and { at == bytes.len() }) { at = i };
                 chars = chars + 1
-            } else { () };
-            i = i + 1
+            }
         };
-        if(at < bytes.len()) {
+        when(at < bytes.len()) {
             let toks = lex(line);
             let mut kind = Kind::Space;
-            let mut j = 0;
-            while({ j < toks.len() }) {
-                if(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind } else {
-                    ()
-                };
-                j = j + 1
+            for_n(toks.len()) { j =>
+                when(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind }
             };
             if(kind == Kind::Comment) { comment = comment + 1 }
             else if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 } else {
                 other = other + 1
             }
-        } else { () };
-        k = k + 1
+        }
     };
     (comment, quoted, other)
 }
@@ -112,10 +98,8 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
 fn flat_name(path: &str) -> String {
     let mut out = String::new();
     let bytes = path.as_bytes();
-    let mut i = 0;
-    while({ i < bytes.len() }) {
-        if(int(bytes[i]) == 47) { out.push('%') } else { out.push_str(path.slice(i, i + 1)) };
-        i = i + 1
+    for_n(bytes.len()) { i =>
+        if(int(bytes[i]) == 47) { out.push('%') } else { out.push_str(path.slice(i, i + 1)) }
     };
     out
 }
@@ -168,7 +152,7 @@ fn check(path: &str, out_dir: &str, c: &mut Counts) / {std::host::Console, std::
                         c.long_comment = c.long_comment + lc;
                         c.long_text = c.long_text + lt;
                         c.long_other = c.long_other + lo;
-                        if(lc + lt + lo > 0) { c.long_files = c.long_files + 1 } else { () };
+                        when(lc + lt + lo > 0) { c.long_files = c.long_files + 1 };
                         line.push_str(", long ");
                         line.push_str(lc.to_string().as_str());
                         line.push_str("/");
@@ -180,13 +164,13 @@ fn check(path: &str, out_dir: &str, c: &mut Counts) / {std::host::Console, std::
                         c.fixed = c.fixed + 1;
                         line.push_str(", fixed")
                     } else { line.push_str(", changed") };
-                    if(out_dir.len() > 0) {
+                    when(out_dir.len() > 0) {
                         let dest = String::from(out_dir) + "/" + flat_name(path).as_str();
                         match(write_text(dest.as_str(), once.as_str())) {
                             Ok(_) => (),
                             Err(_) => line.push_str(", NOT WRITTEN")
                         }
-                    } else { () };
+                    };
                     println(line.as_str())
             }
     }

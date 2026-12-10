@@ -41,20 +41,18 @@ fn text_of(buf: &Vec<u8>, from: usize, to: usize) -> Option<String> {
 fn content_length(headers: &str) -> Result<i64, String> {
     let lines = headers.split("\r\n");
     let mut found: Result<i64, String> = Err(String::from("no Content-Length header"));
-    let mut i = 0;
-    while({ i < lines.len() }) {
+    for_n(lines.len()) { i =>
         let line = lines[i];
         match(line.find(":")) {
             Some(k) =>
-                if(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
+                when(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
                     found = match(line.slice(k + 1, line.len()).trim().parse_int()) {
                         Some(n) => if(n >= 0) { Ok(n) } else { Err(String::from("a negative Content-Length")) },
                         None => Err(String::from("Content-Length is not a number: ") + line)
                     }
-                } else { () },
+                },
             None => found = Err(String::from("a header with no `:`: ") + line)
-        };
-        i = i + 1
+        }
     };
     found
 }
@@ -62,13 +60,13 @@ fn content_length(headers: &str) -> Result<i64, String> {
 // More bytes from standard input; false at its end.
 fn fill(r: &mut Reader) -> Bool / {Console} {
     // (What was taken dropped first, once it is most of the buffer.)
-    if(r.at > 0 and { r.at * 2 >= Vec::len(&r.buf) }) {
+    when(r.at > 0 and { r.at * 2 >= Vec::len(&r.buf) }) {
         let mut rest = Vec::with_capacity(Vec::len(&r.buf) - r.at);
         let mut i = r.at;
         while({ i < Vec::len(&r.buf) }) { Vec::push(&mut rest, *Vec::index(&r.buf, i)); i = i + 1 };
         r.buf = rest;
         r.at = 0
-    } else { () };
+    };
     match(read_stdin(65536)) {
         Ok(bytes) => if(Vec::len(&bytes) == 0) { false } else { Vec::append(&mut r.buf, bytes); true },
         Err(_) => false
@@ -80,7 +78,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
     let mut out: Option<Incoming> = None;
     while({ out.is_none() }) {
         match(headers_end(&r.buf, r.at)) {
-            None => if(not(fill(r))) { out = Some(Incoming::End) } else { () },
+            None => when(not(fill(r))) { out = Some(Incoming::End) },
             Some(h) =>
                 let headers = match(text_of(&r.buf, r.at, h)) { Some(t) => t, None => String::new() };
                 match(content_length(headers.as_str())) {
@@ -95,7 +93,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
                                 None => Incoming::Body(String::from("\u{FFFD}"))
                             })
                         } else {
-                            if(not(fill(r))) { r.at = Vec::len(&r.buf); out = Some(Incoming::End) } else { () }
+                            when(not(fill(r))) { r.at = Vec::len(&r.buf); out = Some(Incoming::End) }
                         }
                 }
         }
@@ -123,16 +121,13 @@ pub fn copy(value: &Json) -> Json {
         Json::Text(t) => Json::Text(t.clone()),
         Json::Array(items) =>
             let mut out = Vec::with_capacity(Vec::len(items));
-            let mut i = 0;
-            while({ i < Vec::len(items) }) { Vec::push(&mut out, copy(Vec::index(items, i))); i = i + 1 };
+            for_n(Vec::len(items)) { i => Vec::push(&mut out, copy(Vec::index(items, i))) };
             Json::Array(out),
         Json::Object(members) =>
             let mut out = Vec::with_capacity(Vec::len(members));
-            let mut i = 0;
-            while({ i < Vec::len(members) }) {
+            for_n(Vec::len(members)) { i =>
                 let m = Vec::index(members, i);
-                Vec::push(&mut out, (m.0.clone(), copy(&m.1)));
-                i = i + 1
+                Vec::push(&mut out, (m.0.clone(), copy(&m.1)))
             };
             Json::Object(out)
     }

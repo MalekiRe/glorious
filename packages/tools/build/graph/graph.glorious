@@ -51,8 +51,7 @@ fn text(s: &str) -> String { String::from(s) }
 fn tick(s: &str) -> String { text("`") + s + "`" }
 
 pub fn find<'a>(pkgs: &'a Vec<Package>, name: &str) -> Option<&'a Package> {
-    let mut i = 0;
-    while({ i < pkgs.len() }) { if(pkgs[i].name.as_str() == name) { @find(Some(&pkgs[i])) } else { () }; i = i + 1 };
+    for_n(pkgs.len()) { i => when(pkgs[i].name.as_str() == name) { @find(Some(&pkgs[i])) } };
     None
 }
 
@@ -69,16 +68,16 @@ pub fn resolve(root: &str, cwd: &str, f: &Fetch) -> Result<Vec<Package>, String>
 fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
     let file = paths::join(dir, manifest_file());
     let shown = paths::relative(file.as_str(), cwd);
-    if(not(fsx::is_file(file.as_str()))) {
+    when(not(fsx::is_file(file.as_str()))) {
         @visit(Err(if(wanted == "") { text("no ") + manifest_file() + " in " + paths::relative(dir, cwd).as_str() }
             else { tick(asked_by) + " needs " + tick(wanted).as_str() + " from " + paths::relative(dir, cwd).as_str() + ", where there is no " + manifest_file() }))
-    } else { () };
+    };
     let manifest_text = match(fsx::read(file.as_str())) { Ok(t) => t, Err(e) => @visit(Err(e)) };
     let m = match(read_manifest(manifest_text.as_str())) { Ok(m) => m, Err(e) => @visit(Err(shown.clone() + ": " + e.as_str())) };
     let name = m.name.clone();
-    if(wanted != "" and { name.as_str() != wanted }) {
+    when(wanted != "" and { name.as_str() != wanted }) {
         @visit(Err(shown.clone() + ": the package is named " + tick(name.as_str()).as_str() + ", but " + tick(asked_by).as_str() + " needs it as " + tick(wanted).as_str()))
-    } else { () };
+    };
     match(stack_index(stack, name.as_str())) {
         Some(k) =>
             let mut cycle = String::new();
@@ -98,12 +97,10 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
     stack.push(name.clone());
     let deps = &m.deps;
     let mut names: Vec<String> = Vec::new();
-    let mut i = 0;
-    while({ i < deps.len() }) {
+    for_n(deps.len()) { i =>
         let d = &deps[i];
         match(dependency(d, dir, name.as_str(), shown.as_str(), cwd, f, pkgs, stack)) { Ok(_) => (), Err(e) => @visit(Err(e)) };
-        names.push(d.name.clone());
-        i = i + 1
+        names.push(d.name.clone())
     };
     stack.pop();
     let entry = match(&m.entry) {
@@ -115,73 +112,64 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
     let lib = match(unit(dir, name.as_str(), entry.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
     let mut bins: Vec<Unit> = Vec::new();
     let mut tests: Vec<Unit> = Vec::new();
-    if(wanted == "") {
+    when(wanted == "") {
         let decls = &m.bins;
-        let mut k = 0;
-        while({ k < decls.len() }) {
+        for_n(decls.len()) { k =>
             let b = &decls[k];
             let u = match(unit(dir, b.name.as_str(), paths::normalize(b.entry.as_str()).as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
-            if(not(u.has_main)) {
+            when(not(u.has_main)) {
                 @visit(Err(shown.clone() + ": the program " + tick(b.name.as_str()).as_str() + " has no `main` in its entry " + paths::relative(paths::join(dir, u.entry.as_str()).as_str(), cwd).as_str()))
-            } else { () };
-            bins.push(u);
-            k = k + 1
+            };
+            bins.push(u)
         };
         // Explicit `[[test]]` entries in `Glorious.toml`.
         let tdecls = &m.tests;
-        let mut ti = 0;
-        while({ ti < tdecls.len() }) {
+        for_n(tdecls.len()) { ti =>
             let td = &tdecls[ti];
             let u = match(unit(dir, td.name.as_str(), paths::normalize(td.entry.as_str()).as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
-            if(not(u.has_main)) {
+            when(not(u.has_main)) {
                 @visit(Err(shown.clone() + ": the test " + tick(td.name.as_str()).as_str() + " has no `main` in its entry " + paths::relative(paths::join(dir, u.entry.as_str()).as_str(), cwd).as_str()))
-            } else { () };
-            tests.push(u);
-            ti = ti + 1
+            };
+            tests.push(u)
         };
         // Auto-discovered `tests/*.glorious` integration tests (skipped if already declared via `[[test]]`).
         let tdir = paths::join(dir, "tests");
-        if(fsx::is_dir(tdir.as_str())) {
+        when(fsx::is_dir(tdir.as_str())) {
             match(list_dir(tdir.clone())) {
                 Ok(mut entries) =>
                     entries.sort();
-                    let mut ei = 0;
-                    while({ ei < entries.len() }) {
+                    for_n(entries.len()) { ei =>
                         let f_name = entries[ei].as_str();
-                        if(f_name.ends_with(".glorious") and { f_name.len() > 9 }) {
+                        when(f_name.ends_with(".glorious") and { f_name.len() > 9 }) {
                             let rel = text("tests/") + f_name;
                             let full = paths::join(dir, rel.as_str());
-                            if(fsx::is_file(full.as_str())) {
+                            when(fsx::is_file(full.as_str())) {
                                 let tname = text(f_name.slice(0, f_name.len() - 9));
-                                let mut seen = false;
-                                let mut si = 0;
-                                while({ si < tests.len() }) {
-                                    if(tests[si].name.as_str() == tname.as_str() or { tests[si].entry.as_str() == rel.as_str() }) { seen = true } else { () };
-                                    si = si + 1
+                                let seen = any_of(tests.len()) { si =>
+                                    tests[si].name.as_str() == tname.as_str() or { tests[si].entry.as_str() == rel.as_str() }
                                 };
-                                if(not(seen)) {
+                                when(not(seen)) {
                                     let u = match(unit(dir, tname.as_str(), rel.as_str(), shown.as_str(), cwd, &mut sources)) { Ok(u) => u, Err(e) => @visit(Err(e)) };
-                                    if(u.has_main) { tests.push(u) } else { () }
-                                } else { () }
-                            } else { () }
-                        } else { () };
-                        ei = ei + 1
+                                    when(u.has_main) { tests.push(u) }
+                                }
+                            }
+                        }
                     },
                 Err(_) => ()
             }
-        } else { () }
-    } else { () };
+        }
+    };
     let hash = hash_of(&mut sources);
     // (What was fetched is what the lock file says was.)
-    if(source != "") {
+    when(source != "") {
         match(locked_of(f, name.as_str())) {
-            Some(l) => if(l.source.as_str() == source and { l.version.as_str() == m.version.as_str() } and { l.checksum.len() > 0 } and { l.checksum.as_str() != hash.as_str() }) {
+            Some(l) => when(l.source.as_str() == source and { l.version.as_str() == m.version.as_str() } and { l.checksum.len() > 0 } and { l.checksum.as_str() != hash.as_str() }) {
                 @visit(Err(text("the sources of ") + tick(name.as_str()).as_str() + " v" + m.version.as_str() + " in " + paths::relative(dir, cwd).as_str()
                     + " are not those Glorious.lock has (from " + source + "): they changed where they were fetched to"))
-            } else { () },
+            },
             None => ()
         }
-    } else { () };
+    };
     let Manifest { name: _, version, entry: _, deps: _, bins: _, tests: _, build, profile_dev, profile_release } = m;
     pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, tests: tests, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
     Ok(())
@@ -191,9 +179,9 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
 // added to `sources`.
 fn unit(dir: &str, name: &str, entry: &str, shown: &str, cwd: &str, sources: &mut Vec<(String, String)>) -> Result<Unit, String> / {FileRead, FileList} {
     let entry_file = paths::join(dir, entry);
-    if(not(fsx::is_file(entry_file.as_str()))) {
+    when(not(fsx::is_file(entry_file.as_str()))) {
         @unit(Err(text(shown) + ": the entry " + paths::relative(entry_file.as_str(), cwd).as_str() + " is not there"))
-    } else { () };
+    };
     let entry_text = match(fsx::read(entry_file.as_str())) { Ok(t) => t, Err(e) => @unit(Err(e)) };
     let entry_scan = scan(entry_text.as_str());
     let has_main = entry_scan.has_main;
@@ -207,8 +195,7 @@ fn unit(dir: &str, name: &str, entry: &str, shown: &str, cwd: &str, sources: &mu
 }
 
 fn stack_index(stack: &Vec<String>, name: &str) -> Option<usize> {
-    let mut i = 0;
-    while({ i < stack.len() }) { if(stack[i].as_str() == name) { @stack_index(Some(i)) } else { () }; i = i + 1 };
+    for_n(stack.len()) { i => when(stack[i].as_str() == name) { @stack_index(Some(i)) } };
     None
 }
 
@@ -255,36 +242,32 @@ fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: 
 fn collect(dir: &str, base: &str, here: &Vec<String>, from: &str, source: &str, cwd: &str, out: &mut Vec<Module>, sources: &mut Vec<(String, String)>) -> Result<(), String> / {FileRead, FileList} {
     let found = scan(source);
     let mods = &found.mods;
-    let mut i = 0;
-    while({ i < mods.len() }) {
+    for_n(mods.len()) { i =>
         let decl = &mods[i];
         let mut whole = here.clone();
-        let mut k = 0;
-        while({ k < decl.path.len() }) { whole.push(decl.path[k].clone()); k = k + 1 };
+        for_n(decl.path.len()) { k => whole.push(decl.path[k].clone()) };
         let last = match(whole.last()) { Some(l) => l.clone(), None => String::new() };
         let flat_rel = paths::join(base, (joined(&whole, "/") + ".glorious").as_str());
         let nested_rel = paths::join(base, (joined(&whole, "/") + "/" + last.as_str() + ".glorious").as_str());
         let rel = if(fsx::is_file(paths::join(dir, flat_rel.as_str()).as_str())) { flat_rel } else { nested_rel };
         let path = joined(&whole, "::");
         let file = paths::join(dir, rel.as_str());
-        if(not(fsx::is_file(file.as_str()))) {
+        when(not(fsx::is_file(file.as_str()))) {
             @collect(Err(paths::relative(paths::join(dir, from).as_str(), cwd) + ":" + decl.line.to_string().as_str() + ": the module "
                 + tick(path.as_str()).as_str() + " has no file " + paths::relative(file.as_str(), cwd).as_str()))
-        } else { () };
-        if(not(has_module(out, path.as_str()))) {
+        };
+        when(not(has_module(out, path.as_str()))) {
             let t = match(fsx::read(file.as_str())) { Ok(t) => t, Err(e) => @collect(Err(e)) };
             out.push(Module { path: path, file: rel.clone() });
             match(collect(dir, base, &whole, rel.as_str(), t.as_str(), cwd, out, sources)) { Ok(_) => (), Err(e) => @collect(Err(e)) };
             sources.push((rel, t))
-        } else { () };
-        i = i + 1
+        }
     };
     Ok(())
 }
 
 fn has_module(ms: &Vec<Module>, path: &str) -> Bool {
-    let mut i = 0;
-    while({ i < ms.len() }) { if(ms[i].path.as_str() == path) { @has_module(true) } else { () }; i = i + 1 };
+    for_n(ms.len()) { i => when(ms[i].path.as_str() == path) { @has_module(true) } };
     false
 }
 
@@ -293,14 +276,12 @@ fn has_module(ms: &Vec<Module>, path: &str) -> Bool {
 fn hash_of(sources: &mut Vec<(String, String)>) -> String {
     sources.sort_by(fn(a, b) { a.0.as_str() < b.0.as_str() });
     let mut w = FingerprintWriter::new("glorious-build/package-sources", 1u32);
-    let mut i = 0;
-    while({ i < sources.len() }) {
+    for_n(sources.len()) { i =>
         let s = &sources[i];
-        if(i == 0 or { sources[i - 1].0.as_str() != s.0.as_str() }) {
+        when(i == 0 or { sources[i - 1].0.as_str() != s.0.as_str() }) {
             FingerprintWriter::text(&mut w, s.0.as_str());
             FingerprintWriter::text(&mut w, s.1.as_str())
-        } else { () };
-        i = i + 1
+        }
     };
     Digest256::to_hex(&FingerprintWriter::finish(w))
 }

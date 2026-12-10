@@ -87,7 +87,7 @@ pub fn forget(n: &mut Names, path: &str) {
                 let drop_it = ro.path.as_str() == path or { ro.root.as_str() == path }
                     or { evicted_roots.contains(&ro.root) }
                     or { dir_of(ro.path.as_str()) == changed_dir };
-                if(not(drop_it)) { Vec::push(&mut kept_roots, ro) } else { () },
+                when(not(drop_it)) { Vec::push(&mut kept_roots, ro) },
             None => ()
         }
     };
@@ -106,7 +106,7 @@ fn dir_of(path: &str) -> &str {
     let b = path.as_bytes();
     let mut k = b.len();
     let mut found = None;
-    while({ found.is_none() and { k > 0 } }) { k = k - 1; if(int(b[k]) == 47) { found = Some(k) } else { () } };
+    while({ found.is_none() and { k > 0 } }) { k = k - 1; when(int(b[k]) == 47) { found = Some(k) } };
     match(found) { Some(at) => path.slice(0, at), None => "" }
 }
 
@@ -129,7 +129,7 @@ fn library_above(dir: &str) -> Option<String> / {FileList} {
     let mut going = true;
     while({ going and { found.is_none() } }) {
         found = library_at(joined(d.as_str(), "library"));
-        if(found.is_none()) { found = library_at(joined(d.as_str(), "share/glorious/library")) } else { () };
+        when(found.is_none()) { found = library_at(joined(d.as_str(), "share/glorious/library")) };
         if(d.len() == 0) { going = false } else { d = String::from(dir_of(d.as_str())) }
     };
     found
@@ -143,13 +143,13 @@ pub fn library_of_compiler(compiler: &str, path: &str) -> String / {FileList} {
         let mut start = 0;
         let mut i = 0;
         while({ at.len() == 0 and { i <= b.len() } }) {
-            if(i == b.len() or { int(b[i]) == 58 }) {
-                if(i > start) {
+            when(i == b.len() or { int(b[i]) == 58 }) {
+                when(i > start) {
                     let candidate = joined(path.slice(start, i), compiler);
                     match(file_kind(clone(&candidate))) { Ok(FileKind::File) => at = candidate, _ => () }
-                } else { () };
+                };
                 start = i + 1
-            } else { () };
+            };
             i = i + 1
         }
     };
@@ -161,11 +161,11 @@ pub fn library_of_compiler(compiler: &str, path: &str) -> String / {FileList} {
 // `/usr/local/share/glorious/library`, `/usr/share/glorious/library`).
 pub fn library_installed(xdg_data: &str, home: &str) -> String / {FileList} {
     let mut found: Option<String> = None;
-    if(xdg_data.len() > 0) { found = library_at(joined(xdg_data, "glorious/library")) } else { () };
-    if(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".local/share/glorious/library")) } else { () };
-    if(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".glorious/library")) } else { () };
-    if(found.is_none()) { found = library_at(String::from("/usr/local/share/glorious/library")) } else { () };
-    if(found.is_none()) { found = library_at(String::from("/usr/share/glorious/library")) } else { () };
+    when(xdg_data.len() > 0) { found = library_at(joined(xdg_data, "glorious/library")) };
+    when(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".local/share/glorious/library")) };
+    when(found.is_none() and { home.len() > 0 }) { found = library_at(joined(home, ".glorious/library")) };
+    when(found.is_none()) { found = library_at(String::from("/usr/local/share/glorious/library")) };
+    when(found.is_none()) { found = library_at(String::from("/usr/share/glorious/library")) };
     match(found) { Some(l) => l, None => String::new() }
 }
 
@@ -175,7 +175,7 @@ fn open_text<'a>(docs: &'a Vec<Doc>, path: &str) -> Option<&'a str> {
     let mut found = None;
     while({ found.is_none() and { k < docs.len() } }) {
         let d = &docs[k];
-        if(d.path.as_str() == path) { found = Some(crate::source::text(&d.src)) } else { () };
+        when(d.path.as_str() == path) { found = Some(crate::source::text(&d.src)) };
         k = k + 1
     };
     found
@@ -186,7 +186,7 @@ fn uri_of_open(docs: &Vec<Doc>, path: &str) -> Option<String> {
     let mut found = None;
     while({ found.is_none() and { k < docs.len() } }) {
         let d = &docs[k];
-        if(d.path.as_str() == path) { found = Some(clone(&d.uri)) } else { () };
+        when(d.path.as_str() == path) { found = Some(clone(&d.uri)) };
         k = k + 1
     };
     found
@@ -197,8 +197,7 @@ fn file_uri(path: &str) -> String {
     let digits = "0123456789ABCDEF";
     let b = path.as_bytes();
     let mut out = String::from("file://");
-    let mut i = 0;
-    while({ i < b.len() }) {
+    for_n(b.len()) { i =>
         let c = int(b[i]);
         let plain = (c >= 48 and { c <= 57 }) or { c >= 65 and { c <= 90 } } or { c >= 97 and { c <= 122 } }
             or { c == 45 } or { c == 46 } or { c == 95 } or { c == 126 } or { c == 47 };
@@ -206,8 +205,7 @@ fn file_uri(path: &str) -> String {
             out.push_str("%");
             out.push_str(digits.slice((c / 16) as usize, (c / 16 + 1) as usize));
             out.push_str(digits.slice((c % 16) as usize, (c % 16 + 1) as usize))
-        };
-        i = i + 1
+        }
     };
     out
 }
@@ -226,27 +224,21 @@ fn text_at_path(docs: &Vec<Doc>, path: &str) -> Option<String> / {FileRead} {
 // directory's files in the order of their names.
 fn parent_file(docs: &Vec<Doc>, dir: &str, name: &str, skip: &str) -> Option<String> / {FileRead, FileList} {
     let mut candidates: Vec<String> = Vec::new();
-    let mut k = 0;
-    while({ k < docs.len() }) {
+    for_n(docs.len()) { k =>
         let p = docs[k].path.as_str();
-        if(dir_of(p) == dir) { Vec::push(&mut candidates, String::from(p)) } else { () };
-        k = k + 1
+        when(dir_of(p) == dir) { Vec::push(&mut candidates, String::from(p)) }
     };
     let mut listed = match(list_dir(String::from(if(dir.len() == 0) { "/" } else { dir }))) { Ok(names) => names, Err(_) => Vec::new() };
     Vec::sort(&mut listed);
-    k = 0;
-    while({ k < listed.len() }) { Vec::push(&mut candidates, joined(dir, listed[k].as_str())); k = k + 1 };
+    for_n(listed.len()) { k => Vec::push(&mut candidates, joined(dir, listed[k].as_str())) };
     let said = String::from("mod ") + name + ";";
-    let mut found = None;
-    k = 0;
-    while({ found.is_none() and { k < candidates.len() } }) {
+    for_n(candidates.len()) { k =>
         let c = candidates[k].as_str();
-        if(c != skip and { c.ends_with(".glorious") } and { not(base_of(c).starts_with(".")) }) {
-            match(text_at_path(docs, c)) { Some(t) => if(t.as_str().contains(said.as_str())) { found = Some(String::from(c)) } else { () }, None => () }
-        } else { () };
-        k = k + 1
+        when(c != skip and { c.ends_with(".glorious") } and { not(base_of(c).starts_with(".")) }) {
+            match(text_at_path(docs, c)) { Some(t) => when(t.as_str().contains(said.as_str())) { return(Some(String::from(c)), @parent_file) }, None => () }
+        }
     };
-    found
+    None
 }
 
 // The first module of the program a file is part of, as far as the files
@@ -263,25 +255,25 @@ fn first_module(docs: &Vec<Doc>, path: &str) -> String / {FileRead, FileList} {
         let dir_name = String::from(base_of(dir.as_str()));
         let dir_file = clone(&dir_name) + ".glorious";
         let mut next: Option<String> = None;
-        if(dir_name.len() > 0 and { base.as_str() == dir_file.as_str() }) {
+        when(dir_name.len() > 0 and { base.as_str() == dir_file.as_str() }) {
             // Directory-style `D/a/a.glorious`: look in `D` for `mod a;`.
             next = parent_file(docs, dir_of(dir.as_str()), dir_name.as_str(), at.as_str())
-        } else { () };
-        if(next.is_none() and { base.as_str().ends_with(".glorious") } and { base.len() > 9 }) {
+        };
+        when(next.is_none() and { base.as_str().ends_with(".glorious") } and { base.len() > 9 }) {
             // Rust-style flat sibling `D/a.glorious`: look for a sibling in `D`
             // (e.g. `D/main.glorious` or `D/sub.glorious`), or `P/sub.glorious`
             // if `D` is `P/sub`.
             let stem = String::from(base.as_str().slice(0, base.len() - 9));
             next = parent_file(docs, dir.as_str(), stem.as_str(), at.as_str());
-            if(next.is_none() and { dir_name.len() > 0 }) {
+            when(next.is_none() and { dir_name.len() > 0 }) {
                 let cand = joined(dir_of(dir.as_str()), dir_file.as_str());
                 let said = String::from("mod ") + stem.as_str() + ";";
                 match(text_at_path(docs, cand.as_str())) {
-                    Some(t) => if(t.as_str().contains(said.as_str())) { next = Some(cand) } else { () },
+                    Some(t) => when(t.as_str().contains(said.as_str())) { next = Some(cand) },
                     None => ()
                 }
-            } else { () }
-        } else { () };
+            }
+        };
         match(next) {
             Some(f) => at = f,
             None => going = false
@@ -320,7 +312,7 @@ fn read_files(docs: &Vec<Doc>, root: &str, library: &str, lib_cache: &mut HashMa
 fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, FileList} {
     let mut k = 0;
     let mut found = None;
-    while({ found.is_none() and { k < n.resolved.len() } }) { if(n.resolved[k].root.as_str() == root) { found = Some(k) } else { () }; k = k + 1 };
+    while({ found.is_none() and { k < n.resolved.len() } }) { when(n.resolved[k].root.as_str() == root) { found = Some(k) }; k = k + 1 };
     match(found) {
         Some(k) => k,
         None =>
@@ -339,13 +331,11 @@ fn program_at(n: &mut Names, docs: &Vec<Doc>, root: &str) -> usize / {FileRead, 
 fn places(docs: &Vec<Doc>, p: &Program) -> (Vec<String>, Vec<Vec<usize>>) {
     let mut uris = Vec::new();
     let mut starts: Vec<Vec<usize>> = Vec::new();
-    let mut f = 0;
-    while({ f < p.files.len() }) {
+    for_n(p.files.len()) { f =>
         let file = &p.files[f];
         let path = file.path.as_str();
         Vec::push(&mut uris, match(uri_of_open(docs, path)) { Some(u) => u, None => if(path.starts_with("<")) { String::new() } else { file_uri(path) } });
-        Vec::push(&mut starts, if(file.library) { Vec::new() } else { line_starts(file.tree.text.as_bytes()) });
-        f = f + 1
+        Vec::push(&mut starts, if(file.library) { Vec::new() } else { line_starts(file.tree.text.as_bytes()) })
     };
     (uris, starts)
 }
@@ -360,7 +350,7 @@ pub fn program_of(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize) / 
     let mut j = 0;
     let mut root = None;
     while({ root.is_none() and { j < n.roots.len() } }) {
-        if(n.roots[j].path.as_str() == path.as_str()) { root = Some(clone(root_at(n, j))) } else { () };
+        when(n.roots[j].path.as_str() == path.as_str()) { root = Some(clone(root_at(n, j))) };
         j = j + 1
     };
     match(root) {
@@ -374,11 +364,11 @@ pub fn program_of(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize) / 
             let mut f = file_of(program(n, i), path.as_str());
             let own = match(f) { Some(x) => is_own(program(n, i), x), None => false };
             let mut chosen = first;
-            if(not(own)) {
+            when(not(own)) {
                 i = program_at(n, docs, path.as_str());
                 f = Some(0);
                 chosen = clone(&path)
-            } else { () };
+            };
             Vec::push(&mut n.roots, RootOf { path: path, root: chosen });
             (i, match(f) { Some(x) => x, None => 0 })
     }
@@ -444,7 +434,7 @@ fn declared_at(p: &Program, f: usize, start: usize, end: usize) -> Option<Target
     let mut k = 0;
     while({ found.is_none() and { k < p.decls.len() } }) {
         let x = &p.decls[k];
-        if(x.file == f and { x.start == start } and { x.end == end }) { found = Some(Declared(k)) } else { () };
+        when(x.file == f and { x.start == start } and { x.end == end }) { found = Some(Declared(k)) };
         k = k + 1
     };
     found
@@ -457,11 +447,9 @@ fn group(p: &Program, d: usize) -> Vec<usize> {
     let file = p.decls[d].file;
     if(file == NO) { Vec::push(&mut out, d) } else {
         let (s, e) = (p.decls[d].start, p.decls[d].end);
-        let mut k = 0;
-        while({ k < p.decls.len() }) {
+        for_n(p.decls.len()) { k =>
             let x = &p.decls[k];
-            if(x.file == file and { x.start == s } and { x.end == e }) { Vec::push(&mut out, k) } else { () };
-            k = k + 1
+            when(x.file == file and { x.start == s } and { x.end == e }) { Vec::push(&mut out, k) }
         }
     };
     out
@@ -479,31 +467,25 @@ impl Use<[0, *]> for Place {}
 fn uses(p: &Program, t: Target) -> Vec<Place> {
     let mut found: Vec<Place> = Vec::new();
     let add = fn(out: &mut Vec<Place>, list: Vec<usize>) {
-        let mut j = 0;
-        while({ j < list.len() }) { let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }); j = j + 1 }
+        for_n(list.len()) { j => let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }) }
     };
     match(t) {
         Binding(l) => add(&mut found, uses_of(p, Binding(l))),
         Declared(d) =>
             let g = group(p, d);
-            let mut k = 0;
-            while({ k < g.len() }) { add(&mut found, uses_of(p, Declared(g[k]))); k = k + 1 };
-            k = 0;
-            while({ k < g.len() }) {
+            for_n(g.len()) { k => add(&mut found, uses_of(p, Declared(g[k]))) };
+            for_n(g.len()) { k =>
                 let x = &p.decls[g[k]];
                 // (Not a root of the library's: its name is written nowhere.)
-                if(x.file != NO and { x.start < x.end }) { Vec::push(&mut found, Place { file: x.file, start: x.start, end: x.end, how: H_DECLARED }) } else { () };
-                k = k + 1
+                when(x.file != NO and { x.start < x.end }) { Vec::push(&mut found, Place { file: x.file, start: x.start, end: x.end, how: H_DECLARED }) }
             }
     };
     Vec::sort_by(&mut found, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start or { a.start == b.start and { a.how < b.how } } } } });
     let mut out: Vec<Place> = Vec::new();
-    let mut k = 0;
-    while({ k < found.len() }) {
+    for_n(found.len()) { k =>
         let x = found[k];
         let again = out.len() > 0 and { let q = out[out.len() - 1]; q.file == x.file and { q.start == x.start } };
-        if(not(again)) { Vec::push(&mut out, x) } else { () };
-        k = k + 1
+        when(not(again)) { Vec::push(&mut out, x) }
     };
     out
 }
@@ -526,7 +508,7 @@ fn definition(r: &Resolved, u: &Under) -> Json {
             // (The group's names are at one place: the first that has one.)
             while({ out.len() == 0 and { k < g.len() } }) {
                 let x = &p.decls[g[k]];
-                if(x.file != NO) { match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () } } else { () };
+                when(x.file != NO) { match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () } };
                 k = k + 1
             }
     };
@@ -543,13 +525,11 @@ fn references(r: &Resolved, u: &Under, params: &Json) -> Json {
             let p = &r.program;
             let found = uses(p, t);
             let mut out = Vec::new();
-            let mut k = 0;
-            while({ k < found.len() }) {
+            for_n(found.len()) { k =>
                 let x = found[k];
-                if(with_declaration or { x.how != H_DECLARED }) {
+                when(with_declaration or { x.how != H_DECLARED }) {
                     match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () }
-                } else { () };
-                k = k + 1
+                }
             };
             Json::Array(out)
     }
@@ -568,14 +548,12 @@ fn highlights(r: &Resolved, docs: &Vec<Doc>, k: usize, f: usize, u: &Under) -> O
             let up = parents(t);
             let found = uses(p, target);
             let mut out = Vec::new();
-            let mut j = 0;
-            while({ j < found.len() }) {
+            for_n(found.len()) { j =>
                 let x = found[j];
-                if(x.file == f) {
+                when(x.file == f) {
                     let write = x.how == H_DECLARED or { match(token_at(t, x.start)) { Some(i) => written(t, &up, owner[i], i), None => false } };
                     Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(src, x.start, x.end)), member("kind", Json::from_i64(if(write) { 3 } else { 2 }))])))
-                } else { () };
-                j = j + 1
+                }
             };
             Some(Json::Array(out))
     }
@@ -599,9 +577,9 @@ fn refusal(p: &Program, t: Target) -> Option<String> {
                 else if(x.kind == K_METHOD) { why = Some(str_cat(("`", gname, "` is a trait's function: its implementations are not named by it, and would not be renamed"))) }
                 else if(x.kind == K_FIELD or { x.own_type.len() > 0 }) {
                     let old = text_of_ref(p, x.file, x.start, x.end);
-                    if(written_after_dot(p, old)) {
+                    when(written_after_dot(p, old)) {
                         why = Some(str_cat(("`", gname, "`: `.", old, "` is written in the program, and what that means is left to types: it is not renamed")))
-                    } else { () }
+                    }
                 } else { () };
                 k = k + 1
             };
@@ -616,7 +594,7 @@ fn written_after_dot(p: &Program, word: &str) -> Bool {
     let mut k = 0;
     while({ not(found) and { k < p.refs.len() } }) {
         let x = p.refs[k];
-        if(x.how == H_MEMBER and { is_own(p, x.file) } and { text_of_ref(p, x.file, x.start, x.end) == word }) { found = true } else { () };
+        when(x.how == H_MEMBER and { is_own(p, x.file) } and { text_of_ref(p, x.file, x.start, x.end) == word }) { found = true };
         k = k + 1
     };
     found
@@ -680,27 +658,22 @@ fn rename(r: &Resolved, u: &Under, params: &Json) -> Answer {
                     // first.)
                     let mut files: Vec<usize> = Vec::new();
                     let mut edits: Vec<Vec<Json>> = Vec::new();
-                    let mut k = 0;
-                    while({ k < found.len() }) {
+                    for_n(found.len()) { k =>
                         let x = found[k];
-                        if(text_of_ref(p, x.file, x.start, x.end) == old.as_str() and { uri_at(r, x.file).len() > 0 }) {
+                        when(text_of_ref(p, x.file, x.start, x.end) == old.as_str() and { uri_at(r, x.file).len() > 0 }) {
                             let edit = Json::Object(Vec::from_array([member("range", range_in(r, x.file, x.start, x.end)), member("newText", Json::from_str(new_name))]));
                             let mut at = files.len();
-                            let mut j = 0;
-                            while({ j < files.len() }) { if(files[j] == x.file) { at = j } else { () }; j = j + 1 };
-                            if(at == files.len()) { Vec::push(&mut files, x.file); Vec::push(&mut edits, Vec::new()) } else { () };
+                            for_n(files.len()) { j => when(files[j] == x.file) { at = j } };
+                            when(at == files.len()) { Vec::push(&mut files, x.file); Vec::push(&mut edits, Vec::new()) };
                             Vec::push(&mut edits[at], edit)
-                        } else { () };
-                        k = k + 1
+                        }
                     };
                     let mut changes = Vec::new();
                     let mut edits = edits;
                     Vec::reverse(&mut edits);
-                    k = 0;
-                    while({ k < files.len() }) {
+                    for_n(files.len()) { k =>
                         let e = match(Vec::pop(&mut edits)) { Some(e) => e, None => Vec::new() };
-                        Vec::push(&mut changes, (clone(uri_at(r, files[k])), Json::Array(e)));
-                        k = k + 1
+                        Vec::push(&mut changes, (clone(uri_at(r, files[k])), Json::Array(e)))
                     };
                     Answer::Done(Json::Object(Vec::from_array([member("changes", Json::Object(changes))])))
             } } }
@@ -724,7 +697,7 @@ fn last_segment(name: &str) -> &str {
     let mut going = true;
     while({ going and { k > 1 } }) {
         k = k - 1;
-        if(int(b[k]) == 58 and { int(b[k - 1]) == 58 }) { at = k + 1; going = false } else { () }
+        when(int(b[k]) == 58 and { int(b[k - 1]) == 58 }) { at = k + 1; going = false }
     };
     name.slice(at, b.len())
 }
@@ -744,7 +717,7 @@ fn match_score(name: &str, query: &str) -> i64 {
             let mut ci_pre = true;
             let mut i = 0;
             while({ ci_pre and { i < qb.len() } }) {
-                if(lower_byte(int(nb[i])) != lower_byte(int(qb[i]))) { ci_pre = false } else { () };
+                when(lower_byte(int(nb[i])) != lower_byte(int(qb[i]))) { ci_pre = false };
                 i = i + 1
             };
             if(ci_pre) { 2 } else {
@@ -754,7 +727,7 @@ fn match_score(name: &str, query: &str) -> i64 {
                     let mut ok = true;
                     let mut j = 0;
                     while({ ok and { j < qb.len() } }) {
-                        if(lower_byte(int(nb[s + j])) != lower_byte(int(qb[j]))) { ok = false } else { () };
+                        when(lower_byte(int(nb[s + j])) != lower_byte(int(qb[j]))) { ok = false };
                         j = j + 1
                     };
                     if(ok) { sub = true } else { s = s + 1 }
@@ -763,7 +736,7 @@ fn match_score(name: &str, query: &str) -> i64 {
                     let mut qi = 0;
                     let mut ni = 0;
                     while({ qi < qb.len() and { ni < nb.len() } }) {
-                        if(lower_byte(int(nb[ni])) == lower_byte(int(qb[qi]))) { qi = qi + 1 } else { () };
+                        when(lower_byte(int(nb[ni])) == lower_byte(int(qb[qi]))) { qi = qi + 1 };
                         ni = ni + 1
                     };
                     if(qi == qb.len()) { 4 } else { 99 }
@@ -787,25 +760,23 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
     let mut items: Vec<Json> = Vec::new();
     let mut seen_uri: Vec<String> = Vec::new();
     let mut seen_at: Vec<usize> = Vec::new();
-    let mut k = 0;
-    while({ k < docs.len() }) {
+    for_n(docs.len()) { k =>
         let (i, _) = program_of(n, docs, k);
         let r = &n.resolved[i];
         let p = &r.program;
-        let mut d = 0;
-        while({ d < p.decls.len() }) {
+        for_n(p.decls.len()) { d =>
             let x = &p.decls[d];
-            if(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }) {
+            when(x.file != NO and { is_own(p, x.file) } and { uri_at(r, x.file).len() > 0 }) {
                 let sc = symbol_match_score(x.name.as_str(), query);
-                if(sc < 99) {
+                when(sc < 99) {
                     let uri = uri_at(r, x.file).as_str();
                     let mut again = false;
                     let mut j = 0;
                     while({ not(again) and { j < seen_at.len() } }) {
-                        if(seen_at[j] == x.start and { seen_uri[j].as_str() == uri }) { again = true } else { () };
+                        when(seen_at[j] == x.start and { seen_uri[j].as_str() == uri }) { again = true };
                         j = j + 1
                     };
-                    if(not(again)) {
+                    when(not(again)) {
                         Vec::push(&mut seen_uri, String::from(uri));
                         Vec::push(&mut seen_at, x.start);
                         let mut members = Vec::from_array([
@@ -814,23 +785,19 @@ fn workspace_symbols(n: &mut Names, docs: &Vec<Doc>, query: &str) -> Json / {Fil
                             member("location", Json::Object(Vec::from_array([member("uri", Json::from_str(uri)), member("range", range_in(r, x.file, x.start, x.end))])))
                         ]);
                         let home = &p.modules[x.home].path;
-                        if(home.len() > 0) { Vec::push(&mut members, member("containerName", Json::Text(key_of(home)))) } else { () };
+                        when(home.len() > 0) { Vec::push(&mut members, member("containerName", Json::Text(key_of(home)))) };
                         Vec::push(&mut scores, sc);
                         Vec::push(&mut items, Json::Object(members))
-                    } else { () }
-                } else { () }
-            } else { () };
-            d = d + 1
-        };
-        k = k + 1
+                    }
+                }
+            }
+        }
     };
     let mut order: Vec<usize> = Vec::new();
-    let mut idx = 0;
-    while({ idx < items.len() }) { Vec::push(&mut order, idx); idx = idx + 1 };
+    for_n(items.len()) { idx => Vec::push(&mut order, idx) };
     Vec::sort_by(&mut order, fn(a, b) { let ia = *a; let ib = *b; scores[ia] < scores[ib] or { scores[ia] == scores[ib] and { ia < ib } } });
     let mut out = Vec::new();
-    idx = 0;
-    while({ idx < order.len() }) { Vec::push(&mut out, crate::rpc::copy(&items[order[idx]])); idx = idx + 1 };
+    for_n(order.len()) { idx => Vec::push(&mut out, crate::rpc::copy(&items[order[idx]])) };
     Json::Array(out)
 }
 

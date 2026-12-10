@@ -32,15 +32,13 @@ const TYPE_PARAMETER: i64 = 26;
 fn squeezed(text: &str) -> String {
     let mut out = String::new();
     let mut space = false;
-    let mut i = 0;
-    while({ i < text.len() }) {
+    for_n(text.len()) { i =>
         let b = int(text.byte(i));
         if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
-            if(space and { out.len() > 0 }) { out.push_str(" ") } else { () };
+            when(space and { out.len() > 0 }) { out.push_str(" ") };
             space = false;
             out.push_str(text.slice(i, i + 1))
-        };
-        i = i + 1
+        }
     };
     out
 }
@@ -80,8 +78,7 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
         None => (),
         Some(l) =>
             let fs = Tree::children_of(t, l, Kind::Field);
-            let mut k = 0;
-            while({ k < fs.len() }) {
+            for_n(fs.len()) { k =>
                 let f = fs[k];
                 if(named_ones.is_some()) {
                     match(named(s, FIELD, f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
@@ -89,7 +86,7 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
                     // (Named by its place, its range and its selection its
                     // type's.)
                     let (from, to) = Tree::span(t, f);
-                    if(to > from) {
+                    when(to > from) {
                         Vec::push(&mut out, Json::Object(Vec::from_array([
                             member("name", Json::Text(k.to_string())),
                             member("kind", Json::from_i64(FIELD)),
@@ -97,9 +94,8 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
                             member("selectionRange", range(s, from, to)),
                             member("children", Json::Array(Vec::new()))
                         ])))
-                    } else { () }
-                };
-                k = k + 1
+                    }
+                }
             }
     };
     out
@@ -111,12 +107,10 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
 fn items(s: &Source, n: usize, in_type: Bool, out: &mut Vec<Json>) {
     let t = &s.tree;
     let all = Tree::children(t, n);
-    let mut k = 0;
-    while({ k < all.len() }) {
+    for_n(all.len()) { k =>
         let outer = all[k];
         let item = Tree::inner_item(t, outer);
-        match(item_symbol(s, outer, item, in_type, out)) { Some(j) => Vec::push(out, j), None => () };
-        k = k + 1
+        match(item_symbol(s, outer, item, in_type, out)) { Some(j) => Vec::push(out, j), None => () }
     }
 }
 
@@ -129,20 +123,16 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
     else if(k == Kind::Enum) {
         let vs = Tree::children_of(t, n, Kind::Variant);
         let mut children = Vec::new();
-        let mut j = 0;
-        while({ j < vs.len() }) {
-            match(named(s, ENUM_MEMBER, vs[j], vs[j], fields(s, vs[j]))) { Some(c) => Vec::push(&mut children, c), None => () };
-            j = j + 1
+        for_n(vs.len()) { j =>
+            match(named(s, ENUM_MEMBER, vs[j], vs[j], fields(s, vs[j]))) { Some(c) => Vec::push(&mut children, c), None => () }
         };
         named(s, ENUM, outer, n, children)
     }
     else if(k == Kind::Effect) {
         let ops = Tree::children_of(t, n, Kind::EffectOp);
         let mut children = Vec::new();
-        let mut j = 0;
-        while({ j < ops.len() }) {
-            match(named(s, FUNCTION, ops[j], ops[j], Vec::new())) { Some(c) => Vec::push(&mut children, c), None => () };
-            j = j + 1
+        for_n(ops.len()) { j =>
+            match(named(s, FUNCTION, ops[j], ops[j], Vec::new())) { Some(c) => Vec::push(&mut children, c), None => () }
         };
         named(s, INTERFACE, outer, n, children)
     }

@@ -41,7 +41,7 @@ fn starts_line(s: &Source, at: usize) -> Bool {
 fn closing(word: &str) -> Bool { word == "}" or { word == ")" } or { word == "]" } }
 
 fn push(out: &mut Vec<Fold>, from: usize, to: usize, kind: i64) {
-    if(to > from) { Vec::push(out, Fold { from: from, to: to, kind: kind }) } else { () }
+    when(to > from) { Vec::push(out, Fold { from: from, to: to, kind: kind }) }
 }
 
 // The nodes'.
@@ -52,13 +52,13 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
         let node = t.nodes[n];
         let k = node.kind;
         let group = k == Kind::UseTree and { Tree::own_token(t, n, "{").is_some() };
-        if(node.end > node.start and { folds(k) or { group } }) {
+        when(node.end > node.start and { folds(k) or { group } }) {
             let first = t.tokens[node.start];
             let last = t.tokens[node.end - 1];
             let to = line(s, last.start);
             let shown = closing(Tree::token_text(t, node.end - 1)) and { starts_line(s, last.start) } and { to > 0 };
             push(out, line(s, first.start), if(shown) { to - 1 } else { to }, if(group) { IMPORTS } else { PLAIN })
-        } else { () };
+        };
         n = n + 1
     }
 }
@@ -66,9 +66,8 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
 // The runs of `use` items among the items of the file and of each module.
 fn uses(s: &Source, out: &mut Vec<Fold>) {
     let t = &s.tree;
-    let mut n = 0;
-    while({ n < t.nodes.len() }) {
-        if(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
+    for_n(t.nodes.len()) { n =>
+        when(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
             let items = Tree::children(t, n);
             let mut k = 0;
             while({ k < items.len() }) {
@@ -81,8 +80,7 @@ fn uses(s: &Source, out: &mut Vec<Fold>) {
                     k = j
                 } else { k = k + 1 }
             }
-        } else { () };
-        n = n + 1
+        }
     }
 }
 
@@ -91,8 +89,7 @@ fn comments(s: &Source, out: &mut Vec<Fold>) {
     let t = &s.tree;
     // (The run of line comments going on: its first line and its last.)
     let mut run: Option<(usize, usize)> = None;
-    let mut i = 0;
-    while({ i < t.tokens.len() }) {
+    for_n(t.tokens.len()) { i =>
         let tok = t.tokens[i];
         if(tok.kind == TokenKind::Comment) {
             let at = line(s, tok.start);
@@ -109,8 +106,7 @@ fn comments(s: &Source, out: &mut Vec<Fold>) {
         } else if(tok.kind != TokenKind::Space) {
             match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () };
             run = None
-        } else { () };
-        i = i + 1
+        } else { () }
     };
     match(run) { Some((a, b)) => push(out, a, b, COMMENT), None => () }
 }
@@ -121,7 +117,7 @@ fn attrs(s: &Source, out: &mut Vec<Fold>) {
     let up = parents(t);
     let mut n = 1;
     while({ n < t.nodes.len() }) {
-        if(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
+        when(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
             let mut cur = n;
             let mut last_close: Option<usize> = None;
             let mut going = true;
@@ -139,7 +135,7 @@ fn attrs(s: &Source, out: &mut Vec<Fold>) {
                     push(out, line(s, first.start), line(s, last.start), PLAIN),
                 None => ()
             }
-        } else { () };
+        };
         n = n + 1
     };
     // Consecutive inner `#![...]` attributes at the top of a file or module.
@@ -169,16 +165,14 @@ pub fn folding_ranges(s: &Source) -> Json {
     comments(s, &mut all);
     Vec::sort_by(&mut all, fn(a, b) { a.from < b.from or { a.from == b.from and { a.to > b.to } } });
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < all.len() }) {
+    for_n(all.len()) { i =>
         let f = all[i];
-        if(i == 0 or { all[i - 1].from != f.from }) {
+        when(i == 0 or { all[i - 1].from != f.from }) {
             let mut members = Vec::from_array([member("startLine", Json::from_i64(f.from as i64)), member("endLine", Json::from_i64(f.to as i64))]);
             if(f.kind == COMMENT) { Vec::push(&mut members, member("kind", Json::from_str("comment"))) }
             else if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () };
             Vec::push(&mut out, Json::Object(members))
-        } else { () };
-        i = i + 1
+        }
     };
     Json::Array(out)
 }

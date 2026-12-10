@@ -245,7 +245,7 @@ pub fn is_c_fn_ptr(raw: &str) -> Bool {
     let mut i = 0usize;
     let mut found = false;
     while({ i + 1 < bs.len() and { not(found) } }) {
-        if(int(bs[i]) == 40) {
+        when(int(bs[i]) == 40) {
             let mut j = i + 1;
             while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
             when(j < bs.len() and { int(bs[j]) == 42 }) {
@@ -263,7 +263,7 @@ pub fn is_c_fn_ptr(raw: &str) -> Bool {
                 while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
                 when(k < bs.len() and { int(bs[k]) == 40 }) { found = true }
             }
-        } else { () };
+        };
         i = i + 1
     };
     found
@@ -502,7 +502,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
     let name = s_clean.as_str().trim();
 
     // 5a. `struct X` / `union X`
-    if(name.starts_with("struct ") or { name.starts_with("union ") }) {
+    when(name.starts_with("struct ") or { name.starts_with("union ") }) {
         let key = String::from(name);
         match(HashMap::get(&hdr.record_by_tag, &key)) {
             Some(idx) =>
@@ -523,10 +523,10 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 // Unknown/undeclared forward tag (e.g. `struct _IO_FILE`)
                 return(lowered_unsupported(name), @lower_c_type)
         }
-    } else { () };
+    };
 
     // 5b. `enum X` -> lower to i32 (or underlying integer type)
-    if(name.starts_with("enum ")) {
+    when(name.starts_with("enum ")) {
         let key = String::from(name);
         match(HashMap::get(&hdr.enum_by_tag, &key)) {
             Some(idx) =>
@@ -538,7 +538,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
                 },
             None => return(lowered_simple("i32"), @lower_c_type)
         }
-    } else { () };
+    };
 
     // 5c. Direct emitted record name (e.g. `Vec3`, `Counter`)
     let name_s = String::from(name);

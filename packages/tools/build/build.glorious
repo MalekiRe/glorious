@@ -61,9 +61,9 @@ fn find_root(named: &Option<String>, cwd: &str) -> Result<String, String> / {Fil
         None =>
             let mut dir = text(cwd);
             while({ true }) {
-                if(fsx::is_file(paths::join(dir.as_str(), graph::manifest_file()).as_str())) { @find_root(Ok(dir.clone())) } else { () };
+                when(fsx::is_file(paths::join(dir.as_str(), graph::manifest_file()).as_str())) { @find_root(Ok(dir.clone())) };
                 let up = paths::parent(dir.as_str());
-                if(up.as_str() == dir.as_str()) { @find_root(Err(text("no ") + graph::manifest_file() + " here or in any directory above")) } else { () };
+                when(up.as_str() == dir.as_str()) { @find_root(Err(text("no ") + graph::manifest_file() + " here or in any directory above")) };
                 dir = up
             };
             Err(String::new())
@@ -207,30 +207,26 @@ fn prepare(root: &str, cwd: &str, o: &Options, update_all: Bool) -> Result<Prepa
     let f = fetch_with(cwd, lock::read_lock(old_lock.as_str()), o.names.clone(), update_all, o.offline);
     let pkgs = match(resolve(root, cwd, &f)) { Ok(p) => p, Err(e) => @prepare(Err(e)) };
     let new_lock = lock::lock_text(&pkgs, root);
-    if(old_lock.as_str() != new_lock.as_str()) {
+    when(old_lock.as_str() != new_lock.as_str()) {
         let changed = lock::changes(&f.locked, &pkgs, root);
-        if(o.locked) {
-            if(not(had_lock)) {
+        when(o.locked) {
+            when(not(had_lock)) {
                 @prepare(Err(text("Glorious.lock is missing (required by `--locked`): run without `--locked` to generate it")))
-            } else { () };
+            };
             let mut summary = String::new();
-            let mut ci = 0;
-            while({ ci < changed.len() }) {
-                if(ci > 0) { summary.push_str("; ") } else { () };
-                summary.push_str(changed[ci].as_str());
-                ci = ci + 1
+            for_n(changed.len()) { ci =>
+                when(ci > 0) { summary.push_str("; ") };
+                summary.push_str(changed[ci].as_str())
             };
             let detail = if(summary.len() > 0) { text(" (") + summary.as_str() + ")" } else { String::new() };
             @prepare(Err(text("Glorious.lock is out of date") + detail.as_str() + " — run without `--locked` or run `glorious-build update`"))
-        } else { () };
-        let mut i = 0;
-        while({ i < changed.len() }) {
+        };
+        for_n(changed.len()) { i =>
             let line = changed[i].as_str();
-            match(line.find(" ")) { Some(k) => status(line.slice(0, k), line.slice(k + 1, line.len())), None => status("Locking", line) };
-            i = i + 1
+            match(line.find(" ")) { Some(k) => status(line.slice(0, k), line.slice(k + 1, line.len())), None => status("Locking", line) }
         };
         match(fsx::write_if_changed(lock_path.as_str(), new_lock.as_str())) { Ok(_) => (), Err(e) => @prepare(Err(e)) }
-    } else { () };
+    };
     let target = match(&o.target_dir) { Some(d) => paths::join(cwd, d.as_str()), None => paths::join(root, "target") };
     Ok(Prepared { pkgs: pkgs, lock: new_lock, target: target, fetch: f })
 }
@@ -251,7 +247,7 @@ fn unit_of<'a>(r: &'a Package, k: usize) -> &'a Unit { let bins = &r.bins; if(k 
 fn programs(r: &Package, bin: &Option<String>) -> Result<Vec<usize>, String> {
     let n = r.bins.len();
     let mut all: Vec<usize> = Vec::new();
-    if(r.lib.has_main) { all.push(n) } else { () };
+    when(r.lib.has_main) { all.push(n) };
     let mut k = 0;
     while({ k < n }) { all.push(k); k = k + 1 };
     match(bin) {
@@ -259,14 +255,11 @@ fn programs(r: &Package, bin: &Option<String>) -> Result<Vec<usize>, String> {
             Err(tick(r.name.as_str()) + " is a library (its entry " + r.lib.entry.as_str() + " has no `main`): there is no program to build; `check` compiles it")
         } else { Ok(all) },
         Some(b) =>
-            let mut i = 0;
-            while({ i < all.len() }) {
-                if(unit_of(r, all[i]).name.as_str() == b.as_str()) { let mut one: Vec<usize> = Vec::new(); one.push(all[i]); @programs(Ok(one)) } else { () };
-                i = i + 1
+            for_n(all.len()) { i =>
+                when(unit_of(r, all[i]).name.as_str() == b.as_str()) { let mut one: Vec<usize> = Vec::new(); one.push(all[i]); @programs(Ok(one)) }
             };
             let mut names = String::new();
-            let mut j = 0;
-            while({ j < all.len() }) { if(j > 0) { names.push_str(", ") } else { () }; names.push_str(unit_of(r, all[j]).name.as_str()); j = j + 1 };
+            for_n(all.len()) { j => when(j > 0) { names.push_str(", ") }; names.push_str(unit_of(r, all[j]).name.as_str()) };
             Err(tick(r.name.as_str()) + " has no program " + tick(b.as_str()).as_str()
                 + (if(all.len() == 0) { text(": it has none") } else { text(": it has ") + names.as_str() }).as_str())
     }
@@ -308,8 +301,7 @@ fn profile_stamp(prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> St
 fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Option<String>) -> String / {ProcessEnvironment} {
     let mut stamp_text = text("compiler ") + compiler().as_str() + "\n" + profile_stamp(prof, release, tgt).as_str() + p.lock.as_str();
     let pkgs = &p.pkgs;
-    let mut k = 0;
-    while({ k < pkgs.len() }) { stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n"); k = k + 1 };
+    for_n(pkgs.len()) { k => stamp_text.push_str(pkgs[k].name.as_str()); stamp_text.push_str(" "); stamp_text.push_str(pkgs[k].hash.as_str()); stamp_text.push_str("\n") };
     stamp_text
 }
 
@@ -319,7 +311,7 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
     let c = compiler();
     let mut env_args: Vec<String> = Vec::new();
     let add_env = fn(out_v: &mut Vec<String>, k: &str, v: &Option<String>) / {ProcessEnvironment} {
-        if(variable(k).is_none()) {
+        when(variable(k).is_none()) {
             match(v) {
                 Some(val) =>
                     let mapped = if(k == "GLORIOUS_LTO") {
@@ -328,16 +320,16 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
                     out_v.push(text(k) + "=" + mapped),
                 None => ()
             }
-        } else { () }
+        }
     };
     let is_wasm = match(tgt) { Some(t) => target_is_wasm(t.as_str()), None => false };
     let is_android = match(tgt) { Some(t) => target_is_android(t.as_str()), None => false };
-    if(how == "native" and { not(is_wasm) }) {
+    when(how == "native" and { not(is_wasm) }) {
         add_env(&mut env_args, "GLORIOUS_LTO", &prof.lto);
         add_env(&mut env_args, "GLORIOUS_OPT", &prof.opt);
         add_env(&mut env_args, "GLORIOUS_CPU", &prof.cpu);
         add_env(&mut env_args, "GLORIOUS_BACKEND", &prof.backend)
-    } else { () };
+    };
     let (prog, mut a) = if(env_args.len() > 0) {
         let mut v = env_args;
         v.push(c.clone());
@@ -350,14 +342,14 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
         a.push(text(out))
     } else {
         a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
-        if(how == "native") {
+        when(how == "native") {
             match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () };
             match(tgt) {
                 Some(t) => a.push(text("--target")); a.push(t.clone()),
                 None => ()
             };
-            if(shared or { is_android }) { a.push(text("--shared")) } else { () }
-        } else { () }
+            when(shared or { is_android }) { a.push(text("--shared")) }
+        }
     };
     let done = match(run_process(prog, a, Vec::new())) {
         Ok(d) => d,
@@ -365,11 +357,11 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
     };
     let err_text = bytes_text(done.stderr);
     let said = bytes_text(done.stdout) + err_text.as_str();
-    if(done.code == 127i32 and { said.len() == 0 }) {
+    when(done.code == 127i32 and { said.len() == 0 }) {
         @compile_target(Err(text("could not run the compiler ") + tick(c.as_str()).as_str() + ": set GLORIOUS to its path"))
-    } else { () };
+    };
     let mapped = map_errors(said.as_str(), layout);
-    if(mapped.len() > 0) { write_stderr(String::into_bytes(if(mapped.as_str().ends_with("\n")) { mapped } else { mapped + "\n" })); () } else { () };
+    when(mapped.len() > 0) { write_stderr(String::into_bytes(if(mapped.as_str().ends_with("\n")) { mapped } else { mapped + "\n" })); () };
     if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(root_name).as_str()) }
 }
 
@@ -379,8 +371,7 @@ fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildP
 
 fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
     let pkgs = &p.pkgs;
-    let mut i = 0;
-    while({ i < pkgs.len() }) { status(word, describe(&pkgs[i], cwd).as_str()); i = i + 1 }
+    for_n(pkgs.len()) { i => status(word, describe(&pkgs[i], cwd).as_str()) }
 }
 
 // The program `unit` (none: the root's library alone) laid out in `target/src/NAME`.
@@ -394,9 +385,9 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
     let r = root_of(&p);
     // (A library alone, unless one program is asked for; then each program.)
     let mut units: Vec<usize> = Vec::new();
-    if(o.bin.is_some() or { r.lib.has_main } or { r.bins.len() > 0 }) {
+    when(o.bin.is_some() or { r.lib.has_main } or { r.bins.len() > 0 }) {
         units = match(programs(r, &o.bin)) { Ok(u) => u, Err(e) => @check(Err(e)) }
-    } else { () };
+    };
     let prof = effective_profile(r, o.release);
     let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
     let alone = not(r.lib.has_main) and { o.bin.is_none() };
@@ -408,15 +399,14 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
         let name = match(unit) { Some(u) => u.name.clone(), None => r.name.clone() };
         let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
         let fresh = match(fsx::read(st_file.as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false };
-        if(not(fresh)) { stale.push(si) } else { () };
+        when(not(fresh)) { stale.push(si) };
         si = si + 1
     };
     if(stale.len() == 0) {
         status("Fresh", describe(r, cwd).as_str())
     } else {
         compiling(&p, "Checking", cwd);
-        let mut j = 0;
-        while({ j < stale.len() }) {
+        for_n(stale.len()) { j =>
             let idx = stale[j];
             let unit = if(idx < units.len()) { Some(unit_of(r, units[idx])) } else { None };
             let name = match(unit) { Some(u) => u.name.clone(), None => r.name.clone() };
@@ -425,8 +415,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
             match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
             match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @check(Err(e)) };
             let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
-            match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-            j = j + 1
+            match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) }
         }
     };
     status("Finished", "checking, nothing wrong");
@@ -450,21 +439,18 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
     let stamp_text = build_stamp_text(&p, &prof, o.release, &o.target);
     let mut exes: Vec<String> = Vec::new();
     let mut stale: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while({ i < units.len() }) {
+    for_n(units.len()) { i =>
         let u = unit_of(r, units[i]);
         let art_name = target_artifact_name(u.name.as_str(), &o.target);
         let exe = paths::join(bin.as_str(), art_name.as_str());
         let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
-        if(not(fresh)) { stale.push(units[i]) } else { () };
-        exes.push(exe);
-        i = i + 1
+        when(not(fresh)) { stale.push(units[i]) };
+        exes.push(exe)
     };
     if(stale.len() == 0) { status("Fresh", describe(r, cwd).as_str()) } else {
         compiling(&p, "Compiling", cwd);
         match(fsx::make_dirs(bin.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
-        let mut j = 0;
-        while({ j < stale.len() }) {
+        for_n(stale.len()) { j =>
             let u = unit_of(r, stale[j]);
             let art_name = target_artifact_name(u.name.as_str(), &o.target);
             let exe = paths::join(bin.as_str(), art_name.as_str());
@@ -472,13 +458,11 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
             match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false)) { Ok(_) => (), Err(e) => @build(Err(e)) };
             // (The LLVM IR `glorious native` leaves beside the program.)
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
-            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
-            j = j + 1
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) }
         }
     };
     let mut shown = String::new();
-    let mut m = 0;
-    while({ m < exes.len() }) { if(m > 0) { shown.push_str(", ") } else { () }; shown.push_str(paths::relative(exes[m].as_str(), cwd).as_str()); m = m + 1 };
+    for_n(exes.len()) { m => when(m > 0) { shown.push_str(", ") }; shown.push_str(paths::relative(exes[m].as_str(), cwd).as_str()) };
     status("Finished", shown.as_str());
     Ok(exes)
 }
@@ -486,20 +470,19 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
 // The program to run: the one `--bin` names, else the entry's, else the
 // only bin.
 fn to_run(root: &str, cwd: &str, o: &Options) -> Result<Option<String>, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
-    if(o.bin.is_some()) { @to_run(Ok(None)) } else { () };
+    when(o.bin.is_some()) { @to_run(Ok(None)) };
     // (Reading the manifest alone would do; the packages are found again by `build`.)
     let file = paths::join(root, graph::manifest_file());
     let source = match(fsx::read(file.as_str())) { Ok(t) => t, Err(e) => @to_run(Err(e)) };
     let m = match(manifest::read_manifest(source.as_str())) { Ok(m) => m, Err(e) => @to_run(Err(paths::relative(file.as_str(), cwd) + ": " + e.as_str())) };
-    if(m.bins.len() == 0) { @to_run(Ok(None)) } else { () };
+    when(m.bins.len() == 0) { @to_run(Ok(None)) };
     let entry = match(&m.entry) { Some(e) => paths::join(root, e.as_str()), None => paths::join(root, "src/main.glorious") };
     let has_main = match(fsx::read(entry.as_str())) { Ok(t) => let s = scan::scan(t.as_str()); s.has_main, Err(_) => false };
     if(has_main) { Ok(Some(m.name.clone())) }
     else if(m.bins.len() == 1) { Ok(Some(m.bins[0].name.clone())) }
     else {
         let mut names = String::new();
-        let mut i = 0;
-        while({ i < m.bins.len() }) { if(i > 0) { names.push_str(", ") } else { () }; names.push_str(m.bins[i].name.as_str()); i = i + 1 };
+        for_n(m.bins.len()) { i => when(i > 0) { names.push_str(", ") }; names.push_str(m.bins[i].name.as_str()) };
         Err(tick(m.name.as_str()) + " has several programs (" + names.as_str() + "): say which with `run --bin NAME`")
     }
 }
@@ -513,13 +496,12 @@ fn run(root: &str, cwd: &str, o: &Options, program_args: Vec<String>) -> Result<
     one.names = Vec::new();
     let exes = match(build(root, cwd, &one)) { Ok(e) => e, Err(e) => @run(Err(e)) };
     let exe = exes[0].clone();
-    if(not(target_runnable_on_host(&o.target))) {
+    when(not(target_runnable_on_host(&o.target))) {
         let tn = match(&o.target) { Some(t) => t.as_str(), None => "cross" };
         @run(Err(text("built cross-target artifact ") + paths::relative(exe.as_str(), cwd).as_str() + " for " + tick(tn).as_str() + " (cannot execute foreign target directly on host)"))
-    } else { () };
+    };
     let mut shown = paths::relative(exe.as_str(), cwd);
-    let mut i = 0;
-    while({ i < program_args.len() }) { shown.push_str(" "); shown.push_str(program_args[i].as_str()); i = i + 1 };
+    for_n(program_args.len()) { i => shown.push_str(" "); shown.push_str(program_args[i].as_str()) };
     status("Running", shown.as_str());
     match(child_spawn(exe.clone(), program_args, 0i32)) {
         Ok((pid, _, _, _)) => match(child_wait(pid, true)) {
@@ -542,10 +524,8 @@ fn clean(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
 // The packages fetched found again, not as locked: those named, else all.
 fn update(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let p = match(prepare(root, cwd, o, o.names.len() == 0)) { Ok(p) => p, Err(e) => @update(Err(e)) };
-    let mut i = 0;
-    while({ i < o.names.len() }) {
-        if(graph::find(&p.pkgs, o.names[i].as_str()).is_none()) { @update(Err(text("no package ") + tick(o.names[i].as_str()).as_str() + " in the build")) } else { () };
-        i = i + 1
+    for_n(o.names.len()) { i =>
+        when(graph::find(&p.pkgs, o.names[i].as_str()).is_none()) { @update(Err(text("no package ") + tick(o.names[i].as_str()).as_str() + " in the build")) }
     };
     Ok(())
 }
@@ -556,34 +536,27 @@ fn update(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, 
 fn publish(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment} {
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @publish(Err(e)) };
     let r = root_of(&p);
-    let mut i = 0;
-    while({ i < r.deps.len() }) {
+    for_n(r.deps.len()) { i =>
         match(graph::find(&p.pkgs, r.deps[i].as_str())) {
-            Some(d) => if(d.source.as_str() != fetch::registry_source()) {
+            Some(d) => when(d.source.as_str() != fetch::registry_source()) {
                 @publish(Err(tick(r.name.as_str()) + " needs " + tick(d.name.as_str()).as_str() + " from " + (if(d.source.len() > 0) { d.source.clone() } else { paths::relative(d.dir.as_str(), cwd) }).as_str()
                     + ": a package in the registry needs only packages in the registry (give the dependency a `version` alone)"))
-            } else { () },
+            },
             None => ()
-        };
-        i = i + 1
+        }
     };
     let dir = fetch::registry_dir(&p.fetch, r.name.as_str(), r.version.as_str());
-    if(fsx::exists(dir.as_str())) { @publish(Err(text("version ") + r.version.as_str() + " of " + tick(r.name.as_str()).as_str() + " is already in the registry (" + dir.as_str() + ")")) } else { () };
+    when(fsx::exists(dir.as_str())) { @publish(Err(text("version ") + r.version.as_str() + " of " + tick(r.name.as_str()).as_str() + " is already in the registry (" + dir.as_str() + ")")) };
     let mut files: Vec<String> = Vec::new();
     files.push(text(graph::manifest_file()));
-    let mut k = 0;
-    while({ k <= r.bins.len() }) {
+    for_n(r.bins.len() + 1) { k =>
         let ms = &unit_of(r, k).modules;
-        let mut j = 0;
-        while({ j < ms.len() }) { if(not(files.contains(&ms[j].file))) { files.push(ms[j].file.clone()) } else { () }; j = j + 1 };
-        k = k + 1
+        for_n(ms.len()) { j => when(not(files.contains(&ms[j].file))) { files.push(ms[j].file.clone()) } }
     };
-    let mut f = 0;
-    while({ f < files.len() }) {
+    for_n(files.len()) { f =>
         let from = paths::join(r.dir.as_str(), files[f].as_str());
         let t = match(fsx::read(from.as_str())) { Ok(t) => t, Err(e) => @publish(Err(e)) };
-        match(fsx::write_if_changed(paths::join(dir.as_str(), files[f].as_str()).as_str(), t.as_str())) { Ok(_) => (), Err(e) => @publish(Err(e)) };
-        f = f + 1
+        match(fsx::write_if_changed(paths::join(dir.as_str(), files[f].as_str()).as_str(), t.as_str())) { Ok(_) => (), Err(e) => @publish(Err(e)) }
     };
     status("Published", (r.name.clone() + " v" + r.version.as_str() + " to " + dir.as_str() + " (" + files.len().to_string().as_str() + " files)").as_str());
     Ok(())
@@ -594,7 +567,7 @@ fn new_package(where_: &str, lib: Bool, cwd: &str) -> Result<(), String> / {Cons
     let dir = paths::join(cwd, where_);
     let name = paths::file_name(dir.as_str());
     match(manifest::check_name(name.as_str())) { Ok(_) => (), Err(e) => @new_package(Err(text("cannot make a package here: ") + e.as_str())) };
-    if(fsx::exists(dir.as_str())) { @new_package(Err(paths::relative(dir.as_str(), cwd) + " is already there")) } else { () };
+    when(fsx::exists(dir.as_str())) { @new_package(Err(paths::relative(dir.as_str(), cwd) + " is already there")) };
     let entry = if(lib) { "src/lib.glorious" } else { "src/main.glorious" };
     let manifest_text = text("[package]\nname = ") + toml::quote(name.as_str()).as_str() + "\nversion = \"0.1.0\"\nentry = " + toml::quote(entry).as_str()
         + "\n\n[dependencies]\n# util = { path = \"../util\" }\n";
@@ -618,14 +591,12 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
     let p = match(prepare(root, cwd, o, false)) { Ok(p) => p, Err(e) => @test_pkg(Err(e)) };
     let r = root_of(&p);
     let mut selected: Vec<usize> = Vec::new();
-    let mut ti = 0;
-    while({ ti < r.tests.len() }) {
+    for_n(r.tests.len()) { ti =>
         let keep = match(&o.filter) {
             Some(pat) => r.tests[ti].name.as_str().find(pat.as_str()).is_some(),
             None => true
         };
-        if(keep) { selected.push(ti) } else { () };
-        ti = ti + 1
+        when(keep) { selected.push(ti) }
     };
     if(r.tests.len() == 0) {
         status("Running", (text("0 tests for ") + r.name.as_str() + " (no tests/*.glorious or [[test]] found)").as_str());
@@ -639,20 +610,17 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
     let tbin = paths::join(p.target.as_str(), "test");
     match(fsx::make_dirs(tbin.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
     let mut stale: Vec<usize> = Vec::new();
-    let mut si = 0;
-    while({ si < selected.len() }) {
+    for_n(selected.len()) { si =>
         let u = &r.tests[selected[si]];
         let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
         let fresh = fsx::is_file(exe.as_str()) and { match(fsx::read((exe.clone() + ".stamp").as_str())) { Ok(t) => t.as_str() == stamp_text.as_str(), Err(_) => false } };
-        if(not(fresh)) { stale.push(selected[si]) } else { () };
-        si = si + 1
+        when(not(fresh)) { stale.push(selected[si]) }
     };
     if(stale.len() == 0) {
         status("Fresh", (describe(r, cwd) + " tests").as_str())
     } else {
         compiling(&p, "Compiling", cwd);
-        let mut j = 0;
-        while({ j < stale.len() }) {
+        for_n(stale.len()) { j =>
             let u = &r.tests[stale[j]];
             let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
             let layout = match(lay_out(&p.pkgs, Some(u), paths::join(p.target.as_str(), (text("src/test_") + r.name.as_str() + "_" + u.name.as_str()).as_str()).as_str(), cwd)) {
@@ -660,15 +628,13 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
             };
             match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
-            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
-            j = j + 1
+            match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) }
         }
     };
     status("Running", (selected.len().to_string() + " test" + (if(selected.len() == 1) { "" } else { "s" }) + " for " + r.name.as_str()).as_str());
     let mut passed = 0usize;
     let mut failed = 0usize;
-    let mut ri = 0;
-    while({ ri < selected.len() }) {
+    for_n(selected.len()) { ri =>
         let u = &r.tests[selected[ri]];
         let exe = paths::join(tbin.as_str(), (r.name.clone() + "__" + u.name.as_str()).as_str());
         match(run_process(exe.clone(), Vec::new(), Vec::new())) {
@@ -685,11 +651,10 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
                 } else {
                     failed = failed + 1;
                     println((text("test ") + r.name.as_str() + "::" + u.name.as_str() + " ... FAILED (exit " + code.to_string().as_str() + ")").as_str());
-                    if(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () } else { () };
-                    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () }
+                    when(out_s.len() > 0) { write_stderr(String::into_bytes(out_s)); () };
+                    when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () }
                 }
-        };
-        ri = ri + 1
+        }
     };
     let summary = text("test result: ") + (if(failed == 0) { "ok" } else { "FAILED" }) + ". " + passed.to_string().as_str() + " passed; " + failed.to_string().as_str() + " failed";
     println(summary.as_str());
@@ -699,23 +664,21 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
 fn tree_node(pkgs: &Vec<Package>, p: &Package, cwd: &str, prefix: &str, is_root: Bool, is_last: Bool, seen: &mut Vec<String>) / {Console} {
     let dup = seen.contains(&p.name);
     let mut line = String::new();
-    if(not(is_root)) {
+    when(not(is_root)) {
         line.push_str(prefix);
         line.push_str(if(is_last) { "`-- " } else { "|-- " })
-    } else { () };
+    };
     line.push_str(describe(p, cwd).as_str());
-    if(dup) { line.push_str(" (*)") } else { () };
+    when(dup) { line.push_str(" (*)") };
     println(line.as_str());
-    if(dup) { @tree_node(()) } else { () };
+    when(dup) { @tree_node(()) };
     seen.push(p.name.clone());
     let next_prefix = if(is_root) { String::new() } else { text(prefix) + (if(is_last) { "    " } else { "|   " }) };
-    let mut i = 0;
-    while({ i < p.deps.len() }) {
+    for_n(p.deps.len()) { i =>
         match(graph::find(pkgs, p.deps[i].as_str())) {
             Some(dep) => tree_node(pkgs, dep, cwd, next_prefix.as_str(), false, i + 1 == p.deps.len(), seen),
             None => ()
-        };
-        i = i + 1
+        }
     }
 }
 
@@ -729,18 +692,14 @@ fn tree_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
 fn collect_pkg_files(r: &Package) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let add_unit = fn(dst: &mut Vec<String>, dir: &str, u: &Unit) {
-        let mut j = 0;
-        while({ j < u.modules.len() }) {
+        for_n(u.modules.len()) { j =>
             let full = paths::join(dir, u.modules[j].file.as_str());
-            if(not(dst.contains(&full))) { dst.push(full) } else { () };
-            j = j + 1
+            when(not(dst.contains(&full))) { dst.push(full) }
         }
     };
     add_unit(&mut out, r.dir.as_str(), &r.lib);
-    let mut bi = 0;
-    while({ bi < r.bins.len() }) { add_unit(&mut out, r.dir.as_str(), &r.bins[bi]); bi = bi + 1 };
-    let mut ti = 0;
-    while({ ti < r.tests.len() }) { add_unit(&mut out, r.dir.as_str(), &r.tests[ti]); ti = ti + 1 };
+    for_n(r.bins.len()) { bi => add_unit(&mut out, r.dir.as_str(), &r.bins[bi]) };
+    for_n(r.tests.len()) { ti => add_unit(&mut out, r.dir.as_str(), &r.tests[ti]) };
     out
 }
 
@@ -750,9 +709,8 @@ fn fmt_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console,
     let files = collect_pkg_files(r);
     let fmt_bin = match(variable("GLORIOUS_FMT")) { Some(b) => b, None => text("glorious-fmt") };
     let mut a: Vec<String> = Vec::new();
-    if(o.fmt_check) { a.push(text("--check")) } else { () };
-    let mut i = 0;
-    while({ i < files.len() }) { a.push(files[i].clone()); i = i + 1 };
+    when(o.fmt_check) { a.push(text("--check")) };
+    for_n(files.len()) { i => a.push(files[i].clone()) };
     let done = match(run_process(fmt_bin.clone(), a, Vec::new())) {
         Ok(d) => d,
         Err(e) => @fmt_pkg(Err(text("could not run ") + tick(fmt_bin.as_str()).as_str() + " (" + fsx::why(e).as_str() + "): set GLORIOUS_FMT or build it with `sh tools/build/tool.sh tools/fmt fmt glorious-fmt`"))
@@ -760,11 +718,11 @@ fn fmt_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console,
     let code = done.code;
     let out_s = bytes_text(done.stdout);
     let err_s = bytes_text(done.stderr);
-    if(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
+    when(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
         @fmt_pkg(Err(text("could not find ") + tick(fmt_bin.as_str()).as_str() + ": set GLORIOUS_FMT or build it with `sh tools/build/tool.sh tools/fmt fmt glorious-fmt`"))
-    } else { () };
-    if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
-    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () };
+    };
+    when(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () };
+    when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
     if(code == 0i32) {
         status(if(o.fmt_check) { "Checked" } else { "Formatted" }, (r.name.clone() + " (" + files.len().to_string().as_str() + " files)").as_str());
         Ok(())
@@ -781,7 +739,7 @@ fn doc_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console,
     let entry = paths::join(r.dir.as_str(), r.lib.entry.as_str());
     let doc_bin = match(variable("GLORIOUS_DOC")) { Some(b) => b, None => text("glorious-doc") };
     let mut a: Vec<String> = Vec::new();
-    if(o.doc_markdown) { a.push(text("--markdown")) } else { () };
+    when(o.doc_markdown) { a.push(text("--markdown")) };
     a.push(entry);
     a.push(out_dir.clone());
     let done = match(run_process(doc_bin.clone(), a, Vec::new())) {
@@ -791,11 +749,11 @@ fn doc_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console,
     let code = done.code;
     let out_s = bytes_text(done.stdout);
     let err_s = bytes_text(done.stderr);
-    if(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
+    when(code == 127i32 and { out_s.len() == 0 } and { err_s.len() == 0 }) {
         @doc_pkg(Err(text("could not find ") + tick(doc_bin.as_str()).as_str() + ": set GLORIOUS_DOC or build it with `sh tools/build/tool.sh tools/doc doc glorious-doc`"))
-    } else { () };
-    if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
-    if(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () } else { () };
+    };
+    when(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () };
+    when(err_s.len() > 0) { write_stderr(String::into_bytes(err_s)); () };
     if(code == 0i32) {
         status("Documented", (r.name.clone() + " -> " + paths::relative(out_dir.as_str(), cwd).as_str()).as_str());
         Ok(())
@@ -857,7 +815,7 @@ fn find_in_path(prog: &str) -> Option<String> / {Process} {
 }
 
 fn zig_has_lib(zig_bin: &str) -> Bool / {FileList} {
-    if(not(fsx::is_file(zig_bin))) { @zig_has_lib(false) } else { () };
+    when(not(fsx::is_file(zig_bin))) { @zig_has_lib(false) };
     let dir = paths::parent(zig_bin);
     if(fsx::is_file(paths::join(dir.as_str(), "lib/std/std.zig").as_str())) { true }
     else {
@@ -868,7 +826,7 @@ fn zig_has_lib(zig_bin: &str) -> Bool / {FileList} {
 
 fn detect_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
     match(variable("GLORIOUS_ZIG")) {
-        Some(z) => if(fsx::is_file(z.as_str())) { @detect_zig(Some(z)) } else { () },
+        Some(z) => when(fsx::is_file(z.as_str())) { @detect_zig(Some(z)) },
         None => ()
     };
     match(variable("HOME")) {
@@ -876,29 +834,25 @@ fn detect_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
             let mut best = String::new();
             match(list_dir(home.clone())) {
                 Ok(entries) =>
-                    let mut i = 0;
-                    while({ i < entries.len() }) {
+                    for_n(entries.len()) { i =>
                         let e = entries[i].as_str();
-                        if(e.starts_with("zig-")) {
+                        when(e.starts_with("zig-")) {
                             let cand = paths::join(home.as_str(), (text(e) + "/zig").as_str());
-                            if(zig_has_lib(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () }
-                        } else { () };
-                        i = i + 1
+                            when(zig_has_lib(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand }
+                        }
                     },
                 Err(_) => ()
             };
-            if(best.len() > 0) { @detect_zig(Some(best)) } else { () };
+            when(best.len() > 0) { @detect_zig(Some(best)) };
             let h1 = paths::join(home.as_str(), "zig/zig");
-            if(zig_has_lib(h1.as_str())) { @detect_zig(Some(h1)) } else { () };
+            when(zig_has_lib(h1.as_str())) { @detect_zig(Some(h1)) };
             let h2 = paths::join(home.as_str(), ".local/zig/zig");
-            if(zig_has_lib(h2.as_str())) { @detect_zig(Some(h2)) } else { () },
+            when(zig_has_lib(h2.as_str())) { @detect_zig(Some(h2)) },
         None => ()
     };
     let sys = ["/usr/bin/zig", "/usr/local/bin/zig", "/opt/zig/zig", "/usr/local/zig/zig"];
-    let mut si = 0;
-    while({ si < sys.len() }) {
-        if(zig_has_lib(sys[si])) { @detect_zig(Some(text(sys[si]))) } else { () };
-        si = si + 1
+    for_n(sys.len()) { si =>
+        when(zig_has_lib(sys[si])) { @detect_zig(Some(text(sys[si]))) }
     };
     match(find_in_path("zig")) {
         Some(z) =>
@@ -915,7 +869,7 @@ fn detect_zig() -> Option<String> / {FileList, Process, ProcessEnvironment} {
 fn android_sdk_candidates() -> Vec<String> / {ProcessEnvironment} {
     let mut out: Vec<String> = Vec::new();
     let add = fn(v: &mut Vec<String>, s: String) {
-        if(s.len() > 0 and { not(v.contains(&s)) }) { v.push(s) } else { () }
+        when(s.len() > 0 and { not(v.contains(&s)) }) { v.push(s) }
     };
     match(variable("ANDROID_HOME")) { Some(s) => add(&mut out, s), None => () };
     match(variable("ANDROID_SDK_ROOT")) { Some(s) => add(&mut out, s), None => () };
@@ -926,13 +880,11 @@ fn android_sdk_candidates() -> Vec<String> / {ProcessEnvironment} {
 
 fn detect_android_sdk() -> Option<String> / {FileList, ProcessEnvironment} {
     let cands = android_sdk_candidates();
-    let mut i = 0;
-    while({ i < cands.len() }) {
+    for_n(cands.len()) { i =>
         let d = cands[i].as_str();
-        if(fsx::is_dir(paths::join(d, "build-tools").as_str()) or { fsx::is_dir(paths::join(d, "platforms").as_str()) }) {
+        when(fsx::is_dir(paths::join(d, "build-tools").as_str()) or { fsx::is_dir(paths::join(d, "platforms").as_str()) }) {
             @detect_android_sdk(Some(cands[i].clone()))
-        } else { () };
-        i = i + 1
+        }
     };
     None
 }
@@ -941,24 +893,20 @@ fn detect_android_ndk() -> Option<String> / {FileList, ProcessEnvironment} {
     let check_ndk = fn(d: &str) -> Bool / {FileList} {
         d.len() > 0 and { fsx::is_dir(paths::join(d, "toolchains/llvm/prebuilt/linux-x86_64/bin").as_str()) }
     };
-    match(variable("ANDROID_NDK_HOME")) { Some(d) => if(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) } else { () }, None => () };
-    match(variable("ANDROID_NDK_ROOT")) { Some(d) => if(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) } else { () }, None => () };
+    match(variable("ANDROID_NDK_HOME")) { Some(d) => when(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) }, None => () };
+    match(variable("ANDROID_NDK_ROOT")) { Some(d) => when(check_ndk(d.as_str())) { @detect_android_ndk(Some(d)) }, None => () };
     let sdks = android_sdk_candidates();
     let mut best = String::new();
-    let mut si = 0;
-    while({ si < sdks.len() }) {
+    for_n(sdks.len()) { si =>
         let parent = paths::join(sdks[si].as_str(), "ndk");
         match(list_dir(parent.clone())) {
             Ok(entries) =>
-                let mut ei = 0;
-                while({ ei < entries.len() }) {
+                for_n(entries.len()) { ei =>
                     let cand = paths::join(parent.as_str(), entries[ei].as_str());
-                    if(check_ndk(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
-                    ei = ei + 1
+                    when(check_ndk(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand }
                 },
             Err(_) => ()
-        };
-        si = si + 1
+        }
     };
     if(best.len() > 0) { Some(best) } else { None }
 }
@@ -968,14 +916,12 @@ fn detect_android_build_tools(sdk: &str) -> Option<String> / {FileList} {
     let mut best = String::new();
     match(list_dir(bt_parent.clone())) {
         Ok(entries) =>
-            let mut i = 0;
-            while({ i < entries.len() }) {
+            for_n(entries.len()) { i =>
                 let cand = paths::join(bt_parent.as_str(), entries[i].as_str());
                 let ok = fsx::is_file(paths::join(cand.as_str(), "aapt2").as_str())
                     and { fsx::is_file(paths::join(cand.as_str(), "zipalign").as_str()) }
                     and { fsx::is_file(paths::join(cand.as_str(), "apksigner").as_str()) };
-                if(ok and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
-                i = i + 1
+                when(ok and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand }
             },
         Err(_) => ()
     };
@@ -984,16 +930,14 @@ fn detect_android_build_tools(sdk: &str) -> Option<String> / {FileList} {
 
 fn detect_android_jar(sdk: &str, api: i64) -> Option<String> / {FileList} {
     let exact = paths::join(sdk, (text("platforms/android-") + api.to_string().as_str() + "/android.jar").as_str());
-    if(fsx::is_file(exact.as_str())) { @detect_android_jar(Some(exact)) } else { () };
+    when(fsx::is_file(exact.as_str())) { @detect_android_jar(Some(exact)) };
     let plat_parent = paths::join(sdk, "platforms");
     let mut best = String::new();
     match(list_dir(plat_parent.clone())) {
         Ok(entries) =>
-            let mut i = 0;
-            while({ i < entries.len() }) {
+            for_n(entries.len()) { i =>
                 let cand = paths::join(plat_parent.as_str(), (entries[i].clone() + "/android.jar").as_str());
-                if(fsx::is_file(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand } else { () };
-                i = i + 1
+                when(fsx::is_file(cand.as_str()) and { best.len() == 0 or { str_gt(cand.as_str(), best.as_str()) } }) { best = cand }
             },
         Err(_) => ()
     };
@@ -1003,11 +947,9 @@ fn detect_android_jar(sdk: &str, api: i64) -> Option<String> / {FileList} {
 fn detect_adb() -> Option<String> / {FileList, Process, ProcessEnvironment} {
     match(find_in_path("adb")) { Some(p) => @detect_adb(Some(p)), None => () };
     let sdks = android_sdk_candidates();
-    let mut i = 0;
-    while({ i < sdks.len() }) {
+    for_n(sdks.len()) { i =>
         let p = paths::join(sdks[i].as_str(), "platform-tools/adb");
-        if(fsx::is_file(p.as_str())) { @detect_adb(Some(p)) } else { () };
-        i = i + 1
+        when(fsx::is_file(p.as_str())) { @detect_adb(Some(p)) }
     };
     None
 }
@@ -1061,7 +1003,7 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     let dir = paths::join(cwd, where_);
     let name = paths::file_name(dir.as_str());
     match(manifest::check_name(name.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(text("cannot create Android app here: ") + e.as_str())) };
-    if(fsx::exists(dir.as_str())) { @android_init(Err(paths::relative(dir.as_str(), cwd) + " is already there")) } else { () };
+    when(fsx::exists(dir.as_str())) { @android_init(Err(paths::relative(dir.as_str(), cwd) + " is already there")) };
     let manifest_text = text("[package]\nname = ") + toml::quote(name.as_str()).as_str()
         + "\nversion = \"0.1.0\"\nentry = \"src/main.glorious\"\n\n"
         + "[android]\npackage = \"com.example." + name.as_str() + "\"\nlabel = " + toml::quote(name.as_str()).as_str()
@@ -1135,8 +1077,7 @@ fn android_check(cwd: &str, o: &Options) -> Result<(), String> / {Console, FileR
                 Ok(src) => match(manifest::read_android(src.as_str())) {
                     Ok(Some(cfg)) =>
                         let mut abi_s = String::new();
-                        let mut i = 0;
-                        while({ i < cfg.abis.len() }) { if(i > 0) { abi_s.push_str(", ") } else { () }; abi_s.push_str(cfg.abis[i].as_str()); i = i + 1 };
+                        for_n(cfg.abis.len()) { i => when(i > 0) { abi_s.push_str(", ") }; abi_s.push_str(cfg.abis[i].as_str()) };
                         println((text("  [ok] [android] manifest: ") + cfg.package.as_str() + " (min_sdk=" + cfg.min_sdk.to_string().as_str() + ", target_sdk=" + cfg.target_sdk.to_string().as_str() + ", abis=[" + abi_s.as_str() + "])").as_str()),
                     Ok(None) => println("  [note] Glorious.toml has no [android] section (defaults will be used)"),
                     Err(e) => @android_check(Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str()))
@@ -1156,15 +1097,13 @@ fn android_check(cwd: &str, o: &Options) -> Result<(), String> / {Console, FileR
 fn xml_escape(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = String::with_capacity(bs.len() + 8);
-    let mut i = 0;
-    while({ i < bs.len() }) {
+    for_n(bs.len()) { i =>
         let c = bs[i];
         if(c == 38u8) { out.push_str("&amp;") }
         else if(c == 60u8) { out.push_str("&lt;") }
         else if(c == 62u8) { out.push_str("&gt;") }
         else if(c == 34u8) { out.push_str("&quot;") }
-        else { out.push_str(s.slice(i, i + 1)) };
-        i = i + 1
+        else { out.push_str(s.slice(i, i + 1)) }
     };
     out
 }
@@ -1178,22 +1117,20 @@ fn android_manifest_xml(cfg: &AndroidConfig, has_icon: Bool) -> String {
     xml.push_str("    android:versionName=\""); xml.push_str(xml_escape(cfg.version_name.as_str()).as_str()); xml.push_str("\">\n");
     xml.push_str("    <uses-sdk android:minSdkVersion=\""); xml.push_str(cfg.min_sdk.to_string().as_str());
     xml.push_str("\" android:targetSdkVersion=\""); xml.push_str(cfg.target_sdk.to_string().as_str()); xml.push_str("\" />\n");
-    let mut pi = 0;
-    while({ pi < cfg.permissions.len() }) {
+    for_n(cfg.permissions.len()) { pi =>
         let p = cfg.permissions[pi].as_str();
         let full = if(p.find(".").is_some()) { text(p) } else { text("android.permission.") + p };
-        xml.push_str("    <uses-permission android:name=\""); xml.push_str(xml_escape(full.as_str()).as_str()); xml.push_str("\" />\n");
-        pi = pi + 1
+        xml.push_str("    <uses-permission android:name=\""); xml.push_str(xml_escape(full.as_str()).as_str()); xml.push_str("\" />\n")
     };
     xml.push_str("    <application\n");
     xml.push_str("        android:label=\""); xml.push_str(xml_escape(cfg.label.as_str()).as_str()); xml.push_str("\"\n");
-    if(has_icon) { xml.push_str("        android:icon=\"@mipmap/ic_launcher\"\n") } else { () };
+    when(has_icon) { xml.push_str("        android:icon=\"@mipmap/ic_launcher\"\n") };
     xml.push_str("        android:hasCode=\"false\"\n");
     xml.push_str("        android:extractNativeLibs=\"true\">\n");
     xml.push_str("        <activity\n");
     xml.push_str("            android:name=\"android.app.NativeActivity\"\n");
     xml.push_str("            android:label=\""); xml.push_str(xml_escape(cfg.label.as_str()).as_str()); xml.push_str("\"\n");
-    if(cfg.fullscreen) { xml.push_str("            android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\"\n") } else { () };
+    when(cfg.fullscreen) { xml.push_str("            android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\"\n") };
     match(&cfg.orientation) {
         Some(o) => xml.push_str("            android:screenOrientation=\""); xml.push_str(o.as_str()); xml.push_str("\"\n"),
         None => ()
@@ -1245,12 +1182,10 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
                 chosen.push(text("arm64-v8a")); chosen.push(text("x86_64"))
             } else {
                 let parts = s.split(",");
-                let mut pi = 0;
-                while({ pi < parts.len() }) {
+                for_n(parts.len()) { pi =>
                     let pt = parts[pi].trim();
                     if(pt == "arm64-v8a" or { pt == "x86_64" }) { chosen.push(text(pt)) }
-                    else { @android_build(Err(text("unsupported Android ABI ") + tick(pt).as_str() + " (expected arm64-v8a, x86_64, or all)")) };
-                    pi = pi + 1
+                    else { @android_build(Err(text("unsupported Android ABI ") + tick(pt).as_str() + " (expected arm64-v8a, x86_64, or all)")) }
                 }
             };
             cfg.abis = chosen,
@@ -1271,8 +1206,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     match(fsx::make_dirs(work_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
     let layout = match(layout_of(&p, None, cwd)) { Ok(l) => l, Err(e) => @android_build(Err(e)) };
     compiling(&p, "Compiling", cwd);
-    let mut ai = 0;
-    while({ ai < cfg.abis.len() }) {
+    for_n(cfg.abis.len()) { ai =>
         let abi = cfg.abis[ai].as_str();
         let arch = if(abi == "arm64-v8a") { "aarch64" } else { "x86_64" };
         let triple = text(arch) + "-linux-android" + cfg.target_sdk.to_string().as_str();
@@ -1283,17 +1217,16 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
         match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true)) {
             Ok(_) => (),
             Err(e) => @android_build(Err(e))
-        };
-        ai = ai + 1
+        }
     };
     // Optional PNG icon compilation via aapt2
     let mut flat_icon = String::new();
     match(&cfg.icon) {
         Some(ic_rel) =>
             let ic_path = paths::join(root, ic_rel.as_str());
-            if(not(fsx::is_file(ic_path.as_str()))) {
+            when(not(fsx::is_file(ic_path.as_str()))) {
                 @android_build(Err(text("Android icon not found: ") + paths::relative(ic_path.as_str(), cwd).as_str()))
-            } else { () };
+            };
             let res_dir = paths::join(work_dir.as_str(), "res/mipmap-xxxhdpi");
             match(fsx::make_dirs(res_dir.as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
             let dst_ic = paths::join(res_dir.as_str(), "ic_launcher.png");
@@ -1306,7 +1239,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
             let mut ca: Vec<String> = Vec::new();
             ca.push(text("compile")); ca.push(dst_ic); ca.push(text("-o")); ca.push(comp_dir.clone());
             match(run_process(aapt2, ca, Vec::new())) {
-                Ok(done) => if(done.code != 0i32) { @android_build(Err(text("aapt2 compile icon failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+                Ok(done) => when(done.code != 0i32) { @android_build(Err(text("aapt2 compile icon failed: ") + bytes_text(done.stderr).as_str())) },
                 Err(_) => @android_build(Err(text("cannot run aapt2 compile")))
             };
             flat_icon = paths::join(comp_dir.as_str(), "mipmap-xxxhdpi_ic_launcher.png.flat"),
@@ -1324,10 +1257,10 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     la.push(text("--manifest")); la.push(man_path);
     la.push(text("--min-sdk-version")); la.push(cfg.min_sdk.to_string());
     la.push(text("--target-sdk-version")); la.push(cfg.target_sdk.to_string());
-    if(flat_icon.len() > 0) { la.push(flat_icon) } else { () };
+    when(flat_icon.len() > 0) { la.push(flat_icon) };
     la.push(text("-o")); la.push(unaligned.clone());
     match(run_process(aapt2, la, Vec::new())) {
-        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("aapt2 link failed:\n") + bytes_text(done.stderr).as_str())) } else { () },
+        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("aapt2 link failed:\n") + bytes_text(done.stderr).as_str())) },
         Err(_) => @android_build(Err(text("cannot run aapt2 link")))
     };
     // Add uncompressed lib/<abi>/lib*.so into APK
@@ -1336,7 +1269,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     let mut za: Vec<String> = Vec::new();
     za.push(text("-c")); za.push(zip_cmd);
     match(run_process(text("sh"), za, Vec::new())) {
-        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("zip lib/ into APK failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("zip lib/ into APK failed: ") + bytes_text(done.stderr).as_str())) },
         Err(_) => @android_build(Err(text("cannot run zip to package native libs")))
     };
     // Align APK (page-aligned for Android 11+/15+)
@@ -1344,7 +1277,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     let mut al: Vec<String> = Vec::new();
     al.push(text("-f")); al.push(text("-p")); al.push(text("4")); al.push(unaligned); al.push(aligned.clone());
     match(run_process(zipalign, al, Vec::new())) {
-        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("zipalign failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("zipalign failed: ") + bytes_text(done.stderr).as_str())) },
         Err(_) => @android_build(Err(text("cannot run zipalign")))
     };
     // Ensure keystore (release keystore if configured, else auto-generated debug.keystore)
@@ -1360,7 +1293,7 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
                 Some(k) => k,
                 None => match(variable("HOME")) { Some(h) => paths::join(h.as_str(), ".android/debug.keystore"), None => paths::join(work_dir.as_str(), "debug.keystore") }
             };
-            if(not(fsx::is_file(def_ks.as_str()))) {
+            when(not(fsx::is_file(def_ks.as_str()))) {
                 match(fsx::make_dirs(paths::parent(def_ks.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
                 let mut ka: Vec<String> = Vec::new();
                 ka.push(text("-genkeypair")); ka.push(text("-keystore")); ka.push(def_ks.clone());
@@ -1372,10 +1305,10 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
                 ka.push(text("-validity")); ka.push(text("10000"));
                 ka.push(text("-dname")); ka.push(text("CN=Android Debug,O=Android,C=US"));
                 match(run_process(text("keytool"), ka, Vec::new())) {
-                    Ok(done) => if(done.code != 0i32) { @android_build(Err(text("keytool failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+                    Ok(done) => when(done.code != 0i32) { @android_build(Err(text("keytool failed: ") + bytes_text(done.stderr).as_str())) },
                     Err(_) => @android_build(Err(text("cannot run keytool to generate debug keystore")))
                 }
-            } else { () };
+            };
             (def_ks, text("androiddebugkey"), text("android"), text("android"))
     };
     match(fsx::make_dirs(paths::parent(out_apk.as_str()).as_str())) { Ok(_) => (), Err(e) => @android_build(Err(e)) };
@@ -1389,13 +1322,13 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
     sa.push(text("--out")); sa.push(out_apk.clone());
     sa.push(aligned);
     match(run_process(apksigner.clone(), sa, Vec::new())) {
-        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("apksigner sign failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("apksigner sign failed: ") + bytes_text(done.stderr).as_str())) },
         Err(_) => @android_build(Err(text("cannot run apksigner")))
     };
     let mut va: Vec<String> = Vec::new();
     va.push(text("verify")); va.push(out_apk.clone());
     match(run_process(apksigner, va, Vec::new())) {
-        Ok(done) => if(done.code != 0i32) { @android_build(Err(text("apksigner verify failed: ") + bytes_text(done.stderr).as_str())) } else { () },
+        Ok(done) => when(done.code != 0i32) { @android_build(Err(text("apksigner verify failed: ") + bytes_text(done.stderr).as_str())) },
         Err(_) => @android_build(Err(text("cannot run apksigner verify")))
     };
     let _ = fsx::remove_tree(work_dir.as_str());
@@ -1404,9 +1337,9 @@ fn android_build(root: &str, cwd: &str, o: &Options, abi_override: &Option<Strin
 }
 
 fn android_install(apk: &str, cwd: &str) -> Result<(), String> / {Console, FileList, Process, ProcessEnvironment} {
-    if(not(fsx::is_file(apk))) {
+    when(not(fsx::is_file(apk))) {
         @android_install(Err(text("APK not found at ") + paths::relative(apk, cwd).as_str() + " — run `glorious-build android build` first"))
-    } else { () };
+    };
     let adb = match(detect_adb()) {
         Some(p) => p,
         None => @android_install(Err(text("`adb` not found (install Android platform-tools and add to PATH or set ANDROID_HOME)")))
@@ -1419,7 +1352,7 @@ fn android_install(apk: &str, cwd: &str) -> Result<(), String> / {Console, FileL
             let out_s = bytes_text(done.stdout);
             let err_s = bytes_text(done.stderr);
             if(done.code == 0i32) {
-                if(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () } else { () };
+                when(out_s.len() > 0) { write_stdout(String::into_bytes(out_s)); () };
                 Ok(())
             } else {
                 Err(text("adb install failed: ") + err_s.as_str() + out_s.as_str())
@@ -1448,15 +1381,15 @@ fn android_launch(pkg: &str) -> Result<(), String> / {Console, FileList, Process
 fn android_cmd(rest: &Vec<String>, cwd: &str, base_o: &Options) -> i32
     / {Console, FileRead, FileWrite, FileList, FileChange, Process, ProcessEnvironment}
 {
-    if(rest.len() == 0) {
+    when(rest.len() == 0) {
         eprintln("usage: glorious-build android <init|check|build|install|run> [OPTS]");
         @android_cmd(1i32)
-    } else { () };
+    };
     let sub = rest[0].as_str();
-    if(sub == "-h" or { sub == "--help" } or { sub == "help" }) {
+    when(sub == "-h" or { sub == "--help" } or { sub == "help" }) {
         eprintln("usage: glorious-build android <init|check|build|install|run> [OPTS]\n\nSubcommands:\n  init [NAME]                         scaffold a pure-Glorious Android NativeActivity project\n  check                               verify Android SDK, NDK, build-tools, and [android] manifest\n  build [--release] [--abi ABI] [-o OUT.apk]  build multi-ABI .so libraries and signed .apk\n  install [--release] [--apk PATH]    install APK onto connected device via adb\n  run [--release] [--abi ABI]         build, install, and launch NativeActivity via adb");
         @android_cmd(0i32)
-    } else { () };
+    };
     let mut o = clone_options(base_o);
     let mut abi_ov: Option<String> = None;
     let mut out_ov: Option<String> = None;
@@ -1517,28 +1450,24 @@ fn suggest_command(bad: &str) -> Option<&'static str> {
     let cmds = ["new", "build", "run", "check", "test", "targets", "android", "clean", "update", "publish", "tree", "fmt", "doc", "help"];
     let mut best_d = 3usize;
     let mut best: Option<&'static str> = None;
-    let mut i = 0;
-    while({ i < cmds.len() }) {
+    for_n(cmds.len()) { i =>
         let d = edit_distance(bad, cmds[i]);
-        if(d < best_d) { best_d = d; best = Some(cmds[i]) } else { () };
-        i = i + 1
+        when(d < best_d) { best_d = d; best = Some(cmds[i]) }
     };
     best
 }
 
 fn resolve_workspace_members(ws_root: &str, cwd: &str, member_paths: &Vec<String>) -> Result<Vec<(String, String)>, String> / {FileRead, FileList} {
     let mut out: Vec<(String, String)> = Vec::new();
-    let mut i = 0;
-    while({ i < member_paths.len() }) {
+    for_n(member_paths.len()) { i =>
         let mdir = paths::join(ws_root, member_paths[i].as_str());
         let mfile = paths::join(mdir.as_str(), graph::manifest_file());
-        if(not(fsx::is_file(mfile.as_str()))) {
+        when(not(fsx::is_file(mfile.as_str()))) {
             @resolve_workspace_members(Err(text("workspace member ") + tick(member_paths[i].as_str()).as_str() + " has no " + graph::manifest_file() + " at " + paths::relative(mfile.as_str(), cwd).as_str()))
-        } else { () };
+        };
         let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(e) => @resolve_workspace_members(Err(e)) };
         let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(e) => @resolve_workspace_members(Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str())) };
-        out.push((m.name, mdir));
-        i = i + 1
+        out.push((m.name, mdir))
     };
     Ok(out)
 }
@@ -1547,7 +1476,7 @@ fn member_has_programs(dir: &str) -> Bool / {FileRead, FileList} {
     let mfile = paths::join(dir, graph::manifest_file());
     let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(_) => @member_has_programs(false) };
     let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(_) => @member_has_programs(false) };
-    if(m.bins.len() > 0) { @member_has_programs(true) } else { () };
+    when(m.bins.len() > 0) { @member_has_programs(true) };
     let entry = match(&m.entry) { Some(e) => paths::join(dir, e.as_str()), None => paths::join(dir, "src/main.glorious") };
     match(fsx::read(entry.as_str())) { Ok(t) => let s = scan::scan(t.as_str()); s.has_main, Err(_) => false }
 }
@@ -1597,36 +1526,34 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
         i = i + 1
     };
     let c = command.as_str();
-    if(c == "" or { c == "help" }) { eprintln(usage()); @main_with(if(c == "") { 1i32 } else { 0i32 }) } else { () };
-    if(c == "new") {
+    when(c == "" or { c == "help" }) { eprintln(usage()); @main_with(if(c == "") { 1i32 } else { 0i32 }) };
+    when(c == "new") {
         let mut lib = false;
         let mut name: Option<String> = None;
-        let mut k = 0;
-        while({ k < rest.len() }) {
+        for_n(rest.len()) { k =>
             let w = rest[k].as_str();
             if(w == "-h" or { w == "--help" }) { eprintln(usage()); @main_with(0i32) }
             else if(w == "--lib") { lib = true }
             else if(w.starts_with("-")) { @main_with(fail(text("new: unknown option ") + tick(w).as_str())) }
             else {
                 if(name.is_some()) { @main_with(fail(text("new: one name only"))) } else { name = Some(text(w)) }
-            };
-            k = k + 1
+            }
         };
         @main_with(match(name) { Some(n) => done(new_package(n.as_str(), lib, cwd.as_str())), None => fail(text("new: what is it to be named? `glorious-build new NAME`")) })
-    } else { () };
-    if(c == "targets") {
+    };
+    when(c == "targets") {
         @main_with(targets_cmd())
-    } else { () };
-    if(c == "android") {
+    };
+    when(c == "android") {
         @main_with(android_cmd(&rest, cwd.as_str(), &o))
-    } else { () };
+    };
     let valid_cmd = c == "build" or { c == "run" } or { c == "check" } or { c == "test" } or { c == "clean" }
         or { c == "update" } or { c == "publish" } or { c == "tree" } or { c == "fmt" } or { c == "doc" };
-    if(not(valid_cmd)) {
+    when(not(valid_cmd)) {
         eprintln(usage());
         let hint = match(suggest_command(c)) { Some(s) => text(" (did you mean ") + tick(s).as_str() + "?)", None => String::new() };
         @main_with(fail(text("no command ") + tick(c).as_str() + hint.as_str()))
-    } else { () };
+    };
     // (The program's arguments: all after `run` and its own options, or after `--`.)
     let mut program_args: Vec<String> = Vec::new();
     let mut k = 0;
@@ -1691,41 +1618,37 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     match(ws_opt) {
         Some(ws) =>
             let members = match(resolve_workspace_members(root.as_str(), here, &ws.members)) { Ok(ms) => ms, Err(e) => @main_with(fail(e)) };
-            if(o.target_dir.is_none()) { o.target_dir = Some(paths::join(root.as_str(), "target")) } else { () };
-            if(c == "clean" and { o.package.is_none() }) {
+            when(o.target_dir.is_none()) { o.target_dir = Some(paths::join(root.as_str(), "target")) };
+            when(c == "clean" and { o.package.is_none() }) {
                 @main_with(done(clean(root.as_str(), here, &o)))
-            } else { () };
+            };
             match(&o.package) {
                 Some(pname) =>
-                    let mut mi = 0;
-                    while({ mi < members.len() }) {
-                        if(members[mi].0.as_str() == pname.as_str()) {
+                    for_n(members.len()) { mi =>
+                        when(members[mi].0.as_str() == pname.as_str()) {
                             @main_with(run_single(c, members[mi].1.as_str(), here, &o, program_args))
-                        } else { () };
-                        mi = mi + 1
+                        }
                     };
-                    if(manifest::has_package(root_src.as_str())) {
+                    when(manifest::has_package(root_src.as_str())) {
                         match(manifest::read_manifest(root_src.as_str())) {
-                            Ok(rm) => if(rm.name.as_str() == pname.as_str()) { @main_with(run_single(c, root.as_str(), here, &o, program_args)) } else { () },
+                            Ok(rm) => when(rm.name.as_str() == pname.as_str()) { @main_with(run_single(c, root.as_str(), here, &o, program_args)) },
                             Err(_) => ()
                         }
-                    } else { () };
+                    };
                     let mut avail = String::new();
-                    let mut ai = 0;
-                    while({ ai < members.len() }) { if(ai > 0) { avail.push_str(", ") } else { () }; avail.push_str(members[ai].0.as_str()); ai = ai + 1 };
+                    for_n(members.len()) { ai => when(ai > 0) { avail.push_str(", ") }; avail.push_str(members[ai].0.as_str()) };
                     @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " in workspace (available: " + avail.as_str() + ")")),
                 None =>
                     if(manifest::has_package(root_src.as_str())) {
                         @main_with(run_single(c, root.as_str(), here, &o, program_args))
                     } else {
-                        if(members.len() == 0) { @main_with(fail(text("workspace has no members"))) } else { () };
+                        when(members.len() == 0) { @main_with(fail(text("workspace has no members"))) };
                         if(c == "run" or { c == "publish" } or { c == "doc" }) {
                             if(members.len() == 1) {
                                 @main_with(run_single(c, members[0].1.as_str(), here, &o, program_args))
                             } else {
                                 let mut avail = String::new();
-                                let mut ai = 0;
-                                while({ ai < members.len() }) { if(ai > 0) { avail.push_str(", ") } else { () }; avail.push_str(members[ai].0.as_str()); ai = ai + 1 };
+                                for_n(members.len()) { ai => when(ai > 0) { avail.push_str(", ") }; avail.push_str(members[ai].0.as_str()) };
                                 @main_with(fail(text("workspace has several packages (") + avail.as_str() + "): select one with `" + c + " -p NAME`"))
                             }
                         } else {
@@ -1738,7 +1661,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                                 } else {
                                     built_any = true;
                                     let rc = run_single(c, mdir, here, &o, Vec::new());
-                                    if(rc != 0i32) { @main_with(rc) } else { () }
+                                    when(rc != 0i32) { @main_with(rc) }
                                 };
                                 mi = mi + 1
                             };
@@ -1753,9 +1676,9 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                 Some(pname) =>
                     // Single package (non-workspace): allow `-p NAME` if it matches the package itself.
                     match(manifest::read_manifest(root_src.as_str())) {
-                        Ok(rm) => if(rm.name.as_str() != pname.as_str()) {
+                        Ok(rm) => when(rm.name.as_str() != pname.as_str()) {
                             @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " here (this package is " + tick(rm.name.as_str()).as_str() + ")"))
-                        } else { () },
+                        },
                         Err(_) => ()
                     },
                 None => ()
