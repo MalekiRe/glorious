@@ -451,3 +451,9 @@ uint64_t glo_intr_next_power_of_two_u64(uint64_t x) {
     if (x > (1ULL << 63)) return 0ULL;
     return 1ULL << (64u - (uint32_t)__builtin_clzll(x - 1ULL));
 }
+
+/* Portable symbol address getter for per-thread TLS destructor (Linux, macOS, Android, Windows). */
+extern void glo3_tls_dtor(void *p);
+void *glo3_addr_tls_dtor(void) {
+    return (void *)&glo3_tls_dtor;
+}

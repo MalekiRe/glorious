@@ -3,7 +3,7 @@
 
 use crate::mem::{
     OFF_HANDLERS_AT, TLS_RUNNING, TLS_SCOPES, TLS_THREAD_LOW,
-    TLS_STACKS_PTR, TLS_MADE_PTR,
+    TLS_STACKS_PTR, TLS_MADE_PTR, TLS_ALTSTACK,
     ENV_OF_FIBER, env_word, rt_alloc, rt_free, rt_env_release,
     st_at, tls_get, tls_peek, xmalloc, xcalloc,
     r_u64, w_u64, r_usize, w_usize,
@@ -12,7 +12,7 @@ use crate::mem::{
     glo3_switch, glo3_call_void1, glo3_call_ptr0,
     glo3_addr_fiber_start, glo3_addr_overflowed,
     glo3_default_fiber_stack, glo3_sigaction_set,
-    free, mmap, mprotect, madvise, sigaction, sigaltstack, write, _exit,
+    free, mmap, munmap, mprotect, madvise, sigaction, sigaltstack, write, _exit,
     pthread_self, pthread_getattr_np, pthread_attr_getstack, pthread_attr_destroy,
     rt_wrong, rt_try_flush, cstr_ptr
 };
@@ -398,7 +398,11 @@ pub unsafe fn setup_altstack_with_low(low: usize) {
         w_usize(ssp, sp);
         w_usize(ssp + 8, 0);
         w_usize(ssp + 16, 65536);
-        let _ = sigaltstack(ssp, 0); ()
+        let _ = sigaltstack(ssp, 0);
+        let tls = tls_get();
+        let old = r_usize(tls + TLS_ALTSTACK);
+        w_usize(tls + TLS_ALTSTACK, sp);
+        when(old != 0) { let _ = munmap(old, 65536); () }
     }
 }
 

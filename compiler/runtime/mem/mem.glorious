@@ -18,6 +18,7 @@ pub extern "C" {
     fn glo3_addr_run_cold() -> usize;
     fn glo3_addr_run_scoped() -> usize;
     fn glo3_addr_run_join() -> usize;
+    fn glo3_addr_tls_dtor() -> usize;
     fn glo3_sys_futex() -> i64;
     fn glo3_sc_nprocessors_onln() -> i32;
     fn glo3_default_thread_stack() -> usize;
@@ -136,6 +137,7 @@ pub const TLS_MADE_LEN: usize = 128;
 pub const TLS_MADE_CAP: usize = 136;
 pub const TLS_THREAD_NUM: usize = 144;
 pub const TLS_WORKER_IDX: usize = 152;    // stored as idx + 1 (0 = not a worker)
+pub const TLS_ALTSTACK: usize = 160;
 
 // Raw pointer read/write helpers (never touch `glo3_alloc`).
 pub unsafe fn r_u8(at: usize) -> u8 { ptr_read<u8>(at, -8) }
@@ -183,7 +185,7 @@ pub unsafe fn tls_key() -> u32 {
     let init_at = st_at(OFF_TLS_INIT);
     if(a_load_u64(init_at, 1) != 2u64) {
         if(a_cas_u64(init_at, 0u64, 1u64, 3, 1) == 0u64) {
-            let _ = pthread_key_create(st_at(OFF_TLS_KEY), 0);
+            let _ = pthread_key_create(st_at(OFF_TLS_KEY), glo3_addr_tls_dtor());
             a_store_u64(init_at, 2u64, 2)
         } else {
             while({ a_load_u64(init_at, 1) != 2u64 }) { let _ = sched_yield(); () }
@@ -205,6 +207,42 @@ pub unsafe fn tls_get() -> usize {
 pub unsafe fn tls_peek() -> usize {
     if(a_load_u64(st_at(OFF_TLS_INIT), 1) != 2u64) { 0 }
     else { pthread_getspecific(r_u32(st_at(OFF_TLS_KEY))) }
+}
+
+#[export_name = "glo3_tls_dtor"]
+pub extern "C" fn glo3_tls_dtor_exp(p_raw: *mut u8) {
+    unsafe {
+        let p = ptr_mut_address(p_raw);
+        when(p != 0) {
+            let line_ptr = r_usize(p + TLS_LINE_PTR);
+            when(line_ptr != 0) { free(line_ptr) };
+            let stacks_ptr = r_usize(p + TLS_STACKS_PTR);
+            let stacks_len = r_usize(p + TLS_STACKS_LEN);
+            when(stacks_ptr != 0) {
+                let fsz = glo3_default_fiber_stack();
+                let mut i = 0usize;
+                while({ i < stacks_len }) {
+                    let sp = r_usize(stacks_ptr + i * 8);
+                    when(sp != 0) { let _ = munmap(sp, fsz); () };
+                    i = i + 1
+                };
+                free(stacks_ptr)
+            };
+            let made_ptr = r_usize(p + TLS_MADE_PTR);
+            when(made_ptr != 0) { free(made_ptr) };
+            let alt = r_usize(p + TLS_ALTSTACK);
+            when(alt != 0) {
+                let mut ss: [usize; 3] = [0usize; 3];
+                let ssp = ptr_mut_address(fixed_ptr(&ss));
+                w_usize(ssp, 0);
+                w_usize(ssp + 8, 2); // SS_DISABLE
+                w_usize(ssp + 16, 0);
+                let _ = sigaltstack(ssp, 0);
+                let _ = munmap(alt, 65536); ()
+            };
+            free(p)
+        }
+    }
 }
 
 // Growable raw array of `usize` stored in 3 consecutive words `(ptr, len, cap)` at `base`.
