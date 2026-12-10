@@ -352,6 +352,23 @@ fn emit_call_ext(
     } else if(nm == "glo3_available_parallelism" or { nm == "glo3_thread_id" }) {
         i64_const(out, 1i64);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, true)
+    } else if(nm == "glo3_par_join") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 4, VAL_I32, false);
+        call_fn(out, rt.fn_par_join);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo3_par_spawn") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, false);
+        call_fn(out, rt.fn_par_spawn);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo3_par_wait") {
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
     // WASI process, clock, random, args
     } else if(nm == "exit" or { nm == "_exit" } or { nm == "wasm_exit" }) {
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);

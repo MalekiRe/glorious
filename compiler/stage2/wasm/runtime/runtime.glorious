@@ -51,7 +51,7 @@ pub const ADDR_TABLES_INIT: i32 = 608i32;
 pub const ADDR_HANDLERS_FN: i32 = 612i32;
 pub const ADDR_NUM_BUF: i32 = 640i32;
 pub const ADDR_DATA_BASE: u32 = 1024u32;
-pub const STACK_SIZE: u32 = 262144u32;
+pub const STACK_SIZE: u32 = 2097152u32;
 
 pub const NO_IDX: u32 = 4294967295u32;
 
@@ -136,6 +136,8 @@ pub struct WasmRt {
     pub fn_eff_handler_left: u32,
     pub fn_eff_far: u32,
     pub fn_eff_far_back: u32,
+    pub fn_par_join: u32,
+    pub fn_par_spawn: u32,
     pub fn_start: u32,
     pub void_sig_idx: u32
 }
@@ -155,6 +157,7 @@ struct RtNeeds {
     value_io: Bool,
     float_rt: Bool,
     effects: Bool,
+    par: Bool,
     start_entry: Bool
 }
 
@@ -163,7 +166,7 @@ fn empty_needs() -> RtNeeds {
         wasi_fd_write: false, wasi_fd_read: false, wasi_proc_exit: false,
         wasi_clock: false, wasi_random: false, wasi_args: false,
         alloc: false, env: false, mem: false, checked: false,
-        console: false, value_io: false, float_rt: false, effects: false, start_entry: false
+        console: false, value_io: false, float_rt: false, effects: false, par: false, start_entry: false
     }
 }
 
@@ -182,6 +185,7 @@ pub fn is_supported_ext(nm: &str) -> Bool {
     or { nm == "glo3_scope" } or { nm == "glo3_unwind_cancel" } or { nm == "glo3_cancel_callable" } or { nm == "glo3_give_up" }
     or { nm == "glo3_switch" } or { nm == "glo3_fiber_new" } or { nm == "glo3_fiber_finish" } or { nm == "glo3_fiber_free" }
     or { nm == "glo3_available_parallelism" } or { nm == "glo3_thread_id" } or { nm == "glo3_yield_now" }
+    or { nm == "glo3_par_join" } or { nm == "glo3_par_spawn" } or { nm == "glo3_par_wait" }
     or { nm == "exit" } or { nm == "_exit" } or { nm == "wasm_exit" }
     or { nm == "clock_gettime" } or { nm == "wasm_clock_time_ns" }
     or { nm == "getrandom" } or { nm == "wasm_random_bytes" }
@@ -246,6 +250,8 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                 nd.wasi_clock = true
                             } else if(nm == "getrandom" or { nm == "wasm_random_bytes" }) {
                                 nd.wasi_random = true
+                            } else if(nm == "glo3_par_join" or { nm == "glo3_par_spawn" }) {
+                                nd.par = true
                             } else when(nm == "wasm_args_count" or { nm == "wasm_args_buf_size" } or { nm == "wasm_args_get" }) {
                                 nd.wasi_args = true
                             }
@@ -1433,6 +1439,52 @@ fn emit_wasi_start_body(main_wasm_idx: u32, main_nparams: usize, main_ret_void: 
     finish_fn_body(&locs, &b)
 }
 
+fn emit_par_join_body(adapt_sig: u32) -> Vec<u8> {
+    // params: 0=adapt(i32), 1=ca(i32), 2=ea(i32), 3=cb(i32), 4=eb(i32); local: 5=unw_p(i32) -> void
+    let mut b: Vec<u8> = Vec::new();
+    global_get(&mut b, GLOBAL_SP); i32_const(&mut b, 16i32); push_u8(&mut b, OP_I32_SUB);
+    local_tee(&mut b, 5u32); global_set(&mut b, GLOBAL_SP);
+    // Run branch A sequentially
+    local_get(&mut b, 5u32); i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+    local_get(&mut b, 1u32); local_get(&mut b, 2u32);
+    i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64);
+    local_get(&mut b, 5u32); local_get(&mut b, 0u32);
+    call_indirect(&mut b, adapt_sig); drop_op(&mut b);
+    local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    // Run branch B sequentially
+    local_get(&mut b, 5u32); i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+    local_get(&mut b, 3u32); local_get(&mut b, 4u32);
+    i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64);
+    local_get(&mut b, 5u32); local_get(&mut b, 0u32);
+    call_indirect(&mut b, adapt_sig); drop_op(&mut b);
+    local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    // Restore shadow SP
+    local_get(&mut b, 5u32); i32_const(&mut b, 16i32); push_u8(&mut b, OP_I32_ADD);
+    global_set(&mut b, GLOBAL_SP);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32]), &b)
+}
+
+fn emit_par_spawn_body(adapt_sig: u32) -> Vec<u8> {
+    // params: 0=sc(i32), 1=adapt(i32), 2=c(i32), 3=e(i32); local: 4=unw_p(i32) -> void
+    let mut b: Vec<u8> = Vec::new();
+    global_get(&mut b, GLOBAL_SP); i32_const(&mut b, 16i32); push_u8(&mut b, OP_I32_SUB);
+    local_tee(&mut b, 4u32); global_set(&mut b, GLOBAL_SP);
+    local_get(&mut b, 4u32); i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+    local_get(&mut b, 2u32); local_get(&mut b, 3u32);
+    i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64); i64_const(&mut b, 0i64);
+    local_get(&mut b, 4u32); local_get(&mut b, 1u32);
+    call_indirect(&mut b, adapt_sig); drop_op(&mut b);
+    local_get(&mut b, 4u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 4u32); i32_const(&mut b, 16i32); push_u8(&mut b, OP_I32_ADD);
+    global_set(&mut b, GLOBAL_SP);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32]), &b)
+}
+
 // ---------------------------------------------------------------- Runtime Builder
 
 fn add_import(rt: &mut WasmRt, pool: &mut TypePool, field: &str, params: Vec<u8>, ret: u8) -> u32 {
@@ -1478,6 +1530,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         fn_args_count: NO_IDX, fn_args_buf_size: NO_IDX, fn_args_get: NO_IDX,
         fn_eff_save: NO_IDX, fn_eff_restore: NO_IDX, fn_eff_discard: NO_IDX,
         fn_eff_arm_left: NO_IDX, fn_eff_handler_left: NO_IDX, fn_eff_far: NO_IDX, fn_eff_far_back: NO_IDX,
+        fn_par_join: NO_IDX, fn_par_spawn: NO_IDX,
         fn_start: NO_IDX,
         void_sig_idx: void_sig
     };
@@ -1651,6 +1704,14 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, f_hlft, emit_eff_handler_left_body());
         set_rt_body(&mut rt, f_far, emit_eff_far_body());
         set_rt_body(&mut rt, f_fb, emit_eff_far_back_body())
+    };
+    when(nd.par) {
+        let adapt_sig = intern_sig(pool, &Vec::from_array([VAL_I32, VAL_I32, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I32]), VAL_I64);
+        let f_pj = reserve_rt(&mut rt, pool, "__wasm_par_join", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_VOID);
+        let f_ps = reserve_rt(&mut rt, pool, "__wasm_par_spawn", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_VOID);
+        rt.fn_par_join = f_pj; rt.fn_par_spawn = f_ps;
+        set_rt_body(&mut rt, f_pj, emit_par_join_body(adapt_sig));
+        set_rt_body(&mut rt, f_ps, emit_par_spawn_body(adapt_sig))
     };
     when(nd.start_entry and { sp.has_main } and { sp.main_fn < sp.fns.len() }) {
         let mf = &sp.fns[sp.main_fn];
