@@ -271,7 +271,7 @@ enum Instr {
     TestInt(Place, i128, usize),
     Mem(MemOp, Vec<Atom>),
     Cell { init: Atom, thunk: Atom, tail: bool, lay: Option<Rc<Laid>> },
-    Lend { r: Atom, thunk: Atom, pre: Vec<Atom>, post: Vec<Atom> },
+    Lend { uniq: u8, r: Atom, thunk: Atom, pre: Vec<Atom>, post: Vec<Atom> },
     /// A call of a function that is known (`Compile.compileTm`'s `callFn`):
     /// its locals are these values.
     CallFn(usize, Vec<Atom>),
@@ -626,16 +626,16 @@ impl Reader<'_> {
             20 => self.cell(false, true),
             21 => self.cell(true, true),
             19 => {
-                // Whether the borrow is for writing too: the machine does not use it.
+                // Borrow kind: 0 = shared (&T), 1 = mutable (&mut T), 2 = interior-mutable (&UnsafeCell<T>).
                 let uniq = self.byte()?;
-                if uniq > 1 {
+                if uniq > 2 {
                     return Err(format!("unknown kind of borrow {uniq}"));
                 }
                 let r = self.atom()?;
                 let thunk = self.atom()?;
                 let pre = self.atoms()?;
                 let post = self.atoms()?;
-                Ok(Instr::Lend { r, thunk, pre, post })
+                Ok(Instr::Lend { uniq, r, thunk, pre, post })
             }
             22 => Ok(Instr::Block(self.index()?)),
             23 => Ok(Instr::Stuck),
@@ -713,7 +713,7 @@ impl Instr {
             Instr::Guard { cleanup, thunk, .. } => vec![cleanup, thunk],
             Instr::TestCtor(..) | Instr::TestInt(..) => vec![],
             Instr::Cell { init, thunk, .. } => vec![init, thunk],
-            Instr::Lend { r, thunk, pre, post } => {
+            Instr::Lend { r, thunk, pre, post, .. } => {
                 [r, thunk].into_iter().chain(pre.iter_mut()).chain(post.iter_mut()).collect()
             }
         }
@@ -2466,7 +2466,7 @@ impl Vm {
                 self.frames.push(Frame::Cell(addr));
                 self.apply(callee, vec![Value::Ref(addr, None)])
             }
-            Instr::Lend { r, thunk, pre, post } => {
+            Instr::Lend { r, thunk, pre, post, .. } => {
                 let Value::Ref(addr, path) = self.atom(r)? else {
                     return wrong();
                 };
@@ -3340,6 +3340,7 @@ pub fn cli_main() -> ExitCode {
     let mut dump = false;
     let mut miri_mode = false;
     let mut miri_check_leaks = false;
+    let mut miri_tree_borrows = true;
     while let Some(first) = args.first() {
         match first.as_str() {
             // (The interpreter is the one engine here: native code is built by
@@ -3352,13 +3353,21 @@ pub fn cli_main() -> ExitCode {
                 miri_mode = true;
                 miri_check_leaks = true;
             }
+            "--miri-tree-borrows" => {
+                miri_mode = true;
+                miri_tree_borrows = true;
+            }
+            "--miri-no-tree-borrows" => {
+                miri_mode = true;
+                miri_tree_borrows = false;
+            }
             _ => break,
         }
         args.remove(0);
     }
     let Some((path, rest)) = args.split_first() else {
         eprintln!(
-            "usage: glorious-vm [--dump] [--miri] [--miri-check-leaks] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT"
+            "usage: glorious-vm [--dump] [--miri] [--miri-check-leaks] [--miri-tree-borrows|--miri-no-tree-borrows] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT"
         );
         return ExitCode::from(64);
     };
@@ -3420,6 +3429,7 @@ pub fn cli_main() -> ExitCode {
     if miri_mode {
         let config = miri::MiriConfig {
             check_leaks: miri_check_leaks,
+            tree_borrows: miri_tree_borrows,
             ..miri::MiriConfig::default()
         };
         return match miri::run_program_miri(program, input, config) {
@@ -3450,7 +3460,8 @@ mod par;
 mod rt3;
 
 pub use miri::{
-    AccessKind, AllocId, AllocKind, AllocRecord, InitMask, LeakedAlloc, Location, MiriChecker,
-    MiriConfig, MiriError, MiriPointer, MiriRunResult, MiriStats, MiriValue, Provenance, run_miri,
+    AccessKind, AllocId, AllocKind, AllocRecord, BorrowKind, BorrowNode, BorrowTree, BytePermMap,
+    InitMask, LeakedAlloc, Location, MiriChecker, MiriConfig, MiriError, MiriPointer,
+    MiriRunResult, MiriStats, MiriValue, Permission, Provenance, TagId, run_miri,
     run_miri_with_config,
 };

@@ -3,11 +3,12 @@
 //! Executes Glorious bytecode on an abstract machine with tracked virtual memory:
 //! - Monotonic, never-reused [`AllocId`]s with size, alignment, liveness, and
 //!   per-byte/per-slot [`InitMask`] bitmaps.
-//! - Pointer [`Provenance`] tracked through values, pointer arithmetic, and
-//!   memory reads/writes.
+//! - Pointer [`Provenance`] with per-pointer Tree Borrows [`TagId`]s and
+//!   per-allocation [`BorrowTree`] state machines (matching Rust Miri's Tree Borrows).
 //! - Immediate structured [`MiriError`] diagnostics for Use-After-Free,
 //!   Double-Free, Out-of-Bounds, Invalid Provenance, Unaligned Access,
-//!   Uninitialized Read, and optional Memory Leak detection at program exit.
+//!   Uninitialized Read, Tree Borrows Aliasing / Shared-Write Violations,
+//!   and optional Memory Leak detection at program exit.
 
 use super::*;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -71,10 +72,96 @@ impl fmt::Display for Location {
     }
 }
 
-/// Pointer provenance tagging an address with the allocation it derives from.
+/// Borrow tag identifier for Tree Borrows aliasing provenance tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TagId {
+    /// Root tag created with an allocation (starts `Active` over all bytes).
+    Root(AllocId),
+    /// Derived tag created by retagging (`&T`, `&mut T`, `&UnsafeCell<T>`, or raw pointer).
+    Derived(u64),
+}
+
+impl fmt::Display for TagId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TagId::Root(id) => write!(f, "Root({id})"),
+            TagId::Derived(n) => write!(f, "Tag({n})"),
+        }
+    }
+}
+
+/// Kind of borrow that created a tag in an allocation's [`BorrowTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BorrowKind {
+    /// Allocation root owner (`Active`).
+    Root,
+    /// Shared reference `&T` outside `UnsafeCell` (`Frozen`).
+    Shared,
+    /// Mutable/unique reference `&mut T` (`Reserved`, transitions to `Active` on first child write).
+    Mut,
+    /// Interior-mutable reference `&UnsafeCell<T>` (`Reserved` with `is_interior_mut = true`).
+    InteriorMut,
+    /// Raw pointer `*mut T` / `*const T` (`Reserved` with `is_interior_mut = true`).
+    Raw,
+}
+
+impl fmt::Display for BorrowKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BorrowKind::Root => write!(f, "Root"),
+            BorrowKind::Shared => write!(f, "&T"),
+            BorrowKind::Mut => write!(f, "&mut T"),
+            BorrowKind::InteriorMut => write!(f, "&UnsafeCell<T>"),
+            BorrowKind::Raw => write!(f, "*mut/*const"),
+        }
+    }
+}
+
+/// Per-byte Tree Borrows permission state for a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Permission {
+    /// Initial state for `&mut T`, `&UnsafeCell<T>`, and raw pointers.
+    /// `conflicted` is set when a protected non-interior-mut `Reserved` tag observes a foreign read.
+    Reserved { conflicted: bool },
+    /// Mutable tag that has performed a child write.
+    Active,
+    /// Read-only permission (initial state for `&T`, or demoted from `Active` after a foreign read).
+    Frozen,
+    /// Invalidated tag: any future read or write through this tag (or its descendants) is UB.
+    Disabled,
+}
+
+impl fmt::Display for Permission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Permission::Reserved { conflicted: false } => write!(f, "Reserved"),
+            Permission::Reserved { conflicted: true } => write!(f, "Reserved(conflicted)"),
+            Permission::Active => write!(f, "Active"),
+            Permission::Frozen => write!(f, "Frozen"),
+            Permission::Disabled => write!(f, "Disabled"),
+        }
+    }
+}
+
+/// Pointer provenance tagging an address with its allocation, Tree Borrows tag,
+/// and interior-mutability (`UnsafeCell` / raw) flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Provenance {
     pub alloc_id: AllocId,
+    pub tag: TagId,
+    pub is_interior_mut: bool,
+}
+
+impl Provenance {
+    /// Root provenance for a freshly allocated block.
+    pub fn root(alloc_id: AllocId) -> Self {
+        Self { alloc_id, tag: TagId::Root(alloc_id), is_interior_mut: false }
+    }
+
+    /// Derived provenance carrying a child borrow tag.
+    pub fn derived(alloc_id: AllocId, tag: TagId, is_interior_mut: bool) -> Self {
+        Self { alloc_id, tag, is_interior_mut }
+    }
 }
 
 /// A virtual address paired with optional pointer provenance.
@@ -86,7 +173,11 @@ pub struct MiriPointer {
 
 impl MiriPointer {
     pub fn new(addr: u64, alloc_id: AllocId) -> Self {
-        Self { addr, prov: Some(Provenance { alloc_id }) }
+        Self { addr, prov: Some(Provenance::root(alloc_id)) }
+    }
+
+    pub fn with_prov(addr: u64, prov: Provenance) -> Self {
+        Self { addr, prov: Some(prov) }
     }
 
     pub fn dangling(addr: u64) -> Self {
@@ -282,6 +373,28 @@ pub enum MiriError {
         first_uninit_offset: usize,
         loc: Location,
     },
+    AliasingViolation {
+        alloc_id: AllocId,
+        tag: TagId,
+        conflicting_tag: Option<TagId>,
+        access: AccessKind,
+        offset: usize,
+        access_size: usize,
+        permission: Permission,
+        protected: bool,
+        reason: String,
+        loc: Location,
+    },
+    WriteThroughSharedRef {
+        alloc_id: AllocId,
+        tag: TagId,
+        shared_tag: TagId,
+        access: AccessKind,
+        offset: usize,
+        access_size: usize,
+        reason: String,
+        loc: Location,
+    },
     MemoryLeak {
         leaks: Vec<LeakedAlloc>,
         total_bytes: usize,
@@ -359,6 +472,44 @@ impl fmt::Display for MiriError {
                 )?;
                 write!(f, "  --> at {loc}")
             }
+            MiriError::AliasingViolation {
+                alloc_id,
+                tag,
+                conflicting_tag,
+                access,
+                offset,
+                access_size,
+                permission,
+                protected,
+                reason,
+                loc,
+            } => {
+                let prot = if *protected { " [protected]" } else { "" };
+                writeln!(
+                    f,
+                    "error[miri::aliasing-violation]: Tree Borrows aliasing violation on {alloc_id} during {access} via {tag} at offset {offset} (size {access_size} byte(s), state {permission}{prot}): {reason}"
+                )?;
+                if let Some(conflict) = conflicting_tag {
+                    writeln!(f, "  note: conflicting/invalidating tag: {conflict}")?;
+                }
+                write!(f, "  --> at {loc}")
+            }
+            MiriError::WriteThroughSharedRef {
+                alloc_id,
+                tag,
+                shared_tag,
+                access,
+                offset,
+                access_size,
+                reason,
+                loc,
+            } => {
+                writeln!(
+                    f,
+                    "error[miri::write-through-shared-ref]: Tree Borrows write through shared (Frozen) reference on {alloc_id} during {access} via {tag} (derived from {shared_tag}) at offset {offset} (size {access_size} byte(s)): {reason}"
+                )?;
+                write!(f, "  --> at {loc}")
+            }
             MiriError::MemoryLeak { leaks, total_bytes } => {
                 writeln!(
                     f,
@@ -401,11 +552,13 @@ pub struct MiriConfig {
     /// When `true`, `MemOp::Offset` / `ptr_offset` strictly requires the resulting address
     /// to remain within `[0, size)` (for non-empty allocations).
     pub strict_pointer_offset: bool,
+    /// When `true` (default), enforce Tree Borrows aliasing & provenance tag verification.
+    pub tree_borrows: bool,
 }
 
 impl Default for MiriConfig {
     fn default() -> Self {
-        Self { check_leaks: false, strict_pointer_offset: true }
+        Self { check_leaks: false, strict_pointer_offset: true, tree_borrows: true }
     }
 }
 
@@ -415,6 +568,7 @@ pub struct MiriStats {
     pub steps: u64,
     pub total_allocs: u64,
     pub total_frees: u64,
+    pub total_retags: u64,
     pub live_heap_allocs: usize,
     pub live_heap_bytes: usize,
 }
@@ -440,7 +594,7 @@ pub enum MiriValue {
     Clo(Rc<MiriClo>),
     Cont(usize),
     Label(u64),
-    Ref { addr: u64, prov: Option<Provenance>, path: Path },
+    Ref { addr: u64, prov: Option<Provenance>, path: Path, ref_size: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -475,7 +629,7 @@ impl MiriValue {
     fn as_ptr_int(&self) -> Option<(i128, Option<Provenance>)> {
         match self {
             MiriValue::Int { val, prov } => Some((*val, *prov)),
-            MiriValue::Ref { addr, prov, path } if steps(path).is_empty() => {
+            MiriValue::Ref { addr, prov, path, .. } if steps(path).is_empty() => {
                 Some((i128::from(*addr), *prov))
             }
             MiriValue::Data(d) => match d.fields.as_slice() {
@@ -558,6 +712,643 @@ fn miri_tag_at(mut at: &MiriValue, path: &[MiriValue]) -> MiriValue {
     }
 }
 
+// ---------------------------------------------------------------- Tree Borrows
+
+/// Compact per-byte [`Permission`] map over `[0, size)` stored as coalesced change-points.
+///
+/// Creation is O(1) regardless of allocation size; lookups are O(log K) where K is the number
+/// of distinct contiguous permission runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BytePermMap {
+    size: usize,
+    points: BTreeMap<usize, Permission>,
+}
+
+impl BytePermMap {
+    /// Create a permission map for `size` bytes initialized uniformly to `initial`.
+    pub fn new(size: usize, initial: Permission) -> Self {
+        let mut points = BTreeMap::new();
+        if size > 0 {
+            points.insert(0, initial);
+        }
+        Self { size, points }
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Return the permission at byte offset `offset`.
+    pub fn get(&self, offset: usize) -> Permission {
+        if offset >= self.size {
+            return Permission::Disabled;
+        }
+        self.points
+            .range(..=offset)
+            .next_back()
+            .map(|(_, &p)| p)
+            .unwrap_or(Permission::Disabled)
+    }
+
+    /// Enumerate maximal constant-permission sub-ranges `(start, end, perm)` intersecting `[start, start + len)`.
+    pub fn ranges_in(&self, start: usize, len: usize) -> Vec<(usize, usize, Permission)> {
+        if len == 0 || start >= self.size {
+            return Vec::new();
+        }
+        let end = start.saturating_add(len).min(self.size);
+        let mut out = Vec::new();
+        let mut cur = start;
+        let mut cur_perm = self.get(start);
+        for (&k, &p) in self.points.range((start + 1)..end) {
+            out.push((cur, k, cur_perm));
+            cur = k;
+            cur_perm = p;
+        }
+        if cur < end {
+            out.push((cur, end, cur_perm));
+        }
+        out
+    }
+
+    /// Set the permission for every byte in `[start, start + len)` to `perm`, coalescing adjacent runs.
+    pub fn set_range(&mut self, start: usize, len: usize, perm: Permission) {
+        if len == 0 || start >= self.size {
+            return;
+        }
+        let end = start.saturating_add(len).min(self.size);
+        let after_perm = if end < self.size { Some(self.get(end)) } else { None };
+        let to_remove: Vec<usize> = self.points.range(start..end).map(|(&k, _)| k).collect();
+        for k in to_remove {
+            self.points.remove(&k);
+        }
+        self.points.insert(start, perm);
+        if let Some(ap) = after_perm {
+            self.points.entry(end).or_insert(ap);
+        }
+        // Coalesce at `start` with predecessor.
+        if start > 0 {
+            if let Some((_, &prev_perm)) = self.points.range(..start).next_back() {
+                if prev_perm == perm {
+                    self.points.remove(&start);
+                }
+            }
+        }
+        // Coalesce at `end` with predecessor.
+        if end < self.size {
+            if let Some(&end_perm) = self.points.get(&end) {
+                if let Some((_, &prev_perm)) = self.points.range(..end).next_back() {
+                    if prev_perm == end_perm {
+                        self.points.remove(&end);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Clear `conflicted` on any `Reserved { conflicted: true }` bytes in `[start, end)`.
+    fn clear_conflicted(&mut self, start: usize, end: usize) {
+        if start >= end || start >= self.size {
+            return;
+        }
+        let runs = self.ranges_in(start, end - start);
+        for (s, e, p) in runs {
+            if p == (Permission::Reserved { conflicted: true }) {
+                self.set_range(s, e - s, Permission::Reserved { conflicted: false });
+            }
+        }
+    }
+}
+
+/// A node in an allocation's Tree Borrows hierarchy.
+#[derive(Debug, Clone)]
+pub struct BorrowNode {
+    pub tag: TagId,
+    pub parent: Option<TagId>,
+    pub kind: BorrowKind,
+    /// Whether this tag allows interior mutability (`UnsafeCell` / raw pointer).
+    pub is_interior_mut: bool,
+    /// Active function-call protectors on this tag.
+    /// `None` protects the whole allocation; `Some((start, end))` protects byte range `[start, end)`.
+    pub protectors: Vec<Option<(usize, usize)>>,
+    /// Per-byte permission state across `[0, alloc_size)`.
+    pub perms: BytePermMap,
+    /// Bytecode location where this borrow tag was created.
+    pub created_loc: Location,
+    /// Tag that most recently invalidated (disabled/froze/conflicted) this node, for diagnostics.
+    pub last_invalidated_by: Option<TagId>,
+}
+
+impl BorrowNode {
+    pub fn is_protected(&self) -> bool {
+        !self.protectors.is_empty()
+    }
+
+    /// Return whether any active protector covers any byte in `[start, end)`.
+    pub fn is_protected_in(&self, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
+        self.protectors.iter().any(|p| match p {
+            None => true,
+            Some((ps, pe)) => ps.max(&start) < pe.min(&end),
+        })
+    }
+
+    /// Compute the sub-intervals of `[start, end)` covered by at least one active protector.
+    fn protected_intersections(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+        if start >= end || self.protectors.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for p in &self.protectors {
+            match p {
+                None => return vec![(start, end)],
+                Some((ps, pe)) => {
+                    let s = (*ps).max(start);
+                    let e = (*pe).min(end);
+                    if s < e {
+                        out.push((s, e));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Per-allocation Tree Borrows state machine tracking parent-child tag relationships,
+/// per-byte permissions, and active function-call protectors.
+#[derive(Debug, Clone)]
+pub struct BorrowTree {
+    alloc_id: AllocId,
+    alloc_size: usize,
+    root: TagId,
+    nodes: BTreeMap<TagId, BorrowNode>,
+}
+
+impl BorrowTree {
+    /// Create a new borrow tree for `alloc_id` of `alloc_size` bytes with root tag `Root(alloc_id)`.
+    pub fn new(alloc_id: AllocId, alloc_size: usize, loc: Location) -> Self {
+        let root = TagId::Root(alloc_id);
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            root,
+            BorrowNode {
+                tag: root,
+                parent: None,
+                kind: BorrowKind::Root,
+                is_interior_mut: false,
+                protectors: Vec::new(),
+                perms: BytePermMap::new(alloc_size, Permission::Active),
+                created_loc: loc,
+                last_invalidated_by: None,
+            },
+        );
+        Self { alloc_id, alloc_size, root, nodes }
+    }
+
+    pub fn root_tag(&self) -> TagId {
+        self.root
+    }
+
+    pub fn alloc_size(&self) -> usize {
+        self.alloc_size
+    }
+
+    pub fn node(&self, tag: TagId) -> Option<&BorrowNode> {
+        self.nodes.get(&tag)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Query the current permission of `tag` at byte offset `offset`.
+    pub fn perm_at(&self, tag: TagId, offset: usize) -> Option<Permission> {
+        self.nodes.get(&tag).map(|n| n.perms.get(offset))
+    }
+
+    /// Collect the ancestor chain `[tag, parent, ..., root]`, or `None` if `tag` is unknown.
+    pub fn ancestors(&self, tag: TagId) -> Option<Vec<TagId>> {
+        let mut chain = Vec::new();
+        let mut cur = Some(tag);
+        while let Some(t) = cur {
+            let node = self.nodes.get(&t)?;
+            chain.push(t);
+            cur = node.parent;
+        }
+        Some(chain)
+    }
+
+    /// Spawn a child tag under `parent` with the initial per-byte permission for `kind`.
+    pub fn add_child(
+        &mut self,
+        parent: TagId,
+        child: TagId,
+        kind: BorrowKind,
+        loc: Location,
+    ) -> Result<(), MiriError> {
+        if !self.nodes.contains_key(&parent) {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: 0,
+                expected_alloc: Some(self.alloc_id),
+                target_alloc: Some(self.alloc_id),
+                reason: format!("unknown parent borrow tag {parent} in {}", self.alloc_id),
+                loc,
+            });
+        }
+        let (init_perm, is_interior_mut) = match kind {
+            BorrowKind::Root => (Permission::Active, false),
+            BorrowKind::Shared => (Permission::Frozen, false),
+            BorrowKind::Mut => (Permission::Reserved { conflicted: false }, false),
+            BorrowKind::InteriorMut | BorrowKind::Raw => (Permission::Reserved { conflicted: false }, true),
+        };
+        self.nodes.insert(
+            child,
+            BorrowNode {
+                tag: child,
+                parent: Some(parent),
+                kind,
+                is_interior_mut,
+                protectors: Vec::new(),
+                perms: BytePermMap::new(self.alloc_size, init_perm),
+                created_loc: loc,
+                last_invalidated_by: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Attach a function-call protector to `tag` covering `range` (`None` = whole allocation).
+    pub fn protect(
+        &mut self,
+        tag: TagId,
+        range: Option<(usize, usize)>,
+        loc: &Location,
+    ) -> Result<(), MiriError> {
+        let Some(node) = self.nodes.get_mut(&tag) else {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: 0,
+                expected_alloc: Some(self.alloc_id),
+                target_alloc: Some(self.alloc_id),
+                reason: format!("cannot protect unknown tag {tag} in {}", self.alloc_id),
+                loc: loc.clone(),
+            });
+        };
+        node.protectors.push(range);
+        Ok(())
+    }
+
+    /// Remove one matching protector from `tag`, clearing `conflicted` on unprotected bytes.
+    pub fn unprotect(&mut self, tag: TagId, range: Option<(usize, usize)>) {
+        let Some(node) = self.nodes.get_mut(&tag) else {
+            return;
+        };
+        if let Some(pos) = node.protectors.iter().rposition(|p| *p == range) {
+            node.protectors.remove(pos);
+        }
+        if node.protectors.is_empty() {
+            node.perms.clear_conflicted(0, self.alloc_size);
+        } else if let Some((s, e)) = range {
+            // Clear conflicted only if no remaining protector covers `[s, e)`.
+            if !node.is_protected_in(s, e) {
+                node.perms.clear_conflicted(s, e);
+            }
+        }
+    }
+
+    /// Check that `tag` (and all its ancestors) are not `Disabled` at `offset` (used by `Deref`).
+    pub fn check_not_disabled(
+        &self,
+        tag: TagId,
+        offset: usize,
+        access: AccessKind,
+        loc: &Location,
+    ) -> Result<(), MiriError> {
+        let Some(ancestors) = self.ancestors(tag) else {
+            return Err(MiriError::InvalidProvenance {
+                access,
+                addr: 0,
+                expected_alloc: Some(self.alloc_id),
+                target_alloc: Some(self.alloc_id),
+                reason: format!("unknown borrow tag {tag} in {}", self.alloc_id),
+                loc: loc.clone(),
+            });
+        };
+        if self.alloc_size == 0 || offset >= self.alloc_size {
+            return Ok(());
+        }
+        for anc in ancestors {
+            let node = &self.nodes[&anc];
+            if node.perms.get(offset) == Permission::Disabled {
+                return Err(MiriError::AliasingViolation {
+                    alloc_id: self.alloc_id,
+                    tag,
+                    conflicting_tag: node.last_invalidated_by,
+                    access,
+                    offset,
+                    access_size: 1,
+                    permission: Permission::Disabled,
+                    protected: node.is_protected_in(offset, offset + 1),
+                    reason: if anc == tag {
+                        format!("use of invalidated (Disabled) tag {tag}")
+                    } else {
+                        format!("use of tag {tag} whose ancestor {anc} is invalidated (Disabled)")
+                    },
+                    loc: loc.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify that no protected tag is active on this allocation before deallocation.
+    pub fn check_no_protected_on_dealloc(
+        &self,
+        accessor: TagId,
+        access: AccessKind,
+        loc: &Location,
+    ) -> Result<(), MiriError> {
+        for node in self.nodes.values() {
+            if node.is_protected() {
+                let offset = node
+                    .protectors
+                    .iter()
+                    .find_map(|p| p.map(|(s, _)| s))
+                    .unwrap_or(0);
+                let perm = if self.alloc_size > 0 {
+                    node.perms.get(offset.min(self.alloc_size - 1))
+                } else {
+                    Permission::Active
+                };
+                return Err(MiriError::AliasingViolation {
+                    alloc_id: self.alloc_id,
+                    tag: accessor,
+                    conflicting_tag: Some(node.tag),
+                    access,
+                    offset,
+                    access_size: self.alloc_size,
+                    permission: perm,
+                    protected: true,
+                    reason: format!(
+                        "protector violation: cannot deallocate {} while protected {} reference {} is still live",
+                        self.alloc_id, node.kind, node.tag
+                    ),
+                    loc: loc.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate and apply a Tree Borrows read (`is_write = false`) or write (`is_write = true`)
+    /// through `accessor` over byte range `[offset, offset + len)`.
+    ///
+    /// Performs validation atomically before mutating any state so a rejected UB access
+    /// leaves the borrow tree untouched.
+    pub fn access(
+        &mut self,
+        accessor: TagId,
+        offset: usize,
+        len: usize,
+        is_write: bool,
+        access: AccessKind,
+        loc: &Location,
+    ) -> Result<(), MiriError> {
+        let Some(ancestors) = self.ancestors(accessor) else {
+            return Err(MiriError::InvalidProvenance {
+                access,
+                addr: 0,
+                expected_alloc: Some(self.alloc_id),
+                target_alloc: Some(self.alloc_id),
+                reason: format!("unknown borrow tag {accessor} in {}", self.alloc_id),
+                loc: loc.clone(),
+            });
+        };
+        if len == 0 || self.alloc_size == 0 {
+            return Ok(());
+        }
+
+        // Scheduled updates: (tag, start, len, new_perm, optional_invalidated_by)
+        let mut updates: Vec<(TagId, usize, usize, Permission, Option<TagId>)> = Vec::new();
+
+        // Phase 1: Child access checks & transitions along the ancestor chain [accessor .. root].
+        for &anc_tag in &ancestors {
+            let node = &self.nodes[&anc_tag];
+            for (sub_start, sub_end, perm) in node.perms.ranges_in(offset, len) {
+                let sub_len = sub_end - sub_start;
+                if !is_write {
+                    // Child Read
+                    if perm == Permission::Disabled {
+                        return Err(MiriError::AliasingViolation {
+                            alloc_id: self.alloc_id,
+                            tag: accessor,
+                            conflicting_tag: node.last_invalidated_by,
+                            access,
+                            offset: sub_start,
+                            access_size: len,
+                            permission: perm,
+                            protected: node.is_protected_in(sub_start, sub_end),
+                            reason: if anc_tag == accessor {
+                                format!("read through invalidated (Disabled) tag {accessor}")
+                            } else {
+                                format!("read through {accessor} whose ancestor {anc_tag} is invalidated (Disabled)")
+                            },
+                            loc: loc.clone(),
+                        });
+                    }
+                } else {
+                    // Child Write
+                    match perm {
+                        Permission::Disabled => {
+                            return Err(MiriError::AliasingViolation {
+                                alloc_id: self.alloc_id,
+                                tag: accessor,
+                                conflicting_tag: node.last_invalidated_by,
+                                access,
+                                offset: sub_start,
+                                access_size: len,
+                                permission: perm,
+                                protected: node.is_protected_in(sub_start, sub_end),
+                                reason: if anc_tag == accessor {
+                                    format!("write through invalidated (Disabled) tag {accessor}")
+                                } else {
+                                    format!("write through {accessor} whose ancestor {anc_tag} is invalidated (Disabled)")
+                                },
+                                loc: loc.clone(),
+                            });
+                        }
+                        Permission::Frozen => {
+                            if node.kind == BorrowKind::Shared {
+                                return Err(MiriError::WriteThroughSharedRef {
+                                    alloc_id: self.alloc_id,
+                                    tag: accessor,
+                                    shared_tag: anc_tag,
+                                    access,
+                                    offset: sub_start,
+                                    access_size: len,
+                                    reason: if anc_tag == accessor {
+                                        format!("cannot write through immutable shared reference {accessor}")
+                                    } else {
+                                        format!("cannot write through {accessor} derived from immutable shared reference {anc_tag}")
+                                    },
+                                    loc: loc.clone(),
+                                });
+                            } else {
+                                return Err(MiriError::AliasingViolation {
+                                    alloc_id: self.alloc_id,
+                                    tag: accessor,
+                                    conflicting_tag: node.last_invalidated_by,
+                                    access,
+                                    offset: sub_start,
+                                    access_size: len,
+                                    permission: perm,
+                                    protected: node.is_protected_in(sub_start, sub_end),
+                                    reason: format!(
+                                        "write through {} which was demoted to Frozen by a prior foreign read",
+                                        anc_tag
+                                    ),
+                                    loc: loc.clone(),
+                                });
+                            }
+                        }
+                        Permission::Reserved { conflicted } => {
+                            if !node.is_interior_mut
+                                && conflicted
+                                && node.is_protected_in(sub_start, sub_end)
+                            {
+                                return Err(MiriError::AliasingViolation {
+                                    alloc_id: self.alloc_id,
+                                    tag: accessor,
+                                    conflicting_tag: node.last_invalidated_by,
+                                    access,
+                                    offset: sub_start,
+                                    access_size: len,
+                                    permission: perm,
+                                    protected: true,
+                                    reason: format!(
+                                        "protector violation: protected {} reference {} observed a foreign read before writing",
+                                        node.kind, anc_tag
+                                    ),
+                                    loc: loc.clone(),
+                                });
+                            }
+                            if !node.is_interior_mut {
+                                updates.push((anc_tag, sub_start, sub_len, Permission::Active, None));
+                            }
+                        }
+                        Permission::Active => {}
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Foreign access checks & transitions for all nodes NOT in `ancestors`
+        // (siblings, cousins, and strict descendants of `accessor`).
+        for (&node_tag, node) in &self.nodes {
+            if ancestors.contains(&node_tag) {
+                continue;
+            }
+            for (sub_start, sub_end, perm) in node.perms.ranges_in(offset, len) {
+                let sub_len = sub_end - sub_start;
+                if !is_write {
+                    // Foreign Read
+                    match perm {
+                        Permission::Disabled | Permission::Frozen => {}
+                        Permission::Reserved { conflicted } => {
+                            if !node.is_interior_mut && !conflicted {
+                                for (ps, pe) in node.protected_intersections(sub_start, sub_end) {
+                                    updates.push((
+                                        node_tag,
+                                        ps,
+                                        pe - ps,
+                                        Permission::Reserved { conflicted: true },
+                                        Some(accessor),
+                                    ));
+                                }
+                            }
+                        }
+                        Permission::Active => {
+                            if node.is_protected_in(sub_start, sub_end) {
+                                return Err(MiriError::AliasingViolation {
+                                    alloc_id: self.alloc_id,
+                                    tag: accessor,
+                                    conflicting_tag: Some(node_tag),
+                                    access,
+                                    offset: sub_start,
+                                    access_size: len,
+                                    permission: perm,
+                                    protected: true,
+                                    reason: format!(
+                                        "protector violation: foreign read via {accessor} conflicts with protected Active {} reference {node_tag}",
+                                        node.kind
+                                    ),
+                                    loc: loc.clone(),
+                                });
+                            }
+                            updates.push((
+                                node_tag,
+                                sub_start,
+                                sub_len,
+                                Permission::Frozen,
+                                Some(accessor),
+                            ));
+                        }
+                    }
+                } else {
+                    // Foreign Write
+                    match perm {
+                        Permission::Disabled => {}
+                        Permission::Reserved { .. } if node.is_interior_mut => {
+                            // Interior-mutable / raw `Reserved` tags permit aliasing writes through
+                            // sibling raw/UnsafeCell pointers without invalidating each other.
+                        }
+                        Permission::Reserved { .. } | Permission::Active | Permission::Frozen => {
+                            if node.is_protected_in(sub_start, sub_end) {
+                                return Err(MiriError::AliasingViolation {
+                                    alloc_id: self.alloc_id,
+                                    tag: accessor,
+                                    conflicting_tag: Some(node_tag),
+                                    access,
+                                    offset: sub_start,
+                                    access_size: len,
+                                    permission: perm,
+                                    protected: true,
+                                    reason: format!(
+                                        "protector violation: foreign write via {accessor} invalidates protected {} reference {node_tag}",
+                                        node.kind
+                                    ),
+                                    loc: loc.clone(),
+                                });
+                            }
+                            updates.push((
+                                node_tag,
+                                sub_start,
+                                sub_len,
+                                Permission::Disabled,
+                                Some(accessor),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 3: Commit all validated state transitions.
+        for (tag, start, rlen, new_perm, inv_by) in updates {
+            let node = self.nodes.get_mut(&tag).unwrap();
+            node.perms.set_range(start, rlen, new_perm);
+            if let Some(by) = inv_by {
+                node.last_invalidated_by = Some(by);
+            }
+        }
+
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------- allocation table
 
 /// Virtual address base for byte-addressed allocations (above cell indices).
@@ -578,6 +1369,7 @@ pub struct AllocRecord {
     pub bytes: Vec<u8>,
     pub init: InitMask,
     pub prov_map: Vec<Option<Provenance>>,
+    pub borrow_tree: BorrowTree,
     pub cell_val: Option<MiriValue>,
     pub alloc_loc: Location,
     pub free_loc: Option<Location>,
@@ -590,6 +1382,7 @@ pub struct AllocRecord {
 pub struct MiriChecker {
     config: MiriConfig,
     next_alloc_id: u64,
+    next_tag_id: u64,
     next_virt_addr: u64,
     next_cell_addr: u64,
     allocs: BTreeMap<AllocId, AllocRecord>,
@@ -599,6 +1392,7 @@ pub struct MiriChecker {
     held_values: Vec<MiriValue>,
     total_allocs: u64,
     total_frees: u64,
+    total_retags: u64,
 }
 
 impl Default for MiriChecker {
@@ -613,6 +1407,7 @@ impl MiriChecker {
         Self {
             config,
             next_alloc_id: 1,
+            next_tag_id: 1,
             next_virt_addr: VIRT_BASE,
             next_cell_addr: 0,
             allocs: BTreeMap::new(),
@@ -620,6 +1415,7 @@ impl MiriChecker {
             held_values: Vec::new(),
             total_allocs: 0,
             total_frees: 0,
+            total_retags: 0,
         }
     }
 
@@ -644,6 +1440,7 @@ impl MiriChecker {
             steps: 0,
             total_allocs: self.total_allocs,
             total_frees: self.total_frees,
+            total_retags: self.total_retags,
             live_heap_allocs,
             live_heap_bytes,
         }
@@ -721,6 +1518,7 @@ impl MiriChecker {
             bytes: vec![0u8; size],
             init: InitMask::new(size, initialized),
             prov_map: vec![None; size],
+            borrow_tree: BorrowTree::new(id, size, loc.clone()),
             cell_val: None,
             alloc_loc: loc,
             free_loc: None,
@@ -767,6 +1565,7 @@ impl MiriChecker {
             bytes: Vec::new(),
             init: InitMask::new(1, initialized),
             prov_map: Vec::new(),
+            borrow_tree: BorrowTree::new(id, 1, loc.clone()),
             cell_val: val,
             alloc_loc: loc,
             free_loc: None,
@@ -911,7 +1710,209 @@ impl MiriChecker {
         Ok((rec.id, offset))
     }
 
-    /// Free a heap allocation. Detects double-free, invalid provenance, interior pointers, and non-heap frees.
+    /// Retag `ptr` by spawning a child tag of `kind` in its allocation's [`BorrowTree`].
+    ///
+    /// For reference kinds (`Shared`, `Mut`, `InteriorMut`), performs an implicit Tree Borrows
+    /// read on the parent tag over `[offset, offset + len)` (when `range_len` is `Some(len)` or
+    /// when retagging a value cell) so retagging through a `Disabled` parent or conflicting with
+    /// a protected `Active` `&mut` is caught immediately.
+    pub fn retag(
+        &mut self,
+        ptr: MiriPointer,
+        kind: BorrowKind,
+        range_len: Option<usize>,
+        loc: Location,
+    ) -> Result<MiriPointer, MiriError> {
+        let Some(prov) = ptr.prov else {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: i128::from(ptr.addr),
+                expected_alloc: None,
+                target_alloc: self.find_alloc_containing(ptr.addr),
+                reason: "cannot retag pointer without provenance".into(),
+                loc,
+            });
+        };
+        let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: i128::from(ptr.addr),
+                expected_alloc: Some(prov.alloc_id),
+                target_alloc: None,
+                reason: format!("cannot retag unknown allocation {}", prov.alloc_id),
+                loc,
+            });
+        };
+        if !rec.live {
+            return Err(MiriError::UseAfterFree {
+                alloc_id: rec.id,
+                alloc_kind: rec.kind,
+                access: AccessKind::Borrow,
+                addr: ptr.addr,
+                alloc_loc: rec.alloc_loc.clone(),
+                free_loc: rec.free_loc.clone().unwrap_or_else(|| Location::synthetic("<unknown>")),
+                loc,
+            });
+        }
+        if !self.config.tree_borrows {
+            return Ok(ptr);
+        }
+
+        let offset = if rec.is_value_cell {
+            0
+        } else if ptr.addr >= rec.base && ptr.addr <= rec.base.saturating_add(rec.size as u64) {
+            (ptr.addr - rec.base) as usize
+        } else {
+            return Err(MiriError::OutOfBounds {
+                alloc_id: Some(rec.id),
+                access: AccessKind::Borrow,
+                addr: i128::from(ptr.addr),
+                access_size: range_len.unwrap_or(1),
+                alloc_base: rec.base,
+                alloc_size: rec.size,
+                loc,
+            });
+        };
+
+        // Reference retags perform a Tree Borrows read on the parent tag over the retagged range.
+        if !matches!(kind, BorrowKind::Raw) {
+            let read_len = if rec.is_value_cell {
+                1
+            } else {
+                range_len
+                    .unwrap_or_else(|| rec.size.saturating_sub(offset))
+                    .min(rec.size.saturating_sub(offset))
+            };
+            if read_len > 0 {
+                rec.borrow_tree.access(
+                    prov.tag,
+                    offset,
+                    read_len,
+                    false,
+                    AccessKind::Borrow,
+                    &loc,
+                )?;
+            }
+        }
+
+        let child_tag = TagId::Derived(self.next_tag_id);
+        self.next_tag_id += 1;
+        rec.borrow_tree.add_child(prov.tag, child_tag, kind, loc)?;
+        self.total_retags += 1;
+
+        let is_interior_mut = matches!(kind, BorrowKind::InteriorMut | BorrowKind::Raw);
+        Ok(MiriPointer::with_prov(
+            ptr.addr,
+            Provenance::derived(prov.alloc_id, child_tag, is_interior_mut),
+        ))
+    }
+
+    /// Derive a shared `&T` (`Frozen`) borrow tag from `ptr`.
+    pub fn retag_shared(
+        &mut self,
+        ptr: MiriPointer,
+        range_len: Option<usize>,
+        loc: Location,
+    ) -> Result<MiriPointer, MiriError> {
+        self.retag(ptr, BorrowKind::Shared, range_len, loc)
+    }
+
+    /// Derive a mutable `&mut T` (`Reserved`) borrow tag from `ptr`.
+    pub fn retag_mut(
+        &mut self,
+        ptr: MiriPointer,
+        range_len: Option<usize>,
+        loc: Location,
+    ) -> Result<MiriPointer, MiriError> {
+        self.retag(ptr, BorrowKind::Mut, range_len, loc)
+    }
+
+    /// Derive an interior-mutable `&UnsafeCell<T>` (`Reserved`, `is_interior_mut = true`) tag from `ptr`.
+    pub fn retag_interior_mut(
+        &mut self,
+        ptr: MiriPointer,
+        range_len: Option<usize>,
+        loc: Location,
+    ) -> Result<MiriPointer, MiriError> {
+        self.retag(ptr, BorrowKind::InteriorMut, range_len, loc)
+    }
+
+    /// Derive a raw pointer `*mut T` / `*const T` (`Reserved`, `is_interior_mut = true`) child tag from `ptr`.
+    pub fn retag_raw(&mut self, ptr: MiriPointer, loc: Location) -> Result<MiriPointer, MiriError> {
+        self.retag(ptr, BorrowKind::Raw, Some(0), loc)
+    }
+
+    /// Attach a Tree Borrows function-call protector to `ptr`'s tag covering `[offset, offset + len)`
+    /// (or the remainder of the allocation when `range_len` is `None`).
+    /// Returns the resolved protected byte range `Option<(usize, usize)>` for matching [`Self::unprotect_tag`].
+    pub fn protect_tag(
+        &mut self,
+        ptr: MiriPointer,
+        range_len: Option<usize>,
+        loc: &Location,
+    ) -> Result<Option<(usize, usize)>, MiriError> {
+        if !self.config.tree_borrows {
+            return Ok(None);
+        }
+        let Some(prov) = ptr.prov else {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: i128::from(ptr.addr),
+                expected_alloc: None,
+                target_alloc: self.find_alloc_containing(ptr.addr),
+                reason: "cannot protect pointer without provenance".into(),
+                loc: loc.clone(),
+            });
+        };
+        let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
+            return Err(MiriError::InvalidProvenance {
+                access: AccessKind::Borrow,
+                addr: i128::from(ptr.addr),
+                expected_alloc: Some(prov.alloc_id),
+                target_alloc: None,
+                reason: format!("cannot protect unknown allocation {}", prov.alloc_id),
+                loc: loc.clone(),
+            });
+        };
+        let range = if rec.is_value_cell {
+            Some((0, 1))
+        } else if rec.size == 0 {
+            Some((0, 0))
+        } else {
+            let off = ptr.addr.saturating_sub(rec.base) as usize;
+            let len = range_len
+                .unwrap_or_else(|| rec.size.saturating_sub(off))
+                .min(rec.size.saturating_sub(off));
+            Some((off, off + len))
+        };
+        rec.borrow_tree.protect(prov.tag, range, loc)?;
+        Ok(range)
+    }
+
+    /// Remove a previously installed function-call protector from `(alloc_id, tag)`.
+    pub fn unprotect_tag(&mut self, alloc_id: AllocId, tag: TagId, range: Option<(usize, usize)>) {
+        if !self.config.tree_borrows {
+            return;
+        }
+        if let Some(rec) = self.allocs.get_mut(&alloc_id) {
+            rec.borrow_tree.unprotect(tag, range);
+        }
+    }
+
+    /// Inspect the current Tree Borrows [`Permission`] for `ptr` at its byte offset.
+    pub fn tag_permission(&self, ptr: MiriPointer) -> Option<Permission> {
+        let prov = ptr.prov?;
+        let rec = self.allocs.get(&prov.alloc_id)?;
+        let off = if rec.is_value_cell {
+            0
+        } else {
+            usize::try_from(ptr.addr.checked_sub(rec.base)?).ok()?
+        };
+        rec.borrow_tree.perm_at(prov.tag, off)
+    }
+
+    /// Free a heap allocation. Detects double-free, invalid provenance, interior pointers,
+    /// non-heap frees, and Tree Borrows protector/aliasing violations.
     pub fn free_heap(&mut self, ptr: MiriPointer, loc: Location) -> Result<(), MiriError> {
         let Some(prov) = ptr.prov else {
             let target = self.find_alloc_containing(ptr.addr);
@@ -929,6 +1930,7 @@ impl MiriChecker {
             });
         };
 
+        let tree_borrows = self.config.tree_borrows;
         let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
             return Err(MiriError::InvalidProvenance {
                 access: AccessKind::Free,
@@ -979,6 +1981,14 @@ impl MiriChecker {
             });
         }
 
+        if tree_borrows {
+            rec.borrow_tree
+                .check_no_protected_on_dealloc(prov.tag, AccessKind::Free, &loc)?;
+            let sz = rec.size;
+            rec.borrow_tree
+                .access(prov.tag, 0, sz, true, AccessKind::Free, &loc)?;
+        }
+
         rec.live = false;
         rec.free_loc = Some(loc);
         self.total_frees += 1;
@@ -987,6 +1997,7 @@ impl MiriChecker {
 
     /// Release a scoped cell allocation when its frame exits.
     pub fn release_cell(&mut self, id: AllocId, loc: Location) -> Result<(), MiriError> {
+        let tree_borrows = self.config.tree_borrows;
         let Some(rec) = self.allocs.get_mut(&id) else {
             return Ok(());
         };
@@ -998,6 +2009,10 @@ impl MiriChecker {
                 first_free_loc: rec.free_loc.clone().unwrap_or_else(|| Location::synthetic("<unknown>")),
                 loc,
             });
+        }
+        if tree_borrows {
+            rec.borrow_tree
+                .check_no_protected_on_dealloc(TagId::Root(id), AccessKind::Free, &loc)?;
         }
         rec.live = false;
         rec.cell_val = None;
@@ -1028,8 +2043,9 @@ impl MiriChecker {
             });
         };
 
+        let tree_borrows = self.config.tree_borrows;
         let (old_id, old_size, old_bytes, old_init, old_prov) = {
-            let Some(rec) = self.allocs.get(&prov.alloc_id) else {
+            let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
                 return Err(MiriError::InvalidProvenance {
                     access: AccessKind::Realloc,
                     addr: i128::from(ptr.addr),
@@ -1061,17 +2077,26 @@ impl MiriChecker {
                 });
             }
             if ptr.addr != rec.base {
+                let id = rec.id;
+                let base = rec.base;
                 return Err(MiriError::InvalidProvenance {
                     access: AccessKind::Realloc,
                     addr: i128::from(ptr.addr),
-                    expected_alloc: Some(rec.id),
+                    expected_alloc: Some(id),
                     target_alloc: self.find_alloc_containing(ptr.addr),
                     reason: format!(
-                        "cannot realloc non-base pointer 0x{:016x} (allocation {} starts at 0x{:016x})",
-                        ptr.addr, rec.id, rec.base
+                        "cannot realloc non-base pointer 0x{:016x} (allocation {id} starts at 0x{base:016x})",
+                        ptr.addr
                     ),
                     loc,
                 });
+            }
+            if tree_borrows {
+                rec.borrow_tree
+                    .check_no_protected_on_dealloc(prov.tag, AccessKind::Realloc, &loc)?;
+                let sz = rec.size;
+                rec.borrow_tree
+                    .access(prov.tag, 0, sz, true, AccessKind::Realloc, &loc)?;
             }
             let copy_len = rec.size.min(new_size_usize);
             (
@@ -1203,7 +2228,7 @@ impl MiriChecker {
             });
         };
         if let Some(bp) = base_prov {
-            if bp != prov {
+            if bp.alloc_id != prov.alloc_id {
                 return Err(MiriError::InvalidProvenance {
                     access: AccessKind::Deref,
                     addr: i128::from(ptr.addr),
@@ -1270,13 +2295,18 @@ impl MiriChecker {
                 loc,
             });
         }
+        if self.config.tree_borrows && rec.size > 0 {
+            let offset = (ptr.addr - rec.base) as usize;
+            rec.borrow_tree
+                .check_not_disabled(prov.tag, offset, AccessKind::Deref, &loc)?;
+        }
         Ok(ptr)
     }
 
     /// Read `len` initialized bytes at `ptr` with required alignment `align`.
     /// Returns the bytes and the consistent pointer provenance (if reading an 8-byte pointer).
     pub fn read_bytes(
-        &self,
+        &mut self,
         ptr: MiriPointer,
         len: usize,
         align: usize,
@@ -1284,7 +2314,12 @@ impl MiriChecker {
         loc: Location,
     ) -> Result<(Vec<u8>, Option<Provenance>), MiriError> {
         let (id, off) = self.check_byte_access(ptr, len, align, access, &loc)?;
-        let rec = &self.allocs[&id];
+        let tree_borrows = self.config.tree_borrows;
+        let tag = ptr.prov.unwrap().tag;
+        let rec = self.allocs.get_mut(&id).unwrap();
+        if tree_borrows {
+            rec.borrow_tree.access(tag, off, len, false, access, &loc)?;
+        }
         if let Some(uninit_off) = rec.init.first_uninit(off, len) {
             return Err(MiriError::UninitializedRead {
                 alloc_id: id,
@@ -1314,8 +2349,8 @@ impl MiriChecker {
                                 expected_alloc: Some(prev.alloc_id),
                                 target_alloc: Some(p.alloc_id),
                                 reason: format!(
-                                    "mixed pointer provenances ({} and {}) in 8-byte read",
-                                    prev.alloc_id, p.alloc_id
+                                    "mixed pointer provenances ({} [{}] and {} [{}]) in 8-byte read",
+                                    prev.alloc_id, prev.tag, p.alloc_id, p.tag
                                 ),
                                 loc,
                             });
@@ -1331,6 +2366,33 @@ impl MiriChecker {
         Ok((bytes, prov))
     }
 
+    /// Read an 8-byte held-value handle with Tree Borrows WRITE permission (for in-place held mutation).
+    fn read_held_for_write(
+        &mut self,
+        ptr: MiriPointer,
+        loc: Location,
+    ) -> Result<u64, MiriError> {
+        let (id, off) = self.check_byte_access(ptr, 8, 8, AccessKind::Write, &loc)?;
+        let tree_borrows = self.config.tree_borrows;
+        let tag = ptr.prov.unwrap().tag;
+        let rec = self.allocs.get_mut(&id).unwrap();
+        if tree_borrows {
+            rec.borrow_tree.access(tag, off, 8, true, AccessKind::Write, &loc)?;
+        }
+        if let Some(uninit_off) = rec.init.first_uninit(off, 8) {
+            return Err(MiriError::UninitializedRead {
+                alloc_id: id,
+                access: AccessKind::Write,
+                offset: off,
+                access_size: 8,
+                first_uninit_offset: uninit_off,
+                loc,
+            });
+        }
+        let bytes: [u8; 8] = rec.bytes[off..off + 8].try_into().unwrap();
+        Ok(u64::from_le_bytes(bytes))
+    }
+
     /// Write `data` at `ptr` with required alignment `align`, marking bytes initialized
     /// and recording `prov` across an 8-byte pointer write.
     pub fn write_bytes(
@@ -1343,7 +2405,12 @@ impl MiriChecker {
         loc: Location,
     ) -> Result<(), MiriError> {
         let (id, off) = self.check_byte_access(ptr, data.len(), align, access, &loc)?;
+        let tree_borrows = self.config.tree_borrows;
+        let tag = ptr.prov.unwrap().tag;
         let rec = self.allocs.get_mut(&id).unwrap();
+        if tree_borrows {
+            rec.borrow_tree.access(tag, off, data.len(), true, access, &loc)?;
+        }
         rec.bytes[off..off + data.len()].copy_from_slice(data);
         rec.init.set_range(off, data.len(), true);
         let fill_prov = if data.len() == 8 { prov } else { None };
@@ -1363,6 +2430,21 @@ impl MiriChecker {
     ) -> Result<(), MiriError> {
         let (src_id, src_off) = self.check_byte_access(src, len, 1, AccessKind::CopySrc, &loc)?;
         let (dst_id, dst_off) = self.check_byte_access(dst, len, 1, AccessKind::CopyDst, &loc)?;
+        let tree_borrows = self.config.tree_borrows;
+        let src_tag = src.prov.unwrap().tag;
+        let dst_tag = dst.prov.unwrap().tag;
+        if tree_borrows {
+            self.allocs
+                .get_mut(&src_id)
+                .unwrap()
+                .borrow_tree
+                .access(src_tag, src_off, len, false, AccessKind::CopySrc, &loc)?;
+            self.allocs
+                .get_mut(&dst_id)
+                .unwrap()
+                .borrow_tree
+                .access(dst_tag, dst_off, len, true, AccessKind::CopyDst, &loc)?;
+        }
         let (buf, init_snap, prov_snap) = {
             let src_rec = &self.allocs[&src_id];
             (
@@ -1380,7 +2462,7 @@ impl MiriChecker {
 
     /// Compare `len` initialized bytes at `a` and `b`. Returns `true` if equal.
     pub fn compare_bytes(
-        &self,
+        &mut self,
         a: MiriPointer,
         b: MiriPointer,
         len: usize,
@@ -1392,7 +2474,7 @@ impl MiriChecker {
     }
 
     /// Read a value from a value cell (`Instr::Cell { lay: None }`).
-    pub fn read_value_cell(&self, ptr: MiriPointer, loc: &Location) -> Result<&MiriValue, MiriError> {
+    pub fn read_value_cell(&mut self, ptr: MiriPointer, loc: &Location) -> Result<&MiriValue, MiriError> {
         let Some(prov) = ptr.prov else {
             return Err(MiriError::InvalidProvenance {
                 access: AccessKind::Read,
@@ -1403,7 +2485,8 @@ impl MiriChecker {
                 loc: loc.clone(),
             });
         };
-        let Some(rec) = self.allocs.get(&prov.alloc_id) else {
+        let tree_borrows = self.config.tree_borrows;
+        let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
             return Err(MiriError::InvalidProvenance {
                 access: AccessKind::Read,
                 addr: i128::from(ptr.addr),
@@ -1424,6 +2507,10 @@ impl MiriChecker {
                 loc: loc.clone(),
             });
         }
+        if tree_borrows {
+            rec.borrow_tree
+                .access(prov.tag, 0, 1, false, AccessKind::Read, loc)?;
+        }
         if !rec.init.is_init(0) {
             return Err(MiriError::UninitializedRead {
                 alloc_id: rec.id,
@@ -1434,8 +2521,9 @@ impl MiriChecker {
                 loc: loc.clone(),
             });
         }
+        let id = rec.id;
         rec.cell_val.as_ref().ok_or_else(|| MiriError::UninitializedRead {
-            alloc_id: rec.id,
+            alloc_id: id,
             access: AccessKind::Read,
             offset: 0,
             access_size: 1,
@@ -1444,7 +2532,7 @@ impl MiriChecker {
         })
     }
 
-    /// Mutably borrow a value cell (`Instr::Cell { lay: None }`).
+    /// Mutably write a value cell (`Instr::Cell { lay: None }`).
     pub fn write_value_cell(&mut self, ptr: MiriPointer, new_val: MiriValue, loc: &Location) -> Result<Option<MiriValue>, MiriError> {
         let Some(prov) = ptr.prov else {
             return Err(MiriError::InvalidProvenance {
@@ -1456,6 +2544,7 @@ impl MiriChecker {
                 loc: loc.clone(),
             });
         };
+        let tree_borrows = self.config.tree_borrows;
         let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
             return Err(MiriError::InvalidProvenance {
                 access: AccessKind::Write,
@@ -1476,6 +2565,10 @@ impl MiriChecker {
                 free_loc: rec.free_loc.clone().unwrap_or_else(|| Location::synthetic("<unknown>")),
                 loc: loc.clone(),
             });
+        }
+        if tree_borrows {
+            rec.borrow_tree
+                .access(prov.tag, 0, 1, true, AccessKind::Write, loc)?;
         }
         rec.init.set_init(0, true);
         Ok(rec.cell_val.replace(new_val))
@@ -1493,6 +2586,7 @@ impl MiriChecker {
                 loc: loc.clone(),
             });
         };
+        let tree_borrows = self.config.tree_borrows;
         let Some(rec) = self.allocs.get_mut(&prov.alloc_id) else {
             return Err(MiriError::InvalidProvenance {
                 access,
@@ -1513,6 +2607,9 @@ impl MiriChecker {
                 free_loc: rec.free_loc.clone().unwrap_or_else(|| Location::synthetic("<unknown>")),
                 loc: loc.clone(),
             });
+        }
+        if tree_borrows {
+            rec.borrow_tree.access(prov.tag, 0, 1, true, access, loc)?;
         }
         if !rec.init.is_init(0) {
             return Err(MiriError::UninitializedRead {
@@ -1611,6 +2708,30 @@ fn lay_align(l: &Lay) -> usize {
     }
 }
 
+fn lay_size(l: &Lay) -> Option<usize> {
+    match l {
+        Lay::Int(n, _) => Some((*n).min(16)),
+        Lay::Addr | Lay::Held | Lay::Boxed(_) | Lay::Callable => Some(8),
+        Lay::Nothing => Some(0),
+        Lay::Fields(_, fs) => {
+            let mut max_end = 0usize;
+            for (off, fl) in fs {
+                max_end = max_end.max(off.saturating_add(lay_size(fl)?));
+            }
+            Some(max_end)
+        }
+        Lay::Tagged(cs) => {
+            let mut max_end = 1usize;
+            for (_, fs) in cs {
+                for (off, fl) in fs {
+                    max_end = max_end.max(off.saturating_add(lay_size(fl)?));
+                }
+            }
+            Some(max_end)
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Miri VM
 
 struct MiriHandler {
@@ -1630,6 +2751,7 @@ enum MiriFrame {
     Label(u64),
     Guard { func: usize, caps: Vec<MiriValue> },
     Cell(AllocId),
+    Protector { alloc_id: AllocId, tag: TagId, range: Option<(usize, usize)> },
     Yield(MiriValue),
     Exit { target: Target, after: MiriAfter },
     Block { pc: usize, keep: usize },
@@ -1824,7 +2946,7 @@ impl MiriVm {
                 }));
             }
             (IntOp::Sub, Some(p1), Some(p2)) => {
-                if p1 != p2 {
+                if p1.alloc_id != p2.alloc_id {
                     return Err(MiriStop::Error(MiriError::InvalidProvenance {
                         access: AccessKind::Offset,
                         addr: a,
@@ -1842,7 +2964,7 @@ impl MiriVm {
             }
             (IntOp::And | IntOp::Or | IntOp::Xor, Some(p), None)
             | (IntOp::And | IntOp::Or | IntOp::Xor, None, Some(p)) => Some(p),
-            (IntOp::And | IntOp::Or | IntOp::Xor, Some(p1), Some(p2)) if p1 != p2 => {
+            (IntOp::And | IntOp::Or | IntOp::Xor, Some(p1), Some(p2)) if p1.alloc_id != p2.alloc_id => {
                 return Err(MiriStop::Error(MiriError::InvalidProvenance {
                     access: AccessKind::Offset,
                     addr: a,
@@ -2026,6 +3148,9 @@ impl MiriVm {
                     let loc = self.loc();
                     self.checker.release_cell(alloc_id, loc).map_err(MiriStop::Error)?;
                 }
+                Some(MiriFrame::Protector { alloc_id, tag, range }) => {
+                    self.checker.unprotect_tag(alloc_id, tag, range);
+                }
                 Some(MiriFrame::Yield(w)) => v = w,
                 Some(MiriFrame::Exit { target, after }) => return self.leave(target, after),
                 Some(MiriFrame::Block { pc, keep }) => {
@@ -2068,6 +3193,9 @@ impl MiriVm {
                 MiriFrame::Cell(alloc_id) => {
                     let loc = self.loc();
                     self.checker.release_cell(alloc_id, loc).map_err(MiriStop::Error)?;
+                }
+                MiriFrame::Protector { alloc_id, tag, range } => {
+                    self.checker.unprotect_tag(alloc_id, tag, range);
                 }
                 _ => {}
             }
@@ -2127,7 +3255,7 @@ impl MiriVm {
                     .write_bytes(ptr, &bytes[..n], align, prov, AccessKind::Write, loc)
                     .map_err(MiriStop::Error)?;
             }
-            (Lay::Int(n, _), MiriValue::Ref { addr, prov, path }) if steps(&path).is_empty() => {
+            (Lay::Int(n, _), MiriValue::Ref { addr, prov, path, .. }) if steps(&path).is_empty() => {
                 let n = (*n).min(16);
                 let align = n.clamp(1, 16);
                 let bytes = u128::from(addr).to_le_bytes();
@@ -2173,7 +3301,7 @@ impl MiriVm {
                     self.lay_write(fptr, fl, fv.clone())?;
                 }
             }
-            (Lay::Addr, MiriValue::Ref { addr, prov, path }) if steps(&path).is_empty() => {
+            (Lay::Addr, MiriValue::Ref { addr, prov, path, .. }) if steps(&path).is_empty() => {
                 self.checker
                     .write_bytes(ptr, &addr.to_le_bytes(), 8, prov, AccessKind::Write, loc)
                     .map_err(MiriStop::Error)?;
@@ -2205,7 +3333,7 @@ impl MiriVm {
         Ok(())
     }
 
-    fn lay_read(&self, ptr: MiriPointer, l: &Lay) -> MiriStep<MiriValue> {
+    fn lay_read(&mut self, ptr: MiriPointer, l: &Lay) -> MiriStep<MiriValue> {
         let loc = self.loc();
         match l {
             Lay::Int(n, signed) => {
@@ -2264,7 +3392,7 @@ impl MiriVm {
                 if a & HELD_REF != 0 {
                     Ok(self.checker.get_held(a & !HELD_REF, &loc).map_err(MiriStop::Error)?.clone())
                 } else {
-                    Ok(MiriValue::Ref { addr: a, prov, path: None })
+                    Ok(MiriValue::Ref { addr: a, prov, path: None, ref_size: None })
                 }
             }
             Lay::Held | Lay::Boxed(_) | Lay::Callable => {
@@ -2280,7 +3408,7 @@ impl MiriVm {
     }
 
     fn lay_path<'a, 'p>(
-        &self,
+        &mut self,
         mut ptr: MiriPointer,
         mut l: &'a Lay,
         path: &'p [MiriValue],
@@ -2545,7 +3673,7 @@ impl MiriVm {
                     .checker
                     .check_deref(ptr, base_prov, loc)
                     .map_err(MiriStop::Error)?;
-                return Ok(MiriValue::Ref { addr: checked.addr, prov: checked.prov, path: None });
+                return Ok(MiriValue::Ref { addr: checked.addr, prov: checked.prov, path: None, ref_size: None });
             }
             (
                 op @ (MemOp::Load | MemOp::Store | MemOp::Swap | MemOp::Tag | MemOp::Focus),
@@ -2571,18 +3699,25 @@ impl MiriVm {
         {
             let access = if storing { AccessKind::Write } else { AccessKind::Read };
             let ptr = self.ptr_from_int(*a, *prov, access)?;
-            args[0] = MiriValue::Ref { addr: ptr.addr, prov: ptr.prov, path: None };
+            args[0] = MiriValue::Ref { addr: ptr.addr, prov: ptr.prov, path: None, ref_size: None };
         }
 
         match (op, args.as_mut_slice()) {
             (MemOp::AtomicL(k, l), args) => self.miri_atomic(k, &l, args),
-            (MemOp::AddressOf, [MiriValue::Ref { addr, prov, path }, MiriValue::Int { val: tag, .. }])
+            (MemOp::AddressOf, [MiriValue::Ref { addr, prov, path, .. }, MiriValue::Int { val: tag, .. }])
                 if steps(path).is_empty() =>
             {
                 let tag = u64::try_from(*tag).map_err(|_| {
-                    MiriStop::Error(MiriError::RuntimeFault { message: "invalid tag in AddressOf".into(), loc })
+                    MiriStop::Error(MiriError::RuntimeFault { message: "invalid tag in AddressOf".into(), loc: loc.clone() })
                 })?;
-                Ok(MiriValue::data(tag, vec![MiriValue::Int { val: i128::from(*addr), prov: *prov }]))
+                let raw_ptr = if prov.is_some() && self.checker.config().tree_borrows {
+                    self.checker
+                        .retag_raw(MiriPointer { addr: *addr, prov: *prov }, loc)
+                        .map_err(MiriStop::Error)?
+                } else {
+                    MiriPointer { addr: *addr, prov: *prov }
+                };
+                Ok(MiriValue::data(tag, vec![MiriValue::Int { val: i128::from(raw_ptr.addr), prov: raw_ptr.prov }]))
             }
             (MemOp::StaticAt, [MiriValue::Int { val: i, .. }]) => {
                 let idx = usize::try_from(*i).map_err(|_| {
@@ -2610,7 +3745,7 @@ impl MiriVm {
                 Ok(MiriValue::ptr(ptr))
             }
             // Held value ref with non-empty path
-            (MemOp::LoadL(_), [MiriValue::Ref { addr, prov, path }]) if !steps(path).is_empty() => {
+            (MemOp::LoadL(_), [MiriValue::Ref { addr, prov, path, .. }]) if !steps(path).is_empty() => {
                 let (bytes, _) = self
                     .checker
                     .read_bytes(MiriPointer { addr: *addr, prov: *prov }, 8, 8, AccessKind::Read, loc.clone())
@@ -2619,22 +3754,21 @@ impl MiriVm {
                 let v = self.checker.get_held(id, &loc).map_err(MiriStop::Error)?;
                 Ok(miri_part(v, steps(path), &loc).map_err(MiriStop::Error)?.clone())
             }
-            (MemOp::StoreL(_) | MemOp::SwapL(_), [MiriValue::Ref { addr, prov, path }, _])
+            (MemOp::StoreL(_) | MemOp::SwapL(_), [MiriValue::Ref { addr, prov, path, .. }, _])
                 if !steps(path).is_empty() =>
             {
                 let ptr = MiriPointer { addr: *addr, prov: *prov };
                 let p = path.clone();
                 let new = args.pop().unwrap();
-                let (bytes, _) = self
+                let id = self
                     .checker
-                    .read_bytes(ptr, 8, 8, AccessKind::Write, loc.clone())
+                    .read_held_for_write(ptr, loc.clone())
                     .map_err(MiriStop::Error)?;
-                let id = u64::from_le_bytes(bytes.try_into().unwrap());
                 let v = self.checker.get_held_mut(id, &loc).map_err(MiriStop::Error)?;
                 let old = std::mem::replace(miri_part_mut(v, steps(&p), &loc).map_err(MiriStop::Error)?, new);
                 Ok(if storing { MiriValue::unit() } else { old })
             }
-            (MemOp::TagL(_), [MiriValue::Ref { addr, prov, path }, rest @ ..]) if !steps(path).is_empty() => {
+            (MemOp::TagL(_), [MiriValue::Ref { addr, prov, path, .. }, rest @ ..]) if !steps(path).is_empty() => {
                 let (bytes, _) = self
                     .checker
                     .read_bytes(MiriPointer { addr: *addr, prov: *prov }, 8, 8, AccessKind::Read, loc.clone())
@@ -2644,7 +3778,7 @@ impl MiriVm {
                 let sub = miri_part(v, steps(path), &loc).map_err(MiriStop::Error)?;
                 Ok(miri_tag_at(sub, rest))
             }
-            (MemOp::FocusL(l), [MiriValue::Ref { addr, prov, path }, rest @ ..])
+            (MemOp::FocusL(l), [MiriValue::Ref { addr, prov, path, ref_size }, rest @ ..])
                 if !steps(path).is_empty() || l.is_held() =>
             {
                 let step = match rest {
@@ -2658,7 +3792,7 @@ impl MiriVm {
                 };
                 let mut new_path = steps(path).to_vec();
                 new_path.push(step);
-                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()) })
+                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()), ref_size: *ref_size })
             }
             (MemOp::LoadL(l), [MiriValue::Ref { addr, prov, .. }]) => {
                 self.lay_read(MiriPointer { addr: *addr, prov: *prov }, &l)
@@ -2713,7 +3847,7 @@ impl MiriVm {
                             loc: loc.clone(),
                         })
                     })?;
-                    let (off, _) = fs.get(idx).ok_or_else(|| {
+                    let (off, fl) = fs.get(idx).ok_or_else(|| {
                         MiriStop::Error(MiriError::OutOfBounds {
                             alloc_id: prov.map(|p| p.alloc_id),
                             access: AccessKind::Index,
@@ -2728,7 +3862,12 @@ impl MiriVm {
                         .checker
                         .ptr_offset(MiriPointer { addr: *addr, prov: *prov }, *off as i128, loc)
                         .map_err(MiriStop::Error)?;
-                    Ok(MiriValue::Ref { addr: focused.addr, prov: focused.prov, path: None })
+                    Ok(MiriValue::Ref {
+                        addr: focused.addr,
+                        prov: focused.prov,
+                        path: None,
+                        ref_size: lay_size(fl),
+                    })
                 }
                 _ => self.fault("FocusL on non-Fields layout"),
             },
@@ -2756,7 +3895,7 @@ impl MiriVm {
                             loc: loc.clone(),
                         })
                     })?;
-                    let (off, _) = fs.get(idx).ok_or_else(|| {
+                    let (off, fl) = fs.get(idx).ok_or_else(|| {
                         MiriStop::Error(MiriError::OutOfBounds {
                             alloc_id: prov.map(|p| p.alloc_id),
                             access: AccessKind::Index,
@@ -2771,7 +3910,12 @@ impl MiriVm {
                         .checker
                         .ptr_offset(MiriPointer { addr: *addr, prov: *prov }, *off as i128, loc)
                         .map_err(MiriStop::Error)?;
-                    Ok(MiriValue::Ref { addr: focused.addr, prov: focused.prov, path: None })
+                    Ok(MiriValue::Ref {
+                        addr: focused.addr,
+                        prov: focused.prov,
+                        path: None,
+                        ref_size: lay_size(fl),
+                    })
                 }
                 _ => self.fault("FocusL with variant tag on non-Tagged layout"),
             },
@@ -2891,12 +4035,12 @@ impl MiriVm {
                 Ok(MiriValue::unit())
             }
             // Value cell operations
-            (MemOp::Load, [MiriValue::Ref { addr, prov, path }]) => {
+            (MemOp::Load, [MiriValue::Ref { addr, prov, path, .. }]) => {
                 let ptr = MiriPointer { addr: *addr, prov: *prov };
                 let whole = self.checker.read_value_cell(ptr, &loc).map_err(MiriStop::Error)?;
                 Ok(miri_part(whole, steps(path), &loc).map_err(MiriStop::Error)?.clone())
             }
-            (MemOp::Store, [MiriValue::Ref { addr, prov, path }, _]) => {
+            (MemOp::Store, [MiriValue::Ref { addr, prov, path, .. }, _]) => {
                 let ptr = MiriPointer { addr: *addr, prov: *prov };
                 let p = path.clone();
                 let new = args.pop().unwrap();
@@ -2911,7 +4055,7 @@ impl MiriVm {
                 }
                 Ok(MiriValue::unit())
             }
-            (MemOp::Swap, [MiriValue::Ref { addr, prov, path }, _]) => {
+            (MemOp::Swap, [MiriValue::Ref { addr, prov, path, .. }, _]) => {
                 let ptr = MiriPointer { addr: *addr, prov: *prov };
                 let p = path.clone();
                 let new = args.pop().unwrap();
@@ -2922,7 +4066,7 @@ impl MiriVm {
                 let old = std::mem::replace(miri_part_mut(whole, steps(&p), &loc).map_err(MiriStop::Error)?, new);
                 Ok(old)
             }
-            (MemOp::Focus, [MiriValue::Ref { addr, prov, path }, MiriValue::Int { val: i, .. }]) => {
+            (MemOp::Focus, [MiriValue::Ref { addr, prov, path, ref_size }, MiriValue::Int { val: i, .. }]) => {
                 if *i < 0 {
                     return Err(MiriStop::Error(MiriError::OutOfBounds {
                         alloc_id: prov.map(|p| p.alloc_id),
@@ -2936,20 +4080,20 @@ impl MiriVm {
                 }
                 let mut new_path = steps(path).to_vec();
                 new_path.push((0, usize::try_from(*i).unwrap_or(usize::MAX)));
-                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()) })
+                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()), ref_size: *ref_size })
             }
             (
                 MemOp::Focus,
-                [MiriValue::Ref { addr, prov, path }, MiriValue::Int { val: i, .. }, MiriValue::Int { val: built, .. }],
+                [MiriValue::Ref { addr, prov, path, ref_size }, MiriValue::Int { val: i, .. }, MiriValue::Int { val: built, .. }],
             ) => {
                 if *i < 0 || *built < -1 {
                     return self.fault("invalid Focus arguments");
                 }
                 let mut new_path = steps(path).to_vec();
                 new_path.push(((*built + 1) as u64, usize::try_from(*i).unwrap_or(usize::MAX)));
-                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()) })
+                Ok(MiriValue::Ref { addr: *addr, prov: *prov, path: Some(new_path.into()), ref_size: *ref_size })
             }
-            (MemOp::Tag, [MiriValue::Ref { addr, prov, path }, ..]) => {
+            (MemOp::Tag, [MiriValue::Ref { addr, prov, path, .. }, ..]) => {
                 let ptr = MiriPointer { addr: *addr, prov: *prov };
                 let p = path.clone();
                 let rest: Vec<MiriValue> = args.drain(1..).collect();
@@ -3131,67 +4275,58 @@ impl MiriVm {
                 if !tail {
                     self.push_ret();
                 }
-                let ptr = match lay {
+                let (ptr, cell_size) = match lay {
                     Some(l) => {
+                        let sz = l.size;
                         let ptr = self
                             .checker
                             .alloc_cell_bytes(l.size, l.align.max(1), loc)
                             .map_err(MiriStop::Error)?;
                         self.lay_write(ptr, &l.lay, value)?;
-                        ptr
+                        (ptr, Some(sz))
                     }
-                    None => self.checker.alloc_cell_value(Some(value), loc),
+                    None => (self.checker.alloc_cell_value(Some(value), loc), Some(1)),
                 };
                 let alloc_id = ptr.prov.unwrap().alloc_id;
                 self.frames.push(MiriFrame::Cell(alloc_id));
-                self.apply(callee, vec![MiriValue::Ref { addr: ptr.addr, prov: ptr.prov, path: None }])
+                self.apply(
+                    callee,
+                    vec![MiriValue::Ref { addr: ptr.addr, prov: ptr.prov, path: None, ref_size: cell_size }],
+                )
             }
-            Instr::Lend { r, thunk, pre, post } => {
-                let MiriValue::Ref { addr, prov, path } = self.atom(&r)? else {
+            Instr::Lend { uniq, r, thunk, pre, post } => {
+                let MiriValue::Ref { addr, prov, path, ref_size } = self.atom(&r)? else {
                     return self.fault("Lend target must be a reference");
                 };
                 let loc = self.loc();
-                // Verify the borrowed reference points to a live allocation.
-                match prov {
-                    None => {
-                        return Err(MiriStop::Error(MiriError::InvalidProvenance {
-                            access: AccessKind::Borrow,
-                            addr: i128::from(addr),
-                            expected_alloc: None,
-                            target_alloc: None,
-                            reason: "cannot lend reference without provenance".into(),
-                            loc,
-                        }));
-                    }
-                    Some(p) => {
-                        let Some(rec) = self.checker.get_alloc(p.alloc_id) else {
-                            return Err(MiriStop::Error(MiriError::InvalidProvenance {
-                                access: AccessKind::Borrow,
-                                addr: i128::from(addr),
-                                expected_alloc: Some(p.alloc_id),
-                                target_alloc: None,
-                                reason: format!("cannot lend unknown allocation {}", p.alloc_id),
-                                loc,
-                            }));
-                        };
-                        if !rec.live {
-                            return Err(MiriStop::Error(MiriError::UseAfterFree {
-                                alloc_id: rec.id,
-                                alloc_kind: rec.kind,
-                                access: AccessKind::Borrow,
-                                addr,
-                                alloc_loc: rec.alloc_loc.clone(),
-                                free_loc: rec.free_loc.clone().unwrap_or_else(|| Location::synthetic("<unknown>")),
-                                loc,
-                            }));
-                        }
-                    }
-                }
+                let kind = match uniq {
+                    0 => BorrowKind::Shared,
+                    1 => BorrowKind::Mut,
+                    2 => BorrowKind::InteriorMut,
+                    _ => return self.fault(format!("unknown borrow kind {uniq}")),
+                };
+                let retagged = self
+                    .checker
+                    .retag(MiriPointer { addr, prov }, kind, ref_size, loc.clone())
+                    .map_err(MiriStop::Error)?;
+                let prot_range = self
+                    .checker
+                    .protect_tag(retagged, ref_size, &loc)
+                    .map_err(MiriStop::Error)?;
                 let callee = self.atom(&thunk)?;
                 let mut args = self.atoms(&pre)?;
-                args.push(MiriValue::Ref { addr, prov, path });
+                args.push(MiriValue::Ref { addr: retagged.addr, prov: retagged.prov, path, ref_size });
                 args.extend(self.atoms(&post)?);
                 self.push_ret();
+                if self.checker.config().tree_borrows {
+                    if let Some(rp) = retagged.prov {
+                        self.frames.push(MiriFrame::Protector {
+                            alloc_id: rp.alloc_id,
+                            tag: rp.tag,
+                            range: prot_range,
+                        });
+                    }
+                }
                 self.labels += 1;
                 self.apply(callee, args)
             }
@@ -3493,7 +4628,7 @@ mod tests {
         run_miri_with_config(
             &bytes,
             VecDeque::new(),
-            MiriConfig { check_leaks, strict_pointer_offset: true },
+            MiriConfig { check_leaks, strict_pointer_offset: true, tree_borrows: true },
         )
     }
 
@@ -4465,7 +5600,7 @@ mod tests {
                     Instr::Op(Rhs::Closure(0, vec![])),
                     Instr::Cell { init: Atom::Int(10), thunk: Atom::Var(0), tail: false, lay: None },
                     Instr::Op(Rhs::Closure(1, vec![])),
-                    Instr::Lend { r: Atom::Var(1), thunk: Atom::Var(2), pre: vec![], post: vec![] },
+                    Instr::Lend { uniq: 0, r: Atom::Var(1), thunk: Atom::Var(2), pre: vec![], post: vec![] },
                     Instr::Ret(Atom::Var(3)),
                 ],
             ],
@@ -4627,6 +5762,34 @@ mod tests {
                 "miri::uninitialized-read",
             ),
             (
+                MiriError::AliasingViolation {
+                    alloc_id: AllocId(5),
+                    tag: TagId::Derived(2),
+                    conflicting_tag: Some(TagId::Derived(3)),
+                    access: AccessKind::Read,
+                    offset: 0,
+                    access_size: 8,
+                    permission: Permission::Disabled,
+                    protected: false,
+                    reason: "use of invalidated tag".into(),
+                    loc: loc.clone(),
+                },
+                "miri::aliasing-violation",
+            ),
+            (
+                MiriError::WriteThroughSharedRef {
+                    alloc_id: AllocId(5),
+                    tag: TagId::Derived(4),
+                    shared_tag: TagId::Derived(2),
+                    access: AccessKind::Write,
+                    offset: 0,
+                    access_size: 8,
+                    reason: "cannot write through shared reference".into(),
+                    loc: loc.clone(),
+                },
+                "miri::write-through-shared-ref",
+            ),
+            (
                 MiriError::MemoryLeak {
                     leaks: vec![LeakedAlloc {
                         alloc_id: AllocId(5),
@@ -4646,5 +5809,743 @@ mod tests {
             assert!(s.contains(tag), "missing tag {tag} in:\n{s}");
             assert!(s.contains("my_fn"), "missing function name in:\n{s}");
         }
+    }
+
+    // ---- 10. Tree Borrows Aliasing & Provenance Verification ----
+
+    #[test]
+    fn tree_borrows_byte_perm_map_matches_reference_model() {
+        let size = 32;
+        let mut map = BytePermMap::new(size, Permission::Reserved { conflicted: false });
+        let mut model = vec![Permission::Reserved { conflicted: false }; size];
+
+        let ops = [
+            (0usize, 8usize, Permission::Active),
+            (8, 8, Permission::Frozen),
+            (4, 8, Permission::Disabled),
+            (20, 12, Permission::Active),
+            (16, 4, Permission::Active),
+            (0, 4, Permission::Disabled),
+            (12, 4, Permission::Reserved { conflicted: true }),
+            (0, 32, Permission::Frozen),
+            (10, 6, Permission::Reserved { conflicted: true }),
+        ];
+
+        for (start, len, perm) in ops {
+            map.set_range(start, len, perm);
+            for slot in &mut model[start..start + len] {
+                *slot = perm;
+            }
+            for i in 0..size {
+                assert_eq!(map.get(i), model[i], "mismatch at byte {i} after ({start}, {len}, {perm})");
+            }
+            // Verify ranges_in covers [3, 25) cleanly with exact permissions.
+            let mut covered = 3usize;
+            for (s, e, p) in map.ranges_in(3, 22) {
+                assert_eq!(s, covered);
+                assert!(e > s);
+                for i in s..e {
+                    assert_eq!(p, model[i]);
+                }
+                covered = e;
+            }
+            assert_eq!(covered, 25);
+        }
+
+        map.clear_conflicted(0, size);
+        for i in 10..16 {
+            assert_eq!(map.get(i), Permission::Reserved { conflicted: false });
+        }
+    }
+
+    #[test]
+    fn tree_borrows_valid_shared_reborrows_concurrent_reads() {
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "shared_reads", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        c.write_bytes(root, &42u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+
+        let s1 = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+        let s2 = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+        let s3 = c.retag_shared(s1, Some(8), loc.clone()).unwrap();
+
+        assert_eq!(c.tag_permission(s1), Some(Permission::Frozen));
+        assert_eq!(c.tag_permission(s2), Some(Permission::Frozen));
+        assert_eq!(c.tag_permission(s3), Some(Permission::Frozen));
+
+        let (b1, _) = c.read_bytes(s1, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        let (b2, _) = c.read_bytes(s2, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        let (b3, _) = c.read_bytes(s3, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        let (br, _) = c.read_bytes(root, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(b1, 42u64.to_le_bytes());
+        assert_eq!(b2, 42u64.to_le_bytes());
+        assert_eq!(b3, 42u64.to_le_bytes());
+        assert_eq!(br, 42u64.to_le_bytes());
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_valid_two_phase_borrow_reserved_survives_foreign_read() {
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "two_phase", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        c.write_bytes(root, &10u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+
+        // Reserve a mutable borrow `&mut x`.
+        let r_mut = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r_mut), Some(Permission::Reserved { conflicted: false }));
+
+        // Foreign read through `root` (and through a shared borrow `&x`) BEFORE `r_mut` writes.
+        let s = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+        let (v1, _) = c.read_bytes(root, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        let (v2, _) = c.read_bytes(s, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(v1.try_into().unwrap()), 10);
+        assert_eq!(u64::from_le_bytes(v2.try_into().unwrap()), 10);
+
+        // Unprotected `Reserved` survives foreign reads!
+        assert_eq!(c.tag_permission(r_mut), Some(Permission::Reserved { conflicted: false }));
+
+        // Now `r_mut` performs its first write -> transitions `Reserved -> Active` (and disables `s`).
+        c.write_bytes(r_mut, &99u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r_mut), Some(Permission::Active));
+        assert_eq!(c.tag_permission(s), Some(Permission::Disabled));
+
+        // Reading through `r_mut` returns 99 cleanly.
+        let (v3, _) = c.read_bytes(r_mut, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(v3.try_into().unwrap()), 99);
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_valid_mutable_reborrow_chain() {
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "reborrow_chain", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+
+        // `&mut x` -> `&mut *r1` -> write via `r2` -> parent `r1` read & write -> root read.
+        let r1 = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        let r2 = c.retag_mut(r1, Some(8), loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r1), Some(Permission::Reserved { conflicted: false }));
+        assert_eq!(c.tag_permission(r2), Some(Permission::Reserved { conflicted: false }));
+
+        // Child write activates both `r2` and ancestor `r1`.
+        c.write_bytes(r2, &111u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r2), Some(Permission::Active));
+        assert_eq!(c.tag_permission(r1), Some(Permission::Active));
+
+        // Parent read is foreign to `r2` (`Active -> Frozen`), valid for `r1`.
+        let (b, _) = c.read_bytes(r1, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(b.try_into().unwrap()), 111);
+        assert_eq!(c.tag_permission(r2), Some(Permission::Frozen));
+        assert_eq!(c.tag_permission(r1), Some(Permission::Active));
+
+        // Parent write is foreign to `r2` (`Frozen -> Disabled`), valid for `r1`.
+        c.write_bytes(r1, &222u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r2), Some(Permission::Disabled));
+        assert_eq!(c.tag_permission(r1), Some(Permission::Active));
+
+        // Root read demotes `r1` to `Frozen`, reads 222 cleanly.
+        let (b2, _) = c.read_bytes(root, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(b2.try_into().unwrap()), 222);
+        assert_eq!(c.tag_permission(r1), Some(Permission::Frozen));
+
+        // Later use of invalidated child `r2` is UB!
+        let err = c.read_bytes(r2, 8, 8, AccessKind::Read, loc.clone()).unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation { permission: Permission::Disabled, .. }
+        ));
+
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_valid_unsafe_cell_interior_mutability() {
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "unsafe_cell", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        c.write_bytes(root, &1u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+
+        // Create `&UnsafeCell<T>` and two sibling `*mut T` raw pointers from it.
+        let cell = c.retag_interior_mut(root, Some(8), loc.clone()).unwrap();
+        assert!(cell.prov.unwrap().is_interior_mut);
+        let p1 = c.retag_raw(cell, loc.clone()).unwrap();
+        let p2 = c.retag_raw(cell, loc.clone()).unwrap();
+
+        // Also create an unrelated frozen `&T` directly from `root`.
+        let unrelated_shared = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+
+        // Alternating writes through sibling raw pointers derived from `UnsafeCell` are VALID!
+        c.write_bytes(p1, &50u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        c.write_bytes(p2, &75u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        let (v1, _) = c.read_bytes(p1, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(v1.try_into().unwrap()), 75);
+        c.write_bytes(p1, &88u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        let (v2, _) = c.read_bytes(p2, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(v2.try_into().unwrap()), 88);
+
+        // Meanwhile, the unrelated `&T` (`Frozen`) WAS invalidated by the write!
+        assert_eq!(c.tag_permission(unrelated_shared), Some(Permission::Disabled));
+        let err = c.read_bytes(unrelated_shared, 8, 8, AccessKind::Read, loc.clone()).unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation { permission: Permission::Disabled, .. }
+        ));
+
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_valid_unsafe_cell_bytecode_e2e() {
+        // Cell(i64=10) -> Lend(uniq=2, &UnsafeCell<i64>) -> p1 = AddressOf(cell), p2 = AddressOf(cell)
+        // -> write p1 = 30, write p2 = 70, read p1 -> 70!
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let prog = make_program(
+            vec![
+                // fn 0 (cell_user): var 0 is &UnsafeCell<i64>
+                vec![
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),       // var 1: PtrMut(p1)
+                    Instr::Op(Rhs::Place(Place { var: 1, path: vec![0] })),               // var 2: p1
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),       // var 3: PtrMut(p2)
+                    Instr::Op(Rhs::Place(Place { var: 3, path: vec![0] })),               // var 4: p2
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(2), Atom::Int(64), Atom::Int(30)]),
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(4), Atom::Int(64), Atom::Int(70)]),
+                    Instr::Mem(MemOp::ReadBits, vec![Atom::Var(2), Atom::Int(64)]),       // var 7: 70
+                    Instr::Ret(Atom::Var(7)),
+                ],
+                // fn 1 (owner): var 0 is cell root ref
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend { uniq: 2, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Ret(Atom::Var(2)),
+                ],
+                // fn 2 (main)
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(10), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["cell_user", "owner", "main"],
+            vec![],
+        );
+        let res = run_prog(prog, true).unwrap();
+        assert_eq!(res.value, "70");
+        assert!(res.stats.total_retags >= 3);
+    }
+
+    #[test]
+    fn tree_borrows_valid_split_borrow_disjoint_struct_fields() {
+        // 16-byte struct { a: i64 @ 0..8, b: i64 @ 8..16 }:
+        // FocusL field 0 + Lend(&mut) AND FocusL field 1 + Lend(&mut) simultaneously!
+        let struct_lay = Rc::new(Lay::Fields(0, vec![(0, Lay::Int(8, true)), (8, Lay::Int(8, true))]));
+        let laid = Rc::new(Laid { size: 16, align: 8, lay: (*struct_lay).clone() });
+        let i64_lay = Rc::new(Lay::Int(8, true));
+
+        let prog = make_program(
+            vec![
+                // fn 0 (inner): receives (ra: &mut i64, rb: &mut i64) both protected on disjoint ranges!
+                vec![
+                    Instr::Mem(MemOp::StoreL(Rc::clone(&i64_lay)), vec![Atom::Var(0), Atom::Int(100)]),
+                    Instr::Mem(MemOp::StoreL(Rc::clone(&i64_lay)), vec![Atom::Var(1), Atom::Int(200)]),
+                    Instr::Mem(MemOp::LoadL(Rc::clone(&i64_lay)), vec![Atom::Var(0)]), // var 4: 100
+                    Instr::Mem(MemOp::LoadL(Rc::clone(&i64_lay)), vec![Atom::Var(1)]), // var 5: 200
+                    Instr::Op(Rhs::Prim(Prim::Int(IntOp::Add, 64), vec![Atom::Var(4), Atom::Var(5)])),
+                    Instr::Ret(Atom::Var(6)),
+                ],
+                // fn 1 (lend_b): receives (ra, rb_root) -> lends rb as &mut into fn 0
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend {
+                        uniq: 1,
+                        r: Atom::Var(1),
+                        thunk: Atom::Var(2),
+                        pre: vec![Atom::Var(0)],
+                        post: vec![],
+                    },
+                    Instr::Ret(Atom::Var(3)),
+                ],
+                // fn 2 (owner): var 0 is struct ref -> FocusL(0), FocusL(1) -> Lend(uniq=1, field0) -> lend_b
+                vec![
+                    Instr::Mem(MemOp::FocusL(Rc::clone(&struct_lay)), vec![Atom::Var(0), Atom::Int(0)]), // var 1: &mut s.a
+                    Instr::Mem(MemOp::FocusL(Rc::clone(&struct_lay)), vec![Atom::Var(0), Atom::Int(1)]), // var 2: &mut s.b
+                    Instr::Op(Rhs::Closure(1, vec![])),                                                   // var 3: lend_b
+                    Instr::Lend {
+                        uniq: 1,
+                        r: Atom::Var(1),
+                        thunk: Atom::Var(3),
+                        pre: vec![],
+                        post: vec![Atom::Var(2)],
+                    },
+                    Instr::Ret(Atom::Var(4)),
+                ],
+                // fn 3 (main)
+                vec![
+                    Instr::Op(Rhs::Construct(0, vec![Atom::Int(1), Atom::Int(2)])),
+                    Instr::Op(Rhs::Closure(2, vec![])),
+                    Instr::Cell { init: Atom::Var(0), thunk: Atom::Var(1), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(2)),
+                ],
+            ],
+            vec!["inner", "lend_b", "owner", "main"],
+            vec![],
+        );
+        let res = run_prog(prog, true).unwrap();
+        assert_eq!(res.value, "300");
+    }
+
+    #[test]
+    fn tree_borrows_ub_aliasing_mut_refs_caught() {
+        // Case A: r1 = &mut x, r2 = &mut x, write r1, write r2 -> AliasingViolation!
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "alias_mut", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+
+        let r1 = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        let r2 = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+
+        c.write_bytes(r1, &1u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r1), Some(Permission::Active));
+        assert_eq!(c.tag_permission(r2), Some(Permission::Disabled));
+
+        let err = c
+            .write_bytes(r2, &2u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation {
+                alloc_id: AllocId(1),
+                access: AccessKind::Write,
+                permission: Permission::Disabled,
+                protected: false,
+                ..
+            }
+        ));
+
+        // Case B: sequential create r1 -> write r1 -> create r2 -> write r2 -> read/write r1 -> AliasingViolation!
+        let r3 = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        c.write_bytes(r3, &10u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        let r4 = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r3), Some(Permission::Frozen));
+        c.write_bytes(r4, &20u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r3), Some(Permission::Disabled));
+
+        let err_read = c.read_bytes(r3, 8, 8, AccessKind::Read, loc.clone()).unwrap_err();
+        assert!(matches!(
+            err_read,
+            MiriError::AliasingViolation { access: AccessKind::Read, permission: Permission::Disabled, .. }
+        ));
+        let err_write = c
+            .write_bytes(r3, &30u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(
+            err_write,
+            MiriError::AliasingViolation { access: AccessKind::Write, permission: Permission::Disabled, .. }
+        ));
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_ub_aliasing_mut_refs_bytecode_e2e() {
+        // Obtain two aliasing `&mut` refs via Lend(uniq=1, escape), write r1, write r2 -> AliasingViolation!
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let i64_lay = Rc::new(Lay::Int(8, true));
+        let prog = make_program(
+            vec![
+                // fn 0 (escape): returns borrowed ref
+                vec![Instr::Ret(Atom::Var(0))],
+                // fn 1 (owner): var 0 is cell root ref
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),                                                   // var 1
+                    Instr::Lend { uniq: 1, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] }, // var 2: r1 (&mut)
+                    Instr::Lend { uniq: 1, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] }, // var 3: r2 (&mut)
+                    Instr::Mem(MemOp::StoreL(Rc::clone(&i64_lay)), vec![Atom::Var(2), Atom::Int(11)]),    // write r1 -> r2 Disabled!
+                    Instr::Mem(MemOp::StoreL(Rc::clone(&i64_lay)), vec![Atom::Var(3), Atom::Int(22)]),    // write r2 -> UB!
+                    Instr::Mem(MemOp::LoadL(Rc::clone(&i64_lay)), vec![Atom::Var(2)]),
+                    Instr::Ret(Atom::Var(6)),
+                ],
+                // fn 2 (main)
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(0), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["escape", "owner", "main"],
+            vec![],
+        );
+        let err = run_prog(prog, false).unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation {
+                access: AccessKind::Write,
+                permission: Permission::Disabled,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("miri::aliasing-violation"));
+    }
+
+    #[test]
+    fn tree_borrows_ub_write_through_shared_ref_cast_to_mut_ptr_caught() {
+        // Direct checker API: &T cast to *mut T -> write -> WriteThroughSharedRef!
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "write_shared", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        let shared = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+        let raw_mut = c.retag_raw(shared, loc.clone()).unwrap();
+
+        let err = c
+            .write_bytes(raw_mut, &123u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::WriteThroughSharedRef {
+                alloc_id: AllocId(1),
+                access: AccessKind::Write,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("miri::write-through-shared-ref"));
+        c.free_heap(root, loc).unwrap();
+
+        // Bytecode E2E: Lend(uniq=0, &T) -> AddressOf -> WriteBits -> WriteThroughSharedRef!
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let prog = make_program(
+            vec![
+                // fn 0 (bad_writer): var 0 is &i64 (Frozen)
+                vec![
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),       // var 1: *mut i64 derived from &i64
+                    Instr::Op(Rhs::Place(Place { var: 1, path: vec![0] })),               // var 2: addr
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(2), Atom::Int(64), Atom::Int(999)]), // UB!
+                    Instr::Ret(Atom::Int(0)),
+                ],
+                // fn 1 (owner)
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend { uniq: 0, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Ret(Atom::Var(2)),
+                ],
+                // fn 2 (main)
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(5), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["bad_writer", "owner", "main"],
+            vec![],
+        );
+        let err2 = run_prog(prog, false).unwrap_err();
+        assert!(matches!(err2, MiriError::WriteThroughSharedRef { access: AccessKind::Write, .. }));
+    }
+
+    #[test]
+    fn tree_borrows_ub_raw_mutation_invalidates_live_shared_ref_caught() {
+        // Mutate x through raw *mut T while shared r = &x is still live, then read *r -> AliasingViolation (Disabled)!
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "raw_invalidates_shared", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        let raw_p = c.retag_raw(root, loc.clone()).unwrap();
+        let shared_r = c.retag_shared(root, Some(8), loc.clone()).unwrap();
+
+        assert_eq!(c.tag_permission(shared_r), Some(Permission::Frozen));
+        c.write_bytes(raw_p, &777u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(shared_r), Some(Permission::Disabled));
+
+        let err = c.read_bytes(shared_r, 8, 8, AccessKind::Read, loc.clone()).unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation {
+                access: AccessKind::Read,
+                permission: Permission::Disabled,
+                ..
+            }
+        ));
+        c.free_heap(root, loc).unwrap();
+
+        // Bytecode E2E: p = AddressOf(root), r = Lend(uniq=0, escape), WriteBits(p, 42), LoadL(r) -> AliasingViolation!
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let i64_lay = Rc::new(Lay::Int(8, true));
+        let prog = make_program(
+            vec![
+                vec![Instr::Ret(Atom::Var(0))],
+                vec![
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),       // var 1: PtrMut
+                    Instr::Op(Rhs::Place(Place { var: 1, path: vec![0] })),               // var 2: raw_p
+                    Instr::Op(Rhs::Closure(0, vec![])),                                   // var 3: escape
+                    Instr::Lend { uniq: 0, r: Atom::Var(0), thunk: Atom::Var(3), pre: vec![], post: vec![] }, // var 4: r (&i64)
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(2), Atom::Int(64), Atom::Int(42)]), // disables r!
+                    Instr::Mem(MemOp::LoadL(Rc::clone(&i64_lay)), vec![Atom::Var(4)]),    // UB: read Disabled r!
+                    Instr::Ret(Atom::Var(6)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(1), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["escape", "owner", "main"],
+            vec![],
+        );
+        let err2 = run_prog(prog, false).unwrap_err();
+        assert!(matches!(
+            err2,
+            MiriError::AliasingViolation {
+                access: AccessKind::Read,
+                permission: Permission::Disabled,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tree_borrows_ub_protector_foreign_write_and_read_during_call_caught() {
+        // 1. Direct API: foreign write on protected `&mut` (even before child write) -> immediate protector UB!
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "protector_api", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        let raw = c.retag_raw(root, loc.clone()).unwrap();
+        let arg_mut = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+        let prot_range = c.protect_tag(arg_mut, Some(8), &loc).unwrap();
+
+        let err_fw = c
+            .write_bytes(raw, &1u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(err_fw, MiriError::AliasingViolation { protected: true, .. }));
+
+        // 2. Direct API: foreign read on protected `Reserved` marks `conflicted: true`;
+        //    subsequent child write while still protected -> immediate protector UB!
+        let _ = c.read_bytes(raw, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(arg_mut), Some(Permission::Reserved { conflicted: true }));
+        let err_cw = c
+            .write_bytes(arg_mut, &2u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(err_cw, MiriError::AliasingViolation { protected: true, .. }));
+
+        // 3. Direct API: freeing allocation while protected tag is active -> immediate protector UB!
+        let err_free = c.free_heap(root, loc.clone()).unwrap_err();
+        assert!(matches!(err_free, MiriError::AliasingViolation { protected: true, access: AccessKind::Free, .. }));
+
+        // Once protector ends, conflicted flag clears and `arg_mut` can write!
+        c.unprotect_tag(arg_mut.prov.unwrap().alloc_id, arg_mut.prov.unwrap().tag, prot_range);
+        assert_eq!(c.tag_permission(arg_mut), Some(Permission::Reserved { conflicted: false }));
+        c.write_bytes(arg_mut, &3u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+
+        // 4. Direct API: protected `Active` `&mut` + foreign read -> immediate protector UB!
+        let prot2 = c.protect_tag(arg_mut, Some(8), &loc).unwrap();
+        let err_fr = c.read_bytes(raw, 8, 8, AccessKind::Read, loc.clone()).unwrap_err();
+        assert!(matches!(
+            err_fr,
+            MiriError::AliasingViolation { protected: true, permission: Permission::Active, .. }
+        ));
+        c.unprotect_tag(arg_mut.prov.unwrap().alloc_id, arg_mut.prov.unwrap().tag, prot2);
+        c.free_heap(root, loc).unwrap();
+
+        // 5. Bytecode E2E: callee receives protected `&mut` via `Lend(uniq=1)` AND raw ptr to same cell;
+        //    writing through raw ptr during call triggers immediate protector UB even without ever using `&mut`!
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let prog = make_program(
+            vec![
+                // fn 0 (callee): var 0 is protected `&mut i64`, var 1 is captured raw `*mut i64`
+                vec![
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(1), Atom::Int(64), Atom::Int(55)]), // protector UB!
+                    Instr::Ret(Atom::Int(0)),
+                ],
+                // fn 1 (owner): var 0 is cell root ref
+                vec![
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),       // var 1: PtrMut
+                    Instr::Op(Rhs::Place(Place { var: 1, path: vec![0] })),               // var 2: raw_p
+                    Instr::Op(Rhs::Closure(0, vec![Atom::Var(2)])),                       // var 3: callee capturing raw_p
+                    Instr::Lend { uniq: 1, r: Atom::Var(0), thunk: Atom::Var(3), pre: vec![], post: vec![] },
+                    Instr::Ret(Atom::Var(4)),
+                ],
+                // fn 2 (main)
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(9), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["callee", "owner", "main"],
+            vec![],
+        );
+        let err_e2e = run_prog(prog, false).unwrap_err();
+        assert!(matches!(
+            err_e2e,
+            MiriError::AliasingViolation {
+                protected: true,
+                access: AccessKind::Write,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tree_borrows_ub_demoted_mut_ref_write_after_foreign_read_caught() {
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "demoted_mut", 1);
+        let root = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        let r_mut = c.retag_mut(root, Some(8), loc.clone()).unwrap();
+
+        c.write_bytes(r_mut, &10u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r_mut), Some(Permission::Active));
+
+        // Foreign read demotes `r_mut` from `Active` to `Frozen`.
+        let _ = c.read_bytes(root, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(c.tag_permission(r_mut), Some(Permission::Frozen));
+
+        // Reading through `r_mut` is STILL allowed while `Frozen`!
+        let (v, _) = c.read_bytes(r_mut, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        assert_eq!(u64::from_le_bytes(v.try_into().unwrap()), 10);
+
+        // Writing through `r_mut` now is UB (`AliasingViolation`, demoted to Frozen)!
+        let err = c
+            .write_bytes(r_mut, &20u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            MiriError::AliasingViolation {
+                access: AccessKind::Write,
+                permission: Permission::Frozen,
+                ..
+            }
+        ));
+        c.free_heap(root, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_value_cell_aliasing_and_shared_write_caught() {
+        // Non-laid-out value cell (`Instr::Cell { lay: None }`):
+        // 1. Write through shared `&T` -> WriteThroughSharedRef
+        let prog_shared = make_program(
+            vec![
+                vec![
+                    Instr::Mem(MemOp::Store, vec![Atom::Var(0), Atom::Int(99)]),
+                    Instr::Ret(Atom::Int(0)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend { uniq: 0, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Ret(Atom::Var(2)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(1), thunk: Atom::Var(0), tail: false, lay: None },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["bad_store", "owner", "main"],
+            vec![],
+        );
+        let err1 = run_prog(prog_shared, false).unwrap_err();
+        assert!(matches!(err1, MiriError::WriteThroughSharedRef { access: AccessKind::Write, .. }));
+
+        // 2. Aliasing `&mut` on value cell -> AliasingViolation
+        let prog_alias = make_program(
+            vec![
+                vec![Instr::Ret(Atom::Var(0))],
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend { uniq: 1, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Lend { uniq: 1, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Mem(MemOp::Store, vec![Atom::Var(2), Atom::Int(5)]),
+                    Instr::Mem(MemOp::Load, vec![Atom::Var(3)]),
+                    Instr::Ret(Atom::Var(5)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(1), thunk: Atom::Var(0), tail: false, lay: None },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["escape", "owner", "main"],
+            vec![],
+        );
+        let err2 = run_prog(prog_alias, false).unwrap_err();
+        assert!(matches!(
+            err2,
+            MiriError::AliasingViolation { access: AccessKind::Read, permission: Permission::Disabled, .. }
+        ));
+    }
+
+    #[test]
+    fn tree_borrows_pointer_tag_roundtrips_through_memory() {
+        // Storing a `&T`-derived raw pointer into memory and reloading it must preserve its TagId
+        // so writing through the reloaded pointer still triggers WriteThroughSharedRef!
+        let mut c = MiriChecker::default();
+        let loc = Location::new(0, "tag_roundtrip", 1);
+        let target = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+        let slot = c.alloc_heap(8, 8, true, loc.clone()).unwrap();
+
+        let shared = c.retag_shared(target, Some(8), loc.clone()).unwrap();
+        let raw_from_shared = c.retag_raw(shared, loc.clone()).unwrap();
+
+        c.write_bytes(
+            slot,
+            &raw_from_shared.addr.to_le_bytes(),
+            8,
+            raw_from_shared.prov,
+            AccessKind::Write,
+            loc.clone(),
+        )
+        .unwrap();
+
+        let (bytes, reloaded_prov) = c.read_bytes(slot, 8, 8, AccessKind::Read, loc.clone()).unwrap();
+        let reloaded = MiriPointer {
+            addr: u64::from_le_bytes(bytes.try_into().unwrap()),
+            prov: reloaded_prov,
+        };
+        assert_eq!(reloaded.prov, raw_from_shared.prov);
+
+        let err = c
+            .write_bytes(reloaded, &123u64.to_le_bytes(), 8, None, AccessKind::Write, loc.clone())
+            .unwrap_err();
+        assert!(matches!(err, MiriError::WriteThroughSharedRef { .. }));
+
+        c.free_heap(slot, loc.clone()).unwrap();
+        c.free_heap(target, loc).unwrap();
+    }
+
+    #[test]
+    fn tree_borrows_opt_out_flag_disables_aliasing_checks() {
+        let laid = Rc::new(Laid { size: 8, align: 8, lay: Lay::Int(8, true) });
+        let prog = make_program(
+            vec![
+                vec![
+                    Instr::Mem(MemOp::AddressOf, vec![Atom::Var(0), Atom::Int(0)]),
+                    Instr::Op(Rhs::Place(Place { var: 1, path: vec![0] })),
+                    Instr::Mem(MemOp::WriteBits, vec![Atom::Var(2), Atom::Int(64), Atom::Int(42)]),
+                    Instr::Mem(MemOp::ReadBits, vec![Atom::Var(2), Atom::Int(64)]),
+                    Instr::Ret(Atom::Var(4)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(0, vec![])),
+                    Instr::Lend { uniq: 0, r: Atom::Var(0), thunk: Atom::Var(1), pre: vec![], post: vec![] },
+                    Instr::Ret(Atom::Var(2)),
+                ],
+                vec![
+                    Instr::Op(Rhs::Closure(1, vec![])),
+                    Instr::Cell { init: Atom::Int(5), thunk: Atom::Var(0), tail: false, lay: Some(laid) },
+                    Instr::Ret(Atom::Var(1)),
+                ],
+            ],
+            vec!["bad_writer", "owner", "main"],
+            vec![],
+        );
+        let bytes = image::write(&prog);
+        // Enabled by default -> catches WriteThroughSharedRef
+        assert!(matches!(
+            run_miri(&bytes),
+            Err(MiriError::WriteThroughSharedRef { .. })
+        ));
+        // Opt-out (`tree_borrows: false`) -> succeeds with value "42"
+        let res = run_miri_with_config(
+            &bytes,
+            VecDeque::new(),
+            MiriConfig { check_leaks: true, strict_pointer_offset: true, tree_borrows: false },
+        )
+        .unwrap();
+        assert_eq!(res.value, "42");
     }
 }
