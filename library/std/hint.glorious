@@ -1,0 +1,79 @@
+// Optimizer, CPU spin-wait, branch-prediction, and cache-prefetch hints.
+// Backed by hardware-native builtins in `runtime/intrinsics.c` (`pause`/`yield`,
+// inline-asm compiler barrier, `__builtin_expect`, `__builtin_unreachable`,
+// `__builtin_prefetch`).
+
+use std::ptr::{Ptr, PtrMut, addr, addr_mut};
+
+extern "C" {
+    fn glo_intr_spin_loop();
+    fn glo_intr_black_box_bytes(at: usize, len: usize);
+    fn glo_intr_likely(cond: i32) -> i32;
+    fn glo_intr_unlikely(cond: i32) -> i32;
+    fn glo_intr_assume(cond: i32);
+    fn glo_intr_unreachable();
+    fn glo_intr_prefetch_read(at: usize);
+    fn glo_intr_prefetch_write(at: usize);
+}
+
+// Signals the processor that the thread is inside a busy-wait spin loop
+// (`pause` on x86-64, `yield` on ARM64), reducing power and pipeline hazards.
+pub fn spin_loop() {
+    unsafe { glo_intr_spin_loop() }
+}
+
+// Identity function that acts as an opaque optimization barrier so the
+// compiler cannot constant-fold or dead-code-eliminate microbenchmark inputs
+// or results. Works for all types including strictly linear `Use<[1, 1]>` values.
+pub fn black_box<T>(x: T) -> T where T: Use<[1, 1]> {
+    unsafe {
+        let slot: [T; 1] = [x];
+        let p = fixed_ptr(&slot);
+        glo_intr_black_box_bytes(ptr_mut_address(p), size_of<T>());
+        let out: T = read_out(ptr_ref(p));
+        let _: () = transmute(slot);
+        out
+    }
+}
+
+// Hints to the optimizer that `cond` is usually `true`.
+pub fn likely(cond: Bool) -> Bool {
+    unsafe { glo_intr_likely(if(cond) { 1i32 } else { 0i32 }) != 0i32 }
+}
+
+// Hints to the optimizer that `cond` is usually `false`.
+pub fn unlikely(cond: Bool) -> Bool {
+    unsafe { glo_intr_unlikely(if(cond) { 1i32 } else { 0i32 }) != 0i32 }
+}
+
+// Tells the optimizer that `cond` is guaranteed to be `true`.
+// Unsafe: passing `false` is immediate undefined behavior.
+pub unsafe fn assume(cond: Bool) {
+    glo_intr_assume(if(cond) { 1i32 } else { 0i32 })
+}
+
+// Tells the optimizer that this code path is statically unreachable.
+// Unsafe: reaching this call at runtime is immediate undefined behavior.
+pub unsafe fn unreachable_unchecked<T>() -> T where T: Use<[1, 1]> {
+    glo_intr_unreachable();
+    abort("entered unreachable_unchecked")
+}
+
+// Hints the CPU to prefetch the cache line containing `p` for reading.
+pub fn prefetch_read<T>(p: Ptr<T>) where T: Use<[1, 1]> {
+    unsafe { glo_intr_prefetch_read(addr(p)) }
+}
+
+// Hints the CPU to prefetch the cache line containing `p` for writing.
+pub fn prefetch_write<T>(p: PtrMut<T>) where T: Use<[1, 1]> {
+    unsafe { glo_intr_prefetch_write(addr_mut(p)) }
+}
+
+// Address-based cache prefetch hints for raw-address data structures.
+pub fn prefetch_read_addr(address: usize) {
+    unsafe { glo_intr_prefetch_read(address) }
+}
+
+pub fn prefetch_write_addr(address: usize) {
+    unsafe { glo_intr_prefetch_write(address) }
+}

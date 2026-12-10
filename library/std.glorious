@@ -61,3 +61,7 @@ pub mod cuda;
 pub mod vulkan;
 pub mod android;
 pub mod wasm;
+pub mod atomic;
+pub mod mem;
+pub mod hint;
+pub mod bits;
