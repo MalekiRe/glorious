@@ -2236,7 +2236,8 @@ fn emit_fiber_handle(
     let ((fields, size, calign), given) = (caps_of(&arg_lays_of(g, fr, caps)), handler_given(p, hret, dl));
     let base = if(calign > 16) { calign } else { 16 };
     let caps_from = align_up(24 + max1(given.size), base) + (if(calign <= 8) { 0 } else { 8 });
-    let data = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([k_i64(fc, (caps_from + size) as i64), k_i64(fc, base as i64)]));
+    let kclo_off = align_up(caps_from + size, 8);
+    let data = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([k_i64(fc, (kclo_off + 16) as i64), k_i64(fc, base as i64)]));
     when(caps.len() > 0) { fill_fields(cx, fc, p, fr, ptr_off(fc, data, caps_from), &fields, caps) };
     let env_v = if(caps.len() == 0) { k_ptr0(fc) } else { ptr_off(fc, data, caps_from) };
     let (tfun, tcode, tenv0) = resolve_callee(cx, fc, p, fr, th, true);
@@ -2262,9 +2263,9 @@ fn emit_fiber_handle(
     let (df_f, df_st, df_out) = (dfc0.f.params[0], dfc0.f.params[1], dfc0.f.params[2]);
     Vec::push(&mut cx.sp.fns, dfc0.f);
 
-    // 3. Emit per-op resumption closures `g_resumeK_o(env, out, a0) -> i32`
+    // 3. Emit per-op resumption closures `g_resumeK_o(env, out, a0) -> i32` (only for non-direct arms)
     let mut resume_sids: HashMap<usize, usize> = HashMap::new();
-    for_n(ops.len()) { k => let (o, _) = ops[k]; when(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
+    for_n(ops.len()) { k => let (o, arm) = ops[k]; when(not(HashMap::contains_key(&g.direct, &arm))) { when(HashMap::get(&g.effects.resumed_at, &o)) { vlr =>
         let (vl, rsid) = (*vlr, cx.fn_base + cx.sp.fns.len());
         let mut rfc = new_helper_fc(rsid, str_cat(("g_resume", dsid, "_", o)), STy::I32, &Vec::from_array([STy::Ptr, STy::Ptr, STy::Ptr]));
         let (re, ro, ra) = (rfc.f.params[0], rfc.f.params[1], rfc.f.params[2]);
@@ -2276,16 +2277,21 @@ fn emit_fiber_handle(
         let rv = call_sfn(&mut rfc, dsid, STy::I32, &Vec::from_array([ep, rst, ro]));
         b_ret(&mut rfc, rv);
         Vec::push(&mut cx.sp.fns, rfc.f); HashMap::insert(&mut resume_sids, o, rsid); ()
-    } };
+    } } };
 
-    // 4. Populate driver body `g_driveK` using a temporary FnCtx!
+    // 4. Populate driver body `g_driveK` using a temporary FnCtx with an O(1)-stack iterative loop!
     let mut dfc = wrap_helper_fc(replace(&mut cx.sp.fns[d_idx], new_sfn(0, NO, String::new(), STy::I32)), 0, df_f, df_out);
     let dd = ld_p_off(&mut dfc, df_f, 40);
     let cp0 = ld_p_off(&mut dfc, dd, 16);
     let cp = if(caps.len() > 0) { let b = alloc_buf(&mut dfc, max1(size), 16); copy_mem(&mut dfc, b, cp0, size); b } else { cp0 };
-    let (b_st1, b_c3, b_st3, b_c2, b_st2, b_wr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
     let (k1, k3, k2, m1, np2) = (k_i64(&mut dfc, 1i64), k_i64(&mut dfc, 3i64), k_i64(&mut dfc, 2i64), k_i64(&mut dfc, -1i64), k_ptr0(&mut dfc));
-    let is1 = b_cmp(&mut dfc, SCmp::Eq, df_st, k1); b_cbr(&mut dfc, is1, b_st1, b_c3);
+    let b_loop = sfn_block(&mut dfc.f);
+    let cur_st = sfn_block_param(&mut dfc.f, b_loop, STy::I64);
+    let e_sp = sfn_push_args(&mut dfc.f, &Vec::from_array([df_st]));
+    dfc.f.blocks[0].term = STerm::Br(b_loop, e_sp);
+    dfc.cur_bb = b_loop;
+    let (b_st1, b_c3, b_st3, b_c2, b_st2, b_wr) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+    let is1 = b_cmp(&mut dfc, SCmp::Eq, cur_st, k1); b_cbr(&mut dfc, is1, b_st1, b_c3);
 
     // st == 1 (normal completion)
     dfc.cur_bb = b_st1;
@@ -2296,7 +2302,7 @@ fn emit_fiber_handle(
     call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); b_ret(&mut dfc, r1);
 
     // st == 3 (aborting raise / unwind)
-    dfc.cur_bb = b_c3; let is3 = b_cmp(&mut dfc, SCmp::Eq, df_st, k3); b_cbr(&mut dfc, is3, b_st3, b_c2);
+    dfc.cur_bb = b_c3; let is3 = b_cmp(&mut dfc, SCmp::Eq, cur_st, k3); b_cbr(&mut dfc, is3, b_st3, b_c2);
     dfc.cur_bb = b_st3;
     let (b_st3_prop, b_st3_sw, tg3) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f), tls_ld_i64(cx, &mut dfc, 24));
     let is_r = b_cmp(&mut dfc, SCmp::Eq, tg3, m1); b_cbr(&mut dfc, is_r, b_st3_sw, b_st3_prop);
@@ -2313,7 +2319,7 @@ fn emit_fiber_handle(
     dfc.cur_bb = b_st3_prop; call_ext_v(cx, &mut dfc, "glo3_fiber_free", &Vec::from_array([df_f])); let o3 = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o3);
 
     // st == 2 (suspended effect)
-    dfc.cur_bb = b_c2; let is2 = b_cmp(&mut dfc, SCmp::Eq, df_st, k2); b_cbr(&mut dfc, is2, b_st2, b_wr);
+    dfc.cur_bb = b_c2; let is2 = b_cmp(&mut dfc, SCmp::Eq, cur_st, k2); b_cbr(&mut dfc, is2, b_st2, b_wr);
     dfc.cur_bb = b_st2;
     let (pop, pay2, b_fwd) = (ld_i64_off(&mut dfc, df_f, 56), ld_p_off(&mut dfc, df_f, 64), sfn_block(&mut dfc.f));
     let (res_ops, sw2_s) = (filter_map_n(ops.len()) { k => some_if(HashMap::contains_key(&g.effects.resumed_at, &ops[k].0), ops[k]) }, dfc.f.sw_cases.len());
@@ -2324,10 +2330,30 @@ fn emit_fiber_handle(
         let (o, arm) = res_ops[k];
         let (takes, ar) = (match(sig_of(p, arm)) { Some(sg) => sg.params.len, None => 0 }, HashMap::get_or(&g.effects.arity, &o, 0));
         if(takes > ar) {
-            let kclo = alloc_buf(&mut dfc, 16, 8);
-            let rfp = e_op(&mut dfc, STy::Ptr, SOp::FnAddr(HashMap::get_or(&resume_sids, &o, 0)));
-            st_clo(&mut dfc, kclo, rfp, df_f);
-            let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, pay2, kclo, df_out); b_ret(&mut dfc, r)
+            if(HashMap::contains_key(&g.direct, &arm)) {
+                // Direct tail-resumptive arm: call directly and loop iteratively in O(1) stack!
+                let darm = direct_of(&g.direct, arm);
+                let vl = HashMap::get_or(&g.effects.resumed_at, &o, Laid { lay: 0, size: 0, align: 1 });
+                let res_buf = alloc_buf(&mut dfc, max1(vl.size), max1(vl.align));
+                let dr = emit_call_from_buf_sfn(cx, &mut dfc, p, darm, cp, pay2, np2, res_buf);
+                let (b_dunw, b_dok) = (sfn_block(&mut dfc.f), sfn_block(&mut dfc.f));
+                let dr1 = coerce(&mut dfc, dr, STy::I1, false);
+                b_cbr(&mut dfc, dr1, b_dunw, b_dok);
+                dfc.cur_bb = b_dunw;
+                let sv = call_ext(cx, &mut dfc, "glo3_save", STy::Ptr, &Vec::new());
+                let _ = call_ext(cx, &mut dfc, "glo3_cancel_callable", STy::I8, &Vec::from_array([df_f]));
+                call_ext_v(cx, &mut dfc, "glo3_restore", &Vec::from_array([sv]));
+                let o_u = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o_u);
+                dfc.cur_bb = b_dok;
+                let st_d = call_sfn(&mut dfc, run_sid, STy::I64, &Vec::from_array([df_f, res_buf]));
+                let d_sp = sfn_push_args(&mut dfc.f, &Vec::from_array([st_d]));
+                dfc.f.blocks[b_dok].term = STerm::Br(b_loop, d_sp)
+            } else {
+                let kclo = ptr_off(&mut dfc, dd, kclo_off);
+                let rfp = e_op(&mut dfc, STy::Ptr, SOp::FnAddr(HashMap::get_or(&resume_sids, &o, 0)));
+                st_clo(&mut dfc, kclo, rfp, df_f);
+                let r = emit_call_from_buf_sfn(cx, &mut dfc, p, arm, cp, pay2, kclo, df_out); b_ret(&mut dfc, r)
+            }
         } else {
             let (_, psize, _) = tuple_of(&sig_params(p, arm));
             let kept = alloc_buf(&mut dfc, max1(psize), 16);
@@ -2346,7 +2372,8 @@ fn emit_fiber_handle(
     call_ext_v(cx, &mut dfc, "glo3_unwind_cancel", &Vec::new()); let o2 = k_i32(&mut dfc, 1i64); b_ret(&mut dfc, o2);
     dfc.cur_bb = b_fr;
     let st2 = call_sfn(&mut dfc, run_sid, STy::I64, &Vec::from_array([df_f, sr]));
-    let dr2 = call_sfn(&mut dfc, dsid, STy::I32, &Vec::from_array([df_f, st2, df_out])); b_ret(&mut dfc, dr2);
+    let f_sp = sfn_push_args(&mut dfc.f, &Vec::from_array([st2]));
+    dfc.f.blocks[b_fr].term = STerm::Br(b_loop, f_sp);
     dfc.cur_bb = b_wr; call_ext_v(cx, &mut dfc, "glo3_wrong", &Vec::new()); dfc.f.blocks[b_wr].term = STerm::Unreachable;
     cx.sp.fns[d_idx] = dfc.f;
 

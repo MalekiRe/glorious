@@ -724,46 +724,63 @@ unsafe fn asleep_for(asked: usize, left: usize) {
 }
 
 // Run a computation with the operating system answering what it asks for.
+// Owned-String wrappers so `run_host` handler arms stay direct tail-resumptive (no fiber/Drop-guard capturing `k`).
+unsafe fn read_path_s(path: String) -> Result<Vec<u8>, IoError> { read_path(String::as_str(&path)) }
+unsafe fn write_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { write_path(String::as_str(&path), bytes) }
+unsafe fn write_path_atomic_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { write_path_atomic(String::as_str(&path), bytes) }
+unsafe fn names_in_s(path: String) -> Result<Vec<String>, IoError> { names_in(String::as_str(&path)) }
+unsafe fn kind_of_s(path: String) -> Result<FileKind, IoError> { kind_of(String::as_str(&path)) }
+unsafe fn on_path_s(path: String, which: i64) -> Result<(), IoError> { on_path(String::as_str(&path), which) }
+unsafe fn run_to_end_s(program: String, args: Vec<String>, input: Vec<u8>) -> Result<Finished, IoError> { run_to_end(String::as_str(&program), &args, input) }
+unsafe fn write_diag_s(text: String) -> Result<(), IoError> { match(write_all(2i32, String::into_bytes(text + "\n"))) { Ok(_) => Ok(()), Err(e) => Err(e) } }
+unsafe fn look_up_s(name: String) -> Result<Option<String>, IoError> { look_up(String::as_str(&name)) }
+unsafe fn status_of_s(path: String, follow: Bool) -> Result<Metadata, IoError> { status_of(String::as_str(&path), follow) }
+unsafe fn append_path_s(path: String, bytes: Vec<u8>) -> Result<(), IoError> { append_path(String::as_str(&path), bytes) }
+unsafe fn renamed_s(from: String, to_: String) -> Result<(), IoError> { renamed(String::as_str(&from), String::as_str(&to_)) }
+unsafe fn set_var_s(name: String, value: String) -> Result<(), IoError> { set_variable(String::as_str(&name), Some(String::as_str(&value))) }
+unsafe fn remove_var_s(name: String) -> Result<(), IoError> { set_variable(String::as_str(&name), None) }
+unsafe fn change_dir_s(path: String) -> Result<(), IoError> { change_dir(String::as_str(&path)) }
+unsafe fn opened_s(path: String, mode: i32) -> Result<i32, IoError> { opened(String::as_str(&path), mode) }
+unsafe fn spawned_s(program: String, args: Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> { spawned(String::as_str(&program), &args, modes) }
+
 pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle, ChildProcess | e}) -> T / {| e} where T: Use<[1, 1]> {
     // (The network is `std::net`'s to answer.)
     handle(run_net(main)) {
-        read_file(path, k) => k(unsafe { read_path(String::as_str(&path)) }),
-        write_file(path, bytes, k) => k(unsafe { write_path(String::as_str(&path), bytes) }),
-        write_file_atomic(path, bytes, k) => k(unsafe { write_path_atomic(String::as_str(&path), bytes) }),
-        list_dir(path, k) => k(unsafe { names_in(String::as_str(&path)) }),
-        file_kind(path, k) => k(unsafe { kind_of(String::as_str(&path)) }),
-        make_dir(path, k) => k(unsafe { on_path(String::as_str(&path), 0) }),
-        remove_file(path, k) => k(unsafe { on_path(String::as_str(&path), 1) }),
-        remove_dir(path, k) => k(unsafe { on_path(String::as_str(&path), 2) }),
-        run_process(program, args, input, k) => k(unsafe { run_to_end(String::as_str(&program), &args, input) }),
+        read_file(path, k) => k(unsafe { read_path_s(path) }),
+        write_file(path, bytes, k) => k(unsafe { write_path_s(path, bytes) }),
+        write_file_atomic(path, bytes, k) => k(unsafe { write_path_atomic_s(path, bytes) }),
+        list_dir(path, k) => k(unsafe { names_in_s(path) }),
+        file_kind(path, k) => k(unsafe { kind_of_s(path) }),
+        make_dir(path, k) => k(unsafe { on_path_s(path, 0) }),
+        remove_file(path, k) => k(unsafe { on_path_s(path, 1) }),
+        remove_dir(path, k) => k(unsafe { on_path_s(path, 2) }),
+        run_process(program, args, input, k) => k(unsafe { run_to_end_s(program, args, input) }),
         // (Nothing is held back to be written: every write is the system's
         // at once.)
         exit(code) => unsafe { _exit(code) }; unreachable("the process has ended"),
-        write_diagnostic(text, k) => k(unsafe {
-            match(write_all(2i32, String::into_bytes(text + "\n"))) { Ok(_) => Ok(()), Err(e) => Err(e) }
-        }),
-        env(name, k) => k(unsafe { look_up(String::as_str(&name)) }),
+        write_diagnostic(text, k) => k(unsafe { write_diag_s(text) }),
+        env(name, k) => k(unsafe { look_up_s(name) }),
         current_dir(k) => k(unsafe { where_now() }),
         args(k) => k(unsafe { arguments() }),
         now(k) => k(unsafe { clock(0i32) }),
         monotonic(k) => k(unsafe { clock(1i32) }),
         random_bytes(n, k) => k(unsafe { chance(n) }),
-        file_metadata(path, follow, k) => k(unsafe { status_of(String::as_str(&path), follow) }),
-        append_file(path, bytes, k) => k(unsafe { append_path(String::as_str(&path), bytes) }),
-        rename_path(from, to_, k) => k(unsafe { renamed(String::as_str(&from), String::as_str(&to_)) }),
+        file_metadata(path, follow, k) => k(unsafe { status_of_s(path, follow) }),
+        append_file(path, bytes, k) => k(unsafe { append_path_s(path, bytes) }),
+        rename_path(from, to_, k) => k(unsafe { renamed_s(from, to_) }),
         env_vars(k) => k(unsafe { variables() }),
         home_dir(k) => k(unsafe { home() }),
-        set_env(name, value, k) => k(unsafe { set_variable(String::as_str(&name), Some(String::as_str(&value))) }),
-        remove_env(name, k) => k(unsafe { set_variable(String::as_str(&name), None) }),
-        change_current_dir(path, k) => k(unsafe { change_dir(String::as_str(&path)) }),
+        set_env(name, value, k) => k(unsafe { set_var_s(name, value) }),
+        remove_env(name, k) => k(unsafe { remove_var_s(name) }),
+        change_current_dir(path, k) => k(unsafe { change_dir_s(path) }),
         sleep(d, k) => k(unsafe { asleep(d) }),
-        file_open(path, mode, k) => k(unsafe { opened(String::as_str(&path), mode) }),
+        file_open(path, mode, k) => k(unsafe { opened_s(path, mode) }),
         file_read(fd, most, k) => k(unsafe { read_some(fd, most) }),
         file_write(fd, bytes, k) => k(unsafe { write_all(fd, bytes) }),
         file_seek(fd, offset, whence, k) => k(unsafe { sought(fd, offset, whence) }),
         file_sync(fd, k) => k(unsafe { answered(fsync(fd)) }),
         file_close(fd, k) => k(unsafe { answered(close(fd)) }),
-        child_spawn(program, args, modes, k) => k(unsafe { spawned(String::as_str(&program), &args, modes) }),
+        child_spawn(program, args, modes, k) => k(unsafe { spawned_s(program, args, modes) }),
         child_wait(pid, block, k) => k(unsafe { waited(pid, block) }),
         child_kill(pid, k) => k(unsafe { answered(kill(pid, 9i32)) }),
         child_terminate(pid, k) => k(unsafe { answered(kill(pid, 15i32)) }),

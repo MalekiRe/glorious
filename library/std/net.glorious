@@ -906,6 +906,8 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
 
 // Run a computation with the operating system's sockets answering what it
 // asks of the network.
+unsafe fn resolve_on_s(host: String, port: u16) -> Result<Vec<SocketAddr>, IoError> { resolve_on(String::as_str(&host), port) }
+
 pub fn run_net<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {| e} where T: Use<[1, 1]> {
     handle(main()) {
         socket_connect(addr, timeout, k) => k(unsafe { connect_to(addr, timeout) }),
@@ -920,7 +922,7 @@ pub fn run_net<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {| e} where 
         socket_shutdown(fd, how, k) => k(unsafe { shutdown_on(fd, how) }),
         socket_address(fd, peer, k) => k(unsafe { address_of(fd, peer) }),
         socket_set(fd, option, k) => k(unsafe { set_option(fd, option) }),
-        resolve_host(host, port, k) => k(unsafe { resolve_on(String::as_str(&host), port) }),
+        resolve_host(host, port, k) => k(unsafe { resolve_on_s(host, port) }),
         x => x
     }
 }
