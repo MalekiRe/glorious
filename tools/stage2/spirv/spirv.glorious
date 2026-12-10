@@ -27,8 +27,9 @@ use crate::stage2::core::{
     GPU_VERTEX_ID, GPU_INSTANCE_ID, GPU_FRAG_COORD_X, GPU_FRAG_COORD_Y,
     GM_SYNCTHREADS, GM_SYNCWARP, GM_MEMBAR_CTA, GM_MEMBAR_GL,
     GM_LD_GLOBAL_F32, GM_ST_GLOBAL_F32, GM_LD_GLOBAL_U32, GM_ST_GLOBAL_U32,
-    GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4, GM_ATOMIC_ADD_U32,
+    GM_LD_GLOBAL_F32X4, GM_ST_GLOBAL_F32X4, GM_LD_GLOBAL_U32X4, GM_ST_GLOBAL_U32X4, GM_ATOMIC_ADD_U32,
     GM_LD_SHARED_F32, GM_ST_SHARED_F32, GM_LD_SHARED_U32, GM_ST_SHARED_U32,
+    GM_LD_SHARED_F32X4, GM_ST_SHARED_F32X4, GM_LD_SHARED_U32X4, GM_ST_SHARED_U32X4,
     GM_SET_POSITION, GM_SET_FRAG_COLOR
 };
 use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SFn, SProg, build_ssa_gpu};
@@ -515,7 +516,7 @@ fn emit_spv_inst(
                 w4(out, 171u32, m.t_bool, rid, va, k0)
             } else {
                 match(cop) {
-                    SCast::Bitcast => w3(out, 124u32, rty, rid, va),
+                    SCast::Bitcast => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 124u32, rty, rid, va) },
                     SCast::ZExt => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 113u32, rty, rid, va) },
                     SCast::SExt => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 114u32, rty, rid, va) },
                     SCast::Trunc => if(spv_ty(m, st) == rty) { w3(out, 83u32, rty, rid, va) } else { w3(out, 113u32, rty, rid, va) },
@@ -650,26 +651,49 @@ fn emit_spv_gpu_mem(
         if(k == GM_LD_GLOBAL_F32 or { k == GM_LD_GLOBAL_U32 }) { spv_load_u32_or_f32(m, out, k == GM_LD_GLOBAL_U32, rid, ptr) }
         else if(k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 }) { spv_store_u32_or_f32(m, out, k == GM_ST_GLOBAL_U32, ptr, val_id[arg_v(2)]) }
         else { wv(out, 234u32, fixed_slice(&[m.t_u32, rid, ptr, k_u32(m, 1u32), k_u32(m, 0u32), val_id[arg_v(2)]])) }
-    } else if(k == GM_LD_GLOBAL_F32X4 or { k == GM_ST_GLOBAL_F32X4 }) {
+    } else if(k == GM_LD_GLOBAL_F32X4 or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_LD_GLOBAL_U32X4 } or { k == GM_ST_GLOBAL_U32X4 }) {
+        let is_u32 = k == GM_LD_GLOBAL_U32X4 or { k == GM_ST_GLOBAL_U32X4 };
+        let is_ld = k == GM_LD_GLOBAL_F32X4 or { k == GM_LD_GLOBAL_U32X4 };
         let gv = param_buf[arg_v(0)];
         when(gv == 0u32) {
             let ctx = spv_fn_label(f);
-            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": global f32x4 pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")))
+            fail_spv(str_cat(("spirv: ", ctx.as_str(), ": global v4 pointer must be a shader buffer parameter (derived pointer arithmetic is not allowed for Vulkan StorageBuffers)")))
         };
         let idx32 = spv_u32_idx(m, out, f, val_id, arg_v(1));
         let base = fresh_id(); w4(out, 196u32, m.t_u32, base, idx32, k_u32(m, 2u32));
-        if(k == GM_LD_GLOBAL_F32X4) {
+        if(is_ld) {
             when(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res_v }) { j =>
                 let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
                 for_n(4) { lane => when(vs[lane] != SNO) {
                     let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
-                    let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32); spv_load_u32_or_f32(m, out, false, val_id[vs[lane]], ptr)
+                    let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32); spv_load_u32_or_f32(m, out, is_u32, val_id[vs[lane]], ptr)
                 } }
             }
         } else {
             for_n(4) { lane =>
                 let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
-                let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32); spv_store_u32_or_f32(m, out, false, ptr, val_id[arg_v(2 + lane)])
+                let ptr = spv_buf_elem_ptr(m, out, gv, li, STy::I32); spv_store_u32_or_f32(m, out, is_u32, ptr, val_id[arg_v(2 + lane)])
+            }
+        }
+    } else if(k == GM_LD_SHARED_F32X4 or { k == GM_ST_SHARED_F32X4 } or { k == GM_LD_SHARED_U32X4 } or { k == GM_ST_SHARED_U32X4 }) {
+        let is_u32 = k == GM_LD_SHARED_U32X4 or { k == GM_ST_SHARED_U32X4 };
+        let is_ld = k == GM_LD_SHARED_F32X4 or { k == GM_LD_SHARED_U32X4 };
+        let sm = ensure_smem(m, f.smem_bytes); when(not(iface.contains(&sm))) { Vec::push(iface, sm) };
+        let base = fresh_id(); w4(out, 194u32, m.t_u32, base, val_id[arg_v(0)], k_u32(m, 2u32));
+        if(is_ld) {
+            when(find_idx(v4_outs.len()) { j => v4_outs[j].0 == res_v }) { j =>
+                let (_, v0, v1, v2, v3) = v4_outs[j]; let vs = [v0, v1, v2, v3];
+                for_n(4) { lane => when(vs[lane] != SNO) {
+                    let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
+                    let ptr = fresh_id(); w4(out, 65u32, m.t_ptr_wg_u32, ptr, sm, li);
+                    spv_load_u32_or_f32(m, out, is_u32, val_id[vs[lane]], ptr)
+                } }
+            }
+        } else {
+            for_n(4) { lane =>
+                let li = if(lane == 0) { base } else { let t = fresh_id(); w4(out, 128u32, m.t_u32, t, base, k_u32(m, lane as u32)); t };
+                let ptr = fresh_id(); w4(out, 65u32, m.t_ptr_wg_u32, ptr, sm, li);
+                spv_store_u32_or_f32(m, out, is_u32, ptr, val_id[arg_v(1 + lane)])
             }
         }
     } else if(k == GM_LD_SHARED_F32 or { k == GM_LD_SHARED_U32 } or { k == GM_ST_SHARED_F32 } or { k == GM_ST_SHARED_U32 }) {

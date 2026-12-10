@@ -39,7 +39,8 @@ use crate::stage2::core::{
     GM_MMA_M16N8K8_TF32, GM_MMA_M16N8K16_F16, GM_MMA_M16N8K16_BF16, GM_MMA_M16N8K16_F16_F16, GM_MMA_M16N8K32_S8,
     GM_LDMATRIX_X2, GM_LDMATRIX_X2_TRANS, GM_LDMATRIX_X4, GM_LDMATRIX_X4_TRANS
 };
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, u64_bits, build_ssa_gpu};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, sty_eq, u64_bits, build_ssa_gpu};
+use crate::stage2::ssa::ir::{sfn_emit, sfn_push_args};
 use crate::stage2::ssa::opt::{fold_if_chains_to_switch, pass_fp_promote_gpu};
 use crate::stage2::native::analysis::{reached_fns, clause_at};
 
@@ -1749,6 +1750,39 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
     }
 }
 
+fn fold_ptx_select_diamonds(f: &mut SFn) {
+    let nb = f.blocks.len();
+    for_n(nb) { bi =>
+        match(f.blocks[bi].term) {
+            STerm::CondBr(c, tb, tsp, fb, fsp) =>
+                when(c < f.val_tys.len() and { f.val_tys[c] is STy::I1 }) {
+                    let resolve = fn(bb: usize, sp: Span) -> Option<(usize, usize)> {
+                        if(sp.len == 1) { Some((bb, f.args[sp.start])) }
+                        else if(sp.len == 0 and { bb < nb } and { bb != bi } and { f.blocks[bb].params.len() == 0 } and { blk_is_empty(f, bb) }) {
+                            match(f.blocks[bb].term) {
+                                STerm::Br(j, jsp) => if(jsp.len == 1) { Some((j, f.args[jsp.start])) } else { None },
+                                _ => None
+                            }
+                        } else { None }
+                    };
+                    match((resolve(tb, tsp), resolve(fb, fsp))) {
+                        (Some((tj, tv)), Some((fj, fv))) =>
+                            when(tj == fj and { tj < nb } and { tj != bi } and { f.blocks[tj].params.len() == 1 }) {
+                                let dty = f.val_tys[f.blocks[tj].params[0]];
+                                when(not(dty is STy::Void) and { sty_eq(f.val_tys[tv], dty) } and { sty_eq(f.val_tys[fv], dty) }) {
+                                    let sv = sfn_emit(f, bi, dty, SOp::Select(c, tv, fv));
+                                    let sp1 = sfn_push_args(f, &Vec::from_array([sv]));
+                                    f.blocks[bi].term = STerm::Br(tj, sp1)
+                                }
+                            },
+                        _ => ()
+                    }
+                },
+            _ => ()
+        }
+    }
+}
+
 pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result<String, String> {
     let arch = match(parse_arch(sm)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(a) => a };
     match(validate_ptx_core(p)) { Err(e) => return(Err(e), @emit_ptx_module), Ok(_) => () };
@@ -1757,6 +1791,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     for_n(sp.fns.len()) { i =>
         fold_if_chains_to_switch(&mut sp.fns[i]);
         fuse_ptx_guard_switches(&mut sp.fns[i]);
+        fold_ptx_select_diamonds(&mut sp.fns[i]);
         peephole_ptx_f32_cmp(&mut sp.fns[i])
     };
     let has_gpu_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind == EXP_GPU_KERNEL };

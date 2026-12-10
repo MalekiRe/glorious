@@ -98,7 +98,7 @@ pub fn enc_align(al: usize) -> u64 { if(al == 0) { 0u64 } else { let (mut x, mut
 
 // ---------------------------------------------------------------- module tables (types, attrs, globals, fns, consts)
 
-pub enum BcTy { Void, Float, Double, Ptr, Int(usize), Array(usize, usize), Struct(Vec<usize>), Fn(usize, Vec<usize>) }
+pub enum BcTy { Void, Float, Double, Ptr, Int(usize), Array(usize, usize), Vec(usize, usize), Struct(Vec<usize>), Fn(usize, Vec<usize>) }
 pub enum BcAttrItem { Enum(usize), Int(usize, u64) }
 pub struct BcAttrEntry { pub slot: u64, pub attrs: Vec<BcAttrItem> }
 pub enum BcConst { Null(usize), Poison(usize), Int(usize, i64), Bytes(usize, Vec<u8>), Agg(usize, Vec<usize>), IntToPtr(usize, usize, usize) }
@@ -158,6 +158,7 @@ fn ty_hash(ty: &BcTy) -> i64 {
         BcTy::Void => mix_h(h0, 1), BcTy::Float => mix_h(h0, 2), BcTy::Double => mix_h(h0, 3), BcTy::Ptr => mix_h(h0, 6),
         BcTy::Int(b) => mix_h(mix_h(h0, 7), *b),
         BcTy::Array(n, e) => mix_h(mix_h(mix_h(h0, 8), *n), *e),
+        BcTy::Vec(n, e) => mix_h(mix_h(mix_h(h0, 9), *n), *e),
         BcTy::Struct(fs) => fold_n(fs.len(), mix_h(mix_h(h0, 10), fs.len())) { h, i => mix_h(h, fs[i]) },
         BcTy::Fn(r, ps) => fold_n(ps.len(), mix_h(mix_h(mix_h(h0, 12), *r), ps.len())) { h, i => mix_h(h, ps[i]) }
     }
@@ -169,6 +170,7 @@ fn bc_ty_eq(a: &BcTy, b: &BcTy) -> Bool {
         BcTy::Double => match(b) { BcTy::Double => true, _ => false }, BcTy::Ptr => match(b) { BcTy::Ptr => true, _ => false },
         BcTy::Int(x) => match(b) { BcTy::Int(y) => *x == *y, _ => false },
         BcTy::Array(n1, e1) => match(b) { BcTy::Array(n2, e2) => *n1 == *n2 and { *e1 == *e2 }, _ => false },
+        BcTy::Vec(n1, e1) => match(b) { BcTy::Vec(n2, e2) => *n1 == *n2 and { *e1 == *e2 }, _ => false },
         BcTy::Struct(f1) => match(b) { BcTy::Struct(f2) => vec_eq_u(f1, f2), _ => false },
         BcTy::Fn(r1, p1) => match(b) { BcTy::Fn(r2, p2) => *r1 == *r2 and { vec_eq_u(p1, p2) }, _ => false }
     }
@@ -190,7 +192,7 @@ fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
         IrTy::OvI32 => m.ty_ov_i32, IrTy::OvI64 => m.ty_ov_i64,
         IrTy::CPairII => m.ty_cpair_ii, IrTy::CPairFF => m.ty_cpair_ff,
         IrTy::CTripleIII => m.ty_ctriple_iii, IrTy::CTripleFFF => m.ty_ctriple_fff,
-        IrTy::Bytes(_) => BC_NONE
+        _ => BC_NONE
     }
 }
 fn fn_ty_matches(m: &BcMod, fty: usize, ret: usize, ptys: &Vec<IrTy>) -> Bool {
@@ -255,7 +257,7 @@ fn const_ty(c: &BcConst) -> usize {
 
 // ---------------------------------------------------------------- structured IrFnBody
 
-pub enum IrTy { Void, I1, I8, I16, I32, I64, F32, F64, Ptr, RetI8, RetI16, RetI32, RetI64, RetPairII, RetPairFF, RetTripleIII, RetTripleFFF, OvI32, OvI64, CPairII, CPairFF, CTripleIII, CTripleFFF, Bytes(usize) }
+pub enum IrTy { Void, I1, I8, I16, I32, I64, F32, F64, Ptr, RetI8, RetI16, RetI32, RetI64, RetPairII, RetPairFF, RetTripleIII, RetTripleFFF, OvI32, OvI64, CPairII, CPairFF, CTripleIII, CTripleFFF, Bytes(usize), V4F32, V8F32, V4F64, V4I32 }
 impl Use<[0, *]> for IrTy {}
 
 pub struct IrParamAttr { pub bits: usize, pub deref: usize }
@@ -282,7 +284,14 @@ pub enum IrInst {
 
 pub fn intern_ir_ty(m: &mut BcMod, t: IrTy) -> usize {
     let p = prim_ir_ty(m, t);
-    if(p != BC_NONE) { p } else { match(t) { IrTy::Bytes(n) => let e = m.ty_i8; intern_ty(m, BcTy::Array(n, e)), _ => m.ty_void } }
+    if(p != BC_NONE) { p } else { match(t) {
+        IrTy::Bytes(n) => let e = m.ty_i8; intern_ty(m, BcTy::Array(n, e)),
+        IrTy::V4F32 => let e = m.ty_f32; intern_ty(m, BcTy::Vec(4, e)),
+        IrTy::V8F32 => let e = m.ty_f32; intern_ty(m, BcTy::Vec(8, e)),
+        IrTy::V4F64 => let e = m.ty_f64; intern_ty(m, BcTy::Vec(4, e)),
+        IrTy::V4I32 => let e = m.ty_i32; intern_ty(m, BcTy::Vec(4, e)),
+        _ => m.ty_void
+    } }
 }
 pub fn pa_to_items(a: IrParamAttr) -> Vec<BcAttrItem> {
     let (mut items, flags): (Vec<BcAttrItem>, [(usize, usize); 3]) = (Vec::new(), [(PA_NOALIAS, ATTR_NOALIAS), (PA_READONLY, ATTR_READONLY), (PA_NONNULL, ATTR_NONNULL)]);
@@ -538,6 +547,7 @@ fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
     for_n(tys.len()) { i => match(&tys[i]) {
         BcTy::Void => w_rec0(w, 2), BcTy::Float => w_rec0(w, 3), BcTy::Double => w_rec0(w, 4), BcTy::Ptr => w_rec1(w, 25, 0u64),
         BcTy::Int(bits) => w_rec1(w, 7, *bits as u64), BcTy::Array(len, el) => w_rec2(w, 11, *len as u64, *el as u64),
+        BcTy::Vec(len, el) => w_rec2(w, 12, *len as u64, *el as u64),
         BcTy::Struct(fs) => w_rec_hdr(w, 18, 1 + fs.len()); w_vbr6(w, 0u64); for_n(fs.len()) { k => w_vbr6(w, fs[k] as u64) },
         BcTy::Fn(r, ps) => w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, 0u64); w_vbr6(w, *r as u64); for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
     } };
