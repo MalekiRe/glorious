@@ -1,0 +1,480 @@
+// Comprehensive Native Verification Suite for `packages/db`:
+// 1. IEEE 802.3 CRC32 standard test vector (`"123456789"` -> 0xCBF43926).
+// 2. WAL KV CRUD, linear `Use<[1, 1]>` `Tx` commit & rollback, read-your-own-writes.
+// 3. Deterministic crash recovery over `MemStorage` fault injection:
+//      - Uncommitted tail (power loss before COMMIT)
+//      - Torn write (truncated mid-record tail)
+//      - Bit-flip corruption (CRC32 rejection of damaged tail)
+// 4. Atomic WAL compaction / checkpointing & reopen verification.
+// 5. Real on-disk `std::fs` WAL persistence, fsync, crash recovery & compaction.
+// 6. Real live C-FFI SQLite3 roundtrip (`:memory:` DDL, parameterized INSERT/SELECT,
+//    INTEGER/FLOAT/TEXT/BLOB/NULL column types, error handling, linear `DbConn`/`Stmt`).
+
+pub mod wal_kv;
+pub mod sqlite;
+
+use std::vec::{Vec};
+use std::fs::{FileHandle, FileRead, FileWrite, FileChange, append, remove_file};
+use std::host::{Console, Process, run_host, println, eprintln, exit};
+
+use wal_kv::{
+    WalKv, Tx, Storage, MemStorage,
+    crc32, encode_put_record, encode_commit_record,
+    run_fs_storage, with_mem_storage
+};
+use sqlite::{
+    DbConn, Stmt, StepResult, ColumnType
+};
+
+struct TestStats {
+    passed: i64,
+    failed: i64
+}
+
+fn check(st: &mut TestStats, name: &str, cond: Bool) / {Console} {
+    if(cond) {
+        st.passed = st.passed + 1;
+        println(str_cat(("  PASS  ", name)).as_str())
+    } else {
+        st.failed = st.failed + 1;
+        eprintln(str_cat(("  FAIL  ", name)).as_str())
+    }
+}
+
+// ---- Test 1: CRC32 Standard Vector ----
+
+fn test_crc32(st: &mut TestStats) / {Console} {
+    check(st, "crc32_empty_is_zero", crc32("".as_bytes()) == 0u32);
+    check(st, "crc32_ieee8023_123456789_vector", crc32("123456789".as_bytes()) == 0xcbf43926u32);
+    let a = crc32("glorious-wal-payload".as_bytes());
+    let b = crc32("glorious-wal-payloae".as_bytes());
+    check(st, "crc32_detects_single_bit_change", a != b)
+}
+
+// ---- Test 2: Linear Transaction Commit, Rollback & Read-Your-Own-Writes ----
+
+fn eq_opt_bytes(v: Option<Vec<u8>>, expected: &str) -> Bool {
+    match(v) {
+        Some(bs) => match(String::from_utf8(bs)) { Ok(s) => String::as_str(&s) == expected, Err(_) => false },
+        None => false
+    }
+}
+
+fn eq_opt_str(v: Option<String>, expected: &str) -> Bool {
+    match(v) {
+        Some(s) => String::as_str(&s) == expected,
+        None => false
+    }
+}
+
+fn run_tx1_ryow_commit(db: &mut WalKv) -> (Bool, Bool) / {Storage} {
+    let mut tx1 = WalKv::begin(db);
+    Tx::put_str(&mut tx1, "user:1", "alice");
+    Tx::put_str(&mut tx1, "user:2", "bob");
+    Tx::put_str(&mut tx1, "user:1", "alice-v2");
+    let r1 = eq_opt_bytes(Tx::get(&tx1, db, "user:1"), "alice-v2");
+    let isolated = WalKv::get(db, "user:1").is_none();
+    let c1 = Tx::commit(tx1, db).is_ok();
+    let after_c1 = eq_opt_str(WalKv::get_str(db, "user:1"), "alice-v2")
+        and { eq_opt_str(WalKv::get_str(db, "user:2"), "bob") }
+        and { WalKv::len(db) == 2usize };
+    (r1 and { isolated }, c1 and { after_c1 })
+}
+
+fn run_tx2_rollback(db: &mut WalKv) -> (Bool, Bool) {
+    let mut tx2 = WalKv::begin(db);
+    Tx::put_str(&mut tx2, "user:1", "corrupted");
+    Tx::put_str(&mut tx2, "user:3", "charlie");
+    Tx::delete(&mut tx2, "user:2");
+    let r_del_in_tx = Tx::get(&tx2, db, "user:2").is_none();
+    Tx::rollback(tx2);
+    let after_rb = eq_opt_str(WalKv::get_str(db, "user:1"), "alice-v2")
+        and { eq_opt_str(WalKv::get_str(db, "user:2"), "bob") }
+        and { WalKv::get(db, "user:3").is_none() };
+    (r_del_in_tx, after_rb)
+}
+
+fn run_tx3_delete(db: &mut WalKv) -> Bool / {Storage} {
+    let mut tx3 = WalKv::begin(db);
+    Tx::delete(&mut tx3, "user:2");
+    let c3 = Tx::commit(tx3, db).is_ok();
+    c3 and { not(WalKv::contains(db, "user:2")) } and { WalKv::len(db) == 1usize }
+}
+
+fn test_wal_crud_and_linear_tx(st: &mut TestStats) / {Console} {
+    let mut store = MemStorage::new();
+    let (ryow_ok, commit_ok, rb_ok, del_ok) = with_mem_storage(&mut store, fn() -> (Bool, Bool, Bool, Bool) / {Storage} {
+        match(WalKv::open("mem://kv.wal")) {
+            Err(_) => (false, false, false, false),
+            Ok(opened) =>
+                let mut db = opened;
+                let (ry1, c1) = run_tx1_ryow_commit(&mut db);
+                let (ry2, rb) = run_tx2_rollback(&mut db);
+                let del = run_tx3_delete(&mut db);
+                (ry1 and { ry2 }, c1, rb, del)
+        }
+    });
+    check(st, "wal_linear_tx_read_your_own_writes_isolation", ryow_ok);
+    check(st, "wal_linear_tx_commit_and_get", commit_ok);
+    check(st, "wal_linear_tx_rollback_no_wal_write", rb_ok and { store.append_calls == 2u64 });
+    check(st, "wal_linear_tx_delete_commit", del_ok)
+}
+
+// ---- Test 3: Crash Recovery (Uncommitted Tail, Torn Write, Bit-Flip Corruption) ----
+
+fn test_wal_crash_recovery(st: &mut TestStats) / {Console} {
+    let path = "mem://crash.wal";
+
+    // 3a. Uncommitted transaction at tail (power loss before COMMIT record)
+    let mut store_uncomm = MemStorage::new();
+    let setup_ok = with_mem_storage(&mut store_uncomm, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let mut tx1 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx1, "balance:alice", "500");
+                Tx::put_str(&mut tx1, "balance:bob", "300");
+                Tx::commit(tx1, &mut db).is_ok()
+        }
+    });
+    // Inject 2 valid CRC32 PUT records for tx 99 WITHOUT a COMMIT record!
+    let uncomm1 = encode_put_record(99u64, "balance:alice", "0".as_bytes());
+    let uncomm2 = encode_put_record(99u64, "phantom", "should-vanish".as_bytes());
+    MemStorage::append_raw(&mut store_uncomm, path, Vec::as_slice(&uncomm1));
+    MemStorage::append_raw(&mut store_uncomm, path, Vec::as_slice(&uncomm2));
+
+    let uncomm_recovered = with_mem_storage(&mut store_uncomm, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(db) =>
+                let rep = WalKv::recovery_report(&db);
+                rep.committed_txs == 1u64
+                and { rep.discarded_uncommitted_ops == 2u64 }
+                and { rep.truncated_tail_bytes == 0usize }
+                and { match(WalKv::get_str(&db, "balance:alice")) { Some(s) => String::as_str(&s) == "500", None => false } }
+                and { match(WalKv::get_str(&db, "balance:bob")) { Some(s) => String::as_str(&s) == "300", None => false } }
+                and { WalKv::get(&db, "phantom").is_none() }
+        }
+    });
+    check(st, "wal_crash_recovery_discards_uncommitted_tail", setup_ok and { uncomm_recovered });
+
+    // 3b. Torn write: partial bytes truncated mid-record at tail
+    let mut store_torn = MemStorage::new();
+    let _ = with_mem_storage(&mut store_torn, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let mut tx1 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx1, "k1", "safe-1");
+                let ok1 = Tx::commit(tx1, &mut db).is_ok();
+                let mut tx2 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx2, "k2", "safe-2");
+                let ok2 = Tx::commit(tx2, &mut db).is_ok();
+                ok1 and { ok2 }
+        }
+    });
+    let good_len = MemStorage::file_len(&store_torn, path);
+    let mut tx3_bytes = encode_put_record(10u64, "k3", "torn-payload-that-never-finished".as_bytes());
+    let c3 = encode_commit_record(10u64);
+    Vec::extend_from_slice(&mut tx3_bytes, Vec::as_slice(&c3));
+    MemStorage::append_raw(&mut store_torn, path, Vec::as_slice(&tx3_bytes));
+    // Cut power halfway through tx3!
+    MemStorage::truncate_to(&mut store_torn, path, good_len + 19usize);
+
+    let torn_ok = with_mem_storage(&mut store_torn, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(db) =>
+                let rep = WalKv::recovery_report(&db);
+                rep.committed_txs == 2u64
+                and { rep.truncated_tail_bytes == 19usize }
+                and { match(WalKv::get_str(&db, "k1")) { Some(s) => String::as_str(&s) == "safe-1", None => false } }
+                and { match(WalKv::get_str(&db, "k2")) { Some(s) => String::as_str(&s) == "safe-2", None => false } }
+                and { WalKv::get(&db, "k3").is_none() }
+        }
+    });
+    check(st, "wal_crash_recovery_discards_torn_write_tail", torn_ok);
+
+    // 3c. Disk bit-flip corruption detected by CRC32!
+    let mut store_corrupt = MemStorage::new();
+    let _ = with_mem_storage(&mut store_corrupt, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let mut tx1 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx1, "good", "intact");
+                Tx::commit(tx1, &mut db).is_ok()
+        }
+    });
+    let before_tx2 = MemStorage::file_len(&store_corrupt, path);
+    let _ = with_mem_storage(&mut store_corrupt, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let mut tx2 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx2, "bad", "will-be-bitflipped");
+                Tx::commit(tx2, &mut db).is_ok()
+        }
+    });
+    // Flip a single bit inside tx2's payload
+    MemStorage::corrupt_byte(&mut store_corrupt, path, before_tx2 + 24usize, 0x01u8);
+
+    let corrupt_ok = with_mem_storage(&mut store_corrupt, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(db) =>
+                let rep = WalKv::recovery_report(&db);
+                rep.committed_txs == 1u64
+                and { rep.truncated_tail_bytes > 0usize }
+                and { match(WalKv::get_str(&db, "good")) { Some(s) => String::as_str(&s) == "intact", None => false } }
+                and { WalKv::get(&db, "bad").is_none() }
+        }
+    });
+    check(st, "wal_crash_recovery_rejects_crc32_corrupted_tail", corrupt_ok)
+}
+
+// ---- Test 4: Atomic WAL Compaction & Checkpointing ----
+
+fn test_wal_compaction(st: &mut TestStats) / {Console} {
+    let path = "mem://compact.wal";
+    let mut store = MemStorage::new();
+    let populated_ok = with_mem_storage(&mut store, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                // Write 25 overwrites to `hot_key` + temporary keys that get deleted
+                let mut i = 0;
+                while({ i < 25 }) {
+                    let mut tx = WalKv::begin(&mut db);
+                    let v = str_cat(("version-", i));
+                    Tx::put_str(&mut tx, "hot_key", String::as_str(&v));
+                    let tmp_k = str_cat(("temp:", i));
+                    Tx::put_str(&mut tx, String::as_str(&tmp_k), "ephemeral-data-value");
+                    if(i > 0) {
+                        let prev_k = str_cat(("temp:", i - 1));
+                        Tx::delete(&mut tx, String::as_str(&prev_k))
+                    } else { () };
+                    discard(Tx::commit(tx, &mut db));
+                    i = i + 1
+                };
+                // Delete last temp key and keep only 2 live keys
+                let mut tx_final = WalKv::begin(&mut db);
+                Tx::delete(&mut tx_final, "temp:24");
+                Tx::put_str(&mut tx_final, "pinned", "forever");
+                Tx::commit(tx_final, &mut db).is_ok()
+        }
+    });
+    let before_size = MemStorage::file_len(&store, path);
+    let after_size = with_mem_storage(&mut store, fn() -> usize / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => 0usize,
+            Ok(mut db) => match(WalKv::compact(&mut db)) { Ok(n) => n, Err(_) => 0usize }
+        }
+    });
+    // Reopen from compacted WAL and verify exact live state!
+    let reopened_ok = with_mem_storage(&mut store, fn() -> Bool / {Storage} {
+        match(WalKv::open(path)) {
+            Err(_) => false,
+            Ok(db) =>
+                WalKv::len(&db) == 2usize
+                and { match(WalKv::get_str(&db, "hot_key")) { Some(s) => String::as_str(&s) == "version-24", None => false } }
+                and { match(WalKv::get_str(&db, "pinned")) { Some(s) => String::as_str(&s) == "forever", None => false } }
+                and { WalKv::get(&db, "temp:0").is_none() and { WalKv::get(&db, "temp:24").is_none() } }
+        }
+    });
+    check(st, "wal_compaction_shrinks_log_and_preserves_state",
+        populated_ok and { before_size > 1500usize } and { after_size > 0usize } and { after_size * 5usize < before_size }
+        and { store.atomic_write_calls == 1u64 } and { reopened_ok })
+}
+
+// ---- Test 5: Real On-Disk `std::fs` WAL Persistence & Recovery ----
+
+fn test_wal_real_filesystem(st: &mut TestStats) / {Console, FileHandle, FileRead, FileWrite, FileChange, std::host::FileAppend} {
+    let wal_path = "/tmp/glorious-test-wal-kv-disk.wal";
+    discard(remove_file(String::from(wal_path)));
+
+    // Write 2 committed transactions to real disk with `fsync`
+    let wrote_ok = run_fs_storage(fn() -> Bool / {Storage} {
+        match(WalKv::open(wal_path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let mut tx1 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx1, "engine", "glorious-wal");
+                Tx::put_str(&mut tx1, "status", "durable");
+                let ok1 = Tx::commit(tx1, &mut db).is_ok();
+                let mut tx2 = WalKv::begin(&mut db);
+                Tx::put_str(&mut tx2, "status", "verified");
+                let ok2 = Tx::commit(tx2, &mut db).is_ok();
+                ok1 and { ok2 }
+        }
+    });
+
+    // Simulate power loss on disk by appending an uncommitted record + garbage tail
+    let uncomm = encode_put_record(777u64, "engine", "corrupted-uncommitted".as_bytes());
+    let app1 = append(wal_path, Vec::as_slice(&uncomm)).is_ok();
+    let app2 = append(wal_path, "TORN".as_bytes()).is_ok();
+
+    // Reopen from real disk, verify recovery, compact on disk, and reopen again!
+    let recovered_ok = run_fs_storage(fn() -> Bool / {Storage} {
+        match(WalKv::open(wal_path)) {
+            Err(_) => false,
+            Ok(mut db) =>
+                let rep = WalKv::recovery_report(&db);
+                let ok_rec = rep.committed_txs == 2u64
+                    and { rep.discarded_uncommitted_ops == 1u64 }
+                    and { rep.truncated_tail_bytes == 4usize }
+                    and { match(WalKv::get_str(&db, "engine")) { Some(s) => String::as_str(&s) == "glorious-wal", None => false } }
+                    and { match(WalKv::get_str(&db, "status")) { Some(s) => String::as_str(&s) == "verified", None => false } };
+                let comp_ok = WalKv::compact(&mut db).is_ok();
+                ok_rec and { comp_ok }
+        }
+    });
+
+    let post_compact_ok = run_fs_storage(fn() -> Bool / {Storage} {
+        match(WalKv::open(wal_path)) {
+            Err(_) => false,
+            Ok(db) =>
+                let rep = WalKv::recovery_report(&db);
+                rep.committed_txs == 1u64
+                and { rep.truncated_tail_bytes == 0usize }
+                and { match(WalKv::get_str(&db, "engine")) { Some(s) => String::as_str(&s) == "glorious-wal", None => false } }
+                and { match(WalKv::get_str(&db, "status")) { Some(s) => String::as_str(&s) == "verified", None => false } }
+        }
+    });
+
+    discard(remove_file(String::from(wal_path)));
+    check(st, "wal_real_fs_persistence_crash_recovery_and_compaction",
+        wrote_ok and { app1 } and { app2 } and { recovered_ok } and { post_compact_ok })
+}
+
+// ---- Test 6: Real Live C-FFI SQLite3 Roundtrip (Linear `DbConn` & `Stmt`) ----
+
+fn run_sqlite_insert(conn: &DbConn) -> Bool {
+    match(DbConn::prepare(conn, "INSERT INTO items (name, score, data, note) VALUES (?1, ?2, ?3, ?4)")) {
+        Err(_) => false,
+        Ok(s_open) =>
+            let mut stmt = s_open;
+            let b1a = Stmt::bind_text(&mut stmt, 1i32, "alpha").is_ok();
+            let b1b = Stmt::bind_double(&mut stmt, 2i32, 9.5).is_ok();
+            let blob1 = Vec::from_array([0xdeu8, 0xadu8, 0xbeu8, 0xefu8]);
+            let b1c = Stmt::bind_blob(&mut stmt, 3i32, Vec::as_slice(&blob1)).is_ok();
+            let b1d = Stmt::bind_text(&mut stmt, 4i32, "first row").is_ok();
+            let r1 = step_is_done(Stmt::step(&mut stmt));
+            let row1_id = DbConn::last_insert_rowid(conn);
+
+            let rst1 = Stmt::reset(&mut stmt).is_ok();
+            let rst2 = Stmt::clear_bindings(&mut stmt).is_ok();
+            let b2a = Stmt::bind_text(&mut stmt, 1i32, "beta").is_ok();
+            let b2b = Stmt::bind_double(&mut stmt, 2i32, 4.25).is_ok();
+            let blob2 = Vec::from_array([1u8, 2u8]);
+            let b2c = Stmt::bind_blob(&mut stmt, 3i32, Vec::as_slice(&blob2)).is_ok();
+            let b2d = Stmt::bind_null(&mut stmt, 4i32).is_ok();
+            let r2 = step_is_done(Stmt::step(&mut stmt));
+            let row2_id = DbConn::last_insert_rowid(conn);
+            let chg = DbConn::changes(conn);
+            let fin = Stmt::finalize(stmt).is_ok();
+            b1a and { b1b } and { b1c } and { b1d } and { r1 } and { row1_id == 1 }
+            and { rst1 } and { rst2 } and { b2a } and { b2b } and { b2c } and { b2d }
+            and { r2 } and { row2_id == 2 } and { chg == 1i32 } and { fin }
+    }
+}
+
+fn step_is_done(r: Result<StepResult, sqlite::SqliteError>) -> Bool {
+    match(r) { Ok(StepResult::Done) => true, _ => false }
+}
+
+fn step_is_row(r: Result<StepResult, sqlite::SqliteError>) -> Bool {
+    match(r) { Ok(StepResult::Row) => true, _ => false }
+}
+
+fn col_type_is(got: ColumnType, want_code: i32) -> Bool {
+    match(got) {
+        ColumnType::Integer => want_code == 1i32,
+        ColumnType::Float => want_code == 2i32,
+        ColumnType::Text => want_code == 3i32,
+        ColumnType::Blob => want_code == 4i32,
+        ColumnType::Null => want_code == 5i32
+    }
+}
+
+fn check_blob_deadbeef(v: Option<Vec<u8>>) -> Bool {
+    match(v) {
+        Some(bs) => Vec::len(&bs) == 4usize and { bs[0] == 0xdeu8 and { bs[3] == 0xefu8 } },
+        None => false
+    }
+}
+
+fn run_sqlite_select(conn: &DbConn) -> Bool {
+    match(DbConn::prepare(conn, "SELECT id, name, score, data, note FROM items WHERE id >= ?1 ORDER BY id ASC")) {
+        Err(_) => false,
+        Ok(s_open) =>
+            let mut stmt = s_open;
+            let bnd = Stmt::bind_int64(&mut stmt, 1i32, 1).is_ok();
+            let ccount = Stmt::column_count(&stmt) == 5i32;
+            let cname = eq_opt_str(Stmt::column_name(&stmt, 1i32), "name");
+
+            let s1 = step_is_row(Stmt::step(&mut stmt));
+            let id1 = Stmt::column_int64(&stmt, 0i32) == 1;
+            let nm1 = eq_opt_str(Stmt::column_text(&stmt, 1i32), "alpha");
+            let sc1_val = Stmt::column_double(&stmt, 2i32);
+            let sc1 = sc1_val > 9.4 and { sc1_val < 9.6 };
+            let bl1 = check_blob_deadbeef(Stmt::column_blob(&stmt, 3i32));
+            let nt1 = eq_opt_str(Stmt::column_text(&stmt, 4i32), "first row");
+            let t_int = col_type_is(Stmt::column_type(&stmt, 0i32), 1i32);
+            let t_flt = col_type_is(Stmt::column_type(&stmt, 2i32), 2i32);
+            let t_blb = col_type_is(Stmt::column_type(&stmt, 3i32), 4i32);
+
+            let s2 = step_is_row(Stmt::step(&mut stmt));
+            let id2 = Stmt::column_int64(&stmt, 0i32) == 2;
+            let nm2 = eq_opt_str(Stmt::column_text(&stmt, 1i32), "beta");
+            let t_null = col_type_is(Stmt::column_type(&stmt, 4i32), 5i32);
+
+            let s3 = step_is_done(Stmt::step(&mut stmt));
+            let fin = Stmt::finalize(stmt).is_ok();
+
+            bnd and { ccount } and { cname }
+            and { s1 } and { id1 } and { nm1 } and { sc1 } and { bl1 } and { nt1 }
+            and { t_int } and { t_flt } and { t_blb }
+            and { s2 } and { id2 } and { nm2 } and { t_null }
+            and { s3 } and { fin }
+    }
+}
+
+fn test_sqlite3_live(st: &mut TestStats) / {Console} {
+    // Perform all SQLite3 operations before invoking non-linear Console effects,
+    // ensuring linear `DbConn` is always closed cleanly on every control-flow path!
+    let (open_ok, ddl_ok, ins_ok, sel_ok, bad_sql_err, close_ok) = match(DbConn::open(":memory:")) {
+        Err(_) => (false, false, false, false, false, false),
+        Ok(opened) =>
+            let mut conn = opened;
+            let ddl = DbConn::exec(&mut conn,
+                "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, score REAL, data BLOB, note TEXT);"
+            ).is_ok();
+            let ins = run_sqlite_insert(&conn);
+            let sel = run_sqlite_select(&conn);
+            let bad = DbConn::exec(&mut conn, "SELECT * FROM nonexistent_table_xyz;").is_err();
+            let cls = DbConn::close(conn).is_ok();
+            (true, ddl, ins, sel, bad, cls)
+    };
+    check(st, "sqlite3_open_memory", open_ok);
+    check(st, "sqlite3_ddl_create_table", ddl_ok);
+    check(st, "sqlite3_prepared_insert_bind_and_reset", ins_ok);
+    check(st, "sqlite3_prepared_select_all_column_types", sel_ok);
+    check(st, "sqlite3_invalid_sql_returns_error", bad_sql_err);
+    check(st, "sqlite3_linear_conn_close", close_ok)
+}
+
+fn main() / {Console} {
+    run_host(fn() / {Console, Process, FileHandle, FileRead, FileWrite, FileChange, std::host::FileAppend} {
+        println("=== packages/db native test suite ===");
+        let mut st = TestStats { passed: 0, failed: 0 };
+        test_crc32(&mut st);
+        test_wal_crud_and_linear_tx(&mut st);
+        test_wal_crash_recovery(&mut st);
+        test_wal_compaction(&mut st);
+        test_wal_real_filesystem(&mut st);
+        test_sqlite3_live(&mut st);
+        println(str_cat(("DB SUITE: ", st.passed, " passed, ", st.failed, " failed")).as_str());
+        if(st.failed != 0) { exit(1i32) } else { () }
+    })
+}

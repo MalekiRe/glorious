@@ -1,0 +1,20 @@
+// Glorious First-Party Database Package (`packages/db`):
+// - `wal_kv`: Pure-Glorious crash-safe CRC32 WAL KV engine with true linear
+//   `Use<[1, 1]>` transactions (`Tx`) and swappable `Storage` effect.
+// - `sqlite`: Safe linear-resource (`Use<[1, 1]>` `DbConn` / `Stmt`) C-FFI
+//   wrapper around real `libsqlite3`.
+
+pub mod wal_kv;
+pub mod sqlite;
+
+pub use wal_kv::{
+    DbError, RecoveryReport, WalOp, WalKv, Tx, Storage, MemStorage,
+    WAL_MAGIC, WAL_VERSION, REC_PUT, REC_DEL, REC_COMMIT,
+    crc32, encode_wal_record, encode_put_record, encode_del_record, encode_commit_record,
+    run_fs_storage, with_mem_storage
+};
+pub use sqlite::{
+    SQLITE_OK, SQLITE_ROW, SQLITE_DONE,
+    SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB, SQLITE_NULL,
+    SqliteError, StepResult, ColumnType, DbConn, Stmt
+};
