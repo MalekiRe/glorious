@@ -8,7 +8,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Program, Span, Atom, Rhs, Lay, Laid, Pat, Tm, Clause, Sig, EXP_C, EXP_GPU_KERNEL, INLINE_DEFAULT, INLINE_ALWAYS, INLINE_NEVER, empty, push_tm, push_span, tm_next, set_tm_next};
 use crate::stage2::native::analysis::{
-    NO, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
+    NO, bm2_put, set_at, get_bool, mark_bool, sig_of, drop_of, clause_at, clause_binds, binds_count,
     for_clauses, walk_anf, tm_uses, head_uses, each_tm_var, at_is,
     same_laid, fn_size, call_graph, refs, label_thunks_of, Effects, effects_of,
     reached_fns, find_lay, enc_nat, enc_bytes, enc_lay
@@ -630,8 +630,14 @@ fn compute_reach(pr: &Program, entry: usize, top_s: &TopServed, dr: &Direct, gpu
 }
 
 pub fn prepare_module_base_debug(p: &mut Program, ctor_names: &Vec<String>, lib_mode: Bool, gpu_only: Bool, no_inline_user: Bool) -> Result<PreparedBase, String> {
-    let effects = effects_of(p);
+    let mut effects = effects_of(p);
     let ((dr, top_s), has_main) = (prepare_handlers(p, &effects), not(lib_mode) and { not(gpu_only) } and { p.has_main });
+    for_n(dr.order.len()) { k =>
+        let arm = dr.order[k];
+        when(HashMap::get(&dr.direct, &arm)) { darm =>
+            when(sig_of(p, *darm)) { s => when(s.params.len > 0) { bm2_put(&mut effects.resumptions, *darm, s.params.len - 1) } }
+        }
+    };
     let entry = if(has_main) {
         let entry0 = match(p.tms[p.main]) {
             Tm::Let(Rhs::Closure(fe, caps), body) => if(caps.len == 0) { match(p.tms[body]) { Tm::Tail(Atom::Var(0), a) => if(a.len == 0) { fe } else { NO }, _ => NO } } else { NO },

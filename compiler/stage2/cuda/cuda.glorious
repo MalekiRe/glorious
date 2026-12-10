@@ -100,10 +100,11 @@ fn ptx_fn_label(f: &SFn) -> String {
 
 fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Result<(), String> {
     when(fi >= p.fns.len()) { return(Ok(()), @check_core_fn_gpu) };
+    let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
+    let is_fcell = hnm.starts_with("%fcell_");
     let loc = if(is_root) {
         str_cat(("in kernel `", kname, "`"))
     } else {
-        let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
         str_cat(("in kernel `", kname, "` (via helper `", hnm, "`)"))
     };
     let csp = p.fns[fi];
@@ -118,8 +119,8 @@ fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Resu
                 Tm::HandleTail(_, _, _, _) => msg_s = String::from("unsupported algebraic effect handler (`handle`) — GPU kernels cannot install or resume effect handlers on device threads"),
                 Tm::Perform(_, _, _) => msg_s = String::from("unsupported algebraic effect operation (`perform`) — GPU kernels cannot suspend continuations on device threads"),
                 Tm::Raise(_, _) => msg_s = String::from("unsupported aborting effect (`raise`) — GPU kernels cannot unwind host continuations"),
-                Tm::Guard(_, _, _) => msg_s = String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime"),
-                Tm::GuardTail(_, _) => msg_s = String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime"),
+                Tm::Guard(_, _, _) => msg_s = if(is_fcell) { String::from("unsupported dynamic closure / indirect function value — GPU kernels require statically resolved direct calls") } else { String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime") },
+                Tm::GuardTail(_, _) => msg_s = if(is_fcell) { String::from("unsupported dynamic closure / indirect function value — GPU kernels require statically resolved direct calls") } else { String::from("unsupported resource guard — GPU kernels do not have a host unwind runtime") },
                 Tm::Cancel(_, _) => msg_s = String::from("unsupported resource cancel — GPU kernels do not have a host unwind runtime"),
                 Tm::Host(hid, av, _) =>
                     if(hid == 2 and { av.len > 0 }) {

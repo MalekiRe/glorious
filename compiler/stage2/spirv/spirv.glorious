@@ -44,10 +44,11 @@ fn spv_fn_label(f: &SFn) -> String {
 
 fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Result<(), String> {
     when(fi >= p.fns.len()) { return(Ok(()), @check_core_fn_spv) };
+    let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
+    let is_fcell = hnm.starts_with("%fcell_");
     let loc = if(is_root) {
         str_cat(("in shader `", sname, "`"))
     } else {
-        let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
         str_cat(("in shader `", sname, "` (via helper `", hnm, "`)"))
     };
     let csp = p.fns[fi];
@@ -62,8 +63,8 @@ fn check_core_fn_spv(p: &Program, sname: &str, fi: usize, is_root: Bool) -> Resu
                 Tm::HandleTail(_, _, _, _) => msg_s = String::from("unsupported algebraic effect handler (`handle`) — SPIR-V shaders cannot install or resume effect handlers"),
                 Tm::Perform(_, _, _) => msg_s = String::from("unsupported algebraic effect operation (`perform`) — SPIR-V shaders cannot suspend continuations"),
                 Tm::Raise(_, _) => msg_s = String::from("unsupported aborting effect (`raise`) — SPIR-V shaders cannot unwind continuations"),
-                Tm::Guard(_, _, _) => msg_s = String::from("unsupported resource guard — SPIR-V shaders do not have a host unwind runtime"),
-                Tm::GuardTail(_, _) => msg_s = String::from("unsupported resource guard — SPIR-V shaders do not have a host unwind runtime"),
+                Tm::Guard(_, _, _) => msg_s = if(is_fcell) { String::from("unsupported dynamic closure / indirect function value — SPIR-V shaders require statically resolved direct calls") } else { String::from("unsupported resource guard — SPIR-V shaders do not have a host unwind runtime") },
+                Tm::GuardTail(_, _) => msg_s = if(is_fcell) { String::from("unsupported dynamic closure / indirect function value — SPIR-V shaders require statically resolved direct calls") } else { String::from("unsupported resource guard — SPIR-V shaders do not have a host unwind runtime") },
                 Tm::Cancel(_, _) => msg_s = String::from("unsupported resource cancel — SPIR-V shaders do not have a host unwind runtime"),
                 Tm::Host(hid, av, _) =>
                     if(hid == 2 and { av.len > 0 }) {
