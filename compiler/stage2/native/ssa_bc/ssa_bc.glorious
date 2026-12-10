@@ -2430,71 +2430,316 @@ fn emit_shards_par(sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>,
     }
 }
 
+fn mod_key_of(name: &str) -> String {
+    let bs = name.as_bytes();
+    let n = bs.len();
+    let (mut seg_start, mut end_mod, mut i) = (0usize, 0usize, 0usize);
+    while({ i + 1 < n }) {
+        if(bs[i] == 58u8 and { bs[i + 1] == 58u8 }) {
+            if(seg_start < i and { bs[seg_start] >= 65u8 and { bs[seg_start] <= 90u8 } }) {
+                return(if(end_mod > 0) { String::from(name.slice(0, end_mod)) } else { String::new() }, @mod_key_of)
+            };
+            end_mod = i;
+            i = i + 2;
+            seg_start = i
+        } else {
+            i = i + 1
+        }
+    };
+    if(end_mod > 0) { String::from(name.slice(0, end_mod)) } else { String::new() }
+}
+
+fn hash_mod_key(s: &str) -> usize {
+    let bs = s.as_bytes();
+    let mut h = 1469598103934665603i64;
+    for_n(bs.len()) { i =>
+        h = int_wrapping_mul(int_xor(h, int(bs[i])), 1099511628211i64)
+    };
+    let pos = if(h < 0i64) { int_and(h, 9223372036854775807i64) } else { h };
+    pos as usize
+}
+
+fn is_stdlib_mod(mk: &str) -> Bool {
+    mk == "std" or { mk.starts_with("std::") }
+        or { mk == "prelude" } or { mk.starts_with("prelude::") }
+        or { mk == "core" } or { mk.starts_with("core::") }
+        or { mk == "i64" } or { mk == "i32" } or { mk == "u64" } or { mk == "u32" }
+        or { mk == "f64" } or { mk == "f32" } or { mk == "usize" } or { mk == "isize" }
+}
+
+fn has_multi_user_mods(names: &Vec<String>) -> Bool {
+    let mut first = String::new();
+    for_n(names.len()) { i =>
+        let nm = names[i].as_str();
+        when(not(nm.is_empty()) and { nm.as_bytes()[0] != 37u8 }) {
+            let mk = mod_key_of(nm);
+            when(not(mk.is_empty()) and { not(is_stdlib_mod(mk.as_str())) }) {
+                if(first.is_empty()) { first = mk }
+                else when(mk.as_str() != first.as_str()) { return(true, @has_multi_user_mods) }
+            }
+        }
+    };
+    false
+}
+
+fn str_lt_bc(a: &str, b: &str) -> Bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let lim = if(ab.len() < bb.len()) { ab.len() } else { bb.len() };
+    let mut i = 0usize;
+    while({ i < lim }) {
+        when(ab[i] != bb[i]) { return(ab[i] < bb[i], @str_lt_bc) };
+        i = i + 1
+    };
+    ab.len() < bb.len()
+}
+
+fn sort_shard_fns(sp: &SProg, fns: &mut Vec<usize>) {
+    let n = fns.len();
+    let mut step = n / 2;
+    while({ step > 0 }) {
+        for_range(step, n) { i =>
+            let tmp = fns[i];
+            let tc = sp.fns[tmp].core_id;
+            let mut j = i;
+            while({ j >= step and { sp.fns[fns[j - step]].core_id > tc or { sp.fns[fns[j - step]].core_id == tc and { fns[j - step] > tmp } } } }) {
+                fns[j] = fns[j - step];
+                j = j - step
+            };
+            fns[j] = tmp
+        };
+        step = step / 2
+    }
+}
+
 pub fn emit_sprog_bc_shards(sp: &SProg, n_shards: usize) -> Vec<Vec<u8>> {
-    emit_sprog_bc_shards_target(sp, n_shards, "")
+    let empty: Vec<String> = Vec::new();
+    emit_sprog_bc_shards_full(sp, &empty, n_shards, "", 3usize)
 }
 
 pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) -> Vec<Vec<u8>> {
+    let empty: Vec<String> = Vec::new();
+    emit_sprog_bc_shards_full(sp, &empty, n_shards, target, 3usize)
+}
+
+pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usize, target: &str, opt_level: usize) -> Vec<Vec<u8>> {
     let ((triple, datalayout), n_fns, mut live_fns, mut total_insts) = (target_bc_meta(target), sp.fns.len(), Vec::with_capacity(sp.fns.len()), 0usize);
     for_n(n_fns) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_fns, fi); total_insts = total_insts + sp.fns[fi].insts.len() } };
-    let (n_live, want) = (live_fns.len(), total_insts / 12000);
-    let eff = if(n_shards <= 1 or { n_live < 48 } or { want <= 1 }) { 1usize }
-        else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } };
+    let n_live = live_fns.len();
     let (taken, c_abi) = find_addr_taken(sp);
     let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
-    let ((promos, arg_promos), multi) = (compute_abi_promos(sp, &use_fastcc, &taken), eff > 1);
-    let (mut shards, mut ext_ref, mut pure_leaf): (Vec<Vec<usize>>, Vec<Bool>, Vec<Bool>) = (map_n(eff) { _ => Vec::new() }, Vec::filled(n_fns, false), Vec::filled(n_fns, false));
-    if(not(multi)) { shards[0] = live_fns } else {
-        let (mut edges, mut in_deg, mut has_int_ref, mut seen_edge): (Vec<Vec<usize>>, Vec<usize>, Vec<Bool>, Vec<usize>) = (map_n(n_fns) { _ => Vec::new() }, Vec::filled(n_fns, 0usize), Vec::filled(n_fns, false), Vec::filled(n_fns, 0usize));
-        for_n(n_live) { li =>
-            let (fi, mark, f, mut out): (usize, usize, &SFn, Vec<usize>) = (live_fns[li], li + 1, &sp.fns[live_fns[li]], Vec::new());
-            for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
-                let inst = f.insts[f.blocks[bi].insts[ki]];
-                when(not(inst.dead)) {
-                    let cid = match(inst.op) { SOp::Call(c, _) => c, SOp::FnAddr(c) => c, _ => SNO };
-                    when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
-                        has_int_ref[fi] = true; when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid); in_deg[cid] = in_deg[cid] + 1 }
+    let (promos, arg_promos) = compute_abi_promos(sp, &use_fastcc, &taken);
+    when(n_shards <= 1 or { n_live < 24 }) {
+        let ext_ref = Vec::filled(n_fns, false);
+        let pure_leaf = Vec::filled(n_fns, false);
+        return(Vec::from_array([emit_shard_bc(sp, &live_fns, &use_fastcc, &promos, &arg_promos, &ext_ref, &pure_leaf, true, false, triple.as_str(), datalayout.as_str())]), @emit_sprog_bc_shards_full)
+    };
+    let (mut edges, mut seen_edge): (Vec<Vec<usize>>, Vec<usize>) = (map_n(n_fns) { _ => Vec::new() }, Vec::filled(n_fns, 0usize));
+    for_n(n_live) { li =>
+        let (fi, mark, f, mut out): (usize, usize, &SFn, Vec<usize>) = (live_fns[li], li + 1, &sp.fns[live_fns[li]], Vec::new());
+        for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) {
+                let cid = match(inst.op) { SOp::Call(c, _) => c, SOp::FnAddr(c) => c, _ => SNO };
+                when(cid < n_fns and { cid != fi } and { sp.fns[cid].blocks.len() > 0 }) {
+                    when(seen_edge[cid] != mark) { seen_edge[cid] = mark; Vec::push(&mut out, cid) }
+                }
+            }
+        } };
+        edges[fi] = out
+    };
+    // Classify every live function by defining module; synthetic helpers (`%while_*`, `%wstep_*`, etc.)
+    // inherit both module and parent function name from their caller via BFS so loops stay with their owner!
+    let mut owner_mod: Vec<String> = map_n(n_fns) { _ => String::new() };
+    let mut owner_fn: Vec<String> = map_n(n_fns) { _ => String::new() };
+    let mut bfs: Vec<usize> = Vec::with_capacity(n_live);
+    for_n(n_live) { li =>
+        let fi = live_fns[li];
+        let f = &sp.fns[fi];
+        if(is_exported_sfn(f)) {
+            owner_mod[fi] = String::from("__exp");
+            owner_fn[fi] = clone(&f.export_sym)
+        } else if(f.core_id < names.len() and { not(names[f.core_id].is_empty()) }) {
+            let nm = names[f.core_id].as_str();
+            if(nm.as_bytes()[0] == 37u8) {
+                if(nm.starts_with("%drop_")) {
+                    owner_mod[fi] = String::from("__drop");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                } else if(nm.starts_with("%reflect_")) {
+                    owner_mod[fi] = String::from("__reflect");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                } else if(nm == "%entry") {
+                    owner_mod[fi] = String::from("__root");
+                    owner_fn[fi] = String::from(nm);
+                    Vec::push(&mut bfs, fi)
+                } else { () }
+            } else {
+                let mk = mod_key_of(nm);
+                owner_mod[fi] = if(mk.is_empty()) { String::from("__root") } else { mk };
+                owner_fn[fi] = String::from(nm);
+                Vec::push(&mut bfs, fi)
+            }
+        } else { () }
+    };
+    let mut qi = 0usize;
+    while({ qi < bfs.len() }) {
+        let u = bfs[qi]; qi = qi + 1;
+        let es = &edges[u];
+        for_n(es.len()) { i =>
+            let v = es[i];
+            when(owner_mod[v].is_empty() and { not(is_exported_sfn(&sp.fns[v])) }) {
+                owner_mod[v] = clone(&owner_mod[u]);
+                owner_fn[v] = clone(&owner_fn[u]);
+                Vec::push(&mut bfs, v)
+            }
+        }
+    };
+    for_n(n_live) { li =>
+        let fi = live_fns[li];
+        when(owner_mod[fi].is_empty()) {
+            owner_mod[fi] = String::from("__root");
+            owner_fn[fi] = str_cat(("__fn_", sp.fns[fi].core_id))
+        }
+    };
+    // Measure instruction count per module and split oversized mega-modules (>8000 insts)
+    // into balanced ~6000-inst sub-shards (keeping each function & its loops together).
+    let mut raw_insts: Vec<usize> = Vec::new();
+    let mut raw_idx: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_fns[li];
+        when(owner_mod[fi].as_str() != "__exp") {
+            let w = sp.fns[fi].insts.len() + 16;
+            match(HashMap::get(&raw_idx, &owner_mod[fi])) {
+                Some(mi) => raw_insts[*mi] = raw_insts[*mi] + w,
+                None =>
+                    let mi = raw_insts.len();
+                    HashMap::insert(&mut raw_idx, clone(&owner_mod[fi]), mi);
+                    Vec::push(&mut raw_insts, w)
+            }
+        }
+    };
+    for_n(n_live) { li =>
+        let fi = live_fns[li];
+        when(owner_mod[fi].as_str() != "__exp") {
+            when(HashMap::get(&raw_idx, &owner_mod[fi])) { mi =>
+                let tot_m = raw_insts[*mi];
+                when(tot_m > 8000) {
+                    let k_raw = (tot_m + 5999) / 6000;
+                    let k = if(k_raw > n_shards) { n_shards } else { k_raw };
+                    when(k > 1) {
+                        let sub = hash_mod_key(owner_fn[fi].as_str()) % k;
+                        owner_mod[fi] = str_cat((owner_mod[fi].as_str(), "#", sub))
                     }
                 }
-            } };
-            edges[fi] = out
+            }
+        }
+    };
+    let mut mod_list: Vec<String> = Vec::new();
+    let mut mod_insts: Vec<usize> = Vec::new();
+    let mut mod_idx: HashMap<String, usize> = HashMap::new();
+    for_n(n_live) { li =>
+        let fi = live_fns[li];
+        when(owner_mod[fi].as_str() != "__exp") {
+            let w = sp.fns[fi].insts.len() + 16;
+            match(HashMap::get(&mod_idx, &owner_mod[fi])) {
+                Some(mi) => mod_insts[*mi] = mod_insts[*mi] + w,
+                None =>
+                    let mi = mod_list.len();
+                    HashMap::insert(&mut mod_idx, clone(&owner_mod[fi]), mi);
+                    Vec::push(&mut mod_list, clone(&owner_mod[fi]));
+                    Vec::push(&mut mod_insts, w)
+            }
+        }
+    };
+    let mut big_mods: Vec<String> = Vec::new();
+    let mut has_small_mod = false;
+    for_n(mod_list.len()) { mi =>
+        if(mod_insts[mi] >= 120) { Vec::push(&mut big_mods, clone(&mod_list[mi])) }
+        else { has_small_mod = true }
+    };
+    let eff = if(big_mods.len() >= 2) {
+            let want_m = 1usize + (if(has_small_mod) { 1usize } else { 0usize }) + big_mods.len();
+            let cap = if(want_m < n_shards) { want_m } else { n_shards };
+            if(cap > n_live) { n_live } else { cap }
+        } else {
+            let want = total_insts / 3000;
+            if(n_live < 48 or { want <= 1 }) { 1usize }
+            else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } }
         };
-        let (mut owner, mut seeds): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, SNO), Vec::new());
-        for_n(n_live) { li => let fi = live_fns[li]; when(is_exported_sfn(&sp.fns[fi]) or { in_deg[fi] != 1 } or { taken[fi] }) { owner[fi] = seeds.len(); Vec::push(&mut seeds, fi) } };
-        let (mut groups, mut g_cost, mut todo, mut qi) = (map_n(seeds.len()) { si => Vec::from_array([seeds[si]]) }, map_n(seeds.len()) { si => sp.fns[seeds[si]].insts.len() + 16 }, map_n(seeds.len()) { si => seeds[si] }, 0usize);
-        while({ qi < todo.len() }) {
-            let u = todo[qi]; qi = qi + 1; let (ou, es) = (owner[u], &edges[u]);
-            for_n(es.len()) { i => let v = es[i]; when(owner[v] == SNO) {
-                if(is_exported_sfn(&sp.fns[seeds[ou]]) and { sp.fns[v].insts.len() > 400 }) {
-                    owner[v] = seeds.len(); Vec::push(&mut seeds, v); Vec::push(&mut groups, Vec::from_array([v])); Vec::push(&mut g_cost, sp.fns[v].insts.len() + 16)
-                } else { owner[v] = ou; Vec::push(&mut groups[ou], v); g_cost[ou] = g_cost[ou] + sp.fns[v].insts.len() + 16 };
-                Vec::push(&mut todo, v)
-            } }
-        };
-        for_n(n_live) { li => let fi = live_fns[li]; when(owner[fi] == SNO) { owner[fi] = seeds.len(); Vec::push(&mut seeds, fi); Vec::push(&mut groups, Vec::from_array([fi])); Vec::push(&mut g_cost, sp.fns[fi].insts.len() + 16) } };
-        let (n_grp, mut ord, mut step) = (seeds.len(), map_n(seeds.len()) { i => i }, seeds.len() / 2);
-        while({ step > 0 }) {
-            for_range(step, n_grp) { i =>
-                let (tmp, tc, mut j) = (ord[i], sp.fns[seeds[ord[i]]].core_id, i);
-                while({ j >= step and { sp.fns[seeds[ord[j - step]]].core_id > tc or { sp.fns[seeds[ord[j - step]]].core_id == tc and { seeds[ord[j - step]] > seeds[tmp] } } } }) { ord[j] = ord[j - step]; j = j - step };
-                ord[j] = tmp
+    let multi = eff > 1;
+    let (mut shards, mut ext_ref, mut pure_leaf): (Vec<Vec<usize>>, Vec<Bool>, Vec<Bool>) = (map_n(eff) { _ => Vec::new() }, Vec::filled(n_fns, false), Vec::filled(n_fns, false));
+    if(not(multi)) { shards[0] = live_fns } else {
+        let mut shard_of: Vec<usize> = Vec::filled(n_fns, 0usize);
+        if(big_mods.len() >= 2) {
+            // Sort module keys lexicographically for 100% deterministic CGU layout.
+            let nm = big_mods.len();
+            let mut step = nm / 2;
+            while({ step > 0 }) {
+                for_range(step, nm) { i =>
+                    let tmp = clone(&big_mods[i]);
+                    let mut j = i;
+                    while({ j >= step and { str_lt_bc(tmp.as_str(), big_mods[j - step].as_str()) } }) {
+                        big_mods[j] = clone(&big_mods[j - step]);
+                        j = j - step
+                    };
+                    big_mods[j] = tmp
+                };
+                step = step / 2
             };
-            step = step / 2
+            let small_slot = if(has_small_mod and { eff >= 3 }) { 1usize } else { 0usize };
+            let first_big = if(small_slot == 1) { 2usize } else { 1usize };
+            let n_big_slots = if(eff > first_big) { eff - first_big } else { 1usize };
+            let mut big_shard: HashMap<String, usize> = HashMap::new();
+            for_n(big_mods.len()) { bi =>
+                let s = if(big_mods.len() <= n_big_slots) {
+                    first_big + bi
+                } else {
+                    first_big + (hash_mod_key(big_mods[bi].as_str()) % n_big_slots)
+                };
+                HashMap::insert(&mut big_shard, clone(&big_mods[bi]), s); ()
+            };
+            for_n(n_live) { li =>
+                let fi = live_fns[li];
+                let target_s = if(owner_mod[fi].as_str() == "__exp") {
+                    0usize
+                } else {
+                    match(HashMap::get(&big_shard, &owner_mod[fi])) {
+                        Some(s) => *s,
+                        None => small_slot
+                    }
+                };
+                shard_of[fi] = target_s;
+                Vec::push(&mut shards[target_s], fi)
+            }
+        } else {
+            // Single-module large program: pin exported functions to shard 0 and stably hash-bucket others.
+            let n_code_slots = eff - 1;
+            for_n(n_live) { li =>
+                let fi = live_fns[li];
+                let f = &sp.fns[fi];
+                let target_s = if(is_exported_sfn(f)) {
+                    0usize
+                } else {
+                    1usize + (hash_mod_key(owner_fn[fi].as_str()) % n_code_slots)
+                };
+                shard_of[fi] = target_s;
+                Vec::push(&mut shards[target_s], fi)
+            }
         };
-        let mut tot_cost = 0usize;
-        for_n(n_grp) { gi => when(not(is_exported_sfn(&sp.fns[seeds[gi]]))) { tot_cost = tot_cost + g_cost[gi] } };
-        let (target_w, mut shard_of, mut cur_s, mut cur_w) = (if(tot_cost / eff > 0) { tot_cost / eff } else { 1usize }, Vec::filled(n_fns, 0usize), 0usize, 0usize);
-        for_n(n_grp) { oi =>
-            let gi = ord[oi];
-            let target = if(is_exported_sfn(&sp.fns[seeds[gi]])) { 0usize } else { when(cur_w >= target_w and { cur_s + 1 < eff }) { cur_s = cur_s + 1; cur_w = 0 }; cur_w = cur_w + g_cost[gi]; cur_s };
-            let gfs = &groups[gi]; for_n(gfs.len()) { k => let fi = gfs[k]; shard_of[fi] = target; Vec::push(&mut shards[target], fi) }
-        };
-        let avail_lim = if(eff <= 8) { 260usize } else { 48usize };
+        for_n(eff) { si => sort_shard_fns(sp, &mut shards[si]) };
+        let avail_lim = if(opt_level == 0) { 0usize } else if(eff <= 8) { 260usize } else { 48usize };
         for_n(n_live) { li =>
             let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
             let (ih, cold) = (int_and(f.inline_hint, 3usize), int_and(f.inline_hint, 4usize) != 0);
-            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { ih != INLINE_NEVER } and { not(cold) } and { f.insts.len() <= avail_lim or { ih == INLINE_ALWAYS and { f.insts.len() <= 1024 } } }) {
+            let allow_cross_avail = is_stdlib_mod(owner_mod[fi].as_str()) or { es.len() == 0 };
+            let want_avail = if(opt_level == 0) {
+                ih == INLINE_ALWAYS and { f.insts.len() <= 128 }
+            } else {
+                (allow_cross_avail and { f.insts.len() <= avail_lim }) or { ih == INLINE_ALWAYS and { f.insts.len() <= 1024 } }
+            };
+            when(not(is_exported_sfn(f)) and { not(taken[fi]) } and { ih != INLINE_NEVER } and { not(cold) } and { want_avail }) {
                 pure_leaf[fi] = true;
                 for_n(es.len()) { i => ext_ref[es[i]] = true }
             }
@@ -2576,21 +2821,48 @@ pub fn module_ssa_bc_shards_target(p: &mut Program, ctors: &Vec<String>, n_shard
         Err(e) => Err(e),
         Ok(mut sp) =>
             opt_sprog_for_llvm(&mut sp);
-            Ok(emit_sprog_bc_shards_target(&sp, n_shards, target))
+            Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, 3usize))
     }
 }
 
 pub fn module_ssa_bc_shards_debug(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool, target: &str, dbg: &SDebugInfo) -> Result<Vec<Vec<u8>>, String> {
-    when(not(dbg.enabled)) { return(module_ssa_bc_shards_target(p, ctors, n_shards, lib_mode, raw_exports, target), @module_ssa_bc_shards_debug) };
-    let mut pm = match(prepare_module_base_debug(p, ctors, lib_mode, false, true)) {
-        Ok(m) => m,
-        Err(e) => return(Err(e), @module_ssa_bc_shards_debug)
-    };
-    match(lower_full_to_ssa_debug(p, &mut pm, lib_mode, raw_exports, false)) {
-        Err(e) => Err(e),
-        Ok(mut sp) =>
-            attach_debug_info_to_sprog(p, &mut sp, dbg);
-            opt_sprog_for_llvm(&mut sp);
-            Ok(emit_sprog_bc_shards_target(&sp, n_shards, target))
+    module_ssa_bc_shards_opt(p, ctors, n_shards, lib_mode, raw_exports, target, dbg, 3usize)
+}
+
+pub fn module_ssa_bc_shards_opt(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool, target: &str, dbg: &SDebugInfo, opt_level: usize) -> Result<Vec<Vec<u8>>, String> {
+    let no_inline_user = (opt_level == 0) or { n_shards > 1 and { has_multi_user_mods(&p.names) } };
+    let inline_small = opt_level > 0;
+    if(not(dbg.enabled)) {
+        if(no_inline_user) {
+            let mut pm = match(prepare_module_base_debug(p, ctors, lib_mode, false, true)) {
+                Ok(m) => m,
+                Err(e) => return(Err(e), @module_ssa_bc_shards_opt)
+            };
+            match(build_ssa_full_prepared(p, &mut pm, lib_mode, raw_exports, inline_small, false)) {
+                Err(e) => Err(e),
+                Ok(mut sp) =>
+                    when(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+                    Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+            }
+        } else {
+            match(build_ssa_full(p, ctors, lib_mode, raw_exports, false)) {
+                Err(e) => Err(e),
+                Ok(mut sp) =>
+                    when(opt_level > 0) { opt_sprog_for_llvm(&mut sp) };
+                    Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+            }
+        }
+    } else {
+        let mut pm = match(prepare_module_base_debug(p, ctors, lib_mode, false, true)) {
+            Ok(m) => m,
+            Err(e) => return(Err(e), @module_ssa_bc_shards_opt)
+        };
+        match(lower_full_to_ssa_debug(p, &mut pm, lib_mode, raw_exports, false)) {
+            Err(e) => Err(e),
+            Ok(mut sp) =>
+                attach_debug_info_to_sprog(p, &mut sp, dbg);
+                opt_sprog_for_llvm(&mut sp);
+                Ok(emit_sprog_bc_shards_full(&sp, &p.names, n_shards, target, opt_level))
+        }
     }
 }

@@ -21,7 +21,7 @@ use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Lai
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::formal::{verify_stage2_core};
 use crate::stage2::direct::{lower_direct_opts};
-use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug};
+use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug, module_ssa_bc_shards_opt};
 use crate::stage2::cgen::{emit_c_module};
 use crate::stage2::ssa::{SNO, SCallLoc, SFnDebug, SDebugInfo, empty_fn_debug, empty_debug_info, build_ssa, build_ssa_full, format_ssa};
 use crate::stage2::ssa::opt::{opt_sprog};
@@ -506,6 +506,7 @@ pub fn emit_core(c: &Compiled) -> String { let none: Vec<usize> = Vec::new(); wr
 pub fn emit_ssa_bc_shards(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_opts(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt) }
 pub fn emit_ssa_bc_shards_target(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_target(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target) }
 pub fn emit_ssa_bc_shards_debug(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_debug(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, &c.debug) }
+pub fn emit_ssa_bc_shards_opt(c: &mut Compiled, n_shards: usize, lib_mode: Bool, raw_rt: Bool, target: &str, opt_level: usize) -> Result<Vec<Vec<u8>>, String> { module_ssa_bc_shards_opt(&mut c.program, &c.ctors, n_shards, lib_mode, raw_rt, target, &c.debug, opt_level) }
 pub fn emit_c(c: &mut Compiled, lib_mode: Bool, raw_rt: Bool) -> Result<String, String> { emit_c_module(&mut c.program, &c.ctors, lib_mode, raw_rt) }
 pub fn emit_ssa(c: &mut Compiled, lib_mode: Bool) -> Result<String, String> {
     match(build_ssa(&mut c.program, &c.ctors, lib_mode, true)) {
@@ -788,7 +789,7 @@ pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
 
 pub struct CliOpts {
     pub cmd: String, pub path: String, pub out: String, pub library: String, pub sm: String,
-    pub target: String, pub shared: Bool,
+    pub target: String, pub shared: Bool, pub opt: String, pub cache_dir: String,
     pub stats: Bool, pub lib_mode: Bool, pub raw_rt: Bool, pub no_cache: Bool, pub debug: Bool, pub diag_plain: Bool, pub verify_core: Bool
 }
 
@@ -799,7 +800,7 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
     let mut o = CliOpts {
         cmd: String::new(), path: String::new(), out: String::new(),
         library: match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(l)) => l, _ => String::from("library") },
-        sm: String::from("sm_86"), target: String::new(), shared: false,
+        sm: String::from("sm_86"), target: String::new(), shared: false, opt: String::new(), cache_dir: String::new(),
         stats: false, lib_mode: false, raw_rt: false, no_cache: false, debug: false, diag_plain: plain_env, verify_core: verify_env
     };
     let (mut ok, mut k) = (true, 1);
@@ -809,6 +810,16 @@ pub fn parse_cli(allow_native: Bool) -> Option<CliOpts> / {ProcessArgs, ProcessE
         else if(arg == "--library" and { more }) { k = k + 1; o.library = clone(&a[k]) }
         else if(arg == "--sm" and { more }) { k = k + 1; o.sm = clone(&a[k]) }
         else if(arg == "--target" and { more }) { k = k + 1; o.target = clone(&a[k]) }
+        else if(arg == "--cache-dir" and { more }) { k = k + 1; o.cache_dir = clone(&a[k]) }
+        else if(arg == "--opt" and { more }) {
+            k = k + 1;
+            let ov = a[k].as_str();
+            if(ov == "0" or { ov == "1" } or { ov == "2" } or { ov == "3" }) { o.opt = String::from(ov) } else { ok = false }
+        }
+        else if(arg == "--opt=0" or { arg == "-O0" }) { o.opt = String::from("0") }
+        else if(arg == "--opt=1" or { arg == "-O1" }) { o.opt = String::from("1") }
+        else if(arg == "--opt=2" or { arg == "-O2" }) { o.opt = String::from("2") }
+        else if(arg == "--opt=3" or { arg == "-O3" }) { o.opt = String::from("3") }
         else if(arg == "--shared") { o.shared = true; o.lib_mode = true }
         else if(arg == "--stats") { o.stats = true }
         else if(arg == "--lib") { o.lib_mode = true }
@@ -859,8 +870,9 @@ fn emit_bin_cmd(command: &str, compiled: &mut Compiled, o: &CliOpts) -> Result<V
     else if(command == "x86") { emit_x86(compiled, o.lib_mode) }
     else if(command == "wasm") { emit_wasm(compiled, o.lib_mode) }
     else {
-        let shards_res = if(o.debug) {
-            emit_ssa_bc_shards_debug(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())
+        let opt_lv = if(o.opt.as_str() == "0") { 0usize } else if(o.opt.as_str() == "1") { 1usize } else if(o.opt.as_str() == "2") { 2usize } else { 3usize };
+        let shards_res = if(o.debug or { opt_lv != 3 }) {
+            emit_ssa_bc_shards_opt(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str(), opt_lv)
         } else {
             emit_ssa_bc_shards_target(compiled, 1, o.lib_mode, o.raw_rt, o.target.as_str())
         };

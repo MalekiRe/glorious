@@ -286,9 +286,14 @@ fn opt_or(over: &Option<String>, base: &Option<String>) -> Option<String> {
 
 fn effective_profile(r: &Package, release: Bool) -> BuildProfile {
     let ov = if(release) { &r.profile_release } else { &r.profile_dev };
+    let opt_cfg = opt_or(&ov.opt, &r.build.opt);
+    let opt_eff = match(opt_cfg) {
+        Some(v) => Some(v),
+        None => Some(text(if(release) { "3" } else { "0" }))
+    };
     BuildProfile {
         lto: opt_or(&ov.lto, &r.build.lto),
-        opt: opt_or(&ov.opt, &r.build.opt),
+        opt: opt_eff,
         cpu: opt_or(&ov.cpu, &r.build.cpu),
         backend: opt_or(&ov.backend, &r.build.backend),
         sm: opt_or(&ov.sm, &r.build.sm)
@@ -322,7 +327,7 @@ fn build_stamp_text(p: &Prepared, prof: &BuildProfile, release: Bool, tgt: &Opti
 
 // The compiler run on a program laid out: `Ok` where it says nothing is
 // wrong; what it says, of the packages' own files, written either way.
-fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, tgt: &Option<String>, shared: Bool) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, tgt: &Option<String>, shared: Bool, cache_dir: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
     let c = compiler();
     let mut env_args: Vec<String> = Vec::new();
     let add_env = fn(out_v: &mut Vec<String>, k: &str, v: &Option<String>) / {ProcessEnvironment} {
@@ -343,7 +348,10 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
         add_env(&mut env_args, "GLORIOUS_LTO", &prof.lto);
         add_env(&mut env_args, "GLORIOUS_OPT", &prof.opt);
         add_env(&mut env_args, "GLORIOUS_CPU", &prof.cpu);
-        add_env(&mut env_args, "GLORIOUS_BACKEND", &prof.backend)
+        add_env(&mut env_args, "GLORIOUS_BACKEND", &prof.backend);
+        when(cache_dir.len() > 0 and { variable("GLORIOUS_CACHE_DIR").is_none() }) {
+            env_args.push(text("GLORIOUS_CACHE_DIR=") + cache_dir)
+        }
     };
     let (prog, mut a) = if(env_args.len() > 0) {
         let mut v = env_args;
@@ -383,8 +391,8 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
     if(done.code == 0i32) { Ok(()) } else { Err(text("could not compile ") + tick(root_name).as_str()) }
 }
 
-fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
-    compile_target(layout, how, out, root_name, prof, &None, false)
+fn compile(layout: &Layout, how: &str, out: &str, root_name: &str, prof: &BuildProfile, cache_dir: &str) -> Result<(), String> / {Console, Process, ProcessEnvironment} {
+    compile_target(layout, how, out, root_name, prof, &None, false, cache_dir)
 }
 
 fn compiling(p: &Prepared, word: &str, cwd: &str) / {Console} {
@@ -431,7 +439,7 @@ fn check(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console, F
             let layout = match(layout_of(&p, unit, cwd)) { Ok(l) => l, Err(e) => @check(Err(e)) };
             let out = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".gbc").as_str());
             match(fsx::make_dirs(paths::parent(out.as_str()).as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) };
-            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @check(Err(e)) };
+            match(compile(&layout, "build", out.as_str(), r.name.as_str(), &prof, "")) { Ok(_) => (), Err(e) => @check(Err(e)) };
             let st_file = paths::join(p.target.as_str(), (text("check/") + name.as_str() + ".stamp").as_str());
             match(fsx::write_if_changed(st_file.as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @check(Err(e)) }
         }
@@ -468,14 +476,16 @@ fn build(root: &str, cwd: &str, o: &Options) -> Result<Vec<String>, String> / {C
     if(stale.len() == 0) { status("Fresh", describe(r, cwd).as_str()) } else {
         compiling(&p, "Compiling", cwd);
         match(fsx::make_dirs(bin.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+        let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
         for_n(stale.len()) { j =>
             let u = unit_of(r, stale[j]);
             let art_name = target_artifact_name(u.name.as_str(), &o.target);
             let exe = paths::join(bin.as_str(), art_name.as_str());
             let layout = match(layout_of(&p, Some(u), cwd)) { Ok(l) => l, Err(e) => @build(Err(e)) };
-            match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false)) { Ok(_) => (), Err(e) => @build(Err(e)) };
-            // (The LLVM IR `glorious native` leaves beside the program.)
+            match(compile_target(&layout, "native", exe.as_str(), r.name.as_str(), &prof, &o.target, false, cache_dir.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            // (The LLVM IR/bitcode `glorious native` may leave beside the program.)
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
+            match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), stamp_text.as_str())) { Ok(_) => (), Err(e) => @build(Err(e)) }
         }
     };
@@ -943,8 +953,10 @@ fn test_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Console
                 let u = &r.tests[g.unit_kind as usize];
                 match(lay_out(&p.pkgs, Some(u), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @test_pkg(Err(e)) }
             };
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
+            match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @test_pkg(Err(e)) }
         }
     };
@@ -1111,8 +1123,10 @@ fn bench_pkg(root: &str, cwd: &str, o: &Options) -> Result<(), String> / {Consol
                 else if(g.unit_kind >= 10000i64) { Some(&r.tests[(g.unit_kind - 10000i64) as usize]) }
                 else { Some(&r.benches[g.unit_kind as usize]) };
             let layout = match(lay_out_harness(&p.pkgs, uopt, hsrc.as_str(), src_dir.as_str(), cwd)) { Ok(l) => l, Err(e) => @bench_pkg(Err(e)) };
-            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof)) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+            let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
+            match(compile(&layout, "native", exe.as_str(), r.name.as_str(), &prof, cache_dir.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
             match(fsx::remove_tree((exe.clone() + ".ll").as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
+            match(fsx::remove_tree((exe.clone() + ".bc").as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) };
             match(fsx::write_if_changed((exe.clone() + ".stamp").as_str(), g_stamp.as_str())) { Ok(_) => (), Err(e) => @bench_pkg(Err(e)) }
         }
     };
@@ -1726,7 +1740,8 @@ fn android_build_with_cfg(
         match(fsx::make_dirs(lib_dir.as_str())) { Ok(_) => (), Err(e) => @android_build_with_cfg(Err(e)) };
         let so_path = paths::join(lib_dir.as_str(), (text("lib") + cfg.lib_name.as_str() + ".so").as_str());
         status("Linking", (text(abi) + " (" + triple.as_str() + ") -> lib" + cfg.lib_name.as_str() + ".so").as_str());
-        match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true)) {
+        let cache_dir = paths::join(p.target.as_str(), ".glorious-cache");
+        match(compile_target(&layout, "native", so_path.as_str(), r.name.as_str(), &prof, &Some(triple), true, cache_dir.as_str())) {
             Ok(_) => (),
             Err(e) => @android_build_with_cfg(Err(e))
         }
