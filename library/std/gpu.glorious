@@ -162,6 +162,7 @@ pub fn gpu_embedded_spirv() -> &'static [u8] { gpu_embedded_spirv_raw().as_bytes
 #[intrinsic] pub unsafe fn gpu_bar_named_arrive(bar_id: u32, nthreads: u32);
 #[intrinsic] pub unsafe fn gpu_membar_cta();
 #[intrinsic] pub unsafe fn gpu_membar_gl();
+#[intrinsic] pub unsafe fn gpu_membar_sys();
 
 // ---------------------------------------------------------------- Raw unchecked global memory & atomics
 #[intrinsic] pub unsafe fn gpu_ld_global_f32(ptr: u64, idx: u64) -> f32;
@@ -182,6 +183,11 @@ pub fn gpu_embedded_spirv() -> &'static [u8] { gpu_embedded_spirv_raw().as_bytes
 #[intrinsic] pub unsafe fn gpu_atomic_max_u32(ptr: u64, idx: u64, val: u32) -> u32;
 #[intrinsic] pub unsafe fn gpu_atomic_cas_u32(ptr: u64, idx: u64, cmp: u32, val: u32) -> u32;
 #[intrinsic] pub unsafe fn gpu_atomic_exch_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_add_sys_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_cas_sys_u32(ptr: u64, idx: u64, cmp: u32, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_atomic_exch_sys_u32(ptr: u64, idx: u64, val: u32) -> u32;
+#[intrinsic] pub unsafe fn gpu_ld_acquire_sys_u32(ptr: u64, idx: u64) -> u32;
+#[intrinsic] pub unsafe fn gpu_st_release_sys_u32(ptr: u64, idx: u64, val: u32);
 
 // ---------------------------------------------------------------- Raw untyped shared memory, ldmatrix & atomics
 #[intrinsic] pub unsafe fn gpu_ld_shared_f32(byte_off: u32) -> f32;
