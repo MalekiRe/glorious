@@ -1,0 +1,99 @@
+// Glorious GPU Compute Kernels: Twin-Galaxy Gravity & SoA Particle Integrator
+//
+// Compiles directly from a single Glorious source to:
+//   - WebGPU Shading Language (`glorious2 wgsl kernel.glorious -o kernel.wgsl`)
+//   - NVIDIA CUDA PTX sm_86   (`glorious2 ptx  kernel.glorious -o kernel.ptx`)
+//
+// Zero LLVM dependency. Operates on 100% coalesced Struct-of-Arrays (SoA)
+// storage buffers (`px`, `py`, `vx`, `vy`) with hardware FMA & rsqrt!
+
+use std::gpu::{
+    global_id_x,
+    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_rsqrt,
+    gpu_ld_global_f32, gpu_st_global_f32
+};
+
+// Symplectic Velocity-Verlet dual-galaxy gravitational integrator.
+// Each GPU thread updates one star across four coalesced SoA columns.
+#[gpu_kernel]
+pub fn step_galaxy_gpu(
+    px: u64, py: u64, vx: u64, vy: u64,
+    c0x: f32, c0y: f32, c1x: f32, c1y: f32,
+    gm: f32, soft2: f32, dt: f32, damping: f32, n: u32
+) {
+    let i = global_id_x();
+    when(i < n) {
+        let idx = i as u64;
+        unsafe {
+            let x = gpu_ld_global_f32(px, idx);
+            let y = gpu_ld_global_f32(py, idx);
+            let vxi = gpu_ld_global_f32(vx, idx);
+            let vyi = gpu_ld_global_f32(vy, idx);
+
+            // Gravitational pull from Galaxy Core 0 (Plummer-softened inverse-cube)
+            let dx0 = gpu_f32_sub(c0x, x);
+            let dy0 = gpu_f32_sub(c0y, y);
+            let d2_0 = gpu_f32_fma(dx0, dx0, gpu_f32_fma(dy0, dy0, soft2));
+            let inv0 = gpu_f32_rsqrt(d2_0);
+            let f0 = gpu_f32_mul(gm, gpu_f32_mul(inv0, gpu_f32_mul(inv0, inv0)));
+
+            // Gravitational pull from Galaxy Core 1
+            let dx1 = gpu_f32_sub(c1x, x);
+            let dy1 = gpu_f32_sub(c1y, y);
+            let d2_1 = gpu_f32_fma(dx1, dx1, gpu_f32_fma(dy1, dy1, soft2));
+            let inv1 = gpu_f32_rsqrt(d2_1);
+            let f1 = gpu_f32_mul(gm, gpu_f32_mul(inv1, gpu_f32_mul(inv1, inv1)));
+
+            let ax = gpu_f32_fma(dx0, f0, gpu_f32_mul(dx1, f1));
+            let ay = gpu_f32_fma(dy0, f0, gpu_f32_mul(dy1, f1));
+
+            let nvx = gpu_f32_mul(gpu_f32_fma(ax, dt, vxi), damping);
+            let nvy = gpu_f32_mul(gpu_f32_fma(ay, dt, vyi), damping);
+            let nx = gpu_f32_fma(nvx, dt, x);
+            let ny = gpu_f32_fma(nvy, dt, y);
+
+            gpu_st_global_f32(px, idx, nx);
+            gpu_st_global_f32(py, idx, ny);
+            gpu_st_global_f32(vx, idx, nvx);
+            gpu_st_global_f32(vy, idx, nvy)
+        }
+    }
+}
+
+// SoA Boids attractor & velocity clamping compute kernel.
+#[gpu_kernel]
+pub fn step_boids_attractor_gpu(
+    px: u64, py: u64, vx: u64, vy: u64,
+    mx: f32, my: f32, strength: f32, max_spd: f32, dt: f32, n: u32
+) {
+    let i = global_id_x();
+    when(i < n) {
+        let idx = i as u64;
+        unsafe {
+            let x = gpu_ld_global_f32(px, idx);
+            let y = gpu_ld_global_f32(py, idx);
+            let vxi = gpu_ld_global_f32(vx, idx);
+            let vyi = gpu_ld_global_f32(vy, idx);
+
+            let dx = gpu_f32_sub(mx, x);
+            let dy = gpu_f32_sub(my, y);
+            let inv_d = gpu_f32_rsqrt(gpu_f32_fma(dx, dx, gpu_f32_fma(dy, dy, 144.0f32)));
+            let gain = gpu_f32_mul(strength, gpu_f32_mul(inv_d, dt));
+
+            let mut nvx = gpu_f32_fma(dx, gain, vxi);
+            let mut nvy = gpu_f32_fma(dy, gain, vyi);
+
+            let inv_sp = gpu_f32_rsqrt(gpu_f32_fma(nvx, nvx, gpu_f32_fma(nvy, nvy, 0.0001f32)));
+            let scale = gpu_f32_mul(max_spd, inv_sp);
+            when(scale < 1.0f32) {
+                nvx = gpu_f32_mul(nvx, scale);
+                nvy = gpu_f32_mul(nvy, scale)
+            };
+
+            gpu_st_global_f32(px, idx, gpu_f32_fma(nvx, dt, x));
+            gpu_st_global_f32(py, idx, gpu_f32_fma(nvy, dt, y));
+            gpu_st_global_f32(vx, idx, nvx);
+            gpu_st_global_f32(vy, idx, nvy)
+        }
+    }
+}

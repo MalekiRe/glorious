@@ -1,0 +1,72 @@
+// Glorious GPU Compute Kernel: Gray-Scott Reaction-Diffusion 9-Point Stencil
+//
+// Compiles directly from a single Glorious source to:
+//   - WebGPU WGSL (`glorious2 wgsl kernel.glorious -o kernel.wgsl`)
+//   - NVIDIA PTX  (`glorious2 ptx  kernel.glorious -o kernel.ptx`)
+//
+// Computes the coupled reaction-diffusion PDE:
+//   dU/dt = Du * laplacian(U) - U * V^2 + F * (1 - U)
+//   dV/dt = Dv * laplacian(V) + U * V^2 - (F + k) * V
+
+use std::gpu::{
+    global_id_x,
+    gpu_f32_add, gpu_f32_sub, gpu_f32_mul, gpu_f32_fma, gpu_f32_min, gpu_f32_max,
+    gpu_ld_global_f32, gpu_st_global_f32
+};
+
+#[gpu_kernel]
+pub fn gray_scott_step_gpu(
+    u_in: u64, v_in: u64, u_out: u64, v_out: u64,
+    width: u32, height: u32, feed: f32, kill: f32, du: f32, dv: f32
+) {
+    let idx = global_id_x();
+    let total = width * height;
+    when(idx < total) {
+        let y = idx / width;
+        let x = idx - y * width;
+        let xm = if(x == 0u32) { width - 1u32 } else { x - 1u32 };
+        let xp = if(x + 1u32 == width) { 0u32 } else { x + 1u32 };
+        let ym = if(y == 0u32) { height - 1u32 } else { y - 1u32 };
+        let yp = if(y + 1u32 == height) { 0u32 } else { y + 1u32 };
+
+        let r0 = ym * width;
+        let r1 = y * width;
+        let r2 = yp * width;
+
+        unsafe {
+            let uc = gpu_ld_global_f32(u_in, idx as u64);
+            let vc = gpu_ld_global_f32(v_in, idx as u64);
+
+            // 9-point isotropic Laplacian for chemical U
+            let u_card = gpu_f32_add(
+                gpu_f32_add(gpu_ld_global_f32(u_in, (r1 + xm) as u64), gpu_ld_global_f32(u_in, (r1 + xp) as u64)),
+                gpu_f32_add(gpu_ld_global_f32(u_in, (r0 + x) as u64),  gpu_ld_global_f32(u_in, (r2 + x) as u64))
+            );
+            let u_diag = gpu_f32_add(
+                gpu_f32_add(gpu_ld_global_f32(u_in, (r0 + xm) as u64), gpu_ld_global_f32(u_in, (r0 + xp) as u64)),
+                gpu_f32_add(gpu_ld_global_f32(u_in, (r2 + xm) as u64), gpu_ld_global_f32(u_in, (r2 + xp) as u64))
+            );
+            let lap_u = gpu_f32_sub(gpu_f32_fma(0.20f32, u_card, gpu_f32_mul(0.05f32, u_diag)), uc);
+
+            // 9-point isotropic Laplacian for chemical V
+            let v_card = gpu_f32_add(
+                gpu_f32_add(gpu_ld_global_f32(v_in, (r1 + xm) as u64), gpu_ld_global_f32(v_in, (r1 + xp) as u64)),
+                gpu_f32_add(gpu_ld_global_f32(v_in, (r0 + x) as u64),  gpu_ld_global_f32(v_in, (r2 + x) as u64))
+            );
+            let v_diag = gpu_f32_add(
+                gpu_f32_add(gpu_ld_global_f32(v_in, (r0 + xm) as u64), gpu_ld_global_f32(v_in, (r0 + xp) as u64)),
+                gpu_f32_add(gpu_ld_global_f32(v_in, (r2 + xm) as u64), gpu_ld_global_f32(v_in, (r2 + xp) as u64))
+            );
+            let lap_v = gpu_f32_sub(gpu_f32_fma(0.20f32, v_card, gpu_f32_mul(0.05f32, v_diag)), vc);
+
+            // Nonlinear reaction term U * V^2
+            let uvv = gpu_f32_mul(uc, gpu_f32_mul(vc, vc));
+            let fk = gpu_f32_add(feed, kill);
+            let nu = gpu_f32_add(uc, gpu_f32_sub(gpu_f32_fma(du, lap_u, gpu_f32_mul(feed, gpu_f32_sub(1.0f32, uc))), uvv));
+            let nv = gpu_f32_add(vc, gpu_f32_sub(gpu_f32_fma(dv, lap_v, uvv), gpu_f32_mul(fk, vc)));
+
+            gpu_st_global_f32(u_out, idx as u64, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nu)));
+            gpu_st_global_f32(v_out, idx as u64, gpu_f32_min(1.0f32, gpu_f32_max(0.0f32, nv)))
+        }
+    }
+}
