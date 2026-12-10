@@ -108,17 +108,16 @@ fn cstr_bytes(s: &str) -> Vec<u8> {
     out
 }
 
-fn find_mem_type(pd: u64, type_bits: u32, want_flags: u32) -> u32 {
+fn find_mem_type(pd: u64, type_bits: u32, want_flags: u32) -> Option<u32> {
     let mp = Vec::filled(520, 0u8);
     unsafe { vkGetPhysicalDeviceMemoryProperties(pd, vptr(&mp)) };
     let cnt = get_u32(&mp, 0);
-    let mut res = 0u32;
-    let mut found = false;
+    let mut res: Option<u32> = None;
     for_n(cnt as usize) { i =>
-        when(not(found)) {
+        when(res.is_none()) {
             let bit_ok = int_and(type_bits, int_shl(1u32, i as u32)) != 0u32;
             let props = get_u32(&mp, 4 + i * 8);
-            when(bit_ok and { int_and(props, want_flags) == want_flags }) { res = i as u32; found = true }
+            when(bit_ok and { int_and(props, want_flags) == want_flags }) { res = Some(i as u32) }
         }
     };
     res
@@ -162,10 +161,13 @@ impl VkCtx {
         let qfps = Vec::filled(16 * 24, 0u8);
         let nqf2 = [nqf];
         unsafe { vkGetPhysicalDeviceQueueFamilyProperties(pd, ptr_address(ptr_const(fixed_ptr(&nqf2))), vptr(&qfps)) };
-        let mut qf = 0u32;
-        let mut qf_found = false;
+        let mut qf_opt: Option<u32> = None;
         for_n(nqf as usize) { i =>
-            when(not(qf_found) and { int_and(get_u32(&qfps, i * 24), 2u32) != 0u32 }) { qf = i as u32; qf_found = true }
+            when(qf_opt.is_none() and { int_and(get_u32(&qfps, i * 24), 2u32) != 0u32 }) { qf_opt = Some(i as u32) }
+        };
+        let qf = match(qf_opt) {
+            Some(idx) => idx,
+            None => unsafe { vkDestroyInstance(inst, 0usize) }; return(Err(-8i32), @new)
         };
 
         // VkDeviceQueueCreateInfo (40 B): sType=2, queueFamilyIndex@20, queueCount@24, pQueuePriorities@32
@@ -231,7 +233,10 @@ impl VkCtx {
         unsafe { vkGetBufferMemoryRequirements(self.device, buf, vptr(&mr)) };
         let alloc_sz = get_u64(&mr, 0);
         let mem_bits = get_u32(&mr, 16);
-        let mem_idx = find_mem_type(self.phys_dev, mem_bits, 6u32); // HOST_VISIBLE(2) | HOST_COHERENT(4)
+        let mem_idx = match(find_mem_type(self.phys_dev, mem_bits, 6u32)) {
+            Some(idx) => idx,
+            None => unsafe { vkDestroyBuffer(self.device, buf, 0usize) }; return(Err(-8i32), @create_buffer)
+        }; // HOST_VISIBLE(2) | HOST_COHERENT(4)
 
         // VkMemoryAllocateInfo (32 B): sType=5, allocationSize@16, memoryTypeIndex@24
         let mut mai = Vec::filled(32, 0u8);
@@ -354,6 +359,9 @@ impl VkCtx {
     }
 
     pub fn dispatch(self, pipe: VkComputePipeline, bufs: &Vec<VkBuf>, push_u32s: &Vec<u32>, gx: u32, gy: u32, gz: u32) -> Result<(), i32> {
+        when(pipe.push_bytes > 0) {
+            assert_message(push_u32s.len() * 4 >= pipe.push_bytes, "std::vulkan: push_u32s buffer smaller than pipe.push_bytes")
+        };
         let nb = bufs.len();
         // Descriptor pool & set
         let mut dps = Vec::filled(8, 0u8);
@@ -452,24 +460,28 @@ impl VkCtx {
 impl VkBuf {
     pub fn upload_f32(self, src: &Vec<f32>) {
         let nbytes = src.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_f32 exceeds buffer size");
         when(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
         }
     }
     pub fn download_f32(self, dst: &mut Vec<f32>) {
         let nbytes = dst.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_f32 exceeds buffer size");
         when(nbytes > 0) {
             unsafe { mem_copy(ptr_mut_address(Vec::as_mut_ptr(dst)), self.mapped, nbytes) }
         }
     }
     pub fn upload_u32(self, src: &Vec<u32>) {
         let nbytes = src.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::upload_u32 exceeds buffer size");
         when(nbytes > 0) {
             unsafe { mem_copy(self.mapped, ptr_mut_address(Vec::as_mut_ptr(src)), nbytes) }
         }
     }
     pub fn download_u32(self, dst: &mut Vec<u32>) {
         let nbytes = dst.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::vulkan: VkBuf::download_u32 exceeds buffer size");
         when(nbytes > 0) {
             unsafe { mem_copy(ptr_mut_address(Vec::as_mut_ptr(dst)), self.mapped, nbytes) }
         }

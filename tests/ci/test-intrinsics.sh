@@ -314,8 +314,8 @@ fn main() / {Console} {
     let npm: PtrMut<i64> = null_mut();
     check(is_null(np) and { np.is_null() }, "null ptr");
     check(is_null_mut(npm) and { npm.is_null() }, "null_mut ptr");
-    check(addr(dangling<i64>()) == 0usize, "dangling");
-    check(addr_mut(dangling_mut<i64>()) == 0usize, "dangling_mut");
+    check(addr(dangling<i64>()) == align_of<i64>(), "dangling");
+    check(addr_mut(dangling_mut<i64>()) == align_of<i64>(), "dangling_mut");
 
     // 2. Pointer arithmetic: add, sub, byte_add, byte_sub, offset_from, read, write
     let mut arr: [i64; 6] = [10, 20, 30, 40, 50, 60];

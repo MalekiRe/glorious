@@ -86,8 +86,8 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     match(window_lock(win)) {
         Err(rc) => log_warn(str_cat(("ANativeWindow_lock failed: ", rc as i64))),
         Ok(mut buf) =>
-            let bw = buf.width;
-            let bh = buf.height;
+            let bw = buf.width();
+            let bh = buf.height();
             let mut y = 0i32;
             while({ y < bh }) {
                 let sy = (y / scale) as usize;
@@ -125,7 +125,7 @@ pub extern "C" fn glorious_on_resume(_activity: usize) {
 pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
-        let win = NativeWindow::from_raw(window_raw);
+        let win = unsafe { NativeWindow::from_raw(window_raw) };
         when(win.is_valid()) { render_covey_ui(win) }
     }
 }
@@ -134,7 +134,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
 pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize) {
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
-        let win = NativeWindow::from_raw(window_raw);
+        let win = unsafe { NativeWindow::from_raw(window_raw) };
         when(win.is_valid()) { render_covey_ui(win) }
     }
 }

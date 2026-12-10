@@ -229,7 +229,7 @@ impl<W> BufferWriter<W> {
     pub fn into_parts(value: Self) -> (W, Vec<u8>) where W: Use<[1, 1]> { match(value) { BufferWriter { inner, held, capacity: _ } => (inner, held) } }
     // What is kept written, and the writer given back; or all three of what
     // there was, where it could not be.
-pub fn finish(value: Self) -> Result<W, FinishWriteFailure<W>> / <W as Write>::Effects where W: Write, W: Use<[1, 1]> {
+    pub fn finish(value: Self) -> Result<W, FinishWriteFailure<W>> / <W as Write>::Effects where W: Write, W: Use<[1, 1]> {
         match(value) {
             BufferWriter { inner, held, capacity: _ } =>
                 let mut writer = inner;

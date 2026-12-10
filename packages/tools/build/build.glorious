@@ -1081,7 +1081,7 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     main_src.push_str("    match(window_lock(win)) {\n");
     main_src.push_str("        Err(rc) => log_warn(str_cat((\"ANativeWindow_lock failed: \", rc as i64))),\n");
     main_src.push_str("        Ok(mut buf) =>\n");
-    main_src.push_str("            let (w, h) = (buf.width, buf.height);\n");
+    main_src.push_str("            let (w, h) = (buf.width(), buf.height());\n");
     main_src.push_str("            clear_buffer(&mut buf, pack_rgba(24u8, 32u8, 64u8, 255u8));\n");
     main_src.push_str("            fill_rect(&mut buf, w / 4i32, h / 4i32, w / 2i32, h / 2i32, pack_rgba(245u8, 165u8, 65u8, 255u8));\n");
     main_src.push_str("            let _ = window_unlock_and_post(buf); ()\n");
@@ -1089,7 +1089,7 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     main_src.push_str("#[export_name = \"app_on_window_created\"]\n");
     main_src.push_str("pub extern \"C\" fn app_on_window_created(_act: usize, win_raw: usize) {\n");
     main_src.push_str("    with_android_log(APP_TAG) {\n");
-    main_src.push_str("        let win = NativeWindow::from_raw(win_raw);\n");
+    main_src.push_str("        let win = unsafe { NativeWindow::from_raw(win_raw) };\n");
     main_src.push_str("        when(win.is_valid()) { render(win) }\n");
     main_src.push_str("    }\n}\n\n");
     main_src.push_str("#[export_name = \"ANativeActivity_onCreate\"]\n");

@@ -11,20 +11,20 @@ pub use std::hash::{HashMap, HashSet};
 pub struct VecDeque<T> { at: *mut T, cap: usize, head: usize, len: usize }
 
 // The slot of the element so far from the front.
-fn deque_slot<T>(d: &VecDeque<T>, i: usize) -> *mut T {
+fn deque_slot<T>(d: &VecDeque<T>, i: usize) -> *mut T where T: Use<[1, 1]> {
     let p = d.head + i;
     ptr_elem(d.at, if(p >= d.cap) { p - d.cap } else { p })
 }
-fn deque_ref<'a, T>(d: &'a VecDeque<T>, i: usize) -> &'a T { unsafe { ptr_ref(deque_slot(d, i)) } }
-fn deque_mut<'a, T>(d: &'a mut VecDeque<T>, i: usize) -> &'a mut T { unsafe { ptr_mut_ref(deque_slot(&*d, i)) } }
+fn deque_ref<'a, T>(d: &'a VecDeque<T>, i: usize) -> &'a T where T: Use<[1, 1]> { unsafe { ptr_ref(deque_slot(d, i)) } }
+fn deque_mut<'a, T>(d: &'a mut VecDeque<T>, i: usize) -> &'a mut T where T: Use<[1, 1]> { unsafe { ptr_mut_ref(deque_slot(&*d, i)) } }
 // The element so far from the front moved out: the slot is the caller's to
 // count as empty.
-unsafe fn deque_take<T>(d: &VecDeque<T>, i: usize) -> T { read_out(deque_ref(d, i)) }
+unsafe fn deque_take<T>(d: &VecDeque<T>, i: usize) -> T where T: Use<[1, 1]> { read_out(deque_ref(d, i)) }
 // An element moved into an empty slot.
 unsafe fn deque_put<T>(d: &mut VecDeque<T>, i: usize, item: T) where T: Use<[1, 1]> { overwrite(deque_mut(d, i), item) }
 // Room for at least so many: new memory, the elements moved to its start in
 // order, as their bytes.
-fn deque_grow<T>(d: &mut VecDeque<T>, want: usize) {
+fn deque_grow<T>(d: &mut VecDeque<T>, want: usize) where T: Use<[1, 1]> {
     if(want > d.cap) {
         let size = size_of_at(d.at);
         let doubled = if(d.cap == 0) { 4 } else { d.cap * 2 };
@@ -56,13 +56,18 @@ impl<T> Drop for VecDeque<T> {
     }
 }
 
+struct DequeParts<T> { at: *mut T, cap: usize, head: usize, len: usize }
+unsafe fn deque_forget<T>(value: VecDeque<T>) where T: Use<[1, 1]> {
+    let _: DequeParts<()> = transmute(value); ()
+}
+
 impl<T> VecDeque<T> {
-    pub fn new() -> Self { Self { at: ptr_mut_at(0usize), cap: 0, head: 0, len: 0 } }
-    pub fn with_capacity(capacity: usize) -> Self { let mut d = VecDeque::new(); deque_grow(&mut d, capacity); d }
-    pub fn len(value: &Self) -> usize { value.len }
-    pub fn is_empty(value: &Self) -> Bool { value.len == 0 }
-    pub fn capacity(value: &Self) -> usize { value.cap }
-    pub fn reserve(value: &mut Self, additional: usize) { let want = value.len + additional; deque_grow(value, want) }
+    pub fn new() -> Self where T: Use<[1, 1]> { Self { at: ptr_mut_at(0usize), cap: 0, head: 0, len: 0 } }
+    pub fn with_capacity(capacity: usize) -> Self where T: Use<[1, 1]> { let mut d = VecDeque::new(); deque_grow(&mut d, capacity); d }
+    pub fn len(value: &Self) -> usize where T: Use<[1, 1]> { value.len }
+    pub fn is_empty(value: &Self) -> Bool where T: Use<[1, 1]> { value.len == 0 }
+    pub fn capacity(value: &Self) -> usize where T: Use<[1, 1]> { value.cap }
+    pub fn reserve(value: &mut Self, additional: usize) where T: Use<[1, 1]> { let want = value.len + additional; deque_grow(value, want) }
     pub fn push_back(value: &mut Self, item: T) where T: Use<[1, 1]> {
         let n = value.len;
         deque_grow(value, n + 1);
@@ -246,7 +251,16 @@ impl<T> VecDeque<T> {
         out
     }
     // Its memory let go, if it holds nothing; else itself, given back.
-    pub fn finish_empty(value: Self) -> Result<(), Self> { if(value.len == 0) { discard(value); Ok(()) } else { Err(value) } }
+    pub fn finish_empty(value: Self) -> Result<(), Self> where T: Use<[1, 1]> {
+        let parts = DequeParts { at: value.at, cap: value.cap, head: value.head, len: value.len };
+        unsafe { deque_forget(value) };
+        if(parts.len == 0) {
+            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () };
+            Ok(())
+        } else {
+            Err(VecDeque { at: parts.at, cap: parts.cap, head: parts.head, len: parts.len })
+        }
+    }
     // Its elements, front to back, by reference.
     pub fn iter<'a>(value: &'a Self) -> VecDequeIter<'a, T> { VecDequeIter { deque: value, front: 0, back: value.len } }
     pub fn iter_mut<'a>(value: &'a mut Self) -> VecDequeIterMut<'a, T> { let n = value.len; VecDequeIterMut { deque: value, front: 0, back: n } }

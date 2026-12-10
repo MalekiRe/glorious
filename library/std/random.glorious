@@ -8,6 +8,7 @@
 pub use std::host::Entropy;
 use std::vec::{Vec};
 use std::host::{IoError};
+use std::bits::{rotl_u64};
 
 pub enum RandomError { Exhausted, InvalidRange, Unsupported, Host(IoError) }
 
@@ -34,11 +35,11 @@ impl RandomSource for HostEntropy {
 pub struct SeededRng { a: u64, b: u64, c: u64, d: u64 }
 
 fn wide(n: u64) -> u128 { to(n) }
-fn times(x: u64, k: u64) -> u64 { to(wide(x) * wide(k) % 18446744073709551616u128) }
+fn times(x: u64, k: u64) -> u64 { int_wrapping_mul(x, k) }
 // (A shift that would lose bits goes wrong, as other arithmetic does: the
 // bits that would be lost are taken off first.)
 fn shl_wrap(x: u64, k: i64) -> u64 { shl(bit_and(x, shr(18446744073709551615u64, k)), k) }
-fn rotl(x: u64, k: i64) -> u64 { bit_or(shl_wrap(x, k), shr(x, 64 - k)) }
+fn rotl(x: u64, k: i64) -> u64 { rotl_u64(x, k as u32) }
 fn word<A>(bytes: &A, at: usize, i: i64, sofar: u64) -> u64 where A: Indexed<Element = u8> {
     if(i < 0) { sofar } else {
         let b: u64 = match(element(bytes, at + (i as usize))) { Some(b) => to(*b), None => 0u64 };

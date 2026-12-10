@@ -142,8 +142,27 @@ impl DeviceBuf {
         let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), bytes) };
         if(rc == 0i32) { Ok(DeviceBuf { dptr: dptr[0], bytes: bytes }) } else { Err(rc) }
     }
+    pub fn upload<T>(self: &Self, src: &[T]) -> Result<(), i32> where T: Use<[0, *]> {
+        let nbytes = src.len() * size_of<T>();
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload exceeds buffer size");
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_mut_address(src.as_ptr());
+            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
+    pub fn download<T>(self: &Self, dst: &mut [T]) -> Result<(), i32> where T: Use<[0, *]> {
+        let nbytes = dst.len() * size_of<T>();
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download exceeds buffer size");
+        if(nbytes == 0) { Ok(()) } else {
+            let p = ptr_mut_address(dst.as_ptr());
+            let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
+            if(rc == 0i32) { Ok(()) } else { Err(rc) }
+        }
+    }
     pub fn upload_f32(self, src: &Vec<f32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
@@ -152,6 +171,7 @@ impl DeviceBuf {
     }
     pub fn download_f32(self, dst: &mut Vec<f32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_f32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
@@ -160,6 +180,7 @@ impl DeviceBuf {
     }
     pub fn upload_u32(self, src: &Vec<u32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
@@ -168,6 +189,7 @@ impl DeviceBuf {
     }
     pub fn download_u32(self, dst: &mut Vec<u32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_u32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
@@ -176,6 +198,7 @@ impl DeviceBuf {
     }
     pub fn upload_i32(self, src: &Vec<i32>) -> Result<(), i32> {
         let nbytes = src.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
@@ -184,6 +207,7 @@ impl DeviceBuf {
     }
     pub fn download_i32(self, dst: &mut Vec<i32>) -> Result<(), i32> {
         let nbytes = dst.len() * 4;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_i32 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(dst)));
             let rc = unsafe { cuMemcpyDtoH_v2(p, self.dptr, nbytes) };
@@ -192,21 +216,26 @@ impl DeviceBuf {
     }
     pub fn upload_u64(self, src: &Vec<u64>) -> Result<(), i32> {
         let nbytes = src.len() * 8;
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_u64 exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
             let p = ptr_address(ptr_const(Vec::as_mut_ptr(src)));
             let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, p, nbytes) };
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn upload_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+    #[inline(always)]
+    pub unsafe fn upload_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::upload_raw exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
-            let rc = unsafe { cuMemcpyHtoD_v2(self.dptr, host_ptr, nbytes) };
+            let rc = cuMemcpyHtoD_v2(self.dptr, host_ptr, nbytes);
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
-    pub fn download_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+    #[inline(always)]
+    pub unsafe fn download_raw(self, host_ptr: usize, nbytes: usize) -> Result<(), i32> {
+        assert_message(nbytes <= self.bytes, "std::cuda: DeviceBuf::download_raw exceeds buffer size");
         if(nbytes == 0) { Ok(()) } else {
-            let rc = unsafe { cuMemcpyDtoH_v2(host_ptr, self.dptr, nbytes) };
+            let rc = cuMemcpyDtoH_v2(host_ptr, self.dptr, nbytes);
             if(rc == 0i32) { Ok(()) } else { Err(rc) }
         }
     }
@@ -215,7 +244,8 @@ impl DeviceBuf {
 
 impl CudaFunc {
     // Launch a 3D kernel passing N 64-bit parameter slots (pointers, u32/f32 bit-patterns).
-    pub fn launch_3d(
+    #[inline(never)]
+    pub unsafe fn launch_3d(
         self,
         gx: u32, gy: u32, gz: u32,
         bx: u32, by: u32, bz: u32,
@@ -227,16 +257,16 @@ impl CudaFunc {
         let mut ptrs = Vec::with_capacity(if(n > 0) { n } else { 1 });
         for_n(n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
         when(n == 0) { Vec::push(&mut ptrs, 0u64) };
-        let rc = unsafe { cuLaunchKernel(
+        let rc = cuLaunchKernel(
             self.handle, gx, gy, gz, bx, by, bz, shared_bytes, 0u64,
             ptr_address(ptr_const(Vec::as_mut_ptr(&ptrs))), 0usize
-        ) };
+        );
         if(rc == 0i32) { Ok(()) } else { Err(rc) }
     }
     pub fn launch_2d(self, gx: u32, gy: u32, bx: u32, by: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
-        self.launch_3d(gx, gy, 1u32, bx, by, 1u32, shared_bytes, params)
+        unsafe { self.launch_3d(gx, gy, 1u32, bx, by, 1u32, shared_bytes, params) }
     }
     pub fn launch_1d(self, grid_x: u32, block_x: u32, shared_bytes: u32, params: &mut Vec<u64>) -> Result<(), i32> {
-        self.launch_3d(grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, params)
+        unsafe { self.launch_3d(grid_x, 1u32, 1u32, block_x, 1u32, 1u32, shared_bytes, params) }
     }
 }
