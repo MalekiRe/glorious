@@ -17,6 +17,7 @@ use std::vec::{Vec};
 use std::text::{String};
 use std::fs;
 use std::host::{run_host, FileRead, FileWrite};
+use std::thread::{Mutex, share, lock};
 
 use layout::{
     LayoutArena, OpenElem, ElemConfig, SizingAxis, Padding, Direction,
@@ -29,6 +30,7 @@ use ui::{
     UiApp, UiWorld, UiStyle, UiBg, UiBorder, UiText, UiFloating, UiScroll, UiOverlay,
     UiInteractive, UiState, Entity, Column, RawInput, KeyCode, UiEvent, AttachTarget,
     UiClock, EaseKind, Transition, TransitionProp,
+    Cx, Bridge, on_any, EV_CLICK, EV_KEY,
     spawn_button, spawn_toggle, spawn_slider, spawn_text_input, spawn_scroll_view,
     spawn_tabs, attach_tooltip, spawn_modal, hit_test
 };
@@ -295,102 +297,103 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
 // =========================================================================
 
 fn test_ecs_hiding_pruning_transitions_and_damage() / Console {
-    let mut app = UiApp::new(640.0f32, 400.0f32);
-    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
-        UiStyle::with_gap(UiStyle::with_padding(UiStyle::row(), Padding::all(10.0f32)), 20.0f32));
+    UiApp::scope(640.0f32, 400.0f32) { app =>
+        let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
+            UiStyle::with_gap(UiStyle::with_padding(UiStyle::row(), Padding::all(10.0f32)), 20.0f32));
 
-    // Left panel with a button + an already-closed inner badge (tests nested close preservation!)
-    let left_panel = UiWorld::spawn_node(&mut app.world, root,
-        UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
-    UiWorld::set_bg(&mut app.world, left_panel, UiBg::rounded(Color::rgb(235u8, 238u8, 245u8), 6.0f32));
-    let btn_left = spawn_button(&mut app, left_panel, "LeftBtn");
-    let nested_closed = UiWorld::spawn_node(&mut app.world, left_panel,
-        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(30.0f32)), SizingAxis::fixed(20.0f32)));
-    UiWorld::set_bg(&mut app.world, nested_closed, UiBg::solid(Color::rgb(255u8, 100u8, 100u8)));
-    UiWorld::close_subtree(&mut app.world, nested_closed);
+        // Left panel with a button + an already-closed inner badge (tests nested close preservation!)
+        let left_panel = UiWorld::spawn_node(&mut app.world, root,
+            UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
+        UiWorld::set_bg(&mut app.world, left_panel, UiBg::rounded(Color::rgb(235u8, 238u8, 245u8), 6.0f32));
+        let btn_left = spawn_button(app, left_panel, "LeftBtn");
+        let nested_closed = UiWorld::spawn_node(&mut app.world, left_panel,
+            UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(30.0f32)), SizingAxis::fixed(20.0f32)));
+        UiWorld::set_bg(&mut app.world, nested_closed, UiBg::solid(Color::rgb(255u8, 100u8, 100u8)));
+        UiWorld::close_subtree(&mut app.world, nested_closed);
 
-    // Right panel with a target box that will animate via Transition
-    let right_panel = UiWorld::spawn_node(&mut app.world, root,
-        UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
-    let anim_box = UiWorld::spawn_node(&mut app.world, right_panel,
-        UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32)));
-    UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(0u8, 0u8, 0u8), 4.0f32));
+        // Right panel with a target box that will animate via Transition
+        let right_panel = UiWorld::spawn_node(&mut app.world, root,
+            UiStyle::with_padding(UiStyle::column(), Padding::all(10.0f32)));
+        let anim_box = UiWorld::spawn_node(&mut app.world, right_panel,
+            UiStyle::with_height(UiStyle::with_width(UiStyle::row(), SizingAxis::fixed(100.0f32)), SizingAxis::fixed(40.0f32)));
+        UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(0u8, 0u8, 0u8), 4.0f32));
 
-    // Frame 1: initial layout + damage
-    UiApp::update_frame_monospace(&mut app);
-    let runs1 = app.world.output.layout_runs;
-    assert_true(runs1 == 1u64, "initial layout ran once");
-    assert_true(Vec::len(&app.world.output.dirty_rects) > 0, "initial frame has damage");
+        // Frame 1: initial layout + damage
+        UiApp::update_frame_monospace(app);
+        let runs1 = app.world.output.layout_runs;
+        assert_true(runs1 == 1u64, "initial layout ran once");
+        assert_true(Vec::len(&app.world.output.dirty_rects) > 0, "initial frame has damage");
 
-    // Frame 2: IDLE frame — ZERO layout runs, ZERO dirty rects!
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(app.world.output.layout_runs == runs1, "idle frame runs 0 layouts");
-    assert_true(Vec::len(&app.world.output.dirty_rects) == 0, "idle frame produces 0 dirty rects");
+        // Frame 2: IDLE frame — ZERO layout runs, ZERO dirty rects!
+        UiApp::update_frame_monospace(app);
+        assert_true(app.world.output.layout_runs == runs1, "idle frame runs 0 layouts");
+        assert_true(Vec::len(&app.world.output.dirty_rects) == 0, "idle frame produces 0 dirty rects");
 
-    // Small style edit on anim_box -> tight dirty rect (just anim_box, NOT full 640x400!)
-    UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(10u8, 20u8, 30u8), 4.0f32));
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "single edit -> 1 tight dirty rect");
-    let dr = *Vec::index(&app.world.output.dirty_rects, 0);
-    let ab = UiWorld::box_of(&app.world, anim_box);
-    assert_true(near(dr.x, ab.x, 0.5f32) and { near(dr.width, ab.width, 0.5f32) }, "dirty rect matches anim_box tightly");
+        // Small style edit on anim_box -> tight dirty rect (just anim_box, NOT full 640x400!)
+        UiWorld::set_bg(&mut app.world, anim_box, UiBg::rounded(Color::rgb(10u8, 20u8, 30u8), 4.0f32));
+        UiApp::update_frame_monospace(app);
+        assert_true(Vec::len(&app.world.output.dirty_rects) == 1, "single edit -> 1 tight dirty rect");
+        let dr = *Vec::index(&app.world.output.dirty_rects, 0);
+        let ab = UiWorld::box_of(&app.world, anim_box);
+        assert_true(near(dr.x, ab.x, 0.5f32) and { near(dr.width, ab.width, 0.5f32) }, "dirty rect matches anim_box tightly");
 
-    // Subtree-pruned hit testing:
-    // 1. Clicking anim_box (in right_panel, checked first in reverse order) hits anim_box directly
-    let hit = hit_test(&mut app.world, Vec2::new(ab.x + 10.0f32, ab.y + 10.0f32));
-    assert_true(match(hit) { Some(e) => e == anim_box, None => false }, "hit_test finds anim_box");
-    // 2. Clicking btn_left (in left_panel, checked AFTER right_panel) PRUNES right_panel's subtree!
-    let lb_pos = UiWorld::box_of(&app.world, btn_left);
-    let before_pruned = app.world.output.hit_nodes_pruned;
-    let hit_l = hit_test(&mut app.world, Vec2::new(lb_pos.x + 5.0f32, lb_pos.y + 5.0f32));
-    assert_true(hit_l.is_some(), "hit_test finds left button or its label");
-    assert_true(app.world.output.hit_nodes_pruned > before_pruned, "hit_test pruned non-overlapping right_panel subtree");
+        // Subtree-pruned hit testing:
+        // 1. Clicking anim_box (in right_panel, checked first in reverse order) hits anim_box directly
+        let hit = hit_test(&mut app.world, Vec2::new(ab.x + 10.0f32, ab.y + 10.0f32));
+        assert_true(match(hit) { Some(e) => e == anim_box, None => false }, "hit_test finds anim_box");
+        // 2. Clicking btn_left (in left_panel, checked AFTER right_panel) PRUNES right_panel's subtree!
+        let lb_pos = UiWorld::box_of(&app.world, btn_left);
+        let before_pruned = app.world.output.hit_nodes_pruned;
+        let hit_l = hit_test(&mut app.world, Vec2::new(lb_pos.x + 5.0f32, lb_pos.y + 5.0f32));
+        assert_true(hit_l.is_some(), "hit_test finds left button or its label");
+        assert_true(app.world.output.hit_nodes_pruned > before_pruned, "hit_test pruned non-overlapping right_panel subtree");
 
-    // Close left_panel -> disappears from layout, hit testing, and behavior polling!
-    let lb_before = UiWorld::box_of(&app.world, btn_left);
-    let elems_before = LayoutArena::len(&app.world.arena);
-    UiWorld::close_subtree(&mut app.world, left_panel);
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(LayoutArena::len(&app.world.arena) < elems_before, "closed panel removed from flattened tree");
-    // Clicking where btn_left used to be does NOT hit btn_left!
-    let hit_closed = hit_test(&mut app.world, Vec2::new(lb_before.x + 5.0f32, lb_before.y + 5.0f32));
-    assert_true(match(hit_closed) { Some(e) => not(e == btn_left), None => true }, "closed button not hit-tested");
-    // Delivering event to closed button does NOT poll its behavior!
-    let polls_before = app.world.output.behavior_polls;
-    assert_true(not(UiApp::deliver(&mut app, btn_left, UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn_left })), "closed behavior ignores delivery");
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(app.world.output.behavior_polls == polls_before, "0 behavior polls for closed panel");
+        // Close left_panel -> disappears from layout, hit testing, and behavior polling!
+        let lb_before = UiWorld::box_of(&app.world, btn_left);
+        let elems_before = LayoutArena::len(&app.world.arena);
+        UiWorld::close_subtree(&mut app.world, left_panel);
+        UiApp::update_frame_monospace(app);
+        assert_true(LayoutArena::len(&app.world.arena) < elems_before, "closed panel removed from flattened tree");
+        // Clicking where btn_left used to be does NOT hit btn_left!
+        let hit_closed = hit_test(&mut app.world, Vec2::new(lb_before.x + 5.0f32, lb_before.y + 5.0f32));
+        assert_true(match(hit_closed) { Some(e) => not(e == btn_left), None => true }, "closed button not hit-tested");
+        // Delivering event to closed button does NOT poll its behavior!
+        let polls_before = app.world.output.behavior_polls;
+        assert_true(not(UiApp::deliver(app, btn_left, UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn_left })), "closed behavior ignores delivery");
+        UiApp::update_frame_monospace(app);
+        assert_true(app.world.output.behavior_polls == polls_before, "0 behavior polls for closed panel");
 
-    // Reopen left_panel -> btn_left returns, AND nested_closed STAYS closed!
-    UiWorld::open_subtree(&mut app.world, left_panel);
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(not(UiWorld::is_hidden(&app.world, btn_left)), "btn_left visible again");
-    assert_true(UiWorld::is_hidden(&app.world, nested_closed), "nested_closed stayed closed!");
+        // Reopen left_panel -> btn_left returns, AND nested_closed STAYS closed!
+        UiWorld::open_subtree(&mut app.world, left_panel);
+        UiApp::update_frame_monospace(app);
+        assert_true(not(UiWorld::is_hidden(&app.world, btn_left)), "btn_left visible again");
+        assert_true(UiWorld::is_hidden(&app.world, nested_closed), "nested_closed stayed closed!");
 
-    // UiClock + Transition animation stepping: Width 100 -> 200 over 100ms (Linear)
-    UiWorld::set_transition(&mut app.world, anim_box, Transition::new(
-        TransitionProp::Width { from: 100.0f32, to: 200.0f32 },
-        100, EaseKind::Linear
-    ));
-    UiApp::update_frame_monospace(&mut app); // t=0ms
-    assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 100.0f32, 0.5f32), "transition t=0 -> 100");
-    UiClock::advance_ms(&mut app.world.clock, 50);
-    UiApp::update_frame_monospace(&mut app); // t=50ms
-    assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 150.0f32, 1.0f32), "transition t=50ms -> 150");
-    UiClock::advance_ms(&mut app.world.clock, 60);
-    UiApp::update_frame_monospace(&mut app); // t=110ms -> finished at 200 & transition removed
-    assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 200.0f32, 0.5f32), "transition t=110ms -> 200");
-    assert_true(not(Column::has(&app.world.transitions, anim_box)), "completed transition removed");
+        // UiClock + Transition animation stepping: Width 100 -> 200 over 100ms (Linear)
+        UiWorld::set_transition(&mut app.world, anim_box, Transition::new(
+            TransitionProp::Width { from: 100.0f32, to: 200.0f32 },
+            100, EaseKind::Linear
+        ));
+        UiApp::update_frame_monospace(app); // t=0ms
+        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 100.0f32, 0.5f32), "transition t=0 -> 100");
+        UiClock::advance_ms(&mut app.world.clock, 50);
+        UiApp::update_frame_monospace(app); // t=50ms
+        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 150.0f32, 1.0f32), "transition t=50ms -> 150");
+        UiClock::advance_ms(&mut app.world.clock, 60);
+        UiApp::update_frame_monospace(app); // t=110ms -> finished at 200 & transition removed
+        assert_true(near(UiWorld::box_of(&app.world, anim_box).width, 200.0f32, 0.5f32), "transition t=110ms -> 200");
+        assert_true(not(Column::has(&app.world.transitions, anim_box)), "completed transition removed");
 
-    // Exit transition (then_close = true): animates BgColor over 50ms then closes anim_box!
-    UiWorld::set_transition(&mut app.world, anim_box, Transition::closing(
-        TransitionProp::BgColor { from: Color::rgb(0u8, 0u8, 0u8), to: Color::rgb(200u8, 100u8, 50u8) },
-        50, EaseKind::EaseInOut
-    ));
-    UiApp::update_frame_monospace(&mut app);
-    UiClock::advance_ms(&mut app.world.clock, 60);
-    UiApp::update_frame_monospace(&mut app);
-    assert_true(UiWorld::is_hidden(&app.world, anim_box), "exit transition closed anim_box");
+        // Exit transition (then_close = true): animates BgColor over 50ms then closes anim_box!
+        UiWorld::set_transition(&mut app.world, anim_box, Transition::closing(
+            TransitionProp::BgColor { from: Color::rgb(0u8, 0u8, 0u8), to: Color::rgb(200u8, 100u8, 50u8) },
+            50, EaseKind::EaseInOut
+        ));
+        UiApp::update_frame_monospace(app);
+        UiClock::advance_ms(&mut app.world.clock, 60);
+        UiApp::update_frame_monospace(app);
+        assert_true(UiWorld::is_hidden(&app.world, anim_box), "exit transition closed anim_box");
+    };
     say("PASS: test_ecs_hiding_pruning_transitions_and_damage");
 }
 
@@ -400,6 +403,7 @@ fn test_ecs_hiding_pruning_transitions_and_damage() / Console {
 
 fn test_widget_behaviors() / Console {
     let mut app = UiApp::new(640.0f32, 400.0f32);
+    defer { UiApp::close(app) };
     let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
         UiStyle::with_gap(UiStyle::with_padding(UiStyle::column(), Padding::all(12.0f32)), 10.0f32));
 
@@ -532,6 +536,7 @@ fn test_widget_behaviors() / Console {
 
 fn test_rasterizer_full_scene_and_damage() / Console {
     let mut app = UiApp::new(640.0f32, 400.0f32);
+    defer { UiApp::close(app) };
     let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
         UiStyle::with_gap(
             UiStyle::with_padding(
@@ -689,6 +694,245 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     say("PASS: test_rasterizer_full_scene_and_damage");
 }
 
+// =========================================================================
+// 5. ISSUE #20 REGRESSION TESTS: FIBER CANCELLATION, DEFER CLEANUP & LINEAR UiApp
+// =========================================================================
+
+fn populate_27_interactive_widgets(app: &mut UiApp) -> Entity {
+    let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
+        UiStyle::with_gap(UiStyle::column(), 4.0f32));
+    let mut i = 0;
+    while({ i < 9 }) {
+        let row = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_gap(UiStyle::row(), 6.0f32));
+        discard(spawn_button(app, row, "Btn"));
+        discard(spawn_toggle(app, row, i % 2 == 0));
+        discard(spawn_slider(app, row, 120.0f32, 0.0f32, 100.0f32, 50.0f32));
+        i = i + 1
+    };
+    root
+}
+
+fn put_ui_app(slot: &mut Option<UiApp>, next: UiApp) {
+    match(replace(slot, Some(next))) {
+        Some(old) => UiApp::close(old),
+        None => ()
+    }
+}
+
+fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
+    // Part A: 150 UiApp::reset cycles x 27 active suspended widgets = 4,050 fiber lifecycles
+    // (using linear `Option<UiApp>` + `replace` + `UiApp::reset` + `defer` teardown)
+    let mut slot: Option<UiApp> = Some(UiApp::new(640.0f32, 400.0f32));
+    defer {
+        match(replace(&mut slot, None)) {
+            Some(a) => UiApp::close(a),
+            None => ()
+        }
+    };
+    let mut iter = 0;
+    while({ iter < 150 }) {
+        let mut app = match(replace(&mut slot, None)) {
+            Some(a) => a,
+            None => abort("missing UiApp in slot")
+        };
+        discard(populate_27_interactive_widgets(&mut app));
+        UiApp::update_frame_monospace(&mut app);
+        let n_active = UiApp::active_behavior_count(&app);
+        put_ui_app(&mut slot, UiApp::reset(app, 640.0f32, 400.0f32));
+        assert_true(n_active == 27, "27 active suspended widget fibers before reset");
+        iter = iter + 1
+    };
+
+    // Part B: 100 UiApp::scope cycles x 27 active suspended widgets = 2,700 more fiber lifecycles
+    // (Total = 250 full UiApp rebuilds with 27 suspended widget fibers each!)
+    let mut siter = 0;
+    while({ siter < 100 }) {
+        let count = UiApp::scope(640.0f32, 400.0f32) { scoped_app =>
+            discard(populate_27_interactive_widgets(scoped_app));
+            UiApp::update_frame_monospace(scoped_app);
+            UiApp::active_behavior_count(scoped_app)
+        };
+        assert_true(count == 27, "27 active suspended widget fibers inside scope");
+        siter = siter + 1
+    };
+
+    // Part C: 100 subtree despawn + reset_in_place cycles x 27 active suspended widgets
+    UiApp::scope(640.0f32, 400.0f32) { live_app =>
+        let mut diter = 0;
+        while({ diter < 100 }) {
+            let panel = populate_27_interactive_widgets(live_app);
+            UiApp::update_frame_monospace(live_app);
+            assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before despawn_subtree");
+            UiApp::despawn_subtree(live_app, panel);
+            assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after despawn_subtree");
+            assert_true(not(UiWorld::is_alive(&live_app.world, panel)), "despawned panel is no longer alive");
+            diter = diter + 1
+        };
+        let mut riter = 0;
+        while({ riter < 50 }) {
+            discard(populate_27_interactive_widgets(live_app));
+            UiApp::update_frame_monospace(live_app);
+            assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before reset_in_place");
+            UiApp::reset_in_place(live_app, 640.0f32, 400.0f32);
+            assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after reset_in_place");
+            riter = riter + 1
+        }
+    };
+    say("PASS: test_issue20_uiapp_rebuild_no_fiber_leak");
+}
+
+fn test_issue20_defer_runs_on_cancel() / Console {
+    let cleanups = Mutex::new(0i64);
+    let read_cleanups = fn(m: &Mutex<i64>) -> i64 { lock(m, fn(v: &mut i64) -> i64 { *v }) };
+
+    let mut slot: Option<UiApp> = Some(UiApp::new(640.0f32, 400.0f32));
+    defer {
+        match(replace(&mut slot, None)) {
+            Some(a) => UiApp::close(a),
+            None => ()
+        }
+    };
+
+    // Helper scope operating on the live UiApp in `slot`
+    let (sub_panel, sub_child, sibling, lazy_dead) = match(&mut slot) {
+        &mut Some(app) =>
+            let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
+            let sub_panel = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+            let sub_child = UiWorld::spawn_node(&mut app.world, sub_panel, UiStyle::row());
+            let sibling = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+            let survivor = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+            let lazy_dead = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+
+            let c1 = share(&cleanups);
+            UiApp::attach_behavior(app, sub_panel, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+            let c2 = share(&cleanups);
+            UiApp::attach_behavior(app, sub_child, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, int_or(EV_CLICK, EV_KEY)));
+                cx
+            });
+            let c3 = share(&cleanups);
+            UiApp::attach_behavior(app, sibling, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c3, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+            let c4 = share(&cleanups);
+            UiApp::attach_behavior(app, survivor, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c4, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+            let c5 = share(&cleanups);
+            UiApp::attach_behavior(app, lazy_dead, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c5, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+
+            // Launch all 5 behaviors so they suspend inside `on_any(...)`
+            UiApp::update_frame_monospace(app);
+            assert_true(UiApp::active_behavior_count(app) == 5, "all 5 behaviors suspended");
+            assert_true(read_cleanups(&cleanups) == 0, "no defer ran while fibers suspended");
+
+            // 1. UiApp::despawn_subtree cancels BOTH sub_panel and sub_child immediately!
+            UiApp::despawn_subtree(app, sub_panel);
+            assert_true(read_cleanups(&cleanups) == 2, "defer ran for both parent & nested child on despawn_subtree");
+            assert_true(UiApp::active_behavior_count(app) == 3, "3 behaviors remain after despawn_subtree");
+            assert_true(not(UiWorld::is_alive(&app.world, sub_panel)) and { not(UiWorld::is_alive(&app.world, sub_child)) }, "subtree entities marked dead");
+
+            // 2. UiApp::close_behaviors_for cancels sibling's fiber while keeping sibling alive!
+            UiApp::close_behaviors_for(app, sibling);
+            assert_true(read_cleanups(&cleanups) == 3, "defer ran on close_behaviors_for");
+            assert_true(UiWorld::is_alive(&app.world, sibling), "close_behaviors_for keeps entity alive");
+            assert_true(UiApp::active_behavior_count(app) == 2, "2 behaviors remain");
+
+            // 3. Direct UiWorld::despawn_subtree is reaped on next update_frame!
+            UiWorld::despawn_subtree(&mut app.world, lazy_dead);
+            UiApp::update_frame_monospace(app);
+            assert_true(read_cleanups(&cleanups) == 4, "defer ran when step_behaviors reaped dead entity");
+            assert_true(UiApp::active_behavior_count(app) == 1, "1 behavior remains");
+            (sub_panel, sub_child, sibling, lazy_dead),
+        &mut None => abort("missing UiApp")
+    };
+    discard(sub_panel); discard(sub_child); discard(sibling); discard(lazy_dead);
+
+    // 4. UiApp::reset cancels survivor's suspended fiber before returning fresh app!
+    let old_app = match(replace(&mut slot, None)) {
+        Some(a) => a,
+        None => abort("missing UiApp before reset")
+    };
+    let mut fresh_app = UiApp::reset(old_app, 640.0f32, 400.0f32);
+    // Attach one more fiber on the reset app and verify UiApp::close cancels it!
+    let fresh_ent = UiWorld::spawn_node(&mut fresh_app.world, Entity::none(), UiStyle::row());
+    let c6 = share(&cleanups);
+    UiApp::attach_behavior(&mut fresh_app, fresh_ent, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+        defer { lock(&c6, fn(v: &mut i64) { *v = *v + 1 }) };
+        discard(on_any(&mut cx, EV_CLICK));
+        cx
+    });
+    UiApp::update_frame_monospace(&mut fresh_app);
+    put_ui_app(&mut slot, fresh_app);
+    assert_true(read_cleanups(&cleanups) == 5, "defer ran on UiApp::reset and fresh fiber still suspended");
+
+    // 5. Explicit UiApp::close cancels the remaining fresh fiber!
+    match(replace(&mut slot, None)) {
+        Some(a) => UiApp::close(a),
+        None => ()
+    };
+    assert_true(read_cleanups(&cleanups) == 6, "defer ran on UiApp::close");
+    say("PASS: test_issue20_defer_runs_on_cancel");
+}
+
+fn test_issue20_scoped_uiapp() / Console {
+    let cleanups = Mutex::new(0i64);
+    let read_cleanups = fn(m: &Mutex<i64>) -> i64 { lock(m, fn(v: &mut i64) -> i64 { *v }) };
+
+    // 1. Normal return from UiApp::scope returns computed value & runs fiber defers
+    let c1 = share(&cleanups);
+    let clicks = UiApp::scope(800.0f32, 600.0f32) { app =>
+        let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
+        let btn = spawn_button(app, root, "Scoped");
+        let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+        UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+            defer { lock(&c1, fn(v: &mut i64) { *v = *v + 1 }) };
+            discard(on_any(&mut cx, EV_CLICK));
+            cx
+        });
+        UiApp::update_frame_monospace(app);
+        discard(UiApp::deliver(app, btn, UiEvent::Click { x: 0.0f32, y: 0.0f32, button: 0u8, source: btn }));
+        UiApp::update_frame_monospace(app);
+        match(Column::get(&app.world.clicks, btn)) { Some(c) => c.count as i64, None => 0i64 }
+    };
+    assert_true(clicks == 1i64, "UiApp::scope returned computed value");
+    assert_true(read_cleanups(&cleanups) == 1i64, "UiApp::scope ran fiber defer on normal exit");
+
+    // 2. Early exit from inside UiApp::scope STILL closes UiApp & runs fiber defers!
+    let c2 = share(&cleanups);
+    let early_val = @early {
+        UiApp::scope(800.0f32, 600.0f32) { app =>
+            let root = UiWorld::spawn_node(&mut app.world, Entity::none(), UiStyle::column());
+            discard(spawn_button(app, root, "EarlyBtn"));
+            let watched = UiWorld::spawn_node(&mut app.world, root, UiStyle::row());
+            UiApp::attach_behavior(app, watched, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
+                defer { lock(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
+                discard(on_any(&mut cx, EV_CLICK));
+                cx
+            });
+            UiApp::update_frame_monospace(app);
+            return(77i64, @early);
+            0i64
+        }
+    };
+    assert_true(early_val == 77i64, "UiApp::scope propagated early exit value");
+    assert_true(read_cleanups(&cleanups) == 2i64, "UiApp::scope ran fiber defer on early exit");
+    say("PASS: test_issue20_scoped_uiapp");
+}
+
 fn main() -> i64 / Console {
     test_clay_sizing_and_direction();
     test_clay_align_fit_and_overflow_shrink();
@@ -696,6 +940,9 @@ fn main() -> i64 / Console {
     test_ecs_hiding_pruning_transitions_and_damage();
     test_widget_behaviors();
     test_rasterizer_full_scene_and_damage();
+    test_issue20_uiapp_rebuild_no_fiber_leak();
+    test_issue20_defer_runs_on_cancel();
+    test_issue20_scoped_uiapp();
     say("ALL COVEY UI TESTS PASSED!");
     0
 }

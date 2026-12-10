@@ -37,6 +37,7 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     log_info(str_cat(("Covey UI laying out ", lw, "x", lh, " (scale ", scale as i64, "x -> ", w as i64, "x", h as i64, ")")));
 
     let mut app = UiApp::new(lw as f32, lh as f32);
+    defer { UiApp::close(app) };
     let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
         UiStyle::with_gap(
             UiStyle::with_padding(
