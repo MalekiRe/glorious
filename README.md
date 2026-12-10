@@ -23,7 +23,7 @@ The reason is simple: **two closures can't both own the same linear value, even 
 | Same effectful `std` on Linux, Android, GPU (`Hostcall`), & Browser (`wasm32`) | **Yes** | No | No | No | No |
 | Machine-checked Core soundness proofs (Lean 4: 631 theorems, 0 `sorry`) | **~Yes** | No | No | ~Yes | No |
 | Self-hosted multi-backend compiler | **Yes** | Yes | Yes | No | No |
-| Compiler size (LOC, core only, excl. stdlib & LLVM) | **~43.5k (self-hosted, 6 backends)** | ~900k–1M | ~650k | ~65k | ~14k |
+| Compiler size (LOC, core only, excl. stdlib & LLVM) | **~48.3k (self-hosted, 7 backends)** | ~900k–1M | ~650k | ~65k | ~14k |
 
 ---
 
@@ -39,7 +39,7 @@ The reason is simple: **two closures can't both own the same linear value, even 
 - **True Linear Ownership (`Use<[1, 1]>`) Everywhere:** Leak-proof DB transactions, async `Task<T>` handles, linear `MaybeUninit<T>` (with strictly `unsafe` `std::mem::forget`), linear GPU barriers (`BlockToken<P>`/`WarpToken<P>`), typestate shared memory (`SmemView<T, Dirty/Ready>`), and linear VRAM owners (`GpuArena`, `GpuSlab`, `GpuSoa<T>`).
 - **Direct Multi-Target GPU + Type-Level Fast Math + Unified SIMD/SoA:** Direct SSA → NVIDIA PTX (`sm_80..sm_120a` Blackwell incl. `tcgen05`/TMA), Vulkan SPIR-V 1.5, and WebGPU WGSL; zero-cost type-level `FastF32`/`FastF64` (`std::num`) plus `#[fast_math]`, `#[ftz]`, `.maxntid`/`.minnctapersm`, and `#[inline(always|never)]` without global `-ffast-math`; flat register-value CPU+GPU SIMD (`F32x4`/`F32x8`/`F64x4`/`I32x4`/`F16x2`/`Bf16x2`/`I8x4`); and `comptime`-generated `SoaVec<T>` (64B AVX2) & `GpuSoa<T>` (256B coalesced VRAM with per-column zero-transpose DMA).
 - **Effect-Checked `comptime`, Privacy-Respecting Reflection, & Variadic `Spread` Tuples:** Pure `comptime { ... }` specialization & `for_fields`/`unroll`, built-in `std::reflect` with zero derives, and first-class `(H, ..R)` variadic generics.
-- **Lean 4 Machine-Checked Core Proofs in a ~43.5k-LOC Self-Hosted Compiler:** 631 theorems (0 `sorry`) proving Core IR soundness offline in [`compiler/proofs/`](compiler/proofs/) (paired with an in-compiler pure-Glorious Core validator in [`compiler/stage2/formal/core_check.glorious`](compiler/stage2/formal/core_check.glorious)), while Stage 2 LLVM 22 codegen runs **3.73% faster geomean than `rustc -O`** (**8.79% faster** with overflow checks) across our 31-benchmark suite ([`tests/bench/RESULTS.md`](tests/bench/RESULTS.md)).
+- **Lean 4 Machine-Checked Core Proofs in a ~48.3k-LOC Self-Hosted Compiler:** 631 theorems (0 `sorry`) proving Core IR soundness offline in [`compiler/proofs/`](compiler/proofs/) (paired with an in-compiler pure-Glorious Core validator in [`compiler/stage2/formal/core_check.glorious`](compiler/stage2/formal/core_check.glorious)), while Stage 2 LLVM 22 codegen runs **3.73% faster geomean than `rustc -O`** (**8.79% faster** with overflow checks) across our 31-benchmark suite ([`tests/bench/RESULTS.md`](tests/bench/RESULTS.md)).
 
 ## Tier 3 — The Production Toolchain You'd Expect
 
@@ -338,7 +338,7 @@ At compile time, a pure-Glorious Core IR validator ([`compiler/stage2/formal/cor
         └──► stage2/cgen/   (deterministic C99 bootstrap seed)
 ```
 
-- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~43.5k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
+- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~48.3k LOC** (48,297 lines; 48,360 incl. CLI entrypoints) — covering 7 backends (LLVM, C99, x86-64, WebAssembly, PTX, SPIR-V, WGSL), `comptime`, DWARF `-g`, Ariadne diagnostics, WASI/browser runtime glue, and native x86-64 hotpatch emission. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full repository layout and compilation pipeline.
 - **Full DevTools suite (`packages/tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~20k LOC** in pure Glorious.
 - **Sandboxed reference VM ([`compiler/vm/`](compiler/vm/)):** standalone Rust bytecode VM & reference interpreter with capability-sandboxed algebraic effects.
 - **Zero-Lean C99 bootstrap (`compiler/bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile Stage 0 with any `-std=c99` compiler (we recommend `CC=clang` with `-O0` on machines with ≤8 GB RAM, since `gcc -O1` on the ~86 MB C99 seed can exceed 7 GB RAM), then Stages 1–2 require **LLVM/clang 22** (or the C99 backend path) to build native `compiler/runtime/libglorious_rt.a` & self-hosted `gloriousc`/`glorious2` and verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).

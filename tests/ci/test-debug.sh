@@ -5,7 +5,17 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
-g2=${GLORIOUS:-${GLORIOUS2:-/tmp/g2-debug}}
+if [ -n "${GLORIOUS:-${GLORIOUS2:-}}" ]; then
+    g2="${GLORIOUS:-${GLORIOUS2:-}}"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    g2="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    g2=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    g2=$(command -v glorious2)
+else
+    g2="$root/build/bootstrap/glorious2"
+fi
 if [ ! -x "$g2" ]; then
     echo "test-debug: compiler not found or not executable: $g2" >&2
     exit 1

@@ -6,11 +6,15 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-/tmp/g2-await}
-if [ ! -x "$G" ] && [ -x "/home/malek/.local/bin/glorious2-base" ]; then
-    G="/home/malek/.local/bin/glorious2-base"
-fi
-if [ ! -x "$G" ] && [ -x "$root/build/bootstrap/glorious2" ]; then
+if [ -n "${GLORIOUS:-}" ]; then
+    G="$GLORIOUS"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    G=$(command -v glorious2)
+else
     G="$root/build/bootstrap/glorious2"
 fi
 lib=${GLORIOUS_LIBRARY:-$root/library}

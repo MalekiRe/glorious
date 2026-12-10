@@ -7,8 +7,14 @@
 # before, not written again.
 set -eu
 root=$(pwd)
-glorious="$root/.lake/build/bin/glorious"
-vm="$root/vm/target/release/glorious-vm"
+glorious=${GLORIOUS:-}
+if [ -z "$glorious" ]; then
+    if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+    elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+    elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+    else glorious="$root/build/bootstrap/glorious2"; fi
+fi
+vm="${GLORIOUS_VM:-$root/compiler/vm/target/release/glorious-vm}"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 if [ -n "${CASES:-}" ]; then

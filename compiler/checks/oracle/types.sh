@@ -29,8 +29,15 @@ jobs=${JOBS:-4}
 export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-2}
 mkdir -p "$out"
 PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/\.elan/toolchains/' | paste -sd: -)
-if [ -z "$TOOL" ]; then
-  "$root/.lake/build/bin/glorious" native "$root/compiler/checks/typecheck.glorious" "$out/typecheck" > /dev/null
+if [ -z "${TOOL:-}" ]; then
+  glorious=${GLORIOUS:-}
+  if [ -z "$glorious" ]; then
+    if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+    elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+    elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+    else glorious="$root/build/bootstrap/glorious2"; fi
+  fi
+  "$glorious" native --library "$root/library" "$root/compiler/checks/typecheck.glorious" -o "$out/typecheck" > /dev/null
   rm -f "$out/typecheck.ll"
   TOOL="$out/typecheck"
 fi

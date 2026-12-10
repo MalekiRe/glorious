@@ -5,8 +5,8 @@
 //
 // Features:
 //   - Literal fast-path byte scanner (zero-allocation &[u8] inner loop, ASCII case-folding for -i)
-//   - Built-in regex-subset / glob matcher (^, $, ., *, +, ?, [abc]/[a-z]/[^...], | alternation, \ escapes)
-//   - Recursive sorted directory walking (-r) skipping binary files & .git
+//   - Linear-time O(n * m) Thompson NFA regex engine (UTF-8 `.`, ^, $, *, +, ?, (...), [...], |, \ escapes)
+//   - Recursive sorted directory walking (-r) skipping binary files & .git cleanly
 //   - Multi-threaded OS-parallel file scanning via `std::thread::{spawn_os, join_os}`
 //   - Clean ANSI colored output (magenta path, green line number, bold red match highlight)
 //   - Standard grep exit codes: 0 = matched, 1 = no match, 2 = error
@@ -43,7 +43,8 @@ struct FileResult {
     path: String,
     matches: Vec<MatchLine>,
     count: usize,
-    err_msg: String
+    err_msg: String,
+    skipped_binary: Bool
 }
 
 // ================================================================
@@ -60,8 +61,15 @@ fn byte_eq(a: u8, b: u8, ignore_case: Bool) -> Bool {
     if(ignore_case) { ascii_lower(a) == ascii_lower(b) } else { a == b }
 }
 
+#[inline(always)]
+fn ascii_toggle_case(b: u8) -> u8 {
+    if(b >= 65u8 and { b <= 90u8 }) { b + 32u8 }
+    else if(b >= 97u8 and { b <= 122u8 }) { b - 32u8 }
+    else { b }
+}
+
 fn is_binary_buffer(data: &[u8]) -> Bool {
-    let limit = if(data.len() < 512usize) { data.len() } else { 512usize };
+    let limit = if(data.len() < 8192usize) { data.len() } else { 8192usize };
     let mut i = 0usize;
     let mut found_nul = false;
     while({ i < limit and { not(found_nul) } }) {
@@ -79,7 +87,7 @@ fn has_regex_meta(pat: &[u8]) -> Bool {
         when(
             b == 94u8 or { b == 36u8 } or { b == 46u8 } or { b == 42u8 }
             or { b == 43u8 } or { b == 63u8 } or { b == 91u8 }
-            or { b == 124u8 } or { b == 92u8 }
+            or { b == 124u8 } or { b == 92u8 } or { b == 40u8 } or { b == 41u8 }
         ) {
             meta = true
         };
@@ -126,209 +134,626 @@ fn find_literal_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_
 }
 
 // ================================================================
-// Regex-Subset & Glob Matcher (^, $, ., *, +, ?, [...], |, \)
+// Linear-Time O(n * m) Thompson NFA Regex Engine (UTF-8 `.` & `-i`)
 // ================================================================
 
-// Match a character class starting after `[` at `pi`.
-// Returns `(matched, next_pi_after_closing_bracket)`.
-fn match_char_class(pat: &[u8], pi: usize, ch: u8, ignore_case: Bool) -> (Bool, usize) {
-    let plen = pat.len();
-    let mut k = pi;
-    let mut negated = false;
-    when(k < plen and { pat[k] == 94u8 }) {
-        negated = true;
-        k = k + 1usize
+struct CharRange {
+    lo: u8,
+    hi: u8
+}
+impl Use<[0, *]> for CharRange {}
+
+const NO_NEXT: usize = 18446744073709551615usize;
+
+enum NfaState {
+    Literal(u8, usize),
+    Class(Vec<CharRange>, Bool, usize),
+    Epsilon(usize),
+    Split(usize, usize),
+    AnchorStart(usize),
+    AnchorEnd(usize),
+    MatchState
+}
+
+struct NfaRegex {
+    states: Vec<NfaState>,
+    start: usize,
+    ignore_case: Bool
+}
+
+struct Frag {
+    start: usize,
+    end: usize
+}
+impl Use<[0, *]> for Frag {}
+
+struct NfaScratch {
+    cur: Vec<usize>,
+    next: Vec<usize>,
+    visited: Vec<u64>,
+    cur_starts: Vec<usize>,
+    next_starts: Vec<usize>,
+    work_s: Vec<usize>,
+    work_st: Vec<usize>,
+    gen: u64
+}
+
+fn nfa_scratch_new(m: usize) -> NfaScratch {
+    let mut visited: Vec<u64> = Vec::with_capacity(m);
+    let mut cur_starts: Vec<usize> = Vec::with_capacity(m);
+    let mut next_starts: Vec<usize> = Vec::with_capacity(m);
+    for_n(m) { _ =>
+        Vec::push(&mut visited, 0u64);
+        Vec::push(&mut cur_starts, 0usize);
+        Vec::push(&mut next_starts, 0usize)
     };
-    let c = if(ignore_case) { ascii_lower(ch) } else { ch };
+    NfaScratch {
+        cur: Vec::with_capacity(m),
+        next: Vec::with_capacity(m),
+        visited: visited,
+        cur_starts: cur_starts,
+        next_starts: next_starts,
+        work_s: Vec::with_capacity(m),
+        work_st: Vec::with_capacity(m),
+        gen: 1u64
+    }
+}
+
+fn push_state(states: &mut Vec<NfaState>, st: NfaState) -> usize {
+    let idx = states.len();
+    Vec::push(states, st);
+    idx
+}
+
+fn patch_state(states: &mut Vec<NfaState>, idx: usize, target: usize) {
+    let cur = &mut states[idx];
+    match(cur) {
+        NfaState::Literal(c, next) => let _c = *c; discard(_c); *next = target,
+        NfaState::Class(_, _, next) => *next = target,
+        NfaState::Epsilon(next) => *next = target,
+        NfaState::AnchorStart(next) => *next = target,
+        NfaState::AnchorEnd(next) => *next = target,
+        NfaState::Split(_, _) => (),
+        NfaState::MatchState => ()
+    }
+}
+
+fn add_digit_ranges(rs: &mut Vec<CharRange>) {
+    Vec::push(rs, CharRange { lo: 48u8, hi: 57u8 })
+}
+
+fn add_word_ranges(rs: &mut Vec<CharRange>) {
+    Vec::push(rs, CharRange { lo: 48u8, hi: 57u8 });
+    Vec::push(rs, CharRange { lo: 65u8, hi: 90u8 });
+    Vec::push(rs, CharRange { lo: 95u8, hi: 95u8 });
+    Vec::push(rs, CharRange { lo: 97u8, hi: 122u8 })
+}
+
+fn add_space_ranges(rs: &mut Vec<CharRange>) {
+    Vec::push(rs, CharRange { lo: 9u8, hi: 13u8 });
+    Vec::push(rs, CharRange { lo: 32u8, hi: 32u8 })
+}
+
+#[inline(always)]
+fn class_matches(rs: &Vec<CharRange>, negated: Bool, b: u8, ignore_case: Bool) -> Bool {
     let mut hit = false;
-    let mut first = true;
-    while({ k < plen and { first or { pat[k] != 93u8 } } }) {
-        first = false;
-        let mut lo = pat[k];
-        if(lo == 92u8 and { k + 1usize < plen }) {
-            lo = pat[k + 1usize];
-            k = k + 2usize
+    let alt = if(ignore_case) { ascii_toggle_case(b) } else { b };
+    for_n(rs.len()) { i =>
+        let r = rs[i];
+        when((b >= r.lo and { b <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
+            hit = true
+        }
+    };
+    if(negated) { not(hit) } else { hit }
+}
+
+fn frag_empty(states: &mut Vec<NfaState>) -> Frag {
+    let s = push_state(states, NfaState::Epsilon(NO_NEXT));
+    Frag { start: s, end: s }
+}
+
+fn frag_concat(states: &mut Vec<NfaState>, a: Frag, b: Frag) -> Frag {
+    patch_state(states, a.end, b.start);
+    Frag { start: a.start, end: b.end }
+}
+
+fn frag_alt(states: &mut Vec<NfaState>, a: Frag, b: Frag) -> Frag {
+    let s = push_state(states, NfaState::Split(a.start, b.start));
+    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
+    patch_state(states, a.end, e);
+    patch_state(states, b.end, e);
+    Frag { start: s, end: e }
+}
+
+fn frag_star(states: &mut Vec<NfaState>, a: Frag) -> Frag {
+    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
+    let s = push_state(states, NfaState::Split(a.start, e));
+    patch_state(states, a.end, s);
+    Frag { start: s, end: e }
+}
+
+fn frag_plus(states: &mut Vec<NfaState>, a: Frag) -> Frag {
+    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
+    let sp = push_state(states, NfaState::Split(a.start, e));
+    patch_state(states, a.end, sp);
+    Frag { start: a.start, end: e }
+}
+
+fn frag_quest(states: &mut Vec<NfaState>, a: Frag) -> Frag {
+    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
+    let s = push_state(states, NfaState::Split(a.start, e));
+    patch_state(states, a.end, e);
+    Frag { start: s, end: e }
+}
+
+fn make_range_state(states: &mut Vec<NfaState>, lo: u8, hi: u8, target: usize) -> usize {
+    let mut rs: Vec<CharRange> = Vec::with_capacity(1usize);
+    Vec::push(&mut rs, CharRange { lo: lo, hi: hi });
+    push_state(states, NfaState::Class(rs, false, target))
+}
+
+// Matches any single valid UTF-8 scalar value (1-4 bytes, RFC 3629) except '\n'.
+fn frag_utf8_any(states: &mut Vec<NfaState>) -> Frag {
+    let end = push_state(states, NfaState::Epsilon(NO_NEXT));
+    let c1 = make_range_state(states, 128u8, 191u8, end);
+    let c2 = make_range_state(states, 128u8, 191u8, c1);
+
+    let mut r1: Vec<CharRange> = Vec::with_capacity(2usize);
+    Vec::push(&mut r1, CharRange { lo: 0u8, hi: 9u8 });
+    Vec::push(&mut r1, CharRange { lo: 11u8, hi: 127u8 });
+    let b1 = push_state(states, NfaState::Class(r1, false, end));
+    let b2 = make_range_state(states, 194u8, 223u8, c1);
+
+    let c2_a0 = make_range_state(states, 160u8, 191u8, c1);
+    let b3_e0 = push_state(states, NfaState::Literal(224u8, c2_a0));
+    let mut r3_mid: Vec<CharRange> = Vec::with_capacity(2usize);
+    Vec::push(&mut r3_mid, CharRange { lo: 225u8, hi: 236u8 });
+    Vec::push(&mut r3_mid, CharRange { lo: 238u8, hi: 239u8 });
+    let b3_mid = push_state(states, NfaState::Class(r3_mid, false, c2));
+    let c2_ed = make_range_state(states, 128u8, 159u8, c1);
+    let b3_ed = push_state(states, NfaState::Literal(237u8, c2_ed));
+
+    let c3_f0 = make_range_state(states, 144u8, 191u8, c2);
+    let b4_f0 = push_state(states, NfaState::Literal(240u8, c3_f0));
+    let c3_mid = make_range_state(states, 128u8, 191u8, c2);
+    let b4_mid = make_range_state(states, 241u8, 243u8, c3_mid);
+    let c3_f4 = make_range_state(states, 128u8, 143u8, c2);
+    let b4_f4 = push_state(states, NfaState::Literal(244u8, c3_f4));
+
+    let s12 = push_state(states, NfaState::Split(b1, b2));
+    let s3a = push_state(states, NfaState::Split(b3_e0, b3_mid));
+    let s3 = push_state(states, NfaState::Split(s3a, b3_ed));
+    let s4a = push_state(states, NfaState::Split(b4_f0, b4_mid));
+    let s4 = push_state(states, NfaState::Split(s4a, b4_f4));
+    let s34 = push_state(states, NfaState::Split(s3, s4));
+    let root = push_state(states, NfaState::Split(s12, s34));
+    Frag { start: root, end: end }
+}
+
+fn utf8_lead_len(b: u8) -> usize {
+    if(b < 128u8) { 1usize }
+    else if(b >= 194u8 and { b <= 223u8 }) { 2usize }
+    else if(b >= 224u8 and { b <= 239u8 }) { 3usize }
+    else if(b >= 240u8 and { b <= 244u8 }) { 4usize }
+    else { 1usize }
+}
+
+fn parse_escape_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    *pos = *pos + 1usize;
+    if(*pos >= bs.len()) {
+        Err(String::from("trailing backslash in regex"))
+    } else {
+        let c = bs[*pos];
+        *pos = *pos + 1usize;
+        if(c == 100u8) {
+            let mut rs = Vec::new(); add_digit_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 68u8) {
+            let mut rs = Vec::new(); add_digit_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 119u8) {
+            let mut rs = Vec::new(); add_word_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 87u8) {
+            let mut rs = Vec::new(); add_word_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 115u8) {
+            let mut rs = Vec::new(); add_space_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 83u8) {
+            let mut rs = Vec::new(); add_space_ranges(&mut rs);
+            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 110u8) {
+            let s = push_state(states, NfaState::Literal(10u8, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 114u8) {
+            let s = push_state(states, NfaState::Literal(13u8, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        } else if(c == 116u8) {
+            let s = push_state(states, NfaState::Literal(9u8, NO_NEXT));
+            Ok(Frag { start: s, end: s })
         } else {
+            let s = push_state(states, NfaState::Literal(c, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+        }
+    }
+}
+
+fn read_class_atom(bs: &[u8], pos: &mut usize, rs: &mut Vec<CharRange>) -> Result<Option<u8>, String> {
+    let c = bs[*pos];
+    if(c != 92u8) {
+        *pos = *pos + 1usize;
+        Ok(Some(c))
+    } else if(*pos + 1usize >= bs.len()) {
+        Err(String::from("unterminated escape in character class"))
+    } else {
+        let e = bs[*pos + 1usize];
+        *pos = *pos + 2usize;
+        if(e == 100u8) { add_digit_ranges(rs); Ok(None) }
+        else if(e == 119u8) { add_word_ranges(rs); Ok(None) }
+        else if(e == 115u8) { add_space_ranges(rs); Ok(None) }
+        else if(e == 110u8) { Ok(Some(10u8)) }
+        else if(e == 114u8) { Ok(Some(13u8)) }
+        else if(e == 116u8) { Ok(Some(9u8)) }
+        else { Ok(Some(e)) }
+    }
+}
+
+fn parse_char_class(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    *pos = *pos + 1usize;
+    let n = bs.len();
+    let mut negated = false;
+    when(*pos < n and { bs[*pos] == 94u8 }) {
+        negated = true;
+        *pos = *pos + 1usize
+    };
+    let mut rs: Vec<CharRange> = Vec::new();
+    let mut first = true;
+    let mut going = true;
+    let mut fail: Option<String> = None;
+
+    while({ going }) {
+        if(*pos >= n) {
+            fail = Some(String::from("unclosed character class '['"));
+            going = false
+        } else if(not(first) and { bs[*pos] == 93u8 }) {
+            *pos = *pos + 1usize;
+            going = false
+        } else {
+            first = false;
+            match(read_class_atom(bs, pos, &mut rs)) {
+                Err(e) => fail = Some(e); going = false,
+                Ok(None) => (),
+                Ok(Some(lo)) =>
+                    if(*pos + 1usize < n and { bs[*pos] == 45u8 } and { bs[*pos + 1usize] != 93u8 }) {
+                        *pos = *pos + 1usize;
+                        match(read_class_atom(bs, pos, &mut rs)) {
+                            Err(e) => fail = Some(e); going = false,
+                            Ok(None) =>
+                                Vec::push(&mut rs, CharRange { lo: lo, hi: lo });
+                                Vec::push(&mut rs, CharRange { lo: 45u8, hi: 45u8 }),
+                            Ok(Some(hi)) =>
+                                if(lo > hi) {
+                                    fail = Some(String::from("inverted character range in [...]"));
+                                    going = false
+                                } else {
+                                    Vec::push(&mut rs, CharRange { lo: lo, hi: hi })
+                                }
+                        }
+                    } else {
+                        Vec::push(&mut rs, CharRange { lo: lo, hi: lo })
+                    }
+            }
+        }
+    };
+    match(fail) {
+        Some(e) => Err(e),
+        None =>
+            let s = push_state(states, NfaState::Class(rs, negated, NO_NEXT));
+            Ok(Frag { start: s, end: s })
+    }
+}
+
+fn parse_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    let c = bs[*pos];
+    if(c == 40u8) { // '('
+        *pos = *pos + 1usize;
+        match(parse_alt(bs, pos, states)) {
+            Err(e) => Err(e),
+            Ok(inner) =>
+                if(*pos >= bs.len() or { bs[*pos] != 41u8 }) {
+                    Err(String::from("unclosed group '('"))
+                } else {
+                    *pos = *pos + 1usize;
+                    Ok(inner)
+                }
+        }
+    } else if(c == 91u8) { // '['
+        parse_char_class(bs, pos, states)
+    } else if(c == 92u8) { // '\'
+        parse_escape_atom(bs, pos, states)
+    } else if(c == 46u8) { // '.'
+        *pos = *pos + 1usize;
+        Ok(frag_utf8_any(states))
+    } else if(c == 94u8) { // '^'
+        *pos = *pos + 1usize;
+        let s = push_state(states, NfaState::AnchorStart(NO_NEXT));
+        Ok(Frag { start: s, end: s })
+    } else if(c == 36u8) { // '$'
+        *pos = *pos + 1usize;
+        let s = push_state(states, NfaState::AnchorEnd(NO_NEXT));
+        Ok(Frag { start: s, end: s })
+    } else if(c == 42u8 or { c == 43u8 } or { c == 63u8 }) {
+        Err(String::from("quantifier with nothing to repeat"))
+    } else {
+        let clen = utf8_lead_len(c);
+        let avail = if(*pos + clen <= bs.len()) { clen } else { 1usize };
+        let mut valid = true;
+        let mut k = 1usize;
+        while({ k < avail and { valid } }) {
+            let cb = bs[*pos + k];
+            when(cb < 128u8 or { cb > 191u8 }) { valid = false };
             k = k + 1usize
         };
-        if(k + 1usize < plen and { pat[k] == 45u8 } and { pat[k + 1usize] != 93u8 }) {
-            let mut hi = pat[k + 1usize];
-            if(hi == 92u8 and { k + 2usize < plen }) {
-                hi = pat[k + 2usize];
-                k = k + 3usize
-            } else {
-                k = k + 2usize
+        let step = if(valid) { avail } else { 1usize };
+        let s0 = push_state(states, NfaState::Literal(bs[*pos], NO_NEXT));
+        let mut f = Frag { start: s0, end: s0 };
+        let mut j = 1usize;
+        while({ j < step }) {
+            let sj = push_state(states, NfaState::Literal(bs[*pos + j], NO_NEXT));
+            f = frag_concat(states, f, Frag { start: sj, end: sj });
+            j = j + 1usize
+        };
+        *pos = *pos + step;
+        Ok(f)
+    }
+}
+
+fn parse_repeat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    match(parse_atom(bs, pos, states)) {
+        Err(e) => Err(e),
+        Ok(mut f) =>
+            let mut more = true;
+            while({ more and { *pos < bs.len() } }) {
+                let c = bs[*pos];
+                if(c == 42u8) { *pos = *pos + 1usize; f = frag_star(states, f) }
+                else if(c == 43u8) { *pos = *pos + 1usize; f = frag_plus(states, f) }
+                else if(c == 63u8) { *pos = *pos + 1usize; f = frag_quest(states, f) }
+                else { more = false }
             };
-            let lo_c = if(ignore_case) { ascii_lower(lo) } else { lo };
-            let hi_c = if(ignore_case) { ascii_lower(hi) } else { hi };
-            when(c >= lo_c and { c <= hi_c }) { hit = true }
+            Ok(f)
+    }
+}
+
+fn parse_concat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    let mut cur: Option<Frag> = None;
+    let mut fail: Option<String> = None;
+    let mut going = true;
+    while({ going and { *pos < bs.len() } }) {
+        let c = bs[*pos];
+        if(c == 124u8 or { c == 41u8 }) {
+            going = false
         } else {
-            let lo_c = if(ignore_case) { ascii_lower(lo) } else { lo };
-            when(c == lo_c) { hit = true }
+            match(parse_repeat(bs, pos, states)) {
+                Err(e) => fail = Some(e); going = false,
+                Ok(f) => cur = match(cur) {
+                    None => Some(f),
+                    Some(prev) => Some(frag_concat(states, prev, f))
+                }
+            }
         }
     };
-    let next_pi = if(k < plen and { pat[k] == 93u8 }) { k + 1usize } else { k };
-    let matched = if(negated) { not(hit) } else { hit };
-    (matched, next_pi)
-}
-
-// Compute the next pattern index after a single atom at `pi` (without quantifier).
-fn atom_end(pat: &[u8], pi: usize) -> usize {
-    let plen = pat.len();
-    if(pi >= plen) {
-        plen
-    } else if(pat[pi] == 92u8 and { pi + 1usize < plen }) {
-        pi + 2usize
-    } else if(pat[pi] == 91u8) {
-        let mut k = pi + 1usize;
-        when(k < plen and { pat[k] == 94u8 }) { k = k + 1usize };
-        let mut first = true;
-        while({ k < plen and { first or { pat[k] != 93u8 } } }) {
-            first = false;
-            if(pat[k] == 92u8 and { k + 1usize < plen }) { k = k + 2usize } else { k = k + 1usize }
-        };
-        if(k < plen and { pat[k] == 93u8 }) { k + 1usize } else { k }
-    } else {
-        pi + 1usize
-    }
-}
-
-fn match_single_atom(pat: &[u8], pi: usize, ch: u8, ignore_case: Bool) -> Bool {
-    let b = pat[pi];
-    if(b == 46u8) {
-        true
-    } else if(b == 92u8 and { pi + 1usize < pat.len() }) {
-        let esc = pat[pi + 1usize];
-        if(esc == 100u8) {
-            // \d
-            ch >= 48u8 and { ch <= 57u8 }
-        } else if(esc == 119u8) {
-            // \w
-            (ch >= 48u8 and { ch <= 57u8 })
-            or { ch >= 65u8 and { ch <= 90u8 } }
-            or { ch >= 97u8 and { ch <= 122u8 } }
-            or { ch == 95u8 }
-        } else if(esc == 115u8) {
-            // \s
-            ch == 32u8 or { ch == 9u8 } or { ch == 13u8 }
-        } else {
-            byte_eq(ch, esc, ignore_case)
+    match(fail) {
+        Some(e) => Err(e),
+        None => match(cur) {
+            Some(f) => Ok(f),
+            None => Ok(frag_empty(states))
         }
-    } else if(b == 91u8) {
-        let (ok, _) = match_char_class(pat, pi + 1usize, ch, ignore_case);
-        ok
-    } else {
-        byte_eq(ch, b, ignore_case)
     }
 }
 
-// Anchored match of `pat[pi..pend]` starting at `buf[lstart + li .. lend]`.
-// Returns `Some(end_li)` (relative to `lstart`) on match.
-fn match_branch_here(buf: &[u8], lstart: usize, llen: usize, li: usize, pat: &[u8], pi: usize, pend: usize, ignore_case: Bool) -> Option<usize> {
-    if(pi >= pend) {
-        Some(li)
-    } else if(pat[pi] == 36u8 and { pi + 1usize == pend }) {
-        if(li == llen) { Some(li) } else { None }
-    } else {
-        let a_end = atom_end(pat, pi);
-        let a_clamped = if(a_end > pend) { pend } else { a_end };
-        let quant = if(a_clamped < pend) { pat[a_clamped] } else { 0u8 };
-        if(quant == 42u8 or { quant == 43u8 }) {
-            // * (min 0) or + (min 1): greedy with backtracking
-            let min_rep = if(quant == 43u8) { 1usize } else { 0usize };
-            let mut max_li = li;
-            while({ max_li < llen and { match_single_atom(pat, pi, buf[lstart + max_li], ignore_case) } }) {
-                max_li = max_li + 1usize
+fn parse_alt(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+    match(parse_concat(bs, pos, states)) {
+        Err(e) => Err(e),
+        Ok(mut lhs) =>
+            let mut fail: Option<String> = None;
+            let mut going = true;
+            while({ going and { *pos < bs.len() } and { bs[*pos] == 124u8 } }) {
+                *pos = *pos + 1usize;
+                match(parse_concat(bs, pos, states)) {
+                    Err(e) => fail = Some(e); going = false,
+                    Ok(rhs) => lhs = frag_alt(states, lhs, rhs)
+                }
             };
-            let next_pi = a_clamped + 1usize;
-            if(max_li < li + min_rep) {
-                None
+            match(fail) { Some(e) => Err(e), None => Ok(lhs) }
+    }
+}
+
+fn compile_nfa(pattern: &str, ignore_case: Bool) -> Result<NfaRegex, String> {
+    let bs = pattern.as_bytes();
+    let mut pos = 0usize;
+    let mut states: Vec<NfaState> = Vec::new();
+    match(parse_alt(bs, &mut pos, &mut states)) {
+        Err(e) => Err(e),
+        Ok(root) =>
+            if(pos < bs.len()) {
+                Err(String::from("unexpected ')' in regex"))
             } else {
-                let mut cur = max_li;
-                let mut res: Option<usize> = None;
-                let mut done = false;
-                while({ not(done) }) {
-                    match(match_branch_here(buf, lstart, llen, cur, pat, next_pi, pend, ignore_case)) {
-                        Some(e) => res = Some(e); done = true,
-                        None =>
-                            if(cur <= li + min_rep) { done = true } else { cur = cur - 1usize }
+                let m = push_state(&mut states, NfaState::MatchState);
+                patch_state(&mut states, root.end, m);
+                Ok(NfaRegex { states: states, start: root.start, ignore_case: ignore_case })
+            }
+    }
+}
+
+fn add_thread(
+    states: &Vec<NfaState>,
+    list: &mut Vec<usize>,
+    visited: &mut Vec<u64>,
+    starts: &mut Vec<usize>,
+    work_s: &mut Vec<usize>,
+    work_st: &mut Vec<usize>,
+    gen: u64,
+    init_state: usize,
+    init_start: usize,
+    pos: usize,
+    input_len: usize
+) {
+    when(init_state != NO_NEXT and { visited[init_state] != gen or { init_start < starts[init_state] } }) {
+        Vec::push(work_s, init_state);
+        Vec::push(work_st, init_start);
+        while({ work_s.len() > 0usize }) {
+            let s_opt = Vec::pop(work_s);
+            let st_opt = Vec::pop(work_st);
+            when(s_opt) { s =>
+                when(st_opt) { tstart =>
+                    when(s != NO_NEXT) {
+                        let already = visited[s] == gen;
+                        if(already) {
+                            when(tstart < starts[s]) {
+                                starts[s] = tstart;
+                                match(&states[s]) {
+                                    NfaState::Epsilon(n1) =>
+                                        Vec::push(work_s, *n1); Vec::push(work_st, tstart),
+                                    NfaState::Split(a, b) =>
+                                        Vec::push(work_s, *b); Vec::push(work_st, tstart);
+                                        Vec::push(work_s, *a); Vec::push(work_st, tstart),
+                                    NfaState::AnchorStart(n1) =>
+                                        when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                    NfaState::AnchorEnd(n1) =>
+                                        when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                    _ => ()
+                                }
+                            }
+                        } else {
+                            visited[s] = gen;
+                            starts[s] = tstart;
+                            match(&states[s]) {
+                                NfaState::Epsilon(n1) =>
+                                    Vec::push(work_s, *n1); Vec::push(work_st, tstart),
+                                NfaState::Split(a, b) =>
+                                    Vec::push(work_s, *b); Vec::push(work_st, tstart);
+                                    Vec::push(work_s, *a); Vec::push(work_st, tstart),
+                                NfaState::AnchorStart(n1) =>
+                                    when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                NfaState::AnchorEnd(n1) =>
+                                    when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                _ => Vec::push(list, s)
+                            }
+                        }
                     }
-                };
-                res
-            }
-        } else if(quant == 63u8) {
-            // ? (0 or 1): greedy
-            let next_pi = a_clamped + 1usize;
-            let try_one = if(li < llen and { match_single_atom(pat, pi, buf[lstart + li], ignore_case) }) {
-                match_branch_here(buf, lstart, llen, li + 1usize, pat, next_pi, pend, ignore_case)
-            } else {
-                None
-            };
-            match(try_one) {
-                Some(e) => Some(e),
-                None => match_branch_here(buf, lstart, llen, li, pat, next_pi, pend, ignore_case)
-            }
-        } else {
-            if(li < llen and { match_single_atom(pat, pi, buf[lstart + li], ignore_case) }) {
-                match_branch_here(buf, lstart, llen, li + 1usize, pat, a_clamped, pend, ignore_case)
-            } else {
-                None
+                }
             }
         }
     }
 }
 
-fn find_branch_span(buf: &[u8], lstart: usize, llen: usize, pat: &[u8], pstart: usize, pend: usize, ignore_case: Bool) -> Option<(usize, usize)> {
-    if(pstart < pend and { pat[pstart] == 94u8 }) {
-        // Anchored at start of line
-        match(match_branch_here(buf, lstart, llen, 0usize, pat, pstart + 1usize, pend, ignore_case)) {
-            Some(e) => Some((0usize, e)),
-            None => None
+fn step_nfa(
+    states: &Vec<NfaState>,
+    ignore_case: Bool,
+    cur: &Vec<usize>,
+    cur_starts: &Vec<usize>,
+    next: &mut Vec<usize>,
+    visited: &mut Vec<u64>,
+    next_starts: &mut Vec<usize>,
+    work_s: &mut Vec<usize>,
+    work_st: &mut Vec<usize>,
+    gen: u64,
+    byte: u8,
+    next_pos: usize,
+    input_len: usize
+) {
+    for_n(cur.len()) { i =>
+        let s = cur[i];
+        let tstart = cur_starts[s];
+        match(&states[s]) {
+            NfaState::Literal(c, target) =>
+                when(byte_eq(byte, *c, ignore_case)) {
+                    add_thread(states, next, visited, next_starts, work_s, work_st, gen, *target, tstart, next_pos, input_len)
+                },
+            NfaState::Class(rs, neg, target) =>
+                when(class_matches(rs, *neg, byte, ignore_case)) {
+                    add_thread(states, next, visited, next_starts, work_s, work_st, gen, *target, tstart, next_pos, input_len)
+                },
+            _ => ()
         }
-    } else {
-        let mut i = 0usize;
-        let mut found: Option<(usize, usize)> = None;
-        while({ i <= llen and { found.is_none() } }) {
-            match(match_branch_here(buf, lstart, llen, i, pat, pstart, pend, ignore_case)) {
-                Some(e) => found = Some((i, e)),
-                None => i = i + 1usize
+    }
+}
+
+fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, lend: usize) -> Option<(usize, usize)> {
+    let llen = lend - lstart;
+    Vec::clear(&mut sc.cur);
+    Vec::clear(&mut sc.next);
+    Vec::clear(&mut sc.work_s);
+    Vec::clear(&mut sc.work_st);
+    sc.gen = sc.gen + 1u64;
+
+    let mut found = false;
+    let mut best_start = 0usize;
+    let mut best_end = 0usize;
+    let mut pos = 0usize;
+    let mut going = true;
+
+    while({ going and { pos <= llen } }) {
+        when(not(found)) {
+            add_thread(
+                &re.states, &mut sc.cur, &mut sc.visited, &mut sc.cur_starts,
+                &mut sc.work_s, &mut sc.work_st, sc.gen, re.start, pos, pos, llen
+            )
+        };
+
+        for_n(sc.cur.len()) { i =>
+            let s = sc.cur[i];
+            match(&re.states[s]) {
+                NfaState::MatchState =>
+                    let ts = sc.cur_starts[s];
+                    when(not(found) or { ts < best_start } or { ts == best_start and { pos >= best_end } }) {
+                        found = true;
+                        best_start = ts;
+                        best_end = pos
+                    },
+                _ => ()
             }
         };
-        found
-    }
-}
 
-// Top-level alternation (`a|b|c`) dispatcher, ignoring `|` inside `[...]` or escaped `\|`.
-fn find_regex_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_case: Bool) -> Option<(usize, usize)> {
-    let llen = lend - lstart;
-    let plen = pat.len();
-    let mut bstart = 0usize;
-    let mut i = 0usize;
-    let mut in_class = false;
-    let mut best: Option<(usize, usize)> = None;
-    while({ i <= plen and { best.is_none() } }) {
-        let is_sep = if(i == plen) { true } else { not(in_class) and { pat[i] == 124u8 } };
-        if(is_sep) {
-            best = find_branch_span(buf, lstart, llen, pat, bstart, i, ignore_case);
-            bstart = i + 1usize;
-            i = i + 1usize
-        } else if(pat[i] == 92u8 and { i + 1usize < plen }) {
-            i = i + 2usize
+        if(pos == llen) {
+            going = false
+        } else if(found and { sc.cur.len() == 0usize }) {
+            going = false
         } else {
-            when(pat[i] == 91u8 and { not(in_class) }) { in_class = true };
-            when(pat[i] == 93u8 and { in_class }) { in_class = false };
-            i = i + 1usize
+            if(found) {
+                Vec::clear(&mut sc.next);
+                for_n(sc.cur.len()) { i =>
+                    let s = sc.cur[i];
+                    when(sc.cur_starts[s] <= best_start) { Vec::push(&mut sc.next, s) }
+                };
+                swap(&mut sc.cur, &mut sc.next)
+            };
+            if(found and { sc.cur.len() == 0usize }) {
+                going = false
+            } else {
+                sc.gen = sc.gen + 1u64;
+                Vec::clear(&mut sc.next);
+                step_nfa(
+                    &re.states, re.ignore_case, &sc.cur, &sc.cur_starts,
+                    &mut sc.next, &mut sc.visited, &mut sc.next_starts,
+                    &mut sc.work_s, &mut sc.work_st, sc.gen,
+                    buf[lstart + pos], pos + 1usize, llen
+                );
+                swap(&mut sc.cur, &mut sc.next);
+                swap(&mut sc.cur_starts, &mut sc.next_starts);
+                pos = pos + 1usize
+            }
         }
     };
-    best
-}
 
-fn find_line_match(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_case: Bool, use_regex: Bool) -> Option<(usize, usize)> {
-    if(use_regex) {
-        find_regex_span(buf, lstart, lend, pat, ignore_case)
-    } else {
-        find_literal_span(buf, lstart, lend, pat, ignore_case)
-    }
+    if(found) { Some((best_start, best_end)) } else { None }
 }
 
 // ================================================================
@@ -373,12 +798,13 @@ fn scan_bytes(
     data: &Vec<u8>,
     pat: &str,
     ignore_case: Bool,
-    use_regex: Bool,
+    compiled: &Option<NfaRegex>,
+    scratch: &mut NfaScratch,
     count_only: Bool
 ) -> FileResult {
     let bytes = data.as_slice();
     if(is_binary_buffer(bytes)) {
-        FileResult { path: path, matches: Vec::new(), count: 0usize, err_msg: String::new() }
+        FileResult { path: path, matches: Vec::new(), count: 0usize, err_msg: String::new(), skipped_binary: true }
     } else {
         let pat_bytes = pat.as_bytes();
         let mut matches: Vec<MatchLine> = Vec::new();
@@ -393,7 +819,11 @@ fn scan_bytes(
                 end = end + 1usize
             };
             let line_end = if(end > pos and { bytes[end - 1usize] == 13u8 }) { end - 1usize } else { end };
-            match(find_line_match(bytes, pos, line_end, pat_bytes, ignore_case, use_regex)) {
+            let hit = match(compiled) {
+                Some(re) => find_nfa_span(re, scratch, bytes, pos, line_end),
+                None => find_literal_span(bytes, pos, line_end, pat_bytes, ignore_case)
+            };
+            match(hit) {
                 Some((ms, me)) =>
                     count = count + 1usize;
                     when(not(count_only)) {
@@ -409,7 +839,7 @@ fn scan_bytes(
             pos = if(end < total) { end + 1usize } else { total };
             line_no = line_no + 1usize
         };
-        FileResult { path: path, matches: matches, count: count, err_msg: String::new() }
+        FileResult { path: path, matches: matches, count: count, err_msg: String::new(), skipped_binary: false }
     }
 }
 
@@ -420,18 +850,32 @@ fn scan_file_list(
     use_regex: Bool,
     count_only: Bool
 ) -> Vec<FileResult> {
+    let compiled: Option<NfaRegex> = if(use_regex) {
+        match(compile_nfa(pattern.as_str(), ignore_case)) {
+            Ok(re) => Some(re),
+            Err(_) => None
+        }
+    } else {
+        None
+    };
+    let state_cnt = match(&compiled) {
+        Some(re) => re.states.len(),
+        None => 0usize
+    };
+    let mut scratch = nfa_scratch_new(state_cnt);
     run_host({
         let mut results: Vec<FileResult> = Vec::with_capacity(files.len());
         let mut i = 0usize;
         while({ i < files.len() }) {
             let p = clone(&files[i]);
             let r = match(read(p.as_str())) {
-                Ok(data) => scan_bytes(p, &data, pattern.as_str(), ignore_case, use_regex, count_only),
+                Ok(data) => scan_bytes(p, &data, pattern.as_str(), ignore_case, &compiled, &mut scratch, count_only),
                 Err(e) => FileResult {
                     path: p,
                     matches: Vec::new(),
                     count: 0usize,
-                    err_msg: str_cat(("io error code ", e.code as i64))
+                    err_msg: str_cat(("io error code ", e.code as i64)),
+                    skipped_binary: false
                 }
             };
             Vec::push(&mut results, r);
@@ -519,6 +963,8 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
         if(r.err_msg.len() > 0usize) {
             eprintln(str_cat(("glorious_grep: ", r.path.as_str(), ": ", r.err_msg.as_str())).as_str());
             had_err = true
+        } else if(r.skipped_binary) {
+            ()
         } else if(cfg.count_only) {
             total_matches = total_matches + r.count;
             let mut line = String::new();
@@ -763,6 +1209,14 @@ fn main() {
             Err(msg) =>
                 eprintln(str_cat(("glorious_grep: ", msg.as_str())).as_str());
                 exit(2i32)
+        };
+        when(not(cfg.fixed_strings) and { has_regex_meta(cfg.pattern.as_bytes()) }) {
+            match(compile_nfa(cfg.pattern.as_str(), cfg.ignore_case)) {
+                Ok(_) => (),
+                Err(msg) =>
+                    eprintln(str_cat(("glorious_grep: invalid regex: ", msg.as_str())).as_str());
+                    exit(2i32)
+            }
         };
         let (files, collect_err) = collect_files(&cfg.paths, cfg.recursive);
         let results = run_parallel_search(&files, &cfg);

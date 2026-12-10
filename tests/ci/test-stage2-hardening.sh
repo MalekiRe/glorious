@@ -13,14 +13,25 @@ set -eu
 ulimit -c 0 2>/dev/null || true
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-/tmp/g2-stage2}
+if [ -n "${GLORIOUS:-}" ]; then
+    G="$GLORIOUS"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    G=$(command -v glorious2)
+else
+    G="$root/build/bootstrap/glorious2"
+fi
 L=${GLORIOUS_LIBRARY:-$root/library}
 RT=${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}
 WASM_OPT=${WASM_OPT:-}
-if [ -z "$WASM_OPT" ] && [ -x /home/malek/.cargo/bin/wasm-opt ]; then
-    WASM_OPT=/home/malek/.cargo/bin/wasm-opt
-elif [ -z "$WASM_OPT" ]; then
+if [ -z "$WASM_OPT" ]; then
     WASM_OPT=$(command -v wasm-opt 2>/dev/null || true)
+fi
+if [ -z "$WASM_OPT" ] && [ -x "${HOME:-}/.cargo/bin/wasm-opt" ]; then
+    WASM_OPT="$HOME/.cargo/bin/wasm-opt"
 fi
 NODE=${NODE:-$(command -v node)}
 

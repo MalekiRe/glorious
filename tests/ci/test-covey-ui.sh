@@ -22,12 +22,10 @@ find_glorious() {
         printf '%s\n' "$root/build/bootstrap/glorious2"
     elif [ -x "$root/build/glorious2" ]; then
         printf '%s\n' "$root/build/glorious2"
-    elif [ -x "/home/malek/.local/bin/glorious2-base" ]; then
-        printf '%s\n' "/home/malek/.local/bin/glorious2-base"
-    elif command -v glorious2 >/dev/null 2>&1; then
-        command -v glorious2
     elif command -v glorious2-base >/dev/null 2>&1; then
         command -v glorious2-base
+    elif command -v glorious2 >/dev/null 2>&1; then
+        command -v glorious2
     else
         printf '%s\n' "$root/build/bootstrap/glorious2"
     fi

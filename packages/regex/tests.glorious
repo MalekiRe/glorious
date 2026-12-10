@@ -70,6 +70,18 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
     let r_dot = must_compile("a.c");
     check("regex_dot_wildcard_no_newline", is_match(&r_dot, "abc") and { is_match(&r_dot, "a9c") } and { not(is_match(&r_dot, "a\nc")) }, passed);
 
+    // 1b. UTF-8 scalar value matching for `.` (2-byte, 3-byte, 4-byte codepoints)
+    let r_cafe = must_compile("caf. au");
+    let m_cafe = find(&r_cafe, "café au");
+    let utf8_2b_ok = match(m_cafe) { Some(m) => m.start == 0usize and { m.end == 8usize }, None => false };
+    let utf8_3b_ok = is_match(&r_cafe, "caf€ au");
+    let utf8_4b_ok = is_match(&r_cafe, "caf🦀 au");
+    let r_exact = must_compile("^caf.$");
+    let utf8_exact_ok = is_match(&r_exact, "café") and { is_match(&r_exact, "caf🦀") } and { not(is_match(&r_exact, "café!")) } and { not(is_match(&r_exact, "caf\n")) };
+    let r_uplus = must_compile("^café+$");
+    let utf8_plus_ok = is_match(&r_uplus, "cafééé") and { not(is_match(&r_uplus, "caf")) };
+    check("regex_utf8_dot_scalar_value", utf8_2b_ok and { utf8_3b_ok } and { utf8_4b_ok } and { utf8_exact_ok } and { utf8_plus_ok }, passed);
+
     let r_alt = must_compile("(cat|dog|bird)+");
     let m_alt = find(&r_alt, "xxcatdogbirdyy");
     check("regex_group_alt_plus", match(m_alt) { Some(m) => m.start == 2usize and { m.end == 12usize }, None => false }, passed);
@@ -127,6 +139,18 @@ fn test_regex(passed: &mut usize) / Console + Process + Clock {
         and { elapsed_ms < 500 };
     println(str_cat(("  INFO  pathological a?^25 a^25 completed in ", elapsed_ms, " ms (states=", Regex::state_count(&r_patho), ")")).as_str());
     check("regex_pathological_a25_linear_time", patho_ok, passed);
+
+    // 4b. Linear-time O(n*m) proof on 3 MB of 'x' with `x+y` (catastrophic O(n^2) for naive restart loops)
+    let big_n = 3000000usize;
+    let mut big_bytes: Vec<u8> = Vec::with_capacity(big_n);
+    for_n(big_n) { _ => Vec::push(&mut big_bytes, 120u8) }; // 'x'
+    let big_str = match(String::from_utf8(big_bytes)) { Ok(s) => s, Err(_) => String::new() };
+    let r_xy = must_compile("x+y");
+    let t1 = monotonic();
+    let m_xy = find(&r_xy, big_str.as_str());
+    let xy_ms = (monotonic() - t1) / 1000000;
+    println(str_cat(("  INFO  3MB x+y mismatch completed in ", xy_ms, " ms")).as_str());
+    check("regex_3mb_x_plus_y_linear_time", m_xy.is_none() and { xy_ms < 1000 }, passed);
 
     // 5. Compile errors
     check("regex_err_unclosed_group", Regex::compile("(abc").is_err(), passed);

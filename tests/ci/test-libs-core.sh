@@ -7,7 +7,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
+if [ -n "${GLORIOUS:-}" ]; then
+    :
+elif [ -x "$ROOT/build/bootstrap/glorious2" ]; then
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2-base)"
+elif command -v glorious2 >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2)"
+else
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+fi
 LIB="${GLORIOUS_LIBRARY:-$ROOT/library}"
 TMPDIR="$(mktemp -d /tmp/glorious-libs-core-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT
@@ -89,14 +99,24 @@ else
     bad "native_packages_regex" "compile failed: $(cat "$TMPDIR/test_regex.build.log")"
 fi
 
-echo "=== [5] Idiom & safety audit (zero legacy effect syntax, zero unsafe) ==="
-if ! grep -rnE '\{[^}]*\|' "$ROOT/packages/serde" "$ROOT/packages/cli" "$ROOT/packages/regex" > /dev/null 2>&1; then
+echo "=== [5] Native compile & run: packages/apps/glorious_grep (UTF-8 dot, 3MB x+y, binary skip) ==="
+if (GLORIOUS="$GLORIOUS" GLORIOUS_LIBRARY="$LIB" GLORIOUS_RT="$RT" \
+    bash "$ROOT/packages/apps/glorious_grep/test.sh" | tee "$TMPDIR/test_grep.run.log") \
+    && grep -q "GLORIOUS_GREP_TESTS_PASSED" "$TMPDIR/test_grep.run.log"; then
+    ok "native_packages_glorious_grep"
+else
+    bad "native_packages_glorious_grep" "glorious_grep regression test failure"
+fi
+
+echo "=== [6] Idiom & safety audit (zero legacy effect syntax, zero unsafe) ==="
+if ! grep -rnE '\{[^}]*\|' "$ROOT/packages/serde" "$ROOT/packages/cli" "$ROOT/packages/regex" "$ROOT/packages/apps/glorious_grep/main.glorious" > /dev/null 2>&1; then
     ok "no_legacy_effect_row_syntax"
 else
     bad "no_legacy_effect_row_syntax" "found legacy {| E} effect syntax"
 fi
 
-if ! grep -rn '\bunsafe\b' "$ROOT/packages/serde" "$ROOT/packages/cli" "$ROOT/packages/regex" > /dev/null 2>&1; then
+if ! grep -rn '\bunsafe\b' "$ROOT/packages/serde" "$ROOT/packages/cli" "$ROOT/packages/regex" > /dev/null 2>&1 \
+    && ! grep -v '^[[:space:]]*//' "$ROOT/packages/apps/glorious_grep/main.glorious" | grep -qw "unsafe"; then
     ok "zero_unsafe_blocks"
 else
     bad "zero_unsafe_blocks" "found unexpected unsafe keyword"

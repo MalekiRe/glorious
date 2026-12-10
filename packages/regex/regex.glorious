@@ -5,7 +5,7 @@
 //
 // Supported syntax:
 //   - Literals & escapes (\., \*, \+, \?, \\, \n, \r, \t, \d, \D, \w, \W, \s, \S)
-//   - Wildcard `.` (any byte except '\n')
+//   - Wildcard `.` (any valid UTF-8 scalar value except '\n')
 //   - Character classes `[a-z]`, `[a-zA-Z0-9_]`, negated `[^...]`
 //   - Quantifiers `*`, `+`, `?`
 //   - Alternation `|` and grouping `(...)`
@@ -150,6 +150,72 @@ fn frag_quest(states: &mut Vec<State>, a: Frag) -> Frag {
     let s = push_state(states, State::Split(a.start, e));
     patch_state(states, a.end, e);
     Frag { start: s, end: e }
+}
+
+fn make_range_state(states: &mut Vec<State>, lo: u8, hi: u8, target: usize) -> usize {
+    let mut rs: Vec<CharRange> = Vec::with_capacity(1usize);
+    Vec::push(&mut rs, CharRange { lo: lo, hi: hi });
+    push_state(states, State::Class(rs, false, target))
+}
+
+// Matches any single valid UTF-8 scalar value (1-4 bytes, RFC 3629) except '\n' (0x0A).
+fn frag_utf8_any(states: &mut Vec<State>) -> Frag {
+    let end = push_state(states, State::Epsilon(NO_NEXT));
+
+    // Shared UTF-8 continuation tails [0x80..0xBF]
+    let c1 = make_range_state(states, 128u8, 191u8, end);
+    let c2 = make_range_state(states, 128u8, 191u8, c1);
+
+    // 1-byte ASCII excluding '\n' (0x00..0x09, 0x0B..0x7F)
+    let mut r1: Vec<CharRange> = Vec::with_capacity(2usize);
+    Vec::push(&mut r1, CharRange { lo: 0u8, hi: 9u8 });
+    Vec::push(&mut r1, CharRange { lo: 11u8, hi: 127u8 });
+    let b1 = push_state(states, State::Class(r1, false, end));
+
+    // 2-byte: [0xC2..0xDF] [0x80..0xBF]
+    let b2 = make_range_state(states, 194u8, 223u8, c1);
+
+    // 3-byte:
+    //   0xE0 [0xA0..0xBF] [0x80..0xBF]
+    //   ([0xE1..0xEC] | [0xEE..0xEF]) [0x80..0xBF] [0x80..0xBF]
+    //   0xED [0x80..0x9F] [0x80..0xBF] (excludes UTF-16 surrogates U+D800..U+DFFF)
+    let c2_a0 = make_range_state(states, 160u8, 191u8, c1);
+    let b3_e0 = push_state(states, State::Literal(224u8, c2_a0));
+    let mut r3_mid: Vec<CharRange> = Vec::with_capacity(2usize);
+    Vec::push(&mut r3_mid, CharRange { lo: 225u8, hi: 236u8 });
+    Vec::push(&mut r3_mid, CharRange { lo: 238u8, hi: 239u8 });
+    let b3_mid = push_state(states, State::Class(r3_mid, false, c2));
+    let c2_ed = make_range_state(states, 128u8, 159u8, c1);
+    let b3_ed = push_state(states, State::Literal(237u8, c2_ed));
+
+    // 4-byte:
+    //   0xF0 [0x90..0xBF] [0x80..0xBF] [0x80..0xBF]
+    //   [0xF1..0xF3] [0x80..0xBF] [0x80..0xBF] [0x80..0xBF]
+    //   0xF4 [0x80..0x8F] [0x80..0xBF] [0x80..0xBF]
+    let c3_f0 = make_range_state(states, 144u8, 191u8, c2);
+    let b4_f0 = push_state(states, State::Literal(240u8, c3_f0));
+    let c3_mid = make_range_state(states, 128u8, 191u8, c2);
+    let b4_mid = make_range_state(states, 241u8, 243u8, c3_mid);
+    let c3_f4 = make_range_state(states, 128u8, 143u8, c2);
+    let b4_f4 = push_state(states, State::Literal(244u8, c3_f4));
+
+    // Combine all 8 lead branches
+    let s12 = push_state(states, State::Split(b1, b2));
+    let s3a = push_state(states, State::Split(b3_e0, b3_mid));
+    let s3 = push_state(states, State::Split(s3a, b3_ed));
+    let s4a = push_state(states, State::Split(b4_f0, b4_mid));
+    let s4 = push_state(states, State::Split(s4a, b4_f4));
+    let s34 = push_state(states, State::Split(s3, s4));
+    let root = push_state(states, State::Split(s12, s34));
+    Frag { start: root, end: end }
+}
+
+fn utf8_lead_len(b: u8) -> usize {
+    if(b < 128u8) { 1usize }
+    else if(b >= 194u8 and { b <= 223u8 }) { 2usize }
+    else if(b >= 224u8 and { b <= 239u8 }) { 3usize }
+    else if(b >= 240u8 and { b <= 244u8 }) { 4usize }
+    else { 1usize }
 }
 
 // ================================================================
@@ -299,10 +365,9 @@ fn parse_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<State>) -> Result<Fra
         parse_char_class(bs, pos, states)
     } else if(c == 92u8) { // '\'
         parse_escape_class_or_byte(bs, pos, states)
-    } else if(c == 46u8) { // '.'
+    } else if(c == 46u8) { // '.' (UTF-8 scalar value excluding '\n')
         *pos = *pos + 1usize;
-        let s = push_state(states, State::Any(NO_NEXT));
-        Ok(Frag { start: s, end: s })
+        Ok(frag_utf8_any(states))
     } else if(c == 94u8) { // '^'
         *pos = *pos + 1usize;
         let s = push_state(states, State::AnchorStart(NO_NEXT));
@@ -314,9 +379,26 @@ fn parse_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<State>) -> Result<Fra
     } else if(c == 42u8 or { c == 43u8 } or { c == 63u8 }) {
         Err(re_err(*pos, "quantifier with nothing to repeat"))
     } else {
-        *pos = *pos + 1usize;
-        let s = push_state(states, State::Literal(c, NO_NEXT));
-        Ok(Frag { start: s, end: s })
+        let clen = utf8_lead_len(c);
+        let avail = if(*pos + clen <= bs.len()) { clen } else { 1usize };
+        let mut valid = true;
+        let mut k = 1usize;
+        while({ k < avail and { valid } }) {
+            let cb = bs[*pos + k];
+            when(cb < 128u8 or { cb > 191u8 }) { valid = false };
+            k = k + 1usize
+        };
+        let step = if(valid) { avail } else { 1usize };
+        let s0 = push_state(states, State::Literal(bs[*pos], NO_NEXT));
+        let mut f = Frag { start: s0, end: s0 };
+        let mut j = 1usize;
+        while({ j < step }) {
+            let sj = push_state(states, State::Literal(bs[*pos + j], NO_NEXT));
+            f = frag_concat(states, f, Frag { start: sj, end: sj });
+            j = j + 1usize
+        };
+        *pos = *pos + step;
+        Ok(f)
     }
 }
 
@@ -422,18 +504,35 @@ fn add_thread(
     pos: usize,
     input_len: usize
 ) {
-    Vec::push(work_s, init_state);
-    Vec::push(work_st, init_start);
-    while({ work_s.len() > 0usize }) {
-        let s_opt = Vec::pop(work_s);
-        let st_opt = Vec::pop(work_st);
-        when(s_opt) { s =>
-            when(st_opt) { tstart =>
-                when(s != NO_NEXT) {
-                    let already = visited[s] == gen;
-                    if(already) {
-                        // Leftmost-wins: if this thread has an earlier start, update and re-propagate
-                        when(tstart < starts[s]) {
+    when(init_state != NO_NEXT and { visited[init_state] != gen or { init_start < starts[init_state] } }) {
+        Vec::push(work_s, init_state);
+        Vec::push(work_st, init_start);
+        while({ work_s.len() > 0usize }) {
+            let s_opt = Vec::pop(work_s);
+            let st_opt = Vec::pop(work_st);
+            when(s_opt) { s =>
+                when(st_opt) { tstart =>
+                    when(s != NO_NEXT) {
+                        let already = visited[s] == gen;
+                        if(already) {
+                            // Leftmost-wins: if this thread has an earlier start, update and re-propagate
+                            when(tstart < starts[s]) {
+                                starts[s] = tstart;
+                                match(&states[s]) {
+                                    State::Epsilon(n1) =>
+                                        Vec::push(work_s, *n1); Vec::push(work_st, tstart),
+                                    State::Split(a, b) =>
+                                        Vec::push(work_s, *b); Vec::push(work_st, tstart);
+                                        Vec::push(work_s, *a); Vec::push(work_st, tstart),
+                                    State::AnchorStart(n1) =>
+                                        when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                    State::AnchorEnd(n1) =>
+                                        when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
+                                    _ => ()
+                                }
+                            }
+                        } else {
+                            visited[s] = gen;
                             starts[s] = tstart;
                             match(&states[s]) {
                                 State::Epsilon(n1) =>
@@ -445,23 +544,8 @@ fn add_thread(
                                     when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
                                 State::AnchorEnd(n1) =>
                                     when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                                _ => ()
+                                _ => Vec::push(list, s)
                             }
-                        }
-                    } else {
-                        visited[s] = gen;
-                        starts[s] = tstart;
-                        match(&states[s]) {
-                            State::Epsilon(n1) =>
-                                Vec::push(work_s, *n1); Vec::push(work_st, tstart),
-                            State::Split(a, b) =>
-                                Vec::push(work_s, *b); Vec::push(work_st, tstart);
-                                Vec::push(work_s, *a); Vec::push(work_st, tstart),
-                            State::AnchorStart(n1) =>
-                                when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                            State::AnchorEnd(n1) =>
-                                when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                            _ => Vec::push(list, s)
                         }
                     }
                 }
@@ -506,8 +590,7 @@ fn step_nfa(
 }
 
 // Finds leftmost-longest match starting at or after `from_pos` in O(n * m) time.
-pub fn find_from(re: &Regex, text: &str, from_pos: usize) -> Option<Match> {
-    let bs = text.as_bytes();
+pub fn find_bytes_from(re: &Regex, bs: &[u8], from_pos: usize) -> Option<Match> {
     let n = bs.len();
     if(from_pos > n) {
         None
@@ -588,6 +671,10 @@ pub fn find_from(re: &Regex, text: &str, from_pos: usize) -> Option<Match> {
 
         if(found) { Some(Match { start: best_start, end: best_end }) } else { None }
     }
+}
+
+pub fn find_from(re: &Regex, text: &str, from_pos: usize) -> Option<Match> {
+    find_bytes_from(re, text.as_bytes(), from_pos)
 }
 
 pub fn is_match(re: &Regex, text: &str) -> Bool {

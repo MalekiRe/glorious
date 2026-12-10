@@ -7,7 +7,17 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
-base_g=${GLORIOUS_BASE:-/home/malek/.local/bin/glorious2-base}
+if [ -n "${GLORIOUS_BASE:-}" ]; then
+    base_g="$GLORIOUS_BASE"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    base_g="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    base_g=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    base_g=$(command -v glorious2)
+else
+    base_g="$root/build/bootstrap/glorious2"
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/glo-book-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 

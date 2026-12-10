@@ -11,7 +11,17 @@ set -euo pipefail
 ulimit -c 0 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
+if [ -n "${GLORIOUS:-}" ]; then
+    :
+elif [ -x "$ROOT/build/bootstrap/glorious2" ]; then
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2-base)"
+elif command -v glorious2 >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2)"
+else
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+fi
 LIB="${GLORIOUS_LIBRARY:-$ROOT/library}"
 
 if [ ! -x "$GLORIOUS" ]; then

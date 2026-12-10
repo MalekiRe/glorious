@@ -6,8 +6,13 @@ ulimit -c 0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
-WASM_OPT="${WASM_OPT:-/home/malek/.cargo/bin/wasm-opt}"
+if [ -z "${GLORIOUS:-}" ]; then
+  if [ -x "${REPO_ROOT}/build/bootstrap/glorious2" ]; then GLORIOUS="${REPO_ROOT}/build/bootstrap/glorious2"
+  elif command -v glorious2-base >/dev/null 2>&1; then GLORIOUS="$(command -v glorious2-base)"
+  elif command -v glorious2 >/dev/null 2>&1; then GLORIOUS="$(command -v glorious2)"
+  else GLORIOUS="${REPO_ROOT}/build/bootstrap/glorious2"; fi
+fi
+WASM_OPT="${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || echo "${HOME:-}/.cargo/bin/wasm-opt")}"
 
 if [ ! -x "${GLORIOUS}" ]; then
   echo "ERROR: Glorious compiler not found at ${GLORIOUS}" >&2

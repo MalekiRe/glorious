@@ -6,7 +6,14 @@
 set -e
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out=${OUT:-$(mktemp -d)}
-"$root/.lake/build/bin/glorious" native "$root/compiler/checks/lexcheck.glorious" "$out/lexcheck" > /dev/null
+glorious=${GLORIOUS:-}
+if [ -z "$glorious" ]; then
+  if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+  elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+  elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+  else glorious="$root/build/bootstrap/glorious2"; fi
+fi
+"$glorious" native --library "$root/library" "$root/compiler/checks/lexcheck.glorious" -o "$out/lexcheck" > /dev/null
 (cd "$root" && lake env lean --run compiler/checks/oracle/Lex.lean "$@") > "$out/stage1.txt" 2>&1
 for f in "$@"; do echo "== $f"; "$out/lexcheck" "$f" | sed '$d'; done > "$out/tools.txt"
 echo "$# files; $(grep -c 'NOT WHOLE' "$out/tools.txt" || true) not whole; differences:"

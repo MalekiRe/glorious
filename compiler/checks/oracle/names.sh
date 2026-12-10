@@ -39,8 +39,15 @@ mkdir "$out/groups"
 # the runtime of native programs.)
 PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/\.elan/toolchains/' | paste -sd: -)
 namecheck=${NAMECHECK:-$out/namecheck}
-if [ -z "$NAMECHECK" ]; then
-  "$root/.lake/build/bin/glorious" native "$root/compiler/checks/namecheck.glorious" "$out/namecheck" > /dev/null
+if [ -z "${NAMECHECK:-}" ]; then
+  glorious=${GLORIOUS:-}
+  if [ -z "$glorious" ]; then
+    if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+    elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+    elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+    else glorious="$root/build/bootstrap/glorious2"; fi
+  fi
+  "$glorious" native --library "$root/library" "$root/compiler/checks/namecheck.glorious" -o "$out/namecheck" > /dev/null
   rm -f "$out/namecheck.ll"
 fi
 oracle="$out/names-oracle"

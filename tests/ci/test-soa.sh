@@ -25,7 +25,17 @@ ulimit -c 0 2>/dev/null || true
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
-BASE_G=${GLORIOUS_BASE:-/home/malek/.local/bin/glorious2-base}
+if [ -n "${GLORIOUS_BASE:-}" ]; then
+    BASE_G="$GLORIOUS_BASE"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    BASE_G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    BASE_G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    BASE_G=$(command -v glorious2)
+else
+    BASE_G="$root/build/bootstrap/glorious2"
+fi
 L=${GLORIOUS_LIBRARY:-$root/library}
 RT=${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}
 

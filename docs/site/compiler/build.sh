@@ -13,24 +13,24 @@ lib="$root/library"
 
 G=${GLORIOUS:-}
 if [ -z "$G" ]; then
-    if [ -x /home/malek/.local/bin/glorious2-base ]; then
-        G=/home/malek/.local/bin/glorious2-base
+    if [ -x "$root/build/bootstrap/glorious2" ]; then
+        G="$root/build/bootstrap/glorious2"
     elif command -v glorious2-base >/dev/null 2>&1; then
         G=$(command -v glorious2-base)
     elif command -v glorious2 >/dev/null 2>&1; then
         G=$(command -v glorious2)
     else
-        echo "build.sh: glorious2-base not found (set GLORIOUS=/path/to/glorious2)" >&2
+        echo "build.sh: glorious2 not found (set GLORIOUS=/path/to/glorious2)" >&2
         exit 1
     fi
 fi
 
 WASM_OPT=${WASM_OPT:-}
 if [ -z "$WASM_OPT" ]; then
-    if [ -x /home/malek/.cargo/bin/wasm-opt ]; then
-        WASM_OPT=/home/malek/.cargo/bin/wasm-opt
-    elif command -v wasm-opt >/dev/null 2>&1; then
+    if command -v wasm-opt >/dev/null 2>&1; then
         WASM_OPT=$(command -v wasm-opt)
+    elif [ -x "${HOME:-}/.cargo/bin/wasm-opt" ]; then
+        WASM_OPT="$HOME/.cargo/bin/wasm-opt"
     fi
 fi
 

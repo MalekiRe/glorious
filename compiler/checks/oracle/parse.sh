@@ -8,7 +8,14 @@
 set -e
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out=${OUT:-$(mktemp -d)}
-"$root/.lake/build/bin/glorious" native "$root/compiler/checks/parsecheck.glorious" "$out/parsecheck" > /dev/null
+glorious=${GLORIOUS:-}
+if [ -z "$glorious" ]; then
+  if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+  elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+  elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+  else glorious="$root/build/bootstrap/glorious2"; fi
+fi
+"$glorious" native --library "$root/library" "$root/compiler/checks/parsecheck.glorious" -o "$out/parsecheck" > /dev/null
 rm -f "$out/parsecheck.ll"
 (cd "$root" && lake env lean --run compiler/checks/oracle/Parse.lean "$@") > "$out/stage1.full" 2>&1
 "$out/parsecheck" "$@" | sed '$d' > "$out/tools.full"

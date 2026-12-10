@@ -3,7 +3,17 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
+if [ -n "${GLORIOUS:-}" ]; then
+    :
+elif [ -x "$ROOT/build/bootstrap/glorious2" ]; then
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2-base)"
+elif command -v glorious2 >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2)"
+else
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+fi
 LIB="${GLORIOUS_LIBRARY:-$ROOT/library}"
 TMPDIR="$(mktemp -d /tmp/iroh-test-XXXXXX)"
 trap 'rm -rf "$TMPDIR"' EXIT

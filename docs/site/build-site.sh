@@ -23,10 +23,10 @@ run_heavy() {
 
 # Resolve host Glorious compiler (if available)
 if [ -z "${GLORIOUS:-}" ]; then
-  if [ -x "/home/malek/.local/bin/glorious2-base" ]; then
-    GLORIOUS="/home/malek/.local/bin/glorious2-base"
-  elif [ -x "$ROOT_DIR/build/bootstrap/glorious2" ]; then
+  if [ -x "$ROOT_DIR/build/bootstrap/glorious2" ]; then
     GLORIOUS="$ROOT_DIR/build/bootstrap/glorious2"
+  elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2-base)"
   elif command -v glorious2 >/dev/null 2>&1; then
     GLORIOUS="$(command -v glorious2)"
   else
@@ -107,7 +107,7 @@ if [ -z "$GLORIOUS_DOC" ]; then
     "$(command -v glorious-doc 2>/dev/null || true)" \
     "$ROOT_DIR/build/bootstrap/glorious-doc" \
     "$ROOT_DIR/build/doc/bin/doc" \
-    "/home/malek/.local/bin/glorious-doc"; do
+    "${HOME:-}/.local/bin/glorious-doc"; do
     if [ -n "$cand" ] && [ -x "$cand" ]; then
       GLORIOUS_DOC="$cand"
       break

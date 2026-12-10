@@ -6,7 +6,17 @@ set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/../.." && pwd)"
 IROH_DIR="$ROOT/docs/site/examples/net/iroh_quic"
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
+if [ -n "${GLORIOUS:-}" ]; then
+    :
+elif [ -x "$ROOT/build/bootstrap/glorious2" ]; then
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2-base)"
+elif command -v glorious2 >/dev/null 2>&1; then
+    GLORIOUS="$(command -v glorious2)"
+else
+    GLORIOUS="$ROOT/build/bootstrap/glorious2"
+fi
 LIB="${GLORIOUS_LIBRARY:-$ROOT/library}"
 
 echo "=== [1/4] Checking JS syntax, host contract & modern effect syntax ==="

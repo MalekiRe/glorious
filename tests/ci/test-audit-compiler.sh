@@ -8,7 +8,17 @@ set -eu
 ulimit -c 0
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-/tmp/g2-fix-comp}
+if [ -n "${GLORIOUS:-}" ]; then
+    G="$GLORIOUS"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    G=$(command -v glorious2)
+else
+    G="$root/build/bootstrap/glorious2"
+fi
 if [ ! -x "$G" ]; then
     echo "test-audit-compiler.sh: compiler not found at $G (set GLORIOUS=...)" >&2
     exit 1

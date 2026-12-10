@@ -8,8 +8,15 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-${GLORIOUS2:-/home/malek/.local/bin/glorious2-base}}
-if [ ! -x "$G" ] && [ -x "$root/build/bootstrap/glorious2" ]; then
+if [ -n "${GLORIOUS:-${GLORIOUS2:-}}" ]; then
+    G="${GLORIOUS:-${GLORIOUS2:-}}"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    G=$(command -v glorious2)
+else
     G="$root/build/bootstrap/glorious2"
 fi
 lib=${GLORIOUS_LIBRARY:-$root/library}

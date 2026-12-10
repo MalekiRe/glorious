@@ -5,7 +5,18 @@
 #   3. Direct x86-64 ELF64 .o (zero LLVM, zero assembler, native execution)
 set -eu
 
-GLORIOUS="${GLORIOUS:-./glorious2}"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+if [ -n "${GLORIOUS:-}" ]; then
+    :
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    GLORIOUS="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    GLORIOUS=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    GLORIOUS=$(command -v glorious2)
+else
+    GLORIOUS="$root/build/bootstrap/glorious2"
+fi
 TMP="${TMPDIR:-/tmp}/glo-multi-$$"
 mkdir -p "$TMP"
 trap 'rm -rf "$TMP"' EXIT

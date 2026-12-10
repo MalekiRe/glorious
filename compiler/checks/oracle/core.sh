@@ -38,7 +38,14 @@ rm -rf "$out/core"
 # (The system's compiler and linker: those of Lean's toolchain do not link
 # the runtime of native programs.)
 PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/\.elan/toolchains/' | paste -sd: -)
-"$root/.lake/build/bin/glorious" native "$root/tools/corecheck.glorious" "$out/corecheck" > /dev/null
+glorious=${GLORIOUS:-}
+if [ -z "$glorious" ]; then
+  if [ -x "$root/build/bootstrap/glorious2" ]; then glorious="$root/build/bootstrap/glorious2"
+  elif command -v glorious2-base >/dev/null 2>&1; then glorious=$(command -v glorious2-base)
+  elif command -v glorious2 >/dev/null 2>&1; then glorious=$(command -v glorious2)
+  else glorious="$root/build/bootstrap/glorious2"; fi
+fi
+"$glorious" native --library "$root/library" "$root/compiler/checks/corecheck.glorious" -o "$out/corecheck" > /dev/null
 rm -f "$out/corecheck.ll"
 
 oracle="$out/core-oracle"
@@ -83,8 +90,8 @@ echo "$# programs; $refused refused by the compiler; $unrepeated not repeated to
   "native: $(tail -n 5 "$out/check.txt" | head -n 1);" \
   "differences (in $out):"
 grep -v ' same$' "$out/check.txt" || true
-if [ -n "$ELAB" ]; then
-  "$root/.lake/build/bin/glorious" native "$root/tools/elabcheck.glorious" "$out/elabcheck" > /dev/null
+if [ -n "${ELAB:-}" ]; then
+  "$glorious" native --library "$root/library" "$root/compiler/checks/elabcheck.glorious" -o "$out/elabcheck" > /dev/null
   rm -f "$out/elabcheck.ll"
   "$out/elabcheck" "$out"/core/*/ > "$out/elab.txt"
   echo "elaborated by stage 2:"

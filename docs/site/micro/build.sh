@@ -17,9 +17,16 @@ ulimit -c 0 2>/dev/null || true
 micro_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$micro_dir/../../.." && pwd)
 
-G=${GLORIOUS:-/home/malek/.local/bin/glorious2-base}
-if [ ! -x "$G" ]; then
-    G=$(command -v glorious2-base 2>/dev/null || echo "$root/build/bootstrap/glorious2")
+if [ -n "${GLORIOUS:-}" ]; then
+    G="$GLORIOUS"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    G="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    G=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    G=$(command -v glorious2)
+else
+    G="$root/build/bootstrap/glorious2"
 fi
 if [ ! -x "$G" ]; then
     echo "build.sh: compiler not found at $G (set GLORIOUS=...)" >&2
@@ -27,7 +34,7 @@ if [ ! -x "$G" ]; then
 fi
 
 LIB=${GLORIOUS_LIBRARY:-$root/library}
-WASM_OPT=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || echo /home/malek/.cargo/bin/wasm-opt)}
+WASM_OPT=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || echo "${HOME:-}/.cargo/bin/wasm-opt")}
 NODE=${NODE:-$(command -v node)}
 PYTHON=${PYTHON:-$(command -v python3)}
 

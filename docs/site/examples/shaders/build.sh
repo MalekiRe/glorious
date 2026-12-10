@@ -6,9 +6,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 
-GLORIOUS="${GLORIOUS:-/home/malek/.local/bin/glorious2-base}"
+if [ -z "${GLORIOUS:-}" ]; then
+    if [ -x "$ROOT/build/bootstrap/glorious2" ]; then GLORIOUS="$ROOT/build/bootstrap/glorious2"
+    elif command -v glorious2-base >/dev/null 2>&1; then GLORIOUS="$(command -v glorious2-base)"
+    elif command -v glorious2 >/dev/null 2>&1; then GLORIOUS="$(command -v glorious2)"
+    else GLORIOUS="$ROOT/build/bootstrap/glorious2"; fi
+fi
 export GLORIOUS_LIBRARY="${GLORIOUS_LIBRARY:-$ROOT/library}"
-WASM_OPT="${WASM_OPT:-$(command -v wasm-opt || echo /home/malek/.cargo/bin/wasm-opt)}"
+WASM_OPT="${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || echo "${HOME:-}/.cargo/bin/wasm-opt")}"
 
 if [ ! -x "$GLORIOUS" ]; then
     echo "build.sh: compiler not found at $GLORIOUS (set GLORIOUS=/path/to/glorious2-base)" >&2

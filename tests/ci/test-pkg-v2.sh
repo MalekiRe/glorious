@@ -12,7 +12,17 @@ ulimit -c 0 2>/dev/null || true
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
-g2=${GLORIOUS:-/home/malek/.local/bin/glorious2-base}
+if [ -n "${GLORIOUS:-}" ]; then
+    g2="$GLORIOUS"
+elif [ -x "$root/build/bootstrap/glorious2" ]; then
+    g2="$root/build/bootstrap/glorious2"
+elif command -v glorious2-base >/dev/null 2>&1; then
+    g2=$(command -v glorious2-base)
+elif command -v glorious2 >/dev/null 2>&1; then
+    g2=$(command -v glorious2)
+else
+    g2="$root/build/bootstrap/glorious2"
+fi
 if [ ! -x "$g2" ]; then
     echo "FAIL: glorious2 compiler not found at $g2" >&2
     exit 1
