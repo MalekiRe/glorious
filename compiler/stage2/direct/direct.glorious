@@ -762,7 +762,7 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     if(pn.k == T_PARAM) { true }
     else if(is_spread_ty(cx, px)) { self_matches(cx, cx.s.kids[pn.a], ax) }
     else if(is_spread_ty(cx, ax)) { self_matches(cx, px, cx.s.kids[an.a]) }
-    else if(is_cons_ty(cx, px)) { an.k == T_TUPLE and { an.n >= 1 } and { self_matches_tuple_from(cx, px, ax, 0) } }
+    else if(is_cons_ty(cx, px)) { (an.k == T_TUPLE and { an.n >= 1 } and { self_matches_tuple_from(cx, px, ax, 0) }) or { is_cons_ty(cx, ax) and { self_matches(cx, cx.s.kids[pn.a], cx.s.kids[an.a]) } and { self_matches(cx, cx.s.kids[pn.a + 1], cx.s.kids[an.a + 1]) } } }
     else if(pn.k == T_CON and { an.k == T_CON }) {
         let (ph, ah) = (&cx.s.heads[pn.h], &cx.s.heads[an.h]);
         ((ph.decl != NONE and { ph.decl == ah.decl }) or { ph.name.as_str() == ah.name.as_str() })
@@ -823,7 +823,7 @@ fn impl_sig_matches(cx: &mut Cx, le: &LowerEnv, im_self_ty: usize, target_self: 
         let sx = if(sx0 != NONE and { cx.s.nodes[sx0].k == T_PARAM } and { cx.s.nodes[sx0].h < self_binds.len() } and { self_binds[cx.s.nodes[sx0].h] != NONE }) {
             strip_refs_store(cx, le, self_binds[cx.s.nodes[sx0].h])
         } else { sx0 };
-        let ax = strip_refs_store(cx, le, ps_c[i]);
+        let ax = strip_refs_store(cx, le, resolve_deep(cx, le, ps_c[i], 0));
         sx == NONE or { ax == NONE } or { let (sk, ak) = (cx.s.nodes[sx].k, cx.s.nodes[ax].k); not((sk == T_CON or { sk == T_TUPLE }) and { ak == T_CON or { ak == T_TUPLE } }) or { self_matches(cx, sx, ax) } }
     }
 }

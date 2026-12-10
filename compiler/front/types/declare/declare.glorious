@@ -75,6 +75,9 @@ pub struct Cx {
     pub life_pends: Vec<(usize, usize, usize)>, pub const_calls: Vec<(usize, usize, Vec<usize>, usize)>,
     pub const_arg_checks: Vec<(usize, usize, usize)>,
     pub assoc_of_var: HashMap<usize, usize>,
+    pub assoc_is_gat: HashMap<usize, Bool>,
+    pub assoc_resolved: HashMap<usize, usize>,
+    pub assoc_life_checks: Vec<(usize, usize, i64, usize, String, Vec<usize>)>,
     pub trait_supers: HashMap<usize, Vec<(usize, usize)>>
 }
 
@@ -111,6 +114,9 @@ pub fn new_cx(p: &Program) -> Cx {
          life_pends: Vec::new(), const_calls: Vec::new(),
          const_arg_checks: Vec::new(),
          assoc_of_var: HashMap::new(),
+         assoc_is_gat: HashMap::new(),
+         assoc_resolved: HashMap::new(),
+         assoc_life_checks: Vec::new(),
          trait_supers: HashMap::new() }
 }
 
