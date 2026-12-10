@@ -106,8 +106,9 @@ pub struct BcFn { pub name: String, pub fn_ty: usize, pub ret_ty: usize, pub n_p
 pub struct BcMod {
     pub tys: Vec<BcTy>, ty_buckets: HashMap<i64, Vec<usize>>, memcpy_align_attr: Vec<(usize, usize)>,
     pub ty_ptr: usize, pub ty_void: usize, pub ty_i1: usize, pub ty_i8: usize, pub ty_i16: usize, pub ty_i32: usize, pub ty_i64: usize, pub ty_f32: usize, pub ty_f64: usize,
-    pub ty_ret_i8: usize, pub ty_ret_i16: usize, pub ty_ret_i32: usize, pub ty_ret_i64: usize, pub ty_ret_pair_ii: usize,
-    pub ty_ov_i32: usize, pub ty_ov_i64: usize, pub ty_cpair_ii: usize,
+    pub ty_ret_i8: usize, pub ty_ret_i16: usize, pub ty_ret_i32: usize, pub ty_ret_i64: usize, pub ty_ret_pair_ii: usize, pub ty_ret_pair_ff: usize,
+    pub ty_ret_triple_iii: usize, pub ty_ret_triple_fff: usize,
+    pub ty_ov_i32: usize, pub ty_ov_i64: usize, pub ty_cpair_ii: usize, pub ty_cpair_ff: usize, pub ty_ctriple_iii: usize, pub ty_ctriple_fff: usize,
     pub attr_groups: Vec<BcAttrEntry>, attr_group_map: HashMap<String, usize>,
     pub attr_sets: Vec<Vec<usize>>, attr_set_map: HashMap<String, usize>,
     pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>,
@@ -118,8 +119,9 @@ pub fn new_bc_mod() -> BcMod {
     let mut m = BcMod {
         tys: Vec::new(), ty_buckets: HashMap::new(), memcpy_align_attr: Vec::new(),
         ty_ptr: 0, ty_void: 0, ty_i1: 0, ty_i8: 0, ty_i16: 0, ty_i32: 0, ty_i64: 0, ty_f32: 0, ty_f64: 0,
-        ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0, ty_ret_pair_ii: 0,
-        ty_ov_i32: 0, ty_ov_i64: 0, ty_cpair_ii: 0,
+        ty_ret_i8: 0, ty_ret_i16: 0, ty_ret_i32: 0, ty_ret_i64: 0, ty_ret_pair_ii: 0, ty_ret_pair_ff: 0,
+        ty_ret_triple_iii: 0, ty_ret_triple_fff: 0,
+        ty_ov_i32: 0, ty_ov_i64: 0, ty_cpair_ii: 0, ty_cpair_ff: 0, ty_ctriple_iii: 0, ty_ctriple_fff: 0,
         attr_groups: Vec::new(), attr_group_map: HashMap::new(), attr_sets: Vec::new(), attr_set_map: HashMap::new(),
         globals: Vec::new(), fns: Vec::new(), consts: Vec::new(),
         triple: String::new(), datalayout: String::new()
@@ -133,7 +135,11 @@ pub fn new_bc_mod() -> BcMod {
     let s2 = fn(m: &mut BcMod, a: usize, b: usize) -> usize { intern_ty(m, BcTy::Struct(Vec::from_array([a, b]))) };
     m.ty_ret_i8 = s2(&mut m, t1, t8); m.ty_ret_i16 = s2(&mut m, t1, t16); m.ty_ret_i32 = s2(&mut m, t1, t32); m.ty_ret_i64 = s2(&mut m, t1, t64);
     m.ty_ov_i32 = s2(&mut m, t32, t1); m.ty_ov_i64 = s2(&mut m, t64, t1);
+    let s3 = fn(m: &mut BcMod, a: usize, b: usize, c: usize) -> usize { intern_ty(m, BcTy::Struct(Vec::from_array([a, b, c]))) };
     let tpii = s2(&mut m, t64, t64); m.ty_cpair_ii = tpii; m.ty_ret_pair_ii = s2(&mut m, t1, tpii);
+    let tpff = s2(&mut m, tf64, tf64); m.ty_cpair_ff = tpff; m.ty_ret_pair_ff = s2(&mut m, t1, tpff);
+    let ttiii = s3(&mut m, t64, t64, t64); m.ty_ctriple_iii = ttiii; m.ty_ret_triple_iii = s2(&mut m, t1, ttiii);
+    let ttfff = s3(&mut m, tf64, tf64, tf64); m.ty_ctriple_fff = ttfff; m.ty_ret_triple_fff = s2(&mut m, t1, ttfff);
     m
 }
 
@@ -171,7 +177,11 @@ fn prim_ir_ty(m: &BcMod, t: IrTy) -> usize {
         IrTy::Void => m.ty_void, IrTy::I1 => m.ty_i1, IrTy::I8 => m.ty_i8, IrTy::I16 => m.ty_i16, IrTy::I32 => m.ty_i32,
         IrTy::I64 => m.ty_i64, IrTy::F32 => m.ty_f32, IrTy::F64 => m.ty_f64, IrTy::Ptr => m.ty_ptr,
         IrTy::RetI8 => m.ty_ret_i8, IrTy::RetI16 => m.ty_ret_i16, IrTy::RetI32 => m.ty_ret_i32, IrTy::RetI64 => m.ty_ret_i64,
-        IrTy::RetPairII => m.ty_ret_pair_ii, IrTy::OvI32 => m.ty_ov_i32, IrTy::OvI64 => m.ty_ov_i64, IrTy::CPairII => m.ty_cpair_ii,
+        IrTy::RetPairII => m.ty_ret_pair_ii, IrTy::RetPairFF => m.ty_ret_pair_ff,
+        IrTy::RetTripleIII => m.ty_ret_triple_iii, IrTy::RetTripleFFF => m.ty_ret_triple_fff,
+        IrTy::OvI32 => m.ty_ov_i32, IrTy::OvI64 => m.ty_ov_i64,
+        IrTy::CPairII => m.ty_cpair_ii, IrTy::CPairFF => m.ty_cpair_ff,
+        IrTy::CTripleIII => m.ty_ctriple_iii, IrTy::CTripleFFF => m.ty_ctriple_fff,
         IrTy::Bytes(_) => BC_NONE
     }
 }
@@ -220,7 +230,7 @@ fn const_ty(c: &BcConst) -> usize {
 
 // ---------------------------------------------------------------- structured IrFnBody
 
-pub enum IrTy { Void, I1, I8, I16, I32, I64, F32, F64, Ptr, RetI8, RetI16, RetI32, RetI64, RetPairII, OvI32, OvI64, CPairII, Bytes(usize) }
+pub enum IrTy { Void, I1, I8, I16, I32, I64, F32, F64, Ptr, RetI8, RetI16, RetI32, RetI64, RetPairII, RetPairFF, RetTripleIII, RetTripleFFF, OvI32, OvI64, CPairII, CPairFF, CTripleIII, CTripleFFF, Bytes(usize) }
 impl Use<[0, *]> for IrTy {}
 
 pub struct IrParamAttr { pub bits: usize, pub deref: usize }
@@ -341,6 +351,7 @@ where FR: Fn<(IrSym,), Output = usize>
             IrConst::UnwoundRet(elem_ty) =>
                 let (ti1, et, rt) = (m.ty_i1, intern_ir_ty(m, elem_ty), intern_ir_ty(m, match(elem_ty) {
                     IrTy::I8 => IrTy::RetI8, IrTy::I16 => IrTy::RetI16, IrTy::I32 => IrTy::RetI32, IrTy::I64 => IrTy::RetI64,
+                    IrTy::CPairFF => IrTy::RetPairFF, IrTy::CTripleIII => IrTy::RetTripleIII, IrTy::CTripleFFF => IrTy::RetTripleFFF,
                     _ => IrTy::RetPairII
                 }));
                 let c_true = base_c + push_lc(&mut lc, BcConst::Int(ti1, -1i64));

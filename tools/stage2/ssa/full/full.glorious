@@ -73,6 +73,7 @@ struct FullCtx {
     desc_static: Vec<usize>,
     core_static: Vec<usize>,
     box_by_text: Vec<usize>,
+    box_shift: Vec<usize>,
     names_static: usize, names_len: usize,
     boxes_static: usize, boxes_len: usize,
     main_res_glob: usize,
@@ -509,6 +510,82 @@ fn f_lay(fr: &FFrame, i: usize) -> Laid / {FullErr} {
 fn box_laid(cx: &FullCtx, p: &Program, k: usize) -> Laid / {FullErr} {
     match(find_box(&cx.box_by_text, p, k)) { Some(l) => l, None => fail_full(str_cat(("ssa::full: no box ", &p.texts[k]))) }
 }
+fn box_shift_of(cx: &FullCtx, k: usize) -> usize {
+    if(k < cx.box_by_text.len() and { cx.box_by_text[k] != NO } and { cx.box_by_text[k] < cx.box_shift.len() }) {
+        cx.box_shift[cx.box_by_text[k]]
+    } else { 0usize }
+}
+
+// Compute per-box leading-tag shift for 2-variant null-niche recursive enums not inspected by
+// runtime layout printing (`glo3_write` / `glo3_result`). Since the unit variant is represented
+// as NULL, the heap box only ever holds the single payload variant and never needs a tag byte.
+fn compute_box_shifts(p: &Program, box_by_text: &Vec<usize>, lib_mode: Bool, has_main: Bool, entry: usize) -> Vec<usize> {
+    let nb = p.boxes.len();
+    when(lib_mode or { nb == 0 }) { return(Vec::filled(nb, 0usize), @compute_box_shifts) };
+    let (mut printed, mut vis) = (Vec::filled(nb, false), Vec::filled(p.lays.len(), false));
+    let mark_lay = fn(l0: usize, pr: &mut Vec<Bool>, vl: &mut Vec<Bool>) {
+        let mut stk: Vec<usize> = Vec::from_array([l0]);
+        while({ stk.len() > 0 }) {
+            when(Vec::pop(&mut stk)) { cur =>
+                when(cur < vl.len() and { not(vl[cur]) }) {
+                    vl[cur] = true;
+                    match(p.lays[cur]) {
+                        Lay::Boxed(k) => when(k < box_by_text.len() and { box_by_text[k] != NO }) {
+                            let bi = box_by_text[k];
+                            when(bi < pr.len() and { not(pr[bi]) }) { pr[bi] = true; Vec::push(&mut stk, p.boxes[bi].1.lay) }
+                        },
+                        Lay::Fields(_, fs) => for_n(fs.len) { i => Vec::push(&mut stk, p.lay_fields[fs.start + i].1) },
+                        Lay::Tagged(cs) => for_n(cs.len) { c =>
+                            let fs = p.lay_ctors[cs.start + c].1;
+                            for_n(fs.len) { i => Vec::push(&mut stk, p.lay_fields[fs.start + i].1) }
+                        },
+                        Lay::Held => for_n(pr.len()) { bi => pr[bi] = true },
+                        _ => ()
+                    }
+                }
+            }
+        }
+    };
+    when(has_main and { entry != NO }) {
+        when(sig_of(p, entry)) { sg => mark_lay(sg.ret.lay, &mut printed, &mut vis) }
+    };
+    for_n(p.fns.len()) { fi =>
+        let cs = p.fns[fi];
+        for_n(cs.len) { ci =>
+            let cl = clause_at(p, cs, ci);
+            walk_anf(p, 0, cl.body) { _, t =>
+                match(p.tms[t]) {
+                    Tm::Host(0, av, _) => when(av.len == 1) {
+                        match(p.atoms[av.start]) {
+                            Atom::Var(vi) => when(vi < cl.lays.len) { mark_lay(p.laids[cl.lays.start + vi].lay, &mut printed, &mut vis) },
+                            _ => ()
+                        }
+                    },
+                    _ => ()
+                }
+            }
+        }
+    };
+    let mut shifts = Vec::filled(nb, 0usize);
+    for_n(nb) { bi =>
+        when(not(printed[bi])) {
+            let inner = p.boxes[bi].1;
+            let z = null_ctor(p, inner.lay);
+            when(z != NO and { inner.align >= 1 } and { inner.size > inner.align }) {
+                match(p.lays[inner.lay]) {
+                    Lay::Tagged(cs) => when(cs.len == 2) {
+                        let fs = p.lay_ctors[cs.start + (1 - z)].1;
+                        when(fs.len > 0 and { all_of(fs.len) { i => p.lay_fields[fs.start + i].0 >= inner.align } }) {
+                            shifts[bi] = inner.align
+                        }
+                    },
+                    _ => ()
+                }
+            }
+        }
+    };
+    shifts
+}
 
 fn load_int(fc: &mut FnCtx, p: &Program, q: usize, l: usize, want_bits: usize, want_signed: Bool) -> usize {
     let wty = int_sty_b(want_bits / 8);
@@ -613,7 +690,24 @@ fn follow(cx: &FullCtx, fc: &mut FnCtx, p: &Program, q: usize, l: usize, steps: 
     if(from == steps.len()) { (q, l) } else {
         let (built, i) = steps[from];
         match(p.lays[l]) {
-            Lay::Boxed(k) => let (u, bl) = (ld_ptr(fc, q), box_laid(cx, p, k)); follow(cx, fc, p, u, bl.lay, steps, from),
+            Lay::Boxed(k) =>
+                let (u, bl, bsh) = (ld_ptr(fc, q), box_laid(cx, p, k), box_shift_of(cx, k));
+                if(bsh == 0) { follow(cx, fc, p, u, bl.lay, steps, from) }
+                else {
+                    match(p.lays[bl.lay]) {
+                        Lay::Tagged(cs) =>
+                            if(built != NO) { match(field_of(p, ctor_fields(p, cs, built), i)) {
+                                Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, u, off - bsh), fl, steps, from + 1),
+                                None => fail_full(str_cat(("ssa::full: no field ", i, " of ", built)))
+                            } } else {
+                                let mut hs: Vec<(usize, usize)> = Vec::new();
+                                for_n(cs.len) { ck => when(field_of(p, p.lay_ctors[cs.start + ck].1, i)) { fl => Vec::push(&mut hs, fl) } };
+                                if(hs.len() == 0) { fail_full(str_cat(("ssa::full: no field ", i))) }
+                                else { follow(cx, fc, p, ptr_off(fc, u, hs[0].0 - bsh), hs[0].1, steps, from + 1) }
+                            },
+                        _ => follow(cx, fc, p, u, bl.lay, steps, from)
+                    }
+                },
             Lay::Fields(_, fs) => match(field_of(p, fs, i)) {
                 Some((off, fl)) => follow(cx, fc, p, ptr_off(fc, q, off), fl, steps, from + 1),
                 None => fail_full(str_cat(("ssa::full: no field ", i)))
@@ -640,27 +734,35 @@ fn put_fields(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usi
     }
 }
 
+fn put_fields_shifted(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usize, fs: Span, args: Span, shift: usize) / {FullErr} {
+    for_n(min_u(fs.len, args.len)) { k =>
+        let (off, fl) = p.lay_fields[fs.start + k];
+        put_field(cx, fc, p, fr, ptr_off(fc, q, off - shift), fl, p.atoms[args.start + k])
+    }
+}
+
 fn build_val(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, q: usize, l: usize, tag: usize, args: Span) / {FullErr} {
     match(p.lays[l]) {
         Lay::Boxed(k) =>
-            let inner = box_laid(cx, p, k); let z = null_ctor(p, inner.lay);
+            let (inner, bsh) = (box_laid(cx, p, k), box_shift_of(cx, k)); let z = null_ctor(p, inner.lay);
             let is_null = z != NO and { match(p.lays[inner.lay]) { Lay::Tagged(cs) => find_ctor_ix(p, cs, tag) == z, _ => false } };
             if(is_null) { st_ptr(fc, q, k_ptr0(fc)) } else {
-                let (sz, al) = (k_i64(fc, max1(inner.size) as i64), k_i64(fc, max1(inner.align) as i64));
+                let eff_sz = inner.size - bsh;
+                let (sz, al) = (k_i64(fc, max1(eff_sz) as i64), k_i64(fc, max1(inner.align) as i64));
                 let same_niche2 = fc.reuse_slot != SNO and { fc.reuse_lay == l } and { z != NO }
                     and { match(p.lays[inner.lay]) { Lay::Tagged(cs) => cs.len == 2, _ => false } };
-                let b = if(fc.reuse_slot != SNO and { inner.size == fc.reuse_sz } and { inner.align <= fc.reuse_al }) {
+                let b = if(fc.reuse_slot != SNO and { eff_sz == fc.reuse_sz } and { inner.align <= fc.reuse_al }) {
                     let (rp, use_bb, alc_bb, join_bb) = (ld_ptr(fc, fc.reuse_slot), sfn_block(&mut fc.f), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
                     let bv = sfn_block_param(&mut fc.f, join_bb, STy::Ptr);
                     b_cbr(fc, b_cmp(fc, SCmp::Eq, rp, k_ptr0(fc)), alc_bb, use_bb);
                     fc.cur_bb = use_bb; st_ptr(fc, fc.reuse_slot, k_ptr0(fc)); b_br_args(fc, join_bb, &Vec::from_array([rp]));
                     fc.cur_bb = alc_bb; let nb = call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al]));
-                    when(same_niche2) { match(p.lays[inner.lay]) { Lay::Tagged(cs) => st_u8(fc, nb, k_int(fc, STy::I8, find_ctor_ix(p, cs, tag) as i64)), _ => () } };
+                    when(same_niche2 and { bsh == 0 }) { match(p.lays[inner.lay]) { Lay::Tagged(cs) => st_u8(fc, nb, k_int(fc, STy::I8, find_ctor_ix(p, cs, tag) as i64)), _ => () } };
                     b_br_args(fc, join_bb, &Vec::from_array([nb]));
                     fc.cur_bb = join_bb; bv
                 } else { call_ext(cx, fc, "glo3_alloc", STy::Ptr, &Vec::from_array([sz, al])) };
-                if(same_niche2) {
-                    match(p.lays[inner.lay]) { Lay::Tagged(cs) => let fi = find_ctor_ix(p, cs, tag); put_fields(cx, fc, p, fr, b, p.lay_ctors[cs.start + fi].1, args), _ => build_val(cx, fc, p, fr, b, inner.lay, tag, args) }
+                if(bsh > 0 or { same_niche2 }) {
+                    match(p.lays[inner.lay]) { Lay::Tagged(cs) => let fi = find_ctor_ix(p, cs, tag); put_fields_shifted(cx, fc, p, fr, b, p.lay_ctors[cs.start + fi].1, args, bsh), _ => build_val(cx, fc, p, fr, b, inner.lay, tag, args) }
                 } else { build_val(cx, fc, p, fr, b, inner.lay, tag, args) };
                 st_ptr(fc, q, b)
             },
@@ -1220,7 +1322,7 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
             store_int(fc, p, dst, dl.lay, t, true),
         (MemOp::FocusL(fl0), _) =>
             let base0 = ref_of(fc, fr, p.atoms[a0]);
-            let (base, fl) = match(p.lays[fl0]) { Lay::Boxed(k) => (ld_ptr(fc, base0), box_laid(cx, p, k).lay), _ => (base0, fl0) };
+            let (base, fl, bsh) = match(p.lays[fl0]) { Lay::Boxed(k) => (ld_ptr(fc, base0), box_laid(cx, p, k).lay, box_shift_of(cx, k)), _ => (base0, fl0, 0usize) };
             let r = match((p.lays[fl], p.atoms[a0 + 1])) {
                 (Lay::Fields(_, fs), Atom::Int(j)) => match(field_of(p, fs, if(j < 0i128) { 0 } else { j as usize })) {
                     Some((o, _)) => ptr_off(fc, base, o), None => fail_full(str_cat(("ssa::full: focus no field ", j)))
@@ -1236,7 +1338,7 @@ fn emit_mem(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, fr: &FFrame, op: MemO
                     ptr_add_v(fc, base, off),
                 (Lay::Tagged(cs), Atom::Int(j)) => match(int_arg_at(p, args, 3, 2)) {
                     Some(built) => match(field_of(p, ctor_fields(p, cs, if(built < 0i128) { 0 } else { built as usize }), if(j < 0i128) { 0 } else { j as usize })) {
-                        Some((o, _)) => ptr_off(fc, base, o), None => fail_full(str_cat(("ssa::full: focus tagged no field ", j)))
+                        Some((o, _)) => ptr_off(fc, base, o - bsh), None => fail_full(str_cat(("ssa::full: focus tagged no field ", j)))
                     },
                     None => fail_full(String::from("ssa::full: focus tagged without ctor"))
                 },
@@ -3267,9 +3369,9 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                     match(p.pats[p.nums[cl.pats.start + j]]) {
                         Pat::Ctor(tag, _) => match(p.lays[f_lay(&fr, j).lay]) {
                             Lay::Boxed(bk) =>
-                                let bi_laid = box_laid(cx, p, bk); let bl = bi_laid.lay; let z = null_ctor(p, bl);
+                                let (bi_laid, bsh) = (box_laid(cx, p, bk), box_shift_of(cx, bk)); let bl = bi_laid.lay; let z = null_ctor(p, bl);
                                 let is_null = z != NO and { match(p.lays[bl]) { Lay::Tagged(cs) => find_ctor_ix(p, cs, tag) == z, _ => false } };
-                                when(not(is_null)) { Vec::push(&mut free_boxes, (j, ld_ptr(fc, f_slot(&fr, j)), bi_laid.size, bi_laid.align)) },
+                                when(not(is_null)) { Vec::push(&mut free_boxes, (j, ld_ptr(fc, f_slot(&fr, j)), bi_laid.size - bsh, bi_laid.align)) },
                             _ => ()
                         },
                         _ => ()
@@ -3361,7 +3463,15 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
     let bb0 = sfn_block(&mut sf);
     let ps_env = if(is_ps) {
         let v = sfn_block_param(&mut sf, bb0, STy::Ptr); Vec::push(&mut sf.params, v);
-        Vec::push(&mut sf.param_attrs, String::from("noalias readonly align(8)"));
+        let ps_env_sz = match(&pure_spec) {
+            Some(h_ds) => if(h_ds.len() > 0) {
+                match(sig_of(p, h_ds[0].1)) { Some(asg) => let (_, csz, _) = caps_of(&laids_vec(p, asg.caps)); csz, None => 0usize }
+            } else { 0usize },
+            None => 0usize
+        };
+        Vec::push(&mut sf.param_attrs, if(ps_env_sz > 0) {
+            str_cat(("noalias nonnull readonly dereferenceable(", ps_env_sz, ") align(8)"))
+        } else { String::from("noalias readonly align(8)") });
         v
     } else { SNO };
     let alias_caps = not(flat_c) and { nc > 0 } and { not(is_cyc) } and { not(get_bool(&g.rel.needs, fi)) } and { not(get_bool(&g.rel.heap, fi)) };
@@ -3692,6 +3802,7 @@ struct ParShared {
     core_to_sfn: Vec<usize>,
     core_static: Vec<usize>,
     box_by_text: Vec<usize>,
+    box_shift: Vec<usize>,
     names_static: usize, names_len: usize,
     boxes_static: usize, boxes_len: usize,
     main_res_glob: usize,
@@ -3742,6 +3853,7 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         desc_static: Vec::new(),
         core_static: copy_vec(&sh.core_static),
         box_by_text: copy_vec(&sh.box_by_text),
+    box_shift: copy_vec(&sh.box_shift),
         names_static: sh.names_static, names_len: sh.names_len,
         boxes_static: sh.boxes_static, boxes_len: sh.boxes_len,
         main_res_glob: sh.main_res_glob,
@@ -3885,10 +3997,11 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
     };
     let mut sp = new_sprog(); sp.has_tls = true;
     let main_glob = if(not(lib_mode) and { pm.has_main }) { let gid = sp.globals.len(); Vec::push(&mut sp.globals, SGlobal { name: String::from("glo3_main_result"), size: 8, is_global: true }); gid } else { SNO };
+    let bshifts = compute_box_shifts(p, &pm.box_by_text, lib_mode, pm.has_main, pm.entry);
     let mut cx = FullCtx {
         sp: sp, core_to_sfn: Vec::filled(p.fns.len(), SNO), todo_fns: Vec::new(), addr_fns: Vec::filled(p.fns.len(), false), addr_list: Vec::new(),
         ext_map: HashMap::new(), desc_static: Vec::filled(p.lays.len(), SNO), core_static: Vec::with_capacity(p.statics.len()),
-        box_by_text: copy_vec(&pm.box_by_text), names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
+        box_by_text: copy_vec(&pm.box_by_text), box_shift: bshifts, names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false), raw_exports: raw_exports, inline_small: inline_small,
         par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new()
@@ -3909,7 +4022,7 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
             for_n(p.fns.len()) { fi => when(get_bool(&pm.reach, fi)) { reserve_sfn(&mut cx, fi) } };
             for_n(p.drops.len()) { k => let (fun, d) = p.drops[k]; when(get_bool(&pm.reach, fun) and { d != NO } and { d < p.fns.len() }) { reserve_sfn(&mut cx, d) } };
             let sh = ParShared {
-                core_to_sfn: copy_vec(&cx.core_to_sfn), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text),
+                core_to_sfn: copy_vec(&cx.core_to_sfn), core_static: copy_vec(&cx.core_static), box_by_text: copy_vec(&cx.box_by_text), box_shift: copy_vec(&cx.box_shift),
                 names_static: cx.names_static, names_len: cx.names_len, boxes_static: cx.boxes_static, boxes_len: cx.boxes_len, main_res_glob: cx.main_res_glob,
                 handlers_at_fn: cx.handlers_at_fn, near_fn: cx.near_fn, run_fn: cx.run_fn, suspend_fn: cx.suspend_fn, upure_slow_fn: cx.upure_slow_fn, release_fn: cx.release_fn, drop_fn: cx.drop_fn,
                 udivmod128_fn: cx.udivmod128_fn, adapt_fns: copy_vec(&cx.adapt_fns), raw_exports: cx.raw_exports, inline_small: cx.inline_small

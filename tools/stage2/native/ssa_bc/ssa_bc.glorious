@@ -29,18 +29,32 @@ use crate::stage2::native::bitcode::{
 // Return-value register promotion plan for `fastcc` functions:
 //   kind = 0: emit SProg signature as-is
 //   kind = 1: unwinding `i32` + `out_idx` (`deref` in {1,2,4,8}) -> `{ i1, iN }` (`IrTy::RetI8/I16/I32/I64`)
-//   kind = 2: direct `void` + `out_idx` (`deref == 16`) -> `{ i64, i64 }` (`IrTy::CPairII`)
-//   kind = 3: unwinding `i32` + `out_idx` (`deref == 16`) -> `{ i1, { i64, i64 } }` (`IrTy::RetPairII`)
+//   kind = 2: direct `void` + `out_idx` (`deref == 16`) -> `{ i64, i64 }` / `{ double, double }`
+//   kind = 3: unwinding `i32` + `out_idx` (`deref == 16`) -> `{ i1, { i64, i64 } }` / `{ i1, { double, double } }`
 //   kind = 4: unwinding `i32` without promoted `out` -> `i1` (`IrTy::I1`)
-struct RetPromo { kind: usize, out_idx: usize, sz: usize }
+//   kind = 5: direct `void` + `out_idx` (`deref == 24`) -> `{ i64, i64, i64 }` / `{ double, double, double }`
+//   kind = 6: unwinding `i32` + `out_idx` (`deref == 24`) -> `{ i1, { i64, i64, i64 } }` / `{ i1, { double, double, double } }`
+struct RetPromo { kind: usize, out_idx: usize, sz: usize, is_fp: Bool }
+impl Use<[0, *]> for RetPromo {}
+
+fn has_out_promo(rp: RetPromo) -> Bool {
+    rp.kind == 1 or { rp.kind == 2 } or { rp.kind == 3 } or { rp.kind == 5 } or { rp.kind == 6 }
+}
 
 fn promo_elem_ty(sz: usize) -> IrTy {
     if(sz == 1) { IrTy::I8 } else if(sz == 2) { IrTy::I16 } else if(sz == 4) { IrTy::I32 } else { IrTy::I64 }
 }
 
+fn promo_agg_ty(rp: RetPromo) -> IrTy {
+    if(rp.sz == 24) { if(rp.is_fp) { IrTy::CTripleFFF } else { IrTy::CTripleIII } }
+    else { if(rp.is_fp) { IrTy::CPairFF } else { IrTy::CPairII } }
+}
+
 fn promo_ret_ty(rp: RetPromo) -> IrTy {
-    if(rp.kind == 2) { IrTy::CPairII }
-    else if(rp.kind == 3) { IrTy::RetPairII }
+    if(rp.kind == 2) { if(rp.is_fp) { IrTy::CPairFF } else { IrTy::CPairII } }
+    else if(rp.kind == 3) { if(rp.is_fp) { IrTy::RetPairFF } else { IrTy::RetPairII } }
+    else if(rp.kind == 5) { if(rp.is_fp) { IrTy::CTripleFFF } else { IrTy::CTripleIII } }
+    else if(rp.kind == 6) { if(rp.is_fp) { IrTy::RetTripleFFF } else { IrTy::RetTripleIII } }
     else if(rp.kind == 4) { IrTy::I1 }
     else if(rp.sz == 1) { IrTy::RetI8 }
     else if(rp.sz == 2) { IrTy::RetI16 }
@@ -48,12 +62,102 @@ fn promo_ret_ty(rp: RetPromo) -> IrTy {
     else { IrTy::RetI64 }
 }
 
-fn compute_ret_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> Vec<RetPromo> {
+// Compute per-function, per-parameter FP access bitmask:
+//   bit 0 (1): parameter memory accessed as F64
+//   bit 1 (2): parameter memory accessed as non-F64
+// All-F64 iff mask == 1.
+fn compute_param_fp_bits(sp: &SProg) -> Vec<Vec<usize>> {
     let n = sp.fns.len();
-    let mut promos: Vec<RetPromo> = Vec::with_capacity(n);
+    let mut fp_bits: Vec<Vec<usize>> = map_n(n) { fi => Vec::filled(sp.fns[fi].params.len(), 0usize) };
+    let mut call_links: Vec<(usize, usize, usize, usize)> = Vec::new();
     for_n(n) { fi =>
         let f = &sp.fns[fi];
-        let mut rp = RetPromo { kind: 0, out_idx: SNO, sz: 0 };
+        let (nv, nb, np) = (f.val_tys.len(), f.blocks.len(), f.params.len());
+        when(nb > 0 and { np > 0 }) {
+            let mut src_p = Vec::filled(nv, SNO);
+            let mut buf_p = Vec::filled(f.frame_bufs.len(), SNO);
+            for_n(np) { j => when(f.params[j] < nv and { f.val_tys[f.params[j]] is STy::Ptr }) { src_p[f.params[j]] = j } };
+            let mut def_buf = Vec::filled(nv, SNO);
+            for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+                let inst = f.insts[f.blocks[bi].insts[ki]];
+                when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+                    match(inst.op) { SOp::StackAddr(bid) => def_buf[inst.res] = bid, _ => () }
+                }
+            } };
+            for_n(4) { _ => for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+                let inst = f.insts[f.blocks[bi].insts[ki]];
+                when(not(inst.dead)) { match(inst.op) {
+                    SOp::Copy(a) => when(inst.res != SNO and { inst.res < nv } and { a < nv } and { src_p[a] != SNO }) { src_p[inst.res] = src_p[a] },
+                    SOp::PtrAdd(p, _) => when(inst.res != SNO and { inst.res < nv } and { p < nv } and { src_p[p] != SNO }) { src_p[inst.res] = src_p[p] },
+                    SOp::StackAddr(bid) => when(inst.res != SNO and { inst.res < nv } and { bid < buf_p.len() } and { buf_p[bid] != SNO }) { src_p[inst.res] = buf_p[bid] },
+                    SOp::Memcpy(d, s, _) =>
+                        when(d < nv and { s < nv }) {
+                            when(src_p[s] != SNO and { def_buf[d] != SNO } and { def_buf[d] < buf_p.len() }) { buf_p[def_buf[d]] = src_p[s]; src_p[d] = src_p[s] };
+                            when(src_p[d] != SNO and { def_buf[s] != SNO } and { def_buf[s] < buf_p.len() }) { buf_p[def_buf[s]] = src_p[d]; src_p[s] = src_p[d] }
+                        },
+                    _ => ()
+                } }
+            } } };
+            for_n(nb) { bi => for_n(f.blocks[bi].insts.len()) { ki =>
+                let inst = f.insts[f.blocks[bi].insts[ki]];
+                when(not(inst.dead)) { match(inst.op) {
+                    SOp::Load(p, _) => when(p < nv and { src_p[p] != SNO }) {
+                        let bit = if(inst.ty is STy::F64) { 1usize } else { 2usize };
+                        fp_bits[fi][src_p[p]] = int_or(fp_bits[fi][src_p[p]], bit)
+                    },
+                    SOp::Store(p, v, _) => when(p < nv and { src_p[p] != SNO } and { v < nv }) {
+                        let bit = if(f.val_tys[v] is STy::F64) { 1usize } else { 2usize };
+                        fp_bits[fi][src_p[p]] = int_or(fp_bits[fi][src_p[p]], bit)
+                    },
+                    SOp::Call(cid, asp) => when(cid < n) {
+                        for_n(asp.len) { k =>
+                            let av = f.args[asp.start + k];
+                            when(av < nv and { src_p[av] != SNO } and { k < sp.fns[cid].params.len() }) {
+                                Vec::push(&mut call_links, (fi, src_p[av], cid, k))
+                            }
+                        }
+                    },
+                    _ => ()
+                } }
+            } }
+        }
+    };
+    for_n(4) { _ => for_n(call_links.len()) { li =>
+        let (caller, cp, callee, ap) = call_links[li];
+        let b = fp_bits[callee][ap];
+        when(b != 0) { fp_bits[caller][cp] = int_or(fp_bits[caller][cp], b) }
+    } };
+    fp_bits
+}
+
+fn param_read_in_entry(f: &SFn, pv: usize, deref_sz: usize) -> Bool {
+    when(f.blocks.len() == 0) { return(false, @param_read_in_entry) };
+    let b0 = &f.blocks[0];
+    let mut def_c: Vec<Option<i64>> = Vec::filled(f.val_tys.len(), None);
+    for_n(b0.insts.len()) { ki =>
+        let inst = f.insts[b0.insts[ki]];
+        when(not(inst.dead)) {
+            match(inst.op) {
+                SOp::ConstInt(k) => when(inst.res != SNO and { inst.res < def_c.len() }) { def_c[inst.res] = Some(k) },
+                SOp::Memcpy(_, s, nv) => when(s == pv and { nv < def_c.len() }) {
+                    match(def_c[nv]) { Some(k) => when(k == (deref_sz as i64)) { return(true, @param_read_in_entry) }, None => () }
+                },
+                SOp::Load(p, _) => when(p == pv and { deref_sz <= 24 }) { return(true, @param_read_in_entry) },
+                _ => ()
+            }
+        }
+    };
+    false
+}
+
+fn compute_abi_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> (Vec<RetPromo>, Vec<Vec<usize>>) {
+    let n = sp.fns.len();
+    let fp_bits = compute_param_fp_bits(sp);
+    let mut promos: Vec<RetPromo> = Vec::with_capacity(n);
+    let mut arg_promos: Vec<Vec<usize>> = map_n(n) { fi => Vec::filled(sp.fns[fi].params.len(), 0usize) };
+    for_n(n) { fi =>
+        let f = &sp.fns[fi];
+        let mut rp = RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false };
         when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 } and { f.ret_ty is STy::I32 or { f.ret_ty is STy::Void } }) {
             let lim = if(f.params.len() < 2) { f.params.len() } else { 2usize };
             for_n(lim) { j =>
@@ -62,21 +166,53 @@ fn compute_ret_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
                     let is_out = int_and(pa.bits, PA_NOALIAS) != 0 and { int_and(pa.bits, PA_NONNULL) != 0 }
                         and { int_and(pa.bits, PA_NOCAPTURE) != 0 } and { int_and(pa.bits, PA_READONLY) == 0 };
                     when(is_out) {
+                        let is_fp = fp_bits[fi][j] == 1;
                         if(f.ret_ty is STy::I32 and { pa.deref == 1 or { pa.deref == 2 } or { pa.deref == 4 } or { pa.deref == 8 } }) {
-                            rp = RetPromo { kind: 1, out_idx: j, sz: pa.deref }
+                            rp = RetPromo { kind: 1, out_idx: j, sz: pa.deref, is_fp: false }
                         } else if(f.ret_ty is STy::I32 and { pa.deref == 16 }) {
-                            rp = RetPromo { kind: 3, out_idx: j, sz: 16 }
-                        } else when(f.ret_ty is STy::Void and { pa.deref == 16 }) {
-                            rp = RetPromo { kind: 2, out_idx: j, sz: 16 }
+                            rp = RetPromo { kind: 3, out_idx: j, sz: 16, is_fp: is_fp }
+                        } else if(f.ret_ty is STy::Void and { pa.deref == 16 }) {
+                            rp = RetPromo { kind: 2, out_idx: j, sz: 16, is_fp: is_fp }
+                        } else if(f.ret_ty is STy::I32 and { pa.deref == 24 }) {
+                            rp = RetPromo { kind: 6, out_idx: j, sz: 24, is_fp: is_fp }
+                        } else when(f.ret_ty is STy::Void and { pa.deref == 24 }) {
+                            rp = RetPromo { kind: 5, out_idx: j, sz: 24, is_fp: is_fp }
                         }
                     }
                 }
             };
             when(rp.kind == 0 and { f.is_unw_ret } and { f.ret_ty is STy::I32 }) {
-                rp = RetPromo { kind: 4, out_idx: SNO, sz: 0 }
+                rp = RetPromo { kind: 4, out_idx: SNO, sz: 0, is_fp: false }
             }
         };
-        Vec::push(&mut promos, rp)
+        Vec::push(&mut promos, rp);
+        // Scalarized read-only by-value struct parameters for fastcc internal functions.
+        when(fi < use_fastcc.len() and { use_fastcc[fi] } and { not(taken[fi]) } and { f.blocks.len() > 0 }) {
+            let (mut gp_regs, mut fp_regs) = (0usize, 0usize);
+            for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
+                let pt = f.val_tys[f.params[j]];
+                if(pt is STy::F32 or { pt is STy::F64 }) { fp_regs = fp_regs + 1 } else { gp_regs = gp_regs + 1 }
+            } };
+            for_n(f.params.len()) { j =>
+                when((not(has_out_promo(rp)) or { j != rp.out_idx }) and { j < f.param_attrs.len() } and { f.val_tys[f.params[j]] is STy::Ptr }) {
+                    let pa = parse_param_attr(f.param_attrs[j].as_str());
+                    let is_ro_val = int_and(pa.bits, PA_NOALIAS) != 0 and { int_and(pa.bits, PA_NONNULL) != 0 }
+                        and { int_and(pa.bits, PA_NOCAPTURE) != 0 } and { int_and(pa.bits, PA_READONLY) != 0 };
+                    when(is_ro_val and { pa.deref >= 16 } and { pa.deref <= 48 } and { pa.deref % 8 == 0 } and { param_read_in_entry(f, f.params[j], pa.deref) }) {
+                        let w = pa.deref / 8;
+                        let is_fp = fp_bits[fi][j] == 1;
+                        if(is_fp and { fp_regs + w <= 8 }) {
+                            arg_promos[fi][j] = 16 + w;
+                            fp_regs = fp_regs + w;
+                            when(gp_regs > 0) { gp_regs = gp_regs - 1 }
+                        } else when(not(is_fp) and { w <= 3 } and { gp_regs + w <= 7 }) {
+                            arg_promos[fi][j] = w;
+                            gp_regs = gp_regs + w - 1
+                        }
+                    }
+                }
+            }
+        }
     };
     // Defensive check: disable promotion if any call site has mismatched argument count.
     for_n(n) { fi =>
@@ -87,8 +223,9 @@ fn compute_ret_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
                 when(not(inst.dead)) {
                     match(inst.op) {
                         SOp::Call(cid, asp) =>
-                            when(cid < n and { promos[cid].kind != 0 } and { asp.len != sp.fns[cid].params.len() }) {
-                                promos[cid] = RetPromo { kind: 0, out_idx: SNO, sz: 0 }
+                            when(cid < n and { asp.len != sp.fns[cid].params.len() }) {
+                                promos[cid] = RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false };
+                                for_n(arg_promos[cid].len()) { j => arg_promos[cid][j] = 0 }
                             },
                         _ => ()
                     }
@@ -96,7 +233,7 @@ fn compute_ret_promos(sp: &SProg, use_fastcc: &Vec<Bool>, taken: &Vec<Bool>) -> 
             }
         }
     };
-    promos
+    (promos, arg_promos)
 }
 
 // ---------------------------------------------------------------- Type & attribute helpers
@@ -190,7 +327,10 @@ const SRT_WRONG: usize = 7;
 const SRT_OV_BASE: usize = 8; // 6 ops (uadd, sadd, usub, ssub, umul, smul) x 2 widths (i32, i64) = 12 IDs (8..20)
 const SRT_CTPOP_I32: usize = 20;
 const SRT_CTPOP_I64: usize = 21;
-const SRT_COUNT: usize = 22;
+const SRT_FMULADD_F64: usize = 22;
+const SRT_FMULADD_F32: usize = 23;
+const SRT_EXPECT_I1: usize = 24;
+const SRT_COUNT: usize = 25;
 
 fn ov_rt_id(k: usize, ty: STy) -> usize { SRT_OV_BASE + k * 2 + (if(ty is STy::I32) { 0 } else { 1 }) }
 fn ov_ir_ty(ty: STy) -> IrTy { if(ty is STy::I32) { IrTy::OvI32 } else { IrTy::OvI64 } }
@@ -295,21 +435,24 @@ fn bb_rt_call(b: &mut BcBuilder, rty: IrTy, rid: usize, ptys: Vec<IrTy>, args: V
     if(rty is IrTy::Void) { bb_void(b, inst); IrVal::Empty } else { bb_emit(b, inst) }
 }
 
-fn bb_store_pair(b: &mut BcBuilder, out_ptr: IrVal, v0: IrVal, v1: IrVal) {
-    bb_void(b, IrInst::Store(v0, out_ptr, 1));
-    let off8 = bb_const(b, IrConst::Int(IrTy::I64, 8i64));
-    let p8 = bb_emit(b, IrInst::GepI8(true, out_ptr, off8));
-    bb_void(b, IrInst::Store(v1, p8, 1))
+fn bb_store_agg(b: &mut BcBuilder, out_ptr: IrVal, agg: IrVal, n: usize, al: usize) {
+    let a = if(al >= 8) { 8usize } else if(al > 0) { al } else { 1usize };
+    for_n(n) { w =>
+        let vw = bb_emit(b, IrInst::ExtractVal(agg, w));
+        let pw = if(w == 0) { out_ptr } else { let off = bb_const(b, IrConst::Int(IrTy::I64, (w * 8) as i64)); bb_emit(b, IrInst::GepI8(true, out_ptr, off)) };
+        bb_void(b, IrInst::Store(vw, pw, a))
+    }
 }
 
-fn bb_load_pair(b: &mut BcBuilder, ptr: IrVal) -> IrVal {
-    let v0 = bb_emit(b, IrInst::Load(IrTy::I64, ptr, 8, 0));
-    let off8 = bb_const(b, IrConst::Int(IrTy::I64, 8i64));
-    let p8 = bb_emit(b, IrInst::GepI8(true, ptr, off8));
-    let v1 = bb_emit(b, IrInst::Load(IrTy::I64, p8, 8, 0));
-    let p0 = bb_const(b, IrConst::Poison(IrTy::CPairII));
-    let r0 = bb_emit(b, IrInst::InsertVal(p0, v0, 0));
-    bb_emit(b, IrInst::InsertVal(r0, v1, 1))
+fn bb_load_agg(b: &mut BcBuilder, ptr: IrVal, agg_ty: IrTy, n: usize, is_fp: Bool) -> IrVal {
+    let ety = if(is_fp) { IrTy::F64 } else { IrTy::I64 };
+    let mut acc = bb_const(b, IrConst::Poison(agg_ty));
+    for_n(n) { w =>
+        let pw = if(w == 0) { ptr } else { let off = bb_const(b, IrConst::Int(IrTy::I64, (w * 8) as i64)); bb_emit(b, IrInst::GepI8(true, ptr, off)) };
+        let vw = bb_emit(b, IrInst::Load(ety, pw, 8, 0));
+        acc = bb_emit(b, IrInst::InsertVal(acc, vw, w))
+    };
+    acc
 }
 
 fn bb_wrap_ret(b: &mut BcBuilder, rty: IrTy, fl: IrVal, val: IrVal) {
@@ -331,13 +474,229 @@ fn pow2_align_of_off(base: usize, off: i64) -> usize {
     a
 }
 
-fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, ext_sig_rty: &Vec<STy>, ext_sig_args: &Vec<Vec<STy>>) -> IrFnBody {
+fn pow2_log2_i64(n: i64) -> Option<i64> {
+    if(n < 2i64 or { int_and(n, n - 1i64) != 0i64 }) { None }
+    else {
+        let (mut x, mut k) = (n, 0i64);
+        while({ x > 1i64 }) { x = int_shr(x, 1i64); k = k + 1i64 };
+        Some(k)
+    }
+}
+
+fn is_lea_mul_c(c: i64) -> Bool {
+    c == 2i64 or { c == 3i64 } or { c == 4i64 } or { c == 5i64 } or { c == 8i64 } or { c == 9i64 }
+}
+
+// Compute `(neg_lo, span)` such that `u64(x + neg_lo) > u64(span)` iff `c * x` or `c * x + add_k`
+// overflows signed `i64`, for `c in {2,3,4,5,8,9}` and `-1024 <= add_k <= 1024`.
+fn smul_add_range(c: i64, add_k: i64) -> (i64, i64) {
+    let imax = 9223372036854775807i64;
+    let base_hi = imax / c;
+    let base_neg_lo = if(c == 2i64 or { c == 4i64 } or { c == 8i64 }) { base_hi + 1i64 } else { base_hi };
+    let (hi, neg_lo) = if(add_k > 0i64) {
+        ((imax - add_k) / c, base_neg_lo)
+    } else if(add_k < 0i64) {
+        let m = 0i64 - add_k;
+        (base_hi, (imax - m + 1i64) / c)
+    } else { (base_hi, base_neg_lo) };
+    (neg_lo, hi + neg_lo)
+}
+
+fn can_spec_arm_bb(f: &SFn, def_i: &Vec<usize>, bb: usize) -> (Bool, Bool) {
+    let blk = &f.blocks[bb];
+    let (mut live, mut has_chk) = (0usize, false);
+    for_n(blk.insts.len()) { ki =>
+        let inst = f.insts[blk.insts[ki]];
+        when(not(inst.dead)) {
+            live = live + 1;
+            when(live > 6) { return((false, false), @can_spec_arm_bb) };
+            let ok = match(inst.op) {
+                SOp::Nop => true, SOp::ConstInt(_) => true, SOp::Copy(_) => true,
+                SOp::Cast(_, _) => true, SOp::Cmp(_, _, _) => true, SOp::Select(_, _, _) => true,
+                SOp::CheckedBin(k, _, _) => has_chk = true; k <= 5 and { inst.ty is STy::I32 or { inst.ty is STy::I64 } },
+                SOp::Bin(op, _, bv) => match(op) {
+                    SBin::Add => true, SBin::Sub => true, SBin::Mul => true,
+                    SBin::And => true, SBin::Or => true, SBin::Xor => true,
+                    SBin::Shl => match(const_i64_of_sfn(f, def_i, bv)) { Some(s) => s >= 0i64 and { s < (sty_bytes(inst.ty) as i64) * 8i64 }, None => false },
+                    SBin::LShr => match(const_i64_of_sfn(f, def_i, bv)) { Some(s) => s >= 0i64 and { s < (sty_bytes(inst.ty) as i64) * 8i64 }, None => false },
+                    SBin::AShr => match(const_i64_of_sfn(f, def_i, bv)) { Some(s) => s >= 0i64 and { s < (sty_bytes(inst.ty) as i64) * 8i64 }, None => false },
+                    SBin::SDiv => match(const_i64_of_sfn(f, def_i, bv)) { Some(d) => pow2_log2_i64(d).is_some(), None => false },
+                    SBin::UDiv => match(const_i64_of_sfn(f, def_i, bv)) { Some(d) => pow2_log2_i64(d).is_some(), None => false },
+                    _ => false
+                },
+                _ => false
+            };
+            when(not(ok)) { return((false, false), @can_spec_arm_bb) }
+        }
+    };
+    (true, has_chk)
+}
+
+// Detect if `cond_v` tests `SRem(x, 2^k) == 0` (or `!= 0`). Returns `(x_val, pow2_val, shift_k, even_is_true)`.
+fn detect_even_pow2_cond(f: &SFn, def_i: &Vec<usize>, cond_v: usize) -> Option<(usize, i64, i64, Bool)> {
+    when(cond_v >= def_i.len() or { def_i[cond_v] == SNO }) { return(None, @detect_even_pow2_cond) };
+    match(f.insts[def_i[cond_v]].op) {
+        SOp::Cmp(cop, a, bv) =>
+            when(not(cop is SCmp::Eq or { cop is SCmp::Ne })) { return(None, @detect_even_pow2_cond) };
+            let even_is_true = if(cop is SCmp::Eq) { true } else { false };
+            let rem_v = if(const_i64_of_sfn(f, def_i, bv) is Some(0i64)) { a }
+                else if(const_i64_of_sfn(f, def_i, a) is Some(0i64)) { bv }
+                else { return(None, @detect_even_pow2_cond) };
+            when(rem_v >= def_i.len() or { def_i[rem_v] == SNO }) { return(None, @detect_even_pow2_cond) };
+            match(f.insts[def_i[rem_v]].op) {
+                SOp::Bin(SBin::SRem, x, dv) => match(const_i64_of_sfn(f, def_i, dv)) {
+                    Some(d) => match(pow2_log2_i64(d)) { Some(sh) => Some((x, d, sh, even_is_true)), None => None },
+                    None => None
+                },
+                _ => None
+            },
+        _ => None
+    }
+}
+
+fn emit_spec_arm(
+    b: &mut BcBuilder, f: &SFn, def_i: &Vec<usize>, vmap: &mut Vec<IrVal>, bb: usize,
+    even_x: usize, even_d: i64, even_sh: i64
+) -> Option<IrVal> {
+    let blk = &f.blocks[bb];
+    let n = blk.insts.len();
+    let nv = vmap.len();
+    let mut ovf_acc: Option<IrVal> = None;
+    let mut skip_ki = SNO;
+    let mut ki = 0usize;
+    while({ ki < n }) {
+        let cur_ki = ki;
+        let inst = f.insts[blk.insts[cur_ki]];
+        ki = ki + 1;
+        when(not(inst.dead) and { cur_ki != skip_ki }) {
+            let rty = sty_to_ir(inst.ty);
+            let mut fused_next = false;
+            let out_v = match(inst.op) {
+                SOp::Nop => IrVal::Empty,
+                SOp::Copy(a) => gva(b, vmap, f, a, inst.ty, false),
+                SOp::ConstInt(k) =>
+                    if(inst.ty is STy::Ptr) { bb_const(b, if(k == 0i64) { IrConst::Null(IrTy::Ptr) } else { IrConst::IntToPtr(k) }) }
+                    else if(inst.ty is STy::I1) { bb_const(b, IrConst::Int(IrTy::I1, if(k != 0i64) { 1i64 } else { 0i64 })) }
+                    else { bb_const(b, IrConst::Int(rty, k)) },
+                SOp::Bin(op, a, bv) =>
+                    let exact_ashr = op is SBin::SDiv and { even_x != SNO } and { a == even_x } and { const_i64_of_sfn(f, def_i, bv) is Some(even_d) };
+                    if(exact_ashr) {
+                        let va = gva(b, vmap, f, a, inst.ty, false);
+                        let ks = bb_const(b, IrConst::Int(rty, even_sh));
+                        bb_emit(b, IrInst::BinOp(BIN_ASHR, 0, va, ks))
+                    } else {
+                        let (va, vb) = (gva(b, vmap, f, a, inst.ty, false), gva(b, vmap, f, bv, inst.ty, false));
+                        let bop = match(op) {
+                            SBin::Add => BIN_ADD, SBin::Sub => BIN_SUB, SBin::Mul => BIN_MUL,
+                            SBin::UDiv => BIN_UDIV, SBin::SDiv => BIN_SDIV, SBin::And => BIN_AND,
+                            SBin::Or => BIN_OR, SBin::Xor => BIN_XOR, SBin::Shl => BIN_SHL,
+                            SBin::LShr => BIN_LSHR, _ => BIN_ASHR
+                        };
+                        bb_emit(b, IrInst::BinOp(bop, 0, va, vb))
+                    },
+                SOp::Cmp(cop, a, bv) =>
+                    let (va, vb) = (gv(b, vmap, f, a), gva(b, vmap, f, bv, f.val_tys[a], false));
+                    let pred = match(cop) {
+                        SCmp::Eq => ICMP_EQ, SCmp::Ne => ICMP_NE, SCmp::SLt => ICMP_SLT, SCmp::SLe => ICMP_SLE,
+                        SCmp::SGt => ICMP_SGT, SCmp::SGe => ICMP_SGE, SCmp::ULt => ICMP_ULT, SCmp::ULe => ICMP_ULE,
+                        SCmp::UGt => ICMP_UGT, SCmp::UGe => ICMP_UGE, SCmp::FOEq => FCMP_OEQ, SCmp::FONe => FCMP_ONE,
+                        SCmp::FOLt => FCMP_OLT, SCmp::FOLe => FCMP_OLE, SCmp::FOGt => FCMP_OGT, SCmp::FOGe => FCMP_OGE
+                    };
+                    let cv = bb_emit(b, IrInst::Cmp(pred, va, vb));
+                    bb_coerce(b, cv, STy::I1, inst.ty, false),
+                SOp::Cast(cop, a) =>
+                    let (st, dt, va) = (f.val_tys[a], inst.ty, gv(b, vmap, f, a));
+                    if(sty_eq(st, dt)) { va }
+                    else { match(cop) {
+                        SCast::SExt => bb_coerce(b, va, st, dt, true),
+                        SCast::Bitcast => bb_coerce(b, va, st, dt, false),
+                        SCast::ZExt => bb_coerce(b, va, st, dt, false),
+                        SCast::Trunc => bb_coerce(b, va, st, dt, false),
+                        SCast::SIToFP => bb_emit(b, IrInst::Cast(CAST_SITOFP, va, rty)),
+                        SCast::UIToFP => bb_emit(b, IrInst::Cast(CAST_UITOFP, va, rty)),
+                        SCast::FPToSI => bb_emit(b, IrInst::Cast(CAST_FPTOSI, va, rty)),
+                        SCast::FPToUI => bb_emit(b, IrInst::Cast(CAST_FPTOUI, va, rty)),
+                        SCast::FPExt => bb_emit(b, IrInst::Cast(CAST_FPEXT, va, rty)),
+                        SCast::FPTrunc => bb_emit(b, IrInst::Cast(CAST_FPTRUNC, va, rty))
+                    } },
+                SOp::Select(c, tv, fv) =>
+                    let (vc, vt, vf) = (gva(b, vmap, f, c, STy::I1, false), gva(b, vmap, f, tv, inst.ty, false), gva(b, vmap, f, fv, inst.ty, false));
+                    bb_emit(b, IrInst::Select(vc, vt, vf)),
+                SOp::CheckedBin(k, a, bv) =>
+                    // Fast 1-cycle lea/shl + unsigned range check for signed i64 multiply by {2,3,4,5,8,9},
+                    // optionally fusing an immediately following CheckedBin SAdd/SSub by a small constant.
+                    let lea_opt = if(k == 5 and { inst.ty is STy::I64 }) {
+                        match(const_i64_of_sfn(f, def_i, a)) {
+                            Some(c) => if(is_lea_mul_c(c)) { Some((bv, c)) } else { None },
+                            None => match(const_i64_of_sfn(f, def_i, bv)) {
+                                Some(c) => if(is_lea_mul_c(c)) { Some((a, c)) } else { None },
+                                None => None
+                            }
+                        }
+                    } else { None };
+                    match(lea_opt) {
+                        Some((xv, c)) =>
+                            let vx = gva(b, vmap, f, xv, STy::I64, false);
+                            let kc = bb_const(b, IrConst::Int(IrTy::I64, c));
+                            let prod = bb_emit(b, IrInst::BinOp(BIN_MUL, 0, vx, kc));
+                            // Look ahead past dead/ConstInt insts for CheckedBin SAdd/SSub(prod, small_const).
+                            let mut next_k = ki;
+                            while({ next_k < n and { let ni = f.insts[blk.insts[next_k]]; ni.dead or { ni.op is SOp::ConstInt(_) } } }) { next_k = next_k + 1 };
+                            let mut add_k = 0i64;
+                            let mut next_res = SNO;
+                            when(next_k < n and { inst.res != SNO }) {
+                                let ninst = f.insts[blk.insts[next_k]];
+                                when(ninst.ty is STy::I64) { match(ninst.op) {
+                                    SOp::CheckedBin(1, na, nb) =>
+                                        if(na == inst.res) { when(const_i64_of_sfn(f, def_i, nb)) { kv => when(kv >= -1024i64 and { kv <= 1024i64 }) { add_k = kv; next_res = ninst.res; fused_next = true; skip_ki = next_k } } }
+                                        else when(nb == inst.res) { when(const_i64_of_sfn(f, def_i, na)) { kv => when(kv >= -1024i64 and { kv <= 1024i64 }) { add_k = kv; next_res = ninst.res; fused_next = true; skip_ki = next_k } } },
+                                    SOp::CheckedBin(3, na, nb) =>
+                                        when(na == inst.res) { when(const_i64_of_sfn(f, def_i, nb)) { kv => when(kv >= -1024i64 and { kv <= 1024i64 }) { add_k = 0i64 - kv; next_res = ninst.res; fused_next = true; skip_ki = next_k } } },
+                                    _ => ()
+                                } }
+                            };
+                            let (neg_lo, span) = smul_add_range(c, add_k);
+                            let sh = bb_emit(b, IrInst::BinOp(BIN_ADD, 0, vx, bb_const(b, IrConst::Int(IrTy::I64, neg_lo))));
+                            let ov = bb_emit(b, IrInst::Cmp(ICMP_UGT, sh, bb_const(b, IrConst::Int(IrTy::I64, span))));
+                            ovf_acc = match(ovf_acc) { Some(prev) => Some(bb_emit(b, IrInst::BinOp(BIN_OR, 0, prev, ov))), None => Some(ov) };
+                            when(fused_next) {
+                                when(inst.res != SNO and { inst.res < nv }) { vmap[inst.res] = prod };
+                                let sum = if(add_k == 0i64) { prod } else { bb_emit(b, IrInst::BinOp(BIN_ADD, 0, prod, bb_const(b, IrConst::Int(IrTy::I64, add_k)))) };
+                                when(next_res != SNO and { next_res < nv }) { vmap[next_res] = sum }
+                            };
+                            prod,
+                        None =>
+                            let (va, vb, ety) = (gva(b, vmap, f, a, inst.ty, false), gva(b, vmap, f, bv, inst.ty, false), sty_to_ir(inst.ty));
+                            let ovp = bb_rt_call(b, ov_ir_ty(inst.ty), ov_rt_id(k, inst.ty), Vec::from_array([ety, ety]), Vec::from_array([va, vb]));
+                            let (res, ov) = (bb_emit(b, IrInst::ExtractVal(ovp, 0)), bb_emit(b, IrInst::ExtractVal(ovp, 1)));
+                            ovf_acc = match(ovf_acc) { Some(prev) => Some(bb_emit(b, IrInst::BinOp(BIN_OR, 0, prev, ov))), None => Some(ov) };
+                            res
+                    },
+                _ => IrVal::Empty
+            };
+            when(not(fused_next) and { inst.res != SNO } and { inst.res < nv }) { vmap[inst.res] = out_v }
+        }
+    };
+    ovf_acc
+}
+
+fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>, ext_sig_rty: &Vec<STy>, ext_sig_args: &Vec<Vec<STy>>) -> IrFnBody {
     let nb = f.blocks.len();
     let nv = f.val_tys.len();
-    let rp = if(f.id < promos.len()) { promos[f.id] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
-    let has_out_promo = rp.kind >= 1 and { rp.kind <= 3 };
+    let rp = if(f.id < promos.len()) { promos[f.id] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false } };
+    let out_p = has_out_promo(rp);
+    let empty_ap: Vec<usize> = Vec::new();
+    let my_ap = if(f.id < arg_promos.len()) { &arg_promos[f.id] } else { &empty_ap };
     let mut b = BcBuilder { body: new_ir_fn_body(), cur_bb: 0 };
-    b.body.n_params = if(has_out_promo) { f.params.len() - 1 } else { f.params.len() };
+    let mut n_llvm_p = 0usize;
+    for_n(f.params.len()) { pi =>
+        when(not(out_p) or { pi != rp.out_idx }) {
+            let ac = if(pi < my_ap.len()) { my_ap[pi] } else { 0usize };
+            if(ac > 0) { n_llvm_p = n_llvm_p + (if(ac >= 16) { ac - 16 } else { ac }) }
+            else { n_llvm_p = n_llvm_p + 1 }
+        }
+    };
+    b.body.n_params = n_llvm_p;
     when(nb == 0) { return(b.body, @lower_sfn_to_body) };
 
     // Build `def_i`, track live `frame_bufs` (skip dead allocas after `stack2reg`!), and infer pointer alignments.
@@ -352,7 +711,9 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     for_n(f.params.len()) { pi =>
         let pv = f.params[pi];
         when(pv < nv) {
-            if(has_out_promo and { pi == rp.out_idx }) { val_al[pv] = if(rp.sz >= 8) { 8usize } else { rp.sz } }
+            let ac = if(pi < my_ap.len()) { my_ap[pi] } else { 0usize };
+            if(out_p and { pi == rp.out_idx }) { val_al[pv] = if(rp.sz >= 8) { 8usize } else { rp.sz } }
+            else if(ac > 0) { val_al[pv] = 8usize; val_stack[pv] = true }
             else when(pi < f.param_attrs.len()) { val_al[pv] = parse_param_align(f.param_attrs[pi].as_str()) }
         }
     };
@@ -399,12 +760,37 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
     } } };
 
     // Local entry-block alloca for promoted `out` parameter (SROA promotes it to registers!).
-    let out_alloca = if(has_out_promo) {
+    let out_alloca = if(out_p) {
         let ei = b.body.entry_insts.len();
         let al = if(rp.sz >= 8) { 8usize } else { rp.sz };
         Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(rp.sz), al));
         IrVal::EntryInst(ei)
     } else { IrVal::Empty };
+
+    // Local entry-block allocas for scalarized read-only by-value struct parameters.
+    let mut arg_allocas: Vec<(IrVal, usize, usize)> = Vec::new(); // (alloca_val, llvm_param_start, n_words)
+    let mut vmap: Vec<IrVal> = Vec::filled(nv, IrVal::Empty);
+    let mut cur_lp = 0usize;
+    for_n(f.params.len()) { pi =>
+        let pv = f.params[pi];
+        if(out_p and { pi == rp.out_idx }) {
+            when(pv < nv) { vmap[pv] = out_alloca }
+        } else {
+            let ac = if(pi < my_ap.len()) { my_ap[pi] } else { 0usize };
+            if(ac > 0) {
+                let nw = if(ac >= 16) { ac - 16 } else { ac };
+                let ei = b.body.entry_insts.len();
+                Vec::push(&mut b.body.entry_insts, IrInst::Alloca(IrTy::Bytes(nw * 8), 8));
+                let av = IrVal::EntryInst(ei);
+                when(pv < nv) { vmap[pv] = av };
+                Vec::push(&mut arg_allocas, (av, cur_lp, nw));
+                cur_lp = cur_lp + nw
+            } else {
+                when(pv < nv) { vmap[pv] = IrVal::Param(cur_lp) };
+                cur_lp = cur_lp + 1
+            }
+        }
+    };
 
     // Entry-block allocas only for live `f.frame_bufs`.
     let mut buf_val: Vec<IrVal> = Vec::with_capacity(f.frame_bufs.len());
@@ -421,21 +807,6 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
 
     // Pre-create one LLVM block per `SFn` block.
     for_n(nb) { _ => let _ = bb_new(&mut b); () };
-
-    // Value table mapping SSA value ID -> `IrVal`.
-    let mut vmap: Vec<IrVal> = Vec::filled(nv, IrVal::Empty);
-    for_n(f.params.len()) { pi =>
-        let pv = f.params[pi];
-        when(pv < nv) {
-            if(has_out_promo) {
-                if(pi < rp.out_idx) { vmap[pv] = IrVal::Param(pi) }
-                else if(pi == rp.out_idx) { vmap[pv] = out_alloca }
-                else { vmap[pv] = IrVal::Param(pi - 1) }
-            } else {
-                vmap[pv] = IrVal::Param(pi)
-            }
-        }
-    };
 
     // Pre-allocate Phi instruction slots at the head of each non-entry block.
     // `phi_ids[bi][pi]` = instruction ID for `f.blocks[bi].params[pi]`.
@@ -454,15 +825,97 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
         }
     };
 
-    // Pending Phi incoming edges: `(dst_bb, param_idx, pred_llvm_bb, src_ssa_val)`.
+    // Pending Phi incoming edges: `(dst_bb, param_idx, pred_llvm_bb, src_ssa_val)` and pre-lowered `IrVal` edges.
     let mut phi_edges: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut phi_ir_edges: Vec<(usize, usize, usize, IrVal)> = Vec::new();
     let mut wrong_bb = SNO;
     b.body.emit_order = Vec::with_capacity(nb + 8);
 
-    // Emit all blocks in RPO order (pushing any split/trampoline blocks immediately after `bi` to preserve dominance order!).
+    // Precompute block predecessor counts & external value use flags for checked-arith diamond if-conversion.
+    let mut pred_cnt = Vec::filled(nb, 0usize);
+    let mut def_bb = Vec::filled(nv, SNO);
+    let mut expect_true = Vec::filled(nv, false);
+    let mut ext_used = Vec::filled(nb, false);
     for_n(nb) { bi =>
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv }) {
+                def_bb[inst.res] = bi;
+                when(inst.ty is STy::I1 and { inst.range_hi == 2 }) { expect_true[inst.res] = true }
+            }
+        };
+        match(f.blocks[bi].term) {
+            STerm::Br(tb, _) => when(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 },
+            STerm::CondBr(_, tb, _, fb, _) => when(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 }; when(fb < nb) { pred_cnt[fb] = pred_cnt[fb] + 1 },
+            STerm::Switch(_, db, _, cs) =>
+                when(db < nb) { pred_cnt[db] = pred_cnt[db] + 1 };
+                for_n(cs.len) { j => let tb = f.sw_cases[cs.start + j].1; when(tb < nb) { pred_cnt[tb] = pred_cnt[tb] + 1 } },
+            _ => ()
+        }
+    };
+    let mark_ext = fn(cur_b: usize, v: usize, db: &Vec<usize>, eu: &mut Vec<Bool>) {
+        when(v < db.len()) { let d = db[v]; when(d != SNO and { d != cur_b }) { eu[d] = true } }
+    };
+    for_n(nb) { bi =>
+        for_n(f.blocks[bi].insts.len()) { ki =>
+            let inst = f.insts[f.blocks[bi].insts[ki]];
+            when(not(inst.dead)) { match(inst.op) {
+                SOp::Copy(a) => mark_ext(bi, a, &def_bb, &mut ext_used),
+                SOp::Bin(_, a, bv) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used),
+                SOp::Cmp(_, a, bv) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used),
+                SOp::Cast(_, a) => mark_ext(bi, a, &def_bb, &mut ext_used),
+                SOp::Select(c, t, fv) => mark_ext(bi, c, &def_bb, &mut ext_used); mark_ext(bi, t, &def_bb, &mut ext_used); mark_ext(bi, fv, &def_bb, &mut ext_used),
+                SOp::CheckedBin(_, a, bv) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used),
+                SOp::Fma(a, bv, c) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used); mark_ext(bi, c, &def_bb, &mut ext_used),
+                SOp::PtrAdd(p, o) => mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, o, &def_bb, &mut ext_used),
+                SOp::Load(p, _) => mark_ext(bi, p, &def_bb, &mut ext_used),
+                SOp::Store(p, v, _) => mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, v, &def_bb, &mut ext_used),
+                SOp::Memcpy(d, s, n) => mark_ext(bi, d, &def_bb, &mut ext_used); mark_ext(bi, s, &def_bb, &mut ext_used); mark_ext(bi, n, &def_bb, &mut ext_used),
+                SOp::Alloc(a, bv) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used),
+                SOp::Free(p) => mark_ext(bi, p, &def_bb, &mut ext_used),
+                SOp::Realloc(p, a, bv) => mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used),
+                SOp::MemDiffer(a, bv, n) => mark_ext(bi, a, &def_bb, &mut ext_used); mark_ext(bi, bv, &def_bb, &mut ext_used); mark_ext(bi, n, &def_bb, &mut ext_used),
+                SOp::F64Sqrt(a) => mark_ext(bi, a, &def_bb, &mut ext_used),
+                SOp::Ctpop(a) => mark_ext(bi, a, &def_bb, &mut ext_used),
+                SOp::AtomicLoad(p, _) => mark_ext(bi, p, &def_bb, &mut ext_used),
+                SOp::AtomicStore(p, v, _) => mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, v, &def_bb, &mut ext_used),
+                SOp::AtomicCas(p, e, nv2, _) => mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, e, &def_bb, &mut ext_used); mark_ext(bi, nv2, &def_bb, &mut ext_used),
+                SOp::AtomicRmw(o, p, v, _) => mark_ext(bi, o, &def_bb, &mut ext_used); mark_ext(bi, p, &def_bb, &mut ext_used); mark_ext(bi, v, &def_bb, &mut ext_used),
+                SOp::Call(_, asp) => for_n(asp.len) { j => mark_ext(bi, f.args[asp.start + j], &def_bb, &mut ext_used) },
+                SOp::CallExt(_, asp) => for_n(asp.len) { j => mark_ext(bi, f.args[asp.start + j], &def_bb, &mut ext_used) },
+                SOp::CallInd(fp, asp) => mark_ext(bi, fp, &def_bb, &mut ext_used); for_n(asp.len) { j => mark_ext(bi, f.args[asp.start + j], &def_bb, &mut ext_used) },
+                SOp::GpuMem(_, asp) => for_n(asp.len) { j => mark_ext(bi, f.args[asp.start + j], &def_bb, &mut ext_used) },
+                _ => ()
+            } }
+        };
+        match(f.blocks[bi].term) {
+            STerm::Ret(v) => when(v != SNO) { mark_ext(bi, v, &def_bb, &mut ext_used) },
+            STerm::Br(_, sp) => for_n(sp.len) { j => mark_ext(bi, f.args[sp.start + j], &def_bb, &mut ext_used) },
+            STerm::CondBr(c, _, tsp, _, fsp) =>
+                mark_ext(bi, c, &def_bb, &mut ext_used);
+                for_n(tsp.len) { j => mark_ext(bi, f.args[tsp.start + j], &def_bb, &mut ext_used) };
+                for_n(fsp.len) { j => mark_ext(bi, f.args[fsp.start + j], &def_bb, &mut ext_used) },
+            STerm::Switch(v, _, dsp, _) =>
+                mark_ext(bi, v, &def_bb, &mut ext_used);
+                for_n(dsp.len) { j => mark_ext(bi, f.args[dsp.start + j], &def_bb, &mut ext_used) },
+            STerm::Unreachable => ()
+        }
+    };
+    let mut skip_bb = Vec::filled(nb, false);
+
+    // Emit all blocks in RPO order (pushing any split/trampoline blocks immediately after `bi` to preserve dominance order!).
+    for_n(nb) { bi => when(not(skip_bb[bi])) {
         b.cur_bb = bi;
         Vec::push(&mut b.body.emit_order, bi);
+        when(bi == 0 and { arg_allocas.len() > 0 }) {
+            for_n(arg_allocas.len()) { ai =>
+                let (av, lp0, nw) = arg_allocas[ai];
+                for_n(nw) { w =>
+                    let pw = if(w == 0) { av } else { let off = bb_const(&mut b, IrConst::Int(IrTy::I64, (w * 8) as i64)); bb_emit(&mut b, IrInst::GepI8(true, av, off)) };
+                    bb_void(&mut b, IrInst::Store(IrVal::Param(lp0 + w), pw, 8))
+                }
+            }
+        };
         let blk = &f.blocks[bi];
         for_n(blk.insts.len()) { ki =>
             let ii = blk.insts[ki];
@@ -531,9 +984,13 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                         b.cur_bb = ok_bb; res,
                     SOp::Fma(a, bv, c) =>
                         let (va, vb, vc) = (gva(&mut b, &vmap, f, a, inst.ty, false), gva(&mut b, &vmap, f, bv, inst.ty, false), gva(&mut b, &vmap, f, c, inst.ty, false));
-                        let fl = if(inst.fast) { 254usize } else { 32usize };
-                        let prod = bb_emit(&mut b, IrInst::BinOp(BIN_MUL, fl, va, vb));
-                        bb_emit(&mut b, IrInst::BinOp(BIN_ADD, fl, prod, vc)),
+                        if(inst.fast) {
+                            let prod = bb_emit(&mut b, IrInst::BinOp(BIN_MUL, 254usize, va, vb));
+                            bb_emit(&mut b, IrInst::BinOp(BIN_ADD, 254usize, prod, vc))
+                        } else {
+                            let (ety, rid) = if(inst.ty is STy::F32) { (IrTy::F32, SRT_FMULADD_F32) } else { (IrTy::F64, SRT_FMULADD_F64) };
+                            bb_rt_call(&mut b, ety, rid, Vec::from_array([ety, ety, ety]), Vec::from_array([va, vb, vc]))
+                        },
                     SOp::StackAddr(id) =>
                         let pv = if(id < buf_val.len()) { buf_val[id] } else { bb_const(&mut b, IrConst::Null(IrTy::Ptr)) };
                         bb_coerce(&mut b, pv, STy::Ptr, inst.ty, false),
@@ -629,14 +1086,25 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                     SOp::Call(cid, asp) =>
                         let callee = &sp.fns[cid];
                         let cc = if(cid < use_fastcc.len() and { use_fastcc[cid] }) { CC_FAST } else { CC_C };
-                        let crp = if(cid < promos.len()) { promos[cid] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
-                        let (mut ptys, mut cargs, mut out_ptr): (Vec<IrTy>, Vec<IrVal>, IrVal) = (Vec::with_capacity(asp.len), Vec::with_capacity(asp.len), IrVal::Empty);
+                        let crp = if(cid < promos.len()) { promos[cid] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false } };
+                        let cap = if(cid < arg_promos.len()) { &arg_promos[cid] } else { &empty_ap };
+                        let (mut ptys, mut cargs, mut out_ptr, mut out_al): (Vec<IrTy>, Vec<IrVal>, IrVal, usize) = (Vec::with_capacity(asp.len + 6), Vec::with_capacity(asp.len + 6), IrVal::Empty, 1usize);
                         for_n(asp.len) { i =>
                             let av = f.args[asp.start + i];
                             let expected = if(i < callee.params.len()) { callee.val_tys[callee.params[i]] } else { f.val_tys[av] };
                             let vc = gva(&mut b, &vmap, f, av, expected, false);
-                            if(crp.kind >= 1 and { crp.kind <= 3 } and { i == crp.out_idx }) { out_ptr = vc }
-                            else { Vec::push(&mut ptys, sty_to_ir(expected)); Vec::push(&mut cargs, vc) }
+                            let ac = if(i < cap.len()) { cap[i] } else { 0usize };
+                            if(has_out_promo(crp) and { i == crp.out_idx }) { out_ptr = vc; out_al = if(av < nv) { val_al[av] } else { 1usize } }
+                            else if(ac > 0) {
+                                let (is_fp, nw) = (ac >= 16, if(ac >= 16) { ac - 16 } else { ac });
+                                let ety = if(is_fp) { IrTy::F64 } else { IrTy::I64 };
+                                let pal = if(av < nv and { val_al[av] >= 8 }) { 8usize } else if(av < nv and { val_al[av] > 0 }) { val_al[av] } else { 1usize };
+                                for_n(nw) { w =>
+                                    let pw = if(w == 0) { vc } else { let off = bb_const(&mut b, IrConst::Int(IrTy::I64, (w * 8) as i64)); bb_emit(&mut b, IrInst::GepI8(true, vc, off)) };
+                                    let lw = bb_emit(&mut b, IrInst::Load(ety, pw, pal, 0));
+                                    Vec::push(&mut ptys, ety); Vec::push(&mut cargs, lw)
+                                }
+                            } else { Vec::push(&mut ptys, sty_to_ir(expected)); Vec::push(&mut cargs, vc) }
                         };
                         let call_ret = if(crp.kind != 0) { promo_ret_ty(crp) } else { sty_to_ir(callee.ret_ty) };
                         let sym = IrVal::Sym(IrSym::Fn(cid));
@@ -644,19 +1112,18 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                             bb_void(&mut b, IrInst::Call(false, cc, IrTy::Void, sym, ptys, cargs, Vec::new())); IrVal::Empty
                         } else {
                             let rv = bb_emit(&mut b, IrInst::Call(false, cc, call_ret, sym, ptys, cargs, Vec::new()));
-                            if(crp.kind == 1 or { crp.kind == 3 }) {
+                            if(crp.kind == 1 or { crp.kind == 3 } or { crp.kind == 6 }) {
                                 let (fl, pay) = (bb_emit(&mut b, IrInst::ExtractVal(rv, 0)), bb_emit(&mut b, IrInst::ExtractVal(rv, 1)));
                                 let (st_bb, af_bb) = (bb_new(&mut b), bb_new(&mut b));
                                 Vec::push(&mut b.body.emit_order, st_bb); Vec::push(&mut b.body.emit_order, af_bb);
                                 bb_void(&mut b, IrInst::CondBr(fl, af_bb, st_bb));
                                 b.cur_bb = st_bb;
                                 if(crp.kind == 1) { bb_void(&mut b, IrInst::Store(pay, out_ptr, 1)) }
-                                else { let (p0, p1) = (bb_emit(&mut b, IrInst::ExtractVal(pay, 0)), bb_emit(&mut b, IrInst::ExtractVal(pay, 1))); bb_store_pair(&mut b, out_ptr, p0, p1) };
+                                else { bb_store_agg(&mut b, out_ptr, pay, crp.sz / 8, out_al) };
                                 bb_void(&mut b, IrInst::Br(af_bb)); b.cur_bb = af_bb;
                                 if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, fl, STy::I1, inst.ty, false) }
-                            } else if(crp.kind == 2) {
-                                let (p0, p1) = (bb_emit(&mut b, IrInst::ExtractVal(rv, 0)), bb_emit(&mut b, IrInst::ExtractVal(rv, 1)));
-                                bb_store_pair(&mut b, out_ptr, p0, p1); IrVal::Empty
+                            } else if(crp.kind == 2 or { crp.kind == 5 }) {
+                                bb_store_agg(&mut b, out_ptr, rv, crp.sz / 8, out_al); IrVal::Empty
                             } else {
                                 let src_ty = if(crp.kind == 4) { STy::I1 } else { callee.ret_ty };
                                 if(inst.res == SNO or { inst.ty is STy::Void }) { IrVal::Empty } else { bb_coerce(&mut b, rv, src_ty, inst.ty, false) }
@@ -734,18 +1201,18 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
         match(blk.term) {
             STerm::Unreachable => bb_void(&mut b, IrInst::Unreachable),
             STerm::Ret(v) =>
-                if(rp.kind == 1 or { rp.kind == 3 }) {
-                    let ety = if(rp.kind == 1) { promo_elem_ty(rp.sz) } else { IrTy::CPairII };
+                if(rp.kind == 1 or { rp.kind == 3 } or { rp.kind == 6 }) {
+                    let ety = if(rp.kind == 1) { promo_elem_ty(rp.sz) } else { promo_agg_ty(rp) };
                     let cv = const_i64_of_sfn(f, &def_i, v);
                     match(cv) {
                         Some(1i64) => let ur = bb_const(&mut b, IrConst::UnwoundRet(ety)); bb_void(&mut b, IrInst::Ret(ur)),
                         _ =>
                             let fl = match(cv) { Some(0i64) => bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64)), _ => gva(&mut b, &vmap, f, v, STy::I1, false) };
-                            let pay = if(rp.kind == 1) { bb_emit(&mut b, IrInst::Load(ety, out_alloca, rp.sz, 0)) } else { bb_load_pair(&mut b, out_alloca) };
+                            let pay = if(rp.kind == 1) { bb_emit(&mut b, IrInst::Load(ety, out_alloca, rp.sz, 0)) } else { bb_load_agg(&mut b, out_alloca, ety, rp.sz / 8, rp.is_fp) };
                             bb_wrap_ret(&mut b, promo_ret_ty(rp), fl, pay)
                     }
-                } else if(rp.kind == 2) {
-                    let pr = bb_load_pair(&mut b, out_alloca); bb_void(&mut b, IrInst::Ret(pr))
+                } else if(rp.kind == 2 or { rp.kind == 5 }) {
+                    let pr = bb_load_agg(&mut b, out_alloca, promo_agg_ty(rp), rp.sz / 8, rp.is_fp); bb_void(&mut b, IrInst::Ret(pr))
                 } else if(rp.kind == 4) {
                     let vr = gva(&mut b, &vmap, f, v, STy::I1, false); bb_void(&mut b, IrInst::Ret(vr))
                 } else if(f.ret_ty is STy::Void or { v == SNO }) { bb_void(&mut b, IrInst::RetVoid) }
@@ -755,17 +1222,81 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                 bb_void(&mut b, IrInst::Br(tb)),
             STerm::CondBr(c, tb, tsp, fb, fsp) =>
                 let vc = gva(&mut b, &vmap, f, c, STy::I1, false);
-                if(tb == fb and { tsp.len > 0 or { fsp.len > 0 } }) {
-                    let tramp = bb_new(&mut b); Vec::push(&mut b.body.emit_order, tramp);
-                    record_args(tb, tsp, pred_bb, &mut phi_edges);
-                    bb_void(&mut b, IrInst::CondBr(vc, tb, tramp));
-                    b.cur_bb = tramp;
-                    record_args(fb, fsp, tramp, &mut phi_edges);
-                    bb_void(&mut b, IrInst::Br(fb))
-                } else {
-                    record_args(tb, tsp, pred_bb, &mut phi_edges);
-                    record_args(fb, fsp, pred_bb, &mut phi_edges);
-                    bb_void(&mut b, IrInst::CondBr(vc, tb, fb))
+                // Speculative branchless if-conversion for small checked-arithmetic if/else diamonds:
+                // avoids unpredictable branches blocked by checked overflow traps (`br ovf, trap`).
+                let mut did_diamond = false;
+                when(tb != fb and { tb > bi } and { fb > bi } and { tb < nb } and { fb < nb }
+                     and { tsp.len == 0 } and { fsp.len == 0 }
+                     and { pred_cnt[tb] == 1 } and { pred_cnt[fb] == 1 }
+                     and { f.blocks[tb].params.len() == 0 } and { f.blocks[fb].params.len() == 0 }
+                     and { not(ext_used[tb]) } and { not(ext_used[fb]) }) {
+                    match((f.blocks[tb].term, f.blocks[fb].term)) {
+                        (STerm::Br(j_t, jsp_t), STerm::Br(j_f, jsp_f)) =>
+                            when(j_t == j_f and { j_t > 0 } and { j_t < nb } and { jsp_t.len == jsp_f.len }
+                                 and { jsp_t.len >= 1 } and { jsp_t.len <= 2 } and { jsp_t.len <= f.blocks[j_t].params.len() }) {
+                                let (ok_t, chk_t) = can_spec_arm_bb(f, &def_i, tb);
+                                let (ok_f, chk_f) = can_spec_arm_bb(f, &def_i, fb);
+                                when(ok_t and { ok_f } and { chk_t or { chk_f } }) {
+                                    did_diamond = true;
+                                    skip_bb[tb] = true; skip_bb[fb] = true;
+                                    let (ev_x, ev_d, ev_sh, ev_t) = match(detect_even_pow2_cond(f, &def_i, c)) {
+                                        Some((x, d, sh, et)) => (x, d, sh, et),
+                                        None => (SNO, 0i64, 0i64, true)
+                                    };
+                                    let ov_t = emit_spec_arm(&mut b, f, &def_i, &mut vmap, tb, if(ev_t) { ev_x } else { SNO }, ev_d, ev_sh);
+                                    let ov_f = emit_spec_arm(&mut b, f, &def_i, &mut vmap, fb, if(not(ev_t)) { ev_x } else { SNO }, ev_d, ev_sh);
+                                    let any_ov = match((ov_t, ov_f)) {
+                                        (Some(ot), Some(of_)) => bb_emit(&mut b, IrInst::BinOp(BIN_OR, 0, ot, of_)),
+                                        (Some(ot), None) => ot,
+                                        (None, Some(of_)) => of_,
+                                        (None, None) => bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64))
+                                    };
+                                    when(wrong_bb == SNO) { wrong_bb = bb_new(&mut b) };
+                                    let (cold_chk_bb, ok_bb) = (bb_new(&mut b), bb_new(&mut b));
+                                    Vec::push(&mut b.body.emit_order, cold_chk_bb);
+                                    Vec::push(&mut b.body.emit_order, ok_bb);
+                                    let c_false = bb_const(&mut b, IrConst::Int(IrTy::I1, 0i64));
+                                    let exp_ov = bb_rt_call(&mut b, IrTy::I1, SRT_EXPECT_I1, Vec::from_array([IrTy::I1, IrTy::I1]), Vec::from_array([any_ov, c_false]));
+                                    bb_void(&mut b, IrInst::CondBr(exp_ov, cold_chk_bb, ok_bb));
+                                    b.cur_bb = cold_chk_bb;
+                                    let real_ov = match((ov_t, ov_f)) {
+                                        (Some(ot), Some(of_)) => bb_emit(&mut b, IrInst::Select(vc, ot, of_)),
+                                        (Some(_), None) => vc,
+                                        (None, Some(_)) => let c_true = bb_const(&mut b, IrConst::Int(IrTy::I1, 1i64)); bb_emit(&mut b, IrInst::BinOp(BIN_XOR, 0, vc, c_true)),
+                                        (None, None) => c_false
+                                    };
+                                    bb_void(&mut b, IrInst::CondBr(real_ov, wrong_bb, ok_bb));
+                                    b.cur_bb = ok_bb;
+                                    for_n(jsp_t.len) { pi =>
+                                        let pty = f.val_tys[f.blocks[j_t].params[pi]];
+                                        let vt = gva(&mut b, &vmap, f, f.args[jsp_t.start + pi], pty, false);
+                                        let vf = gva(&mut b, &vmap, f, f.args[jsp_f.start + pi], pty, false);
+                                        let sv = bb_emit(&mut b, IrInst::Select(vc, vt, vf));
+                                        Vec::push(&mut phi_ir_edges, (j_t, pi, ok_bb, sv))
+                                    };
+                                    bb_void(&mut b, IrInst::Br(j_t))
+                                }
+                            },
+                        _ => ()
+                    }
+                };
+                when(not(did_diamond)) {
+                    let vc_br = if(c < expect_true.len() and { expect_true[c] }) {
+                        let c_true = bb_const(&mut b, IrConst::Int(IrTy::I1, 1));
+                        bb_rt_call(&mut b, IrTy::I1, SRT_EXPECT_I1, Vec::from_array([IrTy::I1, IrTy::I1]), Vec::from_array([vc, c_true]))
+                    } else { vc };
+                    if(tb == fb and { tsp.len > 0 or { fsp.len > 0 } }) {
+                        let tramp = bb_new(&mut b); Vec::push(&mut b.body.emit_order, tramp);
+                        record_args(tb, tsp, pred_bb, &mut phi_edges);
+                        bb_void(&mut b, IrInst::CondBr(vc_br, tb, tramp));
+                        b.cur_bb = tramp;
+                        record_args(fb, fsp, tramp, &mut phi_edges);
+                        bb_void(&mut b, IrInst::Br(fb))
+                    } else {
+                        record_args(tb, tsp, pred_bb, &mut phi_edges);
+                        record_args(fb, fsp, pred_bb, &mut phi_edges);
+                        bb_void(&mut b, IrInst::CondBr(vc_br, tb, fb))
+                    }
                 },
             STerm::Switch(v, db, dsp, cs) =>
                 let (vv, vty) = (gv(&mut b, &vmap, f, v), sty_to_ir(f.val_tys[v]));
@@ -785,7 +1316,7 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                     bb_void(&mut b, IrInst::Switch(vty, vv, db, cases))
                 }
         }
-    };
+    } };
     when(wrong_bb != SNO) {
         Vec::push(&mut b.body.emit_order, wrong_bb);
         b.cur_bb = wrong_bb;
@@ -805,6 +1336,12 @@ fn lower_sfn_to_body(sp: &SProg, f: &SFn, use_fastcc: &Vec<Bool>, promos: &Vec<R
                 let cv = bb_coerce(&mut b, sv0, f.val_tys[src_v], pty, false);
                 Vec::push(&mut b.body.blocks[from_bb], term); cv
             };
+            Vec::push(&mut phi_pairs[dst][pi], (sv, from_bb))
+        }
+    };
+    for_n(phi_ir_edges.len()) { ei =>
+        let (dst, pi, from_bb, sv) = phi_ir_edges[ei];
+        when(dst > 0 and { dst < nb } and { pi < phi_pairs[dst].len() }) {
             Vec::push(&mut phi_pairs[dst][pi], (sv, from_bb))
         }
     };
@@ -881,13 +1418,14 @@ fn scan_sfn_refs(
             SOp::GlobalAddr(gid) => when(gid < n_globs) { need_glob[gid] = true },
             SOp::TlsAddr(_) => *need_tls = true,
             SOp::F64Sqrt(_) => need_rt[SRT_SQRT_F64] = true,
+            SOp::Fma(_, _, _) => when(not(inst.fast)) { if(inst.ty is STy::F32) { need_rt[SRT_FMULADD_F32] = true } else { need_rt[SRT_FMULADD_F64] = true } },
             SOp::Ctpop(_) => if(inst.ty is STy::I32) { need_rt[SRT_CTPOP_I32] = true } else { need_rt[SRT_CTPOP_I64] = true },
             SOp::MemDiffer(_, _, _) => need_rt[SRT_MEMCMP] = true,
             SOp::Alloc(_, _) => need_rt[SRT_ALLOC] = true,
             SOp::Free(_) => need_rt[SRT_FREE] = true,
             SOp::Realloc(_, _, _) => need_rt[SRT_REALLOC] = true,
-            SOp::CheckedBin(k, _, _) => need_rt[SRT_WRONG] = true; need_rt[ov_rt_id(k, inst.ty)] = true,
-            _ => ()
+            SOp::CheckedBin(k, _, _) => need_rt[SRT_WRONG] = true; need_rt[SRT_EXPECT_I1] = true; need_rt[ov_rt_id(k, inst.ty)] = true,
+            _ => when(inst.ty is STy::I1 and { inst.range_hi == 2 }) { need_rt[SRT_EXPECT_I1] = true }
         } }
     } }
 }
@@ -914,7 +1452,7 @@ fn target_bc_meta(target: &str) -> (String, String) {
 }
 
 fn emit_shard_bc(
-    sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>,
+    sp: &SProg, shard_fns: &Vec<usize>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>,
     ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, is_data_shard: Bool, multi_shard: Bool,
     triple: &str, datalayout: &str
 ) -> Vec<u8> {
@@ -991,6 +1529,9 @@ fn emit_shard_bc(
     rt_vid[SRT_MEMCPY] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCPY, "llvm.memcpy.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
     rt_vid[SRT_MEMMOVE] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMMOVE, "llvm.memmove.p0.p0.i64", IrTy::Void, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64, IrTy::I1]), 0, 0);
     when(need_rt[SRT_SQRT_F64]) { rt_vid[SRT_SQRT_F64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_SQRT_F64, "llvm.sqrt.f64", IrTy::F64, Vec::from_array([IrTy::F64]), 0, 4) };
+    when(need_rt[SRT_FMULADD_F64]) { rt_vid[SRT_FMULADD_F64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FMULADD_F64, "llvm.fmuladd.f64", IrTy::F64, Vec::from_array([IrTy::F64, IrTy::F64, IrTy::F64]), 0, 4) };
+    when(need_rt[SRT_FMULADD_F32]) { rt_vid[SRT_FMULADD_F32] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_FMULADD_F32, "llvm.fmuladd.f32", IrTy::F32, Vec::from_array([IrTy::F32, IrTy::F32, IrTy::F32]), 0, 4) };
+    when(need_rt[SRT_EXPECT_I1]) { rt_vid[SRT_EXPECT_I1] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_EXPECT_I1, "llvm.expect.i1", IrTy::I1, Vec::from_array([IrTy::I1, IrTy::I1]), 0, 4) };
     when(need_rt[SRT_CTPOP_I32]) { rt_vid[SRT_CTPOP_I32] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_CTPOP_I32, "llvm.ctpop.i32", IrTy::I32, Vec::from_array([IrTy::I32]), 0, 4) };
     when(need_rt[SRT_CTPOP_I64]) { rt_vid[SRT_CTPOP_I64] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_CTPOP_I64, "llvm.ctpop.i64", IrTy::I64, Vec::from_array([IrTy::I64]), 0, 4) };
     when(need_rt[SRT_MEMCMP]) { rt_vid[SRT_MEMCMP] = add_rt(&mut m, &mut decl_by_name, &exp_fn_by_name, &mut need_fn, &mut rt_exp_fi, SRT_MEMCMP, "memcmp", IrTy::I32, Vec::from_array([IrTy::Ptr, IrTy::Ptr, IrTy::I64]), 0, 5) };
@@ -1020,16 +1561,26 @@ fn emit_shard_bc(
         }
     } };
     let (mut fn_vid, mut def_order): (Vec<usize>, Vec<usize>) = (Vec::filled(n_fns, 0usize), Vec::with_capacity(shard_fns.len()));
+    let empty_ap_s: Vec<usize> = Vec::new();
     for_n(n_fns) { fi => when(need_fn[fi]) {
         let f = &sp.fns[fi];
-        let rp = if(fi < promos.len()) { promos[fi] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0 } };
+        let rp = if(fi < promos.len()) { promos[fi] } else { RetPromo { kind: 0, out_idx: SNO, sz: 0, is_fp: false } };
+        let fap = if(fi < arg_promos.len()) { &arg_promos[fi] } else { &empty_ap_s };
         let is_avail = multi_shard and { not(in_shard[fi]) } and { pure_leaf[fi] } and { f.blocks.len() > 0 };
         let is_def = (in_shard[fi] and { f.blocks.len() > 0 }) or { is_avail };
         let rt = intern_ir_ty(&mut m, if(rp.kind != 0) { promo_ret_ty(rp) } else { sty_to_ir(f.ret_ty) });
-        let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len()), Vec::with_capacity(f.params.len()));
-        for_n(f.params.len()) { j => when(rp.kind == 0 or { j != rp.out_idx }) {
-            let ir_t = sty_to_ir(f.val_tys[f.params[j]]); Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
-            Vec::push(&mut pa, (ir_t, if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() }))
+        let (mut pts, mut pa): (Vec<usize>, Vec<(IrTy, IrParamAttr)>) = (Vec::with_capacity(f.params.len() + 6), Vec::with_capacity(f.params.len() + 6));
+        for_n(f.params.len()) { j => when(not(has_out_promo(rp)) or { j != rp.out_idx }) {
+            let ac = if(j < fap.len()) { fap[j] } else { 0usize };
+            if(ac > 0) {
+                let (is_fp, nw) = (ac >= 16, if(ac >= 16) { ac - 16 } else { ac });
+                let ir_t = if(is_fp) { IrTy::F64 } else { IrTy::I64 };
+                let bt = intern_ir_ty(&mut m, ir_t);
+                for_n(nw) { _ => Vec::push(&mut pts, bt); Vec::push(&mut pa, (ir_t, pa_none())) }
+            } else {
+                let ir_t = sty_to_ir(f.val_tys[f.params[j]]); Vec::push(&mut pts, intern_ir_ty(&mut m, ir_t));
+                Vec::push(&mut pa, (ir_t, if(j < f.param_attrs.len()) { parse_param_attr(f.param_attrs[j].as_str()) } else { pa_none() }))
+            }
         } };
         let (n_p_eff, fty, cc) = (pts.len(), ty_fn(&mut m, false, rt, pts), if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C });
         let link = if(is_avail) { LINK_AVAIL_EXT } else if(not(is_def) or { is_exported_sfn(f) } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL } else { LINK_INTERNAL };
@@ -1048,7 +1599,7 @@ fn emit_shard_bc(
     let (n_gv_fn, mut bw) = (n_globals + m.fns.len(), new_body_writer(def_order.len() * 512 + 4096));
     let n_mod_vals = n_gv_fn + m.consts.len();
     for_n(def_order.len()) { di =>
-        let body = lower_sfn_to_body(sp, &sp.fns[def_order[di]], use_fastcc, promos, &ext_sig_rty, &ext_sig_args);
+        let body = lower_sfn_to_body(sp, &sp.fns[def_order[di]], use_fastcc, promos, arg_promos, &ext_sig_rty, &ext_sig_args);
         stream_fn_body(&mut m, &mut bw, &body, n_globals, n_gv_fn, n_mod_vals, rt_vid[SRT_MEMCPY], rt_vid[SRT_MEMMOVE], fn(sym: IrSym) -> usize { match(sym) {
             IrSym::Fn(id) => fn_vid[id], IrSym::NamedFn(eid) => ext_vid[eid], IrSym::Stat(sid) => stat_vid[sid],
             IrSym::NamedGlobal(gid) => if(gid < n_globs) { glob_vid[gid] } else { tls_vid }, IrSym::Rt(rid) => rt_vid[rid]
@@ -1057,12 +1608,12 @@ fn emit_shard_bc(
     encode_module_with_bodies(&m, &bw.bytes)
 }
 
-fn emit_shards_par(sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool, triple: &str, datalayout: &str) -> Vec<Vec<u8>> {
+fn emit_shards_par(sp: &SProg, shards: &Vec<Vec<usize>>, use_fastcc: &Vec<Bool>, promos: &Vec<RetPromo>, arg_promos: &Vec<Vec<usize>>, ext_ref: &Vec<Bool>, pure_leaf: &Vec<Bool>, lo: usize, hi: usize, multi: Bool, triple: &str, datalayout: &str) -> Vec<Vec<u8>> {
     if(hi <= lo) { Vec::new() }
-    else if(hi - lo == 1) { if(lo == 0 or { shards[lo].len() > 0 }) { Vec::from_array([emit_shard_bc(sp, &shards[lo], use_fastcc, promos, ext_ref, pure_leaf, lo == 0, multi, triple, datalayout)]) } else { Vec::new() } }
+    else if(hi - lo == 1) { if(lo == 0 or { shards[lo].len() > 0 }) { Vec::from_array([emit_shard_bc(sp, &shards[lo], use_fastcc, promos, arg_promos, ext_ref, pure_leaf, lo == 0, multi, triple, datalayout)]) } else { Vec::new() } }
     else {
         let (mid, mut l, mut r): (usize, Vec<Vec<u8>>, Vec<Vec<u8>>) = (lo + (hi - lo) / 2, Vec::new(), Vec::new());
-        unsafe { par_join(fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, lo, mid, multi, triple, datalayout); 0 }, fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, ext_ref, pure_leaf, mid, hi, multi, triple, datalayout); 0 }) };
+        unsafe { par_join(fn() -> i64 { l = emit_shards_par(sp, shards, use_fastcc, promos, arg_promos, ext_ref, pure_leaf, lo, mid, multi, triple, datalayout); 0 }, fn() -> i64 { r = emit_shards_par(sp, shards, use_fastcc, promos, arg_promos, ext_ref, pure_leaf, mid, hi, multi, triple, datalayout); 0 }) };
         Vec::append(&mut l, r); l
     }
 }
@@ -1079,7 +1630,7 @@ pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) ->
         else { let cap = if(want < n_shards) { want } else { n_shards }; if(cap > n_live) { n_live } else { cap } };
     let (taken, c_abi) = find_addr_taken(sp);
     let use_fastcc = map_n(n_fns) { fi => not(c_abi[fi]) };
-    let (promos, multi) = (compute_ret_promos(sp, &use_fastcc, &taken), eff > 1);
+    let ((promos, arg_promos), multi) = (compute_abi_promos(sp, &use_fastcc, &taken), eff > 1);
     let (mut shards, mut ext_ref, mut pure_leaf): (Vec<Vec<usize>>, Vec<Bool>, Vec<Bool>) = (map_n(eff) { _ => Vec::new() }, Vec::filled(n_fns, false), Vec::filled(n_fns, false));
     if(not(multi)) { shards[0] = live_fns } else {
         let (mut edges, mut in_deg, mut has_int_ref, mut seen_edge): (Vec<Vec<usize>>, Vec<usize>, Vec<Bool>, Vec<usize>) = (map_n(n_fns) { _ => Vec::new() }, Vec::filled(n_fns, 0usize), Vec::filled(n_fns, false), Vec::filled(n_fns, 0usize));
@@ -1139,8 +1690,8 @@ pub fn emit_sprog_bc_shards_target(sp: &SProg, n_shards: usize, target: &str) ->
     };
     if(not(multi) or { os_available_parallelism() <= 1i64 }) {
         let mut out: Vec<Vec<u8>> = Vec::with_capacity(eff);
-        for_n(eff) { si => when(si == 0 or { shards[si].len() > 0 }) { Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &ext_ref, &pure_leaf, si == 0, multi, triple.as_str(), datalayout.as_str())) } }; out
-    } else { emit_shards_par(sp, &shards, &use_fastcc, &promos, &ext_ref, &pure_leaf, 0, eff, multi, triple.as_str(), datalayout.as_str()) }
+        for_n(eff) { si => when(si == 0 or { shards[si].len() > 0 }) { Vec::push(&mut out, emit_shard_bc(sp, &shards[si], &use_fastcc, &promos, &arg_promos, &ext_ref, &pure_leaf, si == 0, multi, triple.as_str(), datalayout.as_str())) } }; out
+    } else { emit_shards_par(sp, &shards, &use_fastcc, &promos, &arg_promos, &ext_ref, &pure_leaf, 0, eff, multi, triple.as_str(), datalayout.as_str()) }
 }
 
 pub fn module_ssa_bc_shards_opts(p: &mut Program, ctors: &Vec<String>, n_shards: usize, lib_mode: Bool, raw_exports: Bool) -> Result<Vec<Vec<u8>>, String> {
