@@ -1395,24 +1395,20 @@ impl UiApp {
                     // Close any open dropdown when clicking outside its trigger and popup.
                     let mut to_close: Vec<Entity> = Vec::new();
                     let dn = Vec::len(&app.world.dropdowns.dense);
-                    let mut di = 0usize;
-                    while({ di < dn }) {
+                    for_n(dn) { di =>
                         let dd = Vec::index(&app.world.dropdowns.dense, di);
-                        if(dd.open) {
+                        when(dd.open) {
                             let inside = not(Entity::is_none(hit_e))
                                 and { is_ancestor_or_same(&app.world, dd.trigger, hit_e)
                                       or { is_ancestor_or_same(&app.world, dd.popup, hit_e) } };
-                            if(not(inside)) {
+                            when(not(inside)) {
                                 Vec::push(&mut to_close, dd.popup);
                                 Vec::index_mut(&mut app.world.dropdowns.dense, di).open = false
-                            } else { () }
-                        } else { () };
-                        di = di + 1usize
+                            }
+                        }
                     };
-                    let mut ci = 0usize;
-                    while({ ci < Vec::len(&to_close) }) {
-                        UiWorld::close_subtree(&mut app.world, *Vec::index(&to_close, ci));
-                        ci = ci + 1usize
+                    for_n(Vec::len(&to_close)) { ci =>
+                        UiWorld::close_subtree(&mut app.world, *Vec::index(&to_close, ci))
                     };
                     if(Entity::is_none(hit_e)) {
                         set_focus(app, Entity::none());
@@ -2689,7 +2685,7 @@ pub fn spawn_modal(app: &mut UiApp, title: &str) -> (Entity, Entity) {
 // Hover-only behavior for dropdown items (does NOT consume EV_CLICK so clicks bubble to `dropdown_behavior`).
 pub fn dropdown_item_hover_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
     let mask = int_or(EV_HOVER_ENTER, EV_HOVER_LEAVE);
-    while({ true }) {
+    loop {
         let ev = on_any(&mut cx, mask);
         let is_enter = match(ev) { UiEvent::HoverEnter => true, _ => false };
         with(&mut cx, fn(w: &mut UiWorld) {
@@ -2710,7 +2706,7 @@ pub fn dropdown_item_hover_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
 // 9. DROPDOWN (Select): Contiguous floating menu matching trigger width, selected item first, item hover, click-outside & Escape dismiss.
 pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
     let mask = int_or(EV_CLICK, EV_KEY);
-    while({ true }) {
+    loop {
         let ev = on_any(&mut cx, mask);
         match(ev) {
             UiEvent::Click { source, .. } =>
@@ -2745,9 +2741,9 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                         dd.selected = orig_idx;
                                         dd.open = false;
                                         dd.change_count = dd.change_count + 1u32;
-                                        if(orig_idx < Vec::len(&dd.options)) {
+                                        when(orig_idx < Vec::len(&dd.options)) {
                                             next_label = String::from(String::as_str(Vec::index(&dd.options, orig_idx)))
-                                        } else { () };
+                                        };
                                         i = n
                                     } else {
                                         i = i + 1usize
@@ -2756,7 +2752,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                             },
                         None => ()
                     };
-                    if(toggle_open and { not(Entity::is_none(popup_e)) }) {
+                    when(toggle_open and { not(Entity::is_none(popup_e)) }) {
                         if(want_open) {
                             let tb = UiWorld::box_of(w, trigger_e);
                             let avail_h = fmax(70.0f32, w.viewport_h - tb.y - 10.0f32);
@@ -2764,7 +2760,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                             let overflows = need_h > avail_h;
                             match(Column::get_mut(&mut w.styles, popup_e, tk)) {
                                 Some(st) =>
-                                    if(tb.width > 10.0f32) { st.width = SizingAxis::fixed(tb.width) } else { () };
+                                    when(tb.width > 10.0f32) { st.width = SizingAxis::fixed(tb.width) };
                                     if(overflows) {
                                         st.height = SizingAxis::fixed(avail_h);
                                         st.clip_y = true
@@ -2774,36 +2770,36 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                     },
                                 None => ()
                             };
-                            if(overflows) {
+                            when(overflows) {
                                 UiWorld::set_scroll(w, popup_e, UiScroll::zero())
-                            } else { () };
+                            };
                             UiWorld::open_subtree(w, popup_e)
                         } else {
                             UiWorld::close_subtree(w, popup_e)
                         }
-                    } else { () };
+                    };
                     match(picked) {
                         Some(_) =>
-                            if(not(Entity::is_none(label_e))) {
+                            when(not(Entity::is_none(label_e))) {
                                 UiWorld::set_text_content(w, label_e, String::as_str(&next_label))
-                            } else { () };
-                            if(not(Entity::is_none(popup_e))) {
+                            };
+                            when(not(Entity::is_none(popup_e))) {
                                 UiWorld::close_subtree(w, popup_e)
-                            } else { () },
+                            },
                         None => ()
                     }
                 }),
             UiEvent::Key { key, .. } =>
-                if(key == KeyCode::Escape) {
+                when(key == KeyCode::Escape) {
                     with(&mut cx, fn(w: &mut UiWorld) {
                         let tk = UiWorld::next_tick(w);
                         let popup_e = match(Column::get_mut(&mut w.dropdowns, me, tk)) {
                             Some(dd) => dd.open = false; dd.popup,
                             None => Entity::none()
                         };
-                        if(not(Entity::is_none(popup_e))) { UiWorld::close_subtree(w, popup_e) } else { () }
+                        when(not(Entity::is_none(popup_e))) { UiWorld::close_subtree(w, popup_e) }
                     })
-                } else { () },
+                },
             _ => ()
         }
     };
@@ -2859,27 +2855,22 @@ pub fn spawn_dropdown_themed(
     UiWorld::set_floating(&mut app.world, popup, fl);
 
     let mut opts_copy: Vec<String> = Vec::with_capacity(Vec::len(options));
-    let mut oi = 0usize;
-    while({ oi < Vec::len(options) }) {
-        Vec::push(&mut opts_copy, String::from(String::as_str(Vec::index(options, oi))));
-        oi = oi + 1usize
+    for_n(Vec::len(options)) { oi =>
+        Vec::push(&mut opts_copy, String::from(String::as_str(Vec::index(options, oi))))
     };
 
     // Order popup items with currently selected option first, followed by the rest in order
     let mut order: Vec<usize> = Vec::with_capacity(Vec::len(options));
-    if(Vec::len(options) > 0usize) {
+    when(Vec::len(options) > 0usize) {
         Vec::push(&mut order, sel_idx);
-        let mut k = 0usize;
-        while({ k < Vec::len(options) }) {
-            if(k != sel_idx) { Vec::push(&mut order, k) } else { () };
-            k = k + 1usize
+        for_n(Vec::len(options)) { k =>
+            when(k != sel_idx) { Vec::push(&mut order, k) }
         }
-    } else { () };
+    };
 
     let mut items: Vec<Entity> = Vec::with_capacity(Vec::len(&order));
     let mut item_indices: Vec<usize> = Vec::with_capacity(Vec::len(&order));
-    let mut i = 0usize;
-    while({ i < Vec::len(&order) }) {
+    for_n(Vec::len(&order)) { i =>
         let orig = *Vec::index(&order, i);
         let opt_s = String::as_str(Vec::index(options, orig));
         let ist = UiStyle::with_align(
@@ -2900,14 +2891,13 @@ pub fn spawn_dropdown_themed(
             pressed: theme.item_selected
         }, itk);
         discard(UiWorld::spawn_text(&mut app.world, item, opt_s, 13.0f32, theme.text_color));
-        if(i == 0usize) {
+        when(i == 0usize) {
             discard(UiWorld::spawn_node(&mut app.world, item, UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto())));
             discard(UiWorld::spawn_text(&mut app.world, item, "^", 11.0f32, theme.chevron_color))
-        } else { () };
+        };
         UiApp::attach_behavior(app, item, dropdown_item_hover_behavior);
         Vec::push(&mut items, item);
-        Vec::push(&mut item_indices, orig);
-        i = i + 1usize
+        Vec::push(&mut item_indices, orig)
     };
 
     UiWorld::close_subtree(&mut app.world, popup);
@@ -2954,19 +2944,14 @@ pub fn dropdown_change_count(app: &UiApp, dd: Entity) -> u32 {
 
 pub fn close_all_dropdowns(w: &mut UiWorld) {
     let mut to_close: Vec<Entity> = Vec::new();
-    let n = Vec::len(&w.dropdowns.dense);
-    let mut i = 0usize;
-    while({ i < n }) {
+    for_n(Vec::len(&w.dropdowns.dense)) { i =>
         let dd = Vec::index(&w.dropdowns.dense, i);
-        if(dd.open) {
+        when(dd.open) {
             Vec::push(&mut to_close, dd.popup);
             Vec::index_mut(&mut w.dropdowns.dense, i).open = false
-        } else { () };
-        i = i + 1usize
+        }
     };
-    let mut ci = 0usize;
-    while({ ci < Vec::len(&to_close) }) {
-        UiWorld::close_subtree(w, *Vec::index(&to_close, ci));
-        ci = ci + 1usize
+    for_n(Vec::len(&to_close)) { ci =>
+        UiWorld::close_subtree(w, *Vec::index(&to_close, ci))
     }
 }
