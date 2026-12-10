@@ -106,6 +106,7 @@ pub struct BcGlobal { pub name: String, pub val_ty: usize, pub is_const: Bool, p
 pub struct BcFn { pub name: String, pub fn_ty: usize, pub ret_ty: usize, pub n_params: usize, pub cc: usize, pub is_proto: Bool, pub linkage: usize, pub attr_id: usize }
 pub struct BcDbgFile { pub filename: String, pub directory: String }
 pub struct BcDbgSubprogram { pub name: String, pub linkage_name: String, pub file_idx: usize, pub line: usize, pub is_local: Bool }
+pub struct IrDbgDeclare { pub name: String, pub arg_idx: usize, pub line: usize, pub ty_code: usize, pub alloca_ei: usize }
 
 pub struct BcMod {
     pub tys: Vec<BcTy>, ty_buckets: HashMap<i64, Vec<usize>>, memcpy_align_attr: Vec<(usize, usize)>,
@@ -118,7 +119,8 @@ pub struct BcMod {
     pub globals: Vec<BcGlobal>, pub fns: Vec<BcFn>, pub consts: Vec<BcConst>,
     pub triple: String, pub datalayout: String,
     pub dbg_enabled: Bool, pub dbg_main_file: usize, pub dbg_files: Vec<BcDbgFile>, pub dbg_subprograms: Vec<BcDbgSubprogram>,
-    pub dbg_md_count: usize, pub dbg_c_warn: usize, pub dbg_c_dwarf: usize, pub dbg_c_ver: usize, pub source_filename: String
+    pub dbg_md_count: usize, pub dbg_c_warn: usize, pub dbg_c_dwarf: usize, pub dbg_c_ver: usize,
+    pub dbg_c_8: usize, pub dbg_c_16: usize, pub dbg_c_32: usize, pub dbg_c_64: usize, pub source_filename: String
 }
 
 pub fn new_bc_mod() -> BcMod {
@@ -132,7 +134,8 @@ pub fn new_bc_mod() -> BcMod {
         globals: Vec::new(), fns: Vec::new(), consts: Vec::new(),
         triple: String::new(), datalayout: String::new(),
         dbg_enabled: false, dbg_main_file: 0, dbg_files: Vec::new(), dbg_subprograms: Vec::new(),
-        dbg_md_count: 0, dbg_c_warn: BC_NONE, dbg_c_dwarf: BC_NONE, dbg_c_ver: BC_NONE, source_filename: String::new()
+        dbg_md_count: 0, dbg_c_warn: BC_NONE, dbg_c_dwarf: BC_NONE, dbg_c_ver: BC_NONE,
+        dbg_c_8: BC_NONE, dbg_c_16: BC_NONE, dbg_c_32: BC_NONE, dbg_c_64: BC_NONE, source_filename: String::new()
     };
     let (tp, tv, t1, t8, t16, t32, t64, tf32, tf64) = (
         intern_ty(&mut m, BcTy::Ptr), intern_ty(&mut m, BcTy::Void), intern_ty(&mut m, BcTy::Int(1)),
@@ -242,11 +245,15 @@ pub fn finalize_bc_debug(m: &mut BcMod) -> Vec<usize> {
         m.dbg_md_count = 0;
         return(Vec::new(), @finalize_bc_debug)
     };
-    let ti32 = m.ty_i32;
+    let (ti32, ti64) = (m.ty_i32, m.ty_i64);
     m.dbg_c_warn = add_mod_const(m, BcConst::Int(ti32, 2i64));
     m.dbg_c_dwarf = add_mod_const(m, BcConst::Int(ti32, 4i64));
     m.dbg_c_ver = add_mod_const(m, BcConst::Int(ti32, 3i64));
-    let base_sp = 11 + 3 * m.dbg_files.len();
+    m.dbg_c_8 = add_mod_const(m, BcConst::Int(ti64, 8i64));
+    m.dbg_c_16 = add_mod_const(m, BcConst::Int(ti64, 16i64));
+    m.dbg_c_32 = add_mod_const(m, BcConst::Int(ti64, 32i64));
+    m.dbg_c_64 = add_mod_const(m, BcConst::Int(ti64, 64i64));
+    let base_sp = 59 + 3 * m.dbg_files.len();
     m.dbg_md_count = base_sp + 2 * m.dbg_subprograms.len();
     map_n(m.dbg_subprograms.len()) { si => base_sp + 2 * si + 1 }
 }
@@ -343,13 +350,21 @@ pub fn ir_inst_has_val(inst: &IrInst) -> Bool {
 pub struct IrFnBody {
     pub n_params: usize, pub entry_insts: Vec<IrInst>, pub blocks: Vec<Vec<(usize, IrInst)>>,
     pub emit_order: Vec<usize>, pub n_inst_vals: usize, pub consts: Vec<IrConst>,
-    pub dbg_sp_md: usize, pub dbg_default_line: usize, pub block_locs: Vec<Vec<(usize, usize)>>
+    pub dbg_sp_md: usize, pub dbg_file_idx: usize, pub dbg_default_line: usize,
+    pub block_locs: Vec<Vec<(usize, usize)>>, pub dbg_declares: Vec<IrDbgDeclare>
 }
 pub fn new_ir_fn_body() -> IrFnBody {
     IrFnBody {
         n_params: 0, entry_insts: Vec::new(), blocks: Vec::new(), emit_order: Vec::new(), n_inst_vals: 0, consts: Vec::new(),
-        dbg_sp_md: BC_NONE, dbg_default_line: 0, block_locs: Vec::new()
+        dbg_sp_md: BC_NONE, dbg_file_idx: 0, dbg_default_line: 0, block_locs: Vec::new(), dbg_declares: Vec::new()
     }
+}
+
+fn dbg_type_md_ref(ty_code: usize) -> u64 {
+    if(ty_code >= 1 and { ty_code <= 14 }) { (17 + 2 * (ty_code - 1)) as u64 }
+    else if(ty_code == 15) { 44u64 }
+    else if(ty_code >= 17 and { ty_code <= 30 }) { (45 + (ty_code - 17)) as u64 }
+    else { 23u64 } // default: i64 (slot 22, ref 23)
 }
 
 // ---------------------------------------------------------------- direct IrFnBody -> bitstream encoder
@@ -448,12 +463,54 @@ where FR: Fn<(IrSym,), Output = usize>
     encode_const_list(w, &lc, m.ty_i8, &range_vals);
     let (rzero_vid, mut range_md_ids) = (base_c + lc.len(), Vec::new());
     let md_base = m.dbg_md_count;
-    when(has_ranges) {
-        let ((mob, mso), mut next_md) = (w_enter(w, 15, 3), md_base + 1);
-        w_rec2(w, 2, m.ty_i8 as u64, rzero_vid as u64);
-        for_n(range_vals.len()) { k =>
-            w_rec2(w, 2, m.ty_i8 as u64, (rzero_vid + 1 + k) as u64); let hi_md = next_md; next_md = next_md + 1;
-            w_rec2(w, 3, (md_base + 1) as u64, (hi_md + 1) as u64); Vec::push(&mut range_md_ids, next_md); next_md = next_md + 1
+    let has_dbg = body.dbg_sp_md != BC_NONE;
+    let has_dbg_declares = has_dbg and { body.dbg_declares.len() > 0 };
+    let mut dbg_rec_slots: Vec<(usize, usize, usize)> = Vec::new();
+    when(has_ranges or { has_dbg_declares }) {
+        let ((mob, mso), mut next_md) = (w_enter(w, 15, 4), md_base);
+        when(has_ranges) {
+            let rzero_md = next_md;
+            w_rec2(w, 2, m.ty_i8 as u64, rzero_vid as u64);
+            next_md = next_md + 1;
+            for_n(range_vals.len()) { k =>
+                let hi_md = next_md;
+                w_rec2(w, 2, m.ty_i8 as u64, (rzero_vid + 1 + k) as u64);
+                next_md = next_md + 1;
+                let tup_md = next_md;
+                w_rec2(w, 3, (rzero_md + 1) as u64, (hi_md + 1) as u64);
+                Vec::push(&mut range_md_ids, tup_md);
+                next_md = next_md + 1
+            }
+        };
+        when(has_dbg_declares) {
+            let fidx = if(body.dbg_file_idx < m.dbg_files.len()) { body.dbg_file_idx } else { m.dbg_main_file };
+            let fref = (61 + 3 * fidx) as u64;
+            for_n(body.dbg_declares.len()) { di =>
+                let dd = &body.dbg_declares[di];
+                when(dd.alloca_ei < entry_off.len()) {
+                    let v_line = if(dd.line > 0) { dd.line } else if(body.dbg_default_line > 0) { body.dbg_default_line } else { 1usize };
+                    let name_slot = next_md;
+                    w_rec_str(w, 1, dd.name.as_str());
+                    next_md = next_md + 1;
+                    let lv_slot = next_md;
+                    let lv_ops: Vec<u64> = Vec::from_array([
+                        2u64, (body.dbg_sp_md + 1) as u64, (name_slot + 1) as u64, fref, v_line as u64,
+                        dbg_type_md_ref(dd.ty_code), dd.arg_idx as u64, 0u64, 0u64, 0u64
+                    ]);
+                    w_rec(w, 28, &lv_ops);
+                    next_md = next_md + 1;
+                    let loc_slot = next_md;
+                    let loc_ops: Vec<u64> = Vec::from_array([
+                        0u64, v_line as u64, 0u64, body.dbg_sp_md as u64, 0u64, 0u64, 0u64, 0u64
+                    ]);
+                    w_rec(w, 7, &loc_ops);
+                    next_md = next_md + 1;
+                    let val_slot = next_md;
+                    w_rec2(w, 2, m.ty_ptr as u64, (inst_base + entry_off[dd.alloca_ei]) as u64);
+                    next_md = next_md + 1;
+                    Vec::push(&mut dbg_rec_slots, (loc_slot, lv_slot, val_slot))
+                }
+            }
         };
         w_exit(w, mob, mso)
     };
@@ -511,8 +568,7 @@ where FR: Fn<(IrSym,), Output = usize>
         if(has_v) { *cur = c0 + 1 } else { () }
     };
     for_n(body.entry_insts.len()) { ei => emit_inst(m, w, &mut cur, &mut sw_pos, &body.entry_insts[ei]) };
-    let has_dbg = body.dbg_sp_md != BC_NONE;
-    let (mut has_prev_loc, mut prev_ln, mut prev_col) = (false, 0usize, 0usize);
+    let (mut has_prev_loc, mut prev_ln, mut prev_col, mut emitted_dbg_decls) = (false, 0usize, 0usize, false);
     for_n(n_bbs) { bi =>
         let orig_bb = body.emit_order[bi];
         let blk = &body.blocks[orig_bb];
@@ -522,9 +578,12 @@ where FR: Fn<(IrSym,), Output = usize>
             when(has_dbg) {
                 let skip_loc = match(inst) { IrInst::Nop => true, IrInst::Phi(_, _) => true, _ => false };
                 when(not(skip_loc)) {
-                    let (ln, col) = if(orig_bb < body.block_locs.len() and { ii < body.block_locs[orig_bb].len() } and { body.block_locs[orig_bb][ii].0 > 0 }) {
+                    let raw_loc = if(orig_bb < body.block_locs.len() and { ii < body.block_locs[orig_bb].len() }) {
                         body.block_locs[orig_bb][ii]
-                    } else { (body.dbg_default_line, 0usize) };
+                    } else { (0usize, 0usize) };
+                    let (ln, col) = if(raw_loc.0 == BC_NONE) { (0usize, 0usize) }
+                        else if(raw_loc.0 > 0) { raw_loc }
+                        else { (body.dbg_default_line, 0usize) };
                     when(ln > 0) {
                         if(has_prev_loc and { ln == prev_ln } and { col == prev_col }) {
                             w_rec0(w, 33)
@@ -532,6 +591,13 @@ where FR: Fn<(IrSym,), Output = usize>
                             w_rec7(w, 35, ln as u64, col as u64, (body.dbg_sp_md + 1) as u64, 0u64, 0u64, 0u64, 0u64);
                             has_prev_loc = true; prev_ln = ln; prev_col = col
                         }
+                    };
+                    when(has_dbg_declares and { not(emitted_dbg_decls) } and { bi == 0 }) {
+                        for_n(dbg_rec_slots.len()) { di =>
+                            let (loc_s, lv_s, val_s) = dbg_rec_slots[di];
+                            w_rec4(w, 62, loc_s as u64, lv_s as u64, 10u64, val_s as u64)
+                        };
+                        emitted_dbg_decls = true
                     }
                 }
             }
@@ -603,18 +669,41 @@ fn encode_mod_debug_md(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
     // Slot 8: empty tuple !{}, Slot 9: !DISubroutineType(types: !{})
     w_rec0(w, 3);
     w_rec4(w, 19, 2u64, 0u64, 9u64, 0u64);
-    // Slots 10 .. 10+3*F-1: DIFile entries (filename, directory, METADATA_FILE)
+    // Slot 10: !DIExpression() (empty expression, version=3 -> flags=6)
+    w_rec1(w, 29, 6u64);
+    // Slots 11..14: i64 bit-width constants (8, 16, 32, 64 -> 1-based refs 12..15)
+    w_rec2(w, 2, m.ty_i64 as u64, (n_gv_fn + m.dbg_c_8) as u64);
+    w_rec2(w, 2, m.ty_i64 as u64, (n_gv_fn + m.dbg_c_16) as u64);
+    w_rec2(w, 2, m.ty_i64 as u64, (n_gv_fn + m.dbg_c_32) as u64);
+    w_rec2(w, 2, m.ty_i64 as u64, (n_gv_fn + m.dbg_c_64) as u64);
+    // Slots 15..42: 14 DIBasicType entries (2 slots each: name string + METADATA_BASIC_TYPE)
+    let bnames: [&'static str; 14] = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32", "f64", "Bool", "char"];
+    let bsz_refs: [u64; 14] = [12u64, 13u64, 14u64, 15u64, 12u64, 13u64, 14u64, 15u64, 15u64, 15u64, 14u64, 15u64, 12u64, 14u64];
+    let bencs: [u64; 14] = [5u64, 5u64, 5u64, 5u64, 7u64, 7u64, 7u64, 7u64, 5u64, 7u64, 4u64, 4u64, 2u64, 16u64];
+    for_n(14) { k =>
+        w_rec_str(w, 1, bnames[k]);
+        w_rec9(w, 15, 2u64, 36u64, (16 + 2 * k) as u64, bsz_refs[k], 0u64, bencs[k], 0u64, 0u64, 0u64)
+    };
+    // Slot 43: DIDerivedType generic void pointer (DW_TAG_pointer_type = 15, baseType = null, size = 64)
+    let ptr_void_ops: Vec<u64> = Vec::from_array([2u64, 15u64, 0u64, 0u64, 0u64, 0u64, 0u64, 15u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    w_rec(w, 17, &ptr_void_ops);
+    // Slots 44..57: 14 DIDerivedType pointer-to-basic-type entries (baseType = 17 + 2*k, size = 64)
+    for_n(14) { k =>
+        let ptr_ops: Vec<u64> = Vec::from_array([2u64, 15u64, 0u64, 0u64, 0u64, 0u64, (17 + 2 * k) as u64, 15u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        w_rec(w, 17, &ptr_ops)
+    };
+    // Slots 58 .. 58+3*F-1: DIFile entries (filename, directory, METADATA_FILE)
     let nf = m.dbg_files.len();
     for_n(nf) { fi =>
         let f = &m.dbg_files[fi];
         w_rec_str(w, 1, f.filename.as_str());
         w_rec_str(w, 1, f.directory.as_str());
-        w_rec5(w, 16, 0u64, (11 + 3 * fi) as u64, (12 + 3 * fi) as u64, 0u64, 0u64)
+        w_rec5(w, 16, 0u64, (59 + 3 * fi) as u64, (60 + 3 * fi) as u64, 0u64, 0u64)
     };
-    // Slot cu_slot = 10 + 3*F: DICompileUnit
+    // Slot cu_slot = 58 + 3*F: DICompileUnit
     let mf = if(m.dbg_main_file < nf) { m.dbg_main_file } else { 0usize };
-    let mf_ref = (13 + 3 * mf) as u64;
-    let cu_slot = 10 + 3 * nf;
+    let mf_ref = (61 + 3 * mf) as u64;
+    let cu_slot = 58 + 3 * nf;
     let cu_ops: Vec<u64> = Vec::from_array([
         1u64, 12u64, mf_ref, 1u64, 0u64, 0u64, 0u64, 0u64, 1u64,
         0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 1u64, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64
@@ -628,7 +717,7 @@ fn encode_mod_debug_md(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
         let s0 = base_sp + 2 * si;
         w_rec_str(w, 1, sp.name.as_str());
         let fidx = if(sp.file_idx < nf) { sp.file_idx } else { mf };
-        let fref = (13 + 3 * fidx) as u64;
+        let fref = (61 + 3 * fidx) as u64;
         let sp_flags = if(sp.is_local) { 12u64 } else { 8u64 };
         let sp_ops: Vec<u64> = Vec::from_array([
             7u64, fref, (s0 + 1) as u64, 0u64, fref, sp.line as u64, 10u64, sp.line as u64,

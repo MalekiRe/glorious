@@ -135,7 +135,7 @@ where F: for<'a> Fn<(&'a mut FnCtx,), Output = R, Effects = e>, R: Use<[1, 1]>
 
 fn with_sub_ctx<R, F, e: EffectRow>(fc: &mut FnCtx, binds: Vec<Binding>, body: F) -> R / e
 where F: for<'a> Fn<(&'a mut FnCtx,), Output = R, Effects = e>, R: Use<[1, 1]>
-{ let mut fci = FnCtx { file: fc.file, binds: binds, next_id: fc.next_id }; let res = body(&mut fci); fc.next_id = fci.next_id; res }
+{ let mut fci = FnCtx { file: fc.file, binds: binds, next_id: fc.next_id, cur_fn: NONE }; let res = body(&mut fci); fc.next_id = fci.next_id; res }
 
 fn with_clause<F, e: EffectRow>(ofn: &mut OpenFn, pats: Vec<usize>, depth: usize, body: F) / CoreEmit + e
 where F: for<'a> Fn<(&'a mut OpenAnf,), Output = Atom, Effects = CoreEmit + e>
@@ -143,13 +143,14 @@ where F: for<'a> Fn<(&'a mut OpenAnf,), Output = Atom, Effects = CoreEmit + e>
 
 fn with_ctx_clause<F, e: EffectRow>(ofn: &mut OpenFn, fc: &mut FnCtx, binds: Vec<Binding>, pats: Vec<usize>, depth: usize, body: F) / CoreEmit + e
 where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = Atom, Effects = CoreEmit + e>
-{ let oc = open_clause(pats); let bi = with_sub_ctx(fc, binds) { fci => let mut a = open_anf(depth); let v = body(fci, &mut a); finish_anf_ret(&mut a, v) }; finish_clause(ofn, oc, bi) }
+{ let oid = ofn.id; let oc = open_clause(pats); let bi = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(depth); let v = body(fci, &mut a); finish_anf_ret(&mut a, v) }; finish_clause(ofn, oc, bi) }
 
 fn with_thunk_clo<F, e: EffectRow>(fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &str, cap_atoms: Vec<Atom>, cap_tys: Vec<usize>, binds: Vec<Binding>, body: F) -> (Atom, usize) / CoreEmit + e
 where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize), Effects = CoreEmit + e>
 {
     let (nc, mut ofn, oc) = (cap_atoms.len(), open_synth(fc, prefix), open_clause(Vec::new()));
-    let (bi, rty) = with_sub_ctx(fc, binds) { fci => let mut a = open_anf(nc); let (v, ty) = body(fci, &mut a); (finish_anf_ret(&mut a, v), ty) };
+    let oid = ofn.id;
+    let (bi, rty) = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(nc); let (v, ty) = body(fci, &mut a); (finish_anf_ret(&mut a, v), ty) };
     finish_clause(&mut ofn, oc, bi); (close_fn_clo(anf, ofn, cap_atoms, cap_tys, Vec::new(), rty).0, rty)
 }
 
@@ -157,7 +158,8 @@ fn with_cell_scope<F, e: EffectRow>(fc: &mut FnCtx, anf: &mut OpenAnf, prefix: &
 where F: for<'a, 'b> Fn<(&'a mut FnCtx, &'b mut OpenAnf), Output = (Atom, usize), Effects = CoreEmit + e>
 {
     let (nc, mut ofn, oc) = (cap_atoms.len(), open_synth(fc, prefix), open_clause(vec1(emit_pat(pat))));
-    let (bi, rty) = with_sub_ctx(fc, binds) { fci => let mut a = open_anf(1 + extra_depth + nc); let (v, ty) = body(fci, &mut a); (finish_anf_ret(&mut a, v), ty) };
+    let oid = ofn.id;
+    let (bi, rty) = with_sub_ctx(fc, binds) { fci => fci.cur_fn = oid; let mut a = open_anf(1 + extra_depth + nc); let (v, ty) = body(fci, &mut a); (finish_anf_ret(&mut a, v), ty) };
     finish_clause(&mut ofn, oc, bi); close_cell_fn(anf, ofn, cap_atoms, cap_tys, ref_ty, init, rty)
 }
 
@@ -166,7 +168,8 @@ where F: for<'a> Fn<(&'a mut FnCtx, usize), Output = (usize, Vec<usize>), Effect
 {
     let (cap_atoms, cap_tys, inner_binds) = capture_env(fc);
     let (nc, mut ofn, k_ty) = (cap_atoms.len(), open_synth(fc, prefix), emit_ty(Ty::Fn(emit_ty_list(vec1(rty)), emit_ty(Ty::Never))));
-    let bi = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fci => when(lbl != HNONE) { Vec::push(&mut fci.binds, mk_bind(lbl, 0, k_ty, false)) }; body(fci, 1 + nc) };
+    let oid = ofn.id;
+    let bi = with_sub_ctx(fc, shift_binds(&inner_binds, 1)) { fci => fci.cur_fn = oid; when(lbl != HNONE) { Vec::push(&mut fci.binds, mk_bind(lbl, 0, k_ty, false)) }; body(fci, 1 + nc) };
     finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), bi);
     let (clo, _) = close_fn_clo(anf, ofn, cap_atoms, cap_tys, vec1(k_ty), rty);
     (anf_push(anf, Tm::Label(clo, 0), rty), rty)
@@ -233,7 +236,54 @@ struct LowerEnv {
     prune_ops: Bool, performed_ops: HashMap<usize, Bool>, pending_arms: Vec<PendingOpArm>,
     handle_ops: Vec<Vec<(usize, usize)>>, next_hop_id: usize,
     used_mark: Vec<usize>, lib_used_mark: Vec<usize>, used_gen: usize,
-    reflect_trait: usize, reflect_specs: HashMap<String, (usize, usize)>, reflect_seq: usize
+    reflect_trait: usize, reflect_specs: HashMap<String, (usize, usize)>, reflect_seq: usize,
+    dbg_vars: Vec<DbgVarEntry>
+}
+
+struct DbgVarEntry { fn_id: usize, slot: usize, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, name: String }
+
+fn dbg_basic_ty_code(nm: &str) -> usize {
+    if(nm == "i8") { 1 } else if(nm == "i16") { 2 } else if(nm == "i32") { 3 } else if(nm == "i64") { 4 }
+    else if(nm == "u8") { 5 } else if(nm == "u16") { 6 } else if(nm == "u32") { 7 } else if(nm == "u64") { 8 }
+    else if(nm == "isize") { 9 } else if(nm == "usize") { 10 } else if(nm == "f32") { 11 } else if(nm == "f64") { 12 }
+    else if(nm == "Bool") { 13 } else if(nm == "char") { 14 } else { 0 }
+}
+
+fn dbg_ty_code_of(cx: &Cx, le: &LowerEnv, core_ty: usize, st: usize) -> usize {
+    when(core_ty == le.bool_ty and { le.bool_ty != 0 }) { return(13, @dbg_ty_code_of) };
+    when(st == NONE) { return(0, @dbg_ty_code_of) };
+    let x = resolve_store_ty(cx, le, st);
+    if(is_k(cx, x, T_REF)) {
+        let inner = resolve_store_ty(cx, le, kid(&cx.s, x, 0));
+        let bc = if(is_k(cx, inner, T_CON)) {
+            let inm = cx.s.heads[cx.s.nodes[inner].h].name.as_str();
+            if(inm == "Result" and { cx.s.heads[cx.s.nodes[inner].h].decl == le.bool_decl } and { cx.s.nodes[inner].n == 2 }) {
+                let (a0, a1) = (resolve_store_ty(cx, le, kid(&cx.s, inner, 0)), resolve_store_ty(cx, le, kid(&cx.s, inner, 1)));
+                if(is_k(cx, a0, T_TUPLE) and { cx.s.nodes[a0].n == 0 } and { is_k(cx, a1, T_TUPLE) } and { cx.s.nodes[a1].n == 0 }) { 13 } else { 0 }
+            } else { dbg_basic_ty_code(inm) }
+        } else { 0 };
+        if(bc >= 1 and { bc <= 14 }) { 16 + bc } else { 15 }
+    } else if(is_k(cx, x, T_CON)) {
+        let nm = cx.s.heads[cx.s.nodes[x].h].name.as_str();
+        if(nm == "Ptr" or { nm == "PtrMut" }) {
+            let bc = if(cx.s.nodes[x].n >= 1) {
+                let inner = resolve_store_ty(cx, le, kid(&cx.s, x, 0));
+                if(is_k(cx, inner, T_CON)) { dbg_basic_ty_code(cx.s.heads[cx.s.nodes[inner].h].name.as_str()) } else { 0 }
+            } else { 0 };
+            if(bc >= 1 and { bc <= 14 }) { 16 + bc } else { 15 }
+        } else { dbg_basic_ty_code(nm) }
+    } else { 0 }
+}
+
+fn record_dbg_var(p: &Source, cx: &Cx, le: &mut LowerEnv, fn_id: usize, lid: usize, slot: usize, arg_idx: usize, core_ty: usize, st: usize, is_cell: Bool) {
+    when(fn_id == NONE or { lid >= p.locals.len() }) { return((), @record_dbg_var) };
+    let loc = &p.locals[lid];
+    when(loc.file >= p.files.len() or { p.files[loc.file].library }) { return((), @record_dbg_var) };
+    let nm = loc.name.as_str();
+    when(nm.is_empty() or { nm == "_" }) { return((), @record_dbg_var) };
+    let ln = Tree::line_col_at(ftree(p, loc.file), loc.start).0;
+    let tc = dbg_ty_code_of(cx, le, core_ty, st);
+    Vec::push(&mut le.dbg_vars, DbgVarEntry { fn_id: fn_id, slot: slot, arg_idx: arg_idx, line: ln, ty_code: tc, is_cell: is_cell, name: clone(&loc.name) })
 }
 
 fn bytes_hash(b: &[u8]) -> i64 { fold_n(b.len(), b.len() as i64) { h, i => combine(h, int(b[i])) } }
@@ -246,7 +296,7 @@ fn mk_bind(local_id: usize, slot: usize, ty: usize, is_cell: Bool) -> Binding {
 fn mk_bind_st(local_id: usize, slot: usize, ty: usize, is_cell: Bool, st: usize) -> Binding {
     Binding { local_id: local_id, slot: slot, ty: ty, is_cell: is_cell, st: st, flag_slot: NONE, flag_info: FLAG_NONE }
 }
-struct FnCtx { file: usize, binds: Vec<Binding>, next_id: usize }
+struct FnCtx { file: usize, binds: Vec<Binding>, next_id: usize, cur_fn: usize }
 
 fn open_synth(fc: &mut FnCtx, prefix: &str) -> OpenFn / {CoreEmit} { let fid = fc.next_id; fc.next_id = fid + 1; open_fn(str_cat((prefix, fid))) }
 fn append_vec<T: Use<[0, *]>>(dest: &mut Vec<T>, xs: &Vec<T>) { for_n(xs.len()) { i => Vec::push(dest, xs[i]) } }
@@ -2788,7 +2838,10 @@ fn lower_not_val(le: &LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, ba: Atom, bty
 }
 fn lower_param_pat(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, q: usize, ty: usize, st: usize, param_slot: usize, depth: &mut usize, wds: &mut Vec<(usize, usize, usize, usize)>) -> usize / {CoreEmit, LowerErr} {
     match(cx.hir.pt[q]) {
-        HPat::Bind(lid, _, _) => Vec::push(&mut fc.binds, mk_bind_st(lid, param_slot, ty, false, st)); emit_pat(Pat::Wild),
+        HPat::Bind(lid, _, _) =>
+            Vec::push(&mut fc.binds, mk_bind_st(lid, param_slot, ty, false, st));
+            record_dbg_var(p, cx, le, fc.cur_fn, lid, param_slot, param_slot + 1, ty, st, false);
+            emit_pat(Pat::Wild),
         HPat::Wild =>
             when(st != NONE and { ref_depth(cx, le, st) == 0 } and { type_needs_drop(p, cx, le, st) }) {
                 Vec::push(&mut fc.binds, mk_bind_st(WILD_PARAM_BASE + param_slot, param_slot, ty, false, st))
@@ -2814,8 +2867,9 @@ fn lower_fn_params(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, p
 fn lower_thunk_closure(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, stmts: HSpan, fn_ty_store: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
     let (ps0, (cap_atoms, cap_tys, inner_binds)) = (fn_params(&cx.s, fn_ty_store), capture_for_stmts(cx, le, fc, stmts));
     let (param_tys, rty, nc, mut ofn) = (lower_tys(p, cx, le, &ps0), lower_ty(p, cx, le, fn_ret(&cx.s, fn_ty_store)), cap_atoms.len(), open_synth(fc, "%thunk_"));
-    let np = param_tys.len();
+    let (np, oid) = (param_tys.len(), ofn.id);
     let (oc, bi) = (open_clause(map_n(np) { _ => emit_pat(Pat::Wild) }), with_sub_ctx(fc, shift_binds(&inner_binds, np)) { fci =>
+        fci.cur_fn = oid;
         let (b_start, empty_mut) = (fci.binds.len(), Vec::new());
         for_n(np) { j =>
             when(ref_depth(cx, le, ps0[j]) == 0 and { type_needs_drop(p, cx, le, ps0[j]) }) {
@@ -2831,10 +2885,12 @@ fn lower_closure_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx
     let (ps0, rty) = (if(is_fn) { fn_params(&cx.s, fsty) } else { Vec::new() }, lower_ty(p, cx, le, if(is_fn) { fn_ret(&cx.s, fsty) } else { NONE }));
     let (param_tys, (cap_atoms, cap_tys, inner_binds)) = (lower_tys(p, cx, le, &ps0), capture_for_clauses(cx, le, fc, clauses));
     let (np, nc, mut ofn) = (param_tys.len(), cap_atoms.len(), open_synth(fc, if(is_arms) { "%arm_" } else { "%fn_" }));
+    let oid = ofn.id;
     for_n(if(is_arms) { clauses.len } else { 1 }) { i =>
         let cl = cx.hir.cl[cx.hir.ids[clauses.start + i]];
         let ps = if(is_arms and { cl.pats.len == 1 } and { np > 1 }) { match(cx.hir.pt[cx.hir.ids[cl.pats.start]]) { HPat::Tuple(subs, _) => subs, _ => cl.pats } } else { cl.pats };
         let (oc, bi) = with_sub_ctx(fc, shift_binds(&inner_binds, np)) { fci =>
+            fci.cur_fn = oid;
             let (mut d, bind_start, mut mut_lids, mut wds) = (np + nc, fci.binds.len(), Vec::new(), Vec::new());
             let plist = map_n(np) { j =>
                 if(j < ps.len) { let q = cx.hir.ids[ps.start + j]; collect_mut_pat_lids(cx, q, &mut mut_lids); lower_param_pat(p, cx, le, fci, q, param_tys[j], ps0[j], j, &mut d, &mut wds) }
@@ -2856,7 +2912,9 @@ fn lower_closure_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx
 fn bind_pat_local(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, lid: usize, tok: usize, fallback_ty: usize, fallback_st: usize, depth: &mut usize) -> usize / {CoreEmit, LowerErr} {
     let bst = if(tok != HNONE) { let s = bind_store_ty(le, fc.file, p.files[fc.file].tree.tokens[tok].start); if(s != NONE) { s } else { fallback_st } } else { fallback_st };
     let (bty, slot) = (if(bst != NONE) { lower_ty(p, cx, le, bst) } else { fallback_ty }, *depth);
-    *depth = slot + 1; Vec::push(&mut fc.binds, mk_bind_st(lid, slot, bty, false, bst)); emit_pat(Pat::Bind)
+    *depth = slot + 1; Vec::push(&mut fc.binds, mk_bind_st(lid, slot, bty, false, bst));
+    record_dbg_var(p, cx, le, fc.cur_fn, lid, slot, 0, bty, bst, false);
+    emit_pat(Pat::Bind)
 }
 fn const_pat_tag(p: &Source, le: &mut LowerEnv, d: usize, txt: &str) -> Option<(usize, Bool)> / {CoreEmit} {
     if(d != HNONE and { p.decls[d].kind == K_CTOR }) { Some((ctor_tag_of(p, le, d), false)) }
@@ -3121,7 +3179,7 @@ fn flush_performed_arms(p: &Source, cx: &mut Cx, le: &mut LowerEnv) -> Bool / {C
             let (prev_rigids, prev_params, prev_self, prev_drop) = (replace(&mut le.cur_rigids, rigids), replace(&mut le.cur_params, params), le.cur_self_ty, le.in_drop_fn);
             le.cur_self_ty = self_ty; le.in_drop_fn = false;
             HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, stmts, &mut le.borrowed_lids);
-            let mut fc = FnCtx { file: file, binds: Vec::new(), next_id: le.next_hop_id };
+            let mut fc = FnCtx { file: file, binds: Vec::new(), next_id: le.next_hop_id, cur_fn: NONE };
             let op_fn_id = lower_op_arm(p, cx, le, &mut fc, op_decl, sub_ps, stmts, rty, nc, &cap_tys, &inner_binds);
             le.next_hop_id = fc.next_id;
             Vec::push(&mut le.handle_ops[h_idx], (oid, op_fn_id));
@@ -4013,8 +4071,9 @@ fn lower_stmts_with_cells(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut F
             lower_stmts_with_cells(p, cx, le, fci_bd, bd_anf, stmts, idx, pick + 1, mut_lids)
         }
     } else {
-        let (slot, bst, (ref_ty, cap_atoms, cap_tys, inner_binds)) = (fc.binds[pick].slot, binding_store_ty(p, le, fc.binds[pick]), cell_env_for(fc, pick));
+        let (b_lid, b_ty, slot, bst, (ref_ty, cap_atoms, cap_tys, inner_binds)) = (fc.binds[pick].local_id, fc.binds[pick].ty, fc.binds[pick].slot, binding_store_ty(p, le, fc.binds[pick]), cell_env_for(fc, pick));
         with_cell_scope(fc, anf, "%scell_", Atom::Var(slot), ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
+            record_dbg_var(p, cx, le, fci.cur_fn, b_lid, 0, 0, b_ty, bst, true);
             wrap_cell_drop_cont(p, cx, le, fci, ai, pick, ref_ty, bst, drop_opt, mkind) { cx, le, fci_bd, bd_anf =>
                 lower_stmts_with_cells(p, cx, le, fci_bd, bd_anf, stmts, idx, pick + 1, mut_lids)
             }
@@ -4093,6 +4152,7 @@ fn lower_let_after_init(
         let (ref_ty, _, cap_atoms, cap_tys, inner_binds) = prep_cell_binds_st(fc, vty, lid, true, vst);
         let pick = inner_binds.len() - 1;
         Some(with_cell_scope(fc, anf, "%cell_", va, ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
+            record_dbg_var(p, cx, le, fci.cur_fn, lid, 0, 0, vty, vst, true);
             wrap_cell_drop_cont(p, cx, le, fci, ai, pick, ref_ty, vst, if(need_drop) { drop_opt } else { None }, mkind) { cx, le, fci_bd, bd_anf =>
                 lower_stmts(p, cx, le, fci_bd, bd_anf, stmts, i + 1)
             }
@@ -4100,7 +4160,7 @@ fn lower_let_after_init(
     } else { match(simple_lid) {
         Some(lid) =>
             let slot_a = match(va) { Atom::Var(_) => va, _ => anf_let(anf, Rhs::Atom(va), vty) };
-            match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(lid, slot, vty, false, vst)), _ => () };
+            match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(lid, slot, vty, false, vst)); record_dbg_var(p, cx, le, fc.cur_fn, lid, slot, 0, vty, vst, false), _ => () };
             None,
         None =>
             let rest_tup = match(cx.hir.pt[pat_q]) {
@@ -4119,7 +4179,7 @@ fn lower_let_after_init(
                         let ek_ty = if(ek_st != NONE) { lower_ty(p, cx, le, ek_st) } else { le.unit_ty };
                         let ek_a = anf_let(anf, Rhs::Place(tv, emit_nums(vec1(k))), ek_ty);
                         match(cx.hir.pt[cx.hir.ids[sp.start + k]]) {
-                            HPat::Bind(lid, _, _) => match(ek_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(lid, slot, ek_ty, false, ek_st)), _ => () },
+                            HPat::Bind(lid, _, _) => match(ek_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(lid, slot, ek_ty, false, ek_st)); record_dbg_var(p, cx, le, fc.cur_fn, lid, slot, 0, ek_ty, ek_st, false), _ => () },
                             HPat::Wild => let dopt = if(ek_st != NONE) { ensure_drop_glue(p, cx, le, ek_st) } else { None }; emit_drop_val_opt(le, fc, anf, ek_a, ek_ty, dopt),
                             _ => ()
                         }
@@ -4140,7 +4200,7 @@ fn lower_let_after_init(
                             match(cx.hir.pt[inner]) {
                                 HPat::Bind(rlid, _, _) =>
                                     let slot_a = match(ta) { Atom::Var(_) => ta, _ => anf_let(anf, Rhs::Atom(ta), tty) };
-                                    match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(rlid, slot, tty, false, r_st)), _ => () },
+                                    match(slot_a) { Atom::Var(slot) => Vec::push(&mut fc.binds, mk_bind_st(rlid, slot, tty, false, r_st)); record_dbg_var(p, cx, le, fc.cur_fn, rlid, slot, 0, tty, r_st, false), _ => () },
                                 _ => ()
                             }
                         },
@@ -4149,7 +4209,9 @@ fn lower_let_after_init(
                     Some(lower_stmts_with_cells(p, cx, le, fc, anf, stmts, i + 1, b_start, &mut_lids)),
                 None =>
                     let (cap_atoms, cap_tys, base_binds) = capture_env(fc); let (nc, mut ofn) = (cap_atoms.len(), open_synth(fc, "%let_"));
+                    let oid = ofn.id;
                     let (oc, bi, res_ty) = with_sub_ctx(fc, shift_binds(&base_binds, 1)) { fci =>
+                        fci.cur_fn = oid;
                         let (mut d, b_start, mut mut_lids, mut wds) = (1 + nc, fci.binds.len(), Vec::new(), Vec::new());
                         collect_mut_pat_lids(cx, pat_q, &mut mut_lids);
                         let (oc, mut ai) = (open_clause(vec1(lower_pat(p, cx, le, fci, pat_q, vty, vst, &mut d, &mut wds))), open_anf(d));
@@ -4174,8 +4236,10 @@ fn lower_stmts(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: 
                         let (va, vty) = lower_expr(p, cx, le, fc, anf, inner_e);
                         let inner_st = expr_store_ty(cx, inner_e);
                         let rdrop_opt = if(is_borrowed_place(cx, le, fc, inner_e)) { None } else { ensure_drop_glue(p, cx, le, inner_st) };
-                        let (ref_ty, _, cap_atoms, cap_tys, inner_binds) = prep_cell_binds_st(fc, vty, simple_lid else { 0 }, false, expr_store_ty(cx, init_e));
+                        let init_st = expr_store_ty(cx, init_e);
+                        let (ref_ty, _, cap_atoms, cap_tys, inner_binds) = prep_cell_binds_st(fc, vty, simple_lid else { 0 }, false, init_st);
                         early = Some(with_cell_scope(fc, anf, "%rcell_", va, ref_ty, Pat::Wild, 0, cap_atoms, cap_tys, inner_binds) { fci, ai =>
+                            when(simple_lid) { lid => record_dbg_var(p, cx, le, fci.cur_fn, lid, 0, 0, ref_ty, init_st, false) };
                             match(rdrop_opt) {
                                 Some((dfid, dfty)) =>
                                     let cl_clo = make_drop_guard_clo(le, fci, ai, Atom::Var(0), ref_ty, dfid, dfty);
@@ -4272,7 +4336,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let val_e = check_const_val(p, cx, f, p.decls[decl].home, decl, p.decls[decl].node, fn_ty_store);
         let is_ct_blk = val_e != HNONE and { match(cx.hir.ex[val_e]) { HExpr::Block(_, _, bk) => bk == BLK_CONST, _ => false } };
         HashMap::clear(&mut le.borrowed_lids); when(val_e != HNONE) { scan_borrowed_expr(cx, val_e, &mut le.borrowed_lids) };
-        let (mut fc, mut ofn) = (FnCtx { file: f, binds: Vec::new(), next_id: 0 }, open_fn_reserved(spec_id));
+        let (mut fc, mut ofn) = (FnCtx { file: f, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, open_fn_reserved(spec_id));
         with_clause(&mut ofn, Vec::new(), 0) { anf =>
             let (v0, vty0) = if(val_e != HNONE) { lower_expr(p, cx, le, &mut fc, anf, val_e) } else { lower_unit(le, anf) };
             if(vty0 != rty) { match(scalar_bits_of_store(cx, le, fn_ty_store)) { Some((bits, false)) => anf_cast(anf, v0, bits, rty), _ => v0 } } else { v0 }
@@ -4290,7 +4354,7 @@ fn lower_top_fn_body(p: &Source, cx: &mut Cx, le: &mut LowerEnv, item: WorkItem)
         let (t, fty_s) = (ftree(p, file), if(fn_ty_store != NONE and { cx.s.nodes[find(&cx.s, fn_ty_store)].k == T_FN }) { find(&cx.s, fn_ty_store) } else { find(&cx.s, sig.ty) });
         let (ps0, r0) = (fn_params(&cx.s, fty_s), fn_ret(&cx.s, fty_s));
         let rty = lower_ty(p, cx, le, r0); let body = cx.hir.bodies[ensure_body(p, &mut cx.hir, file, module, decl, node, false)];
-        let (root_cl, mut fc, mut mut_lids, mut wds) = (cx.hir.cl[body.root], FnCtx { file: file, binds: Vec::new(), next_id: 0 }, Vec::new(), Vec::new());
+        let (root_cl, mut fc, mut mut_lids, mut wds) = (cx.hir.cl[body.root], FnCtx { file: file, binds: Vec::new(), next_id: 0, cur_fn: spec_id }, Vec::new(), Vec::new());
         HashMap::clear(&mut le.borrowed_lids); scan_borrowed_stmts(cx, root_cl.stmts, &mut le.borrowed_lids);
         let (mut d, param_tys, param_pats) = if(ct_vals.len() == 0) {
             let mut d0 = ps0.len();
@@ -4563,7 +4627,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             impl_fns_by_name: HashMap::new(), trait_methods: HashMap::new(), free_fns_by_name: HashMap::new(), consts_by_name: HashMap::new(),
             prune_ops: not(lib_mode), performed_ops: HashMap::new(), pending_arms: Vec::new(), handle_ops: Vec::new(), next_hop_id: 10000,
             used_mark: Vec::filled(p.locals.len(), 0), lib_used_mark: Vec::new(), used_gen: 0,
-            reflect_trait: NONE, reflect_specs: HashMap::new(), reflect_seq: 0
+            reflect_trait: NONE, reflect_specs: HashMap::new(), reflect_seq: 0,
+            dbg_vars: Vec::new()
         };
         record_ctor_name(0, String::from("()")); index_cx_tables(cx, &mut le, 0, 0);
         for_n(cx.impl_fns.len()) { j =>
@@ -4680,10 +4745,33 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
                 None => (main_id, main_fty)
             };
             let mut manf = open_anf(0); let eclo = anf_closure(&mut manf, entry_id, Vec::new(), entry_fty);
-            (true, finish_anf_tail(&mut manf, eclo, Vec::new()))
-        } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new())) }
+            (true, finish_anf_tail(&mut manf, eclo, Vec::new()), replace(&mut le.dbg_vars, Vec::new()))
+        } else { (false, (emit_tm(Tm::Ret(Atom::Int(0i128))), Vec::new()), replace(&mut le.dbg_vars, Vec::new())) }
     }() {
-        (hm, (m_tm, m_tys)) => prog.has_main = hm; prog.main = m_tm; prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys); collect_boxes(&mut prog, &cache),
+        (hm, (m_tm, m_tys), dbg_vars) =>
+            prog.has_main = hm; prog.main = m_tm; prog.main_lays = laids_of(&mut prog, &mut types, &mut cache, &m_tys);
+            collect_boxes(&mut prog, &cache);
+            when(dbg_vars.len() > 0) {
+                let mut by_fn: HashMap<usize, Vec<usize>> = HashMap::new();
+                let mut fn_order: Vec<usize> = Vec::new();
+                for_n(dbg_vars.len()) { i =>
+                    let fid = dbg_vars[i].fn_id;
+                    when(not(HashMap::contains_key(&by_fn, &fid))) { Vec::push(&mut fn_order, fid) };
+                    HashMap::push_at(&mut by_fn, fid, i)
+                };
+                for_n(fn_order.len()) { oi =>
+                    let fid = fn_order[oi];
+                    when(HashMap::get(&by_fn, &fid)) { idxs =>
+                        let mut s = str_cat(("__glo_dv:", fid, "|"));
+                        for_n(idxs.len()) { k =>
+                            let v = &dbg_vars[idxs[k]];
+                            when(k > 0) { s.push(';') };
+                            push_parts(&mut s, (v.slot, ",", v.arg_idx, ",", v.line, ",", v.ty_code, ",", if(v.is_cell) { 1usize } else { 0usize }, ",", v.name.as_str()))
+                        };
+                        Vec::push(&mut prog.texts, s)
+                    }
+                }
+            },
         abort_lower_diag(diag) =>
             err = diag.msg; err_file = diag.file; err_start = diag.start; err_end = diag.end;
             err_code = diag.code; err_help = diag.help,

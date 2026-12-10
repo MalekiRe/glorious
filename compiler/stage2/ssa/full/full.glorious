@@ -25,7 +25,7 @@ use crate::stage2::native::analysis::{
 };
 use crate::stage2::native::opt::{PreparedBase, join2};
 use crate::stage2::ssa::ir::{
-    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg,
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, STerm, SGlobal, SFn, SProg, SDbgVar,
     sty_eq, sty_bytes, new_sprog, new_sfn, sfn_block, sfn_block_param, sfn_push_args,
     sfn_emit, sfn_emit_ranged, sfn_emit_void, sfn_frame_buf
 };
@@ -63,6 +63,8 @@ struct FullProg {
     outlives: Vec<Vec<Bool>>, has_drop: Vec<Bool>, int8: usize, unit: usize
 }
 
+struct CoreDbgVar { slot: usize, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, name: String }
+
 struct FullCtx {
     sp: SProg,
     core_to_sfn: Vec<usize>,
@@ -89,7 +91,102 @@ struct FullCtx {
     local_desc: HashMap<usize, usize>,
     miss_fn: usize,
     pure_specs: Vec<(usize, Vec<(usize, usize)>, usize)>,
-    pure_spec_sids: HashMap<usize, Bool>
+    pure_spec_sids: HashMap<usize, Bool>,
+    dbg_enabled: Bool,
+    dbg_var_eid: usize,
+    core_dbg_vars: HashMap<usize, Vec<CoreDbgVar>>
+}
+
+fn parse_u_range(bs: &[u8], pos: &mut usize, sep: u8) -> usize {
+    let mut acc = 0usize;
+    while({ *pos < bs.len() and { bs[*pos] != sep } and { bs[*pos] != 59u8 } }) {
+        let c = int(bs[*pos]);
+        when(c >= 48 and { c <= 57 }) { acc = acc * 10 + ((c - 48) as usize) };
+        *pos = *pos + 1
+    };
+    when(*pos < bs.len() and { bs[*pos] == sep }) { *pos = *pos + 1 };
+    acc
+}
+
+fn parse_core_dbg_vars(p: &Program) -> HashMap<usize, Vec<CoreDbgVar>> {
+    let mut out: HashMap<usize, Vec<CoreDbgVar>> = HashMap::new();
+    for_n(p.texts.len()) { ti =>
+        let s = p.texts[ti].as_str();
+        when(s.starts_with("__glo_dv:")) {
+            let bs = s.as_bytes();
+            let mut pos = 9usize;
+            let fid = parse_u_range(bs, &mut pos, 124u8);
+            let mut vars: Vec<CoreDbgVar> = Vec::new();
+            while({ pos < bs.len() }) {
+                let slot = parse_u_range(bs, &mut pos, 44u8);
+                let arg_idx = parse_u_range(bs, &mut pos, 44u8);
+                let line = parse_u_range(bs, &mut pos, 44u8);
+                let ty_code = parse_u_range(bs, &mut pos, 44u8);
+                let is_cell = parse_u_range(bs, &mut pos, 44u8) != 0;
+                let ns = pos;
+                while({ pos < bs.len() and { bs[pos] != 59u8 } }) { pos = pos + 1 };
+                let nm = String::from(s.slice(ns, pos));
+                when(pos < bs.len() and { bs[pos] == 59u8 }) { pos = pos + 1 };
+                when(not(nm.is_empty())) {
+                    Vec::push(&mut vars, CoreDbgVar { slot: slot, arg_idx: arg_idx, line: line, ty_code: ty_code, is_cell: is_cell, name: nm })
+                }
+            };
+            when(vars.len() > 0) { HashMap::insert(&mut out, fid, vars); () }
+        }
+    };
+    out
+}
+
+fn emit_dbg_var_val(dbg_eid: usize, fc: &mut FnCtx, name: &str, arg_idx: usize, line: usize, ty_code: usize, is_cell: Bool, val: usize) {
+    when(dbg_eid == SNO or { val == SNO } or { name.is_empty() }) { return((), @emit_dbg_var_val) };
+    let mut vi = SNO;
+    for_n(fc.f.dbg_vars.len()) { i =>
+        when(vi == SNO and { fc.f.dbg_vars[i].name.as_str() == name }) {
+            if(is_cell and { not(fc.f.dbg_vars[i].is_cell) }) {
+                fc.f.dbg_vars[i].is_cell = true;
+                when(ty_code > 0) { fc.f.dbg_vars[i].ty_code = ty_code };
+                for_n(fc.f.insts.len()) { ii =>
+                    when(not(fc.f.insts[ii].dead)) {
+                        match(fc.f.insts[ii].op) {
+                            SOp::CallExt(eid, asp) => when(eid == dbg_eid and { asp.len == 2 }) {
+                                let av0 = fc.f.args[asp.start];
+                                for_n(fc.f.insts.len()) { ki =>
+                                    when(fc.f.insts[ki].res == av0) {
+                                        match(fc.f.insts[ki].op) { SOp::ConstInt(k) => when(k == (i as i64)) { fc.f.insts[ii].dead = true }, _ => () }
+                                    }
+                                }
+                            },
+                            _ => ()
+                        }
+                    }
+                };
+                vi = i
+            } else when(fc.f.dbg_vars[i].arg_idx == arg_idx and { fc.f.dbg_vars[i].is_cell == is_cell }) {
+                vi = i
+            }
+        }
+    };
+    when(vi == SNO) {
+        vi = fc.f.dbg_vars.len();
+        Vec::push(&mut fc.f.dbg_vars, SDbgVar { name: String::from(name), arg_idx: arg_idx, line: line, ty_code: ty_code, is_cell: is_cell })
+    };
+    let kv = k_i64(fc, vi as i64);
+    let sp = sfn_push_args(&mut fc.f, &Vec::from_array([kv, val]));
+    let _ = sfn_emit_void(&mut fc.f, fc.cur_bb, SOp::CallExt(dbg_eid, sp)); ()
+}
+
+fn emit_dbg_var_for_slot(dbg_eid: usize, fc: &mut FnCtx, p: &Program, dv: &CoreDbgVar, slot_ptr: usize, lay: Laid) {
+    when(dbg_eid == SNO or { slot_ptr == SNO }) { return((), @emit_dbg_var_for_slot) };
+    match(scalar_sty_of(p, lay)) {
+        Some(st) =>
+            if(dv.is_cell and { dv.ty_code != 13 }) {
+                emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, true, slot_ptr)
+            } else {
+                let v = e_op(fc, st, SOp::Load(slot_ptr, sty_bytes(st)));
+                emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, v)
+            },
+        None => ()
+    }
 }
 
 const LABEL_BASE: usize = 500000000000;
@@ -2116,6 +2213,18 @@ fn emit_cell_scope(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, 
             Some(kn) =>
                 let (fun, env) = *kn;
                 if(can_inline_cell(p, g, fc, fr, fun, env, dst_lay, is_tail, cx.inline_small)) {
+                    when(cx.dbg_enabled) {
+                        let dbg_eid = cx.dbg_var_eid;
+                        when(HashMap::get(&cx.core_dbg_vars, &fun)) { dvs =>
+                            for_n(dvs.len()) { di =>
+                                let dv = &dvs[di];
+                                when(dv.slot == 0) {
+                                    if(dv.is_cell) { emit_dbg_var_for_slot(dbg_eid, fc, p, dv, cell, cl) }
+                                    else { emit_dbg_var_val(dbg_eid, fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, cell) }
+                                }
+                            }
+                        }
+                    };
                     emit_inline_call_slots(cx, fc, p, g, fr, fun, env, Vec::from_array([rslot]), dst, "", HashMap::new(), SNO, is_tail)
                 } else { false },
             None => false
@@ -3136,7 +3245,7 @@ fn emit_inline_call(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg,
     emit_inline_call_slots(cx, fc, p, g, fr, fun, env, arg_slots, out_ptr, cons, kn0, SNO, false)
 }
 
-fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut FFrame, n0: usize, ret: Laid, t0: usize) / {FullErr} {
+fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut FFrame, fi: usize, n0: usize, ret: Laid, t0: usize) / {FullErr} {
     let (mut n, mut t, mut going) = (n0, t0, true);
     while({ going and { not(fc.dead_bb) } }) {
         match(p.tms[t]) {
@@ -3264,6 +3373,20 @@ fn emit_tm(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fr: &mut
             Tm::Cancel(k, body) => emit_cancel(cx, fc, p, g, fr, k); n = n + 1; t = body,
             Tm::Cell(_, _, _) => fail_full(String::from("ssa::full: unlaid Cell")),
             Tm::CellTail(_, _) => fail_full(String::from("ssa::full: unlaid CellTail"))
+        };
+        when(cx.dbg_enabled and { going } and { not(fc.dead_bb) } and { n > n0 }) {
+            let slot_n = n - 1;
+            let dbg_eid = cx.dbg_var_eid;
+            when(slot_n < fr.slots.len() and { fr.slots[slot_n] != SNO }) {
+                when(HashMap::get(&cx.core_dbg_vars, &fi)) { dvs =>
+                    for_n(dvs.len()) { di =>
+                        let dv = &dvs[di];
+                        when(dv.arg_idx == 0 and { not(dv.is_cell) } and { dv.slot == slot_n }) {
+                            emit_dbg_var_for_slot(dbg_eid, fc, p, dv, fr.slots[slot_n], fr.lays[slot_n])
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3398,6 +3521,17 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                     let must_copy = any_of(free_boxes.len()) { fi => free_boxes[fi].0 == b.v };
                     if(not(must_copy) and { slay == fr.lays[bi].lay }) { fr.slots[bi] = src }
                     else { let t = alloc_buf(fc, fr.lays[bi].size, fr.lays[bi].align); copy_mem(fc, t, src, fr.lays[bi].size); fr.slots[bi] = t }
+                };
+                when(cx.dbg_enabled and { fr.slots[bi] != SNO }) {
+                    let dbg_eid = cx.dbg_var_eid;
+                    when(HashMap::get(&cx.core_dbg_vars, &fi)) { dvs =>
+                        for_n(dvs.len()) { di =>
+                            let dv = &dvs[di];
+                            when(dv.arg_idx == 0 and { not(dv.is_cell) } and { dv.slot == bi }) {
+                                emit_dbg_var_for_slot(dbg_eid, fc, p, dv, fr.slots[bi], fr.lays[bi])
+                            }
+                        }
+                    }
                 }
             };
             let mut use_reuse = free_boxes.len() == 1 and { fc.self_direct } and { fc.reuse_slot == SNO };
@@ -3434,14 +3568,14 @@ fn emit_clauses(cx: &mut FullCtx, fc: &mut FnCtx, p: &Program, g: &FullProg, fi:
                 let (rslot, sv_rbb, cln_bb) = (alloc_buf(fc, 8, 8), fc.ret_bb, sfn_block(&mut fc.f));
                 st_ptr(fc, rslot, rptr);
                 fc.ret_bb = cln_bb; fc.reuse_slot = rslot; fc.reuse_sz = rsz; fc.reuse_al = ral; fc.reuse_lay = f_lay(&fr, rj).lay;
-                emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body);
+                emit_tm(cx, fc, p, g, &mut fr, fi, np + nc + bs.len(), sg.ret, cl.body);
                 fc.ret_bb = sv_rbb; fc.reuse_slot = SNO; fc.reuse_sz = 0; fc.reuse_al = 0; fc.reuse_lay = NO;
                 fc.cur_bb = cln_bb; fc.dead_bb = false;
                 let (rem, fr_bb, dn_bb) = (ld_ptr(fc, rslot), sfn_block(&mut fc.f), sfn_block(&mut fc.f));
                 b_cbr(fc, b_cmp(fc, SCmp::Ne, rem, k_ptr0(fc)), fr_bb, dn_bb);
                 fc.cur_bb = fr_bb; call_ext_v(cx, fc, "glo3_free", &Vec::from_array([rem])); b_br(fc, dn_bb);
                 fc.cur_bb = dn_bb; emit_ret_ok(fc)
-            } else { emit_tm(cx, fc, p, g, &mut fr, np + nc + bs.len(), sg.ret, cl.body) }
+            } else { emit_tm(cx, fc, p, g, &mut fr, fi, np + nc + bs.len(), sg.ret, cl.body) }
         }
     };
     fc.cur_bb = cl_bbs[cs.len];
@@ -3641,6 +3775,21 @@ fn emit_core_fn_build_ex(cx: &mut FullCtx, p: &Program, g: &FullProg, fi: usize,
         let h1 = coerce(&mut fc, b8, STy::I1, false);
         let both = b1(&mut fc, SBin::And, c1, h1);
         release_env_if(cx, &mut fc, both, env_var)
+    };
+    when(cx.dbg_enabled) {
+        let dbg_eid = cx.dbg_var_eid;
+        when(HashMap::get(&cx.core_dbg_vars, &fi)) { dvs =>
+            for_n(dvs.len()) { di =>
+                let dv = &dvs[di];
+                when(dv.arg_idx > 0 and { dv.slot < np }) {
+                    if(is_reg and { dv.slot < dir_p_vals.len() } and { dir_p_vals[dv.slot].2 == 1 }) {
+                        emit_dbg_var_val(dbg_eid, &mut fc, dv.name.as_str(), dv.arg_idx, dv.line, dv.ty_code, false, dir_p_vals[dv.slot].0)
+                    } else when(dv.slot < fc.self_slots.len()) {
+                        emit_dbg_var_for_slot(dbg_eid, &mut fc, p, dv, fc.self_slots[dv.slot], params[dv.slot])
+                    }
+                }
+            }
+        }
     };
     let top_bb = sfn_block(&mut fc.f); b_br(&mut fc, top_bb);
     fc.cur_bb = top_bb; fc.top_bb = top_bb;
@@ -3879,7 +4028,10 @@ fn lower_chunk_strided(w: usize, nc: usize, fis: &Vec<usize>, p: &Program, g: &F
         local_desc: HashMap::new(),
         miss_fn: NO,
         pure_specs: Vec::new(),
-        pure_spec_sids: HashMap::new()
+        pure_spec_sids: HashMap::new(),
+        dbg_enabled: false,
+        dbg_var_eid: SNO,
+        core_dbg_vars: HashMap::new()
     };
     let mut emitted: Vec<(usize, SFn)> = Vec::with_capacity((n_r + nc - 1) / nc);
     let mut err = String::new();
@@ -3960,7 +4112,15 @@ fn remap_emitted_par(mut batches: Vec<(Vec<(usize, SFn)>, usize, usize, Vec<usiz
 // ---------------------------------------------------------------- Top-level entry point
 
 pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool) -> Result<SProg, String> {
-    let par = p.fns.len() >= 256 and { os_available_parallelism() > 1i64 };
+    lower_full_to_ssa_impl(p, pm, lib_mode, raw_exports, inline_small, false)
+}
+
+pub fn lower_full_to_ssa_debug(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool) -> Result<SProg, String> {
+    lower_full_to_ssa_impl(p, pm, lib_mode, raw_exports, inline_small, true)
+}
+
+fn lower_full_to_ssa_impl(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw_exports: Bool, inline_small: Bool, dbg_enabled: Bool) -> Result<SProg, String> {
+    let par = not(dbg_enabled) and { p.fns.len() >= 256 } and { os_available_parallelism() > 1i64 };
     let mut direct_set = Vec::filled(p.fns.len(), false);
     for_n(pm.dr.order.len()) { k => when(HashMap::get(&pm.dr.direct, &pm.dr.order[k])) { x => when(*x < direct_set.len()) { direct_set[*x] = true } } };
     let (mut esc_opt, mut rel_opt, mut written, mut outlives, mut has_drop, mut cold, mut no_eff, mut no_unwind, mut reg_args, mut direct_abi): (Option<Escapes>, Option<Release>, BitMap2, Vec<Vec<Bool>>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>, Vec<Bool>) = (None, None, bm2_new(0), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -4013,8 +4173,10 @@ pub fn lower_full_to_ssa(p: &Program, pm: &mut PreparedBase, lib_mode: Bool, raw
         box_by_text: copy_vec(&pm.box_by_text), box_shift: bshifts, names_static: 0, names_len: pm.names.len(), boxes_static: 0, boxes_len: pm.boxes.len(), main_res_glob: main_glob,
         handlers_at_fn: SNO, near_fn: SNO, run_fn: SNO, suspend_fn: SNO, upure_slow_fn: SNO, release_fn: SNO, drop_fn: SNO, udivmod128_fn: SNO, adapt_fns: Vec::filled(6, SNO),
         uses_release: false, uses_drop: false, uses_adapt: Vec::filled(6, false), raw_exports: raw_exports, inline_small: inline_small,
-        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new()
+        par_mode: false, fn_base: 0, stat_base: 0, local_desc: HashMap::new(), miss_fn: NO, pure_specs: Vec::new(), pure_spec_sids: HashMap::new(),
+        dbg_enabled: dbg_enabled, dbg_var_eid: SNO, core_dbg_vars: if(dbg_enabled) { parse_core_dbg_vars(p) } else { HashMap::new() }
     };
+    when(dbg_enabled) { cx.dbg_var_eid = intern_ext(&mut cx, "__glo_dbg_var") };
     cx.names_static = add_static_bytes(&mut cx, &pm.names); cx.boxes_static = add_static_bytes(&mut cx, &pm.boxes);
     for_n(p.statics.len()) { k => let ssp = p.statics[k]; let bs = map_n(ssp.len) { j => p.nums[ssp.start + j] }; let sid = add_static_bytes(&mut cx, &bs); Vec::push(&mut cx.core_static, sid) };
     let mut err = String::new();
