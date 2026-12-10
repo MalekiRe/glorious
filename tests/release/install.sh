@@ -306,11 +306,11 @@ if [ "$NO_MODIFY_PATH" -eq 0 ]; then
         *":$GLORIOUS_HOME/bin:"*) ;;
         *)
             printf '\nAdd Glorious to your PATH by appending this to ~/.profile, ~/.bashrc, or ~/.zshrc:\n\n'
-            printf '    export PATH="%s/bin:$PATH"\n\n' "$GLORIOUS_HOME"
+            printf "    export PATH=\"%s/bin:\$PATH\"\n\n" "$GLORIOUS_HOME"
             ;;
     esac
 fi
 
 if ! command -v clang >/dev/null 2>&1; then
-    printf 'Note: `clang` was not found on PATH; native LLVM linking requires clang (LLVM 15+).\n'
+    printf 'Note: clang was not found on PATH; native LLVM linking requires clang (LLVM 15+).\n'
 fi

@@ -120,16 +120,19 @@ ok "glorious_kv 100% byte-boundary ACID crash-injection + CRC32 bit-flip + compa
 KV_WAL="$TMP/protocol.wal"
 timeout 30s "$KV_BIN" --db "$KV_WAL" --exec "PING; BEGIN; SET k1 v1; SET k2 v2; GET k1; COMMIT; BEGIN; SET k1 bad; ROLLBACK; COMPACT; STATS" > "$TMP/kv_cli1.log"
 grep -q "^+PONG$" "$TMP/kv_cli1.log"
+# shellcheck disable=SC2016
 grep -q '^\$v1$' "$TMP/kv_cli1.log"
 grep -q "^+OK COMMIT" "$TMP/kv_cli1.log"
 grep -q "^+OK ROLLBACK" "$TMP/kv_cli1.log"
 grep -q "^+OK COMPACT" "$TMP/kv_cli1.log"
 
 printf 'GET k2\nDEL k2\nBEGIN\nSET uncommitted 1\nQUIT\n' | timeout 30s "$KV_BIN" --db "$KV_WAL" > "$TMP/kv_cli2.log"
+# shellcheck disable=SC2016
 grep -q '^\$v2$' "$TMP/kv_cli2.log"
 grep -q "^+OK ROLLBACK .* BYE$" "$TMP/kv_cli2.log"
 
 timeout 30s "$KV_BIN" --db "$KV_WAL" --exec "GET k1; GET k2; GET uncommitted; STATS" > "$TMP/kv_cli3.log"
+# shellcheck disable=SC2016
 grep -q '^\$v1$' "$TMP/kv_cli3.log"
 grep -q "keys=1 " "$TMP/kv_cli3.log"
 ok "glorious_kv interactive CLI & wire-protocol persistence verified"

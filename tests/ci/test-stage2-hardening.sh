@@ -16,7 +16,12 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 G=${GLORIOUS:-/tmp/g2-stage2}
 L=${GLORIOUS_LIBRARY:-$root/library}
 RT=${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}
-WASM_OPT=${WASM_OPT:-/home/malek/.cargo/bin/wasm-opt}
+WASM_OPT=${WASM_OPT:-}
+if [ -z "$WASM_OPT" ] && [ -x /home/malek/.cargo/bin/wasm-opt ]; then
+    WASM_OPT=/home/malek/.cargo/bin/wasm-opt
+elif [ -z "$WASM_OPT" ]; then
+    WASM_OPT=$(command -v wasm-opt 2>/dev/null || true)
+fi
 NODE=${NODE:-$(command -v node)}
 
 export SKIP_GPU=1
@@ -27,8 +32,8 @@ if [ ! -x "$G" ]; then
     echo "test-stage2-hardening.sh: compiler not found at $G (set GLORIOUS=/path/to/glorious2)" >&2
     exit 1
 fi
-if [ ! -x "$WASM_OPT" ]; then
-    WASM_OPT=$(command -v wasm-opt)
+if [ -n "$WASM_OPT" ] && [ ! -x "$WASM_OPT" ]; then
+    WASM_OPT=$(command -v wasm-opt 2>/dev/null || true)
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/glorious-stage2-hardening.XXXXXX")
@@ -190,9 +195,11 @@ for f in \
         bad "wasm_ex_$name (compile)" "$(cat "$work/$name.werr")"
         continue
     fi
-    if ! nice -n 19 ionice -c 3 "$WASM_OPT" -O2 "$work/$name.wasm" -o "$work/$name.opt.wasm" 2>"$work/$name.oerr"; then
-        bad "wasm_ex_$name (wasm-opt -O2)" "$(cat "$work/$name.oerr")"
-        continue
+    if [ -n "$WASM_OPT" ]; then
+        if ! nice -n 19 ionice -c 3 "$WASM_OPT" -O2 "$work/$name.wasm" -o "$work/$name.opt.wasm" 2>"$work/$name.oerr"; then
+            bad "wasm_ex_$name (wasm-opt -O2)" "$(cat "$work/$name.oerr")"
+            continue
+        fi
     fi
     if ! nice -n 19 ionice -c 3 "$G" native "$f" -o "$work/$name.nat" 2>"$work/$name.nerr"; then
         bad "wasm_ex_$name (native)" "$(cat "$work/$name.nerr")"
@@ -203,14 +210,22 @@ for f in \
         bad "wasm_ex_$name (node unopt)" "$(cat "$work/$name.rerr")"
         continue
     fi
-    if ! run_node_wasi "$work/$name.opt.wasm" >"$work/$name.opt.out" 2>"$work/$name.roerr"; then
-        bad "wasm_ex_$name (node -O2)" "$(cat "$work/$name.roerr")"
-        continue
-    fi
-    if cmp -s "$work/$name.nat.out" "$work/$name.wasm.out" && cmp -s "$work/$name.nat.out" "$work/$name.opt.out"; then
-        ok "wasm_ex_$name (wasm-opt -O2 + Node WASI == native)"
+    if [ -n "$WASM_OPT" ]; then
+        if ! run_node_wasi "$work/$name.opt.wasm" >"$work/$name.opt.out" 2>"$work/$name.roerr"; then
+            bad "wasm_ex_$name (node -O2)" "$(cat "$work/$name.roerr")"
+            continue
+        fi
+        if cmp -s "$work/$name.nat.out" "$work/$name.wasm.out" && cmp -s "$work/$name.nat.out" "$work/$name.opt.out"; then
+            ok "wasm_ex_$name (wasm-opt -O2 + Node WASI == native)"
+        else
+            bad "wasm_ex_$name (diff)" "stdout mismatch vs native"
+        fi
     else
-        bad "wasm_ex_$name (diff)" "stdout mismatch vs native"
+        if cmp -s "$work/$name.nat.out" "$work/$name.wasm.out"; then
+            ok "wasm_ex_$name (Node WASI == native)"
+        else
+            bad "wasm_ex_$name (diff)" "stdout mismatch vs native"
+        fi
     fi
 done
 
@@ -236,13 +251,20 @@ fn main() / {Console} {
 }
 EOF
 if nice -n 19 ionice -c 3 "$G" wasm "$work/w_defer_cancel.glorious" -o "$work/w_dc.wasm" 2>"$work/w_dc.err" \
-    && nice -n 19 ionice -c 3 "$WASM_OPT" -O2 "$work/w_dc.wasm" -o "$work/w_dc.opt.wasm" 2>"$work/w_dc.oerr" \
     && nice -n 19 ionice -c 3 "$G" native "$work/w_defer_cancel.glorious" -o "$work/w_dc.nat" 2>"$work/w_dc.nerr"; then
     timeout 30s "$work/w_dc.nat" >"$work/w_dc.nat.out"
     run_node_wasi "$work/w_dc.wasm" >"$work/w_dc.wasm.out"
-    run_node_wasi "$work/w_dc.opt.wasm" >"$work/w_dc.opt.out"
-    if cmp -s "$work/w_dc.nat.out" "$work/w_dc.wasm.out" && cmp -s "$work/w_dc.nat.out" "$work/w_dc.opt.out" && grep -qF "cleanup_ran" "$work/w_dc.wasm.out"; then
-        ok "wasm_fiber_defer_cancel (defer cleanup ran on early cancel, unopt + -O2 == native)"
+    opt_ok=1
+    if [ -n "$WASM_OPT" ]; then
+        if nice -n 19 ionice -c 3 "$WASM_OPT" -O2 "$work/w_dc.wasm" -o "$work/w_dc.opt.wasm" 2>"$work/w_dc.oerr"; then
+            run_node_wasi "$work/w_dc.opt.wasm" >"$work/w_dc.opt.out"
+            cmp -s "$work/w_dc.nat.out" "$work/w_dc.opt.out" || opt_ok=0
+        else
+            opt_ok=0
+        fi
+    fi
+    if [ "$opt_ok" -eq 1 ] && cmp -s "$work/w_dc.nat.out" "$work/w_dc.wasm.out" && grep -qF "cleanup_ran" "$work/w_dc.wasm.out"; then
+        ok "wasm_fiber_defer_cancel (defer cleanup ran on early cancel == native)"
     else
         bad "wasm_fiber_defer_cancel" "mismatch: $(cat "$work/w_dc.wasm.out")"
     fi
