@@ -175,6 +175,7 @@ jobs:
           sh tests/ci/test-comptime.sh
           sh tests/ci/test-async.sh
           bash tests/ci/test-await.sh
+          bash tests/ci/test-patterns.sh
           bash tests/ci/test-soundness-holes.sh
           bash tests/ci/test-errcases.sh
           bash tests/ci/test-drop-glue.sh
