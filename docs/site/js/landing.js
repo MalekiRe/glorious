@@ -1,6 +1,7 @@
 // Glorious Landing Page Controller
-// Fetches `./micro/manifest.json` + `./micro/precompiled.json` and renders
-// EVERY micro-example inline as an already-live, editable interactive card.
+// Fetches `./micro/manifest.json` + `./micro/precompiled.json`, dynamically loads
+// `./micro-visuals.js` (when present), and renders ALL 22 micro-examples inline
+// as already-open, calm, live-editable cards with built-in canvas visuals.
 
 import { createBrowserHost, runWasmBytes } from './browser-host.js';
 import {
@@ -16,11 +17,11 @@ import { encodeCodeToHash, copyToClipboard } from './share.js';
 
 const TAB_LABELS = {
   output: 'Output',
-  diagnostics: 'Diagnostics',
   wgsl: 'WGSL',
   ptx: 'PTX',
   ssa: 'SSA',
   core: 'Core',
+  diagnostics: 'Diagnostics',
 };
 
 const TAB_LANGS = {
@@ -31,51 +32,48 @@ const TAB_LANGS = {
   core: 'core',
 };
 
-// Built-in preview fallback used ONLY when `./micro/manifest.json` is not yet merged locally
+// Built-in preview fallback used only if `./micro/manifest.json` is unavailable
 const FALLBACK_MANIFEST = [
   {
-    sectionId: 'linear-control-flow',
-    sectionTitle: '1. User-Defined Control Flow Under Linear Ownership',
-    sectionBlurb: 'True linear types (`Use<[1, 1]>`) combine with library `if`/`else`/`when` and mutually exclusive linear capture sharing so leaking a transaction is a compile error, not a runtime bug.',
+    sectionId: 'ownership',
+    sectionTitle: 'Ownership & Library Control Flow',
+    sectionBlurb: 'True linear types (Use<[1, 1]>) combine with library if/else/when so leaking a transaction is a compile error.',
     examples: [
       {
         id: 'preview-linear-tx',
         title: 'Leak-Proof Linear Transaction',
-        subtitle: 'Click "Break it!" to omit `rollback(tx)` on the early exit and see the Ariadne linear-ownership error.',
-        badges: ['Use<[1, 1]>', 'Library if/else', 'Labels @fn'],
-        brokenLabel: 'Break it!',
+        subtitle: 'Click "Break it" to omit rollback(tx) on the early exit and inspect the Ariadne linear-ownership error.',
+        brokenLabel: 'Break it',
         defaultTab: 'output',
         targets: ['output', 'diagnostics', 'ssa', 'core'],
       },
     ],
   },
   {
-    sectionId: 'zero-color-effects',
-    sectionTitle: '2. Zero-Color Algebraic Effects Across CPU, GPU & Browser',
-    sectionBlurb: 'Write effect-polymorphic functions once with `/ E`. Swap the handler at the edge for unit tests, Linux epoll async, GPU hostcalls, or Browser WASM.',
+    sectionId: 'effects',
+    sectionTitle: 'Algebraic Effects',
+    sectionBlurb: 'Write effect-polymorphic functions once with / E and swap handlers at the edge.',
     examples: [
       {
         id: 'preview-effects',
         title: 'Composable Effect Handler',
-        subtitle: 'Direct-resuming handlers compile to plain function calls with zero heap allocation and zero async/await coloring.',
-        badges: ['Algebraic Effects', 'Zero-Color', 'WASM'],
+        subtitle: 'Direct-resuming handlers compile to plain function calls with zero async coloring.',
         defaultTab: 'output',
-        targets: ['output', 'diagnostics', 'ssa'],
+        targets: ['output', 'ssa'],
       },
     ],
   },
   {
-    sectionId: 'direct-gpu',
-    sectionTitle: '3. Direct Multi-Target GPU (WGSL + PTX) From One Source',
-    sectionBlurb: 'Write `#[gpu_kernel]` functions with linear barriers (`BlockToken<P>`) and emit WebGPU WGSL, NVIDIA PTX (`sm_80..sm_120a`), and Vulkan SPIR-V directly from SSA.',
+    sectionId: 'systems',
+    sectionTitle: 'GPU, SIMD & Systems',
+    sectionBlurb: 'Write #[gpu_kernel] functions once and emit WebGPU WGSL, NVIDIA PTX, and SPIR-V directly from SSA.',
     examples: [
       {
         id: 'preview-gpu-saxpy',
         title: 'SAXPY Kernel → WGSL & PTX',
-        subtitle: 'Inspect both WebGPU WGSL and NVIDIA PTX generated straight from Glorious SSA.',
-        badges: ['#[gpu_kernel]', 'WGSL', 'PTX sm_86'],
+        subtitle: 'Inspect WebGPU WGSL and NVIDIA PTX generated straight from Glorious SSA.',
         defaultTab: 'wgsl',
-        targets: ['wgsl', 'ptx', 'ssa', 'diagnostics'],
+        targets: ['wgsl', 'ptx', 'ssa'],
       },
     ],
   },
@@ -221,11 +219,6 @@ fn saxpy(@builtin(global_invocation_id) gid: vec3<u32>) {
     .param .u32 n, .param .f32 a,
     .param .u64 x_ptr, .param .u64 y_ptr
 ) {
-    .reg .pred %p<2>;
-    .reg .b32  %r<5>;
-    .reg .f32  %f<4>;
-    .reg .b64  %rd<7>;
-
     mov.u32       %r0, %ctaid.x;
     mov.u32       %r1, %ntid.x;
     mov.u32       %r2, %tid.x;
@@ -233,15 +226,6 @@ fn saxpy(@builtin(global_invocation_id) gid: vec3<u32>) {
     ld.param.u32  %r4, [n];
     setp.ge.u32   %p0, %r3, %r4;
     @%p0 bra      L_done;
-
-    ld.param.f32  %f0, [a];
-    ld.param.u64  %rd0, [x_ptr];
-    ld.param.u64  %rd1, [y_ptr];
-    mul.wide.u32  %rd2, %r3, 4;
-    add.s64       %rd3, %rd0, %rd2;
-    add.s64       %rd4, %rd1, %rd2;
-    ld.global.f32 %f1, [%rd3];
-    ld.global.f32 %f2, [%rd4];
     fma.rn.f32    %f3, %f0, %f1, %f2;
     st.global.f32 [%rd4], %f3;
 L_done:
@@ -264,29 +248,40 @@ bb2:
   },
 };
 
-function badgeClass(label) {
-  const s = String(label || '').toLowerCase();
-  if (s.includes('linear') || s.includes('use<') || s.includes('label')) return 'badge badge-gold';
-  if (s.includes('gpu') || s.includes('wgsl') || s.includes('ptx') || s.includes('simd')) return 'badge badge-cyan';
-  if (s.includes('effect') || s.includes('wasm') || s.includes('async')) return 'badge badge-emerald';
-  if (s.includes('error') || s.includes('break') || s.includes('unsafe')) return 'badge badge-rose';
-  if (s.includes('comptime') || s.includes('reflect') || s.includes('spread')) return 'badge badge-violet';
-  return 'badge';
-}
-
+// Only include tabs that actually have content for this example (hide noisy empty tabs!)
 function buildTargetList(example, pre) {
-  const base = Array.isArray(example.targets) && example.targets.length > 0
-    ? [...example.targets]
-    : ['output', 'diagnostics'];
-  if (!base.includes('diagnostics') && (example.brokenFile || pre?.brokenSource || pre?.diagnostics || pre?.brokenDiagnostics)) {
-    const outIdx = base.indexOf('output');
-    base.splice(outIdx >= 0 ? outIdx + 1 : 0, 0, 'diagnostics');
-  }
-  return base;
+  const rawTargets = Array.isArray(example.targets) ? example.targets : [];
+  const tabs = [];
+
+  const hasOutput = Boolean(
+    pre?.output ||
+    example.defaultTab === 'output' ||
+    rawTargets.includes('output') ||
+    rawTargets.includes('wasm') ||
+    rawTargets.includes('native')
+  );
+  if (hasOutput) tabs.push('output');
+
+  if (pre?.wgsl || rawTargets.includes('wgsl')) tabs.push('wgsl');
+  if (pre?.ptx || rawTargets.includes('ptx')) tabs.push('ptx');
+  if (pre?.ssa) tabs.push('ssa');
+  if (pre?.core) tabs.push('core');
+
+  const hasDiag = Boolean(
+    example.brokenFile ||
+    pre?.brokenSource ||
+    pre?.diagnostics ||
+    pre?.brokenDiagnostics ||
+    rawTargets.includes('diagnostics')
+  );
+  if (hasDiag) tabs.push('diagnostics');
+
+  if (tabs.length === 0) tabs.push('output');
+  return tabs;
 }
 
-function createMicroCard(example, pre, compilerPromise) {
-  const originalSource = pre?.source || `// Source for ${example.id} (${example.file || 'example.glorious'})\nfn main() {\n    println("Hello from Glorious!")\n}`;
+function createMicroCard(example, pre, compilerPromise, microVisuals) {
+  const originalSource = pre?.source || `// ${example.id}\nfn main() {\n    println("Hello from Glorious!")\n}`;
   const brokenSource = pre?.brokenSource || null;
   const targets = buildTargetList(example, pre);
   let activeTab = example.defaultTab && targets.includes(example.defaultTab) ? example.defaultTab : targets[0];
@@ -294,33 +289,26 @@ function createMicroCard(example, pre, compilerPromise) {
   let isDirty = false;
   const liveCache = new Map();
 
+  let currentOutput = pre?.output ?? '';
+  let currentDiagnostics = pre?.diagnostics ?? '';
+  let currentWgsl = pre?.wgsl ?? '';
+  let currentPtx = pre?.ptx ?? '';
+
   const card = document.createElement('article');
   card.className = 'micro-card';
   card.id = `example-${example.id}`;
 
-  // Header
+  // Clean Top Row: Title + 1-line Subtitle on left, flat buttons on right
   const header = document.createElement('div');
   header.className = 'micro-card-header';
 
   const meta = document.createElement('div');
   meta.className = 'micro-card-meta';
-  const titleRow = document.createElement('div');
-  titleRow.className = 'micro-card-title-row';
 
   const h4 = document.createElement('h4');
   h4.className = 'micro-card-title';
   h4.textContent = example.title || example.id;
-  titleRow.appendChild(h4);
-
-  if (Array.isArray(example.badges)) {
-    for (const b of example.badges) {
-      const span = document.createElement('span');
-      span.className = badgeClass(b);
-      span.textContent = b;
-      titleRow.appendChild(span);
-    }
-  }
-  meta.appendChild(titleRow);
+  meta.appendChild(h4);
 
   if (example.subtitle) {
     const sub = document.createElement('p');
@@ -329,33 +317,33 @@ function createMicroCard(example, pre, compilerPromise) {
     meta.appendChild(sub);
   }
 
-  // Toolbar Actions
   const actions = document.createElement('div');
   actions.className = 'micro-card-actions';
 
   const runBtn = document.createElement('button');
   runBtn.type = 'button';
-  runBtn.className = 'btn btn-primary btn-sm';
-  runBtn.innerHTML = '▶ Run';
+  runBtn.className = 'btn btn-primary btn-xs';
+  runBtn.textContent = 'Run';
   actions.appendChild(runBtn);
 
   let breakBtn = null;
   if (brokenSource || example.brokenFile) {
     breakBtn = document.createElement('button');
     breakBtn.type = 'button';
-    breakBtn.className = 'btn btn-danger btn-sm';
-    breakBtn.textContent = `⚡ ${example.brokenLabel || 'Break it!'}`;
+    breakBtn.className = 'btn btn-danger btn-xs';
+    breakBtn.textContent = 'Break it';
+    if (example.brokenLabel) breakBtn.title = example.brokenLabel;
     actions.appendChild(breakBtn);
   }
 
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
-  resetBtn.className = 'btn btn-sm';
-  resetBtn.textContent = '↺ Reset';
+  resetBtn.className = 'btn btn-xs';
+  resetBtn.textContent = 'Reset';
   actions.appendChild(resetBtn);
 
   const pgBtn = document.createElement('a');
-  pgBtn.className = 'btn btn-ghost btn-sm';
+  pgBtn.className = 'btn btn-ghost btn-xs';
   pgBtn.href = './playground/index.html';
   pgBtn.textContent = 'Playground ↗';
   actions.appendChild(pgBtn);
@@ -364,11 +352,11 @@ function createMicroCard(example, pre, compilerPromise) {
   header.appendChild(actions);
   card.appendChild(header);
 
-  // Split Body
+  // Clean 55/45 Split Body
   const body = document.createElement('div');
   body.className = 'micro-card-body';
 
-  // Left Pane: Live Editable Code Editor
+  // Left Pane: Syntax-Highlighted Live Editable Code
   const editorPane = document.createElement('div');
   editorPane.className = 'micro-editor-pane';
   const editorMount = document.createElement('div');
@@ -376,7 +364,7 @@ function createMicroCard(example, pre, compilerPromise) {
   editorMount.style.flex = '1';
   editorPane.appendChild(editorMount);
 
-  // Right Pane: Tabs + Output / Diagnostics / IR
+  // Right Pane: Subtle Flat Tabs + Live Canvas Visual + Output / Diagnostics
   const outputPane = document.createElement('div');
   outputPane.className = 'micro-output-pane';
 
@@ -388,7 +376,8 @@ function createMicroCard(example, pre, compilerPromise) {
   statusEl.className = 'pane-status';
 
   const tabButtons = new Map();
-  for (const t of targets) {
+  function ensureTabButton(t) {
+    if (tabButtons.has(t)) return tabButtons.get(t);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'tab-btn' + (t === activeTab ? ' active' : '');
@@ -401,15 +390,30 @@ function createMicroCard(example, pre, compilerPromise) {
     });
     tabList.appendChild(btn);
     tabButtons.set(t, btn);
+    return btn;
+  }
+
+  for (const t of targets) {
+    ensureTabButton(t);
   }
 
   tabsBar.appendChild(tabList);
   tabsBar.appendChild(statusEl);
 
+  // Built-in 2D/3D live canvas visual (driven by `./micro-visuals.js` when available)
+  const visualWrap = document.createElement('div');
+  visualWrap.className = 'micro-visual-wrap';
+  const visualCanvas = document.createElement('canvas');
+  visualCanvas.className = 'micro-canvas';
+  visualCanvas.width = 460;
+  visualCanvas.height = 190;
+  visualWrap.appendChild(visualCanvas);
+
   const outputBody = document.createElement('div');
   outputBody.className = 'output-body';
 
   outputPane.appendChild(tabsBar);
+  outputPane.appendChild(visualWrap);
   outputPane.appendChild(outputBody);
 
   body.appendChild(editorPane);
@@ -435,41 +439,79 @@ function createMicroCard(example, pre, compilerPromise) {
     onChange(val) {
       isDirty = val !== originalSource && val !== brokenSource;
       liveCache.clear();
-      if (isDirty) setStatus('Modified — click Run', '');
+      if (isDirty) setStatus('Modified', '');
     },
     onRunShortcut() {
       handleRun();
     },
   });
 
+  function getVisualState() {
+    return {
+      source: editor.getValue(),
+      output: currentOutput,
+      diagnostics: currentDiagnostics,
+      isBroken,
+      wgsl: currentWgsl,
+      ptx: currentPtx,
+    };
+  }
+
+  // Mount companion visual if `./micro-visuals.js` is available
+  let visualHandle = null;
+  if (microVisuals && typeof microVisuals.mountMicroVisual === 'function') {
+    try {
+      visualHandle = microVisuals.mountMicroVisual(example.id, visualCanvas, getVisualState()) || null;
+    } catch (_) {
+      visualHandle = null;
+    }
+  }
+  if (!visualHandle) {
+    visualWrap.classList.add('is-empty');
+  }
+
+  function updateVisual() {
+    if (visualHandle && typeof visualHandle.update === 'function') {
+      try {
+        visualHandle.update(getVisualState());
+      } catch (_) {}
+    }
+  }
+
   function renderPrecompiledTab(tab) {
     if (tab === 'diagnostics') {
       const diag = isBroken ? (pre?.brokenDiagnostics ?? '') : (pre?.diagnostics ?? '');
+      currentDiagnostics = diag;
       outputBody.innerHTML = renderAriadneHtml(diag);
-      setStatus(isBroken ? 'Compile error (0ms)' : 'Verified (0ms)', isBroken ? 'err' : 'ok');
+      setStatus(isBroken ? 'Error' : 'OK', isBroken ? 'err' : 'ok');
       return;
     }
     if (tab === 'output') {
       if (isBroken) {
-        outputBody.innerHTML = renderAriadneHtml(pre?.brokenDiagnostics || 'Compilation rejected broken program.');
-        setStatus('Rejected before execution', 'err');
+        const diag = pre?.brokenDiagnostics || 'Compilation rejected broken program.';
+        currentDiagnostics = diag;
+        outputBody.innerHTML = renderAriadneHtml(diag);
+        setStatus('Rejected', 'err');
         return;
       }
       const text = pre?.output ?? '';
+      currentOutput = text;
       outputBody.innerHTML = text
         ? `<pre class="output-pre">${escapeHtml(text)}</pre>`
-        : `<div class="output-empty">Click ▶ Run to execute in WebAssembly.</div>`;
-      setStatus(text ? 'Precompiled · 0ms' : 'Ready', text ? 'ok' : '');
+        : `<div class="output-empty">Click Run to execute in WebAssembly.</div>`;
+      setStatus(text ? 'Ready' : '', text ? 'ok' : '');
       return;
     }
     const val = pre?.[tab];
     if (val) {
       const lang = TAB_LANGS[tab] || 'plain';
+      if (tab === 'wgsl') currentWgsl = val;
+      if (tab === 'ptx') currentPtx = val;
       outputBody.innerHTML = `<pre class="output-code">${highlightCode(val, lang)}</pre>`;
-      setStatus('Precompiled · 0ms', 'ok');
+      setStatus(TAB_LABELS[tab] || tab.toUpperCase(), 'ok');
     } else {
-      outputBody.innerHTML = `<div class="output-empty">Click ▶ Run or switch when gloriousc.wasm is active to inspect ${escapeHtml(TAB_LABELS[tab] || tab)}.</div>`;
-      setStatus('On demand', '');
+      outputBody.innerHTML = `<div class="output-empty">Click Run to inspect ${escapeHtml(TAB_LABELS[tab] || tab)}.</div>`;
+      setStatus('', '');
     }
   }
 
@@ -485,11 +527,10 @@ function createMicroCard(example, pre, compilerPromise) {
 
     if (!forceLive && !isDirty) {
       renderPrecompiledTab(activeTab);
-      // If a non-output target wasn't precompiled, try live compiler automatically
       if (activeTab !== 'output' && activeTab !== 'diagnostics' && !pre?.[activeTab]) {
         const compiler = await compilerPromise;
         if (compiler.available) {
-          await compileAndRenderTarget(activeTab, src);
+          await compileAndRenderTarget(activeTab, src, compiler);
         }
       }
       return;
@@ -498,14 +539,14 @@ function createMicroCard(example, pre, compilerPromise) {
     const compiler = await compilerPromise;
     if (!compiler.available) {
       if (isDirty) {
-        outputBody.innerHTML = renderAriadneHtml(
-          'Note: In-browser gloriousc.wasm is not loaded in this local checkout yet.\nClick ↺ Reset to inspect precompiled results, or build docs/site/compiler/ for live editing.',
-          { title: 'Live Compiler Unavailable' }
-        );
-        setStatus('Precompiled mode', '');
+        const note = 'Note: In-browser gloriousc.wasm is not loaded yet.\nClick Reset to view precompiled output.';
+        currentDiagnostics = note;
+        outputBody.innerHTML = renderAriadneHtml(note, { title: 'Live Compiler Unavailable' });
+        setStatus('Precompiled', '');
       } else {
         renderPrecompiledTab(activeTab);
       }
+      updateVisual();
       return;
     }
 
@@ -516,6 +557,7 @@ function createMicroCard(example, pre, compilerPromise) {
     } else {
       await compileAndRenderTarget(activeTab, src, compiler);
     }
+    updateVisual();
   }
 
   async function checkLiveDiagnostics(src, compilerArg) {
@@ -526,22 +568,24 @@ function createMicroCard(example, pre, compilerPromise) {
       const res = await compiler.check(src);
       const ms = (performance.now() - t0).toFixed(1);
       const diag = extractDiagnostics(res);
+      currentDiagnostics = diag;
       const ok = isCompileOk(res) && !diag.trim();
       const html = renderAriadneHtml(diag);
       outputBody.innerHTML = html;
-      const statusText = ok ? `0 errors · ${ms}ms` : `Diagnostics · ${ms}ms`;
+      const statusText = ok ? `0 errors · ${ms}ms` : `Error · ${ms}ms`;
       const cls = ok ? 'ok' : 'err';
       setStatus(statusText, cls);
       liveCache.set(`diagnostics:${src}`, { html, status: statusText, cls });
     } catch (err) {
-      outputBody.innerHTML = renderAriadneHtml(String(err));
-      setStatus('Check failed', 'err');
+      currentDiagnostics = String(err);
+      outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
+      setStatus('Error', 'err');
     }
   }
 
   async function compileAndRenderTarget(target, src, compilerArg) {
     const compiler = compilerArg || (await compilerPromise);
-    setStatus(`Compiling ${target.toUpperCase()}…`, 'busy');
+    setStatus(`Compiling…`, 'busy');
     const t0 = performance.now();
     try {
       const res = await compiler.compileTarget(src, target);
@@ -549,29 +593,32 @@ function createMicroCard(example, pre, compilerPromise) {
       const diag = extractDiagnostics(res);
       const text = extractTextOutput(res);
       if (!isCompileOk(res) && diag) {
+        currentDiagnostics = diag;
         const html = renderAriadneHtml(diag);
         outputBody.innerHTML = html;
         setStatus(`Error · ${ms}ms`, 'err');
         liveCache.set(`${target}:${src}`, { html, status: `Error · ${ms}ms`, cls: 'err' });
         return;
       }
+      if (target === 'wgsl') currentWgsl = text;
+      if (target === 'ptx') currentPtx = text;
       const html = `<pre class="output-code">${highlightCode(text || diag, TAB_LANGS[target] || 'plain')}</pre>`;
       outputBody.innerHTML = html;
-      const statusText = `Live ${target.toUpperCase()} · ${ms}ms`;
+      const statusText = `${ms}ms`;
       setStatus(statusText, 'ok');
       liveCache.set(`${target}:${src}`, { html, status: statusText, cls: 'ok' });
     } catch (err) {
-      outputBody.innerHTML = renderAriadneHtml(String(err));
-      setStatus('Compile error', 'err');
+      currentDiagnostics = String(err);
+      outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
+      setStatus('Error', 'err');
     }
   }
 
   async function executeLiveWasm(src, compilerArg) {
     const compiler = compilerArg || (await compilerPromise);
-    setStatus('Compiling WASM…', 'busy');
+    setStatus('Running…', 'busy');
     const t0 = performance.now();
 
-    // If compiler is ready, compile live; otherwise try precompiled wasmPath if unmodified
     if (compiler.available) {
       try {
         const res = await compiler.compileWasm(src);
@@ -579,30 +626,33 @@ function createMicroCard(example, pre, compilerPromise) {
         const wasmBytes = extractWasmBytes(res);
         const diag = extractDiagnostics(res);
         if (!wasmBytes || !isCompileOk(res)) {
-          const html = renderAriadneHtml(diag || 'Compilation failed.');
+          currentDiagnostics = diag || 'Compilation failed.';
+          const html = renderAriadneHtml(currentDiagnostics);
           outputBody.innerHTML = html;
           setStatus(`Error · ${compileMs.toFixed(0)}ms`, 'err');
           liveCache.set(`output:${src}`, { html, status: `Error · ${compileMs.toFixed(0)}ms`, cls: 'err' });
           return;
         }
+        currentDiagnostics = '';
         const runRes = await runWasmBytes(wasmBytes);
         const combined = runRes.stdout + (runRes.stderr ? `\n[stderr]\n${runRes.stderr}` : '');
+        currentOutput = combined;
         const html = combined
           ? `<pre class="output-pre">${escapeHtml(combined)}</pre>`
           : `<div class="output-empty">(exited with code ${runRes.exitCode}, no stdout)</div>`;
         outputBody.innerHTML = html;
-        const statusText = `WASM · compile ${compileMs.toFixed(0)}ms · run ${runRes.elapsedMs.toFixed(1)}ms`;
+        const statusText = `${compileMs.toFixed(0)}ms`;
         setStatus(statusText, runRes.exitCode === 0 ? 'ok' : 'err');
         liveCache.set(`output:${src}`, { html, status: statusText, cls: runRes.exitCode === 0 ? 'ok' : 'err' });
         return;
       } catch (err) {
-        outputBody.innerHTML = renderAriadneHtml(String(err));
+        currentDiagnostics = String(err);
+        outputBody.innerHTML = renderAriadneHtml(currentDiagnostics);
         setStatus('Runtime error', 'err');
         return;
       }
     }
 
-    // Fallback: execute precompiled `.wasm` via createBrowserHost if unmodified
     if (!isDirty && !isBroken && pre?.wasmPath) {
       try {
         const wasmUrl = new URL(pre.wasmPath.replace(/^\.\//, ''), new URL('./micro/', window.location.href)).href;
@@ -612,31 +662,34 @@ function createMicroCard(example, pre, compilerPromise) {
           const host = createBrowserHost({ quiet: true });
           const runRes = await runWasmBytes(buf, { host });
           const combined = runRes.stdout + (runRes.stderr ? `\n[stderr]\n${runRes.stderr}` : '');
+          currentOutput = combined;
           outputBody.innerHTML = `<pre class="output-pre">${escapeHtml(combined)}</pre>`;
-          setStatus(`Precompiled WASM · ${runRes.elapsedMs.toFixed(1)}ms`, 'ok');
+          setStatus(`${runRes.elapsedMs.toFixed(1)}ms`, 'ok');
           return;
         }
       } catch (_) {}
     }
 
-    // Final fallback: render precompiled output
     renderPrecompiledTab('output');
   }
 
   async function handleRun() {
     if (activeTab === 'output' || activeTab === 'diagnostics') {
       if (isBroken && !isDirty) {
+        ensureTabButton('diagnostics');
         activeTab = 'diagnostics';
         syncTabButtons();
         const compiler = await compilerPromise;
         if (compiler.available) await checkLiveDiagnostics(editor.getValue(), compiler);
         else renderPrecompiledTab('diagnostics');
+        updateVisual();
         return;
       }
       if (targets.includes('output')) {
         activeTab = 'output';
         syncTabButtons();
         await executeLiveWasm(editor.getValue());
+        updateVisual();
       } else {
         await renderCurrentTab(true);
       }
@@ -663,26 +716,31 @@ function createMicroCard(example, pre, compilerPromise) {
         isDirty = false;
         card.classList.add('is-broken');
         breakBtn.classList.add('is-broken');
-        breakBtn.textContent = '✓ Fix it';
+        breakBtn.textContent = 'Fix it';
         editor.setValue(badSrc);
-        activeTab = targets.includes('diagnostics') ? 'diagnostics' : targets[0];
+        ensureTabButton('diagnostics');
+        activeTab = 'diagnostics';
         syncTabButtons();
         const compiler = await compilerPromise;
         if (compiler.available && !pre?.brokenDiagnostics) {
           await checkLiveDiagnostics(badSrc, compiler);
         } else {
-          renderPrecompiledTab(activeTab);
+          renderPrecompiledTab('diagnostics');
         }
+        updateVisual();
       } else {
         isBroken = false;
         isDirty = false;
+        currentDiagnostics = pre?.diagnostics ?? '';
+        currentOutput = pre?.output ?? '';
         card.classList.remove('is-broken');
         breakBtn.classList.remove('is-broken');
-        breakBtn.textContent = `⚡ ${example.brokenLabel || 'Break it!'}`;
+        breakBtn.textContent = 'Break it';
         editor.setValue(originalSource);
         activeTab = example.defaultTab && targets.includes(example.defaultTab) ? example.defaultTab : targets[0];
         syncTabButtons();
         renderPrecompiledTab(activeTab);
+        updateVisual();
       }
     });
   }
@@ -691,15 +749,20 @@ function createMicroCard(example, pre, compilerPromise) {
     isBroken = false;
     isDirty = false;
     liveCache.clear();
+    currentOutput = pre?.output ?? '';
+    currentDiagnostics = pre?.diagnostics ?? '';
+    currentWgsl = pre?.wgsl ?? '';
+    currentPtx = pre?.ptx ?? '';
     card.classList.remove('is-broken');
     if (breakBtn) {
       breakBtn.classList.remove('is-broken');
-      breakBtn.textContent = `⚡ ${example.brokenLabel || 'Break it!'}`;
+      breakBtn.textContent = 'Break it';
     }
     editor.setValue(originalSource);
     activeTab = example.defaultTab && targets.includes(example.defaultTab) ? example.defaultTab : targets[0];
     syncTabButtons();
     renderPrecompiledTab(activeTab);
+    updateVisual();
   });
 
   pgBtn.addEventListener('click', async (e) => {
@@ -709,7 +772,7 @@ function createMicroCard(example, pre, compilerPromise) {
     window.location.href = `./playground/index.html#code=${encodeURIComponent(encoded)}${targetParam}`;
   });
 
-  // Initial instant 0ms precompiled render
+  // Initial instant precompiled render
   renderPrecompiledTab(activeTab);
 
   return card;
@@ -731,13 +794,20 @@ async function loadMicroExamples() {
   }
 }
 
+async function loadMicroVisuals() {
+  try {
+    return await import('./micro-visuals.js');
+  } catch (_) {
+    return null;
+  }
+}
+
 async function initLanding() {
   const compilerPromise = loadGloriousCompiler('.');
 
-  // Wire copy buttons on Quick Start cards
   document.querySelectorAll('[data-copy-cmd]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      copyToClipboard(btn.getAttribute('data-copy-cmd') || '', 'Command copied!');
+      copyToClipboard(btn.getAttribute('data-copy-cmd') || '', 'Command copied');
     });
   });
 
@@ -745,13 +815,17 @@ async function initLanding() {
   const tocEl = document.getElementById('micro-toc');
   if (!mountEl) return;
 
-  const { manifest, precompiled, isFallback } = await loadMicroExamples();
+  const [{ manifest, precompiled, isFallback }, microVisuals] = await Promise.all([
+    loadMicroExamples(),
+    loadMicroVisuals(),
+  ]);
+
   mountEl.innerHTML = '';
 
   if (isFallback) {
     const banner = document.createElement('div');
     banner.className = 'micro-fallback-banner';
-    banner.innerHTML = `<strong>Interactive Preview Mode:</strong> Showing built-in signature examples. Once <code>docs/site/micro/manifest.json</code> is generated (Track S3), all full-tour micro-examples load here automatically.`;
+    banner.textContent = 'Preview mode: showing built-in signature examples.';
     mountEl.appendChild(banner);
   }
 
@@ -774,11 +848,8 @@ async function initLanding() {
     const head = document.createElement('div');
     head.className = 'micro-section-head';
     head.innerHTML = `
-      <div>
-        <h3 class="micro-section-title">${escapeHtml(sec.sectionTitle)}</h3>
-        ${sec.sectionBlurb ? `<p class="micro-section-blurb">${escapeHtml(sec.sectionBlurb)}</p>` : ''}
-      </div>
-      <span class="badge">${(sec.examples || []).length} live example${(sec.examples || []).length === 1 ? '' : 's'}</span>
+      <h3 class="micro-section-title">${escapeHtml(sec.sectionTitle)}</h3>
+      ${sec.sectionBlurb ? `<p class="micro-section-blurb">${escapeHtml(sec.sectionBlurb)}</p>` : ''}
     `;
     section.appendChild(head);
 
@@ -786,7 +857,7 @@ async function initLanding() {
     grid.className = 'micro-grid';
     for (const ex of (sec.examples || [])) {
       const pre = precompiled[ex.id] || {};
-      grid.appendChild(createMicroCard(ex, pre, compilerPromise));
+      grid.appendChild(createMicroCard(ex, pre, compilerPromise, microVisuals));
     }
     section.appendChild(grid);
     mountEl.appendChild(section);

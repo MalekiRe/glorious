@@ -3,120 +3,119 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Glorious — Linear Ownership, Library Control Flow, Effects &amp; Direct GPU</title>
-  <meta name="description" content="No prior language lets users define if, while, and return as ordinary functions under linear ownership. Systems, GPU (PTX/SPIR-V/WGSL), and WebAssembly in a ~38k LOC self-hosted compiler backed by 629 Lean 4 theorems.">
+  <title>Glorious — Linear Ownership, Library Control Flow &amp; Effects</title>
+  <meta name="description" content="A systems, GPU, and WebAssembly language where if, while, and return are ordinary functions under linear ownership and algebraic effects.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./css/site.css">
 </head>
 <body>
-  <!-- Sticky Navigation -->
+  <!-- Clean 56px Bevy-Style Header -->
   <header class="site-nav">
     <div class="nav-inner">
       <a class="brand" href="./index.html">
-        <span class="brand-mark">G</span>
+        <span class="brand-emblem" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <rect x="2" y="2" width="16" height="16" rx="3" stroke="#e8b04b" stroke-width="1.8"/>
+            <path d="M10 6V10H14" stroke="#e8b04b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="7" cy="13" r="1.4" fill="#e8b04b"/>
+          </svg>
+        </span>
         <span>Glorious</span>
-        <span class="brand-version">v2</span>
       </a>
       <nav class="nav-links" aria-label="Main navigation">
-        <a class="nav-link active" href="./index.html">Home</a>
-        <a class="nav-link" href="#micro-tour">Live Tour</a>
         <a class="nav-link" href="./examples/index.html">Examples</a>
         <a class="nav-link" href="./playground/index.html">Playground</a>
         <a class="nav-link" href="./book/index.html">Book</a>
-        <a class="nav-link" href="./api/index.html">API Docs</a>
-        <a class="nav-link" href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub ↗</a>
+        <a class="nav-link" href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub</a>
       </nav>
-      <div class="nav-right">
-        <span class="compiler-pill" data-compiler-pill data-state="loading" title="In-browser Glorious WebAssembly compiler status">
-          <span class="dot"></span>
-          <span data-compiler-pill-text>Loading gloriousc.wasm…</span>
-        </span>
-      </div>
     </div>
   </header>
 
   <main>
-    <!-- Hero -->
+    <!-- Centered Bevy-Style Hero -->
     <section class="hero">
-      <div class="hero-bg" aria-hidden="true"></div>
-      <div class="hero-grid-bg" aria-hidden="true"></div>
       <div class="container hero-content">
-        <div class="hero-pills">
-          <span class="badge badge-gold">Use&lt;[1, 1]&gt; True Linear Types</span>
-          <span class="badge badge-emerald">Zero-Color Algebraic Effects</span>
-          <span class="badge badge-cyan">Direct PTX · SPIR-V · WGSL · WASM</span>
-          <span class="badge badge-violet">629 Lean 4 Proofs · 0 sorry</span>
+        <div class="hero-mark" aria-hidden="true">
+          <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+            <rect x="4" y="4" width="40" height="40" rx="8" fill="#2a2a2e" stroke="#e8b04b" stroke-width="2"/>
+            <path d="M24 14V24H34" stroke="#e8b04b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="17" cy="31" r="2.8" fill="#e8b04b"/>
+          </svg>
         </div>
 
-        <h1 class="hero-title">
-          Define <span class="accent">if, while &amp; return</span> as ordinary functions under linear ownership.
-        </h1>
+        <h1 class="hero-title">Glorious</h1>
 
         <p class="hero-lead">
-          Smalltalk, Lisp, Koka, and Kotlin have library control flow without ownership; Rust has ownership and can't express it.
-          <strong>Two closures couldn't both own the same linear value, even when only one runs.</strong>
-          Glorious solves that — combining <code>Use&lt;[1, 1]&gt;</code> linearity, mutually exclusive capture sharing, first-class labels, and algebraic effects — so <code>async</code> coloring, <code>Pin</code>, <code>Drop</code>'s blind spots, proc macros, and <code>no_std</code> splits collapse into one unified systems, GPU, and WebAssembly language.
+          A systems, GPU, and WebAssembly language with true linear ownership,
+          user-defined library control flow (<code>if</code>, <code>while</code>, <code>return</code>),
+          and zero-color algebraic effects.
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="./playground/index.html">Open Godbolt Playground →</a>
-          <a class="btn btn-cyan" href="./examples/index.html">Explore 60 FPS Flagships</a>
-          <a class="btn" href="#micro-tour">Interactive Tour ↓</a>
-          <a class="btn btn-ghost" href="./book/index.html">Read the Book</a>
+          <a class="btn btn-primary" href="./examples/index.html">Explore Examples</a>
+          <a class="btn" href="./playground/index.html">Open Playground</a>
         </div>
+      </div>
+    </section>
 
-        <div class="hero-metrics">
-          <div class="metric-card">
-            <div class="metric-val"><span class="hl">+4.25%</span> vs rustc -O</div>
-            <div class="metric-lbl">LLVM 22 codegen (+8.08% w/ overflow checks)</div>
+    <!-- Compact 4-Feature Overview Grid -->
+    <section class="features-section" aria-label="Key features">
+      <div class="container">
+        <div class="features-grid">
+          <div class="feature-card">
+            <h3>Linear Ownership &amp; Library Control Flow</h3>
+            <p>True <code>Use&lt;[1, 1]&gt;</code> linearity with mutually exclusive capture sharing lets ordinary functions define <code>if</code>, <code>while</code>, and <code>return</code> without leaks or macros.</p>
           </div>
-          <div class="metric-card">
-            <div class="metric-val"><span class="hl">629</span> theorems</div>
-            <div class="metric-lbl">Machine-checked Lean 4 Core proofs (0 sorry)</div>
+          <div class="feature-card">
+            <h3>Zero-Color Algebraic Effects</h3>
+            <p>Write effect-polymorphic code once with <code>/ E</code>. Swap handlers at the edge for unit tests, Linux async, GPU hostcalls, or browser WASM.</p>
           </div>
-          <div class="metric-card">
-            <div class="metric-val"><span class="hl">~38k</span> LOC</div>
-            <div class="metric-lbl">Self-hosted compiler · 7 native, GPU &amp; WASM backends</div>
+          <div class="feature-card">
+            <h3>Direct CPU, GPU &amp; WASM</h3>
+            <p>One ~38k LOC self-hosted compiler emits LLVM 22 native, x86-64, WebAssembly, NVIDIA PTX, Vulkan SPIR-V, and WebGPU WGSL directly from SSA.</p>
           </div>
-          <div class="metric-card">
-            <div class="metric-val"><span class="hl">1 std</span> everywhere</div>
-            <div class="metric-lbl">Linux · Android · GPU Hostcall · Browser WASM</div>
+          <div class="feature-card">
+            <h3>Verified Core &amp; Comptime</h3>
+            <p>Pure effect-checked <code>comptime</code>, variadic <code>Spread</code> tuples, built-in reflection, and 629 machine-checked Lean 4 soundness theorems.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Live Editable Inline Micro-Examples Tour -->
+    <!-- All 22 Live Editable Inline Micro-Examples -->
     <section class="section" id="micro-tour">
       <div class="container">
         <div class="section-header">
-          <div class="eyebrow">Interactive Language Tour</div>
-          <h2 class="section-title">Edit, break, and inspect Glorious right on the page.</h2>
+          <h2 class="section-title">Interactive Language Tour</h2>
           <p class="section-sub">
-            Every snippet below is live: pre-rendered in 0ms, editable with Glorious syntax highlighting, executable in your browser via <code>gloriousc.wasm</code>, and inspectable across <strong>Ariadne diagnostics</strong>, <strong>WGSL</strong>, <strong>PTX</strong>, <strong>SSA IR</strong>, and <strong>Core IR</strong>.
+            Every example below is live and editable right on the page. Run it in WebAssembly via <code>gloriousc.wasm</code>, break linear or effect guarantees to inspect Ariadne diagnostics, or view generated WGSL, PTX, SSA, and Core IR.
           </p>
         </div>
 
-        <div class="micro-toc" id="micro-toc" aria-label="Tour sections"></div>
+        <div class="tour-top-bar">
+          <nav class="micro-toc" id="micro-toc" aria-label="Tour sections"></nav>
+          <span class="compiler-status" data-compiler-pill data-state="loading">
+            <span class="dot"></span>
+            <span data-compiler-pill-text>Loading gloriousc.wasm…</span>
+          </span>
+        </div>
+
         <div id="micro-examples-root">
           <div class="micro-fallback-banner">Loading interactive examples…</div>
         </div>
       </div>
     </section>
 
-    <hr class="divider">
-
-    <!-- At a Glance Comparison Table -->
+    <!-- Clean Comparison Table -->
     <section class="section" id="compare">
       <div class="container">
         <div class="section-header">
-          <div class="eyebrow">At a Glance</div>
-          <h2 class="section-title">Why nothing else has this combination.</h2>
+          <h2 class="section-title">How Glorious Compares</h2>
           <p class="section-sub">
-            An honest capability matrix across modern systems and effect-typed languages. Want side-by-side code comparisons? Try the
-            <a href="./playground/index.html#compare=1">Rust / Zig / CUDA Switcher in the Playground</a>.
+            Side-by-side capability overview across modern systems and effect-typed languages.
+            See code comparisons in the <a href="./playground/index.html#compare=1">Playground</a>.
           </p>
         </div>
 
@@ -125,101 +124,93 @@
             <thead>
               <tr>
                 <th>Capability</th>
-                <th class="col-glorious">Glorious</th>
                 <th>Rust</th>
                 <th>Zig</th>
                 <th>Koka</th>
                 <th>Austral</th>
+                <th class="col-glorious">Glorious</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td>User-defined <code>if</code>, <code>while</code>, <code>break</code>, <code>return</code> under linear ownership</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
                 <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
               </tr>
               <tr>
                 <td>True linear types (<code>Use&lt;[1, 1]&gt;</code>) alongside affine &amp; copy</td>
-                <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-partial">Affine only</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td class="cell-partial">Affine</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
                 <td class="cell-yes">Yes</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Algebraic effects &amp; zero-color async (<code>epoll</code> + work-stealing pool)</td>
-                <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td>Algebraic effects &amp; zero-color async</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
                 <td class="cell-yes">Yes</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Pure effect-checked <code>comptime</code> + built-in reflection (<code>std::reflect</code>)</td>
-                <td class="col-glorious cell-yes">Yes</td>
+                <td>Effect-checked <code>comptime</code> &amp; built-in reflection</td>
                 <td class="cell-partial">Proc macros</td>
                 <td class="cell-partial">comptime</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Variadic <code>Spread</code> tuples <code>(H, ..R)</code> &amp; unified <code>Bool</code>/<code>Option</code>/<code>Result</code></td>
-                <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
+                <td>Variadic <code>Spread</code> tuples <code>(H, ..R)</code></td>
+                <td class="cell-no">—</td>
                 <td class="cell-partial">Partial</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Direct GPU (<code>PTX</code> / <code>SPIR-V</code> / <code>WGSL</code>), linear barriers, GPU <code>alloc</code> &amp; <code>std</code></td>
-                <td class="col-glorious cell-yes">Yes</td>
+                <td>Direct GPU (PTX / SPIR-V / WGSL) with linear barriers &amp; <code>GpuSoa</code></td>
                 <td class="cell-partial">External</td>
                 <td class="cell-partial">Partial</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Unified CPU+GPU SIMD (<code>F32x8</code>/<code>F16x2</code>), <code>FastF32</code>, &amp; <code>SoaVec</code>/<code>GpuSoa</code></td>
-                <td class="col-glorious cell-yes">Yes</td>
+                <td>Unified CPU + GPU SIMD &amp; <code>SoaVec</code></td>
                 <td class="cell-partial">CPU only</td>
                 <td class="cell-partial">CPU only</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">Yes</td>
               </tr>
               <tr>
-                <td>Live binary hotpatching on normal binaries (no <code>--hot</code> dev mode)</td>
+                <td>Same effectful <code>std</code> on Linux, Android, GPU &amp; Browser WASM</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
                 <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
               </tr>
               <tr>
-                <td>Same effectful <code>std</code> on Linux, Android, GPU (<code>Hostcall</code>), &amp; Browser (<code>wasm32</code>)</td>
-                <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
-              </tr>
-              <tr>
-                <td>Machine-checked Core soundness proofs (Lean 4: 629 theorems, 0 <code>sorry</code>)</td>
-                <td class="col-glorious cell-yes">Yes</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td>Machine-checked Core soundness proofs (Lean 4)</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
                 <td class="cell-partial">Partial</td>
-                <td class="cell-no">No</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">629 theorems</td>
               </tr>
               <tr>
-                <td>Self-hosted multi-backend compiler under 40k LOC (beats <code>rustc -O</code>)</td>
-                <td class="col-glorious cell-yes">Yes (~38k)</td>
-                <td class="cell-no">No (&gt;600k)</td>
-                <td class="cell-no">No (~350k)</td>
-                <td class="cell-no">No</td>
-                <td class="cell-no">No</td>
+                <td>Self-hosted multi-backend compiler under 40k LOC</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="cell-no">—</td>
+                <td class="col-glorious cell-yes">~38k LOC</td>
               </tr>
             </tbody>
           </table>
@@ -227,112 +218,44 @@
       </div>
     </section>
 
-    <hr class="divider">
-
-    <!-- 3-Tier Breakdown -->
-    <section class="section" id="tiers">
-      <div class="container">
-        <div class="section-header">
-          <div class="eyebrow">Architecture of Capabilities</div>
-          <h2 class="section-title">Three tiers: novel foundations, unified design, production toolchain.</h2>
-        </div>
-
-        <div class="tiers-grid">
-          <div class="tier-card tier-1">
-            <span class="badge badge-gold">Tier 1 — New to the World</span>
-            <h3 class="tier-title">Research Breakthroughs Made Everyday</h3>
-            <ul class="tier-list">
-              <li><strong>Library Control Flow Under Linear Ownership:</strong> <code>if</code>, <code>else</code>, <code>when</code>, <code>while</code>, <code>for_n</code>, <code>break</code>, and <code>return</code> are ordinary prelude functions powered by zero-cost trailing blocks, mutually exclusive capture sharing, and first-class labels (<code>@fn</code>, <code>L: Label&lt;T&gt;</code>).</li>
-              <li><strong>One Algebra for Bool, Option &amp; Result:</strong> <code>Bool = Result&lt;(), ()&gt;</code> and <code>Option&lt;T&gt; = Result&lt;T, ()&gt;</code> collapse 40 combinators into five operators while safely sharing linear values across branches.</li>
-              <li><strong>One Effect-Swappable std Across CPU, GPU &amp; Browser:</strong> The same effectful code runs on Linux/Android, live inside GPU kernels (<code>HostcallServer</code> over PTX <code>.sys</code> coherence), and in browsers (<code>wasm32</code> + WebGPU).</li>
-              <li><strong>Zero-Overhead Live Hotpatching + Sandboxed VM:</strong> 0-cycle 5-byte NOP prologues and <code>SHT_NOTE</code> metadata let <code>glorious-patch</code> hot-swap normal binaries live, while <code>glorious-vm</code> shares the exact native layout.</li>
-            </ul>
-          </div>
-
-          <div class="tier-card tier-2">
-            <span class="badge badge-cyan">Tier 2 — Built Together</span>
-            <h3 class="tier-title">One Language From Kernel to Browser</h3>
-            <ul class="tier-list">
-              <li><strong>True Linear Ownership Everywhere:</strong> Leak-proof transactions, async <code>Task&lt;T&gt;</code> handles, linear GPU barriers (<code>BlockToken&lt;P&gt;</code>), typestate shared memory (<code>SmemView</code>), and VRAM owners (<code>GpuArena</code>, <code>GpuSoa</code>).</li>
-              <li><strong>Direct Multi-Target GPU + Type-Level Fast Math:</strong> Direct SSA → PTX (<code>sm_80..sm_120a</code> Blackwell), SPIR-V 1.5, and WGSL; <code>FastF32</code> without global <code>-ffast-math</code>; unified CPU+GPU SIMD (<code>F32x8</code>, <code>F16x2</code>) and <code>comptime</code> SoA layouts.</li>
-              <li><strong>Effect-Checked comptime &amp; Privacy-Respecting Reflection:</strong> Pure <code>comptime</code> blocks, <code>for_fields</code>, built-in <code>std::reflect</code> with zero derives, and first-class variadic <code>Spread</code> tuples <code>(H, ..R)</code>.</li>
-              <li><strong>Lean 4 Core Soundness Proofs:</strong> 629 theorems with 0 <code>sorry</code> proving Core progress, preservation, quantitative linearity, borrows, concurrency, and memory layout.</li>
-            </ul>
-          </div>
-
-          <div class="tier-card tier-3">
-            <span class="badge badge-emerald">Tier 3 — Production Toolchain</span>
-            <h3 class="tier-title">Fast, Self-Hosted, Batteries Included</h3>
-            <ul class="tier-list">
-              <li><strong>7 Backends in ~38k LOC:</strong> LLVM 22 bitcode with DWARF <code>-g</code>, millisecond native x86-64 ELF, WebAssembly 1.0 + WASI, NVIDIA PTX, Vulkan SPIR-V, WebGPU WGSL, and deterministic C99 bootstrap seed.</li>
-              <li><strong>Ariadne Diagnostics &amp; GPU Inspect:</strong> Multi-error parser recovery, Damerau-Levenshtein hints, and <code>glorious-gpu-inspect</code> static spill, 32-bank conflict, and occupancy diagnostics.</li>
-              <li><strong>Complete DevTools &amp; Libraries:</strong> <code>glorious-build</code>, <code>glorious-lsp</code>, <code>glorious-fmt</code>, <code>glorious-doc</code>, <code>glorious-bindgen</code>, ~70 stdlib modules, <strong>Covey ECS</strong>, and <strong>3.9k-LOC pure-Glorious QUIC v1 / Iroh P2P</strong>.</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <hr class="divider">
-
-    <!-- Compiler Pipeline & Quick Start -->
+    <!-- Compact Quick Start -->
     <section class="section" id="quickstart">
       <div class="container">
         <div class="section-header">
-          <div class="eyebrow">Small Enough to Hold in Your Head</div>
-          <h2 class="section-title">One verified pipeline. Zero-Lean C99 bootstrap.</h2>
+          <h2 class="section-title">Quick Start</h2>
           <p class="section-sub">
-            Bootstrap the entire self-hosted compiler from a frozen deterministic C99 seed with any C compiler, verify bit-for-bit fixed-point identity, and target native, GPU, Android, or WebAssembly.
+            Bootstrap the self-hosted compiler from a deterministic C99 seed with any C compiler, then target native, WebAssembly, or GPU.
           </p>
         </div>
 
-        <div class="pipeline-box" style="margin-bottom: 28px;">
-<pre class="pipeline-pre">  .glorious source
-        │
-        ▼  compiler/front/   (lex → lossless CST + recovery → names → HIR → types, effects, comptime → linearity &amp; borrows)
-    Checked HIR  ──►  Ariadne diagnostics (compiler/front/render/)
-        │
-        ▼  compiler/stage2/direct/ (monomorphizing lowering &amp; layout)
-  Glorious Core IR   ◄── formally verified in Lean 4 (629 theorems, 0 sorry)
-        │
-        ▼  compiler/stage2/ssa/ (SSA IR + optimizer + SIMD/BCE/scalarization)
-        ├──► stage2/native/ (LLVM 22 bitcode + DWARF -g, cross-compile, Android APKs)
-        ├──► stage2/x86/    (millisecond native x86-64 ELF + live hotpatch metadata)
-        ├──► stage2/cuda/   (NVIDIA PTX sm_80..sm_120a + .sys coherence + GPU alloc/hostcall)
-        ├──► stage2/spirv/  (Vulkan SPIR-V 1.5)   &amp;   stage2/wgsl/ (WebGPU WGSL)
-        ├──► stage2/wasm/   (WebAssembly 1.0 + WASI preview1 + Browser std JS/TS glue)
-        ├──► stage2/cgen/   (deterministic C99 bootstrap seed)
-        └──► bytecode (.gbc) ◄── zero-overhead ──► Sandboxed VM (glorious-vm)</pre>
-        </div>
-
-        <div class="quickstart-grid">
-          <div class="cmd-card">
-            <div class="cmd-head">
-              <span class="cmd-title">1. Zero-Lean C99 Bootstrap</span>
-              <button class="btn btn-xs" type="button" data-copy-cmd="sh compiler/bootstrap/bootstrap.sh">Copy</button>
+        <div class="quickstart-block">
+          <div class="quickstart-row">
+            <div class="quickstart-cmd">
+              <span class="quickstart-comment"># 1. Bootstrap self-hosted compiler from C99 seed</span>
+              <code class="quickstart-code">sh compiler/bootstrap/bootstrap.sh</code>
             </div>
-            <pre class="cmd-code">sh compiler/bootstrap/bootstrap.sh</pre>
+            <button class="btn btn-xs" type="button" data-copy-cmd="sh compiler/bootstrap/bootstrap.sh">Copy</button>
           </div>
-          <div class="cmd-card">
-            <div class="cmd-head">
-              <span class="cmd-title">2. Compile Native + DWARF -g</span>
-              <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 native -g app.glorious -o /tmp/app --stats">Copy</button>
+          <div class="quickstart-row">
+            <div class="quickstart-cmd">
+              <span class="quickstart-comment"># 2. Compile native binary with DWARF debug info</span>
+              <code class="quickstart-code">build/bootstrap/glorious2 native -g app.glorious -o /tmp/app</code>
             </div>
-            <pre class="cmd-code">build/bootstrap/glorious2 native -g app.glorious -o /tmp/app --stats</pre>
+            <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 native -g app.glorious -o /tmp/app">Copy</button>
           </div>
-          <div class="cmd-card">
-            <div class="cmd-head">
-              <span class="cmd-title">3. Compile to WebAssembly / WASI</span>
-              <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 wasm app.glorious -o app.wasm">Copy</button>
+          <div class="quickstart-row">
+            <div class="quickstart-cmd">
+              <span class="quickstart-comment"># 3. Compile to WebAssembly / WASI</span>
+              <code class="quickstart-code">build/bootstrap/glorious2 wasm app.glorious -o app.wasm</code>
             </div>
-            <pre class="cmd-code">build/bootstrap/glorious2 wasm app.glorious -o app.wasm</pre>
+            <button class="btn btn-xs" type="button" data-copy-cmd="build/bootstrap/glorious2 wasm app.glorious -o app.wasm">Copy</button>
           </div>
-          <div class="cmd-card">
-            <div class="cmd-head">
-              <span class="cmd-title">4. Static GPU Kernel Inspection (CPU-Only)</span>
-              <button class="btn btn-xs" type="button" data-copy-cmd="glorious-gpu-inspect kernels.glorious --arch sm_86 --check-no-spills">Copy</button>
+          <div class="quickstart-row">
+            <div class="quickstart-cmd">
+              <span class="quickstart-comment"># 4. Static GPU kernel inspection (spills, bank conflicts, occupancy)</span>
+              <code class="quickstart-code">glorious-gpu-inspect kernels.glorious --arch sm_86 --check-no-spills</code>
             </div>
-            <pre class="cmd-code">glorious-gpu-inspect kernels.glorious --arch sm_86 --check-no-spills</pre>
+            <button class="btn btn-xs" type="button" data-copy-cmd="glorious-gpu-inspect kernels.glorious --arch sm_86 --check-no-spills">Copy</button>
           </div>
         </div>
       </div>
@@ -341,14 +264,12 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>
-        <strong style="color: var(--text-0);">Glorious</strong> — Self-hosted systems, GPU &amp; WebAssembly language.
-      </div>
+      <div>Glorious — Systems, GPU &amp; WebAssembly language.</div>
       <div class="footer-links">
-        <a href="./examples/index.html">Flagship Examples</a>
-        <a href="./playground/index.html">Godbolt Playground</a>
-        <a href="./book/index.html">The Book</a>
-        <a href="./api/index.html">Stdlib API Docs</a>
+        <a href="./examples/index.html">Examples</a>
+        <a href="./playground/index.html">Playground</a>
+        <a href="./book/index.html">Book</a>
+        <a href="./api/index.html">API Docs</a>
         <a href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
