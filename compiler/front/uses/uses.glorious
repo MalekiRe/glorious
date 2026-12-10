@@ -11,7 +11,7 @@ use crate::front::syntax::{Kind, Tree};
 use crate::front::names::{Program, NO, K_FN, K_BLOCK_FN, K_OP, K_CTOR, K_CONST, K_METHOD, K_TRAIT};
 use crate::front::names::model::{ftree, S_TYPE};
 use crate::front::names::scope::{path_text};
-use crate::front::hir::{Hir, HExpr, HStmt, HPat, HSpan, HNONE, ensure_body, ensure_value_body, pat_binders, local_name, each_own_tok, each_kid, node_key};
+use crate::front::hir::{Hir, HExpr, HStmt, HPat, HPatExt, HSpan, HNONE, ensure_body, ensure_value_body, pat_binders, local_name, each_own_tok, each_kid, node_key};
 use crate::front::types::model::{Store, TNode, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, find, strip_refs, kid, parts, scalar_name, fn_row, fn_params, fn_ret, show};
 use crate::front::types::declare::{Cx, Sig, new_cx, collect_impls, fn_sig, method_sig, impl_fn_sig, ctor_info, type_child, type_children, path_decl, decl_at, inherent_lookup};
 use crate::front::types::infer::{check_fn};
@@ -234,12 +234,20 @@ fn within(cx: &Cx, ls: &mut LocalStore, ux: &Ux, decl: usize, t: usize, seen: &m
 fn first_of(cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: usize, what: TyProp) -> String { if(t == NONE) { String::new() } else { let mut v = Vec::new(); walk_ty(cx, ls, ux, t, what, &mut v) } }
 
 fn collect_pat_binds_h(h: &Hir, pat: usize, out: &mut Vec<usize>) {
-    match(h.pt[pat]) {
-        HPat::Bind(l, _, _) => when(l != HNONE) { Vec::push(out, l) },
-        HPat::Rest(_, l, _) => when(l != HNONE) { Vec::push(out, l) },
-        HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
-        HPat::Tuple(sp) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
-        _ => ()
+    match(h.pt_ext[pat]) {
+        HPatExt::Or(sp) => when(sp.len > 0) { collect_pat_binds_h(h, h.ids[sp.start], out) },
+        HPatExt::At(l, _, _, sub) => when(l != HNONE) { Vec::push(out, l) }; collect_pat_binds_h(h, sub, out),
+        HPatExt::Range(_, _, _, _) => (),
+        HPatExt::Plain => match(h.pt[pat]) {
+            HPat::Bind(l, _, _) => when(l != HNONE) { Vec::push(out, l) },
+            HPat::Rest(inner, l, _) => if(inner != HNONE) { collect_pat_binds_h(h, inner, out) } else when(l != HNONE) { Vec::push(out, l) },
+            HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
+            HPat::Tuple(sp, _) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
+            HPat::Array(sp, _) => for_n(sp.len) { i => collect_pat_binds_h(h, h.ids[sp.start + i], out) },
+            HPat::Record(_, _, fsp, _) => for_n(fsp.len) { i => collect_pat_binds_h(h, h.rf[fsp.start + i].val, out) },
+            HPat::Ref(inner, _) => collect_pat_binds_h(h, inner, out),
+            _ => ()
+        }
     }
 }
 
@@ -259,7 +267,7 @@ fn mentions_free_res(h: &Hir, e: usize, res: &Vec<usize>, bound: &mut Vec<usize>
             let cl = h.cl[h.ids[cs.start + i]];
             let mark = bound.len();
             for_n(cl.pats.len) { pi => collect_pat_binds_h(h, h.ids[cl.pats.start + pi], bound) };
-            let r = mentions_free_res_stmts(h, cl.stmts, res, bound);
+            let r = (cl.guard != HNONE and { mentions_free_res(h, cl.guard, res, bound) }) or { mentions_free_res_stmts(h, cl.stmts, res, bound) };
             while({ bound.len() > mark }) { let _ = Vec::pop(bound); () };
             r
         },
@@ -267,7 +275,7 @@ fn mentions_free_res(h: &Hir, e: usize, res: &Vec<usize>, bound: &mut Vec<usize>
             let cl = h.cl[h.ids[cs.start + i]];
             let mark = bound.len();
             for_n(cl.pats.len) { pi => collect_pat_binds_h(h, h.ids[cl.pats.start + pi], bound) };
-            let r = mentions_free_res_stmts(h, cl.stmts, res, bound);
+            let r = (cl.guard != HNONE and { mentions_free_res(h, cl.guard, res, bound) }) or { mentions_free_res_stmts(h, cl.stmts, res, bound) };
             while({ bound.len() > mark }) { let _ = Vec::pop(bound); () };
             r
         } },
@@ -350,8 +358,8 @@ fn reach_expr(p: &Program, h: &Hir, ui: &UInfo, file: usize, ex0: usize, e: usiz
     when(e < ex0 or { e - ex0 >= live.len() } or { live[e - ex0] and { not(pl[e - ex0]) } }) { return((), @reach_expr) };
     live[e - ex0] = true;
     match(view_ex(p, h, ui, file, e)) {
-        ExShape::Closure(cs) => for_n(cs.len) { i => reach_stmts(p, h, ui, file, ex0, h.cl[h.ids[cs.start + i]].stmts, live, pl) },
-        ExShape::Handle(subj, cs) => reach_expr(p, h, ui, file, ex0, subj, live, pl); for_n(cs.len) { i => reach_stmts(p, h, ui, file, ex0, h.cl[h.ids[cs.start + i]].stmts, live, pl) },
+        ExShape::Closure(cs) => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { reach_expr(p, h, ui, file, ex0, cl.guard, live, pl) }; reach_stmts(p, h, ui, file, ex0, cl.stmts, live, pl) },
+        ExShape::Handle(subj, cs) => reach_expr(p, h, ui, file, ex0, subj, live, pl); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { reach_expr(p, h, ui, file, ex0, cl.guard, live, pl) }; reach_stmts(p, h, ui, file, ex0, cl.stmts, live, pl) },
         ExShape::CloBlock(st) => reach_stmts(p, h, ui, file, ex0, st, live, pl), ExShape::Scope(st, _) => reach_stmts(p, h, ui, file, ex0, st, live, pl),
         ExShape::Index(b, i) => reach_place(p, h, ui, file, ex0, b, live, pl); reach_expr(p, h, ui, file, ex0, i, live, pl),
         ExShape::Ref(_, _) => match(h.ex[e]) { HExpr::Borrow(x, _) => reach_place(p, h, ui, file, ex0, x, live, pl), _ => () },
@@ -376,7 +384,7 @@ fn has_jump(p: &Program, h: &Hir, ui: &UInfo, file: usize, e: usize, depth: usiz
         ExShape::Label(_) => true, ExShape::Wrap(inner, _) => has_jump(p, h, ui, file, inner, depth + 1),
         ExShape::Tuple(sp) => any_of(sp.len) { i => has_jump(p, h, ui, file, h.ids[sp.start + i], depth + 1) },
         ExShape::Call(_, callee, _) => (callee != HNONE and { has_jump(p, h, ui, file, callee, depth + 1) }) or { let mut hit = false; for_u_args(p, h, ui, e) { (a, _) => when(not(hit) and { has_jump(p, h, ui, file, a, depth + 1) }) { hit = true } }; hit },
-        ExShape::Closure(cs) => any_of(cs.len) { i => has_jump_stmts(p, h, ui, file, h.cl[h.ids[cs.start + i]].stmts, depth + 1) },
+        ExShape::Closure(cs) => any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; (cl.guard != HNONE and { has_jump(p, h, ui, file, cl.guard, depth + 1) }) or { has_jump_stmts(p, h, ui, file, cl.stmts, depth + 1) } },
         ExShape::CloBlock(st) => has_jump_stmts(p, h, ui, file, st, depth + 1), _ => false
     } }
 }
@@ -488,12 +496,12 @@ fn flow_expr_in(p: &Program, ux: &Ux, h: &Hir, ui: &UInfo, file: usize, x: usize
                         } else { flow_expr_in(p, ux, h, ui, file, x, a, inside, in_defer, false, f) }
                     }
             },
-        ExShape::Closure(cs) => flow_clo(f) { sub, saved => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; sub.seen = saved; flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, sub) } },
+        ExShape::Closure(cs) => flow_clo(f) { sub, saved => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; sub.seen = saved; when(cl.guard != HNONE) { flow_expr_in(p, ux, h, ui, file, x, cl.guard, true, in_defer, false, sub) }; flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, sub) } },
         ExShape::CloBlock(st) => flow_clo(f) { sub, saved => sub.seen = saved; flow_stmts_in(p, ux, h, ui, file, x, st.start, st.len, true, in_defer, sub) },
         ExShape::Handle(subj, cs) =>
             flow_expr_in(p, ux, h, ui, file, x, subj, inside, in_defer, false, f);
             let mut sub = new_flow();
-            for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, &mut sub) };
+            for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; when(cl.guard != HNONE) { flow_expr_in(p, ux, h, ui, file, x, cl.guard, true, in_defer, false, &mut sub) }; flow_stmts_in(p, ux, h, ui, file, x, cl.stmts.start, cl.stmts.len, true, in_defer, &mut sub) };
             let m = int_or(sub.early, sub.late);
             flow_merge(f, sub); f.seen = f.seen or { int_and(m, 24) != 0 }; when(int_and(m, 39) != 0) { f.after = true },
         ExShape::Scope(st, _) => flow_stmts_in(p, ux, h, ui, file, x, st.start, st.len, inside, in_defer, f),
@@ -569,6 +577,12 @@ fn check_clause_wilds(p: &Program, cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: &Tr
 }
 
 fn check_wild_pat(p: &Program, cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: &Tree, q: usize, pt0: usize, stmt: usize) / {UseDiag} {
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::Or(sp) => for_n(sp.len) { i => check_wild_pat(p, cx, ls, ux, t, cx.hir.ids[sp.start + i], pt0, stmt) }; return((), @check_wild_pat),
+        HPatExt::At(l, _, _, sub) => when(l == HNONE) { check_wild_pat(p, cx, ls, ux, t, sub, pt0, stmt) }; return((), @check_wild_pat),
+        HPatExt::Range(_, _, _, _) => return((), @check_wild_pat),
+        HPatExt::Plain => ()
+    };
     let pat = cx.hir.pt[q];
     let pt = if(match(pat) { HPat::Wild => false, HPat::Bind(_, _, _) => false, HPat::Ref(_, _) => false, HPat::Rest(_, _, _) => false, _ => true }) { deref_ty(cx, ls, pt0) } else { pt0 };
     match(pat) {
@@ -585,6 +599,42 @@ fn check_wild_pat(p: &Program, cx: &Cx, ls: &mut LocalStore, ux: &Ux, t: &Tree, 
             };
             when(has_rest) { for_n(fts.len()) { j => when(not(matched.contains(&j))) { refuse_wild_must(cx, ls, ux, stmt, fts[j]) } } }
         }, _ => ()
+    }
+}
+
+fn check_at_pat_moves(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize, usize>, open_lits: &Vec<usize>, ux: &Ux, q: usize, stmt: usize) / {UseDiag} {
+    match(cx.hir.pt_ext[q]) {
+        HPatExt::At(l, _, _, sub) =>
+            when(l != HNONE) {
+                let lt = local_ty(locals, l);
+                when(lt != NONE and { not(copied_plain(cx, ls, open_lits, ux, lt)) }) {
+                    let mut sbs = Vec::new();
+                    pat_binders(&cx.hir, sub, &mut sbs);
+                    for_n(sbs.len()) { i =>
+                        let b = sbs[i];
+                        let bt = local_ty(locals, b);
+                        when(bt != NONE and { not(copied_plain(cx, ls, open_lits, ux, bt)) }) {
+                            let lnm = local_name(p, &cx.hir, l);
+                            let bnm = local_name(p, &cx.hir, b);
+                            use_err(stmt, str_cat(("cannot bind both `", lnm.as_str(), "` and non-copy binding `", bnm.as_str(), "` in an `@` pattern")))
+                        }
+                    }
+                }
+            };
+            check_at_pat_moves(p, cx, ls, locals, open_lits, ux, sub, stmt);
+            return((), @check_at_pat_moves),
+        HPatExt::Or(sp) => for_n(sp.len) { i => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.ids[sp.start + i], stmt) }; return((), @check_at_pat_moves),
+        HPatExt::Range(_, _, _, _) => return((), @check_at_pat_moves),
+        HPatExt::Plain => ()
+    };
+    match(cx.hir.pt[q]) {
+        HPat::Ctor(_, _, sp, _) => for_n(sp.len) { i => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.ids[sp.start + i], stmt) },
+        HPat::Tuple(sp, _) => for_n(sp.len) { i => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.ids[sp.start + i], stmt) },
+        HPat::Array(sp, _) => for_n(sp.len) { i => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.ids[sp.start + i], stmt) },
+        HPat::Record(_, _, fsp, _) => for_n(fsp.len) { i => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.rf[fsp.start + i].val, stmt) },
+        HPat::Ref(inner, _) => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, inner, stmt),
+        HPat::Rest(inner, _, _) => when(inner != HNONE) { check_at_pat_moves(p, cx, ls, locals, open_lits, ux, inner, stmt) },
+        _ => ()
     }
 }
 
@@ -833,6 +883,31 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
             when(impl_idx == NONE and { name == "main" }) { let m = first_of(cx, ls, ux, fn_ret(&cx.s, fx), TyProp::Must); when(m.len() > 0) { use_main_late(str_cat(("the result of `main` is let go when the program ends, but a `", &m, "` has to be used"))) } }
         } }
     };
+    for_range(hb.cl_start, hb.cl_end) { c =>
+        let cl = cx.hir.cl[c];
+        let stmt = if(c == hb.root) { NONE } else { clause_stmt_at(t, &at_of, cl0, c) };
+        for_n(cl.pats.len) { pi => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, cx.hir.ids[cl.pats.start + pi], stmt) };
+        when(cl.guard != HNONE) {
+            let mut xs = Vec::new();
+            for_n(cl.pats.len) { pi => pat_binders(&cx.hir, cx.hir.ids[cl.pats.start + pi], &mut xs) };
+            for_n(xs.len()) { xi =>
+                let x = xs[xi];
+                let xt = local_ty(locals, x);
+                when(xt != NONE and { not(copied_plain(cx, ls, open_lits, ux, xt)) }) {
+                    let mut fg = new_flow();
+                    flow_expr_in(p, ux, &cx.hir, ui, file, x, cl.guard, false, false, false, &mut fg);
+                    when(int_and(int_or(fg.early, fg.late), 24) != 0) {
+                        let xnm = local_name(p, &cx.hir, x);
+                        use_err(stmt, str_cat(("cannot move `", xnm.as_str(), "` in a match guard: borrow it instead so subsequent arms can still match")))
+                    }
+                }
+            }
+        }
+    };
+    for_range(hb.st_start, hb.st_end) { sid => match(cx.hir.st[sid]) {
+        HStmt::Let(pat, _, _, _) => check_at_pat_moves(p, cx, ls, locals, open_lits, ux, pat, Tree::span(t, cx.hir.st_cst[sid]).0),
+        _ => ()
+    } };
     for_range(hb.ex_start, hb.ex_end) { k => when(live[k - ex0]) { match(cx.hir.ex[k]) {
         HExpr::Closure(cs, _, _) =>
             let ct = hir_ty(&cx.hir, k); let ps = if(ct != NONE and { cx.s.nodes[find(&cx.s, ct)].k == T_FN }) { fn_params(&cx.s, find(&cx.s, ct)) } else { Vec::new() };
