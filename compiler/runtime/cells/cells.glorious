@@ -7,18 +7,21 @@ use crate::mem::{
     OFF_CB_MUTEX, OFF_CB_PTR, TLS_THREAD_LOW,
     st_at, tls_get, xmalloc, xrealloc,
     r_u8, w_u8, r_u64, w_u64, r_usize, w_usize,
-    raw_vec_push, tsan_sync,
+    raw_vec_push, raw_vec_pop, tsan_sync,
     glo3_call_adapt, glo3_addr_called_back, glo3_write_cb_trampoline,
-    free, memcpy, mmap, mprotect, exit, pthread_self,
+    free, memcpy, mmap, munmap, mprotect, exit, pthread_self,
     pthread_mutex_lock, pthread_mutex_unlock, pthread_cond_wait, pthread_cond_broadcast,
     rt_flush, rt_wrong, write_stderr_str
 };
 use crate::fiber::{note_stack};
 
 const MAP_OWN: i32 = 34i32;
+// Freelist vector `(ptr, len, cap)` stored in unused `.bss` region of `glo3_rt_state()`.
+const OFF_CELLS_FREE_PTR: usize = 512;
 
 // ---------------------------------------------------------------- shared cells
-// Each cell slot is 24 bytes: (ptr: usize, len: usize, filled: usize).
+// Each cell slot is 24 bytes: (ptr: usize, len: usize, state: usize).
+// state: 0 = empty (taken), 1 = filled, 2 = freed (on freelist).
 
 unsafe fn cells_lock() {
     let _ = pthread_mutex_lock(st_at(OFF_CELLS_MUTEX));
@@ -64,22 +67,50 @@ pub extern "C" fn glo3_heap_new_exp(at: *const u8, size: i64) -> i64 {
         let sz = if(size > 0) { size as usize } else { 0usize };
         let copy = if(sz > 0) { let p = xmalloc(sz); let _ = memcpy(p, ptr_address(at), sz); p } else { 0usize };
         cells_lock();
-        let mut ptr = r_usize(st_at(OFF_CELLS_PTR));
-        let len = r_usize(st_at(OFF_CELLS_LEN));
-        let cap = r_usize(st_at(OFF_CELLS_CAP));
-        when(len >= cap) {
-            let ncap = if(cap == 0) { 16 } else { cap * 2 };
-            ptr = xrealloc(ptr, ncap * 24);
-            w_usize(st_at(OFF_CELLS_PTR), ptr);
-            w_usize(st_at(OFF_CELLS_CAP), ncap)
+        let fbase = st_at(OFF_CELLS_FREE_PTR);
+        let idx = if(r_usize(fbase + 8) > 0) {
+            raw_vec_pop(fbase)
+        } else {
+            let mut ptr = r_usize(st_at(OFF_CELLS_PTR));
+            let len = r_usize(st_at(OFF_CELLS_LEN));
+            let cap = r_usize(st_at(OFF_CELLS_CAP));
+            when(len >= cap) {
+                let ncap = if(cap == 0) { 16 } else { cap * 2 };
+                ptr = xrealloc(ptr, ncap * 24);
+                w_usize(st_at(OFF_CELLS_PTR), ptr);
+                w_usize(st_at(OFF_CELLS_CAP), ncap)
+            };
+            w_usize(st_at(OFF_CELLS_LEN), len + 1);
+            len
         };
-        let slot = ptr + len * 24;
+        let slot = r_usize(st_at(OFF_CELLS_PTR)) + idx * 24;
         w_usize(slot, copy);
         w_usize(slot + 8, sz);
         w_usize(slot + 16, 1);
-        w_usize(st_at(OFF_CELLS_LEN), len + 1);
         cells_unlock();
-        len as i64
+        idx as i64
+    }
+}
+
+#[export_name = "glo3_heap_free"]
+pub extern "C" fn glo3_heap_free_exp(at: i64) {
+    unsafe {
+        cells_lock();
+        let clen = r_usize(st_at(OFF_CELLS_LEN));
+        let mut old = 0usize;
+        when(at >= 0 and { (at as usize) < clen }) {
+            let idx = at as usize;
+            let slot = r_usize(st_at(OFF_CELLS_PTR)) + idx * 24;
+            when(r_usize(slot + 16) != 2) {
+                old = r_usize(slot);
+                w_usize(slot, 0);
+                w_usize(slot + 8, 0);
+                w_usize(slot + 16, 2);
+                raw_vec_push(st_at(OFF_CELLS_FREE_PTR), idx)
+            }
+        };
+        cells_unlock();
+        when(old != 0) { free(old) }
     }
 }
 
@@ -97,7 +128,11 @@ pub extern "C" fn glo3_heap_take_exp(at: i64, out: *mut u8, size: i64) {
                 rt_wrong()
             } else {
                 let slot = r_usize(st_at(OFF_CELLS_PTR)) + (at as usize) * 24;
-                if(r_usize(slot + 16) != 0) {
+                let state = r_usize(slot + 16);
+                if(state == 2) {
+                    cells_unlock();
+                    rt_wrong()
+                } else if(state != 0) {
                     taken_ptr = r_usize(slot);
                     taken_len = r_usize(slot + 8);
                     w_usize(slot, 0);
@@ -149,13 +184,19 @@ pub extern "C" fn glo3_heap_put_exp(at: i64, from: *const u8, size: i64) {
             rt_wrong()
         } else {
             let slot = r_usize(st_at(OFF_CELLS_PTR)) + (at as usize) * 24;
-            let old = r_usize(slot);
-            when(old != 0) { free(old) };
-            w_usize(slot, copy);
-            w_usize(slot + 8, sz);
-            w_usize(slot + 16, 1);
-            cells_unlock();
-            cells_notify()
+            if(r_usize(slot + 16) == 2) {
+                cells_unlock();
+                when(copy != 0) { free(copy) };
+                rt_wrong()
+            } else {
+                let old = r_usize(slot);
+                when(old != 0) { free(old) };
+                w_usize(slot, copy);
+                w_usize(slot + 8, sz);
+                w_usize(slot + 16, 1);
+                cells_unlock();
+                cells_notify()
+            }
         }
     }
 }
@@ -170,7 +211,7 @@ pub extern "C" fn glo3_heap_coming_exp() {
 }
 
 // ---------------------------------------------------------------- C callbacks
-// Callback struct (32 bytes): 0: adapt, 8: code, 16: env, 24: owner_pthread
+// Callback struct (40 bytes): 0: adapt, 8: code, 16: env, 24: owner_pthread, 32: page
 
 #[export_name = "glo3_called_back"]
 pub extern "C" fn glo3_called_back_exp(ctx: usize, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
@@ -206,18 +247,51 @@ pub extern "C" fn glo3_called_back_exp(ctx: usize, a: u64, b: u64, c: u64, d: u6
 #[export_name = "glo3_callback"]
 pub extern "C" fn glo3_callback_exp(adapt: *const u8, code: *const u8, env: *const u8) -> u64 {
     unsafe {
-        let ctx = xmalloc(32);
+        let page = mmap(0, 4096, 3i32, MAP_OWN, -1i32, 0i64);
+        when(page == 18446744073709551615usize) { rt_wrong() };
+        let ctx = xmalloc(40);
         w_usize(ctx, ptr_address(adapt));
         w_usize(ctx + 8, ptr_address(code));
         w_usize(ctx + 16, ptr_address(env));
         w_usize(ctx + 24, pthread_self());
+        w_usize(ctx + 32, page);
+        glo3_write_cb_trampoline(page, ctx, glo3_addr_called_back());
+        when(mprotect(page, 4096, 5i32) != 0i32) {
+            let _ = munmap(page, 4096);
+            free(ctx);
+            rt_wrong()
+        };
         let _ = pthread_mutex_lock(st_at(OFF_CB_MUTEX));
         raw_vec_push(st_at(OFF_CB_PTR), ctx);
         let _ = pthread_mutex_unlock(st_at(OFF_CB_MUTEX));
-        let page = mmap(0, 4096, 3i32, MAP_OWN, -1i32, 0i64);
-        when(page == 18446744073709551615usize) { rt_wrong() };
-        glo3_write_cb_trampoline(page, ctx, glo3_addr_called_back());
-        when(mprotect(page, 4096, 5i32) != 0i32) { rt_wrong() };
         page as u64
+    }
+}
+
+#[export_name = "glo3_callback_free"]
+pub extern "C" fn glo3_callback_free_exp(cb: u64) {
+    unsafe {
+        when(cb == 0u64) { return((), @glo3_callback_free_exp) };
+        let target = cb as usize;
+        let _ = pthread_mutex_lock(st_at(OFF_CB_MUTEX));
+        let base = st_at(OFF_CB_PTR);
+        let ptr = r_usize(base);
+        let len = r_usize(base + 8);
+        let mut found_ctx = 0usize;
+        let mut i = 0usize;
+        while({ found_ctx == 0 and { i < len } }) {
+            let ctx = r_usize(ptr + i * 8);
+            if(ctx != 0 and { r_usize(ctx + 32) == target }) {
+                let last = len - 1;
+                w_usize(ptr + i * 8, r_usize(ptr + last * 8));
+                w_usize(base + 8, last);
+                found_ctx = ctx
+            } else { i = i + 1 }
+        };
+        let _ = pthread_mutex_unlock(st_at(OFF_CB_MUTEX));
+        when(found_ctx != 0) {
+            let _ = munmap(target, 4096);
+            free(found_ctx)
+        }
     }
 }

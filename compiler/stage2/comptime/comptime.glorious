@@ -82,7 +82,18 @@ pub fn clone_ct_binds(xs: &Vec<(usize, CtVal)>) -> Vec<(usize, CtVal)> {
 pub fn ct_val_key(v: &CtVal) -> String {
     match(v) {
         CtVal::Unit => String::from("unit"),
-        CtVal::Int(n, _) => if(*n < 0i128) { str_cat(("m", (0i128 - *n) as i64)) } else { (*n as i64).to_string() },
+        CtVal::Int(n, b) =>
+            if(*n >= 0i128 and { *n <= 9223372036854775807i128 }) { (*n as i64).to_string() }
+            else if(*n < 0i128 and { *n >= -9223372036854775807i128 }) { str_cat(("m", (0i128 - *n) as i64)) }
+            else {
+                let m = 4294967295i128;
+                let w0 = int_and(*n, m) as i64;
+                let w1 = int_and(int_shr(*n, 32i128), m) as i64;
+                let w2 = int_and(int_shr(*n, 64i128), m) as i64;
+                let w3 = int_and(int_shr(*n, 96i128), m) as i64;
+                let bw = if(*b < 0i128) { str_cat(("u", (0i128 - *b) as i64)) } else { str_cat(("i", *b as i64)) };
+                str_cat(("w", bw.as_str(), "_", w3, "_", w2, "_", w1, "_", w0))
+            },
         CtVal::Float(bits, is32) => str_cat((if(*is32) { "f32_" } else { "f64_" }, *bits)),
         CtVal::Bool(b) => String::from(if(*b) { "true" } else { "false" }),
         CtVal::Char(c) => str_cat(("c", *c)),
@@ -521,14 +532,14 @@ fn ct_parse_char(raw: &str) -> i64 {
 // ---------------------------------------------------------------- arithmetic & cast helpers
 
 fn ct_mask_int(v: i128, bits: i128) -> i128 {
-    if(bits == 8i128) { (v as i8) as i128 }
-    else if(bits == 16i128) { (v as i16) as i128 }
-    else if(bits == 32i128) { (v as i32) as i128 }
-    else if(bits == 64i128) { (v as i64) as i128 }
-    else if(bits == -8i128) { (v as u8) as i128 }
-    else if(bits == -16i128) { (v as u16) as i128 }
-    else if(bits == -32i128) { (v as u32) as i128 }
-    else if(bits == -64i128) { (v as u64) as i128 }
+    if(bits == -8i128) { int_and(v, 255i128) }
+    else if(bits == -16i128) { int_and(v, 65535i128) }
+    else if(bits == -32i128) { int_and(v, 4294967295i128) }
+    else if(bits == -64i128) { int_and(v, 18446744073709551615i128) }
+    else if(bits == 8i128) { let m = int_and(v, 255i128); if(m >= 128i128) { m - 256i128 } else { m } }
+    else if(bits == 16i128) { let m = int_and(v, 65535i128); if(m >= 32768i128) { m - 65536i128 } else { m } }
+    else if(bits == 32i128) { let m = int_and(v, 4294967295i128); if(m >= 2147483648i128) { m - 4294967296i128 } else { m } }
+    else if(bits == 64i128) { let m = int_and(v, 18446744073709551615i128); if(m >= 9223372036854775808i128) { m - 18446744073709551616i128 } else { m } }
     else { v }
 }
 
@@ -566,13 +577,12 @@ fn ct_eval_int_bin(op: &str, a: i128, b: i128, bits: i128) -> CtVal / {CtErr} {
     else if(op == "<=") { CtVal::Bool(a <= b) }
     else if(op == ">") { CtVal::Bool(a > b) }
     else if(op == ">=") { CtVal::Bool(a >= b) }
-    else if(op == "&" or { op == "bit_and" }) { CtVal::Int(ct_mask_int(int_and(a as i64, b as i64) as i128, bits), bits) }
-    else if(op == "|" or { op == "bit_or" }) { CtVal::Int(ct_mask_int(int_or(a as i64, b as i64) as i128, bits), bits) }
-    else if(op == "^" or { op == "bit_xor" }) { CtVal::Int(ct_mask_int(int_xor(a as i64, b as i64) as i128, bits), bits) }
-    else if(op == "<<" or { op == "shl" }) { CtVal::Int(ct_mask_int(int_shl(a as i64, b as i64) as i128, bits), bits) }
+    else if(op == "&" or { op == "bit_and" }) { CtVal::Int(ct_mask_int(int_and(a, b), bits), bits) }
+    else if(op == "|" or { op == "bit_or" }) { CtVal::Int(ct_mask_int(int_or(a, b), bits), bits) }
+    else if(op == "^" or { op == "bit_xor" }) { CtVal::Int(ct_mask_int(int_xor(a, b), bits), bits) }
+    else if(op == "<<" or { op == "shl" }) { CtVal::Int(ct_mask_int(int_shl(a, b), bits), bits) }
     else if(op == ">>" or { op == "shr" }) {
-        if(bits < 0i128) { CtVal::Int(ct_mask_int(int_shr(a as u64, b as u64) as i128, bits), bits) }
-        else { CtVal::Int(ct_mask_int(int_shr(a as i64, b as i64) as i128, bits), bits) }
+        CtVal::Int(ct_mask_int(int_shr(a, b), bits), bits)
     } else { ct_fail(str_cat(("comptime: unsupported integer operator `", op, "`"))) }
 }
 
