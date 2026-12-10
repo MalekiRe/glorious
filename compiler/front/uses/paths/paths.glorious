@@ -480,6 +480,14 @@ fn settle_cont(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: R
     push_shifted(&mut out, &left, 0); out
 }
 
+fn assign_root_local(h: &Hir, e: usize) -> usize {
+    match(h.ex[e]) {
+        HExpr::Local(v) => v,
+        HExpr::Field(b, _, _) => assign_root_local(h, b),
+        _ => NONE
+    }
+}
+
 fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run, start: usize, len: usize) -> Vec<(usize, usize)> {
     when(ax.failed) { return(Vec::new(), @run_stmts_r) };
     when(len == 0) { return(one(data(ax, 0, &Vec::new()), 0), @run_stmts_r) };
@@ -508,7 +516,11 @@ fn run_stmts_r(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: R
             let ((on, first, left), mut out) = (settle(p, h, ui, ac, ax, r.depth, &found, true), Vec::new());
             when(on) {
                 let (on2, inside, left2) = match(h.ex[lhs]) { HExpr::Deref(di, _) => settle(p, h, ui, ac, ax, r.depth, &run_expr(p, h, ui, ac, ax, r, di), true), _ => (true, 0, Vec::new()) };
-                when(on2) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, r, start + 1, len - 1), first + inside) };
+                let env_next = if(op_tok == HNONE and { not(ax.lower) }) {
+                    let lv = assign_root_local(h, lhs);
+                    if(lv != NONE) { bind(ax, r.env, lv, 0) } else { r.env }
+                } else { r.env };
+                when(on2) { push_shifted(&mut out, &run_stmts_r(p, h, ui, ac, ax, with_env(r, env_next), start + 1, len - 1), first + inside) };
                 push_shifted(&mut out, &left2, first)
             };
             push_shifted(&mut out, &left, 0); out,
