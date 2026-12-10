@@ -8,7 +8,8 @@ use std::wasm::{f64_abs, f64_min, f64_max, f64_floor, f64_nearest, f64_sqrt};
 const STATE_SLOT: usize = 64usize;
 
 const N_PTS: usize = 64usize;
-const POP_SIZE: usize = 80usize;
+const MAX_POP_SIZE: usize = 4096usize;
+const DEFAULT_POP_SIZE: usize = 1024usize;
 const MAX_NODES: usize = 15usize; // Complete binary tree of depth 3 (indices 0..14)
 const IND_STRIDE: usize = 320usize;
 
@@ -31,6 +32,8 @@ const OFF_PRESET: usize = 8usize;      // i64 current preset id
 const OFF_RNG: usize = 16usize;        // u64 xorshift64* state
 const OFF_TARGET_VAR: usize = 24usize; // f64 variance of target y (for R^2)
 const OFF_TARGET_MEAN: usize = 32usize;// f64 mean of target y
+const OFF_POP_SIZE: usize = 40usize;   // i64 active population size (64..4096)
+const OFF_EVALS: usize = 48usize;      // i64 total tree evaluations counter
 
 const OFF_XS: usize = 64usize;         // 64 * f64 (512 bytes -> 576)
 const OFF_YS: usize = 576usize;        // 64 * f64 (512 bytes -> 1088)
@@ -41,9 +44,9 @@ const OFF_FMT_BUF: usize = 2112usize;  // 512 bytes UTF-8 scratch (-> 2624)
 const OFF_CHAMP: usize = 2624usize;    // 320 bytes (-> 2944)
 const OFF_SIMP: usize = 2944usize;     // 320 bytes (-> 3264)
 const OFF_SCRATCH: usize = 3264usize;  // 320 bytes (-> 3584)
-const OFF_POP_A: usize = 3584usize;    // 80 * 320 = 25600 bytes (-> 29184)
-const OFF_POP_B: usize = 29184usize;   // 80 * 320 = 25600 bytes (-> 54784)
-const ARENA_BYTES: usize = 57344usize;
+const OFF_POP_A: usize = 3584usize;       // 4096 * 320 = 1310720 bytes (-> 1314304)
+const OFF_POP_B: usize = 1314304usize;    // 4096 * 320 = 1310720 bytes (-> 2625024)
+const ARENA_BYTES: usize = 2629632usize;
 
 // Per-individual field offsets
 const IND_OPS: usize = 0usize;         // 15 * i64 (120 bytes)
@@ -77,6 +80,10 @@ fn set_ind_val(ind: usize, node: usize, v: f64) { st_f64(ind + IND_VALS + node *
 
 fn pop_a(st: usize, i: usize) -> usize { st + OFF_POP_A + i * IND_STRIDE }
 fn pop_b(st: usize, i: usize) -> usize { st + OFF_POP_B + i * IND_STRIDE }
+fn active_pop(st: usize) -> usize {
+    let n = ld_i64(st + OFF_POP_SIZE);
+    if(n < 64i64) { DEFAULT_POP_SIZE } else if(n > (MAX_POP_SIZE as i64)) { MAX_POP_SIZE } else { n as usize }
+}
 
 fn copy_ind(dst: usize, src: usize) {
     unsafe { mem_copy(dst, src, IND_STRIDE) }
@@ -466,10 +473,11 @@ fn polish_champion(st: usize) {
 }
 
 fn tournament_pick(st: usize) -> usize {
-    let mut best = rng_usize(st, POP_SIZE);
+    let pop = active_pop(st);
+    let mut best = rng_usize(st, pop);
     let mut best_fit = ld_f64(pop_a(st, best) + IND_FIT);
-    for_n(3usize) { _ =>
-        let cand = rng_usize(st, POP_SIZE);
+    for_n(4usize) { _ =>
+        let cand = rng_usize(st, pop);
         let cf = ld_f64(pop_a(st, cand) + IND_FIT);
         when(cf < best_fit) {
             best = cand;
@@ -526,10 +534,11 @@ fn load_preset_curve(st: usize, preset: i32) {
 }
 
 fn reset_population(st: usize) {
+    let pop = active_pop(st);
     st_i64(st + OFF_GEN, 0i64);
     let mut best_idx = 0usize;
     let mut best_fit = 1e18;
-    for_n(POP_SIZE) { i =>
+    for_n(pop) { i =>
         let ind = pop_a(st, i);
         init_random_ind(st, ind);
         evaluate_ind(st, ind);
@@ -539,14 +548,16 @@ fn reset_population(st: usize) {
             best_idx = i
         }
     };
+    st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64));
     copy_ind(st + OFF_CHAMP, pop_a(st, best_idx))
 }
 
 fn reevaluate_all(st: usize) {
+    let pop = active_pop(st);
     let champ = st + OFF_CHAMP;
     evaluate_ind(st, champ);
     let mut best_fit = ld_f64(champ + IND_FIT);
-    for_n(POP_SIZE) { i =>
+    for_n(pop) { i =>
         let ind = pop_a(st, i);
         evaluate_ind(st, ind);
         let fit = ld_f64(ind + IND_FIT);
@@ -554,7 +565,8 @@ fn reevaluate_all(st: usize) {
             best_fit = fit;
             copy_ind(champ, ind)
         }
-    }
+    };
+    st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
 }
 
 fn ensure_state() -> usize {
@@ -565,6 +577,8 @@ fn ensure_state() -> usize {
         let m = unsafe { mem_alloc(ARENA_BYTES, 16) };
         unsafe { ptr_write(STATE_SLOT, 32, m as u32) };
         st_u64(m + OFF_RNG, 98765432101234567u64);
+        st_i64(m + OFF_POP_SIZE, DEFAULT_POP_SIZE as i64);
+        st_i64(m + OFF_EVALS, 0i64);
         // Populate x grid in [-3.0, 3.0]
         let step = 6.0 / ((N_PTS - 1usize) as f64);
         for_n(N_PTS) { i =>
@@ -858,7 +872,8 @@ pub extern "C" fn evolve_step(n_gens: i32) {
         let mut f2 = 1e18;
         let mut f3 = 1e18;
 
-        for_n(POP_SIZE) { i =>
+        let pop = active_pop(st);
+        for_n(pop) { i =>
             let fit = ld_f64(pop_a(st, i) + IND_FIT);
             if(fit < f0) {
                 f3 = f2; e3 = e2; f2 = f1; e2 = e1; f1 = f0; e1 = e0; f0 = fit; e0 = i
@@ -887,7 +902,7 @@ pub extern "C" fn evolve_step(n_gens: i32) {
 
         // Breed remaining individuals
         let mut slot = 4usize;
-        while({ slot < POP_SIZE }) {
+        while({ slot < pop }) {
             let dst = pop_b(st, slot);
             let roll = rng_usize(st, 100usize);
             if(roll < 12usize) {
@@ -922,9 +937,30 @@ pub extern "C" fn evolve_step(n_gens: i32) {
         };
 
         // Copy next generation pop_b -> pop_a
-        unsafe { mem_copy(st + OFF_POP_A, st + OFF_POP_B, POP_SIZE * IND_STRIDE) };
-        st_i64(st + OFF_GEN, ld_i64(st + OFF_GEN) + 1i64)
+        unsafe { mem_copy(st + OFF_POP_A, st + OFF_POP_B, pop * IND_STRIDE) };
+        st_i64(st + OFF_GEN, ld_i64(st + OFF_GEN) + 1i64);
+        st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
     }
+}
+
+#[export_name = "set_pop_size"]
+pub extern "C" fn set_pop_size(n: i32) {
+    let st = ensure_state();
+    let clamped = if(n < 64i32) { 64i64 } else if(n > (MAX_POP_SIZE as i32)) { MAX_POP_SIZE as i64 } else { n as i64 };
+    st_i64(st + OFF_POP_SIZE, clamped);
+    reset_population(st)
+}
+
+#[export_name = "get_pop_size"]
+pub extern "C" fn get_pop_size() -> i32 {
+    let st = ensure_state();
+    active_pop(st) as i32
+}
+
+#[export_name = "get_total_evals"]
+pub extern "C" fn get_total_evals() -> i64 {
+    let st = ensure_state();
+    ld_i64(st + OFF_EVALS)
 }
 
 #[export_name = "best_mse"]

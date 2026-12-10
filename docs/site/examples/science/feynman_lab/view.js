@@ -35,7 +35,8 @@ export async function mount(container, ctx = {}) {
     preset: 0,
     isCustom: false,
     running: true,
-    gensPerFrame: 3,
+    gensPerFrame: 1,
+    popSize: 1024,
     seed: 1,
     history: [], // { gen, mse }
     yMin: -2.4,
@@ -358,8 +359,8 @@ export async function mount(container, ctx = {}) {
             <div class="gl-feyn-kv">
               <div><span>Generation</span><b data-gen>0</b></div>
               <div><span>Best MSE</span><b data-mse>0.00e+0</b></div>
-              <div><span>Population</span><b>80 trees</b></div>
-              <div><span>WASM Imports</span><b style="color:#34d399">0 (Pure)</b></div>
+              <div><span>Population</span><b><select data-pop-select style="background:#18181b;color:#ececef;border:1px solid #3a3a40;border-radius:4px;padding:1px 4px;font-size:12px"><option value="512">512 trees</option><option value="1024" selected>1,024 trees</option><option value="2048">2,048 trees</option><option value="4096">4,096 trees</option></select></b></div>
+              <div><span>Evaluations</span><b data-evals style="color:#34d399">0</b></div>
             </div>
           </div>
 
@@ -381,6 +382,8 @@ export async function mount(container, ctx = {}) {
   const btnStep = container.querySelector('[data-act="step"]');
   const btnReset = container.querySelector('[data-act="reset"]');
   const speedInp = container.querySelector('[data-speed]');
+  const popSel = container.querySelector('[data-pop-select]');
+  const evalsEl = container.querySelector('[data-evals]');
   const formulaEl = container.querySelector('[data-formula]');
   const nodesEl = container.querySelector('[data-nodes]');
   const customBadge = container.querySelector('[data-custom-badge]');
@@ -448,6 +451,16 @@ export async function mount(container, ctx = {}) {
   speedInp.addEventListener('input', () => {
     state.gensPerFrame = parseInt(speedInp.value, 10);
   });
+
+  if (popSel) {
+    popSel.addEventListener('change', () => {
+      state.popSize = parseInt(popSel.value, 10) || 1024;
+      state.history = [];
+      if (wasm.set_pop_size) wasm.set_pop_size(state.popSize);
+      recordFitness();
+      renderAll();
+    });
+  }
 
   // Interactive mouse/touch drawing on plot canvas
   function canvasToIdxY(ev) {
@@ -534,6 +547,10 @@ export async function mount(container, ctx = {}) {
     genEl.textContent = String(gen);
     mseEl.textContent = mse < 1e-12 ? '0.00e+0' : mse.toExponential(2);
     r2El.textContent = r2.toFixed(4);
+    if (evalsEl && wasm.get_total_evals) {
+      const ev = Number(wasm.get_total_evals());
+      evalsEl.textContent = ev >= 1e6 ? `${(ev / 1e6).toFixed(2)}M` : ev >= 1e3 ? `${(ev / 1e3).toFixed(1)}k` : String(ev);
+    }
 
     // Animate R² circular gauge
     const clampedR2 = Math.max(0, Math.min(1, r2));
