@@ -944,6 +944,42 @@ impl UiWorld {
         } else { () }
     }
 
+    // Permanently despawn `root` and all of its descendants from `UiWorld`.
+    // Unlike `close_subtree` / `disable_subtree` (which reversibly hide), despawning
+    // marks entities dead, removes all component data, detaches from parent, and
+    // recycles entity slots. Prefer `UiApp::despawn_subtree` when behaviors are attached
+    // so suspended widget fibers are cancelled immediately.
+    pub fn despawn_subtree(w: &mut UiWorld, root: Entity) {
+        if(not(UiWorld::is_alive(w, root))) { () } else {
+            detach_from_parent(w, root);
+            let mut to_remove = Vec::new();
+            let mut stack = Vec::new();
+            Vec::push(&mut stack, root);
+            while({ Vec::len(&stack) > 0 }) {
+                match(Vec::pop(&mut stack)) {
+                    None => (),
+                    Some(e) =>
+                        if(UiWorld::is_alive(w, e)) {
+                            Vec::push(&mut to_remove, e);
+                            let ch = UiWorld::children_copy(w, e);
+                            let mut i = 0;
+                            while({ i < Vec::len(&ch) }) {
+                                Vec::push(&mut stack, *Vec::index(&ch, i));
+                                i = i + 1
+                            }
+                        } else { () }
+                }
+            };
+            let mut i = 0;
+            while({ i < Vec::len(&to_remove) }) {
+                despawn_entity_raw(w, *Vec::index(&to_remove, i));
+                i = i + 1
+            };
+            w.structure_dirty = true;
+            discard(UiWorld::next_tick(w));
+        }
+    }
+
     pub fn set_style(w: &mut UiWorld, e: Entity, s: UiStyle) {
         let t = UiWorld::next_tick(w);
         Column::insert(&mut w.styles, e, s, t);
@@ -1075,6 +1111,79 @@ fn hide_descendant_dec(w: &mut UiWorld, e: Entity) {
     if(drop_it) { discard(Column::remove(&mut w.hidden_by, e)) } else { () }
 }
 
+fn detach_from_parent(w: &mut UiWorld, child: Entity) {
+    match(UiWorld::parent_of(w, child)) {
+        None => (),
+        Some(parent) =>
+            let t = UiWorld::next_tick(w);
+            match(Column::get_mut(&mut w.children, parent, t)) {
+                None => (),
+                Some(ch) =>
+                    let mut i = 0;
+                    let mut found = NO_SLOT;
+                    while({ i < Vec::len(&ch.list) and { found == NO_SLOT } }) {
+                        if(*Vec::index(&ch.list, i) == child) { found = i };
+                        i = i + 1
+                    };
+                    if(found != NO_SLOT) { discard(Vec::remove(&mut ch.list, found)) } else { () }
+            }
+    }
+}
+
+fn despawn_entity_raw(w: &mut UiWorld, e: Entity) {
+    if(not(UiWorld::is_alive(w, e))) { () } else {
+        *Vec::index_mut(&mut w.alive, e.index) = false;
+        Vec::push(&mut w.free_ids, e.index);
+        if(e.index < Vec::len(&w.mailboxes)) {
+            Vec::clear(&mut Vec::index_mut(&mut w.mailboxes, e.index).events);
+        };
+        if(e.index < Vec::len(&w.listen_masks)) {
+            *Vec::index_mut(&mut w.listen_masks, e.index) = 0u32;
+        };
+        if(e.index < Vec::len(&w.entity_to_elem)) {
+            *Vec::index_mut(&mut w.entity_to_elem, e.index) = NONE_ELEM;
+        };
+        discard(Column::remove(&mut w.disabled, e));
+        discard(Column::remove(&mut w.closed, e));
+        discard(Column::remove(&mut w.template, e));
+        discard(Column::remove(&mut w.hidden_by, e));
+        discard(Column::remove(&mut w.parents, e));
+        discard(Column::remove(&mut w.children, e));
+        discard(Column::remove(&mut w.roots, e));
+        discard(Column::remove(&mut w.styles, e));
+        discard(Column::remove(&mut w.bgs, e));
+        discard(Column::remove(&mut w.borders, e));
+        discard(Column::remove(&mut w.texts, e));
+        discard(Column::remove(&mut w.floatings, e));
+        discard(Column::remove(&mut w.scrolls, e));
+        discard(Column::remove(&mut w.overlays, e));
+        discard(Column::remove(&mut w.boxes, e));
+        discard(Column::remove(&mut w.interactives, e));
+        discard(Column::remove(&mut w.states, e));
+        discard(Column::remove(&mut w.button_colors, e));
+        discard(Column::remove(&mut w.clicks, e));
+        discard(Column::remove(&mut w.checked, e));
+        discard(Column::remove(&mut w.sliders, e));
+        discard(Column::remove(&mut w.text_inputs, e));
+        discard(Column::remove(&mut w.tabs, e));
+        discard(Column::remove(&mut w.tooltips, e));
+        discard(Column::remove(&mut w.modals, e));
+        discard(Column::remove(&mut w.transitions, e));
+        if(w.focus.focused == e) { w.focus.focused = Entity::none() };
+        if(w.focus.hovered == e) { w.focus.hovered = Entity::none() };
+        if(w.focus.hovered_interactive == e) { w.focus.hovered_interactive = Entity::none() };
+        if(w.focus.press_entity == e) {
+            w.focus.press_entity = Entity::none();
+            w.focus.pressing = false;
+        };
+        if(w.focus.press_interactive == e) { w.focus.press_interactive = Entity::none() };
+        if(w.focus.drag_entity == e) {
+            w.focus.drag_entity = Entity::none();
+            w.focus.dragging = false;
+        };
+    }
+}
+
 // ---------------------------------------------------------------- Algebraic-Effect Bridge Fibers!
 
 pub struct Cx {
@@ -1086,14 +1195,20 @@ pub effect Bridge {
     bridge_wait(Entity, u32, UiWorld) -> (UiEvent, UiWorld)
 }
 
+pub enum FiberResume {
+    Event(UiEvent, UiWorld),
+    Cancel
+}
+
 pub enum FiberStep {
-    Waiting { target: Entity, mask: u32, world: UiWorld, rest: fn((UiEvent, UiWorld)) -> FiberStep },
-    Done(UiWorld)
+    Waiting { target: Entity, mask: u32, world: UiWorld, rest: fn(FiberResume) -> FiberStep },
+    Done(UiWorld),
+    Cancelled
 }
 
 pub enum FiberSlot {
     Empty,
-    Waiting { target: Entity, mask: u32, rest: fn((UiEvent, UiWorld)) -> FiberStep },
+    Waiting { target: Entity, mask: u32, rest: fn(FiberResume) -> FiberStep },
     Finished
 }
 
@@ -1153,8 +1268,44 @@ fn launch_fiber(me: Entity, w: UiWorld, body: fn(Entity, Cx) -> Cx / {Bridge}) -
                 target: target,
                 mask: mask,
                 world: w2,
-                rest: fn(arg: (UiEvent, UiWorld)) -> FiberStep { k(arg) }
+                rest: fn(arg: FiberResume) -> FiberStep {
+                    match(arg) {
+                        FiberResume::Event(ev, w_in) => k((ev, w_in)),
+                        FiberResume::Cancel =>
+                            cancel(k);
+                            FiberStep::Cancelled
+                    }
+                }
             }
+    }
+}
+
+fn cancel_fiber_slot(slot: FiberSlot) {
+    match(slot) {
+        FiberSlot::Waiting { target: _, mask: _, rest } =>
+            discard(rest(FiberResume::Cancel)),
+        FiberSlot::Empty => (),
+        FiberSlot::Finished => ()
+    }
+}
+
+fn destroy_behavior_entry(entry: BehaviorEntry) {
+    match(entry) {
+        BehaviorEntry { slot, .. } => cancel_fiber_slot(slot)
+    }
+}
+
+fn gc_dead_behaviors(world: &UiWorld, behaviors: &mut Vec<BehaviorEntry>) {
+    let mut i = Vec::len(behaviors);
+    while({ i > 0 }) {
+        i = i - 1;
+        let owner = Vec::index(behaviors, i).owner;
+        when(not(UiWorld::is_alive(world, owner))) {
+            match(Vec::swap_remove(behaviors, i)) {
+                Some(entry) => destroy_behavior_entry(entry),
+                None => ()
+            }
+        }
     }
 }
 
@@ -1164,6 +1315,10 @@ pub struct UiApp {
     pub world: UiWorld,
     pub behaviors: Vec<BehaviorEntry>
 }
+// Linear resource: a `UiApp` may hold suspended algebraic-effect widget fibers and MUST
+// be explicitly torn down via `UiApp::close`, `UiApp::reset`, or `UiApp::scope` so every
+// fiber runs its `defer` cleanups and frees its stack without leaking.
+impl Use<[1, 1]> for UiApp {}
 
 impl UiApp {
     pub fn new(width: f32, height: f32) -> UiApp {
@@ -1171,6 +1326,80 @@ impl UiApp {
             world: UiWorld::new(width, height),
             behaviors: Vec::new()
         }
+    }
+
+    // Consume `UiApp`, cancelling every suspended widget behavior fiber cleanly
+    // (running `defer` cleanups and returning every fiber stack to the runtime pool).
+    pub fn close(app: UiApp) {
+        match(app) {
+            UiApp { world, behaviors } =>
+                let mut bs = behaviors;
+                while({ Vec::len(&bs) > 0 }) {
+                    match(Vec::pop(&mut bs)) {
+                        Some(entry) => destroy_behavior_entry(entry),
+                        None => ()
+                    }
+                };
+                discard(world)
+        }
+    }
+
+    // Tear down an existing `UiApp` (cancelling all suspended widget fibers) and
+    // return a fresh `UiApp` sized to `(width, height)`.
+    pub fn reset(app: UiApp, width: f32, height: f32) -> UiApp {
+        UiApp::close(app);
+        UiApp::new(width, height)
+    }
+
+    // In-place reset for `&mut UiApp` (e.g. inside `UiApp::scope` or loops with `defer`):
+    // cancels every suspended widget behavior fiber and replaces `world` with a fresh `UiWorld`.
+    pub fn reset_in_place(app: &mut UiApp, width: f32, height: f32) {
+        while({ Vec::len(&app.behaviors) > 0 }) {
+            match(Vec::pop(&mut app.behaviors)) {
+                Some(entry) => destroy_behavior_entry(entry),
+                None => ()
+            }
+        };
+        app.world = UiWorld::new(width, height);
+    }
+
+    // Scoped trailing-block helper: creates a `UiApp`, runs `body(&mut app)`, and
+    // guarantees `UiApp::close(app)` runs on both normal return and early return/unwind.
+    pub fn scope<R, F, E: EffectRow>(width: f32, height: f32, body: F) -> R / E
+    where F: for<'a> Fn<(&'a mut UiApp,), Output = R, Effects = E>, F: Use<[1, 1]>, R: Use<[1, 1]>
+    {
+        let mut app = UiApp::new(width, height);
+        defer { UiApp::close(app) };
+        body(&mut app)
+    }
+
+    // Permanently despawn `root` and all descendants, immediately cancelling every
+    // suspended behavior fiber owned by any despawned entity.
+    pub fn despawn_subtree(app: &mut UiApp, root: Entity) {
+        UiWorld::despawn_subtree(&mut app.world, root);
+        gc_dead_behaviors(&app.world, &mut app.behaviors);
+        UiApp::sync_listen_masks(app);
+    }
+
+    // Cancel and remove all behavior fibers owned by `entity` without despawning it.
+    pub fn close_behaviors_for(app: &mut UiApp, entity: Entity) {
+        let mut i = Vec::len(&app.behaviors);
+        while({ i > 0 }) {
+            i = i - 1;
+            let owner = Vec::index(&app.behaviors, i).owner;
+            when(owner == entity) {
+                match(Vec::swap_remove(&mut app.behaviors, i)) {
+                    Some(entry) => destroy_behavior_entry(entry),
+                    None => ()
+                }
+            }
+        };
+        UiApp::sync_listen_masks(app);
+    }
+
+    // Count behaviors currently tracked by `app` (useful for lifecycle assertions).
+    pub fn active_behavior_count(app: &UiApp) -> usize {
+        Vec::len(&app.behaviors)
     }
 
     pub fn attach_behavior(app: &mut UiApp, entity: Entity, beh: fn(Entity, Cx) -> Cx / {Bridge}) {
@@ -1256,7 +1485,9 @@ impl UiApp {
     // Hidden entities keep `woken = true` and their mailbox intact, freezing with ZERO polls
     // until `open_subtree`/`enable_subtree` makes them visible again!
     pub fn step_behaviors(app: &mut UiApp) {
+        gc_dead_behaviors(&app.world, &mut app.behaviors);
         step_behaviors_parts(&mut app.world, &mut app.behaviors);
+        gc_dead_behaviors(&app.world, &mut app.behaviors);
         UiApp::sync_listen_masks(app);
     }
 
@@ -1460,9 +1691,9 @@ fn step_behaviors_parts(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>)
             let visible = UiWorld::is_alive(world, owner) and { not(UiWorld::is_hidden(world, owner)) };
             if(visible and { not(started) or { woken } }) {
                 if(not(started)) {
-                    let start_opt = replace(&mut Vec::index_mut(behaviors, bi).start_fn, None);
                     Vec::index_mut(behaviors, bi).started = true;
                     Vec::index_mut(behaviors, bi).woken = false;
+                    let start_opt = replace(&mut Vec::index_mut(behaviors, bi).start_fn, None);
                     match(start_opt) {
                         Some(start_fn) =>
                             world.output.behavior_polls = world.output.behavior_polls + 1u64;
@@ -1483,7 +1714,7 @@ fn step_behaviors_parts(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>)
                                 FiberSlot::Waiting { target: _, mask: _, rest } =>
                                     world.output.behavior_polls = world.output.behavior_polls + 1u64;
                                     let w = replace(world, UiWorld::new(0.0f32, 0.0f32));
-                                    let step = rest((ev, w));
+                                    let step = rest(FiberResume::Event(ev, w));
                                     apply_fiber_step(world, behaviors, bi, step);
                                     let new_m = Vec::index(behaviors, bi).listen_mask;
                                     let has_more = inbox_has_match(&Vec::index(behaviors, bi).inbox, new_m);
@@ -1513,7 +1744,11 @@ fn apply_fiber_step(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>, bi:
             let b = Vec::index_mut(behaviors, bi);
             b.target = target;
             b.listen_mask = mask;
-            b.slot = FiberSlot::Waiting { target: target, mask: mask, rest: rest }
+            b.slot = FiberSlot::Waiting { target: target, mask: mask, rest: rest },
+        FiberStep::Cancelled =>
+            let b = Vec::index_mut(behaviors, bi);
+            b.listen_mask = 0u32;
+            b.slot = FiberSlot::Finished
     }
 }
 
