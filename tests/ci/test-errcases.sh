@@ -7,7 +7,7 @@
 #   1. `'static` closure capture enforcement (`spawn_os` / `F: 'static`)
 #   2. Associated-type defaults + Covey ECS type-checking (68/68 ECS programs)
 #   3. Compile-time evaluation failure diagnostics (`e521`, `e522`, `e523`, `e525`, `e582`, `comptime`)
-#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=33`, down from 47)
+#   4. Full `tests/ci/errcases/` sweep with exact hard ceiling (`MAX_ACCEPTED=32`, down from 47)
 #
 # Respects GLORIOUS_BIN, GLORIOUS, GLORIOUS_LIBRARY, and GLORIOUS_RT.
 set -euo pipefail
@@ -324,7 +324,7 @@ done
 # Full sweep ceiling (baseline before soundness work: 47 accepted out of 583;
 # 3 of the remaining 33 are valid non-error programs e498/e499/e530, 23 are
 # uses-checker cases, 2 are syntax/names, and 5 are intentional/out-of-scope).
-MAX_ACCEPTED=33
+MAX_ACCEPTED=32
 err_total=0
 err_accepted=0
 accepted_list="$work/accepted.txt"

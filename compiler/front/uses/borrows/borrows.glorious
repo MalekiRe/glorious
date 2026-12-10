@@ -52,7 +52,7 @@ fn is_ref_like(cx: &Cx, t: usize) -> Bool {
     }
 }
 fn is_never_ty(cx: &Cx, t: usize) -> Bool {
-    t != NONE and { let x = find(&cx.s, t); let n = cx.s.nodes[x]; n.k == T_CON and { cx.s.heads[n.h].name.as_str() == "Never" } }
+    t != NONE and { let x = find(&cx.s, t); let n = cx.s.nodes[x]; n.k == T_CON and { n.h == cx.s.never } }
 }
 fn is_result_ty(cx: &Cx, t: usize) -> Bool {
     t != NONE and { let x = find(&cx.s, t); let n = cx.s.nodes[x]; n.k == T_CON and { cx.s.heads[n.h].name.as_str() == "Result" } }
@@ -227,7 +227,14 @@ fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: 
 
 fn has_own_lifetime(t: &Tree, n: usize) -> Bool { let mut hit = false; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Lifetime) { hit = true } }; hit }
 fn scan_ret_lifetimes(t: &Tree, n: usize) -> (Bool, Bool) {
-    let (mut hl, mut he) = (has_own_lifetime(t, n), false); he = Tree::kind(t, n) == Kind::RefType and { not(hl) };
+    let k = Tree::kind(t, n);
+    let mut hl = has_own_lifetime(t, n);
+    let mut he = (k == Kind::RefType and { not(hl) }) or { k == Kind::FnType };
+    when(k == Kind::PathType) {
+        let mut nm = String::new();
+        each_own_tok(t, n) { i => nm = String::from(Tree::token_text(t, i)) };
+        when(nm.as_str() == "StrRef" or { nm.as_str() == "SliceRef" } or { nm.as_str() == "SliceMut" }) { he = true }
+    };
     each_kid(t, n) { c => let (a, b) = scan_ret_lifetimes(t, c); when(a) { hl = true }; when(b) { he = true } }; (hl, he)
 }
 
@@ -236,8 +243,8 @@ fn outer_borrow_escapes(p: &Program, d: usize, arg_idx: usize) -> Bool {
     let (t, fn_n) = (ftree(p, p.decls[d].file), p.decls[d].node);
     let ret_ty = match(Tree::child(t, fn_n, Kind::RetType)) { Some(r) => type_child(t, r), None => NONE };
     when(ret_ty == NONE or { not(is_type(Tree::kind(t, ret_ty))) }) { return(true, @outer_borrow_escapes) };
-    let (hl, he) = scan_ret_lifetimes(t, ret_ty);
-    when(not(hl) or { he }) { return(true, @outer_borrow_escapes) };
+    let (_, he) = scan_ret_lifetimes(t, ret_ty);
+    when(he) { return(true, @outer_borrow_escapes) };
     let ps = Tree::child(t, fn_n, Kind::Params) else { return(true, @outer_borrow_escapes) };
     let each = Tree::children_of(t, ps, Kind::Param);
     arg_idx >= each.len() or { let pty = type_child(t, each[arg_idx]); not(pty != NONE and { Tree::kind(t, pty) == Kind::RefType } and { not(has_own_lifetime(t, pty)) }) }

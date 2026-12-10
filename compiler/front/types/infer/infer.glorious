@@ -163,7 +163,14 @@ fn assoc_pend(p: &Program, cx: &mut Cx, tr0: usize, name: usize, subject: usize,
         let ti = trait_info(p, cx, tr);
         let tr_args = map_n(min_u(ti.glen, args.len())) { k => args[k] };
         let (v, a) = (fresh(&mut cx.s), tuple(&mut cx.s, &tr_args));
-        let q = add_pend(cx, tr, subject, a, at); Vec::push(&mut cx.peqs, (q, name, v)); HashMap::insert(&mut cx.peq_pends, q, true); v
+        let q = add_pend(cx, tr, subject, a, at);
+        let peq_idx = cx.peqs.len();
+        Vec::push(&mut cx.peqs, (q, name, v));
+        when(args.len() > ti.glen) {
+            let gat = map_n(args.len() - ti.glen) { k => args[ti.glen + k] };
+            HashMap::insert(&mut cx.peq_gat, peq_idx, gat); ()
+        };
+        HashMap::insert(&mut cx.peq_pends, q, true); v
     }
 }
 fn assoc_node(cx: &mut Cx, trait_decl: usize, name: usize, subject: usize, args: &Vec<usize>) -> usize {
@@ -335,7 +342,11 @@ fn meet_assumed(cx: &mut Cx, q: usize) -> Bool {
                 when(qq == q) {
                     let mut said = false;
                     for_n(b.eq_len) { j => let (en, et) = cx.eqs[b.eq_start + j]; when(en == name) { unify(&mut cx.s, et, ty); said = true } };
-                    when(not(said)) { let a = assoc_node(cx, pq.trait_decl, name, pq.subject, &Vec::new()); unify(&mut cx.s, a, ty); () }
+                    when(not(said)) {
+                        let gat = match(HashMap::get(&cx.peq_gat, &k)) { Some(gv) => clone(gv), None => Vec::new() };
+                        let a = assoc_node(cx, pq.trait_decl, name, pq.subject, &gat);
+                        unify(&mut cx.s, a, ty); ()
+                    }
                 }
             };
             true
@@ -1951,7 +1962,7 @@ fn through_ref(cx: &Cx, t: usize) -> usize { let x = find(&cx.s, t); if(cx.s.nod
 // ---------------------------------------------------------------- function entry
 
 fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
-    cx.file = file; cx.module = module; cx.locals = HashMap::new(); cx.pends = Vec::new(); cx.peqs = Vec::new(); cx.peq_pends = HashMap::new(); cx.solved_pends = HashMap::new();
+    cx.file = file; cx.module = module; cx.locals = HashMap::new(); cx.pends = Vec::new(); cx.peqs = Vec::new(); cx.peq_pends = HashMap::new(); cx.peq_gat = HashMap::new(); cx.solved_pends = HashMap::new();
     cx.assumed = Vec::new(); cx.litvars = Vec::new(); cx.bind_log = Vec::new(); cx.effs = Vec::new(); cx.eff_spans = Vec::new(); cx.ref_mode = NONE;
     cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new();
     cx.int_lits = Vec::new(); cx.as_checks = Vec::new(); cx.mut_locals = Vec::new(); cx.eff_rows = Vec::new();
