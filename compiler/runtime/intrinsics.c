@@ -452,8 +452,14 @@ uint64_t glo_intr_next_power_of_two_u64(uint64_t x) {
     return 1ULL << (64u - (uint32_t)__builtin_clzll(x - 1ULL));
 }
 
-/* Portable symbol address getter for per-thread TLS destructor (Linux, macOS, Android, Windows). */
+/* Portable symbol address getter for per-thread TLS destructor (Linux, macOS, Android, Windows).
+ * Declared weak on ELF/Mach-O so Stage 0 C99 bootstrap seeds (which predate `glo3_tls_dtor`)
+ * link cleanly while Stage 1/2 builds resolve the strong definition in `mem.glorious`. */
+#if defined(__GNUC__) && !defined(_WIN32)
+extern void glo3_tls_dtor(void *p) __attribute__((weak));
+#else
 extern void glo3_tls_dtor(void *p);
+#endif
 void *glo3_addr_tls_dtor(void) {
     return (void *)&glo3_tls_dtor;
 }

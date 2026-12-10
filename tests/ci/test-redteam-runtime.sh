@@ -230,29 +230,30 @@ fn mk(tr: &Arc<Tracker>, id: i64) -> Spy {
 }
 fn eat(s: Spy) -> i64 { s.id }
 
-struct BoxCb { cb: fn() -> i64 }
+struct OnceCb { cb: fn() -> i64 }
+impl Use<[0, 1]> for OnceCb {}
 
 fn main() -> i64 / Console {
     let tr = Arc::new(Tracker { created: AtomicI64::new(0i64), dropped: AtomicI64::new(0i64) });
     {
-        // Vec<fn()> with 3 closures: pop+call 1, leave 2 uncalled to drop with Vec
-        let mut fs: Vec<fn() -> i64> = Vec::new();
+        // Vec<OnceCb> with 3 move-closures: pop+call 1, leave 2 uncalled to drop with Vec
+        let mut fs: Vec<OnceCb> = Vec::new();
         let s1 = mk(&tr, 10);
         let s2 = mk(&tr, 20);
         let s3 = mk(&tr, 30);
-        fs.push({ => eat(s1) });
-        fs.push({ => eat(s2) });
-        fs.push({ => eat(s3) });
-        let called = match(Vec::pop(&mut fs)) { Some(f) => f(), None => 0 };
+        fs.push(OnceCb { cb: { => eat(s1) } });
+        fs.push(OnceCb { cb: { => eat(s2) } });
+        fs.push(OnceCb { cb: { => eat(s3) } });
+        let called = match(Vec::pop(&mut fs)) { Some(w) => let f = w.cb; f(), None => 0 };
         say(called);
 
-        // Option<fn()> dropped without calling
+        // Option<OnceCb> dropped without calling
         let s4 = mk(&tr, 40);
-        let _opt: Option<fn() -> i64> = Some({ => eat(s4) });
+        let _opt: Option<OnceCb> = Some(OnceCb { cb: { => eat(s4) } });
 
         // struct holding fn() dropped without calling
         let s5 = mk(&tr, 50);
-        let _box = BoxCb { cb: { => eat(s5) } };
+        let _box = OnceCb { cb: { => eat(s5) } };
         ()
     };
     let c = AtomicI64::load(&Arc::as_ref(&tr).created, Ordering::SeqCst);
