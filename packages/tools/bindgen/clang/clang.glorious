@@ -55,6 +55,109 @@ pub fn file_is_target(cfg: &Config, cur_file: &str, cur_inc: &str) -> Bool {
     matched
 }
 
+// ---------------------------------------------------------------- pkg-config resolution
+
+fn push_unique_cfg(v: &mut Vec<String>, s: &str) {
+    when(s.is_empty()) { return((), @push_unique_cfg) };
+    let mut found = false;
+    for_n(v.len()) { i => when(v[i].as_str() == s) { found = true } };
+    when(not(found)) { Vec::push(v, String::from(s)) }
+}
+
+fn split_shell_words(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let bs = raw.as_bytes();
+    let mut i = 0usize;
+    while({ i < bs.len() }) {
+        while({ i < bs.len() and { int(bs[i]) == 32 or { int(bs[i]) == 9 } or { int(bs[i]) == 10 } or { int(bs[i]) == 13 } } }) {
+            i = i + 1
+        };
+        when(i < bs.len()) {
+            let mut tok = String::new();
+            let mut in_single = false;
+            let mut in_double = false;
+            let mut going = true;
+            while({ going and { i < bs.len() } }) {
+                let c = int(bs[i]);
+                if(not(in_single) and { not(in_double) } and { c == 32 or { c == 9 } or { c == 10 } or { c == 13 } }) {
+                    going = false
+                } else if(not(in_double) and { c == 39 }) {
+                    in_single = not(in_single);
+                    i = i + 1
+                } else if(not(in_single) and { c == 34 }) {
+                    in_double = not(in_double);
+                    i = i + 1
+                } else if(not(in_single) and { c == 92 } and { i + 1 < bs.len() }) {
+                    i = i + 1;
+                    tok.push(char_of(int(bs[i])));
+                    i = i + 1
+                } else {
+                    tok.push(char_of(c));
+                    i = i + 1
+                }
+            };
+            when(not(tok.is_empty())) { Vec::push(&mut out, tok) }
+        }
+    };
+    out
+}
+
+pub fn resolve_pkg_config(cfg: &mut Config) -> Result<(), String> / {Process} {
+    when(cfg.pkg_configs.len() == 0) { return(Ok(()), @resolve_pkg_config) };
+    for_n(cfg.pkg_configs.len()) { pi =>
+        let lib = clone(&cfg.pkg_configs[pi]);
+        let mut args: Vec<String> = Vec::new();
+        Vec::push(&mut args, String::from("--cflags"));
+        Vec::push(&mut args, String::from("--libs"));
+        Vec::push(&mut args, clone(&lib));
+        match(run_process(clone(&cfg.pkg_config_path), args, Vec::new())) {
+            Err(e) => return(Err(str_cat(("failed to execute `", cfg.pkg_config_path.as_str(), "` for `--pkg-config ", lib.as_str(), "` (errno ", e.code, ")"))), @resolve_pkg_config),
+            Ok(fin) =>
+                let out_s = match(String::from_utf8(fin.stdout)) { Ok(s) => s, Err(_) => String::new() };
+                let err_s = match(String::from_utf8(fin.stderr)) { Ok(s) => s, Err(_) => String::new() };
+                when(fin.code != 0i32) {
+                    let detail = if(err_s.as_str().trim().is_empty()) {
+                        str_cat(("pkg-config exited with status ", fin.code as i64))
+                    } else {
+                        String::from(err_s.as_str().trim())
+                    };
+                    return(Err(str_cat(("pkg-config failed for `", lib.as_str(), "`: ", detail.as_str()))), @resolve_pkg_config)
+                };
+                let toks = split_shell_words(out_s.as_str());
+                let mut ti = 0usize;
+                while({ ti < toks.len() }) {
+                    let t = toks[ti].as_str();
+                    let has_next = ti + 1 < toks.len();
+                    if((t == "-I" or { t == "-isystem" }) and { has_next }) {
+                        ti = ti + 1;
+                        push_unique_cfg(&mut cfg.include_dirs, toks[ti].as_str())
+                    } else if(t.starts_with("-I") and { t.len() > 2 }) {
+                        push_unique_cfg(&mut cfg.include_dirs, t.slice(2, t.len()))
+                    } else if(t == "-D" and { has_next }) {
+                        ti = ti + 1;
+                        push_unique_cfg(&mut cfg.defines, toks[ti].as_str())
+                    } else if(t.starts_with("-D") and { t.len() > 2 }) {
+                        push_unique_cfg(&mut cfg.defines, t.slice(2, t.len()))
+                    } else if(t == "-L" and { has_next }) {
+                        ti = ti + 1;
+                        push_unique_cfg(&mut cfg.link_search_dirs, toks[ti].as_str())
+                    } else if(t.starts_with("-L") and { t.len() > 2 }) {
+                        push_unique_cfg(&mut cfg.link_search_dirs, t.slice(2, t.len()))
+                    } else if(t == "-l" and { has_next }) {
+                        ti = ti + 1;
+                        push_unique_cfg(&mut cfg.link_libs, toks[ti].as_str())
+                    } else if(t.starts_with("-l") and { t.len() > 2 }) {
+                        push_unique_cfg(&mut cfg.link_libs, t.slice(2, t.len()))
+                    } else if(t == "-pthread") {
+                        push_unique_cfg(&mut cfg.link_libs, "pthread")
+                    } else { () };
+                    ti = ti + 1
+                }
+        }
+    };
+    Ok(())
+}
+
 // ---------------------------------------------------------------- Running Clang
 
 fn push_common_clang_flags(args: &mut Vec<String>, cfg: &Config) {
@@ -234,9 +337,9 @@ fn find_typedef_decl_id(node: &Json) -> String {
 
 // ---------------------------------------------------------------- AST Decl ingestion
 
-fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
+fn handle_record_decl_named(hdr: &mut ParsedHeader, node: &Json, in_target: Bool, synth_name: &str) {
     let tag_used = j_str(node, "tagUsed");
-    when(tag_used != "struct" and { tag_used != "union" }) { return((), @handle_record_decl) };
+    when(tag_used != "struct" and { tag_used != "union" }) { return((), @handle_record_decl_named) };
     let is_union = tag_used == "union";
     let id = j_str(node, "id");
     let tag_name = j_str(node, "name");
@@ -245,10 +348,12 @@ fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
     let mut has_bitfields = false;
     let mut has_anon_record = false;
     let mut has_flex_array = false;
+    let parent_prefix = if(not(tag_name.is_empty())) { tag_name } else if(not(synth_name.is_empty())) { synth_name } else { "" };
 
     match(Json::get(node, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
             Some(items) =>
+                let mut last_anon_idx: Option<usize> = None;
                 for_n(items.len()) { i =>
                     let ch = &items[i];
                     let ck = j_str(ch, "kind");
@@ -258,17 +363,65 @@ fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
                         let bf = j_bool(ch, "isBitfield");
                         when(bf) { has_bitfields = true };
                         when(qt.ends_with("[]") or { dt.ends_with("[]") }) { has_flex_array = true };
-                        when(fname.is_empty() or { qt.contains("(unnamed ") } or { qt.contains("(anonymous ") }) {
-                            has_anon_record = true
+                        let is_unnamed_ty = qt.contains("(unnamed ") or { qt.contains("(anonymous ") };
+                        let mut resolved_qt = String::from(qt);
+                        let mut resolved_dt = String::from(dt);
+                        if(not(fname.is_empty()) and { is_unnamed_ty }) {
+                            match(last_anon_idx) {
+                                Some(ai) =>
+                                    let anon_node = &items[ai];
+                                    let anon_tag = j_str(anon_node, "tagUsed");
+                                    let anon_complete = j_bool(anon_node, "completeDefinition");
+                                    if(anon_tag == "struct" and { anon_complete }) {
+                                        let sname = if(not(parent_prefix.is_empty())) {
+                                            str_cat((parent_prefix, "_", fname))
+                                        } else {
+                                            str_cat(("Anon_", hdr.records.len(), "_", fname))
+                                        };
+                                        let before_len = hdr.records.len();
+                                        handle_record_decl_named(hdr, anon_node, in_target, sname.as_str());
+                                        let ok_inline = hdr.records.len() > before_len
+                                            and { not(hdr.records[before_len].has_bitfields) }
+                                            and { not(hdr.records[before_len].has_anon_record) }
+                                            and { not(hdr.records[before_len].has_flex_array) };
+                                        if(ok_inline) {
+                                            let em = &hdr.records[before_len].emit_name;
+                                            resolved_qt = clone(em);
+                                            resolved_dt = String::new()
+                                        } else {
+                                            has_anon_record = true
+                                        }
+                                    } else {
+                                        has_anon_record = true
+                                    };
+                                    last_anon_idx = None,
+                                None => has_anon_record = true
+                            }
+                        } else if(fname.is_empty() or { is_unnamed_ty }) {
+                            has_anon_record = true;
+                            last_anon_idx = None
+                        } else {
+                            last_anon_idx = None
                         };
                         Vec::push(&mut fields, CField {
                             name: String::from(fname),
-                            qual_type: String::from(qt),
-                            desugared_type: String::from(dt),
+                            qual_type: resolved_qt,
+                            desugared_type: resolved_dt,
                             is_bitfield: bf
                         })
-                    } else if(ck == "RecordDecl" or { ck == "IndirectFieldDecl" }) {
-                        has_anon_record = true
+                    } else if(ck == "RecordDecl") {
+                        let sub_name = j_str(ch, "name");
+                        if(not(sub_name.is_empty())) {
+                            // Named nested struct/union: register it as a first-class record!
+                            handle_record_decl_named(hdr, ch, in_target, "");
+                            last_anon_idx = None
+                        } else {
+                            // Remember anonymous inline RecordDecl in case the next FieldDecl names it
+                            last_anon_idx = Some(i)
+                        }
+                    } else if(ck == "IndirectFieldDecl") {
+                        has_anon_record = true;
+                        last_anon_idx = None
                     } else { () }
                 },
             None => ()
@@ -291,12 +444,18 @@ fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
                     hdr.records[idx].has_anon_record = has_anon_record;
                     hdr.records[idx].has_flex_array = has_flex_array
                 };
-                return((), @handle_record_decl),
+                return((), @handle_record_decl_named),
             None => ()
         }
     };
 
-    let emit_name = if(tag_name.is_empty()) { String::new() } else { escape_ident(tag_name) };
+    let emit_name = if(not(tag_name.is_empty())) {
+        escape_ident(tag_name)
+    } else if(not(synth_name.is_empty())) {
+        escape_ident(synth_name)
+    } else {
+        String::new()
+    };
     let probe_expr = if(tag_key.is_empty()) { String::new() } else { clone(&tag_key) };
     let idx = hdr.records.len();
     Vec::push(&mut hdr.records, CRecord {
@@ -323,15 +482,24 @@ fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
     }
 }
 
+fn handle_record_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
+    handle_record_decl_named(hdr, node, in_target, "")
+}
+
 fn handle_enum_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
     let id = j_str(node, "id");
     let tag_name = j_str(node, "name");
-    let underlying = match(Json::get(node, "fixedUnderlyingType")) {
+    let has_fixed_underlying = Json::get(node, "fixedUnderlyingType").is_some();
+    let mut underlying = match(Json::get(node, "fixedUnderlyingType")) {
         Some(t) => String::from(j_str(t, "qualType")),
         None => String::from("int")
     };
     let mut consts: Vec<CEnumConst> = Vec::new();
     let mut next_val = 0i64;
+    let mut any_neg = false;
+    let mut any_unsigned_qt = false;
+    let mut any_over_i32 = false;
+    let mut any_over_u32 = false;
 
     match(Json::get(node, "inner")) {
         Some(arr_v) => match(Json::as_array(arr_v)) {
@@ -353,6 +521,10 @@ fn handle_enum_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
                         };
                         let (qt, _) = j_type_qual(ch);
                         let is_u = qt.starts_with("unsigned") and { val >= 0i64 };
+                        when(val < 0i64) { any_neg = true };
+                        when(is_u) { any_unsigned_qt = true };
+                        when(val < -2147483648i64 or { val > 2147483647i64 }) { any_over_i32 = true };
+                        when(val > 4294967295i64) { any_over_u32 = true };
                         Vec::push(&mut consts, CEnumConst {
                             name: String::from(cname),
                             value: val,
@@ -365,6 +537,13 @@ fn handle_enum_decl(hdr: &mut ParsedHeader, node: &Json, in_target: Bool) {
             None => ()
         },
         None => ()
+    };
+
+    when(not(has_fixed_underlying)) {
+        if(any_neg and { any_over_i32 }) { underlying = String::from("long") }
+        else if(not(any_neg) and { any_over_u32 }) { underlying = String::from("unsigned long") }
+        else if(not(any_neg) and { any_over_i32 or { any_unsigned_qt } }) { underlying = String::from("unsigned int") }
+        else { underlying = String::from("int") }
     };
 
     let emit_name = if(tag_name.is_empty()) { String::new() } else { escape_ident(tag_name) };
@@ -780,6 +959,291 @@ fn parse_c_macro_literal(raw: &str) -> Option<(String, String)> {
     parse_c_int_lit(s)
 }
 
+// ---------------------------------------------------------------- C constant integer expression evaluator
+
+struct ExprVal {
+    val: i64,
+    is_unsigned: Bool,
+    is_long: Bool
+}
+
+struct ExprParser {
+    src: String,
+    pos: usize
+}
+
+fn ep_skip_ws(p: &mut ExprParser) {
+    let bs = p.src.as_bytes();
+    while({ p.pos < bs.len() and { int(bs[p.pos]) == 32 or { int(bs[p.pos]) == 9 } or { int(bs[p.pos]) == 10 } or { int(bs[p.pos]) == 13 } } }) {
+        p.pos = p.pos + 1
+    }
+}
+
+fn ep_peek(p: &ExprParser) -> i64 {
+    let bs = p.src.as_bytes();
+    if(p.pos < bs.len()) { int(bs[p.pos]) } else { -1 }
+}
+
+fn ep_peek2(p: &ExprParser) -> i64 {
+    let bs = p.src.as_bytes();
+    if(p.pos + 1 < bs.len()) { int(bs[p.pos + 1]) } else { -1 }
+}
+
+fn try_consume_c_cast(p: &mut ExprParser) -> Option<(Bool, Bool)> {
+    // Check for `( <c_int_type> )` starting at current `(`
+    let saved = p.pos;
+    let bs = p.src.as_bytes();
+    when(p.pos >= bs.len() or { int(bs[p.pos]) != 40 }) { return(None, @try_consume_c_cast) };
+    let mut k = p.pos + 1;
+    while({ k < bs.len() and { int(bs[k]) != 41 } and { int(bs[k]) != 40 } }) { k = k + 1 };
+    when(k >= bs.len() or { int(bs[k]) != 41 }) { return(None, @try_consume_c_cast) };
+    let inner = p.src.as_str().slice(p.pos + 1, k).trim();
+    let res: Option<(Bool, Bool)> = if(inner == "int" or { inner == "signed" } or { inner == "signed int" } or { inner == "int32_t" } or { inner == "short" } or { inner == "int16_t" } or { inner == "int8_t" }) {
+        Some((false, false))
+    } else if(inner == "unsigned" or { inner == "unsigned int" } or { inner == "uint32_t" } or { inner == "unsigned short" } or { inner == "uint16_t" } or { inner == "unsigned char" } or { inner == "uint8_t" }) {
+        Some((true, false))
+    } else if(inner == "long" or { inner == "long int" } or { inner == "long long" } or { inner == "int64_t" } or { inner == "ssize_t" } or { inner == "intptr_t" }) {
+        Some((false, true))
+    } else if(inner == "unsigned long" or { inner == "unsigned long int" } or { inner == "unsigned long long" } or { inner == "uint64_t" } or { inner == "size_t" } or { inner == "uintptr_t" }) {
+        Some((true, true))
+    } else {
+        None
+    };
+    match(res) {
+        Some(flags) => p.pos = k + 1; Some(flags),
+        None => p.pos = saved; None
+    }
+}
+
+fn ep_parse_atom(p: &mut ExprParser) -> Option<ExprVal> {
+    ep_skip_ws(p);
+    let bs = p.src.as_bytes();
+    when(p.pos >= bs.len()) { return(None, @ep_parse_atom) };
+    let c = int(bs[p.pos]);
+    // Parenthesized sub-expression
+    when(c == 40) {
+        p.pos = p.pos + 1;
+        let inner = match(ep_parse_bitor(p)) { Some(v) => v, None => return(None, @ep_parse_atom) };
+        ep_skip_ws(p);
+        when(ep_peek(p) != 41) { return(None, @ep_parse_atom) };
+        p.pos = p.pos + 1;
+        return(Some(inner), @ep_parse_atom)
+    };
+    // Char literal `'...'`
+    when(c == 39) {
+        let start = p.pos;
+        p.pos = p.pos + 1;
+        while({ p.pos < bs.len() and { int(bs[p.pos]) != 39 } }) {
+            when(int(bs[p.pos]) == 92 and { p.pos + 1 < bs.len() }) { p.pos = p.pos + 1 };
+            p.pos = p.pos + 1
+        };
+        when(p.pos >= bs.len()) { return(None, @ep_parse_atom) };
+        p.pos = p.pos + 1;
+        let slice = p.src.as_str().slice(start, p.pos);
+        return(match(parse_c_char_lit(slice)) {
+            Some(code) => Some(ExprVal { val: code, is_unsigned: false, is_long: false }),
+            None => None
+        }, @ep_parse_atom)
+    };
+    // Integer literal starting with digit
+    when(c < 48 or { c > 57 }) { return(None, @ep_parse_atom) };
+    let start = p.pos;
+    let mut scan_num = true;
+    while({ scan_num and { p.pos < bs.len() } }) {
+        let ch = int(bs[p.pos]);
+        let ok = (ch >= 48 and { ch <= 57 }) or { ch >= 65 and { ch <= 90 } } or { ch >= 97 and { ch <= 122 } };
+        if(ok) { p.pos = p.pos + 1 } else { scan_num = false }
+    };
+    let tok = p.src.as_str().slice(start, p.pos);
+    let mut is_unsigned = false;
+    let mut is_long = false;
+    let mut end = tok.len();
+    let tb = tok.as_bytes();
+    let mut scan_suf = true;
+    while({ scan_suf and { end > 0 } }) {
+        let ch = int(tb[end - 1]);
+        if(ch == 117 or { ch == 85 }) { is_unsigned = true; end = end - 1 }
+        else if(ch == 108 or { ch == 76 }) { is_long = true; end = end - 1 }
+        else { scan_suf = false }
+    };
+    let body = tok.slice(0, end);
+    when(body.is_empty()) { return(None, @ep_parse_atom) };
+    let bb = body.as_bytes();
+    let mut radix = 10u128;
+    let mut idx = 0usize;
+    if(body.starts_with("0x") or { body.starts_with("0X") }) { radix = 16u128; idx = 2usize }
+    else if(body.starts_with("0b") or { body.starts_with("0B") }) { radix = 2u128; idx = 2usize }
+    else if(bb.len() > 1 and { int(bb[0]) == 48 }) { radix = 8u128; idx = 1usize }
+    else { () };
+    when(idx >= bb.len()) { return(None, @ep_parse_atom) };
+    let mut val = 0u128;
+    for_range(idx, bb.len()) { i =>
+        let ch = int(bb[i]);
+        let d = if(radix == 16u128) {
+            if(is_hex_digit(ch)) { hex_val(ch) } else { -1 }
+        } else if(radix == 2u128) {
+            if(ch == 48 or { ch == 49 }) { ch - 48 } else { -1 }
+        } else if(radix == 8u128) {
+            if(ch >= 48 and { ch <= 55 }) { ch - 48 } else { -1 }
+        } else {
+            if(ch >= 48 and { ch <= 57 }) { ch - 48 } else { -1 }
+        };
+        when(d < 0) { return(None, @ep_parse_atom) };
+        when(val > 1844674407370955161u128) { return(None, @ep_parse_atom) };
+        val = val * radix + (d as u128)
+    };
+    when(val > 9223372036854775807u128) { return(None, @ep_parse_atom) };
+    Some(ExprVal { val: val as i64, is_unsigned: is_unsigned, is_long: is_long })
+}
+
+fn ep_parse_unary(p: &mut ExprParser) -> Option<ExprVal> {
+    ep_skip_ws(p);
+    let c = ep_peek(p);
+    if(c == 43) {
+        p.pos = p.pos + 1;
+        ep_parse_unary(p)
+    } else if(c == 45) {
+        p.pos = p.pos + 1;
+        match(ep_parse_unary(p)) {
+            Some(v) => Some(ExprVal { val: 0i64 - v.val, is_unsigned: false, is_long: v.is_long }),
+            None => None
+        }
+    } else if(c == 126) {
+        p.pos = p.pos + 1;
+        match(ep_parse_unary(p)) {
+            Some(v) =>
+                let inv = if(v.is_unsigned and { not(v.is_long) }) {
+                    int_and(int_xor(v.val, -1i64), 4294967295i64)
+                } else {
+                    int_xor(v.val, -1i64)
+                };
+                Some(ExprVal { val: inv, is_unsigned: v.is_unsigned, is_long: v.is_long }),
+            None => None
+        }
+    } else if(c == 40) {
+        match(try_consume_c_cast(p)) {
+            Some((cu, cl)) => match(ep_parse_unary(p)) {
+                Some(v) => Some(ExprVal { val: v.val, is_unsigned: cu, is_long: cl }),
+                None => None
+            },
+            None => ep_parse_atom(p)
+        }
+    } else {
+        ep_parse_atom(p)
+    }
+}
+
+fn ep_parse_mul(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_unary(p)) { Some(v) => v, None => return(None, @ep_parse_mul) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        let c = ep_peek(p);
+        if(c == 42 or { c == 47 } or { c == 37 }) {
+            p.pos = p.pos + 1;
+            let rhs = match(ep_parse_unary(p)) { Some(v) => v, None => return(None, @ep_parse_mul) };
+            when((c == 47 or { c == 37 }) and { rhs.val == 0i64 }) { return(None, @ep_parse_mul) };
+            let nv = if(c == 42) { lhs.val * rhs.val } else if(c == 47) { lhs.val / rhs.val } else { lhs.val % rhs.val };
+            lhs = ExprVal { val: nv, is_unsigned: lhs.is_unsigned or { rhs.is_unsigned }, is_long: lhs.is_long or { rhs.is_long } }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn ep_parse_add(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_mul(p)) { Some(v) => v, None => return(None, @ep_parse_add) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        let c = ep_peek(p);
+        if(c == 43 or { c == 45 }) {
+            p.pos = p.pos + 1;
+            let rhs = match(ep_parse_mul(p)) { Some(v) => v, None => return(None, @ep_parse_add) };
+            let nv = if(c == 43) { lhs.val + rhs.val } else { lhs.val - rhs.val };
+            lhs = ExprVal { val: nv, is_unsigned: lhs.is_unsigned or { rhs.is_unsigned }, is_long: lhs.is_long or { rhs.is_long } }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn ep_parse_shift(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_add(p)) { Some(v) => v, None => return(None, @ep_parse_shift) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        let c1 = ep_peek(p);
+        let c2 = ep_peek2(p);
+        if((c1 == 60 and { c2 == 60 }) or { c1 == 62 and { c2 == 62 } }) {
+            p.pos = p.pos + 2;
+            let rhs = match(ep_parse_add(p)) { Some(v) => v, None => return(None, @ep_parse_shift) };
+            when(rhs.val < 0i64 or { rhs.val >= 63i64 }) { return(None, @ep_parse_shift) };
+            let nv = if(c1 == 60) { int_shl(lhs.val, rhs.val) } else { int_shr(lhs.val, rhs.val) };
+            lhs = ExprVal { val: nv, is_unsigned: lhs.is_unsigned, is_long: lhs.is_long }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn ep_parse_bitand(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_shift(p)) { Some(v) => v, None => return(None, @ep_parse_bitand) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        if(ep_peek(p) == 38 and { ep_peek2(p) != 38 }) {
+            p.pos = p.pos + 1;
+            let rhs = match(ep_parse_shift(p)) { Some(v) => v, None => return(None, @ep_parse_bitand) };
+            lhs = ExprVal { val: int_and(lhs.val, rhs.val), is_unsigned: lhs.is_unsigned or { rhs.is_unsigned }, is_long: lhs.is_long or { rhs.is_long } }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn ep_parse_bitxor(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_bitand(p)) { Some(v) => v, None => return(None, @ep_parse_bitxor) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        if(ep_peek(p) == 94) {
+            p.pos = p.pos + 1;
+            let rhs = match(ep_parse_bitand(p)) { Some(v) => v, None => return(None, @ep_parse_bitxor) };
+            lhs = ExprVal { val: int_xor(lhs.val, rhs.val), is_unsigned: lhs.is_unsigned or { rhs.is_unsigned }, is_long: lhs.is_long or { rhs.is_long } }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn ep_parse_bitor(p: &mut ExprParser) -> Option<ExprVal> {
+    let mut lhs = match(ep_parse_bitxor(p)) { Some(v) => v, None => return(None, @ep_parse_bitor) };
+    let mut going = true;
+    while({ going }) {
+        ep_skip_ws(p);
+        if(ep_peek(p) == 124 and { ep_peek2(p) != 124 }) {
+            p.pos = p.pos + 1;
+            let rhs = match(ep_parse_bitxor(p)) { Some(v) => v, None => return(None, @ep_parse_bitor) };
+            lhs = ExprVal { val: int_or(lhs.val, rhs.val), is_unsigned: lhs.is_unsigned or { rhs.is_unsigned }, is_long: lhs.is_long or { rhs.is_long } }
+        } else { going = false }
+    };
+    Some(lhs)
+}
+
+fn eval_c_int_expr(raw: &str) -> Option<(String, String)> {
+    let mut p = ExprParser { src: String::from(raw.trim()), pos: 0usize };
+    let v = match(ep_parse_bitor(&mut p)) { Some(ev) => ev, None => return(None, @eval_c_int_expr) };
+    ep_skip_ws(&mut p);
+    when(p.pos != p.src.len()) { return(None, @eval_c_int_expr) };
+    let (ty, suffix) = if(v.val < 0i64) {
+        if(not(v.is_long) and { v.val >= -2147483647i64 }) { ("i32", "i32") }
+        else { ("i64", "i64") }
+    } else if(v.is_unsigned) {
+        if(not(v.is_long) and { v.val <= 4294967295i64 }) { ("u32", "u32") }
+        else { ("u64", "u64") }
+    } else {
+        if(not(v.is_long) and { v.val <= 2147483647i64 }) { ("i32", "i32") }
+        else { ("i64", "i64") }
+    };
+    Some((String::from(ty), str_cat((v.val, suffix))))
+}
+
 fn parse_linemarker_file(line: &str) -> Option<String> {
     when(not(line.starts_with("# "))) { return(None, @parse_linemarker_file) };
     match(line.find("\"")) {
@@ -793,7 +1257,7 @@ fn parse_linemarker_file(line: &str) -> Option<String> {
     }
 }
 
-fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / {Process} {
+fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / {Process, ProcessEnvironment} {
     // Pass 1: `-dD -E` to learn exact source header file of every `#define`
     let mut dd_args: Vec<String> = Vec::new();
     push_common_clang_flags(&mut dd_args, cfg);
@@ -838,6 +1302,7 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
         Ok(s) => s,
         Err(e) => return(Err(e), @extract_macros)
     };
+    let mut pending_exprs: Vec<(String, String)> = Vec::new();
     let dm_lines = dm_out.as_str().lines();
     for_n(dm_lines.len()) { i =>
         let line = dm_lines[i];
@@ -852,18 +1317,93 @@ fn extract_macros(cfg: &Config, hdr: &mut ParsedHeader) -> Result<(), String> / 
                 let mkey = String::from(mname);
                 when(HashMap::contains_key(&allowed_names, &mkey) and { is_valid_ident(mname) } and { name_allowed(cfg, mname) }) {
                     let val_raw = rest.slice(k, bs.len()).trim();
-                    match(parse_c_macro_literal(val_raw)) {
-                        Some((gl_ty, gl_expr)) =>
-                            Vec::push(&mut hdr.macros, CMacroConst {
-                                name: mkey,
-                                gl_type: gl_ty,
-                                gl_expr: gl_expr,
-                                raw_value: String::from(val_raw)
-                            }),
-                        None => ()
+                    when(not(val_raw.is_empty())) {
+                        match(parse_c_macro_literal(val_raw)) {
+                            Some((gl_ty, gl_expr)) =>
+                                Vec::push(&mut hdr.macros, CMacroConst {
+                                    name: mkey,
+                                    gl_type: gl_ty,
+                                    gl_expr: gl_expr,
+                                    raw_value: String::from(val_raw)
+                                }),
+                            None =>
+                                // Try direct constant int expr first, else defer to batched macro expansion pass
+                                match(eval_c_int_expr(val_raw)) {
+                                    Some((gl_ty, gl_expr)) =>
+                                        Vec::push(&mut hdr.macros, CMacroConst {
+                                            name: mkey,
+                                            gl_type: gl_ty,
+                                            gl_expr: gl_expr,
+                                            raw_value: String::from(val_raw)
+                                        }),
+                                    None =>
+                                        Vec::push(&mut pending_exprs, (mkey, String::from(val_raw)))
+                                }
+                        }
                     }
                 }
             }
+        }
+    };
+
+    // Pass 3 (only if needed): expand macro-referencing `#define`s (e.g. `BASE + 5`, `PREFIX "_" SUFFIX`) in one `clang -E -P` pass
+    when(pending_exprs.len() > 0) {
+        let abs_header = if(cfg.header.as_str().starts_with("/")) {
+            clone(&cfg.header)
+        } else {
+            match(current_dir()) {
+                Ok(cwd) => str_cat((cwd.as_str(), "/", cfg.header.as_str())),
+                Err(_) => clone(&cfg.header)
+            }
+        };
+        let mut exp_src = String::new();
+        push_parts(&mut exp_src, ("#include \"", abs_header.as_str(), "\"\n"));
+        for_n(pending_exprs.len()) { pi =>
+            push_parts(&mut exp_src, ("__GL_MAC_", pi, " = ", pending_exprs[pi].0.as_str(), "\n"))
+        };
+        let mut ep_args: Vec<String> = Vec::new();
+        push_common_clang_flags(&mut ep_args, cfg);
+        Vec::push(&mut ep_args, String::from("-E"));
+        Vec::push(&mut ep_args, String::from("-P"));
+        Vec::push(&mut ep_args, String::from("-"));
+        match(run_clang(cfg, ep_args, exp_src.as_str())) {
+            Ok(exp_out) =>
+                let exp_lines = exp_out.as_str().lines();
+                for_n(exp_lines.len()) { li =>
+                    let ln = exp_lines[li].trim();
+                    when(ln.starts_with("__GL_MAC_")) {
+                        match(ln.find(" = ")) {
+                            Some(eq_pos) =>
+                                let idx_str = ln.slice(9, eq_pos);
+                                let rhs = ln.slice(eq_pos + 3, ln.len()).trim();
+                                match(idx_str.parse_int()) {
+                                    Some(pi_i) =>
+                                        let pi = pi_i as usize;
+                                        when(pi < pending_exprs.len() and { not(rhs.is_empty()) }) {
+                                            let parsed = match(parse_c_macro_literal(rhs)) {
+                                                Some(v) => Some(v),
+                                                None => eval_c_int_expr(rhs)
+                                            };
+                                            match(parsed) {
+                                                Some((gl_ty, gl_expr)) =>
+                                                    let pm_name = clone(&pending_exprs[pi].0);
+                                                    let pm_raw = clone(&pending_exprs[pi].1);
+                                                    Vec::push(&mut hdr.macros, CMacroConst {
+                                                        name: pm_name,
+                                                        gl_type: gl_ty,
+                                                        gl_expr: gl_expr,
+                                                        raw_value: pm_raw
+                                                    }),
+                                                None => ()
+                                            }
+                                        },
+                                    None => ()
+                                },
+                            None => ()
+                        }
+                    }
+                },
+            Err(_) => ()
         }
     };
     Ok(())
@@ -960,7 +1500,7 @@ pub fn probe_record_layouts(cfg: &Config, hdr: &mut ParsedHeader, record_indices
 
 // ---------------------------------------------------------------- Top-level extraction entry point
 
-pub fn parse_c_header(cfg: &Config) -> Result<ParsedHeader, String> / {Process} {
+pub fn parse_c_header(cfg: &Config) -> Result<ParsedHeader, String> / {Process, ProcessEnvironment} {
     let mut args: Vec<String> = Vec::new();
     push_common_clang_flags(&mut args, cfg);
     Vec::push(&mut args, String::from("-Xclang"));

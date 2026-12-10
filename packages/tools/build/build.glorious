@@ -44,7 +44,7 @@ fn tick(s: &str) -> String { text("`") + s + "`" }
 fn version_text() -> &'static str { "glorious-build 0.2.0" }
 
 fn usage() -> &'static str {
-    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--release] [--bin NAME] [--target TRIPLE]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TRIPLE] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--release] [--bin NAME] [--target TRIPLE]\n                                               type-check and compile without linking\n  test [-p PKG] [--release] [--filter PAT]     build and run tests/*.glorious and [[test]]\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
+    "glorious-build: Glorious packages built, run, checked, tested, formatted, documented, cross-compiled and packaged\n\nusage: glorious-build [GLOBAL-OPTS] COMMAND [OPTS]\n\nGlobal options:\n  --manifest-path PATH   use Glorious.toml at PATH\n  --target-dir DIR       write build artifacts to DIR\n  --workspace            operate on all workspace members in topological dependency order\n  --locked               require Glorious.lock to be up to date\n  --offline              disallow git network fetches (use cached checkouts only)\n  --frozen               equivalent to --locked --offline\n  -V, --version          print version\n  -h, --help             print this help\n\nCommands:\n  new NAME [--lib]                             create a new package in directory NAME\n  build [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               build programs (target/bin/NAME or target/TRIPLE/PROFILE/NAME)\n  run [-p PKG] [--release] [--bin NAME] [--target TARGET] [-- ..]\n                                               build and run with arguments\n  check [-p PKG] [--workspace] [--release] [--bin NAME] [--target TARGET]\n                                               type-check and compile without linking\n  test [-p PKG] [--workspace] [--release] [--filter PAT]\n                                               build and run tests/*.glorious and [[test]]\n  targets                                      list supported cross-compilation targets & detected toolchains\n  android init [NAME]                          scaffold a pure-Glorious Android NativeActivity project\n  android check                                verify Android SDK/NDK/build-tools and [android] config\n  android build [--release] [--abi ABI] [-o OUT.apk]\n                                               compile multi-ABI .so libraries and build a signed .apk\n  android install [--release] [--apk PATH]     install APK onto connected device via adb\n  android run [--release]                      build, install, and launch NativeActivity via adb\n  clean                                        remove the target directory\n  update [-p PKG] [NAME...]                    re-resolve locked git/registry packages\n  publish [-p PKG]                             publish package to the registry\n  tree [-p PKG]                                print the resolved dependency tree\n  fmt [-p PKG] [--check]                       format package sources via glorious-fmt\n  doc [-p PKG] [--markdown] [--out DIR]        generate docs via glorious-doc\n\nTargets (--target):\n  linux-x64 | x86_64-linux-gnu                 ELF64 x86-64 Linux\n  win64 | x86_64-windows-gnu                   PE32+ x86-64 Windows (.exe)\n  wasm | wasm32-wasi                           WebAssembly 1.0 / WASI (.wasm)\n  android-arm64 | aarch64-linux-android        Android arm64-v8a (.so)\n\nEnvironment:\n  GLORIOUS           compiler path (default `glorious`)\n  GLORIOUS_HOME      git cache root (default `~/.glorious`)\n  GLORIOUS_REGISTRY  registry directory (default `GLORIOUS_HOME/registry`)\n  GLORIOUS_ZIG       zig executable path for zero-config cross-compilation\n  GLORIOUS_FMT       formatter path (default `glorious-fmt`)\n  GLORIOUS_DOC       doc generator path (default `glorious-doc`)\n  ANDROID_HOME       Android SDK root (default `~/Android/Sdk`)\n  ANDROID_NDK_HOME   Android NDK root (auto-detected under ANDROID_HOME/ndk)"
 }
 
 fn bytes_text(b: Vec<u8>) -> String { match(String::from_utf8(b)) { Ok(t) => t, Err(_) => text("(not UTF-8)") } }
@@ -86,6 +86,8 @@ struct Options {
     doc_out: Option<String>,
     // (`--release`: use `[profile.release]`.)
     release: Bool,
+    // (`--workspace`: operate on all workspace members.)
+    workspace: Bool,
     // (`--locked` / `--frozen`: refuse to modify `Glorious.lock`.)
     locked: Bool,
     // (`--offline` / `--frozen`: disallow git network fetches.)
@@ -108,6 +110,7 @@ fn clone_options(o: &Options) -> Options {
         filter: o.filter.clone(),
         doc_out: o.doc_out.clone(),
         release: o.release,
+        workspace: o.workspace,
         locked: o.locked,
         offline: o.offline,
         fmt_check: o.fmt_check,
@@ -118,15 +121,15 @@ fn clone_options(o: &Options) -> Options {
 
 fn normalize_target_triple(raw: &str) -> Result<String, String> {
     let t = raw.trim();
-    if(t == "x86_64-linux-gnu" or { t == "x86_64-unknown-linux-gnu" } or { t == "x86_64-pc-linux-gnu" } or { t == "linux-x86_64" } or { t == "host" } or { t == "native" }) {
+    if(t == "x86_64-linux-gnu" or { t == "x86_64-unknown-linux-gnu" } or { t == "x86_64-pc-linux-gnu" } or { t == "linux-x86_64" } or { t == "linux-x64" } or { t == "x64-linux" } or { t == "host" } or { t == "native" }) {
         Ok(text("x86_64-linux-gnu"))
-    } else if(t == "x86_64-linux-musl" or { t == "x86_64-unknown-linux-musl" } or { t == "linux-x86_64-musl" } or { t == "musl" }) {
+    } else if(t == "x86_64-linux-musl" or { t == "x86_64-unknown-linux-musl" } or { t == "linux-x86_64-musl" } or { t == "linux-x64-musl" } or { t == "musl" }) {
         Ok(text("x86_64-linux-musl"))
     } else if(t == "aarch64-linux-gnu" or { t == "aarch64-unknown-linux-gnu" } or { t == "arm64-linux-gnu" } or { t == "linux-arm64" } or { t == "linux-aarch64" }) {
         Ok(text("aarch64-linux-gnu"))
     } else if(t == "aarch64-linux-musl" or { t == "aarch64-unknown-linux-musl" } or { t == "arm64-linux-musl" } or { t == "linux-arm64-musl" }) {
         Ok(text("aarch64-linux-musl"))
-    } else if(t == "x86_64-windows-gnu" or { t == "x86_64-pc-windows-gnu" } or { t == "x86_64-w64-windows-gnu" } or { t == "x86_64-w64-mingw32" } or { t == "windows" } or { t == "win64" } or { t == "windows-x86_64" }) {
+    } else if(t == "x86_64-windows-gnu" or { t == "x86_64-pc-windows-gnu" } or { t == "x86_64-w64-windows-gnu" } or { t == "x86_64-w64-mingw32" } or { t == "windows" } or { t == "win64" } or { t == "win-x64" } or { t == "windows-x86_64" }) {
         Ok(text("x86_64-windows-gnu"))
     } else if(t == "aarch64-windows-gnu" or { t == "aarch64-w64-windows-gnu" } or { t == "arm64-windows-gnu" } or { t == "windows-arm64" }) {
         Ok(text("aarch64-windows-gnu"))
@@ -340,16 +343,19 @@ fn compile_target(layout: &Layout, how: &str, out: &str, root_name: &str, prof: 
         a.push(layout.main.clone());
         a.push(text("-o"));
         a.push(text(out))
+    } else if(how == "native") {
+        a.push(text("native"));
+        a.push(layout.main.clone());
+        a.push(text("-o"));
+        a.push(text(out));
+        match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () };
+        match(tgt) {
+            Some(t) => a.push(text("--target")); a.push(t.clone()),
+            None => ()
+        };
+        when(shared or { is_android }) { a.push(text("--shared")) }
     } else {
-        a.push(text(how)); a.push(layout.main.clone()); a.push(text(out));
-        when(how == "native") {
-            match(&prof.sm) { Some(s) => a.push(text("--sm")); a.push(s.clone()), None => () };
-            match(tgt) {
-                Some(t) => a.push(text("--target")); a.push(t.clone()),
-                None => ()
-            };
-            when(shared or { is_android }) { a.push(text("--shared")) }
-        }
+        a.push(text(how)); a.push(layout.main.clone()); a.push(text(out))
     };
     let done = match(run_process(prog, a, Vec::new())) {
         Ok(d) => d,
@@ -968,7 +974,7 @@ fn targets_cmd() -> i32 / {Console, FileList, Process, ProcessEnvironment} {
     let ready = fn(ok: Bool, need: &str) -> String {
         if(ok) { text("ready") } else { text("missing: ") + need }
     };
-    println("Supported cross-compilation targets:");
+    println("Supported cross-compilation targets (shorthand aliases: linux-x64, win64, wasm, android-arm64):");
     println((text("  x86_64-linux-gnu           ELF64 x86-64 (dynamic)        [") + ready(has_clang, "clang").as_str() + "]").as_str());
     println((text("  x86_64-linux-musl          ELF64 x86-64 (static)         [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
     println((text("  aarch64-linux-gnu          ELF64 ARM64 (dynamic)         [") + ready(has_clang and { has_zig }, "clang + zig").as_str() + "]").as_str());
@@ -1457,19 +1463,122 @@ fn suggest_command(bad: &str) -> Option<&'static str> {
     best
 }
 
+struct WsMemberInfo {
+    name: String,
+    dir: String,
+    dep_names: Vec<String>,
+    dep_dirs: Vec<String>
+}
+
+// Resolve all `[workspace] members` and return them in deterministic topological
+// dependency order (dependencies before dependents; ties broken by declaration order).
 fn resolve_workspace_members(ws_root: &str, cwd: &str, member_paths: &Vec<String>) -> Result<Vec<(String, String)>, String> / {FileRead, FileList} {
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut infos: Vec<WsMemberInfo> = Vec::new();
     for_n(member_paths.len()) { i =>
-        let mdir = paths::join(ws_root, member_paths[i].as_str());
+        let mdir = paths::normalize(paths::join(ws_root, member_paths[i].as_str()).as_str());
         let mfile = paths::join(mdir.as_str(), graph::manifest_file());
         when(not(fsx::is_file(mfile.as_str()))) {
             @resolve_workspace_members(Err(text("workspace member ") + tick(member_paths[i].as_str()).as_str() + " has no " + graph::manifest_file() + " at " + paths::relative(mfile.as_str(), cwd).as_str()))
         };
         let src = match(fsx::read(mfile.as_str())) { Ok(t) => t, Err(e) => @resolve_workspace_members(Err(e)) };
         let m = match(manifest::read_manifest(src.as_str())) { Ok(m) => m, Err(e) => @resolve_workspace_members(Err(paths::relative(mfile.as_str(), cwd) + ": " + e.as_str())) };
-        out.push((m.name, mdir))
+        for_n(infos.len()) { prev =>
+            when(infos[prev].name.as_str() == m.name.as_str()) {
+                @resolve_workspace_members(Err(text("two workspace members are named ") + tick(m.name.as_str()).as_str()))
+            }
+        };
+        let mut dnames: Vec<String> = Vec::new();
+        let mut ddirs: Vec<String> = Vec::new();
+        for_n(m.deps.len()) { di =>
+            dnames.push(m.deps[di].name.clone());
+            match(&m.deps[di].source) {
+                manifest::Source::Path(p) => ddirs.push(paths::normalize(paths::join(mdir.as_str(), p.as_str()).as_str())),
+                _ => ()
+            }
+        };
+        infos.push(WsMemberInfo { name: m.name.clone(), dir: mdir, dep_names: dnames, dep_dirs: ddirs })
+    };
+    let n = infos.len();
+    // Build directed edges: dep_idx -> user_idx (dep must come before user)
+    let mut in_deg: Vec<usize> = Vec::new();
+    let mut edges: Vec<Vec<usize>> = Vec::new();
+    for_n(n) { _ => in_deg.push(0usize); edges.push(Vec::new()) };
+    for_n(n) { u =>
+        for_n(n) { v =>
+            when(u != v) {
+                let v_name = &infos[v].name;
+                let v_dir = &infos[v].dir;
+                let by_name = infos[u].dep_names.contains(v_name);
+                let by_dir = infos[u].dep_dirs.contains(v_dir);
+                let is_dep = by_name or { by_dir };
+                when(is_dep and { not(edges[v].contains(&u)) }) {
+                    edges[v].push(u);
+                    in_deg[u] = in_deg[u] + 1usize
+                }
+            }
+        }
+    };
+    // Deterministic Kahn's topological sort (always pick smallest declaration index with in_deg == 0)
+    let mut done_flags: Vec<Bool> = Vec::new();
+    for_n(n) { _ => done_flags.push(false) };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut placed = 0usize;
+    while({ placed < n }) {
+        let mut pick: Option<usize> = None;
+        for_n(n) { i =>
+            when(pick.is_none() and { not(done_flags[i]) } and { in_deg[i] == 0usize }) {
+                pick = Some(i)
+            }
+        };
+        match(pick) {
+            Some(idx) =>
+                done_flags[idx] = true;
+                out.push((infos[idx].name.clone(), infos[idx].dir.clone()));
+                for_n(edges[idx].len()) { ei =>
+                    let nxt = edges[idx][ei];
+                    when(in_deg[nxt] > 0usize) { in_deg[nxt] = in_deg[nxt] - 1usize }
+                };
+                placed = placed + 1usize,
+            None =>
+                let mut cyc = String::new();
+                for_n(n) { i =>
+                    when(not(done_flags[i])) {
+                        when(cyc.len() > 0) { cyc.push_str(", ") };
+                        cyc.push_str(infos[i].name.as_str())
+                    }
+                };
+                @resolve_workspace_members(Err(text("the workspace members have a dependency cycle involving: ") + cyc.as_str()))
+        }
     };
     Ok(out)
+}
+
+// If `member_dir` belongs to an enclosing `[workspace]`, return the workspace root directory.
+fn find_enclosing_workspace(member_dir: &str) -> Option<String> / {FileRead, FileList} {
+    let norm_member = paths::normalize(member_dir);
+    let mut cur = paths::parent(norm_member.as_str());
+    let mut prev = norm_member.clone();
+    while({ cur.as_str() != prev.as_str() }) {
+        let mfile = paths::join(cur.as_str(), graph::manifest_file());
+        when(fsx::is_file(mfile.as_str())) {
+            match(fsx::read(mfile.as_str())) {
+                Ok(src) => match(manifest::read_workspace(src.as_str())) {
+                    Ok(Some(ws)) =>
+                        for_n(ws.members.len()) { i =>
+                            let cand = paths::normalize(paths::join(cur.as_str(), ws.members[i].as_str()).as_str());
+                            when(cand.as_str() == norm_member.as_str()) {
+                                @find_enclosing_workspace(Some(cur.clone()))
+                            }
+                        },
+                    _ => ()
+                },
+                Err(_) => ()
+            }
+        };
+        prev = cur.clone();
+        cur = paths::parent(cur.as_str())
+    };
+    None
 }
 
 fn member_has_programs(dir: &str) -> Bool / {FileRead, FileList} {
@@ -1502,7 +1611,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
     let cwd = match(current_dir()) { Ok(d) => paths::normalize(d.as_str()), Err(e) => @main_with(fail(text("where is this? ") + fsx::why(e).as_str())) };
     let mut o = Options {
         manifest_path: None, target_dir: None, target: None, bin: None, package: None, filter: None, doc_out: None,
-        release: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
+        release: false, workspace: false, locked: false, offline: false, fmt_check: false, doc_markdown: false, names: Vec::new()
     };
     // (Before the command: global flags; after it, its own.)
     let mut command = String::new();
@@ -1516,7 +1625,8 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     if(w == "--manifest-path") { o.manifest_path = Some(a[i + 1].clone()) } else { o.target_dir = Some(a[i + 1].clone()) };
                     i = i + 1
                 } else { @main_with(fail(text(w) + " needs a path")) }
-            } else if(w == "--locked") { o.locked = true }
+            } else if(w == "--workspace") { o.workspace = true }
+            else if(w == "--locked") { o.locked = true }
             else if(w == "--offline") { o.offline = true }
             else if(w == "--frozen") { o.locked = true; o.offline = true }
             else if(w == "-V" or { w == "--version" }) { println(version_text()); @main_with(0i32) }
@@ -1566,6 +1676,8 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
             eprintln(usage()); @main_with(0i32)
         } else if(own and { w == "--release" } and { takes_release }) {
             o.release = true
+        } else if(own and { w == "--workspace" }) {
+            o.workspace = true
         } else if(own and { w == "--locked" }) {
             o.locked = true
         } else if(own and { w == "--offline" }) {
@@ -1639,7 +1751,7 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     for_n(members.len()) { ai => when(ai > 0) { avail.push_str(", ") }; avail.push_str(members[ai].0.as_str()) };
                     @main_with(fail(text("no package ") + tick(pname.as_str()).as_str() + " in workspace (available: " + avail.as_str() + ")")),
                 None =>
-                    if(manifest::has_package(root_src.as_str())) {
+                    if(manifest::has_package(root_src.as_str()) and { not(o.workspace) }) {
                         @main_with(run_single(c, root.as_str(), here, &o, program_args))
                     } else {
                         when(members.len() == 0) { @main_with(fail(text("workspace has no members"))) };
@@ -1672,6 +1784,13 @@ fn main_with(a: Vec<String>) -> i32 / {Console, FileRead, FileWrite, FileList, F
                     }
             },
         None =>
+            // Share enclosing workspace's target directory if running inside a workspace member
+            when(o.target_dir.is_none()) {
+                match(find_enclosing_workspace(root.as_str())) {
+                    Some(ws_root) => o.target_dir = Some(paths::join(ws_root.as_str(), "target")),
+                    None => ()
+                }
+            };
             match(&o.package) {
                 Some(pname) =>
                     // Single package (non-workspace): allow `-p NAME` if it matches the package itself.

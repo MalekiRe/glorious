@@ -239,6 +239,7 @@ fn strip_outer_parens(raw: &str) -> &str {
 }
 
 // Check if `s` is a C function pointer type like `int (*)(int, void *)` or `void (*const)(void)`.
+// Returns `false` for pointers-to-function-pointers like `void (**)(int)` (handled separately).
 pub fn is_c_fn_ptr(raw: &str) -> Bool {
     let s = raw.trim();
     let bs = s.as_bytes();
@@ -249,24 +250,84 @@ pub fn is_c_fn_ptr(raw: &str) -> Bool {
             let mut j = i + 1;
             while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
             when(j < bs.len() and { int(bs[j]) == 42 }) {
-                // Find matching ')' for '(' at i
+                // Count '*' inside `(...)` before matching ')'
                 let mut depth = 1i64;
-                let mut k = j + 1;
+                let mut stars = 0usize;
+                let mut k = j;
                 while({ k < bs.len() and { depth > 0 } }) {
                     let c = int(bs[k]);
                     if(c == 40) { depth = depth + 1 }
                     else if(c == 41) { depth = depth - 1 }
-                    else { () };
+                    else when(c == 42 and { depth == 1 }) { stars = stars + 1 };
                     k = k + 1
                 };
                 // Skip spaces after ')'
                 while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
-                when(k < bs.len() and { int(bs[k]) == 40 }) { found = true }
+                when(stars == 1usize and { k < bs.len() } and { int(bs[k]) == 40 }) { found = true }
             }
         };
         i = i + 1
     };
     found
+}
+
+// Check if `s` is a pointer-to-function-pointer like `void (**)(int)` or `void (*const *)(int)`.
+pub fn is_c_fn_ptr_ptr(raw: &str) -> Option<Bool> {
+    let s = raw.trim();
+    let bs = s.as_bytes();
+    let mut i = 0usize;
+    while({ i + 2 < bs.len() }) {
+        when(int(bs[i]) == 40) {
+            let mut j = i + 1;
+            while({ j < bs.len() and { int(bs[j]) == 32 } }) { j = j + 1 };
+            when(j < bs.len() and { int(bs[j]) == 42 }) {
+                let mut depth = 1i64;
+                let mut stars = 0usize;
+                let mut k = j;
+                let mut close_idx = bs.len();
+                while({ k < bs.len() and { depth > 0 } }) {
+                    let c = int(bs[k]);
+                    if(c == 40) { depth = depth + 1 }
+                    else if(c == 41) { depth = depth - 1; when(depth == 0) { close_idx = k } }
+                    else when(c == 42 and { depth == 1 }) { stars = stars + 1 };
+                    k = k + 1
+                };
+                while({ k < bs.len() and { int(bs[k]) == 32 } }) { k = k + 1 };
+                when(stars >= 2usize and { k < bs.len() } and { int(bs[k]) == 40 }) {
+                    let inside = if(close_idx < bs.len()) { s.slice(j, close_idx) } else { "" };
+                    let is_c = inside.contains("const");
+                    return(Some(is_c), @is_c_fn_ptr_ptr)
+                }
+            }
+        };
+        i = i + 1
+    };
+    None
+}
+
+// Check if `s` is a bare C function type like `void (int, void *)` (from `typedef void (cb_fn)(int, void *);`).
+pub fn is_c_fn_type(raw: &str) -> Bool {
+    let (cleaned, _) = strip_trailing_quals(raw);
+    let s = cleaned.as_str().trim();
+    let bs = s.as_bytes();
+    when(bs.len() < 4 or { int(bs[bs.len() - 1]) != 41 }) { return(false, @is_c_fn_type) };
+    when(is_c_fn_ptr(s)) { return(false, @is_c_fn_type) };
+    // Find matching '(' for the trailing ')'
+    let mut depth = 0i64;
+    let mut k = bs.len();
+    let mut open_pos = bs.len();
+    while({ k > 0 and { open_pos == bs.len() } }) {
+        k = k - 1;
+        let c = int(bs[k]);
+        if(c == 41) { depth = depth + 1 }
+        else if(c == 40) {
+            depth = depth - 1;
+            when(depth == 0) { open_pos = k }
+        } else { () }
+    };
+    when(open_pos == 0 or { open_pos >= bs.len() }) { return(false, @is_c_fn_type) };
+    let ret = s.slice(0, open_pos).trim();
+    not(ret.is_empty()) and { not(ret.ends_with("(")) }
 }
 
 // Check if a FunctionDecl's qualType returns a function pointer, e.g. `int (*(void))(int)` or `int (*)(int) (void)`.
@@ -409,8 +470,28 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
         None => ()
     };
 
-    // 2. Function pointers: `ret (*)(args)`
+    // 2. Function pointers: `ret (*)(args)` and pointers-to-function-pointers: `ret (**)(args)`
     when(is_c_fn_ptr(q)) { return(lowered_fn_ptr(), @lower_c_type) };
+    match(is_c_fn_ptr_ptr(q)) {
+        Some(is_c) =>
+            let gl = if(is_c) { String::from("*const usize") } else { String::from("*mut usize") };
+            return(LoweredType {
+                gl: gl,
+                is_void: false,
+                is_ptr: true,
+                is_const_ptr: is_c,
+                is_fn_ptr: false,
+                is_struct_val: false,
+                is_unsupported: false,
+                ref_records: Vec::new()
+            }, @lower_c_type),
+        None => ()
+    };
+    // Bare C function type (e.g. `typedef void (cb_fn)(int, void *);`): decays to function pointer in params or when pointed to
+    when(is_c_fn_type(q)) {
+        if(in_param) { return(lowered_fn_ptr(), @lower_c_type) }
+        else { return(lowered_unsupported("__c_bare_fn_type__"), @lower_c_type) }
+    };
 
     // 3. Array types: `T[N]` or `T[]` (handle BEFORE trailing ptr so `char *[4]` is `[ *mut i8; 4 ]`, NOT pointer!)
     match(split_trailing_array(q)) {
@@ -468,6 +549,10 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
             let is_const = trail_const or { lead_const };
             let LoweredType { gl: inner_gl, is_void: inner_void, is_ptr: _, is_const_ptr: _, is_fn_ptr: _, is_struct_val: _, is_unsupported: inner_unsup, ref_records: inner_refs } = lower_c_type(hdr, p_clean.as_str(), "", false, depth + 1);
             when(inner_unsup) {
+                // Pointer to bare C function type (e.g. `typedef void (cb_fn)(int);` -> `cb_fn *`) lowers to fn pointer (`usize`)!
+                when(inner_gl.as_str() == "__c_bare_fn_type__") {
+                    return(lowered_fn_ptr(), @lower_c_type)
+                };
                 // Fallback for pointer to unsupported/opaque type: *const u8 / *mut u8
                 let gl = if(is_const) { String::from("*const u8") } else { String::from("*mut u8") };
                 return(LoweredType {
@@ -588,7 +673,7 @@ pub fn lower_c_type(hdr: &ParsedHeader, qual: &str, desugared: &str, in_param: B
             let next_d = td.desugared_type.as_str();
             when(next_q != name) {
                 let res = lower_c_type(hdr, next_q, next_d, in_param, depth + 1);
-                when(not(res.is_unsupported)) { return(res, @lower_c_type) }
+                when(not(res.is_unsupported) or { res.gl.as_str() == "__c_bare_fn_type__" }) { return(res, @lower_c_type) }
             };
             when(not(next_d.is_empty()) and { next_d != name }) {
                 return(lower_c_type(hdr, next_d, "", in_param, depth + 1), @lower_c_type)

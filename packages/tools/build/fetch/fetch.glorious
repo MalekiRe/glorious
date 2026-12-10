@@ -184,22 +184,37 @@ pub fn versions(f: &Fetch, name: &str) -> Result<Vec<String>, String> / {FileLis
     Ok(out)
 }
 
-// The version of `name` to use, of those `req` allows: the one locked if
-// it is one of them, else the newest.
-pub fn choose(f: &Fetch, name: &str, req: &str) -> Result<String, String> / {FileList} {
-    let all = match(versions(f, name)) { Ok(v) => v, Err(e) => @choose(Err(e)) };
+fn allows_all(reqs: &Vec<String>, version: &str) -> Bool {
+    for_n(reqs.len()) { i => when(not(allows(reqs[i].as_str(), version))) { @allows_all(false) } };
+    true
+}
+
+// The version of `name` to use, of those every requirement in `reqs` allows:
+// the one locked if it satisfies all constraints, else the newest.
+pub fn choose_all(f: &Fetch, name: &str, reqs: &Vec<String>) -> Result<String, String> / {FileList} {
+    let all = match(versions(f, name)) { Ok(v) => v, Err(e) => @choose_all(Err(e)) };
     let mut best: Option<String> = None;
-    for_n(all.len()) { i => when(allows(req, all[i].as_str())) { best = Some(all[i].clone()) } };
+    for_n(all.len()) { i => when(allows_all(reqs, all[i].as_str())) { best = Some(all[i].clone()) } };
     match(locked_of(f, name)) {
-        Some(l) => when(l.source.as_str() == registry_source() and { allows(req, l.version.as_str()) } and { all.contains(&l.version) }) { @choose(Ok(l.version.clone())) },
+        Some(l) => when(l.source.as_str() == registry_source() and { allows_all(reqs, l.version.as_str()) } and { all.contains(&l.version) }) { @choose_all(Ok(l.version.clone())) },
         None => ()
     };
     match(best) {
         Some(v) => Ok(v),
         None =>
+            let mut joined_reqs = String::new();
+            for_n(reqs.len()) { r => when(r > 0) { joined_reqs.push_str(", ") }; joined_reqs.push_str(reqs[r].as_str()) };
             let mut there = String::new();
             for_n(all.len()) { k => when(k > 0) { there.push_str(", ") }; there.push_str(all[k].as_str()) };
-            Err(text("no version of ") + tick(name).as_str() + " in the registry is allowed by " + tick(req).as_str()
+            Err(text("no version of ") + tick(name).as_str() + " in the registry is allowed by " + tick(joined_reqs.as_str()).as_str()
                 + (if(all.len() == 0) { text(": it has none") } else { text(": it has ") + there.as_str() }).as_str())
     }
+}
+
+// The version of `name` to use, of those `req` allows: the one locked if
+// it is one of them, else the newest.
+pub fn choose(f: &Fetch, name: &str, req: &str) -> Result<String, String> / {FileList} {
+    let mut reqs: Vec<String> = Vec::new();
+    reqs.push(text(req));
+    choose_all(f, name, &reqs)
 }

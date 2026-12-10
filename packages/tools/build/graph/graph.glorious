@@ -10,7 +10,7 @@ use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, lis
 use std::fingerprint::{FingerprintWriter, Digest256};
 use manifest::{Manifest, BuildProfile, Dependency, Source, read_manifest, allows};
 use scan::{scan, joined};
-use fetch::{Fetch, locked_of, from_git, choose, registry_dir, registry_source};
+use fetch::{Fetch, locked_of, from_git, choose_all, registry_dir, registry_source};
 
 // A module of a package in a file of its own: its path below the package
 // (`a::b`; empty for the entry) and its file, from the package's directory.
@@ -55,17 +55,55 @@ pub fn find<'a>(pkgs: &'a Vec<Package>, name: &str) -> Option<&'a Package> {
     None
 }
 
+struct Constraints {
+    entries: Vec<(String, Vec<String>)>,
+    retry: Bool
+}
+
+fn add_constraint(cs: &mut Constraints, name: &str, req: &str) {
+    let n = cs.entries.len();
+    for_n(n) { i =>
+        when(cs.entries[i].0.as_str() == name) {
+            let r = text(req);
+            when(not(cs.entries[i].1.contains(&r))) { cs.entries[i].1.push(r) };
+            @add_constraint(())
+        }
+    };
+    let mut rs: Vec<String> = Vec::new();
+    rs.push(text(req));
+    cs.entries.push((text(name), rs))
+}
+
+fn reqs_of(cs: &Constraints, name: &str) -> Vec<String> {
+    for_n(cs.entries.len()) { i =>
+        when(cs.entries[i].0.as_str() == name) { @reqs_of(cs.entries[i].1.clone()) }
+    };
+    Vec::new()
+}
+
 // The package in `root` (a directory, from `/`) and all it needs, each
 // after those it needs: the root last. Paths in messages are said from `cwd`.
+// Resolves diamond/shared registry semver constraints by iteratively intersecting
+// all constraints on each package until a consistent version assignment is reached.
 pub fn resolve(root: &str, cwd: &str, f: &Fetch) -> Result<Vec<Package>, String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
-    let mut pkgs: Vec<Package> = Vec::new();
-    let mut stack: Vec<String> = Vec::new();
-    match(visit(root, "", "", "", cwd, f, &mut pkgs, &mut stack)) { Ok(_) => Ok(pkgs), Err(e) => Err(e) }
+    let mut cs = Constraints { entries: Vec::new(), retry: false };
+    let mut attempt = 0usize;
+    while({ attempt < 32usize }) {
+        let mut pkgs: Vec<Package> = Vec::new();
+        let mut stack: Vec<String> = Vec::new();
+        cs.retry = false;
+        match(visit(root, "", "", "", cwd, f, &mut pkgs, &mut stack, &mut cs)) {
+            Ok(_) => when(not(cs.retry)) { @resolve(Ok(pkgs)) },
+            Err(e) => @resolve(Err(e))
+        };
+        attempt = attempt + 1
+    };
+    Err(text("could not converge on a consistent set of registry dependency versions"))
 }
 
 // The package in `dir`, which `asked_by` names `wanted` (both empty for the
 // root), after all it needs; `source` where it was fetched from.
-fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
+fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>, cs: &mut Constraints) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
     let file = paths::join(dir, manifest_file());
     let shown = paths::relative(file.as_str(), cwd);
     when(not(fsx::is_file(file.as_str()))) {
@@ -99,7 +137,8 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
     let mut names: Vec<String> = Vec::new();
     for_n(deps.len()) { i =>
         let d = &deps[i];
-        match(dependency(d, dir, name.as_str(), shown.as_str(), cwd, f, pkgs, stack)) { Ok(_) => (), Err(e) => @visit(Err(e)) };
+        match(dependency(d, dir, name.as_str(), shown.as_str(), cwd, f, pkgs, stack, cs)) { Ok(_) => (), Err(e) => @visit(Err(e)) };
+        when(cs.retry) { stack.pop(); @visit(Ok(())) };
         names.push(d.name.clone())
     };
     stack.pop();
@@ -200,7 +239,7 @@ fn stack_index(stack: &Vec<String>, name: &str) -> Option<usize> {
 }
 
 // One dependency of the package `name` in `dir`, found and checked.
-fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
+fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>, cs: &mut Constraints) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
     let (there, source) = match(&d.source) {
         Source::Path(p) => (paths::join(dir, p.as_str()), String::new()),
         Source::Git(url, which) => match(from_git(f, d.name.as_str(), url.as_str(), which.as_str())) {
@@ -208,22 +247,28 @@ fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: 
             Err(e) => @dependency(Err(text(shown) + ": " + e.as_str()))
         },
         Source::Registry(req) =>
-            // (One version of a package in a build: the one chosen first,
-            // if this requirement allows it too.)
+            add_constraint(cs, d.name.as_str(), req.as_str());
+            let all_reqs = reqs_of(cs, d.name.as_str());
+            // (One version of a package in a build: reuse if already chosen and compatible,
+            // else re-solve with intersected constraints when a compatible version exists.)
             let chosen = match(find(pkgs, d.name.as_str())) {
                 Some(p) => if(p.source.as_str() != registry_source()) { None } else if(allows(req.as_str(), p.version.as_str())) { Some(p.version.clone()) } else {
-                    @dependency(Err(text(shown) + ": " + tick(name).as_str() + " needs " + tick(d.name.as_str()).as_str() + " version " + tick(req.as_str()).as_str()
-                        + ", but version " + p.version.as_str() + " of it is in the build, for another package"))
+                    match(choose_all(f, d.name.as_str(), &all_reqs)) {
+                        Ok(_) => cs.retry = true; @dependency(Ok(())),
+                        Err(_) => @dependency(Err(text(shown) + ": " + tick(name).as_str() + " needs " + tick(d.name.as_str()).as_str() + " version " + tick(req.as_str()).as_str()
+                            + ", but version " + p.version.as_str() + " of it is in the build, for another package"))
+                    }
                 },
                 None => None
             };
             let version = match(chosen) {
                 Some(v) => v,
-                None => match(choose(f, d.name.as_str(), req.as_str())) { Ok(v) => v, Err(e) => @dependency(Err(text(shown) + ": " + e.as_str())) }
+                None => match(choose_all(f, d.name.as_str(), &all_reqs)) { Ok(v) => v, Err(e) => @dependency(Err(text(shown) + ": " + e.as_str())) }
             };
             (registry_dir(f, d.name.as_str(), version.as_str()), text(registry_source()))
     };
-    match(visit(there.as_str(), d.name.as_str(), name, source.as_str(), cwd, f, pkgs, stack)) { Ok(_) => (), Err(e) => @dependency(Err(e)) };
+    match(visit(there.as_str(), d.name.as_str(), name, source.as_str(), cwd, f, pkgs, stack, cs)) { Ok(_) => (), Err(e) => @dependency(Err(e)) };
+    when(cs.retry) { @dependency(Ok(())) };
     match(&d.version) {
         Some(req) => match(find(pkgs, d.name.as_str())) {
             Some(found) => if(allows(req.as_str(), found.version.as_str())) { Ok(()) } else {

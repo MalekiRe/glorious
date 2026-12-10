@@ -13,7 +13,7 @@ pub mod emit;
 use std::vec::{Vec};
 use std::host::{run_host, args, print, println, eprintln, read_text, write_text, exit};
 use cli::{parse_args, usage_text};
-use clang::{parse_c_header};
+use clang::{resolve_pkg_config, parse_c_header};
 use emit::{generate_bindings};
 
 fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
@@ -24,7 +24,7 @@ fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} {
 fn main() -> i64 {
     run_host({
         let argv = match(args()) { Ok(a) => a, Err(_) => Vec::new() };
-        let cfg = match(parse_args(&argv)) {
+        let mut cfg = match(parse_args(&argv)) {
             Err(why) => fail(2i32, why.as_str()); cli::default_config(),
             Ok(c) => c
         };
@@ -32,10 +32,30 @@ fn main() -> i64 {
             println(usage_text());
             exit(0i32)
         };
-        // Fast, clear diagnostic when the input header file does not exist or cannot be read
+        // Resolve `--pkg-config <lib>` flags first so discovered `-I` directories can locate the header
+        match(resolve_pkg_config(&mut cfg)) {
+            Ok(_) => (),
+            Err(why) => fail(1i32, why.as_str())
+        };
+        // Locate the header directly, or via `-I` / `--pkg-config` include directories
         match(read_text(cfg.header.as_str())) {
-            Err(e) => fail(1i32, str_cat(("cannot read header `", cfg.header.as_str(), "` (errno ", e.code, ")")).as_str()),
-            Ok(_) => ()
+            Ok(_) => (),
+            Err(e) =>
+                let mut resolved = String::new();
+                for_n(cfg.include_dirs.len()) { i =>
+                    when(resolved.is_empty()) {
+                        let cand = str_cat((cfg.include_dirs[i].as_str(), "/", cfg.header.as_str()));
+                        match(read_text(cand.as_str())) {
+                            Ok(_) => resolved = cand,
+                            Err(_) => ()
+                        }
+                    }
+                };
+                if(not(resolved.is_empty())) {
+                    cfg.header = resolved
+                } else {
+                    fail(1i32, str_cat(("cannot read header `", cfg.header.as_str(), "` (errno ", e.code, ")")).as_str())
+                }
         };
 
         let mut parsed = match(parse_c_header(&cfg)) {

@@ -645,10 +645,12 @@ fn numbers(s: &str) -> Option<Vec<i64>> {
     Some(out)
 }
 
-// A version's three numbers, and whether it is a pre-release (`1.0.0-beta`).
+// A version's three numbers, and whether it is a pre-release (`1.0.0-beta`),
+// ignoring SemVer 2.0 `+build` metadata.
 fn version_of(v: &str) -> Option<(Vec<i64>, Bool)> {
-    let (core, pre) = match(v.find("-")) { Some(i) => (v.slice(0, i), true), None => (v, false) };
-    when(pre and { v.len() == core.len() + 1 }) { @version_of(None) };
+    let no_build = match(v.find("+")) { Some(i) => v.slice(0, i), None => v };
+    let (core, pre) = match(no_build.find("-")) { Some(i) => (no_build.slice(0, i), true), None => (no_build, false) };
+    when(pre and { no_build.len() == core.len() + 1 }) { @version_of(None) };
     match(numbers(core)) { Some(ns) => if(ns.len() == 3) { Some((ns, pre)) } else { None }, None => None }
 }
 
@@ -689,14 +691,15 @@ fn requirement(req: &str) -> Result<Vec<Clause>, String> {
     for_n(parts.len()) { i =>
         let c = parts[i].trim();
         if(c == "*") { out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: String::new() }) } else {
-            let ops = [">=", "<=", ">", "<", "=", "^", "~"];
+            let ops = [">=", "<=", "==", ">", "<", "=", "^", "~"];
             let mut op = "^";
             let mut k = 0;
             while({ k < ops.len() }) { if(c.starts_with(ops[k])) { op = ops[k]; k = ops.len() } else { k = k + 1 } };
             let rest = if(c.starts_with(op)) { c.slice(op.len(), c.len()).trim() } else { c };
+            let eff_op = if(op == "==") { "=" } else { op };
             let pre = match(version_of(rest)) { Some((_, p)) => p, None => false };
             if(pre) {
-                when(op != "=") { @requirement(Err(text("the pre-release ") + tick(rest).as_str() + " is asked for only with `=`")) };
+                when(eff_op != "=") { @requirement(Err(text("the pre-release ") + tick(rest).as_str() + " is asked for only with `=`")) };
                 out.push(Clause { lo: Vec::new(), hi: Vec::new(), exact: text(rest) })
             } else {
                 let ns = match(numbers(rest)) { Some(ns) => if(ns.len() > 0) { ns } else { @requirement(Err(bad_requirement(req))) }, None => @requirement(Err(bad_requirement(req))) };
@@ -705,8 +708,8 @@ fn requirement(req: &str) -> Result<Vec<Clause>, String> {
                 let b = if(n > 1) { ns[1] } else { 0 };
                 let p = if(n > 2) { ns[2] } else { 0 };
                 // (Where the versions allowed start, and where they stop.)
-                let (from, to) = if(op == "^") { (1, 3) } else if(op == "~") { (1, 4) } else if(op == "=") { (1, 2) }
-                    else if(op == ">=") { (1, 0) } else if(op == ">") { (2, 0) } else if(op == "<") { (0, 1) } else { (0, 2) };
+                let (from, to) = if(eff_op == "^") { (1, 3) } else if(eff_op == "~") { (1, 4) } else if(eff_op == "=") { (1, 2) }
+                    else if(eff_op == ">=") { (1, 0) } else if(eff_op == ">") { (2, 0) } else if(eff_op == "<") { (0, 1) } else { (0, 2) };
                 let clause = Clause { lo: bound(from, n, a, b, p), hi: bound(to, n, a, b, p), exact: String::new() };
                 out.push(clause)
             }
