@@ -27,151 +27,173 @@ const PRESETS = [
     id: 'linear-tx',
     label: 'Linear Transaction (Use<[1, 1]>)',
     defaultTarget: 'wasm',
-    code: `// True linear types: forgetting to consume \`tx\` is a compile error, not a runtime leak.
-struct TxToken { id: usize }
+    code: `// True linear types: forgetting to consume \`tx\` is a compile error, not a silent drop.
+struct TxToken { id: i64 }
 impl Use<[1, 1]> for TxToken {}
 
 fn commit(tx: TxToken) -> String {
     let TxToken { id } = tx;
-    format("committed tx #{}", id)
+    str_cat(("committed tx #", id))
 }
 
 fn rollback(tx: TxToken) -> String {
     let TxToken { id } = tx;
-    format("rolled back tx #{}", id)
+    str_cat(("rolled back tx #", id))
 }
 
-fn transfer(id: usize, amount: u64) -> String {
+fn transfer(id: i64, amount: i64) -> String {
     let tx = TxToken { id: id };
-    // Mutually exclusive library \`if\` / \`else\` safely shares linear value \`tx\`:
-    if(amount > 10_000) {
+    // Ordinary library \`if\` / \`else\` safely shares linear \`tx\` across mutually exclusive branches:
+    if(amount > 10000) {
         rollback(tx)
     } else {
         commit(tx)
     }
 }
 
-fn main() {
-    println(transfer(101, 500));
-    println(transfer(102, 25_000))
+fn main() / {Console} {
+    say(transfer(101, 500));
+    say(transfer(102, 25000))
 }`,
   },
   {
     id: 'effects',
     label: 'Zero-Color Algebraic Effects',
     defaultTarget: 'wasm',
-    code: `// Algebraic effects eliminate async/await coloring and mock trait boilerplate.
-effect Emit {
-    line(String) -> ()
+    code: `// Swap real vs. deterministic test handlers at the edge — zero mocks, zero async coloring.
+use std::vec::{Vec};
+
+effect AppClock { [1, 1] now_ms() -> i64 }
+effect Audit    { [1, 1] record(entry: String) -> () }
+
+fn place_order(sku: &str, qty: i64) -> i64 / {AppClock, Audit} {
+    let ts = now_ms();
+    record(str_cat(("t=", ts, " sku=", sku, " qty=", qty)));
+    ts + qty
 }
 
-fn emit_stub(name: &str) / {Emit} {
-    line(format("define void @{}() {{", name));
-    line(String::from("  ret void")) ;
-    line(String::from("}"))
+fn run_prod<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> T / Console + E {
+    handle (handle body() {
+        now_ms() => 1700000000
+    }) {
+        record(msg) => say(str_cat(("[PROD] ", msg.as_str())))
+    }
 }
 
-fn collect<T, E: EffectRow>(body: fn() -> T / Emit + E) -> (T, Vec<String>) / E {
-    let mut out = Vec::new();
-    let result = handle(body()) {
-        line(text, k) => {
-            out.push(text);
-            k(())
-        }
+fn run_test<T, E: EffectRow>(body: fn() -> T / AppClock + Audit + E) -> (T, Vec<String>) / E {
+    let mut clock = 1000i64;
+    let mut logs: Vec<String> = Vec::new();
+    let res = handle (handle body() {
+        now_ms() => { let t = clock; clock = clock + 50; t }
+    }) {
+        record(msg) => { Vec::push(&mut logs, msg); () }
     };
-    (result, out)
+    (res, logs)
 }
 
-fn main() {
-    let (_, lines) = collect(fn() { emit_stub("glorious_entry") });
-    for_n(lines.len()) { i => println(lines[i].as_str()) }
+fn main() / {Console} {
+    let prod_id = run_prod(fn() { place_order("gpu-node", 4) });
+    say(str_cat(("prod receipt: ", prod_id)));
+
+    let (test_id, logs) = run_test(fn() {
+        let a = place_order("widget", 2);
+        let b = place_order("gadget", 5);
+        a + b
+    });
+    say(str_cat(("test receipt: ", test_id, ", captured ", Vec::len(&logs), " logs")));
+    for_n(Vec::len(&logs)) { i => say(str_cat(("  [", i, "] ", logs[i].as_str()))) }
 }`,
   },
   {
     id: 'library-control-flow',
     label: 'User-Defined Control Flow & Labels',
     defaultTarget: 'wasm',
-    code: `// Custom early-exit guard & ?-like helper written as ordinary functions — zero macros.
-fn ret_if<T, L>(cond: Bool, val: T, out: L)
-where L: Label<T>, T: Use<[1, 1]> {
-    when(cond) { return(val, out) }
+    code: `// Custom \`unless\` and \`retry(n)\` written as ordinary functions — zero macros!
+fn unless<F, E: EffectRow>(cond: Bool, body: F) / E
+where F: Fn<(), Output = (), Effects = E> {
+    when(not(cond)) { body() }
 }
 
-fn try_or<T, E, R, L>(res: Result<T, E>, out: L) -> T
-where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]> {
-    res else { e => return(Err(e), out) }
-}
-
-fn parse_positive(x: i64) -> Result<i64, &'static str> {
-    ret_if(x <= 0, Err("must be positive"), @parse_positive);
-    Ok(x * 2)
-}
-
-fn compute(a: i64, b: i64) -> Result<i64, &'static str> {
-    let x = try_or(parse_positive(a), @compute);
-    let y = try_or(parse_positive(b), @compute);
-    Ok(x + y)
-}
-
-fn main() {
-    match(compute(10, 11)) {
-        Ok(v) => println(format("compute(10, 11) = {}", v)),
-        Err(e) => println(format("error: {}", e))
+fn retry<T, Err, F, E: EffectRow>(attempts: i64, body: F) -> Result<T, Err> / E
+where F: Fn<(i64,), Output = Result<T, Err>, Effects = E> {
+    let mut i = 1;
+    while({ i < attempts }) {
+        when(body(i)) { v => return(Ok(v), @retry) };
+        i = i + 1
     };
-    match(compute(-3, 11)) {
-        Ok(v) => println(format("compute(-3, 11) = {}", v)),
-        Err(e) => println(format("error: {}", e))
-    }
+    body(attempts)
+}
+
+fn main() / {Console} {
+    unless(10 < 3) {
+        say("unless: condition was false, ran body")
+    };
+
+    let outcome = retry(3) { attempt =>
+        say(str_cat(("attempt #", attempt, "...")));
+        if(attempt == 3) { Ok("connected") }
+        else { Err("timeout") }
+    };
+    let status = outcome else { err => err };
+    say(str_cat(("result: ", status)))
 }`,
   },
   {
     id: 'gpu-kernel',
-    label: '#[gpu_kernel] SAXPY (WGSL / PTX / SPIR-V)',
+    label: '#[gpu_kernel] Safe SAXPY (WGSL / PTX / SPIR-V)',
     defaultTarget: 'wgsl',
-    code: `// Direct multi-target GPU kernel: inspect WGSL, PTX (sm_86 / sm_120a), SPIR-V, and GPU Inspect!
+    code: `// Zero-unsafe GPU kernel: inspect WGSL, PTX (sm_86 / sm_120a), SPIR-V, and GPU Inspect!
+use std::gpu::{GpuSlice, GpuMutSlice, global_id_x, gpu_f32_fma};
+
 #[gpu_kernel]
 #[fast_math]
-pub fn saxpy(n: u32, a: f32, x: &[f32], y: &mut [f32]) {
-    let i = gpu_global_id_x();
+pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
+    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
+    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
+    let i = global_id_x();
     when(i < n) {
-        y[i] = a * x[i] + y[i]
+        y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
     }
+}
+
+fn main() / {Console} {
+    say("Switch target tabs above to inspect WGSL, PTX, SPIR-V, or GPU Inspect!")
 }`,
   },
   {
     id: 'comptime-spread',
     label: 'Variadic Spread Tuples (H, ..R)',
-    defaultTarget: 'ssa',
-    code: `// Real variadic generics: one impl handles any tuple arity with zero macro_rules! hacks.
-trait IrPart {
-    fn push_ir(Self, out: &mut String);
+    defaultTarget: 'wasm',
+    code: `// Real variadic generics: one impl handles any tuple arity with zero macro boilerplate.
+trait Part {
+    fn write_part(Self, out: &mut String);
 }
 
-impl IrPart for () {
-    fn push_ir(_: (), _: &mut String) {}
+impl Part for () {
+    fn write_part(_: (), _: &mut String) {}
 }
 
-impl IrPart for &'static str {
-    fn push_ir(s: &'static str, out: &mut String) { out.push_str(s) }
+impl Part for &'static str {
+    fn write_part(s: &'static str, out: &mut String) { out.push_str(s) }
 }
 
-impl IrPart for i64 {
-    fn push_ir(n: i64, out: &mut String) { out.push_str(n.to_string().as_str()) }
+impl Part for i64 {
+    fn write_part(n: i64, out: &mut String) { out.push_str(format(&n).as_str()) }
 }
 
-impl<H, ..R> IrPart for (H, ..R)
-where H: IrPart, R: IrPart, R: Spread {
-    fn push_ir(parts: (H, ..R), out: &mut String) {
+impl<H, ..R> Part for (H, ..R)
+where H: Part, R: Part, R: Spread {
+    fn write_part(parts: (H, ..R), out: &mut String) {
         let (head, rest) = spread_split(parts);
-        IrPart::push_ir(head, out);
-        IrPart::push_ir(rest, out)
+        Part::write_part(head, out);
+        Part::write_part(rest, out)
     }
 }
 
-fn main() {
+fn main() / {Console} {
     let mut buf = String::new();
-    IrPart::push_ir(("%", 0, " = add i64 %", 1, ", %", 2), &mut buf);
-    println(buf.as_str())
+    Part::write_part(("%", 0, " = add i64 %", 1, ", %", 2), &mut buf);
+    say(buf.as_str())
 }`,
   },
 ];
@@ -374,12 +396,12 @@ const TARGET_INFO = {
   wasm: { label: 'Run (WASM)', lang: 'plain' },
   diagnostics: { label: 'Check', lang: 'plain' },
   wgsl: { label: 'WGSL', lang: 'wgsl', apiTarget: 'wgsl' },
-  'ptx-sm86': { label: 'PTX (sm_86)', lang: 'ptx', apiTarget: 'ptx:sm_86', fallbackTarget: 'ptx' },
-  'ptx-sm120a': { label: 'PTX (sm_120a)', lang: 'ptx', apiTarget: 'ptx:sm_120a', fallbackTarget: 'ptx' },
+  'ptx-sm86': { label: 'PTX (sm_86)', lang: 'ptx', apiTarget: 'ptx' },
+  'ptx-sm120a': { label: 'PTX (sm_120a)', lang: 'ptx', apiTarget: 'ptx_sm120a', fallbackTarget: 'ptx' },
   spirv: { label: 'SPIR-V', lang: 'spirv', apiTarget: 'spirv' },
   ssa: { label: 'SSA IR', lang: 'ssa', apiTarget: 'ssa' },
   core: { label: 'Core IR', lang: 'core', apiTarget: 'core' },
-  c99: { label: 'C99', lang: 'c99', apiTarget: 'c99', fallbackTarget: 'c' },
+  c99: { label: 'C99', lang: 'c99', apiTarget: 'c' },
   'gpu-inspect': { label: 'GPU Inspect', lang: 'plain' },
 };
 

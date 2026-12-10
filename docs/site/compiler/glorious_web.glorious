@@ -533,7 +533,7 @@ pub extern "C" fn web_alloc(len: i32) -> i32 {
 
 #[export_name = "web_free"]
 pub extern "C" fn web_free(ptr: i32) {
-    when(ptr != 0i32) { wasm_free_bytes(ptr as usize) }
+    when(ptr != 0i32) { unsafe { wasm_free_bytes(ptr as usize) } }
 }
 
 #[export_name = "web_result_ptr"]

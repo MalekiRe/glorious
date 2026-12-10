@@ -103,13 +103,15 @@ export function extractTextOutput(res) {
 
 export function extractWasmBytes(res) {
   if (!res) return null;
-  if (res instanceof Uint8Array) return res;
-  if (res instanceof ArrayBuffer) return new Uint8Array(res);
-  if (res.wasm instanceof Uint8Array) return res.wasm;
-  if (res.wasm instanceof ArrayBuffer) return new Uint8Array(res.wasm);
-  if (res.bytes instanceof Uint8Array) return res.bytes;
-  if (res.bytes instanceof ArrayBuffer) return new Uint8Array(res.bytes);
-  if (res.binary instanceof Uint8Array) return res.binary;
+  if (res instanceof Uint8Array) return res.length > 0 ? res : null;
+  if (res instanceof ArrayBuffer) return res.byteLength > 0 ? new Uint8Array(res) : null;
+  if (res.wasmBytes instanceof Uint8Array) return res.wasmBytes.length > 0 ? res.wasmBytes : null;
+  if (res.wasmBytes instanceof ArrayBuffer) return res.wasmBytes.byteLength > 0 ? new Uint8Array(res.wasmBytes) : null;
+  if (res.wasm instanceof Uint8Array) return res.wasm.length > 0 ? res.wasm : null;
+  if (res.wasm instanceof ArrayBuffer) return res.wasm.byteLength > 0 ? new Uint8Array(res.wasm) : null;
+  if (res.bytes instanceof Uint8Array) return res.bytes.length > 0 ? res.bytes : null;
+  if (res.bytes instanceof ArrayBuffer) return res.bytes.byteLength > 0 ? new Uint8Array(res.bytes) : null;
+  if (res.binary instanceof Uint8Array) return res.binary.length > 0 ? res.binary : null;
   return null;
 }
 
