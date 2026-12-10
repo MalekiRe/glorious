@@ -56,3 +56,4 @@ pub mod gpu;
 pub mod cuda;
 pub mod vulkan;
 pub mod android;
+pub mod wasm;
