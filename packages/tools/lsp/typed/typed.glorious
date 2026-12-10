@@ -19,13 +19,13 @@ use std::host::{FileRead, FileList};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_expr, is_type, is_pattern};
 use crate::front::names::{Program, Target, Declared, Binding, refers_at, render, NO};
-use crate::front::names::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
+use crate::front::names::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN, H_DECLARED, H_MEMBER};
 use crate::front::names::model::{S_VALUE, S_TYPE, S_MODULE, is_prefix};
 use crate::front::types::{Cx, check, show, type_at, NONE};
 use crate::front::types::model::{find, kid, rigid, life, subst, fn_params, fn_ret, fn_row, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_RIGID};
 use crate::front::types::declare::{fn_sig, method_sig, impl_fn_sig, lookup, Sig};
 use crate::front::uses::{check_uses};
-use crate::navigate::{Names, Resolved, program_of, location};
+use crate::navigate::{Names, Resolved, Place, program_of, location, uses, is_own};
 use crate::source::{Doc, Source, byte_at, token_at, token_under, is_name, is_word_token, owners, parents, range, in_attr};
 use crate::diag::{Found, parse_output};
 use crate::text::{position};
@@ -112,7 +112,7 @@ fn said_of(p: &Program, f: usize, file: usize, line: &str, out: &mut Vec<Found>)
 
 // The type of the expression or binding at exactly the bytes `a..b` of
 // file `f`, shown.
-fn span_type(cx: &Cx, f: usize, a: usize, b: usize) -> Option<String> {
+pub fn span_type(cx: &Cx, f: usize, a: usize, b: usize) -> Option<String> {
     let mut found = NONE;
     for_n(cx.out_spans.len()) { k =>
         let (f2, a2, b2) = cx.out_spans[k];
@@ -510,14 +510,14 @@ fn declared_at(p: &Program, f: usize, start: usize, end: usize) -> Option<Target
 
 // The program of document `k` with its types, its file in it, the types
 // taken out of it (to be put back, `put_back`).
-fn with_types(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize, Vec<Cx>) / {FileRead, FileList} {
+pub fn with_types(n: &mut Names, docs: &Vec<Doc>, k: usize) -> (usize, usize, Vec<Cx>) / {FileRead, FileList} {
     let (i, f) = program_of(n, docs, k);
     checked(&mut n.resolved[i]);
     let cxs = replace(&mut n.resolved[i].cx, Vec::new());
     (i, f, cxs)
 }
 
-fn put_back(n: &mut Names, i: usize, cxs: Vec<Cx>) { n.resolved[i].cx = cxs }
+pub fn put_back(n: &mut Names, i: usize, cxs: Vec<Cx>) { n.resolved[i].cx = cxs }
 
 fn position_json(s: &Source, at: usize) -> Json {
     let (line, ch) = position(crate::source::text(s).as_bytes(), &s.starts, at);
@@ -1179,6 +1179,61 @@ pub fn member_definition(r: &mut Resolved, docs: &Vec<Doc>, k: usize, f: usize, 
     }
 }
 
+// All references to declaration `d` across all files of `r`, including both
+// direct `uses` and type-resolved dot-member (`H_MEMBER`) sites.
+pub fn decl_member_references(r: &mut Resolved, d: usize, with_declaration: Bool) -> Json {
+    checked(r);
+    let p = &r.program;
+    let cx = &r.cx[0];
+    let target_name = if(p.decls[d].own_name.len() > 0) { clone(&p.decls[d].own_name) } else { clone(&p.decls[d].name) };
+    let mut places: Vec<Place> = uses(p, Declared(d));
+    for_n(p.refs.len()) { ri =>
+        let rf = p.refs[ri];
+        when(rf.how == H_MEMBER and { is_own(p, rf.file) }) {
+            let ft = &p.files[rf.file].tree;
+            when(ft.text.as_str().slice(rf.start, rf.end) == target_name.as_str()) {
+                match(token_at(ft, rf.start)) {
+                    Some(tok) => match(member_meant(p, cx, ft, rf.file, tok)) {
+                        Some(m) => when(m.decl == d) { Vec::push(&mut places, Place { file: rf.file, start: rf.start, end: rf.end, how: H_MEMBER }) },
+                        None => ()
+                    },
+                    None => ()
+                }
+            }
+        }
+    };
+    Vec::sort_by(&mut places, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start or { a.start == b.start and { a.how < b.how } } } } });
+    let mut out = Vec::new();
+    let mut prev_file = NO;
+    let mut prev_start = NO;
+    for_n(places.len()) { j =>
+        let x = places[j];
+        let dup = prev_file == x.file and { prev_start == x.start };
+        when(not(dup)) {
+            prev_file = x.file;
+            prev_start = x.start;
+            when(with_declaration or { x.how != H_DECLARED }) {
+                match(location(&*r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () }
+            }
+        }
+    };
+    Json::Array(out)
+}
+
+// `textDocument/references` invoked on a name after a dot (`p.x`, `p.moved`).
+pub fn member_references(r: &mut Resolved, docs: &Vec<Doc>, k: usize, f: usize, at: usize, with_declaration: Bool) -> Json {
+    checked(r);
+    let t = &docs[k].src.tree;
+    let target_d = match(token_at(t, at)) {
+        None => NONE,
+        Some(tok) => match(member_meant(&r.program, &r.cx[0], t, f, tok)) {
+            Some(m) => m.decl,
+            None => NONE
+        }
+    };
+    if(target_d == NONE) { Json::Null } else { decl_member_references(r, target_d, with_declaration) }
+}
+
 // ---------------------------------------------------------------- completion
 
 // The protocol's kind of completion item of a declaration.
@@ -1365,7 +1420,7 @@ fn path_items(p: &Program, cx: &mut Cx, f: usize, path_str: &str, prefix: &str) 
     out
 }
 
-fn last_segment(name: &str) -> &str {
+pub fn last_segment(name: &str) -> &str {
     let b = name.as_bytes();
     let mut at = 0;
     let mut i = 0;
@@ -1459,9 +1514,153 @@ fn collect_untyped_pat(p: &Program, t: &Tree, f: usize, pat: usize, from: usize,
     }
 }
 
+pub fn find_substr(hay: &str, needle: &str) -> Option<usize> {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    if(nb.len() == 0) { Some(0) }
+    else if(nb.len() > hb.len()) { None }
+    else {
+        let mut found: Option<usize> = None;
+        let mut i = 0;
+        while({ found.is_none() and { i + nb.len() <= hb.len() } }) {
+            let mut ok = true;
+            let mut j = 0;
+            while({ ok and { j < nb.len() } }) {
+                when(hb[i + j] != nb[j]) { ok = false };
+                j = j + 1
+            };
+            if(ok) { found = Some(i) } else { i = i + 1 }
+        };
+        found
+    }
+}
+
+// Extract the short effect name from a diagnostic message containing
+// `effect \`...\` is not handled here` or `add \`/ {...}\``.
+pub fn extract_unhandled_effect(msg: &str) -> Option<String> {
+    let needle = "effect `";
+    match(find_substr(msg, needle)) {
+        Some(pos) =>
+            let start = pos + needle.len();
+            let mut end = start;
+            while({ end < msg.len() and { int(msg.byte(end)) != 96 } }) { end = end + 1 };
+            if(end > start and { end < msg.len() }) {
+                Some(String::from(last_segment(msg.slice(start, end))))
+            } else { None },
+        None => None
+    }
+}
+
+// Extract and shorten the ` / ...` effect suffix from a shown closure type
+// like `fn(i64) -> i64 / {std::host::Console}`.
+fn closure_effect_suffix(shown: &str) -> Option<String> {
+    let b = shown.as_bytes();
+    let mut depth: i64 = 0;
+    let mut slash = NONE;
+    let mut i = 0;
+    while({ i + 2 < b.len() }) {
+        let c = int(b[i]);
+        if(c == 40 or { c == 60 } or { c == 91 } or { c == 123 }) { depth = depth + 1 }
+        else if(c == 41 or { c == 62 } or { c == 93 } or { c == 125 }) { when(depth > 0) { depth = depth - 1 } }
+        else when(depth == 0 and { c == 32 } and { int(b[i + 1]) == 47 } and { int(b[i + 2]) == 32 }) { slash = i };
+        i = i + 1
+    };
+    if(slash == NONE) { None } else {
+        let raw = shown.slice(slash + 3, shown.len()).trim();
+        if(raw.len() == 0 or { raw == "{}" }) { None }
+        else if(raw.starts_with("{") and { raw.ends_with("}") }) {
+            let inner = raw.slice(1, raw.len() - 1).trim();
+            if(inner.len() == 0) { None } else {
+                let parts = inner.split(",");
+                let mut out = String::from("{");
+                let mut count = 0;
+                for_n(parts.len()) { j =>
+                    let p = parts[j].trim();
+                    when(p.len() > 0) {
+                        when(count > 0) { out.push_str(", ") };
+                        out.push_str(last_segment(p));
+                        count = count + 1
+                    }
+                };
+                out.push_str("}");
+                if(count > 0) { Some(out) } else { None }
+            }
+        } else { Some(String::from(raw)) }
+    }
+}
+
+// Format a list of short effect names as `{Eff1, Eff2}`.
+fn format_eff_names(names: &Vec<String>) -> String {
+    let mut out = String::from("{");
+    for_n(names.len()) { i =>
+        when(i > 0) { out.push_str(", ") };
+        out.push_str(names[i].as_str())
+    };
+    out.push_str("}");
+    out
+}
+
+// Find the declaration index in `p.decls` for a `Kind::Fn` node `c` in file `f`.
+fn fn_decl_of_node(p: &Program, f: usize, c: usize) -> usize {
+    let mut found = NONE;
+    let mut d = 0;
+    while({ found == NONE and { d < p.decls.len() } }) {
+        let x = &p.decls[d];
+        when(x.file == f and { x.node == c } and { x.kind == K_FN or { x.kind == K_BLOCK_FN } }) { found = d };
+        d = d + 1
+    };
+    found
+}
+
+// Collect inferred effect-row string for a `Kind::Fn` node `c` that has no
+// explicit `/ ...` effect annotation.
+fn inferred_fn_effect_row(p: &Program, cx: &mut Cx, t: &Tree, f: usize, c: usize) -> Option<String> {
+    let fname = Tree::name_text(t, c);
+    // 1. `main` with implicit host effects recorded in `cx.main_effs`.
+    if(fname == "main" and { cx.main_effs.len() > 0 }) {
+        let (mut vars, mut rows, mut out) = (Vec::new(), Vec::new(), String::new());
+        let main_effs = clone(&cx.main_effs);
+        write_effs(p, &*cx, &main_effs, NONE, &mut vars, &mut rows, &mut out);
+        if(out.len() > 0 and { out.as_str() != "{}" }) { Some(out) } else { None }
+    } else {
+        // 2. Checked signature with a non-empty inferred/polymorphic effect row.
+        let mut from_sig: Option<String> = None;
+        let d = fn_decl_of_node(p, f, c);
+        when(d != NONE) {
+            match(sig_of_decl(p, cx, d)) {
+                Some(sig) =>
+                    let row = written_row(p, &*cx, sig.ty);
+                    when(row.len() > 0 and { row.as_str() != "{}" }) { from_sig = Some(row) },
+                None => ()
+            }
+        };
+        match(from_sig) {
+            Some(r) => Some(r),
+            None =>
+                // 3. Unhandled effects performed inside this function body (E0202).
+                let (fn_s, fn_e) = Tree::span(t, c);
+                let mut effs: Vec<String> = Vec::new();
+                for_n(cx.errors.len()) { ei =>
+                    let err = &cx.errors[ei];
+                    let in_fn = (err.file == f and { err.at >= fn_s } and { err.at <= fn_e })
+                        or { err.sec_file == f and { err.sec_start >= fn_s } and { err.sec_end <= fn_e } };
+                    when(in_fn and { err.code.as_str() == "E0202" }) {
+                        match(extract_unhandled_effect(err.message.as_str())) {
+                            Some(en) => when(not(effs.contains(&en))) { Vec::push(&mut effs, en) },
+                            None => ()
+                        }
+                    }
+                };
+                if(effs.len() > 0) { Some(format_eff_names(&effs)) } else { None }
+        }
+    }
+}
+
 // `textDocument/inlayHint`: after each name a `let` or closure parameter
 // binds with no type written, in the range asked, its type (where the
-// checker knows it).
+// checker knows it); and after each function or closure header with no
+// explicit effect row written, its inferred effect row (`/ {Console}`,
+// `/ E`, etc.) when non-empty.
 pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> Json / {FileRead, FileList} {
     let src = &docs[k].src;
     let t = &src.tree;
@@ -1469,12 +1668,14 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
         Some(r) => match((Json::get(r, "start"), Json::get(r, "end"))) { (Some(a), Some(b)) => (byte_at(src, a), byte_at(src, b)), _ => (0, t.text.len()) },
         None => (0, t.text.len())
     };
-    let (i, f, cxs) = with_types(n, docs, k);
+    let (i, f, taken) = with_types(n, docs, k);
+    let mut cxs = taken;
     let p = &n.resolved[i].program;
-    let cx = &cxs[0];
     // (The names bound, by the byte each starts at.)
     let mut names: Vec<(usize, usize)> = Vec::new();
     let mut at: HashMap<usize, usize> = HashMap::new();
+    // (All hints collected as `(byte_pos, label)` so we can emit in order.)
+    let mut hints: Vec<(usize, String)> = Vec::new();
     for_n(t.nodes.len()) { c =>
         let ck = Tree::kind(t, c);
         if(ck == Kind::LetStmt) {
@@ -1498,9 +1699,47 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
                         None => ()
                     }
                 }
+            };
+            let has_eff = match(Tree::fn_result(t, c)) {
+                Some(r) => Tree::result_effects(t, r).is_some(),
+                None => false
+            };
+            when(not(has_eff)) {
+                let hint_at = match(Tree::fn_result(t, c)) {
+                    Some(r) => Tree::span(t, r).1,
+                    None => match(Tree::child(t, c, Kind::Params)) { Some(pn) => Tree::span(t, pn).1, None => NONE }
+                };
+                when(hint_at != NONE and { hint_at >= from } and { hint_at <= to }) {
+                    let (fs, fe) = Tree::span(t, c);
+                    match(span_type(&cxs[0], f, fs, fe)) {
+                        Some(shown) => match(closure_effect_suffix(shown.as_str())) {
+                            Some(row) => Vec::push(&mut hints, (hint_at, String::from(" / ") + row.as_str())),
+                            None => ()
+                        },
+                        None => ()
+                    }
+                }
+            }
+        } else if(ck == Kind::Fn) {
+            let has_eff = match(Tree::fn_result(t, c)) {
+                Some(r) => Tree::result_effects(t, r).is_some(),
+                None => false
+            };
+            when(not(has_eff) and { Tree::fn_body(t, c).is_some() }) {
+                let hint_at = match(Tree::fn_result(t, c)) {
+                    Some(r) => Tree::span(t, r).1,
+                    None => match(Tree::child(t, c, Kind::Params)) { Some(pn) => Tree::span(t, pn).1, None => NONE }
+                };
+                when(hint_at != NONE and { hint_at >= from } and { hint_at <= to }) {
+                    match(inferred_fn_effect_row(p, &mut cxs[0], t, f, c)) {
+                        Some(row) => Vec::push(&mut hints, (hint_at, String::from(" / ") + row.as_str())),
+                        None => ()
+                    }
+                }
             }
         } else { () }
     };
+    let cx = &cxs[0];
     let mut types: Vec<String> = Vec::new();
     for_n(names.len()) { j => Vec::push(&mut types, String::new()) };
     for_n(cx.out_spans.len()) { j =>
@@ -1512,17 +1751,25 @@ pub fn inlay_hints(n: &mut Names, docs: &Vec<Doc>, k: usize, params: &Json) -> J
             }
         }
     };
-    let mut out = Vec::new();
     for_n(names.len()) { j =>
         let (_, e) = names[j];
         let ty = &types[j];
         when(ty.len() > 0 and { ty.as_str() != "_" }) {
-            Vec::push(&mut out, Json::Object(Vec::from_array([
-                member("position", position_json(src, e)),
-                member("label", Json::Text(String::from(": ") + types[j].as_str())),
-                member("kind", Json::from_i64(1))
-            ])))
+            Vec::push(&mut hints, (e, String::from(": ") + ty.as_str()))
         }
+    };
+    // Emit hints sorted by byte position in document order.
+    let mut order: Vec<usize> = Vec::new();
+    for_n(hints.len()) { idx => Vec::push(&mut order, idx) };
+    Vec::sort_by(&mut order, fn(a, b) { let ia = *a; let ib = *b; hints[ia].0 < hints[ib].0 or { hints[ia].0 == hints[ib].0 and { ia < ib } } });
+    let mut out = Vec::new();
+    for_n(order.len()) { idx =>
+        let h = &hints[order[idx]];
+        Vec::push(&mut out, Json::Object(Vec::from_array([
+            member("position", position_json(src, h.0)),
+            member("label", Json::from_str(h.1.as_str())),
+            member("kind", Json::from_i64(1))
+        ])))
     };
     put_back(n, i, cxs);
     Json::Array(out)

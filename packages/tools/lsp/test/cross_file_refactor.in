@@ -1,0 +1,25 @@
+Content-Length: 107
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}Content-Length: 703
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/typed.glorious","languageId":"glorious","version":1,"text":"// A program of two files for the types: this one and its module `geo`.\nmod geo;\n\nuse geo::{Point, Norm, norm};\n\neffect Log { log(n: i64) -> () }\n\nfn twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }\n\nfn logged(p: &Point) -> i64 / {Log} { log(p.x); p.sum() }\n\nfn main() -> i64 {\n    let p = Point::new(1, 2);\n    let q = p.moved(3);\n    let n = q.norm() + p.sum();\n    let t = handle(logged(&q)) { log(m, k) => k(()), x => x };\n    let (a, b) = (twice(n, fn(v) { v + 1 }), \"text\");\n    n + t + a - q.x - 47\n}\n"}}}Content-Length: 216
+
+{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/typed.glorious"},"position":{"line":13,"character":14},"context":{"includeDeclaration":true}}}Content-Length: 216
+
+{"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/typed.glorious"},"position":{"line":17,"character":18},"context":{"includeDeclaration":true}}}Content-Length: 600
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious","languageId":"glorious","version":1,"text":"// Points, and what they can do.\npub struct Point { pub x: i64, pub y: i64 }\n\nimpl Point {\n    pub fn new(x: i64, y: i64) -> Point { Point { x: x, y: y } }\n    pub fn sum(p: &Point) -> i64 { p.x + p.y }\n    pub fn moved(p: &Point, dx: i64) -> Point { Point { x: p.x + dx, y: p.y } }\n}\n\npub trait Norm { fn norm(&Self) -> i64 }\n\nimpl Norm for Point {\n    fn norm(v: &Point) -> i64 { v.x * v.x + v.y * v.y }\n}\n"}}}Content-Length: 217
+
+{"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/geo/geo.glorious"},"position":{"line":6,"character":12},"context":{"includeDeclaration":true}}}Content-Length: 561
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious","languageId":"glorious","version":1,"text":"// Shapes and their areas.\nuse std::vec::{Vec};\n\npub enum Shape { Square(i64), Rect(i64, i64) }\n\npub fn area(s: &Shape) -> i64 {\n    match(s) { Shape::Square(a) => *a * *a, Shape::Rect(w, h) => *w * *h }\n}\n\npub fn total(v: &Vec<Shape>) -> i64 {\n    let mut sum = 0;\n    let mut i = 0;\n    while({ i < v.len() }) { sum = sum + area(&v[i]); i = i + 1 };\n    sum\n}\n"}}}Content-Length: 495
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/nav.glorious","languageId":"glorious","version":1,"text":"// A program of two files: this one and its module `shapes`.\nmod shapes;\n\nuse std::vec::{Vec};\nuse shapes::{Shape, area, total};\n\nfn main() -> i64 {\n    let mut v: Vec<Shape> = Vec::new();\n    Vec::push(&mut v, Shape::Square(3));\n    let n = total(&v);\n    let n = n + area(&Shape::Rect(2, 5));\n    n - 19\n}\n"}}}Content-Length: 200
+
+{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///tmp/glorious-lsp-test/shapes/shapes.glorious"},"position":{"line":5,"character":7},"newName":"measure"}}Content-Length: 45
+
+{"jsonrpc":"2.0","id":99,"method":"shutdown"}Content-Length: 33
+
+{"jsonrpc":"2.0","method":"exit"}

@@ -60,6 +60,10 @@ pub fn names(library: String, compiler_library: String) -> Names {
     Names { resolved: Vec::new(), roots: Vec::new(), library: library, compiler_library: compiler_library, lib_cache: HashMap::new() }
 }
 
+fn is_under_dir(path: &str, dir: &str) -> Bool {
+    dir.len() > 0 and { path.starts_with(dir) } and { path.len() > dir.len() } and { int(path.byte(dir.len())) == 47 }
+}
+
 // The open document at `path` changed (or was opened or closed): the
 // programs that read it are to be resolved again, and the first module of
 // affected documents found again (its `mod`s may have changed).
@@ -86,7 +90,8 @@ pub fn forget(n: &mut Names, path: &str) {
             Some(ro) =>
                 let drop_it = ro.path.as_str() == path or { ro.root.as_str() == path }
                     or { evicted_roots.contains(&ro.root) }
-                    or { dir_of(ro.path.as_str()) == changed_dir };
+                    or { dir_of(ro.path.as_str()) == changed_dir }
+                    or { is_under_dir(ro.path.as_str(), changed_dir) };
                 when(not(drop_it)) { Vec::push(&mut kept_roots, ro) },
             None => ()
         }
@@ -95,9 +100,15 @@ pub fn forget(n: &mut Names, path: &str) {
 }
 
 // What a request is answered with: a result, or an error's code and why;
-// or, for the definition of a name after a dot, the types' to ask (of
-// program `i`, its file `f`, the name at byte `at`: `crate::typed`).
-pub enum Answer { Done(Json), Refused(i64, String), Member(usize, usize, usize) }
+// or, for a name after a dot (or field/inherent method references), the
+// types' to ask (`crate::typed`).
+pub enum Answer {
+    Done(Json),
+    Refused(i64, String),
+    Member(usize, usize, usize),
+    MemberRefs(usize, usize, usize, Bool),
+    DeclMemberRefs(usize, usize, Bool)
+}
 
 // The protocol's code for a request that could not be done.
 fn request_failed() -> i64 { 0 - 32803 }
@@ -457,14 +468,14 @@ fn group(p: &Program, d: usize) -> Vec<usize> {
 
 // A place a name is written, and how (`H_DECLARED` where it is declared
 // or bound).
-struct Place { file: usize, start: usize, end: usize, how: i64 }
+pub struct Place { pub file: usize, pub start: usize, pub end: usize, pub how: i64 }
 impl Use<[0, *]> for Place {}
 
 // Every place a name is written that names what `t` means (a
 // declaration's, any of its group's), by place, once each: the place each
 // declaration's name is written among them, as written in `refs` or not
 // (a module's `mod name;`).
-fn uses(p: &Program, t: Target) -> Vec<Place> {
+pub fn uses(p: &Program, t: Target) -> Vec<Place> {
     let mut found: Vec<Place> = Vec::new();
     let add = fn(out: &mut Vec<Place>, list: Vec<usize>) {
         for_n(list.len()) { j => let x = p.refs[list[j]]; Vec::push(out, Place { file: x.file, start: x.start, end: x.end, how: x.how }) }
@@ -515,21 +526,77 @@ fn definition(r: &Resolved, u: &Under) -> Json {
     if(out.len() == 0) { Json::Null } else { Json::Array(out) }
 }
 
-// `textDocument/references`: every place that names it, its declaration
+// Find a declaration in `p` located at `path` and bytes `start..end`.
+fn find_decl_at(p: &Program, path: &str, start: usize, end: usize) -> Option<usize> {
+    match(file_of(p, path)) {
+        None => None,
+        Some(f) =>
+            let mut found = None;
+            let mut d = 0;
+            while({ found.is_none() and { d < p.decls.len() } }) {
+                let x = &p.decls[d];
+                when(x.file == f and { x.start == start } and { x.end == end }) { found = Some(d) };
+                d = d + 1
+            };
+            found
+    }
+}
+
+// `textDocument/references`: every place that names it across the program
+// (and any other open programs sharing the declaring file), its declaration
 // among them if asked.
-fn references(r: &Resolved, u: &Under, params: &Json) -> Json {
+fn references_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params: &Json) -> Json / {FileRead, FileList} {
     match(u.target) {
         None => Json::Null,
         Some(t) =>
             let with_declaration = match(Json::get(params, "context")) { Some(c) => get_bool(Json::get(c, "includeDeclaration")), None => false };
-            let p = &r.program;
-            let found = uses(p, t);
+            // Extract declaring file & span if `t` is an own declaration, so we
+            // can also search other open programs that import the same module.
+            let def_key: Option<(String, usize, usize)> = match(t) {
+                Binding(_) => None,
+                Declared(d) =>
+                    let p0 = &n.resolved[primary].program;
+                    let x = &p0.decls[d];
+                    if(x.file != NO and { is_own(p0, x.file) } and { x.start < x.end }) {
+                        Some((clone(&p0.files[x.file].path), x.start, x.end))
+                    } else { None }
+            };
+            when(def_key.is_some()) {
+                for_n(docs.len()) { dk => let _ = program_of(n, docs, dk); () }
+            };
             let mut out = Vec::new();
-            for_n(found.len()) { k =>
-                let x = found[k];
-                when(with_declaration or { x.how != H_DECLARED }) {
-                    match(location(r, x.file, x.start, x.end)) { Some(l) => Vec::push(&mut out, l), None => () }
+            let mut seen_uri: Vec<String> = Vec::new();
+            let mut seen_at: Vec<(usize, usize)> = Vec::new();
+            let add_from = fn(r: &Resolved, target: Target, with_decl: Bool, out: &mut Vec<Json>, su: &mut Vec<String>, sa: &mut Vec<(usize, usize)>) {
+                let found = uses(&r.program, target);
+                for_n(found.len()) { k =>
+                    let x = found[k];
+                    when(with_decl or { x.how != H_DECLARED }) {
+                        let uri = uri_at(r, x.file).as_str();
+                        when(uri.len() > 0) {
+                            let dup = any_of(sa.len()) { j => sa[j].0 == x.start and { sa[j].1 == x.end } and { su[j].as_str() == uri } };
+                            when(not(dup)) {
+                                match(location(r, x.file, x.start, x.end)) {
+                                    Some(l) => Vec::push(out, l); Vec::push(su, String::from(uri)); Vec::push(sa, (x.start, x.end)),
+                                    None => ()
+                                }
+                            }
+                        }
+                    }
                 }
+            };
+            add_from(&n.resolved[primary], t, with_declaration, &mut out, &mut seen_uri, &mut seen_at);
+            match(def_key) {
+                None => (),
+                Some((def_path, ds, de)) =>
+                    for_n(n.resolved.len()) { ri =>
+                        when(ri != primary) {
+                            match(find_decl_at(&n.resolved[ri].program, def_path.as_str(), ds, de)) {
+                                Some(d2) => add_from(&n.resolved[ri], Declared(d2), with_declaration, &mut out, &mut seen_uri, &mut seen_at),
+                                None => ()
+                            }
+                        }
+                    }
             };
             Json::Array(out)
     }
@@ -639,41 +706,75 @@ fn prepare_rename(r: &Resolved, docs: &Vec<Doc>, k: usize, u: &Under) -> Answer 
 }
 
 // `textDocument/rename`: each name of what it means written with its text,
-// in each of the program's files, written anew.
-fn rename(r: &Resolved, u: &Under, params: &Json) -> Answer {
+// in each of the program's files (and any other open programs sharing the
+// declaring file), written anew.
+fn rename_all(n: &mut Names, docs: &Vec<Doc>, primary: usize, u: &Under, params: &Json) -> Answer / {FileRead, FileList} {
     let new_name = match(Json::get(params, "newName")) { Some(v) => Json::as_str(v), None => None };
     match(u.target) {
         None => Answer::Refused(request_failed(), String::from("no name here that means something to rename")),
         Some(t) =>
             if(new_name.is_none()) { Answer::Refused(crate::rpc::invalid_params(), String::from("rename with no newName")) }
-            else { let new_name = match(new_name) { Some(n) => n, None => "" };
+            else { let new_name = match(new_name) { Some(nm) => nm, None => "" };
             if(not(is_identifier(new_name))) { Answer::Refused(crate::rpc::invalid_params(), String::from("`") + new_name + "` is not a name") }
-            else { match(refusal(&r.program, t)) {
+            else { match(refusal(&n.resolved[primary].program, t)) {
                 Some(why) => Answer::Refused(request_failed(), why),
                 None =>
-                    let p = &r.program;
-                    let old = own_text(p, t);
-                    let found = uses(p, t);
-                    // (Each file's edits, the files in the order of their
-                    // first.)
-                    let mut files: Vec<usize> = Vec::new();
+                    let old = own_text(&n.resolved[primary].program, t);
+                    let def_key: Option<(String, usize, usize)> = match(t) {
+                        Binding(_) => None,
+                        Declared(d) =>
+                            let p0 = &n.resolved[primary].program;
+                            let x = &p0.decls[d];
+                            if(x.file != NO and { is_own(p0, x.file) } and { x.start < x.end }) {
+                                Some((clone(&p0.files[x.file].path), x.start, x.end))
+                            } else { None }
+                    };
+                    when(def_key.is_some()) {
+                        for_n(docs.len()) { dk => let _ = program_of(n, docs, dk); () }
+                    };
+                    let mut uris: Vec<String> = Vec::new();
                     let mut edits: Vec<Vec<Json>> = Vec::new();
-                    for_n(found.len()) { k =>
-                        let x = found[k];
-                        when(text_of_ref(p, x.file, x.start, x.end) == old.as_str() and { uri_at(r, x.file).len() > 0 }) {
-                            let edit = Json::Object(Vec::from_array([member("range", range_in(r, x.file, x.start, x.end)), member("newText", Json::from_str(new_name))]));
-                            let mut at = files.len();
-                            for_n(files.len()) { j => when(files[j] == x.file) { at = j } };
-                            when(at == files.len()) { Vec::push(&mut files, x.file); Vec::push(&mut edits, Vec::new()) };
-                            Vec::push(&mut edits[at], edit)
+                    let mut seen_uri: Vec<String> = Vec::new();
+                    let mut seen_at: Vec<(usize, usize)> = Vec::new();
+                    let add_edits = fn(r: &Resolved, target: Target, old_s: &str, new_s: &str,
+                        uris: &mut Vec<String>, edits: &mut Vec<Vec<Json>>, su: &mut Vec<String>, sa: &mut Vec<(usize, usize)>) {
+                        let p = &r.program;
+                        let found = uses(p, target);
+                        for_n(found.len()) { k =>
+                            let x = found[k];
+                            let uri = uri_at(r, x.file).as_str();
+                            when(text_of_ref(p, x.file, x.start, x.end) == old_s and { uri.len() > 0 }) {
+                                let dup = any_of(sa.len()) { j => sa[j].0 == x.start and { sa[j].1 == x.end } and { su[j].as_str() == uri } };
+                                when(not(dup)) {
+                                    Vec::push(su, String::from(uri));
+                                    Vec::push(sa, (x.start, x.end));
+                                    let edit = Json::Object(Vec::from_array([member("range", range_in(r, x.file, x.start, x.end)), member("newText", Json::from_str(new_s))]));
+                                    let mut at = uris.len();
+                                    for_n(uris.len()) { j => when(uris[j].as_str() == uri) { at = j } };
+                                    when(at == uris.len()) { Vec::push(uris, String::from(uri)); Vec::push(edits, Vec::new()) };
+                                    Vec::push(&mut edits[at], edit)
+                                }
+                            }
                         }
                     };
+                    add_edits(&n.resolved[primary], t, old.as_str(), new_name, &mut uris, &mut edits, &mut seen_uri, &mut seen_at);
+                    match(def_key) {
+                        None => (),
+                        Some((def_path, ds, de)) =>
+                            for_n(n.resolved.len()) { ri =>
+                                when(ri != primary) {
+                                    match(find_decl_at(&n.resolved[ri].program, def_path.as_str(), ds, de)) {
+                                        Some(d2) => add_edits(&n.resolved[ri], Declared(d2), old.as_str(), new_name, &mut uris, &mut edits, &mut seen_uri, &mut seen_at),
+                                        None => ()
+                                    }
+                                }
+                            }
+                    };
                     let mut changes = Vec::new();
-                    let mut edits = edits;
                     Vec::reverse(&mut edits);
-                    for_n(files.len()) { k =>
+                    for_n(uris.len()) { k =>
                         let e = match(Vec::pop(&mut edits)) { Some(e) => e, None => Vec::new() };
-                        Vec::push(&mut changes, (clone(uri_at(r, files[k])), Json::Array(e)))
+                        Vec::push(&mut changes, (clone(&uris[k]), Json::Array(e)))
                     };
                     Answer::Done(Json::Object(Vec::from_array([member("changes", Json::Object(changes))])))
             } } }
@@ -815,25 +916,37 @@ pub fn navigate(n: &mut Names, docs: &Vec<Doc>, k: usize, method: &str, params: 
     } else {
         let (i, f) = program_of(n, docs, k);
         let found = under(&n.resolved[i], docs, k, f, params);
-        let r = &n.resolved[i];
         match(found) {
             None =>
                 if(method == "textDocument/documentHighlight") { Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params))) }
                 else if(method == "textDocument/rename") { Answer::Refused(request_failed(), String::from("no name here to rename")) }
                 else { Answer::Done(Json::Null) },
             Some(u) =>
+                let with_decl = match(Json::get(params, "context")) { Some(c) => get_bool(Json::get(c, "includeDeclaration")), None => false };
                 // (A name after a dot means what the type before it says.)
                 if(method == "textDocument/definition" and { u.target.is_none() }) { Answer::Member(i, f, u.start) }
-                else if(method == "textDocument/definition") { Answer::Done(definition(r, &u)) }
-                else if(method == "textDocument/references") { Answer::Done(references(r, &u, params)) }
+                else if(method == "textDocument/definition") { Answer::Done(definition(&n.resolved[i], &u)) }
+                else if(method == "textDocument/references" and { u.target.is_none() }) { Answer::MemberRefs(i, f, u.start, with_decl) }
+                else if(method == "textDocument/references") {
+                    let is_member_decl = match(u.target) {
+                        Some(Declared(d)) =>
+                            let x = &n.resolved[i].program.decls[d];
+                            if(x.kind == K_FIELD or { x.own_type.len() > 0 }) { Some(d) } else { None },
+                        _ => None
+                    };
+                    match(is_member_decl) {
+                        Some(d) => Answer::DeclMemberRefs(i, d, with_decl),
+                        None => Answer::Done(references_all(n, docs, i, &u, params))
+                    }
+                }
                 else if(method == "textDocument/documentHighlight") {
-                    match(highlights(r, docs, k, f, &u)) {
+                    match(highlights(&n.resolved[i], docs, k, f, &u)) {
                         Some(h) => Answer::Done(h),
                         None => Answer::Done(crate::highlight::highlights(&docs[k].src, position_of(params)))
                     }
                 }
-                else if(method == "textDocument/prepareRename") { prepare_rename(r, docs, k, &u) }
-                else { rename(r, &u, params) }
+                else if(method == "textDocument/prepareRename") { prepare_rename(&n.resolved[i], docs, k, &u) }
+                else { rename_all(n, docs, i, &u, params) }
         }
     }
 }
