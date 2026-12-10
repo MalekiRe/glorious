@@ -5,6 +5,7 @@
 use std::gpu_alloc::{GpuArena, GpuString};
 use std::gpu_hostcall::{HostcallServer};
 use std::host::{run_host};
+use std::thread::{spawn_os, join_os};
 
 fn main() / {Console} {
     // 1. Linear `GpuArena` (freed deterministically via `defer`)
@@ -22,19 +23,17 @@ fn main() / {Console} {
     defer server.free();
     let ring = server.dev_ring();
 
-    let gpu_thread = unsafe {
-        os_thread_spawn(fn() -> i64 {
-            let mut msg = GpuString::new_in_arena_cpu(adev, 64u32);
-            GpuString::push_str_cpu(&mut msg, "[GPU warp 0] hello from HostcallServer!");
-            ring.println_str_cpu(&msg);
-            let echo = ring.nop_cpu(2026u64);
-            ring.exit_cpu(0u32);
-            echo as i64
-        }, 0usize)
-    };
+    let gpu_thread = spawn_os(fn() -> i64 / {Console} {
+        let mut msg = GpuString::new_in_arena_cpu(adev, 64u32);
+        GpuString::push_str_cpu(&mut msg, "[GPU warp 0] hello from HostcallServer!");
+        ring.println_str_cpu(&msg);
+        let echo = ring.nop_cpu(2026u64);
+        ring.exit_cpu(0u32);
+        echo as i64
+    });
     let served = run_host(fn() { server.serve_until_stop() });
-    let echo = unsafe { os_thread_join(gpu_thread) };
+    let echo = join_os(gpu_thread);
 
-    say(str_cat(("warp lanes=", Vec::len(&allocs), " used=", arena.used_bytes() as i64, "B")));
-    say(str_cat(("hostcall RPCs served=", served as i64, " echo=", echo)))
+    say(str_cat(("warp lanes=", Vec::len(&allocs), " used=", arena.used_bytes(), "B")));
+    say(str_cat(("hostcall RPCs served=", served, " echo=", echo)))
 }

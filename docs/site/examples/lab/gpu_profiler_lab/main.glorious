@@ -176,46 +176,13 @@ fn pack_string(s: &str) -> i64 {
 }
 
 fn str_contains_sub(hay: &str, needle: &str) -> Bool {
-    let hb = hay.as_bytes();
-    let nb = needle.as_bytes();
-    if(nb.len() == 0) { true }
-    else if(nb.len() > hb.len()) { false }
-    else {
-        let mut found = false;
-        let limit = hb.len() - nb.len() + 1;
-        let mut i = 0usize;
-        while({ i < limit and { not(found) } }) {
-            let mut ok = true;
-            let mut j = 0usize;
-            while({ j < nb.len() and { ok } }) {
-                when(hb[i + j] != nb[j]) { ok = false };
-                j = j + 1
-            };
-            when(ok) { found = true };
-            i = i + 1
-        };
-        found
-    }
+    hay.contains(needle)
 }
 
 fn parse_first_uint_after(line: &str, marker: &str) -> Option<usize> {
     let lb = line.as_bytes();
-    let mb = marker.as_bytes();
-    if(mb.len() == 0 or { mb.len() > lb.len() }) { return(None, @parse_first_uint_after) };
-    let mut pos = 0usize;
-    let mut matched = false;
-    let limit = lb.len() - mb.len() + 1;
-    while({ pos < limit and { not(matched) } }) {
-        let mut ok = true;
-        let mut j = 0usize;
-        while({ j < mb.len() and { ok } }) {
-            when(lb[pos + j] != mb[j]) { ok = false };
-            j = j + 1
-        };
-        if(ok) { matched = true } else { pos = pos + 1 }
-    };
-    when(not(matched)) { return(None, @parse_first_uint_after) };
-    let mut k = pos + mb.len();
+    let pos = line.find(marker) else { return(None, @parse_first_uint_after) };
+    let mut k = pos + marker.len();
     while({ k < lb.len() and { (lb[k] < 48u8 or { lb[k] > 57u8 }) } }) { k = k + 1 };
     when(k >= lb.len()) { return(None, @parse_first_uint_after) };
     let mut val = 0usize;
@@ -512,10 +479,7 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
         // Parse `.local .align ... [N]` or `ld.local` / `st.local` -> GPU001
         when(str_contains_sub(ln, ".local")) {
             when(local_first_line == 0) { local_first_line = lno };
-            match(parse_first_uint_after(ln, "[")) {
-                Some(n) => local_bytes = local_bytes + n,
-                None => ()
-            };
+            when(parse_first_uint_after(ln, "[")) { n => local_bytes = local_bytes + n };
             when(str_contains_sub(ln, "ld.local") or { str_contains_sub(ln, "st.local") }) {
                 local_ops = local_ops + 1
             }
@@ -525,22 +489,18 @@ pub extern "C" fn analyze_ptx_json(ptr: i32, len: i32, arch_id: i32, block_size:
         when(str_contains_sub(ln, ".shared")) {
             when(smem_first_line == 0) { smem_first_line = lno };
             when(str_contains_sub(ln, "[")) {
-                match(parse_first_uint_after(ln, "[")) {
-                    Some(n) => {
-                        let elem = if(str_contains_sub(ln, ".f32") or { str_contains_sub(ln, ".u32") } or { str_contains_sub(ln, ".b32") }) { 4usize }
-                            else if(str_contains_sub(ln, ".f64") or { str_contains_sub(ln, ".u64") }) { 8usize }
-                            else { 1usize };
-                        smem_bytes = smem_bytes + n * elem
-                    },
-                    None => ()
+                when(parse_first_uint_after(ln, "[")) { n =>
+                    let elem = if(str_contains_sub(ln, ".f32") or { str_contains_sub(ln, ".u32") } or { str_contains_sub(ln, ".b32") }) { 4usize }
+                        else if(str_contains_sub(ln, ".f64") or { str_contains_sub(ln, ".u64") }) { 8usize }
+                        else { 1usize };
+                    smem_bytes = smem_bytes + n * elem
                 }
             };
             when(str_contains_sub(ln, "ld.shared") or { str_contains_sub(ln, "st.shared") }) {
                 smem_ops = smem_ops + 1;
                 when(str_contains_sub(ln, "stride=")) {
-                    match(parse_first_uint_after(ln, "stride=")) {
-                        Some(sv) => when(sv > 0) { detected_stride = sv },
-                        None => ()
+                    when(parse_first_uint_after(ln, "stride=")) { sv =>
+                        when(sv > 0) { detected_stride = sv }
                     }
                 }
             }

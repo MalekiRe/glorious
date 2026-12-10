@@ -126,11 +126,13 @@ fn fill_sdf_rect(fb: &mut Vec<u32>, stride: usize, vh: usize, r: Rect, rad: f32,
                     let d = sdf_rounded_box((x as f32) + 0.5f32, fy, r, rad);
                     if(d <= -0.5f32) {
                         fb[row + x] = if(opaque) { packed } else { blend_rgba(fb[row + x], col, col.a) }
-                    } else if(d < 0.5f32) {
-                        let cov = 0.5f32 - d;
-                        let a = (cov * (col.a as f32) + 0.5f32) as u32;
-                        fb[row + x] = blend_rgba(fb[row + x], col, a)
-                    } else { () };
+                    } else {
+                        when(d < 0.5f32) {
+                            let cov = 0.5f32 - d;
+                            let a = (cov * (col.a as f32) + 0.5f32) as u32;
+                            fb[row + x] = blend_rgba(fb[row + x], col, a)
+                        }
+                    };
                     x = x + 1
                 }
             };
@@ -739,29 +741,7 @@ fn build_and_render(app: &mut UiApp) {
 // ---------------------------------------------------------------- Pure-Glorious MCP JSON-RPC Server
 
 fn str_contains(hay: &str, needle: &str) -> Bool {
-    let hb = hay.as_bytes();
-    let nb = needle.as_bytes();
-    let hn = hb.len();
-    let nn = nb.len();
-    if(nn == 0) {
-        true
-    } else if(nn > hn) {
-        false
-    } else {
-        let mut found = false;
-        let mut i = 0usize;
-        while({ i + nn <= hn and { not(found) } }) {
-            let mut ok = true;
-            let mut j = 0usize;
-            while({ j < nn and { ok } }) {
-                if(hb[i + j] != nb[j]) { ok = false };
-                j = j + 1
-            };
-            if(ok) { found = true };
-            i = i + 1
-        };
-        found
-    }
+    hay.contains(needle)
 }
 
 fn advance_step(app: &mut UiApp) {
@@ -878,13 +858,18 @@ pub extern "C" fn init(w: i32, h: i32) -> i32 {
     p as i32
 }
 
+#[inline(always)]
+fn app_mut<'a>(ctx_ptr: i32) -> &'a mut UiApp {
+    unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) }
+}
+
 #[export_name = "set_viewport"]
 pub extern "C" fn set_viewport(ctx_ptr: i32, w: i32, h: i32) {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     let mut vw = if(w < 280i32) { 280usize } else { w as usize };
     let mut vh = if(h < 220i32) { 220usize } else { h as usize };
-    if(vw > MAX_W) { vw = MAX_W };
-    if(vh > MAX_H) { vh = MAX_H };
+    when(vw > MAX_W) { vw = MAX_W };
+    when(vh > MAX_H) { vh = MAX_H };
     app.vw = vw;
     app.vh = vh;
     build_and_render(app);
@@ -892,28 +877,28 @@ pub extern "C" fn set_viewport(ctx_ptr: i32, w: i32, h: i32) {
 
 #[export_name = "set_theme"]
 pub extern "C" fn set_theme(ctx_ptr: i32, theme_id: i32) {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     app.theme_id = theme_id % 3i32;
     build_and_render(app);
 }
 
 #[export_name = "set_wireframe"]
 pub extern "C" fn set_wireframe(ctx_ptr: i32, on: i32) {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     app.wireframe = on;
     build_and_render(app);
 }
 
 #[export_name = "step_tick"]
 pub extern "C" fn step_tick(ctx_ptr: i32) -> i64 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     advance_step(app);
     app.step_count
 }
 
 #[export_name = "mcp_call"]
 pub extern "C" fn mcp_call(ctx_ptr: i32, req_ptr: i32, req_len: i32) -> i32 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     let req = unsafe { wasm_read_str(req_ptr as usize, req_len as usize) };
     app.rpc_reply = handle_mcp_jsonrpc(app, req.as_str());
     app.rpc_reply.len() as i32
@@ -921,32 +906,29 @@ pub extern "C" fn mcp_call(ctx_ptr: i32, req_ptr: i32, req_len: i32) -> i32 {
 
 #[export_name = "mcp_reply_ptr"]
 pub extern "C" fn mcp_reply_ptr(ctx_ptr: i32) -> i32 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     ptr_mut_address(app.rpc_reply.as_str().as_bytes().as_ptr()) as i32
 }
 
 #[export_name = "fb_ptr"]
 pub extern "C" fn fb_ptr(ctx_ptr: i32) -> i32 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     ptr_mut_address(Vec::as_mut_ptr(&mut app.fb)) as i32
 }
 
 #[export_name = "get_theme_id"]
 pub extern "C" fn get_theme_id(ctx_ptr: i32) -> i32 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
-    app.theme_id
+    app_mut(ctx_ptr).theme_id
 }
 
 #[export_name = "get_node_count"]
 pub extern "C" fn get_node_count(ctx_ptr: i32) -> i32 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
-    app.nodes.len() as i32
+    app_mut(ctx_ptr).nodes.len() as i32
 }
 
 #[export_name = "get_pixels_touched"]
 pub extern "C" fn get_pixels_touched(ctx_ptr: i32) -> i64 {
-    let app: &mut UiApp = unsafe { as_mut(from_addr_mut<UiApp>(ctx_ptr as usize)) };
-    app.pixels_touched as i64
+    app_mut(ctx_ptr).pixels_touched as i64
 }
 
 #[export_name = "destroy"]

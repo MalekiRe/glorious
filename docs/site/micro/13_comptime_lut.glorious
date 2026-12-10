@@ -36,7 +36,7 @@ fn main() / {Console} {
     let mut line = String::from("comptime primes: ");
     for_n(8usize) { i =>
         when(i > 0usize) { line.push_str(", ") };
-        line.push_str(format(&primes[i]).as_str())
+        push_parts(&mut line, (primes[i],))
     };
     say(str_cat(("WireHeader: size=", size_of::<WireHeader>(), "B align=", align_of::<WireHeader>(), "B")));
     say(line.as_str())

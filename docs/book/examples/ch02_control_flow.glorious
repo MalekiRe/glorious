@@ -45,8 +45,8 @@ fn main() / {Console} {
         None => -1,
     };
     say(str_cat((
-        "ports=", format(&p1), ",", format(&p2), ",", format(&p3),
-        " sum=", format(&sum),
-        " pair=", format(&pair_sum)
+        "ports=", p1, ",", p2, ",", p3,
+        " sum=", sum,
+        " pair=", pair_sum
     )))
 }

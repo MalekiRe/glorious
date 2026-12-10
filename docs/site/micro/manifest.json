@@ -1,13 +1,13 @@
 [
   {
     "sectionId": "ownership",
-    "sectionTitle": "Ownership & Control Flow",
-    "sectionBlurb": "Resources that can't be forgotten, and control flow you can write yourself \u2014 no macros needed.",
+    "sectionTitle": "Ownership & Library Control Flow",
+    "sectionBlurb": "True linear types (Use<[1, 1]>) meet user-defined library control flow \u2014 zero macros, leak-proof early returns, and unified Bool/Option/Result.",
     "examples": [
       {
         "id": "01_linear_resource",
-        "title": "Leak-Proof Transactions",
-        "subtitle": "Every code path must commit or roll back \u2014 forgetting cleanup is a compile error.",
+        "title": "Linear Transactions (Use<[1, 1]>)",
+        "subtitle": "Every path must commit or roll back a linear Tx \u2014 even early returns.",
         "badges": [
           "Use<[1, 1]>",
           "Early Return",
@@ -26,8 +26,8 @@
       },
       {
         "id": "02_library_if_else",
-        "title": "if / else as Plain Functions",
-        "subtitle": "Mutually exclusive branches share owned resources safely without built-in syntax magic.",
+        "title": "Library if / else Ownership Handoff",
+        "subtitle": "if returns Result<Out, Body> so mutually exclusive branches safely share linear tx.",
         "badges": [
           "Library Control Flow",
           "Unified Result",
@@ -46,8 +46,8 @@
       },
       {
         "id": "03_scoped_labels",
-        "title": "Clean Early Returns",
-        "subtitle": "Jump straight out of nested loops with @labels while still running every cleanup in scope.",
+        "title": "First-Class @label & Guaranteed Cleanup",
+        "subtitle": "Zero-cost scoped jumps via @search and generic L: Label<T> with deterministic defer.",
         "badges": [
           "@label",
           "defer",
@@ -64,8 +64,8 @@
       },
       {
         "id": "04_custom_control_flow",
-        "title": "Build Your Own retry & unless",
-        "subtitle": "Write new control-flow constructs as ordinary functions \u2014 zero macros.",
+        "title": "Custom retry(3) & unless (Zero Macros)",
+        "subtitle": "Author effect-polymorphic control flow with trailing blocks \u2014 no proc macros.",
         "badges": [
           "Trailing Blocks",
           "Zero Macros",
@@ -82,8 +82,8 @@
       },
       {
         "id": "05_custom_operators",
-        "title": "Custom Operators",
-        "subtitle": "Define pipelines |>, dot products <*>, and unary operators with clear precedence.",
+        "title": "First-Class infixl & prefix Operators",
+        "subtitle": "Define custom pipeline |>, dot-product <*>, and unary ~ with explicit precedence.",
         "badges": [
           "infixl",
           "prefix",
@@ -100,8 +100,8 @@
       },
       {
         "id": "06_maybe_uninit",
-        "title": "Safe Uninitialized Memory",
-        "subtitle": "You can't accidentally drop an uninitialized slot \u2014 the compiler forces you to handle it.",
+        "title": "Linear-Sound MaybeUninit<T>",
+        "subtitle": "Cannot silently drop an uninitialized slot \u2014 must call assume_init or discard_uninit.",
         "badges": [
           "std::mem",
           "Use<[1, 1]>",
@@ -122,13 +122,13 @@
   },
   {
     "sectionId": "effects",
-    "sectionTitle": "Effects & Fearless Concurrency",
-    "sectionBlurb": "No async/sync split, no mock trait boilerplate \u2014 write logic once and swap how I/O runs at the edge.",
+    "sectionTitle": "Algebraic Effects (Zero-Color Everywhere)",
+    "sectionBlurb": "Pure / {}, concrete / {Console}, and polymorphic / E rows replace async coloring, Pin, and mock trait objects with one zero-overhead mechanism.",
     "examples": [
       {
         "id": "07_pure_vs_effects",
-        "title": "Pure vs. Effectful Functions",
-        "subtitle": "Write a helper once and use it with both pure and I/O closures \u2014 zero function coloring.",
+        "title": "Pure / {} vs. / {Console} vs. / E",
+        "subtitle": "Write higher-order functions once \u2014 works identically for pure and effectful closures.",
         "badges": [
           "Effect Rows",
           "/ E Polymorphism",
@@ -147,8 +147,8 @@
       },
       {
         "id": "08_swap_handler",
-        "title": "Instant Tests, Zero Mocks",
-        "subtitle": "Run the exact same production logic under a 10-line deterministic test handler.",
+        "title": "Swap Handler: Production vs. 10-Line Mock",
+        "subtitle": "Test the exact same Clock + Audit business logic deterministically \u2014 zero mock traits.",
         "badges": [
           "Handler Swap",
           "Deterministic Test",
@@ -165,8 +165,8 @@
       },
       {
         "id": "09_yield_generator",
-        "title": "Zero-Allocation Generators",
-        "subtitle": "Stream values lazily with yield \u2014 compiles straight to direct calls with no heap allocation.",
+        "title": "Resumptive [1, 1] Yield Generator",
+        "subtitle": "Stateful Fibonacci streaming compiled straight to direct calls with zero heap allocation.",
         "badges": [
           "[1, 1] Tail-Resumptive",
           "Generators",
@@ -183,8 +183,8 @@
       },
       {
         "id": "10_multishot_choose",
-        "title": "Backtracking Search",
-        "subtitle": "Solve puzzles with a clean Search effect while keeping resource lifetimes strictly sound.",
+        "title": "Backtracking Search & One-Shot Soundness",
+        "subtitle": "25-line Pythagorean-triple search via Search effect \u2014 while multi-shot k reuse is refused.",
         "badges": [
           "Backtracking",
           "One-Shot Soundness",
@@ -203,8 +203,8 @@
       },
       {
         "id": "11_zero_color_async",
-        "title": "Async Without async/await",
-        "subtitle": "Run concurrent tasks on a work-stealing pool and OS timers using normal functions.",
+        "title": "Zero-Color Spawn & AsyncSleep",
+        "subtitle": "Linux epoll/timerfd fibers + work-stealing linear Task<T> pool with zero async/await.",
         "badges": [
           "std::reactor",
           "std::task",
@@ -222,13 +222,13 @@
   },
   {
     "sectionId": "meta",
-    "sectionTitle": "Comptime, Tuples & Reflection",
-    "sectionBlurb": "Run code at compile time, inspect any struct's fields, and handle any tuple size with zero derive macros.",
+    "sectionTitle": "Variadics, Comptime & Reflection",
+    "sectionBlurb": "Arbitrary-arity (H, ..R) tuples, pure effect-checked comptime evaluation, and zero-derive compile-time reflection eliminate proc-macro boilerplate.",
     "examples": [
       {
         "id": "12_spread_tuples",
-        "title": "Any-Size Tuples",
-        "subtitle": "Process 2-tuples, 6-tuples, or 14-tuples with one generic function \u2014 no arity ceiling.",
+        "title": "Arbitrary-Arity Spread Tuples (H, ..R)",
+        "subtitle": "Stream 6-tuples and 14-tuples (past Rust's 12-tuple limit) with zero macro_rules!.",
         "badges": [
           "Spread (H, ..R)",
           "Variadic Generics",
@@ -245,8 +245,8 @@
       },
       {
         "id": "13_comptime_lut",
-        "title": "Compile-Time Tables & Layout Checks",
-        "subtitle": "Precompute lookup tables at build time and verify exact struct byte sizes statically.",
+        "title": "Pure comptime LUT & Layout Assertions",
+        "subtitle": "Prime sieve folds at compile time (zero loops in SSA) + static ABI size_of checks.",
         "badges": [
           "comptime",
           "comptime_assert",
@@ -265,8 +265,8 @@
       },
       {
         "id": "14_reflect_for_fields",
-        "title": "Zero-Derive JSON Serialization",
-        "subtitle": "Serialize any struct automatically at compile time \u2014 no derive macros, zero runtime overhead.",
+        "title": "Zero-Derive for_fields Auto-JSON",
+        "subtitle": "Serialize any struct to JSON with zero #[derive] and zero runtime reflection in SSA.",
         "badges": [
           "for_fields",
           "Zero Derives",
@@ -285,13 +285,13 @@
   },
   {
     "sectionId": "systems",
-    "sectionTitle": "GPU, SIMD & Systems",
-    "sectionBlurb": "Write GPU kernels, SIMD math, data-oriented columns, and crypto in the exact same language.",
+    "sectionTitle": "GPU, SIMD, SoA & Systems",
+    "sectionBlurb": "Direct PTX & WebGPU WGSL kernels, unified CPU+GPU SIMD, linear VRAM SoA containers, GPU hostcalls, zero-dep crypto, and compile-time ECS safety.",
     "examples": [
       {
         "id": "15_gpu_kernel_saxpy",
-        "title": "Your First GPU Kernel",
-        "subtitle": "Write one function and compile it straight to NVIDIA PTX and WebGPU WGSL shaders.",
+        "title": "Direct #[gpu_kernel] SAXPY -> PTX & WGSL",
+        "subtitle": "One Glorious kernel emits real NVIDIA PTX (fma.rn.f32) and WebGPU WGSL \u2014 zero LLVM.",
         "badges": [
           "#[gpu_kernel]",
           "PTX",
@@ -310,8 +310,8 @@
       },
       {
         "id": "16_unified_simd",
-        "title": "One SIMD Type for CPU & GPU",
-        "subtitle": "Use F32x4 vector math identically on CPUs, WebAssembly, and GPU shaders.",
+        "title": "Unified CPU + GPU F32x4 SIMD",
+        "subtitle": "Same F32x4 FMA + Mask4 select runs on CPU/WASM and compiles to PTX & WGSL shaders.",
         "badges": [
           "std::simd",
           "F32x4",
@@ -330,8 +330,8 @@
       },
       {
         "id": "17_soavec_columns",
-        "title": "Struct-of-Arrays Built In",
-        "subtitle": "Store fields in cache-friendly aligned columns automatically \u2014 no manual boilerplate.",
+        "title": "SoaVec<T> Zero-Transpose Columns",
+        "subtitle": "64-byte aligned Struct-of-Arrays generated at comptime with AVX2 F32x8 column AXPY.",
         "badges": [
           "std::soa",
           "64B Aligned",
@@ -348,8 +348,8 @@
       },
       {
         "id": "18_gpusoa_vram",
-        "title": "Leak-Proof GPU Memory",
-        "subtitle": "Warp-coalesced VRAM columns with per-column transfers \u2014 leaking GPU memory won't compile.",
+        "title": "Linear GpuSoa<T> Warp-32 VRAM",
+        "subtitle": "256B-aligned warp-padded columns + per-column DMA \u2014 linear Use<[1, 1]> forbids leaks.",
         "badges": [
           "GpuSoa<T>",
           "Use<[1, 1]>",
@@ -368,8 +368,8 @@
       },
       {
         "id": "19_gpu_arena_warp",
-        "title": "Allocating & Printing From the GPU",
-        "subtitle": "Warp-coalesced VRAM allocation and GPU println! routed seamlessly to the host.",
+        "title": "Warp GpuArena & GPU HostcallServer",
+        "subtitle": "32-lane warp-coalesced allocator + GPU println! RPCs forwarded into host effects (CPU sim).",
         "badges": [
           "std::gpu_alloc",
           "HostcallServer",
@@ -385,8 +385,8 @@
       },
       {
         "id": "20_pure_crypto_sha256",
-        "title": "Zero-Dependency SHA-256",
-        "subtitle": "Bit-exact cryptographic hashing in pure Glorious \u2014 no OpenSSL or C libraries.",
+        "title": "Pure-Glorious FIPS 180-4 SHA-256",
+        "subtitle": "Zero C or OpenSSL dependencies \u2014 bit-exact NIST digests on x86-64 and WebAssembly.",
         "badges": [
           "Pure Glorious",
           "Zero C Deps",
@@ -403,8 +403,8 @@
       },
       {
         "id": "21_covey_static_safety",
-        "title": "Catch Data Races at Compile Time",
-        "subtitle": "Conflicting entity queries fail during compilation instead of panicking at runtime.",
+        "title": "Covey Compile-Time ECS Alias Safety",
+        "subtitle": "Query component conflicts (Write<Pos>, Read<Pos>) fail at compile time, not runtime.",
         "badges": [
           "Covey ECS",
           "Static Aliasing",
@@ -423,8 +423,8 @@
       },
       {
         "id": "22_unsafe_intrinsics",
-        "title": "Clear Safe vs. unsafe Boundaries",
-        "subtitle": "Hardware atomics stay safe; raw unaligned pointer reads are explicitly fenced in unsafe.",
+        "title": "Safe Atomics vs. unsafe Raw Intrinsics",
+        "subtitle": "Hardware AtomicU64 CAS and widening_mul are safe; unaligned pointer reads require unsafe.",
         "badges": [
           "std::atomic",
           "std::ptr",

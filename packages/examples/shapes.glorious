@@ -21,7 +21,7 @@ struct Rect { w: i64, h: i64 }
 impl Shape for Square { fn area(s: &Square) -> i64 { s.0 * s.0 } fn name(s: &Square) -> &'static str { "square" } }
 impl Shape for Rect { fn area(r: &Rect) -> i64 { r.w * r.h } }
 
-fn describe<S: Shape>(s: &S) -> String { String::from(name(s)) + " of " + area(s).to_string().as_str() }
+fn describe<S: Shape>(s: &S) -> String { str_cat((name(s), " of ", area(s))) }
 
 // A stack that says when it is asked for more than it has.
 effect Empty { empty() -> ! }
@@ -38,13 +38,13 @@ effect Log { log(String) }
 fn sum_all(s: &mut Stack<i64>, total: i64) -> i64 / {Empty, Log} {
     if(Stack::len(&*s) == 0) { total } else {
         let top = Stack::pop(s);
-        log(String::from("took ") + top.to_string().as_str());
+        log(str_cat(("took ", top)));
         sum_all(s, total + top)
     }
 }
 
 fn is_prime(n: i64, d: i64) -> Bool { if(d * d > n) { true } else { if(n % d == 0) { false } else { is_prime(n, d + 1) } } }
-fn primes_from(n: i64) -> () / {Yield<i64, ()>} { if(is_prime(n, 2)) { yield(n); } else { }; primes_from(n + 1) }
+fn primes_from(n: i64) -> () / {Yield<i64, ()>} { when(is_prime(n, 2)) { yield(n) }; primes_from(n + 1) }
 
 fn main() -> i64 {
     say(describe(&Square(4)));

@@ -268,10 +268,8 @@ fn sample_h_and_grad(st: usize, px: f64, py: f64) -> (f64, f64, f64) {
 
 fn apply_brush(st: usize, cx: usize, cy: usize, delta: f64) {
     // Smooth 3x3 weighted brush prevents single-cell pitting and carves natural valleys
-    let mut y_off = 0usize;
-    while({ y_off < 3usize }) {
-        let mut x_off = 0usize;
-        while({ x_off < 3usize }) {
+    for_n(3usize) { y_off =>
+        for_n(3usize) { x_off =>
             let tx = cx + x_off - 1usize;
             let ty = cy + y_off - 1usize;
             let w = if(x_off == 1usize and { y_off == 1usize }) { 0.36 }
@@ -281,10 +279,8 @@ fn apply_brush(st: usize, cx: usize, cy: usize, delta: f64) {
             let next = f64_max(0.01, f64_min(0.99, cur + delta * w));
             let actual = next - cur;
             h_set(st, tx, ty, next);
-            carve_add(st, tx, ty, actual);
-            x_off = x_off + 1usize
-        };
-        y_off = y_off + 1usize
+            carve_add(st, tx, ty, actual)
+        }
     }
 }
 
@@ -543,9 +539,11 @@ fn shade_cell(
         let major_f = major_s - f64_floor(major_s);
         if(major_f < 0.085 or { major_f > 0.915 }) {
             r = r * 0.32; g = g * 0.36; b = b * 0.42
-        } else if(frac < 0.11 or { frac > 0.89 }) {
-            r = r * 0.62; g = g * 0.66; b = b * 0.72
-        } else { () };
+        } else {
+            when(frac < 0.11 or { frac > 0.89 }) {
+                r = r * 0.62; g = g * 0.66; b = b * 0.72
+            }
+        };
         pack_rgba(r, g, b)
     } else {
         // Mode 0: Rich Biome Shaded Terrain + Carved River Valley Tint

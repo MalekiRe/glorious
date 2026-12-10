@@ -11,7 +11,7 @@ fn main() / {Console} {
     cpu.push(Body { x: 1.0f32, y: 2.0f32 });
     let mut stats = SimVramStats::new();
     with_cpu_sim_vram(&mut stats) {
-        // BUG: `gpu` is linear Use<[1, 1]> and never passed to `gpu_soa_free(gpu)`!
+        // BUG: `gpu` is linear Use<[1, 1]> and never consumed via `gpu.free()`!
         let gpu: GpuSoa<Body> = GpuSoa::from_cpu(&cpu);
         let _ = gpu.capacity();
         ()

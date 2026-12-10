@@ -43,10 +43,10 @@ fn main() / {Console} {
     };
 
     say(str_cat((
-        "simd=", format(&simd_sum),
-        " dp4a=", format(&dp),
-        " p3x=", format(&p3_x),
+        "simd=", simd_sum,
+        " dp4a=", dp,
+        " p3x=", p3_x,
         " aligned256=", format(&stats.all_aligned_256),
-        " live_vram=", format(&stats.live_allocs)
+        " live_vram=", stats.live_allocs
     )))
 }

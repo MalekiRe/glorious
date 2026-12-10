@@ -3,7 +3,7 @@
 // and `vec4<f32>` + `fma()` in WebGPU WGSL.
 
 use std::simd::{F32x4, Mask4};
-use std::gpu::{global_id_x, gpu_ld_global_f32x4, gpu_st_global_f32x4};
+use std::gpu::{global_id_x, GpuSlice, GpuMutSlice};
 
 fn saxpy_relu4(a: F32x4, x: F32x4, y: F32x4) -> F32x4 {
     let fma = x.fma(a, y);
@@ -13,14 +13,11 @@ fn saxpy_relu4(a: F32x4, x: F32x4, y: F32x4) -> F32x4 {
 
 #[gpu_kernel]
 pub fn gpu_simd_relu(a: f32, x_ptr: u64, y_ptr: u64, n4: u32) {
+    let x: GpuSlice<F32x4> = GpuSlice::new(x_ptr, n4);
+    let y: GpuMutSlice<F32x4> = GpuMutSlice::new(y_ptr, n4);
     let i = global_id_x();
     when(i < n4) {
-        unsafe {
-            let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x_ptr, i as u64);
-            let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y_ptr, i as u64);
-            let r = saxpy_relu4(F32x4::splat(a), F32x4::new(x0, x1, x2, x3), F32x4::new(y0, y1, y2, y3));
-            gpu_st_global_f32x4(y_ptr, i as u64, r.x, r.y, r.z, r.w)
-        }
+        y.set(i, saxpy_relu4(F32x4::splat(a), x.get(i), y.get(i)))
     }
 }
 

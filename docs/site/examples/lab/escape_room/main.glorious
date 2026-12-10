@@ -192,19 +192,14 @@ fn strip_line_comments(src: &str) -> Vec<u8> {
 // Count non-overlapping occurrences of `needle` inside `hay` (ignoring `//` line comments)
 fn count_in_code(src: &str, needle: &str) -> usize {
     let nb = needle.as_bytes();
-    if(nb.len() == 0) { return(0usize, @count_in_code) };
+    when(nb.len() == 0) { return(0usize, @count_in_code) };
     let clean = strip_line_comments(src);
-    if(nb.len() > clean.len()) { return(0usize, @count_in_code) };
+    when(nb.len() > clean.len()) { return(0usize, @count_in_code) };
     let mut hits = 0usize;
     let mut pos = 0usize;
     let limit = clean.len() - nb.len() + 1;
     while({ pos < limit }) {
-        let mut ok = true;
-        let mut j = 0usize;
-        while({ j < nb.len() and { ok } }) {
-            when(clean[pos + j] != nb[j]) { ok = false };
-            j = j + 1
-        };
+        let ok = all_of(nb.len()) { j => clean[pos + j] == nb[j] };
         if(ok) { hits = hits + 1; pos = pos + nb.len() } else { pos = pos + 1 }
     };
     hits
@@ -213,17 +208,12 @@ fn count_in_code(src: &str, needle: &str) -> usize {
 fn find_pos_in_code(src: &str, needle: &str) -> i64 {
     let nb = needle.as_bytes();
     let clean = strip_line_comments(src);
-    if(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
-    let mut pos = 0usize;
+    when(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
     let limit = clean.len() - nb.len() + 1;
-    while({ pos < limit }) {
-        let mut ok = true;
-        let mut j = 0usize;
-        while({ j < nb.len() and { ok } }) {
-            when(clean[pos + j] != nb[j]) { ok = false };
-            j = j + 1
-        };
-        if(ok) { return(pos as i64, @find_pos_in_code) } else { pos = pos + 1 }
+    for_n(limit) { pos =>
+        when(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
+            return(pos as i64, @find_pos_in_code)
+        }
     };
     -1i64
 }

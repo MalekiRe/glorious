@@ -416,11 +416,13 @@ fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, 
                         let cov = (rad + 0.8f32 - dist) / 1.4f32;
                         let a = (cov * 230.0f32) as u32;
                         blend_px(fb, idx, r, g, b, a)
-                    } else if(glow != 0i32 and { dist < rad + 4.2f32 }) {
-                        let t = 1.0f32 - (dist - rad) / 4.2f32;
-                        let a = (t * t * 95.0f32) as u32;
-                        add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
-                    } else { () }
+                    } else {
+                        when(glow != 0i32 and { dist < rad + 4.2f32 }) {
+                            let t = 1.0f32 - (dist - rad) / 4.2f32;
+                            let a = (t * t * 95.0f32) as u32;
+                            add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
+                        }
+                    }
                 };
                 dx = dx + 1i32
             }
@@ -593,9 +595,14 @@ pub extern "C" fn init(w: i32, h: i32) -> i32 {
     p as i32
 }
 
+#[inline(always)]
+fn app_mut<'a>(ctx_ptr: i32) -> &'a mut TimeTravelApp {
+    unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) }
+}
+
 #[export_name = "step_forward"]
 pub extern "C" fn step_forward(ctx_ptr: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     if(app.current_frame < MAX_FRAMES) {
         app.current_frame = app.current_frame + 1
     } else {
@@ -608,9 +615,9 @@ pub extern "C" fn step_forward(ctx_ptr: i32) -> i32 {
 
 #[export_name = "scrub"]
 pub extern "C" fn scrub(ctx_ptr: i32, frame: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     let mut f = if(frame < 0i32) { 0usize } else { frame as usize };
-    if(f > MAX_FRAMES) { f = MAX_FRAMES };
+    when(f > MAX_FRAMES) { f = MAX_FRAMES };
     app.current_frame = f;
     render_frame(app);
     app.current_frame as i32
@@ -618,7 +625,7 @@ pub extern "C" fn scrub(ctx_ptr: i32, frame: i32) -> i32 {
 
 #[export_name = "fork_here"]
 pub extern "C" fn fork_here(ctx_ptr: i32, mode: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     let f = app.current_frame;
     create_fork_at(app, f, mode);
     render_frame(app);
@@ -627,7 +634,7 @@ pub extern "C" fn fork_here(ctx_ptr: i32, mode: i32) -> i32 {
 
 #[export_name = "clear_fork"]
 pub extern "C" fn clear_fork(ctx_ptr: i32) {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     app.fork_active = 0i32;
     app.mean_div = 0.0f32;
     app.max_div = 0.0f32;
@@ -636,7 +643,7 @@ pub extern "C" fn clear_fork(ctx_ptr: i32) {
 
 #[export_name = "reset"]
 pub extern "C" fn reset(ctx_ptr: i32) {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     app.current_frame = 0;
     app.fork_active = 0i32;
     app.mean_div = 0.0f32;
@@ -646,32 +653,29 @@ pub extern "C" fn reset(ctx_ptr: i32) {
 
 #[export_name = "fb_ptr"]
 pub extern "C" fn fb_ptr(ctx_ptr: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     ptr_mut_address(Vec::as_mut_ptr(&mut app.fb)) as i32
 }
 
 #[export_name = "get_frame"]
 pub extern "C" fn get_frame(ctx_ptr: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
-    app.current_frame as i32
+    app_mut(ctx_ptr).current_frame as i32
 }
 
 #[export_name = "get_fork_frame"]
 pub extern "C" fn get_fork_frame(ctx_ptr: i32) -> i32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
+    let app = app_mut(ctx_ptr);
     if(app.fork_active != 0i32) { app.fork_frame as i32 } else { -1i32 }
 }
 
 #[export_name = "get_mean_divergence"]
 pub extern "C" fn get_mean_divergence(ctx_ptr: i32) -> f32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
-    app.mean_div
+    app_mut(ctx_ptr).mean_div
 }
 
 #[export_name = "get_max_divergence"]
 pub extern "C" fn get_max_divergence(ctx_ptr: i32) -> f32 {
-    let app: &mut TimeTravelApp = unsafe { as_mut(from_addr_mut<TimeTravelApp>(ctx_ptr as usize)) };
-    app.max_div
+    app_mut(ctx_ptr).max_div
 }
 
 #[export_name = "get_max_frames"]

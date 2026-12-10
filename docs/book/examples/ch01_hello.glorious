@@ -7,5 +7,5 @@ fn greet(target: &str) -> String {
 fn main() / {Console} {
     let msg = greet("Glorious");
     say(msg);
-    say(str_cat(("2 + 2 = ", format(&(2 + 2)))))
+    say(str_cat(("2 + 2 = ", 2 + 2)))
 }

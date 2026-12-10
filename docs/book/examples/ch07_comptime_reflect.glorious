@@ -59,10 +59,10 @@ fn main() / {Console} {
     let tname = type_name<Settings>();
 
     say(str_cat((
-        "fact6=", format(&FACT_6),
-        " pow=", format(&p3),
-        " unroll=", format(&unrolled),
+        "fact6=", FACT_6,
+        " pow=", p3,
+        " unroll=", unrolled,
         " type=", tname,
-        " sum=", format(&total)
+        " sum=", total
     )))
 }

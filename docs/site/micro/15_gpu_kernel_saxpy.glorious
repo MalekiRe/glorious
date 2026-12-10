@@ -2,17 +2,15 @@
 // The exact same Glorious function compiles directly to NVIDIA PTX (`fma.rn.f32`)
 // AND WebGPU WGSL (`@compute @workgroup_size(64, 1, 1)`) — zero LLVM, zero CUDA C++!
 
-use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_fma};
+use std::gpu::{global_id_x, GpuSlice, GpuMutSlice, gpu_f32_fma};
 
 #[gpu_kernel]
-pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
+pub fn saxpy(a: f32, x_ptr: u64, y_ptr: u64, n: u32) {
+    let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
+    let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
     when(i < n) {
-        unsafe {
-            let xv = gpu_ld_global_f32(x, i as u64);
-            let yv = gpu_ld_global_f32(y, i as u64);
-            gpu_st_global_f32(y, i as u64, gpu_f32_fma(a, xv, yv))
-        }
+        y.set(i, gpu_f32_fma(a, x.get(i), y.get(i)))
     }
 }
 

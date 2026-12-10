@@ -137,7 +137,7 @@ fn unary<'a>(c: &mut Cursor<'a, Spot<'a>>, end: usize) -> Expr<'a> / {Fail} {
 fn eval<'a>(e: Expr<'a>, names: &Map<&'a str, i64>) -> i64 / {Fail} {
     match(e) {
         Expr::Num(n) => n,
-        Expr::Name(n, at) => match(std::map::get(names, n)) { Some(v) => v, None => fail(String::from("no value for `") + n + "`", at) },
+        Expr::Name(n, at) => match(std::map::get(names, n)) { Some(v) => v, None => fail(str_cat(("no value for `", n, "`")), at) },
         Expr::Neg(inner) => 0 - eval(inner, names),
         Expr::Binary(op, l, r, at) =>
             let a = eval(l, names);
@@ -169,7 +169,7 @@ fn worked_out(text: &str, sources: &SourceMap, id: SourceId) -> String {
         if(not Cursor::is_done(&c)) { fail(String::from("nothing more"), here(&c, end)) } else { eval(tree, &std::map::new()).to_string() }
     }() {
         fail(message, at) => match(SourceMap::locate(sources, id, at)) {
-            Ok(place) => (place.line + 1).to_string() + ":" + (place.column_bytes + 1).to_string().as_str() + ": expected " + message.as_str(),
+            Ok(place) => str_cat((place.line + 1, ":", place.column_bytes + 1, ": expected ", message.as_str())),
             Err(_) => message
         }
     }

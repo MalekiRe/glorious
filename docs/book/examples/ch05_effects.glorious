@@ -29,11 +29,8 @@ where T: Use<[1, 1]> {
     (res, out)
 }
 
-fn count_up(i: i64, to: i64) / {Yield} {
-    if(i < to) {
-        yield(i);
-        tail count_up(i + 1, to)
-    } else { () }
+fn count_up(from: usize, to: usize) / {Yield} {
+    for_range(from, to) { i => yield(i as i64) }
 }
 
 fn find_first<T, F, e: EffectRow>(generator: fn() -> T / Yield + e, wanted: F) -> Option<i64> / e
@@ -49,7 +46,7 @@ where
 
 fn stamp_event(tag: &str) -> i64 / {AppClock, Emit} {
     let t = now_ms();
-    emit_line(str_cat((tag, "@", format(&t))));
+    emit_line(str_cat((tag, "@", t)));
     t
 }
 
@@ -69,9 +66,9 @@ fn main() / {Console} {
     });
 
     say(str_cat((
-        "lines=", format(&Vec::len(&lines)),
-        " first=", format(&first_sq),
-        " ts=", format(&ts),
+        "lines=", Vec::len(&lines),
+        " first=", first_sq,
+        " ts=", ts,
         " log=", logs[0].as_str()
     )))
 }
