@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Godbolt &amp; Playground — Glorious</title>
+  <meta name="description" content="In-browser Glorious Playground & multi-target Godbolt explorer: Run WASM, Ariadne Diagnostics, WGSL, PTX (sm_86 & sm_120a), SPIR-V, SSA IR, Core IR, C99, and GPU Inspect.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/site.css">
+  <link rel="stylesheet" href="../css/playground.css">
+</head>
+<body class="playground-body">
+  <!-- Sticky Top Navigation -->
+  <header class="site-nav">
+    <div class="nav-inner nav-wide">
+      <a class="brand" href="../index.html">
+        <span class="brand-mark">G</span>
+        <span>Glorious</span>
+        <span class="brand-version">Godbolt</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link" href="../index.html">Home</a>
+        <a class="nav-link" href="../examples/index.html">Examples</a>
+        <a class="nav-link active" href="./index.html">Playground</a>
+        <a class="nav-link" href="../book/index.html">Book</a>
+        <a class="nav-link" href="../api/index.html">API Docs</a>
+        <a class="nav-link" href="https://github.com/malekire/glorious" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+      <div class="nav-right">
+        <span class="compiler-pill" data-compiler-pill data-state="loading">
+          <span class="dot"></span>
+          <span data-compiler-pill-text>Loading gloriousc.wasm…</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Playground Action Toolbar -->
+  <div class="pg-toolbar">
+    <div class="pg-toolbar-group">
+      <button id="pg-run-btn" class="btn btn-primary btn-sm" type="button" title="Run / Compile active target (Ctrl+Enter)">▶ Run</button>
+      <button id="pg-check-btn" class="btn btn-sm" type="button">✓ Check (Ariadne)</button>
+      <select id="preset-select" class="pg-select" aria-label="Load example preset"></select>
+      <button id="pg-reset-btn" class="btn btn-ghost btn-sm" type="button">↺ Reset</button>
+    </div>
+
+    <div class="pg-toolbar-group">
+      <button id="pg-compare-btn" class="btn btn-sm" type="button">⇄ Compare with Rust / Zig / CUDA</button>
+      <button id="pg-share-btn" class="btn btn-sm" type="button" title="Copy compressed #code=... URL">Share URL</button>
+      <div id="pg-download-dropdown" class="dropdown">
+        <button id="pg-download-btn" class="btn btn-sm" type="button">↓ Download ▾</button>
+        <div class="dropdown-menu" role="menu">
+          <button class="dropdown-item" type="button" data-download-kind="wasm"><span>WebAssembly</span><span>.wasm</span></button>
+          <button class="dropdown-item" type="button" data-download-kind="wgsl"><span>WebGPU Shader</span><span>.wgsl</span></button>
+          <button class="dropdown-item" type="button" data-download-kind="ptx"><span>NVIDIA PTX</span><span>.ptx</span></button>
+          <button class="dropdown-item" type="button" data-download-kind="glorious"><span>Source File</span><span>.glorious</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Built-in Compare with Rust / Zig / CUDA Side-by-Side Switcher -->
+  <section id="compare-panel" class="compare-panel" aria-label="Compare Glorious with Rust, Zig, and CUDA">
+    <div class="compare-header">
+      <div id="compare-tabs" class="compare-tabs"></div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button id="compare-load-btn" class="btn btn-primary btn-xs" type="button">Load Glorious into Editor →</button>
+        <button id="compare-close-btn" class="btn btn-ghost btn-xs" type="button">✕ Close</button>
+      </div>
+    </div>
+    <div class="compare-body">
+      <div class="compare-col">
+        <div class="compare-col-head">
+          <span style="color:var(--gold-bright);">Glorious</span>
+          <span class="badge badge-gold">Linear · Effects · Multi-Target</span>
+        </div>
+        <pre id="compare-glorious-code" class="compare-code"></pre>
+      </div>
+      <div class="compare-col">
+        <div class="compare-col-head">
+          <span id="compare-other-title" style="color:var(--text-1);">Comparison</span>
+          <span class="badge">Status Quo</span>
+        </div>
+        <pre id="compare-other-code" class="compare-code"></pre>
+      </div>
+    </div>
+    <div class="compare-takeaway">
+      <div id="compare-takeaway"></div>
+    </div>
+  </section>
+
+  <!-- Split-Pane Editor (Left) + Multi-Target Explorer (Right) -->
+  <main id="pg-workspace" class="pg-workspace">
+    <!-- Left Pane: Glorious Source Editor -->
+    <section class="pg-pane" aria-label="Glorious source editor">
+      <div class="pg-pane-head">
+        <span class="pg-pane-title">
+          <span style="color:var(--gold);">●</span> main.glorious
+        </span>
+        <span style="font-family:var(--font-mono);font-size:0.71rem;color:var(--text-3);">Ctrl+Enter to run · Tab indents</span>
+      </div>
+      <div id="pg-editor-mount" class="pg-editor-wrap"></div>
+    </section>
+
+    <!-- Drag Splitter -->
+    <div id="pg-splitter" class="pg-splitter" role="separator" aria-orientation="vertical" aria-label="Resize panes"></div>
+
+    <!-- Right Pane: 10-Target Godbolt Explorer -->
+    <section class="pg-pane" aria-label="Compilation output and multi-target explorer">
+      <div class="pg-target-bar" role="tablist">
+        <button class="tab-btn active" type="button" data-pg-target="wasm">Run (WASM)</button>
+        <button class="tab-btn" type="button" data-pg-target="diagnostics">Ariadne Diagnostics</button>
+        <button class="tab-btn" type="button" data-pg-target="wgsl">WGSL</button>
+        <button class="tab-btn" type="button" data-pg-target="ptx-sm86">PTX (sm_86)</button>
+        <button class="tab-btn" type="button" data-pg-target="ptx-sm120a">PTX (sm_120a)</button>
+        <button class="tab-btn" type="button" data-pg-target="spirv">SPIR-V</button>
+        <button class="tab-btn" type="button" data-pg-target="ssa">SSA IR</button>
+        <button class="tab-btn" type="button" data-pg-target="core">Core IR</button>
+        <button class="tab-btn" type="button" data-pg-target="c99">C99</button>
+        <button class="tab-btn" type="button" data-pg-target="gpu-inspect">GPU Inspect</button>
+      </div>
+
+      <div id="pg-output-wrap" class="pg-output-wrap"></div>
+
+      <div class="pg-meta-strip">
+        <div id="pg-stats" class="pg-stats"></div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="pg-status" class="pane-status"></span>
+          <button id="pg-copy-out-btn" class="btn btn-ghost btn-xs" type="button">Copy Output</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="../js/playground.js"></script>
+</body>
+</html>
