@@ -1,0 +1,586 @@
+// Live Iroh / QUIC v1 + TLS 1.3 Network Simulator (Pure-Glorious WebAssembly Engine)
+// Imports REAL `packages/iroh/` RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + X25519/Ed25519 + Iroh Relay!
+
+pub mod crypto;
+pub mod wire;
+pub mod tls;
+pub mod quic;
+pub mod relay;
+
+use std::vec::{Vec};
+use std::ptr::{from_addr, from_addr_mut, as_mut, read, write};
+use crypto::{sha256, to_hex, from_hex, ct_eq, slice_bytes, ed25519_public};
+use wire::{
+    PKT_INITIAL, PKT_HANDSHAKE, PKT_1RTT, Frame,
+    peek_packet_header, unprotect_packet, decode_frames
+};
+use quic::{
+    SPACE_INITIAL, SPACE_HANDSHAKE, SPACE_APP, QuicConn,
+    new_quic_client, new_quic_server,
+    quic_poll_transmit, quic_on_datagram, quic_on_timeout,
+    quic_open_bidi, quic_stream_send, quic_stream_recv
+};
+use relay::{
+    RelayServer, RelayFrame, new_relay_server, relay_register,
+    relay_send, relay_poll, encode_relay_frame, decode_relay_frame
+};
+
+fn str_bytes(s: &str) -> Vec<u8> {
+    let bs = s.as_bytes();
+    let mut out = Vec::with_capacity(bs.len());
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    out
+}
+
+fn derive_seed(label: &str, salt: i64) -> Vec<u8> {
+    let tag = str_cat((label, ":", salt));
+    sha256(&str_bytes(tag.as_str()))
+}
+
+fn make_payload(n: usize, seq: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n);
+    let bias = ((seq * 17) % 251) as usize;
+    for_n(n) { i => Vec::push(&mut out, ((i * 37 + 13 + bias) % 251) as u8) };
+    out
+}
+
+fn write_str_capped(out_ptr: i32, out_cap: i32, s: &str) -> i32 {
+    let bs = s.as_bytes();
+    let cap = if(out_cap <= 0i32) { 0 } else { out_cap as usize };
+    let n = if(bs.len() < cap) { bs.len() } else { cap };
+    for_n(n) { i => unsafe { ptr_write((out_ptr as usize) + i, 8, int(bs[i])) } };
+    n as i32
+}
+
+fn json_escape(s: &str) -> String {
+    let bs = s.as_bytes();
+    let mut out = String::with_capacity(bs.len() + 8);
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else if(c >= 32u8 and { c < 127u8 }) { out.push(char(c as i64) else { '?' }) }
+        else { out.push('?') }
+    };
+    out
+}
+
+fn frame_short_name(f: &Frame) -> String {
+    match(f) {
+        Frame::Padding => String::from("PADDING"),
+        Frame::Ping => String::from("PING"),
+        Frame::Ack(largest, _, first_r, _) => str_cat(("ACK(#", *largest as i64, ",r=", *first_r as i64, ")")),
+        Frame::ResetStream(sid, _, _) => str_cat(("RESET_STREAM(", *sid as i64, ")")),
+        Frame::StopSending(sid, _) => str_cat(("STOP_SENDING(", *sid as i64, ")")),
+        Frame::Crypto(off, d) => str_cat(("CRYPTO(off=", *off as i64, ",len=", d.len() as i64, ")")),
+        Frame::NewToken(_) => String::from("NEW_TOKEN"),
+        Frame::Stream(sid, off, fin, d) =>
+            str_cat(("STREAM(id=", *sid as i64, ",off=", *off as i64, ",len=", d.len() as i64, if(*fin) { ",FIN)" } else { ")" })),
+        Frame::MaxData(m) => str_cat(("MAX_DATA(", *m as i64, ")")),
+        Frame::MaxStreamData(sid, m) => str_cat(("MAX_STREAM_DATA(", *sid as i64, ",", *m as i64, ")")),
+        Frame::MaxStreams(_, m) => str_cat(("MAX_STREAMS(", *m as i64, ")")),
+        Frame::NewConnectionId(seq, _, _, _) => str_cat(("NEW_CID(", *seq as i64, ")")),
+        Frame::RetireConnectionId(seq) => str_cat(("RETIRE_CID(", *seq as i64, ")")),
+        Frame::PathChallenge(_) => String::from("PATH_CHALLENGE"),
+        Frame::PathResponse(_) => String::from("PATH_RESPONSE"),
+        Frame::ConnectionClose(_, err, _, _) => str_cat(("CONN_CLOSE(", *err as i64, ")")),
+        Frame::HandshakeDone => String::from("HANDSHAKE_DONE"),
+        Frame::Datagram(d) => str_cat(("DATAGRAM(", d.len() as i64, "B)"))
+    }
+}
+
+fn append_frame_info(frames: &Vec<Frame>, kname: &str, pn: i64, summary: &mut String, frames_json: &mut String, fcount: &mut usize) {
+    for_n(frames.len()) { fi =>
+        let is_pad = match(&frames[fi]) { Frame::Padding => true, _ => false };
+        when(not(is_pad)) {
+            let nm = frame_short_name(&frames[fi]);
+            when(*fcount > 0) {
+                summary.push_str(" + ");
+                frames_json.push_str(",")
+            };
+            summary.push_str(nm.as_str());
+            push_parts(frames_json, ("{\"space\":\"", kname, "\",\"pn\":", pn, ",\"frame\":\"", json_escape(nm.as_str()).as_str(), "\"}"));
+            *fcount = *fcount + 1
+        }
+    }
+}
+
+fn describe_datagram(dgram: &Vec<u8>, sender: &QuicConn) -> (String, i64, String, String) {
+    let mut offset = 0usize;
+    let mut kind = String::from("1-RTT");
+    let mut first_pn = -1i64;
+    let mut summary = String::new();
+    let mut frames_json = String::from("[");
+    let mut fcount = 0usize;
+    let mut keep = true;
+    let mut iter = 0usize;
+
+    while({ keep and { offset < dgram.len() } and { iter < 4 } }) {
+        iter = iter + 1;
+        let (ptype, _) = match(peek_packet_header(dgram, offset, sender.remote_cid.len())) {
+            Some(v) => v,
+            None => { keep = false; (PKT_1RTT, Vec::new()) }
+        };
+        when(keep) {
+            let sp_idx = if(ptype == PKT_INITIAL) { SPACE_INITIAL }
+                else if(ptype == PKT_HANDSHAKE) { SPACE_HANDSHAKE }
+                else { SPACE_APP };
+            let kname = if(ptype == PKT_INITIAL) { "Initial" }
+                else if(ptype == PKT_HANDSHAKE) { "Handshake" }
+                else { "1-RTT" };
+            when(iter == 1) { kind = String::from(kname) };
+            let lrx = if(sender.spaces[sp_idx].next_pn > 0u64) { sender.spaces[sp_idx].next_pn - 1u64 } else { 0u64 };
+            let dec_opt = match(&sender.spaces[sp_idx].send_keys) {
+                None => None,
+                Some(keys) => unprotect_packet(dgram, offset, sender.remote_cid.len(), lrx, keys)
+            };
+            match(dec_opt) {
+                None => keep = false,
+                Some(dp) =>
+                    when(first_pn < 0) { first_pn = dp.pn as i64 };
+                    offset = dp.next_offset;
+                    when(decode_frames(&dp.payload)) { frames =>
+                        append_frame_info(&frames, kname, dp.pn as i64, &mut summary, &mut frames_json, &mut fcount)
+                    }
+            }
+        }
+    };
+    frames_json.push_str("]");
+    when(summary.is_empty()) { summary = String::from("PADDING") };
+    (kind, first_pn, summary, frames_json)
+}
+
+struct PktRecord {
+    id: i64,
+    from_client: Bool,
+    via_relay: Bool,
+    depart_ms: i64,
+    arrive_ms: i64,
+    pkt_kind: String,
+    pn: i64,
+    size: usize,
+    status: i32, // 0 = inflight, 1 = delivered, 2 = dropped, 3 = tamper_rejected
+    tampered: Bool,
+    tamper_offset: usize,
+    summary: String,
+    frames_json: String,
+    wire_hex_preview: String,
+    wire_bytes: Vec<u8>
+}
+
+struct MetricPoint {
+    t_ms: i64,
+    cwnd: usize,
+    srtt_ms: i64,
+    inflight: usize
+}
+
+struct SimState {
+    cli: QuicConn,
+    srv: QuicConn,
+    relay: RelayServer,
+    cli_nid: Vec<u8>,
+    srv_nid: Vec<u8>,
+    now_ms: i64,
+    loss_pct: i32,
+    latency_ms: i32,
+    nat_blocked: Bool,
+    tamper_armed: Bool,
+    rng: u64,
+    next_pkt_id: i64,
+    pkts: Vec<PktRecord>,
+    history: Vec<MetricPoint>,
+    last_hist_ms: i64,
+    dropped_cnt: usize,
+    tamper_rejected_cnt: usize,
+    relayed_cnt: usize,
+    direct_cnt: usize,
+    stream_seq: i64,
+    active_streams: Vec<u64>,
+    stream_sent_bytes: usize,
+    stream_recv_bytes: usize,
+    stream_completed: usize,
+    last_stream_digest: String,
+    last_stream_verified: Bool,
+    stream_expected: Vec<Vec<u8>>,
+    stream_received: Vec<Vec<u8>>,
+    stream_done: Vec<Bool>
+}
+
+fn next_rand_pct(rng: &mut u64) -> i32 {
+    // Overflow-free 31-bit LCG (max product 2^31 * 1103515245 < 2^62)
+    let cur = int_and(*rng, 0x7fffffffu64);
+    let nxt = int_and(cur * 1103515245u64 + 12345u64, 0x7fffffffu64);
+    *rng = nxt;
+    ((nxt / 65536u64) % 100u64) as i32
+}
+
+fn hex_preview(bytes: &Vec<u8>, max_b: usize) -> String {
+    let n = if(bytes.len() < max_b) { bytes.len() } else { max_b };
+    to_hex(&slice_bytes(bytes, 0, n))
+}
+
+fn enqueue_outbound(st: &mut SimState, from_client: Bool, dgrams: Vec<Vec<u8>>) {
+    let base_lat = if(st.latency_ms < 5i32) { 5i64 } else { st.latency_ms as i64 };
+    let hop_ms = if(st.nat_blocked) { base_lat + 22 } else { base_lat };
+    for_n(dgrams.len()) { i =>
+        let mut raw = slice_bytes(&dgrams[i], 0, dgrams[i].len());
+        let (kind, pn, summary, frames_json) = if(from_client) {
+            describe_datagram(&raw, &st.cli)
+        } else {
+            describe_datagram(&raw, &st.srv)
+        };
+        let pid = st.next_pkt_id;
+        st.next_pkt_id = pid + 1;
+        let mut tampered = false;
+        let mut tamper_off = 0usize;
+        when(st.tamper_armed and { raw.len() > 24 }) {
+            tamper_off = raw.len() - 8; // flip byte inside AEAD tag / encrypted payload
+            raw[tamper_off] = int_xor(raw[tamper_off], 0xffu8);
+            tampered = true;
+            st.tamper_armed = false
+        };
+        let preview = hex_preview(&raw, 48);
+        let sz = raw.len();
+        Vec::push(&mut st.pkts, PktRecord {
+            id: pid,
+            from_client: from_client,
+            via_relay: st.nat_blocked,
+            depart_ms: st.now_ms,
+            arrive_ms: st.now_ms + hop_ms + ((i as i64) * 3),
+            pkt_kind: kind,
+            pn: pn,
+            size: sz,
+            status: 0i32,
+            tampered: tampered,
+            tamper_offset: tamper_off,
+            summary: summary,
+            frames_json: frames_json,
+            wire_hex_preview: preview,
+            wire_bytes: raw
+        })
+    };
+    // Keep last 48 packets for clean UI memory bounds
+    while({ st.pkts.len() > 48 }) {
+        let mut trimmed: Vec<PktRecord> = Vec::with_capacity(48);
+        let skip = st.pkts.len() - 48;
+        for_n(st.pkts.len() - skip) { k =>
+            let p = &st.pkts[skip + k];
+            Vec::push(&mut trimmed, PktRecord {
+                id: p.id, from_client: p.from_client, via_relay: p.via_relay,
+                depart_ms: p.depart_ms, arrive_ms: p.arrive_ms,
+                pkt_kind: clone(&p.pkt_kind), pn: p.pn, size: p.size,
+                status: p.status, tampered: p.tampered, tamper_offset: p.tamper_offset,
+                summary: clone(&p.summary), frames_json: clone(&p.frames_json),
+                wire_hex_preview: clone(&p.wire_hex_preview),
+                wire_bytes: slice_bytes(&p.wire_bytes, 0, p.wire_bytes.len())
+            })
+        };
+        st.pkts = trimmed
+    }
+}
+
+fn deliver_packet(st: &mut SimState, idx: usize) {
+    let from_cli = st.pkts[idx].from_client;
+    let via_relay = st.pkts[idx].via_relay;
+    let tampered = st.pkts[idx].tampered;
+
+    // Packet loss check (never drop tampered packet so user always sees red AEAD rejection!)
+    if(not(tampered) and { st.loss_pct > 0i32 } and { next_rand_pct(&mut st.rng) < st.loss_pct }) {
+        st.pkts[idx].status = 2i32;
+        st.dropped_cnt = st.dropped_cnt + 1;
+        return((), @deliver_packet)
+    };
+
+    // Route either directly or via real Iroh RelayServer binary frames!
+    let delivered_bytes = if(via_relay) {
+        let src_nid = if(from_cli) { slice_bytes(&st.cli_nid, 0, 32) } else { slice_bytes(&st.srv_nid, 0, 32) };
+        let dst_nid = if(from_cli) { slice_bytes(&st.srv_nid, 0, 32) } else { slice_bytes(&st.cli_nid, 0, 32) };
+        let raw_cp = slice_bytes(&st.pkts[idx].wire_bytes, 0, st.pkts[idx].wire_bytes.len());
+        let frame = encode_relay_frame(&RelayFrame::SendPacket(dst_nid, raw_cp));
+        let _ = relay_send(&mut st.relay, &src_nid, &frame);
+        let dst_poll = if(from_cli) { slice_bytes(&st.srv_nid, 0, 32) } else { slice_bytes(&st.cli_nid, 0, 32) };
+        let polled = relay_poll(&mut st.relay, &dst_poll);
+        st.relayed_cnt = st.relayed_cnt + 1;
+        if(polled.len() > 0) {
+            match(decode_relay_frame(&polled[0], 0)) {
+                Some((RelayFrame::RecvPacket(_, payload), _)) => payload,
+                _ => slice_bytes(&st.pkts[idx].wire_bytes, 0, st.pkts[idx].wire_bytes.len())
+            }
+        } else {
+            slice_bytes(&st.pkts[idx].wire_bytes, 0, st.pkts[idx].wire_bytes.len())
+        }
+    } else {
+        st.direct_cnt = st.direct_cnt + 1;
+        slice_bytes(&st.pkts[idx].wire_bytes, 0, st.pkts[idx].wire_bytes.len())
+    };
+
+    // Real RFC 9001 AEAD decryption + Header Protection removal + QUIC state machine!
+    let ok = if(from_cli) {
+        quic_on_datagram(&mut st.srv, &delivered_bytes, st.now_ms)
+    } else {
+        quic_on_datagram(&mut st.cli, &delivered_bytes, st.now_ms)
+    };
+
+    if(ok) {
+        st.pkts[idx].status = 1i32
+    } else {
+        st.pkts[idx].status = 3i32;
+        st.tamper_rejected_cnt = st.tamper_rejected_cnt + 1
+    }
+}
+
+fn drain_server_streams(st: &mut SimState) {
+    for_n(st.active_streams.len()) { i =>
+        when(not(st.stream_done[i])) {
+            let sid = st.active_streams[i];
+            let (chunk, fin) = quic_stream_recv(&mut st.srv, sid);
+            when(chunk.len() > 0) {
+                for_n(chunk.len()) { k => Vec::push(&mut st.stream_received[i], chunk[k]) };
+                st.stream_recv_bytes = st.stream_recv_bytes + chunk.len()
+            };
+            when(fin) {
+                st.stream_done[i] = true;
+                st.stream_completed = st.stream_completed + 1;
+                let matches = ct_eq(&st.stream_received[i], &st.stream_expected[i]);
+                st.last_stream_verified = matches;
+                st.last_stream_digest = to_hex(&sha256(&st.stream_received[i]))
+            }
+        }
+    }
+}
+
+fn record_history(st: &mut SimState) {
+    when(st.history.len() == 0 or { st.now_ms - st.last_hist_ms >= 20 }) {
+        st.last_hist_ms = st.now_ms;
+        Vec::push(&mut st.history, MetricPoint {
+            t_ms: st.now_ms,
+            cwnd: st.cli.cwnd,
+            srtt_ms: st.cli.srtt_ms,
+            inflight: st.cli.bytes_in_flight
+        });
+        when(st.history.len() > 80) {
+            let mut next_h: Vec<MetricPoint> = Vec::with_capacity(80);
+            let skip = st.history.len() - 80;
+            for_n(st.history.len() - skip) { i =>
+                let m = &st.history[skip + i];
+                Vec::push(&mut next_h, MetricPoint { t_ms: m.t_ms, cwnd: m.cwnd, srtt_ms: m.srtt_ms, inflight: m.inflight })
+            };
+            st.history = next_h
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Exported WASM ABI
+
+#[export_name = "alloc"]
+pub extern "C" fn alloc(n: i32) -> i32 {
+    let sz = if(n <= 0i32) { 1 } else { n as usize };
+    unsafe { mem_alloc(sz, 16) } as i32
+}
+
+#[export_name = "dealloc"]
+pub extern "C" fn dealloc(p: i32) {
+    when(p != 0i32) { unsafe { mem_free(p as usize) } }
+}
+
+#[export_name = "sim_create"]
+pub extern "C" fn sim_create(seed: i64) -> i32 {
+    let cli_ed = derive_seed("iroh-sim-cli-ed", seed);
+    let srv_ed = derive_seed("iroh-sim-srv-ed", seed);
+    let cli_nid = ed25519_public(&cli_ed);
+    let srv_nid = ed25519_public(&srv_ed);
+    let local_cid = from_hex("a1a2a3a4a5a6a7a8");
+    let init_dcid = from_hex("b1b2b3b4b5b6b7b8");
+    let srv_cid   = from_hex("c1c2c3c4c5c6c7c8");
+    let mut alpns: Vec<String> = Vec::new();
+    Vec::push(&mut alpns, String::from("iroh/demo/1"));
+
+    let cli = new_quic_client(&cli_ed, &derive_seed("cli-x", seed), &derive_seed("cli-r", seed), &local_cid, &init_dcid, "iroh/demo/1");
+    let srv = new_quic_server(&srv_ed, &derive_seed("srv-x", seed), &derive_seed("srv-r", seed), &srv_cid, &init_dcid, &local_cid, alpns);
+    let mut rly = new_relay_server();
+    relay_register(&mut rly, &cli_nid);
+    relay_register(&mut rly, &srv_nid);
+
+    let mut st = SimState {
+        cli: cli, srv: srv, relay: rly,
+        cli_nid: cli_nid, srv_nid: srv_nid,
+        now_ms: 0, loss_pct: 0i32, latency_ms: 45i32, nat_blocked: false, tamper_armed: false,
+        rng: int_and(((if(seed < 0) { 0 - seed } else { seed }) as u64) + 1234567u64, 0x7fffffffu64),
+        next_pkt_id: 1,
+        pkts: Vec::new(), history: Vec::new(), last_hist_ms: -100,
+        dropped_cnt: 0, tamper_rejected_cnt: 0, relayed_cnt: 0, direct_cnt: 0,
+        stream_seq: 0, active_streams: Vec::new(),
+        stream_sent_bytes: 0, stream_recv_bytes: 0, stream_completed: 0,
+        last_stream_digest: String::new(), last_stream_verified: false,
+        stream_expected: Vec::new(), stream_received: Vec::new(), stream_done: Vec::new()
+    };
+
+    // Kick off TLS 1.3 ClientHello Initial packet immediately!
+    let init_dgrams = quic_poll_transmit(&mut st.cli, 0);
+    enqueue_outbound(&mut st, true, init_dgrams);
+    record_history(&mut st);
+
+    let raw = unsafe { mem_alloc(size_of<SimState>(), align_of<SimState>()) };
+    unsafe { write(from_addr_mut<SimState>(raw), st) };
+    raw as i32
+}
+
+#[export_name = "sim_destroy"]
+pub extern "C" fn sim_destroy(h: i32) {
+    when(h != 0i32) {
+        let owned: SimState = unsafe { read(from_addr<SimState>(h as usize)) };
+        discard(owned);
+        unsafe { mem_free(h as usize) }
+    }
+}
+
+#[export_name = "sim_set_config"]
+pub extern "C" fn sim_set_config(h: i32, loss_pct: i32, latency_ms: i32, nat_blocked: i32) {
+    when(h == 0i32) { return((), @sim_set_config) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    st.loss_pct = if(loss_pct < 0i32) { 0i32 } else if(loss_pct > 50i32) { 50i32 } else { loss_pct };
+    st.latency_ms = if(latency_ms < 5i32) { 5i32 } else if(latency_ms > 400i32) { 400i32 } else { latency_ms };
+    st.nat_blocked = nat_blocked != 0i32
+}
+
+#[export_name = "sim_send_4kb"]
+pub extern "C" fn sim_send_4kb(h: i32) -> i32 {
+    when(h == 0i32) { return(-1i32, @sim_send_4kb) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    when(not(st.cli.established)) { return(-2i32, @sim_send_4kb) };
+    st.stream_seq = st.stream_seq + 1;
+    let sid = quic_open_bidi(&mut st.cli);
+    let payload = make_payload(4096, st.stream_seq);
+    quic_stream_send(&mut st.cli, sid, &payload, true);
+    st.stream_sent_bytes = st.stream_sent_bytes + payload.len();
+    Vec::push(&mut st.active_streams, sid);
+    Vec::push(&mut st.stream_expected, payload);
+    Vec::push(&mut st.stream_received, Vec::new());
+    Vec::push(&mut st.stream_done, false);
+    let dgrams = quic_poll_transmit(&mut st.cli, st.now_ms);
+    enqueue_outbound(st, true, dgrams);
+    record_history(st);
+    sid as i32
+}
+
+#[export_name = "sim_tamper_inflight"]
+pub extern "C" fn sim_tamper_inflight(h: i32) -> i32 {
+    when(h == 0i32) { return(-1i32, @sim_tamper_inflight) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    // Try to corrupt an active in-flight packet immediately
+    for_n(st.pkts.len()) { i =>
+        when(st.pkts[i].status == 0i32 and { not(st.pkts[i].tampered) } and { st.pkts[i].wire_bytes.len() > 24 }) {
+            let off = st.pkts[i].wire_bytes.len() - 8;
+            let flipped = int_xor(st.pkts[i].wire_bytes[off], 0xffu8);
+            let p = &mut st.pkts[i];
+            p.wire_bytes[off] = flipped;
+            p.tampered = true;
+            p.tamper_offset = off;
+            let new_prev = hex_preview(&p.wire_bytes, 48);
+            p.wire_hex_preview = new_prev;
+            return(p.id as i32, @sim_tamper_inflight)
+        }
+    };
+    // None currently in flight -> arm for the very next outbound packet!
+    st.tamper_armed = true;
+    0i32
+}
+
+#[export_name = "sim_step"]
+pub extern "C" fn sim_step(h: i32, dt_ms: i32) -> i32 {
+    when(h == 0i32) { return(0i32, @sim_step) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    let step = if(dt_ms <= 0i32) { 10i64 } else { dt_ms as i64 };
+    st.now_ms = st.now_ms + step;
+
+    // 1. Deliver all packets whose arrival time has elapsed
+    let mut delivered_any = 0i32;
+    let n = st.pkts.len();
+    for_n(n) { i =>
+        when(st.pkts[i].status == 0i32 and { st.pkts[i].arrive_ms <= st.now_ms }) {
+            deliver_packet(st, i);
+            delivered_any = delivered_any + 1
+        }
+    };
+
+    // 2. Check RFC 9002 PTO timeouts on both endpoints
+    quic_on_timeout(&mut st.cli, st.now_ms);
+    quic_on_timeout(&mut st.srv, st.now_ms);
+
+    // 3. Poll outbound encrypted QUIC datagrams from both endpoints
+    let c_out = quic_poll_transmit(&mut st.cli, st.now_ms);
+    when(c_out.len() > 0) { enqueue_outbound(st, true, c_out) };
+    let s_out = quic_poll_transmit(&mut st.srv, st.now_ms);
+    when(s_out.len() > 0) { enqueue_outbound(st, false, s_out) };
+
+    // 4. Drain reassembled streams on server & verify SHA-256 integrity
+    drain_server_streams(st);
+    record_history(st);
+    delivered_any
+}
+
+#[export_name = "sim_get_snapshot"]
+pub extern "C" fn sim_get_snapshot(h: i32, out_ptr: i32, out_cap: i32) -> i32 {
+    when(h == 0i32) { return(0i32, @sim_get_snapshot) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    let mut js = String::with_capacity(4096);
+    let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
+    let cli_hex = to_hex(&slice_bytes(&st.cli_nid, 0, 8));
+    let srv_hex = to_hex(&slice_bytes(&st.srv_nid, 0, 8));
+    push_parts(&mut js, ("{\"now_ms\":", st.now_ms, ",\"established\":", b(st.cli.established and { st.srv.established })));
+    push_parts(&mut js, (",\"cli_nid\":\"", cli_hex.as_str(), "\",\"srv_nid\":\"", srv_hex.as_str(), "\""));
+    push_parts(&mut js, (",\"alpn\":\"", json_escape(st.cli.negotiated_alpn.as_str()).as_str(), "\""));
+    push_parts(&mut js, (",\"cwnd\":", st.cli.cwnd as i64, ",\"ssthresh\":", st.cli.ssthresh as i64, ",\"inflight\":", st.cli.bytes_in_flight as i64));
+    push_parts(&mut js, (",\"srtt_ms\":", st.cli.srtt_ms, ",\"pto_count\":", st.cli.pto_count as i64));
+    push_parts(&mut js, (",\"tx_pkts\":", (st.cli.stats_tx_pkts + st.srv.stats_tx_pkts) as i64, ",\"rx_pkts\":", (st.cli.stats_rx_pkts + st.srv.stats_rx_pkts) as i64));
+    push_parts(&mut js, (",\"retransmits\":", (st.cli.stats_retransmits + st.srv.stats_retransmits) as i64, ",\"dropped\":", st.dropped_cnt as i64));
+    push_parts(&mut js, (",\"tamper_rejected\":", st.tamper_rejected_cnt as i64, ",\"tamper_armed\":", b(st.tamper_armed)));
+    push_parts(&mut js, (",\"relayed\":", st.relayed_cnt as i64, ",\"direct\":", st.direct_cnt as i64));
+    push_parts(&mut js, (",\"nat_blocked\":", b(st.nat_blocked), ",\"loss_pct\":", st.loss_pct as i64, ",\"latency_ms\":", st.latency_ms as i64));
+    push_parts(&mut js, (",\"stream_sent\":", st.stream_sent_bytes as i64, ",\"stream_recv\":", st.stream_recv_bytes as i64));
+    push_parts(&mut js, (",\"streams_done\":", st.stream_completed as i64, ",\"stream_verified\":", b(st.last_stream_verified)));
+    push_parts(&mut js, (",\"stream_sha256\":\"", st.last_stream_digest.as_str(), "\""));
+
+    js.push_str(",\"packets\":[");
+    for_n(st.pkts.len()) { i =>
+        when(i > 0) { js.push_str(",") };
+        let p = &st.pkts[i];
+        push_parts(&mut js, ("{\"id\":", p.id, ",\"from\":\"", if(p.from_client) { "cli" } else { "srv" }, "\""));
+        push_parts(&mut js, (",\"relay\":", b(p.via_relay), ",\"kind\":\"", p.pkt_kind.as_str(), "\",\"pn\":", p.pn));
+        push_parts(&mut js, (",\"size\":", p.size as i64, ",\"depart\":", p.depart_ms, ",\"arrive\":", p.arrive_ms));
+        push_parts(&mut js, (",\"status\":", p.status as i64, ",\"tampered\":", b(p.tampered), ",\"summary\":\"", json_escape(p.summary.as_str()).as_str(), "\"}"));
+    };
+    js.push_str("],\"history\":[");
+    for_n(st.history.len()) { i =>
+        when(i > 0) { js.push_str(",") };
+        let m = &st.history[i];
+        push_parts(&mut js, ("[", m.t_ms, ",", m.cwnd as i64, ",", m.srtt_ms, ",", m.inflight as i64, "]"))
+    };
+    js.push_str("]}");
+    write_str_capped(out_ptr, out_cap, js.as_str())
+}
+
+#[export_name = "sim_inspect_packet"]
+pub extern "C" fn sim_inspect_packet(h: i32, pkt_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
+    when(h == 0i32) { return(0i32, @sim_inspect_packet) };
+    let st: &mut SimState = unsafe { as_mut(from_addr_mut<SimState>(h as usize)) };
+    let target = pkt_id as i64;
+    let b = fn(v: Bool) -> &str { if(v) { "true" } else { "false" } };
+    for_n(st.pkts.len()) { i =>
+        when(st.pkts[i].id == target) {
+            let p = &st.pkts[i];
+            let mut js = String::with_capacity(1024);
+            push_parts(&mut js, ("{\"id\":", p.id, ",\"from\":\"", if(p.from_client) { "Client" } else { "Server" }, "\""));
+            push_parts(&mut js, (",\"to\":\"", if(p.from_client) { "Server" } else { "Client" }, "\",\"relay\":", b(p.via_relay)));
+            push_parts(&mut js, (",\"kind\":\"", p.pkt_kind.as_str(), "\",\"pn\":", p.pn, ",\"size\":", p.size as i64));
+            push_parts(&mut js, (",\"depart\":", p.depart_ms, ",\"arrive\":", p.arrive_ms, ",\"status\":", p.status as i64));
+            push_parts(&mut js, (",\"tampered\":", b(p.tampered), ",\"tamper_offset\":", p.tamper_offset as i64));
+            push_parts(&mut js, (",\"wire_hex\":\"", p.wire_hex_preview.as_str(), "\",\"summary\":\"", json_escape(p.summary.as_str()).as_str(), "\""));
+            push_parts(&mut js, (",\"frames\":", p.frames_json.as_str(), "}"));
+            return(write_str_capped(out_ptr, out_cap, js.as_str()), @sim_inspect_packet)
+        }
+    };
+    write_str_capped(out_ptr, out_cap, "{\"error\":\"packet_not_found\"}")
+}
