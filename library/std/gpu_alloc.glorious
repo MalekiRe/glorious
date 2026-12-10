@@ -25,12 +25,11 @@ use std::gpu::{
     gpu_f32_to_u32, gpu_f32_from_u32
 };
 
-#[link(name = "cuda")]
 extern "C" {
-    fn cuMemAlloc_v2(dptr: usize, bytesize: usize) -> i32;
-    fn cuMemFree_v2(dptr: u64) -> i32;
-    fn cuMemsetD32_v2(dst: u64, ui: u32, n: usize) -> i32;
-    fn cuMemcpyDtoH_v2(dst: usize, src: u64, bytesize: usize) -> i32;
+    fn glo_abi_cu_mem_alloc(dptr: usize, bytesize: usize) -> i32;
+    fn glo_abi_cu_mem_free(dptr: u64) -> i32;
+    fn glo_abi_cu_memset_d32(dst: u64, ui: u32, n: usize) -> i32;
+    fn glo_abi_cu_memcpy_dtoh(dst: usize, src: u64, bytesize: usize) -> i32;
 }
 
 // ================================================================
@@ -272,13 +271,13 @@ impl GpuArena {
         let cap = gpu_align_up_u32(if(cap_bytes < 64u32) { 64u32 } else { cap_bytes }, 64u32);
         let total = (cap as usize) + 64usize;
         let dptr = [0u64; 1];
-        let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), total) };
+        let rc = unsafe { glo_abi_cu_mem_alloc(ptr_address(ptr_const(fixed_ptr(&dptr))), total) };
         if(rc != 0i32) { Err(rc) } else {
             let base = dptr[0];
             let head = base + (cap as u64);
-            let rc2 = unsafe { cuMemsetD32_v2(head, 0u32, 1usize) };
+            let rc2 = unsafe { glo_abi_cu_memset_d32(head, 0u32, 1usize) };
             if(rc2 != 0i32) {
-                let _ = unsafe { cuMemFree_v2(base) };
+                let _ = unsafe { glo_abi_cu_mem_free(base) };
                 Err(rc2)
             } else {
                 Ok(GpuArena { base_ptr: base, head_ptr: head, cap_bytes: cap, is_cuda: true, owns_backing: true })
@@ -305,7 +304,7 @@ impl GpuArena {
     // O(1) reset: zeroes the bump head counter.
     pub fn reset(self: &mut GpuArena) {
         if(self.is_cuda) {
-            let _ = unsafe { cuMemsetD32_v2(self.head_ptr, 0u32, 1usize) }; ()
+            let _ = unsafe { glo_abi_cu_memset_d32(self.head_ptr, 0u32, 1usize) }; ()
         } else {
             unsafe { atomic_store<u32>(ptr_mut_at<u32>(self.head_ptr as usize), 0u32, 2) }
         }
@@ -315,7 +314,7 @@ impl GpuArena {
     pub fn raw_head_bytes(self: &GpuArena) -> u32 {
         if(self.is_cuda) {
             let out = [0u32; 1];
-            let _ = unsafe { cuMemcpyDtoH_v2(ptr_address(ptr_const(fixed_ptr(&out))), self.head_ptr, 4usize) };
+            let _ = unsafe { glo_abi_cu_memcpy_dtoh(ptr_address(ptr_const(fixed_ptr(&out))), self.head_ptr, 4usize) };
             out[0]
         } else {
             unsafe { atomic_load<u32>(ptr_const(ptr_mut_at<u32>(self.head_ptr as usize)), 1) }
@@ -338,7 +337,7 @@ impl GpuArena {
     pub fn free(self: GpuArena) {
         let GpuArena { base_ptr, head_ptr: _, cap_bytes: _, is_cuda, owns_backing } = self;
         when(owns_backing and { base_ptr != 0u64 }) {
-            if(is_cuda) { let _ = unsafe { cuMemFree_v2(base_ptr) }; () }
+            if(is_cuda) { let _ = unsafe { glo_abi_cu_mem_free(base_ptr) }; () }
             else { unsafe { mem_free(base_ptr as usize) } }
         }
     }
@@ -575,13 +574,13 @@ impl GpuSlab {
         let meta_bytes = ((meta_words * 4usize + 4095usize) / 4096usize) * 4096usize;
         let data_bytes = (shards as usize) * ((wpb * 32u32) as usize) * (SLAB_SHARD_MULT as usize);
         let dptr = [0u64; 1];
-        let rc = unsafe { cuMemAlloc_v2(ptr_address(ptr_const(fixed_ptr(&dptr))), meta_bytes + data_bytes) };
+        let rc = unsafe { glo_abi_cu_mem_alloc(ptr_address(ptr_const(fixed_ptr(&dptr))), meta_bytes + data_bytes) };
         if(rc != 0i32) { Err(rc) } else {
             let meta_ptr = dptr[0];
             let data_ptr = meta_ptr + (meta_bytes as u64);
-            let rc2 = unsafe { cuMemsetD32_v2(meta_ptr, 0u32, meta_words) };
+            let rc2 = unsafe { glo_abi_cu_memset_d32(meta_ptr, 0u32, meta_words) };
             if(rc2 != 0i32) {
-                let _ = unsafe { cuMemFree_v2(meta_ptr) };
+                let _ = unsafe { glo_abi_cu_mem_free(meta_ptr) };
                 Err(rc2)
             } else {
                 Ok(GpuSlab {
@@ -617,7 +616,7 @@ impl GpuSlab {
 
     pub fn reset(self: &mut GpuSlab) {
         if(self.is_cuda) {
-            let _ = unsafe { cuMemsetD32_v2(self.meta_ptr, 0u32, self.meta_words) }; ()
+            let _ = unsafe { glo_abi_cu_memset_d32(self.meta_ptr, 0u32, self.meta_words) }; ()
         } else {
             for_n(self.meta_words) { i =>
                 unsafe { atomic_store<u32>(ptr_mut_at<u32>((self.meta_ptr as usize) + i * 4usize), 0u32, 2) }
@@ -648,7 +647,7 @@ impl GpuSlab {
     pub fn free(self: GpuSlab) {
         let GpuSlab { meta_ptr, data_ptr: _, n_shards: _, words_per_bucket: _, meta_words: _, data_bytes: _, is_cuda } = self;
         when(meta_ptr != 0u64) {
-            if(is_cuda) { let _ = unsafe { cuMemFree_v2(meta_ptr) }; () }
+            if(is_cuda) { let _ = unsafe { glo_abi_cu_mem_free(meta_ptr) }; () }
             else { unsafe { mem_free(meta_ptr as usize) } }
         }
     }

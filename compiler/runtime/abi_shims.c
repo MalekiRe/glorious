@@ -3526,22 +3526,30 @@ void glo_abi_tls_close(void *stream) {
 #endif
 
 /* ============================================================================
- * Lazy-loaded CUDA host-pinned memory shims (`std::gpu_hostcall`).
+ * Lazy-loaded CUDA driver memory shims (`std::gpu_hostcall` & `std::gpu_alloc`).
  *
- * Avoids hard link-time `-lcuda` dependencies so CPU-backed `HostcallServer`
- * binaries compile and run cleanly on machines without an NVIDIA driver
- * installed, while transparently forwarding to the real CUDA driver when
- * `libcuda.so.1` / `nvcuda.dll` is present at runtime.
+ * Avoids hard link-time `-lcuda` dependencies so CPU-backed `HostcallServer`,
+ * `GpuArena`, and `GpuSlab` binaries compile and run cleanly on machines
+ * without an NVIDIA driver installed, while transparently forwarding to the
+ * real CUDA driver when `libcuda.so.1` / `nvcuda.dll` is present at runtime.
  * ============================================================================ */
 
 typedef int32_t (*GloCuMemHostAllocFn)(void **, size_t, uint32_t);
 typedef int32_t (*GloCuMemFreeHostFn)(void *);
 typedef int32_t (*GloCuMemHostGetDevicePtrFn)(uint64_t *, void *, uint32_t);
+typedef int32_t (*GloCuMemAllocFn)(uint64_t *, size_t);
+typedef int32_t (*GloCuMemFreeFn)(uint64_t);
+typedef int32_t (*GloCuMemsetD32Fn)(uint64_t, uint32_t, size_t);
+typedef int32_t (*GloCuMemcpyDtoHFn)(void *, uint64_t, size_t);
 
 typedef struct {
     GloCuMemHostAllocFn mem_host_alloc;
     GloCuMemFreeHostFn mem_free_host;
     GloCuMemHostGetDevicePtrFn mem_host_get_device_ptr;
+    GloCuMemAllocFn mem_alloc;
+    GloCuMemFreeFn mem_free;
+    GloCuMemsetD32Fn memset_d32;
+    GloCuMemcpyDtoHFn memcpy_dtoh;
 } GloCudaHostApi;
 
 static GloCudaHostApi glo_cuda_host;
@@ -3557,7 +3565,12 @@ static BOOL CALLBACK glo_cuda_host_init_cb(PINIT_ONCE once, PVOID param, PVOID *
     glo_cuda_host.mem_host_alloc = (GloCuMemHostAllocFn)(void *)GetProcAddress(mod, "cuMemHostAlloc");
     glo_cuda_host.mem_free_host = (GloCuMemFreeHostFn)(void *)GetProcAddress(mod, "cuMemFreeHost");
     glo_cuda_host.mem_host_get_device_ptr = (GloCuMemHostGetDevicePtrFn)(void *)GetProcAddress(mod, "cuMemHostGetDevicePointer_v2");
-    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr) {
+    glo_cuda_host.mem_alloc = (GloCuMemAllocFn)(void *)GetProcAddress(mod, "cuMemAlloc_v2");
+    glo_cuda_host.mem_free = (GloCuMemFreeFn)(void *)GetProcAddress(mod, "cuMemFree_v2");
+    glo_cuda_host.memset_d32 = (GloCuMemsetD32Fn)(void *)GetProcAddress(mod, "cuMemsetD32_v2");
+    glo_cuda_host.memcpy_dtoh = (GloCuMemcpyDtoHFn)(void *)GetProcAddress(mod, "cuMemcpyDtoH_v2");
+    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr
+        && glo_cuda_host.mem_alloc && glo_cuda_host.mem_free && glo_cuda_host.memset_d32 && glo_cuda_host.memcpy_dtoh) {
         glo_cuda_host_ok = 1;
     }
     return TRUE;
@@ -3582,7 +3595,12 @@ static void glo_cuda_host_init(void) {
     glo_cuda_host.mem_host_alloc = (GloCuMemHostAllocFn)dlsym(h, "cuMemHostAlloc");
     glo_cuda_host.mem_free_host = (GloCuMemFreeHostFn)dlsym(h, "cuMemFreeHost");
     glo_cuda_host.mem_host_get_device_ptr = (GloCuMemHostGetDevicePtrFn)dlsym(h, "cuMemHostGetDevicePointer_v2");
-    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr) {
+    glo_cuda_host.mem_alloc = (GloCuMemAllocFn)dlsym(h, "cuMemAlloc_v2");
+    glo_cuda_host.mem_free = (GloCuMemFreeFn)dlsym(h, "cuMemFree_v2");
+    glo_cuda_host.memset_d32 = (GloCuMemsetD32Fn)dlsym(h, "cuMemsetD32_v2");
+    glo_cuda_host.memcpy_dtoh = (GloCuMemcpyDtoHFn)dlsym(h, "cuMemcpyDtoH_v2");
+    if (glo_cuda_host.mem_host_alloc && glo_cuda_host.mem_free_host && glo_cuda_host.mem_host_get_device_ptr
+        && glo_cuda_host.mem_alloc && glo_cuda_host.mem_free && glo_cuda_host.memset_d32 && glo_cuda_host.memcpy_dtoh) {
         glo_cuda_host_ok = 1;
     }
 }
@@ -3606,4 +3624,24 @@ int32_t glo_abi_cu_mem_free_host(void *p) {
 int32_t glo_abi_cu_mem_host_get_device_ptr(uint64_t *pdptr, void *p, uint32_t flags) {
     if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
     return glo_cuda_host.mem_host_get_device_ptr(pdptr, p, flags);
+}
+
+int32_t glo_abi_cu_mem_alloc(uint64_t *dptr, size_t bytesize) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.mem_alloc(dptr, bytesize);
+}
+
+int32_t glo_abi_cu_mem_free(uint64_t dptr) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.mem_free(dptr);
+}
+
+int32_t glo_abi_cu_memset_d32(uint64_t dst, uint32_t ui, size_t n) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.memset_d32(dst, ui, n);
+}
+
+int32_t glo_abi_cu_memcpy_dtoh(void *dst, uint64_t src, size_t bytesize) {
+    if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
+    return glo_cuda_host.memcpy_dtoh(dst, src, bytesize);
 }

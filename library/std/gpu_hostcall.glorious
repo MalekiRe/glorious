@@ -318,8 +318,8 @@ pub fn gpu_host_read_file(ring: HostcallRingDev, path_ptr: u64, path_len: u32, d
 
 #[inline(always)]
 pub fn gpu_host_exit(ring: HostcallRingDev, code: u32) {
-    let _ = unsafe { gpu_atomic_exch_sys_u32(ring.ring_ptr, 1u64, 1u32) };
-    let _ = gpu_hostcall_call_ret0(ring, HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+    let _ = gpu_hostcall_call_ret0(ring, HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+    let _ = unsafe { gpu_atomic_exch_sys_u32(ring.ring_ptr, 1u64, 1u32) }; ()
 }
 
 #[inline(always)]
@@ -454,8 +454,8 @@ impl HostcallRingDev {
     }
 
     pub fn exit_cpu(self: Self, code: u32) {
-        let _ = unsafe { atomic_rmw<u32>(0, ptr_mut_at<u32>((self.ring_ptr as usize) + 4usize), 1u32, 3) };
-        let _ = self.call_ex_cpu(HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32); ()
+        let _ = self.call_ex_cpu(HC_EXIT, 0u32, code as u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u64, 0u32);
+        let _ = unsafe { atomic_rmw<u32>(0, ptr_mut_at<u32>((self.ring_ptr as usize) + 4usize), 1u32, 3) }; ()
     }
 
     pub fn nop_cpu(self: Self, val: u64) -> u64 {
