@@ -1,0 +1,8 @@
+// Glorious Zero-Macro Serialization Package (`packages/serde`)
+//
+// Powered by compile-time `for_fields` / `for_fields_mut`, `std::reflect`,
+// and variadic `Spread` tuples — zero `#[derive]` proc macros required.
+
+pub mod json;
+pub mod toml;
+pub mod cbor;

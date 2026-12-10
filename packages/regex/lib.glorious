@@ -1,0 +1,8 @@
+// Glorious Core Utilities Package (`packages/regex`)
+//   - `regex`:    Linear-time O(n * m) Thompson NFA regular expression engine
+//   - `datetime`: Howard Hinnant Gregorian civil-date & RFC 3339 parser/formatter
+//   - `tracing`:  Effect-polymorphic structured logger (`effect Trace`)
+
+pub mod regex;
+pub mod datetime;
+pub mod tracing;

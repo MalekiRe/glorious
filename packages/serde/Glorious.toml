@@ -1,0 +1,5 @@
+[package]
+name = "serde"
+version = "0.1.0"
+edition = "2026"
+description = "Zero-macro reflection serialization for Glorious: RFC 8259 JSON, TOML, and RFC 8949 CBOR driven by for_fields, for_fields_mut, std::reflect, and Spread"

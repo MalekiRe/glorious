@@ -1,0 +1,390 @@
+// Effect-Polymorphic Structured Tracing & Logging (`packages/regex/tracing.glorious`).
+//
+// Defines algebraic effect `Trace` with levels (`Debug`, `Info`, `Warn`, `Error`),
+// nested lexical spans (`in_span`), structured key-value fields, and three
+// swappable handlers:
+//   1. `with_json_tracer` / `with_json_buffer_tracer` (JSON-lines structured output)
+//   2. `with_pretty_tracer` / `with_pretty_buffer_tracer` (human-readable console format)
+//   3. `with_capture_tracer` (pure in-memory capture for zero-I/O unit tests)
+
+use std::vec::{Vec};
+use std::host::{Console, println};
+
+// ================================================================
+// 1. LEVELS, STRUCTURED FIELDS, EVENTS & `effect Trace`
+// ================================================================
+
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error
+}
+impl Use<[0, *]> for Level {}
+
+pub fn level_rank(lv: Level) -> u8 {
+    match(lv) {
+        Level::Debug => 0u8,
+        Level::Info => 1u8,
+        Level::Warn => 2u8,
+        Level::Error => 3u8
+    }
+}
+
+pub fn level_name(lv: Level) -> &'static str {
+    match(lv) {
+        Level::Debug => "DEBUG",
+        Level::Info => "INFO",
+        Level::Warn => "WARN",
+        Level::Error => "ERROR"
+    }
+}
+
+pub fn level_enabled(lv: Level, min_level: Level) -> Bool {
+    level_rank(lv) >= level_rank(min_level)
+}
+
+pub enum FieldValue {
+    StrVal(String),
+    IntVal(i64),
+    FloatVal(f64),
+    BoolVal(Bool)
+}
+
+pub struct TraceField {
+    pub key: String,
+    pub value: FieldValue
+}
+
+pub struct TraceEvent {
+    pub level: Level,
+    pub target: String,
+    pub message: String,
+    pub span_path: Vec<String>,
+    pub fields: Vec<TraceField>
+}
+
+struct ActiveSpan {
+    id: u64,
+    name: String,
+    fields: Vec<TraceField>
+}
+
+pub effect Trace {
+    trace_emit(level: Level, target: String, message: String, fields: Vec<TraceField>)
+    [1, 1] trace_enter(name: String, fields: Vec<TraceField>) -> u64
+    [1, 1] trace_exit(span_id: u64)
+}
+
+// ================================================================
+// 2. FIELD CONSTRUCTORS & ERGONOMIC EMIT/SPAN HELPERS
+// ================================================================
+
+pub fn kv_str(k: &str, v: &str) -> TraceField {
+    TraceField { key: String::from(k), value: FieldValue::StrVal(String::from(v)) }
+}
+
+pub fn kv_int(k: &str, v: i64) -> TraceField {
+    TraceField { key: String::from(k), value: FieldValue::IntVal(v) }
+}
+
+pub fn kv_float(k: &str, v: f64) -> TraceField {
+    TraceField { key: String::from(k), value: FieldValue::FloatVal(v) }
+}
+
+pub fn kv_bool(k: &str, v: Bool) -> TraceField {
+    TraceField { key: String::from(k), value: FieldValue::BoolVal(v) }
+}
+
+pub fn clone_field_value(v: &FieldValue) -> FieldValue {
+    match(v) {
+        FieldValue::StrVal(s) => FieldValue::StrVal(clone(s)),
+        FieldValue::IntVal(n) => FieldValue::IntVal(*n),
+        FieldValue::FloatVal(f) => FieldValue::FloatVal(*f),
+        FieldValue::BoolVal(b) => FieldValue::BoolVal(*b)
+    }
+}
+
+pub fn clone_field(f: &TraceField) -> TraceField {
+    TraceField { key: clone(&f.key), value: clone_field_value(&f.value) }
+}
+
+pub fn trace_event(level: Level, target: &str, message: &str, fields: Vec<TraceField>) / Trace {
+    trace_emit(level, String::from(target), String::from(message), fields)
+}
+
+pub fn trace_debug(target: &str, message: &str, fields: Vec<TraceField>) / Trace {
+    trace_emit(Level::Debug, String::from(target), String::from(message), fields)
+}
+
+pub fn trace_info(target: &str, message: &str, fields: Vec<TraceField>) / Trace {
+    trace_emit(Level::Info, String::from(target), String::from(message), fields)
+}
+
+pub fn trace_warn(target: &str, message: &str, fields: Vec<TraceField>) / Trace {
+    trace_emit(Level::Warn, String::from(target), String::from(message), fields)
+}
+
+pub fn trace_error(target: &str, message: &str, fields: Vec<TraceField>) / Trace {
+    trace_emit(Level::Error, String::from(target), String::from(message), fields)
+}
+
+pub fn trace_msg(level: Level, target: &str, message: &str) / Trace {
+    trace_emit(level, String::from(target), String::from(message), Vec::new())
+}
+
+// Run `body` inside a lexical span; guarantees `trace_exit` on completion.
+pub fn in_span<T, e: EffectRow>(
+    name: &str,
+    fields: Vec<TraceField>,
+    body: fn() -> T / Trace + e
+) -> T / Trace + e where T: Use<[1, 1]> {
+    let sid = trace_enter(String::from(name), fields);
+    let out = body();
+    trace_exit(sid);
+    out
+}
+
+// ================================================================
+// 3. FORMATTING (JSON LINES & PRETTY CONSOLE)
+// ================================================================
+
+fn push_json_escaped(s: &str, out: &mut String) {
+    out.push_str("\"");
+    let bs = s.as_bytes();
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        if(c == 34u8) { out.push_str("\\\"") }
+        else if(c == 92u8) { out.push_str("\\\\") }
+        else if(c == 10u8) { out.push_str("\\n") }
+        else if(c == 13u8) { out.push_str("\\r") }
+        else if(c == 9u8) { out.push_str("\\t") }
+        else {
+            let mut b = Vec::with_capacity(1usize);
+            Vec::push(&mut b, c);
+            when(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) }
+        }
+    };
+    out.push_str("\"")
+}
+
+fn push_field_val_json(v: &FieldValue, out: &mut String) {
+    match(v) {
+        FieldValue::StrVal(s) => push_json_escaped(s.as_str(), out),
+        FieldValue::IntVal(n) => out.push_str(to_string(n).as_str()),
+        FieldValue::FloatVal(f) => out.push_str(to_string(f).as_str()),
+        FieldValue::BoolVal(b) => out.push_str(if(*b) { "true" } else { "false" })
+    }
+}
+
+fn push_field_val_pretty(v: &FieldValue, out: &mut String) {
+    match(v) {
+        FieldValue::StrVal(s) => push_parts(out, ("\"", s.as_str(), "\"")),
+        FieldValue::IntVal(n) => out.push_str(to_string(n).as_str()),
+        FieldValue::FloatVal(f) => out.push_str(to_string(f).as_str()),
+        FieldValue::BoolVal(b) => out.push_str(if(*b) { "true" } else { "false" })
+    }
+}
+
+pub fn format_event_json(ev: &TraceEvent) -> String {
+    let mut out = String::from("{\"level\":");
+    push_json_escaped(level_name(ev.level), &mut out);
+    out.push_str(",\"target\":");
+    push_json_escaped(ev.target.as_str(), &mut out);
+    out.push_str(",\"msg\":");
+    push_json_escaped(ev.message.as_str(), &mut out);
+    when(ev.span_path.len() > 0usize) {
+        out.push_str(",\"spans\":[");
+        for_n(ev.span_path.len()) { i =>
+            when(i > 0usize) { out.push_str(",") };
+            push_json_escaped(ev.span_path[i].as_str(), &mut out)
+        };
+        out.push_str("]")
+    };
+    when(ev.fields.len() > 0usize) {
+        out.push_str(",\"fields\":{");
+        for_n(ev.fields.len()) { i =>
+            when(i > 0usize) { out.push_str(",") };
+            let f = &ev.fields[i];
+            push_json_escaped(f.key.as_str(), &mut out);
+            out.push_str(":");
+            push_field_val_json(&f.value, &mut out)
+        };
+        out.push_str("}")
+    };
+    out.push_str("}");
+    out
+}
+
+pub fn format_event_pretty(ev: &TraceEvent) -> String {
+    let mut out = str_cat(("[", level_name(ev.level), "] ", ev.target.as_str()));
+    when(ev.span_path.len() > 0usize) {
+        out.push_str(" {");
+        for_n(ev.span_path.len()) { i =>
+            when(i > 0usize) { out.push_str(" > ") };
+            out.push_str(ev.span_path[i].as_str())
+        };
+        out.push_str("}")
+    };
+    push_parts(&mut out, (": ", ev.message.as_str()));
+    for_n(ev.fields.len()) { i =>
+        let f = &ev.fields[i];
+        push_parts(&mut out, (" ", f.key.as_str(), "="));
+        push_field_val_pretty(&f.value, &mut out)
+    };
+    out
+}
+
+fn build_event(
+    spans: &Vec<ActiveSpan>,
+    level: Level,
+    target: String,
+    message: String,
+    ev_fields: Vec<TraceField>
+) -> TraceEvent {
+    let mut path: Vec<String> = Vec::with_capacity(spans.len());
+    let mut all_fields: Vec<TraceField> = Vec::new();
+    for_n(spans.len()) { i =>
+        let sp = &spans[i];
+        Vec::push(&mut path, clone(&sp.name));
+        for_n(sp.fields.len()) { j =>
+            Vec::push(&mut all_fields, clone_field(&sp.fields[j]))
+        }
+    };
+    for_n(ev_fields.len()) { i =>
+        Vec::push(&mut all_fields, clone_field(&ev_fields[i]))
+    };
+    TraceEvent {
+        level: level,
+        target: target,
+        message: message,
+        span_path: path,
+        fields: all_fields
+    }
+}
+
+fn pop_span_by_id(spans: &mut Vec<ActiveSpan>, span_id: u64) {
+    // Normally LIFO top matches `span_id`; scan defensively if mismatched
+    let n = spans.len();
+    when(n > 0usize) {
+        if(spans[n - 1usize].id == span_id) {
+            discard(Vec::pop(spans))
+        } else {
+            let mut kept: Vec<ActiveSpan> = Vec::with_capacity(n);
+            for_n(n) { i =>
+                let sp = &spans[i];
+                when(sp.id != span_id) {
+                    let mut fs = Vec::with_capacity(sp.fields.len());
+                    for_n(sp.fields.len()) { j => Vec::push(&mut fs, clone_field(&sp.fields[j])) };
+                    Vec::push(&mut kept, ActiveSpan { id: sp.id, name: clone(&sp.name), fields: fs })
+                }
+            };
+            *spans = kept
+        }
+    }
+}
+
+// ================================================================
+// 4. SWAPPABLE EFFECT HANDLERS (CAPTURE, JSON, PRETTY)
+// ================================================================
+
+// Pure in-memory test capture handler (zero I/O!).
+pub fn with_capture_tracer<T, e: EffectRow>(
+    min_level: Level,
+    body: fn() -> T / Trace + e
+) -> (T, Vec<TraceEvent>) / e where T: Use<[1, 1]> {
+    let mut events: Vec<TraceEvent> = Vec::new();
+    let mut spans: Vec<ActiveSpan> = Vec::new();
+    let mut next_id = 1u64;
+    let res = handle(body()) {
+        trace_emit(lv, target, msg, fields, k) =>
+            when(level_enabled(lv, min_level)) {
+                Vec::push(&mut events, build_event(&spans, lv, target, msg, fields))
+            };
+            k(()),
+        trace_enter(name, fields, k) =>
+            let id = next_id;
+            next_id = next_id + 1u64;
+            Vec::push(&mut spans, ActiveSpan { id: id, name: name, fields: fields });
+            k(id),
+        trace_exit(sid, k) =>
+            pop_span_by_id(&mut spans, sid);
+            k(()),
+        x => x
+    };
+    (res, events)
+}
+
+// Buffered JSON-lines handler (returns `(result, Vec<String>)`, zero I/O).
+pub fn with_json_buffer_tracer<T, e: EffectRow>(
+    min_level: Level,
+    body: fn() -> T / Trace + e
+) -> (T, Vec<String>) / e where T: Use<[1, 1]> {
+    let (res, events) = with_capture_tracer(min_level, body);
+    let mut lines: Vec<String> = Vec::with_capacity(events.len());
+    for_n(events.len()) { i => Vec::push(&mut lines, format_event_json(&events[i])) };
+    (res, lines)
+}
+
+// Buffered pretty-console handler (returns `(result, Vec<String>)`, zero I/O).
+pub fn with_pretty_buffer_tracer<T, e: EffectRow>(
+    min_level: Level,
+    body: fn() -> T / Trace + e
+) -> (T, Vec<String>) / e where T: Use<[1, 1]> {
+    let (res, events) = with_capture_tracer(min_level, body);
+    let mut lines: Vec<String> = Vec::with_capacity(events.len());
+    for_n(events.len()) { i => Vec::push(&mut lines, format_event_pretty(&events[i])) };
+    (res, lines)
+}
+
+// Live streaming JSON-lines console handler (`/ Console + e`).
+pub fn with_json_tracer<T, e: EffectRow>(
+    min_level: Level,
+    body: fn() -> T / Trace + e
+) -> T / Console + e where T: Use<[1, 1]> {
+    let mut spans: Vec<ActiveSpan> = Vec::new();
+    let mut next_id = 1u64;
+    handle(body()) {
+        trace_emit(lv, target, msg, fields, k) =>
+            when(level_enabled(lv, min_level)) {
+                let ev = build_event(&spans, lv, target, msg, fields);
+                println(format_event_json(&ev).as_str())
+            };
+            k(()),
+        trace_enter(name, fields, k) =>
+            let id = next_id;
+            next_id = next_id + 1u64;
+            Vec::push(&mut spans, ActiveSpan { id: id, name: name, fields: fields });
+            k(id),
+        trace_exit(sid, k) =>
+            pop_span_by_id(&mut spans, sid);
+            k(()),
+        x => x
+    }
+}
+
+// Live streaming pretty console handler (`/ Console + e`).
+pub fn with_pretty_tracer<T, e: EffectRow>(
+    min_level: Level,
+    body: fn() -> T / Trace + e
+) -> T / Console + e where T: Use<[1, 1]> {
+    let mut spans: Vec<ActiveSpan> = Vec::new();
+    let mut next_id = 1u64;
+    handle(body()) {
+        trace_emit(lv, target, msg, fields, k) =>
+            when(level_enabled(lv, min_level)) {
+                let ev = build_event(&spans, lv, target, msg, fields);
+                println(format_event_pretty(&ev).as_str())
+            };
+            k(()),
+        trace_enter(name, fields, k) =>
+            let id = next_id;
+            next_id = next_id + 1u64;
+            Vec::push(&mut spans, ActiveSpan { id: id, name: name, fields: fields });
+            k(id),
+        trace_exit(sid, k) =>
+            pop_span_by_id(&mut spans, sid);
+            k(()),
+        x => x
+    }
+}

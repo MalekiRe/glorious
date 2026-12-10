@@ -1,0 +1,334 @@
+// Comprehensive Verification Suite for `packages/cli`
+// Tests zero-macro struct-driven CLI parsing (`for_fields` / `for_fields_mut`),
+// flags, short flags, combined flags, positionals, `--`, `--help`, `--version`,
+// typed validation, required options, and subcommands.
+
+pub mod cli;
+
+use std::vec::{Vec};
+use std::host::{Console, Process, run_host, println, eprintln, exit};
+use cli::{
+    AppSpec, CliOutcome, CliParsed, CliError,
+    parse_args, parse_args_simple, parse_subcommand, format_help
+};
+
+// Plain Glorious config structs — ZERO macros, ZERO derive attributes!
+pub struct GlobalOpts {
+    pub host: String,
+    pub port: u16,
+    pub max_jobs: usize,
+    pub timeout: f64,
+    pub verbose: Bool,
+    pub quiet: Bool,
+    pub config_path: Option<String>,
+    pub tag: Vec<String>
+}
+
+pub struct BuildOpts {
+    pub release: Bool,
+    pub target: String,
+    pub opt_level: i32
+}
+
+pub struct SimpleCfg {
+    pub count: i64,
+    pub dry_run: Bool,
+    pub label: String
+}
+
+fn default_global() -> GlobalOpts {
+    GlobalOpts {
+        host: String::from("127.0.0.1"),
+        port: 8080u16,
+        max_jobs: 4usize,
+        timeout: 30.0,
+        verbose: false,
+        quiet: false,
+        config_path: None,
+        tag: Vec::new()
+    }
+}
+
+fn make_global_spec() -> AppSpec {
+    let mut s = AppSpec::new("glod", "1.2.0", "Glorious zero-macro CLI demo tool");
+    AppSpec::add_field(&mut s, "host", "H", "Bind address", false);
+    AppSpec::add_field(&mut s, "port", "p", "Listening TCP port", false);
+    AppSpec::add_field(&mut s, "max_jobs", "j", "Parallel worker jobs", false);
+    AppSpec::add_field(&mut s, "timeout", "t", "Request timeout in seconds", false);
+    AppSpec::add_field(&mut s, "verbose", "v", "Enable verbose logging", false);
+    AppSpec::add_field(&mut s, "quiet", "q", "Suppress non-error output", false);
+    AppSpec::add_field(&mut s, "config_path", "c", "Optional config file path", false);
+    AppSpec::add_field(&mut s, "tag", "T", "Repeatable deployment tag", false);
+    s
+}
+
+fn str_contains(hay: &str, needle: &str) -> Bool {
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    if(nb.len() == 0usize) { true }
+    else if(nb.len() > hb.len()) { false }
+    else {
+        let mut found = false;
+        let limit = hb.len() - nb.len() + 1usize;
+        for_n(limit) { i =>
+            when(not(found)) {
+                let mut ok = true;
+                for_n(nb.len()) { j => when(hb[i + j] != nb[j]) { ok = false } };
+                when(ok) { found = true }
+            }
+        };
+        found
+    }
+}
+
+fn push_arg(xs: &mut Vec<String>, s: &str) { Vec::push(xs, String::from(s)) }
+
+fn check(name: &str, cond: Bool, passed: &mut usize) / Console + Process {
+    if(cond) {
+        *passed = *passed + 1usize;
+        println(str_cat(("  PASS  ", name)).as_str())
+    } else {
+        eprintln(str_cat(("  FAIL  ", name)).as_str());
+        exit(1i32)
+    }
+}
+
+fn approx_eq(a: f64, b: f64, eps: f64) -> Bool {
+    let d = a - b;
+    let ad = if(d < 0.0) { -d } else { d };
+    ad <= eps
+}
+
+fn test_basic_flags_and_defaults(passed: &mut usize) / Console + Process {
+    let spec = make_global_spec();
+
+    // 1. Empty args keep all defaults
+    let mut cfg = default_global();
+    let empty: Vec<String> = Vec::new();
+    let r0 = parse_args(&mut cfg, &spec, &empty);
+    let ok0 = match(r0) {
+        Ok(CliOutcome::Parsed(p)) =>
+            p.positionals.len() == 0usize
+            and { cfg.host.as_str() == "127.0.0.1" }
+            and { cfg.port == 8080u16 }
+            and { cfg.max_jobs == 4usize }
+            and { not(cfg.verbose) },
+        _ => false
+    };
+    check("cli_defaults_preserved", ok0, passed);
+
+    // 2. Long flags (--key=val, --key val, kebab-case, --flag, --no-flag, short flags, Vec, Option, positionals)
+    let mut args = Vec::new();
+    push_arg(&mut args, "--host=0.0.0.0");
+    push_arg(&mut args, "-p"); push_arg(&mut args, "9443");
+    push_arg(&mut args, "--max-jobs"); push_arg(&mut args, "16");
+    push_arg(&mut args, "-t=4.5");
+    push_arg(&mut args, "-vq");
+    push_arg(&mut args, "--no-quiet");
+    push_arg(&mut args, "--config-path"); push_arg(&mut args, "/etc/glod.toml");
+    push_arg(&mut args, "-T"); push_arg(&mut args, "canary");
+    push_arg(&mut args, "--tag=eu-west");
+    push_arg(&mut args, "input1.glo");
+    push_arg(&mut args, "--");
+    push_arg(&mut args, "--literal-dash-file");
+
+    let mut cfg2 = default_global();
+    let r2 = parse_args(&mut cfg2, &spec, &args);
+    let ok2 = match(r2) {
+        Ok(CliOutcome::Parsed(p)) =>
+            cfg2.host.as_str() == "0.0.0.0"
+            and { cfg2.port == 9443u16 }
+            and { cfg2.max_jobs == 16usize }
+            and { approx_eq(cfg2.timeout, 4.5, 1e-9) }
+            and { cfg2.verbose }
+            and { not(cfg2.quiet) }
+            and { match(&cfg2.config_path) { Some(s) => s.as_str() == "/etc/glod.toml", None => false } }
+            and { cfg2.tag.len() == 2usize and { cfg2.tag[0].as_str() == "canary" } and { cfg2.tag[1].as_str() == "eu-west" } }
+            and { p.positionals.len() == 2usize and { p.positionals[0].as_str() == "input1.glo" } and { p.positionals[1].as_str() == "--literal-dash-file" } },
+        _ => false
+    };
+    check("cli_full_flags_short_combined_vec_option_positionals", ok2, passed);
+
+    // 3. Explicit --verbose=false and snake_case --max_jobs=12
+    let mut args3 = Vec::new();
+    push_arg(&mut args3, "--verbose=false");
+    push_arg(&mut args3, "--max_jobs=12");
+    let mut cfg3 = default_global();
+    cfg3.verbose = true;
+    let ok3 = match(parse_args(&mut cfg3, &spec, &args3)) {
+        Ok(CliOutcome::Parsed(_)) => not(cfg3.verbose) and { cfg3.max_jobs == 12usize },
+        _ => false
+    };
+    check("cli_bool_explicit_and_snake_case", ok3, passed);
+
+    // 4. Zero-boilerplate `parse_args_simple` on a plain struct
+    let mut sc = SimpleCfg { count: 1, dry_run: false, label: String::from("none") };
+    let mut sa = Vec::new();
+    push_arg(&mut sa, "--count=42");
+    push_arg(&mut sa, "--dry-run");
+    push_arg(&mut sa, "--label"); push_arg(&mut sa, "hello");
+    let ok4 = match(parse_args_simple(&mut sc, "simple", &sa)) {
+        Ok(CliOutcome::Parsed(_)) => sc.count == 42 and { sc.dry_run } and { sc.label.as_str() == "hello" },
+        _ => false
+    };
+    check("cli_parse_args_simple_zero_boilerplate", ok4, passed)
+}
+
+fn test_help_version_and_errors(passed: &mut usize) / Console + Process {
+    let mut spec = make_global_spec();
+    AppSpec::add_subcommand(&mut spec, "build", "Compile project targets");
+    AppSpec::add_subcommand(&mut spec, "serve", "Run HTTP development server");
+
+    // 1. Auto-generated `--help` contains struct fields, short flags, kebab-case, defaults, and subcommands
+    let mut cfg = default_global();
+    let mut hargs = Vec::new();
+    push_arg(&mut hargs, "--help");
+    let help_ok = match(parse_args(&mut cfg, &spec, &hargs)) {
+        Ok(CliOutcome::HelpRequested(text)) =>
+            let s = text.as_str();
+            str_contains(s, "glod 1.2.0")
+            and { str_contains(s, "-p, --port <U16>") }
+            and { str_contains(s, "[default: 8080]") }
+            and { str_contains(s, "--max-jobs <USIZE>") }
+            and { str_contains(s, "-v, --verbose") }
+            and { str_contains(s, "Commands:") }
+            and { str_contains(s, "build") }
+            and { str_contains(s, "serve") },
+        _ => false
+    };
+    check("cli_auto_help_table_formatting", help_ok, passed);
+
+    // 2. `-V` / `--version`
+    let mut vargs = Vec::new();
+    push_arg(&mut vargs, "-V");
+    let ver_ok = match(parse_args(&mut cfg, &spec, &vargs)) {
+        Ok(CliOutcome::VersionRequested(v)) => v.as_str() == "glod 1.2.0",
+        _ => false
+    };
+    check("cli_version_flag", ver_ok, passed);
+
+    // 3. Required option enforcement
+    let mut req_spec = AppSpec::new("reqtool", "0.1.0", "Tool with required field");
+    AppSpec::add_field(&mut req_spec, "label", "l", "Required label", true);
+    AppSpec::disallow_positionals(&mut req_spec);
+    let mut sc = SimpleCfg { count: 0, dry_run: false, label: String::new() };
+    let empty: Vec<String> = Vec::new();
+    let req_missing_ok = match(parse_args(&mut sc, &req_spec, &empty)) {
+        Err(e) => str_contains(e.msg.as_str(), "missing required option '--label'"),
+        _ => false
+    };
+    check("cli_err_missing_required_option", req_missing_ok, passed);
+
+    let mut pos_err_args = Vec::new();
+    push_arg(&mut pos_err_args, "--label=ok");
+    push_arg(&mut pos_err_args, "extra");
+    let pos_disallowed = match(parse_args(&mut sc, &req_spec, &pos_err_args)) {
+        Err(e) => str_contains(e.msg.as_str(), "unexpected positional"),
+        _ => false
+    };
+    check("cli_err_disallowed_positional", pos_disallowed, passed);
+
+    // 4. Error cases: unknown flag, missing value, invalid int/u16, invalid float, unknown short
+    let base_spec = make_global_spec();
+    let mut a_unk = Vec::new(); push_arg(&mut a_unk, "--nonexistent");
+    check("cli_err_unknown_long", match(parse_args(&mut cfg, &base_spec, &a_unk)) { Err(e) => str_contains(e.msg.as_str(), "unknown option"), _ => false }, passed);
+
+    let mut a_unk_s = Vec::new(); push_arg(&mut a_unk_s, "-z");
+    check("cli_err_unknown_short", match(parse_args(&mut cfg, &base_spec, &a_unk_s)) { Err(e) => str_contains(e.msg.as_str(), "unknown short"), _ => false }, passed);
+
+    let mut a_miss = Vec::new(); push_arg(&mut a_miss, "--port");
+    check("cli_err_missing_value", match(parse_args(&mut cfg, &base_spec, &a_miss)) { Err(e) => str_contains(e.msg.as_str(), "requires a value"), _ => false }, passed);
+
+    let mut a_bad_u16 = Vec::new(); push_arg(&mut a_bad_u16, "--port=99999");
+    check("cli_err_u16_overflow", match(parse_args(&mut cfg, &base_spec, &a_bad_u16)) { Err(e) => str_contains(e.msg.as_str(), "expected u16"), _ => false }, passed);
+
+    let mut a_bad_f64 = Vec::new(); push_arg(&mut a_bad_f64, "--timeout=not-a-num");
+    check("cli_err_invalid_float", match(parse_args(&mut cfg, &base_spec, &a_bad_f64)) { Err(e) => str_contains(e.msg.as_str(), "expected floating-point"), _ => false }, passed);
+
+    // Direct format_help check
+    let direct_h = format_help(&sc, &req_spec);
+    check("cli_format_help_shows_required", str_contains(direct_h.as_str(), "[required]"), passed)
+}
+
+fn test_subcommands(passed: &mut usize) / Console + Process {
+    let mut root_spec = make_global_spec();
+    AppSpec::add_subcommand(&mut root_spec, "build", "Build project");
+    AppSpec::add_subcommand(&mut root_spec, "serve", "Start server");
+
+    let mut build_spec = AppSpec::new("build", "1.2.0", "Build project artifacts");
+    AppSpec::add_field(&mut build_spec, "release", "r", "Build in release mode", false);
+    AppSpec::add_field(&mut build_spec, "target", "t", "Target triple", false);
+    AppSpec::add_field(&mut build_spec, "opt_level", "O", "Optimization level (0..3)", false);
+
+    // Global flag before subcommand + subcommand flags + subcommand positional
+    let mut args = Vec::new();
+    push_arg(&mut args, "-v");
+    push_arg(&mut args, "build");
+    push_arg(&mut args, "--release");
+    push_arg(&mut args, "-t"); push_arg(&mut args, "x86_64-linux-gnu");
+    push_arg(&mut args, "-O=3");
+    push_arg(&mut args, "src/main.glorious");
+
+    let mut gcfg = default_global();
+    let sub_ok = match(parse_args(&mut gcfg, &root_spec, &args)) {
+        Ok(CliOutcome::Parsed(parsed)) =>
+            gcfg.verbose
+            and { match(&parsed.subcommand) {
+                Some(sc) =>
+                    if(sc.as_str() == "build") {
+                        let mut bcfg = BuildOpts { release: false, target: String::from("host"), opt_level: 0i32 };
+                        match(parse_subcommand(&mut bcfg, "glod", "build", &build_spec, &parsed)) {
+                            Ok(CliOutcome::Parsed(bp)) =>
+                                bcfg.release
+                                and { bcfg.target.as_str() == "x86_64-linux-gnu" }
+                                and { bcfg.opt_level == 3i32 }
+                                and { bp.positionals.len() == 1usize and { bp.positionals[0].as_str() == "src/main.glorious" } },
+                            _ => false
+                        }
+                    } else { false },
+                None => false
+            } },
+        _ => false
+    };
+    check("cli_subcommand_dispatch_and_typed_parse", sub_ok, passed);
+
+    // Subcommand `--help` renders scoped usage `Usage: glod build [OPTIONS]`
+    let mut h_args = Vec::new();
+    push_arg(&mut h_args, "build");
+    push_arg(&mut h_args, "--help");
+    let mut gcfg2 = default_global();
+    let sub_help_ok = match(parse_args(&mut gcfg2, &root_spec, &h_args)) {
+        Ok(CliOutcome::Parsed(parsed)) =>
+            let mut bcfg = BuildOpts { release: false, target: String::from("host"), opt_level: 0i32 };
+            match(parse_subcommand(&mut bcfg, "glod", "build", &build_spec, &parsed)) {
+                Ok(CliOutcome::HelpRequested(h)) =>
+                    str_contains(h.as_str(), "Usage: glod build [OPTIONS]")
+                    and { str_contains(h.as_str(), "--opt-level <INT>") },
+                _ => false
+            },
+        _ => false
+    };
+    check("cli_subcommand_scoped_help", sub_help_ok, passed);
+
+    // Unknown subcommand error
+    let mut bad_sub = Vec::new();
+    push_arg(&mut bad_sub, "deploy");
+    let mut gcfg3 = default_global();
+    let bad_sub_ok = match(parse_args(&mut gcfg3, &root_spec, &bad_sub)) {
+        Err(e) => str_contains(e.msg.as_str(), "unknown subcommand 'deploy'"),
+        _ => false
+    };
+    check("cli_err_unknown_subcommand", bad_sub_ok, passed)
+}
+
+fn main() -> i64 {
+    run_host(fn() {
+        let mut passed = 0usize;
+        println("=== packages/cli Verification Suite ===");
+        test_basic_flags_and_defaults(&mut passed);
+        test_help_version_and_errors(&mut passed);
+        test_subcommands(&mut passed);
+        println(str_cat(("CLI_TESTS_PASSED: ", passed, " checks")).as_str())
+    });
+    0
+}

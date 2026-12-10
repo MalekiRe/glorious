@@ -1,0 +1,672 @@
+// Zero-Macro Struct-Driven CLI Parser & Auto-Help Generator (`packages/cli`).
+//
+// Any plain Glorious configuration `struct` becomes a typed CLI parser and
+// `--help` usage table directly via compile-time `for_fields` / `for_fields_mut`
+// with ZERO proc macros or `#[derive]` attributes.
+//
+// Features:
+//   - `--flag` / `--no-flag` booleans, `--key=val`, `--key val`
+//   - `-v` short flags, `-vq` combined short flags, `-p 8080` / `-p=8080`
+//   - Automatic snake_case <-> kebab-case flag matching (`max_jobs` -> `--max-jobs`)
+//   - `--` end-of-options separator & positional arguments
+//   - Repeated flags into `Vec<T>` (`--tag a --tag b`), optional `Option<T>`
+//   - Auto-generated `--help` / `-h` usage table and `--version` / `-V`
+//   - Typed validation with clear errors & required-field enforcement
+//   - First-class subcommands with isolated per-subcommand struct configs
+
+use std::vec::{Vec};
+use std::comptime::{for_fields, for_fields_mut, type_name_of};
+use std::value::{Default};
+
+// ================================================================
+// 1. CLI SPECIFICATION & RESULT TYPES
+// ================================================================
+
+pub struct FieldMeta {
+    pub field: String,
+    pub short: String,
+    pub help: String,
+    pub required: Bool
+}
+
+pub struct SubcommandMeta {
+    pub name: String,
+    pub about: String
+}
+
+pub struct AppSpec {
+    pub name: String,
+    pub version: String,
+    pub about: String,
+    pub fields: Vec<FieldMeta>,
+    pub subcommands: Vec<SubcommandMeta>,
+    pub allow_positionals: Bool
+}
+
+pub struct CliParsed {
+    pub positionals: Vec<String>,
+    pub subcommand: Option<String>,
+    pub sub_args: Vec<String>
+}
+
+pub enum CliOutcome {
+    Parsed(CliParsed),
+    HelpRequested(String),
+    VersionRequested(String)
+}
+
+pub struct CliError {
+    pub msg: String,
+    pub usage: String
+}
+
+impl AppSpec {
+    pub fn new(name: &str, version: &str, about: &str) -> AppSpec {
+        AppSpec {
+            name: String::from(name),
+            version: String::from(version),
+            about: String::from(about),
+            fields: Vec::new(),
+            subcommands: Vec::new(),
+            allow_positionals: true
+        }
+    }
+
+    pub fn add_field(spec: &mut AppSpec, field: &str, short: &str, help: &str, required: Bool) {
+        Vec::push(&mut spec.fields, FieldMeta {
+            field: String::from(field),
+            short: String::from(short),
+            help: String::from(help),
+            required: required
+        })
+    }
+
+    pub fn add_subcommand(spec: &mut AppSpec, name: &str, about: &str) {
+        Vec::push(&mut spec.subcommands, SubcommandMeta {
+            name: String::from(name),
+            about: String::from(about)
+        })
+    }
+
+    pub fn disallow_positionals(spec: &mut AppSpec) {
+        spec.allow_positionals = false
+    }
+}
+
+// ================================================================
+// 2. TYPED CLI VALUE PARSING TRAIT (`CliValue`)
+// ================================================================
+
+pub trait CliValue {
+    fn is_cli_bool(&Self) -> Bool
+    fn parse_cli_val(&mut Self, text: &str) -> Result<(), String>
+    fn format_cli_default(&Self) -> String
+    fn cli_value_hint(&Self) -> &'static str
+}
+
+fn parse_bool_text(text: &str) -> Option<Bool> {
+    if(text == "true" or { text == "1" } or { text == "yes" } or { text == "on" }) { Some(true) }
+    else if(text == "false" or { text == "0" } or { text == "no" } or { text == "off" }) { Some(false) }
+    else { None }
+}
+
+impl CliValue for Result<(), ()> {
+    fn is_cli_bool(_v: &Result<(), ()>) -> Bool { true }
+    fn parse_cli_val(dst: &mut Result<(), ()>, text: &str) -> Result<(), String> {
+        match(parse_bool_text(text)) {
+            Some(b) => *dst = b; Ok(()),
+            None => Err(str_cat(("expected boolean (true/false), got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &Result<(), ()>) -> String {
+        String::from(if(*v) { "true" } else { "false" })
+    }
+    fn cli_value_hint(_v: &Result<(), ()>) -> &'static str { "" }
+}
+
+impl CliValue for i64 {
+    fn is_cli_bool(_v: &i64) -> Bool { false }
+    fn parse_cli_val(dst: &mut i64, text: &str) -> Result<(), String> {
+        match(<i64 as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected i64 integer, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &i64) -> String { to_string(v) }
+    fn cli_value_hint(_v: &i64) -> &'static str { "<INT>" }
+}
+
+impl CliValue for i32 {
+    fn is_cli_bool(_v: &i32) -> Bool { false }
+    fn parse_cli_val(dst: &mut i32, text: &str) -> Result<(), String> {
+        match(<i32 as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected i32 integer, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &i32) -> String { to_string(v) }
+    fn cli_value_hint(_v: &i32) -> &'static str { "<INT>" }
+}
+
+impl CliValue for u16 {
+    fn is_cli_bool(_v: &u16) -> Bool { false }
+    fn parse_cli_val(dst: &mut u16, text: &str) -> Result<(), String> {
+        match(<u16 as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected u16 (0..65535), got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &u16) -> String { to_string(v) }
+    fn cli_value_hint(_v: &u16) -> &'static str { "<U16>" }
+}
+
+impl CliValue for u32 {
+    fn is_cli_bool(_v: &u32) -> Bool { false }
+    fn parse_cli_val(dst: &mut u32, text: &str) -> Result<(), String> {
+        match(<u32 as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected u32 unsigned integer, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &u32) -> String { to_string(v) }
+    fn cli_value_hint(_v: &u32) -> &'static str { "<UINT>" }
+}
+
+impl CliValue for u64 {
+    fn is_cli_bool(_v: &u64) -> Bool { false }
+    fn parse_cli_val(dst: &mut u64, text: &str) -> Result<(), String> {
+        match(<u64 as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected u64 unsigned integer, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &u64) -> String { to_string(v) }
+    fn cli_value_hint(_v: &u64) -> &'static str { "<UINT>" }
+}
+
+impl CliValue for usize {
+    fn is_cli_bool(_v: &usize) -> Bool { false }
+    fn parse_cli_val(dst: &mut usize, text: &str) -> Result<(), String> {
+        match(<usize as FromStr>::from_str(text)) {
+            Ok(n) => *dst = n; Ok(()),
+            Err(_) => Err(str_cat(("expected non-negative size, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &usize) -> String { to_string(v) }
+    fn cli_value_hint(_v: &usize) -> &'static str { "<USIZE>" }
+}
+
+impl CliValue for f64 {
+    fn is_cli_bool(_v: &f64) -> Bool { false }
+    fn parse_cli_val(dst: &mut f64, text: &str) -> Result<(), String> {
+        match(<f64 as FromStr>::from_str(text)) {
+            Ok(f) => *dst = f; Ok(()),
+            Err(_) => Err(str_cat(("expected floating-point number, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &f64) -> String { to_string(v) }
+    fn cli_value_hint(_v: &f64) -> &'static str { "<FLOAT>" }
+}
+
+impl CliValue for f32 {
+    fn is_cli_bool(_v: &f32) -> Bool { false }
+    fn parse_cli_val(dst: &mut f32, text: &str) -> Result<(), String> {
+        match(<f32 as FromStr>::from_str(text)) {
+            Ok(f) => *dst = f; Ok(()),
+            Err(_) => Err(str_cat(("expected floating-point number, got '", text, "'")))
+        }
+    }
+    fn format_cli_default(v: &f32) -> String { to_string(v) }
+    fn cli_value_hint(_v: &f32) -> &'static str { "<FLOAT>" }
+}
+
+impl CliValue for String {
+    fn is_cli_bool(_v: &String) -> Bool { false }
+    fn parse_cli_val(dst: &mut String, text: &str) -> Result<(), String> {
+        *dst = String::from(text);
+        Ok(())
+    }
+    fn format_cli_default(v: &String) -> String { clone(v) }
+    fn cli_value_hint(_v: &String) -> &'static str { "<STR>" }
+}
+
+impl<T> CliValue for Result<T, ()> where T: Default, T: CliValue {
+    fn is_cli_bool(_v: &Result<T, ()>) -> Bool { false }
+    fn parse_cli_val(dst: &mut Result<T, ()>, text: &str) -> Result<(), String> {
+        let mut inner: T = Default::default();
+        match(CliValue::parse_cli_val(&mut inner, text)) {
+            Ok(_) => *dst = Some(inner); Ok(()),
+            Err(e) => Err(e)
+        }
+    }
+    fn format_cli_default(v: &Result<T, ()>) -> String {
+        match(v) {
+            Some(inner) => CliValue::format_cli_default(inner),
+            None => String::from("none")
+        }
+    }
+    fn cli_value_hint(_v: &Result<T, ()>) -> &'static str { "<OPT>" }
+}
+
+impl<T> CliValue for Vec<T> where T: Default, T: CliValue {
+    fn is_cli_bool(_v: &Vec<T>) -> Bool { false }
+    fn parse_cli_val(dst: &mut Vec<T>, text: &str) -> Result<(), String> {
+        let mut elem: T = Default::default();
+        match(CliValue::parse_cli_val(&mut elem, text)) {
+            Ok(_) => Vec::push(dst, elem); Ok(()),
+            Err(e) => Err(e)
+        }
+    }
+    fn format_cli_default(v: &Vec<T>) -> String {
+        if(v.len() == 0usize) { String::from("[]") } else {
+            let mut out = String::from("[");
+            for_n(v.len()) { i =>
+                when(i > 0usize) { out.push_str(", ") };
+                out.push_str(CliValue::format_cli_default(&v[i]).as_str())
+            };
+            out.push_str("]");
+            out
+        }
+    }
+    fn cli_value_hint(_v: &Vec<T>) -> &'static str { "<ITEM>..." }
+}
+
+// ================================================================
+// 3. NAME NORMALIZATION & METADATA LOOKUP
+// ================================================================
+
+fn bytes_to_string(bs: &[u8], start: usize, end: usize) -> String {
+    let mut out = Vec::with_capacity(end - start);
+    for_n(end - start) { k => Vec::push(&mut out, bs[start + k]) };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }
+}
+
+pub fn to_kebab_case(field: &str) -> String {
+    let bs = field.as_bytes();
+    let mut out = Vec::with_capacity(bs.len());
+    for_n(bs.len()) { i =>
+        let c = bs[i];
+        Vec::push(&mut out, if(c == 95u8) { 45u8 } else { c })
+    };
+    match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::from(field) }
+}
+
+fn flag_matches_field(flag_name: &str, field_name: &str) -> Bool {
+    if(flag_name == field_name) { true } else {
+        let kebab = to_kebab_case(field_name);
+        flag_name == kebab.as_str()
+    }
+}
+
+fn find_field_meta<'a>(spec: &'a AppSpec, field_name: &str) -> Option<&'a FieldMeta> {
+    let mut found: Option<&'a FieldMeta> = None;
+    for_n(spec.fields.len()) { i =>
+        when(found.is_none()) {
+            let m = &spec.fields[i];
+            when(m.field.as_str() == field_name) { found = Some(m) }
+        }
+    };
+    found
+}
+
+fn find_field_by_short<'a>(spec: &'a AppSpec, short_flag: &str) -> Option<&'a str> {
+    let mut found: Option<&'a str> = None;
+    for_n(spec.fields.len()) { i =>
+        when(found.is_none()) {
+            let m = &spec.fields[i];
+            when(m.short.len() > 0usize and { m.short.as_str() == short_flag }) {
+                found = Some(m.field.as_str())
+            }
+        }
+    };
+    found
+}
+
+fn has_subcommand(spec: &AppSpec, name: &str) -> Bool {
+    let mut found = false;
+    for_n(spec.subcommands.len()) { i =>
+        when(spec.subcommands[i].name.as_str() == name) { found = true }
+    };
+    found
+}
+
+fn vec_contains_str(xs: &Vec<String>, needle: &str) -> Bool {
+    let mut found = false;
+    for_n(xs.len()) { i => when(xs[i].as_str() == needle) { found = true } };
+    found
+}
+
+// ================================================================
+// 4. AUTO-GENERATED `--help` & USAGE TABLE (`for_fields`)
+// ================================================================
+
+pub fn format_usage_line(spec: &AppSpec) -> String {
+    let mut out = str_cat(("Usage: ", spec.name.as_str(), " [OPTIONS]"));
+    when(spec.subcommands.len() > 0usize) {
+        out.push_str(" <COMMAND> [ARGS...]")
+    };
+    when(spec.subcommands.len() == 0usize and { spec.allow_positionals }) {
+        out.push_str(" [ARGS...]")
+    };
+    out
+}
+
+pub fn format_help<T>(cfg: &T, spec: &AppSpec) -> String {
+    let mut out = String::new();
+    push_parts(&mut out, (spec.name.as_str(), " ", spec.version.as_str(), "\n"));
+    when(spec.about.len() > 0usize) {
+        push_parts(&mut out, (spec.about.as_str(), "\n"))
+    };
+    out.push_str("\n");
+    out.push_str(format_usage_line(spec).as_str());
+    out.push_str("\n\nOptions:\n");
+
+    for_fields(cfg) { name, field =>
+        let kebab = to_kebab_case(name);
+        let hint = CliValue::cli_value_hint(field);
+        let def_str = CliValue::format_cli_default(field);
+        let ty_name = type_name_of(field);
+
+        let mut col = String::from("  ");
+        let mut help_desc = String::new();
+        let mut is_req = false;
+        match(find_field_meta(spec, name)) {
+            Some(m) =>
+                if(m.short.len() > 0usize) {
+                    push_parts(&mut col, ("-", m.short.as_str(), ", "))
+                } else {
+                    col.push_str("    ")
+                };
+                help_desc = clone(&m.help);
+                is_req = m.required,
+            None => col.push_str("    ")
+        };
+        push_parts(&mut col, ("--", kebab.as_str()));
+        when(hint.len() > 0usize) {
+            push_parts(&mut col, (" ", hint))
+        };
+        // Pad option column to 28 chars for crisp alignment
+        let pad = if(col.len() < 28usize) { 28usize - col.len() } else { 2usize };
+        for_n(pad) { _ => col.push_str(" ") };
+        out.push_str(col.as_str());
+        if(help_desc.len() > 0usize) {
+            out.push_str(help_desc.as_str())
+        } else {
+            push_parts(&mut out, ("Set ", name, " (", ty_name, ")"))
+        };
+        if(is_req) {
+            out.push_str(" [required]")
+        } else if(def_str.len() > 0usize) {
+            push_parts(&mut out, (" [default: ", def_str.as_str(), "]"))
+        } else { () };
+        out.push_str("\n")
+    };
+
+    out.push_str("  -h, --help                Print help information\n");
+    out.push_str("  -V, --version             Print version information\n");
+
+    when(spec.subcommands.len() > 0usize) {
+        out.push_str("\nCommands:\n");
+        for_n(spec.subcommands.len()) { i =>
+            let sc = &spec.subcommands[i];
+            let mut line = str_cat(("  ", sc.name.as_str()));
+            let pad = if(line.len() < 28usize) { 28usize - line.len() } else { 2usize };
+            for_n(pad) { _ => line.push_str(" ") };
+            push_parts(&mut out, (line.as_str(), sc.about.as_str(), "\n"))
+        }
+    };
+    out
+}
+
+// ================================================================
+// 5. STRUCT-DRIVEN ARGUMENT PARSER (`for_fields_mut`)
+// ================================================================
+
+// Returns: 0 = not found, 1 = found bool flag, 2 = found value option
+fn query_field_kind<T>(cfg: &T, target_name: &str) -> u8 {
+    let mut kind = 0u8;
+    for_fields(cfg) { name, field =>
+        when(kind == 0u8 and { flag_matches_field(target_name, name) }) {
+            kind = if(CliValue::is_cli_bool(field)) { 1u8 } else { 2u8 }
+        }
+    };
+    kind
+}
+
+fn assign_field<T>(cfg: &mut T, target_name: &str, val_str: &str, seen: &mut Vec<String>) -> Result<Bool, String> {
+    let mut matched = false;
+    let mut fail: Option<String> = None;
+    for_fields_mut(cfg) { name, field =>
+        when(not(matched) and { flag_matches_field(target_name, name) }) {
+            matched = true;
+            match(CliValue::parse_cli_val(field, val_str)) {
+                Ok(_) => Vec::push(seen, String::from(name)),
+                Err(e) => fail = Some(str_cat(("invalid value for '--", to_kebab_case(name).as_str(), "': ", e.as_str())))
+            }
+        }
+    };
+    match(fail) {
+        Some(e) => Err(e),
+        None => Ok(matched)
+    }
+}
+
+fn find_eq_byte(bs: &[u8]) -> Option<usize> {
+    let mut found: Option<usize> = None;
+    for_n(bs.len()) { i => when(found.is_none() and { bs[i] == 61u8 }) { found = Some(i) } };
+    found
+}
+
+fn cli_fail(spec: &AppSpec, msg: String) -> CliError {
+    CliError { msg: msg, usage: format_usage_line(spec) }
+}
+
+pub fn parse_args<T>(cfg: &mut T, spec: &AppSpec, args: &Vec<String>) -> Result<CliOutcome, CliError> {
+    let n = args.len();
+    let mut i = 0usize;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut subcommand: Option<String> = None;
+    let mut sub_args: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut end_of_opts = false;
+    let mut early_outcome: Option<CliOutcome> = None;
+    let mut fail: Option<CliError> = None;
+
+    while({ i < n and { early_outcome.is_none() } and { fail.is_none() } }) {
+        let arg = args[i].as_str();
+        let bs = arg.as_bytes();
+
+        if(end_of_opts) {
+            Vec::push(&mut positionals, String::from(arg));
+            i = i + 1usize
+        } else if(arg == "--") {
+            end_of_opts = true;
+            i = i + 1usize
+        } else if(arg == "--help" or { arg == "-h" }) {
+            early_outcome = Some(CliOutcome::HelpRequested(format_help(cfg, spec)));
+            i = n
+        } else if(arg == "--version" or { arg == "-V" }) {
+            early_outcome = Some(CliOutcome::VersionRequested(str_cat((spec.name.as_str(), " ", spec.version.as_str()))));
+            i = n
+        } else if(bs.len() > 2usize and { bs[0] == 45u8 } and { bs[1] == 45u8 }) {
+            // Long option: `--key=val`, `--key val`, `--flag`, or `--no-flag`
+            let rest = bytes_to_string(bs, 2usize, bs.len());
+            let rbs = rest.as_bytes();
+            match(find_eq_byte(rbs)) {
+                Some(eq_idx) =>
+                    let key = bytes_to_string(rbs, 0usize, eq_idx);
+                    let val = bytes_to_string(rbs, eq_idx + 1usize, rbs.len());
+                    match(assign_field(cfg, key.as_str(), val.as_str(), &mut seen)) {
+                        Ok(true) => i = i + 1usize,
+                        Ok(false) => fail = Some(cli_fail(spec, str_cat(("unknown option '--", key.as_str(), "'")))),
+                        Err(e) => fail = Some(cli_fail(spec, e))
+                    },
+                None =>
+                    let kind = query_field_kind(cfg, rest.as_str());
+                    if(kind == 1u8) {
+                        match(assign_field(cfg, rest.as_str(), "true", &mut seen)) {
+                            Ok(_) => i = i + 1usize,
+                            Err(e) => fail = Some(cli_fail(spec, e))
+                        }
+                    } else if(kind == 2u8) {
+                        if(i + 1usize >= n) {
+                            fail = Some(cli_fail(spec, str_cat(("option '--", rest.as_str(), "' requires a value"))))
+                        } else {
+                            let next_val = args[i + 1usize].as_str();
+                            match(assign_field(cfg, rest.as_str(), next_val, &mut seen)) {
+                                Ok(_) => i = i + 2usize,
+                                Err(e) => fail = Some(cli_fail(spec, e))
+                            }
+                        }
+                    } else if(rbs.len() > 3usize and { rbs[0] == 110u8 } and { rbs[1] == 111u8 } and { rbs[2] == 45u8 }) {
+                        // `--no-<flag>` boolean negation
+                        let base = bytes_to_string(rbs, 3usize, rbs.len());
+                        if(query_field_kind(cfg, base.as_str()) == 1u8) {
+                            match(assign_field(cfg, base.as_str(), "false", &mut seen)) {
+                                Ok(_) => i = i + 1usize,
+                                Err(e) => fail = Some(cli_fail(spec, e))
+                            }
+                        } else {
+                            fail = Some(cli_fail(spec, str_cat(("unknown option '--", rest.as_str(), "'"))))
+                        }
+                    } else {
+                        fail = Some(cli_fail(spec, str_cat(("unknown option '--", rest.as_str(), "'"))))
+                    }
+            }
+        } else if(bs.len() > 1usize and { bs[0] == 45u8 }) {
+            // Short option(s): `-v`, `-p 8080`, `-p=8080`, or combined `-vq`
+            let rest = bytes_to_string(bs, 1usize, bs.len());
+            let rbs = rest.as_bytes();
+            if(rbs.len() >= 2usize and { rbs[1] == 61u8 }) {
+                let ch = bytes_to_string(rbs, 0usize, 1usize);
+                let val = bytes_to_string(rbs, 2usize, rbs.len());
+                match(find_field_by_short(spec, ch.as_str())) {
+                    Some(fname) => match(assign_field(cfg, fname, val.as_str(), &mut seen)) {
+                        Ok(_) => i = i + 1usize,
+                        Err(e) => fail = Some(cli_fail(spec, e))
+                    },
+                    None => fail = Some(cli_fail(spec, str_cat(("unknown short option '-", ch.as_str(), "'"))))
+                }
+            } else if(rbs.len() == 1usize) {
+                let ch = rest.as_str();
+                match(find_field_by_short(spec, ch)) {
+                    None => fail = Some(cli_fail(spec, str_cat(("unknown short option '-", ch, "'")))),
+                    Some(fname) =>
+                        let kind = query_field_kind(cfg, fname);
+                        if(kind == 1u8) {
+                            match(assign_field(cfg, fname, "true", &mut seen)) {
+                                Ok(_) => i = i + 1usize,
+                                Err(e) => fail = Some(cli_fail(spec, e))
+                            }
+                        } else if(i + 1usize >= n) {
+                            fail = Some(cli_fail(spec, str_cat(("option '-", ch, "' requires a value"))))
+                        } else {
+                            let next_val = args[i + 1usize].as_str();
+                            match(assign_field(cfg, fname, next_val, &mut seen)) {
+                                Ok(_) => i = i + 2usize,
+                                Err(e) => fail = Some(cli_fail(spec, e))
+                            }
+                        }
+                }
+            } else {
+                // Combined short boolean flags like `-vq`
+                let mut k = 0usize;
+                while({ k < rbs.len() and { fail.is_none() } }) {
+                    let ch = bytes_to_string(rbs, k, k + 1usize);
+                    match(find_field_by_short(spec, ch.as_str())) {
+                        None => fail = Some(cli_fail(spec, str_cat(("unknown short option '-", ch.as_str(), "'")))),
+                        Some(fname) =>
+                            if(query_field_kind(cfg, fname) == 1u8) {
+                                match(assign_field(cfg, fname, "true", &mut seen)) {
+                                    Ok(_) => k = k + 1usize,
+                                    Err(e) => fail = Some(cli_fail(spec, e))
+                                }
+                            } else {
+                                fail = Some(cli_fail(spec, str_cat(("option '-", ch.as_str(), "' requires a value and cannot be combined"))))
+                            }
+                    }
+                };
+                when(fail.is_none()) { i = i + 1usize }
+            }
+        } else {
+            // Subcommand or positional argument
+            if(spec.subcommands.len() > 0usize and { subcommand.is_none() }) {
+                if(has_subcommand(spec, arg)) {
+                    subcommand = Some(String::from(arg));
+                    let mut j = i + 1usize;
+                    while({ j < n }) {
+                        Vec::push(&mut sub_args, clone(&args[j]));
+                        j = j + 1usize
+                    };
+                    i = n
+                } else {
+                    fail = Some(cli_fail(spec, str_cat(("unknown subcommand '", arg, "'"))))
+                }
+            } else if(spec.allow_positionals) {
+                Vec::push(&mut positionals, String::from(arg));
+                i = i + 1usize
+            } else {
+                fail = Some(cli_fail(spec, str_cat(("unexpected positional argument '", arg, "'"))))
+            }
+        }
+    };
+
+    match(early_outcome) {
+        Some(out) => Ok(out),
+        None => match(fail) {
+            Some(e) => Err(e),
+            None =>
+                // Enforce required fields
+                let mut req_err: Option<CliError> = None;
+                for_n(spec.fields.len()) { k =>
+                    when(req_err.is_none()) {
+                        let m = &spec.fields[k];
+                        when(m.required and { not(vec_contains_str(&seen, m.field.as_str())) }) {
+                            req_err = Some(cli_fail(spec, str_cat(("missing required option '--", to_kebab_case(m.field.as_str()).as_str(), "'"))))
+                        }
+                    }
+                };
+                match(req_err) {
+                    Some(e) => Err(e),
+                    None => Ok(CliOutcome::Parsed(CliParsed {
+                        positionals: positionals,
+                        subcommand: subcommand,
+                        sub_args: sub_args
+                    }))
+                }
+        }
+    }
+}
+
+pub fn parse_args_simple<T>(cfg: &mut T, app_name: &str, args: &Vec<String>) -> Result<CliOutcome, CliError> {
+    let spec = AppSpec::new(app_name, "0.1.0", "");
+    parse_args(cfg, &spec, args)
+}
+
+pub fn parse_subcommand<T>(
+    cfg: &mut T,
+    parent_name: &str,
+    sub_name: &str,
+    sub_spec: &AppSpec,
+    parsed: &CliParsed
+) -> Result<CliOutcome, CliError> {
+    let full_name = str_cat((parent_name, " ", sub_name));
+    let mut scoped = AppSpec {
+        name: full_name,
+        version: clone(&sub_spec.version),
+        about: clone(&sub_spec.about),
+        fields: Vec::with_capacity(sub_spec.fields.len()),
+        subcommands: Vec::new(),
+        allow_positionals: sub_spec.allow_positionals
+    };
+    for_n(sub_spec.fields.len()) { i =>
+        let f = &sub_spec.fields[i];
+        Vec::push(&mut scoped.fields, FieldMeta {
+            field: clone(&f.field),
+            short: clone(&f.short),
+            help: clone(&f.help),
+            required: f.required
+        })
+    };
+    parse_args(cfg, &scoped, &parsed.sub_args)
+}

@@ -1,0 +1,818 @@
+// RFC 8949 Compact Binary CBOR Encoder/Decoder + Zero-Macro Reflection Codec.
+//
+// Supports all 8 CBOR major types (0..7):
+//   0: Unsigned integer (0..2^64-1)
+//   1: Negative integer (-1 - n)
+//   2: Byte string (`Vec<u8>`)
+//   3: UTF-8 text string (`String`)
+//   4: Array (`Vec<CborValue>`)
+//   5: Map (`Vec<(CborValue, CborValue)>`)
+//   6: Semantic Tag (`u64` + tagged item)
+//   7: Simple values (`false`, `true`, `null`) & IEEE-754 floats (f16/f32/f64)
+//
+// Plus `to_cbor_struct(&v)` (`for_fields`) and `from_cbor_struct(&mut v, bytes)`
+// (`for_fields_mut`) with zero macros, including nested structs and `Spread` tuples.
+
+use std::vec::{Vec};
+use std::comptime::{for_fields, for_fields_mut};
+use std::reflect::{Reflect, describe, Described};
+use std::value::{Default};
+
+// ================================================================
+// 1. CBOR VALUE & ERROR TYPES
+// ================================================================
+
+pub enum CborValue {
+    Unsigned(u64),
+    Negative(i64),
+    Bytes(Vec<u8>),
+    Text(String),
+    Array(Vec<CborValue>),
+    Map(Vec<(CborValue, CborValue)>),
+    Tag(u64, Vec<CborValue>),
+    Bool(Bool),
+    Null,
+    Float(f64)
+}
+
+pub struct CborError {
+    pub offset: usize,
+    pub msg: String
+}
+
+pub fn cbor_err(offset: usize, msg: &str) -> CborError {
+    CborError { offset: offset, msg: String::from(msg) }
+}
+
+pub fn cbor_err_owned(offset: usize, msg: String) -> CborError {
+    CborError { offset: offset, msg: msg }
+}
+
+impl CborValue {
+    pub fn as_i64(v: &CborValue) -> Option<i64> {
+        match(v) {
+            CborValue::Unsigned(u) => if(*u <= 9223372036854775807u64) { Some(*u as i64) } else { None },
+            CborValue::Negative(n) => Some(*n),
+            _ => None
+        }
+    }
+
+    pub fn as_u64(v: &CborValue) -> Option<u64> {
+        match(v) { CborValue::Unsigned(u) => Some(*u), _ => None }
+    }
+
+    pub fn as_f64(v: &CborValue) -> Option<f64> {
+        match(v) {
+            CborValue::Float(f) => Some(*f),
+            CborValue::Unsigned(u) => Some(*u as f64),
+            CborValue::Negative(n) => Some(*n as f64),
+            _ => None
+        }
+    }
+
+    pub fn as_bool(v: &CborValue) -> Option<Bool> {
+        match(v) { CborValue::Bool(b) => Some(*b), _ => None }
+    }
+
+    pub fn as_text<'a>(v: &'a CborValue) -> Option<&'a str> {
+        match(v) { CborValue::Text(s) => Some(s.as_str()), _ => None }
+    }
+
+    pub fn as_bytes<'a>(v: &'a CborValue) -> Option<&'a Vec<u8>> {
+        match(v) { CborValue::Bytes(bs) => Some(bs), _ => None }
+    }
+
+    pub fn as_array<'a>(v: &'a CborValue) -> Option<&'a Vec<CborValue>> {
+        match(v) { CborValue::Array(xs) => Some(xs), _ => None }
+    }
+
+    pub fn get_text<'a>(v: &'a CborValue, key: &str) -> Option<&'a CborValue> {
+        match(v) {
+            CborValue::Map(entries) => cbor_map_find_text(entries, key, 0usize),
+            _ => None
+        }
+    }
+}
+
+fn cbor_map_find_text<'a>(entries: &'a Vec<(CborValue, CborValue)>, key: &str, i: usize) -> Option<&'a CborValue> {
+    if(i >= entries.len()) { None } else {
+        let e = &entries[i];
+        let matched = match(&e.0) { CborValue::Text(k) => k.as_str() == key, _ => false };
+        if(matched) { Some(&e.1) } else { tail cbor_map_find_text(entries, key, i + 1usize) }
+    }
+}
+
+pub fn cbor_clone(v: &CborValue) -> CborValue {
+    match(v) {
+        CborValue::Unsigned(u) => CborValue::Unsigned(*u),
+        CborValue::Negative(n) => CborValue::Negative(*n),
+        CborValue::Bytes(bs) =>
+            let mut out = Vec::with_capacity(bs.len());
+            for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+            CborValue::Bytes(out),
+        CborValue::Text(s) => CborValue::Text(clone(s)),
+        CborValue::Array(xs) =>
+            let mut out = Vec::with_capacity(xs.len());
+            for_n(xs.len()) { i => Vec::push(&mut out, cbor_clone(&xs[i])) };
+            CborValue::Array(out),
+        CborValue::Map(entries) =>
+            let mut out = Vec::with_capacity(entries.len());
+            for_n(entries.len()) { i =>
+                let e = &entries[i];
+                Vec::push(&mut out, (cbor_clone(&e.0), cbor_clone(&e.1)))
+            };
+            CborValue::Map(out),
+        CborValue::Tag(t, inner) =>
+            let mut out = Vec::with_capacity(inner.len());
+            for_n(inner.len()) { i => Vec::push(&mut out, cbor_clone(&inner[i])) };
+            CborValue::Tag(*t, out),
+        CborValue::Bool(b) => CborValue::Bool(*b),
+        CborValue::Null => CborValue::Null,
+        CborValue::Float(f) => CborValue::Float(*f)
+    }
+}
+
+pub fn cbor_eq(a: &CborValue, b: &CborValue) -> Bool {
+    match(a) {
+        CborValue::Unsigned(x) => match(b) { CborValue::Unsigned(y) => *x == *y, _ => false },
+        CborValue::Negative(x) => match(b) { CborValue::Negative(y) => *x == *y, _ => false },
+        CborValue::Bytes(xs) => match(b) {
+            CborValue::Bytes(ys) =>
+                if(xs.len() != ys.len()) { false } else {
+                    let mut ok = true;
+                    for_n(xs.len()) { i => when(xs[i] != ys[i]) { ok = false } };
+                    ok
+                },
+            _ => false
+        },
+        CborValue::Text(x) => match(b) { CborValue::Text(y) => x.as_str() == y.as_str(), _ => false },
+        CborValue::Array(xs) => match(b) {
+            CborValue::Array(ys) =>
+                if(xs.len() != ys.len()) { false } else {
+                    let mut ok = true;
+                    for_n(xs.len()) { i => when(ok and { not(cbor_eq(&xs[i], &ys[i])) }) { ok = false } };
+                    ok
+                },
+            _ => false
+        },
+        CborValue::Map(xs) => match(b) {
+            CborValue::Map(ys) =>
+                if(xs.len() != ys.len()) { false } else {
+                    let mut ok = true;
+                    for_n(xs.len()) { i =>
+                        when(ok) {
+                            let ex = &xs[i];
+                            let ey = &ys[i];
+                            when(not(cbor_eq(&ex.0, &ey.0) and { cbor_eq(&ex.1, &ey.1) })) { ok = false }
+                        }
+                    };
+                    ok
+                },
+            _ => false
+        },
+        CborValue::Tag(t1, x1) => match(b) {
+            CborValue::Tag(t2, x2) =>
+                if(*t1 != *t2 or { x1.len() != x2.len() }) { false } else {
+                    let mut ok = true;
+                    for_n(x1.len()) { i => when(ok and { not(cbor_eq(&x1[i], &x2[i])) }) { ok = false } };
+                    ok
+                },
+            _ => false
+        },
+        CborValue::Bool(x) => match(b) { CborValue::Bool(y) => *x == *y, _ => false },
+        CborValue::Null => match(b) { CborValue::Null => true, _ => false },
+        CborValue::Float(x) => match(b) { CborValue::Float(y) => *x == *y, _ => false }
+    }
+}
+
+// ================================================================
+// 2. RFC 8949 BINARY ENCODER
+// ================================================================
+
+fn write_head(major: u8, val: u64, out: &mut Vec<u8>) {
+    let hi = int_shl(major, 5u8);
+    if(val < 24u64) {
+        Vec::push(out, int_or(hi, val as u8))
+    } else if(val <= 255u64) {
+        Vec::push(out, int_or(hi, 24u8));
+        Vec::push(out, val as u8)
+    } else if(val <= 65535u64) {
+        Vec::push(out, int_or(hi, 25u8));
+        Vec::push(out, int_and(int_shr(val, 8u64), 255u64) as u8);
+        Vec::push(out, int_and(val, 255u64) as u8)
+    } else if(val <= 4294967295u64) {
+        Vec::push(out, int_or(hi, 26u8));
+        Vec::push(out, int_and(int_shr(val, 24u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 16u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 8u64), 255u64) as u8);
+        Vec::push(out, int_and(val, 255u64) as u8)
+    } else {
+        Vec::push(out, int_or(hi, 27u8));
+        Vec::push(out, int_and(int_shr(val, 56u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 48u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 40u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 32u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 24u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 16u64), 255u64) as u8);
+        Vec::push(out, int_and(int_shr(val, 8u64), 255u64) as u8);
+        Vec::push(out, int_and(val, 255u64) as u8)
+    }
+}
+
+fn write_i64_cbor(n: i64, out: &mut Vec<u8>) {
+    if(n >= 0) {
+        write_head(0u8, n as u64, out)
+    } else {
+        // RFC 8949 major type 1 encodes (-1 - arg), so arg = -(n + 1)
+        let arg = (-(n + 1)) as u64;
+        write_head(1u8, arg, out)
+    }
+}
+
+fn write_text_cbor(s: &str, out: &mut Vec<u8>) {
+    let bs = s.as_bytes();
+    write_head(3u8, bs.len() as u64, out);
+    for_n(bs.len()) { i => Vec::push(out, bs[i]) }
+}
+
+fn write_f64_cbor(f: f64, out: &mut Vec<u8>) {
+    Vec::push(out, 0xFBu8); // major 7, additional 27 (IEEE 754 float64)
+    let bits = f64::to_bits(f);
+    Vec::push(out, int_and(int_shr(bits, 56u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 48u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 40u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 32u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 24u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 16u64), 255u64) as u8);
+    Vec::push(out, int_and(int_shr(bits, 8u64), 255u64) as u8);
+    Vec::push(out, int_and(bits, 255u64) as u8)
+}
+
+pub fn write_cbor_value(v: &CborValue, out: &mut Vec<u8>) {
+    match(v) {
+        CborValue::Unsigned(u) => write_head(0u8, *u, out),
+        CborValue::Negative(n) => write_i64_cbor(*n, out),
+        CborValue::Bytes(bs) =>
+            write_head(2u8, bs.len() as u64, out);
+            for_n(bs.len()) { i => Vec::push(out, bs[i]) },
+        CborValue::Text(s) => write_text_cbor(s.as_str(), out),
+        CborValue::Array(xs) =>
+            write_head(4u8, xs.len() as u64, out);
+            for_n(xs.len()) { i => write_cbor_value(&xs[i], out) },
+        CborValue::Map(entries) =>
+            write_head(5u8, entries.len() as u64, out);
+            for_n(entries.len()) { i =>
+                let e = &entries[i];
+                write_cbor_value(&e.0, out);
+                write_cbor_value(&e.1, out)
+            },
+        CborValue::Tag(tag, inner) =>
+            write_head(6u8, *tag, out);
+            if(inner.len() > 0usize) { write_cbor_value(&inner[0], out) }
+            else { Vec::push(out, 0xF6u8) },
+        CborValue::Bool(b) => Vec::push(out, if(*b) { 0xF5u8 } else { 0xF4u8 }),
+        CborValue::Null => Vec::push(out, 0xF6u8),
+        CborValue::Float(f) => write_f64_cbor(*f, out)
+    }
+}
+
+pub fn encode_cbor(v: &CborValue) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_cbor_value(v, &mut out);
+    out
+}
+
+// ================================================================
+// 3. RFC 8949 BINARY DECODER
+// ================================================================
+
+const MAX_CBOR_DEPTH: usize = 128usize;
+
+fn read_u16_be(bs: &[u8], pos: usize) -> u64 {
+    int_or(int_shl(bs[pos] as u64, 8u64), bs[pos + 1usize] as u64)
+}
+
+fn read_u32_be(bs: &[u8], pos: usize) -> u64 {
+    int_or(
+        int_or(int_shl(bs[pos] as u64, 24u64), int_shl(bs[pos + 1usize] as u64, 16u64)),
+        int_or(int_shl(bs[pos + 2usize] as u64, 8u64), bs[pos + 3usize] as u64)
+    )
+}
+
+fn read_u64_be(bs: &[u8], pos: usize) -> u64 {
+    int_or(int_shl(read_u32_be(bs, pos), 32u64), read_u32_be(bs, pos + 4usize))
+}
+
+fn read_arg(bs: &[u8], pos: &mut usize, addl: u8) -> Result<u64, CborError> {
+    if(addl < 24u8) { Ok(addl as u64) }
+    else if(addl == 24u8) {
+        if(*pos + 1usize > bs.len()) { Err(cbor_err(*pos, "truncated 1-byte CBOR argument")) }
+        else { let v = bs[*pos] as u64; *pos = *pos + 1usize; Ok(v) }
+    } else if(addl == 25u8) {
+        if(*pos + 2usize > bs.len()) { Err(cbor_err(*pos, "truncated 2-byte CBOR argument")) }
+        else { let v = read_u16_be(bs, *pos); *pos = *pos + 2usize; Ok(v) }
+    } else if(addl == 26u8) {
+        if(*pos + 4usize > bs.len()) { Err(cbor_err(*pos, "truncated 4-byte CBOR argument")) }
+        else { let v = read_u32_be(bs, *pos); *pos = *pos + 4usize; Ok(v) }
+    } else if(addl == 27u8) {
+        if(*pos + 8usize > bs.len()) { Err(cbor_err(*pos, "truncated 8-byte CBOR argument")) }
+        else { let v = read_u64_be(bs, *pos); *pos = *pos + 8usize; Ok(v) }
+    } else {
+        Err(cbor_err(*pos, "unsupported CBOR additional info"))
+    }
+}
+
+fn decode_half_float(half: u64) -> f64 {
+    let sign = int_and(int_shr(half, 15u64), 1u64);
+    let exp = int_and(int_shr(half, 10u64), 31u64);
+    let mant = int_and(half, 1023u64);
+    let f_bits = if(exp == 0u64) {
+        if(mant == 0u64) {
+            int_shl(sign, 63u64)
+        } else {
+            // Subnormal half-float: mant * 2^-24
+            let mut m = mant;
+            let mut e: u64 = 1023u64 - 14u64;
+            while({ int_and(m, 1024u64) == 0u64 }) {
+                m = int_shl(m, 1u64);
+                e = e - 1u64
+            };
+            let norm_m = int_and(m, 1023u64);
+            int_or(int_shl(sign, 63u64), int_or(int_shl(e, 52u64), int_shl(norm_m, 42u64)))
+        }
+    } else if(exp == 31u64) {
+        int_or(int_shl(sign, 63u64), int_or(int_shl(2047u64, 52u64), int_shl(mant, 42u64)))
+    } else {
+        let e64 = exp + (1023u64 - 15u64);
+        int_or(int_shl(sign, 63u64), int_or(int_shl(e64, 52u64), int_shl(mant, 42u64)))
+    };
+    f64::from_bits(f_bits)
+}
+
+fn decode_single_float(bits32: u64) -> f64 {
+    let sign = int_and(int_shr(bits32, 31u64), 1u64);
+    let exp = int_and(int_shr(bits32, 23u64), 255u64);
+    let mant = int_and(bits32, 8388607u64);
+    let f_bits = if(exp == 0u64) {
+        if(mant == 0u64) {
+            int_shl(sign, 63u64)
+        } else {
+            let mut m = mant;
+            let mut e: u64 = 1023u64 - 126u64;
+            while({ int_and(m, 8388608u64) == 0u64 }) {
+                m = int_shl(m, 1u64);
+                e = e - 1u64
+            };
+            let norm_m = int_and(m, 8388607u64);
+            int_or(int_shl(sign, 63u64), int_or(int_shl(e, 52u64), int_shl(norm_m, 29u64)))
+        }
+    } else if(exp == 255u64) {
+        int_or(int_shl(sign, 63u64), int_or(int_shl(2047u64, 52u64), int_shl(mant, 29u64)))
+    } else {
+        let e64 = exp + (1023u64 - 127u64);
+        int_or(int_shl(sign, 63u64), int_or(int_shl(e64, 52u64), int_shl(mant, 29u64)))
+    };
+    f64::from_bits(f_bits)
+}
+
+fn decode_cbor_item(bs: &[u8], pos: &mut usize, depth: usize) -> Result<CborValue, CborError> {
+    if(depth >= MAX_CBOR_DEPTH) {
+        Err(cbor_err(*pos, "maximum CBOR nesting depth exceeded"))
+    } else if(*pos >= bs.len()) {
+        Err(cbor_err(*pos, "unexpected end of CBOR input"))
+    } else {
+        let hdr = bs[*pos];
+        *pos = *pos + 1usize;
+        let major = int_shr(hdr, 5u8);
+        let addl = int_and(hdr, 31u8);
+        if(major == 0u8) {
+            match(read_arg(bs, pos, addl)) {
+                Ok(u) => Ok(CborValue::Unsigned(u)),
+                Err(e) => Err(e)
+            }
+        } else if(major == 1u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(u) =>
+                    if(u > 9223372036854775807u64) {
+                        Err(cbor_err(*pos, "CBOR negative integer overflows i64"))
+                    } else {
+                        Ok(CborValue::Negative(-1 - (u as i64)))
+                    }
+            }
+        } else if(major == 2u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(len64) =>
+                    let len = len64 as usize;
+                    if(*pos + len > bs.len()) {
+                        Err(cbor_err(*pos, "truncated CBOR byte string"))
+                    } else {
+                        let mut out = Vec::with_capacity(len);
+                        for_n(len) { i => Vec::push(&mut out, bs[*pos + i]) };
+                        *pos = *pos + len;
+                        Ok(CborValue::Bytes(out))
+                    }
+            }
+        } else if(major == 3u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(len64) =>
+                    let len = len64 as usize;
+                    if(*pos + len > bs.len()) {
+                        Err(cbor_err(*pos, "truncated CBOR text string"))
+                    } else {
+                        let mut raw = Vec::with_capacity(len);
+                        for_n(len) { i => Vec::push(&mut raw, bs[*pos + i]) };
+                        *pos = *pos + len;
+                        match(String::from_utf8(raw)) {
+                            Ok(s) => Ok(CborValue::Text(s)),
+                            Err(_) => Err(cbor_err(*pos, "invalid UTF-8 in CBOR text string"))
+                        }
+                    }
+            }
+        } else if(major == 4u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(len64) =>
+                    let len = len64 as usize;
+                    let mut items = Vec::with_capacity(len);
+                    let mut fail: Option<CborError> = None;
+                    for_n(len) { _ =>
+                        when(fail.is_none()) {
+                            match(decode_cbor_item(bs, pos, depth + 1usize)) {
+                                Ok(v) => Vec::push(&mut items, v),
+                                Err(e) => fail = Some(e)
+                            }
+                        }
+                    };
+                    match(fail) { Some(e) => Err(e), None => Ok(CborValue::Array(items)) }
+            }
+        } else if(major == 5u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(len64) =>
+                    let len = len64 as usize;
+                    let mut entries = Vec::with_capacity(len);
+                    let mut fail: Option<CborError> = None;
+                    for_n(len) { _ =>
+                        when(fail.is_none()) {
+                            match(decode_cbor_item(bs, pos, depth + 1usize)) {
+                                Err(e) => fail = Some(e),
+                                Ok(k) => match(decode_cbor_item(bs, pos, depth + 1usize)) {
+                                    Err(e) => fail = Some(e),
+                                    Ok(v) => Vec::push(&mut entries, (k, v))
+                                }
+                            }
+                        }
+                    };
+                    match(fail) { Some(e) => Err(e), None => Ok(CborValue::Map(entries)) }
+            }
+        } else if(major == 6u8) {
+            match(read_arg(bs, pos, addl)) {
+                Err(e) => Err(e),
+                Ok(tag) => match(decode_cbor_item(bs, pos, depth + 1usize)) {
+                    Err(e) => Err(e),
+                    Ok(v) =>
+                        let mut box_vec = Vec::with_capacity(1usize);
+                        Vec::push(&mut box_vec, v);
+                        Ok(CborValue::Tag(tag, box_vec))
+                }
+            }
+        } else {
+            // major == 7: simple values & floats
+            if(addl == 20u8) { Ok(CborValue::Bool(false)) }
+            else if(addl == 21u8) { Ok(CborValue::Bool(true)) }
+            else if(addl == 22u8 or { addl == 23u8 }) { Ok(CborValue::Null) }
+            else if(addl == 25u8) {
+                if(*pos + 2usize > bs.len()) { Err(cbor_err(*pos, "truncated CBOR float16")) }
+                else {
+                    let h = read_u16_be(bs, *pos);
+                    *pos = *pos + 2usize;
+                    Ok(CborValue::Float(decode_half_float(h)))
+                }
+            } else if(addl == 26u8) {
+                if(*pos + 4usize > bs.len()) { Err(cbor_err(*pos, "truncated CBOR float32")) }
+                else {
+                    let b = read_u32_be(bs, *pos);
+                    *pos = *pos + 4usize;
+                    Ok(CborValue::Float(decode_single_float(b)))
+                }
+            } else if(addl == 27u8) {
+                if(*pos + 8usize > bs.len()) { Err(cbor_err(*pos, "truncated CBOR float64")) }
+                else {
+                    let b = read_u64_be(bs, *pos);
+                    *pos = *pos + 8usize;
+                    Ok(CborValue::Float(f64::from_bits(b)))
+                }
+            } else {
+                Err(cbor_err(*pos, "unsupported CBOR simple value"))
+            }
+        }
+    }
+}
+
+pub fn decode_cbor(bs: &[u8]) -> Result<CborValue, CborError> {
+    let mut pos = 0usize;
+    match(decode_cbor_item(bs, &mut pos, 0usize)) {
+        Err(e) => Err(e),
+        Ok(v) =>
+            if(pos < bs.len()) {
+                Err(cbor_err(pos, "trailing bytes after CBOR value"))
+            } else {
+                Ok(v)
+            }
+    }
+}
+
+// ================================================================
+// 4. ZERO-MACRO STRUCT CBOR CODEC (`for_fields` / `for_fields_mut` / `Spread`)
+// ================================================================
+
+pub trait CborEncode {
+    fn encode_cbor_into(&Self, out: &mut Vec<u8>)
+}
+
+impl CborEncode for i8 { fn encode_cbor_into(v: &i8, out: &mut Vec<u8>) { write_i64_cbor(*v as i64, out) } }
+impl CborEncode for i16 { fn encode_cbor_into(v: &i16, out: &mut Vec<u8>) { write_i64_cbor(*v as i64, out) } }
+impl CborEncode for i32 { fn encode_cbor_into(v: &i32, out: &mut Vec<u8>) { write_i64_cbor(*v as i64, out) } }
+impl CborEncode for i64 { fn encode_cbor_into(v: &i64, out: &mut Vec<u8>) { write_i64_cbor(*v, out) } }
+impl CborEncode for isize { fn encode_cbor_into(v: &isize, out: &mut Vec<u8>) { write_i64_cbor(*v as i64, out) } }
+impl CborEncode for u8 { fn encode_cbor_into(v: &u8, out: &mut Vec<u8>) { write_head(0u8, *v as u64, out) } }
+impl CborEncode for u16 { fn encode_cbor_into(v: &u16, out: &mut Vec<u8>) { write_head(0u8, *v as u64, out) } }
+impl CborEncode for u32 { fn encode_cbor_into(v: &u32, out: &mut Vec<u8>) { write_head(0u8, *v as u64, out) } }
+impl CborEncode for u64 { fn encode_cbor_into(v: &u64, out: &mut Vec<u8>) { write_head(0u8, *v, out) } }
+impl CborEncode for usize { fn encode_cbor_into(v: &usize, out: &mut Vec<u8>) { write_head(0u8, *v as u64, out) } }
+impl CborEncode for f32 { fn encode_cbor_into(v: &f32, out: &mut Vec<u8>) { write_f64_cbor(*v as f64, out) } }
+impl CborEncode for f64 { fn encode_cbor_into(v: &f64, out: &mut Vec<u8>) { write_f64_cbor(*v, out) } }
+impl CborEncode for String { fn encode_cbor_into(v: &String, out: &mut Vec<u8>) { write_text_cbor(v.as_str(), out) } }
+impl<'a> CborEncode for StrRef<'a> { fn encode_cbor_into(v: &StrRef<'a>, out: &mut Vec<u8>) { write_text_cbor(*v, out) } }
+impl CborEncode for Result<(), ()> { fn encode_cbor_into(v: &Result<(), ()>, out: &mut Vec<u8>) { Vec::push(out, if(*v) { 0xF5u8 } else { 0xF4u8 }) } }
+impl<T> CborEncode for Result<T, ()> where T: CborEncode {
+    fn encode_cbor_into(v: &Result<T, ()>, out: &mut Vec<u8>) {
+        match(v) { Some(inner) => CborEncode::encode_cbor_into(inner, out), None => Vec::push(out, 0xF6u8) }
+    }
+}
+impl CborEncode for Vec<u8> {
+    fn encode_cbor_into(v: &Vec<u8>, out: &mut Vec<u8>) {
+        write_head(2u8, v.len() as u64, out);
+        for_n(v.len()) { i => Vec::push(out, v[i]) }
+    }
+}
+impl<T> CborEncode for Vec<T> where T: CborEncode {
+    fn encode_cbor_into(v: &Vec<T>, out: &mut Vec<u8>) {
+        write_head(4u8, v.len() as u64, out);
+        for_n(v.len()) { i => CborEncode::encode_cbor_into(&v[i], out) }
+    }
+}
+impl CborEncode for CborValue {
+    fn encode_cbor_into(v: &CborValue, out: &mut Vec<u8>) { write_cbor_value(v, out) }
+}
+impl CborEncode for () {
+    fn encode_cbor_into(_v: &(), out: &mut Vec<u8>) { Vec::push(out, 0xF6u8) }
+}
+
+// Variadic `Spread` tuple CBOR encoding via `with_spread_ref`!
+pub trait CborTupleEncode {
+    fn cbor_tuple_len(&Self) -> u64
+    fn cbor_tuple_write(&Self, out: &mut Vec<u8>)
+}
+impl CborTupleEncode for () {
+    fn cbor_tuple_len(_v: &()) -> u64 { 0u64 }
+    fn cbor_tuple_write(_v: &(), _out: &mut Vec<u8>) { () }
+}
+impl<H, ..R> CborTupleEncode for (H, ..R) where H: CborEncode, (..R): CborTupleEncode, R: Spread {
+    fn cbor_tuple_len(v: &(H, ..R)) -> u64 {
+        with_spread_ref(v, fn(_h, r) { 1u64 + CborTupleEncode::cbor_tuple_len(r) })
+    }
+    fn cbor_tuple_write(v: &(H, ..R), out: &mut Vec<u8>) {
+        with_spread_ref(v, fn(h, r) {
+            CborEncode::encode_cbor_into(h, out);
+            CborTupleEncode::cbor_tuple_write(r, out)
+        })
+    }
+}
+impl<H, ..R> CborEncode for (H, ..R) where H: CborEncode, (..R): CborTupleEncode, R: Spread {
+    fn encode_cbor_into(v: &(H, ..R), out: &mut Vec<u8>) {
+        write_head(4u8, CborTupleEncode::cbor_tuple_len(v), out);
+        CborTupleEncode::cbor_tuple_write(v, out)
+    }
+}
+
+fn encode_described_cbor(d: &Described, out: &mut Vec<u8>) {
+    match(d) {
+        Described::NoValue => Vec::push(out, 0xF6u8),
+        Described::FlagValue(b) => Vec::push(out, if(*b) { 0xF5u8 } else { 0xF4u8 }),
+        Described::WholeValue(n) => write_i64_cbor(*n, out),
+        Described::FloatValue(f) => write_f64_cbor(*f, out),
+        Described::CharValue(c) => write_text_cbor(to_string(c).as_str(), out),
+        Described::TextValue(s) => write_text_cbor(s.as_str(), out),
+        Described::ListValue(xs) =>
+            write_head(4u8, xs.len() as u64, out);
+            for_n(xs.len()) { i => encode_described_cbor(&xs[i], out) },
+        Described::StructValue(_, fs) =>
+            write_head(5u8, fs.len() as u64, out);
+            for_n(fs.len()) { i =>
+                let entry = &fs[i];
+                write_text_cbor(entry.0, out);
+                encode_described_cbor(&entry.1, out)
+            },
+        Described::OpaqueValue(_) => Vec::push(out, 0xF6u8)
+    }
+}
+
+impl<T> CborEncode for T where T: Reflect {
+    fn encode_cbor_into(v: &T, out: &mut Vec<u8>) {
+        encode_described_cbor(&describe(v), out)
+    }
+}
+
+pub fn to_cbor_struct<T>(v: &T) -> Vec<u8> {
+    let mut count = 0u64;
+    for_fields(v) { _name, _field => count = count + 1u64 };
+    let mut out = Vec::new();
+    write_head(5u8, count, &mut out);
+    for_fields(v) { name, field =>
+        write_text_cbor(name, &mut out);
+        CborEncode::encode_cbor_into(field, &mut out)
+    };
+    out
+}
+
+pub trait CborDecode {
+    fn decode_cbor_val(&mut Self, val: &CborValue) -> Result<(), CborError>
+}
+
+impl CborDecode for i64 {
+    fn decode_cbor_val(dst: &mut i64, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_i64(val)) { Some(n) => *dst = n; Ok(()), None => Err(cbor_err(0usize, "expected CBOR integer for i64")) }
+    }
+}
+impl CborDecode for i32 {
+    fn decode_cbor_val(dst: &mut i32, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_i64(val)) { Some(n) => *dst = n as i32; Ok(()), None => Err(cbor_err(0usize, "expected CBOR integer for i32")) }
+    }
+}
+impl CborDecode for u16 {
+    fn decode_cbor_val(dst: &mut u16, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_u64(val)) {
+            Some(u) => if(u <= 65535u64) { *dst = u as u16; Ok(()) } else { Err(cbor_err(0usize, "u16 out of range")) },
+            None => Err(cbor_err(0usize, "expected CBOR unsigned for u16"))
+        }
+    }
+}
+impl CborDecode for u32 {
+    fn decode_cbor_val(dst: &mut u32, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_u64(val)) {
+            Some(u) => if(u <= 4294967295u64) { *dst = u as u32; Ok(()) } else { Err(cbor_err(0usize, "u32 out of range")) },
+            None => Err(cbor_err(0usize, "expected CBOR unsigned for u32"))
+        }
+    }
+}
+impl CborDecode for u64 {
+    fn decode_cbor_val(dst: &mut u64, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_u64(val)) { Some(u) => *dst = u; Ok(()), None => Err(cbor_err(0usize, "expected CBOR unsigned for u64")) }
+    }
+}
+impl CborDecode for usize {
+    fn decode_cbor_val(dst: &mut usize, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_u64(val)) { Some(u) => *dst = u as usize; Ok(()), None => Err(cbor_err(0usize, "expected CBOR unsigned for usize")) }
+    }
+}
+impl CborDecode for f64 {
+    fn decode_cbor_val(dst: &mut f64, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_f64(val)) { Some(f) => *dst = f; Ok(()), None => Err(cbor_err(0usize, "expected CBOR float for f64")) }
+    }
+}
+impl CborDecode for f32 {
+    fn decode_cbor_val(dst: &mut f32, val: &CborValue) -> Result<(), CborError> {
+        match(CborValue::as_f64(val)) { Some(f) => *dst = f as f32; Ok(()), None => Err(cbor_err(0usize, "expected CBOR float for f32")) }
+    }
+}
+impl CborDecode for String {
+    fn decode_cbor_val(dst: &mut String, val: &CborValue) -> Result<(), CborError> {
+        match(val) { CborValue::Text(s) => *dst = clone(s); Ok(()), _ => Err(cbor_err(0usize, "expected CBOR text string")) }
+    }
+}
+impl CborDecode for Result<(), ()> {
+    fn decode_cbor_val(dst: &mut Result<(), ()>, val: &CborValue) -> Result<(), CborError> {
+        match(val) { CborValue::Bool(b) => *dst = *b; Ok(()), _ => Err(cbor_err(0usize, "expected CBOR bool")) }
+    }
+}
+impl<T> CborDecode for Result<T, ()> where T: Default, T: CborDecode {
+    fn decode_cbor_val(dst: &mut Result<T, ()>, val: &CborValue) -> Result<(), CborError> {
+        match(val) {
+            CborValue::Null => *dst = None; Ok(()),
+            _ =>
+                let mut inner: T = Default::default();
+                match(CborDecode::decode_cbor_val(&mut inner, val)) {
+                    Ok(_) => *dst = Some(inner); Ok(()),
+                    Err(e) => Err(e)
+                }
+        }
+    }
+}
+impl CborDecode for Vec<u8> {
+    fn decode_cbor_val(dst: &mut Vec<u8>, val: &CborValue) -> Result<(), CborError> {
+        match(val) {
+            CborValue::Bytes(bs) =>
+                let mut out = Vec::with_capacity(bs.len());
+                for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+                *dst = out;
+                Ok(()),
+            CborValue::Array(xs) =>
+                let mut out = Vec::with_capacity(xs.len());
+                let mut fail: Option<CborError> = None;
+                for_n(xs.len()) { i =>
+                    when(fail.is_none()) {
+                        match(CborValue::as_u64(&xs[i])) {
+                            Some(u) => if(u <= 255u64) { Vec::push(&mut out, u as u8) } else { fail = Some(cbor_err(0usize, "byte out of range")) },
+                            None => fail = Some(cbor_err(0usize, "expected byte element"))
+                        }
+                    }
+                };
+                match(fail) { Some(e) => Err(e), None => *dst = out; Ok(()) },
+            _ => Err(cbor_err(0usize, "expected CBOR byte string"))
+        }
+    }
+}
+impl<T> CborDecode for Vec<T> where T: Default, T: CborDecode {
+    fn decode_cbor_val(dst: &mut Vec<T>, val: &CborValue) -> Result<(), CborError> {
+        match(val) {
+            CborValue::Array(xs) =>
+                let mut out = Vec::with_capacity(xs.len());
+                let mut fail: Option<CborError> = None;
+                for_n(xs.len()) { i =>
+                    when(fail.is_none()) {
+                        let mut elem: T = Default::default();
+                        match(CborDecode::decode_cbor_val(&mut elem, &xs[i])) {
+                            Ok(_) => Vec::push(&mut out, elem),
+                            Err(e) => fail = Some(e)
+                        }
+                    }
+                };
+                match(fail) { Some(e) => Err(e), None => *dst = out; Ok(()) },
+            _ => Err(cbor_err(0usize, "expected CBOR array"))
+        }
+    }
+}
+
+// Variadic `Spread` tuple CBOR decoding via `for_fields_mut`!
+impl<H, ..R> CborDecode for (H, ..R) where R: Spread {
+    fn decode_cbor_val(dst: &mut (H, ..R), val: &CborValue) -> Result<(), CborError> {
+        match(val) {
+            CborValue::Array(xs) =>
+                let mut idx = 0usize;
+                let mut fail: Option<CborError> = None;
+                for_fields_mut(dst) { _name, elem =>
+                    when(fail.is_none()) {
+                        if(idx >= xs.len()) {
+                            fail = Some(cbor_err(0usize, "CBOR array too short for tuple"))
+                        } else {
+                            match(CborDecode::decode_cbor_val(elem, &xs[idx])) {
+                                Ok(_) => idx = idx + 1usize,
+                                Err(e) => fail = Some(e)
+                            }
+                        }
+                    }
+                };
+                match(fail) {
+                    Some(e) => Err(e),
+                    None => if(idx == xs.len()) { Ok(()) } else { Err(cbor_err(0usize, "CBOR array too long for tuple")) }
+                },
+            _ => Err(cbor_err(0usize, "expected CBOR array for tuple"))
+        }
+    }
+}
+
+impl<T> CborDecode for T where T: Reflect {
+    fn decode_cbor_val(dst: &mut T, val: &CborValue) -> Result<(), CborError> {
+        from_cbor_value_into(dst, val)
+    }
+}
+
+pub fn from_cbor_value_into<T>(dst: &mut T, val: &CborValue) -> Result<(), CborError> {
+    match(val) {
+        CborValue::Map(_) =>
+            let mut fail: Option<CborError> = None;
+            for_fields_mut(dst) { name, field =>
+                when(fail.is_none()) {
+                    when(CborValue::get_text(val, name)) { fv =>
+                        match(CborDecode::decode_cbor_val(field, fv)) {
+                            Ok(_) => (),
+                            Err(e) => fail = Some(cbor_err_owned(e.offset, str_cat(("field '", name, "': ", e.msg.as_str()))))
+                        }
+                    }
+                }
+            };
+            match(fail) { Some(e) => Err(e), None => Ok(()) },
+        _ => Err(cbor_err(0usize, "expected CBOR map for struct"))
+    }
+}
+
+pub fn from_cbor_struct<T>(dst: &mut T, bytes: &[u8]) -> Result<(), CborError> {
+    match(decode_cbor(bytes)) {
+        Ok(val) => from_cbor_value_into(dst, &val),
+        Err(e) => Err(e)
+    }
+}
