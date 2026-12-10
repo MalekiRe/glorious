@@ -6,12 +6,12 @@ use std::hash::{HashMap};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::syntax::{Kind, Tree, is_type, each_kid, each_own_tok, own_last_ident, own_has_text, first_type_kid};
 use crate::front::names::{Program, Target, refers_at, NO};
-use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD};
+use crate::front::names::{K_CTOR, K_TYPE, K_EFFECT, K_TRAIT, K_FIELD, K_METHOD};
 use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
 use crate::front::types::model::{Store, new_store, NONE, T_CON, T_TUPLE, T_PARAM, T_LIFE};
-use crate::front::types::model::{fresh, con, con0, tuple, reference, life, rigid, param, callable, effect, assoc, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
+use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
 pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
 impl Use<[0, *]> for GParam {}
@@ -21,7 +21,7 @@ pub struct Sig { pub ty: usize, pub gstart: usize, pub glen: usize, pub bstart: 
 impl Use<[0, *]> for Sig {}
 pub struct Ctor { pub ty_decl: usize, pub fields: usize, pub result: usize, pub nstart: usize, pub nlen: usize, pub named: Bool }
 impl Use<[0, *]> for Ctor {}
-pub struct TypeI { pub gstart: usize, pub glen: usize, pub alias: usize, pub head: usize }
+pub struct TypeI { pub gstart: usize, pub glen: usize, pub bstart: usize, pub blen: usize, pub alias: usize, pub head: usize }
 impl Use<[0, *]> for TypeI {}
 pub struct TraitI { pub decl: usize, pub gstart: usize, pub glen: usize, pub astart: usize, pub alen: usize }
 impl Use<[0, *]> for TraitI {}
@@ -57,7 +57,10 @@ pub struct Cx {
     pub bind_log: Vec<(usize, usize, usize, usize)>, pub self_ty: usize, pub ret_ty: usize,
     pub gx_names: Vec<usize>, pub gx_tys: Vec<usize>, pub out_spans: Vec<(usize, usize, usize)>, pub out_texts: Vec<String>,
     pub trial_failed: Bool, pub effs: Vec<usize>, pub eff_spans: Vec<(usize, usize)>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
-    pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir, pub in_unsafe: Bool
+    pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir, pub in_unsafe: Bool,
+    pub int_lits: Vec<(usize, usize, usize, Bool)>, pub as_checks: Vec<(usize, usize)>, pub mut_locals: Vec<usize>,
+    pub neg_impls: Vec<(usize, usize, usize, usize)>, pub eff_rows: Vec<(usize, usize)>,
+    pub outlives: Vec<(usize, usize)>, pub life_names: Vec<(usize, String)>
 }
 
 pub struct Gx { pub module: usize, pub file: usize, pub names: Vec<usize>, pub tys: Vec<usize>, pub self_ty: usize, pub trait_decl: usize, pub holes: Bool, pub bstart: usize }
@@ -75,7 +78,10 @@ pub fn new_cx(p: &Program) -> Cx {
          fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(), bind_log: Vec::new(),
          self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(),
          trial_failed: false, effs: Vec::new(), eff_spans: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
-         projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir(), in_unsafe: false }
+         projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir(), in_unsafe: false,
+         int_lits: Vec::new(), as_checks: Vec::new(), mut_locals: Vec::new(),
+         neg_impls: Vec::new(), eff_rows: Vec::new(),
+         outlives: Vec::new(), life_names: Vec::new() }
 }
 
 pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { str_cat((hd, "#", name)) } else { str_cat((&cx.s.heads[h].name, "#", name)) } }
@@ -145,7 +151,7 @@ pub fn read_generics(p: &Program, cx: &mut Cx, file: usize, owner: usize, first:
                 None => match(Tree::child(t, pn, Kind::PathType)) { Some(pt) => kind == 0 and { Tree::text_of(t, pt) == "EffectRow" } and { not(own_has_text(t, pn, "=")) }, None => false }
             } };
             when(is_er) { kind = 2 };
-            let id = name_id(&mut cx.s, name.as_str()); let ty = if(kind == 1) { life(&mut cx.s) } else { param(&mut cx.s, first + k) };
+            let id = name_id(&mut cx.s, name.as_str()); let ty = if(kind == 1) { life_param(&mut cx.s, first + k) } else { param(&mut cx.s, first + k) };
             Vec::push(&mut g.names, id); Vec::push(&mut g.tys, ty);
             let const_ty = if(kind == 3) { match(Tree::child(t, pn, Kind::PathType)) { Some(pt) => resolve_type(p, cx, g, pt), None => NONE } } else { NONE };
             Vec::push(&mut cx.gparams, GParam { name: id, kind: kind, default: const_ty })
@@ -159,6 +165,22 @@ fn scope_name(g: &Gx, id: usize) -> usize { let n = g.names.len(); match(find_id
 pub fn number_type(cx: &mut Cx, n: i64) -> usize { if(n <= 0) { con0(&mut cx.s, "Z") } else { let inner = number_type(cx, n / 2); con1(&mut cx.s, if(n % 2 == 0) { "B0" } else { "B1" }, inner) } }
 fn parse_int(s: &str) -> i64 { let (b, mut n) = (s.as_bytes(), 0); for_n(b.len()) { i => let c = int(b[i]); when(c >= 48 and { c <= 57 }) { n = n * 10 + (c - 48) } }; n }
 pub fn decl_head(p: &Program, cx: &mut Cx, d: usize) -> usize { head_id(&mut cx.s, p.decls[d].global.as_str(), d) }
+
+fn resolve_life_tok(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
+    let t = ftree(p, g.file);
+    let mut ltok = NONE;
+    each_own_tok(t, n) { ti => when(t.tokens[ti].kind == TokenKind::Lifetime and { ltok == NONE }) { ltok = ti } };
+    if(ltok == NONE) { NONE }
+    else {
+        let txt = Tree::token_text(t, ltok);
+        if(txt == "'static") { named_life(&mut cx.s, 1) }
+        else if(txt == "'_") { life(&mut cx.s) }
+        else {
+            let found = scope_name(g, name_id(&mut cx.s, txt));
+            if(found != NONE) { found } else { life(&mut cx.s) }
+        }
+    }
+}
 
 pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
     let (file, t) = (g.file, ftree(p, g.file));
@@ -175,10 +197,11 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
         Kind::SpreadType => let x = resolve_or_fresh(p, cx, g, first_type_kid(t, n)); con1(&mut cx.s, "%Spread", x),
         Kind::RefType =>
             let (uniq, inner) = (own_has_text(t, n, "mut"), first_type_kid(t, n));
+            let rl = resolve_life_tok(p, cx, g, n);
             let ik = if(inner == NONE) { Kind::Error } else { t.nodes[inner].kind };
-            if(ik == Kind::PathType and { Tree::text_of(t, inner) == "str" } and { not(uniq) }) { let l = life(&mut cx.s); con1(&mut cx.s, "StrRef", l) }
-            else if(ik == Kind::SliceType) { let (e, l) = (resolve_or_fresh(p, cx, g, first_type_kid(t, inner)), life(&mut cx.s)); con2(&mut cx.s, if(uniq) { "SliceMut" } else { "SliceRef" }, l, e) }
-            else { let x = resolve_or_fresh(p, cx, g, inner); let r = reference(&mut cx.s, uniq, x); if(own_has_text(t, n, "&&")) { reference(&mut cx.s, false, r) } else { r } },
+            if(ik == Kind::PathType and { Tree::text_of(t, inner) == "str" } and { not(uniq) }) { let l = if(rl != NONE) { rl } else { life(&mut cx.s) }; con1(&mut cx.s, "StrRef", l) }
+            else if(ik == Kind::SliceType) { let (e, l) = (resolve_or_fresh(p, cx, g, first_type_kid(t, inner)), if(rl != NONE) { rl } else { life(&mut cx.s) }); con2(&mut cx.s, if(uniq) { "SliceMut" } else { "SliceRef" }, l, e) }
+            else { let x = resolve_or_fresh(p, cx, g, inner); let r = reference_life(&mut cx.s, uniq, x, rl); if(own_has_text(t, n, "&&")) { reference(&mut cx.s, false, r) } else { r } },
         Kind::ArrayType => let (e_n, l_n) = two_type_kids(t, n); let (e, l) = (resolve_or_fresh(p, cx, g, e_n), resolve_or_fresh(p, cx, g, l_n)); con2(&mut cx.s, "Fixed", e, l),
         Kind::NumberType => number_type(cx, parse_int(Tree::text_of(t, n))),
         Kind::PtrType => let x = resolve_or_fresh(p, cx, g, first_type_kid(t, n)); con1(&mut cx.s, if(own_has_text(t, n, "mut")) { "PtrMut" } else { "Ptr" }, x),
@@ -187,7 +210,7 @@ pub fn resolve_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
         Kind::HoleType =>
             when(not(g.holes)) { let (s0, _) = Tree::span(t, n); fail(cx, file, s0, String::from("`_` in a declaration: a declaration writes each type, as a function's signature does; nothing that uses it decides it")) };
             fresh(&mut cx.s),
-        Kind::LifetimeType => life(&mut cx.s),
+        Kind::LifetimeType => let rl = resolve_life_tok(p, cx, g, n); if(rl != NONE) { rl } else { life(&mut cx.s) },
         Kind::QualifiedType =>
             let (p0, p1) = two_type_kids(t, n);
             if(p1 != NONE) {
@@ -254,11 +277,11 @@ fn resolve_path_type(p: &Program, cx: &mut Cx, g: &Gx, n: usize) -> usize {
             let subject = if(p0 == "Self") { g.self_ty } else { scope_name(g, name_id(&mut cx.s, p0)) };
             let subject2 = if(subject == NONE) { fresh(&mut cx.s) } else { subject };
             let (btr, bargs) = bound_leaving(p, cx, g, subject2, p1);
-            if(g.trait_decl != NONE and { p0 == "Self" }) { trait_assoc(cx, g, p1, subject2) }
-            else if(btr != NONE) { let ba = ty_parts(&cx.s, bargs); assoc(&mut cx.s, btr, p1, subject2, &ba) }
-            else { assoc(&mut cx.s, NONE, p1, subject2, &Vec::new()) }
+            if(g.trait_decl != NONE and { p0 == "Self" }) { trait_assoc(cx, g, p1, subject2, &args) }
+            else if(btr != NONE) { let mut ba = ty_parts(&cx.s, bargs); for_n(args.len()) { k => Vec::push(&mut ba, args[k]) }; assoc(&mut cx.s, btr, p1, subject2, &ba) }
+            else { assoc(&mut cx.s, NONE, p1, subject2, &args) }
         } else if(g.trait_decl != NONE and { nsegs == 1 } and { trait_has_assoc(cx, g.trait_decl, p0) }) {
-            trait_assoc(cx, g, p0, g.self_ty)
+            trait_assoc(cx, g, p0, g.self_ty, &args)
         } else {
             let d = path_decl(p, file, g.module, n, S_TYPE);
             if(d == NONE) { let (s0, _) = Tree::span(ftree(p, file), n); fail(cx, file, s0, str_cat(("unknown type `", &text, "`"))); fresh(&mut cx.s) }
@@ -287,9 +310,10 @@ fn split_two<'a>(x: &'a str) -> (&'a str, &'a str, i64) {
 fn trait_has_assoc(cx: &Cx, tr: usize, name: &str) -> Bool {
     match(index_of(&cx.trait_of, &tr)) { Some(i) => let ti = cx.traits[i]; any_of(ti.alen) { k => cx.s.names[cx.anames[ti.astart + k]].as_str() == name }, None => false }
 }
-fn trait_assoc(cx: &mut Cx, g: &Gx, name: &str, subject: usize) -> usize {
+fn trait_assoc(cx: &mut Cx, g: &Gx, name: &str, subject: usize, extra: &Vec<usize>) -> usize {
     let mut args = Vec::new();
     when(index_of(&cx.trait_of, &g.trait_decl)) { i => let ti = cx.traits[i]; for_n(ti.glen) { k => Vec::push(&mut args, param(&mut cx.s, k + 1)) } };
+    for_n(extra.len()) { k => Vec::push(&mut args, extra[k]) };
     assoc(&mut cx.s, g.trait_decl, name, subject, &args)
 }
 
@@ -319,10 +343,14 @@ pub fn named_type(p: &Program, cx: &mut Cx, d: usize, given: &Vec<usize>) -> usi
 pub fn type_info(p: &Program, cx: &mut Cx, d: usize) -> TypeI {
     when(index_of(&cx.type_of, &d)) { i => return(cx.types[i], @type_info) };
     let (file, node, head) = (p.decls[d].file, p.decls[d].node, decl_head(p, cx, d));
-    when(file == NO) { let none = TypeI { gstart: 0, glen: 0, alias: NONE, head: head }; HashMap::insert(&mut cx.type_of, d, cx.types.len()); Vec::push(&mut cx.types, none); return(none, @type_info) };
+    when(file == NO) { let none = TypeI { gstart: 0, glen: 0, bstart: 0, blen: 0, alias: NONE, head: head }; HashMap::insert(&mut cx.type_of, d, cx.types.len()); Vec::push(&mut cx.types, none); return(none, @type_info) };
     let mut g = new_gx(p.decls[d].home, file); let (gs, gl) = read_generics(p, cx, file, node, 0, &mut g);
-    let (mut ti, index) = (TypeI { gstart: gs, glen: gl, alias: NONE, head: head }, cx.types.len());
+    let (mut ti, index) = (TypeI { gstart: gs, glen: gl, bstart: 0, blen: 0, alias: NONE, head: head }, cx.types.len());
     Vec::push(&mut cx.types, ti); HashMap::insert(&mut cx.type_of, d, index);
+    let bstart = cx.bounds.len();
+    read_all_bounds(p, cx, file, node, &g, 0);
+    let blen = cx.bounds.len() - bstart;
+    cx.types[index].bstart = bstart; cx.types[index].blen = blen; ti.bstart = bstart; ti.blen = blen;
     let t = ftree(p, file);
     when(Tree::kind(t, node) == Kind::TypeAlias) { let body = first_type_kid(t, node); when(body != NONE) { let a = resolve_type(p, cx, &g, body); cx.types[index].alias = a; ti.alias = a } }; ti
 }
@@ -396,9 +424,30 @@ fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: us
 }
 
 pub fn gparams_of(cx: &Cx, start: usize, len: usize) -> Vec<GParam> { map_n(len) { k => cx.gparams[start + k] } }
+fn check_where_lifetimes(p: &Program, cx: &mut Cx, g: &Gx, pred: usize) {
+    when(p.files[g.file].library) { return((), @check_where_lifetimes) };
+    let t = ftree(p, g.file);
+    let check_lt = fn(ltok: usize) {
+        let txt = Tree::token_text(t, ltok);
+        when(txt != "'static" and { txt != "'_" } and { scope_name(g, name_id(&mut cx.s, txt)) == NONE }) {
+            let lts = String::from(txt);
+            fail(cx, g.file, t.tokens[ltok].start, str_cat(("unknown lifetime `", &lts, "`: a lifetime is declared with the type parameters, `<", &lts, ">`")))
+        }
+    };
+    each_own_tok(t, pred) { ti => when(t.tokens[ti].kind == TokenKind::Lifetime) { check_lt(ti) } };
+    each_kid(t, pred) { c =>
+        when(t.nodes[c].kind == Kind::LifetimeType) { each_own_tok(t, c) { ti => when(t.tokens[ti].kind == TokenKind::Lifetime) { check_lt(ti) } } };
+        when(t.nodes[c].kind == Kind::Bounds) {
+            each_kid(t, c) { b => each_own_tok(t, b) { ti => when(t.tokens[ti].kind == TokenKind::Lifetime) { check_lt(ti) } }; each_kid(t, b) { bk => when(t.nodes[bk].kind == Kind::LifetimeType) { each_own_tok(t, bk) { ti => when(t.tokens[ti].kind == TokenKind::Lifetime) { check_lt(ti) } } } } }
+        }
+    }
+}
+
 pub fn read_where(p: &Program, cx: &mut Cx, g: &Gx, w: usize) {
     let t = ftree(p, g.file);
-    each_kid(t, w) { pred => when(t.nodes[pred].kind == Kind::WherePred) { when(Tree::child(t, pred, Kind::Bounds)) { b =>
+    each_kid(t, w) { pred => when(t.nodes[pred].kind == Kind::WherePred) {
+        check_where_lifetimes(p, cx, g, pred);
+        when(Tree::child(t, pred, Kind::Bounds)) { b =>
         let st = first_type_kid(t, pred); read_bounds(p, cx, g, if(st != NONE) { resolve_type(p, cx, g, st) } else { resolve_path_type(p, cx, g, pred) }, b)
     } } }
 }
@@ -433,6 +482,18 @@ fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
             let params = ty_parts(&cx.s, ps); let f = callable(&mut cx.s, &params, ret, &beffs, btail);
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: NONE, args: f, eq_start: eq_start, eq_len: 0, callable: true })
         } else when(tr != NONE) {
+            when(not(p.files[g.file].library) and { cx.eqs.len() > eq_start }) {
+                let ti_b = trait_info(p, cx, tr);
+                for_range(eq_start, cx.eqs.len()) { eqi =>
+                    let an_id = cx.eqs[eqi].0;
+                    when(not(any_of(ti_b.alen) { ai => cx.anames[ti_b.astart + ai] == an_id })) {
+                        let an_s = clone(&cx.s.names[an_id]);
+                        let tn_s = clone(&p.decls[tr].name);
+                        let (s0, _) = Tree::span(t, b);
+                        fail(cx, g.file, s0, str_cat(("`", &tn_s, "` leaves no type `", &an_s, "` to its implementations")))
+                    }
+                }
+            };
             let a = tuple(&mut cx.s, &args);
             Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: tr, args: a, eq_start: eq_start, eq_len: cx.eqs.len() - eq_start, callable: false })
         }
@@ -560,7 +621,15 @@ fn reflect_impls(p: &Program, cx: &mut Cx) {
 
 fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
     let t = ftree(p, file);
-    when(not(own_has_text(t, n, "!")) and { Tree::child(t, n, Kind::Quantity).is_none() }) {
+    if(own_has_text(t, n, "!")) {
+        let (tys, mut g) = (type_children(t, n), new_gx(module, file));
+        read_generics(p, cx, file, n, 0, &mut g);
+        when(tys.len() >= 2) {
+            let tr = path_decl(p, file, module, tys[0], S_TRAIT);
+            let self_ty = resolve_or_fresh(p, cx, &g, tys[1]);
+            when(tr != NONE) { let (at, _) = Tree::span(t, n); Vec::push(&mut cx.neg_impls, (tr, self_ty, file, at)) }
+        }
+    } else when(Tree::child(t, n, Kind::Quantity).is_none()) {
         let (inherent, tys, mut g) = (is_inherent(t, n), type_children(t, n), new_gx(module, file));
         let (gs, gl) = read_generics(p, cx, file, n, 0, &mut g);
         let mut self_ty = resolve_or_fresh(p, cx, &g, impl_self_node(inherent, &tys)); g.self_ty = self_ty;
@@ -568,7 +637,19 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
             let x = find(&cx.s, self_ty); let (has_con, h_id) = (cx.s.nodes[x].k == T_CON, cx.s.nodes[x].h);
             each_kid(t, n) { raw_c => let c = Tree::inner_item(t, raw_c); let fk = t.nodes[c].kind; when(fk == Kind::Fn or { fk == Kind::ImplConst }) {
                 let d = decl_at(p, file, c);
-                when(d != NONE) { let key = if(has_con) { inherent_key(cx, h_id, Tree::name_text(t, c)) } else { str_cat(("#", Tree::name_text(t, c))) }; HashMap::insert(&mut cx.inherent, key, d); () }
+                when(d != NONE) {
+                    let key = if(has_con) { inherent_key(cx, h_id, Tree::name_text(t, c)) } else { str_cat(("#", Tree::name_text(t, c))) };
+                    when(not(p.files[file].library) and { has_con }) {
+                        let prev_d = HashMap::get_or(&cx.inherent, &key, NONE);
+                        when(prev_d != NONE and { prev_d != d }) {
+                            let mn = String::from(Tree::name_text(t, c));
+                            let sn = clone(&cx.s.heads[h_id].name);
+                            let (at_m, _) = Tree::span(t, c);
+                            fail(cx, file, at_m, str_cat(("`", &sn, "::", &mn, "`: `", &sn, "` has a function `", &mn, "` of its own already")))
+                        }
+                    };
+                    HashMap::insert(&mut cx.inherent, key, d); ()
+                }
             } }
         } else when(tys.len() > 0) {
             let t0_text = path_text(t, tys[0]);
@@ -583,17 +664,63 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
                     for_n(blen) { k => let bd = cx.bounds[bstart + k]; when(not(bd.callable)) { cx.bounds[bstart + k].subject = subst(&mut cx.s, bd.subject, &g.tys); cx.bounds[bstart + k].args = subst(&mut cx.s, bd.args, &g.tys) } }
                 };
                 let mut full = type_args(p, cx, &g, tys[0]);
+                let written_arg_n = full.len();
                 let ti = if(tr != NONE) { trait_info(p, cx, tr) } else { TraitI { decl: NONE, gstart: 0, glen: 0, astart: 0, alen: 0 } };
+                let mut missing_req_arg = false;
                 while({ full.len() < ti.glen }) {
                     let gp = cx.gparams[ti.gstart + full.len()];
-                    let next = if(gp.default != NONE) { let ws = map_n(1 + full.len()) { j => if(j == 0) { self_ty } else { full[j - 1] } }; subst(&mut cx.s, gp.default, &ws) } else { fresh(&mut cx.s) };
+                    let next = if(gp.default != NONE) { let ws = map_n(1 + full.len()) { j => if(j == 0) { self_ty } else { full[j - 1] } }; subst(&mut cx.s, gp.default, &ws) } else { missing_req_arg = true; fresh(&mut cx.s) };
                     Vec::push(&mut full, next)
                 };
+                when(not(p.files[file].library) and { tr != NONE } and { written_arg_n > ti.glen or { missing_req_arg } }) {
+                    let (at_i, _) = Tree::span(t, n);
+                    let tn_s = clone(&p.decls[tr].name);
+                    fail(cx, file, at_i, str_cat(("`", &tn_s, "` takes ", ti.glen, " type arguments")))
+                };
                 let (args, eq_start) = (tuple(&mut cx.s, &full), cx.eqs.len());
-                each_kid(t, n) { c => when(t.nodes[c].kind == Kind::ImplType) {
-                    let (nm, ty) = (name_id(&mut cx.s, Tree::name_text(t, c)), first_type_kid(t, c));
-                    when(ty != NONE) { let x = resolve_type(p, cx, &g, ty); Vec::push(&mut cx.eqs, (nm, x)) }
-                } };
+                let mut impl_assoc_names: Vec<usize> = Vec::new();
+                let mut impl_fn_names: Vec<String> = Vec::new();
+                each_kid(t, n) { c =>
+                    let ic = Tree::inner_item(t, c);
+                    if(t.nodes[ic].kind == Kind::ImplType) {
+                        let nm = name_id(&mut cx.s, Tree::name_text(t, ic));
+                        Vec::push(&mut impl_assoc_names, nm);
+                        let ty = first_type_kid(t, ic);
+                        when(ty != NONE) { let x = resolve_type(p, cx, &g, ty); Vec::push(&mut cx.eqs, (nm, x)) }
+                    } else when(t.nodes[ic].kind == Kind::Fn) {
+                        Vec::push(&mut impl_fn_names, String::from(Tree::name_text(t, ic)))
+                    }
+                };
+                when(not(p.files[file].library) and { tr != NONE }) {
+                    let (at_i, _) = Tree::span(t, n);
+                    let tn_s = clone(&p.decls[tr].name);
+                    for_n(ti.alen) { ai =>
+                        let need_id = cx.anames[ti.astart + ai];
+                        when(not(impl_assoc_names.contains(&need_id))) {
+                            let need_s = clone(&cx.s.names[need_id]);
+                            fail(cx, file, at_i, str_cat(("impl of `", &tn_s, "` does not say what `", &need_s, "` is: write `type ", &need_s, " = ..;`")))
+                        }
+                    };
+                    for_n(impl_assoc_names.len()) { ai =>
+                        let got_id = impl_assoc_names[ai];
+                        when(not(any_of(ti.alen) { k => cx.anames[ti.astart + k] == got_id })) {
+                            let got_s = clone(&cx.s.names[got_id]);
+                            fail(cx, file, at_i, str_cat(("`", &tn_s, "` leaves no type `", &got_s, "` to its implementations")))
+                        }
+                    };
+                    for_n(p.decls.len()) { md =>
+                        when(p.decls[md].kind == K_METHOD and { p.decls[md].owner == tr } and { p.decls[md].file != NO }) {
+                            let mt = ftree(p, p.decls[md].file);
+                            when(Tree::kind(mt, p.decls[md].node) != Kind::TraitConst and { Tree::fn_body(mt, p.decls[md].node).is_none() }) {
+                                let mnm = p.decls[md].name.as_str();
+                                when(not(any_of(impl_fn_names.len()) { fi => impl_fn_names[fi].as_str() == mnm })) {
+                                    let mnm_s = String::from(mnm);
+                                    fail(cx, file, at_i, str_cat(("impl of `", &tn_s, "` lacks the function `", &mnm_s, "`")))
+                                }
+                            }
+                        }
+                    }
+                };
                 let index = cx.impls.len();
                 Vec::push(&mut cx.impls, ImplI { trait_decl: tr, gstart: gs, glen: gl, self_ty: self_ty, args: args, eq_start: eq_start, eq_len: cx.eqs.len() - eq_start, bstart: bstart, blen: blen, file: file, node: n, module: module });
                 when(tr != NONE) { HashMap::push_at(&mut cx.impls_of, tr, index) };

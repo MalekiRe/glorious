@@ -404,8 +404,11 @@ fn prepass(p: &mut P) {
         let len = { let t = p.toks[p.sig[i]]; t.end - t.start };
         when(len >= 4 and { len <= 6 }) {
             let w = sig_text(p, i);
-            when((len == 6 and { w == "struct" }) or { len == 4 and { w == "enum" } }) { scan_record_at(p.text.as_str(), &p.toks, &p.sig, i, &mut recs, &mut reprs, true) };
-            when(not(fix_stop) and { i + 1 < n } and { p.cls[i + 1] == INT } and { is_fixity_word(w) }) {
+            let is_rec_kw = (len == 6 and { w == "struct" }) or { len == 4 and { w == "enum" } };
+            let is_fix_kw = is_fixity_word(w);
+            let is_impl_kw = len == 4 and { w == "impl" };
+            when(is_rec_kw) { scan_record_at(p.text.as_str(), &p.toks, &p.sig, i, &mut recs, &mut reprs, true) };
+            when(not(fix_stop) and { i + 1 < n } and { p.cls[i + 1] == INT } and { is_fix_kw }) {
                 p.at = i;
                 if(cl(p, 2) != IDENT and { cl(p, 2) != OP }) { fail_plain(p, String::from("a fixity declaration needs an operator name")); fix_stop = true }
                 else {
@@ -417,7 +420,7 @@ fn prepass(p: &mut P) {
                     }
                 }
             };
-            when(len == 4 and { refused.is_none() } and { i >= pack_until } and { w == "impl" } and { sig_is_o(p, i + 1, "<") }) {
+            when(refused.is_none() and { i >= pack_until } and { is_impl_kw } and { sig_is_o(p, i + 1, "<") }) {
                 let (mut j, mut depth, mut packs) = (i + 2, 1, Vec::new());
                 while({ j < n + 1 and { depth != 0 } }) {
                     depth = depth + angle_delta(p, j);

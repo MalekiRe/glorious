@@ -19,7 +19,17 @@
 # programs at a time (default: as many as there are cores).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
-G=${GLORIOUS:-$root/compiler/proofs/.lake/build/bin/glorious}
+G=${GLORIOUS:-$root/build/bootstrap/glorious2}
+lib=${GLORIOUS_LIBRARY:-$root/library}
+rt=${GLORIOUS_RT:-$root/compiler/runtime/libglorious_rt.a}
+export GLORIOUS="$G"
+export GLORIOUS_LIBRARY="$lib"
+export GLORIOUS_RT="$rt"
+
+if [ ! -x "$G" ]; then
+    echo "no compiler at $G: set GLORIOUS or run \`sh compiler/bootstrap/bootstrap.sh\` first" >&2
+    exit 1
+fi
 
 # `normalize PATH NAME`: standard input read as said above.
 normalize() {
@@ -43,8 +53,36 @@ if [ "${1:-}" = "--one" ]; then
     f=$2
     dir=$(dirname "$f")
     name=$(basename "$f")
-    got=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" run "$name" < /dev/null 2>&1 | normalize "$f" "$name")
-    want=$(normalize "$f" "$name" < "${f%.glorious}.expect")
+    exp="${f%.glorious}.expect"
+    first=$(head -n 1 "$exp" 2>/dev/null || true)
+    is_err=0
+    case "$first" in
+        error:*|Error\[*|[0-9]*:[0-9]*:*) is_err=1 ;;
+    esac
+    if [ "$is_err" -eq 1 ]; then
+        if [ "${EXPECT_REJECT_ONLY:-0}" = "1" ]; then
+            (cd "$dir" && timeout "${TIMEOUT:-15}" "$G" check --library "$lib" "$name" < /dev/null >/dev/null 2>&1)
+            rc=$?
+            rel=${f#"$root"/}
+            if [ "$rc" -eq 0 ]; then
+                if reason=$(sh "$root/tests/ci/known.sh" expect "$rel"); then echo "KNOWN $name: $reason"; exit 0; fi
+                echo "DIFF $name (accepted with RC=0)"
+            elif [ "$rc" -eq 124 ]; then
+                echo "DIFF $name (timed out)"
+            fi
+            exit 0
+        fi
+        got=$(cd "$dir" && timeout "${TIMEOUT:-15}" "$G" check --library "$lib" "$name" < /dev/null 2>&1 | normalize "$f" "$name")
+    else
+        tmpbin=$(mktemp "${TMPDIR:-/tmp}/glorious-expect-XXXXXX")
+        if comp=$(cd "$dir" && timeout "${TIMEOUT:-60}" "$G" native --library "$lib" "$name" -o "$tmpbin" < /dev/null 2>&1); then
+            got=$(timeout "${TIMEOUT:-60}" "$tmpbin" < /dev/null 2>&1 | normalize "$f" "$name")
+        else
+            got=$(printf '%s\n' "$comp" | normalize "$f" "$name")
+        fi
+        rm -f "$tmpbin"
+    fi
+    want=$(normalize "$f" "$name" < "$exp")
     rel=${f#"$root"/}
     if [ "$got" != "$want" ]; then
         if reason=$(sh "$root/tests/ci/known.sh" expect "$rel"); then echo "KNOWN $name: $reason"; exit 0; fi
@@ -65,14 +103,7 @@ if [ $# -ne 1 ] || [ ! -d "$1" ]; then
 fi
 dir=$(cd "$1" && pwd)
 list=$(mktemp)
-# (The prelude and library checked once, from nothing, for every program:
-# each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
-shared=$(mktemp -d)
-trap 'rm -rf "$list" "$shared"' EXIT
-if [ -z "${GLORIOUS_SHARED:-}" ] && "$G" library "$shared"; then
-    GLORIOUS_SHARED=$shared
-    export GLORIOUS_SHARED
-fi
+trap 'rm -rf "$list"' EXIT
 for f in "$dir"/*.glorious; do
     [ -e "${f%.glorious}.expect" ] && printf '%s\n' "$f"
 done > "$list"

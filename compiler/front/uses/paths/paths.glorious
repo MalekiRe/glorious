@@ -9,7 +9,7 @@ use crate::front::uses::count::{
     UInfo, ExShape, view_ex, collect_u_args, let_mut_local, pat_subs, for_hstmt_ex
 };
 
-pub enum ValKind { Unknown, Tracked, Data, Clo, Fn, Method, Gone }
+pub enum ValKind { Unknown, Tracked, Data, Clo, Fn, Method, Gone, Lbl }
 impl Use<[0, *]> for ValKind {}
 
 pub const OP_BASE: usize = 2000000000000; pub const ANYWHERE: usize = 3000000000000;
@@ -276,6 +276,9 @@ fn call_value(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, depth
     let x = ax.vals[f];
     match(x.k) {
         ValKind::Tracked => let alts = unfollowed(p, h, ui, ac, ax, depth, args, false); let mut out = Vec::with_capacity(alts.len()); push_shifted(&mut out, &alts, 1); out,
+        ValKind::Lbl =>
+            let mut n = 0; for_n(args.len()) { i => n = n + escapes(p, h, ui, ac, ax, depth, args[i]) };
+            let g = gone(ax, x.tag); one(g, n),
         ValKind::Clo => let rc = Run { depth: depth, bi: x.body, env: x.env, act: x.act }; match(h.ex[x.e]) {
             HExpr::Block(stmts, _, _) => if(args.len() <= 1) { run_stmts_r(p, h, ui, ac, ax, rc, stmts.start, stmts.len) } else { unfollowed(p, h, ui, ac, ax, depth, args, false) },
             HExpr::Closure(cs, _, _) => apply_clauses(p, h, ui, ac, ax, rc, &slice_ids(h, cs), args),
@@ -352,7 +355,7 @@ fn run_global_val(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, d
 fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run, e: usize) -> Vec<(usize, usize)> {
     when(ax.failed) { return(Vec::new(), @run_expr) };
     match(view_ex(p, h, ui, h.bodies[r.bi].file, e)) {
-        ExShape::Lit => one(0, 0), ExShape::Label(_) => one(0, 0), ExShape::Ref(_, _) => one(0, 0),
+        ExShape::Lit => one(0, 0), ExShape::Label(lid) => one(mk_tag(ax, ValKind::Lbl, lid), 0), ExShape::Ref(_, _) => one(0, 0),
         ExShape::Wrap(inner, _) => run_expr(p, h, ui, ac, ax, r, inner),
         ExShape::Local(v) => tick(ax); let val = lookup_env(ax, r.env, v); one(if(val == NONE) { 0 } else { val }, 0),
         ExShape::Global(d) => run_global_val(p, h, ui, ac, ax, r.depth, r.act, d),
@@ -363,7 +366,7 @@ fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run,
                 ValKind::Data => (if(tidx != HNONE and { tidx < w.n }) { ax.vl[w.a + tidx] } else { 0 }, n),
                 ValKind::Tracked => (0, if(is_copy) { n } else { n + 1 }), ValKind::Gone => (v, n), _ => (0, n)
             } },
-        ExShape::Reborrow(inner) => let alts = run_expr(p, h, ui, ac, ax, r, inner); map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) },
+        ExShape::Reborrow(inner, _) => let alts = run_expr(p, h, ui, ac, ax, r, inner); map_n(alts.len()) { i => let (v, n) = alts[i]; (if(is_gone(ax, v)) { v } else { 0 }, n) },
         ExShape::Refp(target, _) => let a = run_place(p, h, ui, ac, ax, r, target, true); settle_drop(p, h, ui, ac, ax, r.depth, &a),
         ExShape::Deref(inner) => let a = run_expr(p, h, ui, ac, ax, r, inner); settle_drop(p, h, ui, ac, ax, r.depth, &a),
         ExShape::Index(base, idx) =>
@@ -375,8 +378,9 @@ fn run_expr(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run,
         ExShape::Handle(subj, cs) => run_handle(p, h, ui, ac, ax, r, subj, cs),
         ExShape::Scope(stmts, lbl) =>
             let mut alts = run_stmts_r(p, h, ui, ac, ax, r, stmts.start, stmts.len);
-            if(ax.lower) { for_n(alts.len()) { i => let (v, n) = alts[i]; when(is_gone(ax, v) and { lbl != HNONE } and { ax.vals[v].tag == lbl }) { alts[i] = (0, n) } }; alts }
-            else { when(lbl != HNONE) { let mut most = 0; for_n(alts.len()) { i => when(alts[i].1 > most) { most = alts[i].1 } }; Vec::push(&mut alts, (0, most)) }; alts }
+            for_n(alts.len()) { i => let (v, n) = alts[i]; when(is_gone(ax, v) and { lbl != HNONE } and { ax.vals[v].tag == lbl }) { alts[i] = (0, n) } };
+            when(not(ax.lower) and { lbl != HNONE }) { let mut most = 0; for_n(alts.len()) { i => when(alts[i].1 > most) { most = alts[i].1 } }; Vec::push(&mut alts, (0, most)) };
+            alts
     }
 }
 
@@ -429,7 +433,7 @@ fn run_call_site(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r:
 
 fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: Run, d: usize, callee: usize, is_pure: Bool, args: &Vec<usize>, brs: &Vec<usize>, sure: Bool) -> Vec<(usize, usize)> {
     let lbl = if(callee != HNONE) { match(h.ex[callee]) { HExpr::Label(lid, _) => lid, _ => HNONE } } else { HNONE };
-    if(lbl != HNONE and { ax.lower }) { handed_on(p, h, ui, ac, ax, r, args, brs, 1, lbl) }
+    if(lbl != HNONE) { handed_on(p, h, ui, ac, ax, r, args, brs, 1, lbl) }
     else if(d != NONE and { ctor_of(h, ui, ac, d) != NONE }) {
         let c = ctor_of(h, ui, ac, d); let (rows, ns, left) = run_list(p, h, ui, ac, ax, r, args, brs); data_alts(ax, c + 1, &rows, &ns, left)
     } else if(d != NONE and { is_op_decl(ac, d) }) {
@@ -453,7 +457,8 @@ fn run_dispatch(p: &Program, h: &Hir, ui: &UInfo, ac: &AxConst, ax: &mut Ax, r: 
                 for_n(rows.len()) { ri => when(not(ax.failed)) {
                     let (m, row) = (ns[ri], &rows[ri]);
                     let any = any_of(row.len()) { q => holds_tracked(h, ax, row[q], 0) };
-                    let mut given = 0; when(ax.handed) { for_n(row.len()) { q => given = given + tracked_in(ax, row[q]) } };
+                    let has_lbl = match(ax.vals[fv].k) { ValKind::Lbl => true, _ => false } or { any_of(row.len()) { q => match(ax.vals[row[q]].k) { ValKind::Lbl => true, _ => false } } };
+                    let mut given = 0; when(ax.handed and { not(has_lbl) }) { for_n(row.len()) { q => given = given + tracked_in(ax, row[q]) } };
                     if(given > 0) { Vec::push(&mut out, (0, n + m + given)) }
                     else if(sure and { not(any) } and { not(holds_tracked(h, ax, fv, 0)) }) { Vec::push(&mut out, (0, n + m)) }
                     else if(not(ax.lower) and { match(ax.vals[fv].k) { ValKind::Fn => true, _ => false } } and { not(any) }) {
