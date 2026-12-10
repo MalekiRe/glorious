@@ -8,6 +8,7 @@ pub mod body;
 
 pub use model::{Program, File, Decl, Module, Bound, Local, Ref, NameError, Target, Declared, Binding};
 pub use model::{refers_at, uses_of, file_of, render, place_of, key_of, show_path, NO};
+pub use model::{edit_distance, max_edit_dist, best_suggestion, best_suggestion_limit, best_field_suggestion};
 pub use model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, K_EFFECT, K_TRAIT, K_MODULE, K_FIELD, K_BLOCK_FN};
 pub use model::{H_NAME, H_DECLARED, H_USE, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
 pub use model::{P_LOAD, P_RESOLVE, P_ALIAS, P_CHECK, P_ELAB};

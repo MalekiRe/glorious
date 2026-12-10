@@ -170,3 +170,262 @@ pub fn render_diagnostic(value: &Diagnostic, sources: &SourceMap, options: Rende
     lines_text("help", &value.helps, Vec::len(&value.helps), &mut all);
     if(String::len(&all) > options.maximum_bytes) { Err(FormatError::OutputLimit) } else { Ok(all) }
 }
+
+// ---------------------------------------------------------------- Ariadne-style renderer
+
+const ARI_RESET: &'static str = "\u{1b}[0m";
+const ARI_BOLD: &'static str = "\u{1b}[1m";
+const ARI_DIM: &'static str = "\u{1b}[90m";
+const ARI_ERR: &'static str = "\u{1b}[1;91m";
+const ARI_WARN: &'static str = "\u{1b}[1;93m";
+const ARI_INFO: &'static str = "\u{1b}[1;96m";
+const ARI_HELP: &'static str = "\u{1b}[1;92m";
+const ARI_NOTE: &'static str = "\u{1b}[1;96m";
+const ARI_PRI: &'static str = "\u{1b}[91m";
+const ARI_SEC0: &'static str = "\u{1b}[96m";
+const ARI_SEC1: &'static str = "\u{1b}[94m";
+const ARI_SEC2: &'static str = "\u{1b}[95m";
+const ARI_SEC3: &'static str = "\u{1b}[93m";
+
+fn ari_sec_color(idx: usize) -> &'static str {
+    let m = idx % 4;
+    if(m == 0) { ARI_SEC0 } else if(m == 1) { ARI_SEC1 } else if(m == 2) { ARI_SEC2 } else { ARI_SEC3 }
+}
+fn ari_label_color(primary: Bool, sec_idx: usize) -> &'static str { if(primary) { ARI_PRI } else { ari_sec_color(sec_idx) } }
+fn ari_push_c(out: &mut String, color: Bool, code: &str, text: &str) {
+    if(color and { code.len() > 0 }) { out.push_str(code); out.push_str(text); out.push_str(ARI_RESET) } else { out.push_str(text) }
+}
+fn ari_spaces(out: &mut String, n: usize) { for_n(n) { _ => out.push(' ') } }
+fn ari_digits(n: usize) -> usize { if(n < 10) { 1 } else if(n < 100) { 2 } else if(n < 1000) { 3 } else if(n < 10000) { 4 } else { 5 } }
+fn ari_rjust(out: &mut String, color: Bool, n: usize, width: usize) {
+    let s = (n as i64).to_string();
+    let pad = if(width > s.len()) { width - s.len() } else { 0 };
+    ari_spaces(out, pad);
+    ari_push_c(out, color, ARI_DIM, s.as_str())
+}
+fn ari_utf8_w(b: i64) -> usize { if(b < 128) { 1 } else if(b < 224) { 2 } else if(b < 240) { 3 } else { 4 } }
+fn ari_starts(text: &str) -> Vec<usize> {
+    let bs = text.as_bytes();
+    let mut out = Vec::from_array([0usize]);
+    for_n(bs.len()) { i => when(int(bs[i]) == 10) { Vec::push(&mut out, i + 1) } };
+    out
+}
+fn ari_line_end(text: &str, starts: &Vec<usize>, line0: usize) -> usize {
+    let n = text.len();
+    let raw = if(line0 + 1 < starts.len()) { starts[line0 + 1] - 1 } else { n };
+    let bs = text.as_bytes();
+    if(raw > 0 and { raw <= n } and { int(bs[raw - 1]) == 13 }) { raw - 1 } else { raw }
+}
+fn ari_line_of(starts: &Vec<usize>, byte: usize) -> usize {
+    let (mut lo, mut hi) = (0usize, starts.len());
+    while({ lo + 1 < hi }) { let mid = (lo + hi) / 2; if(starts[mid] <= byte) { lo = mid } else { hi = mid } };
+    lo
+}
+fn ari_col(text: &str, starts: &Vec<usize>, line0: usize, at: usize) -> usize {
+    let bs = text.as_bytes();
+    let mut i = if(line0 < starts.len()) { starts[line0] } else { 0 };
+    let lim = if(at < bs.len()) { at } else { bs.len() };
+    let mut col = 0usize;
+    while({ i < lim }) {
+        let b = int(bs[i]);
+        if(b == 9) { col = col + 4; i = i + 1 } else { col = col + 1; i = i + ari_utf8_w(b) }
+    };
+    col
+}
+fn ari_line_text(text: &str, starts: &Vec<usize>, line0: usize) -> String {
+    let s = starts[line0];
+    let e = ari_line_end(text, starts, line0);
+    let bs = text.as_bytes();
+    let mut out = String::with_capacity(e - s + 8);
+    let mut i = s;
+    let mut seg = s;
+    while({ i < e }) {
+        if(int(bs[i]) == 9) { when(i > seg) { out.push_str(text.slice(seg, i)) }; out.push_str("    "); i = i + 1; seg = i }
+        else { i = i + 1 }
+    };
+    when(e > seg) { out.push_str(text.slice(seg, e)) };
+    out
+}
+
+struct AriPlaced { src_u32: u32, l0: usize, c0: usize, l1: usize, c1: usize, primary: Bool, sec_idx: usize, msg: String }
+
+// Render a `Diagnostic` with Ariadne-style Unicode box-drawing, multi-label
+// connectors, context lines, `⋮` gaps, notes, helps, and optional ANSI colors.
+pub fn render_ariadne(value: &Diagnostic, sources: &SourceMap, use_color: Bool) -> String {
+    let mut out = String::with_capacity(512);
+    let (sw, sc) = match(&value.severity) {
+        &Severity::Error => ("Error", ARI_ERR),
+        &Severity::Warning => ("Warning", ARI_WARN),
+        &Severity::Note => ("Note", ARI_INFO)
+    };
+    let code_u = value.code.0;
+    let hdr = if(code_u > 0u32) {
+        let mut s = String::from(sw);
+        s.push_str("[E");
+        let n = to_string(&code_u);
+        if(n.len() < 4) { for_n(4 - n.len()) { _ => s.push('0') } } else { () };
+        s.push_str(n.as_str());
+        s.push_str("]:");
+        s
+    } else { String::from(sw) + ":" };
+    ari_push_c(&mut out, use_color, sc, hdr.as_str());
+    out.push(' ');
+    ari_push_c(&mut out, use_color, ARI_BOLD, value.message.as_str());
+    out.push('\n');
+
+    let mut placed: Vec<AriPlaced> = Vec::new();
+    let mut sec_n = 0usize;
+    for_n(Vec::len(&value.labels)) { k =>
+        let lb = Vec::index(&value.labels, k);
+        match(SourceMap::text(sources, lb.span.source)) {
+            None => (),
+            Some(txt) =>
+                let sts = ari_starts(txt);
+                let s = if(lb.span.start <= txt.len()) { lb.span.start } else { txt.len() };
+                let e = if(lb.span.end > s and { lb.span.end <= txt.len() }) { lb.span.end } else if(s < txt.len()) { s + 1 } else { s };
+                let l0 = ari_line_of(&sts, s);
+                let c0 = ari_col(txt, &sts, l0, s);
+                let l1 = ari_line_of(&sts, if(e > s) { e - 1 } else { e });
+                let le = ari_line_end(txt, &sts, l1);
+                let ce = if(e > le) { le } else { e };
+                let cc = ari_col(txt, &sts, l1, ce);
+                let c1 = if(l1 == l0 and { cc <= c0 }) { c0 + 1 } else { cc };
+                let si = if(lb.primary) { 0usize } else { let r = sec_n; sec_n = sec_n + 1; r };
+                Vec::push(&mut placed, AriPlaced {
+                    src_u32: SourceId::to_u32(lb.span.source), l0: l0, c0: c0, l1: l1, c1: c1,
+                    primary: lb.primary, sec_idx: si, msg: clone(&lb.text)
+                })
+        }
+    };
+
+    when(placed.len() == 0) {
+        for_n(value.notes.len()) { i => out.push_str("  "); ari_push_c(&mut out, use_color, ARI_NOTE, "note: "); out.push_str(value.notes[i].as_str()); out.push('\n') };
+        for_n(value.helps.len()) { i => out.push_str("  "); ari_push_c(&mut out, use_color, ARI_HELP, "help: "); out.push_str(value.helps[i].as_str()); out.push('\n') };
+        return(out, @render_ariadne)
+    };
+
+    let mut files: Vec<u32> = Vec::new();
+    for_n(placed.len()) { k => when(placed[k].primary and { not(files.contains(&placed[k].src_u32)) }) { Vec::push(&mut files, placed[k].src_u32) } };
+    for_n(placed.len()) { k => when(not(files.contains(&placed[k].src_u32))) { Vec::push(&mut files, placed[k].src_u32) } };
+
+    let mut max_l = 1usize;
+    for_n(placed.len()) { k => when(placed[k].l1 + 2 > max_l) { max_l = placed[k].l1 + 2 } };
+    let gw = { let d = ari_digits(max_l); if(d < 2) { 2 } else { d } };
+
+    for_n(files.len()) { gi =>
+        let sid_u = files[gi];
+        let mut idxs: Vec<usize> = Vec::new();
+        let mut sid_opt: Option<SourceId> = None;
+        for_n(Vec::len(&value.labels)) { k =>
+            let lb = Vec::index(&value.labels, k);
+            when(SourceId::to_u32(lb.span.source) == sid_u and { sid_opt.is_none() }) { sid_opt = Some(lb.span.source) }
+        };
+        for_n(placed.len()) { k => when(placed[k].src_u32 == sid_u) { Vec::push(&mut idxs, k) } };
+        when(sid_opt) { sid =>
+            let fname = match(SourceMap::name(sources, sid)) { Some(n) => n, None => "<unknown>" };
+            let ftext = match(SourceMap::text(sources, sid)) { Some(t) => t, None => "" };
+            let fstarts = ari_starts(ftext);
+            let mut hk = idxs[0];
+            for_n(idxs.len()) { j => when(placed[idxs[j]].primary and { not(placed[hk].primary) }) { hk = idxs[j] } };
+            ari_spaces(&mut out, gw); out.push(' ');
+            ari_push_c(&mut out, use_color, ARI_DIM, if(gi == 0) { "╭─[" } else { "├─[" });
+            out.push_str(fname); out.push(':');
+            out.push_str(((placed[hk].l0 + 1) as i64).to_string().as_str()); out.push(':');
+            out.push_str(((placed[hk].c0 + 1) as i64).to_string().as_str());
+            ari_push_c(&mut out, use_color, ARI_DIM, "]"); out.push('\n');
+            ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "│"); out.push('\n');
+
+            let mut lines: Vec<usize> = Vec::new();
+            for_n(idxs.len()) { j =>
+                let pl = &placed[idxs[j]];
+                when(pl.l0 > 0 and { not(lines.contains(&(pl.l0 - 1))) }) { Vec::push(&mut lines, pl.l0 - 1) };
+                for_range(pl.l0, pl.l1 + 1) { l => when(not(lines.contains(&l))) { Vec::push(&mut lines, l) } };
+                when(pl.l1 + 1 < fstarts.len() and { not(lines.contains(&(pl.l1 + 1))) }) { Vec::push(&mut lines, pl.l1 + 1) }
+            };
+            Vec::sort_by(&mut lines, fn(a, b) { *a < *b });
+
+            let mut prev = 1000000000usize;
+            for_n(lines.len()) { li =>
+                let l = lines[li];
+                when(prev != 1000000000usize and { l > prev + 1 }) {
+                    ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "⋮"); out.push('\n')
+                };
+                prev = l;
+                ari_rjust(&mut out, use_color, l + 1, gw); out.push(' ');
+                ari_push_c(&mut out, use_color, ARI_DIM, "│"); out.push(' ');
+                let sl_text = ari_line_text(ftext, &fstarts, l);
+                out.push_str(sl_text.as_str()); out.push('\n');
+
+                let mut sl: Vec<usize> = Vec::new();
+                for_n(idxs.len()) { j => let k = idxs[j]; when(placed[k].l0 == l and { placed[k].l1 == l }) { Vec::push(&mut sl, k) } };
+                when(sl.len() > 0) {
+                    Vec::sort_by(&mut sl, fn(a, b) { placed[*a].c0 < placed[*b].c0 });
+                    let m = sl.len();
+                    let mut anchors: Vec<usize> = Vec::with_capacity(m);
+                    let mut max_c = 0usize;
+                    for_n(m) { k =>
+                        let pl = &placed[sl[k]];
+                        let w = if(pl.c1 > pl.c0) { pl.c1 - pl.c0 } else { 1 };
+                        let mut mid = pl.c0 + w / 2;
+                        when(k > 0 and { mid <= anchors[k - 1] }) { mid = anchors[k - 1] + 1 };
+                        Vec::push(&mut anchors, mid);
+                        let ec = if(pl.c1 > mid + 1) { pl.c1 } else { mid + 1 };
+                        when(ec > max_c) { max_c = ec }
+                    };
+                    ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "│"); out.push(' ');
+                    for_n(max_c) { col =>
+                        let mut ow = 1000000000usize;
+                        for_n(m) { k =>
+                            let pl = &placed[sl[k]];
+                            let hi = if(pl.c1 > pl.c0) { pl.c1 } else { pl.c0 + 1 };
+                            when(col >= pl.c0 and { col < hi }) {
+                                if(ow == 1000000000usize or { pl.primary and { not(placed[sl[ow]].primary) } }) { ow = k } else { () }
+                            }
+                        };
+                        if(ow == 1000000000usize) { out.push(' ') } else {
+                            let pl = &placed[sl[ow]];
+                            let is_a = anchors[ow] == col and { pl.msg.len() > 0 };
+                            ari_push_c(&mut out, use_color, ari_label_color(pl.primary, pl.sec_idx), if(is_a) { "┬" } else { "─" })
+                        }
+                    };
+                    out.push('\n');
+                    let mut row = m;
+                    while({ row > 0 }) {
+                        row = row - 1;
+                        let pl = &placed[sl[row]];
+                        when(pl.msg.len() > 0) {
+                            ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "│"); out.push(' ');
+                            let tgt = anchors[row];
+                            for_n(tgt) { c =>
+                                let mut bo = 1000000000usize;
+                                for_n(row) { j => when(placed[sl[j]].msg.len() > 0 and { anchors[j] == c }) { bo = j } };
+                                if(bo != 1000000000usize) {
+                                    let bp = &placed[sl[bo]];
+                                    ari_push_c(&mut out, use_color, ari_label_color(bp.primary, bp.sec_idx), "│")
+                                } else { out.push(' ') }
+                            };
+                            let lc = ari_label_color(pl.primary, pl.sec_idx);
+                            ari_push_c(&mut out, use_color, lc, "╰── ");
+                            ari_push_c(&mut out, use_color, lc, pl.msg.as_str());
+                            out.push('\n')
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    when(value.notes.len() > 0 or { value.helps.len() > 0 }) {
+        ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "│"); out.push('\n')
+    };
+    for_n(value.notes.len()) { i =>
+        ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "├─ ");
+        ari_push_c(&mut out, use_color, ARI_NOTE, "note: "); out.push_str(value.notes[i].as_str()); out.push('\n')
+    };
+    for_n(value.helps.len()) { i =>
+        ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "├─ ");
+        ari_push_c(&mut out, use_color, ARI_HELP, "help: "); out.push_str(value.helps[i].as_str()); out.push('\n')
+    };
+    ari_spaces(&mut out, gw); out.push(' '); ari_push_c(&mut out, use_color, ARI_DIM, "╰─"); out.push('\n');
+    out
+}

@@ -18,16 +18,30 @@ use crate::front::types::infer::{check_fn};
 use crate::front::types::{module_prefix, impl_fn_name};
 use count::{UInfo, Ops, ExShape, new_uinfo, view_ex, for_u_args, collect_u_args, is_clo_block, mark_arg_blocks, borrows_receiver, dot_info, is_borrowable_op, let_mut_local, is_bare_rest, pat_subs, for_hstmt_ex, for_hex_sub, for_hplace_sub, body_runs, count_body_uses};
 use paths::{AxConst, Ax, path_uses, path_uses_handed, used_first, mentions};
-use borrows::{check_borrows};
+use borrows::{BorrowDiag, check_borrows_rich};
 
-pub struct UErr { pub file: usize, pub stmt: usize, pub within: String, pub message: String, pub order: usize }
+pub struct UErr {
+    pub file: usize, pub stmt: usize, pub within: String, pub message: String, pub order: usize,
+    pub start: usize, pub end: usize, pub code: String, pub help: String, pub note: String,
+    pub sec_file: usize, pub sec_start: usize, pub sec_end: usize, pub sec_label: String
+}
+
+fn plain_uerr(file: usize, stmt: usize, within: String, message: String, order: usize) -> UErr {
+    UErr {
+        file: file, stmt: stmt, within: within, message: message, order: order,
+        start: 0, end: 0, code: String::new(), help: String::new(), note: String::new(),
+        sec_file: NONE, sec_start: 0, sec_end: 0, sec_label: String::new()
+    }
+}
 
 enum TyProp { Once, Must, HasDrop, HoldsSelf }
 impl Use<[0, *]> for TyProp {}
 
 effect UseDiag {
     use_err(stmt: usize, msg: String) -> (),
+    use_err_rich(stmt: usize, start: usize, end: usize, msg: String, code: String, help: String, sec_start: usize, sec_end: usize, sec_label: String) -> (),
     use_late(stmt: usize, msg: String) -> (),
+    use_late_rich(stmt: usize, start: usize, end: usize, msg: String, code: String, help: String, sec_start: usize, sec_end: usize, sec_label: String) -> (),
     use_unrun(stmt: usize, msg: String) -> (),
     use_main_late(msg: String) -> ()
 }
@@ -603,7 +617,11 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
                 } },
             HStmt::Expr(ex, has_semi) => when(has_semi) {
                 let et = hir_ty(&cx.hir, ex); let must = first_of(cx, ls, ux, et, TyProp::Must);
-                when(must.len() > 0 and { not(match(cx.hir.ex[ex]) { HExpr::Local(_) => is_fn(cx, ls, et), _ => false }) }) { use_err(s0, str_cat(("the value of a statement is let go, but a `", &must, "` has to be used"))) }
+                when(must.len() > 0 and { not(match(cx.hir.ex[ex]) { HExpr::Local(_) => is_fn(cx, ls, et), _ => false }) }) {
+                    let (es, ee) = Tree::span(t, cx.hir.ex_cst[ex]);
+                    let help = str_cat(("bind this `", &must, "` with `let` and consume it, or return it"));
+                    use_err_rich(s0, es, ee, str_cat(("the value of a statement is let go, but a `", &must, "` has to be used")), String::from("E0302"), help, 0, 0, String::new())
+                }
             }, _ => ()
         }
     } };
@@ -649,15 +667,38 @@ fn analyze_fn(p: &Program, cx: &Cx, ls: &mut LocalStore, locals: &HashMap<usize,
                 when(n >= 2 and { not(bd.mutable) }) {
                     let (why, dropped) = once_said(cx, ls, ux, xt, held);
                     when(why.len() > 0) {
+                        let mut uses_sp: Vec<(usize, usize)> = Vec::new();
+                        for_range(hb.ex_start, hb.ex_end) { ei =>
+                            when(live[ei - ex0] and { not(pl[ei - ex0]) }) {
+                                when(match(cx.hir.ex[ei]) { HExpr::Local(lv) => lv == x, _ => false }) {
+                                    let sp2 = Tree::span(t, cx.hir.ex_cst[ei]);
+                                    when(not(any_of(uses_sp.len()) { ui2 => uses_sp[ui2].0 == sp2.0 })) { Vec::push(&mut uses_sp, sp2) }
+                                }
+                            }
+                        };
+                        Vec::sort_by(&mut uses_sp, fn(a, b) { a.0 < b.0 });
+                        let help = str_cat(("borrow with `&", &shown, "` instead of moving, or clone it if the type implements `Clone`"));
                         match(if(dropped) { path_uses_handed(p, &cx.hir, ui, ac, ax, bi, x, bd.start, bd.len, false) } else { path_uses(p, &cx.hir, ui, ac, ax, bi, x, bd.start, bd.len, false) }) {
-                            Some(m) => when(m >= 2) { use_err(bd.stmt, str_cat(("`", &shown, "` is used more than once, but ", &why))) },
-                            None => use_err(bd.stmt, str_cat(("`", &shown, "` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`), but ", &why)))
+                            Some(m) => when(m >= 2) {
+                                if(uses_sp.len() >= 2) {
+                                    let ((u1s, u1e), (u2s, u2e)) = (uses_sp[0], uses_sp[1]);
+                                    let p1 = place_text(p, hb.file, u1s);
+                                    let msg = str_cat(("`", &shown, "` is used more than once (first moved/used at ", &p1, "), but ", &why));
+                                    use_err_rich(bd.stmt, u2s, u2e, msg, String::from("E0301"), help, u1s, u1e, str_cat(("`", &shown, "` was first moved/used here")))
+                                } else {
+                                    let (ps, pe) = if(uses_sp.len() == 1) { uses_sp[0] } else { (0, 0) };
+                                    use_err_rich(bd.stmt, ps, pe, str_cat(("`", &shown, "` is used more than once, but ", &why)), String::from("E0301"), help, 0, 0, String::new())
+                                }
+                            },
+                            None => use_err_rich(bd.stmt, 0, 0, str_cat(("`", &shown, "` is used in more than one place, and the paths through the function are too many for the compiler to follow far enough to see that it is used at most once on each (give it to a function of its own where it is used, or say where it is taken with `replace`), but ", &why)), String::from("E0301"), help, 0, 0, String::new())
                         }
                     }
                 };
                 let must = must_label(cx, ls, ux, xt, res_exact.contains(&x));
                 when(must.len() > 0 and { not(bd.kept) } and { is_unused_on_some_path(p, &cx.hir, ui, ac, ax, bi, x, n, bd.start, bd.len) }) {
-                    use_late(bd.stmt, str_cat(("`", &shown, "` is not used on every path, but ", &must, " has to be used")))
+                    let (bs, be) = if(x < p.locals.len() and { p.locals[x].file == hb.file }) { (p.locals[x].start, p.locals[x].end) } else { (0, 0) };
+                    let help = str_cat(("consume `", &shown, "` on every path before the scope ends (pass it to a consuming function or return it)"));
+                    use_late_rich(bd.stmt, bs, be, str_cat(("`", &shown, "` is not used on every path, but ", &must, " has to be used")), String::from("E0302"), help, 0, 0, String::new())
                 }
             }
         }
@@ -1012,14 +1053,34 @@ fn analyze_range(
             let (mut errs, mut late, mut unrun): (Vec<UErr>, Vec<UErr>, Vec<UErr>) = (Vec::new(), Vec::new(), Vec::new());
             handle { analyze_fn(p, cx, &mut ls, locals, open_lits, ux, ui, ac, &mut ax, &counts, bi, fname, qf, imp) }() {
                 _ => (),
-                use_err(stmt, msg) => Vec::push(&mut errs, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
-                use_late(stmt, msg) => Vec::push(&mut late, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
-                use_unrun(stmt, msg) => Vec::push(&mut unrun, UErr { file: file, stmt: stmt, within: clone(&within), message: msg, order: k }),
-                use_main_late(msg) => Vec::push(&mut late, UErr { file: file, stmt: NONE, within: String::new(), message: msg, order: k })
+                use_err(stmt, msg) => Vec::push(&mut errs, plain_uerr(file, stmt, clone(&within), msg, k)),
+                use_err_rich(stmt, s, e, msg, code, help, ss, se, sl) => Vec::push(&mut errs, UErr {
+                    file: file, stmt: stmt, within: clone(&within), message: msg, order: k,
+                    start: s, end: e, code: code, help: help, note: String::new(),
+                    sec_file: if(sl.len() > 0) { file } else { NONE }, sec_start: ss, sec_end: se, sec_label: sl
+                }),
+                use_late(stmt, msg) => Vec::push(&mut late, plain_uerr(file, stmt, clone(&within), msg, k)),
+                use_late_rich(stmt, s, e, msg, code, help, ss, se, sl) => Vec::push(&mut late, UErr {
+                    file: file, stmt: stmt, within: clone(&within), message: msg, order: k,
+                    start: s, end: e, code: code, help: help, note: String::new(),
+                    sec_file: if(sl.len() > 0) { file } else { NONE }, sec_start: ss, sec_end: se, sec_label: sl
+                }),
+                use_unrun(stmt, msg) => Vec::push(&mut unrun, plain_uerr(file, stmt, clone(&within), msg, k)),
+                use_main_late(msg) => Vec::push(&mut late, plain_uerr(file, NONE, String::new(), msg, k))
             };
             Vec::append(&mut out, errs); Vec::append(&mut out, late); Vec::append(&mut out, unrun);
-            let (at, said) = check_borrows(p, cx, locals, ui, bi);
-            when(said.len() > 0) { Vec::push(&mut out, UErr { file: file, stmt: at, within: within, message: said, order: k }) }
+            let BorrowDiag { at: bd_at, message: bd_msg, sec_at: bd_sec, sec_label: bd_sl, help: bd_help } = check_borrows_rich(p, cx, locals, ui, bi);
+            when(bd_msg.len() > 0) {
+                let is_esc = bd_msg.as_str().contains("could be used after");
+                let has_sec = bd_sec != NONE and { bd_sl.len() > 0 };
+                Vec::push(&mut out, UErr {
+                    file: file, stmt: bd_at, within: within, message: bd_msg, order: k,
+                    start: 0, end: 0, code: String::from(if(is_esc) { "E0304" } else { "E0303" }),
+                    help: bd_help, note: String::new(),
+                    sec_file: if(has_sec) { file } else { NONE },
+                    sec_start: if(bd_sec != NONE) { bd_sec } else { 0 }, sec_end: 0, sec_label: bd_sl
+                })
+            }
         };
         out
     } else {

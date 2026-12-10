@@ -31,7 +31,12 @@ pub struct ImplI {
     pub file: usize, pub node: usize, pub module: usize
 }
 impl Use<[0, *]> for ImplI {}
-pub struct TErr { pub file: usize, pub at: usize, pub stmt: usize, pub within: String, pub message: String }
+pub struct TErr {
+    pub file: usize, pub at: usize, pub end: usize, pub stmt: usize,
+    pub within: String, pub message: String,
+    pub code: String, pub help: String, pub note: String,
+    pub sec_file: usize, pub sec_start: usize, pub sec_end: usize, pub sec_label: String
+}
 pub struct Pend { pub trait_decl: usize, pub subject: usize, pub args: usize, pub file: usize, pub at: usize, pub stmt: usize, pub done: Bool }
 impl Use<[0, *]> for Pend {}
 pub struct Proj { pub subject: usize, pub name: usize, pub index: usize, pub result: usize, pub at: usize, pub stmt: usize, pub done: Bool }
@@ -51,7 +56,7 @@ pub struct Cx {
     pub fn_saved: HashMap<usize, usize>, pub saved_locals: Vec<HashMap<usize, usize>>, pub saved_lits: Vec<Vec<usize>>, pub saved_quiet: Vec<Bool>,
     pub bind_log: Vec<(usize, usize, usize, usize)>, pub self_ty: usize, pub ret_ty: usize,
     pub gx_names: Vec<usize>, pub gx_tys: Vec<usize>, pub out_spans: Vec<(usize, usize, usize)>, pub out_texts: Vec<String>,
-    pub trial_failed: Bool, pub effs: Vec<usize>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
+    pub trial_failed: Bool, pub effs: Vec<usize>, pub eff_spans: Vec<(usize, usize)>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
     pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir
 }
 
@@ -69,13 +74,27 @@ pub fn new_cx(p: &Program) -> Cx {
          assumed: Vec::new(), litvars: Vec::new(), open_lits: Vec::new(), all_bind_tys: Vec::new(), all_call_targs: Vec::new(), record_hover: true,
          fn_saved: HashMap::new(), saved_locals: Vec::new(), saved_lits: Vec::new(), saved_quiet: Vec::new(), bind_log: Vec::new(),
          self_ty: NONE, ret_ty: NONE, gx_names: Vec::new(), gx_tys: Vec::new(), out_spans: Vec::new(), out_texts: Vec::new(),
-         trial_failed: false, effs: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
+         trial_failed: false, effs: Vec::new(), eff_spans: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
          projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir() }
 }
 
 pub fn inherent_key(cx: &Cx, h: usize, name: &str) -> String { let hd = cx.s.heads[h].decl; if(hd != NONE) { str_cat((hd, "#", name)) } else { str_cat((&cx.s.heads[h].name, "#", name)) } }
 pub fn inherent_lookup(cx: &Cx, h: usize, name: &str) -> usize { HashMap::get_or(&cx.inherent, &inherent_key(cx, h, name), NONE) }
-pub fn fail(cx: &mut Cx, file: usize, at: usize, msg: String) { Vec::push(&mut cx.errors, TErr { file: file, at: at, stmt: cx.err_stmt, within: clone(&cx.err_within), message: msg }) }
+pub fn fail(cx: &mut Cx, file: usize, at: usize, msg: String) {
+    fail_rich(cx, file, at, 0, msg, String::new(), String::new(), String::new(), NONE, 0, 0, String::new())
+}
+pub fn fail_rich(
+    cx: &mut Cx, file: usize, at: usize, end: usize, msg: String,
+    code: String, help: String, note: String,
+    sec_file: usize, sec_start: usize, sec_end: usize, sec_label: String
+) {
+    Vec::push(&mut cx.errors, TErr {
+        file: file, at: at, end: end, stmt: cx.err_stmt,
+        within: clone(&cx.err_within), message: msg,
+        code: code, help: help, note: note,
+        sec_file: sec_file, sec_start: sec_start, sec_end: sec_end, sec_label: sec_label
+    })
+}
 
 // ---------------------------------------------------------------- names & CST helpers
 

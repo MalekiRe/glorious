@@ -6,3 +6,4 @@ pub mod names;
 pub mod hir;
 pub mod types;
 pub mod uses;
+pub mod render;

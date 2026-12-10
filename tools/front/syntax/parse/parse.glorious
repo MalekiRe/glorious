@@ -121,7 +121,12 @@ fn angled<F, e: EffectRow>(p: &mut P, kind: Kind, one: F) / {| e} where F: for<'
 fn params_node<F, e: EffectRow>(p: &mut P, one: F) / {| e} where F: for<'a> Fn<(&'a mut P,), Output = (), Effects = {| e}> { node(p, Kind::Params) { p => delim_commas(p, "(", ")") { p => node(p, Kind::Param, one) } } }
 fn opt_where<F, e: EffectRow>(p: &mut P, one: F) / {| e} where F: for<'a> Fn<(&'a mut P,), Output = Bool, Effects = {| e}> { when(at_w(p, "where")) { node(p, Kind::Where) { p => bump(p); sep_while(p, ",") { p => node(p, Kind::WherePred, one) } } } }
 fn braced_until_fn<F, e: EffectRow>(p: &mut P, step: F) / {| e} where F: for<'a> Fn<(&'a mut P,), Output = (), Effects = {| e}> {
-    delim_close(p, "{", "}") { p => let mut going = true; while({ going and { not(at_p(p, "}") or { at_eof(p) }) } }) { let before = p.at; step(p); when(p.at == before) { going = false } } }
+    delim_close(p, "{", "}") { p =>
+        while({ not(at_p(p, "}") or { at_eof(p) }) }) {
+            let before = p.at; step(p);
+            when(p.at == before) { skip_to_member(p) }
+        }
+    }
 }
 fn skip_balanced<F>(p: &mut P, stop_at_zero: F) where F: for<'a> Fn<(&'a P,), Output = Bool> {
     let (m, mut depth, mut going) = (start(p), 0, true);
@@ -166,10 +171,32 @@ fn close(p: &mut P, s: &str) {
         accept_p(p, s); ()
     }
 }
-fn item_at_line_start(p: &P) -> Bool {
+fn is_item_kw(p: &P) -> Bool {
     let ws = ["fn", "struct", "enum", "impl", "trait", "use", "mod", "pub", "effect", "type", "const", "extern"];
-    let word = cl(p, 0) == IDENT and { let t = tx(p, 0); any_of(12) { k => ws[k] == t } };
-    (word or { at_p(p, "#") }) and { let at = p.toks[p.sig[p.at]].start; at == 0 or { int(p.text.as_bytes()[at - 1]) == 10 } }
+    (cl(p, 0) == IDENT and { let t = tx(p, 0); any_of(12) { k => ws[k] == t } }) or { at_p(p, "#") }
+}
+fn is_line_start(p: &P) -> Bool {
+    if(at_eof(p)) { true } else {
+        let bs = p.text.as_bytes();
+        let mut i = p.toks[p.sig[p.at]].start;
+        while({ i > 0 and { let c = int(bs[i - 1]); c == 32 or { c == 9 } } }) { i = i - 1 };
+        i == 0 or { int(bs[i - 1]) == 10 }
+    }
+}
+fn item_at_line_start(p: &P) -> Bool { is_item_kw(p) and { is_line_start(p) } }
+fn is_stmt_sync(p: &P) -> Bool {
+    at_p(p, ";") or { at_p(p, "}") } or { at_p(p, ",") } or { item_at_line_start(p) }
+        or { is_line_start(p) and { at_w(p, "let") or { at_w(p, "defer") } } }
+}
+fn sync_stmt(p: &mut P) {
+    skip_balanced(p) { p => is_stmt_sync(p) };
+    accept_p(p, ";"); ()
+}
+fn sync_semi_or_item(p: &mut P) {
+    when(not(is_line_start(p) or { at_p(p, "}") } or { at_eof(p) })) {
+        skip_balanced(p) { p => at_p(p, ";") or { at_p(p, "}") } or { item_at_line_start(p) } };
+        accept_p(p, ";"); ()
+    }
 }
 fn skip_to_item(p: &mut P) {
     node(p, Kind::Error) { p =>
@@ -178,6 +205,17 @@ fn skip_to_item(p: &mut P) {
             let (opens, closes, _) = bracket_at(p);
             if(opens) { depth = depth + 1 } else when(closes and { depth > 0 }) { depth = depth - 1 }; bump(p)
         }
+    }
+}
+fn skip_to_member(p: &mut P) {
+    node(p, Kind::Error) { p =>
+        when(not(at_p(p, "}") or { at_eof(p) })) { bump(p) };
+        let mut depth = 0;
+        while({ not(at_eof(p)) and { not(depth == 0 and { at_p(p, "}") or { at_p(p, ";") } or { is_item_kw(p) } }) } }) {
+            let (opens, closes, _) = bracket_at(p);
+            if(opens) { depth = depth + 1 } else when(closes and { depth > 0 }) { depth = depth - 1 }; bump(p)
+        };
+        when(depth == 0) { accept_p(p, ";"); () }
     }
 }
 fn skip_one(p: &mut P) { node(p, Kind::Error) { p => when(not(at_p(p, ")") or { at_p(p, "]") } or { at_p(p, "}") } or { at_eof(p) })) { bump(p) } } }
@@ -1018,11 +1056,36 @@ fn stmts(p: &mut P) {
         if(at_p(p, "}") or { at_p(p, ",") } or { at_eof(p) }) { going = false }
         else if(at_w(p, "fn") and { cl(p, 1) == IDENT } and { is_p(p, 2, "(") or { is_o(p, 2, "<") } }) { let m = start(p); parse_fn(p, m); accept_p(p, ";"); () }
         else {
-            stmt_hint(p); let (m, before) = (start(p), p.at);
-            if(eat_w(p, "let")) { pattern(p); when(accept_p(p, ":")) { parse_type(p); () }; when(expect_p(p, "=")) { expr(p); () }; expect_p(p, ";"); finish(p, m, Kind::LetStmt) }
-            else if(eat_w(p, "defer")) { let s = expr(p); if(s == S_BLOCK) { accept_p(p, ";"); () } else { expect_p(p, ";"); () }; finish(p, m, Kind::DeferStmt) }
-            else { expr(p); let kind = if(accept_p(p, "=")) { expr(p); Kind::AssignStmt } else { Kind::ExprStmt }; let semi = accept_p(p, ";"); finish(p, m, kind); when(not(semi)) { going = false } };
-            when(p.at == before) { going = false }
+            stmt_hint(p); let (m, before, err0) = (start(p), p.at, p.errors);
+            if(eat_w(p, "let")) {
+                pattern(p); when(accept_p(p, ":")) { parse_type(p); () };
+                let has_eq = expect_p(p, "=");
+                when(has_eq) { expr(p); () };
+                if(not(accept_p(p, ";"))) {
+                    when(p.errors == err0 or { is_line_start(p) }) { fail_string(p, String::from("expected `;`")) };
+                    when(not(is_line_start(p) or { at_p(p, "}") } or { at_p(p, ",") } or { at_eof(p) })) { sync_stmt(p) }
+                } else { () };
+                finish(p, m, Kind::LetStmt)
+            } else if(eat_w(p, "defer")) {
+                let s = expr(p);
+                if(s == S_BLOCK) { accept_p(p, ";"); () }
+                else if(not(accept_p(p, ";"))) {
+                    when(p.errors == err0 or { is_line_start(p) }) { fail_string(p, String::from("expected `;`")) };
+                    when(not(is_line_start(p) or { at_p(p, "}") } or { at_p(p, ",") } or { at_eof(p) })) { sync_stmt(p) }
+                } else { () };
+                finish(p, m, Kind::DeferStmt)
+            } else {
+                expr(p); let kind = if(accept_p(p, "=")) { expr(p); Kind::AssignStmt } else { Kind::ExprStmt };
+                let semi = accept_p(p, ";"); finish(p, m, kind);
+                when(not(semi)) {
+                    if(at_p(p, "}") or { at_p(p, ",") } or { at_eof(p) } or { item_at_line_start(p) }) { going = false }
+                    else {
+                        when(p.errors == err0) { fail_string(p, String::from("expected `;`")) };
+                        when(not(is_line_start(p) and { at_w(p, "let") or { at_w(p, "defer") } })) { sync_stmt(p) }
+                    }
+                }
+            };
+            when(p.at == before) { if(at_p(p, "}") or { at_p(p, ",") } or { at_eof(p) }) { going = false } else { sync_stmt(p) } }
         }
     }
 }
@@ -1064,9 +1127,10 @@ impl Use<[0, *]> for Group {}
 fn grp(first: GroupKind, subject: Bool) -> Group { Group { first: first, subject: subject } }
 
 fn parse_const_decl(p: &mut P, m: Mark, kind: Kind, opt_init: Bool, req_semi: Bool) {
+    let err0 = p.errors;
     bump(p); expect_ident(p); when(expect_p(p, ":")) { parse_type(p); () };
     when(if(opt_init) { accept_p(p, "=") } else { expect_p(p, "=") }) { expr(p); () };
-    if(req_semi) { expect_p(p, ";"); () } else { accept_p(p, ";"); () };
+    if(req_semi) { when(not(accept_p(p, ";"))) { when(p.errors == err0) { fail_string(p, String::from("expected `;`")) }; sync_semi_or_item(p) } } else { accept_p(p, ";"); () };
     finish(p, m, kind)
 }
 fn parse_type_decl(p: &mut P, m: Mark, kind: Kind, allow_bound: Bool, opt_eq: Bool, allow_row: Bool) {
@@ -1104,7 +1168,7 @@ fn item_group_at(p: &mut P, m: Mark) -> Group {
         bump(p); expect_ident(p);
         when(not(accept_p(p, ";")) and { expect_p(p, "{") }) { items_until_brace(p); expect_p(p, "}"); () };
         done(p, m, Kind::Mod, grp(GroupKind::Other, false))
-    } else if(at_w(p, "use")) { bump(p); use_tree(p); expect_p(p, ";"); done(p, m, Kind::Use, grp(GroupKind::Other, false)) }
+    } else if(at_w(p, "use")) { let err0 = p.errors; bump(p); use_tree(p); when(not(accept_p(p, ";"))) { when(p.errors == err0) { fail_string(p, String::from("expected `;`")) }; sync_semi_or_item(p) }; done(p, m, Kind::Use, grp(GroupKind::Other, false)) }
     else if(at_w(p, "unsafe")) {
         bump(p); let g = item_group_at(p, m);
         when(not(g.first is GroupKind::Fn or { g.first is GroupKind::Trait } or { g.first is GroupKind::Impl })) { fail(p, "`unsafe` is written before `fn`, `trait` or `impl`, or before a block") };
@@ -1355,7 +1419,7 @@ fn trait_member(p: &mut P) {
 fn item(p: &mut P, m: Mark) -> Group {
     if(at_w(p, "effect")) { effect_decl(p, m) }
     else if(at_w(p, "fn")) { when(parse_fn(p, m) > 0) { fail(p, "what is asked of a type parameter is written on a function of a module, not of an implementation") }; grp(GroupKind::Fn, true) }
-    else if(at_w(p, "let")) { bump(p); expect_ident(p); when(accept_p(p, ":")) { parse_type(p); () }; when(expect_p(p, "=")) { expr(p); () }; expect_p(p, ";"); done(p, m, Kind::Let, grp(GroupKind::Other, false)) }
+    else if(at_w(p, "let")) { let err0 = p.errors; bump(p); expect_ident(p); when(accept_p(p, ":")) { parse_type(p); () }; when(expect_p(p, "=")) { expr(p); () }; when(not(accept_p(p, ";"))) { when(p.errors == err0) { fail_string(p, String::from("expected `;`")) }; sync_semi_or_item(p) }; done(p, m, Kind::Let, grp(GroupKind::Other, false)) }
     else if(at_w(p, "const")) { parse_const_decl(p, m, Kind::Const, false, true); grp(GroupKind::Other, true) }
     else if(at_w(p, "impl")) { impl_decl(p, m) }
     else if(at_w(p, "coerce")) { bump(p); if(cl(p, 0) == IDENT or { cl(p, 0) == OP }) { bump(p) } else { fail(p, "expected the name of a function") }; accept_p(p, ";"); done(p, m, Kind::Coerce, grp(GroupKind::Other, false)) }
@@ -1397,8 +1461,8 @@ fn impl_decl_body(p: &mut P) -> Group {
     when(is_use and { eat_o(p, "<") }) { quantity(p); expect_o(p, ">"); return(parse_for_empty_impl(p, "expected `for`: `impl Use<[1, 1]> for Type {}`"), @impl_decl_body) };
     where_clause(p);
     if(at_p(p, "{")) {
-        when(is_rec) { p.self_record = true }; bump(p); let (mut first, mut subject, mut going) = (GroupKind::None, false, true);
-        while({ going and { not(at_p(p, "}") or { at_eof(p) }) } }) {
+        when(is_rec) { p.self_record = true }; bump(p); let (mut first, mut subject) = (GroupKind::None, false);
+        while({ not(at_p(p, "}") or { at_eof(p) }) }) {
             let (before, im) = (p.at, start(p));
             if(at_p(p, "#")) {
                 let g = attributed(p, im); subject = true;
@@ -1408,9 +1472,9 @@ fn impl_decl_body(p: &mut P) -> Group {
                 if(at_w(p, "const") or { at_w(p, "fn") }) {
                     let is_fn = at_w(p, "fn"); if(is_fn) { parse_fn(p, im); () } else { parse_const_decl(p, im, Kind::ImplConst, false, true) };
                     subject = true; when(first is GroupKind::None) { first = if(public) { GroupKind::Pub } else if(is_fn) { GroupKind::Fn } else { GroupKind::Other } }
-                } else { fail(p, "expected `fn` or `const`: an implementation gives functions and values"); going = false }
+                } else { fail(p, "expected `fn` or `const`: an implementation gives functions and values"); skip_to_member(p) }
             };
-            when(p.at == before) { going = false }
+            when(p.at == before) { skip_to_member(p) }
         };
         close(p, "}"); grp(first, subject)
     } else {
