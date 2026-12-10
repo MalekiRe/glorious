@@ -1,6 +1,6 @@
 # Chapter 14: WebAssembly, WASI, and Browser Interop
 
-Glorious compiles directly from Stage-2 SSA to **WebAssembly 1.0** (`tools/stage2/wasm/`) — no LLVM `wasm32` target installation, no Emscripten SDK, and no `wasm-bindgen` proc-macro crate required.
+Glorious compiles directly from Stage-2 SSA to **WebAssembly 1.0** (`compiler/stage2/wasm/`) — no LLVM `wasm32` target installation, no Emscripten SDK, and no `wasm-bindgen` proc-macro crate required.
 
 You get two first-class output modes from one compiler command:
 1. **WASI executables (`_start`):** Standalone CLI/edge modules targeting `wasi_snapshot_preview1` (runnable in Wasmer, Wasmtime, or Node/Browser WASI polyfills).
@@ -28,7 +28,7 @@ wasm-opt -O2 app.wasm -o app.opt.wasm
 
 ### On-Demand WASI Imports & Zero-Import `--lib` Modules
 
-`tools/stage2/wasm/runtime/` inspects which runtime capabilities your program actually uses and emits **only** the required `wasi_snapshot_preview1` imports (`fd_write`, `fd_read`, `proc_exit`, `clock_time_get`, `random_get`, `args_sizes_get`, `args_get`).
+`compiler/stage2/wasm/runtime/` inspects which runtime capabilities your program actually uses and emits **only** the required `wasi_snapshot_preview1` imports (`fd_write`, `fd_read`, `proc_exit`, `clock_time_get`, `random_get`, `args_sizes_get`, `args_get`).
 
 For a pure library module compiled with `--lib`:
 - **0 WASI imports** are emitted — `WebAssembly.instantiate(bytes, {})` succeeds directly in every browser, Cloudflare Worker, Deno, Bun, and Node.js runtime!

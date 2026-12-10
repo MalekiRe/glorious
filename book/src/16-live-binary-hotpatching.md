@@ -11,7 +11,7 @@ Glorious takes a different path: **every normal native x86-64 binary is live-hot
 When you compile a binary with the direct x86-64 backend (`GLORIOUS_BACKEND=x86 glorious2 native ...`), Glorious embeds two zero-cost ingredients into the ordinary ELF executable:
 
 1. **5-byte single-instruction NOP prologue (`0f 1f 44 00 00`):** Every user function (`__glo_x86_*`) opens with a single decoded 5-byte NOP — 0 extra cycles in the CPU pipeline, and the exact width of an x86-64 `E9 rel32` jump!
-2. **Zero-RAM `SHT_NOTE` semantic metadata (`.note.glorious.meta`):** Emitted by `tools/stage2/x86/meta/` with `sh_flags = 0` and virtual address `0` (NOT mapped into any `PT_LOAD` segment, so it occupies **0 bytes of process RAM** at runtime). It stores every function's ELF symbol, Glorious name, ABI & source signature hashes, effect row & hash, SSA/AST body hashes, direct & transitive `inlined_callees`, and complete `struct`/`enum` layout schemas (`is_ffi`, size, align, field offsets/types, variant tags/payloads).
+2. **Zero-RAM `SHT_NOTE` semantic metadata (`.note.glorious.meta`):** Emitted by `compiler/stage2/x86/meta/` with `sh_flags = 0` and virtual address `0` (NOT mapped into any `PT_LOAD` segment, so it occupies **0 bytes of process RAM** at runtime). It stores every function's ELF symbol, Glorious name, ABI & source signature hashes, effect row & hash, SSA/AST body hashes, direct & transitive `inlined_callees`, and complete `struct`/`enum` layout schemas (`is_ffi`, size, align, field offsets/types, variant tags/payloads).
 
 ### What Happens When You Run `glorious-patch`
 

@@ -5,10 +5,10 @@ entry = "fmt.glorious"
 description = "glorious-fmt: the formatter"
 
 [dependencies]
-front = { path = "../front" }
+front = { path = "../../compiler/front" }
 format = { path = "format" }
 
-# The formatter's checks on a corpus (tools/fmtcheck.sh).
+# The formatter's checks on a corpus (tools/fmt/fmtcheck.sh).
 [[bin]]
 name = "fmtcheck"
 entry = "fmtcheck.glorious"

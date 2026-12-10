@@ -1401,7 +1401,7 @@ impl String {
         match(String::drain(value, from, to)) { Ok(gone) => discard(gone); String::insert_str(value, from, text), Err(e) => Err(e) }
     }
     // Those characters for which the test holds, kept in order.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: fn(char) -> Bool / {| e}) / {| e} {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: fn(char) -> Bool / e) / e {
         let kept = string_kept(&*value, keep);
         *value = kept
     }
@@ -1423,7 +1423,7 @@ impl String {
         out
     }
 }
-fn string_kept<e: EffectRow>(s: &String, keep: fn(char) -> Bool / {| e}) -> String / {| e} {
+fn string_kept<e: EffectRow>(s: &String, keep: fn(char) -> Bool / e) -> String / e {
     let mut out = String::with_capacity(String::len(s));
     let mut it = String::chars(s);
     let mut going = true;

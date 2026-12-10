@@ -1,5 +1,5 @@
 #!/bin/sh
-# `tools/doccheck.glorious`, the layout engine's checks, held to what it
+# `tools/fmt/doccheck.glorious`, the layout engine's checks, held to what it
 # says it should give: each layout written in its comments (`// At 20:`, then
 # the layout a comment line each, indented four) as it lays it out at each
 # width; the two Lean machines agreeing (`glorious check`); the Rust VM and
@@ -8,7 +8,7 @@
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 G=${GLORIOUS:-$root/.lake/build/bin/glorious}
-src=$root/tools/doccheck.glorious
+src=$root/tools/fmt/doccheck.glorious
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0

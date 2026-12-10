@@ -743,7 +743,7 @@ unsafe fn change_dir_s(path: String) -> Result<(), IoError> { change_dir(String:
 unsafe fn opened_s(path: String, mode: i32) -> Result<i32, IoError> { opened(String::as_str(&path), mode) }
 unsafe fn spawned_s(program: String, args: Vec<String>, modes: i32) -> Result<(i32, i32, i32, i32), IoError> { spawned(String::as_str(&program), &args, modes) }
 
-pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileList, FileChange, Process, Diagnostic, ProcessEnvironment, ProcessArgs, Clock, Entropy, FileMetadata, FileAppend, FileRename, ProcessEnvironmentList, ProcessEnvironmentChange, Sleep, Net, FileHandle, ChildProcess | e}) -> T / {| e} where T: Use<[1, 1]> {
+pub fn run_host<T, e: EffectRow>(main: fn() -> T / FileRead + FileWrite + FileList + FileChange + Process + Diagnostic + ProcessEnvironment + ProcessArgs + Clock + Entropy + FileMetadata + FileAppend + FileRename + ProcessEnvironmentList + ProcessEnvironmentChange + Sleep + Net + FileHandle + ChildProcess + e) -> T / e where T: Use<[1, 1]> {
     // (The network is `std::net`'s to answer.)
     handle(run_net(main)) {
         read_file(path, k) => k(unsafe { read_path_s(path) }),
@@ -795,8 +795,8 @@ pub fn run_host<T, e: EffectRow>(main: fn() -> T / {FileRead, FileWrite, FileLis
 // computation is unwound, where no handler is asked anything), so it writes
 // through this: `defer std::host::console(fn() { say(n) })`. `f` is called
 // once, so it may hold what has to be used; what else it performs goes on.
-pub fn console<T, F, e: EffectRow>(f: F) -> T / {| e} where F: Fn<(), Output = T, Effects = {Console | e}>, F: Use<[1, 1]>, T: Use<[1, 1]> {
-    run_main(fn() -> T / {Console | e} { f() })
+pub fn console<T, F, e: EffectRow>(f: F) -> T / e where F: Fn<(), Output = T, Effects = Console + e>, F: Use<[1, 1]>, T: Use<[1, 1]> {
+    run_main(fn() -> T / Console + e { f() })
 }
 
 // A text on standard output, and the same with a line's end.

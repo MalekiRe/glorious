@@ -53,12 +53,12 @@ pub let REFLECT_NO: Bool = false;
 #[lang(ReflectSetOut)]
 pub type ReflectSetOut = Result<Described, String>;
 #[lang(reflect_if)]
-pub fn reflect_if<'e, E, B, F, e: EffectRow>(c: Bool, body: F) -> Result<B, F> / {| e}
-where E: Environment<'e>, F: RunsIn<E, ((),), Output = B, Effects = {| e}>, F: Use<[1, 1]>, B: Use<[1, 1]>
+pub fn reflect_if<'e, E, B, F, e: EffectRow>(c: Bool, body: F) -> Result<B, F> / e
+where E: Environment<'e>, F: RunsIn<E, ((),), Output = B, Effects = e>, F: Use<[1, 1]>, B: Use<[1, 1]>
 { match(c) { Ok(_) => Ok(body(())), Err(_) => Err(body) } }
 #[lang(reflect_else)]
-pub fn reflect_else<'e, E, B, X, G, e: EffectRow>(v: Result<B, X>, fallback: G) -> B / {| e}
-where E: Environment<'e>, G: RunsIn<E, (X,), Output = B, Effects = {| e}>, X: Use<[1, 1]>, B: Use<[1, 1]>
+pub fn reflect_else<'e, E, B, X, G, e: EffectRow>(v: Result<B, X>, fallback: G) -> B / e
+where E: Environment<'e>, G: RunsIn<E, (X,), Output = B, Effects = e>, X: Use<[1, 1]>, B: Use<[1, 1]>
 { match(v) { Ok(r) => r, Err(x) => tail fallback(x) } }
 #[lang(reflect_fields)]
 pub fn reflect_fields() -> Vec<(&'static str, Described)> { Vec::new() }

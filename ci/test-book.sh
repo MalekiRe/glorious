@@ -43,7 +43,7 @@ elif has_comptime "$base_g"; then
 elif [ -x "$base_g" ]; then
     echo "=== 0. Bootstrapping stage2 glorious2 with comptime support (temp dir) ==="
     g2="$tmp/glorious2"
-    "$base_g" native "$root/tools/glorious2.glorious" -o "$g2" --library "$root/library"
+    "$base_g" native "$root/compiler/glorious2.glorious" -o "$g2" --library "$root/library"
 else
     echo "test-book.sh: no Glorious compiler found (set GLORIOUS or GLORIOUS_BASE)" >&2
     exit 1

@@ -5,5 +5,5 @@ entry = "lsp.glorious"
 description = "The language server of Glorious"
 
 [dependencies]
-front = { path = "../front" }
+front = { path = "../../compiler/front" }
 format = { path = "../fmt/format" }

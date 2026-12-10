@@ -416,8 +416,8 @@ fn close_fd_result(fd: i32) -> Result<(), IoError> {
 }
 
 fn run_async_io_layer<T, e: EffectRow>(
-    body: fn() -> T / {AsyncIo | e}
-) -> T / {Net, Reactor | e} where T: Use<[1, 1]> {
+    body: fn() -> T / AsyncIo + e
+) -> T / Net + Reactor + e where T: Use<[1, 1]> {
     handle body() {
         async_wait_readable(fd, k) => k(Ok(wait_fd(fd, EPOLLIN))),
         async_wait_writable(fd, k) => k(Ok(wait_fd(fd, EPOLLOUT))),
@@ -434,8 +434,8 @@ fn run_async_io_layer<T, e: EffectRow>(
 }
 
 fn run_net_wait_layer<T, e: EffectRow>(
-    body: fn() -> T / {NetWait | e}
-) -> T / {Reactor | e} where T: Use<[1, 1]> {
+    body: fn() -> T / NetWait + e
+) -> T / Reactor + e where T: Use<[1, 1]> {
     handle body() {
         net_wait_fd(fd, events, k) => k(wait_fd(fd, events)),
         x => x
@@ -458,8 +458,8 @@ fn sleep_ms_on_reactor(ms: u64) / {Reactor} {
 }
 
 fn run_time_layer<T, e: EffectRow>(
-    body: fn() -> T / {AsyncSleep, Sleep, Clock | e}
-) -> T / {Reactor | e} where T: Use<[1, 1]> {
+    body: fn() -> T / AsyncSleep + Sleep + Clock + e
+) -> T / Reactor + e where T: Use<[1, 1]> {
     handle body() {
         sleep_ms(ms, k) => sleep_ms_on_reactor(ms); k(()),
         sleep(d, k) => sleep_duration_on_reactor(d); k(()),

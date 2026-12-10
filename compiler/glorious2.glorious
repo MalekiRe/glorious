@@ -1,0 +1,36 @@
+// Stage 2 Glorious driver (`glorious2`): bundles the pure compiler library
+// (`front` + `stage2::compile`) with the build/link driver (`native`).
+//
+// For the pure standalone compiler (no `clang`, no cache, no `Process` effect),
+// see `compiler/gloriousc.glorious`.
+//
+// Usage: `glorious2 check|core|ir|native FILE.glorious [-o OUT] [--library DIR] [--lib] [--raw-rt] [--stats]`
+
+pub mod stage2;
+pub mod front;
+pub mod native;
+
+use std::host::{run_host, eprintln, exit};
+use stage2::compile::{parse_cli, run_cli_cmd};
+use native::{stem_of, build_native_target};
+
+const USAGE: &str = "usage: glorious2 check|core|ssa|ir|c|ptx|spirv|wgsl|wasm|x86|native FILE.glorious [-o OUT] [--target TRIPLE] [--shared] [--sm ARCH] [--library DIR] [--lib] [--raw-rt] [--stats]";
+
+fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprintln(msg); exit(code) }
+
+fn main() {
+    run_host({
+        match(parse_cli(true)) {
+            None => fail(64i32, USAGE),
+            Some(mut o) =>
+                let res = if(o.cmd.as_str() == "native") {
+                    let out_path = if(o.out.is_empty()) {
+                        let st = stem_of(o.path.as_str());
+                        if(o.shared) { st + ".so" } else { st }
+                    } else { replace(&mut o.out, String::new()) };
+                    build_native_target(o.path.as_str(), o.library.as_str(), out_path.as_str(), o.sm.as_str(), o.target.as_str(), o.shared, o.lib_mode, o.stats, o.no_cache)
+                } else { run_cli_cmd("glorious2", &mut o) };
+                match(res) { Ok(_) => (), Err((code, msg)) => fail(code, msg.as_str()) }
+        }
+    })
+}

@@ -51,7 +51,7 @@ pub effect Fail<E> { fail(E) -> ! }
 #[prelude]
 pub effect Report<D> { report(D) }
 #[prelude]
-pub fn catch_fail<T, U, e: EffectRow>(body: fn() -> T / {Fail<U> | e}) -> Result<T, U> / {| e} {
+pub fn catch_fail<T, U, e: EffectRow>(body: fn() -> T / Fail<U> + e) -> Result<T, U> / e {
     handle body() {
         r => Ok(r),
         fail(e) => Err(e)

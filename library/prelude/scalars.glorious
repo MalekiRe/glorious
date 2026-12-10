@@ -577,19 +577,19 @@ fn element_mut<A, T>(a: &mut A, i: usize) -> Option<&mut T> where A: IndexedMut,
 
 // `f(f(f(init, a[0]), a[1]), ..)`, of the elements of anything that has
 // them one after another: an array, a `[T; N]`, a `Vec`, a slice.
-fn fold<A, T, U, e: EffectRow>(a: A, init: U, f: fn(U, T) -> U / {| e}) -> U / {| e}
+fn fold<A, T, U, e: EffectRow>(a: A, init: U, f: fn(U, T) -> U / e) -> U / e
 where A: Indexed<Element = T>, T: Use<[0, *]>, U: Use<[1, 1]> {
     let held = a;
     fold_from(&held, size_at(&held), 0, init, f)
 }
-fn fold_from<A, T, U, e: EffectRow>(a: &A, n: usize, i: usize, acc: U, f: fn(U, T) -> U / {| e}) -> U / {| e}
+fn fold_from<A, T, U, e: EffectRow>(a: &A, n: usize, i: usize, acc: U, f: fn(U, T) -> U / e) -> U / e
 where A: Indexed<Element = T>, T: Use<[0, *]>, U: Use<[1, 1]> {
     match(int_lt(i, n)) {
         0 => acc,
         _ => tail fold_from(a, n, int_add(i, 1), f(acc, *element_at(a, i)), f)
     }
 }
-fn each<A, T, e: EffectRow>(a: A, f: fn(T) -> () / {| e}) -> () / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> { fold(a, (), fn(done, x) { f(x) }) }
+fn each<A, T, e: EffectRow>(a: A, f: fn(T) -> () / e) -> () / e where A: Indexed<Element = T>, T: Use<[0, *]> { fold(a, (), fn(done, x) { f(x) }) }
 
 // A value owned anew, from one read through a reference (the library
 // specification's §3.1): of what is copied as it is read, the copy; of a
@@ -620,16 +620,16 @@ impl<T, E> Clone for Result<T, E> where T: Clone, E: Clone {
 // error made another first; leaving with an error unless a condition holds;
 // and of an option, what `Some` holds or else leaving with what a fallback
 // gives. (The library specification's §6. There is no `?`.)
-fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / {| e} where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
+fn try<T, E, R, L, e: EffectRow>(value: Result<T, E>, target: L) -> T / e where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(e)) }
 }
-fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / {| e}) -> T / {| e} where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
+fn try_map_error<T, E, D, R, L, e: EffectRow>(value: Result<T, E>, target: L, map_error: fn(E) -> D / e) -> T / e where L: Label<Result<R, D>>, T: Use<[1, 1]>, E: Use<[1, 1]>, D: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(e) => target(Err(map_error(e))) }
 }
-fn ensure<R, E, L, e: EffectRow>(condition: Result<(), ()>, target: L, make_error: fn() -> E / {| e}) -> () / {| e} where L: Label<Result<R, E>>, R: Use<[1, 1]>, E: Use<[1, 1]> {
+fn ensure<R, E, L, e: EffectRow>(condition: Result<(), ()>, target: L, make_error: fn() -> E / e) -> () / e where L: Label<Result<R, E>>, R: Use<[1, 1]>, E: Use<[1, 1]> {
     match(condition) { Ok(_) => (), Err(_) => target(Err(make_error())) }
 }
-fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallback: fn() -> R / {| e}) -> T / {| e} where L: Label<R>, T: Use<[1, 1]>, R: Use<[1, 1]> {
+fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallback: fn() -> R / e) -> T / e where L: Label<R>, T: Use<[1, 1]>, R: Use<[1, 1]> {
     match(value) { Ok(v) => v, Err(_) => target(fallback()) }
 }
 

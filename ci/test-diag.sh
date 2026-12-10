@@ -216,7 +216,7 @@ fn main() -> i64 {
 }
 EOF
 
-# Build a small harness that links `tools/front` directly and renders real
+# Build a small harness that links `compiler/front` directly and renders real
 # Ariadne diagnostics across every category, plus tests `std::diagnostic::render_ariadne`.
 cat > "$tmp/ariadne_driver.glorious" <<'EOF'
 mod front {
@@ -301,8 +301,8 @@ fn main() -> i64 {
 }
 EOF
 
-# Symlink `tools/front` beside the driver so `mod front { ... }` resolves cleanly.
-ln -s "$root/tools/front" "$tmp/front"
+# Symlink `compiler/front` beside the driver so `mod front { ... }` resolves cleanly.
+ln -s "$root/compiler/front" "$tmp/front"
 "$G" native "$tmp/ariadne_driver.glorious" -o "$tmp/ariadne_driver"
 ari_out=$("$tmp/ariadne_driver" "$GLORIOUS_LIBRARY" "$tmp")
 

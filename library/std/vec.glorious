@@ -24,8 +24,8 @@ fn range_onto<T>(i: T, to: T, out: &mut Vec<T>) where T: Ord, T: Step, T: Use<[0
 }
 
 // `n` elements, the one at each place what `f` gives for the place.
-pub fn from_fn<T, e: EffectRow>(n: usize, f: fn(usize) -> T / {| e}) -> Vec<T> / {| e} { let mut out = Vec::new(); from_fn_onto(n, f, 0, &mut out); out }
-fn from_fn_onto<T, e: EffectRow>(n: usize, f: fn(usize) -> T / {| e}, i: usize, out: &mut Vec<T>) / {| e} {
+pub fn from_fn<T, e: EffectRow>(n: usize, f: fn(usize) -> T / e) -> Vec<T> / e { let mut out = Vec::new(); from_fn_onto(n, f, 0, &mut out); out }
+fn from_fn_onto<T, e: EffectRow>(n: usize, f: fn(usize) -> T / e, i: usize, out: &mut Vec<T>) / e {
     if(i < n) { Vec::push(out, f(i)); tail from_fn_onto(n, f, i + 1, out) } else { () }
 }
 
@@ -36,24 +36,24 @@ fn copy_onto<A, T>(a: &A, i: usize, to: usize, out: &mut Vec<T>) where A: Indexe
 // The elements from `from` up to `to`.
 fn between<A, T>(a: &A, from: usize, to: usize) -> Vec<T> where A: Indexed<Element = T>, T: Use<[0, *]> { let mut out = Vec::new(); copy_onto(a, from, to, &mut out); out }
 
-pub fn map<A, T, U, e: EffectRow>(a: A, f: fn(T) -> U / {| e}) -> Vec<U> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+pub fn map<A, T, U, e: EffectRow>(a: A, f: fn(T) -> U / e) -> Vec<U> / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     let held = a;
     let mut out = Vec::new();
     map_elements_onto(&held, size_at(&held), f, 0, &mut out);
     out
 }
-fn map_elements_onto<A, T, U, e: EffectRow>(a: &A, n: usize, f: fn(T) -> U / {| e}, i: usize, out: &mut Vec<U>) / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+fn map_elements_onto<A, T, U, e: EffectRow>(a: &A, n: usize, f: fn(T) -> U / e, i: usize, out: &mut Vec<U>) / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     if(i < n) { Vec::push(out, f(*element_at(a, i))); tail map_elements_onto(a, n, f, i + 1, out) } else { () }
 }
 
 // The elements `keep` says yes to.
-pub fn filter<A, T, U, V, e: EffectRow>(a: A, keep: fn(T) -> Result<U, V> / {| e}) -> Vec<T> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+pub fn filter<A, T, U, V, e: EffectRow>(a: A, keep: fn(T) -> Result<U, V> / e) -> Vec<T> / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     let held = a;
     let mut out = Vec::new();
     filter_onto(&held, size_at(&held), keep, 0, &mut out);
     out
 }
-fn filter_onto<A, T, U, V, e: EffectRow>(a: &A, n: usize, keep: fn(T) -> Result<U, V> / {| e}, i: usize, out: &mut Vec<T>) / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+fn filter_onto<A, T, U, V, e: EffectRow>(a: &A, n: usize, keep: fn(T) -> Result<U, V> / e, i: usize, out: &mut Vec<T>) / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     if(i < n) {
         let x = *element_at(a, i);
         if(keep(x)) { Vec::push(out, x) } else { () };
@@ -129,28 +129,28 @@ fn zip_onto<A, B, T, U>(a: &A, b: &B, n: usize, i: usize, out: &mut Vec<(T, U)>)
 }
 
 // The place of the first element `wanted` says yes to.
-pub fn position<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / {| e}) -> Option<usize> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> {
+pub fn position<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / e) -> Option<usize> / e where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> {
     let held = a;
     position_from(&held, size_at(&held), wanted, 0)
 }
-fn position_from<A, T, V, W, e: EffectRow>(a: &A, n: usize, wanted: fn(T) -> Result<V, W> / {| e}, i: usize) -> Option<usize> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+fn position_from<A, T, V, W, e: EffectRow>(a: &A, n: usize, wanted: fn(T) -> Result<V, W> / e, i: usize) -> Option<usize> / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     if(i < n) {
         if(wanted(*element_at(a, i))) { Some(i) } else { tail position_from(a, n, wanted, i + 1) }
     } else { None }
 }
 
 // The first element `wanted` says yes to.
-pub fn find<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / {| e}) -> Option<T> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> {
+pub fn find<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / e) -> Option<T> / e where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> {
     let held = a;
     match(position_from(&held, size_at(&held), wanted, 0)) { Some(i) => Some(*element_at(&held, i)), None => None }
 }
 
-pub fn any<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / {| e}) -> Bool / {| e} where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> { match(position(a, wanted)) { Some(_) => true, None => false } }
-pub fn all<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / {| e}) -> Bool / {| e} where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> { not any(a, { x => not wanted(x) }) }
+pub fn any<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / e) -> Bool / e where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> { match(position(a, wanted)) { Some(_) => true, None => false } }
+pub fn all<A, T, V, W, e: EffectRow>(a: A, wanted: fn(T) -> Result<V, W> / e) -> Bool / e where A: Indexed<Element = T>, T: Use<[0, *]>, V: Use<[1, 1]>, W: Use<[1, 1]> { not any(a, { x => not wanted(x) }) }
 pub fn contains<A, T>(a: A, x: T) -> Bool where A: Indexed<Element = T>, T: Eq, T: Use<[0, *]> { any(a, { y => y == x }) }
 
 // How many elements `wanted` says yes to.
-pub fn count<A, T, U, V, e: EffectRow>(a: A, wanted: fn(T) -> Result<U, V> / {| e}) -> usize / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> { fold(a, 0, fn(n, x) { if(wanted(x)) { n + 1 } else { n } }) }
+pub fn count<A, T, U, V, e: EffectRow>(a: A, wanted: fn(T) -> Result<U, V> / e) -> usize / e where A: Indexed<Element = T>, T: Use<[0, *]> { fold(a, 0, fn(n, x) { if(wanted(x)) { n + 1 } else { n } }) }
 
 pub fn sum<A>(a: A) -> i64 where A: Indexed<Element = i64> { fold(a, 0, fn(total, x) { total + x }) }
 pub fn product<A>(a: A) -> i64 where A: Indexed<Element = i64> { fold(a, 1, fn(total, x) { total * x }) }
@@ -186,7 +186,7 @@ pub fn sort<A, T>(a: A) -> Vec<T> where A: Indexed<Element = T>, T: Ord, T: Use<
 
 // The elements in the order `before` gives: `before(x, y)` says what `x`
 // is to comes before what `y` is.
-pub fn sort_by<A, T, e: EffectRow>(a: A, before: fn(&T, &T) -> Bool / {| e}) -> Vec<T> / {| e} where A: Indexed<Element = T>, T: Use<[0, *]> {
+pub fn sort_by<A, T, e: EffectRow>(a: A, before: fn(&T, &T) -> Bool / e) -> Vec<T> / e where A: Indexed<Element = T>, T: Use<[0, *]> {
     let held = a;
     let mut out = between(&held, 0, size_at(&held));
     Vec::sort_by(&mut out, before);
@@ -220,16 +220,16 @@ fn dedup_onto<A, T>(a: &A, n: usize, i: usize, out: &mut Vec<T>) where A: Indexe
 }
 
 // `f(f(init, a0, b0), a1, b1)` and so on, of pairs one after another.
-pub fn fold_pairs<A, T, U, V, e: EffectRow>(pairs: A, init: V, f: fn(V, T, U) -> V / {| e}) -> V / {| e} where A: Indexed<Element = (T, U)>, T: Use<[0, *]>, U: Use<[0, *]>, V: Use<[1, 1]> { fold(pairs, init, fn(acc, pair) { match(pair) { (a, b) => f(acc, a, b) } }) }
+pub fn fold_pairs<A, T, U, V, e: EffectRow>(pairs: A, init: V, f: fn(V, T, U) -> V / e) -> V / e where A: Indexed<Element = (T, U)>, T: Use<[0, *]>, U: Use<[0, *]>, V: Use<[1, 1]> { fold(pairs, init, fn(acc, pair) { match(pair) { (a, b) => f(acc, a, b) } }) }
 
 
 // The values left, as a `Vec`.
-pub fn collect<I: Iterator>(it: &mut I) -> Vec<I::Item> / {| <I as Iterator>::Effects} where I: Use<[1, 1]> {
+pub fn collect<I: Iterator>(it: &mut I) -> Vec<I::Item> / <I as Iterator>::Effects where I: Use<[1, 1]> {
     let mut out = Vec::new();
     collect_onto(it, &mut out);
     out
 }
-fn collect_onto<I: Iterator>(it: &mut I, out: &mut Vec<I::Item>) / {| <I as Iterator>::Effects} where I: Use<[1, 1]> {
+fn collect_onto<I: Iterator>(it: &mut I, out: &mut Vec<I::Item>) / <I as Iterator>::Effects where I: Use<[1, 1]> {
     match(Iterator::next(it)) {
         Some(x) => Vec::push(out, x); tail collect_onto(it, out),
         None => ()
@@ -237,12 +237,12 @@ fn collect_onto<I: Iterator>(it: &mut I, out: &mut Vec<I::Item>) / {| <I as Iter
 }
 
 // What a function makes of each value, as a `Vec`.
-pub fn map_collect<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> B / {| e}) -> Vec<B> / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]>, B: Use<[1, 1]> {
+pub fn map_collect<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> B / e) -> Vec<B> / e + <I as Iterator>::Effects where I: Use<[1, 1]>, B: Use<[1, 1]> {
     let mut out = Vec::new();
     map_onto(it, f, &mut out);
     out
 }
-fn map_onto<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> B / {| e}, out: &mut Vec<B>) / {| e, <I as Iterator>::Effects} where I: Use<[1, 1]>, B: Use<[1, 1]> {
+fn map_onto<I: Iterator, B, e: EffectRow>(it: &mut I, f: fn(I::Item) -> B / e, out: &mut Vec<B>) / e + <I as Iterator>::Effects where I: Use<[1, 1]>, B: Use<[1, 1]> {
     match(Iterator::next(it)) {
         Some(x) => Vec::push(out, f(x)); tail map_onto(it, f, out),
         None => ()

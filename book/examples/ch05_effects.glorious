@@ -17,7 +17,7 @@ fn emit_stub(name: &str) / {Emit} {
     emit_line(String::from("end"))
 }
 
-fn collect_lines<T, e: EffectRow>(body: fn() -> T / {Emit | e}) -> (T, Vec<String>) / {| e}
+fn collect_lines<T, e: EffectRow>(body: fn() -> T / Emit + e) -> (T, Vec<String>) / e
 where T: Use<[1, 1]> {
     let mut out = Vec::new();
     let res = handle body() {
@@ -36,7 +36,7 @@ fn count_up(i: i64, to: i64) / {Yield} {
     } else { () }
 }
 
-fn find_first<T, F, e: EffectRow>(generator: fn() -> T / {Yield | e}, wanted: F) -> Option<i64> / {| e}
+fn find_first<T, F, e: EffectRow>(generator: fn() -> T / Yield + e, wanted: F) -> Option<i64> / e
 where
     F: Fn<(i64,), Output = Bool, Effects = {}>,
     F: Returns

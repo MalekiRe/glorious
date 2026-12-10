@@ -410,13 +410,13 @@ pub fn lookup_host(host: &str) -> Result<Vec<IpAddr>, IoError> / {Net} {
 
 // The first of the addresses `text` stands for that `attempt` succeeds
 // with, or why the last failed.
-fn first_of<T, e: EffectRow>(text: &str, attempt: fn(SocketAddr) -> Result<T, IoError> / {Net | e}) -> Result<T, IoError> / {Net | e} where T: Use<[1, 1]> {
+fn first_of<T, e: EffectRow>(text: &str, attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e) -> Result<T, IoError> / Net + e where T: Use<[1, 1]> {
     match(to_socket_addrs(text)) {
         Err(e) => Err(e),
         Ok(addrs) => try_each(&addrs, 0, attempt, IoError { code: 22 })
     }
 }
-fn try_each<T, e: EffectRow>(addrs: &Vec<SocketAddr>, i: usize, attempt: fn(SocketAddr) -> Result<T, IoError> / {Net | e}, last: IoError) -> Result<T, IoError> / {Net | e} where T: Use<[1, 1]> {
+fn try_each<T, e: EffectRow>(addrs: &Vec<SocketAddr>, i: usize, attempt: fn(SocketAddr) -> Result<T, IoError> / Net + e, last: IoError) -> Result<T, IoError> / Net + e where T: Use<[1, 1]> {
     if(i >= Vec::len(addrs)) { Err(last) } else {
         match(attempt(*Vec::index(addrs, i))) { Ok(found) => Ok(found), Err(e) => tail try_each(addrs, i + 1, attempt, e) }
     }
@@ -908,7 +908,7 @@ unsafe fn resolve_on(host: &str, port: u16) -> Result<Vec<SocketAddr>, IoError> 
 // asks of the network.
 unsafe fn resolve_on_s(host: String, port: u16) -> Result<Vec<SocketAddr>, IoError> { resolve_on(String::as_str(&host), port) }
 
-pub fn run_net<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {| e} where T: Use<[1, 1]> {
+pub fn run_net<T, e: EffectRow>(main: fn() -> T / Net + e) -> T / e where T: Use<[1, 1]> {
     handle(main()) {
         socket_connect(addr, timeout, k) => k(unsafe { connect_to(addr, timeout) }),
         socket_listen(addr, backlog, k) => k(unsafe { bound(addr, 1i32, Some(backlog)) }),
@@ -1145,7 +1145,7 @@ fn send_to_nb(fd: i32, bytes: Vec<u8>, addr: SocketAddr) -> Result<usize, IoErro
 // Run a `Net` computation in non-blocking mode, yielding via `NetWait` whenever
 // the kernel reports `EAGAIN` / `EINPROGRESS` so an `epoll` reactor can
 // multiplex many concurrent sockets on the same thread without blocking.
-pub fn run_net_nonblocking<T, e: EffectRow>(main: fn() -> T / {Net | e}) -> T / {NetWait | e} where T: Use<[1, 1]> {
+pub fn run_net_nonblocking<T, e: EffectRow>(main: fn() -> T / Net + e) -> T / NetWait + e where T: Use<[1, 1]> {
     handle(main()) {
         socket_connect(addr, timeout, k) => k(connect_nb(addr, timeout)),
         socket_listen(addr, backlog, k) => k(unsafe { bound_nb(addr, 1i32, Some(backlog)) }),

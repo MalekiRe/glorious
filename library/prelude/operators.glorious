@@ -98,7 +98,7 @@ fn spread_cons_as<L, A, B>(first: A, rest: B) -> (A, ..B) where L: Spread { spre
 fn spread_snoc_as<L, B, X>(rest: B, last: X) -> (..B, X) where L: Spread { spread_snoc_as<L>(rest, last) }
 // A callable called with a tuple's parts, `f(..t)`.
 #[lang(spread_call)]
-fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / {| e} where F: Fn<(..B), Output = O, Effects = {| e}>, B: Spread { spread_call(f, args) }
+fn spread_call<F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, B: Spread { spread_call(f, args) }
 #[lang(spread_call_as)]
-fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / {| e} where F: Fn<(..B), Output = O, Effects = {| e}>, L: Spread { spread_call_as<L>(f, args) }
+fn spread_call_as<L, F, B, O, e: EffectRow>(f: F, args: B) -> O / e where F: Fn<(..B), Output = O, Effects = e>, L: Spread { spread_call_as<L>(f, args) }
 

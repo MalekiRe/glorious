@@ -48,8 +48,8 @@ Every function signature in Glorious has an effect row written after `/`:
 | `fn add(a: i64, b: i64) -> i64` | Pure — shorthand for `/ {}` (no effects allowed) |
 | `fn log_hi() / {Console}` | Performs `Console` (also writable as `/ Console` for a single effect) |
 | `fn sync_file() / {FileRead, FileWrite, Clock}` | Performs a closed set of multiple effects |
-| `fn twice<e: EffectRow>(f: fn() / {\| e}) / {\| e}` | Effect-polymorphic — works with *any* effect row `e` (including `{}`) |
-| `fn collect<T, e: EffectRow>(body: fn() -> T / {Emit \| e}) -> (T, Vec<String>) / {\| e}` | Handles `Emit` while transparently forwarding any ambient effects `e` |
+| `fn twice<e: EffectRow>(f: fn() / \ + e) / \ + e` | Effect-polymorphic — works with *any* effect row `e` (including `{}`) |
+| `fn collect<T, e: EffectRow>(body: fn() -> T / Emit \ + e) -> (T, Vec<String>) / \ + e` | Handles `Emit` while transparently forwarding any ambient effects `e` |
 
 Look at that last signature. That is the magic of **effect row polymorphism**: `collect` strips `Emit` out of `body`'s row while letting `body` perform `Console`, `Clock`, `Net`, `LoopControl`, or any user effect untouched.
 
@@ -64,7 +64,7 @@ A `handle expr { ... }` expression runs `expr`, intercepts every operation of th
 When an operation is marked `[1, 1]`, the handler clause computes the return value directly and **implicitly resumes** the caller — no explicit continuation variable `k` is needed:
 
 ```glorious
-fn collect_lines<T, e: EffectRow>(body: fn() -> T / {Emit | e}) -> (T, Vec<String>) / {| e}
+fn collect_lines<T, e: EffectRow>(body: fn() -> T / Emit + e) -> (T, Vec<String>) / e
 where T: Use<[1, 1]> {
     let mut out = Vec::new();
     let result = handle body() {
@@ -94,9 +94,9 @@ fn count(i: i64, to: i64) -> () / {Yield} {
 }
 
 fn find_first<T, F, e: EffectRow>(
-    generator: fn() -> T / {Yield | e},
+    generator: fn() -> T / Yield + e,
     wanted: F
-) -> Option<i64> / {| e}
+) -> Option<i64> / e
 where
     F: Fn<(i64,), Output = Bool, Effects = {}>,
     F: Returns
@@ -209,7 +209,7 @@ Because `FileRead` and `FileWrite` are separate effects, a config loader typed `
 
 1. **Forgetting `[1, 1]` when holding linear values.** If you hold a linear `Use<[1, 1]>` variable across an effect call and the compiler rejects it, check whether the effect operation is marked `[1, 1]`. Without `[1, 1]`, the handler might cancel the continuation and leak your linear value!
 2. **One-shot continuations only.** Glorious continuations are linear (`Use<[1, 1]>`) and cannot be resumed twice (proven sound by `contUnique_no_contUsed` in `Glorious/Formal/Ownership.lean`). For backtracking search, emit solutions via a `[1, 1]` effect (like `examples/backtracking.glorious`) rather than cloning stacks.
-3. **Forgetting `/ {| e}` in higher-order helpers.** A higher-order function written `fn with_foo(f: fn() -> i64)` only accepts *pure* closures. Add `<e: EffectRow>` and `/ {| e}` so callers can pass effectful closures too.
+3. **Forgetting `/ e` in higher-order helpers.** A higher-order function written `fn with_foo(f: fn() -> i64)` only accepts *pure* closures. Add `<e: EffectRow>` and `/ e` so callers can pass effectful closures too.
 
 Run `book/examples/ch05_effects.glorious` to see tail-resumptive handlers, early-cancelling generators, and deterministic in-memory test handlers in action.
 

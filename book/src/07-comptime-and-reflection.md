@@ -8,7 +8,7 @@ Glorious gives you **effect-checked `comptime`** paired with **built-in, privacy
 
 ## Pure `comptime { ... }` Blocks
 
-Any expression wrapped in `comptime { ... }` is evaluated by the compiler's Stage-2 compile-time interpreter (`tools/stage2/comptime/`) and folded straight into a constant in Core IR and SSA:
+Any expression wrapped in `comptime { ... }` is evaluated by the compiler's Stage-2 compile-time interpreter (`compiler/stage2/comptime/`) and folded straight into a constant in Core IR and SSA:
 
 ```glorious
 fn fact(n: i64) -> i64 {

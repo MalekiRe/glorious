@@ -5,5 +5,5 @@ entry = "patch.glorious"
 description = "Zero-overhead live binary hotpatcher for Glorious (glorious-patch)"
 
 [dependencies]
-front = { path = "../front" }
-stage2 = { path = "../stage2" }
+front = { path = "../../compiler/front" }
+stage2 = { path = "../../compiler/stage2" }

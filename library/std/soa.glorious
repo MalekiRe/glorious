@@ -913,8 +913,8 @@ impl<T> SoaVec<T> {
         out
     }
 
-    pub fn for_each<F, e: EffectRow>(v: &Self, body: F) / {| e}
-    where F: Fn<(usize, T), Output = (), Effects = {| e}>
+    pub fn for_each<F, e: EffectRow>(v: &Self, body: F) / e
+    where F: Fn<(usize, T), Output = (), Effects = e>
     {
         let mut i = 0usize;
         while({ i < v.len }) {
@@ -923,8 +923,8 @@ impl<T> SoaVec<T> {
         }
     }
 
-    pub fn for_each_mut<F, e: EffectRow>(v: &mut Self, body: F) / {| e}
-    where F: Fn<(usize, &mut T), Output = (), Effects = {| e}>
+    pub fn for_each_mut<F, e: EffectRow>(v: &mut Self, body: F) / e
+    where F: Fn<(usize, &mut T), Output = (), Effects = e>
     {
         let mut i = 0usize;
         while({ i < v.len }) {
@@ -937,8 +937,8 @@ impl<T> SoaVec<T> {
 }
 
 // Idiomatic free-standing iteration helper matching `for_each_soa(&soa) { i, item => ... }`.
-pub fn for_each_soa<T, F, e: EffectRow>(v: &SoaVec<T>, body: F) / {| e}
-where F: Fn<(usize, T), Output = (), Effects = {| e}>
+pub fn for_each_soa<T, F, e: EffectRow>(v: &SoaVec<T>, body: F) / e
+where F: Fn<(usize, T), Output = (), Effects = e>
 {
     SoaVec::for_each(v, body)
 }
@@ -1007,8 +1007,8 @@ impl SimVramStats {
 // Pure-CPU simulated VRAM handler for `GpuMemoryBackend` (zero GPU hardware touched!).
 // Allocates 256-byte aligned host RAM slabs, copies exact DMA byte ranges, and records
 // every allocation, deallocation, alignment check, and transfer in `stats`.
-pub fn with_cpu_sim_vram<R, F, e: EffectRow>(stats: &mut SimVramStats, body: F) -> R / {| e}
-where F: Fn<(), Output = R, Effects = {GpuMemoryBackend | e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+pub fn with_cpu_sim_vram<R, F, e: EffectRow>(stats: &mut SimVramStats, body: F) -> R / e
+where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     handle body() {
         done => done,
@@ -1047,8 +1047,8 @@ where F: Fn<(), Output = R, Effects = {GpuMemoryBackend | e}>, F: Use<[0, 1]>, R
 }
 
 // Convenience wrapper when detailed transfer stats are not needed.
-pub fn with_cpu_sim_vram_simple<R, F, e: EffectRow>(body: F) -> R / {| e}
-where F: Fn<(), Output = R, Effects = {GpuMemoryBackend | e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+pub fn with_cpu_sim_vram_simple<R, F, e: EffectRow>(body: F) -> R / e
+where F: Fn<(), Output = R, Effects = GpuMemoryBackend + e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     let mut stats = SimVramStats::new();
     with_cpu_sim_vram(&mut stats, body)
@@ -1445,16 +1445,16 @@ impl<T> GpuSoa<T> {
     // Linear-threading scoped kernel view helpers: run `body` with a read-only or mutable
     // `GpuSoaView` / `GpuSoaMutView` and return the linear `GpuSoa<T>` handle.
     #[inline(always)]
-    pub fn with_view<F, e: EffectRow>(self: Self, body: F) -> Self / {| e}
-    where F: Fn<(GpuSoaView<T>,), Output = (), Effects = {| e}>
+    pub fn with_view<F, e: EffectRow>(self: Self, body: F) -> Self / e
+    where F: Fn<(GpuSoaView<T>,), Output = (), Effects = e>
     {
         body(self.view());
         self
     }
 
     #[inline(always)]
-    pub fn with_mut_view<F, e: EffectRow>(self: Self, body: F) -> Self / {| e}
-    where F: Fn<(GpuSoaMutView<T>,), Output = (), Effects = {| e}>
+    pub fn with_mut_view<F, e: EffectRow>(self: Self, body: F) -> Self / e
+    where F: Fn<(GpuSoaMutView<T>,), Output = (), Effects = e>
     {
         let mut g = self;
         body(g.mut_view());

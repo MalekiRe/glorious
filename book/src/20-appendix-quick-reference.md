@@ -51,7 +51,7 @@ defer arena.free();
 effect Log { [1, 1] write_log(msg: String) -> () }
 effect Yield { yield(i64) }
 
-fn run_logged<T, e: EffectRow>(body: fn() -> T / {Log | e}) -> T / {| e}
+fn run_logged<T, e: EffectRow>(body: fn() -> T / Log + e) -> T / e
 where T: Use<[1, 1]> {
     handle body() {
         write_log(msg) => { ...; () }

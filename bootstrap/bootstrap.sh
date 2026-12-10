@@ -6,7 +6,7 @@
 #      from the orphan `bootstrap` branch (or `$GLORIOUS_SEED_DIR`), and compile Stage 0
 #      with any C99 compiler (`CC`, default `cc`).
 #   2. Build native `runtime/libglorious_rt.a` from `runtime/rt.glorious` via Stage 0.
-#   3. Compile Stage 1 native `gloriousc` (LLVM) from `tools/gloriousc.glorious` via Stage 0.
+#   3. Compile Stage 1 native `gloriousc` (LLVM) from `compiler/gloriousc.glorious` via Stage 0.
 #   4. Compile Stage 1 native `glorious2` (parallel sharded driver) via Stage 1 `gloriousc`.
 #   5. Compile Stage 2 native `gloriousc` via Stage 1 `glorious2` and verify Stage 1 == Stage 2
 #      Core IR bit-for-bit identity (independent of the frozen Stage 0 seed version!).
@@ -83,24 +83,24 @@ ar rcs "$tmp/libglorious_rt.a" "$tmp/rt.o" "$tmp/switch.o"
 mv -f "$tmp/libglorious_rt.a" "$rt_out"
 
 echo "[bootstrap 3/5] building Stage 1 native gloriousc (LLVM) via Stage 0..."
-"$tmp/gloriousc-stage0" ir "$root/tools/gloriousc.glorious" \
+"$tmp/gloriousc-stage0" ir "$root/compiler/gloriousc.glorious" \
     -o "$tmp/gloriousc1.bc" --library "$lib_dir" --stats
 "$clang_bin" -O1 -Wno-override-module \
     "$tmp/gloriousc1.bc" "$rt_out" -lm -lpthread -o "$out_dir/gloriousc"
 
 echo "[bootstrap 4/5] building Stage 1 native glorious2 via Stage 1 gloriousc..."
-"$out_dir/gloriousc" ir "$root/tools/glorious2.glorious" \
+"$out_dir/gloriousc" ir "$root/compiler/glorious2.glorious" \
     -o "$tmp/glorious2.bc" --library "$lib_dir" --stats
 "$clang_bin" -O1 -Wno-override-module \
     "$tmp/glorious2.bc" "$rt_out" -lm -lpthread -o "$out_dir/glorious2"
 
 echo "[bootstrap 5/5] building Stage 2 gloriousc and verifying Stage 1 == Stage 2 Core IR fixed point..."
 GLORIOUS_LIBRARY="$lib_dir" GLORIOUS_RT="$rt_out" \
-    "$out_dir/glorious2" native "$root/tools/gloriousc.glorious" \
+    "$out_dir/glorious2" native "$root/compiler/gloriousc.glorious" \
     -o "$tmp/gloriousc-stage2" --library "$lib_dir" --stats
-"$out_dir/gloriousc" core "$root/tools/gloriousc.glorious" \
+"$out_dir/gloriousc" core "$root/compiler/gloriousc.glorious" \
     -o "$tmp/stage1.core" --library "$lib_dir" --stats
-"$tmp/gloriousc-stage2" core "$root/tools/gloriousc.glorious" \
+"$tmp/gloriousc-stage2" core "$root/compiler/gloriousc.glorious" \
     -o "$tmp/stage2.core" --library "$lib_dir" --stats
 cmp "$tmp/stage1.core" "$tmp/stage2.core"
 mv -f "$tmp/gloriousc-stage2" "$out_dir/gloriousc"

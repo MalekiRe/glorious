@@ -5,4 +5,4 @@ entry = "format.glorious"
 description = "Glorious sources formatted, in the style of docs/style.md"
 
 [dependencies]
-front = { path = "../../front" }
+front = { path = "../../../compiler/front" }

@@ -1,4 +1,4 @@
 effect Yield { [1, 1] yield(i64) }
 fn gen() / {Yield} { yield(1); yield(2); () }
-fn tally<T, W, e: EffectRow>(generator: fn() -> T / {Yield | e}, wanted: W) -> i64 / {| e} where W: Fn<(i64,), Output = Result<(), ()>, Effects = {}>, W: Returns { handle generator() { _ => 0, yield(value, k) => if(wanted(value)) { 1 + k(()) } else { k(()) } } }
+fn tally<T, W, e: EffectRow>(generator: fn() -> T / Yield + e, wanted: W) -> i64 / e where W: Fn<(i64,), Output = Result<(), ()>, Effects = {}>, W: Returns { handle generator() { _ => 0, yield(value, k) => if(wanted(value)) { 1 + k(()) } else { k(()) } } }
 fn main() -> i64 { @out { tally({ gen() }, { x => @out(0) }) } }

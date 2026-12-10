@@ -2,5 +2,5 @@ effect A { a() -> i64 }
 effect B { b() -> i64 }
 fn one() -> i64 / {A} { a() }
 fn two() -> i64 / {B} { b() }
-fn both<x: EffectRow, y: EffectRow>(f: fn() -> i64 / x, g: fn() -> i64 / y) -> i64 / { | x, y } { f() + g() }
+fn both<x: EffectRow, y: EffectRow>(f: fn() -> i64 / x, g: fn() -> i64 / y) -> i64 / x + y { f() + g() }
 fn main() -> i64 / {B} { handle both(one, two) { a(k) => k(1) } }

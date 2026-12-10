@@ -44,7 +44,7 @@ The reason is simple: **two closures can't both own the same linear value, even 
 
 - **Targets & Backends:** LLVM 22 bitcode with `gdb`-verified DWARF `-g` debug info, millisecond native x86-64 ELF, direct WebAssembly 1.0 + on-demand `wasi_snapshot_preview1` (zero-import `{}` `--lib` + `"glorious.bindgen"` `.mjs`/`.d.ts`), zero-config cross-compilation (`aarch64`, static `musl`, Windows PE32+, macOS Mach-O), signed multi-ABI fat Android APKs (`glorious-build android`), C99 seed, and 3-way differential fuzzer (`LLVM` vs `x86` vs `C99`).
 - **Diagnostics, Profiling & Interop:** Ariadne Unicode/ANSI diagnostics with multi-error parser recovery & Damerau-Levenshtein suggestions; **`glorious-gpu-inspect`** (static PTX/SSA `.local` spill, 32-bank SMEM conflict, uncoalesced load, and divergent barrier Ariadne diagnostics + multi-arch occupancy `sm_80..sm_120a` + optional `ptxas -v` + CI gates); and **`glorious-bindgen`** (pure-Glorious Clang AST C header importer emitting `comptime_assert`-verified `extern "C"` bindings).
-- **Everyday DevTools & Libraries:** `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp`, `glorious-fmt`, `glorious-doc`; ~70 pure-Glorious stdlib modules ([`library/std/`](library/std/): `reactor`, `task`, `net`, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](iroh/)** (3.9k-LOC zero-dependency wire-compatible RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
+- **Everyday DevTools & Libraries:** `glorious-build` (workspaces, `test`, `tree`, `fmt`, `doc`, `--locked`/`--offline`/`--frozen`), `glorious-lsp`, `glorious-fmt`, `glorious-doc`; ~70 pure-Glorious stdlib modules ([`library/std/`](library/std/): `reactor`, `task`, `net`, `fs`, `json`, `simd`, `soa`, `gpu`, `gpu_alloc`, `gpu_hostcall`, `wasm`, `browser`, `android`, `comptime`, `reflect`, `atomic`, `ptr`, `mem`, `hint`, `bits`, `hot`, …); **[Covey ECS](packages/covey/)** (compile-time query/relation/parallelism verification + time-travel + MCP server); **[Glorious Iroh & QUIC v1](packages/iroh/)** (3.9k-LOC zero-dependency wire-compatible RFC 9000/9001/9002 QUIC v1 + TLS 1.3 + STUN/DISCO/Relay); and real GPU/runtime workloads (BEAGLE Feynman-100 symbolic regression).
 
 ---
 
@@ -112,7 +112,7 @@ Once resources have real finishing operations (`commit`, `close`, `flush`), clea
 Glorious solves all four with **one mechanism: algebraic effects**.
 
 - Pure functions declare `/ {}`.
-- Effect-polymorphic helpers carry `/ {| e}` — write `for_n`, `when`, or `with_scope` *once*, and it works identically for pure code, I/O code, Linux `epoll` async concurrency, GPU hostcalls, and Browser WASM. Zero function coloring. Zero `Pin`.
+- Effect-polymorphic helpers carry `/ E` — write `for_n`, `when`, or `with_scope` *once*, and it works identically for pure code, I/O code, Linux `epoll` async concurrency, GPU hostcalls, and Browser WASM. Zero function coloring. Zero `Pin`.
 - `Console`, `FileRead`/`FileWrite`, `Net`, `Clock`, `Spawn`, and even **`LoopControl` (`break` / `continue`)** are ordinary effects.
 - Common handlers that resume directly compile straight to normal function calls with **zero heap allocation**.
 
@@ -127,7 +127,7 @@ fn emit_stub(name: &str) / {Emit} {
     line(String::from("  ret void\n}"))
 }
 
-fn collect<T, e: EffectRow>(body: fn() -> T / {Emit | e}) -> (T, Vec<String>) / {| e} {
+fn collect<T, E: EffectRow>(body: fn() -> T / Emit + E) -> (T, Vec<String>) / E {
     let mut out = Vec::new();
     let result = handle(body()) {
         line(text, k) => {
@@ -167,8 +167,8 @@ where L: Label<Result<R, E>>, T: Use<[1, 1]>, E: Use<[1, 1]> {
     res else { e => return(Err(e), out) }
 }
 
-fn node<R, F, e: EffectRow>(p: &mut Parser, kind: Kind, body: F) -> R / {| e}
-where F: Fn<(&mut Parser,), Output = R, Effects = {| e}> {
+fn node<R, F, E: EffectRow>(p: &mut Parser, kind: Kind, body: F) -> R / E
+where F: Fn<(&mut Parser,), Output = R, Effects = E> {
     let mark = start(p);
     let out = body(p);
     finish(p, mark, kind);
@@ -318,13 +318,13 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
 ```text
   .glorious source
         │
-        ▼  tools/front/ (lex → lossless CST + recovery → names → HIR → types, effects, comptime → linearity & borrows)
-    Checked HIR  ──►  Ariadne diagnostics (tools/front/render/)
+        ▼  compiler/front/ (lex → lossless CST + recovery → names → HIR → types, effects, comptime → linearity & borrows)
+    Checked HIR  ──►  Ariadne diagnostics (compiler/front/render/)
         │
-        ▼  tools/stage2/direct/ (monomorphizing lowering & layout)
+        ▼  compiler/stage2/direct/ (monomorphizing lowering & layout)
   Glorious Core IR   ◄── formally verified in Lean 4 (Glorious/Formal/)
         │
-        ▼  tools/stage2/ssa/ (SSA IR + optimizer + SIMD/BCE/scalarization)
+        ▼  compiler/stage2/ssa/ (SSA IR + optimizer + SIMD/BCE/scalarization)
         ├──► stage2/native/ (LLVM 22 bitcode + DWARF -g, cross-compile, Android APKs)
         ├──► stage2/x86/    (millisecond native x86-64 ELF + live hotpatch metadata)
         ├──► stage2/cuda/   (NVIDIA PTX sm_80..sm_120a + .sys coherence + GPU alloc/hostcall)
@@ -334,7 +334,7 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
         └──► bytecode (.gbc) ◄── zero-overhead ──► Sandboxed VM (glorious-vm)
 ```
 
-- **Self-hosted compiler core (`tools/front` + `tools/stage2` + drivers):** **~38k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission.
+- **Self-hosted compiler core (`compiler/front` + `compiler/stage2` + `compiler/native`):** **~38k LOC** — covering 7 backends, `comptime`, DWARF `-g`, Ariadne diagnostics, GPU PTX/SPIR-V/WGSL, WASM/WASI, and native x86-64 hotpatch emission. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full repository layout and compilation pipeline.
 - **Full DevTools suite (`tools/build`, `lsp`, `patch`, `gpu_inspect`, `bindgen`, `fmt`, `doc`):** **~22k LOC** in pure Glorious.
 - **Zero-Lean C99 bootstrap (`bootstrap/bootstrap.sh`):** frozen deterministic C99 seeds compile with any `-std=c99` compiler → build native `runtime/libglorious_rt.a` & three-stage self-hosted `gloriousc` → verify **bit-for-bit identical Core IR and LLVM bitcode** (`CORE_IDENTICAL_OK` + `BC_IDENTICAL_OK`).
 - **Performance:** Wave 45 LLVM 22 codegen (scalarized `fastcc` struct ABI, FMA, speculative checked-arith if-conversion, tagless 2-variant boxes, loop BCE) runs **4.25% faster than `rustc -O`** (**8.08% faster than `rustc -O` with overflow checks**) across our systems benchmark suite.
@@ -343,11 +343,11 @@ Glorious ships with a machine-checked **Lean 4 formalization** in [`Glorious/For
 
 ## Built with Glorious: Covey ECS
 
-In [`covey/`](covey/), we also built **Covey** — a statically typed Entity Component System where the entire application (component columns, resources, typed relations, queries, parallel groups, and async task envelopes) is a single static type.
+In [`packages/covey/`](packages/covey/), we also built **Covey** — a statically typed Entity Component System where the entire application (component columns, resources, typed relations, queries, parallel groups, and async task envelopes) is a single static type.
 
 Unregistered components or resources, query aliasing, parallel write/read conflicts, immutable writes, conflicting `OneOf` bundles, invalid relation joins, and out-of-envelope remote bridges are all **compile errors** (verified by 28 compile-fail tests) rather than runtime panics — with zero `TypeId` hash lookups, arbitrary tuple arity, built-in `OneToMany`/`OneToOne`/`ManyToMany` relation joins, time-travel debugging, and a live MCP server.
 
-See [covey/README.md](covey/README.md) for a factual comparison with Bevy ECS.
+See [packages/covey/README.md](packages/covey/README.md) for a factual comparison with Bevy ECS.
 
 ---
 

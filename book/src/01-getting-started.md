@@ -10,7 +10,7 @@ Every modern systems language carries a list of compromises that feel unrelated 
 - **Three branching algebras where one suffices.** `bool`, `Option<T>`, and `Result<T, E>` each accumulate their own syntax (`if`, `if let`, `let else`, `?`) and dozens of overlapping combinators (`.and_then`, `.or_else`, `.unwrap_or_else`, `.ok`).
 - **Accelerators and the browser live in separate languages.** Stepping onto a GPU or into WebAssembly usually means abandoning your host type system for CUDA C++, GLSL, WGSL, or glue-heavy bindings.
 
-Glorious treats all of these as **one design problem** — and solves them inside a self-hosted compiler core of roughly 41,000 lines of Glorious code (`tools/front/` + `tools/stage2/`) whose Core IR operational semantics are machine-checked in Lean 4 (`Glorious/Formal/`).
+Glorious treats all of these as **one design problem** — and solves them inside a self-hosted compiler core of roughly 41,000 lines of Glorious code (`compiler/front/` + `compiler/stage2/`) whose Core IR operational semantics are machine-checked in Lean 4 (`Glorious/Formal/`).
 
 > **Coming from Rust, Zig, or CUDA?**
 > - **From Rust:** You keep zero-cost abstractions, algebraic data types, traits, and borrow checking, and gain true linear types (`Use<[1, 1]>`), zero-color algebraic effects (no `async fn`, no `Pin`), real variadic tuples (`Spread`), effect-checked `comptime`, and direct GPU/WASM backends — with no proc-macro compile tax.
@@ -32,8 +32,8 @@ Here is what `bootstrap/bootstrap.sh` executes:
 
 1. **Stage 0 (C99 seed):** Fetches and SHA-256-verifies `gloriousc.c.gz` and `glorious_rt.c.gz` (pinned in `bootstrap/seed.env`) and compiles `gloriousc-stage0` with `$CC -std=c99 -O1` plus `runtime/switch.S`.
 2. **Native Runtime:** Compiles `runtime/rt.glorious` to LLVM bitcode via Stage 0, assembles `runtime/switch.S`, and archives `runtime/libglorious_rt.a`.
-3. **Stage 1 `gloriousc`:** Compiles the pure self-hosted compiler (`tools/gloriousc.glorious`) to a native LLVM binary.
-4. **Stage 1 `glorious2`:** Compiles the full multi-backend driver (`tools/glorious2.glorious`).
+3. **Stage 1 `gloriousc`:** Compiles the pure self-hosted compiler (`compiler/gloriousc.glorious`) to a native LLVM binary.
+4. **Stage 1 `glorious2`:** Compiles the full multi-backend driver (`compiler/glorious2.glorious`).
 5. **Stage 2 Fixed-Point Check:** Recompiles `gloriousc` using Stage 1 `glorious2` and asserts with `cmp` that Stage 1 and Stage 2 emit **bit-for-bit identical Core IR**.
 
 The resulting compiler binaries live in `build/bootstrap/glorious2` and `build/bootstrap/gloriousc`. Add `build/bootstrap` to your `PATH`, or invoke them directly.
@@ -146,7 +146,7 @@ lto = "thin"
 
 ## Reading Ariadne Diagnostics
 
-Glorious's front end (`tools/front/`) uses lossless concrete syntax trees with **multi-error parser recovery** and an Ariadne-style Unicode renderer (`tools/front/render/`). Rather than bailing out at the first typo, the compiler recovers inside structs, `impl` blocks, statements, and expressions, reporting structured error codes:
+Glorious's front end (`compiler/front/`) uses lossless concrete syntax trees with **multi-error parser recovery** and an Ariadne-style Unicode renderer (`compiler/front/render/`). Rather than bailing out at the first typo, the compiler recovers inside structs, `impl` blocks, statements, and expressions, reporting structured error codes:
 
 - `E0001` — syntax errors (with recovery)
 - `E0100` / `E0101` — unresolved names and typos (with Damerau-Levenshtein `"did you mean ...?"` suggestions for locals, functions, types, struct fields, enum variants, and methods)
@@ -176,6 +176,6 @@ And moving a linear `Use<[1, 1]>` resource twice points to *both* sites with sec
 1. **Parentheses are required on `if`, `match`, and `while`.** Because `if(cond) { ... }`, `match(val) { ... }`, and `while({ cond }) { ... }` are ordinary functions in the prelude — not grammar keywords — omitting the parentheses is a syntax error.
 2. **`while` takes a block condition.** Write `while({ i < 10 }) { i = i + 1 }`, not `while(i < 10)`. Without the braces, `i < 10` would be evaluated eagerly once before calling `while`.
 3. **Passing `&String` to `&str`.** Pass `s.as_str()` (or `String::as_str(&s)`) when a function explicitly takes `&str` rather than a generic parameter.
-4. **Pure by default.** If a helper calls `say(...)` or touches files/sockets, add `/ {Console}` (or the relevant effect row) to its signature — or pass `/ {| e}` when it is effect-polymorphic.
+4. **Pure by default.** If a helper calls `say(...)` or touches files/sockets, add `/ {Console}` (or the relevant effect row) to its signature — or pass `/ e` when it is effect-polymorphic.
 
 Next, Chapter 2 introduces Glorious's types, pattern matching, and the unified control-flow algebra that replaces separate `bool`, `Option`, and `Result` worlds.

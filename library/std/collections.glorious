@@ -195,7 +195,7 @@ impl<T> VecDeque<T> {
     }
     pub fn clear(value: &mut Self) { VecDeque::truncate(value, 0); value.head = 0 }
     // Those for which the test holds, kept in order; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / {| e}) / {| e} {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e {
         let n = value.len;
         let mut kept = 0;
         let mut i = 0;
@@ -816,7 +816,7 @@ impl<K, V> BTreeMap<K, V> {
         out
     }
     // Those for which the test holds kept; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a K, &'a mut V) -> Bool / {| e}) / {| e} where K: Ord {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a K, &'a mut V) -> Bool / e) / e where K: Ord {
         let all = BTreeMap::into_entries(replace(value, BTreeMap::new()));
         let mut it = Vec::into_iter(all);
         let mut kept = Vec::new();
@@ -882,7 +882,7 @@ impl<'a, K, V> BTreeEntry<'a, K, V> {
                 &mut tree_node_mut(map, at).value
             } }
     }
-    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / {| e}) -> &'a mut V / {| e} where K: Ord, V: Use<[0, 1]> {
+    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / e) -> &'a mut V / e where K: Ord, V: Use<[0, 1]> {
         match(e) { BTreeEntry { map, key } =>
             let i = tree_find(&*map, &key);
             if(i != no_node()) { discard(key); &mut tree_node_mut(map, i).value } else {
@@ -1049,7 +1049,7 @@ impl<T> BTreeSet<T> {
         s
     }
     // Those for which the test holds kept; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / {| e}) / {| e} where T: Ord {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e where T: Ord {
         BTreeMap::retain(&mut value.map, fn(k, v) { keep(k) })
     }
     // What is in either, in both, in the first and not the second, in one

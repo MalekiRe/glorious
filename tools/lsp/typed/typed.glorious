@@ -1640,10 +1640,15 @@ fn write_effs(p: &Program, cx: &Cx, effs: &Vec<usize>, rtail: usize, vars: &mut 
         }
     };
     when(named.len() > 0 or { row.len() > 0 }) {
-        out.push_str("{");
-        for_n(named.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(named[i].as_str()) };
-        when(row.len() > 0) { out.push_str(if(named.len() > 0) { " | " } else { "| " }); out.push_str(row.as_str()) };
-        out.push_str("}")
+        if(row.len() > 0) {
+            for_n(named.len()) { i => when(i > 0) { out.push_str(" + ") }; out.push_str(named[i].as_str()) };
+            when(named.len() > 0) { out.push_str(" + ") };
+            out.push_str(row.as_str())
+        } else {
+            out.push_str("{");
+            for_n(named.len()) { i => when(i > 0) { out.push_str(", ") }; out.push_str(named[i].as_str()) };
+            out.push_str("}")
+        }
     }
 }
 

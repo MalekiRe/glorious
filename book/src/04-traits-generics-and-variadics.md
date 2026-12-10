@@ -195,7 +195,7 @@ let line = render_line(("%", 42i64, " = add i64 %", 10i64, ", %", 20i64));
 // -> "%42 = add i64 %10, %20"
 ```
 
-Because Glorious monomorphizes every `Spread` recursion during specialization (`tools/stage2/direct/`), the generated LLVM/x86 code is an inline sequence of direct `String::push_str` calls — identical to writing each push by hand.
+Because Glorious monomorphizes every `Spread` recursion during specialization (`compiler/stage2/direct/`), the generated LLVM/x86 code is an inline sequence of direct `String::push_str` calls — identical to writing each push by hand.
 
 ### Unpacking Tuples with `spread_call`
 
@@ -216,7 +216,7 @@ where
 
 You've already used `Spread` without realizing it:
 - The prelude's `push_parts(&mut out, (a, b, c, ...))` and `str_cat((a, b, c, ...))` are implemented with a single recursive `Spread` trait.
-- **Covey ECS** (`covey/`) uses `Spread` tuples to represent arbitrary-arity component schemas, queries, and parallel schedules as static types with zero `TypeId` hash lookups and no 12-component ceiling.
+- **Covey ECS** (`packages/covey/`) uses `Spread` tuples to represent arbitrary-arity component schemas, queries, and parallel schedules as static types with zero `TypeId` hash lookups and no 12-component ceiling.
 
 ---
 

@@ -153,7 +153,7 @@ fn cut<T, U>(n: Node<T, U>, key: T) -> Node<T, U> where T: Ord, T: Use<[0, *]>, 
 // The map without `key`.
 pub fn remove<T, U>(m: Map<T, U>, key: T) -> Map<T, U> where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { match(m) { Map(n) => Map(cut(n, key)) } }
 
-fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
+fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / e) -> V / e where V: Use<[1, 1]> {
     match(n) {
         Leaf => init,
         Branch(l, k, v, r, _) => walk(r, (*f)(walk(l, init, f), k, v), f)
@@ -161,10 +161,10 @@ fn walk<T, U, V, e: EffectRow>(n: Node<T, U>, init: V, f: &fn(V, T, U) -> V / {|
 }
 
 // `f(f(init, k0, v0), k1, v1)` and so on, the keys in order: the map given up.
-pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, &f) } }
+pub fn fold<T, U, V, e: EffectRow>(m: Map<T, U>, init: V, f: fn(V, T, U) -> V / e) -> V / e where V: Use<[1, 1]> { match(m) { Map(n) => walk(n, init, &f) } }
 
 // As `walk`, each key and what it stands for read where it is.
-fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: &fn(V, &T, &U) -> V / {| e}) -> V / {| e} where V: Use<[1, 1]> {
+fn walk_ref<T, U, V, e: EffectRow>(n: &Node<T, U>, init: V, f: &fn(V, &T, &U) -> V / e) -> V / e where V: Use<[1, 1]> {
     match(n) {
         &Branch(l, k, v, r, _) => walk_ref(r, (*f)(walk_ref(l, init, f), k, v), f),
         _ => init
@@ -190,7 +190,7 @@ fn from_at<A, T, U>(pairs: &A, n: usize, i: usize, m: Map<T, U>) -> Map<T, U> wh
 }
 
 // The map with `key` standing for what `f` makes of what it stood for.
-pub fn update<T, U, e: EffectRow>(m: Map<T, U>, key: T, f: fn(Option<U>) -> U / {| e}) -> Map<T, U> / {| e} where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { let old = get(&m, key); insert(m, key, f(old)) }
+pub fn update<T, U, e: EffectRow>(m: Map<T, U>, key: T, f: fn(Option<U>) -> U / e) -> Map<T, U> / e where T: Ord, T: Use<[0, *]>, U: Use<[0, *]> { let old = get(&m, key); insert(m, key, f(old)) }
 
 // The least and the greatest key, each with what it stands for.
 pub fn least<T, U>(m: &Map<T, U>) -> Option<(T, U)> where T: Use<[0, *]>, U: Use<[0, *]> { let es = entries(m); match(Vec::first(&es)) { Some(e) => Some(*e), None => None } }

@@ -293,7 +293,7 @@ fn places_of<Tag>(flags: &Vec<Bool>, i: usize, out: &mut Vec<Id<Tag>>) where Tag
 
 // One set changed by another, a place at a time: `keep(mine, theirs)` is
 // whether a place is in afterwards. How many places changed.
-fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: usize, changed: usize, keep: fn(Bool, Bool) -> Bool / {| e}) -> usize / {| e} {
+fn merged<e: EffectRow>(mine: &mut Vec<Bool>, theirs: &Vec<Bool>, i: usize, changed: usize, keep: fn(Bool, Bool) -> Bool / e) -> usize / e {
     if(i >= Vec::len(&*mine) and { i >= Vec::len(theirs) }) { changed } else {
         let was = flag_at(&*mine, i);
         let now = keep(was, flag_at(theirs, i));
@@ -319,7 +319,7 @@ impl<Tag> BitSet<Tag> {
         if(flag_at(&s.flags, to(id.0))) { set_flag(&mut s.flags, to(id.0), false); s.count = s.count - 1; true } else { false }
     }
     pub fn clear(s: &mut Self) { Vec::clear(&mut s.flags); s.count = 0; }
-    fn merge<e: EffectRow>(s: &mut Self, other: &Self, keep: fn(Bool, Bool) -> Bool / {| e}) -> Bool / {| e} {
+    fn merge<e: EffectRow>(s: &mut Self, other: &Self, keep: fn(Bool, Bool) -> Bool / e) -> Bool / e {
         let changed = merged(&mut s.flags, &other.flags, 0, 0, keep);
         s.count = counted(&s.flags, 0, 0);
         changed > 0

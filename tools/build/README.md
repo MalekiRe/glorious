@@ -169,13 +169,13 @@ compiler says of the laid out files is said of the packages' own.
 
 ## The repository's tools
 
-`tools/front` (the front end), `tools/fmt/format` (the formatter's
+`compiler/front` (the front end), `tools/fmt/format` (the formatter's
 library), `tools/fmt` (the formatter, and its checker `fmtcheck`),
 `tools/lsp` (the language server) and `tools/doc` (glorious-doc) are
 packages; the programs need `front` (and `format`) by path.
 `sh tools/build/tool.sh PACKAGE_DIR PROGRAM OUT` builds one with
 glorious-build (`GLORIOUS_BUILD`, else one it builds and keeps) and copies
-it to `OUT`; the tools' tests, `tools/fmtcheck.sh` and the CI's `tools` step
+it to `OUT`; the tools' tests, `tools/fmt/fmtcheck.sh` and the CI's `tools` step
 build them so.
 
 ## Tests

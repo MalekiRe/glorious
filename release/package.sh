@@ -45,11 +45,11 @@ mkdir -p "$stage/bin" "$stage/lib/glorious" "$stage/share/doc/glorious" "$src"
 ref=${REF:-HEAD}
 if git -C "$root" rev-parse --verify -q "$ref^{commit}" > /dev/null 2>&1; then
     git -C "$root" archive "$ref" library examples docs \
-        glorious-language-specification.md glorious-standard-library-specification.md | tar -x -C "$src"
+        docs/specs/glorious-language-specification.md docs/specs/glorious-standard-library-specification.md | tar -x -C "$src"
     commit=$(git -C "$root" rev-parse "$ref^{commit}")
 else
     (cd "$root" && cp -R library examples docs \
-        glorious-language-specification.md glorious-standard-library-specification.md "$src/")
+        docs/specs/glorious-language-specification.md docs/specs/glorious-standard-library-specification.md "$src/")
     commit=unknown
 fi
 
@@ -107,7 +107,7 @@ EOF
 chmod 755 "$stage"/bin/*
 
 cp -R "$src/examples" "$stage/examples"
-cp "$src/glorious-language-specification.md" "$src/glorious-standard-library-specification.md" \
+cp "$src/docs/specs/glorious-language-specification.md" "$src/docs/specs/glorious-standard-library-specification.md" \
     "$src/docs/stability.md" "$stage/share/doc/glorious/"
 if [ -e "$src/docs/versioning.md" ]; then cp "$src/docs/versioning.md" "$stage/share/doc/glorious/"; fi
 printf '%s\n%s\n' "$version" "$commit" > "$stage/VERSION"

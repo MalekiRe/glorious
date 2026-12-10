@@ -10,7 +10,7 @@
 //
 //     == path: same tokens, idempotent, long 0/0/0, fixed
 //
-// `tools/fmtcheck.sh` runs it on the corpus and compares what the formatted
+// `tools/fmt/fmtcheck.sh` runs it on the corpus and compares what the formatted
 // programs print with what the originals do. It is the formatter's package's
 // program `fmtcheck` (`Glorious.toml`), with the packages `front` and `format`.
 

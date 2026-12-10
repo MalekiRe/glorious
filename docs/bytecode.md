@@ -3,7 +3,7 @@
 The [unsafe/native-ABI amendment](unsafe-memory-and-native-abi.md) defines future
 raw-memory, guest-safety, and shared-layout requirements. The tables below
 describe the current implementation, not a legacy format that must be preserved.
-The [language specification's pre-alpha policy](../glorious-language-specification.md#12-two-authorities-not-two-competing-definitions)
+The [language specification's pre-alpha policy](specs/glorious-language-specification.md#12-two-authorities-not-two-competing-definitions)
 allows compiler and VM contracts to change together without backward compatibility.
 
 The selected extension must execute concrete source-library specializations,

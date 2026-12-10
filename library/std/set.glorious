@@ -22,7 +22,7 @@ pub fn to_vec<T>(s: &Set<T>) -> Vec<T> where T: Use<[0, *]> { map::keys(&s.0) }
 // The set of values one after another.
 pub fn from<A, T>(a: A) -> Set<T> where A: Indexed<Element = T>, T: Ord, T: Use<[0, *]> { fold(a, new(), fn(s, x) { insert(s, x) }) }
 
-pub fn fold_set<T, U, e: EffectRow>(s: Set<T>, init: U, f: fn(U, T) -> U / {| e}) -> U / {| e} where U: Use<[1, 1]> { match(s) { Set(m) => map::fold(m, init, fn(acc, k, v) { f(acc, k) }) } }
+pub fn fold_set<T, U, e: EffectRow>(s: Set<T>, init: U, f: fn(U, T) -> U / e) -> U / e where U: Use<[1, 1]> { match(s) { Set(m) => map::fold(m, init, fn(acc, k, v) { f(acc, k) }) } }
 
 // What is in either, in both, and in the first but not the second.
 pub fn union<T>(a: Set<T>, b: Set<T>) -> Set<T> where T: Ord, T: Use<[0, *]> { fold_set(b, a, fn(s, x) { insert(s, x) }) }

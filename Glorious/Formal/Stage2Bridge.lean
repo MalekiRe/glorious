@@ -6,12 +6,12 @@ public import Glorious.Formal.Examples
 # Phase 4: Stage 2 Core Validator Refinement Bridge (`Stage2Bridge`)
 
 Defines `stage2CoreCheck`, a **Lean executable specification/model** of Stage 2's standalone
-Glorious validator (`tools/stage2/formal/core_check.glorious`), and proves that this Lean model
+Glorious validator (`compiler/stage2/formal/core_check.glorious`), and proves that this Lean model
 refines `checkProgram` and implies whole-program soundness and safety.
 
 Note: `stage2CoreCheck_refines` proves refinement of this Lean specification relative to
 `checkProgram`; it is **not** a formal equivalence proof against the `.glorious` source file
-`tools/stage2/formal/core_check.glorious` itself.
+`compiler/stage2/formal/core_check.glorious` itself.
 
 - `checkThreadSafeCaps`: verifies every closure marked `sig.threadSafe = true` only captures
   `ThreadSafe` types (`docs/parallelism-design.md` §1).
@@ -49,7 +49,7 @@ def Ctx.ThreadSafeCapsOk (ctx : Ctx) (fuel : Nat) : Prop :=
     ct ∈ sig.caps →
     ctx.threadSafeOf fuel ct = true
 
-/-- Decidable Lean specification modeling `check_thread_safe_caps` in `tools/stage2/formal/core_check.glorious`. -/
+/-- Decidable Lean specification modeling `check_thread_safe_caps` in `compiler/stage2/formal/core_check.glorious`. -/
 def checkThreadSafeCaps (ctx : Ctx) (fuel : Nat) : Bool :=
   ctx.fns.toList.all fun sig =>
     if sig.threadSafe then sig.caps.all (fun ct => ctx.threadSafeOf fuel ct) else true
@@ -68,7 +68,7 @@ theorem checkThreadSafeCaps_sound {ctx : Ctx} {fuel : Nat}
 
 /-! ## Stage 2 Core Validator Executable Specification (`stage2CoreCheck`) -/
 
-/-- Lean executable specification modeling `check_program` in `tools/stage2/formal/core_check.glorious`.
+/-- Lean executable specification modeling `check_program` in `compiler/stage2/formal/core_check.glorious`.
     Strengthens Layer-1 `checkProgram` with `checkOneShotCtx` and `checkThreadSafeCaps`.
     This is a Lean-side specification; formal equivalence with the `.glorious` source file itself
     is not proved here. -/

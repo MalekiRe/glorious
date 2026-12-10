@@ -37,7 +37,7 @@ impl<'a, T> SliceRef<'a, T> {
         SliceRef::binary_search_by(s, fn(y) { if(lt(y, x)) { Less } else { if(lt(x, y)) { Greater } else { Equal } } })
     }
     // The same, by how each element stands to what is looked for.
-    pub fn binary_search_by<e: EffectRow>(s: Self, f: for<'b> fn(&'b T) -> Ordering / {| e}) -> Result<usize, usize> / {| e} {
+    pub fn binary_search_by<e: EffectRow>(s: Self, f: for<'b> fn(&'b T) -> Ordering / e) -> Result<usize, usize> / e {
         let mut size = s.len;
         if(size == 0) { Err(0) } else {
             let mut base = 0;
@@ -51,12 +51,12 @@ impl<'a, T> SliceRef<'a, T> {
         }
     }
     // The same, by a key of each element.
-    pub fn binary_search_by_key<B, e: EffectRow>(s: Self, key: &B, f: for<'b> fn(&'b T) -> B / {| e}) -> Result<usize, usize> / {| e} where B: Ord, B: Use<[0, 1]> {
+    pub fn binary_search_by_key<B, e: EffectRow>(s: Self, key: &B, f: for<'b> fn(&'b T) -> B / e) -> Result<usize, usize> / e where B: Ord, B: Use<[0, 1]> {
         SliceRef::binary_search_by(s, fn(y) { let k = f(y); if(lt(&k, key)) { Less } else { if(lt(key, &k)) { Greater } else { Equal } } })
     }
     // Of a slice whose elements for which `wanted` holds come first: how
     // many there are.
-    pub fn partition_point<e: EffectRow>(s: Self, wanted: for<'b> fn(&'b T) -> Bool / {| e}) -> usize / {| e} {
+    pub fn partition_point<e: EffectRow>(s: Self, wanted: for<'b> fn(&'b T) -> Bool / e) -> usize / e {
         match(SliceRef::binary_search_by(s, fn(y) { if(wanted(y)) { Less } else { Greater } })) { Ok(i) => i, Err(i) => i }
     }
     // Its elements `n` at a time, the last part shorter where they do not

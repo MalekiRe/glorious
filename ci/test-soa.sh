@@ -17,7 +17,7 @@
 #   5. Real `#[gpu_kernel]` kernels taking `GpuSoaView<T>` & `GpuSoaMutView<T>` by value compiled
 #      to PTX (0B `.local`, coalesced unit-stride `ld.global`/`st.global` + `v4.f32`), SPIR-V 1.5
 #      (`spirv-val`), and WebGPU WGSL — purely on CPU.
-#   6. `glorious2-base check --library library tools/glorious2.glorious` passes cleanly.
+#   6. `glorious2-base check --library library compiler/glorious2.glorious` passes cleanly.
 set -eu
 
 ulimit -c 0 2>/dev/null || true
@@ -46,7 +46,7 @@ fi
 export GLORIOUS_RT="$RT"
 
 # Resolve a stage2 compiler that includes comptime + simd + gpu support.
-# If GLORIOUS is unset or lacks comptime (`for_fields`), bootstrap stage2 from tools/glorious2.glorious.
+# If GLORIOUS is unset or lacks comptime (`for_fields`), bootstrap stage2 from compiler/glorious2.glorious.
 has_comptime() {
     [ -x "$1" ] && strings "$1" 2>/dev/null | grep -Fq "for_fields_mut"
 }
@@ -58,9 +58,9 @@ elif has_comptime "$root/build/bootstrap/glorious2"; then
 elif has_comptime "$BASE_G"; then
     G="$BASE_G"
 elif [ -x "$BASE_G" ]; then
-    echo "Bootstrapping stage2 compiler with comptime from tools/glorious2.glorious via $BASE_G ..."
+    echo "Bootstrapping stage2 compiler with comptime from compiler/glorious2.glorious via $BASE_G ..."
     G="$work/glorious2"
-    nice -n 19 ionice -c 3 "$BASE_G" native "$root/tools/glorious2.glorious" -o "$G"
+    nice -n 19 ionice -c 3 "$BASE_G" native "$root/compiler/glorious2.glorious" -o "$G"
 else
     echo "error: no Glorious compiler found (set GLORIOUS or GLORIOUS_BASE)" >&2
     exit 1
@@ -775,17 +775,17 @@ else
 fi
 
 # =========================================================================
-# TEST 6: Full compiler check (`tools/glorious2.glorious`)
+# TEST 6: Full compiler check (`compiler/glorious2.glorious`)
 # =========================================================================
-echo "--- Test 6: Compiler check on tools/glorious2.glorious ---"
+echo "--- Test 6: Compiler check on compiler/glorious2.glorious ---"
 if [ -x "$BASE_G" ]; then
-    if nice -n 19 ionice -c 3 "$BASE_G" check --library "$L" "$root/tools/glorious2.glorious" >"$work/t6_base.log" 2>&1; then
+    if nice -n 19 ionice -c 3 "$BASE_G" check --library "$L" "$root/compiler/glorious2.glorious" >"$work/t6_base.log" 2>&1; then
         ok "t6_glorious2_base_check_compiler"
     else
         bad "t6_glorious2_base_check_compiler" "$(cat "$work/t6_base.log")"
     fi
 fi
-if nice -n 19 ionice -c 3 "$G" check --library "$L" "$root/tools/glorious2.glorious" >"$work/t6_s2.log" 2>&1; then
+if nice -n 19 ionice -c 3 "$G" check --library "$L" "$root/compiler/glorious2.glorious" >"$work/t6_s2.log" 2>&1; then
     ok "t6_stage2_check_compiler"
 else
     bad "t6_stage2_check_compiler" "$(cat "$work/t6_s2.log")"

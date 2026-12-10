@@ -1,6 +1,6 @@
 use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end};
 use std::host::{IoError};
-fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> / { | <R as Read>::Effects } {
+fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError> / <R as Read>::Effects {
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }

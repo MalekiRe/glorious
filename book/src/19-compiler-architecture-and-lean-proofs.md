@@ -6,12 +6,12 @@ Most modern production compilers grow beyond half a million lines of code (`rust
 
 ## Inside the Self-Hosted Compiler Pipeline
 
-The entire self-hosted compiler — front end, type/effect/linearity checker, Ariadne renderer, `comptime` evaluator, Core IR, SSA optimizer, and **7 codegen backends** — is **~41,000 lines of pure Glorious** across 52 source files (`tools/front/` + `tools/stage2/`):
+The entire self-hosted compiler — front end, type/effect/linearity checker, Ariadne renderer, `comptime` evaluator, Core IR, SSA optimizer, and **7 codegen backends** — is **~41,000 lines of pure Glorious** across 52 source files (`compiler/front/` + `compiler/stage2/`):
 
 ```text
   .glorious source
         │
-        ▼  tools/front/ (20 files, ~11.3k LOC)
+        ▼  compiler/front/ (20 files, ~11.3k LOC)
         │    1. lex/         Lossless lexer with trivia
         │    2. syntax/      Flat-arena CST + multi-error parser recovery
         │    3. names/       Module loader & lexical/module name resolution
@@ -20,7 +20,7 @@ The entire self-hosted compiler — front end, type/effect/linearity checker, Ar
         │    6. uses/        Quantitative linearity Use<[l, u]> & borrow checking
         │    7. render/      Ariadne Unicode diagnostic renderer
         │
-        ▼  tools/stage2/ (~29.7k LOC, 32 files)
+        ▼  compiler/stage2/ (~29.7k LOC, 32 files)
         │    • comptime/     Pure effect-checked compile-time evaluator
         │    • direct/       Monomorphizing lowering & memory layout computation
         │
@@ -40,8 +40,8 @@ The entire self-hosted compiler — front end, type/effect/linearity checker, Ar
 ### Two Compiler Drivers: `gloriousc` vs. `glorious2`
 
 Glorious dogfoods its own effect system in the compiler architecture itself:
-- **`gloriousc` (`tools/gloriousc.glorious`):** The *pure* compiler core — has **no `Process` effect** and cannot spawn external commands (`clang`, `ld`, `zig`). It reads source files and emits `check`, `core`, `ir` (LLVM bitcode), or `c` (C99).
-- **`glorious2` (`tools/glorious2.glorious`):** Wraps `stage2::compile` with `tools/build/native/` to add parallel sharded compilation (`GLORIOUS_SHARDS`, `GLORIOUS_JOBS`), content-addressed caching, cross-target runtime compilation, linking, and GPU/WASM/x86 drivers.
+- **`gloriousc` (`compiler/gloriousc.glorious`):** The *pure* compiler core — has **no `Process` effect** and cannot spawn external commands (`clang`, `ld`, `zig`). It reads source files and emits `check`, `core`, `ir` (LLVM bitcode), or `c` (C99).
+- **`glorious2` (`compiler/glorious2.glorious`):** Wraps `stage2::compile` with `compiler/native/` to add parallel sharded compilation (`GLORIOUS_SHARDS`, `GLORIOUS_JOBS`), content-addressed caching, cross-target runtime compilation, linking, and GPU/WASM/x86 drivers.
 
 ### Zero-Lean C99 Bootstrap and Fixed-Point Verification
 
@@ -51,9 +51,9 @@ How do you build a self-hosted compiler cleanly on a fresh machine with no prebu
 
 1. **Stage 0:** Fetches and SHA-256-verifies frozen deterministic C99 seeds (`gloriousc.c.gz` + `glorious_rt.c.gz`, pinned in `bootstrap/seed.env`) and compiles `gloriousc-stage0` with `$CC -std=c99 -O1` + `runtime/switch.S`.
 2. **Native Runtime:** Compiles `runtime/rt.glorious` to LLVM bitcode via Stage 0, assembles `runtime/switch.S`, and archives `runtime/libglorious_rt.a`.
-3. **Stage 1 `gloriousc`:** Compiles `tools/gloriousc.glorious` via Stage 0 → native LLVM binary.
-4. **Stage 1 `glorious2`:** Compiles `tools/glorious2.glorious` via Stage 1 `gloriousc`.
-5. **Stage 2 Fixed-Point Proof:** Compiles `tools/gloriousc.glorious` via Stage 1 `glorious2` and verifies with `cmp` that **Stage 1 and Stage 2 emit bit-for-bit identical Core IR** — proving independence from the frozen C99 seed.
+3. **Stage 1 `gloriousc`:** Compiles `compiler/gloriousc.glorious` via Stage 0 → native LLVM binary.
+4. **Stage 1 `glorious2`:** Compiles `compiler/glorious2.glorious` via Stage 1 `gloriousc`.
+5. **Stage 2 Fixed-Point Proof:** Compiles `compiler/gloriousc.glorious` via Stage 1 `glorious2` and verifies with `cmp` that **Stage 1 and Stage 2 emit bit-for-bit identical Core IR** — proving independence from the frozen C99 seed.
 
 ### Native Codegen Performance
 
@@ -81,7 +81,7 @@ Many languages promise formal verification "someday." Glorious ships a machine-c
 | `Borrows.lean` | **Phase 2B:** Region-branded label/cell liveness & exclusive borrow safety | `labelsLive_no_deadLabel`, `cellsLive_no_deadCell`, `exclusive_borrow_safety`, `full_sequential_safety`, `full_sequential_run_safety` (eliminates `contUsed`, `deadLabel`, `deadCell`, leaving only `OnlyPrimFault`!) (162 theorems) |
 | `Concurrency.lean` | **Phase 3:** Operational multi-threaded capability & data-race-freedom model | `concStep_preserves_concOk`, `threadSafe_data_race_free`, `arc_no_linear_leak`, `noalias_readonly_sound` *(0 axioms!)*, `mutexGuard_thread_pinned`, `label_thread_pinned`, `cont_thread_pinned` (27 theorems) |
 | `Extract.lean` | **Phase 4:** Verified fuel-bounded evaluators | `extractPure_sound`, `extractLaid_init_sound`, `extractMutFn_sound`, `mutCell_seq_sound` (29 theorems) |
-| `Stage2Bridge.lean` | Executable Lean model `stage2CoreCheck` mirroring `tools/stage2/formal/core_check.glorious` | `stage2CoreCheck_refines`, `stage2CoreCheck_oneShot`, `stage2CoreCheck_sound`, `stage2CoreCheck_safety` (11 theorems) |
+| `Stage2Bridge.lean` | Executable Lean model `stage2CoreCheck` mirroring `compiler/stage2/formal/core_check.glorious` | `stage2CoreCheck_refines`, `stage2CoreCheck_oneShot`, `stage2CoreCheck_sound`, `stage2CoreCheck_safety` (11 theorems) |
 | `Examples.lean` | Concrete end-to-end verified Core AST programs | 6 verified programs including handlers, mutable cells, and byte-laid structs (25 theorems) |
 | `Audit.lean` | Mechanical `#print axioms` verification + 10 non-vacuity witnesses + leak-fix witnesses | `non_vacuous_full_seq_safety`, `mixed_freeze_sync_is_race`, `non_vacuous_host_io` (15 theorems) |
 
@@ -89,7 +89,7 @@ Many languages promise formal verification "someday." Glorious ships a machine-c
 
 Rigorous engineering means stating clearly what *is* proved and what remains in the TCB:
 - **Machine-checked in Lean 4:** Glorious Core IR's operational semantics (`Glorious/Core/Semantics.lean`), type safety, byte-addressed memory layouts, quantitative linearity (`Use<[1, 1]>` values are never duplicated or discarded), one-shot continuation uniqueness, region-based label/cell borrow liveness (`full_sequential_safety`), and the Phase-3 concurrent capability model (`threadSafe_data_race_free`, `arc_no_linear_leak`).
-- **Currently in the TCB (verified by testing & 3-way differential fuzzing):** The surface elaborator (`tools/front/` + `tools/stage2/direct/`), the SSA optimizer and machine-code backends (`stage2/ssa/`, `native/`, `x86/`, `cuda/`, `spirv/`, `wgsl/`, `wasm/`), and the correspondence between `tools/stage2/formal/core_check.glorious` and its Lean model `Stage2Bridge.lean`. Extending formal verification down into SSA optimization passes is an active roadmap track.
+- **Currently in the TCB (verified by testing & 3-way differential fuzzing):** The surface elaborator (`compiler/front/` + `compiler/stage2/direct/`), the SSA optimizer and machine-code backends (`stage2/ssa/`, `native/`, `x86/`, `cuda/`, `spirv/`, `wgsl/`, `wasm/`), and the correspondence between `compiler/stage2/formal/core_check.glorious` and its Lean model `Stage2Bridge.lean`. Extending formal verification down into SSA optimization passes is an active roadmap track.
 
 ---
 

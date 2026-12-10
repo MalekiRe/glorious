@@ -30,8 +30,8 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/g2-hot-patch-build-XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-ln -s "$root/tools/front" "$work/front"
-ln -s "$root/tools/stage2" "$work/stage2"
+ln -s "$root/compiler/front" "$work/front"
+ln -s "$root/compiler/stage2" "$work/stage2"
 ln -s "$root/tools/patch" "$work/patch"
 
 cat > "$work/driver.glorious" << 'EOF'

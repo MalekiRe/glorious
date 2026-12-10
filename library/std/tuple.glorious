@@ -36,7 +36,7 @@ pub trait SplitFirst {
 // function does (`Effects`).
 pub trait Apply<F, O> {
     type Effects: EffectRow = {};
-    fn apply_parts(&F, Self) -> O / { | Self::Effects }
+    fn apply_parts(&F, Self) -> O / Self::Effects
 }
 
 // A function, by what it takes, as pairs, and what it gives.

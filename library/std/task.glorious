@@ -387,8 +387,8 @@ fn submit_pooled<T>(
 // threads are cleanly shut down and joined before `run_pool` returns.
 pub fn run_pool<T, R, e: EffectRow>(
     n_workers: usize,
-    body: fn() -> R / {Spawn<T>, TaskControl<T> | e}
-) -> R / {| e} where T: Use<[1, 1]>, R: Use<[1, 1]> {
+    body: fn() -> R / Spawn<T> + TaskControl<T> + e
+) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
     let workers_n = if(n_workers < 1) { 1 } else { n_workers };
     let sync_ptr = unsafe { sync_new() };
     let mut deques: Vec<LinearCell<VecDeque<PoolJob<T>>>> = Vec::with_capacity(workers_n);
@@ -426,8 +426,8 @@ pub fn run_pool<T, R, e: EffectRow>(
 
 // Convenience multi-threaded executor with a sensible default worker count (4).
 pub fn run_async<T, R, e: EffectRow>(
-    body: fn() -> R / {Spawn<T>, TaskControl<T> | e}
-) -> R / {| e} where T: Use<[1, 1]>, R: Use<[1, 1]> {
+    body: fn() -> R / Spawn<T> + TaskControl<T> + e
+) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
     run_pool(4usize, body)
 }
 
@@ -438,7 +438,7 @@ pub fn yield_now() / {Yield<(), ()>} { yield(()) }
 
 // One step of each task still going, the first given first; then again
 // with those that gave way, until none is left.
-fn turns<T, e: EffectRow>(waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>, done: &mut Vec<(usize, T)>) / {| e} where T: Use<[1, 1]> {
+fn turns<T, e: EffectRow>(waiting: &mut VecDeque<(usize, Coroutine<(), (), T, e>)>, done: &mut Vec<(usize, T)>) / e where T: Use<[1, 1]> {
     match(VecDeque::pop_front(waiting)) {
         Some((i, task)) => match(resume(task, ())) {
             GeneratorStep::Yielded { value: _, rest: more } => VecDeque::push_back(waiting, (i, more)); tail turns(waiting, done),
@@ -474,7 +474,7 @@ fn made<T>(done: &mut Vec<(usize, T)>, k: usize, n: usize, out: &mut Vec<T>) whe
 // until it gives way with `yield_now` or ends, then the next, round and
 // round. What each made, in the order the tasks were given. (What they
 // perform, `e`, is performed as they run.)
-pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / {| e} where A: ToVec<Elem = Coroutine<(), (), T, e>>, T: Use<[1, 1]> {
+pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / e where A: ToVec<Elem = Coroutine<(), (), T, e>>, T: Use<[1, 1]> {
     let mut given = Vec::into_iter(Vec::from_array(tasks));
     let mut waiting = VecDeque::new();
     let mut done = Vec::new();

@@ -18,7 +18,7 @@ fn count(i: i64, to: i64) -> () / {Yield} {
 // Fold over everything a generator yields. The handler turns each `yield`
 // into a function of the accumulator, so the state is threaded through the
 // resumptions without any mutable variable.
-fn fold<T, U, e: EffectRow>(generator: fn() -> T / {Yield | e}, initial: U, step: fn(U, i64) -> U / {| e}) -> U / {| e} {
+fn fold<T, U, e: EffectRow>(generator: fn() -> T / Yield + e, initial: U, step: fn(U, i64) -> U / e) -> U / e {
     let run = handle generator() {
         _ => { acc => acc },
         yield(value, k) => { acc => (k(()))(step(acc, value)) }
@@ -30,7 +30,7 @@ fn fold<T, U, e: EffectRow>(generator: fn() -> T / {Yield | e}, initial: U, step
 // rest of the generator is cancelled, which runs its cleanups. (`wanted` is
 // called while the generator's resumption, which has to be used, is held:
 // it is said to come back, `F: Returns`.)
-fn find<T, F, e: EffectRow>(generator: fn() -> T / {Yield | e}, wanted: F) -> Option<i64> / {| e} where F: Fn<(i64,), Output = Bool, Effects = {}>, F: Returns {
+fn find<T, F, e: EffectRow>(generator: fn() -> T / Yield + e, wanted: F) -> Option<i64> / e where F: Fn<(i64,), Output = Bool, Effects = {}>, F: Returns {
     handle generator() {
         _ => None,
         yield(value, k) => if(wanted(value)) { cancel(k); Some(value) } else { k(()) }

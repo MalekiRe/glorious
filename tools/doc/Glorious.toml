@@ -5,4 +5,4 @@ entry = "doc.glorious"
 description = "glorious-doc: the documentation of a program, or of the library"
 
 [dependencies]
-front = { path = "../front" }
+front = { path = "../../compiler/front" }

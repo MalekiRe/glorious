@@ -1,0 +1,290 @@
+// Borrows (`Glorious/Check/Borrows.lean`) directly on `front::hir`.
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+use crate::front::lex::{Kind as TokenKind};
+use crate::front::syntax::{Tree, Kind, is_type};
+use crate::front::names::{Program, NO as NAMES_NO};
+use crate::front::names::model::{ftree};
+use crate::front::hir::{Hir, HExpr, HStmt, HNONE, pat_binders, local_name, borrow_stars, each_own_tok, each_kid};
+use crate::front::types::model::{NONE, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, find, parts};
+use crate::front::types::declare::{Cx, type_child};
+use crate::front::uses::count::{UInfo, ExShape, view_ex, collect_u_args, is_clo_block, cmp_info, let_mut_local, for_hstmt_ex};
+use crate::front::uses::paths::{mentions};
+
+pub enum UseOp { Read, Write, Move, Share, Lend }
+impl Use<[0, *]> for UseOp {}
+
+pub struct Loan { pub cell: usize, pub parent: usize, pub uniq: Bool, pub field: usize, pub at: usize }
+impl Use<[0, *]> for Loan {}
+
+pub struct BorrowDiag { pub at: usize, pub message: String, pub sec_at: usize, pub sec_label: String, pub help: String }
+
+pub struct Bx {
+    pub loans: Vec<Loan>, pub held: HashMap<usize, Vec<usize>>, pub cells: Vec<usize>, pub refs: Vec<usize>,
+    pub temps: Vec<usize>, pub fields: Vec<String>, pub at: usize, pub said: String, pub stmt: usize, pub file: usize,
+    pub sec_at: usize, pub sec_label: String, pub help: String
+}
+
+fn ty_of_local(locals: &HashMap<usize, usize>, l: usize) -> usize { HashMap::get_or(locals, &l, NONE) }
+fn hir_ty(h: &Hir, e: usize) -> usize { if(e != HNONE and { e < h.ex_ty.len() }) { h.ex_ty[e] } else { NONE } }
+pub fn holds_refs(cx: &Cx, t: usize, depth: usize) -> Bool {
+    when(t == NONE or { depth > 12 }) { return(false, @holds_refs) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    n.k == T_REF or { n.k == T_FN } or { n.k == T_LIFE } or { (n.k == T_CON or { n.k == T_TUPLE }) and { let ps = parts(&cx.s, x); any_of(ps.len()) { i => holds_refs(cx, ps[i], depth + 1) } } }
+}
+fn is_uniq_ref(cx: &Cx, t: usize) -> Bool { t != NONE and { let x = find(&cx.s, t); cx.s.nodes[x].k == T_REF and { cx.s.nodes[x].h == 1 } } }
+fn keep_refs(cx: &Cx, e: usize, v: Vec<usize>) -> Vec<usize> { if(holds_refs(cx, hir_ty(&cx.hir, e), 0)) { v } else { Vec::new() } }
+fn add_all(to: &mut Vec<usize>, from: &Vec<usize>) { for_n(from.len()) { i => when(not(to.contains(&from[i]))) { Vec::push(to, from[i]) } } }
+fn held_by(bx: &Bx, l: usize) -> Vec<usize> { match(HashMap::get(&bx.held, &l)) { Some(v) => clone(v), None => Vec::new() } }
+fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); let at = bx.stmt; Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field, at: at }); i }
+fn refuse(bx: &mut Bx, said: String) { when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said } }
+fn refuse_rich(bx: &mut Bx, said: String, sec_at: usize, sec_label: String, help: String) {
+    when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said; bx.sec_at = sec_at; bx.sec_label = sec_label; bx.help = help }
+}
+fn with_temps<R, F, e: EffectRow>(bx: &mut Bx, body: F) -> R / e where F: for<'a> Fn<(&'a mut Bx,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]> {
+    let saved = bx.temps.len(); let r = body(bx); Vec::truncate(&mut bx.temps, saved); r
+}
+fn bind_loans(cx: &Cx, locals: &HashMap<usize, usize>, bx: &mut Bx, xs: &Vec<usize>, loans: &Vec<usize>) {
+    for_n(xs.len()) { j => let ty = ty_of_local(locals, xs[j]); when(holds_refs(cx, ty, 0)) { HashMap::insert(&mut bx.held, xs[j], clone(loans)); () }; when(is_uniq_ref(cx, ty)) { Vec::push(&mut bx.refs, xs[j]) } }
+}
+fn add_held(bx: &Bx, l: usize, out: &mut Vec<usize>) { when(HashMap::get(&bx.held, &l)) { v => add_all(out, v) } }
+fn held_has(bx: &Bx, l: usize, loan: usize) -> Bool { match(HashMap::get(&bx.held, &l)) { Some(v) => v.contains(&loan), None => false } }
+fn holder(p: &Program, cx: &Cx, bx: &Bx, loan: usize, later: &Vec<usize>) -> String {
+    match(find_idx(later.len()) { i => held_has(bx, later[i], loan) }) {
+        Some(i) => str_cat(("`", local_name(p, &cx.hir, later[i]), "`")),
+        None => if(bx.temps.contains(&loan)) { String::from("a value this expression is still using") } else { String::new() }
+    }
+}
+
+fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: UseOp, write: Bool, field: usize, later: &Vec<usize>) {
+    for_n(bx.loans.len()) { i =>
+        let l = bx.loans[i];
+        let hit = if(through) { l.parent == x and { l.uniq or { write } } } else { l.cell == x and { l.parent == NONE } and { match(how) { UseOp::Read => l.uniq, UseOp::Share => l.uniq, _ => true } } };
+        when(hit and { field == NONE or { l.field == NONE } or { l.field == field } } and { bx.said.len() == 0 }) {
+            let who = holder(p, cx, bx, i, later);
+            when(who.len() > 0) {
+                let xname = local_name(p, &cx.hir, x);
+                let msg = if(through) { str_cat(("`", &xname, "` is used while ", &who, ", which borrows from it, is still in use")) }
+                    else {
+                        let verb = match(how) { UseOp::Read => " is read while ", UseOp::Move => " is given away while ", UseOp::Write => " is assigned while ", UseOp::Share => " is borrowed while ", UseOp::Lend => " is borrowed with `&mut` while " };
+                        str_cat(("`", &xname, "`", verb, &who, " holds a ", if(l.uniq) { "`&mut` reference" } else { "reference" }, " to it"))
+                    };
+                let sl = if(l.uniq) { str_cat(("mutable borrow of `", &xname, "` created here")) } else { str_cat(("borrow of `", &xname, "` created here")) };
+                let hp = str_cat(("finish using ", &who, " before accessing `", &xname, "` here"));
+                refuse_rich(bx, msg, l.at, sl, hp)
+            }
+        }
+    }
+}
+fn use_cell(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, how: UseOp, field: usize, later: &Vec<usize>) { check_loans(p, cx, bx, x, false, how, false, field, later) }
+fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: usize, later: &Vec<usize>) { check_loans(p, cx, bx, r, true, UseOp::Read, write, field, later) }
+
+fn has_own_lifetime(t: &Tree, n: usize) -> Bool { let mut hit = false; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Lifetime) { hit = true } }; hit }
+fn scan_ret_lifetimes(t: &Tree, n: usize) -> (Bool, Bool) {
+    let (mut hl, mut he) = (has_own_lifetime(t, n), false); he = Tree::kind(t, n) == Kind::RefType and { not(hl) };
+    each_kid(t, n) { c => let (a, b) = scan_ret_lifetimes(t, c); when(a) { hl = true }; when(b) { he = true } }; (hl, he)
+}
+
+fn outer_borrow_escapes(p: &Program, d: usize, arg_idx: usize) -> Bool {
+    when(d == NONE or { d == HNONE } or { d >= p.decls.len() } or { p.decls[d].file == NAMES_NO }) { return(true, @outer_borrow_escapes) };
+    let (t, fn_n) = (ftree(p, p.decls[d].file), p.decls[d].node);
+    let ret_ty = match(Tree::child(t, fn_n, Kind::RetType)) { Some(r) => type_child(t, r), None => NONE };
+    when(ret_ty == NONE or { not(is_type(Tree::kind(t, ret_ty))) }) { return(true, @outer_borrow_escapes) };
+    let (hl, he) = scan_ret_lifetimes(t, ret_ty);
+    when(not(hl) or { he }) { return(true, @outer_borrow_escapes) };
+    let ps = Tree::child(t, fn_n, Kind::Params) else { return(true, @outer_borrow_escapes) };
+    let each = Tree::children_of(t, ps, Kind::Param);
+    arg_idx >= each.len() or { let pty = type_child(t, each[arg_idx]); not(pty != NONE and { Tree::kind(t, pty) == Kind::RefType } and { not(has_own_lifetime(t, pty)) }) }
+}
+
+fn place_root(p: &Program, h: &Hir, bx: &mut Bx, e: usize) -> (usize, usize) {
+    match(h.ex[e]) {
+        HExpr::Local(v) => (v, NONE),
+        HExpr::Field(base, ntok, tidx) =>
+            let (root, prev_f) = place_root(p, h, bx, base);
+            let idx_s = if(ntok == HNONE and { tidx != HNONE }) { tidx.to_string() } else { String::new() };
+            let fname = if(ntok != HNONE) { Tree::token_text(ftree(p, bx.file), ntok) } else { idx_s.as_str() };
+            let id = match(find_idx(bx.fields.len()) { i => bx.fields[i].as_str() == fname }) { Some(i) => i, None => Vec::push(&mut bx.fields, String::from(fname)); bx.fields.len() - 1 };
+            (root, if(match(h.ex[base]) { HExpr::Local(_) => true, _ => false }) { id } else { prev_f }),
+        HExpr::Index(base, _) => place_root(p, h, bx, base), HExpr::Deref(inner, _) => place_root(p, h, bx, inner), _ => (NONE, NONE)
+    }
+}
+
+fn expr_ref(p: &Program, cx: &Cx, bx: &mut Bx, v: usize, uniq: Bool, later: &Vec<usize>) -> Vec<usize> {
+    let mut out = Vec::new();
+    when(bx.cells.contains(&v)) { use_cell(p, cx, bx, v, if(uniq) { UseOp::Lend } else { UseOp::Share }, NONE, later); Vec::push(&mut out, new_loan(bx, v, NONE, uniq, NONE)) };
+    add_held(bx, v, &mut out); out
+}
+
+fn expr_refp(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, target: usize, mode: usize, ty_e: usize, later: &Vec<usize>) -> Vec<usize> {
+    let (h, (root, field)) = (&cx.hir, place_root(p, &cx.hir, bx, target));
+    let mut out = expr_place(p, cx, locals, ui, bx, target, later);
+    let uniq = mode == 1 or { mode == 2 and { is_uniq_ref(cx, hir_ty(h, ty_e)) } };
+    if(root != NONE and { bx.cells.contains(&root) }) { use_cell(p, cx, bx, root, if(uniq) { UseOp::Lend } else { UseOp::Share }, field, later); Vec::push(&mut out, new_loan(bx, root, NONE, uniq, field)) }
+    else when(root != NONE and { bx.refs.contains(&root) }) { use_through(p, cx, bx, root, uniq, field, later); Vec::push(&mut out, new_loan(bx, NONE, root, uniq, field)) };
+    out
+}
+
+fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, callee_decl: usize, f_loans: Vec<usize>, args: &Vec<usize>, brs: &Vec<usize>, later: &Vec<usize>) -> Vec<usize> {
+    let h = &cx.hir; add_all(&mut bx.temps, &f_loans); let mut all = f_loans;
+    for_n(args.len()) { i =>
+        let (ae, bm, loans_before) = (args[i], if(i < brs.len()) { brs[i] } else { 0 }, bx.loans.len());
+        let a = if(bm == 2) { expr_refp(p, cx, locals, ui, bx, ae, 2, ae, later) }
+            else if(bm == 1) { match(h.ex[ae]) { HExpr::Local(v) => expr_ref(p, cx, bx, v, false, later), _ => expr_refp(p, cx, locals, ui, bx, ae, 0, ae, later) } }
+            else if(match(h.ex[ae]) { HExpr::Closure(_, _, _) => true, _ => is_clo_block(ui, h, ae) }) { let prev = replace(&mut bx.temps, Vec::new()); let r = expr(p, cx, locals, ui, bx, ae, later); bx.temps = prev; r }
+            else { expr(p, cx, locals, ui, bx, ae, later) };
+        add_all(&mut bx.temps, &a);
+        if(outer_borrow_escapes(p, callee_decl, i)) { add_all(&mut all, &a) }
+        else { for_n(a.len()) { ai => when(a[ai] < loans_before and { not(all.contains(&a[ai])) }) { Vec::push(&mut all, a[ai]) } } }
+    };
+    all
+}
+
+fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize, later: &Vec<usize>) -> Vec<usize> {
+    let h = &cx.hir;
+    match(view_ex(p, h, ui, bx.file, e)) {
+        ExShape::Local(v) =>
+            when(bx.cells.contains(&v)) { use_cell(p, cx, bx, v, UseOp::Read, NONE, later) };
+            when(bx.refs.contains(&v)) { use_through(p, cx, bx, v, false, NONE, later) }; held_by(bx, v),
+        ExShape::Wrap(inner, is_op1) =>
+            if(not(is_op1)) { expr(p, cx, locals, ui, bx, inner, later) }
+            else { keep_refs(cx, e, with_temps(bx) { bx => expr_call_list(p, cx, locals, ui, bx, NONE, Vec::new(), &Vec::from_array([inner]), &Vec::new(), later) }) },
+        ExShape::Ref(v, uniq) => expr_ref(p, cx, bx, v, uniq, later),
+        ExShape::Reborrow(inner) => expr(p, cx, locals, ui, bx, inner, later),
+        ExShape::Refp(target, mode) => expr_refp(p, cx, locals, ui, bx, target, mode, e, later),
+        ExShape::Field(base, _, _) =>
+            let (root, field) = place_root(p, h, bx, e);
+            let inner = if(root != NONE and { field != NONE } and { bx.cells.contains(&root) or { bx.refs.contains(&root) } }) {
+                let mut res = expr_place(p, cx, locals, ui, bx, e, later);
+                if(bx.cells.contains(&root)) { use_cell(p, cx, bx, root, UseOp::Read, field, later) } else { use_through(p, cx, bx, root, false, field, later) };
+                add_held(bx, root, &mut res); res
+            } else { expr(p, cx, locals, ui, bx, base, later) };
+            keep_refs(cx, e, inner),
+        ExShape::Deref(inner) => keep_refs(cx, e, expr(p, cx, locals, ui, bx, inner, later)),
+        ExShape::Index(base, idx) => keep_refs(cx, e, with_temps(bx) { bx => let mut all = expr_place(p, cx, locals, ui, bx, base, later); add_all(&mut bx.temps, &all); let ix = expr(p, cx, locals, ui, bx, idx, later); add_all(&mut all, &ix); all }),
+        ExShape::Tuple(sp) => with_temps(bx) { bx => let mut out = Vec::new(); for_n(sp.len) { i => let a = expr(p, cx, locals, ui, bx, h.ids[sp.start + i], later); add_all(&mut bx.temps, &a); add_all(&mut out, &a) }; out },
+        ExShape::Call(d, callee, _) =>
+            let (args, brs) = collect_u_args(p, h, ui, bx.file, e, false);
+            let is_match = callee != HNONE and { args.len() == 2 } and { match(h.ex[args[1]]) { HExpr::Closure(cs, _, _) => cs.len > 0 and { h.cl[h.ids[cs.start]].pats.len > 0 }, _ => false } };
+            keep_refs(cx, e, with_temps(bx) { bx =>
+                if(is_match) {
+                    let mut al = expr(p, cx, locals, ui, bx, callee, later); add_all(&mut bx.temps, &al);
+                    let scrut = expr(p, cx, locals, ui, bx, args[0], later);
+                    match(h.ex[args[1]]) {
+                        HExpr::Closure(cs, _, _) => for_n(cs.len) { ci =>
+                            let (cl, mut xs) = (h.cl[h.ids[cs.start + ci]], Vec::new());
+                            for_n(cl.pats.len) { pi => pat_binders(h, h.ids[cl.pats.start + pi], &mut xs) };
+                            bind_loans(cx, locals, bx, &xs, &scrut); add_all(&mut al, &stmts(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len, later))
+                        }, _ => ()
+                    };
+                    al
+                } else { let fl = if(callee != HNONE) { expr(p, cx, locals, ui, bx, callee, later) } else { Vec::new() }; expr_call_list(p, cx, locals, ui, bx, d, fl, &args, &brs, later) }
+            }),
+        ExShape::Closure(cs) => for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; stmts(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len, later); () }; held_mentions(h, bx, e),
+        ExShape::CloBlock(sp) => stmts(p, cx, locals, ui, bx, sp.start, sp.len, later); held_mentions(h, bx, e),
+        ExShape::Scope(sp, _) => stmts(p, cx, locals, ui, bx, sp.start, sp.len, later),
+        ExShape::Handle(subj, cs) => let mut out = expr(p, cx, locals, ui, bx, subj, later); for_n(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; add_all(&mut out, &stmts(p, cx, locals, ui, bx, cl.stmts.start, cl.stmts.len, later)) }; out,
+        _ => Vec::new()
+    }
+}
+
+fn expr_place(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize, later: &Vec<usize>) -> Vec<usize> {
+    match(cx.hir.ex[e]) {
+        HExpr::Local(_) => Vec::new(), HExpr::Decl(_, _, _) => Vec::new(), HExpr::Unresolved(_, _) => Vec::new(),
+        HExpr::Field(base, _, _) => expr_place(p, cx, locals, ui, bx, base, later),
+        HExpr::Index(base, idx) => let b = expr_place(p, cx, locals, ui, bx, base, later); expr(p, cx, locals, ui, bx, idx, later); b,
+        _ => expr(p, cx, locals, ui, bx, e, later)
+    }
+}
+
+fn stmt_one(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool, later: &Vec<usize>) -> Vec<usize> {
+    let h = &cx.hir;
+    match(h.st[sid]) {
+        HStmt::Let(pat, _, init_e, is_mut) =>
+            let v = if(init_e != HNONE) { expr(p, cx, locals, ui, bx, init_e, later) } else { Vec::new() };
+            if(is_mut) { let l = let_mut_local(h, pat); when(l != NONE) { add_cell(&mut bx.cells, l); when(holds_refs(cx, ty_of_local(locals, l), 0)) { HashMap::insert(&mut bx.held, l, v); () } } }
+            else { let mut xs = Vec::new(); pat_binders(h, pat, &mut xs); bind_loans(cx, locals, bx, &xs, &v) }; Vec::new(),
+        HStmt::Assign(lhs, rhs, op_tok, op_decl) =>
+            let v = if(op_tok != HNONE) { with_temps(bx) { bx => expr_call_list(p, cx, locals, ui, bx, op_decl, Vec::new(), &Vec::from_array([lhs, rhs]), &Vec::new(), later) } } else { expr(p, cx, locals, ui, bx, rhs, later) };
+            match(h.ex[lhs]) {
+                HExpr::Local(lv) =>
+                    if(bx.cells.contains(&lv)) { use_cell(p, cx, bx, lv, UseOp::Write, NONE, later); when(holds_refs(cx, ty_of_local(locals, lv), 0)) { let mut hl = held_by(bx, lv); add_all(&mut hl, &v); HashMap::insert(&mut bx.held, lv, hl); () } }
+                    else when(bx.refs.contains(&lv)) { use_through(p, cx, bx, lv, true, NONE, later) },
+                HExpr::Deref(di, _) => let (root, _) = place_root(p, h, bx, di); if(root != NONE and { bx.refs.contains(&root) }) { use_through(p, cx, bx, root, true, NONE, later) } else { expr(p, cx, locals, ui, bx, di, later); () },
+                _ =>
+                    let (root, field) = place_root(p, h, bx, lhs); expr_place(p, cx, locals, ui, bx, lhs, later);
+                    if(root != NONE and { bx.cells.contains(&root) }) { use_cell(p, cx, bx, root, UseOp::Lend, field, later) }
+                    else when(root != NONE and { bx.refs.contains(&root) }) { use_through(p, cx, bx, root, true, field, later) }
+            }; Vec::new(),
+        HStmt::Expr(ex, _) => let v = expr(p, cx, locals, ui, bx, ex, later); if(is_last) { v } else { Vec::new() },
+        HStmt::Defer(ex) => expr(p, cx, locals, ui, bx, ex, later); Vec::new(),
+        HStmt::ItemFn(_) => Vec::new()
+    }
+}
+
+fn held_mentions(h: &Hir, bx: &Bx, e: usize) -> Vec<usize> {
+    let (mut ms, mut out) = (Vec::new(), Vec::new()); mentions(h, e, &mut ms);
+    for_n(ms.len()) { j => add_held(bx, ms[j], &mut out) }; out
+}
+fn run_stmt_at(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool, later: &Vec<usize>) -> Vec<usize> {
+    let ((s0, _), prev) = (Tree::span(ftree(p, bx.file), cx.hir.st_cst[sid]), bx.stmt);
+    bx.stmt = s0; let res = stmt_one(p, cx, locals, ui, bx, sid, is_last, later); bx.stmt = prev; res
+}
+
+fn stmts(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, start: usize, len: usize, outer: &Vec<usize>) -> Vec<usize> {
+    let h = &cx.hir;
+    when(len == 0) { return(Vec::new(), @stmts) };
+    when(len == 1) { return(run_stmt_at(p, cx, locals, ui, bx, h.ids[start], true, outer), @stmts) };
+    let (mut suf, mut acc) = (Vec::with_capacity(len - 1), clone(outer));
+    for_n(len - 1) { k => for_hstmt_ex(h.st[h.ids[start + len - 1 - k]]) { e => mentions(h, e, &mut acc) }; Vec::push(&mut suf, clone(&acc)) };
+    let mut result = Vec::new();
+    for_n(len) { i => result = run_stmt_at(p, cx, locals, ui, bx, h.ids[start + i], i + 1 == len, if(i + 1 == len) { outer } else { &suf[len - 2 - i] }) };
+    result
+}
+
+pub fn escapes(p: &Program, cx: &Cx, bx: &Bx, start: usize, len: usize, result: &Vec<usize>) -> (usize, String) {
+    let h = &cx.hir;
+    for_n(len) { i =>
+        let (sid, mut mine) = (h.ids[start + i], Vec::new());
+        match(h.st[sid]) { HStmt::Let(pat, _, _, is_mut) => if(is_mut) { let l = let_mut_local(h, pat); when(l != NONE) { Vec::push(&mut mine, l) } } else { pat_binders(h, pat, &mut mine) }, _ => () };
+        for_n(mine.len()) { j => for_n(result.len()) { k =>
+            let l = bx.loans[result[k]];
+            when(l.cell == mine[j]) {
+                let (s0, _) = Tree::span(ftree(p, bx.file), h.st_cst[sid]);
+                let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
+                return((s0, str_cat(("`", local_name(p, h, mine[j]), dot, fname, "` could be used after its block has ended: something that uses it is the block's result"))), @escapes)
+            }
+        } }
+    };
+    (NONE, String::new())
+}
+
+fn add_cell(cells: &mut Vec<usize>, v: usize) { when(not(cells.contains(&v))) { Vec::push(cells, v) } }
+fn add_local_cell(h: &Hir, cells: &mut Vec<usize>, e: usize) { match(h.ex[e]) { HExpr::Local(v) => add_cell(cells, v), _ => () } }
+
+pub fn check_borrows(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bi: usize) -> (usize, String) {
+    let d = check_borrows_rich(p, cx, locals, ui, bi);
+    (d.at, d.message)
+}
+
+pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bi: usize) -> BorrowDiag {
+    let (h, hb) = (&cx.hir, cx.hir.bodies[bi]);
+    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), cells: Vec::new(), refs: Vec::new(), temps: Vec::new(), fields: Vec::new(), at: NONE, said: String::new(), stmt: NONE, file: hb.file, sec_at: NONE, sec_label: String::new(), help: String::new() };
+    for_range(hb.ex_start, hb.ex_end) { e => match(h.ex[e]) {
+        HExpr::Borrow(inner, fl) => when(borrow_stars(fl) == 0) { add_local_cell(h, &mut bx.cells, inner) },
+        HExpr::Binary(_, _, lhs, rhs) => let (bl, br) = cmp_info(ui, e); when(bl) { add_local_cell(h, &mut bx.cells, lhs) }; when(br) { add_local_cell(h, &mut bx.cells, rhs) },
+        _ => ()
+    } };
+    let (root, mut ps) = (h.cl[hb.root], Vec::new());
+    for_n(root.pats.len) { j => pat_binders(h, h.ids[root.pats.start + j], &mut ps) };
+    for_n(ps.len()) { j => when(is_uniq_ref(cx, ty_of_local(locals, ps[j]))) { Vec::push(&mut bx.refs, ps[j]) } };
+    let result = stmts(p, cx, locals, ui, &mut bx, root.stmts.start, root.stmts.len, &Vec::new());
+    if(bx.said.len() > 0) {
+        BorrowDiag { at: bx.at, message: clone(&bx.said), sec_at: bx.sec_at, sec_label: clone(&bx.sec_label), help: clone(&bx.help) }
+    } else {
+        let (ea, em) = escapes(p, cx, &bx, root.stmts.start, root.stmts.len, &result);
+        let hp = if(em.len() > 0) { String::from("return an owned value instead of a reference to a local variable") } else { String::new() };
+        BorrowDiag { at: ea, message: em, sec_at: NONE, sec_label: String::new(), help: hp }
+    }
+}

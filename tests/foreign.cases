@@ -278,7 +278,7 @@ fn main() -> i64 {
 #### One function over a stream in memory, which performs nothing, and the host's standard output.
 use std::stream::{Write, Stdout, MemoryCursor, write_str};
 use std::host::{run_host};
-fn greet<W: Write>(w: &mut W) / { | <W as Write>::Effects } { write_str(w, "hi from a stream\n"); () }
+fn greet<W: Write>(w: &mut W) / <W as Write>::Effects { write_str(w, "hi from a stream\n"); () }
 fn main() -> i64 {
     let mut memory = MemoryCursor::new([]);
     greet(&mut memory);
@@ -313,7 +313,7 @@ use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end
 use std::host::{IoError, run_host};
 use std::stream::{Stdout};
 fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError>
-    / { | <R as Read>::Effects, <W as Write>::Effects } {
+    / <R as Read>::Effects + <W as Write>::Effects {
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }
@@ -346,7 +346,7 @@ use std::stream::{Read, Write, MemoryCursor, read, write, write_str, read_to_end
 use std::host::{IoError, run_host};
 use std::stream::{Stdout};
 fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<i64, IoError>
-    / { | <R as Read>::Effects, <W as Write>::Effects } {
+    / <R as Read>::Effects + <W as Write>::Effects {
     match(read(reader, 4)) {
         Ok(got) =>
             if(len_at(&got) == 0) { Ok(done) }
@@ -354,7 +354,7 @@ fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W, done: i64) -> Result<
         Err(e) => Err(e)
     }
 }
-fn twice<A: Read, B: Write>(a: &mut A, b: &mut B) -> i64 / { | <A as Read>::Effects, <B as Write>::Effects } { match(copy(a, b, 0)) { Ok(n) => n * 2, Err(_) => 0 } }
+fn twice<A: Read, B: Write>(a: &mut A, b: &mut B) -> i64 / <A as Read>::Effects + <B as Write>::Effects { match(copy(a, b, 0)) { Ok(n) => n * 2, Err(_) => 0 } }
 fn main() -> i64 {
     let mut from = MemoryCursor::new([]);
     write_str(&mut from, "0123456789");

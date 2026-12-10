@@ -13,7 +13,7 @@
 #      `BrowserTimer`/`Sleep`, `BrowserWebGpu` dispatching a REAL Glorious-emitted WGSL compute shader!)
 #   4. Browser `--lib` linear memory string marshaling (`glorious_alloc`/`glorious_free`)
 #   5. `wasm-opt -O2` validation on every `.wasm`, `.d.ts` verification, `ci/test-wasm.sh` regression,
-#      and `glorious2-base check --library library tools/glorious2.glorious`.
+#      and `glorious2-base check --library library compiler/glorious2.glorious`.
 #
 # Strictly CPU-only (zero CUDA/Vulkan execution).
 # Usage:
@@ -73,12 +73,12 @@ run_cpu() {
 
 echo "=== [1/5] Emit & Validate Browser Host JS/TS Glue from bindgen.glorious ==="
 
-# Compile a tiny Glorious emitter using the real `tools/stage2/wasm/bindgen/bindgen.glorious`
+# Compile a tiny Glorious emitter using the real `compiler/stage2/wasm/bindgen/bindgen.glorious`
 # (via symlinks inside $tmp so the repository working tree is never touched).
 mkdir -p "$tmp/glue_gen/stage2/wasm" "$tmp/glue_gen/stage2/ssa"
-ln -s "$root/tools/stage2/core" "$tmp/glue_gen/stage2/core"
-ln -s "$root/tools/stage2/ssa/ir" "$tmp/glue_gen/stage2/ssa/ir"
-ln -s "$root/tools/stage2/wasm/bindgen" "$tmp/glue_gen/stage2/wasm/bindgen"
+ln -s "$root/compiler/stage2/core" "$tmp/glue_gen/stage2/core"
+ln -s "$root/compiler/stage2/ssa/ir" "$tmp/glue_gen/stage2/ssa/ir"
+ln -s "$root/compiler/stage2/wasm/bindgen" "$tmp/glue_gen/stage2/wasm/bindgen"
 cat > "$tmp/glue_gen/stage2/stage2.glorious" << 'EOF'
 pub mod core;
 pub mod ssa;
@@ -594,10 +594,10 @@ else
     bad "t3a Browser --lib compile/opt" "$(cat "$tmp/t2/lib.err" "$tmp/t2/lib.opt.err" 2>/dev/null)"
 fi
 
-# Regression gate 1: `glorious2-base check --library library tools/glorious2.glorious`
+# Regression gate 1: `glorious2-base check --library library compiler/glorious2.glorious`
 if [ -x "$BASE_G" ]; then
-    if run_cpu "$BASE_G" check --library "$root/library" "$root/tools/glorious2.glorious" 2>"$tmp/base_chk.err"; then
-        ok "t3b glorious2-base check --library library tools/glorious2.glorious"
+    if run_cpu "$BASE_G" check --library "$root/library" "$root/compiler/glorious2.glorious" 2>"$tmp/base_chk.err"; then
+        ok "t3b glorious2-base check --library library compiler/glorious2.glorious"
     else
         bad "t3b glorious2-base check" "$(cat "$tmp/base_chk.err")"
     fi

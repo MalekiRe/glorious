@@ -235,8 +235,8 @@ Three small features turn library code into zero-macro syntax:
 When a function's final argument is a callable, pass a `{ ... }` block directly after the argument list (or even with no parens for zero-arg functions like `loop { ... }`):
 
 ```glorious
-fn with_bracket<R, F, E: EffectRow>(tag: &str, body: F) -> R / {Console | E}
-where F: Fn<(), Output = R, Effects = {Console | E}> {
+fn with_bracket<R, F, E: EffectRow>(tag: &str, body: F) -> R / Console + E
+where F: Fn<(), Output = R, Effects = Console + E> {
     say(str_cat(("<", tag, ">")));
     let result = body();
     say(str_cat(("</", tag, ">")));

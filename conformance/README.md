@@ -2,7 +2,7 @@
 
 Cases of what a conforming implementation of Glorious must accept and print,
 and must refuse, one file per chapter of the language specification
-(`glorious-language-specification.md`, consolidated draft 1.0) as the
+(`docs/specs/glorious-language-specification.md`, consolidated draft 1.0) as the
 decisions of `docs/spec-freeze.md` §5 ("Decisions taken") amend it. They are
 written from the specification, from the standard library specification
 where a case needs a library name, and from `docs/stability.md` for what is

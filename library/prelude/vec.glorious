@@ -13,12 +13,12 @@ fn discard<T>(value: T) { let _x = value; () }
 pub trait Iterator {
     type Item;
     type Effects: EffectRow = {};
-    fn next(&mut Self) -> Option<Self::Item> / { | Self::Effects };
+    fn next(&mut Self) -> Option<Self::Item> / Self::Effects;
 }
 // What can also be asked for from its back (Rust's `DoubleEndedIterator`):
 // the two ends meet, and nothing is given twice.
 pub trait DoubleEndedIterator: Iterator {
-    fn next_back(&mut Self) -> Option<Self::Item> / { | <Self as Iterator>::Effects };
+    fn next_back(&mut Self) -> Option<Self::Item> / <Self as Iterator>::Effects;
 }
 
 // What gives all its elements away, one after another, first to last.
@@ -115,7 +115,7 @@ fn vec_sqrt(n: usize) -> usize { let shift = (vec_log2(n) + 1) / 2; (int_shl(1, 
 // longer one; where one of two is sorted, the other is quicksorted and they
 // are merged. (Random elements: one quicksort of all.)
 #[inline(never)]
-fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, before: fn(&T, &T) -> Bool / e) / e {
     let scale = (4611686018427387904usize + n - 1) / n;
     let least = vec_sqrt(n);
     let mut runs: Vec<usize> = Vec::new();
@@ -145,7 +145,7 @@ fn vec_drift<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, eager: Bool, befo
 }
 // The run from `at` (`vec_drift`): one found in order (one strictly the
 // other way turned round), else one made, else one left for later.
-fn vec_next_run<T, e: EffectRow>(at: *mut T, len: usize, least: usize, eager: Bool, s: *mut T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_next_run<T, e: EffectRow>(at: *mut T, len: usize, least: usize, eager: Bool, s: *mut T, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let found = if(len >= least) { vec_find_run(at, len, before) } else { 0 };
     if(found / 2 >= least) {
         if(found % 2 == 1) { vec_turn_round(at, found / 2, s) } else { () };
@@ -158,7 +158,7 @@ fn vec_next_run<T, e: EffectRow>(at: *mut T, len: usize, least: usize, eager: Bo
 }
 // How long the run from `at` is (`len` is at least 2), in order or strictly
 // the other way, twice over; 1 more if the other way.
-fn vec_find_run<T, e: EffectRow>(at: *mut T, len: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_find_run<T, e: EffectRow>(at: *mut T, len: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let down = before(unsafe { ptr_ref(ptr_elem(at, 1)) }, unsafe { ptr_ref(at) });
     let mut k: usize = 2;
     if(down) { while({ k < len and { before(unsafe { ptr_ref(ptr_elem(at, k)) }, unsafe { ptr_ref(ptr_elem(at, k - 1)) }) } }) { k = k + 1 } }
@@ -171,7 +171,7 @@ fn vec_turn_round<T>(at: *mut T, len: usize, s: *mut T) {
     unsafe { vec_copy_elems(at, s, len) }
 }
 // Two runs one after the other (`vec_drift`) as one.
-fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: usize, s: *mut T, before: fn(&T, &T) -> Bool / e) -> usize / e {
     if(left % 2 == 1 or { right % 2 == 1 }) {
         if(left % 2 == 0) { vec_quicksort(at, left / 2, s, 2 * vec_log2(left / 2), false, before) } else { () };
         if(right % 2 == 0) { vec_quicksort(ptr_elem(at, left / 2), right / 2, s, 2 * vec_log2(right / 2), false, before) } else { () };
@@ -182,7 +182,7 @@ fn vec_join_runs<T, e: EffectRow>(at: *mut T, len: usize, left: usize, right: us
 // The sorted `mid` of `v` and its sorted rest merged into the scratch
 // memory `s`, then back. (Each a `&mut [T]`: what is read of one is not
 // written through the other, which native code is told, `noalias`.)
-fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&T, &T) -> Bool / e) / e {
     let at = v.at;
     let len = v.len;
     let sp = s.at;
@@ -210,7 +210,7 @@ fn vec_merge<T, e: EffectRow>(v: &mut [T], mid: usize, s: &mut [T], before: fn(&
 // pivots that keep splitting badly cost n log n at most). A part is in
 // memory first to last or, `turned`, last to first (`vec_partition`); one
 // sorted otherwise is turned round first.
-fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usize, turned: Bool, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usize, turned: Bool, before: fn(&T, &T) -> Bool / e) / e {
     let mut a = at;
     let mut n = len;
     let mut lim = limit;
@@ -242,7 +242,7 @@ fn vec_quicksort<T, e: EffectRow>(at: *mut T, len: usize, s: *mut T, limit: usiz
 // The median of three places, each the median of three in its eighth of
 // the stretch it stands for, while an eighth has elements (Rust's
 // `median3_rec`).
-fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
     if(m >= 8) {
         let m8 = m / 8;
         let x2 = vec_pivot(at, x, x + m8 * 4, x + m8 * 7, m8, before);
@@ -251,7 +251,7 @@ fn vec_pivot<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, m: usize
         vec_median3(at, x2, y2, z2, before)
     } else { vec_median3(at, x, y, z, before) }
 }
-fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let xy = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, y)) }));
     let xz = vec_one_if(before(unsafe { ptr_ref(ptr_elem(at, x)) }, unsafe { ptr_ref(ptr_elem(at, z)) }));
     if(xy == xz) {
@@ -269,7 +269,7 @@ fn vec_median3<T, e: EffectRow>(at: *mut T, x: usize, y: usize, z: usize, before
 // places on less those that went to the front, and the count of those
 // moves past it or not. What is written to `s` is not read through `v`,
 // the pivot among it, which native code is told, `noalias`.)
-fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool, turned: Bool, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool, turned: Bool, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let at = v.at;
     let n = v.len;
     let sp = s.at;
@@ -291,7 +291,7 @@ fn vec_partition<T, e: EffectRow>(v: &mut [T], s: &mut [T], p: usize, same: Bool
 // `turned`, before it) partitioned (`vec_partition`), the first to `base`
 // or `back`, `f` bytes on; how many bytes went to the front then. Four at
 // a time while there are four.
-fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, back: *mut T, f: usize, count: usize, pivot: &'a T, same: Bool, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, back: *mut T, f: usize, count: usize, pivot: &'a T, same: Bool, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let fours = count / 4 * 4;
     let mut m = f;
     let mut r = back;
@@ -348,14 +348,14 @@ fn vec_part_span<'a, T, e: EffectRow>(x: *mut T, turned: Bool, base: *mut T, bac
 // after it. (One `match` gives both, a select of each: two on the one
 // order are made one branch around the write, which is not predicted.)
 #[inline(always)]
-fn vec_part_less<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_part_less<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let size = size_of_at(base);
     let (to, g) = match(before(unsafe { ptr_ref(x) }, pivot)) { Ok(_) => (base, int_wrapping_add(f, size)), Err(_) => (r, f) };
     unsafe { vec_copy_elems(ptr_offset_bytes(to, f), x, 1) };
     g
 }
 #[inline(always)]
-fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / {| e}) -> usize / {| e} {
+fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usize, pivot: &'a T, before: fn(&T, &T) -> Bool / e) -> usize / e {
     let size = size_of_at(base);
     let (to, g) = match(before(pivot, unsafe { ptr_ref(x) })) { Ok(_) => (r, f), Err(_) => (base, int_wrapping_add(f, size)) };
     unsafe { vec_copy_elems(ptr_offset_bytes(to, f), x, 1) };
@@ -367,7 +367,7 @@ fn vec_part_same<'a, T, e: EffectRow>(x: *mut T, base: *mut T, r: *mut T, f: usi
 // merged from both ends after them, and that back. (The scratch memory
 // must hold twice `n`.)
 #[inline(never)]
-fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&T, &T) -> Bool / e) / e {
     if(n >= 2) {
         let half = n / 2;
         let out = ptr_elem(s, n);
@@ -390,14 +390,14 @@ fn vec_small_sort<T, e: EffectRow>(at: *mut T, n: usize, s: *mut T, before: fn(&
     } else { () }
 }
 // Eight from `at` put in order at `to`: two networks of 4 at `tmp`, merged.
-fn vec_sort8<T, e: EffectRow>(at: *mut T, to: *mut T, tmp: *mut T, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_sort8<T, e: EffectRow>(at: *mut T, to: *mut T, tmp: *mut T, before: fn(&T, &T) -> Bool / e) / e {
     vec_sort4(at, tmp, before);
     vec_sort4(ptr_elem(at, 4), ptr_elem(tmp, 4), before);
     vec_merge_both(unsafe { slice_mut_at(tmp, 8) }, unsafe { slice_mut_at(to, 8) }, before)
 }
 // Those from `from` to `to` at `at` each put after the sorted ones at `s`
 // and moved back among them (`tmp` holding it) while it goes before.
-fn vec_insert_from<T, e: EffectRow>(at: *mut T, s: *mut T, from: usize, to: usize, tmp: *mut T, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_insert_from<T, e: EffectRow>(at: *mut T, s: *mut T, from: usize, to: usize, tmp: *mut T, before: fn(&T, &T) -> Bool / e) / e {
     let mut i = from;
     while({ i < to }) {
         let last = ptr_elem(s, i);
@@ -419,7 +419,7 @@ fn vec_pick<T>(c: Bool, x: *mut T, y: *mut T) -> *mut T { match(c) { Ok(_) => x,
 // Four elements from `at` put in order at `to`, stably, with no branch on
 // the order: two pairs, their least and greatest, the two between (Rust's
 // `sort4_stable`).
-fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: fn(&T, &T) -> Bool / e) / e {
     let size = size_of_at(at);
     let p0 = at;
     let p1 = ptr_elem(at, 1);
@@ -453,7 +453,7 @@ fn vec_sort4<T, e: EffectRow>(at: *mut T, to: *mut T, before: fn(&T, &T) -> Bool
 // not one (each taken once from each end only where it is), they are put
 // in `dst` as they are: moved, never copied twice or lost. (Two `&mut [T]`:
 // what is written to one is not read through the other, `noalias`.)
-fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+fn vec_merge_both<T, e: EffectRow>(src: &mut [T], dst: &mut [T], before: fn(&T, &T) -> Bool / e) / e {
     let from = src.at;
     let to = dst.at;
     let n = src.len;
@@ -738,7 +738,7 @@ impl<T> Vec<T> {
     // In order, by `<`, equal ones as they were to each other; or in the
     // order `before` gives.
     pub fn sort(value: &mut Self) where T: Ord { Vec::sort_by(value, fn(a, b) { lt(a, b) }) }
-    pub fn sort_by<e: EffectRow>(value: &mut Self, before: fn(&T, &T) -> Bool / {| e}) / {| e} {
+    pub fn sort_by<e: EffectRow>(value: &mut Self, before: fn(&T, &T) -> Bool / e) / e {
         // (`vec_drift`; scratch memory for all of them and `VEC_SMALL`
         // more, or twice them where the small sort alone sorts them.)
         // Elements of size 0 are all alike: nothing to move, as in Rust.
@@ -828,7 +828,7 @@ impl<T> Vec<T> {
         } else { () }
     }
     // Those for which the test holds, kept in order; the rest let go.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / {| e}) / {| e} {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e {
         let n = value.len;
         let mut kept = 0;
         let mut i = 0;
@@ -898,8 +898,8 @@ impl<T> Vec<T> {
 }
 
 // Run `body(v)` and truncate `v` back to its prior length afterwards.
-fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / {| e}
-where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+fn with_len<T, R, F, e: EffectRow>(v: &mut Vec<T>, body: F) -> R / e
+where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     let saved = Vec::len(v);
     let out = body(v);
@@ -908,8 +908,8 @@ where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = {| e}>, F: Use<[0, 
 }
 
 // Push `item` onto `v`, run `body(v)`, pop it back off, and return `body`'s result.
-fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / {| e}
-where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = {| e}>, F: Use<[0, 1]>, R: Use<[1, 1]>
+fn with_push<T, R, F, e: EffectRow>(v: &mut Vec<T>, item: T, body: F) -> R / e
+where F: for<'a> Fn<(&'a mut Vec<T>,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]>
 {
     Vec::push(v, item);
     let out = body(v);

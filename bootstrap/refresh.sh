@@ -14,7 +14,7 @@ branch=${SEED_BRANCH:-bootstrap}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-refresh-XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-"$compiler" c "$root/tools/gloriousc.glorious" -o "$tmp/gloriousc.c" --library "$lib_dir" --stats
+"$compiler" c "$root/compiler/gloriousc.glorious" -o "$tmp/gloriousc.c" --library "$lib_dir" --stats
 "$compiler" c "$root/runtime/rt.glorious" --raw-rt -o "$tmp/glorious_rt.c" --library "$lib_dir" --stats
 
 gzip -9 -n -c "$tmp/gloriousc.c" > "$tmp/gloriousc.c.gz"

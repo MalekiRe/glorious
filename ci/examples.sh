@@ -22,7 +22,7 @@
 # says. Run from anywhere; `GLORIOUS`: the compiler (default the
 # repository's); `JOBS` programs at a time (default: as many as there are
 # cores); `TIMEOUT` seconds
-# each (default 1200: covey/remote.glorious took over five minutes on a
+# each (default 1200: packages/covey/remote.glorious took over five minutes on a
 # busy machine). Says how many differ, and how; exits 1 if any do.
 #
 #   sh ci/examples.sh [PROGRAM...]     (default: every one)
@@ -65,7 +65,7 @@ if [ "${1:-}" = "--one" ]; then
     exit 0
 fi
 
-if [ $# -eq 0 ]; then set -- "$root"/examples/*.glorious "$root"/covey/*.glorious "$root"/ci/examples/*.glorious; fi
+if [ $# -eq 0 ]; then set -- "$root"/examples/*.glorious "$root"/packages/covey/*.glorious "$root"/ci/examples/*.glorious; fi
 # (The prelude and library checked once, from nothing, for every program:
 # each compile takes them from there, `GLORIOUS_SHARED`, and keeps nothing.)
 shared=$(mktemp -d)

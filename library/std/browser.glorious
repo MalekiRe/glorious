@@ -662,7 +662,7 @@ pub fn run_browser_host<T, e: EffectRow>(
         Sleep, Diagnostic,
         BrowserHttp, BrowserStorage, BrowserDom, BrowserWebGpu, BrowserTimer | e
     }
-) -> T / {| e} where T: Use<[1, 1]> {
+) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(browser_write_fd(FD_STDOUT, bytes)),
         write_stderr(bytes, k) => k(browser_write_fd(FD_STDERR, bytes)),
@@ -993,7 +993,7 @@ pub fn run_browser_mock<T, e: EffectRow>(
         Sleep, Diagnostic,
         BrowserHttp, BrowserStorage, BrowserDom, BrowserWebGpu, BrowserTimer | e
     }
-) -> T / {| e} where T: Use<[1, 1]> {
+) -> T / e where T: Use<[1, 1]> {
     handle(body()) {
         write_stdout(bytes, k) => k(mock_write_out(state, false, bytes)),
         write_stderr(bytes, k) => k(mock_write_out(state, true, bytes)),

@@ -16,6 +16,6 @@ Almost every check is a targeted subsection:
   `GLORIOUS_ONLY=text glorious selftest VM` runs only the programs whose
   source contains `text` (`GLORIOUS_ONLY=cases` / `=examples` for those
   halves).
-- A covey program that uses the feature, e.g. `glorious run covey/fleet.glorious`.
+- A covey program that uses the feature, e.g. `glorious run packages/covey/fleet.glorious`.
 
 Trust the change once its targeted cases pass; move on.

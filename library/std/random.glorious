@@ -14,7 +14,7 @@ pub enum RandomError { Exhausted, InvalidRange, Unsupported, Host(IoError) }
 pub trait RandomSource {
     type Effects: EffectRow = {};
     // So many bytes, all of them, or why not.
-    fn fill(&mut Self, usize) -> Result<Vec<u8>, RandomError> / { | Self::Effects };
+    fn fill(&mut Self, usize) -> Result<Vec<u8>, RandomError> / Self::Effects;
 }
 
 // The machine's own chance, where the program has been given `Entropy`.
@@ -92,7 +92,7 @@ impl RandomSource for SeededRng {
 }
 
 // Sixty-four bits: eight bytes of the source, the least first.
-pub fn random_u64<R: RandomSource>(source: &mut R) -> Result<u64, RandomError> / { | <R as RandomSource>::Effects } where R: Use<[1, 1]> {
+pub fn random_u64<R: RandomSource>(source: &mut R) -> Result<u64, RandomError> / <R as RandomSource>::Effects where R: Use<[1, 1]> {
     match(fill(source, 8)) {
         Err(e) => Err(e),
         Ok(bytes) => if(Vec::len(&bytes) == 8) { Ok(word(&bytes, 0, 7, 0u64)) } else { Err(RandomError::Exhausted) }
@@ -101,13 +101,13 @@ pub fn random_u64<R: RandomSource>(source: &mut R) -> Result<u64, RandomError> /
 
 // A number below `exclusive`, each as likely as any other: what falls in the
 // part of the sixty-four bits that does not divide evenly is asked for again.
-pub fn random_below<R: RandomSource>(source: &mut R, exclusive: u64) -> Result<u64, RandomError> / { | <R as RandomSource>::Effects } where R: Use<[1, 1]> {
+pub fn random_below<R: RandomSource>(source: &mut R, exclusive: u64) -> Result<u64, RandomError> / <R as RandomSource>::Effects where R: Use<[1, 1]> {
     if(exclusive == 0u64) { Err(RandomError::InvalidRange) } else {
         let spare: u64 = to(18446744073709551616u128 % wide(exclusive));
         below(source, exclusive, spare)
     }
 }
-fn below<R: RandomSource>(source: &mut R, exclusive: u64, spare: u64) -> Result<u64, RandomError> / { | <R as RandomSource>::Effects } where R: Use<[1, 1]> {
+fn below<R: RandomSource>(source: &mut R, exclusive: u64, spare: u64) -> Result<u64, RandomError> / <R as RandomSource>::Effects where R: Use<[1, 1]> {
     match(random_u64(source)) {
         Err(e) => Err(e),
         Ok(v) => if(v < spare) { below(source, exclusive, spare) } else { Ok(v % exclusive) }

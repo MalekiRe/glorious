@@ -25,14 +25,14 @@ fn range(from: i64, to: i64) -> List {
     }
 }
 
-fn map<e: EffectRow>(list: List, f: fn(i64) -> i64 / {| e}) -> List / {| e} {
+fn map<e: EffectRow>(list: List, f: fn(i64) -> i64 / e) -> List / e {
     match(list) {
         Nil => Nil,
         Cons(head, rest) => Cons(f(head), map(rest, f))
     }
 }
 
-fn filter<T, U, e: EffectRow>(list: List, keep: fn(i64) -> Result<T, U> / {| e}) -> List / {| e} {
+fn filter<T, U, e: EffectRow>(list: List, keep: fn(i64) -> Result<T, U> / e) -> List / e {
     match(list) {
         Nil => Nil,
         Cons(head, others) =>
@@ -41,7 +41,7 @@ fn filter<T, U, e: EffectRow>(list: List, keep: fn(i64) -> Result<T, U> / {| e})
     }
 }
 
-fn fold<T, e: EffectRow>(list: List, initial: T, step: fn(T, i64) -> T / {| e}) -> T / {| e} {
+fn fold<T, e: EffectRow>(list: List, initial: T, step: fn(T, i64) -> T / e) -> T / e {
     tail match(list) {
         Nil => initial,
         Cons(head, rest) => tail fold(rest, step(initial, head), step)

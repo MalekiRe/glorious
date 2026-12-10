@@ -456,7 +456,7 @@ impl<K, V> HashMap<K, V> {
     }
     // Only the keys for which `keep` holds kept, each asked once (and given
     // what it stands for to change); the others destroyed.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b K, &'b mut V) -> Bool / {| e}) / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[0, 1]> {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b K, &'b mut V) -> Bool / e) / e where K: Hash, K: Use<[0, 1]>, V: Use<[0, 1]> {
         let mut all = Vec::into_iter(HashMap::into_entries(replace(value, HashMap::new())));
         let mut going = true;
         while({ going }) {
@@ -638,17 +638,17 @@ impl<'a, K, V> Entry<'a, K, V> {
     pub fn or_insert(e: Self, item: V) -> &'a mut V where K: Hash, K: Use<[1, 1]>, V: Use<[0, 1]> {
         match(e) { Occupied(o) => discard(item); OccupiedEntry::into_mut(o), Vacant(v) => VacantEntry::insert(v, item) }
     }
-    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / {| e}) -> &'a mut V / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
+    pub fn or_insert_with<e: EffectRow>(e: Self, make: fn() -> V / e) -> &'a mut V / e where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => let item = make(); VacantEntry::insert(v, item) }
     }
-    pub fn or_insert_with_key<e: EffectRow>(e: Self, make: for<'b> fn(&'b K) -> V / {| e}) -> &'a mut V / {| e} where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
+    pub fn or_insert_with_key<e: EffectRow>(e: Self, make: for<'b> fn(&'b K) -> V / e) -> &'a mut V / e where K: Hash, K: Use<[0, 1]>, V: Use<[1, 1]> {
         match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => let item = make(&v.key); VacantEntry::insert(v, item) }
     }
     pub fn or_default(e: Self) -> &'a mut V where K: Hash, V: std::value::Default, K: Use<[1, 1]>, V: Use<[1, 1]> {
         match(e) { Occupied(o) => OccupiedEntry::into_mut(o), Vacant(v) => VacantEntry::insert(v, std::value::default()) }
     }
     // What it stands for changed, where there is something.
-    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / {| e}) -> Self / {| e} {
+    pub fn and_modify<e: EffectRow>(e: Self, f: for<'b> fn(&'b mut V) -> () / e) -> Self / e {
         match(e) { Occupied(o) => let mut o = o; f(OccupiedEntry::get_mut(&mut o)); Occupied(o), Vacant(v) => Vacant(v) }
     }
     // The key: the one there, or the one given.
@@ -711,7 +711,7 @@ impl<T> HashSet<T> {
     }
     pub fn clear(value: &mut Self) where T: Use<[1, 1]> { HashMap::clear(&mut value.0) }
     // Only those for which `keep` holds kept, each asked once.
-    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b T) -> Bool / {| e}) / {| e} where T: Hash, T: Use<[0, 1]> {
+    pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'b> fn(&'b T) -> Bool / e) / e where T: Hash, T: Use<[0, 1]> {
         HashMap::retain(&mut value.0, fn(k, u) { keep(k) })
     }
     // Every value taken out, the set left empty.

@@ -10,7 +10,7 @@ Glorious finishes ownership with **quantitative multiplicities**.
 
 ## The Three Multiplicities: `Use<[l, u]>`
 
-Every type in Glorious belongs to a usage multiplicity class `Use<[min, max]>` checked statically by the compiler's use-checker (`tools/front/uses/`) and proved sound over Glorious Core IR in Lean 4 (`Glorious/Formal/Ownership.lean`):
+Every type in Glorious belongs to a usage multiplicity class `Use<[min, max]>` checked statically by the compiler's use-checker (`compiler/front/uses/`) and proved sound over Glorious Core IR in Lean 4 (`Glorious/Formal/Ownership.lean`):
 
 | Multiplicity | Name | Copies? | Implicit Drop? | Typical Examples |
 |---|---|---|---|---|

@@ -29,10 +29,10 @@
 #             (native, memory and backends share one `glorious cases`)
 #   examples  `ci/examples.sh`: the examples, covey's programs and
 #             `ci/examples`'s that say what they give, by `glorious run`
-#   fleet     `covey/fleet.glorious` compiled from nothing and run: ends `0`
+#   fleet     `packages/covey/fleet.glorious` compiled from nothing and run: ends `0`
 #   tools     the language server's and glorious-build's tests, and the
 #             layout engine's (`ci/doccheck.sh`)
-#   formal    the Stage 2 formal validator (`tools/stage2/formal/core_check.glorious`)
+#   formal    the Stage 2 formal validator (`compiler/stage2/formal/core_check.glorious`)
 #             compiled and run on the VM, plus `glorious formal` across
 #             `tests/formal/*.glorious` verifying Layers 1, 2A, and 2B pass
 #   bench     `bench/run.sh` and `bench/compile.sh` (its budgets): reported,
@@ -254,7 +254,7 @@ step_examples() {
 
 step_fleet() {
     built || return 1
-    GLORIOUS_FRESH=1 timeout "${FLEET_TIMEOUT:-1800}" "$G" run covey/fleet.glorious
+    GLORIOUS_FRESH=1 timeout "${FLEET_TIMEOUT:-1800}" "$G" run packages/covey/fleet.glorious
     last=$(tail -n 1 "$log")
     say "ends with \`$last\`"
     [ "$last" = 0 ]
@@ -280,8 +280,8 @@ step_formal() {
     built || return 1
     ok=0
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/glorious-formal.XXXXXX")
-    echo "== tools/stage2/formal/core_check.glorious (build + VM run)"
-    if "$G" build tools/stage2/formal/core_check.glorious "$tmp/core_check.gbc" && "$VM" "$tmp/core_check.gbc"; then
+    echo "== compiler/stage2/formal/core_check.glorious (build + VM run)"
+    if "$G" build compiler/stage2/formal/core_check.glorious "$tmp/core_check.gbc" && "$VM" "$tmp/core_check.gbc"; then
         s2="core_check.glorious ok"
     else
         s2="core_check.glorious FAILED"
