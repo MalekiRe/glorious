@@ -3272,6 +3272,17 @@ fn read_ahead(bytes: &[u8]) -> Decoded<Program> {
     image::read(&bytes[AHEAD.len()..])
 }
 
+/// Decode a Glorious bytecode file (`GLBC`), loaded image (`GLLOAD`), or ahead-of-time image (`GLAHEAD1`).
+pub(crate) fn decode_any(bytes: &[u8]) -> Decoded<Program> {
+    if bytes.starts_with(AHEAD) {
+        read_ahead(bytes)
+    } else if bytes.starts_with(image::MAGIC) {
+        image::read(bytes)
+    } else {
+        decode(bytes)
+    }
+}
+
 /// Write an executable that is this one with a program at its end: run, it
 /// runs the program.
 fn bundle(program: &[u8], out: &str) -> std::io::Result<()> {
@@ -3327,6 +3338,8 @@ pub fn cli_main() -> ExitCode {
     }
     let mut bundling = false;
     let mut dump = false;
+    let mut miri_mode = false;
+    let mut miri_check_leaks = false;
     while let Some(first) = args.first() {
         match first.as_str() {
             // (The interpreter is the one engine here: native code is built by
@@ -3334,12 +3347,19 @@ pub fn cli_main() -> ExitCode {
             "--backend=interp" => {}
             "--bundle" => bundling = true,
             "--dump" => dump = true,
+            "--miri" => miri_mode = true,
+            "--miri-check-leaks" => {
+                miri_mode = true;
+                miri_check_leaks = true;
+            }
             _ => break,
         }
         args.remove(0);
     }
     let Some((path, rest)) = args.split_first() else {
-        eprintln!("usage: glorious-vm [--dump] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT");
+        eprintln!(
+            "usage: glorious-vm [--dump] [--miri] [--miri-check-leaks] FILE [INPUT...]\n       glorious-vm --bundle FILE OUT"
+        );
         return ExitCode::from(64);
     };
     // (What follows the file is the program's input, or where to write.)
@@ -3380,7 +3400,7 @@ pub fn cli_main() -> ExitCode {
             }
         };
     }
-    let program = match decode(&bytes) {
+    let program = match decode_any(&bytes) {
         Ok(program) => program,
         Err(e) => {
             eprintln!("{path}: {e}");
@@ -3397,10 +3417,40 @@ pub fn cli_main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    if miri_mode {
+        let config = miri::MiriConfig {
+            check_leaks: miri_check_leaks,
+            ..miri::MiriConfig::default()
+        };
+        return match miri::run_program_miri(program, input, config) {
+            Ok(res) => {
+                let mut out = BufWriter::new(io::stdout());
+                if !res.output.is_empty() {
+                    let _ = out.write_all(res.output.as_bytes());
+                }
+                if res.value != "()" {
+                    let _ = writeln!(out, "{}", res.value);
+                }
+                let _ = out.flush();
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let mut vm = machine(program, input);
     ExitCode::from(finish(&mut vm))
 }
 
 mod image;
+pub mod miri;
 mod par;
 mod rt3;
+
+pub use miri::{
+    AccessKind, AllocId, AllocKind, AllocRecord, InitMask, LeakedAlloc, Location, MiriChecker,
+    MiriConfig, MiriError, MiriPointer, MiriRunResult, MiriStats, MiriValue, Provenance, run_miri,
+    run_miri_with_config,
+};
