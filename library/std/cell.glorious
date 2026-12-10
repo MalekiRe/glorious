@@ -158,18 +158,20 @@ impl<T> RefCell<T> {
 
     pub fn with_borrow<R, F, E: EffectRow>(self: &RefCell<T>, f: F) -> R / E
     where F: for<'a> Fn<(&'a T,), Output = R, Effects = E>, F: Returns, F: Use<[1, 1]>, R: Use<[1, 1]> {
-        let g = RefCell::borrow(self);
-        let r = f(Ref::get(&g));
-        Ref::release(g);
-        r
+        let cur = refcell_flag(self);
+        when(cur < 0isize) { abort("RefCell already mutably borrowed") };
+        refcell_set_flag(self, cur + 1isize);
+        defer { refcell_set_flag(self, refcell_flag(self) - 1isize) };
+        f(unsafe { ptr_ref(unsafe_cell_get(&self.value)) })
     }
 
     pub fn with_borrow_mut<R, F, E: EffectRow>(self: &RefCell<T>, f: F) -> R / E
     where F: for<'a> Fn<(&'a mut T,), Output = R, Effects = E>, F: Returns, F: Use<[1, 1]>, R: Use<[1, 1]> {
-        let mut g = RefCell::borrow_mut(self);
-        let r = f(RefMut::get_mut(&mut g));
-        RefMut::release(g);
-        r
+        let cur = refcell_flag(self);
+        when(cur != 0isize) { abort("RefCell already borrowed") };
+        refcell_set_flag(self, -1isize);
+        defer { refcell_set_flag(self, 0isize) };
+        f(unsafe { ptr_mut_ref(unsafe_cell_get(&self.value)) })
     }
 
     pub fn replace(self: &RefCell<T>, value: T) -> T {

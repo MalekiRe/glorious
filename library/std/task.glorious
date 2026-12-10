@@ -383,7 +383,7 @@ fn submit_pooled<T>(
 pub fn run_pool<T, R, e: EffectRow>(
     n_workers: usize,
     body: fn() -> R / Spawn<T> + TaskControl<T> + e
-) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
+) -> R / e where T: Use<[1, 1]>, T: ThreadSafe, R: Use<[1, 1]> {
     let workers_n = if(n_workers < 1) { 1 } else { n_workers };
     let sync_ptr = unsafe { sync_new() };
     let mut deques: Vec<LinearCell<VecDeque<PoolJob<T>>>> = Vec::with_capacity(workers_n);
@@ -422,7 +422,7 @@ pub fn run_pool<T, R, e: EffectRow>(
 // Convenience multi-threaded executor with a sensible default worker count (4).
 pub fn run_async<T, R, e: EffectRow>(
     body: fn() -> R / Spawn<T> + TaskControl<T> + e
-) -> R / e where T: Use<[1, 1]>, R: Use<[1, 1]> {
+) -> R / e where T: Use<[1, 1]>, T: ThreadSafe, R: Use<[1, 1]> {
     run_pool(4usize, body)
 }
 

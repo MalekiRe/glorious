@@ -263,6 +263,9 @@ pub fn unify(s: &mut Store, a: usize, b: usize) -> Bool {
         let (sp_x, sp_y) = (is_spread_fn(s, x), is_spread_fn(s, y));
         if(sp_x and { not(sp_y) }) { unify_spread_fn(s, x, y) } else if(sp_y and { not(sp_x) }) { unify_spread_fn(s, y, x) }
         else { n.n == m.n and { unify_run(s, n.a, m.a, n.n + 1) } and { let (e1, e2) = (fn_effs(s, x), fn_effs(s, y)); unify_row(s, &e1, n.row, &e2, m.row) } }
+    } else if(n.k == T_ROW) {
+        let (e1, e2) = (slice_kids(s, n.a, n.n), slice_kids(s, m.a, m.n));
+        unify_row(s, &e1, n.row, &e2, m.row)
     } else { n.k == T_ASSOC and { n.h == m.h } and { n.m == m.m } and { n.n == m.n } and { unify_run(s, n.a, m.a, n.n) } }
 }
 
@@ -402,11 +405,11 @@ pub fn subst(s: &mut Store, t: usize, args: &Vec<usize>) -> usize {
     let x = find_mut(s, t); let n = s.nodes[x];
     if(n.k == T_PARAM) { if(n.h == NONE) { fresh(s) } else if(n.h < args.len()) { args[n.h] } else { x } }
     else if(n.k == T_LIFE and { n.m == 1 }) { if(n.h < args.len() and { args[n.h] != NONE } and { s.nodes[find(s, args[n.h])].k == T_LIFE }) { args[n.h] } else { x } }
-    else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.n == 0 } }) { x }
+    else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k != T_FN and { n.k != T_ROW } and { n.n == 0 } }) { x }
     else {
         let (count, mut same) = (if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }, true);
         let out = map_n(count) { i => let c = s.kids[n.a + i]; let d = subst(s, c, args); when(d != c) { same = false }; d };
-        let row = if((n.k == T_FN or { n.k == T_REF }) and { n.row != NONE }) { subst(s, n.row, args) } else { n.row };
+        let row = if((n.k == T_FN or { n.k == T_REF } or { n.k == T_ROW }) and { n.row != NONE }) { subst(s, n.row, args) } else { n.row };
         if(same and { row == n.row }) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, row) }
     }
 }

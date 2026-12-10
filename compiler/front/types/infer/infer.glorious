@@ -13,7 +13,7 @@ use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_VALUE, best_field_suggestion, best_suggestion};
 use crate::front::names::scope::{path_text};
-use crate::front::types::model::{Store, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, LOCAL_LIFE, HRTB_LIFE, LitKind, store_mark, store_commit, store_rollback, try_store};
+use crate::front::types::model::{Store, NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_PARAM, T_ASSOC, T_RIGID, T_LIFE, T_ROW, LOCAL_LIFE, HRTB_LIFE, LitKind, store_mark, store_commit, store_rollback, try_store};
 use crate::front::types::model::{fresh, fresh_lit, con, con0, tuple, reference, reference_life, reference_any, life, named_life, rigid, param, effect, callable, assoc, name_id, find, strip_refs, subst, show};
 use crate::front::types::model::{occurs, index_of, unify, could, kid, fn_params, fn_ret, fn_row, parts, is_var, lit_of, head_of, whole_name, float_name, scalar_name, has_var, lit_vars, is_cons, tuple_from, push_node, collapse, find_instance};
 use crate::front::types::declare::{Cx, Sig, BoundI, Pend, Proj, Ctor, new_gx, fail, fail_rich, path_decl, lookup, resolve_type, type_child, inherent_lookup, con1, con2, read_fn_params};
@@ -66,7 +66,8 @@ fn same_struct(cx: &Cx, a: usize, b: usize) -> Bool {
         else if(n.k == T_LIFE) { true }
         else {
             let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
-            n.h == m.h and { n.n == m.n } and { n.m == m.m or { n.k == T_FN } } and { all_of(count) { i => same_struct(cx, kid(&cx.s, x, i), kid(&cx.s, y, i)) } }
+            let m_ok = n.m == m.m or { n.k == T_FN } or { n.k == T_ASSOC and { n.m == NONE or { m.m == NONE } } };
+            n.h == m.h and { n.n == m.n } and { m_ok } and { all_of(count) { i => same_struct(cx, kid(&cx.s, x, i), kid(&cx.s, y, i)) } }
         }
     }
 }
@@ -100,18 +101,18 @@ fn is_plain_var(cx: &Cx, t: usize) -> Bool {
     let x = find(&cx.s, t);
     cx.s.nodes[x].k == T_VAR and { match(lit_of(&cx.s, x)) { LitKind::Plain => true, _ => false } }
 }
-fn fit(cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
+fn fit(p: &Program, cx: &mut Cx, at: usize, what: &str, expected: usize, found: usize) {
     cx.s.unhandled = NONE;
     if(is_never_ty(cx, expected) and { not(is_never_ty(cx, found)) } and { not(is_plain_var(cx, found)) }) {
         mismatch(cx, at, what, expected, found)
     } else if(not(unify(&mut cx.s, expected, found))) { mismatch(cx, at, what, expected, found) }
-    else { check_life_sub(cx, expected, found, 1, at, what, 0) }
+    else { check_life_sub(p, cx, expected, found, 1, at, what, 0) }
 }
 fn fit_lazy<F>(p: &Program, cx: &mut Cx, at: usize, expected: usize, found: usize, what: F) where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]> {
     cx.s.unhandled = NONE;
     let bad = (is_never_ty(cx, expected) and { not(is_never_ty(cx, found)) } and { not(is_plain_var(cx, found)) }) or { not(unify(&mut cx.s, expected, found)) };
     if(bad) { let w = what(p, cx); mismatch(cx, at, w.as_str(), expected, found) }
-    else { check_life_sub(cx, expected, found, 1, at, "this expression", 0) }
+    else { check_life_sub(p, cx, expected, found, 1, at, "this expression", 0) }
 }
 
 // ---------------------------------------------------------------- obligations & instantiation
@@ -149,11 +150,12 @@ pub fn open(p: &Program, cx: &mut Cx, t: usize, at: usize) -> usize {
             else if(known or { cx.s.nodes[sx].k == T_RIGID }) { assoc_node(cx, trait_decl, name, subject, &args) }
             else { assoc_pend(p, cx, trait_decl, name, subject, &args, at) }
         } else { assoc_pend(p, cx, trait_decl, name, subject, &args, at) }
-    } else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k == T_PARAM } or { n.k != T_FN and { n.n == 0 } }) { x }
+    } else if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k == T_PARAM } or { n.k != T_FN and { n.k != T_ROW } and { n.n == 0 } }) { x }
     else {
         let (count, mut same) = (if(n.k == T_FN) { n.n + 1 + n.m } else { n.n }, true);
         let out = map_n(count) { i => let c = kid(&cx.s, x, i); let d = open(p, cx, c, at); when(d != c) { same = false }; d };
-        if(same) { x } else { push_node(&mut cx.s, n.k, n.h, &out, n.n, n.m, n.row) }
+        let row2 = if((n.k == T_FN or { n.k == T_ROW }) and { n.row != NONE }) { open(p, cx, n.row, at) } else { n.row };
+        if(same and { row2 == n.row }) { x } else { push_node(&mut cx.s, n.k, n.h, &out, n.n, n.m, row2) }
     }
 }
 
@@ -196,8 +198,8 @@ fn instantiate_bounds(p: &Program, cx: &mut Cx, bstart: usize, blen: usize, args
     for_n(blen) { k =>
         let b = cx.bounds[bstart + k];
         when(not(b.callable and { b.args == NONE })) {
-            let (subject, a0) = (subst(&mut cx.s, b.subject, args), subst(&mut cx.s, b.args, args));
-            let a = open(p, cx, a0, at);
+            let (s0, a0) = (subst(&mut cx.s, b.subject, args), subst(&mut cx.s, b.args, args));
+            let (subject, a) = (open(p, cx, s0, at), open(p, cx, a0, at));
             if(b.callable) {
                 when(cx.s.nodes[find(&cx.s, subject)].k != T_RIGID) { when(not(unify(&mut cx.s, subject, a)) and { record_fail }) { cx.trial_failed = true } }
             } else if(b.trait_decl == NONE) {
@@ -212,7 +214,9 @@ fn instantiate_bounds(p: &Program, cx: &mut Cx, bstart: usize, blen: usize, args
 }
 
 pub fn instantiate_at(p: &Program, cx: &mut Cx, sig: Sig, args: &Vec<usize>, at: usize) -> usize {
-    let t0 = subst(&mut cx.s, sig.ty, args); let t = open(p, cx, t0, at); instantiate_bounds(p, cx, sig.bstart, sig.blen, args, at, false);
+    let t0 = subst(&mut cx.s, sig.ty, args); let t = open(p, cx, t0, at);
+    let pends0 = cx.pends.len();
+    instantiate_bounds(p, cx, sig.bstart, sig.blen, args, at, false);
     let pls_opt = match(HashMap::get(&cx.sig_param_lives, &sig.ty)) { Some(v) => Some(clone(v)), None => None };
     when(pls_opt) { pls =>
         let inst_pls = map_n(pls.len()) { i => (pls[i].0, subst(&mut cx.s, pls[i].1, args)) };
@@ -220,8 +224,23 @@ pub fn instantiate_at(p: &Program, cx: &mut Cx, sig: Sig, args: &Vec<usize>, at:
     };
     let pts_opt = match(HashMap::get(&cx.sig_param_ts, &sig.ty)) { Some(v) => Some(clone(v)), None => None };
     when(pts_opt) { pts =>
+        let ts_tr = lang_trait(p, cx, "ThreadSafe");
+        when(ts_tr != NONE) {
+            for_range(pends0, cx.pends.len()) { q =>
+                when(cx.pends[q].trait_decl == ts_tr and { cx.s.nodes[find(&cx.s, cx.pends[q].subject)].k == T_FN } and { not(cx.ts_checked_pends.contains(&q)) }) {
+                    Vec::push(&mut cx.ts_checked_pends, q)
+                }
+            }
+        };
         HashMap::insert(&mut cx.call_param_ts, find(&cx.s, t), pts); ()
     };
+    let mut inst_ls: Vec<usize> = Vec::new();
+    for_n(args.len()) { i =>
+        let ax = find(&cx.s, args[i]);
+        let an = cx.s.nodes[ax];
+        when(an.k == T_LIFE and { an.m == 0 } and { an.h == 0 }) { Vec::push(&mut inst_ls, ax) }
+    };
+    when(inst_ls.len() > 0) { HashMap::insert(&mut cx.call_inst_lives, find(&cx.s, t), inst_ls); () };
     t
 }
 
@@ -442,7 +461,7 @@ fn check_threadsafe_ty(p: &Program, cx: &mut Cx, ts_tr: usize, ty: usize, visiti
         let inner = kid(&cx.s, x, 0);
         check_threadsafe_ty(p, cx, ts_tr, inner, visiting, depth + 1)
     } else if(n.k == T_FN) {
-        TsRes::Yes
+        TsRes::No(shown(cx, x))
     } else if(n.k == T_CON) {
         let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == ts_tr and { neg_impl_matches(cx, ni, x) } };
         when(neg_hit) { return(TsRes::No(shown(cx, x)), @check_threadsafe_ty) };
@@ -518,6 +537,48 @@ fn check_threadsafe_ty(p: &Program, cx: &mut Cx, ts_tr: usize, ty: usize, visiti
     } else { TsRes::Yes }
 }
 
+fn rigids_to_vars(cx: &mut Cx, t: usize, rmap: &mut Vec<(usize, usize)>) -> usize {
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_RIGID) {
+        match(find_idx(rmap.len()) { i => rmap[i].0 == n.h }) {
+            Some(i) => rmap[i].1,
+            None => let v = fresh(&mut cx.s); Vec::push(rmap, (n.h, v)); v
+        }
+    } else if(n.k == T_VAR or { n.k == T_LIFE } or { n.k == T_PARAM } or { n.k != T_FN and { n.n == 0 } }) { x }
+    else {
+        let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+        let mut same = true;
+        let out = map_n(count) { i => let c = kid(&cx.s, x, i); let d = rigids_to_vars(cx, c, rmap); when(d != c) { same = false }; d };
+        if(same) { x } else { push_node(&mut cx.s, n.k, n.h, &out, n.n, n.m, n.row) }
+    }
+}
+
+fn has_more_specific_overlap(cx: &mut Cx, i0: usize, q: usize) -> Bool {
+    let (sx, ax, ptr) = (find(&cx.s, cx.pends[q].subject), find(&cx.s, cx.pends[q].args), cx.pends[q].trait_decl);
+    when(not(has_rigid(cx, sx)) and { not(has_rigid(cx, ax)) }) { return(false, @has_more_specific_overlap) };
+    let im_list = match(HashMap::get(&cx.impls_of, &ptr)) { Some(v) => clone(v), None => Vec::new() };
+    when(im_list.len() <= 1) { return(false, @has_more_specific_overlap) };
+    let mut rmap: Vec<(usize, usize)> = Vec::new();
+    let (sx_v, ax_v) = (rigids_to_vars(cx, sx, &mut rmap), rigids_to_vars(cx, ax, &mut rmap));
+    any_of(im_list.len()) { idx =>
+        let i1 = im_list[idx];
+        i1 != i0 and {
+            let more_spec = (impl_subsumes(cx, i0, i1) and { not(impl_subsumes(cx, i1, i0)) }) or {
+                not(head_subsumes(cx, i1, i0)) and { impls_overlap(cx, i0, i1) }
+            };
+            more_spec and {
+                let im1 = cx.impls[i1];
+                let m = store_mark(&mut cx.s);
+                let args = fill_gparams(cx, im1.gstart, im1.glen, 0, &Vec::new());
+                let (st, at) = (subst(&mut cx.s, im1.self_ty, &args), subst(&mut cx.s, im1.args, &args));
+                let ok = unify(&mut cx.s, st, sx_v) and { unify(&mut cx.s, at, ax_v) };
+                store_rollback(&mut cx.s, m);
+                ok
+            }
+        }
+    }
+}
+
 fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     let sx = find(&cx.s, cx.pends[q].subject); let sk = cx.s.nodes[sx].k;
     let ax = find(&cx.s, cx.pends[q].args);
@@ -530,36 +591,58 @@ fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     else {
         let ts_tr = lang_trait(p, cx, "ThreadSafe");
         if(ts_tr != NONE and { cx.pends[q].trait_decl == ts_tr }) {
-            let mut vis: Vec<usize> = Vec::new();
-            match(check_threadsafe_ty(p, cx, ts_tr, sx, &mut vis, 0)) {
-                TsRes::Yes =>
-                    when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_assoc(cx, sx)) }) {
-                        HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
-                    };
-                    cx.pends[q].done = true; true,
-                TsRes::Defer => false,
-                TsRes::No(reason) =>
-                    when(last) {
-                        cx.pends[q].done = true; let pq = cx.pends[q];
-                        let subj_s = shown(cx, pq.subject);
-                        let msg = if(sk == T_RIGID) {
-                            str_cat(("`", &subj_s, "` is not known to implement `ThreadSafe`"))
-                        } else if(reason.len() > 0 and { reason.as_str() != subj_s.as_str() }) {
-                            str_cat(("`", &subj_s, "` does not implement `ThreadSafe` (contains non-`ThreadSafe` type `", &reason, "`)"))
-                        } else {
-                            str_cat(("`", &subj_s, "` does not implement `ThreadSafe`"))
+            let checked_by_arg = cx.s.nodes[sx].k == T_FN and { cx.ts_checked_pends.contains(&q) };
+            if(checked_by_arg) { cx.pends[q].done = true; true }
+            else {
+                let mut vis: Vec<usize> = Vec::new();
+                match(check_threadsafe_ty(p, cx, ts_tr, sx, &mut vis, 0)) {
+                    TsRes::Yes =>
+                        when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_assoc(cx, sx)) }) {
+                            HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
                         };
-                        let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
-                    };
-                    false
+                        cx.pends[q].done = true; true,
+                    TsRes::Defer =>
+                        when(last and { sk != T_VAR } and { has_assoc(cx, sx) }) {
+                            cx.pends[q].done = true; let pq = cx.pends[q];
+                            let subj_s = shown(cx, pq.subject);
+                            let msg = str_cat(("`", &subj_s, "` is not known to implement `ThreadSafe`"));
+                            let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                        };
+                        false,
+                    TsRes::No(reason) =>
+                        when(last) {
+                            cx.pends[q].done = true; let pq = cx.pends[q];
+                            let subj_s = shown(cx, pq.subject);
+                            let msg = if(sk == T_RIGID) {
+                                str_cat(("`", &subj_s, "` is not known to implement `ThreadSafe`"))
+                            } else if(reason.len() > 0 and { reason.as_str() != subj_s.as_str() }) {
+                                str_cat(("`", &subj_s, "` does not implement `ThreadSafe` (contains non-`ThreadSafe` type `", &reason, "`)"))
+                            } else {
+                                str_cat(("`", &subj_s, "` does not implement `ThreadSafe`"))
+                            };
+                            let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                        };
+                        false
+                }
             }
         } else {
             let cands = candidates(cx, q);
             if(cands.len() == 1) {
-                when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_var(&cx.s, ax)) } and { not(has_assoc(cx, sx)) } and { not(has_assoc(cx, ax)) }) {
-                    HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
-                };
-                apply_impl(p, cx, cands[0], q); true
+                if(has_more_specific_overlap(cx, cands[0], q)) {
+                    when(last) {
+                        cx.pends[q].done = true; let pq = cx.pends[q];
+                        let tn = trait_shown(p, cx, pq.trait_decl, pq.args);
+                        let sn = shown(cx, pq.subject);
+                        let msg = str_cat(("which implementation of `", &tn, "` this is, is not known here: `", &sn, "` may turn out to be a type that another implementation of `", &tn, "` is for. Say it of the type, `where .. : ", &tn, "`"));
+                        let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                    };
+                    false
+                } else {
+                    when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_var(&cx.s, ax)) } and { not(has_assoc(cx, sx)) } and { not(has_assoc(cx, ax)) }) {
+                        HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
+                    };
+                    apply_impl(p, cx, cands[0], q); true
+                }
             }
             else {
                 when(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
@@ -855,7 +938,11 @@ fn ctor_fields(p: &Program, cx: &mut Cx, c: usize) -> (Vec<usize>, usize) {
 fn ctor_value(p: &Program, cx: &mut Cx, c: usize) -> usize {
     let (ps, result) = ctor_fields(p, cx, c);
     if((p.decls[c].has_fields and { p.decls[c].field_count > 0 }) or { Tree::child(ftree(p, p.decls[c].file), p.decls[c].node, Kind::TupleFields).is_some() }) {
-        callable(&mut cx.s, &ps, result, &Vec::new(), NONE)
+        let f = callable(&mut cx.s, &ps, result, &Vec::new(), NONE);
+        let mut inst_ls: Vec<usize> = Vec::new();
+        collect_fresh_lives(cx, result, &mut inst_ls, 0);
+        when(inst_ls.len() > 0) { HashMap::insert(&mut cx.call_inst_lives, find(&cx.s, f), inst_ls); () };
+        f
     } else { result }
 }
 
@@ -890,7 +977,13 @@ fn op_type_at(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>) -> usiz
     for_n(gl) { k => when(cx.gparams[gs + k].kind != 1) { let pp = param(&mut cx.s, k); Vec::push(&mut eargs, pp) } };
     let effs = Vec::from_array([effect(&mut cx.s, eh, &eargs)]);
     let f = callable(&mut cx.s, &params, ret, &effs, NONE);
-    subst(&mut cx.s, f, &args)
+    let out_f = subst(&mut cx.s, f, &args);
+    when(p.decls[e].global.as_str() == "std::task::Spawn" and { p.decls[d].name.as_str() == "spawn" }) {
+        let st_life = named_life(&mut cx.s, 1);
+        HashMap::insert(&mut cx.call_param_lives, find(&cx.s, out_f), Vec::from_array([(0usize, st_life)]));
+        HashMap::insert(&mut cx.call_param_ts, find(&cx.s, out_f), Vec::from_array([0usize])); ()
+    };
+    out_f
 }
 
 fn builtin_known_type(cx: &mut Cx, name: &str, explicit: &Vec<usize>) -> usize {
@@ -986,14 +1079,23 @@ fn method_type(p: &Program, cx: &mut Cx, d: usize, explicit: &Vec<usize>, at: us
 fn infer(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize { let t = infer_at(p, cx, e, want); cx.hir.ex_ty[e] = t; t }
 fn is_callable_expr(cx: &Cx, e: usize) -> Bool { match(cx.hir.ex[e]) { HExpr::Block(_, _, bk) => bk == BLK_PLAIN, HExpr::Closure(_, _, _) => true, _ => false } }
 
-fn want_fn_parts(cx: &mut Cx, want: usize) -> (usize, usize, usize, Bool, Vec<usize>, usize) {
-    let (mark, rmark, w) = (cx.effs.len(), cx.eff_rows.len(), if(want == NONE) { NONE } else { find(&cx.s, want) });
+fn want_fn_parts(cx: &mut Cx, want: usize) -> (usize, usize, usize, usize, Bool, Vec<usize>, usize) {
+    let (mark, rmark, amark, w) = (cx.effs.len(), cx.eff_rows.len(), cx.eff_assoc_rows.len(), if(want == NONE) { NONE } else { find(&cx.s, want) });
     let wfn = w != NONE and { cx.s.nodes[w].k == T_FN };
-    (mark, rmark, w, wfn, if(wfn) { fn_params(&cx.s, w) } else { Vec::new() }, if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) })
+    (mark, rmark, amark, w, wfn, if(wfn) { fn_params(&cx.s, w) } else { Vec::new() }, if(wfn) { fn_ret(&cx.s, w) } else { fresh(&mut cx.s) })
 }
-fn finish_callable(cx: &mut Cx, params: &Vec<usize>, ret: usize, mark: usize, rmark: usize) -> usize {
+fn finish_callable(cx: &mut Cx, params: &Vec<usize>, ret: usize, mark: usize, rmark: usize, amark: usize) -> usize {
     when(cx.eff_rows.len() > rmark) { Vec::truncate(&mut cx.eff_rows, rmark) };
-    let (effs, rest) = (effects_since(cx, mark), fresh(&mut cx.s)); callable(&mut cx.s, params, ret, &effs, rest)
+    let mut assoc_tail = NONE;
+    when(cx.eff_assoc_rows.len() > amark) {
+        for_range(amark, cx.eff_assoc_rows.len()) { ai =>
+            let aty = cx.eff_assoc_rows[ai].0;
+            if(assoc_tail == NONE) { assoc_tail = aty } else { assoc_tail = tuple(&mut cx.s, &Vec::from_array([assoc_tail, aty])) }
+        };
+        Vec::truncate(&mut cx.eff_assoc_rows, amark)
+    };
+    let (effs, rest) = (effects_since(cx, mark), if(assoc_tail != NONE) { assoc_tail } else { fresh(&mut cx.s) });
+    callable(&mut cx.s, params, ret, &effs, rest)
 }
 fn tail_stmt_expr(h: &Hir, stmts: HSpan) -> usize {
     if(stmts.len == 0) { HNONE }
@@ -1006,7 +1108,7 @@ fn fit_expr(p: &Program, cx: &mut Cx, e: usize, at: usize, what: &str, expected:
     } else if(not(unify(&mut cx.s, expected, found))) {
         let u = cx.s.unhandled;
         when(not(coerce(p, cx, e, expected, found))) { cx.s.unhandled = u; mismatch(cx, at, what, expected, found) }
-    } else { check_life_sub(cx, expected, found, 1, at, what, 0) }
+    } else { check_life_sub(p, cx, expected, found, 1, at, what, 0) }
 }
 fn finish_clause(p: &Program, cx: &mut Cx, stmts: HSpan, cst: usize, ret: usize) {
     let r = infer_stmts(p, cx, stmts, ret);
@@ -1017,9 +1119,9 @@ fn check_with<F>(p: &Program, cx: &mut Cx, e: usize, want: usize, is_lazy: Bool,
 where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]>
 {
     let t = if(is_lazy) {
-        let (mark, rmark, _, _, params, ret) = want_fn_parts(cx, want);
+        let (mark, rmark, amark, _, _, params, ret) = want_fn_parts(cx, want);
         let r = infer(p, cx, e, ret); fit_expr(p, cx, e, ex_start(p, cx, e), "the result of a clause", ret, r);
-        finish_callable(cx, &params, ret, mark, rmark)
+        finish_callable(cx, &params, ret, mark, rmark, amark)
     } else if(is_callable_expr(cx, e)) { arg_callable(p, cx, e, want) } else { infer(p, cx, e, want) };
     when(want != NONE) {
         cx.s.unhandled = NONE;
@@ -1028,7 +1130,7 @@ where F: for<'a, 'b> Fn<(&'a Program, &'b Cx), Output = String>, F: Use<[0, 1]>
         let u = cx.s.unhandled;
         let failed = nev_bad or { uni_bad and { is_lazy or { not(coerce(p, cx, e, want, t)) } } };
         if(failed) { let (at, w) = (ex_start(p, cx, e), what(p, cx)); cx.s.unhandled = u; mismatch(cx, at, w.as_str(), want, t) }
-        else when(not(uni_bad)) { let at = ex_start(p, cx, e); check_life_sub(cx, want, t, 1, at, "argument", 0) }
+        else when(not(uni_bad)) { let at = ex_start(p, cx, e); check_life_sub(p, cx, want, t, 1, at, "argument", 0) }
     };
     t
 }
@@ -1225,7 +1327,19 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
             when(uniq) { check_place_mutable(p, cx, inner, start_of(p, cx, cst), if(stars > 0) { 2 } else { 1 }) };
             for_n(stars) { _ => iv = deref_once(cx, iv) };
             let is_loc_br = stars == 0 and { is_local_borrow_place(cx, inner) };
-            let r = if(is_loc_br) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, iv, ll) } else { reference(&mut cx.s, uniq, iv) };
+            let slice_life = if(stars == 0) {
+                match(cx.hir.ex[inner]) {
+                    HExpr::Index(base, _) =>
+                        let bt = if(base < cx.hir.ex_ty.len() and { cx.hir.ex_ty[base] != NONE }) { find(&cx.s, cx.hir.ex_ty[base]) } else { NONE };
+                        if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { cx.s.nodes[bt].n == 2 } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } }) {
+                            kid(&cx.s, bt, 0)
+                        } else { NONE },
+                    _ => NONE
+                }
+            } else { NONE };
+            let r = if(slice_life != NONE) { reference_life(&mut cx.s, uniq, iv, slice_life) }
+                else if(is_loc_br) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, iv, ll) }
+                else { reference(&mut cx.s, uniq, iv) };
             if(double) { reference(&mut cx.s, false, r) } else { r },
         HExpr::Deref(inner, stars) => let mut out = infer(p, cx, inner, NONE); for_n(stars) { _ => out = deref_once(cx, out) }; out,
         HExpr::As(inner, ty) =>
@@ -1235,7 +1349,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                 when(cx.s.nodes[fx].k == T_FN) { let ps = fn_params(&cx.s, fx); when(ps.len() == 1) { unify(&mut cx.s, ps[0], xt); () }; let r = fn_ret(&cx.s, fx); unify(&mut cx.s, r, out); () }
             };
             let at_a = start_of(p, cx, cst);
-            Vec::push(&mut cx.as_checks, (out, at_a));
+            Vec::push(&mut cx.as_checks, (xt, out, at_a));
             out,
         HExpr::Is(scrut, pat) =>
             let t = infer(p, cx, scrut, NONE); bind_pat(p, cx, pat, t);
@@ -1253,7 +1367,7 @@ fn infer_at(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
                 let lty = callable(&mut cx.s, &Vec::from_array([lret]), nev, &Vec::new(), row);
                 HashMap::insert(&mut cx.locals, lbl, lty);
                 let r = infer_stmts(p, cx, stmts, lret);
-                fit(cx, start_of(p, cx, cst), "the result of a scope", lret, r);
+                fit(p, cx, start_of(p, cx, cst), "the result of a scope", lret, r);
                 lret
             } else if(bkind == BLK_CONST) {
                 let mark = cx.effs.len();
@@ -1535,6 +1649,96 @@ fn infer_binary(p: &Program, cx: &mut Cx, op_tok: usize, d: usize, lhs: usize, r
     }
 }
 
+fn scan_param_var_variance(p: &Program, cx: &mut Cx, t: usize, variance: i64, out: &mut Vec<(usize, i64)>, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @scan_param_var_variance) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_VAR) {
+        match(find_idx(out.len()) { i => out[i].0 == n.h }) {
+            Some(i) => out[i].1 = combine_var(out[i].1, variance),
+            None => Vec::push(out, (n.h, variance))
+        }
+    } else if(n.k == T_REF) {
+        let inner_v = if(n.h == 1) { 0 } else { variance };
+        let k0 = cx.s.kids[n.a];
+        scan_param_var_variance(p, cx, k0, inner_v, out, depth + 1)
+    } else if(n.k == T_FN) {
+        for_n(n.n) { i => let ki = cx.s.kids[n.a + i]; scan_param_var_variance(p, cx, ki, 0 - variance, out, depth + 1) };
+        let kr = cx.s.kids[n.a + n.n];
+        scan_param_var_variance(p, cx, kr, variance, out, depth + 1)
+    } else if(n.k == T_TUPLE) {
+        for_n(n.n) { i => let ki = cx.s.kids[n.a + i]; scan_param_var_variance(p, cx, ki, variance, out, depth + 1) }
+    } else when(n.k == T_CON) {
+        for_n(n.n) { i =>
+            let iv = variance * con_param_variance(p, cx, n.h, n.n, i);
+            let ki = cx.s.kids[n.a + i];
+            scan_param_var_variance(p, cx, ki, iv, out, depth + 1)
+        }
+    }
+}
+
+fn clone_cov_lives(p: &Program, cx: &mut Cx, t: usize, variance: i64, fresh_out: &mut Vec<usize>, depth: usize) -> usize {
+    when(t == NONE or { depth > 12 } or { variance <= 0 }) { return(t, @clone_cov_lives) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_LIFE) {
+        if(n.m == 0) {
+            let nl = named_life(&mut cx.s, n.h);
+            Vec::push(fresh_out, nl);
+            nl
+        } else { x }
+    } else if(n.k == T_REF) {
+        let nr = if(n.row != NONE) { clone_cov_lives(p, cx, n.row, variance, fresh_out, depth + 1) } else { NONE };
+        let inner_v = if(n.h == 1) { 0 } else { variance };
+        let k0 = cx.s.kids[n.a];
+        let nk0 = clone_cov_lives(p, cx, k0, inner_v, fresh_out, depth + 1);
+        if(nr == n.row and { nk0 == k0 }) { x } else { reference_life(&mut cx.s, n.h == 1, nk0, nr) }
+    } else if(n.k == T_TUPLE) {
+        let mut changed = false;
+        let ks = map_n(n.n) { i => let c = cx.s.kids[n.a + i]; let d = clone_cov_lives(p, cx, c, variance, fresh_out, depth + 1); when(d != c) { changed = true }; d };
+        if(changed) { push_node(&mut cx.s, n.k, n.h, &ks, n.n, n.m, n.row) } else { x }
+    } else if(n.k == T_CON) {
+        let mut changed = false;
+        let ks = map_n(n.n) { i =>
+            let iv = variance * con_param_variance(p, cx, n.h, n.n, i);
+            let c = cx.s.kids[n.a + i];
+            let d = clone_cov_lives(p, cx, c, iv, fresh_out, depth + 1);
+            when(d != c) { changed = true }; d
+        };
+        if(changed) { push_node(&mut cx.s, n.k, n.h, &ks, n.n, n.m, n.row) } else { x }
+    } else { x }
+}
+
+fn collect_fresh_lives(cx: &Cx, t: usize, out: &mut Vec<usize>, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @collect_fresh_lives) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_LIFE) {
+        when(n.m == 0 and { n.h == 0 } and { not(out.contains(&x)) }) { Vec::push(out, x) }
+    } else if(n.k == T_REF) {
+        when(n.row != NONE) { collect_fresh_lives(cx, n.row, out, depth + 1) };
+        collect_fresh_lives(cx, cx.s.kids[n.a], out, depth + 1)
+    } else when(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN }) {
+        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
+        for_n(count) { i => collect_fresh_lives(cx, cx.s.kids[n.a + i], out, depth + 1) }
+    }
+}
+
+fn record_row_tail(cx: &mut Cx, t: usize, at: usize, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @record_row_tail) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_ROW) {
+        for_n(n.n) { i =>
+            let e = cx.s.kids[n.a + i];
+            Vec::push(&mut cx.effs, e); Vec::push(&mut cx.eff_spans, (at, at))
+        };
+        when(n.row != NONE) { record_row_tail(cx, n.row, at, depth + 1) }
+    } else if(n.k == T_TUPLE) {
+        for_n(n.n) { i => record_row_tail(cx, cx.s.kids[n.a + i], at, depth + 1) }
+    } else if(n.k == T_RIGID) {
+        when(cx.s.names[n.h].as_str() != "%any") { Vec::push(&mut cx.eff_rows, (n.h, at)) }
+    } else when(n.k == T_ASSOC or { n.k == T_VAR }) {
+        Vec::push(&mut cx.eff_assoc_rows, (x, at))
+    }
+}
+
 fn propagate_call_life(cx: &mut Cx, pty: usize, aty: usize, depth: usize) {
     when(pty == NONE or { aty == NONE } or { depth > 8 }) { return((), @propagate_call_life) };
     let (px, ax) = (find(&cx.s, pty), find(&cx.s, aty));
@@ -1543,7 +1747,7 @@ fn propagate_call_life(cx: &mut Cx, pty: usize, aty: usize, depth: usize) {
         when(pn.row != NONE and { an.row != NONE }) {
             let (pl, al) = (find(&cx.s, pn.row), find(&cx.s, an.row));
             let (pln, aln) = (cx.s.nodes[pl], cx.s.nodes[al]);
-            when(pln.k == T_LIFE and { pln.m == 0 } and { pln.h == 0 } and { aln.k == T_LIFE } and { aln.m == 0 } and { aln.h == LOCAL_LIFE }) {
+            when(pln.k == T_LIFE and { pln.m == 0 } and { pln.h == 0 } and { cx.call_fresh_lives.contains(&pl) } and { aln.k == T_LIFE } and { aln.m == 0 } and { aln.h == LOCAL_LIFE }) {
                 cx.s.nodes[pl].h = LOCAL_LIFE
             }
         };
@@ -1601,6 +1805,17 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
                     }
                 }
             };
+            let my_fresh = match(HashMap::get(&cx.call_inst_lives, &fx)) { Some(v) => clone(v), None => Vec::new() };
+            let mut param_vars: Vec<(usize, i64)> = Vec::new();
+            for_n(ps.len()) { pi => scan_param_var_variance(p, cx, ps[pi], 1, &mut param_vars, 0) };
+            let mut cov_vars: Vec<usize> = Vec::new();
+            for_n(param_vars.len()) { vi => when(param_vars[vi].1 == 1) { Vec::push(&mut cov_vars, param_vars[vi].0) } };
+            let mut cov_cloned: Vec<Bool> = Vec::filled(cov_vars.len(), false);
+            let prev_fresh = replace(&mut cx.call_fresh_lives, my_fresh);
+            let prev_pinned = replace(&mut cx.call_pinned_lives, Vec::new());
+            when(first != NONE and { ps.len() > 0 }) {
+                check_life_sub(p, cx, ps[0], first, 1, at, "receiver", 0)
+            };
             for_n(args.len()) { i =>
                 let px = find(&cx.s, ps[i + off]);
                 when(cx.s.nodes[px].k == T_VAR and { int_literal(p, cx, args[i]) }) { let v = cx.s.nodes[px].h; any_of(cx.pends.len()) { q => self_defaults(p, cx, q, true, v) }; () };
@@ -1608,12 +1823,29 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
                 let pf = find(&cx.s, ps[i + off]);
                 when(is_callable_expr(cx, args[i]) and { cx.s.nodes[pf].k == T_FN } and { has_var(&cx.s, pf) }) { solve(p, cx, false); run_projs(p, cx); () };
                 check_with(p, cx, args[i], ps[i + off], args[i] == lazy) { p, cx => str_cat(("argument ", i + off + 1, " of ", show_call_name(p, cx, cn))) };
+                for_n(cov_vars.len()) { ci =>
+                    when(not(cov_cloned[ci])) {
+                        let vh = cov_vars[ci];
+                        let bt = cx.s.binds[vh];
+                        when(bt != NONE) {
+                            cov_cloned[ci] = true;
+                            let mut added: Vec<usize> = Vec::new();
+                            let cloned = clone_cov_lives(p, cx, bt, 1, &mut added, 0);
+                            when(added.len() > 0) {
+                                cx.s.binds[vh] = cloned;
+                                for_n(added.len()) { ai => Vec::push(&mut cx.call_fresh_lives, added[ai]) }
+                            }
+                        }
+                    }
+                };
                 let ae_i = args[i];
                 when(ae_i < cx.hir.ex_ty.len() and { cx.hir.ex_ty[ae_i] != NONE }) {
                     let aty_i = cx.hir.ex_ty[ae_i];
                     propagate_call_life(cx, ps[i + off], aty_i, 0)
                 }
             };
+            cx.call_fresh_lives = prev_fresh;
+            cx.call_pinned_lives = prev_pinned;
             let call_pls = match(HashMap::get(&cx.call_param_lives, &fx)) { Some(v) => Some(clone(v)), None => None };
             when(call_pls) { pls =>
                 for_n(pls.len()) { li =>
@@ -1637,14 +1869,11 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
                     }
                 }
             };
+            let (_, rtail0) = fn_row(&cx.s, fx);
+            when(rtail0 != NONE and { has_var(&cx.s, rtail0) }) { solve(p, cx, false); () };
             let (es, rtail) = fn_row(&cx.s, fx);
             for_n(es.len()) { i => Vec::push(&mut cx.effs, es[i]); Vec::push(&mut cx.eff_spans, (at, at)) };
-            when(rtail != NONE) {
-                let rx = find(&cx.s, rtail);
-                when(cx.s.nodes[rx].k == T_RIGID and { cx.s.names[cx.s.nodes[rx].h].as_str() != "%any" }) {
-                    Vec::push(&mut cx.eff_rows, (cx.s.nodes[rx].h, at))
-                }
-            };
+            when(rtail != NONE) { record_row_tail(cx, rtail, at, 0) };
             r
         }
     }
@@ -1803,7 +2032,9 @@ fn infer_dot_call(p: &Program, cx: &mut Cx, recv: usize, mtok: usize, callee_cst
             let recv_t = if(pk == T_REF) {
                 let (uniq, inner) = (cx.s.nodes[p0].h == 1, if(sk == T_REF) { kid(&cx.s, sx, 0) } else { sx });
                 when(uniq) { check_place_mutable(p, cx, recv, at, 2) };
-                reference(&mut cx.s, uniq, inner)
+                if(sk == T_REF) { let srow = cx.s.nodes[sx].row; reference_life(&mut cx.s, uniq, inner, srow) }
+                else if(is_local_borrow_place(cx, recv)) { let ll = named_life(&mut cx.s, LOCAL_LIFE); reference_life(&mut cx.s, uniq, inner, ll) }
+                else { reference(&mut cx.s, uniq, inner) }
             }
                 else if(sk == T_REF and { pk != T_VAR or { p.decls[d].kind == K_METHOD and { not(any_impl_of(cx, p.decls[d].owner) { i => cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].k == T_REF }) } } }) { strip_refs(&cx.s, sx) }
                 else { sx };
@@ -1919,15 +2150,44 @@ fn infer_record(p: &Program, cx: &mut Cx, d: usize, fsp: HSpan, spread: usize) -
         when(spread != HNONE) { infer(p, cx, spread, NONE); () }; fresh(&mut cx.s)
     } else {
         let (ci, (fields, result)) = (ctor_info(p, cx, c), ctor_fields(p, cx, c));
+        let mut rec_fresh: Vec<usize> = Vec::new();
+        collect_fresh_lives(cx, result, &mut rec_fresh, 0);
+        let prev_fresh = replace(&mut cx.call_fresh_lives, rec_fresh);
+        let prev_pinned = replace(&mut cx.call_pinned_lives, Vec::new());
         for_n(fsp.len) { i =>
             let rf = cx.hir.rf[fsp.start + i]; let ft = record_field_ty(p, cx, ci, &fields, rf.name_tok);
             check_with(p, cx, rf.val, ft, false) { p, cx => str_cat(("field `", if(rf.name_tok != HNONE) { Tree::token_text(tr(p, cx), rf.name_tok) } else { "" }, "`")) }; ()
         };
-        when(spread != HNONE) { check(p, cx, spread, result, "what the rest of the fields are taken from"); () }; result
+        when(spread != HNONE) { check(p, cx, spread, result, "what the rest of the fields are taken from"); () };
+        cx.call_fresh_lives = prev_fresh;
+        cx.call_pinned_lives = prev_pinned;
+        result
     }
 }
 
 // ---------------------------------------------------------------- blocks and callables
+
+fn adopt_elided_lives(cx: &mut Cx, declared: usize, inferred: usize, depth: usize) -> usize {
+    when(declared == NONE or { inferred == NONE } or { depth > 12 }) { return(declared, @adopt_elided_lives) };
+    let (dx, ix) = (find(&cx.s, declared), find(&cx.s, inferred));
+    let (dn, in_) = (cx.s.nodes[dx], cx.s.nodes[ix]);
+    if(dn.k == T_LIFE and { in_.k == T_LIFE }) {
+        if(dn.m == 0 and { dn.h == 0 } and { in_.m == 0 } and { in_.h != 0 }) { named_life(&mut cx.s, in_.h) } else { dx }
+    } else if(dn.k == T_REF and { in_.k == T_REF }) {
+        let nr = if(dn.row == NONE) { in_.row } else { adopt_elided_lives(cx, dn.row, in_.row, depth + 1) };
+        let (dk0, ik0) = (cx.s.kids[dn.a], cx.s.kids[in_.a]);
+        let nk0 = adopt_elided_lives(cx, dk0, ik0, depth + 1);
+        if(nr == dn.row and { nk0 == dk0 }) { dx } else { reference_life(&mut cx.s, dn.h == 1, nk0, nr) }
+    } else if(dn.k == T_TUPLE and { in_.k == T_TUPLE } and { dn.n == in_.n }) {
+        let mut changed = false;
+        let ks = map_n(dn.n) { i => let (dc, ic) = (cx.s.kids[dn.a + i], cx.s.kids[in_.a + i]); let r = adopt_elided_lives(cx, dc, ic, depth + 1); when(r != dc) { changed = true }; r };
+        if(changed) { push_node(&mut cx.s, dn.k, dn.h, &ks, dn.n, dn.m, dn.row) } else { dx }
+    } else if(dn.k == T_CON and { in_.k == T_CON } and { dn.h == in_.h } and { dn.n == in_.n }) {
+        let mut changed = false;
+        let ks = map_n(dn.n) { i => let (dc, ic) = (cx.s.kids[dn.a + i], cx.s.kids[in_.a + i]); let r = adopt_elided_lives(cx, dc, ic, depth + 1); when(r != dc) { changed = true }; r };
+        if(changed) { push_node(&mut cx.s, dn.k, dn.h, &ks, dn.n, dn.m, dn.row) } else { dx }
+    } else { dx }
+}
 
 fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
     let (saved, mut result) = (cx.err_stmt, cx.s.unit);
@@ -1951,7 +2211,8 @@ fn infer_stmts(p: &Program, cx: &mut Cx, stmts: HSpan, want: usize) -> usize {
                         when(cx.errors[ei].help.is_empty()) { cx.errors[ei].help = String::from("change the type annotation or convert the expression to match") }
                     }
                 };
-                bind_pat(p, cx, pat, if(declared == NONE) { vt } else { declared });
+                let bind_ty = if(declared == NONE) { vt } else if(val != HNONE) { adopt_elided_lives(cx, declared, vt, 0) } else { declared };
+                bind_pat(p, cx, pat, bind_ty);
                 when(not(is_mut) and { val != HNONE }) {
                     match(cx.hir.pt[pat]) {
                         HPat::Bind(l, false, _) =>
@@ -1997,8 +2258,8 @@ fn effects_since_spanned(cx: &mut Cx, mark: usize) -> (Vec<usize>, Vec<(usize, u
 }
 
 fn block_callable(p: &Program, cx: &mut Cx, stmts: HSpan, cst: usize, want: usize) -> usize {
-    let (mark, rmark, _, _, params, ret) = want_fn_parts(cx, want);
-    finish_clause(p, cx, stmts, cst, ret); finish_callable(cx, &params, ret, mark, rmark)
+    let (mark, rmark, amark, _, _, params, ret) = want_fn_parts(cx, want);
+    finish_clause(p, cx, stmts, cst, ret); finish_callable(cx, &params, ret, mark, rmark, amark)
 }
 
 fn callable_of(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
@@ -2008,9 +2269,9 @@ fn callable_of(p: &Program, cx: &mut Cx, e: usize, want: usize) -> usize {
     let out = match(cx.hir.ex[e]) {
         HExpr::Block(stmts, _, _) => block_callable(p, cx, stmts, cx.hir.ex_cst[e], want),
         HExpr::Closure(clauses, ckind, rty_cst) =>
-            let (mark, rmark, _, wfn, wps, ret) = want_fn_parts(cx, want);
-            if(ckind == CLO_FN and { clauses.len > 0 }) { fn_callable(p, cx, cx.hir.ids[clauses.start], rty_cst, &wps, ret, mark, rmark) }
-            else { arms_callable(p, cx, clauses, wfn, &wps, ret, mark, rmark) },
+            let (mark, rmark, amark, _, wfn, wps, ret) = want_fn_parts(cx, want);
+            if(ckind == CLO_FN and { clauses.len > 0 }) { fn_callable(p, cx, cx.hir.ids[clauses.start], rty_cst, &wps, ret, mark, rmark, amark) }
+            else { arms_callable(p, cx, clauses, wfn, &wps, ret, mark, rmark, amark) },
         _ => infer(p, cx, e, want)
     };
     when(has_hrtb) { Vec::pop(&mut cx.scope_lives); () };
@@ -2022,7 +2283,7 @@ fn arm_pats_span(cx: &Cx, ci: usize, spread: Bool) -> HSpan {
     if(spread and { ps.len == 1 }) { match(cx.hir.pt[cx.hir.ids[ps.start]]) { HPat::Tuple(subs, _) => subs, _ => ps } } else { ps }
 }
 
-fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, wfn: Bool, wps: &Vec<usize>, ret: usize, mark: usize, rmark: usize) -> usize {
+fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, wfn: Bool, wps: &Vec<usize>, ret: usize, mark: usize, rmark: usize, amark: usize) -> usize {
     let spread = wfn and { wps.len() != 1 };
     let arity = if(clauses.len > 0) { arm_pats_span(cx, cx.hir.ids[clauses.start], spread).len } else { 0 };
     let pack_tuple = wfn and { wps.len() == 1 } and { arity > 1 } and {
@@ -2036,6 +2297,10 @@ fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, wfn: Bool, wps: &Vec<
     } else {
         map_n(arity) { i => if(i < wps.len() and { wps.len() == arity }) { wps[i] } else { fresh(&mut cx.s) } }
     };
+    let ret_x0 = find(&cx.s, ret);
+    let ret_vh = if(cx.s.nodes[ret_x0].k == T_VAR) { cx.s.nodes[ret_x0].h } else { NONE };
+    let mut ret_cloned = false;
+    let mut added_ret_fresh: Vec<usize> = Vec::new();
     for_n(clauses.len) { j =>
         let ci = cx.hir.ids[clauses.start + j]; let ps = arm_pats_span(cx, ci, spread);
         for_n(min_u(ps.len, params.len())) { i => bind_pat(p, cx, cx.hir.ids[ps.start + i], params[i]) };
@@ -2048,17 +2313,26 @@ fn arms_callable(p: &Program, cx: &mut Cx, clauses: HSpan, wfn: Bool, wps: &Vec<
             };
             check(p, cx, cl.guard, gwant, "a match guard"); ()
         };
-        finish_clause(p, cx, cl.stmts, cl.cst, ret)
+        finish_clause(p, cx, cl.stmts, cl.cst, ret);
+        when(ret_vh != NONE and { not(ret_cloned) } and { cx.s.binds[ret_vh] != NONE }) {
+            ret_cloned = true;
+            let bt = cx.s.binds[ret_vh];
+            let cloned = clone_cov_lives(p, cx, bt, 1, &mut added_ret_fresh, 0);
+            when(added_ret_fresh.len() > 0) {
+                cx.s.binds[ret_vh] = cloned;
+                for_n(added_ret_fresh.len()) { ai => Vec::push(&mut cx.call_fresh_lives, added_ret_fresh[ai]) }
+            }
+        }
     };
     if(pack_tuple) {
         let tup = tuple(&mut cx.s, &params);
-        finish_callable(cx, &Vec::from_array([tup]), ret, mark, rmark)
+        finish_callable(cx, &Vec::from_array([tup]), ret, mark, rmark, amark)
     } else {
-        finish_callable(cx, &params, ret, mark, rmark)
+        finish_callable(cx, &params, ret, mark, rmark, amark)
     }
 }
 
-fn fn_callable(p: &Program, cx: &mut Cx, ci: usize, rty_cst: usize, wps: &Vec<usize>, ret: usize, mark: usize, rmark: usize) -> usize {
+fn fn_callable(p: &Program, cx: &mut Cx, ci: usize, rty_cst: usize, wps: &Vec<usize>, ret: usize, mark: usize, rmark: usize, amark: usize) -> usize {
     let cl = cx.hir.cl[ci];
     let params = map_n(cl.pats.len) { i =>
         let ty = if(i < cl.param_tys.len) { cx.hir.ids[cl.param_tys.start + i] } else { HNONE };
@@ -2067,7 +2341,7 @@ fn fn_callable(p: &Program, cx: &mut Cx, ci: usize, rty_cst: usize, wps: &Vec<us
         bind_pat(p, cx, cx.hir.ids[cl.pats.start + i], pt); pt
     };
     let ret2 = if(rty_cst != HNONE) { let rt = body_type(p, cx, rty_cst); unify_u(cx, ret, rt); rt } else { ret };
-    finish_clause(p, cx, cl.stmts, cl.cst, ret2); finish_callable(cx, &params, ret2, mark, rmark)
+    finish_clause(p, cx, cl.stmts, cl.cst, ret2); finish_callable(cx, &params, ret2, mark, rmark, amark)
 }
 
 // ---------------------------------------------------------------- patterns
@@ -2115,8 +2389,8 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
             let hi_ty = literal_tok_type(p, cx, hi_tok, got);
             when(lo_tok != HNONE and { tr(p, cx).tokens[lo_tok].kind == TokenKind::Int }) { Vec::push(&mut cx.int_lits, (lo_ty, lo_tok, at, lo_neg)) };
             when(hi_tok != HNONE and { tr(p, cx).tokens[hi_tok].kind == TokenKind::Int }) { Vec::push(&mut cx.int_lits, (hi_ty, hi_tok, at, hi_neg)) };
-            fit(cx, at, "a range pattern", lo_ty, got);
-            fit(cx, at, "a range pattern", hi_ty, got);
+            fit(p, cx, at, "a range pattern", lo_ty, got);
+            fit(p, cx, at, "a range pattern", hi_ty, got);
             when(pat_lit_i128(tr(p, cx), lo_tok, lo_neg)) { lv =>
                 when(pat_lit_i128(tr(p, cx), hi_tok, hi_neg)) { hv =>
                     when(lv > hv) { fail_here(cx, at, String::from("lower bound of range pattern must be less than or equal to upper bound")) }
@@ -2127,7 +2401,7 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
             when(l != HNONE) {
                 when(is_mut and { not(cx.mut_locals.contains(&l)) }) { Vec::push(&mut cx.mut_locals, l) };
                 let t2 = if(cx.ref_mode == NONE) { t } else { reference(&mut cx.s, cx.ref_mode == 1, t) };
-                when(index_of(&cx.locals, &l)) { o => fit(cx, at, "a pattern binding", t2, o) };
+                when(index_of(&cx.locals, &l)) { o => fit(p, cx, at, "a pattern binding", t2, o) };
                 HashMap::insert(&mut cx.locals, l, t2); let f = cx.file;
                 when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t2)) }
             };
@@ -2140,14 +2414,14 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
         HPat::Bind(l, is_mut, tok) =>
             when(is_mut and { not(cx.mut_locals.contains(&l)) }) { Vec::push(&mut cx.mut_locals, l) };
             let t2 = if(cx.ref_mode == NONE) { t } else { reference(&mut cx.s, cx.ref_mode == 1, t) };
-            when(index_of(&cx.locals, &l)) { o => fit(cx, at, "a pattern binding", t2, o) };
+            when(index_of(&cx.locals, &l)) { o => fit(p, cx, at, "a pattern binding", t2, o) };
             HashMap::insert(&mut cx.locals, l, t2); let f = cx.file;
             when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t2)) },
         HPat::Const(d, _) =>
             when(d != HNONE) {
                 let c = ctor_of_decl(p, d);
                 if(c != NONE) { let ((_, result), got) = (ctor_fields(p, cx, c), through_ref(cx, t)); fit_lazy(p, cx, at, result, got) { p, cx => str_cat(("the pattern `", Tree::text_of(tr(p, cx), cst), "`")) } }
-                else when(p.decls[d].kind == K_CONST) { let ct = const_type(p, cx, d); let got = through_ref(cx, t); fit(cx, at, "a pattern", ct, got) }
+                else when(p.decls[d].kind == K_CONST) { let ct = const_type(p, cx, d); let got = through_ref(cx, t); fit(p, cx, at, "a pattern", ct, got) }
             },
         HPat::Tuple(subs, rest) => bind_tuple(p, cx, subs, rest, t, at),
         HPat::Ctor(d, _, subs, rest) =>
@@ -2161,10 +2435,10 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
         HPat::Lit(tok, neg, expr_e) =>
             let lt = if(expr_e == HNONE) { literal_tok_type(p, cx, tok, t) } else { infer(p, cx, expr_e, t) };
             when(expr_e == HNONE and { tok != HNONE } and { tr(p, cx).tokens[tok].kind == TokenKind::Int }) { Vec::push(&mut cx.int_lits, (lt, tok, at, neg)) };
-            let got = through_ref(cx, t); fit(cx, at, "a pattern", lt, got),
+            let got = through_ref(cx, t); fit(p, cx, at, "a pattern", lt, got),
         HPat::Ref(inner, uniq) =>
             let x = find(&cx.s, t);
-            let it = if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) } else { let v = fresh(&mut cx.s); let r = reference(&mut cx.s, uniq, v); fit(cx, at, "a pattern", r, t); v };
+            let it = if(cx.s.nodes[x].k == T_REF) { kid(&cx.s, x, 0) } else { let v = fresh(&mut cx.s); let r = reference(&mut cx.s, uniq, v); fit(p, cx, at, "a pattern", r, t); v };
             let prev = cx.ref_mode; cx.ref_mode = if(uniq) { 1 } else { 0 }; bind_pat(p, cx, inner, it); cx.ref_mode = prev,
         HPat::Array(subs, rest) =>
             let x = through_ref(cx, t);
@@ -2180,12 +2454,12 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
                 }
             } else if(xn.k == T_CON and { cx.s.heads[xn.h].name.as_str() == "Fixed" } and { xn.n >= 1 }) {
                 let el = kid(&cx.s, x, 0);
-                when(rest == HNONE) { let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x) };
+                when(rest == HNONE) { let ft = fixed(cx, el, subs.len as i64); fit(p, cx, at, "a pattern", ft, x) };
                 for_n(subs.len) { i => when(i != rest) { bind_pat(p, cx, cx.hir.ids[subs.start + i], el) } }
             } else if(rest != HNONE) {
                 let (el, lt) = (fresh(&mut cx.s), life(&mut cx.s));
                 let sl = con2(&mut cx.s, "SliceRef", lt, el);
-                fit(cx, at, "a pattern", sl, x);
+                fit(p, cx, at, "a pattern", sl, x);
                 let elem_ref = reference_life(&mut cx.s, false, el, lt);
                 for_n(subs.len) { i =>
                     let sub_q = cx.hir.ids[subs.start + i];
@@ -2193,7 +2467,7 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
                 }
             } else {
                 let el = fresh(&mut cx.s);
-                let ft = fixed(cx, el, subs.len as i64); fit(cx, at, "a pattern", ft, x);
+                let ft = fixed(cx, el, subs.len as i64); fit(p, cx, at, "a pattern", ft, x);
                 for_n(subs.len) { i => bind_pat(p, cx, cx.hir.ids[subs.start + i], el) }
             },
         HPat::Rest(inner, lid, tok) =>
@@ -2201,7 +2475,7 @@ fn bind_pat_at(p: &Program, cx: &mut Cx, q: usize, t: usize) {
             else when(lid != HNONE) {
                 let is_mut = own_has_text(tr(p, cx), cst, "mut");
                 when(is_mut and { not(cx.mut_locals.contains(&lid)) }) { Vec::push(&mut cx.mut_locals, lid) };
-                when(index_of(&cx.locals, &lid)) { o => fit(cx, at, "a pattern binding", t, o) };
+                when(index_of(&cx.locals, &lid)) { o => fit(p, cx, at, "a pattern binding", t, o) };
                 HashMap::insert(&mut cx.locals, lid, t); let f = cx.file;
                 when(tok != HNONE) { let tk = tr(p, cx).tokens[tok]; Vec::push(&mut cx.bind_log, (f, tk.start, tk.end, t)) }
             }
@@ -2217,7 +2491,7 @@ fn bind_tuple(p: &Program, cx: &mut Cx, subs: HSpan, rest: usize, t: usize, at: 
             let c = find(&cx.s, cur); let cn = cx.s.nodes[c];
             let (h, r) = if(is_cons(&cx.s, cn)) { (kid(&cx.s, c, 0), kid(&cx.s, c, 1)) }
                 else if(cn.k == T_TUPLE and { cn.n > 0 }) { let r0 = tuple_from(&mut cx.s, c, 1); (kid(&cx.s, c, 0), r0) }
-                else { let (h0, r0) = (fresh(&mut cx.s), fresh(&mut cx.s)); let whole = cons_ty(cx, h0, r0); fit(cx, at, "a tuple pattern", whole, c); (h0, r0) };
+                else { let (h0, r0) = (fresh(&mut cx.s), fresh(&mut cx.s)); let whole = cons_ty(cx, h0, r0); fit(p, cx, at, "a tuple pattern", whole, c); (h0, r0) };
             bind_pat(p, cx, cx.hir.ids[subs.start + i], h); cur = r
         };
         bind_pat(p, cx, spread, cur)
@@ -2234,7 +2508,7 @@ fn bind_tuple(p: &Program, cx: &mut Cx, subs: HSpan, rest: usize, t: usize, at: 
         fail(cx, f, at, String::from("`..` in a tuple pattern stands for the parts not written, and how many the tuple has is not known here: say its type"))
     } else {
         let ts = map_n(count) { _ => fresh(&mut cx.s) }; let tt = tuple(&mut cx.s, &ts);
-        fit(cx, at, "a tuple pattern", tt, x);
+        fit(p, cx, at, "a tuple pattern", tt, x);
         for_n(count) { i => bind_pat(p, cx, cx.hir.ids[subs.start + i], ts[i]) }
     }
 }
@@ -2248,8 +2522,11 @@ fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
     cx.assumed = Vec::new(); cx.litvars = Vec::new(); cx.bind_log = Vec::new(); cx.effs = Vec::new(); cx.eff_spans = Vec::new(); cx.ref_mode = NONE;
     cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new();
     cx.int_lits = Vec::new(); cx.as_checks = Vec::new(); cx.mut_locals = Vec::new(); cx.eff_rows = Vec::new();
+    cx.eff_assoc_rows = Vec::new();
     cx.outlives = Vec::new(); cx.life_names = Vec::new();
     cx.call_param_lives = HashMap::new(); cx.call_param_ts = HashMap::new(); cx.ts_arg_checks = Vec::new(); cx.resumption_locals = Vec::new(); cx.local_clo = HashMap::new();
+    cx.ts_safe_locals = Vec::new(); cx.static_safe_locals = Vec::new(); cx.ts_checked_pends = Vec::new();
+    cx.call_fresh_lives = Vec::new(); cx.call_pinned_lives = Vec::new(); cx.call_inst_lives = HashMap::new();
     cx.scope_lives = Vec::new(); cx.life_pends = Vec::new()
 }
 
@@ -2316,6 +2593,38 @@ fn check_const_val_opts(p: &Program, cx: &mut Cx, file: usize, module: usize, de
         when(not(keep_errs)) { Vec::truncate(&mut cx.errors, err_len) }; cx.record_hover = prev_hover
     };
     val_e
+}
+
+fn expand_eff_assoc(cx: &mut Cx, t: usize, at: usize, out_assocs: &mut Vec<(usize, usize)>, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @expand_eff_assoc) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_ROW) {
+        for_n(n.n) { i =>
+            let e = cx.s.kids[n.a + i];
+            Vec::push(&mut cx.effs, e); Vec::push(&mut cx.eff_spans, (at, at))
+        };
+        when(n.row != NONE) { expand_eff_assoc(cx, n.row, at, out_assocs, depth + 1) }
+    } else if(n.k == T_TUPLE) {
+        for_n(n.n) { i => expand_eff_assoc(cx, cx.s.kids[n.a + i], at, out_assocs, depth + 1) }
+    } else if(n.k == T_RIGID) {
+        when(cx.s.names[n.h].as_str() != "%any") { Vec::push(&mut cx.eff_rows, (n.h, at)) }
+    } else when(n.k == T_ASSOC) {
+        Vec::push(out_assocs, (x, at))
+    }
+}
+
+fn collect_decl_row_tails(cx: &Cx, t: usize, out_rigids: &mut Vec<usize>, out_assocs: &mut Vec<usize>, depth: usize) {
+    when(t == NONE or { depth > 12 }) { return((), @collect_decl_row_tails) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if(n.k == T_ROW) {
+        when(n.row != NONE) { collect_decl_row_tails(cx, n.row, out_rigids, out_assocs, depth + 1) }
+    } else if(n.k == T_TUPLE) {
+        for_n(n.n) { i => collect_decl_row_tails(cx, cx.s.kids[n.a + i], out_rigids, out_assocs, depth + 1) }
+    } else if(n.k == T_RIGID) {
+        when(not(out_rigids.contains(&n.h))) { Vec::push(out_rigids, n.h) }
+    } else when(n.k == T_ASSOC) {
+        Vec::push(out_assocs, x)
+    }
 }
 
 pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usize, name: String, sig: Sig, self_ty: usize, given_start: usize, given_len: usize, own_row: Bool) {
@@ -2386,7 +2695,20 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
         HashMap::insert(&mut cx.locals, fn_lbl, lty); ()
     };
     let root_cl = cx.hir.cl[cx.hir.bodies[bi].root];
-    for_n(min_u(root_cl.pats.len, params.len())) { k => bind_pat(p, cx, cx.hir.ids[root_cl.pats.start + k], params[k]) };
+    let sig_pts = match(HashMap::get(&cx.sig_param_ts, &sig.ty)) { Some(v) => clone(v), None => Vec::new() };
+    let sig_pls = match(HashMap::get(&cx.sig_param_lives, &sig.ty)) { Some(v) => clone(v), None => Vec::new() };
+    for_n(min_u(root_cl.pats.len, params.len())) { k =>
+        let pq = cx.hir.ids[root_cl.pats.start + k];
+        bind_pat(p, cx, pq, params[k]);
+        match(cx.hir.pt[pq]) {
+            HPat::Bind(l, _, _) =>
+                when(sig_pts.contains(&k) and { not(cx.ts_safe_locals.contains(&l)) }) { Vec::push(&mut cx.ts_safe_locals, l) };
+                when(any_of(sig_pls.len()) { li => sig_pls[li].0 == k and { let rl = find(&cx.s, sig_pls[li].1); cx.s.nodes[rl].k == T_LIFE and { cx.s.nodes[rl].h == 1 } } } and { not(cx.static_safe_locals.contains(&l)) }) {
+                    Vec::push(&mut cx.static_safe_locals, l)
+                },
+            _ => ()
+        }
+    };
     when(Tree::fn_body(ftree(p, file), node)) { b =>
         let (at, want) = (start_of(p, cx, b), cx.ret_ty); cx.err_stmt = at;
         let r = infer_stmts(p, cx, root_cl.stmts, want);
@@ -2412,12 +2734,22 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
     check_tail_stmts(p, cx, root_cl.stmts, true);
     check_exhaustiveness(p, cx, bi);
     when(own_row) {
+        let mut perf_assocs: Vec<(usize, usize)> = Vec::new();
+        let raw_assocs = replace(&mut cx.eff_assoc_rows, Vec::new());
+        for_n(raw_assocs.len()) { ai =>
+            expand_eff_assoc(cx, raw_assocs[ai].0, raw_assocs[ai].1, &mut perf_assocs, 0)
+        };
         let (mut said_effs, said_tail) = fn_row(&cx.s, fx);
         let tail_is_any = said_tail != NONE and {
             let tx = find(&cx.s, said_tail);
             cx.s.nodes[tx].k == T_VAR or { cx.s.nodes[tx].k == T_RIGID and { cx.s.names[cx.s.nodes[tx].h].as_str() == "%any" } }
         };
         when(not(tail_is_any)) {
+            let mut decl_rows: Vec<usize> = Vec::new();
+            let mut decl_assocs: Vec<usize> = Vec::new();
+            when(said_tail != NONE) {
+                collect_decl_row_tails(cx, said_tail, &mut decl_rows, &mut decl_assocs, 0)
+            };
             let mut host_effs: Vec<usize> = Vec::new();
             when(name.as_str() == "main") {
                 let rm = lang_fn(p, cx, "run_main");
@@ -2473,11 +2805,6 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
             };
             // Check that any rigid effect row variable performed in the body is declared in the signature's effect row.
             when(cx.eff_rows.len() > 0) {
-                let mut decl_rows: Vec<usize> = Vec::new();
-                when(said_tail != NONE) {
-                    let tx = find(&cx.s, said_tail);
-                    when(cx.s.nodes[tx].k == T_RIGID) { Vec::push(&mut decl_rows, cx.s.nodes[tx].h) }
-                };
                 let ft = ftree(p, file);
                 when(Tree::child(ft, node, Kind::RetType)) { ret_n =>
                     when(Tree::child(ft, ret_n, Kind::EffectRow)) { er_n =>
@@ -2500,6 +2827,21 @@ pub fn check_fn(p: &Program, cx: &mut Cx, file: usize, module: usize, node: usiz
                         let rname = clone(&cx.s.names[rh]);
                         cx.err_stmt = rat;
                         fail_rich(cx, file, rat, rat, str_cat(("performs the effect row `", &rname, "`, which is not in the effect row of `", &name, "`")), String::from("E0202"), str_cat(("add `", &rname, "` to the effect row of `", &name, "`")), String::new(), NONE, 0, 0, String::new())
+                    }
+                }
+            };
+            // Check that any associated effect row (e.g. `<R as Read>::Effects`) performed in the body is declared in the signature.
+            when(perf_assocs.len() > 0) {
+                for_n(perf_assocs.len()) { ai =>
+                    let (ax, aat) = perf_assocs[ai];
+                    let covered = any_of(decl_assocs.len()) { di => same_struct(cx, decl_assocs[di], ax) };
+                    when(not(covered)) {
+                        let an = cx.s.nodes[ax];
+                        let sub_s = if(an.n > 0) { shown(cx, kid(&cx.s, ax, 0)) } else { String::from("Self") };
+                        let nm_s = clone(&cx.s.names[an.h]);
+                        let row_s = str_cat((&sub_s, "::", &nm_s));
+                        cx.err_stmt = aat;
+                        fail_rich(cx, file, aat, aat, str_cat(("performs the effect row `", &row_s, "`, which is not in the effect row of `", &name, "`")), String::from("E0202"), str_cat(("add `", &row_s, "` to the effect row of `", &name, "` or constrain `Effects = {}`")), String::new(), NONE, 0, 0, String::new())
                     }
                 }
             }
@@ -2633,19 +2975,70 @@ fn check_int_lit_ranges(p: &Program, cx: &mut Cx) {
     }
 }
 
-fn is_valid_as_target(p: &Program, cx: &Cx, t: usize) -> Bool {
+fn is_unit_enum(p: &Program, cx: &mut Cx, hd: usize) -> Bool {
+    when(hd == NONE) { return(false, @is_unit_enum) };
+    let ctors = match(HashMap::get(&cx.type_ctors, &hd)) { Some(v) => clone(v), None => Vec::new() };
+    ctors.len() > 0 and {
+        all_of(ctors.len()) { i =>
+            let ci = ctor_info(p, cx, ctors[i]);
+            parts(&cx.s, find(&cx.s, ci.fields)).len() == 0
+        }
+    }
+}
+
+fn is_bool_ty(cx: &Cx, t: usize) -> Bool {
     let x = find(&cx.s, t); let n = cx.s.nodes[x];
-    if(n.k == T_VAR) { true }
-    else if(n.k == T_CON) {
+    n.k == T_CON and {
         let nm = cx.s.heads[n.h].name.as_str();
-        scalar_name(nm) or { nm == "Bool" } or { nm == "char" } or { nm == "PtrConst" } or { nm == "PtrMut" } or {
-            let hd = cx.s.heads[n.h].decl;
-            hd != NONE and {
-                let mut has_c = false; let mut all_unit = true;
-                for_n(p.decls.len()) { d => when(p.decls[d].kind == K_CTOR and { p.decls[d].owner == hd }) { has_c = true; when(p.decls[d].fields.len() > 0) { all_unit = false } } };
-                has_c and { all_unit }
+        nm == "Bool" or {
+            nm == "Result" and { n.n == 2 } and {
+                let (k0, k1) = (find(&cx.s, cx.s.kids[n.a]), find(&cx.s, cx.s.kids[n.a + 1]));
+                cx.s.nodes[k0].k == T_TUPLE and { cx.s.nodes[k0].n == 0 } and { cx.s.nodes[k1].k == T_TUPLE } and { cx.s.nodes[k1].n == 0 }
             }
         }
+    }
+}
+
+fn is_valid_as_cast(p: &Program, cx: &mut Cx, src: usize, dst: usize) -> Bool {
+    let dx = find(&cx.s, dst); let dn = cx.s.nodes[dx];
+    let sx = if(src != NONE) { find(&cx.s, src) } else { NONE };
+    if(dn.k == T_VAR) { true }
+    else if(dn.k == T_CON) {
+        let dnm_s = clone(&cx.s.heads[dn.h].name);
+        let dnm = dnm_s.as_str();
+        if(dnm == "char") {
+            sx != NONE and {
+                let sn = cx.s.nodes[sx];
+                sn.k == T_CON and {
+                    let snm = cx.s.heads[sn.h].name.as_str();
+                    snm == "u8" or { snm == "char" }
+                }
+            }
+        } else if(scalar_name(dnm)) {
+            if(sx == NONE) { true }
+            else {
+                let sn = cx.s.nodes[sx];
+                if(sn.k == T_VAR) { true }
+                else if(sn.k == T_CON) {
+                    let snm_s = clone(&cx.s.heads[sn.h].name);
+                    let snm = snm_s.as_str();
+                    if(scalar_name(snm)) { true }
+                    else if(whole_name(dnm)) {
+                        snm == "char" or { is_bool_ty(cx, sx) } or { snm == "Ptr" } or { snm == "PtrConst" } or { snm == "PtrMut" } or { is_unit_enum(p, cx, cx.s.heads[sn.h].decl) }
+                    } else { false }
+                } else { false }
+            }
+        } else if(dnm == "Ptr" or { dnm == "PtrConst" } or { dnm == "PtrMut" }) {
+            sx == NONE or {
+                let sn = cx.s.nodes[sx];
+                sn.k == T_VAR or {
+                    sn.k == T_CON and {
+                        let snm = cx.s.heads[sn.h].name.as_str();
+                        snm == "usize" or { snm == "Ptr" } or { snm == "PtrConst" } or { snm == "PtrMut" }
+                    }
+                }
+            }
+        } else { false }
     } else { false }
 }
 
@@ -2653,10 +3046,11 @@ fn check_as_targets(p: &Program, cx: &mut Cx) {
     let checks = replace(&mut cx.as_checks, Vec::new());
     let f = cx.file;
     for_n(checks.len()) { i =>
-        let (out, at) = checks[i];
-        when(not(is_valid_as_target(p, cx, out))) {
+        let (src, out, at) = checks[i];
+        when(not(is_valid_as_cast(p, cx, src, out))) {
             let ts = shown(cx, out);
-            fail(cx, f, at, str_cat(("`as` makes `", &ts, "`: `as` only makes a number, `Bool`, `char` or raw pointer (use `transmute` in `unsafe` for other types)")))
+            let ss = if(src != NONE) { shown(cx, src) } else { String::from("_") };
+            fail(cx, f, at, str_cat(("invalid `as` cast from `", &ss, "` to `", &ts, "`: `as` only converts between numeric scalars, `u8 as char`, `char`/`Bool`/unit-enum to integer, or raw pointers (use `char::from_u32` or `match` for checked conversions)")))
         }
     }
 }
@@ -2713,7 +3107,10 @@ fn is_local_borrow_place(cx: &Cx, e: usize) -> Bool {
             let lt = HashMap::get_or(&cx.locals, &v, NONE);
             lt == NONE or { cx.s.nodes[find(&cx.s, lt)].k != T_REF },
         HExpr::Field(base, _, _) => is_local_borrow_place(cx, base),
-        HExpr::Index(base, _) => is_local_borrow_place(cx, base),
+        HExpr::Index(base, _) =>
+            let bt = if(base < cx.hir.ex_ty.len() and { cx.hir.ex_ty[base] != NONE }) { find(&cx.s, cx.hir.ex_ty[base]) } else { NONE };
+            if(bt != NONE and { cx.s.nodes[bt].k == T_CON } and { let bnm = cx.s.heads[cx.s.nodes[bt].h].name.as_str(); bnm == "SliceRef" or { bnm == "SliceMut" } }) { false }
+            else { is_local_borrow_place(cx, base) },
         _ => false
     }
 }
@@ -2776,7 +3173,7 @@ fn life_outlives(cx: &Cx, a: usize, b: usize) -> Bool {
     when(b == HRTB_LIFE) { return(true, @life_outlives) };
     when(a == HRTB_LIFE) { return(b == LOCAL_LIFE, @life_outlives) };
     when(a >= 1000000) { return(b == LOCAL_LIFE, @life_outlives) };
-    when(a == LOCAL_LIFE) { return(b != 1, @life_outlives) };
+    when(a == LOCAL_LIFE) { return(false, @life_outlives) };
     when(b == LOCAL_LIFE) { return(true, @life_outlives) };
     let mut stack = Vec::from_array([a]);
     let mut seen = Vec::from_array([a]);
@@ -2794,33 +3191,117 @@ fn life_outlives(cx: &Cx, a: usize, b: usize) -> Bool {
     false
 }
 
-fn con_life_invariant(cx: &Cx, hd: usize, arg_idx: usize) -> Bool {
-    when(hd == NONE) { return(false, @con_life_invariant) };
-    any_of(cx.ctors.len()) { ci =>
-        cx.ctors[ci].ty_decl == hd and { ty_has_life_in_mut(&cx.s, cx.ctors[ci].fields, arg_idx, false, 0) }
-    }
+fn combine_var(a: i64, b: i64) -> i64 {
+    if(a == 2) { b } else if(b == 2) { a } else if(a == b) { a } else { 0 }
 }
 
-fn ty_has_life_in_mut(s: &Store, t: usize, param_idx: usize, under_mut: Bool, depth: usize) -> Bool {
-    when(t == NONE or { depth > 12 }) { return(false, @ty_has_life_in_mut) };
-    let x = find(s, t); let n = s.nodes[x];
-    if(n.k == T_LIFE) { under_mut and { n.m == 1 } and { n.h == param_idx } }
-    else if(n.k == T_REF) {
-        let mut_here = under_mut or { n.h == 1 };
-        (n.row != NONE and { ty_has_life_in_mut(s, n.row, param_idx, under_mut, depth + 1) }) or { ty_has_life_in_mut(s, s.kids[n.a], param_idx, mut_here, depth + 1) }
-    } else if(n.k == T_CON or { n.k == T_TUPLE } or { n.k == T_FN }) {
-        let count = if(n.k == T_FN) { n.n + 1 } else { n.n };
-        let is_sm = n.k == T_CON and { s.heads[n.h].name.as_str() == "SliceMut" };
-        any_of(count) { i => ty_has_life_in_mut(s, s.kids[n.a + i], param_idx, under_mut or { is_sm and { i == 1 } }, depth + 1) }
-    } else { false }
+fn is_builtin_invariant_con(nm: &str, glob: &str) -> Bool {
+    nm == "UnsafeCell" or { nm == "PtrMut" } or { nm == "OnceLock" } or { nm == "Cell" } or { nm == "RefCell" } or { nm == "Mutex" } or { nm == "RwLock" } or { nm == "Held" } or { nm == "LinearCell" } or { nm == "Sender" } or { nm == "Receiver" }
+    or { nm == "AtomicI32" } or { nm == "AtomicI64" } or { nm == "AtomicU32" } or { nm == "AtomicU64" } or { nm == "AtomicUsize" } or { nm == "AtomicBool" }
+    or { glob == "std::sync::OnceLock" } or { glob == "std::sync::Mutex" } or { glob == "std::sync::RwLock" }
+    or { glob == "std::cell::Cell" } or { glob == "std::cell::RefCell" } or { glob == "std::ptr::PtrMut" }
+}
+
+fn con_param_variance_vis(p: &Program, cx: &mut Cx, head_id: usize, arity: usize, arg_idx: usize, visiting: &mut Vec<usize>) -> i64 {
+    let hd = cx.s.heads[head_id].decl;
+    let nm_s = clone(&cx.s.heads[head_id].name);
+    let nm = nm_s.as_str();
+    let glob = if(hd != NONE and { hd < p.decls.len() }) { p.decls[hd].global.as_str() } else { "" };
+    when(nm == "SliceMut") {
+        return(if(arity == 0 or { arg_idx + 1 == arity }) { 0 } else { 1 }, @con_param_variance_vis)
+    };
+    when(is_builtin_invariant_con(nm, glob)) { return(0, @con_param_variance_vis) };
+    when(hd == NONE) { return(1, @con_param_variance_vis) };
+    let key = (hd, arg_idx);
+    when(HashMap::get(&cx.var_cache, &key)) { v => return(*v, @con_param_variance_vis) };
+    when(visiting.contains(&hd)) { return(1, @con_param_variance_vis) };
+    let ctors = match(HashMap::get(&cx.type_ctors, &hd)) { Some(v) => clone(v), None => Vec::new() };
+    when(ctors.len() == 0) { return(1, @con_param_variance_vis) };
+    Vec::push(visiting, hd);
+    let mut acc = 2i64;
+    for_n(ctors.len()) { ci_idx =>
+        let ci = ctor_info(p, cx, ctors[ci_idx]);
+        let v = ty_param_var(p, cx, ci.fields, arg_idx, 1, visiting, 0);
+        acc = combine_var(acc, v)
+    };
+    Vec::pop(visiting);
+    let res = if(acc == 2) { 1 } else { acc };
+    HashMap::insert(&mut cx.var_cache, key, res);
+    res
+}
+
+fn con_param_variance(p: &Program, cx: &mut Cx, head_id: usize, arity: usize, arg_idx: usize) -> i64 {
+    let mut vis: Vec<usize> = Vec::new();
+    con_param_variance_vis(p, cx, head_id, arity, arg_idx, &mut vis)
+}
+
+fn ty_param_var(p: &Program, cx: &mut Cx, t: usize, param_idx: usize, cur_var: i64, visiting: &mut Vec<usize>, depth: usize) -> i64 {
+    when(t == NONE or { depth > 16 }) { return(2, @ty_param_var) };
+    let x = find(&cx.s, t); let n = cx.s.nodes[x];
+    if((n.k == T_PARAM and { n.h == param_idx }) or { n.k == T_LIFE and { n.m == 1 } and { n.h == param_idx } }) {
+        cur_var
+    } else if(n.k == T_REF) {
+        let mut acc = 2i64;
+        when(n.row != NONE) { acc = combine_var(acc, ty_param_var(p, cx, n.row, param_idx, cur_var, visiting, depth + 1)) };
+        let inner_v = if(n.h == 1) { 0 } else { cur_var };
+        let k0 = cx.s.kids[n.a];
+        combine_var(acc, ty_param_var(p, cx, k0, param_idx, inner_v, visiting, depth + 1))
+    } else if(n.k == T_FN) {
+        let mut acc = 2i64;
+        for_n(n.n) { i =>
+            let ki = cx.s.kids[n.a + i];
+            acc = combine_var(acc, ty_param_var(p, cx, ki, param_idx, 0 - cur_var, visiting, depth + 1))
+        };
+        let kr = cx.s.kids[n.a + n.n];
+        combine_var(acc, ty_param_var(p, cx, kr, param_idx, cur_var, visiting, depth + 1))
+    } else if(n.k == T_TUPLE) {
+        let mut acc = 2i64;
+        for_n(n.n) { i =>
+            let ki = cx.s.kids[n.a + i];
+            acc = combine_var(acc, ty_param_var(p, cx, ki, param_idx, cur_var, visiting, depth + 1))
+        };
+        acc
+    } else if(n.k == T_CON) {
+        let mut acc = 2i64;
+        for_n(n.n) { i =>
+            let iv = con_param_variance_vis(p, cx, n.h, n.n, i, visiting);
+            let ki = cx.s.kids[n.a + i];
+            acc = combine_var(acc, ty_param_var(p, cx, ki, param_idx, cur_var * iv, visiting, depth + 1))
+        };
+        acc
+    } else { 2 }
 }
 
 fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: usize, what: &str) {
     when(exp_l == NONE or { fnd_l == NONE }) { return((), @check_life_pair) };
-    let (en, fn_) = (cx.s.nodes[find(&cx.s, exp_l)], cx.s.nodes[find(&cx.s, fnd_l)]);
+    let (ex_node, fx_node) = (find(&cx.s, exp_l), find(&cx.s, fnd_l));
+    let (en, fn_) = (cx.s.nodes[ex_node], cx.s.nodes[fx_node]);
     when(en.k != T_LIFE or { fn_.k != T_LIFE } or { en.m != 0 } or { fn_.m != 0 }) { return((), @check_life_pair) };
     let (eh, fh) = (en.h, fn_.h);
-    when(eh == 0 or { fh == 0 } or { eh == fh }) { return((), @check_life_pair) };
+    when(fh == 0) { return((), @check_life_pair) };
+    let is_fresh = cx.call_fresh_lives.contains(&ex_node);
+    if(is_fresh and { eh == 0 }) {
+        cx.s.nodes[ex_node].h = fh;
+        when(variance <= 0 and { not(cx.call_pinned_lives.contains(&ex_node)) }) { Vec::push(&mut cx.call_pinned_lives, ex_node) };
+        return((), @check_life_pair)
+    } else when(is_fresh and { not(cx.call_pinned_lives.contains(&ex_node)) }) {
+        if(variance > 0) {
+            when(life_outlives(cx, eh, fh)) { cx.s.nodes[ex_node].h = fh };
+            return((), @check_life_pair)
+        } else if(variance == 0) {
+            when(life_outlives(cx, eh, fh)) {
+                cx.s.nodes[ex_node].h = fh;
+                Vec::push(&mut cx.call_pinned_lives, ex_node);
+                return((), @check_life_pair)
+            }
+        } else {
+            when(life_outlives(cx, eh, fh)) {
+                Vec::push(&mut cx.call_pinned_lives, ex_node);
+                return((), @check_life_pair)
+            }
+        }
+    };
+    when(eh == 0 or { eh == fh }) { return((), @check_life_pair) };
     let ok = if(variance > 0) { life_outlives(cx, fh, eh) }
         else if(variance < 0) { life_outlives(cx, eh, fh) }
         else { life_outlives(cx, fh, eh) and { life_outlives(cx, eh, fh) } };
@@ -2828,6 +3309,9 @@ fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: u
         let f = cx.file;
         let msg = if(fh == LOCAL_LIFE and { eh == 1 }) {
             String::from("a local variable is borrowed for `'static`, and no local variable lasts that long")
+        } else if(fh == LOCAL_LIFE) {
+            let enm = life_name_of(cx, eh);
+            str_cat((what, ": a local variable does not live long enough for `", &enm, "`"))
         } else if(variance == 0) {
             let (fnm, enm) = (life_name_of(cx, fh), life_name_of(cx, eh));
             str_cat((what, ": lifetime `", &fnm, "` is not `", &enm, "`: a reference that lasts for one is used where one that lasts for the other is wanted"))
@@ -2839,7 +3323,7 @@ fn check_life_pair(cx: &mut Cx, exp_l: usize, fnd_l: usize, variance: i64, at: u
     }
 }
 
-fn check_life_sub(cx: &mut Cx, expected: usize, found: usize, variance: i64, at: usize, what: &str, depth: usize) {
+fn check_life_sub(p: &Program, cx: &mut Cx, expected: usize, found: usize, variance: i64, at: usize, what: &str, depth: usize) {
     when(expected == NONE or { found == NONE } or { depth > 12 }) { return((), @check_life_sub) };
     let (ex, fx) = (find(&cx.s, expected), find(&cx.s, found));
     when(ex == fx) { return((), @check_life_sub) };
@@ -2849,21 +3333,22 @@ fn check_life_sub(cx: &mut Cx, expected: usize, found: usize, variance: i64, at:
     } else if(en.k == T_REF and { fn_.k == T_REF }) {
         check_life_pair(cx, en.row, fn_.row, variance, at, what);
         let inner_v = if(en.h == 1 or { fn_.h == 1 }) { 0 } else { variance };
-        check_life_sub(cx, cx.s.kids[en.a], cx.s.kids[fn_.a], inner_v, at, what, depth + 1)
+        let (ek0, fk0) = (cx.s.kids[en.a], cx.s.kids[fn_.a]);
+        check_life_sub(p, cx, ek0, fk0, inner_v, at, what, depth + 1)
     } else if(en.k == T_FN and { fn_.k == T_FN } and { en.n == fn_.n }) {
-        for_n(en.n) { i => check_life_sub(cx, cx.s.kids[en.a + i], cx.s.kids[fn_.a + i], 0 - variance, at, what, depth + 1) };
-        check_life_sub(cx, cx.s.kids[en.a + en.n], cx.s.kids[fn_.a + fn_.n], variance, at, what, depth + 1)
+        for_n(en.n) { i => let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]); check_life_sub(p, cx, ek, fk, 0 - variance, at, what, depth + 1) };
+        let (er, fr) = (cx.s.kids[en.a + en.n], cx.s.kids[fn_.a + fn_.n]);
+        check_life_sub(p, cx, er, fr, variance, at, what, depth + 1)
     } else if(en.k == T_TUPLE and { fn_.k == T_TUPLE } and { en.n == fn_.n }) {
-        for_n(en.n) { i => check_life_sub(cx, cx.s.kids[en.a + i], cx.s.kids[fn_.a + i], variance, at, what, depth + 1) }
+        for_n(en.n) { i => let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]); check_life_sub(p, cx, ek, fk, variance, at, what, depth + 1) }
     } else if(en.k == T_CON and { fn_.k == T_CON } and { en.h == fn_.h } and { en.n == fn_.n }) {
-        let hd = cx.s.heads[en.h].decl;
-        let is_sm = cx.s.heads[en.h].name.as_str() == "SliceMut";
         for_n(en.n) { i =>
-            let iv = if((is_sm and { i == 1 }) or { con_life_invariant(cx, hd, i) }) { 0 } else { variance };
-            check_life_sub(cx, cx.s.kids[en.a + i], cx.s.kids[fn_.a + i], iv, at, what, depth + 1)
+            let iv = variance * con_param_variance(p, cx, en.h, en.n, i);
+            let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]);
+            check_life_sub(p, cx, ek, fk, iv, at, what, depth + 1)
         }
     } else when(en.k == T_ASSOC and { fn_.k == T_ASSOC } and { en.h == fn_.h } and { en.n == fn_.n }) {
-        for_n(en.n) { i => check_life_sub(cx, cx.s.kids[en.a + i], cx.s.kids[fn_.a + i], variance, at, what, depth + 1) }
+        for_n(en.n) { i => let (ek, fk) = (cx.s.kids[en.a + i], cx.s.kids[fn_.a + i]); check_life_sub(p, cx, ek, fk, variance, at, what, depth + 1) }
     }
 }
 
@@ -3624,10 +4109,25 @@ fn scan_clo_expr(p: &Program, cx: &mut Cx, e: usize, s0: usize, s1: usize, req_h
             when(borrow_stars(flags) == 0) {
                 let root = borrow_root_local(cx, inner);
                 when(root != NONE and { is_outer_local(p, cx, root, s0, s1) } and { not(reported.contains(&root)) }) {
-                    Vec::push(reported, root);
-                    let vnm = clone(&p.locals[root].name);
-                    let rnm = life_name_of(cx, req_h);
-                    fail_here(cx, at, str_cat(("`F: ", &rnm, "` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: captured local `", &vnm, "` is borrowed here; give it what it uses (`let m = mine;` in its block)")))
+                    let is_copy_handle = not(borrow_mut(flags)) and { not(cx.mut_locals.contains(&root)) } and {
+                        let lt = HashMap::get_or(&cx.locals, &root, NONE);
+                        lt != NONE and {
+                            let lx = find(&cx.s, lt); let ln = cx.s.nodes[lx];
+                            ln.k == T_CON and {
+                                let hd = cx.s.heads[ln.h].decl;
+                                hd != NONE and { hd < p.decls.len() } and {
+                                    let g = p.decls[hd].global.as_str();
+                                    g == "std::thread::AtomicInt" or { g == "std::thread::Mutex" } or { g == "std::thread::Shared" } or { g == "std::thread::Sender" } or { g == "std::thread::Receiver" }
+                                }
+                            }
+                        }
+                    };
+                    when(not(is_copy_handle)) {
+                        Vec::push(reported, root);
+                        let vnm = clone(&p.locals[root].name);
+                        let rnm = life_name_of(cx, req_h);
+                        fail_here(cx, at, str_cat(("`F: ", &rnm, "` says it borrows nothing, as a thread's does, which runs after the block a borrow would be of may have ended: captured local `", &vnm, "` is borrowed here; give it what it uses (`let m = mine;` in its block)")))
+                    }
                 }
             };
             scan_clo_expr(p, cx, inner, s0, s1, req_h, at, reported, depth),
@@ -3692,15 +4192,32 @@ fn check_expr_outlives(p: &Program, cx: &mut Cx, e: usize, arg_ty: usize, req_li
                 scan_clo_expr(p, cx, e, s0, s1, req_h, at, &mut reported, depth)
             },
         HExpr::Local(v) =>
-            match(index_of(&cx.local_clo, &v)) {
-                Some(clo_e) => check_expr_outlives(p, cx, clo_e, NONE, req_life, at, depth + 1),
-                None =>
-                    let ty = if(arg_ty != NONE) { arg_ty } else { HashMap::get_or(&cx.locals, &v, NONE) };
-                    when(ty != NONE and { ty_has_non_outliving_life(cx, ty, req_h, 0) }) {
-                        let rnm = life_name_of(cx, req_h);
-                        let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("value") };
-                        fail_here(cx, at, str_cat(("`F: ", &rnm, "` says it borrows nothing: `", &vnm, "` contains a reference that does not live for `", &rnm, "`")))
-                    }
+            when(not(cx.static_safe_locals.contains(&v))) {
+                match(index_of(&cx.local_clo, &v)) {
+                    Some(clo_e) => check_expr_outlives(p, cx, clo_e, NONE, req_life, at, depth + 1),
+                    None =>
+                        let ty = if(arg_ty != NONE) { arg_ty } else { HashMap::get_or(&cx.locals, &v, NONE) };
+                        when(ty != NONE and { ty_has_non_outliving_life(cx, ty, req_h, 0) }) {
+                            let rnm = life_name_of(cx, req_h);
+                            let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("value") };
+                            fail_here(cx, at, str_cat(("`F: ", &rnm, "` says it borrows nothing: `", &vnm, "` contains a reference that does not live for `", &rnm, "`")))
+                        }
+                }
+            },
+        HExpr::Decl(_, _, _) => (),
+        HExpr::Call(callee, args_sp, _) =>
+            let is_top_fn = match(cx.hir.ex[callee]) { HExpr::Decl(d, _, _) => p.decls[d].kind == K_FN, _ => false };
+            let is_fn_ret = arg_ty != NONE and { cx.s.nodes[find(&cx.s, arg_ty)].k == T_FN };
+            if(is_top_fn and { is_fn_ret }) {
+                let args = hspan_vec(&cx.hir, args_sp);
+                for_n(args.len()) { i =>
+                    let ai = args[i];
+                    let aty = if(ai < cx.hir.ex_ty.len()) { cx.hir.ex_ty[ai] } else { NONE };
+                    check_expr_outlives(p, cx, ai, aty, req_life, at, depth + 1)
+                }
+            } else when(arg_ty != NONE and { ty_has_non_outliving_life(cx, arg_ty, req_h, 0) }) {
+                let rnm = life_name_of(cx, req_h);
+                fail_here(cx, at, str_cat(("value does not live long enough to satisfy `", &rnm, "`")))
             },
         _ =>
             when(arg_ty != NONE and { ty_has_non_outliving_life(cx, arg_ty, req_h, 0) }) {
@@ -3753,7 +4270,7 @@ fn scan_clo_ts_expr(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, s0: usize,
                                 let vnm = clone(&p.locals[v].name);
                                 fail_here(cx, at, str_cat(("closure does not implement `ThreadSafe`: captured mutable local `", &vnm, "` cannot be read across threads without `move (", &vnm, ")`")))
                             };
-                            when(not(reported.contains(&v))) {
+                            when(not(reported.contains(&v)) and { not(cx.ts_safe_locals.contains(&v)) }) {
                                 let lt = HashMap::get_or(&cx.locals, &v, NONE);
                                 when(lt != NONE) {
                                     let mut vis: Vec<usize> = Vec::new();
@@ -3768,6 +4285,13 @@ fn scan_clo_ts_expr(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, s0: usize,
                                                 str_cat(("closure does not implement `ThreadSafe`: captured local `", &vnm, "` of type `", &ts, "` is not `ThreadSafe`"))
                                             };
                                             fail_here(cx, at, msg),
+                                        TsRes::Defer =>
+                                            when(has_assoc(cx, lt)) {
+                                                Vec::push(reported, v);
+                                                let vnm = clone(&p.locals[v].name);
+                                                let ts = shown(cx, lt);
+                                                fail_here(cx, at, str_cat(("closure does not implement `ThreadSafe`: captured local `", &vnm, "` of type `", &ts, "` is not known to implement `ThreadSafe`")))
+                                            },
                                         _ => ()
                                     }
                                 }
@@ -3814,15 +4338,69 @@ fn check_expr_threadsafe(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, _arg_
             if(cx.resumption_locals.contains(&v)) {
                 let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("k") };
                 fail_here(cx, at, str_cat(("resumption `", &vnm, "` does not implement `ThreadSafe`")))
-            } else {
-                when(index_of(&cx.local_clo, &v)) { clo_e =>
-                    check_expr_threadsafe(p, cx, ts_tr, clo_e, NONE, at, depth + 1)
+            } else if(cx.ts_safe_locals.contains(&v)) { () }
+            else {
+                match(index_of(&cx.local_clo, &v)) {
+                    Some(clo_e) => check_expr_threadsafe(p, cx, ts_tr, clo_e, NONE, at, depth + 1),
+                    None =>
+                        let lt = if(_arg_ty != NONE) { _arg_ty } else { HashMap::get_or(&cx.locals, &v, NONE) };
+                        when(lt != NONE) {
+                            let mut vis: Vec<usize> = Vec::new();
+                            match(check_threadsafe_ty(p, cx, ts_tr, lt, &mut vis, 0)) {
+                                TsRes::No(reason) =>
+                                    let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("value") };
+                                    let ts = shown(cx, lt);
+                                    fail_here(cx, at, str_cat(("`", &vnm, "` of type `", &ts, "` does not implement `ThreadSafe` (contains `", &reason, "`)"))),
+                                TsRes::Defer =>
+                                    when(has_assoc(cx, lt)) {
+                                        let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("value") };
+                                        let ts = shown(cx, lt);
+                                        fail_here(cx, at, str_cat(("`", &vnm, "` of type `", &ts, "` is not known to implement `ThreadSafe`")))
+                                    },
+                                _ => ()
+                            }
+                        }
+                }
+            },
+        HExpr::Decl(d, _, _) =>
+            let dk = p.decls[d].kind;
+            when(dk != K_FN and { dk != K_METHOD } and { dk != K_CTOR } and { _arg_ty != NONE }) {
+                let mut vis: Vec<usize> = Vec::new();
+                match(check_threadsafe_ty(p, cx, ts_tr, _arg_ty, &mut vis, 0)) {
+                    TsRes::No(reason) => fail_here(cx, at, str_cat(("value of type `", shown(cx, _arg_ty), "` does not implement `ThreadSafe` (contains `", &reason, "`)"))),
+                    _ => ()
+                }
+            },
+        HExpr::Call(callee, args_sp, _) =>
+            let is_top_fn = match(cx.hir.ex[callee]) { HExpr::Decl(d, _, _) => p.decls[d].kind == K_FN, _ => false };
+            let is_fn_ret = _arg_ty != NONE and { cx.s.nodes[find(&cx.s, _arg_ty)].k == T_FN };
+            if(is_top_fn and { is_fn_ret }) {
+                let args = hspan_vec(&cx.hir, args_sp);
+                for_n(args.len()) { i =>
+                    let ai = args[i];
+                    let aty = if(ai < cx.hir.ex_ty.len()) { cx.hir.ex_ty[ai] } else { NONE };
+                    check_expr_threadsafe(p, cx, ts_tr, ai, aty, at, depth + 1)
+                }
+            } else when(_arg_ty != NONE) {
+                let mut vis: Vec<usize> = Vec::new();
+                match(check_threadsafe_ty(p, cx, ts_tr, _arg_ty, &mut vis, 0)) {
+                    TsRes::No(reason) => fail_here(cx, at, str_cat(("value of type `", shown(cx, _arg_ty), "` does not implement `ThreadSafe` (contains `", &reason, "`)"))),
+                    TsRes::Defer => when(has_assoc(cx, _arg_ty)) { fail_here(cx, at, str_cat(("value of type `", shown(cx, _arg_ty), "` is not known to implement `ThreadSafe`"))) },
+                    _ => ()
                 }
             },
         HExpr::Tuple(sp) =>
             let es = hspan_vec(&cx.hir, sp);
             for_n(es.len()) { i => check_expr_threadsafe(p, cx, ts_tr, es[i], NONE, at, depth + 1) },
-        _ => ()
+        _ =>
+            when(_arg_ty != NONE) {
+                let mut vis: Vec<usize> = Vec::new();
+                match(check_threadsafe_ty(p, cx, ts_tr, _arg_ty, &mut vis, 0)) {
+                    TsRes::No(reason) => fail_here(cx, at, str_cat(("value of type `", shown(cx, _arg_ty), "` does not implement `ThreadSafe` (contains `", &reason, "`)"))),
+                    TsRes::Defer => when(has_assoc(cx, _arg_ty)) { fail_here(cx, at, str_cat(("value of type `", shown(cx, _arg_ty), "` is not known to implement `ThreadSafe`"))) },
+                    _ => ()
+                }
+            }
     }
 }
 

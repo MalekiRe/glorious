@@ -11,7 +11,7 @@ use crate::front::names::model::{ftree, S_TYPE, S_TRAIT, S_VALUE, S_EFFECT};
 use crate::front::names::scope::{lookup_in, path_text, is_inherent};
 use crate::front::hir::{Hir, new_hir};
 use crate::front::types::model::{Store, new_store, NONE, T_CON, T_TUPLE, T_PARAM, T_LIFE, HRTB_LIFE};
-use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
+use crate::front::types::model::{fresh, con, con0, tuple, reference, reference_life, life, named_life, life_param, rigid, param, callable, effect, assoc, row_node, head_id, name_id, find, subst, parts as ty_parts, scalar_name, index_of};
 
 pub struct GParam { pub name: usize, pub kind: i64, pub default: usize }
 impl Use<[0, *]> for GParam {}
@@ -58,12 +58,18 @@ pub struct Cx {
     pub gx_names: Vec<usize>, pub gx_tys: Vec<usize>, pub out_spans: Vec<(usize, usize, usize)>, pub out_texts: Vec<String>,
     pub trial_failed: Bool, pub effs: Vec<usize>, pub eff_spans: Vec<(usize, usize)>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
     pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir, pub in_unsafe: Bool,
-    pub int_lits: Vec<(usize, usize, usize, Bool)>, pub as_checks: Vec<(usize, usize)>, pub mut_locals: Vec<usize>,
+    pub int_lits: Vec<(usize, usize, usize, Bool)>, pub as_checks: Vec<(usize, usize, usize)>, pub mut_locals: Vec<usize>,
     pub neg_impls: Vec<(usize, usize, usize, usize)>, pub neg_impl_gens: Vec<(usize, usize)>, pub eff_rows: Vec<(usize, usize)>,
+    pub eff_assoc_rows: Vec<(usize, usize)>,
     pub outlives: Vec<(usize, usize)>, pub life_names: Vec<(usize, String)>,
     pub sig_param_lives: HashMap<usize, Vec<(usize, usize)>>, pub call_param_lives: HashMap<usize, Vec<(usize, usize)>>,
     pub sig_param_ts: HashMap<usize, Vec<usize>>, pub call_param_ts: HashMap<usize, Vec<usize>>,
     pub ts_arg_checks: Vec<(usize, usize, usize)>, pub resumption_locals: Vec<usize>,
+    pub ts_safe_locals: Vec<usize>, pub static_safe_locals: Vec<usize>,
+    pub ts_checked_pends: Vec<usize>,
+    pub call_fresh_lives: Vec<usize>, pub call_pinned_lives: Vec<usize>,
+    pub call_inst_lives: HashMap<usize, Vec<usize>>,
+    pub var_cache: HashMap<(usize, usize), i64>,
     pub type_ctors: HashMap<usize, Vec<usize>>,
     pub local_clo: HashMap<usize, usize>, pub scope_lives: Vec<(usize, usize, usize)>,
     pub life_pends: Vec<(usize, usize, usize)>, pub const_calls: Vec<(usize, usize, Vec<usize>, usize)>,
@@ -88,10 +94,16 @@ pub fn new_cx(p: &Program) -> Cx {
          projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir(), in_unsafe: false,
          int_lits: Vec::new(), as_checks: Vec::new(), mut_locals: Vec::new(),
          neg_impls: Vec::new(), neg_impl_gens: Vec::new(), eff_rows: Vec::new(),
+         eff_assoc_rows: Vec::new(),
          outlives: Vec::new(), life_names: Vec::new(),
          sig_param_lives: HashMap::new(), call_param_lives: HashMap::new(),
          sig_param_ts: HashMap::new(), call_param_ts: HashMap::new(),
          ts_arg_checks: Vec::new(), resumption_locals: Vec::new(),
+         ts_safe_locals: Vec::new(), static_safe_locals: Vec::new(),
+         ts_checked_pends: Vec::new(),
+         call_fresh_lives: Vec::new(), call_pinned_lives: Vec::new(),
+         call_inst_lives: HashMap::new(),
+         var_cache: HashMap::new(),
          type_ctors: HashMap::new(),
          local_clo: HashMap::new(), scope_lives: Vec::new(),
          life_pends: Vec::new(), const_calls: Vec::new(),
@@ -301,9 +313,12 @@ pub fn read_effects(p: &Program, cx: &mut Cx, g: &Gx, row: usize, out: &mut Vec<
     each_kid(t, row) { c =>
         let ck = t.nodes[c].kind;
         let named = if(ck == Kind::PathType) { let text = path_text(t, c); scope_name(g, name_id(&mut cx.s, text.as_str())) } else { NONE };
-        if(named != NONE) { when(rtail == NONE) { rtail = named } }
-        else if(ck == Kind::QualifiedType) { when(rtail == NONE) { rtail = rigid(&mut cx.s, "%any") } }
-        else {
+        if(named != NONE) {
+            if(rtail == NONE) { rtail = named } else { rtail = tuple(&mut cx.s, &Vec::from_array([rtail, named])) }
+        } else if(ck == Kind::QualifiedType) {
+            let aty = resolve_type(p, cx, g, c);
+            if(rtail == NONE) { rtail = aty } else { rtail = tuple(&mut cx.s, &Vec::from_array([rtail, aty])) }
+        } else {
             let d0 = if(ck == Kind::PathType) { path_decl(p, g.file, g.module, c, S_EFFECT) } else { NONE };
             let d = if(d0 != NONE and { p.decls[d0].kind != K_EFFECT }) {
                 let tok = own_last_ident(t, c);
@@ -315,7 +330,10 @@ pub fn read_effects(p: &Program, cx: &mut Cx, g: &Gx, row: usize, out: &mut Vec<
                     let text = path_text(t, c); let (p0, _, nsegs) = split_two(text.as_str());
                     nsegs == 2 and { p0 == "Self" or { scope_name(g, name_id(&mut cx.s, p0)) != NONE } }
                 } else { false };
-                when(assoc_row and { rtail == NONE }) { rtail = rigid(&mut cx.s, "%any") }
+                when(assoc_row) {
+                    let aty = resolve_type(p, cx, g, c);
+                    if(rtail == NONE) { rtail = aty } else { rtail = tuple(&mut cx.s, &Vec::from_array([rtail, aty])) }
+                }
             }
         }
     }; rtail
@@ -495,8 +513,15 @@ pub fn trait_info(p: &Program, cx: &mut Cx, d: usize) -> TraitI {
         for_n(tt_nodes.len()) { ai =>
             let c = tt_nodes[ai];
             when(cx.ahas_default[astart + ai]) {
-                let ty = first_type_kid(t, c);
-                when(ty != NONE) { cx.adefaults[astart + ai] = resolve_type(p, cx, &g, ty) }
+                match(Tree::child(t, c, Kind::EffectRow)) {
+                    Some(er) =>
+                        let mut deffs = Vec::new();
+                        let dtail = read_effects(p, cx, &g, er, &mut deffs);
+                        cx.adefaults[astart + ai] = row_node(&mut cx.s, &deffs, dtail),
+                    None =>
+                        let ty = first_type_kid(t, c);
+                        when(ty != NONE) { cx.adefaults[astart + ai] = resolve_type(p, cx, &g, ty) }
+                }
             }
         }
     }; ti
@@ -611,10 +636,28 @@ pub fn read_bounds(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
     let t = ftree(p, g.file); each_kid(t, b) { c => when(t.nodes[c].kind == Kind::Bound) { read_bound(p, cx, g, subject, c) } }
 }
 
-fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
-    let t = ftree(p, g.file); let (written, mut tok0) = (path_text(t, b), NONE);
+fn read_bound(p: &Program, cx: &mut Cx, g0: &Gx, subject: usize, b: usize) {
+    let t = ftree(p, g0.file); let (written, mut tok0) = (path_text(t, b), NONE);
     each_own_tok(t, b) { ti => when(tok0 == NONE) { tok0 = ti } };
-    let name = if(tok0 != NONE and { Tree::token_text(t, tok0) == "for" }) { String::from(written.as_str().slice(3, written.len())) } else { written };
+    let is_for = tok0 != NONE and { Tree::token_text(t, tok0) == "for" };
+    let mut g_owned = copy_gx(g0);
+    when(is_for) {
+        let hl = named_life(&mut cx.s, HRTB_LIFE);
+        when(Tree::child(t, b, Kind::Generics)) { gs =>
+            each_kid(t, gs) { pn =>
+                when(t.nodes[pn].kind == Kind::GenericParam) {
+                    each_own_tok(t, pn) { ti =>
+                        when(t.tokens[ti].kind == TokenKind::Lifetime) {
+                            let lid = name_id(&mut cx.s, Tree::token_text(t, ti));
+                            Vec::push(&mut g_owned.names, lid); Vec::push(&mut g_owned.tys, hl)
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let g = &g_owned;
+    let name = if(is_for) { String::from(written.as_str().slice(3, written.len())) } else { written };
     let ns = name.as_str();
     let callable_bound = ns == "Fn" or { ns == "FnMut" } or { ns == "FnOnce" } or { ns == "RunsIn" } or { ns == "Label" };
     if(ns == "Environment") { Vec::push(&mut cx.bounds, BoundI { subject: subject, trait_decl: NONE, args: NONE, eq_start: 0, eq_len: 0, callable: true }) }
@@ -636,7 +679,15 @@ fn read_bound(p: &Program, cx: &mut Cx, g: &Gx, subject: usize, b: usize) {
                 let an = Tree::name_text(t, c);
                 let aname = String::from(if(an.len() > 0) { an } else { let tok = own_last_ident(t, c); if(tok == NONE) { "" } else { Tree::token_text(t, tok) } });
                 let ty = first_type_kid(t, c);
-                if(aname.as_str() == "Effects") { when(Tree::child(t, c, Kind::EffectRow)) { r => btail = read_effects(p, cx, g, r, &mut beffs) } }
+                if(aname.as_str() == "Effects") {
+                    when(Tree::child(t, c, Kind::EffectRow)) { r =>
+                        btail = read_effects(p, cx, g, r, &mut beffs);
+                        when(not(callable_bound)) {
+                            let rt = row_node(&mut cx.s, &beffs, btail);
+                            Vec::push(&mut cx.eqs, (name_id(&mut cx.s, "Effects"), rt))
+                        }
+                    }
+                }
                 else when(ty != NONE) { let x = resolve_type(p, cx, g, ty); when(aname.as_str() == "Output") { output = x }; Vec::push(&mut cx.eqs, (name_id(&mut cx.s, aname.as_str()), x)) }
             } else when(is_type(ck)) { Vec::push(&mut args, resolve_type(p, cx, g, c)) }
         } };
@@ -871,8 +922,16 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
                     if(t.nodes[ic].kind == Kind::ImplType) {
                         let nm = name_id(&mut cx.s, Tree::name_text(t, ic));
                         Vec::push(&mut impl_assoc_names, nm);
-                        let ty = first_type_kid(t, ic);
-                        when(ty != NONE) { let x = resolve_type(p, cx, &g, ty); Vec::push(&mut cx.eqs, (nm, x)) }
+                        match(Tree::child(t, ic, Kind::EffectRow)) {
+                            Some(er) =>
+                                let mut ieffs = Vec::new();
+                                let itail = read_effects(p, cx, &g, er, &mut ieffs);
+                                let row_t = row_node(&mut cx.s, &ieffs, itail);
+                                Vec::push(&mut cx.eqs, (nm, row_t)),
+                            None =>
+                                let ty = first_type_kid(t, ic);
+                                when(ty != NONE) { let x = resolve_type(p, cx, &g, ty); Vec::push(&mut cx.eqs, (nm, x)) }
+                        }
                     } else when(t.nodes[ic].kind == Kind::Fn) {
                         Vec::push(&mut impl_fn_names, String::from(Tree::name_text(t, ic)))
                     }
