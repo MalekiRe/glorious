@@ -52,6 +52,9 @@
 #  include <poll.h>
 #  include <pthread.h>
 #  include <dlfcn.h>
+#  if defined(__GLIBC__) || defined(__APPLE__)
+#    include <execinfo.h>
+#  endif
 #  include <sys/types.h>
 #  include <sys/stat.h>
 #  include <sys/time.h>
@@ -61,6 +64,7 @@
 #  include <netinet/tcp.h>
 #  include <netdb.h>
 #  if defined(__linux__)
+#    include <elf.h>
 #    include <sys/epoll.h>
 #    include <sys/eventfd.h>
 #    include <sys/timerfd.h>
@@ -3644,4 +3648,1027 @@ int32_t glo_abi_cu_memset_d32(uint64_t dst, uint32_t ui, size_t n) {
 int32_t glo_abi_cu_memcpy_dtoh(void *dst, uint64_t src, size_t bytesize) {
     if (!glo_cuda_host_ensure()) return 100; /* CUDA_ERROR_NO_DEVICE */
     return glo_cuda_host.memcpy_dtoh(dst, src, bytesize);
+}
+
+/* ============================================================================
+ * Panic diagnostics & cross-platform symbolized stack backtraces
+ * ============================================================================ */
+
+#define GLO_BT_MAX_FRAMES 64
+
+static void glo_bt_write_stderr(const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+#if defined(_WIN32)
+        unsigned int chunk = (len - off > 65536u) ? 65536u : (unsigned int)(len - off);
+        int w = _write(2, buf + off, chunk);
+        if (w <= 0) break;
+        off += (size_t)w;
+#else
+        ssize_t w = write(2, buf + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (w == 0) break;
+        off += (size_t)w;
+#endif
+    }
+}
+
+static void glo_bt_write_cstr(const char *s) {
+    if (s) glo_bt_write_stderr(s, strlen(s));
+}
+
+#if defined(_WIN32)
+static volatile LONG glo_panic_in_progress = 0;
+static int glo_panic_enter_guard(void) {
+    return InterlockedExchange(&glo_panic_in_progress, 1) == 0;
+}
+#else
+static volatile int glo_panic_in_progress = 0;
+static int glo_panic_enter_guard(void) {
+    return __atomic_exchange_n(&glo_panic_in_progress, 1, __ATOMIC_SEQ_CST) == 0;
+}
+#endif
+
+/* 0 = disabled, 1 = default compact trace, 2 = full trace (include runtime frames) */
+static int glo_bt_mode(void) {
+    const char *v = getenv("GLORIOUS_BACKTRACE");
+    if (!v || v[0] == '\0') return 1;
+    if (strcmp(v, "0") == 0 || strcmp(v, "off") == 0 || strcmp(v, "OFF") == 0
+        || strcmp(v, "false") == 0 || strcmp(v, "FALSE") == 0
+        || strcmp(v, "no") == 0 || strcmp(v, "NO") == 0) {
+        return 0;
+    }
+    if (strcmp(v, "full") == 0 || strcmp(v, "FULL") == 0) return 2;
+    return 1;
+}
+
+static int glo_bt_is_skip_frame(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (strncmp(name, "prelude::", 9) == 0) name += 9;
+    if (strncmp(name, "glo_abi_print_backtrace", 23) == 0) return 1;
+    if (strncmp(name, "glo_print_backtrace_impl", 24) == 0) return 1;
+    if (strncmp(name, "glo_capture_frames", 18) == 0) return 1;
+    if (strncmp(name, "glo_abi_panic", 13) == 0) return 1;
+    if (strncmp(name, "glo3_wrong", 10) == 0) return 1;
+    if (strncmp(name, "panic_io::", 10) == 0) return 1;
+    if (strcmp(name, "wasm_trap") == 0) return 1;
+    if (strcmp(name, "rt_wrong") == 0) return 1;
+    if (strcmp(name, "abort") == 0 || strncmp(name, "abort::%", 8) == 0) return 1;
+    if (strcmp(name, "slice_index_oob") == 0 || strncmp(name, "slice_index_oob::%", 18) == 0) return 1;
+    if (strcmp(name, "slice_split_oob") == 0 || strncmp(name, "slice_split_oob::%", 18) == 0) return 1;
+    if (strcmp(name, "vec_oob") == 0 || strncmp(name, "vec_oob::%", 10) == 0) return 1;
+    if (strcmp(name, "element_at") == 0 || strncmp(name, "element_at::%", 13) == 0) return 1;
+    if (strcmp(name, "place_at") == 0 || strncmp(name, "place_at::%", 11) == 0) return 1;
+    if (strcmp(name, "index_set") == 0 || strncmp(name, "index_set::%", 12) == 0) return 1;
+    if (strcmp(name, "finish_panic") == 0) return 1;
+    return 0;
+}
+
+static int glo_bt_is_stop_frame(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (strcmp(name, "glo3_main_run") == 0) return 1;
+    if (strcmp(name, "glo3_main_start") == 0) return 1;
+    if (strcmp(name, "glo3_fiber_main") == 0) return 1;
+    if (strcmp(name, "glo3_fiber_start") == 0) return 1;
+    if (strcmp(name, "glo3_start_thread_entry") == 0) return 1;
+    if (strcmp(name, "glo3_os_thread_entry") == 0) return 1;
+    if (strcmp(name, "glo3_pool_worker") == 0) return 1;
+    if (strcmp(name, "glo3_start") == 0) return 1;
+    if (strcmp(name, "__libc_start_main") == 0) return 1;
+    if (strcmp(name, "__libc_start_call_main") == 0) return 1;
+    if (strcmp(name, "_start") == 0) return 1;
+    return 0;
+}
+
+#if defined(_WIN32)
+
+typedef struct {
+    ULONG SizeOfStruct;
+    ULONG TypeIndex;
+    ULONG64 Reserved[2];
+    ULONG Index;
+    ULONG Size;
+    ULONG64 ModBase;
+    ULONG Flags;
+    ULONG64 Value;
+    ULONG64 Address;
+    ULONG Register;
+    ULONG Scope;
+    ULONG Tag;
+    ULONG NameLen;
+    ULONG MaxNameLen;
+    char Name[1];
+} GloWinSymbolInfo;
+
+typedef struct {
+    DWORD SizeOfStruct;
+    PVOID Key;
+    DWORD LineNumber;
+    PCHAR FileName;
+    DWORD64 Address;
+} GloWinLine64;
+
+typedef DWORD (WINAPI *GloSymSetOptionsFn)(DWORD);
+typedef BOOL (WINAPI *GloSymInitializeFn)(HANDLE, PCSTR, BOOL);
+typedef BOOL (WINAPI *GloSymFromAddrFn)(HANDLE, DWORD64, PDWORD64, GloWinSymbolInfo *);
+typedef BOOL (WINAPI *GloSymGetLineFromAddr64Fn)(HANDLE, DWORD64, PDWORD, GloWinLine64 *);
+
+static void glo_print_backtrace_impl(void *fallback_pc) {
+    (void)fallback_pc;
+    int mode = glo_bt_mode();
+    if (mode == 0) return;
+
+    void *pcs[GLO_BT_MAX_FRAMES];
+    USHORT n = CaptureStackBackTrace(0, GLO_BT_MAX_FRAMES, pcs, NULL);
+    if (n == 0) return;
+
+    HMODULE dbg = LoadLibraryA("dbghelp.dll");
+    GloSymSetOptionsFn p_set_opts = NULL;
+    GloSymInitializeFn p_init = NULL;
+    GloSymFromAddrFn p_from_addr = NULL;
+    GloSymGetLineFromAddr64Fn p_get_line = NULL;
+    HANDLE proc = GetCurrentProcess();
+    int sym_ok = 0;
+
+    if (dbg) {
+        p_set_opts = (GloSymSetOptionsFn)(void *)GetProcAddress(dbg, "SymSetOptions");
+        p_init = (GloSymInitializeFn)(void *)GetProcAddress(dbg, "SymInitialize");
+        p_from_addr = (GloSymFromAddrFn)(void *)GetProcAddress(dbg, "SymFromAddr");
+        p_get_line = (GloSymGetLineFromAddr64Fn)(void *)GetProcAddress(dbg, "SymGetLineFromAddr64");
+        if (p_set_opts) p_set_opts(0x00000010u /* SYMOPT_LOAD_LINES */ | 0x00000002u /* SYMOPT_UNDNAME */);
+        if (p_init && p_from_addr && p_init(proc, NULL, TRUE)) {
+            sym_ok = 1;
+        }
+    }
+
+    glo_bt_write_cstr("stack backtrace:\n");
+    int printed = 0;
+    int saw_loc = 0;
+    int skipping_top = (mode != 2);
+
+    for (USHORT i = 0; i < n; i++) {
+        uintptr_t raw_pc = (uintptr_t)pcs[i];
+        uintptr_t lookup_pc = (i > 0 && raw_pc > 0) ? (raw_pc - 1) : raw_pc;
+        char sym_buf[sizeof(GloWinSymbolInfo) + 256];
+        memset(sym_buf, 0, sizeof(sym_buf));
+        GloWinSymbolInfo *si = (GloWinSymbolInfo *)sym_buf;
+        si->SizeOfStruct = sizeof(GloWinSymbolInfo);
+        si->MaxNameLen = 255;
+        DWORD64 disp = 0;
+        const char *name = NULL;
+        if (sym_ok && p_from_addr(proc, (DWORD64)lookup_pc, &disp, si) && si->Name[0]) {
+            name = si->Name;
+        }
+
+        if (skipping_top) {
+            if (i == 0 || (name && glo_bt_is_skip_frame(name))) continue;
+            skipping_top = 0;
+        }
+        if (mode != 2 && printed > 0 && name && glo_bt_is_stop_frame(name)) break;
+
+        char line[512];
+        if (name) {
+            int k = snprintf(line, sizeof(line), "  %2d: %s+0x%llx (0x%llx)\n",
+                             printed, name, (unsigned long long)disp, (unsigned long long)raw_pc);
+            if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+        } else {
+            int k = snprintf(line, sizeof(line), "  %2d: <unknown> (0x%llx)\n",
+                             printed, (unsigned long long)raw_pc);
+            if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+        }
+
+        if (sym_ok && p_get_line) {
+            GloWinLine64 gl;
+            memset(&gl, 0, sizeof(gl));
+            gl.SizeOfStruct = sizeof(gl);
+            DWORD ldisp = 0;
+            if (p_get_line(proc, (DWORD64)lookup_pc, &ldisp, &gl) && gl.FileName && gl.LineNumber > 0) {
+                int k = snprintf(line, sizeof(line), "        at %s:%lu\n", gl.FileName, (unsigned long)gl.LineNumber);
+                if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+                saw_loc = 1;
+            }
+        }
+        printed++;
+    }
+
+    if (saw_loc) {
+        glo_bt_write_cstr("note: set GLORIOUS_BACKTRACE=0 to silence, or GLORIOUS_BACKTRACE=full for runtime frames\n");
+    } else {
+        glo_bt_write_cstr("note: recompile with -g for source file and line numbers; set GLORIOUS_BACKTRACE=0 to silence\n");
+    }
+}
+
+#else /* POSIX (Linux glibc/musl/Android, macOS, BSD) */
+
+#if defined(__linux__)
+
+typedef struct {
+    int fd;
+    char exe_path[1024];
+    uintptr_t load_bias;
+    uintptr_t lo_addr;
+    uintptr_t hi_addr;
+    uintptr_t text_lo;
+    uintptr_t text_hi;
+    uint64_t symtab_off;
+    uint64_t symtab_size;
+    uint64_t symtab_entsize;
+    uint64_t strtab_off;
+    uint64_t strtab_size;
+    int has_symtab;
+    int has_dwarf;
+} GloElfExe;
+
+static int glo_pread_full(int fd, void *buf, size_t n, uint64_t off) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = pread(fd, p + got, n - got, (off_t)(off + got));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (r == 0) return 0;
+        got += (size_t)r;
+    }
+    return 1;
+}
+
+static uintptr_t glo_read_auxv_phdr(void) {
+    int afd = open("/proc/self/auxv", O_RDONLY);
+    if (afd < 0) return 0;
+    uint64_t pairs[64];
+    uintptr_t res = 0;
+    for (;;) {
+        ssize_t r = read(afd, pairs, sizeof(pairs));
+        if (r <= 0) break;
+        size_t n = (size_t)r / (2 * sizeof(uint64_t));
+        for (size_t i = 0; i < n; i++) {
+            uint64_t k = pairs[i * 2];
+            uint64_t v = pairs[i * 2 + 1];
+            if (k == 0) { close(afd); return res; }
+            if (k == 3 /* AT_PHDR */) { res = (uintptr_t)v; close(afd); return res; }
+        }
+    }
+    close(afd);
+    return res;
+}
+
+static int glo_elf_open_self(GloElfExe *e) {
+    memset(e, 0, sizeof(*e));
+    e->fd = -1;
+    ssize_t plen = readlink("/proc/self/exe", e->exe_path, sizeof(e->exe_path) - 1);
+    if (plen <= 0) return 0;
+    e->exe_path[plen] = '\0';
+
+    int fd = open("/proc/self/exe", O_RDONLY);
+    if (fd < 0) return 0;
+
+    Elf64_Ehdr eh;
+    if (!glo_pread_full(fd, &eh, sizeof(eh), 0)) { close(fd); return 0; }
+    if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64) {
+        close(fd);
+        return 0;
+    }
+
+    uint64_t phdr_vaddr = 0;
+    int found_pt_phdr = 0;
+    uint64_t min_vaddr = UINT64_MAX;
+    uint64_t max_vaddr = 0;
+    uint64_t min_text = UINT64_MAX;
+    uint64_t max_text = 0;
+
+    if (eh.e_phoff && eh.e_phnum > 0 && eh.e_phnum <= 256 && eh.e_phentsize >= sizeof(Elf64_Phdr)) {
+        for (uint16_t i = 0; i < eh.e_phnum; i++) {
+            Elf64_Phdr ph;
+            if (!glo_pread_full(fd, &ph, sizeof(ph), eh.e_phoff + (uint64_t)i * eh.e_phentsize)) break;
+            if (ph.p_type == PT_PHDR) {
+                phdr_vaddr = ph.p_vaddr;
+                found_pt_phdr = 1;
+            } else if (ph.p_type == PT_LOAD) {
+                if (ph.p_vaddr < min_vaddr) min_vaddr = ph.p_vaddr;
+                if (ph.p_vaddr + ph.p_memsz > max_vaddr) max_vaddr = ph.p_vaddr + ph.p_memsz;
+                if ((ph.p_flags & PF_X) != 0) {
+                    if (ph.p_vaddr < min_text) min_text = ph.p_vaddr;
+                    if (ph.p_vaddr + ph.p_filesz > max_text) max_text = ph.p_vaddr + ph.p_filesz;
+                }
+                if (!found_pt_phdr && eh.e_phoff >= ph.p_offset && eh.e_phoff < ph.p_offset + ph.p_filesz) {
+                    phdr_vaddr = ph.p_vaddr + (eh.e_phoff - ph.p_offset);
+                }
+            }
+        }
+    }
+
+    uintptr_t bias = 0;
+    if (eh.e_type == ET_DYN) {
+        uintptr_t at_phdr = glo_read_auxv_phdr();
+        if (at_phdr && at_phdr >= (uintptr_t)phdr_vaddr) {
+            bias = at_phdr - (uintptr_t)phdr_vaddr;
+        } else {
+            Dl_info di;
+            if (dladdr((void *)&glo_elf_open_self, &di) && di.dli_fbase) {
+                bias = (uintptr_t)di.dli_fbase;
+            }
+        }
+    }
+    e->load_bias = bias;
+    if (min_vaddr < max_vaddr) {
+        e->lo_addr = (uintptr_t)min_vaddr + bias;
+        e->hi_addr = (uintptr_t)max_vaddr + bias;
+    }
+    if (min_text < max_text) {
+        e->text_lo = (uintptr_t)min_text + bias;
+        e->text_hi = (uintptr_t)max_text + bias;
+    }
+
+    if (eh.e_shoff && eh.e_shnum > 0 && eh.e_shnum <= 4096 && eh.e_shentsize >= sizeof(Elf64_Shdr)) {
+        Elf64_Shdr shstr;
+        int has_shstr = 0;
+        if (eh.e_shstrndx < eh.e_shnum) {
+            if (glo_pread_full(fd, &shstr, sizeof(shstr), eh.e_shoff + (uint64_t)eh.e_shstrndx * eh.e_shentsize)) {
+                has_shstr = 1;
+            }
+        }
+
+        for (uint16_t i = 0; i < eh.e_shnum; i++) {
+            Elf64_Shdr sh;
+            if (!glo_pread_full(fd, &sh, sizeof(sh), eh.e_shoff + (uint64_t)i * eh.e_shentsize)) break;
+            if (sh.sh_type == SHT_SYMTAB && !e->has_symtab && sh.sh_link < eh.e_shnum && sh.sh_entsize >= sizeof(Elf64_Sym)) {
+                Elf64_Shdr str_sh;
+                if (glo_pread_full(fd, &str_sh, sizeof(str_sh), eh.e_shoff + (uint64_t)sh.sh_link * eh.e_shentsize)) {
+                    e->symtab_off = sh.sh_offset;
+                    e->symtab_size = sh.sh_size;
+                    e->symtab_entsize = sh.sh_entsize;
+                    e->strtab_off = str_sh.sh_offset;
+                    e->strtab_size = str_sh.sh_size;
+                    e->has_symtab = 1;
+                }
+            }
+            if (has_shstr && !e->has_dwarf && sh.sh_name < shstr.sh_size) {
+                char sname[32];
+                size_t want = shstr.sh_size - sh.sh_name;
+                if (want > sizeof(sname) - 1) want = sizeof(sname) - 1;
+                if (glo_pread_full(fd, sname, want, shstr.sh_offset + sh.sh_name)) {
+                    sname[want] = '\0';
+                    if (strcmp(sname, ".debug_line") == 0 || strcmp(sname, ".debug_info") == 0) {
+                        e->has_dwarf = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    e->fd = fd;
+    return 1;
+}
+
+static void glo_elf_close(GloElfExe *e) {
+    if (e->fd >= 0) {
+        close(e->fd);
+        e->fd = -1;
+    }
+}
+
+static int glo_elf_lookup_sym(const GloElfExe *e, uintptr_t pc, char *name_out, size_t name_cap, uintptr_t *sym_start_out) {
+    if (!e || e->fd < 0 || !e->has_symtab || !name_out || name_cap < 2) return 0;
+    if (e->lo_addr < e->hi_addr && (pc < e->lo_addr || pc >= e->hi_addr)) return 0;
+    if (pc < e->load_bias) return 0;
+
+    uint64_t rel = (uint64_t)(pc - e->load_bias);
+    uint64_t best_val = 0;
+    uint32_t best_name = 0;
+    int best_exact = 0;
+    int found = 0;
+
+    Elf64_Sym chunk[128];
+    uint64_t total_syms = e->symtab_size / e->symtab_entsize;
+    uint64_t idx = 0;
+
+    while (idx < total_syms) {
+        uint64_t batch = total_syms - idx;
+        if (batch > 128) batch = 128;
+        if (e->symtab_entsize == sizeof(Elf64_Sym)) {
+            if (!glo_pread_full(e->fd, chunk, (size_t)(batch * sizeof(Elf64_Sym)),
+                                e->symtab_off + idx * sizeof(Elf64_Sym))) {
+                break;
+            }
+        } else {
+            batch = 1;
+            if (!glo_pread_full(e->fd, &chunk[0], sizeof(Elf64_Sym),
+                                e->symtab_off + idx * e->symtab_entsize)) {
+                break;
+            }
+        }
+        for (uint64_t j = 0; j < batch; j++) {
+            const Elf64_Sym *s = &chunk[j];
+            unsigned char ty = ELF64_ST_TYPE(s->st_info);
+            if ((ty != STT_FUNC && ty != STT_NOTYPE) || s->st_shndx == SHN_UNDEF || s->st_value == 0 || s->st_name == 0) {
+                continue;
+            }
+            if (s->st_value > rel) continue;
+            int exact = (s->st_size > 0 && rel < s->st_value + s->st_size);
+            if (!exact && s->st_size > 0) continue;
+            if (!exact && (rel - s->st_value) > 0x100000ULL) continue;
+
+            if (!found || (exact && !best_exact) || (exact == best_exact && s->st_value > best_val)) {
+                found = 1;
+                best_exact = exact;
+                best_val = s->st_value;
+                best_name = s->st_name;
+            }
+        }
+        idx += batch;
+    }
+
+    if (!found || best_name >= e->strtab_size) return 0;
+    size_t avail = (size_t)(e->strtab_size - best_name);
+    size_t want = avail < name_cap - 1 ? avail : name_cap - 1;
+    if (!glo_pread_full(e->fd, name_out, want, e->strtab_off + best_name)) return 0;
+    name_out[want] = '\0';
+    if (!name_out[0]) return 0;
+    if (sym_start_out) *sym_start_out = (uintptr_t)best_val + e->load_bias;
+    return 1;
+}
+
+static int glo_run_symbolizer_tool(const char *tool, const char *exe_path,
+                                   const uint64_t *rel_pcs, int count,
+                                   char *out_buf, size_t out_cap, size_t *out_len) {
+    int pfd[2];
+    if (pipe(pfd) < 0) return 0;
+
+    char hex_args[GLO_BT_MAX_FRAMES][24];
+    const char *argv[GLO_BT_MAX_FRAMES + 8];
+    int argc = 0;
+    argv[argc++] = tool;
+    if (strcmp(tool, "llvm-symbolizer") == 0) {
+        argv[argc++] = "--output-style=GNU";
+        argv[argc++] = "-f";
+        argv[argc++] = "-e";
+        argv[argc++] = exe_path;
+    } else {
+        argv[argc++] = "-f";
+        argv[argc++] = "-e";
+        argv[argc++] = exe_path;
+    }
+    for (int i = 0; i < count && i < GLO_BT_MAX_FRAMES; i++) {
+        snprintf(hex_args[i], sizeof(hex_args[i]), "0x%llx", (unsigned long long)rel_pcs[i]);
+        argv[argc++] = hex_args[i];
+    }
+    argv[argc] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], 1);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, 2);
+            close(devnull);
+        }
+        execvp(tool, (char *const *)argv);
+        _exit(127);
+    }
+
+    close(pfd[1]);
+    size_t got = 0;
+    while (got + 1 < out_cap) {
+        ssize_t r = read(pfd[0], out_buf + got, out_cap - 1 - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    out_buf[got] = '\0';
+    close(pfd[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) break;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || got == 0) return 0;
+    *out_len = got;
+    return 1;
+}
+
+static void glo_linux_dwarf_resolve(const GloElfExe *e, const uint64_t *rel_pcs, int count,
+                                    char funcs[GLO_BT_MAX_FRAMES][256],
+                                    char locs[GLO_BT_MAX_FRAMES][512]) {
+    if (!e || !e->has_dwarf || count <= 0) return;
+    char raw[32768];
+    size_t raw_len = 0;
+    if (!glo_run_symbolizer_tool("addr2line", e->exe_path, rel_pcs, count, raw, sizeof(raw), &raw_len)) {
+        if (!glo_run_symbolizer_tool("llvm-symbolizer", e->exe_path, rel_pcs, count, raw, sizeof(raw), &raw_len)) {
+            return;
+        }
+    }
+
+    const char *p = raw;
+    for (int i = 0; i < count && *p; i++) {
+        const char *nl1 = strchr(p, '\n');
+        size_t l1 = nl1 ? (size_t)(nl1 - p) : strlen(p);
+        if (l1 > 0 && p[l1 - 1] == '\r') l1--;
+        if (l1 >= 256) l1 = 255;
+        memcpy(funcs[i], p, l1);
+        funcs[i][l1] = '\0';
+        p = nl1 ? (nl1 + 1) : (p + strlen(p));
+
+        if (!*p) break;
+        const char *nl2 = strchr(p, '\n');
+        size_t l2 = nl2 ? (size_t)(nl2 - p) : strlen(p);
+        if (l2 > 0 && p[l2 - 1] == '\r') l2--;
+        if (l2 >= 512) l2 = 511;
+        memcpy(locs[i], p, l2);
+        locs[i][l2] = '\0';
+        char *disc = strstr(locs[i], " (discriminator");
+        if (disc) *disc = '\0';
+        p = nl2 ? (nl2 + 1) : (p + strlen(p));
+    }
+}
+
+static uintptr_t glo_parse_hex_u64(const char *s, const char **endp) {
+    uintptr_t v = 0;
+    while (*s) {
+        char c = *s;
+        uintptr_t d = 0;
+        if (c >= '0' && c <= '9') d = (uintptr_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uintptr_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uintptr_t)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        s++;
+    }
+    if (endp) *endp = s;
+    return v;
+}
+
+static uintptr_t glo_linux_stack_upper_bound(uintptr_t sp) {
+    uintptr_t cap = sp + 262144u; /* at most 256 KiB scan */
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd < 0) return (sp & ~(uintptr_t)4095u) + 4096u;
+    char buf[4096];
+    char line[512];
+    size_t lpos = 0;
+    uintptr_t found_hi = 0;
+    for (;;) {
+        ssize_t r = read(fd, buf, sizeof(buf));
+        if (r <= 0) break;
+        for (ssize_t i = 0; i < r; i++) {
+            char c = buf[i];
+            if (c == '\n') {
+                line[lpos] = '\0';
+                const char *p = line;
+                uintptr_t lo = glo_parse_hex_u64(p, &p);
+                if (*p == '-') {
+                    p++;
+                    uintptr_t hi = glo_parse_hex_u64(p, &p);
+                    if (sp >= lo && sp < hi) {
+                        found_hi = hi;
+                        break;
+                    }
+                }
+                lpos = 0;
+            } else if (lpos + 1 < sizeof(line)) {
+                line[lpos++] = c;
+            }
+        }
+        if (found_hi) break;
+    }
+    close(fd);
+    if (!found_hi) return (sp & ~(uintptr_t)4095u) + 4096u;
+    return found_hi < cap ? found_hi : cap;
+}
+
+static int glo_is_trampoline_sym(const char *nm) {
+    if (!nm || !nm[0]) return 0;
+    return strcmp(nm, "glo3_call_void0") == 0
+        || strcmp(nm, "glo3_call_void1") == 0
+        || strcmp(nm, "glo3_call_ptr0") == 0
+        || strcmp(nm, "glo3_call_adapt") == 0;
+}
+
+/* Check whether `cand` is immediately after a valid call instruction targeting
+ * `expected_fn` (direct call = 2), a runtime indirect-call trampoline (= 2),
+ * or an indirect `call *r/m` / `blr` (= 1). Returns 0 if not a call site. */
+static int glo_verify_call_site(const GloElfExe *e, uintptr_t cand, uintptr_t expected_fn) {
+    if (!e || cand < e->text_lo + 8 || cand >= e->text_hi) return 0;
+#if defined(__x86_64__)
+    const uint8_t *p = (const uint8_t *)cand;
+    /* Direct `call rel32` (E8 xx xx xx xx) */
+    if (p[-5] == 0xE8) {
+        int32_t rel = 0;
+        memcpy(&rel, p - 4, 4);
+        uintptr_t target = (uintptr_t)((intptr_t)cand + (intptr_t)rel);
+        if (target >= e->text_lo && target < e->text_hi) {
+            if (expected_fn && target == expected_fn) return 2;
+            char tname[128];
+            uintptr_t tstart = 0;
+            if (glo_elf_lookup_sym(e, target, tname, sizeof(tname), &tstart)) {
+                if (expected_fn && tstart == expected_fn) return 2;
+                if (glo_is_trampoline_sym(tname)) return 2;
+            }
+        }
+    }
+    /* Indirect `call *reg` (FF D0..D7) or REX + FF D0..D7 */
+    if (p[-2] == 0xFF && (p[-1] & 0xF8) == 0xD0) return 1;
+    if ((p[-3] & 0xF0) == 0x40 && p[-2] == 0xFF && (p[-1] & 0xF8) == 0xD0) return 1;
+    /* Indirect `call *[reg]` / `call *[reg+disp8]` / `call *[rip+disp32]` (FF /2) */
+    if (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10 && (p[-1] & 0xC0) == 0x00 && (p[-1] & 0x07) != 0x04 && (p[-1] & 0x07) != 0x05) return 1;
+    if (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10 && (p[-2] & 0xC0) == 0x40) return 1;
+    if (p[-6] == 0xFF && p[-5] == 0x15) return 1;
+    return 0;
+#elif defined(__aarch64__)
+    if ((cand & 3u) != 0) return 0;
+    uint32_t insn = 0;
+    memcpy(&insn, (const void *)(cand - 4), 4);
+    if ((insn & 0xFC000000u) == 0x94000000u) {
+        int32_t imm26 = (int32_t)(insn & 0x03FFFFFFu);
+        if (imm26 & 0x02000000) imm26 |= (int32_t)0xFC000000u;
+        uintptr_t target = (uintptr_t)((intptr_t)(cand - 4) + ((intptr_t)imm26 << 2));
+        if (target >= e->text_lo && target < e->text_hi) {
+            if (expected_fn && target == expected_fn) return 2;
+            char tname[128];
+            uintptr_t tstart = 0;
+            if (glo_elf_lookup_sym(e, target, tname, sizeof(tname), &tstart)) {
+                if (expected_fn && tstart == expected_fn) return 2;
+                if (glo_is_trampoline_sym(tname)) return 2;
+            }
+        }
+    }
+    if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u) return 1;
+    return 0;
+#else
+    (void)expected_fn;
+    return 0;
+#endif
+}
+
+/* Glorious LLVM functions emit `nounwind` without `.eh_frame` (and without
+ * mandatory frame pointers), so `backtrace()` stops at the first Glorious
+ * frame. This verified stack-slot walker continues cleanly through Glorious
+ * call frames by matching call-site instructions against `.symtab` entries. */
+static int glo_linux_extend_frames(const GloElfExe *e, void **pcs, int n, int max_frames, uintptr_t cur_sp) {
+    if (!e || !e->has_symtab || e->text_lo >= e->text_hi || n <= 0 || n >= max_frames) return n;
+    uintptr_t last_pc = (uintptr_t)pcs[n - 1];
+    if (last_pc < e->text_lo || last_pc >= e->text_hi) return n;
+
+    char cur_name[256];
+    uintptr_t cur_fn = 0;
+    if (!glo_elf_lookup_sym(e, last_pc - 1, cur_name, sizeof(cur_name), &cur_fn)) return n;
+    if (glo_bt_is_stop_frame(cur_name)) return n;
+
+    uintptr_t stack_hi = glo_linux_stack_upper_bound(cur_sp);
+    uintptr_t align_sp = (cur_sp + 7u) & ~(uintptr_t)7u;
+    uintptr_t find_limit = align_sp + 16384u;
+    if (find_limit > stack_hi) find_limit = stack_hi;
+
+    uintptr_t slot = 0;
+    for (uintptr_t p = align_sp; p + sizeof(uintptr_t) <= find_limit; p += sizeof(uintptr_t)) {
+        uintptr_t val = 0;
+        memcpy(&val, (const void *)p, sizeof(val));
+        if (val == last_pc) {
+            slot = p + sizeof(uintptr_t);
+            break;
+        }
+    }
+    if (!slot) return n;
+
+    while (n < max_frames && slot + sizeof(uintptr_t) <= stack_hi) {
+        /* Prefer an exact direct/trampoline call match within a reasonable frame
+         * window (4 KiB), falling back to an indirect call site if found first. */
+        uintptr_t win_end = slot + 4096u;
+        if (win_end > stack_hi) win_end = stack_hi;
+
+        uintptr_t best_slot = 0;
+        uintptr_t best_pc = 0;
+        int best_score = 0;
+
+        for (uintptr_t p = slot; p + sizeof(uintptr_t) <= win_end; p += sizeof(uintptr_t)) {
+            uintptr_t cand = 0;
+            memcpy(&cand, (const void *)p, sizeof(cand));
+            int sc = glo_verify_call_site(e, cand, cur_fn);
+            if (sc == 2) {
+                best_slot = p;
+                best_pc = cand;
+                best_score = 2;
+                break;
+            } else if (sc == 1 && best_score == 0) {
+                best_slot = p;
+                best_pc = cand;
+                best_score = 1;
+            }
+        }
+
+        if (best_score == 0) {
+            /* Widen search up to stack_hi for large stack frames (> 4 KiB) using exact match only. */
+            for (uintptr_t p = win_end; p + sizeof(uintptr_t) <= stack_hi; p += sizeof(uintptr_t)) {
+                uintptr_t cand = 0;
+                memcpy(&cand, (const void *)p, sizeof(cand));
+                if (glo_verify_call_site(e, cand, cur_fn) == 2) {
+                    best_slot = p;
+                    best_pc = cand;
+                    best_score = 2;
+                    break;
+                }
+            }
+        }
+
+        if (best_score == 0) break;
+
+        char next_name[256];
+        uintptr_t next_fn = 0;
+        if (!glo_elf_lookup_sym(e, best_pc - 1, next_name, sizeof(next_name), &next_fn)) {
+            break;
+        }
+        pcs[n++] = (void *)best_pc;
+        slot = best_slot + sizeof(uintptr_t);
+        cur_fn = next_fn;
+        if (glo_bt_is_stop_frame(next_name)) break;
+    }
+
+    return n;
+}
+
+#endif /* __linux__ */
+
+#if !defined(__GLIBC__) && !defined(__APPLE__)
+typedef int (*GloUnwindTraceFn)(void *ctx, void *arg);
+typedef int (*GloUnwindBacktraceFn)(GloUnwindTraceFn, void *);
+typedef uintptr_t (*GloUnwindGetIpFn)(void *);
+
+typedef struct {
+    void **pcs;
+    int count;
+    int max;
+    GloUnwindGetIpFn get_ip;
+} GloUnwindCapture;
+
+static int glo_dyn_unwind_cb(void *ctx, void *arg) {
+    GloUnwindCapture *cap = (GloUnwindCapture *)arg;
+    uintptr_t ip = cap->get_ip(ctx);
+    if (ip && cap->count < cap->max) {
+        cap->pcs[cap->count++] = (void *)ip;
+    }
+    return (cap->count >= cap->max) ? 5 /* _URC_END_OF_STACK */ : 0 /* _URC_NO_REASON */;
+}
+#endif
+
+static int glo_capture_frames(void **pcs, int max_frames, void *fallback_pc) {
+#if defined(__GLIBC__) || defined(__APPLE__)
+    (void)fallback_pc;
+    int n = backtrace(pcs, max_frames);
+    return n > 0 ? n : 0;
+#else
+    GloUnwindBacktraceFn p_bt = (GloUnwindBacktraceFn)dlsym(RTLD_DEFAULT, "_Unwind_Backtrace");
+    GloUnwindGetIpFn p_ip = (GloUnwindGetIpFn)dlsym(RTLD_DEFAULT, "_Unwind_GetIP");
+    if (p_bt && p_ip) {
+        GloUnwindCapture cap;
+        cap.pcs = pcs;
+        cap.count = 0;
+        cap.max = max_frames;
+        cap.get_ip = p_ip;
+        p_bt(glo_dyn_unwind_cb, &cap);
+        if (cap.count > 0) return cap.count;
+    }
+    if (fallback_pc && max_frames > 0) {
+        pcs[0] = fallback_pc;
+        return 1;
+    }
+    return 0;
+#endif
+}
+
+static const char *glo_basename_cstr(const char *p) {
+    if (!p) return "";
+    const char *sl = strrchr(p, '/');
+    return sl ? (sl + 1) : p;
+}
+
+static void glo_print_backtrace_impl(void *fallback_pc) {
+    int mode = glo_bt_mode();
+    if (mode == 0) return;
+
+    void *pcs[GLO_BT_MAX_FRAMES];
+    int n = glo_capture_frames(pcs, GLO_BT_MAX_FRAMES, fallback_pc);
+    if (n <= 0) return;
+
+#if defined(__linux__)
+    GloElfExe elf;
+    int elf_ok = glo_elf_open_self(&elf);
+    if (elf_ok) {
+        n = glo_linux_extend_frames(&elf, pcs, n, GLO_BT_MAX_FRAMES, (uintptr_t)&pcs[0]);
+    }
+
+    char dwarf_funcs[GLO_BT_MAX_FRAMES][256];
+    char dwarf_locs[GLO_BT_MAX_FRAMES][512];
+    int dwarf_idx[GLO_BT_MAX_FRAMES];
+    uint64_t dwarf_pcs[GLO_BT_MAX_FRAMES];
+    int dwarf_count = 0;
+
+    for (int i = 0; i < n; i++) {
+        dwarf_idx[i] = -1;
+        uintptr_t raw_pc = (uintptr_t)pcs[i];
+        uintptr_t lookup_pc = (i > 0 && raw_pc > 0) ? (raw_pc - 1) : raw_pc;
+        if (elf_ok && elf.has_dwarf && elf.lo_addr < elf.hi_addr
+            && lookup_pc >= elf.lo_addr && lookup_pc < elf.hi_addr && lookup_pc >= elf.load_bias) {
+            dwarf_idx[i] = dwarf_count;
+            dwarf_pcs[dwarf_count] = (uint64_t)(lookup_pc - elf.load_bias);
+            dwarf_funcs[dwarf_count][0] = '\0';
+            dwarf_locs[dwarf_count][0] = '\0';
+            dwarf_count++;
+        }
+    }
+    if (elf_ok && elf.has_dwarf && dwarf_count > 0) {
+        glo_linux_dwarf_resolve(&elf, dwarf_pcs, dwarf_count, dwarf_funcs, dwarf_locs);
+    }
+#endif
+
+    glo_bt_write_cstr("stack backtrace:\n");
+    int printed = 0;
+    int saw_loc = 0;
+    int skipping_top = (mode != 2);
+
+    for (int i = 0; i < n; i++) {
+        uintptr_t raw_pc = (uintptr_t)pcs[i];
+        if (raw_pc == 0) continue;
+        uintptr_t lookup_pc = (i > 0) ? (raw_pc - 1) : raw_pc;
+
+        char sym_name[256];
+        sym_name[0] = '\0';
+        char loc_str[512];
+        loc_str[0] = '\0';
+        uintptr_t sym_start = 0;
+        int has_sym_start = 0;
+        int from_dwarf = 0;
+
+#if defined(__linux__)
+        if (dwarf_idx[i] >= 0) {
+            int di = dwarf_idx[i];
+            if (dwarf_funcs[di][0] && strcmp(dwarf_funcs[di], "??") != 0) {
+                snprintf(sym_name, sizeof(sym_name), "%s", dwarf_funcs[di]);
+                from_dwarf = 1;
+            }
+            if (dwarf_locs[di][0] && strcmp(dwarf_locs[di], "??:0") != 0 && strcmp(dwarf_locs[di], "??:?") != 0) {
+                snprintf(loc_str, sizeof(loc_str), "%s", dwarf_locs[di]);
+            }
+        }
+        if (!sym_name[0] && elf_ok) {
+            if (glo_elf_lookup_sym(&elf, lookup_pc, sym_name, sizeof(sym_name), &sym_start)) {
+                has_sym_start = 1;
+            }
+        }
+#endif
+
+        Dl_info dli;
+        int dl_ok = dladdr((void *)lookup_pc, &dli);
+        if (!sym_name[0] && dl_ok && dli.dli_sname && dli.dli_sname[0]) {
+            snprintf(sym_name, sizeof(sym_name), "%s", dli.dli_sname);
+            if (dli.dli_saddr) {
+                sym_start = (uintptr_t)dli.dli_saddr;
+                has_sym_start = 1;
+            }
+        }
+
+        if (skipping_top) {
+            if (glo_bt_is_skip_frame(sym_name)) continue;
+            /* On platforms where frame 0 is glo_capture_frames / glo_print_backtrace_impl without sym name */
+#if defined(__GLIBC__) || defined(__APPLE__)
+            if (i == 0 && !sym_name[0]) continue;
+#endif
+            skipping_top = 0;
+        }
+
+        if (mode != 2 && printed > 0 && glo_bt_is_stop_frame(sym_name)) {
+            break;
+        }
+
+        /* In compact mode, collapse synthetic compiler block helpers (`fn::%if_1`, `fn::%cell_0`, etc.). */
+        if (mode != 2 && from_dwarf) {
+            char *synth = strstr(sym_name, "::%");
+            if (synth) {
+                size_t base_len = (size_t)(synth - sym_name);
+                int next_is_parent = 0;
+#if defined(__linux__)
+                if (i + 1 < n && dwarf_idx[i + 1] >= 0) {
+                    const char *nf = dwarf_funcs[dwarf_idx[i + 1]];
+                    if (strncmp(nf, sym_name, base_len) == 0
+                        && (nf[base_len] == '\0' || strncmp(nf + base_len, "::%", 3) == 0)) {
+                        next_is_parent = 1;
+                    }
+                }
+#endif
+                if (next_is_parent) continue;
+                *synth = '\0';
+            }
+        }
+
+        char line[768];
+        if (sym_name[0]) {
+            if (from_dwarf) {
+                int k = snprintf(line, sizeof(line), "  %2d: %s\n", printed, sym_name);
+                if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+            } else if (has_sym_start && lookup_pc >= sym_start) {
+                int k = snprintf(line, sizeof(line), "  %2d: %s+0x%llx (0x%llx)\n",
+                                 printed, sym_name,
+                                 (unsigned long long)(lookup_pc - sym_start),
+                                 (unsigned long long)raw_pc);
+                if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+            } else {
+                int k = snprintf(line, sizeof(line), "  %2d: %s (0x%llx)\n",
+                                 printed, sym_name, (unsigned long long)raw_pc);
+                if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+            }
+        } else if (dl_ok && dli.dli_fname && dli.dli_fname[0]) {
+            int k = snprintf(line, sizeof(line), "  %2d: %s (0x%llx)\n",
+                             printed, glo_basename_cstr(dli.dli_fname), (unsigned long long)raw_pc);
+            if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+        } else {
+            int k = snprintf(line, sizeof(line), "  %2d: <unknown> (0x%llx)\n",
+                             printed, (unsigned long long)raw_pc);
+            if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+        }
+
+        if (loc_str[0]) {
+            int k = snprintf(line, sizeof(line), "        at %s\n", loc_str);
+            if (k > 0) glo_bt_write_stderr(line, (size_t)k < sizeof(line) ? (size_t)k : sizeof(line) - 1);
+            saw_loc = 1;
+        }
+        printed++;
+        if (mode != 2 && from_dwarf && strcmp(sym_name, "main") == 0) {
+            break;
+        }
+    }
+
+#if defined(__linux__)
+    if (elf_ok) glo_elf_close(&elf);
+#endif
+
+    if (saw_loc) {
+        glo_bt_write_cstr("note: set GLORIOUS_BACKTRACE=0 to silence, or GLORIOUS_BACKTRACE=full for runtime frames\n");
+    } else {
+        glo_bt_write_cstr("note: recompile with -g for source file and line numbers; set GLORIOUS_BACKTRACE=0 to silence\n");
+    }
+}
+
+#endif /* _WIN32 vs POSIX */
+
+void glo_abi_print_backtrace(void) {
+#if defined(__GNUC__) || defined(__clang__)
+    void *caller = __builtin_return_address(0);
+#else
+    void *caller = NULL;
+#endif
+    glo_print_backtrace_impl(caller);
+}
+
+void glo_abi_panic(const char *msg, size_t len) {
+    if (!glo_panic_enter_guard()) {
+        glo_bt_write_cstr("fatal runtime error: panic in a panic handler; aborting\n");
+        _exit(2);
+    }
+    glo_bt_write_cstr("panic: ");
+    if (msg && len > 0) {
+        glo_bt_write_stderr(msg, len);
+    } else {
+        glo_bt_write_cstr("runtime check failed");
+    }
+    glo_bt_write_cstr("\n");
+#if defined(__GNUC__) || defined(__clang__)
+    void *caller = __builtin_return_address(0);
+#else
+    void *caller = NULL;
+#endif
+    glo_print_backtrace_impl(caller);
+    fflush(stdout);
+    fflush(stderr);
+    exit(2);
+}
+
+/* Native finalizer for prelude `abort(msg)` (which writes `panic: <msg>\n` to
+ * stderr first, then traps via `wasm_trap` so WASM targets emit `unreachable`
+ * without requiring any new host extern symbol). */
+void wasm_trap(void) {
+    if (!glo_panic_enter_guard()) {
+        glo_bt_write_cstr("fatal runtime error: panic in a panic handler; aborting\n");
+        _exit(2);
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    void *caller = __builtin_return_address(0);
+#else
+    void *caller = NULL;
+#endif
+    glo_print_backtrace_impl(caller);
+    fflush(stdout);
+    fflush(stderr);
+    exit(2);
 }

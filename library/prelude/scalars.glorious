@@ -209,7 +209,7 @@ impl<'a, T> SliceRef<'a, T> {
     // where the place is past its end, as Rust's does.
     fn split_at(s: Self, mid: usize) -> (&'a [T], &'a [T]) {
         match(int_eq(int_lt(s.len, mid), 0)) {
-            0 => abort("`split_at` of a place past a slice's end"),
+            0 => slice_split_oob(mid, s.len),
             _ => unsafe { (slice_at(s.at, mid), slice_at(ptr_elem(s.at, mid), int_sub(s.len, mid))) }
         }
     }
@@ -264,7 +264,7 @@ impl<'a, T> Indexed for SliceRef<'a, T> {
     type Element = T;
     fn element_at(s: &SliceRef<'a, T>, i: usize) -> &T {
         match(int_lt(i, s.len)) {
-            0 => abort("a place of a slice that is not there"),
+            0 => slice_index_oob(i, s.len),
             _ => unsafe { ptr_ref(ptr_elem(s.at, i)) }
         }
     }
@@ -274,7 +274,7 @@ impl<'a, T> Indexed for SliceMut<'a, T> {
     type Element = T;
     fn element_at(s: &SliceMut<'a, T>, i: usize) -> &T {
         match(int_lt(i, s.len)) {
-            0 => abort("a place of a slice that is not there"),
+            0 => slice_index_oob(i, s.len),
             _ => unsafe { ptr_ref(ptr_elem(s.at, i)) }
         }
     }
@@ -283,7 +283,7 @@ impl<'a, T> Indexed for SliceMut<'a, T> {
 impl<'a, T> IndexedMut for SliceMut<'a, T> {
     fn place_at(i: usize, s: &mut SliceMut<'a, T>) -> &mut T {
         match(int_lt(i, s.len)) {
-            0 => abort("a place of a slice that is not there"),
+            0 => slice_index_oob(i, s.len),
             _ => unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }
         }
     }
@@ -300,7 +300,7 @@ impl<'a, T> Index for SliceMut<'a, T> {
 impl<'a, T> IndexMut for SliceMut<'a, T> {
     fn index_set(s: SliceMut<'a, T>, i: usize, v: T) -> SliceMut<'a, T> {
         match(int_lt(i, s.len)) {
-            0 => abort("a place of a slice that is not there"),
+            0 => slice_index_oob(i, s.len),
             _ => let _ = replace(unsafe { ptr_mut_ref(ptr_elem(s.at, i)) }, v); s
         }
     }
@@ -651,15 +651,95 @@ fn some_or_leave<T, R, L, e: EffectRow>(value: Result<T, ()>, target: L, fallbac
     match(value) { Ok(v) => v, Err(_) => target(fallback()) }
 }
 
-// Stopping: what is said is written, and the program stops there, with no
-// cleanup run (the library specification's §6.1).
-// (Written character by character as it is: nothing that can stop the
-// program is called on the way.)
+mod panic_io {
+    extern "C" {
+        fn write(fd: i32, buf: usize, n: usize) -> isize;
+        fn glo3_flush();
+        fn wasm_trap();
+    }
+    pub unsafe fn write_stderr_all(at: usize, len: usize) {
+        let mut off = 0usize;
+        while({ int_lt(off, len) == 1 }) {
+            let k = int(write(2i32, int_wrapping_add(at, off), int_sub(len, off)));
+            if(int_lt(k, 1) == 1) { off = len } else { off = int_add(off, k as usize) }
+        }
+    }
+    pub unsafe fn flush_stdout() { glo3_flush() }
+    pub unsafe fn finish_panic() { wasm_trap() }
+}
+
+fn panic_push_bytes(buf: &mut [u8; 128], pos: &mut usize, s: &str) {
+    let n = s.len();
+    let mut i = 0usize;
+    while({ int_lt(i, n) == 1 and { int_lt(*pos, 128usize) == 1 } }) {
+        unsafe { ptr_write(int_wrapping_add(ptr_mut_address(fixed_ptr(&*buf)), *pos), 8, StrRef::byte(s, i)) };
+        *pos = int_add(*pos, 1usize);
+        i = int_add(i, 1usize)
+    }
+}
+
+fn panic_push_usize(buf: &mut [u8; 128], pos: &mut usize, n: usize) {
+    let mut digits: [u8; 24] = [0u8; 24];
+    let mut count = 0usize;
+    let mut v = n;
+    if(int_eq(v, 0usize) == 1) {
+        unsafe { ptr_write(ptr_mut_address(fixed_ptr(&digits)), 8, 48u8) };
+        count = 1usize
+    } else {
+        while({ int_lt(0usize, v) == 1 and { int_lt(count, 24usize) == 1 } }) {
+            let d = int_add(48usize, int_rem(v, 10usize)) as u8;
+            unsafe { ptr_write(int_wrapping_add(ptr_mut_address(fixed_ptr(&digits)), count), 8, d) };
+            count = int_add(count, 1usize);
+            v = int_div(v, 10usize)
+        }
+    };
+    let mut i = count;
+    while({ int_lt(0usize, i) == 1 and { int_lt(*pos, 128usize) == 1 } }) {
+        i = int_sub(i, 1usize);
+        let b = unsafe { ptr_read<u8>(int_wrapping_add(ptr_mut_address(fixed_ptr(&digits)), i), -8) };
+        unsafe { ptr_write(int_wrapping_add(ptr_mut_address(fixed_ptr(&*buf)), *pos), 8, b) };
+        *pos = int_add(*pos, 1usize)
+    }
+}
+
+#[inline(never)]
+fn slice_index_oob<T>(index: usize, len: usize) -> T {
+    let mut buf: [u8; 128] = [0u8; 128];
+    let mut pos = 0usize;
+    panic_push_bytes(&mut buf, &mut pos, "index out of bounds: the len is ");
+    panic_push_usize(&mut buf, &mut pos, len);
+    panic_push_bytes(&mut buf, &mut pos, " but the index is ");
+    panic_push_usize(&mut buf, &mut pos, index);
+    let msg = unsafe { str_at(ptr_mut_address(fixed_ptr(&buf)), pos) };
+    abort(msg)
+}
+
+#[inline(never)]
+fn slice_split_oob<T>(mid: usize, len: usize) -> T {
+    let mut buf: [u8; 128] = [0u8; 128];
+    let mut pos = 0usize;
+    panic_push_bytes(&mut buf, &mut pos, "slice split_at index out of bounds: the len is ");
+    panic_push_usize(&mut buf, &mut pos, len);
+    panic_push_bytes(&mut buf, &mut pos, " but the index is ");
+    panic_push_usize(&mut buf, &mut pos, mid);
+    let msg = unsafe { str_at(ptr_mut_address(fixed_ptr(&buf)), pos) };
+    abort(msg)
+}
+
+// Stopping: flushes buffered stdout, writes `panic: <message>\n` to stderr,
+// prints a symbolized stack backtrace (unless `GLORIOUS_BACKTRACE=0`), and
+// exits with code 2 (or traps cleanly on WebAssembly).
+#[inline(never)]
 fn abort<T>(message: &str) -> T {
-    let mut it = Chars { text: message, at: 0, end: message.len() };
-    let mut more = true;
-    while({ more }) { match(it.next()) { Some(c) => host_put(int(c)), None => more = false } };
-    host_line();
+    unsafe {
+        panic_io::flush_stdout();
+        let prefix = "panic: ";
+        panic_io::write_stderr_all(prefix.address(), prefix.len());
+        panic_io::write_stderr_all(message.address(), message.len());
+        let nl = "\n";
+        panic_io::write_stderr_all(nl.address(), nl.len());
+        panic_io::finish_panic()
+    };
     fixed_get(no_elements(), 0)
 }
 fn unreachable<T>(message: &str) -> T where T: Use<[1, 1]> { abort(message) }
