@@ -28,7 +28,7 @@ fn finish_load(mut files: Vec<File>, cache_dir: &str) -> (Program, Vec<(String, 
     for_n(files.len()) { k =>
         when(files[k].library) {
             let pth = files[k].path.as_str();
-            let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else if(pth.ends_with("std/reflect.glorious")) { reflect_scalars() } else { String::new() };
+            let extra = if(pth.ends_with("std/tuple.glorious")) { tuple_text() } else { String::new() };
             when(extra.len() > 0) {
                 let txt = str_cat((files[k].tree.text.as_str(), &extra));
                 let (ckey, cbin) = if(cache_dir.is_empty()) { (String::new(), Vec::new()) } else {
@@ -108,13 +108,6 @@ fn tuple_text() -> String {
             ("impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ", &t, ") -> TO / {std::thread::Threads} { () } }\n")
         ))
     };
-    out
-}
-
-fn reflect_scalars() -> String {
-    let names = ["i8", "i16", "i32", "isize", "i128", "u8", "u16", "u32", "u64", "usize", "u128"];
-    let mut out = String::from("\n// Synthesized `std::reflect` scalar impls.\n");
-    for_n(11) { k => let t = names[k]; push_parts(&mut out, ("impl Reflect for ", t, " { const INFO: TypeInfo = TypeInfo { name: \"", t, "\", kind: KindWhole, public: true, variants: Vec::new() }; fn describe_as(v: &", t, ", all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) } fn set_from(v: &mut ", t, ", path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { () } }\n")) };
     out
 }
 

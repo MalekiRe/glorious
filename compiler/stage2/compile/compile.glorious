@@ -13,11 +13,11 @@ use std::host::{FileRead, FileList, FileWrite, Console, Clock, ProcessArgs, Proc
 use crate::front::lex::{Kind as TokenKind, is_trivia};
 use crate::front::syntax::{Kind, Tree, TREE_NONE, each_own_tok, own_last_ident, ast_hash_text, ast_hex};
 use crate::front::names::{Program as Source, said as names_said};
-use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN};
+use crate::front::names::model::{K_FN, K_METHOD, K_CONST, K_BLOCK_FN, W_DECL};
 use crate::front::types::{Cx, load, load_cached, check_fast as check_types, said as types_said};
 use crate::front::uses::{check_uses_with, said as uses_said};
 use crate::front::render::{render_front_syntax, render_front_names, render_front_types, render_front_uses};
-use crate::stage2::core::{Program, Span, Atom, Rhs, MemOp, Tm, new_program, tm_next};
+use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, MemOp, Pat, Laid, Lay, Tm, new_program, tm_next};
 use crate::stage2::core::exchange::{write as write_core};
 use crate::stage2::direct::{lower_direct_opts};
 use crate::stage2::native::ssa_bc::{module_ssa_bc_shards_opts, module_ssa_bc_shards_target, module_ssa_bc_shards_debug};
@@ -95,11 +95,36 @@ fn format_errors(path: &str, errs: &Vec<String>) -> String {
     out
 }
 
+fn is_lib_bare_self_diag(t: &Tree, start: usize, msg: &str) -> Bool {
+    when(not(msg.starts_with("parameter 1 of ") and { msg.contains(" has no type:") })) { return(false, @is_lib_bare_self_diag) };
+    let bs = t.text.as_bytes();
+    let mut i = if(start <= bs.len()) { start } else { bs.len() };
+    while({ i > 0 and { bs[i - 1] == 32u8 or { bs[i - 1] == 9u8 } or { bs[i - 1] == 10u8 } or { bs[i - 1] == 13u8 } } }) { i = i - 1 };
+    i >= 4 and { bs[i - 4] == 115u8 } and { bs[i - 3] == 101u8 } and { bs[i - 2] == 108u8 } and { bs[i - 1] == 102u8 }
+}
+
 fn syntax_errors(p: &Source) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for_n(p.files.len()) { f =>
+    let nf = p.files.len();
+    let lazy_all = any_of(nf) { f => p.files[f].library and { p.files[f].few } };
+    let mut check_file = map_n(nf) { f =>
         let src = &p.files[f];
-        when(not(src.library) and { src.tree.diags.len() > 0 }) {
+        not(src.library) or { lazy_all } or { src.module.len() > 0 and { src.module[0].as_str() == "%prelude" } }
+    };
+    when(not(lazy_all)) {
+        for_n(p.refs.len()) { i =>
+            let r = p.refs[i];
+            when(r.what == W_DECL and { r.index < p.decls.len() } and { r.file < nf } and { not(p.files[r.file].library) }) {
+                let d = &p.decls[r.index];
+                when(d.file < nf) { check_file[d.file] = true };
+                when(d.module < p.modules.len() and { p.modules[d.module].file < nf }) { check_file[p.modules[d.module].file] = true };
+                when(d.home < p.modules.len() and { p.modules[d.home].file < nf }) { check_file[p.modules[d.home].file] = true }
+            }
+        }
+    };
+    let mut out: Vec<String> = Vec::new();
+    for_n(nf) { f =>
+        let src = &p.files[f];
+        when(check_file[f] and { src.tree.diags.len() > 0 }) {
             let mut mp = String::new();
             when(src.module.len() > 0) {
                 mp.push_str("module `");
@@ -107,8 +132,11 @@ fn syntax_errors(p: &Source) -> Vec<String> {
                 mp.push_str("`: ")
             };
             for_n(src.tree.diags.len()) { k =>
-                let d = &src.tree.diags[k]; let (l, c) = Tree::line_col_at(&src.tree, d.start);
-                Vec::push(&mut out, str_cat((mp.as_str(), l, ":", c, ": ", d.message.as_str())))
+                let d = &src.tree.diags[k];
+                when(not(src.library and { is_lib_bare_self_diag(&src.tree, d.start, d.message.as_str()) })) {
+                    let (l, c) = Tree::line_col_at(&src.tree, d.start);
+                    Vec::push(&mut out, str_cat((mp.as_str(), l, ":", c, ": ", d.message.as_str())))
+                }
             }
         }
     };
@@ -490,6 +518,164 @@ fn fp_mix(h1: &mut i64, h2: &mut i64, v: i64) {
     *h2 = int_wrapping_mul(int_xor(*h2, v), 6364136223846793005i64)
 }
 
+fn fp_usize(h1: &mut i64, h2: &mut i64, v: usize) {
+    fp_mix(h1, h2, int_and(v, 4294967295usize) as i64);
+    fp_mix(h1, h2, int_shr(v, 32usize) as i64)
+}
+
+fn fp_i128(h1: &mut i64, h2: &mut i64, v: i128) {
+    let m = 4294967295i128;
+    fp_mix(h1, h2, if(v < 0i128) { 1i64 } else { 0i64 });
+    fp_mix(h1, h2, int_and(v, m) as i64);
+    fp_mix(h1, h2, int_and(int_shr(v, 32i128), m) as i64);
+    fp_mix(h1, h2, int_and(int_shr(v, 64i128), m) as i64);
+    fp_mix(h1, h2, int_and(int_shr(v, 96i128), m) as i64)
+}
+
+fn fp_span(h1: &mut i64, h2: &mut i64, s: Span) {
+    fp_usize(h1, h2, s.start);
+    fp_usize(h1, h2, s.len)
+}
+
+fn fp_atom(h1: &mut i64, h2: &mut i64, a: Atom) {
+    match(a) {
+        Atom::Var(v) => fp_mix(h1, h2, 1i64); fp_usize(h1, h2, v),
+        Atom::Int(k) => fp_mix(h1, h2, 2i64); fp_i128(h1, h2, k)
+    }
+}
+
+fn fp_laid(h1: &mut i64, h2: &mut i64, l: Laid) {
+    fp_usize(h1, h2, l.lay);
+    fp_usize(h1, h2, l.size);
+    fp_usize(h1, h2, l.align)
+}
+
+fn fp_intop(op: IntOp) -> i64 {
+    match(op) {
+        IntOp::Add => 1i64, IntOp::Sub => 2i64, IntOp::Mul => 3i64, IntOp::Div => 4i64, IntOp::Rem => 5i64,
+        IntOp::Lt => 6i64, IntOp::Eq => 7i64, IntOp::And => 8i64, IntOp::Or => 9i64, IntOp::Xor => 10i64,
+        IntOp::Shl => 11i64, IntOp::Shr => 12i64, IntOp::Below => 13i64, IntOp::Wadd => 14i64, IntOp::Wmul => 15i64
+    }
+}
+
+fn fp_prim(h1: &mut i64, h2: &mut i64, pr: Prim) {
+    match(pr) {
+        Prim::Int(op, w) => fp_mix(h1, h2, 1i64); fp_mix(h1, h2, fp_intop(op)); fp_i128(h1, h2, w),
+        Prim::Conv(a, b) => fp_mix(h1, h2, 2i64); fp_i128(h1, h2, a); fp_i128(h1, h2, b),
+        Prim::FloatAs(k, a, b) => fp_mix(h1, h2, 3i64); fp_usize(h1, h2, k); fp_i128(h1, h2, a); fp_i128(h1, h2, b),
+        Prim::F64Add => fp_mix(h1, h2, 4i64),
+        Prim::F64Sub => fp_mix(h1, h2, 5i64),
+        Prim::F64Mul => fp_mix(h1, h2, 6i64),
+        Prim::F64Div => fp_mix(h1, h2, 7i64),
+        Prim::F64Lt => fp_mix(h1, h2, 8i64),
+        Prim::F64Eq => fp_mix(h1, h2, 9i64),
+        Prim::F64OfInt => fp_mix(h1, h2, 10i64),
+        Prim::F64ToInt => fp_mix(h1, h2, 11i64),
+        Prim::F64Narrow => fp_mix(h1, h2, 12i64),
+        Prim::F64Widen => fp_mix(h1, h2, 13i64),
+        Prim::F64OfDecimal => fp_mix(h1, h2, 14i64),
+        Prim::F64Digits => fp_mix(h1, h2, 15i64),
+        Prim::F64Exp10 => fp_mix(h1, h2, 16i64),
+        Prim::F64Sqrt => fp_mix(h1, h2, 17i64),
+        Prim::F64Round => fp_mix(h1, h2, 18i64),
+        Prim::Cast(w, b) => fp_mix(h1, h2, 19i64); fp_i128(h1, h2, w); fp_mix(h1, h2, if(b) { 1i64 } else { 0i64 }),
+        Prim::Fixed(k) => fp_mix(h1, h2, 20i64); fp_usize(h1, h2, k),
+        Prim::Gpu(k) => fp_mix(h1, h2, 21i64); fp_usize(h1, h2, k),
+        Prim::FastFloat(k) => fp_mix(h1, h2, 22i64); fp_usize(h1, h2, k)
+    }
+}
+
+fn fp_rhs(h1: &mut i64, h2: &mut i64, r: Rhs) {
+    match(r) {
+        Rhs::Atom(a) => fp_mix(h1, h2, 1i64); fp_atom(h1, h2, a),
+        Rhs::Prim(pr, s) => fp_mix(h1, h2, 2i64); fp_prim(h1, h2, pr); fp_span(h1, h2, s),
+        Rhs::Construct(tag, s) => fp_mix(h1, h2, 3i64); fp_usize(h1, h2, tag); fp_span(h1, h2, s),
+        Rhs::Place(v, s) => fp_mix(h1, h2, 4i64); fp_usize(h1, h2, v); fp_span(h1, h2, s),
+        Rhs::Closure(fid, s) => fp_mix(h1, h2, 5i64); fp_usize(h1, h2, fid); fp_span(h1, h2, s)
+    }
+}
+
+fn fp_memop(h1: &mut i64, h2: &mut i64, op: MemOp) {
+    match(op) {
+        MemOp::Load => fp_mix(h1, h2, 1i64),
+        MemOp::Store => fp_mix(h1, h2, 2i64),
+        MemOp::Swap => fp_mix(h1, h2, 3i64),
+        MemOp::Tag => fp_mix(h1, h2, 4i64),
+        MemOp::Focus => fp_mix(h1, h2, 5i64),
+        MemOp::Alloc => fp_mix(h1, h2, 6i64),
+        MemOp::Free => fp_mix(h1, h2, 7i64),
+        MemOp::Offset => fp_mix(h1, h2, 8i64),
+        MemOp::Realloc => fp_mix(h1, h2, 9i64),
+        MemOp::ReadBits => fp_mix(h1, h2, 10i64),
+        MemOp::WriteBits => fp_mix(h1, h2, 11i64),
+        MemOp::Copy => fp_mix(h1, h2, 12i64),
+        MemOp::SizeOf => fp_mix(h1, h2, 13i64),
+        MemOp::AlignOf => fp_mix(h1, h2, 14i64),
+        MemOp::Deref => fp_mix(h1, h2, 15i64),
+        MemOp::StaticAt => fp_mix(h1, h2, 16i64),
+        MemOp::AddressOf => fp_mix(h1, h2, 17i64),
+        MemOp::AllocUnset => fp_mix(h1, h2, 18i64),
+        MemOp::ReallocUnset => fp_mix(h1, h2, 19i64),
+        MemOp::Differ => fp_mix(h1, h2, 20i64),
+        MemOp::LoadL(l) => fp_mix(h1, h2, 21i64); fp_usize(h1, h2, l),
+        MemOp::StoreL(l) => fp_mix(h1, h2, 22i64); fp_usize(h1, h2, l),
+        MemOp::SwapL(l) => fp_mix(h1, h2, 23i64); fp_usize(h1, h2, l),
+        MemOp::TagL(l) => fp_mix(h1, h2, 24i64); fp_usize(h1, h2, l),
+        MemOp::FocusL(l) => fp_mix(h1, h2, 25i64); fp_usize(h1, h2, l),
+        MemOp::Atomic(k) => fp_mix(h1, h2, 26i64); fp_usize(h1, h2, k),
+        MemOp::AtomicL(k, l) => fp_mix(h1, h2, 27i64); fp_usize(h1, h2, k); fp_usize(h1, h2, l),
+        MemOp::Gpu(k) => fp_mix(h1, h2, 28i64); fp_usize(h1, h2, k)
+    }
+}
+
+fn fp_tm(h1: &mut i64, h2: &mut i64, tm: Tm) {
+    match(tm) {
+        Tm::Ret(a) => fp_mix(h1, h2, 1i64); fp_atom(h1, h2, a),
+        Tm::Let(r, n) => fp_mix(h1, h2, 2i64); fp_rhs(h1, h2, r); fp_usize(h1, h2, n),
+        Tm::Call(f, s, n) => fp_mix(h1, h2, 3i64); fp_atom(h1, h2, f); fp_span(h1, h2, s); fp_usize(h1, h2, n),
+        Tm::Tail(f, s) => fp_mix(h1, h2, 4i64); fp_atom(h1, h2, f); fp_span(h1, h2, s),
+        Tm::Handle(r, ops, cls, th, n) => fp_mix(h1, h2, 5i64); fp_usize(h1, h2, r); fp_span(h1, h2, ops); fp_span(h1, h2, cls); fp_atom(h1, h2, th); fp_usize(h1, h2, n),
+        Tm::Raise(o, s) => fp_mix(h1, h2, 6i64); fp_usize(h1, h2, o); fp_span(h1, h2, s),
+        Tm::Perform(o, s, n) => fp_mix(h1, h2, 7i64); fp_usize(h1, h2, o); fp_span(h1, h2, s); fp_usize(h1, h2, n),
+        Tm::Label(th, n) => fp_mix(h1, h2, 8i64); fp_atom(h1, h2, th); fp_usize(h1, h2, n),
+        Tm::HandleTail(r, ops, cls, th) => fp_mix(h1, h2, 9i64); fp_usize(h1, h2, r); fp_span(h1, h2, ops); fp_span(h1, h2, cls); fp_atom(h1, h2, th),
+        Tm::LabelTail(th) => fp_mix(h1, h2, 10i64); fp_atom(h1, h2, th),
+        Tm::Guard(c, th, n) => fp_mix(h1, h2, 11i64); fp_atom(h1, h2, c); fp_atom(h1, h2, th); fp_usize(h1, h2, n),
+        Tm::GuardTail(c, th) => fp_mix(h1, h2, 12i64); fp_atom(h1, h2, c); fp_atom(h1, h2, th),
+        Tm::Cancel(a, n) => fp_mix(h1, h2, 13i64); fp_atom(h1, h2, a); fp_usize(h1, h2, n),
+        Tm::Cell(i, th, n) => fp_mix(h1, h2, 14i64); fp_atom(h1, h2, i); fp_atom(h1, h2, th); fp_usize(h1, h2, n),
+        Tm::CellTail(i, th) => fp_mix(h1, h2, 15i64); fp_atom(h1, h2, i); fp_atom(h1, h2, th),
+        Tm::CellL(l, i, th, n) => fp_mix(h1, h2, 16i64); fp_laid(h1, h2, l); fp_atom(h1, h2, i); fp_atom(h1, h2, th); fp_usize(h1, h2, n),
+        Tm::CellTailL(l, i, th) => fp_mix(h1, h2, 17i64); fp_laid(h1, h2, l); fp_atom(h1, h2, i); fp_atom(h1, h2, th),
+        Tm::Lend(u, r, th, pre, post, n) => fp_mix(h1, h2, 18i64); fp_mix(h1, h2, if(u) { 1i64 } else { 0i64 }); fp_atom(h1, h2, r); fp_atom(h1, h2, th); fp_span(h1, h2, pre); fp_span(h1, h2, post); fp_usize(h1, h2, n),
+        Tm::Mem(op, s, n) => fp_mix(h1, h2, 19i64); fp_memop(h1, h2, op); fp_span(h1, h2, s); fp_usize(h1, h2, n),
+        Tm::Host(id, s, n) => fp_mix(h1, h2, 20i64); fp_usize(h1, h2, id); fp_span(h1, h2, s); fp_usize(h1, h2, n)
+    }
+}
+
+fn fp_pat(h1: &mut i64, h2: &mut i64, pat: Pat) {
+    match(pat) {
+        Pat::Wild => fp_mix(h1, h2, 1i64),
+        Pat::Bind => fp_mix(h1, h2, 2i64),
+        Pat::Int(k) => fp_mix(h1, h2, 3i64); fp_i128(h1, h2, k),
+        Pat::Ctor(tag, s) => fp_mix(h1, h2, 4i64); fp_usize(h1, h2, tag); fp_span(h1, h2, s)
+    }
+}
+
+fn fp_lay(h1: &mut i64, h2: &mut i64, lay: Lay) {
+    match(lay) {
+        Lay::Int(bits, signed) => fp_mix(h1, h2, 1i64); fp_usize(h1, h2, bits); fp_mix(h1, h2, if(signed) { 1i64 } else { 0i64 }),
+        Lay::Fields(tag, s) => fp_mix(h1, h2, 2i64); fp_usize(h1, h2, tag); fp_span(h1, h2, s),
+        Lay::Tagged(s) => fp_mix(h1, h2, 3i64); fp_span(h1, h2, s),
+        Lay::Addr => fp_mix(h1, h2, 4i64),
+        Lay::Pointer => fp_mix(h1, h2, 5i64),
+        Lay::Boxed(k) => fp_mix(h1, h2, 6i64); fp_usize(h1, h2, k),
+        Lay::Callable => fp_mix(h1, h2, 7i64),
+        Lay::Held => fp_mix(h1, h2, 8i64),
+        Lay::Nothing => fp_mix(h1, h2, 9i64)
+    }
+}
+
 fn fp_str(h1: &mut i64, h2: &mut i64, s: &str) {
     let bs = s.as_bytes();
     fp_mix(h1, h2, bs.len() as i64);
@@ -499,45 +685,74 @@ fn fp_str(h1: &mut i64, h2: &mut i64, s: &str) {
 // Fast 128-bit content fingerprint of a Core `Compiled` unit (for x86-64 `.o` caching).
 pub fn program_fingerprint(c: &Compiled) -> (i64, i64) {
     let p = &c.program;
-    let (mut h1, mut h2) = (1469598103934665603i64, 3735928559i64);
+    // True 64-bit FNV-1a offset basis (0xcbf29ce484222325 = -3750763034362895579i64).
+    let (mut h1, mut h2) = (0i64 - 3750763034362895579i64, 3735928559i64);
     fp_mix(&mut h1, &mut h2, if(p.has_main) { 1i64 } else { 0i64 });
-    fp_mix(&mut h1, &mut h2, p.main as i64);
-    fp_mix(&mut h1, &mut h2, p.fns.len() as i64);
-    for_n(p.fns.len()) { i => fp_mix(&mut h1, &mut h2, p.fns[i].start as i64); fp_mix(&mut h1, &mut h2, p.fns[i].len as i64) };
-    fp_mix(&mut h1, &mut h2, p.clauses.len() as i64);
-    for_n(p.clauses.len()) { i => let cl = p.clauses[i]; fp_mix(&mut h1, &mut h2, cl.body as i64); fp_mix(&mut h1, &mut h2, cl.pats.start as i64); fp_mix(&mut h1, &mut h2, cl.pats.len as i64) };
-    fp_mix(&mut h1, &mut h2, p.tms.len() as i64);
-    for_n(p.tms.len()) { i =>
-        match(p.tms[i]) {
-            Tm::Ret(_) => fp_mix(&mut h1, &mut h2, 1i64),
-            Tm::Let(_, n) => fp_mix(&mut h1, &mut h2, 2i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Call(_, s, n) => fp_mix(&mut h1, &mut h2, 3i64); fp_mix(&mut h1, &mut h2, s.start as i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Tail(_, s) => fp_mix(&mut h1, &mut h2, 4i64); fp_mix(&mut h1, &mut h2, s.start as i64),
-            Tm::Mem(_, s, n) => fp_mix(&mut h1, &mut h2, 5i64); fp_mix(&mut h1, &mut h2, s.start as i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Host(id, s, n) => fp_mix(&mut h1, &mut h2, 6i64); fp_mix(&mut h1, &mut h2, id as i64); fp_mix(&mut h1, &mut h2, s.len as i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Handle(r, _, _, _, n) => fp_mix(&mut h1, &mut h2, 7i64); fp_mix(&mut h1, &mut h2, r as i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Perform(o, s, n) => fp_mix(&mut h1, &mut h2, 8i64); fp_mix(&mut h1, &mut h2, o as i64); fp_mix(&mut h1, &mut h2, s.len as i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::Cell(_, _, n) => fp_mix(&mut h1, &mut h2, 9i64); fp_mix(&mut h1, &mut h2, n as i64),
-            Tm::CellL(_, _, _, n) => fp_mix(&mut h1, &mut h2, 10i64); fp_mix(&mut h1, &mut h2, n as i64),
-            _ => fp_mix(&mut h1, &mut h2, 11i64)
-        }
+    fp_usize(&mut h1, &mut h2, p.main);
+    fp_usize(&mut h1, &mut h2, p.fns.len());
+    for_n(p.fns.len()) { i => fp_span(&mut h1, &mut h2, p.fns[i]) };
+    fp_usize(&mut h1, &mut h2, p.clauses.len());
+    for_n(p.clauses.len()) { i =>
+        let cl = p.clauses[i];
+        fp_usize(&mut h1, &mut h2, cl.body);
+        fp_span(&mut h1, &mut h2, cl.pats);
+        fp_span(&mut h1, &mut h2, cl.lays);
+        fp_span(&mut h1, &mut h2, cl.plain)
     };
-    fp_mix(&mut h1, &mut h2, p.atoms.len() as i64);
-    for_n(p.atoms.len()) { i =>
-        match(p.atoms[i]) {
-            Atom::Var(v) => fp_mix(&mut h1, &mut h2, 1i64); fp_mix(&mut h1, &mut h2, int_and(v, 9223372036854775807usize) as i64),
-            Atom::Int(k) => fp_mix(&mut h1, &mut h2, 2i64); fp_mix(&mut h1, &mut h2, int_and(k, 9223372036854775807i128) as i64)
-        }
-    };
-    fp_mix(&mut h1, &mut h2, p.nums.len() as i64);
-    for_n(p.nums.len()) { i => fp_mix(&mut h1, &mut h2, int_and(p.nums[i], 9223372036854775807usize) as i64) };
-    fp_mix(&mut h1, &mut h2, p.statics.len() as i64);
-    for_n(p.statics.len()) { i => fp_mix(&mut h1, &mut h2, p.statics[i].start as i64); fp_mix(&mut h1, &mut h2, p.statics[i].len as i64) };
-    fp_mix(&mut h1, &mut h2, p.texts.len() as i64);
+    fp_usize(&mut h1, &mut h2, p.pats.len());
+    for_n(p.pats.len()) { i => fp_pat(&mut h1, &mut h2, p.pats[i]) };
+    fp_usize(&mut h1, &mut h2, p.tms.len());
+    for_n(p.tms.len()) { i => fp_tm(&mut h1, &mut h2, p.tms[i]) };
+    fp_usize(&mut h1, &mut h2, p.atoms.len());
+    for_n(p.atoms.len()) { i => fp_atom(&mut h1, &mut h2, p.atoms[i]) };
+    fp_usize(&mut h1, &mut h2, p.nums.len());
+    for_n(p.nums.len()) { i => fp_usize(&mut h1, &mut h2, p.nums[i]) };
+    fp_usize(&mut h1, &mut h2, p.pairs.len());
+    for_n(p.pairs.len()) { i => fp_usize(&mut h1, &mut h2, p.pairs[i].0); fp_usize(&mut h1, &mut h2, p.pairs[i].1) };
+    fp_usize(&mut h1, &mut h2, p.laids.len());
+    for_n(p.laids.len()) { i => fp_laid(&mut h1, &mut h2, p.laids[i]) };
+    fp_usize(&mut h1, &mut h2, p.flags.len());
+    for_n(p.flags.len()) { i => fp_mix(&mut h1, &mut h2, if(p.flags[i]) { 1i64 } else { 0i64 }) };
+    fp_usize(&mut h1, &mut h2, p.lays.len());
+    for_n(p.lays.len()) { i => fp_lay(&mut h1, &mut h2, p.lays[i]) };
+    fp_usize(&mut h1, &mut h2, p.lay_fields.len());
+    for_n(p.lay_fields.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_fields[i].0); fp_usize(&mut h1, &mut h2, p.lay_fields[i].1) };
+    fp_usize(&mut h1, &mut h2, p.lay_ctors.len());
+    for_n(p.lay_ctors.len()) { i => fp_usize(&mut h1, &mut h2, p.lay_ctors[i].0); fp_span(&mut h1, &mut h2, p.lay_ctors[i].1) };
+    fp_usize(&mut h1, &mut h2, p.statics.len());
+    for_n(p.statics.len()) { i => fp_span(&mut h1, &mut h2, p.statics[i]) };
+    fp_usize(&mut h1, &mut h2, p.texts.len());
     for_n(p.texts.len()) { i => fp_str(&mut h1, &mut h2, p.texts[i].as_str()) };
-    fp_mix(&mut h1, &mut h2, p.exports.len() as i64);
-    for_n(p.exports.len()) { i => fp_mix(&mut h1, &mut h2, p.exports[i].fn_id as i64); fp_mix(&mut h1, &mut h2, p.exports[i].export_kind as i64); fp_str(&mut h1, &mut h2, p.exports[i].sym.as_str()) };
-    fp_mix(&mut h1, &mut h2, c.ctors.len() as i64);
+    fp_usize(&mut h1, &mut h2, p.drops.len());
+    for_n(p.drops.len()) { i => fp_usize(&mut h1, &mut h2, p.drops[i].0); fp_usize(&mut h1, &mut h2, p.drops[i].1) };
+    fp_usize(&mut h1, &mut h2, p.names.len());
+    for_n(p.names.len()) { i => fp_str(&mut h1, &mut h2, p.names[i].as_str()) };
+    fp_span(&mut h1, &mut h2, p.main_lays);
+    fp_usize(&mut h1, &mut h2, p.boxes.len());
+    for_n(p.boxes.len()) { i => fp_usize(&mut h1, &mut h2, p.boxes[i].0); fp_laid(&mut h1, &mut h2, p.boxes[i].1) };
+    fp_usize(&mut h1, &mut h2, p.sigs.len());
+    for_n(p.sigs.len()) { i =>
+        let sg = p.sigs[i];
+        fp_mix(&mut h1, &mut h2, if(sg.known) { 1i64 } else { 0i64 });
+        fp_span(&mut h1, &mut h2, sg.params);
+        fp_span(&mut h1, &mut h2, sg.caps);
+        fp_laid(&mut h1, &mut h2, sg.ret);
+        fp_mix(&mut h1, &mut h2, if(sg.ret_plain) { 1i64 } else { 0i64 });
+        fp_span(&mut h1, &mut h2, sg.attrs);
+        fp_usize(&mut h1, &mut h2, sg.inline_hint)
+    };
+    fp_usize(&mut h1, &mut h2, p.exports.len());
+    for_n(p.exports.len()) { i =>
+        let ex = &p.exports[i];
+        fp_usize(&mut h1, &mut h2, ex.fn_id);
+        fp_usize(&mut h1, &mut h2, ex.export_kind);
+        fp_mix(&mut h1, &mut h2, if(ex.is_pub) { 1i64 } else { 0i64 });
+        fp_i128(&mut h1, &mut h2, ex.ret_kind);
+        fp_usize(&mut h1, &mut h2, ex.param_kinds.len());
+        for_n(ex.param_kinds.len()) { j => fp_i128(&mut h1, &mut h2, ex.param_kinds[j]) };
+        fp_str(&mut h1, &mut h2, ex.sym.as_str())
+    };
+    fp_usize(&mut h1, &mut h2, c.ctors.len());
     for_n(c.ctors.len()) { i => fp_str(&mut h1, &mut h2, c.ctors[i].as_str()) };
     (h1, h2)
 }

@@ -22,7 +22,7 @@ pub struct Unchecked { none: () }
 impl Use<[0, *]> for Unchecked {}
 #[lang(Reflect)]
 pub trait Reflect {
-    const INFO: TypeInfo;
+    fn raw_info(Unchecked) -> TypeInfo
     fn describe_as(&Self, Bool, Unchecked) -> Described
     fn set_from(&mut Self, &str, &str, Bool, Unchecked) -> Result<Described, String>
 }
@@ -72,6 +72,24 @@ pub fn reflect_is(path: &str, name: &str) -> Bool { path == name }
 pub fn reflect_refused(message: &'static str) -> Result<Described, String> { Err(String::from(message)) }
 #[lang(reflect_no_field)]
 pub fn reflect_no_field(path: &str, ctor: &'static str) -> Result<Described, String> { Err(String::from("no field `") + path + "` in `" + ctor + "`") }
+// Value-passing metadata & description builders used by Stage-2 synthesized `Reflect` impls.
+pub fn reflect_variants_new() -> Vec<VariantInfo> { Vec::new() }
+pub fn reflect_variant_add(mut vs: Vec<VariantInfo>, name: &'static str, fields: Vec<FieldInfo>) -> Vec<VariantInfo> {
+    Vec::push(&mut vs, VariantInfo { name: name, fields: fields }); vs
+}
+pub fn reflect_finfo_new() -> Vec<FieldInfo> { Vec::new() }
+pub fn reflect_finfo_add(mut fs: Vec<FieldInfo>, name: &'static str, type_name: &'static str, public: Bool) -> Vec<FieldInfo> {
+    Vec::push(&mut fs, FieldInfo { name: name, type_name: type_name, public: public }); fs
+}
+pub fn reflect_make_info(name: &'static str, is_enum: Bool, public: Bool, variants: Vec<VariantInfo>) -> TypeInfo {
+    TypeInfo { name: name, kind: if(is_enum) { KindEnum } else { KindStruct }, public: public, variants: variants }
+}
+pub fn reflect_fields_new() -> Vec<(&'static str, Described)> { Vec::new() }
+pub fn reflect_field_add(mut fields: Vec<(&'static str, Described)>, name: &'static str, value: Described) -> Vec<(&'static str, Described)> {
+    Vec::push(&mut fields, (name, value)); fields
+}
+pub fn reflect_make_struct_val(name: &'static str, fields: Vec<(&'static str, Described)>) -> Described { StructValue(name, fields) }
+pub fn reflect_make_opaque_val(name: &'static str) -> Described { OpaqueValue(name) }
 // (A description without what is not `pub`.)
 pub fn public_fields(fields: Vec<FieldInfo>) -> Vec<FieldInfo> {
     let mut fields = fields;
@@ -99,8 +117,8 @@ fn public_each(left: Vec<VariantInfo>, out: &mut Vec<VariantInfo>) {
         None => match(Vec::finish_empty(left)) { Ok(_) => (), Err(rest) => public_each(rest, out) }
     }
 }
-pub fn type_info<T>() -> TypeInfo where T: Reflect { public_only(<T as Reflect>::INFO) }
-pub unsafe fn type_info_unchecked<T>() -> TypeInfo where T: Reflect { <T as Reflect>::INFO }
+pub fn type_info<T>() -> TypeInfo where T: Reflect { public_only(<T as Reflect>::raw_info(Unchecked { none: () })) }
+pub unsafe fn type_info_unchecked<T>() -> TypeInfo where T: Reflect { <T as Reflect>::raw_info(Unchecked { none: () }) }
 pub fn describe<T>(v: &T) -> Described where T: Reflect { <T as Reflect>::describe_as(v, false, Unchecked { none: () }) }
 pub unsafe fn describe_unchecked<T>(v: &T) -> Described where T: Reflect { <T as Reflect>::describe_as(v, true, Unchecked { none: () }) }
 // A field set from text: `"200"`, `"true"`; what it was set to.
@@ -117,16 +135,123 @@ pub fn reflect_whole(text: &str, low: i64, high: i64) -> Result<i64, &'static st
     }
 }
 impl Reflect for i64 {
-    const INFO: TypeInfo = TypeInfo { name: "i64", kind: KindWhole, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "i64", kind: KindWhole, public: true, variants: Vec::new() } }
     fn describe_as(v: &i64, all: Bool, token: Unchecked) -> Described { WholeValue(*v) }
     fn set_from(v: &mut i64, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
         match(reflect_int(text)) { Some(n) => *v = n; Ok(WholeValue(n)), None => Err(String::from("not a whole number")) }
     }
 }
+impl Reflect for i8 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "i8", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &i8, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut i8, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, -128i64, 127i64)) { Ok(n) => *v = n as i8; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for i16 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "i16", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &i16, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut i16, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, -32768i64, 32767i64)) { Ok(n) => *v = n as i16; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for i32 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "i32", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &i32, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut i32, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, -2147483648i64, 2147483647i64)) { Ok(n) => *v = n as i32; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for isize {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "isize", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &isize, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut isize, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_int(text)) { Some(n) => *v = n as isize; Ok(WholeValue(n)), None => Err(String::from("not a whole number")) }
+    }
+}
+impl Reflect for u8 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "u8", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &u8, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut u8, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, 0i64, 255i64)) { Ok(n) => *v = n as u8; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for u16 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "u16", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &u16, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut u16, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, 0i64, 65535i64)) { Ok(n) => *v = n as u16; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for u32 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "u32", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &u32, all: Bool, token: Unchecked) -> Described { WholeValue(*v as i64) }
+    fn set_from(v: &mut u32, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_whole(text, 0i64, 4294967295i64)) { Ok(n) => *v = n as u32; Ok(WholeValue(n)), Err(e) => Err(String::from(e)) }
+    }
+}
+impl Reflect for u64 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "u64", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &u64, all: Bool, token: Unchecked) -> Described {
+        if(*v <= 9223372036854775807u64) { WholeValue(*v as i64) } else { TextValue(to_string(v)) }
+    }
+    fn set_from(v: &mut u64, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<u64 as FromStr>::from_str(text)) {
+            Ok(n) => *v = n; Ok(if(n <= 9223372036854775807u64) { WholeValue(n as i64) } else { TextValue(to_string(&n)) }),
+            Err(_) => Err(String::from("not a valid u64"))
+        }
+    }
+}
+impl Reflect for usize {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "usize", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &usize, all: Bool, token: Unchecked) -> Described {
+        if(*v <= 9223372036854775807usize) { WholeValue(*v as i64) } else { TextValue(to_string(v)) }
+    }
+    fn set_from(v: &mut usize, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<usize as FromStr>::from_str(text)) {
+            Ok(n) => *v = n; Ok(if(n <= 9223372036854775807usize) { WholeValue(n as i64) } else { TextValue(to_string(&n)) }),
+            Err(_) => Err(String::from("not a valid usize"))
+        }
+    }
+}
+impl Reflect for i128 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "i128", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &i128, all: Bool, token: Unchecked) -> Described {
+        if(*v >= (-9223372036854775807i128 - 1i128) and { *v <= 9223372036854775807i128 }) { WholeValue(*v as i64) }
+        else { TextValue(to_string(v)) }
+    }
+    fn set_from(v: &mut i128, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<i128 as FromStr>::from_str(text)) {
+            Ok(n) => *v = n; Ok(if(n >= (-9223372036854775807i128 - 1i128) and { n <= 9223372036854775807i128 }) { WholeValue(n as i64) } else { TextValue(to_string(&n)) }),
+            Err(_) => Err(String::from("not a valid i128"))
+        }
+    }
+}
+impl Reflect for u128 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "u128", kind: KindWhole, public: true, variants: Vec::new() } }
+    fn describe_as(v: &u128, all: Bool, token: Unchecked) -> Described {
+        if(*v <= 9223372036854775807u128) { WholeValue(*v as i64) } else { TextValue(to_string(v)) }
+    }
+    fn set_from(v: &mut u128, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<u128 as FromStr>::from_str(text)) {
+            Ok(n) => *v = n; Ok(if(n <= 9223372036854775807u128) { WholeValue(n as i64) } else { TextValue(to_string(&n)) }),
+            Err(_) => Err(String::from("not a valid u128"))
+        }
+    }
+}
+// A flag, `Bool`, is set from `true` or `false` too (what the implementation
+// for every `Result` cannot make of its parts): this one is the narrower.
+impl Reflect for Result<(), ()> {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "Bool", kind: KindFlag, public: true, variants: Vec::new() } }
+    fn describe_as(v: &Result<(), ()>, all: Bool, token: Unchecked) -> Described { match(v) { Ok(_) => FlagValue(true), Err(_) => FlagValue(false) } }
+    fn set_from(v: &mut Result<(), ()>, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(reflect_bool(text)) { Some(b) => *v = b; Ok(FlagValue(b)), None => Err(String::from("not true or false")) }
+    }
+}
 // (`Option<T>` is `Result<T, ()>`, and `Bool` is `Result<(), ()>`: one of
 // those is said as what it is, a flag.)
 impl<T, E> Reflect for Result<T, E> where T: Reflect, E: Reflect {
-    const INFO: TypeInfo = type_info_of("Result", KindEnum, true, [variant_info("Ok", [field_info("0", "T", true)]), variant_info("Err", [field_info("0", "E", true)])]);
+    fn raw_info(token: Unchecked) -> TypeInfo { type_info_of("Result", KindEnum, true, [variant_info("Ok", [field_info("0", "T", true)]), variant_info("Err", [field_info("0", "E", true)])]) }
     fn describe_as(v: &Result<T, E>, all: Bool, token: Unchecked) -> Described {
         match(v) {
             Ok(x) => match(reflect_describe(x, all, token)) { NoValue => FlagValue(true), d => StructValue("Ok", fields_of([("0", d)])) },
@@ -137,32 +262,28 @@ impl<T, E> Reflect for Result<T, E> where T: Reflect, E: Reflect {
         match(v) { Ok(x) => if(path == "0") { reflect_set(x, text, all, token) } else { Err(String::from("no field")) }, Err(x) => if(path == "0") { reflect_set(x, text, all, token) } else { Err(String::from("no field")) } }
     }
 }
-// A flag, `Bool`, is set from `true` or `false` too (what the implementation
-// for every `Result` cannot make of its parts): this one is the narrower.
-impl Reflect for Result<(), ()> {
-    const INFO: TypeInfo = type_info_of("Result", KindEnum, true, [variant_info("Ok", [field_info("0", "T", true)]), variant_info("Err", [field_info("0", "E", true)])]);
-    fn describe_as(v: &Result<(), ()>, all: Bool, token: Unchecked) -> Described { match(v) { Ok(_) => FlagValue(true), Err(_) => FlagValue(false) } }
-    fn set_from(v: &mut Result<(), ()>, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
-        match(reflect_bool(text)) { Some(b) => *v = b; Ok(FlagValue(b)), None => Err(String::from("not true or false")) }
-    }
-}
 impl Reflect for () {
-    const INFO: TypeInfo = TypeInfo { name: "()", kind: KindStruct, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "()", kind: KindStruct, public: true, variants: Vec::new() } }
     fn describe_as(v: &(), all: Bool, token: Unchecked) -> Described { NoValue }
     fn set_from(v: &mut (), path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { Err(String::from("`()` is not set from text")) }
 }
 impl Reflect for String {
-    const INFO: TypeInfo = TypeInfo { name: "String", kind: KindText, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "String", kind: KindText, public: true, variants: Vec::new() } }
     fn describe_as(v: &String, all: Bool, token: Unchecked) -> Described { TextValue(clone(v)) }
     fn set_from(v: &mut String, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { *v = String::from(text); Ok(TextValue(String::from(text))) }
 }
+impl<'a> Reflect for &'a str {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "str", kind: KindText, public: true, variants: Vec::new() } }
+    fn describe_as(v: &&'a str, all: Bool, token: Unchecked) -> Described { TextValue(String::from(*v)) }
+    fn set_from(v: &mut &'a str, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { Err(String::from("a string slice is not set from text")) }
+}
 impl<T, N> Reflect for [T; N] where T: Reflect, N: Known {
-    const INFO: TypeInfo = TypeInfo { name: "Array", kind: KindList, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "Array", kind: KindList, public: true, variants: Vec::new() } }
     fn describe_as(v: &[T; N], all: Bool, token: Unchecked) -> Described { ListValue(described_each(v, all, token)) }
     fn set_from(v: &mut [T; N], path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { Err(String::from("an array is not set from text")) }
 }
 impl<T> Reflect for Vec<T> where T: Reflect {
-    const INFO: TypeInfo = TypeInfo { name: "Vec", kind: KindList, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "Vec", kind: KindList, public: true, variants: Vec::new() } }
     fn describe_as(v: &Vec<T>, all: Bool, token: Unchecked) -> Described { ListValue(described_each(v, all, token)) }
     fn set_from(v: &mut Vec<T>, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { Err(String::from("a list is not set from text")) }
 }
@@ -174,12 +295,21 @@ fn described_each<A, T>(v: &A, all: Bool, token: Unchecked) -> Vec<Described> wh
     out
 }
 impl Reflect for f64 {
-    const INFO: TypeInfo = TypeInfo { name: "f64", kind: KindFloat, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "f64", kind: KindFloat, public: true, variants: Vec::new() } }
     fn describe_as(v: &f64, all: Bool, token: Unchecked) -> Described { FloatValue(*v) }
-    fn set_from(v: &mut f64, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> { Err(String::from("a float is not set from text")) }
+    fn set_from(v: &mut f64, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<f64 as FromStr>::from_str(text)) { Ok(x) => *v = x; Ok(FloatValue(x)), Err(_) => Err(String::from("not a float")) }
+    }
+}
+impl Reflect for f32 {
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "f32", kind: KindFloat, public: true, variants: Vec::new() } }
+    fn describe_as(v: &f32, all: Bool, token: Unchecked) -> Described { FloatValue(f64_of(f64_widen(f32_bits(*v), 0))) }
+    fn set_from(v: &mut f32, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
+        match(<f32 as FromStr>::from_str(text)) { Ok(x) => *v = x; Ok(FloatValue(f64_of(f64_widen(f32_bits(x), 0)))), Err(_) => Err(String::from("not a float")) }
+    }
 }
 impl Reflect for char {
-    const INFO: TypeInfo = TypeInfo { name: "char", kind: KindChar, public: true, variants: Vec::new() };
+    fn raw_info(token: Unchecked) -> TypeInfo { TypeInfo { name: "char", kind: KindChar, public: true, variants: Vec::new() } }
     fn describe_as(v: &char, all: Bool, token: Unchecked) -> Described { CharValue(*v) }
     fn set_from(v: &mut char, path: &str, text: &str, all: Bool, token: Unchecked) -> Result<Described, String> {
         let mut cs = text.chars();

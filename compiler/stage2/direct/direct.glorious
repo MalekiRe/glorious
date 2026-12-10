@@ -18,12 +18,12 @@ use crate::front::names::{
 use crate::front::names::model::{ftree, V_PUB};
 use crate::front::names::scope::{path_text};
 use crate::front::hir::{
-    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, LIB_LOCAL_BASE, ensure_body, any_hex_sub, for_hex_sub,
+    Hir, HExpr, HStmt, HPat, HSpan, HNONE, HEMPTY, LIB_LOCAL_BASE, ensure_body, any_hex_sub, for_hex_sub, each_kid,
     borrow_mut, borrow_stars as hir_borrow_stars, BLK_PLAIN, BLK_CONST, BLK_LABEL, BLK_MOVE, CLO_ARMS
 };
 use crate::front::types::{Cx, check_library_item};
 use crate::front::types::model::{
-    find, strip_refs, kid, parts, fn_params, fn_ret, fn_row, callable, reference, tuple, push_node, subst, show,
+    find, strip_refs, kid, parts, fn_params, fn_ret, fn_row, callable, reference, tuple, con, push_node, subst, show,
     T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_RIGID, T_LIFE, T_PARAM, T_EFF, T_ROW, T_ASSOC, NONE
 };
 use crate::front::types::declare::{BoundI, fn_sig, impl_fn_sig, method_sig, ctor_info, type_info, trait_info, lookup, last_name_token, type_children, inherent_lookup};
@@ -216,7 +216,8 @@ struct LowerEnv {
     free_fns_by_name: HashMap<i64, Vec<usize>>, consts_by_name: HashMap<i64, Vec<usize>>,
     prune_ops: Bool, performed_ops: HashMap<usize, Bool>, pending_arms: Vec<PendingOpArm>,
     handle_ops: Vec<Vec<(usize, usize)>>, next_hop_id: usize,
-    used_mark: Vec<usize>, lib_used_mark: Vec<usize>, used_gen: usize
+    used_mark: Vec<usize>, lib_used_mark: Vec<usize>, used_gen: usize,
+    reflect_trait: usize, reflect_specs: HashMap<String, (usize, usize)>, reflect_seq: usize
 }
 
 fn bytes_hash(b: &[u8]) -> i64 { fold_n(b.len(), b.len() as i64) { h, i => combine(h, int(b[i])) } }
@@ -543,6 +544,9 @@ fn self_matches_tuple_from(cx: &Cx, pat: usize, tup: usize, off: usize) -> Bool 
         pn.n == rem and { all_of(rem) { i => self_matches(cx, cx.s.kids[pn.a + i], cx.s.kids[tn.a + off + i]) } }
     } else { false }
 }
+fn is_flex_arg(cx: &Cx, t: usize) -> Bool {
+    t == NONE or { let k = cx.s.nodes[find(&cx.s, t)].k; k == T_PARAM or { k == T_VAR } or { k == T_LIFE } or { k == T_RIGID } }
+}
 fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     when(pat == NONE or { concrete == NONE }) { return(false, @self_matches) };
     let (px, ax) = (find(&cx.s, pat), find(&cx.s, concrete));
@@ -551,7 +555,14 @@ fn self_matches(cx: &Cx, pat: usize, concrete: usize) -> Bool {
     else if(is_spread_ty(cx, px)) { self_matches(cx, cx.s.kids[pn.a], ax) }
     else if(is_spread_ty(cx, ax)) { self_matches(cx, px, cx.s.kids[an.a]) }
     else if(is_cons_ty(cx, px)) { an.k == T_TUPLE and { an.n >= 1 } and { self_matches_tuple_from(cx, px, ax, 0) } }
-    else if(pn.k == T_CON and { an.k == T_CON }) { let (ph, ah) = (&cx.s.heads[pn.h], &cx.s.heads[an.h]); (ph.decl != NONE and { ph.decl == ah.decl }) or { ph.name.as_str() == ah.name.as_str() } }
+    else if(pn.k == T_CON and { an.k == T_CON }) {
+        let (ph, ah) = (&cx.s.heads[pn.h], &cx.s.heads[an.h]);
+        ((ph.decl != NONE and { ph.decl == ah.decl }) or { ph.name.as_str() == ah.name.as_str() })
+            and { pn.n != an.n or { all_of(pn.n) { i =>
+                let (pk, ak) = (cx.s.kids[pn.a + i], cx.s.kids[an.a + i]);
+                is_flex_arg(cx, pk) or { is_flex_arg(cx, ak) } or { self_matches(cx, pk, ak) }
+            } } }
+    }
     else if(pn.k == T_TUPLE and { an.k == T_TUPLE }) { pn.n == an.n and { all_of(pn.n) { i => self_matches(cx, cx.s.kids[pn.a + i], cx.s.kids[an.a + i]) } } }
     else if(pn.k == T_FN and { an.k == T_FN }) { pn.n == an.n }
     else if(pn.k == T_REF and { an.k == T_REF }) { self_matches(cx, kid(&cx.s, px, 0), kid(&cx.s, ax, 0)) } else { false }
@@ -645,6 +656,9 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
     let mut found_md = NONE;
     each_impl_for(cx, trait_hint) { ii => found_md = default_method_at(p, cx, le, ii, trait_hint, base, mname); found_md == NONE };
     when(found_md != NONE) { let sig = method_sig(p, cx, found_md); return(method_res(cx, ensure_default_method_at(p, cx, le, found_md, base, call_ty_store), sig.ty), @resolve_method_call) };
+    when(le.reflect_trait != NONE and { trait_hint == le.reflect_trait } and { mname == "raw_info" or { mname == "describe_as" } or { mname == "set_from" } }) {
+        when(synthesize_reflect_method(p, cx, le, base, mname)) { (fid, fty, rd) => return(Some((fid, fty, rd)), @resolve_method_call) }
+    };
     when(trait_hint == NONE) {
         let found_u = find_in_bucket(&le.free_fns_by_name, mh) { d =>
             p.decls[d].name.as_str() == mname and { let ps0 = fn_params(&cx.s, fn_sig(p, cx, d).ty); ps0.len() > 0 and { self_matches(cx, strip_refs(&cx.s, ps0[0]), base) } }
@@ -657,6 +671,371 @@ fn resolve_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, recv_store_ty
 fn ensure_default_method_at(p: &Source, cx: &mut Cx, le: &mut LowerEnv, mdecl: usize, self_store_ty: usize, call_ty_store: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
     let (sig, self_res) = (method_sig(p, cx, mdecl), resolve_deep(cx, le, self_store_ty, 0));
     intern_method_spec(p, cx, le, 2, mdecl, str_cat(("%def_", p.decls[mdecl].global.as_str())), mdecl, NONE, sig.ty, sig.gstart, sig.glen, 1, vec1(self_res), self_res, call_ty_store)
+}
+
+// ---------------------------------------------------------------- Stage-2 `std::reflect` synthesis
+
+fn lower_str_val(le: &LowerEnv, anf: &mut OpenAnf, s: &str) -> (Atom, usize) / {CoreEmit} {
+    let bs = s.as_bytes();
+    let mut out = Vec::with_capacity(bs.len());
+    for_n(bs.len()) { i => Vec::push(&mut out, bs[i]) };
+    lower_static_bytes(le, anf, out)
+}
+
+fn find_std_reflect_decl(p: &Source, name: &str) -> usize {
+    let want = str_cat(("std::reflect::", name));
+    find_idx(p.decls.len()) { d =>
+        p.decls[d].kind == K_FN and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == want.as_str() }
+    } else { NONE }
+}
+
+fn find_std_reflect_type(p: &Source, name: &str) -> usize {
+    let want = str_cat(("std::reflect::", name));
+    find_idx(p.decls.len()) { d =>
+        p.decls[d].kind == K_TYPE and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == want.as_str() }
+    } else { NONE }
+}
+
+fn call_reflect_helper(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf, hname: &str, args: Vec<Atom>) -> (Atom, usize) / {CoreEmit, LowerErr} {
+    let d = find_std_reflect_decl(p, hname);
+    when(d == NONE) { abort_lower(str_cat(("direct: missing std::reflect::", hname))) };
+    let sig = fn_sig(p, cx, d);
+    let rty = lower_ty(p, cx, le, fn_ret(&cx.s, sig.ty));
+    let (fid, fty) = ensure_fn_at(p, cx, le, d, sig.ty);
+    let fa = anf_closure(anf, fid, Vec::new(), fty);
+    (anf_call(anf, fa, args, fty, rty), rty)
+}
+
+fn reflect_helper_ret_ty(p: &Source, cx: &mut Cx, le: &mut LowerEnv, hname: &str) -> usize / {CoreEmit, LowerErr} {
+    let d = find_std_reflect_decl(p, hname);
+    when(d == NONE) { abort_lower(str_cat(("direct: missing std::reflect::", hname))) };
+    lower_ty(p, cx, le, fn_ret(&cx.s, fn_sig(p, cx, d).ty))
+}
+
+fn next_refl_fn(le: &mut LowerEnv, prefix: &str) -> OpenFn / {CoreEmit} {
+    let id = le.reflect_seq; le.reflect_seq = id + 1;
+    open_fn(str_cat((prefix, id)))
+}
+
+fn collect_reflect_ctor_fields(p: &Source, cx: &mut Cx, le: &LowerEnv, ctor_decl: usize, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool) -> Vec<(String, String, usize, Bool)> {
+    let ci = ctor_info(p, cx, ctor_decl);
+    let ftup = if(type_args.len() > 0) { subst(&mut cx.s, ci.fields, type_args) } else { ci.fields };
+    let ftys = parts(&cx.s, find(&cx.s, ftup));
+    let mut out: Vec<(String, String, usize, Bool)> = Vec::new();
+    let (file, node) = (p.decls[ctor_decl].file, p.decls[ctor_decl].node);
+    when(file != NAMES_NO) {
+        let t = ftree(p, file);
+        when(match(Tree::child(t, node, Kind::RecordFields)) { Some(r) => Some(r), None => Tree::child(t, node, Kind::TupleFields) }) { h =>
+            let named = t.nodes[h].kind == Kind::RecordFields;
+            let mut fi = 0usize;
+            each_kid(t, h) { fn_n =>
+                when(t.nodes[fn_n].kind == Kind::Field) {
+                    let fname = if(named) { String::from(Tree::name_text(t, fn_n)) } else { fi.to_string() };
+                    let fpub = if(is_enum) { type_is_pub } else { Tree::is_pub(t, fn_n) };
+                    let fst = if(fi < ftys.len()) { resolve_deep(cx, le, ftys[fi], 0) } else { cx.s.unit };
+                    let ftname = show(&cx.s, fst, false);
+                    Vec::push(&mut out, (fname, ftname, fst, fpub));
+                    fi = fi + 1
+                }
+            }
+        }
+    };
+    out
+}
+
+fn emit_describe_field_step(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    cur_fields: Atom, v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    fi: usize, fname: &str, ftname: &str, fst: usize,
+    is_tagged_enum: Bool, ctag: usize, described_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let f_core_ty = lower_ty(p, cx, le, fst);
+    let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
+    let fp_a = if(is_tagged_enum) {
+        anf_mem(anf, MemOp::Focus, vec3(v_a, Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_self_ty, f_ref_ty)
+    } else {
+        anf_mem(anf, MemOp::Focus, vec2(v_a, Atom::Int(fi as i128)), ref_self_ty, f_ref_ty)
+    };
+    let dval = match(resolve_method_call(p, cx, le, fst, "describe_as", le.reflect_trait, NONE)) {
+        Some((dfid, dfty, _)) =>
+            let fa = anf_closure(anf, dfid, Vec::new(), dfty);
+            anf_call(anf, fa, vec3(fp_a, all_a, tok_a), dfty, described_ty),
+        None =>
+            let (ot_a, _) = lower_str_val(le, anf, ftname);
+            call_reflect_helper(p, cx, le, anf, "reflect_make_opaque_val", vec1(ot_a)).0
+    };
+    let (fn_a, _) = lower_str_val(le, anf, fname);
+    call_reflect_helper(p, cx, le, anf, "reflect_field_add", vec3(cur_fields, fn_a, dval)).0
+}
+
+fn emit_describe_ctor_body(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    ctor_decl: usize, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    is_tagged_enum: Bool, described_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let (mut fields_a, fields_ty) = call_reflect_helper(p, cx, le, anf, "reflect_fields_new", Vec::new());
+    let fields = collect_reflect_ctor_fields(p, cx, le, ctor_decl, type_args, is_enum, type_is_pub);
+    let ctag = ctor_tag_of(p, le, ctor_decl);
+    for_n(fields.len()) { fi =>
+        let f = &fields[fi];
+        let (fname, ftname, fst, fpub) = (f.0.as_str(), f.1.as_str(), f.2, f.3);
+        if(fpub) {
+            fields_a = emit_describe_field_step(p, cx, le, anf, fields_a, v_a, all_a, tok_a, ref_self_ty, fi, fname, ftname, fst, is_tagged_enum, ctag, described_ty)
+        } else {
+            let mut bfn = next_refl_fn(le, "%refl_df_");
+            let mut at = open_anf(5);
+            let added = emit_describe_field_step(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, fi, fname, ftname, fst, is_tagged_enum, ctag, described_ty);
+            finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.true_tag))), finish_anf_ret(&mut at, added));
+            let mut af = open_anf(5);
+            finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.false_tag))), finish_anf_ret(&mut af, Atom::Var(1)));
+            let caps = Vec::from_array([fields_a, v_a, all_a, tok_a]);
+            let ctys = Vec::from_array([fields_ty, ref_self_ty, le.bool_ty, unchecked_ty]);
+            fields_a = close_fn_call1(anf, bfn, caps, ctys, le.bool_ty, all_a, fields_ty).0
+        }
+    };
+    let (cn_a, _) = lower_str_val(le, anf, p.decls[ctor_decl].name.as_str());
+    call_reflect_helper(p, cx, le, anf, "reflect_make_struct_val", vec2(cn_a, fields_a)).0
+}
+
+fn emit_describe_all_ctors(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    type_name: &str, ctors: &Vec<usize>, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    described_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    if(ctors.len() == 0) {
+        let (tn_a, _) = lower_str_val(le, anf, type_name);
+        call_reflect_helper(p, cx, le, anf, "reflect_make_opaque_val", vec1(tn_a)).0
+    } else if(ctors.len() == 1) {
+        emit_describe_ctor_body(p, cx, le, anf, v_a, all_a, tok_a, ref_self_ty, ctors[0], type_args, is_enum, type_is_pub, false, described_ty, unchecked_ty)
+    } else {
+        let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
+        let mut sw = next_refl_fn(le, "%refl_dsw_");
+        for_n(ctors.len()) { ci =>
+            let ctag = ctor_tag_of(p, le, ctors[ci]);
+            let mut ai = open_anf(4);
+            let res = emit_describe_ctor_body(p, cx, le, &mut ai, Atom::Var(1), Atom::Var(2), Atom::Var(3), ref_self_ty, ctors[ci], type_args, is_enum, type_is_pub, true, described_ty, unchecked_ty);
+            finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Int(ctag as i128)))), finish_anf_ret(&mut ai, res))
+        };
+        let mut af = open_anf(4);
+        let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+        let opq = call_reflect_helper(p, cx, le, &mut af, "reflect_make_opaque_val", vec1(tn_a)).0;
+        finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Wild))), finish_anf_ret(&mut af, opq));
+        let caps = vec3(v_a, all_a, tok_a);
+        let ctys = vec3(ref_self_ty, le.bool_ty, unchecked_ty);
+        close_fn_call1(anf, sw, caps, ctys, le.int_ty, tag_a, described_ty).0
+    }
+}
+
+fn emit_set_one_field(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    fi: usize, fst: usize, is_tagged_enum: Bool, ctag: usize, setout_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    let f_core_ty = lower_ty(p, cx, le, fst);
+    let f_ref_ty = emit_ty(Ty::Ref(f_core_ty));
+    let fp_a = if(is_tagged_enum) {
+        anf_mem(anf, MemOp::Focus, vec3(v_a, Atom::Int(fi as i128), Atom::Int(ctag as i128)), ref_self_ty, f_ref_ty)
+    } else {
+        anf_mem(anf, MemOp::Focus, vec2(v_a, Atom::Int(fi as i128)), ref_self_ty, f_ref_ty)
+    };
+    match(resolve_method_call(p, cx, le, fst, "set_from", le.reflect_trait, NONE)) {
+        Some((sfid, sfty, _)) =>
+            let (empty_a, _) = lower_str_val(le, anf, "");
+            let fa = anf_closure(anf, sfid, Vec::new(), sfty);
+            anf_call(anf, fa, Vec::from_array([fp_a, empty_a, text_a, all_a, tok_a]), sfty, setout_ty),
+        None =>
+            let (ms_a, _) = lower_str_val(le, anf, "field cannot be set from text");
+            call_reflect_helper(p, cx, le, anf, "reflect_refused", vec1(ms_a)).0
+    }
+}
+
+fn emit_set_ctor_fields(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, path_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    ctor_name: &str, fields: &Vec<(String, String, usize, Bool)>, fi: usize,
+    is_tagged_enum: Bool, ctag: usize, setout_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    when(fi >= fields.len()) {
+        let (cn_a, _) = lower_str_val(le, anf, ctor_name);
+        return(call_reflect_helper(p, cx, le, anf, "reflect_no_field", vec2(path_a, cn_a)).0, @emit_set_ctor_fields)
+    };
+    let f = &fields[fi];
+    let (fname, fst, fpub) = (f.0.as_str(), f.2, f.3);
+    let (fn_a, _) = lower_str_val(le, anf, fname);
+    let (eq_a, _) = call_reflect_helper(p, cx, le, anf, "reflect_is", vec2(path_a, fn_a));
+    let mut bfn = next_refl_fn(le, "%refl_sf_");
+    // True branch: field name matches.
+    let mut at = open_anf(6);
+    let t_res = if(fpub) {
+        emit_set_one_field(p, cx, le, &mut at, Atom::Var(1), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, fi, fst, is_tagged_enum, ctag, setout_ty)
+    } else {
+        let mut pfn = next_refl_fn(le, "%refl_sp_");
+        let mut pa = open_anf(5);
+        let ok_set = emit_set_one_field(p, cx, le, &mut pa, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, fi, fst, is_tagged_enum, ctag, setout_ty);
+        finish_clause(&mut pfn, open_clause(vec1(emit_bool_pat(le.true_tag))), finish_anf_ret(&mut pa, ok_set));
+        let mut pb = open_anf(5);
+        let msg = str_cat(("`", fname, "` is private: set it with `set_field_unchecked`"));
+        let (ms_a, _) = lower_str_val(le, &mut pb, msg.as_str());
+        let refused = call_reflect_helper(p, cx, le, &mut pb, "reflect_refused", vec1(ms_a)).0;
+        finish_clause(&mut pfn, open_clause(vec1(emit_bool_pat(le.false_tag))), finish_anf_ret(&mut pb, refused));
+        let pcaps = Vec::from_array([Atom::Var(1), Atom::Var(3), Atom::Var(4), Atom::Var(5)]);
+        let pctys = Vec::from_array([ref_self_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        close_fn_call1(&mut at, pfn, pcaps, pctys, le.bool_ty, Atom::Var(4), setout_ty).0
+    };
+    finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.true_tag))), finish_anf_ret(&mut at, t_res));
+    // False branch: try next field.
+    let mut af = open_anf(6);
+    let f_res = emit_set_ctor_fields(p, cx, le, &mut af, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, ctor_name, fields, fi + 1, is_tagged_enum, ctag, setout_ty, unchecked_ty);
+    finish_clause(&mut bfn, open_clause(vec1(emit_bool_pat(le.false_tag))), finish_anf_ret(&mut af, f_res));
+    let caps = Vec::from_array([v_a, path_a, text_a, all_a, tok_a]);
+    let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+    close_fn_call1(anf, bfn, caps, ctys, le.bool_ty, eq_a, setout_ty).0
+}
+
+fn emit_set_all_ctors(
+    p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut OpenAnf,
+    v_a: Atom, path_a: Atom, text_a: Atom, all_a: Atom, tok_a: Atom, ref_self_ty: usize,
+    type_name: &str, ctors: &Vec<usize>, type_args: &Vec<usize>, is_enum: Bool, type_is_pub: Bool,
+    setout_ty: usize, unchecked_ty: usize
+) -> Atom / {CoreEmit, LowerErr} {
+    if(ctors.len() == 0) {
+        let (tn_a, _) = lower_str_val(le, anf, type_name);
+        call_reflect_helper(p, cx, le, anf, "reflect_no_field", vec2(path_a, tn_a)).0
+    } else if(ctors.len() == 1) {
+        let fields = collect_reflect_ctor_fields(p, cx, le, ctors[0], type_args, is_enum, type_is_pub);
+        emit_set_ctor_fields(p, cx, le, anf, v_a, path_a, text_a, all_a, tok_a, ref_self_ty, p.decls[ctors[0]].name.as_str(), &fields, 0, false, ctor_tag_of(p, le, ctors[0]), setout_ty, unchecked_ty)
+    } else {
+        let tag_a = anf_mem(anf, MemOp::Tag, vec1(v_a), ref_self_ty, le.int_ty);
+        let mut sw = next_refl_fn(le, "%refl_ssw_");
+        for_n(ctors.len()) { ci =>
+            let ctag = ctor_tag_of(p, le, ctors[ci]);
+            let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], type_args, is_enum, type_is_pub);
+            let mut ai = open_anf(6);
+            let res = emit_set_ctor_fields(p, cx, le, &mut ai, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, p.decls[ctors[ci]].name.as_str(), &fields, 0, true, ctag, setout_ty, unchecked_ty);
+            finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Int(ctag as i128)))), finish_anf_ret(&mut ai, res))
+        };
+        let mut af = open_anf(6);
+        let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+        let nf = call_reflect_helper(p, cx, le, &mut af, "reflect_no_field", vec2(Atom::Var(2), tn_a)).0;
+        finish_clause(&mut sw, open_clause(vec1(emit_pat(Pat::Wild))), finish_anf_ret(&mut af, nf));
+        let caps = Vec::from_array([v_a, path_a, text_a, all_a, tok_a]);
+        let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        close_fn_call1(anf, sw, caps, ctys, le.int_ty, tag_a, setout_ty).0
+    }
+}
+
+fn synthesize_reflect_method(p: &Source, cx: &mut Cx, le: &mut LowerEnv, base: usize, mname: &str) -> Option<(usize, usize, usize)> / {CoreEmit, LowerErr} {
+    let bx = find(&cx.s, base);
+    let bn = cx.s.nodes[bx];
+    when(bn.k != T_CON) { return(None, @synthesize_reflect_method) };
+    let decl = cx.s.heads[bn.h].decl;
+    when(decl == NONE or { p.decls[decl].kind != K_TYPE } or { p.decls[decl].file == NAMES_NO }) { return(None, @synthesize_reflect_method) };
+    let nk = Tree::kind(ftree(p, p.decls[decl].file), p.decls[decl].node);
+    when(nk != Kind::Struct and { nk != Kind::Enum }) { return(None, @synthesize_reflect_method) };
+    let self_core_ty = lower_ty(p, cx, le, bx);
+    let key = str_cat((mname, "#", self_core_ty));
+    let rd = if(mname == "raw_info") { 0usize } else { 1usize };
+    when(HashMap::get(&le.reflect_specs, &key)) { pair => return(Some((pair.0, pair.1, rd)), @synthesize_reflect_method) };
+    let uc_decl = find_std_reflect_type(p, "Unchecked");
+    when(uc_decl == NONE) { return(None, @synthesize_reflect_method) };
+    let uc_head = type_info(p, cx, uc_decl).head;
+    let uc_st = con(&mut cx.s, uc_head, &Vec::new());
+    let unchecked_ty = lower_ty(p, cx, le, uc_st);
+    let ref_self_ty = emit_ty(Ty::Ref(self_core_ty));
+    let type_name = p.decls[decl].name.as_str();
+    let is_enum = nk == Kind::Enum;
+    let type_is_pub = p.decls[decl].vis == V_PUB;
+    let ctors = ctors_of_type(le, decl);
+    let type_args = parts(&cx.s, bx);
+    let (saved_r, saved_p, saved_s, saved_ct) = (
+        replace(&mut le.cur_rigids, Vec::new()), replace(&mut le.cur_params, Vec::new()),
+        le.cur_self_ty, replace(&mut le.cur_ct_binds, Vec::new())
+    );
+    le.cur_self_ty = NONE;
+    let fid = reserve_fn(str_cat(("%reflect_", mname, "_", type_name, "_", self_core_ty)));
+    let res_pair = if(mname == "raw_info") {
+        let ret_ty = reflect_helper_ret_ty(p, cx, le, "reflect_make_info");
+        let fty = emit_ty(Ty::Fn(emit_ty_list(vec1(unchecked_ty)), ret_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(1);
+        let (mut vs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_variants_new", Vec::new());
+        for_n(ctors.len()) { ci =>
+            let (mut fs_a, _) = call_reflect_helper(p, cx, le, &mut anf, "reflect_finfo_new", Vec::new());
+            let fields = collect_reflect_ctor_fields(p, cx, le, ctors[ci], &type_args, is_enum, type_is_pub);
+            for_n(fields.len()) { fi =>
+                let f = &fields[fi];
+                let (fn_a, _) = lower_str_val(le, &mut anf, f.0.as_str());
+                let (ft_a, _) = lower_str_val(le, &mut anf, f.1.as_str());
+                let (fp_a, _) = lower_bool(le, &mut anf, f.3);
+                fs_a = call_reflect_helper(p, cx, le, &mut anf, "reflect_finfo_add", Vec::from_array([fs_a, fn_a, ft_a, fp_a])).0
+            };
+            let (cn_a, _) = lower_str_val(le, &mut anf, p.decls[ctors[ci]].name.as_str());
+            vs_a = call_reflect_helper(p, cx, le, &mut anf, "reflect_variant_add", vec3(vs_a, cn_a, fs_a)).0
+        };
+        let (tn_a, _) = lower_str_val(le, &mut anf, type_name);
+        let (ie_a, _) = lower_bool(le, &mut anf, is_enum);
+        let (tp_a, _) = lower_bool(le, &mut anf, type_is_pub);
+        let res = call_reflect_helper(p, cx, le, &mut anf, "reflect_make_info", Vec::from_array([tn_a, ie_a, tp_a, vs_a])).0;
+        finish_clause(&mut ofn, open_clause(vec1(emit_pat(Pat::Wild))), finish_anf_ret(&mut anf, res));
+        let _ = close_fn(ofn, Vec::new(), vec1(unchecked_ty), ret_ty);
+        (fid, fty)
+    } else if(mname == "describe_as") {
+        let described_ty = reflect_helper_ret_ty(p, cx, le, "reflect_make_opaque_val");
+        let ptys = vec3(ref_self_ty, le.bool_ty, unchecked_ty);
+        let fty = emit_ty(Ty::Fn(emit_ty_list(copy_vec(&ptys)), described_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(3);
+        let res = if(type_is_pub) {
+            emit_describe_all_ctors(p, cx, le, &mut anf, Atom::Var(0), Atom::Var(1), Atom::Var(2), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, described_ty, unchecked_ty)
+        } else {
+            let mut vfn = next_refl_fn(le, "%refl_dv_");
+            let mut at = open_anf(4);
+            let shown = emit_describe_all_ctors(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, described_ty, unchecked_ty);
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.true_tag))), finish_anf_ret(&mut at, shown));
+            let mut af = open_anf(4);
+            let (tn_a, _) = lower_str_val(le, &mut af, type_name);
+            let opq = call_reflect_helper(p, cx, le, &mut af, "reflect_make_opaque_val", vec1(tn_a)).0;
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.false_tag))), finish_anf_ret(&mut af, opq));
+            close_fn_call1(&mut anf, vfn, vec3(Atom::Var(0), Atom::Var(1), Atom::Var(2)), vec3(ref_self_ty, le.bool_ty, unchecked_ty), le.bool_ty, Atom::Var(1), described_ty).0
+        };
+        let pats = vec3(emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild));
+        finish_clause(&mut ofn, open_clause(pats), finish_anf_ret(&mut anf, res));
+        let _ = close_fn(ofn, Vec::new(), ptys, described_ty);
+        (fid, fty)
+    } else {
+        let setout_ty = reflect_helper_ret_ty(p, cx, le, "reflect_refused");
+        let ptys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+        let fty = emit_ty(Ty::Fn(emit_ty_list(copy_vec(&ptys)), setout_ty));
+        HashMap::insert(&mut le.reflect_specs, clone(&key), (fid, fty));
+        let mut ofn = open_fn_reserved(fid);
+        let mut anf = open_anf(5);
+        let res = if(type_is_pub) {
+            emit_set_all_ctors(p, cx, le, &mut anf, Atom::Var(0), Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, setout_ty, unchecked_ty)
+        } else {
+            let mut vfn = next_refl_fn(le, "%refl_sv_");
+            let mut at = open_anf(6);
+            let shown = emit_set_all_ctors(p, cx, le, &mut at, Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4), Atom::Var(5), ref_self_ty, type_name, &ctors, &type_args, is_enum, type_is_pub, setout_ty, unchecked_ty);
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.true_tag))), finish_anf_ret(&mut at, shown));
+            let mut af = open_anf(6);
+            let msg = str_cat(("`", type_name, "` is private: set it with `set_field_unchecked`"));
+            let (ms_a, _) = lower_str_val(le, &mut af, msg.as_str());
+            let refused = call_reflect_helper(p, cx, le, &mut af, "reflect_refused", vec1(ms_a)).0;
+            finish_clause(&mut vfn, open_clause(vec1(emit_bool_pat(le.false_tag))), finish_anf_ret(&mut af, refused));
+            let caps = Vec::from_array([Atom::Var(0), Atom::Var(1), Atom::Var(2), Atom::Var(3), Atom::Var(4)]);
+            let ctys = Vec::from_array([ref_self_ty, le.strref_ty, le.strref_ty, le.bool_ty, unchecked_ty]);
+            close_fn_call1(&mut anf, vfn, caps, ctys, le.bool_ty, Atom::Var(3), setout_ty).0
+        };
+        let pats = Vec::from_array([emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild), emit_pat(Pat::Wild)]);
+        finish_clause(&mut ofn, open_clause(pats), finish_anf_ret(&mut anf, res));
+        let _ = close_fn(ofn, Vec::new(), ptys, setout_ty);
+        (fid, fty)
+    };
+    le.cur_rigids = saved_r; le.cur_params = saved_p; le.cur_self_ty = saved_s; le.cur_ct_binds = saved_ct;
+    Some((res_pair.0, res_pair.1, rd))
 }
 fn index_cx_tables(cx: &Cx, le: &mut LowerEnv, b0: usize, c0: usize) {
     for_range(b0, cx.all_bind_tys.len()) { i => let (f, ba, ty) = cx.all_bind_tys[i]; HashMap::insert(&mut le.bind_tys, expr_key(f, ba), ty); () };
@@ -892,10 +1271,43 @@ fn lower_builtin_name(p: &Source, cx: &mut Cx, le: &mut LowerEnv, anf: &mut Open
 fn lower_known_value(p: &Source, cx: &Cx, le: &LowerEnv, fc: &FnCtx, t: &Tree, cst: usize, pos: usize) -> (Atom, usize) / {LowerErr} {
     match(known_value_in_env(cx, le, t, cst)) { Some(v) => (Atom::Int(v), le.int_ty), None => abort_at(p, fc.file, pos, String::from("direct: unresolved Known::VALUE")) }
 }
-fn resolve_trait_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, mdecl: usize, callee: usize, args: &Vec<usize>, e: usize, pos: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
+fn resolve_qualified_self_ty(p: &Source, cx: &mut Cx, le: &LowerEnv, fc: &FnCtx, sty: usize) -> usize {
+    when(sty == HNONE) { return(NONE, @resolve_qualified_self_ty) };
+    let t = ftree(p, fc.file);
+    let nk = Tree::kind(t, sty);
+    when(nk == Kind::TupleType and { type_children(t, sty).len() == 0 }) { return(cx.s.unit, @resolve_qualified_self_ty) };
+    let htok = last_name_token(t, sty);
+    when(htok == NONE) { return(NONE, @resolve_qualified_self_ty) };
+    let nm = Tree::token_text(t, htok);
+    when(nm == "Self" and { le.cur_self_ty != NONE }) { return(resolve_deep(cx, le, le.cur_self_ty, 0), @resolve_qualified_self_ty) };
+    when(find_idx(le.cur_rigids.len()) { i => le.cur_rigids[i].0 < cx.s.names.len() and { cx.s.names[le.cur_rigids[i].0].as_str() == nm } }) { i =>
+        return(resolve_deep(cx, le, le.cur_rigids[i].1, 0), @resolve_qualified_self_ty)
+    };
+    when(refers_at(p, fc.file, t.tokens[htok].start)) { tgt => match(tgt) {
+        Target::Declared(td) =>
+            let d = if(p.decls[td].kind == K_CTOR) { p.decls[td].owner } else { td };
+            when(p.decls[d].kind == K_TYPE) {
+                let mut targs = Vec::new();
+                when(Tree::child(t, sty, Kind::TypeArgs)) { ta =>
+                    let kids = type_children(t, ta);
+                    for_n(kids.len()) { k => let a = resolve_qualified_self_ty(p, cx, le, fc, kids[k]); when(a != NONE) { Vec::push(&mut targs, a) } }
+                };
+                let d_head = type_info(p, cx, d).head;
+                return(con(&mut cx.s, d_head, &targs), @resolve_qualified_self_ty)
+            },
+        _ => ()
+    } };
+    when(find_idx(cx.s.heads.len()) { i => cx.s.heads[i].decl == NONE and { cx.s.heads[i].name.as_str() == nm } }) { i =>
+        return(con(&mut cx.s, i, &Vec::new()), @resolve_qualified_self_ty)
+    };
+    if(le.cur_params.len() == 1 and { le.cur_params[0] != NONE }) { resolve_deep(cx, le, le.cur_params[0], 0) } else { NONE }
+}
+fn resolve_trait_method_call_with_self(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, mdecl: usize, callee: usize, args: &Vec<usize>, e: usize, pos: usize, qself: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
     let msig_ty = method_sig(p, cx, mdecl).ty;
     let sidx = method_self_arg_idx(cx, msig_ty);
-    let recv_st = if(sidx != NONE and { sidx < args.len() }) {
+    let recv_st = if(qself != NONE) {
+        qself
+    } else if(sidx != NONE and { sidx < args.len() }) {
         expr_store_ty(cx, args[sidx])
     } else {
         let mut rtargs: Vec<usize> = Vec::new();
@@ -908,6 +1320,9 @@ fn resolve_trait_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &Fn
         Some((fid, fty, _)) => (fid, fty),
         None => let rdeep = resolve_deep(cx, le, recv_st, 0); let rs = if(rdeep != NONE) { show(&cx.s, rdeep, true) } else { String::from("NONE") }; abort_at(p, fc.file, pos, str_cat(("direct: unresolved trait method ", mname, " for ", rs.as_str())))
     }
+}
+fn resolve_trait_method_call(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &FnCtx, mdecl: usize, callee: usize, args: &Vec<usize>, e: usize, pos: usize) -> (usize, usize) / {CoreEmit, LowerErr} {
+    resolve_trait_method_call_with_self(p, cx, le, fc, mdecl, callee, args, e, pos, NONE)
 }
 
 fn lower_decl_expr(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, anf: &mut OpenAnf, e: usize, d: usize, tok: usize, cst: usize) -> (Atom, usize) / {CoreEmit, LowerErr} {
@@ -1216,12 +1631,13 @@ fn lower_expr_raw(p: &Source, cx: &mut Cx, le: &mut LowerEnv, fc: &mut FnCtx, an
                     let found_c = find_in_bucket(&le.consts_by_name, name_hash(mtxt)) { ci => p.decls[ci].name.as_str() == mtxt and { p.decls[ci].own_type.as_str() == htxt or { p.decls[ci].global.as_str() == want_g.as_str() } } };
                     if(found_c != NONE) { anf_const_call(p, cx, le, anf, found_c) } else { abort_at(p, fc.file, mpos, str_cat(("direct: unresolved type path expr ", want_g.as_str()))) }
             } },
-        HExpr::Qualified(_, _, d, args_sp, tok) =>
+        HExpr::Qualified(sty, _, d, args_sp, tok) =>
             let tpos = tok_start(t, tok);
             if(d == HNONE) { abort_at(p, fc.file, tpos, String::from("direct: unresolved qualified expr")) }
             else if(args_sp.len > 0 and { p.decls[d].kind == K_METHOD }) {
                 let (args, rty) = (hir_ids(cx, args_sp), expr_ty(p, cx, le, e));
-                let (fid, fty) = resolve_trait_method_call(p, cx, le, fc, d, HNONE, &args, e, tpos);
+                let qself = resolve_qualified_self_ty(p, cx, le, fc, sty);
+                let (fid, fty) = resolve_trait_method_call_with_self(p, cx, le, fc, d, HNONE, &args, e, tpos, qself);
                 lower_fn_call(p, cx, le, fc, anf, fid, fty, &args, NONE, rty)
             } else { lower_decl_expr(p, cx, le, fc, anf, e, d, tok, cst) },
         HExpr::Tuple(sp) =>
@@ -2906,7 +3322,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             borrowed_lids: HashMap::new(),
             impl_fns_by_name: HashMap::new(), trait_methods: HashMap::new(), free_fns_by_name: HashMap::new(), consts_by_name: HashMap::new(),
             prune_ops: not(lib_mode), performed_ops: HashMap::new(), pending_arms: Vec::new(), handle_ops: Vec::new(), next_hop_id: 10000,
-            used_mark: Vec::filled(p.locals.len(), 0), lib_used_mark: Vec::new(), used_gen: 0
+            used_mark: Vec::filled(p.locals.len(), 0), lib_used_mark: Vec::new(), used_gen: 0,
+            reflect_trait: NONE, reflect_specs: HashMap::new(), reflect_seq: 0
         };
         record_ctor_name(0, String::from("()")); index_cx_tables(cx, &mut le, 0, 0);
         for_n(cx.impl_fns.len()) { j =>
@@ -2931,7 +3348,8 @@ pub fn lower_direct_opts(p: &mut Source, cx: &mut Cx, lib_mode: Bool) -> DirectO
             else if(dk == K_TYPE) {
                 let nm = p.decls[d].name.as_str();
                 if(nm == "Result") { le.bool_decl = d } else if(nm == "StrRef") { le.strref_decl = d } else if(nm == "String") { le.string_decl = d } else if(nm == "PtrMut") { ptr_mut_decl = d } else if(nm == "Ptr") { ptr_decl = d } else when(nm == "UnsafeCell") { uc_decl = d }
-            } else when(dk == K_FN) {
+            } else if(dk == K_TRAIT and { p.decls[d].file != NAMES_NO } and { p.files[p.decls[d].file].library } and { p.decls[d].global.as_str() == "std::reflect::Reflect" }) { le.reflect_trait = d }
+            else when(dk == K_FN) {
                 when(p.decls[d].own_type.len() == 0) { HashMap::push_at(&mut le.free_fns_by_name, name_hash(p.decls[d].name.as_str()), d) };
                 when(p.decls[d].global.as_str() == "main") { main_decl = d };
                 let key = p.decls[d].file * 1000000 + p.decls[d].node;
