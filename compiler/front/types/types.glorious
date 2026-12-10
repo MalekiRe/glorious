@@ -10,14 +10,14 @@ pub use declare::{Cx, TErr};
 
 use std::vec::{Vec};
 use std::host::{FileRead, FileWrite, read_file, write_file_atomic};
-use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree, each_own_tok};
+use crate::front::syntax::{Kind, Tree, line_col, ast_hash_text, ast_hex, encode_tree, decode_tree, each_own_tok, each_kid, own_has_text};
 use crate::front::lex::{Kind as TokenKind};
 use crate::front::names::{Program, File, resolve, read_program_ext, read_program_synth, NO};
 use crate::front::names::{K_FN, K_METHOD, K_BLOCK_FN, K_CONST, K_TYPE, K_CTOR, K_OP};
 use crate::front::names::model::{ftree, V_PUB};
-use crate::front::types::model::{param, tuple, find, parts, T_CON, T_TUPLE, T_FN, T_REF};
+use crate::front::types::model::{param, tuple, find, parts, is_cons, fn_params, fn_ret, fn_row, callable, subst, T_CON, T_TUPLE, T_FN, T_REF};
 use crate::front::types::declare::{new_cx, collect_impls, fn_sig, impl_fn_sig, method_sig, trait_info, ctor_info, type_children, fail, BoundI};
-use crate::front::types::infer::{check_fn, const_type, check_const_val_keep, impl_subsumes, neg_matches_ty};
+use crate::front::types::infer::{check_fn, const_type, check_const_val, check_const_val_keep, impl_subsumes, head_subsumes, impls_overlap, neg_matches_ty, eval_const_decl, eval_all_const_blocks};
 
 pub fn impl_fn_name(p: &Program, cx: &Cx, ii: usize, fname: &str) -> String {
     let im = cx.impls[ii]; let head = show(&cx.s, im.self_ty, false);
@@ -105,7 +105,7 @@ fn tuple_text() -> String {
             push_parts(&mut out, ("impl", &gen, " SplitFirst for ", &t, " { type First = A; type Rest = ", &rt, "; fn split_first(t: ", &t, ") -> (A, ", &rt, ") { () } }\n"))
         };
         push_parts(&mut out, (
-            ("impl<", &wf, "> Apply<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO> { fn apply_parts(f: &TF, t: ", &t, ") -> TO { () } }\n"),
+            ("impl<", &wf, ", TE: EffectRow> Apply<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = TE> { type Effects = TE; fn apply_parts(f: &TF, t: ", &t, ") -> TO / TE { () } }\n"),
             ("impl<", &wf, "> ApplyWaiting<TF, TO> for ", &t, " where TF: Fn<", &t, ", Output = TO, Effects = {std::thread::Threads}> { fn apply_parts_waiting(f: &TF, t: ", &t, ") -> TO / {std::thread::Threads} { () } }\n")
         ))
     };
@@ -134,8 +134,32 @@ fn check_default_method(p: &Program, cx: &mut Cx, decl: usize) {
 
 fn check_impl_fn(p: &Program, cx: &mut Cx, j: usize) {
     let (ii, node) = cx.impl_fns[j]; let im = cx.impls[ii];
-    when(Tree::fn_body(ftree(p, im.file), node).is_some()) {
-        let (sig, name) = (impl_fn_sig(p, cx, j), impl_fn_name(p, cx, ii, Tree::name_text(ftree(p, im.file), node)));
+    let t = ftree(p, im.file);
+    when(Tree::fn_body(t, node).is_some()) {
+        let mname = String::from(Tree::name_text(t, node));
+        let (mut sig, name) = (impl_fn_sig(p, cx, j), impl_fn_name(p, cx, ii, mname.as_str()));
+        let has_explicit_row = match(Tree::child(t, node, Kind::RetType)) {
+            Some(r) => Tree::child(t, r, Kind::EffectRow).is_some(),
+            None => false
+        };
+        when(im.trait_decl != NONE and { not(has_explicit_row) }) {
+            let tr_m = find_idx(p.decls.len()) { d => p.decls[d].kind == K_METHOD and { p.decls[d].owner == im.trait_decl } and { p.decls[d].name.as_str() == mname.as_str() } } else { NONE };
+            when(tr_m != NONE) {
+                let tr_sig = method_sig(p, cx, tr_m);
+                let (tr_es, _) = fn_row(&cx.s, tr_sig.ty);
+                when(tr_es.len() > 0) {
+                    let mut tr_args = Vec::from_array([im.self_ty]);
+                    let im_ap = parts(&cx.s, find(&cx.s, im.args));
+                    for_n(im_ap.len()) { k => Vec::push(&mut tr_args, im_ap[k]) };
+                    let inst_es = map_n(tr_es.len()) { k => subst(&mut cx.s, tr_es[k], &tr_args) };
+                    let sx = find(&cx.s, sig.ty);
+                    when(cx.s.nodes[sx].k == T_FN) {
+                        let (ps, r, srow) = (fn_params(&cx.s, sx), fn_ret(&cx.s, sx), cx.s.nodes[sx].row);
+                        sig.ty = callable(&mut cx.s, &ps, r, &inst_es, srow)
+                    }
+                }
+            }
+        };
         check_fn(p, cx, im.file, im.module, node, name, sig, sig.self_ty, im.bstart, im.blen, true)
     }
 }
@@ -218,13 +242,30 @@ fn check_impl_coherence(p: &Program, cx: &mut Cx) {
             for_range(a + 1, n_impls) { b =>
                 let imb = cx.impls[b];
                 when(imb.trait_decl == ima.trait_decl and { imb.node != NONE } and { not(p.files[ima.file].library) or { not(p.files[imb.file].library) } }) {
-                    when(impl_subsumes(cx, a, b) and { impl_subsumes(cx, b, a) }) {
+                    let (ab, ba) = (impl_subsumes(cx, a, b), impl_subsumes(cx, b, a));
+                    if(ab and { ba }) {
                         let (err_f, err_n) = if(not(p.files[imb.file].library)) { (imb.file, imb.node) } else { (ima.file, ima.node) };
                         let (at, _) = Tree::span(ftree(p, err_f), err_n);
                         let tn = clone(&p.decls[ima.trait_decl].name);
                         let sn = show(&cx.s, imb.self_ty, false);
                         cx.err_stmt = NONE;
                         fail(cx, err_f, at, str_cat(("`", &tn, "` is implemented twice for `", &sn, "`")))
+                    } else when(not(ab) and { not(ba) } and {
+                        (head_subsumes(cx, a, b) and { head_subsumes(cx, b, a) } and { cx.s.nodes[find(&cx.s, ima.args)].n == 0 }) or {
+                            ima.blen == 0 and { imb.blen == 0 } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, ima.self_ty)])) } and { not(is_cons(&cx.s, cx.s.nodes[find(&cx.s, imb.self_ty)])) } and { impls_overlap(cx, a, b) }
+                        }
+                    }) {
+                        let has_join = any_of(n_impls) { c =>
+                            c != a and { c != b } and { cx.impls[c].trait_decl == ima.trait_decl } and { cx.impls[c].node != NONE } and { impl_subsumes(cx, a, c) } and { impl_subsumes(cx, b, c) }
+                        };
+                        when(not(has_join)) {
+                            let (err_f, err_n) = if(not(p.files[imb.file].library)) { (imb.file, imb.node) } else { (ima.file, ima.node) };
+                            let (at, _) = Tree::span(ftree(p, err_f), err_n);
+                            let tn = clone(&p.decls[ima.trait_decl].name);
+                            let sn = show(&cx.s, imb.self_ty, false);
+                            cx.err_stmt = NONE;
+                            fail(cx, err_f, at, str_cat(("`impl ", &tn, " for ", &sn, "`: some type fits this and another implementation of `", &tn, "` both, and neither asks more of it than the other: say which is for those, with an implementation for just them")))
+                        }
                     }
                 }
             };
@@ -249,12 +290,27 @@ fn check_op_quantities(p: &Program, cx: &mut Cx) {
         let f = p.decls[d].file;
         when(p.decls[d].kind == K_OP and { f != NO } and { not(p.files[f].library) }) {
             let (t, node) = (ftree(p, f), p.decls[d].node);
+            let is_never = match(Tree::child(t, node, Kind::RetType)) {
+                Some(r) => let tys = type_children(t, r); tys.len() > 0 and { Tree::kind(t, tys[0]) == Kind::NeverType },
+                None => false
+            };
+            when(is_never) {
+                let mut has_borrow = false;
+                when(Tree::child(t, node, Kind::Params)) { ps =>
+                    let last = ps + t.nodes[ps].size;
+                    for_range(ps, last + 1) { k =>
+                        when(t.nodes[k].kind == Kind::RefType and { not(own_has_text(t, k, "'static")) }) { has_borrow = true }
+                    }
+                };
+                when(has_borrow) {
+                    let (at_o, _) = Tree::span(t, node);
+                    let onm = clone(&p.decls[d].name);
+                    cx.err_stmt = NONE;
+                    fail(cx, f, at_o, str_cat(("the operation `", &onm, "` does not return, so its performer is gone before an arm runs: what it is given cannot borrow")))
+                }
+            };
             when(Tree::child(t, node, Kind::Quantity)) { q =>
                 let (at, _) = Tree::span(t, q);
-                let is_never = match(Tree::child(t, node, Kind::RetType)) {
-                    Some(r) => let tys = type_children(t, r); tys.len() > 0 and { Tree::kind(t, tys[0]) == Kind::NeverType },
-                    None => false
-                };
                 let (mut bad_hi, mut hi_nonzero, mut idx) = (false, false, 0);
                 each_own_tok(t, q) { ti =>
                     let txt = Tree::token_text(t, ti);
@@ -320,9 +376,18 @@ fn check_inner(p: &Program, record_hover: Bool) -> Cx {
     check_op_quantities(p, &mut cx);
     check_pub_privacy(p, &mut cx);
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(f != NO and { not(p.files[f].library) }) { check_fn_decl(p, &mut cx, d, true) } };
-    for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) } and { has_const_block_cst(ftree(p, f), p.decls[d].node) }) { let ct = const_type(p, &mut cx, d); check_const_val_keep(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () } };
+    for_n(p.decls.len()) { d =>
+        let f = p.decls[d].file;
+        when(p.decls[d].kind == K_CONST and { f != NO } and { not(p.files[f].library) }) {
+            let ct = const_type(p, &mut cx, d);
+            if(has_const_block_cst(ftree(p, f), p.decls[d].node)) { check_const_val_keep(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () }
+            else { check_const_val(p, &mut cx, f, p.decls[d].home, d, p.decls[d].node, ct); () };
+            eval_const_decl(p, &mut cx, d)
+        }
+    };
     for_n(p.decls.len()) { d => let f = p.decls[d].file; when(p.decls[d].kind == K_METHOD and { f != NO } and { not(p.files[f].library) } and { Tree::fn_body(ftree(p, f), p.decls[d].node).is_some() }) { check_default_method(p, &mut cx, d) } };
     for_n(cx.impl_fns.len()) { j => when(not(p.files[cx.impls[cx.impl_fns[j].0].file].library)) { check_impl_fn(p, &mut cx, j) } };
+    eval_all_const_blocks(p, &mut cx);
     cx
 }
 

@@ -335,7 +335,7 @@ impl<S> Clone for Bringer<S> { fn clone(b: &Bringer<S>) -> Bringer<S> { *b } }
 pub struct World<S> { pub columns: S, generations: Vec<i64>, free: Vec<usize>, tick: i64, since: i64, remotes: std::thread::Mutex<Vec<Request<S>>>, id: i64,
     bring_names: Vec<&'static str>, bring_fns: Vec<Bringer<S>>,
     // (What was brought since the app last looked: the entity and the component's name.)
-    brought_entities: Vec<Entity>, brought_names: Vec<&'static str>,
+    brought_entities: Vec<Entity>, brought_names: Vec<String>,
     // (The app's lifecycle hooks, kept by the world, and whether an exclusive
     // system has it, when its own structural operations run them.)
     hooks: Vec<WorldHook<S>>, direct: Bool,
@@ -898,7 +898,7 @@ impl<H: Default, ..R, S> BringsDirect<S> for (H, ..R) where S: Get<H>, H: EvictO
             // and what it requires in turn, found by its name.)
             let _ = put_one(world, entity, default<H>());
             Vec::push(&mut world.brought_entities, entity);
-            Vec::push(&mut world.brought_names, <H as Schedule>::NAME);
+            Vec::push(&mut world.brought_names, String::from(<H as Schedule>::NAME));
             bring_named(world, <H as Schedule>::NAME, entity)
         };
         <(..R) as BringsDirect<S>>::bring_direct(world, entity)
@@ -4128,11 +4128,11 @@ pub struct OnRemove<T> { pub entities: Vec<Entity>, none: [T; 0] }
 // then all the `OnInsert`s, as upstream fires them.)
 // A component's hook, by the component's name: `kind` 0 its `OnAdd`, 1 its
 // `OnInsert` (what a required component brought fires).
-pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, i64, &'static str, Vec<Entity>) / Console }
-impl<S, L> ByName<S, L> for () { fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) { discard(entities) } }
+pub trait ByName<S, L> { fn fire_by_name(&mut App<S, L>, i64, &str, Vec<Entity>) / Console }
+impl<S, L> ByName<S, L> for () { fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &str, entities: Vec<Entity>) { discard(entities) } }
 impl<H, R, S, L> ByName<S, L> for (Column<H>, R)
     where H: Schedule, L: Dispatch<OnAdd<H>, S>, L: Dispatch<OnInsert<H>, S>, S: Fires<S, L>, S: Requests<S, L>, R: ByName<S, L> {
-    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) {
+    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &str, entities: Vec<Entity>) {
         if(<H as Schedule>::NAME == name) {
             if(kind == 0) { app.emit<OnAdd<H>>(&OnAdd { entities: entities, none: no_elements() }) }
             else { app.emit<OnInsert<H>>(&OnInsert { entities: entities, none: no_elements() }) }
@@ -4140,27 +4140,27 @@ impl<H, R, S, L> ByName<S, L> for (Column<H>, R)
     }
 }
 impl<H, R, S, L> ByName<S, L> for (Resource<H>, R) where R: ByName<S, L> {
-    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &'static str, entities: Vec<Entity>) { <R as ByName<S, L>>::fire_by_name(app, kind, name, entities) }
+    fn fire_by_name(app: &mut App<S, L>, kind: i64, name: &str, entities: Vec<Entity>) { <R as ByName<S, L>>::fire_by_name(app, kind, name, entities) }
 }
 // The hooks of what was brought since the app last looked, of `kind`: each
 // component's once, with every entity it was brought to, in the order they
 // were first brought.
-fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<&'static str>, kind: i64) / Console where S: ByName<S, L> {
-    let mut order = Vec::new();
+fn fire_brought<S, L>(app: &mut App<S, L>, entities: &Vec<Entity>, names: &Vec<String>, kind: i64) / Console where S: ByName<S, L> {
+    let mut order: Vec<String> = Vec::new();
     let mut i = 0;
     while({ i < len_at(names) }) {
         let mut seen = false;
         let mut k = 0;
-        while({ k < len_at(&order) }) { if(order[k] == names[i]) { seen = true } else { () }; k = k + 1 };
-        if(not(seen)) { Vec::push(&mut order, names[i]) } else { () };
+        while({ k < len_at(&order) }) { if(order[k].as_str() == names[i].as_str()) { seen = true } else { () }; k = k + 1 };
+        if(not(seen)) { Vec::push(&mut order, clone(&names[i])) } else { () };
         i = i + 1
     };
     let mut n = 0;
     while({ n < len_at(&order) }) {
         let mut those = Vec::new();
         let mut j = 0;
-        while({ j < len_at(names) }) { if(names[j] == order[n]) { Vec::push(&mut those, entities[j]) } else { () }; j = j + 1 };
-        <S as ByName<S, L>>::fire_by_name(app, kind, order[n], those);
+        while({ j < len_at(names) }) { if(names[j].as_str() == order[n].as_str()) { Vec::push(&mut those, entities[j]) } else { () }; j = j + 1 };
+        <S as ByName<S, L>>::fire_by_name(app, kind, order[n].as_str(), those);
         n = n + 1
     }
 }
@@ -5371,7 +5371,7 @@ impl<S> World<S> {
         let mine = entities(world);
         let spawned = fold(entities(other), Vec::new(), fn(out: Vec<Entity>, e: Entity) -> Vec<Entity> { if(alive(world, e)) { out } else { pushed(out, e) } });
         let changed = fold(mine, Vec::new(), fn(out: Vec<Entity>, e: Entity) -> Vec<Entity> {
-            match((world.get<T>(e), other.get<T>(e))) { (Some(a), Some(b)) => if(*a == *b) { out } else { pushed(out, e) }, _ => out }
+            match((world.get<T>(e), other.get<T>(e))) { (Some(a), Some(b)) => if(Eq::eq(a, b)) { out } else { pushed(out, e) }, _ => out }
         });
         WorldDiff { spawned: spawned, changed: changed }
     }
