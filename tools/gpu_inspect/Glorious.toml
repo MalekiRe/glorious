@@ -1,0 +1,9 @@
+[package]
+name = "gpu_inspect"
+version = "0.1.0"
+entry = "main.glorious"
+description = "Self-hosted CPU-only GPU Kernel Profiler & Occupancy Inspector (glorious-gpu-inspect)"
+
+[dependencies]
+front = { path = "../front" }
+stage2 = { path = "../stage2" }
