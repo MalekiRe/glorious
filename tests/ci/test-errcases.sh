@@ -200,7 +200,7 @@ fn main() -> i64 {
     join_os(h1) + join_os(h2)
 }
 EOF
-expect_reject "static_capture_double_move" "$work/st_double_move.glorious" "more than once"
+expect_reject "static_capture_double_move" "$work/st_double_move.glorious" "after its value was moved"
 
 expect_reject "static_capture_e384" "$root/tests/ci/errcases/e384.glorious" "'static"
 

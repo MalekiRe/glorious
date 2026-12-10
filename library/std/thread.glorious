@@ -179,7 +179,7 @@ pub unsafe fn join_cell<T>(cell: i64) -> T / {Threads} {
 
 // A computation running on its own OS thread: what it gave, by `wait`.
 pub struct Detached<T> { inner: OsThread<T> }
-pub fn spawn_detached<T>(f: fn() -> T / {Console}) -> Detached<T> { Detached { inner: spawn_os(f) } }
+pub fn spawn_detached<T>(f: fn() -> T / {Console}) -> Detached<T> where T: ThreadSafe { Detached { inner: spawn_os(f) } }
 impl<T> Detached<T> { pub fn wait(d: Self) -> T { join_os(d.inner) } }
 
 // Threads of the system's, which run at the same moment on more than one
@@ -202,7 +202,7 @@ extern "C" {
 // for it waits for a cell, and the runtime stops a program whose every
 // thread waits, as it does any deadlock of cells.)
 pub struct OsThread<T> { id: usize, cell: Held<Option<T>> }
-pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects = {Console}>, F: 'static {
+pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects = {Console}>, F: 'static, F: Use<[1, 1]>, F: ThreadSafe, T: ThreadSafe {
     let cell = new_cell<Option<T>>(None);
     discard(take_cell(cell));
     unsafe {

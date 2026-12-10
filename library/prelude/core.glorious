@@ -184,3 +184,10 @@ pub trait Await {
     type Effects: EffectRow = {};
     fn await(Self) -> Self::Output / Self::Effects;
 }
+
+// Auto-trait for types safe to send or share across OS threads.
+// Structurally derived by the compiler from a type's fields and closure captures;
+// raw pointers (`*const T`, `*mut T`), `UnsafeCell<T>`, `Cell<T>`, `RefCell<T>`,
+// `Rc<T>`, resumptions, labels, and lock guards are NOT `ThreadSafe`.
+#[lang(ThreadSafe)]
+pub unsafe trait ThreadSafe {}

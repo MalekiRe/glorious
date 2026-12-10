@@ -59,9 +59,12 @@ pub struct Cx {
     pub trial_failed: Bool, pub effs: Vec<usize>, pub eff_spans: Vec<(usize, usize)>, pub ref_mode: usize, pub lazy: usize, pub index_write: usize,
     pub langs: Vec<(String, usize)>, pub projs: Vec<Proj>, pub consts: Vec<(usize, usize)>, pub main_effs: Vec<usize>, pub hir: Hir, pub in_unsafe: Bool,
     pub int_lits: Vec<(usize, usize, usize, Bool)>, pub as_checks: Vec<(usize, usize)>, pub mut_locals: Vec<usize>,
-    pub neg_impls: Vec<(usize, usize, usize, usize)>, pub eff_rows: Vec<(usize, usize)>,
+    pub neg_impls: Vec<(usize, usize, usize, usize)>, pub neg_impl_gens: Vec<(usize, usize)>, pub eff_rows: Vec<(usize, usize)>,
     pub outlives: Vec<(usize, usize)>, pub life_names: Vec<(usize, String)>,
     pub sig_param_lives: HashMap<usize, Vec<(usize, usize)>>, pub call_param_lives: HashMap<usize, Vec<(usize, usize)>>,
+    pub sig_param_ts: HashMap<usize, Vec<usize>>, pub call_param_ts: HashMap<usize, Vec<usize>>,
+    pub ts_arg_checks: Vec<(usize, usize, usize)>, pub resumption_locals: Vec<usize>,
+    pub type_ctors: HashMap<usize, Vec<usize>>,
     pub local_clo: HashMap<usize, usize>, pub scope_lives: Vec<(usize, usize, usize)>,
     pub life_pends: Vec<(usize, usize, usize)>, pub const_calls: Vec<(usize, usize, Vec<usize>, usize)>,
     pub trait_supers: HashMap<usize, Vec<(usize, usize)>>
@@ -84,9 +87,12 @@ pub fn new_cx(p: &Program) -> Cx {
          trial_failed: false, effs: Vec::new(), eff_spans: Vec::new(), ref_mode: NONE, lazy: NONE, index_write: NONE, langs: Vec::new(),
          projs: Vec::new(), consts: Vec::new(), main_effs: Vec::new(), hir: new_hir(), in_unsafe: false,
          int_lits: Vec::new(), as_checks: Vec::new(), mut_locals: Vec::new(),
-         neg_impls: Vec::new(), eff_rows: Vec::new(),
+         neg_impls: Vec::new(), neg_impl_gens: Vec::new(), eff_rows: Vec::new(),
          outlives: Vec::new(), life_names: Vec::new(),
          sig_param_lives: HashMap::new(), call_param_lives: HashMap::new(),
+         sig_param_ts: HashMap::new(), call_param_ts: HashMap::new(),
+         ts_arg_checks: Vec::new(), resumption_locals: Vec::new(),
+         type_ctors: HashMap::new(),
          local_clo: HashMap::new(), scope_lives: Vec::new(),
          life_pends: Vec::new(), const_calls: Vec::new(),
          trait_supers: HashMap::new() }
@@ -527,15 +533,22 @@ fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: us
     when(Tree::child(ftree(p, file), node, Kind::Where)) { w => read_where(p, cx, &g, w) };
     let blen = cx.bounds.len() - bstart;
     let mut param_lives: Vec<(usize, usize)> = Vec::new();
+    let mut param_ts: Vec<usize> = Vec::new();
     let mut life_bds: Vec<(usize, usize)> = Vec::new();
+    let mut ts_bds: Vec<usize> = Vec::new();
     for_n(blen) { k =>
         let bd = cx.bounds[bstart + k];
-        when(not(bd.callable) and { bd.trait_decl == NONE } and { bd.args != NONE }) {
-            let sx = find(&cx.s, bd.subject);
-            when(cx.s.nodes[sx].k == T_PARAM) { Vec::push(&mut life_bds, (cx.s.nodes[sx].h, bd.args)) }
+        when(not(bd.callable)) {
+            if(bd.trait_decl == NONE and { bd.args != NONE }) {
+                let sx = find(&cx.s, bd.subject);
+                when(cx.s.nodes[sx].k == T_PARAM) { Vec::push(&mut life_bds, (cx.s.nodes[sx].h, bd.args)) }
+            } else when(bd.trait_decl != NONE and { p.decls[bd.trait_decl].global.as_str() == "ThreadSafe" }) {
+                let sx = find(&cx.s, bd.subject);
+                when(cx.s.nodes[sx].k == T_PARAM and { not(ts_bds.contains(&cx.s.nodes[sx].h)) }) { Vec::push(&mut ts_bds, cx.s.nodes[sx].h) }
+            }
         }
     };
-    when(life_bds.len() > 0) {
+    when(life_bds.len() > 0 or { ts_bds.len() > 0 }) {
         let t = ftree(p, file);
         when(Tree::child(t, node, Kind::Params)) { ps =>
             let mut pi = 0usize;
@@ -549,7 +562,8 @@ fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: us
                             let ph = cx.s.nodes[find(&cx.s, pty)].h;
                             for_n(life_bds.len()) { li =>
                                 when(life_bds[li].0 == ph) { Vec::push(&mut param_lives, (pi, life_bds[li].1)) }
-                            }
+                            };
+                            when(ts_bds.contains(&ph) and { not(param_ts.contains(&pi)) }) { Vec::push(&mut param_ts, pi) }
                         }
                     };
                     pi = pi + 1
@@ -561,6 +575,7 @@ fn read_sig_in(p: &Program, cx: &mut Cx, file: usize, node: usize, impl_node: us
     let (params, (ret, effs, rtail)) = (read_fn_params(p, cx, &g, node), result_of(p, cx, &g, node));
     let (ty, idx) = (callable(&mut cx.s, &params, ret, &effs, rtail), cx.sigs.len());
     when(param_lives.len() > 0) { HashMap::insert(&mut cx.sig_param_lives, ty, param_lives); () };
+    when(param_ts.len() > 0) { HashMap::insert(&mut cx.sig_param_ts, ty, param_ts); () };
     Vec::push(&mut cx.sigs, Sig { ty: ty, gstart: gstart, glen: outer.len() + gl, bstart: bstart, blen: blen, ok: true, self_ty: g0.self_ty }); idx
 }
 
@@ -692,7 +707,7 @@ pub fn collect_impls(p: &Program, cx: &mut Cx) {
         if(nk == Kind::Impl) { read_impl(p, cx, it.file, n, m) }
         else when(nk == Kind::Coerce) { when(Tree::name(t, n)) { tk => let d = lookup(p, m, S_VALUE, Tree::token_text(t, tk)); when(d != NONE) { Vec::push(&mut cx.coercions, d) } } }
     } };
-    let before = cx.errors.len(); nil_impls(p, cx); reflect_impls(p, cx);
+    let before = cx.errors.len(); cx.type_ctors = ctors_by_owner(p); nil_impls(p, cx); reflect_impls(p, cx);
     for_n_rev(cx.errors.len() - before) { off => let k = before + off; when(cx.errors[k].file != NONE and { p.files[cx.errors[k].file].library }) { Vec::remove(&mut cx.errors, k); () } }
 }
 
@@ -768,15 +783,27 @@ fn reflect_impls(p: &Program, cx: &mut Cx) {
     }
 }
 
+fn node_has_unsafe_before(t: &Tree, n: usize, kw: &str) -> Bool {
+    let mut saw = false; let mut past = false;
+    each_own_tok(t, n) { ti =>
+        when(not(past)) {
+            let txt = Tree::token_text(t, ti);
+            if(txt == "unsafe") { saw = true }
+            else when(txt == kw) { past = true }
+        }
+    };
+    saw
+}
+
 fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
     let t = ftree(p, file);
     if(own_has_text(t, n, "!")) {
         let (tys, mut g) = (type_children(t, n), new_gx(module, file));
-        read_generics(p, cx, file, n, 0, &mut g);
+        let (gs, gl) = read_generics(p, cx, file, n, 0, &mut g);
         when(tys.len() >= 2) {
             let tr = path_decl(p, file, module, tys[0], S_TRAIT);
             let self_ty = resolve_or_fresh(p, cx, &g, tys[1]);
-            when(tr != NONE) { let (at, _) = Tree::span(t, n); Vec::push(&mut cx.neg_impls, (tr, self_ty, file, at)) }
+            when(tr != NONE) { let (at, _) = Tree::span(t, n); Vec::push(&mut cx.neg_impls, (tr, self_ty, file, at)); Vec::push(&mut cx.neg_impl_gens, (gs, gl)) }
         }
     } else when(Tree::child(t, n, Kind::Quantity).is_none()) {
         let (inherent, tys, mut g) = (is_inherent(t, n), type_children(t, n), new_gx(module, file));
@@ -873,6 +900,16 @@ fn read_impl(p: &Program, cx: &mut Cx, file: usize, n: usize, module: usize) {
                 when(not(p.files[file].library) and { tr != NONE }) {
                     let (at_i, _) = Tree::span(t, n);
                     let tn_s = clone(&p.decls[tr].name);
+                    let tr_unsafe = p.decls[tr].file != NO and { node_has_unsafe_before(ftree(p, p.decls[tr].file), p.decls[tr].node, "trait") };
+                    let im_unsafe = node_has_unsafe_before(t, n, "impl");
+                    when(tr_unsafe and { not(im_unsafe) }) {
+                        let sn_s = crate::front::types::model::show(&cx.s, self_ty, false);
+                        fail(cx, file, at_i, str_cat(("`", &tn_s, "` is an `unsafe trait`: its implementation for `", &sn_s, "` is written `unsafe impl ", &tn_s, " for ", &sn_s, "`")))
+                    };
+                    when(im_unsafe and { not(tr_unsafe) }) {
+                        let sn_s = crate::front::types::model::show(&cx.s, self_ty, false);
+                        fail(cx, file, at_i, str_cat(("`unsafe impl ", &tn_s, " for ", &sn_s, "`: `", &tn_s, "` is not an `unsafe trait`")))
+                    };
                     for_n(impl_assoc_names.len()) { ai =>
                         let got_id = impl_assoc_names[ai];
                         when(not(any_of(ti.alen) { k => cx.anames[ti.astart + k] == got_id })) {

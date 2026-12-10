@@ -9,7 +9,7 @@ use crate::front::hir::{
     borrow_mut, borrow_double, borrow_stars, BLK_PLAIN, BLK_UNSAFE, BLK_CONST, BLK_MOVE, BLK_LABEL, CLO_FN,
     local_name, pat_binders, for_hex_sub, for_hstmt_ex
 };
-use crate::front::names::{Program, NO};
+use crate::front::names::{Program, Target, refers_at, NO};
 use crate::front::names::{K_FN, K_CTOR, K_CONST, K_METHOD, K_TYPE, K_TRAIT, K_OP, K_BLOCK_FN};
 use crate::front::names::model::{ftree, S_TYPE, S_VALUE, best_field_suggestion, best_suggestion};
 use crate::front::names::scope::{path_text};
@@ -218,6 +218,10 @@ pub fn instantiate_at(p: &Program, cx: &mut Cx, sig: Sig, args: &Vec<usize>, at:
         let inst_pls = map_n(pls.len()) { i => (pls[i].0, subst(&mut cx.s, pls[i].1, args)) };
         HashMap::insert(&mut cx.call_param_lives, find(&cx.s, t), inst_pls); ()
     };
+    let pts_opt = match(HashMap::get(&cx.sig_param_ts, &sig.ty)) { Some(v) => Some(clone(v)), None => None };
+    when(pts_opt) { pts =>
+        HashMap::insert(&mut cx.call_param_ts, find(&cx.s, t), pts); ()
+    };
     t
 }
 
@@ -308,6 +312,15 @@ pub fn neg_matches_ty(cx: &mut Cx, neg_self: usize, subj: usize) -> Bool {
     store_rollback(&mut cx.s, m);
     ok
 }
+fn neg_impl_matches(cx: &mut Cx, ni: usize, subj: usize) -> Bool {
+    let (_, neg_self, _, _) = cx.neg_impls[ni];
+    let (gs, gl) = cx.neg_impl_gens[ni];
+    let m = store_mark(&mut cx.s);
+    let inst = if(gl == 0) { neg_self } else { let args = fill_gparams(cx, gs, gl, 0, &Vec::new()); subst(&mut cx.s, neg_self, &args) };
+    let ok = unify(&mut cx.s, inst, subj);
+    store_rollback(&mut cx.s, m);
+    ok
+}
 fn blanket(cx: &Cx, i: usize) -> Bool { cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)].k == T_PARAM }
 fn cons_impl(cx: &Cx, i: usize) -> Bool { is_cons(&cx.s, cx.s.nodes[find(&cx.s, cx.impls[i].self_ty)]) }
 fn unify_inst(p: &Program, cx: &mut Cx, raw: usize, args: &Vec<usize>, at: usize, want: usize) {
@@ -379,6 +392,132 @@ fn has_ct_field(cx: &Cx, t: usize) -> Bool {
         or { any_of(if(n.k == T_FN) { n.n + 1 } else if(n.k == T_VAR) { 0 } else { n.n }) { i => has_ct_field(cx, kid(&cx.s, x, i)) } }
 }
 
+enum TsRes { Yes, No(String), Defer }
+
+fn ts_and(a: TsRes, b: TsRes) -> TsRes {
+    match(a) {
+        TsRes::No(r) => TsRes::No(r),
+        TsRes::Defer => match(b) { TsRes::No(r) => TsRes::No(r), _ => TsRes::Defer },
+        TsRes::Yes => b
+    }
+}
+
+fn ts_materialize(s: &mut Store, t: usize) -> usize {
+    let x = find(s, t); let n = s.nodes[x];
+    if(n.k == T_VAR or { n.k == T_RIGID } or { n.k == T_LIFE } or { n.k == T_PARAM } or { n.k != T_FN and { n.n == 0 } }) { x }
+    else {
+        let count = if(n.k == T_FN) { n.n + 1 + n.m } else { n.n };
+        let mut same = true;
+        let out = map_n(count) { i => let c = kid(s, x, i); let d = ts_materialize(s, c); when(d != c) { same = false }; d };
+        if(same) { x } else { push_node(s, n.k, n.h, &out, n.n, n.m, n.row) }
+    }
+}
+
+fn check_threadsafe_ty(p: &Program, cx: &mut Cx, ts_tr: usize, ty: usize, visiting: &mut Vec<usize>, depth: usize) -> TsRes {
+    when(ty == NONE or { depth > 32 }) { return(TsRes::Yes, @check_threadsafe_ty) };
+    let x = find(&cx.s, ty); let n = cx.s.nodes[x];
+    if(n.k == T_VAR) { TsRes::Defer }
+    else if(n.k == T_LIFE) { TsRes::Yes }
+    else if(n.k == T_PARAM) { TsRes::Defer }
+    else if(n.k == T_RIGID) {
+        let assumed_ok = any_of(cx.assumed.len()) { k =>
+            let b = cx.assumed[k];
+            not(b.callable) and { b.trait_decl == ts_tr } and { same_struct(cx, b.subject, x) }
+        };
+        if(assumed_ok) { TsRes::Yes } else { TsRes::No(shown(cx, x)) }
+    } else if(n.k == T_ASSOC) {
+        let assumed_ok = any_of(cx.assumed.len()) { k =>
+            let b = cx.assumed[k];
+            not(b.callable) and { b.trait_decl == ts_tr } and { same_struct(cx, b.subject, x) }
+        };
+        if(assumed_ok) { TsRes::Yes } else { TsRes::Defer }
+    } else if(n.k == T_TUPLE) {
+        let mut acc = TsRes::Yes;
+        for_n(n.n) { i =>
+            let k = kid(&cx.s, x, i);
+            acc = ts_and(acc, check_threadsafe_ty(p, cx, ts_tr, k, visiting, depth + 1))
+        };
+        acc
+    } else if(n.k == T_REF) {
+        let inner = kid(&cx.s, x, 0);
+        check_threadsafe_ty(p, cx, ts_tr, inner, visiting, depth + 1)
+    } else if(n.k == T_FN) {
+        TsRes::Yes
+    } else if(n.k == T_CON) {
+        let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == ts_tr and { neg_impl_matches(cx, ni, x) } };
+        when(neg_hit) { return(TsRes::No(shown(cx, x)), @check_threadsafe_ty) };
+        let h = n.h;
+        let decl = cx.s.heads[h].decl;
+        let nm_s = clone(&cx.s.heads[h].name);
+        let nm = nm_s.as_str();
+        let glob = if(decl != NONE and { decl < p.decls.len() }) { p.decls[decl].global.as_str() } else { "" };
+        if(scalar_name(nm) or { h == cx.s.never } or { nm == "!" } or { nm == "Z" } or { nm == "B0" } or { nm == "B1" } or { nm == "StrRef" }) {
+            TsRes::Yes
+        } else if(nm == "Fixed") {
+            if(n.n > 0) { check_threadsafe_ty(p, cx, ts_tr, kid(&cx.s, x, 0), visiting, depth + 1) } else { TsRes::Yes }
+        } else if(nm == "SliceRef" or { nm == "SliceMut" }) {
+            if(n.n > 0) { check_threadsafe_ty(p, cx, ts_tr, kid(&cx.s, x, n.n - 1), visiting, depth + 1) } else { TsRes::Yes }
+        } else if(nm == "%Cons" or { nm == "%Spread" }) {
+            let mut acc = TsRes::Yes;
+            for_n(n.n) { i => acc = ts_and(acc, check_threadsafe_ty(p, cx, ts_tr, kid(&cx.s, x, i), visiting, depth + 1)) };
+            acc
+        } else if(nm == "Ptr" or { nm == "PtrMut" } or { nm == "UnsafeCell" } or { glob == "Ptr" } or { glob == "PtrMut" } or { glob == "UnsafeCell" } or { glob == "std::ptr::Ptr" } or { glob == "std::ptr::PtrMut" }) {
+            TsRes::No(shown(cx, x))
+        } else {
+            let im_list = match(HashMap::get(&cx.impls_of, &ts_tr)) { Some(v) => clone(v), None => Vec::new() };
+            for_n(im_list.len()) { idx =>
+                let im = cx.impls[im_list[idx]];
+                let m = store_mark(&mut cx.s);
+                let args = fill_gparams(cx, im.gstart, im.glen, 0, &Vec::new());
+                let st = subst(&mut cx.s, im.self_ty, &args);
+                let matched = unify(&mut cx.s, st, x);
+                if(matched) {
+                    let mut b_subjs: Vec<usize> = Vec::new();
+                    for_n(im.blen) { bi =>
+                        let bd = cx.bounds[im.bstart + bi];
+                        when(not(bd.callable) and { bd.trait_decl == ts_tr }) {
+                            let bs = subst(&mut cx.s, bd.subject, &args);
+                            Vec::push(&mut b_subjs, ts_materialize(&mut cx.s, bs))
+                        }
+                    };
+                    store_rollback(&mut cx.s, m);
+                    let mut acc = TsRes::Yes;
+                    for_n(b_subjs.len()) { bi =>
+                        acc = ts_and(acc, check_threadsafe_ty(p, cx, ts_tr, b_subjs[bi], visiting, depth + 1))
+                    };
+                    return(acc, @check_threadsafe_ty)
+                } else {
+                    store_rollback(&mut cx.s, m)
+                }
+            };
+            if(glob == "Vec" or { glob == "std::vec::Vec" } or { glob == "IntoIter" } or { glob == "std::vec::IntoIter" } or { glob == "std::collections::VecDeque" } or { glob == "std::iterator::ArrayIntoIter" }) {
+                if(n.n > 0) { check_threadsafe_ty(p, cx, ts_tr, kid(&cx.s, x, 0), visiting, depth + 1) } else { TsRes::Yes }
+            } else if(glob == "std::atomic::AtomicI32" or { glob == "std::atomic::AtomicI64" } or { glob == "std::atomic::AtomicU32" } or { glob == "std::atomic::AtomicU64" } or { glob == "std::atomic::AtomicUsize" } or { glob == "std::atomic::AtomicBool" }) {
+                TsRes::Yes
+            } else if(decl != NONE and { decl < p.decls.len() } and { p.decls[decl].kind == K_TYPE }) {
+                when(visiting.contains(&decl)) { return(TsRes::Yes, @check_threadsafe_ty) };
+                let ctors = match(HashMap::get(&cx.type_ctors, &decl)) { Some(v) => clone(v), None => Vec::new() };
+                if(ctors.len() == 0) { TsRes::Yes }
+                else {
+                    let targs = parts(&cx.s, x);
+                    Vec::push(visiting, decl);
+                    let mut acc = TsRes::Yes;
+                    for_n(ctors.len()) { ci_idx =>
+                        let ci = ctor_info(p, cx, ctors[ci_idx]);
+                        let fty = if(targs.len() > 0) { subst(&mut cx.s, ci.fields, &targs) } else { ci.fields };
+                        let fs = parts(&cx.s, find(&cx.s, fty));
+                        for_n(fs.len()) { fi =>
+                            acc = ts_and(acc, check_threadsafe_ty(p, cx, ts_tr, fs[fi], visiting, depth + 1))
+                        }
+                    };
+                    Vec::pop(visiting);
+                    acc
+                }
+            } else { TsRes::Yes }
+        }
+    } else { TsRes::Yes }
+}
+
 fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     let sx = find(&cx.s, cx.pends[q].subject); let sk = cx.s.nodes[sx].k;
     let ax = find(&cx.s, cx.pends[q].args);
@@ -389,24 +528,51 @@ fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
     else if(has_rigid(cx, sx) and { meet_assumed(cx, q) }) { true }
     else if(sk == T_VAR and { match(lit_of(&cx.s, sx)) { LitKind::Plain => true, _ => false } }) { false }
     else {
-        let cands = candidates(cx, q);
-        if(cands.len() == 1) {
-            when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_var(&cx.s, ax)) } and { not(has_assoc(cx, sx)) } and { not(has_assoc(cx, ax)) }) {
-                HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
-            };
-            apply_impl(p, cx, cands[0], q); true
-        }
-        else {
-            when(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
-                cx.pends[q].done = true; let pq = cx.pends[q];
-                let msg = if(sk == T_RIGID) {
-                    str_cat(("`", shown(cx, pq.subject), "` is not known to implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"))
-                } else {
-                    str_cat(("`", shown(cx, pq.subject), "` does not implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"))
+        let ts_tr = lang_trait(p, cx, "ThreadSafe");
+        if(ts_tr != NONE and { cx.pends[q].trait_decl == ts_tr }) {
+            let mut vis: Vec<usize> = Vec::new();
+            match(check_threadsafe_ty(p, cx, ts_tr, sx, &mut vis, 0)) {
+                TsRes::Yes =>
+                    when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_assoc(cx, sx)) }) {
+                        HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
+                    };
+                    cx.pends[q].done = true; true,
+                TsRes::Defer => false,
+                TsRes::No(reason) =>
+                    when(last) {
+                        cx.pends[q].done = true; let pq = cx.pends[q];
+                        let subj_s = shown(cx, pq.subject);
+                        let msg = if(sk == T_RIGID) {
+                            str_cat(("`", &subj_s, "` is not known to implement `ThreadSafe`"))
+                        } else if(reason.len() > 0 and { reason.as_str() != subj_s.as_str() }) {
+                            str_cat(("`", &subj_s, "` does not implement `ThreadSafe` (contains non-`ThreadSafe` type `", &reason, "`)"))
+                        } else {
+                            str_cat(("`", &subj_s, "` does not implement `ThreadSafe`"))
+                        };
+                        let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                    };
+                    false
+            }
+        } else {
+            let cands = candidates(cx, q);
+            if(cands.len() == 1) {
+                when(cx.s.trail_depth == 0 and { no_peq } and { not(has_var(&cx.s, sx)) } and { not(has_var(&cx.s, ax)) } and { not(has_assoc(cx, sx)) } and { not(has_assoc(cx, ax)) }) {
+                    HashMap::insert(&mut cx.solved_pends, memo_key, true); ()
                 };
-                let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
-            };
-            false
+                apply_impl(p, cx, cands[0], q); true
+            }
+            else {
+                when(cands.len() == 0 and { sk != T_VAR } and { last } and { not(has_var(&cx.s, sx)) }) {
+                    cx.pends[q].done = true; let pq = cx.pends[q];
+                    let msg = if(sk == T_RIGID) {
+                        str_cat(("`", shown(cx, pq.subject), "` is not known to implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"))
+                    } else {
+                        str_cat(("`", shown(cx, pq.subject), "` does not implement `", trait_shown(p, cx, pq.trait_decl, pq.args), "`"))
+                    };
+                    let prev = cx.err_stmt; cx.err_stmt = pq.stmt; fail(cx, pq.file, pq.at, msg); cx.err_stmt = prev
+                };
+                false
+            }
         }
     }
 }
@@ -414,7 +580,7 @@ fn step(p: &Program, cx: &mut Cx, q: usize, last: Bool) -> Bool {
 fn bound_has_any_impl(cx: &mut Cx, tr: usize, subj: usize, bargs: usize) -> Bool {
     let sx = find(&cx.s, subj);
     when(cx.s.nodes[sx].k == T_VAR or { has_var(&cx.s, sx) } or { has_rigid(cx, sx) } or { has_assoc(cx, sx) }) { return(true, @bound_has_any_impl) };
-    let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == tr and { neg_matches_ty(cx, cx.neg_impls[ni].1, sx) } };
+    let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == tr and { neg_impl_matches(cx, ni, sx) } };
     when(neg_hit) { return(false, @bound_has_any_impl) };
     let im_list = match(HashMap::get(&cx.impls_of, &tr)) { Some(v) => clone(v), None => Vec::new() };
     any_of(im_list.len()) { k =>
@@ -468,7 +634,7 @@ fn impl_matches_one_way(cx: &mut Cx, i: usize, q: usize) -> Bool {
 fn candidates(cx: &mut Cx, q: usize) -> Vec<usize> {
     let sx = find(&cx.s, cx.pends[q].subject);
     let (sk, lit, ptr) = (cx.s.nodes[sx].k, lit_of(&cx.s, sx), cx.pends[q].trait_decl);
-    let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == ptr and { neg_matches_ty(cx, cx.neg_impls[ni].1, sx) } };
+    let neg_hit = any_of(cx.neg_impls.len()) { ni => cx.neg_impls[ni].0 == ptr and { neg_impl_matches(cx, ni, sx) } };
     when(neg_hit) { return(Vec::new(), @candidates) };
     let im_list = match(HashMap::get(&cx.impls_of, &ptr)) { Some(v) => clone(v), None => Vec::new() };
     let mut cands = Vec::new();
@@ -1181,7 +1347,13 @@ fn op_arm(p: &Program, cx: &mut Cx, ci: usize, d: usize, r: usize, eargs: &Vec<u
         if(i < oparams.len()) {
             let pty = if(op_borrows) { stamp_ref_life(cx, oparams[i], arm_life_id, 0) } else { oparams[i] };
             bind_pat(p, cx, sp, pty)
-        } else { let rest = fresh(&mut cx.s); let k = callable(&mut cx.s, &Vec::from_array([oret]), r, &Vec::new(), rest); bind_pat(p, cx, sp, k) }
+        } else {
+            let rest = fresh(&mut cx.s); let k = callable(&mut cx.s, &Vec::from_array([oret]), r, &Vec::new(), rest);
+            bind_pat(p, cx, sp, k);
+            let mut kbds: Vec<usize> = Vec::new();
+            pat_binders(&cx.hir, sp, &mut kbds);
+            for_n(kbds.len()) { ki => when(not(cx.resumption_locals.contains(&kbds[ki]))) { Vec::push(&mut cx.resumption_locals, kbds[ki]) } }
+        }
     };
     let (at, resumes) = (start_of(p, cx, cl.cst), returns and { subs.len == oparams.len() });
     let want = if(resumes) { oret } else { r };
@@ -1294,6 +1466,27 @@ fn cache_lang<F>(cx: &mut Cx, tag: String, find_d: F) -> usize where F: Fn<(), O
 fn intrinsic_decl(p: &Program, cx: &mut Cx, name: &str) -> usize {
     cache_lang(cx, str_cat(("%", name))) {
         find_idx(p.decls.len()) { d => let f = p.decls[d].file; p.decls[d].kind == K_FN and { f != NO } and { p.files[f].library } and { p.decls[d].name.as_str() == name } } else { NONE }
+    }
+}
+
+pub fn lang_trait(p: &Program, cx: &mut Cx, key: &str) -> usize {
+    cache_lang(cx, str_cat(("trait:", key))) {
+        find_idx(p.decls.len()) { d =>
+            p.decls[d].kind == K_TRAIT and { p.decls[d].file != NO } and {
+                let (t, mut cur, mut hit, mut up) = (ftree(p, p.decls[d].file), p.decls[d].node, false, true);
+                while({ up and { not(hit) } }) {
+                    match(Tree::parent(t, cur)) {
+                        Some(par) => if(t.nodes[par].kind == Kind::Attr) {
+                            let mut st = 0;
+                            each_own_tok(t, par) { ti => let tx = Tree::token_text(t, ti); if(st == 2) { when(tx == key) { hit = true }; st = 0 } else if(st == 1) { st = 2 } else when(tx == "lang") { st = 1 } };
+                            cur = par
+                        } else { up = false },
+                        None => up = false
+                    }
+                };
+                hit
+            }
+        } else { NONE }
     }
 }
 
@@ -1425,6 +1618,18 @@ fn apply(p: &Program, cx: &mut Cx, f: usize, args: &Vec<usize>, first: usize, cn
                         let ae = args[pi - off];
                         let aty = if(ae < cx.hir.ex_ty.len()) { cx.hir.ex_ty[ae] } else { NONE };
                         check_expr_outlives(p, cx, ae, aty, req_life, ex_start(p, cx, ae), 0)
+                    }
+                }
+            };
+            let call_pts = match(HashMap::get(&cx.call_param_ts, &fx)) { Some(v) => Some(clone(v)), None => None };
+            when(call_pts) { pts =>
+                for_n(pts.len()) { ti =>
+                    let pi = pts[ti];
+                    when(pi >= off and { pi - off < args.len() }) {
+                        let ae = args[pi - off];
+                        let aty = if(ae < cx.hir.ex_ty.len()) { cx.hir.ex_ty[ae] } else { NONE };
+                        let a_at = ex_start(p, cx, ae);
+                        Vec::push(&mut cx.ts_arg_checks, (ae, aty, a_at))
                     }
                 }
             };
@@ -1967,7 +2172,7 @@ fn reset_body_cx(cx: &mut Cx, file: usize, module: usize) {
     cx.projs = Vec::new(); cx.gx_names = Vec::new(); cx.gx_tys = Vec::new(); cx.consts = Vec::new();
     cx.int_lits = Vec::new(); cx.as_checks = Vec::new(); cx.mut_locals = Vec::new(); cx.eff_rows = Vec::new();
     cx.outlives = Vec::new(); cx.life_names = Vec::new();
-    cx.call_param_lives = HashMap::new(); cx.local_clo = HashMap::new();
+    cx.call_param_lives = HashMap::new(); cx.call_param_ts = HashMap::new(); cx.ts_arg_checks = Vec::new(); cx.resumption_locals = Vec::new(); cx.local_clo = HashMap::new();
     cx.scope_lives = Vec::new(); cx.life_pends = Vec::new()
 }
 
@@ -2005,6 +2210,14 @@ fn solve_body_pends(p: &Program, cx: &mut Cx) {
                     let rnm = life_name_of(cx, req_h);
                     fail_here(cx, at, str_cat(("value does not live long enough to satisfy `", &rnm, "`")))
                 }
+            }
+        };
+        let ts_tr = lang_trait(p, cx, "ThreadSafe");
+        when(ts_tr != NONE and { cx.ts_arg_checks.len() > 0 }) {
+            let checks = clone(&cx.ts_arg_checks);
+            for_n(checks.len()) { ci =>
+                let (ae, aty, at) = checks[ci];
+                check_expr_threadsafe(p, cx, ts_tr, ae, aty, at, 0)
             }
         }
     }
@@ -3186,6 +3399,122 @@ fn check_expr_outlives(p: &Program, cx: &mut Cx, e: usize, arg_ty: usize, req_li
                 let rnm = life_name_of(cx, req_h);
                 fail_here(cx, at, str_cat(("value does not live long enough to satisfy `", &rnm, "`")))
             }
+    }
+}
+
+fn collect_moved_locals(p: &Program, cx: &Cx, cst: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let t = ftree(p, cx.file);
+    when(Tree::child(t, cst, Kind::Params)) { ps =>
+        each_kid(t, ps) { q =>
+            each_own_tok(t, q) { ti =>
+                match(refers_at(p, cx.file, t.tokens[ti].start)) {
+                    Some(Target::Binding(l)) => when(not(out.contains(&l))) { Vec::push(&mut out, l) },
+                    _ => ()
+                }
+            }
+        }
+    };
+    out
+}
+
+fn scan_clo_ts_stmts(p: &Program, cx: &mut Cx, ts_tr: usize, sp: HSpan, s0: usize, s1: usize, moved: &Vec<usize>, at: usize, reported: &mut Vec<usize>, depth: usize) {
+    for_n(sp.len) { i =>
+        let st = cx.hir.st[cx.hir.ids[sp.start + i]];
+        for_hstmt_ex(st) { sub => scan_clo_ts_expr(p, cx, ts_tr, sub, s0, s1, moved, at, reported, depth) }
+    }
+}
+
+fn scan_clo_ts_expr(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, s0: usize, s1: usize, moved: &Vec<usize>, at: usize, reported: &mut Vec<usize>, depth: usize) {
+    when(e == HNONE or { depth > 8 }) { return((), @scan_clo_ts_expr) };
+    match(cx.hir.ex[e]) {
+        HExpr::Local(v) =>
+            when(is_outer_local(p, cx, v, s0, s1) and { not(reported.contains(&v)) }) {
+                if(cx.resumption_locals.contains(&v)) {
+                    Vec::push(reported, v);
+                    let vnm = clone(&p.locals[v].name);
+                    fail_here(cx, at, str_cat(("closure does not implement `ThreadSafe`: captured resumption `", &vnm, "` is not `ThreadSafe`")))
+                } else {
+                    match(index_of(&cx.local_clo, &v)) {
+                        Some(clo_e) =>
+                            Vec::push(reported, v);
+                            check_expr_threadsafe(p, cx, ts_tr, clo_e, NONE, at, depth + 1),
+                        None =>
+                            when(cx.mut_locals.contains(&v) and { not(moved.contains(&v)) }) {
+                                Vec::push(reported, v);
+                                let vnm = clone(&p.locals[v].name);
+                                fail_here(cx, at, str_cat(("closure does not implement `ThreadSafe`: captured mutable local `", &vnm, "` cannot be read across threads without `move (", &vnm, ")`")))
+                            };
+                            when(not(reported.contains(&v))) {
+                                let lt = HashMap::get_or(&cx.locals, &v, NONE);
+                                when(lt != NONE) {
+                                    let mut vis: Vec<usize> = Vec::new();
+                                    match(check_threadsafe_ty(p, cx, ts_tr, lt, &mut vis, 0)) {
+                                        TsRes::No(reason) =>
+                                            Vec::push(reported, v);
+                                            let vnm = clone(&p.locals[v].name);
+                                            let ts = shown(cx, lt);
+                                            let msg = if(reason.len() > 0 and { reason.as_str() != ts.as_str() }) {
+                                                str_cat(("closure does not implement `ThreadSafe`: captured local `", &vnm, "` of type `", &ts, "` is not `ThreadSafe` (contains non-`ThreadSafe` type `", &reason, "`)"))
+                                            } else {
+                                                str_cat(("closure does not implement `ThreadSafe`: captured local `", &vnm, "` of type `", &ts, "` is not `ThreadSafe`"))
+                                            };
+                                            fail_here(cx, at, msg),
+                                        _ => ()
+                                    }
+                                }
+                            }
+                    }
+                }
+            },
+        HExpr::Label(lid, _) =>
+            when(lid != HNONE and { is_outer_local(p, cx, lid, s0, s1) } and { not(reported.contains(&lid)) }) {
+                Vec::push(reported, lid);
+                let vnm = clone(&p.locals[lid].name);
+                fail_here(cx, at, str_cat(("closure does not implement `ThreadSafe`: cannot capture outer label `", &vnm, "`")))
+            },
+        HExpr::Block(stmts, _, _) => scan_clo_ts_stmts(p, cx, ts_tr, stmts, s0, s1, moved, at, reported, depth),
+        HExpr::Closure(cs, _, _) =>
+            for_n(cs.len) { i => scan_clo_ts_stmts(p, cx, ts_tr, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, moved, at, reported, depth) },
+        HExpr::Handle(subj, cs) =>
+            scan_clo_ts_expr(p, cx, ts_tr, subj, s0, s1, moved, at, reported, depth);
+            for_n(cs.len) { i => scan_clo_ts_stmts(p, cx, ts_tr, cx.hir.cl[cx.hir.ids[cs.start + i]].stmts, s0, s1, moved, at, reported, depth) },
+        _ =>
+            let mut subs: Vec<usize> = Vec::new();
+            for_hex_sub(&cx.hir, e) { sub => Vec::push(&mut subs, sub) };
+            for_n(subs.len()) { i => scan_clo_ts_expr(p, cx, ts_tr, subs[i], s0, s1, moved, at, reported, depth) }
+    }
+}
+
+fn check_expr_threadsafe(p: &Program, cx: &mut Cx, ts_tr: usize, e: usize, _arg_ty: usize, at: usize, depth: usize) {
+    when(e == HNONE or { depth > 8 }) { return((), @check_expr_threadsafe) };
+    match(cx.hir.ex[e]) {
+        HExpr::Closure(_, _, _) =>
+            let (s0, s1) = Tree::span(ftree(p, cx.file), cx.hir.ex_cst[e]);
+            let moved: Vec<usize> = Vec::new();
+            let mut reported: Vec<usize> = Vec::new();
+            scan_clo_ts_expr(p, cx, ts_tr, e, s0, s1, &moved, at, &mut reported, depth),
+        HExpr::Block(_, _, bk) =>
+            when(bk == BLK_PLAIN or { bk == BLK_MOVE }) {
+                let cst = cx.hir.ex_cst[e];
+                let (s0, s1) = Tree::span(ftree(p, cx.file), cst);
+                let moved = if(bk == BLK_MOVE) { collect_moved_locals(p, cx, cst) } else { Vec::new() };
+                let mut reported: Vec<usize> = Vec::new();
+                scan_clo_ts_expr(p, cx, ts_tr, e, s0, s1, &moved, at, &mut reported, depth)
+            },
+        HExpr::Local(v) =>
+            if(cx.resumption_locals.contains(&v)) {
+                let vnm = if(v < p.locals.len()) { clone(&p.locals[v].name) } else { String::from("k") };
+                fail_here(cx, at, str_cat(("resumption `", &vnm, "` does not implement `ThreadSafe`")))
+            } else {
+                when(index_of(&cx.local_clo, &v)) { clo_e =>
+                    check_expr_threadsafe(p, cx, ts_tr, clo_e, NONE, at, depth + 1)
+                }
+            },
+        HExpr::Tuple(sp) =>
+            let es = hspan_vec(&cx.hir, sp);
+            for_n(es.len()) { i => check_expr_threadsafe(p, cx, ts_tr, es[i], NONE, at, depth + 1) },
+        _ => ()
     }
 }
 
