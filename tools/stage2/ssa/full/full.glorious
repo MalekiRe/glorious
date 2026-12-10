@@ -3044,8 +3044,17 @@ fn can_inline_small(p: &Program, g: &FullProg, fc: &FnCtx, fun: usize, env: usiz
     when(fun == fc.self_fi or { contains_n(&fc.inline_stack, fun) } or { fun >= p.fns.len() } or { is_lp and { not(lp_ok) } } or { get_bool(&g.cold, fun) } or { not(once_ok) and { is_cyc } and { not(lp_ok) } } or { p.fns[fun].len == 0 }) {
         return(false, @can_inline_small)
     };
+    let is_plain_user = fun < p.names.len() and { not(p.names[fun].is_empty()) } and { not(p.names[fun].as_str().starts_with("%")) }
+        and { match(sig_of(p, fun)) { Some(sg) =>
+            sg.caps.len == 0 and { int_and(sg.inline_hint, 3usize) != INLINE_ALWAYS } and { not(any_of(sg.params.len) { i =>
+                let l = p.laids[sg.params.start + i].lay;
+                l < p.lays.len() and { match(p.lays[l]) { Lay::Callable => true, Lay::Held => true, _ => false } }
+            }) },
+            None => false
+        } };
     let ih = match(sig_of(p, fun)) { Some(sg) => int_and(sg.inline_hint, 3usize), None => INLINE_DEFAULT };
     let forced = ih == INLINE_ALWAYS;
+    when(not(allow_heur) and { is_plain_user }) { return(false, @can_inline_small) };
     when(ih == INLINE_NEVER or { not(forced) and { not(allow_heur) } and { not(in_sh) } }) { return(false, @can_inline_small) };
     let (max_depth, max_bb, max_in, max_cl, lim) = if(forced) { (32usize, 512usize, 6144usize, 4usize, 64usize) }
         else if(lp_ok) { (32usize, 512usize, 8192usize, 4usize, 64usize) }
