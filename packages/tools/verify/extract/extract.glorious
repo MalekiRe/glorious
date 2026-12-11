@@ -1,0 +1,476 @@
+// Pure-Function Core-IR Extractor:
+//   Glorious `.glorious` source
+//     -> `front::*` + `stage2::compile::compile_core` (Stage 2 Core IR)
+//     -> Purity verification (rejects all effectful / memory / host / GPU ops)
+//     -> Pure functional IR (`PureFn` / `PExpr`)
+//     -> Exact CIC `Expr` inside `kernel::Env` AND clean Lean 4 source (`--emit-lean`)
+
+use std::vec::{Vec};
+use std::host::{FileRead, FileList, Clock, read_text};
+use crate::front::syntax::{Kind, Tree, parse};
+use crate::stage2::compile::{Compiled, compile_core};
+use crate::stage2::core::{Program, Span, Atom, IntOp, Prim, Rhs, Pat, Tm};
+use crate::kernel::{
+    Env, Decl, DeclKind, empty_span, intern_name, push_lvls, arr, check_decl,
+    mk_succ, mk_bvar, mk_const, mk_const0, mk_app, mk_app2, mk_app3, mk_lam, mk_nat_lit
+};
+
+pub enum POp { Add, Sub, Mul, Div, Mod, Lt, Eq }
+impl Use<[0, *]> for POp {}
+
+pub enum PExpr {
+    Var(usize),
+    NatLit(u64),
+    Bin(POp, usize, usize),
+    Not(usize),
+    If(usize, usize, usize),
+    Call(usize, Span)
+}
+impl Use<[0, *]> for PExpr {}
+
+pub struct PureFn {
+    pub name: String,
+    pub params: Vec<String>,
+    pub exprs: Vec<PExpr>,
+    pub arg_lists: Vec<usize>,
+    pub call_names: Vec<String>,
+    pub body: usize
+}
+
+enum CVal {
+    Expr(usize),
+    BoolVal(usize),
+    Clo(usize, Span),
+    Unit
+}
+impl Use<[0, *]> for CVal {}
+
+struct ExtractCx {
+    exprs: Vec<PExpr>,
+    arg_lists: Vec<usize>,
+    call_names: Vec<String>,
+    clo_caps: Vec<usize>,
+    root_fid: usize,
+    root_name: String
+}
+
+fn push_pe(cx: &mut ExtractCx, e: PExpr) -> usize { Vec::push(&mut cx.exprs, e); cx.exprs.len() - 1 }
+
+fn push_pe_list(cx: &mut ExtractCx, xs: &Vec<usize>) -> Span {
+    let s = cx.arg_lists.len();
+    for_n(xs.len()) { i => Vec::push(&mut cx.arg_lists, xs[i]) };
+    Span { start: s, len: xs.len() }
+}
+
+fn push_caps(cx: &mut ExtractCx, xs: &Vec<usize>) -> Span {
+    let s = cx.clo_caps.len();
+    for_n(xs.len()) { i => Vec::push(&mut cx.clo_caps, xs[i]) };
+    Span { start: s, len: xs.len() }
+}
+
+fn intern_call_name(cx: &mut ExtractCx, s: &str) -> usize {
+    for_n(cx.call_names.len()) { i => when(cx.call_names[i].as_str() == s) { return(i, @intern_call_name) } };
+    Vec::push(&mut cx.call_names, String::from(s));
+    cx.call_names.len() - 1
+}
+
+fn fn_short_name(full: &str) -> &str {
+    let bs = full.as_bytes();
+    let mut at = 0usize;
+    let mut i = 0usize;
+    while({ i + 1 < bs.len() }) {
+        when(bs[i] == 58u8 and { bs[i + 1] == 58u8 }) { at = i + 2 };
+        i = i + 1
+    };
+    full.slice(at, bs.len())
+}
+
+fn find_fn_id(prog: &Program, target: &str) -> Option<usize> {
+    for_n(prog.names.len()) { i =>
+        let nm = prog.names[i].as_str();
+        when(nm == target or { fn_short_name(nm) == target }) { return(Some(i), @find_fn_id) }
+    };
+    None
+}
+
+fn recover_param_names(src: &str, fn_name: &str, nparams: usize) -> Vec<String> {
+    let t = parse(String::from(src));
+    for_n(t.nodes.len()) { n =>
+        when(t.nodes[n].kind == Kind::Fn and { Tree::name_text(&t, n) == fn_name }) {
+            let ps = Tree::fn_params(&t, n);
+            when(ps.len() == nparams) {
+                let mut out: Vec<String> = Vec::with_capacity(nparams);
+                for_n(nparams) { i =>
+                    let nm = match(Tree::param_pattern(&t, ps[i])) {
+                        Some(pat) => Tree::text_of(&t, pat),
+                        None => ""
+                    };
+                    Vec::push(&mut out, if(nm.len() > 0) { String::from(nm) } else { str_cat(("x", i)) })
+                };
+                return(out, @recover_param_names)
+            }
+        }
+    };
+    let mut fallback: Vec<String> = Vec::with_capacity(nparams);
+    for_n(nparams) { i => Vec::push(&mut fallback, str_cat(("x", i))) };
+    fallback
+}
+
+fn eval_atom(cx: &mut ExtractCx, env: &Vec<CVal>, a: Atom) -> Result<CVal, String> {
+    match(a) {
+        Atom::Var(vi) =>
+            if(vi < env.len()) { Ok(env[vi]) }
+            else { Err(str_cat(("Core IR variable v", vi, " out of bounds"))) },
+        Atom::Int(n) =>
+            if(n < 0i128) { Err(str_cat(("negative integer literal ", n, " unsupported in Nat model"))) }
+            else { Ok(CVal::Expr(push_pe(cx, PExpr::NatLit(n as u64)))) }
+    }
+}
+
+fn expect_expr(v: CVal, what: &str) -> Result<usize, String> {
+    match(v) {
+        CVal::Expr(e) => Ok(e),
+        CVal::BoolVal(e) => Ok(e),
+        _ => Err(str_cat(("expected scalar expression for ", what)))
+    }
+}
+
+fn ctor_name_of(ctors: &Vec<String>, tag: usize) -> &str {
+    if(tag < ctors.len()) { ctors[tag].as_str() } else { "?" }
+}
+
+// Inspect a 2-clause `%bool_*` closure to detect normal (0 => Err) vs inverted (0 => Ok, e.g. `<=`, `>=`, `!=`).
+fn classify_bool_closure(prog: &Program, ctors: &Vec<String>, fid: usize) -> Option<Bool> {
+    let cs = prog.fns[fid];
+    when(cs.len != 2) { return(None, @classify_bool_closure) };
+    let c0 = prog.clauses[prog.nums[cs.start]];
+    when(c0.pats.len != 1) { return(None, @classify_bool_closure) };
+    match(prog.pats[prog.nums[c0.pats.start]]) {
+        Pat::Int(0i128) =>
+            // Walk clause 0 to find which Result tag (Ok vs Err) is returned for 0
+            let mut tm = c0.body;
+            let mut last_tag = 1000000usize;
+            while({ tm < prog.tms.len() }) {
+                match(prog.tms[tm]) {
+                    Tm::Let(Rhs::Construct(tag, _), next) => last_tag = tag; tm = next,
+                    Tm::Ret(_) => tm = prog.tms.len(),
+                    _ => return(None, @classify_bool_closure)
+                }
+            };
+            let cname = ctor_name_of(ctors, last_tag);
+            if(cname == "Err") { Some(false) } else if(cname == "Ok") { Some(true) } else { None },
+        _ => None
+    }
+}
+
+fn is_if_closure(prog: &Program, ctors: &Vec<String>, fid: usize) -> Option<(usize, usize)> {
+    let cs = prog.fns[fid];
+    when(cs.len != 2) { return(None, @is_if_closure) };
+    let (c0_id, c1_id) = (prog.nums[cs.start], prog.nums[cs.start + 1]);
+    let (c0, c1) = (prog.clauses[c0_id], prog.clauses[c1_id]);
+    when(c0.pats.len != 1 or { c1.pats.len != 1 }) { return(None, @is_if_closure) };
+    match((prog.pats[prog.nums[c0.pats.start]], prog.pats[prog.nums[c1.pats.start]])) {
+        (Pat::Ctor(t0, _), Pat::Ctor(t1, _)) =>
+            let (n0, n1) = (ctor_name_of(ctors, t0), ctor_name_of(ctors, t1));
+            if(n0 == "Ok" and { n1 == "Err" }) { Some((c0_id, c1_id)) }
+            else if(n0 == "Err" and { n1 == "Ok" }) { Some((c1_id, c0_id)) }
+            else { None },
+        _ => None
+    }
+}
+
+fn extract_clause_tm(prog: &Program, ctors: &Vec<String>, cx: &mut ExtractCx, env: &mut Vec<CVal>, mut tm: usize, depth: usize) -> Result<usize, String> {
+    when(depth > 64) { return(Err(String::from("extraction recursion depth exceeded")), @extract_clause_tm) };
+    while({ tm < prog.tms.len() }) {
+        match(prog.tms[tm]) {
+            Tm::Ret(a) =>
+                let v = eval_atom(cx, env, a).?(@extract_clause_tm);
+                return(expect_expr(v, "return value"), @extract_clause_tm),
+            Tm::Let(rhs, next) =>
+                let val = match(rhs) {
+                    Rhs::Atom(a) => eval_atom(cx, env, a).?(@extract_clause_tm),
+                    Rhs::Prim(Prim::Cast(_, _), sp) =>
+                        when(sp.len != 1) { return(Err(String::from("unexpected Cast arity")), @extract_clause_tm) };
+                        eval_atom(cx, env, prog.atoms[sp.start]).?(@extract_clause_tm),
+                    Rhs::Prim(Prim::Conv(_, _), sp) =>
+                        when(sp.len != 1) { return(Err(String::from("unexpected Conv arity")), @extract_clause_tm) };
+                        eval_atom(cx, env, prog.atoms[sp.start]).?(@extract_clause_tm),
+                    Rhs::Prim(Prim::Int(op, _), sp) =>
+                        when(sp.len != 2) { return(Err(String::from("unexpected IntOp arity")), @extract_clause_tm) };
+                        let lhs = expect_expr(eval_atom(cx, env, prog.atoms[sp.start]).?(@extract_clause_tm), "lhs").?(@extract_clause_tm);
+                        let rhs_e = expect_expr(eval_atom(cx, env, prog.atoms[sp.start + 1]).?(@extract_clause_tm), "rhs").?(@extract_clause_tm);
+                        let pop = match(op) {
+                            IntOp::Add => POp::Add, IntOp::Wadd => POp::Add,
+                            IntOp::Sub => POp::Sub,
+                            IntOp::Mul => POp::Mul, IntOp::Wmul => POp::Mul,
+                            IntOp::Div => POp::Div, IntOp::Rem => POp::Mod,
+                            IntOp::Lt => POp::Lt, IntOp::Below => POp::Lt,
+                            IntOp::Eq => POp::Eq,
+                            _ => return(Err(String::from("unsupported integer primitive op in pure extractor")), @extract_clause_tm)
+                        };
+                        CVal::Expr(push_pe(cx, PExpr::Bin(pop, lhs, rhs_e))),
+                    Rhs::Closure(child_fid, cap_sp) =>
+                        let mut caps: Vec<usize> = Vec::with_capacity(cap_sp.len);
+                        for_n(cap_sp.len) { i =>
+                            let cv = eval_atom(cx, env, prog.atoms[cap_sp.start + i]).?(@extract_clause_tm);
+                            Vec::push(&mut caps, expect_expr(cv, "closure capture").?(@extract_clause_tm))
+                        };
+                        CVal::Clo(child_fid, push_caps(cx, &caps)),
+                    Rhs::Construct(tag, _) =>
+                        if(ctor_name_of(ctors, tag) == "()") { CVal::Unit }
+                        else { return(Err(str_cat(("unsupported constructor `", ctor_name_of(ctors, tag), "` in pure scalar extractor"))), @extract_clause_tm) },
+                    _ => return(Err(String::from("function is not pure scalar: unsupported Rhs (GPU/float/place)")), @extract_clause_tm)
+                };
+                Vec::push(env, val);
+                tm = next,
+            Tm::Call(callee, arg_sp, next) =>
+                let res = extract_call(prog, ctors, cx, env, callee, arg_sp, depth).?(@extract_clause_tm);
+                Vec::push(env, res);
+                tm = next,
+            Tm::Tail(callee, arg_sp) =>
+                let res = extract_call(prog, ctors, cx, env, callee, arg_sp, depth).?(@extract_clause_tm);
+                return(expect_expr(res, "tail call"), @extract_clause_tm),
+            Tm::Perform(_, _, _) => return(Err(String::from("function is impure: performs an effect (`Tm::Perform`)")), @extract_clause_tm),
+            Tm::Raise(_, _) => return(Err(String::from("function is impure: raises an effect (`Tm::Raise`)")), @extract_clause_tm),
+            Tm::Handle(_, _, _, _, _) => return(Err(String::from("function is impure: installs an effect handler")), @extract_clause_tm),
+            Tm::HandleTail(_, _, _, _) => return(Err(String::from("function is impure: installs an effect handler")), @extract_clause_tm),
+            Tm::Host(_, _, _) => return(Err(String::from("function is impure: invokes host runtime (`Tm::Host`)")), @extract_clause_tm),
+            Tm::Mem(_, _, _) => return(Err(String::from("function is impure: performs memory operation (`Tm::Mem`)")), @extract_clause_tm),
+            Tm::Cell(_, _, _) => return(Err(String::from("function is impure: allocates mutable cell (`Tm::Cell`)")), @extract_clause_tm),
+            Tm::CellTail(_, _) => return(Err(String::from("function is impure: allocates mutable cell")), @extract_clause_tm),
+            Tm::CellL(_, _, _, _) => return(Err(String::from("function is impure: allocates mutable cell")), @extract_clause_tm),
+            Tm::CellTailL(_, _, _) => return(Err(String::from("function is impure: allocates mutable cell")), @extract_clause_tm),
+            Tm::Lend(_, _, _, _, _, _) => return(Err(String::from("function is impure: borrows mutable reference")), @extract_clause_tm),
+            _ => return(Err(String::from("function is impure: unsupported control/effect Core IR term")), @extract_clause_tm)
+        }
+    };
+    Err(String::from("unexpected end of Core IR term"))
+}
+
+fn extract_call(prog: &Program, ctors: &Vec<String>, cx: &mut ExtractCx, env: &Vec<CVal>, callee: Atom, arg_sp: Span, depth: usize) -> Result<CVal, String> {
+    let cv = eval_atom(cx, env, callee).?(@extract_call);
+    let (child_fid, cap_sp) = match(cv) {
+        CVal::Clo(fid, sp) => (fid, sp),
+        _ => return(Err(String::from("indirect/higher-order call unsupported in pure scalar extractor")), @extract_call)
+    };
+    // 1. `%bool_*` synthetic closure
+    when(classify_bool_closure(prog, ctors, child_fid)) { negated =>
+        when(arg_sp.len != 1) { return(Err(String::from("unexpected %bool arity")), @extract_call) };
+        let a0 = expect_expr(eval_atom(cx, env, prog.atoms[arg_sp.start]).?(@extract_call), "bool arg").?(@extract_call);
+        let cond = if(negated) { push_pe(cx, PExpr::Not(a0)) } else { a0 };
+        return(Ok(CVal::BoolVal(cond)), @extract_call)
+    };
+    // 2. `%if_*` synthetic closure
+    when(is_if_closure(prog, ctors, child_fid)) { (ok_cid, err_cid) =>
+        when(arg_sp.len != 1) { return(Err(String::from("unexpected %if arity")), @extract_call) };
+        let cond = match(eval_atom(cx, env, prog.atoms[arg_sp.start]).?(@extract_call)) {
+            CVal::BoolVal(c) => c,
+            CVal::Expr(c) => c,
+            _ => return(Err(String::from("expected boolean scrutinee for %if")), @extract_call)
+        };
+        let mut t_env: Vec<CVal> = Vec::with_capacity(1 + cap_sp.len);
+        let mut e_env: Vec<CVal> = Vec::with_capacity(1 + cap_sp.len);
+        Vec::push(&mut t_env, CVal::Unit);
+        Vec::push(&mut e_env, CVal::Unit);
+        for_n(cap_sp.len) { i =>
+            let cv = CVal::Expr(cx.clo_caps[cap_sp.start + i]);
+            Vec::push(&mut t_env, cv);
+            Vec::push(&mut e_env, cv)
+        };
+        let then_e = extract_clause_tm(prog, ctors, cx, &mut t_env, prog.clauses[ok_cid].body, depth + 1).?(@extract_call);
+        let else_e = extract_clause_tm(prog, ctors, cx, &mut e_env, prog.clauses[err_cid].body, depth + 1).?(@extract_call);
+        return(Ok(CVal::Expr(push_pe(cx, PExpr::If(cond, then_e, else_e)))), @extract_call)
+    };
+    // 3. Direct self-recursion or pure helper call
+    let mut a_exprs: Vec<usize> = Vec::with_capacity(arg_sp.len);
+    for_n(arg_sp.len) { i =>
+        let ae = expect_expr(eval_atom(cx, env, prog.atoms[arg_sp.start + i]).?(@extract_call), "call arg").?(@extract_call);
+        Vec::push(&mut a_exprs, ae)
+    };
+    if(child_fid == cx.root_fid) {
+        let cn = intern_call_name(cx, cx.root_name.as_str());
+        let sp = push_pe_list(cx, &a_exprs);
+        Ok(CVal::Expr(push_pe(cx, PExpr::Call(cn, sp))))
+    } else {
+        // Inline pure helper (also enforces helper purity transitively!)
+        let cs = prog.fns[child_fid];
+        when(cs.len != 1) { return(Err(str_cat(("unsupported multi-clause callee `", prog.names[child_fid].as_str(), "`"))), @extract_call) };
+        let cl = prog.clauses[prog.nums[cs.start]];
+        let mut h_env: Vec<CVal> = Vec::with_capacity(a_exprs.len() + cap_sp.len);
+        for_n(a_exprs.len()) { i => Vec::push(&mut h_env, CVal::Expr(a_exprs[i])) };
+        for_n(cap_sp.len) { i => Vec::push(&mut h_env, CVal::Expr(cx.clo_caps[cap_sp.start + i])) };
+        let body = extract_clause_tm(prog, ctors, cx, &mut h_env, cl.body, depth + 1).?(@extract_call);
+        Ok(CVal::Expr(body))
+    }
+}
+
+pub fn extract_from_file(path: &str, library: &str, fn_name: &str) -> Result<PureFn, String> / {FileRead, FileList, Clock} {
+    let src = match(read_text(path)) {
+        Ok(s) => s,
+        Err(e) => return(Err(str_cat(("could not read `", path, "` (io error ", e.code, ")"))), @extract_from_file)
+    };
+    let compiled: Compiled = match(compile_core(path, library, false)) {
+        Ok(c) => c,
+        Err((_, msg)) =>
+            if(msg.as_str().contains("no `main`")) {
+                match(compile_core(path, library, true)) { Ok(c2) => c2, Err((_, m2)) => return(Err(m2), @extract_from_file) }
+            } else { return(Err(msg), @extract_from_file) }
+    };
+    let prog = &compiled.program;
+    let fid = match(find_fn_id(prog, fn_name)) {
+        Some(id) => id,
+        None => return(Err(str_cat(("function `", fn_name, "` not found in Core IR (ensure it is reachable from `main` or `#[export]`)"))), @extract_from_file)
+    };
+    let cs = prog.fns[fid];
+    when(cs.len != 1) { return(Err(str_cat(("function `", fn_name, "` has ", cs.len, " Core clauses; expected 1"))), @extract_from_file) };
+    let cl = prog.clauses[prog.nums[cs.start]];
+    let nparams = cl.pats.len;
+    let params = recover_param_names(src.as_str(), fn_name, nparams);
+    let mut cx = ExtractCx {
+        exprs: Vec::new(), arg_lists: Vec::new(), call_names: Vec::new(), clo_caps: Vec::new(),
+        root_fid: fid, root_name: String::from(fn_name)
+    };
+    let mut env: Vec<CVal> = Vec::with_capacity(nparams);
+    for_n(nparams) { i => Vec::push(&mut env, CVal::Expr(push_pe(&mut cx, PExpr::Var(i)))) };
+    let body = extract_clause_tm(prog, &compiled.ctors, &mut cx, &mut env, cl.body, 0).?(@extract_from_file);
+    Ok(PureFn { name: String::from(fn_name), params: params, exprs: cx.exprs, arg_lists: cx.arg_lists, call_names: cx.call_names, body: body })
+}
+
+// --- Lean 4 Source Emission (`--emit-lean`) ---
+
+fn fmt_pe_lean(pf: &PureFn, id: usize, parens: Bool) -> String {
+    match(pf.exprs[id]) {
+        PExpr::Var(i) => clone(&pf.params[i]),
+        PExpr::NatLit(n) => format(&n),
+        PExpr::Not(a) =>
+            match(pf.exprs[a]) {
+                PExpr::Bin(POp::Lt, x, y) =>
+                    let s = str_cat((fmt_pe_lean(pf, y, true).as_str(), " <= ", fmt_pe_lean(pf, x, true).as_str()));
+                    if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+                PExpr::Bin(POp::Eq, x, y) =>
+                    let s = str_cat((fmt_pe_lean(pf, x, true).as_str(), " != ", fmt_pe_lean(pf, y, true).as_str()));
+                    if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+                _ => str_cat(("(!", fmt_pe_lean(pf, a, true).as_str(), ")"))
+            },
+        PExpr::Bin(op, a, b) =>
+            let os = match(op) {
+                POp::Add => " + ", POp::Sub => " - ", POp::Mul => " * ", POp::Div => " / ",
+                POp::Mod => " % ", POp::Lt => " < ", POp::Eq => " == "
+            };
+            let s = str_cat((fmt_pe_lean(pf, a, true).as_str(), os, fmt_pe_lean(pf, b, true).as_str()));
+            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+        PExpr::If(c, t, e) =>
+            let s = str_cat(("if ", fmt_pe_lean(pf, c, false).as_str(), " then ", fmt_pe_lean(pf, t, false).as_str(), " else ", fmt_pe_lean(pf, e, false).as_str()));
+            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s },
+        PExpr::Call(cid, sp) =>
+            let mut s = clone(&pf.call_names[cid]);
+            for_n(sp.len) { i => s.push_str(" "); s.push_str(fmt_pe_lean(pf, pf.arg_lists[sp.start + i], true).as_str()) };
+            if(parens) { str_cat(("(", s.as_str(), ")")) } else { s }
+    }
+}
+
+pub fn pure_to_lean(pf: &PureFn) -> String {
+    let mut out = str_cat(("def ", pf.name.as_str()));
+    for_n(pf.params.len()) { i => out.push_str(" ("); out.push_str(pf.params[i].as_str()); out.push_str(" : Nat)") };
+    out.push_str(" : Nat :=\n  ");
+    out.push_str(fmt_pe_lean(pf, pf.body, false).as_str());
+    out
+}
+
+// --- Exact CIC Expression Compilation into `kernel::Env` ---
+
+fn pe_has_self_call(pf: &PureFn, id: usize) -> Bool {
+    match(pf.exprs[id]) {
+        PExpr::Call(_, _) => true,
+        PExpr::Not(a) => pe_has_self_call(pf, a),
+        PExpr::Bin(_, a, b) => pe_has_self_call(pf, a) or { pe_has_self_call(pf, b) },
+        PExpr::If(c, t, e) => pe_has_self_call(pf, c) or { pe_has_self_call(pf, t) } or { pe_has_self_call(pf, e) },
+        _ => false
+    }
+}
+
+// Compile `PExpr` into CIC `ExprId` under `nparams` outer binders (and optional `Nat.rec` step binders k=BVar(1), ih=BVar(0)).
+fn compile_pe_cic(env: &mut Env, pf: &PureFn, id: usize, nparams: usize, in_rec_step: Bool) -> Result<usize, String> {
+    match(pf.exprs[id]) {
+        PExpr::Var(i) =>
+            if(in_rec_step and { i == 0 }) {
+                let succ_e = mk_const0(env, "Nat.succ");
+                let b1 = mk_bvar(env, 1);
+                Ok(mk_app(env, succ_e, b1))
+            } else {
+                let extra = if(in_rec_step) { 2usize } else { 0usize };
+                Ok(mk_bvar(env, (nparams - 1 - i) + extra))
+            },
+        PExpr::NatLit(n) => Ok(mk_nat_lit(env, n)),
+        PExpr::Not(a) =>
+            let ca = compile_pe_cic(env, pf, a, nparams, in_rec_step).?(@compile_pe_cic);
+            Ok(mk_app(env, mk_const0(env, "Bool.not"), ca)),
+        PExpr::Bin(op, a, b) =>
+            let ca = compile_pe_cic(env, pf, a, nparams, in_rec_step).?(@compile_pe_cic);
+            let cb = compile_pe_cic(env, pf, b, nparams, in_rec_step).?(@compile_pe_cic);
+            let cname = match(op) {
+                POp::Add => "Nat.add", POp::Sub => "Nat.sub", POp::Mul => "Nat.mul",
+                POp::Div => "Nat.div", POp::Mod => "Nat.mod", POp::Lt => "Nat.blt", POp::Eq => "Nat.beq"
+            };
+            Ok(mk_app2(env, mk_const0(env, cname), ca, cb)),
+        PExpr::If(c, t, e) =>
+            let cc = compile_pe_cic(env, pf, c, nparams, in_rec_step).?(@compile_pe_cic);
+            let ct = compile_pe_cic(env, pf, t, nparams, in_rec_step).?(@compile_pe_cic);
+            let ce = compile_pe_cic(env, pf, e, nparams, in_rec_step).?(@compile_pe_cic);
+            Ok(mk_app3(env, mk_const0(env, "ite_nat"), cc, ct, ce)),
+        PExpr::Call(_, sp) =>
+            // Structural recursion on `n - 1` inside Nat.rec step -> `ih` = BVar(0)
+            when(in_rec_step and { sp.len == 1 }) {
+                match(pf.exprs[pf.arg_lists[sp.start]]) {
+                    PExpr::Bin(POp::Sub, lhs, rhs) =>
+                        match((pf.exprs[lhs], pf.exprs[rhs])) {
+                            (PExpr::Var(0), PExpr::NatLit(1u64)) => return(Ok(mk_bvar(env, 0)), @compile_pe_cic),
+                            _ => ()
+                        },
+                    _ => ()
+                }
+            };
+            Err(String::from("non-structural recursion cannot be directly lowered to CIC Nat.rec"))
+    }
+}
+
+pub fn pure_to_cic(env: &mut Env, pf: &PureFn) -> Result<(usize, usize), String> {
+    let nat_e = mk_const0(env, "Nat");
+    let np = pf.params.len();
+    let mut ty = nat_e;
+    for_n(np) { _ => ty = arr(env, nat_e, ty) };
+
+    let body = if(pe_has_self_call(pf, pf.body)) {
+        // Recognize structural Nat recursion: `if n == 0 then base else step(n, self (n - 1))`
+        match(pf.exprs[pf.body]) {
+            PExpr::If(c, base_p, step_p) =>
+                let is_n_eq_0 = match(pf.exprs[c]) {
+                    PExpr::Bin(POp::Eq, a, b) => match((pf.exprs[a], pf.exprs[b])) { (PExpr::Var(0), PExpr::NatLit(0u64)) => true, _ => false },
+                    _ => false
+                };
+                when(not(is_n_eq_0) or { np != 1 }) { return(Err(String::from("recursive CIC extraction requires `if n == 0 then ... else ...` on 1 Nat arg")), @pure_to_cic) };
+                let c_base = compile_pe_cic(env, pf, base_p, np, false).?(@pure_to_cic);
+                let c_step_body = compile_pe_cic(env, pf, step_p, np, true).?(@pure_to_cic);
+                let l1 = mk_succ(env, 0);
+                let ls1 = push_lvls(env, &Vec::from_array([l1]));
+                let nrec1 = mk_const(env, intern_name(env, "Nat.rec"), ls1);
+                let mot = mk_lam(env, 0, nat_e, nat_e);
+                let step = mk_lam(env, intern_name(env, "k"), nat_e, mk_lam(env, intern_name(env, "ih"), nat_e, c_step_body));
+                mk_app(env, mk_app3(env, nrec1, mot, c_base, step), mk_bvar(env, 0)),
+            _ => return(Err(String::from("recursive CIC extraction requires top-level `if n == 0`")), @pure_to_cic)
+        }
+    } else {
+        compile_pe_cic(env, pf, pf.body, np, false).?(@pure_to_cic)
+    };
+
+    let mut val = body;
+    for_n(np) { k =>
+        let pi = np - 1 - k;
+        let pnm = intern_name(env, pf.params[pi].as_str());
+        val = mk_lam(env, pnm, nat_e, val)
+    };
+    // Verify the extracted CIC definition itself type-checks in our kernel!
+    let check_nm = intern_name(env, str_cat(("__extracted_", pf.name.as_str())).as_str());
+    check_decl(env, Decl { name: check_nm, lparams: empty_span(), ty: ty, kind: DeclKind::Def(val, 0) }).?(@pure_to_cic);
+    Ok((ty, val))
+}

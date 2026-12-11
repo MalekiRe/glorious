@@ -1,0 +1,718 @@
+// Pure-Glorious Calculus of Inductive Constructions (CIC) Kernel
+// matching Lean 4's kernel semantics (ZERO `unsafe`).
+//
+// Trusted Kernel Core:
+//   - Universe levels (`Zero`, `Succ`, `Max`, `IMax`, `Param`) with normalization & `leq`/`eq`
+//   - Locally-nameless CIC expressions (`Sort`, `BVar`, `FVar`, `Const`, `App`, `Lam`, `Forall`, `Let`, `NatLit`)
+//   - Declarations (`Axiom`, `Def`, `Theorem`, `Inductive`, `Constructor`, `Recursor` with `RecRule`s)
+//   - `whnf` (beta, zeta, delta, iota, `NatLit` arithmetic), `is_def_eq` (lazy delta, Prop proof irrel, eta)
+//   - `infer_type`, `check_decl`, `expr_struct_eq`, and expression pretty-printing
+
+use std::vec::{Vec};
+use std::hash::{HashMap};
+
+pub struct Span { pub start: usize, pub len: usize }
+impl Use<[0, *]> for Span {}
+pub fn empty_span() -> Span { Span { start: 0, len: 0 } }
+
+pub enum Level { Zero, Succ(usize), Max(usize, usize), IMax(usize, usize), Param(usize) }
+impl Use<[0, *]> for Level {}
+
+pub enum Expr {
+    Sort(usize), BVar(usize), FVar(usize), Const(usize, Span), App(usize, usize),
+    Lam(usize, usize, usize), Forall(usize, usize, usize), Let(usize, usize, usize, usize), NatLit(u64)
+}
+impl Use<[0, *]> for Expr {}
+
+pub struct RecRule { pub ctor_name: usize, pub nfields: usize, pub rhs: usize }
+impl Use<[0, *]> for RecRule {}
+
+pub enum DeclKind {
+    Axiom, Def(usize, usize), Theorem(usize), Inductive(usize, usize),
+    Constructor(usize, usize, usize, usize), Recursor(usize, usize, usize, usize, usize, Bool, Span)
+}
+impl Use<[0, *]> for DeclKind {}
+
+pub struct Decl { pub name: usize, pub lparams: Span, pub ty: usize, pub kind: DeclKind }
+impl Use<[0, *]> for Decl {}
+
+pub struct LocalEntry { pub id: usize, pub ty: usize, pub val: Option<usize> }
+impl Use<[0, *]> for LocalEntry {}
+
+pub struct Binding { pub fn_name: String, pub def_name: String }
+
+pub struct Env {
+    pub names: Vec<String>, pub name_map: HashMap<String, usize>,
+    pub levels: Vec<Level>, pub exprs: Vec<Expr>,
+    pub lvl_lists: Vec<usize>, pub name_lists: Vec<usize>, pub rec_rules: Vec<RecRule>,
+    pub decls: Vec<Decl>, pub decl_map: HashMap<usize, usize>,
+    pub next_fvar: usize, pub cur_lparams: Span, pub has_cur_lparams: Bool,
+    pub bindings: Vec<Binding>, pub prelude_loaded: Bool
+}
+
+pub fn new_env() -> Env {
+    let mut names: Vec<String> = Vec::new();
+    let mut name_map: HashMap<String, usize> = HashMap::new();
+    Vec::push(&mut names, String::from("_"));
+    let _ = HashMap::insert(&mut name_map, String::from("_"), 0);
+    let mut levels: Vec<Level> = Vec::new();
+    Vec::push(&mut levels, Level::Zero);
+    Env {
+        names: names, name_map: name_map, levels: levels, exprs: Vec::new(),
+        lvl_lists: Vec::new(), name_lists: Vec::new(), rec_rules: Vec::new(),
+        decls: Vec::new(), decl_map: HashMap::new(), next_fvar: 1,
+        cur_lparams: empty_span(), has_cur_lparams: false, bindings: Vec::new(), prelude_loaded: false
+    }
+}
+
+pub fn intern_name(env: &mut Env, s: &str) -> usize {
+    let key = String::from(s);
+    match(HashMap::get(&env.name_map, &key)) {
+        Some(id) => *id,
+        None => let id = env.names.len(); Vec::push(&mut env.names, clone(&key)); let _ = HashMap::insert(&mut env.name_map, key, id); id
+    }
+}
+
+pub fn name_str(env: &Env, id: usize) -> &str { if(id < env.names.len()) { env.names[id].as_str() } else { "?" } }
+pub fn push_lvls(env: &mut Env, xs: &Vec<usize>) -> Span { let s = env.lvl_lists.len(); for_n(xs.len()) { i => Vec::push(&mut env.lvl_lists, xs[i]) }; Span { start: s, len: xs.len() } }
+pub fn push_names(env: &mut Env, xs: &Vec<usize>) -> Span { let s = env.name_lists.len(); for_n(xs.len()) { i => Vec::push(&mut env.name_lists, xs[i]) }; Span { start: s, len: xs.len() } }
+pub fn push_rules(env: &mut Env, xs: &Vec<RecRule>) -> Span { let s = env.rec_rules.len(); for_n(xs.len()) { i => Vec::push(&mut env.rec_rules, xs[i]) }; Span { start: s, len: xs.len() } }
+
+// --- Universe Levels: Normalization, Substitution & Comparison ---
+
+pub fn mk_lvl(env: &mut Env, l: Level) -> usize { match(l) { Level::Zero => 0, _ => Vec::push(&mut env.levels, l); env.levels.len() - 1 } }
+pub fn mk_succ(env: &mut Env, l: usize) -> usize { mk_lvl(env, Level::Succ(l)) }
+pub fn mk_lparam(env: &mut Env, nm: usize) -> usize { mk_lvl(env, Level::Param(nm)) }
+
+fn level_struct_eq(env: &Env, a: usize, b: usize) -> Bool {
+    when(a == b) { return(true, @level_struct_eq) };
+    match((env.levels[a], env.levels[b])) {
+        (Level::Zero, Level::Zero) => true,
+        (Level::Succ(x), Level::Succ(y)) => level_struct_eq(env, x, y),
+        (Level::Max(x1, x2), Level::Max(y1, y2)) => level_struct_eq(env, x1, y1) and { level_struct_eq(env, x2, y2) },
+        (Level::IMax(x1, x2), Level::IMax(y1, y2)) => level_struct_eq(env, x1, y1) and { level_struct_eq(env, x2, y2) },
+        (Level::Param(p1), Level::Param(p2)) => p1 == p2,
+        _ => false
+    }
+}
+
+pub fn is_nonzero(env: &Env, l: usize) -> Bool {
+    match(env.levels[l]) {
+        Level::Succ(_) => true,
+        Level::Max(a, b) => is_nonzero(env, a) or { is_nonzero(env, b) },
+        Level::IMax(_, b) => is_nonzero(env, b),
+        _ => false
+    }
+}
+
+pub fn mk_max(env: &mut Env, a0: usize, b0: usize) -> usize {
+    let (a, b) = (norm_level(env, a0), norm_level(env, b0));
+    when(a == 0) { return(b, @mk_max) };
+    when(b == 0 or { level_struct_eq(env, a, b) }) { return(a, @mk_max) };
+    match((env.levels[a], env.levels[b])) {
+        (Level::Succ(a1), Level::Succ(b1)) => let m = mk_max(env, a1, b1); mk_succ(env, m),
+        _ => mk_lvl(env, Level::Max(a, b))
+    }
+}
+
+pub fn mk_imax(env: &mut Env, a0: usize, b0: usize) -> usize {
+    let (a, b) = (norm_level(env, a0), norm_level(env, b0));
+    when(b == 0) { return(0, @mk_imax) };
+    when(is_nonzero(env, b)) { return(mk_max(env, a, b), @mk_imax) };
+    when(level_struct_eq(env, a, b)) { return(a, @mk_imax) };
+    match(env.levels[b]) {
+        Level::Max(b1, b2) => let i1 = mk_imax(env, a, b1); let i2 = mk_imax(env, a, b2); mk_max(env, i1, i2),
+        Level::IMax(b1, b2) => let i1 = mk_imax(env, a, b1); let i2 = mk_imax(env, a, b2); mk_max(env, i1, i2),
+        _ => mk_lvl(env, Level::IMax(a, b))
+    }
+}
+
+pub fn norm_level(env: &mut Env, l: usize) -> usize {
+    match(env.levels[l]) {
+        Level::Zero => 0, Level::Param(_) => l,
+        Level::Succ(x) => let nx = norm_level(env, x); if(nx == x) { l } else { mk_succ(env, nx) },
+        Level::Max(a, b) => mk_max(env, a, b), Level::IMax(a, b) => mk_imax(env, a, b)
+    }
+}
+
+fn to_offset(env: &Env, mut l: usize) -> (usize, usize) {
+    let mut k = 0usize;
+    while({ match(env.levels[l]) { Level::Succ(x) => l = x; k = k + 1; true, _ => false } }) { () };
+    (l, k)
+}
+
+fn add_offset(env: &mut Env, mut l: usize, k: usize) -> usize { for_n(k) { _ => l = mk_succ(env, l) }; l }
+
+fn subst_one_level(env: &mut Env, l: usize, p: usize, rep: usize) -> usize {
+    match(env.levels[l]) {
+        Level::Zero => 0, Level::Param(q) => if(q == p) { rep } else { l },
+        Level::Succ(x) => let nx = subst_one_level(env, x, p, rep); mk_succ(env, nx),
+        Level::Max(a, b) => let na = subst_one_level(env, a, p, rep); let nb = subst_one_level(env, b, p, rep); mk_max(env, na, nb),
+        Level::IMax(a, b) => let na = subst_one_level(env, a, p, rep); let nb = subst_one_level(env, b, p, rep); mk_imax(env, na, nb)
+    }
+}
+
+pub fn subst_level(env: &mut Env, l: usize, params: Span, args: Span) -> usize {
+    when(params.len == 0) { return(l, @subst_level) };
+    match(env.levels[l]) {
+        Level::Zero => 0,
+        Level::Param(p) =>
+            for_n(params.len) { i => when(env.name_lists[params.start + i] == p) { return(env.lvl_lists[args.start + i], @subst_level) } }; l,
+        Level::Succ(x) => let nx = subst_level(env, x, params, args); mk_succ(env, nx),
+        Level::Max(a, b) => let na = subst_level(env, a, params, args); let nb = subst_level(env, b, params, args); mk_max(env, na, nb),
+        Level::IMax(a, b) => let na = subst_level(env, a, params, args); let nb = subst_level(env, b, params, args); mk_imax(env, na, nb)
+    }
+}
+
+fn split_imax_param(env: &mut Env, a: usize, b: usize, p: usize, pn: usize, depth: usize) -> Bool {
+    let sp = mk_succ(env, p);
+    let (az, bz) = (subst_one_level(env, a, pn, 0), subst_one_level(env, b, pn, 0));
+    let (as_, bs) = (subst_one_level(env, a, pn, sp), subst_one_level(env, b, pn, sp));
+    level_leq_core(env, az, bz, depth + 1) and { level_leq_core(env, as_, bs, depth + 1) }
+}
+
+fn level_leq_core(env: &mut Env, a0: usize, b0: usize, depth: usize) -> Bool {
+    when(depth > 24) { return(false, @level_leq_core) };
+    let (a, b) = (norm_level(env, a0), norm_level(env, b0));
+    when(a == 0 or { level_struct_eq(env, a, b) }) { return(true, @level_leq_core) };
+    let ((ab, ka), (bb, kb)) = (to_offset(env, a), to_offset(env, b));
+    when(ab == 0 and { ka <= kb }) { return(true, @level_leq_core) };
+    when(ab != 0 and { level_struct_eq(env, ab, bb) }) { return(ka <= kb, @level_leq_core) };
+    match(env.levels[ab]) {
+        Level::Max(x, y) =>
+            let (ax, ay) = (add_offset(env, x, ka), add_offset(env, y, ka));
+            return(level_leq_core(env, ax, b, depth + 1) and { level_leq_core(env, ay, b, depth + 1) }, @level_leq_core),
+        Level::IMax(_, p) => match(env.levels[p]) { Level::Param(pn) => return(split_imax_param(env, a, b, p, pn, depth), @level_leq_core), _ => () },
+        _ => ()
+    };
+    match(env.levels[bb]) {
+        Level::Max(x, y) =>
+            let (bx, by) = (add_offset(env, x, kb), add_offset(env, y, kb));
+            return(level_leq_core(env, a, bx, depth + 1) or { level_leq_core(env, a, by, depth + 1) }, @level_leq_core),
+        Level::IMax(_, p) => match(env.levels[p]) { Level::Param(pn) => return(split_imax_param(env, a, b, p, pn, depth), @level_leq_core), _ => () },
+        _ => ()
+    };
+    false
+}
+
+pub fn level_leq(env: &mut Env, a: usize, b: usize) -> Bool { level_leq_core(env, a, b, 0) }
+pub fn level_eq(env: &mut Env, a: usize, b: usize) -> Bool { level_leq(env, a, b) and { level_leq(env, b, a) } }
+
+fn check_level_declared(env: &Env, l: usize) -> Result<(), String> {
+    when(not(env.has_cur_lparams)) { return(Ok(()), @check_level_declared) };
+    match(env.levels[l]) {
+        Level::Zero => Ok(()),
+        Level::Succ(x) => check_level_declared(env, x),
+        Level::Max(a, b) => check_level_declared(env, a).?(@check_level_declared); check_level_declared(env, b),
+        Level::IMax(a, b) => check_level_declared(env, a).?(@check_level_declared); check_level_declared(env, b),
+        Level::Param(p) =>
+            for_n(env.cur_lparams.len) { i => when(env.name_lists[env.cur_lparams.start + i] == p) { return(Ok(()), @check_level_declared) } };
+            Err(str_cat(("undeclared universe parameter `", name_str(env, p), "`")))
+    }
+}
+
+// --- Expressions: Constructors, Instantiate, Abstract, Structural Equality ---
+
+pub fn mk_expr(env: &mut Env, e: Expr) -> usize { Vec::push(&mut env.exprs, e); env.exprs.len() - 1 }
+pub fn mk_sort(env: &mut Env, l: usize) -> usize { mk_expr(env, Expr::Sort(l)) }
+pub fn mk_bvar(env: &mut Env, i: usize) -> usize { mk_expr(env, Expr::BVar(i)) }
+pub fn mk_fvar(env: &mut Env, id: usize) -> usize { mk_expr(env, Expr::FVar(id)) }
+pub fn mk_const(env: &mut Env, nm: usize, ls: Span) -> usize { mk_expr(env, Expr::Const(nm, ls)) }
+pub fn mk_const0(env: &mut Env, s: &str) -> usize { let nm = intern_name(env, s); mk_const(env, nm, empty_span()) }
+pub fn mk_app(env: &mut Env, f: usize, a: usize) -> usize { mk_expr(env, Expr::App(f, a)) }
+pub fn mk_app2(env: &mut Env, f: usize, a: usize, b: usize) -> usize { let t = mk_app(env, f, a); mk_app(env, t, b) }
+pub fn mk_app3(env: &mut Env, f: usize, a: usize, b: usize, c: usize) -> usize { let t = mk_app2(env, f, a, b); mk_app(env, t, c) }
+pub fn mk_lam(env: &mut Env, nm: usize, ty: usize, body: usize) -> usize { mk_expr(env, Expr::Lam(nm, ty, body)) }
+pub fn mk_forall(env: &mut Env, nm: usize, ty: usize, body: usize) -> usize { mk_expr(env, Expr::Forall(nm, ty, body)) }
+pub fn mk_let(env: &mut Env, nm: usize, ty: usize, val: usize, body: usize) -> usize { mk_expr(env, Expr::Let(nm, ty, val, body)) }
+pub fn mk_nat_lit(env: &mut Env, n: u64) -> usize { mk_expr(env, Expr::NatLit(n)) }
+pub fn mk_apps(env: &mut Env, mut f: usize, args: &Vec<usize>, start: usize) -> usize {
+    let mut i = start; while({ i < args.len() }) { f = mk_app(env, f, args[i]); i = i + 1 }; f
+}
+
+fn inst_at(env: &mut Env, e: usize, d: usize, val: usize) -> usize {
+    match(env.exprs[e]) {
+        Expr::BVar(i) => if(i == d) { val } else if(i > d) { mk_bvar(env, i - 1) } else { e },
+        Expr::App(f, a) => let (nf, na) = (inst_at(env, f, d, val), inst_at(env, a, d, val)); if(nf == f and { na == a }) { e } else { mk_app(env, nf, na) },
+        Expr::Lam(nm, ty, b) => let (nt, nb) = (inst_at(env, ty, d, val), inst_at(env, b, d + 1, val)); if(nt == ty and { nb == b }) { e } else { mk_lam(env, nm, nt, nb) },
+        Expr::Forall(nm, ty, b) => let (nt, nb) = (inst_at(env, ty, d, val), inst_at(env, b, d + 1, val)); if(nt == ty and { nb == b }) { e } else { mk_forall(env, nm, nt, nb) },
+        Expr::Let(nm, ty, v, b) =>
+            let (nt, nv, nb) = (inst_at(env, ty, d, val), inst_at(env, v, d, val), inst_at(env, b, d + 1, val));
+            if(nt == ty and { nv == v } and { nb == b }) { e } else { mk_let(env, nm, nt, nv, nb) },
+        _ => e
+    }
+}
+pub fn instantiate(env: &mut Env, e: usize, val: usize) -> usize { inst_at(env, e, 0, val) }
+
+fn abs_at(env: &mut Env, e: usize, d: usize, fid: usize) -> usize {
+    match(env.exprs[e]) {
+        Expr::FVar(id) => if(id == fid) { mk_bvar(env, d) } else { e },
+        Expr::BVar(i) => if(i >= d) { mk_bvar(env, i + 1) } else { e },
+        Expr::App(f, a) => let (nf, na) = (abs_at(env, f, d, fid), abs_at(env, a, d, fid)); if(nf == f and { na == a }) { e } else { mk_app(env, nf, na) },
+        Expr::Lam(nm, ty, b) => let (nt, nb) = (abs_at(env, ty, d, fid), abs_at(env, b, d + 1, fid)); if(nt == ty and { nb == b }) { e } else { mk_lam(env, nm, nt, nb) },
+        Expr::Forall(nm, ty, b) => let (nt, nb) = (abs_at(env, ty, d, fid), abs_at(env, b, d + 1, fid)); if(nt == ty and { nb == b }) { e } else { mk_forall(env, nm, nt, nb) },
+        Expr::Let(nm, ty, v, b) =>
+            let (nt, nv, nb) = (abs_at(env, ty, d, fid), abs_at(env, v, d, fid), abs_at(env, b, d + 1, fid));
+            if(nt == ty and { nv == v } and { nb == b }) { e } else { mk_let(env, nm, nt, nv, nb) },
+        _ => e
+    }
+}
+pub fn abstract_fvar(env: &mut Env, e: usize, fid: usize) -> usize { abs_at(env, e, 0, fid) }
+
+pub fn inst_expr_levels(env: &mut Env, e: usize, params: Span, args: Span) -> usize {
+    when(params.len == 0) { return(e, @inst_expr_levels) };
+    match(env.exprs[e]) {
+        Expr::Sort(l) => let nl = subst_level(env, l, params, args); if(nl == l) { e } else { mk_sort(env, nl) },
+        Expr::Const(nm, ls) =>
+            when(ls.len == 0) { return(e, @inst_expr_levels) };
+            let mut nls: Vec<usize> = Vec::with_capacity(ls.len);
+            for_n(ls.len) { i => Vec::push(&mut nls, subst_level(env, env.lvl_lists[ls.start + i], params, args)) };
+            let sp = push_lvls(env, &nls); mk_const(env, nm, sp),
+        Expr::App(f, a) => mk_app(env, inst_expr_levels(env, f, params, args), inst_expr_levels(env, a, params, args)),
+        Expr::Lam(nm, ty, b) => mk_lam(env, nm, inst_expr_levels(env, ty, params, args), inst_expr_levels(env, b, params, args)),
+        Expr::Forall(nm, ty, b) => mk_forall(env, nm, inst_expr_levels(env, ty, params, args), inst_expr_levels(env, b, params, args)),
+        Expr::Let(nm, ty, v, b) =>
+            mk_let(env, nm, inst_expr_levels(env, ty, params, args), inst_expr_levels(env, v, params, args), inst_expr_levels(env, b, params, args)),
+        _ => e
+    }
+}
+
+fn lvl_spans_eq(env: &mut Env, ls1: Span, ls2: Span) -> Bool {
+    when(ls1.len != ls2.len) { return(false, @lvl_spans_eq) };
+    for_n(ls1.len) { i => when(not(level_eq(env, env.lvl_lists[ls1.start + i], env.lvl_lists[ls2.start + i]))) { return(false, @lvl_spans_eq) } };
+    true
+}
+
+pub fn expr_struct_eq(env: &mut Env, a: usize, b: usize) -> Bool {
+    when(a == b) { return(true, @expr_struct_eq) };
+    match((env.exprs[a], env.exprs[b])) {
+        (Expr::Sort(l1), Expr::Sort(l2)) => level_eq(env, l1, l2),
+        (Expr::BVar(i1), Expr::BVar(i2)) => i1 == i2,
+        (Expr::FVar(i1), Expr::FVar(i2)) => i1 == i2,
+        (Expr::NatLit(n1), Expr::NatLit(n2)) => n1 == n2,
+        (Expr::Const(n1, ls1), Expr::Const(n2, ls2)) => n1 == n2 and { lvl_spans_eq(env, ls1, ls2) },
+        (Expr::App(f1, a1), Expr::App(f2, a2)) => expr_struct_eq(env, f1, f2) and { expr_struct_eq(env, a1, a2) },
+        (Expr::Lam(_, t1, b1), Expr::Lam(_, t2, b2)) => expr_struct_eq(env, t1, t2) and { expr_struct_eq(env, b1, b2) },
+        (Expr::Forall(_, t1, b1), Expr::Forall(_, t2, b2)) => expr_struct_eq(env, t1, t2) and { expr_struct_eq(env, b1, b2) },
+        (Expr::Let(_, t1, v1, b1), Expr::Let(_, t2, v2, b2)) => expr_struct_eq(env, t1, t2) and { expr_struct_eq(env, v1, v2) } and { expr_struct_eq(env, b1, b2) },
+        _ => false
+    }
+}
+
+fn unpack_app(env: &Env, mut e: usize) -> (usize, Vec<usize>) {
+    let mut rev: Vec<usize> = Vec::new();
+    while({ match(env.exprs[e]) { Expr::App(f, a) => Vec::push(&mut rev, a); e = f; true, _ => false } }) { () };
+    let n = rev.len();
+    let mut args: Vec<usize> = Vec::with_capacity(n);
+    for_n(n) { i => Vec::push(&mut args, rev[n - 1 - i]) };
+    (e, args)
+}
+
+fn lctx_lookup(lctx: &Vec<LocalEntry>, id: usize) -> Option<LocalEntry> {
+    let n = lctx.len();
+    for_n(n) { k => let e = lctx[n - 1 - k]; when(e.id == id) { return(Some(e), @lctx_lookup) } };
+    None
+}
+
+fn open_binder(env: &mut Env, lctx: &Vec<LocalEntry>, ty: usize, val: Option<usize>) -> (usize, usize, Vec<LocalEntry>) {
+    let fid = env.next_fvar; env.next_fvar = env.next_fvar + 1;
+    let fv = mk_fvar(env, fid);
+    let mut ctx: Vec<LocalEntry> = Vec::with_capacity(lctx.len() + 1);
+    for_n(lctx.len()) { i => Vec::push(&mut ctx, lctx[i]) };
+    Vec::push(&mut ctx, LocalEntry { id: fid, ty: ty, val: val });
+    (fid, fv, ctx)
+}
+
+pub fn lookup_decl(env: &Env, nm: usize) -> Option<Decl> {
+    match(HashMap::get(&env.decl_map, &nm)) { Some(idx) => Some(env.decls[*idx]), None => None }
+}
+
+// --- WHNF: Beta, Zeta, NatLit Arithmetic, Iota Recursor, Optional Delta ---
+
+fn nat_val_of(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize) -> Option<u64> {
+    let w = whnf(env, lctx, e);
+    match(env.exprs[w]) {
+        Expr::NatLit(n) => Some(n),
+        Expr::Const(nm, _) => if(name_str(env, nm) == "Nat.zero") { Some(0u64) } else { None },
+        Expr::App(f, a) => match(env.exprs[f]) {
+            Expr::Const(nm, _) => if(name_str(env, nm) == "Nat.succ") { match(nat_val_of(env, lctx, a)) { Some(k) => Some(k + 1u64), None => None } } else { None },
+            _ => None
+        },
+        _ => None
+    }
+}
+
+fn reduce_nat(env: &mut Env, lctx: &Vec<LocalEntry>, nm: usize, args: &Vec<usize>) -> Option<usize> {
+    let s = name_str(env, nm);
+    when(s == "Nat.succ" and { args.len() == 1 }) {
+        return(match(nat_val_of(env, lctx, args[0])) { Some(k) => Some(mk_nat_lit(env, k + 1u64)), None => None }, @reduce_nat)
+    };
+    when(args.len() != 2) { return(None, @reduce_nat) };
+    let is_op = s == "Nat.add" or { s == "Nat.sub" } or { s == "Nat.mul" } or { s == "Nat.div" }
+        or { s == "Nat.mod" } or { s == "Nat.beq" } or { s == "Nat.ble" } or { s == "Nat.blt" };
+    when(not(is_op)) { return(None, @reduce_nat) };
+    let a = match(nat_val_of(env, lctx, args[0])) { Some(v) => v, None => return(None, @reduce_nat) };
+    let b = match(nat_val_of(env, lctx, args[1])) { Some(v) => v, None => return(None, @reduce_nat) };
+    if(s == "Nat.add") { Some(mk_nat_lit(env, a + b)) }
+    else if(s == "Nat.sub") { Some(mk_nat_lit(env, if(a >= b) { a - b } else { 0u64 })) }
+    else if(s == "Nat.mul") { Some(mk_nat_lit(env, a * b)) }
+    else if(s == "Nat.div") { Some(mk_nat_lit(env, if(b == 0u64) { 0u64 } else { a / b })) }
+    else if(s == "Nat.mod") { Some(mk_nat_lit(env, if(b == 0u64) { a } else { a % b })) }
+    else if(s == "Nat.beq") { Some(mk_const0(env, if(a == b) { "Bool.true" } else { "Bool.false" })) }
+    else if(s == "Nat.ble") { Some(mk_const0(env, if(a <= b) { "Bool.true" } else { "Bool.false" })) }
+    else { Some(mk_const0(env, if(a < b) { "Bool.true" } else { "Bool.false" })) }
+}
+
+fn expand_nat_lit(env: &mut Env, k: u64) -> usize {
+    if(k == 0u64) { mk_const0(env, "Nat.zero") }
+    else { let sc = mk_const0(env, "Nat.succ"); let pr = mk_nat_lit(env, k - 1u64); mk_app(env, sc, pr) }
+}
+
+fn reduce_recursor(env: &mut Env, lctx: &Vec<LocalEntry>, decl: Decl, lvls: Span, args: &Vec<usize>) -> Option<usize> {
+    match(decl.kind) {
+        DeclKind::Recursor(ind_nm, np, ni, nmo, nmi, is_k, rules) =>
+            let maj_idx = np + nmo + nmi + ni;
+            when(args.len() <= maj_idx) { return(None, @reduce_recursor) };
+            let major = whnf(env, lctx, args[maj_idx]);
+            let major_norm = match(env.exprs[major]) {
+                Expr::NatLit(k) => if(name_str(env, ind_nm) == "Nat") { expand_nat_lit(env, k) } else { major },
+                _ => major
+            };
+            let (mhead, margs) = unpack_app(env, major_norm);
+            let n_pre = np + nmo + nmi;
+            match(env.exprs[mhead]) {
+                Expr::Const(cnm, _) =>
+                    for_n(rules.len) { ri =>
+                        let rule = env.rec_rules[rules.start + ri];
+                        when(rule.ctor_name == cnm and { margs.len() == np + rule.nfields }) {
+                            let mut rhs = inst_expr_levels(env, rule.rhs, decl.lparams, lvls);
+                            for_n(n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
+                            for_n(rule.nfields) { fi => rhs = mk_app(env, rhs, margs[np + fi]) };
+                            return(Some(mk_apps(env, rhs, args, maj_idx + 1)), @reduce_recursor)
+                        }
+                    },
+                _ => ()
+            };
+            // K-reduction (e.g. Eq.rec when endpoints are definitionally equal)
+            when(is_k and { rules.len == 1 } and { ni == 1 } and { np == 2 }) {
+                let rule = env.rec_rules[rules.start];
+                when(rule.nfields == 0 and { is_def_eq(env, lctx, args[1], args[n_pre]) }) {
+                    let mut rhs = inst_expr_levels(env, rule.rhs, decl.lparams, lvls);
+                    for_n(n_pre) { i => rhs = mk_app(env, rhs, args[i]) };
+                    return(Some(mk_apps(env, rhs, args, maj_idx + 1)), @reduce_recursor)
+                }
+            };
+            None,
+        _ => None
+    }
+}
+
+fn whnf_impl(env: &mut Env, lctx: &Vec<LocalEntry>, mut e: usize, do_delta: Bool) -> usize {
+    let mut steps = 0usize;
+    while({ steps < 20000 }) {
+        steps = steps + 1;
+        let (head, args) = unpack_app(env, e);
+        match(env.exprs[head]) {
+            Expr::Lam(_, _, body) =>
+                if(args.len() > 0) { let b1 = instantiate(env, body, args[0]); e = mk_apps(env, b1, &args, 1) } else { return(e, @whnf_impl) },
+            Expr::Let(_, _, val, body) => let b1 = instantiate(env, body, val); e = mk_apps(env, b1, &args, 0),
+            Expr::FVar(id) => match(lctx_lookup(lctx, id)) {
+                Some(le) => match(le.val) { Some(v) => e = mk_apps(env, v, &args, 0), None => return(e, @whnf_impl) },
+                None => return(e, @whnf_impl)
+            },
+            Expr::Const(nm, ls) => match(reduce_nat(env, lctx, nm, &args)) {
+                Some(res) => e = res,
+                None => match(lookup_decl(env, nm)) {
+                    Some(d) => match(d.kind) {
+                        DeclKind::Recursor(_, _, _, _, _, _, _) => match(reduce_recursor(env, lctx, d, ls, &args)) { Some(r) => e = r, None => return(e, @whnf_impl) },
+                        DeclKind::Def(val, _) => if(do_delta) { let iv = inst_expr_levels(env, val, d.lparams, ls); e = mk_apps(env, iv, &args, 0) } else { return(e, @whnf_impl) },
+                        _ => return(e, @whnf_impl)
+                    },
+                    None => return(e, @whnf_impl)
+                }
+            },
+            _ => return(e, @whnf_impl)
+        }
+    };
+    e
+}
+
+pub fn whnf_core(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize) -> usize { whnf_impl(env, lctx, e, false) }
+pub fn whnf(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize) -> usize { whnf_impl(env, lctx, e, true) }
+
+// --- Definitional Equality (Lazy Delta, Proof Irrelevance in Prop, NatLit, Eta) ---
+
+fn def_height(env: &Env, e: usize) -> Option<usize> {
+    let (h, _) = unpack_app(env, e);
+    match(env.exprs[h]) {
+        Expr::Const(nm, _) => match(lookup_decl(env, nm)) { Some(d) => match(d.kind) { DeclKind::Def(_, ht) => Some(ht), _ => None }, None => None },
+        _ => None
+    }
+}
+
+fn unfold_head_once(env: &mut Env, e: usize) -> Option<usize> {
+    let (h, args) = unpack_app(env, e);
+    match(env.exprs[h]) {
+        Expr::Const(nm, ls) => match(lookup_decl(env, nm)) {
+            Some(d) => match(d.kind) { DeclKind::Def(val, _) => let iv = inst_expr_levels(env, val, d.lparams, ls); Some(mk_apps(env, iv, &args, 0)), _ => None },
+            None => None
+        },
+        _ => None
+    }
+}
+
+fn is_prop(env: &mut Env, lctx: &Vec<LocalEntry>, ty: usize) -> Bool {
+    match(infer_type_core(env, lctx, ty, false)) {
+        Ok(s) => let ws = whnf(env, lctx, s); match(env.exprs[ws]) { Expr::Sort(l) => level_eq(env, l, 0), _ => false },
+        Err(_) => false
+    }
+}
+
+fn is_def_eq_core(env: &mut Env, lctx: &Vec<LocalEntry>, t0: usize, s0: usize, depth: usize) -> Bool {
+    when(depth > 160) { return(false, @is_def_eq_core) };
+    when(expr_struct_eq(env, t0, s0)) { return(true, @is_def_eq_core) };
+    let (mut t, mut s) = (whnf_core(env, lctx, t0), whnf_core(env, lctx, s0));
+    when(expr_struct_eq(env, t, s)) { return(true, @is_def_eq_core) };
+
+    // Proof irrelevance for Prop (`Sort 0`)
+    let skip_pi = match((env.exprs[t], env.exprs[s])) {
+        (Expr::Sort(_), _) => true, (_, Expr::Sort(_)) => true,
+        (Expr::Forall(_, _, _), _) => true, (_, Expr::Forall(_, _, _)) => true, _ => false
+    };
+    when(not(skip_pi)) {
+        match(infer_type_core(env, lctx, t, false)) {
+            Ok(t_ty) => when(is_prop(env, lctx, t_ty)) {
+                return(match(infer_type_core(env, lctx, s, false)) {
+                    Ok(s_ty) => is_def_eq_core(env, lctx, t_ty, s_ty, depth + 1), Err(_) => false
+                }, @is_def_eq_core)
+            },
+            Err(_) => ()
+        }
+    };
+
+    // Lazy delta reduction (unfold higher-height definition first)
+    let mut step = 0usize;
+    while({ step < 500 }) {
+        step = step + 1;
+        let ((ht, at), (hs, as_)) = (unpack_app(env, t), unpack_app(env, s));
+        match((env.exprs[ht], env.exprs[hs])) {
+            (Expr::Const(n1, ls1), Expr::Const(n2, ls2)) =>
+                when(n1 == n2 and { at.len() == as_.len() } and { lvl_spans_eq(env, ls1, ls2) }) {
+                    let mut ok = true;
+                    for_n(at.len()) { i => when(ok and { not(is_def_eq_core(env, lctx, at[i], as_[i], depth + 1)) }) { ok = false } };
+                    when(ok) { return(true, @is_def_eq_core) }
+                },
+            _ => ()
+        };
+        match((def_height(env, t), def_height(env, s))) {
+            (Some(h1), Some(h2)) =>
+                if(h1 > h2) { match(unfold_head_once(env, t)) { Some(nt) => t = whnf_core(env, lctx, nt), None => step = 500 } }
+                else if(h2 > h1) { match(unfold_head_once(env, s)) { Some(ns) => s = whnf_core(env, lctx, ns), None => step = 500 } }
+                else {
+                    match(unfold_head_once(env, t)) { Some(nt) => t = whnf_core(env, lctx, nt), None => () };
+                    match(unfold_head_once(env, s)) { Some(ns) => s = whnf_core(env, lctx, ns), None => () }
+                },
+            (Some(_), None) => match(unfold_head_once(env, t)) { Some(nt) => t = whnf_core(env, lctx, nt), None => step = 500 },
+            (None, Some(_)) => match(unfold_head_once(env, s)) { Some(ns) => s = whnf_core(env, lctx, ns), None => step = 500 },
+            (None, None) => step = 500
+        };
+        when(expr_struct_eq(env, t, s)) { return(true, @is_def_eq_core) }
+    };
+
+    t = whnf(env, lctx, t); s = whnf(env, lctx, s);
+    when(expr_struct_eq(env, t, s)) { return(true, @is_def_eq_core) };
+
+    // NatLit <-> Nat.zero / Nat.succ bridge
+    match((env.exprs[t], env.exprs[s])) {
+        (Expr::NatLit(k), _) => let ex = expand_nat_lit(env, k); return(is_def_eq_core(env, lctx, ex, s, depth + 1), @is_def_eq_core),
+        (_, Expr::NatLit(k)) => let ex = expand_nat_lit(env, k); return(is_def_eq_core(env, lctx, t, ex, depth + 1), @is_def_eq_core),
+        _ => ()
+    };
+
+    // Structural congruence, binder opening & eta expansion
+    match((env.exprs[t], env.exprs[s])) {
+        (Expr::Sort(l1), Expr::Sort(l2)) => level_eq(env, l1, l2),
+        (Expr::FVar(i1), Expr::FVar(i2)) => i1 == i2,
+        (Expr::BVar(i1), Expr::BVar(i2)) => i1 == i2,
+        (Expr::Const(n1, ls1), Expr::Const(n2, ls2)) => n1 == n2 and { lvl_spans_eq(env, ls1, ls2) },
+        (Expr::App(f1, a1), Expr::App(f2, a2)) => is_def_eq_core(env, lctx, f1, f2, depth + 1) and { is_def_eq_core(env, lctx, a1, a2, depth + 1) },
+        (Expr::Forall(_, ty1, b1), Expr::Forall(_, ty2, b2)) =>
+            when(not(is_def_eq_core(env, lctx, ty1, ty2, depth + 1))) { return(false, @is_def_eq_core) };
+            let (_, fv, ctx) = open_binder(env, lctx, ty1, None);
+            let (nb1, nb2) = (instantiate(env, b1, fv), instantiate(env, b2, fv));
+            is_def_eq_core(env, &ctx, nb1, nb2, depth + 1),
+        (Expr::Lam(_, ty1, b1), Expr::Lam(_, ty2, b2)) =>
+            when(not(is_def_eq_core(env, lctx, ty1, ty2, depth + 1))) { return(false, @is_def_eq_core) };
+            let (_, fv, ctx) = open_binder(env, lctx, ty1, None);
+            let (nb1, nb2) = (instantiate(env, b1, fv), instantiate(env, b2, fv));
+            is_def_eq_core(env, &ctx, nb1, nb2, depth + 1),
+        (Expr::Lam(_, ty1, b1), _) =>
+            let (_, fv, ctx) = open_binder(env, lctx, ty1, None);
+            let (nb1, sa) = (instantiate(env, b1, fv), mk_app(env, s, fv));
+            is_def_eq_core(env, &ctx, nb1, sa, depth + 1),
+        (_, Expr::Lam(_, ty2, b2)) =>
+            let (_, fv, ctx) = open_binder(env, lctx, ty2, None);
+            let (ta, nb2) = (mk_app(env, t, fv), instantiate(env, b2, fv));
+            is_def_eq_core(env, &ctx, ta, nb2, depth + 1),
+        _ => false
+    }
+}
+
+pub fn is_def_eq(env: &mut Env, lctx: &Vec<LocalEntry>, t: usize, s: usize) -> Bool { is_def_eq_core(env, lctx, t, s, 0) }
+
+// --- Type Inference & Declaration Checking ---
+
+fn infer_sort(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize, check: Bool) -> Result<usize, String> {
+    let ty = infer_type_core(env, lctx, e, check).?(@infer_sort);
+    let w = whnf(env, lctx, ty);
+    match(env.exprs[w]) { Expr::Sort(l) => Ok(l), _ => Err(str_cat(("expected a type (Sort), got `", fmt_expr(env, w).as_str(), "`"))) }
+}
+
+fn infer_type_core(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize, check: Bool) -> Result<usize, String> {
+    match(env.exprs[e]) {
+        Expr::BVar(i) => Err(str_cat(("unbound de Bruijn variable BVar(", i, ")"))),
+        Expr::FVar(id) => match(lctx_lookup(lctx, id)) { Some(le) => Ok(le.ty), None => Err(str_cat(("escaping/unknown local FVar(", id, ")"))) },
+        Expr::Sort(l) =>
+            when(check) { check_level_declared(env, l).?(@infer_type_core) };
+            let nl = mk_succ(env, l); Ok(mk_sort(env, nl)),
+        Expr::NatLit(_) =>
+            let nm = intern_name(env, "Nat");
+            match(lookup_decl(env, nm)) { Some(_) => Ok(mk_const(env, nm, empty_span())), None => Err(String::from("Nat literal before `Nat` declared")) },
+        Expr::Const(nm, ls) => match(lookup_decl(env, nm)) {
+            None => Err(str_cat(("unknown constant `", name_str(env, nm), "`"))),
+            Some(d) =>
+                when(ls.len != d.lparams.len) { return(Err(str_cat(("universe arity mismatch for `", name_str(env, nm), "`"))), @infer_type_core) };
+                when(check) { for_n(ls.len) { i => check_level_declared(env, env.lvl_lists[ls.start + i]).?(@infer_type_core) } };
+                Ok(inst_expr_levels(env, d.ty, d.lparams, ls))
+        },
+        Expr::App(f, a) =>
+            let wf = whnf(env, lctx, infer_type_core(env, lctx, f, check).?(@infer_type_core));
+            match(env.exprs[wf]) {
+                Expr::Forall(_, dom, body) =>
+                    when(check) {
+                        let a_ty = infer_type_core(env, lctx, a, true).?(@infer_type_core);
+                        when(not(is_def_eq(env, lctx, a_ty, dom))) {
+                            return(Err(str_cat(("application type mismatch: expected `", fmt_expr(env, dom).as_str(), "`, got `", fmt_expr(env, a_ty).as_str(), "`"))), @infer_type_core)
+                        }
+                    };
+                    Ok(instantiate(env, body, a)),
+                _ => Err(str_cat(("application of non-function of type `", fmt_expr(env, wf).as_str(), "`")))
+            },
+        Expr::Lam(nm, ty, body) =>
+            when(check) { let _ = infer_sort(env, lctx, ty, true).?(@infer_type_core); () };
+            let (fid, fv, ctx) = open_binder(env, lctx, ty, None);
+            let ob = instantiate(env, body, fv);
+            let b_ty = infer_type_core(env, &ctx, ob, check).?(@infer_type_core);
+            let abs_b = abstract_fvar(env, b_ty, fid); Ok(mk_forall(env, nm, ty, abs_b)),
+        Expr::Forall(_, ty, body) =>
+            let l1 = infer_sort(env, lctx, ty, check).?(@infer_type_core);
+            let (_, fv, ctx) = open_binder(env, lctx, ty, None);
+            let ob = instantiate(env, body, fv);
+            let l2 = infer_sort(env, &ctx, ob, check).?(@infer_type_core);
+            let im = mk_imax(env, l1, l2); Ok(mk_sort(env, im)),
+        Expr::Let(nm, ty, val, body) =>
+            when(check) {
+                let _ = infer_sort(env, lctx, ty, true).?(@infer_type_core);
+                let v_ty = infer_type_core(env, lctx, val, true).?(@infer_type_core);
+                when(not(is_def_eq(env, lctx, v_ty, ty))) {
+                    return(Err(str_cat(("let type mismatch: expected `", fmt_expr(env, ty).as_str(), "`, got `", fmt_expr(env, v_ty).as_str(), "`"))), @infer_type_core)
+                }
+            };
+            let (fid, fv, ctx) = open_binder(env, lctx, ty, Some(val));
+            let ob = instantiate(env, body, fv);
+            let b_ty = infer_type_core(env, &ctx, ob, check).?(@infer_type_core);
+            let abs_b = abstract_fvar(env, b_ty, fid); Ok(mk_let(env, nm, ty, val, abs_b))
+    }
+}
+
+pub fn infer_type(env: &mut Env, lctx: &Vec<LocalEntry>, e: usize) -> Result<usize, String> { infer_type_core(env, lctx, e, true) }
+
+fn max_height_of(env: &Env, e: usize) -> usize {
+    match(env.exprs[e]) {
+        Expr::Const(nm, _) => match(lookup_decl(env, nm)) { Some(d) => match(d.kind) { DeclKind::Def(_, h) => h, _ => 0 }, None => 0 },
+        Expr::App(f, a) => let (h1, h2) = (max_height_of(env, f), max_height_of(env, a)); if(h1 > h2) { h1 } else { h2 },
+        Expr::Lam(_, t, b) => let (h1, h2) = (max_height_of(env, t), max_height_of(env, b)); if(h1 > h2) { h1 } else { h2 },
+        Expr::Forall(_, t, b) => let (h1, h2) = (max_height_of(env, t), max_height_of(env, b)); if(h1 > h2) { h1 } else { h2 },
+        Expr::Let(_, t, v, b) =>
+            let (h1, h2, h3) = (max_height_of(env, t), max_height_of(env, v), max_height_of(env, b));
+            let m = if(h1 > h2) { h1 } else { h2 }; if(m > h3) { m } else { h3 },
+        _ => 0
+    }
+}
+
+pub fn check_decl(env: &mut Env, mut d: Decl) -> Result<(), String> {
+    when(HashMap::contains_key(&env.decl_map, &d.name)) { return(Err(str_cat(("duplicate declaration `", name_str(env, d.name), "`"))), @check_decl) };
+    for_n(d.lparams.len) { i =>
+        let pi = env.name_lists[d.lparams.start + i];
+        let mut j = i + 1;
+        while({ j < d.lparams.len }) {
+            when(env.name_lists[d.lparams.start + j] == pi) { return(Err(str_cat(("duplicate universe param `", name_str(env, pi), "`"))), @check_decl) };
+            j = j + 1
+        }
+    };
+    env.cur_lparams = d.lparams; env.has_cur_lparams = true;
+    let empty: Vec<LocalEntry> = Vec::new();
+    match(infer_sort(env, &empty, d.ty, true)) {
+        Err(err) => env.has_cur_lparams = false; return(Err(str_cat(("in type of `", name_str(env, d.name), "`: ", err.as_str()))), @check_decl),
+        Ok(_) => ()
+    };
+    match(d.kind) {
+        DeclKind::Def(val, _) => match(infer_type(env, &empty, val)) {
+            Err(err) => env.has_cur_lparams = false; return(Err(str_cat(("in body of def `", name_str(env, d.name), "`: ", err.as_str()))), @check_decl),
+            Ok(vty) =>
+                when(not(is_def_eq(env, &empty, vty, d.ty))) {
+                    env.has_cur_lparams = false;
+                    return(Err(str_cat(("def `", name_str(env, d.name), "` type mismatch: expected `", fmt_expr(env, d.ty).as_str(), "`, got `", fmt_expr(env, vty).as_str(), "`"))), @check_decl)
+                };
+                d.kind = DeclKind::Def(val, max_height_of(env, val) + 1)
+        },
+        DeclKind::Theorem(val) => match(infer_type(env, &empty, val)) {
+            Err(err) => env.has_cur_lparams = false; return(Err(str_cat(("in proof of theorem `", name_str(env, d.name), "`: ", err.as_str()))), @check_decl),
+            Ok(vty) => when(not(is_def_eq(env, &empty, vty, d.ty))) {
+                env.has_cur_lparams = false;
+                return(Err(str_cat(("theorem `", name_str(env, d.name), "` proof mismatch: expected `", fmt_expr(env, d.ty).as_str(), "`, got `", fmt_expr(env, vty).as_str(), "`"))), @check_decl)
+            }
+        },
+        _ => ()
+    };
+    env.has_cur_lparams = false;
+    let idx = env.decls.len(); Vec::push(&mut env.decls, d);
+    let _ = HashMap::insert(&mut env.decl_map, d.name, idx);
+    Ok(())
+}
+
+// --- Pretty Printer ---
+
+pub fn fmt_level(env: &Env, l: usize) -> String {
+    let (base, off) = to_offset(env, l);
+    let bs = match(env.levels[base]) {
+        Level::Zero => return(format(&off), @fmt_level),
+        Level::Param(p) => String::from(name_str(env, p)),
+        Level::Max(a, b) => str_cat(("(max ", fmt_level(env, a).as_str(), " ", fmt_level(env, b).as_str(), ")")),
+        Level::IMax(a, b) => str_cat(("(imax ", fmt_level(env, a).as_str(), " ", fmt_level(env, b).as_str(), ")")),
+        Level::Succ(_) => String::from("?")
+    };
+    if(off == 0) { bs } else { str_cat((bs.as_str(), "+", off)) }
+}
+
+pub fn fmt_expr(env: &Env, e: usize) -> String {
+    match(env.exprs[e]) {
+        Expr::Sort(l) => if(l == 0) { String::from("Prop") } else { str_cat(("Sort ", fmt_level(env, l).as_str())) },
+        Expr::BVar(i) => str_cat(("#", i)), Expr::FVar(id) => str_cat(("$", id)), Expr::NatLit(n) => format(&n),
+        Expr::Const(nm, ls) =>
+            let mut out = String::from(name_str(env, nm));
+            when(ls.len > 0) {
+                out.push_str(".{");
+                for_n(ls.len) { i => when(i > 0) { out.push_str(",") }; out.push_str(fmt_level(env, env.lvl_lists[ls.start + i]).as_str()) };
+                out.push_str("}")
+            }; out,
+        Expr::App(f, a) => str_cat(("(", fmt_expr(env, f).as_str(), " ", fmt_expr(env, a).as_str(), ")")),
+        Expr::Lam(nm, ty, b) => str_cat(("(λ ", name_str(env, nm), " : ", fmt_expr(env, ty).as_str(), ", ", fmt_expr(env, b).as_str(), ")")),
+        Expr::Forall(nm, ty, b) => str_cat(("(∀ ", name_str(env, nm), " : ", fmt_expr(env, ty).as_str(), ", ", fmt_expr(env, b).as_str(), ")")),
+        Expr::Let(nm, ty, v, b) => str_cat(("(let ", name_str(env, nm), " : ", fmt_expr(env, ty).as_str(), " := ", fmt_expr(env, v).as_str(), " in ", fmt_expr(env, b).as_str(), ")"))
+    }
+}
+
+// --- Helpers ---
+
+pub fn arr(env: &mut Env, a: usize, b: usize) -> usize { mk_forall(env, 0, a, b) }
