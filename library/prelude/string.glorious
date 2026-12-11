@@ -194,7 +194,12 @@ impl String {
     #[inline(always)]
     pub fn push(value: &mut Self, c: char) { string_push_code(char_bits(c), value) }
     pub fn clear(value: &mut Self) { unsafe { str_set_len_raw(value, 0) } }
-    pub fn truncate(value: &mut Self, length: usize) { if(length < str_len_raw(value)) { unsafe { str_set_len_raw(value, length) } }; }
+    pub fn truncate(value: &mut Self, length: usize) {
+        if(length < str_len_raw(value)) {
+            if(not(str_boundary(&String::as_str(value), length))) { abort("String::truncate: index is not a UTF-8 char boundary") };
+            unsafe { str_set_len_raw(value, length) }
+        };
+    }
     // The text, borrowed where it is.
     #[inline(always)]
     pub fn as_str<'a>(value: &'a Self) -> &'a str {
@@ -420,7 +425,7 @@ impl<'a> StrRef<'a> {
     pub fn as_bytes(s: Self) -> &'a [u8] { unsafe { slice_at(ptr_mut_at(s.at), s.len) } }
     // The bytes from `from` up to `to`, which must be there.
     pub fn slice(s: Self, from: usize, to: usize) -> &'a str {
-        if(to > s.len or { from > to }) { str_slice_oob() } else { () };
+        if(to > s.len or { from > to } or { not(str_boundary(&s, from)) } or { not(str_boundary(&s, to)) }) { str_slice_oob() } else { () };
         unsafe { str_at(int_wrapping_add(s.at, from), to - from) }
     }
     pub fn starts_with(s: Self, start: &str) -> Bool { start.len() <= s.len and { str_same_at(&s, &start, 0) } }
@@ -688,8 +693,9 @@ impl<'a> Chars<'a> {
     }
 }
 #[inline(never)]
-fn chars_next_utf8(base: usize, i: usize, b0: i64) -> (usize, char) {
+fn chars_next_utf8(base: usize, i: usize, end: usize, b0: i64) -> (usize, char) {
     let n = if(b0 < 224) { 2usize } else { if(b0 < 240) { 3usize } else { 4usize } };
+    if(b0 < 192 or { int_wrapping_add(i, n) > end }) { abort("a text that is not UTF-8") };
     let mut code = if(n == 2) { b0 - 192 } else { if(n == 3) { b0 - 224 } else { b0 - 240 } };
     let mut k = 1usize;
     while({ k < n }) { code = code * 64 + (int(unsafe { ptr_read<u8>(int_wrapping_add(base, int_wrapping_add(i, k)), -8) }) - 128); k = int_wrapping_add(k, 1) };
@@ -704,7 +710,7 @@ impl<'a> Iterator for Chars<'a> {
           let b = unsafe { ptr_read<u8>(int_wrapping_add(it.text.at, i), -8) };
           // (A byte below 128 is a character of its own: the most common.)
           if(b < 128u8) { it.at = int_wrapping_add(i, 1); Some(char_of(b as i64)) } else {
-            let (ni, c) = chars_next_utf8(it.text.at, i, int(b));
+            let (ni, c) = chars_next_utf8(it.text.at, i, it.end, int(b));
             it.at = ni;
             Some(c)
           }

@@ -203,14 +203,23 @@ impl<T> VecDeque<T> {
     // Those for which the test holds, kept in order; the rest let go.
     pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e {
         let n = value.len;
+        value.len = 0;
         let mut kept = 0;
         let mut i = 0;
+        defer {
+            while({ i < n }) {
+                let rest = unsafe { deque_take(&*value, i) };
+                unsafe { deque_put(value, kept, rest) };
+                kept = kept + 1;
+                i = i + 1
+            };
+            value.len = kept
+        };
         while({ i < n }) {
             let x = unsafe { deque_take(&*value, i) };
-            if(keep(&x)) { unsafe { deque_put(value, kept, x) }; kept = kept + 1 } else { discard(x) };
-            i = i + 1
-        };
-        value.len = kept
+            i = i + 1;
+            if(keep(&x)) { unsafe { deque_put(value, kept, x) }; kept = kept + 1 } else { discard(x) }
+        }
     }
     pub fn contains(value: &Self, item: &T) -> Bool where T: Eq {
         let mut i = 0;
@@ -493,14 +502,16 @@ fn bknode<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize) -> &'a BTreeKeyNode<K> { u
 #[inline(always)]
 fn bknode_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize) -> &'a mut BTreeKeyNode<K> { unsafe { ptr_mut_ref(ptr_elem(m.knodes, ni)) } }
 #[inline(always)]
-fn bkey_ptr<K, V>(m: &BTreeMap<K, V>, ni: usize) -> *mut K { unsafe { fixed_ptr(&bknode(m, ni).keys) } }
+fn bkey_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut K { unsafe { fixed_ptr(&bknode_mut(m, ni).keys) } }
+#[inline(always)]
+fn bchild_ptr_mut<K, V>(m: &mut BTreeMap<K, V>, ni: usize) -> *mut u32 { unsafe { fixed_ptr(&bknode_mut(m, ni).children) } }
 #[inline(always)]
 fn bkey_ref<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize, ki: usize) -> &'a K {
     unsafe { ptr_ref(ptr_elem(fixed_ptr(&bknode(m, ni).keys), ki)) }
 }
 #[inline(always)]
 fn bkey_mut<'a, K, V>(m: &'a mut BTreeMap<K, V>, ni: usize, ki: usize) -> &'a mut K {
-    unsafe { ptr_mut_ref(ptr_elem(fixed_ptr(&bknode(&*m, ni).keys), ki)) }
+    unsafe { ptr_mut_ref(ptr_elem(fixed_ptr(&bknode_mut(m, ni).keys), ki)) }
 }
 #[inline(always)]
 fn bval_ref<'a, K, V>(m: &'a BTreeMap<K, V>, ni: usize, ki: usize) -> &'a V {
@@ -565,6 +576,7 @@ fn btree_alloc_node<K, V>(m: &mut BTreeMap<K, V>, is_leaf: Bool) -> usize {
             i
     };
     let kn = bknode_mut(m, idx);
+    kn.children = [0u32; 13];
     kn.klen = 0u16;
     kn.is_leaf = if(is_leaf) { 1u16 } else { 0u16 };
     idx
@@ -582,7 +594,7 @@ fn bnode_insert_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize, k: K, v:
     let len = bnode_len(&*m, ni);
     if(pos < len) {
         let count = usize::wrapping_sub(len, pos);
-        let kp = bkey_ptr(&*m, ni);
+        let kp = bkey_ptr_mut(m, ni);
         let ksz = size_of_at(kp);
         if(ksz > 0) {
             let src = ptr_mut_address(ptr_elem(kp, pos));
@@ -623,7 +635,7 @@ fn bnode_remove_kv<K, V>(m: &mut BTreeMap<K, V>, ni: usize, pos: usize) -> (K, V
     let next_pos = int_wrapping_add(pos, 1);
     if(next_pos < len) {
         let count = usize::wrapping_sub(len, next_pos);
-        let kp = bkey_ptr(&*m, ni);
+        let kp = bkey_ptr_mut(m, ni);
         let ksz = size_of_at(kp);
         if(ksz > 0) {
             let src = ptr_mut_address(ptr_elem(kp, next_pos));
@@ -711,8 +723,8 @@ fn btree_split_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, mid: usize) -> (K,
     let right_idx = btree_alloc_node(m, is_leaf);
     let right_start = int_wrapping_add(mid, 1);
     let right_count = usize::wrapping_sub(klen, right_start);
-    let lkp = bkey_ptr(&*m, idx);
-    let rkp = bkey_ptr(&*m, right_idx);
+    let lkp = bkey_ptr_mut(m, idx);
+    let rkp = bkey_ptr_mut(m, right_idx);
     let ksz = size_of_at(lkp);
     if(ksz > 0 and { right_count > 0 }) {
         unsafe { mem_copy(ptr_mut_address(rkp), ptr_mut_address(ptr_elem(lkp, right_start)), int_wrapping_mul(right_count, ksz)) }
@@ -726,8 +738,8 @@ fn btree_split_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, mid: usize) -> (K,
     let med_k = unsafe { bkey_take(&*m, idx, mid) };
     let med_v = unsafe { bval_take(&*m, idx, mid) };
     if(not(is_leaf)) {
-        let lcp = unsafe { fixed_ptr(&bknode(&*m, idx).children) };
-        let rcp = unsafe { fixed_ptr(&bknode(&*m, right_idx).children) };
+        let lcp = bchild_ptr_mut(m, idx);
+        let rcp = bchild_ptr_mut(m, right_idx);
         let ccount = int_wrapping_add(right_count, 1);
         unsafe { mem_copy(ptr_mut_address(rcp), ptr_mut_address(ptr_elem(lcp, right_start)), int_wrapping_mul(ccount, 4)) }
     } else { () };
@@ -895,8 +907,8 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
                 let r_is_leaf = bnode_is_leaf(&*m, right_idx);
                 bnode_push_kv(m, left_idx, sep_k, sep_v);
                 let dst_off = int_wrapping_add(l_old_len, 1);
-                let lkp = bkey_ptr(&*m, left_idx);
-                let rkp = bkey_ptr(&*m, right_idx);
+                let lkp = bkey_ptr_mut(m, left_idx);
+                let rkp = bkey_ptr_mut(m, right_idx);
                 let ksz = size_of_at(lkp);
                 if(ksz > 0 and { r_len > 0 }) {
                     unsafe { mem_copy(ptr_mut_address(ptr_elem(lkp, dst_off)), ptr_mut_address(rkp), int_wrapping_mul(r_len, ksz)) }
@@ -908,8 +920,8 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
                     unsafe { mem_copy(ptr_mut_address(ptr_elem(m.vals, int_wrapping_add(lbase, dst_off))), ptr_mut_address(ptr_elem(m.vals, rbase)), int_wrapping_mul(r_len, vsz)) }
                 } else { () };
                 if(not(r_is_leaf)) {
-                    let lcp = unsafe { fixed_ptr(&bknode(&*m, left_idx).children) };
-                    let rcp = unsafe { fixed_ptr(&bknode(&*m, right_idx).children) };
+                    let lcp = bchild_ptr_mut(m, left_idx);
+                    let rcp = bchild_ptr_mut(m, right_idx);
                     let ccount = int_wrapping_add(r_len, 1);
                     unsafe { mem_copy(ptr_mut_address(ptr_elem(lcp, dst_off)), ptr_mut_address(rcp), int_wrapping_mul(ccount, 4)) }
                 } else { () };
@@ -932,7 +944,7 @@ fn btree_rebalance_after_remove<K, V>(m: &mut BTreeMap<K, V>, start: usize, path
 fn btree_clear_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize) {
     let klen = bnode_len(&*m, idx);
     let is_leaf = bnode_is_leaf(&*m, idx);
-    let children = bknode(&*m, idx).children;
+    let children = if(not(is_leaf)) { bknode(&*m, idx).children } else { [0u32; 13] };
     bknode_mut(m, idx).klen = 0u16;
     let mut i: usize = 0;
     while({ i < klen }) {
@@ -956,7 +968,7 @@ fn btree_clear_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize) {
 fn btree_drain_node<K, V>(m: &mut BTreeMap<K, V>, idx: usize, out: &mut Vec<(K, V)>) {
     let klen = bnode_len(&*m, idx);
     let is_leaf = bnode_is_leaf(&*m, idx);
-    let children = bknode(&*m, idx).children;
+    let children = if(not(is_leaf)) { bknode(&*m, idx).children } else { [0u32; 13] };
     bknode_mut(m, idx).klen = 0u16;
     let mut i: usize = 0;
     while({ i < klen }) {
@@ -1498,7 +1510,7 @@ impl<K, V> Clone for BTreeMap<K, V> where K: Clone, V: Clone {
             while({ ni < m.used }) {
                 let src_kn = bknode(m, ni);
                 let dst_kn = bknode_mut(&mut out, ni);
-                dst_kn.children = src_kn.children;
+                dst_kn.children = if(src_kn.is_leaf == 0u16) { src_kn.children } else { [0u32; 13] };
                 dst_kn.klen = src_kn.klen;
                 dst_kn.is_leaf = src_kn.is_leaf;
                 let klen = src_kn.klen as usize;

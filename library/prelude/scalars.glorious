@@ -384,7 +384,10 @@ impl<'a> StrRef<'a> {
     pub fn len(s: Self) -> usize { s.len }
     pub fn is_empty(s: Self) -> Bool { int_eq(s.len, 0) == 1 }
     // The byte at a place, which is there.
-    pub fn byte(s: Self, i: usize) -> u8 { unsafe { ptr_read<u8>(int_wrapping_add(s.at, i), -8) } }
+    pub fn byte(s: Self, i: usize) -> u8 {
+        if(i >= s.len) { slice_index_oob(i, s.len) };
+        unsafe { ptr_read<u8>(int_wrapping_add(s.at, i), -8) }
+    }
     // Where its bytes are.
     pub fn address(s: Self) -> usize { s.at }
 }

@@ -38,7 +38,8 @@ impl<T> MaybeUninit<T> {
             let sz = size_of<T>();
             let al = align_of<T>();
             if(sz == 0) {
-                let p: *mut T = ptr_mut_at(al);
+                let al_nz = if(al == 0) { 1usize } else { al };
+                let p: *mut T = ptr_mut_at(al_nz);
                 MaybeUninit { raw: [read_out(ptr_ref(p))] }
             } else if(sz <= 64 and { al <= 16 }) {
                 let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];
@@ -164,7 +165,8 @@ pub unsafe fn transmute_copy<Src, Dst>(src: &Src) -> Dst where Src: Use<[1, 1]>,
     let al = prelude::align_of<Dst>();
     let src_addr: usize = transmute(src);
     if(sz == 0) {
-        let q: *mut Dst = ptr_mut_at(al);
+        let al_nz = if(al == 0) { 1usize } else { al };
+        let q: *mut Dst = ptr_mut_at(al_nz);
         read_out(ptr_ref(q))
     } else if(sz <= 64 and { al <= 16 }) {
         let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];

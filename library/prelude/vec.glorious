@@ -894,14 +894,23 @@ impl<T> Vec<T> {
     // Those for which the test holds, kept in order; the rest let go.
     pub fn retain<e: EffectRow>(value: &mut Self, keep: for<'a> fn(&'a T) -> Bool / e) / e {
         let n = value.len;
+        value.len = 0;
         let mut kept = 0;
         let mut i = 0;
+        defer {
+            while({ i < n }) {
+                let rest = unsafe { vec_take_at(&*value, i) };
+                vec_place(value, kept, rest);
+                kept = kept + 1;
+                i = i + 1
+            };
+            value.len = kept
+        };
         while({ i < n }) {
             let x = unsafe { vec_take_at(&*value, i) };
-            if(keep(&x)) { vec_place(value, kept, x); kept = kept + 1 } else { discard(x) };
-            i = i + 1
-        };
-        value.len = kept
+            i = i + 1;
+            if(keep(&x)) { vec_place(value, kept, x); kept = kept + 1 } else { discard(x) }
+        }
     }
     pub fn into_iter(value: Self) -> IntoIter<T> {
         let parts = vec_parts_of(value);
@@ -1084,8 +1093,10 @@ impl<T> EachAll for Vec<T> where T: Use<[1, 1]> {
     #[inline(always)]
     fn each_all<E: EffectRow>(v: Vec<T>, body: fn(T) -> () / E) -> () / E {
         let parts = vec_parts_of(v);
-        vec_each_all_go(parts.at, parts.len, 0, body);
-        if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () }
+        defer {
+            if(parts.cap > 0) { unsafe { mem_free(ptr_mut_address(parts.at)) } } else { () }
+        };
+        vec_each_all_go(parts.at, parts.len, 0, body)
     }
 }
 
@@ -1122,9 +1133,8 @@ impl<T, N> EachAll for [T; N] where T: Use<[1, 1]> {
     type Item = T;
     #[inline(always)]
     fn each_all<E: EffectRow>(a: [T; N], body: fn(T) -> () / E) -> () / E {
-        let n = fixed_len_at(&a);
-        let mut i = 0usize;
-        while({ i < n }) { body(unsafe { read_out(fixed_at(&a, i)) }); i = i + 1 };
-        unsafe { let _: () = transmute(a); () }
+        // Move into a Vec first so `a` is forgotten before `body` runs (preventing
+        // double-drop of already-yielded elements if `body` cancels via `E`).
+        <Vec<T> as EachAll>::each_all(to_vec(a), body)
     }
 }

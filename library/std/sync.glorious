@@ -103,23 +103,40 @@ impl<T> Arc<T> {
             let inner = ptr_ref(self.ptr);
             let s = AtomicUsize::load(&inner.strong, Ordering::Acquire);
             let w = AtomicUsize::load(&inner.weak, Ordering::Acquire);
-            if(s == 0usize) { 0usize } else if(w > 0usize) { w - 1usize } else { 0usize }
+            if(s == 0usize or { w == 0xffffffffffffffffusize }) { 0usize } else if(w > 0usize) { w - 1usize } else { 0usize }
         }
     }
 
     pub fn downgrade(self: &Arc<T>) -> Weak<T> {
         unsafe {
             let inner = ptr_ref(self.ptr);
-            let old = AtomicUsize::fetch_add(&inner.weak, 1usize, Ordering::Relaxed);
-            if(old > 0x7fffffffffffffffusize) { abort("Arc weak count overflow") };
-            Weak { ptr: self.ptr }
+            let mut cur = AtomicUsize::load(&inner.weak, Ordering::Relaxed);
+            loop {
+                if(cur == 0xffffffffffffffffusize) {
+                    std::hint::spin_loop();
+                    cur = AtomicUsize::load(&inner.weak, Ordering::Relaxed)
+                } else {
+                    if(cur > 0x7fffffffffffffffusize) { abort("Arc weak count overflow") };
+                    match(AtomicUsize::compare_exchange_weak(&inner.weak, cur, cur + 1usize, Ordering::Acquire, Ordering::Relaxed)) {
+                        Ok(_) => return(Weak { ptr: self.ptr }, @downgrade),
+                        Err(next) => cur = next
+                    }
+                }
+            }
         }
     }
 
     pub fn get_mut<'a>(self: &'a mut Arc<T>) -> Option<&'a mut T> {
         unsafe {
             let inner = ptr_ref(self.ptr);
-            if(AtomicUsize::load(&inner.strong, Ordering::Acquire) == 1usize and { AtomicUsize::load(&inner.weak, Ordering::Acquire) == 1usize }) {
+            let locked = match(AtomicUsize::compare_exchange(&inner.weak, 1usize, 0xffffffffffffffffusize, Ordering::Acquire, Ordering::Relaxed)) {
+                Ok(_) => true,
+                Err(_) => false
+            };
+            if(not(locked)) { return(None, @get_mut) };
+            let is_unique = AtomicUsize::load(&inner.strong, Ordering::Acquire) == 1usize;
+            AtomicUsize::store(&inner.weak, 1usize, Ordering::Release);
+            if(is_unique) {
                 Some(ptr_mut_ref(unsafe_cell_get(&inner.value)))
             } else { None }
         }

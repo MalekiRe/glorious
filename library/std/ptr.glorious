@@ -121,7 +121,7 @@ pub unsafe fn as_mut<'a, T>(p: PtrMut<T>) -> &'a mut T where T: Use<[1, 1]> { tr
 // (Of anything with elements one after another: an array, a `[T; N]`, a
 // `Vec`.)
 pub unsafe fn element<A, T>(p: Ptr<A>, i: usize) -> Ptr<T> where A: Indexed<Element = T> { let xs: &A = as_ref(p); ptr(<A as Indexed>::element_at(xs, i)) }
-pub unsafe fn element_mut<A, T>(p: PtrMut<A>, i: usize) -> PtrMut<T> where A: Indexed<Element = T>, A: IndexedMut { as_mut_ptr(element(as_const(p), i)) }
+pub unsafe fn element_mut<A, T>(p: PtrMut<A>, i: usize) -> PtrMut<T> where A: Indexed<Element = T>, A: IndexedMut { ptr_mut(<A as IndexedMut>::place_at(i, as_mut(p))) }
 
 // What is at the place, taken out, and what is put there with what was
 // there neither given back nor destroyed.
@@ -190,7 +190,8 @@ pub unsafe fn volatile_read<T>(p: Ptr<T>) -> T where T: Use<[1, 1]> {
     let sz = size_of<T>();
     let al = align_of<T>();
     if(sz == 0) {
-        let q: *mut T = ptr_mut_at(al);
+        let al_nz = if(al == 0) { 1usize } else { al };
+        let q: *mut T = ptr_mut_at(al_nz);
         read_out(ptr_ref(q))
     } else if(sz <= 64 and { al <= 16 }) {
         let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];
@@ -239,7 +240,8 @@ pub unsafe fn read_unaligned<T>(p: Ptr<T>) -> T where T: Use<[1, 1]> {
     let sz = size_of<T>();
     let al = align_of<T>();
     if(sz == 0) {
-        let q: *mut T = ptr_mut_at(al);
+        let al_nz = if(al == 0) { 1usize } else { al };
+        let q: *mut T = ptr_mut_at(al_nz);
         read_out(ptr_ref(q))
     } else if(sz <= 64 and { al <= 16 }) {
         let buf: [u128; 4] = [0u128, 0u128, 0u128, 0u128];

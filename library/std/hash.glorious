@@ -606,7 +606,7 @@ impl<'a, K, V> Iterator for HashIterMut<'a, K, V> {
             it.at = i + 1;
             it.left = it.left - 1;
             let p = ptr_elem(Vec::as_mut_ptr(&it.map.pairs), i);
-            Some(unsafe { (&ptr_ref(p).0, &mut ptr_mut_ref(p).1) })
+            Some(unsafe { let r = ptr_mut_ref(p); (&r.0, &mut r.1) })
         }
     }
 }

@@ -295,13 +295,13 @@ impl F32x4 {
         *ptr_mut_ref(ptr_elem(p, 3)) = v.w
     }
     #[inline(always)] pub fn load_slice(s: &[f32], off: usize) -> F32x4 {
-        let _ = s[off + 3];
-        let base: *mut f32 = unsafe { transmute(&s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let base = ptr_elem(s.as_ptr(), off);
         unsafe { F32x4 { x: *ptr_ref(base), y: *ptr_ref(ptr_elem(base, 1)), z: *ptr_ref(ptr_elem(base, 2)), w: *ptr_ref(ptr_elem(base, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [f32], off: usize, v: F32x4) {
-        let _ = s[off + 3];
-        let base: *mut f32 = unsafe { transmute(&mut s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let base = ptr_elem(s.as_ptr(), off);
         unsafe {
             *ptr_mut_ref(base) = v.x;
             *ptr_mut_ref(ptr_elem(base, 1)) = v.y;
@@ -516,8 +516,8 @@ impl F32x8 {
         *ptr_mut_ref(ptr_elem(p, 6)) = v.a6; *ptr_mut_ref(ptr_elem(p, 7)) = v.a7
     }
     #[inline(always)] pub fn load_slice(s: &[f32], off: usize) -> F32x8 {
-        let _ = s[off + 7];
-        let p: *mut f32 = unsafe { transmute(&s[off]) };
+        if(off > s.len() or { s.len() - off < 8 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe {
             F32x8 {
                 a0: *ptr_ref(p), a1: *ptr_ref(ptr_elem(p, 1)), a2: *ptr_ref(ptr_elem(p, 2)), a3: *ptr_ref(ptr_elem(p, 3)),
@@ -526,8 +526,8 @@ impl F32x8 {
         }
     }
     #[inline(always)] pub fn store_slice(s: &mut [f32], off: usize, v: F32x8) {
-        let _ = s[off + 7];
-        let p: *mut f32 = unsafe { transmute(&mut s[off]) };
+        if(off > s.len() or { s.len() - off < 8 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe {
             *ptr_mut_ref(p) = v.a0; *ptr_mut_ref(ptr_elem(p, 1)) = v.a1;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.a2; *ptr_mut_ref(ptr_elem(p, 3)) = v.a3;
@@ -617,13 +617,13 @@ impl F64x4 {
         *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
     }
     #[inline(always)] pub fn load_slice(s: &[f64], off: usize) -> F64x4 {
-        let _ = s[off + 3];
-        let p: *mut f64 = unsafe { transmute(&s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe { F64x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [f64], off: usize, v: F64x4) {
-        let _ = s[off + 3];
-        let p: *mut f64 = unsafe { transmute(&mut s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
@@ -726,13 +726,13 @@ impl I32x4 {
         *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
     }
     #[inline(always)] pub fn load_slice(s: &[i32], off: usize) -> I32x4 {
-        let _ = s[off + 3];
-        let p: *mut i32 = unsafe { transmute(&s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe { I32x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [i32], off: usize, v: I32x4) {
-        let _ = s[off + 3];
-        let p: *mut i32 = unsafe { transmute(&mut s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
@@ -863,13 +863,13 @@ impl U32x4 {
         *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
     }
     #[inline(always)] pub fn load_slice(s: &[u32], off: usize) -> U32x4 {
-        let _ = s[off + 3];
-        let p: *mut u32 = unsafe { transmute(&s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe { U32x4 { x: *ptr_ref(p), y: *ptr_ref(ptr_elem(p, 1)), z: *ptr_ref(ptr_elem(p, 2)), w: *ptr_ref(ptr_elem(p, 3)) } }
     }
     #[inline(always)] pub fn store_slice(s: &mut [u32], off: usize, v: U32x4) {
-        let _ = s[off + 3];
-        let p: *mut u32 = unsafe { transmute(&mut s[off]) };
+        if(off > s.len() or { s.len() - off < 4 }) { let _ = s[s.len()]; };
+        let p = ptr_elem(s.as_ptr(), off);
         unsafe {
             *ptr_mut_ref(p) = v.x; *ptr_mut_ref(ptr_elem(p, 1)) = v.y;
             *ptr_mut_ref(ptr_elem(p, 2)) = v.z; *ptr_mut_ref(ptr_elem(p, 3)) = v.w
