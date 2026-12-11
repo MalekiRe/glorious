@@ -1874,6 +1874,54 @@ fn ct_eval_call(
         };
         return(CtVal::Unit, @ct_eval_call)
     };
+    if((cname == "for" or { cname == "each" }) and { args.len() == 2 }) {
+        let src = eval_expr(p, cx, ctors_of, call_targs, env, args[0]);
+        match(src) {
+            CtVal::Record(cd, fs) =>
+                let rname = p.decls[cd].name.as_str();
+                if(rname == "Range" and { fs.len() == 2 }) {
+                    let (mut i, bits) = ct_as_int(&fs[0]);
+                    let (hi, _) = ct_as_int(&fs[1]);
+                    while({ i < hi }) {
+                        ct_step(env);
+                        let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(CtVal::Int(i, bits)));
+                        i = i + 1i128
+                    };
+                    return(CtVal::Unit, @ct_eval_call)
+                } else if(rname == "RangeInclusive" and { fs.len() >= 2 }) {
+                    let (mut i, bits) = ct_as_int(&fs[0]);
+                    let (hi, _) = ct_as_int(&fs[1]);
+                    while({ i <= hi }) {
+                        ct_step(env);
+                        let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(CtVal::Int(i, bits)));
+                        i = i + 1i128
+                    };
+                    return(CtVal::Unit, @ct_eval_call)
+                } else if(rname == "Rev" and { fs.len() == 1 }) {
+                    match(&fs[0]) {
+                        CtVal::Record(icd, ifs) =>
+                            if(p.decls[*icd].name.as_str() == "Range" and { ifs.len() == 2 }) {
+                                let (lo, bits) = ct_as_int(&ifs[0]);
+                                let (mut i, _) = ct_as_int(&ifs[1]);
+                                while({ i > lo }) {
+                                    ct_step(env);
+                                    i = i - 1i128;
+                                    let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(CtVal::Int(i, bits))); ()
+                                };
+                                return(CtVal::Unit, @ct_eval_call)
+                            } else { () },
+                        _ => ()
+                    }
+                } else { () },
+            CtVal::Array(xs) =>
+                for(0..xs.len()) { i =>
+                    ct_step(env);
+                    let _ = ct_eval_body_or_call(p, cx, ctors_of, call_targs, env, args[1], Some(clone_ct_val(&xs[i]))); ()
+                };
+                return(CtVal::Unit, @ct_eval_call),
+            _ => ()
+        }
+    };
     if((cname == "for_n" or { cname == "unroll" }) and { args.len() == 2 }) {
         let n = ct_as_usize(&eval_expr(p, cx, ctors_of, call_targs, env, args[0]));
         let mut i = 0usize;

@@ -138,8 +138,8 @@ for m in range(6):
         lines.append(f"    let mut acc = i64::wrapping_add(x, i64::wrapping_mul(y, {c1}));")
         lines.append(f"    let mut i: i64 = 0;")
         lines.append(f"    while({{ i < 5 }}) {{")
-        lines.append(f"        let t = i64::wrapping_add(i64::wrapping_mul(acc, {c2}), int_xor(i, {k}));")
-        lines.append(f"        acc = if(int_and(t, 1) == 0) {{ i64::wrapping_add(t, x) }} else {{ i64::wrapping_sub(t, y) }};")
+        lines.append(f"        let t = i64::wrapping_add(i64::wrapping_mul(acc, {c2}), i ^ {k});")
+        lines.append(f"        acc = if((t & 1) == 0) {{ i64::wrapping_add(t, x) }} else {{ i64::wrapping_sub(t, y) }};")
         lines.append(f"        x = i64::wrapping_add(x, 1);")
         lines.append(f"        i = i + 1")
         lines.append(f"    }};")
@@ -204,8 +204,8 @@ for m in range(6):
         lines.append(f"    let mut acc = i64::wrapping_add(x, i64::wrapping_mul(y, {c1}));")
         lines.append(f"    let mut i: i64 = 0;")
         lines.append(f"    while({{ i < 5 }}) {{")
-        lines.append(f"        let t = i64::wrapping_add(i64::wrapping_mul(acc, {c2}), int_xor(i, {k}));")
-        lines.append(f"        acc = if(int_and(t, 3) == 0) {{ i64::wrapping_add(t, x) }} else {{ i64::wrapping_sub(t, y) }};")
+        lines.append(f"        let t = i64::wrapping_add(i64::wrapping_mul(acc, {c2}), i ^ {k});")
+        lines.append(f"        acc = if((t & 3) == 0) {{ i64::wrapping_add(t, x) }} else {{ i64::wrapping_sub(t, y) }};")
         lines.append(f"        x = i64::wrapping_add(x, 1);")
         lines.append(f"        i = i + 1")
         lines.append(f"    }};")
@@ -251,8 +251,8 @@ fn main() {
     let r = root_tag();
     let p = depb::Pair { a: 2i64, b: 9i64 };
     let ps = depb::score_pair(p);
-    let msg = str_cat(("r=", to_string(&r).as_str(), ",c=", to_string(&c).as_str(), ",ps=", to_string(&ps).as_str(), ",h=", to_string(&h).as_str()));
-    say(msg)
+    let msg = String::from("r=") + r + ",c=" + c + ",ps=" + ps + ",h=" + h;
+    println(msg.as_str())
 }
 """)
 PY

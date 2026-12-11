@@ -263,8 +263,8 @@ def gen_program(idx):
         lines.append(f"        let fp_val: i64 = fp_check({loop_n});")
     else:
         lines.append("        let fp_val: i64 = 0i64;")
-    lines.append("        println(str_cat((\"s=\", s_acc, \" r=\", r_val, \" h=\", hof_val)).as_str());")
-    lines.append("        println(str_cat((\"e=\", eff_val, \" l=\", lin_val, \" a=\", aff_val, \" v=\", va_val, \" f=\", fp_val)).as_str());")
+    lines.append("        println((String::from(\"s=\") + s_acc + \" r=\" + r_val + \" h=\" + hof_val).as_str());")
+    lines.append("        println((String::from(\"e=\") + eff_val + \" l=\" + lin_val + \" a=\" + aff_val + \" v=\" + va_val + \" f=\" + fp_val).as_str());")
     if exit_mod != 0:
         lines.append(f"        exit({exit_mod}i32)")
     else:

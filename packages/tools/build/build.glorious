@@ -785,7 +785,7 @@ fn synthesize_bench_harness(calls: &Vec<String>) -> String {
     };
     s.push_str("        else { () };\n        __wi = __wi + 1i64\n    };\n");
     s.push_str("    let mut __iters = if(fixed_iters > 0i64) { fixed_iters } else { 64i64 };\n");
-    s.push_str("    when(fixed_iters <= 0i64) {\n");
+    s.push_str("    if(fixed_iters <= 0i64) {\n");
     s.push_str("        let mut __cal = true;\n");
     s.push_str("        while({ __cal }) {\n");
     s.push_str("            let __c0 = std::host::monotonic();\n");
@@ -833,7 +833,7 @@ fn synthesize_bench_harness(calls: &Vec<String>) -> String {
     s.push_str(calls.len().to_string().as_str());
     s.push_str("usize }) { __glorious_run_bench(__idx as usize, __warmup, __fixed) } else { std::host::exit(2i32) }\n");
     s.push_str("        } else {\n");
-    s.push_str("            for_n(");
+    s.push_str("            for(0..");
     s.push_str(calls.len().to_string().as_str());
     s.push_str("usize) { __i => __glorious_run_bench(__i, __warmup, __fixed) }\n");
     s.push_str("        };\n");
@@ -1674,7 +1674,7 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     main_src.push_str("fn render(win: NativeWindow) / AndroidLog {\n");
     main_src.push_str("    let _ = win.set_buffers_geometry(0i32, 0i32, WINDOW_FORMAT_RGBA_8888);\n");
     main_src.push_str("    match(window_lock(win)) {\n");
-    main_src.push_str("        Err(rc) => log_warn(str_cat((\"ANativeWindow_lock failed: \", rc as i64))),\n");
+    main_src.push_str("        Err(rc) => log_warn(String::from(\"ANativeWindow_lock failed: \") + (rc as i64)),\n");
     main_src.push_str("        Ok(mut buf) =>\n");
     main_src.push_str("            let (w, h) = (buf.width(), buf.height());\n");
     main_src.push_str("            clear_buffer(&mut buf, pack_rgba(24u8, 32u8, 64u8, 255u8));\n");
@@ -1685,13 +1685,13 @@ fn android_init(name_opt: &Option<String>, cwd: &str) -> Result<(), String> / {C
     main_src.push_str("pub extern \"C\" fn app_on_window_created(_act: usize, win_raw: usize) {\n");
     main_src.push_str("    with_android_log(APP_TAG) {\n");
     main_src.push_str("        let win = unsafe { NativeWindow::from_raw(win_raw) };\n");
-    main_src.push_str("        when(win.is_valid()) { render(win) }\n");
+    main_src.push_str("        if(win.is_valid()) { render(win) };\n");
     main_src.push_str("    }\n}\n\n");
     main_src.push_str("#[export_name = \"ANativeActivity_onCreate\"]\n");
     main_src.push_str("pub extern \"C\" fn on_create(act_raw: usize, _saved: usize, _size: usize) {\n");
     main_src.push_str("    with_android_log(APP_TAG) {\n");
     main_src.push_str("        let act = NativeActivity::from_raw(act_raw);\n");
-    main_src.push_str("        log_info(str_cat((\"Starting Glorious Android app on SDK \", act.sdk_version() as i64)));\n");
+    main_src.push_str("        log_info(String::from(\"Starting Glorious Android app on SDK \") + (act.sdk_version() as i64));\n");
     main_src.push_str("        act.set_on_window_created(resolve_sym(APP_LIB, \"app_on_window_created\"))\n");
     main_src.push_str("    }\n}\n");
     match(fsx::write_if_changed(paths::join(dir.as_str(), "Glorious.toml").as_str(), manifest_text.as_str())) { Ok(_) => (), Err(e) => @android_init(Err(e)) };
