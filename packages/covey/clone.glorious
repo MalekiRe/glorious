@@ -27,9 +27,9 @@ use ecs::{App, Entity, Query, With, ChildOf, Relation, ManyToMany, Disabling, Cl
 use std::vec::map;
 
 struct Label(i64)
-impl Clone for Label { fn clone(l: &Label) -> Label { Label(l.0) } }
+impl Clone for Label {}
 struct Size(i64)
-impl Clone for Size { fn clone(s: &Size) -> Size { Size(s.0) } }
+impl Clone for Size {}
 // Not copied: prototypes keep it, copies do not.
 struct Template
 impl Disabling for Template { const DISABLES: Bool = true; }
@@ -58,14 +58,12 @@ fn main() -> i64 {
     let mut world = App::new().relation<ChildOf>().relation<Likes>()
         .register<Label>().register<Size>().register<Template>().register<Handle>().build().into_world();
     let row = world.spawn_bundle((Label(1), Template));
-    let mut n = 0;
-    while({ n < 3 }) {
+    for(0..3) { n =>
         let child = world.spawn_bundle((Label(10 + n), Size(1), Template));
         discard(world.relate(child, ChildOf, row));
         let inner = world.spawn_bundle((Label(20 + n), Template));
         discard(world.relate(inner, ChildOf, child));
-        n = n + 1
-    };
+};
     let mut seen = 0;
     world.query<(&Label,)>().for_each() { (_l,) => seen = seen + 1; };
     say(seen);

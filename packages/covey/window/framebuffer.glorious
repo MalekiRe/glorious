@@ -32,14 +32,7 @@ pub struct PixelRect {
 }
 impl Use<[0, *]> for PixelRect {}
 
-impl Eq for PixelRect {
-    fn ==(a: PixelRect, b: PixelRect) -> Bool {
-        a.x == b.x
-            and { a.y == b.y }
-            and { a.width == b.width }
-            and { a.height == b.height }
-    }
-}
+impl Eq for PixelRect {}
 
 fn min_u32(a: u32, b: u32) -> u32 { if(a < b) { a } else { b } }
 fn max_u32(a: u32, b: u32) -> u32 { if(a > b) { a } else { b } }
@@ -267,16 +260,12 @@ impl FrameTicket {
         when(not(PixelRect::is_empty(c)) and { t.pixels_ptr != 0usize }) {
             let w = t.width as usize;
             let base = t.pixels_ptr;
-            let mut ry = 0u32;
-            while({ ry < c.height }) {
+            for(0u32..c.height) { ry =>
                 let row_off = ((c.y + ry) as usize) * w + (c.x as usize);
-                let mut rx = 0u32;
-                while({ rx < c.width }) {
+                for(0u32..c.width) { rx =>
                     unsafe { ptr_write(base + (row_off + (rx as usize)) * 4usize, 32, argb as i64) };
-                    rx = rx + 1u32
-                };
-                ry = ry + 1u32
-            }
+};
+}
         }
     }
 

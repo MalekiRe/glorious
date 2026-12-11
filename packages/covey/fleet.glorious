@@ -89,7 +89,7 @@ struct Speed(i64)
 struct Carrier
 struct Update
 
-fn say_all(lines: Vec<String>) / Console { let mut i = 0; while({ i < len_at(&lines) }) { say(&lines[i]); i = i + 1 } }
+fn say_all(lines: Vec<String>) / Console { for(0..len_at(&lines)) { i => say(&lines[i]); } }
 fn list<T>(items: Vec<T>) -> String where T: Display { if(len_at(&items) == 0) { String::from("none") } else { join(items, ", ") } }
 
 // ---- Systems
@@ -108,16 +108,14 @@ fn repair(pilots: &mut Query<(&Skill, To<Piloting, (&mut Hull,)>), ()>) {
 // The flagship hands 10 fuel to each ship of its fleet.
 fn refuel(flagships: &mut Query<(&mut Fuel, From<InFleet, (&mut Fuel,)>), ()>) {
     flagships.for_each() { mut tank, fleet =>
-        let mut i = 0;
         let mut ships: Vec<(ecs::Mut<'_, Fuel>,)> = fleet;
-        while({ i < len_at(&ships) }) {
+        for(0..len_at(&ships)) { i =>
             let given = if(tank.0 < 10) { tank.0 } else { 10 };
             tank.0 = tank.0 - given;
             let entry = &mut ships[i];
             let fuel = ecs::Mut::get_mut(&mut entry.0);
             fuel.0 = fuel.0 + given;
-            i = i + 1
-        };
+};
     }
 }
 // The convoy head moves; everyone else keeps their gap to whoever they
@@ -139,15 +137,13 @@ fn harbor_log(moved: &mut Query<(&Name, &Relates<DockedAt>, To<DockedAt, (&Name,
 fn rosters(stations: &mut Query<(&Name, &Cargo, From<DockedAt, (&Name, From<Piloting, (&Name,)>)>), ()>) / Console {
     stations.for_each() { station, cargo, ships =>
         let mut shown = Vec::new();
-        let mut i = 0;
-        while({ i < len_at(&ships) }) {
+        for(0..len_at(&ships)) { i =>
             let entry = &ships[i];
             let ship = entry.0;
             let pilots = &entry.1;
             Vec::push(&mut shown, if(len_at(pilots) > 0) { let (p,) = pilots[0]; String::from(ship.0) + " (" + p.0 + ")" } else { String::from(ship.0) + " (no pilot)" });
-            i = i + 1
-        };
-        if(if(len_at(&shown) > 0) { true } else { cargo.0 > 0 }) { say(String::from("  ") + station.0 + " holds " + cargo.0.to_string().as_str() + " cargo; docked: " + list(shown).as_str()) } else { () };
+};
+        if(if(len_at(&shown) > 0) { true } else { cargo.0 > 0 }) { say(String::from("  ") + station.0 + " holds " + cargo.0.to_string().as_str() + " cargo; docked: " + list(shown).as_str()) };
     }
 }
 // Read-only joins both ways.

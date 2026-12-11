@@ -40,8 +40,7 @@ impl<H, R, S> Edits<S> for (Column<H>, R) where R: Edits<S>, S: Get<H>, H: Refle
             let mut out = Vec::new();
             if(len_at(&info.variants) == 1) {
                 let fields = &info.variants[0].fields;
-                let mut i = 0;
-                while({ i < len_at(fields) }) { out.push(fields[i].name); i = i + 1 }
+                for(0..len_at(fields)) { i => out.push(fields[i].name); }
             };
             Some(out)
         } else { <R as Edits<S>>::fields_in(name) }

@@ -75,8 +75,7 @@ struct Look
 fn roster(stations: &mut Query<(&Hold, From<DockedAt, &Hull>)>) / Console {
     stations.for_each() { hold, hulls =>
         let mut sum = 0;
-        let mut i = 0;
-        while({ i < len_at(&hulls) }) { sum = sum + hulls[i].0; i = i + 1 };
+        for(0..len_at(&hulls)) { i => sum = sum + hulls[i].0; };
         if(len_at(&hulls) > 0) { say(sum); say(len_at(&hulls)) };
     }
 }

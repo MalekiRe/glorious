@@ -262,7 +262,7 @@ impl<Tag> StringInterner<Tag> {
                 let mut k = 0;
                 while({ found.is_none() and { k < Vec::len(places) } }) {
                     let n = *Vec::index(places, k);
-                    if(String::as_str(Vec::index(&i.texts, n)) == text) { found = Some(numbered(n)) } else { () };
+                    if(String::as_str(Vec::index(&i.texts, n)) == text) { found = Some(numbered(n)) };
                     k = k + 1
                 };
                 found
@@ -280,13 +280,13 @@ fn flag_at(flags: &Vec<Bool>, i: usize) -> Bool { match(Vec::get(flags, i)) { So
 
 // The flag at a place set, the flags grown to have it.
 fn set_flag(flags: &mut Vec<Bool>, i: usize, flag: Bool) {
-    if(Vec::len(&*flags) <= i) { Vec::resize(flags, i + 1, false) } else { () };
+    if(Vec::len(&*flags) <= i) { Vec::resize(flags, i + 1, false) };
     match(Vec::get_mut(flags, i)) { Some(f) => *f = flag, None => () }
 }
 
 fn places_of<Tag>(flags: &Vec<Bool>, i: usize, out: &mut Vec<Id<Tag>>) where Tag: Use<[1, 1]> {
     if(i >= Vec::len(flags)) { () } else {
-        if(flag_at(flags, i)) { Vec::push(out, numbered(i)) } else { () };
+        if(flag_at(flags, i)) { Vec::push(out, numbered(i)) };
         tail places_of(flags, i + 1, out)
     }
 }
@@ -347,7 +347,7 @@ fn int_at(items: &Vec<i64>, i: usize) -> i64 { match(Vec::get(items, i)) { Some(
 
 // The number at a place set, the numbers grown with -1 to have it.
 fn set_int(items: &mut Vec<i64>, i: usize, n: i64) {
-    if(Vec::len(&*items) <= i) { Vec::resize(items, i + 1, 0 - 1) } else { () };
+    if(Vec::len(&*items) <= i) { Vec::resize(items, i + 1, 0 - 1) };
     match(Vec::get_mut(items, i)) { Some(x) => *x = n, None => () }
 }
 
@@ -376,7 +376,7 @@ impl<Tag> SparseSet<Tag> {
             let at = int_at(&s.sparse, to(id.0));
             match(Vec::pop(&mut s.dense)) {
                 Some(last) =>
-                    if((at as usize) < Vec::len(&s.dense)) { set_int(&mut s.dense, at as usize, last) } else { () };
+                    if((at as usize) < Vec::len(&s.dense)) { set_int(&mut s.dense, at as usize, last) };
                     set_int(&mut s.sparse, last as usize, at);
                     set_int(&mut s.sparse, to(id.0), 0 - 1);
                     true,
@@ -410,7 +410,7 @@ impl<Tag> WorkQueue<Tag> {
             set_flag(&mut q.pending, i, false);
             q.next = q.next + 1;
             // (Nothing waiting: start again from the front.)
-            if(q.next >= Vec::len(&q.waiting)) { Vec::clear(&mut q.waiting); q.next = 0 } else { () };
+            if(q.next >= Vec::len(&q.waiting)) { Vec::clear(&mut q.waiting); q.next = 0 };
             Some(numbered(i))
         }
     }

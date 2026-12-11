@@ -149,13 +149,11 @@ impl Epoll {
             } else {
                 let count = n as usize;
                 let mut events = Vec::with_capacity(count);
-                let mut i = 0usize;
-                while({ i < count }) {
+                for(0usize..count) { i =>
                     let ev: u32 = to(ptr_read<i64>(ev_buf + i * 4usize, -32));
                     let tok: u64 = ptr_read<usize>(tok_buf + i * 8usize, -64) as u64;
                     Vec::push(&mut events, EpollEvent { events: ev, token: tok });
-                    i = i + 1usize
-                };
+};
                 Ok(events)
             };
             free(ev_buf);
@@ -167,7 +165,7 @@ impl Epoll {
 
 impl Drop for Epoll {
     fn drop(ep: &mut Epoll) {
-        if(ep.fd >= 0i32) { unsafe { discard(glo_abi_close(ep.fd)) } } else { () }
+        when(ep.fd >= 0i32) { unsafe { discard(glo_abi_close(ep.fd)) } }
     }
 }
 
@@ -231,7 +229,7 @@ impl EventFd {
 
 impl Drop for EventFd {
     fn drop(ev: &mut EventFd) {
-        if(ev.fd >= 0i32) { unsafe { discard(glo_abi_close(ev.fd)) } } else { () }
+        when(ev.fd >= 0i32) { unsafe { discard(glo_abi_close(ev.fd)) } }
     }
 }
 
@@ -295,7 +293,7 @@ impl TimerFd {
 
 impl Drop for TimerFd {
     fn drop(t: &mut TimerFd) {
-        if(t.fd >= 0i32) { unsafe { discard(glo_abi_close(t.fd)) } } else { () }
+        when(t.fd >= 0i32) { unsafe { discard(glo_abi_close(t.fd)) } }
     }
 }
 
@@ -480,7 +478,7 @@ fn find_registered(reg: &Vec<(i32, u32)>, fd: i32) -> Option<usize> {
     let n = Vec::len(reg);
     let mut found: Option<usize> = None;
     while({ found.is_none() and { i < n } }) {
-        if((*Vec::index(reg, i)).0 == fd) { found = Some(i) } else { () };
+        if((*Vec::index(reg, i)).0 == fd) { found = Some(i) };
         i = i + 1usize
     };
     found
@@ -633,7 +631,7 @@ fn wake_fd_waiters(
                 if(wfd == fd and { is_err or { int_and(int(interest), int(revents)) != 0 } }) {
                     VecDeque::push_back(ready, make_fd_ready(cont, revents))
                 } else {
-                    if(wfd == fd) { rem_mask = int_or(rem_mask, int(interest)) } else { () };
+                    if(wfd == fd) { rem_mask = int_or(rem_mask, int(interest)) };
                     Vec::push(&mut remaining, FdWaiter { fd: wfd, interest: interest, cont: cont })
                 },
             None => ()
@@ -653,11 +651,11 @@ fn wake_fd_waiters(
                 discard(Vec::swap_remove(reg, idx))
             } else {
                 let new_interest: u32 = to(rem_mask);
-                if(new_interest != (*Vec::index(&*reg, idx)).1) {
+                when(new_interest != (*Vec::index(&*reg, idx)).1) {
                     let ev_bits: u32 = to(int_or(rem_mask, err_hup));
                     discard(Epoll::modify(ep, fd, ev_bits, fd as u64));
                     (*Vec::index_mut(reg, idx)).1 = new_interest
-                } else { () }
+                }
             }
     }
 }
@@ -768,10 +766,9 @@ fn try_drive_reactor(
             };
             match(ReactorDriver::try_poll(&driver, MAX_EPOLL_EVENTS, timeout_ms)) {
                 Ok(events) =>
-                    let mut i = 0usize;
                     let n = Vec::len(&events);
                     let mut timer_fired = false;
-                    while({ i < n }) {
+                    for(0usize..n) { i =>
                         let ev = *Vec::index(&events, i);
                         if(ev.token == TIMER_TOKEN) {
                             discard(TimerFd::drain(&driver.tfd));
@@ -781,8 +778,7 @@ fn try_drive_reactor(
                         } else {
                             wake_fd_waiters(&driver.ep, &mut driver.registered, &mut fd_waiters, &mut ready, ev.token as i32, ev.events)
                         };
-                        i = i + 1usize
-                    };
+};
                     when(timer_fired or { earliest.is_some() }) {
                         discard(wake_expired_timers(&mut timers, &mut ready, monotonic_now_ns()))
                     },
@@ -887,16 +883,14 @@ pub fn try_run_async_tasks<T>(
             let _ = take_lcell(tasks_cell);
             let slots = take_lcell(slots_cell);
             let mut out = Vec::with_capacity(Vec::len(&slots));
-            let mut i = 0usize;
             let n = Vec::len(&slots);
-            while({ i < n }) {
+            for(0usize..n) { i =>
                 let slot = *Vec::index(&slots, i);
                 match(take_lcell(slot)) {
                     Some(v) => Vec::push(&mut out, v),
                     None => abort("async task did not finish")
                 };
-                i = i + 1usize
-            };
+};
             Ok(out)
     }
 }
@@ -970,14 +964,11 @@ pub fn try_run_reactor_pool<T>(
         let wcount = if(n_workers < 1) { 1 } else if(n_workers > total) { total } else { n_workers };
         if(wcount == 1) { try_run_async_tasks(tasks) } else {
             let mut all_slots: Vec<LinearCell<Option<T>>> = Vec::with_capacity(total);
-            let mut s_i = 0usize;
-            while({ s_i < total }) {
+            for(0usize..total) { _ =>
                 Vec::push(&mut all_slots, new_lcell<Option<T>>(None));
-                s_i = s_i + 1usize
-            };
+};
             let mut shards: Vec<Vec<(usize, fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console})>> = Vec::with_capacity(wcount);
-            let mut w = 0usize;
-            while({ w < wcount }) { Vec::push(&mut shards, Vec::new()); w = w + 1usize };
+            for(0usize..wcount) { _ => Vec::push(&mut shards, Vec::new()); };
 
             // Preserve original indices while popping from `tasks` into `rev`.
             let mut rev: Vec<fn() -> T / {Reactor, AsyncSleep, Sleep, Clock, Net, AsyncIo, Console}> = Vec::new();
@@ -1002,8 +993,7 @@ pub fn try_run_reactor_pool<T>(
                     Some(shard) =>
                         let sc = new_lcell(shard);
                         let mut slots_copy = Vec::with_capacity(total);
-                        let mut k = 0usize;
-                        while({ k < total }) { Vec::push(&mut slots_copy, *Vec::index(&all_slots, k)); k = k + 1usize };
+                        for(0usize..total) { k => Vec::push(&mut slots_copy, *Vec::index(&all_slots, k)); };
                         let slc = new_lcell(slots_copy);
                         Vec::push(&mut threads, spawn_shard_os(sc, slc)),
                     None => ()
@@ -1022,15 +1012,13 @@ pub fn try_run_reactor_pool<T>(
                 Err(IoError { code: err_code })
             } else {
                 let mut out = Vec::with_capacity(total);
-                let mut j = 0usize;
-                while({ j < total }) {
+                for(0usize..total) { j =>
                     let slot = *Vec::index(&all_slots, j);
                     match(take_lcell(slot)) {
                         Some(v) => Vec::push(&mut out, v),
                         None => abort("reactor pool task did not finish")
                     };
-                    j = j + 1usize
-                };
+};
                 Ok(out)
             }
         }

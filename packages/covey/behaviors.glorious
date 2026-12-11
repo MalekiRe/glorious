@@ -82,7 +82,7 @@ impl<S> Behavior<S> for Counter where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
         poll(&mut cx);
-        while({ true }) {
+        loop {
             let Press(n) = on<Press, S>(&mut cx);
             poll(&mut cx);
             discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
@@ -98,7 +98,7 @@ impl<S> Behavior<S> for Guarded where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds
         let mut cx = cx;
         let guard = Guard;
         poll(&mut cx);
-        while({ true }) {
+        loop {
             let Press(n) = on<Press, S>(&mut cx);
             poll(&mut cx);
             discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
@@ -111,7 +111,7 @@ struct Racer
 impl<S> Behavior<S> for Racer where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
-        while({ true }) {
+        loop {
             let n = match(on_either<Press, Release, S>(&mut cx)) { Ok(Press(n)) => n, Err(_) => 100 };
             discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
         };
@@ -148,7 +148,7 @@ struct PressRelease
 impl<S> Behavior<S> for PressRelease where S: ecs::Holds<Inbox<Press>>, S: ecs::Holds<Inbox<Release>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
-        while({ true }) {
+        loop {
             let Press(n) = on<Press, S>(&mut cx);
             discard(on<Release, S>(&mut cx));
             discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, n) }))
@@ -161,7 +161,7 @@ struct Echo
 impl<S> Behavior<S> for Echo where S: ecs::Holds<Inbox<Press>>, S: ecs::Get<Count>, S: ecs::Hidden<(Entity, &mut Count), ()> {
     fn behave(me: Entity, cx: Cx<S>) -> Cx<S> / {Console, Bridge<S>} {
         let mut cx = cx;
-        while({ true }) {
+        loop {
             let Press(n) = on<Press, S>(&mut cx);
             discard(with(&mut cx, fn(q: &mut Query<(Entity, &mut Count), ()>) { add_count(q, me, 100 * n) }))
         };
@@ -183,12 +183,10 @@ fn main() -> i64 {
     let mut app = App::new().register<Counter>().register<Count>().insert_resource(Polls(0))
         .add_behaviors().add_inbox<Press>().add_inbox<Release>().add_behavior<Counter, Frame>().build();
     let mut buttons = Vec::new();
-    let mut i = 0;
-    while({ i < 1000 }) { Vec::push(&mut buttons, app.world.spawn_bundle((Counter, Count(0)))); i = i + 1 };
+    for(0..1000) { _ => Vec::push(&mut buttons, app.world.spawn_bundle((Counter, Count(0)))); };
     app.emit(&Frame);
     say(polls(&mut app.world));
-    let mut i = 0;
-    while({ i < 5 }) { app.emit(&Frame); i = i + 1 };
+    for(0..5) { _ => app.emit(&Frame); };
     say(polls(&mut app.world));
     flag(app.world.deliver(buttons[17], Press(3)));
     flag(app.world.deliver(buttons[18], Release));
@@ -196,8 +194,7 @@ fn main() -> i64 {
     say(polls(&mut app.world));
     say(count_of(&app.world, buttons[17]));
     let mut others = true;
-    let mut i = 0;
-    while({ i < 1000 }) { if(i != 17) { if(count_of(&app.world, buttons[i]) != 0) { others = false } else { () } }; i = i + 1 };
+    for(0..1000) { i => if(i != 17) { when(count_of(&app.world, buttons[i]) != 0) { others = false } }; };
     flag(others);
     say("--");
 
@@ -254,14 +251,12 @@ fn main() -> i64 {
     let racer = app.world.spawn_bundle((Racer, Count(0)));
     app.emit(&Frame);
     let mut stale = false;
-    let mut round = 0;
-    while({ round < 50 }) {
+    for(0..50) { round =>
         if(round % 2 == 0) { discard(app.world.deliver(racer, Press(1))) } else { discard(app.world.deliver(racer, Release)) };
         app.emit(&Frame);
         if(waiting_of<Press, _>(&app.world, racer) != 1) { stale = true };
         if(waiting_of<Release, _>(&app.world, racer) != 1) { stale = true };
-        round = round + 1
-    };
+};
     flag(if(stale) { false } else { true });
     say(waiting_of<Press, _>(&app.world, racer));
     say(count_of(&app.world, racer));

@@ -49,6 +49,4 @@ impl Scale {
     }
 }
 
-impl Eq for Scale {
-    fn ==(a: Scale, b: Scale) -> Bool { a.num == b.num }
-}
+impl Eq for Scale {}

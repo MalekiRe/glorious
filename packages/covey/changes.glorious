@@ -37,12 +37,10 @@ fn changed(query: &mut Query<(&Value,), (Changed<Value>,)>, log: ResMut<Log>) {
 fn shown(name: &str, xs: &Vec<i64>) -> String {
     let mut out = String::from(name) + ":";
     let mut empty = true;
-    let mut i = 0;
-    while({ i < len_at(xs) }) {
+    for(0..len_at(xs)) { i =>
         if(xs[i] < 0) { out.push_str(if(empty) { " - |" } else { " |" }); empty = true }
         else { out.push_str(" "); out.push_str(xs[i].to_string().as_str()); empty = false };
-        i = i + 1
-    };
+};
     out
 }
 

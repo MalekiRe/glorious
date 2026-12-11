@@ -209,7 +209,7 @@ pub fn spawn_os<T, F>(f: F) -> OsThread<T> where F: Fn<(), Output = T, Effects =
         let entry = c_callback(fn(arg: usize) -> i64 { let r = run_main(fn() -> T / {Console} { f() }); put_cell(cell, Some(r)); 0 }, 1);
         let place = malloc(8usize);
         heap_machine_coming();
-        if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") } else { () };
+        if(pthread_create(place, 0usize, entry, 0usize) != 0i32) { abort("a thread could not be started") };
         let id = usize(ptr_read(place, 64));
         free(place);
         OsThread { id: id, cell: cell }

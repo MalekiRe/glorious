@@ -41,7 +41,7 @@ fn count_seen<S>(world: &mut World<S>) -> i64 where S: ecs::Get<Hp>, S: ecs::Hid
 fn seen_of<S>(world: &World<S>) -> i64 where S: ecs::Holds<Seen> { match(world.resource<Seen>()) { Some(s) => s.0, None => 0 - 1 } }
 
 fn hide_root<S>(commands: &mut Commands<S>, q: &mut Query<(Entity, &Hp), ()>) where S: ecs::Get<ecs::Sources<ChildOf>>, S: ecs::Get<Disabled>, S: ecs::Get<HiddenBy> {
-    q.for_each() { e, h => if(h.0 == 0) { commands.disable_subtree<ChildOf>(e) } else { () }; }
+    q.for_each() { e, h => if(h.0 == 0) { commands.disable_subtree<ChildOf>(e) }; }
 }
 
 // (A count both branches add to, as upstream's atomic: each only reads the

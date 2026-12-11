@@ -126,8 +126,8 @@ impl Lines {
                 if(Vec::len(&line) == 0) { None } else {
                     if(int(*Vec::index(&line, Vec::len(&line) - 1)) == 10) {
                         discard(Vec::pop(&mut line));
-                        if(Vec::len(&line) > 0 and { int(*Vec::index(&line, Vec::len(&line) - 1)) == 13 }) { discard(Vec::pop(&mut line)) } else { () }
-                    } else { () };
+                        when(Vec::len(&line) > 0 and { int(*Vec::index(&line, Vec::len(&line) - 1)) == 13 }) { discard(Vec::pop(&mut line)) }
+                    };
                     Some(text_of(line))
                 }
         }

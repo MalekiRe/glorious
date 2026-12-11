@@ -44,16 +44,14 @@ fn main() -> i64 {
     let mut child_value = 0;
     let mut parent_value = 0;
     let all = app.world.entities();
-    let mut i = 0;
-    while({ i < len_at(&all) }) {
+    for(0..len_at(&all)) { i =>
         match(app.world.get<Link>(all[i])) {
             Some(link) =>
                 match(app.world.get<Value>(all[i])) { Some(v) => child_value = v.0, None => () };
                 match(app.world.get<Value>(link.0)) { Some(v) => parent_value = v.0, None => () },
             None => ()
         };
-        i = i + 1
-    };
+};
     print(child_value);
     print(parent_value);
     app.emit(&Update);

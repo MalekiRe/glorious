@@ -1022,7 +1022,7 @@ impl Add for F16x2 { type Output = F16x2; #[inline(always)] fn +(a: F16x2, b: F1
 impl Sub for F16x2 { #[inline(always)] fn -(a: F16x2, b: F16x2) -> F16x2 { a.sub(b) } }
 impl Mul for F16x2 { #[inline(always)] fn *(a: F16x2, b: F16x2) -> F16x2 { a.mul(b) } }
 impl Neg for F16x2 { #[inline(always)] fn negate(a: F16x2) -> F16x2 { a.neg() } }
-impl Eq for F16x2 { #[inline(always)] fn ==(a: F16x2, b: F16x2) -> Bool { a.raw == b.raw } }
+impl Eq for F16x2 {}
 
 #[inline(always)]
 pub fn f32_to_bf16_bits(x: f32) -> u32 {
@@ -1079,7 +1079,7 @@ impl Add for Bf16x2 { type Output = Bf16x2; #[inline(always)] fn +(a: Bf16x2, b:
 impl Sub for Bf16x2 { #[inline(always)] fn -(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.sub(b) } }
 impl Mul for Bf16x2 { #[inline(always)] fn *(a: Bf16x2, b: Bf16x2) -> Bf16x2 { a.mul(b) } }
 impl Neg for Bf16x2 { #[inline(always)] fn negate(a: Bf16x2) -> Bf16x2 { a.neg() } }
-impl Eq for Bf16x2 { #[inline(always)] fn ==(a: Bf16x2, b: Bf16x2) -> Bool { a.raw == b.raw } }
+impl Eq for Bf16x2 {}
 
 // ---------------------------------------------------------------- I8x4 (packed 4x signed int8 + GPU single-cycle dp4a.s32.s32)
 
@@ -1125,7 +1125,7 @@ impl I8x4 {
     #[inline(always)] pub fn gpu_dp4a(self, b: I8x4, acc: i32) -> i32 { gpu_dp4a_s32(self.raw, b.raw, acc) }
 }
 
-impl Eq for I8x4 { #[inline(always)] fn ==(a: I8x4, b: I8x4) -> Bool { a.raw == b.raw } }
+impl Eq for I8x4 {}
 
 // ---------------------------------------------------------------- Warp-width 32-lane SIMD types (preserved 100% backwards-compatible)
 

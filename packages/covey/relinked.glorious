@@ -24,8 +24,8 @@ struct DockedAt { berth: i64 }
 impl Relation for DockedAt { type Kind = OneToMany; }
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
-impl Eq for InSquad { fn ==(a: InSquad, b: InSquad) -> Bool { true } }
-impl Clone for InSquad { fn clone(s: &InSquad) -> InSquad { InSquad } }
+impl Eq for InSquad {}
+impl Clone for InSquad {}
 struct Seen(Vec<String>)
 
 fn watch(docked: &mut Query<(&Name,), (Relinked<DockedAt>,)>, squads: &mut Query<(&Name,), (Relinked<InSquad>,)>, seen: &mut Single<(&mut Seen,), ()>) {
@@ -56,7 +56,6 @@ fn main() -> i64 {
     discard(app.world.despawn(b));
     app.emit(&Update);
     let lines = match(app.world.get<Seen>(seen)) { Some(s) => clone(&s.0), None => Vec::new() };
-    let mut i = 0;
-    while({ i < len_at(&lines) }) { say(lines[i].as_str()); i = i + 1 };
+    for(0..len_at(&lines)) { i => say(lines[i].as_str()); };
     0
 }

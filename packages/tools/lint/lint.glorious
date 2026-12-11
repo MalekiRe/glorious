@@ -14,9 +14,9 @@
 //   -h, --help        Show usage and lint rule summary
 //
 // Rules:
-//   GLINT001  `if(cond) { ... } else { () }` -> `when(cond) { ... }`
+//   GLINT001  `if(cond) { ... } else { () }` -> `if(cond) { ... };` or `when(cond) { ... }`
 //   GLINT002  `match(x) { Some(v) => ..., None => () }` -> `when(x) { v => ... }`
-//   GLINT003  Hand-rolled counter loop `let mut i = 0; while({ i < n }) { ...; i = i + 1 }`
+//   GLINT003  Hand-rolled counter loop `let mut i = 0; while({ i < n }) { ...; i += 1 }` -> `for(0..n)`
 //   GLINT004  Raw `unsafe { gpu_ld_global_* / gpu_st_global_* }` in `#[gpu_kernel]`
 //   GLINT005  Empty `unsafe { }` block or redundant `unsafe` wrapping pure expressions
 //   GLINT006  `let mut` variable that is never mutated
@@ -194,7 +194,9 @@ fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     let ikids = Tree::children(t, kids[0]);
                     let cond = unwrap_parens(Tree::text_of(t, ikids[1]));
                     let msg = String::from("redundant `else { () }` on `if` expression");
-                    let sug = str_cat(("use `when(", cond, ") { ... }` instead"));
+                    let sug = str_cat((
+                        "use `if(", cond, ") { ... };` or `when(", cond, ") { ... }` instead"
+                    ));
                     push_finding_at(t, out, "GLINT001", file, pos, msg, sug)
                 }
             }
@@ -341,7 +343,10 @@ fn is_var_increment(t: &Tree, stmt: usize, var: &str) -> Bool {
         if(kids.len() != 2) { false } else {
             let lhs = Tree::text_of(t, kids[0]).trim();
             let rhs = unwrap_single_expr(t, kids[1]);
-            if(lhs != var or { Tree::kind(t, rhs) != Kind::BinaryExpr }
+            if(lhs != var) { false }
+            else if(Tree::own_token(t, stmt, "+=").is_some()) {
+                is_one_lit(Tree::text_of(t, rhs))
+            } else if(Tree::kind(t, rhs) != Kind::BinaryExpr
                 or { Tree::own_token(t, rhs, "+").is_none() }) {
                 false
             } else {
@@ -402,6 +407,50 @@ fn let_rebinds_var(t: &Tree, stmt: usize, var: &str) -> Bool {
     }
 }
 
+fn is_len_mut_op(name: &str) -> Bool {
+    let b = last_segment(name);
+    b == "push" or { b == "pop" } or { b == "remove" } or { b == "swap_remove" }
+        or { b == "insert" } or { b == "clear" } or { b == "truncate" } or { b == "resize" }
+        or { b == "retain" } or { b == "drain" } or { b == "extend" }
+}
+
+fn body_mutates_bound_len(t: &Tree, body: usize, bound_txt: &str) -> Bool {
+    // Detect dynamic worklist/BFS loops like `while({ bi < Vec::len(&q) }) { ... Vec::push(&mut q, ...); }`
+    // or `while({ bi < q.len() }) { ... q.push(...); }`.
+    let target: Option<&str> = if(bound_txt.starts_with("Vec::len(&") and { bound_txt.ends_with(")") }) {
+        Some(bound_txt.slice(10, bound_txt.len() - 1).trim())
+    } else if(bound_txt.ends_with(".len()") and { bound_txt.len() > 6 }) {
+        Some(bound_txt.slice(0, bound_txt.len() - 6).trim())
+    } else { None };
+    match(target) {
+        None => false,
+        Some(cont) =>
+            let last = body + t.nodes[body].size;
+            let mut q = body;
+            while({ q <= last }) {
+                when(Tree::kind(t, q) == Kind::CallExpr) {
+                    let kids = Tree::children(t, q);
+                    when(kids.len() >= 2) {
+                        let callee = Tree::text_of(t, kids[0]).trim();
+                        if(Tree::kind(t, kids[0]) == Kind::FieldExpr) {
+                            let own = Tree::own_tokens(t, kids[0]);
+                            when(own.len() >= 1
+                                and { is_len_mut_op(Tree::token_text(t, own[own.len() - 1])) }
+                                and { callee.starts_with(cont) }) {
+                                return(true, @body_mutates_bound_len)
+                            }
+                        } else when(is_len_mut_op(callee)
+                            and { Tree::text_of(t, kids[1]).contains(cont) }) {
+                            return(true, @body_mutates_bound_len)
+                        }
+                    }
+                };
+                q += 1
+            };
+            false
+    }
+}
+
 fn check_while_counter<'a>(t: &'a Tree, stmt: usize, var: &str) -> Option<(usize, &'a str)> {
     let call = unwrap_single_expr(t, stmt);
     if(Tree::kind(t, call) != Kind::CallExpr) { None } else {
@@ -422,19 +471,21 @@ fn check_while_counter<'a>(t: &'a Tree, stmt: usize, var: &str) -> Option<(usize
                     if(ckids.len() != 2 or { Tree::text_of(t, ckids[0]).trim() != var }) { None }
                     else {
                         let bound = Tree::text_of(t, ckids[1]).trim();
-                        let bstmts = Tree::statements(t, kids[2]);
-                        let mut inc_count = 0usize;
-                        let mut other_assign = false;
-                        for_n(bstmts.len()) {
-                            bi =>
-                                let bs = bstmts[bi];
-                                if(is_var_increment(t, bs, var)) { inc_count = inc_count + 1 }
-                                else when(stmt_assigns_var(t, bs, var)) { other_assign = true }
-                        };
-                        if(inc_count == 1 and { not(other_assign) }) {
-                            let (pos, _) = Tree::span(t, call);
-                            Some((pos, bound))
-                        } else { None }
+                        if(body_mutates_bound_len(t, kids[2], bound)) { None } else {
+                            let bstmts = Tree::statements(t, kids[2]);
+                            let mut inc_count = 0usize;
+                            let mut other_assign = false;
+                            for_n(bstmts.len()) {
+                                bi =>
+                                    let bs = bstmts[bi];
+                                    if(is_var_increment(t, bs, var)) { inc_count += 1 }
+                                    else when(stmt_assigns_var(t, bs, var)) { other_assign = true }
+                            };
+                            if(inc_count == 1 and { not(other_assign) }) {
+                                let (pos, _) = Tree::span(t, call);
+                                Some((pos, bound))
+                            } else { None }
+                        }
                     }
                 }
             }
@@ -481,7 +532,7 @@ fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                             "`"
                                         ));
                                         let sug = str_cat((
-                                            "use `for_n(",
+                                            "use `for(0..",
                                             bound,
                                             ") { ",
                                             var,
@@ -776,6 +827,16 @@ fn modern_row_from_parts(head: &str, rtail: &str, with_slash: Bool) -> String {
     out
 }
 
+fn is_block_open_tok(t: &Tree, tok_idx: usize) -> Bool {
+    for(0..t.nodes.len()) {
+        n =>
+            when(Tree::kind(t, n) == Kind::Block and { t.nodes[n].start == tok_idx }) {
+                return(true, @is_block_open_tok)
+            }
+    };
+    false
+}
+
 fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     let mut words: Vec<usize> = Vec::new();
     for_n(t.tokens.len()) {
@@ -786,7 +847,8 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     while({ i + 2 < words.len() }) {
         let t0 = Tree::token_text(t, words[i]);
         let t1 = Tree::token_text(t, words[i + 1]);
-        let is_slash_brace = t0 == "/" and { t1 == "{" };
+        let is_slash_brace = t0 == "/" and { t1 == "{" }
+            and { not(is_block_open_tok(t, words[i + 1])) };
         let is_assoc_brace = i + 3 < words.len() and { t0 == "Effects" } and { t1 == "=" }
             and { Tree::token_text(t, words[i + 2]) == "{" };
         when(is_slash_brace or { is_assoc_brace }) {
@@ -1170,7 +1232,8 @@ fn is_arith_op_binary(t: &Tree, n: usize) -> Bool {
     Tree::own_token(t, n, "+").is_some() or { Tree::own_token(t, n, "-").is_some() }
         or { Tree::own_token(t, n, "*").is_some() } or { Tree::own_token(t, n, "/").is_some() }
         or { Tree::own_token(t, n, "%").is_some() } or { Tree::own_token(t, n, "<<").is_some() }
-        or { Tree::own_token(t, n, ">>").is_some() }
+        or { Tree::own_token(t, n, ">>").is_some() } or { Tree::own_token(t, n, "&").is_some() }
+        or { Tree::own_token(t, n, "|").is_some() } or { Tree::own_token(t, n, "^").is_some() }
 }
 
 fn is_write_part_expr_shallow(t: &Tree, node: usize) -> Bool {
@@ -1526,7 +1589,8 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
     while({ i + 2 < words.len() }) {
         let t0 = Tree::token_text(t, words[i]);
         let t1 = Tree::token_text(t, words[i + 1]);
-        let is_slash_brace = t0 == "/" and { t1 == "{" };
+        let is_slash_brace = t0 == "/" and { t1 == "{" }
+            and { not(is_block_open_tok(t, words[i + 1])) };
         let is_assoc_brace = i + 3 < words.len() and { t0 == "Effects" } and { t1 == "=" }
             and { Tree::token_text(t, words[i + 2]) == "{" };
         when(is_slash_brace or { is_assoc_brace }) {

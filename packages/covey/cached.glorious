@@ -44,14 +44,12 @@ fn main() -> i64 {
     discard(app.world.spawn_bundle((Position(0), T3)));
     app.emit(&Update);
     say(seen_of(&app.world, seen));
-    let mut i = 0;
-    while({ i < 2 }) {
+    for(0..2) { _ =>
         discard(app.world.spawn_bundle((Position(0), T4)));
         discard(app.world.spawn_bundle((Position(0), T5)));
         discard(app.world.spawn_bundle((Position(0), T6)));
         discard(app.world.spawn_bundle((Position(0), T0, T6)));
-        i = i + 1
-    };
+};
     app.emit(&Update);
     say(seen_of(&app.world, seen));
     // (A new world in the app's place.)

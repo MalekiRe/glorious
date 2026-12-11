@@ -63,10 +63,10 @@ struct Update
 struct Later
 
 struct Hp(i64)
-impl Clone for Hp { fn clone(h: &Hp) -> Hp { Hp(h.0) } }
-impl Eq for Hp { fn ==(a: Hp, b: Hp) -> Bool { a.0 == b.0 } }
+impl Clone for Hp {}
+impl Eq for Hp {}
 struct Damage(i64)
-impl Clone for Damage { fn clone(d: &Damage) -> Damage { Damage(d.0) } }
+impl Clone for Damage {}
 
 fn ramp(q: &mut Query<(&mut Damage,), ()>) { q.for_each() { (mut d,) => d.0 = d.0 + 1; } }
 fn apply_damage(q: &mut Query<(&Damage, &mut Hp), ()>) { q.for_each() { d, mut hp => hp.0 = hp.0 - d.0; } }
@@ -119,8 +119,7 @@ fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Damage>().insert_resource(new_history())
         .add_systems(Update, (ramp, apply_damage, record_hp).chain()).build();
     let e = app.world.spawn_bundle((Hp(20), Damage(0)));
-    let mut i = 0;
-    while({ i < 5 }) { app.emit(&Update); i = i + 1 };
+    for(0..5) { _ => app.emit(&Update); };
     match(app.world.resource<History<Hp>>()) {
         Some(history) =>
             say(match(history.value_at(e, 0)) { Some(h) => h.0, None => 0 });
@@ -144,8 +143,7 @@ fn main() -> i64 {
     let mut app = App::new().register<Hp>().register<Damage>().add_systems(Update, (ramp, apply_damage).chain()).build();
     let e = app.world.spawn_bundle((Hp(100), Damage(0)));
     let mut snapshots = std::vec::Vec::new();
-    let mut i = 0;
-    while({ i < 4 }) { app.emit(&Update); std::vec::Vec::push(&mut snapshots, app.world.snapshot()); i = i + 1 };
+    for(0..4) { _ => app.emit(&Update); std::vec::Vec::push(&mut snapshots, app.world.snapshot()); };
     say(hp_of(&app.world, e));
     // Back to the second frame.
     app.world = match(std::vec::Vec::remove(&mut snapshots, 1)) { Some(w) => w, None => abort("no second snapshot") };

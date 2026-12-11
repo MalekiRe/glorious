@@ -197,7 +197,7 @@ impl Digest256 {
         }
     }
 }
-impl Eq for Digest256 { fn ==(a: Digest256, b: Digest256) -> Bool { a.bytes == b.bytes } }
+impl Eq for Digest256 {}
 
 pub fn blake3<'a>(bytes: &'a [u8]) -> Digest256 { let mut all = Vec::new(); all_onto(&mut all, bytes, 0); digest_of(&all) }
 

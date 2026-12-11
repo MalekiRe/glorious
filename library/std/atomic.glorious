@@ -95,9 +95,7 @@ fn ord_code(ord: Ordering) -> i32 {
     }
 }
 
-impl Eq for Ordering {
-    fn ==(a: Ordering, b: Ordering) -> Bool { ord_code(a) == ord_code(b) }
-}
+impl Eq for Ordering {}
 
 // ============================================================================
 // Memory Fences

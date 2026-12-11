@@ -57,7 +57,7 @@ impl Ipv4Addr {
         match(v4_in(text, 0, text.len())) { Some(found) => Ok(found), None => Err(AddrParseError) }
     }
 }
-impl Eq for Ipv4Addr { fn ==(x: Ipv4Addr, y: Ipv4Addr) -> Bool { Ipv4Addr::to_bits(x) == Ipv4Addr::to_bits(y) } }
+impl Eq for Ipv4Addr {}
 
 // An IPv6 address: eight sixteen-bit pieces, the first highest.
 pub struct Ipv6Addr { bits: u128 }
@@ -71,8 +71,7 @@ impl Ipv6Addr {
     pub fn new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> Self {
         let mut bits = 0u128;
         let all = [a, b, c, d, e, f, g, h];
-        let mut i = 0;
-        while({ i < 8 }) { bits = bits * SEGMENT + to(*element_at(&all, i)); i = i + 1 };
+        for(0..8) { i => bits = bits * SEGMENT + to(*element_at(&all, i)); };
         Self { bits: bits }
     }
     pub fn from_bits(bits: u128) -> Self { Self { bits: bits } }
@@ -114,7 +113,7 @@ impl Ipv6Addr {
                 while({ i < 8 }) {
                     let mut j = i;
                     while({ j < 8 and { s[j] == 0u16 } }) { j = j + 1 };
-                    if(j - i > best_len) { best = i; best_len = j - i } else { () };
+                    if(j - i > best_len) { best = i; best_len = j - i };
                     i = if(j > i) { j } else { i + 1 }
                 };
                 let mut out = String::new();
@@ -124,7 +123,7 @@ impl Ipv6Addr {
                         String::push_str(&mut out, "::");
                         k = k + best_len
                     } else {
-                        if(k > 0 and { not(best_len >= 2 and { k == best + best_len }) }) { String::push_str(&mut out, ":") } else { () };
+                        if(k > 0 and { not(best_len >= 2 and { k == best + best_len }) }) { String::push_str(&mut out, ":") };
                         push_hex(&mut out, int(s[k]));
                         k = k + 1
                     }
@@ -139,7 +138,7 @@ impl Ipv6Addr {
         match(v6_in(text, 0, text.len())) { Some(found) => Ok(found), None => Err(AddrParseError) }
     }
 }
-impl Eq for Ipv6Addr { fn ==(x: Ipv6Addr, y: Ipv6Addr) -> Bool { x.bits == y.bits } }
+impl Eq for Ipv6Addr {}
 
 pub enum IpAddr { V4(Ipv4Addr), V6(Ipv6Addr) }
 impl Use<[0, *]> for IpAddr {}
@@ -156,11 +155,7 @@ impl IpAddr {
         else { match(Ipv4Addr::parse(text)) { Ok(a) => Ok(IpAddr::V4(a)), Err(e) => Err(e) } }
     }
 }
-impl Eq for IpAddr {
-    fn ==(x: IpAddr, y: IpAddr) -> Bool {
-        match((x, y)) { (IpAddr::V4(a), IpAddr::V4(b)) => a == b, (IpAddr::V6(a), IpAddr::V6(b)) => a == b, _ => false }
-    }
-}
+impl Eq for IpAddr {}
 
 // An address and a port on it.
 pub struct SocketAddr { ip: IpAddr, port: u16 }
@@ -210,7 +205,7 @@ impl SocketAddr {
         match(found) { Some(a) => Ok(a), None => Err(AddrParseError) }
     }
 }
-impl Eq for SocketAddr { fn ==(x: SocketAddr, y: SocketAddr) -> Bool { x.ip == y.ip and { x.port == y.port } } }
+impl Eq for SocketAddr {}
 
 // (Reading addresses: bytes of a text from one place up to another.)
 fn digit(b: u8) -> i64 { let n = int(b); if(n >= 48 and { n <= 57 }) { n - 48 } else { 0 - 1 } }
@@ -242,7 +237,7 @@ fn byte_from(text: &str, b: i64, i: usize) -> Option<usize> {
 fn last_byte(text: &str, b: i64) -> Option<usize> {
     let mut i = text.len();
     let mut found = None;
-    while({ found.is_none() and { i > 0 } }) { i = i - 1; if(int(text.byte(i)) == b) { found = Some(i) } else { () } };
+    while({ found.is_none() and { i > 0 } }) { i = i - 1; when(int(text.byte(i)) == b) { found = Some(i) } };
     found
 }
 fn v4_in(text: &str, from: usize, upto: usize) -> Option<Ipv4Addr> {
@@ -254,7 +249,7 @@ fn v4_in(text: &str, from: usize, upto: usize) -> Option<Ipv4Addr> {
         if(i == upto or { int(text.byte(i)) == 46 }) {
             match(decimal(text, start, i, 255, false)) { Some(n) => Vec::push(&mut parts, n), None => ok = false };
             start = i + 1
-        } else { () };
+        };
         i = i + 1
     };
     if(ok and { Vec::len(&parts) == 4 }) {
@@ -289,7 +284,7 @@ fn pieces(text: &str, from: usize, upto: usize, last: Bool, out: &mut Vec<i64>) 
                     }
                 };
                 start = i + 1
-            } else { () };
+            };
             i = i + 1
         };
         ok
@@ -299,7 +294,7 @@ fn double_colon(text: &str, from: usize, upto: usize) -> Option<usize> {
     let mut i = from;
     let mut found = None;
     while({ found.is_none() and { i + 1 < upto } }) {
-        if(int(text.byte(i)) == 58 and { int(text.byte(i + 1)) == 58 }) { found = Some(i) } else { () };
+        if(int(text.byte(i)) == 58 and { int(text.byte(i + 1)) == 58 }) { found = Some(i) };
         i = i + 1
     };
     found
@@ -317,17 +312,15 @@ fn v6_in(text: &str, from: usize, upto: usize) -> Option<Ipv6Addr> {
     let count = Vec::len(&head) + Vec::len(&rest);
     if(not(ok) or { if(gap) { count > 7 } else { count != 8 } }) { None } else {
         let mut bits = 0u128;
-        let mut i = 0;
-        while({ i < Vec::len(&head) }) { bits = bits * SEGMENT + to(*Vec::index(&head, i)); i = i + 1 };
+        for(0..Vec::len(&head)) { i => bits = bits * SEGMENT + to(*Vec::index(&head, i)); };
         let mut z = count;
         while({ z < 8 }) { bits = bits * SEGMENT; z = z + 1 };
-        let mut k = 0;
-        while({ k < Vec::len(&rest) }) { bits = bits * SEGMENT + to(*Vec::index(&rest, k)); k = k + 1 };
+        for(0..Vec::len(&rest)) { k => bits = bits * SEGMENT + to(*Vec::index(&rest, k)); };
         Some(Ipv6Addr { bits: bits })
     }
 }
 fn push_hex(out: &mut String, n: i64) {
-    if(n >= 16) { push_hex(out, n / 16) } else { () };
+    if(n >= 16) { push_hex(out, n / 16) };
     let d = n % 16;
     String::push_str(out, "0123456789abcdef".slice(d as usize, (d + 1) as usize))
 }
@@ -498,7 +491,7 @@ fn read_rest(fd: i32, n: Option<usize>) -> Result<Vec<u8>, IoError> / {Net} {
                 Ok(got) =>
                     if(Vec::len(&got) == 0) {
                         ended = true;
-                        if(n.is_some()) { failed = Some(IoError { code: 61 }) } else { () }
+                        when(n.is_some()) { failed = Some(IoError { code: 61 }) }
                     } else { Vec::extend_from_slice(&mut all, &got) }
             }
         }

@@ -21,7 +21,7 @@ impl<'a> OsStr<'a> {
     pub fn len(s: Self) -> usize { s.text.len() }
     pub fn is_empty(s: Self) -> Bool { s.text.len() == 0 }
 }
-impl<'a> Eq for OsStr<'a> { fn ==(a: OsStr<'a>, b: OsStr<'a>) -> Bool { a.text == b.text } }
+impl<'a> Eq for OsStr<'a> {}
 impl<'a> Debug for OsStr<'a> { fn fmt(s: &OsStr<'a>, out: &mut Formatter) { Debug::fmt(&s.text, out) } }
 
 impl OsString {
@@ -34,8 +34,8 @@ impl OsString {
     pub fn len(s: &Self) -> usize { String::len(&s.text) }
     pub fn is_empty(s: &Self) -> Bool { String::len(&s.text) == 0 }
 }
-impl Eq for OsString { fn ==(a: OsString, b: OsString) -> Bool { a.text == b.text } fn eq(a: &OsString, b: &OsString) -> Bool { eq(&a.text, &b.text) } }
-impl Clone for OsString { fn clone(s: &OsString) -> OsString { OsString { text: clone(&s.text) } } }
+impl Eq for OsString {}
+impl Clone for OsString {}
 impl Debug for OsString { fn fmt(s: &OsString, out: &mut Formatter) { Debug::fmt(&s.text, out) } }
 
 // What a path is made of, as `components` gives it: the root it starts
@@ -47,21 +47,8 @@ impl<'a> Component<'a> {
         match(c) { RootDir => OsStr::new("/"), CurDir => OsStr::new("."), ParentDir => OsStr::new(".."), Normal(s) => s }
     }
 }
-impl<'a> Eq for Component<'a> {
-    fn ==(a: Component<'a>, b: Component<'a>) -> Bool {
-        match((a, b)) { (RootDir, RootDir) => true, (CurDir, CurDir) => true, (ParentDir, ParentDir) => true, (Normal(x), Normal(y)) => x == y, _ => false }
-    }
-}
-impl<'a> Debug for Component<'a> {
-    fn fmt(c: &Component<'a>, out: &mut Formatter) {
-        match(*c) {
-            RootDir => Formatter::write_str(out, "RootDir"),
-            CurDir => Formatter::write_str(out, "CurDir"),
-            ParentDir => Formatter::write_str(out, "ParentDir"),
-            Normal(s) => Formatter::write_str(out, "Normal("); Debug::fmt(&s, out); Formatter::write_str(out, ")")
-        }
-    }
-}
+impl<'a> Eq for Component<'a> {}
+impl<'a> Debug for Component<'a> {}
 
 // A path's components, from either end, each as its kind (0 the root, 1
 // a `.` that starts a path, 2 `..`, 3 a name) and where it is in the text:
@@ -72,16 +59,16 @@ fn parts_of(text: &str) -> Vec<(i64, usize, usize)> {
     let n = text.len();
     let mut out = Vec::new();
     let mut i = 0;
-    if(n > 0 and { text.byte(0) == 47u8 }) { Vec::push(&mut out, (0, 0, 1)) } else { () };
+    if(n > 0 and { text.byte(0) == 47u8 }) { Vec::push(&mut out, (0, 0, 1)) };
     while({ i < n }) {
         while({ i < n and { text.byte(i) == 47u8 } }) { i = i + 1 };
         let start = i;
         while({ i < n and { text.byte(i) != 47u8 } }) { i = i + 1 };
-        if(i > start) {
+        when(i > start) {
             let name = text.slice(start, i);
-            if(name == ".") { if(start == 0) { Vec::push(&mut out, (1, start, i)) } else { () } }
+            if(name == ".") { when(start == 0) { Vec::push(&mut out, (1, start, i)) } }
             else { Vec::push(&mut out, (if(name == "..") { 2 } else { 3 }, start, i)) }
-        } else { () }
+        }
     };
     out
 }
@@ -228,7 +215,7 @@ impl PathBuf {
     pub fn push(p: &mut Self, more: &str) {
         if(more.starts_with("/")) { String::clear(&mut p.text) } else {
             let n = String::len(&p.text);
-            if(n > 0 and { String::as_str(&p.text).byte(n - 1) != 47u8 }) { String::push_str(&mut p.text, "/") } else { () }
+            when(n > 0 and { String::as_str(&p.text).byte(n - 1) != 47u8 }) { String::push_str(&mut p.text, "/") }
         };
         String::push_str(&mut p.text, more)
     }
@@ -239,7 +226,7 @@ impl PathBuf {
     }
     // Its last name made another (put after it where it has none).
     pub fn set_file_name(p: &mut Self, name: &str) {
-        if(Path::file_name(PathBuf::as_path(&*p)).is_some()) { discard(PathBuf::pop(p)) } else { () };
+        if(Path::file_name(PathBuf::as_path(&*p)).is_some()) { discard(PathBuf::pop(p)) };
         PathBuf::push(p, name)
     }
     // Its extension made another, or taken off where `ext` is empty:
@@ -258,7 +245,7 @@ impl PathBuf {
         match(end) {
             Some(n) =>
                 String::truncate(&mut p.text, n);
-                if(ext.len() > 0) { String::push_str(&mut p.text, "."); String::push_str(&mut p.text, ext) } else { () };
+                if(ext.len() > 0) { String::push_str(&mut p.text, "."); String::push_str(&mut p.text, ext) };
                 true,
             None => false
         }
@@ -281,6 +268,6 @@ impl Eq for PathBuf {
     fn ==(a: PathBuf, b: PathBuf) -> Bool { eq(&a, &b) }
     fn eq(a: &PathBuf, b: &PathBuf) -> Bool { PathBuf::as_path(a) == PathBuf::as_path(b) }
 }
-impl Clone for PathBuf { fn clone(p: &PathBuf) -> PathBuf { PathBuf { text: clone(&p.text) } } }
+impl Clone for PathBuf {}
 impl Display for PathBuf { fn fmt(p: &PathBuf, out: &mut Formatter) { Formatter::write_str(out, String::as_str(&p.text)) } }
 impl Debug for PathBuf { fn fmt(p: &PathBuf, out: &mut Formatter) { Debug::fmt(&String::as_str(&p.text), out) } }

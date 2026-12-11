@@ -41,10 +41,10 @@ use raster::{
 };
 
 fn assert_true(cond: Bool, msg: &str) / Console {
-    if(not(cond)) {
+    when(not(cond)) {
         say(msg);
         abort("ASSERTION FAILED")
-    } else { () }
+    }
 }
 
 fn near(a: f32, b: f32, eps: f32) -> Bool {
@@ -280,15 +280,13 @@ fn test_clay_floating_clip_aspect_and_text_wrap() / Console {
     let cmds = LayoutArena::cmds(&arena);
     let mut sc_starts = 0;
     let mut sc_ends = 0;
-    let mut i = 0;
-    while({ i < Vec::len(cmds) }) {
+    for(0..Vec::len(cmds)) { i =>
         match((*Vec::index(cmds, i)).kind) {
             RenderCmdKind::ScissorStart => sc_starts = sc_starts + 1,
             RenderCmdKind::ScissorEnd => sc_ends = sc_ends + 1,
             _ => ()
         };
-        i = i + 1
-    };
+};
     assert_true(sc_starts == 1 and { sc_ends == 1 }, "balanced ScissorStart/ScissorEnd cmds");
     say("PASS: test_clay_floating_clip_aspect_and_text_wrap");
 }
@@ -587,16 +585,12 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     let bg_px = pack_argb(clear);
     let hdr_px = pack_argb(Color::rgb(42u8, 86u8, 198u8));
     let mut aa_found = false;
-    let mut dy = 0usize;
-    while({ dy < 12 }) {
-        let mut dx = 0usize;
-        while({ dx < 12 }) {
+    for(0usize..12) { dy =>
+        for(0usize..12) { dx =>
             let p = Canvas::pixel_at(&canvas_builtin, (hdr_r.x as usize) + dx, (hdr_r.y as usize) + dy);
             if(p != bg_px and { p != hdr_px }) { aa_found = true };
-            dx = dx + 1
-        };
-        dy = dy + 1
-    };
+};
+};
     assert_true(aa_found, "antialiased rounded-rect corner pixels present");
 
     // Verify non-zero white text pixels inside header
@@ -644,13 +638,11 @@ fn test_rasterizer_full_scene_and_damage() / Console {
     let mut canvas_ref = Canvas::new(640, 400);
     discard(paint_cmds_full(&mut canvas_ref, &app.world.output.cmds, &app.world.arena, None, &mut cache, clear));
     let mut diffs = 0usize;
-    let mut pi = 0usize;
-    while({ pi < 640 * 400 }) {
+    for(0usize..640 * 400) { pi =>
         if(*Vec::index(&canvas_builtin.pixels, pi) != *Vec::index(&canvas_ref.pixels, pi)) {
             diffs = diffs + 1;
         };
-        pi = pi + 1
-    };
+};
     assert_true(diffs == 0, "paint_cmds_damaged matches paint_cmds_full BIT-FOR-BIT!");
 
     // 4D. Test Real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU GlyphCache + PPM export!
@@ -702,14 +694,12 @@ fn test_rasterizer_full_scene_and_damage() / Console {
 fn populate_27_interactive_widgets(app: &mut UiApp) -> Entity {
     let root = UiWorld::spawn_node(&mut app.world, Entity::none(),
         UiStyle::with_gap(UiStyle::column(), 4.0f32));
-    let mut i = 0;
-    while({ i < 9 }) {
+    for(0..9) { i =>
         let row = UiWorld::spawn_node(&mut app.world, root, UiStyle::with_gap(UiStyle::row(), 6.0f32));
         discard(spawn_button(app, row, "Btn"));
         discard(spawn_toggle(app, row, i % 2 == 0));
         discard(spawn_slider(app, row, 120.0f32, 0.0f32, 100.0f32, 50.0f32));
-        i = i + 1
-    };
+};
     root
 }
 
@@ -730,8 +720,7 @@ fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
             None => ()
         }
     };
-    let mut iter = 0;
-    while({ iter < 150 }) {
+    for(0..150) { _ =>
         let mut app = match(replace(&mut slot, None)) {
             Some(a) => a,
             None => abort("missing UiApp in slot")
@@ -741,43 +730,36 @@ fn test_issue20_uiapp_rebuild_no_fiber_leak() / Console {
         let n_active = UiApp::active_behavior_count(&app);
         put_ui_app(&mut slot, UiApp::reset(app, 640.0f32, 400.0f32));
         assert_true(n_active == 27, "27 active suspended widget fibers before reset");
-        iter = iter + 1
-    };
+};
 
     // Part B: 100 UiApp::scope cycles x 27 active suspended widgets = 2,700 more fiber lifecycles
     // (Total = 250 full UiApp rebuilds with 27 suspended widget fibers each!)
-    let mut siter = 0;
-    while({ siter < 100 }) {
+    for(0..100) { _ =>
         let count = UiApp::scope(640.0f32, 400.0f32) { scoped_app =>
             discard(populate_27_interactive_widgets(scoped_app));
             UiApp::update_frame_monospace(scoped_app);
             UiApp::active_behavior_count(scoped_app)
         };
         assert_true(count == 27, "27 active suspended widget fibers inside scope");
-        siter = siter + 1
-    };
+};
 
     // Part C: 100 subtree despawn + reset_in_place cycles x 27 active suspended widgets
     UiApp::scope(640.0f32, 400.0f32) { live_app =>
-        let mut diter = 0;
-        while({ diter < 100 }) {
+        for(0..100) { _ =>
             let panel = populate_27_interactive_widgets(live_app);
             UiApp::update_frame_monospace(live_app);
             assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before despawn_subtree");
             UiApp::despawn_subtree(live_app, panel);
             assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after despawn_subtree");
             assert_true(not(UiWorld::is_alive(&live_app.world, panel)), "despawned panel is no longer alive");
-            diter = diter + 1
-        };
-        let mut riter = 0;
-        while({ riter < 50 }) {
+};
+        for(0..50) { _ =>
             discard(populate_27_interactive_widgets(live_app));
             UiApp::update_frame_monospace(live_app);
             assert_true(UiApp::active_behavior_count(live_app) == 27, "27 active fibers before reset_in_place");
             UiApp::reset_in_place(live_app, 640.0f32, 400.0f32);
             assert_true(UiApp::active_behavior_count(live_app) == 0, "0 active fibers after reset_in_place");
-            riter = riter + 1
-        }
+}
     };
     say("PASS: test_issue20_uiapp_rebuild_no_fiber_leak");
 }

@@ -24,13 +24,12 @@ struct Name(i64)
 struct InSquad
 impl Relation for InSquad { type Kind = OneToMany; }
 impl Fragmenting for InSquad {}
-impl Eq for InSquad { fn ==(a: InSquad, b: InSquad) -> Bool { true } }
-impl Clone for InSquad { fn clone(s: &InSquad) -> InSquad { InSquad } }
+impl Eq for InSquad {}
+impl Clone for InSquad {}
 
 fn names<S>(world: &World<S>, es: Vec<Entity>) -> Vec<i64> where S: ecs::Get<Name> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while({ i < len_at(&es) }) { Vec::push(&mut out, match(world.get<Name>(es[i])) { Some(n) => n.0, None => 0 - 1 }); i = i + 1 };
+    for(0..len_at(&es)) { i => Vec::push(&mut out, match(world.get<Name>(es[i])) { Some(n) => n.0, None => 0 - 1 }); };
     (std::vec::sort(out))
 }
 
@@ -48,23 +47,18 @@ fn main() -> i64 {
 
     let mut first = None;
     let mut grew = 0;
-    let mut round = 0;
     let mut shown = false;
-    while({ round < 20 }) {
+    for(0..20) { _ =>
         let squad = world.spawn_bundle((Name(1000),));
         let mut members = Vec::new();
-        let mut k = 0;
-        while({ k < 3 }) { Vec::push(&mut members, world.spawn_bundle((Name(k),))); k = k + 1 };
-        let mut m = 0;
-        while({ m < 3 }) { discard(world.relate(members[m], InSquad, squad)); m = m + 1 };
+        for(0..3) { k => Vec::push(&mut members, world.spawn_bundle((Name(k),))); };
+        for(0..3) { m => discard(world.relate(members[m], InSquad, squad)); };
         if(shown) { () } else { say_debug(names(&world, world.sources<InSquad>(squad))); shown = true };
-        let mut d = 0;
-        while({ d < 3 }) { discard(world.despawn(members[d])); d = d + 1 };
+        for(0..3) { d => discard(world.despawn(members[d])); };
         discard(world.despawn(squad));
         let tables = world.archetype_count();
-        if(first is Some(f)) { if(tables != f) { grew = grew + 1 } else { () } } else { first = Some(tables) };
-        round = round + 1
-    };
+        if(first is Some(f)) { when(tables != f) { grew = grew + 1 } } else { first = Some(tables) };
+};
     say(grew);
     0
 }

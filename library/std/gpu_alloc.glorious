@@ -779,8 +779,7 @@ impl GpuString {
         };
         let d = if(decimals > 6u32) { 6u32 } else { decimals };
         let mut scale_u = 1u32;
-        let mut k = 0u32;
-        while({ k < d }) { scale_u = scale_u * 10u32; k = k + 1u32 };
+        for(0u32..d) { _ => scale_u = scale_u * 10u32; };
         let ipart = gpu_f32_to_u32(val);
         GpuString::push_u32_dec(s, ipart);
         when(d > 0u32) {
@@ -877,8 +876,7 @@ impl GpuString {
         };
         let d = if(decimals > 6u32) { 6u32 } else { decimals };
         let mut scale_u = 1u32;
-        let mut k = 0u32;
-        while({ k < d }) { scale_u = scale_u * 10u32; k = k + 1u32 };
+        for(0u32..d) { _ => scale_u = scale_u * 10u32; };
         let ipart = (val as u32);
         GpuString::push_u32_dec_cpu(s, ipart);
         when(d > 0u32) {
@@ -972,12 +970,10 @@ impl<T> GpuVec<T> where T: GpuElem, T: Use<[0, *]> {
                 if(new_ptr == 0u64) {
                     ok = false
                 } else {
-                    let mut i = 0u32;
-                    while({ i < v.len }) {
+                    for(0u32..v.len) { i =>
                         let x = unsafe { <T as GpuElem>::ld_global(v.data_ptr, i as u64) };
                         unsafe { <T as GpuElem>::st_global(new_ptr, i as u64, x) };
-                        i = i + 1u32
-                    };
+};
                     when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
                     v.data_ptr = new_ptr;
                     v.cap = slab_class_block_bytes(cls) / eb
@@ -1046,12 +1042,10 @@ impl GpuVecU32 {
             if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
                 let new_ptr = slab.alloc(next_bytes);
                 if(new_ptr == 0u64) { ok = false } else {
-                    let mut i = 0u32;
-                    while({ i < v.len }) {
+                    for(0u32..v.len) { i =>
                         let x = unsafe { gpu_ld_global_u32(v.data_ptr, i as u64) };
                         unsafe { gpu_st_global_u32(new_ptr, i as u64, x) };
-                        i = i + 1u32
-                    };
+};
                     when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
                     v.data_ptr = new_ptr;
                     v.cap = slab_class_block_bytes(cls) / 4u32
@@ -1103,12 +1097,10 @@ impl GpuVecU32 {
             if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
                 let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
                 if(new_ptr == 0u64) { ok = false } else {
-                    let mut i = 0u32;
-                    while({ i < v.len }) {
+                    for(0u32..v.len) { i =>
                         let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
                         unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
-                        i = i + 1u32
-                    };
+};
                     when(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
                     v.data_ptr = new_ptr;
                     v.cap = slab_class_block_bytes(cls) / 4u32
@@ -1176,12 +1168,10 @@ impl GpuVecF32 {
             if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
                 let new_ptr = slab.alloc(next_bytes);
                 if(new_ptr == 0u64) { ok = false } else {
-                    let mut i = 0u32;
-                    while({ i < v.len }) {
+                    for(0u32..v.len) { i =>
                         let x = unsafe { gpu_ld_global_f32(v.data_ptr, i as u64) };
                         unsafe { gpu_st_global_f32(new_ptr, i as u64, x) };
-                        i = i + 1u32
-                    };
+};
                     when(v.data_ptr != 0u64) { slab.free(v.data_ptr) };
                     v.data_ptr = new_ptr;
                     v.cap = slab_class_block_bytes(cls) / 4u32
@@ -1224,12 +1214,10 @@ impl GpuVecF32 {
             if(cls >= SLAB_NUM_CLASSES) { ok = false } else {
                 let new_ptr = slab.alloc_cpu(next_bytes, shard_hint);
                 if(new_ptr == 0u64) { ok = false } else {
-                    let mut i = 0u32;
-                    while({ i < v.len }) {
+                    for(0u32..v.len) { i =>
                         let x = unsafe { ptr_read<u32>((v.data_ptr as usize) + (i as usize) * 4usize, -32) };
                         unsafe { ptr_write((new_ptr as usize) + (i as usize) * 4usize, 32, x as i64) };
-                        i = i + 1u32
-                    };
+};
                     when(v.data_ptr != 0u64) { slab.free_cpu(v.data_ptr) };
                     v.data_ptr = new_ptr;
                     v.cap = slab_class_block_bytes(cls) / 4u32

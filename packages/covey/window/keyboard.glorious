@@ -16,16 +16,7 @@ pub enum Typed {
 }
 impl Use<[0, *]> for Typed {}
 
-impl Eq for Typed {
-    fn ==(a: Typed, b: Typed) -> Bool {
-        match((a, b)) {
-            (Typed::Nothing, Typed::Nothing) => true,
-            (Typed::Composing, Typed::Composing) => true,
-            (Typed::Text, Typed::Text) => true,
-            _ => false
-        }
-    }
-}
+impl Eq for Typed {}
 
 // Whether `text` is insertable: non-empty and containing no ASCII/C0/DEL control bytes.
 pub fn insertable(text: &str) -> Bool {
