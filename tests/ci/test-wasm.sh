@@ -776,6 +776,156 @@ if compile_and_opt "t16_diff_bench" "$tmp/t16_diff_bench.glorious"; then
     fi
 fi
 
+# Test 17: Hardware intrinsics (std::atomic, std::bits, std::ptr, std::hint, std::random)
+cat > "$tmp/t17_intrinsics.glorious" << 'EOF'
+use std::atomic::{AtomicU64, AtomicI32, AtomicBool, Ordering};
+use std::bits::{
+    ctz_u32, clz_u32, ctz_u64, clz_u64, popcnt_u32, popcnt_u64,
+    bswap_u16, bswap_u32, bswap_u64, rotl_u32, rotr_u32, rotl_u64, rotr_u64,
+    bit_reverse_u32, bit_reverse_u64, widening_mul_u64, carrying_add_u64,
+    borrowing_sub_u64, saturating_add_u64, saturating_sub_u64, next_power_of_two_u64
+};
+use std::ptr::{read_unaligned_u32, from_addr};
+use std::hint::{black_box, likely, unlikely};
+use std::random::{SeededRng, random_u64};
+
+fn main() / {Console} {
+    let a64 = AtomicU64::new(10u64);
+    let old = a64.fetch_add(5u64, Ordering::SeqCst);
+    let cas_ok = match(a64.compare_exchange(15u64, 42u64, Ordering::SeqCst, Ordering::Acquire)) { Ok(v) => v, Err(v) => v };
+    let a32 = AtomicI32::new(-10i32);
+    let _ = a32.fetch_max(-3i32, Ordering::SeqCst);
+    let _ = a32.fetch_min(-20i32, Ordering::SeqCst);
+    let ab = AtomicBool::new(false);
+    let _ = ab.swap(true, Ordering::SeqCst);
+    say(old);
+    say(cas_ok);
+    say(a64.load(Ordering::SeqCst));
+    say(a32.load(Ordering::SeqCst));
+    say(if(ab.load(Ordering::SeqCst)) { 1 } else { 0 });
+    say(ctz_u32(0u32));
+    say(clz_u32(1u32));
+    say(ctz_u64(0u64));
+    say(clz_u64(1u64));
+    say(popcnt_u32(0x0f0fu32));
+    say(popcnt_u64(black_box(0xff00ffu64)));
+    say(bswap_u16(0x1234u16));
+    say(bswap_u32(0x12345678u32));
+    say(bswap_u64(0x0102030405060708u64));
+    say(rotl_u32(0x80000001u32, 1u32));
+    say(rotr_u32(3u32, 1u32));
+    say(rotl_u64(1u64, 63u32));
+    say(rotr_u64(1u64, 1u32));
+    say(bit_reverse_u32(0x80000000u32));
+    say(bit_reverse_u64(1u64));
+    let (lo, hi) = widening_mul_u64(0xffff_ffff_ffff_ffffu64, 0xffff_ffff_ffff_ffffu64);
+    let (s, co) = carrying_add_u64(0xffff_ffff_ffff_ffffu64, 1u64, false);
+    let (d, bo) = borrowing_sub_u64(0u64, 1u64, false);
+    say(lo);
+    say(hi);
+    say(s);
+    say(if(co and { bo }) { 1 } else { 0 });
+    say(d);
+    say(saturating_add_u64(0xffff_ffff_ffff_ffffu64, 10u64));
+    say(saturating_sub_u64(5u64, 10u64));
+    say(next_power_of_two_u64(17u64));
+    let bytes: [u8; 6] = [0u8, 0x78u8, 0x56u8, 0x34u8, 0x12u8, 0u8];
+    let unal = unsafe { read_unaligned_u32(from_addr<u32>(ptr_mut_address(fixed_ptr(&bytes)) + 1usize)) };
+    say(unal);
+    say(if(likely(true) and { not(unlikely(false)) }) { 1 } else { 0 });
+    let seed: [u8; 32] = [7u8; 32];
+    let mut rng = SeededRng::from_seed(seed);
+    let r = match(random_u64(&mut rng)) { Ok(v) => v, Err(_) => 0u64 };
+    say(r)
+}
+EOF
+if compile_and_opt "t17_intrinsics" "$tmp/t17_intrinsics.glorious"; then
+    if "$G" native "$tmp/t17_intrinsics.glorious" -o "$tmp/t17_native" 2>"$tmp/t17.nat.err"; then
+        "$tmp/t17_native" > "$tmp/t17.native.out"
+        run_wasi "$tmp/t17_intrinsics.wasm" > "$tmp/t17.wasm.out"
+        run_wasi "$tmp/t17_intrinsics.opt.wasm" > "$tmp/t17.wasm_opt.out"
+        if cmp -s "$tmp/t17.native.out" "$tmp/t17.wasm.out" && cmp -s "$tmp/t17.native.out" "$tmp/t17.wasm_opt.out"; then
+            ok "t17_intrinsics (std::atomic + std::bits + std::ptr + std::hint + std::random == native)"
+        else
+            bad "t17_intrinsics" "stdout mismatch vs native"
+            diff -u "$tmp/t17.native.out" "$tmp/t17.wasm.out" || true
+        fi
+    else
+        bad "t17_intrinsics (native compile)" "$(cat "$tmp/t17.nat.err")"
+    fi
+fi
+
+# Test 18: Cooperative VM threads, Mutex/RwLock, shared heap cells, run_pool, atomic_rmw
+cat > "$tmp/t18_threads_sync.glorious" << 'EOF'
+use std::sync::{Mutex, RwLock};
+use std::task::{Spawn, TaskControl, spawn, join, run_inline, run_pool};
+use std::thread::{spawn_os, join_os};
+use std::gpu_alloc::{GpuArena, GpuString};
+
+fn fib(n: i64) -> i64 { if(n <= 1) { n } else { fib(n - 1) + fib(n - 2) } }
+
+fn main() / {Console} {
+    let m = Mutex::new(10i64);
+    m.with_lock(fn(v: &mut i64) { *v = *v + 32 });
+    let rw = RwLock::new(100i64);
+    rw.with_write(fn(v: &mut i64) { *v = *v + 23 });
+    say(m.with_lock(fn(v: &mut i64) -> i64 { *v }));
+    say(rw.with_read(fn(v: &i64) -> i64 { *v }));
+
+    let t = spawn_os(fn() -> i64 / {Console} { fib(14) });
+    let r_thr = join_os(t);
+    say(r_thr);
+
+    let seq = run_inline(fn() {
+        let a = spawn(fn() { fib(12) });
+        let b = spawn(fn() { fib(13) });
+        let va = join(a) else { _ => 0 };
+        let vb = join(b) else { _ => 0 };
+        va + vb
+    });
+    let par = run_pool(2usize, fn() {
+        let a = spawn(fn() { fib(12) });
+        let b = spawn(fn() { fib(13) });
+        let va = join(a) else { _ => 0 };
+        let vb = join(b) else { _ => 0 };
+        va + vb
+    });
+    say(seq);
+    say(par);
+
+    // Regression for SOp::AtomicRmw SSA copy-prop remap & WASM stack balance
+    let arena = GpuArena::new_cpu_backed(4096u32);
+    defer arena.free();
+    let adev = arena.dev_view();
+    let mut reqs: Vec<u32> = Vec::with_capacity(32usize);
+    for_n(32usize) { _ => Vec::push(&mut reqs, 16u32) };
+    let _ = adev.warp_alloc_bytes_cpu(Vec::as_slice(&reqs), 16u32);
+    let _ = GpuString::new_in_arena_cpu(adev, 64u32);
+    say(arena.used_bytes())
+}
+EOF
+run_wasi_expect "t18_threads_sync" "$tmp/t18_threads_sync.glorious" "42
+123
+377
+377
+377
+576"
+
+# Test 19: WASI virtual reactor (epoll + timerfd via poll_oneoff) + fibers
+cat > "$tmp/t19_reactor.glorious" << 'EOF'
+use std::reactor::{run_reactor, spawn_fiber, sleep_ms};
+fn main() / {Console} {
+    run_reactor(fn() {
+        spawn_fiber(fn() { sleep_ms(20u64); say("second") });
+        spawn_fiber(fn() { sleep_ms(5u64); say("first") });
+        say("root")
+    })
+}
+EOF
+run_wasi_expect "t19_reactor" "$tmp/t19_reactor.glorious" "root
+first
+second"
+
 echo ""
 echo "=== [5/5] Summary ==="
 echo "WASM SUITE: $pass passed, $fail failed"

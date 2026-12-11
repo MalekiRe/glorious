@@ -21,9 +21,9 @@ use enc::{
     OP_I32_STORE, OP_I64_STORE, OP_F32_STORE, OP_F64_STORE, OP_I32_STORE8, OP_I32_STORE16,
     OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32, OP_MEMORY_SIZE, OP_MEMORY_GROW,
     OP_I32_CONST, OP_I64_CONST, OP_F32_CONST, OP_F64_CONST,
-    OP_I32_EQZ, OP_I32_EQ, OP_I32_NE, OP_I32_LT_S, OP_I32_GE_S, OP_I64_EQ, OP_I64_NE,
-    OP_I32_POPCNT, OP_I32_ADD, OP_I32_SUB, OP_I32_AND, OP_I32_OR, OP_I32_XOR, OP_I32_SHL, OP_I32_SHR_S,
-    OP_I64_POPCNT, OP_I64_ADD, OP_I64_SUB, OP_I64_AND, OP_I64_OR, OP_I64_XOR, OP_I64_SHL, OP_I64_SHR_S,
+    OP_I32_EQZ, OP_I32_EQ, OP_I32_NE, OP_I32_LT_S, OP_I32_GT_S, OP_I32_GE_S, OP_I64_EQ, OP_I64_NE,
+    OP_I32_CLZ, OP_I32_CTZ, OP_I32_POPCNT, OP_I32_ADD, OP_I32_SUB, OP_I32_AND, OP_I32_OR, OP_I32_XOR, OP_I32_SHL, OP_I32_SHR_S, OP_I32_SHR_U, OP_I32_ROTL, OP_I32_ROTR,
+    OP_I64_CLZ, OP_I64_CTZ, OP_I64_POPCNT, OP_I64_ADD, OP_I64_SUB, OP_I64_AND, OP_I64_OR, OP_I64_XOR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_ROTL, OP_I64_ROTR,
     OP_F32_ABS, OP_F32_CEIL, OP_F32_FLOOR, OP_F32_TRUNC, OP_F32_NEAREST, OP_F32_SQRT, OP_F32_ADD, OP_F32_MUL, OP_F32_MIN, OP_F32_MAX,
     OP_F64_ABS, OP_F64_CEIL, OP_F64_FLOOR, OP_F64_TRUNC, OP_F64_NEAREST, OP_F64_SQRT, OP_F64_ADD, OP_F64_MUL, OP_F64_MIN, OP_F64_MAX,
     OP_I32_WRAP_I64, OP_I32_TRUNC_F32_S, OP_I32_TRUNC_F32_U, OP_I32_TRUNC_F64_S, OP_I32_TRUNC_F64_U,
@@ -41,8 +41,8 @@ use enc::{
 };
 use runtime::{
     GLOBAL_SP, GLOBAL_HEAP, GLOBAL_FREE_HEAD,
-    ADDR_ERRNO, ADDR_TLS_BASE, ADDR_HANDLERS_FN, ADDR_DATA_BASE, STACK_SIZE, NO_IDX,
-    WasmRt, is_supported_ext, build_wasm_rt, encode_import_section
+    ADDR_ERRNO, ADDR_TLS_BASE, ADDR_HANDLERS_FN, ADDR_THREADS_MAIN, ADDR_THREADS_CUR, ADDR_DATA_BASE, STACK_SIZE, NO_IDX,
+    WasmRt, is_supported_ext, is_intr_ext, is_cuda_stub_ext, build_wasm_rt, encode_import_section
 };
 
 effect WasmErr { [0, 0] fail_wasm(msg: String) -> ! }
@@ -118,11 +118,204 @@ fn emit_call_ext_arg(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, asp: Span,
     }
 }
 
+fn emit_call_intr(
+    out: &mut Vec<u8>, f: &SFn, rt: &WasmRt, local_of: &Vec<u32>,
+    nm: &str, asp: Span, inst_res: usize, inst_ty: STy, dst: u32, tmp_i32: u32
+) {
+    // 1. Hints, fences & bulk memory
+    if(nm == "glo_intr_atomic_fence" or { nm == "glo_intr_compiler_fence" }
+        or { nm == "glo_intr_spin_loop" } or { nm == "glo_intr_black_box_bytes" }
+        or { nm == "glo_intr_prefetch_read" } or { nm == "glo_intr_prefetch_write" }) {
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_intr_unreachable") {
+        unreachable_op(out)
+    } else if(nm == "glo_intr_assume") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        push_u8(out, OP_I32_EQZ); if_void(out); unreachable_op(out); end_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_intr_likely" or { nm == "glo_intr_unlikely" }) {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        i32_const(out, 0i32); push_u8(out, OP_I32_NE);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_intr_is_big_endian") {
+        i32_const(out, 0i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_intr_memcpy" or { nm == "glo_intr_memmove" }
+        or { nm == "glo_intr_volatile_copy_in" } or { nm == "glo_intr_volatile_copy_out" }) {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        call_fn(out, rt.fn_memmove); drop_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_intr_memset") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        call_fn(out, rt.fn_memset); drop_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_intr_memcmp") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        call_fn(out, rt.fn_memcmp); local_tee(out, tmp_i32);
+        i32_const(out, 0i32); push_u8(out, OP_I32_GT_S);
+        local_get(out, tmp_i32); i32_const(out, 0i32); push_u8(out, OP_I32_LT_S);
+        push_u8(out, OP_I32_SUB);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    // 2. Bit manipulation & wide arithmetic (std::bits)
+    } else if(nm == "glo_intr_ctz_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_u8(out, OP_I32_CTZ);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_clz_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_u8(out, OP_I32_CLZ);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_popcnt_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_u8(out, OP_I32_POPCNT);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_ctz_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); push_u8(out, OP_I64_CTZ); push_u8(out, OP_I32_WRAP_I64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_clz_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); push_u8(out, OP_I64_CLZ); push_u8(out, OP_I32_WRAP_I64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_popcnt_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); push_u8(out, OP_I64_POPCNT); push_u8(out, OP_I32_WRAP_I64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_rotl_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_u8(out, OP_I32_ROTL);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_rotr_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_u8(out, OP_I32_ROTR);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_rotl_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false); push_u8(out, OP_I64_ROTL);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_rotr_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false); push_u8(out, OP_I64_ROTR);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_bswap_u16") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+        i32_const(out, 255i32); push_u8(out, OP_I32_AND); i32_const(out, 8i32); push_u8(out, OP_I32_SHL);
+        local_get(out, tmp_i32); i32_const(out, 8i32); push_u8(out, OP_I32_SHR_U); i32_const(out, 255i32); push_u8(out, OP_I32_AND);
+        push_u8(out, OP_I32_OR);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_bswap_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); call_fn(out, rt.fn_bswap32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_bswap_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); call_fn(out, rt.fn_bswap64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_bit_reverse_u32") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); call_fn(out, rt.fn_bitrev32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_intr_bit_reverse_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); call_fn(out, rt.fn_bitrev64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_widening_mul_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        call_fn(out, rt.fn_widening_mul_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_carrying_add_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, false);
+        call_fn(out, rt.fn_carrying_add_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_borrowing_sub_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, false);
+        call_fn(out, rt.fn_borrowing_sub_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_saturating_add_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+        call_fn(out, rt.fn_sat_add_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_saturating_sub_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+        call_fn(out, rt.fn_sat_sub_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    } else if(nm == "glo_intr_next_power_of_two_u64") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false);
+        call_fn(out, rt.fn_next_pow2_u64);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
+    // 3. Volatile / unaligned / atomic loads
+    } else if(nm.starts_with("glo_intr_volatile_read_") or { nm.starts_with("glo_intr_read_unaligned_") } or { nm.starts_with("glo_intr_atomic_load_") }) {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        if(nm.ends_with("_u8")) { push_mem(out, OP_I32_LOAD8_U, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false) }
+        else if(nm.ends_with("_u16")) { push_mem(out, OP_I32_LOAD16_U, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false) }
+        else if(nm.ends_with("_i32") or { nm.ends_with("_u32") }) { push_mem(out, OP_I32_LOAD, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, nm.ends_with("_i32")) }
+        else if(nm.ends_with("_f32")) { push_mem(out, OP_F32_LOAD, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_F32, false) }
+        else if(nm.ends_with("_f64")) { push_mem(out, OP_F64_LOAD, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_F64, false) }
+        else { push_mem(out, OP_I64_LOAD, 0u8); emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, nm.ends_with("_i64")) }
+    // 4. Volatile / unaligned / atomic stores
+    } else if(nm.starts_with("glo_intr_volatile_write_") or { nm.starts_with("glo_intr_write_unaligned_") } or { nm.starts_with("glo_intr_atomic_store_") }) {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        if(nm.ends_with("_u8")) { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_mem(out, OP_I32_STORE8, 0u8) }
+        else if(nm.ends_with("_u16")) { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_mem(out, OP_I32_STORE16, 0u8) }
+        else if(nm.ends_with("_i32") or { nm.ends_with("_u32") }) { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_mem(out, OP_I32_STORE, 0u8) }
+        else if(nm.ends_with("_f32")) { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_F32, false); push_mem(out, OP_F32_STORE, 0u8) }
+        else if(nm.ends_with("_f64")) { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_F64, false); push_mem(out, OP_F64_STORE, 0u8) }
+        else { emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false); push_mem(out, OP_I64_STORE, 0u8) };
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    // 5. Atomic CAS
+    } else if(nm.starts_with("glo_intr_atomic_cas_")) {
+        if(nm.ends_with("_u8") or { nm.ends_with("_i32") } or { nm.ends_with("_u32") }) {
+            i32_const(out, if(nm.ends_with("_u8")) { 1i32 } else { 4i32 });
+            emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+            call_fn(out, rt.fn_intr_cas32)
+        } else {
+            emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I64, false);
+            call_fn(out, rt.fn_intr_cas64)
+        };
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    // 6. Atomic swap & fetch_* RMW
+    } else {
+        let is_signed = nm.ends_with("_i32") or { nm.ends_with("_i64") };
+        let op_k = if(nm.starts_with("glo_intr_atomic_swap_")) { 0i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_add_")) { 1i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_sub_")) { 2i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_and_")) { 3i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_or_")) { 4i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_xor_")) { 5i32 }
+            else if(nm.starts_with("glo_intr_atomic_fetch_max_")) { if(is_signed) { 6i32 } else { 8i32 } }
+            else { if(is_signed) { 7i32 } else { 9i32 } };
+        if(nm.ends_with("_u8") or { nm.ends_with("_i32") } or { nm.ends_with("_u32") }) {
+            i32_const(out, op_k);
+            i32_const(out, if(nm.ends_with("_u8")) { 1i32 } else { 4i32 });
+            emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+            call_fn(out, rt.fn_intr_rmw32);
+            emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, is_signed)
+        } else {
+            i32_const(out, op_k);
+            emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+            emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, false);
+            call_fn(out, rt.fn_intr_rmw64);
+            emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, is_signed)
+        }
+    }
+}
+
 // ---------------------------------------------------------------- CallExt Dispatch (WASI, Runtime, Math Intrinsics)
 
 fn emit_call_ext(
     out: &mut Vec<u8>, sp: &SProg, f: &SFn, rt: &WasmRt, local_of: &Vec<u32>,
-    eid: usize, asp: Span, inst_res: usize, inst_ty: STy, dst: u32
+    eid: usize, asp: Span, inst_res: usize, inst_ty: STy, dst: u32, tmp_i32: u32
 ) / {WasmErr} {
     let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "" };
     if(not(is_supported_ext(nm))) {
@@ -130,6 +323,17 @@ fn emit_call_ext(
             "wasm: function '", f.name.as_str(), "' calls unsupported host/OS external '", nm,
             "' (not available on wasm32-wasi; use std::wasm or portable Glorious stdlib)"
         )))
+    };
+
+    if(is_intr_ext(nm)) {
+        emit_call_intr(out, f, rt, local_of, nm, asp, inst_res, inst_ty, dst, tmp_i32);
+        return((), @emit_call_ext)
+    };
+    if(is_cuda_stub_ext(nm)) {
+        // CPU-only / WASI target: match `abi_shims.c` CUDA_ERROR_NO_DEVICE (100).
+        i32_const(out, 100i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true);
+        return((), @emit_call_ext)
     };
 
     // Allocator & closure env
@@ -368,6 +572,127 @@ fn emit_call_ext(
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
     } else if(nm == "glo3_par_wait") {
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    // Shared heap cells, callbacks, sync primitives & virtual reactor
+    } else if(nm == "glo3_heap_new") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, true);
+        call_fn(out, rt.fn_heap_new);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, true)
+    } else if(nm == "glo3_heap_take") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I64, true);
+        call_fn(out, rt.fn_heap_try_take);
+        push_u8(out, OP_I32_EQZ); if_void(out); unreachable_op(out); end_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo3_heap_put") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I64, true);
+        call_fn(out, rt.fn_heap_put);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo3_heap_free") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, true);
+        call_fn(out, rt.fn_heap_free);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo3_heap_coming" or { nm == "glo_abi_futex_wake_one" } or { nm == "glo_abi_futex_wake_all" } or { nm == "glo3_futex_wake" }) {
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_futex_wait" or { nm == "glo3_futex_wait" } or { nm == "glo_abi_set_nonblocking" }) {
+        i32_const(out, 0i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo3_callback") {
+        i32_const(out, 16i32); i32_const(out, 8i32); call_fn(out, rt.fn_alloc_zeroed); local_tee(out, tmp_i32);
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_mem(out, OP_I32_STORE, 2u8);
+        local_get(out, tmp_i32); emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false); push_mem_off(out, OP_I32_STORE, 2u8, 4u32);
+        local_get(out, tmp_i32); emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+        local_get(out, tmp_i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_abi_pool_sync_new") {
+        i32_const(out, 16i32); i32_const(out, 8i32); call_fn(out, rt.fn_alloc_zeroed);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_abi_pool_sync_destroy" or { nm == "glo_abi_task_event_destroy" }) {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+        if_void(out); local_get(out, tmp_i32); call_fn(out, rt.fn_free); end_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_pool_sync_read_epoch") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_mem(out, OP_I64_LOAD, 3u8);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, true)
+    } else if(nm == "glo_abi_pool_sync_notify_one") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+        local_get(out, tmp_i32); push_mem(out, OP_I64_LOAD, 3u8); i64_const(out, 1i64); push_u8(out, OP_I64_ADD);
+        push_mem(out, OP_I64_STORE, 3u8);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_pool_sync_shutdown_all") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+        local_get(out, tmp_i32); push_mem(out, OP_I64_LOAD, 3u8); i64_const(out, 1i64); push_u8(out, OP_I64_ADD);
+        push_mem(out, OP_I64_STORE, 3u8);
+        local_get(out, tmp_i32); i32_const(out, 1i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_pool_sync_wait_if_unchanged") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); push_mem_off(out, OP_I32_LOAD, 2u8, 8u32);
+        i32_const(out, 0i32); push_u8(out, OP_I32_NE);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_task_event_new") {
+        i32_const(out, 8i32); i32_const(out, 8i32); call_fn(out, rt.fn_alloc_zeroed);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, false)
+    } else if(nm == "glo_abi_task_event_signal") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+        if_void(out); local_get(out, tmp_i32); i32_const(out, 1i32); push_mem(out, OP_I32_STORE, 2u8); end_op(out);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_task_event_wait") {
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "glo_abi_open") {
+        i32_const(out, ADDR_ERRNO); i32_const(out, 38i32); push_mem(out, OP_I32_STORE, 2u8); // ENOSYS
+        i32_const(out, -1i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_close") {
+        if(rt.fn_vfd_close != NO_IDX) {
+            emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
+            call_fn(out, rt.fn_vfd_close)
+        } else {
+            i32_const(out, 0i32)
+        };
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_epoll_create") {
+        i32_const(out, 1i32); i64_const(out, 0i64); call_fn(out, rt.fn_vfd_create);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_eventfd_create") {
+        i32_const(out, 2i32); emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, false); call_fn(out, rt.fn_vfd_create);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_timerfd_create") {
+        i32_const(out, 3i32); i64_const(out, 0i64); call_fn(out, rt.fn_vfd_create);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_timerfd_settime") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I64, true);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I64, true);
+        call_fn(out, rt.fn_timerfd_settime);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_epoll_ctl") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 4, VAL_I64, false);
+        call_fn(out, rt.fn_epoll_ctl);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_epoll_wait") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+        emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I32, true);
+        emit_call_ext_arg(out, f, local_of, asp, 4, VAL_I32, true);
+        call_fn(out, rt.fn_epoll_wait);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
+    } else if(nm == "glo_abi_sleep_ns") {
+        emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, true);
+        emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, true);
+        call_fn(out, rt.fn_sleep_ns);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_VOID, false)
+    } else if(nm == "pthread_create" or { nm == "pthread_join" }) {
+        i32_const(out, -1i32);
+        emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
     // WASI process, clock, random, args
     } else if(nm == "exit" or { nm == "_exit" } or { nm == "wasm_exit" }) {
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
@@ -378,7 +703,7 @@ fn emit_call_ext(
         emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
         call_fn(out, rt.fn_clock_gettime);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_I32, true)
-    } else if(nm == "wasm_clock_time_ns") {
+    } else if(nm == "wasm_clock_time_ns" or { nm == "glo_abi_clock_ns" }) {
         emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, true);
         call_fn(out, rt.fn_clock_time_ns);
         emit_store_ret(out, dst, inst_res, inst_ty, VAL_I64, false)
@@ -747,22 +1072,21 @@ fn emit_wasm_inst(
             emit_load_typed(out, inst.ty, sz);
             if(inst.ty is STy::I64) {
                 local_set(out, tmp_i64);
-                local_get(out, tmp_i32);
                 emit_get_i32(out, f, local_of, op_v); i32_const(out, 0i32); push_u8(out, OP_I32_EQ);
-                if_void(out); emit_get_i64(out, f, local_of, v, false); emit_store_typed(out, STy::I64, sz);
+                if_void(out); local_get(out, tmp_i32); emit_get_i64(out, f, local_of, v, false); emit_store_typed(out, STy::I64, sz);
                 else_op(out);
                     emit_get_i32(out, f, local_of, op_v); i32_const(out, 1i32); push_u8(out, OP_I32_EQ);
-                    if_void(out); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_ADD); emit_store_typed(out, STy::I64, sz);
+                    if_void(out); local_get(out, tmp_i32); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_ADD); emit_store_typed(out, STy::I64, sz);
                     else_op(out);
                         emit_get_i32(out, f, local_of, op_v); i32_const(out, 2i32); push_u8(out, OP_I32_EQ);
-                        if_void(out); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_SUB); emit_store_typed(out, STy::I64, sz);
+                        if_void(out); local_get(out, tmp_i32); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_SUB); emit_store_typed(out, STy::I64, sz);
                         else_op(out);
                             emit_get_i32(out, f, local_of, op_v); i32_const(out, 3i32); push_u8(out, OP_I32_EQ);
-                            if_void(out); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_AND); emit_store_typed(out, STy::I64, sz);
+                            if_void(out); local_get(out, tmp_i32); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_AND); emit_store_typed(out, STy::I64, sz);
                             else_op(out);
                                 emit_get_i32(out, f, local_of, op_v); i32_const(out, 4i32); push_u8(out, OP_I32_EQ);
-                                if_void(out); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_OR); emit_store_typed(out, STy::I64, sz);
-                                else_op(out); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_XOR); emit_store_typed(out, STy::I64, sz);
+                                if_void(out); local_get(out, tmp_i32); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_OR); emit_store_typed(out, STy::I64, sz);
+                                else_op(out); local_get(out, tmp_i32); local_get(out, tmp_i64); emit_get_i64(out, f, local_of, v, false); push_u8(out, OP_I64_XOR); emit_store_typed(out, STy::I64, sz);
                                 end_op(out);
                             end_op(out);
                         end_op(out);
@@ -771,22 +1095,21 @@ fn emit_wasm_inst(
                 local_get(out, tmp_i64); local_set(out, dst)
             } else {
                 local_set(out, dst);
-                local_get(out, tmp_i32);
                 emit_get_i32(out, f, local_of, op_v); i32_const(out, 0i32); push_u8(out, OP_I32_EQ);
-                if_void(out); emit_get_i32(out, f, local_of, v); emit_store_typed(out, inst.ty, sz);
+                if_void(out); local_get(out, tmp_i32); emit_get_i32(out, f, local_of, v); emit_store_typed(out, inst.ty, sz);
                 else_op(out);
                     emit_get_i32(out, f, local_of, op_v); i32_const(out, 1i32); push_u8(out, OP_I32_EQ);
-                    if_void(out); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_ADD); emit_store_typed(out, inst.ty, sz);
+                    if_void(out); local_get(out, tmp_i32); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_ADD); emit_store_typed(out, inst.ty, sz);
                     else_op(out);
                         emit_get_i32(out, f, local_of, op_v); i32_const(out, 2i32); push_u8(out, OP_I32_EQ);
-                        if_void(out); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_SUB); emit_store_typed(out, inst.ty, sz);
+                        if_void(out); local_get(out, tmp_i32); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_SUB); emit_store_typed(out, inst.ty, sz);
                         else_op(out);
                             emit_get_i32(out, f, local_of, op_v); i32_const(out, 3i32); push_u8(out, OP_I32_EQ);
-                            if_void(out); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_AND); emit_store_typed(out, inst.ty, sz);
+                            if_void(out); local_get(out, tmp_i32); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_AND); emit_store_typed(out, inst.ty, sz);
                             else_op(out);
                                 emit_get_i32(out, f, local_of, op_v); i32_const(out, 4i32); push_u8(out, OP_I32_EQ);
-                                if_void(out); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_OR); emit_store_typed(out, inst.ty, sz);
-                                else_op(out); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_XOR); emit_store_typed(out, inst.ty, sz);
+                                if_void(out); local_get(out, tmp_i32); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_OR); emit_store_typed(out, inst.ty, sz);
+                                else_op(out); local_get(out, tmp_i32); local_get(out, dst); emit_get_i32(out, f, local_of, v); push_u8(out, OP_I32_XOR); emit_store_typed(out, inst.ty, sz);
                                 end_op(out);
                             end_op(out);
                         end_op(out);
@@ -816,7 +1139,7 @@ fn emit_wasm_inst(
             call_indirect(out, sig_idx);
             emit_store_ret(out, dst, inst.res, inst.ty, ret_vt, false),
         SOp::CallExt(eid, asp) =>
-            emit_call_ext(out, sp, f, rt, local_of, eid, asp, inst.res, inst.ty, dst),
+            emit_call_ext(out, sp, f, rt, local_of, eid, asp, inst.res, inst.ty, dst, tmp_i32),
         SOp::GpuPrim(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only primitive (not supported on wasm32)"))),
         SOp::GpuMem(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only memory op (not supported on wasm32)"))),
         SOp::GpuMemOut(_, _) => fail_wasm(str_cat(("wasm: function '", f.name.as_str(), "' uses GPU-only memory op (not supported on wasm32)")))
@@ -1056,6 +1379,8 @@ struct VmRt {
     fn_fiber_free: u32,
     fn_cancel: u32,
     fn_trampoline: u32,
+    fn_sched_next: u32,
+    fn_pthread_create: u32,
     cancel_tbl_idx: u32,
     vm_step_sig: u32
 }
@@ -1080,12 +1405,26 @@ fn uses_fibers(sp: &SProg) -> Bool {
                     SOp::CallExt(eid, _) =>
                         eid < sp.ext_names.len() and {
                             let nm = sp.ext_names[eid].as_str();
-                            nm == "glo3_fiber_new" or { nm == "glo3_fiber_finish" }
+                            nm == "glo3_fiber_new" or { nm == "glo3_fiber_finish" } or { nm == "pthread_create" }
                         },
                     _ => false
                 }
             }
         }
+    }
+}
+
+fn is_vm_retryable_wait(sp: &SProg, f: &SFn, ii: usize) -> Bool {
+    let inst = f.insts[ii];
+    when(inst.dead) { return(false, @is_vm_retryable_wait) };
+    match(inst.op) {
+        SOp::CallExt(eid, _) =>
+            eid < sp.ext_names.len() and {
+                let nm = sp.ext_names[eid].as_str();
+                nm == "pthread_join" or { nm == "glo3_heap_take" }
+                or { nm == "glo_abi_task_event_wait" } or { nm == "glo_abi_pool_sync_wait_if_unchanged" }
+            },
+        _ => false
     }
 }
 
@@ -1100,6 +1439,10 @@ fn is_vm_suspending_inst(sp: &SProg, f: &SFn, ii: usize) -> Bool {
                 let nm = sp.ext_names[eid].as_str();
                 nm == "glo3_start" or { nm == "glo3_switch" } or { nm == "glo3_fiber_finish" }
                 or { nm == "glo3_cancel_callable" } or { nm == "glo3_give_up" }
+                or { nm == "glo3_yield_now" } or { nm == "glo_intr_spin_loop" }
+                or { nm == "glo_abi_futex_wait" } or { nm == "glo3_futex_wait" }
+                or { nm == "pthread_join" } or { nm == "glo3_heap_take" }
+                or { nm == "glo_abi_task_event_wait" } or { nm == "glo_abi_pool_sync_wait_if_unchanged" }
             },
         _ => false
     }
@@ -1217,6 +1560,12 @@ fn emit_vm_non_susp_inst(
                 emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
                 call_fn(out, vm.fn_fiber_free);
                 emit_store_ret(out, dst, inst.res, inst.ty, VAL_VOID, false)
+            } else if(nm == "pthread_create") {
+                emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false);
+                emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
+                emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I64, false);
+                call_fn(out, vm.fn_pthread_create);
+                emit_store_ret(out, dst, inst.res, inst.ty, VAL_I32, true)
             } else {
                 emit_wasm_inst(out, sp, f, ctx, rt, pool, local_of, slot_of, buf_off, fp_local, tmp_i32, tmp_i64, ii)
             },
@@ -1226,11 +1575,13 @@ fn emit_vm_non_susp_inst(
 
 fn emit_vm_susp_inst(
     out: &mut Vec<u8>, sp: &SProg, f: &SFn, rt: &WasmRt, vm: &VmRt,
-    local_of: &Vec<u32>, tmp_i32: u32, ii: usize, resume_state: usize, yield_depth: u32
+    local_of: &Vec<u32>, spill_off: &Vec<u32>, bb_loc: u32, tmp_i32: u32, ii: usize,
+    self_state: usize, resume_state: usize, loop_depth: u32, yield_depth: u32
 ) / {WasmErr} {
     let inst = f.insts[ii];
-    let dst_off: i32 = if(inst.res != SNO and { not(inst.ty is STy::Void) }) {
-        (24u32 + (local_of[inst.res] - 1u32) * 8u32) as i32
+    let dst = if(inst.res != SNO) { local_of[inst.res] } else { 0u32 };
+    let dst_off: i32 = if(inst.res != SNO and { spill_off[inst.res] != 0u32 }) {
+        spill_off[inst.res] as i32
     } else { -1i32 };
     match(inst.op) {
         SOp::Call(cid, asp) =>
@@ -1318,6 +1669,69 @@ fn emit_vm_susp_inst(
                 local_get(out, 0u32); i32_const(out, dst_off); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
                 local_get(out, tmp_i32); global_set(out, GLOBAL_CUR_FRAME);
                 br_op(out, yield_depth)
+            } else if(nm == "glo3_yield_now" or { nm == "glo_intr_spin_loop" } or { nm == "glo_abi_futex_wait" } or { nm == "glo3_futex_wait" }) {
+                when(nm == "glo_abi_futex_wait" or { nm == "glo3_futex_wait" }) {
+                    i32_const(out, 0i32);
+                    emit_store_ret(out, dst, inst.res, inst.ty, VAL_I32, true)
+                };
+                local_get(out, 0u32); i32_const(out, resume_state as i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+                local_get(out, 0u32); i32_const(out, -1i32); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
+                call_fn(out, vm.fn_sched_next);
+                if_void(out); br_op(out, yield_depth + 1u32); end_op(out);
+                i32_const(out, resume_state as i32); local_set(out, bb_loc); br_op(out, loop_depth)
+            } else if(nm == "pthread_join") {
+                emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+                if_void(out);
+                    local_get(out, tmp_i32); push_mem_off(out, OP_I32_LOAD, 2u8, 8u32); push_u8(out, OP_I32_EQZ);
+                    if_void(out);
+                        local_get(out, 0u32); i32_const(out, self_state as i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+                        local_get(out, 0u32); i32_const(out, -1i32); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
+                        call_fn(out, vm.fn_sched_next);
+                        if_void(out); br_op(out, yield_depth + 3u32); else_op(out); unreachable_op(out); end_op(out);
+                    end_op(out);
+                end_op(out);
+                i32_const(out, 0i32); emit_store_ret(out, dst, inst.res, inst.ty, VAL_I32, true);
+                i32_const(out, resume_state as i32); local_set(out, bb_loc); br_op(out, loop_depth)
+            } else if(nm == "glo3_heap_take") {
+                emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I64, true);
+                emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I32, false);
+                emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I64, true);
+                call_fn(out, rt.fn_heap_try_take); push_u8(out, OP_I32_EQZ);
+                if_void(out);
+                    local_get(out, 0u32); i32_const(out, self_state as i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+                    local_get(out, 0u32); i32_const(out, -1i32); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
+                    call_fn(out, vm.fn_sched_next);
+                    if_void(out); br_op(out, yield_depth + 2u32); else_op(out); unreachable_op(out); end_op(out);
+                end_op(out);
+                i32_const(out, resume_state as i32); local_set(out, bb_loc); br_op(out, loop_depth)
+            } else if(nm == "glo_abi_task_event_wait") {
+                emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+                if_void(out);
+                    local_get(out, tmp_i32); push_mem(out, OP_I32_LOAD, 2u8); push_u8(out, OP_I32_EQZ);
+                    if_void(out);
+                        local_get(out, 0u32); i32_const(out, self_state as i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+                        local_get(out, 0u32); i32_const(out, -1i32); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
+                        call_fn(out, vm.fn_sched_next);
+                        if_void(out); br_op(out, yield_depth + 3u32); else_op(out); unreachable_op(out); end_op(out);
+                    end_op(out);
+                end_op(out);
+                i32_const(out, resume_state as i32); local_set(out, bb_loc); br_op(out, loop_depth)
+            } else if(nm == "glo_abi_pool_sync_wait_if_unchanged") {
+                emit_call_ext_arg(out, f, local_of, asp, 0, VAL_I32, false); local_tee(out, tmp_i32);
+                push_mem(out, OP_I64_LOAD, 3u8);
+                emit_call_ext_arg(out, f, local_of, asp, 1, VAL_I64, true); push_u8(out, OP_I64_EQ);
+                local_get(out, tmp_i32); push_mem_off(out, OP_I32_LOAD, 2u8, 8u32); push_u8(out, OP_I32_EQZ);
+                push_u8(out, OP_I32_AND);
+                if_void(out);
+                    local_get(out, 0u32); i32_const(out, self_state as i32); push_mem_off(out, OP_I32_STORE, 2u8, 8u32);
+                    local_get(out, 0u32); i32_const(out, -1i32); push_mem_off(out, OP_I32_STORE, 2u8, 12u32);
+                    call_fn(out, vm.fn_sched_next);
+                    if_void(out); br_op(out, yield_depth + 2u32); else_op(out); unreachable_op(out); end_op(out);
+                end_op(out);
+                local_get(out, tmp_i32); push_mem_off(out, OP_I32_LOAD, 2u8, 8u32);
+                i32_const(out, 0i32); push_u8(out, OP_I32_NE);
+                emit_store_ret(out, dst, inst.res, inst.ty, VAL_I32, true);
+                i32_const(out, resume_state as i32); local_set(out, bb_loc); br_op(out, loop_depth)
             } else {
                 unreachable_op(out)
             },
@@ -1325,14 +1739,149 @@ fn emit_vm_susp_inst(
     }
 }
 
-fn compute_vm_fn_layout(f: &SFn) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32, u32) {
-    let (nv, np, ns) = (f.val_tys.len(), f.params.len(), f.slots.len());
+struct VmFnPlan {
+    local_of: Vec<u32>,
+    slot_of: Vec<u32>,
+    spill_off: Vec<u32>,
+    slot_spill_off: Vec<u32>,
+    buf_off: Vec<u32>,
+    segs: Vec<VmSeg>,
+    has_susp: Bool,
+    bufs_base: u32,
+    total_sz: u32
+}
+
+fn mark_use(u: usize, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
+    when(u != SNO and { u < def_seg.len() } and { def_seg[u] != si }) { cross[u] = true }
+}
+
+fn mark_span_uses(f: &SFn, sp: Span, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
+    for_n(sp.len) { j => mark_use(f.args[sp.start + j], si, def_seg, cross) }
+}
+
+fn mark_vm_op_uses(f: &SFn, op: SOp, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
+    match(op) {
+        SOp::Copy(a) => mark_use(a, si, def_seg, cross),
+        SOp::Bin(_, a, b) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross),
+        SOp::CheckedBin(_, a, b) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross),
+        SOp::Cmp(_, a, b) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross),
+        SOp::Cast(_, a) => mark_use(a, si, def_seg, cross),
+        SOp::Select(c, t, fv) => mark_use(c, si, def_seg, cross); mark_use(t, si, def_seg, cross); mark_use(fv, si, def_seg, cross),
+        SOp::Fma(a, b, c) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross); mark_use(c, si, def_seg, cross),
+        SOp::SlotStore(_, v) => mark_use(v, si, def_seg, cross),
+        SOp::PtrAdd(p, o) => mark_use(p, si, def_seg, cross); mark_use(o, si, def_seg, cross),
+        SOp::Load(p, _) => mark_use(p, si, def_seg, cross),
+        SOp::Store(p, v, _) => mark_use(p, si, def_seg, cross); mark_use(v, si, def_seg, cross),
+        SOp::Memcpy(d, s, n) => mark_use(d, si, def_seg, cross); mark_use(s, si, def_seg, cross); mark_use(n, si, def_seg, cross),
+        SOp::Alloc(s, a) => mark_use(s, si, def_seg, cross); mark_use(a, si, def_seg, cross),
+        SOp::Free(p) => mark_use(p, si, def_seg, cross),
+        SOp::Realloc(p, s, a) => mark_use(p, si, def_seg, cross); mark_use(s, si, def_seg, cross); mark_use(a, si, def_seg, cross),
+        SOp::MemDiffer(a, b, n) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross); mark_use(n, si, def_seg, cross),
+        SOp::F64Sqrt(a) => mark_use(a, si, def_seg, cross),
+        SOp::Ctpop(a) => mark_use(a, si, def_seg, cross),
+        SOp::AtomicLoad(p, _) => mark_use(p, si, def_seg, cross),
+        SOp::AtomicStore(p, v, _) => mark_use(p, si, def_seg, cross); mark_use(v, si, def_seg, cross),
+        SOp::AtomicCas(p, e, n, _) => mark_use(p, si, def_seg, cross); mark_use(e, si, def_seg, cross); mark_use(n, si, def_seg, cross),
+        SOp::AtomicRmw(o, p, v, _) => mark_use(o, si, def_seg, cross); mark_use(p, si, def_seg, cross); mark_use(v, si, def_seg, cross),
+        SOp::Call(_, asp) => mark_span_uses(f, asp, si, def_seg, cross),
+        SOp::CallExt(_, asp) => mark_span_uses(f, asp, si, def_seg, cross),
+        SOp::CallInd(fp, asp) => mark_use(fp, si, def_seg, cross); mark_span_uses(f, asp, si, def_seg, cross),
+        SOp::GpuPrim(_, asp) => mark_span_uses(f, asp, si, def_seg, cross),
+        SOp::GpuMem(_, asp) => mark_span_uses(f, asp, si, def_seg, cross),
+        SOp::GpuMemOut(a, b) => mark_use(a, si, def_seg, cross); mark_use(b, si, def_seg, cross),
+        _ => ()
+    }
+}
+
+fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
+    let (nv, np, ns, nb) = (f.val_tys.len(), f.params.len(), f.slots.len(), f.blocks.len());
     let (mut local_of, mut is_param, mut next_loc) = (Vec::filled(nv, 0u32), Vec::filled(nv, false), (1 + np) as u32);
     for_n(np) { i => local_of[f.params[i]] = (1 + i) as u32; is_param[f.params[i]] = true };
     for_n(nv) { v => when(not(is_param[v])) { local_of[v] = next_loc; next_loc = next_loc + 1u32 } };
     let mut slot_of: Vec<u32> = Vec::with_capacity(ns);
     for_n(ns) { _ => Vec::push(&mut slot_of, next_loc); next_loc = next_loc + 1u32 };
-    let bufs_base = align_up_u32(24u32 + ((nv + ns) as u32) * 8u32, 16u32);
+
+    // Split basic blocks at suspending instructions into flat state segments
+    let mut segs: Vec<VmSeg> = map_n(nb) { bi => VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: true } };
+    let mut has_susp = false;
+    for_n(nb) { bi =>
+        let blk = &f.blocks[bi];
+        let (mut cur_seg, mut seg_start) = (bi, 0usize);
+        for_n(blk.insts.len()) { k =>
+            when(is_vm_suspending_inst(sp, f, blk.insts[k])) {
+                has_susp = true;
+                when(is_vm_retryable_wait(sp, f, blk.insts[k]) and { k > seg_start or { cur_seg == 0 } }) {
+                    let wait_st = segs.len();
+                    Vec::push(&mut segs, VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: false });
+                    segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: k, ends_with_susp: false, resume_state: wait_st, emit_term: false };
+                    cur_seg = wait_st; seg_start = k
+                };
+                let next_st = segs.len();
+                Vec::push(&mut segs, VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: false });
+                segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: k + 1, ends_with_susp: true, resume_state: next_st, emit_term: false };
+                cur_seg = next_st; seg_start = k + 1
+            }
+        };
+        segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: blk.insts.len(), ends_with_susp: false, resume_state: 0, emit_term: true }
+    };
+
+    // Only spill params + values live across segment boundaries + suspending-call outputs + slots!
+    let mut spill_off: Vec<u32> = Vec::filled(nv, 0u32);
+    for_n(np) { i => spill_off[f.params[i]] = 24u32 + (i as u32) * 8u32 };
+    let mut next_off = 24u32 + (np as u32) * 8u32;
+    let mut slot_spill_off: Vec<u32> = Vec::filled(ns, 0u32);
+    when(has_susp) {
+        let mut def_seg: Vec<usize> = Vec::filled(nv, SNO);
+        let mut cross: Vec<Bool> = Vec::filled(nv, false);
+        for_n(nb) { bi =>
+            let bps = &f.blocks[bi].params;
+            for_n(bps.len()) { j => def_seg[bps[j]] = bi; cross[bps[j]] = true }
+        };
+        for_n(segs.len()) { si =>
+            let seg = segs[si];
+            let blk = &f.blocks[seg.bi];
+            for_range(seg.inst_start, seg.inst_end) { k =>
+                let inst = f.insts[blk.insts[k]];
+                when(not(inst.dead) and { inst.res != SNO }) { def_seg[inst.res] = si }
+            };
+            when(seg.ends_with_susp and { seg.inst_end > 0 }) {
+                let inst = f.insts[blk.insts[seg.inst_end - 1]];
+                when(not(inst.dead) and { inst.res != SNO } and { not(inst.ty is STy::Void) }) {
+                    cross[inst.res] = true
+                }
+            }
+        };
+        for_n(segs.len()) { si =>
+            let seg = segs[si];
+            let blk = &f.blocks[seg.bi];
+            for_range(seg.inst_start, seg.inst_end) { k =>
+                let inst = f.insts[blk.insts[k]];
+                when(not(inst.dead)) { mark_vm_op_uses(f, inst.op, si, &def_seg, &mut cross) }
+            };
+            when(seg.emit_term) {
+                match(blk.term) {
+                    STerm::Ret(v) => mark_use(v, si, &def_seg, &mut cross),
+                    STerm::Br(_, asp) => mark_span_uses(f, asp, si, &def_seg, &mut cross),
+                    STerm::CondBr(cv, _, tsp, _, fsp) =>
+                        mark_use(cv, si, &def_seg, &mut cross);
+                        mark_span_uses(f, tsp, si, &def_seg, &mut cross);
+                        mark_span_uses(f, fsp, si, &def_seg, &mut cross),
+                    STerm::Switch(vv, _, dsp, _) =>
+                        mark_use(vv, si, &def_seg, &mut cross);
+                        mark_span_uses(f, dsp, si, &def_seg, &mut cross),
+                    STerm::Unreachable => ()
+                }
+            }
+        };
+        for_n(nv) { v =>
+            when(cross[v] and { spill_off[v] == 0u32 } and { not(f.val_tys[v] is STy::Void) }) {
+                spill_off[v] = next_off; next_off = next_off + 8u32
+            }
+        };
+        for_n(ns) { si => slot_spill_off[si] = next_off; next_off = next_off + 8u32 }
+    };
+
+    let bufs_base = align_up_u32(next_off, 16u32);
     let (mut buf_off, mut frame_sz, mut max_al) = (Vec::with_capacity(f.frame_bufs.len()), 0u32, 16u32);
     for_n(f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
@@ -1343,12 +1892,22 @@ fn compute_vm_fn_layout(f: &SFn) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32, u32) {
         frame_sz = frame_sz + (fb.size as u32)
     };
     let total_sz = align_up_u32(bufs_base + frame_sz, max_al);
-    (local_of, slot_of, buf_off, bufs_base, total_sz)
+    VmFnPlan {
+        local_of: local_of, slot_of: slot_of, spill_off: spill_off, slot_spill_off: slot_spill_off,
+        buf_off: buf_off, segs: segs, has_susp: has_susp, bufs_base: bufs_base, total_sz: total_sz
+    }
 }
 
-fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, vm: &VmRt, pool: &mut TypePool) -> Vec<u8> / {WasmErr} {
+fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, rt: &WasmRt, vm: &VmRt, pool: &mut TypePool) -> Vec<u8> / {WasmErr} {
     let (nv, np, ns) = (f.val_tys.len(), f.params.len(), f.slots.len());
-    let (local_of, slot_of, buf_off, bufs_base, _) = compute_vm_fn_layout(f);
+    let local_of = &plan.local_of;
+    let slot_of = &plan.slot_of;
+    let spill_off = &plan.spill_off;
+    let slot_spill_off = &plan.slot_spill_off;
+    let buf_off = &plan.buf_off;
+    let segs = &plan.segs;
+    let bufs_base = plan.bufs_base;
+    let has_susp = plan.has_susp;
     // Param 0 is `$frame: i32`; extra locals start at 1: `nv` value locals + `ns` slot locals + 4 scratch locals
     let mut extra_tys: Vec<u8> = Vec::with_capacity(nv + ns + 4);
     let mut val_at_loc: Vec<usize> = Vec::filled(nv, 0);
@@ -1368,45 +1927,36 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, vm: 
     Vec::push(&mut extra_tys, VAL_I32);
     Vec::push(&mut extra_tys, VAL_I64);
 
-    // Split basic blocks at suspending instructions into flat state segments
-    let nb = f.blocks.len();
-    let mut segs: Vec<VmSeg> = map_n(nb) { bi => VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: true } };
-    for_n(nb) { bi =>
-        let blk = &f.blocks[bi];
-        let (mut cur_seg, mut seg_start) = (bi, 0usize);
-        for_n(blk.insts.len()) { k =>
-            when(is_vm_suspending_inst(sp, f, blk.insts[k])) {
-                let next_st = segs.len();
-                Vec::push(&mut segs, VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: false });
-                segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: k + 1, ends_with_susp: true, resume_state: next_st, emit_term: false };
-                cur_seg = next_st; seg_start = k + 1
-            }
-        };
-        segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: blk.insts.len(), ends_with_susp: false, resume_state: 0, emit_term: true }
-    };
-
     let mut body: Vec<u8> = Vec::new();
     // fp_loc = frame + bufs_base
     local_get(&mut body, 0u32); i32_const(&mut body, bufs_base as i32); push_u8(&mut body, OP_I32_ADD); local_set(&mut body, fp_loc);
-    // bb_loc = frame.state (offset 8)
-    local_get(&mut body, 0u32); push_mem_off(&mut body, OP_I32_LOAD, 2u8, 8u32); local_tee(&mut body, bb_loc);
-    // If bb_loc == 0: load params only; else: restore all saved locals & slots from frame
-    push_u8(&mut body, OP_I32_EQZ);
-    if_void(&mut body);
+    if(has_susp) {
+        // bb_loc = frame.state (offset 8)
+        local_get(&mut body, 0u32); push_mem_off(&mut body, OP_I32_LOAD, 2u8, 8u32); local_tee(&mut body, bb_loc);
+        // If bb_loc == 0: load params only; else: restore spilled cross-segment locals & slots from frame
+        push_u8(&mut body, OP_I32_EQZ);
+        if_void(&mut body);
+            for_n(np) { i =>
+                let pv = f.params[i];
+                emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[pv]), local_of[pv], 24u32 + (i as u32) * 8u32)
+            };
+        else_op(&mut body);
+            for_n(nv) { v =>
+                when(spill_off[v] != 0u32) {
+                    emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
+                }
+            };
+            for_n(ns) { si =>
+                emit_vm_load_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
+            };
+        end_op(&mut body)
+    } else {
+        i32_const(&mut body, 0i32); local_set(&mut body, bb_loc);
         for_n(np) { i =>
             let pv = f.params[i];
             emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[pv]), local_of[pv], 24u32 + (i as u32) * 8u32)
-        };
-    else_op(&mut body);
-        for_n(nv) { v =>
-            let loc = local_of[v];
-            emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[v]), loc, 24u32 + (loc - 1u32) * 8u32)
-        };
-        for_n(ns) { si =>
-            let loc = slot_of[si];
-            emit_vm_load_slot_val(&mut body, wasm_valtype(f.slots[si].ty), loc, 24u32 + (loc - 1u32) * 8u32)
-        };
-    end_op(&mut body);
+        }
+    };
 
     // Emit dispatcher wrapped in `(block $yield ... )`
     let nst = segs.len();
@@ -1426,12 +1976,14 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, vm: 
             let yield_depth = loop_depth + 1u32;
             let non_susp_end = if(seg.ends_with_susp) { seg.inst_end - 1 } else { seg.inst_end };
             for_range(seg.inst_start, non_susp_end) { k =>
-                emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
+                emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, local_of, slot_of, buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
             };
             if(seg.ends_with_susp) {
-                emit_vm_susp_inst(&mut body, sp, f, rt, vm, &local_of, tmp_i32, blk.insts[seg.inst_end - 1], seg.resume_state, yield_depth)
-            } else when(seg.emit_term) {
-                emit_vm_block_term(&mut body, f, &local_of, rt.fn_free, bb_loc, tmp_i32, tmp_i64, seg.bi, loop_depth)
+                emit_vm_susp_inst(&mut body, sp, f, rt, vm, local_of, spill_off, bb_loc, tmp_i32, blk.insts[seg.inst_end - 1], si, seg.resume_state, loop_depth, yield_depth)
+            } else if(seg.emit_term) {
+                emit_vm_block_term(&mut body, f, local_of, rt.fn_free, bb_loc, tmp_i32, tmp_i64, seg.bi, loop_depth)
+            } else {
+                i32_const(&mut body, seg.resume_state as i32); local_set(&mut body, bb_loc); br_op(&mut body, loop_depth)
             }
         };
         end_op(&mut body); unreachable_op(&mut body)
@@ -1462,12 +2014,14 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, vm: 
                 let yield_depth = loop_depth + 1u32;
                 let non_susp_end = if(seg.ends_with_susp) { seg.inst_end - 1 } else { seg.inst_end };
                 for_range(seg.inst_start, non_susp_end) { k =>
-                    emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, &local_of, &slot_of, &buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
+                    emit_vm_non_susp_inst(&mut body, sp, f, ctx, rt, vm, pool, local_of, slot_of, buf_off, fp_loc, tmp_i32, tmp_i64, blk.insts[k])
                 };
                 if(seg.ends_with_susp) {
-                    emit_vm_susp_inst(&mut body, sp, f, rt, vm, &local_of, tmp_i32, blk.insts[seg.inst_end - 1], seg.resume_state, yield_depth)
-                } else when(seg.emit_term) {
-                    emit_vm_block_term(&mut body, f, &local_of, rt.fn_free, bb_loc, tmp_i32, tmp_i64, seg.bi, loop_depth)
+                    emit_vm_susp_inst(&mut body, sp, f, rt, vm, local_of, spill_off, bb_loc, tmp_i32, blk.insts[seg.inst_end - 1], si, seg.resume_state, loop_depth, yield_depth)
+                } else if(seg.emit_term) {
+                    emit_vm_block_term(&mut body, f, local_of, rt.fn_free, bb_loc, tmp_i32, tmp_i64, seg.bi, loop_depth)
+                } else {
+                    i32_const(&mut body, seg.resume_state as i32); local_set(&mut body, bb_loc); br_op(&mut body, loop_depth)
                 }
             };
             br_op(&mut body, outer_depth)
@@ -1476,14 +2030,16 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, vm: 
     };
     end_op(&mut body); // end $yield
 
-    // Shared save-and-yield epilogue: persist all locals & slots into $frame and return 1
-    for_n(nv) { v =>
-        let loc = local_of[v];
-        emit_vm_store_slot_val(&mut body, wasm_valtype(f.val_tys[v]), loc, 24u32 + (loc - 1u32) * 8u32)
-    };
-    for_n(ns) { si =>
-        let loc = slot_of[si];
-        emit_vm_store_slot_val(&mut body, wasm_valtype(f.slots[si].ty), loc, 24u32 + (loc - 1u32) * 8u32)
+    // Shared save-and-yield epilogue: persist ONLY cross-segment spilled locals & slots into $frame
+    when(has_susp) {
+        for_n(nv) { v =>
+            when(spill_off[v] != 0u32) {
+                emit_vm_store_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
+            }
+        };
+        for_n(ns) { si =>
+            emit_vm_store_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
+        }
     };
     i32_const(&mut body, 1i32);
     end_op(&mut body);
@@ -1630,29 +2186,104 @@ fn emit_vm_cancel_body(fn_alloc_frame: u32, fn_free: u32, fn_env_release: u32, f
     finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I64]), &b)
 }
 
-fn emit_vm_trampoline_body(vm_step_sig: u32) -> Vec<u8> {
-    // param: 0=root(i32); local: 1=cur(i32) -> ()
+fn emit_vm_sched_next_body(fn_memmove: u32) -> Vec<u8> {
+    // Rotate to the next runnable cooperative VM thread, saving/restoring 256B TLS + GLOBAL_CUR_FRAME.
+    // Returns 1 if switched to another thread, 0 if no other runnable thread exists.
+    // locals: 0=cur_t, 1=cand -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_THREADS_CUR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 0u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); i32_const(&mut b, 0i32); ret_op(&mut b); end_op(&mut b);
+    // Save cur_t.frame = GLOBAL_CUR_FRAME (if not finished)
+    local_get(&mut b, 0u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); global_get(&mut b, GLOBAL_CUR_FRAME); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+    end_op(&mut b);
+    local_get(&mut b, 0u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 1u32);
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 1u32); local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_EQ); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); push_u8(&mut b, OP_I32_EQZ);
+    local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_NE);
+    push_u8(&mut b, OP_I32_AND);
+    if_void(&mut b);
+        // Save cur_t TLS -> cur_t + 32, restore cand TLS <- cand + 32
+        local_get(&mut b, 0u32); i32_const(&mut b, 32i32); push_u8(&mut b, OP_I32_ADD);
+        i32_const(&mut b, ADDR_TLS_BASE); i32_const(&mut b, 256i32); call_fn(&mut b, fn_memmove); drop_op(&mut b);
+        i32_const(&mut b, ADDR_TLS_BASE);
+        local_get(&mut b, 1u32); i32_const(&mut b, 32i32); push_u8(&mut b, OP_I32_ADD);
+        i32_const(&mut b, 256i32); call_fn(&mut b, fn_memmove); drop_op(&mut b);
+        i32_const(&mut b, ADDR_THREADS_CUR); local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+        local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32); global_set(&mut b, GLOBAL_CUR_FRAME);
+        i32_const(&mut b, 1i32); ret_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 1u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_vm_pthread_create_body(fn_alloc_zeroed: u32, fn_alloc_frame: u32) -> Vec<u8> {
+    // params: 0=out_tid(i32), 1=entry_cb(i32), 2=arg(i64); locals: 3=thr, 4=fr, 5=cur_t -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, 304i32); i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc_zeroed); local_set(&mut b, 3u32);
+    i32_const(&mut b, 0i32); local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_LOAD, 2u8);
+    call_fn(&mut b, fn_alloc_frame); local_tee(&mut b, 4u32);
+    local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_mem_off(&mut b, OP_I64_STORE, 3u8, 24u32); // param 0 = code
+    local_get(&mut b, 4u32); local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_mem_off(&mut b, OP_I64_STORE, 3u8, 32u32); // param 1 = env
+    local_get(&mut b, 4u32); local_get(&mut b, 2u32);
+    push_mem_off(&mut b, OP_I64_STORE, 3u8, 40u32); // param 2 = arg
+    local_get(&mut b, 4u32); local_get(&mut b, 3u32); i32_const(&mut b, 12i32); push_u8(&mut b, OP_I32_ADD); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_mem_off(&mut b, OP_I64_STORE, 3u8, 80u32); // param 7 = &thr.unw
+    local_get(&mut b, 3u32); local_get(&mut b, 4u32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32); // thr.frame = fr
+    i32_const(&mut b, ADDR_THREADS_CUR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 5u32);
+    local_get(&mut b, 3u32); local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_LOAD, 2u8); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 5u32); local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 0u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); push_mem(&mut b, OP_I64_STORE, 0u8);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_vm_trampoline_body(vm_step_sig: u32, fn_sched_next: u32) -> Vec<u8> {
+    // param: 0=root(i32); locals: 1=cur(i32), 2=cur_t(i32) -> ()
     let mut b: Vec<u8> = Vec::new();
     local_get(&mut b, 0u32); global_set(&mut b, GLOBAL_CUR_FRAME);
     block_void(&mut b); loop_void(&mut b);
     global_get(&mut b, GLOBAL_CUR_FRAME); local_tee(&mut b, 1u32);
-    push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 1u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+        i32_const(&mut b, ADDR_THREADS_CUR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 2u32);
+        push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 2u32);
+        local_get(&mut b, 2u32); i32_const(&mut b, 1i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 8u32); // done = 1
+        local_get(&mut b, 2u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32); // frame = 0
+        local_get(&mut b, 2u32); i32_const(&mut b, ADDR_THREADS_MAIN); push_mem(&mut b, OP_I32_LOAD, 2u8);
+        push_u8(&mut b, OP_I32_EQ); br_if_op(&mut b, 2u32);
+        call_fn(&mut b, fn_sched_next); push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 2u32);
+        br_op(&mut b, 1u32);
+    end_op(&mut b);
     local_get(&mut b, 1u32);
     local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32);
-    call_indirect(&mut b, vm_step_sig);
-    br_if_op(&mut b, 0u32);
+    call_indirect(&mut b, vm_step_sig); drop_op(&mut b);
+    br_op(&mut b, 0u32);
     end_op(&mut b); end_op(&mut b);
     end_op(&mut b);
-    finish_fn_body(&Vec::from_array([VAL_I32]), &b)
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
 }
 
-fn emit_vm_wasi_start_body(fn_alloc_frame: u32, fn_trampoline: u32, main_tbl_idx: u32) -> Vec<u8> {
+fn emit_vm_wasi_start_body(fn_alloc_zeroed: u32, fn_alloc_frame: u32, fn_trampoline: u32, main_tbl_idx: u32) -> Vec<u8> {
+    // local: 0=main_thr(i32) -> ()
     let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, 304i32); i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc_zeroed); local_tee(&mut b, 0u32);
+    local_get(&mut b, 0u32); push_mem(&mut b, OP_I32_STORE, 2u8); // main_thr.next = main_thr
+    i32_const(&mut b, ADDR_THREADS_MAIN); local_get(&mut b, 0u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i32_const(&mut b, ADDR_THREADS_CUR); local_get(&mut b, 0u32); push_mem(&mut b, OP_I32_STORE, 2u8);
     i32_const(&mut b, 0i32); i32_const(&mut b, main_tbl_idx as i32);
     call_fn(&mut b, fn_alloc_frame);
     call_fn(&mut b, fn_trampoline);
     end_op(&mut b);
-    finish_fn_body(&Vec::new(), &b)
+    finish_fn_body(&Vec::from_array([VAL_I32]), &b)
 }
 
 fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
@@ -1667,10 +2298,15 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         else when(nm == "glo3_suspend") { susp_fi = i }
     };
 
-    // Precompute frame sizes for every function (1-based table: 0=null, 1..nf=sp.fns, 1+nf=vm_cancel)
+    // Precompute frame plans & sizes for every function (1-based table: 0=null, 1..nf=sp.fns, 1+nf=vm_cancel)
+    let mut plans: Vec<VmFnPlan> = Vec::with_capacity(nf);
     let mut vm_sizes: Vec<u32> = Vec::with_capacity(nf + 2);
     Vec::push(&mut vm_sizes, 0u32);
-    for_n(nf) { i => let (_, _, _, _, sz) = compute_vm_fn_layout(&sp.fns[i]); Vec::push(&mut vm_sizes, sz) };
+    for_n(nf) { i =>
+        let pl = plan_vm_fn(sp, &sp.fns[i]);
+        Vec::push(&mut vm_sizes, pl.total_sz);
+        Vec::push(&mut plans, pl)
+    };
     Vec::push(&mut vm_sizes, 64u32); // vm_cancel frame size
 
     // Layout memory: statics + vm_sizes table + globals + stack + heap
@@ -1710,8 +2346,10 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     let sig_fnew = intern_sig(&mut pool, &Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I64]), VAL_I32);
     let sig_ffree = intern_sig(&mut pool, &Vec::from_array([VAL_I32]), VAL_VOID);
     let sig_tramp = intern_sig(&mut pool, &Vec::from_array([VAL_I32]), VAL_VOID);
+    let sig_sched = intern_sig(&mut pool, &Vec::new(), VAL_I32);
+    let sig_pcreate = intern_sig(&mut pool, &Vec::from_array([VAL_I32, VAL_I32, VAL_I64]), VAL_I32);
 
-    // Reserve 5 VM helper functions right after `rt.rt_fns`
+    // Reserve 7 VM helper functions right after `rt.rt_fns`
     let vm_base = rt.rt_base + (rt.rt_fns.len() as u32);
     let vm = VmRt {
         fn_alloc_frame: vm_base,
@@ -1719,6 +2357,8 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         fn_fiber_free: vm_base + 2u32,
         fn_cancel: vm_base + 3u32,
         fn_trampoline: vm_base + 4u32,
+        fn_sched_next: vm_base + 5u32,
+        fn_pthread_create: vm_base + 6u32,
         cancel_tbl_idx: (1 + nf) as u32,
         vm_step_sig: vm_step_sig
     };
@@ -1737,25 +2377,27 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     // Replace `_start` body to launch VM trampoline on `sp.main_fn`
     when(rt.fn_start != NO_IDX) {
         let start_local = (rt.fn_start - rt.rt_base) as usize;
-        rt.rt_fns[start_local].body = emit_vm_wasi_start_body(vm.fn_alloc_frame, vm.fn_trampoline, (1 + sp.main_fn) as u32)
+        rt.rt_fns[start_local].body = emit_vm_wasi_start_body(rt.fn_alloc_zeroed, vm.fn_alloc_frame, vm.fn_trampoline, (1 + sp.main_fn) as u32)
     };
 
     // Emit all SProg VM function bodies
     let (mut err, mut bodies): (String, Vec<Vec<u8>>) = (String::new(), Vec::with_capacity(nf));
     handle {
-        for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_vm_fn_body(sp, &sp.fns[i], &ctx, &rt, &vm, &mut pool)) }
+        for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_vm_fn_body(sp, &sp.fns[i], &plans[i], &ctx, &rt, &vm, &mut pool)) }
     }() { _ => (), fail_wasm(msg) => err = msg };
     when(not(err.is_empty())) { return(Err(err), @emit_wasm_vm_sprog) };
 
-    // Build the 5 VM helper function bodies
+    // Build the 7 VM helper function bodies
     let vm_bodies = Vec::from_array([
         emit_vm_alloc_frame_body(rt.fn_alloc_zeroed, sizes_addr),
         emit_vm_fiber_new_body(rt.fn_alloc_zeroed, vm.fn_alloc_frame),
         emit_vm_fiber_free_body(rt.fn_free),
         emit_vm_cancel_body(vm.fn_alloc_frame, rt.fn_free, rt.fn_env_release, vm.fn_fiber_free, (1 + run_fi) as u32, (1 + susp_fi) as u32),
-        emit_vm_trampoline_body(vm_step_sig)
+        emit_vm_trampoline_body(vm_step_sig, vm.fn_sched_next),
+        emit_vm_sched_next_body(rt.fn_memmove),
+        emit_vm_pthread_create_body(rt.fn_alloc_zeroed, vm.fn_alloc_frame)
     ]);
-    let vm_sigs = Vec::from_array([sig_alloc_fr, sig_fnew, sig_ffree, vm_step_sig, sig_tramp]);
+    let vm_sigs = Vec::from_array([sig_alloc_fr, sig_fnew, sig_ffree, vm_step_sig, sig_tramp, sig_sched, sig_pcreate]);
 
     // Assemble canonical WebAssembly 1.0 binary
     let mut out = Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]);
@@ -1766,12 +2408,12 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
         push_section(&mut out, 2u8, &s_imp)
     };
 
-    let total_defined = nf + rt.rt_fns.len() + 5;
+    let total_defined = nf + rt.rt_fns.len() + 7;
     let mut s_func: Vec<u8> = Vec::with_capacity(total_defined * 2 + 4);
     push_u32_leb(&mut s_func, total_defined as u32);
     for_n(nf) { _ => push_u32_leb(&mut s_func, vm_step_sig) };
     for_n(rt.rt_fns.len()) { i => push_u32_leb(&mut s_func, rt.rt_fns[i].type_idx) };
-    for_n(5) { i => push_u32_leb(&mut s_func, vm_sigs[i]) };
+    for_n(7) { i => push_u32_leb(&mut s_func, vm_sigs[i]) };
     push_section(&mut out, 3u8, &s_func);
 
     let mut s_tab: Vec<u8> = Vec::new();
@@ -1819,7 +2461,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     push_u32_leb(&mut s_code, total_defined as u32);
     for_n(nf) { i => let bd = &bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
     for_n(rt.rt_fns.len()) { i => let bd = &rt.rt_fns[i].body; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
-    for_n(5) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
+    for_n(7) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
     push_section(&mut out, 10u8, &s_code);
 
     when(rodata.len() > 0) {

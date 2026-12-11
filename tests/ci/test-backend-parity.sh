@@ -229,7 +229,7 @@ else
 fi
 
 echo ""
-echo "=== [4/5] 20+ WASM Example, Formal & Math Benchmark Parity in Node WASI ==="
+echo "=== [4/5] 30+ WASM Example, Book, Formal, Micro & Math Benchmark Parity in Node WASI ==="
 for f in \
     "$root"/packages/examples/*.glorious \
     "$root"/tests/formal/*.glorious \
@@ -239,8 +239,14 @@ for f in \
     "$root/docs/book/examples/ch03_linear_tx.glorious" \
     "$root/docs/book/examples/ch04_spread_variadics.glorious" \
     "$root/docs/book/examples/ch05_effects.glorious" \
+    "$root/docs/book/examples/ch06_async_pool.glorious" \
     "$root/docs/book/examples/ch07_comptime_reflect.glorious" \
-    "$root/docs/book/examples/ch10_simd_soa.glorious"; do
+    "$root/docs/book/examples/ch08_intrinsics.glorious" \
+    "$root/docs/book/examples/ch10_simd_soa.glorious" \
+    "$root/docs/book/examples/ch12_gpu_os_sim.glorious" \
+    "$root/docs/site/micro/11_zero_color_async.glorious" \
+    "$root/docs/site/micro/19_gpu_arena_warp.glorious" \
+    "$root/docs/site/micro/22_unsafe_intrinsics.glorious"; do
     base=$(basename "$f" .glorious)
     dir=$(basename "$(dirname "$f")")
     tag="${dir}_${base}"
