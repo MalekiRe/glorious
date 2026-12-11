@@ -12,10 +12,27 @@ use crate::front::hir::{
 pub use crate::front::hir::{for_hstmt_ex, for_hex_sub, for_hplace_sub};
 use crate::front::types::model::{NONE};
 
+pub enum RecvMode { ByValue, SharedRef, MutRef }
+impl Use<[0, *]> for RecvMode {}
+
+pub fn recv_borrows(m: RecvMode) -> Bool {
+    match(m) { RecvMode::ByValue => false, _ => true }
+}
+
+pub fn recv_join(a: RecvMode, b: RecvMode) -> RecvMode {
+    match((a, b)) {
+        (RecvMode::MutRef, _) => RecvMode::MutRef,
+        (_, RecvMode::MutRef) => RecvMode::MutRef,
+        (RecvMode::SharedRef, _) => RecvMode::SharedRef,
+        (_, RecvMode::SharedRef) => RecvMode::SharedRef,
+        _ => RecvMode::ByValue
+    }
+}
+
 pub struct UInfo {
     pub body_of: HashMap<usize, usize>, pub alias_of: HashMap<usize, usize>, pub method_has: HashMap<usize, Bool>,
     pub method_impls: HashMap<(usize, usize), usize>, pub as_clo: HashMap<usize, Bool>,
-    pub dots: HashMap<usize, (usize, usize)>, pub cmps: HashMap<usize, (Bool, Bool)>
+    pub dots: HashMap<usize, (usize, RecvMode)>, pub cmps: HashMap<usize, (Bool, Bool)>
 }
 
 pub fn new_uinfo() -> UInfo {
@@ -49,18 +66,18 @@ fn ref_type_is_mut(t: &Tree, ty: usize) -> Bool {
     each_own_tok(t, ty) { ti => when(Tree::token_text(t, ti) == "mut") { is_m = true } };
     is_m
 }
-pub fn borrows_receiver_mode(p: &Program, d: usize) -> usize {
-    when(d == NONE or { d == HNONE } or { p.decls[d].file == NO }) { return(0, @borrows_receiver_mode) };
+pub fn borrows_receiver_mode(p: &Program, d: usize) -> RecvMode {
+    when(d == NONE or { d == HNONE } or { p.decls[d].file == NO }) { return(RecvMode::ByValue, @borrows_receiver_mode) };
     let t = ftree(p, p.decls[d].file); let ps = Tree::fn_params(t, p.decls[d].node);
     if(ps.len() > 0) {
         let ty = first_type_kid(t, ps[0]);
         if(ty != HNONE and { Tree::kind(t, ty) == Kind::RefType }) {
-            if(ref_type_is_mut(t, ty)) { 2 } else { 1 }
-        } else { 0 }
-    } else { 0 }
+            if(ref_type_is_mut(t, ty)) { RecvMode::MutRef } else { RecvMode::SharedRef }
+        } else { RecvMode::ByValue }
+    } else { RecvMode::ByValue }
 }
-pub fn borrows_receiver(p: &Program, d: usize) -> Bool { borrows_receiver_mode(p, d) > 0 }
-pub fn dot_info(p: &Program, ui: &UInfo, e: usize, d0: usize) -> (usize, usize) { match(HashMap::get(&ui.dots, &e)) { Some(v) => *v, None => (d0, borrows_receiver_mode(p, d0)) } }
+pub fn borrows_receiver(p: &Program, d: usize) -> Bool { recv_borrows(borrows_receiver_mode(p, d)) }
+pub fn dot_info(p: &Program, ui: &UInfo, e: usize, d0: usize) -> (usize, RecvMode) { match(HashMap::get(&ui.dots, &e)) { Some(v) => *v, None => (d0, borrows_receiver_mode(p, d0)) } }
 pub fn cmp_info(ui: &UInfo, e: usize) -> (Bool, Bool) { match(HashMap::get(&ui.cmps, &e)) { Some(v) => *v, None => (false, false) } }
 pub fn is_borrowable_op(h: &Hir, e: usize) -> Bool { match(h.ex[e]) { HExpr::Local(_) => true, HExpr::Field(_, _, _) => true, HExpr::Index(_, _) => true, _ => false } }
 pub fn let_mut_local(h: &Hir, pat: usize) -> usize {
@@ -137,7 +154,7 @@ pub fn for_u_args<F, e: EffectRow>(p: &Program, h: &Hir, ui: &UInfo, e: usize, f
         HExpr::Call(_, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
         HExpr::Qualified(_, _, _, sp, _) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
         HExpr::Array(sp) => for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
-        HExpr::DotCall(recv, _, d0, sp, _) => let dm = dot_info(p, ui, e, d0).1; f(recv, if(dm == 2) { 3 } else if(dm == 1) { 2 } else { 0 }); for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
+        HExpr::DotCall(recv, _, d0, sp, _) => let dm = dot_info(p, ui, e, d0).1; f(recv, match(dm) { RecvMode::MutRef => 3, RecvMode::SharedRef => 2, RecvMode::ByValue => 0 }); for_n(sp.len) { i => f(h.ids[sp.start + i], 0) },
         HExpr::Binary(_, _, lhs, rhs) => let (bl, br) = cmp_info(ui, e); f(lhs, if(bl) { 1 } else { 0 }); f(rhs, if(br) { 1 } else { 0 }),
         HExpr::Unary(_, _, x) => f(x, 0), HExpr::Record(_, _, fsp, _) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val, 0) },
         HExpr::Repeat(v, c) => when(v != HNONE) { f(v, 0) }; when(c != HNONE) { f(c, 0) }, _ => ()

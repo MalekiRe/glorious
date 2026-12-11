@@ -10,7 +10,7 @@ use crate::front::names::scope::{path_text};
 use crate::front::hir::{Hir, HExpr, HStmt, HPat, HNONE, BLK_PLAIN, pat_binders, local_name, borrow_stars, borrow_mut, each_own_tok, each_kid};
 use crate::front::types::model::{NONE, T_VAR, T_CON, T_TUPLE, T_FN, T_REF, T_LIFE, T_ASSOC, T_PARAM, HRTB_LIFE, find, strip_refs, parts, fn_params, fn_ret};
 use crate::front::types::declare::{Cx, type_child, inherent_lookup};
-use crate::front::uses::count::{UInfo, ExShape, view_ex, collect_u_args, is_clo_block, cmp_info, dot_info, let_mut_local, pat_subs, for_hstmt_ex};
+use crate::front::uses::count::{UInfo, RecvMode, recv_borrows, ExShape, view_ex, collect_u_args, is_clo_block, cmp_info, dot_info, let_mut_local, pat_subs, for_hstmt_ex};
 use crate::front::uses::paths::{mentions};
 
 pub const TEMP_CELL: usize = 999999999999;
@@ -25,14 +25,18 @@ pub struct MovedPlace { pub root: usize, pub path: Vec<usize>, pub at: usize }
 
 pub struct BorrowDiag { pub at: usize, pub message: String, pub sec_at: usize, pub sec_label: String, pub help: String }
 
+// Aborting `[0, 0]` algebraic effect for borrow-checker diagnostics (replaces manual `bx.said` polling).
+effect BorrowErr {
+    [0, 0] abort_borrow(diag: BorrowDiag) -> !
+}
+
 pub struct Bx {
     pub loans: Vec<Loan>, pub held: HashMap<usize, Vec<usize>>, pub held_keys: Vec<usize>, pub later_cnt: HashMap<usize, usize>,
     pub cells: Vec<usize>, pub mut_cells: Vec<usize>, pub refs: Vec<usize>, pub params: Vec<usize>, pub hrtb_params: Vec<usize>,
     pub ref_target_loans: HashMap<usize, usize>,
     pub move_locals: Vec<usize>, pub drop_locals: Vec<usize>, pub drop_pinned: Vec<usize>,
     pub ex0: usize, pub move_exprs: Vec<Bool>, pub moved: Vec<MovedPlace>, pub label_returns: HashMap<usize, Vec<usize>>,
-    pub temps: Vec<usize>, pub guard_pinned: Vec<usize>, pub fields: Vec<String>, pub at: usize, pub said: String, pub stmt: usize, pub file: usize,
-    pub sec_at: usize, pub sec_label: String, pub help: String
+    pub temps: Vec<usize>, pub guard_pinned: Vec<usize>, pub fields: Vec<String>, pub stmt: usize, pub file: usize
 }
 
 fn ty_of_local(locals: &HashMap<usize, usize>, l: usize) -> usize { HashMap::get_or(locals, &l, NONE) }
@@ -200,14 +204,14 @@ fn format_place(p: &Program, h: &Hir, bx: &Bx, root: usize, path: &Vec<usize>) -
     };
     s
 }
-fn check_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<usize>, is_borrow: Bool) {
-    when(bx.said.len() > 0 or { root == NONE }) { return((), @check_not_moved) };
+fn check_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<usize>, is_borrow: Bool) / {BorrowErr} {
+    when(root == NONE) { return((), @check_not_moved) };
     for_n(bx.moved.len()) { i =>
         let (hit, mroot, moved_at, mpath) = {
             let m = &bx.moved[i];
             if(m.root == root and { path_overlaps(&m.path, path) }) { (true, m.root, m.at, clone(&m.path)) } else { (false, NONE, NONE, Vec::new()) }
         };
-        when(bx.said.len() == 0 and { hit }) {
+        when(hit) {
             let place_s = format_place(p, &cx.hir, bx, root, path);
             let moved_s = format_place(p, &cx.hir, bx, mroot, &mpath);
             let verb = if(is_borrow) { " is borrowed after " } else { " is used after " };
@@ -219,14 +223,14 @@ fn check_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<us
         }
     }
 }
-fn check_prefix_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<usize>) {
-    when(bx.said.len() > 0 or { root == NONE }) { return((), @check_prefix_not_moved) };
+fn check_prefix_not_moved(p: &Program, cx: &Cx, bx: &mut Bx, root: usize, path: &Vec<usize>) / {BorrowErr} {
+    when(root == NONE) { return((), @check_prefix_not_moved) };
     for_n(bx.moved.len()) { i =>
         let (hit, mroot, moved_at, mpath) = {
             let m = &bx.moved[i];
             if(m.root == root and { path_is_strict_prefix(&m.path, path) }) { (true, m.root, m.at, clone(&m.path)) } else { (false, NONE, NONE, Vec::new()) }
         };
-        when(bx.said.len() == 0 and { hit }) {
+        when(hit) {
             let place_s = format_place(p, &cx.hir, bx, root, path);
             let moved_s = format_place(p, &cx.hir, bx, mroot, &mpath);
             let msg = str_cat(("`", &place_s, "` cannot be assigned after `", &moved_s, "` was moved"));
@@ -263,7 +267,7 @@ fn union_moved(dst: &mut Vec<MovedPlace>, src: &Vec<MovedPlace>) {
 fn has_temp_loan(bx: &Bx, loans: &Vec<usize>) -> Bool {
     any_of(loans.len()) { i => not(bx.loans[loans[i]].cap_only) and { bx.loans[loans[i]].cell == TEMP_CELL } }
 }
-fn refuse_temp_escape(bx: &mut Bx) {
+fn refuse_temp_escape(bx: &Bx) -> ! / {BorrowErr} {
     refuse_rich(bx, String::from("a temporary value could be used after its statement has ended: a reference to it outlives the temporary"), NONE, String::new(), String::from("bind the temporary value to a `let` variable before borrowing it"))
 }
 fn holds_fns_in(cx: &Cx, t: usize, visiting: &mut Vec<usize>, depth: usize) -> Bool {
@@ -312,9 +316,17 @@ fn held_by(bx: &Bx, l: usize) -> Vec<usize> { match(HashMap::get(&bx.held, &l)) 
 fn new_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); let at = bx.stmt; Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field, at: at, cap_only: false, is_label: false }); i }
 fn new_cap_loan(bx: &mut Bx, cell: usize, parent: usize, uniq: Bool, field: usize) -> usize { let i = bx.loans.len(); let at = bx.stmt; Vec::push(&mut bx.loans, Loan { cell: cell, parent: parent, uniq: uniq, field: field, at: at, cap_only: true, is_label: false }); i }
 fn new_label_loan(bx: &mut Bx, lid: usize) -> usize { let i = bx.loans.len(); let at = bx.stmt; Vec::push(&mut bx.loans, Loan { cell: lid, parent: NONE, uniq: false, field: NONE, at: at, cap_only: true, is_label: true }); i }
-fn refuse(bx: &mut Bx, said: String) { when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said } }
-fn refuse_rich(bx: &mut Bx, said: String, sec_at: usize, sec_label: String, help: String) {
-    when(bx.said.len() == 0) { bx.at = bx.stmt; bx.said = said; bx.sec_at = sec_at; bx.sec_label = sec_label; bx.help = help }
+fn refuse_at(at: usize, said: String) -> ! / {BorrowErr} {
+    abort_borrow(BorrowDiag { at: at, message: said, sec_at: NONE, sec_label: String::new(), help: String::new() })
+}
+fn refuse(bx: &Bx, said: String) -> ! / {BorrowErr} {
+    refuse_at(bx.stmt, said)
+}
+fn refuse_rich_at(at: usize, said: String, sec_at: usize, sec_label: String, help: String) -> ! / {BorrowErr} {
+    abort_borrow(BorrowDiag { at: at, message: said, sec_at: sec_at, sec_label: sec_label, help: help })
+}
+fn refuse_rich(bx: &Bx, said: String, sec_at: usize, sec_label: String, help: String) -> ! / {BorrowErr} {
+    refuse_rich_at(bx.stmt, said, sec_at, sec_label, help)
 }
 fn with_temps<R, F, e: EffectRow>(bx: &mut Bx, body: F) -> R / e where F: for<'a> Fn<(&'a mut Bx,), Output = R, Effects = e>, F: Use<[0, 1]>, R: Use<[1, 1]> {
     let saved = bx.temps.len(); let r = body(bx); Vec::truncate(&mut bx.temps, saved); r
@@ -345,12 +357,12 @@ fn holder(p: &Program, cx: &Cx, bx: &Bx, loan: usize) -> String {
     }
 }
 
-fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: UseOp, write: Bool, field: usize) {
+fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: UseOp, write: Bool, field: usize) / {BorrowErr} {
     for_n(bx.loans.len()) { i =>
         let l = bx.loans[i];
         when(not(l.is_label)) {
             let hit = if(through) { l.parent == x and { l.uniq or { write } } } else { l.cell == x and { l.parent == NONE } and { match(how) { UseOp::Read => l.uniq, UseOp::Share => l.uniq, _ => true } } };
-            when(hit and { field == NONE or { l.field == NONE } or { l.field == field } } and { bx.said.len() == 0 }) {
+            when(hit and { field == NONE or { l.field == NONE } or { l.field == field } }) {
                 let who = if(l.cap_only) {
                     if(match(how) { UseOp::Move => true, _ => false }) { holder(p, cx, bx, i) }
                     else if(bx.temps.contains(&i) or { bx.guard_pinned.contains(&i) }) { String::from("a value this expression is still using") }
@@ -371,21 +383,19 @@ fn check_loans(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, through: Bool, how: 
         }
     }
 }
-fn check_clo_call_loans(p: &Program, cx: &Cx, bx: &mut Bx, loans: &Vec<usize>) {
+fn check_clo_call_loans(p: &Program, cx: &Cx, bx: &mut Bx, loans: &Vec<usize>) / {BorrowErr} {
     for_n(loans.len()) { i =>
-        when(bx.said.len() == 0) {
-            let l = bx.loans[loans[i]];
-            when(l.cap_only and { not(l.is_label) }) {
-                if(l.parent != NONE) { use_through(p, cx, bx, l.parent, l.uniq, l.field) }
-                else when(l.cell != NONE and { l.cell != TEMP_CELL }) {
-                    use_cell(p, cx, bx, l.cell, if(l.uniq) { UseOp::Lend } else { UseOp::Share }, l.field)
-                }
+        let l = bx.loans[loans[i]];
+        when(l.cap_only and { not(l.is_label) }) {
+            if(l.parent != NONE) { use_through(p, cx, bx, l.parent, l.uniq, l.field) }
+            else when(l.cell != NONE and { l.cell != TEMP_CELL }) {
+                use_cell(p, cx, bx, l.cell, if(l.uniq) { UseOp::Lend } else { UseOp::Share }, l.field)
             }
         }
     }
 }
-fn use_cell(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, how: UseOp, field: usize) { check_loans(p, cx, bx, x, false, how, false, field) }
-fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: usize) { check_loans(p, cx, bx, r, true, UseOp::Read, write, field) }
+fn use_cell(p: &Program, cx: &Cx, bx: &mut Bx, x: usize, how: UseOp, field: usize) / {BorrowErr} { check_loans(p, cx, bx, x, false, how, false, field) }
+fn use_through(p: &Program, cx: &Cx, bx: &mut Bx, r: usize, write: Bool, field: usize) / {BorrowErr} { check_loans(p, cx, bx, r, true, UseOp::Read, write, field) }
 
 fn has_own_lifetime(t: &Tree, n: usize) -> Bool { let mut hit = false; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Lifetime) { hit = true } }; hit }
 fn scan_ret_lifetimes(t: &Tree, n: usize) -> (Bool, Bool) {
@@ -471,14 +481,14 @@ fn is_temp_place(cx: &Cx, h: &Hir, e: usize, from_dot: Bool) -> Bool {
     }
 }
 
-fn expr_ref(p: &Program, cx: &Cx, bx: &mut Bx, v: usize, uniq: Bool) -> Vec<usize> {
+fn expr_ref(p: &Program, cx: &Cx, bx: &mut Bx, v: usize, uniq: Bool) -> Vec<usize> / {BorrowErr} {
     check_not_moved(p, cx, bx, v, &Vec::new(), true);
     let mut out = Vec::new();
     when(bx.cells.contains(&v)) { use_cell(p, cx, bx, v, if(uniq) { UseOp::Lend } else { UseOp::Share }, NONE); Vec::push(&mut out, new_loan(bx, v, NONE, uniq, NONE)) };
     add_held(bx, v, &mut out); out
 }
 
-fn expr_refp(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, target: usize, mode: usize, ty_e: usize, from_dot: Bool) -> Vec<usize> {
+fn expr_refp(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, target: usize, mode: usize, ty_e: usize, from_dot: Bool) -> Vec<usize> / {BorrowErr} {
     let h = &cx.hir;
     let (root, path, _) = place_owned_path(p, cx, locals, bx, target);
     let field = if(path.len() > 0) { path[0] } else { place_root(p, h, bx, target).1 };
@@ -626,11 +636,11 @@ fn fn_ty_has_mut_param(cx: &Cx, t: usize) -> Bool {
     }
 }
 
-fn propagate_loans_through(cx: &Cx, locals: &HashMap<usize, usize>, bx: &mut Bx, root: usize, dst_loans: &Vec<usize>, src_loans: &Vec<usize>, allow_shared: Bool) {
+fn propagate_loans_through(cx: &Cx, locals: &HashMap<usize, usize>, bx: &mut Bx, root: usize, dst_loans: &Vec<usize>, src_loans: &Vec<usize>, allow_shared: Bool) / {BorrowErr} {
     let mut real_src: Vec<usize> = Vec::new();
     for_n(src_loans.len()) { i => when(not(real_src.contains(&src_loans[i]))) { Vec::push(&mut real_src, src_loans[i]) } };
     when(real_src.len() == 0) { return((), @propagate_loans_through) };
-    when(has_temp_loan(bx, &real_src)) { refuse_temp_escape(bx); return((), @propagate_loans_through) };
+    when(has_temp_loan(bx, &real_src)) { refuse_temp_escape(bx) };
     let (mut todo, mut seen): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     when(root != NONE and { root != TEMP_CELL }) { Vec::push(&mut todo, root) };
     for_n(dst_loans.len()) { i =>
@@ -712,20 +722,15 @@ fn is_loop_decl(p: &Program, d: usize) -> Bool {
     }
 }
 
-fn check_loop_newly_moved(p: &Program, h: &Hir, bx: &mut Bx, clo_e: usize, m_before: &Vec<MovedPlace>) {
-    when(bx.said.len() > 0) { return((), @check_loop_newly_moved) };
+fn check_loop_newly_moved(p: &Program, h: &Hir, bx: &mut Bx, clo_e: usize, m_before: &Vec<MovedPlace>) / {BorrowErr} {
     let (s0, s1) = Tree::span(ftree(p, bx.file), h.ex_cst[clo_e]);
     for_n(bx.moved.len()) { i =>
-        when(bx.said.len() == 0) {
-            let (mroot, mat, mpath) = { let m = &bx.moved[i]; (m.root, m.at, clone(&m.path)) };
-            let is_outer = mroot < p.locals.len() and { not(p.locals[mroot].file == bx.file and { p.locals[mroot].start >= s0 } and { p.locals[mroot].start < s1 }) };
-            let was_before = any_of(m_before.len()) { j => let mb = &m_before[j]; mb.root == mroot and { path_is_prefix(&mb.path, &mpath) } };
-            when(is_outer and { not(was_before) }) {
-                let place_s = format_place(p, h, bx, mroot, &mpath);
-                let prev = bx.stmt; bx.stmt = mat;
-                refuse_rich(bx, str_cat(("`", &place_s, "` is moved in a loop iteration without being re-assigned")), mat, str_cat(("`", &place_s, "` was moved here")), String::from("borrow instead of moving, clone the value, or re-assign it before the next iteration"));
-                bx.stmt = prev
-            }
+        let (mroot, mat, mpath) = { let m = &bx.moved[i]; (m.root, m.at, clone(&m.path)) };
+        let is_outer = mroot < p.locals.len() and { not(p.locals[mroot].file == bx.file and { p.locals[mroot].start >= s0 } and { p.locals[mroot].start < s1 }) };
+        let was_before = any_of(m_before.len()) { j => let mb = &m_before[j]; mb.root == mroot and { path_is_prefix(&mb.path, &mpath) } };
+        when(is_outer and { not(was_before) }) {
+            let place_s = format_place(p, h, bx, mroot, &mpath);
+            refuse_rich_at(mat, str_cat(("`", &place_s, "` is moved in a loop iteration without being re-assigned")), mat, str_cat(("`", &place_s, "` was moved here")), String::from("borrow instead of moving, clone the value, or re-assign it before the next iteration"))
         }
     }
 }
@@ -821,7 +826,7 @@ fn clo_own_caps_escape_ret(cx: &Cx, d: usize, arg_idx: usize) -> Bool {
     }
 }
 
-fn eval_clo_loans(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Vec<usize>) {
+fn eval_clo_loans(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Vec<usize>) / {BorrowErr} {
     let h = &cx.hir;
     let loans_before = bx.loans.len();
     match(view_ex(p, h, ui, bx.file, e)) {
@@ -912,7 +917,7 @@ fn param_requires_returns(p: &Program, callee_decl: usize, arg_idx: usize) -> Bo
     }
 }
 
-fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, callee_decl0: usize, callee: usize, call_e: usize, f_loans: Vec<usize>, args: &Vec<usize>, brs: &Vec<usize>) -> Vec<usize> {
+fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, callee_decl0: usize, callee: usize, call_e: usize, f_loans: Vec<usize>, args: &Vec<usize>, brs: &Vec<usize>) -> Vec<usize> / {BorrowErr} {
     let h = &cx.hir;
     let callee_decl = if(callee_decl0 != NONE) { callee_decl0 } else { resolve_qualified_decl(p, cx, h, bx.file, callee, call_e, args) };
     check_clo_call_loans(p, cx, bx, &f_loans);
@@ -1013,40 +1018,36 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
         };
         Vec::push(&mut arg_loans, a)
     };
-    when(is_op_call and { bx.said.len() == 0 }) {
+    when(is_op_call) {
         let is_lib_spawn_fiber = p.decls[callee_decl].file != NAMES_NO and { p.files[p.decls[callee_decl].file].library } and { p.decls[callee_decl].name.as_str() == "spawn_fiber" };
         for_n(args.len()) { i =>
-            when(bx.said.len() == 0) {
-                let al = &arg_loans[i];
-                for_n(al.len()) { li =>
-                    when(bx.said.len() == 0) {
-                        let lid = al[li];
-                        let l = bx.loans[lid];
-                        when(l.cell != NONE) {
-                            let allow_owned_fiber_param = is_lib_spawn_fiber and { not(l.is_label) } and { l.cell != TEMP_CELL } and { lid >= arg_loans_before[i] } and { not(bx.mut_cells.contains(&l.cell)) } and { bx.params.contains(&l.cell) };
-                            when(not(allow_owned_fiber_param)) {
-                                if(l.cell == TEMP_CELL) { refuse_temp_escape(bx) }
-                                else if(l.is_label) {
-                                    refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: an effect operation handler could outlive this scope")))
-                                } else {
-                                    refuse_rich(bx, str_cat(("`", local_name(p, h, l.cell), "` could be used after its block has ended: a closure or reference borrowing it cannot be passed to an effect operation")), l.at, str_cat(("borrow of `", local_name(p, h, l.cell), "` created here")), String::from("pass owned values instead of references or borrowing closures to effect operations"))
-                                }
-                            }
+            let al = &arg_loans[i];
+            for_n(al.len()) { li =>
+                let lid = al[li];
+                let l = bx.loans[lid];
+                when(l.cell != NONE) {
+                    let allow_owned_fiber_param = is_lib_spawn_fiber and { not(l.is_label) } and { l.cell != TEMP_CELL } and { lid >= arg_loans_before[i] } and { not(bx.mut_cells.contains(&l.cell)) } and { bx.params.contains(&l.cell) };
+                    when(not(allow_owned_fiber_param)) {
+                        if(l.cell == TEMP_CELL) { refuse_temp_escape(bx) }
+                        else if(l.is_label) {
+                            refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: an effect operation handler could outlive this scope")))
+                        } else {
+                            refuse_rich(bx, str_cat(("`", local_name(p, h, l.cell), "` could be used after its block has ended: a closure or reference borrowing it cannot be passed to an effect operation")), l.at, str_cat(("borrow of `", local_name(p, h, l.cell), "` created here")), String::from("pass owned values instead of references or borrowing closures to effect operations"))
                         }
                     }
                 }
             }
         }
     };
-    when(is_ctor_call and { call_e != HNONE } and { bx.said.len() == 0 }) {
+    when(is_ctor_call and { call_e != HNONE }) {
         let ctor = ctor_for_decl(p, cx, callee_decl);
         when(ctor != NONE) {
             for_n(args.len()) { i =>
-                when(bx.said.len() == 0 and { ctor_field_is_fn(p, cx, h, bx.file, call_e, ctor, i) }) {
+                when(ctor_field_is_fn(p, cx, h, bx.file, call_e, ctor, i)) {
                     let al = &arg_loans[i];
                     for_n(al.len()) { li =>
                         let l = bx.loans[al[li]];
-                        when(bx.said.len() == 0 and { l.is_label }) {
+                        when(l.is_label) {
                             refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, l.cell), "` could be called after it has ended: it is stored in a declaration's `fn` field; give that declaration a type parameter for the field")))
                         }
                     }
@@ -1054,20 +1055,20 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
             }
         }
     };
-    when(callee_decl != NONE and { not(is_ctor_call) } and { bx.said.len() == 0 }) {
+    when(callee_decl != NONE and { not(is_ctor_call) }) {
         for_n(args.len()) { i =>
-            when(bx.said.len() == 0 and { param_requires_returns(p, callee_decl, i) }) {
+            when(param_requires_returns(p, callee_decl, i)) {
                 let al = &arg_loans[i];
                 for_n(al.len()) { li =>
                     let l = bx.loans[al[li]];
-                    when(bx.said.len() == 0 and { l.is_label }) {
+                    when(l.is_label) {
                         refuse(bx, str_cat(("`", p.decls[callee_decl].name.as_str(), "` requires `Returns` for argument ", i + 1, ", but what it is given here can jump to `", local_name(p, h, l.cell), "` and not come back")))
                     }
                 }
             }
         }
     };
-    when(callee_decl == NONE and { callee != HNONE } and { bx.said.len() == 0 }) {
+    when(callee_decl == NONE and { callee != HNONE }) {
         let cv = match(h.ex[callee]) { HExpr::Local(v) => v, _ => NONE };
         when(cv != NONE and { bx.params.contains(&cv) } and { not(bx.hrtb_params.contains(&cv)) }) {
             let ft = hir_ty(h, callee);
@@ -1140,7 +1141,7 @@ fn expr_call_list(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
     };
     for_n(reserved_refs.len()) { ri =>
         let (rv, my_loan, is_uniq) = reserved_refs[ri];
-        when(is_uniq and { bx.said.len() == 0 }) {
+        when(is_uniq) {
             let clash = any_of(bx.temps.len()) { ti => let li = bx.temps[ti]; li != my_loan and { bx.loans[li].parent == rv } and { bx.loans[li].uniq } }
                 or { any_of(reserved_refs.len()) { rj => rj != ri and { reserved_refs[rj].0 == rv } and { reserved_refs[rj].2 } } };
             when(clash) {
@@ -1183,7 +1184,7 @@ fn is_when_call(p: &Program, cx: &Cx, ui: &UInfo, e: usize) -> Option<(usize, us
     }
 }
 
-fn run_clo_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize, arg_loans: &Vec<usize>) -> (Vec<usize>, Bool) {
+fn run_clo_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize, arg_loans: &Vec<usize>) -> (Vec<usize>, Bool) / {BorrowErr} {
     let h = &cx.hir;
     let prev_t = replace(&mut bx.temps, Vec::new());
     let (res, div) = match(h.ex[e]) {
@@ -1223,7 +1224,7 @@ fn run_clo_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UIn
     (res, div)
 }
 
-fn eval_result_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Option<Vec<MovedPlace>>, Option<Vec<MovedPlace>>, Vec<usize>) {
+fn eval_result_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Option<Vec<MovedPlace>>, Option<Vec<MovedPlace>>, Vec<usize>) / {BorrowErr} {
     let h = &cx.hir;
     match(is_if_like_call(cx, ui, e)) {
         Some((callee, cnd, bdy)) =>
@@ -1280,7 +1281,7 @@ fn eval_result_branch(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: 
     }
 }
 
-fn eval_expr_div(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Bool) {
+fn eval_expr_div(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> (Vec<usize>, Bool) / {BorrowErr} {
     let h = &cx.hir;
     match(h.ex[e]) {
         HExpr::Binary(op_tok, _, lhs, rhs) =>
@@ -1326,7 +1327,7 @@ fn eval_expr_div(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInf
     }
 }
 
-fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> Vec<usize> {
+fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> Vec<usize> / {BorrowErr} {
     let h = &cx.hir;
     match(view_ex(p, h, ui, bx.file, e)) {
         ExShape::Local(v) =>
@@ -1608,7 +1609,7 @@ fn expr(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &m
     }
 }
 
-fn expr_place(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> Vec<usize> {
+fn expr_place(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, e: usize) -> Vec<usize> / {BorrowErr} {
     match(cx.hir.ex[e]) {
         HExpr::Local(_) => Vec::new(), HExpr::Decl(_, _, _) => Vec::new(), HExpr::Unresolved(_, _) => Vec::new(),
         HExpr::Field(base, _, _) => expr_place(p, cx, locals, ui, bx, base),
@@ -1617,7 +1618,7 @@ fn expr_place(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, 
     }
 }
 
-fn stmt_one(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool) -> (Vec<usize>, Bool) {
+fn stmt_one(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool) -> (Vec<usize>, Bool) / {BorrowErr} {
     let h = &cx.hir;
     match(h.st[sid]) {
         HStmt::Let(pat, _, init_e, is_mut) =>
@@ -1805,16 +1806,16 @@ fn add_clo_captures(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, h: &Hi
         }
     }
 }
-fn run_stmt_at(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool) -> (Vec<usize>, Bool) {
+fn run_stmt_at(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, sid: usize, is_last: Bool) -> (Vec<usize>, Bool) / {BorrowErr} {
     let ((s0, _), prev) = (Tree::span(ftree(p, bx.file), cx.hir.st_cst[sid]), bx.stmt);
     bx.stmt = s0; let res = stmt_one(p, cx, locals, ui, bx, sid, is_last); bx.stmt = prev; res
 }
 
-fn stmts(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, start: usize, len: usize) -> Vec<usize> {
+fn stmts(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, start: usize, len: usize) -> Vec<usize> / {BorrowErr} {
     stmts_div(p, cx, locals, ui, bx, start, len).0
 }
 
-fn stmts_div(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, start: usize, len: usize) -> (Vec<usize>, Bool) {
+fn stmts_div(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bx: &mut Bx, start: usize, len: usize) -> (Vec<usize>, Bool) / {BorrowErr} {
     let h = &cx.hir;
     when(len == 0) { return((Vec::new(), false), @stmts_div) };
     let pin_saved = bx.drop_pinned.len();
@@ -1906,9 +1907,9 @@ fn last_is_result(cx: &Cx, start: usize, len: usize) -> Bool {
     }
 }
 
-fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usize, result: &Vec<usize>, scope_lbl: usize, extra_mine: &Vec<usize>) {
-    when(bx.said.len() > 0 or { len == 0 }) { return((), @check_block_escapes) };
-    when(has_temp_loan(bx, result)) { refuse_temp_escape(bx); return((), @check_block_escapes) };
+fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usize, result: &Vec<usize>, scope_lbl: usize, extra_mine: &Vec<usize>) / {BorrowErr} {
+    when(len == 0) { return((), @check_block_escapes) };
+    when(has_temp_loan(bx, result)) { refuse_temp_escape(bx) };
     let skip_cap = last_is_result(cx, start, len);
     let filt = if(skip_cap) {
         let mut v = Vec::new();
@@ -1917,10 +1918,7 @@ fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usi
     } else { clone(result) };
     let (ea, em) = escapes(p, cx, bx, start, len, &filt);
     when(em.len() > 0) {
-        let prev = bx.stmt; bx.stmt = ea;
-        refuse_rich(bx, em, NONE, String::new(), String::from("return an owned value instead of a reference to a local variable"));
-        bx.stmt = prev;
-        return((), @check_block_escapes)
+        refuse_rich_at(ea, em, NONE, String::new(), String::from("return an owned value instead of a reference to a local variable"))
     };
     let (h, t) = (&cx.hir, ftree(p, bx.file));
     let (blk_s0, _) = Tree::span(t, h.st_cst[h.ids[start]]);
@@ -1929,21 +1927,16 @@ fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usi
         let emv = extra_mine[ei];
         for_n(filt.len()) { k =>
             let l = bx.loans[filt[k]];
-            when(bx.said.len() == 0 and { l.cell == emv }) {
+            when(l.cell == emv) {
                 let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
-                let prev = bx.stmt; bx.stmt = blk_s0;
-                refuse_rich(bx, str_cat(("`", local_name(p, h, emv), dot, fname, "` could be used after its block has ended: something that uses it is the block's result")), NONE, String::new(), String::from("return an owned value instead of a reference to a local binding"));
-                bx.stmt = prev
+                refuse_rich_at(blk_s0, str_cat(("`", local_name(p, h, emv), dot, fname, "` could be used after its block has ended: something that uses it is the block's result")), NONE, String::new(), String::from("return an owned value instead of a reference to a local binding"))
             }
         }
     };
-    when(bx.said.len() > 0) { return((), @check_block_escapes) };
     when(scope_lbl != HNONE) {
         for_n(result.len()) { ri =>
-            when(bx.said.len() == 0 and { bx.loans[result[ri]].cell == scope_lbl }) {
-                let prev = bx.stmt; bx.stmt = blk_s0;
-                refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: it is the result of the scope")));
-                bx.stmt = prev
+            when(bx.loans[result[ri]].cell == scope_lbl) {
+                refuse_at(blk_s0, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: it is the result of the scope")))
             }
         }
     };
@@ -1962,23 +1955,19 @@ fn check_block_escapes(p: &Program, cx: &Cx, bx: &mut Bx, start: usize, len: usi
     when(scope_lbl != HNONE) { Vec::push(&mut mine, (scope_lbl, h.ids[start])); Vec::push(&mut mine_ids, scope_lbl) };
     when(mine.len() == 0) { return((), @check_block_escapes) };
     for_n(bx.held_keys.len()) { hi =>
-        when(bx.said.len() == 0) {
-            let hk = bx.held_keys[hi];
-            let is_outer = hk < p.locals.len() and { not(p.locals[hk].file == bx.file and { p.locals[hk].start >= blk_s0 } and { p.locals[hk].start <= blk_s1 }) };
-            when(is_outer and { not(mine_ids.contains(&hk)) }) {
-                when(HashMap::get(&bx.held, &hk)) { hs =>
-                    for_n(hs.len()) { li =>
-                        let l = bx.loans[hs[li]];
-                        for_n(mine.len()) { mi =>
-                            when(bx.said.len() == 0 and { l.cell == mine[mi].0 }) {
-                                let (s0, _) = Tree::span(t, h.st_cst[mine[mi].1]);
-                                let prev = bx.stmt; bx.stmt = s0;
-                                if(scope_lbl != HNONE and { mine[mi].0 == scope_lbl }) {
-                                    refuse(bx, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
-                                } else {
-                                    refuse(bx, str_cat(("`", local_name(p, h, mine[mi].0), "` could be used after its block has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
-                                };
-                                bx.stmt = prev
+        let hk = bx.held_keys[hi];
+        let is_outer = hk < p.locals.len() and { not(p.locals[hk].file == bx.file and { p.locals[hk].start >= blk_s0 } and { p.locals[hk].start <= blk_s1 }) };
+        when(is_outer and { not(mine_ids.contains(&hk)) }) {
+            when(HashMap::get(&bx.held, &hk)) { hs =>
+                for_n(hs.len()) { li =>
+                    let l = bx.loans[hs[li]];
+                    for_n(mine.len()) { mi =>
+                        when(l.cell == mine[mi].0) {
+                            let (s0, _) = Tree::span(t, h.st_cst[mine[mi].1]);
+                            if(scope_lbl != HNONE and { mine[mi].0 == scope_lbl }) {
+                                refuse_at(s0, str_cat(("a callable that jumps to `", local_name(p, h, scope_lbl), "` could be called after it has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
+                            } else {
+                                refuse_at(s0, str_cat(("`", local_name(p, h, mine[mi].0), "` could be used after its block has ended: `", local_name(p, h, hk), "`, which outlives the scope, could hold it")))
                             }
                         }
                     }
@@ -2090,12 +2079,12 @@ fn collect_hrtb_params(p: &Program, cx: &Cx, bi: usize) -> Vec<usize> {
 
 pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, ui: &UInfo, bi: usize, move_locals: Vec<usize>, drop_locals: Vec<usize>, move_exprs: Vec<Bool>) -> BorrowDiag {
     let (h, hb) = (&cx.hir, cx.hir.bodies[bi]);
-    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), held_keys: Vec::new(), later_cnt: HashMap::new(), cells: Vec::new(), mut_cells: Vec::new(), refs: Vec::new(), params: Vec::new(), hrtb_params: collect_hrtb_params(p, cx, bi), ref_target_loans: HashMap::new(), move_locals: move_locals, drop_locals: drop_locals, drop_pinned: Vec::new(), ex0: hb.ex_start, move_exprs: move_exprs, moved: Vec::new(), label_returns: HashMap::new(), temps: Vec::new(), guard_pinned: Vec::new(), fields: Vec::new(), at: NONE, said: String::new(), stmt: NONE, file: hb.file, sec_at: NONE, sec_label: String::new(), help: String::new() };
+    let mut bx = Bx { loans: Vec::new(), held: HashMap::new(), held_keys: Vec::new(), later_cnt: HashMap::new(), cells: Vec::new(), mut_cells: Vec::new(), refs: Vec::new(), params: Vec::new(), hrtb_params: collect_hrtb_params(p, cx, bi), ref_target_loans: HashMap::new(), move_locals: move_locals, drop_locals: drop_locals, drop_pinned: Vec::new(), ex0: hb.ex_start, move_exprs: move_exprs, moved: Vec::new(), label_returns: HashMap::new(), temps: Vec::new(), guard_pinned: Vec::new(), fields: Vec::new(), stmt: NONE, file: hb.file };
     for_range(hb.ex_start, hb.ex_end) { e => match(h.ex[e]) {
         HExpr::Borrow(inner, fl) => when(borrow_stars(fl) == 0) {
             match(h.ex[inner]) { HExpr::Local(v) => add_cell(&mut bx.cells, v), _ => add_root_cell(cx, locals, h, &mut bx.cells, inner) }
         },
-        HExpr::DotCall(recv, _, d0, _, _) => when(dot_info(p, ui, e, d0).1 > 0) { add_root_cell(cx, locals, h, &mut bx.cells, recv) },
+        HExpr::DotCall(recv, _, d0, _, _) => when(recv_borrows(dot_info(p, ui, e, d0).1)) { add_root_cell(cx, locals, h, &mut bx.cells, recv) },
         HExpr::Index(base, _) => add_root_cell(cx, locals, h, &mut bx.cells, base),
         HExpr::Binary(_, _, lhs, rhs) => let (bl, br) = cmp_info(ui, e); when(bl) { add_root_cell(cx, locals, h, &mut bx.cells, lhs) }; when(br) { add_root_cell(cx, locals, h, &mut bx.cells, rhs) },
         _ => ()
@@ -2104,77 +2093,60 @@ pub fn check_borrows_rich(p: &Program, cx: &Cx, locals: &HashMap<usize, usize>, 
     for_n(root.pats.len) { j => pat_binders(h, h.ids[root.pats.start + j], &mut ps) };
     bx.params = clone(&ps);
     for_n(ps.len()) { j => when(is_uniq_ref(cx, ty_of_local(locals, ps[j])) or { is_slice_mut_ty(cx, ty_of_local(locals, ps[j])) }) { Vec::push(&mut bx.refs, ps[j]) } };
-    let mut result = stmts(p, cx, locals, ui, &mut bx, root.stmts.start, root.stmts.len);
-    when(hb.fn_lbl != HNONE) { when(HashMap::get(&bx.label_returns, &hb.fn_lbl)) { lr => add_all(&mut result, lr) } };
-    if(bx.said.len() > 0) {
-        BorrowDiag { at: bx.at, message: clone(&bx.said), sec_at: bx.sec_at, sec_label: clone(&bx.sec_label), help: clone(&bx.help) }
-    } else {
-        let (mut ea, mut em) = escapes(p, cx, &bx, root.stmts.start, root.stmts.len, &result);
-        when(em.len() == 0 and { has_temp_loan(&bx, &result) }) {
-            em = String::from("a temporary value could be used after its block has ended: a reference to it is returned from the function")
+    handle {
+        let mut result = stmts(p, cx, locals, ui, &mut bx, root.stmts.start, root.stmts.len);
+        when(hb.fn_lbl != HNONE) { when(HashMap::get(&bx.label_returns, &hb.fn_lbl)) { lr => add_all(&mut result, lr) } };
+        let ret_help = "return an owned value instead of a reference to a local variable";
+        let (ea, em) = escapes(p, cx, &bx, root.stmts.start, root.stmts.len, &result);
+        when(em.len() > 0) { refuse_rich_at(ea, em, NONE, String::new(), String::from(ret_help)) };
+        when(has_temp_loan(&bx, &result)) {
+            refuse_rich_at(NONE, String::from("a temporary value could be used after its block has ended: a reference to it is returned from the function"), NONE, String::new(), String::from(ret_help))
         };
-        when(em.len() == 0) {
-            for_n(ps.len()) { pi =>
-                when(em.len() == 0) {
-                    let pv = ps[pi];
-                    for_n(result.len()) { ri =>
-                        when(em.len() == 0) {
-                            let l = bx.loans[result[ri]];
-                            when(l.cell == pv) {
-                                let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
-                                ea = l.at;
-                                em = str_cat(("`", local_name(p, h, pv), dot, fname, "` could be used after the function returns: a reference to a parameter owned by the function cannot be returned"))
-                            }
-                        }
+        for_n(ps.len()) { pi =>
+            let pv = ps[pi];
+            for_n(result.len()) { ri =>
+                let l = bx.loans[result[ri]];
+                when(l.cell == pv) {
+                    let (dot, fname) = if(l.field == NONE) { ("", "") } else { (".", bx.fields[l.field].as_str()) };
+                    refuse_rich_at(l.at, str_cat(("`", local_name(p, h, pv), dot, fname, "` could be used after the function returns: a reference to a parameter owned by the function cannot be returned")), NONE, String::new(), String::from(ret_help))
+                }
+            }
+        };
+        let mut fn_owned: Vec<usize> = clone(&ps);
+        for_n(root.stmts.len) { i =>
+            let sid = h.ids[root.stmts.start + i];
+            match(h.st[sid]) {
+                HStmt::Let(pat, _, _, is_mut) => if(is_mut) { let l = let_mut_local(h, pat); when(l != NONE) { Vec::push(&mut fn_owned, l) } } else { pat_binders(h, pat, &mut fn_owned) },
+                _ => ()
+            }
+        };
+        for_n(ps.len()) { pi =>
+            when(HashMap::get(&bx.held, &ps[pi])) { hs =>
+                for_n(hs.len()) { li =>
+                    let l = bx.loans[hs[li]];
+                    if(not(l.cap_only) and { l.cell == TEMP_CELL }) {
+                        refuse_rich_at(l.at, str_cat(("a temporary value could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it")), NONE, String::new(), String::from(ret_help))
+                    } else when(not(l.is_label) and { fn_owned.contains(&l.cell) }) {
+                        refuse_rich_at(l.at, str_cat(("`", local_name(p, h, l.cell), "` could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it")), NONE, String::new(), String::from(ret_help))
                     }
                 }
             }
         };
-        when(em.len() == 0) {
-            let mut fn_owned: Vec<usize> = clone(&ps);
-            for_n(root.stmts.len) { i =>
-                let sid = h.ids[root.stmts.start + i];
-                match(h.st[sid]) {
-                    HStmt::Let(pat, _, _, is_mut) => if(is_mut) { let l = let_mut_local(h, pat); when(l != NONE) { Vec::push(&mut fn_owned, l) } } else { pat_binders(h, pat, &mut fn_owned) },
-                    _ => ()
-                }
-            };
-            for_n(ps.len()) { pi =>
-                when(em.len() == 0) {
-                    when(HashMap::get(&bx.held, &ps[pi])) { hs =>
-                        for_n(hs.len()) { li =>
-                            when(em.len() == 0) {
-                                let l = bx.loans[hs[li]];
-                                if(not(l.cap_only) and { l.cell == TEMP_CELL }) {
-                                    ea = l.at;
-                                    em = str_cat(("a temporary value could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it"))
-                                } else when(not(l.is_label) and { fn_owned.contains(&l.cell) }) {
-                                    ea = l.at;
-                                    em = str_cat(("`", local_name(p, h, l.cell), "` could be used after the function returns: `", local_name(p, h, ps[pi]), "` could hold a reference to it"))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        when(em.len() == 0 and { hb.fn_lbl != HNONE }) {
+        when(hb.fn_lbl != HNONE) {
             when(any_of(result.len()) { ri => bx.loans[result[ri]].cell == hb.fn_lbl }) {
-                em = str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: it is returned from the function"))
+                refuse_rich_at(NONE, str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: it is returned from the function")), NONE, String::new(), String::from(ret_help))
             };
-            when(em.len() == 0) {
-                for_n(ps.len()) { pi =>
-                    when(em.len() == 0) {
-                        when(HashMap::get(&bx.held, &ps[pi])) { hs =>
-                            when(any_of(hs.len()) { li => bx.loans[hs[li]].cell == hb.fn_lbl }) {
-                                em = str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: the caller could hold it through a parameter"))
-                            }
-                        }
+            for_n(ps.len()) { pi =>
+                when(HashMap::get(&bx.held, &ps[pi])) { hs =>
+                    when(any_of(hs.len()) { li => bx.loans[hs[li]].cell == hb.fn_lbl }) {
+                        refuse_rich_at(NONE, str_cat(("a callable that jumps to `@", local_name(p, h, hb.fn_lbl), "` could be called after it has ended: the caller could hold it through a parameter")), NONE, String::new(), String::from(ret_help))
                     }
                 }
             }
         };
-        let hp = if(em.len() > 0) { String::from("return an owned value instead of a reference to a local variable") } else { String::new() };
-        BorrowDiag { at: ea, message: em, sec_at: NONE, sec_label: String::new(), help: hp }
+        BorrowDiag { at: NONE, message: String::new(), sec_at: NONE, sec_label: String::new(), help: String::new() }
+    }() {
+        d => d,
+        abort_borrow(d) => d
     }
 }

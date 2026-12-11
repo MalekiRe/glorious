@@ -9,7 +9,7 @@
 // Idiomatic Glorious design:
 //   - Aborting `[0, 0]` `effect SpvErr`
 //   - Tail-resumptive `[1, 1]` `effect SpvIds` for monotonically increasing SPIR-V `<id>`s
-//   - Affine `Use<[0, 1]>` `OpenSpvFn` typestate guaranteeing balanced `OpFunction`/`OpFunctionEnd`
+//   - Linear `Use<[1, 1]>` `OpenSpvFn` typestate guaranteeing balanced `OpFunction`/`OpFunctionEnd`
 
 use std::vec::{Vec};
 use std::hash::{HashMap};
@@ -145,7 +145,9 @@ effect SpvErr { [0, 0] fail_spv(msg: String) -> ! }
 effect SpvIds { [1, 1] fresh_id() -> u32 }
 
 struct OpenSpvFn { fn_id: u32 }
-impl Use<[0, 1]> for OpenSpvFn {}
+impl Use<[1, 1]> for OpenSpvFn {}
+fn close_spv_fn(body: &mut Vec<u32>, h: OpenSpvFn) { let OpenSpvFn { fn_id: _ } = h; w0(body, 56u32) }
+fn abort_spv_fn(h: OpenSpvFn) { let OpenSpvFn { fn_id: _ } = h; () }
 
 // ---------------------------------------------------------------- SPIR-V 1.5 Word Encoding Helpers
 
@@ -287,10 +289,42 @@ fn load_bi_comp(m: &mut SpvMod, out: &mut Vec<u32>, gv: u32, comp: u32) -> u32 /
     res
 }
 
-fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvIds, SpvErr} {
-    let fn_id = fresh_id();
-    let mut iface: Vec<u32> = Vec::new();
+fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32, next: &mut u32) / {SpvErr} {
+    let fn_id = *next; *next = *next + 1u32;
+    let mut body: Vec<u32> = Vec::with_capacity(256);
+    w4(&mut body, 54u32, m.t_void, fn_id, 0u32, m.t_fn_void); // OpFunction
+    let open_fn = OpenSpvFn { fn_id: fn_id };
+    let (iface, spv_err) = emit_spv_entry_body_res(m, sp, f, exec_model, &mut body, next);
+    if(not(spv_err.is_empty())) { abort_spv_fn(open_fn); fail_spv(spv_err) } else { close_spv_fn(&mut body, open_fn) };
+    for_n(body.len()) { i => Vec::push(&mut m.funcs, body[i]) };
 
+    // Emit `OpEntryPoint` + `OpExecutionMode`
+    let sym = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
+    let sw = str_words(sym);
+    Vec::push(&mut m.entries, op_hdr(15u32, (3 + sw.len() + iface.len()) as u32));
+    Vec::push(&mut m.entries, exec_model);
+    Vec::push(&mut m.entries, fn_id);
+    for_n(sw.len()) { i => Vec::push(&mut m.entries, sw[i]) };
+    for_n(iface.len()) { i => Vec::push(&mut m.entries, iface[i]) };
+
+    if(exec_model == 5u32) { w5(&mut m.exec_modes, 16u32, fn_id, 17u32, 64u32, 1u32, 1u32) } // LocalSize 64 1 1
+    else when(exec_model == 4u32) { w2(&mut m.exec_modes, 16u32, fn_id, 7u32) }              // OriginUpperLeft
+}
+
+fn emit_spv_entry_body_res(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32, body: &mut Vec<u32>, next: &mut u32) -> (Vec<u32>, String) {
+    let mut iface: Vec<u32> = Vec::new();
+    let err = handle {
+        emit_spv_entry_body(m, sp, f, exec_model, &mut iface, body);
+        String::new()
+    }() {
+        r => r,
+        fail_spv(msg) => msg,
+        fresh_id() => let id = *next; *next = *next + 1u32; id
+    };
+    (iface, err)
+}
+
+fn emit_spv_entry_body(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32, iface: &mut Vec<u32>, body: &mut Vec<u32>) / {SpvIds, SpvErr} {
     // Map kernel params: I64/Ptr -> StorageBuffer bindings (0, 1, ...), scalar I32/F32 -> PushConstant block!
     let mut param_buf: Vec<u32> = Vec::filled(f.val_tys.len(), 0u32); // SSA val -> StorageBuffer var id
     let mut pc_fields: Vec<(usize, u32, usize)> = Vec::new();         // (param_val, spv_ty, byte_off)
@@ -301,7 +335,7 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
             let pt = f.val_tys[pv];
             if(pt is STy::I64 or { pt is STy::Ptr }) {
                 let gv = make_storage_buf(m, next_bind);
-                param_buf[pv] = gv; Vec::push(&mut iface, gv); next_bind = next_bind + 1u32
+                param_buf[pv] = gv; Vec::push(iface, gv); next_bind = next_bind + 1u32
             } else {
                 let st = spv_ty(m, pt);
                 Vec::push(&mut pc_fields, (pv, st, pc_off));
@@ -320,7 +354,7 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         for_n(pc_fields.len()) { i => w4(&mut m.decs, 72u32, pc_st, i as u32, 35u32, pc_fields[i].2 as u32) };
         let pc_pt = fresh_id(); w3(&mut m.types_consts, 32u32, pc_pt, 9u32, pc_st); // PushConstant
         pc_var = fresh_id(); w3(&mut m.types_consts, 59u32, pc_pt, pc_var, 9u32);
-        Vec::push(&mut iface, pc_var)
+        Vec::push(iface, pc_var)
     };
 
     // Pre-allocate SPIR-V IDs for every SSA value and every reachable block label!
@@ -428,15 +462,10 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         } }
     };
 
-    // Emit `OpFunction`
-    let mut body: Vec<u32> = Vec::with_capacity(256);
-    w4(&mut body, 54u32, m.t_void, fn_id, 0u32, m.t_fn_void); // OpFunction
-    let open_fn = OpenSpvFn { fn_id: fn_id };
-
     for_n(rpo.len()) { ri =>
         let bi = rpo[ri];
         let blk = &f.blocks[bi];
-        w1(&mut body, 248u32, bb_lbl[bi]); // OpLabel
+        w1(body, 248u32, bb_lbl[bi]); // OpLabel
 
         // In entry block (bi == 0), load PushConstant fields into parameter SSA IDs!
         when(bi == 0 and { pc_var != 0u32 }) {
@@ -444,8 +473,8 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
                 let (pv, pt, _) = pc_fields[fi];
                 let idx_k = k_u32(m, fi as u32);
                 let ptr_t = fresh_id(); w3(&mut m.types_consts, 32u32, ptr_t, 9u32, pt); // Ptr PushConstant pt
-                let gep = fresh_id(); w4(&mut body, 65u32, ptr_t, gep, pc_var, idx_k);   // OpAccessChain
-                w3(&mut body, 61u32, pt, val_id[pv], gep)                               // OpLoad
+                let gep = fresh_id(); w4(body, 65u32, ptr_t, gep, pc_var, idx_k);   // OpAccessChain
+                w3(body, 61u32, pt, val_id[pv], gep)                               // OpLoad
             }
         };
 
@@ -455,14 +484,14 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
                 let pv = blk.params[pi];
                 let pty = spv_ty(m, f.val_tys[pv]);
                 let ie = &in_edges[bi];
-                Vec::push(&mut body, op_hdr(245u32, (3 + ie.len() * 2) as u32)); // OpPhi
-                Vec::push(&mut body, pty);
-                Vec::push(&mut body, val_id[pv]);
+                Vec::push(body, op_hdr(245u32, (3 + ie.len() * 2) as u32)); // OpPhi
+                Vec::push(body, pty);
+                Vec::push(body, val_id[pv]);
                 for_n(ie.len()) { ei =>
                     let (pbb, sp_) = ie[ei];
                     let av = if(pi < sp_.len) { val_id[f.args[sp_.start + pi]] } else { k_u32(m, 0u32) };
                     let plbl = if(brk_tramp_lbl[pbb] != 0u32 and { brk_tramp_tgt[pbb] == bi }) { brk_tramp_lbl[pbb] } else { bb_lbl[pbb] };
-                    Vec::push(&mut body, av); Vec::push(&mut body, plbl)
+                    Vec::push(body, av); Vec::push(body, plbl)
                 }
             }
         };
@@ -471,20 +500,20 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
         for_n(blk.insts.len()) { k =>
             let inst = f.insts[blk.insts[k]];
             when(not(inst.dead) and { not(inst.res != SNO and { is_global_const[inst.res] }) }) {
-                emit_spv_inst(m, sp, f, &param_buf, &v4_outs, &val_id, &mut iface, &mut body, inst)
+                emit_spv_inst(m, sp, f, &param_buf, &v4_outs, &val_id, iface, body, inst)
             }
         };
 
         // Emit structured merge annotation BEFORE terminator!
         if(lp_merge[bi] != SNO) {
-            w3(&mut body, 246u32, bb_lbl[lp_merge[bi]], bb_lbl[lp_cont[bi]], 0u32) // OpLoopMerge
+            w3(body, 246u32, bb_lbl[lp_merge[bi]], bb_lbl[lp_cont[bi]], 0u32) // OpLoopMerge
         } else if(brk_tramp_lbl[bi] != 0u32) {
-            w2(&mut body, 247u32, brk_tramp_lbl[bi], 0u32)                         // OpSelectionMerge -> trampoline
+            w2(body, 247u32, brk_tramp_lbl[bi], 0u32)                         // OpSelectionMerge -> trampoline
         } else {
             match(blk.hint) {
                 StructHint::Selection(mbb) =>
                     when(blk.term is STerm::CondBr(_, _, _, _, _) and { mbb < nb } and { reach[mbb] } and { not(is_lp_merge[mbb]) }) {
-                        w2(&mut body, 247u32, bb_lbl[mbb], 0u32)                   // OpSelectionMerge
+                        w2(body, 247u32, bb_lbl[mbb], 0u32)                   // OpSelectionMerge
                     },
                 _ => ()
             }
@@ -492,39 +521,23 @@ fn emit_spv_entry(m: &mut SpvMod, sp: &SProg, f: &SFn, exec_model: u32) / {SpvId
 
         // Emit terminator
         match(blk.term) {
-            STerm::Unreachable => w0(&mut body, 255u32), // OpUnreachable
-            STerm::Ret(_) => w0(&mut body, 253u32),      // OpReturn
-            STerm::Br(tb, _) => w1(&mut body, 249u32, bb_lbl[tb]), // OpBranch
+            STerm::Unreachable => w0(body, 255u32), // OpUnreachable
+            STerm::Ret(_) => w0(body, 253u32),      // OpReturn
+            STerm::Br(tb, _) => w1(body, 249u32, bb_lbl[tb]), // OpBranch
             STerm::CondBr(c, tb, _, fb, _) =>
                 if(brk_tramp_lbl[bi] != 0u32) {
                     let tl = if(brk_tramp_is_t[bi]) { brk_tramp_lbl[bi] } else { bb_lbl[tb] };
                     let fl = if(brk_tramp_is_t[bi]) { bb_lbl[fb] } else { brk_tramp_lbl[bi] };
-                    w3(&mut body, 250u32, val_id[c], tl, fl);
-                    w1(&mut body, 248u32, brk_tramp_lbl[bi]); // OpLabel (selection merge trampoline)
-                    w1(&mut body, 249u32, bb_lbl[brk_tramp_tgt[bi]]) // OpBranch -> fallthrough
-                } else { w3(&mut body, 250u32, val_id[c], bb_lbl[tb], bb_lbl[fb]) },
+                    w3(body, 250u32, val_id[c], tl, fl);
+                    w1(body, 248u32, brk_tramp_lbl[bi]); // OpLabel (selection merge trampoline)
+                    w1(body, 249u32, bb_lbl[brk_tramp_tgt[bi]]) // OpBranch -> fallthrough
+                } else { w3(body, 250u32, val_id[c], bb_lbl[tb], bb_lbl[fb]) },
             STerm::Switch(v, db, _, cs) =>
-                Vec::push(&mut body, op_hdr(251u32, (3 + cs.len * 2) as u32));
-                Vec::push(&mut body, val_id[v]); Vec::push(&mut body, bb_lbl[db]);
-                for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; Vec::push(&mut body, cv as u32); Vec::push(&mut body, bb_lbl[tb]) }
+                Vec::push(body, op_hdr(251u32, (3 + cs.len * 2) as u32));
+                Vec::push(body, val_id[v]); Vec::push(body, bb_lbl[db]);
+                for_n(cs.len) { j => let (cv, tb) = f.sw_cases[cs.start + j]; Vec::push(body, cv as u32); Vec::push(body, bb_lbl[tb]) }
         }
-    };
-
-    let OpenSpvFn { fn_id: _ } = open_fn;
-    w0(&mut body, 56u32); // OpFunctionEnd
-    for_n(body.len()) { i => Vec::push(&mut m.funcs, body[i]) };
-
-    // Emit `OpEntryPoint` + `OpExecutionMode`
-    let sym = if(not(f.export_sym.is_empty())) { f.export_sym.as_str() } else { f.name.as_str() };
-    let sw = str_words(sym);
-    Vec::push(&mut m.entries, op_hdr(15u32, (3 + sw.len() + iface.len()) as u32));
-    Vec::push(&mut m.entries, exec_model);
-    Vec::push(&mut m.entries, fn_id);
-    for_n(sw.len()) { i => Vec::push(&mut m.entries, sw[i]) };
-    for_n(iface.len()) { i => Vec::push(&mut m.entries, iface[i]) };
-
-    if(exec_model == 5u32) { w5(&mut m.exec_modes, 16u32, fn_id, 17u32, 64u32, 1u32, 1u32) } // LocalSize 64 1 1
-    else when(exec_model == 4u32) { w2(&mut m.exec_modes, 16u32, fn_id, 7u32) }              // OriginUpperLeft
+    }
 }
 
 fn spv_buf_elem_ptr(m: &mut SpvMod, out: &mut Vec<u32>, gv: u32, idx_val: u32, idx_ty: STy) -> u32 / {SpvIds} {
@@ -784,15 +797,15 @@ pub fn emit_spirv_module(p: &mut Program, ctors: &Vec<String>) -> Result<Vec<u8>
     match(validate_spirv_core(p)) { Err(e) => return(Err(e), @emit_spirv_module), Ok(_) => () };
     let sp = match(build_ssa_gpu(p, ctors, true)) { Err(e) => return(Err(enrich_ssa_spv_err(e)), @emit_spirv_module), Ok(s) => s };
     let (mut next, mut err, mut words) = (1u32, String::new(), Vec::new());
+    let mut m = handle { new_spv_mod() }() { r => r, fresh_id() => let id = next; next = next + 1u32; id };
     handle {
-        let mut m = new_spv_mod();
         let has_spv_attr = any_of(sp.fns.len()) { i => sp.fns[i].export_kind >= EXP_SPIRV_COMPUTE and { sp.fns[i].export_kind <= EXP_SPIRV_FRAGMENT } };
         let mut emitted = 0usize;
         for_n(sp.fns.len()) { i =>
             let ek = sp.fns[i].export_kind;
             let model = if(ek == EXP_SPIRV_COMPUTE) { 5u32 } else if(ek == EXP_SPIRV_VERTEX) { 0u32 } else if(ek == EXP_SPIRV_FRAGMENT) { 4u32 }
                 else if(not(has_spv_attr) and { ek == EXP_GPU_KERNEL or { ek == EXP_C } }) { 5u32 } else { 99u32 };
-            when(model != 99u32) { emit_spv_entry(&mut m, &sp, &sp.fns[i], model); emitted = emitted + 1 }
+            when(model != 99u32) { emit_spv_entry(&mut m, &sp, &sp.fns[i], model, &mut next); emitted = emitted + 1 }
         };
         when(emitted == 0) { fail_spv(String::from("spirv: no `#[spirv_compute]`, `#[spirv_vertex]`, `#[spirv_fragment]`, or `#[gpu_kernel]` functions found")) };
         w1(&mut m.caps, 17u32, 1u32);
@@ -802,6 +815,6 @@ pub fn emit_spirv_module(p: &mut Program, ctors: &Vec<String>) -> Result<Vec<u8>
         Vec::append(&mut words, m.caps); Vec::append(&mut words, m.exts); w2(&mut words, 14u32, 0u32, 1u32);
         Vec::append(&mut words, m.entries); Vec::append(&mut words, m.exec_modes); Vec::append(&mut words, m.decs);
         Vec::append(&mut words, m.types_consts); Vec::append(&mut words, m.funcs)
-    }() { _ => (), fail_spv(msg) => err = msg, fresh_id() => let id = next; next = next + 1u32; id };
+    }() { _ => (), fail_spv(msg) => err = msg };
     if(not(err.is_empty())) { Err(err) } else { Ok(words_to_le_bytes(&words)) }
 }

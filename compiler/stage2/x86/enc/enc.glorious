@@ -22,7 +22,7 @@ pub const NO_FN_IDX: usize = 18446744073709551615usize;
 pub struct Reloc { pub off: usize, pub sym: String, pub fn_idx: usize, pub rtype: u32, pub addend: i64 }
 pub struct Fixup { pub patch_off: usize, pub target_lbl: usize }
 impl Use<[0, *]> for Fixup {}
-pub struct CodeBuf { pub bytes: Vec<u8>, pub relocs: Vec<Reloc>, pub labels: Vec<usize>, pub fixups: Vec<Fixup> }
+pub struct CodeBuf { pub bytes: Vec<u8>, pub relocs: Vec<Reloc>, pub labels: Vec<Option<usize>>, pub fixups: Vec<Fixup> }
 
 pub fn new_code_buf_cap(cap: usize) -> CodeBuf { CodeBuf { bytes: Vec::with_capacity(cap), relocs: Vec::new(), labels: Vec::new(), fixups: Vec::new() } }
 pub fn new_code_buf() -> CodeBuf { new_code_buf_cap(4096) }
@@ -41,12 +41,14 @@ pub fn rex(w: Bool, r: u8, x: u8, b: u8) -> u8 {
     int_or(int_or(64u8, if(w) { 8u8 } else { 0u8 }), int_or(if(r >= 8u8) { 4u8 } else { 0u8 }, int_or(if(x >= 8u8) { 2u8 } else { 0u8 }, if(b >= 8u8) { 1u8 } else { 0u8 })))
 }
 pub fn modrm(md: u8, reg: u8, rm: u8) -> u8 { int_or(int_or(int_shl(md, 6u8), int_shl(int_and(reg, 7u8), 3u8)), int_and(rm, 7u8)) }
-pub fn new_label(c: &mut CodeBuf) -> usize { let id = c.labels.len(); Vec::push(&mut c.labels, 0usize); id }
-pub fn bind_label(c: &mut CodeBuf, lbl: usize) { c.labels[lbl] = c.bytes.len() }
+pub fn new_label(c: &mut CodeBuf) -> usize { let id = c.labels.len(); Vec::push(&mut c.labels, None); id }
+pub fn bind_label(c: &mut CodeBuf, lbl: usize) { c.labels[lbl] = Some(c.bytes.len()) }
 
 pub fn patch_labels(c: &mut CodeBuf) {
     for_n(c.fixups.len()) { i =>
-        let fx = c.fixups[i]; let rel = (c.labels[fx.target_lbl] as i64) - ((fx.patch_off + 4) as i64);
+        let fx = c.fixups[i];
+        let target = c.labels[fx.target_lbl].expect("x86::enc::patch_labels: unbound label");
+        let rel = (target as i64) - ((fx.patch_off + 4) as i64);
         for_n(4) { b => c.bytes[fx.patch_off + b] = int_and(int_shr(rel, (b * 8) as i64), 255i64) as u8 }
     };
     c.fixups = Vec::new()

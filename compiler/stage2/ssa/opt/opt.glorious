@@ -15,7 +15,7 @@ use std::vec::{Vec};
 use std::hash::{HashMap, combine};
 use crate::stage2::core::{Span, INLINE_ALWAYS, INLINE_NEVER, EXP_C, EXP_GPU_KERNEL};
 use crate::stage2::ssa::ir::{
-    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SFn, SProg, SSlot, SBlock, SFrameBuf,
+    SNO, STy, SBin, SCmp, SCast, StructHint, SOp, SInst, STerm, SFn, SProg, SSlot, SBlock, SFrameBuf, MemEffect, mem_effect_eq,
     sty_eq, sty_tag, sty_bytes, sop_is_pure, sop_has_side_effect, new_sfn, sfn_block, sfn_block_param, sfn_push_args, sfn_emit
 };
 
@@ -1008,7 +1008,7 @@ fn mem_ranges_overlap(o1: i64, s1: usize, o2: i64, s2: usize) -> Bool {
     not(o1 + (s1 as i64) <= o2 or { o2 + (s2 as i64) <= o1 })
 }
 
-fn pass_local_mem(f: &mut SFn, mk: &Vec<usize>) -> Bool {
+fn pass_local_mem(f: &mut SFn, mk: &Vec<MemEffect>) -> Bool {
     let nb = f.blocks.len(); when(nb == 0) { return(false, @pass_local_mem) };
     let (nv, nbuf) = (f.val_tys.len(), f.frame_bufs.len());
     let mut has_mem = false;
@@ -1110,7 +1110,7 @@ fn pass_local_mem(f: &mut SFn, mk: &Vec<usize>) -> Bool {
                         // Potential trap: keep loads forwardable, but never DSE prior stores across a trap.
                         for_n(tbl.len()) { ti => tbl[ti].store_ii = SNO },
                     SOp::Call(cid, _) =>
-                        if(cid < mk.len() and { mk[cid] >= 1 }) {
+                        if(cid < mk.len() and { match(mk[cid]) { MemEffect::Writes => false, _ => true } }) {
                             // Pure (`memory(none)`) or read-only (`memory(read)`) call: cannot write memory!
                             // Keep cached loads forwardable, mark all entries read, and disable DSE across potential traps.
                             for_n(tbl.len()) { ti => tbl[ti].was_read = true; tbl[ti].store_ii = SNO }
@@ -1712,10 +1712,10 @@ pub fn compute_fn_purity(sp: &mut SProg) {
 fn compute_fn_purity_with(sp: &mut SProg, ext_fixed: &Vec<Bool>) {
     let n = sp.fns.len(); when(n == 0) { return((), @compute_fn_purity_with) };
     let is_ext_f = fn(i: usize) -> Bool { i < ext_fixed.len() and { ext_fixed[i] } };
-    let (mut mk, mut acyc) = (Vec::filled(n, 0usize), Vec::filled(n, false));
+    let (mut mk, mut acyc) = (Vec::filled(n, MemEffect::Writes), Vec::filled(n, false));
     for_n(n) { fi =>
         let f = &sp.fns[fi];
-        when(f.blocks.len() > 0 and { f.export_kind != crate::stage2::core::EXP_GPU_KERNEL }) { mk[fi] = 1usize; acyc[fi] = not(has_back_edge(f)) }
+        when(f.blocks.len() > 0 and { f.export_kind != crate::stage2::core::EXP_GPU_KERNEL }) { mk[fi] = MemEffect::Pure; acyc[fi] = not(has_back_edge(f)) }
     };
     let wrong_eid = find_ext_id(sp, "glo3_wrong");
     let pcode_eid = find_ext_id(sp, "glo3_panic_code");
@@ -1724,32 +1724,38 @@ fn compute_fn_purity_with(sp: &mut SProg, ext_fixed: &Vec<Bool>) {
     let (mut changed, mut it) = (true, 0usize);
     while({ changed and { it < 16 } }) {
         changed = false; it = it + 1;
-        for_n(n) { fi => when(mk[fi] > 0 or { acyc[fi] }) {
+        for_n(n) { fi => when(match(mk[fi]) { MemEffect::Writes => false, _ => true } or { acyc[fi] }) {
             let f = &sp.fns[fi];
             let (mut m, mut ac) = (mk[fi], acyc[fi]);
             for_n(f.blocks.len()) { bi => for_n(f.blocks[bi].insts.len()) { k =>
                 let inst = f.insts[f.blocks[bi].insts[k]];
                 when(not(inst.dead)) {
                     match(inst.op) {
-                        SOp::Load(_, _) => when(m == 1) { m = 2 }, SOp::AtomicLoad(_, _) => when(m == 1) { m = 2 }, SOp::MemDiffer(_, _, _) => when(m == 1) { m = 2 },
-                        SOp::Store(_, _, _) => m = 0, SOp::Memcpy(_, _, _) => m = 0, SOp::Alloc(_, _) => m = 0, SOp::Free(_) => m = 0, SOp::Realloc(_, _, _) => m = 0,
-                        SOp::AtomicStore(_, _, _) => m = 0, SOp::AtomicCas(_, _, _, _) => m = 0, SOp::AtomicRmw(_, _, _, _) => m = 0, SOp::AtomicFence => m = 0, SOp::GpuMem(_, _) => m = 0,
+                        SOp::Load(_, _) => when(match(m) { MemEffect::Pure => true, _ => false }) { m = MemEffect::ReadOnly },
+                        SOp::AtomicLoad(_, _) => when(match(m) { MemEffect::Pure => true, _ => false }) { m = MemEffect::ReadOnly },
+                        SOp::MemDiffer(_, _, _) => when(match(m) { MemEffect::Pure => true, _ => false }) { m = MemEffect::ReadOnly },
+                        SOp::Store(_, _, _) => m = MemEffect::Writes, SOp::Memcpy(_, _, _) => m = MemEffect::Writes, SOp::Alloc(_, _) => m = MemEffect::Writes, SOp::Free(_) => m = MemEffect::Writes, SOp::Realloc(_, _, _) => m = MemEffect::Writes,
+                        SOp::AtomicStore(_, _, _) => m = MemEffect::Writes, SOp::AtomicCas(_, _, _, _) => m = MemEffect::Writes, SOp::AtomicRmw(_, _, _, _) => m = MemEffect::Writes, SOp::AtomicFence => m = MemEffect::Writes, SOp::GpuMem(_, _) => m = MemEffect::Writes,
                         SOp::CheckedBin(_, _, _) => ac = false,
-                        SOp::CallExt(eid, _) => if(eid == wrong_eid or { eid == pcode_eid } or { eid == poob_eid } or { eid == pat_eid }) { ac = false } else { m = 0; ac = false },
-                        SOp::CallInd(_, _) => m = 0; ac = false,
+                        SOp::CallExt(eid, _) => if(eid == wrong_eid or { eid == pcode_eid } or { eid == poob_eid } or { eid == pat_eid }) { ac = false } else { m = MemEffect::Writes; ac = false },
+                        SOp::CallInd(_, _) => m = MemEffect::Writes; ac = false,
                         SOp::Call(cid, _) =>
-                            if(cid >= n or { cid == fi } or { is_ext_f(cid) }) { m = 0; ac = false }
-                            else { let cm = mk[cid]; if(cm == 0) { m = 0 } else when(cm == 2 and { m == 1 }) { m = 2 }; when(not(acyc[cid])) { ac = false } },
+                            if(cid >= n or { cid == fi } or { is_ext_f(cid) }) { m = MemEffect::Writes; ac = false }
+                            else { match(mk[cid]) {
+                                MemEffect::Writes => m = MemEffect::Writes,
+                                MemEffect::ReadOnly => when(match(m) { MemEffect::Pure => true, _ => false }) { m = MemEffect::ReadOnly },
+                                MemEffect::Pure => ()
+                            }; when(not(acyc[cid])) { ac = false } },
                         _ => ()
                     }
                 }
             } };
-            when(m != mk[fi]) { mk[fi] = m; changed = true };
+            when(not(mem_effect_eq(m, mk[fi]))) { mk[fi] = m; changed = true };
             when(ac != acyc[fi]) { acyc[fi] = ac; changed = true }
         } }
     };
     for_n(n) { fi =>
-        if(is_ext_f(fi)) { sp.fns[fi].mem_kind = 0; sp.fns[fi].is_acyclic = false }
+        if(is_ext_f(fi)) { sp.fns[fi].mem_kind = MemEffect::Writes; sp.fns[fi].is_acyclic = false }
         else { sp.fns[fi].mem_kind = mk[fi]; sp.fns[fi].is_acyclic = acyc[fi] }
     }
 }
@@ -2720,7 +2726,7 @@ fn pass_checked_opt(f: &mut SFn, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, a
 
 // ---------------------------------------------------------------- Pipeline Drivers
 
-fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
+fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<MemEffect>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
     let _ = pass_simplify(f);
     let _ = pass_cfg_cleanup(f);
     when(not(large)) { let _ = pass_local_mem(f, mk); () };
@@ -2753,7 +2759,7 @@ fn opt_sfn_full(f: &mut SFn, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_
     pass_compact_blocks(f)
 }
 
-pub fn opt_sfn_ex(f: &mut SFn, large: Bool) { let (no_pa, no_mk, no_cf, no_pe): (Vec<Bool>, Vec<usize>, Vec<Bool>, Vec<Bool>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new()); opt_sfn_full(f, large, &no_pa, &no_mk, &no_cf, &no_pe, SNO, SNO, SNO, SNO, SNO) }
+pub fn opt_sfn_ex(f: &mut SFn, large: Bool) { let (no_pa, no_mk, no_cf, no_pe): (Vec<Bool>, Vec<MemEffect>, Vec<Bool>, Vec<Bool>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new()); opt_sfn_full(f, large, &no_pa, &no_mk, &no_cf, &no_pe, SNO, SNO, SNO, SNO, SNO) }
 pub fn opt_sfn(f: &mut SFn) { opt_sfn_ex(f, false) }
 
 // Peel a void self-recursive function's entry null-pointer guard (`if (*param_k == null) return`)
@@ -2861,7 +2867,7 @@ fn pass_peel_rec_null_guard(f: &mut SFn) -> Bool {
 // `ctpop` idiom + checked-overflow/IV hoisting + linear heap reuse + dead heap-alloc elimination.
 fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, alloc_eid: usize, alloc_z_eid: usize, env_alloc_eid: usize, free_eid: usize, wrong_eid: usize) {
     when(f.blocks.len() == 0) { return((), @opt_sfn_llvm) };
-    let (no_pa, no_mk): (Vec<Bool>, Vec<usize>) = (Vec::new(), Vec::new());
+    let (no_pa, no_mk): (Vec<Bool>, Vec<MemEffect>) = (Vec::new(), Vec::new());
     let _ = pass_simplify(f);
     let _ = pass_cfg_cleanup(f);
     when(not(large)) { let _ = pass_local_mem(f, &no_mk); () };
@@ -2914,7 +2920,7 @@ fn opt_sfn_llvm(f: &mut SFn, large: Bool, cold_fns: &Vec<Bool>, panic_eids: &Vec
     pass_compact_blocks(f)
 }
 
-fn inline_tiny_sprog(sp: &mut SProg, max_insts: usize, allow_multi: Bool, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
+fn inline_tiny_sprog(sp: &mut SProg, max_insts: usize, allow_multi: Bool, large: Bool, pa: &Vec<Bool>, mk: &Vec<MemEffect>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
     let n = sp.fns.len();
     let mut tiny_idx = Vec::filled(n, SNO);
     let mut tiny_fns: Vec<TinyFn> = Vec::new();
@@ -2965,7 +2971,7 @@ fn prune_unreachable_fns(sp: &mut SProg) {
     } }
 }
 
-fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) -> Vec<Vec<SFn>> {
+fn opt_chunks_par(mut chunks: Vec<Vec<SFn>>, large: Bool, pa: &Vec<Bool>, mk: &Vec<MemEffect>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) -> Vec<Vec<SFn>> {
     let n = chunks.len();
     if(n <= 1) {
         when(n == 1) { for_n(chunks[0].len()) { i =>
@@ -3162,9 +3168,9 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
     };
     let (pa, mk) = if(not(large) and { not(for_llvm) }) {
         compute_fn_purity(sp);
-        (map_n(n) { i => sp.fns[i].mem_kind == 1 and { sp.fns[i].is_acyclic } }, map_n(n) { i => sp.fns[i].mem_kind })
+        (map_n(n) { i => match(sp.fns[i].mem_kind) { MemEffect::Pure => true, _ => false } and { sp.fns[i].is_acyclic } }, map_n(n) { i => sp.fns[i].mem_kind })
     } else { (Vec::new(), Vec::new()) };
-    let cold_fns = map_n(n) { i => int_and(sp.fns[i].inline_hint, 4usize) != 0 };
+    let cold_fns = map_n(n) { i => sp.fns[i].cold };
     if(n >= 128 and { os_available_parallelism() > 1i64 }) {
         let mut fns = replace(&mut sp.fns, Vec::new());
         let nc0 = (os_available_parallelism() as usize) * 2;
@@ -3226,8 +3232,8 @@ pub fn opt_sprog_selective(sp: &mut SProg, ext_fixed: &Vec<Bool>, total_live: us
         let nm = sp.ext_names[ei].as_str();
         nm == "glo3_wrong" or { nm == "glo3_panic_code" } or { nm == "glo3_panic_oob" } or { nm == "glo3_panic_at" }
     };
-    let (pa, mk): (Vec<Bool>, Vec<usize>) = (Vec::new(), Vec::new());
-    let cold_fns = map_n(n) { i => int_and(sp.fns[i].inline_hint, 4usize) != 0 };
+    let (pa, mk): (Vec<Bool>, Vec<MemEffect>) = (Vec::new(), Vec::new());
+    let cold_fns = map_n(n) { i => sp.fns[i].cold };
     let mut live_ids: Vec<usize> = Vec::new();
     for_n(n) { fi => when(sp.fns[fi].blocks.len() > 0) { Vec::push(&mut live_ids, fi) } };
     if(live_ids.len() >= 32 and { os_available_parallelism() > 1i64 }) {

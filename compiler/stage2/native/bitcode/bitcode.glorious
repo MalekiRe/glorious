@@ -66,12 +66,17 @@ fn w_align32(w: &mut BcWriter) {
     if(w.bits > 0) { Vec::push(&mut w.bytes, int_and(w.acc, 255u64) as u8); w.acc = 0u64; w.bits = 0 } else { () };
     while({ w.bytes.len() % 4 != 0 }) { Vec::push(&mut w.bytes, 0u8) }
 }
-fn w_enter(w: &mut BcWriter, block_id: usize, new_abw: usize) -> (usize, usize) {
+// Linear `Use<[1, 1]>` LLVM bitstream block handle: every `w_enter` MUST be paired with `w_exit`!
+struct BcBlock { old_abw: usize, size_off: usize }
+impl Use<[1, 1]> for BcBlock {}
+
+fn w_enter(w: &mut BcWriter, block_id: usize, new_abw: usize) -> BcBlock {
     w_bits_raw(w, 1u64, w.abw); w_vbr(w, block_id as u64, 8); w_vbr(w, new_abw as u64, 4); w_align32(w);
     let size_off = w.bytes.len(); for_n(4) { _ => Vec::push(&mut w.bytes, 0u8) };
-    let old = w.abw; w.abw = new_abw; (old, size_off)
+    let old = w.abw; w.abw = new_abw; BcBlock { old_abw: old, size_off: size_off }
 }
-fn w_exit(w: &mut BcWriter, old_abw: usize, size_off: usize) {
+fn w_exit(w: &mut BcWriter, blk: BcBlock) {
+    let BcBlock { old_abw, size_off } = blk;
     w_bits_raw(w, 0u64, w.abw); w_align32(w);
     let words = ((w.bytes.len() - size_off - 4) / 4) as u64;
     for_n(4) { k => w.bytes[size_off + k] = int_and(int_shr(words, (k * 8) as u64), 255u64) as u8 };
@@ -440,7 +445,7 @@ fn push_lc(lc: &mut Vec<BcConst>, c: BcConst) -> usize { let id = lc.len(); Vec:
 fn encode_const_list(w: &mut BcWriter, cs: &Vec<BcConst>, ti8: usize, range_vals: &Vec<usize>) {
     let has_ranges = range_vals.len() > 0;
     when(cs.len() > 0 or { has_ranges }) {
-        let ((ob, so), mut cur_ty) = (w_enter(w, 11, 4), BC_NONE);
+        let (blk, mut cur_ty) = (w_enter(w, 11, 4), BC_NONE);
         for_n(cs.len()) { i =>
             let (c, ct) = (&cs[i], const_ty(&cs[i]));
             when(ct != cur_ty) { w_rec1(w, 1, ct as u64); cur_ty = ct };
@@ -456,7 +461,7 @@ fn encode_const_list(w: &mut BcWriter, cs: &Vec<BcConst>, ti8: usize, range_vals
             when(cur_ty != ti8) { w_rec1(w, 1, ti8 as u64) }; w_rec0(w, 2);
             for_n(range_vals.len()) { k => w_rec1(w, 4, svbr_i64(if(range_vals[k] >= 128) { (range_vals[k] as i64) - 256i64 } else { range_vals[k] as i64 })) }
         };
-        w_exit(w, ob, so)
+        w_exit(w, blk)
     }
 }
 
@@ -524,7 +529,7 @@ where FR: Fn<(IrSym,), Output = usize>
     };
     let has_ranges = range_vals.len() > 0;
     let inst_base = base_c + lc.len() + (if(has_ranges) { 1 + range_vals.len() } else { 0 });
-    let (ob, so) = w_enter(w, 12, 4);
+    let blk = w_enter(w, 12, 4);
     w_rec1(w, 1, n_bbs as u64);
     encode_const_list(w, &lc, m.ty_i8, &range_vals);
     let (rzero_vid, mut range_md_ids) = (base_c + lc.len(), Vec::new());
@@ -533,7 +538,7 @@ where FR: Fn<(IrSym,), Output = usize>
     let has_dbg_declares = has_dbg and { body.dbg_declares.len() > 0 };
     let mut dbg_rec_slots: Vec<(usize, usize, usize, Bool)> = Vec::new();
     when(has_ranges or { has_dbg_declares }) {
-        let ((mob, mso), mut next_md) = (w_enter(w, 15, 4), md_base);
+        let (mblk, mut next_md) = (w_enter(w, 15, 4), md_base);
         when(has_ranges) {
             let rzero_md = next_md;
             w_rec2(w, 2, m.ty_i8 as u64, rzero_vid as u64);
@@ -578,7 +583,7 @@ where FR: Fn<(IrSym,), Output = usize>
                 }
             }
         };
-        w_exit(w, mob, mso)
+        w_exit(w, mblk)
     };
     let (mut cur, mut sw_pos) = (inst_base, 0usize);
     let emit_inst = fn(m: &mut BcMod, w: &mut BcWriter, cur: &mut usize, sw_pos: &mut usize, inst: &IrInst) {
@@ -671,16 +676,16 @@ where FR: Fn<(IrSym,), Output = usize>
         }
     };
     when(has_ranges or { has_dbg }) {
-        let (aob, aso) = w_enter(w, 16, 3);
+        let ablk = w_enter(w, 16, 3);
         when(has_dbg) { w_rec2(w, 11, 0u64, body.dbg_sp_md as u64) };
         for_n(range_insts.len()) { k => let (iidx, rhi) = range_insts[k]; let ri = find_idx(range_vals.len()) { j => range_vals[j] == rhi } else { 0 }; w_rec3(w, 11, iidx as u64, 4u64, range_md_ids[ri] as u64) };
-        w_exit(w, aob, aso)
+        w_exit(w, ablk)
     };
-    w_exit(w, ob, so)
+    w_exit(w, blk)
 }
 
 fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
-    let (ob, so) = w_enter(w, 17, 4); w_rec1(w, 1, tys.len() as u64);
+    let blk = w_enter(w, 17, 4); w_rec1(w, 1, tys.len() as u64);
     for_n(tys.len()) { i => match(&tys[i]) {
         BcTy::Void => w_rec0(w, 2), BcTy::Float => w_rec0(w, 3), BcTy::Double => w_rec0(w, 4), BcTy::Ptr => w_rec1(w, 25, 0u64),
         BcTy::Int(bits) => w_rec1(w, 7, *bits as u64), BcTy::Array(len, el) => w_rec2(w, 11, *len as u64, *el as u64),
@@ -688,11 +693,11 @@ fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
         BcTy::Struct(fs) => w_rec_hdr(w, 18, 1 + fs.len()); w_vbr6(w, 0u64); for_n(fs.len()) { k => w_vbr6(w, fs[k] as u64) },
         BcTy::Fn(va, r, ps) => w_rec_hdr(w, 21, 2 + ps.len()); w_vbr6(w, if(*va) { 1u64 } else { 0u64 }); w_vbr6(w, *r as u64); for_n(ps.len()) { k => w_vbr6(w, ps[k] as u64) }
     } };
-    w_exit(w, ob, so)
+    w_exit(w, blk)
 }
 fn encode_attrs(w: &mut BcWriter, m: &BcMod) {
     when(m.attr_groups.len() > 0) {
-        let (ob, so) = w_enter(w, 10, 3);
+        let blk = w_enter(w, 10, 3);
         for_n(m.attr_groups.len()) { i =>
             let (g, mut ops) = (&m.attr_groups[i], Vec::with_capacity(2 + m.attr_groups[i].attrs.len() * 3));
             Vec::push(&mut ops, (i + 1) as u64); Vec::push(&mut ops, g.slot);
@@ -702,26 +707,31 @@ fn encode_attrs(w: &mut BcWriter, m: &BcMod) {
             } };
             w_rec(w, 3, &ops)
         };
-        w_exit(w, ob, so)
+        w_exit(w, blk)
     };
     when(m.attr_sets.len() > 0) {
-        let (ob, so) = w_enter(w, 9, 3);
+        let blk = w_enter(w, 9, 3);
         for_n(m.attr_sets.len()) { i => let gs = &m.attr_sets[i]; w_rec_hdr(w, 2, gs.len()); for_n(gs.len()) { j => w_vbr6(w, gs[j] as u64) } };
-        w_exit(w, ob, so)
+        w_exit(w, blk)
     }
 }
 fn encode_strtab(w: &mut BcWriter, blob: &Vec<u8>) {
-    let (ob, so) = w_enter(w, 23, 3);
+    let blk = w_enter(w, 23, 3);
     w_bits(w, 2u64, w.abw); w_vbr(w, 2u64, 5); w_bits(w, 1u64, 1); w_vbr(w, 1u64, 8); w_bits(w, 0u64, 1); w_bits(w, 5u64, 3);
     w_bits(w, 4u64, w.abw); w_vbr6(w, blob.len() as u64); w_align32(w);
-    for_n(blob.len()) { i => Vec::push(&mut w.bytes, blob[i]) }; w_align32(w); w_exit(w, ob, so)
+    for_n(blob.len()) { i => Vec::push(&mut w.bytes, blob[i]) }; w_align32(w); w_exit(w, blk)
 }
 fn push_strtab(st: &mut Vec<u8>, s: &str) -> (u64, u64) {
     let (off, bs) = (st.len() as u64, s.as_bytes()); for_n(bs.len()) { i => Vec::push(st, bs[i]) }; (off, bs.len() as u64)
 }
 
 fn encode_mod_debug_md(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
-    let (ob, so) = w_enter(w, 15, 4);
+    let blk = w_enter(w, 15, 4);
+    encode_mod_debug_md_body(w, m, n_gv_fn);
+    w_exit(w, blk)
+}
+
+fn encode_mod_debug_md_body(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
     // Slots 0..2: static strings
     w_rec_str(w, 1, "glorious2");
     w_rec_str(w, 1, "Dwarf Version");
@@ -861,14 +871,13 @@ fn encode_mod_debug_md(w: &mut BcWriter, m: &BcMod, n_gv_fn: usize) {
     w_rec_str(w, 4, "llvm.dbg.cu");
     w_rec1(w, 10, cu_slot as u64);
     w_rec_str(w, 4, "llvm.module.flags");
-    w_rec2(w, 10, 6u64, 7u64);
-    w_exit(w, ob, so)
+    w_rec2(w, 10, 6u64, 7u64)
 }
 
 pub fn encode_module_with_bodies(m: &BcMod, fn_bytes: &Vec<u8>) -> Vec<u8> {
     let mut w = new_writer(m.globals.len() * 64 + m.fns.len() * 64 + fn_bytes.len() + 16384);
-    let (iob, iso) = w_enter(&mut w, 13, 5); w_rec_str(&mut w, 1, "LLVM22.1.6"); w_rec1(&mut w, 2, 0u64); w_exit(&mut w, iob, iso);
-    let (mut strtab, (mob, mso)) = (Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096), w_enter(&mut w, 8, 3));
+    let iblk = w_enter(&mut w, 13, 5); w_rec_str(&mut w, 1, "LLVM22.1.6"); w_rec1(&mut w, 2, 0u64); w_exit(&mut w, iblk);
+    let (mut strtab, mblk) = (Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096), w_enter(&mut w, 8, 3));
     w_rec1(&mut w, 1, 2u64);
     when(not(m.triple.is_empty())) { w_rec_str(&mut w, 2, m.triple.as_str()) };
     when(not(m.datalayout.is_empty())) { w_rec_str(&mut w, 3, m.datalayout.as_str()) };
@@ -889,11 +898,11 @@ pub fn encode_module_with_bodies(m: &BcMod, fn_bytes: &Vec<u8>) -> Vec<u8> {
         for_n(9) { _ => w_vbr6(&mut w, 0u64) }
     };
     let no_ranges: Vec<usize> = Vec::new(); encode_const_list(&mut w, &m.consts, m.ty_i8, &no_ranges);
-    let (kob, kso) = w_enter(&mut w, 22, 3);
+    let kblk = w_enter(&mut w, 22, 3);
     when(m.dbg_enabled) { w_rec4(&mut w, 6, 0u64, 100u64, 98u64, 103u64) };
     w_rec6(&mut w, 6, 4u64, 114u64, 97u64, 110u64, 103u64, 101u64);
-    w_exit(&mut w, kob, kso);
+    w_exit(&mut w, kblk);
     when(m.dbg_enabled and { m.dbg_files.len() > 0 }) { encode_mod_debug_md(&mut w, m, n_gv_fn) };
     for_n(fn_bytes.len()) { i => Vec::push(&mut w.bytes, fn_bytes[i]) };
-    w_exit(&mut w, mob, mso); encode_strtab(&mut w, &strtab); w.bytes
+    w_exit(&mut w, mblk); encode_strtab(&mut w, &strtab); w.bytes
 }

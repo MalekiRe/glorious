@@ -19,7 +19,7 @@ use crate::stage2::core::{
 use crate::stage2::native::analysis::{
     NO, bm2_has, sig_of, drop_of, clause_at, get_bool, walk_anf, fn_size, refs, laids_vec, caps_of
 };
-use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo, sty_eq, sty_bytes, i64_bits, build_ssa_full, build_ssa_full_prepared};
+use crate::stage2::ssa::{SNO, STy, SBin, SCmp, SCast, SOp, STerm, SFn, SProg, MemEffect, SCallLoc, SDbgField, SDbgType, SFnDebug, SDebugInfo, sty_eq, sty_bytes, i64_bits, build_ssa_full, build_ssa_full_prepared};
 use crate::stage2::ssa::full::{FullProg, FullProgState, SelectiveSsaResult, prepare_full_prog_state, lower_selective_to_ssa, lower_full_to_ssa_debug};
 use crate::stage2::ssa::opt::{opt_sprog_for_llvm, opt_sprog_selective};
 use crate::stage2::native::opt::{prepare_module_base_debug};
@@ -2523,7 +2523,7 @@ fn emit_shard_bc_ex(
         let scan_ok = not(local_ai_only) or { in_shard[fi] };
         let f = &sp.fns[fi];
         when(scan_ok and { f.blocks.len() > 0 } and { not(is_exported_sfn(f)) } and { not(calls_self[fi]) }
-             and { int_and(f.inline_hint, 4usize) == 0 } and { int_and(f.inline_hint, 3usize) != INLINE_NEVER }) {
+             and { not(f.cold) } and { int_and(f.inline_hint, 3usize) != INLINE_NEVER }) {
             let mut calls_atomic_helper = false;
             let mut calls_own_caller = false;
             let sc = sole_caller[fi];
@@ -2583,12 +2583,12 @@ fn emit_shard_bc_ex(
         } };
         let (n_p_eff, fty, cc) = (pts.len(), ty_fn(&mut m, false, rt, pts), if(fi < use_fastcc.len() and { use_fastcc[fi] }) { CC_FAST } else { CC_C });
         let link = if(is_avail) { LINK_AVAIL_EXT } else if(not(is_def) or { is_exp } or { multi_shard and { ext_ref[fi] } }) { LINK_EXTERNAL } else { LINK_INTERNAL };
-        let is_cold = int_and(f.inline_hint, 4usize) != 0;
+        let is_cold = f.cold;
         let use_auto_ai = is_def and { auto_ai_atom[fi] or { auto_ai_loop[fi] and { link == LINK_INTERNAL or { link == LINK_AVAIL_EXT } or { pure_leaf[fi] } } } };
         let fn_h = if(is_cold) { if(not(f.is_unw_ret)) { 5usize } else { 2usize } }
             else if(int_and(f.inline_hint, 3usize) == INLINE_NEVER) { 4usize }
             else if(int_and(f.inline_hint, 3usize) == INLINE_ALWAYS or { use_auto_ai }) { 3usize } else { 0usize };
-        let mk = if(f.mem_kind == 1) { if(f.is_acyclic) { 4usize } else { 1usize } } else if(f.mem_kind == 2) { if(f.is_acyclic) { 5usize } else { 2usize } } else { 0usize };
+        let mk = match(f.mem_kind) { MemEffect::Pure => if(f.is_acyclic) { 4usize } else { 1usize }, MemEffect::ReadOnly => if(f.is_acyclic) { 5usize } else { 2usize }, MemEffect::Writes => 0usize };
         let ret_noundef = not(is_exp) and { is_scalar_or_ptr_ir(eff_rty) };
         let aid = intern_fn_attrs(&mut m, if(is_def or { is_cold }) { fn_h } else { 0 }, mk, ret_noundef, &pa);
         fn_vid[fi] = n_globals + add_fn(&mut m, BcFn { name: sfn_sym_name(f), fn_ty: fty, ret_ty: rt, n_params: n_p_eff, cc: cc, is_proto: not(is_def), linkage: link, attr_id: aid });
@@ -2979,7 +2979,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
         for_n(n_live) { li =>
             let fi = live_fns[li]; let (sk, es, f) = (shard_of[fi], &edges[fi], &sp.fns[fi]);
             for_n(es.len()) { i => when(shard_of[es[i]] != sk) { ext_ref[es[i]] = true } };
-            let (ih, cold) = (int_and(f.inline_hint, 3usize), int_and(f.inline_hint, 4usize) != 0);
+            let (ih, cold) = (int_and(f.inline_hint, 3usize), f.cold);
             let is_std_m = is_stdlib_mod(owner_mod[fi].as_str());
             let allow_cross_avail = is_std_m or { es.len() == 0 };
             let want_avail = if(opt_level == 0) {
@@ -3014,7 +3014,7 @@ pub fn emit_sprog_bc_shards_full(sp: &SProg, names: &Vec<String>, n_shards: usiz
                     let v = es[i];
                     when(not(pure_leaf[v])) {
                         let vf = &sp.fns[v];
-                        let (vih, vcold) = (int_and(vf.inline_hint, 3usize), int_and(vf.inline_hint, 4usize) != 0);
+                        let (vih, vcold) = (int_and(vf.inline_hint, 3usize), vf.cold);
                         let is_synth = vf.core_id < names.len() and { not(names[vf.core_id].is_empty()) } and { names[vf.core_id].as_bytes()[0] == 37u8 };
                         let not_shared_meta = owner_mod[v].as_str() != "__drop" and { owner_mod[v].as_str() != "__reflect" };
                         when(is_synth and { not_shared_meta } and { not(is_exported_sfn(vf)) } and { not(taken[v]) }
