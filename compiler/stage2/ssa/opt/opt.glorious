@@ -1937,7 +1937,7 @@ fn clone_block_insts(f: &mut SFn, dst_bb: usize, c: &TinyFn, src_bb: usize, vm: 
 fn is_single_always_inlinable(f: &SFn, self_id: usize) -> Bool {
     let nb = f.blocks.len();
     let ih = int_and(f.inline_hint, 3usize);
-    let is_cold = int_and(f.inline_hint, 4usize) != 0;
+    let is_cold = f.cold;
     when(nb == 0 or { nb > 24 } or { ih == INLINE_NEVER } or { is_cold } or { f.export_kind == EXP_GPU_KERNEL }) {
         return(false, @is_single_always_inlinable)
     };
@@ -3676,7 +3676,7 @@ fn pass_noreturn_prune(sp: &mut SProg, panic_eids: &Vec<Bool>) -> Vec<Bool> {
     nr
 }
 
-fn inline_always_single_sprog(sp: &mut SProg, large: Bool, pa: &Vec<Bool>, mk: &Vec<usize>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
+fn inline_always_single_sprog(sp: &mut SProg, large: Bool, pa: &Vec<Bool>, mk: &Vec<MemEffect>, cold_fns: &Vec<Bool>, panic_eids: &Vec<Bool>, ae: usize, aze: usize, eae: usize, fe: usize, we: usize, for_llvm: Bool) {
     let n = sp.fns.len();
     let mut call_cnt = Vec::filled(n, 0usize);
     let mut addr_taken = Vec::filled(n, false);
@@ -3731,7 +3731,7 @@ fn run_opt_sprog(sp: &mut SProg, for_llvm: Bool) {
         compute_fn_purity(sp);
         (map_n(n) { i => match(sp.fns[i].mem_kind) { MemEffect::Pure => true, _ => false } and { sp.fns[i].is_acyclic } }, map_n(n) { i => sp.fns[i].mem_kind })
     } else { (Vec::new(), Vec::new()) };
-    let cold_fns = map_n(n) { i => sp.fns[i].cold };
+    let mut cold_fns = map_n(n) { i => sp.fns[i].cold };
     if(n >= 128 and { os_available_parallelism() > 1i64 }) {
         let mut fns = replace(&mut sp.fns, Vec::new());
         let nc0 = (os_available_parallelism() as usize) * 2;
