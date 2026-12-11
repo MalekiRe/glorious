@@ -1,20 +1,25 @@
 // glorious_grep — Multi-Threaded `ripgrep`-Style Fast Search CLI in Idiomatic Glorious
 //
 // Usage:
-//   glorious_grep [-i] [-n] [-c] [-r] [-F] [-j WORKERS] [--color=always|never] <pattern> <path...>
+//   glorious_grep [-i] [-n] [-c] [-v] [-l] [-I] [-r] [-F] [-E] [-j WORKERS] [--color=always|never] <pattern> <path...>
 //
 // Features:
 //   - Literal fast-path byte scanner (zero-allocation &[u8] inner loop, ASCII case-folding for -i)
-//   - Linear-time O(n * m) Thompson NFA regex engine (UTF-8 `.`, ^, $, *, +, ?, (...), [...], |, \ escapes)
-//   - Recursive sorted directory walking (-r) skipping binary files & .git cleanly
+//   - Linear-time O(n * m) UTF-8 Thompson NFA / PikeVM regex engine
+//     (full Unicode scalar-value `.`, `[...]`, `[^...]`, `^`, `$`, `*`, `+`, `?`, `(...)`, `|`, `\` escapes)
+//   - GNU-grep-compatible binary file handling:
+//       * Default: matching binary files report `Binary file <path> matches` (exit 0);
+//                  non-matching binary files exit 1 with no output; `-c` counts matching lines; `-l` lists path.
+//       * `-I`: skip binary files cleanly (0 matches; `-Ic` prints 0 and exits 1).
+//   - Recursive directory walking (`-r`) skipping `.git` cleanly
 //   - Multi-threaded OS-parallel file scanning via `std::thread::{spawn_os, join_os}`
 //   - Clean ANSI colored output (magenta path, green line number, bold red match highlight)
 //   - Standard grep exit codes: 0 = matched, 1 = no match, 2 = error
-//   - 100% safe Glorious (zero `unsafe` blocks)
+//   - 100% safe Glorious (zero raw memory blocks)
 
 use std::env::{args, var};
 use std::fs::{read, metadata, read_dir_recursive, Metadata, FileType, DirEntry};
-use std::host::{run_host, print, println, eprintln, exit};
+use std::host::{run_host, println, eprintln, exit};
 use std::mem::{swap};
 use std::thread::{spawn_os, join_os, OsThread, Mutex, lock};
 use std::vec::{Vec};
@@ -25,6 +30,9 @@ struct Config {
     ignore_case: Bool,
     line_numbers: Bool,
     count_only: Bool,
+    invert_match: Bool,
+    files_with_matches: Bool,
+    skip_binary: Bool,
     recursive: Bool,
     fixed_strings: Bool,
     color: Bool,
@@ -44,12 +52,16 @@ struct FileResult {
     matches: Vec<MatchLine>,
     count: usize,
     err_msg: String,
+    is_binary: Bool,
     skipped_binary: Bool
 }
 
 // ================================================================
-// Fast Byte / ASCII Helpers
+// Fast Byte / ASCII & UTF-8 Helpers
 // ================================================================
+
+const MAX_UNICODE_SCALAR: u32 = 1114111u32; // U+10FFFF
+const INVALID_CP_BASE: u32 = 2097152u32;    // 0x200000 sentinel for invalid UTF-8 bytes
 
 #[inline(always)]
 fn ascii_lower(b: u8) -> u8 {
@@ -62,17 +74,89 @@ fn byte_eq(a: u8, b: u8, ignore_case: Bool) -> Bool {
 }
 
 #[inline(always)]
-fn ascii_toggle_case(b: u8) -> u8 {
-    if(b >= 65u8 and { b <= 90u8 }) { b + 32u8 }
-    else if(b >= 97u8 and { b <= 122u8 }) { b - 32u8 }
-    else { b }
+fn ascii_lower_u32(cp: u32) -> u32 {
+    if(cp >= 65u32 and { cp <= 90u32 }) { cp + 32u32 } else { cp }
+}
+
+#[inline(always)]
+fn ascii_toggle_case_u32(cp: u32) -> u32 {
+    if(cp >= 65u32 and { cp <= 90u32 }) { cp + 32u32 }
+    else if(cp >= 97u32 and { cp <= 122u32 }) { cp - 32u32 }
+    else { cp }
+}
+
+fn decode_utf8_slow_at(bs: &[u8], base: usize, len: usize, pos: usize, b0: u8) -> (u32, usize) {
+    if(b0 >= 194u8 and { b0 <= 223u8 } and { pos + 1usize < len }) {
+        let b1 = bs[base + pos + 1usize];
+        if(b1 >= 128u8 and { b1 <= 191u8 }) {
+            let cp = int_or(
+                int_shl(int_and(b0 as u32, 31u32), 6u32),
+                int_and(b1 as u32, 63u32)
+            );
+            (cp, 2usize)
+        } else {
+            (INVALID_CP_BASE + (b0 as u32), 1usize)
+        }
+    } else if(b0 >= 224u8 and { b0 <= 239u8 } and { pos + 2usize < len }) {
+        let b1 = bs[base + pos + 1usize];
+        let b2 = bs[base + pos + 2usize];
+        let b1_ok = if(b0 == 224u8) { b1 >= 160u8 and { b1 <= 191u8 } }
+                    else if(b0 == 237u8) { b1 >= 128u8 and { b1 <= 159u8 } }
+                    else { b1 >= 128u8 and { b1 <= 191u8 } };
+        if(b1_ok and { b2 >= 128u8 } and { b2 <= 191u8 }) {
+            let cp = int_or(
+                int_or(
+                    int_shl(int_and(b0 as u32, 15u32), 12u32),
+                    int_shl(int_and(b1 as u32, 63u32), 6u32)
+                ),
+                int_and(b2 as u32, 63u32)
+            );
+            (cp, 3usize)
+        } else {
+            (INVALID_CP_BASE + (b0 as u32), 1usize)
+        }
+    } else if(b0 >= 240u8 and { b0 <= 244u8 } and { pos + 3usize < len }) {
+        let b1 = bs[base + pos + 1usize];
+        let b2 = bs[base + pos + 2usize];
+        let b3 = bs[base + pos + 3usize];
+        let b1_ok = if(b0 == 240u8) { b1 >= 144u8 and { b1 <= 191u8 } }
+                    else if(b0 == 244u8) { b1 >= 128u8 and { b1 <= 143u8 } }
+                    else { b1 >= 128u8 and { b1 <= 191u8 } };
+        if(b1_ok and { b2 >= 128u8 } and { b2 <= 191u8 } and { b3 >= 128u8 } and { b3 <= 191u8 }) {
+            let cp = int_or(
+                int_or(
+                    int_shl(int_and(b0 as u32, 7u32), 18u32),
+                    int_shl(int_and(b1 as u32, 63u32), 12u32)
+                ),
+                int_or(
+                    int_shl(int_and(b2 as u32, 63u32), 6u32),
+                    int_and(b3 as u32, 63u32)
+                )
+            );
+            (cp, 4usize)
+        } else {
+            (INVALID_CP_BASE + (b0 as u32), 1usize)
+        }
+    } else {
+        (INVALID_CP_BASE + (b0 as u32), 1usize)
+    }
+}
+
+#[inline(always)]
+fn decode_utf8(bs: &[u8], pos: usize) -> (u32, usize) {
+    let b0 = bs[pos];
+    if(b0 < 128u8) {
+        (b0 as u32, 1usize)
+    } else {
+        decode_utf8_slow_at(bs, 0usize, bs.len(), pos, b0)
+    }
 }
 
 fn is_binary_buffer(data: &[u8]) -> Bool {
-    let limit = if(data.len() < 8192usize) { data.len() } else { 8192usize };
+    let n = data.len();
     let mut i = 0usize;
     let mut found_nul = false;
-    while({ i < limit and { not(found_nul) } }) {
+    while({ i < n and { not(found_nul) } }) {
         when(data[i] == 0u8) { found_nul = true };
         i = i + 1usize
     };
@@ -134,31 +218,51 @@ fn find_literal_span(buf: &[u8], lstart: usize, lend: usize, pat: &[u8], ignore_
 }
 
 // ================================================================
-// Linear-Time O(n * m) Thompson NFA Regex Engine (UTF-8 `.` & `-i`)
+// Linear-Time O(n * m) UTF-8 Thompson NFA / PikeVM Regex Engine
 // ================================================================
 
 struct CharRange {
-    lo: u8,
-    hi: u8
+    lo: u32,
+    hi: u32
 }
 impl Use<[0, *]> for CharRange {}
 
 const NO_NEXT: usize = 18446744073709551615usize;
+const DYNAMIC_CLOSURE: usize = 18446744073709551615usize;
 
-enum NfaState {
-    Literal(u8, usize),
-    Class(Vec<CharRange>, Bool, usize),
-    Epsilon(usize),
-    Split(usize, usize),
-    AnchorStart(usize),
-    AnchorEnd(usize),
-    MatchState
+const OP_LITERAL: u8 = 0u8;
+const OP_ANY: u8 = 1u8;
+const OP_CLASS: u8 = 2u8;
+const OP_EPSILON: u8 = 3u8;
+const OP_SPLIT: u8 = 4u8;
+const OP_ANCHOR_START: u8 = 5u8;
+const OP_ANCHOR_END: u8 = 6u8;
+const OP_MATCH: u8 = 7u8;
+
+struct Inst {
+    op: u8,
+    arg: u32,
+    out1: usize,
+    out2: usize,
+    c_off: usize,
+    c_len: usize
+}
+impl Use<[0, *]> for Inst {}
+
+struct CharClass {
+    ranges: Vec<CharRange>,
+    negated: Bool
 }
 
 struct NfaRegex {
-    states: Vec<NfaState>,
+    insts: Vec<Inst>,
+    classes: Vec<CharClass>,
     start: usize,
-    ignore_case: Bool
+    ignore_case: Bool,
+    closure_off: Vec<usize>,
+    closure_len: Vec<usize>,
+    closure_pool: Vec<usize>,
+    start_ascii: i32
 }
 
 struct Frag {
@@ -170,242 +274,229 @@ impl Use<[0, *]> for Frag {}
 struct NfaScratch {
     cur: Vec<usize>,
     next: Vec<usize>,
+    cur_st: Vec<usize>,
+    next_st: Vec<usize>,
     visited: Vec<u64>,
-    cur_starts: Vec<usize>,
-    next_starts: Vec<usize>,
     work_s: Vec<usize>,
-    work_st: Vec<usize>,
     gen: u64
 }
 
 fn nfa_scratch_new(m: usize) -> NfaScratch {
+    let mut cur: Vec<usize> = Vec::with_capacity(m);
+    let mut next: Vec<usize> = Vec::with_capacity(m);
+    let mut cur_st: Vec<usize> = Vec::with_capacity(m);
+    let mut next_st: Vec<usize> = Vec::with_capacity(m);
     let mut visited: Vec<u64> = Vec::with_capacity(m);
-    let mut cur_starts: Vec<usize> = Vec::with_capacity(m);
-    let mut next_starts: Vec<usize> = Vec::with_capacity(m);
-    for_n(m) { _ =>
+    let mut i = 0usize;
+    while({ i < m }) {
+        Vec::push(&mut cur, 0usize);
+        Vec::push(&mut next, 0usize);
+        Vec::push(&mut cur_st, 0usize);
+        Vec::push(&mut next_st, 0usize);
         Vec::push(&mut visited, 0u64);
-        Vec::push(&mut cur_starts, 0usize);
-        Vec::push(&mut next_starts, 0usize)
+        i = i + 1usize
+    };
+    let work_cap = m * 2usize + 4usize;
+    let mut work_s: Vec<usize> = Vec::with_capacity(work_cap);
+    i = 0usize;
+    while({ i < work_cap }) {
+        Vec::push(&mut work_s, 0usize);
+        i = i + 1usize
     };
     NfaScratch {
-        cur: Vec::with_capacity(m),
-        next: Vec::with_capacity(m),
+        cur: cur,
+        next: next,
+        cur_st: cur_st,
+        next_st: next_st,
         visited: visited,
-        cur_starts: cur_starts,
-        next_starts: next_starts,
-        work_s: Vec::with_capacity(m),
-        work_st: Vec::with_capacity(m),
+        work_s: work_s,
         gen: 1u64
     }
 }
 
-fn push_state(states: &mut Vec<NfaState>, st: NfaState) -> usize {
-    let idx = states.len();
-    Vec::push(states, st);
+fn push_inst(insts: &mut Vec<Inst>, op: u8, arg: u32, out1: usize, out2: usize) -> usize {
+    let idx = insts.len();
+    Vec::push(insts, Inst { op: op, arg: arg, out1: out1, out2: out2, c_off: 0usize, c_len: DYNAMIC_CLOSURE });
     idx
 }
 
-fn patch_state(states: &mut Vec<NfaState>, idx: usize, target: usize) {
-    let cur = &mut states[idx];
-    match(cur) {
-        NfaState::Literal(c, next) => let _c = *c; discard(_c); *next = target,
-        NfaState::Class(_, _, next) => *next = target,
-        NfaState::Epsilon(next) => *next = target,
-        NfaState::AnchorStart(next) => *next = target,
-        NfaState::AnchorEnd(next) => *next = target,
-        NfaState::Split(_, _) => (),
-        NfaState::MatchState => ()
+fn push_class(classes: &mut Vec<CharClass>, rs: Vec<CharRange>, negated: Bool) -> u32 {
+    let idx = classes.len();
+    Vec::push(classes, CharClass { ranges: rs, negated: negated });
+    idx as u32
+}
+
+fn patch_inst(insts: &mut Vec<Inst>, idx: usize, target: usize) {
+    let op = insts[idx].op;
+    when(op != OP_SPLIT and { op != OP_MATCH }) {
+        insts[idx].out1 = target
     }
 }
 
 fn add_digit_ranges(rs: &mut Vec<CharRange>) {
-    Vec::push(rs, CharRange { lo: 48u8, hi: 57u8 })
+    Vec::push(rs, CharRange { lo: 48u32, hi: 57u32 })
 }
 
 fn add_word_ranges(rs: &mut Vec<CharRange>) {
-    Vec::push(rs, CharRange { lo: 48u8, hi: 57u8 });
-    Vec::push(rs, CharRange { lo: 65u8, hi: 90u8 });
-    Vec::push(rs, CharRange { lo: 95u8, hi: 95u8 });
-    Vec::push(rs, CharRange { lo: 97u8, hi: 122u8 })
+    Vec::push(rs, CharRange { lo: 48u32, hi: 57u32 });
+    Vec::push(rs, CharRange { lo: 65u32, hi: 90u32 });
+    Vec::push(rs, CharRange { lo: 95u32, hi: 95u32 });
+    Vec::push(rs, CharRange { lo: 97u32, hi: 122u32 })
 }
 
 fn add_space_ranges(rs: &mut Vec<CharRange>) {
-    Vec::push(rs, CharRange { lo: 9u8, hi: 13u8 });
-    Vec::push(rs, CharRange { lo: 32u8, hi: 32u8 })
+    Vec::push(rs, CharRange { lo: 9u32, hi: 13u32 });
+    Vec::push(rs, CharRange { lo: 32u32, hi: 32u32 })
 }
 
 #[inline(always)]
-fn class_matches(rs: &Vec<CharRange>, negated: Bool, b: u8, ignore_case: Bool) -> Bool {
-    let mut hit = false;
-    let alt = if(ignore_case) { ascii_toggle_case(b) } else { b };
-    for_n(rs.len()) { i =>
-        let r = rs[i];
-        when((b >= r.lo and { b <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
-            hit = true
-        }
-    };
-    if(negated) { not(hit) } else { hit }
+fn class_matches(cls: &CharClass, cp: u32, ignore_case: Bool) -> Bool {
+    if(cp > MAX_UNICODE_SCALAR) {
+        false
+    } else {
+        let rs = cls.ranges.as_slice();
+        let n = rs.len();
+        let alt = if(ignore_case and { cp < 128u32 }) { ascii_toggle_case_u32(cp) } else { cp };
+        let mut hit = false;
+        let mut i = 0usize;
+        while({ i < n and { not(hit) } }) {
+            let r = rs[i];
+            when((cp >= r.lo and { cp <= r.hi }) or { alt >= r.lo and { alt <= r.hi } }) {
+                hit = true
+            };
+            i = i + 1usize
+        };
+        if(cls.negated) { not(hit) } else { hit }
+    }
 }
 
-fn frag_empty(states: &mut Vec<NfaState>) -> Frag {
-    let s = push_state(states, NfaState::Epsilon(NO_NEXT));
+fn frag_empty(insts: &mut Vec<Inst>) -> Frag {
+    let s = push_inst(insts, OP_EPSILON, 0u32, NO_NEXT, NO_NEXT);
     Frag { start: s, end: s }
 }
 
-fn frag_concat(states: &mut Vec<NfaState>, a: Frag, b: Frag) -> Frag {
-    patch_state(states, a.end, b.start);
+fn frag_concat(insts: &mut Vec<Inst>, a: Frag, b: Frag) -> Frag {
+    patch_inst(insts, a.end, b.start);
     Frag { start: a.start, end: b.end }
 }
 
-fn frag_alt(states: &mut Vec<NfaState>, a: Frag, b: Frag) -> Frag {
-    let s = push_state(states, NfaState::Split(a.start, b.start));
-    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
-    patch_state(states, a.end, e);
-    patch_state(states, b.end, e);
+fn frag_alt(insts: &mut Vec<Inst>, a: Frag, b: Frag) -> Frag {
+    let s = push_inst(insts, OP_SPLIT, 0u32, a.start, b.start);
+    let e = push_inst(insts, OP_EPSILON, 0u32, NO_NEXT, NO_NEXT);
+    patch_inst(insts, a.end, e);
+    patch_inst(insts, b.end, e);
     Frag { start: s, end: e }
 }
 
-fn frag_star(states: &mut Vec<NfaState>, a: Frag) -> Frag {
-    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
-    let s = push_state(states, NfaState::Split(a.start, e));
-    patch_state(states, a.end, s);
+fn frag_star(insts: &mut Vec<Inst>, a: Frag) -> Frag {
+    let e = push_inst(insts, OP_EPSILON, 0u32, NO_NEXT, NO_NEXT);
+    let s = push_inst(insts, OP_SPLIT, 0u32, a.start, e);
+    patch_inst(insts, a.end, s);
     Frag { start: s, end: e }
 }
 
-fn frag_plus(states: &mut Vec<NfaState>, a: Frag) -> Frag {
-    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
-    let sp = push_state(states, NfaState::Split(a.start, e));
-    patch_state(states, a.end, sp);
+fn frag_plus(insts: &mut Vec<Inst>, a: Frag) -> Frag {
+    let e = push_inst(insts, OP_EPSILON, 0u32, NO_NEXT, NO_NEXT);
+    let sp = push_inst(insts, OP_SPLIT, 0u32, a.start, e);
+    patch_inst(insts, a.end, sp);
     Frag { start: a.start, end: e }
 }
 
-fn frag_quest(states: &mut Vec<NfaState>, a: Frag) -> Frag {
-    let e = push_state(states, NfaState::Epsilon(NO_NEXT));
-    let s = push_state(states, NfaState::Split(a.start, e));
-    patch_state(states, a.end, e);
+fn frag_quest(insts: &mut Vec<Inst>, a: Frag) -> Frag {
+    let e = push_inst(insts, OP_EPSILON, 0u32, NO_NEXT, NO_NEXT);
+    let s = push_inst(insts, OP_SPLIT, 0u32, a.start, e);
+    patch_inst(insts, a.end, e);
     Frag { start: s, end: e }
 }
 
-fn make_range_state(states: &mut Vec<NfaState>, lo: u8, hi: u8, target: usize) -> usize {
-    let mut rs: Vec<CharRange> = Vec::with_capacity(1usize);
-    Vec::push(&mut rs, CharRange { lo: lo, hi: hi });
-    push_state(states, NfaState::Class(rs, false, target))
-}
-
-// Matches any single valid UTF-8 scalar value (1-4 bytes, RFC 3629) except '\n'.
-fn frag_utf8_any(states: &mut Vec<NfaState>) -> Frag {
-    let end = push_state(states, NfaState::Epsilon(NO_NEXT));
-    let c1 = make_range_state(states, 128u8, 191u8, end);
-    let c2 = make_range_state(states, 128u8, 191u8, c1);
-
-    let mut r1: Vec<CharRange> = Vec::with_capacity(2usize);
-    Vec::push(&mut r1, CharRange { lo: 0u8, hi: 9u8 });
-    Vec::push(&mut r1, CharRange { lo: 11u8, hi: 127u8 });
-    let b1 = push_state(states, NfaState::Class(r1, false, end));
-    let b2 = make_range_state(states, 194u8, 223u8, c1);
-
-    let c2_a0 = make_range_state(states, 160u8, 191u8, c1);
-    let b3_e0 = push_state(states, NfaState::Literal(224u8, c2_a0));
-    let mut r3_mid: Vec<CharRange> = Vec::with_capacity(2usize);
-    Vec::push(&mut r3_mid, CharRange { lo: 225u8, hi: 236u8 });
-    Vec::push(&mut r3_mid, CharRange { lo: 238u8, hi: 239u8 });
-    let b3_mid = push_state(states, NfaState::Class(r3_mid, false, c2));
-    let c2_ed = make_range_state(states, 128u8, 159u8, c1);
-    let b3_ed = push_state(states, NfaState::Literal(237u8, c2_ed));
-
-    let c3_f0 = make_range_state(states, 144u8, 191u8, c2);
-    let b4_f0 = push_state(states, NfaState::Literal(240u8, c3_f0));
-    let c3_mid = make_range_state(states, 128u8, 191u8, c2);
-    let b4_mid = make_range_state(states, 241u8, 243u8, c3_mid);
-    let c3_f4 = make_range_state(states, 128u8, 143u8, c2);
-    let b4_f4 = push_state(states, NfaState::Literal(244u8, c3_f4));
-
-    let s12 = push_state(states, NfaState::Split(b1, b2));
-    let s3a = push_state(states, NfaState::Split(b3_e0, b3_mid));
-    let s3 = push_state(states, NfaState::Split(s3a, b3_ed));
-    let s4a = push_state(states, NfaState::Split(b4_f0, b4_mid));
-    let s4 = push_state(states, NfaState::Split(s4a, b4_f4));
-    let s34 = push_state(states, NfaState::Split(s3, s4));
-    let root = push_state(states, NfaState::Split(s12, s34));
-    Frag { start: root, end: end }
-}
-
-fn utf8_lead_len(b: u8) -> usize {
-    if(b < 128u8) { 1usize }
-    else if(b >= 194u8 and { b <= 223u8 }) { 2usize }
-    else if(b >= 224u8 and { b <= 239u8 }) { 3usize }
-    else if(b >= 240u8 and { b <= 244u8 }) { 4usize }
-    else { 1usize }
-}
-
-fn parse_escape_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+fn parse_escape_atom(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>,
+    ignore_case: Bool
+) -> Result<Frag, String> {
     *pos = *pos + 1usize;
     if(*pos >= bs.len()) {
         Err(String::from("trailing backslash in regex"))
     } else {
-        let c = bs[*pos];
-        *pos = *pos + 1usize;
-        if(c == 100u8) {
+        let (cp, clen) = decode_utf8(bs, *pos);
+        *pos = *pos + clen;
+        if(cp == 100u32) {
             let mut rs = Vec::new(); add_digit_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            let cid = push_class(classes, rs, false);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 68u8) {
+        } else if(cp == 68u32) {
             let mut rs = Vec::new(); add_digit_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            let cid = push_class(classes, rs, true);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 119u8) {
+        } else if(cp == 119u32) {
             let mut rs = Vec::new(); add_word_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            let cid = push_class(classes, rs, false);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 87u8) {
+        } else if(cp == 87u32) {
             let mut rs = Vec::new(); add_word_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            let cid = push_class(classes, rs, true);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 115u8) {
+        } else if(cp == 115u32) {
             let mut rs = Vec::new(); add_space_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, false, NO_NEXT));
+            let cid = push_class(classes, rs, false);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 83u8) {
+        } else if(cp == 83u32) {
             let mut rs = Vec::new(); add_space_ranges(&mut rs);
-            let s = push_state(states, NfaState::Class(rs, true, NO_NEXT));
+            let cid = push_class(classes, rs, true);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 110u8) {
-            let s = push_state(states, NfaState::Literal(10u8, NO_NEXT));
+        } else if(cp == 110u32) {
+            let s = push_inst(insts, OP_LITERAL, 10u32, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 114u8) {
-            let s = push_state(states, NfaState::Literal(13u8, NO_NEXT));
+        } else if(cp == 114u32) {
+            let s = push_inst(insts, OP_LITERAL, 13u32, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
-        } else if(c == 116u8) {
-            let s = push_state(states, NfaState::Literal(9u8, NO_NEXT));
+        } else if(cp == 116u32) {
+            let s = push_inst(insts, OP_LITERAL, 9u32, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
         } else {
-            let s = push_state(states, NfaState::Literal(c, NO_NEXT));
+            let lit = if(ignore_case and { cp < 128u32 }) { ascii_lower_u32(cp) } else { cp };
+            let s = push_inst(insts, OP_LITERAL, lit, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
         }
     }
 }
 
-fn read_class_atom(bs: &[u8], pos: &mut usize, rs: &mut Vec<CharRange>) -> Result<Option<u8>, String> {
-    let c = bs[*pos];
-    if(c != 92u8) {
-        *pos = *pos + 1usize;
-        Ok(Some(c))
+fn read_class_atom(bs: &[u8], pos: &mut usize, rs: &mut Vec<CharRange>) -> Result<Option<u32>, String> {
+    let b = bs[*pos];
+    if(b != 92u8) {
+        let (cp, clen) = decode_utf8(bs, *pos);
+        *pos = *pos + clen;
+        Ok(Some(cp))
     } else if(*pos + 1usize >= bs.len()) {
         Err(String::from("unterminated escape in character class"))
     } else {
-        let e = bs[*pos + 1usize];
-        *pos = *pos + 2usize;
-        if(e == 100u8) { add_digit_ranges(rs); Ok(None) }
-        else if(e == 119u8) { add_word_ranges(rs); Ok(None) }
-        else if(e == 115u8) { add_space_ranges(rs); Ok(None) }
-        else if(e == 110u8) { Ok(Some(10u8)) }
-        else if(e == 114u8) { Ok(Some(13u8)) }
-        else if(e == 116u8) { Ok(Some(9u8)) }
+        *pos = *pos + 1usize;
+        let (e, clen) = decode_utf8(bs, *pos);
+        *pos = *pos + clen;
+        if(e == 100u32) { add_digit_ranges(rs); Ok(None) }
+        else if(e == 119u32) { add_word_ranges(rs); Ok(None) }
+        else if(e == 115u32) { add_space_ranges(rs); Ok(None) }
+        else if(e == 110u32) { Ok(Some(10u32)) }
+        else if(e == 114u32) { Ok(Some(13u32)) }
+        else if(e == 116u32) { Ok(Some(9u32)) }
         else { Ok(Some(e)) }
     }
 }
 
-fn parse_char_class(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+fn parse_char_class(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>
+) -> Result<Frag, String> {
     *pos = *pos + 1usize;
     let n = bs.len();
     let mut negated = false;
@@ -437,7 +528,7 @@ fn parse_char_class(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> R
                             Err(e) => fail = Some(e); going = false,
                             Ok(None) =>
                                 Vec::push(&mut rs, CharRange { lo: lo, hi: lo });
-                                Vec::push(&mut rs, CharRange { lo: 45u8, hi: 45u8 }),
+                                Vec::push(&mut rs, CharRange { lo: 45u32, hi: 45u32 }),
                             Ok(Some(hi)) =>
                                 if(lo > hi) {
                                     fail = Some(String::from("inverted character range in [...]"));
@@ -455,16 +546,23 @@ fn parse_char_class(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> R
     match(fail) {
         Some(e) => Err(e),
         None =>
-            let s = push_state(states, NfaState::Class(rs, negated, NO_NEXT));
+            let cid = push_class(classes, rs, negated);
+            let s = push_inst(insts, OP_CLASS, cid, NO_NEXT, NO_NEXT);
             Ok(Frag { start: s, end: s })
     }
 }
 
-fn parse_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+fn parse_atom(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>,
+    ignore_case: Bool
+) -> Result<Frag, String> {
     let c = bs[*pos];
     if(c == 40u8) { // '('
         *pos = *pos + 1usize;
-        match(parse_alt(bs, pos, states)) {
+        match(parse_alt(bs, pos, insts, classes, ignore_case)) {
             Err(e) => Err(e),
             Ok(inner) =>
                 if(*pos >= bs.len() or { bs[*pos] != 41u8 }) {
@@ -475,63 +573,61 @@ fn parse_atom(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<
                 }
         }
     } else if(c == 91u8) { // '['
-        parse_char_class(bs, pos, states)
+        parse_char_class(bs, pos, insts, classes)
     } else if(c == 92u8) { // '\'
-        parse_escape_atom(bs, pos, states)
+        parse_escape_atom(bs, pos, insts, classes, ignore_case)
     } else if(c == 46u8) { // '.'
         *pos = *pos + 1usize;
-        Ok(frag_utf8_any(states))
+        let s = push_inst(insts, OP_ANY, 0u32, NO_NEXT, NO_NEXT);
+        Ok(Frag { start: s, end: s })
     } else if(c == 94u8) { // '^'
         *pos = *pos + 1usize;
-        let s = push_state(states, NfaState::AnchorStart(NO_NEXT));
+        let s = push_inst(insts, OP_ANCHOR_START, 0u32, NO_NEXT, NO_NEXT);
         Ok(Frag { start: s, end: s })
     } else if(c == 36u8) { // '$'
         *pos = *pos + 1usize;
-        let s = push_state(states, NfaState::AnchorEnd(NO_NEXT));
+        let s = push_inst(insts, OP_ANCHOR_END, 0u32, NO_NEXT, NO_NEXT);
         Ok(Frag { start: s, end: s })
     } else if(c == 42u8 or { c == 43u8 } or { c == 63u8 }) {
         Err(String::from("quantifier with nothing to repeat"))
     } else {
-        let clen = utf8_lead_len(c);
-        let avail = if(*pos + clen <= bs.len()) { clen } else { 1usize };
-        let mut valid = true;
-        let mut k = 1usize;
-        while({ k < avail and { valid } }) {
-            let cb = bs[*pos + k];
-            when(cb < 128u8 or { cb > 191u8 }) { valid = false };
-            k = k + 1usize
-        };
-        let step = if(valid) { avail } else { 1usize };
-        let s0 = push_state(states, NfaState::Literal(bs[*pos], NO_NEXT));
-        let mut f = Frag { start: s0, end: s0 };
-        let mut j = 1usize;
-        while({ j < step }) {
-            let sj = push_state(states, NfaState::Literal(bs[*pos + j], NO_NEXT));
-            f = frag_concat(states, f, Frag { start: sj, end: sj });
-            j = j + 1usize
-        };
-        *pos = *pos + step;
-        Ok(f)
+        let (cp, clen) = decode_utf8(bs, *pos);
+        *pos = *pos + clen;
+        let lit = if(ignore_case and { cp < 128u32 }) { ascii_lower_u32(cp) } else { cp };
+        let s = push_inst(insts, OP_LITERAL, lit, NO_NEXT, NO_NEXT);
+        Ok(Frag { start: s, end: s })
     }
 }
 
-fn parse_repeat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
-    match(parse_atom(bs, pos, states)) {
+fn parse_repeat(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>,
+    ignore_case: Bool
+) -> Result<Frag, String> {
+    match(parse_atom(bs, pos, insts, classes, ignore_case)) {
         Err(e) => Err(e),
         Ok(mut f) =>
             let mut more = true;
             while({ more and { *pos < bs.len() } }) {
                 let c = bs[*pos];
-                if(c == 42u8) { *pos = *pos + 1usize; f = frag_star(states, f) }
-                else if(c == 43u8) { *pos = *pos + 1usize; f = frag_plus(states, f) }
-                else if(c == 63u8) { *pos = *pos + 1usize; f = frag_quest(states, f) }
+                if(c == 42u8) { *pos = *pos + 1usize; f = frag_star(insts, f) }
+                else if(c == 43u8) { *pos = *pos + 1usize; f = frag_plus(insts, f) }
+                else if(c == 63u8) { *pos = *pos + 1usize; f = frag_quest(insts, f) }
                 else { more = false }
             };
             Ok(f)
     }
 }
 
-fn parse_concat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
+fn parse_concat(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>,
+    ignore_case: Bool
+) -> Result<Frag, String> {
     let mut cur: Option<Frag> = None;
     let mut fail: Option<String> = None;
     let mut going = true;
@@ -540,11 +636,11 @@ fn parse_concat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Resul
         if(c == 124u8 or { c == 41u8 }) {
             going = false
         } else {
-            match(parse_repeat(bs, pos, states)) {
+            match(parse_repeat(bs, pos, insts, classes, ignore_case)) {
                 Err(e) => fail = Some(e); going = false,
                 Ok(f) => cur = match(cur) {
                     None => Some(f),
-                    Some(prev) => Some(frag_concat(states, prev, f))
+                    Some(prev) => Some(frag_concat(insts, prev, f))
                 }
             }
         }
@@ -553,206 +649,458 @@ fn parse_concat(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Resul
         Some(e) => Err(e),
         None => match(cur) {
             Some(f) => Ok(f),
-            None => Ok(frag_empty(states))
+            None => Ok(frag_empty(insts))
         }
     }
 }
 
-fn parse_alt(bs: &[u8], pos: &mut usize, states: &mut Vec<NfaState>) -> Result<Frag, String> {
-    match(parse_concat(bs, pos, states)) {
+fn parse_alt(
+    bs: &[u8],
+    pos: &mut usize,
+    insts: &mut Vec<Inst>,
+    classes: &mut Vec<CharClass>,
+    ignore_case: Bool
+) -> Result<Frag, String> {
+    match(parse_concat(bs, pos, insts, classes, ignore_case)) {
         Err(e) => Err(e),
         Ok(mut lhs) =>
             let mut fail: Option<String> = None;
             let mut going = true;
             while({ going and { *pos < bs.len() } and { bs[*pos] == 124u8 } }) {
                 *pos = *pos + 1usize;
-                match(parse_concat(bs, pos, states)) {
+                match(parse_concat(bs, pos, insts, classes, ignore_case)) {
                     Err(e) => fail = Some(e); going = false,
-                    Ok(rhs) => lhs = frag_alt(states, lhs, rhs)
+                    Ok(rhs) => lhs = frag_alt(insts, lhs, rhs)
                 }
             };
             match(fail) { Some(e) => Err(e), None => Ok(lhs) }
     }
 }
 
+fn resolve_epsilon_chain(insts: &[Inst], start: usize) -> usize {
+    let m = insts.len();
+    let mut cur = start;
+    let mut steps = 0usize;
+    let mut going = true;
+    while({ going and { cur != NO_NEXT } and { steps < m } }) {
+        if(insts[cur].op == OP_EPSILON) {
+            cur = insts[cur].out1;
+            steps = steps + 1usize
+        } else {
+            going = false
+        }
+    };
+    cur
+}
+
+fn build_closures(
+    insts: &Vec<Inst>,
+    start_state: usize,
+    ignore_case: Bool
+) -> (Vec<usize>, Vec<usize>, Vec<usize>, i32) {
+    let m = insts.len();
+    let mut closure_off: Vec<usize> = Vec::with_capacity(m);
+    let mut closure_len: Vec<usize> = Vec::with_capacity(m);
+    let mut closure_pool: Vec<usize> = Vec::new();
+
+    if(m > 256usize) {
+        let mut i = 0usize;
+        while({ i < m }) {
+            Vec::push(&mut closure_off, 0usize);
+            Vec::push(&mut closure_len, DYNAMIC_CLOSURE);
+            i = i + 1usize
+        };
+        (closure_off, closure_len, closure_pool, -1i32)
+    } else {
+        let mut seen: Vec<u64> = Vec::with_capacity(m);
+        let mut i = 0usize;
+        while({ i < m }) { Vec::push(&mut seen, 0u64); i = i + 1usize };
+        let mut stack: Vec<usize> = Vec::with_capacity(m * 2usize + 4usize);
+        let mut tmp_out: Vec<usize> = Vec::with_capacity(m);
+        let mut gen = 1u64;
+
+        let mut s = 0usize;
+        while({ s < m }) {
+            Vec::clear(&mut stack);
+            Vec::clear(&mut tmp_out);
+            let mut has_anchor = false;
+            Vec::push(&mut stack, s);
+
+            while({ stack.len() > 0usize and { not(has_anchor) } }) {
+                match(Vec::pop(&mut stack)) {
+                    Some(cur) =>
+                        when(cur != NO_NEXT and { seen[cur] != gen }) {
+                            seen[cur] = gen;
+                            let inst = insts[cur];
+                            let op = inst.op;
+                            if(op == OP_EPSILON) {
+                                Vec::push(&mut stack, inst.out1)
+                            } else if(op == OP_SPLIT) {
+                                Vec::push(&mut stack, inst.out2);
+                                Vec::push(&mut stack, inst.out1)
+                            } else if(op == OP_ANCHOR_START or { op == OP_ANCHOR_END }) {
+                                has_anchor = true
+                            } else {
+                                Vec::push(&mut tmp_out, cur)
+                            }
+                        },
+                    None => ()
+                }
+            };
+
+            if(has_anchor) {
+                Vec::push(&mut closure_off, 0usize);
+                Vec::push(&mut closure_len, DYNAMIC_CLOSURE)
+            } else {
+                let off = closure_pool.len();
+                let len = tmp_out.len();
+                let mut k = 0usize;
+                while({ k < len }) {
+                    Vec::push(&mut closure_pool, tmp_out[k]);
+                    k = k + 1usize
+                };
+                Vec::push(&mut closure_off, off);
+                Vec::push(&mut closure_len, len)
+            };
+            gen = gen + 1u64;
+            s = s + 1usize
+        };
+
+        let mut start_ascii = -1i32;
+        when(not(ignore_case) and { start_state < m } and { closure_len[start_state] != DYNAMIC_CLOSURE }) {
+            let co = closure_off[start_state];
+            let cl = closure_len[start_state];
+            when(cl > 0usize) {
+                let first_inst = insts[closure_pool[co]];
+                when(first_inst.op == OP_LITERAL and { first_inst.arg < 128u32 }) {
+                    let want = first_inst.arg;
+                    let mut all_same = true;
+                    let mut k = 1usize;
+                    while({ k < cl and { all_same } }) {
+                        let st = insts[closure_pool[co + k]];
+                        when(st.op != OP_LITERAL or { st.arg != want }) { all_same = false };
+                        k = k + 1usize
+                    };
+                    when(all_same) { start_ascii = want as i32 }
+                }
+            }
+        };
+
+        (closure_off, closure_len, closure_pool, start_ascii)
+    }
+}
+
 fn compile_nfa(pattern: &str, ignore_case: Bool) -> Result<NfaRegex, String> {
     let bs = pattern.as_bytes();
     let mut pos = 0usize;
-    let mut states: Vec<NfaState> = Vec::new();
-    match(parse_alt(bs, &mut pos, &mut states)) {
+    let mut insts: Vec<Inst> = Vec::new();
+    let mut classes: Vec<CharClass> = Vec::new();
+    match(parse_alt(bs, &mut pos, &mut insts, &mut classes, ignore_case)) {
         Err(e) => Err(e),
         Ok(root) =>
             if(pos < bs.len()) {
                 Err(String::from("unexpected ')' in regex"))
             } else {
-                let m = push_state(&mut states, NfaState::MatchState);
-                patch_state(&mut states, root.end, m);
-                Ok(NfaRegex { states: states, start: root.start, ignore_case: ignore_case })
+                let m = push_inst(&mut insts, OP_MATCH, 0u32, NO_NEXT, NO_NEXT);
+                patch_inst(&mut insts, root.end, m);
+
+                let total = insts.len();
+                let mut resolved1: Vec<usize> = Vec::with_capacity(total);
+                let mut resolved2: Vec<usize> = Vec::with_capacity(total);
+                let mut i = 0usize;
+                while({ i < total }) {
+                    let o1 = resolve_epsilon_chain(insts.as_slice(), insts[i].out1);
+                    let o2 = resolve_epsilon_chain(insts.as_slice(), insts[i].out2);
+                    Vec::push(&mut resolved1, o1);
+                    Vec::push(&mut resolved2, o2);
+                    i = i + 1usize
+                };
+                let start = resolve_epsilon_chain(insts.as_slice(), root.start);
+                i = 0usize;
+                while({ i < total }) {
+                    insts[i].out1 = resolved1[i];
+                    insts[i].out2 = resolved2[i];
+                    i = i + 1usize
+                };
+
+                let (closure_off, closure_len, closure_pool, start_ascii) =
+                    build_closures(&insts, start, ignore_case);
+                i = 0usize;
+                while({ i < total }) {
+                    let o1 = insts[i].out1;
+                    when(o1 != NO_NEXT and { o1 < total }) {
+                        insts[i].c_off = closure_off[o1];
+                        insts[i].c_len = closure_len[o1]
+                    };
+                    i = i + 1usize
+                };
+                Ok(NfaRegex {
+                    insts: insts,
+                    classes: classes,
+                    start: start,
+                    ignore_case: ignore_case,
+                    closure_off: closure_off,
+                    closure_len: closure_len,
+                    closure_pool: closure_pool,
+                    start_ascii: start_ascii
+                })
             }
     }
 }
 
-fn add_thread(
-    states: &Vec<NfaState>,
+fn add_thread_dyn(
+    insts: &[Inst],
     list: &mut Vec<usize>,
+    list_st: &mut Vec<usize>,
+    list_len_in: usize,
     visited: &mut Vec<u64>,
-    starts: &mut Vec<usize>,
     work_s: &mut Vec<usize>,
-    work_st: &mut Vec<usize>,
     gen: u64,
     init_state: usize,
-    init_start: usize,
+    tstart: usize,
     pos: usize,
     input_len: usize
-) {
-    when(init_state != NO_NEXT and { visited[init_state] != gen or { init_start < starts[init_state] } }) {
-        Vec::push(work_s, init_state);
-        Vec::push(work_st, init_start);
-        while({ work_s.len() > 0usize }) {
-            let s_opt = Vec::pop(work_s);
-            let st_opt = Vec::pop(work_st);
-            when(s_opt) { s =>
-                when(st_opt) { tstart =>
-                    when(s != NO_NEXT) {
-                        let already = visited[s] == gen;
-                        if(already) {
-                            when(tstart < starts[s]) {
-                                starts[s] = tstart;
-                                match(&states[s]) {
-                                    NfaState::Epsilon(n1) =>
-                                        Vec::push(work_s, *n1); Vec::push(work_st, tstart),
-                                    NfaState::Split(a, b) =>
-                                        Vec::push(work_s, *b); Vec::push(work_st, tstart);
-                                        Vec::push(work_s, *a); Vec::push(work_st, tstart),
-                                    NfaState::AnchorStart(n1) =>
-                                        when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                                    NfaState::AnchorEnd(n1) =>
-                                        when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                                    _ => ()
-                                }
-                            }
-                        } else {
-                            visited[s] = gen;
-                            starts[s] = tstart;
-                            match(&states[s]) {
-                                NfaState::Epsilon(n1) =>
-                                    Vec::push(work_s, *n1); Vec::push(work_st, tstart),
-                                NfaState::Split(a, b) =>
-                                    Vec::push(work_s, *b); Vec::push(work_st, tstart);
-                                    Vec::push(work_s, *a); Vec::push(work_st, tstart),
-                                NfaState::AnchorStart(n1) =>
-                                    when(pos == 0usize) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                                NfaState::AnchorEnd(n1) =>
-                                    when(pos == input_len) { Vec::push(work_s, *n1); Vec::push(work_st, tstart) },
-                                _ => Vec::push(list, s)
-                            }
-                        }
+) -> usize {
+    let mut list_len = list_len_in;
+    when(init_state != NO_NEXT and { visited[init_state] != gen }) {
+        work_s[0usize] = init_state;
+        let mut top = 1usize;
+        while({ top > 0usize }) {
+            top = top - 1usize;
+            let s = work_s[top];
+            when(s != NO_NEXT and { visited[s] != gen }) {
+                visited[s] = gen;
+                let inst = insts[s];
+                let op = inst.op;
+                if(op == OP_EPSILON) {
+                    work_s[top] = inst.out1;
+                    top = top + 1usize
+                } else if(op == OP_SPLIT) {
+                    work_s[top] = inst.out2;
+                    top = top + 1usize;
+                    work_s[top] = inst.out1;
+                    top = top + 1usize
+                } else if(op == OP_ANCHOR_START) {
+                    when(pos == 0usize) {
+                        work_s[top] = inst.out1;
+                        top = top + 1usize
                     }
+                } else if(op == OP_ANCHOR_END) {
+                    when(pos == input_len) {
+                        work_s[top] = inst.out1;
+                        top = top + 1usize
+                    }
+                } else {
+                    list[list_len] = s;
+                    list_st[list_len] = tstart;
+                    list_len = list_len + 1usize
                 }
             }
         }
-    }
-}
-
-fn step_nfa(
-    states: &Vec<NfaState>,
-    ignore_case: Bool,
-    cur: &Vec<usize>,
-    cur_starts: &Vec<usize>,
-    next: &mut Vec<usize>,
-    visited: &mut Vec<u64>,
-    next_starts: &mut Vec<usize>,
-    work_s: &mut Vec<usize>,
-    work_st: &mut Vec<usize>,
-    gen: u64,
-    byte: u8,
-    next_pos: usize,
-    input_len: usize
-) {
-    for_n(cur.len()) { i =>
-        let s = cur[i];
-        let tstart = cur_starts[s];
-        match(&states[s]) {
-            NfaState::Literal(c, target) =>
-                when(byte_eq(byte, *c, ignore_case)) {
-                    add_thread(states, next, visited, next_starts, work_s, work_st, gen, *target, tstart, next_pos, input_len)
-                },
-            NfaState::Class(rs, neg, target) =>
-                when(class_matches(rs, *neg, byte, ignore_case)) {
-                    add_thread(states, next, visited, next_starts, work_s, work_st, gen, *target, tstart, next_pos, input_len)
-                },
-            _ => ()
-        }
-    }
+    };
+    list_len
 }
 
 fn find_nfa_span(re: &NfaRegex, sc: &mut NfaScratch, buf: &[u8], lstart: usize, lend: usize) -> Option<(usize, usize)> {
     let llen = lend - lstart;
-    Vec::clear(&mut sc.cur);
-    Vec::clear(&mut sc.next);
-    Vec::clear(&mut sc.work_s);
-    Vec::clear(&mut sc.work_st);
-    sc.gen = sc.gen + 1u64;
+    let insts = re.insts.as_slice();
+    let classes = &re.classes;
+    let coffs = re.closure_off.as_slice();
+    let clens = re.closure_len.as_slice();
+    let cpool = re.closure_pool.as_slice();
+    let start_state = re.start;
+    let ic = re.ignore_case;
+    let start_ascii = re.start_ascii;
+    let start_cl = clens[start_state];
+    let start_co = coffs[start_state];
+    let start_ce = if(start_cl != DYNAMIC_CLOSURE) { start_co + start_cl } else { 0usize };
+    let start_only = if(start_cl == 1usize) { cpool[start_co] } else { NO_NEXT };
 
+    sc.gen = sc.gen + 1u64;
+    let mut cur_gen = sc.gen;
+    let mut cur_len = 0usize;
     let mut found = false;
     let mut best_start = 0usize;
     let mut best_end = 0usize;
     let mut pos = 0usize;
     let mut going = true;
 
-    while({ going and { pos <= llen } }) {
-        when(not(found)) {
-            add_thread(
-                &re.states, &mut sc.cur, &mut sc.visited, &mut sc.cur_starts,
-                &mut sc.work_s, &mut sc.work_st, sc.gen, re.start, pos, pos, llen
-            )
+    while({ going }) {
+        when(cur_len == 0usize and { not(found) } and { start_ascii >= 0i32 } and { pos < llen }) {
+            let sb = start_ascii as u8;
+            while({ pos < llen and { buf[lstart + pos] != sb } }) {
+                pos = pos + 1usize
+            }
         };
 
-        for_n(sc.cur.len()) { i =>
-            let s = sc.cur[i];
-            match(&re.states[s]) {
-                NfaState::MatchState =>
-                    let ts = sc.cur_starts[s];
-                    when(not(found) or { ts < best_start } or { ts == best_start and { pos >= best_end } }) {
-                        found = true;
-                        best_start = ts;
-                        best_end = pos
-                    },
-                _ => ()
+        when(not(found)) {
+            if(start_cl == 1usize) {
+                when(sc.visited[start_only] != cur_gen) {
+                    sc.visited[start_only] = cur_gen;
+                    sc.cur[cur_len] = start_only;
+                    sc.cur_st[cur_len] = pos;
+                    cur_len = cur_len + 1usize
+                }
+            } else if(start_cl != DYNAMIC_CLOSURE) {
+                let mut ci = start_co;
+                while({ ci < start_ce }) {
+                    let dst = cpool[ci];
+                    when(sc.visited[dst] != cur_gen) {
+                        sc.visited[dst] = cur_gen;
+                        sc.cur[cur_len] = dst;
+                        sc.cur_st[cur_len] = pos;
+                        cur_len = cur_len + 1usize
+                    };
+                    ci = ci + 1usize
+                }
+            } else {
+                cur_len = add_thread_dyn(
+                    insts, &mut sc.cur, &mut sc.cur_st, cur_len, &mut sc.visited, &mut sc.work_s,
+                    cur_gen, start_state, pos, pos, llen
+                )
             }
         };
 
         if(pos == llen) {
-            going = false
-        } else if(found and { sc.cur.len() == 0usize }) {
-            going = false
-        } else {
-            if(found) {
-                Vec::clear(&mut sc.next);
-                for_n(sc.cur.len()) { i =>
-                    let s = sc.cur[i];
-                    when(sc.cur_starts[s] <= best_start) { Vec::push(&mut sc.next, s) }
+            let mut i = 0usize;
+            let mut hit_match = false;
+            while({ i < cur_len and { not(hit_match) } }) {
+                let s = sc.cur[i];
+                when(insts[s].op == OP_MATCH) {
+                    found = true;
+                    best_start = sc.cur_st[i];
+                    best_end = pos;
+                    hit_match = true
                 };
-                swap(&mut sc.cur, &mut sc.next)
+                i = i + 1usize
             };
-            if(found and { sc.cur.len() == 0usize }) {
+            going = false
+        } else if(cur_len == 0usize) {
+            if(found) {
                 going = false
             } else {
-                sc.gen = sc.gen + 1u64;
-                Vec::clear(&mut sc.next);
-                step_nfa(
-                    &re.states, re.ignore_case, &sc.cur, &sc.cur_starts,
-                    &mut sc.next, &mut sc.visited, &mut sc.next_starts,
-                    &mut sc.work_s, &mut sc.work_st, sc.gen,
-                    buf[lstart + pos], pos + 1usize, llen
-                );
-                swap(&mut sc.cur, &mut sc.next);
-                swap(&mut sc.cur_starts, &mut sc.next_starts);
-                pos = pos + 1usize
+                let b0 = buf[lstart + pos];
+                let clen = if(b0 < 128u8) { 1usize } else {
+                    let (_, l) = decode_utf8_slow_at(buf, lstart, llen, pos, b0);
+                    l
+                };
+                pos = pos + clen;
+                cur_gen = cur_gen + 1u64
+            }
+        } else {
+            let b0 = buf[lstart + pos];
+            let (cp, clen) = if(b0 < 128u8) {
+                (b0 as u32, 1usize)
+            } else {
+                decode_utf8_slow_at(buf, lstart, llen, pos, b0)
+            };
+            let lit_cp = if(ic and { cp < 128u32 }) { ascii_lower_u32(cp) } else { cp };
+            let next_pos = pos + clen;
+            let next_gen = cur_gen + 1u64;
+            let mut next_len = 0usize;
+
+            let mut i = 0usize;
+            let mut hit_match = false;
+            while({ i < cur_len and { not(hit_match) } }) {
+                let s = sc.cur[i];
+                let inst = insts[s];
+                let op = inst.op;
+                if(op == OP_LITERAL) {
+                    when(lit_cp == inst.arg) {
+                        let tstart = sc.cur_st[i];
+                        let cl = inst.c_len;
+                        if(cl != DYNAMIC_CLOSURE) {
+                            let co = inst.c_off;
+                            let ce = co + cl;
+                            let mut ci = co;
+                            while({ ci < ce }) {
+                                let dst = cpool[ci];
+                                when(sc.visited[dst] != next_gen) {
+                                    sc.visited[dst] = next_gen;
+                                    sc.next[next_len] = dst;
+                                    sc.next_st[next_len] = tstart;
+                                    next_len = next_len + 1usize
+                                };
+                                ci = ci + 1usize
+                            }
+                        } else {
+                            next_len = add_thread_dyn(
+                                insts, &mut sc.next, &mut sc.next_st, next_len, &mut sc.visited, &mut sc.work_s,
+                                next_gen, inst.out1, tstart, next_pos, llen
+                            )
+                        }
+                    }
+                } else if(op == OP_ANY) {
+                    when(cp <= MAX_UNICODE_SCALAR and { cp != 10u32 }) {
+                        let tstart = sc.cur_st[i];
+                        let cl = inst.c_len;
+                        if(cl != DYNAMIC_CLOSURE) {
+                            let co = inst.c_off;
+                            let ce = co + cl;
+                            let mut ci = co;
+                            while({ ci < ce }) {
+                                let dst = cpool[ci];
+                                when(sc.visited[dst] != next_gen) {
+                                    sc.visited[dst] = next_gen;
+                                    sc.next[next_len] = dst;
+                                    sc.next_st[next_len] = tstart;
+                                    next_len = next_len + 1usize
+                                };
+                                ci = ci + 1usize
+                            }
+                        } else {
+                            next_len = add_thread_dyn(
+                                insts, &mut sc.next, &mut sc.next_st, next_len, &mut sc.visited, &mut sc.work_s,
+                                next_gen, inst.out1, tstart, next_pos, llen
+                            )
+                        }
+                    }
+                } else if(op == OP_CLASS) {
+                    when(class_matches(&classes[inst.arg as usize], cp, ic)) {
+                        let tstart = sc.cur_st[i];
+                        let cl = inst.c_len;
+                        if(cl != DYNAMIC_CLOSURE) {
+                            let co = inst.c_off;
+                            let ce = co + cl;
+                            let mut ci = co;
+                            while({ ci < ce }) {
+                                let dst = cpool[ci];
+                                when(sc.visited[dst] != next_gen) {
+                                    sc.visited[dst] = next_gen;
+                                    sc.next[next_len] = dst;
+                                    sc.next_st[next_len] = tstart;
+                                    next_len = next_len + 1usize
+                                };
+                                ci = ci + 1usize
+                            }
+                        } else {
+                            next_len = add_thread_dyn(
+                                insts, &mut sc.next, &mut sc.next_st, next_len, &mut sc.visited, &mut sc.work_s,
+                                next_gen, inst.out1, tstart, next_pos, llen
+                            )
+                        }
+                    }
+                } else if(op == OP_MATCH) {
+                    found = true;
+                    best_start = sc.cur_st[i];
+                    best_end = pos;
+                    hit_match = true
+                } else { () };
+                i = i + 1usize
+            };
+
+            swap(&mut sc.cur, &mut sc.next);
+            swap(&mut sc.cur_st, &mut sc.next_st);
+            cur_len = next_len;
+            cur_gen = next_gen;
+            pos = next_pos;
+            when(found and { cur_len == 0usize }) {
+                going = false
             }
         }
     };
 
+    sc.gen = cur_gen;
     if(found) { Some((best_start, best_end)) } else { None }
 }
 
@@ -800,11 +1148,22 @@ fn scan_bytes(
     ignore_case: Bool,
     compiled: &Option<NfaRegex>,
     scratch: &mut NfaScratch,
-    count_only: Bool
+    count_only: Bool,
+    invert_match: Bool,
+    files_with_matches: Bool,
+    skip_binary: Bool
 ) -> FileResult {
     let bytes = data.as_slice();
-    if(is_binary_buffer(bytes)) {
-        FileResult { path: path, matches: Vec::new(), count: 0usize, err_msg: String::new(), skipped_binary: true }
+    let is_bin = is_binary_buffer(bytes);
+    if(is_bin and { skip_binary }) {
+        FileResult {
+            path: path,
+            matches: Vec::new(),
+            count: 0usize,
+            err_msg: String::new(),
+            is_binary: true,
+            skipped_binary: true
+        }
     } else {
         let pat_bytes = pat.as_bytes();
         let mut matches: Vec<MatchLine> = Vec::new();
@@ -812,8 +1171,10 @@ fn scan_bytes(
         let total = bytes.len();
         let mut pos = 0usize;
         let mut line_no = 1usize;
+        let stop_on_first = files_with_matches or { is_bin and { not(count_only) } };
+        let store_lines = not(count_only) and { not(files_with_matches) } and { not(is_bin) };
 
-        while({ pos < total }) {
+        while({ pos < total and { not(stop_on_first and { count > 0usize }) } }) {
             let mut end = pos;
             while({ end < total and { bytes[end] != 10u8 } }) {
                 end = end + 1usize
@@ -823,23 +1184,44 @@ fn scan_bytes(
                 Some(re) => find_nfa_span(re, scratch, bytes, pos, line_end),
                 None => find_literal_span(bytes, pos, line_end, pat_bytes, ignore_case)
             };
-            match(hit) {
-                Some((ms, me)) =>
+            if(invert_match) {
+                when(hit.is_none()) {
                     count = count + 1usize;
-                    when(not(count_only)) {
+                    when(store_lines) {
                         Vec::push(&mut matches, MatchLine {
                             line_no: line_no,
                             text: slice_to_string(bytes, pos, line_end),
-                            match_start: ms,
-                            match_end: me
+                            match_start: 0usize,
+                            match_end: 0usize
                         })
-                    },
-                None => ()
+                    }
+                }
+            } else {
+                match(hit) {
+                    Some((ms, me)) =>
+                        count = count + 1usize;
+                        when(store_lines) {
+                            Vec::push(&mut matches, MatchLine {
+                                line_no: line_no,
+                                text: slice_to_string(bytes, pos, line_end),
+                                match_start: ms,
+                                match_end: me
+                            })
+                        },
+                    None => ()
+                }
             };
             pos = if(end < total) { end + 1usize } else { total };
             line_no = line_no + 1usize
         };
-        FileResult { path: path, matches: matches, count: count, err_msg: String::new(), skipped_binary: false }
+        FileResult {
+            path: path,
+            matches: matches,
+            count: count,
+            err_msg: String::new(),
+            is_binary: is_bin,
+            skipped_binary: false
+        }
     }
 }
 
@@ -848,7 +1230,10 @@ fn scan_file_list(
     pattern: String,
     ignore_case: Bool,
     use_regex: Bool,
-    count_only: Bool
+    count_only: Bool,
+    invert_match: Bool,
+    files_with_matches: Bool,
+    skip_binary: Bool
 ) -> Vec<FileResult> {
     let compiled: Option<NfaRegex> = if(use_regex) {
         match(compile_nfa(pattern.as_str(), ignore_case)) {
@@ -859,7 +1244,7 @@ fn scan_file_list(
         None
     };
     let state_cnt = match(&compiled) {
-        Some(re) => re.states.len(),
+        Some(re) => re.insts.len(),
         None => 0usize
     };
     let mut scratch = nfa_scratch_new(state_cnt);
@@ -869,12 +1254,16 @@ fn scan_file_list(
         while({ i < files.len() }) {
             let p = clone(&files[i]);
             let r = match(read(p.as_str())) {
-                Ok(data) => scan_bytes(p, &data, pattern.as_str(), ignore_case, &compiled, &mut scratch, count_only),
+                Ok(data) => scan_bytes(
+                    p, &data, pattern.as_str(), ignore_case, &compiled, &mut scratch,
+                    count_only, invert_match, files_with_matches, skip_binary
+                ),
                 Err(e) => FileResult {
                     path: p,
                     matches: Vec::new(),
                     count: 0usize,
                     err_msg: str_cat(("io error code ", e.code as i64)),
+                    is_binary: false,
                     skipped_binary: false
                 }
             };
@@ -963,8 +1352,15 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
         if(r.err_msg.len() > 0usize) {
             eprintln(str_cat(("glorious_grep: ", r.path.as_str(), ": ", r.err_msg.as_str())).as_str());
             had_err = true
-        } else if(r.skipped_binary) {
-            ()
+        } else if(cfg.files_with_matches) {
+            when(not(r.skipped_binary) and { r.count > 0usize }) {
+                total_matches = total_matches + r.count;
+                if(cfg.color) {
+                    println(str_cat(("\u{1b}[35m", r.path.as_str(), "\u{1b}[0m")).as_str())
+                } else {
+                    println(r.path.as_str())
+                }
+            }
         } else if(cfg.count_only) {
             total_matches = total_matches + r.count;
             let mut line = String::new();
@@ -980,6 +1376,11 @@ fn emit_results(results: &Vec<FileResult>, cfg: &Config) -> (usize, Bool) / {std
             };
             String::push_string(&mut line, &str_cat((r.count,)));
             println(line.as_str())
+        } else if(r.is_binary) {
+            when(not(r.skipped_binary) and { r.count > 0usize }) {
+                total_matches = total_matches + r.count;
+                println(str_cat(("Binary file ", r.path.as_str(), " matches")).as_str())
+            }
         } else {
             total_matches = total_matches + r.count;
             let mut j = 0usize;
@@ -1025,23 +1426,30 @@ fn print_usage() / {std::host::Console} {
     println("glorious_grep — Multi-threaded fast search CLI in pure Glorious");
     println("");
     println("Usage:");
-    println("  glorious_grep [-i] [-n] [-c] [-r] [-F] [-j N] [--color=always|never] <pattern> <path...>");
+    println("  glorious_grep [-i] [-n] [-c] [-v] [-l] [-I] [-r] [-F] [-E] [-j N] [--color=always|never] <pattern> <path...>");
     println("");
     println("Options:");
-    println("  -i, --ignore-case      Case-insensitive matching");
-    println("  -n, --line-number      Print 1-based line numbers");
-    println("  -c, --count            Print only a count of matching lines per file");
-    println("  -r, --recursive        Recursively search directories");
-    println("  -F, --fixed-strings    Interpret pattern as a literal string");
-    println("  -j N                   Number of OS worker threads (default: 4)");
-    println("  --color=always|never   Force ANSI colors on or off");
-    println("  -h, --help             Show this help message")
+    println("  -i, --ignore-case          Case-insensitive matching");
+    println("  -n, --line-number          Print 1-based line numbers");
+    println("  -c, --count                Print only a count of matching lines per file");
+    println("  -v, --invert-match         Select non-matching lines");
+    println("  -l, --files-with-matches   Print only names of files with matches");
+    println("  -I                         Ignore binary files (treat as non-matching)");
+    println("  -r, --recursive            Recursively search directories");
+    println("  -F, --fixed-strings        Interpret pattern as a literal string");
+    println("  -E, --extended-regexp      Interpret pattern as an extended regex (default)");
+    println("  -j N                       Number of OS worker threads (default: 4)");
+    println("  --color=always|never       Force ANSI colors on or off");
+    println("  -h, --help                 Show this help message")
 }
 
 fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::ProcessEnvironment, std::host::Console, std::host::Process} {
     let mut ignore_case = false;
     let mut line_numbers = false;
     let mut count_only = false;
+    let mut invert_match = false;
+    let mut files_with_matches = false;
+    let mut skip_binary = false;
     let mut recursive = false;
     let mut fixed_strings = false;
     let mut color = match(var("CLICOLOR_FORCE")) {
@@ -1069,10 +1477,20 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
             line_numbers = true
         } else if(a == "--count") {
             count_only = true
+        } else if(a == "--invert-match") {
+            invert_match = true
+        } else if(a == "--files-with-matches") {
+            files_with_matches = true
+        } else if(a == "--binary-files=without-match") {
+            skip_binary = true
+        } else if(a == "--binary-files=binary") {
+            skip_binary = false
         } else if(a == "--recursive") {
             recursive = true
         } else if(a == "--fixed-strings") {
             fixed_strings = true
+        } else if(a == "--extended-regexp") {
+            fixed_strings = false
         } else if(a == "--color" or { a == "--color=always" }) {
             color = true
         } else if(a == "--color=never" or { a == "--no-color" }) {
@@ -1098,8 +1516,12 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
                 if(b == 105u8) { ignore_case = true }
                 else if(b == 110u8) { line_numbers = true }
                 else if(b == 99u8) { count_only = true }
-                else if(b == 114u8) { recursive = true }
+                else if(b == 118u8) { invert_match = true }
+                else if(b == 108u8) { files_with_matches = true }
+                else if(b == 73u8) { skip_binary = true }
+                else if(b == 114u8 or { b == 82u8 }) { recursive = true }
                 else if(b == 70u8) { fixed_strings = true }
+                else if(b == 69u8) { fixed_strings = false }
                 else {
                     return(Err(str_cat(("unknown flag in ", a))), @parse_args)
                 };
@@ -1114,7 +1536,7 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
     };
 
     if(positional.len() < 2usize) {
-        Err(String::from("usage: glorious_grep [-i] [-n] [-c] [-r] [-F] [-j N] [--color=always|never] <pattern> <path...>"))
+        Err(String::from("usage: glorious_grep [-i] [-n] [-c] [-v] [-l] [-I] [-r] [-F] [-E] [-j N] [--color=always|never] <pattern> <path...>"))
     } else {
         let pattern = clone(&positional[0usize]);
         let mut paths: Vec<String> = Vec::with_capacity(positional.len() - 1usize);
@@ -1130,6 +1552,9 @@ fn parse_args(argv: &Vec<String>) -> Result<Config, String> / {std::host::Proces
             ignore_case: ignore_case,
             line_numbers: line_numbers,
             count_only: count_only,
+            invert_match: invert_match,
+            files_with_matches: files_with_matches,
+            skip_binary: skip_binary,
             recursive: recursive,
             fixed_strings: fixed_strings,
             color: color,
@@ -1151,7 +1576,10 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
     } else if(nfiles == 1usize or { cfg.workers <= 1usize }) {
         let mut all_copy: Vec<String> = Vec::with_capacity(nfiles);
         for_n(nfiles) { i => Vec::push(&mut all_copy, clone(&files[i])) };
-        scan_file_list(all_copy, clone(&cfg.pattern), cfg.ignore_case, use_regex, cfg.count_only)
+        scan_file_list(
+            all_copy, clone(&cfg.pattern), cfg.ignore_case, use_regex,
+            cfg.count_only, cfg.invert_match, cfg.files_with_matches, cfg.skip_binary
+        )
     } else {
         let nw = if(cfg.workers < nfiles) { cfg.workers } else { nfiles };
         let base_chunk = nfiles / nw;
@@ -1167,6 +1595,9 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
             let ic = cfg.ignore_case;
             let rx = use_regex;
             let co = cfg.count_only;
+            let inv = cfg.invert_match;
+            let fwm = cfg.files_with_matches;
+            let sb = cfg.skip_binary;
             let job = Mutex::new(Some((shard, pat)));
             let t = spawn_os(fn() -> Vec<FileResult> {
                 let j = job;
@@ -1176,7 +1607,7 @@ fn run_parallel_search(files: &Vec<String>, cfg: &Config) -> Vec<FileResult> {
                     out
                 });
                 match(payload) {
-                    Some((s_files, s_pat)) => scan_file_list(s_files, s_pat, ic, rx, co),
+                    Some((s_files, s_pat)) => scan_file_list(s_files, s_pat, ic, rx, co, inv, fwm, sb),
                     None => Vec::new()
                 }
             });

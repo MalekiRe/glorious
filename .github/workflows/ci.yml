@@ -228,6 +228,7 @@ jobs:
           bash tests/ci/test-compile-speed.sh
           bash tests/ci/test-libs-core.sh
           bash tests/ci/test-libs-net-db.sh
+          bash tests/ci/test-apps.sh
           bash tests/ci/test-covey-ui.sh
           bash tests/ci/test-fuzz-smoke.sh
           bash tests/release/test-release.sh
