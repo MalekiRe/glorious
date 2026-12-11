@@ -38,6 +38,7 @@ pub fn lock_text(pkgs: &Vec<Package>, root: &str) -> String {
                 out.push_str("\n[[package]]\nname = "); out.push_str(quote(p.name.as_str()).as_str());
                 out.push_str("\nversion = "); out.push_str(quote(p.version.as_str()).as_str());
                 out.push_str("\nsource = "); out.push_str(quote(source_of(p, root).as_str()).as_str());
+                when(p.subdir.len() > 0) { out.push_str("\nsubdir = "); out.push_str(quote(p.subdir.as_str()).as_str()) };
                 when(p.source.len() > 0) { out.push_str("\nchecksum = "); out.push_str(quote(p.hash.as_str()).as_str()) };
                 out.push_str("\n");
                 let deps = &p.deps;
@@ -68,7 +69,7 @@ pub fn read_lock(old: &str) -> Vec<Locked> {
             Some(entries) =>
                 for_n(entries.len()) { i =>
                     let e = &entries[i];
-                    out.push(Locked { name: field(e, "name"), version: field(e, "version"), source: field(e, "source"), checksum: field(e, "checksum") })
+                    out.push(Locked { name: field(e, "name"), version: field(e, "version"), source: field(e, "source"), subdir: field(e, "subdir"), checksum: field(e, "checksum") })
                 },
             None => ()
         },
@@ -96,7 +97,7 @@ pub fn changes(old: &Vec<Locked>, pkgs: &Vec<Package>, root: &str) -> Vec<String
                     None => out.push(text("Adding ") + p.name.as_str() + v.as_str()),
                     Some(e) =>
                         if(e.version.as_str() != p.version.as_str()) { out.push(text("Updating ") + p.name.as_str() + " v" + e.version.as_str() + " -> v" + p.version.as_str()) }
-                        else if(e.source.as_str() != source.as_str()) { out.push(text("Updating ") + p.name.as_str() + v.as_str() + " (" + e.source.as_str() + " -> " + source.as_str() + ")") }
+                        else if(e.source.as_str() != source.as_str() or { e.subdir.as_str() != p.subdir.as_str() }) { out.push(text("Updating ") + p.name.as_str() + v.as_str() + " (" + e.source.as_str() + " -> " + source.as_str() + ")") }
                         else { () }
                 },
             None => ()

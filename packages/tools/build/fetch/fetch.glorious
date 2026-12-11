@@ -17,10 +17,10 @@
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, list_dir, run_process};
 use std::fingerprint::{FingerprintWriter, Digest256};
-use manifest::{allows, compare_versions, is_version};
+use manifest::{allows, compare_versions, is_version, read_manifest, read_workspace, has_package, check_subdir};
 
 // A package as the lock file has it.
-pub struct Locked { pub name: String, pub version: String, pub source: String, pub checksum: String }
+pub struct Locked { pub name: String, pub version: String, pub source: String, pub subdir: String, pub checksum: String }
 
 pub struct Fetch {
     pub home: String,
@@ -109,24 +109,160 @@ fn has_commit(db: &str, commit: &str) -> Bool / {Process} {
     match(git(args("-C @a cat-file -e @b", db, object.as_str(), ""))) { Ok(_) => true, Err(_) => false }
 }
 
+// Derive a filesystem-safe slug from a git URL so multiple packages in the
+// same monorepo share a single bare repository and commit checkout.
+fn url_slug(url: &str) -> String {
+    let mut s = url;
+    while({ s.len() > 1 and { s.ends_with("/") or { s.ends_with("\\") } } }) { s = s.slice(0, s.len() - 1) };
+    when(s.ends_with(".git") and { s.len() > 4 }) { s = s.slice(0, s.len() - 4) };
+    let bs = s.as_bytes();
+    let mut start = bs.len();
+    while({ start > 0 and { bs[start - 1] != 47u8 } and { bs[start - 1] != 92u8 } and { bs[start - 1] != 58u8 } }) {
+        start = start - 1
+    };
+    let seg = s.slice(start, bs.len());
+    let tb = seg.as_bytes();
+    let mut out = String::new();
+    for_n(tb.len()) { i =>
+        let c = int(tb[i]);
+        let ok = (c >= 97 and { c <= 122 }) or { c >= 65 and { c <= 90 } } or { c >= 48 and { c <= 57 } } or { c == 95 } or { c == 45 };
+        if(ok) { out.push_str(seg.slice(i, i + 1)) } else { out.push_str("_") }
+    };
+    if(out.len() == 0) { text("repo") } else { out }
+}
+
+fn manifest_matches_name(dir: &str, want: &str) -> Bool / {FileRead, FileList} {
+    let mf = paths::join(dir, "Glorious.toml");
+    when(not(fsx::is_file(mf.as_str()))) { @manifest_matches_name(false) };
+    match(fsx::read(mf.as_str())) {
+        Ok(src) => match(read_manifest(src.as_str())) {
+            Ok(m) => m.name.as_str() == want,
+            Err(_) => false
+        },
+        Err(_) => false
+    }
+}
+
+fn scan_repo_for_pkg(co: &str, rel: &str, want: &str, depth: usize, found: &mut Vec<(String, String)>) / {FileRead, FileList} {
+    when(depth > 6usize) { @scan_repo_for_pkg(()) };
+    let cur = if(rel.len() == 0) { text(co) } else { paths::join(co, rel) };
+    when(rel.len() > 0 and { manifest_matches_name(cur.as_str(), want) }) {
+        found.push((cur.clone(), text(rel)))
+    };
+    match(list_dir(cur.clone())) {
+        Err(_) => (),
+        Ok(mut entries) =>
+            entries.sort();
+            for_n(entries.len()) { i =>
+                let e = entries[i].as_str();
+                let skip = e == ".git" or { e == "target" } or { e == "node_modules" } or { e == ".glorious-cache" } or { e.starts_with(".") };
+                when(not(skip)) {
+                    let child_full = paths::join(cur.as_str(), e);
+                    when(fsx::is_dir(child_full.as_str())) {
+                        let child_rel = if(rel.len() == 0) { text(e) } else { text(rel) + "/" + e };
+                        scan_repo_for_pkg(co, child_rel.as_str(), want, depth + 1usize, found)
+                    }
+                }
+            }
+    }
+}
+
+fn resolve_git_pkg_dir(co: &str, name: &str, url: &str, subdir: &Option<String>, locked_subdir: &str) -> Result<(String, String), String> / {FileRead, FileList} {
+    match(subdir) {
+        Some(sub) =>
+            let clean = match(check_subdir(sub.as_str())) { Ok(c) => c, Err(e) => @resolve_git_pkg_dir(Err(e)) };
+            let pdir = paths::join(co, clean.as_str());
+            let mf = paths::join(pdir.as_str(), "Glorious.toml");
+            if(fsx::is_file(mf.as_str())) { Ok((pdir, clean)) }
+            else { Err(text("the repository of ") + tick(name).as_str() + " (" + url + ") has no Glorious.toml in subdir " + tick(clean.as_str()).as_str()) },
+        None =>
+            // 1. Fast path: if lockfile recorded a subdir and it still matches, reuse it.
+            when(locked_subdir.len() > 0) {
+                match(check_subdir(locked_subdir)) {
+                    Ok(clean) =>
+                        let pdir = paths::join(co, clean.as_str());
+                        when(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) },
+                    Err(_) => ()
+                }
+            };
+            // 2. Check repository root Glorious.toml.
+            let root_mf = paths::join(co, "Glorious.toml");
+            let mut root_has_pkg = false;
+            when(fsx::is_file(root_mf.as_str())) {
+                match(fsx::read(root_mf.as_str())) {
+                    Ok(src) =>
+                        root_has_pkg = has_package(src.as_str());
+                        match(read_manifest(src.as_str())) {
+                            Ok(m) => when(m.name.as_str() == name) { @resolve_git_pkg_dir(Ok((text(co), String::new()))) },
+                            Err(_) => ()
+                        };
+                        // 3. Auto-discover via [workspace].members first.
+                        match(read_workspace(src.as_str())) {
+                            Ok(Some(ws)) =>
+                                for_n(ws.members.len()) { mi =>
+                                    match(check_subdir(ws.members[mi].as_str())) {
+                                        Ok(clean) =>
+                                            let pdir = paths::join(co, clean.as_str());
+                                            when(manifest_matches_name(pdir.as_str(), name)) { @resolve_git_pkg_dir(Ok((pdir, clean))) },
+                                        Err(_) => ()
+                                    }
+                                },
+                            _ => ()
+                        },
+                    Err(_) => ()
+                }
+            };
+            // 4. Auto-discover by scanning nested Glorious.toml files (skipping .git, target, dotfiles).
+            let mut matches: Vec<(String, String)> = Vec::new();
+            scan_repo_for_pkg(co, "", name, 0usize, &mut matches);
+            if(matches.len() == 1) {
+                Ok((matches[0].0.clone(), matches[0].1.clone()))
+            } else if(matches.len() > 1) {
+                let mut list = String::new();
+                for_n(matches.len()) { i =>
+                    when(i > 0) { list.push_str(", ") };
+                    list.push_str(matches[i].1.as_str())
+                };
+                Err(text("multiple packages named ") + tick(name).as_str() + " found in " + url + " (" + list.as_str() + "): specify `subdir = \"...\"`")
+            } else if(root_has_pkg) {
+                // Preserve existing root mismatch error in graph::visit.
+                Ok((text(co), String::new()))
+            } else {
+                Err(text("could not find package ") + tick(name).as_str() + " in git repository " + url + " (no matching Glorious.toml found; specify `subdir = \"...\"` if needed)")
+            }
+    }
+}
+
 // The package `name` from the repository at `url`, at the commit `which`
-// asks for (or the one locked): its directory, and its source for the lock.
-pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str) -> Result<(String, String), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
+// asks for (or the one locked), optionally inside `subdir`: returns
+// `(package_dir, lock_source, resolved_subdir)`.
+pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str, subdir: &Option<String>) -> Result<(String, String, String), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
     let mut w = FingerprintWriter::new("glorious-build/git-url", 1u32);
     FingerprintWriter::text(&mut w, url);
-    let key = text(name) + "-" + Digest256::to_hex(&FingerprintWriter::finish(w)).as_str().slice(0, 16);
+    let key = url_slug(url) + "-" + Digest256::to_hex(&FingerprintWriter::finish(w)).as_str().slice(0, 16);
     let db = paths::join(f.home.as_str(), (text("git/db/") + key.as_str()).as_str());
     let checkouts = paths::join(f.home.as_str(), (text("git/checkouts/") + key.as_str()).as_str());
     let asked = git_source(url, which);
     let mut commit = String::new();
+    let mut locked_subdir = String::new();
     match(locked_of(f, name)) {
-        Some(l) => let prefix = asked.clone() + "#"; when(l.source.as_str().starts_with(prefix.as_str())) { commit = text(l.source.as_str().slice(prefix.len(), l.source.len())) },
+        Some(l) =>
+            let prefix = asked.clone() + "#";
+            when(l.source.as_str().starts_with(prefix.as_str())) {
+                commit = text(l.source.as_str().slice(prefix.len(), l.source.len()));
+                locked_subdir = l.subdir.clone()
+            },
         None => ()
     };
     let done_mark = ".glorious-checkout";
     when(commit.len() > 0) {
         let co = paths::join(checkouts.as_str(), commit.as_str());
-        when(fsx::is_file(paths::join(co.as_str(), done_mark).as_str())) { @from_git(Ok((co, asked.clone() + "#" + commit.as_str()))) }
+        when(fsx::is_file(paths::join(co.as_str(), done_mark).as_str())) {
+            match(resolve_git_pkg_dir(co.as_str(), name, url, subdir, locked_subdir.as_str())) {
+                Ok((pdir, rsub)) => @from_git(Ok((pdir, asked.clone() + "#" + commit.as_str(), rsub))),
+                Err(e) => @from_git(Err(e))
+            }
+        }
     };
     let failed = fn(e: String) -> String { text("could not fetch ") + tick(name).as_str() + " from " + url + ": " + e.as_str() };
     if(not(fsx::is_dir(db.as_str()))) {
@@ -154,12 +290,18 @@ pub fn from_git(f: &Fetch, name: &str, url: &str, which: &str) -> Result<(String
             + " the lock file names: `glorious-build update " + name + "` finds " + said(which).as_str() + " again"))
     } else { () };
     let co = paths::join(checkouts.as_str(), commit.as_str());
-    match(fsx::remove_tree(co.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
-    match(fsx::make_dirs(checkouts.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
-    match(git(args("clone --quiet --shared --no-checkout @a @b", db.as_str(), co.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
-    match(git(args("-C @a checkout --quiet --detach @b", co.as_str(), commit.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
-    match(fsx::write_if_changed(paths::join(co.as_str(), done_mark).as_str(), (commit.clone() + "\n").as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
-    Ok((co, asked + "#" + commit.as_str()))
+    // Share an existing completed checkout for (url, commit) across monorepo subdirectories!
+    when(not(fsx::is_file(paths::join(co.as_str(), done_mark).as_str()))) {
+        match(fsx::remove_tree(co.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+        match(fsx::make_dirs(checkouts.as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) };
+        match(git(args("clone --quiet --shared --no-checkout @a @b", db.as_str(), co.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
+        match(git(args("-C @a checkout --quiet --detach @b", co.as_str(), commit.as_str(), ""))) { Ok(_) => (), Err(e) => @from_git(Err(failed(e))) };
+        match(fsx::write_if_changed(paths::join(co.as_str(), done_mark).as_str(), (commit.clone() + "\n").as_str())) { Ok(_) => (), Err(e) => @from_git(Err(e)) }
+    };
+    match(resolve_git_pkg_dir(co.as_str(), name, url, subdir, locked_subdir.as_str())) {
+        Ok((pdir, rsub)) => Ok((pdir, asked + "#" + commit.as_str(), rsub)),
+        Err(e) => Err(e)
+    }
 }
 
 // ---- the registry ----

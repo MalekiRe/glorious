@@ -8,7 +8,7 @@
 use std::vec::{Vec};
 use std::host::{Console, FileRead, FileWrite, FileList, FileChange, Process, list_dir};
 use std::fingerprint::{FingerprintWriter, Digest256};
-use manifest::{Manifest, BuildProfile, Dependency, Source, read_manifest, allows};
+use manifest::{Manifest, BuildProfile, BuildScript, NativeConfig, TargetNativeConfig, Dependency, Source, read_manifest, allows};
 use scan::{scan, scan_attrs, joined};
 use fetch::{Fetch, locked_of, from_git, choose_all, registry_dir, registry_source};
 
@@ -29,6 +29,8 @@ pub struct Package {
     // Where it came from, as the lock file says it, for a package fetched
     // (`git+URL#COMMIT`, `registry`); empty for one found by path.
     pub source: String,
+    // Subdirectory within a git monorepo checkout, if any.
+    pub subdir: String,
     // The names of the packages it needs, in order.
     pub deps: Vec<String>,
     // Its entry: a program (with `main`) or a library.
@@ -43,6 +45,11 @@ pub struct Package {
     pub build: BuildProfile,
     pub profile_dev: BuildProfile,
     pub profile_release: BuildProfile,
+    // Optional pre-build script (`[package].build` or auto-detected `build.glorious`).
+    pub build_script: BuildScript,
+    // Declarative `[native]` and `[target.<key>.native]` configs.
+    pub native: NativeConfig,
+    pub target_native: Vec<TargetNativeConfig>,
     // BLAKE3 of its manifest and its modules' files, as hex.
     pub hash: String
 }
@@ -94,7 +101,7 @@ pub fn resolve(root: &str, cwd: &str, f: &Fetch) -> Result<Vec<Package>, String>
         let mut pkgs: Vec<Package> = Vec::new();
         let mut stack: Vec<String> = Vec::new();
         cs.retry = false;
-        match(visit(root, "", "", "", cwd, f, &mut pkgs, &mut stack, &mut cs)) {
+        match(visit(root, "", "", "", "", cwd, f, &mut pkgs, &mut stack, &mut cs)) {
             Ok(_) => when(not(cs.retry)) { @resolve(Ok(pkgs)) },
             Err(e) => @resolve(Err(e))
         };
@@ -104,8 +111,9 @@ pub fn resolve(root: &str, cwd: &str, f: &Fetch) -> Result<Vec<Package>, String>
 }
 
 // The package in `dir`, which `asked_by` names `wanted` (both empty for the
-// root), after all it needs; `source` where it was fetched from.
-fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>, cs: &mut Constraints) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
+// root), after all it needs; `source` where it was fetched from, `subdir` its
+// subdirectory in a git monorepo (if any).
+fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, subdir: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>, cs: &mut Constraints) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
     let file = paths::join(dir, manifest_file());
     let shown = paths::relative(file.as_str(), cwd);
     when(not(fsx::is_file(file.as_str()))) {
@@ -234,8 +242,13 @@ fn visit(dir: &str, wanted: &str, asked_by: &str, source: &str, cwd: &str, f: &F
             None => ()
         }
     };
-    let Manifest { name: _, version, entry: _, deps: _, bins: _, tests: _, build, profile_dev, profile_release } = m;
-    pkgs.push(Package { name: name, version: version, dir: text(dir), source: text(source), deps: names, lib: lib, bins: bins, tests: tests, benches: benches, build: build, profile_dev: profile_dev, profile_release: profile_release, hash: hash });
+    let Manifest { name: _, version, entry: _, build_script, deps: _, bins: _, tests: _, build, profile_dev, profile_release, native, target_native } = m;
+    pkgs.push(Package {
+        name: name, version: version, dir: text(dir), source: text(source), subdir: text(subdir), deps: names,
+        lib: lib, bins: bins, tests: tests, benches: benches,
+        build: build, profile_dev: profile_dev, profile_release: profile_release,
+        build_script: build_script, native: native, target_native: target_native, hash: hash
+    });
     Ok(())
 }
 
@@ -278,9 +291,9 @@ fn stack_index(stack: &Vec<String>, name: &str) -> Option<usize> {
 
 // One dependency of the package `name` in `dir`, found and checked.
 fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: &Fetch, pkgs: &mut Vec<Package>, stack: &mut Vec<String>, cs: &mut Constraints) -> Result<(), String> / {Console, FileRead, FileWrite, FileList, FileChange, Process} {
-    let (there, source) = match(&d.source) {
-        Source::Path(p) => (paths::join(dir, p.as_str()), String::new()),
-        Source::Git(url, which) => match(from_git(f, d.name.as_str(), url.as_str(), which.as_str())) {
+    let (there, source, subdir) = match(&d.source) {
+        Source::Path(p) => (paths::join(dir, p.as_str()), String::new(), String::new()),
+        Source::Git(url, which, sub) => match(from_git(f, d.name.as_str(), url.as_str(), which.as_str(), sub)) {
             Ok(found) => found,
             Err(e) => @dependency(Err(text(shown) + ": " + e.as_str()))
         },
@@ -303,9 +316,9 @@ fn dependency(d: &Dependency, dir: &str, name: &str, shown: &str, cwd: &str, f: 
                 Some(v) => v,
                 None => match(choose_all(f, d.name.as_str(), &all_reqs)) { Ok(v) => v, Err(e) => @dependency(Err(text(shown) + ": " + e.as_str())) }
             };
-            (registry_dir(f, d.name.as_str(), version.as_str()), text(registry_source()))
+            (registry_dir(f, d.name.as_str(), version.as_str()), text(registry_source()), String::new())
     };
-    match(visit(there.as_str(), d.name.as_str(), name, source.as_str(), cwd, f, pkgs, stack, cs)) { Ok(_) => (), Err(e) => @dependency(Err(e)) };
+    match(visit(there.as_str(), d.name.as_str(), name, source.as_str(), subdir.as_str(), cwd, f, pkgs, stack, cs)) { Ok(_) => (), Err(e) => @dependency(Err(e)) };
     when(cs.retry) { @dependency(Ok(())) };
     match(&d.version) {
         Some(req) => match(find(pkgs, d.name.as_str())) {

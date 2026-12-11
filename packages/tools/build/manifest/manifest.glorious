@@ -24,9 +24,44 @@ use toml::{Value, TomlError};
 
 pub enum Source {
     Path(String),
-    // Where, and which commit: `rev`, `tag` or `branch` as written (`rev:...`).
-    Git(String, String),
+    // Where, which commit (`rev`, `tag` or `branch` as written: `rev:...`), and optional monorepo subdir.
+    Git(String, String, Option<String>),
     Registry(String)
+}
+
+pub enum BuildScript {
+    Auto,
+    Disabled,
+    Path(String)
+}
+
+pub struct NativeConfig {
+    pub sources: Vec<String>,
+    pub include_dirs: Vec<String>,
+    pub defines: Vec<String>,
+    pub cflags: Vec<String>,
+    pub cxxflags: Vec<String>,
+    pub links: Vec<String>,
+    pub link_dirs: Vec<String>,
+    pub link_args: Vec<String>
+}
+
+pub fn empty_native_config() -> NativeConfig {
+    NativeConfig {
+        sources: Vec::new(),
+        include_dirs: Vec::new(),
+        defines: Vec::new(),
+        cflags: Vec::new(),
+        cxxflags: Vec::new(),
+        links: Vec::new(),
+        link_dirs: Vec::new(),
+        link_args: Vec::new()
+    }
+}
+
+pub struct TargetNativeConfig {
+    pub target: String,
+    pub native: NativeConfig
 }
 
 pub struct Dependency { pub name: String, pub source: Source, pub version: Option<String> }
@@ -96,12 +131,15 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub entry: Option<String>,
+    pub build_script: BuildScript,
     pub deps: Vec<Dependency>,
     pub bins: Vec<BinDecl>,
     pub tests: Vec<BinDecl>,
     pub build: BuildProfile,
     pub profile_dev: BuildProfile,
-    pub profile_release: BuildProfile
+    pub profile_release: BuildProfile,
+    pub native: NativeConfig,
+    pub target_native: Vec<TargetNativeConfig>
 }
 
 fn text(s: &str) -> String { String::from(s) }
@@ -298,7 +336,7 @@ pub fn read_workspace(source: &str) -> Result<Option<WorkspaceManifest>, String>
     let top = match(doc.as_table()) { Some(t) => t, None => @read_workspace(Err(text("not a table"))) };
     for_n(top.len()) { i =>
         let k = top[i].0.as_str();
-        when(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" }) {
+        when(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" } and { k != "native" } and { k != "target" }) {
             @read_workspace(Err(text("unknown section ") + tick(k).as_str()))
         }
     };
@@ -322,7 +360,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     let top = match(doc.as_table()) { Some(t) => t, None => @read_manifest(Err(text("not a table"))) };
     for_n(top.len()) { i =>
         let k = top[i].0.as_str();
-        when(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" }) {
+        when(k != "package" and { k != "dependencies" } and { k != "bin" } and { k != "test" } and { k != "build" } and { k != "profile" } and { k != "workspace" } and { k != "android" } and { k != "native" } and { k != "target" }) {
             @read_manifest(Err(text("unknown section ") + tick(k).as_str()))
         }
     };
@@ -334,7 +372,7 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
         Some(p) => match(p.as_table()) { Some(t) => t, None => @read_manifest(Err(text("`package` is not a table"))) },
         None => @read_manifest(Err(text("no [package] section")))
     };
-    let known = ["name", "version", "entry", "description", "authors", "license"];
+    let known = ["name", "version", "entry", "description", "authors", "license", "build"];
     for_n(package.len()) { j =>
         let k = package[j].0.as_str();
         when(not(any_of(known.len()) { n => known[n] == k })) { @read_manifest(Err(text("unknown key ") + tick(k).as_str() + " in [package]")) }
@@ -353,6 +391,18 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
     match(&entry) {
         Some(e) => match(check_entry(e.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) },
         None => ()
+    };
+    let build_script = match(toml::member(package, "build")) {
+        None => BuildScript::Auto,
+        Some(bv) => match(bv.as_bool()) {
+            Some(b) => if(b) { BuildScript::Auto } else { BuildScript::Disabled },
+            None => match(bv.as_str()) {
+                Some(s) =>
+                    match(check_entry(s)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
+                    BuildScript::Path(text(s)),
+                None => @read_manifest(Err(text("`build` in [package] is ") + bv.kind() + ", not a string or boolean"))
+            }
+        }
     };
     match(package_string_list(package)) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) };
     let mut deps = Vec::new();
@@ -404,7 +454,82 @@ pub fn read_manifest(source: &str) -> Result<Manifest, String> {
         None => (),
         Some(av) => match(read_android_table(av, name.as_str(), version.as_str())) { Ok(_) => (), Err(e) => @read_manifest(Err(e)) }
     };
-    Ok(Manifest { name: name, version: version, entry: entry, deps: deps, bins: bins, tests: tests, build: build_prof, profile_dev: prof_dev, profile_release: prof_rel })
+    let native_cfg = match(doc.get("native")) {
+        None => empty_native_config(),
+        Some(nv) => match(read_native_table(nv, "[native]")) { Ok(nc) => nc, Err(e) => @read_manifest(Err(e)) }
+    };
+    let target_native = match(doc.get("target")) {
+        None => Vec::new(),
+        Some(tv) => match(read_target_table(tv)) { Ok(tn) => tn, Err(e) => @read_manifest(Err(e)) }
+    };
+    Ok(Manifest {
+        name: name, version: version, entry: entry, build_script: build_script, deps: deps, bins: bins, tests: tests,
+        build: build_prof, profile_dev: prof_dev, profile_release: prof_rel,
+        native: native_cfg, target_native: target_native
+    })
+}
+
+fn read_string_array(t: &Vec<(String, Value)>, key: &str, where_: &str, out: &mut Vec<String>) -> Result<(), String> {
+    match(toml::member(t, key)) {
+        None => Ok(()),
+        Some(av) => match(av.as_array()) {
+            None => Err(tick(key) + " in " + where_ + " is " + av.kind() + ", not an array"),
+            Some(items) =>
+                for_n(items.len()) { i =>
+                    match(items[i].as_str()) {
+                        Some(s) =>
+                            if(s.len() == 0) { @read_string_array(Err(text("empty string in ") + tick(key).as_str() + " of " + where_)) }
+                            else { out.push(text(s)) },
+                        None => @read_string_array(Err(tick(key) + " in " + where_ + " is not an array of strings"))
+                    }
+                };
+                Ok(())
+        }
+    }
+}
+
+fn read_native_table(v: &Value, where_: &str) -> Result<NativeConfig, String> {
+    let t = match(v.as_table()) { Some(t) => t, None => @read_native_table(Err(text(where_) + " is not a table")) };
+    let keys = ["sources", "include-dirs", "include_dirs", "defines", "cflags", "cxxflags", "links", "link-dirs", "link_dirs", "link-args", "link_args"];
+    for_n(t.len()) { i =>
+        let k = t[i].0.as_str();
+        when(not(any_of(keys.len()) { n => keys[n] == k })) { @read_native_table(Err(text("unknown key ") + tick(k).as_str() + " in " + where_)) }
+    };
+    let mut cfg = empty_native_config();
+    match(read_string_array(t, "sources", where_, &mut cfg.sources)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "include-dirs", where_, &mut cfg.include_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "include_dirs", where_, &mut cfg.include_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "defines", where_, &mut cfg.defines)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "cflags", where_, &mut cfg.cflags)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "cxxflags", where_, &mut cfg.cxxflags)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "links", where_, &mut cfg.links)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "link-dirs", where_, &mut cfg.link_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "link_dirs", where_, &mut cfg.link_dirs)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "link-args", where_, &mut cfg.link_args)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    match(read_string_array(t, "link_args", where_, &mut cfg.link_args)) { Ok(_) => (), Err(e) => @read_native_table(Err(e)) };
+    Ok(cfg)
+}
+
+fn read_target_table(v: &Value) -> Result<Vec<TargetNativeConfig>, String> {
+    let t = match(v.as_table()) { Some(t) => t, None => @read_target_table(Err(text("`target` is not a table"))) };
+    let mut out: Vec<TargetNativeConfig> = Vec::new();
+    for_n(t.len()) { i =>
+        let tkey = t[i].0.as_str();
+        let twhere = text("[target.") + tkey + "]";
+        let sub = match(t[i].1.as_table()) { Some(s) => s, None => @read_target_table(Err(twhere + " is not a table")) };
+        for_n(sub.len()) { j =>
+            let sk = sub[j].0.as_str();
+            when(sk != "native") { @read_target_table(Err(text("unknown key ") + tick(sk).as_str() + " in " + twhere.as_str())) }
+        };
+        match(toml::member(sub, "native")) {
+            None => (),
+            Some(nv) =>
+                let nwhere = text("[target.") + tkey + ".native]";
+                let nc = match(read_native_table(nv, nwhere.as_str())) { Ok(c) => c, Err(e) => @read_target_table(Err(e)) };
+                out.push(TargetNativeConfig { target: text(tkey), native: nc })
+        }
+    };
+    Ok(out)
 }
 
 fn read_profile(v: &Value, where_: &str) -> Result<BuildProfile, String> {
@@ -553,6 +678,36 @@ fn string_in(t: &Vec<(String, Value)>, key: &str, where_: &str) -> Result<Option
     }
 }
 
+pub fn check_subdir(raw: &str) -> Result<String, String> {
+    when(raw.len() == 0) { @check_subdir(Err(text("`subdir` must not be empty"))) };
+    when(raw.starts_with("/") or { raw.starts_with("\\") }) {
+        @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must be a relative path (no leading `/`)"))
+    };
+    when(raw.find(":").is_some()) {
+        @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must be a relative path"))
+    };
+    // Normalize `\` to `/` and reject `..` traversal
+    let bs = raw.as_bytes();
+    let mut clean_raw = String::with_capacity(bs.len());
+    for_n(bs.len()) { i =>
+        if(bs[i] == 92u8) { clean_raw.push_str("/") } else { clean_raw.push_str(raw.slice(i, i + 1)) }
+    };
+    let segs = clean_raw.as_str().split("/");
+    let mut out = String::new();
+    for_n(segs.len()) { i =>
+        let seg = segs[i];
+        when(seg == "..") {
+            @check_subdir(Err(text("`subdir` ") + tick(raw).as_str() + " must not contain `..` path traversal"))
+        };
+        when(seg.len() > 0 and { seg != "." }) {
+            when(out.len() > 0) { out.push_str("/") };
+            out.push_str(seg)
+        }
+    };
+    if(out.len() == 0) { Err(text("`subdir` ") + tick(raw).as_str() + " must name a subdirectory") }
+    else { Ok(out) }
+}
+
 fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
     match(check_name(name)) { Ok(_) => (), Err(e) => @dependency(Err(text("dependency: ") + e.as_str())) };
     let place = text("the dependency ") + tick(name).as_str();
@@ -563,7 +718,7 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
         None => ()
     };
     let t = match(v.as_table()) { Some(t) => t, None => @dependency(Err(place.clone() + " is " + v.kind() + ", not a version or a table")) };
-    let keys = ["path", "git", "rev", "tag", "branch", "version"];
+    let keys = ["path", "git", "rev", "tag", "branch", "version", "subdir"];
     for_n(t.len()) { i =>
         let k = t[i].0.as_str();
         when(not(any_of(keys.len()) { n => keys[n] == k })) { @dependency(Err(text("unknown key ") + tick(k).as_str() + " in " + place.as_str())) }
@@ -575,6 +730,14 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
     let rev = match(field("rev")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
     let tag = match(field("tag")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
     let branch = match(field("branch")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let subdir_raw = match(field("subdir")) { Ok(p) => p, Err(e) => @dependency(Err(e)) };
+    let subdir = match(subdir_raw) {
+        None => None,
+        Some(sr) => match(check_subdir(sr.as_str())) {
+            Ok(norm) => Some(norm),
+            Err(e) => @dependency(Err(place.clone() + ": " + e.as_str()))
+        }
+    };
     match(&version) { Some(req) => match(check_requirement(req.as_str())) { Ok(_) => (), Err(e) => @dependency(Err(place.clone() + ": " + e.as_str())) }, None => () };
     let pinned = count(&rev) + count(&tag) + count(&branch);
     match(git) {
@@ -582,9 +745,10 @@ fn dependency(name: &str, v: &Value) -> Result<Dependency, String> {
             when(path.is_some()) { @dependency(Err(place.clone() + " has both `path` and `git`")) };
             when(pinned > 1) { @dependency(Err(place.clone() + " has more than one of `rev`, `tag` and `branch`")) };
             let which = match(rev) { Some(r) => text("rev:") + r.as_str(), None => match(tag) { Some(g) => text("tag:") + g.as_str(), None => match(branch) { Some(b) => text("branch:") + b.as_str(), None => text("branch:") } } };
-            Ok(Dependency { name: text(name), source: Source::Git(url, which), version: version }),
+            Ok(Dependency { name: text(name), source: Source::Git(url, which, subdir), version: version }),
         None =>
             when(pinned > 0) { @dependency(Err(place.clone() + ": `rev`, `tag` and `branch` go with `git`")) };
+            when(subdir.is_some()) { @dependency(Err(place.clone() + ": `subdir` goes with `git`")) };
             match(path) {
                 Some(p) => Ok(Dependency { name: text(name), source: Source::Path(p), version: version }),
                 None => match(version) {
