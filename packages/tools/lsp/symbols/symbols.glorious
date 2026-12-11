@@ -35,7 +35,7 @@ fn squeezed(text: &str) -> String {
     for_n(text.len()) { i =>
         let b = int(text.byte(i));
         if(b == 32 or { b == 9 } or { b == 10 } or { b == 13 }) { space = true } else {
-            when(space and { out.len() > 0 }) { out.push_str(" ") };
+            if(space and { out.len() > 0 }) { out.push_str(" ") };
             space = false;
             out.push_str(text.slice(i, i + 1))
         }
@@ -82,14 +82,14 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
             for_n(raw_fs.len()) { k =>
                 let outer_f = raw_fs[k];
                 let f = Tree::inner_item(t, outer_f);
-                when(Tree::kind(t, f) == Kind::Field) {
+                if(Tree::kind(t, f) == Kind::Field) {
                     if(named_ones.is_some()) {
                         match(named(s, FIELD, outer_f, f, Vec::new())) { Some(j) => Vec::push(&mut out, j), None => () }
                     } else {
                         // (Named by its place, its range and its selection its
                         // type's.)
                         let (from, to) = Tree::span(t, f);
-                        when(to > from) {
+                        if(to > from) {
                             Vec::push(&mut out, Json::Object(Vec::from_array([
                                 member("name", Json::Text(idx.to_string())),
                                 member("kind", Json::from_i64(FIELD)),
@@ -97,10 +97,10 @@ fn fields(s: &Source, n: usize) -> Vec<Json> {
                                 member("selectionRange", range(s, from, to)),
                                 member("children", Json::Array(Vec::new()))
                             ])))
-                        }
+                        };
                     };
                     idx = idx + 1
-                }
+                };
             }
     };
     out
@@ -130,9 +130,9 @@ fn item_symbol(s: &Source, outer: usize, n: usize, in_type: Bool, out: &mut Vec<
         let mut children = Vec::new();
         for_n(raw_vs.len()) { j =>
             let v = Tree::inner_item(t, raw_vs[j]);
-            when(Tree::kind(t, v) == Kind::Variant) {
+            if(Tree::kind(t, v) == Kind::Variant) {
                 match(named(s, ENUM_MEMBER, raw_vs[j], v, fields(s, v))) { Some(c) => Vec::push(&mut children, c), None => () }
-            }
+            };
         };
         named(s, ENUM, outer, n, children)
     }

@@ -27,7 +27,7 @@ unsafe fn call_once(adapt: usize, code: usize, env: usize) -> u64 {
     let mut unw: [u8; 8] = [0u8; 8];
     let up = ptr_mut_address(fixed_ptr(&unw));
     let r = glo3_call_adapt(adapt, code, env, 0u64, 0u64, 0u64, 0u64, 0u64, up);
-    when(r_u8(up) != 0u8) { rt_wrong() };
+    if(r_u8(up) != 0u8) { rt_wrong() };
     r
 }
 
@@ -75,7 +75,7 @@ pub extern "C" fn glo3_thread_id_exp() -> i64 {
     unsafe {
         let tls = tls_get();
         let mut id = r_u64(tls + TLS_THREAD_NUM);
-        when(id == 0u64) {
+        if(id == 0u64) {
             id = a_add_u64(st_at(OFF_NEXT_TID), 1u64, 0) + 1u64;
             w_u64(tls + TLS_THREAD_NUM, id)
         };
@@ -119,13 +119,13 @@ pub extern "C" fn glo3_thread_spawn_exp(adapt: *const u8, code: *const u8, env: 
         let rc = pthread_create(thp, attr, glo3_addr_os_thread_entry(), arg);
         let _ = pthread_attr_destroy(attr);
         free(attr);
-        when(rc != 0i32) { free(arg); rt_wrong() };
+        if(rc != 0i32) { free(arg); rt_wrong() };
         let id = a_add_u64(st_at(OFF_NEXT_TID), 1u64, 0) + 1u64;
         let _ = pthread_mutex_lock(st_at(OFF_THREADS_MUTEX));
         let mut ptr = r_usize(st_at(OFF_THREADS_PTR));
         let len = r_usize(st_at(OFF_THREADS_LEN));
         let cap = r_usize(st_at(OFF_THREADS_CAP));
-        when(len >= cap) {
+        if(len >= cap) {
             let ncap = if(cap == 0) { 16 } else { cap * 2 };
             ptr = xrealloc(ptr, ncap * 16);
             w_usize(st_at(OFF_THREADS_PTR), ptr);
@@ -159,10 +159,10 @@ pub extern "C" fn glo3_thread_join_exp(id: i64) -> i64 {
             } else { i = i + 1 }
         };
         let _ = pthread_mutex_unlock(st_at(OFF_THREADS_MUTEX));
-        when(not(found)) { rt_wrong() };
+        if(not(found)) { rt_wrong() };
         let mut ret: [usize; 1] = [0usize];
         let rp = ptr_mut_address(fixed_ptr(&ret));
-        when(pthread_join(th, rp) != 0i32) { rt_wrong() };
+        if(pthread_join(th, rp) != 0i32) { rt_wrong() };
         r_usize(rp) as i64
     }
 }
@@ -191,7 +191,7 @@ unsafe fn pool_push(pool: usize, task: usize) {
     let head = r_usize(pool + P_QHEAD);
     let len = r_usize(pool + P_QLEN);
     let cap = r_usize(pool + P_QCAP);
-    when(len >= cap) {
+    if(len >= cap) {
         let ncap = if(cap == 0) { 64 } else { cap * 2 };
         let nptr = xmalloc(ncap * 8);
         let mut i = 0;
@@ -199,7 +199,7 @@ unsafe fn pool_push(pool: usize, task: usize) {
             w_usize(nptr + i * 8, r_usize(ptr + ((head + i) % cap) * 8));
             i = i + 1
         };
-        when(ptr != 0) { free(ptr) };
+        if(ptr != 0) { free(ptr) };
         ptr = nptr;
         w_usize(pool + P_QPTR, ptr);
         w_usize(pool + P_QHEAD, 0);
@@ -229,7 +229,7 @@ unsafe fn pool_try_pop(pool: usize) -> usize {
         t
     };
     let _ = pthread_mutex_unlock(pool + P_MUTEX);
-    when(task != 0) { tsan_sync(false, task) };
+    if(task != 0) { tsan_sync(false, task) };
     task
 }
 

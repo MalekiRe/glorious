@@ -135,10 +135,10 @@ cat > "$tmp/pos004.glorious" <<'EOF'
 #[gpu_kernel]
 pub fn bad_kernel(x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let v = unsafe { gpu_ld_global_f32(x + (i as u64) * 4u64) };
         unsafe { gpu_st_global_f32(y + (i as u64) * 4u64, v) }
-    }
+    };
 }
 EOF
 out=$(run_lint "$tmp/pos004.glorious")
@@ -212,7 +212,7 @@ fn search_bool(xs: &[i64], target: i64) -> Bool {
     let mut found = false;
     let mut i = 0usize;
     while({ not(found) and { i < xs.len() } }) {
-        when(xs[i] == target) { found = true };
+        if(xs[i] == target) { found = true };
         i = i + 1
     };
     found
@@ -222,7 +222,7 @@ fn search_int(xs: &[i64], target: i64) -> i64 {
     let mut hit = 0;
     let mut i = 0usize;
     while({ hit == 0 and { i < xs.len() } }) {
-        when(xs[i] == target) { hit = 1 };
+        if(xs[i] == target) { hit = 1 };
         i = i + 1
     };
     hit
@@ -327,7 +327,7 @@ pub fn clean_kernel(x_ptr: u64, y_ptr: u64, n: u32) {
     let x: GpuSlice<f32> = GpuSlice::new(x_ptr, n);
     let y: GpuMutSlice<f32> = GpuMutSlice::new(y_ptr, n);
     let i = global_id_x();
-    when(i < n) { y.set(i, x.get(i)) }
+    if(i < n) { y.set(i, x.get(i)) };
 }
 
 unsafe fn allowed_unsafe_fn_decl(x: i64) -> i64 { x + 1 }
@@ -342,7 +342,7 @@ fn clean_logic<E: EffectRow>(
     // Non-unit else and else-if chain are valid.
     let mut total = if(a) { 10 } else { 20 };
     if(a) { say("a") } else if(b) { say("b") } else { () };
-    when(opt) { v => total = total + f(v) };
+    if(opt) { v => total = total + f(v) };
     // Idiomatic else unwrap and non-identity match are valid.
     let extra = opt else { 0 };
     let mapped = match(opt) { Some(x) => x + 1, None => 0 };
@@ -352,7 +352,7 @@ fn clean_logic<E: EffectRow>(
     let mut found = 0;
     let mut step = 0;
     while({ found < 3 }) {
-        when(step % 2 == 0) { found = found + 1 };
+        if(step % 2 == 0) { found = found + 1 };
         step = step + 1
     };
     // Mutated via &mut borrow, method call, or ignored with leading `_`.

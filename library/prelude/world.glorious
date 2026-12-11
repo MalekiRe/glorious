@@ -467,7 +467,7 @@ where
     F: Fn<(usize,), Output = Option<T>, Effects = E>
 {
     let mut out = Vec::new();
-    for_n(count) { i => when(f(i)) { v => Vec::push(&mut out, v) } };
+    for_n(count) { i => if(f(i)) { v => Vec::push(&mut out, v) }; };
     out
 }
 

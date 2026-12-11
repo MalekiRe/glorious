@@ -24,7 +24,7 @@ fn significant(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for_n(toks.len()) { i =>
         let t = toks[i];
-        when(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) }
+        if(t.kind != Kind::Space) { Vec::push(&mut out, String::from(text.slice(t.start, t.end))) };
     };
     out
 }
@@ -75,22 +75,22 @@ fn long_lines(text: &str) -> (i64, i64, i64) {
         let mut at = bytes.len();
         for_n(bytes.len()) { i =>
             let b = int(bytes[i]);
-            when(b < 128 or { b >= 192 }) {
-                when(chars == 100 and { at == bytes.len() }) { at = i };
+            if(b < 128 or { b >= 192 }) {
+                if(chars == 100 and { at == bytes.len() }) { at = i };
                 chars = chars + 1
-            }
+            };
         };
-        when(at < bytes.len()) {
+        if(at < bytes.len()) {
             let toks = lex(line);
             let mut kind = Kind::Space;
             for_n(toks.len()) { j =>
-                when(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind }
+                if(toks[j].start <= at and { at < toks[j].end }) { kind = toks[j].kind };
             };
             if(kind == Kind::Comment) { comment = comment + 1 }
             else if(kind == Kind::Text or { kind == Kind::Bytes }) { quoted = quoted + 1 } else {
                 other = other + 1
             }
-        }
+        };
     };
     (comment, quoted, other)
 }
@@ -152,7 +152,7 @@ fn check(path: &str, out_dir: &str, c: &mut Counts) / {std::host::Console, std::
                         c.long_comment = c.long_comment + lc;
                         c.long_text = c.long_text + lt;
                         c.long_other = c.long_other + lo;
-                        when(lc + lt + lo > 0) { c.long_files = c.long_files + 1 };
+                        if(lc + lt + lo > 0) { c.long_files = c.long_files + 1 };
                         line.push_str(", long ");
                         line.push_str(lc.to_string().as_str());
                         line.push_str("/");
@@ -164,7 +164,7 @@ fn check(path: &str, out_dir: &str, c: &mut Counts) / {std::host::Console, std::
                         c.fixed = c.fixed + 1;
                         line.push_str(", fixed")
                     } else { line.push_str(", changed") };
-                    when(out_dir.len() > 0) {
+                    if(out_dir.len() > 0) {
                         let dest = String::from(out_dir) + "/" + flat_name(path).as_str();
                         match(write_text(dest.as_str(), once.as_str())) {
                             Ok(_) => (),

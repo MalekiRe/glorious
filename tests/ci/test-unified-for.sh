@@ -376,7 +376,7 @@ fn main() / Console {
         .filter(fn(x) { **x % 2i64 == 0i64 })
         .map(fn(x) { *x * 10i64 })
         .each { v =>
-            when(v > 50i64) { break(v) }
+            if(v > 50i64) { break(v) };
         } else { -1i64 };
     assert(first_big == 60i64);
 
@@ -394,7 +394,7 @@ fn main() / Console {
     let mut saw_bob = false;
     for(csv.lines_iter()) { line =>
         line_count = line_count + 1i64;
-        when(line.starts_with("bob")) { saw_bob = true }
+        if(line.starts_with("bob")) { saw_bob = true };
     };
     assert(line_count == 3i64 and { saw_bob });
 
@@ -433,7 +433,7 @@ fn walk_tree(t: &Tree, cleaned: &mut i64) -> () / {Yield<i64>} {
         &Tree::Leaf => (),
         &Tree::Node(l, v, r) =>
             walk_tree(&**l, cleaned);
-            when(guard_str.len() > 0) { yield(*v) };
+            if(guard_str.len() > 0) { yield(*v) };
             walk_tree(&**r, cleaned)
     }
 }

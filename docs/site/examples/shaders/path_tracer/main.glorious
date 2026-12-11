@@ -69,7 +69,7 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
     let idx = global_id_x();
     let total = width * height;
     let p: GpuSlice<f32> = GpuSlice::new(params, 6u32);
-    when(idx < total) {
+    if(idx < total) {
         let spp_f = p.get(0u32);
         let rough = p.get(1u32);
         let metal = p.get(2u32);
@@ -126,51 +126,51 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
             let mut nx = 0.0f32; let mut ny = 1.0f32; let mut nz = 0.0f32;
 
             // Floor y=0
-            when(gpu_f32_abs(rdy) > 0.0001f32) {
+            if(gpu_f32_abs(rdy) > 0.0001f32) {
                 let tf = (0.0f32 - roy) / rdy;
-                when(tf > 0.001f32 and { tf < best_t }) {
+                if(tf > 0.001f32 and { tf < best_t }) {
                     let hx = rox + rdx * tf; let hz = roz + rdz * tf;
-                    when(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                    if(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
                         best_t = tf; hit_mat = 1u32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
-                    }
+                    };
                 };
                 // Ceiling y=3.0 + ceiling area light
                 let tc = (3.0f32 - roy) / rdy;
-                when(tc > 0.001f32 and { tc < best_t }) {
+                if(tc > 0.001f32 and { tc < best_t }) {
                     let hx = rox + rdx * tc; let hz = roz + rdz * tc;
-                    when(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                    if(gpu_f32_abs(hx) <= 1.501f32 and { gpu_f32_abs(hz) <= 1.501f32 }) {
                         best_t = tc;
                         hit_mat = if(gpu_f32_abs(hx) <= 0.56f32 and { gpu_f32_abs(hz) <= 0.56f32 }) { 4u32 } else { 1u32 };
                         nx = 0.0f32; ny = 0.0f32 - 1.0f32; nz = 0.0f32
-                    }
-                }
+                    };
+                };
             };
             // Back wall z=-1.5
-            when(gpu_f32_abs(rdz) > 0.0001f32) {
+            if(gpu_f32_abs(rdz) > 0.0001f32) {
                 let tb = (0.0f32 - 1.5f32 - roz) / rdz;
-                when(tb > 0.001f32 and { tb < best_t }) {
+                if(tb > 0.001f32 and { tb < best_t }) {
                     let hx = rox + rdx * tb; let hy = roy + rdy * tb;
-                    when(gpu_f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
+                    if(gpu_f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
                         best_t = tb; hit_mat = 1u32; nx = 0.0f32; ny = 0.0f32; nz = 1.0f32
-                    }
-                }
+                    };
+                };
             };
             // Left (red) & Right (green) walls
-            when(gpu_f32_abs(rdx) > 0.0001f32) {
+            if(gpu_f32_abs(rdx) > 0.0001f32) {
                 let tl = (0.0f32 - 1.5f32 - rox) / rdx;
-                when(tl > 0.001f32 and { tl < best_t }) {
+                if(tl > 0.001f32 and { tl < best_t }) {
                     let hy = roy + rdy * tl; let hz = roz + rdz * tl;
-                    when(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                    if(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
                         best_t = tl; hit_mat = 2u32; nx = 1.0f32; ny = 0.0f32; nz = 0.0f32
-                    }
+                    };
                 };
                 let tr = (1.5f32 - rox) / rdx;
-                when(tr > 0.001f32 and { tr < best_t }) {
+                if(tr > 0.001f32 and { tr < best_t }) {
                     let hy = roy + rdy * tr; let hz = roz + rdz * tr;
-                    when(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
+                    if(hy >= 0.0f32 and { hy <= 3.001f32 } and { gpu_f32_abs(hz) <= 1.501f32 }) {
                         best_t = tr; hit_mat = 3u32; nx = 0.0f32 - 1.0f32; ny = 0.0f32; nz = 0.0f32
-                    }
-                }
+                    };
+                };
             };
 
             // Sphere 1: Chrome Mirror (-0.60, 0.58, -0.45), r=0.58
@@ -184,19 +184,19 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
                 let hb = ocx * rdx + ocy * rdy + ocz * rdz;
                 let cc = ocx * ocx + ocy * ocy + ocz * ocz - sr * sr;
                 let disc = hb * hb - cc;
-                when(disc > 0.0f32) {
+                if(disc > 0.0f32) {
                     let sdisc = gpu_f32_sqrt(disc);
                     let t0 = (0.0f32 - hb) - sdisc;
                     let t1 = (0.0f32 - hb) + sdisc;
                     let ts = if(t0 > 0.001f32) { t0 } else { t1 };
-                    when(ts > 0.001f32 and { ts < best_t }) {
+                    if(ts > 0.001f32 and { ts < best_t }) {
                         best_t = ts;
                         hit_mat = 5u32 + si;
                         let inv_r = 1.0f32 / sr;
                         nx = (rox + rdx * ts - scx) * inv_r;
                         ny = (roy + rdy * ts - scy) * inv_r;
                         nz = (roz + rdz * ts - scz) * inv_r
-                    }
+                    };
                 };
                 si = si + 1u32
             };
@@ -328,7 +328,7 @@ pub fn path_trace_kernel(out_rgba: u64, accum_rgb: u64, params: u64, width: u32,
         let tg = aces_ch(acc_g * inv_spp);
         let tb = aces_ch(acc_b * inv_spp);
         out.set(idx, pack_rgba8(gpu_f32_sqrt(tr), gpu_f32_sqrt(tg), gpu_f32_sqrt(tb)))
-    }
+    };
 }
 
 // ================================================================
@@ -370,25 +370,25 @@ fn sphere_occluded(ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, max_t: 
     let mut ocx = ox + 0.60f32; let mut ocy = oy - 0.58f32; let mut ocz = oz + 0.45f32;
     let mut hb = ocx * dx + ocy * dy + ocz * dz;
     let mut disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.3364f32);
-    when(disc > 0.0f32) {
+    if(disc > 0.0f32) {
         let t0 = (0.0f32 - hb) - f32_sqrt(disc);
-        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+        if(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) };
     };
     // Sphere 1: Gold (0.56, 0.54, 0.20), r=0.54
     ocx = ox - 0.56f32; ocy = oy - 0.54f32; ocz = oz - 0.20f32;
     hb = ocx * dx + ocy * dy + ocz * dz;
     disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.2916f32);
-    when(disc > 0.0f32) {
+    if(disc > 0.0f32) {
         let t0 = (0.0f32 - hb) - f32_sqrt(disc);
-        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+        if(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) };
     };
     // Sphere 2: Glass (-0.42, 0.36, 0.66), r=0.36 (casts gentle shadow/caustic core)
     ocx = ox + 0.42f32; ocy = oy - 0.36f32; ocz = oz - 0.66f32;
     hb = ocx * dx + ocy * dy + ocz * dz;
     disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - 0.1296f32);
-    when(disc > 0.0f32) {
+    if(disc > 0.0f32) {
         let t0 = (0.0f32 - hb) - f32_sqrt(disc);
-        when(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) }
+        if(t0 > 0.002f32 and { t0 < max_t }) { return(true, @sphere_occluded) };
     };
     false
 }
@@ -401,7 +401,7 @@ pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
 
 #[export_name = "free_buf"]
 pub extern "C" fn free_buf(ptr: i32) {
-    when(ptr != 0i32) { unsafe { mem_free(ptr as usize) } }
+    if(ptr != 0i32) { unsafe { mem_free(ptr as usize) } };
 }
 
 #[export_name = "reset_accum"]
@@ -432,50 +432,50 @@ fn trace_pixel_sample(
         let mut nx = 0.0f32; let mut ny = 1.0f32; let mut nz = 0.0f32;
 
         // Floor & Ceiling (+ Area Light)
-        when(f32_abs(rdy) > 0.0001f32) {
+        if(f32_abs(rdy) > 0.0001f32) {
             let tf = (0.0f32 - roy) / rdy;
-            when(tf > 0.001f32 and { tf < best_t }) {
+            if(tf > 0.001f32 and { tf < best_t }) {
                 let hx = rox + rdx * tf; let hz = roz + rdz * tf;
-                when(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
+                if(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
                     best_t = tf; hit_mat = 1i32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
-                }
+                };
             };
             let tc = (3.0f32 - roy) / rdy;
-            when(tc > 0.001f32 and { tc < best_t }) {
+            if(tc > 0.001f32 and { tc < best_t }) {
                 let hx = rox + rdx * tc; let hz = roz + rdz * tc;
-                when(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
+                if(f32_abs(hx) <= 1.501f32 and { f32_abs(hz) <= 1.501f32 }) {
                     best_t = tc;
                     hit_mat = if(f32_abs(hx) <= 0.56f32 and { f32_abs(hz) <= 0.56f32 }) { 4i32 } else { 1i32 };
                     nx = 0.0f32; ny = 0.0f32 - 1.0f32; nz = 0.0f32
-                }
-            }
+                };
+            };
         };
         // Back wall z=-1.5
-        when(f32_abs(rdz) > 0.0001f32) {
+        if(f32_abs(rdz) > 0.0001f32) {
             let tb = (0.0f32 - 1.5f32 - roz) / rdz;
-            when(tb > 0.001f32 and { tb < best_t }) {
+            if(tb > 0.001f32 and { tb < best_t }) {
                 let hx = rox + rdx * tb; let hy = roy + rdy * tb;
-                when(f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
+                if(f32_abs(hx) <= 1.501f32 and { hy >= 0.0f32 } and { hy <= 3.001f32 }) {
                     best_t = tb; hit_mat = 1i32; nx = 0.0f32; ny = 0.0f32; nz = 1.0f32
-                }
-            }
+                };
+            };
         };
         // Left (red) & Right (green) walls
-        when(f32_abs(rdx) > 0.0001f32) {
+        if(f32_abs(rdx) > 0.0001f32) {
             let tl = (0.0f32 - 1.5f32 - rox) / rdx;
-            when(tl > 0.001f32 and { tl < best_t }) {
+            if(tl > 0.001f32 and { tl < best_t }) {
                 let hy = roy + rdy * tl; let hz = roz + rdz * tl;
-                when(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
+                if(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
                     best_t = tl; hit_mat = 2i32; nx = 1.0f32; ny = 0.0f32; nz = 0.0f32
-                }
+                };
             };
             let tr = (1.5f32 - rox) / rdx;
-            when(tr > 0.001f32 and { tr < best_t }) {
+            if(tr > 0.001f32 and { tr < best_t }) {
                 let hy = roy + rdy * tr; let hz = roz + rdz * tr;
-                when(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
+                if(hy >= 0.0f32 and { hy <= 3.001f32 } and { f32_abs(hz) <= 1.501f32 }) {
                     best_t = tr; hit_mat = 3i32; nx = 0.0f32 - 1.0f32; ny = 0.0f32; nz = 0.0f32
-                }
-            }
+                };
+            };
         };
         // 3 Hero Spheres
         for_n(3usize) { si_u =>
@@ -487,27 +487,27 @@ fn trace_pixel_sample(
             let ocx = rox - scx; let ocy = roy - scy; let ocz = roz - scz;
             let hb = ocx * rdx + ocy * rdy + ocz * rdz;
             let disc = hb * hb - (ocx * ocx + ocy * ocy + ocz * ocz - sr * sr);
-            when(disc > 0.0f32) {
+            if(disc > 0.0f32) {
                 let sdisc = f32_sqrt(disc);
                 let t0 = (0.0f32 - hb) - sdisc;
                 let t1 = (0.0f32 - hb) + sdisc;
                 let ts = if(t0 > 0.001f32) { t0 } else { t1 };
-                when(ts > 0.001f32 and { ts < best_t }) {
+                if(ts > 0.001f32 and { ts < best_t }) {
                     best_t = ts;
                     hit_mat = 5i32 + si;
                     let inv_r = 1.0f32 / sr;
                     nx = (rox + rdx * ts - scx) * inv_r;
                     ny = (roy + rdy * ts - scy) * inv_r;
                     nz = (roz + rdz * ts - scz) * inv_r
-                }
-            }
+                };
+            };
         };
 
         if(hit_mat == 0i32) {
             b = max_b
         } else if(hit_mat == 4i32) {
             // Only count direct emission on primary/specular rays (diffuse already sampled via NEE!)
-            when(last_specular) {
+            if(last_specular) {
                 rad_r = rad_r + thr_r * 13.5f32;
                 rad_g = rad_g + thr_g * 12.1f32;
                 rad_b = rad_b + thr_b * 10.0f32
@@ -613,14 +613,14 @@ fn trace_pixel_sample(
                 let ldx = to_x * inv_d; let ldy = to_y * inv_d; let ldz = to_z * inv_d;
                 let cos_s = fnx * ldx + fny * ldy + fnz * ldz;
                 let cos_l = ldy;
-                when(cos_s > 0.0f32 and { cos_l > 0.0f32 }) {
-                    when(not(sphere_occluded(ox, oy, oz, ldx, ldy, ldz, dist - 0.01f32))) {
+                if(cos_s > 0.0f32 and { cos_l > 0.0f32 }) {
+                    if(not(sphere_occluded(ox, oy, oz, ldx, ldy, ldz, dist - 0.01f32))) {
                         // Area = 1.12 * 1.12 = 1.2544, 1/pi = 0.31831 => area/pi = 0.3993
                         let g_term = clamp_f(0.3993f32 * cos_s * cos_l / f32_max(dist2, 0.22f32), 0.0f32, 3.0f32);
                         rad_r = rad_r + thr_r * 13.5f32 * g_term;
                         rad_g = rad_g + thr_g * 12.1f32 * g_term;
                         rad_b = rad_b + thr_b * 10.0f32 * g_term
-                    }
+                    };
                 };
 
                 rox = ox; roy = oy; roz = oz;

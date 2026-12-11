@@ -397,7 +397,7 @@ fn main() {
     wasm_println(if(r1 != r2 or { r1 != 0u64 }) { "rand:ok" } else { "rand:bad" });
     let args = wasm_args();
     wasm_print_i64(args.len() as i64);
-    for_n(args.len()) { i => when(i > 0) { wasm_println(args[i].as_str()) } }
+    for_n(args.len()) { i => if(i > 0) { wasm_println(args[i].as_str()) }; }
 }
 EOF
 if compile_and_opt "t09_wasi_std" "$tmp/t09_wasi_std.glorious"; then
@@ -720,14 +720,14 @@ fn count_primes(limit: usize) -> i64 {
     is_prime[1] = false;
     let mut p = 2usize;
     while({ p * p <= limit }) {
-        when(is_prime[p]) {
+        if(is_prime[p]) {
             let mut m = p * p;
             while({ m <= limit }) { is_prime[m] = false; m = m + p }
         };
         p = p + 1
     };
     let mut cnt = 0i64;
-    for_n(limit + 1) { i => when(is_prime[i]) { cnt = cnt + 1 } };
+    for_n(limit + 1) { i => if(is_prime[i]) { cnt = cnt + 1 }; };
     cnt
 }
 

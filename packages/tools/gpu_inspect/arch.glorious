@@ -236,7 +236,7 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     let mut res = compute_raw_occ(spec, block_size, regs_per_thread, smem_bytes);
 
     // 1. Register reduction advice if registers limit occupancy.
-    when(res.limiter.as_str() == "registers" and { regs_per_thread > 8 }) {
+    if(res.limiter.as_str() == "registers" and { regs_per_thread > 8 }) {
         let mut r = regs_per_thread - 1;
         let mut found = false;
         while({ r >= 8 and { not(found) } }) {
@@ -261,21 +261,21 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     };
 
     // 2. Shared-memory reduction advice if shared memory limits occupancy.
-    when(res.limiter.as_str() == "shared_memory" and { smem_bytes > 0 }) {
+    if(res.limiter.as_str() == "shared_memory" and { smem_bytes > 0 }) {
         let next_blocks = res.active_blocks_per_sm + 1;
-        when(next_blocks <= res.blocks_by_warps and { next_blocks <= res.blocks_by_max_blocks } and { next_blocks <= res.blocks_by_regs }) {
+        if(next_blocks <= res.blocks_by_warps and { next_blocks <= res.blocks_by_max_blocks } and { next_blocks <= res.blocks_by_regs }) {
             let target_smem = round_down(spec.max_smem_per_sm / next_blocks, spec.smem_alloc_unit);
-            when(target_smem > 0 and { target_smem < smem_bytes }) {
+            if(target_smem > 0 and { target_smem < smem_bytes }) {
                 let alt_pct = raw_occ_pct_x10(spec, block_size, regs_per_thread, target_smem);
-                when(alt_pct > res.occupancy_pct_x10) {
+                if(alt_pct > res.occupancy_pct_x10) {
                     let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
                     let new_s = fmt_pct_x10(alt_pct);
                     Vec::push(&mut res.hints, str_cat((
                         "reducing shared memory from ", smem_bytes, " B -> ", target_smem, " B raises occupancy from ", cur_s.as_str(), " -> ", new_s.as_str()
                     )))
-                }
-            }
-        }
+                };
+            };
+        };
     };
 
     // 3. Block-size sweep advice across standard CUDA block sizes.
@@ -284,15 +284,15 @@ pub fn compute_occupancy(spec: &ArchSpec, block_size: usize, regs_per_thread: us
     let mut best_occ = res.occupancy_pct_x10;
     for_n(8) { i =>
         let c = cands[i];
-        when(c != res.block_size) {
+        if(c != res.block_size) {
             let alt_pct = raw_occ_pct_x10(spec, c, regs_per_thread, smem_bytes);
-            when(alt_pct > best_occ) {
+            if(alt_pct > best_occ) {
                 best_occ = alt_pct;
                 best_bs = c
-            }
-        }
+            };
+        };
     };
-    when(best_bs != res.block_size and { best_occ > res.occupancy_pct_x10 }) {
+    if(best_bs != res.block_size and { best_occ > res.occupancy_pct_x10 }) {
         let cur_s = fmt_pct_x10(res.occupancy_pct_x10);
         let new_s = fmt_pct_x10(best_occ);
         Vec::push(&mut res.hints, str_cat((

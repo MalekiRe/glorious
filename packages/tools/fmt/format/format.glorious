@@ -52,10 +52,10 @@ fn elems(t: &Tree, n: usize) -> Vec<El> {
     while({ i < node.end or { c <= last } }) {
         if(c <= last and { t.nodes[c].start <= i or { i >= node.end } }) {
             Vec::push(&mut out, El { node: true, at: c });
-            when(t.nodes[c].end > i) { i = t.nodes[c].end };
+            if(t.nodes[c].end > i) { i = t.nodes[c].end };
             c = c + 1 + t.nodes[c].size
         } else {
-            when(not(crate::front::lex::is_trivia(t.tokens[i].kind))) {
+            if(not(crate::front::lex::is_trivia(t.tokens[i].kind))) {
                 Vec::push(&mut out, El { node: false, at: i })
             };
             i = i + 1
@@ -91,7 +91,7 @@ fn find_last_tok(t: &Tree, es: &Vec<El>, from: usize, s: &str) -> usize {
     let mut found = es.len();
     while({ k > from + 1 and { found == es.len() } }) {
         k = k - 1;
-        when(is_tok(t, es[k], s)) { found = k }
+        if(is_tok(t, es[k], s)) { found = k };
     };
     found
 }
@@ -201,7 +201,7 @@ fn run(o: &mut Out, p: usize, es: &Vec<El>, from: usize, to: usize) -> Doc {
     let mut parts = Vec::new();
     let mut k = from;
     while({ k < to }) {
-        when(k > from) { let s = between(o, p, es[k - 1], es[k]); Vec::push(&mut parts, s) };
+        if(k > from) { let s = between(o, p, es[k - 1], es[k]); Vec::push(&mut parts, s) };
         let d = el(o, es[k]);
         Vec::push(&mut parts, d);
         k = k + 1
@@ -271,11 +271,11 @@ fn runs(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>) -> Doc {
 fn sequence(o: &mut Out, items: &Vec<Doc>, seps: &Vec<Doc>, outer: Bool) -> Doc {
     let mut broken = outer;
     let mut i = 1;
-    while({ i < items.len() }) { when(is_hard(o, seps[i])) { broken = true }; i = i + 1 };
+    while({ i < items.len() }) { if(is_hard(o, seps[i])) { broken = true }; i = i + 1 };
     if(broken) { runs(o, items, seps) } else {
         let mut parts = Vec::new();
         for_n(items.len()) { i =>
-            when(i > 0) { Vec::push(&mut parts, seps[i]) };
+            if(i > 0) { Vec::push(&mut parts, seps[i]) };
             Vec::push(&mut parts, items[i])
         };
         cats(o, &parts)
@@ -347,13 +347,13 @@ fn list(
         // one statement on lines of its own, written so: `or { a and {`.)
         let mut plain = true;
         for_n(gaps.len()) { j =>
-            when(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false }
+            if(has_comments(&gaps[j]) or { has_newline(&gaps[j]) }) { plain = false };
         };
         let mut before = 0;
         let mut j = 0;
         while({ j + 1 < m }) {
             let w = width(o, items[j]);
-            when(w >= 0) { before = before + w + 2 };
+            if(w >= 0) { before = before + w + 2 };
             j = j + 1
         };
         let last_hard = is_hard(o, items[m - 1]);
@@ -366,20 +366,20 @@ fn list(
         else { style == BLOCK and { plain } and { m == 1 } and { last_hard } };
         if(hugged) {
             let mut parts = Vec::from_array([od]);
-            when(style == BLOCK) {
+            if(style == BLOCK) {
                 let s = sep(o, &gaps[0], SPACE, false, false);
                 Vec::push(&mut parts, s)
             };
             let mut i = 0;
             while({ i < m }) {
-                when(i > 0) {
+                if(i > 0) {
                     let s = sep(o, &gaps[i], SPACE, false, false);
                     Vec::push(&mut parts, s)
                 };
                 Vec::push(&mut parts, items[i]);
                 i = i + 1
             };
-            when(style == BLOCK) {
+            if(style == BLOCK) {
                 let s = sep(o, &gaps[m], SPACE, false, false);
                 Vec::push(&mut parts, s)
             };
@@ -721,14 +721,14 @@ fn chain_block(t: &Tree, b: usize) -> Bool {
             let mut plain = true;
             let mut i = es[0].at + 1;
             while({ i < t.nodes[s].start }) {
-                when(Tree::token_text(t, i).contains("\n")
+                if(Tree::token_text(t, i).contains("\n")
                     or { not(crate::front::lex::is_trivia(t.tokens[i].kind)) }
                     or { t.tokens[i].kind == crate::front::lex::Kind::Comment }) { plain = false };
                 i = i + 1
             };
             let mut i = t.nodes[s].end;
             while({ i < es[2].at }) {
-                when(Tree::token_text(t, i).contains("\n")
+                if(Tree::token_text(t, i).contains("\n")
                     or { not(crate::front::lex::is_trivia(t.tokens[i].kind)) }
                     or { t.tokens[i].kind == crate::front::lex::Kind::Comment }) { plain = false };
                 i = i + 1
@@ -871,10 +871,10 @@ fn spine(t: &Tree, n: usize) -> Vec<usize> {
 fn method_calls(t: &Tree, sp: &Vec<usize>) -> usize {
     let mut count = 0;
     for_n(sp.len()) { k =>
-        when(Tree::kind(t, sp[k]) == Kind::CallExpr) {
+        if(Tree::kind(t, sp[k]) == Kind::CallExpr) {
             let es = elems(t, sp[k]);
-            when(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 }
-        }
+            if(is_node(t, es[0], Kind::FieldExpr)) { count = count + 1 };
+        };
     };
     count
 }
@@ -908,7 +908,7 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
             while({ i < es.len() }) {
                 let g = gap(o);
                 let starts = k == Kind::FieldExpr and { i == 1 } and { is_tok(t, es[1], ".") };
-                when(starts) { last_dot = docs.len() };
+                if(starts) { last_dot = docs.len() };
                 Vec::push(&mut kinds, if(spaced(t, k, es[i - 1], es[i])) { SPACE } else { NONE });
                 Vec::push(&mut dot, starts);
                 Vec::push(&mut gaps, g);
@@ -921,7 +921,7 @@ fn postfix(o: &mut Out, n: usize) -> Doc {
         let mut before = width(o, base);
         let mut last_hard = false;
         for_n(docs.len()) { i =>
-            when(dot[i] and { has_newline(&gaps[i]) }) { broken = true };
+            if(dot[i] and { has_newline(&gaps[i]) }) { broken = true };
             let w = width(o, docs[i]);
             if(i < last_dot) {
                 if(w < 0 or { before < 0 }) { before = -1 } else { before = before + w }
@@ -994,18 +994,18 @@ fn broken(t: &Tree, n: usize) -> Bool {
     let mut bad = false;
     let mut c = n;
     while({ c <= n + node.size }) {
-        when(t.nodes[c].kind == Kind::Error) { bad = true };
+        if(t.nodes[c].kind == Kind::Error) { bad = true };
         c = c + 1
     };
     let mut i = node.start;
     while({ i < node.end }) {
-        when(t.tokens[i].kind == crate::front::lex::Kind::Bad) { bad = true };
+        if(t.tokens[i].kind == crate::front::lex::Kind::Bad) { bad = true };
         i = i + 1
     };
     let (a, b) = Tree::span(t, n);
     for_n(t.diags.len()) { k =>
         let d = &t.diags[k];
-        when((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) { bad = true }
+        if((d.start < b and { d.end > a }) or { d.start >= a and { d.start <= b } }) { bad = true };
     };
     bad
 }
@@ -1079,16 +1079,16 @@ pub fn format_range(text: String, start: usize, end: usize) -> Result<Option<(
             let mut last = 0;
             for_n(items.len()) { k =>
                 let (a, b) = Tree::span(&t, items[k]);
-                when(a <= end and { b >= start }) {
-                    when(first == items.len()) { first = k };
+                if(a <= end and { b >= start }) {
+                    if(first == items.len()) { first = k };
                     last = k
-                }
+                };
             };
             if(first == items.len()) { Ok(None) } else {
                 let mut pieces = Vec::new();
                 let mut k = first;
                 while({ k <= last }) {
-                    when(k > first) { Vec::push(&mut pieces, parts[2 * k]) };
+                    if(k > first) { Vec::push(&mut pieces, parts[2 * k]) };
                     Vec::push(&mut pieces, parts[2 * k + 1]);
                     k = k + 1
                 };

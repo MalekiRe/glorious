@@ -624,7 +624,7 @@ pub struct UiDamage {
 impl UiDamage {
     pub fn new() -> UiDamage { UiDamage { rects: Vec::new() } }
     pub fn push(d: &mut UiDamage, r: Rect) {
-        when(not(Rect::is_empty(r))) { Vec::push(&mut d.rects, r) }
+        if(not(Rect::is_empty(r))) { Vec::push(&mut d.rects, r) };
     }
     pub fn clear(d: &mut UiDamage) { Vec::clear(&mut d.rects); }
     pub fn merge_all(d: &mut UiDamage) {
@@ -648,14 +648,14 @@ impl UiDamage {
                 i = i + 1
             }
         };
-        when(Vec::len(&d.rects) > 16) {
+        if(Vec::len(&d.rects) > 16) {
             let mut acc = Rect::zero();
             for(0..Vec::len(&d.rects)) { i =>
                 acc = Rect::union(acc, *Vec::index(&d.rects, i));
 };
             Vec::clear(&mut d.rects);
             Vec::push(&mut d.rects, acc);
-        }
+        };
     }
 }
 
@@ -879,7 +879,7 @@ impl UiWorld {
     // Covey's `disable_subtree<ChildOf>`: marks root with `Closed` (or `Disabled`)
     // and increments `HiddenBy` on all descendants so nested self-closes are preserved!
     pub fn close_subtree(w: &mut UiWorld, root: Entity) {
-        when(not(Column::has(&w.closed, root))) {
+        if(not(Column::has(&w.closed, root))) {
             let t = UiWorld::next_tick(w);
             Column::insert(&mut w.closed, root, Closed, t);
             let mut stack = UiWorld::children_copy(w, root);
@@ -895,11 +895,11 @@ impl UiWorld {
                 }
             };
             w.structure_dirty = true;
-        }
+        };
     }
 
     pub fn open_subtree(w: &mut UiWorld, root: Entity) {
-        when(Column::remove(&mut w.closed, root)) {
+        if(Column::remove(&mut w.closed, root)) {
             discard(UiWorld::next_tick(w));
             let mut stack = UiWorld::children_copy(w, root);
             while({ Vec::len(&stack) > 0 }) {
@@ -914,11 +914,11 @@ impl UiWorld {
                 }
             };
             w.structure_dirty = true;
-        }
+        };
     }
 
     pub fn disable_subtree(w: &mut UiWorld, root: Entity) {
-        when(not(Column::has(&w.disabled, root))) {
+        if(not(Column::has(&w.disabled, root))) {
             let t = UiWorld::next_tick(w);
             Column::insert(&mut w.disabled, root, Disabled, t);
             let mut stack = UiWorld::children_copy(w, root);
@@ -934,11 +934,11 @@ impl UiWorld {
                 }
             };
             w.structure_dirty = true;
-        }
+        };
     }
 
     pub fn enable_subtree(w: &mut UiWorld, root: Entity) {
-        when(Column::remove(&mut w.disabled, root)) {
+        if(Column::remove(&mut w.disabled, root)) {
             discard(UiWorld::next_tick(w));
             let mut stack = UiWorld::children_copy(w, root);
             while({ Vec::len(&stack) > 0 }) {
@@ -953,7 +953,7 @@ impl UiWorld {
                 }
             };
             w.structure_dirty = true;
-        }
+        };
     }
 
     // Permanently despawn `root` and all of its descendants from `UiWorld`.
@@ -971,13 +971,13 @@ impl UiWorld {
                 match(Vec::pop(&mut stack)) {
                     None => (),
                     Some(e) =>
-                        when(UiWorld::is_alive(w, e)) {
+                        if(UiWorld::is_alive(w, e)) {
                             Vec::push(&mut to_remove, e);
                             let ch = UiWorld::children_copy(w, e);
                             for(0..Vec::len(&ch)) { i =>
                                 Vec::push(&mut stack, *Vec::index(&ch, i));
 }
-                        }
+                        };
                 }
             };
             for(0..Vec::len(&to_remove)) { i =>
@@ -1116,7 +1116,7 @@ fn hide_descendant_dec(w: &mut UiWorld, e: Entity) {
             if(h.count <= 1u32) { true } else { h.count = h.count - 1u32; false },
         None => false
     };
-    when(drop_it) { discard(Column::remove(&mut w.hidden_by, e)) }
+    if(drop_it) { discard(Column::remove(&mut w.hidden_by, e)) };
 }
 
 fn detach_from_parent(w: &mut UiWorld, child: Entity) {
@@ -1133,7 +1133,7 @@ fn detach_from_parent(w: &mut UiWorld, child: Entity) {
                         if(*Vec::index(&ch.list, i) == child) { found = i };
                         i = i + 1
                     };
-                    when(found != NO_SLOT) { discard(Vec::remove(&mut ch.list, found)) }
+                    if(found != NO_SLOT) { discard(Vec::remove(&mut ch.list, found)) };
             }
     }
 }
@@ -1308,12 +1308,12 @@ fn gc_dead_behaviors(world: &UiWorld, behaviors: &mut Vec<BehaviorEntry>) {
     while({ i > 0 }) {
         i = i - 1;
         let owner = Vec::index(behaviors, i).owner;
-        when(not(UiWorld::is_alive(world, owner))) {
+        if(not(UiWorld::is_alive(world, owner))) {
             match(Vec::swap_remove(behaviors, i)) {
                 Some(entry) => destroy_behavior_entry(entry),
                 None => ()
             }
-        }
+        };
     }
 }
 
@@ -1395,12 +1395,12 @@ impl UiApp {
         while({ i > 0 }) {
             i = i - 1;
             let owner = Vec::index(&app.behaviors, i).owner;
-            when(owner == entity) {
+            if(owner == entity) {
                 match(Vec::swap_remove(&mut app.behaviors, i)) {
                     Some(entry) => destroy_behavior_entry(entry),
                     None => ()
                 }
-            }
+            };
         };
         UiApp::sync_listen_masks(app);
     }
@@ -1528,7 +1528,7 @@ impl UiApp {
                         app.world.focus.hovered_interactive = new_i;
                     };
                 };
-                when(app.world.focus.pressing) {
+                if(app.world.focus.pressing) {
                     let sx = app.world.focus.press_x;
                     let sy = app.world.focus.press_y;
                     let target = app.world.focus.press_entity;
@@ -1554,7 +1554,7 @@ impl UiApp {
                             }
                         }
                     };
-                    when(app.world.focus.dragging) {
+                    if(app.world.focus.dragging) {
                         let dx = x - prev_x;
                         let dy = y - prev_y;
                         let de = app.world.focus.drag_entity;
@@ -1563,8 +1563,8 @@ impl UiApp {
                         } else {
                             discard(UiApp::deliver(app, de, UiEvent::DragMove { x: x, y: y, dx: dx, dy: dy }));
                         }
-                    }
-                },
+                    };
+                };,
             RawInput::PointerLeave =>
                 let old_h = app.world.focus.hovered;
                 let old_i = app.world.focus.hovered_interactive;
@@ -1577,7 +1577,7 @@ impl UiApp {
                 };
                 set_hover_state(&mut app.world, old_i, false),
             RawInput::MouseDown { button } =>
-                when(app.world.focus.pointer_valid) {
+                if(app.world.focus.pointer_valid) {
                     let px = app.world.focus.pointer_x;
                     let py = app.world.focus.pointer_y;
                     let hit_e = app.world.focus.hovered;
@@ -1586,15 +1586,15 @@ impl UiApp {
                     let dn = Vec::len(&app.world.dropdowns.dense);
                     for_n(dn) { di =>
                         let dd = Vec::index(&app.world.dropdowns.dense, di);
-                        when(dd.open) {
+                        if(dd.open) {
                             let inside = not(Entity::is_none(hit_e))
                                 and { is_ancestor_or_same(&app.world, dd.trigger, hit_e)
                                       or { is_ancestor_or_same(&app.world, dd.popup, hit_e) } };
-                            when(not(inside)) {
+                            if(not(inside)) {
                                 Vec::push(&mut to_close, dd.popup);
                                 Vec::index_mut(&mut app.world.dropdowns.dense, di).open = false
-                            }
-                        }
+                            };
+                        };
                     };
                     for_n(Vec::len(&to_close)) { ci =>
                         UiWorld::close_subtree(&mut app.world, *Vec::index(&to_close, ci))
@@ -1615,9 +1615,9 @@ impl UiApp {
                         let foc = nearest_focusable(&app.world, hit_e);
                         set_focus(app, foc);
                     }
-                },
+                };,
             RawInput::MouseUp { button } =>
-                when(app.world.focus.pressing and { app.world.focus.press_button == button }) {
+                if(app.world.focus.pressing and { app.world.focus.press_button == button }) {
                     let target = app.world.focus.press_entity;
                     let inter = app.world.focus.press_interactive;
                     let px = app.world.focus.pointer_x;
@@ -1632,17 +1632,17 @@ impl UiApp {
                         };
                     } else {
                         let hit_e = app.world.focus.hovered;
-                        when(not(Entity::is_none(hit_e))) {
+                        if(not(Entity::is_none(hit_e))) {
                             discard(UiApp::bubble(app, hit_e, UiEvent::Release { x: px, y: py, button: button }));
                             if(is_ancestor_or_same(&app.world, target, hit_e) or { is_ancestor_or_same(&app.world, hit_e, target) }) {
                                 discard(UiApp::bubble(app, target, UiEvent::Click { x: px, y: py, button: button, source: target }));
                             };
-                        }
+                        };
                     }
-                },
+                };,
             RawInput::Wheel { dx, dy } =>
                 let hit_e = app.world.focus.hovered;
-                when(not(Entity::is_none(hit_e))) {
+                if(not(Entity::is_none(hit_e))) {
                     let mut cur = Some(hit_e);
                     let mut handled = false;
                     while({ cur.is_some() and { not(handled) } }) {
@@ -1660,17 +1660,17 @@ impl UiApp {
                                 }
                         }
                     }
-                },
+                };,
             RawInput::KeyDown { key, shift } =>
                 let foc = app.world.focus.focused;
-                when(not(Entity::is_none(foc))) {
+                if(not(Entity::is_none(foc))) {
                     discard(UiApp::bubble(app, foc, UiEvent::Key { key: key, shift: shift }));
-                },
+                };,
             RawInput::TextChar { ch } =>
                 let foc = app.world.focus.focused;
-                when(not(Entity::is_none(foc))) {
+                if(not(Entity::is_none(foc))) {
                     discard(UiApp::bubble(app, foc, UiEvent::TextInput { ch: ch }));
-                }
+                };
         }
     }
 
@@ -1738,7 +1738,7 @@ fn step_behaviors_parts(world: &mut UiWorld, behaviors: &mut Vec<BehaviorEntry>)
                                     let new_m = Vec::index(behaviors, bi).listen_mask;
                                     let has_more = inbox_has_match(&Vec::index(behaviors, bi).inbox, new_m);
                                     Vec::index_mut(behaviors, bi).woken = has_more;
-                                    when(has_more) { more = true },
+                                    if(has_more) { more = true };,
                                 other =>
                                     Vec::index_mut(behaviors, bi).slot = other;
                                     Vec::index_mut(behaviors, bi).woken = false
@@ -1925,7 +1925,7 @@ fn build_elem_config(w: &UiWorld, e: Entity) -> ElemConfig {
             cfg.has_border = true;
             cfg.border_color = bd.color;
             cfg.border_width = bd.widths;
-            when(not(cfg.has_bg)) { cfg.corner_radius = bd.corner_radius },
+            if(not(cfg.has_bg)) { cfg.corner_radius = bd.corner_radius };,
         None => ()
     };
     match(Column::get(&w.overlays, e)) {
@@ -1952,7 +1952,7 @@ fn flatten_subtree(w: &mut UiWorld, e: Entity, deferred_attach: &mut Vec<(usize,
                 let elem_idx = LayoutArena::add_text(&mut w.arena, String::as_str(&s), tc);
                 record_entity_elem(w, e, elem_idx),
             None =>
-                when(Column::has(&w.styles, e)) {
+                if(Column::has(&w.styles, e)) {
                     let cfg = build_elem_config(w, e);
                     let open_h = LayoutArena::open_elem(&mut w.arena, cfg);
                     let elem_idx = OpenElem::index(&open_h);
@@ -1969,7 +1969,7 @@ fn flatten_subtree(w: &mut UiWorld, e: Entity, deferred_attach: &mut Vec<(usize,
                         flatten_subtree(w, *Vec::index(&kids, i), deferred_attach);
 };
                     discard(LayoutArena::close_elem(&mut w.arena, open_h));
-                }
+                };
         }
     }
 }
@@ -2243,20 +2243,20 @@ fn is_ancestor_or_same(w: &UiWorld, anc: Entity, node: Entity) -> Bool {
 }
 
 fn set_hover_state(w: &mut UiWorld, e: Entity, hovered: Bool) {
-    when(not(Entity::is_none(e))) {
+    if(not(Entity::is_none(e))) {
         let t = UiWorld::next_tick(w);
         match(Column::get_mut(&mut w.states, e, t)) { Some(st) => st.hovered = hovered, None => () }
-    }
+    };
 }
 fn set_pressed_state(w: &mut UiWorld, e: Entity, pressed: Bool) {
-    when(not(Entity::is_none(e))) {
+    if(not(Entity::is_none(e))) {
         let t = UiWorld::next_tick(w);
         match(Column::get_mut(&mut w.states, e, t)) { Some(st) => st.pressed = pressed, None => () }
-    }
+    };
 }
 fn set_focus(app: &mut UiApp, next: Entity) {
     let prev = app.world.focus.focused;
-    when(not(prev == next)) {
+    if(not(prev == next)) {
         if(not(Entity::is_none(prev))) {
             let t = UiWorld::next_tick(&mut app.world);
             match(Column::get_mut(&mut app.world.states, prev, t)) { Some(st) => st.focused = false, None => () };
@@ -2268,7 +2268,7 @@ fn set_focus(app: &mut UiApp, next: Entity) {
             match(Column::get_mut(&mut app.world.states, next, t)) { Some(st) => st.focused = true, None => () };
             discard(UiApp::deliver(app, next, UiEvent::FocusIn));
         };
-    }
+    };
 }
 
 pub fn scroll_by(w: &mut UiWorld, container: Entity, dx: f32, dy: f32) -> Bool {
@@ -2308,7 +2308,7 @@ pub fn button_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
             UiEvent::Release { .. } => pressed = false,
             UiEvent::Click { .. } => activated = true,
             UiEvent::Key { key, .. } =>
-                when(key == KeyCode::Enter or { key == KeyCode::Space }) { activated = true },
+                if(key == KeyCode::Enter or { key == KeyCode::Space }) { activated = true };,
             _ => ()
         };
         let is_h = hovered;
@@ -2364,7 +2364,7 @@ pub fn toggle_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
             UiEvent::Key { key, .. } => key == KeyCode::Space or { key == KeyCode::Enter },
             _ => false
         };
-        when(fire) {
+        if(fire) {
             with(&mut cx, fn(w: &mut UiWorld) {
                 let tk = UiWorld::next_tick(w);
                 let res = match(Column::get_mut(&mut w.checked, me, tk)) {
@@ -2375,13 +2375,13 @@ pub fn toggle_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                 };
                 match(res) {
                     Some((val, mark)) =>
-                        when(not(Entity::is_none(mark))) {
+                        if(not(Entity::is_none(mark))) {
                             if(val) { UiWorld::open_subtree(w, mark) } else { UiWorld::close_subtree(w, mark) }
-                        },
+                        };,
                     None => ()
                 }
             })
-        }
+        };
     };
     cx
 }
@@ -2421,12 +2421,12 @@ fn slider_apply_x(w: &mut UiWorld, me: Entity, px: f32) {
     };
     match(fill_upd) {
         Some((fill_e, fw)) =>
-            when(not(Entity::is_none(fill_e))) {
+            if(not(Entity::is_none(fill_e))) {
                 match(Column::get_mut(&mut w.styles, fill_e, tk)) {
                     Some(st) => st.width = SizingAxis::fixed(fw),
                     None => ()
                 }
-            },
+            };,
         None => ()
     }
 }
@@ -2510,12 +2510,12 @@ pub fn text_input_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
             UiEvent::FocusIn =>
                 with(&mut cx, fn(w: &mut UiWorld) {
                     let caret = match(Column::get(&w.text_inputs, me)) { Some(ti) => ti.caret_entity, None => Entity::none() };
-                    when(not(Entity::is_none(caret))) { UiWorld::open_subtree(w, caret) }
+                    if(not(Entity::is_none(caret))) { UiWorld::open_subtree(w, caret) };
                 }),
             UiEvent::FocusOut =>
                 with(&mut cx, fn(w: &mut UiWorld) {
                     let caret = match(Column::get(&w.text_inputs, me)) { Some(ti) => ti.caret_entity, None => Entity::none() };
-                    when(not(Entity::is_none(caret))) { UiWorld::close_subtree(w, caret) }
+                    if(not(Entity::is_none(caret))) { UiWorld::close_subtree(w, caret) };
                 }),
             UiEvent::TextInput { ch } =>
                 with(&mut cx, fn(w: &mut UiWorld) {
@@ -2550,34 +2550,34 @@ pub fn text_input_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                     if(not(shift) and { lo != hi }) { ti.cursor = lo; ti.anchor = lo }
                                     else {
                                         if(ti.cursor > 0) { ti.cursor = ti.cursor - 1 };
-                                        when(not(shift)) { ti.anchor = ti.cursor }
+                                        if(not(shift)) { ti.anchor = ti.cursor };
                                     },
                                 KeyCode::Right =>
                                     if(not(shift) and { lo != hi }) { ti.cursor = hi; ti.anchor = hi }
                                     else {
                                         if(ti.cursor < n) { ti.cursor = ti.cursor + 1 };
-                                        when(not(shift)) { ti.anchor = ti.cursor }
+                                        if(not(shift)) { ti.anchor = ti.cursor };
                                     },
-                                KeyCode::Home => ti.cursor = 0; when(not(shift)) { ti.anchor = 0 },
-                                KeyCode::End => ti.cursor = n; when(not(shift)) { ti.anchor = n },
+                                KeyCode::Home => ti.cursor = 0; if(not(shift)) { ti.anchor = 0 };,
+                                KeyCode::End => ti.cursor = n; if(not(shift)) { ti.anchor = n };,
                                 KeyCode::Backspace =>
                                     if(lo != hi) {
                                         ti.text = string_erase_range(&ti.text, lo, hi);
                                         ti.cursor = lo; ti.anchor = lo;
                                     } else {
-                                        when(ti.cursor > 0) {
+                                        if(ti.cursor > 0) {
                                             ti.text = string_erase_range(&ti.text, ti.cursor - 1, ti.cursor);
                                             ti.cursor = ti.cursor - 1; ti.anchor = ti.cursor;
-                                        }
+                                        };
                                     },
                                 KeyCode::Delete =>
                                     if(lo != hi) {
                                         ti.text = string_erase_range(&ti.text, lo, hi);
                                         ti.cursor = lo; ti.anchor = lo;
                                     } else {
-                                        when(ti.cursor < n) {
+                                        if(ti.cursor < n) {
                                             ti.text = string_erase_range(&ti.text, ti.cursor, ti.cursor + 1);
-                                        }
+                                        };
                                     },
                                 _ => ()
                             };
@@ -2675,7 +2675,7 @@ pub fn tabs_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                 Vec::push(&mut panels, *Vec::index(&ts.tab_panels, j));
 }
                     };
-                    when(chosen != NO_SLOT) {
+                    if(chosen != NO_SLOT) {
                         match(Column::get_mut(&mut w.tabs, me, tk)) {
                             Some(ts) => ts.active = chosen,
                             None => ()
@@ -2690,7 +2690,7 @@ pub fn tabs_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                             let col = if(i == chosen) { Color::rgb(66u8, 133u8, 244u8) } else { Color::rgb(225u8, 225u8, 232u8) };
                             match(Column::get_mut(&mut w.bgs, b, tk)) { Some(bg) => bg.color = col, None => () };
 };
-                    }
+                    };
                 }),
             _ => ()
         }
@@ -2744,7 +2744,7 @@ pub fn tooltip_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                 Some(tt) => tt.open = true; tt.popup,
                 None => Entity::none()
             };
-            when(not(Entity::is_none(popup))) { UiWorld::open_subtree(w, popup) }
+            if(not(Entity::is_none(popup))) { UiWorld::open_subtree(w, popup) };
         });
         discard(on_either(&mut cx, EV_HOVER_LEAVE, EV_PRESS));
         with(&mut cx, fn(w: &mut UiWorld) {
@@ -2753,7 +2753,7 @@ pub fn tooltip_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                 Some(tt) => tt.open = false; tt.popup,
                 None => Entity::none()
             };
-            when(not(Entity::is_none(popup))) { UiWorld::close_subtree(w, popup) }
+            if(not(Entity::is_none(popup))) { UiWorld::close_subtree(w, popup) };
         });
     };
     cx
@@ -2790,22 +2790,22 @@ pub fn modal_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                     if(tag != 0) { UiWorld::open_subtree(w, me) } else { UiWorld::close_subtree(w, me) }
                 }),
             UiEvent::Key { key, .. } =>
-                when(key == KeyCode::Escape) {
+                if(key == KeyCode::Escape) {
                     with(&mut cx, fn(w: &mut UiWorld) {
                         let tk = UiWorld::next_tick(w);
                         match(Column::get_mut(&mut w.modals, me, tk)) { Some(m) => m.open = false, None => () };
                         UiWorld::close_subtree(w, me)
                     })
-                },
+                };,
             UiEvent::Click { x, y, .. } =>
                 with(&mut cx, fn(w: &mut UiWorld) {
                     let dlg = match(Column::get(&w.modals, me)) { Some(m) => m.dialog, None => Entity::none() };
                     let inside = if(Entity::is_none(dlg)) { false } else { Rect::contains(UiWorld::box_of(w, dlg), Vec2::new(x, y)) };
-                    when(not(inside)) {
+                    if(not(inside)) {
                         let tk = UiWorld::next_tick(w);
                         match(Column::get_mut(&mut w.modals, me, tk)) { Some(m) => m.open = false, None => () };
                         UiWorld::close_subtree(w, me)
-                    }
+                    };
                 }),
             _ => ()
         }
@@ -2895,7 +2895,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                         dd.selected = orig_idx;
                                         dd.open = false;
                                         dd.change_count = dd.change_count + 1u32;
-                                        when(orig_idx < Vec::len(&dd.options)) {
+                                        if(orig_idx < Vec::len(&dd.options)) {
                                             next_label = String::from(String::as_str(Vec::index(&dd.options, orig_idx)))
                                         };
                                         i = n
@@ -2906,7 +2906,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                             },
                         None => ()
                     };
-                    when(toggle_open and { not(Entity::is_none(popup_e)) }) {
+                    if(toggle_open and { not(Entity::is_none(popup_e)) }) {
                         if(want_open) {
                             let tb = UiWorld::box_of(w, trigger_e);
                             let avail_h = fmax(70.0f32, w.viewport_h - tb.y - 10.0f32);
@@ -2914,7 +2914,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                             let overflows = need_h > avail_h;
                             match(Column::get_mut(&mut w.styles, popup_e, tk)) {
                                 Some(st) =>
-                                    when(tb.width > 10.0f32) { st.width = SizingAxis::fixed(tb.width) };
+                                    if(tb.width > 10.0f32) { st.width = SizingAxis::fixed(tb.width) };
                                     if(overflows) {
                                         st.height = SizingAxis::fixed(avail_h);
                                         st.clip_y = true
@@ -2924,7 +2924,7 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                                     },
                                 None => ()
                             };
-                            when(overflows) {
+                            if(overflows) {
                                 UiWorld::set_scroll(w, popup_e, UiScroll::zero())
                             };
                             UiWorld::open_subtree(w, popup_e)
@@ -2934,26 +2934,26 @@ pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                     };
                     match(picked) {
                         Some(_) =>
-                            when(not(Entity::is_none(label_e))) {
+                            if(not(Entity::is_none(label_e))) {
                                 UiWorld::set_text_content(w, label_e, String::as_str(&next_label))
                             };
-                            when(not(Entity::is_none(popup_e))) {
+                            if(not(Entity::is_none(popup_e))) {
                                 UiWorld::close_subtree(w, popup_e)
-                            },
+                            };,
                         None => ()
                     }
                 }),
             UiEvent::Key { key, .. } =>
-                when(key == KeyCode::Escape) {
+                if(key == KeyCode::Escape) {
                     with(&mut cx, fn(w: &mut UiWorld) {
                         let tk = UiWorld::next_tick(w);
                         let popup_e = match(Column::get_mut(&mut w.dropdowns, me, tk)) {
                             Some(dd) => dd.open = false; dd.popup,
                             None => Entity::none()
                         };
-                        when(not(Entity::is_none(popup_e))) { UiWorld::close_subtree(w, popup_e) }
+                        if(not(Entity::is_none(popup_e))) { UiWorld::close_subtree(w, popup_e) };
                     })
-                },
+                };,
             _ => ()
         }
     };
@@ -3015,10 +3015,10 @@ pub fn spawn_dropdown_themed(
 
     // Order popup items with currently selected option first, followed by the rest in order
     let mut order: Vec<usize> = Vec::with_capacity(Vec::len(options));
-    when(Vec::len(options) > 0usize) {
+    if(Vec::len(options) > 0usize) {
         Vec::push(&mut order, sel_idx);
         for_n(Vec::len(options)) { k =>
-            when(k != sel_idx) { Vec::push(&mut order, k) }
+            if(k != sel_idx) { Vec::push(&mut order, k) };
         }
     };
 
@@ -3045,7 +3045,7 @@ pub fn spawn_dropdown_themed(
             pressed: theme.item_selected
         }, itk);
         discard(UiWorld::spawn_text(&mut app.world, item, opt_s, 13.0f32, theme.text_color));
-        when(i == 0usize) {
+        if(i == 0usize) {
             discard(UiWorld::spawn_node(&mut app.world, item, UiStyle::with_width(UiStyle::row(), SizingAxis::grow_auto())));
             discard(UiWorld::spawn_text(&mut app.world, item, "^", 11.0f32, theme.chevron_color))
         };
@@ -3100,10 +3100,10 @@ pub fn close_all_dropdowns(w: &mut UiWorld) {
     let mut to_close: Vec<Entity> = Vec::new();
     for_n(Vec::len(&w.dropdowns.dense)) { i =>
         let dd = Vec::index(&w.dropdowns.dense, i);
-        when(dd.open) {
+        if(dd.open) {
             Vec::push(&mut to_close, dd.popup);
             Vec::index_mut(&mut w.dropdowns.dense, i).open = false
-        }
+        };
     };
     for_n(Vec::len(&to_close)) { ci =>
         UiWorld::close_subtree(w, *Vec::index(&to_close, ci))

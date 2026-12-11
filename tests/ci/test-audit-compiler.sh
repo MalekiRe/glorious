@@ -390,7 +390,7 @@ fn main() / {Console} {
         let mut out: [i64; 1] = [0i64];
         unsafe {
             let id = glo3_heap_new(ptr_at<u8>(ptr_mut_address(fixed_ptr(&v))), 8i64);
-            when(id > max_id) { max_id = id };
+            if(id > max_id) { max_id = id };
             glo3_heap_take(id, ptr_mut_at<u8>(ptr_mut_address(fixed_ptr(&out))), 8i64);
             let v2: [i64; 1] = [out[0] + 1i64];
             glo3_heap_put(id, ptr_at<u8>(ptr_mut_address(fixed_ptr(&v2))), 8i64);

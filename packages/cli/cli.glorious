@@ -1270,7 +1270,7 @@ fn apply_env_and_defaults_reflective<T>(
                     let env_var = field_attr::<T>(fname, "cli::env");
                     let mut from_env = false;
                     if(env_var.len() > 0usize) {
-                        when(lookup_env_pair(env, env_var)) {
+                        if(lookup_env_pair(env, env_var)) {
                             val =>
                                 from_env = true;
                                 match(CliValue::parse_cli_val(field, val.as_str())) {
@@ -1289,7 +1289,7 @@ fn apply_env_and_defaults_reflective<T>(
                                             e.as_str()
                                         )))
                                 }
-                        }
+                        };
                     };
                     if(not(from_env) and { fail.is_none() }
                         and { has_field_attr::<T>(fname, "cli::default") }) {
@@ -1540,8 +1540,8 @@ fn parse_struct_core<T>(
         }
     };
 
-    when(early) { out => return(Ok(out), @parse_struct_core) };
-    when(fail) { msg => return(Err(CliError { msg: msg, usage: usage }), @parse_struct_core) };
+    if(early) { out => return(Ok(out), @parse_struct_core) };
+    if(fail) { msg => return(Err(CliError { msg: msg, usage: usage }), @parse_struct_core) };
 
     if(has_sub and { has_sub_tail }) {
         let mut sub_early: Option<ParseResult<()>> = None;
@@ -1567,8 +1567,8 @@ fn parse_struct_core<T>(
                     };
                 };
         };
-        when(sub_early) { out => return(Ok(out), @parse_struct_core) };
-        when(sub_err) { e => return(Err(e), @parse_struct_core) };
+        if(sub_early) { out => return(Ok(out), @parse_struct_core) };
+        if(sub_err) { e => return(Err(e), @parse_struct_core) };
     };
 
     match(apply_positionals_reflective(cfg, &pos_tokens, &mut seen)) {
@@ -1628,10 +1628,10 @@ fn collect_struct_env_vars<T>(cfg: &T, out: &mut Vec<(String, String)>) / CliEnv
             } else {
                 let ev = field_attr::<T>(fname, "cli::env");
                 if(ev.len() > 0usize) {
-                    when(CliEnv::cli_env_var(String::from(ev))) {
+                    if(CliEnv::cli_env_var(String::from(ev))) {
                         val =>
                             Vec::push(out, (String::from(ev), val))
-                    }
+                    };
                 };
             };
     }
@@ -2883,8 +2883,8 @@ pub fn parse_args<T>(
         }
     };
 
-    when(early_outcome) { out => return(Ok(out), @parse_args) };
-    when(fail) { e => return(Err(e), @parse_args) };
+    if(early_outcome) { out => return(Ok(out), @parse_args) };
+    if(fail) { e => return(Err(e), @parse_args) };
 
     for(0usize..spec.fields.len()) {
         k =>

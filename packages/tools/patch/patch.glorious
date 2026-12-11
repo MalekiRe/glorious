@@ -36,7 +36,7 @@ const USAGE: &str = "usage:\n  glorious-patch <pid> <source.glorious> [--library
 
 fn parse_pid(s: &str) -> Option<i32> {
     let bs = s.as_bytes();
-    when(bs.len() == 0) { return(None, @parse_pid) };
+    if(bs.len() == 0) { return(None, @parse_pid) };
     let mut acc: i64 = 0;
     for_n(bs.len()) { i =>
         let c = int(bs[i]);
@@ -50,20 +50,20 @@ fn syntax_errs(p: &Source) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for_n(p.files.len()) { f =>
         let src = &p.files[f];
-        when(not(src.library) and { src.tree.diags.len() > 0 }) {
+        if(not(src.library) and { src.tree.diags.len() > 0 }) {
             for_n(src.tree.diags.len()) { k =>
                 let d = &src.tree.diags[k];
                 let (l, c) = Tree::line_col_at(&src.tree, d.start);
                 Vec::push(&mut out, str_cat((src.path.as_str(), ":", l, ":", c, ": ", d.message.as_str())))
             }
-        }
+        };
     };
     out
 }
 
 fn join_lines(xs: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(xs.len()) { i => when(i > 0) { out.push('\n') }; out.push_str(xs[i].as_str()) };
+    for_n(xs.len()) { i => if(i > 0) { out.push('\n') }; out.push_str(xs[i].as_str()) };
     out
 }
 
@@ -77,17 +77,17 @@ struct CompiledUnit {
 fn compile_source_unit(path: &str, library: &str, inline_small: Bool) -> Result<CompiledUnit, String> / {FileRead, FileList} {
     let mut src = front_load(path, library);
     let sx = syntax_errs(&src);
-    when(sx.len() > 0) { return(Err(join_lines(&sx)), @compile_source_unit) };
+    if(sx.len() > 0) { return(Err(join_lines(&sx)), @compile_source_unit) };
     let ns = names_said(&src);
-    when(ns.len() > 0) { return(Err(join_lines(&ns)), @compile_source_unit) };
+    if(ns.len() > 0) { return(Err(join_lines(&ns)), @compile_source_unit) };
     let mut cx = check_fast(&src);
     let ts = types_said(&src, &cx);
-    when(ts.len() > 0) { return(Err(join_lines(&ts)), @compile_source_unit) };
+    if(ts.len() > 0) { return(Err(join_lines(&ts)), @compile_source_unit) };
     let ux = check_uses_with(&src, &mut cx);
     let us = uses_said(&src, &ux);
-    when(us.len() > 0) { return(Err(join_lines(&us)), @compile_source_unit) };
+    if(us.len() > 0) { return(Err(join_lines(&us)), @compile_source_unit) };
     let mut d = lower_direct_opts(&mut src, &mut cx, false);
-    when(not(d.error.is_empty())) { return(Err(d.error), @compile_source_unit) };
+    if(not(d.error.is_empty())) { return(Err(d.error), @compile_source_unit) };
     let mut pm = match(prepare_module_base(&mut d.program, &d.ctors, false)) {
         Ok(m) => m,
         Err(e) => return(Err(e), @compile_source_unit)
@@ -118,7 +118,7 @@ fn print_meta_summary(mi: &MetaInfo) / {Console} {
     for_n(mi.fns.len()) { i =>
         let f = &mi.fns[i];
         let mut inl = String::new();
-        for_n(f.inlined_callees.len()) { k => when(k > 0) { inl.push(',') }; inl.push_str(f.inlined_callees[k].as_str()) };
+        for_n(f.inlined_callees.len()) { k => if(k > 0) { inl.push(',') }; inl.push_str(f.inlined_callees[k].as_str()) };
         println(str_cat((
             ("  fn ", f.glorious_name.as_str(), " [", f.elf_sym.as_str(), "] sig=", f.src_sig.as_str()),
             (" eff=", f.eff_row.as_str(), " abi=", f.abi_sig.as_str(), if(inl.is_empty()) { "" } else { " inlined=[" }, inl.as_str(), if(inl.is_empty()) { "" } else { "]" })
@@ -206,7 +206,7 @@ fn build_and_apply_patch(
     // 2. Ensure every function in the patch closure exists standalone in `unit.sp`
     //    (if a small function got inlined in the new compilation, recompile with inline_small=false!).
     let any_missing = any_of(plan.closure_names.len()) { i => find_sfn_by_gname(&unit.sfn_gnames, plan.closure_names[i].as_str()).is_none() };
-    when(any_missing) {
+    if(any_missing) {
         let compile_path = if(plan.needs_source_adapt) { str_cat(("/tmp/g2-hot-adapt-", pid as i64, ".glorious")) } else { String::from(src_path) };
         match(compile_source_unit(compile_path.as_str(), library, false)) {
             Ok(u2) => unit = u2,
@@ -226,15 +226,15 @@ fn build_and_apply_patch(
         match(find_sfn_by_gname(&unit.sfn_gnames, act.name.as_str())) {
             None => return(Err(str_cat(("cannot locate compiled SSA function for `", act.name.as_str(), "`"))), @build_and_apply_patch),
             Some(sid) =>
-                when(not(HashMap::contains_key(&in_patch_ids, &sid))) {
+                if(not(HashMap::contains_key(&in_patch_ids, &sid))) {
                     HashMap::insert(&mut in_patch_ids, sid, true);
                     let psym = str_cat(("__glo_patch_", i, "_", sid));
                     Vec::push(&mut patch_fn_ids, sid);
                     Vec::push(&mut patch_sym_names, clone(&psym));
-                    when(not(act.old_elf_sym.is_empty())) {
+                    if(not(act.old_elf_sym.is_empty())) {
                         Vec::push(&mut redirects, (clone(&act.old_elf_sym), psym))
-                    }
-                }
+                    };
+                };
         }
     };
 
@@ -254,24 +254,24 @@ fn build_and_apply_patch(
             let blk = &f.blocks[bi];
             for_n(blk.insts.len()) { k =>
                 let inst = &f.insts[blk.insts[k]];
-                when(not(inst.dead)) {
+                if(not(inst.dead)) {
                     let cal_opt = match(inst.op) {
                         crate::stage2::ssa::SOp::Call(c, _) => Some(c),
                         crate::stage2::ssa::SOp::FnAddr(c) => Some(c),
                         _ => None
                     };
-                    when(cal_opt) { c =>
-                        when(c < unit.sp.fns.len() and { not(HashMap::contains_key(&in_patch_ids, &c)) }) {
+                    if(cal_opt) { c =>
+                        if(c < unit.sp.fns.len() and { not(HashMap::contains_key(&in_patch_ids, &c)) }) {
                             let cgn = &unit.sfn_gnames[c];
-                            when(not(HashMap::contains_key(&old_by_gname, cgn))) {
+                            if(not(HashMap::contains_key(&old_by_gname, cgn))) {
                                 HashMap::insert(&mut in_patch_ids, c, true);
                                 let psym = str_cat(("__glo_patch_aux_", c));
                                 Vec::push(&mut patch_fn_ids, c);
                                 Vec::push(&mut patch_sym_names, psym)
-                            }
-                        }
-                    }
-                }
+                            };
+                        };
+                    };
+                };
             }
         };
         scan_i = scan_i + 1
@@ -279,15 +279,15 @@ fn build_and_apply_patch(
 
     let mut live_sym_map: HashMap<usize, String> = HashMap::new();
     for_n(unit.sp.fns.len()) { sid =>
-        when(not(HashMap::contains_key(&in_patch_ids, &sid))) {
+        if(not(HashMap::contains_key(&in_patch_ids, &sid))) {
             let gn = &unit.sfn_gnames[sid];
-            when(HashMap::get(&old_by_gname, gn)) { old_sym =>
+            if(HashMap::get(&old_by_gname, gn)) { old_sym =>
                 HashMap::insert(&mut live_sym_map, sid, clone(old_sym)); ()
-            }
-        }
+            };
+        };
     };
 
-    when(redirects.len() == 0) {
+    if(redirects.len() == 0) {
         return(Err(String::from("patch closure has no live target symbols to redirect")), @build_and_apply_patch)
     };
 
@@ -323,25 +323,25 @@ pub fn run_cli() / {Console} {
             else { Vec::push(&mut pos_args, clone(&argv[i])) };
             i = i + 1
         };
-        when(lib_dir.is_empty()) {
+        if(lib_dir.is_empty()) {
             lib_dir = match(env(String::from("GLORIOUS_LIBRARY"))) { Ok(Some(v)) => v, _ => String::from("library") }
         };
 
         if(do_rollback) {
-            when(pos_args.len() != 1) { fail_exit(64i32, USAGE) };
+            if(pos_args.len() != 1) { fail_exit(64i32, USAGE) };
             let pid = match(parse_pid(pos_args[0].as_str())) { Some(p) => p, None => fail_exit(64i32, "glorious-patch: --rollback requires a numeric PID") };
             match(rollback_pid(pid)) {
                 Ok(_) => println(str_cat(("glorious-patch: rolled back live patch on pid ", pid as i64)).as_str()),
                 Err(e) => fail_exit(1i32, str_cat(("glorious-patch: ", e.as_str())).as_str())
             }
         } else if(do_inspect) {
-            when(pos_args.len() != 1) { fail_exit(64i32, USAGE) };
+            if(pos_args.len() != 1) { fail_exit(64i32, USAGE) };
             let (_, bin_path) = match(resolve_target_binary(pos_args[0].as_str())) { Ok(v) => v, Err(e) => fail_exit(1i32, e.as_str()) };
             let raw = match(read_elf_meta_bytes(bin_path.as_str())) { Ok(b) => b, Err(e) => fail_exit(1i32, e.as_str()) };
             let mi = match(decode_meta(&raw)) { Ok(m) => m, Err(e) => fail_exit(1i32, e.as_str()) };
             print_meta_summary(&mi)
         } else {
-            when(pos_args.len() != 2) { fail_exit(64i32, USAGE) };
+            if(pos_args.len() != 2) { fail_exit(64i32, USAGE) };
             let (pid_opt, bin_path) = match(resolve_target_binary(pos_args[0].as_str())) { Ok(v) => v, Err(e) => fail_exit(1i32, e.as_str()) };
             let src_path = pos_args[1].as_str();
             let raw = match(read_elf_meta_bytes(bin_path.as_str())) { Ok(b) => b, Err(e) => fail_exit(1i32, e.as_str()) };
@@ -352,9 +352,9 @@ pub fn run_cli() / {Console} {
             };
             let plan = compute_patch_plan(&old_meta, &new_unit.meta);
             print_plan(&plan);
-            when(not(plan.ok)) { exit(1i32) };
-            when(dry_run) { exit(0i32) };
-            when(plan.fn_actions.len() == 0) {
+            if(not(plan.ok)) { exit(1i32) };
+            if(dry_run) { exit(0i32) };
+            if(plan.fn_actions.len() == 0) {
                 println("glorious-patch: nothing to patch");
                 exit(0i32)
             };

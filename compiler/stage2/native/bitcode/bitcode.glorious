@@ -196,7 +196,7 @@ fn bc_ty_eq(a: &BcTy, b: &BcTy) -> Bool {
 }
 pub fn intern_ty(m: &mut BcMod, ty: BcTy) -> usize {
     let (h, mut hit) = (ty_hash(&ty), BC_NONE);
-    when(HashMap::get(&m.ty_buckets, &h)) { bs => for_n(bs.len()) { i => when(hit == BC_NONE and { bc_ty_eq(&m.tys[bs[i]], &ty) }) { hit = bs[i] } } };
+    if(HashMap::get(&m.ty_buckets, &h)) { bs => for_n(bs.len()) { i => if(hit == BC_NONE and { bc_ty_eq(&m.tys[bs[i]], &ty) }) { hit = bs[i] }; } };
     if(hit != BC_NONE) { hit } else { let id = m.tys.len(); Vec::push(&mut m.tys, ty); HashMap::push_at(&mut m.ty_buckets, h, id); id }
 }
 pub fn ty_fn(m: &mut BcMod, vararg: Bool, ret: usize, params: Vec<usize>) -> usize { intern_ty(m, BcTy::Fn(vararg, ret, params)) }
@@ -254,12 +254,12 @@ pub fn add_fn(m: &mut BcMod, f: BcFn) -> usize { let id = m.fns.len(); Vec::push
 pub fn add_mod_const(m: &mut BcMod, c: BcConst) -> usize { let id = m.consts.len(); Vec::push(&mut m.consts, c); id }
 
 fn intern_dbg_i64(m: &mut BcMod, v: u64) {
-    when(not(any_of(m.dbg_i64_vals.len()) { i => m.dbg_i64_vals[i] == v })) {
+    if(not(any_of(m.dbg_i64_vals.len()) { i => m.dbg_i64_vals[i] == v })) {
         let ti64 = m.ty_i64;
         let cid = add_mod_const(m, if(v == 0u64) { BcConst::Null(ti64) } else { BcConst::Int(ti64, v as i64) });
         Vec::push(&mut m.dbg_i64_vals, v);
         Vec::push(&mut m.dbg_i64_consts, cid)
-    }
+    };
 }
 
 fn dbg_i64_md_ref(m: &BcMod, v: u64) -> u64 {
@@ -272,7 +272,7 @@ fn dbg_i64_md_ref(m: &BcMod, v: u64) -> u64 {
 // Finalize module-level DWARF debug metadata slots before streaming function bodies.
 // Returns the 0-based module metadata slot index for each entry in `m.dbg_subprograms`.
 pub fn finalize_bc_debug(m: &mut BcMod) -> Vec<usize> {
-    when(not(m.dbg_enabled) or { m.dbg_files.len() == 0 }) {
+    if(not(m.dbg_enabled) or { m.dbg_files.len() == 0 }) {
         m.dbg_enabled = false;
         m.dbg_md_count = 0;
         return(Vec::new(), @finalize_bc_debug)
@@ -320,7 +320,7 @@ pub fn finalize_bc_debug(m: &mut BcMod) -> Vec<usize> {
             BcDbgType::Struct(_, _, _, fs) =>
                 let nf = fs.len();
                 cur_slot = cur_slot + 2 * nf;
-                when(nf > 0) { cur_slot = cur_slot + 1 };
+                if(nf > 0) { cur_slot = cur_slot + 1 };
                 m.dbg_type_refs[ti] = (cur_slot + 2) as u64;
                 cur_slot = cur_slot + 2
         }
@@ -373,38 +373,38 @@ pub fn intern_ir_ty(m: &mut BcMod, t: IrTy) -> usize {
 }
 pub fn pa_to_items(a: IrParamAttr) -> Vec<BcAttrItem> {
     let (mut items, flags): (Vec<BcAttrItem>, [(usize, usize); 5]) = (Vec::new(), [(PA_NOALIAS, ATTR_NOALIAS), (PA_READONLY, ATTR_READONLY), (PA_NONNULL, ATTR_NONNULL), (PA_NOUNDEF, ATTR_NOUNDEF), (PA_WRITABLE, ATTR_WRITABLE)]);
-    for_n(5) { i => when(int_and(a.bits, flags[i].0) != 0) { Vec::push(&mut items, BcAttrItem::Enum(flags[i].1)) } };
-    when(int_and(a.bits, PA_NOCAPTURE) != 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_CAPTURES, 0u64)) };
-    when(a.deref > 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_DEREF, a.deref as u64)) };
-    when(a.align > 1) { Vec::push(&mut items, BcAttrItem::Int(ATTR_ALIGN, a.align as u64)) };
+    for_n(5) { i => if(int_and(a.bits, flags[i].0) != 0) { Vec::push(&mut items, BcAttrItem::Enum(flags[i].1)) }; };
+    if(int_and(a.bits, PA_NOCAPTURE) != 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_CAPTURES, 0u64)) };
+    if(a.deref > 0) { Vec::push(&mut items, BcAttrItem::Int(ATTR_DEREF, a.deref as u64)) };
+    if(a.align > 1) { Vec::push(&mut items, BcAttrItem::Int(ATTR_ALIGN, a.align as u64)) };
     items
 }
 pub fn intern_fn_attrs(m: &mut BcMod, fn_hint: usize, mem_kind: usize, ret_noundef: Bool, params: &Vec<(IrTy, IrParamAttr)>) -> usize {
     let (mut groups, mut fi): (Vec<usize>, Vec<BcAttrItem>) = (Vec::new(), Vec::new());
-    when(mem_kind != 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOUNWIND)) };
-    when(mem_kind == 1 or { mem_kind == 4 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037927936u64)) };
-    when(mem_kind == 2 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037929301u64)) };
-    when(mem_kind == 4 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_WILLRETURN)) };
+    if(mem_kind != 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOUNWIND)) };
+    if(mem_kind == 1 or { mem_kind == 4 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037927936u64)) };
+    if(mem_kind == 2 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Int(ATTR_MEMORY, 72057594037929301u64)) };
+    if(mem_kind == 4 or { mem_kind == 5 }) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_WILLRETURN)) };
     if(fn_hint == 1) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_INLINEHINT)) }
     else if(fn_hint == 2 or { fn_hint == 5 }) {
         Vec::push(&mut fi, BcAttrItem::Enum(ATTR_COLD)); Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE));
-        when(fn_hint == 5) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NORETURN)) }
+        if(fn_hint == 5) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NORETURN)) };
     } else if(fn_hint == 3) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_ALWAYSINLINE)) }
-    else when(fn_hint == 4) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) };
+    else { if(fn_hint == 4) { Vec::push(&mut fi, BcAttrItem::Enum(ATTR_NOINLINE)) }; };
     let mut ret_items: Vec<BcAttrItem> = Vec::new();
-    when(fn_hint == 6) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOALIAS)); Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NONNULL)) };
-    when(ret_noundef) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOUNDEF)) };
-    when(ret_items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 0u64, ret_items)) };
-    when(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) };
-    for_n(params.len()) { j => when(not(pa_is_empty(params[j].1))) {
-        let items = pa_to_items(params[j].1); when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) }
-    } };
+    if(fn_hint == 6) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOALIAS)); Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NONNULL)) };
+    if(ret_noundef) { Vec::push(&mut ret_items, BcAttrItem::Enum(ATTR_NOUNDEF)) };
+    if(ret_items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 0u64, ret_items)) };
+    if(fi.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, 4294967295u64, fi)) };
+    for_n(params.len()) { j => if(not(pa_is_empty(params[j].1))) {
+        let items = pa_to_items(params[j].1); if(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (j + 1) as u64, items)) };
+    }; };
     intern_attr_set(m, groups)
 }
 pub fn intern_call_attrs(m: &mut BcMod, pattrs: &Vec<(usize, IrParamAttr)>) -> usize {
     if(pattrs.len() == 0) { 0 } else {
         let mut groups: Vec<usize> = Vec::new();
-        for_n(pattrs.len()) { k => let (slot, pa) = pattrs[k]; let items = pa_to_items(pa); when(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (slot + 1) as u64, items)) } };
+        for_n(pattrs.len()) { k => let (slot, pa) = pattrs[k]; let items = pa_to_items(pa); if(items.len() > 0) { Vec::push(&mut groups, intern_attr_group(m, (slot + 1) as u64, items)) }; };
         intern_attr_set(m, groups)
     }
 }
@@ -445,11 +445,11 @@ fn push_lc(lc: &mut Vec<BcConst>, c: BcConst) -> usize { let id = lc.len(); Vec:
 
 fn encode_const_list(w: &mut BcWriter, cs: &Vec<BcConst>, ti8: usize, range_vals: &Vec<usize>) {
     let has_ranges = range_vals.len() > 0;
-    when(cs.len() > 0 or { has_ranges }) {
+    if(cs.len() > 0 or { has_ranges }) {
         let (blk, mut cur_ty) = (w_enter(w, 11, 4), BC_NONE);
         for_n(cs.len()) { i =>
             let (c, ct) = (&cs[i], const_ty(&cs[i]));
-            when(ct != cur_ty) { w_rec1(w, 1, ct as u64); cur_ty = ct };
+            if(ct != cur_ty) { w_rec1(w, 1, ct as u64); cur_ty = ct };
             match(c) {
                 BcConst::Null(_) => w_rec0(w, 2), BcConst::Poison(_) => w_rec0(w, 26),
                 BcConst::Int(_, v) => w_rec1(w, 4, svbr_i64(*v)),
@@ -458,12 +458,12 @@ fn encode_const_list(w: &mut BcWriter, cs: &Vec<BcConst>, ti8: usize, range_vals
                 BcConst::IntToPtr(_, sty, sv) => w_rec3(w, 11, CAST_INTTOPTR as u64, *sty as u64, *sv as u64)
             }
         };
-        when(has_ranges) {
-            when(cur_ty != ti8) { w_rec1(w, 1, ti8 as u64) }; w_rec0(w, 2);
+        if(has_ranges) {
+            if(cur_ty != ti8) { w_rec1(w, 1, ti8 as u64) }; w_rec0(w, 2);
             for_n(range_vals.len()) { k => w_rec1(w, 4, svbr_i64(if(range_vals[k] >= 128) { (range_vals[k] as i64) - 256i64 } else { range_vals[k] as i64 })) }
         };
         w_exit(w, blk)
-    }
+    };
 }
 
 pub fn stream_fn_body<FR>(m: &mut BcMod, w: &mut BcWriter, body: &IrFnBody, n_globals: usize, n_gv_fn: usize, n_mod_vals: usize, memcpy_vid: usize, memmove_vid: usize, resolve_sym: FR)
@@ -497,15 +497,15 @@ where FR: Fn<(IrSym,), Output = usize>
     let (mut sw_c_vids, mut range_vals, mut range_insts): (Vec<usize>, Vec<usize>, Vec<(usize, usize)>) = (Vec::new(), Vec::new(), Vec::new());
     let (mut entry_off, mut inst_off, mut next_off, mut emitted_idx) = (Vec::filled(body.entry_insts.len(), 0), Vec::filled(body.n_inst_vals, 0), 0usize, 0usize);
     let scan_inst = fn(m: &mut BcMod, inst: &IrInst, eidx: usize) { match(inst) {
-        IrInst::Alloca(_, _) => when(vid_i32_1 == BC_NONE) { let ti32 = m.ty_i32; vid_i32_1 = base_c + push_lc(&mut lc, BcConst::Int(ti32, 1i64)) },
-        IrInst::Load(_, _, _, rhi) => when(*rhi > 0) {
-            when(not(any_of(range_vals.len()) { k => range_vals[k] == *rhi })) { Vec::push(&mut range_vals, *rhi) };
+        IrInst::Alloca(_, _) => if(vid_i32_1 == BC_NONE) { let ti32 = m.ty_i32; vid_i32_1 = base_c + push_lc(&mut lc, BcConst::Int(ti32, 1i64)) };,
+        IrInst::Load(_, _, _, rhi) => if(*rhi > 0) {
+            if(not(any_of(range_vals.len()) { k => range_vals[k] == *rhi })) { Vec::push(&mut range_vals, *rhi) };
             Vec::push(&mut range_insts, (eidx, *rhi))
-        },
-        IrInst::Memcpy(_, _, _, _, _) => when(vid_i1_false == BC_NONE) {
+        };,
+        IrInst::Memcpy(_, _, _, _, _) => if(vid_i1_false == BC_NONE) {
             let (ti1, tptr, ti64, tvoid) = (m.ty_i1, m.ty_ptr, m.ty_i64, m.ty_void);
             vid_i1_false = base_c + push_lc(&mut lc, BcConst::Null(ti1)); fn_ty_memcpy = ty_fn(m, false, tvoid, Vec::from_array([tptr, tptr, ti64, ti1]))
-        },
+        };,
         IrInst::Switch(ty, _, _, cases) =>
             let bt = intern_ir_ty(m, *ty);
             for_n(cases.len()) { k => let cv = cases[k].0; Vec::push(&mut sw_c_vids, base_c + push_lc(&mut lc, if(cv == 0i64) { BcConst::Null(bt) } else { BcConst::Int(bt, cv) })) },
@@ -513,19 +513,19 @@ where FR: Fn<(IrSym,), Output = usize>
     } };
     for_n(body.entry_insts.len()) { ei =>
         let inst = &body.entry_insts[ei];
-        when(match(inst) { IrInst::Nop => false, _ => true }) {
+        if(match(inst) { IrInst::Nop => false, _ => true }) {
             scan_inst(m, inst, emitted_idx); emitted_idx = emitted_idx + 1;
-            when(ir_inst_has_val(inst)) { entry_off[ei] = next_off; next_off = next_off + 1 }
-        }
+            if(ir_inst_has_val(inst)) { entry_off[ei] = next_off; next_off = next_off + 1 };
+        };
     };
     for_n(n_bbs) { bi =>
         let blk = &body.blocks[body.emit_order[bi]];
         for_n(blk.len()) { ii =>
             let id = blk[ii].0; let inst = &blk[ii].1;
-            when(match(inst) { IrInst::Nop => false, _ => true }) {
+            if(match(inst) { IrInst::Nop => false, _ => true }) {
                 scan_inst(m, inst, emitted_idx); emitted_idx = emitted_idx + 1;
-                when(id != BC_NONE) { inst_off[id] = next_off; next_off = next_off + 1 }
-            }
+                if(id != BC_NONE) { inst_off[id] = next_off; next_off = next_off + 1 };
+            };
         }
     };
     let has_ranges = range_vals.len() > 0;
@@ -538,9 +538,9 @@ where FR: Fn<(IrSym,), Output = usize>
     let has_dbg = body.dbg_sp_md != BC_NONE;
     let has_dbg_declares = has_dbg and { body.dbg_declares.len() > 0 };
     let mut dbg_rec_slots: Vec<(usize, usize, usize, Bool)> = Vec::new();
-    when(has_ranges or { has_dbg_declares }) {
+    if(has_ranges or { has_dbg_declares }) {
         let (mblk, mut next_md) = (w_enter(w, 15, 4), md_base);
-        when(has_ranges) {
+        if(has_ranges) {
             let rzero_md = next_md;
             w_rec2(w, 2, m.ty_i8 as u64, rzero_vid as u64);
             next_md = next_md + 1;
@@ -554,12 +554,12 @@ where FR: Fn<(IrSym,), Output = usize>
                 next_md = next_md + 1
             }
         };
-        when(has_dbg_declares) {
+        if(has_dbg_declares) {
             let fidx = if(body.dbg_file_idx < m.dbg_files.len()) { body.dbg_file_idx } else { m.dbg_main_file };
             let fref = (61 + 3 * fidx) as u64;
             for_n(body.dbg_declares.len()) { di =>
                 let dd = &body.dbg_declares[di];
-                when(dd.alloca_ei < entry_off.len()) {
+                if(dd.alloca_ei < entry_off.len()) {
                     let v_line = if(dd.line > 0) { dd.line } else if(body.dbg_default_line > 0) { body.dbg_default_line } else { 1usize };
                     let name_slot = next_md;
                     w_rec_str(w, 1, dd.name.as_str());
@@ -581,7 +581,7 @@ where FR: Fn<(IrSym,), Output = usize>
                     w_rec2(w, 2, m.ty_ptr as u64, (inst_base + entry_off[dd.alloca_ei]) as u64);
                     next_md = next_md + 1;
                     Vec::push(&mut dbg_rec_slots, (loc_slot, lv_slot, val_slot, dd.deref))
-                }
+                };
             }
         };
         w_exit(w, mblk)
@@ -647,16 +647,16 @@ where FR: Fn<(IrSym,), Output = usize>
         for_n(blk.len()) { ii =>
             let inst = &blk[ii].1;
             emit_inst(m, w, &mut cur, &mut sw_pos, inst);
-            when(has_dbg) {
+            if(has_dbg) {
                 let skip_loc = match(inst) { IrInst::Nop => true, IrInst::Phi(_, _) => true, _ => false };
-                when(not(skip_loc)) {
+                if(not(skip_loc)) {
                     let raw_loc = if(orig_bb < body.block_locs.len() and { ii < body.block_locs[orig_bb].len() }) {
                         body.block_locs[orig_bb][ii]
                     } else { (0usize, 0usize) };
                     let (ln, col) = if(raw_loc.0 == BC_NONE) { (0usize, 0usize) }
                         else if(raw_loc.0 > 0) { raw_loc }
                         else { (body.dbg_default_line, 0usize) };
-                    when(ln > 0) {
+                    if(ln > 0) {
                         if(has_prev_loc and { ln == prev_ln } and { col == prev_col }) {
                             w_rec0(w, 33)
                         } else {
@@ -664,21 +664,21 @@ where FR: Fn<(IrSym,), Output = usize>
                             has_prev_loc = true; prev_ln = ln; prev_col = col
                         }
                     };
-                    when(has_dbg_declares and { not(emitted_dbg_decls) } and { bi == 0 }) {
+                    if(has_dbg_declares and { not(emitted_dbg_decls) } and { bi == 0 }) {
                         for_n(dbg_rec_slots.len()) { di =>
                             let (loc_s, lv_s, val_s, is_deref) = dbg_rec_slots[di];
                             let expr_s = if(is_deref) { m.dbg_deref_expr_slot as u64 } else { 10u64 };
                             w_rec4(w, 62, loc_s as u64, lv_s as u64, expr_s, val_s as u64)
                         };
                         emitted_dbg_decls = true
-                    }
-                }
-            }
+                    };
+                };
+            };
         }
     };
-    when(has_ranges or { has_dbg }) {
+    if(has_ranges or { has_dbg }) {
         let ablk = w_enter(w, 16, 3);
-        when(has_dbg) { w_rec2(w, 11, 0u64, body.dbg_sp_md as u64) };
+        if(has_dbg) { w_rec2(w, 11, 0u64, body.dbg_sp_md as u64) };
         for_n(range_insts.len()) { k => let (iidx, rhi) = range_insts[k]; let ri = find_idx(range_vals.len()) { j => range_vals[j] == rhi } else { 0 }; w_rec3(w, 11, iidx as u64, 4u64, range_md_ids[ri] as u64) };
         w_exit(w, ablk)
     };
@@ -697,7 +697,7 @@ fn encode_types(w: &mut BcWriter, tys: &Vec<BcTy>) {
     w_exit(w, blk)
 }
 fn encode_attrs(w: &mut BcWriter, m: &BcMod) {
-    when(m.attr_groups.len() > 0) {
+    if(m.attr_groups.len() > 0) {
         let blk = w_enter(w, 10, 3);
         for_n(m.attr_groups.len()) { i =>
             let (g, mut ops) = (&m.attr_groups[i], Vec::with_capacity(2 + m.attr_groups[i].attrs.len() * 3));
@@ -710,11 +710,11 @@ fn encode_attrs(w: &mut BcWriter, m: &BcMod) {
         };
         w_exit(w, blk)
     };
-    when(m.attr_sets.len() > 0) {
+    if(m.attr_sets.len() > 0) {
         let blk = w_enter(w, 9, 3);
         for_n(m.attr_sets.len()) { i => let gs = &m.attr_sets[i]; w_rec_hdr(w, 2, gs.len()); for_n(gs.len()) { j => w_vbr6(w, gs[j] as u64) } };
         w_exit(w, blk)
-    }
+    };
 }
 fn encode_strtab(w: &mut BcWriter, blob: &Vec<u8>) {
     let blk = w_enter(w, 23, 3);
@@ -880,9 +880,9 @@ pub fn encode_module_with_bodies(m: &BcMod, fn_bytes: &Vec<u8>) -> Vec<u8> {
     let iblk = w_enter(&mut w, 13, 5); w_rec_str(&mut w, 1, "LLVM22.1.6"); w_rec1(&mut w, 2, 0u64); w_exit(&mut w, iblk);
     let (mut strtab, mblk) = (Vec::with_capacity((m.globals.len() + m.fns.len()) * 24 + 4096), w_enter(&mut w, 8, 3));
     w_rec1(&mut w, 1, 2u64);
-    when(not(m.triple.is_empty())) { w_rec_str(&mut w, 2, m.triple.as_str()) };
-    when(not(m.datalayout.is_empty())) { w_rec_str(&mut w, 3, m.datalayout.as_str()) };
-    when(m.dbg_enabled and { not(m.source_filename.is_empty()) }) { w_rec_str(&mut w, 16, m.source_filename.as_str()) };
+    if(not(m.triple.is_empty())) { w_rec_str(&mut w, 2, m.triple.as_str()) };
+    if(not(m.datalayout.is_empty())) { w_rec_str(&mut w, 3, m.datalayout.as_str()) };
+    if(m.dbg_enabled and { not(m.source_filename.is_empty()) }) { w_rec_str(&mut w, 16, m.source_filename.as_str()) };
     encode_types(&mut w, &m.tys); encode_attrs(&mut w, m);
     let n_gv_fn = m.globals.len() + m.fns.len();
     for_n(m.globals.len()) { i =>
@@ -900,10 +900,10 @@ pub fn encode_module_with_bodies(m: &BcMod, fn_bytes: &Vec<u8>) -> Vec<u8> {
     };
     let no_ranges: Vec<usize> = Vec::new(); encode_const_list(&mut w, &m.consts, m.ty_i8, &no_ranges);
     let kblk = w_enter(&mut w, 22, 3);
-    when(m.dbg_enabled) { w_rec4(&mut w, 6, 0u64, 100u64, 98u64, 103u64) };
+    if(m.dbg_enabled) { w_rec4(&mut w, 6, 0u64, 100u64, 98u64, 103u64) };
     w_rec6(&mut w, 6, 4u64, 114u64, 97u64, 110u64, 103u64, 101u64);
     w_exit(&mut w, kblk);
-    when(m.dbg_enabled and { m.dbg_files.len() > 0 }) { encode_mod_debug_md(&mut w, m, n_gv_fn) };
+    if(m.dbg_enabled and { m.dbg_files.len() > 0 }) { encode_mod_debug_md(&mut w, m, n_gv_fn) };
     for_n(fn_bytes.len()) { i => Vec::push(&mut w.bytes, fn_bytes[i]) };
     w_exit(&mut w, mblk); encode_strtab(&mut w, &strtab); w.bytes
 }

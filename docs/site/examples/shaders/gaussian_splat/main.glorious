@@ -78,7 +78,7 @@ pub fn splat_project_kernel(soa_buf: u64, proj_buf: u64, params: u64, count: u32
     let soa: GpuSlice<f32> = GpuSlice::new(soa_buf, 13u32 * stride);
     let proj: GpuMutSlice<f32> = GpuMutSlice::new(proj_buf, count * 10u32);
     let p: GpuSlice<f32> = GpuSlice::new(params, 17u32);
-    when(idx < count) {
+    if(idx < count) {
         // Coalesced unit-stride GpuSoa column loads (256B aligned per column)
         let px = soa.get(0u32 * stride + idx);
         let py = soa.get(1u32 * stride + idx);
@@ -186,7 +186,7 @@ pub fn splat_project_kernel(soa_buf: u64, proj_buf: u64, params: u64, count: u32
             proj.set(out_base + 8u32, cb);
             proj.set(out_base + 9u32, clamp_f(alpha0 * op_mul, 0.0f32, 0.98f32))
         }
-    }
+    };
 }
 
 #[gpu_kernel]
@@ -195,7 +195,7 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
     let total = width * height;
     let out: GpuMutSlice<u32> = GpuMutSlice::new(out_rgba, total);
     let proj: GpuSlice<f32> = GpuSlice::new(proj_buf, n_splats * 10u32);
-    when(idx < total) {
+    if(idx < total) {
         let px = (idx % width) as f32 + 0.5f32;
         let py = (idx / width) as f32 + 0.5f32;
         let uvy = py / (height as f32);
@@ -209,21 +209,21 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
         while({ i < n_splats }) {
             let b = i * 10u32;
             let rad = proj.get(b + 5u32);
-            when(rad > 0.1f32) {
+            if(rad > 0.1f32) {
                 let su = proj.get(b + 0u32);
                 let sv = proj.get(b + 1u32);
                 let dx = px - su;
                 let dy = py - sv;
-                when(gpu_f32_abs(dx) <= rad and { gpu_f32_abs(dy) <= rad }) {
+                if(gpu_f32_abs(dx) <= rad and { gpu_f32_abs(dy) <= rad }) {
                     let inv_a = proj.get(b + 2u32);
                     let inv_b = proj.get(b + 3u32);
                     let inv_c = proj.get(b + 4u32);
                     let power = 0.5f32 * (inv_a * dx * dx + 2.0f32 * inv_b * dx * dy + inv_c * dy * dy);
-                    when(power < 4.5f32) {
+                    if(power < 4.5f32) {
                         let a0 = proj.get(b + 9u32);
                         let g = gpu_f32_exp2(0.0f32 - power * 1.442695f32);
                         let alpha = gpu_f32_min(0.98f32, a0 * g);
-                        when(alpha > 0.004f32) {
+                        if(alpha > 0.004f32) {
                             let w = trans * alpha;
                             let cr = proj.get(b + 6u32);
                             let cg = proj.get(b + 7u32);
@@ -232,11 +232,11 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
                             acc_g = acc_g + w * cg;
                             acc_b = acc_b + w * cb;
                             trans = trans * (1.0f32 - alpha)
-                        }
-                    }
-                }
+                        };
+                    };
+                };
             };
-            when(trans < 0.004f32) { i = n_splats };
+            if(trans < 0.004f32) { i = n_splats };
             i = i + 1u32
         };
 
@@ -248,7 +248,7 @@ pub fn splat_raster_kernel(out_rgba: u64, proj_buf: u64, width: u32, height: u32
         let fg = aces_ch(acc_g + trans * bg_g);
         let fb = aces_ch(acc_b + trans * bg_b);
         out.set(idx, pack_rgba8(gpu_f32_sqrt(fr), gpu_f32_sqrt(fg), gpu_f32_sqrt(fb)))
-    }
+    };
 }
 
 // ================================================================
@@ -325,7 +325,7 @@ pub extern "C" fn alloc_buf(bytes: i32) -> i32 {
 
 #[export_name = "free_buf"]
 pub extern "C" fn free_buf(ptr: i32) {
-    when(ptr != 0i32) { unsafe { mem_free(ptr as usize) } }
+    if(ptr != 0i32) { unsafe { mem_free(ptr as usize) } };
 }
 
 #[export_name = "soa_stride"]
@@ -555,20 +555,20 @@ fn raster_sorted_splats(
             for_range(x0, x1 + 1usize) { px_i =>
                 let p_off = (row_o + px_i) * 4usize;
                 let trans = buf_load_f32(acc_base, p_off + 3usize);
-                when(trans > 0.005f32) {
+                if(trans > 0.005f32) {
                     let dx = ((px_i as f32) + 0.5f32) - su;
                     let power = 0.5f32 * (inv_a * dx * dx + two_b_dy * dx + inv_c_dy2);
-                    when(power < 3.6f32) {
+                    if(power < 3.6f32) {
                         let alpha = f32_min(0.98f32, a0 * w_exp_neg(power));
-                        when(alpha > 0.005f32) {
+                        if(alpha > 0.005f32) {
                             let wt = trans * alpha;
                             buf_store_f32(acc_base, p_off + 0usize, buf_load_f32(acc_base, p_off + 0usize) + wt * cr);
                             buf_store_f32(acc_base, p_off + 1usize, buf_load_f32(acc_base, p_off + 1usize) + wt * cg);
                             buf_store_f32(acc_base, p_off + 2usize, buf_load_f32(acc_base, p_off + 2usize) + wt * cb);
                             buf_store_f32(acc_base, p_off + 3usize, trans * (1.0f32 - alpha))
-                        }
-                    }
-                }
+                        };
+                    };
+                };
             }
         }
     }
@@ -672,14 +672,14 @@ pub extern "C" fn render_splats(
         let dz = pz - cam_z;
         let cz = dx * fx + dy * fy + dz * fz;
 
-        when(cz > 0.25f32 and { cz < 18.0f32 }) {
+        if(cz > 0.25f32 and { cz < 18.0f32 }) {
             let cx = dx * rx + dy * ry + dz * rz;
             let cy_v = dx * ux + dy * uy + dz * uz;
             let inv_z = 1.0f32 / cz;
             let su = half_w + focal * cx * inv_z;
             let sv = half_h - focal * cy_v * inv_z;
 
-            when(su > (0.0f32 - 32.0f32) and { su < wf + 32.0f32 } and { sv > (0.0f32 - 32.0f32) } and { sv < hf + 32.0f32 }) {
+            if(su > (0.0f32 - 32.0f32) and { su < wf + 32.0f32 } and { sv > (0.0f32 - 32.0f32) } and { sv < hf + 32.0f32 }) {
                 let sx = buf_load_f32(soa_base, 3usize * st + i) * scale_mul;
                 let sy_s = buf_load_f32(soa_base, 4usize * st + i) * scale_mul;
                 let sz = buf_load_f32(soa_base, 5usize * st + i) * scale_mul;
@@ -729,7 +729,7 @@ pub extern "C" fn render_splats(
                 let lmax = mid + f32_sqrt(f32_max(diff * diff + cov_xy * cov_xy, 0.0f32));
                 let rad = f32_min(18.0f32, 2.35f32 * f32_sqrt(lmax));
 
-                when(su + rad >= 0.0f32 and { su - rad < wf } and { sv + rad >= 0.0f32 } and { sv - rad < hf }) {
+                if(su + rad >= 0.0f32 and { su - rad < wf } and { sv + rad >= 0.0f32 } and { sv - rad < hf }) {
                     let cr = buf_load_f32(soa_base, 9usize * st + i);
                     let cg = buf_load_f32(soa_base, 10usize * st + i);
                     let cb = buf_load_f32(soa_base, 11usize * st + i);
@@ -754,9 +754,9 @@ pub extern "C" fn render_splats(
                     let cur = buf_load_u32(buckets_base, bk);
                     buf_store_u32(buckets_base, bk, cur + 1u32);
                     vis_count = vis_count + 1usize
-                }
-            }
-        }
+                };
+            };
+        };
     };
 
     // Pass 2: Exclusive prefix sum over depth buckets & scatter into front-to-back order

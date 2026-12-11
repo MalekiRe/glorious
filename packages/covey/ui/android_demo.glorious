@@ -48,7 +48,7 @@ fn render_covey_ui(win: NativeWindow) / AndroidLog {
     let _ = win.set_buffers_geometry(0i32, 0i32, WINDOW_FORMAT_RGBA_8888);
     let w = win.width();
     let h = win.height();
-    when(w <= 0i32 or { h <= 0i32 }) { return((), @render_covey_ui) };
+    if(w <= 0i32 or { h <= 0i32 }) { return((), @render_covey_ui) };
     // Render at logical 2x scale (e.g. 540x1200 -> 1080x2400) for crisp HiDPI text & snappy CPU blit.
     let scale = if(w >= 720i32) { 2i32 } else { 1i32 };
     let lw = (w / scale) as usize;
@@ -127,7 +127,7 @@ pub extern "C" fn glorious_on_window_created(_activity: usize, window_raw: usize
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowCreated"));
         let win = unsafe { NativeWindow::from_raw(window_raw) };
-        when(win.is_valid()) { render_covey_ui(win) }
+        if(win.is_valid()) { render_covey_ui(win) };
     }
 }
 
@@ -136,7 +136,7 @@ pub extern "C" fn glorious_on_window_redraw(_activity: usize, window_raw: usize)
     with_android_log(APP_TAG) {
         log_info(String::from("Lifecycle: onNativeWindowRedrawNeeded"));
         let win = unsafe { NativeWindow::from_raw(window_raw) };
-        when(win.is_valid()) { render_covey_ui(win) }
+        if(win.is_valid()) { render_covey_ui(win) };
     }
 }
 

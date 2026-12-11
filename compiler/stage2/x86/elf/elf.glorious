@@ -18,7 +18,7 @@ fn p_u16(o: &mut Vec<u8>, v: u16) { p_le(o, v as u64, 2) }
 fn p_u32(o: &mut Vec<u8>, v: u32) { p_le(o, v as u64, 4) }
 fn p_u64(o: &mut Vec<u8>, v: u64) { p_le(o, v, 8) }
 fn p_i64(o: &mut Vec<u8>, v: i64) { for_n(8) { i => Vec::push(o, int_and(int_shr(v, (i * 8) as i64), 255i64) as u8) } }
-fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) { when(src.len() > 0) { unsafe { vec_append_raw(o, ptr_mut_address(Vec::as_mut_ptr(src)), src.len()) } } }
+fn p_bytes(o: &mut Vec<u8>, src: &Vec<u8>) { if(src.len() > 0) { unsafe { vec_append_raw(o, ptr_mut_address(Vec::as_mut_ptr(src)), src.len()) } }; }
 fn align_to(o: &mut Vec<u8>, al: usize) { while({ o.len() % al != 0 }) { Vec::push(o, 0u8) } }
 fn add_str(tbl: &mut Vec<u8>, s: &str) -> u32 { let (off, bs) = (tbl.len() as u32, s.as_bytes()); for_n(bs.len()) { i => Vec::push(tbl, bs[i]) }; Vec::push(tbl, 0u8); off }
 fn push_sym_entry(out: &mut Vec<u8>, name_off: u32, bind: u8, stype: u8, other: u8, shndx: u16, val: u64, sz: u64) {
@@ -64,23 +64,23 @@ pub fn write_elf64_o_meta(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_
     let mut first_global = 3u32;
     for_n(2) { pass =>
         let want_glob = pass == 1;
-        when(want_glob) { first_global = cur_idx };
+        if(want_glob) { first_global = cur_idx };
         for_n(syms_in.len()) { i =>
             let s = &syms_in[i];
-            when(s.is_global == want_glob) {
+            if(s.is_global == want_glob) {
                 let (no, st) = (add_str(&mut strtab, s.name.as_str()), if(s.is_tls) { 6u8 } else if(s.is_func) { 2u8 } else { 1u8 });
                 push_sym_entry(&mut symtab, no, pass as u8, st, if(want_glob and { s.is_hidden }) { 2u8 } else { 0u8 }, s.sec, s.off, s.size);
                 HashMap::insert(&mut sym_idx, clone(&s.name), cur_idx); cur_idx = cur_idx + 1u32
-            }
+            };
         }
     };
     for_n(relocs.len()) { i =>
         let nm = &relocs[i].sym;
-        when(not(HashMap::contains_key(&sym_idx, nm))) {
+        if(not(HashMap::contains_key(&sym_idx, nm))) {
             let no = add_str(&mut strtab, nm.as_str());
             push_sym_entry(&mut symtab, no, 1u8, 0u8, 0u8, 0u16, 0u64, 0u64);
             HashMap::insert(&mut sym_idx, clone(nm), cur_idx); cur_idx = cur_idx + 1u32
-        }
+        };
     };
 
     let mut rela: Vec<u8> = Vec::with_capacity(relocs.len() * 24);
@@ -111,7 +111,7 @@ pub fn write_elf64_o_meta(text: &Vec<u8>, rodata: &Vec<u8>, bss_sz: usize, tbss_
     push_shdr(&mut out, so[7], 8u32, 3u64,    off_shdrs,  bss_sz as u64,         0u32, 0u32,         16u64, 0u64);
     push_shdr(&mut out, so[8], 8u32, 1027u64, off_shdrs,  tbss_sz as u64,        0u32, 0u32,         8u64,  0u64);
     // Section 10: non-allocated SHT_NOTE `.note.glorious.meta` (sh_flags = 0 -> 0 bytes RAM at runtime!)
-    when(has_meta) {
+    if(has_meta) {
         push_shdr(&mut out, so_meta, 7u32, 0u64, off_meta, note_bytes.len() as u64, 0u32, 0u32, 4u64, 0u64)
     };
 

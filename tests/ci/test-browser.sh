@@ -318,11 +318,11 @@ use std::gpu::{gpu_tid_x, gpu_bid_x, gpu_bdim_x, gpu_ld_global_f32, gpu_st_globa
 #[export_name = "scale_add"]
 pub extern "C" fn scale_add(inp: u64, out: u64, n: u32) {
     let i = gpu_bid_x() * gpu_bdim_x() + gpu_tid_x();
-    when(i < n) {
+    if(i < n) {
         let x = unsafe { gpu_ld_global_f32(inp, i as u64) };
         let y = x * narrow(2.0) + narrow(1.0);
         unsafe { gpu_st_global_f32(out, i as u64, y) }
-    }
+    };
 }
 EOF
 

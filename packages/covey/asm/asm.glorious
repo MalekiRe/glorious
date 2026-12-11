@@ -132,7 +132,7 @@ pub fn scan(lines: Vec<&str>, target: Target) -> (Code, Bool) {
             symbol = String::from(line.slice(1, line.len() - 2));
             matched = false
         } else if(line.starts_with("inlined by ")) {
-            match(parse_frame(line.slice(11, line.len()))) { Some(frame) => when(matches(&target, &frame, &frame.function)) { matched = true }, None => () }
+            match(parse_frame(line.slice(11, line.len()))) { Some(frame) => if(matches(&target, &frame, &frame.function)) { matched = true };, None => () }
         } else if(line.starts_with("/") or { line.starts_with("./") }) {
             match(parse_frame(line)) {
                 Some(frame) => saw_lines = true; matched = matches(&target, &frame, &function),

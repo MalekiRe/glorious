@@ -120,7 +120,7 @@ pub fn node_key(file: usize, node: usize) -> usize { file * 10000000 + node }
 pub fn sync_locals(p: &Program, h: &mut Hir) {
     for_range(h.indexed_locals, p.locals.len()) { i =>
         let k = node_key(p.locals[i].file, p.locals[i].start);
-        when(not(HashMap::contains_key(&h.local_map, &k))) { HashMap::insert(&mut h.local_map, k, i); () }
+        if(not(HashMap::contains_key(&h.local_map, &k))) { HashMap::insert(&mut h.local_map, k, i); () };
     };
     h.indexed_locals = p.locals.len()
 }
@@ -136,8 +136,8 @@ fn for_ids<F, e: EffectRow>(h: &Hir, sp: HSpan, f: F) / e where F: Fn<(usize,), 
 
 pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
     match(h.pt_ext[q]) {
-        HPatExt::Or(alts) => when(alts.len > 0) { pat_binders(h, h.ids[alts.start], out) },
-        HPatExt::At(l, _, _, sub) => when(l != HNONE) { Vec::push(out, l) }; pat_binders(h, sub, out),
+        HPatExt::Or(alts) => if(alts.len > 0) { pat_binders(h, h.ids[alts.start], out) };,
+        HPatExt::At(l, _, _, sub) => if(l != HNONE) { Vec::push(out, l) }; pat_binders(h, sub, out),
         HPatExt::Range(_, _, _, _) => (),
         HPatExt::Plain => match(h.pt[q]) {
             HPat::Bind(l, _, _) => Vec::push(out, l),
@@ -146,7 +146,7 @@ pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
             HPat::Tuple(subs, _) => for_ids(h, subs) { s => pat_binders(h, s, out) },
             HPat::Array(subs, _) => for_ids(h, subs) { s => pat_binders(h, s, out) },
             HPat::Record(_, _, fs, _) => for_n(fs.len) { i => pat_binders(h, h.rf[fs.start + i].val, out) },
-            HPat::Rest(inner, l, _) => if(inner != HNONE) { pat_binders(h, inner, out) } else when(l != HNONE) { Vec::push(out, l) },
+            HPat::Rest(inner, l, _) => if(inner != HNONE) { pat_binders(h, inner, out) } else { if(l != HNONE) { Vec::push(out, l) }; },
             _ => ()
         }
     }
@@ -156,14 +156,14 @@ pub fn pat_binders(h: &Hir, q: usize, out: &mut Vec<usize>) {
 
 fn own_op_tok(t: &Tree, n: usize) -> usize {
     let mut tok = HNONE;
-    each_own_tok(t, n) { i => when(tok == HNONE) { let tx = Tree::token_text(t, i); when(tx != "(" and { tx != ")" }) { tok = i } } }; tok
+    each_own_tok(t, n) { i => if(tok == HNONE) { let tx = Tree::token_text(t, i); if(tx != "(" and { tx != ")" }) { tok = i }; }; }; tok
 }
 fn lit_tok(t: &Tree, n: usize) -> (usize, Bool) {
     let (mut tok, mut neg) = (HNONE, false); each_own_tok(t, n) { i => if(Tree::token_text(t, i) == "-") { neg = true } else { tok = i } }; (tok, neg)
 }
 fn parse_uint(s: &str) -> usize {
-    let (b, mut v) = (s.as_bytes(), 0); when(b.len() == 0) { return(HNONE, @parse_uint) };
-    for_n(b.len()) { i => let c = int(b[i]); when(c < 48 or { c > 57 }) { return(HNONE, @parse_uint) }; v = v * 10 + ((c - 48) as usize) }; v
+    let (b, mut v) = (s.as_bytes(), 0); if(b.len() == 0) { return(HNONE, @parse_uint) };
+    for_n(b.len()) { i => let c = int(b[i]); if(c < 48 or { c > 57 }) { return(HNONE, @parse_uint) }; v = v * 10 + ((c - 48) as usize) }; v
 }
 
 // ---------------------------------------------------------------- builder state
@@ -186,11 +186,11 @@ fn push_clause_g(h: &mut Hir, pats: &Vec<usize>, ptys: &Vec<usize>, guard: usize
 }
 
 fn bind_lib_local(h: &mut Hir, b: &mut Build, name: &str) -> usize {
-    when(b.or_reuse_from != HNONE and { b.or_reuse_from < b.scope_names.len() }) {
+    if(b.or_reuse_from != HNONE and { b.or_reuse_from < b.scope_names.len() }) {
         let len = b.scope_names.len() - b.or_reuse_from;
-        when(find_idx(len) { off => b.scope_names[b.or_reuse_from + off].as_str() == name }) { off =>
+        if(find_idx(len) { off => b.scope_names[b.or_reuse_from + off].as_str() == name }) { off =>
             return(b.scope_ids[b.or_reuse_from + off], @bind_lib_local)
-        }
+        };
     };
     let id = LIB_LOCAL_BASE + h.lnames.len();
     Vec::push(&mut h.lnames, String::from(name)); Vec::push(&mut b.scope_names, String::from(name)); Vec::push(&mut b.scope_ids, id); id
@@ -220,13 +220,13 @@ fn upgrade_while_decl(p: &Program, d: usize) -> usize {
     } else { d }
 }
 fn resolve_name_expr(p: &Program, b: &Build, t: &Tree, n: usize, tok: usize, ta: usize) -> HExpr {
-    when(tok == HNONE) { return(HExpr::Unresolved(HNONE, ta), @resolve_name_expr) };
-    when(not(b.lib)) {
+    if(tok == HNONE) { return(HExpr::Unresolved(HNONE, ta), @resolve_name_expr) };
+    if(not(b.lib)) {
         return(match(refers_at(p, b.file, t.tokens[tok].start)) {
             Some(Target::Binding(l)) => HExpr::Local(l), Some(Target::Declared(d)) => HExpr::Decl(upgrade_while_decl(p, d), tok, ta), None => HExpr::Unresolved(tok, ta)
         }, @resolve_name_expr)
     };
-    let mut idents = 0; each_own_tok(t, n) { i => when(t.tokens[i].kind == TokenKind::Ident) { idents = idents + 1 } };
+    let mut idents = 0; each_own_tok(t, n) { i => if(t.tokens[i].kind == TokenKind::Ident) { idents = idents + 1 }; };
     let txt = Tree::token_text(t, tok);
     let l = if(idents == 1) { lookup_lib_local(b, txt) } else { HNONE };
     if(l != HNONE) { HExpr::Local(l) }
@@ -238,7 +238,7 @@ fn binary_op_fallback(s: &str) -> &str {
     else if(s == "<<") { "bit_shl" } else if(s == ">>") { "bit_shr" } else { s }
 }
 fn resolve_decl_at(p: &Program, b: &Build, t: &Tree, tok: usize, fallback: &str) -> usize {
-    when(tok != HNONE and { not(b.lib) }) { when(refers_at(p, b.file, t.tokens[tok].start)) { tgt => match(tgt) { Target::Declared(d) => return(d, @resolve_decl_at), _ => () } } };
+    if(tok != HNONE and { not(b.lib) }) { if(refers_at(p, b.file, t.tokens[tok].start)) { tgt => match(tgt) { Target::Declared(d) => return(d, @resolve_decl_at), _ => () } }; };
     if(fallback.len() > 0) { lookup_val_decl(p, b.module, fallback) }
     else if(tok != HNONE) { lookup_val_decl(p, b.module, Tree::token_text(t, tok)) } else { HNONE }
 }
@@ -246,14 +246,14 @@ fn resolve_decl_at(p: &Program, b: &Build, t: &Tree, tok: usize, fallback: &str)
 fn lower_opt_ex(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize { if(n != HNONE) { lower_expr(p, h, b, n) } else { HNONE } }
 fn lower_first_ex(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, n: usize) -> usize { lower_opt_ex(p, h, b, first_expr_kid(t, n)) }
 fn lower_expr_kids(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, n: usize) -> HSpan {
-    let mut es = Vec::new(); each_kid(t, n) { c => when(is_expr(t.nodes[c].kind)) { Vec::push(&mut es, lower_expr(p, h, b, c)) } }; push_ids(h, &es)
+    let mut es = Vec::new(); each_kid(t, n) { c => if(is_expr(t.nodes[c].kind)) { Vec::push(&mut es, lower_expr(p, h, b, c)) }; }; push_ids(h, &es)
 }
 fn two_expr_kids(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, n: usize) -> (usize, usize) {
     let (mut a, mut c2) = (HNONE, HNONE);
-    each_kid(t, n) { c => when(is_expr(t.nodes[c].kind)) { if(a == HNONE) { a = lower_expr(p, h, b, c) } else when(c2 == HNONE) { c2 = lower_expr(p, h, b, c) } } }; (a, c2)
+    each_kid(t, n) { c => if(is_expr(t.nodes[c].kind)) { if(a == HNONE) { a = lower_expr(p, h, b, c) } else { if(c2 == HNONE) { c2 = lower_expr(p, h, b, c) }; } }; }; (a, c2)
 }
 fn lower_arms(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, holder: usize) -> HSpan {
-    let mut cs: Vec<usize> = Vec::new(); each_kid(t, holder) { c => when(t.nodes[c].kind == Kind::Arm) { Vec::push(&mut cs, lower_arm(p, h, b, c)) } }; push_ids(h, &cs)
+    let mut cs: Vec<usize> = Vec::new(); each_kid(t, holder) { c => if(t.nodes[c].kind == Kind::Arm) { Vec::push(&mut cs, lower_arm(p, h, b, c)) }; }; push_ids(h, &cs)
 }
 fn is_stmt_kind(k: Kind) -> Bool { k == Kind::LetStmt or { k == Kind::ExprStmt } or { k == Kind::AssignStmt } or { k == Kind::DeferStmt } }
 
@@ -271,9 +271,9 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
         Kind::RepeatExpr => let (a, c2) = two_expr_kids(p, h, b, t, n); push_ex(h, HExpr::Repeat(a, c2), n),
         Kind::CallExpr => lower_call(p, h, b, n),
         Kind::FieldExpr =>
-            let base = lower_first_ex(p, h, b, t, n); when(base == HNONE) { return(push_lit_none(h, n), @lower_expr) };
+            let base = lower_first_ex(p, h, b, t, n); if(base == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let (mut ntok, mut idx) = (HNONE, HNONE);
-            each_own_tok(t, n) { i => let tk = t.tokens[i].kind; if(tk == TokenKind::Ident) { ntok = i } else when(tk == TokenKind::Int) { idx = parse_uint(Tree::token_text(t, i)) } };
+            each_own_tok(t, n) { i => let tk = t.tokens[i].kind; if(tk == TokenKind::Ident) { ntok = i } else { if(tk == TokenKind::Int) { idx = parse_uint(Tree::token_text(t, i)) }; } };
             if(ntok != HNONE and { has_postfix_fixity(p, b.module, Tree::token_text(t, ntok)) }) {
                 let d = resolve_decl_at(p, b, t, ntok, Tree::token_text(t, ntok));
                 push_ex(h, HExpr::DotCall(base, ntok, d, HEMPTY, n), n)
@@ -303,23 +303,23 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
                 push_ex(h, HExpr::Call(callee, sp, HNONE), n)
             },
         Kind::PrefixExpr =>
-            let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
+            let e = lower_first_ex(p, h, b, t, n); if(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let op_tok = own_op_tok(t, n);
             let d = if(op_tok == HNONE) { HNONE } else { let tx = Tree::token_text(t, op_tok); resolve_decl_at(p, b, t, op_tok, if(tx == "-") { "negate" } else if(tx == "~") { "bit_not" } else { tx }) };
             push_ex(h, HExpr::Unary(op_tok, d, e), n),
         Kind::BorrowExpr =>
-            let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
+            let e = lower_first_ex(p, h, b, t, n); if(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
             let (mut is_mut, mut is_dbl, mut stars, mut first) = (false, false, 0, true);
             each_own_tok(t, n) { i =>
                 let tx = Tree::token_text(t, i);
                 if(tx == "mut") { is_mut = true } else if(tx == "&&") { is_dbl = true }
-                else if(first and { tx.starts_with("&*") }) { stars = tx.len() - 1 } else when(tx == "*") { stars = stars + 1 };
+                else if(first and { tx.starts_with("&*") }) { stars = tx.len() - 1 } else { if(tx == "*") { stars = stars + 1 }; };
                 first = false
             };
             push_ex(h, HExpr::Borrow(e, (if(is_mut) { 1 } else { 0 }) + (if(is_dbl) { 2 } else { 0 }) + stars * 4), n),
         Kind::DerefExpr =>
-            let e = lower_first_ex(p, h, b, t, n); when(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
-            let mut stars = 0; each_own_tok(t, n) { i => let tx = Tree::token_text(t, i); when(tx.starts_with("*")) { stars = stars + tx.len() } };
+            let e = lower_first_ex(p, h, b, t, n); if(e == HNONE) { return(push_lit_none(h, n), @lower_expr) };
+            let mut stars = 0; each_own_tok(t, n) { i => let tx = Tree::token_text(t, i); if(tx.starts_with("*")) { stars = stars + tx.len() }; };
             push_ex(h, HExpr::Deref(e, if(stars == 0) { 1 } else { stars }), n),
         Kind::AsExpr => let e = lower_first_ex(p, h, b, t, n); push_ex(h, HExpr::As(e, first_type_kid(t, n)), n),
         Kind::IsExpr =>
@@ -334,24 +334,24 @@ fn lower_expr(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
         Kind::MoveBlock => lower_block(p, h, b, t, n, BLK_MOVE),
         Kind::LabelExpr =>
             let ltok = own_token_after(t, n, "@"); let lid = resolve_bind_tok(p, h, b, t, ltok, false, false);
-            when(lid != HNONE and { lid == b.fn_lbl }) { b.uses_fn_lbl = true }; push_ex(h, HExpr::Label(lid, ltok), n),
+            if(lid != HNONE and { lid == b.fn_lbl }) { b.uses_fn_lbl = true }; push_ex(h, HExpr::Label(lid, ltok), n),
         Kind::ArmBlock => let sp = lower_arms(p, h, b, t, n); push_ex(h, HExpr::Closure(sp, CLO_ARMS, HNONE), n),
         Kind::FnExpr =>
             let (c, rnode) = (lower_fn_clause(p, h, b, n), first_kind_kid(t, n, Kind::RetType));
             let sp = push_ids(h, &Vec::from_array([c])); push_ex(h, HExpr::Closure(sp, CLO_FN, if(rnode != HNONE) { first_type_kid(t, rnode) } else { HNONE }), n),
         Kind::HandleExpr =>
             let (mut subj, mut holder) = (HNONE, n);
-            each_kid(t, n) { c => let ck = t.nodes[c].kind; if(ck == Kind::ArmBlock) { holder = c } else when(subj == HNONE and { is_expr(ck) }) { subj = lower_expr(p, h, b, c) } };
-            when(subj == HNONE) { subj = push_lit_none(h, n) };
+            each_kid(t, n) { c => let ck = t.nodes[c].kind; if(ck == Kind::ArmBlock) { holder = c } else { if(subj == HNONE and { is_expr(ck) }) { subj = lower_expr(p, h, b, c) }; } };
+            if(subj == HNONE) { subj = push_lit_none(h, n) };
             let sp = lower_arms(p, h, b, t, holder); push_ex(h, HExpr::Handle(subj, sp), n),
         Kind::RecordExpr => lower_record(p, h, b, n),
         Kind::QualifiedExpr =>
             let (mut sty, mut tty, mut sp) = (HNONE, HNONE, HEMPTY);
-            each_kid(t, n) { c => let ck = t.nodes[c].kind; if(is_type(ck)) { if(sty == HNONE) { sty = c } else when(tty == HNONE) { tty = c } } else when(ck == Kind::ArgList) { sp = lower_expr_kids(p, h, b, t, c) } };
+            each_kid(t, n) { c => let ck = t.nodes[c].kind; if(is_type(ck)) { if(sty == HNONE) { sty = c } else { if(tty == HNONE) { tty = c }; } } else { if(ck == Kind::ArgList) { sp = lower_expr_kids(p, h, b, t, c) }; } };
             let tok = own_last_ident(t, n); push_ex(h, HExpr::Qualified(sty, tty, resolve_decl_at(p, b, t, tok, ""), sp, tok), n),
         Kind::TypePathExpr =>
             let (mut head, mut ta0, mut ta1) = (HNONE, HNONE, HNONE);
-            each_kid(t, n) { c => if(head == HNONE) { head = c } else when(t.nodes[c].kind == Kind::TypeArgs) { if(ta0 == HNONE) { ta0 = c } else when(ta1 == HNONE) { ta1 = c } } };
+            each_kid(t, n) { c => if(head == HNONE) { head = c } else { if(t.nodes[c].kind == Kind::TypeArgs) { if(ta0 == HNONE) { ta0 = c } else { if(ta1 == HNONE) { ta1 = c }; } }; } };
             let tok = own_token_after(t, n, "::");
             push_ex(h, HExpr::TypePath(head, if(tok != HNONE) { tok } else { own_last_ident(t, n) }, ta0, ta1), n),
         _ => push_lit_none(h, n)
@@ -370,10 +370,10 @@ fn lower_call(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
     each_kid(t, n) { c =>
         let ck = t.nodes[c].kind;
         if(callee_n == HNONE) { callee_n = c } else if(ck == Kind::TypeArgs) { ta_cst = c }
-        else if(ck == Kind::ArgList) { each_kid(t, c) { a => when(is_expr(t.nodes[a].kind)) { Vec::push(&mut arg_nodes, a) } } }
-        else when(is_expr(ck)) { Vec::push(&mut arg_nodes, c) }
+        else if(ck == Kind::ArgList) { each_kid(t, c) { a => if(is_expr(t.nodes[a].kind)) { Vec::push(&mut arg_nodes, a) }; } }
+        else { if(is_expr(ck)) { Vec::push(&mut arg_nodes, c) }; }
     };
-    when(callee_n == HNONE) { return(push_lit_none(h, n), @lower_call) };
+    if(callee_n == HNONE) { return(push_lit_none(h, n), @lower_call) };
     let is_dot = t.nodes[callee_n].kind == Kind::FieldExpr;
     let first = if(is_dot) { let sn = first_expr_kid(t, callee_n); if(sn != HNONE) { lower_expr(p, h, b, sn) } else { push_lit_none(h, callee_n) } } else { lower_expr(p, h, b, callee_n) };
     let args = map_n(arg_nodes.len()) { i => lower_expr(p, h, b, arg_nodes[i]) }; let sp = push_ids(h, &args);
@@ -395,7 +395,7 @@ fn lower_call(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
 
 fn lower_record(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
     let t = ftree(p, b.file);
-    let mut head_cst = first_kind_kid(t, n, Kind::NameExpr); when(head_cst == HNONE) { head_cst = first_kind_kid(t, n, Kind::QualifiedExpr) };
+    let mut head_cst = first_kind_kid(t, n, Kind::NameExpr); if(head_cst == HNONE) { head_cst = first_kind_kid(t, n, Kind::QualifiedExpr) };
     let head_tok = own_last_ident(t, if(head_cst != HNONE) { head_cst } else { n });
     let head_decl = resolve_decl_at(p, b, t, head_tok, if(head_tok != HNONE) { Tree::token_text(t, head_tok) } else { "" });
     let (mut fs, mut spread) = (Vec::new(), HNONE);
@@ -405,7 +405,7 @@ fn lower_record(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
             let (ntok, e_n) = (own_first_ident(t, c), first_expr_kid(t, c));
             let val = if(e_n != HNONE) { lower_expr(p, h, b, e_n) } else { push_ex(h, resolve_name_expr(p, b, t, c, ntok, HNONE), c) };
             Vec::push(&mut fs, HField { name_tok: ntok, val: val, cst: c })
-        } else when(ck == Kind::SpreadExpr) { let e = lower_first_ex(p, h, b, t, c); when(e != HNONE) { spread = e } }
+        } else { if(ck == Kind::SpreadExpr) { let e = lower_first_ex(p, h, b, t, c); if(e != HNONE) { spread = e }; }; }
     };
     let sp = push_fields(h, &fs); push_ex(h, HExpr::Record(head_decl, head_cst, sp, spread), n)
 }
@@ -414,7 +414,7 @@ fn lower_record(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
 
 fn lower_block_stmts(p: &Program, h: &mut Hir, b: &mut Build, blk: usize) -> Vec<usize> {
     let (t, mut nodes) = (ftree(p, b.file), Vec::new());
-    each_kid(t, blk) { c => let ck = t.nodes[c].kind; when(is_stmt_kind(ck) or { ck == Kind::Fn }) { Vec::push(&mut nodes, c) } };
+    each_kid(t, blk) { c => let ck = t.nodes[c].kind; if(is_stmt_kind(ck) or { ck == Kind::Fn }) { Vec::push(&mut nodes, c) }; };
     lower_stmt_list(p, h, b, &nodes)
 }
 
@@ -429,15 +429,15 @@ fn lower_stmt_list(p: &Program, h: &mut Hir, b: &mut Build, nodes: &Vec<usize>) 
                 let init_e = lower_opt_ex(p, h, b, val_n);
                 let pat_id = if(pat_n != HNONE) { lower_pat(p, h, b, pat_n) } else { push_pt(h, HPat::Wild, s) };
                 Vec::push(&mut out, push_st(h, HStmt::Let(pat_id, ty_n, init_e, is_mut), s)),
-            Kind::ExprStmt => let e = lower_first_ex(p, h, b, t, s); when(e != HNONE) { Vec::push(&mut out, push_st(h, HStmt::Expr(e, own_has_text(t, s, ";")), s)) },
-            Kind::DeferStmt => let e = lower_first_ex(p, h, b, t, s); when(e != HNONE) { Vec::push(&mut out, push_st(h, HStmt::Defer(e), s)) },
+            Kind::ExprStmt => let e = lower_first_ex(p, h, b, t, s); if(e != HNONE) { Vec::push(&mut out, push_st(h, HStmt::Expr(e, own_has_text(t, s, ";")), s)) };,
+            Kind::DeferStmt => let e = lower_first_ex(p, h, b, t, s); if(e != HNONE) { Vec::push(&mut out, push_st(h, HStmt::Defer(e), s)) };,
             Kind::AssignStmt =>
                 let (lhs, rhs) = two_expr_kids(p, h, b, t, s);
-                when(lhs != HNONE and { rhs != HNONE }) {
+                if(lhs != HNONE and { rhs != HNONE }) {
                     let (mut op_tok, mut op_decl) = (HNONE, HNONE);
-                    each_own_tok(t, s) { ti => let tx = Tree::token_text(t, ti); when(tx.ends_with("=") and { tx.len() >= 2 }) { op_tok = ti; op_decl = lookup_val_decl(p, b.module, binary_op_fallback(tx.slice(0, tx.len() - 1))) } };
+                    each_own_tok(t, s) { ti => let tx = Tree::token_text(t, ti); if(tx.ends_with("=") and { tx.len() >= 2 }) { op_tok = ti; op_decl = lookup_val_decl(p, b.module, binary_op_fallback(tx.slice(0, tx.len() - 1))) }; };
                     Vec::push(&mut out, push_st(h, HStmt::Assign(lhs, rhs, op_tok, op_decl), s))
-                },
+                };,
             Kind::Fn => Vec::push(&mut out, push_st(h, HStmt::ItemFn(s), s)),
             _ => ()
         }
@@ -452,7 +452,7 @@ fn lower_arm(p: &Program, h: &mut Hir, b: &mut Build, arm: usize) -> usize {
             let ck = t.nodes[c].kind;
             if(is_pattern(ck) and { arrow == HNONE or { t.nodes[c].start < arrow } }) { Vec::push(&mut pats, lower_pat(p, h, b, c)) }
             else if(is_expr(ck) and { arrow != HNONE and { t.nodes[c].start < arrow } }) { guard_n = c }
-            else when(is_stmt_kind(ck)) { Vec::push(&mut stmt_nodes, c) }
+            else { if(is_stmt_kind(ck)) { Vec::push(&mut stmt_nodes, c) }; }
         };
         let guard = lower_opt_ex(p, h, b, guard_n);
         let stmts = lower_stmt_list(p, h, b, &stmt_nodes); push_clause_g(h, &pats, &Vec::new(), guard, &stmts, arm)
@@ -463,13 +463,13 @@ fn lower_fn_clause(p: &Program, h: &mut Hir, b: &mut Build, fn_n: usize) -> usiz
     with_lib_scope(b) { b =>
         let (t, mut pats, mut ptys) = (ftree(p, b.file), Vec::new(), Vec::new());
         let ps_n = first_kind_kid(t, fn_n, Kind::Params);
-        when(ps_n != HNONE) {
-            each_kid(t, ps_n) { pn => when(t.nodes[pn].kind == Kind::Param) {
+        if(ps_n != HNONE) {
+            each_kid(t, ps_n) { pn => if(t.nodes[pn].kind == Kind::Param) {
                 let pat_n = first_pat_kid(t, pn);
                 let q = if(pat_n != HNONE) { lower_pat(p, h, b, pat_n) }
                     else { let tok = own_first_ident(t, pn); if(tok != HNONE) { lower_name_pat_tok(p, h, b, pn, tok, false) } else { push_pt(h, HPat::Wild, pn) } };
                 Vec::push(&mut pats, q); Vec::push(&mut ptys, first_type_kid(t, pn))
-            } }
+            }; }
         };
         let blk_n = first_kind_kid(t, fn_n, Kind::Block);
         let stmts = if(blk_n != HNONE) { lower_block_stmts(p, h, b, blk_n) }
@@ -481,8 +481,8 @@ fn lower_fn_clause(p: &Program, h: &mut Hir, b: &mut Build, fn_n: usize) -> usiz
 // ---------------------------------------------------------------- patterns
 
 fn lower_name_pat_tok(p: &Program, h: &mut Hir, b: &mut Build, cst: usize, tok: usize, is_mut: Bool) -> usize {
-    let t = ftree(p, b.file); when(tok == HNONE) { return(push_pt(h, HPat::Wild, cst), @lower_name_pat_tok) };
-    when(not(b.lib)) {
+    let t = ftree(p, b.file); if(tok == HNONE) { return(push_pt(h, HPat::Wild, cst), @lower_name_pat_tok) };
+    if(not(b.lib)) {
         let start = t.tokens[tok].start;
         let q = match(refers_at(p, b.file, start)) {
             Some(Target::Binding(l)) => HPat::Bind(l, is_mut, tok), Some(Target::Declared(d)) => HPat::Const(d, tok),
@@ -498,7 +498,7 @@ fn lower_name_pat_tok(p: &Program, h: &mut Hir, b: &mut Build, cst: usize, tok: 
 
 fn lower_pat_seq(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> (Vec<usize>, usize) {
     let (t, mut subs, mut rest) = (ftree(p, b.file), Vec::new(), HNONE);
-    each_kid(t, n) { c => let ck = t.nodes[c].kind; when(is_pattern(ck)) { when(ck == Kind::RestPat) { rest = subs.len() }; Vec::push(&mut subs, lower_pat(p, h, b, c)) } };
+    each_kid(t, n) { c => let ck = t.nodes[c].kind; if(is_pattern(ck)) { if(ck == Kind::RestPat) { rest = subs.len() }; Vec::push(&mut subs, lower_pat(p, h, b, c)) }; };
     (subs, rest)
 }
 fn lower_name_or_inner(p: &Program, h: &mut Hir, b: &mut Build, t: &Tree, n: usize) -> usize {
@@ -532,7 +532,7 @@ fn lower_pat(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
                     let (ntok, sub_n) = (own_first_ident(t, c), first_pat_kid(t, c));
                     let q = if(sub_n != HNONE) { lower_pat(p, h, b, sub_n) } else { lower_name_pat_tok(p, h, b, c, ntok, false) };
                     Vec::push(&mut fs, HField { name_tok: ntok, val: q, cst: c })
-                } else when(ck == Kind::RestPat) { has_rest = true }
+                } else { if(ck == Kind::RestPat) { has_rest = true }; }
             };
             let sp = push_fields(h, &fs); push_pt(h, HPat::Record(d, tok, sp, has_rest), n),
         Kind::RefPat => let inner = first_pat_kid(t, n); if(inner != HNONE) { let q = lower_pat(p, h, b, inner); push_pt(h, HPat::Ref(q, own_has_text(t, n, "mut")), n) } else { push_pt(h, HPat::Wild, n) },
@@ -545,16 +545,16 @@ fn lower_pat(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
             let mark = b.scope_names.len();
             let prev_reuse = b.or_reuse_from;
             each_kid(t, n) { c =>
-                when(is_pattern(t.nodes[c].kind)) {
-                    when(alts.len() > 0 and { prev_reuse == HNONE }) { b.or_reuse_from = mark };
+                if(is_pattern(t.nodes[c].kind)) {
+                    if(alts.len() > 0 and { prev_reuse == HNONE }) { b.or_reuse_from = mark };
                     Vec::push(&mut alts, lower_pat(p, h, b, c))
-                }
+                };
             };
             b.or_reuse_from = prev_reuse;
             let sp = push_ids(h, &alts); push_pt_ext(h, HPatExt::Or(sp), n),
         Kind::RangePat =>
             let (mut c0, mut c1) = (HNONE, HNONE);
-            each_kid(t, n) { c => when(t.nodes[c].kind == Kind::LitPat) { if(c0 == HNONE) { c0 = c } else when(c1 == HNONE) { c1 = c } } };
+            each_kid(t, n) { c => if(t.nodes[c].kind == Kind::LitPat) { if(c0 == HNONE) { c0 = c } else { if(c1 == HNONE) { c1 = c }; } }; };
             let (lo_tok, lo_neg) = if(c0 != HNONE) { lit_tok(t, c0) } else { (HNONE, false) };
             let (hi_tok, hi_neg0) = if(c1 != HNONE) { lit_tok(t, c1) } else { (HNONE, false) };
             let hi_neg = hi_neg0 or { own_has_text(t, n, "=-") };
@@ -574,12 +574,12 @@ fn lower_pat(p: &Program, h: &mut Hir, b: &mut Build, n: usize) -> usize {
 
 fn ensure_body_kind(p: &Program, h: &mut Hir, file: usize, module: usize, decl: usize, node: usize, lib: Bool, is_val: Bool) -> usize {
     let key = node_key(file, node);
-    when(HashMap::get(&h.body_of, &key)) { i => when(not(h.bodies[*i].lib) or { lib }) { return(*i, @ensure_body_kind) } };
+    if(HashMap::get(&h.body_of, &key)) { i => if(not(h.bodies[*i].lib) or { lib }) { return(*i, @ensure_body_kind) }; };
     let t = ftree(p, file);
     let fn_lbl = if(not(lib) and { not(is_val) }) { match(Tree::name(t, node)) { Some(ntok) => local_at_byte(p, h, file, t.tokens[ntok].start) else { HNONE }, None => HNONE } } else { HNONE };
     let mut b = Build { file: file, module: module, lib: lib, fn_lbl: fn_lbl, uses_fn_lbl: false, scope_names: Vec::new(), scope_ids: Vec::new(), or_reuse_from: HNONE };
     let (ex0, st0, cl0) = (h.ex.len(), h.st.len(), h.cl.len());
-    let (root, val) = if(is_val) { let mut last_e = HNONE; each_kid(t, node) { c => when(is_expr(t.nodes[c].kind)) { last_e = c } }; (HNONE, lower_opt_ex(p, h, &mut b, last_e)) }
+    let (root, val) = if(is_val) { let mut last_e = HNONE; each_kid(t, node) { c => if(is_expr(t.nodes[c].kind)) { last_e = c }; }; (HNONE, lower_opt_ex(p, h, &mut b, last_e)) }
         else { (lower_fn_clause(p, h, &mut b, node), HNONE) };
     let idx = h.bodies.len();
     Vec::push(&mut h.bodies, HBody { file: file, module: module, decl: decl, node: node, root: root, val: val, fn_lbl: fn_lbl, uses_fn_lbl: b.uses_fn_lbl, lib: lib, ex_start: ex0, ex_end: h.ex.len(), st_start: st0, st_end: h.st.len(), cl_start: cl0, cl_end: h.cl.len() });
@@ -592,16 +592,16 @@ pub fn ensure_value_body(p: &Program, h: &mut Hir, file: usize, module: usize, d
 // ---------------------------------------------------------------- effect-polymorphic HIR walkers
 
 pub fn for_hstmt_ex<F, e: EffectRow>(s: HStmt, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
-    match(s) { HStmt::Let(_, _, init_e, _) => when(init_e != HNONE) { f(init_e) }, HStmt::Expr(ex, _) => f(ex), HStmt::Defer(ex) => f(ex), HStmt::Assign(lhs, rhs, _, _) => f(lhs); f(rhs), HStmt::ItemFn(_) => () }
+    match(s) { HStmt::Let(_, _, init_e, _) => if(init_e != HNONE) { f(init_e) };, HStmt::Expr(ex, _) => f(ex), HStmt::Defer(ex) => f(ex), HStmt::Assign(lhs, rhs, _, _) => f(lhs); f(rhs), HStmt::ItemFn(_) => () }
 }
 pub fn for_hex_sub<F, e: EffectRow>(h: &Hir, e: usize, f: F) / e where F: Fn<(usize,), Output = (), Effects = e> {
     match(h.ex[e]) {
-        HExpr::Spread(x) => f(x), HExpr::Tail(x) => f(x), HExpr::Move(x) => f(x), HExpr::Is(x, _) => f(x), HExpr::As(x, _) => when(x != HNONE) { f(x) },
+        HExpr::Spread(x) => f(x), HExpr::Tail(x) => f(x), HExpr::Move(x) => f(x), HExpr::Is(x, _) => f(x), HExpr::As(x, _) => if(x != HNONE) { f(x) };,
         HExpr::Unary(_, _, x) => f(x), HExpr::Borrow(x, _) => f(x), HExpr::Deref(x, _) => f(x), HExpr::Field(x, _, _) => f(x), HExpr::Handle(s, _) => f(s),
-        HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r), HExpr::Repeat(v, c) => when(v != HNONE) { f(v) }; when(c != HNONE) { f(c) },
+        HExpr::Index(b, i) => f(b); f(i), HExpr::Binary(_, _, l, r) => f(l); f(r), HExpr::Repeat(v, c) => if(v != HNONE) { f(v) }; if(c != HNONE) { f(c) };,
         HExpr::Tuple(sp) => for_ids(h, sp) { x => f(x) }, HExpr::Array(sp) => for_ids(h, sp) { x => f(x) },
         HExpr::Call(c, sp, _) => f(c); for_ids(h, sp) { x => f(x) }, HExpr::DotCall(r, _, _, sp, _) => f(r); for_ids(h, sp) { x => f(x) },
-        HExpr::Record(_, _, fsp, sp) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) }; when(sp != HNONE) { f(sp) },
+        HExpr::Record(_, _, fsp, sp) => for_n(fsp.len) { i => f(h.rf[fsp.start + i].val) }; if(sp != HNONE) { f(sp) };,
         HExpr::Qualified(_, _, _, sp, _) => for_ids(h, sp) { x => f(x) }, _ => ()
     }
 }
@@ -611,7 +611,7 @@ where FE: Fn<(usize,), Output = Bool, Effects = e>, FS: Fn<(HSpan,), Output = Bo
         HExpr::Block(stmts, _, _) => on_s(stmts),
         HExpr::Closure(cs, _, _) => any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; (cl.guard != HNONE and { on_e(cl.guard) }) or { on_s(cl.stmts) } },
         HExpr::Handle(subj, cs) => on_e(subj) or { any_of(cs.len) { i => let cl = h.cl[h.ids[cs.start + i]]; (cl.guard != HNONE and { on_e(cl.guard) }) or { on_s(cl.stmts) } } },
-        _ => let mut hit = false; for_hex_sub(h, ex) { sub => when(not(hit) and { on_e(sub) }) { hit = true } }; hit
+        _ => let mut hit = false; for_hex_sub(h, ex) { sub => if(not(hit) and { on_e(sub) }) { hit = true }; }; hit
     }
 }
 pub fn for_hplace_sub<FP, FE, e: EffectRow>(h: &Hir, ex: usize, on_p: FP, on_e: FE) / e

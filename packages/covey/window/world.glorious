@@ -116,11 +116,11 @@ impl<T> Column<T> {
                 let moved = c.owners[last];
                 let _ = Vec::pop(&mut c.owners);
                 match(Vec::pop(&mut c.added)) {
-                    Some(t) => when(at < last) { c.added[at] = t },
+                    Some(t) => if(at < last) { c.added[at] = t };,
                     None => ()
                 };
                 match(Vec::pop(&mut c.changed)) {
-                    Some(t) => when(at < last) { c.changed[at] = t },
+                    Some(t) => if(at < last) { c.changed[at] = t };,
                     None => ()
                 };
                 match(Vec::pop(&mut c.dense)) {
@@ -215,7 +215,7 @@ impl<E> Inbox<E> {
     pub fn count_for(box_: &Inbox<E>, entity: Entity) -> usize {
         let mut n = 0usize;
         for_n(Vec::len(&box_.targets)) { i =>
-            when(box_.targets[i] == entity) { n = n + 1usize }
+            if(box_.targets[i] == entity) { n = n + 1usize };
         };
         n
     }
@@ -457,20 +457,20 @@ impl WindowWorld {
     }
 
     pub fn set_mode(w: &mut WindowWorld, e: Entity, mode: WindowMode) {
-        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.modes, e, mode) }
+        if(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.modes, e, mode) };
     }
 
     pub fn request_minimize(w: &mut WindowWorld, e: Entity) {
-        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.minimizes, e, Minimize) }
+        if(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.minimizes, e, Minimize) };
     }
 
     pub fn set_cursor(w: &mut WindowWorld, e: Entity, icon: CursorIcon) {
-        when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.cursors, e, icon) }
+        if(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.cursors, e, icon) };
     }
 
     pub fn set_animating(w: &mut WindowWorld, e: Entity, on: Bool) {
         if(on) {
-            when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.animating, e, Animating) }
+            if(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.animating, e, Animating) };
         } else {
             let _ = Column::remove(&mut w.animating, e); ()
         }
@@ -478,7 +478,7 @@ impl WindowWorld {
 
     pub fn set_pointer_lock(w: &mut WindowWorld, e: Entity, locked: Bool) {
         if(locked) {
-            when(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.pointer_locks, e, PointerLock) }
+            if(WindowWorld::contains(&*w, e)) { Column::insert(&mut w.pointer_locks, e, PointerLock) };
         } else {
             let _ = Column::remove(&mut w.pointer_locks, e); ()
         }
@@ -585,7 +585,7 @@ impl WindowLoop {
         let n = Vec::len(&lp.bindings);
         let mut i = 0usize;
         while({ i < n and { not(found) } }) {
-            when(lp.bindings[i].entity == e) { found = true; idx = i };
+            if(lp.bindings[i].entity == e) { found = true; idx = i };
             i = i + 1usize
         };
         if(found) { Some(idx) } else { None }
@@ -597,7 +597,7 @@ impl WindowLoop {
         let n = Vec::len(&lp.bindings);
         let mut i = 0usize;
         while({ i < n and { not(found) } }) {
-            when(lp.bindings[i].win_id == wid) { found = true; idx = i };
+            if(lp.bindings[i].win_id == wid) { found = true; idx = i };
             i = i + 1usize
         };
         if(found) { Some(idx) } else { None }
@@ -618,10 +618,10 @@ impl WindowLoop {
         let mods = Keys::modifiers(&world.keys);
         // Sync keymap shift/ctrl/alt/super from tracked keys as well as protocol modifiers.
         let mut mask = 0u32;
-        when(mods.shift) { mask = int_or(mask, 1u32) };
-        when(mods.control) { mask = int_or(mask, 4u32) };
-        when(mods.alt) { mask = int_or(mask, 8u32) };
-        when(mods.super_) { mask = int_or(mask, 64u32) };
+        if(mods.shift) { mask = int_or(mask, 1u32) };
+        if(mods.control) { mask = int_or(mask, 4u32) };
+        if(mods.alt) { mask = int_or(mask, 8u32) };
+        if(mods.super_) { mask = int_or(mask, 64u32) };
         Keymap::set_modifiers(&mut lp.keymap, mask, 0u32, 0u32, 0u32);
 
         let key = Keymap::key(&lp.keymap, evdev);
@@ -636,14 +636,14 @@ impl WindowLoop {
         Vec::push(&mut world.key_inputs, kev);
         Inbox::deliver(&mut world.inbox_key, entity, kev);
 
-        when(pressed) {
+        if(pressed) {
             let typed = Keymap::typed(&mut lp.keymap, evdev);
-            when(typed == Typed::Text) {
+            if(typed == Typed::Text) {
                 let s = Keymap::text(&lp.keymap);
                 Vec::push(&mut world.text_inputs, TextInput::new(entity, s));
                 Inbox::deliver(&mut world.inbox_text, entity, TextInput::new(entity, s))
-            }
-        }
+            };
+        };
     }
 
     // Stage 1: Poll & apply all compositor events to `WindowWorld`.
@@ -662,10 +662,10 @@ impl WindowLoop {
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
                         Some(bi) =>
                             let entity = lp.bindings[bi].entity;
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let first = not(lp.bindings[bi].configured);
                                 lp.bindings[bi].configured = true;
-                                when(*width > 0u32 and { *height > 0u32 }) {
+                                if(*width > 0u32 and { *height > 0u32 }) {
                                     lp.bindings[bi].width = *width;
                                     lp.bindings[bi].height = *height
                                 };
@@ -673,20 +673,20 @@ impl WindowLoop {
                                 let new_surface = Surface::new(lp.bindings[bi].width, lp.bindings[bi].height, lp.bindings[bi].scale);
                                 let prev_state = WindowWorld::window_state(&*world, entity);
                                 let state_changed = match(prev_state) { Some(ps) => ps != *state, None => true };
-                                when(state_changed) {
+                                if(state_changed) {
                                     ImmutableColumn::replace_whole(&mut world.states, entity, *state)
                                 };
                                 let prev_surf = WindowWorld::surface(&*world, entity);
                                 let surf_changed = match(prev_surf) { Some(ps) => ps != new_surface, None => true };
-                                when(surf_changed) {
+                                if(surf_changed) {
                                     ImmutableColumn::replace_whole(&mut world.surfaces, entity, new_surface);
-                                    when(not(first) and { prev_surf.is_some() }) {
+                                    if(not(first) and { prev_surf.is_some() }) {
                                         let ev = Resized { window: entity, surface: new_surface };
                                         Vec::push(&mut world.resized, ev);
                                         Inbox::deliver(&mut world.inbox_resized, entity, ev)
-                                    }
-                                }
-                            },
+                                    };
+                                };
+                            };,
                         None => ()
                     },
 
@@ -694,36 +694,36 @@ impl WindowLoop {
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
                         Some(bi) =>
                             let entity = lp.bindings[bi].entity;
-                            when(lp.bindings[bi].scale != *scale) {
+                            if(lp.bindings[bi].scale != *scale) {
                                 lp.bindings[bi].scale = *scale;
-                                when(lp.bindings[bi].configured and { WindowWorld::contains(&*world, entity) }) {
+                                if(lp.bindings[bi].configured and { WindowWorld::contains(&*world, entity) }) {
                                     let new_surface = Surface::new(lp.bindings[bi].width, lp.bindings[bi].height, *scale);
                                     let prev_surf = WindowWorld::surface(&*world, entity);
                                     let changed = match(prev_surf) { Some(ps) => ps != new_surface, None => true };
-                                    when(changed) {
+                                    if(changed) {
                                         ImmutableColumn::replace_whole(&mut world.surfaces, entity, new_surface);
-                                        when(prev_surf.is_some()) {
+                                        if(prev_surf.is_some()) {
                                             let ev = Resized { window: entity, surface: new_surface };
                                             Vec::push(&mut world.resized, ev);
                                             Inbox::deliver(&mut world.inbox_resized, entity, ev)
-                                        }
-                                    }
-                                }
-                            },
+                                        };
+                                    };
+                                };
+                            };,
                         None => ()
                     },
 
                 CompositorEvent::OutputRefresh(win_id, refresh_ns) =>
                     let _ = win_id;
-                    when(*refresh_ns > 0u64) {
+                    if(*refresh_ns > 0u64) {
                         Pacer::set_refresh(&mut world.pacer, *refresh_ns)
-                    },
+                    };,
 
                 CompositorEvent::Close(win_id) =>
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
                         Some(bi) =>
                             let entity = lp.bindings[bi].entity;
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let auto_close = match(WindowWorld::window(&*world, entity)) {
                                     Some(w) => w.close_on_request,
                                     None => false
@@ -731,10 +731,10 @@ impl WindowLoop {
                                 let ev = CloseRequested { window: entity };
                                 Vec::push(&mut world.close_requested, ev);
                                 Inbox::deliver(&mut world.inbox_close, entity, ev);
-                                when(auto_close) {
+                                if(auto_close) {
                                     let _ = WindowWorld::despawn(world, entity); ()
-                                }
-                            },
+                                };
+                            };,
                         None => ()
                     },
 
@@ -751,9 +751,9 @@ impl WindowLoop {
                 CompositorEvent::Presented(win_id, seq, display_ns, refresh_ns) =>
                     let _ = win_id;
                     Pacer::presented(&mut world.pacer, *seq, *display_ns);
-                    when(*refresh_ns > 0u64) {
+                    if(*refresh_ns > 0u64) {
                         Pacer::set_refresh(&mut world.pacer, *refresh_ns)
-                    },
+                    };,
 
                 CompositorEvent::BufferReleased(win_id, generation, buf_idx) =>
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
@@ -771,13 +771,13 @@ impl WindowLoop {
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
                         Some(bi) =>
                             let entity = lp.bindings[bi].entity;
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 lp.keyboard_focus = Some(entity);
                                 Column::insert(&mut world.keyboard_focus, entity, KeyboardFocus);
                                 let ev = FocusChanged { window: entity, focused: true };
                                 Vec::push(&mut world.focus_changed, ev);
                                 Inbox::deliver(&mut world.inbox_focus, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -794,7 +794,7 @@ impl WindowLoop {
                             while({ releasing }) {
                                 match(Keys::release_one(&mut world.keys)) {
                                     Some(kc) =>
-                                        when(WindowWorld::contains(&*world, entity)) {
+                                        if(WindowWorld::contains(&*world, entity)) {
                                             let mods = Keys::modifiers(&world.keys);
                                             let key = Keymap::key(&lp.keymap, kc.code as u32);
                                             let kev = KeyInput {
@@ -807,16 +807,16 @@ impl WindowLoop {
                                             };
                                             Vec::push(&mut world.key_inputs, kev);
                                             Inbox::deliver(&mut world.inbox_key, entity, kev)
-                                        },
+                                        };,
                                     None => releasing = false
                                 }
                             };
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let _ = Column::remove(&mut world.keyboard_focus, entity);
                                 let ev = FocusChanged { window: entity, focused: false };
                                 Vec::push(&mut world.focus_changed, ev);
                                 Inbox::deliver(&mut world.inbox_focus, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -828,7 +828,7 @@ impl WindowLoop {
                     };
                     match(target) {
                         Some(entity) =>
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 if(*pressed) {
                                     let rep = Keymap::repeats(&lp.keymap, *evdev);
                                     KeyRepeat::press(&mut world.key_repeat, *evdev, rep, now_ns)
@@ -836,7 +836,7 @@ impl WindowLoop {
                                     KeyRepeat::release(&mut world.key_repeat, *evdev)
                                 };
                                 WindowLoop::emit_key(lp, world, entity, *evdev, *pressed, false)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -851,7 +851,7 @@ impl WindowLoop {
                     match(WindowLoop::find_by_win_id(&*lp, *win_id)) {
                         Some(bi) =>
                             let entity = lp.bindings[bi].entity;
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 lp.pointer_focus = Some(entity);
                                 lp.bindings[bi].has_cursor = false;
                                 Pointer::enter(&mut world.pointer, Entity::raw_id(entity), *x, *y);
@@ -859,7 +859,7 @@ impl WindowLoop {
                                 let ev = PointerMoved { window: entity, x: *x, y: *y };
                                 Vec::push(&mut world.pointer_moved, ev);
                                 Inbox::deliver(&mut world.inbox_pointer_moved, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -870,12 +870,12 @@ impl WindowLoop {
                             let entity = lp.bindings[bi].entity;
                             lp.pointer_focus = None;
                             Pointer::leave(&mut world.pointer);
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let _ = Column::remove(&mut world.pointer_over, entity);
                                 let ev = PointerLeft { window: entity };
                                 Vec::push(&mut world.pointer_left, ev);
                                 Inbox::deliver(&mut world.inbox_pointer_left, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -888,11 +888,11 @@ impl WindowLoop {
                     match(target) {
                         Some(entity) =>
                             Pointer::moved(&mut world.pointer, *x, *y);
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let ev = PointerMoved { window: entity, x: *x, y: *y };
                                 Vec::push(&mut world.pointer_moved, ev);
                                 Inbox::deliver(&mut world.inbox_pointer_moved, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -905,11 +905,11 @@ impl WindowLoop {
                     match(target) {
                         Some(entity) =>
                             Pointer::set_button(&mut world.pointer, *button, *pressed);
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let ev = PointerButton { window: entity, button: *button, pressed: *pressed };
                                 Vec::push(&mut world.pointer_buttons, ev);
                                 Inbox::deliver(&mut world.inbox_pointer_button, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -922,11 +922,11 @@ impl WindowLoop {
                     match(target) {
                         Some(entity) =>
                             Pointer::add_delta(&mut world.pointer, *dx, *dy);
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let ev = PointerDelta { window: entity, dx: *dx, dy: *dy };
                                 Vec::push(&mut world.pointer_deltas, ev);
                                 Inbox::deliver(&mut world.inbox_pointer_delta, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -938,7 +938,7 @@ impl WindowLoop {
                     };
                     match(target) {
                         Some(entity) =>
-                            when(WindowWorld::contains(&*world, entity)) {
+                            if(WindowWorld::contains(&*world, entity)) {
                                 let ev = Scroll {
                                     window: entity,
                                     dx: *dx,
@@ -949,7 +949,7 @@ impl WindowLoop {
                                 };
                                 Vec::push(&mut world.scrolls, ev);
                                 Inbox::deliver(&mut world.inbox_scroll, entity, ev)
-                            },
+                            };,
                         None => ()
                     },
 
@@ -958,8 +958,8 @@ impl WindowLoop {
             }
         };
 
-        when(had_input) { lp.stats.input_frames = lp.stats.input_frames + 1u64 };
-        when(had_callback) { lp.stats.callback_frames = lp.stats.callback_frames + 1u64 };
+        if(had_input) { lp.stats.input_frames = lp.stats.input_frames + 1u64 };
+        if(had_callback) { lp.stats.callback_frames = lp.stats.callback_frames + 1u64 };
         not(disconnected)
     }
 
@@ -999,7 +999,7 @@ impl WindowLoop {
         let nw = Column::len(&world.windows);
         for_n(nw) { i =>
             let e = world.windows.owners[i];
-            when(WindowLoop::find_by_entity(&*lp, e).is_none()) {
+            if(WindowLoop::find_by_entity(&*lp, e).is_none()) {
                 let win_copy = Window::clone_win(&world.windows.dense[i]);
                 let sent_copy = Window::clone_win(&world.windows.dense[i]);
                 let mode = match(Column::get(&world.modes, e)) { Some(m) => *m, None => WindowMode::Windowed };
@@ -1024,7 +1024,7 @@ impl WindowLoop {
                     last_cursor: CursorIcon::Default,
                     locked: false
                 })
-            }
+            };
         };
 
         // 3. Push mutations (Window / WindowMode / Minimize / CursorIcon / PointerLock).
@@ -1039,7 +1039,7 @@ impl WindowLoop {
                 Some(cur) => not(Window::equals(cur, sent_ref)),
                 None => false
             };
-            when(win_changed or { mode != lp.bindings[i].sent_mode } or { min_req }) {
+            if(win_changed or { mode != lp.bindings[i].sent_mode } or { min_req }) {
                 match(Column::get(&world.windows, entity)) {
                     Some(cur) =>
                         let send_w = Window::clone_win(cur);
@@ -1052,7 +1052,7 @@ impl WindowLoop {
 
             // PointerLock sync
             let want_lock = Column::contains(&world.pointer_locks, entity);
-            when(want_lock != lp.bindings[i].locked) {
+            if(want_lock != lp.bindings[i].locked) {
                 lp.bindings[i].locked = want_lock;
                 backend_set_pointer_lock(wid, want_lock)
             };
@@ -1063,11 +1063,11 @@ impl WindowLoop {
             } else {
                 match(Column::get(&world.cursors, entity)) { Some(c) => *c, None => CursorIcon::Default }
             };
-            when(not(lp.bindings[i].has_cursor) or { lp.bindings[i].last_cursor != want_cursor }) {
+            if(not(lp.bindings[i].has_cursor) or { lp.bindings[i].last_cursor != want_cursor }) {
                 lp.bindings[i].has_cursor = true;
                 lp.bindings[i].last_cursor = want_cursor;
                 backend_set_cursor(wid, want_cursor)
-            }
+            };
         };
 
         // 4. Sync Clipboard resource.
@@ -1075,9 +1075,9 @@ impl WindowLoop {
             Some(txt) => backend_set_clipboard(txt),
             None => ()
         };
-        when(Clipboard::take_request(&mut world.clipboard)) {
+        if(Clipboard::take_request(&mut world.clipboard)) {
             backend_request_clipboard()
-        }
+        };
     }
 
     // Stage 5: Allocate/resize framebuffers, acquire linear `FrameTicket`, run
@@ -1118,7 +1118,7 @@ impl WindowLoop {
                 None => ()
             };
 
-            when(has_fb and { configured } and { not(frame_req_out) }) {
+            if(has_fb and { configured } and { not(frame_req_out) }) {
                 let maybe_ticket = match(WindowWorld::framebuffer_mut(world, entity)) {
                     Some(fb) => Framebuffer::acquire_frame(fb),
                     None => None
@@ -1148,14 +1148,14 @@ impl WindowLoop {
                             shm_bytes: committed.shm_bytes
                         });
                         lp.bindings[i].commits = lp.bindings[i].commits + 1u64;
-                        when(want_cb) {
+                        if(want_cb) {
                             lp.bindings[i].frame_requested = true;
                             lp.bindings[i].frame_seq = seq
                         };
                         lp.stats.commits = lp.stats.commits + 1u64,
                     None => ()
                 }
-            }
+            };
         }
     }
 
@@ -1175,7 +1175,7 @@ impl WindowLoop {
         WindowWorld::clear_step_events(world);
 
         let now0 = backend_now_ns();
-        when(not(lp.started)) {
+        if(not(lp.started)) {
             lp.started = true;
             lp.start_ns = now0;
             lp.last_step_ns = now0
@@ -1194,9 +1194,9 @@ impl WindowLoop {
                 Some(evdev) =>
                     match(lp.keyboard_focus) {
                         Some(focused) =>
-                            when(WindowWorld::contains(&*world, focused)) {
+                            if(WindowWorld::contains(&*world, focused)) {
                                 WindowLoop::emit_key(lp, world, focused, evdev, true, true)
-                            },
+                            };,
                         None => ()
                     },
                 None => ()
@@ -1204,7 +1204,7 @@ impl WindowLoop {
 
             // Check WakeAt timer trigger for stats before resetting it.
             match(WakeAt::get(&world.wake_at)) {
-                Some(dl) => when(now_ns >= dl) { lp.stats.timer_frames = lp.stats.timer_frames + 1u64 },
+                Some(dl) => if(now_ns >= dl) { lp.stats.timer_frames = lp.stats.timer_frames + 1u64 };,
                 None => ()
             };
             WakeAt::clear(&mut world.wake_at);

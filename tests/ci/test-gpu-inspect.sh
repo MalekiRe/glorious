@@ -95,13 +95,13 @@ use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32, gpu_f32_fma};
 #[gpu_kernel]
 pub fn clean_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_fma(a, xv, yv))
         }
-    }
+    };
 }
 EOF
 
@@ -182,12 +182,12 @@ use std::gpu::{global_id_x, gpu_ld_global_f32, gpu_st_global_f32};
 #[gpu_kernel]
 pub fn aos_strided_copy(inp: u64, out: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let v = gpu_ld_global_f32(inp, (i * 8u32) as u64);
             gpu_st_global_f32(out, (i * 8u32) as u64, v)
         }
-    }
+    };
 }
 EOF
 
@@ -212,11 +212,11 @@ use std::gpu::{gpu_tid_x, gpu_syncthreads, gpu_st_shared_f32, gpu_ld_shared_f32,
 pub fn divergent_sync_kernel(out: u64) {
     let tid = gpu_tid_x();
     unsafe { gpu_st_shared_f32(tid * 4u32, 1.0f32) };
-    when(tid < 16u32) {
+    if(tid < 16u32) {
         unsafe { gpu_syncthreads() };
         let v = unsafe { gpu_ld_shared_f32(tid * 4u32) };
         unsafe { gpu_st_global_f32(out, tid as u64, v) }
-    }
+    };
 }
 EOF
 

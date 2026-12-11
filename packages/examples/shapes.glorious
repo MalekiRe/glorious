@@ -44,7 +44,7 @@ fn sum_all(s: &mut Stack<i64>, total: i64) -> i64 / {Empty, Log} {
 }
 
 fn is_prime(n: i64, d: i64) -> Bool { if(d * d > n) { true } else { if(n % d == 0) { false } else { is_prime(n, d + 1) } } }
-fn primes_from(n: i64) -> () / {Yield<i64, ()>} { when(is_prime(n, 2)) { yield(n) }; primes_from(n + 1) }
+fn primes_from(n: i64) -> () / {Yield<i64, ()>} { if(is_prime(n, 2)) { yield(n) }; primes_from(n + 1) }
 
 fn main() -> i64 {
     say(describe(&Square(4)));

@@ -79,7 +79,7 @@ fn main() -> i64 {
     let mut right = true;
     for(0..10) { i =>
         if(pos(&app.world, es[i as usize]) != i + 1) { right = false };
-        match(app.world.get<Velocity>(es[i as usize])) { Some(v) => when(v.0 != i * 10 + 1) { right = false }, None => right = false };
+        match(app.world.get<Velocity>(es[i as usize])) { Some(v) => if(v.0 != i * 10 + 1) { right = false };, None => right = false };
 };
     say(if(right) { 1 } else { 0 });
     0

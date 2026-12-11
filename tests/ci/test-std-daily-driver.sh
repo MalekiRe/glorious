@@ -159,7 +159,7 @@ cat > "$WORK/path_daily.glorious" <<'EOF'
 use std::path::{Path, PathBuf, Component};
 use std::iterator::{collect_vec, rev};
 
-fn must(cond: Bool, msg: &str) { when(not(cond)) { abort(msg) } }
+fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) }; }
 
 fn main() {
     // Unix basics & ergonomic PathBuf methods
@@ -276,7 +276,7 @@ cat > "$WORK/process_daily.glorious" <<'EOF'
 use std::host::{run_host, Process, Finished};
 use std::process::{Command, Output, Stdio, Child};
 
-fn must(cond: Bool, msg: &str) { when(not(cond)) { abort(msg) } }
+fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) }; }
 
 fn main() {
     // 1. Pure mocked Process handler (ZERO OS processes spawned!)
@@ -411,7 +411,7 @@ use std::time::{
     with_fake_clock, with_fake_clock_and_sleep
 };
 
-fn must(cond: Bool, msg: &str) { when(not(cond)) { abort(msg) } }
+fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) }; }
 
 fn main() {
     // Duration constructors, conversions, arithmetic, Ord, Clone, Debug
@@ -494,7 +494,7 @@ use std::thread::{spawn_os, join_os};
 use std::time::{Duration, sleep_ms};
 use std::host::{run_host};
 
-fn must(cond: Bool, msg: &str) { when(not(cond)) { abort(msg) } }
+fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) }; }
 
 fn main() {
     // 1. Type identity between std::channel, std::sync::mpsc, and std::sync
@@ -553,7 +553,7 @@ fn main() {
         let mut seen = 0i64;
         for(rx) { s =>
             seen = seen + 1;
-            when(s.as_str() == "item_2") { break(()) }
+            if(s.as_str() == "item_2") { break(()) };
         };
         must(seen == 3i64, "for(rx) early break leaves unread Strings cleanly dropped")
     };
@@ -577,7 +577,7 @@ fn main() {
                 for(0..2000) { k =>
                     let val = tid * 2000 + k;
                     let label = String::from("p") + tid.to_string().as_str();
-                    when(my_tx.send((val, label)).is_err()) { abort("mt send failed") }
+                    if(my_tx.send((val, label)).is_err()) { abort("mt send failed") };
                 };
                 2000
             });
@@ -590,7 +590,7 @@ fn main() {
         let mut sum = 0i64;
         for(rx) { pair =>
             let (v, s) = pair;
-            when(s.len() < 2usize) { abort("corrupt string payload") };
+            if(s.len() < 2usize) { abort("corrupt string payload") };
             sum = sum + v;
             count = count + 1
         };
@@ -616,7 +616,7 @@ fn main() {
             let h = spawn_os(fn() -> i64 / {Console} {
                 for(0..500) { k =>
                     let v = tid * 500 + k;
-                    when(my_tx.send(v).is_err()) { abort("bounded send failed") }
+                    if(my_tx.send(v).is_err()) { abort("bounded send failed") };
                 };
                 500
             });
@@ -639,7 +639,7 @@ fn main() {
     {
         let (tx, rx) = sync_channel<String>(0usize);
         let h = spawn_os(fn() -> i64 / {Console} {
-            when(tx.send(String::from("rendezvous_ok")).is_err()) { abort("rendezvous send") };
+            if(tx.send(String::from("rendezvous_ok")).is_err()) { abort("rendezvous send") };
             1
         });
         let got = rx.recv().unwrap();
@@ -655,7 +655,7 @@ fn main() {
         let tx2 = tx.clone();
         let h = spawn_os(fn() -> i64 / {Console} {
             run_host({ sleep_ms(25u64) });
-            when(tx2.send(777).is_err()) { abort("delayed send") };
+            if(tx2.send(777).is_err()) { abort("delayed send") };
             1
         });
         must(rx.recv_timeout(Duration::from_millis(1000u64)) == Ok(777), "recv_timeout receives delayed");
@@ -704,7 +704,7 @@ use std::fs::{
 };
 use std::path::{PathBuf};
 
-fn must(cond: Bool, msg: &str) { when(not(cond)) { abort(msg) } }
+fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) }; }
 
 fn main() {
     run_host({

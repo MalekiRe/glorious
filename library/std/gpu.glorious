@@ -268,11 +268,11 @@ pub fn warp_reduce_max_f32(mut v: f32) -> f32 {
 
 pub fn warp_scan_inc_u32(mut v: u32) -> u32 {
     let lane = gpu_lane_id();
-    let n1 = gpu_shfl_up_u32(v, 1u32); when(lane >= 1u32) { v = v + n1 };
-    let n2 = gpu_shfl_up_u32(v, 2u32); when(lane >= 2u32) { v = v + n2 };
-    let n4 = gpu_shfl_up_u32(v, 4u32); when(lane >= 4u32) { v = v + n4 };
-    let n8 = gpu_shfl_up_u32(v, 8u32); when(lane >= 8u32) { v = v + n8 };
-    let n16 = gpu_shfl_up_u32(v, 16u32); when(lane >= 16u32) { v = v + n16 };
+    let n1 = gpu_shfl_up_u32(v, 1u32); if(lane >= 1u32) { v = v + n1 };
+    let n2 = gpu_shfl_up_u32(v, 2u32); if(lane >= 2u32) { v = v + n2 };
+    let n4 = gpu_shfl_up_u32(v, 4u32); if(lane >= 4u32) { v = v + n4 };
+    let n8 = gpu_shfl_up_u32(v, 8u32); if(lane >= 8u32) { v = v + n8 };
+    let n16 = gpu_shfl_up_u32(v, 16u32); if(lane >= 16u32) { v = v + n16 };
     v
 }
 
@@ -554,9 +554,9 @@ impl<T, S> SmemView<T, S> {
 impl<T> SmemView<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
     #[inline(always)]
     pub fn store(self: &Self, idx: u32, val: T) {
-        when(idx < self.len) {
+        if(idx < self.len) {
             unsafe { <T as GpuElem>::st_shared(self.base_off + idx * gpu_elem_bytes<T>(), val) }
-        }
+        };
     }
 }
 
@@ -665,9 +665,9 @@ impl<T> SmemSlice<T> where T: GpuElem, T: Use<[0, *]> {
     }
     #[inline(always)]
     pub fn store(self: Self, idx: u32, val: T) {
-        when(idx < self.len) {
+        if(idx < self.len) {
             unsafe { <T as GpuElem>::st_shared(self.base_off + idx * gpu_elem_bytes<T>(), val) }
-        }
+        };
     }
     #[inline(always)]
     pub fn into_dirty(self: Self) -> SmemView<T, Dirty> {
@@ -705,11 +705,11 @@ impl<T> SmemTile<T> where T: GpuElem, T: Use<[0, *]> {
     }
     #[inline(always)]
     pub fn store(self: Self, r: u32, c: u32, val: T) {
-        when(r < self.rows) {
-            when(c < self.cols) {
+        if(r < self.rows) {
+            if(c < self.cols) {
                 unsafe { <T as GpuElem>::st_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>(), val) }
-            }
-        }
+            };
+        };
     }
     #[inline(always)]
     pub fn into_dirty(self: Self) -> SmemTile2D<T, Dirty> {
@@ -746,11 +746,11 @@ impl<T> SmemTile2D<T, Dirty> where T: GpuElem, T: Use<[0, *]> {
     }
     #[inline(always)]
     pub fn store(self: &Self, r: u32, c: u32, val: T) {
-        when(r < self.rows) {
-            when(c < self.cols) {
+        if(r < self.rows) {
+            if(c < self.cols) {
                 unsafe { <T as GpuElem>::st_shared(self.base_off + (r * self.stride + c) * gpu_elem_bytes<T>(), val) }
-            }
-        }
+            };
+        };
     }
 }
 
@@ -996,9 +996,9 @@ impl<T> GpuMutSlice<T> where T: GpuElem, T: Use<[0, *]> {
     }
     #[inline(always)]
     pub fn set(self: Self, idx: u32, val: T) {
-        when(idx < self.len) {
+        if(idx < self.len) {
             unsafe { <T as GpuElem>::st_global(self.ptr, idx as u64, val) }
-        }
+        };
     }
     #[inline(always)]
     pub fn get_2d(self: Self, row: u32, col: u32, stride: u32) -> T {
@@ -1082,7 +1082,7 @@ impl SmemChannel {
     // while `empty_mbar` is completing its first phase (0), so the expected phase is `ch.parity ^ 1`!
     pub fn acquire_produce(ch: &mut SmemChannel, wait_empty: Bool) -> ProducerSlot {
         let s = ch.stage;
-        when(wait_empty) { unsafe { gpu_mbar_wait_parity(ch.empty_mbar_off(s), int_xor(ch.parity, 1u32)) } };
+        if(wait_empty) { unsafe { gpu_mbar_wait_parity(ch.empty_mbar_off(s), int_xor(ch.parity, 1u32)) } };
         let slot = ProducerSlot { data_off: ch.data_off(s), full_mbar: ch.full_mbar_off(s) };
         let next = s + 1u32;
         if(next == ch.stages) { ch.stage = 0u32; ch.parity = int_xor(ch.parity, 1u32) } else { ch.stage = next };
@@ -1101,12 +1101,12 @@ impl SmemChannel {
     // Blackwell/Hopper TMA producer: expects `nbytes` async transfer bytes on `full_mbar` and launches TMA load.
     pub fn commit_produce_tma(slot: ProducerSlot, gmem_ptr: u64, nbytes: u32) {
         let ProducerSlot { data_off, full_mbar } = slot;
-        when(gpu_elect_sync() != 0u32) {
+        if(gpu_elect_sync() != 0u32) {
             unsafe {
                 gpu_mbar_arrive_tx(full_mbar, nbytes);
                 gpu_tma_load_1d(data_off, gmem_ptr, nbytes, full_mbar)
             }
-        }
+        };
     }
     // Consumer waits for `full_mbar` and receives a linear `ConsumerSlot`.
     pub fn acquire_consume(ch: &mut SmemChannel) -> ConsumerSlot {

@@ -79,20 +79,20 @@ fn main() -> i64 {
     let mut ok = true;
     for(0..96) { i =>
         let e = entities[i as usize];
-        if(i % 5 == 0) { when(not_b(world.despawn(e))) { ok = false } } else {
-            if(i % 2 == 0) { match(world.remove<Velocity>(e)) { Some(v) => when(v.0 != 1000 + i) { ok = false }, None => ok = false } };
+        if(i % 5 == 0) { if(not_b(world.despawn(e))) { ok = false }; } else {
+            if(i % 2 == 0) { match(world.remove<Velocity>(e)) { Some(v) => if(v.0 != 1000 + i) { ok = false };, None => ok = false } };
             discard(world.insert(e, Velocity(2000 + i)));
-            if(i % 3 == 0) { when(world.remove<Tag>(e).is_none()) { ok = false } } else { discard(world.insert(e, Tag)) };
-            match(world.insert(e, Position(10 * i))) { Some(p) => when(p.0 != i) { ok = false }, None => ok = false }
+            if(i % 3 == 0) { if(world.remove<Tag>(e).is_none()) { ok = false }; } else { discard(world.insert(e, Tag)) };
+            match(world.insert(e, Position(10 * i))) { Some(p) => if(p.0 != i) { ok = false };, None => ok = false }
         };
 };
     world.query<(Entity, &mut Position, &Velocity)>().for_each() { e, mut p, v => p.0 = p.0 + v.0; };
     for(0..96) { i =>
         let e = entities[i as usize];
         if(world.contains(e) != (i % 5 != 0)) { ok = false };
-        if(i % 5 == 0) { when(world.get<Position>(e).is_some()) { ok = false } } else {
-            match(world.get<Position>(e)) { Some(p) => when(p.0 != 2000 + 11 * i) { ok = false }, None => ok = false };
-            when(world.get<Tag>(e).is_some() != (i % 3 != 0)) { ok = false }
+        if(i % 5 == 0) { if(world.get<Position>(e).is_some()) { ok = false }; } else {
+            match(world.get<Position>(e)) { Some(p) => if(p.0 != 2000 + 11 * i) { ok = false };, None => ok = false };
+            if(world.get<Tag>(e).is_some() != (i % 3 != 0)) { ok = false };
         };
     };
     flag(ok);

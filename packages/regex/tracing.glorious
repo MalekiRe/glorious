@@ -162,7 +162,7 @@ fn push_json_escaped(s: &str, out: &mut String) {
         else {
             let mut b = Vec::with_capacity(1usize);
             Vec::push(&mut b, c);
-            when(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) }
+            if(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) };
         }
     };
     out.push_str("\"")
@@ -193,18 +193,18 @@ pub fn format_event_json(ev: &TraceEvent) -> String {
     push_json_escaped(ev.target.as_str(), &mut out);
     out.push_str(",\"msg\":");
     push_json_escaped(ev.message.as_str(), &mut out);
-    when(ev.span_path.len() > 0usize) {
+    if(ev.span_path.len() > 0usize) {
         out.push_str(",\"spans\":[");
         for_n(ev.span_path.len()) { i =>
-            when(i > 0usize) { out.push_str(",") };
+            if(i > 0usize) { out.push_str(",") };
             push_json_escaped(ev.span_path[i].as_str(), &mut out)
         };
         out.push_str("]")
     };
-    when(ev.fields.len() > 0usize) {
+    if(ev.fields.len() > 0usize) {
         out.push_str(",\"fields\":{");
         for_n(ev.fields.len()) { i =>
-            when(i > 0usize) { out.push_str(",") };
+            if(i > 0usize) { out.push_str(",") };
             let f = &ev.fields[i];
             push_json_escaped(f.key.as_str(), &mut out);
             out.push_str(":");
@@ -218,10 +218,10 @@ pub fn format_event_json(ev: &TraceEvent) -> String {
 
 pub fn format_event_pretty(ev: &TraceEvent) -> String {
     let mut out = str_cat(("[", level_name(ev.level), "] ", ev.target.as_str()));
-    when(ev.span_path.len() > 0usize) {
+    if(ev.span_path.len() > 0usize) {
         out.push_str(" {");
         for_n(ev.span_path.len()) { i =>
-            when(i > 0usize) { out.push_str(" > ") };
+            if(i > 0usize) { out.push_str(" > ") };
             out.push_str(ev.span_path[i].as_str())
         };
         out.push_str("}")
@@ -266,22 +266,22 @@ fn build_event(
 fn pop_span_by_id(spans: &mut Vec<ActiveSpan>, span_id: u64) {
     // Normally LIFO top matches `span_id`; scan defensively if mismatched
     let n = spans.len();
-    when(n > 0usize) {
+    if(n > 0usize) {
         if(spans[n - 1usize].id == span_id) {
             discard(Vec::pop(spans))
         } else {
             let mut kept: Vec<ActiveSpan> = Vec::with_capacity(n);
             for_n(n) { i =>
                 let sp = &spans[i];
-                when(sp.id != span_id) {
+                if(sp.id != span_id) {
                     let mut fs = Vec::with_capacity(sp.fields.len());
                     for_n(sp.fields.len()) { j => Vec::push(&mut fs, clone_field(&sp.fields[j])) };
                     Vec::push(&mut kept, ActiveSpan { id: sp.id, name: clone(&sp.name), fields: fs })
-                }
+                };
             };
             *spans = kept
         }
-    }
+    };
 }
 
 // ================================================================
@@ -298,7 +298,7 @@ pub fn with_capture_tracer<T, e: EffectRow>(
     let mut next_id = 1u64;
     let res = handle(body()) {
         trace_emit(lv, target, msg, fields, k) =>
-            when(level_enabled(lv, min_level)) {
+            if(level_enabled(lv, min_level)) {
                 Vec::push(&mut events, build_event(&spans, lv, target, msg, fields))
             };
             k(()),
@@ -346,7 +346,7 @@ pub fn with_json_tracer<T, e: EffectRow>(
     let mut next_id = 1u64;
     handle(body()) {
         trace_emit(lv, target, msg, fields, k) =>
-            when(level_enabled(lv, min_level)) {
+            if(level_enabled(lv, min_level)) {
                 let ev = build_event(&spans, lv, target, msg, fields);
                 println(format_event_json(&ev).as_str())
             };
@@ -372,7 +372,7 @@ pub fn with_pretty_tracer<T, e: EffectRow>(
     let mut next_id = 1u64;
     handle(body()) {
         trace_emit(lv, target, msg, fields, k) =>
-            when(level_enabled(lv, min_level)) {
+            if(level_enabled(lv, min_level)) {
                 let ev = build_event(&spans, lv, target, msg, fields);
                 println(format_event_pretty(&ev).as_str())
             };

@@ -450,7 +450,7 @@ fn main() / {Console} {
         let mut i = 0usize;
         while({ ok_bytes and { i < sb.len() } }) {
             let b = ptr_read<u8>(ptr_mut_address(obuf) + i, -8);
-            when(b != sb[i]) { ok_bytes = false };
+            if(b != sb[i]) { ok_bytes = false };
             i = i + 1
         };
         free_of(dst_cap); free_of(cbuf); free_of(out_cap); free_of(obuf);

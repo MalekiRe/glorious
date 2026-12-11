@@ -448,7 +448,7 @@ fn main() {
 
     let mut total_done = 0i64;
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => total_done = total_done + join_os(h) }
+        if(Vec::pop(&mut handles)) { h => total_done = total_done + join_os(h) };
     };
 
     // Sole owner now: try_unwrap + into_inner + verify exact count and sum
@@ -463,7 +463,7 @@ fn main() {
     while({ k < vec.len() }) { sum = sum + vec[k]; k = k + 1usize };
     let expected_n = n_threads * per_thread;
     let expected_sum = expected_n * (expected_n - 1) / 2;
-    when(total_done != expected_n or { n != expected_n } or { sum != expected_sum }) {
+    if(total_done != expected_n or { n != expected_n } or { sum != expected_sum }) {
         abort("Arc<Mutex<Vec<i64>>> mismatch")
     };
 
@@ -475,7 +475,7 @@ fn main() {
         None => false
     };
     MutexGuard::unlock(g1);
-    when(locked_twice) { abort("try_lock succeeded while locked") };
+    if(locked_twice) { abort("try_lock succeeded while locked") };
 
     say("ARC_MUTEX_OK")
 }
@@ -504,7 +504,7 @@ fn main() {
     let drop_cnt = Arc::new(AtomicI64::new(0i64));
     let a = Arc::new(DropSpy { val: 777i64, drops: Arc::clone(&drop_cnt) });
     let w = Arc::downgrade(&a);
-    when(Arc::strong_count(&a) != 1usize or { Arc::weak_count(&a) != 1usize }) {
+    if(Arc::strong_count(&a) != 1usize or { Arc::weak_count(&a) != 1usize }) {
         abort("initial counts wrong")
     };
 
@@ -519,7 +519,7 @@ fn main() {
             while({ i < 500i64 }) {
                 match(Weak::upgrade(&mine)) {
                     Some(strong) =>
-                        when(Arc::as_ref(&strong).val != 777i64) { abort("corrupt value") };
+                        if(Arc::as_ref(&strong).val != 777i64) { abort("corrupt value") };
                         hits = hits + 1;
                         discard(strong),
                     None => ()
@@ -534,28 +534,28 @@ fn main() {
 
     let mut total_hits = 0i64;
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => total_hits = total_hits + join_os(h) }
+        if(Vec::pop(&mut handles)) { h => total_hits = total_hits + join_os(h) };
     };
-    when(total_hits != 2000i64) { abort("expected 2000 upgrades while strong alive") };
-    when(AtomicI64::load(Arc::as_ref(&drop_cnt), Ordering::SeqCst) != 0i64) { abort("dropped too early") };
+    if(total_hits != 2000i64) { abort("expected 2000 upgrades while strong alive") };
+    if(AtomicI64::load(Arc::as_ref(&drop_cnt), Ordering::SeqCst) != 0i64) { abort("dropped too early") };
 
     // Drop last strong reference: destructor must run EXACTLY ONCE, allocation stays alive for Weak
     discard(a);
-    when(AtomicI64::load(Arc::as_ref(&drop_cnt), Ordering::SeqCst) != 1i64) { abort("destructor did not run once") };
-    when(Weak::strong_count(&w) != 0usize) { abort("strong count not 0") };
-    when(Weak::upgrade(&w).is_some()) { abort("upgrade succeeded after strong=0") };
+    if(AtomicI64::load(Arc::as_ref(&drop_cnt), Ordering::SeqCst) != 1i64) { abort("destructor did not run once") };
+    if(Weak::strong_count(&w) != 0usize) { abort("strong count not 0") };
+    if(Weak::upgrade(&w).is_some()) { abort("upgrade succeeded after strong=0") };
     discard(w);
 
     // get_mut succeeds iff sole strong and 0 weak
     let mut solo = Arc::new(10i64);
     let w2 = Arc::downgrade(&solo);
-    when(Arc::get_mut(&mut solo).is_some()) { abort("get_mut succeeded with active Weak") };
+    if(Arc::get_mut(&mut solo).is_some()) { abort("get_mut succeeded with active Weak") };
     discard(w2);
     match(Arc::get_mut(&mut solo)) {
         Some(r) => *r = 55i64,
         None => abort("get_mut failed for sole Arc")
     };
-    when(*Arc::as_ref(&solo) != 55i64) { abort("get_mut write lost") };
+    if(*Arc::as_ref(&solo) != 55i64) { abort("get_mut write lost") };
 
     say("ARC_WEAK_OK")
 }
@@ -625,7 +625,7 @@ fn main() {
                 } else {
                     RwLock::with_read(Arc::as_ref(&mine), { st => (st.a, st.b) })
                 };
-                when(a != b or { a < prev }) { abort("RwLock torn read or regression") };
+                if(a != b or { a < prev }) { abort("RwLock torn read or regression") };
                 prev = a;
                 i = i + 1
             };
@@ -636,11 +636,11 @@ fn main() {
     };
 
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => discard(join_os(h)) }
+        if(Vec::pop(&mut handles)) { h => discard(join_os(h)) };
     };
 
     let final_st = RwLock::with_read(Arc::as_ref(&rw), { st => (st.a, st.b) });
-    when(final_st.0 != 2000i64 or { final_st.1 != 2000i64 }) { abort("RwLock final count mismatch") };
+    if(final_st.0 != 2000i64 or { final_st.1 != 2000i64 }) { abort("RwLock final count mismatch") };
 
     // Multiple simultaneous readers allowed, try_write blocked while read held
     let g1 = RwLock::read(Arc::as_ref(&rw));
@@ -648,7 +648,7 @@ fn main() {
     let w_blocked = match(RwLock::try_write(Arc::as_ref(&rw))) { Some(w) => RwLockWriteGuard::unlock(w); false, None => true };
     RwLockReadGuard::unlock(g2);
     RwLockReadGuard::unlock(g1);
-    when(not(w_blocked)) { abort("try_write succeeded while read held") };
+    if(not(w_blocked)) { abort("try_write succeeded while read held") };
 
     say("RWLOCK_OK")
 }
@@ -734,12 +734,12 @@ fn main() {
 
     let mut total_sum = 0i64;
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => total_sum = total_sum + join_os(h) }
+        if(Vec::pop(&mut handles)) { h => total_sum = total_sum + join_os(h) };
     };
 
     let total_items = n_prod * per_prod;
     let expected = total_items * (total_items + 1) / 2;
-    when(total_sum != expected) { abort("Condvar MPMC sum mismatch") };
+    if(total_sum != expected) { abort("Condvar MPMC sum mismatch") };
 
     say("CONDVAR_OK")
 }
@@ -774,9 +774,9 @@ fn main() {
     let drops = Arc::new(AtomicI64::new(0i64));
     // Dropping an uninitialized OnceLock must NOT run destructor
     let unused = OnceLock::new<InitSpy>();
-    when(OnceLock::get(&unused).is_some()) { abort("unused OnceLock was Some") };
+    if(OnceLock::get(&unused).is_some()) { abort("unused OnceLock was Some") };
     discard(unused);
-    when(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 0i64) { abort("uninit OnceLock ran Drop") };
+    if(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 0i64) { abort("uninit OnceLock ran Drop") };
 
     let shared = Arc::new(SharedOnce {
         cell: OnceLock::new<InitSpy>(),
@@ -795,7 +795,7 @@ fn main() {
                 discard(AtomicI64::fetch_add(&s.init_calls, 1i64, Ordering::SeqCst));
                 InitSpy { label: String::from("glorious-once"), drops: Arc::clone(&s.drops) }
             });
-            when(r.label.as_str() != "glorious-once") { abort("OnceLock value mismatch") };
+            if(r.label.as_str() != "glorious-once") { abort("OnceLock value mismatch") };
             r.label.len() as i64
         });
         Vec::push(&mut handles, h);
@@ -804,11 +804,11 @@ fn main() {
 
     let mut sum_lens = 0i64;
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => sum_lens = sum_lens + join_os(h) }
+        if(Vec::pop(&mut handles)) { h => sum_lens = sum_lens + join_os(h) };
     };
 
-    when(sum_lens != 8 * 13) { abort("OnceLock len sum mismatch") };
-    when(AtomicI64::load(&Arc::as_ref(&shared).init_calls, Ordering::SeqCst) != 1i64) {
+    if(sum_lens != 8 * 13) { abort("OnceLock len sum mismatch") };
+    if(AtomicI64::load(&Arc::as_ref(&shared).init_calls, Ordering::SeqCst) != 1i64) {
         abort("OnceLock init ran more than once")
     };
     // set() on initialized OnceLock must return Err(val)
@@ -818,10 +818,10 @@ fn main() {
         Err(returned) => discard(returned)
     };
     // 1 drop from `extra`
-    when(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 1i64) { abort("extra drop mismatch") };
+    if(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 1i64) { abort("extra drop mismatch") };
     // Dropping `shared` drops the OnceLock's InitSpy once -> total drops == 2
     discard(shared);
-    when(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 2i64) { abort("OnceLock drop count mismatch") };
+    if(AtomicI64::load(Arc::as_ref(&drops), Ordering::SeqCst) != 2i64) { abort("OnceLock drop count mismatch") };
 
     say("ONCELOCK_OK")
 }
@@ -861,12 +861,12 @@ fn main() {
             while({ phase <= n_phases }) {
                 discard(AtomicI64::fetch_add(&c.phase_work, 1i64, Ordering::SeqCst));
                 let res = Barrier::wait(&c.barrier);
-                when(BarrierWaitResult::is_leader(&res)) {
+                if(BarrierWaitResult::is_leader(&res)) {
                     discard(AtomicI64::fetch_add(&c.leaders, 1i64, Ordering::SeqCst))
                 };
                 // After barrier, ALL n_threads must have incremented phase_work for this phase!
                 let cur = AtomicI64::load(&c.phase_work, Ordering::SeqCst);
-                when(cur < phase * n_threads) { abort("Barrier phase violated") };
+                if(cur < phase * n_threads) { abort("Barrier phase violated") };
                 // Second barrier before next phase starts
                 discard(Barrier::wait(&c.barrier));
                 phase = phase + 1
@@ -878,14 +878,14 @@ fn main() {
     };
 
     while({ handles.len() > 0usize }) {
-        when(Vec::pop(&mut handles)) { h => discard(join_os(h)) }
+        if(Vec::pop(&mut handles)) { h => discard(join_os(h)) };
     };
 
     let c = Arc::as_ref(&ctx);
-    when(AtomicI64::load(&c.phase_work, Ordering::SeqCst) != n_threads * n_phases) {
+    if(AtomicI64::load(&c.phase_work, Ordering::SeqCst) != n_threads * n_phases) {
         abort("Barrier total work mismatch")
     };
-    when(AtomicI64::load(&c.leaders, Ordering::SeqCst) != n_phases) {
+    if(AtomicI64::load(&c.leaders, Ordering::SeqCst) != n_phases) {
         abort("Barrier leader count mismatch")
     };
 
@@ -914,12 +914,12 @@ fn main() {
     // 1. Cell<T>
     let c1 = Cell::new(10i64);
     let c2 = Cell::new(20i64);
-    when(Cell::get(&c1) != 10i64) { abort("Cell::get") };
-    when(Cell::replace(&c1, 15i64) != 10i64) { abort("Cell::replace") };
+    if(Cell::get(&c1) != 10i64) { abort("Cell::get") };
+    if(Cell::replace(&c1, 15i64) != 10i64) { abort("Cell::replace") };
     Cell::swap(&c1, &c2);
-    when(Cell::get(&c1) != 20i64 or { Cell::get(&c2) != 15i64 }) { abort("Cell::swap") };
+    if(Cell::get(&c1) != 20i64 or { Cell::get(&c2) != 15i64 }) { abort("Cell::swap") };
     let u = Cell::update(&c1, { x => x * 2 });
-    when(u != 40i64 or { Cell::into_inner(c1) != 40i64 }) { abort("Cell::update/into_inner") };
+    if(u != 40i64 or { Cell::into_inner(c1) != 40i64 }) { abort("Cell::update/into_inner") };
 
     // 2. RefCell<T> + linear Ref / RefMut guards
     let rc = RefCell::new(String::from("hello"));
@@ -927,8 +927,8 @@ fn main() {
         let r1 = RefCell::borrow(&rc);
         let r2 = match(RefCell::try_borrow(&rc)) { Some(r) => r, None => abort("second Ref failed") };
         let mut_blocked = match(RefCell::try_borrow_mut(&rc)) { Some(m) => RefMut::release(m); false, None => true };
-        when(not(mut_blocked)) { abort("try_borrow_mut succeeded during Ref") };
-        when(Ref::get(&r1).as_str() != "hello" or { Ref::get(&r2).as_str() != "hello" }) { abort("Ref::get mismatch") };
+        if(not(mut_blocked)) { abort("try_borrow_mut succeeded during Ref") };
+        if(Ref::get(&r1).as_str() != "hello" or { Ref::get(&r2).as_str() != "hello" }) { abort("Ref::get mismatch") };
         Ref::release(r2);
         Ref::release(r1)
     };
@@ -936,39 +936,39 @@ fn main() {
         let mut m1 = RefCell::borrow_mut(&rc);
         RefMut::get_mut(&mut m1).push_str(" world");
         let rd_blocked = match(RefCell::try_borrow(&rc)) { Some(r) => Ref::release(r); false, None => true };
-        when(not(rd_blocked)) { abort("try_borrow succeeded during RefMut") };
+        if(not(rd_blocked)) { abort("try_borrow succeeded during RefMut") };
         RefMut::release(m1)
     };
 
     let len = RefCell::with_borrow(&rc, { s => s.len() as i64 });
-    when(len != 11i64) { abort("with_borrow len mismatch") };
+    if(len != 11i64) { abort("with_borrow len mismatch") };
     RefCell::with_borrow_mut(&rc, { s => s.push('!') });
     let s = RefCell::into_inner(rc);
-    when(s.as_str() != "hello world!") { abort("RefCell::into_inner mismatch") };
+    if(s.as_str() != "hello world!") { abort("RefCell::into_inner mismatch") };
 
     // 3. Rc<T> & RcWeak<T>
     let drops = Rc::new(Cell::new(0i64));
     let a = Rc::new(RcSpy { v: 123i64, counter: Rc::clone(&drops) });
     let b = Rc::clone(&a);
     let w = Rc::downgrade(&a);
-    when(Rc::strong_count(&a) != 2usize or { Rc::weak_count(&a) != 1usize }) { abort("Rc counts") };
-    when(not(Rc::ptr_eq(&a, &b))) { abort("Rc::ptr_eq") };
+    if(Rc::strong_count(&a) != 2usize or { Rc::weak_count(&a) != 1usize }) { abort("Rc counts") };
+    if(not(Rc::ptr_eq(&a, &b))) { abort("Rc::ptr_eq") };
     match(RcWeak::upgrade(&w)) {
-        Some(c) => when(Rc::as_ref(&c).v != 123i64) { abort("RcWeak::upgrade val") }; discard(c),
+        Some(c) => if(Rc::as_ref(&c).v != 123i64) { abort("RcWeak::upgrade val") }; discard(c),
         None => abort("RcWeak::upgrade failed")
     };
     discard(b);
-    when(Cell::get(Rc::as_ref(&drops)) != 0i64) { abort("Rc dropped early") };
+    if(Cell::get(Rc::as_ref(&drops)) != 0i64) { abort("Rc dropped early") };
     discard(a);
-    when(Cell::get(Rc::as_ref(&drops)) != 1i64) { abort("Rc drop count != 1") };
-    when(RcWeak::upgrade(&w).is_some()) { abort("RcWeak upgraded after strong=0") };
+    if(Cell::get(Rc::as_ref(&drops)) != 1i64) { abort("Rc drop count != 1") };
+    if(RcWeak::upgrade(&w).is_some()) { abort("RcWeak upgraded after strong=0") };
     discard(w);
 
     // Rc::try_unwrap & get_mut
     let mut solo = Rc::new(5i64);
     match(Rc::get_mut(&mut solo)) { Some(p) => *p = 88i64, None => abort("Rc::get_mut") };
     let v = match(Rc::try_unwrap(solo)) { Ok(x) => x, Err(_) => abort("Rc::try_unwrap") };
-    when(v != 88i64) { abort("Rc::try_unwrap val") };
+    if(v != 88i64) { abort("Rc::try_unwrap val") };
 
     say("STD_CELL_OK")
 }

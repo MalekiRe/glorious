@@ -141,7 +141,7 @@ pub fn cbor_eq(a: &CborValue, b: &CborValue) -> Bool {
             CborValue::Bytes(ys) =>
                 if(xs.len() != ys.len()) { false } else {
                     let mut ok = true;
-                    for_n(xs.len()) { i => when(xs[i] != ys[i]) { ok = false } };
+                    for_n(xs.len()) { i => if(xs[i] != ys[i]) { ok = false }; };
                     ok
                 },
             _ => false
@@ -151,7 +151,7 @@ pub fn cbor_eq(a: &CborValue, b: &CborValue) -> Bool {
             CborValue::Array(ys) =>
                 if(xs.len() != ys.len()) { false } else {
                     let mut ok = true;
-                    for_n(xs.len()) { i => when(ok and { not(cbor_eq(&xs[i], &ys[i])) }) { ok = false } };
+                    for_n(xs.len()) { i => if(ok and { not(cbor_eq(&xs[i], &ys[i])) }) { ok = false }; };
                     ok
                 },
             _ => false
@@ -161,11 +161,11 @@ pub fn cbor_eq(a: &CborValue, b: &CborValue) -> Bool {
                 if(xs.len() != ys.len()) { false } else {
                     let mut ok = true;
                     for_n(xs.len()) { i =>
-                        when(ok) {
+                        if(ok) {
                             let ex = &xs[i];
                             let ey = &ys[i];
-                            when(not(cbor_eq(&ex.0, &ey.0) and { cbor_eq(&ex.1, &ey.1) })) { ok = false }
-                        }
+                            if(not(cbor_eq(&ex.0, &ey.0) and { cbor_eq(&ex.1, &ey.1) })) { ok = false };
+                        };
                     };
                     ok
                 },
@@ -175,7 +175,7 @@ pub fn cbor_eq(a: &CborValue, b: &CborValue) -> Bool {
             CborValue::Tag(t2, x2) =>
                 if(*t1 != *t2 or { x1.len() != x2.len() }) { false } else {
                     let mut ok = true;
-                    for_n(x1.len()) { i => when(ok and { not(cbor_eq(&x1[i], &x2[i])) }) { ok = false } };
+                    for_n(x1.len()) { i => if(ok and { not(cbor_eq(&x1[i], &x2[i])) }) { ok = false }; };
                     ok
                 },
             _ => false
@@ -440,12 +440,12 @@ fn decode_cbor_item(bs: &[u8], pos: &mut usize, depth: usize) -> Result<CborValu
                     let mut items = Vec::with_capacity(len);
                     let mut fail: Option<CborError> = None;
                     for_n(len) { _ =>
-                        when(fail.is_none()) {
+                        if(fail.is_none()) {
                             match(decode_cbor_item(bs, pos, depth + 1usize)) {
                                 Ok(v) => Vec::push(&mut items, v),
                                 Err(e) => fail = Some(e)
                             }
-                        }
+                        };
                     };
                     match(fail) { Some(e) => Err(e), None => Ok(CborValue::Array(items)) }
             }
@@ -457,7 +457,7 @@ fn decode_cbor_item(bs: &[u8], pos: &mut usize, depth: usize) -> Result<CborValu
                     let mut entries = Vec::with_capacity(len);
                     let mut fail: Option<CborError> = None;
                     for_n(len) { _ =>
-                        when(fail.is_none()) {
+                        if(fail.is_none()) {
                             match(decode_cbor_item(bs, pos, depth + 1usize)) {
                                 Err(e) => fail = Some(e),
                                 Ok(k) => match(decode_cbor_item(bs, pos, depth + 1usize)) {
@@ -465,7 +465,7 @@ fn decode_cbor_item(bs: &[u8], pos: &mut usize, depth: usize) -> Result<CborValu
                                     Ok(v) => Vec::push(&mut entries, (k, v))
                                 }
                             }
-                        }
+                        };
                     };
                     match(fail) { Some(e) => Err(e), None => Ok(CborValue::Map(entries)) }
             }
@@ -725,12 +725,12 @@ impl CborDecode for Vec<u8> {
                 let mut out = Vec::with_capacity(xs.len());
                 let mut fail: Option<CborError> = None;
                 for_n(xs.len()) { i =>
-                    when(fail.is_none()) {
+                    if(fail.is_none()) {
                         match(CborValue::as_u64(&xs[i])) {
                             Some(u) => if(u <= 255u64) { Vec::push(&mut out, u as u8) } else { fail = Some(cbor_err(0usize, "byte out of range")) },
                             None => fail = Some(cbor_err(0usize, "expected byte element"))
                         }
-                    }
+                    };
                 };
                 match(fail) { Some(e) => Err(e), None => *dst = out; Ok(()) },
             _ => Err(cbor_err(0usize, "expected CBOR byte string"))
@@ -744,13 +744,13 @@ impl<T> CborDecode for Vec<T> where T: Default, T: CborDecode {
                 let mut out = Vec::with_capacity(xs.len());
                 let mut fail: Option<CborError> = None;
                 for_n(xs.len()) { i =>
-                    when(fail.is_none()) {
+                    if(fail.is_none()) {
                         let mut elem: T = Default::default();
                         match(CborDecode::decode_cbor_val(&mut elem, &xs[i])) {
                             Ok(_) => Vec::push(&mut out, elem),
                             Err(e) => fail = Some(e)
                         }
-                    }
+                    };
                 };
                 match(fail) { Some(e) => Err(e), None => *dst = out; Ok(()) },
             _ => Err(cbor_err(0usize, "expected CBOR array"))
@@ -766,7 +766,7 @@ impl<H, ..R> CborDecode for (H, ..R) where R: Spread {
                 let mut idx = 0usize;
                 let mut fail: Option<CborError> = None;
                 for_fields_mut(dst) { _name, elem =>
-                    when(fail.is_none()) {
+                    if(fail.is_none()) {
                         if(idx >= xs.len()) {
                             fail = Some(cbor_err(0usize, "CBOR array too short for tuple"))
                         } else {
@@ -775,7 +775,7 @@ impl<H, ..R> CborDecode for (H, ..R) where R: Spread {
                                 Err(e) => fail = Some(e)
                             }
                         }
-                    }
+                    };
                 };
                 match(fail) {
                     Some(e) => Err(e),
@@ -797,14 +797,14 @@ pub fn from_cbor_value_into<T>(dst: &mut T, val: &CborValue) -> Result<(), CborE
         CborValue::Map(_) =>
             let mut fail: Option<CborError> = None;
             for_fields_mut(dst) { name, field =>
-                when(fail.is_none()) {
-                    when(CborValue::get_text(val, name)) { fv =>
+                if(fail.is_none()) {
+                    if(CborValue::get_text(val, name)) { fv =>
                         match(CborDecode::decode_cbor_val(field, fv)) {
                             Ok(_) => (),
                             Err(e) => fail = Some(cbor_err_owned(e.offset, str_cat(("field '", name, "': ", e.msg.as_str()))))
                         }
-                    }
-                }
+                    };
+                };
             };
             match(fail) { Some(e) => Err(e), None => Ok(()) },
         _ => Err(cbor_err(0usize, "expected CBOR map for struct"))

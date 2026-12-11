@@ -197,7 +197,7 @@ fn main() -> i64 {
             let mut going = true;
             while({ going }) {
                 let done = match(m.bridge(Net, fn(q: &mut Query<(&A,), ()>) -> Bool { let (r3, st3) = (r2, st2); discard(fetch_add(&r3, 1)); load(&st3) == 1 })) { Ok(d) => d, Err(_) => true };
-                when(done) { going = false }
+                if(done) { going = false };
             }
         });
         let mut emit = 1;

@@ -57,7 +57,7 @@ fn main() -> i64 {
         for(0..3) { d => discard(world.despawn(members[d])); };
         discard(world.despawn(squad));
         let tables = world.archetype_count();
-        if(first is Some(f)) { when(tables != f) { grew = grew + 1 } } else { first = Some(tables) };
+        if(first is Some(f)) { if(tables != f) { grew = grew + 1 }; } else { first = Some(tables) };
 };
     say(grew);
     0

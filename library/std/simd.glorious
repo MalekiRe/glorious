@@ -1146,7 +1146,7 @@ impl Mask32 {
     pub fn not(self) -> Mask32 { Mask32 { bits: int_xor(self.bits, 4294967295u32) } }
     pub fn count_ones(self) -> u32 {
         let mut c = 0u32;
-        for_n(32) { i => when(self.test(i)) { c = c + 1u32 } };
+        for_n(32) { i => if(self.test(i)) { c = c + 1u32 }; };
         c
     }
 }
@@ -1193,7 +1193,7 @@ impl F32x32 {
     }
     pub fn lt(self, b: F32x32) -> Mask32 {
         let mut bits = 0u32;
-        for_n(32) { i => when(self.lanes[i] < b.lanes[i]) { bits = int_or(bits, int_shl(1u32, i as u32)) } };
+        for_n(32) { i => if(self.lanes[i] < b.lanes[i]) { bits = int_or(bits, int_shl(1u32, i as u32)) }; };
         Mask32 { bits: bits }
     }
     pub fn shfl_down(self, delta: usize) -> F32x32 {
@@ -1222,7 +1222,7 @@ impl F32x32 {
     }
     pub fn reduce_max(self) -> f32 {
         let mut m = self.lanes[0];
-        for_n(32) { i => when(self.lanes[i] > m) { m = self.lanes[i] } };
+        for_n(32) { i => if(self.lanes[i] > m) { m = self.lanes[i] }; };
         m
     }
 }

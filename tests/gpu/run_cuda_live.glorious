@@ -58,7 +58,7 @@ fn main() {
         let mut ok1 = true;
         for_n(n) { i =>
             let exp = alpha * hx[i] + hy0[i];
-            when(not(f32_close(hy[i], exp))) { ok1 = false }
+            if(not(f32_close(hy[i], exp))) { ok1 = false };
         };
         if(not(ok1)) { eprintln("FAIL: saxpy mismatch!"); exit(10i32) };
         println("PASS: saxpy (1024 f32s, auto-FMA, bit-exact vs CPU)");
@@ -73,7 +73,7 @@ fn main() {
         let mut ok2 = true;
         for_n(n) { i =>
             let exp = alpha * hx[i] + hy0[i];
-            when(not(f32_close(hy[i], exp))) { ok2 = false }
+            if(not(f32_close(hy[i], exp))) { ok2 = false };
         };
         if(not(ok2)) { eprintln("FAIL: saxpy_v4 mismatch!"); exit(11i32) };
         println("PASS: saxpy_v4 (256 x ld/st.global.v4.f32, bit-exact vs CPU)");
@@ -92,7 +92,7 @@ fn main() {
         let _ = check_rc("download dw_out", dw_out.download_f32(&mut hw_out));
         let mut ok3 = true;
         // sum(1..=32) = 528.0 for every warp!
-        for_n(8) { w => when(not(f32_close(hw_out[w], 528.0f32))) { ok3 = false } };
+        for_n(8) { w => if(not(f32_close(hw_out[w], 528.0f32))) { ok3 = false }; };
         if(not(ok3)) { eprintln("FAIL: warp_sum mismatch!"); exit(12i32) };
         println("PASS: warp_sum (8 warps x shfl.sync.down.b32 = 528.0 each)");
 
@@ -112,7 +112,7 @@ fn main() {
         let mut ok4 = true;
         for_n(n_ap) { i =>
             let exp = hap_in[i] * 3.0f32 + 1.0f32;
-            when(not(f32_close(hap_out[i], exp))) { ok4 = false }
+            if(not(f32_close(hap_out[i], exp))) { ok4 = false };
         };
         if(not(ok4)) { eprintln("FAIL: async_pipeline mismatch!"); exit(13i32) };
         println("PASS: async_pipeline (independent-warp SmemChannel + hardware mbarrier, 16 tiles, 0 __syncthreads!)");

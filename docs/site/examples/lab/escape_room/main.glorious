@@ -45,12 +45,12 @@ impl JsonField for f64 {
         let neg = *x < 0.0;
         let ax = if(neg) { 0.0 - *x } else { *x };
         let scaled = ((ax * 100.0) + 0.5) as i64;
-        when(neg) { out.push('-') };
+        if(neg) { out.push('-') };
         let whole = scaled / 100;
         let frac = scaled % 100;
         out.push_str(format(&whole).as_str());
         out.push('.');
-        when(frac < 10) { out.push('0') };
+        if(frac < 10) { out.push('0') };
         out.push_str(format(&frac).as_str())
     }
     fn widget_kind(_x: &f64) -> &'static str { "float" }
@@ -68,7 +68,7 @@ fn to_pretty_json<T>(v: &T) -> String {
     let mut out = String::from("{\n");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push_str(",\n") };
+        if(not(first)) { out.push_str(",\n") };
         first = false;
         out.push_str("  \"");
         out.push_str(name);
@@ -89,7 +89,7 @@ fn to_ui_bundle<T>(v: &T) -> String {
     out.push_str(",\"fields\":[");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push(',') };
+        if(not(first)) { out.push(',') };
         first = false;
         let sz = size_of_val(field);
         total_bytes = total_bytes + sz;
@@ -176,7 +176,7 @@ fn strip_line_comments(src: &str) -> Vec<u8> {
     let mut in_cmt = false;
     while({ i < sb.len() }) {
         if(in_cmt) {
-            when(sb[i] == 10u8) { in_cmt = false; Vec::push(&mut clean, 10u8) };
+            if(sb[i] == 10u8) { in_cmt = false; Vec::push(&mut clean, 10u8) };
             i = i + 1
         } else if(i + 1 < sb.len() and { sb[i] == 47u8 } and { sb[i + 1] == 47u8 }) {
             in_cmt = true;
@@ -192,9 +192,9 @@ fn strip_line_comments(src: &str) -> Vec<u8> {
 // Count non-overlapping occurrences of `needle` inside `hay` (ignoring `//` line comments)
 fn count_in_code(src: &str, needle: &str) -> usize {
     let nb = needle.as_bytes();
-    when(nb.len() == 0) { return(0usize, @count_in_code) };
+    if(nb.len() == 0) { return(0usize, @count_in_code) };
     let clean = strip_line_comments(src);
-    when(nb.len() > clean.len()) { return(0usize, @count_in_code) };
+    if(nb.len() > clean.len()) { return(0usize, @count_in_code) };
     let mut hits = 0usize;
     let mut pos = 0usize;
     let limit = clean.len() - nb.len() + 1;
@@ -208,12 +208,12 @@ fn count_in_code(src: &str, needle: &str) -> usize {
 fn find_pos_in_code(src: &str, needle: &str) -> i64 {
     let nb = needle.as_bytes();
     let clean = strip_line_comments(src);
-    when(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
+    if(nb.len() == 0 or { nb.len() > clean.len() }) { return(-1i64, @find_pos_in_code) };
     let limit = clean.len() - nb.len() + 1;
     for_n(limit) { pos =>
-        when(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
+        if(all_of(nb.len()) { j => clean[pos + j] == nb[j] }) {
             return(pos as i64, @find_pos_in_code)
-        }
+        };
     };
     -1i64
 }

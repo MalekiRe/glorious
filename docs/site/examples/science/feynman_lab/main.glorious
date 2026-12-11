@@ -261,18 +261,18 @@ fn evaluate_ind(st: usize, ind: usize) {
         mse = mse / nf;
 
         // Check if unscaled tree (scale=1, bias=0) is nearly identical
-        when(f64_abs(scale - 1.0) < 0.04 and { f64_abs(bias) < 0.04 }) {
+        if(f64_abs(scale - 1.0) < 0.04 and { f64_abs(bias) < 0.04 }) {
             let mut mse_raw = 0.0;
             for_n(N_PTS) { i =>
                 let err = ld_f64(raw + i * 8usize) - ld_f64(ys + i * 8usize);
                 mse_raw = mse_raw + err * err
             };
             mse_raw = mse_raw / nf;
-            when(mse_raw <= mse * 1.02 + 1e-6) {
+            if(mse_raw <= mse * 1.02 + 1e-6) {
                 scale = 1.0;
                 bias = 0.0;
                 mse = mse_raw
-            }
+            };
         };
 
         // Add slight penalty if affine wrapper is non-trivial so exact trees outrank scaled approximations
@@ -305,7 +305,7 @@ fn pick_nice_const(st: usize) -> f64 {
 }
 
 fn fill_random_subtree(st: usize, ind: usize, node: usize, depth: usize, max_depth: usize) {
-    when(node >= MAX_NODES) { return((), @fill_random_subtree) };
+    if(node >= MAX_NODES) { return((), @fill_random_subtree) };
     let is_leaf = node >= 7usize or { depth >= max_depth };
     let make_term = is_leaf or { depth > 0usize and { rng_usize(st, 100usize) < 28usize } };
     if(make_term) {
@@ -322,9 +322,9 @@ fn fill_random_subtree(st: usize, ind: usize, node: usize, depth: usize, max_dep
         set_ind_op(ind, node, op);
         set_ind_val(ind, node, 0.0);
         fill_random_subtree(st, ind, node * 2usize + 1usize, depth + 1usize, max_depth);
-        when(op >= OP_ADD) {
+        if(op >= OP_ADD) {
             fill_random_subtree(st, ind, node * 2usize + 2usize, depth + 1usize, max_depth)
-        }
+        };
     }
 }
 
@@ -334,7 +334,7 @@ fn init_random_ind(st: usize, ind: usize) {
 }
 
 fn copy_subtree(dst: usize, dst_node: usize, src: usize, src_node: usize) {
-    when(dst_node >= MAX_NODES or { src_node >= MAX_NODES }) { return((), @copy_subtree) };
+    if(dst_node >= MAX_NODES or { src_node >= MAX_NODES }) { return((), @copy_subtree) };
     let op = ind_op(src, src_node);
     // Enforce leaf constraint if destination is at leaf layer (7..14)
     if(dst_node >= 7usize and { op_arity(op) > 0i64 }) {
@@ -344,8 +344,8 @@ fn copy_subtree(dst: usize, dst_node: usize, src: usize, src_node: usize) {
         set_ind_op(dst, dst_node, op);
         set_ind_val(dst, dst_node, ind_val(src, src_node));
         let ar = op_arity(op);
-        when(ar >= 1i64) { copy_subtree(dst, dst_node * 2usize + 1usize, src, src_node * 2usize + 1usize) };
-        when(ar >= 2i64) { copy_subtree(dst, dst_node * 2usize + 2usize, src, src_node * 2usize + 2usize) }
+        if(ar >= 1i64) { copy_subtree(dst, dst_node * 2usize + 1usize, src, src_node * 2usize + 1usize) };
+        if(ar >= 2i64) { copy_subtree(dst, dst_node * 2usize + 2usize, src, src_node * 2usize + 2usize) };
     }
 }
 
@@ -355,14 +355,14 @@ fn pick_active_node(st: usize, ind: usize) -> usize {
     let steps = rng_usize(st, 4usize);
     for_n(steps) { _ =>
         let ar = op_arity(ind_op(ind, cur));
-        when(ar > 0i64 and { cur < 7usize }) {
+        if(ar > 0i64 and { cur < 7usize }) {
             let next = if(ar == 1i64) {
                 cur * 2usize + 1usize
             } else {
                 cur * 2usize + 1usize + rng_usize(st, 2usize)
             };
-            when(next < MAX_NODES) { cur = next }
-        }
+            if(next < MAX_NODES) { cur = next };
+        };
     };
     cur
 }
@@ -418,21 +418,21 @@ fn mutate_ind(st: usize, ind: usize) {
         }
     } else if(kind < 94usize) {
         // Hoist / simplify mutation: replace internal node with one of its children
-        when(target < 7usize and { op_arity(op) > 0i64 }) {
+        if(target < 7usize and { op_arity(op) > 0i64 }) {
             let child = if(op_arity(op) == 1i64) {
                 target * 2usize + 1usize
             } else {
                 target * 2usize + 1usize + rng_usize(st, 2usize)
             };
             copy_subtree(ind, target, ind, child)
-        }
+        };
     } else {
         // Constant polish across all constant nodes
         for_n(MAX_NODES) { i =>
-            when(ind_op(ind, i) == OP_CONST) {
+            if(ind_op(ind, i) == OP_CONST) {
                 let v = ind_val(ind, i) + rng_sym(st, 0.25);
                 set_ind_val(ind, i, f64_max(-8.0, f64_min(8.0, v)))
-            }
+            };
         }
     }
 }
@@ -445,9 +445,9 @@ fn polish_champion(st: usize) {
     // Collect whether champion has any constant nodes
     let mut has_const = false;
     for_n(MAX_NODES) { i =>
-        when(ind_op(champ, i) == OP_CONST) { has_const = true }
+        if(ind_op(champ, i) == OP_CONST) { has_const = true };
     };
-    when(not(has_const)) { return((), @polish_champion) };
+    if(not(has_const)) { return((), @polish_champion) };
 
     for_n(12usize) { step =>
         copy_ind(scratch, champ);
@@ -456,19 +456,19 @@ fn polish_champion(st: usize) {
         let start = rng_usize(st, MAX_NODES);
         let mut done = false;
         for_n(MAX_NODES) { k =>
-            when(not(done)) {
+            if(not(done)) {
                 let idx = (start + k) % MAX_NODES;
-                when(ind_op(scratch, idx) == OP_CONST) {
+                if(ind_op(scratch, idx) == OP_CONST) {
                     let nv = ind_val(scratch, idx) + rng_sym(st, mag);
                     set_ind_val(scratch, idx, f64_max(-8.0, f64_min(8.0, nv)));
                     done = true
-                }
-            }
+                };
+            };
         };
         evaluate_ind(st, scratch);
-        when(ld_f64(scratch + IND_FIT) < ld_f64(champ + IND_FIT)) {
+        if(ld_f64(scratch + IND_FIT) < ld_f64(champ + IND_FIT)) {
             copy_ind(champ, scratch)
-        }
+        };
     }
 }
 
@@ -479,10 +479,10 @@ fn tournament_pick(st: usize) -> usize {
     for_n(4usize) { _ =>
         let cand = rng_usize(st, pop);
         let cf = ld_f64(pop_a(st, cand) + IND_FIT);
-        when(cf < best_fit) {
+        if(cf < best_fit) {
             best = cand;
             best_fit = cf
-        }
+        };
     };
     best
 }
@@ -543,10 +543,10 @@ fn reset_population(st: usize) {
         init_random_ind(st, ind);
         evaluate_ind(st, ind);
         let fit = ld_f64(ind + IND_FIT);
-        when(fit < best_fit) {
+        if(fit < best_fit) {
             best_fit = fit;
             best_idx = i
-        }
+        };
     };
     st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64));
     copy_ind(st + OFF_CHAMP, pop_a(st, best_idx))
@@ -561,10 +561,10 @@ fn reevaluate_all(st: usize) {
         let ind = pop_a(st, i);
         evaluate_ind(st, ind);
         let fit = ld_f64(ind + IND_FIT);
-        when(fit < best_fit) {
+        if(fit < best_fit) {
             best_fit = fit;
             copy_ind(champ, ind)
-        }
+        };
     };
     st_i64(st + OFF_EVALS, ld_i64(st + OFF_EVALS) + (pop as i64))
 }
@@ -593,15 +593,15 @@ fn ensure_state() -> usize {
 // ---------------------------------------------------------------- Algebraic Simplification & Formatting
 
 fn simplify_node(ind: usize, node: usize) {
-    when(node >= MAX_NODES) { return((), @simplify_node) };
+    if(node >= MAX_NODES) { return((), @simplify_node) };
     let op = ind_op(ind, node);
     let ar = op_arity(op);
-    when(ar == 0i64) { return((), @simplify_node) };
+    if(ar == 0i64) { return((), @simplify_node) };
 
     let l = node * 2usize + 1usize;
     let r = node * 2usize + 2usize;
     simplify_node(ind, l);
-    when(ar == 2i64) { simplify_node(ind, r) };
+    if(ar == 2i64) { simplify_node(ind, r) };
 
     let lop = ind_op(ind, l);
     let lval = ind_val(ind, l);
@@ -619,10 +619,10 @@ fn simplify_node(ind: usize, node: usize) {
             // -(-a) -> a
             copy_subtree(ind, node, ind, l * 2usize + 1usize)
         } else {
-            when(op == OP_SQ and { lop == OP_NEG }) {
+            if(op == OP_SQ and { lop == OP_NEG }) {
                 // (-a)^2 -> a^2
                 copy_subtree(ind, l, ind, l * 2usize + 1usize)
-            }
+            };
         }
     } else {
         let rop = ind_op(ind, r);
@@ -662,19 +662,19 @@ fn simplify_node(ind: usize, node: usize) {
             set_ind_op(ind, node, OP_CONST);
             set_ind_val(ind, node, 0.0)
         } else {
-            when(op == OP_DIV and { lop == OP_X } and { rop == OP_X }) {
+            if(op == OP_DIV and { lop == OP_X } and { rop == OP_X }) {
                 set_ind_op(ind, node, OP_CONST);
                 set_ind_val(ind, node, 1.0)
-            }
+            };
         }
     }
 }
 
 fn push_byte(buf: usize, len: &mut usize, cap: usize, b: u8) {
-    when(*len < cap) {
+    if(*len < cap) {
         st_u8(buf + *len, b);
         *len = *len + 1usize
-    }
+    };
 }
 
 fn push_ascii(buf: usize, len: &mut usize, cap: usize, s: &str) {
@@ -687,7 +687,7 @@ fn push_ascii(buf: usize, len: &mut usize, cap: usize, s: &str) {
 }
 
 fn push_uint_rec(buf: usize, len: &mut usize, cap: usize, v: i64) {
-    when(v >= 10i64) {
+    if(v >= 10i64) {
         push_uint_rec(buf, len, cap, v / 10i64)
     };
     push_byte(buf, len, cap, (48i64 + (v % 10i64)) as u8)
@@ -704,8 +704,8 @@ fn push_uint(buf: usize, len: &mut usize, cap: usize, v: i64) {
 // Format float cleanly (up to 3 decimals for small values, stripping trailing zeros)
 fn push_f64_clean(buf: usize, len: &mut usize, cap: usize, x: f64) {
     let mut v = x;
-    when(v < 0.0) {
-        when(v <= -0.0005) { push_byte(buf, len, cap, 45u8) }; // '-'
+    if(v < 0.0) {
+        if(v <= -0.0005) { push_byte(buf, len, cap, 45u8) }; // '-'
         v = -v
     };
     if(v < 0.1 and { v >= 0.0005 }) {
@@ -713,33 +713,33 @@ fn push_f64_clean(buf: usize, len: &mut usize, cap: usize, x: f64) {
         let whole = scaled / 1000i64;
         let frac = scaled % 1000i64;
         push_uint(buf, len, cap, whole);
-        when(frac != 0i64) {
+        if(frac != 0i64) {
             push_byte(buf, len, cap, 46u8);
             let d1 = frac / 100i64;
             let d2 = (frac / 10i64) % 10i64;
             let d3 = frac % 10i64;
             push_byte(buf, len, cap, (48i64 + d1) as u8);
-            when(d2 != 0i64 or { d3 != 0i64 }) {
+            if(d2 != 0i64 or { d3 != 0i64 }) {
                 push_byte(buf, len, cap, (48i64 + d2) as u8);
-                when(d3 != 0i64) {
+                if(d3 != 0i64) {
                     push_byte(buf, len, cap, (48i64 + d3) as u8)
-                }
-            }
-        }
+                };
+            };
+        };
     } else {
         let scaled = f64_nearest(v * 100.0) as i64;
         let whole = scaled / 100i64;
         let frac = scaled % 100i64;
         push_uint(buf, len, cap, whole);
-        when(frac != 0i64) {
+        if(frac != 0i64) {
             push_byte(buf, len, cap, 46u8); // '.'
             let d1 = frac / 10i64;
             let d2 = frac % 10i64;
             push_byte(buf, len, cap, (48i64 + d1) as u8);
-            when(d2 != 0i64) {
+            if(d2 != 0i64) {
                 push_byte(buf, len, cap, (48i64 + d2) as u8)
-            }
-        }
+            };
+        };
     }
 }
 
@@ -751,11 +751,11 @@ fn op_prec(op: i64) -> i64 {
 }
 
 fn fmt_node(ind: usize, node: usize, parent_prec: i64, buf: usize, len: &mut usize, cap: usize) {
-    when(node >= MAX_NODES) { push_ascii(buf, len, cap, "x"); return((), @fmt_node) };
+    if(node >= MAX_NODES) { push_ascii(buf, len, cap, "x"); return((), @fmt_node) };
     let op = ind_op(ind, node);
     let my_prec = op_prec(op);
     let need_parens = my_prec < parent_prec;
-    when(need_parens) { push_ascii(buf, len, cap, "(") };
+    if(need_parens) { push_ascii(buf, len, cap, "(") };
 
     if(op == OP_X) {
         push_ascii(buf, len, cap, "x")
@@ -803,7 +803,7 @@ fn fmt_node(ind: usize, node: usize, parent_prec: i64, buf: usize, len: &mut usi
         fmt_node(ind, node * 2usize + 2usize, 3i64, buf, len, cap)
     };
 
-    when(need_parens) { push_ascii(buf, len, cap, ")") }
+    if(need_parens) { push_ascii(buf, len, cap, ")") };
 }
 
 // ---------------------------------------------------------------- Exported WASM API
@@ -845,12 +845,12 @@ pub extern "C" fn reset_evolution(seed: i32) {
 #[export_name = "set_custom_point"]
 pub extern "C" fn set_custom_point(i: i32, y: f64) {
     let st = ensure_state();
-    when(i >= 0i32 and { (i as usize) < N_PTS }) {
+    if(i >= 0i32 and { (i as usize) < N_PTS }) {
         let clamped = f64_max(-4.0, f64_min(4.0, y));
         st_f64(st + OFF_YS + (i as usize) * 8usize, clamped);
         recompute_target_stats(st);
         reevaluate_all(st)
-    }
+    };
 }
 
 #[export_name = "get_target"]
@@ -886,12 +886,12 @@ pub extern "C" fn evolve_step(n_gens: i32) {
             } else if(fit < f2) {
                 f3 = f2; e3 = e2; f2 = fit; e2 = i
             } else {
-                when(fit < f3) { f3 = fit; e3 = i }
+                if(fit < f3) { f3 = fit; e3 = i };
             }
         };
 
         // Update champion if e0 beats it
-        when(f0 < ld_f64(champ + IND_FIT)) {
+        if(f0 < ld_f64(champ + IND_FIT)) {
             copy_ind(champ, pop_a(st, e0))
         };
 
@@ -923,9 +923,9 @@ pub extern "C" fn evolve_step(n_gens: i32) {
                 let n1 = pick_active_node(st, dst);
                 let n2 = pick_active_node(st, pop_a(st, p2));
                 copy_subtree(dst, n1, pop_a(st, p2), n2);
-                when(rng_usize(st, 100usize) < 30usize) {
+                if(rng_usize(st, 100usize) < 30usize) {
                     mutate_ind(st, dst)
-                }
+                };
             } else {
                 // Tournament mutation
                 let p1 = tournament_pick(st);
@@ -933,9 +933,9 @@ pub extern "C" fn evolve_step(n_gens: i32) {
                 mutate_ind(st, dst)
             };
             evaluate_ind(st, dst);
-            when(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
+            if(ld_f64(dst + IND_FIT) < ld_f64(champ + IND_FIT)) {
                 copy_ind(champ, dst)
-            }
+            };
         };
 
         // Copy next generation pop_b -> pop_a
@@ -1025,7 +1025,7 @@ pub extern "C" fn format_best(ptr: i32) -> i32 {
         } else {
             fmt_node(simp, 0usize, 0i64, dst, &mut len, cap)
         };
-        when(f64_abs(bias) >= 0.015) {
+        if(f64_abs(bias) >= 0.015) {
             if(bias > 0.0) {
                 push_ascii(dst, &mut len, cap, " + ");
                 push_f64_clean(dst, &mut len, cap, bias)
@@ -1033,7 +1033,7 @@ pub extern "C" fn format_best(ptr: i32) -> i32 {
                 push_ascii(dst, &mut len, cap, " - ");
                 push_f64_clean(dst, &mut len, cap, -bias)
             }
-        }
+        };
     };
     len as i32
 }

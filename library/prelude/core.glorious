@@ -133,23 +133,6 @@ where Found: Use<[1, 1]>, Miss: Use<[1, 1]> {
     }
 }
 
-// Run `body` when `condition` succeeds (a `Bool`, `Option`, `Result`, or `is`),
-// handing it what succeeded, and give `()` either way.
-#[inline(always)]
-pub fn when<Found, Miss, Body, E: EffectRow>(
-    condition: Result<Found, Miss>,
-    body: Body
-) -> () / E
-where
-    Body: Fn<(Found,), Output = (), Effects = E> + Use<[0, 1]>,
-    Found: Use<[1, 1]>
-{
-    match(condition) {
-        Ok(found) => body(found),
-        Err(_) => ()
-    }
-}
-
 // A computation that can be awaited with postfix `.await`.
 // `Effects` is the effect row performed when awaiting — zero `async fn` coloring.
 #[lang(Await)]

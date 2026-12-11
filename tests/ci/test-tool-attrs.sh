@@ -408,8 +408,8 @@ fn to_json_struct<T>(val: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
     for_fields(val) { fname, fval =>
-        when(not(has_field_attr::<T>(fname, "serde::skip"))) {
-            when(not(first)) { out.push(',') };
+        if(not(has_field_attr::<T>(fname, "serde::skip"))) {
+            if(not(first)) { out.push(',') };
             first = false;
             let renamed = field_attr::<T>(fname, "serde::rename");
             let key = if(renamed.len() > 0) { renamed } else { fname };
@@ -417,7 +417,7 @@ fn to_json_struct<T>(val: &T) -> String {
             out.push_str(key);
             out.push_str("\":");
             JsonVal::push_json(fval, &mut out)
-        }
+        };
     };
     out.push('}');
     out

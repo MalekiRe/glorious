@@ -101,7 +101,7 @@ fn ptx_fn_label(f: &SFn) -> String {
 }
 
 fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Result<(), String> {
-    when(fi >= p.fns.len()) { return(Ok(()), @check_core_fn_gpu) };
+    if(fi >= p.fns.len()) { return(Ok(()), @check_core_fn_gpu) };
     let hnm = if(fi < p.names.len() and { not(p.names[fi].is_empty()) }) { p.names[fi].as_str() } else { "<helper>" };
     let is_fcell = hnm.starts_with("%fcell_");
     let loc = if(is_root) {
@@ -143,7 +143,7 @@ fn check_core_fn_gpu(p: &Program, kname: &str, fi: usize, is_root: Bool) -> Resu
                 Tm::Mem(MemOp::Free, _, _) => msg_s = String::from("unsupported heap deallocation (`free`/`drop` of heap buffer) — GPU kernels cannot allocate or free host heap memory"),
                 _ => ()
             };
-            when(not(msg_s.is_empty())) { return(Err(str_cat(("ptx: ", loc.as_str(), ": ", msg_s.as_str()))), @check_core_fn_gpu) };
+            if(not(msg_s.is_empty())) { return(Err(str_cat(("ptx: ", loc.as_str(), ": ", msg_s.as_str()))), @check_core_fn_gpu) };
             t = tm_next(p, t)
         }
     };
@@ -157,7 +157,7 @@ fn validate_ptx_core(p: &Program) -> Result<(), String> {
     for_n(p.exports.len()) { ei =>
         let e = &p.exports[ei];
         let is_k = e.export_kind == EXP_GPU_KERNEL or { not(has_gpu_exp) and { not(has_any_spv) } and { e.export_kind == EXP_C } };
-        when(is_k) {
+        if(is_k) {
             found_kernel = true;
             let kname = if(not(e.sym.is_empty())) { e.sym.as_str() }
                 else if(e.fn_id < p.names.len() and { not(p.names[e.fn_id].is_empty()) }) { p.names[e.fn_id].as_str() }
@@ -167,13 +167,13 @@ fn validate_ptx_core(p: &Program) -> Result<(), String> {
             let mut reach = Vec::filled(p.fns.len(), false);
             reached_fns(p, e.fn_id, &mut reach);
             for_n(p.fns.len()) { fi =>
-                when(fi != e.fn_id and { reach[fi] }) {
+                if(fi != e.fn_id and { reach[fi] }) {
                     match(check_core_fn_gpu(p, kname, fi, false)) { Err(er) => return(Err(er), @validate_ptx_core), Ok(_) => () }
-                }
+                };
             }
-        }
+        };
     };
-    when(not(found_kernel)) {
+    if(not(found_kernel)) {
         return(Err(String::from("ptx: no `#[gpu_kernel]` functions found in module — mark GPU entry points with `#[gpu_kernel]`")), @validate_ptx_core)
     };
     Ok(())
@@ -229,44 +229,44 @@ fn scratch_of(t: STy, idx: usize) -> String {
 fn build_ro_vals(f: &SFn) -> Vec<Bool> {
     let nv = f.val_tys.len();
     let mut ro = Vec::filled(nv, false);
-    when(f.ro_mask == 0) { return(ro, @build_ro_vals) };
+    if(f.ro_mask == 0) { return(ro, @build_ro_vals) };
     for_n(f.params.len()) { i =>
-        when(i < 60 and { int_and(f.ro_mask, int_shl(1usize, i)) != 0 } and { f.params[i] < nv }) { ro[f.params[i]] = true }
+        if(i < 60 and { int_and(f.ro_mask, int_shl(1usize, i)) != 0 } and { f.params[i] < nv }) { ro[f.params[i]] = true };
     };
     let mut changed = true;
     while({ changed }) {
         changed = false;
         for_n(f.insts.len()) { i =>
             let inst = f.insts[i];
-            when(not(inst.dead) and { inst.res != SNO } and { inst.res < nv } and { not(ro[inst.res]) }) {
+            if(not(inst.dead) and { inst.res != SNO } and { inst.res < nv } and { not(ro[inst.res]) }) {
                 let prop = match(inst.op) {
                     SOp::Copy(a) => a < nv and { ro[a] },
                     SOp::PtrAdd(a, _) => a < nv and { ro[a] },
                     SOp::Bin(SBin::Add, a, b) => (a < nv and { ro[a] }) or { b < nv and { ro[b] } },
                     _ => false
                 };
-                when(prop) { ro[inst.res] = true; changed = true }
-            }
+                if(prop) { ro[inst.res] = true; changed = true };
+            };
         }
     };
     // Defensive guard: never mark a pointer read-only if the function writes through it.
     for_n(f.insts.len()) { i =>
         let inst = f.insts[i];
-        when(not(inst.dead)) {
+        if(not(inst.dead)) {
             match(inst.op) {
-                SOp::Store(p, _, _) => when(p < nv) { ro[p] = false },
+                SOp::Store(p, _, _) => if(p < nv) { ro[p] = false };,
                 SOp::GpuMem(k, sp) =>
-                    when((k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 }
+                    if((k == GM_ST_GLOBAL_F32 or { k == GM_ST_GLOBAL_U32 } or { k == GM_ST_GLOBAL_U64 }
                           or { k == GM_ST_GLOBAL_U16 } or { k == GM_ST_GLOBAL_F32X4 } or { k == GM_ST_GLOBAL_U32X4 }
                           or { k == GM_ATOMIC_ADD_U32 } or { k == GM_ATOMIC_ADD_F32 }
                           or { k >= GM_ATOMIC_MIN_U32 and { k <= GM_ATOMIC_EXCH_U32 } }
                           or { k >= GM_ATOMIC_ADD_SYS_U32 and { k <= GM_ST_RELEASE_SYS_U32 } })
                          and { sp.len > 0 }) {
-                        let p = f.args[sp.start]; when(p < nv) { ro[p] = false }
-                    },
+                        let p = f.args[sp.start]; if(p < nv) { ro[p] = false };
+                    };,
                 _ => ()
             }
-        }
+        };
     };
     ro
 }
@@ -277,13 +277,13 @@ fn build_def_i(f: &SFn) -> Vec<usize> {
     let mut def_i = Vec::filled(f.val_tys.len(), SNO);
     for_n(f.insts.len()) { i =>
         let inst = f.insts[i];
-        when(not(inst.dead) and { inst.res != SNO } and { inst.res < def_i.len() }) { def_i[inst.res] = i }
+        if(not(inst.dead) and { inst.res != SNO } and { inst.res < def_i.len() }) { def_i[inst.res] = i };
     };
     def_i
 }
 
 fn const_i64_fast(f: &SFn, def_i: &Vec<usize>, v: usize) -> Option<i64> {
-    when(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @const_i64_fast) };
+    if(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @const_i64_fast) };
     match(f.insts[def_i[v]].op) { SOp::ConstInt(k) => Some(k), _ => None }
 }
 
@@ -303,7 +303,7 @@ fn ptx_f64_lit(v: u64) -> String {
 }
 
 fn imm_operand(f: &SFn, def_i: &Vec<usize>, v: usize, signed_ok: Bool) -> Option<String> {
-    when(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @imm_operand) };
+    if(v >= def_i.len() or { def_i[v] == SNO }) { return(None, @imm_operand) };
     let inst = f.insts[def_i[v]];
     match(inst.op) {
         SOp::ConstInt(n) =>
@@ -326,7 +326,7 @@ fn collect_v4_outs(f: &SFn) -> Vec<(usize, usize, usize, usize, usize)> {
     let mut out: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
     for_n(f.insts.len()) { i =>
         let inst = f.insts[i];
-        when(not(inst.dead)) { match(inst.op) {
+        if(not(inst.dead)) { match(inst.op) {
             SOp::GpuMemOut(h, lane) =>
                 let pos = match(find_idx(out.len()) { j => out[j].0 == h }) {
                     Some(j) => j,
@@ -336,7 +336,7 @@ fn collect_v4_outs(f: &SFn) -> Vec<(usize, usize, usize, usize, usize)> {
                 out[pos] = if(lane == 0) { (h, inst.res, b, c, d) } else if(lane == 1) { (h, a, inst.res, c, d) }
                     else if(lane == 2) { (h, a, b, inst.res, d) } else { (h, a, b, c, inst.res) },
             _ => ()
-        } }
+        } };
     };
     out
 }
@@ -369,11 +369,11 @@ fn v2_regs(f: &SFn, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, res: usi
 // ---------------------------------------------------------------- Parallel block-arg edge moves
 
 fn op_or_imm_for_ty(f: &SFn, def_i: &Vec<usize>, v: usize, dst_ty: STy, signed_ok: Bool) -> String {
-    when(v < def_i.len() and { def_i[v] != SNO }) {
+    if(v < def_i.len() and { def_i[v] != SNO }) {
         match(f.insts[def_i[v]].op) {
             SOp::ConstInt(k) =>
                 if(dst_ty is STy::F32) { return(ptx_f32_lit(int_and(u64_bits(k), 4294967295u64) as u32), @op_or_imm_for_ty) }
-                else when(dst_ty is STy::F64) { return(ptx_f64_lit(u64_bits(k)), @op_or_imm_for_ty) },
+                else { if(dst_ty is STy::F64) { return(ptx_f64_lit(u64_bits(k)), @op_or_imm_for_ty) }; },
             _ => ()
         }
     };
@@ -383,16 +383,16 @@ fn op_or_imm_for_ty(f: &SFn, def_i: &Vec<usize>, v: usize, dst_ty: STy, signed_o
 fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<usize>) / {PtxOut} {
     let params = &f.blocks[dst_bb].params;
     let n = if(args.len() < params.len()) { args.len() } else { params.len() };
-    when(n == 0) { return((), @emit_edge_moves_vec) };
+    if(n == 0) { return((), @emit_edge_moves_vec) };
     let emit_one = fn(i: usize) {
         let (dst, src) = (params[i], args[i]);
-        when(dst != src) {
+        if(dst != src) {
             let dty = f.val_tys[dst];
             let dr = reg_of(f, dst);
             let sr = if(dty is STy::I1) { reg_of(f, src) } else { op_or_imm_for_ty(f, def_i, src, dty, false) };
             let mty = if(ptx_ty(dty) != ptx_ty(f.val_tys[src]) and { not(const_i64_fast(f, def_i, src) is Some(_)) }) { ptx_bty(dty) } else { ptx_ty(dty) };
             ln(str_cat(("    mov", mty, " ", dr.as_str(), ", ", sr.as_str(), ";")))
-        }
+        };
     };
     // Check if forward (`0..n`) or reverse (`n-1..0`) order is clobber-free (avoids 2x staging on stack shifts!).
     let fwd_ok = not(any_of(n) { i =>
@@ -411,17 +411,17 @@ fn emit_edge_moves_vec(f: &SFn, def_i: &Vec<usize>, dst_bb: usize, args: &Vec<us
             // True cycle (e.g. `swap`): stage through scratch/temp registers for conflict-free parallel copy.
             for_n(n) { i =>
                 let (dst, src) = (params[i], args[i]);
-                when(dst != src) {
+                if(dst != src) {
                     let (tr, sr) = (scratch_of(f.val_tys[dst], 4 + i), reg_of(f, src));
                     ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", tr.as_str(), ", ", sr.as_str(), ";")))
-                }
+                };
             };
             for_n(n) { i =>
                 let (dst, src) = (params[i], args[i]);
-                when(dst != src) {
+                if(dst != src) {
                     let (dr, tr) = (reg_of(f, dst), scratch_of(f.val_tys[dst], 4 + i));
                     ln(str_cat(("    mov", ptx_ty(f.val_tys[dst]), " ", dr.as_str(), ", ", tr.as_str(), ";")))
-                }
+                };
             }
         }
     }
@@ -441,22 +441,22 @@ fn emit_smem_addr(smem_sym: &str, reg_out: &str, off_reg: &str) / {PtxOut} {
 }
 
 fn smem_addr_expr(f: &SFn, def_i: &Vec<usize>, smem_sym: &str, off_v: usize) -> String / {PtxOut} {
-    when(const_i64_fast(f, def_i, off_v)) { k =>
-        when(k >= 0i64 and { k <= 2147483647i64 }) {
+    if(const_i64_fast(f, def_i, off_v)) { k =>
+        if(k >= 0i64 and { k <= 2147483647i64 }) {
             return(if(k == 0i64) { str_cat(("[", smem_sym, "]")) } else { str_cat(("[", smem_sym, "+", k, "]")) }, @smem_addr_expr)
-        }
+        };
     };
-    when(off_v < def_i.len() and { def_i[off_v] != SNO }) {
+    if(off_v < def_i.len() and { def_i[off_v] != SNO }) {
         match(f.insts[def_i[off_v]].op) {
             SOp::Bin(SBin::Add, x, y) =>
-                when(const_i64_fast(f, def_i, y)) { k => when(k >= 0i64 and { k <= 65535i64 }) {
+                if(const_i64_fast(f, def_i, y)) { k => if(k >= 0i64 and { k <= 65535i64 }) {
                     let rx = reg_of(f, x); emit_smem_addr(smem_sym, "%rt0", rx.as_str());
                     return(if(k == 0i64) { String::from("[%rt0]") } else { str_cat(("[%rt0+", k, "]")) }, @smem_addr_expr)
-                } };
-                when(const_i64_fast(f, def_i, x)) { k => when(k >= 0i64 and { k <= 65535i64 }) {
+                }; };
+                if(const_i64_fast(f, def_i, x)) { k => if(k >= 0i64 and { k <= 65535i64 }) {
                     let ry = reg_of(f, y); emit_smem_addr(smem_sym, "%rt0", ry.as_str());
                     return(if(k == 0i64) { String::from("[%rt0]") } else { str_cat(("[%rt0+", k, "]")) }, @smem_addr_expr)
-                } },
+                }; };,
             _ => ()
         }
     };
@@ -468,19 +468,19 @@ fn smem_addr_expr(f: &SFn, def_i: &Vec<usize>, smem_sym: &str, off_v: usize) -> 
 fn gmem_addr_expr(f: &SFn, def_i: &Vec<usize>, ptr_v: usize, idx_v: usize, shift: usize) -> String / {PtxOut} {
     let pr = reg_of(f, ptr_v);
     let scale = if(shift == 0) { 1i64 } else if(shift == 1) { 2i64 } else if(shift == 2) { 4i64 } else if(shift == 3) { 8i64 } else { 16i64 };
-    when(const_i64_fast(f, def_i, idx_v)) { k =>
-        when(k >= 0i64 and { k <= 134217727i64 }) {
+    if(const_i64_fast(f, def_i, idx_v)) { k =>
+        if(k >= 0i64 and { k <= 134217727i64 }) {
             let boff = k * scale;
             return(if(boff == 0i64) { str_cat(("[", pr.as_str(), "]")) } else { str_cat(("[", pr.as_str(), "+", boff, "]")) }, @gmem_addr_expr)
-        }
+        };
     };
-    when(idx_v < def_i.len() and { def_i[idx_v] != SNO }) {
+    if(idx_v < def_i.len() and { def_i[idx_v] != SNO }) {
         match(f.insts[def_i[idx_v]].op) {
-            SOp::Cast(SCast::ZExt, src) => when(f.val_tys[src] is STy::I32) {
+            SOp::Cast(SCast::ZExt, src) => if(f.val_tys[src] is STy::I32) {
                 let rs = reg_of(f, src);
                 ln(str_cat(("    mad.wide.u32 %rdt0, ", rs.as_str(), ", ", scale, ", ", pr.as_str(), ";")));
                 return(String::from("[%rdt0]"), @gmem_addr_expr)
-            },
+            };,
             _ => ()
         }
     };
@@ -698,7 +698,7 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         let a0 = a(0); emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         ln(String::from("    cp.async.mbarrier.arrive.shared.b64 [%rt0];"))
     } else if(k == GM_SETMAXNREG_DEC or { k == GM_SETMAXNREG_INC }) {
-        when(not(arch.has_hopper)) {
+        if(not(arch.has_hopper)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `gpu_setmaxnreg_*` is not supported on `--sm ", arch.sm.as_str(), "` — requires Hopper/Blackwell (`--sm sm_90`, `sm_90a`, `sm_100a`, or `sm_120a`)")))
         };
@@ -706,7 +706,7 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         let dir = if(k == GM_SETMAXNREG_DEC) { "dec" } else { "inc" };
         ln(str_cat(("    setmaxnreg.", dir, ".sync.aligned.u32 ", imm, ";")))
     } else if(k == GM_TMA_LOAD_1D) {
-        when(not(arch.has_hopper)) {
+        if(not(arch.has_hopper)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `gpu_tma_load_1d` is not supported on `--sm ", arch.sm.as_str(), "` — requires Hopper/Blackwell (`--sm sm_90`, `sm_90a`, `sm_100a`, or `sm_120a`)")))
         };
@@ -717,21 +717,21 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
     } else if(k == GM_FENCE_PROXY_ASYNC) {
         if(arch.has_hopper) { ln(String::from("    fence.proxy.async.shared::cta;")) } else { ln(String::from("    membar.cta;")) }
     } else if(k == GM_TCGEN05_ALLOC) {
-        when(not(arch.has_blackwell)) {
+        if(not(arch.has_blackwell)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
         };
         let (a0, a1) = (a(0), a(1)); emit_smem_addr(smem_sym, "%rt0", a0.as_str());
         ln(str_cat(("    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rt0], ", a1.as_str(), ";")))
     } else if(k == GM_TCGEN05_DEALLOC) {
-        when(not(arch.has_blackwell)) {
+        if(not(arch.has_blackwell)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
         };
         let (a0, a1) = (a(0), a(1));
         ln(str_cat(("    tcgen05.dealloc.cta_group::1.sync.aligned.b32 ", a0.as_str(), ", ", a1.as_str(), ";")))
     } else if(k == GM_TCGEN05_MMA) {
-        when(not(arch.has_blackwell)) {
+        if(not(arch.has_blackwell)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
         };
@@ -739,7 +739,7 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
         ln(str_cat(("    setp.ne.u32 %pt0, ", a4.as_str(), ", 0;")));
         ln(str_cat((("    tcgen05.mma.cta_group::1.kind::f16 [", a0.as_str(), "], ", a1.as_str(), ", "), (a2.as_str(), ", ", a3.as_str(), ", %pt0;"))))
     } else if(k == GM_TCGEN05_COMMIT) {
-        when(not(arch.has_blackwell)) {
+        if(not(arch.has_blackwell)) {
             let ctx = ptx_fn_label(f);
             fail_ptx(str_cat(("ptx: ", ctx.as_str(), ": `tcgen05` is not supported on `--sm ", arch.sm.as_str(), "` — requires Blackwell (`--sm sm_100a` or `sm_120a`)")))
         };
@@ -784,9 +784,9 @@ fn emit_gpu_mem(f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch
 
 fn emit_shift(f: &SFn, def_i: &Vec<usize>, r: &str, ty: STy, mn: &str, sty: &str, a: usize, b: usize) / {PtxOut} {
     let sa = reg_of(f, a);
-    when(const_i64_fast(f, def_i, b)) { sh => when(sh >= 0i64 and { sh < 64i64 }) {
+    if(const_i64_fast(f, def_i, b)) { sh => if(sh >= 0i64 and { sh < 64i64 }) {
         ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", ", sh, ";"))); return((), @emit_shift)
-    } };
+    }; };
     let sb = reg_of(f, b);
     if(ty is STy::I64) { ln(str_cat(("    cvt.u32.u64 %rt0, ", sb.as_str(), ";"))); ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", %rt0;"))) }
     else { ln(str_cat(("    ", mn, sty, " ", r, ", ", sa.as_str(), ", ", sb.as_str(), ";"))) }
@@ -819,7 +819,7 @@ fn u32_mulhi_op(f: &SFn, def_i: &Vec<usize>, mut v: usize) -> Option<(Bool, Stri
 
 fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch: &PtxArch, v4_outs: &Vec<(usize, usize, usize, usize, usize)>, smem_sym: &str, ii: usize) / {PtxOut, PtxErr} {
     let inst = f.insts[ii];
-    when(inst.dead) { return((), @emit_inst) };
+    if(inst.dead) { return((), @emit_inst) };
     let rd = if(inst.res != SNO) { reg_of(f, inst.res) } else { String::new() };
     let r = rd.as_str();
     let is_fast = f.fast_math or { inst.fast };
@@ -906,32 +906,32 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
                     SCast::Trunc =>
                         // Recognize `((a as u64) * (b as u64) >> 32) as u32` (including constant bounds!) -> 1-cycle `mul.hi.u32`!
                         let mut did_mulhi = false;
-                        when(dt is STy::I32 and { st is STy::I64 } and { a < def_i.len() } and { def_i[a] != SNO }) {
+                        if(dt is STy::I32 and { st is STy::I64 } and { a < def_i.len() } and { def_i[a] != SNO }) {
                             match(f.insts[def_i[a]].op) {
                                 SOp::Bin(SBin::LShr, mv, shv) =>
-                                    when(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
+                                    if(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
                                          and { mv < def_i.len() } and { def_i[mv] != SNO }) {
                                         match(f.insts[def_i[mv]].op) {
                                             SOp::Bin(SBin::Mul, ma, mb) =>
                                                 match((u32_mulhi_op(f, def_i, ma), u32_mulhi_op(f, def_i, mb))) {
                                                     (Some((ia, sa_)), Some((ib, sb_))) =>
-                                                        when(not(ia and { ib })) {
+                                                        if(not(ia and { ib })) {
                                                             let (o1, o2) = if(ia) { (sb_.as_str(), sa_.as_str()) } else { (sa_.as_str(), sb_.as_str()) };
                                                             ln(str_cat(("    mul.hi.u32 ", r, ", ", o1, ", ", o2, ";")));
                                                             did_mulhi = true
-                                                        },
+                                                        };,
                                                     _ => ()
                                                 },
                                             _ => ()
                                         }
-                                    },
+                                    };,
                                 _ => ()
                             }
                         };
-                        when(not(did_mulhi)) {
+                        if(not(did_mulhi)) {
                             if(ptx_ty(st) == ptx_ty(dt)) { ln(str_cat(("    mov", ptx_ty(dt), " ", r, ", ", a_s, ";"))) }
                             else { ln(str_cat(("    cvt", ptx_ty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))) }
-                        },
+                        };,
                     SCast::SIToFP => ln(str_cat(("    cvt.rn", ptx_ty(dt), ptx_sty(st), " ", r, ", ", a_s, ";"))),
                     SCast::UIToFP => ln(str_cat(("    cvt.rn", ptx_ty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))),
                     SCast::FPToSI => ln(str_cat(("    cvt.rzi", ptx_sty(dt), ptx_ty(st), " ", r, ", ", a_s, ";"))),
@@ -965,9 +965,9 @@ fn emit_inst(sp: &SProg, f: &SFn, def_i: &Vec<usize>, ro_vals: &Vec<Bool>, arch:
             let callee = &sp.fns[cid];
             let cname = ptx_ident(if(not(callee.export_sym.is_empty())) { callee.export_sym.as_str() } else { callee.name.as_str() });
             let mut call_s = String::from("    call ");
-            when(inst.res != SNO) { push_parts(&mut call_s, ("(", r, "), ")) };
+            if(inst.res != SNO) { push_parts(&mut call_s, ("(", r, "), ")) };
             push_parts(&mut call_s, (cname.as_str(), ", ("));
-            for_n(asp.len) { i => when(i > 0) { call_s.push_str(", ") }; call_s.push_str(reg_of(f, f.args[asp.start + i]).as_str()) };
+            for_n(asp.len) { i => if(i > 0) { call_s.push_str(", ") }; call_s.push_str(reg_of(f, f.args[asp.start + i]).as_str()) };
             call_s.push_str(");"); ln(call_s),
         SOp::CallExt(eid, _) =>
             let nm = if(eid < sp.ext_names.len()) { sp.ext_names[eid].as_str() } else { "host" };
@@ -1067,7 +1067,7 @@ fn val_range_hi(f: &SFn, def_i: &Vec<usize>, mut v: usize) -> usize {
     let mut hops = 0usize;
     while({ hops < 4 and { v < def_i.len() } and { def_i[v] != SNO } }) {
         let inst = f.insts[def_i[v]];
-        when(inst.range_hi > 0) { return(inst.range_hi, @val_range_hi) };
+        if(inst.range_hi > 0) { return(inst.range_hi, @val_range_hi) };
         match(inst.op) {
             SOp::Copy(a) => v = a; hops = hops + 1,
             SOp::Cast(SCast::ZExt, a) => v = a; hops = hops + 1,
@@ -1086,16 +1086,16 @@ fn brx_switch_info(f: &SFn, def_i: &Vec<usize>, v: usize, cs: Span) -> (Bool, i6
     let mut uniq: Vec<(i64, usize)> = Vec::with_capacity(cs.len);
     for_n(cs.len) { j =>
         let (cv, tb) = f.sw_cases[cs.start + j];
-        when(not(any_of(uniq.len()) { u => uniq[u].0 == cv })) { Vec::push(&mut uniq, (cv, tb)) }
+        if(not(any_of(uniq.len()) { u => uniq[u].0 == cv })) { Vec::push(&mut uniq, (cv, tb)) };
     };
     let n = uniq.len();
     let (mut min_v, mut max_v) = (0i64, 0i64);
-    when(n > 0) {
+    if(n > 0) {
         min_v = uniq[0].0; max_v = uniq[0].0;
         for_n(n) { j =>
             let cv = uniq[j].0;
-            when(cv < min_v) { min_v = cv };
-            when(cv > max_v) { max_v = cv }
+            if(cv < min_v) { min_v = cv };
+            if(cv > max_v) { max_v = cv };
         }
     };
     let can_brx = n >= 4 and { vty is STy::I32 or { vty is STy::I64 } }
@@ -1109,7 +1109,7 @@ fn brx_switch_info(f: &SFn, def_i: &Vec<usize>, v: usize, cs: Span) -> (Bool, i6
         let rhi = val_range_hi(f, def_i, v);
         // If scrutinee is bitmask-bounded to [0, rhi) and close to the case range, pad table to [0, rhi)
         // to eliminate both `sub min_v` and `setp.ge` + `@%pt0 bra`!
-        when(min_v >= 0i64 and { min_v <= 4i64 } and { rhi > 0 } and { rhi <= 256 }
+        if(min_v >= 0i64 and { min_v <= 4i64 } and { rhi > 0 } and { rhi <= 256 }
              and { (max_v as usize) < rhi } and { rhi <= (max_v as usize) + 9 }) {
             min_v = 0i64; span = rhi
         };
@@ -1132,7 +1132,7 @@ fn emit_ptx_switch_core(
             if(min_v == 0i64) { ln(str_cat(("    mov.u64 %rdt0, ", vr.as_str(), ";"))) }
             else if(min_v > 0i64) { ln(str_cat(("    sub.u64 %rdt0, ", vr.as_str(), ", ", min_v, ";"))) }
             else { ln(str_cat(("    add.u64 %rdt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))) };
-            when(not(in_bounds)) {
+            if(not(in_bounds)) {
                 ln(str_cat(("    setp.ge.u64 %pt0, %rdt0, ", span, ";")));
                 ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")))
             };
@@ -1142,19 +1142,19 @@ fn emit_ptx_switch_core(
             let ir = if(min_v == 0i64) { clone(&vr) }
                 else if(min_v > 0i64) { ln(str_cat(("    sub.u32 %rt0, ", vr.as_str(), ", ", min_v, ";"))); String::from("%rt0") }
                 else { ln(str_cat(("    add.u32 %rt0, ", vr.as_str(), ", ", 0i64 - min_v, ";"))); String::from("%rt0") };
-            when(not(in_bounds)) {
+            if(not(in_bounds)) {
                 ln(str_cat(("    setp.ge.u32 %pt0, ", ir.as_str(), ", ", span, ";")));
                 ln(str_cat(("    @%pt0 bra ", def_lbl.as_str(), ";")))
             };
             ir
         };
         let mut has_hole = false;
-        when(emit_tbl) {
+        if(emit_tbl) {
             let mut tbl = Vec::filled(span, SNO);
             for_n(n) { j => tbl[(uniq[j].0 - min_v) as usize] = uniq[j].1 };
             let mut bt = str_cat(("L_sw_tbl_", lid, ": .branchtargets "));
             for_n(span) { si =>
-                when(si > 0) { bt.push_str(", ") };
+                if(si > 0) { bt.push_str(", ") };
                 if(tbl[si] != SNO) { push_parts(&mut bt, ("BB_", tbl[si])) } else { bt.push_str(def_lbl.as_str()); has_hole = true }
             };
             bt.push(';');
@@ -1162,11 +1162,11 @@ fn emit_ptx_switch_core(
         };
         let uni = if(int_and(f.gpu_flags, GPU_FLAG_UNIFORM) != 0) { ".uni" } else { "" };
         ln(str_cat(("    brx.idx", uni, " ", idx_reg.as_str(), ", L_sw_tbl_", lid, ";")));
-        when(emit_def and { dsp.len > 0 } and { not(in_bounds) or { has_hole } }) {
+        if(emit_def and { dsp.len > 0 } and { not(in_bounds) or { has_hole } }) {
             ln(str_cat((def_lbl.as_str(), ":")));
             emit_edge_moves(f, def_i, db, dsp);
-            when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
-        }
+            if(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) };
+        };
     } else if(n >= 6) {
         // Insertion-sort cases ascending by signed value for balanced binary search tree.
         for_n(n) { i =>
@@ -1177,11 +1177,11 @@ fn emit_ptx_switch_core(
         };
         let def_lbl = if(dsp.len == 0) { str_cat(("BB_", db)) } else { str_cat(("L_sw_def_", fresh_lbl())) };
         emit_switch_bst(vr.as_str(), ptx_ty(vty), ptx_sty(vty), &uniq, 0, n, def_lbl.as_str());
-        when(dsp.len > 0) {
+        if(dsp.len > 0) {
             ln(str_cat((def_lbl.as_str(), ":")));
             emit_edge_moves(f, def_i, db, dsp);
-            when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
-        }
+            if(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) };
+        };
     } else {
         for_n(n) { j =>
             let (cv, tb) = uniq[j];
@@ -1189,7 +1189,7 @@ fn emit_ptx_switch_core(
             ln(str_cat(("    @%pt0 bra BB_", tb, ";")))
         };
         emit_edge_moves(f, def_i, db, dsp);
-        when(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) }
+        if(db != next_live) { ln(str_cat(("    bra BB_", db, ";"))) };
     }
 }
 
@@ -1242,7 +1242,7 @@ fn emit_ptx_fn_decl(f: &SFn, is_entry: Bool) -> String {
     if(is_entry) { push_parts(&mut hdr, (".visible .entry ", sym.as_str(), "(\n")) }
     else {
         hdr.push_str(".func ");
-        when(not(f.ret_ty is STy::Void)) { push_parts(&mut hdr, ("(.reg ", ptx_ty(f.ret_ty), " %fret) ")) };
+        if(not(f.ret_ty is STy::Void)) { push_parts(&mut hdr, ("(.reg ", ptx_ty(f.ret_ty), " %fret) ")) };
         push_parts(&mut hdr, (sym.as_str(), "(\n"))
     };
     for_n(f.params.len()) { i =>
@@ -1263,11 +1263,11 @@ fn emit_ptx_fn_decl(f: &SFn, is_entry: Bool) -> String {
 fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
     let nv = f.val_tys.len();
     let mut ucnt = Vec::filled(nv, 0usize);
-    let bump = fn(v: usize) { when(v < nv) { ucnt[v] = ucnt[v] + 1 } };
+    let bump = fn(v: usize) { if(v < nv) { ucnt[v] = ucnt[v] + 1 }; };
     for_n(f.blocks.len()) { bi =>
         for_n(f.blocks[bi].insts.len()) { ki =>
             let inst = f.insts[f.blocks[bi].insts[ki]];
-            when(not(inst.dead)) { match(inst.op) {
+            if(not(inst.dead)) { match(inst.op) {
                 SOp::Copy(a) => bump(a), SOp::Cast(_, a) => bump(a), SOp::Load(a, _) => bump(a),
                 SOp::Bin(_, a, b) => bump(a); bump(b), SOp::Cmp(_, a, b) => bump(a); bump(b),
                 SOp::PtrAdd(a, b) => bump(a); bump(b), SOp::Store(a, b, _) => bump(a); bump(b),
@@ -1277,10 +1277,10 @@ fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
                 SOp::Call(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
                 SOp::CallExt(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
                 _ => ()
-            } }
+            } };
         };
         match(f.blocks[bi].term) {
-            STerm::Ret(v) => when(v != SNO) { bump(v) },
+            STerm::Ret(v) => if(v != SNO) { bump(v) };,
             STerm::Br(_, asp) => for_n(asp.len) { j => bump(f.args[asp.start + j]) },
             STerm::CondBr(c, _, tsp, _, fsp) =>
                 bump(c);
@@ -1293,49 +1293,49 @@ fn build_skip_mulhi(f: &SFn, def_i: &Vec<usize>) -> Vec<Bool> {
     let mut skip = Vec::filled(f.insts.len(), false);
     for_n(f.insts.len()) { ii =>
         let inst = f.insts[ii];
-        when(not(inst.dead) and { inst.ty is STy::I32 }) { match(inst.op) {
+        if(not(inst.dead) and { inst.ty is STy::I32 }) { match(inst.op) {
             SOp::Cast(SCast::Trunc, a) =>
-                when(a < def_i.len() and { f.val_tys[a] is STy::I64 } and { def_i[a] != SNO }) {
+                if(a < def_i.len() and { f.val_tys[a] is STy::I64 } and { def_i[a] != SNO }) {
                     let li = def_i[a];
                     match(f.insts[li].op) {
                         SOp::Bin(SBin::LShr, mv, shv) =>
-                            when(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
+                            if(match(const_i64_fast(f, def_i, shv)) { Some(k) => k == 32i64, None => false }
                                  and { mv < def_i.len() } and { def_i[mv] != SNO }) {
                                 let mi = def_i[mv];
                                 match(f.insts[mi].op) {
                                     SOp::Bin(SBin::Mul, ma, mb) =>
                                         match((u32_mulhi_op(f, def_i, ma), u32_mulhi_op(f, def_i, mb))) {
                                             (Some((ia, _)), Some((ib, _))) =>
-                                                when(not(ia and { ib }) and { ucnt[a] == 1 }) {
+                                                if(not(ia and { ib }) and { ucnt[a] == 1 }) {
                                                     skip[li] = true;
-                                                    when(shv < def_i.len() and { def_i[shv] != SNO } and { ucnt[shv] == 1 }) { skip[def_i[shv]] = true };
-                                                    when(ucnt[mv] == 1) {
+                                                    if(shv < def_i.len() and { def_i[shv] != SNO } and { ucnt[shv] == 1 }) { skip[def_i[shv]] = true };
+                                                    if(ucnt[mv] == 1) {
                                                         skip[mi] = true;
-                                                        when(ma < def_i.len() and { def_i[ma] != SNO } and { ucnt[ma] == 1 }) { skip[def_i[ma]] = true };
-                                                        when(mb < def_i.len() and { def_i[mb] != SNO } and { ucnt[mb] == 1 }) { skip[def_i[mb]] = true }
-                                                    }
-                                                },
+                                                        if(ma < def_i.len() and { def_i[ma] != SNO } and { ucnt[ma] == 1 }) { skip[def_i[ma]] = true };
+                                                        if(mb < def_i.len() and { def_i[mb] != SNO } and { ucnt[mb] == 1 }) { skip[def_i[mb]] = true };
+                                                    };
+                                                };,
                                             _ => ()
                                         },
                                     _ => ()
                                 }
-                            },
+                            };,
                         _ => ()
                     }
-                },
+                };,
             _ => ()
-        } }
+        } };
     };
     skip
 }
 
 fn emit_ptx_fn(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod_smem: Bool, out: &mut String, lbl: &mut usize) / {PtxErr} {
     let mut hdr = emit_ptx_fn_decl(f, is_entry);
-    when(is_entry) {
+    if(is_entry) {
         if(f.req_threads > 0) { push_parts(&mut hdr, ("\n.reqntid ", f.req_threads, ", 1, 1")) }
-        else when(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) };
+        else { if(f.max_threads > 0) { push_parts(&mut hdr, ("\n.maxntid ", f.max_threads, ", 1, 1")) }; };
         if(f.max_nreg > 0) { push_parts(&mut hdr, ("\n.maxnreg ", f.max_nreg)) }
-        else when(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }
+        else { if(f.min_blocks > 0) { push_parts(&mut hdr, ("\n.minnctapersm ", f.min_blocks)) }; }
     };
     hdr.push_str(" {\n");
     out.push_str(hdr.as_str());
@@ -1361,10 +1361,10 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     let skip_inst = build_skip_mulhi(f, &def_i);
     let ro_vals = build_ro_vals(f);
     let smem_sym = if(use_mod_smem) { "__glo_smem" } else { "__glo_smem_k" };
-    when(not(is_entry) and { f.inline_hint == INLINE_NEVER }) { ln(String::from("    .pragma \"noinline\";")) };
+    if(not(is_entry) and { f.inline_hint == INLINE_NEVER }) { ln(String::from("    .pragma \"noinline\";")) };
 
     // Static per-kernel shared memory arena if this kernel doesn't share module-wide `__glo_smem` with device helpers.
-    when(is_entry and { not(use_mod_smem) } and { fn_uses_smem(f) }) {
+    if(is_entry and { not(use_mod_smem) } and { fn_uses_smem(f) }) {
         let sz = if(f.smem_bytes > 0) { f.smem_bytes } else { 16384usize };
         ln(str_cat(("    .shared .align 16 .b8 ", smem_sym, "[", sz, "];")))
     };
@@ -1379,19 +1379,19 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     // Declare only virtual register classes actually referenced by live params/instructions (zero dead `.reg .f64`!).
     let (mut mp, mut mr, mut mrd, mut mf, mut mfd, mut mrh) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let bump_reg = fn(v: usize) {
-        when(v != SNO and { v < f.val_tys.len() }) {
+        if(v != SNO and { v < f.val_tys.len() }) {
             let hi = v + 1;
             match(f.val_tys[v]) {
-                STy::I1 => when(hi > mp) { mp = hi },
-                STy::F16 => when(hi > mrh) { mrh = hi },
-                STy::F32 => when(hi > mf) { mf = hi },
-                STy::F64 => when(hi > mfd) { mfd = hi },
-                STy::I64 => when(hi > mrd) { mrd = hi },
-                STy::Ptr => when(hi > mrd) { mrd = hi },
+                STy::I1 => if(hi > mp) { mp = hi };,
+                STy::F16 => if(hi > mrh) { mrh = hi };,
+                STy::F32 => if(hi > mf) { mf = hi };,
+                STy::F64 => if(hi > mfd) { mfd = hi };,
+                STy::I64 => if(hi > mrd) { mrd = hi };,
+                STy::Ptr => if(hi > mrd) { mrd = hi };,
                 STy::Void => (),
-                _ => when(hi > mr) { mr = hi }
+                _ => if(hi > mr) { mr = hi };
             }
-        }
+        };
     };
     for_n(f.params.len()) { i => bump_reg(f.params[i]) };
     for_n(f.blocks.len()) { bi =>
@@ -1399,7 +1399,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
         for_n(f.blocks[bi].insts.len()) { ki =>
             let ii = f.blocks[bi].insts[ki];
             let inst = f.insts[ii];
-            when(not(inst.dead) and { not(skip_inst[ii]) }) {
+            if(not(inst.dead) and { not(skip_inst[ii]) }) {
                 bump_reg(inst.res);
                 match(inst.op) {
                     SOp::Copy(a) => bump_reg(a), SOp::Cast(_, a) => bump_reg(a), SOp::Load(a, _) => bump_reg(a),
@@ -1411,7 +1411,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                     SOp::Call(_, asp) => for_n(asp.len) { j => bump_reg(f.args[asp.start + j]) },
                     _ => ()
                 }
-            }
+            };
         };
         match(f.blocks[bi].term) {
             STerm::Ret(v) => bump_reg(v),
@@ -1430,7 +1430,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     ln(str_cat(("    .reg .b32 %rt<", nt, ">;", if(mr > 0) { str_cat((" .reg .b32 %r<", mr, ">;")) } else { String::new() })));
     ln(str_cat(("    .reg .b64 %rdt<", nt, ">;", if(mrd > 0) { str_cat((" .reg .b64 %rd<", mrd, ">;")) } else { String::new() })));
     ln(str_cat(("    .reg .f32 %ft<", nt, ">;", if(mf > 0) { str_cat((" .reg .f32 %f<", mf, ">;")) } else { String::new() })));
-    when(mfd > 0) { ln(str_cat(("    .reg .f64 %fd<", mfd, ">; .reg .f64 %fdt<", nt, ">;"))) };
+    if(mfd > 0) { ln(str_cat(("    .reg .f64 %fd<", mfd, ">; .reg .f64 %fdt<", nt, ">;"))) };
     ln(str_cat(("    .reg .b16 %rht<", nt, ">;", if(mrh > 0) { str_cat((" .reg .b16 %rh<", mrh, ">;")) } else { String::new() })));
 
     // Load `.entry` parameters from `.param` state space, or copy `.func` register args into SSA regs.
@@ -1452,35 +1452,35 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
 
     // Identify loop headers for optional `#[nounroll]` pragma emission.
     let mut is_loop_hdr = Vec::filled(nb, false);
-    when(int_and(f.gpu_flags, GPU_FLAG_NOUNROLL) != 0) {
-        for_n(nb) { bi => when(is_live_bb[bi]) { match(f.blocks[bi].term) {
-            STerm::Br(t, _) => when(t <= bi) { is_loop_hdr[t] = true },
-            STerm::CondBr(_, tb, _, fb, _) => when(tb <= bi) { is_loop_hdr[tb] = true }; when(fb <= bi) { is_loop_hdr[fb] = true },
+    if(int_and(f.gpu_flags, GPU_FLAG_NOUNROLL) != 0) {
+        for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
+            STerm::Br(t, _) => if(t <= bi) { is_loop_hdr[t] = true };,
+            STerm::CondBr(_, tb, _, fb, _) => if(tb <= bi) { is_loop_hdr[tb] = true }; if(fb <= bi) { is_loop_hdr[fb] = true };,
             STerm::Switch(_, db, _, cs) =>
-                when(db <= bi) { is_loop_hdr[db] = true };
-                for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; when(t <= bi) { is_loop_hdr[t] = true } },
+                if(db <= bi) { is_loop_hdr[db] = true };
+                for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t <= bi) { is_loop_hdr[t] = true }; },
             _ => ()
-        } } }
+        } }; }
     };
 
     // Prune empty pass-through `Br` blocks that have no resolved incoming references (eliminates join cascades).
     let mut bb_ref = Vec::filled(nb, false);
-    when(nb > 0) { bb_ref[0] = true };
-    for_n(nb) { bi => when(is_live_bb[bi]) { match(f.blocks[bi].term) {
+    if(nb > 0) { bb_ref[0] = true };
+    for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
         STerm::Br(tb, asp) =>
             let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
-            when(ftb < nb) { bb_ref[ftb] = true },
+            if(ftb < nb) { bb_ref[ftb] = true };,
         STerm::CondBr(_, tb, _, fb, _) =>
-            when(tb < nb) { bb_ref[tb] = true }; when(fb < nb) { bb_ref[fb] = true },
+            if(tb < nb) { bb_ref[tb] = true }; if(fb < nb) { bb_ref[fb] = true };,
         STerm::Switch(_, db, _, cs) =>
-            when(db < nb) { bb_ref[db] = true };
-            for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; when(t < nb) { bb_ref[t] = true } },
+            if(db < nb) { bb_ref[db] = true };
+            for_n(cs.len) { j => let t = f.sw_cases[cs.start + j].1; if(t < nb) { bb_ref[t] = true }; },
         _ => ()
-    } } };
+    } }; };
     for_n(nb) { bi =>
-        when(bi > 0 and { is_live_bb[bi] } and { not(bb_ref[bi]) } and { blk_is_empty(f, bi) } and { f.blocks[bi].term is STerm::Br(_, _) }) {
+        if(bi > 0 and { is_live_bb[bi] } and { not(bb_ref[bi]) } and { blk_is_empty(f, bi) } and { f.blocks[bi].term is STerm::Br(_, _) }) {
             is_live_bb[bi] = false
-        }
+        };
     };
 
     let mut next_live = Vec::filled(nb, SNO);
@@ -1489,7 +1489,7 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     while({ k_rev > 0 }) {
         k_rev = k_rev - 1;
         next_live[k_rev] = last_live;
-        when(is_live_bb[k_rev]) { last_live = k_rev }
+        if(is_live_bb[k_rev]) { last_live = k_rev };
     };
 
     // Detect compact `brx.idx` loop dispatch headers and pick up to `max_thr_sites` top-level switch arms
@@ -1503,45 +1503,45 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
     let mut is_threaded_hdr = Vec::filled(nb, false);
     let mut hdr_lid = Vec::filled(nb, 0usize);
     let mut can_thread_arm = Vec::filled(nb, false);
-    when(not(no_thr)) {
+    if(not(no_thr)) {
         let mut back_cnt = Vec::filled(nb, 0usize);
-        for_n(nb) { bi => when(is_live_bb[bi]) { match(f.blocks[bi].term) {
+        for_n(nb) { bi => if(is_live_bb[bi]) { match(f.blocks[bi].term) {
             STerm::Br(tb, asp) =>
                 let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
-                when(ftb < nb and { bi >= ftb }) { back_cnt[ftb] = back_cnt[ftb] + 1 },
+                if(ftb < nb and { bi >= ftb }) { back_cnt[ftb] = back_cnt[ftb] + 1 };,
             _ => ()
-        } } };
-        for_n(nb) { bi => when(is_live_bb[bi] and { back_cnt[bi] >= 2 }) { match(f.blocks[bi].term) {
+        } }; };
+        for_n(nb) { bi => if(is_live_bb[bi] and { back_cnt[bi] >= 2 }) { match(f.blocks[bi].term) {
             STerm::Switch(sv, _, _, scs) =>
                 let (can_brx, _, _, _, uniq) = brx_switch_info(f, &def_i, sv, scs);
-                when(can_brx and { uniq.len() <= max_hdr_cases }) {
+                if(can_brx and { uniq.len() <= max_hdr_cases }) {
                     let (mut live_n, mut all_ok) = (0usize, true);
                     for_n(f.blocks[bi].insts.len()) { k =>
                         let inst = f.insts[f.blocks[bi].insts[k]];
-                        when(not(inst.dead)) {
+                        if(not(inst.dead)) {
                             live_n = live_n + 1;
-                            when(not(inst_can_thread(inst.op))) { all_ok = false }
-                        }
+                            if(not(inst_can_thread(inst.op))) { all_ok = false };
+                        };
                     };
-                    when(all_ok and { live_n <= max_hdr_insts }) {
+                    if(all_ok and { live_n <= max_hdr_insts }) {
                         is_threaded_hdr[bi] = true;
                         hdr_lid[bi] = fresh_lbl();
                         // Prioritize direct switch-case arms & 1-branch fast-path arms in source case order.
                         let mut chosen = 0usize;
                         let mut try_pick = fn(cand: usize) {
-                            when(chosen < max_thr_sites and { cand < nb } and { cand >= bi } and { is_live_bb[cand] }
+                            if(chosen < max_thr_sites and { cand < nb } and { cand >= bi } and { is_live_bb[cand] }
                                  and { not(can_thread_arm[cand]) } and { f.blocks[cand].insts.len() <= max_arm_insts }) {
                                 match(f.blocks[cand].term) {
                                     STerm::Br(tb, asp) =>
                                         let (ftb, _) = resolve_br_target(f, &is_loop_hdr, tb, asp);
-                                        when(ftb == bi) { can_thread_arm[cand] = true; chosen = chosen + 1 },
+                                        if(ftb == bi) { can_thread_arm[cand] = true; chosen = chosen + 1 };,
                                     _ => ()
                                 }
-                            }
+                            };
                         };
                         for_n(scs.len) { j =>
                             let tb = f.sw_cases[scs.start + j].1;
-                            when(tb < nb and { tb >= bi } and { is_live_bb[tb] }) {
+                            if(tb < nb and { tb >= bi } and { is_live_bb[tb] }) {
                                 match(f.blocks[tb].term) {
                                     STerm::Br(_, _) => try_pick(tb),
                                     STerm::CondBr(_, t1, _, f1, _) =>
@@ -1549,26 +1549,26 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                                         try_pick(f1); try_pick(t1),
                                     _ => ()
                                 }
-                            }
+                            };
                         }
-                    }
-                },
+                    };
+                };,
             _ => ()
-        } } }
+        } }; }
     };
 
     let v4_outs = collect_v4_outs(f);
     for_n(nb) { bi =>
-        when(is_live_bb[bi]) {
+        if(is_live_bb[bi]) {
             let blk = &f.blocks[bi];
             let nl = next_live[bi];
             ln(str_cat(("BB_", bi, ":")));
-            when(is_loop_hdr[bi]) { ln(String::from("    .pragma \"nounroll\";")) };
-            for_n(blk.insts.len()) { k => let ii = blk.insts[k]; when(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) } };
+            if(is_loop_hdr[bi]) { ln(String::from("    .pragma \"nounroll\";")) };
+            for_n(blk.insts.len()) { k => let ii = blk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
             match(blk.term) {
                 STerm::Unreachable => ln(String::from("    trap;")),
                 STerm::Ret(v) =>
-                    when(not(is_entry) and { v != SNO }) {
+                    if(not(is_entry) and { v != SNO }) {
                         let vr = reg_of(f, v);
                         ln(str_cat(("    mov", ptx_ty(f.val_tys[v]), " %fret, ", vr.as_str(), ";")))
                     };
@@ -1578,14 +1578,14 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                     emit_edge_moves_vec(f, &def_i, ftb, &fargs);
                     if(is_threaded_hdr[ftb] and { can_thread_arm[bi] }) {
                         let hblk = &f.blocks[ftb];
-                        for_n(hblk.insts.len()) { k => let ii = hblk.insts[k]; when(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) } };
+                        for_n(hblk.insts.len()) { k => let ii = hblk.insts[k]; if(not(skip_inst[ii])) { emit_inst(sp, f, &def_i, &ro_vals, arch, &v4_outs, smem_sym, ii) }; };
                         match(hblk.term) {
                             STerm::Switch(sv, sdb, sdsp, scs) =>
                                 emit_ptx_switch_core(f, &def_i, sv, sdb, sdsp, scs, nl, hdr_lid[ftb], false, false),
-                            _ => when(ftb != nl) { ln(str_cat(("    bra BB_", ftb, ";"))) }
+                            _ => if(ftb != nl) { ln(str_cat(("    bra BB_", ftb, ";"))) };
                         }
                     } else {
-                        when(ftb != nl) { ln(str_cat(("    bra BB_", ftb, ";"))) }
+                        if(ftb != nl) { ln(str_cat(("    bra BB_", ftb, ";"))) };
                     },
                 STerm::CondBr(c, tb, tsp, fb, fsp) =>
                     let cr = reg_of(f, c);
@@ -1605,13 +1605,13 @@ fn emit_ptx_fn_body(sp: &SProg, f: &SFn, arch: &PtxArch, is_entry: Bool, use_mod
                         ln(str_cat(("    bra BB_", fb, ";")));
                         ln(str_cat(("L_t_", tl, ":")));
                         emit_edge_moves(f, &def_i, tb, tsp);
-                        when(tb != nl) { ln(str_cat(("    bra BB_", tb, ";"))) }
+                        if(tb != nl) { ln(str_cat(("    bra BB_", tb, ";"))) };
                     },
                 STerm::Switch(v, db, dsp, cs) =>
                     let lid = if(is_threaded_hdr[bi]) { hdr_lid[bi] } else { fresh_lbl() };
                     emit_ptx_switch_core(f, &def_i, v, db, dsp, cs, nl, lid, true, true)
             }
-        }
+        };
     }
 }
 
@@ -1623,20 +1623,20 @@ fn fuse_ptx_guard_switches(f: &mut SFn) {
     for_n(nb) { h =>
         match(f.blocks[h].term) {
             STerm::CondBr(c, tb, tsp, fb, fsp) =>
-                when(c < def_i.len() and { def_i[c] != SNO }) {
+                if(c < def_i.len() and { def_i[c] != SNO }) {
                     let ci = def_i[c];
                     match(f.insts[ci].op) {
                         SOp::Cmp(cop, a, b) =>
                             let is_ne0 = cop is SCmp::Ne and { match(const_i64_fast(f, &def_i, b)) { Some(k) => k == 0i64, None => false } };
                             let is_eq0 = cop is SCmp::Eq and { match(const_i64_fast(f, &def_i, b)) { Some(k) => k == 0i64, None => false } };
-                            when(is_ne0 or { is_eq0 }) {
+                            if(is_ne0 or { is_eq0 }) {
                                 let (sw_bb, sw_sp, exit_bb, exit_sp) = if(is_ne0) { (tb, tsp, fb, fsp) } else { (fb, fsp, tb, tsp) };
-                                when(sw_sp.len == 0 and { exit_sp.len == 0 } and { sw_bb < nb } and { sw_bb != h }
+                                if(sw_sp.len == 0 and { exit_sp.len == 0 } and { sw_bb < nb } and { sw_bb != h }
                                      and { f.blocks[sw_bb].params.len() == 0 } and { blk_is_empty(f, sw_bb) }) {
                                     match(f.blocks[sw_bb].term) {
                                         STerm::Switch(sv, db, dsp, cs) =>
                                             let has_zero = any_of(cs.len) { j => f.sw_cases[cs.start + j].0 == 0i64 };
-                                            when(sv == a and { not(has_zero) }) {
+                                            if(sv == a and { not(has_zero) }) {
                                                 let ns = f.sw_cases.len();
                                                 Vec::push(&mut f.sw_cases, (0i64, exit_bb));
                                                 for_n(cs.len) { j => Vec::push(&mut f.sw_cases, f.sw_cases[cs.start + j]) };
@@ -1654,15 +1654,15 @@ fn fuse_ptx_guard_switches(f: &mut SFn) {
                                                         STerm::CondBr(x, _, _, _, _) => x == c, STerm::Ret(x) => x == c,
                                                         STerm::Switch(x, _, _, _) => x == c, _ => false
                                                     } } } };
-                                                when(not(used_elsewhere)) { f.insts[ci].dead = true }
-                                            },
+                                                if(not(used_elsewhere)) { f.insts[ci].dead = true };
+                                            };,
                                         _ => ()
                                     }
-                                }
-                            },
+                                };
+                            };,
                         _ => ()
                     }
-                },
+                };,
             _ => ()
         }
     }
@@ -1674,68 +1674,68 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
     let def_i = build_def_i(f);
     let mut changed = false;
     for_n(f.insts.len()) { ii =>
-        when(not(f.insts[ii].dead)) {
+        if(not(f.insts[ii].dead)) {
             match(f.insts[ii].op) {
                 SOp::Cmp(cop, a, b) =>
-                    when(a < def_i.len() and { b < def_i.len() } and { def_i[a] != SNO } and { def_i[b] != SNO }
+                    if(a < def_i.len() and { b < def_i.len() } and { def_i[a] != SNO } and { def_i[b] != SNO }
                          and { f.val_tys[a] is STy::F64 } and { f.val_tys[b] is STy::F64 }) {
                         match((f.insts[def_i[a]].op, f.insts[def_i[b]].op)) {
                             (SOp::Cast(SCast::FPExt, fa), SOp::Cast(SCast::FPExt, fb)) =>
-                                when(f.val_tys[fa] is STy::F32 and { f.val_tys[fb] is STy::F32 }) {
+                                if(f.val_tys[fa] is STy::F32 and { f.val_tys[fb] is STy::F32 }) {
                                     f.insts[ii].op = SOp::Cmp(cop, fa, fb);
                                     changed = true
-                                },
+                                };,
                             _ => ()
                         }
-                    },
+                    };,
                 _ => ()
             }
-        }
+        };
     };
     // Fuse `Or(Cmp(FOLt, a, b), Cmp(FOEq, a, b))` -> `Cmp(FOLe, a, b)` (and FOGt -> FOGe).
     for_n(f.insts.len()) { ii =>
-        when(not(f.insts[ii].dead) and { f.insts[ii].ty is STy::I1 }) {
+        if(not(f.insts[ii].dead) and { f.insts[ii].ty is STy::I1 }) {
             match(f.insts[ii].op) {
                 SOp::Bin(SBin::Or, x, y) =>
-                    when(x < def_i.len() and { y < def_i.len() } and { def_i[x] != SNO } and { def_i[y] != SNO }) {
+                    if(x < def_i.len() and { y < def_i.len() } and { def_i[x] != SNO } and { def_i[y] != SNO }) {
                         match((f.insts[def_i[x]].op, f.insts[def_i[y]].op)) {
                             (SOp::Cmp(SCmp::FOLt, a1, b1), SOp::Cmp(SCmp::FOEq, a2, b2)) =>
-                                when((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOLe, a1, b1); changed = true },
+                                if((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOLe, a1, b1); changed = true };,
                             (SOp::Cmp(SCmp::FOEq, a2, b2), SOp::Cmp(SCmp::FOLt, a1, b1)) =>
-                                when((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOLe, a1, b1); changed = true },
+                                if((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOLe, a1, b1); changed = true };,
                             (SOp::Cmp(SCmp::FOGt, a1, b1), SOp::Cmp(SCmp::FOEq, a2, b2)) =>
-                                when((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOGe, a1, b1); changed = true },
+                                if((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOGe, a1, b1); changed = true };,
                             (SOp::Cmp(SCmp::FOEq, a2, b2), SOp::Cmp(SCmp::FOGt, a1, b1)) =>
-                                when((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOGe, a1, b1); changed = true },
+                                if((a1 == a2 and { b1 == b2 }) or { a1 == b2 and { b1 == a2 } }) { f.insts[ii].op = SOp::Cmp(SCmp::FOGe, a1, b1); changed = true };,
                             _ => ()
                         }
-                    },
+                    };,
                 _ => ()
             }
-        }
+        };
     };
     // Fuse single-use `FAdd(FMul(x, y), z)` -> `Fma(x, y, z)` under `#[fast_math]`.
-    when(f.fast_math) {
+    if(f.fast_math) {
         let mut ucnt = Vec::filled(f.val_tys.len(), 0usize);
-        let inc = fn(v: usize) { when(v < ucnt.len()) { ucnt[v] = ucnt[v] + 1 } };
+        let inc = fn(v: usize) { if(v < ucnt.len()) { ucnt[v] = ucnt[v] + 1 }; };
         for_n(f.args.len()) { i => inc(f.args[i]) };
         for_n(f.blocks.len()) { bi => match(f.blocks[bi].term) {
             STerm::Ret(v) => inc(v), STerm::CondBr(c, _, _, _, _) => inc(c), STerm::Switch(v, _, _, _) => inc(v), _ => ()
         } };
-        for_n(f.insts.len()) { ii => when(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
+        for_n(f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
             SOp::Copy(a) => inc(a), SOp::Cast(_, a) => inc(a), SOp::Load(a, _) => inc(a),
             SOp::Bin(_, a, b) => inc(a); inc(b), SOp::Cmp(_, a, b) => inc(a); inc(b),
             SOp::PtrAdd(a, b) => inc(a); inc(b), SOp::Store(a, b, _) => inc(a); inc(b),
             SOp::Select(a, b, c) => inc(a); inc(b); inc(c), SOp::Fma(a, b, c) => inc(a); inc(b); inc(c),
             _ => ()
-        } } };
+        } }; };
         for_n(f.insts.len()) { ii =>
             let inst = f.insts[ii];
-            when(not(inst.dead) and { inst.ty is STy::F32 or { inst.ty is STy::F64 } }) {
+            if(not(inst.dead) and { inst.ty is STy::F32 or { inst.ty is STy::F64 } }) {
                 match(inst.op) {
                     SOp::Bin(SBin::FAdd, a, b) =>
                         let mut fused = false;
-                        when(a < def_i.len() and { def_i[a] != SNO } and { ucnt[a] == 1 }) {
+                        if(a < def_i.len() and { def_i[a] != SNO } and { ucnt[a] == 1 }) {
                             match(f.insts[def_i[a]].op) {
                                 SOp::Bin(SBin::FMul, x, y) =>
                                     f.insts[ii].op = SOp::Fma(x, y, b);
@@ -1744,7 +1744,7 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
                                 _ => ()
                             }
                         };
-                        when(not(fused) and { b < def_i.len() } and { def_i[b] != SNO } and { ucnt[b] == 1 }) {
+                        if(not(fused) and { b < def_i.len() } and { def_i[b] != SNO } and { ucnt[b] == 1 }) {
                             match(f.insts[def_i[b]].op) {
                                 SOp::Bin(SBin::FMul, x, y) =>
                                     f.insts[ii].op = SOp::Fma(x, y, a);
@@ -1752,36 +1752,36 @@ fn peephole_ptx_f32_cmp(f: &mut SFn) {
                                     changed = true,
                                 _ => ()
                             }
-                        },
+                        };,
                     _ => ()
                 }
-            }
+            };
         }
     };
-    when(not(changed)) { return((), @peephole_ptx_f32_cmp) };
+    if(not(changed)) { return((), @peephole_ptx_f32_cmp) };
     // Sweep newly dead pure `FPExt` and `Cmp` instructions so dead `%fd` regs are never materialized.
     let mut used = Vec::filled(f.val_tys.len(), false);
-    let mark = fn(v: usize) { when(v < used.len()) { used[v] = true } };
+    let mark = fn(v: usize) { if(v < used.len()) { used[v] = true }; };
     for_n(f.args.len()) { i => mark(f.args[i]) };
     for_n(f.blocks.len()) { bi => match(f.blocks[bi].term) {
         STerm::Ret(v) => mark(v), STerm::CondBr(c, _, _, _, _) => mark(c), STerm::Switch(v, _, _, _) => mark(v), _ => ()
     } };
-    for_n(f.insts.len()) { ii => when(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
+    for_n(f.insts.len()) { ii => if(not(f.insts[ii].dead)) { match(f.insts[ii].op) {
         SOp::Copy(a) => mark(a), SOp::Cast(_, a) => mark(a), SOp::Load(a, _) => mark(a),
         SOp::Bin(_, a, b) => mark(a); mark(b), SOp::Cmp(_, a, b) => mark(a); mark(b),
         SOp::PtrAdd(a, b) => mark(a); mark(b), SOp::Store(a, b, _) => mark(a); mark(b),
         SOp::Select(a, b, c) => mark(a); mark(b); mark(c), SOp::Fma(a, b, c) => mark(a); mark(b); mark(c),
         _ => ()
-    } } };
+    } }; };
     for_n(f.insts.len()) { ii =>
         let inst = f.insts[ii];
-        when(not(inst.dead) and { inst.res != SNO } and { not(used[inst.res]) }) {
+        if(not(inst.dead) and { inst.res != SNO } and { not(used[inst.res]) }) {
             match(inst.op) {
                 SOp::Cast(SCast::FPExt, _) => f.insts[ii].dead = true,
                 SOp::Cmp(_, _, _) => f.insts[ii].dead = true,
                 _ => ()
             }
-        }
+        };
     }
 }
 
@@ -1790,7 +1790,7 @@ fn fold_ptx_select_diamonds(f: &mut SFn) {
     for_n(nb) { bi =>
         match(f.blocks[bi].term) {
             STerm::CondBr(c, tb, tsp, fb, fsp) =>
-                when(c < f.val_tys.len() and { f.val_tys[c] is STy::I1 }) {
+                if(c < f.val_tys.len() and { f.val_tys[c] is STy::I1 }) {
                     let resolve = fn(bb: usize, sp: Span) -> Option<(usize, usize)> {
                         if(sp.len == 1) { Some((bb, f.args[sp.start])) }
                         else if(sp.len == 0 and { bb < nb } and { bb != bi } and { f.blocks[bb].params.len() == 0 } and { blk_is_empty(f, bb) }) {
@@ -1802,17 +1802,17 @@ fn fold_ptx_select_diamonds(f: &mut SFn) {
                     };
                     match((resolve(tb, tsp), resolve(fb, fsp))) {
                         (Some((tj, tv)), Some((fj, fv))) =>
-                            when(tj == fj and { tj < nb } and { tj != bi } and { f.blocks[tj].params.len() == 1 }) {
+                            if(tj == fj and { tj < nb } and { tj != bi } and { f.blocks[tj].params.len() == 1 }) {
                                 let dty = f.val_tys[f.blocks[tj].params[0]];
-                                when(not(dty is STy::Void) and { sty_eq(f.val_tys[tv], dty) } and { sty_eq(f.val_tys[fv], dty) }) {
+                                if(not(dty is STy::Void) and { sty_eq(f.val_tys[tv], dty) } and { sty_eq(f.val_tys[fv], dty) }) {
                                     let sv = sfn_emit(f, bi, dty, SOp::Select(c, tv, fv));
                                     let sp1 = sfn_push_args(f, &Vec::from_array([sv]));
                                     f.blocks[bi].term = STerm::Br(tj, sp1)
-                                }
-                            },
+                                };
+                            };,
                         _ => ()
                     }
-                },
+                };,
             _ => ()
         }
     }
@@ -1838,27 +1838,27 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
         let kf = &sp.fns[i];
         let ek = kf.export_kind;
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-        when(is_k) {
+        if(is_k) {
             let knm = if(not(kf.export_sym.is_empty())) { kf.export_sym.as_str() } else { kf.name.as_str() };
-            when(kf.req_threads > PTX_MAX_THREADS_PER_BLOCK) {
+            if(kf.req_threads > PTX_MAX_THREADS_PER_BLOCK) {
                 return(Err(str_cat(("ptx: in kernel `", knm, "`: requested thread block size ", kf.req_threads, " exceeds CUDA maximum of 1024 threads per block"))), @emit_ptx_module)
             };
-            when(kf.max_threads > PTX_MAX_THREADS_PER_BLOCK) {
+            if(kf.max_threads > PTX_MAX_THREADS_PER_BLOCK) {
                 return(Err(str_cat(("ptx: in kernel `", knm, "`: max thread block size ", kf.max_threads, " exceeds CUDA maximum of 1024 threads per block"))), @emit_ptx_module)
             };
-            when(kf.smem_bytes > arch_max_smem) {
+            if(kf.smem_bytes > arch_max_smem) {
                 return(Err(str_cat((
                     ("ptx: in kernel `", knm, "`: `#[smem(", kf.smem_bytes, ")]` (", kf.smem_bytes, " bytes) exceeds hardware maximum "),
                     (arch_max_smem, " bytes on `--sm ", arch_sm, "` — reduce static shared memory or target an architecture with larger SMEM (e.g. `--sm sm_90a` / `sm_100a`)")
                 ))), @emit_ptx_module)
             };
-            when(kf.smem_bytes > PTX_STD_SMEM_LIMIT) {
+            if(kf.smem_bytes > PTX_STD_SMEM_LIMIT) {
                 Vec::push(&mut smem_warnings, str_cat((
                     ("// WARNING: ptx: in kernel `", knm, "`: `#[smem(", kf.smem_bytes, ")]` (", kf.smem_bytes, " bytes) exceeds standard 48 KB (49152 B) static shared memory limit on `", arch_sm, "`"),
                     (" (arch max ", arch_max_smem, " B) — static `.shared` allocations > 48 KB may fail to launch without reducing SMEM or using dynamic shared memory\n")
                 )))
-            }
-        }
+            };
+        };
     };
     let (mut out, mut err, mut lbl) = (String::with_capacity(8192), String::new(), 0usize);
     push_parts(&mut out, ("// Generated directly by Glorious Stage 2 PTX backend (zero LLVM)\n"));
@@ -1873,7 +1873,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
         let ek = sp.fns[i].export_kind;
         let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-        when(not(is_k) and { not(is_spv) } and { fn_uses_smem(&sp.fns[i]) }) { helper_smem[i] = true }
+        if(not(is_k) and { not(is_spv) } and { fn_uses_smem(&sp.fns[i]) }) { helper_smem[i] = true };
     };
     let mut prop_chg = true;
     while({ prop_chg }) {
@@ -1881,14 +1881,14 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
         for_n(nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(helper_smem[i]) }) {
+            if(not(is_k) and { not(helper_smem[i]) }) {
                 let calls_smem = any_of(sp.fns[i].insts.len()) { k =>
                     not(sp.fns[i].insts[k].dead) and { match(sp.fns[i].insts[k].op) {
                         SOp::Call(cid, _) => cid < nf and { helper_smem[cid] }, _ => false
                     } }
                 };
-                when(calls_smem) { helper_smem[i] = true; prop_chg = true }
-            }
+                if(calls_smem) { helper_smem[i] = true; prop_chg = true };
+            };
         }
     };
     let mut k_uses_mod_smem = Vec::filled(nf, false);
@@ -1897,20 +1897,20 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
     for_n(nf) { i =>
         let ek = sp.fns[i].export_kind;
         let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-        when(not(is_k) and { helper_smem[i] }) { mod_smem = true };
-        when(is_k) {
+        if(not(is_k) and { helper_smem[i] }) { mod_smem = true };
+        if(is_k) {
             let calls_hs = any_of(sp.fns[i].insts.len()) { k =>
                 not(sp.fns[i].insts[k].dead) and { match(sp.fns[i].insts[k].op) {
                     SOp::Call(cid, _) => cid < nf and { helper_smem[cid] }, _ => false
                 } }
             };
-            when(calls_hs) {
+            if(calls_hs) {
                 k_uses_mod_smem[i] = true;
-                when(sp.fns[i].smem_bytes > mod_smem_sz) { mod_smem_sz = sp.fns[i].smem_bytes }
-            }
-        }
+                if(sp.fns[i].smem_bytes > mod_smem_sz) { mod_smem_sz = sp.fns[i].smem_bytes };
+            };
+        };
     };
-    when(mod_smem) {
+    if(mod_smem) {
         let msz = if(mod_smem_sz > 0) { mod_smem_sz } else { 16384usize };
         push_parts(&mut out, (".shared .align 16 .b8 __glo_smem[", msz, "];\n\n"))
     };
@@ -1920,7 +1920,7 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(is_spv) }) { out.push_str(emit_ptx_fn_decl(&sp.fns[i], false).as_str()); out.push_str(";\n") }
+            if(not(is_k) and { not(is_spv) }) { out.push_str(emit_ptx_fn_decl(&sp.fns[i], false).as_str()); out.push_str(";\n") };
         };
         // Emit non-entry device helper functions first, then `.visible .entry` kernels.
         // Skip SPIR-V-only shader entry points when co-located in a mixed host+GPU program.
@@ -1928,12 +1928,12 @@ pub fn emit_ptx_module(p: &mut Program, ctors: &Vec<String>, sm: &str) -> Result
             let ek = sp.fns[i].export_kind;
             let is_spv = ek >= EXP_SPIRV_COMPUTE and { ek <= EXP_SPIRV_FRAGMENT };
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, true, &mut out, &mut lbl) }
+            if(not(is_k) and { not(is_spv) }) { emit_ptx_fn(&sp, &sp.fns[i], &arch, false, true, &mut out, &mut lbl) };
         };
         for_n(nf) { i =>
             let ek = sp.fns[i].export_kind;
             let is_k = ek == EXP_GPU_KERNEL or { not(has_gpu_attr) and { ek == EXP_C } };
-            when(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, k_uses_mod_smem[i], &mut out, &mut lbl) }
+            if(is_k) { emit_ptx_fn(&sp, &sp.fns[i], &arch, true, k_uses_mod_smem[i], &mut out, &mut lbl) };
         }
     }() {
         _ => (),

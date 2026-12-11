@@ -187,7 +187,7 @@ fn main() -> i64 {
     say(len_at(&order));
     let at = fn(e: Entity) -> Option<usize> { let mut k = None; for(0..len_at(&order)) { j => if(order[j] == e) { k = Some(j) }; }; k };
     let mut parents_first = true;
-    for(0..len_at(&links)) { i => let (child, parent) = links[i]; if(parent != 0) { when(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false } }; };
+    for(0..len_at(&links)) { i => let (child, parent) = links[i]; if(parent != 0) { if(at(ns[parent]).expect("a parent among them") > at(ns[child]).expect("a child among them")) { parents_first = false }; }; };
     flag(parents_first);
     say("--");
 

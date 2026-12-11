@@ -368,7 +368,7 @@ fn find_static_exact(name: &str, value: &str) -> usize {
     let mut found = 0usize;
     while({ found == 0usize and { i <= 61usize } }) {
         match(hpack_static_entry(i)) {
-            Some((k, v)) => when(k == name and { v == value }) { found = i },
+            Some((k, v)) => if(k == name and { v == value }) { found = i };,
             None => ()
         };
         i = i + 1usize
@@ -381,7 +381,7 @@ fn find_static_name(name: &str) -> usize {
     let mut found = 0usize;
     while({ found == 0usize and { i <= 61usize } }) {
         match(hpack_static_entry(i)) {
-            Some((k, _)) => when(k == name) { found = i },
+            Some((k, _)) => if(k == name) { found = i };,
             None => ()
         };
         i = i + 1usize
@@ -463,12 +463,12 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
             let b = int_and(int_shr(byte_val, bit), 1);
             cur_code = int_or(int_shl(cur_code, 1), b);
             cur_len = cur_len + 1usize;
-            when(cur_len > 30usize) {
+            if(cur_len > 30usize) {
                 return(Err(HttpError::Protocol(String::from("HPACK Huffman code > 30 bits"))), @hpack_huffman_decode)
             };
             let cnt = *Vec::index(&counts, cur_len);
             let fc = *Vec::index(&first_code, cur_len);
-            when(cnt > 0 and { cur_code >= fc } and { cur_code < fc + cnt }) {
+            if(cnt > 0 and { cur_code >= fc } and { cur_code < fc + cnt }) {
                 let idx = *Vec::index(&first_sym, cur_len) + ((cur_code - fc) as usize);
                 let decoded = *Vec::index(&syms, idx);
                 if(decoded == 256usize) {
@@ -478,18 +478,18 @@ pub fn hpack_huffman_decode(data: &[u8]) -> Result<Vec<u8>, HttpError> {
                     cur_code = 0;
                     cur_len = 0usize
                 }
-            }
+            };
         }
     };
     // Remaining padding bits (<= 7) must all be 1s (prefix of EOS).
-    when(cur_len > 7usize) {
+    if(cur_len > 7usize) {
         return(Err(HttpError::Protocol(String::from("HPACK Huffman trailing > 7 bits"))), @hpack_huffman_decode)
     };
-    when(cur_len > 0usize) {
+    if(cur_len > 0usize) {
         let expected_pad = int_shl(1, int(cur_len)) - 1;
-        when(cur_code != expected_pad) {
+        if(cur_code != expected_pad) {
             return(Err(HttpError::Protocol(String::from("HPACK Huffman invalid EOS padding"))), @hpack_huffman_decode)
-        }
+        };
     };
     Ok(out)
 }
@@ -681,7 +681,7 @@ pub fn hpack_encode_int(out: &mut Vec<u8>, prefix_bits: i64, prefix_mask: i64, v
 }
 
 pub fn hpack_decode_int(data: &[u8], pos: &mut usize, prefix_bits: i64) -> Result<usize, HttpError> {
-    when(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_int) };
+    if(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_int) };
     let max_prefix = (int_shl(1, prefix_bits) - 1) as usize;
     let first = int_and(int(data[*pos]), int(max_prefix)) as usize;
     *pos = *pos + 1usize;
@@ -692,13 +692,13 @@ pub fn hpack_decode_int(data: &[u8], pos: &mut usize, prefix_bits: i64) -> Resul
         let mut shift = 0;
         let mut done = false;
         while({ not(done) }) {
-            when(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_int) };
+            if(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_int) };
             let b = int(data[*pos]);
             *pos = *pos + 1usize;
-            when(shift > 28) { return(Err(HttpError::Protocol(String::from("HPACK int overflow"))), @hpack_decode_int) };
+            if(shift > 28) { return(Err(HttpError::Protocol(String::from("HPACK int overflow"))), @hpack_decode_int) };
             val = val + (int_shl(int_and(b, 127), shift) as usize);
             shift = shift + 7;
-            when(int_and(b, 128) == 0) { done = true }
+            if(int_and(b, 128) == 0) { done = true };
         };
         Ok(val)
     }
@@ -795,10 +795,10 @@ pub fn hpack_encode_block(
 }
 
 fn hpack_decode_str(data: &[u8], pos: &mut usize) -> Result<String, HttpError> {
-    when(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_str) };
+    if(*pos >= data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_str) };
     let huffman = int_and(int(data[*pos]), 128) != 0;
     let slen = match(hpack_decode_int(data, pos, 7)) { Ok(n) => n, Err(e) => return(Err(e), @hpack_decode_str) };
-    when(*pos + slen > data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_str) };
+    if(*pos + slen > data.len()) { return(Err(HttpError::Incomplete), @hpack_decode_str) };
     let mut raw = Vec::with_capacity(slen);
     for_n(slen) { i => Vec::push(&mut raw, data[*pos + i]) };
     *pos = *pos + slen;
@@ -911,13 +911,13 @@ fn strip_h2_payload_padding(flags: u8, payload: &Vec<u8>, has_priority: Bool) ->
     let n = Vec::len(payload);
     let mut start = 0usize;
     let mut pad_len = 0usize;
-    when(padded) {
-        when(n == 0usize) { return(Err(HttpError::Incomplete), @strip_h2_payload_padding) };
+    if(padded) {
+        if(n == 0usize) { return(Err(HttpError::Incomplete), @strip_h2_payload_padding) };
         pad_len = int(*Vec::index(payload, 0usize)) as usize;
         start = 1usize
     };
-    when(prio) { start = start + 5usize };
-    when(start + pad_len > n) { return(Err(HttpError::Protocol(String::from("invalid H2 padding"))), @strip_h2_payload_padding) };
+    if(prio) { start = start + 5usize };
+    if(start + pad_len > n) { return(Err(HttpError::Protocol(String::from("invalid H2 padding"))), @strip_h2_payload_padding) };
     let end = n - pad_len;
     let mut out = Vec::with_capacity(end - start);
     for_n(end - start) { i => Vec::push(&mut out, *Vec::index(payload, start + i)) };
@@ -976,9 +976,9 @@ pub fn h2_client_request(
         let lk = to_lower_str(String::as_str(&h.name));
         let lks = String::as_str(&lk);
         // Strip HTTP/1.1 connection-specific headers prohibited by RFC 9113 §8.2.2.
-        when(lks != "host" and { lks != "connection" } and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
+        if(lks != "host" and { lks != "connection" } and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
             Vec::push(&mut hlist, (lk, clone(&h.value)))
-        }
+        };
     };
 
     let has_body = Vec::len(&req.body) > 0usize;
@@ -991,7 +991,7 @@ pub fn h2_client_request(
         payload: hblock
     };
     match(h2_write_frame(conn, &hf)) { Err(e) => return(Err(e), @h2_client_request), Ok(_) => () };
-    when(has_body) {
+    if(has_body) {
         match(send_h2_data_chunks(conn, stream_id, Vec::as_slice(&req.body))) {
             Err(e) => return(Err(e), @h2_client_request),
             Ok(_) => ()
@@ -1013,15 +1013,15 @@ pub fn h2_client_request(
         };
         let H2Frame { frame_type, flags, stream_id: fsid, payload } = frame;
         if(frame_type == h2_frame_settings()) {
-            when(int_and(int(flags), int(h2_flag_ack())) == 0) {
+            if(int_and(int(flags), int(h2_flag_ack())) == 0) {
                 discard(h2_write_frame(conn, &h2_settings_ack()))
-            }
+            };
         } else if(frame_type == h2_frame_ping()) {
-            when(int_and(int(flags), int(h2_flag_ack())) == 0) {
+            if(int_and(int(flags), int(h2_flag_ack())) == 0) {
                 discard(h2_write_frame(conn, &h2_ping_ack(Vec::as_slice(&payload))))
-            }
+            };
         } else if(frame_type == h2_frame_goaway()) {
-            when(not(done)) { return(Err(HttpError::Protocol(String::from("H2 peer sent GOAWAY"))), @h2_client_request) }
+            if(not(done)) { return(Err(HttpError::Protocol(String::from("H2 peer sent GOAWAY"))), @h2_client_request) };
         } else if(frame_type == h2_frame_rst_stream() and { fsid == stream_id }) {
             return(Err(HttpError::Protocol(String::from("H2 stream reset by peer"))), @h2_client_request)
         } else if((frame_type == h2_frame_headers() or { frame_type == h2_frame_continuation() }) and { fsid == stream_id }) {
@@ -1030,7 +1030,7 @@ pub fn h2_client_request(
             } else { payload };
             Vec::extend_from_slice(&mut header_buf, Vec::as_slice(&frag));
             collecting_headers = true;
-            when(int_and(int(flags), int(h2_flag_end_headers())) != 0) {
+            if(int_and(int(flags), int(h2_flag_end_headers())) != 0) {
                 collecting_headers = false;
                 let pairs = match(hpack_decode_block(&mut dec, Vec::as_slice(&header_buf))) {
                     Ok(p) => p,
@@ -1043,7 +1043,7 @@ pub fn h2_client_request(
                     let v = String::as_str(&pair.1);
                     if(k == ":status") {
                         match(v.parse_int()) {
-                            Some(code) => when(code >= 100 and { code <= 999 }) { resp_status = to(code) },
+                            Some(code) => if(code >= 100 and { code <= 999 }) { resp_status = to(code) };,
                             None => ()
                         }
                     } else if(k.len() > 0usize and { int(k.byte(0usize)) != 58 }) {
@@ -1051,18 +1051,18 @@ pub fn h2_client_request(
                     } else { () }
                 }
             };
-            when(not(collecting_headers) and { int_and(int(flags), int(h2_flag_end_stream())) != 0 }) {
+            if(not(collecting_headers) and { int_and(int(flags), int(h2_flag_end_stream())) != 0 }) {
                 done = true
-            }
+            };
         } else if(frame_type == h2_frame_data() and { fsid == stream_id }) {
             let chunk = match(strip_h2_payload_padding(flags, &payload, false)) { Ok(b) => b, Err(e) => return(Err(e), @h2_client_request) };
             let clen = Vec::len(&chunk);
             Vec::extend_from_slice(&mut resp_body, Vec::as_slice(&chunk));
-            when(clen > 0usize) {
+            if(clen > 0usize) {
                 discard(h2_write_frame(conn, &h2_window_update(0u32, to(int(clen)))));
                 discard(h2_write_frame(conn, &h2_window_update(stream_id, to(int(clen)))))
             };
-            when(int_and(int(flags), int(h2_flag_end_stream())) != 0) { done = true }
+            if(int_and(int(flags), int(h2_flag_end_stream())) != 0) { done = true };
         } else { () }
     };
 
@@ -1084,9 +1084,9 @@ pub fn h2_server_handshake(conn: i64) -> Result<(), HttpError> / {HttpNet} {
         Err(e) => return(Err(e), @h2_server_handshake)
     };
     for_n(want.len()) { i =>
-        when(*Vec::index(&got, i) != want[i]) {
+        if(*Vec::index(&got, i) != want[i]) {
             return(Err(HttpError::Protocol(String::from("invalid H2 client preface"))), @h2_server_handshake)
-        }
+        };
     };
     h2_write_frame(conn, &h2_settings_frame())
 }
@@ -1109,23 +1109,23 @@ pub fn h2_server_read_request(conn: i64, dec: &mut HpackTable) -> Result<Option<
         };
         let H2Frame { frame_type, flags, stream_id: fsid, payload } = frame;
         if(frame_type == h2_frame_settings()) {
-            when(int_and(int(flags), int(h2_flag_ack())) == 0) {
+            if(int_and(int(flags), int(h2_flag_ack())) == 0) {
                 discard(h2_write_frame(conn, &h2_settings_ack()))
-            }
+            };
         } else if(frame_type == h2_frame_ping()) {
-            when(int_and(int(flags), int(h2_flag_ack())) == 0) {
+            if(int_and(int(flags), int(h2_flag_ack())) == 0) {
                 discard(h2_write_frame(conn, &h2_ping_ack(Vec::as_slice(&payload))))
-            }
+            };
         } else if(frame_type == h2_frame_goaway()) {
             return(Ok(None), @h2_server_read_request)
         } else if(frame_type == h2_frame_headers() or { frame_type == h2_frame_continuation() }) {
-            when(target_sid == 0u32) { target_sid = fsid };
-            when(fsid == target_sid) {
+            if(target_sid == 0u32) { target_sid = fsid };
+            if(fsid == target_sid) {
                 let frag = if(frame_type == h2_frame_headers()) {
                     match(strip_h2_payload_padding(flags, &payload, true)) { Ok(b) => b, Err(e) => return(Err(e), @h2_server_read_request) }
                 } else { payload };
                 Vec::extend_from_slice(&mut header_buf, Vec::as_slice(&frag));
-                when(int_and(int(flags), int(h2_flag_end_headers())) != 0) {
+                if(int_and(int(flags), int(h2_flag_end_headers())) != 0) {
                     have_headers = true;
                     let pairs = match(hpack_decode_block(dec, Vec::as_slice(&header_buf))) {
                         Ok(p) => p,
@@ -1144,19 +1144,19 @@ pub fn h2_server_read_request(conn: i64, dec: &mut HpackTable) -> Result<Option<
                         } else { () }
                     }
                 };
-                when(have_headers and { int_and(int(flags), int(h2_flag_end_stream())) != 0 }) {
+                if(have_headers and { int_and(int(flags), int(h2_flag_end_stream())) != 0 }) {
                     done = true
-                }
-            }
+                };
+            };
         } else if(frame_type == h2_frame_data() and { target_sid > 0u32 } and { fsid == target_sid }) {
             let chunk = match(strip_h2_payload_padding(flags, &payload, false)) { Ok(b) => b, Err(e) => return(Err(e), @h2_server_read_request) };
             let clen = Vec::len(&chunk);
             Vec::extend_from_slice(&mut body, Vec::as_slice(&chunk));
-            when(clen > 0usize) {
+            if(clen > 0usize) {
                 discard(h2_write_frame(conn, &h2_window_update(0u32, to(int(clen)))));
                 discard(h2_write_frame(conn, &h2_window_update(target_sid, to(int(clen)))))
             };
-            when(int_and(int(flags), int(h2_flag_end_stream())) != 0) { done = true }
+            if(int_and(int(flags), int(h2_flag_end_stream())) != 0) { done = true };
         } else { () }
     };
 
@@ -1181,9 +1181,9 @@ pub fn h2_server_send_response(conn: i64, stream_id: u32, resp: &Response) -> Re
         let h = Vec::index(items, hi);
         let lk = to_lower_str(String::as_str(&h.name));
         let lks = String::as_str(&lk);
-        when(lks != "connection" and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
+        if(lks != "connection" and { lks != "keep-alive" } and { lks != "transfer-encoding" } and { lks != "upgrade" }) {
             Vec::push(&mut hlist, (lk, clone(&h.value)))
-        }
+        };
     };
     let has_body = Vec::len(&resp.body) > 0usize;
     let hblock = hpack_encode_headers(&hlist);

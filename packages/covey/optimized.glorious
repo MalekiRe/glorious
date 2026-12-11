@@ -78,8 +78,8 @@ fn main() -> i64 {
     let mut kept = true;
     for(0..32) { i => discard(world.insert(entities[i as usize], Tag(i))); };
     for(0..32) { i =>
-        match(world.remove<Tag>(entities[i as usize])) { Some(t) => when(t.0 != i) { kept = false }, None => kept = false };
-        match(world.get<Number>(entities[i as usize])) { Some(n) => when(n.0 != i) { kept = false }, None => kept = false };
+        match(world.remove<Tag>(entities[i as usize])) { Some(t) => if(t.0 != i) { kept = false };, None => kept = false };
+        match(world.get<Number>(entities[i as usize])) { Some(n) => if(n.0 != i) { kept = false };, None => kept = false };
 };
     flag(kept);
     let stale = entities[7];

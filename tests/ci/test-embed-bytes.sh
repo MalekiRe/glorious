@@ -229,7 +229,7 @@ fn main() / {Console} {
     let mut csum = 0u64;
     for_n(BLOB32K.len()) { i =>
         let expect = ((i * 73 + 19) % 256) as u8;
-        when(BLOB32K[i] != expect) { ok32k = false };
+        if(BLOB32K[i] != expect) { ok32k = false };
         csum = csum + (BLOB32K[i] as u64)
     };
     let mut out = String::new();
@@ -299,7 +299,7 @@ fn main() / {Console} {
     let s2 = decode_to_string(obf_vec.as_slice(), XOR_KEY);
     let mut fixed_ok = true;
     for_n(16) { i =>
-        when(int_xor(OBF_FIXED[i], XOR_KEY) != s1.as_bytes()[i]) { fixed_ok = false }
+        if(int_xor(OBF_FIXED[i], XOR_KEY) != s1.as_bytes()[i]) { fixed_ok = false };
     };
     let same = s1.as_str() == s2.as_str();
     let mut out = String::new();

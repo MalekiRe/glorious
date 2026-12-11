@@ -190,12 +190,12 @@ fn spawn_entity(
 
 fn despawn_entity(world: &mut ArenaWorld, slot: usize) {
     let k = world.kind.data[slot];
-    when(k != KIND_FREE) {
+    if(k != KIND_FREE) {
         world.kind.data[slot] = KIND_FREE;
         world.active_count = world.active_count - 1i32;
-        when(k == KIND_ENEMY) { world.enemy_count = world.enemy_count - 1i32 };
+        if(k == KIND_ENEMY) { world.enemy_count = world.enemy_count - 1i32 };
         Vec::push(&mut world.free_stack, slot as u32)
-    }
+    };
 }
 
 fn emit_sparks(world: &mut ArenaWorld, x: f32, y: f32, count: i32, base_col: u32) {
@@ -306,10 +306,10 @@ fn sys_player_input(world: &mut ArenaWorld, dt: f32) {
         }
     };
 
-    when(world.shield_flash > 0.0f32) {
+    if(world.shield_flash > 0.0f32) {
         world.shield_flash = world.shield_flash - dt * 2.5f32;
-        when(world.shield_flash < 0.0f32) { world.shield_flash = 0.0f32 }
-    }
+        if(world.shield_flash < 0.0f32) { world.shield_flash = 0.0f32 };
+    };
 }
 
 fn sys_wave_director(world: &mut ArenaWorld, dt: f32) {
@@ -372,7 +372,7 @@ fn sys_wave_director(world: &mut ArenaWorld, dt: f32) {
     };
 
     // Periodic homing seekers (amber/coral)
-    when(world.wave_timer > 0.35f32) {
+    if(world.wave_timer > 0.35f32) {
         world.wave_timer = 0.0f32;
         let homing_n = if(world.target_entities >= 5000i32) { 4i32 } else { 2i32 };
         let mut h = 0i32;
@@ -382,7 +382,7 @@ fn sys_wave_director(world: &mut ArenaWorld, dt: f32) {
             let _ = spawn_entity(world, KIND_HOMING, hx, hy, if(h % 2i32 == 0i32) { 70.0f32 } else { -70.0f32 }, 40.0f32, 4.6f32, 1.0f32, rgba(255u32, 200u32, 60u32, 255u32), 0.0f32);
             h = h + 1i32
         }
-    }
+    };
 }
 
 fn sys_integrate_and_collide(world: &mut ArenaWorld, dt: f32) {
@@ -428,21 +428,21 @@ fn sys_integrate_and_collide(world: &mut ArenaWorld, dt: f32) {
                     let phase = world.aux.data[i] + dt * 2.1f32;
                     world.aux.data[i] = phase;
                     vx = vx + fast_sin(phase) * 45.0f32 * dt;
-                    when(x < 16.0f32) { vx = f32_abs(vx) + 25.0f32 };
-                    when(x > wf - 16.0f32) { vx = 0.0f32 - f32_abs(vx) - 25.0f32 };
+                    if(x < 16.0f32) { vx = f32_abs(vx) + 25.0f32 };
+                    if(x > wf - 16.0f32) { vx = 0.0f32 - f32_abs(vx) - 25.0f32 };
                     if(y > hf * 0.45f32) { vy = 0.0f32 - f32_abs(vy) }
-                    else { when(y < 16.0f32) { vy = f32_abs(vy) + 8.0f32 } };
+                    else { if(y < 16.0f32) { vy = f32_abs(vy) + 8.0f32 }; };
                     world.vel_x.data[i] = vx;
                     world.vel_y.data[i] = vy;
                     Vec::push(&mut enemy_slots, i)
                 } else {
-                    when(k == KIND_SPARK) {
+                    if(k == KIND_SPARK) {
                         let drag = 1.0f32 - dt * 2.2f32;
                         vx = vx * drag;
                         vy = vy * drag;
                         world.vel_x.data[i] = vx;
                         world.vel_y.data[i] = vy
-                    }
+                    };
                 };
 
                 x = x + vx * dt;
@@ -454,19 +454,19 @@ fn sys_integrate_and_collide(world: &mut ArenaWorld, dt: f32) {
                 if(x < -12.0f32 or { x > wf + 12.0f32 } or { y < -12.0f32 } or { y > hf + 12.0f32 }) {
                     despawn_entity(world, i)
                 } else {
-                    when(k == KIND_ENEMY_BULLET or { k == KIND_HOMING }) {
+                    if(k == KIND_ENEMY_BULLET or { k == KIND_HOMING }) {
                         // Check player grazing / shield hit
                         let dx = x - px;
                         let dy = y - py;
                         let d2 = dx * dx + dy * dy;
-                        when(d2 < 32.0f32) {
+                        if(d2 < 32.0f32) {
                             despawn_entity(world, i);
                             world.shield_flash = 1.0f32;
                             if(world.player_hp > 10i32) { world.player_hp = world.player_hp - 1i32 }
                             else { world.player_hp = 100i32 };
                             emit_sparks(world, px, py, 6i32, rgba(80u32, 235u32, 255u32, 255u32))
-                        }
-                    }
+                        };
+                    };
                 }
             }
         };
@@ -475,20 +475,20 @@ fn sys_integrate_and_collide(world: &mut ArenaWorld, dt: f32) {
 
     // Player shots vs Enemies
     let ne = enemy_slots.len();
-    when(ne > 0) {
+    if(ne > 0) {
         let mut s = 0usize;
         while({ s < limit }) {
-            when(world.kind.data[s] == KIND_PLAYER_SHOT) {
+            if(world.kind.data[s] == KIND_PLAYER_SHOT) {
                 let sx = world.pos_x.data[s];
                 let sy = world.pos_y.data[s];
                 let mut e_idx = 0usize;
                 let mut hit = false;
                 while({ e_idx < ne and { not(hit) } }) {
                     let ei = enemy_slots[e_idx];
-                    when(world.kind.data[ei] == KIND_ENEMY) {
+                    if(world.kind.data[ei] == KIND_ENEMY) {
                         let dx = sx - world.pos_x.data[ei];
                         let dy = sy - world.pos_y.data[ei];
-                        when(dx * dx + dy * dy < 85.0f32) {
+                        if(dx * dx + dy * dy < 85.0f32) {
                             hit = true;
                             despawn_entity(world, s);
                             let rem = world.hp.data[ei] - 1.0f32;
@@ -506,14 +506,14 @@ fn sys_integrate_and_collide(world: &mut ArenaWorld, dt: f32) {
                                 world.score = world.score + 15i64;
                                 emit_sparks(world, sx, sy, 3i32, rgba(110u32, 245u32, 255u32, 255u32))
                             }
-                        }
+                        };
                     };
                     e_idx = e_idx + 1
                 }
             };
             s = s + 1
         }
-    }
+    };
 }
 
 fn sys_render_rgba(world: &mut ArenaWorld) {
@@ -621,13 +621,13 @@ fn sys_render_rgba(world: &mut ArenaWorld) {
                         world.fb[idx] = rgba(45u32, 225u32, 255u32, 255u32)
                     }
                 } else {
-                    when(world.shield_flash > 0.05f32) {
+                    if(world.shield_flash > 0.05f32) {
                         let r2 = dx * dx + dy * dy;
-                        when(r2 >= 25i32 and { r2 <= 38i32 }) {
+                        if(r2 >= 25i32 and { r2 <= 38i32 }) {
                             let s = (world.shield_flash * 220.0f32) as u32;
                             add_pixel(&mut world.fb, idx, s, s, 255u32)
-                        }
-                    }
+                        };
+                    };
                 }
             };
             dx = dx + 1i32
@@ -699,8 +699,8 @@ pub extern "C" fn set_input(ctx_ptr: i32, mx: f32, my: f32, mouse_active: i32, k
 pub extern "C" fn set_target_entities(ctx_ptr: i32, target: i32) {
     let world = world_mut(ctx_ptr);
     let mut t = target;
-    when(t < 200i32) { t = 200i32 };
-    when(t > 10000i32) { t = 10000i32 };
+    if(t < 200i32) { t = 200i32 };
+    if(t > 10000i32) { t = 10000i32 };
     world.target_entities = t;
     // Immediately burst-populate spiral rings if scaling UP so the user feels instant impact
     let wf = world.w as f32;
@@ -728,14 +728,14 @@ pub extern "C" fn trigger_nova(ctx_ptr: i32) {
     let mut cleared = 0i32;
     for_n(limit) { i =>
         let k = world.kind.data[i];
-        when(k == KIND_ENEMY_BULLET or { k == KIND_HOMING }) {
+        if(k == KIND_ENEMY_BULLET or { k == KIND_HOMING }) {
             let dx = world.pos_x.data[i] - px;
             let dy = world.pos_y.data[i] - py;
-            when(dx * dx + dy * dy < 14400.0f32) {
+            if(dx * dx + dy * dy < 14400.0f32) {
                 despawn_entity(world, i);
                 cleared = cleared + 1i32
-            }
-        }
+            };
+        };
     };
     world.score = world.score + (cleared as i64) * 5i64;
     emit_sparks(world, px, py, 64i32, rgba(70u32, 250u32, 255u32, 255u32));
@@ -792,8 +792,8 @@ pub extern "C" fn get_hp(ctx_ptr: i32) -> i32 {
 
 #[export_name = "destroy"]
 pub extern "C" fn destroy(ctx_ptr: i32) {
-    when(ctx_ptr != 0i32) {
+    if(ctx_ptr != 0i32) {
         let _old = unsafe { std::ptr::read(from_addr<ArenaWorld>(ctx_ptr as usize)) };
         unsafe { mem_free(ctx_ptr as usize) }
-    }
+    };
 }

@@ -62,10 +62,10 @@ fn prefix_len(text: &str) -> usize {
     } else if(n >= 2 and { text.byte(0) == 92u8 } and { text.byte(1) == 92u8 }) {
         let mut i = 2usize;
         while({ i < n and { not(is_sep(text.byte(i))) } }) { i = i + 1 };
-        when(i < n and { is_sep(text.byte(i)) }) {
+        if(i < n and { is_sep(text.byte(i)) }) {
             let mut j = i + 1;
             while({ j < n and { not(is_sep(text.byte(j))) } }) { j = j + 1 };
-            when(j > i + 1) { i = j }
+            if(j > i + 1) { i = j };
         };
         i
     } else {
@@ -131,11 +131,11 @@ fn parts_of(text: &str) -> Vec<(i64, usize, usize)> {
     let plen = prefix_len(text);
     let mut i = 0usize;
     let mut has_root = false;
-    when(plen > 0) {
+    if(plen > 0) {
         Vec::push(&mut out, (4, 0, plen));
         i = plen
     };
-    when(i < n and { is_sep(text.byte(i)) }) {
+    if(i < n and { is_sep(text.byte(i)) }) {
         Vec::push(&mut out, (0, i, i + 1));
         i = i + 1;
         has_root = true
@@ -144,16 +144,16 @@ fn parts_of(text: &str) -> Vec<(i64, usize, usize)> {
         while({ i < n and { is_sep(text.byte(i)) } }) { i = i + 1 };
         let start = i;
         while({ i < n and { not(is_sep(text.byte(i))) } }) { i = i + 1 };
-        when(i > start) {
+        if(i > start) {
             let name = text.slice(start, i);
             if(name == ".") {
-                when(start == plen and { not(has_root) }) {
+                if(start == plen and { not(has_root) }) {
                     Vec::push(&mut out, (1, start, i))
-                }
+                };
             } else {
                 Vec::push(&mut out, (if(name == "..") { 2 } else { 3 }, start, i))
             }
-        }
+        };
     };
     out
 }
@@ -295,7 +295,7 @@ impl<'a> Path<'a> {
         loop {
             match(DoubleEndedIterator::next_back(&mut theirs)) {
                 Some(c) => match(DoubleEndedIterator::next_back(&mut mine)) {
-                    Some(d) => when(not(component_same(c, d))) { return(false, @ends_with) },
+                    Some(d) => if(not(component_same(c, d))) { return(false, @ends_with) };,
                     None => return(false, @ends_with)
                 },
                 None => return(true, @ends_with)
@@ -332,23 +332,23 @@ fn normalize_text(text: &str) -> PathBuf {
                         if(slen > 0 and { not(stack[slen - 1].0) }) {
                             discard(Vec::pop(&mut stack))
                         } else {
-                            when(not(has_root)) {
+                            if(not(has_root)) {
                                 Vec::push(&mut stack, (true, ".."))
-                            }
+                            };
                         },
                     (_, s, e) => Vec::push(&mut stack, (false, text.slice(s, e)))
                 }
         };
         let mut out = String::new();
-        when(prefix) { pr => String::push_str(&mut out, pr) };
-        when(has_root) { String::push_str(&mut out, sep) };
+        if(prefix) { pr => String::push_str(&mut out, pr) };
+        if(has_root) { String::push_str(&mut out, sep) };
         let m = Vec::len(&stack);
         for(0..m) {
             i =>
-                when(i > 0) { String::push_str(&mut out, sep) };
+                if(i > 0) { String::push_str(&mut out, sep) };
                 String::push_str(&mut out, stack[i].1)
         };
-        when(String::len(&out) == 0) { String::push_str(&mut out, ".") };
+        if(String::len(&out) == 0) { String::push_str(&mut out, ".") };
         PathBuf { text: out }
     }
 }
@@ -375,7 +375,7 @@ fn components_after<'a, 'b>(p: Path<'a>, base: Path<'b>) -> Option<Components<'a
     loop {
         match(Iterator::next(&mut theirs)) {
             Some(c) => match(Iterator::next(&mut mine)) {
-                Some(d) => when(not(component_same(c, d))) { return(None, @components_after) },
+                Some(d) => if(not(component_same(c, d))) { return(None, @components_after) };,
                 None => return(None, @components_after)
             },
             None => break(())
@@ -409,9 +409,9 @@ fn paths_equal<'a>(a: Path<'a>, b: Path<'a>) -> Bool {
     } else {
         for(0..n) {
             i =>
-                when(not(component_same(component_of(a.text, x[i]), component_of(b.text, y[i])))) {
+                if(not(component_same(component_of(a.text, x[i]), component_of(b.text, y[i])))) {
                     return(false, @paths_equal)
-                }
+                };
         };
         true
     }
@@ -459,10 +459,10 @@ impl PathBuf {
             let n = String::len(&p.text);
             let cur = String::as_str(&p.text);
             let bare_drive = n == 2 and { prefix_len(cur) == 2 };
-            when(n > 0 and { not(is_sep(cur.byte(n - 1))) } and { not(bare_drive) }) {
+            if(n > 0 and { not(is_sep(cur.byte(n - 1))) } and { not(bare_drive) }) {
                 let sep = preferred_sep(cur);
                 String::push_str(&mut p.text, sep)
-            }
+            };
         };
         String::push_str(&mut p.text, more)
     }
@@ -479,7 +479,7 @@ impl PathBuf {
     }
     // Its last name made another (put after it where it has none).
     pub fn set_file_name(p: &mut Self, name: &str) {
-        when(Path::file_name(PathBuf::as_path(&*p)).is_some()) {
+        if(Path::file_name(PathBuf::as_path(&*p)).is_some()) {
             discard(PathBuf::pop(p))
         };
         PathBuf::push(p, name)
@@ -500,7 +500,7 @@ impl PathBuf {
         match(end) {
             Some(n) =>
                 String::truncate(&mut p.text, n);
-                when(ext.len() > 0) {
+                if(ext.len() > 0) {
                     String::push_str(&mut p.text, ".");
                     String::push_str(&mut p.text, ext)
                 };

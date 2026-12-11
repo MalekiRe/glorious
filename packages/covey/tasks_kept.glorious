@@ -54,7 +54,7 @@ fn positioned<S>(world: AsyncWorld<S>) -> AsyncWorld<S> / {Console, Bridge<S>}
     let spawned = match(bridge(&mut world, Update, spawn_player)) { Ok(e) => e, Err(_) => Entity::PLACEHOLDER };
     // The same emit: the spawn is done already.
     let health = match(bridge(&mut world, Update, first_health)) { Ok(h) => h, Err(_) => None };
-    match(health) { Some((e, h)) => when(if(e == spawned) { h == 10 } else { false }) { say("task") }, None => () };
+    match(health) { Some((e, h)) => if(if(e == spawned) { h == 10 } else { false }) { say("task") };, None => () };
     world
 }
 

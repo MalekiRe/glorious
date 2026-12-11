@@ -503,7 +503,7 @@ fn consume(s: Spy) / Console { say(1000 + s.id) }
 fn early_ret(flag: Bool, p: Holder) -> i64 / Console {
     let h = Holder { d: Spy { id: 20 } };
     let t = (Spy { id: 21 }, Spy { id: 22 });
-    when(flag) { return(42, @early_ret) };
+    if(flag) { return(42, @early_ret) };
     99
 }
 fn main() {
@@ -534,7 +534,7 @@ fn main() {
         @brk {
             while({ i < 5 }) {
                 let h = Holder { d: Spy { id: 30 + i } };
-                when(i == 1) { @brk(()) };
+                if(i == 1) { @brk(()) };
                 i = i + 1
             }
         }
@@ -600,7 +600,7 @@ fn mk_bag(seed: i64) -> Bag {
 fn drop_unused_bag(b: Bag) -> usize { b.items.len() }
 fn early_bag(flag: Bool) -> usize {
     let b = mk_bag(10);
-    when(flag) { return(b.items.len(), @early_bag) };
+    if(flag) { return(b.items.len(), @early_bag) };
     0
 }
 fn main() {

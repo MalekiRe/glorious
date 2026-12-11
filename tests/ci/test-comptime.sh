@@ -123,10 +123,10 @@ fn build_primes() -> [i64; 10] {
         let mut is_p = true;
         let mut d = 2;
         while({ d * d <= cand }) {
-            when(cand % d == 0) { is_p = false };
+            if(cand % d == 0) { is_p = false };
             d = d + 1
         };
-        when(is_p) { out[found] = cand; found = found + 1 };
+        if(is_p) { out[found] = cand; found = found + 1 };
         cand = cand + 1
     };
     out
@@ -393,7 +393,7 @@ fn serialize_struct<T>(v: &T) -> String {
     out.push_str("{");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push_str(", ") };
+        if(not(first)) { out.push_str(", ") };
         first = false;
         out.push_str(name);
         out.push_str(":");
@@ -410,7 +410,7 @@ fn serialize_debug<T>(v: &T) -> String {
     out.push_str("(");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { out.push_str(", ") };
+        if(not(first)) { out.push_str(", ") };
         first = false;
         out.push_str(name);
         out.push_str("=");

@@ -30,7 +30,7 @@ enum Status { Ready, Busy(u32), Failed(String) }
 if(a > 0) { "pos" } else { "non-pos" }
 if(not(ready)) { wait() };            // Statement-position `if`: no `else { () }` needed!
 if(is_vip) { commit_fast(tx) } or { if(ok) { commit(tx) } } else { rollback(tx) }
-when(opt) { v => println(v) }
+if(opt) { v => println(v) };
 let port = env_port() and { s => parse_u16(s) } or { fallback } else { 8080u16 };
 let val = fallible().?(@my_fn);       // Postfix `.?(@label)` with automatic `From` conversion
 match(status) {

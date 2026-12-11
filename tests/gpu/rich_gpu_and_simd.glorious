@@ -47,7 +47,7 @@ fn identity_generic<T>(v: T) -> T { v }
 #[gpu_kernel]
 pub fn rich_vec3_poly(inp: u64, out: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let base = (i * 3u32) as u64;
         let v = unsafe {
             Vec3 {
@@ -61,7 +61,7 @@ pub fn rich_vec3_poly(inp: u64, out: u64, n: u32) {
         let d = dot3_inline(w, dir);
         let r = eval_poly_noinline(d, 0.25f32, 1.5f32, -2.0f32);
         unsafe { gpu_st_global_f32(out, i as u64, r) }
-    }
+    };
 }
 
 fn close(a: f32, b: f32) -> Bool {
@@ -81,10 +81,10 @@ fn main() {
     run_host({
         // ---- Part A: Richer GPU Kernels (structs, generics, #[inline(always)] vs #[inline(never)] PTX .func)
         let ptx = gpu_embedded_ptx();
-        when(not(ptx.contains(".func ")) or { not(ptx.contains("eval_poly_noinline")) }) {
+        if(not(ptx.contains(".func ")) or { not(ptx.contains("eval_poly_noinline")) }) {
             eprintln("FAIL: expected #[inline(never)] PTX `.func eval_poly_noinline`!"); exit(2i32)
         };
-        when(ptx.contains("dot3_inline")) {
+        if(ptx.contains("dot3_inline")) {
             eprintln("FAIL: #[inline(always)] `dot3_inline` was not inlined in PTX!"); exit(3i32)
         };
 
@@ -109,7 +109,7 @@ fn main() {
             let (x, y, z) = (hin[i * 3], hin[i * 3 + 1], hin[i * 3 + 2]);
             let d = (x * 2.0f32 + 1.0f32) * 1.0f32 + (y * 2.0f32 + 2.0f32) * 2.0f32 + (z * 2.0f32 + 3.0f32) * 3.0f32;
             let exp = (0.25f32 * d + 1.5f32) * d - 2.0f32;
-            when(not(close(hout[i], exp))) { ok_gpu = false }
+            if(not(close(hout[i], exp))) { ok_gpu = false };
         };
         let _ = din.free(); let _ = dout.free(); let _ = m.unload(); let _ = ctx.destroy();
         if(not(ok_gpu)) { eprintln("FAIL: rich_vec3_poly GPU mismatch!"); exit(5i32) };
@@ -125,7 +125,7 @@ fn main() {
         let vfma = va.fma(vb, vc);
         let vdot = va.dot(vb);
         let vsum = vc.sum();
-        when(not(close(vadd.get(0), 3.5f32)) or { not(close(vsub.get(1), -2.5f32)) } or { not(close(vmul.get(2), -3.25f32)) }
+        if(not(close(vadd.get(0), 3.5f32)) or { not(close(vsub.get(1), -2.5f32)) } or { not(close(vmul.get(2), -3.25f32)) }
              or { not(close(vfma.get(3), 41.0f32)) } or { not(close(vdot, -0.25f32)) } or { not(close(vsum, 100.0f32)) }) {
             eprintln("FAIL: F32x4 SSE2 mismatch!"); exit(6i32)
         };
@@ -137,16 +137,16 @@ fn main() {
         let mut ok8 = true;
         for_n(8) { i =>
             let exp = a8.get(i) * b8.get(i) + 10.0f32;
-            when(not(close(f8.get(i), exp))) { ok8 = false }
+            if(not(close(f8.get(i), exp))) { ok8 = false };
         };
-        when(not(ok8) or { not(close(a8.dot(b8), 98.0f32)) }) { eprintln("FAIL: F32x8 AVX2+FMA3 mismatch!"); exit(7i32) };
+        if(not(ok8) or { not(close(a8.dot(b8), 98.0f32)) }) { eprintln("FAIL: F32x8 AVX2+FMA3 mismatch!"); exit(7i32) };
 
         let x32 = F32x32::iota();
         let y32 = F32x32::splat(2.0f32);
         let z32 = F32x32::splat(1.0f32);
         let r32 = x32.fma(y32, z32);
         // sum_{i=0..31} (2*i + 1) = 32^2 = 1024.0
-        when(not(close(r32.reduce_sum(), 1024.0f32))) { eprintln("FAIL: F32x32 AVX2+FMA3 mismatch!"); exit(8i32) };
+        if(not(close(r32.reduce_sum(), 1024.0f32))) { eprintln("FAIL: F32x32 AVX2+FMA3 mismatch!"); exit(8i32) };
         println("PASS [4B]: Hardware CPU SIMD (SSE2 F32x4 + AVX2/FMA3 F32x8 + accelerated F32x32, bit-exact!)")
     })
 }

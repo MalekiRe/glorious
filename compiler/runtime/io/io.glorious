@@ -99,7 +99,7 @@ unsafe fn skip_lay(at: usize, pos: &mut usize) {
         let _ = dec_nat(at, pos);
         skip_fields(at, pos)
     } else if(tag == 2u8 or { tag == 8u8 } or { tag == 9u8 }) {
-        when(tag == 8u8 or { tag == 9u8 }) {
+        if(tag == 8u8 or { tag == 9u8 }) {
             let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); let _ = dec_nat(at, pos); ()
         };
         let nc = dec_nat(at, pos) as usize;
@@ -189,7 +189,7 @@ pub extern "C" fn glo3_start_exp(
 ) -> i32 {
     unsafe {
         let _ = init_tables(ptr_address(names), names_len, ptr_address(boxes), boxes_len);
-        when(argc > 1i32 and { ptr_address(argv) != 0 }) {
+        if(argc > 1i32 and { ptr_address(argv) != 0 }) {
             w_usize(st_at(OFF_IO_IN_PTR), ptr_address(argv) + 8);
             w_usize(st_at(OFF_IO_IN_HEAD), 0);
             w_usize(st_at(OFF_IO_IN_LEN), (argc - 1i32) as usize)
@@ -222,11 +222,11 @@ pub extern "C" fn glo3_start_exp(
 #[export_name = "glo3_enter"]
 pub extern "C" fn glo3_enter_exp(names: *const u8, names_len: i64, boxes: *const u8, boxes_len: i64) {
     unsafe {
-        when(init_tables(ptr_address(names), names_len, ptr_address(boxes), boxes_len)) {
+        if(init_tables(ptr_address(names), names_len, ptr_address(boxes), boxes_len)) {
             on_overflow()
         };
         let tls = tls_get();
-        when(r_usize(tls + TLS_THREAD_LOW) == 0) { note_stack() }
+        if(r_usize(tls + TLS_THREAD_LOW) == 0) { note_stack() };
     }
 }
 
@@ -323,7 +323,7 @@ unsafe fn ctor_name_is(tag: u64, want: &str) -> Bool {
             let mut i = 0;
             let mut eq = true;
             while({ eq and { i < len } }) {
-                when(r_u8(ptr + i) != wb[i]) { eq = false };
+                if(r_u8(ptr + i) != wb[i]) { eq = false };
                 i = i + 1
             };
             eq
@@ -417,7 +417,7 @@ unsafe fn deref_boxes(mut at: usize, mut desc: usize) -> (usize, usize, Bool, u6
 // UTF-8 characters into `buf` (quoted if `quote` is true). Returns `true` if `Str`.
 unsafe fn try_show_str(buf: usize, at0: usize, desc0: usize, quote: Bool) -> Bool {
     let start_len = r_usize(buf + 8);
-    when(quote) { raw_buf_push_byte(buf, 34u8) };
+    if(quote) { raw_buf_push_byte(buf, 34u8) };
     let mut at = at0;
     let mut desc = desc0;
     let mut ok = false;
@@ -472,7 +472,7 @@ unsafe fn try_show_str(buf: usize, at0: usize, desc0: usize, quote: Bool) -> Boo
         }
     };
     if(ok) {
-        when(quote) { raw_buf_push_byte(buf, 34u8) };
+        if(quote) { raw_buf_push_byte(buf, 34u8) };
         true
     } else {
         w_usize(buf + 8, start_len);
@@ -486,7 +486,7 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
         let mut pos = fpos;
         let mut i = 0;
         while({ i < nf }) {
-            when(i > 0) { raw_buf_push_str(buf, ", ") };
+            if(i > 0) { raw_buf_push_str(buf, ", ") };
             let off = dec_nat(d, &mut pos) as usize;
             let fl = d + pos;
             skip_lay(d, &mut pos);
@@ -499,7 +499,7 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
         let mut pos = fpos;
         let mut i = 0;
         while({ i < nf }) {
-            when(i > 0) { raw_buf_push_str(buf, ", ") };
+            if(i > 0) { raw_buf_push_str(buf, ", ") };
             let off = dec_nat(d, &mut pos) as usize;
             let fl = d + pos;
             skip_lay(d, &mut pos);
@@ -517,12 +517,12 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
             raw_buf_push_byte(buf, 35u8);
             push_u128(buf, tag as u128)
         };
-        when(nf > 0) {
+        if(nf > 0) {
             raw_buf_push_byte(buf, 40u8);
             let mut pos = fpos;
             let mut i = 0;
             while({ i < nf }) {
-                when(i > 0) { raw_buf_push_str(buf, ", ") };
+                if(i > 0) { raw_buf_push_str(buf, ", ") };
                 let off = dec_nat(d, &mut pos) as usize;
                 let fl = d + pos;
                 skip_lay(d, &mut pos);
@@ -530,12 +530,12 @@ unsafe fn show_ctor(buf: usize, at: usize, tag: u64, d: usize, fpos: usize, nf: 
                 i = i + 1
             };
             raw_buf_push_byte(buf, 41u8)
-        }
+        };
     }
 }
 
 unsafe fn show_val(buf: usize, at0: usize, desc0: usize, inner: Bool) {
-    when(try_show_str(buf, at0, desc0, inner)) { return((), @show_val) };
+    if(try_show_str(buf, at0, desc0, inner)) { return((), @show_val) };
     let (at, desc, is_null, null_tag) = deref_boxes(at0, desc0);
     if(is_null) {
         show_ctor(buf, at, null_tag, desc, 0, 0)
@@ -595,7 +595,7 @@ pub extern "C" fn glo3_write_exp(at: *const u8, desc: *const u8) {
         let ptr = r_usize(bp);
         let len = r_usize(bp + 8);
         io_write_line(ptr, len);
-        when(ptr != 0) { free(ptr) }
+        if(ptr != 0) { free(ptr) };
     }
 }
 
@@ -608,8 +608,8 @@ pub extern "C" fn glo3_result_exp(at: *const u8, desc: *const u8) {
         let ptr = r_usize(bp);
         let len = r_usize(bp + 8);
         let is_unit = len == 2 and { r_u8(ptr) == 40u8 } and { r_u8(ptr + 1) == 41u8 };
-        when(not(is_unit)) { io_write_line(ptr, len) };
-        when(ptr != 0) { free(ptr) }
+        if(not(is_unit)) { io_write_line(ptr, len) };
+        if(ptr != 0) { free(ptr) };
     }
 }
 
@@ -640,7 +640,7 @@ unsafe fn decimal_parts(a: i128, p: i128) -> (Bool, i128, i128) {
             let mut digits = 0i128;
             while({ i < nl and { r_u8(tp + i) != 101u8 } and { r_u8(tp + i) != 69u8 } }) {
                 let c = r_u8(tp + i);
-                when(c >= 48u8 and { c <= 57u8 }) { digits = digits * 10i128 + ((c - 48u8) as i128) };
+                if(c >= 48u8 and { c <= 57u8 }) { digits = digits * 10i128 + ((c - 48u8) as i128) };
                 i = i + 1
             };
             if(i >= nl) { (false, 0i128, 0i128) } else {
@@ -651,7 +651,7 @@ unsafe fn decimal_parts(a: i128, p: i128) -> (Bool, i128, i128) {
                 let mut exp = 0i128;
                 while({ i < nl }) {
                     let c = r_u8(tp + i);
-                    when(c >= 48u8 and { c <= 57u8 }) { exp = exp * 10i128 + ((c - 48u8) as i128) };
+                    if(c >= 48u8 and { c <= 57u8 }) { exp = exp * 10i128 + ((c - 48u8) as i128) };
                     i = i + 1
                 };
                 let sexp = if(neg) { 0i128 - exp } else { exp };

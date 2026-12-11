@@ -964,7 +964,7 @@ impl<T> Vec<T> {
 fn vec_from_bytes(s: &[u8]) -> Vec<u8> {
     let n = s.len();
     let mut out: Vec<u8> = Vec::with_capacity(n);
-    when(n > 0) {
+    if(n > 0) {
         unsafe {
             mem_copy(ptr_mut_address(out.at), ptr_mut_address(s.at), n);
             vec_set_len(&mut out, n)

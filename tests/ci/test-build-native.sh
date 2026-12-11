@@ -405,7 +405,7 @@ fn main() {
         let profile = get_env("GLORIOUS_PROFILE");
         let pkg_name = get_env("GLORIOUS_PKG_NAME");
         let pkg_ver = get_env("GLORIOUS_PKG_VERSION");
-        when(out_dir.len() == 0 or { manifest_dir.len() == 0 } or { target.len() == 0 } or { profile.len() == 0 } or { pkg_name.as_str() != "bsdemo" } or { pkg_ver.as_str() != "1.2.3" }) {
+        if(out_dir.len() == 0 or { manifest_dir.len() == 0 } or { target.len() == 0 } or { profile.len() == 0 } or { pkg_name.as_str() != "bsdemo" } or { pkg_ver.as_str() != "1.2.3" }) {
             eprintln("missing or wrong GLORIOUS_* env vars");
             exit(1i32)
         };

@@ -275,13 +275,13 @@ pub fn gpu_vec_add_loop(a_ptr: u64, b_ptr: u64, out_ptr: u64, na: u32, nb: u32, 
     let a: GpuSlice<f32> = GpuSlice::new(a_ptr, na);
     let b: GpuSlice<f32> = GpuSlice::new(b_ptr, nb);
     let out: GpuMutSlice<f32> = GpuMutSlice::new(out_ptr, nout);
-    when(nb >= na and { nout >= na }) {
+    if(nb >= na and { nout >= na }) {
         let mut i: u32 = 0u32;
         while({ i < na }) {
             out.set(i, gpu_f32_add(a.get(i), b.get(i)));
             i = i + 1u32
         }
-    }
+    };
 }
 EOF
 

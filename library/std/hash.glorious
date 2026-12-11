@@ -240,7 +240,7 @@ impl<K, V> HashMap<K, V> {
         let base = ptr_mut_address(Vec::as_mut_ptr(&value.tags));
         unsafe {
             ptr_write(int_wrapping_add(base, i), 8, t);
-            when(i < 8) { ptr_write(int_wrapping_add(base, int_wrapping_add(HashMap::slots(&*value), i)), 8, t) }
+            if(i < 8) { ptr_write(int_wrapping_add(base, int_wrapping_add(HashMap::slots(&*value), i)), 8, t) };
         }
     }
     // The 8 tags from slot `i` on.
@@ -286,10 +286,10 @@ impl<K, V> HashMap<K, V> {
                 if(query_eq(key, HashMap::key_at(value, at))) { found = Ok(at); going = false }
                 else { m = int_and(m, int_wrapping_add(m, all_ones())) }
             };
-            when(going) {
+            if(going) {
                 if(e != 0u64) { found = Err(int_and(int_wrapping_add(i, lowest_byte(e)), mask)); going = false }
                 else { i = int_and(int_wrapping_add(i, 8), mask); g = HashMap::group(value, i) }
-            }
+            };
         };
         found
     }

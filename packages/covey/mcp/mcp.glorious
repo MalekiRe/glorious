@@ -58,7 +58,7 @@ fn jvalue(cs: &Vec<char>, i: usize) -> (Json, usize) {
                 Vec::push(&mut items, v);
                 j = jskip(cs, k)
             };
-            when(jat(cs, j) == ',') { j = jskip(cs, j + 1) }
+            if(jat(cs, j) == ',') { j = jskip(cs, j + 1) };
         };
         (if(c == '[') { JArr(items) } else { JObj(fields) }, j + 1)
     } else if(c == '"') { let (t, j) = jstring(cs, i); (JStr(t), j) }
@@ -365,7 +365,7 @@ impl<S, L> Session<S, L> {
                 let entry = &session.recorded[i];
                 let (f, e, n, d) = (entry.0, entry.1, entry.2, &entry.3);
                 if(found.is_none() and { n == component.as_str() }) {
-                    match(number_in(d)) { Some(x) => when(meets(x, condition.as_str())) { found = Some(String::from("first at frame ") + f.to_string().as_str() + ": " + entity_text(e).as_str() + " " + n + " = " + value_text(d).as_str()) }, None => () }
+                    match(number_in(d)) { Some(x) => if(meets(x, condition.as_str())) { found = Some(String::from("first at frame ") + f.to_string().as_str() + ": " + entity_text(e).as_str() + " " + n + " = " + value_text(d).as_str()) };, None => () }
                 };
 };
             match(found) { Some(t) => Ok(t), None => Ok(String::from("never, over ") + session.frame.to_string().as_str() + " frames") }

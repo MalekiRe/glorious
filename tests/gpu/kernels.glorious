@@ -14,20 +14,20 @@ use std::gpu::{
 #[gpu_kernel]
 pub fn saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 // 2. 128-bit `.v4` vectorized SAXPY (`ld.global.v4.f32` + 4x `fma.rn.f32` + `st.global.v4.f32`).
 #[gpu_kernel]
 pub fn saxpy_v4(a: f32, x: u64, y: u64, n4: u32) {
     let i = global_id_x();
-    when(i < n4) {
+    if(i < n4) {
         unsafe {
             let (x0, x1, x2, x3) = gpu_ld_global_f32x4(x, i as u64);
             let (y0, y1, y2, y3) = gpu_ld_global_f32x4(y, i as u64);
@@ -37,7 +37,7 @@ pub fn saxpy_v4(a: f32, x: u64, y: u64, n4: u32) {
                 gpu_f32_fma(a, x2, y2), gpu_f32_fma(a, x3, y3)
             )
         }
-    }
+    };
 }
 
 // 3. Warp-level `shfl.sync.down.b32` butterfly reduction (32 lanes -> 1 sum per warp).
@@ -46,10 +46,10 @@ pub fn warp_sum(inp: u64, out: u64) {
     let i = global_id_x();
     let v = unsafe { gpu_ld_global_f32(inp, i as u64) };
     let s = warp_reduce_sum_f32(v);
-    when(gpu_lane_id() == 0u32) {
+    if(gpu_lane_id() == 0u32) {
         let w = i / 32u32;
         unsafe { gpu_st_global_f32(out, w as u64, s) }
-    }
+    };
 }
 
 // 4. Independent-warp async producer/consumer `SmemChannel` over hardware `mbarrier`!
@@ -60,7 +60,7 @@ pub fn warp_sum(inp: u64, out: u64) {
 #[gpu_kernel]
 pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
     let mut ch = SmemChannel::new(0u32, 2u32, 128u32);
-    when(gpu_tid_x() == 0u32) { ch.init(32u32, 32u32) };
+    if(gpu_tid_x() == 0u32) { ch.init(32u32, 32u32) };
     unsafe { gpu_syncthreads() };
     let wid = gpu_warp_id();
     let lane = gpu_lane_id();
@@ -75,7 +75,7 @@ pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
             SmemChannel::commit_produce(slot);
             t = t + 1u32
         }
-    } else when(wid == 1u32) {
+    } else { if(wid == 1u32) {
         let mut t = 0u32;
         while({ t < ntiles }) {
             let slot = SmemChannel::acquire_consume(&mut ch);
@@ -86,5 +86,5 @@ pub fn async_pipeline(inp: u64, out: u64, ntiles: u32) {
             SmemChannel::release_consume(slot);
             t = t + 1u32
         }
-    }
+    }; }
 }

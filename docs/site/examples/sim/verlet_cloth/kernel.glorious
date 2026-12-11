@@ -24,9 +24,9 @@ pub fn verlet_integrate_gpu(
     let ox_s: GpuMutSlice<f32> = GpuMutSlice::new(old_x, n);
     let oy_s: GpuMutSlice<f32> = GpuMutSlice::new(old_y, n);
     let pin: GpuSlice<u32> = GpuSlice::new(pinned, n);
-    when(i < n) {
+    if(i < n) {
         let is_pin = pin.get(i);
-        when(is_pin == 0u32) {
+        if(is_pin == 0u32) {
             let x = px.get(i);
             let y = py.get(i);
             let ox = ox_s.get(i);
@@ -47,6 +47,6 @@ pub fn verlet_integrate_gpu(
             oy_s.set(i, y);
             px.set(i, nx);
             py.set(i, ny)
-        }
-    }
+        };
+    };
 }

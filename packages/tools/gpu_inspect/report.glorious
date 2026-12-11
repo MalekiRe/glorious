@@ -86,15 +86,15 @@ pub fn inspect_spirv_bytes(bs: &Vec<u8>) -> (usize, String, usize) {
 pub fn inspect_wgsl_text(text: &str) -> (usize, usize) {
     let bs = text.as_bytes();
     let mut lines = if(bs.len() > 0) { 1usize } else { 0usize };
-    for_n(bs.len()) { i => when(int(bs[i]) == 10) { lines = lines + 1 } };
+    for_n(bs.len()) { i => if(int(bs[i]) == 10) { lines = lines + 1 }; };
     // Count `@compute` entries.
     let needle = "@compute".as_bytes();
     let mut entries = 0usize;
-    when(bs.len() >= needle.len()) {
+    if(bs.len() >= needle.len()) {
         let mut i = 0usize;
         let lim = bs.len() - needle.len();
         while({ i <= lim }) {
-            when(all_of(needle.len()) { j => bs[i + j] == needle[j] }) {
+            if(all_of(needle.len()) { j => bs[i + j] == needle[j] }) {
                 entries = entries + 1;
                 i = i + needle.len()
             };
@@ -134,7 +134,7 @@ fn finding_to_rich_diag(f: &Finding) -> RichDiag {
         else { Severity::Note };
     let mut rd = rich_diag(sev, f.code.as_str(), clone(&f.message));
     add_label(&mut rd, f.file_idx, f.start, f.end, clone(&f.primary_label), true);
-    when(f.has_sec) {
+    if(f.has_sec) {
         add_label(&mut rd, f.file_idx, f.sec_start, f.sec_end, clone(&f.sec_label), false)
     };
     add_note(&mut rd, clone(&f.note));
@@ -172,21 +172,21 @@ pub fn render_text_report(
     out.push('\n');
     push_c(&mut out, use_color, C_BOLD, "Targets:");
     out.push('\n');
-    when(targets.ptx_requested) {
+    if(targets.ptx_requested) {
         if(targets.ptx_ok) {
             push_parts(&mut out, ("  - PTX    : OK (", targets.ptx_bytes, " bytes, ", targets.ptx_kernels, " entry kernel(s))\n"))
         } else {
             push_parts(&mut out, ("  - PTX    : ERROR (", targets.ptx_err.as_str(), ")\n"))
         }
     };
-    when(targets.spirv_requested) {
+    if(targets.spirv_requested) {
         if(targets.spirv_ok) {
             push_parts(&mut out, ("  - SPIR-V : OK (", targets.spirv_bytes, " bytes, ", targets.spirv_words, " words, v", targets.spirv_version.as_str(), ", id_bound=", targets.spirv_bound, ")\n"))
         } else {
             push_parts(&mut out, ("  - SPIR-V : SKIPPED/ERR (", targets.spirv_err.as_str(), ")\n"))
         }
     };
-    when(targets.wgsl_requested) {
+    if(targets.wgsl_requested) {
         if(targets.wgsl_ok) {
             push_parts(&mut out, ("  - WGSL   : OK (", targets.wgsl_bytes, " bytes, ", targets.wgsl_lines, " lines, ", targets.wgsl_entries, " @compute entry(s))\n"))
         } else {
@@ -238,7 +238,7 @@ pub fn render_text_report(
             k.eff_local_bytes, " B local, ", k.eff_spill_stores, " B spill stores, ", k.eff_spill_loads, " B spill loads"
         ));
         push_c(&mut out, use_color, spill_col, spill_txt.as_str());
-        when(k.ptxas_used and { k.ptxas_cmem > 0 }) {
+        if(k.ptxas_used and { k.ptxas_cmem > 0 }) {
             push_parts(&mut out, ("  |  cmem: ", k.ptxas_cmem, " B"))
         };
         out.push('\n');
@@ -277,7 +277,7 @@ pub fn render_text_report(
         }
     };
 
-    when(all_diags.len() > 0) {
+    if(all_diags.len() > 0) {
         out.push('\n');
         push_c(&mut out, use_color, C_BOLD, "=== Diagnostics ===");
         out.push('\n');
@@ -430,7 +430,7 @@ pub fn render_json_report(
         // Hints
         out.push_str("      \"hints\": [");
         for_n(k.occ.hints.len()) { hi =>
-            when(hi > 0) { out.push_str(", ") };
+            if(hi > 0) { out.push_str(", ") };
             push_jstr(&mut out, k.occ.hints[hi].as_str())
         };
         out.push_str("],\n");
@@ -446,13 +446,13 @@ pub fn render_json_report(
             push_jstr(&mut out, f.message.as_str());
             out.push_str(", \"help\": "); push_jstr(&mut out, f.help.as_str());
             out.push_str("}");
-            when(fi + 1 < k.findings.len()) { out.push(',') };
+            if(fi + 1 < k.findings.len()) { out.push(',') };
             out.push('\n')
         };
         out.push_str("      ]\n");
 
         out.push_str("    }");
-        when(ki + 1 < kernels.len()) { out.push(',') };
+        if(ki + 1 < kernels.len()) { out.push(',') };
         out.push('\n')
     };
     out.push_str("  ]\n");

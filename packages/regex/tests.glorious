@@ -45,11 +45,11 @@ fn str_contains(hay: &str, needle: &str) -> Bool {
         let mut found = false;
         let limit = hb.len() - nb.len() + 1usize;
         for_n(limit) { i =>
-            when(not(found)) {
+            if(not(found)) {
                 let mut ok = true;
-                for_n(nb.len()) { j => when(hb[i + j] != nb[j]) { ok = false } };
-                when(ok) { found = true }
-            }
+                for_n(nb.len()) { j => if(hb[i + j] != nb[j]) { ok = false }; };
+                if(ok) { found = true };
+            };
         };
         found
     }
@@ -216,7 +216,7 @@ fn test_datetime(passed: &mut usize) / Console + Process {
     for_n(146097usize) { i =>
         let z = i as i64;
         let (y, m, d) = civil_from_days(z);
-        when(days_from_civil(y, m, d) != z) { cycle_ok = false }
+        if(days_from_civil(y, m, d) != z) { cycle_ok = false };
     };
     check("dt_hinnant_400yr_146097_day_roundtrip", cycle_ok, passed);
 

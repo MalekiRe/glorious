@@ -58,7 +58,7 @@ fn ext_field_key(type_name: &str, field_name: &str) -> u64 {
 }
 
 fn push_unique_s(v: &mut Vec<String>, s: String) {
-    when(not(s.is_empty()) and { not(any_of(v.len()) { i => v[i].as_str() == s.as_str() }) }) { Vec::push(v, s) }
+    if(not(s.is_empty()) and { not(any_of(v.len()) { i => v[i].as_str() == s.as_str() }) }) { Vec::push(v, s) };
 }
 
 fn parse_eff_set(row: &str) -> Vec<String> {
@@ -66,19 +66,19 @@ fn parse_eff_set(row: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
     let mut end = bs.len();
-    when(end >= 2 and { bs[0] == 123u8 } and { bs[end - 1] == 125u8 }) { start = 1; end = end - 1 };
-    when(start >= end) { return(out, @parse_eff_set) };
+    if(end >= 2 and { bs[0] == 123u8 } and { bs[end - 1] == 125u8 }) { start = 1; end = end - 1 };
+    if(start >= end) { return(out, @parse_eff_set) };
     let mut cur = start;
     for_range(start, end) { i =>
-        when(bs[i] == 44u8) {
+        if(bs[i] == 44u8) {
             let tok = row.slice(cur, i);
-            when(not(tok.is_empty())) { push_unique_s(&mut out, String::from(tok)) };
+            if(not(tok.is_empty())) { push_unique_s(&mut out, String::from(tok)) };
             cur = i + 1
-        }
+        };
     };
-    when(cur < end) {
+    if(cur < end) {
         let tok = row.slice(cur, end);
-        when(not(tok.is_empty())) { push_unique_s(&mut out, String::from(tok)) }
+        if(not(tok.is_empty())) { push_unique_s(&mut out, String::from(tok)) };
     };
     out
 }
@@ -175,7 +175,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                                         "` changed type from `", of.type_repr.as_str(), "` (", of.byte_size, "B) to `", nf.type_repr.as_str(), "` (", nf.byte_size, "B)"
                                     )))
                                 } else {
-                                    when(of.byte_offset != nf.byte_offset) { reordered = true };
+                                    if(of.byte_offset != nf.byte_offset) { reordered = true };
                                     Vec::push(&mut phys, (clone(&of.name), clone(&of.type_repr)))
                                 }
                         }
@@ -183,7 +183,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     for_n(ns.fields.len()) { j =>
                         let nf = &ns.fields[j];
                         let in_old = any_of(os.fields.len()) { fi => os.fields[fi].name.as_str() == nf.name.as_str() };
-                        when(not(in_old)) {
+                        if(not(in_old)) {
                             if(nf.byte_size > 8) {
                                 Vec::push(&mut rejections, str_cat((
                                     "REJECT [struct-added-field]: added field `", os.name.as_str(), ".", nf.name.as_str(),
@@ -196,14 +196,14 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                                     field_type: clone(&nf.type_repr), field_key: fk
                                 })
                             }
-                        }
+                        };
                     };
                     let unch = not(reordered) and { removed.len() == 0 } and { added.len() == 0 };
-                    when(not(unch)) {
+                    if(not(unch)) {
                         needs_adapt = true;
                         push_unique_s(&mut evolved_types, clone(&os.name));
-                        when(reordered) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` reordered fields -> preserving original physical offsets"))) };
-                        when(removed.len() > 0) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` removed ", removed.len(), " field(s) -> keeping inert padding"))) };
+                        if(reordered) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` reordered fields -> preserving original physical offsets"))) };
+                        if(removed.len() > 0) { Vec::push(&mut notes, str_cat(("LAYOUT [zero-move]: struct `", os.name.as_str(), "` removed ", removed.len(), " field(s) -> keeping inert padding"))) };
                         for_n(added.len()) { ai =>
                             Vec::push(&mut notes, str_cat(("LAYOUT [side-table]: struct `", os.name.as_str(), "` added field `", added[ai].field_name.as_str(), ": ", added[ai].field_type.as_str(), "` -> routed via __glo_ext_get/__glo_ext_set (0-move)")))
                         }
@@ -228,7 +228,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                             let (ov, nv) = (&oe.variants[vi], &ne.variants[vi]);
                             ov.name.as_str() == nv.name.as_str() and { ov.tag == nv.tag } and { ov.payload_type.as_str() == nv.payload_type.as_str() }
                         } };
-                    when(not(same)) {
+                    if(not(same)) {
                         Vec::push(&mut rejections, str_cat(("REJECT [ffi-enum]: #[repr(C)] / FFI enum `", oe.name.as_str(), "` changed incompatibly")))
                     };
                     Vec::push(&mut enum_plans, EnumPlan { name: clone(&oe.name), unchanged: same, added_variants: Vec::new(), byte_size: oe.byte_size })
@@ -246,10 +246,10 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                             Vec::push(&mut rejections, str_cat(("REJECT [enum-variant]: enum `", oe.name.as_str(), "` removed variant `", ov.name.as_str(), "`")))
                         } else {
                             let nv = &ne.variants[vi];
-                            when(ov.name.as_str() != nv.name.as_str() or { ov.tag != nv.tag } or { ov.payload_type.as_str() != nv.payload_type.as_str() } or { ov.payload_offset != nv.payload_offset } or { ov.payload_size != nv.payload_size }) {
+                            if(ov.name.as_str() != nv.name.as_str() or { ov.tag != nv.tag } or { ov.payload_type.as_str() != nv.payload_type.as_str() } or { ov.payload_offset != nv.payload_offset } or { ov.payload_size != nv.payload_size }) {
                                 compat = false;
                                 Vec::push(&mut rejections, str_cat(("REJECT [enum-variant-compat]: enum `", oe.name.as_str(), "` variant `", ov.name.as_str(), "` tag/payload changed")))
-                            }
+                            };
                         }
                     };
                     let mut added_vs: Vec<String> = Vec::new();
@@ -258,7 +258,7 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                         Vec::push(&mut added_vs, clone(&v.name))
                     };
                     let unch = compat and { added_vs.len() == 0 };
-                    when(compat and { added_vs.len() > 0 }) {
+                    if(compat and { added_vs.len() > 0 }) {
                         push_unique_s(&mut evolved_types, clone(&oe.name));
                         Vec::push(&mut notes, str_cat(("LAYOUT [enum-in-place]: enum `", oe.name.as_str(), "` added ", added_vs.len(), " variant(s) within existing ", oe.byte_size, "B layout")))
                     };
@@ -274,26 +274,26 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     for_n(old_meta.src_fns.len()) { i =>
         let osf = &old_meta.src_fns[i];
         let nm = osf.glorious_name.as_str();
-        when(nm != "main") {
+        if(nm != "main") {
             match(find_src_fn(new_meta, nm)) {
                 None =>
                     // Only reject if another live function still calls it!
                     let still_called = any_of(old_meta.fns.len()) { fi =>
                         any_of(old_meta.fns[fi].direct_callees.len()) { ci => old_meta.fns[fi].direct_callees[ci].as_str() == nm }
                     };
-                    when(still_called) {
+                    if(still_called) {
                         Vec::push(&mut rejections, str_cat(("REJECT [fn-removed]: live function `", nm, "` was removed while callers remain")))
-                    },
+                    };,
                 Some(nsf) =>
                     // Effect-row widening gate!
-                    when(not(effects_subset(nsf.eff_row.as_str(), osf.eff_row.as_str()))) {
+                    if(not(effects_subset(nsf.eff_row.as_str(), osf.eff_row.as_str()))) {
                         Vec::push(&mut rejections, str_cat((
                             "REJECT [effect-widening]: fn `", nm, "` widened effect row from ",
                             osf.eff_row.as_str(), " to ", nsf.eff_row.as_str(), " across live caller boundary"
                         )))
                     };
                     // Signature mismatch gate on live boundary!
-                    when(osf.src_sig.as_str() != nsf.src_sig.as_str()) {
+                    if(osf.src_sig.as_str() != nsf.src_sig.as_str()) {
                         Vec::push(&mut rejections, str_cat((
                             "REJECT [abi-mismatch]: fn `", nm, "` signature changed from `",
                             osf.src_sig.as_str(), "` to `", nsf.src_sig.as_str(), "` across live caller boundary"
@@ -304,15 +304,15 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                     //  are explicitly expanded in step 4 via `inlined_callees`!)
                     let body_changed = osf.ast_hash.as_str() != nsf.ast_hash.as_str();
                     let touches_evolved = any_of(evolved_types.len()) { ti => osf.src_sig.as_str().contains(evolved_types[ti].as_str()) };
-                    when(body_changed or { touches_evolved }) {
+                    if(body_changed or { touches_evolved }) {
                         push_unique_s(&mut seed_modified, clone(&osf.glorious_name));
                         let rsn = if(body_changed and { touches_evolved }) { String::from("body modified + evolved type") }
                             else if(body_changed) { String::from("body modified") }
                             else { String::from("uses evolved type layout") };
                         HashMap::insert(&mut reasons, clone(&osf.glorious_name), rsn); ()
-                    }
+                    };
             }
-        }
+        };
     };
 
     // 4. Patch Closure Expansion across INLINED callers (fixpoint!)
@@ -326,12 +326,12 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     let mut fuel = 256usize;
     while({ work.len() > 0 and { fuel > 0 } }) {
         fuel = fuel - 1;
-        when(Vec::pop(&mut work)) { target =>
+        if(Vec::pop(&mut work)) { target =>
             // Find every live function in `old_meta.fns` that INLINED `target`!
             for_n(old_meta.fns.len()) { fi =>
                 let ofn = &old_meta.fns[fi];
                 let inlined_it = any_of(ofn.inlined_callees.len()) { k => ofn.inlined_callees[k].as_str() == target.as_str() };
-                when(inlined_it) {
+                if(inlined_it) {
                     let cname = ofn.glorious_name.as_str();
                     if(is_internal_or_entry(cname)) {
                         // Only warn if `target` itself has NO standalone live entry and NO non-entry caller!
@@ -340,24 +340,24 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
                             not(is_internal_or_entry(old_meta.fns[fj].glorious_name.as_str()))
                                 and { any_of(old_meta.fns[fj].inlined_callees.len()) { k => old_meta.fns[fj].inlined_callees[k].as_str() == target.as_str() } }
                         };
-                        when(not(has_standalone) and { not(has_other_inliner) }) {
+                        if(not(has_standalone) and { not(has_other_inliner) }) {
                             Vec::push(&mut rejections, str_cat((
                                 "REJECT [inlined-into-entry]: fn `", target.as_str(),
                                 "` was inlined directly into active entry frame `", cname,
                                 "` with no standalone patchable caller (mark caller or function `#[inline(never)]` or wrap in a loop step fn)"
                             )))
-                        }
+                        };
                     } else {
-                        when(not(any_of(closure.len()) { j => closure[j].as_str() == cname })) {
+                        if(not(any_of(closure.len()) { j => closure[j].as_str() == cname })) {
                             Vec::push(&mut closure, clone(&ofn.glorious_name));
                             Vec::push(&mut work, clone(&ofn.glorious_name));
                             let _ = HashMap::insert(&mut reasons, clone(&ofn.glorious_name), str_cat(("inlined modified callee `", target.as_str(), "`")));
                             Vec::push(&mut notes, str_cat(("CLOSURE [inline-expand]: adding caller `", cname, "` (inlined `", target.as_str(), "`)")))
-                        }
+                        };
                     }
-                }
+                };
             }
-        }
+        };
     };
 
     // 5. Also add any newly-introduced helper functions called directly by closure functions!
@@ -365,20 +365,20 @@ pub fn compute_patch_plan(old_meta: &MetaInfo, new_meta: &MetaInfo) -> PatchPlan
     let mut hfuel = 256usize;
     while({ helper_work.len() > 0 and { hfuel > 0 } }) {
         hfuel = hfuel - 1;
-        when(Vec::pop(&mut helper_work)) { cur =>
-            when(find_live_fn(new_meta, cur.as_str())) { nfn =>
+        if(Vec::pop(&mut helper_work)) { cur =>
+            if(find_live_fn(new_meta, cur.as_str())) { nfn =>
                 for_n(nfn.direct_callees.len()) { ci =>
                     let cal = &nfn.direct_callees[ci];
-                    when(not(is_internal_or_entry(cal.as_str())) and { find_live_fn(old_meta, cal.as_str()).is_none() } and { find_live_fn(new_meta, cal.as_str()).is_some() }) {
-                        when(not(any_of(closure.len()) { j => closure[j].as_str() == cal.as_str() })) {
+                    if(not(is_internal_or_entry(cal.as_str())) and { find_live_fn(old_meta, cal.as_str()).is_none() } and { find_live_fn(new_meta, cal.as_str()).is_some() }) {
+                        if(not(any_of(closure.len()) { j => closure[j].as_str() == cal.as_str() })) {
                             Vec::push(&mut closure, clone(cal));
                             Vec::push(&mut helper_work, clone(cal));
                             let _ = HashMap::insert(&mut reasons, clone(cal), String::from("new helper called by patched fn")); ()
-                        }
-                    }
+                        };
+                    };
                 }
-            }
-        }
+            };
+        };
     };
 
     // 6. Verify SSA ABI compatibility for every redirected live function & build FnActions!
@@ -445,10 +445,10 @@ fn find_matching_brace(bs: &[u8], open_idx: usize) -> Option<usize> {
     let (mut depth, mut i) = (0usize, open_idx);
     while({ i < bs.len() }) {
         if(bs[i] == 123u8) { depth = depth + 1 }
-        else when(bs[i] == 125u8) {
+        else { if(bs[i] == 125u8) {
             if(depth <= 1) { return(Some(i), @find_matching_brace) }
             else { depth = depth - 1 }
-        };
+        }; };
         i = i + 1
     };
     None
@@ -462,13 +462,13 @@ fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
     let mut i = 0usize;
     while({ i + nb.len() < bs.len() }) {
         let mut m = true;
-        when(i > 0 and { is_ident_byte(bs[i - 1]) }) { m = false };
-        when(m) { for_n(nb.len()) { k => when(bs[i + k] != nb[k]) { m = false } } };
-        when(m) {
+        if(i > 0 and { is_ident_byte(bs[i - 1]) }) { m = false };
+        if(m) { for_n(nb.len()) { k => if(bs[i + k] != nb[k]) { m = false }; } };
+        if(m) {
             let mut j = i + nb.len();
             while({ j < bs.len() and { is_ws_byte(bs[j]) } }) { j = j + 1 };
-            when(j < bs.len() and { bs[j] == 123u8 }) {
-                when(find_matching_brace(bs, j)) { close_b =>
+            if(j < bs.len() and { bs[j] == 123u8 }) {
+                if(find_matching_brace(bs, j)) { close_b =>
                     let mut repl = String::from("struct ");
                     push_parts(&mut repl, (sp.name.as_str(), " {\n"));
                     for_n(sp.physical_fields.len()) { fi =>
@@ -476,8 +476,8 @@ fn rewrite_struct_decl(src: &str, sp: &StructPlan) -> String {
                     };
                     repl.push('}');
                     return(str_cat((src.slice(0, i), repl.as_str(), src.slice(close_b + 1, bs.len()))), @rewrite_struct_decl)
-                }
-            }
+                };
+            };
         };
         i = i + 1
     };
@@ -492,19 +492,19 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
     let mut i = 0usize;
     while({ i < bs.len() }) {
         let mut matched = false;
-        when(i + nb.len() < bs.len() and { i == 0 or { not(is_ident_byte(bs[i - 1])) } }) {
+        if(i + nb.len() < bs.len() and { i == 0 or { not(is_ident_byte(bs[i - 1])) } }) {
             let mut eq = true;
-            for_n(nb.len()) { k => when(bs[i + k] != nb[k]) { eq = false } };
-            when(eq and { not(is_ident_byte(bs[i + nb.len()])) }) {
+            for_n(nb.len()) { k => if(bs[i + k] != nb[k]) { eq = false }; };
+            if(eq and { not(is_ident_byte(bs[i + nb.len()])) }) {
                 // Skip if preceded by `struct ` keyword!
                 let mut prev = i;
                 while({ prev > 0 and { is_ws_byte(bs[prev - 1]) } }) { prev = prev - 1 };
                 let is_decl = prev >= 6 and { src.slice(prev - 6, prev) == "struct" } and { prev == 6 or { not(is_ident_byte(bs[prev - 7])) } };
-                when(not(is_decl)) {
+                if(not(is_decl)) {
                     let mut j = i + nb.len();
                     while({ j < bs.len() and { is_ws_byte(bs[j]) } }) { j = j + 1 };
-                    when(j < bs.len() and { bs[j] == 123u8 }) {
-                        when(find_matching_brace(bs, j)) { close_b =>
+                    if(j < bs.len() and { bs[j] == 123u8 }) {
+                        if(find_matching_brace(bs, j)) { close_b =>
                             let inner = src.slice(j + 1, close_b);
                             // Split top-level comma-separated `field: expr` items
                             let ib = inner.as_bytes();
@@ -513,12 +513,12 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
                                 let c = ib[k];
                                 if(c == 40u8) { pd = pd + 1 } else if(c == 41u8 and { pd > 0 }) { pd = pd - 1 }
                                 else if(c == 123u8) { bd = bd + 1 } else if(c == 125u8 and { bd > 0 }) { bd = bd - 1 }
-                                else when(c == 44u8 and { pd == 0 } and { bd == 0 }) {
+                                else { if(c == 44u8 and { pd == 0 } and { bd == 0 }) {
                                     Vec::push(&mut items, String::from(inner.slice(start, k)));
                                     start = k + 1
-                                }
+                                }; }
                             };
-                            when(start < ib.len()) { Vec::push(&mut items, String::from(inner.slice(start, ib.len()))) };
+                            if(start < ib.len()) { Vec::push(&mut items, String::from(inner.slice(start, ib.len()))) };
                             push_parts(&mut out, (sp.name.as_str(), " { "));
                             let mut wrote = 0usize;
                             for_n(items.len()) { k =>
@@ -530,29 +530,29 @@ fn rewrite_struct_literals(src: &str, sp: &StructPlan) -> String {
                                 while({ s1 < itb.len() and { is_ident_byte(itb[s1]) } }) { s1 = s1 + 1 };
                                 let fname = it.slice(s0, s1);
                                 let is_added = any_of(sp.added_fields.len()) { ai => sp.added_fields[ai].field_name.as_str() == fname };
-                                when(s1 > s0 and { not(is_added) }) {
-                                    when(wrote > 0) { out.push_str(", ") };
+                                if(s1 > s0 and { not(is_added) }) {
+                                    if(wrote > 0) { out.push_str(", ") };
                                     out.push_str(it.slice(s0, itb.len()));
                                     wrote = wrote + 1
-                                }
+                                };
                             };
                             for_n(sp.removed_fields.len()) { ri =>
-                                when(wrote > 0) { out.push_str(", ") };
+                                if(wrote > 0) { out.push_str(", ") };
                                 push_parts(&mut out, ("__hot_pad_", ri, ": ", default_zero_for_type(sp.removed_fields[ri].1.as_str())));
                                 wrote = wrote + 1
                             };
                             out.push_str(" }");
                             i = close_b + 1;
                             matched = true
-                        }
-                    }
-                }
-            }
+                        };
+                    };
+                };
+            };
         };
-        when(not(matched)) {
+        if(not(matched)) {
             out.push_str(src.slice(i, i + 1));
             i = i + 1
-        }
+        };
     };
     out
 }
@@ -566,14 +566,14 @@ fn rewrite_added_field_accesses(src: &str, af: &AddedField) -> String {
     while({ i < bs.len() }) {
         // Look for `<ident>.<field_name>` where `<ident>` starts at `i`
         let mut did = false;
-        when(is_ident_byte(bs[i]) and { not(bs[i] >= 48u8 and { bs[i] <= 57u8 }) } and { i == 0 or { not(is_ident_byte(bs[i - 1])) } }) {
+        if(is_ident_byte(bs[i]) and { not(bs[i] >= 48u8 and { bs[i] <= 57u8 }) } and { i == 0 or { not(is_ident_byte(bs[i - 1])) } }) {
             let mut id_end = i;
             while({ id_end < bs.len() and { is_ident_byte(bs[id_end]) } }) { id_end = id_end + 1 };
-            when(id_end + 1 + fb.len() <= bs.len() and { bs[id_end] == 46u8 }) {
+            if(id_end + 1 + fb.len() <= bs.len() and { bs[id_end] == 46u8 }) {
                 let mut fmatch = true;
-                for_n(fb.len()) { k => when(bs[id_end + 1 + k] != fb[k]) { fmatch = false } };
+                for_n(fb.len()) { k => if(bs[id_end + 1 + k] != fb[k]) { fmatch = false }; };
                 let after_f = id_end + 1 + fb.len();
-                when(fmatch and { after_f == bs.len() or { not(is_ident_byte(bs[after_f])) } }) {
+                if(fmatch and { after_f == bs.len() or { not(is_ident_byte(bs[after_f])) } }) {
                     let var_nm = src.slice(i, id_end);
                     // Check if followed by ` = ` (not `==`)
                     let mut p = after_f;
@@ -587,9 +587,9 @@ fn rewrite_added_field_accesses(src: &str, af: &AddedField) -> String {
                         while({ q < bs.len() and { not(stop) } }) {
                             let c = bs[q];
                             if(c == 40u8) { pd = pd + 1 } else if(c == 41u8 and { pd > 0 }) { pd = pd - 1 }
-                            else if(c == 123u8) { bd = bd + 1 } else if(c == 125u8) { if(bd == 0 and { pd == 0 }) { stop = true } else when(bd > 0) { bd = bd - 1 } }
-                            else when((c == 59u8 or { c == 10u8 }) and { pd == 0 } and { bd == 0 }) { stop = true };
-                            when(not(stop)) { q = q + 1 }
+                            else if(c == 123u8) { bd = bd + 1 } else if(c == 125u8) { if(bd == 0 and { pd == 0 }) { stop = true } else { if(bd > 0) { bd = bd - 1 }; } }
+                            else { if((c == 59u8 or { c == 10u8 }) and { pd == 0 } and { bd == 0 }) { stop = true }; };
+                            if(not(stop)) { q = q + 1 };
                         };
                         let rhs_raw = src.slice(rhs_start, q);
                         // Recursively rewrite any read of the SAME added field inside RHS (e.g. `s.bonus = s.bonus + 5`)!
@@ -610,13 +610,13 @@ fn rewrite_added_field_accesses(src: &str, af: &AddedField) -> String {
                         i = after_f;
                         did = true
                     }
-                }
-            }
+                };
+            };
         };
-        when(not(did)) {
+        if(not(did)) {
             out.push_str(src.slice(i, i + 1));
             i = i + 1
-        }
+        };
     };
     out
 }
@@ -626,16 +626,16 @@ pub fn adapt_source_for_live_layouts(raw_src: &str, plan: &PatchPlan) -> String 
     let mut any_added = false;
     for_n(plan.struct_plans.len()) { i =>
         let sp = &plan.struct_plans[i];
-        when(not(sp.unchanged)) {
+        if(not(sp.unchanged)) {
             cur = rewrite_struct_decl(cur.as_str(), sp);
             cur = rewrite_struct_literals(cur.as_str(), sp);
             for_n(sp.added_fields.len()) { ai =>
                 any_added = true;
                 cur = rewrite_added_field_accesses(cur.as_str(), &sp.added_fields[ai])
             }
-        }
+        };
     };
-    when(any_added and { not(cur.as_str().contains("fn __glo_ext_get")) }) {
+    if(any_added and { not(cur.as_str().contains("fn __glo_ext_get")) }) {
         let hdr = "extern \"C\" {\n    fn __glo_ext_get(obj: usize, key: u64) -> i64;\n    fn __glo_ext_set(obj: usize, key: u64, val: i64);\n}\n";
         cur = str_cat((hdr, cur.as_str()))
     };

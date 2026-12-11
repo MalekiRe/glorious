@@ -414,7 +414,7 @@ fn rpc_call(
     let hr = unsafe { fd_read_exact(FD_BROWSER_RPC, ptr_mut_address(Vec::as_mut_ptr(&hdr_bytes)), 16) };
     match(hr) {
         Err(e) => return(Err(if(e.code > 0) { e.code as i32 } else { 9i32 }), @rpc_call),
-        Ok(got) => when(got < 16) { return(Err(61i32), @rpc_call) }
+        Ok(got) => if(got < 16) { return(Err(61i32), @rpc_call) };
     };
 
     let status = read_u32_le(&hdr_bytes, 0) as i32;
@@ -423,7 +423,7 @@ fn rpc_call(
     let body_len = read_u32_le(&hdr_bytes, 12) as usize;
 
     let mut body: Vec<u8> = Vec::new();
-    when(body_len > 0) {
+    if(body_len > 0) {
         unsafe {
             let buf = mem_alloc(body_len, 8);
             let br = fd_read_exact(FD_BROWSER_RPC, buf, body_len);
@@ -450,14 +450,14 @@ fn split_lines_bytes(bytes: &Vec<u8>) -> Vec<String> {
     for_n(Vec::len(bytes)) { i =>
         let b = bytes[i];
         if(b == 10u8) {
-            when(Vec::len(&cur) > 0) {
+            if(Vec::len(&cur) > 0) {
                 Vec::push(&mut out, utf8_or_empty(replace(&mut cur, Vec::new())))
-            }
+            };
         } else {
             Vec::push(&mut cur, b)
         }
     };
-    when(Vec::len(&cur) > 0) {
+    if(Vec::len(&cur) > 0) {
         Vec::push(&mut out, utf8_or_empty(cur))
     };
     out
@@ -969,17 +969,17 @@ fn mock_timer_sleep(st: &mut BrowserMockState, ms: u64) -> Result<(), BrowserErr
 
 fn mock_fs_list(st: &mut BrowserMockState, dir: String) -> Result<Vec<String>, IoError> {
     let mut prefix = clone(&dir);
-    when(not(prefix.is_empty()) and { not(prefix.as_str().ends_with("/")) }) { prefix.push('/') };
+    if(not(prefix.is_empty()) and { not(prefix.as_str().ends_with("/")) }) { prefix.push('/') };
     let mut out: Vec<String> = Vec::new();
     let ks = HashMap::keys(&st.files);
     for_n(Vec::len(&ks)) { i =>
         let k = ks[i].as_str();
-        when(k.starts_with(prefix.as_str())) {
+        if(k.starts_with(prefix.as_str())) {
             let rest = k.slice(prefix.len(), k.len());
-            when(not(rest.is_empty()) and { rest.find("/").is_none() }) {
+            if(not(rest.is_empty()) and { rest.find("/").is_none() }) {
                 Vec::push(&mut out, String::from(rest))
-            }
-        }
+            };
+        };
     };
     Ok(out)
 }

@@ -179,13 +179,13 @@ pub fn wasm_args() -> Vec<String> {
     let argc = unsafe { raw::wasm_args_count() };
     let buf_sz = unsafe { raw::wasm_args_buf_size() };
     let mut out: Vec<String> = Vec::new();
-    when(argc > 0i32 and { buf_sz > 0i32 }) {
+    if(argc > 0i32 and { buf_sz > 0i32 }) {
         let ac = argc as usize;
         let bsz = buf_sz as usize;
         let argv_p = unsafe { mem_alloc(ac * 4 + 4, 8) };
         let buf_p = unsafe { mem_alloc(bsz + 4, 8) };
         let rc = unsafe { raw::wasm_args_get(argv_p, buf_p) };
-        when(rc == 0i32) {
+        if(rc == 0i32) {
             for_n(ac) { i =>
                 let sp = unsafe { ptr_read<u32>(argv_p + i * 4, -32) } as usize;
                 let mut bs: Vec<u8> = Vec::new();
@@ -234,7 +234,7 @@ pub fn wasm_alloc_bytes(n: usize) -> usize {
 }
 
 pub unsafe fn wasm_free_bytes(ptr: usize) {
-    when(ptr != 0) { mem_free(ptr) }
+    if(ptr != 0) { mem_free(ptr) };
 }
 
 pub unsafe fn wasm_read_bytes(ptr: usize, len: usize) -> Vec<u8> {

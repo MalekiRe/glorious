@@ -318,7 +318,7 @@ unsafe fn names_from(dir: usize, out: &mut Vec<String>) {
     let entry_name = glo_abi_readdir_name(dir);
     if(entry_name == 0usize) { () } else {
         match(text_at(entry_name)) {
-            Some(name) => when(name.as_str() != "." and { name.as_str() != ".." }) { Vec::push(out, name) },
+            Some(name) => if(name.as_str() != "." and { name.as_str() != ".." }) { Vec::push(out, name) };,
             None => ()
         };
         tail names_from(dir, out)
@@ -369,15 +369,15 @@ unsafe fn run_to_end(program: &str, args: &Vec<String>, input: Vec<u8>) -> Resul
         let err_n = ptr_read<usize>(out_slots + 32usize, -64);
         let mut out_v = Vec::new();
         let mut err_v = Vec::new();
-        when(out_p != 0usize and { out_n > 0 }) { bytes_at(&mut out_v, out_p, out_n) };
-        when(err_p != 0usize and { err_n > 0 }) { bytes_at(&mut err_v, err_p, err_n) };
-        when(out_p != 0usize) { free(out_p) };
-        when(err_p != 0usize) { free(err_p) };
+        if(out_p != 0usize and { out_n > 0 }) { bytes_at(&mut out_v, out_p, out_n) };
+        if(err_p != 0usize and { err_n > 0 }) { bytes_at(&mut err_v, err_p, err_n) };
+        if(out_p != 0usize) { free(out_p) };
+        if(err_p != 0usize) { free(err_p) };
         Ok(Finished { code: code, stdout: out_v, stderr: err_v })
     };
     free(out_slots);
     free(prog_c);
-    when(in_buf != 0usize) { free(in_buf) };
+    if(in_buf != 0usize) { free(in_buf) };
     for_n(n) { j => free(ptr_read<usize>(argv + j * 8usize, -64)); };
     free(argv);
     got
@@ -408,8 +408,8 @@ unsafe fn arguments() -> Result<Vec<String>, IoError> {
         let ptr = ptr_read<usize>(slots, -64);
         let len = ptr_read<usize>(slots + 8usize, -64);
         let mut bytes = Vec::new();
-        when(ptr != 0usize and { len > 0 }) { bytes_at(&mut bytes, ptr, len) };
-        when(ptr != 0usize) { free(ptr) };
+        if(ptr != 0usize and { len > 0 }) { bytes_at(&mut bytes, ptr, len) };
+        if(ptr != 0usize) { free(ptr) };
         let mut out = Vec::new();
         between_zeros(&bytes, 0, Vec::new(), &mut out);
         Ok(out)
@@ -424,7 +424,7 @@ unsafe fn clock(which: i32) -> i64 {
 }
 
 unsafe fn chance(n: usize) -> Result<Vec<u8>, IoError> {
-    when(n == 0) { return(Ok(Vec::new()), @chance) };
+    if(n == 0) { return(Ok(Vec::new()), @chance) };
     let buf = malloc(n);
     let mut got = 0usize;
     let mut failed: Option<IoError> = None;
@@ -506,8 +506,8 @@ unsafe fn variables() -> Result<Vec<(String, String)>, IoError> {
         let ptr = ptr_read<usize>(slots, -64);
         let len = ptr_read<usize>(slots + 8usize, -64);
         let mut raw = Vec::new();
-        when(ptr != 0usize and { len > 0 }) { bytes_at(&mut raw, ptr, len) };
-        when(ptr != 0usize) { free(ptr) };
+        if(ptr != 0usize and { len > 0 }) { bytes_at(&mut raw, ptr, len) };
+        if(ptr != 0usize) { free(ptr) };
         let mut entries = Vec::new();
         between_zeros(&raw, 0, Vec::new(), &mut entries);
         let mut out = Vec::new();
@@ -533,7 +533,7 @@ unsafe fn home() -> Option<String> {
     let got = if(rc != 0i32) { None } else {
         let ptr = ptr_read<usize>(slots, -64);
         let res = if(ptr == 0usize) { None } else { text_at(ptr) };
-        when(ptr != 0usize) { free(ptr) };
+        if(ptr != 0usize) { free(ptr) };
         res
     };
     free(slots);
@@ -626,10 +626,10 @@ unsafe fn collected(out: i32, err: i32) -> Result<(Vec<u8>, Vec<u8>), IoError> {
         let bn = ptr_read<usize>(slots + 24usize, -64);
         let mut a = Vec::new();
         let mut b = Vec::new();
-        when(ap != 0usize and { an > 0 }) { bytes_at(&mut a, ap, an) };
-        when(bp != 0usize and { bn > 0 }) { bytes_at(&mut b, bp, bn) };
-        when(ap != 0usize) { free(ap) };
-        when(bp != 0usize) { free(bp) };
+        if(ap != 0usize and { an > 0 }) { bytes_at(&mut a, ap, an) };
+        if(bp != 0usize and { bn > 0 }) { bytes_at(&mut b, bp, bn) };
+        if(ap != 0usize) { free(ap) };
+        if(bp != 0usize) { free(bp) };
         Ok((a, b))
     };
     free(slots);
@@ -758,7 +758,7 @@ pub fn read_line() -> Option<String> / {Console} {
     unsafe {
         let tmp = malloc(4096usize);
         let carried = glo_abi_stdin_buf_take(tmp, 4096usize);
-        when(carried > 0) {
+        if(carried > 0) {
             bytes_at(&mut buf, tmp, carried);
             any = true
         };
@@ -789,7 +789,7 @@ pub fn read_line() -> Option<String> / {Console} {
         match(nl_pos) {
             Some(pos) =>
                 let total = Vec::len(&buf);
-                when(pos + 1usize < total) {
+                if(pos + 1usize < total) {
                     let rem_len = total - (pos + 1usize);
                     let mut rem = Vec::with_capacity(rem_len);
                     let mut j = pos + 1usize;

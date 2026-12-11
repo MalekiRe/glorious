@@ -83,8 +83,8 @@ fn emit_get_as_vt(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, v: usize, wan
     local_get(out, local_of[v]);
     let st = f.val_tys[v];
     let svt = wasm_valtype(st);
-    when(signed and { svt == VAL_I32 }) { emit_sext_subword_i32(out, st) };
-    when(not(signed) and { svt == VAL_I32 }) { emit_mask_subword(out, st) };
+    if(signed and { svt == VAL_I32 }) { emit_sext_subword_i32(out, st) };
+    if(not(signed) and { svt == VAL_I32 }) { emit_mask_subword(out, st) };
     emit_coerce_vt(out, svt, want_vt, signed)
 }
 
@@ -99,13 +99,13 @@ fn emit_get_i64(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, v: usize, signe
 fn emit_store_ret(out: &mut Vec<u8>, dst: u32, inst_res: usize, inst_ty: STy, actual_vt: u8, signed: Bool) {
     let want_vt = wasm_valtype(inst_ty);
     if(inst_res == SNO or { want_vt == VAL_VOID }) {
-        when(actual_vt != VAL_VOID) { drop_op(out) }
+        if(actual_vt != VAL_VOID) { drop_op(out) };
     } else if(actual_vt == VAL_VOID) {
         emit_zero_val(out, want_vt);
         local_set(out, dst)
     } else {
         emit_coerce_vt(out, actual_vt, want_vt, signed);
-        when(want_vt == VAL_I32) { emit_mask_subword(out, inst_ty) };
+        if(want_vt == VAL_I32) { emit_mask_subword(out, inst_ty) };
         local_set(out, dst)
     }
 }
@@ -854,7 +854,7 @@ fn emit_wasm_inst(
     local_of: &Vec<u32>, slot_of: &Vec<u32>, buf_off: &Vec<u32>, fp_local: u32, tmp_i32: u32, tmp_i64: u32, ii: usize
 ) / {WasmErr} {
     let inst = f.insts[ii];
-    when(inst.dead) { return((), @emit_wasm_inst) };
+    if(inst.dead) { return((), @emit_wasm_inst) };
     let dst = if(inst.res != SNO) { local_of[inst.res] } else { 0u32 };
     match(inst.op) {
         SOp::Nop => (),
@@ -877,7 +877,7 @@ fn emit_wasm_inst(
         SOp::StackAddr(bid) =>
             local_get(out, fp_local);
             let bo = if(bid < buf_off.len()) { buf_off[bid] } else { 0u32 };
-            when(bo > 0u32) { i32_const(out, bo as i32); push_u8(out, OP_I32_ADD) };
+            if(bo > 0u32) { i32_const(out, bo as i32); push_u8(out, OP_I32_ADD) };
             local_set(out, dst),
         SOp::StaticAddr(idx) =>
             let addr = if(idx < ctx.static_addrs.len()) { ctx.static_addrs[idx] } else { ADDR_DATA_BASE };
@@ -942,7 +942,7 @@ fn emit_wasm_inst(
                 }
             };
             push_u8(out, op_byte);
-            when(vt == VAL_I32) { emit_mask_subword(out, ty) };
+            if(vt == VAL_I32) { emit_mask_subword(out, ty) };
             local_set(out, dst),
         SOp::CheckedBin(k, a, b) =>
             let is_signed = k == 1 or { k == 3 } or { k == 5 };
@@ -1007,35 +1007,35 @@ fn emit_wasm_inst(
             local_get(out, local_of[a]);
             match(cop) {
                 SCast::ZExt =>
-                    when(svt == VAL_I32) { emit_mask_subword(out, st) };
-                    when(dvt == VAL_I64 and { svt == VAL_I32 }) { push_u8(out, OP_I64_EXTEND_I32_U) },
+                    if(svt == VAL_I32) { emit_mask_subword(out, st) };
+                    if(dvt == VAL_I64 and { svt == VAL_I32 }) { push_u8(out, OP_I64_EXTEND_I32_U) };,
                 SCast::SExt =>
-                    when(svt == VAL_I32) { emit_sext_subword_i32(out, st) };
+                    if(svt == VAL_I32) { emit_sext_subword_i32(out, st) };
                     if(dvt == VAL_I64 and { svt == VAL_I32 }) { push_u8(out, OP_I64_EXTEND_I32_S) }
-                    else when(dvt == VAL_I32) { emit_mask_subword(out, dt) },
+                    else { if(dvt == VAL_I32) { emit_mask_subword(out, dt) }; },
                 SCast::Trunc =>
-                    when(svt == VAL_I64 and { dvt == VAL_I32 }) { push_u8(out, OP_I32_WRAP_I64) };
-                    when(dvt == VAL_I32) { emit_mask_subword(out, dt) },
+                    if(svt == VAL_I64 and { dvt == VAL_I32 }) { push_u8(out, OP_I32_WRAP_I64) };
+                    if(dvt == VAL_I32) { emit_mask_subword(out, dt) };,
                 SCast::Bitcast =>
                     emit_coerce_vt(out, svt, dvt, false),
                 SCast::SIToFP =>
-                    when(svt == VAL_I32) { emit_sext_subword_i32(out, st) };
+                    if(svt == VAL_I32) { emit_sext_subword_i32(out, st) };
                     push_u8(out, if(dt is STy::F64) { if(st is STy::I64) { OP_F64_CONVERT_I64_S } else { OP_F64_CONVERT_I32_S } }
                         else { if(st is STy::I64) { OP_F32_CONVERT_I64_S } else { OP_F32_CONVERT_I32_S } }),
                 SCast::UIToFP =>
-                    when(svt == VAL_I32) { emit_mask_subword(out, st) };
+                    if(svt == VAL_I32) { emit_mask_subword(out, st) };
                     push_u8(out, if(dt is STy::F64) { if(st is STy::I64) { OP_F64_CONVERT_I64_U } else { OP_F64_CONVERT_I32_U } }
                         else { if(st is STy::I64) { OP_F32_CONVERT_I64_U } else { OP_F32_CONVERT_I32_U } }),
                 SCast::FPToSI =>
                     push_u8(out, if(dt is STy::I64) { if(st is STy::F64) { OP_I64_TRUNC_F64_S } else { OP_I64_TRUNC_F32_S } }
                         else { if(st is STy::F64) { OP_I32_TRUNC_F64_S } else { OP_I32_TRUNC_F32_S } });
-                    when(dvt == VAL_I32) { emit_mask_subword(out, dt) },
+                    if(dvt == VAL_I32) { emit_mask_subword(out, dt) };,
                 SCast::FPToUI =>
                     push_u8(out, if(dt is STy::I64) { if(st is STy::F64) { OP_I64_TRUNC_F64_U } else { OP_I64_TRUNC_F32_U } }
                         else { if(st is STy::F64) { OP_I32_TRUNC_F64_U } else { OP_I32_TRUNC_F32_U } });
-                    when(dvt == VAL_I32) { emit_mask_subword(out, dt) },
-                SCast::FPExt => when(svt == VAL_F32 and { dvt == VAL_F64 }) { push_u8(out, OP_F64_PROMOTE_F32) },
-                SCast::FPTrunc => when(svt == VAL_F64 and { dvt == VAL_F32 }) { push_u8(out, OP_F32_DEMOTE_F64) }
+                    if(dvt == VAL_I32) { emit_mask_subword(out, dt) };,
+                SCast::FPExt => if(svt == VAL_F32 and { dvt == VAL_F64 }) { push_u8(out, OP_F64_PROMOTE_F32) };,
+                SCast::FPTrunc => if(svt == VAL_F64 and { dvt == VAL_F32 }) { push_u8(out, OP_F32_DEMOTE_F64) };
             };
             local_set(out, dst),
         SOp::AtomicFence => (),
@@ -1158,10 +1158,10 @@ fn emit_edge_copies(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, tb: usize, 
 }
 
 fn emit_epilogue_ret(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, frame_sz: u32, v: usize) {
-    when(frame_sz > 0u32) {
+    if(frame_sz > 0u32) {
         global_get(out, GLOBAL_SP); i32_const(out, frame_sz as i32); push_u8(out, OP_I32_ADD); global_set(out, GLOBAL_SP)
     };
-    when(not(f.ret_ty is STy::Void)) {
+    if(not(f.ret_ty is STy::Void)) {
         if(v != SNO) { emit_get_as_vt(out, f, local_of, v, wasm_valtype(f.ret_ty), false) }
         else { emit_zero_val(out, wasm_valtype(f.ret_ty)) }
     };
@@ -1178,20 +1178,20 @@ fn emit_block_term(
         STerm::Ret(v) => emit_epilogue_ret(out, f, local_of, frame_sz, v),
         STerm::Br(tb, asp) =>
             emit_edge_copies(out, f, local_of, tb, asp);
-            when(not(can_fallthrough_next and { tb == bi + 1 })) {
+            if(not(can_fallthrough_next and { tb == bi + 1 })) {
                 i32_const(out, tb as i32); local_set(out, bb_loc); br_op(out, loop_depth)
-            },
+            };,
         STerm::CondBr(cv, tb, tsp, fb, fsp) =>
             if(f.val_tys[cv] is STy::I64) { local_get(out, local_of[cv]); i64_const(out, 0i64); push_u8(out, OP_I64_NE) }
             else { local_get(out, local_of[cv]) };
             if_void(out);
                 emit_edge_copies(out, f, local_of, tb, tsp);
-                when(not(can_fallthrough_next and { tb == bi + 1 })) {
+                if(not(can_fallthrough_next and { tb == bi + 1 })) {
                     i32_const(out, tb as i32); local_set(out, bb_loc); br_op(out, loop_depth + 1u32)
                 };
             else_op(out);
                 emit_edge_copies(out, f, local_of, fb, fsp);
-                when(not(can_fallthrough_next and { fb == bi + 1 })) {
+                if(not(can_fallthrough_next and { fb == bi + 1 })) {
                     i32_const(out, fb as i32); local_set(out, bb_loc); br_op(out, loop_depth + 1u32)
                 };
             end_op(out),
@@ -1207,9 +1207,9 @@ fn emit_block_term(
                 end_op(out)
             };
             emit_edge_copies(out, f, local_of, db, dsp);
-            when(not(can_fallthrough_next and { db == bi + 1 })) {
+            if(not(can_fallthrough_next and { db == bi + 1 })) {
                 i32_const(out, db as i32); local_set(out, bb_loc); br_op(out, loop_depth)
-            }
+            };
     }
 }
 
@@ -1218,12 +1218,12 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
     let (mut local_of, mut is_param, mut next_loc, mut extra_tys) = (Vec::filled(nv, 0u32), Vec::filled(nv, false), np as u32, Vec::new());
     for_n(np) { i => local_of[f.params[i]] = i as u32; is_param[f.params[i]] = true };
     for_n(nv) { v =>
-        when(not(is_param[v])) {
+        if(not(is_param[v])) {
             let vt = wasm_valtype(f.val_tys[v]);
             local_of[v] = next_loc;
             Vec::push(&mut extra_tys, if(vt == VAL_VOID) { VAL_I32 } else { vt });
             next_loc = next_loc + 1u32
-        }
+        };
     };
     let mut slot_of: Vec<u32> = Vec::with_capacity(f.slots.len());
     for_n(f.slots.len()) { si =>
@@ -1243,15 +1243,15 @@ fn emit_wasm_fn_body(sp: &SProg, f: &SFn, ctx: &WasmModCtx, rt: &WasmRt, pool: &
     for_n(f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
         let al = if(fb.align > 8) { fb.align as u32 } else { 8u32 };
-        when(al > max_al) { max_al = al };
+        if(al > max_al) { max_al = al };
         frame_sz = align_up_u32(frame_sz, al);
         Vec::push(&mut buf_off, frame_sz);
         frame_sz = frame_sz + (fb.size as u32)
     };
-    when(frame_sz > 0u32) { frame_sz = align_up_u32(frame_sz, max_al) };
+    if(frame_sz > 0u32) { frame_sz = align_up_u32(frame_sz, max_al) };
 
     let mut body: Vec<u8> = Vec::new();
-    when(frame_sz > 0u32) {
+    if(frame_sz > 0u32) {
         global_get(&mut body, GLOBAL_SP); i32_const(&mut body, frame_sz as i32); push_u8(&mut body, OP_I32_SUB);
         local_tee(&mut body, fp_loc); global_set(&mut body, GLOBAL_SP)
     };
@@ -1324,16 +1324,16 @@ fn collect_fn_table(sp: &SProg, num_imports: u32) -> (Vec<u32>, Vec<u32>) {
         let f = &sp.fns[fi];
         for_n(f.insts.len()) { ii =>
             let inst = f.insts[ii];
-            when(not(inst.dead)) {
+            if(not(inst.dead)) {
                 match(inst.op) {
                     SOp::FnAddr(target) =>
-                        when(target < nf and { fn_table_idx[target] == 0u32 }) {
+                        if(target < nf and { fn_table_idx[target] == 0u32 }) {
                             Vec::push(&mut table_elems, num_imports + (target as u32));
                             fn_table_idx[target] = table_elems.len() as u32 // 1-based (0 = null)
-                        },
+                        };,
                     _ => ()
                 }
-            }
+            };
         }
     };
     (fn_table_idx, table_elems)
@@ -1417,7 +1417,7 @@ fn uses_fibers(sp: &SProg) -> Bool {
 
 fn is_vm_retryable_wait(sp: &SProg, f: &SFn, ii: usize) -> Bool {
     let inst = f.insts[ii];
-    when(inst.dead) { return(false, @is_vm_retryable_wait) };
+    if(inst.dead) { return(false, @is_vm_retryable_wait) };
     match(inst.op) {
         SOp::CallExt(eid, _) =>
             eid < sp.ext_names.len() and {
@@ -1431,7 +1431,7 @@ fn is_vm_retryable_wait(sp: &SProg, f: &SFn, ii: usize) -> Bool {
 
 fn is_vm_suspending_inst(sp: &SProg, f: &SFn, ii: usize) -> Bool {
     let inst = f.insts[ii];
-    when(inst.dead) { return(false, @is_vm_suspending_inst) };
+    if(inst.dead) { return(false, @is_vm_suspending_inst) };
     match(inst.op) {
         SOp::Call(_, _) => true,
         SOp::CallInd(_, _) => true,
@@ -1450,7 +1450,7 @@ fn is_vm_suspending_inst(sp: &SProg, f: &SFn, ii: usize) -> Bool {
 }
 
 fn emit_vm_store_slot_val(out: &mut Vec<u8>, vt: u8, loc: u32, off: u32) {
-    when(vt == VAL_VOID) { return((), @emit_vm_store_slot_val) };
+    if(vt == VAL_VOID) { return((), @emit_vm_store_slot_val) };
     local_get(out, 0u32); // $frame
     local_get(out, loc);
     if(vt == VAL_I32) { push_u8(out, OP_I64_EXTEND_I32_U); push_mem_off(out, OP_I64_STORE, 3u8, off) }
@@ -1460,7 +1460,7 @@ fn emit_vm_store_slot_val(out: &mut Vec<u8>, vt: u8, loc: u32, off: u32) {
 }
 
 fn emit_vm_load_slot_val(out: &mut Vec<u8>, vt: u8, loc: u32, off: u32) {
-    when(vt == VAL_VOID) { return((), @emit_vm_load_slot_val) };
+    if(vt == VAL_VOID) { return((), @emit_vm_load_slot_val) };
     local_get(out, 0u32); // $frame
     if(vt == VAL_I32) { push_mem_off(out, OP_I32_LOAD, 2u8, off) }
     else if(vt == VAL_I64) { push_mem_off(out, OP_I64_LOAD, 3u8, off) }
@@ -1474,7 +1474,7 @@ fn emit_vm_push_val_as_i64(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, v: u
     if(want_vt == VAL_I32) { push_u8(out, OP_I64_EXTEND_I32_U) }
     else if(want_vt == VAL_F32) { push_u8(out, OP_I32_REINTERPRET_F32); push_u8(out, OP_I64_EXTEND_I32_U) }
     else if(want_vt == VAL_F64) { push_u8(out, OP_I64_REINTERPRET_F64) }
-    else when(want_vt == VAL_VOID) { i64_const(out, 0i64) }
+    else { if(want_vt == VAL_VOID) { i64_const(out, 0i64) }; }
 }
 
 fn emit_vm_epilogue_ret(out: &mut Vec<u8>, f: &SFn, local_of: &Vec<u32>, fn_free: u32, tmp_i32: u32, tmp_i64: u32, v: usize) {
@@ -1545,7 +1545,7 @@ fn emit_vm_non_susp_inst(
     local_of: &Vec<u32>, slot_of: &Vec<u32>, buf_off: &Vec<u32>, fp_local: u32, tmp_i32: u32, tmp_i64: u32, ii: usize
 ) / {WasmErr} {
     let inst = f.insts[ii];
-    when(inst.dead) { return((), @emit_vm_non_susp_inst) };
+    if(inst.dead) { return((), @emit_vm_non_susp_inst) };
     let dst = if(inst.res != SNO) { local_of[inst.res] } else { 0u32 };
     match(inst.op) {
         SOp::CallExt(eid, asp) =>
@@ -1624,7 +1624,7 @@ fn emit_vm_susp_inst(
                 emit_call_ext_arg(out, f, local_of, asp, 2, VAL_I32, false);
                 emit_call_ext_arg(out, f, local_of, asp, 3, VAL_I64, true);
                 call_fn(out, rt.fn_init_tables);
-                when(inst.res != SNO and { not(inst.ty is STy::Void) }) {
+                if(inst.res != SNO and { not(inst.ty is STy::Void) }) {
                     emit_zero_val(out, wasm_valtype(inst.ty)); local_set(out, local_of[inst.res])
                 };
                 local_get(out, 0u32);
@@ -1671,7 +1671,7 @@ fn emit_vm_susp_inst(
                 local_get(out, tmp_i32); global_set(out, GLOBAL_CUR_FRAME);
                 br_op(out, yield_depth)
             } else if(nm == "glo3_yield_now" or { nm == "glo_intr_spin_loop" } or { nm == "glo_abi_futex_wait" } or { nm == "glo3_futex_wait" }) {
-                when(nm == "glo_abi_futex_wait" or { nm == "glo3_futex_wait" }) {
+                if(nm == "glo_abi_futex_wait" or { nm == "glo3_futex_wait" }) {
                     i32_const(out, 0i32);
                     emit_store_ret(out, dst, inst.res, inst.ty, VAL_I32, true)
                 };
@@ -1753,7 +1753,7 @@ struct VmFnPlan {
 }
 
 fn mark_use(u: usize, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
-    when(u != SNO and { u < def_seg.len() } and { def_seg[u] != si }) { cross[u] = true }
+    if(u != SNO and { u < def_seg.len() } and { def_seg[u] != si }) { cross[u] = true };
 }
 
 fn mark_span_uses(f: &SFn, sp: Span, si: usize, def_seg: &Vec<usize>, cross: &mut Vec<Bool>) {
@@ -1798,7 +1798,7 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
     let (nv, np, ns, nb) = (f.val_tys.len(), f.params.len(), f.slots.len(), f.blocks.len());
     let (mut local_of, mut is_param, mut next_loc) = (Vec::filled(nv, 0u32), Vec::filled(nv, false), (1 + np) as u32);
     for_n(np) { i => local_of[f.params[i]] = (1 + i) as u32; is_param[f.params[i]] = true };
-    for_n(nv) { v => when(not(is_param[v])) { local_of[v] = next_loc; next_loc = next_loc + 1u32 } };
+    for_n(nv) { v => if(not(is_param[v])) { local_of[v] = next_loc; next_loc = next_loc + 1u32 }; };
     let mut slot_of: Vec<u32> = Vec::with_capacity(ns);
     for_n(ns) { _ => Vec::push(&mut slot_of, next_loc); next_loc = next_loc + 1u32 };
 
@@ -1809,9 +1809,9 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
         let blk = &f.blocks[bi];
         let (mut cur_seg, mut seg_start) = (bi, 0usize);
         for_n(blk.insts.len()) { k =>
-            when(is_vm_suspending_inst(sp, f, blk.insts[k])) {
+            if(is_vm_suspending_inst(sp, f, blk.insts[k])) {
                 has_susp = true;
-                when(is_vm_retryable_wait(sp, f, blk.insts[k]) and { k > seg_start or { cur_seg == 0 } }) {
+                if(is_vm_retryable_wait(sp, f, blk.insts[k]) and { k > seg_start or { cur_seg == 0 } }) {
                     let wait_st = segs.len();
                     Vec::push(&mut segs, VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: false });
                     segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: k, ends_with_susp: false, resume_state: wait_st, emit_term: false };
@@ -1821,7 +1821,7 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
                 Vec::push(&mut segs, VmSeg { bi: bi, inst_start: 0, inst_end: 0, ends_with_susp: false, resume_state: 0, emit_term: false });
                 segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: k + 1, ends_with_susp: true, resume_state: next_st, emit_term: false };
                 cur_seg = next_st; seg_start = k + 1
-            }
+            };
         };
         segs[cur_seg] = VmSeg { bi: bi, inst_start: seg_start, inst_end: blk.insts.len(), ends_with_susp: false, resume_state: 0, emit_term: true }
     };
@@ -1831,7 +1831,7 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
     for_n(np) { i => spill_off[f.params[i]] = 24u32 + (i as u32) * 8u32 };
     let mut next_off = 24u32 + (np as u32) * 8u32;
     let mut slot_spill_off: Vec<u32> = Vec::filled(ns, 0u32);
-    when(has_susp) {
+    if(has_susp) {
         let mut def_seg: Vec<usize> = Vec::filled(nv, SNO);
         let mut cross: Vec<Bool> = Vec::filled(nv, false);
         for_n(nb) { bi =>
@@ -1843,23 +1843,23 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
             let blk = &f.blocks[seg.bi];
             for_range(seg.inst_start, seg.inst_end) { k =>
                 let inst = f.insts[blk.insts[k]];
-                when(not(inst.dead) and { inst.res != SNO }) { def_seg[inst.res] = si }
+                if(not(inst.dead) and { inst.res != SNO }) { def_seg[inst.res] = si };
             };
-            when(seg.ends_with_susp and { seg.inst_end > 0 }) {
+            if(seg.ends_with_susp and { seg.inst_end > 0 }) {
                 let inst = f.insts[blk.insts[seg.inst_end - 1]];
-                when(not(inst.dead) and { inst.res != SNO } and { not(inst.ty is STy::Void) }) {
+                if(not(inst.dead) and { inst.res != SNO } and { not(inst.ty is STy::Void) }) {
                     cross[inst.res] = true
-                }
-            }
+                };
+            };
         };
         for_n(segs.len()) { si =>
             let seg = segs[si];
             let blk = &f.blocks[seg.bi];
             for_range(seg.inst_start, seg.inst_end) { k =>
                 let inst = f.insts[blk.insts[k]];
-                when(not(inst.dead)) { mark_vm_op_uses(f, inst.op, si, &def_seg, &mut cross) }
+                if(not(inst.dead)) { mark_vm_op_uses(f, inst.op, si, &def_seg, &mut cross) };
             };
-            when(seg.emit_term) {
+            if(seg.emit_term) {
                 match(blk.term) {
                     STerm::Ret(v) => mark_use(v, si, &def_seg, &mut cross),
                     STerm::Br(_, asp) => mark_span_uses(f, asp, si, &def_seg, &mut cross),
@@ -1872,12 +1872,12 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
                         mark_span_uses(f, dsp, si, &def_seg, &mut cross),
                     STerm::Unreachable => ()
                 }
-            }
+            };
         };
         for_n(nv) { v =>
-            when(cross[v] and { spill_off[v] == 0u32 } and { not(f.val_tys[v] is STy::Void) }) {
+            if(cross[v] and { spill_off[v] == 0u32 } and { not(f.val_tys[v] is STy::Void) }) {
                 spill_off[v] = next_off; next_off = next_off + 8u32
-            }
+            };
         };
         for_n(ns) { si => slot_spill_off[si] = next_off; next_off = next_off + 8u32 }
     };
@@ -1887,7 +1887,7 @@ fn plan_vm_fn(sp: &SProg, f: &SFn) -> VmFnPlan {
     for_n(f.frame_bufs.len()) { i =>
         let fb = f.frame_bufs[i];
         let al = if(fb.align > 8) { fb.align as u32 } else { 8u32 };
-        when(al > max_al) { max_al = al };
+        if(al > max_al) { max_al = al };
         frame_sz = align_up_u32(frame_sz, al);
         Vec::push(&mut buf_off, frame_sz);
         frame_sz = frame_sz + (fb.size as u32)
@@ -1943,9 +1943,9 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
             };
         else_op(&mut body);
             for_n(nv) { v =>
-                when(spill_off[v] != 0u32) {
+                if(spill_off[v] != 0u32) {
                     emit_vm_load_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
-                }
+                };
             };
             for_n(ns) { si =>
                 emit_vm_load_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
@@ -2032,11 +2032,11 @@ fn emit_wasm_vm_fn_body(sp: &SProg, f: &SFn, plan: &VmFnPlan, ctx: &WasmModCtx, 
     end_op(&mut body); // end $yield
 
     // Shared save-and-yield epilogue: persist ONLY cross-segment spilled locals & slots into $frame
-    when(has_susp) {
+    if(has_susp) {
         for_n(nv) { v =>
-            when(spill_off[v] != 0u32) {
+            if(spill_off[v] != 0u32) {
                 emit_vm_store_slot_val(&mut body, wasm_valtype(f.val_tys[v]), local_of[v], spill_off[v])
-            }
+            };
         };
         for_n(ns) { si =>
             emit_vm_store_slot_val(&mut body, wasm_valtype(f.slots[si].ty), slot_of[si], slot_spill_off[si])
@@ -2296,7 +2296,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     for_n(nf) { i =>
         let nm = sp.fns[i].name.as_str();
         if(nm == "glo3_run") { run_fi = i }
-        else when(nm == "glo3_suspend") { susp_fi = i }
+        else { if(nm == "glo3_suspend") { susp_fi = i }; }
     };
 
     // Precompute frame plans & sizes for every function (1-based table: 0=null, 1..nf=sp.fns, 1+nf=vm_cancel)
@@ -2376,7 +2376,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     };
 
     // Replace `_start` body to launch VM trampoline on `sp.main_fn`
-    when(rt.fn_start != NO_IDX) {
+    if(rt.fn_start != NO_IDX) {
         let start_local = (rt.fn_start - rt.rt_base) as usize;
         rt.rt_fns[start_local].body = emit_vm_wasi_start_body(rt.fn_alloc_zeroed, vm.fn_alloc_frame, vm.fn_trampoline, (1 + sp.main_fn) as u32)
     };
@@ -2386,7 +2386,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     handle {
         for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_vm_fn_body(sp, &sp.fns[i], &plans[i], &ctx, &rt, &vm, &mut pool)) }
     }() { _ => (), fail_wasm(msg) => err = msg };
-    when(not(err.is_empty())) { return(Err(err), @emit_wasm_vm_sprog) };
+    if(not(err.is_empty())) { return(Err(err), @emit_wasm_vm_sprog) };
 
     // Build the 7 VM helper function bodies
     let vm_bodies = Vec::from_array([
@@ -2404,7 +2404,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     let mut out = Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]);
     let s_type = encode_type_section(&pool);
     push_section(&mut out, 1u8, &s_type);
-    when(rt.imports.len() > 0) {
+    if(rt.imports.len() > 0) {
         let s_imp = encode_import_section(&rt);
         push_section(&mut out, 2u8, &s_imp)
     };
@@ -2440,8 +2440,8 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     push_section(&mut out, 6u8, &s_glob);
 
     let mut exps: Vec<(String, u8, u32)> = Vec::from_array([(String::from("memory"), 2u8, 0u32)]);
-    when(rt.fn_start != NO_IDX) { Vec::push(&mut exps, (String::from("_start"), 0u8, rt.fn_start)) };
-    when(rt.fn_alloc != NO_IDX) {
+    if(rt.fn_start != NO_IDX) { Vec::push(&mut exps, (String::from("_start"), 0u8, rt.fn_start)) };
+    if(rt.fn_alloc != NO_IDX) {
         Vec::push(&mut exps, (String::from("__wasm_alloc"), 0u8, rt.fn_alloc));
         Vec::push(&mut exps, (String::from("__wasm_free"), 0u8, rt.fn_free))
     };
@@ -2465,7 +2465,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
     for_n(7) { i => let bd = &vm_bodies[i]; push_u32_leb(&mut s_code, bd.len() as u32); push_bytes(&mut s_code, bd) };
     push_section(&mut out, 10u8, &s_code);
 
-    when(rodata.len() > 0) {
+    if(rodata.len() > 0) {
         let mut s_data: Vec<u8> = Vec::with_capacity(rodata.len() + 16);
         push_u32_leb(&mut s_data, 1u32);
         push_u32_leb(&mut s_data, 0u32);
@@ -2482,7 +2482,7 @@ fn emit_wasm_vm_sprog(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
 }
 
 pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String> {
-    when(uses_fibers(sp)) { return(emit_wasm_vm_sprog(sp, lib_mode), @emit_wasm_sprog_ex) };
+    if(uses_fibers(sp)) { return(emit_wasm_vm_sprog(sp, lib_mode), @emit_wasm_sprog_ex) };
     let nf = sp.fns.len();
     let emit_wasi_start = not(lib_mode) and { sp.has_main } and { sp.main_fn < nf };
     let (rodata, static_addrs, global_addrs, stack_top, heap_base, init_pages) = layout_memory(sp);
@@ -2508,7 +2508,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     handle {
         for_n(nf) { i => Vec::push(&mut bodies, emit_wasm_fn_body(sp, &sp.fns[i], &ctx, &rt, &mut pool)) }
     }() { _ => (), fail_wasm(msg) => err = msg };
-    when(not(err.is_empty())) { return(Err(err), @emit_wasm_sprog_ex) };
+    if(not(err.is_empty())) { return(Err(err), @emit_wasm_sprog_ex) };
 
     // Assemble canonical WebAssembly 1.0 binary
     let mut out = Vec::from_array([0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8]);
@@ -2518,7 +2518,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     push_section(&mut out, 1u8, &s_type);
 
     // Section 2: Import (only when WASI imports are actually needed!)
-    when(rt.imports.len() > 0) {
+    if(rt.imports.len() > 0) {
         let s_imp = encode_import_section(&rt);
         push_section(&mut out, 2u8, &s_imp)
     };
@@ -2532,7 +2532,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     push_section(&mut out, 3u8, &s_func);
 
     // Section 4: Table (1-based indirect call table, slot 0 = null)
-    when(table_elems.len() > 0) {
+    if(table_elems.len() > 0) {
         let mut s_tab: Vec<u8> = Vec::new();
         push_u32_leb(&mut s_tab, 1u32);
         push_u8(&mut s_tab, 112u8); // funcref (0x70)
@@ -2560,22 +2560,22 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     let mut exps: Vec<(String, u8, u32)> = Vec::from_array([(String::from("memory"), 2u8, 0u32)]);
     let mut exp_seen: HashMap<String, Bool> = HashMap::new();
     HashMap::insert(&mut exp_seen, String::from("memory"), true);
-    when(rt.fn_start != NO_IDX) {
+    if(rt.fn_start != NO_IDX) {
         Vec::push(&mut exps, (String::from("_start"), 0u8, rt.fn_start));
         HashMap::insert(&mut exp_seen, String::from("_start"), true); ()
     };
     let num_imp = rt.num_imports;
     for_n(nf) { i =>
         let f = &sp.fns[i];
-        when(f.export_kind == EXP_C or { f.is_pub }) {
+        if(f.export_kind == EXP_C or { f.is_pub }) {
             let nm = if(not(f.export_sym.is_empty())) { clone(&f.export_sym) } else { clone(&f.name) };
-            when(not(HashMap::contains_key(&exp_seen, &nm))) {
+            if(not(HashMap::contains_key(&exp_seen, &nm))) {
                 HashMap::insert(&mut exp_seen, clone(&nm), true);
                 Vec::push(&mut exps, (nm, 0u8, num_imp + (i as u32)))
-            }
-        }
+            };
+        };
     };
-    when(rt.fn_alloc != NO_IDX and { not(HashMap::contains_key(&exp_seen, &String::from("__wasm_alloc"))) }) {
+    if(rt.fn_alloc != NO_IDX and { not(HashMap::contains_key(&exp_seen, &String::from("__wasm_alloc"))) }) {
         Vec::push(&mut exps, (String::from("__wasm_alloc"), 0u8, rt.fn_alloc));
         Vec::push(&mut exps, (String::from("__wasm_free"), 0u8, rt.fn_free))
     };
@@ -2585,7 +2585,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     push_section(&mut out, 7u8, &s_exp);
 
     // Section 9: Element (populates table slots 1..table_elems.len())
-    when(table_elems.len() > 0) {
+    if(table_elems.len() > 0) {
         let mut s_elem: Vec<u8> = Vec::new();
         push_u32_leb(&mut s_elem, 1u32);
         push_u32_leb(&mut s_elem, 0u32); // table 0
@@ -2611,7 +2611,7 @@ pub fn emit_wasm_sprog_ex(sp: &SProg, lib_mode: Bool) -> Result<Vec<u8>, String>
     push_section(&mut out, 10u8, &s_code);
 
     // Section 11: Data (static `.rodata` active segment at `ADDR_DATA_BASE`)
-    when(rodata.len() > 0) {
+    if(rodata.len() > 0) {
         let mut s_data: Vec<u8> = Vec::with_capacity(rodata.len() + 16);
         push_u32_leb(&mut s_data, 1u32);
         push_u32_leb(&mut s_data, 0u32); // memory 0

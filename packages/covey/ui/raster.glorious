@@ -342,9 +342,9 @@ fn rounded_coverage(rect: Rect, rad: CornerRadius, px: f32, py: f32) -> f32 {
                 if(rad.bottom_left > 0.0f32 and { cx < left + rad.bottom_left } and { cy > bot - rad.bottom_left }) {
                     c = fmin(c, corner_cov(rad.bottom_left, cx, cy, left + rad.bottom_left, bot - rad.bottom_left));
                 } else {
-                    when(rad.bottom_right > 0.0f32 and { cx > right - rad.bottom_right } and { cy > bot - rad.bottom_right }) {
+                    if(rad.bottom_right > 0.0f32 and { cx > right - rad.bottom_right } and { cy > bot - rad.bottom_right }) {
                         c = fmin(c, corner_cov(rad.bottom_right, cx, cy, right - rad.bottom_right, bot - rad.bottom_right));
-                    }
+                    };
                 }
             }
         };
@@ -450,7 +450,7 @@ fn builtin_glyph_bits(code: u32) -> u64 {
 // Decode one UTF-8 scalar value at `buf[pos..end]`, returning `(codepoint, bytes_consumed)`.
 // Invalid or truncated sequences consume 1 byte and return U+FFFD.
 pub fn decode_utf8_at(buf: &Vec<u8>, pos: usize, end: usize) -> (u32, usize) {
-    when(pos >= end) { return((0u32, 0usize), @decode_utf8_at) };
+    if(pos >= end) { return((0u32, 0usize), @decode_utf8_at) };
     let b0 = *Vec::index(buf, pos);
     if(b0 < 128u8) {
         (b0 as u32, 1usize)
@@ -684,13 +684,13 @@ impl TtfFont {
                             found = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
                         } else {
                             let idx_off = range_base + i * 2 + roff + ((c - start_c) as usize) * 2;
-                            when(idx_off + 2 <= Vec::len(&font.data)) {
+                            if(idx_off + 2 <= Vec::len(&font.data)) {
                                 let raw = read_u16_be(&font.data, idx_off) as i32;
-                                when(raw != 0i32) {
+                                if(raw != 0i32) {
                                     let gid = (raw + delta) % 65536i32;
                                     found = (if(gid < 0i32) { gid + 65536i32 } else { gid }) as u16;
-                                }
-                            }
+                                };
+                            };
                         }
                     };
                     done = true;
@@ -883,7 +883,7 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                         let f = *Vec::index(&font.data, p);
                         p = p + 1;
                         Vec::push(&mut flags, f);
-                        when(int_and(f as i64, 8) != 0) {
+                        if(int_and(f as i64, 8) != 0) {
                             let rep = (*Vec::index(&font.data, p)) as usize;
                             p = p + 1;
                             let mut k = 0;
@@ -891,7 +891,7 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                                 Vec::push(&mut flags, f);
                                 k = k + 1
                             }
-                        }
+                        };
                     };
                     // Unpack X coordinates
                     let mut xs = Vec::with_capacity(n_pts);
@@ -905,11 +905,11 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                             p = p + 1;
                             cur_x = if(x_same) { cur_x + b } else { cur_x - b };
                         } else {
-                            when(not(x_same)) {
+                            if(not(x_same)) {
                                 let d = read_i16_be(&font.data, p) as i32;
                                 p = p + 2;
                                 cur_x = cur_x + d;
-                            }
+                            };
                         };
                         Vec::push(&mut xs, cur_x);
 };
@@ -925,11 +925,11 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                             p = p + 1;
                             cur_y = if(y_same) { cur_y + b } else { cur_y - b };
                         } else {
-                            when(not(y_same)) {
+                            if(not(y_same)) {
                                 let d = read_i16_be(&font.data, p) as i32;
                                 p = p + 2;
                                 cur_y = cur_y + d;
-                            }
+                            };
                         };
                         Vec::push(&mut ys, cur_y);
 };
@@ -1017,7 +1017,7 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                     };
                     if(int_and(cflags, 8) != 0) { p = p + 2 }
                     else { if(int_and(cflags, 64) != 0) { p = p + 4 }
-                    else { when(int_and(cflags, 128) != 0) { p = p + 8 } } };
+                    else { if(int_and(cflags, 128) != 0) { p = p + 8 }; } };
                     outline_ttf_glyph(font, sub_gid, scale, dx + ox, dy + oy, raster, depth + 1);
                     more = int_and(cflags, 32) != 0;
                 }
@@ -1177,7 +1177,7 @@ pub fn paint_cmds_damaged(
     for(0..dn) { di =>
         let raw_area = *Vec::index(dirty_rects, di);
         let sp = Canvas::span(canvas, raw_area, raw_area);
-        when(not(Span::is_empty(sp))) {
+        if(not(Span::is_empty(sp))) {
             let area = Rect::new(sp.x0 as f32, sp.y0 as f32, (sp.x1 - sp.x0) as f32, (sp.y1 - sp.y0) as f32);
             Canvas::clear_span(canvas, sp, clear);
             let clip_guard = Canvas::push_clip(canvas, area);

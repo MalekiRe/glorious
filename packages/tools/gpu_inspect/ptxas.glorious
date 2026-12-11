@@ -39,7 +39,7 @@ pub fn empty_ptxas_entry(name: String) -> PtxasEntry {
 }
 
 fn is_file_present(path: &str) -> Bool / {FileList} {
-    when(path.is_empty()) { return(false, @is_file_present) };
+    if(path.is_empty()) { return(false, @is_file_present) };
     match(file_kind(String::from(path))) {
         Ok(_) => true,
         Err(_) => false
@@ -47,28 +47,28 @@ fn is_file_present(path: &str) -> Bool / {FileList} {
 }
 
 pub fn detect_ptxas(explicit: &str) -> Option<String> / {FileList, ProcessEnvironment} {
-    when(not(explicit.is_empty())) {
+    if(not(explicit.is_empty())) {
         if(is_file_present(explicit)) { return(Some(String::from(explicit)), @detect_ptxas) }
         else { return(None, @detect_ptxas) }
     };
     // Search PATH directories.
-    when(env(String::from("PATH"))) { opt_path =>
-        when(opt_path) { path_s =>
+    if(env(String::from("PATH"))) { opt_path =>
+        if(opt_path) { path_s =>
             let bs = path_s.as_bytes();
             let mut start = 0usize;
             for_n(bs.len() + 1) { i =>
-                when(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
-                    when(i > start) {
+                if(i == bs.len() or { int(bs[i]) == 58 }) { // ':'
+                    if(i > start) {
                         let dir = path_s.as_str().slice(start, i);
                         let cand = str_cat((dir, "/ptxas"));
-                        when(is_file_present(cand.as_str())) {
+                        if(is_file_present(cand.as_str())) {
                             return(Some(cand), @detect_ptxas)
-                        }
+                        };
                     };
                     start = i + 1
-                }
+                };
             }
-        }
+        };
     };
     if(is_file_present("/opt/cuda/bin/ptxas")) { Some(String::from("/opt/cuda/bin/ptxas")) }
     else if(is_file_present("/usr/local/cuda/bin/ptxas")) { Some(String::from("/usr/local/cuda/bin/ptxas")) }
@@ -80,12 +80,12 @@ pub fn detect_ptxas(explicit: &str) -> Option<String> / {FileList, ProcessEnviro
 fn find_sub(hay: &str, needle: &str, from: usize) -> Option<usize> {
     let hb = hay.as_bytes();
     let nb = needle.as_bytes();
-    when(nb.len() == 0) { return(Some(from), @find_sub) };
-    when(from + nb.len() > hb.len()) { return(None, @find_sub) };
+    if(nb.len() == 0) { return(Some(from), @find_sub) };
+    if(from + nb.len() > hb.len()) { return(None, @find_sub) };
     let mut i = from;
     let lim = hb.len() - nb.len();
     while({ i <= lim }) {
-        when(all_of(nb.len()) { j => hb[i + j] == nb[j] }) { return(Some(i), @find_sub) };
+        if(all_of(nb.len()) { j => hb[i + j] == nb[j] }) { return(Some(i), @find_sub) };
         i = i + 1
     };
     None
@@ -97,7 +97,7 @@ fn parse_uint_before(s: &str, before_pos: usize) -> Option<usize> {
     while({ end > 0 and { int(bs[end - 1]) == 32 or { int(bs[end - 1]) == 9 } } }) { end = end - 1 };
     let mut start = end;
     while({ start > 0 and { int(bs[start - 1]) >= 48 and { int(bs[start - 1]) <= 57 } } }) { start = start - 1 };
-    when(start == end) { return(None, @parse_uint_before) };
+    if(start == end) { return(None, @parse_uint_before) };
     let mut acc = 0usize;
     for_range(start, end) { i => acc = acc * 10 + ((int(bs[i]) - 48) as usize) };
     Some(acc)
@@ -121,13 +121,13 @@ fn split_log_lines(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
     for_n(bs.len()) { i =>
-        when(int(bs[i]) == 10) {
+        if(int(bs[i]) == 10) {
             let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
             Vec::push(&mut out, String::from(s.slice(start, end)));
             start = i + 1
-        }
+        };
     };
-    when(start < bs.len()) { Vec::push(&mut out, String::from(s.slice(start, bs.len()))) };
+    if(start < bs.len()) { Vec::push(&mut out, String::from(s.slice(start, bs.len()))) };
     out
 }
 
@@ -151,7 +151,7 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
     let mut def_entry: Option<PtxasEntry> = None;
 
     let flush_cur = fn(entries_m: &mut HashMap<String, PtxasEntry>, def_e: &mut Option<PtxasEntry>, c: &mut PtxasEntry) {
-        when(c.has_data) {
+        if(c.has_data) {
             if(not(c.name.is_empty())) {
                 let k = clone(&c.name);
                 let val = PtxasEntry {
@@ -167,7 +167,7 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
                     spill_loads_bytes: c.spill_loads_bytes, lmem_bytes: c.lmem_bytes, has_data: true
                 })
             }
-        }
+        };
     };
 
     for_n(lines.len()) { li =>
@@ -180,27 +180,27 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
                 cur = empty_ptxas_entry(nm),
             None =>
                 // Parse metrics on this line
-                when(find_sub(ln, "Used ", 0)) { p =>
-                    when(find_sub(ln, " registers", p)) { rp =>
-                        when(parse_uint_after(ln, p + 5)) { n =>
-                            when(rp > p) { cur.registers = n; cur.has_data = true }
-                        }
-                    }
+                if(find_sub(ln, "Used ", 0)) { p =>
+                    if(find_sub(ln, " registers", p)) { rp =>
+                        if(parse_uint_after(ln, p + 5)) { n =>
+                            if(rp > p) { cur.registers = n; cur.has_data = true };
+                        };
+                    };
                 };
-                when(find_sub(ln, " bytes smem", 0)) { p =>
-                    when(parse_uint_before(ln, p)) { n => cur.smem_bytes = cur.smem_bytes + n; cur.has_data = true }
+                if(find_sub(ln, " bytes smem", 0)) { p =>
+                    if(parse_uint_before(ln, p)) { n => cur.smem_bytes = cur.smem_bytes + n; cur.has_data = true };
                 };
-                when(find_sub(ln, " bytes spill stores", 0)) { p =>
-                    when(parse_uint_before(ln, p)) { n => cur.spill_stores_bytes = cur.spill_stores_bytes + n; cur.has_data = true }
+                if(find_sub(ln, " bytes spill stores", 0)) { p =>
+                    if(parse_uint_before(ln, p)) { n => cur.spill_stores_bytes = cur.spill_stores_bytes + n; cur.has_data = true };
                 };
-                when(find_sub(ln, " bytes spill loads", 0)) { p =>
-                    when(parse_uint_before(ln, p)) { n => cur.spill_loads_bytes = cur.spill_loads_bytes + n; cur.has_data = true }
+                if(find_sub(ln, " bytes spill loads", 0)) { p =>
+                    if(parse_uint_before(ln, p)) { n => cur.spill_loads_bytes = cur.spill_loads_bytes + n; cur.has_data = true };
                 };
-                when(find_sub(ln, " bytes lmem", 0)) { p =>
-                    when(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true }
+                if(find_sub(ln, " bytes lmem", 0)) { p =>
+                    if(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true };
                 };
-                when(find_sub(ln, " bytes stack frame", 0)) { p =>
-                    when(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true }
+                if(find_sub(ln, " bytes stack frame", 0)) { p =>
+                    if(parse_uint_before(ln, p)) { n => cur.lmem_bytes = cur.lmem_bytes + n; cur.has_data = true };
                 };
                 // Sum all `N bytes cmem[k]` occurrences on the line.
                 let mut cpos = 0usize;
@@ -208,7 +208,7 @@ pub fn parse_ptxas_output(ptxas_path: String, log: String) -> PtxasReport {
                     match(find_sub(ln, " bytes cmem", cpos)) {
                         None => cpos = ln.len(),
                         Some(p) =>
-                            when(parse_uint_before(ln, p)) { n => cur.cmem_bytes = cur.cmem_bytes + n; cur.has_data = true };
+                            if(parse_uint_before(ln, p)) { n => cur.cmem_bytes = cur.cmem_bytes + n; cur.has_data = true };
                             cpos = p + 11
                     }
                 }

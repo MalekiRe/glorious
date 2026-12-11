@@ -49,7 +49,7 @@ use std::hint::spin_loop;
 fn atomic_bump_capped(counter: &AtomicU64, cap: u64) -> Option<u64> {
     loop {
         let cur = counter.load(Ordering::Acquire);
-        when(cur >= cap) { break(None) };
+        if(cur >= cap) { break(None) };
         match(counter.compare_exchange_weak(cur, cur + 1u64, Ordering::AcqRel, Ordering::Acquire)) {
             Ok(_) => break(Some(cur)),
             Err(_) => spin_loop(),

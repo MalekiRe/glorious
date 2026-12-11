@@ -59,9 +59,9 @@ fn find_env_idx(envs: &Vec<(String, Option<String>)>, key: &str) -> Option<usize
     let n = Vec::len(envs);
     for(0..n) {
         i =>
-            when(String::as_str(&envs[i].0) == key) {
+            if(String::as_str(&envs[i].0) == key) {
                 return(Some(i), @find_env_idx)
-            }
+            };
     };
     None
 }
@@ -96,10 +96,10 @@ fn resolve_exec(
         }
     } else {
         let mut env_args: Vec<String> = Vec::new();
-        when(env_cleared) { Vec::push(&mut env_args, String::from("-i")) };
+        if(env_cleared) { Vec::push(&mut env_args, String::from("-i")) };
         let n = Vec::len(envs);
         // POSIX/GNU `env` requires options (`-u NAME`) before `NAME=VALUE` assignments.
-        when(not(env_cleared)) {
+        if(not(env_cleared)) {
             for(0..n) {
                 i =>
                     let entry = &envs[i];
@@ -114,13 +114,13 @@ fn resolve_exec(
         for(0..n) {
             i =>
                 let entry = &envs[i];
-                when(opt_str_ref(&entry.1)) {
+                if(opt_str_ref(&entry.1)) {
                     v =>
                         let mut kv = clone(&entry.0);
                         String::push_str(&mut kv, "=");
                         String::push_str(&mut kv, v);
                         Vec::push(&mut env_args, kv)
-                }
+                };
         };
         Vec::push(&mut env_args, program);
         for(args) { a => Vec::push(&mut env_args, a) };
@@ -270,7 +270,7 @@ fn pipe_read_to_end(fd: i32, out: &mut Vec<u8>) -> Result<usize, IoError> / {Fil
                     Vec::append(out, got)
                 },
             Err(e) =>
-                when(e.code != 4) { return(Err(e), @pipe_read_to_end) }
+                if(e.code != 4) { return(Err(e), @pipe_read_to_end) };
         }
     }
 }
@@ -417,7 +417,7 @@ impl Child {
     pub fn wait(c: Self) -> Result<i32, IoError> / {ChildProcess, FileHandle} {
         match(c) {
             Child { pid, stdin, stdout, stderr, ended } =>
-                when(stdin) { w => discard(ChildStdin::close(w)) };
+                if(stdin) { w => discard(ChildStdin::close(w)) };
                 let got = match(ended) {
                     Some(code) => Ok(code),
                     None => match(child_wait(pid, true)) {
@@ -426,8 +426,8 @@ impl Child {
                         Err(e) => Err(e)
                     }
                 };
-                when(stdout) { r => discard(ChildStdout::close(r)) };
-                when(stderr) { r => discard(ChildStderr::close(r)) };
+                if(stdout) { r => discard(ChildStdout::close(r)) };
+                if(stderr) { r => discard(ChildStderr::close(r)) };
                 got
         }
     }
@@ -437,7 +437,7 @@ impl Child {
     pub fn wait_with_output(c: Self) -> Result<Finished, IoError> / {ChildProcess, FileHandle} {
         match(c) {
             Child { pid, stdin, stdout, stderr, ended } =>
-                when(stdin) { w => discard(ChildStdin::close(w)) };
+                if(stdin) { w => discard(ChildStdin::close(w)) };
                 let out_fd = match(stdout) { Some(ChildStdout { fd }) => fd, None => 0i32 - 1i32 };
                 let err_fd = match(stderr) { Some(ChildStderr { fd }) => fd, None => 0i32 - 1i32 };
                 let got = child_collect(out_fd, err_fd);

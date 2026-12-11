@@ -280,11 +280,11 @@ pub fn emit_zero_val(out: &mut Vec<u8>, vt: u8) {
     if(vt == VAL_I64) { i64_const(out, 0i64) }
     else if(vt == VAL_F32) { f32_const_bits(out, 0u32) }
     else if(vt == VAL_F64) { f64_const_bits(out, 0u64) }
-    else when(vt == VAL_I32) { i32_const(out, 0i32) }
+    else { if(vt == VAL_I32) { i32_const(out, 0i32) }; }
 }
 
 pub fn emit_coerce_vt(out: &mut Vec<u8>, src_vt: u8, dst_vt: u8, signed: Bool) {
-    when(src_vt == dst_vt) { return((), @emit_coerce_vt) };
+    if(src_vt == dst_vt) { return((), @emit_coerce_vt) };
     if(src_vt == VAL_I64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I32_WRAP_I64) }
     else if(src_vt == VAL_I32 and { dst_vt == VAL_I64 }) { push_u8(out, if(signed) { OP_I64_EXTEND_I32_S } else { OP_I64_EXTEND_I32_U }) }
     else if(src_vt == VAL_I64 and { dst_vt == VAL_F64 }) { push_u8(out, OP_F64_REINTERPRET_I64) }
@@ -296,7 +296,7 @@ pub fn emit_coerce_vt(out: &mut Vec<u8>, src_vt: u8, dst_vt: u8, signed: Bool) {
     else if(src_vt == VAL_F32 and { dst_vt == VAL_I64 }) { push_u8(out, OP_I32_REINTERPRET_F32); push_u8(out, OP_I64_EXTEND_I32_U) }
     else if(src_vt == VAL_I64 and { dst_vt == VAL_F32 }) { push_u8(out, OP_I32_WRAP_I64); push_u8(out, OP_F32_REINTERPRET_I32) }
     else if(src_vt == VAL_F64 and { dst_vt == VAL_I32 }) { push_u8(out, OP_I64_REINTERPRET_F64); push_u8(out, OP_I32_WRAP_I64) }
-    else when(src_vt == VAL_I32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_I64_EXTEND_I32_U); push_u8(out, OP_F64_REINTERPRET_I64) }
+    else { if(src_vt == VAL_I32 and { dst_vt == VAL_F64 }) { push_u8(out, OP_I64_EXTEND_I32_U); push_u8(out, OP_F64_REINTERPRET_I64) }; }
 }
 
 // ---------------------------------------------------------------- Deduplicated Signature Pool

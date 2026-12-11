@@ -45,12 +45,12 @@ fn content_length(headers: &str) -> Result<i64, String> {
         let line = lines[i];
         match(line.find(":")) {
             Some(k) =>
-                when(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
+                if(line.slice(0, k).trim().to_lowercase() == String::from("content-length")) {
                     found = match(line.slice(k + 1, line.len()).trim().parse_int()) {
                         Some(n) => if(n >= 0) { Ok(n) } else { Err(String::from("a negative Content-Length")) },
                         None => Err(String::from("Content-Length is not a number: ") + line)
                     }
-                },
+                };,
             None => found = Err(String::from("a header with no `:`: ") + line)
         }
     };
@@ -60,7 +60,7 @@ fn content_length(headers: &str) -> Result<i64, String> {
 // More bytes from standard input; false at its end.
 fn fill(r: &mut Reader) -> Bool / {Console} {
     // (What was taken dropped first, once it is most of the buffer.)
-    when(r.at > 0 and { r.at * 2 >= Vec::len(&r.buf) }) {
+    if(r.at > 0 and { r.at * 2 >= Vec::len(&r.buf) }) {
         let mut rest = Vec::with_capacity(Vec::len(&r.buf) - r.at);
         let mut i = r.at;
         while({ i < Vec::len(&r.buf) }) { Vec::push(&mut rest, *Vec::index(&r.buf, i)); i = i + 1 };
@@ -78,7 +78,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
     let mut out: Option<Incoming> = None;
     while({ out.is_none() }) {
         match(headers_end(&r.buf, r.at)) {
-            None => when(not(fill(r))) { out = Some(Incoming::End) },
+            None => if(not(fill(r))) { out = Some(Incoming::End) };,
             Some(h) =>
                 let headers = match(text_of(&r.buf, r.at, h)) { Some(t) => t, None => String::new() };
                 match(content_length(headers.as_str())) {
@@ -93,7 +93,7 @@ pub fn read_message(r: &mut Reader) -> Incoming / {Console} {
                                 None => Incoming::Body(String::from("\u{FFFD}"))
                             })
                         } else {
-                            when(not(fill(r))) { r.at = Vec::len(&r.buf); out = Some(Incoming::End) }
+                            if(not(fill(r))) { r.at = Vec::len(&r.buf); out = Some(Incoming::End) };
                         }
                 }
         }

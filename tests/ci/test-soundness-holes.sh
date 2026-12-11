@@ -260,7 +260,7 @@ fn mkvec() -> Vec<i64> { let mut v = Vec::new(); v.push(42); v }
 fn eat(v: Vec<i64>) {}
 fn main() -> i64 / {Console} {
     let v = mkvec();
-    when(1 < 2) { eat(v) };
+    if(1 < 2) { eat(v) };
     print(v.len());
     0
 }

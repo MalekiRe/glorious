@@ -41,7 +41,7 @@ fn starts_line(s: &Source, at: usize) -> Bool {
 fn closing(word: &str) -> Bool { word == "}" or { word == ")" } or { word == "]" } }
 
 fn push(out: &mut Vec<Fold>, from: usize, to: usize, kind: i64) {
-    when(to > from) { Vec::push(out, Fold { from: from, to: to, kind: kind }) }
+    if(to > from) { Vec::push(out, Fold { from: from, to: to, kind: kind }) };
 }
 
 // The nodes'.
@@ -52,7 +52,7 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
         let node = t.nodes[n];
         let k = node.kind;
         let group = k == Kind::UseTree and { Tree::own_token(t, n, "{").is_some() };
-        when(node.end > node.start and { folds(k) or { group } }) {
+        if(node.end > node.start and { folds(k) or { group } }) {
             let first = t.tokens[node.start];
             let last = t.tokens[node.end - 1];
             let to = line(s, last.start);
@@ -67,7 +67,7 @@ fn nodes(s: &Source, out: &mut Vec<Fold>) {
 fn uses(s: &Source, out: &mut Vec<Fold>) {
     let t = &s.tree;
     for_n(t.nodes.len()) { n =>
-        when(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
+        if(n == 0 or { Tree::kind(t, n) == Kind::Mod }) {
             let items = Tree::children(t, n);
             let mut k = 0;
             while({ k < items.len() }) {
@@ -80,7 +80,7 @@ fn uses(s: &Source, out: &mut Vec<Fold>) {
                     k = j
                 } else { k = k + 1 }
             }
-        }
+        };
     }
 }
 
@@ -117,7 +117,7 @@ fn attrs(s: &Source, out: &mut Vec<Fold>) {
     let up = parents(t);
     let mut n = 1;
     while({ n < t.nodes.len() }) {
-        when(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
+        if(Tree::kind(t, n) == Kind::Attr and { up[n] == 0 or { Tree::kind(t, up[n]) != Kind::Attr } }) {
             let mut cur = n;
             let mut last_close: Option<usize> = None;
             let mut going = true;
@@ -167,12 +167,12 @@ pub fn folding_ranges(s: &Source) -> Json {
     let mut out = Vec::new();
     for_n(all.len()) { i =>
         let f = all[i];
-        when(i == 0 or { all[i - 1].from != f.from }) {
+        if(i == 0 or { all[i - 1].from != f.from }) {
             let mut members = Vec::from_array([member("startLine", Json::from_i64(f.from as i64)), member("endLine", Json::from_i64(f.to as i64))]);
             if(f.kind == COMMENT) { Vec::push(&mut members, member("kind", Json::from_str("comment"))) }
             else if(f.kind == IMPORTS) { Vec::push(&mut members, member("kind", Json::from_str("imports"))) } else { () };
             Vec::push(&mut out, Json::Object(members))
-        }
+        };
     };
     Json::Array(out)
 }

@@ -5706,7 +5706,7 @@ error: 2:13: in `main`: unknown name `+`: the prelude is not brought in here (`u
 #### case
 #![no_implicit_prelude]
 use prelude::{if as when, else, <, +};
-fn main() -> i64 { when(1 < 2) { 5 + 1 } else { 0 } }
+fn main() -> i64 { if(1 < 2) { 5 + 1 } else { 0 } }
 #### expect
 6
 #### case
@@ -5718,7 +5718,7 @@ fn main() -> i64 { if(1 < 2, { 5 }, { 6 }) }
 5
 #### case
 use prelude::if as when;
-fn main() -> i64 { when(1 < 2) { 5 } else { 6 } }
+fn main() -> i64 { if(1 < 2) { 5 } else { 6 } }
 #### expect
 5
 #### case
@@ -7599,7 +7599,7 @@ hi
 7
 #### case
 #### Conformance L01a: rename if.
-fn main() -> i64 { let when = if; when(1 < 2) { 10 } else { 20 } }
+fn main() -> i64 { let when = if; if(1 < 2) { 10 } else { 20 } }
 #### expect
 10
 #### case
@@ -7610,7 +7610,7 @@ fn main() -> i64 { let choose = match; choose(Some(3)) { Some(n) => n, None => 0
 #### case
 #### Conformance L01c: use as.
 use prelude::{if as when};
-fn main() -> i64 { when(1 < 2) { 10 } else { 20 } }
+fn main() -> i64 { if(1 < 2) { 10 } else { 20 } }
 #### expect
 10
 #### case
@@ -18663,7 +18663,7 @@ fn main() {
     say(kind("a"));
     let when = if;
     let o = Some(5);
-    say(when(o is Some(n)) { n * 2 } else { 0 })
+    say(if(o is Some(n)) { n * 2 } else { 0 })
 }
 #### expect
 2

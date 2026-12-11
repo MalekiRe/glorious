@@ -110,7 +110,7 @@ fn strip_line_comment(s: &str) -> &str {
     let bs = s.as_bytes();
     let mut i = 0usize;
     while({ i + 1 < bs.len() }) {
-        when(int(bs[i]) == 47 and { int(bs[i + 1]) == 47 }) {
+        if(int(bs[i]) == 47 and { int(bs[i + 1]) == 47 }) {
             return(s.slice(0, i), @strip_line_comment)
         };
         i = i + 1
@@ -123,13 +123,13 @@ fn split_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut start = 0usize;
     for_n(bs.len()) { i =>
-        when(int(bs[i]) == 10) {
+        if(int(bs[i]) == 10) {
             let end = if(i > start and { int(bs[i - 1]) == 13 }) { i - 1 } else { i };
             Vec::push(&mut out, String::from(text.slice(start, end)));
             start = i + 1
-        }
+        };
     };
-    when(start <= bs.len()) {
+    if(start <= bs.len()) {
         Vec::push(&mut out, String::from(text.slice(start, bs.len())))
     };
     out
@@ -151,13 +151,13 @@ fn parse_uint_at(s: &str, pos: usize) -> Option<(usize, usize)> {
 fn find_substr(hay: &str, needle: &str, from: usize) -> Option<usize> {
     let hb = hay.as_bytes();
     let nb = needle.as_bytes();
-    when(nb.len() == 0) { return(Some(from), @find_substr) };
-    when(from + nb.len() > hb.len()) { return(None, @find_substr) };
+    if(nb.len() == 0) { return(Some(from), @find_substr) };
+    if(from + nb.len() > hb.len()) { return(None, @find_substr) };
     let mut i = from;
     let lim = hb.len() - nb.len();
     while({ i <= lim }) {
         let hit = all_of(nb.len()) { j => hb[i + j] == nb[j] };
-        when(hit) { return(Some(i), @find_substr) };
+        if(hit) { return(Some(i), @find_substr) };
         i = i + 1
     };
     None
@@ -218,10 +218,10 @@ fn extract_vregs(s: &str) -> Vec<String> {
             let start = i;
             i = i + 1;
             while({ i < bs.len() and { is_reg_ch(int(bs[i])) } }) { i = i + 1 };
-            when(i > start + 1) {
+            if(i > start + 1) {
                 let r = s.slice(start, i);
-                when(not(is_special_hw_reg(r))) { Vec::push(&mut out, String::from(r)) }
-            }
+                if(not(is_special_hw_reg(r))) { Vec::push(&mut out, String::from(r)) };
+            };
         } else {
             i = i + 1
         }
@@ -284,7 +284,7 @@ fn intern_reg(reg_map: &mut HashMap<String, usize>, reg_widths: &mut Vec<usize>,
 }
 
 fn push_unique_id(v: &mut Vec<usize>, x: usize) {
-    when(not(any_of(v.len()) { i => v[i] == x })) { Vec::push(v, x) }
+    if(not(any_of(v.len()) { i => v[i] == x })) { Vec::push(v, x) };
 }
 
 // Find top-level comma separating destination operand from source operands (respecting `{...}` tuples).
@@ -295,7 +295,7 @@ fn find_first_top_comma(s: &str) -> Option<usize> {
         let c = int(bs[i]);
         if(c == 123 or { c == 91 }) { depth = depth + 1 }
         else if((c == 125 or { c == 93 }) and { depth > 0 }) { depth = depth - 1 }
-        else when(c == 44 and { depth == 0 }) { return(Some(i), @find_first_top_comma) }
+        else { if(c == 44 and { depth == 0 }) { return(Some(i), @find_first_top_comma) }; }
     };
     None
 }
@@ -317,7 +317,7 @@ fn classify_inst(
     local_ptr_regs: &mut HashMap<String, Bool>
 ) {
     mix.total_insts = mix.total_insts + 1;
-    when(predicated) { mix.branches = mix.branches + 1 };
+    if(predicated) { mix.branches = mix.branches + 1 };
 
     if(mn.starts_with("bra")) {
         mix.branches = mix.branches + 1
@@ -329,20 +329,20 @@ fn classify_inst(
         mix.shuffles = mix.shuffles + 1
     } else if(mn.starts_with("atom.") or { mn.starts_with("red.") }) {
         mix.atomics = mix.atomics + 1;
-        when(mn.contains(".global")) { mix.gmem_bytes_est = mix.gmem_bytes_est + 4 }
+        if(mn.contains(".global")) { mix.gmem_bytes_est = mix.gmem_bytes_est + 4 };
     } else if(mn.starts_with("ld.global")) {
         mix.ldg = mix.ldg + 1;
-        when(mn.contains(".v4.")) { mix.ldg_v4 = mix.ldg_v4 + 1 };
+        if(mn.contains(".v4.")) { mix.ldg_v4 = mix.ldg_v4 + 1 };
         mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn)
     } else if(mn.starts_with("st.global")) {
         mix.stg = mix.stg + 1;
-        when(mn.contains(".v4.")) { mix.stg_v4 = mix.stg_v4 + 1 };
+        if(mn.contains(".v4.")) { mix.stg_v4 = mix.stg_v4 + 1 };
         mix.gmem_bytes_est = mix.gmem_bytes_est + op_bytes_from_mnemonic(mn)
     } else if(mn.starts_with("cp.async")) {
-        when(mn.contains(".global")) {
+        if(mn.contains(".global")) {
             mix.ldg = mix.ldg + 1;
             mix.gmem_bytes_est = mix.gmem_bytes_est + 16
-        }
+        };
     } else if(mn.starts_with("ld.shared") or { mn.starts_with("ldmatrix.") }) {
         mix.lds = mix.lds + 1
     } else if(mn.starts_with("st.shared")) {
@@ -355,7 +355,7 @@ fn classify_inst(
         mix.local_cvta = mix.local_cvta + 1;
         // Track destination register as a `.local` pointer.
         let regs = extract_vregs(operands);
-        when(regs.len() > 0) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () }
+        if(regs.len() > 0) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () };
     } else if(mn.starts_with("ld.") and { not(mn.starts_with("ld.param")) }) {
         // Generic `ld.<ty>` may dereference a `cvta.local` pointer!
         let regs = extract_vregs(operands);
@@ -377,9 +377,9 @@ fn classify_inst(
     } else if(mn.contains(".f16") or { mn.contains(".bf16") }) {
         mix.fp16_bf16 = mix.fp16_bf16 + 1
     } else if(mn.contains(".f32") or { mn.contains(".f64") }) {
-        when(not(mn.starts_with("mov.")) and { not(mn.starts_with("ld.")) } and { not(mn.starts_with("st.")) }) {
+        if(not(mn.starts_with("mov.")) and { not(mn.starts_with("ld.")) } and { not(mn.starts_with("st.")) }) {
             mix.fp32 = mix.fp32 + 1
-        }
+        };
     } else if(mn.starts_with("add.") or { mn.starts_with("sub.") } or { mn.starts_with("mul.") }
         or { mn.starts_with("mad.") } or { mn.starts_with("div.") } or { mn.starts_with("rem.") }
         or { mn.starts_with("and.") } or { mn.starts_with("or.") } or { mn.starts_with("xor.") }
@@ -388,13 +388,13 @@ fn classify_inst(
         or { mn.starts_with("prmt.") } or { mn.starts_with("selp.") } or { mn.starts_with("cvt.") }) {
         mix.int_ops = mix.int_ops + 1;
         // Propagate local pointer taint through `add.u64 %rd_out, %rd_loc, offset`.
-        when(mn.starts_with("add.u64") or { mn.starts_with("mov.u64") }) {
+        if(mn.starts_with("add.u64") or { mn.starts_with("mov.u64") }) {
             let regs = extract_vregs(operands);
-            when(regs.len() >= 2) {
+            if(regs.len() >= 2) {
                 let src_loc = any_of(regs.len() - 1) { j => HashMap::contains_key(local_ptr_regs, &regs[j + 1]) };
-                when(src_loc) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () }
-            }
-        }
+                if(src_loc) { HashMap::insert(local_ptr_regs, clone(&regs[0]), true); () };
+            };
+        };
     } else {
         ()
     }
@@ -433,16 +433,16 @@ fn bit_get(bits: &Vec<u64>, idx: usize) -> Bool {
 fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred: &Vec<Bool>) -> (usize, usize) {
     let nb = bbs.len();
     let nregs = reg_widths.len();
-    when(nb == 0 or { nregs == 0 }) { return((0, 0), @compute_peak_liveness) };
+    if(nb == 0 or { nregs == 0 }) { return((0, 0), @compute_peak_liveness) };
     let nwords = (nregs + 63) / 64;
 
     // Map block label -> block index.
     let mut lbl_map: HashMap<String, usize> = HashMap::new();
     for_n(nb) { bi =>
         let lbl_ref = &bbs[bi].label;
-        when(not(lbl_ref.is_empty())) {
+        if(not(lbl_ref.is_empty())) {
             HashMap::insert(&mut lbl_map, clone(lbl_ref), bi); ()
-        }
+        };
     };
 
     // Build successor index lists.
@@ -450,13 +450,13 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
     for_n(nb) { bi =>
         for_n(bbs[bi].succ_labels.len()) { si =>
             let sl = &bbs[bi].succ_labels[si];
-            when(HashMap::get(&lbl_map, sl)) { dst_r =>
+            if(HashMap::get(&lbl_map, sl)) { dst_r =>
                 push_unique_id(&mut succs[bi], *dst_r)
-            }
+            };
         };
-        when(bbs[bi].falls_through and { bi + 1 < nb }) {
+        if(bbs[bi].falls_through and { bi + 1 < nb }) {
             push_unique_id(&mut succs[bi], bi + 1)
-        }
+        };
     };
 
     // Compute per-block `use` (upward-exposed) and `def` bitsets.
@@ -467,7 +467,7 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
             let inst = &bbs[bi].insts[ii];
             for_n(inst.uses.len()) { ui =>
                 let r = inst.uses[ui];
-                when(not(bit_get(&blk_def[bi], r))) { bit_set(&mut blk_use[bi], r); () }
+                if(not(bit_get(&blk_def[bi], r))) { bit_set(&mut blk_use[bi], r); () };
             };
             for_n(inst.defs.len()) { di =>
                 bit_set(&mut blk_def[bi], inst.defs[di]); ()
@@ -491,14 +491,14 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
                 let s = succs[bi][si];
                 for_n(nwords) { w =>
                     let nv = int_or(live_out[bi][w], live_in[s][w]);
-                    when(nv != live_out[bi][w]) { live_out[bi][w] = nv; changed = true }
+                    if(nv != live_out[bi][w]) { live_out[bi][w] = nv; changed = true };
                 }
             };
             // live_in[bi] = use[bi] U (live_out[bi] & ~def[bi])
             for_n(nwords) { w =>
                 let inv_def = int_xor(18446744073709551615u64, blk_def[bi][w]);
                 let nv = int_or(blk_use[bi][w], int_and(live_out[bi][w], inv_def));
-                when(nv != live_in[bi][w]) { live_in[bi][w] = nv; changed = true }
+                if(nv != live_in[bi][w]) { live_in[bi][w] = nv; changed = true };
             }
         }
     };
@@ -509,9 +509,9 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
     let count_live = fn(live: &Vec<u64>) -> (usize, usize) {
         let (mut rs, mut ps) = (0usize, 0usize);
         for_n(nregs) { r =>
-            when(bit_get(live, r)) {
+            if(bit_get(live, r)) {
                 if(reg_is_pred[r]) { ps = ps + 1 } else { rs = rs + reg_widths[r] }
-            }
+            };
         };
         (rs, ps)
     };
@@ -519,8 +519,8 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
     for_n(nb) { bi =>
         let mut cur = clone(&live_out[bi]);
         let (r0, p0) = count_live(&cur);
-        when(r0 > peak_regs) { peak_regs = r0 };
-        when(p0 > peak_preds) { peak_preds = p0 };
+        if(r0 > peak_regs) { peak_regs = r0 };
+        if(p0 > peak_preds) { peak_preds = p0 };
         let mut ii = bbs[bi].insts.len();
         while({ ii > 0 }) {
             ii = ii - 1;
@@ -528,13 +528,13 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
             // At the instruction itself, both defs (written) and live-out overlap briefly; include defs before clearing.
             for_n(inst.defs.len()) { di => bit_set(&mut cur, inst.defs[di]); () };
             let (ra, pa) = count_live(&cur);
-            when(ra > peak_regs) { peak_regs = ra };
-            when(pa > peak_preds) { peak_preds = pa };
+            if(ra > peak_regs) { peak_regs = ra };
+            if(pa > peak_preds) { peak_preds = pa };
             for_n(inst.defs.len()) { di => bit_clear(&mut cur, inst.defs[di]) };
             for_n(inst.uses.len()) { ui => bit_set(&mut cur, inst.uses[ui]); () };
             let (rb, pb) = count_live(&cur);
-            when(rb > peak_regs) { peak_regs = rb };
-            when(pb > peak_preds) { peak_preds = pb }
+            if(rb > peak_regs) { peak_regs = rb };
+            if(pb > peak_preds) { peak_preds = pb };
         }
     };
     (peak_regs, peak_preds)
@@ -545,18 +545,18 @@ fn compute_peak_liveness(bbs: &Vec<PtxBB>, reg_widths: &Vec<usize>, reg_is_pred:
 fn parse_kernel_header_directives(header_lines: &Vec<String>, st: &mut PtxKernelStats) {
     for_n(header_lines.len()) { hi =>
         let ln = trim_str(strip_line_comment(header_lines[hi].as_str()));
-        when(find_substr(ln, ".reqntid", 0)) { p =>
-            when(parse_uint_at(ln, p + 8)) { (n, _) => st.req_threads = n }
+        if(find_substr(ln, ".reqntid", 0)) { p =>
+            if(parse_uint_at(ln, p + 8)) { (n, _) => st.req_threads = n };
         };
-        when(find_substr(ln, ".maxntid", 0)) { p =>
-            when(parse_uint_at(ln, p + 8)) { (n, _) => st.max_threads = n }
+        if(find_substr(ln, ".maxntid", 0)) { p =>
+            if(parse_uint_at(ln, p + 8)) { (n, _) => st.max_threads = n };
         };
-        when(find_substr(ln, ".maxnreg", 0)) { p =>
-            when(parse_uint_at(ln, p + 8)) { (n, _) => st.max_nreg = n }
+        if(find_substr(ln, ".maxnreg", 0)) { p =>
+            if(parse_uint_at(ln, p + 8)) { (n, _) => st.max_nreg = n };
         };
-        when(find_substr(ln, ".minnctapersm", 0)) { p =>
-            when(parse_uint_at(ln, p + 13)) { (n, _) => st.min_blocks = n }
-        }
+        if(find_substr(ln, ".minnctapersm", 0)) { p =>
+            if(parse_uint_at(ln, p + 13)) { (n, _) => st.min_blocks = n };
+        };
     }
 }
 
@@ -578,17 +578,17 @@ fn analyze_kernel_body_into(
 
     for_n(body_lines.len()) { li =>
         let raw = trim_str(strip_line_comment(body_lines[li].as_str()));
-        when(not(raw.is_empty()) and { raw != "{" } and { raw != "}" }) {
-            when(raw.contains("__glo_smem") and { not(raw.contains("__glo_smem_k")) }) { refs_mod_smem = true };
+        if(not(raw.is_empty()) and { raw != "{" } and { raw != "}" }) {
+            if(raw.contains("__glo_smem") and { not(raw.contains("__glo_smem_k")) }) { refs_mod_smem = true };
             if(raw.starts_with(".reg ")) {
                 parse_reg_decls(raw, st)
             } else if(raw.starts_with(".shared")) {
-                when(parse_bracket_size(raw)) { (_, sz) => st.smem_bytes = st.smem_bytes + sz }
+                if(parse_bracket_size(raw)) { (_, sz) => st.smem_bytes = st.smem_bytes + sz };
             } else if(raw.starts_with(".local")) {
-                when(parse_bracket_size(raw)) { (nm, sz) =>
+                if(parse_bracket_size(raw)) { (nm, sz) =>
                     st.local_bytes = st.local_bytes + sz;
                     Vec::push(&mut st.local_allocs, LocalAlloc { name: nm, bytes: sz })
-                }
+                };
             } else if(raw.starts_with(".pragma") or { raw.starts_with(".param") }) {
                 ()
             } else if(raw.ends_with(":")) {
@@ -601,11 +601,11 @@ fn analyze_kernel_body_into(
                 let mut s = raw;
                 let mut predicated = false;
                 let mut pred_reg_name = String::new();
-                when(s.starts_with("@")) {
+                if(s.starts_with("@")) {
                     predicated = true;
                     let (ptok, pafter) = first_word(s);
                     let pregs = extract_vregs(ptok);
-                    when(pregs.len() > 0) { pred_reg_name = clone(&pregs[0]) };
+                    if(pregs.len() > 0) { pred_reg_name = clone(&pregs[0]) };
                     s = trim_str(s.slice(pafter, s.len()))
                 };
                 let (mn, after_mn) = first_word(s);
@@ -616,14 +616,14 @@ fn analyze_kernel_body_into(
 
                 if(mn == "bra" or { mn.starts_with("bra.") }) {
                     let (tgt, _) = first_word(ops_clean);
-                    when(not(tgt.is_empty())) { Vec::push(&mut bbs[cur_bb].succ_labels, String::from(tgt)) };
-                    when(not(predicated)) { bbs[cur_bb].falls_through = false }
-                } else when(mn == "ret" or { mn.starts_with("ret.") }) {
-                    when(not(predicated)) { bbs[cur_bb].falls_through = false }
-                };
+                    if(not(tgt.is_empty())) { Vec::push(&mut bbs[cur_bb].succ_labels, String::from(tgt)) };
+                    if(not(predicated)) { bbs[cur_bb].falls_through = false };
+                } else { if(mn == "ret" or { mn.starts_with("ret.") }) {
+                    if(not(predicated)) { bbs[cur_bb].falls_through = false };
+                }; };
 
                 let mut rec = PtxInstRec { defs: Vec::new(), uses: Vec::new() };
-                when(not(pred_reg_name.is_empty())) {
+                if(not(pred_reg_name.is_empty())) {
                     let pid = intern_reg(&mut reg_map, &mut reg_widths, &mut reg_is_pred, pred_reg_name.as_str());
                     push_unique_id(&mut rec.uses, pid)
                 };
@@ -678,10 +678,10 @@ fn analyze_kernel_body_into(
                 };
                 Vec::push(&mut bbs[cur_bb].insts, rec)
             }
-        }
+        };
     };
 
-    when(st.smem_bytes == 0 and { refs_mod_smem } and { mod_smem_bytes > 0 }) {
+    if(st.smem_bytes == 0 and { refs_mod_smem } and { mod_smem_bytes > 0 }) {
         st.smem_bytes = mod_smem_bytes
     };
 
@@ -762,7 +762,7 @@ pub fn analyze_ptx_module(ptx_text: &str) -> Vec<PtxKernelStats> {
             ptx_tgt = String::from(trim_str(ln.slice(8, ln.len())));
             i = i + 1
         } else if(ln.starts_with(".shared")) {
-            when(parse_bracket_size(ln)) { (_, sz) => mod_smem_bytes = mod_smem_bytes + sz };
+            if(parse_bracket_size(ln)) { (_, sz) => mod_smem_bytes = mod_smem_bytes + sz };
             i = i + 1
         } else if(ln.contains(".entry ")) {
             let kname = extract_entry_name(ln);
@@ -777,16 +777,16 @@ pub fn analyze_ptx_module(ptx_text: &str) -> Vec<PtxKernelStats> {
                 let was_open = opened;
                 for_n(bs.len()) { bi =>
                     if(int(bs[bi]) == 123) { depth = depth + 1; opened = true }
-                    else when(int(bs[bi]) == 125 and { depth > 0 }) { depth = depth - 1 }
+                    else { if(int(bs[bi]) == 125 and { depth > 0 }) { depth = depth - 1 }; }
                 };
                 if(not(was_open)) { Vec::push(&mut hdr_lines, clone(&lines[i])) }
                 else if(depth > 0) { Vec::push(&mut body_lines, clone(&lines[i])) }
                 else { () };
                 i = i + 1
             };
-            when(not(kname.is_empty())) {
+            if(not(kname.is_empty())) {
                 Vec::push(&mut out, analyze_kernel_lines(kname, ptx_ver.as_str(), ptx_tgt.as_str(), &hdr_lines, &body_lines, mod_smem_bytes))
-            }
+            };
         } else {
             i = i + 1
         }

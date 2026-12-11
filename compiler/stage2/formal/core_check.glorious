@@ -712,5 +712,5 @@ fn main() -> () {
         and { check_handler_arm_arity(2, 1, true, 3, 3) }
         and { check_lend_borrow_sig(true, true, 4, 1, 2) }
         and { check_closure_drop_sig(2, 2, 0, 0) };
-    when(not(ok_all)) { let _boom = 1 / 0; () }
+    if(not(ok_all)) { let _boom = 1 / 0; () };
 }

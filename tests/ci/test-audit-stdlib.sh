@@ -396,7 +396,7 @@ struct GoodRow { x: usize, y: i64, z: f64 }
 effect CustomTag { get_tag() -> i64 }
 
 fn check(cond: Bool, msg: &str) {
-    when(not(cond)) { abort(msg) }
+    if(not(cond)) { abort(msg) };
 }
 
 // Verify RMW byte-by-byte tail logic preserves canary bytes inside the same 32-bit word!
@@ -533,12 +533,12 @@ fn main() {
                 let mut dst = [0xCCu8; 16];
                 let daddr = ptr_mut_address(fixed_ptr(&dst)) as u64;
                 let nread = ring.read_file_cpu(paddr, 3u32, daddr, cap);
-                when(nread != (cap as i64)) { ok_all = 0i64 };
+                if(nread != (cap as i64)) { ok_all = 0i64 };
                 for_n(16) { k =>
                     if(k < (cap as usize)) {
-                        when(dst[k] != ((65usize + k) as u8)) { ok_all = 0i64 }
+                        if(dst[k] != ((65usize + k) as u8)) { ok_all = 0i64 };
                     } else {
-                        when(dst[k] != 0xCCu8) { ok_all = 0i64 }
+                        if(dst[k] != 0xCCu8) { ok_all = 0i64 };
                     }
                 }
             };

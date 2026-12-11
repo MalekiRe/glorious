@@ -268,20 +268,20 @@ pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
                         let mut pos = 19usize;
                         let mut nanos = 0u32;
                         let mut frac_err: Option<DateTimeError> = None;
-                        when(pos < n and { bs[pos] == 46u8 }) {
+                        if(pos < n and { bs[pos] == 46u8 }) {
                             pos = pos + 1usize;
                             let fstart = pos;
                             let mut mul = 100000000u32;
                             while({ pos < n and { bs[pos] >= 48u8 } and { bs[pos] <= 57u8 } }) {
-                                when(mul > 0u32) {
+                                if(mul > 0u32) {
                                     nanos = nanos + ((bs[pos] - 48u8) as u32) * mul;
                                     mul = mul / 10u32
                                 };
                                 pos = pos + 1usize
                             };
-                            when(pos == fstart) {
+                            if(pos == fstart) {
                                 frac_err = Some(dt_err("expected fractional digits after '.'"))
-                            }
+                            };
                         };
                         match(frac_err) {
                             Some(e) => Err(e),
@@ -335,15 +335,15 @@ pub fn parse_rfc3339(text: &str) -> Result<DateTime, DateTimeError> {
 }
 
 fn push_pad2(out: &mut String, v: i64) {
-    when(v < 10) { out.push_str("0") };
+    if(v < 10) { out.push_str("0") };
     out.push_str(to_string(&v).as_str())
 }
 
 fn push_pad4(out: &mut String, v: i64) {
     let av = if(v < 0) { out.push_str("-"); -v } else { v };
-    when(av < 1000) { out.push_str("0") };
-    when(av < 100) { out.push_str("0") };
-    when(av < 10) { out.push_str("0") };
+    if(av < 1000) { out.push_str("0") };
+    if(av < 100) { out.push_str("0") };
+    if(av < 10) { out.push_str("0") };
     out.push_str(to_string(&av).as_str())
 }
 
@@ -360,7 +360,7 @@ pub fn format_rfc3339(dt: DateTime) -> String {
     push_pad2(&mut out, dt.minute as i64);
     out.push_str(":");
     push_pad2(&mut out, dt.second as i64);
-    when(dt.nanos > 0u32) {
+    if(dt.nanos > 0u32) {
         out.push_str(".");
         // Emit 9-digit fractional string trimmed of trailing zeros
         let mut digits: Vec<u8> = Vec::with_capacity(9usize);
@@ -377,7 +377,7 @@ pub fn format_rfc3339(dt: DateTime) -> String {
         };
         let mut trimmed: Vec<u8> = Vec::with_capacity(end);
         for_n(end) { i => Vec::push(&mut trimmed, digits[i]) };
-        when(String::from_utf8(trimmed)) { fstr => out.push_str(fstr.as_str()) }
+        if(String::from_utf8(trimmed)) { fstr => out.push_str(fstr.as_str()) };
     };
     if(dt.offset_secs == 0i32) {
         out.push_str("Z")

@@ -257,7 +257,7 @@ impl CudaFunc {
         let base = ptr_address(ptr_const(Vec::as_mut_ptr(params))) as u64;
         let mut ptrs = Vec::with_capacity(if(n > 0) { n } else { 1 });
         for_n(n) { i => Vec::push(&mut ptrs, base + (i * 8) as u64) };
-        when(n == 0) { Vec::push(&mut ptrs, 0u64) };
+        if(n == 0) { Vec::push(&mut ptrs, 0u64) };
         let rc = cuLaunchKernel(
             self.handle, gx, gy, gz, bx, by, bz, shared_bytes, 0u64,
             ptr_address(ptr_const(Vec::as_mut_ptr(&ptrs))), 0usize

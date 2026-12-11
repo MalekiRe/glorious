@@ -202,14 +202,14 @@ pub fn reduce_sum_v4(inp: u64, out: u64, n4: u32) {
     let ws = warp_reduce_sum_f32(s);
     let lane = gpu_lane_id();
     let wid = gpu_warp_id();
-    when(lane == 0u32) { unsafe { gpu_st_shared_f32(wid * 4u32, ws) } };
+    if(lane == 0u32) { unsafe { gpu_st_shared_f32(wid * 4u32, ws) } };
     unsafe { gpu_syncthreads() };
-    when(wid == 0u32) {
+    if(wid == 0u32) {
         let nwarps = gpu_bdim_x() / 32u32;
         let v = if(lane < nwarps) { unsafe { gpu_ld_shared_f32(lane * 4u32) } } else { 0.0f32 };
         let bs = warp_reduce_sum_f32(v);
-        when(lane == 0u32) { let _ = unsafe { gpu_atomic_add_f32(out, 0u64, bs) }; () }
-    }
+        if(lane == 0u32) { let _ = unsafe { gpu_atomic_add_f32(out, 0u64, bs) }; () };
+    };
 }
 
 // ---------------------------------------------------------------- Kernel 5: 512x512 GPU Raytracer (3 spheres + checkerboard + shadow + Phong)
@@ -217,7 +217,7 @@ pub fn reduce_sum_v4(inp: u64, out: u64, n4: u32) {
 pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
     let px = gpu_bid_x() * 16u32 + gpu_tid_x();
     let py = gpu_bid_y() * 16u32 + gpu_tid_y();
-    when(px < w) { when(py < h) {
+    if(px < w) { if(py < h) {
         let wf = gpu_f32_from_u32(w);
         let hf = gpu_f32_from_u32(h);
         let u = gpu_f32_sub(gpu_f32_mul(gpu_f32_div(gpu_f32_add(gpu_f32_from_u32(px), 0.5f32), wf), 2.0f32), 1.0f32);
@@ -240,13 +240,13 @@ pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
         let mut nz = 0.0f32;
 
         // Ground plane y = 0
-        when(gpu_f32_lt(dy, -0.0001f32) != 0u32) {
+        if(gpu_f32_lt(dy, -0.0001f32) != 0u32) {
             let tp = gpu_f32_div(gpu_f32_sub(0.0f32, ro_y), dy);
-            when(gpu_f32_lt(0.001f32, tp) != 0u32) {
-                when(gpu_f32_lt(tp, best_t) != 0u32) {
+            if(gpu_f32_lt(0.001f32, tp) != 0u32) {
+                if(gpu_f32_lt(tp, best_t) != 0u32) {
                     best_t = tp; hit_id = 1u32; nx = 0.0f32; ny = 1.0f32; nz = 0.0f32
-                }
-            }
+                };
+            };
         };
 
         // 3 spheres: (0, 1.0, 0, r=1), (-2.1, 0.75, -0.6, r=0.75), (2.0, 0.85, -0.4, r=0.85)
@@ -262,24 +262,24 @@ pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
             let b = gpu_f32_fma(ox, dx, gpu_f32_fma(oy, dy, gpu_f32_mul(oz, dz)));
             let c = gpu_f32_sub(gpu_f32_fma(ox, ox, gpu_f32_fma(oy, oy, gpu_f32_mul(oz, oz))), gpu_f32_mul(sr, sr));
             let disc = gpu_f32_sub(gpu_f32_mul(b, b), c);
-            when(gpu_f32_lt(0.0f32, disc) != 0u32) {
+            if(gpu_f32_lt(0.0f32, disc) != 0u32) {
                 let ts = gpu_f32_sub(gpu_f32_sub(0.0f32, b), gpu_f32_sqrt(disc));
-                when(gpu_f32_lt(0.001f32, ts) != 0u32) {
-                    when(gpu_f32_lt(ts, best_t) != 0u32) {
+                if(gpu_f32_lt(0.001f32, ts) != 0u32) {
+                    if(gpu_f32_lt(ts, best_t) != 0u32) {
                         best_t = ts;
                         hit_id = si + 2u32;
                         let inv_r = gpu_f32_div(1.0f32, sr);
                         nx = gpu_f32_mul(gpu_f32_fma(dx, ts, ox), inv_r);
                         ny = gpu_f32_mul(gpu_f32_fma(dy, ts, oy), inv_r);
                         nz = gpu_f32_mul(gpu_f32_fma(dz, ts, oz), inv_r)
-                    }
-                }
+                    };
+                };
             };
             si = si + 1u32
         };
 
         let mut lum = gpu_f32_fma(0.5f32, gpu_f32_add(v, 1.0f32), 0.1f32); // sky gradient
-        when(hit_id != 0u32) {
+        if(hit_id != 0u32) {
             // Directional light L = normalize(0.577, 0.72, 0.38)
             let lx = 0.57735f32; let ly = 0.72169f32; let lz = 0.38490f32;
             let ndl = gpu_f32_max(0.0f32, gpu_f32_fma(nx, lx, gpu_f32_fma(ny, ly, gpu_f32_mul(nz, lz))));
@@ -292,7 +292,7 @@ pub fn raytrace_spheres(out_ptr: u64, w: u32, h: u32) {
             lum = gpu_f32_min(1.0f32, gpu_f32_fma(albedo, gpu_f32_fma(0.85f32, ndl, 0.15f32), gpu_f32_mul(0.5f32, spec)))
         };
         unsafe { gpu_st_global_f32(out_ptr, (py * w + px) as u64, lum) }
-    } }
+    }; };
 }
 
 // ---------------------------------------------------------------- Host harness
@@ -348,9 +348,9 @@ fn main() {
             let mut refv = 0.0f32;
             for_n(n_gemm) { k => refv = refv + ha[r * n_gemm + k] * hb[k * n_gemm + c] };
             let e = f32_abs(hc[r * n_gemm + c] - refv);
-            when(e > max_err_sg) { max_err_sg = e }
+            if(e > max_err_sg) { max_err_sg = e };
         };
-        when(max_err_sg > 0.01f32) { eprintln(str_cat(("FAIL: sgemm_tiled max_err_milli=", (max_err_sg * 1000.0f32) as i64)).as_str()); exit(10i32) };
+        if(max_err_sg > 0.01f32) { eprintln(str_cat(("FAIL: sgemm_tiled max_err_milli=", (max_err_sg * 1000.0f32) as i64)).as_str()); exit(10i32) };
         let flops_g = 2 * n_gemm * n_gemm * n_gemm * iters_g;
         let gflops_sg = if(dt_sgemm_us > 0) { (flops_g as i64) / (dt_sgemm_us * 1000) } else { 0 };
         println(str_cat(("PASS [1/5] Tiled SGEMM 512^3 (20x): ", dt_sgemm_us / 1000, " ms, ~", gflops_sg, " GFLOP/s (max_err < 0.01)")).as_str());
@@ -367,9 +367,9 @@ fn main() {
             let mut refv = 0.0f32;
             for_n(n_gemm) { k => refv = refv + ha[r * n_gemm + k] * hb[k * n_gemm + c] };
             let e = f32_abs(hc[r * n_gemm + c] - refv);
-            when(e > max_err_tc) { max_err_tc = e }
+            if(e > max_err_tc) { max_err_tc = e };
         };
-        when(max_err_tc > 0.05f32) { eprintln(str_cat(("FAIL: gemm_tc_tf32 max_err_milli=", (max_err_tc * 1000.0f32) as i64)).as_str()); exit(11i32) };
+        if(max_err_tc > 0.05f32) { eprintln(str_cat(("FAIL: gemm_tc_tf32 max_err_milli=", (max_err_tc * 1000.0f32) as i64)).as_str()); exit(11i32) };
 
         let n_big = 1024usize;
         let nb2 = n_big * n_big;
@@ -427,7 +427,7 @@ fn main() {
                 for_n(dim) { d => dot = dot + hq[qi * dim + d] * hk[kj * dim + d] };
                 let sc = dot * inv_sqrt32;
                 scores[kj] = sc;
-                when(sc > mx) { mx = sc }
+                if(sc > mx) { mx = sc };
             };
             // Approximate exp(x) via Taylor/range-reduction or 2^(x * log2e) using f64
             let mut ws = Vec::filled(seq, 0.0f64);
@@ -448,10 +448,10 @@ fn main() {
                 let mut refv = 0.0f64;
                 for_n(seq) { kj => refv = refv + ws[kj] * (hv[kj * dim + d] as f64) };
                 let e = f32_abs(ho[qi * dim + d] - ((refv / denom) as f32));
-                when(e > max_err_fa) { max_err_fa = e }
+                if(e > max_err_fa) { max_err_fa = e };
             }
         };
-        when(max_err_fa > 0.005f32) { eprintln(str_cat(("FAIL: flash_attn max_err_milli=", (max_err_fa * 1000.0f32) as i64)).as_str()); exit(12i32) };
+        if(max_err_fa > 0.005f32) { eprintln(str_cat(("FAIL: flash_attn max_err_milli=", (max_err_fa * 1000.0f32) as i64)).as_str()); exit(12i32) };
         println(str_cat(("PASS [3/5] Online-Softmax FlashAttention S=256 D=32 (100x): ", dt_fa_us, " us total (", dt_fa_us / 100, " us/iter, verified!)")).as_str());
         let _ = dq.free(); let _ = dk.free(); let _ = dv.free(); let _ = do_.free();
 
@@ -473,7 +473,7 @@ fn main() {
         let mut ref_sum = 0.0f64;
         for_n(n_red) { i => ref_sum = ref_sum + ((i % 7) as f64) * 0.25f64 };
         let rel_err = f32_abs(hred[0] - (ref_sum as f32)) / (ref_sum as f32);
-        when(rel_err > 0.001f32) { eprintln(str_cat(("FAIL: reduce_sum got=", hred[0] as i64, " ref=", ref_sum as i64)).as_str()); exit(13i32) };
+        if(rel_err > 0.001f32) { eprintln(str_cat(("FAIL: reduce_sum got=", hred[0] as i64, " ref=", ref_sum as i64)).as_str()); exit(13i32) };
         let iters_r = 100usize;
         let t3 = monotonic();
         for_n(iters_r) { _ => let _ = check_rc("bench red", k_red.launch_1d(256u32, 256u32, 0u32, &mut p_red)); () };
@@ -501,7 +501,7 @@ fn main() {
         let _ = check_rc("dl img", dimg.download_f32(&mut himg));
         let mut img_sum = 0.0f64;
         for_n(rw * rh) { i => img_sum = img_sum + (himg[i] as f64) };
-        when(img_sum < 10000.0f64 or { img_sum > 260000.0f64 }) { eprintln(str_cat(("FAIL: raytrace checksum out of range: ", img_sum as i64)).as_str()); exit(14i32) };
+        if(img_sum < 10000.0f64 or { img_sum > 260000.0f64 }) { eprintln(str_cat(("FAIL: raytrace checksum out of range: ", img_sum as i64)).as_str()); exit(14i32) };
         let mrays = if(dt_rt_us > 0) { ((rw * rh * iters_rt) as i64) / dt_rt_us } else { 0 };
         println(str_cat(("PASS [5/5] 512x512 GPU Raytracer (200 frames): ", dt_rt_us / 1000, " ms, ~", mrays, " Mrays/s (lum_sum=", img_sum as i64, ")")).as_str());
         let _ = dimg.free();

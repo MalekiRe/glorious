@@ -358,11 +358,11 @@ fn main() {
 
     let mut log_v: i64 = 0;
     let r_ins: Result<i64, &str> = Ok(12i64);
-    when(r_ins.as_ref()) { x => log_v = *x };
+    if(r_ins.as_ref()) { x => log_v = *x };
     must(r_ins.unwrap() == 12 and { log_v == 12 }, "when as_ref");
     let mut log_e: usize = 0;
     let re2: Result<i64, &str> = Err("xyz");
-    when(not(re2.as_ref())) { e => log_e = e.len() };
+    if(not(re2.as_ref())) { e => log_e = e.len() };
     must(re2.unwrap_err() == "xyz" and { log_e == 3usize }, "when not as_ref");
 
     // --- Into / TryFrom / TryInto / AsRef / AsMut ---

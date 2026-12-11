@@ -33,9 +33,9 @@ pub fn highlights(s: &Source, position: &Json) -> Json {
     match(token_under(t, byte_at(s, position))) {
         None => (),
         Some(i) =>
-            when(is_name(t, i)) {
+            if(is_name(t, i)) {
                 let owner = owners(t);
-                when(not(in_attr(t, &owner, i))) {
+                if(not(in_attr(t, &owner, i))) {
                     let up = parents(t);
                     // (The function it is in, named; or the file.)
                     let mut scope = owner[i];
@@ -45,14 +45,14 @@ pub fn highlights(s: &Source, position: &Json) -> Json {
                     let mut j = t.nodes[scope].start;
                     while({ j < t.nodes[scope].end }) {
                         let tok = t.tokens[j];
-                        when(tok.kind == kind and { not(in_attr(t, &owner, j)) } and { Tree::token_text(t, j) == word }) {
+                        if(tok.kind == kind and { not(in_attr(t, &owner, j)) } and { Tree::token_text(t, j) == word }) {
                             let how = if(written(t, &up, owner[j], j)) { WRITE } else { READ };
                             Vec::push(&mut out, Json::Object(Vec::from_array([member("range", range(s, tok.start, tok.end)), member("kind", Json::from_i64(how))])))
                         };
                         j = j + 1
                     }
-                }
-            }
+                };
+            };
     };
     Json::Array(out)
 }

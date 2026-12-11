@@ -29,7 +29,7 @@ pub fn insertable(text: &str) -> Bool {
         let mut i = 0usize;
         while({ i < bs.len() and { ok } }) {
             let b = bs[i];
-            when(b < 32u8 or { b == 127u8 }) {
+            if(b < 32u8 or { b == 127u8 }) {
                 ok = false
             };
             i = i + 1usize

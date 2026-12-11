@@ -111,7 +111,7 @@ pub fn node_key(file: usize, node: usize) -> String { file.to_string() + ":" + n
 
 fn joined(parts: &Vec<String>, sep: &str) -> String {
     let mut out = String::new();
-    for_n(parts.len()) { k => when(k > 0) { out.push_str(sep) }; out.push_str(parts[k].as_str()) };
+    for_n(parts.len()) { k => if(k > 0) { out.push_str(sep) }; out.push_str(parts[k].as_str()) };
     out
 }
 
@@ -124,7 +124,7 @@ fn stem_of_path(path: &str) -> String {
     let mut going = true;
     while({ going and { k > 0 } }) {
         k = k - 1;
-        when(int(t.byte(k)) == 47) { from = k + 1; going = false }
+        if(int(t.byte(k)) == 47) { from = k + 1; going = false };
     };
     let base = t.slice(from, t.len());
     if(base.ends_with(".glorious")) { String::from(base.slice(0, base.len() - 9)) } else { String::from(base) }
@@ -159,12 +159,12 @@ pub fn load_library(dir: &str) -> Program / {std::host::FileRead} {
                     while({ k > 0 }) {
                         k = k - 1;
                         let n = Tree::inner_item(&tree, items[k]);
-                        when(Tree::kind(&tree, n) == Kind::Mod and { Tree::own_token(&tree, n, "{").is_none() } and { Tree::name_text(&tree, n).len() > 0 }) {
+                        if(Tree::kind(&tree, n) == Kind::Mod and { Tree::own_token(&tree, n, "{").is_none() } and { Tree::name_text(&tree, n).len() > 0 }) {
                             let mut child = Vec::new();
                             for_n(path.len()) { j => Vec::push(&mut child, clone(&path[j])) };
                             Vec::push(&mut child, String::from(Tree::name_text(&tree, n)));
                             Vec::push(&mut todo, child)
-                        }
+                        };
                     };
                     Vec::insert(&mut files, at, File { path: file, module: path, tree: tree, library: true, only: Vec::new(), few: false });
                     at = at + 1,
@@ -177,7 +177,7 @@ pub fn load_library(dir: &str) -> Program / {std::host::FileRead} {
     // (`resolve` reads the library for what it declares: its items and
     // bodies too, here.)
     for_n(p.modules.len()) { m =>
-        when(m != p.root and { p.modules[m].file != NO }) { module_items(&mut p, m) }
+        if(m != p.root and { p.modules[m].file != NO }) { module_items(&mut p, m) };
     };
     Vec::sort_by(&mut p.refs, fn(a, b) { a.file < b.file or { a.file == b.file and { a.start < b.start } } });
     p
@@ -199,7 +199,7 @@ pub fn decl_at(p: &Program, file: usize, at: usize) -> usize {
     let mut found = NO;
     while({ found == NO and { lo < p.refs.len() } and { p.refs[lo].file == file } and { p.refs[lo].start == at } }) {
         let r = p.refs[lo];
-        when(r.what == W_DECL and { r.how != H_DECLARED }) { found = r.index };
+        if(r.what == W_DECL and { r.how != H_DECLARED }) { found = r.index };
         lo = lo + 1
     };
     found
@@ -243,7 +243,7 @@ fn compact_node_text(t: &Tree, n: usize) -> String {
             let txt = Tree::token_text(t, k);
             let no_space_before = txt == "," or { txt == ">" } or { txt == ")" } or { txt == "]" } or { txt == "::" } or { txt == ";" };
             let no_space_after = out.as_str().ends_with("<") or { out.as_str().ends_with("(") } or { out.as_str().ends_with("[") } or { out.as_str().ends_with("::") };
-            when(space and { out.len() > 0 } and { not(no_space_before) } and { not(no_space_after) }) {
+            if(space and { out.len() > 0 } and { not(no_space_before) } and { not(no_space_after) }) {
                 out.push_str(" ")
             };
             space = false;
@@ -271,7 +271,7 @@ fn extract_effects(t: &Tree, n: usize) -> (Vec<String>, Bool) {
             let mut out: Vec<String> = Vec::new();
             for_n(kids.len()) { i =>
                 let txt = compact_node_text(t, kids[i]);
-                when(txt.len() > 0) { Vec::push(&mut out, txt) }
+                if(txt.len() > 0) { Vec::push(&mut out, txt) };
             };
             (out, true)
     }
@@ -295,7 +295,7 @@ fn extract_use_class(t: &Tree, impl_node: usize, tr_node: usize) -> String {
             let mut k = qn.start;
             while({ k < qn.end }) {
                 let kind = t.tokens[k].kind;
-                when(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
+                if(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
                     raw.push_str(Tree::token_text(t, k))
                 };
                 k = k + 1
@@ -306,10 +306,10 @@ fn extract_use_class(t: &Tree, impl_node: usize, tr_node: usize) -> String {
             let mut k = node.start;
             while({ k < node.end }) {
                 let kind = t.tokens[k].kind;
-                when(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
+                if(kind != TokenKind::Space and { kind != TokenKind::Comment }) {
                     let txt = Tree::token_text(t, k);
                     if(not(inside)) {
-                        when(txt == "<") { inside = true }
+                        if(txt == "<") { inside = true };
                     } else if(txt == ">") {
                         inside = false
                     } else {
@@ -340,9 +340,9 @@ fn has_copy_attr(t: &Tree, n: usize) -> Bool {
                     let end = t.nodes[cur].start;
                     let mut k = start;
                     while({ k < end and { not(found) } }) {
-                        when(t.tokens[k].kind == TokenKind::Ident) {
+                        if(t.tokens[k].kind == TokenKind::Ident) {
                             let w = Tree::token_text(t, k);
-                            when(w == "Copy" or { w == "copy" }) { found = true }
+                            if(w == "Copy" or { w == "copy" }) { found = true };
                         };
                         k = k + 1
                     };
@@ -362,7 +362,7 @@ fn use_class_priority(c: &str) -> i64 {
 
 fn newlines(s: &str) -> usize {
     let mut n = 0;
-    for_n(s.len()) { i => when(int(s.byte(i)) == 10) { n = n + 1 } };
+    for_n(s.len()) { i => if(int(s.byte(i)) == 10) { n = n + 1 }; };
     n
 }
 
@@ -436,7 +436,7 @@ pub fn summary(doc: &str) -> String {
             // Skip heading line if nothing collected yet, or stop.
             if(out.len() > 0) { going = false } else { k = k + 1 }
         } else {
-            when(out.len() > 0) { out.push_str(" ") };
+            if(out.len() > 0) { out.push_str(" ") };
             out.push_str(line);
             k = k + 1
         }
@@ -490,7 +490,7 @@ fn module_name(p: &Program, m: usize, stem: &str) -> String {
 fn page_file(p: &Program, m: usize) -> String {
     let path = &p.modules[m].path;
     let mut parts = Vec::new();
-    when(not(of_library(p, m))) { Vec::push(&mut parts, String::from("crate")) };
+    if(not(of_library(p, m))) { Vec::push(&mut parts, String::from("crate")) };
     for_n(path.len()) { k =>
         Vec::push(&mut parts, if(path[k].as_str() == "%prelude") { String::from("prelude") } else { clone(&path[k]) })
     };
@@ -505,10 +505,10 @@ fn module_doc(p: &Program, m: usize) -> String {
     if(mp.len() == 1 and { mp[0].as_str() == "%prelude" }) {
         let mut parts = Vec::new();
         for_n(p.files.len()) { f =>
-            when(is_prelude_file(p, f) and { not(p.files[f].path.as_str().starts_with("<")) }) {
+            if(is_prelude_file(p, f) and { not(p.files[f].path.as_str().starts_with("<")) }) {
                 let d = file_doc(&p.files[f].tree);
-                when(d.len() > 0) { Vec::push(&mut parts, d) }
-            }
+                if(d.len() > 0) { Vec::push(&mut parts, d) };
+            };
         };
         joined(&parts, "\n\n")
     } else {
@@ -523,9 +523,9 @@ fn module_doc(p: &Program, m: usize) -> String {
                     let it = pm.items[k];
                     let t = &p.files[it.file].tree;
                     let n = Tree::inner_item(t, it.node);
-                    when(Tree::kind(t, n) == Kind::Mod and { Tree::name_text(t, n) == name }) {
+                    if(Tree::kind(t, n) == Kind::Mod and { Tree::name_text(t, n) == name }) {
                         found = doc_before(t, t.nodes[it.node].start)
-                    }
+                    };
                 };
                 found
             }
@@ -607,9 +607,9 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
                 let raw_fs = Tree::children(t, r);
                 for_n(raw_fs.len()) { j =>
                     let f = Tree::inner_item(t, raw_fs[j]);
-                    when(Tree::kind(t, f) == Kind::Field and { Tree::name_text(t, f).len() > 0 } and { all or { Tree::is_pub(t, f) } }) {
+                    if(Tree::kind(t, f) == Kind::Field and { Tree::name_text(t, f).len() > 0 } and { all or { Tree::is_pub(t, f) } }) {
                         Vec::push(&mut out, entry(t, reg, page, "field", owner, Tree::name_text(t, f), file, f, doc_of(t, f), NO))
-                    }
+                    };
                 },
             None => ()
         }
@@ -617,9 +617,9 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
         let raw_vs = Tree::children(t, n);
         for_n(raw_vs.len()) { j =>
             let v = Tree::inner_item(t, raw_vs[j]);
-            when(Tree::kind(t, v) == Kind::Variant) {
+            if(Tree::kind(t, v) == Kind::Variant) {
                 Vec::push(&mut out, entry(t, reg, page, "variant", owner, Tree::name_text(t, v), file, v, doc_of(t, v), NO))
-            }
+            };
         }
     } else if(k == Kind::Effect) {
         let os = Tree::children_of(t, n, Kind::EffectOp);
@@ -632,9 +632,9 @@ fn members_of(reg: &mut Reg, page: usize, t: &Tree, file: usize, n: usize, all: 
             let c = Tree::inner_item(t, cs[j]);
             let ck = Tree::kind(t, c);
             let word = if(ck == Kind::TraitFn) { "method" } else if(ck == Kind::TraitType) { "type" } else if(ck == Kind::TraitConst) { "const" } else { "" };
-            when(word.len() > 0 and { Tree::name_text(t, c).len() > 0 }) {
+            if(word.len() > 0 and { Tree::name_text(t, c).len() > 0 }) {
                 Vec::push(&mut out, entry(t, reg, page, word, owner, Tree::name_text(t, c), file, c, doc_of(t, c), NO))
-            }
+            };
         }
     } else { () };
     out
@@ -656,7 +656,7 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
         let its = &p.modules[m].items;
         let it = its[i];
         let file = it.file;
-        when(not(p.files[file].path.as_str().starts_with("<"))) {
+        if(not(p.files[file].path.as_str().starts_with("<"))) {
             let t = &p.files[file].tree;
             let n = Tree::inner_item(t, it.node);
             let k = Tree::kind(t, n);
@@ -669,36 +669,36 @@ fn items_of(p: &Program, reg: &mut Reg, page: usize, m: usize, all: Bool, page_o
             } else if(k == Kind::Extern) {
                 let fs = Tree::children_of(t, n, Kind::ExternFn);
                 for_n(fs.len()) { j =>
-                    when(shown and { Tree::name_text(t, fs[j]).len() > 0 }) {
+                    if(shown and { Tree::name_text(t, fs[j]).len() > 0 }) {
                         let top = out.len();
                         let e = entry(t, reg, page, "fn", "", Tree::name_text(t, fs[j]), file, fs[j], doc_of(t, fs[j]), top);
                         Vec::push(&mut out, e)
-                    }
+                    };
                 }
             } else if(k == Kind::Mod) {
                 // (A module shown has its page; a `mod` is listed where it is.)
                 let mut sub = NO;
                 for_n(p.modules.len()) { c =>
                     let mp = &p.modules[c].path;
-                    when(p.modules[c].parent == m and { c != m } and { mp.len() > 0 } and { mp[mp.len() - 1].as_str() == name }) { sub = c }
+                    if(p.modules[c].parent == m and { c != m } and { mp.len() > 0 } and { mp[mp.len() - 1].as_str() == name }) { sub = c };
                 };
-                when(sub != NO and { page_of[sub] != NO }) {
+                if(sub != NO and { page_of[sub] != NO }) {
                     let mut e = entry(t, reg, page, "mod", "", name, file, n, doc_before(t, doc_start), top);
                     e.sub = page_of[sub];
                     Vec::push(&mut out, e)
-                }
+                };
             } else if(k == Kind::Use) {
-                when(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(t, reg, page, "use", "", i.to_string().as_str(), file, n, doc_before(t, doc_start), top)) }
+                if(Tree::is_pub(t, n)) { Vec::push(&mut out, entry(t, reg, page, "use", "", i.to_string().as_str(), file, n, doc_before(t, doc_start), top)) };
             } else if(shown) {
                 let word = if(k == Kind::Fn) { "fn" } else if(k == Kind::Struct) { "struct" } else if(k == Kind::Enum) { "enum" }
                     else if(k == Kind::TypeAlias) { "type" } else if(k == Kind::Trait) { "trait" } else if(k == Kind::Effect) { "effect" }
                     else if(k == Kind::Const) { "const" } else if(k == Kind::Let) { "let" } else if(k == Kind::Coerce) { "coerce" }
                     else if(k == Kind::Fixity) { word_of_fixity(t, n) } else { "" };
-                when(word.len() > 0 and { name.len() > 0 }) {
+                if(word.len() > 0 and { name.len() > 0 }) {
                     let mut e = entry(t, reg, page, word, "", name, file, n, doc_before(t, doc_start), top);
                     e.members = members_of(reg, page, t, file, n, all);
                     Vec::push(&mut out, e)
-                }
+                };
             } else { () }
         };
         i = i + 1
@@ -718,10 +718,10 @@ pub fn impl_parts(t: &Tree, n: usize) -> (Option<usize>, Option<usize>) {
             let mut tr = None;
             for_n(kids.len()) { k =>
                 let c = kids[k];
-                when(is_type(Tree::kind(t, c))) {
-                    if(t.nodes[c].start > f) { when(ty.is_none()) { ty = Some(c) } }
+                if(is_type(Tree::kind(t, c))) {
+                    if(t.nodes[c].start > f) { if(ty.is_none()) { ty = Some(c) }; }
                     else if(tr.is_none() and { Tree::kind(t, c) == Kind::PathType }) { tr = Some(c) } else { () }
-                }
+                };
             };
             (ty, tr),
         None => (Tree::child(t, n, Kind::PathType), None)
@@ -737,7 +737,7 @@ fn path_decl(p: &Program, file: usize, node: Option<usize>) -> usize {
             if(Tree::kind(t, n) != Kind::PathType) { NO } else {
                 let own = Tree::own_tokens(t, n);
                 let mut last = NO;
-                for_n(own.len()) { k => when(t.tokens[own[k]].kind == TokenKind::Ident) { last = own[k] } };
+                for_n(own.len()) { k => if(t.tokens[own[k]].kind == TokenKind::Ident) { last = own[k] }; };
                 if(last == NO) { NO } else { decl_at(p, file, t.tokens[last].start) }
             }
     }
@@ -749,28 +749,28 @@ fn compute_src_slugs(p: &Program, pages: &Vec<Page>, impls: &Vec<Impl>, library:
     for_n(p.files.len()) { _ => Vec::push(&mut needed, false) };
     for_n(pages.len()) { i =>
         let pg = &pages[i];
-        when(not(pg.external)) {
+        if(not(pg.external)) {
             let mf = p.modules[pg.module].file;
-            when(mf != NO and { mf < needed.len() }) { needed[mf] = true };
+            if(mf != NO and { mf < needed.len() }) { needed[mf] = true };
             for_n(pg.entries.len()) { k =>
                 let f = pg.entries[k].file;
-                when(f < needed.len()) { needed[f] = true };
+                if(f < needed.len()) { needed[f] = true };
                 for_n(pg.entries[k].members.len()) { j =>
                     let mf2 = pg.entries[k].members[j].file;
-                    when(mf2 < needed.len()) { needed[mf2] = true }
+                    if(mf2 < needed.len()) { needed[mf2] = true };
                 }
             };
             for_n(pg.loose.len()) { k =>
                 let im = &impls[pg.loose[k]];
-                when(im.file < needed.len()) { needed[im.file] = true }
+                if(im.file < needed.len()) { needed[im.file] = true };
             }
-        }
+        };
     };
     for_n(impls.len()) { i =>
         let im = &impls[i];
-        when(im.page != NO and { not(pages[im.page].external) } and { im.file < needed.len() }) {
+        if(im.page != NO and { not(pages[im.page].external) } and { im.file < needed.len() }) {
             needed[im.file] = true
-        }
+        };
     };
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut slugs: Vec<String> = Vec::new();
@@ -858,7 +858,7 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
         // own module's page.)
         let (pg0, e0) = host;
         let (pg, e) = if(pg0 != NO and { pages[pg0].external } and { not(pages[impls[i].home].external) }) { (impls[i].home, NO) } else { (pg0, e0) };
-        when(pg != NO) {
+        if(pg != NO) {
             placed[pg] = placed[pg] + 1;
             impls[i].page = pg;
             impls[i].anchor = fresh(&mut reg, pg, String::from("impl-") + placed[pg].to_string().as_str());
@@ -873,18 +873,18 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
                         if(tname.as_str() == "Drop") {
                             en.has_drop = true
                         } else if(tname.as_str() == "Copy") {
-                            when(use_class_priority(en.use_class.as_str()) < 1) { en.use_class = String::from("copy") }
+                            if(use_class_priority(en.use_class.as_str()) < 1) { en.use_class = String::from("copy") };
                         } else if(tname.as_str() == "Use") {
                             let uc = extract_use_class(t, n, tr_node);
-                            when(use_class_priority(uc.as_str()) > use_class_priority(en.use_class.as_str())) {
+                            if(use_class_priority(uc.as_str()) > use_class_priority(en.use_class.as_str())) {
                                 en.use_class = uc
-                            }
+                            };
                         } else { () },
                     None => ()
                 }
             } else { Vec::push(&mut pages[pg].loose, i) };
             // A type's own functions and values shown.
-            when(tr.is_none()) {
+            if(tr.is_none()) {
                 let t = &p.files[file].tree;
                 let owner = match(ty) { Some(x) => last_name(t, x), None => String::new() };
                 let path = &p.modules[pages[impls[i].home].module].path;
@@ -894,25 +894,25 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
                 for_n(cs.len()) { j =>
                     let c = Tree::inner_item(t, cs[j]);
                     let ck = Tree::kind(t, c);
-                    when((ck == Kind::Fn or { ck == Kind::ImplConst }) and { all or { Tree::is_pub(t, c) } } and { Tree::name_text(t, c).len() > 0 }) {
+                    if((ck == Kind::Fn or { ck == Kind::ImplConst }) and { all or { Tree::is_pub(t, c) } } and { Tree::name_text(t, c).len() > 0 }) {
                         let word = if(ck == Kind::Fn) { "fn" } else { "const" };
                         Vec::push(&mut ms, entry(t, &mut reg, pg, word, owner.as_str(), Tree::name_text(t, c), file, c, doc_of(t, c), NO))
-                    }
+                    };
                 };
                 impls[i].members = ms;
                 impls[i].owner = owner
             };
             // Under the trait too, as a link.
             let trd = path_decl(&p, file, tr);
-            when(trd != NO) {
+            if(trd != NO) {
                 match(HashMap::get(&reg.by_node, &node_key(p.decls[trd].file, p.decls[trd].node))) {
                     Some(x) =>
                         let (tp, te) = (reg.targets[*x].page, reg.targets[*x].entry);
-                        when(te != NO and { not(pages[tp].external) }) { let es = &mut pages[tp].entries; let en = &mut es[te]; Vec::push(&mut en.implementors, i) },
+                        if(te != NO and { not(pages[tp].external) }) { let es = &mut pages[tp].entries; let en = &mut es[te]; Vec::push(&mut en.implementors, i) };,
                     None => ()
                 }
-            }
-        }
+            };
+        };
     };
     let src_slugs = compute_src_slugs(&p, &pages, &impls, library);
     match(reg) {
@@ -925,6 +925,6 @@ pub fn collect(program: Program, library: Bool, stem: &str, base: &str) -> Docs 
 fn last_name(t: &Tree, n: usize) -> String {
     let own = Tree::own_tokens(t, n);
     let mut last = String::new();
-    for_n(own.len()) { k => when(t.tokens[own[k]].kind == TokenKind::Ident) { last = String::from(Tree::token_text(t, own[k])) } };
+    for_n(own.len()) { k => if(t.tokens[own[k]].kind == TokenKind::Ident) { last = String::from(Tree::token_text(t, own[k])) }; };
     last
 }

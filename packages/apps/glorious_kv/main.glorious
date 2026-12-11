@@ -86,7 +86,7 @@ fn crc32_update(crc_in: u32, b: u8) -> u32 {
     while({ bit < 8usize }) {
         let lsb = int_and(c, 1u32);
         c = int_shr(c, 1u32);
-        when(lsb != 0u32) {
+        if(lsb != 0u32) {
             c = int_xor(c, 3988292384u32) // 0xEDB88320
         };
         bit = bit + 1usize
@@ -361,7 +361,7 @@ pub fn kv_open() -> Result<KvStore, String> / {DiskLog} {
         match(parse_tx_frame(bytes, pos)) {
             Some(frame) =>
                 apply_ops(&mut data, &frame.ops);
-                when(frame.tx_id > max_tx) { max_tx = frame.tx_id };
+                if(frame.tx_id > max_tx) { max_tx = frame.tx_id };
                 last_ms = frame.ts_ms;
                 recovered = recovered + 1u64;
                 pos = frame.next_pos,
@@ -441,9 +441,9 @@ pub fn tx_get_staged(db: &KvStore, tx: &LinearTx, key: &str) -> Option<String> {
         i = i - 1usize;
         match(&tx.ops[i]) {
             &WalOp::Set(k, v) =>
-                when(k.as_str() == key) { found_staged = true; staged_val = Some(clone(v)) },
+                if(k.as_str() == key) { found_staged = true; staged_val = Some(clone(v)) };,
             &WalOp::Del(k) =>
-                when(k.as_str() == key) { found_staged = true; staged_val = None }
+                if(k.as_str() == key) { found_staged = true; staged_val = None };
         }
     };
     if(found_staged) { staged_val } else { kv_get(db, key) }
@@ -674,7 +674,7 @@ fn snapshots_equal(a: &Vec<(String, String)>, b: &Vec<(String, String)>) -> Bool
         let mut ok = true;
         let mut i = 0usize;
         while({ i < a.len() and { ok } }) {
-            when(a[i].0 != b[i].0 or { a[i].1 != b[i].1 }) { ok = false };
+            if(a[i].0 != b[i].0 or { a[i].1 != b[i].1 }) { ok = false };
             i = i + 1usize
         };
         ok
@@ -685,7 +685,7 @@ fn find_matching_snapshot(got: &Vec<(String, String)>, snaps: &Vec<Vec<(String, 
     let mut i = 0usize;
     let mut found: Option<usize> = None;
     while({ i < snaps.len() and { found.is_none() } }) {
-        when(snapshots_equal(got, &snaps[i])) { found = Some(i) };
+        if(snapshots_equal(got, &snaps[i])) { found = Some(i) };
         i = i + 1usize
     };
     found
@@ -709,11 +709,11 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
             Ok(mut db) =>
                 let mut ok = true;
                 // Tx 1: single-key SET
-                when(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:alice"), String::from("1000")).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 2: single-key SET
-                when(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("acct:bob"), String::from("500")).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 3: atomic multi-key transfer (debit alice, credit bob, record audit)
@@ -721,7 +721,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx3 = tx_set(tx3, String::from("acct:alice"), String::from("750"));
                 let tx3 = tx_set(tx3, String::from("acct:bob"), String::from("750"));
                 let tx3 = tx_set(tx3, String::from("audit:last"), String::from("alice->bob:250"));
-                when(kv_commit(&mut db, tx3).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx3).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 4: ROLLED BACK transaction (must NEVER appear on disk or in recovery!)
@@ -735,7 +735,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx5 = tx_set(tx5, String::from("acct:charlie"), String::from("300"));
                 let tx5 = tx_set(tx5, String::from("acct:bob"), String::from("650"));
                 let tx5 = tx_del(tx5, String::from("audit:last"));
-                when(kv_commit(&mut db, tx5).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx5).is_err()) { ok = false };
                 Vec::push(&mut snaps, snapshot_entries(&db));
 
                 // Tx 6: overwrite + verify read-your-own-writes
@@ -747,7 +747,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                     false
                 } else {
                     let tx6 = tx_set(tx6, String::from("status"), String::from("settled"));
-                    when(kv_commit(&mut db, tx6).is_err()) { ok = false };
+                    if(kv_commit(&mut db, tx6).is_err()) { ok = false };
                     Vec::push(&mut snaps, snapshot_entries(&db));
                     ok
                 }
@@ -790,24 +790,24 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 eprintln(str_cat(("FAIL: ACID VIOLATION at crash byte ", cut, " — recovered state matches NO committed snapshot!")).as_str());
                 return(false, @run_crash_simulation),
             Some(ver) =>
-                when(ver < prev_ver) {
+                if(ver < prev_ver) {
                     eprintln(str_cat(("FAIL: MONOTONICITY VIOLATION at cut=", cut, ": ver ", ver, " < prev ", prev_ver)).as_str());
                     return(false, @run_crash_simulation)
                 };
                 // Also assert conservation invariant on account balances when alice & bob exist!
-                when(ver == 3usize) {
+                if(ver == 3usize) {
                     // After tx3 transfer: alice=750, bob=750 (atomic pair!)
-                    when(kv_get(&rdb, "acct:alice") != Some(String::from("750")) or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
+                    if(kv_get(&rdb, "acct:alice") != Some(String::from("750")) or { kv_get(&rdb, "acct:bob") != Some(String::from("750")) }) {
                         eprintln("FAIL: atomic transfer torn!");
                         return(false, @run_crash_simulation)
-                    }
+                    };
                 };
                 prev_ver = ver
         };
         crash_points_tested = crash_points_tested + 1usize;
         cut = cut + 1usize
     };
-    when(prev_ver != snaps.len() - 1usize) {
+    if(prev_ver != snaps.len() - 1usize) {
         eprintln(str_cat(("FAIL: durability violation — full WAL recovered ver ", prev_ver, ", expected ", snaps.len() - 1usize)).as_str());
         return(false, @run_crash_simulation)
     };
@@ -838,10 +838,10 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 eprintln(str_cat(("FAIL: CRC32 missed corruption at byte ", pos)).as_str());
                 return(false, @run_crash_simulation),
             Some(ver) =>
-                when(ver >= snaps.len() - 1usize) {
+                if(ver >= snaps.len() - 1usize) {
                     eprintln(str_cat(("FAIL: corrupted byte ", pos, " was erroneously accepted as final state!")).as_str());
                     return(false, @run_crash_simulation)
-                }
+                };
         };
         bitflips_tested = bitflips_tested + 1usize;
         pos = pos + 1usize
@@ -861,7 +861,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 }
         }
     });
-    when(not(compact_ok)) {
+    if(not(compact_ok)) {
         eprintln("FAIL: compaction did not shrink WAL");
         return(false, @run_crash_simulation)
     };
@@ -880,15 +880,15 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         };
         let got = snapshot_entries(&rdb);
         if(ccut < clen) {
-            when(got.len() != 0usize) {
+            if(got.len() != 0usize) {
                 eprintln(str_cat(("FAIL: partial compacted snapshot accepted at byte ", ccut)).as_str());
                 return(false, @run_crash_simulation)
-            }
+            };
         } else {
-            when(not(snapshots_equal(&got, final_snap))) {
+            if(not(snapshots_equal(&got, final_snap))) {
                 eprintln("FAIL: compacted snapshot mismatch!");
                 return(false, @run_crash_simulation)
-            }
+            };
         };
         ccut = ccut + 1usize
     };
@@ -906,12 +906,12 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
                 let tx = kv_begin(&mut db);
                 let tx = tx_set(tx, String::from("lang"), String::from("glorious"));
                 let tx = tx_set(tx, String::from("safety"), String::from("linear"));
-                when(kv_commit(&mut db, tx).is_err()) { ok = false };
+                if(kv_commit(&mut db, tx).is_err()) { ok = false };
                 let tx_bad = kv_begin(&mut db);
                 let tx_bad = tx_set(tx_bad, String::from("lang"), String::from("corrupted"));
                 let _ = kv_rollback(&mut db, tx_bad);
-                when(kv_compact(&mut db).is_err()) { ok = false };
-                when(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) { ok = false };
+                if(kv_compact(&mut db).is_err()) { ok = false };
+                if(kv_put(&mut db, String::from("version"), String::from("2.0")).is_err()) { ok = false };
                 ok
         }
     });
@@ -926,7 +926,7 @@ fn run_crash_simulation() -> Bool / {std::host::Console, std::host::FileHandle, 
         }
     });
     let _ = remove_file(String::from(tmp_wal));
-    when(not(real_ok) or { not(reopen_ok) }) {
+    if(not(real_ok) or { not(reopen_ok) }) {
         eprintln("FAIL: real append-only file backend persistence roundtrip failed");
         return(false, @run_crash_simulation)
     };
@@ -1144,7 +1144,7 @@ fn run_idle_loop(
                     flush_out();
                     let tx = kv_begin(db);
                     let quit = run_tx_loop(db, tx, out);
-                    when(not(quit)) { tail run_idle_loop(db, out) }
+                    if(not(quit)) { tail run_idle_loop(db, out) };
                 },
                 CmdKind::Commit => {
                     Vec::push(out, String::from("-ERR no active transaction"));
@@ -1286,17 +1286,17 @@ fn run_protocol_server(wal_path: &str, batch_script: Option<String>) -> i32 / {C
                     while({ found_nl.is_none() and { not(eof) } }) {
                         let mut i = 0usize;
                         while({ i < stdin_buf.len() and { found_nl.is_none() } }) {
-                            when(stdin_buf[i] == 10u8) { found_nl = Some(i) };
+                            if(stdin_buf[i] == 10u8) { found_nl = Some(i) };
                             i = i + 1usize
                         };
-                        when(found_nl.is_none()) {
+                        if(found_nl.is_none()) {
                             match(read_stdin(4096usize)) {
                                 Ok(chunk) =>
                                     if(chunk.len() == 0usize) { eof = true }
                                     else { push_bytes(&mut stdin_buf, chunk.as_slice()) },
                                 Err(_) => eof = true
                             }
-                        }
+                        };
                     };
                     match(found_nl) {
                         Some(nl) =>
@@ -1358,11 +1358,11 @@ fn main() {
             } else if(a == "--selftest") {
                 selftest = true
             } else if(a == "--db") {
-                when(i + 1usize >= argv.len()) { eprintln("glorious_kv: --db requires a path"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --db requires a path"); exit(2i32) };
                 i = i + 1usize;
                 db_path = clone(&argv[i])
             } else if(a == "--exec") {
-                when(i + 1usize >= argv.len()) { eprintln("glorious_kv: --exec requires commands"); exit(2i32) };
+                if(i + 1usize >= argv.len()) { eprintln("glorious_kv: --exec requires commands"); exit(2i32) };
                 i = i + 1usize;
                 batch = Some(clone(&argv[i]))
             } else {

@@ -74,7 +74,7 @@ pub fn owners(t: &Tree) -> Vec<usize> {
     while({ i < count }) {
         while({ open.len() > 0 and { t.nodes[open[open.len() - 1]].end <= i } }) { Vec::pop(&mut open); () };
         while({ c < t.nodes.len() and { t.nodes[c].start <= i } }) {
-            when(t.nodes[c].end > i) { Vec::push(&mut open, c) };
+            if(t.nodes[c].end > i) { Vec::push(&mut open, c) };
             c = c + 1
         };
         Vec::push(&mut out, if(open.len() > 0) { open[open.len() - 1] } else { 0 });

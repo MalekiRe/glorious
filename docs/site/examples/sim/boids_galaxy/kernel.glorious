@@ -25,7 +25,7 @@ pub fn step_galaxy_gpu(
     let py_s: GpuMutSlice<f32> = GpuMutSlice::new(py, n);
     let vx_s: GpuMutSlice<f32> = GpuMutSlice::new(vx, n);
     let vy_s: GpuMutSlice<f32> = GpuMutSlice::new(vy, n);
-    when(i < n) {
+    if(i < n) {
         let x = px_s.get(i);
         let y = py_s.get(i);
         let vxi = vx_s.get(i);
@@ -57,7 +57,7 @@ pub fn step_galaxy_gpu(
         py_s.set(i, ny);
         vx_s.set(i, nvx);
         vy_s.set(i, nvy)
-    }
+    };
 }
 
 // SoA Boids attractor & velocity clamping compute kernel.
@@ -71,7 +71,7 @@ pub fn step_boids_attractor_gpu(
     let py_s: GpuMutSlice<f32> = GpuMutSlice::new(py, n);
     let vx_s: GpuMutSlice<f32> = GpuMutSlice::new(vx, n);
     let vy_s: GpuMutSlice<f32> = GpuMutSlice::new(vy, n);
-    when(i < n) {
+    if(i < n) {
         let x = px_s.get(i);
         let y = py_s.get(i);
         let vxi = vx_s.get(i);
@@ -87,7 +87,7 @@ pub fn step_boids_attractor_gpu(
 
         let inv_sp = gpu_f32_rsqrt(gpu_f32_fma(nvx, nvx, gpu_f32_fma(nvy, nvy, 0.0001f32)));
         let scale = gpu_f32_mul(max_spd, inv_sp);
-        when(scale < 1.0f32) {
+        if(scale < 1.0f32) {
             nvx = gpu_f32_mul(nvx, scale);
             nvy = gpu_f32_mul(nvy, scale)
         };
@@ -96,5 +96,5 @@ pub fn step_boids_attractor_gpu(
         py_s.set(i, gpu_f32_fma(nvy, dt, y));
         vx_s.set(i, nvx);
         vy_s.set(i, nvy)
-    }
+    };
 }

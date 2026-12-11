@@ -215,8 +215,8 @@ fn generate_terrain(st: usize, seed: i32, octaves_in: i32, scale_in: f64) {
 
             h_set(st, x, y, h);
             st_f32(st + OFF_CARVE + (y * GRID + x) * 4usize, 0.0);
-            when(h < min_h) { min_h = h };
-            when(h > max_h) { max_h = h }
+            if(h < min_h) { min_h = h };
+            if(h > max_h) { max_h = h };
         }
     };
 
@@ -287,7 +287,7 @@ fn apply_brush(st: usize, cx: usize, cy: usize, delta: f64) {
 #[export_name = "erode_droplets"]
 pub extern "C" fn erode_droplets(count: i32) {
     let st = ensure_state();
-    when(count <= 0i32) { return((), @erode_droplets) };
+    if(count <= 0i32) { return((), @erode_droplets) };
 
     let n_drops = count as usize;
     let max_coord = (GRID - 3usize) as f64;
@@ -359,11 +359,11 @@ pub extern "C" fn erode_droplets(count: i32) {
                 } else {
                     // Erode terrain with smooth 3x3 brush
                     let amt = f64_min((cap - sediment) * erode_speed, -diff_h * 0.95);
-                    when(amt > 0.0) {
+                    if(amt > 0.0) {
                         apply_brush(st, ix, iy, -amt);
                         sediment = sediment + amt;
                         moved_total = moved_total + amt
-                    }
+                    };
                 };
 
                 let v2 = vel * vel - diff_h * gravity;
@@ -389,7 +389,7 @@ fn ensure_fb(st: usize, w: usize, h: usize) -> usize {
     let ptr = if(cur_ptr != 0usize and { cur_cap >= need }) {
         cur_ptr
     } else {
-        when(cur_ptr != 0usize) { unsafe { mem_free(cur_ptr) } };
+        if(cur_ptr != 0usize) { unsafe { mem_free(cur_ptr) } };
         let alloc_px = if(need < 65536usize) { 65536usize } else { need };
         let np = unsafe { mem_alloc(alloc_px * 4usize, 16) };
         st_i64(st + OFF_FB_PTR, np as i64);
@@ -416,10 +416,10 @@ fn fill_tri(
     let min_y = if(min_yf < 0.0) { 0i64 } else { f64_floor(min_yf) as i64 };
     let max_y = if(max_yf >= ((h - 1i64) as f64)) { h - 1i64 } else { (f64_floor(max_yf) as i64) + 1i64 };
 
-    when(min_x > max_x or { min_y > max_y }) { return((), @fill_tri) };
+    if(min_x > max_x or { min_y > max_y }) { return((), @fill_tri) };
 
     let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-    when(f64_abs(area) < 0.05) { return((), @fill_tri) };
+    if(f64_abs(area) < 0.05) { return((), @fill_tri) };
     let sign = if(area > 0.0) { 1.0 } else { -1.0 };
 
     let dx01 = (y0 - y1) * sign;
@@ -440,7 +440,7 @@ fn fill_tri(
 
         let mut px = min_x;
         while({ px <= max_x }) {
-            when(e0 >= -0.001 and { e1 >= -0.001 } and { e2 >= -0.001 }) {
+            if(e0 >= -0.001 and { e1 >= -0.001 } and { e2 >= -0.001 }) {
                 st_u32(row + (px as usize) * 4usize, col)
             };
             e0 = e0 + dx01;
@@ -475,15 +475,15 @@ fn draw_line(fb: usize, w: i64, h: i64, x0f: f64, y0f: f64, x1f: f64, y1f: f64, 
     let max_steps = dx + dy + 2i64;
 
     while({ steps < max_steps }) {
-        when(x0 >= 0i64 and { x0 < w } and { y0 >= 0i64 } and { y0 < h }) {
+        if(x0 >= 0i64 and { x0 < w } and { y0 >= 0i64 } and { y0 < h }) {
             st_u32(fb + ((y0 * w + x0) as usize) * 4usize, col)
         };
         if(x0 == x1 and { y0 == y1 }) {
             steps = max_steps
         } else {
             let e2 = err * 2i64;
-            when(e2 > -dy) { err = err - dy; x0 = x0 + sx };
-            when(e2 < dx) { err = err + dx; y0 = y0 + sy };
+            if(e2 > -dy) { err = err - dy; x0 = x0 + sx };
+            if(e2 < dx) { err = err + dx; y0 = y0 + sy };
             steps = steps + 1i64
         }
     }
@@ -540,9 +540,9 @@ fn shade_cell(
         if(major_f < 0.085 or { major_f > 0.915 }) {
             r = r * 0.32; g = g * 0.36; b = b * 0.42
         } else {
-            when(frac < 0.11 or { frac > 0.89 }) {
+            if(frac < 0.11 or { frac > 0.89 }) {
                 r = r * 0.62; g = g * 0.66; b = b * 0.72
-            }
+            };
         };
         pack_rgba(r, g, b)
     } else {
@@ -578,7 +578,7 @@ fn shade_cell(
             };
 
             // Steep cliffs expose bare stratified rock
-            when(slope > 0.16 and { h < 0.86 }) {
+            if(slope > 0.16 and { h < 0.86 }) {
                 let st_blend = clamp01((slope - 0.16) * 3.8);
                 r = lerp(r, 118.0, st_blend);
                 g = lerp(g, 110.0, st_blend);
@@ -586,14 +586,14 @@ fn shade_cell(
             };
 
             // Hydraulic erosion visual feedback: carved riverbeds show cool wet river-stone / stream tint
-            when(carve < -0.004) {
+            if(carve < -0.004) {
                 let wet = clamp01((-carve - 0.004) * 28.0);
                 r = lerp(r, 56.0, wet * 0.65);
                 g = lerp(g, 118.0, wet * 0.65);
                 b = lerp(b, 148.0, wet * 0.65)
             };
             // Alluvial sediment deposition adds subtle warm silt tone
-            when(carve > 0.005) {
+            if(carve > 0.005) {
                 let silt = clamp01((carve - 0.005) * 24.0);
                 r = lerp(r, 178.0, silt * 0.45);
                 g = lerp(g, 152.0, silt * 0.45);
@@ -744,16 +744,16 @@ pub extern "C" fn render_iso(w_in: i32, h_in: i32, yaw: f64, pitch: f64, water_l
             fill_quad(fb, wi, hi, x00, y00, x10, y10, x11, y11, x01, y01, col);
 
             // In Wireframe mode, draw crisp glowing grid edges every 2nd cell (clean & fast!)
-            when(mode == 2i64 and { (gx % 2usize == 0usize) or { gy % 2usize == 0usize } }) {
+            if(mode == 2i64 and { (gx % 2usize == 0usize) or { gy % 2usize == 0usize } }) {
                 let wcol = if(hc <= wl) {
                     pack_rgba(38.0, 152.0, 224.0)
                 } else {
                     let e = clamp01(hc);
                     pack_rgba(lerp(42.0, 225.0, e), lerp(218.0, 248.0, e), lerp(186.0, 255.0, e))
                 };
-                when(gy % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x10, y10, wcol) };
-                when(gx % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x01, y01, wcol) }
-            }
+                if(gy % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x10, y10, wcol) };
+                if(gx % 2usize == 0usize) { draw_line(fb, wi, hi, x00, y00, x01, y01, wcol) };
+            };
         }
     };
 

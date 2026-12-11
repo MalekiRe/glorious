@@ -28,7 +28,7 @@ pub fn esc(s: &str) -> String {
             else if(b == 34) { "&quot;" }
             else if(b == 39) { "&#39;" }
             else { "" };
-        when(r.len() > 0) { out.push_str(s.slice(from, i)); out.push_str(r); from = i + 1 }
+        if(r.len() > 0) { out.push_str(s.slice(from, i)); out.push_str(r); from = i + 1 };
     };
     out.push_str(s.slice(from, s.len()));
     out
@@ -39,10 +39,10 @@ fn clean_lines(s: &str) -> String {
     let mut out = String::new();
     for_n(lines.len()) { k =>
         let line = lines[k].trim_end();
-        when(line.len() > 0) {
-            when(out.len() > 0) { out.push_str("\n") };
+        if(line.len() > 0) {
+            if(out.len() > 0) { out.push_str("\n") };
             out.push_str(line)
-        }
+        };
     };
     out
 }
@@ -160,7 +160,7 @@ fn inline(s: &str) -> String {
                 if(c == 91) { depth = depth + 1 }
                 else if(c == 93) { depth = depth - 1 }
                 else if(c == 10) { depth = -1 } else { () };
-                when(depth > 0) { j = j + 1 }
+                if(depth > 0) { j = j + 1 };
             };
             if(depth == 0 and { j + 1 < n } and { int(s.byte(j + 1)) == 40 }) {
                 let mut k = j + 2;
@@ -262,14 +262,14 @@ pub fn doc_html(doc: &str) -> String {
             while({ k < n and { not(closed) } }) {
                 if(lines[k].trim().starts_with("```")) { closed = true; k = k + 1 }
                 else {
-                    when(body.len() > 0) { body.push_str("\n") };
+                    if(body.len() > 0) { body.push_str("\n") };
                     body.push_str(lines[k]);
                     k = k + 1
                 }
             };
             let is_gl = lang.len() == 0 or { lang == "glorious" } or { lang == "gl" };
             out.push_str("<pre class=\"code-block\"><code");
-            when(lang.len() > 0) { out.push_str(" class=\"lang-"); out.push_str(esc(lang).as_str()); out.push_str("\"") };
+            if(lang.len() > 0) { out.push_str(" class=\"lang-"); out.push_str(esc(lang).as_str()); out.push_str("\"") };
             out.push_str(">");
             if(is_gl) { out.push_str(highlight_glorious(body.as_str()).as_str()) }
             else { out.push_str(esc(body.as_str()).as_str()) };
@@ -278,7 +278,7 @@ pub fn doc_html(doc: &str) -> String {
             let mut end = k;
             let mut j = k;
             while({ j < n and { lines[j].starts_with("    ") or { lines[j].trim().len() == 0 } } }) {
-                when(lines[j].trim().len() > 0) { end = j + 1 };
+                if(lines[j].trim().len() > 0) { end = j + 1 };
                 j = j + 1
             };
             out.push_str("<pre><code>");
@@ -286,7 +286,7 @@ pub fn doc_html(doc: &str) -> String {
             while({ q < end }) {
                 let l = lines[q];
                 out.push_str(esc(if(l.len() >= 4) { l.slice(4, l.len()) } else { "" }).as_str());
-                when(q + 1 < end) { out.push_str("\n") };
+                if(q + 1 < end) { out.push_str("\n") };
                 q = q + 1
             };
             out.push_str("</code></pre>\n");
@@ -306,7 +306,7 @@ pub fn doc_html(doc: &str) -> String {
             while({ k < n and { lines[k].trim().starts_with(">") } }) {
                 let tl = lines[k].trim();
                 let rest = if(tl.starts_with("> ")) { tl.slice(2, tl.len()) } else { tl.slice(1, tl.len()) };
-                when(qtext.len() > 0) { qtext.push_str("\n") };
+                if(qtext.len() > 0) { qtext.push_str("\n") };
                 qtext.push_str(rest);
                 k = k + 1
             };
@@ -356,7 +356,7 @@ pub fn doc_html(doc: &str) -> String {
                 and { not(is_bullet_line(lines[k])) or { para.len() == 0 } }
                 and { ordered_item_start(lines[k]).is_none() or { para.len() == 0 } }
             }) {
-                when(para.len() > 0) { para.push_str("\n") };
+                if(para.len() > 0) { para.push_str("\n") };
                 para.push_str(lines[k].trim());
                 k = k + 1
             };
@@ -384,7 +384,7 @@ fn href(d: &Docs, page: usize, anchor: &str, md: Bool) -> String {
     let mut out = if(d.pages[page].external) { clone(&d.base) + "/" } else { String::new() };
     out.push_str(d.pages[page].file.as_str());
     out.push_str(ext(md));
-    when(anchor.len() > 0) { out.push_str("#"); out.push_str(anchor) };
+    if(anchor.len() > 0) { out.push_str("#"); out.push_str(anchor) };
     out
 }
 
@@ -443,7 +443,7 @@ fn pills_and_badges_html(e: &Entry) -> String {
     let uc = e.use_class.as_str();
     if(uc == "linear") {
         inner.push_str("<span class=\"badge badge-linear\" title=\"Linear type: must be used exactly once (Use&lt;[1, 1]&gt;)\">Linear Use&lt;[1, 1]&gt;</span>");
-        when(e.has_drop) { inner.push_str("<span class=\"badge badge-affine\" title=\"Implements Drop destructor\">Drop</span>") }
+        if(e.has_drop) { inner.push_str("<span class=\"badge badge-affine\" title=\"Implements Drop destructor\">Drop</span>") };
     } else if(uc == "affine") {
         if(e.has_drop) {
             inner.push_str("<span class=\"badge badge-affine\" title=\"Affine type with Drop destructor (Use&lt;[0, 1]&gt;)\">Affine / Drop</span>")
@@ -499,7 +499,7 @@ fn sig_range(t: &Tree, n: usize) -> (usize, usize) {
     let k = Tree::kind(t, n);
     let mut start = t.nodes[n].start;
     let mut end = t.nodes[n].end;
-    when(k == Kind::TraitFn and { Tree::own_token(t, n, "#").is_some() }) {
+    if(k == Kind::TraitFn and { Tree::own_token(t, n, "#").is_some() }) {
         match(Tree::own_token(t, n, "]")) { Some(b) => start = b + 1, None => () };
         while({ start < end and { t.tokens[start].kind == TokenKind::Space or { t.tokens[start].kind == TokenKind::Comment } } }) { start = start + 1 }
     };
@@ -516,7 +516,7 @@ fn code(d: &Docs, file: usize, from: usize, to: usize, md: Bool) -> String {
     let t = &d.p.files[file].tree;
     let text = t.text.as_str();
     let mut col = 0;
-    when(from < t.tokens.len()) {
+    if(from < t.tokens.len()) {
         let mut b = t.tokens[from].start;
         while({ b > 0 and { int(text.byte(b - 1)) != 10 } }) { b = b - 1; col = col + 1 }
     };
@@ -572,7 +572,7 @@ fn impl_head(d: &Docs, i: usize) -> String {
     while({ k < to }) {
         let kind = t.tokens[k].kind;
         if(kind == TokenKind::Space or { kind == TokenKind::Comment }) { space = true } else {
-            when(space and { out.len() > 0 }) { out.push_str(" ") };
+            if(space and { out.len() > 0 }) { out.push_str(" ") };
             space = false;
             out.push_str(Tree::token_text(t, k))
         };
@@ -600,7 +600,7 @@ fn sidebar_modules_list(d: &Docs, current_page: usize, root: &str) -> String {
     let mut items = String::new();
     for_n(d.pages.len()) { i =>
         let pg = &d.pages[i];
-        when(not(pg.external)) {
+        if(not(pg.external)) {
             let active = if(i == current_page) { " class=\"active\"" } else { "" };
             items.push_str("<li><a");
             items.push_str(active);
@@ -612,7 +612,7 @@ fn sidebar_modules_list(d: &Docs, current_page: usize, root: &str) -> String {
             items.push_str("\">");
             items.push_str(esc(pg.name.as_str()).as_str());
             items.push_str("</a></li>\n")
-        }
+        };
     };
     items
 }
@@ -634,7 +634,7 @@ fn sidebar_html(d: &Docs, current_page: usize, root: &str) -> String {
             let mut items = String::new();
             for_n(pg.entries.len()) { k =>
                 let e = &pg.entries[k];
-                when(e.kind.as_str() == gkind) {
+                if(e.kind.as_str() == gkind) {
                     let target = if(gkind == "mod" and { e.sub != NO }) {
                         href(d, e.sub, "", false)
                     } else {
@@ -647,7 +647,7 @@ fn sidebar_html(d: &Docs, current_page: usize, root: &str) -> String {
                     items.push_str("\">");
                     items.push_str(esc(e.name.as_str()).as_str());
                     items.push_str("</a></li>\n")
-                }
+                };
             };
             out.push_str(sidebar_group(gtitle, items.as_str(), true).as_str())
         };
@@ -699,7 +699,7 @@ fn page_foot(root: &str, md: Bool) -> String {
 fn heading(level: usize, id: &str, inner: &str, md: Bool) -> String {
     if(md) {
         let mut out = String::new();
-        when(id.len() > 0) { out.push_str("<a id=\""); out.push_str(id); out.push_str("\"></a>\n\n") };
+        if(id.len() > 0) { out.push_str("<a id=\""); out.push_str(id); out.push_str("\"></a>\n\n") };
         out.push_str("#".repeat(level).as_str());
         out.push_str(" ");
         out.push_str(inner);
@@ -708,7 +708,7 @@ fn heading(level: usize, id: &str, inner: &str, md: Bool) -> String {
     } else {
         let h = String::from("h") + level.to_string().as_str();
         let mut out = String::from("<") + h.as_str();
-        when(id.len() > 0) { out.push_str(" id=\""); out.push_str(id); out.push_str("\"") };
+        if(id.len() > 0) { out.push_str(" id=\""); out.push_str(id); out.push_str("\"") };
         out.push_str(">");
         out.push_str(inner);
         out.push_str("</");
@@ -747,7 +747,7 @@ fn crumbs(d: &Docs, i: usize, md: Bool) -> String {
     let mut chain: Vec<usize> = Vec::new();
     let mut m = p.modules[d.pages[i].module].parent;
     while({ m != NO }) {
-        when(m < d.page_of.len() and { d.page_of[m] != NO } and { p.modules[m].path.len() > 0 }) { Vec::push(&mut chain, d.page_of[m]) };
+        if(m < d.page_of.len() and { d.page_of[m] != NO } and { p.modules[m].path.len() > 0 }) { Vec::push(&mut chain, d.page_of[m]) };
         m = p.modules[m].parent
     };
     Vec::reverse(&mut chain);
@@ -763,7 +763,7 @@ fn crumbs(d: &Docs, i: usize, md: Bool) -> String {
 fn last_segment(s: &str) -> &str {
     let mut at = 0;
     let mut i = 0;
-    while({ i + 1 < s.len() }) { when(int(s.byte(i)) == 58 and { int(s.byte(i + 1)) == 58 }) { at = i + 2 }; i = i + 1 };
+    while({ i + 1 < s.len() }) { if(int(s.byte(i)) == 58 and { int(s.byte(i + 1)) == 58 }) { at = i + 2 }; i = i + 1 };
     s.slice(at, s.len())
 }
 
@@ -778,7 +778,7 @@ fn member_block(d: &Docs, e: &Entry, md: Bool) -> String {
         out.push_str("<div class=\"member\" id=\""); out.push_str(e.anchor.as_str()); out.push_str("\">\n");
         let pills = pills_and_badges_html(e);
         let sl = src_link(d, e.file, e.line, false);
-        when(pills.len() > 0 or { sl.len() > 0 }) {
+        if(pills.len() > 0 or { sl.len() > 0 }) {
             out.push_str("<div class=\"member-head\">");
             out.push_str(pills.as_str());
             out.push_str(sl.as_str());
@@ -801,26 +801,26 @@ fn impl_block(d: &Docs, i: usize, here: usize, md: Bool) -> String {
     } else {
         out.push_str("<div class=\"impl\" id=\""); out.push_str(im.anchor.as_str()); out.push_str("\">\n");
         let sl = src_link(d, im.file, im.line, false);
-        when(sl.len() > 0) {
+        if(sl.len() > 0) {
             out.push_str("<div class=\"impl-head\"><span></span>");
             out.push_str(sl.as_str());
             out.push_str("</div>\n")
         };
         out.push_str(sig(d, im.file, im.node, false).as_str())
     };
-    when(im.home != here) {
+    if(im.home != here) {
         let w = String::from("Written in ") + a(href(d, im.home, "", md).as_str(), code_word(d.pages[im.home].name.as_str(), md).as_str(), md).as_str() + ".";
         if(md) { out.push_str(w.as_str()); out.push_str("\n\n") } else { out.push_str("<p class=\"in\">"); out.push_str(w.as_str()); out.push_str("</p>\n") }
     };
     out.push_str(doc_block(im.doc.as_str(), md).as_str());
     for_n(im.members.len()) { k => out.push_str(member_block(d, &im.members[k], md).as_str()) };
-    when(not(md)) { out.push_str("</div>\n") };
+    if(not(md)) { out.push_str("</div>\n") };
     out
 }
 
 fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
     let mut out = String::new();
-    when(not(md)) { out.push_str("<div class=\"item\">\n") };
+    if(not(md)) { out.push_str("<div class=\"item\">\n") };
     if(e.kind.as_str() == "mod") {
         let inner = if(md) {
             String::from("mod ") + a(href(d, e.sub, "", md).as_str(), code_word(e.name.as_str(), md).as_str(), md).as_str()
@@ -836,14 +836,14 @@ fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
             out.push_str("</div>\n")
         };
         let s = summary(if(e.doc.len() > 0) { e.doc.as_str() } else { d.pages[e.sub].doc.as_str() });
-        when(s.len() > 0) { if(md) { out.push_str(s.as_str()); out.push_str("\n\n") } else { out.push_str("<p class=\"doc\">"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</p>\n") } }
+        if(s.len() > 0) { if(md) { out.push_str(s.as_str()); out.push_str("\n\n") } else { out.push_str("<p class=\"doc\">"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</p>\n") } };
     } else if(e.kind.as_str() == "use") {
         if(md) { out.push_str("<a id=\""); out.push_str(e.anchor.as_str()); out.push_str("\"></a>\n\n") }
         else { out.push_str("<div id=\""); out.push_str(e.anchor.as_str()); out.push_str("\">\n") };
         out.push_str(sig(d, e.file, e.node, md).as_str());
-        when(md) { out.push_str("\n") };
+        if(md) { out.push_str("\n") };
         out.push_str(doc_block(e.doc.as_str(), md).as_str());
-        when(not(md)) { out.push_str("</div>\n") }
+        if(not(md)) { out.push_str("</div>\n") };
     } else {
         let self_link = a((String::from("#") + e.anchor.as_str()).as_str(), code_word(e.name.as_str(), md).as_str(), md);
         if(md) {
@@ -857,46 +857,46 @@ fn entry_block(d: &Docs, here: usize, e: &Entry, md: Bool) -> String {
             out.push_str("</div>\n")
         };
         out.push_str(sig(d, e.file, e.node, md).as_str());
-        when(md) { out.push_str("\n") };
+        if(md) { out.push_str("\n") };
         out.push_str(doc_block(e.doc.as_str(), md).as_str());
         let mut list = e.members.len() > 0;
-        when(md and { e.kind.as_str() == "struct" }) {
+        if(md and { e.kind.as_str() == "struct" }) {
             list = any_of(e.members.len()) { k => e.members[k].doc.len() > 0 }
         };
-        when(list) {
+        if(list) {
             out.push_str(heading(4, "", members_title(e.kind.as_str()), md).as_str());
             for_n(e.members.len()) { k => out.push_str(member_block(d, &e.members[k], md).as_str()) }
         };
-        when(e.impls.len() > 0) {
+        if(e.impls.len() > 0) {
             out.push_str(heading(4, "", "Implementations", md).as_str());
             for_n(e.impls.len()) { k => out.push_str(impl_block(d, e.impls[k], here, md).as_str()) }
         };
-        when(e.implementors.len() > 0) {
+        if(e.implementors.len() > 0) {
             out.push_str(heading(4, "", "Implementations of it", md).as_str());
-            when(not(md)) { out.push_str("<ul class=\"implementors\">\n") };
+            if(not(md)) { out.push_str("<ul class=\"implementors\">\n") };
             for_n(e.implementors.len()) { k =>
                 let i = e.implementors[k];
                 let lnk = a(href(d, d.impls[i].page, d.impls[i].anchor.as_str(), md).as_str(), code_word(impl_head(d, i).as_str(), md).as_str(), md);
                 if(md) { out.push_str("- "); out.push_str(lnk.as_str()); out.push_str("\n") } else { out.push_str("<li>"); out.push_str(lnk.as_str()); out.push_str("</li>\n") }
             };
             if(md) { out.push_str("\n") } else { out.push_str("</ul>\n") }
-        }
+        };
     };
-    when(not(md)) { out.push_str("</div>\n") };
+    if(not(md)) { out.push_str("</div>\n") };
     out
 }
 
 pub fn module_page(d: &Docs, i: usize, md: Bool) -> String {
     let pg = &d.pages[i];
     let mut out = page_head(d, (String::from("Module ") + pg.name.as_str()).as_str(), i, "", md);
-    when(md) { out.push_str("[Index](index.md) · [All items](all.md)\n\n") };
+    if(md) { out.push_str("[Index](index.md) · [All items](all.md)\n\n") };
     if(md) {
         out.push_str(heading(1, "", (String::from("Module ") + crumbs(d, i, md).as_str()).as_str(), md).as_str())
     } else {
         out.push_str("<div class=\"page-head\"><h1 class=\"crumbs\">Module ");
         out.push_str(crumbs(d, i, false).as_str());
         out.push_str("</h1>");
-        when(pg.src_file != NO) { out.push_str(src_link(d, pg.src_file, pg.line, false).as_str()) };
+        if(pg.src_file != NO) { out.push_str(src_link(d, pg.src_file, pg.line, false).as_str()) };
         out.push_str("</div>\n")
     };
     out.push_str(doc_block(pg.doc.as_str(), md).as_str());
@@ -907,28 +907,28 @@ pub fn module_page(d: &Docs, i: usize, md: Bool) -> String {
         let mut names = String::new();
         for_n(pg.entries.len()) { k =>
             let e = &pg.entries[k];
-            when(section_of(e.kind.as_str()) == s and { e.kind.as_str() != "use" }) {
-                when(names.len() > 0) { names.push_str(", ") };
+            if(section_of(e.kind.as_str()) == s and { e.kind.as_str() != "use" }) {
+                if(names.len() > 0) { names.push_str(", ") };
                 names.push_str(a((String::from("#") + e.anchor.as_str()).as_str(), code_word(e.name.as_str(), md).as_str(), md).as_str())
-            }
+            };
         };
-        when(names.len() > 0) {
+        if(names.len() > 0) {
             if(md) { toc.push_str("- "); toc.push_str(a((String::from("#") + id).as_str(), title, md).as_str()); toc.push_str(": "); toc.push_str(names.as_str()); toc.push_str("\n") }
             else { toc.push_str("<li><strong>"); toc.push_str(a((String::from("#") + id).as_str(), title, md).as_str()); toc.push_str("</strong>: "); toc.push_str(names.as_str()); toc.push_str("</li>\n") }
-        }
+        };
     };
-    when(toc.len() > 0) {
+    if(toc.len() > 0) {
         if(md) { out.push_str(toc.as_str()); out.push_str("\n") } else { out.push_str("<nav class=\"toc\"><ul>\n"); out.push_str(toc.as_str()); out.push_str("</ul></nav>\n") }
     };
     for_n(secs.len()) { s =>
         let (id, title) = secs[s];
         let mut body = String::new();
         for_n(pg.entries.len()) { k =>
-            when(section_of(pg.entries[k].kind.as_str()) == s) { body.push_str(entry_block(d, i, &pg.entries[k], md).as_str()) }
+            if(section_of(pg.entries[k].kind.as_str()) == s) { body.push_str(entry_block(d, i, &pg.entries[k], md).as_str()) };
         };
-        when(body.len() > 0) { out.push_str(heading(2, id, title, md).as_str()); out.push_str(body.as_str()) }
+        if(body.len() > 0) { out.push_str(heading(2, id, title, md).as_str()); out.push_str(body.as_str()) };
     };
-    when(pg.loose.len() > 0) {
+    if(pg.loose.len() > 0) {
         out.push_str(heading(2, "implementations", "Implementations", md).as_str());
         for_n(pg.loose.len()) { k => out.push_str(impl_block(d, pg.loose[k], i, md).as_str()) }
     };
@@ -938,46 +938,46 @@ pub fn module_page(d: &Docs, i: usize, md: Bool) -> String {
 
 pub fn index_page(d: &Docs, title: &str, md: Bool) -> String {
     let mut out = page_head(d, title, NO, "", md);
-    when(md) { out.push_str("[All items](all.md)\n\n") };
+    if(md) { out.push_str("[All items](all.md)\n\n") };
     out.push_str(heading(1, "", esc(title).as_str(), md).as_str());
-    when(not(md)) {
+    if(not(md)) {
         let mut mod_count = 0;
         let mut item_count = 0;
         let mut eff_count = 0;
         for_n(d.pages.len()) { i =>
-            when(not(d.pages[i].external)) {
+            if(not(d.pages[i].external)) {
                 mod_count = mod_count + 1;
                 item_count = item_count + d.pages[i].entries.len();
                 for_n(d.pages[i].entries.len()) { k =>
-                    when(d.pages[i].entries[k].kind.as_str() == "effect") { eff_count = eff_count + 1 }
+                    if(d.pages[i].entries[k].kind.as_str() == "effect") { eff_count = eff_count + 1 };
                 }
-            }
+            };
         };
         out.push_str("<div class=\"stats-bar\">");
         out.push_str("<span class=\"stat-chip\">"); out.push_str(mod_count.to_string().as_str()); out.push_str(" modules</span>");
         out.push_str("<span class=\"stat-chip\">"); out.push_str(item_count.to_string().as_str()); out.push_str(" items</span>");
-        when(eff_count > 0) {
+        if(eff_count > 0) {
             out.push_str("<span class=\"stat-chip\">"); out.push_str(eff_count.to_string().as_str()); out.push_str(" effects</span>")
         };
         out.push_str("<span class=\"stat-chip\">Press <kbd>/</kbd> to search</span></div>\n")
     };
     out.push_str(heading(2, "modules", "Modules", md).as_str());
-    when(not(md)) { out.push_str("<ul class=\"modules\">\n") };
+    if(not(md)) { out.push_str("<ul class=\"modules\">\n") };
     for_n(d.pages.len()) { i =>
         let pg = &d.pages[i];
-        when(not(pg.external)) {
+        if(not(pg.external)) {
             let s = summary(pg.doc.as_str());
             let lnk = a(href(d, i, "", md).as_str(), code_word(pg.name.as_str(), md).as_str(), md);
             if(md) {
                 out.push_str("- "); out.push_str(lnk.as_str());
-                when(s.len() > 0) { out.push_str(": "); out.push_str(s.as_str()) };
+                if(s.len() > 0) { out.push_str(": "); out.push_str(s.as_str()) };
                 out.push_str("\n")
             } else {
                 out.push_str("<li>"); out.push_str(lnk.as_str());
-                when(s.len() > 0) { out.push_str("<span class=\"mod-desc\">"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</span>") };
+                if(s.len() > 0) { out.push_str("<span class=\"mod-desc\">"); out.push_str(inline(s.as_str()).as_str()); out.push_str("</span>") };
                 out.push_str("</li>\n")
             }
-        }
+        };
     };
     if(md) { out.push_str("\n") } else { out.push_str("</ul>\n") };
     out.push_str(page_foot("", md).as_str());
@@ -986,15 +986,15 @@ pub fn index_page(d: &Docs, title: &str, md: Bool) -> String {
 
 pub fn all_page(d: &Docs, md: Bool) -> String {
     let mut out = page_head(d, "All items", NO, "", md);
-    when(md) { out.push_str("[Index](index.md)\n\n") };
+    if(md) { out.push_str("[Index](index.md)\n\n") };
     out.push_str(heading(1, "", "All items", md).as_str());
     for_n(d.pages.len()) { i =>
         let pg = &d.pages[i];
-        when(not(pg.external)) {
+        if(not(pg.external)) {
             let mut list = String::new();
             for_n(pg.entries.len()) { k =>
                 let e = &pg.entries[k];
-                when(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
+                if(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
                     let lnk = a(href(d, i, e.anchor.as_str(), md).as_str(), code_word(e.name.as_str(), md).as_str(), md);
                     if(md) { list.push_str("- "); list.push_str(e.kind.as_str()); list.push_str(" "); list.push_str(lnk.as_str()); list.push_str("\n") }
                     else {
@@ -1002,17 +1002,17 @@ pub fn all_page(d: &Docs, md: Bool) -> String {
                         list.push_str(esc(e.kind.as_str()).as_str()); list.push_str("</span> ");
                         list.push_str(lnk.as_str());
                         let pills = pills_and_badges_html(e);
-                        when(pills.len() > 0) { list.push_str(" "); list.push_str(pills.as_str()) };
+                        if(pills.len() > 0) { list.push_str(" "); list.push_str(pills.as_str()) };
                         list.push_str("</li>\n")
                     }
-                }
+                };
             };
             let title = a(href(d, i, "", md).as_str(), code_word(pg.name.as_str(), md).as_str(), md);
             out.push_str(heading(2, "", title.as_str(), md).as_str());
-            when(list.len() > 0) {
+            if(list.len() > 0) {
                 if(md) { out.push_str(list.as_str()); out.push_str("\n") } else { out.push_str("<ul class=\"all\">\n"); out.push_str(list.as_str()); out.push_str("</ul>\n") }
-            }
-        }
+            };
+        };
     };
     out.push_str(page_foot("", md).as_str());
     out
@@ -1025,7 +1025,7 @@ fn display_src_path(d: &Docs, file: usize) -> String {
     if(f.module.len() > 0) {
         let mut out = String::new();
         for_n(f.module.len()) { k =>
-            when(k > 0) { out.push_str("/") };
+            if(k > 0) { out.push_str("/") };
             let seg = f.module[k].as_str();
             out.push_str(if(seg == "%prelude") { "prelude" } else { seg })
         };
@@ -1045,7 +1045,7 @@ fn display_src_path(d: &Docs, file: usize) -> String {
         let mut going = true;
         while({ going and { k > 0 } }) {
             k = k - 1;
-            when(int(p.byte(k)) == 47) { from = k + 1; going = false }
+            if(int(p.byte(k)) == 47) { from = k + 1; going = false };
         };
         String::from(p.slice(from, p.len()))
     }
@@ -1074,9 +1074,9 @@ pub fn source_page(d: &Docs, file: usize) -> String {
     // Find a module page that owns this file for a convenient back-link.
     let mut back_page = NO;
     for_n(d.pages.len()) { i =>
-        when(back_page == NO and { not(d.pages[i].external) } and { d.pages[i].src_file == file }) { back_page = i }
+        if(back_page == NO and { not(d.pages[i].external) } and { d.pages[i].src_file == file }) { back_page = i };
     };
-    when(back_page != NO) {
+    if(back_page != NO) {
         out.push_str("<a class=\"src-link\" href=\"../");
         out.push_str(esc(href(d, back_page, "", false).as_str()).as_str());
         out.push_str("\">[docs]</a>")
@@ -1090,22 +1090,22 @@ pub fn source_page(d: &Docs, file: usize) -> String {
         if(tok.kind == TokenKind::Space) {
             let mut from = 0;
             for_n(raw.len()) { j =>
-                when(int(raw.byte(j)) == 10) {
+                if(int(raw.byte(j)) == 10) {
                     out.push_str(esc(raw.slice(from, j)).as_str());
                     out.push_str("</span></div>\n");
                     line_no = line_no + 1;
                     emit_src_line_open(&mut out, line_no);
                     from = j + 1
-                }
+                };
             };
-            when(from < raw.len()) { out.push_str(esc(raw.slice(from, raw.len())).as_str()) }
+            if(from < raw.len()) { out.push_str(esc(raw.slice(from, raw.len())).as_str()) };
         } else if(tok.kind == TokenKind::Comment) {
             // Handle multi-line block comments cleanly across line divs.
             let mut from = 0;
             for_n(raw.len()) { j =>
-                when(int(raw.byte(j)) == 10) {
+                if(int(raw.byte(j)) == 10) {
                     let seg = raw.slice(from, j);
-                    when(seg.len() > 0) {
+                    if(seg.len() > 0) {
                         out.push_str("<span class=\"tok-comment\">");
                         out.push_str(esc(seg).as_str());
                         out.push_str("</span>")
@@ -1114,13 +1114,13 @@ pub fn source_page(d: &Docs, file: usize) -> String {
                     line_no = line_no + 1;
                     emit_src_line_open(&mut out, line_no);
                     from = j + 1
-                }
+                };
             };
-            when(from < raw.len()) {
+            if(from < raw.len()) {
                 out.push_str("<span class=\"tok-comment\">");
                 out.push_str(esc(raw.slice(from, raw.len())).as_str());
                 out.push_str("</span>")
-            }
+            };
         } else {
             let word = esc(raw);
             let to_link = if(tok.kind == TokenKind::Ident) { link_from_src(d, file, tok.start) } else { None };
@@ -1154,22 +1154,22 @@ fn search_line_full(kind: &str, module: &str, owner: &str, name: &str, href_val:
     // order expected by `test/check.sh`.
     Vec::push(&mut ms, text_member("kind", kind));
     Vec::push(&mut ms, text_member("module", module));
-    when(owner.len() > 0) { Vec::push(&mut ms, text_member("owner", owner)) };
+    if(owner.len() > 0) { Vec::push(&mut ms, text_member("owner", owner)) };
     Vec::push(&mut ms, text_member("name", name));
     let mut path = String::from(module);
-    when(owner.len() > 0) { path.push_str("::"); path.push_str(owner) };
-    when(kind != "module") { path.push_str("::"); path.push_str(name) };
+    if(owner.len() > 0) { path.push_str("::"); path.push_str(owner) };
+    if(kind != "module") { path.push_str("::"); path.push_str(name) };
     Vec::push(&mut ms, text_member("path", path.as_str()));
     Vec::push(&mut ms, (String::from("href"), Json::Text(href_val)));
     Vec::push(&mut ms, text_member("doc", summary(doc).as_str()));
-    when(effects.len() > 0) {
+    if(effects.len() > 0) {
         let mut arr: Vec<Json> = Vec::new();
         for_n(effects.len()) { i => Vec::push(&mut arr, Json::Text(clone(&effects[i]))) };
         Vec::push(&mut ms, (String::from("effects"), Json::Array(arr)))
     };
-    when(is_pure) { Vec::push(&mut ms, (String::from("pure"), Json::Bool(true))) };
-    when(linearity.len() > 0) { Vec::push(&mut ms, text_member("linearity", linearity)) };
-    when(has_drop) { Vec::push(&mut ms, (String::from("drop"), Json::Bool(true))) };
+    if(is_pure) { Vec::push(&mut ms, (String::from("pure"), Json::Bool(true))) };
+    if(linearity.len() > 0) { Vec::push(&mut ms, text_member("linearity", linearity)) };
+    if(has_drop) { Vec::push(&mut ms, (String::from("drop"), Json::Bool(true))) };
     Json::write(&Json::Object(ms))
 }
 
@@ -1184,12 +1184,12 @@ pub fn search_index(d: &Docs, md: Bool) -> String {
     let empty_effs: Vec<String> = Vec::new();
     for_n(d.pages.len()) { i =>
         let pg = &d.pages[i];
-        when(not(pg.external)) {
+        if(not(pg.external)) {
             let mname = pg.name.as_str();
             Vec::push(&mut lines, search_line_full("module", mname, "", mname, href(d, i, "", md), pg.doc.as_str(), &empty_effs, false, "", false));
             for_n(pg.entries.len()) { k =>
                 let e = &pg.entries[k];
-                when(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
+                if(e.kind.as_str() != "use" and { e.kind.as_str() != "mod" }) {
                     Vec::push(&mut lines, entry_search_line(d, i, mname, "", e, md));
                     for_n(e.members.len()) { j =>
                         let x = &e.members[j];
@@ -1202,7 +1202,7 @@ pub fn search_index(d: &Docs, md: Bool) -> String {
                             Vec::push(&mut lines, entry_search_line(d, i, mname, e.name.as_str(), x, md))
                         }
                     }
-                }
+                };
             };
             for_n(pg.loose.len()) { k =>
                 let im = &d.impls[pg.loose[k]];
@@ -1211,7 +1211,7 @@ pub fn search_index(d: &Docs, md: Bool) -> String {
                     Vec::push(&mut lines, entry_search_line(d, i, mname, im.owner.as_str(), x, md))
                 }
             }
-        }
+        };
     };
     let mut out = String::from("[\n");
     for_n(lines.len()) { k =>

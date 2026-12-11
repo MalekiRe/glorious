@@ -100,7 +100,7 @@ pub fn new_program() -> Program {
 
 pub fn key_of(path: &Vec<String>) -> String {
     let mut out = String::new();
-    for_n(path.len()) { k => when(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
+    for_n(path.len()) { k => if(k > 0) { out.push_str("::") }; out.push_str(path[k].as_str()) }; out
 }
 pub fn show_path(path: &Vec<String>) -> String {
     if(path.len() == 0) { String::from("the first module") }
@@ -116,7 +116,7 @@ pub fn place_of(p: &Program, file: usize, at: usize) -> (usize, usize) { line_co
 
 pub fn render(p: &Program, e: &NameError) -> String {
     let mut out = String::new();
-    when(e.stmt != NO) { let (line, col) = place_of(p, e.stmt_file, e.stmt); push_parts(&mut out, (line, ":", col, ": ")) };
+    if(e.stmt != NO) { let (line, col) = place_of(p, e.stmt_file, e.stmt); push_parts(&mut out, (line, ":", col, ": ")) };
     push_parts(&mut out, (e.within.as_str(), e.message.as_str())); out
 }
 
@@ -126,7 +126,7 @@ pub fn refers_at(p: &Program, file: usize, at: usize) -> Option<Target> {
         let mid = (lo + hi) / 2; let r = p.refs[mid];
         if(r.file < file or { r.file == file and { r.start <= at } }) { lo = mid + 1 } else { hi = mid }
     };
-    when(lo == 0) { return(None, @refers_at) };
+    if(lo == 0) { return(None, @refers_at) };
     let r = p.refs[lo - 1];
     if(r.file == file and { r.start <= at } and { at < r.end }) {
         if(r.what == W_DECL) { Some(Declared(r.index)) } else if(r.what == W_LOCAL) { Some(Binding(r.index)) } else { None }
@@ -153,8 +153,8 @@ fn abs_diff_u(a: usize, b: usize) -> usize { if(a >= b) { a - b } else { b - a }
 pub fn edit_distance(a: &str, b: &str) -> usize {
     let (ba, bb) = (a.as_bytes(), b.as_bytes());
     let (n, m) = (ba.len(), bb.len());
-    when(n == 0) { return(m, @edit_distance) };
-    when(m == 0) { return(n, @edit_distance) };
+    if(n == 0) { return(m, @edit_distance) };
+    if(m == 0) { return(n, @edit_distance) };
     let mut prev2 = Vec::filled(m + 1, 0usize);
     let mut prev1 = Vec::filled(m + 1, 0usize);
     let mut cur = Vec::filled(m + 1, 0usize);
@@ -167,12 +167,12 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
             let cost = if(ca == cb) { 0usize } else { 1usize };
             let mut best = prev1[j] + 1;
             let ins = cur[j - 1] + 1;
-            when(ins < best) { best = ins };
+            if(ins < best) { best = ins };
             let sub = prev1[j - 1] + cost;
-            when(sub < best) { best = sub };
-            when(i > 1 and { j > 1 } and { ca == int(bb[j - 2]) } and { int(ba[i - 2]) == cb }) {
+            if(sub < best) { best = sub };
+            if(i > 1 and { j > 1 } and { ca == int(bb[j - 2]) } and { int(ba[i - 2]) == cb }) {
                 let tr = prev2[j - 2] + 1;
-                when(tr < best) { best = tr }
+                if(tr < best) { best = tr };
             };
             cur[j] = best
         };
@@ -187,27 +187,27 @@ pub fn max_edit_dist(len: usize) -> usize {
 
 pub fn best_suggestion_limit(needle: &str, candidates: &Vec<String>, limit: usize, allow_case_flip: Bool) -> Option<String> {
     let nlen = needle.len();
-    when(limit == 0 or { nlen == 0 }) { return(None, @best_suggestion_limit) };
+    if(limit == 0 or { nlen == 0 }) { return(None, @best_suggestion_limit) };
     let n_under = needle.starts_with("_");
     let n_upper = is_upper_byte(int(needle.as_bytes()[0]));
     let (mut best_idx, mut best_d, mut best_ld) = (NO, limit + 1, 1000000usize);
     for_n(candidates.len()) { k =>
         let c = candidates[k].as_str();
         let clen = c.len();
-        when(clen > 0 and { c != needle } and { not(c.contains("%")) } and { n_under or { not(c.starts_with("_")) } }) {
+        if(clen > 0 and { c != needle } and { not(c.contains("%")) } and { n_under or { not(c.starts_with("_")) } }) {
             let c_upper = is_upper_byte(int(c.as_bytes()[0]));
             let case_ok = allow_case_flip or { n_upper == c_upper } or { nlen >= 5 and { eq_ignore_case(needle, c) } };
-            when(case_ok) {
+            if(case_ok) {
                 let ld = abs_diff_u(nlen, clen);
                 if(eq_ignore_case(needle, c)) {
                     let d = 1usize;
-                    when(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld }
-                } else when(ld <= limit and { ld < best_d or { ld == best_d } }) {
+                    if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld };
+                } else { if(ld <= limit and { ld < best_d or { ld == best_d } }) {
                     let d = edit_distance(needle, c);
-                    when(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld }
-                }
-            }
-        }
+                    if(d <= limit and { d < best_d or { d == best_d and { ld < best_ld } } }) { best_idx = k; best_d = d; best_ld = ld };
+                }; }
+            };
+        };
     };
     if(best_idx != NO) { Some(clone(&candidates[best_idx])) } else { None }
 }

@@ -72,7 +72,7 @@ pub fn tls_server_context(cert_path: &str, key_path: &str) -> Result<TlsContext,
 pub fn tls_context_free(c: TlsContext) {
     match(c) {
         TlsContext { ptr } =>
-            when(ptr != 0usize) { unsafe { glo_abi_tls_ctx_free(ptr) } }
+            if(ptr != 0usize) { unsafe { glo_abi_tls_ctx_free(ptr) } };
     }
 }
 
@@ -95,7 +95,7 @@ pub fn tls_connect(ctx: &TlsContext, host: &str, port: u16, verify_host: Bool) -
         Ok(a) => a,
         Err(e) => return(Err(HttpError::Io(e.code)), @tls_connect)
     };
-    when(Vec::len(&addrs) == 0usize) {
+    if(Vec::len(&addrs) == 0usize) {
         return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @tls_connect)
     };
     let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
@@ -149,7 +149,7 @@ pub fn tls_read(s: &TlsStream, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
 
 fn tls_write_ptr(ptr: usize, bytes: &[u8]) -> Result<usize, HttpError> {
     let n = bytes.len();
-    when(n == 0usize) { return(Ok(0usize), @tls_write_ptr) };
+    if(n == 0usize) { return(Ok(0usize), @tls_write_ptr) };
     unsafe {
         let mut copy = bytes.to_vec();
         let bptr = ptr_mut_address(Vec::as_mut_ptr(&copy));
@@ -166,7 +166,7 @@ pub fn tls_write(s: &TlsStream, bytes: &[u8]) -> Result<usize, HttpError> {
 pub fn tls_close(s: TlsStream) {
     match(s) {
         TlsStream { ptr } =>
-            when(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } }
+            if(ptr != 0usize) { unsafe { glo_abi_tls_close(ptr) } };
     }
 }
 
@@ -202,7 +202,7 @@ pub fn https_request(
         Ok(a) => a,
         Err(e) => return(Err(HttpError::Io(e.code)), @https_request)
     };
-    when(Vec::len(&addrs) == 0usize) {
+    if(Vec::len(&addrs) == 0usize) {
         return(Err(HttpError::Protocol(String::from("DNS lookup returned no addresses"))), @https_request)
     };
     let fd = match(socket_connect(*Vec::index(&addrs, 0usize), None)) {
@@ -243,7 +243,7 @@ pub fn https_request_on_fd(
         let mut req11 = Request::new(clone(&req.method), String::as_str(&req.target));
         req11.headers = clone(&req.headers);
         req11.body = clone(&req.body);
-        when(Headers::get(&req11.headers, "Host").is_none()) {
+        if(Headers::get(&req11.headers, "Host").is_none()) {
             Headers::set(&mut req11.headers, "Host", String::as_str(&authority))
         };
         Headers::set(&mut req11.headers, "Connection", "close");

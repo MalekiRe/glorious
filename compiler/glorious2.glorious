@@ -21,7 +21,7 @@ fn fail(code: i32, msg: &str) / {std::host::Console, std::host::Process} { eprin
 fn main() {
     run_host({
         let argv = args() else { std::vec::Vec::new() };
-        when(argv.len() == 2) {
+        if(argv.len() == 2) {
             let a1 = argv[1].as_str();
             if(a1 == "-h" or { a1 == "--help" }) {
                 println(USAGE);

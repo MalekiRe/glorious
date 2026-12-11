@@ -191,7 +191,7 @@ If an early check fails while a `Task<T>` is still live, the compiler forces you
 ```glorious
 fn compute_or_abort(abort_early: Bool) -> i64 / {Spawn<i64>, TaskControl<i64>} {
     let t = spawn(fn() { fib(25) });
-    when(abort_early) {
+    if(abort_early) {
         let outcome = cancel_task(t);
         let v = match(outcome) {
             CancelOutcome::Cancelled => -1,

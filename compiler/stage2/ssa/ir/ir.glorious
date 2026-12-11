@@ -309,7 +309,7 @@ fn cast_name(c: SCast) -> &'static str {
 
 fn push_arg_list(out: &mut String, f: &SFn, sp: Span) {
     out.push('(');
-    for_n(sp.len) { i => when(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i])) };
+    for_n(sp.len) { i => if(i > 0) { out.push_str(", ") }; push_parts(out, ("v", f.args[sp.start + i])) };
     out.push(')')
 }
 
@@ -322,17 +322,17 @@ pub fn format_ssa(sp: &SProg) -> String {
             else if(f.export_kind == EXP_C) { "export " } else { "" };
         push_parts(&mut out, (kind_s, "fn @", f.name.as_str(), "("));
         for_n(f.params.len()) { i =>
-            when(i > 0) { out.push_str(", ") };
+            if(i > 0) { out.push_str(", ") };
             let v = f.params[i]; push_parts(&mut out, ("v", v, ": ", sty_name(f.val_tys[v])))
         };
         push_parts(&mut out, (") -> ", sty_name(f.ret_ty), " {\n"));
         for_n(f.blocks.len()) { bi =>
             let blk = &f.blocks[bi];
             push_parts(&mut out, ("  bb", bi));
-            when(blk.params.len() > 0) {
+            if(blk.params.len() > 0) {
                 out.push('(');
                 for_n(blk.params.len()) { pi =>
-                    when(pi > 0) { out.push_str(", ") };
+                    if(pi > 0) { out.push_str(", ") };
                     let pv = blk.params[pi]; push_parts(&mut out, ("v", pv, ": ", sty_name(f.val_tys[pv])))
                 };
                 out.push(')')
@@ -345,9 +345,9 @@ pub fn format_ssa(sp: &SProg) -> String {
             out.push_str(":\n");
             for_n(blk.insts.len()) { k =>
                 let inst = f.insts[blk.insts[k]];
-                when(not(inst.dead)) {
+                if(not(inst.dead)) {
                     out.push_str("    ");
-                    when(inst.res != SNO) { push_parts(&mut out, ("v", inst.res, ": ", sty_name(inst.ty), " = ")) };
+                    if(inst.res != SNO) { push_parts(&mut out, ("v", inst.res, ": ", sty_name(inst.ty), " = ")) };
                     match(inst.op) {
                         SOp::Nop => out.push_str("nop"),
                         SOp::Copy(a) => push_parts(&mut out, ("copy v", a)),
@@ -392,7 +392,7 @@ pub fn format_ssa(sp: &SProg) -> String {
                         SOp::GpuMemOut(src, idx) => push_parts(&mut out, ("gpu.out#", idx, "(v", src, ")"))
                     };
                     out.push('\n')
-                }
+                };
             };
             out.push_str("    ");
             match(blk.term) {

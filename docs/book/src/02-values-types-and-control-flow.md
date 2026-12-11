@@ -135,7 +135,7 @@ Compare that with Rust's `.and_then(|s| parse_u16(s).ok()).or_else(|| fallback).
 The `is` test integrates directly into the same algebra via `coerce branch_result`:
 
 ```glorious
-when(shape is Shape::Circle(r)) {
+if(shape is Shape::Circle(r)) {
     say(str_cat(("radius = ", format(&r))))
 };
 ```
@@ -326,7 +326,7 @@ You can write your own control-flow helpers just as easily:
 ```glorious
 fn ret_if<T, L>(cond: Bool, val: T, target: L)
 where L: Label<T> {
-    when(cond) { return(val, target) }
+    if(cond) { return(val, target) };
 }
 ```
 

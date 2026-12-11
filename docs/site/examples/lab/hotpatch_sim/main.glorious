@@ -97,7 +97,7 @@ fn push_history(h: usize) {
     wr(h, base + 1, rd(h, S_FORMULA));
     wr(h, base + 2, rd(h, S_REORDERED));
     wr(h, base + 3, rd(h, S_HAS_EXT));
-    when(len < 12) { wr(h, S_HIST_LEN, (len + 1) as i64) }
+    if(len < 12) { wr(h, S_HIST_LEN, (len + 1) as i64) };
 }
 
 fn push_spark(h: usize, val: i64) {
@@ -171,12 +171,12 @@ fn build_snapshot(h: usize, status: &str, verdict: &str, detail: &str, tramp_sym
     out.push_str(",\"layout\":{\"byteSize\":16,\"align\":8,\"fields\":[");
     out.push_str("{\"name\":\"count\",\"type\":\"i64\",\"offset\":0,\"size\":8,\"storage\":\"inline\"}");
     out.push_str(",{\"name\":\"mult\",\"type\":\"i64\",\"offset\":8,\"size\":8,\"storage\":\"inline\"}");
-    when(has_ext != 0i64) {
+    if(has_ext != 0i64) {
         out.push_str(",{\"name\":\"bonus\",\"type\":\"i64\",\"offset\":-1,\"size\":8,\"storage\":\"side-table (__glo_ext_get)\"}")
     };
     out.push_str("]},\"sparkline\":[");
     for_n(spark_len) { i =>
-        when(i > 0) { out.push(',') };
+        if(i > 0) { out.push(',') };
         let sv = rd(h, S_SPARK_BASE + i);
         out.push_str(format(&sv).as_str())
     };
@@ -202,7 +202,7 @@ pub extern "C" fn sim_init() -> i32 {
 
 #[export_name = "sim_free"]
 pub extern "C" fn sim_free(sim_ptr: i32) {
-    when(sim_ptr != 0i32) { unsafe { mem_free(sim_ptr as usize) } }
+    if(sim_ptr != 0i32) { unsafe { mem_free(sim_ptr as usize) } };
 }
 
 #[export_name = "sim_tick"]
@@ -214,7 +214,7 @@ pub extern "C" fn sim_tick(sim_ptr: i32) -> i64 {
     let has_ext = rd(h, S_HAS_EXT);
     let mut bonus = rd(h, S_EXT_BONUS);
     // When side-table field `bonus` is active, `__glo_ext_set` updates it live every tick!
-    when(has_ext != 0i64) {
+    if(has_ext != 0i64) {
         bonus = 40 + ((count * 5) % 80);
         wr(h, S_EXT_BONUS, bonus)
     };
@@ -294,7 +294,7 @@ pub extern "C" fn sim_apply_patch(sim_ptr: i32, patch_id: i32) -> i64 {
         // 3: Widen effect / {} -> / {Console} -> REJECT [effect-widening]
         // Pure old_mask = 0, new_mask = 1 (Console) => subset check fails!
         let ok = effects_subset(1i64, 0i64);
-        when(not(ok)) { wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1) };
+        if(not(ok)) { wr(h, S_REJECT_CNT, rd(h, S_REJECT_CNT) + 1) };
         let s = build_snapshot(
             h, "BLOCKED", "REJECT [effect-widening]",
             "Static safety gate blocked patch: `step_output` widened effect row `/ {}` -> `/ {Console}`. Live process untouched!",

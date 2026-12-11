@@ -133,7 +133,7 @@ pub fn mma_s8_tile(a_packed: u64, b_col_packed: u64, out_i32: u64) {
         // Load 512 B of A via u32x4 (32 threads * 16 B = 512 B in a single vector load!).
         let (x0, x1, x2, x3) = gpu_ld_global_u32x4(a_packed, lane as u64);
         gpu_st_shared_u32x4(lane * 16u32, x0, x1, x2, x3);
-        when(lane < 16u32) {
+        if(lane < 16u32) {
             let (y0, y1, y2, y3) = gpu_ld_global_u32x4(b_col_packed, lane as u64);
             gpu_st_shared_u32x4(512u32 + lane * 16u32, y0, y1, y2, y3)
         };
@@ -172,14 +172,14 @@ pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
         let keep = if(int_and(lane, 1u32) == 0u32) { 1u32 } else { 0u32 };
         let mask = gpu_vote_ballot(keep);
         let dst_idx = gpu_popc_u32(int_and(mask, gpu_lanemask_lt()));
-        when(keep != 0u32) { gpu_st_global_u32(u32_out, (64u32 + dst_idx) as u64, lane) };
+        if(keep != 0u32) { gpu_st_global_u32(u32_out, (64u32 + dst_idx) as u64, lane) };
 
         // Warp max f32 (online softmax) + shfl_up_f32.
         let vf = gpu_f32_from_u32(lane);
         let wmax = warp_reduce_max_f32(vf);
         let upf = gpu_shfl_up_f32(vf, 2u32);
         gpu_st_global_f32(f32_out, lane as u64, upf);
-        when(lane == 0u32) { gpu_st_global_f32(f32_out, 32u64, wmax) };
+        if(lane == 0u32) { gpu_st_global_f32(f32_out, 32u64, wmax) };
 
         // u16 global & shared round-trip + bf16_from_f32 / bf16_to_f32.
         let bf = gpu_bf16_from_f32(gpu_f32_from_u32(lane + 1u32) + 0.5f32);
@@ -191,7 +191,7 @@ pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
         gpu_st_global_f32(f32_out, (33u32 + lane) as u64, gpu_bf16_to_f32(bf_g));
 
         // Shared memory atomics (u32 + f32) + global atomics (min/max/cas/exch).
-        when(lane == 0u32) {
+        if(lane == 0u32) {
             gpu_st_shared_u32(256u32, 0u32);
             gpu_st_shared_f32(260u32, 0.0f32)
         };
@@ -208,7 +208,7 @@ pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
         let (s0, s1, s2, s3) = gpu_ld_shared_u32x4(512u32 + lane * 16u32);
         let (t0, _, _, _) = gpu_ldmatrix_x4_trans(512u32 + int_and(lane, 15u32) * 32u32 + int_and(int_shr(lane, 4u32), 1u32) * 16u32);
 
-        when(lane == 0u32) {
+        if(lane == 0u32) {
             // Scalar checks: clz, brev, bfe, prmt, dp4a, f16x2 add/mul/fma, f32_rcp, cas, exch.
             gpu_st_global_u32(u32_out, 80u64, gpu_clz_u32(0x00080000u32)); // 12
             gpu_st_global_u32(u32_out, 81u64, gpu_brev_u32(0x80000001u32)); // 0x80000001
@@ -241,7 +241,7 @@ pub fn prims_3dgs_llm(u32_out: u64, f32_out: u64, u16_buf: u64, atom_buf: u64) {
             gpu_st_global_u32(u32_out, 87u64, old_exch);
             gpu_st_global_u32(u32_out, 88u64, s0 + s1 + s2 + s3);
             gpu_st_global_u32(u32_out, 89u64, t0)
-        }
+        };
     }
 }
 
@@ -278,7 +278,7 @@ fn main() {
                 else if(i == 8) { "fma.rn.f16x2" }
                 else if(i == 9) { "shfl.sync.up.b32" }
                 else { "atom.global.cas.b32" };
-            when(not(ptx.contains(tok))) { fail_msg(str_cat(("MISSING PTX token: ", tok))) }
+            if(not(ptx.contains(tok))) { fail_msg(str_cat(("MISSING PTX token: ", tok))) };
         };
 
         let ctx = check_rc("cuCtxCreate", CudaCtx::new(0i32));
@@ -326,9 +326,9 @@ fn main() {
         let _ = check_rc("dl c2", dc2.download_f32(&mut hc2));
         let _ = check_rc("dl cb", dcb.download_f32(&mut hcb));
         for_n(128) { i =>
-            when(not(close(hc1[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL FP16(f32-acc) MMA at ", i))) };
-            when(not(close(hc2[i], href[i], 0.05f32))) { fail_msg(str_cat(("FAIL FP16(f16-acc) MMA at ", i))) };
-            when(not(close(hcb[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL BF16 MMA at ", i))) }
+            if(not(close(hc1[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL FP16(f32-acc) MMA at ", i))) };
+            if(not(close(hc2[i], href[i], 0.05f32))) { fail_msg(str_cat(("FAIL FP16(f16-acc) MMA at ", i))) };
+            if(not(close(hcb[i], href[i], 0.001f32))) { fail_msg(str_cat(("FAIL BF16 MMA at ", i))) };
         };
         let _ = da.free(); let _ = db.free(); let _ = dc1.free(); let _ = dc2.free(); let _ = dcb.free();
         println("PASS [Tensor-1]: FP16 (f32-acc & f16-acc) + BF16 mma.m16n8k16 + ldmatrix + cp.async.wait_group (128/128 exact!)");
@@ -373,7 +373,7 @@ fn main() {
                 let bv = (((k * 5 + c * 2) % 9) as i32) - 4i32;
                 s = s + av * bv
             };
-            when(hc8[r * 8 + c] != s) { fail_msg(str_cat(("FAIL INT8 MMA at ", r, ",", c, ": got ", hc8[r * 8 + c] as i64, " exp ", s as i64))) }
+            if(hc8[r * 8 + c] != s) { fail_msg(str_cat(("FAIL INT8 MMA at ", r, ",", c, ": got ", hc8[r * 8 + c] as i64, " exp ", s as i64))) };
         } };
         let _ = da8.free(); let _ = db8.free(); let _ = dc8.free();
         println("PASS [Tensor-2]: INT8 mma.m16n8k32.s8 + u32x4 global/shared + ldmatrix.{x4,x2} (128/128 bit-exact!)");
@@ -401,32 +401,32 @@ fn main() {
         for_n(32) { i =>
             let exp_inc = ((i + 1) * (i + 2) / 2) as u32;
             let exp_exc = (i * (i + 1) / 2) as u32;
-            when(hu32[i] != exp_inc) { fail_msg(str_cat(("FAIL warp_scan_inc at ", i))) };
-            when(hu32[32 + i] != exp_exc) { fail_msg(str_cat(("FAIL warp_scan_exc at ", i))) };
+            if(hu32[i] != exp_inc) { fail_msg(str_cat(("FAIL warp_scan_inc at ", i))) };
+            if(hu32[32 + i] != exp_exc) { fail_msg(str_cat(("FAIL warp_scan_exc at ", i))) };
             let exp_up = if(i < 2) { i as f32 } else { (i - 2) as f32 };
-            when(not(close(hf32[i], exp_up, 0.001f32))) { fail_msg(str_cat(("FAIL shfl_up_f32 at ", i))) };
+            if(not(close(hf32[i], exp_up, 0.001f32))) { fail_msg(str_cat(("FAIL shfl_up_f32 at ", i))) };
             let exp_bf = (i + 1) as f32 + 0.5f32;
-            when(not(close(hf32[33 + i], exp_bf, 0.001f32))) { fail_msg(str_cat(("FAIL bf16/u16 roundtrip at ", i))) }
+            if(not(close(hf32[33 + i], exp_bf, 0.001f32))) { fail_msg(str_cat(("FAIL bf16/u16 roundtrip at ", i))) };
         };
         for_n(16) { i =>
-            when(hu32[64 + i] != (i * 2) as u32) { fail_msg(str_cat(("FAIL 3DGS stream compaction at ", i))) }
+            if(hu32[64 + i] != (i * 2) as u32) { fail_msg(str_cat(("FAIL 3DGS stream compaction at ", i))) };
         };
-        when(not(close(hf32[32], 31.0f32, 0.001f32))) { fail_msg(String::from("FAIL warp_reduce_max_f32")) };
-        when(hu32[80] != 12u32 or { hu32[81] != 0x80000001u32 } or { hu32[82] != 0x56u32 } or { hu32[83] != 0x88663311u32 }) {
+        if(not(close(hf32[32], 31.0f32, 0.001f32))) { fail_msg(String::from("FAIL warp_reduce_max_f32")) };
+        if(hu32[80] != 12u32 or { hu32[81] != 0x80000001u32 } or { hu32[82] != 0x56u32 } or { hu32[83] != 0x88663311u32 }) {
             fail_msg(String::from("FAIL bit ops clz/brev/bfe/prmt"))
         };
-        when(hu32[84] != 82u32) { fail_msg(str_cat(("FAIL dp4a_s32: got ", hu32[84] as i64))) };
-        when(hu32[85] != 528u32 or { not(close(hf32[65], 16.0f32, 0.001f32)) }) { fail_msg(String::from("FAIL shared atomics")) };
-        when(not(close(hf32[66], 0.25f32, 0.001f32))) { fail_msg(String::from("FAIL f32_rcp")) };
-        when(not(close(hf32[67], 6.0f32, 0.001f32)) or { not(close(hf32[68], 15.0f32, 0.001f32)) }
+        if(hu32[84] != 82u32) { fail_msg(str_cat(("FAIL dp4a_s32: got ", hu32[84] as i64))) };
+        if(hu32[85] != 528u32 or { not(close(hf32[65], 16.0f32, 0.001f32)) }) { fail_msg(String::from("FAIL shared atomics")) };
+        if(not(close(hf32[66], 0.25f32, 0.001f32))) { fail_msg(String::from("FAIL f32_rcp")) };
+        if(not(close(hf32[67], 6.0f32, 0.001f32)) or { not(close(hf32[68], 15.0f32, 0.001f32)) }
              or { not(close(hf32[69], 9.0f32, 0.001f32)) } or { not(close(hf32[70], 17.0f32, 0.001f32)) }) {
             fail_msg(String::from("FAIL f16x2 add/mul/fma"))
         };
-        when(hat[0] != 10u32 or { hat[1] != 41u32 } or { hat[2] != 99u32 } or { hat[3] != 456u32 }
+        if(hat[0] != 10u32 or { hat[1] != 41u32 } or { hat[2] != 99u32 } or { hat[3] != 456u32 }
              or { hu32[86] != 77u32 } or { hu32[87] != 123u32 }) {
             fail_msg(String::from("FAIL global atomics min/max/cas/exch"))
         };
-        when(hu32[88] != 0x00040004u32 or { hu32[89] != 0x00010001u32 }) { fail_msg(String::from("FAIL shared u32x4 / ldmatrix.x4.trans")) };
+        if(hu32[88] != 0x00040004u32 or { hu32[89] != 0x00010001u32 }) { fail_msg(String::from("FAIL shared u32x4 / ldmatrix.x4.trans")) };
 
         let _ = du32.free(); let _ = df32.free(); let _ = du16.free(); let _ = dat.free();
         let _ = m.unload(); let _ = ctx.destroy();

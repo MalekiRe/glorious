@@ -187,7 +187,7 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
             let dy = sim.py[b] - sim.py[a];
             let min_d = sim.rad[a] + sim.rad[b];
             let d2 = dx * dx + dy * dy;
-            when(d2 > 0.0001f32 and { d2 < min_d * min_d }) {
+            if(d2 > 0.0001f32 and { d2 < min_d * min_d }) {
                 let d = f32_sqrt(d2);
                 let nx = dx / d;
                 let ny = dy / d;
@@ -200,7 +200,7 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
                 let rvx = sim.vx[b] - sim.vx[a];
                 let rvy = sim.vy[b] - sim.vy[a];
                 let vel_n = rvx * nx + rvy * ny;
-                when(vel_n < 0.0f32) {
+                if(vel_n < 0.0f32) {
                     let inv_ma = 1.0f32 / sim.mass[a];
                     let inv_mb = 1.0f32 / sim.mass[b];
                     let j = (0.0f32 - 1.94f32 * vel_n) / (inv_ma + inv_mb);
@@ -208,7 +208,7 @@ fn step_sim_world(sim: &mut SimWorld, w: f32, h: f32) {
                     sim.vy[a] = sim.vy[a] - j * inv_ma * ny;
                     sim.vx[b] = sim.vx[b] + j * inv_mb * nx;
                     sim.vy[b] = sim.vy[b] + j * inv_mb * ny
-                }
+                };
             };
             b = b + 1
         };
@@ -287,7 +287,7 @@ fn ensure_orig_frame(app: &mut TimeTravelApp, target: usize) {
 }
 
 fn ensure_fork_frame(app: &mut TimeTravelApp, target: usize) {
-    when(app.fork_active != 0i32 and { target >= app.fork_frame }) {
+    if(app.fork_active != 0i32 and { target >= app.fork_frame }) {
         let wf = app.w as f32;
         let hf = app.h as f32;
         while({ app.fork_max_frame < target and { app.fork_max_frame < MAX_FRAMES } }) {
@@ -296,7 +296,7 @@ fn ensure_fork_frame(app: &mut TimeTravelApp, target: usize) {
             app.fork_max_frame = app.fork_max_frame + 1;
             save_snap(&mut app.fork_snaps, app.fork_max_frame, &app.fork_cur)
         }
-    }
+    };
 }
 
 fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
@@ -321,7 +321,7 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
 
     if(mode == 0i32) {
         // Mode 0: Spawn heavy high-velocity Rogue Comet right across the center!
-        when(app.fork_cur.count < MAX_BODIES) {
+        if(app.fork_cur.count < MAX_BODIES) {
             let idx = app.fork_cur.count;
             app.fork_cur.count = idx + 1;
             app.fork_cur.px[idx] = wf * 0.12f32;
@@ -330,7 +330,7 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
             app.fork_cur.vy[idx] = 32.0f32;
             app.fork_cur.rad[idx] = 10.0f32;
             app.fork_cur.mass[idx] = 4.5f32
-        }
+        };
     } else if(mode == 1i32) {
         // Mode 1: Radial Impulse Shockwave from arena center!
         let cx = wf * 0.5f32;
@@ -356,9 +356,9 @@ fn create_fork_at(app: &mut TimeTravelApp, frame: usize, mode: i32) {
     save_snap(&mut app.fork_snaps, f, &app.fork_cur);
 
     // Pre-roll fork up to current_frame if current_frame > f
-    when(app.current_frame > f) {
+    if(app.current_frame > f) {
         ensure_fork_frame(app, app.current_frame)
-    }
+    };
 }
 
 // ---------------------------------------------------------------- Software Renderer
@@ -379,7 +379,7 @@ fn draw_line(fb: &mut Vec<u32>, w: usize, h: usize, x0: f32, y0: f32, x1: f32, y
         let t = (s as f32) / (steps as f32);
         let ix = (x0 + dx * t) as i32;
         let iy = (y0 + dy * t) as i32;
-        when(ix >= 0i32 and { ix < wi } and { iy >= 0i32 } and { iy < hi }) {
+        if(ix >= 0i32 and { ix < wi } and { iy >= 0i32 } and { iy < hi }) {
             blend_px(fb, (iy as usize) * w + (ix as usize), r, g, b, alpha)
         };
         s = s + 1i32
@@ -395,11 +395,11 @@ fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, 
     let mut dy = 0i32 - ir;
     while({ dy <= ir }) {
         let py = icy + dy;
-        when(py >= 0i32 and { py < hi }) {
+        if(py >= 0i32 and { py < hi }) {
             let mut dx = 0i32 - ir;
             while({ dx <= ir }) {
                 let px = icx + dx;
-                when(px >= 0i32 and { px < wi }) {
+                if(px >= 0i32 and { px < wi }) {
                     let fx = (px as f32) + 0.5f32 - cx;
                     let fy = (py as f32) + 0.5f32 - cy;
                     let dist = f32_sqrt(fx * fx + fy * fy);
@@ -417,11 +417,11 @@ fn draw_disc(fb: &mut Vec<u32>, w: usize, h: usize, cx: f32, cy: f32, rad: f32, 
                         let a = (cov * 230.0f32) as u32;
                         blend_px(fb, idx, r, g, b, a)
                     } else {
-                        when(glow != 0i32 and { dist < rad + 4.2f32 }) {
+                        if(glow != 0i32 and { dist < rad + 4.2f32 }) {
                             let t = 1.0f32 - (dist - rad) / 4.2f32;
                             let a = (t * t * 95.0f32) as u32;
                             add_px(fb, idx, (r * a) / 255u32, (g * a) / 255u32, (b * a) / 255u32)
-                        }
+                        };
                     }
                 };
                 dx = dx + 1i32
@@ -484,7 +484,7 @@ fn render_frame(app: &mut TimeTravelApp) {
     let show_fork = app.fork_active != 0i32 and { f >= app.fork_frame };
     app.mean_div = 0.0f32;
     app.max_div = 0.0f32;
-    when(show_fork) {
+    if(show_fork) {
         let n_fork = app.fork_snaps[f * SNAP_FLOATS + MAX_BODIES * 4] as usize;
         let f_trail_start = if(t_start > app.fork_frame) { t_start } else { app.fork_frame };
         let mut fi = 0usize;
@@ -519,7 +519,7 @@ fn render_frame(app: &mut TimeTravelApp) {
             let d = f32_sqrt((fx - ox) * (fx - ox) + (fy - oy) * (fy - oy));
             sum_d = sum_d + d;
             if(d > mx_d) { mx_d = d };
-            when(d > 2.5f32) {
+            if(d > 2.5f32) {
                 draw_line(&mut app.fb, w, h, ox, oy, fx, fy, 167u32, 139u32, 250u32, 85u32)
             };
             bi = bi + 1
@@ -538,7 +538,7 @@ fn render_frame(app: &mut TimeTravelApp) {
     };
 
     // 6. Draw Forked bodies (vibrant Magenta + Gold for Rogue Comet)
-    when(show_fork) {
+    if(show_fork) {
         let n_fork = app.fork_snaps[f * SNAP_FLOATS + MAX_BODIES * 4] as usize;
         let mut fi = 0usize;
         while({ fi < n_fork }) {
@@ -551,7 +551,7 @@ fn render_frame(app: &mut TimeTravelApp) {
             };
             fi = fi + 1
         }
-    }
+    };
 }
 
 // ---------------------------------------------------------------- WASM FFI Exports
@@ -617,7 +617,7 @@ pub extern "C" fn step_forward(ctx_ptr: i32) -> i32 {
 pub extern "C" fn scrub(ctx_ptr: i32, frame: i32) -> i32 {
     let app = app_mut(ctx_ptr);
     let mut f = if(frame < 0i32) { 0usize } else { frame as usize };
-    when(f > MAX_FRAMES) { f = MAX_FRAMES };
+    if(f > MAX_FRAMES) { f = MAX_FRAMES };
     app.current_frame = f;
     render_frame(app);
     app.current_frame as i32
@@ -685,8 +685,8 @@ pub extern "C" fn get_max_frames() -> i32 {
 
 #[export_name = "destroy"]
 pub extern "C" fn destroy(ctx_ptr: i32) {
-    when(ctx_ptr != 0i32) {
+    if(ctx_ptr != 0i32) {
         let _old = unsafe { std::ptr::read(from_addr<TimeTravelApp>(ctx_ptr as usize)) };
         unsafe { mem_free(ctx_ptr as usize) }
-    }
+    };
 }

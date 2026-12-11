@@ -161,7 +161,7 @@ impl MockCompositor {
             request_frame: commit.request_frame,
             seq: seq
         });
-        when(m.auto_release_buffers) {
+        if(m.auto_release_buffers) {
             Vec::push(&mut m.incoming, CompositorEvent::BufferReleased(
                 commit.win_id,
                 commit.generation,

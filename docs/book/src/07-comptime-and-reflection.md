@@ -122,7 +122,7 @@ fn encode_struct<T>(v: &T) -> String {
     let mut out = String::from("{");
     let mut first = true;
     for_fields(v) { name, field =>
-        when(not(first)) { String::push_str(&mut out, ", ") };
+        if(not(first)) { String::push_str(&mut out, ", ") };
         first = false;
         String::push_str(&mut out, name);
         String::push_str(&mut out, ":");

@@ -11,13 +11,13 @@ use std::vulkan::{VkCtx, VkBuf};
 #[spirv_compute]
 pub fn spv_saxpy(a: f32, x: u64, y: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         unsafe {
             let xv = gpu_ld_global_f32(x, i as u64);
             let yv = gpu_ld_global_f32(y, i as u64);
             gpu_st_global_f32(y, i as u64, gpu_f32_add(gpu_f32_mul(a, xv), yv))
         }
-    }
+    };
 }
 
 fn check_vk<T>(tag: &str, r: Result<T, i32>) -> T / {std::host::Console, std::host::Process} {
@@ -53,7 +53,7 @@ fn main() {
         for_n(n) { i =>
             let d = hy[i] - (alpha * hx[i] + hy0[i]);
             let ad = if(d < 0.0f32) { 0.0f32 - d } else { d };
-            when(ad > 0.0001f32) { ok = false }
+            if(ad > 0.0001f32) { ok = false };
         };
         ctx.destroy_buffer(bx);
         ctx.destroy_buffer(by);

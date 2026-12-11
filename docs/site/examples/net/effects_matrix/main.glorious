@@ -55,7 +55,7 @@ pub extern "C" fn alloc(n: i32) -> i32 {
 
 #[export_name = "dealloc"]
 pub extern "C" fn dealloc(p: i32) {
-    when(p != 0i32) { unsafe { mem_free(p as usize) } }
+    if(p != 0i32) { unsafe { mem_free(p as usize) } };
 }
 
 // ================================================================
@@ -93,12 +93,12 @@ fn run_payment_workflow(order_id: i64, amount_cents: i64) -> i64 / {Console, Clo
     let risk_raw = rand_u32();
     let risk = (risk_raw % 100u32) as i64;
     log_line(str_cat(("risk_score=", risk, "/100")));
-    when(risk >= 92) {
+    if(risk >= 92) {
         abort_tx(str_cat(("fraud_guard: risk ", risk, " >= 92")))
     };
 
     // Step 2: Balance check & ledger debit via State effect
-    when(start_bal < amount_cents) {
+    if(start_bal < amount_cents) {
         abort_tx(str_cat(("insufficient_funds: have ", start_bal, " need ", amount_cents)))
     };
     let next_bal = start_bal - amount_cents;
@@ -139,12 +139,12 @@ fn format_run_json(r: &HandlerRun) -> String {
     push_parts(&mut js, (",\"error\":\"", json_escape(r.error.as_str()).as_str(), "\",\"final_bal\":", r.final_bal));
     js.push_str(",\"logs\":[");
     for_n(r.logs.len()) { i =>
-        when(i > 0) { js.push_str(",") };
+        if(i > 0) { js.push_str(",") };
         push_parts(&mut js, ("\"", json_escape(r.logs[i].as_str()).as_str(), "\""))
     };
     js.push_str("],\"events\":[");
     for_n(r.events.len()) { i =>
-        when(i > 0) { js.push_str(",") };
+        if(i > 0) { js.push_str(",") };
         let ev = &r.events[i];
         push_parts(&mut js, ("{\"step\":", ev.step, ",\"phase\":\"", ev.phase.as_str(), "\",\"eff\":\"", ev.eff.as_str()));
         push_parts(&mut js, ("\",\"op\":\"", ev.op.as_str(), "\",\"arg\":\"", json_escape(ev.arg.as_str()).as_str()));
@@ -196,7 +196,7 @@ fn execute_with_handler(
                                 arg: clone(&msg), ret: String::from("()"), bal_after: bal, ok: true
                             });
                             Vec::push(&mut logs, msg);
-                            when(phase_idx < 3i32) { phase_idx = phase_idx + 1i32 };
+                            if(phase_idx < 3i32) { phase_idx = phase_idx + 1i32 };
                             ()
                         }
                     }
@@ -308,7 +308,7 @@ pub extern "C" fn run_handler_matrix(
     let mut chaos_ok_cnt = 0i64;
     for_n(10) { k =>
         let tr = execute_with_handler(2i32, 2000 + (k as i64), amt, init_bal, 1700000000000, replay_seed + ((k as i64) * 13) + 1, chaos_fail_pct);
-        when(tr.ok) { chaos_ok_cnt = chaos_ok_cnt + 1 }
+        if(tr.ok) { chaos_ok_cnt = chaos_ok_cnt + 1 };
     };
 
     let mut js = String::with_capacity(8192);
@@ -345,10 +345,10 @@ fn check_queen_safe(board: &Vec<i32>, row: usize, col: i32) / {Choose, Prune} {
         let qc = board[r];
         let dr = (row - r) as i32;
         let dc = if(col >= qc) { col - qc } else { qc - col };
-        when(qc == col or { dc == dr }) {
+        if(qc == col or { dc == dr }) {
             on_conflict(row as i32, col, r as i32, qc);
             prune()
-        }
+        };
     }
 }
 
@@ -366,13 +366,13 @@ fn nqueens_search(n: usize, row: usize, board: &mut Vec<i32>) / {Choose} {
                 v => v,
                 prune() => false
             };
-            when(safe) {
+            if(safe) {
                 board[row] = col;
                 on_place(row as i32, col);
                 nqueens_search(n, row + 1, board);
                 board[row] = -1i32;
                 on_backtrack(row as i32, col)
-            }
+            };
         }
     }
 }
@@ -394,8 +394,8 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
     handle nqueens_search(n, 0, &mut board) {
         on_try(r, c) => {
             total_tries = total_tries + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"T\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -403,16 +403,16 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         },
         on_conflict(r, c, cr, cc) => {
             total_conflicts = total_conflicts + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"C\",", r as i64, ",", c as i64, ",", cr as i64, ",", cc as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
             ()
         },
         on_place(r, c) => {
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"P\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -420,8 +420,8 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         },
         on_backtrack(r, c) => {
             total_backtracks = total_backtracks + 1;
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 push_parts(&mut ev_json, ("[\"B\",", r as i64, ",", c as i64, "]"));
                 ev_cnt = ev_cnt + 1
             };
@@ -430,11 +430,11 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
         on_solution(code) => {
             let _ = code;
             total_solutions = total_solutions + 1;
-            when(total_solutions == 1) {
+            if(total_solutions == 1) {
                 for_n(n) { i => first_sol[i] = board[i] }
             };
-            when(ev_cnt < cap_ev) {
-                when(ev_cnt > 0) { ev_json.push_str(",") };
+            if(ev_cnt < cap_ev) {
+                if(ev_cnt > 0) { ev_json.push_str(",") };
                 ev_json.push_str("[\"S\"");
                 for_n(n) { i => push_parts(&mut ev_json, (",", board[i] as i64)) };
                 ev_json.push_str("]");
@@ -448,7 +448,7 @@ pub extern "C" fn solve_nqueens(n_in: i32, max_events: i32, out_ptr: i32, out_ca
     let mut js = String::with_capacity(ev_json.len() + 256);
     push_parts(&mut js, ("{\"n\":", n as i64, ",\"solutions\":", total_solutions, ",\"tries\":", total_tries));
     push_parts(&mut js, (",\"conflicts\":", total_conflicts, ",\"backtracks\":", total_backtracks, ",\"first_sol\":["));
-    for_n(n) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (first_sol[i] as i64)) };
+    for_n(n) { i => if(i > 0) { js.push_str(",") }; push_parts(&mut js, (first_sol[i] as i64)) };
     push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
     write_str_capped(out_ptr, out_cap, js.as_str())
 }
@@ -509,18 +509,18 @@ fn build_maze(maze_id: i32) -> Vec<u8> {
 }
 
 fn check_maze_step(grid: &Vec<u8>, visited: &Vec<u8>, nr: i32, nc: i32) / {Choose, Prune} {
-    when(nr < 0i32 or { nr >= 11i32 } or { nc < 0i32 } or { nc >= 11i32 }) {
+    if(nr < 0i32 or { nr >= 11i32 } or { nc < 0i32 } or { nc >= 11i32 }) {
         prune()
     };
     let idx = (nr as usize) * 11 + (nc as usize);
-    when(grid[idx] != 0u8 or { visited[idx] != 0u8 }) {
+    if(grid[idx] != 0u8 or { visited[idx] != 0u8 }) {
         on_conflict(nr, nc, grid[idx] as i32, visited[idx] as i32);
         prune()
-    }
+    };
 }
 
 fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut Bool) / {Choose} {
-    when(*found) { return((), @maze_dfs) };
+    if(*found) { return((), @maze_dfs) };
     if(r == 9i32 and { c == 9i32 }) {
         *found = true;
         on_solution(1i32)
@@ -529,7 +529,7 @@ fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut B
         let dr = Vec::from_array([0i32, 1i32, 0i32, -1i32]);
         let dc = Vec::from_array([1i32, 0i32, -1i32, 0i32]);
         for_n(4) { d =>
-            when(not(*found)) {
+            if(not(*found)) {
                 let nr = r + dr[d];
                 let nc = c + dc[d];
                 on_try(nr, nc);
@@ -540,16 +540,16 @@ fn maze_dfs(grid: &Vec<u8>, visited: &mut Vec<u8>, r: i32, c: i32, found: &mut B
                     v => v,
                     prune() => false
                 };
-                when(ok) {
+                if(ok) {
                     let idx = (nr as usize) * 11 + (nc as usize);
                     visited[idx] = 1u8;
                     on_place(nr, nc);
                     maze_dfs(grid, visited, nr, nc, found);
-                    when(not(*found)) {
+                    if(not(*found)) {
                         on_backtrack(nr, nc)
-                    }
-                }
-            }
+                    };
+                };
+            };
         }
     }
 }
@@ -597,7 +597,7 @@ pub extern "C" fn solve_maze(maze_id: i32, out_ptr: i32, out_cap: i32) -> i32 {
     let mut js = String::with_capacity(ev_json.len() + 512);
     push_parts(&mut js, ("{\"size\":11,\"found\":", if(found) { "true" } else { "false" }));
     push_parts(&mut js, (",\"tries\":", tries, ",\"conflicts\":", conflicts, ",\"backtracks\":", backtracks, ",\"grid\":["));
-    for_n(121) { i => when(i > 0) { js.push_str(",") }; push_parts(&mut js, (grid[i] as i64)) };
+    for_n(121) { i => if(i > 0) { js.push_str(",") }; push_parts(&mut js, (grid[i] as i64)) };
     push_parts(&mut js, ("],\"events\":", ev_json.as_str(), "}"));
     write_str_capped(out_ptr, out_cap, js.as_str())
 }

@@ -77,14 +77,14 @@ fn __default_eq<T>(a: &T, b: &T) -> Bool where T: Use<[1, 1]> {
         comptime_ops::for_variants_pair(a, b) { _, pa, pb =>
             same = true;
             comptime_ops::for_fields_pair(pa, pb) { _, fa, fb =>
-                when(same) { same = Eq::eq(fa, fb) }
+                if(same) { same = Eq::eq(fa, fb) };
             }
         };
         same
     } else {
         let mut same = true;
         comptime_ops::for_fields_pair(a, b) { _, fa, fb =>
-            when(same) { same = Eq::eq(fa, fb) }
+            if(same) { same = Eq::eq(fa, fb) };
         };
         same
     }

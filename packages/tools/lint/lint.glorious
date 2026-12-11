@@ -72,7 +72,7 @@ fn usage() -> String {
 fn is_allowed(cfg: &Config, code: &str) -> Bool {
     for_n(cfg.allowed.len()) {
         i =>
-            when(cfg.allowed[i].as_str() == code) { return(true, @is_allowed) }
+            if(cfg.allowed[i].as_str() == code) { return(true, @is_allowed) };
     };
     false
 }
@@ -84,7 +84,7 @@ fn last_segment(name: &str) -> &str {
     let mut at = 0usize;
     let mut i = 0usize;
     while({ i + 1 < b.len() }) {
-        when(int(b[i]) == 58 and { int(b[i + 1]) == 58 }) { at = i + 2 };
+        if(int(b[i]) == 58 and { int(b[i + 1]) == 58 }) { at = i + 2 };
         i = i + 1
     };
     name.slice(at, b.len())
@@ -185,10 +185,10 @@ fn unwrap_parens(s: &str) -> &str {
 fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::BinaryExpr
+            if(Tree::kind(t, c) == Kind::BinaryExpr
                 and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
                 let kids = Tree::children(t, c);
-                when(kids.len() == 2 and { is_if_call(t, kids[0]) }
+                if(kids.len() == 2 and { is_if_call(t, kids[0]) }
                     and { is_unit_block(t, kids[1]) }) {
                     let (pos, _) = Tree::span(t, c);
                     let ikids = Tree::children(t, kids[0]);
@@ -198,8 +198,8 @@ fn check_glint001(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         "use `if(", cond, ") { ... };` or `when(", cond, ") { ... }` instead"
                     ));
                     push_finding_at(t, out, "GLINT001", file, pos, msg, sug)
-                }
-            }
+                };
+            };
     }
 }
 
@@ -212,10 +212,10 @@ fn arm_pattern_text<'a>(t: &'a Tree, arm: usize) -> &'a str {
     for_n(kids.len()) {
         j =>
             let k = kids[j];
-            when(found == TREE_NONE and { is_pattern(Tree::kind(t, k)) }
+            if(found == TREE_NONE and { is_pattern(Tree::kind(t, k)) }
                 and { arrow == TREE_NONE or { t.nodes[k].end <= arrow } }) {
                 found = k
-            }
+            };
     };
     if(found != TREE_NONE) { Tree::text_of(t, found).trim() } else { "" }
 }
@@ -240,14 +240,14 @@ fn arm_body_is_unit(t: &Tree, arm: usize) -> Bool {
 fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::CallExpr) {
+            if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                if(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
                     and { Tree::text_of(t, kids[0]) == "match" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::ArmBlock }) {
                     let arms = Tree::children_of(t, kids[2], Kind::Arm);
-                    when(arms.len() == 2) {
+                    if(arms.len() == 2) {
                         let p0 = arm_pattern_text(t, arms[0]);
                         let p1 = arm_pattern_text(t, arms[1]);
                         let matched_inner: Option<&str> = if(is_none_pat(p1)
@@ -256,7 +256,7 @@ fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         } else if(is_none_pat(p0) and { arm_body_is_unit(t, arms[0]) }) {
                             some_pat_inner(p1)
                         } else { None };
-                        when(matched_inner) {
+                        if(matched_inner) {
                             inner =>
                                 let (pos, _) = Tree::span(t, c);
                                 let scrut = unwrap_parens(Tree::text_of(t, kids[1]));
@@ -271,10 +271,10 @@ fn check_glint002(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                     " => ... }` instead"
                                 ));
                                 push_finding_at(t, out, "GLINT002", file, pos, msg, sug)
-                        }
-                    }
-                }
-            }
+                        };
+                    };
+                };
+            };
     }
 }
 
@@ -299,10 +299,10 @@ fn mut_pat_ident<'a>(t: &'a Tree, pat: usize) -> Option<(&'a str, usize)> {
         for_n(own.len()) {
             j =>
                 let ti = own[j];
-                when(t.tokens[ti].kind == TokenKind::Ident
+                if(t.tokens[ti].kind == TokenKind::Ident
                     and { Tree::token_text(t, ti) != "mut" }) {
                     found = ti
-                }
+                };
         };
         if(found != TREE_NONE) { Some((Tree::token_text(t, found), t.tokens[found].start)) }
         else { None }
@@ -317,8 +317,8 @@ fn let_mut_zero_var<'a>(t: &'a Tree, stmt: usize) -> Option<&'a str> {
         for_n(kids.len()) {
             j =>
                 let kk = Tree::kind(t, kids[j]);
-                when(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
-                when(is_expr(kk)) { init = kids[j] }
+                if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
+                if(is_expr(kk)) { init = kids[j] };
         };
         if(pat == TREE_NONE or { init == TREE_NONE }) { None }
         else if(not(is_zero_lit(Tree::text_of(t, init)))) { None }
@@ -365,11 +365,11 @@ fn stmt_assigns_var(t: &Tree, node: usize, var: &str) -> Bool {
     let last = node + t.nodes[node].size;
     let mut q = node;
     while({ q <= last }) {
-        when(Tree::kind(t, q) == Kind::AssignStmt) {
+        if(Tree::kind(t, q) == Kind::AssignStmt) {
             let kids = Tree::children(t, q);
-            when(kids.len() >= 1 and { Tree::text_of(t, kids[0]).trim() == var }) {
+            if(kids.len() >= 1 and { Tree::text_of(t, kids[0]).trim() == var }) {
                 return(true, @stmt_assigns_var)
-            }
+            };
         };
         q = q + 1
     };
@@ -382,22 +382,22 @@ fn let_rebinds_var(t: &Tree, stmt: usize, var: &str) -> Bool {
         let mut pat = TREE_NONE;
         for_n(kids.len()) {
             j =>
-                when(pat == TREE_NONE and { is_pattern(Tree::kind(t, kids[j])) }) { pat = kids[j] }
+                if(pat == TREE_NONE and { is_pattern(Tree::kind(t, kids[j])) }) { pat = kids[j] };
         };
         if(pat == TREE_NONE) { false } else {
             let last = pat + t.nodes[pat].size;
             let mut q = pat;
             while({ q <= last }) {
                 let qk = Tree::kind(t, q);
-                when(qk == Kind::NamePat or { qk == Kind::MutPat }) {
+                if(qk == Kind::NamePat or { qk == Kind::MutPat }) {
                     let own = Tree::own_tokens(t, q);
                     for_n(own.len()) {
                         oi =>
                             let ti = own[oi];
-                            when(t.tokens[ti].kind == TokenKind::Ident
+                            if(t.tokens[ti].kind == TokenKind::Ident
                                 and { Tree::token_text(t, ti) == var }) {
                                 return(true, @let_rebinds_var)
-                            }
+                            };
                     }
                 };
                 q = q + 1
@@ -429,22 +429,22 @@ fn body_mutates_bound_len(t: &Tree, body: usize, bound_txt: &str) -> Bool {
             let last = body + t.nodes[body].size;
             let mut q = body;
             while({ q <= last }) {
-                when(Tree::kind(t, q) == Kind::CallExpr) {
+                if(Tree::kind(t, q) == Kind::CallExpr) {
                     let kids = Tree::children(t, q);
-                    when(kids.len() >= 2) {
+                    if(kids.len() >= 2) {
                         let callee = Tree::text_of(t, kids[0]).trim();
                         if(Tree::kind(t, kids[0]) == Kind::FieldExpr) {
                             let own = Tree::own_tokens(t, kids[0]);
-                            when(own.len() >= 1
+                            if(own.len() >= 1
                                 and { is_len_mut_op(Tree::token_text(t, own[own.len() - 1])) }
                                 and { callee.starts_with(cont) }) {
                                 return(true, @body_mutates_bound_len)
-                            }
-                        } else when(is_len_mut_op(callee)
+                            };
+                        } else { if(is_len_mut_op(callee)
                             and { Tree::text_of(t, kids[1]).contains(cont) }) {
                             return(true, @body_mutates_bound_len)
-                        }
-                    }
+                        }; }
+                    };
                 };
                 q += 1
             };
@@ -480,7 +480,7 @@ fn check_while_counter<'a>(t: &'a Tree, stmt: usize, var: &str) -> Option<(usize
                                 bi =>
                                     let bs = bstmts[bi];
                                     if(is_var_increment(t, bs, var)) { inc_count += 1 }
-                                    else when(stmt_assigns_var(t, bs, var)) { other_assign = true }
+                                    else { if(stmt_assigns_var(t, bs, var)) { other_assign = true }; }
                             };
                             if(inc_count == 1 and { not(other_assign) }) {
                                 let (pos, _) = Tree::span(t, call);
@@ -506,9 +506,9 @@ fn find_while_counter_after<'a>(
         match(check_while_counter(t, sj, var)) {
             Some(hit) => return(Some(hit), @find_while_counter_after),
             None =>
-                when(let_rebinds_var(t, sj, var) or { stmt_assigns_var(t, sj, var) }) {
+                if(let_rebinds_var(t, sj, var) or { stmt_assigns_var(t, sj, var) }) {
                     return(None, @find_while_counter_after)
-                }
+                };
         };
         j = j + 1
     };
@@ -519,13 +519,13 @@ fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
-            when(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
+            if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
                 for_n(stmts.len()) {
                     idx =>
-                        when(let_mut_zero_var(t, stmts[idx])) {
+                        if(let_mut_zero_var(t, stmts[idx])) {
                             var =>
-                                when(find_while_counter_after(t, &stmts, idx + 1, var)) {
+                                if(find_while_counter_after(t, &stmts, idx + 1, var)) {
                                     (pos, bound) =>
                                         let msg = str_cat((
                                             "hand-rolled counter loop over `",
@@ -540,10 +540,10 @@ fn check_glint003(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                             " => ... }` instead"
                                         ));
                                         push_finding_at(t, out, "GLINT003", file, pos, msg, sug)
-                                }
-                        }
+                                };
+                        };
                 }
-            }
+            };
     }
 }
 
@@ -558,9 +558,9 @@ fn has_gpu_kernel_attr(t: &Tree, fn_node: usize) -> Bool {
                     let own = Tree::own_tokens(t, p);
                     for_n(own.len()) {
                         j =>
-                            when(Tree::token_text(t, own[j]) == "gpu_kernel") {
+                            if(Tree::token_text(t, own[j]) == "gpu_kernel") {
                                 return(true, @has_gpu_kernel_attr)
-                            }
+                            };
                     };
                     cur = p
                 } else { return(false, @has_gpu_kernel_attr) },
@@ -577,19 +577,19 @@ fn is_raw_gpu_mem_fn(name: &str) -> Bool {
 fn check_glint004(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         f =>
-            when(Tree::kind(t, f) == Kind::Fn and { has_gpu_kernel_attr(t, f) }) {
+            if(Tree::kind(t, f) == Kind::Fn and { has_gpu_kernel_attr(t, f) }) {
                 let flast = f + t.nodes[f].size;
                 let mut u = f + 1;
                 while({ u <= flast }) {
-                    when(Tree::kind(t, u) == Kind::UnsafeBlock) {
+                    if(Tree::kind(t, u) == Kind::UnsafeBlock) {
                         let ulast = u + t.nodes[u].size;
                         let mut q = u + 1;
                         while({ q <= ulast }) {
-                            when(Tree::kind(t, q) == Kind::CallExpr) {
+                            if(Tree::kind(t, q) == Kind::CallExpr) {
                                 let kids = Tree::children(t, q);
-                                when(kids.len() >= 1) {
+                                if(kids.len() >= 1) {
                                     let callee = Tree::text_of(t, kids[0]).trim();
-                                    when(is_raw_gpu_mem_fn(callee)) {
+                                    if(is_raw_gpu_mem_fn(callee)) {
                                         let (pos, _) = Tree::span(t, q);
                                         let msg = str_cat((
                                             "raw `", last_segment(callee),
@@ -599,15 +599,15 @@ fn check_glint004(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                             "use safe `GpuSlice<T>` / `GpuMutSlice<T>` (`get`/`set`) instead"
                                         );
                                         push_finding_at(t, out, "GLINT004", file, pos, msg, sug)
-                                    }
-                                }
+                                    };
+                                };
                             };
                             q = q + 1
                         }
                     };
                     u = u + 1
                 }
-            }
+            };
     }
 }
 
@@ -618,7 +618,7 @@ fn unsafe_block_needs_unsafe(t: &Tree, u: usize) -> Bool {
     let mut q = u + 1;
     while({ q <= ulast }) {
         let qk = Tree::kind(t, q);
-        when(qk == Kind::CallExpr or { qk == Kind::DerefExpr } or { qk == Kind::UnsafeBlock }) {
+        if(qk == Kind::CallExpr or { qk == Kind::DerefExpr } or { qk == Kind::UnsafeBlock }) {
             return(true, @unsafe_block_needs_unsafe)
         };
         q = q + 1
@@ -629,7 +629,7 @@ fn unsafe_block_needs_unsafe(t: &Tree, u: usize) -> Bool {
 fn check_glint005(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         u =>
-            when(Tree::kind(t, u) == Kind::UnsafeBlock) {
+            if(Tree::kind(t, u) == Kind::UnsafeBlock) {
                 let (pos, _) = Tree::span(t, u);
                 let stmts = Tree::statements(t, u);
                 if(is_unit_stmts(t, &stmts)) {
@@ -639,15 +639,15 @@ fn check_glint005(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         String::from("remove the empty `unsafe { }` block")
                     )
                 } else {
-                    when(not(unsafe_block_needs_unsafe(t, u))) {
+                    if(not(unsafe_block_needs_unsafe(t, u))) {
                         push_finding_at(
                             t, out, "GLINT005", file, pos,
                             String::from("redundant `unsafe` block wrapping pure expressions"),
                             String::from("remove the unnecessary `unsafe` wrapper")
                         )
-                    }
+                    };
                 }
-            }
+            };
     }
 }
 
@@ -657,11 +657,11 @@ fn collect_mut_pats(t: &Tree, pat: usize, out: &mut Vec<(String, usize)>) {
     let last = pat + t.nodes[pat].size;
     let mut q = pat;
     while({ q <= last }) {
-        when(Tree::kind(t, q) == Kind::MutPat) {
-            when(mut_pat_ident(t, q)) {
+        if(Tree::kind(t, q) == Kind::MutPat) {
+            if(mut_pat_ident(t, q)) {
                 (name, pos) =>
-                    when(not(name.starts_with("_"))) { Vec::push(out, (String::from(name), pos)) }
-            }
+                    if(not(name.starts_with("_"))) { Vec::push(out, (String::from(name), pos)) };
+            };
         };
         q = q + 1
     }
@@ -685,28 +685,28 @@ fn subtree_mutates_var(t: &Tree, root: usize, var: &str) -> Bool {
         let qk = Tree::kind(t, q);
         if(qk == Kind::AssignStmt) {
             let kids = Tree::children(t, q);
-            when(kids.len() >= 1) {
-                when(root_place_name(t, kids[0])) {
+            if(kids.len() >= 1) {
+                if(root_place_name(t, kids[0])) {
                     nm =>
-                        when(nm == var) { return(true, @subtree_mutates_var) }
-                }
-            }
+                        if(nm == var) { return(true, @subtree_mutates_var) };
+                };
+            };
         } else if(qk == Kind::BorrowExpr and { Tree::own_token(t, q, "mut").is_some() }) {
             let kids = Tree::children(t, q);
-            when(kids.len() >= 1) {
-                when(root_place_name(t, kids[0])) {
+            if(kids.len() >= 1) {
+                if(root_place_name(t, kids[0])) {
                     nm =>
-                        when(nm == var) { return(true, @subtree_mutates_var) }
-                }
-            }
+                        if(nm == var) { return(true, @subtree_mutates_var) };
+                };
+            };
         } else if(qk == Kind::CallExpr) {
             let kids = Tree::children(t, q);
-            when(kids.len() >= 1 and { Tree::kind(t, kids[0]) == Kind::FieldExpr }) {
-                when(root_place_name(t, kids[0])) {
+            if(kids.len() >= 1 and { Tree::kind(t, kids[0]) == Kind::FieldExpr }) {
+                if(root_place_name(t, kids[0])) {
                     nm =>
-                        when(nm == var) { return(true, @subtree_mutates_var) }
-                }
-            }
+                        if(nm == var) { return(true, @subtree_mutates_var) };
+                };
+            };
         } else { () };
         q = q + 1
     };
@@ -718,9 +718,9 @@ fn mut_var_used_in_tail(t: &Tree, stmts: &Vec<usize>, start: usize, var: &str) -
     while({ j < stmts.len() }) {
         if(subtree_mutates_var(t, stmts[j], var)) {
             return(true, @mut_var_used_in_tail)
-        } else when(let_rebinds_var(t, stmts[j], var)) {
+        } else { if(let_rebinds_var(t, stmts[j], var)) {
             return(false, @mut_var_used_in_tail)
-        };
+        }; };
         j = j + 1
     };
     false
@@ -730,29 +730,29 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
-            when(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
+            if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
                 for_n(stmts.len()) {
                     idx =>
                         let st = stmts[idx];
-                        when(Tree::kind(t, st) == Kind::LetStmt) {
+                        if(Tree::kind(t, st) == Kind::LetStmt) {
                             let kids = Tree::children(t, st);
                             let mut pat = TREE_NONE;
                             for_n(kids.len()) {
                                 j =>
-                                    when(pat == TREE_NONE
+                                    if(pat == TREE_NONE
                                         and { is_pattern(Tree::kind(t, kids[j])) }) {
                                         pat = kids[j]
-                                    }
+                                    };
                             };
-                            when(pat != TREE_NONE) {
+                            if(pat != TREE_NONE) {
                                 let mut mvars: Vec<(String, usize)> = Vec::new();
                                 collect_mut_pats(t, pat, &mut mvars);
                                 for_n(mvars.len()) {
                                     mi =>
                                         let var = mvars[mi].0.as_str();
                                         let pos = mvars[mi].1;
-                                        when(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
+                                        if(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
                                             let msg = str_cat((
                                                 "variable `",
                                                 var,
@@ -764,12 +764,12 @@ fn check_glint006(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                                 " = ...`"
                                             ));
                                             push_finding_at(t, out, "GLINT006", file, pos, msg, sug)
-                                        }
+                                        };
                                 }
-                            }
-                        }
+                            };
+                        };
                 }
-            }
+            };
     }
 }
 
@@ -781,7 +781,7 @@ fn utf8_char_len(s: &str) -> usize {
     for_n(b.len()) {
         i =>
             let c = int(b[i]);
-            when(c != 13 and { c < 128 or { c >= 192 } }) { n = n + 1 }
+            if(c != 13 and { c < 128 or { c >= 192 } }) { n = n + 1 };
     };
     n
 }
@@ -791,7 +791,7 @@ fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding
     for_n(lines.len()) {
         i =>
             let len = utf8_char_len(lines[i]);
-            when(len > max_line) {
+            if(len > max_line) {
                 let msg = str_cat((
                     "line length is ",
                     len,
@@ -801,7 +801,7 @@ fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding
                 ));
                 let sug = str_cat(("wrap or split this line to at most ", max_line, " characters"));
                 push_finding(out, "GLINT007", file, i + 1, max_line + 1, msg, sug)
-            }
+            };
     }
 }
 
@@ -809,20 +809,20 @@ fn check_glint007(text: &str, file: &str, max_line: usize, out: &mut Vec<Finding
 
 fn modern_row_from_parts(head: &str, rtail: &str, with_slash: Bool) -> String {
     let mut out = String::new();
-    when(with_slash) { out.push_str("/ ") };
+    if(with_slash) { out.push_str("/ ") };
     let mut has_head = false;
-    when(head.len() > 0) {
+    if(head.len() > 0) {
         let parts = head.split(",");
         for_n(parts.len()) {
             pi =>
                 let p = parts[pi].trim();
-                when(p.len() > 0) {
-                    when(has_head) { out.push_str(" + ") };
+                if(p.len() > 0) {
+                    if(has_head) { out.push_str(" + ") };
                     out.push_str(p);
                     has_head = true
-                }
+                };
         };
-        when(has_head) { out.push_str(" + ") }
+        if(has_head) { out.push_str(" + ") };
     };
     out.push_str(rtail);
     out
@@ -831,9 +831,9 @@ fn modern_row_from_parts(head: &str, rtail: &str, with_slash: Bool) -> String {
 fn is_block_open_tok(t: &Tree, tok_idx: usize) -> Bool {
     for(0..t.nodes.len()) {
         n =>
-            when(Tree::kind(t, n) == Kind::Block and { t.nodes[n].start == tok_idx }) {
+            if(Tree::kind(t, n) == Kind::Block and { t.nodes[n].start == tok_idx }) {
                 return(true, @is_block_open_tok)
-            }
+            };
     };
     false
 }
@@ -842,7 +842,7 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     let mut words: Vec<usize> = Vec::new();
     for_n(t.tokens.len()) {
         i =>
-            when(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) }
+            if(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) };
     };
     let mut i = 0usize;
     while({ i + 2 < words.len() }) {
@@ -852,7 +852,7 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
             and { not(is_block_open_tok(t, words[i + 1])) };
         let is_assoc_brace = i + 3 < words.len() and { t0 == "Effects" } and { t1 == "=" }
             and { Tree::token_text(t, words[i + 2]) == "{" };
-        when(is_slash_brace or { is_assoc_brace }) {
+        if(is_slash_brace or { is_assoc_brace }) {
             let open_w = if(is_slash_brace) { i + 1 } else { i + 2 };
             let open_tok = words[open_w];
             let mut j = open_w + 1;
@@ -865,13 +865,13 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                 if(s == "{" or { s == "(" } or { s == "<" } or { s == "[" }) { depth = depth + 1 }
                 else if(s == "}" and { depth == 0 }) { close_tok = words[j]; going = false }
                 else if(s == "}" or { s == ")" } or { s == ">" } or { s == "]" }) {
-                    when(depth > 0) { depth = depth - 1 }
+                    if(depth > 0) { depth = depth - 1 };
                 } else if(s == "|" and { depth == 0 }) { bar_tok = words[j] }
                 else if(s == ";" and { depth == 0 }) { going = false }
                 else { () };
                 j = j + 1
             };
-            when(bar_tok != TREE_NONE and { close_tok != TREE_NONE }) {
+            if(bar_tok != TREE_NONE and { close_tok != TREE_NONE }) {
                 let open_end = t.tokens[open_tok].end;
                 let bar_start = t.tokens[bar_tok].start;
                 let bar_end = t.tokens[bar_tok].end;
@@ -882,7 +882,7 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                 let msg = String::from("legacy braced-pipe effect row syntax is deprecated");
                 let sug = str_cat(("use modern `", modern.as_str(), "` effect row syntax instead"));
                 push_finding_at(t, out, "GLINT008", file, t.tokens[open_tok].start, msg, sug)
-            }
+            };
         };
         i = i + 1
     }
@@ -893,26 +893,26 @@ fn check_glint008(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 fn check_glint009(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::CallExpr) {
+            if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                if(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
                     and { Tree::text_of(t, kids[0]) == "while" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::Block }) {
                     let akids = Tree::children(t, kids[1]);
-                    when(akids.len() == 1) {
+                    if(akids.len() == 1) {
                         let cond = unwrap_single_expr(t, akids[0]);
-                        when(Tree::text_of(t, cond).trim() == "true") {
+                        if(Tree::text_of(t, cond).trim() == "true") {
                             let (pos, _) = Tree::span(t, c);
                             push_finding_at(
                                 t, out, "GLINT009", file, pos,
                                 String::from("infinite `while({ true })` loop"),
                                 String::from("use `loop { ... }` instead")
                             )
-                        }
-                    }
-                }
-            }
+                        };
+                    };
+                };
+            };
     }
 }
 
@@ -946,8 +946,8 @@ fn let_mut_flag_var<'a>(t: &'a Tree, stmt: usize) -> Option<(&'a str, Bool)> {
         for_n(kids.len()) {
             j =>
                 let kk = Tree::kind(t, kids[j]);
-                when(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
-                when(is_expr(kk)) { init = kids[j] }
+                if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
+                if(is_expr(kk)) { init = kids[j] };
         };
         if(pat == TREE_NONE or { init == TREE_NONE }) { None } else {
             let init_txt = Tree::text_of(t, unwrap_single_expr(t, init)).trim();
@@ -1035,9 +1035,9 @@ fn find_flag_while_after(
         match(check_while_flag_guard(t, sj, var, is_bool_false)) {
             Some(pos) => return(Some(pos), @find_flag_while_after),
             None =>
-                when(let_rebinds_var(t, sj, var) or { stmt_assigns_var(t, sj, var) }) {
+                if(let_rebinds_var(t, sj, var) or { stmt_assigns_var(t, sj, var) }) {
                     return(None, @find_flag_while_after)
-                }
+                };
         };
         j = j + 1
     };
@@ -1048,13 +1048,13 @@ fn check_glint010(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
-            when(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
+            if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
                 for_n(stmts.len()) {
                     idx =>
-                        when(let_mut_flag_var(t, stmts[idx])) {
+                        if(let_mut_flag_var(t, stmts[idx])) {
                             (var, is_bool_false) =>
-                                when(find_flag_while_after(
+                                if(find_flag_while_after(
                                     t,
                                     &stmts,
                                     idx + 1,
@@ -1073,10 +1073,10 @@ fn check_glint010(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                             fname, "` instead"
                                         ));
                                         push_finding_at(t, out, "GLINT010", file, pos, msg, sug)
-                                }
-                        }
+                                };
+                        };
                 }
-            }
+            };
     }
 }
 
@@ -1094,7 +1094,7 @@ fn is_simple_ident(s: &str) -> Bool {
                     let c = int(b[i]);
                     let ok = (c >= 65 and { c <= 90 }) or { c >= 97 and { c <= 122 } }
                         or { c >= 48 and { c <= 57 } } or { c == 95 };
-                    when(not(ok)) { return(false, @is_simple_ident) }
+                    if(not(ok)) { return(false, @is_simple_ident) };
             };
             true
         }
@@ -1142,14 +1142,14 @@ fn is_identity_unwrap_pair(t: &Tree, id_arm: usize, fb_arm: usize) -> Bool {
 fn check_glint011(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::CallExpr) {
+            if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                if(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
                     and { Tree::text_of(t, kids[0]) == "match" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::ArmBlock }) {
                     let arms = Tree::children_of(t, kids[2], Kind::Arm);
-                    when(arms.len() == 2
+                    if(arms.len() == 2
                         and {
                             is_identity_unwrap_pair(t, arms[0], arms[1])
                                 or { is_identity_unwrap_pair(t, arms[1], arms[0]) }
@@ -1159,9 +1159,9 @@ fn check_glint011(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         let msg = String::from("verbose unwrap `match` with identity arm");
                         let sug = str_cat(("use `", scrut, " else { ... }` instead"));
                         push_finding_at(t, out, "GLINT011", file, pos, msg, sug)
-                    }
-                }
-            }
+                    };
+                };
+            };
     }
 }
 
@@ -1172,25 +1172,25 @@ fn is_in_library_std(file: &str) -> Bool {
 }
 
 fn check_glint012(t: &Tree, file: &str, out: &mut Vec<Finding>) {
-    when(not(is_in_library_std(file))) {
+    if(not(is_in_library_std(file))) {
         for_n(t.nodes.len()) {
             q =>
-                when(Tree::kind(t, q) == Kind::CallExpr) {
+                if(Tree::kind(t, q) == Kind::CallExpr) {
                     let kids = Tree::children(t, q);
-                    when(kids.len() >= 1) {
+                    if(kids.len() >= 1) {
                         let base = last_segment(Tree::text_of(t, kids[0]).trim());
-                        when(base == "os_thread_spawn" or { base == "os_thread_join" }) {
+                        if(base == "os_thread_spawn" or { base == "os_thread_join" }) {
                             let (pos, _) = Tree::span(t, q);
                             let msg = str_cat(("raw `", base, "` call outside `library/std/`"));
                             let sug = String::from(
                                 "use safe `std::thread::spawn` / `spawn_os` instead"
                             );
                             push_finding_at(t, out, "GLINT012", file, pos, msg, sug)
-                        }
-                    }
-                }
+                        };
+                    };
+                };
         }
-    }
+    };
 }
 
 // ---------------------------------------------------------------- GLINT013
@@ -1209,7 +1209,7 @@ fn is_float_lit_node(t: &Tree, n: usize) -> Bool {
         let nd = t.nodes[u];
         let mut ti = nd.start;
         while({ ti < nd.end }) {
-            when(t.tokens[ti].kind == TokenKind::Float) { return(true, @is_float_lit_node) };
+            if(t.tokens[ti].kind == TokenKind::Float) { return(true, @is_float_lit_node) };
             ti = ti + 1
         };
         false
@@ -1221,7 +1221,7 @@ fn is_write_part_literal(t: &Tree, n: usize) -> Bool {
     let mut ti = nd.start;
     while({ ti < nd.end }) {
         let tk = t.tokens[ti].kind;
-        when(tk == TokenKind::Int or { tk == TokenKind::Text } or { tk == TokenKind::Char }) {
+        if(tk == TokenKind::Int or { tk == TokenKind::Text } or { tk == TokenKind::Char }) {
             return(true, @is_write_part_literal)
         };
         ti = ti + 1
@@ -1284,22 +1284,22 @@ fn var_is_write_part_in_fn(t: &Tree, fn_node: usize, use_pos: usize, var: &str) 
         for_n(params.len()) {
             pi =>
                 let p = params[pi];
-                when(Tree::param_pattern(t, p)) {
+                if(Tree::param_pattern(t, p)) {
                     pat =>
-                        when(pat_binds_simple_var(t, pat, var)) {
-                            when(Tree::param_type(t, p)) {
+                        if(pat_binds_simple_var(t, pat, var)) {
+                            if(Tree::param_type(t, p)) {
                                 ty =>
-                                    when(is_write_part_type_name(Tree::text_of(t, ty))) {
+                                    if(is_write_part_type_name(Tree::text_of(t, ty))) {
                                         return(true, @var_is_write_part_in_fn)
-                                    }
-                            }
-                        }
-                }
+                                    };
+                            };
+                        };
+                };
         };
         let flast = fn_node + t.nodes[fn_node].size;
         let mut q = fn_node + 1;
         while({ q <= flast }) {
-            when(Tree::kind(t, q) == Kind::LetStmt and { t.nodes[q].end <= use_pos }) {
+            if(Tree::kind(t, q) == Kind::LetStmt and { t.nodes[q].end <= use_pos }) {
                 let kids = Tree::children(t, q);
                 let mut pat = TREE_NONE;
                 let mut ty_n = TREE_NONE;
@@ -1307,22 +1307,22 @@ fn var_is_write_part_in_fn(t: &Tree, fn_node: usize, use_pos: usize, var: &str) 
                 for_n(kids.len()) {
                     j =>
                         let kk = Tree::kind(t, kids[j]);
-                        when(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
-                        when(ty_n == TREE_NONE and { not(is_pattern(kk)) }
+                        if(pat == TREE_NONE and { is_pattern(kk) }) { pat = kids[j] };
+                        if(ty_n == TREE_NONE and { not(is_pattern(kk)) }
                             and { not(is_expr(kk)) }) {
                             ty_n = kids[j]
                         };
-                        when(is_expr(kk)) { init = kids[j] }
+                        if(is_expr(kk)) { init = kids[j] };
                 };
-                when(pat != TREE_NONE and { pat_binds_simple_var(t, pat, var) }) {
-                    when(ty_n != TREE_NONE
+                if(pat != TREE_NONE and { pat_binds_simple_var(t, pat, var) }) {
+                    if(ty_n != TREE_NONE
                         and { is_write_part_type_name(Tree::text_of(t, ty_n)) }) {
                         return(true, @var_is_write_part_in_fn)
                     };
-                    when(init != TREE_NONE and { is_write_part_expr_shallow(t, init) }) {
+                    if(init != TREE_NONE and { is_write_part_expr_shallow(t, init) }) {
                         return(true, @var_is_write_part_in_fn)
-                    }
-                }
+                    };
+                };
             };
             q = q + 1
         };
@@ -1361,26 +1361,26 @@ fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
             let ck = Tree::kind(t, c);
             if(ck == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 2
+                if(kids.len() >= 2
                     and { last_segment(Tree::text_of(t, kids[0]).trim()) == "str_cat" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }) {
                     let encl_fn = enclosing_fn_node(t, c);
                     let alast = kids[1] + t.nodes[kids[1]].size;
                     let mut q = kids[1] + 1;
                     while({ q <= alast }) {
-                        when(Tree::kind(t, q) == Kind::CallExpr) {
+                        if(Tree::kind(t, q) == Kind::CallExpr) {
                             let qkids = Tree::children(t, q);
-                            when(qkids.len() >= 2
+                            if(qkids.len() >= 2
                                 and { last_segment(Tree::text_of(t, qkids[0]).trim()) == "format" }
                                 and { Tree::kind(t, qkids[1]) == Kind::ArgList }) {
                                 let fakids = Tree::children(t, qkids[1]);
-                                when(fakids.len() == 1) {
+                                if(fakids.len() == 1) {
                                     let arg = unwrap_single_expr(t, fakids[0]);
                                     let inner = if(Tree::kind(t, arg) == Kind::BorrowExpr) {
                                         let bk = Tree::children(t, arg);
                                         if(bk.len() >= 1) { bk[0] } else { arg }
                                     } else { arg };
-                                    when(is_write_part_expr(t, inner, encl_fn)) {
+                                    if(is_write_part_expr(t, inner, encl_fn)) {
                                         let (pos, _) = Tree::span(t, q);
                                         let msg = String::from(
                                             "redundant `format(...)` inside `str_cat((...))`"
@@ -1389,19 +1389,19 @@ fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                                             "use a single `str_cat((...))` without intermediate `format(...)`"
                                         );
                                         push_finding_at(t, out, "GLINT013", file, pos, msg, sug)
-                                    }
-                                }
-                            }
+                                    };
+                                };
+                            };
                         };
                         q = q + 1
                     }
-                }
+                };
             } else if(is_plus_binary(t, c)) {
                 let parent_plus = match(Tree::parent(t, c)) {
                     Some(p) => is_plus_binary(t, p),
                     None => false
                 };
-                when(not(parent_plus)) {
+                if(not(parent_plus)) {
                     let mut cur = c;
                     let mut plus_count = 0usize;
                     while({ is_plus_binary(t, cur) }) {
@@ -1410,7 +1410,7 @@ fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                         if(pkids.len() >= 1) { cur = unwrap_single_expr(t, pkids[0]) }
                         else { cur = TREE_NONE }
                     };
-                    when(plus_count >= 2 and { cur != TREE_NONE }
+                    if(plus_count >= 2 and { cur != TREE_NONE }
                         and { is_string_from_call(t, cur) }) {
                         let (pos, _) = Tree::span(t, c);
                         push_finding_at(
@@ -1420,8 +1420,8 @@ fn check_glint013(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                             ),
                             String::from("use a single `str_cat((...))` instead")
                         )
-                    }
-                }
+                    };
+                };
             } else { () }
     }
 }
@@ -1436,16 +1436,16 @@ fn has_safety_comment_for_line(lines: &Vec<&str>, safety_line: &Vec<Bool>, idx: 
     } else {
         let mut r = idx - 1;
         while({ lines[r].trim().len() == 0 }) {
-            when(r == 0) { return(false, @has_safety_comment_for_line) };
+            if(r == 0) { return(false, @has_safety_comment_for_line) };
             r = r - 1
         };
         loop {
             let tr = lines[r].trim();
             let is_cmt = tr.starts_with("//") or { tr.starts_with("/*") }
                 or { tr.starts_with("*") };
-            when(not(is_cmt)) { return(false, @has_safety_comment_for_line) };
-            when(safety_line[r]) { return(true, @has_safety_comment_for_line) };
-            when(r == 0) { return(false, @has_safety_comment_for_line) };
+            if(not(is_cmt)) { return(false, @has_safety_comment_for_line) };
+            if(safety_line[r]) { return(true, @has_safety_comment_for_line) };
+            if(r == 0) { return(false, @has_safety_comment_for_line) };
             r = r - 1
         }
     }
@@ -1456,7 +1456,7 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
     let mut safety_line = Vec::filled(lines.len(), false);
     for_n(t.tokens.len()) {
         ti =>
-            when(t.tokens[ti].kind == TokenKind::Comment
+            if(t.tokens[ti].kind == TokenKind::Comment
                 and { Tree::token_text(t, ti).contains("SAFETY:") }) {
                 let (l1, _) = Tree::line_col_at(t, t.tokens[ti].start);
                 let (l2, _) = Tree::line_col_at(t, t.tokens[ti].end);
@@ -1465,14 +1465,14 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                     safety_line[ln - 1] = true;
                     ln = ln + 1
                 }
-            }
+            };
     };
     for_n(t.nodes.len()) {
         u =>
-            when(Tree::kind(t, u) == Kind::UnsafeBlock) {
+            if(Tree::kind(t, u) == Kind::UnsafeBlock) {
                 let (pos, _) = Tree::span(t, u);
                 let (line, _) = Tree::line_col_at(t, pos);
-                when(line >= 1
+                if(line >= 1
                     and { not(has_safety_comment_for_line(&lines, &safety_line, line - 1)) }) {
                     push_finding_at(
                         t, out, "GLINT014", file, pos,
@@ -1481,8 +1481,8 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
                             "add a `// SAFETY: ...` comment on the same or preceding non-blank line"
                         )
                     )
-                }
-            }
+                };
+            };
     }
 }
 
@@ -1491,14 +1491,14 @@ fn check_glint014(t: &Tree, file: &str, out: &mut Vec<Finding>) {
 fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::BinaryExpr
+            if(Tree::kind(t, c) == Kind::BinaryExpr
                 and { Tree::own_token(t, c, "else").is_some() } and { not(parent_is_else(t, c)) }) {
                 let kids = Tree::children(t, c);
-                when(kids.len() == 2 and { is_if_call(t, kids[0]) }
+                if(kids.len() == 2 and { is_if_call(t, kids[0]) }
                     and { is_unit_block(t, kids[1]) }) {
                     let (a, b) = Tree::span(t, c);
                     let lhs_text = Tree::text_of(t, kids[0]);
-                    when(lhs_text.starts_with("if")) {
+                    if(lhs_text.starts_with("if")) {
                         let repl = str_cat(("when", lhs_text.slice(2, lhs_text.len())));
                         Vec::push(out, FixEdit {
                             code: String::from("GLINT001"),
@@ -1506,16 +1506,16 @@ fn collect_fix_glint001(t: &Tree, out: &mut Vec<FixEdit>) {
                             end: b,
                             replacement: repl
                         })
-                    }
-                }
-            }
+                    };
+                };
+            };
     }
 }
 
 fn mut_pat_delete_span(t: &Tree, pat: usize) -> Option<(String, usize, usize)> {
     let mut_tok = Tree::own_token(t, pat, "mut") else { return(None, @mut_pat_delete_span) };
     let (name, ident_start) = mut_pat_ident(t, pat) else { return(None, @mut_pat_delete_span) };
-    when(name.starts_with("_")) { return(None, @mut_pat_delete_span) };
+    if(name.starts_with("_")) { return(None, @mut_pat_delete_span) };
     let m_start = t.tokens[mut_tok].start;
     let mut del_end = t.tokens[mut_tok].end;
     let bs = t.text.as_bytes();
@@ -1530,8 +1530,8 @@ fn collect_mut_pat_spans(t: &Tree, pat: usize, out: &mut Vec<(String, usize, usi
     let last = pat + t.nodes[pat].size;
     let mut q = pat;
     while({ q <= last }) {
-        when(Tree::kind(t, q) == Kind::MutPat) {
-            when(mut_pat_delete_span(t, q)) { info => Vec::push(out, info) }
+        if(Tree::kind(t, q) == Kind::MutPat) {
+            if(mut_pat_delete_span(t, q)) { info => Vec::push(out, info) };
         };
         q = q + 1
     }
@@ -1541,22 +1541,22 @@ fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
     for_n(t.nodes.len()) {
         blk =>
             let bk = Tree::kind(t, blk);
-            when(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
+            if(bk == Kind::Block or { bk == Kind::Arm } or { bk == Kind::UnsafeBlock }) {
                 let stmts = Tree::statements(t, blk);
                 for_n(stmts.len()) {
                     idx =>
                         let st = stmts[idx];
-                        when(Tree::kind(t, st) == Kind::LetStmt) {
+                        if(Tree::kind(t, st) == Kind::LetStmt) {
                             let kids = Tree::children(t, st);
                             let mut pat = TREE_NONE;
                             for_n(kids.len()) {
                                 j =>
-                                    when(pat == TREE_NONE
+                                    if(pat == TREE_NONE
                                         and { is_pattern(Tree::kind(t, kids[j])) }) {
                                         pat = kids[j]
-                                    }
+                                    };
                             };
-                            when(pat != TREE_NONE) {
+                            if(pat != TREE_NONE) {
                                 let mut mvars: Vec<(String, usize, usize)> = Vec::new();
                                 collect_mut_pat_spans(t, pat, &mut mvars);
                                 for_n(mvars.len()) {
@@ -1564,19 +1564,19 @@ fn collect_fix_glint006(t: &Tree, out: &mut Vec<FixEdit>) {
                                         let var = mvars[mi].0.as_str();
                                         let s = mvars[mi].1;
                                         let e = mvars[mi].2;
-                                        when(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
+                                        if(not(mut_var_used_in_tail(t, &stmts, idx + 1, var))) {
                                             Vec::push(out, FixEdit {
                                                 code: String::from("GLINT006"),
                                                 start: s,
                                                 end: e,
                                                 replacement: String::new()
                                             })
-                                        }
+                                        };
                                 }
-                            }
-                        }
+                            };
+                        };
                 }
-            }
+            };
     }
 }
 
@@ -1584,7 +1584,7 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
     let mut words: Vec<usize> = Vec::new();
     for_n(t.tokens.len()) {
         i =>
-            when(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) }
+            if(not(is_trivia(t.tokens[i].kind))) { Vec::push(&mut words, i) };
     };
     let mut i = 0usize;
     while({ i + 2 < words.len() }) {
@@ -1594,7 +1594,7 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
             and { not(is_block_open_tok(t, words[i + 1])) };
         let is_assoc_brace = i + 3 < words.len() and { t0 == "Effects" } and { t1 == "=" }
             and { Tree::token_text(t, words[i + 2]) == "{" };
-        when(is_slash_brace or { is_assoc_brace }) {
+        if(is_slash_brace or { is_assoc_brace }) {
             let open_w = if(is_slash_brace) { i + 1 } else { i + 2 };
             let open_tok = words[open_w];
             let mut j = open_w + 1;
@@ -1607,13 +1607,13 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
                 if(s == "{" or { s == "(" } or { s == "<" } or { s == "[" }) { depth = depth + 1 }
                 else if(s == "}" and { depth == 0 }) { close_tok = words[j]; going = false }
                 else if(s == "}" or { s == ")" } or { s == ">" } or { s == "]" }) {
-                    when(depth > 0) { depth = depth - 1 }
+                    if(depth > 0) { depth = depth - 1 };
                 } else if(s == "|" and { depth == 0 }) { bar_tok = words[j] }
                 else if(s == ";" and { depth == 0 }) { going = false }
                 else { () };
                 j = j + 1
             };
-            when(bar_tok != TREE_NONE and { close_tok != TREE_NONE }) {
+            if(bar_tok != TREE_NONE and { close_tok != TREE_NONE }) {
                 let open_start = t.tokens[open_tok].start;
                 let open_end = t.tokens[open_tok].end;
                 let bar_start = t.tokens[bar_tok].start;
@@ -1631,7 +1631,7 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
                     end: close_end,
                     replacement: repl
                 })
-            }
+            };
         };
         i = i + 1
     }
@@ -1640,16 +1640,16 @@ fn collect_fix_glint008(t: &Tree, out: &mut Vec<FixEdit>) {
 fn collect_fix_glint009(t: &Tree, out: &mut Vec<FixEdit>) {
     for_n(t.nodes.len()) {
         c =>
-            when(Tree::kind(t, c) == Kind::CallExpr) {
+            if(Tree::kind(t, c) == Kind::CallExpr) {
                 let kids = Tree::children(t, c);
-                when(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
+                if(kids.len() >= 3 and { Tree::kind(t, kids[0]) == Kind::NameExpr }
                     and { Tree::text_of(t, kids[0]) == "while" }
                     and { Tree::kind(t, kids[1]) == Kind::ArgList }
                     and { Tree::kind(t, kids[2]) == Kind::Block }) {
                     let akids = Tree::children(t, kids[1]);
-                    when(akids.len() == 1) {
+                    if(akids.len() == 1) {
                         let cond = unwrap_single_expr(t, akids[0]);
-                        when(Tree::text_of(t, cond).trim() == "true") {
+                        if(Tree::text_of(t, cond).trim() == "true") {
                             let (s, _) = Tree::span(t, c);
                             let (_, e) = Tree::span(t, kids[1]);
                             Vec::push(out, FixEdit {
@@ -1658,10 +1658,10 @@ fn collect_fix_glint009(t: &Tree, out: &mut Vec<FixEdit>) {
                                 end: e,
                                 replacement: String::from("loop")
                             })
-                        }
-                    }
-                }
-            }
+                        };
+                    };
+                };
+            };
     }
 }
 
@@ -1680,7 +1680,7 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
     for_n(order.len()) {
         k =>
             let e = &edits[order[k]];
-            when(e.start <= e.end and { e.end <= min_start }) {
+            if(e.start <= e.end and { e.end <= min_start }) {
                 let s = cur.as_str();
                 let next = str_cat((
                     s.slice(0, e.start),
@@ -1690,7 +1690,7 @@ fn apply_fix_edits_rev(text: &str, edits: &Vec<FixEdit>) -> (String, usize) {
                 cur = next;
                 min_start = e.start;
                 applied = applied + 1
-            }
+            };
     };
     (cur, applied)
 }
@@ -1702,13 +1702,13 @@ fn fix_source(text: String, cfg: &Config) -> (String, usize) {
         _ =>
             let tree = parse(clone(&cur));
             let mut edits: Vec<FixEdit> = Vec::new();
-            when(not(is_allowed(cfg, "GLINT001"))) { collect_fix_glint001(&tree, &mut edits) };
-            when(not(is_allowed(cfg, "GLINT006"))) { collect_fix_glint006(&tree, &mut edits) };
-            when(not(is_allowed(cfg, "GLINT008"))) { collect_fix_glint008(&tree, &mut edits) };
-            when(not(is_allowed(cfg, "GLINT009"))) { collect_fix_glint009(&tree, &mut edits) };
-            when(edits.len() == 0) { return((cur, total), @fix_source) };
+            if(not(is_allowed(cfg, "GLINT001"))) { collect_fix_glint001(&tree, &mut edits) };
+            if(not(is_allowed(cfg, "GLINT006"))) { collect_fix_glint006(&tree, &mut edits) };
+            if(not(is_allowed(cfg, "GLINT008"))) { collect_fix_glint008(&tree, &mut edits) };
+            if(not(is_allowed(cfg, "GLINT009"))) { collect_fix_glint009(&tree, &mut edits) };
+            if(edits.len() == 0) { return((cur, total), @fix_source) };
             let (next, applied) = apply_fix_edits_rev(cur.as_str(), &edits);
-            when(applied == 0) { return((cur, total), @fix_source) };
+            if(applied == 0) { return((cur, total), @fix_source) };
             cur = next;
             total = total + applied
     };
@@ -1716,19 +1716,19 @@ fn fix_source(text: String, cfg: &Config) -> (String, usize) {
 }
 
 fn print_diff(file: &str, before: &str, after: &str) / {Console} {
-    when(before == after) { return((), @print_diff) };
+    if(before == after) { return((), @print_diff) };
     print(str_cat(("--- a/", file, "\n+++ b/", file, "\n")).as_str());
     let old_l = before.split("\n");
     let new_l = after.split("\n");
     if(old_l.len() == new_l.len()) {
         for_n(old_l.len()) {
             i =>
-                when(old_l[i] != new_l[i]) {
+                if(old_l[i] != new_l[i]) {
                     let ln = i + 1;
                     print(str_cat((
                         "@@ -", ln, ",1 +", ln, ",1 @@\n-", old_l[i], "\n+", new_l[i], "\n"
                     )).as_str())
-                }
+                };
         }
     } else {
         let mut p = 0usize;
@@ -1780,7 +1780,7 @@ fn lint_source(file: &str, text: String, cfg: &Config, out: &mut Vec<Finding>) {
     let mut order: Vec<usize> = Vec::new();
     for_n(file_findings.len()) {
         i =>
-            when(not(is_allowed(cfg, file_findings[i].code.as_str()))) { Vec::push(&mut order, i) }
+            if(not(is_allowed(cfg, file_findings[i].code.as_str()))) { Vec::push(&mut order, i) };
     };
     Vec::sort_by(&mut order, fn(a, b) {
         let fa = &file_findings[*a];
@@ -1817,9 +1817,9 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
                     let mut err: Option<String> = None;
                     for_n(entries.len()) {
                         i =>
-                            when(err.is_none()) {
+                            if(err.is_none()) {
                                 let name = entries[i].as_str();
-                                when(not(name.starts_with("."))) {
+                                if(not(name.starts_with("."))) {
                                     let child = if(path.ends_with("/")) {
                                         str_cat((path, name))
                                     } else {
@@ -1832,13 +1832,13 @@ fn collect_glorious_files(path: &str, out: &mut Vec<String>) -> Result<(), Strin
                                                 Err(why) => err = Some(why)
                                             },
                                         Ok(FileKind::File) =>
-                                            when(name.ends_with(".glorious")) {
+                                            if(name.ends_with(".glorious")) {
                                                 Vec::push(out, child)
-                                            },
+                                            };,
                                         _ => ()
                                     }
-                                }
-                            }
+                                };
+                            };
                     };
                     match(err) { Some(why) => Err(why), None => Ok(()) }
             }
@@ -1890,10 +1890,10 @@ fn push_allow_codes(out: &mut Vec<String>, spec: &str) -> Bool {
     for_n(parts.len()) {
         i =>
             let p = parts[i].trim();
-            when(p.len() > 0) {
+            if(p.len() > 0) {
                 Vec::push(out, String::from(p));
                 added = true
-            }
+            };
     };
     added
 }
@@ -1941,15 +1941,15 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
         } else if(s == "--allow") {
             if(k + 1 < argv.len()) {
                 k = k + 1;
-                when(not(push_allow_codes(&mut cfg.allowed, argv[k].as_str()))) {
+                if(not(push_allow_codes(&mut cfg.allowed, argv[k].as_str()))) {
                     bad_flag = Some(String::from("--allow requires a lint code (e.g. GLINT014)"))
-                }
+                };
             } else { bad_flag = Some(String::from("--allow requires a lint code (e.g. GLINT014)")) }
         } else if(s.starts_with("--allow=")) {
             let val = s.slice(8, s.len());
-            when(not(push_allow_codes(&mut cfg.allowed, val))) {
+            if(not(push_allow_codes(&mut cfg.allowed, val))) {
                 bad_flag = Some(String::from("--allow requires a lint code (e.g. GLINT014)"))
-            }
+            };
         } else if(s.starts_with("-")) {
             bad_flag = Some(str_cat(("unknown option: ", s)))
         } else {
@@ -1999,11 +1999,11 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                                 Ok(text) =>
                                     if(cfg.fix or { cfg.diff }) {
                                         let (fixed, count) = fix_source(clone(&text), &cfg);
-                                        when(count > 0) {
-                                            when(cfg.diff or { cfg.dry_run }) {
-                                                when(not(cfg.json)) {
+                                        if(count > 0) {
+                                            if(cfg.diff or { cfg.dry_run }) {
+                                                if(not(cfg.json)) {
                                                     print_diff(path, text.as_str(), fixed.as_str())
-                                                }
+                                                };
                                             };
                                             if(cfg.fix and { not(cfg.dry_run) }) {
                                                 match(write_text(path, fixed.as_str())) {
@@ -2017,16 +2017,16 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                                                         )).as_str());
                                                         io_err = true,
                                                     Ok(_) =>
-                                                        when(not(cfg.json)) {
+                                                        if(not(cfg.json)) {
                                                             eprintln(str_cat((
                                                                 "fixed ",
                                                                 count,
                                                                 " issue(s) in ",
                                                                 path
                                                             )).as_str())
-                                                        }
+                                                        };
                                                 }
-                                            } else when(cfg.fix and { cfg.dry_run }
+                                            } else { if(cfg.fix and { cfg.dry_run }
                                                 and { not(cfg.json) }) {
                                                 eprintln(str_cat((
                                                     "would fix ",
@@ -2034,7 +2034,7 @@ fn run_cli() -> i64 / {Console, FileRead, FileWrite, FileList, std::host::Proces
                                                     " issue(s) in ",
                                                     path
                                                 )).as_str())
-                                            }
+                                            }; }
                                         };
                                         lint_source(path, fixed, &cfg, &mut findings)
                                     } else {

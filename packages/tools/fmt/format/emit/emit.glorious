@@ -40,11 +40,11 @@ pub fn unmark(s: String) -> String {
         let bytes = s.as_bytes();
         let mut from = 0;
         for_n(bytes.len()) { k =>
-            when(int(bytes[k]) == 1) {
+            if(int(bytes[k]) == 1) {
                 out.push_str(s.as_str().slice(from, k));
                 out.push('\n');
                 from = k + 1
-            }
+            };
         };
         out.push_str(s.as_str().slice(from, s.len()));
         out
@@ -87,7 +87,7 @@ fn chars(s: &str) -> i64 {
     let mut n = 0;
     for_n(bytes.len()) { i =>
         let b = int(bytes[i]);
-        when(b < 128 or { b >= 192 }) { n = n + 1 }
+        if(b < 128 or { b >= 192 }) { n = n + 1 };
     };
     n
 }
@@ -131,7 +131,7 @@ fn marked(o: &mut Out, s: &str) -> Doc {
         let mut k = 0;
         let mut from = 0;
         while({ k < bytes.len() }) {
-            when(int(bytes[k]) == 10) {
+            if(int(bytes[k]) == 10) {
                 out.push_str(s.slice(from, k));
                 out.push(mark());
                 from = k + 1
@@ -148,7 +148,7 @@ fn comment(o: &mut Out, i: usize) -> Doc { let t = o.t; marked(o, Tree::token_te
 fn newlines(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut n = 0;
-    for_n(bytes.len()) { i => when(int(bytes[i]) == 10) { n = n + 1 } };
+    for_n(bytes.len()) { i => if(int(bytes[i]) == 10) { n = n + 1 }; };
     n
 }
 
@@ -223,7 +223,7 @@ pub fn split(o: &mut Out, g: &Gap, kind: i64, honor: Bool, blank: Bool) -> (Doc,
         else if(g.nls[k] > 0 or { need }) {
             let h = hard(o);
             Vec::push(&mut parts, h);
-            when(g.nls[k] > 1 and { blank or { k > 0 } }) {
+            if(g.nls[k] > 1 and { blank or { k > 0 } }) {
                 let h2 = hard(o);
                 Vec::push(&mut parts, h2)
             };

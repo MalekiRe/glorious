@@ -55,15 +55,15 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
     let n = bs.len();
     for_n(n + 1) { i =>
         let is_sep = if(i == n) { true } else { bs[i] == 44u8 };
-        when(is_sep) {
-            when(i > start) {
+        if(is_sep) {
+            if(i > start) {
                 let tok = schema.slice(start, i);
                 let tb = tok.as_bytes();
                 let mut colon = tb.len();
                 for_n(tb.len()) { k =>
-                    when(colon == tb.len() and { tb[k] == 58u8 }) { colon = k }
+                    if(colon == tb.len() and { tb[k] == 58u8 }) { colon = k };
                 };
-                when(colon > 0 and { colon + 1 < tb.len() }) {
+                if(colon > 0 and { colon + 1 < tb.len() }) {
                     let fname = tok.slice(0, colon);
                     let fty = tok.slice(colon + 1, tb.len());
                     let (sz, al) = type_size_align(fty);
@@ -76,10 +76,10 @@ fn parse_schema(schema: &str) -> Vec<FieldSpec> {
                         cpu_soa_offset: 0,
                         gpu_soa_offset: 0
                     })
-                }
+                };
             };
             start = i + 1
-        }
+        };
     };
     fields
 }
@@ -94,7 +94,7 @@ fn count_distinct_lines(count: usize, stride: usize, field_off: usize, field_sz:
         let l1 = addr1 / line_bytes;
         for_range(l0, l1 + 1) { cur =>
             let seen = any_of(lines.len()) { k => lines[k] == cur };
-            when(not(seen)) { Vec::push(&mut lines, cur) }
+            if(not(seen)) { Vec::push(&mut lines, cur) };
         }
     };
     lines.len()
@@ -117,7 +117,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
     let mut payload_bytes = 0usize;
     for_n(fields.len()) { i =>
         let al = fields[i].align;
-        when(al > max_align) { max_align = al };
+        if(al > max_align) { max_align = al };
         aos_cur = align_up(aos_cur, al);
         fields[i].aos_offset = aos_cur;
         aos_cur = aos_cur + fields[i].size;
@@ -203,7 +203,7 @@ pub extern "C" fn analyze_schema_json(ptr: i32, len: i32, elem_count: i32, focus
     out.push_str("},\"fields\":[");
 
     for_n(fields.len()) { i =>
-        when(i > 0) { out.push(',') };
+        if(i > 0) { out.push(',') };
         let f = &fields[i];
         out.push_str("{\"name\":");
         push_json_escaped(&mut out, f.name.as_str());
@@ -235,7 +235,7 @@ fn lcg_next(state: u32) -> u32 {
 fn push_u32_arr(out: &mut String, xs: &Vec<u32>) {
     out.push('[');
     for_n(xs.len()) { i =>
-        when(i > 0) { out.push(',') };
+        if(i > 0) { out.push(',') };
         let v = xs[i] as usize;
         out.push_str(format(&v).as_str())
     };
@@ -365,7 +365,7 @@ pub extern "C" fn hostcall_ring_json(tick: i32, num_slots: i32) -> i64 {
     out.push_str(",\"slots\":[");
 
     for_n(slots) { i =>
-        when(i > 0) { out.push(',') };
+        if(i > 0) { out.push(',') };
         let state_str = if(i == producer_idx) {
             "READY"
         } else if(t >= 1 and { i == (t - 1) % slots }) {

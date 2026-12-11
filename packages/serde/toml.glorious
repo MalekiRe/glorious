@@ -154,11 +154,11 @@ fn skip_hspace(bs: &[u8], pos: &mut usize) {
 
 fn skip_comment_to_eol(bs: &[u8], pos: &mut usize) {
     let n = bs.len();
-    when(*pos < n and { bs[*pos] == 35u8 }) {
+    if(*pos < n and { bs[*pos] == 35u8 }) {
         while({ *pos < n and { bs[*pos] != 10u8 } }) {
             *pos = *pos + 1usize
         }
-    }
+    };
 }
 
 fn skip_ws_and_comments(bs: &[u8], pos: &mut usize, line: &mut usize) {
@@ -306,7 +306,7 @@ fn parse_dotted_key(bs: &[u8], pos: &mut usize, line: usize) -> Result<Vec<Strin
 fn strip_underscores(s: &str) -> String {
     let bs = s.as_bytes();
     let mut out = Vec::with_capacity(bs.len());
-    for_n(bs.len()) { i => when(bs[i] != 95u8) { Vec::push(&mut out, bs[i]) } };
+    for_n(bs.len()) { i => if(bs[i] != 95u8) { Vec::push(&mut out, bs[i]) }; };
     match(String::from_utf8(out)) { Ok(t) => t, Err(_) => String::new() }
 }
 
@@ -349,9 +349,9 @@ fn parse_toml_atom(bs: &[u8], pos: &mut usize, line: usize) -> Result<TomlValue,
         let cbs = clean.as_bytes();
         let mut has_float_char = false;
         for_n(cbs.len()) { i =>
-            when(cbs[i] == 46u8 or { cbs[i] == 101u8 } or { cbs[i] == 69u8 }) {
+            if(cbs[i] == 46u8 or { cbs[i] == 101u8 } or { cbs[i] == 69u8 }) {
                 has_float_char = true
-            }
+            };
         };
         if(has_float_char) {
             match(<f64 as FromStr>::from_str(clean.as_str())) {
@@ -485,10 +485,10 @@ fn parse_toml_value(bs: &[u8], pos: &mut usize, line: &mut usize) -> Result<Toml
 fn find_key_idx(entries: &Vec<(String, TomlValue)>, key: &str) -> Option<usize> {
     let mut found: Option<usize> = None;
     for_n(entries.len()) { i =>
-        when(found.is_none()) {
+        if(found.is_none()) {
             let e = &entries[i];
-            when(e.0.as_str() == key) { found = Some(i) }
-        }
+            if(e.0.as_str() == key) { found = Some(i) };
+        };
     };
     found
 }
@@ -616,7 +616,7 @@ fn is_simple_bare_key(s: &str) -> Bool {
     let bs = s.as_bytes();
     if(bs.len() == 0usize) { false } else {
         let mut ok = true;
-        for_n(bs.len()) { i => when(not(is_bare_key_byte(bs[i]))) { ok = false } };
+        for_n(bs.len()) { i => if(not(is_bare_key_byte(bs[i]))) { ok = false }; };
         ok
     }
 }
@@ -634,7 +634,7 @@ fn write_toml_escaped_str(s: &str, out: &mut String) {
         else {
             let mut b = Vec::with_capacity(1usize);
             Vec::push(&mut b, c);
-            when(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) }
+            if(String::from_utf8(b)) { seg => out.push_str(seg.as_str()) };
         }
     };
     out.push_str("\"")
@@ -654,14 +654,14 @@ fn write_toml_inline_value(v: &TomlValue, out: &mut String) {
         TomlValue::Array(xs) =>
             out.push_str("[");
             for_n(xs.len()) { i =>
-                when(i > 0usize) { out.push_str(", ") };
+                if(i > 0usize) { out.push_str(", ") };
                 write_toml_inline_value(&xs[i], out)
             };
             out.push_str("]"),
         TomlValue::Table(fs) =>
             out.push_str("{ ");
             for_n(fs.len()) { i =>
-                when(i > 0usize) { out.push_str(", ") };
+                if(i > 0usize) { out.push_str(", ") };
                 let entry = &fs[i];
                 write_toml_key(entry.0.as_str(), out);
                 out.push_str(" = ");
@@ -679,12 +679,12 @@ fn write_toml_table_body(fs: &Vec<(String, TomlValue)>, prefix: &str, out: &mut 
     // Emit non-table fields first
     for_n(fs.len()) { i =>
         let entry = &fs[i];
-        when(not(is_table_val(&entry.1))) {
+        if(not(is_table_val(&entry.1))) {
             write_toml_key(entry.0.as_str(), out);
             out.push_str(" = ");
             write_toml_inline_value(&entry.1, out);
             out.push_str("\n")
-        }
+        };
     };
     // Emit sub-tables as `[section]` headers
     for_n(fs.len()) { i =>
@@ -692,12 +692,12 @@ fn write_toml_table_body(fs: &Vec<(String, TomlValue)>, prefix: &str, out: &mut 
         match(&entry.1) {
             TomlValue::Table(sub) =>
                 let mut hdr = String::new();
-                when(prefix.len() > 0usize) {
+                if(prefix.len() > 0usize) {
                     hdr.push_str(prefix);
                     hdr.push_str(".")
                 };
                 write_toml_key(entry.0.as_str(), &mut hdr);
-                when(out.len() > 0usize) { out.push_str("\n") };
+                if(out.len() > 0usize) { out.push_str("\n") };
                 push_parts(out, ("[", hdr.as_str(), "]\n"));
                 write_toml_table_body(sub, hdr.as_str(), out),
             _ => ()
@@ -745,7 +745,7 @@ impl<T> TomlEncode for Result<T, ()> where T: TomlEncode {
 impl<T> TomlEncode for Vec<T> where T: TomlEncode {
     fn to_toml_val(v: &Vec<T>) -> Option<TomlValue> {
         let mut xs = Vec::with_capacity(v.len());
-        for_n(v.len()) { i => when(TomlEncode::to_toml_val(&v[i])) { tv => Vec::push(&mut xs, tv) } };
+        for_n(v.len()) { i => if(TomlEncode::to_toml_val(&v[i])) { tv => Vec::push(&mut xs, tv) }; };
         Some(TomlValue::Array(xs))
     }
 }
@@ -760,7 +760,7 @@ impl TomlTupleEncode for () {
 impl<H, ..R> TomlTupleEncode for (H, ..R) where H: TomlEncode, (..R): TomlTupleEncode, R: Spread {
     fn push_toml_tuple(v: &(H, ..R), out: &mut Vec<TomlValue>) {
         with_spread_ref(v, fn(h, r) {
-            when(TomlEncode::to_toml_val(h)) { tv => Vec::push(out, tv) };
+            if(TomlEncode::to_toml_val(h)) { tv => Vec::push(out, tv) };
             TomlTupleEncode::push_toml_tuple(r, out)
         })
     }
@@ -783,13 +783,13 @@ fn described_to_toml(d: &Described) -> Option<TomlValue> {
         Described::TextValue(s) => Some(TomlValue::Str(clone(s))),
         Described::ListValue(xs) =>
             let mut out = Vec::with_capacity(xs.len());
-            for_n(xs.len()) { i => when(described_to_toml(&xs[i])) { tv => Vec::push(&mut out, tv) } };
+            for_n(xs.len()) { i => if(described_to_toml(&xs[i])) { tv => Vec::push(&mut out, tv) }; };
             Some(TomlValue::Array(out)),
         Described::StructValue(_, fs) =>
             let mut out = Vec::with_capacity(fs.len());
             for_n(fs.len()) { i =>
                 let entry = &fs[i];
-                when(described_to_toml(&entry.1)) { tv => Vec::push(&mut out, (String::from(entry.0), tv)) }
+                if(described_to_toml(&entry.1)) { tv => Vec::push(&mut out, (String::from(entry.0), tv)) };
             };
             Some(TomlValue::Table(out)),
         Described::OpaqueValue(_) => None
@@ -805,9 +805,9 @@ impl<T> TomlEncode for T where T: Reflect {
 pub fn struct_to_toml_value<T>(v: &T) -> TomlValue {
     let mut entries: Vec<(String, TomlValue)> = Vec::new();
     for_fields(v) { name, field =>
-        when(TomlEncode::to_toml_val(field)) { tv =>
+        if(TomlEncode::to_toml_val(field)) { tv =>
             Vec::push(&mut entries, (String::from(name), tv))
-        }
+        };
     };
     TomlValue::Table(entries)
 }
@@ -898,13 +898,13 @@ impl<T> TomlDecode for Vec<T> where T: Default, T: TomlDecode {
                 let mut out = Vec::with_capacity(xs.len());
                 let mut fail: Option<TomlError> = None;
                 for_n(xs.len()) { i =>
-                    when(fail.is_none()) {
+                    if(fail.is_none()) {
                         let mut elem: T = Default::default();
                         match(TomlDecode::decode_toml(&mut elem, &xs[i])) {
                             Ok(_) => Vec::push(&mut out, elem),
                             Err(e) => fail = Some(e)
                         }
-                    }
+                    };
                 };
                 match(fail) {
                     Some(e) => Err(e),
@@ -923,7 +923,7 @@ impl<H, ..R> TomlDecode for (H, ..R) where R: Spread {
                 let mut idx = 0usize;
                 let mut fail: Option<TomlError> = None;
                 for_fields_mut(dst) { _name, elem =>
-                    when(fail.is_none()) {
+                    if(fail.is_none()) {
                         if(idx >= xs.len()) {
                             fail = Some(toml_err(0usize, "TOML array too short for tuple"))
                         } else {
@@ -932,7 +932,7 @@ impl<H, ..R> TomlDecode for (H, ..R) where R: Spread {
                                 Err(e) => fail = Some(e)
                             }
                         }
-                    }
+                    };
                 };
                 match(fail) {
                     Some(e) => Err(e),
@@ -953,14 +953,14 @@ pub fn from_toml_value_into<T>(dst: &mut T, val: &TomlValue) -> Result<(), TomlE
         TomlValue::Table(_) =>
             let mut fail: Option<TomlError> = None;
             for_fields_mut(dst) { name, field =>
-                when(fail.is_none()) {
-                    when(TomlValue::get(val, name)) { fv =>
+                if(fail.is_none()) {
+                    if(TomlValue::get(val, name)) { fv =>
                         match(TomlDecode::decode_toml(field, fv)) {
                             Ok(_) => (),
                             Err(e) => fail = Some(toml_err_owned(e.line, str_cat(("field '", name, "': ", e.msg.as_str()))))
                         }
-                    }
-                }
+                    };
+                };
             };
             match(fail) { Some(e) => Err(e), None => Ok(()) },
         _ => Err(toml_err(0usize, "expected TOML table for struct"))

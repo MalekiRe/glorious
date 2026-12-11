@@ -518,7 +518,7 @@ use std::gpu::{global_id_x, gpu_ld_global_u32, gpu_st_global_u32};
 #[gpu_kernel]
 pub fn pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let idx = i as u64;
         let a = unsafe { gpu_ld_global_u32(pa, idx) };
         let b = unsafe { gpu_ld_global_u32(pb, idx) };
@@ -529,7 +529,7 @@ pub fn pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
         acc &= 0x7fffffffu32;
         acc <<= 1u32;
         unsafe { gpu_st_global_u32(pout, idx, acc) }
-    }
+    };
 }
 EOF
 
@@ -552,7 +552,7 @@ use std::gpu::{global_id_x, gpu_ld_global_u32, gpu_st_global_u32};
 #[spirv_compute]
 pub fn shader_pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
     let i = global_id_x();
-    when(i < n) {
+    if(i < n) {
         let idx = i as u64;
         let a = unsafe { gpu_ld_global_u32(pa, idx) };
         let b = unsafe { gpu_ld_global_u32(pb, idx) };
@@ -563,7 +563,7 @@ pub fn shader_pack_and_accum(pa: u64, pb: u64, pout: u64, n: u32) {
         acc &= 0x7fffffffu32;
         acc <<= 1u32;
         unsafe { gpu_st_global_u32(pout, idx, acc) }
-    }
+    };
 }
 EOF
 

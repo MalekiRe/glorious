@@ -272,7 +272,7 @@ pub fn hkdf_expand(prk: &Vec<u8>, info: &Vec<u8>, out_len: usize) -> Vec<u8> {
         push_bytes(&mut inp, info);
         Vec::push(&mut inp, ctr);
         prev = hmac_sha256(prk, &inp);
-        for_n(prev.len()) { i => when(out.len() < out_len) { Vec::push(&mut out, prev[i]) } };
+        for_n(prev.len()) { i => if(out.len() < out_len) { Vec::push(&mut out, prev[i]) }; };
         ctr = ctr + 1u8
     };
     out
@@ -358,7 +358,7 @@ impl Aes128 {
             let t2 = s[2]; let t6 = s[6]; s[2] = s[10]; s[6] = s[14]; s[10] = t2; s[14] = t6;
             let t15 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t15;
             // MixColumns (rounds 1..9)
-            when(round < 10) {
+            if(round < 10) {
                 for_n(4) { c =>
                     let o = c * 4;
                     let (a0, a1, a2, a3) = (s[o], s[o + 1], s[o + 2], s[o + 3]);
@@ -383,10 +383,10 @@ fn gf128_mul(x: u128, y: u128) -> u128 {
     let r_poly: u128 = shl128(0xe1u128, 120u32);
     for_n(128) { i =>
         let bit = int_and(shr128(x, (127 - i) as u32), 1u128);
-        when(bit != 0u128) { z = int_xor(z, v) };
+        if(bit != 0u128) { z = int_xor(z, v) };
         let lsb = int_and(v, 1u128);
         v = shr128(v, 1u32);
-        when(lsb != 0u128) { v = int_xor(v, r_poly) }
+        if(lsb != 0u128) { v = int_xor(v, r_poly) };
     };
     z
 }
@@ -404,7 +404,7 @@ fn ghash_update(h: u128, y0: u128, data: &Vec<u8>) -> u128 {
         y = gf128_mul(int_xor(y, load_be128(data, bi * 16)), h)
     };
     let rem = data.len() % 16;
-    when(rem > 0) {
+    if(rem > 0) {
         let mut blk = Vec::filled(16, 0u8);
         for_n(rem) { i => blk[i] = data[full * 16 + i] };
         y = gf128_mul(int_xor(y, load_be128(&blk, 0)), h)
@@ -461,13 +461,13 @@ pub fn aes128_gcm_seal(key: &Vec<u8>, nonce: &Vec<u8>, aad: &Vec<u8>, pt: &Vec<u
 }
 
 pub fn aes128_gcm_open(key: &Vec<u8>, nonce: &Vec<u8>, aad: &Vec<u8>, ct_and_tag: &Vec<u8>) -> Option<Vec<u8>> {
-    when(ct_and_tag.len() < 16) { return(None, @aes128_gcm_open) };
+    if(ct_and_tag.len() < 16) { return(None, @aes128_gcm_open) };
     let ct_len = ct_and_tag.len() - 16;
     let ct = slice_bytes(ct_and_tag, 0, ct_len);
     let got_tag = slice_bytes(ct_and_tag, ct_len, 16);
     let aes = Aes128::new(key);
     let exp_tag = aes_gcm_tag(&aes, nonce, aad, &ct);
-    when(not(ct_eq(&got_tag, &exp_tag))) { return(None, @aes128_gcm_open) };
+    if(not(ct_eq(&got_tag, &exp_tag))) { return(None, @aes128_gcm_open) };
     let mut icb = Vec::filled(16, 0u8);
     for_n(12) { i => icb[i] = nonce[i] };
     icb[15] = 2u8;
@@ -579,7 +579,7 @@ pub fn poly1305_mac(key32: &Vec<u8>, msg: &Vec<u8>) -> Vec<u8> {
     let mut g2 = h2 + c; c = shr64(g2, 26u32); g2 = int_and(g2, 0x03ffffffu64);
     let mut g3 = h3 + c; c = shr64(g3, 26u32); g3 = int_and(g3, 0x03ffffffu64);
     let g4 = h4 + c;
-    when(g4 >= 0x04000000u64) {
+    if(g4 >= 0x04000000u64) {
         h0 = g0; h1 = g1; h2 = g2; h3 = g3; h4 = g4 - 0x04000000u64
     };
     // Pack into 128-bit little-endian + add s = key[16..32]
@@ -618,13 +618,13 @@ pub fn chacha20_poly1305_seal(key: &Vec<u8>, nonce: &Vec<u8>, aad: &Vec<u8>, pt:
 }
 
 pub fn chacha20_poly1305_open(key: &Vec<u8>, nonce: &Vec<u8>, aad: &Vec<u8>, ct_and_tag: &Vec<u8>) -> Option<Vec<u8>> {
-    when(ct_and_tag.len() < 16) { return(None, @chacha20_poly1305_open) };
+    if(ct_and_tag.len() < 16) { return(None, @chacha20_poly1305_open) };
     let ct_len = ct_and_tag.len() - 16;
     let ct = slice_bytes(ct_and_tag, 0, ct_len);
     let got_tag = slice_bytes(ct_and_tag, ct_len, 16);
     let otk = slice_bytes(&chacha20_block(key, 0u32, nonce), 0, 32);
     let exp_tag = poly1305_mac(&otk, &poly1305_aead_input(aad, &ct));
-    when(not(ct_eq(&got_tag, &exp_tag))) { return(None, @chacha20_poly1305_open) };
+    if(not(ct_eq(&got_tag, &exp_tag))) { return(None, @chacha20_poly1305_open) };
     Some(chacha20_xor(key, 1u32, nonce, &ct))
 }
 
@@ -716,7 +716,7 @@ fn fe_to_bytes(a0: Fe) -> Vec<u8> {
     q = shr64(a.l2 + q, 51u32);
     q = shr64(a.l3 + q, 51u32);
     q = shr64(a.l4 + q, 51u32);
-    when(q != 0u64) {
+    if(q != 0u64) {
         a.l0 = a.l0 + 19u64;
         let c0 = shr64(a.l0, 51u32); a.l0 = int_and(a.l0, M51); a.l1 = a.l1 + c0;
         let c1 = shr64(a.l1, 51u32); a.l1 = int_and(a.l1, M51); a.l2 = a.l2 + c1;
@@ -809,7 +809,7 @@ pub fn x25519(scalar_in: &Vec<u8>, u_in: &Vec<u8>) -> Vec<u8> {
     for_n(255) { step =>
         let t = 254 - step;
         let kt = int_and(shr8(k[t / 8], (t % 8) as u32), 1u8) != 0u8;
-        when(kt != swap) {
+        if(kt != swap) {
             let tx = x2; x2 = x3; x3 = tx;
             let tz = z2; z2 = z3; z3 = tz
         };
@@ -828,7 +828,7 @@ pub fn x25519(scalar_in: &Vec<u8>, u_in: &Vec<u8>) -> Vec<u8> {
         x2 = fe_mul(aa, bb);
         z2 = fe_mul(e, fe_add(aa, fe_mul(a24, e)))
     };
-    when(swap) {
+    if(swap) {
         let tx = x2; x2 = x3; x3 = tx;
         let tz = z2; z2 = z3; z3 = tz
     };
@@ -882,7 +882,7 @@ fn ed_scalar_mul(pt: ExtPt, scalar32: &Vec<u8>) -> ExtPt {
     let mut cur = pt;
     for_n(256) { i =>
         let bit = int_and(shr8(scalar32[i / 8], (i % 8) as u32), 1u8);
-        when(bit != 0u8) { acc = ed_add(acc, cur) };
+        if(bit != 0u8) { acc = ed_add(acc, cur) };
         cur = ed_double(cur)
     };
     acc
@@ -893,18 +893,18 @@ fn ed_encode_point(p: ExtPt) -> Vec<u8> {
     let x = fe_mul(p.x, zi);
     let y = fe_mul(p.y, zi);
     let mut bs = fe_to_bytes(y);
-    when(fe_is_neg(x)) { bs[31] = int_or(bs[31], 0x80u8) };
+    if(fe_is_neg(x)) { bs[31] = int_or(bs[31], 0x80u8) };
     bs
 }
 
 fn ed_decode_point(bs: &Vec<u8>) -> Option<ExtPt> {
-    when(bs.len() != 32) { return(None, @ed_decode_point) };
+    if(bs.len() != 32) { return(None, @ed_decode_point) };
     let sign = int_and(bs[31], 0x80u8) != 0u8;
     let y = fe_from_bytes(bs);
     // Reject non-canonical y >= p
     let mut y_chk = slice_bytes(bs, 0, 32);
     y_chk[31] = int_and(y_chk[31], 0x7fu8);
-    when(not(ct_eq(&fe_to_bytes(y), &y_chk))) { return(None, @ed_decode_point) };
+    if(not(ct_eq(&fe_to_bytes(y), &y_chk))) { return(None, @ed_decode_point) };
     let y2 = fe_sq(y);
     let u = fe_sub(y2, fe_one());
     let v = fe_add(fe_mul(ed_d(), y2), fe_one());
@@ -915,8 +915,8 @@ fn ed_decode_point(bs: &Vec<u8>) -> Option<ExtPt> {
     if(fe_eq(vx2, u)) { () }
     else if(fe_eq(vx2, fe_neg(u))) { x = fe_mul(x, ed_sqrt_m1()) }
     else { return(None, @ed_decode_point) };
-    when(fe_eq(x, fe_zero()) and { sign }) { return(None, @ed_decode_point) };
-    when(fe_is_neg(x) != sign) { x = fe_neg(x) };
+    if(fe_eq(x, fe_zero()) and { sign }) { return(None, @ed_decode_point) };
+    if(fe_is_neg(x) != sign) { x = fe_neg(x) };
     Some(ExtPt { x: x, y: y, z: fe_one(), t: fe_mul(x, y) })
 }
 
@@ -932,7 +932,7 @@ fn bigint_cmp_le(a: &Vec<u8>, b: &Vec<u8>) -> i32 {
         let i = n - 1 - step;
         let av = if(i < a.len()) { a[i] } else { 0u8 };
         let bv = if(i < b.len()) { b[i] } else { 0u8 };
-        when(av != bv) { return(if(av < bv) { -1i32 } else { 1i32 }, @bigint_cmp_le) }
+        if(av != bv) { return(if(av < bv) { -1i32 } else { 1i32 }, @bigint_cmp_le) };
     };
     0i32
 }
@@ -962,7 +962,7 @@ fn ed_scalar_mod_l(x_le: &Vec<u8>) -> Vec<u8> {
             rem[i] = int_and(v, 255u16) as u8;
             carry = shr16(v, 8u32) as u8
         };
-        when(bigint_cmp_le(&rem, &l) >= 0i32) { bigint_sub_in_place(&mut rem, &l) }
+        if(bigint_cmp_le(&rem, &l) >= 0i32) { bigint_sub_in_place(&mut rem, &l) };
     };
     slice_bytes(&rem, 0, 32)
 }
@@ -1030,12 +1030,12 @@ pub fn ed25519_sign(seed32: &Vec<u8>, msg: &Vec<u8>) -> Vec<u8> {
 }
 
 pub fn ed25519_verify(pub_key: &Vec<u8>, msg: &Vec<u8>, sig: &Vec<u8>) -> Bool {
-    when(pub_key.len() != 32 or { sig.len() != 64 }) { return(false, @ed25519_verify) };
+    if(pub_key.len() != 32 or { sig.len() != 64 }) { return(false, @ed25519_verify) };
     let a_pt = match(ed_decode_point(pub_key)) { Some(p) => p, None => return(false, @ed25519_verify) };
     let r_enc = slice_bytes(sig, 0, 32);
     let r_pt = match(ed_decode_point(&r_enc)) { Some(p) => p, None => return(false, @ed25519_verify) };
     let s = slice_bytes(sig, 32, 32);
-    when(bigint_cmp_le(&s, &ed_l_bytes()) >= 0i32) { return(false, @ed25519_verify) };
+    if(bigint_cmp_le(&s, &ed_l_bytes()) >= 0i32) { return(false, @ed25519_verify) };
 
     let mut k_in = Vec::with_capacity(64 + msg.len());
     push_bytes(&mut k_in, &r_enc);

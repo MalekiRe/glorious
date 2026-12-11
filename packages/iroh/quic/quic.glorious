@@ -38,10 +38,10 @@ pub fn new_reassembler() -> Reassembler {
 }
 
 pub fn reasm_push(r: &mut Reassembler, offset: u64, data: &Vec<u8>, fin: Bool) {
-    when(fin) { r.fin_off = Some(offset + (data.len() as u64)) };
-    when(data.len() > 0) {
+    if(fin) { r.fin_off = Some(offset + (data.len() as u64)) };
+    if(data.len() > 0) {
         let end = offset + (data.len() as u64);
-        when(end > r.next_off) {
+        if(end > r.next_off) {
             if(offset <= r.next_off) {
                 let skip = (r.next_off - offset) as usize;
                 for_n(data.len() - skip) { i => Vec::push(&mut r.ready, data[skip + i]) };
@@ -49,7 +49,7 @@ pub fn reasm_push(r: &mut Reassembler, offset: u64, data: &Vec<u8>, fin: Bool) {
             } else {
                 Vec::push(&mut r.chunks, ReasmChunk { off: offset, data: slice_bytes(data, 0, data.len()) })
             }
-        }
+        };
     };
     // Drain any buffered chunks that are now contiguous
     let mut progress = true;
@@ -73,7 +73,7 @@ pub fn reasm_push(r: &mut Reassembler, offset: u64, data: &Vec<u8>, fin: Bool) {
             }
         }
     };
-    when(r.fin_off) { fo => when(r.next_off >= fo) { r.fin_delivered = true } }
+    if(r.fin_off) { fo => if(r.next_off >= fo) { r.fin_delivered = true }; };
 }
 
 pub fn reasm_take(r: &mut Reassembler) -> Vec<u8> {
@@ -123,15 +123,15 @@ fn new_space() -> PacketSpace {
 }
 
 fn record_rx_pn(sp: &mut PacketSpace, pn: u64, ack_eliciting: Bool) {
-    when(not(sp.has_rx) or { pn > sp.largest_rx_pn }) { sp.largest_rx_pn = pn; sp.has_rx = true };
+    if(not(sp.has_rx) or { pn > sp.largest_rx_pn }) { sp.largest_rx_pn = pn; sp.has_rx = true };
     let mut dup = false;
-    for_n(sp.rx_pns.len()) { i => when(sp.rx_pns[i] == pn) { dup = true } };
-    when(not(dup)) { Vec::push(&mut sp.rx_pns, pn) };
-    when(ack_eliciting) { sp.ack_needed = true }
+    for_n(sp.rx_pns.len()) { i => if(sp.rx_pns[i] == pn) { dup = true }; };
+    if(not(dup)) { Vec::push(&mut sp.rx_pns, pn) };
+    if(ack_eliciting) { sp.ack_needed = true };
 }
 
 fn build_ack_frame(sp: &PacketSpace) -> Option<Frame> {
-    when(not(sp.has_rx) or { sp.rx_pns.len() == 0 }) { return(None, @build_ack_frame) };
+    if(not(sp.has_rx) or { sp.rx_pns.len() == 0 }) { return(None, @build_ack_frame) };
     // Sort received PNs descending (insertion sort on small ACK history)
     let mut pns = Vec::with_capacity(sp.rx_pns.len());
     for_n(sp.rx_pns.len()) { i => Vec::push(&mut pns, sp.rx_pns[i]) };
@@ -165,16 +165,16 @@ fn build_ack_frame(sp: &PacketSpace) -> Option<Frame> {
 }
 
 fn ack_contains(largest: u64, first_range: u64, ranges: &Vec<AckRange>, pn: u64) -> Bool {
-    when(pn > largest) { return(false, @ack_contains) };
+    if(pn > largest) { return(false, @ack_contains) };
     let mut hi = largest;
     let mut lo = if(largest >= first_range) { largest - first_range } else { 0u64 };
-    when(pn >= lo and { pn <= hi }) { return(true, @ack_contains) };
+    if(pn >= lo and { pn <= hi }) { return(true, @ack_contains) };
     for_n(ranges.len()) { i =>
         let step = ranges[i].gap + 2u64;
-        when(lo < step) { return(false, @ack_contains) };
+        if(lo < step) { return(false, @ack_contains) };
         hi = lo - step;
         lo = if(hi >= ranges[i].len) { hi - ranges[i].len } else { 0u64 };
-        when(pn >= lo and { pn <= hi }) { return(true, @ack_contains) }
+        if(pn >= lo and { pn <= hi }) { return(true, @ack_contains) };
     };
     false
 }
@@ -368,7 +368,7 @@ pub fn new_quic_server(
 }
 
 fn find_or_create_stream(c: &mut QuicConn, sid: u64) -> usize {
-    for_n(c.streams.len()) { i => when(c.streams[i].id == sid) { return(i, @find_or_create_stream) } };
+    for_n(c.streams.len()) { i => if(c.streams[i].id == sid) { return(i, @find_or_create_stream) }; };
     let idx = c.streams.len();
     Vec::push(&mut c.streams, new_stream_state(sid, 262144u64, 262144u64));
     idx
@@ -391,7 +391,7 @@ pub fn quic_open_uni(c: &mut QuicConn) -> u64 {
 pub fn quic_stream_send(c: &mut QuicConn, sid: u64, data: &Vec<u8>, fin: Bool) {
     let idx = find_or_create_stream(c, sid);
     push_bytes(&mut c.streams[idx].send_buf, data);
-    when(fin) { c.streams[idx].send_fin = true }
+    if(fin) { c.streams[idx].send_fin = true };
 }
 
 pub fn quic_stream_recv(c: &mut QuicConn, sid: u64) -> (Vec<u8>, Bool) {
@@ -406,7 +406,7 @@ pub fn quic_send_datagram(c: &mut QuicConn, data: &Vec<u8>) {
 }
 
 pub fn quic_recv_datagram(c: &mut QuicConn) -> Option<Vec<u8>> {
-    when(c.rx_datagrams.len() == 0) { return(None, @quic_recv_datagram) };
+    if(c.rx_datagrams.len() == 0) { return(None, @quic_recv_datagram) };
     let out = slice_bytes(&c.rx_datagrams[0], 0, c.rx_datagrams[0].len());
     let mut rest: Vec<Vec<u8>> = Vec::with_capacity(c.rx_datagrams.len() - 1);
     for_n(c.rx_datagrams.len() - 1) { i => Vec::push(&mut rest, slice_bytes(&c.rx_datagrams[i + 1], 0, c.rx_datagrams[i + 1].len())) };
@@ -421,7 +421,7 @@ pub fn quic_start_path_challenge(c: &mut QuicConn, token8: &Vec<u8>) {
 }
 
 pub fn quic_close(c: &mut QuicConn, err_code: u64, reason: &str) {
-    when(not(c.closed)) {
+    if(not(c.closed)) {
         c.closed = true;
         c.close_err = err_code;
         c.close_reason = String::from(reason);
@@ -429,7 +429,7 @@ pub fn quic_close(c: &mut QuicConn, err_code: u64, reason: &str) {
         let mut rvec = Vec::with_capacity(rb.len());
         for_n(rb.len()) { i => Vec::push(&mut rvec, rb[i]) };
         Vec::push(&mut c.pending_control, Frame::ConnectionClose(true, err_code, 0u64, rvec))
-    }
+    };
 }
 
 fn apply_tls_output(c: &mut QuicConn, out: TlsOutput) {
@@ -438,26 +438,26 @@ fn apply_tls_output(c: &mut QuicConn, out: TlsOutput) {
         hs_send_keys, hs_recv_keys, app_send_keys, app_recv_keys,
         handshake_complete, peer_node_id, negotiated_alpn, peer_tp, error
     } = out;
-    when(not(error.is_empty())) {
+    if(not(error.is_empty())) {
         quic_close(c, 0x128u64, error.as_str());
         return((), @apply_tls_output)
     };
-    when(initial_crypto.len() > 0) { push_bytes(&mut c.spaces[SPACE_INITIAL].crypto_tx_buf, &initial_crypto) };
-    when(handshake_crypto.len() > 0) { push_bytes(&mut c.spaces[SPACE_HANDSHAKE].crypto_tx_buf, &handshake_crypto) };
-    when(hs_send_keys) { k => c.spaces[SPACE_HANDSHAKE].send_keys = Some(k) };
-    when(hs_recv_keys) { k => c.spaces[SPACE_HANDSHAKE].recv_keys = Some(k) };
-    when(app_send_keys) { k => c.spaces[SPACE_APP].send_keys = Some(k) };
-    when(app_recv_keys) { k => c.spaces[SPACE_APP].recv_keys = Some(k) };
-    when(peer_tp) { tp => c.max_data_remote = tp.initial_max_data };
-    when(handshake_complete) {
+    if(initial_crypto.len() > 0) { push_bytes(&mut c.spaces[SPACE_INITIAL].crypto_tx_buf, &initial_crypto) };
+    if(handshake_crypto.len() > 0) { push_bytes(&mut c.spaces[SPACE_HANDSHAKE].crypto_tx_buf, &handshake_crypto) };
+    if(hs_send_keys) { k => c.spaces[SPACE_HANDSHAKE].send_keys = Some(k) };
+    if(hs_recv_keys) { k => c.spaces[SPACE_HANDSHAKE].recv_keys = Some(k) };
+    if(app_send_keys) { k => c.spaces[SPACE_APP].send_keys = Some(k) };
+    if(app_recv_keys) { k => c.spaces[SPACE_APP].recv_keys = Some(k) };
+    if(peer_tp) { tp => c.max_data_remote = tp.initial_max_data };
+    if(handshake_complete) {
         c.established = true;
-        when(peer_node_id) { nid => c.peer_node_id = nid };
+        if(peer_node_id) { nid => c.peer_node_id = nid };
         c.negotiated_alpn = negotiated_alpn;
-        when(c.is_server and { not(c.handshake_done_sent) }) {
+        if(c.is_server and { not(c.handshake_done_sent) }) {
             c.handshake_done_sent = true;
             Vec::push(&mut c.pending_control, Frame::HandshakeDone)
-        }
-    }
+        };
+    };
 }
 
 fn update_rtt(c: &mut QuicConn, sample_ms: i64) {
@@ -465,7 +465,7 @@ fn update_rtt(c: &mut QuicConn, sample_ms: i64) {
     if(not(c.has_rtt)) {
         c.srtt_ms = s; c.rttvar_ms = s / 2; c.min_rtt_ms = s; c.has_rtt = true
     } else {
-        when(s < c.min_rtt_ms) { c.min_rtt_ms = s };
+        if(s < c.min_rtt_ms) { c.min_rtt_ms = s };
         let diff = if(c.srtt_ms > s) { c.srtt_ms - s } else { s - c.srtt_ms };
         c.rttvar_ms = (3 * c.rttvar_ms + diff) / 4;
         c.srtt_ms = (7 * c.srtt_ms + s) / 8
@@ -490,7 +490,7 @@ fn mark_sent_lost(sp: &mut PacketSpace, i: usize) -> (usize, usize) {
     let mut to_re: Vec<Frame> = Vec::new();
     for_n(sent_item.frames.len()) { fi =>
         let fr = &sent_item.frames[fi];
-        when(is_retransmittable(fr)) { Vec::push(&mut to_re, clone_frame(fr)) }
+        if(is_retransmittable(fr)) { Vec::push(&mut to_re, clone_frame(fr)) };
     };
     let n_re = to_re.len();
     for_n(n_re) { fi =>
@@ -505,7 +505,7 @@ fn process_ack(c: &mut QuicConn, sp_idx: usize, largest: u64, first_range: u64, 
     let mut acked_bytes = 0usize;
     let mut lost_bytes = 0usize;
     let mut newly_lost = false;
-    when(not(c.spaces[sp_idx].has_acked) or { largest > c.spaces[sp_idx].largest_acked }) {
+    if(not(c.spaces[sp_idx].has_acked) or { largest > c.spaces[sp_idx].largest_acked }) {
         c.spaces[sp_idx].largest_acked = largest;
         c.spaces[sp_idx].has_acked = true
     };
@@ -519,13 +519,13 @@ fn process_ack(c: &mut QuicConn, sp_idx: usize, largest: u64, first_range: u64, 
             let s = &c.spaces[sp_idx].sent[i];
             (s.acked, s.lost, s.pn, s.sent_ms, s.size)
         };
-        when(not(is_acked) and { not(is_lost) }) {
+        if(not(is_acked) and { not(is_lost) }) {
             let la = c.spaces[sp_idx].largest_acked;
             if(ack_contains(largest, first_range, ranges, pn)) {
                 let sp = &mut c.spaces[sp_idx];
                 sp.sent[i].acked = true;
                 acked_bytes = acked_bytes + sz;
-                when(pn == largest) { newly_acked_largest_sent_ms = sm };
+                if(pn == largest) { newly_acked_largest_sent_ms = sm };
                 ()
             } else if(pn + 3u64 <= la or { (now_ms - sm) > loss_delay and { pn < la } }) {
                 let (lsz, n_re) = mark_sent_lost(&mut c.spaces[sp_idx], i);
@@ -533,24 +533,24 @@ fn process_ack(c: &mut QuicConn, sp_idx: usize, largest: u64, first_range: u64, 
                 c.stats_retransmits = c.stats_retransmits + n_re;
                 newly_lost = true
             } else { () }
-        }
+        };
     };
     let freed = acked_bytes + lost_bytes;
     c.bytes_in_flight = if(c.bytes_in_flight > freed) { c.bytes_in_flight - freed } else { 0 };
-    when(newly_acked_largest_sent_ms >= 0) {
+    if(newly_acked_largest_sent_ms >= 0) {
         update_rtt(c, now_ms - newly_acked_largest_sent_ms);
         c.pto_count = 0
     };
     // RFC 9002 §7 NewReno congestion window update
-    when(acked_bytes > 0) {
+    if(acked_bytes > 0) {
         if(c.cwnd < c.ssthresh) { c.cwnd = c.cwnd + acked_bytes }
         else { c.cwnd = c.cwnd + ((1200 * acked_bytes) / c.cwnd) + 1 }
     };
-    when(newly_lost) {
+    if(newly_lost) {
         let half = c.cwnd / 2;
         c.ssthresh = if(half < MIN_CWND) { MIN_CWND } else { half };
         c.cwnd = c.ssthresh
-    }
+    };
 }
 
 // Process a received UDP datagram (supports coalesced QUIC packets in a single datagram!)
@@ -562,7 +562,7 @@ pub fn quic_on_datagram(c: &mut QuicConn, datagram: &Vec<u8>, now_ms: i64) -> Bo
         let (ptype, _) = match(peek_packet_header(datagram, offset, c.local_cid.len())) {
             Some(v) => v, None => { keep = false; (PKT_1RTT, Vec::new()) }
         };
-        when(keep) {
+        if(keep) {
             let sp_idx = if(ptype == PKT_INITIAL) { SPACE_INITIAL } else if(ptype == PKT_HANDSHAKE) { SPACE_HANDSHAKE } else { SPACE_APP };
             let dec_opt = {
                 let lrx = c.spaces[sp_idx].largest_rx_pn;
@@ -579,10 +579,10 @@ pub fn quic_on_datagram(c: &mut QuicConn, datagram: &Vec<u8>, now_ms: i64) -> Bo
                 c.stats_rx_pkts = c.stats_rx_pkts + 1;
                 offset = pkt.next_offset;
                 // Adopt server's chosen SCID on first server Initial packet (RFC 9000 §7.2)
-                when(not(c.is_server) and { ptype == PKT_INITIAL } and { pkt.scid.len() > 0 }) {
+                if(not(c.is_server) and { ptype == PKT_INITIAL } and { pkt.scid.len() > 0 }) {
                     c.remote_cid = slice_bytes(&pkt.scid, 0, pkt.scid.len())
                 };
-                when(decode_frames(&pkt.payload)) { frames =>
+                if(decode_frames(&pkt.payload)) { frames =>
                     let mut ack_eliciting = false;
                     for_n(frames.len()) { fi =>
                         match(&frames[fi]) {
@@ -594,35 +594,35 @@ pub fn quic_on_datagram(c: &mut QuicConn, datagram: &Vec<u8>, now_ms: i64) -> Bo
                                 ack_eliciting = true;
                                 reasm_push(&mut c.spaces[sp_idx].crypto_rx, *coff, data, false);
                                 let ready = reasm_take(&mut c.spaces[sp_idx].crypto_rx);
-                                when(ready.len() > 0) {
+                                if(ready.len() > 0) {
                                     let lvl = if(sp_idx == SPACE_INITIAL) { 0u8 } else { 2u8 };
                                     let tout = tls_process_crypto(&mut c.tls, lvl, &ready);
                                     apply_tls_output(c, tout)
-                                },
+                                };,
                             Frame::Stream(stream_id, soff, fin, data) =>
                                 ack_eliciting = true;
                                 let sidx = find_or_create_stream(c, *stream_id);
                                 reasm_push(&mut c.streams[sidx].recv, *soff, data, *fin);
                                 c.data_recv_total = c.data_recv_total + (data.len() as u64);
-                                when(c.data_recv_total + 131072u64 > c.max_data_local) {
+                                if(c.data_recv_total + 131072u64 > c.max_data_local) {
                                     c.max_data_local = c.max_data_local + 524288u64;
                                     Vec::push(&mut c.pending_control, Frame::MaxData(c.max_data_local))
-                                },
+                                };,
                             Frame::MaxData(m) =>
                                 ack_eliciting = true;
-                                when(*m > c.max_data_remote) { c.max_data_remote = *m },
+                                if(*m > c.max_data_remote) { c.max_data_remote = *m };,
                             Frame::MaxStreamData(stream_id, max) =>
                                 ack_eliciting = true;
                                 let sidx = find_or_create_stream(c, *stream_id);
-                                when(*max > c.streams[sidx].max_send) { c.streams[sidx].max_send = *max },
+                                if(*max > c.streams[sidx].max_send) { c.streams[sidx].max_send = *max };,
                             Frame::PathChallenge(tok) =>
                                 ack_eliciting = true;
                                 Vec::push(&mut c.pending_control, Frame::PathResponse(slice_bytes(tok, 0, tok.len()))),
                             Frame::PathResponse(tok) =>
                                 ack_eliciting = true;
-                                when(c.pending_path_challenge.len() == 8 and { ct_eq(&c.pending_path_challenge, tok) }) {
+                                if(c.pending_path_challenge.len() == 8 and { ct_eq(&c.pending_path_challenge, tok) }) {
                                     c.path_validated = true
-                                },
+                                };,
                             Frame::HandshakeDone =>
                                 ack_eliciting = true;
                                 c.established = true,
@@ -639,9 +639,9 @@ pub fn quic_on_datagram(c: &mut QuicConn, datagram: &Vec<u8>, now_ms: i64) -> Bo
                         }
                     };
                     record_rx_pn(&mut c.spaces[sp_idx], pkt.pn, ack_eliciting)
-                }
+                };
             }
-        }
+        };
     };
     any_ok
 }
@@ -653,7 +653,7 @@ pub fn quic_on_timeout(c: &mut QuicConn, now_ms: i64) {
         let mult = if(c.pto_count == 0) { 1 } else if(c.pto_count == 1) { 2 } else { 4 };
         base * mult
     };
-    when(now_ms - c.last_tx_ms < pto) { return((), @quic_on_timeout) };
+    if(now_ms - c.last_tx_ms < pto) { return((), @quic_on_timeout) };
     let mut requeued = false;
     for_n(3) { sp_idx =>
         let n = c.spaces[sp_idx].sent.len();
@@ -662,15 +662,15 @@ pub fn quic_on_timeout(c: &mut QuicConn, now_ms: i64) {
                 let s = &c.spaces[sp_idx].sent[i];
                 (s.acked, s.lost, s.ack_eliciting, s.sent_ms)
             };
-            when(not(is_acked) and { not(is_lost) } and { is_ae } and { now_ms - sm >= pto }) {
+            if(not(is_acked) and { not(is_lost) } and { is_ae } and { now_ms - sm >= pto }) {
                 let (sz, n_re) = mark_sent_lost(&mut c.spaces[sp_idx], i);
                 c.bytes_in_flight = if(c.bytes_in_flight > sz) { c.bytes_in_flight - sz } else { 0 };
                 c.stats_retransmits = c.stats_retransmits + n_re;
-                when(n_re > 0) { requeued = true }
-            }
+                if(n_re > 0) { requeued = true };
+            };
         }
     };
-    when(requeued) { c.pto_count = c.pto_count + 1 }
+    if(requeued) { c.pto_count = c.pto_count + 1 };
 }
 
 // Emit all ready outbound UDP datagrams (coalescing Initial + Handshake when possible)
@@ -680,19 +680,19 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
 
     // 1. Initial & Handshake spaces (coalesced into a single datagram per RFC 9000 §12.2)
     for_n(2) { sp_idx =>
-        when(c.spaces[sp_idx].send_keys.is_some()) {
+        if(c.spaces[sp_idx].send_keys.is_some()) {
             let mut keep = true;
             while({ keep }) {
                 let mut frames: Vec<Frame> = Vec::new();
                 let mut payload: Vec<u8> = Vec::new();
                 let mut ack_eliciting = false;
 
-                when(c.spaces[sp_idx].ack_needed) {
-                    when(build_ack_frame(&c.spaces[sp_idx])) { af =>
+                if(c.spaces[sp_idx].ack_needed) {
+                    if(build_ack_frame(&c.spaces[sp_idx])) { af =>
                         encode_frame(&mut payload, &af);
                         Vec::push(&mut frames, af);
                         c.spaces[sp_idx].ack_needed = false
-                    }
+                    };
                 };
                 // Retransmit lost CRYPTO frames first
                 while({ c.spaces[sp_idx].retransmit_frames.len() > 0 and { payload.len() < 900 } }) {
@@ -703,7 +703,7 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                 };
                 // New CRYPTO bytes
                 let tx_len = c.spaces[sp_idx].crypto_tx_buf.len() as u64;
-                when(c.spaces[sp_idx].crypto_tx_sent < tx_len and { payload.len() < MAX_PACKET_PAYLOAD }) {
+                if(c.spaces[sp_idx].crypto_tx_sent < tx_len and { payload.len() < MAX_PACKET_PAYLOAD }) {
                     let rem = (tx_len - c.spaces[sp_idx].crypto_tx_sent) as usize;
                     let room = MAX_PACKET_PAYLOAD - payload.len() - 16;
                     let take = if(rem < room) { rem } else { room };
@@ -732,7 +732,7 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                         None => Vec::new()
                     };
                     let psz = pkt.len();
-                    when(ack_eliciting) { c.bytes_in_flight = c.bytes_in_flight + psz };
+                    if(ack_eliciting) { c.bytes_in_flight = c.bytes_in_flight + psz };
                     Vec::push(&mut c.spaces[sp_idx].sent, SentPacket {
                         pn: pn, sent_ms: now_ms, size: psz, ack_eliciting: ack_eliciting,
                         acked: false, lost: false, frames: frames
@@ -742,32 +742,32 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                     if(coalesced.len() + pkt.len() <= 1280) {
                         push_bytes(&mut coalesced, &pkt)
                     } else {
-                        when(coalesced.len() > 0) { Vec::push(&mut out_dgrams, coalesced); coalesced = Vec::new() };
+                        if(coalesced.len() > 0) { Vec::push(&mut out_dgrams, coalesced); coalesced = Vec::new() };
                         Vec::push(&mut out_dgrams, pkt)
                     };
-                    when(c.spaces[sp_idx].crypto_tx_sent >= (c.spaces[sp_idx].crypto_tx_buf.len() as u64) and { c.spaces[sp_idx].retransmit_frames.len() == 0 }) {
+                    if(c.spaces[sp_idx].crypto_tx_sent >= (c.spaces[sp_idx].crypto_tx_buf.len() as u64) and { c.spaces[sp_idx].retransmit_frames.len() == 0 }) {
                         keep = false
-                    }
+                    };
                 }
             }
-        }
+        };
     };
-    when(coalesced.len() > 0) { Vec::push(&mut out_dgrams, coalesced) };
+    if(coalesced.len() > 0) { Vec::push(&mut out_dgrams, coalesced) };
 
     // 2. 1-RTT ApplicationData space (respecting cwnd & flow control)
-    when(c.spaces[SPACE_APP].send_keys.is_some()) {
+    if(c.spaces[SPACE_APP].send_keys.is_some()) {
         let mut budget = 16usize;
         while({ budget > 0 }) {
             let mut frames: Vec<Frame> = Vec::new();
             let mut payload: Vec<u8> = Vec::new();
             let mut ack_eliciting = false;
 
-            when(c.spaces[SPACE_APP].ack_needed) {
-                when(build_ack_frame(&c.spaces[SPACE_APP])) { af =>
+            if(c.spaces[SPACE_APP].ack_needed) {
+                if(build_ack_frame(&c.spaces[SPACE_APP])) { af =>
                     encode_frame(&mut payload, &af);
                     Vec::push(&mut frames, af);
                     c.spaces[SPACE_APP].ack_needed = false
-                }
+                };
             };
             // Control frames (HandshakeDone, MaxData, PathChallenge/Response, ConnectionClose)
             while({ c.pending_control.len() > 0 and { payload.len() < 900 } }) {
@@ -795,12 +795,12 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                 ack_eliciting = true
             };
             // Multiplexed STREAM frames (cwnd & flow-control gated)
-            when(c.bytes_in_flight < c.cwnd and { c.data_sent_total < c.max_data_remote }) {
+            if(c.bytes_in_flight < c.cwnd and { c.data_sent_total < c.max_data_remote }) {
                 for_n(c.streams.len()) { si =>
-                    when(payload.len() + 32 < MAX_PACKET_PAYLOAD) {
+                    if(payload.len() + 32 < MAX_PACKET_PAYLOAD) {
                         let avail = c.streams[si].send_buf.len();
                         let need_fin = c.streams[si].send_fin and { not(c.streams[si].fin_queued) };
-                        when(avail > 0 or { need_fin }) {
+                        if(avail > 0 or { need_fin }) {
                             let room = MAX_PACKET_PAYLOAD - payload.len() - 24;
                             let fc_rem = (c.max_data_remote - c.data_sent_total) as usize;
                             let take0 = if(avail < room) { avail } else { room };
@@ -809,15 +809,15 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                             let leftover = slice_bytes(&c.streams[si].send_buf, take, avail - take);
                             c.streams[si].send_buf = leftover;
                             let fin_now = need_fin and { c.streams[si].send_buf.len() == 0 };
-                            when(fin_now) { c.streams[si].fin_queued = true };
+                            if(fin_now) { c.streams[si].fin_queued = true };
                             let sf = Frame::Stream(c.streams[si].id, c.streams[si].send_off, fin_now, chunk);
                             c.streams[si].send_off = c.streams[si].send_off + (take as u64);
                             c.data_sent_total = c.data_sent_total + (take as u64);
                             encode_frame(&mut payload, &sf);
                             Vec::push(&mut frames, sf);
                             ack_eliciting = true
-                        }
-                    }
+                        };
+                    };
                 }
             };
 
@@ -832,7 +832,7 @@ pub fn quic_poll_transmit(c: &mut QuicConn, now_ms: i64) -> Vec<Vec<u8>> {
                     None => Vec::new()
                 };
                 let psz = pkt.len();
-                when(ack_eliciting) { c.bytes_in_flight = c.bytes_in_flight + psz };
+                if(ack_eliciting) { c.bytes_in_flight = c.bytes_in_flight + psz };
                 Vec::push(&mut c.spaces[SPACE_APP].sent, SentPacket {
                     pn: pn, sent_ms: now_ms, size: psz, ack_eliciting: ack_eliciting,
                     acked: false, lost: false, frames: frames

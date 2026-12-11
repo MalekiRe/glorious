@@ -173,7 +173,7 @@ fn read_cstr(ptr: usize) -> String {
         let mut i = 0usize;
         loop {
             let b = unsafe { ptr_read<u8>(ptr + i, 8) };
-            when(b == 0u8) { return(match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }, @read_cstr) };
+            if(b == 0u8) { return(match(String::from_utf8(out)) { Ok(s) => s, Err(_) => String::new() }, @read_cstr) };
             Vec::push(&mut out, b);
             i = i + 1
         };
@@ -260,12 +260,12 @@ impl NativeActivity {
     }
 
     pub fn set_instance(self: Self, ptr: usize) {
-        when(self.raw != 0) { unsafe { ptr_write(self.raw + ACT_OFF_INSTANCE, 64, ptr) } }
+        if(self.raw != 0) { unsafe { ptr_write(self.raw + ACT_OFF_INSTANCE, 64, ptr) } };
     }
 
     pub fn set_callback(self: Self, offset: usize, fn_ptr: usize) {
         let cbs = self.callbacks_ptr();
-        when(cbs != 0) { unsafe { ptr_write(cbs + offset, 64, fn_ptr) } }
+        if(cbs != 0) { unsafe { ptr_write(cbs + offset, 64, fn_ptr) } };
     }
 
     pub fn set_on_start(self: Self, fn_ptr: usize) { self.set_callback(CB_OFF_ON_START, fn_ptr) }
@@ -368,7 +368,7 @@ pub fn get_display_config(mgr: AssetManager) -> DisplayConfig {
     if(cfg == 0) {
         DisplayConfig { density_dpi: 160i32, density_scale: 1.0f32, screen_width_dp: 0i32, screen_height_dp: 0i32, orientation: 0i32, sdk_version: 0i32 }
     } else {
-        when(mgr.raw != 0) { unsafe { AConfiguration_fromAssetManager(cfg, mgr.raw) } };
+        if(mgr.raw != 0) { unsafe { AConfiguration_fromAssetManager(cfg, mgr.raw) } };
         let raw_dpi = unsafe { AConfiguration_getDensity(cfg) };
         let dpi = if(raw_dpi <= 0i32 or { raw_dpi >= 65534i32 }) { 160i32 } else { raw_dpi };
         let out = DisplayConfig {
@@ -468,7 +468,7 @@ pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
 
 pub fn put_pixel_rgba(buf: &mut LockedBuffer, x: i32, y: i32, rgba: u32) {
     let is_4bpp = buf.format == WINDOW_FORMAT_RGBA_8888 or { buf.format == WINDOW_FORMAT_RGBX_8888 };
-    when(
+    if(
         is_4bpp
         and { buf.stride >= buf.width }
         and { x >= 0i32 }
@@ -479,7 +479,7 @@ pub fn put_pixel_rgba(buf: &mut LockedBuffer, x: i32, y: i32, rgba: u32) {
     ) {
         let off = ((y as usize) * (buf.stride as usize) + (x as usize)) * 4usize;
         unsafe { ptr_write(buf.bits + off, 32, rgba) }
-    }
+    };
 }
 
 pub fn put_pixel(buf: &mut LockedBuffer, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
@@ -491,25 +491,25 @@ pub fn clear_buffer(buf: &mut LockedBuffer, rgba: u32) {
 }
 
 pub fn draw_hline(buf: &mut LockedBuffer, x0: i32, x1: i32, y: i32, rgba: u32) {
-    when(y >= 0i32 and { y < buf.height }) {
+    if(y >= 0i32 and { y < buf.height }) {
         let mut x = if(x0 < 0i32) { 0i32 } else { x0 };
         let hi = if(x1 > buf.width) { buf.width } else { x1 };
         while({ x < hi }) {
             put_pixel_rgba(buf, x, y, rgba);
             x = x + 1i32
         }
-    }
+    };
 }
 
 pub fn draw_vline(buf: &mut LockedBuffer, x: i32, y0: i32, y1: i32, rgba: u32) {
-    when(x >= 0i32 and { x < buf.width }) {
+    if(x >= 0i32 and { x < buf.width }) {
         let mut y = if(y0 < 0i32) { 0i32 } else { y0 };
         let hi = if(y1 > buf.height) { buf.height } else { y1 };
         while({ y < hi }) {
             put_pixel_rgba(buf, x, y, rgba);
             y = y + 1i32
         }
-    }
+    };
 }
 
 pub fn fill_rect(buf: &mut LockedBuffer, x0: i32, y0: i32, w: i32, h: i32, rgba: u32) {
@@ -537,7 +537,7 @@ impl Use<[0, *]> for Looper {}
 impl Looper {
     pub fn prepare(opts: i32) -> Looper { Looper { raw: unsafe { ALooper_prepare(opts) } } }
     pub fn poll_once(timeout_ms: i32) -> i32 { unsafe { ALooper_pollOnce(timeout_ms, 0usize, 0usize, 0usize) } }
-    pub fn wake(self: Self) { when(self.raw != 0) { unsafe { ALooper_wake(self.raw) } } }
+    pub fn wake(self: Self) { if(self.raw != 0) { unsafe { ALooper_wake(self.raw) } }; }
 }
 
 pub struct InputQueue { pub raw: usize }

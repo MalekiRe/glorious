@@ -59,19 +59,19 @@ pub fn encode_node_ticket(addr: &NodeAddr) -> String {
 }
 
 pub fn decode_node_ticket(ticket: &str) -> Option<NodeAddr> {
-    when(not(ticket.starts_with("iroh1:"))) { return(None, @decode_node_ticket) };
+    if(not(ticket.starts_with("iroh1:"))) { return(None, @decode_node_ticket) };
     let body = ticket.slice(6, ticket.len());
     let bs = body.as_bytes();
     let mut parts: Vec<String> = Vec::new();
     let mut start = 0usize;
     for_n(bs.len()) { i =>
-        when(bs[i] == 124u8) { // '|'
+        if(bs[i] == 124u8) { // '|'
             Vec::push(&mut parts, String::from(body.slice(start, i)));
             start = i + 1
-        }
+        };
     };
     Vec::push(&mut parts, String::from(body.slice(start, bs.len())));
-    when(parts.len() < 2 or { parts[0].len() != 64 }) { return(None, @decode_node_ticket) };
+    if(parts.len() < 2 or { parts[0].len() != 64 }) { return(None, @decode_node_ticket) };
     let nid = NodeId { bytes: from_hex(parts[0].as_str()) };
     let relay = String::from(parts[1].as_str());
     let mut addrs: Vec<String> = Vec::new();
@@ -139,16 +139,16 @@ pub fn drive_handshake(cli: &mut QuicConn, srv: &mut QuicConn, max_steps: usize)
         let mut drained = true;
         while({ drained }) {
             drained = false;
-            when(link_recv(true)) { d =>
+            if(link_recv(true)) { d =>
                 discard(quic_on_datagram(srv, &d, link_now_ms()));
                 drained = true
             };
-            when(link_recv(false)) { d =>
+            if(link_recv(false)) { d =>
                 discard(quic_on_datagram(cli, &d, link_now_ms()));
                 drained = true
-            }
+            };
         };
-        when(cli.established and { srv.established }) { return(true, @drive_handshake) }
+        if(cli.established and { srv.established }) { return(true, @drive_handshake) };
     };
     cli.established and { srv.established }
 }
@@ -165,8 +165,8 @@ pub fn pump_once(cli: &mut QuicConn, srv: &mut QuicConn) / {IrohLink} {
     let mut more = true;
     while({ more }) {
         more = false;
-        when(link_recv(true)) { d => discard(quic_on_datagram(srv, &d, link_now_ms())); more = true };
-        when(link_recv(false)) { d => discard(quic_on_datagram(cli, &d, link_now_ms())); more = true }
+        if(link_recv(true)) { d => discard(quic_on_datagram(srv, &d, link_now_ms())); more = true };
+        if(link_recv(false)) { d => discard(quic_on_datagram(cli, &d, link_now_ms())); more = true };
     }
 }
 
@@ -258,13 +258,13 @@ pub fn run_sim_network<T>(
                 let target_id = if(for_server) { srv_node_id } else { cli_node_id };
                 let frames = relay_poll(&mut relay, target_id);
                 for_n(frames.len()) { fi =>
-                    when(decode_relay_frame(&frames[fi], 0)) { (rf, _) =>
+                    if(decode_relay_frame(&frames[fi], 0)) { (rf, _) =>
                         match(rf) {
                             RelayFrame::RecvPacket(_, data) =>
                                 if(for_server) { Vec::push(&mut to_srv, data) } else { Vec::push(&mut to_cli, data) },
                             _ => ()
                         }
-                    }
+                    };
                 }
             } else { () };
             let q = if(for_server) { &mut to_srv } else { &mut to_cli };
@@ -275,7 +275,7 @@ pub fn run_sim_network<T>(
                 let pick = if(q.len() >= 2 and { seq % 5 == 0 }) { stats.reordered_pkts = stats.reordered_pkts + 1; 1 } else { 0 };
                 let pkt = slice_bytes(&q[pick], 0, q[pick].len());
                 let mut rest: Vec<Vec<u8>> = Vec::with_capacity(q.len() - 1);
-                for_n(q.len()) { i => when(i != pick) { Vec::push(&mut rest, slice_bytes(&q[i], 0, q[i].len())) } };
+                for_n(q.len()) { i => if(i != pick) { Vec::push(&mut rest, slice_bytes(&q[i], 0, q[i].len())) }; };
                 *q = rest;
                 Some(pkt)
             };
@@ -311,7 +311,7 @@ pub fn router_alpns(r: &Router) -> Vec<String> {
 }
 
 pub fn router_resolve(r: &Router, alpn: &str) -> Option<usize> {
-    for_n(r.routes.len()) { i => when(r.routes[i].alpn.as_str() == alpn) { return(Some(r.routes[i].tag), @router_resolve) } };
+    for_n(r.routes.len()) { i => if(r.routes[i].alpn.as_str() == alpn) { return(Some(r.routes[i].tag), @router_resolve) }; };
     None
 }
 
@@ -344,7 +344,7 @@ pub fn perform_disco_hole_punch(
     let mut my_addrs = Vec::new();
     Vec::push(&mut my_addrs, PeerEndpoint { ip: slice_bytes(cli_pub_ip, 0, 4), port: cli_pub_port });
     let cmm_pkt = disco_seal(&cli_x_pk, cli_x_sk, &srv_x_pk, &nonce1, &DiscoMessage::CallMeMaybe(my_addrs));
-    when(not(is_disco_packet(&cmm_pkt))) { return(false, @perform_disco_hole_punch) };
+    if(not(is_disco_packet(&cmm_pkt))) { return(false, @perform_disco_hole_punch) };
     let srv_got_cmm = match(disco_open(srv_x_sk, &cmm_pkt)) {
         Some((_, dm)) => match(dm) {
             DiscoMessage::CallMeMaybe(addrs) => addrs.len() == 1 and { addrs[0].port == cli_pub_port },
@@ -352,7 +352,7 @@ pub fn perform_disco_hole_punch(
         },
         None => false
     };
-    when(not(srv_got_cmm)) { return(false, @perform_disco_hole_punch) };
+    if(not(srv_got_cmm)) { return(false, @perform_disco_hole_punch) };
 
     // 2. Client punches UDP hole with DISCO Ping directly to Server's public IP:port
     let ping_pkt = disco_seal(&cli_x_pk, cli_x_sk, &srv_x_pk, &nonce2, &DiscoMessage::Ping(
@@ -366,7 +366,7 @@ pub fn perform_disco_hole_punch(
         },
         None => false
     };
-    when(not(srv_got_ping)) { return(false, @perform_disco_hole_punch) };
+    if(not(srv_got_ping)) { return(false, @perform_disco_hole_punch) };
 
     // 3. Server replies directly with DISCO Pong confirming observed client endpoint -> Direct UDP path open!
     let pong_pkt = disco_seal(&srv_x_pk, srv_x_sk, &cli_x_pk, &nonce3, &DiscoMessage::Pong(

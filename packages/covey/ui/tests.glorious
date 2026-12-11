@@ -42,10 +42,10 @@ use raster::{
 };
 
 fn assert_true(cond: Bool, msg: &str) / Console {
-    when(not(cond)) {
+    if(not(cond)) {
         say(msg);
         abort("ASSERTION FAILED")
-    }
+    };
 }
 
 fn near(a: f32, b: f32, eps: f32) -> Bool {

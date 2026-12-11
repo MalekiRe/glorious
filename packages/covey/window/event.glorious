@@ -281,10 +281,10 @@ impl WakeAt {
     }
 
     pub fn request(w: &mut WakeAt, at_ns: u64) {
-        when(not(w.has_deadline) or { at_ns < w.deadline_ns }) {
+        if(not(w.has_deadline) or { at_ns < w.deadline_ns }) {
             w.has_deadline = true;
             w.deadline_ns = at_ns
-        }
+        };
     }
 
     pub fn get(w: &WakeAt) -> Option<u64> {
