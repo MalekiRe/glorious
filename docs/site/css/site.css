@@ -413,7 +413,7 @@ code, pre, kbd, samp {
 }
 
 /* ==========================================================================
-   5-Feature Overview Grid (Bevy-Style Plain Text Blocks: 3 + 2 Balanced)
+   6-Feature Overview Grid (Symmetric 3 x 2 Desktop, 2 x 3 Tablet, 1 x 6 Mobile)
    ========================================================================== */
 
 .features-section {
@@ -422,43 +422,26 @@ code, pre, kbd, samp {
 
 .features-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
 }
 
 .feature-card {
-  grid-column: span 2;
-  padding: 22px 24px;
+  padding: 24px 26px;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-}
-
-.feature-card-half {
-  grid-column: span 3;
 }
 
 @media (max-width: 960px) {
   .features-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .feature-card,
-  .feature-card-half {
-    grid-column: span 1;
-  }
-  .feature-card:nth-child(3) {
-    grid-column: 1 / -1;
-  }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 680px) {
   .features-grid {
     grid-template-columns: 1fr;
-  }
-  .feature-card,
-  .feature-card-half,
-  .feature-card:nth-child(3) {
-    grid-column: span 1;
   }
 }
 
@@ -1103,13 +1086,13 @@ code, pre, kbd, samp {
 .features-section { padding: 12px 0 56px !important; }
 .features-grid {
   display: grid !important;
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   gap: 24px !important;
 }
-@media (min-width: 1280px) {
-  .features-grid { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+@media (max-width: 960px) {
+  .features-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
-@media (max-width: 760px) {
+@media (max-width: 680px) {
   .features-grid { grid-template-columns: 1fr !important; }
 }
 .feature-card {
