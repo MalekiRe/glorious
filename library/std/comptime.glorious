@@ -197,3 +197,22 @@ where
 {
     for_n(count, body)
 }
+
+// Compile-time asset embedding (also available in the prelude).
+pub use prelude::{embed_bytes, embed_str};
+
+// Promote a compile-time `Vec<u8>` into a zero-allocation static `&'static [u8]`
+// slice stored in `.rodata`.
+#[lang(ct_static_bytes)]
+pub fn static_bytes(bytes: Vec<u8>) -> &'static [u8] {
+    discard(bytes);
+    unsafe { slice_at(ptr_mut_at(0usize), 0usize) }
+}
+
+// Promote a compile-time `String` into a zero-allocation static `&'static str`
+// stored in `.rodata`.
+#[lang(ct_static_str)]
+pub fn static_str(text: String) -> &'static str {
+    discard(text);
+    ""
+}

@@ -182,3 +182,19 @@ impl<'a, T> SliceMut<'a, T> {
     pub fn ends_with(s: &Self, part: &[T]) -> Bool where T: Eq { SliceRef::ends_with(SliceMut::as_slice(s), part) }
     pub fn binary_search(s: &Self, x: &T) -> Result<usize, usize> where T: Ord { SliceRef::binary_search(SliceMut::as_slice(s), x) }
 }
+
+// Embed a file's raw bytes at compile time as a static `&'static [u8]` slice
+// stored in `.rodata` (path resolved relative to the containing source file).
+#[lang(embed_bytes)]
+pub fn embed_bytes(path: &str) -> &'static [u8] {
+    discard(path);
+    unsafe { slice_at(ptr_mut_at(0usize), 0usize) }
+}
+
+// Embed a UTF-8 file's contents at compile time as a static `&'static str`
+// stored in `.rodata` (path resolved relative to the containing source file).
+#[lang(embed_str)]
+pub fn embed_str(path: &str) -> &'static str {
+    discard(path);
+    ""
+}
