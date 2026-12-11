@@ -125,7 +125,7 @@ pub fn scan(lines: Vec<&str>, target: Target) -> (Code, Bool) {
     let mut function: Option<String> = None;
     let mut matched = false;
     let mut saw_lines = false;
-    for(0..len_at(&lines)) { i =>
+    for(0..lines.len()) { i =>
         let line = lines[i];
         let white = line.starts_with(" ") or { line.starts_with("\t") };
         if(line.starts_with("<") and { line.ends_with(">:") }) {
@@ -143,14 +143,14 @@ pub fn scan(lines: Vec<&str>, target: Target) -> (Code, Bool) {
             function = Some(String::from(if(name.ends_with("()")) { name.slice(0, name.len() - 2) } else { name }))
         } else if(white and { matched }) {
             let instruction = line.trim();
-            if(instruction.is_empty()) { () } else {
-                Vec::push(&mut instructions, normalize(instruction));
+            if(not(instruction.is_empty())) {
+                instructions.push(normalize(instruction));
                 let mut known = false;
-                for(0..len_at(&symbols)) { k => if(symbols[k].as_str() == symbol.as_str()) { known = true }; };
-                if(known) { () } else { Vec::push(&mut symbols, symbol.clone()) }
-            }
+                for(0..symbols.len()) { k => if(symbols[k].as_str() == symbol.as_str()) { known = true }; };
+                if(not(known)) { symbols.push(symbol.clone()) };
+            };
         } else { () };
-};
+    };
     symbols.sort();
     (Code { instructions: instructions, symbols: symbols }, saw_lines)
 }

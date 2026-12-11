@@ -30,7 +30,7 @@ pub mod reflected;
 mod mcp;
 
 use ecs::{App, Query, chain};
-use mcp::{Json, JStr, JNum, JArr, JObj, session_channel, parse_json, field, object, written, jstr};
+use mcp::{Json, session_channel, parse_json, field, object, written, jstr, jnum, jarr};
 use std::reflect::{Described};
 use std::thread::{Receiver, try_recv};
 
@@ -49,7 +49,7 @@ fn reply_text(r: Receiver<String>) -> String {
     match(try_recv(&r)) {
         Some(t) => let reply = parse_json(t.as_str()); match(field(&reply, "result")) {
             Some(result) => match(field(result, "content")) {
-                Some(content) => match(content) { JArr(items) => match(field(&items[0], "text")) { Some(x) => match(x) { JStr(s) => s.clone(), _ => String::new() }, None => String::new() }, _ => String::new() },
+                Some(content) => match(Json::as_array(content)) { Some(items) => match(field(&items[0], "text")) { Some(x) => match(Json::as_str(x)) { Some(s) => String::from(s), None => String::new() }, None => String::new() }, None => String::new() },
                 None => String::new()
             },
             None => String::new()
@@ -86,7 +86,7 @@ fn main() -> i64 {
     println(all_there);
     println(match(try_recv(&none)) { Some(_) => false, None => true });
 
-    let emitted = client.call("emit", object(Vec::from_array([("label", jstr("Update")), ("count", JNum(3))])));
+    let emitted = client.call("emit", object(Vec::from_array([("label", jstr("Update")), ("count", jnum(3))])));
     session.pump(&mut app);
     println(reply_text(emitted));
     println(match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 });
@@ -113,8 +113,8 @@ fn main() -> i64 {
     println(is_error(missing));
 
     // (With Damage raised, Hp drops further in the edited copy only.)
-    let what_if = client.call("what_if", object(Vec::from_array([("label", jstr("Update")), ("frames", JNum(1)),
-        ("edits", JArr(Vec::from_array([args(Vec::from_array([("entity", entity), ("component", "Damage"), ("field", "0"), ("value", "20")]))])))])));
+    let what_if = client.call("what_if", object(Vec::from_array([("label", jstr("Update")), ("frames", jnum(1)),
+        ("edits", jarr(Vec::from_array([args(Vec::from_array([("entity", entity), ("component", "Damage"), ("field", "0"), ("value", "20")]))])))])));
     let before = match(app.world.get<Hp>(e)) { Some(h) => h.0, None => 0 - 1 };
     session.pump(&mut app);
     let what_if = reply_text(what_if);

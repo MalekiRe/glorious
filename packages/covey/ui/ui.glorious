@@ -14,7 +14,6 @@
 // - Merged damage rects (`UiDamage`) diffed against previous frame's `RenderCmd`s
 //   (idle frame = 0 dirty rects; small edit = tight dirty rect!).
 
-use std::intrinsics::{int_and, int_or};
 use std::vec::{Vec};
 use std::text::{String};
 use super::layout::{
@@ -1052,7 +1051,7 @@ impl UiWorld {
             let mut i = 0;
             while({ i < n and { found == NO_SLOT } }) {
                 let ev = *Vec::index(&mb.events, i);
-                if(int_and(event_bit(ev), mask) != 0u32) { found = i };
+                if((event_bit(ev) & mask) != 0u32) { found = i };
                 i = i + 1
             };
             if(found == NO_SLOT) { None }
@@ -1067,7 +1066,7 @@ impl UiWorld {
             if(mask == 0u32) { false }
             else {
                 Vec::push(&mut Vec::index_mut(&mut w.mailboxes, e.index).events, ev);
-                int_and(event_bit(ev), mask) != 0u32
+                (event_bit(ev) & mask) != 0u32
             }
         }
     }
@@ -1250,7 +1249,7 @@ pub fn on(cx: &mut Cx, ev_bit: u32) -> UiEvent / {Bridge} {
 }
 
 pub fn on_either(cx: &mut Cx, a: u32, b: u32) -> UiEvent / {Bridge} {
-    on_target(cx, cx.me, int_or(a, b))
+    on_target(cx, cx.me, a | b)
 }
 
 pub fn on_any(cx: &mut Cx, mask: u32) -> UiEvent / {Bridge} {
@@ -1435,7 +1434,7 @@ impl UiApp {
             if(UiWorld::is_alive(&app.world, owner) and { not(UiWorld::is_hidden(&app.world, owner)) }
                 and { not(Entity::is_none(target)) } and { target.index < Vec::len(&app.world.listen_masks) }) {
                 let prev = *Vec::index(&app.world.listen_masks, target.index);
-                *Vec::index_mut(&mut app.world.listen_masks, target.index) = int_or(prev, mask);
+                *Vec::index_mut(&mut app.world.listen_masks, target.index) = prev | mask;
             };
 }
     }
@@ -1451,7 +1450,7 @@ impl UiApp {
             for(0..Vec::len(&app.behaviors)) { bi =>
                 let b = Vec::index_mut(&mut app.behaviors, bi);
                 if(b.target == entity and { b.listen_mask != 0u32 }) {
-                    let awaits = int_and(b.listen_mask, bit) != 0u32;
+                    let awaits = (b.listen_mask & bit) != 0u32;
                     if(awaits or { b.woken }) {
                         Vec::push(&mut b.inbox, ev);
                     };
@@ -1775,7 +1774,7 @@ fn pop_from_inbox(inbox: &mut Vec<UiEvent>, mask: u32) -> Option<UiEvent> {
     let mut found = NO_SLOT;
     let mut i = 0;
     while({ i < n and { found == NO_SLOT } }) {
-        if(int_and(event_bit(*Vec::index(inbox, i)), mask) != 0u32) { found = i };
+        if((event_bit(*Vec::index(inbox, i)) & mask) != 0u32) { found = i };
         i = i + 1
     };
     if(found == NO_SLOT) { None } else { Vec::remove(inbox, found) }
@@ -1786,7 +1785,7 @@ fn inbox_has_match(inbox: &Vec<UiEvent>, mask: u32) -> Bool {
         let mut found = false;
         let mut i = 0;
         while({ i < Vec::len(inbox) and { not(found) } }) {
-            if(int_and(event_bit(*Vec::index(inbox, i)), mask) != 0u32) { found = true };
+            if((event_bit(*Vec::index(inbox, i)) & mask) != 0u32) { found = true };
             i = i + 1
         };
         found
@@ -2297,7 +2296,7 @@ pub fn scroll_by(w: &mut UiWorld, container: Entity, dx: f32, dy: f32) -> Bool {
 pub fn button_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
     let mut hovered = false;
     let mut pressed = false;
-    let mask = int_or(EV_HOVER_ENTER, int_or(EV_HOVER_LEAVE, int_or(EV_PRESS, int_or(EV_RELEASE, int_or(EV_CLICK, EV_KEY)))));
+    let mask = EV_HOVER_ENTER | EV_HOVER_LEAVE | EV_PRESS | EV_RELEASE | EV_CLICK | EV_KEY;
     loop {
         let ev = on_any(&mut cx, mask);
         let mut activated = false;
@@ -2356,7 +2355,7 @@ pub fn spawn_button(app: &mut UiApp, parent: Entity, label: &str) -> Entity {
 
 // 2. TOGGLE (Checkbox): Flips Checked(Bool) on Click / Space / Enter & opens/closes checkmark!
 pub fn toggle_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-    let mask = int_or(EV_CLICK, EV_KEY);
+    let mask = EV_CLICK | EV_KEY;
     loop {
         let ev = on_any(&mut cx, mask);
         let fire = match(ev) {
@@ -2503,7 +2502,7 @@ fn string_erase_range(s: &String, from: usize, to: usize) -> String {
 }
 
 pub fn text_input_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-    let mask = int_or(EV_FOCUS_IN, int_or(EV_FOCUS_OUT, int_or(EV_KEY, EV_TEXT)));
+    let mask = EV_FOCUS_IN | EV_FOCUS_OUT | EV_KEY | EV_TEXT;
     loop {
         let ev = on_any(&mut cx, mask);
         match(ev) {
@@ -2779,7 +2778,7 @@ pub fn attach_tooltip(app: &mut UiApp, host: Entity, tip_text: &str) -> Entity {
 }
 
 pub fn modal_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-    let mask = int_or(EV_CLICK, int_or(EV_KEY, EV_TRIGGER));
+    let mask = EV_CLICK | EV_KEY | EV_TRIGGER;
     loop {
         let ev = on_any(&mut cx, mask);
         match(ev) {
@@ -2838,7 +2837,7 @@ pub fn spawn_modal(app: &mut UiApp, title: &str) -> (Entity, Entity) {
 
 // Hover-only behavior for dropdown items (does NOT consume EV_CLICK so clicks bubble to `dropdown_behavior`).
 pub fn dropdown_item_hover_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-    let mask = int_or(EV_HOVER_ENTER, EV_HOVER_LEAVE);
+    let mask = EV_HOVER_ENTER | EV_HOVER_LEAVE;
     loop {
         let ev = on_any(&mut cx, mask);
         let is_enter = match(ev) { UiEvent::HoverEnter => true, _ => false };
@@ -2859,7 +2858,7 @@ pub fn dropdown_item_hover_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
 
 // 9. DROPDOWN (Select): Contiguous floating menu matching trigger width, selected item first, item hover, click-outside & Escape dismiss.
 pub fn dropdown_behavior(me: Entity, mut cx: Cx) -> Cx / {Bridge} {
-    let mask = int_or(EV_CLICK, EV_KEY);
+    let mask = EV_CLICK | EV_KEY;
     loop {
         let ev = on_any(&mut cx, mask);
         match(ev) {

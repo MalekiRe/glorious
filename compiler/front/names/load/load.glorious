@@ -536,9 +536,14 @@ fn read_program_inner(path: &str, library: &str, cache_dir: &str, pre1: Option<S
                 for(0..whole.len()) { k => push_parts(&mut rel, (whole[k].as_str(), "/")) };
                 push_parts(&mut rel, (whole[whole.len() - 1].as_str(), ".glorious"));
                 let nested_file = joined(dir.as_str(), rel.as_str());
-                let (file, got) = match(read_text(flat_file.as_str())) {
-                    Ok(t) => (flat_file, Some(t)),
-                    Err(_) => match(read_text(nested_file.as_str())) { Ok(t) => (nested_file, Some(t)), Err(_) => (nested_file, None) }
+                let flat_taken = any_of(raw.len()) { ri => raw[ri].path.as_str() == flat_file.as_str() };
+                let (file, got) = if(not(flat_taken)) {
+                    match(read_text(flat_file.as_str())) {
+                        Ok(t) => (flat_file, Some(t)),
+                        Err(_) => match(read_text(nested_file.as_str())) { Ok(t) => (nested_file, Some(t)), Err(_) => (nested_file, None) }
+                    }
+                } else {
+                    match(read_text(nested_file.as_str())) { Ok(t) => (nested_file, Some(t)), Err(_) => (nested_file, None) }
                 };
                 if(got) { text =>
                     let (ckey, cbin) = read_ast_bin(cache_dir, text.as_str());

@@ -13,11 +13,11 @@
 //   scanline quadratic-Bezier outline rasterizer + LRU `GlyphCache`!
 // - `write_ppm` helper for visual inspection.
 
-use std::intrinsics::{int_and, int_shr};
 use std::vec::{Vec};
 use std::text::{String};
 use std::fs;
 use std::host::{FileWrite, IoError};
+use std::simd::{U32x4};
 use super::layout::{
     LayoutArena, Rect, Color, CornerRadius, BorderWidth, RenderCmd, RenderCmdKind,
     WrappedLine, unpack_text_start, unpack_text_len
@@ -32,34 +32,96 @@ fn fceil(x: f32) -> f32 { ceil(x) }
 fn fround(x: f32) -> f32 { round(x) }
 fn fsqrt(x: f32) -> f32 { sqrt(x) }
 
-// ---------------------------------------------------------------- Pixel Packing & Blending
+// ---------------------------------------------------------------- Pixel Packing & SIMD Blending
 
-pub fn pack_argb(c: Color) -> u32 {
-    let a = (c.a as u32) * 16777216u32;
-    let r = (c.r as u32) * 65536u32;
-    let g = (c.g as u32) * 256u32;
-    let b = c.b as u32;
-    a + r + g + b
+#[inline(always)] fn div255(x: u32) -> u32 {
+    let t = x + 128u32;
+    (t + (t >> 8u32)) >> 8u32
 }
 
+#[inline(always)] fn u32x4_shr(v: U32x4, s: u32) -> U32x4 {
+    U32x4::new(v.x >> s, v.y >> s, v.z >> s, v.w >> s)
+}
+
+#[inline(always)] fn u32x4_shl(v: U32x4, s: u32) -> U32x4 {
+    U32x4::new(v.x << s, v.y << s, v.z << s, v.w << s)
+}
+
+#[inline(always)] fn div255_u32x4(x: U32x4) -> U32x4 {
+    let t = x.add(U32x4::splat(128u32));
+    u32x4_shr(t.add(u32x4_shr(t, 8u32)), 8u32)
+}
+
+#[inline(always)]
+pub fn pack_argb(c: Color) -> u32 {
+    ((c.a as u32) << 24u32) | ((c.r as u32) << 16u32) | ((c.g as u32) << 8u32) | (c.b as u32)
+}
+
+#[inline(always)]
 pub fn blend_argb(dst: u32, col: Color, alpha: u32) -> u32 {
     if(alpha == 0u32) { dst }
-    else {
-        if(alpha >= 255u32) {
-            pack_argb(Color::rgba(col.r, col.g, col.b, 255u8))
-        } else {
-            let inv = 255u32 - alpha;
-            let dr = (dst / 65536u32) % 256u32;
-            let dg = (dst / 256u32) % 256u32;
-            let db = dst % 256u32;
-            let da = (dst / 16777216u32) % 256u32;
-            let nr = ((col.r as u32) * alpha + dr * inv + 127u32) / 255u32;
-            let ng = ((col.g as u32) * alpha + dg * inv + 127u32) / 255u32;
-            let nb = ((col.b as u32) * alpha + db * inv + 127u32) / 255u32;
-            let na = alpha + (da * inv + 127u32) / 255u32;
-            let na_c = if(na > 255u32) { 255u32 } else { na };
-            na_c * 16777216u32 + nr * 65536u32 + ng * 256u32 + nb
-        }
+    else if(alpha >= 255u32) {
+        pack_argb(Color::rgba(col.r, col.g, col.b, 255u8))
+    } else {
+        let inv = 255u32 - alpha;
+        let dr = (dst >> 16u32) & 255u32;
+        let dg = (dst >> 8u32) & 255u32;
+        let db = dst & 255u32;
+        let da = (dst >> 24u32) & 255u32;
+        let nr = div255((col.r as u32) * alpha + dr * inv);
+        let ng = div255((col.g as u32) * alpha + dg * inv);
+        let nb = div255((col.b as u32) * alpha + db * inv);
+        let na = alpha + div255(da * inv);
+        let na_c = if(na > 255u32) { 255u32 } else { na };
+        (na_c << 24u32) | (nr << 16u32) | (ng << 8u32) | nb
+    }
+}
+
+// 4-wide SIMD opaque span fill using 128-bit `U32x4` stores.
+#[inline(always)]
+fn fill_span_u32(pixels: &mut Vec<u32>, row: usize, x0: usize, x1: usize, val: u32) {
+    let mut x = x0;
+    let v4 = U32x4::splat(val);
+    while({ x + 4usize <= x1 }) {
+        U32x4::store_vec(pixels, row + x, v4);
+        x = x + 4usize
+    };
+    while({ x < x1 }) {
+        *Vec::index_mut(pixels, row + x) = val;
+        x = x + 1usize
+    }
+}
+
+// 4-wide SIMD constant-alpha ARGB8888 span blend (bit-exact to `blend_argb`).
+#[inline(always)]
+fn blend_span_u32(pixels: &mut Vec<u32>, row: usize, x0: usize, x1: usize, col: Color, alpha: u32) {
+    let inv = 255u32 - alpha;
+    let mask = U32x4::splat(255u32);
+    let v_inv = U32x4::splat(inv);
+    let v_sr = U32x4::splat((col.r as u32) * alpha);
+    let v_sg = U32x4::splat((col.g as u32) * alpha);
+    let v_sb = U32x4::splat((col.b as u32) * alpha);
+    let v_sa = U32x4::splat(alpha);
+    let mut x = x0;
+    while({ x + 4usize <= x1 }) {
+        let off = row + x;
+        let dst = U32x4::load_vec(pixels, off);
+        let dr = u32x4_shr(dst, 16u32).bit_and(mask);
+        let dg = u32x4_shr(dst, 8u32).bit_and(mask);
+        let db = dst.bit_and(mask);
+        let da = u32x4_shr(dst, 24u32).bit_and(mask);
+        let nr = div255_u32x4(v_sr.add(dr.mul(v_inv)));
+        let ng = div255_u32x4(v_sg.add(dg.mul(v_inv)));
+        let nb = div255_u32x4(v_sb.add(db.mul(v_inv)));
+        let na = v_sa.add(div255_u32x4(da.mul(v_inv))).min(mask);
+        let packed = u32x4_shl(na, 24u32).bit_or(u32x4_shl(nr, 16u32)).bit_or(u32x4_shl(ng, 8u32)).bit_or(nb);
+        U32x4::store_vec(pixels, off, packed);
+        x = x + 4usize
+    };
+    while({ x < x1 }) {
+        let p = *Vec::index(pixels, row + x);
+        *Vec::index_mut(pixels, row + x) = blend_argb(p, col, alpha);
+        x = x + 1usize
     }
 }
 
@@ -156,12 +218,7 @@ impl Canvas {
             let val = pack_argb(Color::rgba(color.r, color.g, color.b, 255u8));
             let mut y = sp.y0;
             while({ y < sp.y1 }) {
-                let row = y * c.stride;
-                let mut x = sp.x0;
-                while({ x < sp.x1 }) {
-                    *Vec::index_mut(&mut c.pixels, row + x) = val;
-                    x = x + 1
-                };
+                fill_span_u32(&mut c.pixels, y * c.stride, sp.x0, sp.x1, val);
                 y = y + 1
             };
             c.touched = c.touched + ((sp.x1 - sp.x0) * (sp.y1 - sp.y0)) as u64;
@@ -200,17 +257,11 @@ impl Canvas {
                         if(interior_row and { x >= inner_x0 } and { x < inner_x1 } and { (x as f32) >= rect.x }) {
                             let end = inner_x1;
                             if(opaque) {
-                                while({ x < end }) {
-                                    *Vec::index_mut(&mut c.pixels, row + x) = val;
-                                    x = x + 1
-                                }
+                                fill_span_u32(&mut c.pixels, row, x, end, val)
                             } else {
-                                while({ x < end }) {
-                                    let p = *Vec::index(&c.pixels, row + x);
-                                    *Vec::index_mut(&mut c.pixels, row + x) = blend_argb(p, color, alpha_u);
-                                    x = x + 1
-                                }
-                            }
+                                blend_span_u32(&mut c.pixels, row, x, end, color, alpha_u)
+                            };
+                            x = end
                         } else {
                             let cov = rounded_coverage(rect, radius, x as f32, fy);
                             if(cov > 0.0f32) {
@@ -510,14 +561,14 @@ pub fn draw_builtin_text(c: &mut Canvas, buf: &Vec<u8>, start: usize, len: usize
                     let ly = ((py as i32) - gy) as usize;
                     let row_idx = (ly * 8) / gh;
                     let shift_rows = (7 - row_idx) * 8;
-                    let row_byte = int_and(int_shr(bits as i64, shift_rows as i64), 255);
+                    let row_byte = ((bits as i64) >> (shift_rows as i64)) & 255;
                     let dst_row = py * c.stride;
                     let mut px = sp.x0;
                     while({ px < sp.x1 }) {
                         let lx = ((px as i32) - gx) as usize;
                         let col_idx = (lx * 8) / gw;
                         let bit_shift = 7 - col_idx;
-                        if(int_and(int_shr(row_byte, bit_shift as i64), 1) != 0) {
+                        if(((row_byte >> (bit_shift as i64)) & 1) != 0) {
                             let dst = *Vec::index(&c.pixels, dst_row + px);
                             *Vec::index_mut(&mut c.pixels, dst_row + px) = blend_argb(dst, color, color.a as u32);
                             c.touched = c.touched + 1u64;
@@ -883,7 +934,7 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                         let f = *Vec::index(&font.data, p);
                         p = p + 1;
                         Vec::push(&mut flags, f);
-                        if(int_and(f as i64, 8) != 0) {
+                        if(((f as i64) & 8) != 0) {
                             let rep = (*Vec::index(&font.data, p)) as usize;
                             p = p + 1;
                             let mut k = 0;
@@ -898,8 +949,8 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                     let mut cur_x = 0i32;
                     for(0..n_pts) { pi =>
                         let f = (*Vec::index(&flags, pi)) as i64;
-                        let x_short = int_and(f, 2) != 0;
-                        let x_same = int_and(f, 16) != 0;
+                        let x_short = (f & 2) != 0;
+                        let x_same = (f & 16) != 0;
                         if(x_short) {
                             let b = (*Vec::index(&font.data, p)) as i32;
                             p = p + 1;
@@ -918,8 +969,8 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                     let mut cur_y = 0i32;
                     for(0..n_pts) { pi =>
                         let f = (*Vec::index(&flags, pi)) as i64;
-                        let y_short = int_and(f, 4) != 0;
-                        let y_same = int_and(f, 32) != 0;
+                        let y_short = (f & 4) != 0;
+                        let y_same = (f & 32) != 0;
                         if(y_short) {
                             let b = (*Vec::index(&font.data, p)) as i32;
                             p = p + 1;
@@ -946,7 +997,7 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                                 Pt::new(gx * scale + dx, (0.0f32 - gy) * scale + dy)
                             };
                             let on_of = fn(idx: usize) -> Bool {
-                                int_and((*Vec::index(&flags, idx)) as i64, 1) != 0
+                                (((*Vec::index(&flags, idx)) as i64) & 1) != 0
                             };
                             let p_first = pt_of(cstart);
                             let p_last = pt_of(cend);
@@ -998,8 +1049,8 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                     let cflags = read_u16_be(&font.data, p) as i64;
                     let sub_gid = read_u16_be(&font.data, p + 2);
                     p = p + 4;
-                    let arg_words = int_and(cflags, 1) != 0;
-                    let args_xy = int_and(cflags, 2) != 0;
+                    let arg_words = (cflags & 1) != 0;
+                    let args_xy = (cflags & 2) != 0;
                     let mut ox = 0.0f32;
                     let mut oy = 0.0f32;
                     if(arg_words) {
@@ -1015,11 +1066,12 @@ fn outline_ttf_glyph(font: &TtfFont, gid: u16, scale: f32, dx: f32, dy: f32, ras
                         let s2 = if(b2 >= 128i32) { b2 - 256i32 } else { b2 };
                         if(args_xy) { ox = (s1 as f32) * scale; oy = (0.0f32 - (s2 as f32)) * scale };
                     };
-                    if(int_and(cflags, 8) != 0) { p = p + 2 }
-                    else { if(int_and(cflags, 64) != 0) { p = p + 4 }
-                    else { if(int_and(cflags, 128) != 0) { p = p + 8 }; } };
+                    if((cflags & 8) != 0) { p = p + 2 }
+                    else if((cflags & 64) != 0) { p = p + 4 }
+                    else if((cflags & 128) != 0) { p = p + 8 }
+                    else { () };
                     outline_ttf_glyph(font, sub_gid, scale, dx + ox, dy + oy, raster, depth + 1);
-                    more = int_and(cflags, 32) != 0;
+                    more = (cflags & 32) != 0;
                 }
             }
         }

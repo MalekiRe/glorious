@@ -38,9 +38,9 @@ impl<H, R, S> Edits<S> for (Column<H>, R) where R: Edits<S>, S: Get<H>, H: Refle
         if(name_of<H>() == name) {
             let info = unsafe { type_info_unchecked<H>() };
             let mut out = Vec::new();
-            if(len_at(&info.variants) == 1) {
+            if(info.variants.len() == 1) {
                 let fields = &info.variants[0].fields;
-                for(0..len_at(fields)) { i => out.push(fields[i].name); }
+                for(0..fields.len()) { i => out.push(fields[i].name); }
             };
             Some(out)
         } else { <R as Edits<S>>::fields_in(name) }

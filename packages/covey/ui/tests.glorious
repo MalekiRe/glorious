@@ -9,7 +9,6 @@
 //    built-in 8x16 font, real TrueType `.ttf` (`LiberationSans-Regular.ttf`) + LRU cache,
 //    bit-for-bit `paint_cmds_damaged` == `paint_cmds_full`, and `write_ppm`!
 
-use std::intrinsics::{int_or};
 pub mod layout;
 pub mod ui;
 pub mod raster;
@@ -796,7 +795,7 @@ fn test_issue20_defer_runs_on_cancel() / Console {
             let c2 = share(&cleanups);
             UiApp::attach_behavior(app, sub_child, fn(_me: Entity, mut cx: Cx) -> Cx / {Bridge} {
                 defer { with_shared_mut(&c2, fn(v: &mut i64) { *v = *v + 1 }) };
-                discard(on_any(&mut cx, int_or(EV_CLICK, EV_KEY)));
+                discard(on_any(&mut cx, EV_CLICK | EV_KEY));
                 cx
             });
             let c3 = share(&cleanups);

@@ -284,7 +284,7 @@ fn test_wayland_wire(pass: &mut i64, fail: &mut i64) / Console {
     WlWriter::arg_str(&mut w1, "wl_shm"); // 7 bytes w/ NUL -> padded to 8 bytes (+4 len = 12 bytes)
     WlWriter::arg_u32(&mut w1, 1u32);
     WlWriter::arg_new_id(&mut w1, 4u32);
-    let b1 = WlWriter::encode(&w1);
+    let b1 = WlWriter::encode(w1);
     check(Vec::len(&b1) == 32usize, "wl_registry.bind exact 32B aligned size", pass, fail);
 
     // Packet 2: mixed fixed + array + fd marshaling
@@ -298,8 +298,8 @@ fn test_wayland_wire(pass: &mut i64, fail: &mut i64) / Console {
     Vec::push(&mut arr, 5u8); // 5 bytes -> padded to 8 bytes
     WlWriter::arg_array(&mut w2, &arr);
     WlWriter::arg_fd(&mut w2, 42i32);
-    let b2 = WlWriter::encode(&w2);
-    check(Vec::len(&w2.fds) == 1usize and { w2.fds[0] == 42i32 }, "wire fd recorded out-of-band", pass, fail);
+    let (b2, fds2) = WlWriter::encode_parts(w2);
+    check(Vec::len(&fds2) == 1usize and { fds2[0] == 42i32 }, "wire fd recorded out-of-band", pass, fail);
 
     // Concatenate both packets into one stream buffer and decode back-to-back!
     let mut stream = Vec::new();
