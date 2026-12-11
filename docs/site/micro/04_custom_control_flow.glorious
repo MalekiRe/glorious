@@ -21,10 +21,10 @@ fn main() / {Console} {
     };
 
     let outcome = retry(3) { attempt =>
-        println(str_cat(("attempt #", attempt, "...")));
+        println("attempt #" + attempt.to_string() + "...");
         if(attempt == 3) { Ok("connected") }
         else { Err("timeout") }
     };
     let status = outcome else { err => err };
-    println(str_cat(("result: ", status)))
+    println("result: " + status)
 }

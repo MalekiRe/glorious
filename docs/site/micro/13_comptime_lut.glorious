@@ -38,6 +38,6 @@ fn main() / {Console} {
         if(i > 0usize) { line += ", " };
         push_parts(&mut line, (primes[i],))
     };
-    println(str_cat(("WireHeader: size=", size_of::<WireHeader>(), "B align=", align_of::<WireHeader>(), "B")));
+    println("WireHeader: size=" + size_of::<WireHeader>().to_string() + "B align=" + align_of::<WireHeader>().to_string() + "B");
     println(line.as_str())
 }

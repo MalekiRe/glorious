@@ -46,6 +46,6 @@ fn main() / {Console} {
     let ada = User { id: 1, secret: "never-serialized", name: "Ada Lovelace", active: true };
     let ada2 = clone(&ada);
     let gpu = Metric { tag: "render_pass", fps: 240, ok: true };
-    println(str_cat((type_name::<User>(), " (eq=", format(&(ada == ada2)), "): ", to_json(&ada).as_str())));
-    println(str_cat((type_name::<Metric>(), " (", field_count::<Metric>(), " fields): ", to_json(&gpu).as_str())))
+    println(type_name::<User>() + " (eq=" + format(&(ada == ada2)) + "): " + to_json(&ada));
+    println(type_name::<Metric>() + " (" + field_count::<Metric>().to_string() + " fields): " + to_json(&gpu))
 }

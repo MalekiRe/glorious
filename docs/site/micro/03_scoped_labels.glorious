@@ -15,7 +15,7 @@ fn find_pair(limit: usize, target: usize) -> String / {Console} {
             for((a + 1)..=limit) { b =>
                 guard_if(
                     a * b == target,
-                    str_cat(("hit: ", a, " * ", b, " = ", target)),
+                    "hit: " + a.to_string() + " * " + b.to_string() + " = " + target.to_string(),
                     @search
                 )
             }
@@ -25,8 +25,8 @@ fn find_pair(limit: usize, target: usize) -> String / {Console} {
 }
 
 fn parse_port(raw: Option<&str>) -> Result<i64, String> {
-    let text = raw.ok_or(String::from("missing port")).?(@parse_port);
-    let port = text.parse_int().ok_or(String::from("bad int")).?(@parse_port);
+    let text = (raw or { Err(String::from("missing port")) }).?(@parse_port);
+    let port = (text.parse_int() or { Err(String::from("bad int")) }).?(@parse_port);
     if(port < 1 or { port > 65535 }) { return(Err(String::from("out of range")), @parse_port) };
     Ok(port)
 }
@@ -36,5 +36,5 @@ fn main() / {Console} {
     println(find_pair(5, 99));
     let p1 = parse_port(Some("8080")) else { _ => -1 };
     let p2 = parse_port(Some("oops")) else { _ => -1 };
-    println(str_cat(("ports via .?(@parse_port): ok=", p1, " err=", p2)))
+    println("ports via .?(@parse_port): ok=" + p1.to_string() + " err=" + p2.to_string())
 }

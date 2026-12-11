@@ -162,7 +162,8 @@ fn by_tree(t: &Tree, up: &Vec<usize>, n: usize, i: usize) -> i64 {
     // (A field named, or one written alone: what it binds or reads.)
     else if(k == Kind::RecordField) { if(Tree::own_token(t, n, ":").is_some()) { PROPERTY } else { VARIABLE } }
     else if(k == Kind::FieldExpr) {
-        if(word == "await" and { n > 0 } and { Tree::kind(t, up[n]) == Kind::CallExpr } and { Tree::child(t, up[n], Kind::ArgList).is_none() }) { KEYWORD }
+        if((n > 0 and { Tree::kind(t, up[n]) == Kind::CallExpr } and { Tree::child(t, up[n], Kind::ArgList).is_none() })
+            or { word == "await" and { not(is_callee(t, up, n)) } }) { KEYWORD }
         else if(is_callee(t, up, n)) { METHOD } else { PROPERTY }
     }
     else if(k == Kind::LabelExpr or { k == Kind::LabelScope }) { TYPE_PARAMETER }

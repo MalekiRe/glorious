@@ -54,6 +54,6 @@ fn sha256_short(msg: &str) -> String {
 }
 
 fn main() / {Console} {
-    println(str_cat(("sha256(\"abc\")      = ", sha256_short("abc").as_str())));
-    println(str_cat(("sha256(\"glorious\") = ", sha256_short("glorious").as_str())))
+    println("sha256(\"abc\")      = " + sha256_short("abc"));
+    println("sha256(\"glorious\") = " + sha256_short("glorious"))
 }

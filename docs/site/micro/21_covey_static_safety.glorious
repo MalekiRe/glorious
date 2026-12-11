@@ -35,5 +35,5 @@ fn main() / {Console} {
     schedule_query((wp, rv), &mut pos, &vel) { p, v =>
         p.x += v.dx
     };
-    println(str_cat(("Covey static query passed! pos.x = ", pos.x)))
+    println("Covey static query passed! pos.x = " + pos.x.to_string())
 }

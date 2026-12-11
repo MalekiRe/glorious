@@ -22,8 +22,8 @@ fn build_packet(ready: Bool) -> Option<Packet> {
 
 fn main() / {Console} {
     if(build_packet(true)) { p =>
-        println(str_cat(("initialized: seq=", p.seq, " payload=", p.payload)))
+        println("initialized: seq=" + p.seq.to_string() + " payload=" + p.payload.to_string())
     };
     let skipped = build_packet(false) and { _ => Some("ready") } else { "discarded cleanly" };
-    println(str_cat(("uninit path: ", skipped)))
+    println("uninit path: " + skipped)
 }

@@ -1088,15 +1088,14 @@ fn hover_info(p: &Program, cx: &mut Cx, t: &Tree, f: usize, tok: usize) -> Optio
             let owner = owners(t);
             let node = owner[tok];
             when(Tree::kind(t, node) == Kind::FieldExpr) {
-                match(Tree::parent(t, node)) {
+                let target_n = match(Tree::parent(t, node)) {
                     Some(call_n) =>
-                        when(Tree::kind(t, call_n) == Kind::CallExpr and { Tree::child(t, call_n, Kind::ArgList).is_none() }) {
-                            let (cs, ce) = Tree::span(t, call_n);
-                            match(span_type(&*cx, f, cs, ce)) {
-                                Some(ty) => return(Some((str_cat(("await: ", ty.as_str())), shown_ownership_meta(p, &*cx, ty.as_str()), String::new())), @hover_info),
-                                None => ()
-                            }
-                        },
+                        if(Tree::kind(t, call_n) == Kind::CallExpr and { Tree::child(t, call_n, Kind::ArgList).is_none() }) { call_n } else { node },
+                    None => node
+                };
+                let (cs, ce) = Tree::span(t, target_n);
+                match(span_type(&*cx, f, cs, ce)) {
+                    Some(ty) => return(Some((str_cat(("await: ", ty.as_str())), shown_ownership_meta(p, &*cx, ty.as_str()), String::new())), @hover_info),
                     None => ()
                 }
             }

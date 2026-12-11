@@ -36,6 +36,6 @@ fn main() / {Console} {
     let ir = ("%", 3i64, " = add i64 %", 1i64, ", %", 2i64);
     // 14-element heterogeneous tuple — past Rust's 12-tuple macro ceiling!
     let wide = ("ok=", true, " | a=", 1i64, " | b=", 2i64, " | c=", 3i64, " | d=", 4i64, " | e=", 5i64, " | f=", 6i64);
-    println(str_cat(("arity(", field_count::<(&str, i64, &str, i64, &str, i64)>(), "): ", stream_tuple(&ir).as_str())));
-    println(str_cat(("arity(14): ", stream_tuple(&wide).as_str())))
+    println("arity(" + field_count::<(&str, i64, &str, i64, &str, i64)>().to_string() + "): " + stream_tuple(&ir));
+    println("arity(14): " + stream_tuple(&wide))
 }

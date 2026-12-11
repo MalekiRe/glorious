@@ -37,5 +37,5 @@ fn main() / {Console} {
 
     let seq = run_inline(fn() { compute_parallel() });
     let par = run_pool(2usize, fn() { compute_parallel() });
-    println(str_cat((".await total=", total, " | inline=", seq, " pool=", par)))
+    println(".await total=" + total.to_string() + " | inline=" + seq.to_string() + " pool=" + par.to_string())
 }

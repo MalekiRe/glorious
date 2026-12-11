@@ -6,7 +6,7 @@ fn square(x: i64) -> i64 / {} {
 }
 
 fn log_value(label: &str, v: i64) / {Console} {
-    println(str_cat((label, " = ", v)))
+    println(label + " = " + v.to_string())
 }
 
 // Works with pure closures `/ {}`, Console closures `/ {Console}`, or ANY `/ E`!

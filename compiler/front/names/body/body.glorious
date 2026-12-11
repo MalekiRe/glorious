@@ -10,7 +10,7 @@ use crate::front::names::model::{K_FN, K_CTOR, K_OP, K_CONST, K_METHOD, K_TYPE, 
 use crate::front::names::model::{S_VALUE, S_TYPE, S_EFFECT, S_TRAIT};
 use crate::front::names::model::{V_PRIV, P_RESOLVE, P_CHECK, H_NAME, H_DECLARED, H_MEMBER, H_UNKNOWN, W_DECL, W_LOCAL, W_NONE};
 use crate::front::names::model::{ftree, mpath, mown, mscope, dname, dglobal, item_at, show_path, space_of, best_suggestion, best_suggestion_limit, best_field_suggestion, max_edit_dist};
-use crate::front::names::scope::{At, Seg, no_at, new_decl, written_of, error, error_rich, note_ref, note_edge, resolve_value, resolve_named, lookup_in, check_sealed, field_decl};
+use crate::front::names::scope::{At, Seg, no_at, new_decl, written_of, error, error_rich, note_ref, note_edge, resolve_value, resolve_named, lookup_in, has_postfix_fixity, check_sealed, field_decl};
 use crate::front::names::scope::{own_value, name_span, is_inherent, R_FOUND, R_MEMBER, R_ERROR};
 
 struct Scoped { name: String, local: usize, decl: usize }
@@ -593,7 +593,15 @@ fn expr(p: &mut Program, cx: &mut Cx, n: usize) {
             let incl = own_has_text(ftree(p, cx.file), n, "=") or { own_has_text(ftree(p, cx.file), n, "=-") };
             let d = own_value(p, 0, if(incl) { "range_inclusive" } else { "range" });
             when(d != NO) { kept(p, cx, d) },
-        Kind::FieldExpr => when(Tree::nth_child(ftree(p, cx.file), n, 0)) { c => expr(p, cx, c) }; when(own_dot_member(p, cx, n)) { s => member(p, cx, s.start, s.end) },
+        Kind::FieldExpr =>
+            when(Tree::nth_child(ftree(p, cx.file), n, 0)) { c => expr(p, cx, c) };
+            when(own_dot_member(p, cx, n)) { s =>
+                member(p, cx, s.start, s.end);
+                when(has_postfix_fixity(p, cx.module, s.text.as_str()) and { local_named(cx, s.text.as_str()).0 == NO }) {
+                    let d = lookup_in(p, cx.module, S_VALUE, s.text.as_str());
+                    when(d != NO) { calls(p, cx, d) }
+                }
+            },
         Kind::IsExpr =>
             let mut binds = Vec::new();
             each_f_kid(p, cx.file, n) { p, c => let pk = kind_of(p, cx, c); if(is_pattern(pk)) { pattern(p, cx, c, &mut binds) } else when(is_expr(pk)) { expr(p, cx, c) } };
@@ -682,7 +690,7 @@ fn operator(p: &mut Program, cx: &mut Cx, n: usize) {
         when(not(is_prelude_op(seg.text.as_str(), is_pref))) {
             let has_fx = any_of(p.modules[cx.module].fixities.len()) { i =>
                 let fx = &p.modules[cx.module].fixities[i];
-                fx.op.as_str() == seg.text.as_str() and { fx.is_prefix == is_pref }
+                fx.op.as_str() == seg.text.as_str() and { fx.is_prefix == is_pref } and { not(fx.is_postfix) }
             };
             when(not(has_fx)) {
                 let kind_w = if(is_pref) { "prefix" } else { "infix" };

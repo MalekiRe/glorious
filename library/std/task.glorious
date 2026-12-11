@@ -478,6 +478,10 @@ pub fn round_robin<A, T, e: EffectRow>(tasks: A) -> Vec<T> / e where A: ToVec<El
 
 // ---- Rust-Ergonomic Postfix `.await` & Reactor-Backed Linear `Task<T>` ----
 
+// Declare `.await` as a library-defined postfix call (`x.await` == `x.await()`).
+// Zero parser hardcoding: any module can define its own `postfix .name`.
+pub postfix .await;
+
 fn await_fiber_loop<T>(slot: LinearCell<FiberSlot<T>>) -> T / {Reactor} where T: Use<[1, 1]> {
     let s = take_lcell(slot);
     match(s) {

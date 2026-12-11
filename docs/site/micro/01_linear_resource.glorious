@@ -15,13 +15,13 @@ fn debit(tx: Tx, amount: i64) -> Tx {
 
 fn commit(tx: Tx) -> i64 / {Console} {
     let Tx { id, balance } = tx;
-    println(str_cat(("tx#", id, " committed (balance=", balance, ")")));
+    println("tx#" + id.to_string() + " committed (balance=" + balance.to_string() + ")");
     balance
 }
 
 fn rollback(tx: Tx, reason: &str) / {Console} {
     let Tx { id, balance } = tx;
-    println(str_cat(("tx#", id, " rolled back: ", reason, " (kept=", balance, ")")))
+    println("tx#" + id.to_string() + " rolled back: " + reason + " (kept=" + balance.to_string() + ")")
 }
 
 fn transfer(id: i64, balance: i64, amount: i64) -> Result<i64, &'static str> / {Console} {

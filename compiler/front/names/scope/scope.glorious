@@ -302,8 +302,27 @@ fn parse_fixity_item(t: &Tree, n: usize, file: usize) -> Option<Fixity> {
         let prec = String::from(Tree::token_text(t, t1));
         let op = String::from(Tree::token_text(t, t2));
         let is_pref = assoc.as_str() == "prefix";
+        let is_post = assoc.as_str() == "postfix";
+        let vis = vis_of(t, n);
         let tgt = if(target.len() > 0) { target } else { clone(&op) };
-        Some(Fixity { op: op, assoc: assoc, prec: prec, is_prefix: is_pref, target: tgt, decl: NO, file: file, start: t.tokens[t2].start, end: t.tokens[t2].end })
+        Some(Fixity { op: op, assoc: assoc, prec: prec, is_prefix: is_pref, is_postfix: is_post, vis: vis, target: tgt, decl: NO, file: file, start: t.tokens[t2].start, end: t.tokens[t2].end })
+    }
+}
+
+pub fn has_postfix_fixity(p: &Program, m: usize, name: &str) -> Bool {
+    let in_m = m < p.modules.len() and {
+        any_of(p.modules[m].fixities.len()) { i =>
+            let fx = &p.modules[m].fixities[i];
+            fx.is_postfix and { fx.op.as_str() == name }
+        }
+    };
+    in_m or {
+        m < p.modules.len() and { p.modules[m].has_prelude } and { p.modules.len() > 0 } and {
+            any_of(p.modules[0].fixities.len()) { i =>
+                let fx = &p.modules[0].fixities[i];
+                fx.is_postfix and { fx.op.as_str() == name }
+            }
+        }
     }
 }
 
@@ -315,7 +334,7 @@ fn add_module_fixity(p: &mut Program, m: usize, fx: Fixity, shown: i64, rank: i6
         let fref = &fx;
         for_n(p.modules[m].fixities.len()) { i =>
             let cur = &p.modules[m].fixities[i];
-            when(cur.op.as_str() == fref.op.as_str() and { cur.is_prefix == fref.is_prefix }) {
+            when(cur.op.as_str() == fref.op.as_str() and { cur.is_prefix == fref.is_prefix } and { cur.is_postfix == fref.is_postfix }) {
                 let same_fix = cur.assoc.as_str() == fref.assoc.as_str() and { cur.prec.as_str() == fref.prec.as_str() };
                 let same_decl = cur.decl == fref.decl or { cur.decl == NO } or { fref.decl == NO };
                 if(same_fix and { same_decl }) { dup = true }
@@ -348,7 +367,10 @@ fn collect_module_fixities(p: &mut Program, m: usize) {
                     when(found_d == NO and { space_of(p.decls[d].kind) == S_VALUE } and { dname(p, d).as_str() == fx.target.as_str() }) { found_d = d }
                 };
                 fx.decl = found_d;
-                let vis = if(found_d != NO) { p.decls[found_d].vis } else { V_PUB };
+                let vis = if(fx.is_postfix) {
+                    if(fx.vis != V_PRIV) { fx.vis } else if(found_d != NO) { p.decls[found_d].vis } else { V_PRIV }
+                } else if(found_d != NO) { p.decls[found_d].vis } else { V_PUB };
+                fx.vis = vis;
                 let at = no_at(it.file);
                 add_module_fixity(p, m, fx, vis, 0, &at)
             }
@@ -359,14 +381,18 @@ fn collect_module_fixities(p: &mut Program, m: usize) {
 fn import_fixities_for(p: &mut Program, dst: usize, src: usize, d: usize, shown: i64, rank: i64, at: &At, s: usize, e: usize) {
     when(src == NO or { src >= p.modules.len() }) { return((), @import_fixities_for) };
     let d_name = clone(dname(p, d));
+    let (spath, dpath) = (copy_path(mpath(p, src)), copy_path(mpath(p, dst)));
     let mut to_add: Vec<Fixity> = Vec::new();
     let n_fx = p.modules[src].fixities.len();
     for_n(n_fx) { i =>
         let fx = &p.modules[src].fixities[i];
-        when(fx.decl == d or { fx.op.as_str() == d_name.as_str() }) {
+        let match_fx = fx.decl == d or { fx.op.as_str() == d_name.as_str() }
+            or { fx.is_postfix and { fx.decl == NO } and { visible(fx.vis, &spath, &dpath) } };
+        when(match_fx) {
             Vec::push(&mut to_add, Fixity {
-                op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec), is_prefix: fx.is_prefix,
-                target: clone(&fx.target), decl: if(fx.decl != NO) { fx.decl } else { d },
+                op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec),
+                is_prefix: fx.is_prefix, is_postfix: fx.is_postfix, vis: shown,
+                target: clone(&fx.target), decl: if(fx.decl != NO) { fx.decl } else if(fx.is_postfix) { NO } else { d },
                 file: at.file, start: s, end: e
             })
         }
@@ -374,8 +400,50 @@ fn import_fixities_for(p: &mut Program, dst: usize, src: usize, d: usize, shown:
     for_n(to_add.len()) { i => add_module_fixity(p, dst, clone_fixity(&to_add[i]), shown, rank, at) }
 }
 
+fn import_standalone_postfixes(p: &mut Program, dst: usize, src: usize, shown: i64, rank: i64, at: &At, s: usize, e: usize) {
+    when(src == NO or { src >= p.modules.len() }) { return((), @import_standalone_postfixes) };
+    let (spath, dpath) = (copy_path(mpath(p, src)), copy_path(mpath(p, dst)));
+    let mut to_add: Vec<Fixity> = Vec::new();
+    for_n(p.modules[src].fixities.len()) { i =>
+        let fx = &p.modules[src].fixities[i];
+        when(fx.is_postfix and { fx.decl == NO } and { visible(fx.vis, &spath, &dpath) }) {
+            Vec::push(&mut to_add, Fixity {
+                op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec),
+                is_prefix: false, is_postfix: true, vis: shown,
+                target: clone(&fx.target), decl: NO,
+                file: at.file, start: s, end: e
+            })
+        }
+    };
+    for_n(to_add.len()) { i => add_module_fixity(p, dst, clone_fixity(&to_add[i]), shown, rank, at) }
+}
+
+fn import_named_postfix(p: &mut Program, dst: usize, src: usize, name: &str, shown: i64, at: &At, s: usize, e: usize) -> i64 {
+    when(src == NO or { src >= p.modules.len() }) { return(0, @import_named_postfix) };
+    let (spath, dpath) = (copy_path(mpath(p, src)), copy_path(mpath(p, dst)));
+    let (mut found_any, mut found_vis) = (false, false);
+    let mut to_add: Vec<Fixity> = Vec::new();
+    for_n(p.modules[src].fixities.len()) { i =>
+        let fx = &p.modules[src].fixities[i];
+        when(fx.is_postfix and { fx.op.as_str() == name }) {
+            found_any = true;
+            when(visible(fx.vis, &spath, &dpath)) {
+                found_vis = true;
+                Vec::push(&mut to_add, Fixity {
+                    op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec),
+                    is_prefix: false, is_postfix: true, vis: shown,
+                    target: clone(&fx.target), decl: fx.decl,
+                    file: at.file, start: s, end: e
+                })
+            }
+        }
+    };
+    for_n(to_add.len()) { i => add_module_fixity(p, dst, clone_fixity(&to_add[i]), shown, 0, at) };
+    if(found_vis) { 2 } else if(found_any) { 1 } else { 0 }
+}
+
 fn clone_fixity(fx: &Fixity) -> Fixity {
-    Fixity { op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec), is_prefix: fx.is_prefix, target: clone(&fx.target), decl: fx.decl, file: fx.file, start: fx.start, end: fx.end }
+    Fixity { op: clone(&fx.op), assoc: clone(&fx.assoc), prec: clone(&fx.prec), is_prefix: fx.is_prefix, is_postfix: fx.is_postfix, vis: fx.vis, target: clone(&fx.target), decl: fx.decl, file: fx.file, start: fx.start, end: fx.end }
 }
 
 pub fn scope_asked(p: &mut Program, m: usize, asker: &At) -> Bool {
@@ -478,7 +546,8 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
                             import_fixities_for(p, m, q, d, shown, 1, &at, s0, e0);
                             when(home != q) { import_fixities_for(p, m, home, d, shown, 1, &at, s0, e0) }
                         }
-                    }
+                    };
+                    import_standalone_postfixes(p, m, q, shown, 1, &at, s0, e0)
                 }
             }
         }
@@ -507,7 +576,15 @@ fn import(p: &mut Program, m: usize, file: usize, im: &Import, shown: i64, asker
                 }
             }
         };
+        let mut found_postfix = false;
         when(found.len() == 0 and { not(failed) }) {
+            when(parent_mod) { q =>
+                let ps = import_named_postfix(p, m, q, name.as_str(), shown, &at, s0, e0);
+                if(ps == 2) { found_postfix = true }
+                else when(ps == 1) { priv_err(p, &at, im.segs[n - 1].start, im.segs[n - 1].end, name.as_str(), q); failed = true }
+            }
+        };
+        when(found.len() == 0 and { not(failed) } and { not(found_postfix) }) {
             if(n == 1) { use_err(p, &at, s0, e0, written.as_str(), str_cat(("there is no module `", &written, "`"))) }
             else { match(parent_mod) { Some(q) => let mmsg = no_member_msg(p, q, name.as_str()); use_err(p, &at, s0, e0, written.as_str(), mmsg), None => use_err(p, &at, s0, e0, written.as_str(), str_cat(("there is no module `", written_of_n(&im.segs, n - 1), "`"))) } }
         };

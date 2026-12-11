@@ -320,48 +320,51 @@ fn err_text<E: Error>(e: &E) -> String { Error::description(e) }
 fn must(cond: Bool, msg: &str) { if(not(cond)) { abort(msg) } else { () } }
 
 fn main() {
-    // --- All 22 Option / Result combinators (with both Copy and Drop String payloads) ---
+    // --- Native Glorious Option / Result algebra (`if`/`else`/`and`/`or`/`not`/`option`) + core methods ---
     let o_some: Option<i64> = Some(10);
     let o_none: Option<i64> = None;
-    must(o_some.map({ x => x * 2 }).unwrap() == 20, "map");
-    must(o_none.map({ x => x * 2 }).is_none(), "map none");
-    must(o_some.map_or(99, { x => x + 5 }) == 15, "map_or some");
-    must(o_none.map_or(99, { x => x + 5 }) == 99, "map_or none");
-    must(o_some.map_or_else({ 77 }, { x => x + 3 }) == 13, "map_or_else some");
-    must(o_none.map_or_else({ 77 }, { x => x + 3 }) == 77, "map_or_else none");
-    must(o_some.and_then({ x => Some(x + 1) }).unwrap() == 11, "and_then");
-    must(o_none.or_else({ Some(42) }).unwrap() == 42, "or_else");
-    must(o_some.unwrap_or(5) == 10 and { o_none.unwrap_or(5) == 5 }, "unwrap_or");
-    must(o_none.unwrap_or_else({ 88 }) == 88, "unwrap_or_else");
+    must((o_some and { x => Some(x * 2) }).unwrap() == 20, "and map");
+    must((o_none and { x => Some(x * 2) }).is_none(), "and map none");
+    must((if(o_some) { x => x + 5 } else { 99 }) == 15, "if/else map_or some");
+    must((if(o_none) { x => x + 5 } else { 99 }) == 99, "if/else map_or none");
+    must((if(o_some) { x => x + 3 } else { 77 }) == 13, "if/else map_or_else some");
+    must((if(o_none) { x => x + 3 } else { 77 }) == 77, "if/else map_or_else none");
+    must((o_some and { x => Some(x + 1) }).unwrap() == 11, "and chain");
+    must((o_none or { Some(42) }).unwrap() == 42, "or fallback");
+    must((o_some else { 5 }) == 10 and { (o_none else { 5 }) == 5 }, "else default");
+    must((o_none else { 88 }) == 88, "else lazy");
     must(o_none.unwrap_or_default() == 0 and { o_some.unwrap_or_default() == 10 }, "unwrap_or_default");
 
     // Drop String payloads (verify zero leaks under LSan when discarding default/err!)
     let s_ok: Result<String, String> = Ok(String::from("kept"));
-    let s_def = s_ok.unwrap_or(String::from("dropped_default"));
-    must(s_def.as_str() == "kept", "unwrap_or Drop String");
+    let s_def = s_ok else { String::from("never_built") };
+    must(s_def.as_str() == "kept", "else Drop String");
     let s_ok2: Option<String> = Some(String::from("hello"));
-    must(s_ok2.map_or(String::from("unused"), { s => s + "!" }).as_str() == "hello!", "map_or Drop String");
+    must((if(s_ok2) { s => s + "!" } else { String::from("unused") }).as_str() == "hello!", "if/else Drop String");
 
     let r_ok: Result<i64, &str> = Ok(7);
     let r_err: Result<i64, &str> = Err("boom");
-    must(r_ok.map_err({ e => e.len() }).unwrap() == 7, "map_err ok");
-    must(r_err.map_err({ e => e.len() }).unwrap_err() == 4usize, "map_err + unwrap_err");
+    must((r_ok or { e => Err(e.len()) }).unwrap() == 7, "or map_err ok");
+    must((r_err or { e => Err(e.len()) }).unwrap_err() == 4usize, "or map_err + unwrap_err");
     must(r_err.expect_err("must be err") == "boom", "expect_err");
-    must(r_ok.ok().unwrap() == 7 and { r_err.ok().is_none() }, "ok");
-    must(r_ok.err().is_none() and { r_err.err().unwrap() == "boom" }, "err");
-    must(o_some.ok_or("missing").unwrap() == 10 and { o_none.ok_or("missing").unwrap_err() == "missing" }, "ok_or");
-    must(o_none.ok_or_else({ String::from("lazy") }).unwrap_err().as_str() == "lazy", "ok_or_else");
+    must(option(r_ok).unwrap() == 7 and { option(r_err).is_none() }, "option(result)");
+    must(option(not(r_ok)).is_none() and { option(not(r_err)).unwrap() == "boom" }, "option(not(result))");
+    must((o_some or { Err("missing") }).unwrap() == 10 and { (o_none or { Err("missing") }).unwrap_err() == "missing" }, "or Err");
+    must((o_none or { Err(String::from("lazy")) }).unwrap_err().as_str() == "lazy", "or lazy Err");
 
     let t = 5i64;
     let tref = &t;
-    must(Some(8i64).filter({ x => *x > *tref }).unwrap() == 8, "filter keep");
-    must(Some(2i64).filter({ x => *x > *tref }).is_none(), "filter drop");
+    must((Some(8i64) and { x => if(x > *tref) { Some(x) } else { None } }).unwrap() == 8, "and filter keep");
+    must((Some(2i64) and { x => if(x > *tref) { Some(x) } else { None } }).is_none(), "and filter drop");
 
     let mut log_v: i64 = 0;
-    must(Ok(12i64).inspect({ x => log_v = *x }).unwrap() == 12 and { log_v == 12 }, "inspect");
+    let r_ins: Result<i64, &str> = Ok(12i64);
+    when(r_ins.as_ref()) { x => log_v = *x };
+    must(r_ins.unwrap() == 12 and { log_v == 12 }, "when as_ref");
     let mut log_e: usize = 0;
     let re2: Result<i64, &str> = Err("xyz");
-    must(re2.inspect_err({ e => log_e = e.len() }).unwrap_err() == "xyz" and { log_e == 3usize }, "inspect_err");
+    when(not(re2.as_ref())) { e => log_e = e.len() };
+    must(re2.unwrap_err() == "xyz" and { log_e == 3usize }, "when not as_ref");
 
     let n = 55i64;
     let nref: Option<&i64> = Some(&n);

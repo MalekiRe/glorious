@@ -2,7 +2,7 @@
 
 fn pure_double(x: i64) -> i64 / {} {
     // BUG: `println` requires `{Console}`, which is forbidden in pure `/ {}`!
-    println(str_cat(("doubling ", x)));
+    println("doubling " + x.to_string());
     x * 2
 }
 
