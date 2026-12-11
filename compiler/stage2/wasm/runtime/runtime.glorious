@@ -19,7 +19,7 @@ use crate::stage2::wasm::enc::{
     OP_I64_EQZ, OP_I64_EQ, OP_I64_NE, OP_I64_LT_S, OP_I64_LT_U, OP_I64_GT_S, OP_I64_GT_U, OP_I64_LE_S, OP_I64_LE_U, OP_I64_GE_S, OP_I64_GE_U,
     OP_F64_LT, OP_F64_GT, OP_F64_LE, OP_F64_GE, OP_F64_EQ,
     OP_I32_ADD, OP_I32_SUB, OP_I32_MUL, OP_I32_DIV_S, OP_I32_DIV_U, OP_I32_REM_U, OP_I32_AND, OP_I32_OR, OP_I32_XOR, OP_I32_SHL, OP_I32_SHR_U,
-    OP_I64_ADD, OP_I64_SUB, OP_I64_MUL, OP_I64_DIV_S, OP_I64_DIV_U, OP_I64_REM_S, OP_I64_REM_U, OP_I64_AND, OP_I64_OR, OP_I64_XOR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U,
+    OP_I64_CLZ, OP_I64_ADD, OP_I64_SUB, OP_I64_MUL, OP_I64_DIV_S, OP_I64_DIV_U, OP_I64_REM_S, OP_I64_REM_U, OP_I64_AND, OP_I64_OR, OP_I64_XOR, OP_I64_SHL, OP_I64_SHR_S, OP_I64_SHR_U,
     OP_F64_ABS, OP_F64_NEG, OP_F64_CEIL, OP_F64_FLOOR, OP_F64_TRUNC, OP_F64_NEAREST, OP_F64_ADD, OP_F64_SUB, OP_F64_MUL, OP_F64_DIV,
     OP_I32_WRAP_I64, OP_I64_EXTEND_I32_S, OP_I64_EXTEND_I32_U, OP_I64_TRUNC_F64_S,
     OP_F64_CONVERT_I64_S, OP_I64_REINTERPRET_F64, OP_F64_REINTERPRET_I64,
@@ -54,6 +54,15 @@ pub const ADDR_READ_HEAD: i32 = 620i32;
 pub const ADDR_READ_ARGC: i32 = 624i32;
 pub const ADDR_READ_ARGV: i32 = 628i32;
 pub const ADDR_NUM_BUF: i32 = 640i32;
+pub const ADDR_CELLS_PTR: i32 = 704i32;
+pub const ADDR_CELLS_LEN: i32 = 708i32;
+pub const ADDR_CELLS_CAP: i32 = 712i32;
+pub const ADDR_THREADS_MAIN: i32 = 720i32;
+pub const ADDR_THREADS_CUR: i32 = 724i32;
+pub const ADDR_VFD_PTR: i32 = 736i32;
+pub const ADDR_POLL_SUB: i32 = 768i32;
+pub const ADDR_POLL_EV: i32 = 816i32;
+pub const ADDR_POLL_NEV: i32 = 848i32;
 pub const ADDR_DATA_BASE: u32 = 1024u32;
 pub const STACK_SIZE: u32 = 2097152u32;
 
@@ -88,6 +97,7 @@ pub struct WasmRt {
     pub imp_random_get: u32,
     pub imp_args_sizes_get: u32,
     pub imp_args_get: u32,
+    pub imp_poll_oneoff: u32,
     // Runtime helper function indices (`NO_IDX` if not emitted)
     pub fn_alloc: u32,
     pub fn_alloc_zeroed: u32,
@@ -145,6 +155,32 @@ pub struct WasmRt {
     pub fn_eff_far_back: u32,
     pub fn_par_join: u32,
     pub fn_par_spawn: u32,
+    pub fn_intr_rmw32: u32,
+    pub fn_intr_rmw64: u32,
+    pub fn_intr_cas32: u32,
+    pub fn_intr_cas64: u32,
+    pub fn_bswap32: u32,
+    pub fn_bswap64: u32,
+    pub fn_bitrev32: u32,
+    pub fn_bitrev64: u32,
+    pub fn_widening_mul_u64: u32,
+    pub fn_carrying_add_u64: u32,
+    pub fn_borrowing_sub_u64: u32,
+    pub fn_sat_add_u64: u32,
+    pub fn_sat_sub_u64: u32,
+    pub fn_next_pow2_u64: u32,
+    pub fn_heap_new: u32,
+    pub fn_heap_try_take: u32,
+    pub fn_heap_put: u32,
+    pub fn_heap_free: u32,
+    pub fn_vfd_create: u32,
+    pub fn_vfd_close: u32,
+    pub fn_vfd_read: u32,
+    pub fn_vfd_write: u32,
+    pub fn_timerfd_settime: u32,
+    pub fn_epoll_ctl: u32,
+    pub fn_epoll_wait: u32,
+    pub fn_sleep_ns: u32,
     pub fn_start: u32,
     pub void_sig_idx: u32
 }
@@ -156,6 +192,7 @@ struct RtNeeds {
     wasi_clock: Bool,
     wasi_random: Bool,
     wasi_args: Bool,
+    wasi_poll: Bool,
     alloc: Bool,
     env: Bool,
     mem: Bool,
@@ -167,16 +204,39 @@ struct RtNeeds {
     math_trig: Bool,
     effects: Bool,
     par: Bool,
+    intr_atomics: Bool,
+    intr_bits: Bool,
+    cells: Bool,
+    reactor: Bool,
+    sleep_ns: Bool,
     start_entry: Bool
 }
 
 fn empty_needs() -> RtNeeds {
     RtNeeds {
         wasi_fd_write: false, wasi_fd_read: false, wasi_proc_exit: false,
-        wasi_clock: false, wasi_random: false, wasi_args: false,
+        wasi_clock: false, wasi_random: false, wasi_args: false, wasi_poll: false,
         alloc: false, env: false, mem: false, checked: false,
-        console: false, value_io: false, float_rt: false, glo3_read: false, math_trig: false, effects: false, par: false, start_entry: false
+        console: false, value_io: false, float_rt: false, glo3_read: false, math_trig: false, effects: false, par: false,
+        intr_atomics: false, intr_bits: false, cells: false, reactor: false, sleep_ns: false, start_entry: false
     }
+}
+
+pub fn is_intr_ext(nm: &str) -> Bool {
+    nm.starts_with("glo_intr_")
+}
+
+pub fn is_cuda_stub_ext(nm: &str) -> Bool {
+    nm == "glo_abi_cu_mem_host_alloc" or { nm == "glo_abi_cu_mem_free_host" }
+    or { nm == "glo_abi_cu_mem_host_get_device_ptr" } or { nm == "glo_abi_cu_mem_alloc" }
+    or { nm == "glo_abi_cu_mem_free" } or { nm == "glo_abi_cu_memset_d32" }
+    or { nm == "glo_abi_cu_memcpy_dtoh" }
+}
+
+pub fn is_reactor_ext(nm: &str) -> Bool {
+    nm == "glo_abi_epoll_create" or { nm == "glo_abi_epoll_ctl" } or { nm == "glo_abi_epoll_wait" }
+    or { nm == "glo_abi_eventfd_create" } or { nm == "glo_abi_timerfd_create" }
+    or { nm == "glo_abi_timerfd_settime" } or { nm == "glo_abi_set_nonblocking" }
 }
 
 pub fn is_supported_ext(nm: &str) -> Bool {
@@ -193,6 +253,19 @@ pub fn is_supported_ext(nm: &str) -> Bool {
     or { nm == "glo3_arm_left" } or { nm == "glo3_handler_left" } or { nm == "glo3_far" } or { nm == "glo3_far_back" }
     or { nm == "glo3_scope" } or { nm == "glo3_unwind_cancel" } or { nm == "glo3_cancel_callable" } or { nm == "glo3_give_up" }
     or { nm == "glo3_switch" } or { nm == "glo3_fiber_new" } or { nm == "glo3_fiber_finish" } or { nm == "glo3_fiber_free" }
+    or { nm == "glo3_heap_new" } or { nm == "glo3_heap_take" } or { nm == "glo3_heap_put" }
+    or { nm == "glo3_heap_coming" } or { nm == "glo3_heap_free" }
+    or { nm == "glo3_callback" } or { nm == "pthread_create" } or { nm == "pthread_join" }
+    or { nm == "glo_abi_pool_sync_new" } or { nm == "glo_abi_pool_sync_destroy" }
+    or { nm == "glo_abi_pool_sync_read_epoch" } or { nm == "glo_abi_pool_sync_notify_one" }
+    or { nm == "glo_abi_pool_sync_shutdown_all" } or { nm == "glo_abi_pool_sync_wait_if_unchanged" }
+    or { nm == "glo_abi_task_event_new" } or { nm == "glo_abi_task_event_signal" }
+    or { nm == "glo_abi_task_event_wait" } or { nm == "glo_abi_task_event_destroy" }
+    or { nm == "glo_abi_futex_wait" } or { nm == "glo_abi_futex_wake_one" } or { nm == "glo_abi_futex_wake_all" }
+    or { nm == "glo3_futex_wait" } or { nm == "glo3_futex_wake" }
+    or { nm == "glo_abi_clock_ns" } or { nm == "glo_abi_sleep_ns" }
+    or { nm == "glo_abi_open" } or { nm == "glo_abi_close" }
+    or { is_intr_ext(nm) } or { is_cuda_stub_ext(nm) } or { is_reactor_ext(nm) }
     or { nm == "glo3_available_parallelism" } or { nm == "glo3_thread_id" } or { nm == "glo3_yield_now" }
     or { nm == "glo3_par_join" } or { nm == "glo3_par_spawn" } or { nm == "glo3_par_wait" }
     or { nm == "exit" } or { nm == "_exit" } or { nm == "wasm_exit" }
@@ -261,12 +334,35 @@ fn scan_needs(sp: &SProg, emit_wasi_start: Bool) -> RtNeeds {
                                 nd.effects = true; nd.alloc = true; nd.mem = true; nd.env = true
                             } else if(nm == "exit" or { nm == "_exit" } or { nm == "wasm_exit" }) {
                                 nd.wasi_proc_exit = true
-                            } else if(nm == "clock_gettime" or { nm == "wasm_clock_time_ns" }) {
+                            } else if(nm == "clock_gettime" or { nm == "wasm_clock_time_ns" } or { nm == "glo_abi_clock_ns" }) {
                                 nd.wasi_clock = true
+                            } else if(nm == "glo_abi_sleep_ns") {
+                                nd.wasi_poll = true; nd.sleep_ns = true
                             } else if(nm == "getrandom" or { nm == "wasm_random_bytes" }) {
                                 nd.wasi_random = true
                             } else if(nm == "glo3_par_join" or { nm == "glo3_par_spawn" }) {
                                 nd.par = true
+                            } else if(nm == "glo3_heap_new" or { nm == "glo3_heap_take" } or { nm == "glo3_heap_put" } or { nm == "glo3_heap_free" }) {
+                                nd.cells = true; nd.alloc = true; nd.mem = true
+                            } else if(nm == "glo3_callback" or { nm == "pthread_create" } or { nm == "pthread_join" }
+                                or { nm == "glo_abi_pool_sync_new" } or { nm == "glo_abi_pool_sync_destroy" }
+                                or { nm == "glo_abi_task_event_new" } or { nm == "glo_abi_task_event_destroy" }) {
+                                nd.alloc = true; nd.mem = true; nd.env = true
+                            } else if(is_reactor_ext(nm)) {
+                                nd.reactor = true; nd.alloc = true; nd.mem = true; nd.wasi_clock = true; nd.wasi_poll = true
+                            } else if(is_intr_ext(nm)) {
+                                if(nm == "glo_intr_memcpy" or { nm == "glo_intr_memmove" } or { nm == "glo_intr_memset" } or { nm == "glo_intr_memcmp" }
+                                    or { nm == "glo_intr_volatile_copy_in" } or { nm == "glo_intr_volatile_copy_out" }) {
+                                    nd.mem = true
+                                } else if(nm.starts_with("glo_intr_atomic_swap_") or { nm.starts_with("glo_intr_atomic_cas_") } or { nm.starts_with("glo_intr_atomic_fetch_") }) {
+                                    nd.intr_atomics = true
+                                } else when(nm == "glo_intr_bswap_u32" or { nm == "glo_intr_bswap_u64" }
+                                    or { nm == "glo_intr_bit_reverse_u32" } or { nm == "glo_intr_bit_reverse_u64" }
+                                    or { nm == "glo_intr_widening_mul_u64" } or { nm == "glo_intr_carrying_add_u64" }
+                                    or { nm == "glo_intr_borrowing_sub_u64" } or { nm == "glo_intr_saturating_add_u64" }
+                                    or { nm == "glo_intr_saturating_sub_u64" } or { nm == "glo_intr_next_power_of_two_u64" }) {
+                                    nd.intr_bits = true
+                                }
                             } else when(nm == "wasm_args_count" or { nm == "wasm_args_buf_size" } or { nm == "wasm_args_get" }) {
                                 nd.wasi_args = true
                             }
@@ -648,17 +744,31 @@ fn emit_fd_write_all_body(imp_fd_write: u32) -> Vec<u8> {
     finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
 }
 
-fn emit_write_body(fn_fd_write_all: u32) -> Vec<u8> {
+fn emit_write_body(fn_fd_write_all: u32, fn_vfd_write: u32) -> Vec<u8> {
     // params: 0=fd(i32), 1=ptr(i32), 2=len(i32) -> i64
     let mut b: Vec<u8> = Vec::new();
+    when(fn_vfd_write != NO_IDX) {
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_GE_S);
+        if_void(&mut b);
+            local_get(&mut b, 0u32); local_get(&mut b, 1u32); local_get(&mut b, 2u32);
+            call_fn(&mut b, fn_vfd_write); ret_op(&mut b);
+        end_op(&mut b)
+    };
     local_get(&mut b, 0u32); local_get(&mut b, 1u32); local_get(&mut b, 2u32);
     call_fn(&mut b, fn_fd_write_all); push_u8(&mut b, OP_I64_EXTEND_I32_S); end_op(&mut b);
     finish_fn_body(&Vec::new(), &b)
 }
 
-fn emit_read_body(imp_fd_read: u32) -> Vec<u8> {
+fn emit_read_body(imp_fd_read: u32, fn_vfd_read: u32) -> Vec<u8> {
     // params: 0=fd(i32), 1=ptr(i32), 2=len(i32); local: 3=err -> i64
     let mut b: Vec<u8> = Vec::new();
+    when(fn_vfd_read != NO_IDX) {
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_GE_S);
+        if_void(&mut b);
+            local_get(&mut b, 0u32); local_get(&mut b, 1u32); local_get(&mut b, 2u32);
+            call_fn(&mut b, fn_vfd_read); ret_op(&mut b);
+        end_op(&mut b)
+    };
     i32_const(&mut b, ADDR_WASI_IOV); local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_STORE, 2u8);
     i32_const(&mut b, ADDR_WASI_IOV + 4i32); local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_STORE, 2u8);
     local_get(&mut b, 0u32); i32_const(&mut b, ADDR_WASI_IOV); i32_const(&mut b, 1i32); i32_const(&mut b, ADDR_WASI_NWR);
@@ -1684,6 +1794,708 @@ fn emit_par_spawn_body(adapt_sig: u32) -> Vec<u8> {
     finish_fn_body(&Vec::from_array([VAL_I32]), &b)
 }
 
+// ---------------------------------------------------------------- Hardware Intrinsics Helpers (std::atomic, std::bits)
+
+fn emit_intr_rmw32_body() -> Vec<u8> {
+    // params: 0=op(i32), 1=sz(i32), 2=addr(i32), 3=val(i32); locals: 4=old(i32), 5=nxt(i32) -> i32
+    // op: 0=swap, 1=add, 2=sub, 3=and, 4=or, 5=xor, 6=smax, 7=smin, 8=umax, 9=umin
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 1u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b); local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8); local_set(&mut b, 4u32);
+    else_op(&mut b); local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_LOAD, 0u8); local_set(&mut b, 4u32);
+    end_op(&mut b);
+
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); local_get(&mut b, 3u32); local_set(&mut b, 5u32);
+    else_op(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+        if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 5u32);
+        else_op(&mut b);
+            local_get(&mut b, 0u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+            if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_SUB); local_set(&mut b, 5u32);
+            else_op(&mut b);
+                local_get(&mut b, 0u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_EQ);
+                if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_AND); local_set(&mut b, 5u32);
+                else_op(&mut b);
+                    local_get(&mut b, 0u32); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_EQ);
+                    if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_OR); local_set(&mut b, 5u32);
+                    else_op(&mut b);
+                        local_get(&mut b, 0u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_EQ);
+                        if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_XOR); local_set(&mut b, 5u32);
+                        else_op(&mut b);
+                            local_get(&mut b, 0u32); i32_const(&mut b, 6i32); push_u8(&mut b, OP_I32_EQ);
+                            if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_GT_S); push_u8(&mut b, OP_SELECT); local_set(&mut b, 5u32);
+                            else_op(&mut b);
+                                local_get(&mut b, 0u32); i32_const(&mut b, 7i32); push_u8(&mut b, OP_I32_EQ);
+                                if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_LT_S); push_u8(&mut b, OP_SELECT); local_set(&mut b, 5u32);
+                                else_op(&mut b);
+                                    local_get(&mut b, 0u32); i32_const(&mut b, 8i32); push_u8(&mut b, OP_I32_EQ);
+                                    if_void(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_GT_U); push_u8(&mut b, OP_SELECT); local_set(&mut b, 5u32);
+                                    else_op(&mut b); local_get(&mut b, 4u32); local_get(&mut b, 3u32); local_get(&mut b, 4u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_LT_U); push_u8(&mut b, OP_SELECT); local_set(&mut b, 5u32);
+                                    end_op(&mut b);
+                                end_op(&mut b);
+                            end_op(&mut b);
+                        end_op(&mut b);
+                    end_op(&mut b);
+                end_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+
+    local_get(&mut b, 1u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b); local_get(&mut b, 2u32); local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+    else_op(&mut b); local_get(&mut b, 2u32); local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_STORE, 0u8);
+    end_op(&mut b);
+    local_get(&mut b, 4u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_intr_rmw64_body() -> Vec<u8> {
+    // params: 0=op(i32), 1=addr(i32), 2=val(i64); locals: 3=old(i64), 4=nxt(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 1u32); push_mem(&mut b, OP_I64_LOAD, 0u8); local_set(&mut b, 3u32);
+
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); local_get(&mut b, 2u32); local_set(&mut b, 4u32);
+    else_op(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+        if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_ADD); local_set(&mut b, 4u32);
+        else_op(&mut b);
+            local_get(&mut b, 0u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+            if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_SUB); local_set(&mut b, 4u32);
+            else_op(&mut b);
+                local_get(&mut b, 0u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_EQ);
+                if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_AND); local_set(&mut b, 4u32);
+                else_op(&mut b);
+                    local_get(&mut b, 0u32); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_EQ);
+                    if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_OR); local_set(&mut b, 4u32);
+                    else_op(&mut b);
+                        local_get(&mut b, 0u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_EQ);
+                        if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_XOR); local_set(&mut b, 4u32);
+                        else_op(&mut b);
+                            local_get(&mut b, 0u32); i32_const(&mut b, 6i32); push_u8(&mut b, OP_I32_EQ);
+                            if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_GT_S); push_u8(&mut b, OP_SELECT); local_set(&mut b, 4u32);
+                            else_op(&mut b);
+                                local_get(&mut b, 0u32); i32_const(&mut b, 7i32); push_u8(&mut b, OP_I32_EQ);
+                                if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_LT_S); push_u8(&mut b, OP_SELECT); local_set(&mut b, 4u32);
+                                else_op(&mut b);
+                                    local_get(&mut b, 0u32); i32_const(&mut b, 8i32); push_u8(&mut b, OP_I32_EQ);
+                                    if_void(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_GT_U); push_u8(&mut b, OP_SELECT); local_set(&mut b, 4u32);
+                                    else_op(&mut b); local_get(&mut b, 3u32); local_get(&mut b, 2u32); local_get(&mut b, 3u32); local_get(&mut b, 2u32); push_u8(&mut b, OP_I64_LT_U); push_u8(&mut b, OP_SELECT); local_set(&mut b, 4u32);
+                                    end_op(&mut b);
+                                end_op(&mut b);
+                            end_op(&mut b);
+                        end_op(&mut b);
+                    end_op(&mut b);
+                end_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+
+    local_get(&mut b, 1u32); local_get(&mut b, 4u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+    local_get(&mut b, 3u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64, VAL_I64]), &b)
+}
+
+fn emit_intr_cas32_body() -> Vec<u8> {
+    // params: 0=sz(i32), 1=addr(i32), 2=exp_ptr(i32), 3=desired(i32); locals: 4=cur(i32), 5=exp(i32) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b);
+        local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8); local_set(&mut b, 4u32);
+        local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_LOAD8_U, 0u8); local_set(&mut b, 5u32);
+    else_op(&mut b);
+        local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_LOAD, 0u8); local_set(&mut b, 4u32);
+        local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_LOAD, 0u8); local_set(&mut b, 5u32);
+    end_op(&mut b);
+    local_get(&mut b, 4u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+        if_void(&mut b); local_get(&mut b, 1u32); local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+        else_op(&mut b); local_get(&mut b, 1u32); local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_STORE, 0u8);
+        end_op(&mut b);
+        i32_const(&mut b, 1i32); ret_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b); local_get(&mut b, 2u32); local_get(&mut b, 4u32); push_mem(&mut b, OP_I32_STORE8, 0u8);
+    else_op(&mut b); local_get(&mut b, 2u32); local_get(&mut b, 4u32); push_mem(&mut b, OP_I32_STORE, 0u8);
+    end_op(&mut b);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_intr_cas64_body() -> Vec<u8> {
+    // params: 0=addr(i32), 1=exp_ptr(i32), 2=desired(i64); local: 3=cur(i64) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); push_mem(&mut b, OP_I64_LOAD, 0u8); local_tee(&mut b, 3u32);
+    local_get(&mut b, 1u32); push_mem(&mut b, OP_I64_LOAD, 0u8); push_u8(&mut b, OP_I64_EQ);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); local_get(&mut b, 2u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+        i32_const(&mut b, 1i32); ret_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 1u32); local_get(&mut b, 3u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64]), &b)
+}
+
+fn emit_bswap32_body() -> Vec<u8> {
+    // param: 0=x(i32) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i32_const(&mut b, 255i32); push_u8(&mut b, OP_I32_AND); i32_const(&mut b, 24i32); push_u8(&mut b, OP_I32_SHL);
+    local_get(&mut b, 0u32); i32_const(&mut b, 65280i32); push_u8(&mut b, OP_I32_AND); i32_const(&mut b, 8i32); push_u8(&mut b, OP_I32_SHL);
+    push_u8(&mut b, OP_I32_OR);
+    local_get(&mut b, 0u32); i32_const(&mut b, 8i32); push_u8(&mut b, OP_I32_SHR_U); i32_const(&mut b, 65280i32); push_u8(&mut b, OP_I32_AND);
+    push_u8(&mut b, OP_I32_OR);
+    local_get(&mut b, 0u32); i32_const(&mut b, 24i32); push_u8(&mut b, OP_I32_SHR_U);
+    push_u8(&mut b, OP_I32_OR);
+    end_op(&mut b);
+    finish_fn_body(&Vec::new(), &b)
+}
+
+fn emit_bswap64_body(fn_bswap32: u32) -> Vec<u8> {
+    // param: 0=x(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_WRAP_I64); call_fn(&mut b, fn_bswap32);
+    push_u8(&mut b, OP_I64_EXTEND_I32_U); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHL);
+    local_get(&mut b, 0u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U);
+    push_u8(&mut b, OP_I32_WRAP_I64); call_fn(&mut b, fn_bswap32); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_u8(&mut b, OP_I64_OR);
+    end_op(&mut b);
+    finish_fn_body(&Vec::new(), &b)
+}
+
+fn emit_bitrev32_body() -> Vec<u8> {
+    // param: 0=x(i32); locals: 1=r(i32), 2=i(i32) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 2u32); i32_const(&mut b, 32i32); push_u8(&mut b, OP_I32_GE_U); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 1u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_SHL);
+    local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_AND);
+    push_u8(&mut b, OP_I32_OR); local_set(&mut b, 1u32);
+    local_get(&mut b, 0u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_SHR_U); local_set(&mut b, 0u32);
+    local_get(&mut b, 2u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 2u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 1u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_bitrev64_body() -> Vec<u8> {
+    // param: 0=x(i64); locals: 1=r(i64), 2=i(i32) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 2u32); i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_GE_U); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 1u32); i64_const(&mut b, 1i64); push_u8(&mut b, OP_I64_SHL);
+    local_get(&mut b, 0u32); i64_const(&mut b, 1i64); push_u8(&mut b, OP_I64_AND);
+    push_u8(&mut b, OP_I64_OR); local_set(&mut b, 1u32);
+    local_get(&mut b, 0u32); i64_const(&mut b, 1i64); push_u8(&mut b, OP_I64_SHR_U); local_set(&mut b, 0u32);
+    local_get(&mut b, 2u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 2u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 1u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64, VAL_I32]), &b)
+}
+
+fn emit_widening_mul_u64_body() -> Vec<u8> {
+    // params: 0=a(i64), 1=b(i64), 2=hi_out(i32)
+    // locals: 3=a0, 4=a1, 5=b0, 6=b1, 7=p00, 8=p01, 9=p10, 10=mid (all i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    let mask32 = 4294967295i64;
+    local_get(&mut b, 0u32); i64_const(&mut b, mask32); push_u8(&mut b, OP_I64_AND); local_set(&mut b, 3u32);
+    local_get(&mut b, 0u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U); local_set(&mut b, 4u32);
+    local_get(&mut b, 1u32); i64_const(&mut b, mask32); push_u8(&mut b, OP_I64_AND); local_set(&mut b, 5u32);
+    local_get(&mut b, 1u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U); local_set(&mut b, 6u32);
+    local_get(&mut b, 3u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_MUL); local_set(&mut b, 7u32);
+    local_get(&mut b, 3u32); local_get(&mut b, 6u32); push_u8(&mut b, OP_I64_MUL); local_set(&mut b, 8u32);
+    local_get(&mut b, 4u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_MUL); local_set(&mut b, 9u32);
+    local_get(&mut b, 7u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U);
+    local_get(&mut b, 8u32); i64_const(&mut b, mask32); push_u8(&mut b, OP_I64_AND); push_u8(&mut b, OP_I64_ADD);
+    local_get(&mut b, 9u32); i64_const(&mut b, mask32); push_u8(&mut b, OP_I64_AND); push_u8(&mut b, OP_I64_ADD);
+    local_set(&mut b, 10u32);
+    // *hi_out = a1*b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+    local_get(&mut b, 2u32);
+    local_get(&mut b, 4u32); local_get(&mut b, 6u32); push_u8(&mut b, OP_I64_MUL);
+    local_get(&mut b, 8u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U); push_u8(&mut b, OP_I64_ADD);
+    local_get(&mut b, 9u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U); push_u8(&mut b, OP_I64_ADD);
+    local_get(&mut b, 10u32); i64_const(&mut b, 32i64); push_u8(&mut b, OP_I64_SHR_U); push_u8(&mut b, OP_I64_ADD);
+    push_mem(&mut b, OP_I64_STORE, 0u8);
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_MUL);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64, VAL_I64]), &b)
+}
+
+fn emit_carrying_add_u64_body() -> Vec<u8> {
+    // params: 0=a(i64), 1=b(i64), 2=cin(i32), 3=cout(i32); locals: 4=s1(i64), 5=s2(i64), 6=c1(i32) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_ADD); local_tee(&mut b, 4u32);
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I64_LT_U); local_set(&mut b, 6u32);
+    local_get(&mut b, 4u32);
+    local_get(&mut b, 2u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_NE); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_u8(&mut b, OP_I64_ADD); local_set(&mut b, 5u32);
+    local_get(&mut b, 3u32);
+    local_get(&mut b, 6u32);
+    local_get(&mut b, 5u32); local_get(&mut b, 4u32); push_u8(&mut b, OP_I64_LT_U);
+    push_u8(&mut b, OP_I32_OR); push_mem(&mut b, OP_I32_STORE, 0u8);
+    local_get(&mut b, 5u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64, VAL_I64, VAL_I32]), &b)
+}
+
+fn emit_borrowing_sub_u64_body() -> Vec<u8> {
+    // params: 0=a(i64), 1=b(i64), 2=bin(i32), 3=bout(i32); locals: 4=d1(i64), 5=bi(i64), 6=b1(i32) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_LT_U); local_set(&mut b, 6u32);
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_SUB); local_set(&mut b, 4u32);
+    local_get(&mut b, 2u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_NE); push_u8(&mut b, OP_I64_EXTEND_I32_U); local_set(&mut b, 5u32);
+    local_get(&mut b, 3u32);
+    local_get(&mut b, 6u32);
+    local_get(&mut b, 4u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_LT_U);
+    push_u8(&mut b, OP_I32_OR); push_mem(&mut b, OP_I32_STORE, 0u8);
+    local_get(&mut b, 4u32); local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_SUB); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64, VAL_I64, VAL_I32]), &b)
+}
+
+fn emit_sat_add_u64_body() -> Vec<u8> {
+    // params: 0=a(i64), 1=b(i64); local: 2=s(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_ADD); local_set(&mut b, 2u32);
+    i64_const(&mut b, -1i64); local_get(&mut b, 2u32);
+    local_get(&mut b, 2u32); local_get(&mut b, 0u32); push_u8(&mut b, OP_I64_LT_U);
+    push_u8(&mut b, OP_SELECT); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64]), &b)
+}
+
+fn emit_sat_sub_u64_body() -> Vec<u8> {
+    // params: 0=a(i64), 1=b(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_SUB);
+    i64_const(&mut b, 0i64);
+    local_get(&mut b, 0u32); local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_GT_U);
+    push_u8(&mut b, OP_SELECT); end_op(&mut b);
+    finish_fn_body(&Vec::new(), &b)
+}
+
+fn emit_next_pow2_u64_body() -> Vec<u8> {
+    // param: 0=x(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i64_const(&mut b, 1i64); push_u8(&mut b, OP_I64_LE_U);
+    if_void(&mut b); i64_const(&mut b, 1i64); ret_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 0u32); i64_const(&mut b, -9223372036854775807i64 - 1i64); push_u8(&mut b, OP_I64_GT_U);
+    if_void(&mut b); i64_const(&mut b, 0i64); ret_op(&mut b); end_op(&mut b);
+    i64_const(&mut b, 1i64);
+    i64_const(&mut b, 64i64);
+    local_get(&mut b, 0u32); i64_const(&mut b, 1i64); push_u8(&mut b, OP_I64_SUB); push_u8(&mut b, OP_I64_CLZ);
+    push_u8(&mut b, OP_I64_SUB);
+    push_u8(&mut b, OP_I64_SHL);
+    end_op(&mut b);
+    finish_fn_body(&Vec::new(), &b)
+}
+
+// ---------------------------------------------------------------- Shared Heap Cells (`glo3_heap_*`)
+// Slot (16B): +0=ptr(u32), +4=len(u32), +8=state(u32: 0=empty, 1=filled, 2=freed)
+
+fn emit_heap_new_body(fn_alloc: u32, fn_realloc: u32, fn_memmove: u32) -> Vec<u8> {
+    // params: 0=src(i32), 1=sz64(i64); locals: 2=sz, 3=copy, 4=ptr, 5=len, 6=cap, 7=ncap, 8=slot -> i64
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 1u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+    if_void(&mut b);
+        local_get(&mut b, 1u32); push_u8(&mut b, OP_I32_WRAP_I64); local_tee(&mut b, 2u32);
+        i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc); local_tee(&mut b, 3u32);
+        local_get(&mut b, 0u32); local_get(&mut b, 2u32); call_fn(&mut b, fn_memmove); drop_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, ADDR_CELLS_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 4u32);
+    i32_const(&mut b, ADDR_CELLS_LEN); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 5u32);
+    i32_const(&mut b, ADDR_CELLS_CAP); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 6u32);
+    local_get(&mut b, 5u32); local_get(&mut b, 6u32); push_u8(&mut b, OP_I32_GE_U);
+    if_void(&mut b);
+        local_get(&mut b, 6u32); push_u8(&mut b, OP_I32_EQZ);
+        if_void(&mut b); i32_const(&mut b, 16i32); local_set(&mut b, 7u32);
+        else_op(&mut b); local_get(&mut b, 6u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_SHL); local_set(&mut b, 7u32);
+        end_op(&mut b);
+        local_get(&mut b, 4u32); local_get(&mut b, 7u32); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL);
+        i32_const(&mut b, 16i32); i32_const(&mut b, 1i32);
+        call_fn(&mut b, fn_realloc); local_set(&mut b, 4u32);
+        i32_const(&mut b, ADDR_CELLS_PTR); local_get(&mut b, 4u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+        i32_const(&mut b, ADDR_CELLS_CAP); local_get(&mut b, 7u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    end_op(&mut b);
+    i32_const(&mut b, ADDR_CELLS_LEN); local_get(&mut b, 5u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 4u32); local_get(&mut b, 5u32); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 8u32);
+    local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 8u32); local_get(&mut b, 2u32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+    local_get(&mut b, 8u32); i32_const(&mut b, 1i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 8u32);
+    local_get(&mut b, 5u32); push_u8(&mut b, OP_I64_EXTEND_I32_U); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_heap_try_take_body(fn_free: u32, fn_memmove: u32) -> Vec<u8> {
+    // params: 0=idx64(i64), 1=out(i32), 2=sz64(i64); locals: 3=slot, 4=st, 5=tp, 6=tl, 7=sz, 8=n -> i32 (1=taken, 0=empty)
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_LT_S);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 0u32); i32_const(&mut b, ADDR_CELLS_LEN); push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_u8(&mut b, OP_I64_GE_U);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    i32_const(&mut b, ADDR_CELLS_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8);
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_WRAP_I64); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+    local_tee(&mut b, 3u32);
+    push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); local_tee(&mut b, 4u32);
+    i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 4u32); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); i32_const(&mut b, 0i32); ret_op(&mut b); end_op(&mut b);
+    // Filled: copy out, free, clear slot
+    local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 5u32);
+    local_get(&mut b, 3u32); push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32); local_set(&mut b, 6u32);
+    local_get(&mut b, 3u32); i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 3u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+    local_get(&mut b, 3u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 8u32);
+    local_get(&mut b, 2u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+    if_void(&mut b); local_get(&mut b, 2u32); push_u8(&mut b, OP_I32_WRAP_I64); local_set(&mut b, 7u32); end_op(&mut b);
+    local_get(&mut b, 6u32); local_get(&mut b, 7u32); local_get(&mut b, 6u32); local_get(&mut b, 7u32); push_u8(&mut b, OP_I32_LT_U); push_u8(&mut b, OP_SELECT); local_set(&mut b, 8u32);
+    local_get(&mut b, 8u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_NE);
+    local_get(&mut b, 5u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_NE);
+    push_u8(&mut b, OP_I32_AND);
+    if_void(&mut b);
+        local_get(&mut b, 1u32); local_get(&mut b, 5u32); local_get(&mut b, 8u32); call_fn(&mut b, fn_memmove); drop_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 5u32); if_void(&mut b); local_get(&mut b, 5u32); call_fn(&mut b, fn_free); end_op(&mut b);
+    i32_const(&mut b, 1i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_heap_put_body(fn_alloc: u32, fn_free: u32, fn_memmove: u32) -> Vec<u8> {
+    // params: 0=idx64(i64), 1=src(i32), 2=sz64(i64); locals: 3=slot, 4=sz, 5=copy, 6=old -> ()
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_LT_S);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 0u32); i32_const(&mut b, ADDR_CELLS_LEN); push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+    push_u8(&mut b, OP_I64_GE_U);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    i32_const(&mut b, ADDR_CELLS_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8);
+    local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_WRAP_I64); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+    local_tee(&mut b, 3u32);
+    push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+    if_void(&mut b); unreachable_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 2u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+    if_void(&mut b);
+        local_get(&mut b, 2u32); push_u8(&mut b, OP_I32_WRAP_I64); local_tee(&mut b, 4u32);
+        i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc); local_tee(&mut b, 5u32);
+        local_get(&mut b, 1u32); local_get(&mut b, 4u32); call_fn(&mut b, fn_memmove); drop_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 3u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 6u32);
+    if_void(&mut b); local_get(&mut b, 6u32); call_fn(&mut b, fn_free); end_op(&mut b);
+    local_get(&mut b, 3u32); local_get(&mut b, 5u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    local_get(&mut b, 3u32); local_get(&mut b, 4u32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+    local_get(&mut b, 3u32); i32_const(&mut b, 1i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 8u32);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_heap_free_body(fn_free: u32) -> Vec<u8> {
+    // param: 0=idx64(i64); locals: 1=slot, 2=old -> ()
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GE_S);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, ADDR_CELLS_LEN); push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I64_EXTEND_I32_U);
+        push_u8(&mut b, OP_I64_LT_U);
+        if_void(&mut b);
+            i32_const(&mut b, ADDR_CELLS_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8);
+            local_get(&mut b, 0u32); push_u8(&mut b, OP_I32_WRAP_I64); i32_const(&mut b, 4i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+            local_tee(&mut b, 1u32);
+            push_mem_off(&mut b, OP_I32_LOAD, 2u8, 8u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_NE);
+            if_void(&mut b);
+                local_get(&mut b, 1u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_set(&mut b, 2u32);
+                local_get(&mut b, 1u32); i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+                local_get(&mut b, 1u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+                local_get(&mut b, 1u32); i32_const(&mut b, 2i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 8u32);
+                local_get(&mut b, 2u32); if_void(&mut b); local_get(&mut b, 2u32); call_fn(&mut b, fn_free); end_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32]), &b)
+}
+
+// ---------------------------------------------------------------- WASI Sleep & Virtual Reactor (epoll / eventfd / timerfd)
+// Virtual FD table: 64 slots x 32 bytes at `ADDR_VFD_PTR` (fd = 1000 + i):
+//   +0: kind (0=free, 1=epoll, 2=eventfd, 3=timerfd), +4: ep_reg (0/1), +8: val(i64), +16: token(i64), +24: events(i32)
+
+fn emit_poll_sleep_rel(b: &mut Vec<u8>, ns_local: u32, imp_poll_oneoff: u32) {
+    // Sleep `ns_local` nanoseconds via WASI `poll_oneoff` relative CLOCK_MONOTONIC subscription.
+    i32_const(b, ADDR_POLL_SUB); i64_const(b, 0i64); push_mem(b, OP_I64_STORE, 3u8);
+    i32_const(b, ADDR_POLL_SUB + 8i32); i64_const(b, 0i64); push_mem(b, OP_I64_STORE, 3u8); // tag=0 (CLOCK)
+    i32_const(b, ADDR_POLL_SUB + 16i32); i64_const(b, 1i64); push_mem(b, OP_I64_STORE, 3u8); // clock_id=1 (MONOTONIC)
+    i32_const(b, ADDR_POLL_SUB + 24i32); local_get(b, ns_local); push_mem(b, OP_I64_STORE, 3u8); // timeout (relative ns)
+    i32_const(b, ADDR_POLL_SUB + 32i32); i64_const(b, 1000000i64); push_mem(b, OP_I64_STORE, 3u8); // precision 1ms
+    i32_const(b, ADDR_POLL_SUB + 40i32); i64_const(b, 0i64); push_mem(b, OP_I64_STORE, 3u8); // flags=0 (relative)
+    i32_const(b, ADDR_POLL_SUB); i32_const(b, ADDR_POLL_EV); i32_const(b, 1i32); i32_const(b, ADDR_POLL_NEV);
+    call_fn(b, imp_poll_oneoff); drop_op(b)
+}
+
+fn emit_sleep_ns_body(imp_poll_oneoff: u32) -> Vec<u8> {
+    // params: 0=secs(i64), 1=nanos(i64); local: 2=tot(i64) -> ()
+    let mut b: Vec<u8> = Vec::new();
+    local_get(&mut b, 0u32); i64_const(&mut b, 1000000000i64); push_u8(&mut b, OP_I64_MUL);
+    local_get(&mut b, 1u32); push_u8(&mut b, OP_I64_ADD); local_tee(&mut b, 2u32);
+    i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+    if_void(&mut b); emit_poll_sleep_rel(&mut b, 2u32, imp_poll_oneoff); end_op(&mut b);
+    end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I64]), &b)
+}
+
+fn emit_vfd_create_body(fn_alloc_zeroed: u32) -> Vec<u8> {
+    // params: 0=kind(i32), 1=init_val(i64); locals: 2=base(i32), 3=i(i32), 4=slot(i32) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 2u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+        i32_const(&mut b, 2048i32); i32_const(&mut b, 16i32); call_fn(&mut b, fn_alloc_zeroed); local_set(&mut b, 2u32);
+        i32_const(&mut b, ADDR_VFD_PTR); local_get(&mut b, 2u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    end_op(&mut b);
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 3u32); i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_GE_U); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 2u32); local_get(&mut b, 3u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 4u32);
+    push_mem(&mut b, OP_I32_LOAD, 2u8); push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b);
+        local_get(&mut b, 4u32); local_get(&mut b, 0u32); push_mem(&mut b, OP_I32_STORE, 2u8);
+        local_get(&mut b, 4u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+        local_get(&mut b, 4u32); local_get(&mut b, 1u32); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+        local_get(&mut b, 4u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 16u32);
+        local_get(&mut b, 4u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 24u32);
+        local_get(&mut b, 3u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_ADD); ret_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 3u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 3u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    i32_const(&mut b, -1i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_vfd_close_body() -> Vec<u8> {
+    // param: 0=fd(i32); locals: 1=base, 2=idx, 3=slot -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 1u32);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_SUB); local_tee(&mut b, 2u32);
+        i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_LT_U);
+        if_void(&mut b);
+            local_get(&mut b, 1u32); local_get(&mut b, 2u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 3u32);
+            i32_const(&mut b, 0i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+            local_get(&mut b, 3u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+            local_get(&mut b, 3u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+            i32_const(&mut b, 0i32); ret_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_vfd_write_body() -> Vec<u8> {
+    // params: 0=fd(i32), 1=buf(i32), 2=n(i32); locals: 3=base, 4=idx, 5=slot -> i64
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 3u32);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_SUB); local_tee(&mut b, 4u32);
+        i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_LT_U);
+        if_void(&mut b);
+            local_get(&mut b, 3u32); local_get(&mut b, 4u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 5u32);
+            push_mem(&mut b, OP_I32_LOAD, 2u8); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+            if_void(&mut b);
+                local_get(&mut b, 5u32);
+                local_get(&mut b, 5u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32);
+                local_get(&mut b, 1u32); push_mem(&mut b, OP_I64_LOAD, 0u8); push_u8(&mut b, OP_I64_ADD);
+                push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+                i64_const(&mut b, 8i64); ret_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, ADDR_ERRNO); i32_const(&mut b, 9i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i64_const(&mut b, -1i64); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_vfd_read_body(fn_clock_time_ns: u32) -> Vec<u8> {
+    // params: 0=fd(i32), 1=buf(i32), 2=n(i32); locals: 3=base, 4=idx, 5=slot, 6=kind, 7=v(i64) -> i64
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 3u32);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_SUB); local_tee(&mut b, 4u32);
+        i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_LT_U);
+        if_void(&mut b);
+            local_get(&mut b, 3u32); local_get(&mut b, 4u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 5u32);
+            push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 6u32);
+            i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+            if_void(&mut b);
+                // eventfd
+                local_get(&mut b, 5u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); local_tee(&mut b, 7u32);
+                i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_U);
+                if_void(&mut b);
+                    local_get(&mut b, 1u32); local_get(&mut b, 7u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+                    local_get(&mut b, 5u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+                    i64_const(&mut b, 8i64); ret_op(&mut b);
+                end_op(&mut b);
+                i32_const(&mut b, ADDR_ERRNO); i32_const(&mut b, 11i32); push_mem(&mut b, OP_I32_STORE, 2u8); // EAGAIN
+                i64_const(&mut b, -1i64); ret_op(&mut b);
+            end_op(&mut b);
+            local_get(&mut b, 6u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_EQ);
+            if_void(&mut b);
+                // timerfd
+                local_get(&mut b, 5u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); local_tee(&mut b, 7u32);
+                i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+                if_void(&mut b);
+                    i32_const(&mut b, 1i32); call_fn(&mut b, fn_clock_time_ns);
+                    local_get(&mut b, 7u32); push_u8(&mut b, OP_I64_GE_S);
+                    if_void(&mut b);
+                        local_get(&mut b, 1u32); i64_const(&mut b, 1i64); push_mem(&mut b, OP_I64_STORE, 0u8);
+                        local_get(&mut b, 5u32); i64_const(&mut b, 0i64); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+                        i64_const(&mut b, 8i64); ret_op(&mut b);
+                    end_op(&mut b);
+                end_op(&mut b);
+                i32_const(&mut b, ADDR_ERRNO); i32_const(&mut b, 11i32); push_mem(&mut b, OP_I32_STORE, 2u8); // EAGAIN
+                i64_const(&mut b, -1i64); ret_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, ADDR_ERRNO); i32_const(&mut b, 9i32); push_mem(&mut b, OP_I32_STORE, 2u8);
+    i64_const(&mut b, -1i64); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I64]), &b)
+}
+
+fn emit_timerfd_settime_body(fn_clock_time_ns: u32) -> Vec<u8> {
+    // params: 0=fd(i32), 1=abstime(i32), 2=secs(i64), 3=nanos(i64); locals: 4=base, 5=idx, 6=slot, 7=dl(i64) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 4u32);
+    if_void(&mut b);
+        local_get(&mut b, 0u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_SUB); local_tee(&mut b, 5u32);
+        i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_LT_U);
+        if_void(&mut b);
+            local_get(&mut b, 4u32); local_get(&mut b, 5u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 6u32);
+            local_get(&mut b, 2u32); i64_const(&mut b, 1000000000i64); push_u8(&mut b, OP_I64_MUL);
+            local_get(&mut b, 3u32); push_u8(&mut b, OP_I64_ADD); local_tee(&mut b, 7u32);
+            i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+            if_void(&mut b);
+                local_get(&mut b, 1u32); push_u8(&mut b, OP_I32_EQZ);
+                if_void(&mut b);
+                    local_get(&mut b, 7u32); i32_const(&mut b, 1i32); call_fn(&mut b, fn_clock_time_ns);
+                    push_u8(&mut b, OP_I64_ADD); local_set(&mut b, 7u32);
+                end_op(&mut b);
+            end_op(&mut b);
+            local_get(&mut b, 6u32); local_get(&mut b, 7u32); push_mem_off(&mut b, OP_I64_STORE, 3u8, 8u32);
+            i32_const(&mut b, 0i32); ret_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, -1i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I64]), &b)
+}
+
+fn emit_epoll_ctl_body() -> Vec<u8> {
+    // params: 0=epfd(i32), 1=op(i32), 2=fd(i32), 3=events(i32), 4=token(i64); locals: 5=base, 6=idx, 7=slot -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 5u32);
+    if_void(&mut b);
+        local_get(&mut b, 2u32); i32_const(&mut b, 1000i32); push_u8(&mut b, OP_I32_SUB); local_tee(&mut b, 6u32);
+        i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_LT_U);
+        if_void(&mut b);
+            local_get(&mut b, 5u32); local_get(&mut b, 6u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 7u32);
+            local_get(&mut b, 1u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ); // EPOLL_CTL_DEL
+            if_void(&mut b);
+                local_get(&mut b, 7u32); i32_const(&mut b, 0i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+            else_op(&mut b);
+                local_get(&mut b, 7u32); i32_const(&mut b, 1i32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 4u32);
+                local_get(&mut b, 7u32); local_get(&mut b, 4u32); push_mem_off(&mut b, OP_I64_STORE, 3u8, 16u32);
+                local_get(&mut b, 7u32); local_get(&mut b, 3u32); push_mem_off(&mut b, OP_I32_STORE, 2u8, 24u32);
+            end_op(&mut b);
+            i32_const(&mut b, 0i32); ret_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    i32_const(&mut b, 0i32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), &b)
+}
+
+fn emit_epoll_wait_body(fn_clock_time_ns: u32, imp_poll_oneoff: u32) -> Vec<u8> {
+    // params: 0=epfd(i32), 1=out_ev(i32), 2=out_tok(i32), 3=max_ev(i32), 4=timeout_ms(i32)
+    // locals: 5=base, 6=pass, 7=i, 8=slot, 9=kind, 10=found, 11=now(i64), 12=dl(i64), 13=earliest(i64), 14=diff(i64) -> i32
+    let mut b: Vec<u8> = Vec::new();
+    i32_const(&mut b, ADDR_VFD_PTR); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 5u32);
+    push_u8(&mut b, OP_I32_EQZ);
+    if_void(&mut b); i32_const(&mut b, 0i32); ret_op(&mut b); end_op(&mut b);
+
+    block_void(&mut b); loop_void(&mut b);
+    i32_const(&mut b, 1i32); call_fn(&mut b, fn_clock_time_ns); local_set(&mut b, 11u32);
+    i64_const(&mut b, 0i64); local_set(&mut b, 13u32);
+    i32_const(&mut b, 0i32); local_set(&mut b, 10u32);
+    i32_const(&mut b, 0i32); local_set(&mut b, 7u32);
+
+    block_void(&mut b); loop_void(&mut b);
+    local_get(&mut b, 7u32); i32_const(&mut b, 64i32); push_u8(&mut b, OP_I32_GE_U); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 10u32); local_get(&mut b, 3u32); push_u8(&mut b, OP_I32_GE_S); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 5u32); local_get(&mut b, 7u32); i32_const(&mut b, 5i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD); local_tee(&mut b, 8u32);
+    push_mem_off(&mut b, OP_I32_LOAD, 2u8, 4u32);
+    if_void(&mut b);
+        local_get(&mut b, 8u32); push_mem(&mut b, OP_I32_LOAD, 2u8); local_tee(&mut b, 9u32);
+        i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_EQ);
+        if_void(&mut b);
+            // eventfd ready if val > 0
+            local_get(&mut b, 8u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_U);
+            if_void(&mut b);
+                local_get(&mut b, 1u32); local_get(&mut b, 10u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+                i32_const(&mut b, 1i32); push_mem(&mut b, OP_I32_STORE, 0u8);
+                local_get(&mut b, 2u32); local_get(&mut b, 10u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+                local_get(&mut b, 8u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 16u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+                local_get(&mut b, 10u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 10u32);
+            end_op(&mut b);
+        end_op(&mut b);
+        local_get(&mut b, 9u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_EQ);
+        if_void(&mut b);
+            // timerfd
+            local_get(&mut b, 8u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 8u32); local_tee(&mut b, 12u32);
+            i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+            if_void(&mut b);
+                local_get(&mut b, 11u32); local_get(&mut b, 12u32); push_u8(&mut b, OP_I64_GE_S);
+                if_void(&mut b);
+                    local_get(&mut b, 1u32); local_get(&mut b, 10u32); i32_const(&mut b, 2i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+                    i32_const(&mut b, 1i32); push_mem(&mut b, OP_I32_STORE, 0u8);
+                    local_get(&mut b, 2u32); local_get(&mut b, 10u32); i32_const(&mut b, 3i32); push_u8(&mut b, OP_I32_SHL); push_u8(&mut b, OP_I32_ADD);
+                    local_get(&mut b, 8u32); push_mem_off(&mut b, OP_I64_LOAD, 3u8, 16u32); push_mem(&mut b, OP_I64_STORE, 0u8);
+                    local_get(&mut b, 10u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 10u32);
+                else_op(&mut b);
+                    local_get(&mut b, 13u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_EQ);
+                    local_get(&mut b, 12u32); local_get(&mut b, 13u32); push_u8(&mut b, OP_I64_LT_S); push_u8(&mut b, OP_I32_OR);
+                    if_void(&mut b); local_get(&mut b, 12u32); local_set(&mut b, 13u32); end_op(&mut b);
+                end_op(&mut b);
+            end_op(&mut b);
+        end_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 7u32); i32_const(&mut b, 1i32); push_u8(&mut b, OP_I32_ADD); local_set(&mut b, 7u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+
+    // If found > 0 or timeout_ms == 0 or pass > 0: return found
+    local_get(&mut b, 10u32); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 4u32); push_u8(&mut b, OP_I32_EQZ); br_if_op(&mut b, 1u32);
+    local_get(&mut b, 6u32); br_if_op(&mut b, 1u32);
+
+    // Compute wait duration `diff` (local 14)
+    i64_const(&mut b, 0i64); local_set(&mut b, 14u32);
+    local_get(&mut b, 13u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_GT_S);
+    if_void(&mut b);
+        local_get(&mut b, 13u32); local_get(&mut b, 11u32); push_u8(&mut b, OP_I64_SUB); local_set(&mut b, 14u32);
+    end_op(&mut b);
+    local_get(&mut b, 4u32); i32_const(&mut b, 0i32); push_u8(&mut b, OP_I32_GT_S);
+    if_void(&mut b);
+        local_get(&mut b, 4u32); push_u8(&mut b, OP_I64_EXTEND_I32_S); i64_const(&mut b, 1000000i64); push_u8(&mut b, OP_I64_MUL); local_set(&mut b, 12u32);
+        local_get(&mut b, 14u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_LE_S);
+        local_get(&mut b, 12u32); local_get(&mut b, 14u32); push_u8(&mut b, OP_I64_LT_S); push_u8(&mut b, OP_I32_OR);
+        if_void(&mut b); local_get(&mut b, 12u32); local_set(&mut b, 14u32); end_op(&mut b);
+    end_op(&mut b);
+    local_get(&mut b, 14u32); i64_const(&mut b, 0i64); push_u8(&mut b, OP_I64_LE_S); br_if_op(&mut b, 1u32);
+    emit_poll_sleep_rel(&mut b, 14u32, imp_poll_oneoff);
+    i32_const(&mut b, 1i32); local_set(&mut b, 6u32);
+    br_op(&mut b, 0u32);
+    end_op(&mut b); end_op(&mut b);
+    local_get(&mut b, 10u32); end_op(&mut b);
+    finish_fn_body(&Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I64, VAL_I64, VAL_I64, VAL_I64]), &b)
+}
+
 // ---------------------------------------------------------------- Runtime Builder
 
 fn add_import(rt: &mut WasmRt, pool: &mut TypePool, field: &str, params: Vec<u8>, ret: u8) -> u32 {
@@ -1716,7 +2528,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
     let mut rt = WasmRt {
         imports: Vec::new(), rt_fns: Vec::new(), num_imports: 0u32, rt_base: 0u32,
         imp_fd_write: NO_IDX, imp_fd_read: NO_IDX, imp_proc_exit: NO_IDX,
-        imp_clock_time_get: NO_IDX, imp_random_get: NO_IDX, imp_args_sizes_get: NO_IDX, imp_args_get: NO_IDX,
+        imp_clock_time_get: NO_IDX, imp_random_get: NO_IDX, imp_args_sizes_get: NO_IDX, imp_args_get: NO_IDX, imp_poll_oneoff: NO_IDX,
         fn_alloc: NO_IDX, fn_alloc_zeroed: NO_IDX, fn_free: NO_IDX, fn_realloc: NO_IDX,
         fn_env_alloc: NO_IDX, fn_env_release: NO_IDX,
         fn_memset: NO_IDX, fn_memmove: NO_IDX, fn_memdiffer: NO_IDX, fn_memcmp: NO_IDX, fn_strlen: NO_IDX,
@@ -1730,6 +2542,13 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         fn_eff_save: NO_IDX, fn_eff_restore: NO_IDX, fn_eff_discard: NO_IDX,
         fn_eff_arm_left: NO_IDX, fn_eff_handler_left: NO_IDX, fn_eff_far: NO_IDX, fn_eff_far_back: NO_IDX,
         fn_par_join: NO_IDX, fn_par_spawn: NO_IDX,
+        fn_intr_rmw32: NO_IDX, fn_intr_rmw64: NO_IDX, fn_intr_cas32: NO_IDX, fn_intr_cas64: NO_IDX,
+        fn_bswap32: NO_IDX, fn_bswap64: NO_IDX, fn_bitrev32: NO_IDX, fn_bitrev64: NO_IDX,
+        fn_widening_mul_u64: NO_IDX, fn_carrying_add_u64: NO_IDX, fn_borrowing_sub_u64: NO_IDX,
+        fn_sat_add_u64: NO_IDX, fn_sat_sub_u64: NO_IDX, fn_next_pow2_u64: NO_IDX,
+        fn_heap_new: NO_IDX, fn_heap_try_take: NO_IDX, fn_heap_put: NO_IDX, fn_heap_free: NO_IDX,
+        fn_vfd_create: NO_IDX, fn_vfd_close: NO_IDX, fn_vfd_read: NO_IDX, fn_vfd_write: NO_IDX,
+        fn_timerfd_settime: NO_IDX, fn_epoll_ctl: NO_IDX, fn_epoll_wait: NO_IDX, fn_sleep_ns: NO_IDX,
         fn_start: NO_IDX,
         void_sig_idx: void_sig
     };
@@ -1744,6 +2563,7 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         rt.imp_args_sizes_get = add_import(&mut rt, pool, "args_sizes_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
         rt.imp_args_get = add_import(&mut rt, pool, "args_get", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32)
     };
+    when(nd.wasi_poll) { rt.imp_poll_oneoff = add_import(&mut rt, pool, "poll_oneoff", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32) };
     rt.num_imports = rt.imports.len() as u32;
     rt.rt_base = rt.num_imports + (sp.fns.len() as u32);
 
@@ -1809,13 +2629,46 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         set_rt_body(&mut rt, d4, emit_ck_bin32_body(4));
         set_rt_body(&mut rt, d5, emit_ck_bin32_body(5))
     };
+    when(nd.wasi_clock) {
+        let imp_ck = rt.imp_clock_time_get;
+        let f_ns = reserve_rt(&mut rt, pool, "__wasm_clock_time_ns", Vec::from_array([VAL_I32]), VAL_I64);
+        let f_gt = reserve_rt(&mut rt, pool, "__wasm_clock_gettime", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
+        rt.fn_clock_time_ns = f_ns; rt.fn_clock_gettime = f_gt;
+        set_rt_body(&mut rt, f_ns, emit_clock_time_ns_body(imp_ck));
+        set_rt_body(&mut rt, f_gt, emit_clock_gettime_body(imp_ck))
+    };
+    when(nd.sleep_ns) {
+        let imp_po = rt.imp_poll_oneoff;
+        let f_slp = reserve_rt(&mut rt, pool, "__wasm_sleep_ns", Vec::from_array([VAL_I64, VAL_I64]), VAL_VOID);
+        rt.fn_sleep_ns = f_slp;
+        set_rt_body(&mut rt, f_slp, emit_sleep_ns_body(imp_po))
+    };
+    when(nd.reactor) {
+        let (f_az, f_ck, imp_po) = (rt.fn_alloc_zeroed, rt.fn_clock_time_ns, rt.imp_poll_oneoff);
+        let f_vc = reserve_rt(&mut rt, pool, "__wasm_vfd_create", Vec::from_array([VAL_I32, VAL_I64]), VAL_I32);
+        let f_vx = reserve_rt(&mut rt, pool, "__wasm_vfd_close", Vec::from_array([VAL_I32]), VAL_I32);
+        let f_vr = reserve_rt(&mut rt, pool, "__wasm_vfd_read", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
+        let f_vw = reserve_rt(&mut rt, pool, "__wasm_vfd_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
+        let f_ts = reserve_rt(&mut rt, pool, "__wasm_timerfd_settime", Vec::from_array([VAL_I32, VAL_I32, VAL_I64, VAL_I64]), VAL_I32);
+        let f_ec = reserve_rt(&mut rt, pool, "__wasm_epoll_ctl", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I64]), VAL_I32);
+        let f_ew = reserve_rt(&mut rt, pool, "__wasm_epoll_wait", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
+        rt.fn_vfd_create = f_vc; rt.fn_vfd_close = f_vx; rt.fn_vfd_read = f_vr; rt.fn_vfd_write = f_vw;
+        rt.fn_timerfd_settime = f_ts; rt.fn_epoll_ctl = f_ec; rt.fn_epoll_wait = f_ew;
+        set_rt_body(&mut rt, f_vc, emit_vfd_create_body(f_az));
+        set_rt_body(&mut rt, f_vx, emit_vfd_close_body());
+        set_rt_body(&mut rt, f_vr, emit_vfd_read_body(f_ck));
+        set_rt_body(&mut rt, f_vw, emit_vfd_write_body());
+        set_rt_body(&mut rt, f_ts, emit_timerfd_settime_body(f_ck));
+        set_rt_body(&mut rt, f_ec, emit_epoll_ctl_body());
+        set_rt_body(&mut rt, f_ew, emit_epoll_wait_body(f_ck, imp_po))
+    };
     when(nd.wasi_fd_write and { nd.console }) {
-        let imp_fw = rt.imp_fd_write;
+        let (imp_fw, f_vw) = (rt.imp_fd_write, rt.fn_vfd_write);
         let f_fwa = reserve_rt(&mut rt, pool, "__wasm_fd_write_all", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
         let f_wr = reserve_rt(&mut rt, pool, "__wasm_write", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
         rt.fn_fd_write_all = f_fwa; rt.fn_write = f_wr;
         set_rt_body(&mut rt, f_fwa, emit_fd_write_all_body(imp_fw));
-        set_rt_body(&mut rt, f_wr, emit_write_body(f_fwa));
+        set_rt_body(&mut rt, f_wr, emit_write_body(f_fwa, f_vw));
         when(nd.alloc) {
             let f_ra = rt.fn_realloc;
             let f_bp = reserve_rt(&mut rt, pool, "__wasm_buf_push", Vec::from_array([VAL_I32]), VAL_VOID);
@@ -1832,10 +2685,10 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         }
     };
     when(nd.wasi_fd_read) {
-        let imp_fr = rt.imp_fd_read;
+        let (imp_fr, f_vr) = (rt.imp_fd_read, rt.fn_vfd_read);
         let f_rd = reserve_rt(&mut rt, pool, "__wasm_read", Vec::from_array([VAL_I32, VAL_I32, VAL_I32]), VAL_I64);
         rt.fn_read = f_rd;
-        set_rt_body(&mut rt, f_rd, emit_read_body(imp_fr))
+        set_rt_body(&mut rt, f_rd, emit_read_body(imp_fr, f_vr))
     };
     when(nd.value_io) {
         let (f_al, f_bp, f_pu, f_pi, f_gl) = (rt.fn_alloc, rt.fn_buf_push, rt.fn_push_u64, rt.fn_push_i64, rt.fn_glo3_line);
@@ -1860,14 +2713,6 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         let f_fl = reserve_rt(&mut rt, pool, "__wasm_glo3_float", Vec::from_array([VAL_I64, VAL_I32]), VAL_VOID);
         rt.fn_glo3_float = f_fl;
         set_rt_body(&mut rt, f_fl, emit_glo3_float_body())
-    };
-    when(nd.wasi_clock) {
-        let imp_ck = rt.imp_clock_time_get;
-        let f_ns = reserve_rt(&mut rt, pool, "__wasm_clock_time_ns", Vec::from_array([VAL_I32]), VAL_I64);
-        let f_gt = reserve_rt(&mut rt, pool, "__wasm_clock_gettime", Vec::from_array([VAL_I32, VAL_I32]), VAL_I32);
-        rt.fn_clock_time_ns = f_ns; rt.fn_clock_gettime = f_gt;
-        set_rt_body(&mut rt, f_ns, emit_clock_time_ns_body(imp_ck));
-        set_rt_body(&mut rt, f_gt, emit_clock_gettime_body(imp_ck))
     };
     when(nd.wasi_random) {
         let imp_rg = rt.imp_random_get;
@@ -1924,6 +2769,54 @@ pub fn build_wasm_rt(sp: &SProg, pool: &mut TypePool, emit_wasi_start: Bool) -> 
         rt.fn_par_join = f_pj; rt.fn_par_spawn = f_ps;
         set_rt_body(&mut rt, f_pj, emit_par_join_body(adapt_sig));
         set_rt_body(&mut rt, f_ps, emit_par_spawn_body(adapt_sig))
+    };
+    when(nd.intr_atomics) {
+        let f_r32 = reserve_rt(&mut rt, pool, "__wasm_intr_rmw32", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
+        let f_r64 = reserve_rt(&mut rt, pool, "__wasm_intr_rmw64", Vec::from_array([VAL_I32, VAL_I32, VAL_I64]), VAL_I64);
+        let f_c32 = reserve_rt(&mut rt, pool, "__wasm_intr_cas32", Vec::from_array([VAL_I32, VAL_I32, VAL_I32, VAL_I32]), VAL_I32);
+        let f_c64 = reserve_rt(&mut rt, pool, "__wasm_intr_cas64", Vec::from_array([VAL_I32, VAL_I32, VAL_I64]), VAL_I32);
+        rt.fn_intr_rmw32 = f_r32; rt.fn_intr_rmw64 = f_r64; rt.fn_intr_cas32 = f_c32; rt.fn_intr_cas64 = f_c64;
+        set_rt_body(&mut rt, f_r32, emit_intr_rmw32_body());
+        set_rt_body(&mut rt, f_r64, emit_intr_rmw64_body());
+        set_rt_body(&mut rt, f_c32, emit_intr_cas32_body());
+        set_rt_body(&mut rt, f_c64, emit_intr_cas64_body())
+    };
+    when(nd.intr_bits) {
+        let f_b32 = reserve_rt(&mut rt, pool, "__wasm_bswap32", Vec::from_array([VAL_I32]), VAL_I32);
+        let f_b64 = reserve_rt(&mut rt, pool, "__wasm_bswap64", Vec::from_array([VAL_I64]), VAL_I64);
+        let f_rv32 = reserve_rt(&mut rt, pool, "__wasm_bitrev32", Vec::from_array([VAL_I32]), VAL_I32);
+        let f_rv64 = reserve_rt(&mut rt, pool, "__wasm_bitrev64", Vec::from_array([VAL_I64]), VAL_I64);
+        let f_wm = reserve_rt(&mut rt, pool, "__wasm_widening_mul_u64", Vec::from_array([VAL_I64, VAL_I64, VAL_I32]), VAL_I64);
+        let f_ca = reserve_rt(&mut rt, pool, "__wasm_carrying_add_u64", Vec::from_array([VAL_I64, VAL_I64, VAL_I32, VAL_I32]), VAL_I64);
+        let f_bs = reserve_rt(&mut rt, pool, "__wasm_borrowing_sub_u64", Vec::from_array([VAL_I64, VAL_I64, VAL_I32, VAL_I32]), VAL_I64);
+        let f_sa = reserve_rt(&mut rt, pool, "__wasm_sat_add_u64", Vec::from_array([VAL_I64, VAL_I64]), VAL_I64);
+        let f_ss = reserve_rt(&mut rt, pool, "__wasm_sat_sub_u64", Vec::from_array([VAL_I64, VAL_I64]), VAL_I64);
+        let f_np = reserve_rt(&mut rt, pool, "__wasm_next_pow2_u64", Vec::from_array([VAL_I64]), VAL_I64);
+        rt.fn_bswap32 = f_b32; rt.fn_bswap64 = f_b64; rt.fn_bitrev32 = f_rv32; rt.fn_bitrev64 = f_rv64;
+        rt.fn_widening_mul_u64 = f_wm; rt.fn_carrying_add_u64 = f_ca; rt.fn_borrowing_sub_u64 = f_bs;
+        rt.fn_sat_add_u64 = f_sa; rt.fn_sat_sub_u64 = f_ss; rt.fn_next_pow2_u64 = f_np;
+        set_rt_body(&mut rt, f_b32, emit_bswap32_body());
+        set_rt_body(&mut rt, f_b64, emit_bswap64_body(f_b32));
+        set_rt_body(&mut rt, f_rv32, emit_bitrev32_body());
+        set_rt_body(&mut rt, f_rv64, emit_bitrev64_body());
+        set_rt_body(&mut rt, f_wm, emit_widening_mul_u64_body());
+        set_rt_body(&mut rt, f_ca, emit_carrying_add_u64_body());
+        set_rt_body(&mut rt, f_bs, emit_borrowing_sub_u64_body());
+        set_rt_body(&mut rt, f_sa, emit_sat_add_u64_body());
+        set_rt_body(&mut rt, f_ss, emit_sat_sub_u64_body());
+        set_rt_body(&mut rt, f_np, emit_next_pow2_u64_body())
+    };
+    when(nd.cells) {
+        let (f_al, f_ra, f_fr, f_mm) = (rt.fn_alloc, rt.fn_realloc, rt.fn_free, rt.fn_memmove);
+        let f_hn = reserve_rt(&mut rt, pool, "__wasm_heap_new", Vec::from_array([VAL_I32, VAL_I64]), VAL_I64);
+        let f_ht = reserve_rt(&mut rt, pool, "__wasm_heap_try_take", Vec::from_array([VAL_I64, VAL_I32, VAL_I64]), VAL_I32);
+        let f_hp = reserve_rt(&mut rt, pool, "__wasm_heap_put", Vec::from_array([VAL_I64, VAL_I32, VAL_I64]), VAL_VOID);
+        let f_hf = reserve_rt(&mut rt, pool, "__wasm_heap_free", Vec::from_array([VAL_I64]), VAL_VOID);
+        rt.fn_heap_new = f_hn; rt.fn_heap_try_take = f_ht; rt.fn_heap_put = f_hp; rt.fn_heap_free = f_hf;
+        set_rt_body(&mut rt, f_hn, emit_heap_new_body(f_al, f_ra, f_mm));
+        set_rt_body(&mut rt, f_ht, emit_heap_try_take_body(f_fr, f_mm));
+        set_rt_body(&mut rt, f_hp, emit_heap_put_body(f_al, f_fr, f_mm));
+        set_rt_body(&mut rt, f_hf, emit_heap_free_body(f_fr))
     };
     when(nd.start_entry and { sp.has_main } and { sp.main_fn < sp.fns.len() }) {
         let mf = &sp.fns[sp.main_fn];

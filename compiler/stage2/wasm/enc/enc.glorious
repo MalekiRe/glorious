@@ -93,6 +93,8 @@ pub const OP_F64_LE: u8 = 101u8;
 pub const OP_F64_GE: u8 = 102u8;
 
 // Integer & float arithmetic opcodes.
+pub const OP_I32_CLZ: u8 = 103u8;
+pub const OP_I32_CTZ: u8 = 104u8;
 pub const OP_I32_POPCNT: u8 = 105u8;
 pub const OP_I32_ADD: u8 = 106u8;
 pub const OP_I32_SUB: u8 = 107u8;
@@ -107,7 +109,11 @@ pub const OP_I32_XOR: u8 = 115u8;
 pub const OP_I32_SHL: u8 = 116u8;
 pub const OP_I32_SHR_S: u8 = 117u8;
 pub const OP_I32_SHR_U: u8 = 118u8;
+pub const OP_I32_ROTL: u8 = 119u8;
+pub const OP_I32_ROTR: u8 = 120u8;
 
+pub const OP_I64_CLZ: u8 = 121u8;
+pub const OP_I64_CTZ: u8 = 122u8;
 pub const OP_I64_POPCNT: u8 = 123u8;
 pub const OP_I64_ADD: u8 = 124u8;
 pub const OP_I64_SUB: u8 = 125u8;
@@ -122,6 +128,8 @@ pub const OP_I64_XOR: u8 = 133u8;
 pub const OP_I64_SHL: u8 = 134u8;
 pub const OP_I64_SHR_S: u8 = 135u8;
 pub const OP_I64_SHR_U: u8 = 136u8;
+pub const OP_I64_ROTL: u8 = 137u8;
+pub const OP_I64_ROTR: u8 = 138u8;
 
 pub const OP_F32_ABS: u8 = 139u8;
 pub const OP_F32_NEG: u8 = 140u8;

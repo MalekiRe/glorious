@@ -392,7 +392,7 @@ fn rewrite_inst(f: &mut SFn, ii: usize, alias: &Vec<usize>) {
         SOp::AtomicLoad(p, sz) => f.insts[ii].op = SOp::AtomicLoad(r(p), sz),
         SOp::AtomicStore(p, v, sz) => f.insts[ii].op = SOp::AtomicStore(r(p), r(v), sz),
         SOp::AtomicCas(p, e, x, sz) => f.insts[ii].op = SOp::AtomicCas(r(p), r(e), r(x), sz),
-        SOp::AtomicRmw(op, p, v, sz) => f.insts[ii].op = SOp::AtomicRmw(op, r(p), r(v), sz),
+        SOp::AtomicRmw(op, p, v, sz) => f.insts[ii].op = SOp::AtomicRmw(r(op), r(p), r(v), sz),
         SOp::Call(_, sp) => rw_span(f, sp, alias),
         SOp::CallExt(_, sp) => rw_span(f, sp, alias),
         SOp::CallInd(fp, sp) => f.insts[ii].op = SOp::CallInd(r(fp), sp); rw_span(f, sp, alias),
