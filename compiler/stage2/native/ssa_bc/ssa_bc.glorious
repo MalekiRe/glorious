@@ -3980,7 +3980,8 @@ pub fn plan_ssa_bc_shards(
     let nf = p.fns.len();
     let mut is_live = Vec::filled(nf, false);
     for_n(nf) { fi => when(get_bool(&pm.reach, fi)) { is_live[fi] = true } };
-    when(not(lib_mode) and { pm.has_main } and { pm.entry != NO } and { pm.entry < nf }) { is_live[pm.entry] = true };
+    let (pm_has_main, pm_entry) = (pm.has_main, pm.entry);
+    when(not(lib_mode) and { pm_has_main } and { pm_entry != NO } and { pm_entry < nf }) { is_live[pm_entry] = true };
     let mut is_exp_core = Vec::filled(nf, false);
     for_n(p.exports.len()) { k =>
         when(p.exports[k].export_kind == EXP_C and { p.exports[k].fn_id < nf }) {
@@ -4166,7 +4167,7 @@ pub fn plan_ssa_bc_shards(
         let mut shs = emit_sprog_bc_shards_full(&sp, &p.names, 1, target, opt_level);
         let bc = if(shs.len() > 0) { replace(&mut shs[0], Vec::new()) } else { Vec::new() };
         return(Ok(CoreShardPlan {
-            single_shard: true, single_bc: bc, st: None, triple: triple, datalayout: datalayout, opt_level: opt_level,
+            single_shard: true, single_bc: bc, st: None, triple: clone(&triple), datalayout: clone(&datalayout), opt_level: opt_level,
             live_core: Vec::new(), core_edges: Vec::new(), core_syms: Vec::new(), core_p2i: Vec::new(),
             core_addr_fns: Vec::new(), ext_ref_core: Vec::new(), pure_leaf_core: Vec::new(),
             might_inline: Vec::new(), shard_of_core: Vec::new(), shard_core_fns: Vec::new(), shard_hashes: Vec::new(),

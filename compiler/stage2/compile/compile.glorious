@@ -387,7 +387,9 @@ fn finish_front_fmt(path: &str, p: Source, t0: i64, plain: Bool) -> Result<Front
 fn finish_front_cached_fmt(
     path: &str, p: Source, t0: i64, front_cache: &str, plain: Bool, allow_skip_types: Bool
 ) -> Result<FrontResult, String> / {FileList, FileWrite, Clock} {
-    when(front_cache.is_empty()) { return(finish_front_fmt(path, p, t0, plain), @finish_front_cached_fmt) };
+    if(front_cache.is_empty()) {
+        finish_front_fmt(path, p, t0, plain)
+    } else {
     let t_load = monotonic();
     let sx = syntax_errors(&p);
     when(sx.len() > 0) {
@@ -467,6 +469,7 @@ fn finish_front_cached_fmt(
             load_ms: (t_load - t0) / 1000000, types_ms: (t_ty - t_load) / 1000000, uses_ms: (t_us - t_ty) / 1000000,
             type_hits: type_hits, uses_hits: uses_hits, user_files: user_files
         })
+    }
     }
 }
 
